@@ -10,7 +10,6 @@
  */
 
 import { isTeammateProjectPath } from './teammateProject';
-import type { TeammateStatus } from './teammateStatus';
 import { sessionProjectDirectory } from './worktreePaths';
 
 export const LIVE_TASK_PRIORITY = {
@@ -39,8 +38,8 @@ export function liveTaskPriorityRank(signals: LiveTaskPrioritySignals): LiveTask
 export type TaskInboxSection = 'inbox' | 'working' | 'snoozed' | 'archived';
 
 export interface TaskInboxState {
-  status?: string;
   pinnedAt?: string | null;
+  status?: string;
   snoozedUntil?: string | null;
   snoozedAt?: string | null;
   userSendAt?: string | null;
@@ -73,8 +72,7 @@ export function isTeammateOwnInboxTask(session: {
  * A teammate's task is listed only while it needs the user (a question, a permission or an
  * error: Pending) or runs (Working); otherwise it stays with the teammate and the inbox
  * leaves it out (null), so idle teammate tasks never pile up (2026-11-18 user decision).
- * Individually pinned tasks (`pinnedAt`) stay in the top pinned section and are left out of
- * inbox sections (`null`; 2026-11-26 user decision). Tasks the user completed or snoozed keep those sections.
+ * Tasks the user completed or snoozed keep those sections.
  */
 export function taskInboxSection(
   task: TaskInboxState,
@@ -86,32 +84,15 @@ export function taskInboxSection(
   },
   nowMs: number,
 ): TaskInboxSection | null {
-  if (task.pinnedAt) return null;
   if (task.status === 'archived') return 'archived';
   if (taskSnoozeUntil(task) > nowMs) return 'snoozed';
   if (signals.waiting) return 'inbox';
   if (signals.running) return 'working';
   if (signals.teammate) return null;
   if (signals.following && !signals.unread) return 'working';
+  // A read, idle pinned task remains accessible in Pinned.
+  if (task.pinnedAt && !signals.unread) return null;
   return 'inbox';
-}
-
-/**
- * A teammate's main conversation is one inbox row, sorted like a task by whose turn it is
- * (2026-11-20 user decision): Pending while it waits for the user, failed or has an unread reply,
- * Working while it runs, and left out (null) once it is read and idle, so idle teammates never
- * pile up; the teammate section keeps listing all of them. Reading settles it: there is nothing
- * to archive. A snooze is kept on the conversation's Session and wakes on new input like a task's.
- * Callers resolve `status` with a quiet offline state: an unreachable computer is not a request.
- */
-export function teammateInboxSection(
-  status: TeammateStatus,
-  snooze: TaskInboxState | null | undefined,
-  nowMs: number,
-): TaskInboxSection | null {
-  if (snooze && taskSnoozeUntil(snooze) > nowMs) return 'snoozed';
-  if (status === 'running') return 'working';
-  return status === 'idle' ? null : 'inbox';
 }
 
 /**
