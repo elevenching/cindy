@@ -1,0 +1,434 @@
+schemaVersion: buildr.skills/v3
+workspaceId: 5caa9bcf-7548-422d-ae36-509e29ddaf6a
+skills:
+  - id: mysql-connection
+    assetIdentity: buildr:skill:mysql-connection
+    sourceIdentity: package:skills/connections/mysql-connection
+    source: buildr
+    path: connections/mysql-connection
+    description: 配置和核验明确绑定的 MySQL 连接，发现数据库，在非生产环境执行受控变更，并使用独立内置查询工具读取结构与数据。
+    enabled: true
+    required: false
+    state: installed
+    runtimePath: mysql-connection
+    connectionDefinitions:
+      - assets/connection.yml
+    resource: resources/workspace/skills/connections/mysql-connection
+  - id: kibana-connection
+    assetIdentity: buildr:skill:kibana-connection
+    sourceIdentity: package:skills/connections/kibana-connection
+    source: buildr
+    path: connections/kibana-connection
+    description: 使用明确绑定的 Kibana 连接发现视图与字段，执行有界只读日志搜索和统计。
+    enabled: true
+    required: false
+    state: installed
+    runtimePath: kibana-connection
+    connectionDefinitions:
+      - assets/connection.yml
+    resource: resources/workspace/skills/connections/kibana-connection
+  - id: xxl-job-connection
+    assetIdentity: buildr:skill:xxl-job-connection
+    sourceIdentity: package:skills/connections/xxl-job-connection
+    source: buildr
+    path: connections/xxl-job-connection
+    description: 从服务配置定位 XXL-JOB 执行器，查询和受控维护调度任务，核验执行记录与日志。
+    enabled: true
+    required: false
+    state: installed
+    runtimePath: xxl-job-connection
+    connectionDefinitions:
+      - assets/connection.yml
+    resource: resources/workspace/skills/connections/xxl-job-connection
+  - id: nacos-connection
+    assetIdentity: buildr:skill:nacos-connection
+    sourceIdentity: package:skills/connections/nacos-connection
+    source: buildr
+    path: connections/nacos-connection
+    description: 使用技能声明的 Nacos 连接发现、读取、比较与受控发布配置时使用；加载所选实例及自带程序帮助。
+    enabled: true
+    required: false
+    state: installed
+    runtimePath: nacos-connection
+    connectionDefinitions:
+      - assets/connection.yml
+    resource: resources/workspace/skills/connections/nacos-connection
+  - id: connection-authoring
+    assetIdentity: buildr:skill:connection-authoring
+    sourceIdentity: package:skills/buildr/connection-authoring
+    source: buildr
+    path: buildr/connection-authoring
+    description: 用户要为 Buildr 制作或维护自有外部系统接入方法时使用；交付连接声明、专业技能及必要程序，复用现有登记和投射。
+    enabled: true
+    required: false
+    state: installed
+    runtimePath: connection-authoring
+    resource: resources/workspace/skills/buildr/connection-authoring
+  - id: task-triage
+    assetIdentity: buildr:skill:task-triage
+    sourceIdentity: package:skills/buildr/task-triage
+    source: buildr
+    path: buildr/task-triage
+    description: 用户授权修复、优化或继续修改代码、文档、配置、规则或技能时使用；首次持久写入前登记或接续任务、确定隔离位置，判断直接实施、事实维护或 OpenSpec 变更。
+    enabled: true
+    required: false
+    state: installed
+    runtimePath: task-triage
+    requires:
+      - capability: buildr.task-record
+        version: 4
+        mode: optional
+      - capability: buildr.git-operations
+        version: 1
+        mode: optional
+      - capability: buildr.current-knowledge-maintenance
+        version: 4
+        mode: optional
+      - capability: buildr.git-worktree-provider
+        version: 1
+        mode: optional
+    resource: resources/workspace/skills/buildr/task-triage
+  - id: code-architecture
+    assetIdentity: buildr:skill:code-architecture
+    sourceIdentity: package:skills/buildr/code-architecture
+    source: buildr
+    path: buildr/code-architecture
+    description: 设计代码结构、调整模块职责或审查文件拆分与合并时使用；局部实现沿用既有结构。
+    enabled: true
+    required: false
+    state: installed
+    runtimePath: code-architecture
+    resource: resources/workspace/skills/buildr/code-architecture
+  - id: project-testing
+    assetIdentity: buildr:skill:project-testing
+    sourceIdentity: package:skills/buildr/project-testing
+    source: buildr
+    path: buildr/project-testing
+    description: 设计或调整项目测试、为实现开发必要测试、维护测试登记与稳定入口时使用；选择、执行与报告交给 project-verification。
+    enabled: true
+    required: false
+    state: installed
+    runtimePath: project-testing
+    resource: resources/workspace/skills/buildr/project-testing
+  - id: task-manager
+    assetIdentity: buildr:skill:task-manager
+    sourceIdentity: package:skills/buildr/task-manager
+    source: buildr
+    path: buildr/task-manager
+    description: 用户授权修复、优化或继续修改时，登记或接续任务；也用于维护进展及按明确要求复盘已结束的任务。纯咨询不建任务。
+    enabled: true
+    required: false
+    state: installed
+    runtimePath: task-manager
+    provides:
+      - capability: buildr.task-record
+        version: 4
+    resource: resources/workspace/skills/buildr/task-manager
+  - id: task-review
+    assetIdentity: buildr:skill:task-review
+    sourceIdentity: package:skills/buildr/task-review
+    source: buildr
+    path: buildr/task-review
+    description: 审查正式任务的方案或完成结果、查看或保存对应审查结果时使用；不用于通用代码审查。
+    enabled: true
+    required: false
+    state: installed
+    runtimePath: task-review
+    provides:
+      - capability: buildr.task-review
+        version: 2
+    resource: resources/workspace/skills/buildr/task-review
+  - id: capability-adaptation
+    assetIdentity: buildr:skill:capability-adaptation
+    sourceIdentity: package:skills/buildr/capability-adaptation
+    source: buildr
+    path: buildr/capability-adaptation
+    description: 修改技能行为、采用组织工作方式或调整能力声明与绑定时使用；先判断跨技能协作影响。
+    enabled: true
+    required: false
+    state: installed
+    runtimePath: capability-adaptation
+    resource: resources/workspace/skills/buildr/capability-adaptation
+  - id: ui-prototype
+    assetIdentity: buildr:skill:ui-prototype
+    sourceIdentity: package:skills/buildr/ui-prototype
+    source: buildr
+    path: buildr/ui-prototype
+    description: 用户明确要求制作或修改界面原型、决定按已有原型实施，或明确放弃并清理临时原型时使用；负责临时保存、归入任务及展示验证。生成新原型未明确确认时不得使用。
+    enabled: true
+    required: false
+    state: installed
+    runtimePath: ui-prototype
+    resource: resources/workspace/skills/buildr/ui-prototype
+  - id: ux-design-laws
+    assetIdentity: buildr:skill:ux-design-laws
+    sourceIdentity: package:skills/buildr/ux-design-laws
+    source: buildr
+    path: buildr/ux-design-laws
+    description: 设计或审查界面、交互与信息层级时使用，按真实问题选择体验法则；不用于单纯实现既定设计。
+    enabled: true
+    required: false
+    state: installed
+    runtimePath: ux-design-laws
+    resource: resources/workspace/skills/buildr/ux-design-laws
+  - id: task-worktree
+    assetIdentity: buildr:skill:task-worktree
+    sourceIdentity: package:skills/buildr/task-worktree
+    source: buildr
+    path: buildr/task-worktree
+    description: 按任务分流的默认隔离策略或用户要求，为任务创建、复用检查或安全清理 Git worktree 与本地任务分支时使用；只管理 Git 位置和删除安全。
+    enabled: true
+    required: false
+    state: installed
+    runtimePath: task-worktree
+    provides:
+      - capability: buildr.git-worktree-provider
+        version: 1
+    resource: resources/workspace/skills/buildr/task-worktree
+  - id: project-verification
+    assetIdentity: buildr:skill:project-verification
+    sourceIdentity: package:skills/buildr/project-verification
+    source: buildr
+    path: buildr/project-verification
+    description: 按用户请求或任务目标选择并实际执行项目检查，交付验证证据，记录或查看已有任务验证报告时使用；测试建设与登记由 project-testing 维护。
+    enabled: true
+    required: false
+    state: installed
+    runtimePath: project-verification
+    provides:
+      - capability: buildr.task-verification
+        version: 4
+    resource: resources/workspace/skills/buildr/project-verification
+  - id: task-finish
+    assetIdentity: buildr:skill:task-finish
+    sourceIdentity: package:skills/buildr/task-finish
+    source: buildr
+    path: buildr/task-finish
+    description: 用户明确要求“收尾”、交付或完成本轮工作后的结束动作时使用；承接当前任务常规 Git 交付授权，完成实际成果、已有任务结果登记及安全善后，支持有无 Buildr 任务、有无 Git 管理。
+    enabled: true
+    required: false
+    state: installed
+    runtimePath: task-finish
+    provides:
+      - capability: buildr.task-finish
+        version: 1
+    requires:
+      - capability: buildr.task-record
+        version: 4
+        mode: optional
+      - capability: buildr.git-worktree-provider
+        version: 1
+        mode: optional
+      - capability: buildr.git-operations
+        version: 1
+        mode: optional
+    resource: resources/workspace/skills/buildr/task-finish
+  - id: project-composition-maintenance
+    assetIdentity: buildr:skill:project-composition-maintenance
+    sourceIdentity: package:skills/buildr/project-composition-maintenance
+    source: buildr
+    path: buildr/project-composition-maintenance
+    description: 梳理或维护项目由哪些服务和代码库组成，或日常开发新增、替换、停用参与项目的服务时使用；更新现有组成登记，不表达服务之间的依赖。
+    enabled: true
+    required: false
+    state: installed
+    runtimePath: project-composition-maintenance
+    resource: resources/workspace/skills/buildr/project-composition-maintenance
+  - id: current-knowledge-maintenance
+    assetIdentity: buildr:skill:current-knowledge-maintenance
+    sourceIdentity: package:skills/buildr/current-knowledge-maintenance
+    source: buildr
+    path: buildr/current-knowledge-maintenance
+    description: 建设、更新或核对长期项目知识、代码地图与术语表时使用；普通项目问答不写资料。
+    enabled: true
+    required: false
+    state: installed
+    runtimePath: current-knowledge-maintenance
+    provides:
+      - capability: buildr.current-knowledge-maintenance
+        version: 4
+      - capability: buildr.terminology-governance
+        version: 1
+    resource: resources/workspace/skills/buildr/current-knowledge-maintenance
+  - id: git-operations
+    assetIdentity: buildr:skill:git-operations
+    sourceIdentity: package:skills/buildr/git-operations
+    source: buildr
+    path: buildr/git-operations
+    description: 执行已明确仓库、操作和目标的 Git 操作，核对授权、改动归属及结果；不代选策略。
+    enabled: true
+    required: false
+    state: installed
+    runtimePath: git-operations
+    provides:
+      - capability: buildr.git-operations
+        version: 1
+    resource: resources/workspace/skills/buildr/git-operations
+  - id: openspec-explore
+    assetIdentity: buildr:skill:openspec-explore
+    sourceIdentity: package:skills/openspec/openspec-explore
+    source: openspec
+    path: openspec/openspec-explore
+    description: 探索想法、调查问题或澄清需求时使用；只思考和梳理，不实现代码。
+    enabled: true
+    required: false
+    state: installed
+    runtimePath: openspec-explore
+    resource: resources/workspace/skills/openspec/openspec-explore
+  - id: openspec-propose
+    assetIdentity: buildr:skill:openspec-propose
+    sourceIdentity: package:skills/openspec/openspec-propose
+    source: openspec
+    path: openspec/openspec-propose
+    description: 用户要快速创建完整 OpenSpec change 提案、设计、规格和任务时使用。
+    enabled: true
+    required: false
+    state: installed
+    runtimePath: openspec-propose
+    resource: resources/workspace/skills/openspec/openspec-propose
+  - id: openspec-update-change
+    assetIdentity: buildr:skill:openspec-update-change
+    sourceIdentity: package:skills/openspec/openspec-update-change
+    source: openspec
+    path: openspec/openspec-update-change
+    description: 用户要修订既有 OpenSpec change 的 proposal、design、specs 或 tasks，且不进入代码实现时使用。
+    enabled: true
+    required: false
+    state: installed
+    runtimePath: openspec-update-change
+    resource: resources/workspace/skills/openspec/openspec-update-change
+  - id: openspec-apply-change
+    assetIdentity: buildr:skill:openspec-apply-change
+    sourceIdentity: package:skills/openspec/openspec-apply-change
+    source: openspec
+    path: openspec/openspec-apply-change
+    description: 用户要开始或继续实现某个 OpenSpec change 的任务时使用。
+    enabled: true
+    required: false
+    state: installed
+    runtimePath: openspec-apply-change
+    resource: resources/workspace/skills/openspec/openspec-apply-change
+  - id: openspec-sync-specs
+    assetIdentity: buildr:skill:openspec-sync-specs
+    sourceIdentity: package:skills/openspec/openspec-sync-specs
+    source: openspec
+    path: openspec/openspec-sync-specs
+    description: 用户要把 change 中的 delta specs 同步到主 specs，但不归档 change 时使用。
+    enabled: true
+    required: false
+    state: installed
+    runtimePath: openspec-sync-specs
+    resource: resources/workspace/skills/openspec/openspec-sync-specs
+  - id: openspec-archive-change
+    assetIdentity: buildr:skill:openspec-archive-change
+    sourceIdentity: package:skills/openspec/openspec-archive-change
+    source: openspec
+    path: openspec/openspec-archive-change
+    description: 用户明确要归档已完成 OpenSpec change 时使用。
+    enabled: true
+    required: false
+    state: installed
+    runtimePath: openspec-archive-change
+    resource: resources/workspace/skills/openspec/openspec-archive-change
+  - id: openspec-contract-guard
+    assetIdentity: buildr:skill:openspec-contract-guard
+    sourceIdentity: package:skills/buildr/openspec-contract-guard
+    source: buildr
+    path: buildr/openspec-contract-guard
+    description: 使用 OpenSpec 时核对相关变更冲突、明确归档范围或检查中断恢复现场；只补充上游未覆盖的 Buildr 边界。
+    enabled: true
+    required: false
+    state: installed
+    runtimePath: openspec-contract-guard
+    resource: resources/workspace/skills/buildr/openspec-contract-guard
+  - id: cindy-contribute
+    path: cindy-contribute
+    description: 为官方 makecindy/cindy 准备或发布 Pull Request 和 Issue。适用于从个人 fork 提取贡献、整理可复现的 Bug 或功能建议，以及在首次发布官方 PR 前做独立评审并核对 DCO、验证结果和发布内容。也适用于通过通用 PR 入口发往官方仓库。
+    assetIdentity: workspace:5caa9bcf-7548-422d-ae36-509e29ddaf6a:skill:cindy-contribute
+    sourceIdentity: workspace:5caa9bcf-7548-422d-ae36-509e29ddaf6a:cindy-contribute
+  - id: sync-cindy-dev
+    path: sync-cindy-dev
+    description: 在本机 Cindy 开发项目提出、设计或实现新增功能及现有能力扩展时使用，即使本轮只讨论方案。先抓官方 makecindy/cindy 的 main，固定提交并按用户场景、行为和测试排查重复实现。也用于授权后将官方更新完整同步到 Mac Mini 的 dev。
+    assetIdentity: workspace:5caa9bcf-7548-422d-ae36-509e29ddaf6a:skill:sync-cindy-dev
+    sourceIdentity: workspace:5caa9bcf-7548-422d-ae36-509e29ddaf6a:sync-cindy-dev
+  - id: independent-pr-review
+    path: independent-pr-review
+    description: 在发布 PR 前委托独立智能体审查完整改动，按需求、方案、实现和验证找反例，并按风险深入安全、兼容性、效率和性能。
+    assetIdentity: workspace:5caa9bcf-7548-422d-ae36-509e29ddaf6a:skill:independent-pr-review
+    sourceIdentity: workspace:5caa9bcf-7548-422d-ae36-509e29ddaf6a:independent-pr-review
+  - id: pr-terminal-cleanup
+    path: pr-terminal-cleanup
+    description: 收尾本工作区已合并或关闭的 GitHub PR，核对后停止对应跟进自动化、更新卡片，并检查分支和工作树是否可清理。适用于 PR 后台收到终态事件，也适用于用户主动要求收尾。
+    assetIdentity: workspace:5caa9bcf-7548-422d-ae36-509e29ddaf6a:skill:pr-terminal-cleanup
+    sourceIdentity: workspace:5caa9bcf-7548-422d-ae36-509e29ddaf6a:pr-terminal-cleanup
+contracts:
+  - id: buildr.git-operations
+    version: 1
+    path: contracts/buildr/git-operations/v1.md
+    description: 为已选定的单次 Git Operation 提供授权、安全边界、前后 identity 与最小结果。
+    resource: resources/workspace/skills/contracts/buildr/git-operations/v1.md
+  - id: buildr.git-worktree-provider
+    version: 1
+    path: contracts/buildr/git-worktree-provider/v1.md
+    description: 管理 Task 的 Git worktree 并返回窄 Git provider evidence。
+    resource: resources/workspace/skills/contracts/buildr/git-worktree-provider/v1.md
+  - id: buildr.task-record
+    version: 4
+    path: contracts/buildr/task-record/v4.md
+    description: 管理主工作空间中的任务说明、顶层事实及本机复盘文档摘要与决定状态。
+    resource: resources/workspace/skills/contracts/buildr/task-record/v4.md
+  - id: buildr.task-review
+    version: 2
+    path: contracts/buildr/task-review/v2.md
+    description: 对正式 Task 的实际方案或完成结果执行可选语义审查，维护两类当前结果及完整审查历史。
+    resource: resources/workspace/skills/contracts/buildr/task-review/v2.md
+  - id: buildr.task-verification
+    version: 4
+    path: contracts/buildr/task-verification/v4.md
+    description: 依据项目测试登记选择并执行检查，保存已有正式任务的验证报告；测试登记由 project-testing 维护。
+    resource: resources/workspace/skills/contracts/buildr/task-verification/v4.md
+  - id: buildr.task-finish
+    version: 1
+    path: contracts/buildr/task-finish/v1.md
+    description: 由智能体依据真实现场组合已有工具完成成果交付、已有任务结果登记与安全善后。
+    resource: resources/workspace/skills/contracts/buildr/task-finish/v1.md
+  - id: buildr.terminology-governance
+    version: 1
+    path: contracts/buildr/terminology-governance/v1.md
+    description: 调查、对齐并维护 Project 与 Service 的 canonical terminology。
+    resource: resources/workspace/skills/contracts/buildr/terminology-governance/v1.md
+  - id: buildr.current-knowledge-maintenance
+    version: 3
+    path: contracts/buildr/current-knowledge-maintenance/v3.md
+    description: 按明确范围建设、检查与维护代码地图、技术图和解释文档。
+    resource: resources/workspace/skills/contracts/buildr/current-knowledge-maintenance/v3.md
+  - id: buildr.current-knowledge-maintenance
+    version: 4
+    path: contracts/buildr/current-knowledge-maintenance/v4.md
+    description: 按明确范围建设、检查与维护代码地图、技术图和解释文档，不维护变更说明文件。
+    resource: resources/workspace/skills/contracts/buildr/current-knowledge-maintenance/v4.md
+bindings:
+  - capability: buildr.git-operations
+    version: 1
+    provider: git-operations
+  - capability: buildr.git-worktree-provider
+    version: 1
+    provider: task-worktree
+  - capability: buildr.task-record
+    version: 4
+    provider: task-manager
+  - capability: buildr.task-review
+    version: 2
+    provider: task-review
+  - capability: buildr.task-verification
+    version: 4
+    provider: project-verification
+  - capability: buildr.task-finish
+    version: 1
+    provider: task-finish
+  - capability: buildr.terminology-governance
+    version: 1
+    provider: current-knowledge-maintenance
+  - capability: buildr.current-knowledge-maintenance
+    version: 4
+    provider: current-knowledge-maintenance

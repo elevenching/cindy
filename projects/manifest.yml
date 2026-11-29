@@ -1,0 +1,17 @@
+schemaVersion: buildr.projects/v3
+projects:
+  cindy:
+    serviceIds:
+      - c524b8ad-d122-46e7-8bd8-094669fb7a22
+      - bb401603-273d-476d-86c1-5369b9dc0457
+      - b152eb1f-04f6-4206-92b2-640088c31674
+      - 1a4b2c26-96e8-409f-855e-7de7968bb56e
+      - 01a1aa32-8d18-47cf-b7a4-32c8c8a0ecc7
+    id: fd3d6550-ee3c-4a29-91cb-fb90310a4dc9
+    workspaceId: 5caa9bcf-7548-422d-ae36-509e29ddaf6a
+    code: cindy
+    name: Cindy
+    description: Cindy 跨端 AI 助手客户端（Desktop、Mobile、Host、Web 与共享核心包）
+    source:
+      type: workspace
+      path: projects/cindy

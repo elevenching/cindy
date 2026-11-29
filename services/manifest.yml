@@ -1,0 +1,57 @@
+schemaVersion: buildr.services/v3
+services:
+  desktop:
+    id: c524b8ad-d122-46e7-8bd8-094669fb7a22
+    workspaceId: 5caa9bcf-7548-422d-ae36-509e29ddaf6a
+    code: desktop
+    name: Cindy Desktop
+    description: Electron 桌面端主进程、渲染进程、preload 与本地数据库
+    type: service
+    repositoryId: 0a1acda7-754a-4bb6-8366-738ab7d7c3f7
+    modulePath: apps/desktop
+    legacyRefs:
+      - cindy/desktop
+  mobile:
+    id: bb401603-273d-476d-86c1-5369b9dc0457
+    workspaceId: 5caa9bcf-7548-422d-ae36-509e29ddaf6a
+    code: mobile
+    name: Cindy Mobile
+    description: Expo / React Native 手机端（iOS / Android）
+    type: service
+    repositoryId: 0a1acda7-754a-4bb6-8366-738ab7d7c3f7
+    modulePath: apps/mobile
+    legacyRefs:
+      - cindy/mobile
+  host:
+    id: b152eb1f-04f6-4206-92b2-640088c31674
+    workspaceId: 5caa9bcf-7548-422d-ae36-509e29ddaf6a
+    code: host
+    name: Cindy Host
+    description: Node Host 后台常驻与远程被控服务
+    type: service
+    repositoryId: 0a1acda7-754a-4bb6-8366-738ab7d7c3f7
+    modulePath: apps/host
+    legacyRefs:
+      - cindy/host
+  maker-core:
+    id: 1a4b2c26-96e8-409f-855e-7de7968bb56e
+    workspaceId: 5caa9bcf-7548-422d-ae36-509e29ddaf6a
+    code: maker-core
+    name: Maker Core
+    description: 共享 Agent 编排、提示词、工具与 ACP 引擎核心包
+    type: service
+    repositoryId: 0a1acda7-754a-4bb6-8366-738ab7d7c3f7
+    modulePath: packages/maker-core
+    legacyRefs:
+      - cindy/maker-core
+  web:
+    id: 01a1aa32-8d18-47cf-b7a4-32c8c8a0ecc7
+    workspaceId: 5caa9bcf-7548-422d-ae36-509e29ddaf6a
+    code: web
+    name: Cindy Web
+    description: Web 端应用
+    type: service
+    repositoryId: 0a1acda7-754a-4bb6-8366-738ab7d7c3f7
+    modulePath: apps/web
+    legacyRefs:
+      - cindy/web

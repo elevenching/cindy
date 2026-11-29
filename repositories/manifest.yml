@@ -1,0 +1,15 @@
+schemaVersion: buildr.repositories/v1
+repositories:
+  cindy:
+    id: 0a1acda7-754a-4bb6-8366-738ab7d7c3f7
+    workspaceId: 5caa9bcf-7548-422d-ae36-509e29ddaf6a
+    code: cindy
+    name: Cindy
+    description: Cindy 客户端仓库（个人 fork origin/dev 日用，upstream 跟踪官方 makecindy/cindy）
+    source:
+      type: git
+      path: .
+      git:
+        url: https://github.com/elevenching/cindy.git
+        remote: origin
+        integrationBranch: dev

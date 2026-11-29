@@ -1,0 +1,6 @@
+schemaVersion: buildr.workspace/v1
+id: 5caa9bcf-7548-422d-ae36-509e29ddaf6a
+name: Cindy
+description: 与智能体共同工作的本机目录。
+kind: organization
+profile: team
