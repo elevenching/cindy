@@ -1,10 +1,12 @@
 import { useLayoutEffect, useMemo, useRef } from 'react';
 import { mountPage, subscription } from '../../ui-page/harness';
+import wallpaper from '../../../src/renderer/assets/wallpapers/cindy-window.webp';
 import { MessageStream } from '../../../src/renderer/components/chat/MessageStream';
 import { TopRightChipStack, TopRightChipStackProvider } from '../../../src/renderer/components/chat/TopRightChipStack';
 import type { TurnClockConfig } from '../../../src/renderer/components/chat/TurnClockContext';
 import type { TurnExecutionContext } from '../../../src/renderer/components/chat/turnHeaderModel';
 import type { ChatMessage } from '../../../src/renderer/lib/makerChatStore';
+import { useWallpaperBackground } from '../../../src/renderer/hooks/useWallpaperBackground';
 import type { PluginEngineView } from '../../../src/shared/pluginEngines';
 
 const BASE_MS = Date.parse('2026-11-30T10:00:00.000Z');
@@ -174,6 +176,12 @@ function makeCompletedMultiTurnMessages(): ChatMessage[] {
 }
 
 function Fixture({ caseName }: { caseName: string }) {
+  useWallpaperBackground({
+    background: caseName === 'wallpaper' ? `url("${wallpaper}")` : undefined,
+    visibility: 0.35,
+    blur: 0,
+    reducedMotion: true,
+  });
   const isCompleted = caseName === 'completed-multi';
   const isLongPrompt = caseName === 'long-prompt';
   const isNarrow = caseName === 'narrow';
@@ -207,7 +215,7 @@ function Fixture({ caseName }: { caseName: string }) {
         ref={containerRef}
         tabIndex={-1}
         data-ui-page-subject
-        className="relative h-screen w-screen overflow-hidden bg-[hsl(var(--content-area))] text-foreground"
+        className="app-wallpaper-surface relative h-screen w-screen overflow-hidden bg-[hsl(var(--content-area))] text-foreground"
       >
         <MessageStream
           sessionId={`sticky-${caseName}`}

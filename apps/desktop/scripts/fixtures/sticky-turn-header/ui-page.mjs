@@ -15,6 +15,12 @@ export default {
     default: {
       about: 'Active running turn scrolled past the prompt pins user bubble and live HH:MM:SS status row at top',
     },
+    'translucent-content': {
+      about: 'A translucent content area cannot make scrolled text visible through the pinned header',
+    },
+    wallpaper: {
+      about: 'The pinned header covers scrolled text without moving the message viewport when wallpaper is enabled',
+    },
     'long-prompt': {
       about: 'Long active user instruction collapses to two lines in the sticky header and toggles expand/collapse',
     },
@@ -42,8 +48,19 @@ export default {
       return;
     }
 
+    if (ui.case === 'translucent-content') {
+      await page.evaluate(() => {
+        document.documentElement.style.setProperty('--content-area', 'var(--surface-hsl) / 0.5');
+      });
+    }
+    if (ui.case === 'wallpaper') {
+      await page.locator('html[data-wallpaper-active="true"]').waitFor({ state: 'attached' });
+    }
+
+    const scrollContainer = page.locator('[data-scroll-container]');
+
     // Scroll down past the active user message so StickyTurnHeader engages.
-    const scrolled = await page.locator('[data-scroll-container]').evaluate((el) => {
+    const scrolled = await scrollContainer.evaluate((el) => {
       const targetTop = Math.min(360, Math.max(0, el.scrollHeight - el.clientHeight));
       el.scrollTop = targetTop;
       el.dispatchEvent(new Event('scroll'));
@@ -53,6 +70,22 @@ export default {
 
     const sticky = page.locator('[data-sticky-turn-header]');
     await sticky.waitFor({ state: 'visible' });
+    // Electron UI regression: reading the real CSS fill catches text showing
+    // through the header, which the existing presence and text checks miss.
+    const backgroundAlpha = await sticky.evaluate((el) => {
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = 1;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = getComputedStyle(el).backgroundColor;
+      ctx.fillRect(0, 0, 1, 1);
+      return ctx.getImageData(0, 0, 1, 1).data[3];
+    });
+    assert.equal(backgroundAlpha, 255, 'the pinned header must cover the text scrolling behind it');
+    const box = await sticky.boundingBox();
+    const viewport = await scrollContainer.boundingBox();
+    assert.ok(box && viewport && box.y === viewport.y && box.height > 40,
+      'the pinned header must overlay the top of the message viewport');
+
     const stickyText = (await sticky.textContent()) ?? '';
     assert.ok(stickyText.includes('Antigravity'));
     assert.ok(stickyText.includes('Google AI / Orchestrator (Neon)'));
@@ -74,9 +107,6 @@ export default {
     // Verify PrevMessageJumpChip does not duplicate or overlap the pinned active user turn.
     assert.equal(await page.locator('[data-top-right-chip-stack] button').count(), 0);
 
-    // Check horizontal alignment consistency against the content column.
-    const box = await sticky.boundingBox();
-    assert.ok(box && box.y >= 0 && box.height > 40);
     await ui.capture('sticky-scrolled');
   },
 };
