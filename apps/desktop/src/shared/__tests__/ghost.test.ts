@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { resolveGhostWorkspaceWebPage } from '../ghostWorkspaceWeb';
+import {
+  ghostWorkspaceWebBotGuestKey,
+  ghostWorkspaceWebSessionGuestKey,
+  resolveGhostWorkspaceWebPage,
+  workspaceWebGuestKey,
+} from '../ghostWorkspaceWeb';
 import { validateGhostManifest as validateProtocolManifest, validateStoredGhostManifest as validateStoredProtocolManifest, type GhostHostUi } from '@cindy/plugin-protocol';
 
 // 测试价值：validateGhostManifest 的主视图图标提示须在安装解析后保留，
@@ -5558,4 +5563,25 @@ it('binds workspace web consent to the exact declared loopback origin in both ma
   expect(resolveGhostWorkspaceWebPage(origin, { workspaceId: 'a', path: '/workspaces/a/overview' }))
     .toEqual({ workspaceId: 'a', url: origin + '/workspaces/a/overview' });
   expect(resolveGhostWorkspaceWebPage(origin, { workspaceId: 'a', path: '//example.com' })).toBeNull();
+});
+
+// 测试价值
+// - 生产入口与可观察结果:workspaceWebGuestKey / ghostWorkspaceWebBotGuestKey，决定整页与右栏工作空间网页如何隔离访客实例。
+// - Bug / 规则依据:protocol-compatibility/plugin-workspace-web；旧逻辑把 workspaceId=null 在 sidebar 一律判作无关联，且不按伙伴隔离。
+// - 现有覆盖缺口:既有用例只验证 URL 与路径解析，不覆盖伙伴 guestKey 与 mode 分流。
+// - 最小失败输入:workspaceId=null + guestKey='bot:cindy' 在 mode='sidebar' 下。
+// - tier:unit(纯函数矩阵)。
+it('derives workspace web guest keys per workspace, main catalog, companion and local session', () => {
+  const catalog = { workspaceId: null, url: 'http://127.0.0.1:4458/?catalog=1' };
+  const workspace = { workspaceId: 'ws-1', url: 'http://127.0.0.1:4458/workspaces/ws-1/tasks' };
+  const botKey = ghostWorkspaceWebBotGuestKey('cindy-default');
+  const sessionKey = ghostWorkspaceWebSessionGuestKey('dialogue-1');
+  expect(botKey).toBe('bot:cindy-default');
+  expect(sessionKey).toBe('session:dialogue-1');
+  expect(workspaceWebGuestKey(null, 'sidebar')).toBeNull();
+  expect(workspaceWebGuestKey(catalog, 'main')).toBe(catalog.url);
+  expect(workspaceWebGuestKey(catalog, 'sidebar')).toBeNull();
+  expect(workspaceWebGuestKey(workspace, 'sidebar')).toBe('ws-1');
+  expect(workspaceWebGuestKey({ ...catalog, guestKey: botKey }, 'sidebar')).toBe(botKey);
+  expect(workspaceWebGuestKey({ ...catalog, guestKey: sessionKey }, 'sidebar')).toBe(sessionKey);
 });

@@ -1,4 +1,4 @@
-import { LOCAL_PROJECT_DRAFT_SIDEBAR_PREFIX, approvedGhostWorkspaceWebOrigin, isGhostWorkspaceWebUrl, resolveGhostWorkspaceWebPage } from '../../shared/ghostWorkspaceWeb.js';
+import { LOCAL_PROJECT_DRAFT_SIDEBAR_PREFIX, approvedGhostWorkspaceWebOrigin, isGhostWorkspaceWebUrl } from '../../shared/ghostWorkspaceWeb.js';
 import { installBundledPluginTheme } from './bundledPluginTheme.js';
 import { assertConfirmedGhostUninstallOwner, readConfirmedGhostUninstall } from './confirmedGhostUninstall.js';
 import type { ConfirmedGhostUninstall } from '../../shared/ghost.js';
@@ -701,7 +701,8 @@ import {
   resolveBetterSqliteNativeBinding,
 } from '../localDb/betterSqliteFactory.js';
 import { getGhostGrantConfirmBridge } from './ghostGrantConfirmBridge.js';
-import { getSessionFsSnapshot, getSessionRowSnapshot } from '../localDb/ipc/sessions.js';
+import { getCanonicalBotIdForSession, getSessionFsSnapshot, getSessionRowSnapshot } from '../localDb/ipc/sessions.js';
+import { resolveWorkspaceWebForSession } from './workspaceWebResolve.js';
 import { getTeamByWorkerSession } from '../localDb/orcaTeamStore.js';
 import { getDirDepositVault, getSaveDepositVault, isPathInsideDir } from './dirDeposit.js';
 import { readInstalledGhostManifestSnapshot } from '../installedGhostManifest.js';
@@ -11232,20 +11233,18 @@ export function registerGhostIpc(): void {
       return !!ghost && isDataOwnerBroadcastScopeCurrent(scope) &&
         approvedGhostWorkspaceWebOrigin(ghost) === origin && ghostInstallApprovalToken(ghost.approval) === approval;
     };
-    const draftPath = typeof sessionId === 'string' && sessionId.startsWith(LOCAL_PROJECT_DRAFT_SIDEBAR_PREFIX)
-      ? sessionId.slice(LOCAL_PROJECT_DRAFT_SIDEBAR_PREFIX.length) : null;
-    const row = typeof sessionId === 'string' && draftPath === null ? await getSessionFsSnapshot(sessionId) : null;
-    if (!current()) return null;
-    const localPath = draftPath ?? (row && !row.remoteHostId ? row.workingDir : null);
-    const workdir = localPath && path.isAbsolute(localPath) && !localPath.includes('\0') &&
-      !isGhostDisabledForWorkdir(instanceId, localPath) ? localPath : null;
-    const result = await getGhostNodeRuntimeBroker().handleRequest(instanceId, {
-      type: 'node-request',
-      method: 'workspaceWeb.resolve',
-      params: { workdir },
-      timeoutMs: 10000,
+    return resolveWorkspaceWebForSession(instanceId, origin, sessionId, {
+      getSessionFsSnapshot,
+      getCanonicalBotIdForSession,
+      isGhostDisabledForWorkdir,
+      isCurrent: current,
+      resolveViaWorker: (workdir) => getGhostNodeRuntimeBroker().handleRequest(instanceId, {
+        type: 'node-request',
+        method: 'workspaceWeb.resolve',
+        params: { workdir },
+        timeoutMs: 10000,
+      }),
     });
-    return current() && result.ok ? resolveGhostWorkspaceWebPage(origin, result.result) : null;
   });
   ipcMain.handle(GHOST_COMPOSER_LIST_CHANNEL, createGhostComposerListHandler({
     list: availableGhosts,

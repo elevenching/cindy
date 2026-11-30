@@ -14,8 +14,12 @@ import { pluginSourceTooltip } from '@cindy/maker-shared/mcp-apps';
  * 数据由 globalTabs 的 reconcile 处理,本模块只负责渲染。
  */
 
+import { useContext } from 'react';
 import { Puzzle } from 'lucide-react';
 import { PluginUiView } from '@/cindy-brain/PluginUiView';
+import { useBotProfiles } from '@/features/bots/botStore';
+import { canonicalBotSession, findBotProfileForSession } from '@/features/bots/botSessionOwners';
+import { DetachedBotMenuOwnerContext } from '../../botMenuOwnerContext';
 import { getApprovedGhostHostUi } from '../../../../../shared/ghost';
 import type { TFunction } from 'i18next';
 
@@ -70,16 +74,25 @@ function PluginViewTabPillIcon({ state }: { state: PluginViewTabState }) {
 function PluginViewBody({ state, ctx, active, shellVisible }: TabKindBodyProps<PluginViewTabState>) {
   const ghost = useInstalledGhostByInstance(state.instanceId);
   const runtimeState = useGhostRuntimeState(state.instanceId);
+  const bots = useBotProfiles();
+  const detachedOwner = useContext(DetachedBotMenuOwnerContext);
   // 停用 / 卸载的瞬间投影层已把页签隐藏,这里只兜住收起前的一两帧。
   if (!ghost || ghost.enabled === false) return null;
   if (state.resourceViewId) return <PluginUiView chrome="panel" sizing="fill" ghost={ghost} viewId={state.resourceViewId} sessionId={null} input={state.resourceInput} />;
   if (effectivePluginView(state, ghost) === 'main' && approvedGhostWorkspaceWebOrigin(ghost)) {
     const localSessionId = !ctx.remoteHostId && ctx.deviceLinkDeviceId === null ? ctx.sessionId || null : null;
+    const bot = localSessionId ? findBotProfileForSession(bots, localSessionId) : undefined;
+    const isCanonicalBot = Boolean(
+      (bot && canonicalBotSession(bot)?.id === localSessionId) ||
+      (detachedOwner && detachedOwner.sessionId === localSessionId && detachedOwner.canonical),
+    );
     return <GhostWorkspaceWebBody
       key={ghostInstallApprovalToken(ghost.approval) ?? state.instanceId}
       instanceId={state.instanceId}
       sessionId={localSessionId}
-      directoryKey={ctx.workdir}
+      directoryKey={isCanonicalBot ? undefined : ctx.workdir}
+      tabId={ctx.tabId}
+      retainedTabIds={ctx.retainedWorkspaceTabIds}
       mode="sidebar"
       visible={active !== false && shellVisible !== false}
     />;

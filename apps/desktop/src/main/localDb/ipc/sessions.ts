@@ -946,7 +946,7 @@ export { getSessionRowSnapshot, getSessionRowSnapshotStrict, type SessionRowSnap
  * 由它映射派生)、plan 开关、远程工作区标记。失败 swallow 返 null(调用方按
  * 「会话不存在」拒绝写入,不抛)。
  */
-export { getSessionFsSnapshot } from '../sessionFsSnapshot.js';
+export { getCanonicalBotIdForSession, getSessionFsSnapshot } from '../sessionFsSnapshot.js';
 
 export async function touchSessionActivityInDb(
   id: string,

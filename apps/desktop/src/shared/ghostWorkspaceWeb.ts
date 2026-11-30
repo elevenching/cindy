@@ -8,6 +8,26 @@ export const GHOST_WORKSPACE_WEB_PARTITION = 'cindy-workspace-web:';
 export interface GhostWorkspaceWebPage {
   workspaceId: string | null;
   url: string;
+  /** Host-owned isolation key for non-workspace local scopes (e.g. a companion or dialogue Buildr home page). */
+  guestKey?: string;
+}
+
+export function ghostWorkspaceWebBotGuestKey(botId: string): string {
+  return `bot:${botId}`;
+}
+
+export function ghostWorkspaceWebSessionGuestKey(sessionId: string): string {
+  return `session:${sessionId}`;
+}
+
+export function workspaceWebGuestKey(
+  page: GhostWorkspaceWebPage | null | undefined,
+  mode: 'main' | 'sidebar',
+): string | null {
+  if (!page) return null;
+  if (page.guestKey) return page.guestKey;
+  if (page.workspaceId !== null) return page.workspaceId;
+  return mode === 'main' ? page.url : null;
 }
 
 export function approvedGhostWorkspaceWebOrigin(ghost: InstalledGhost | null | undefined): string | null {

@@ -107,6 +107,8 @@ export interface TabKindHostContext {
   patchState: (patch: unknown) => void;
   onVisibilityChange: (visible: boolean) => void;
   setCloseInterceptor: (interceptor: TabCloseInterceptor | null) => () => void;
+  /** Tab IDs still alive for the shared workspace-web host in this window. */
+  retainedWorkspaceTabIds?: ReadonlySet<string>;
 }
 
 export interface TabKindBodyProps<TState = unknown> {

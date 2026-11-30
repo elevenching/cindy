@@ -1063,6 +1063,7 @@ interface PluginBodyHostProps {
   workdir: string;
   remoteHostId: string | null;
   deviceLinkDeviceId?: string | null;
+  retainedWorkspaceTabIds?: ReadonlySet<string>;
   shellVisible: boolean;
   t: ReturnType<typeof useTranslation>['t'];
 }
@@ -1083,6 +1084,7 @@ function PluginBodyHost({
   workdir,
   remoteHostId,
   deviceLinkDeviceId,
+  retainedWorkspaceTabIds,
   shellVisible,
   t,
 }: PluginBodyHostProps) {
@@ -1101,6 +1103,7 @@ function PluginBodyHost({
       workdir,
       remoteHostId,
       deviceLinkDeviceId,
+      retainedWorkspaceTabIds,
       patchState: (patch: unknown) => {
         if (!sessionId) return;
         void patchTabState(sessionId, tab.id, (current) => {
@@ -1126,7 +1129,7 @@ function PluginBodyHost({
       },
       setCloseInterceptor: (interceptor) => setTabCloseInterceptor(tab.id, interceptor),
     }),
-    [sessionId, workdir, remoteHostId, deviceLinkDeviceId, tab.id],
+    [sessionId, workdir, remoteHostId, deviceLinkDeviceId, retainedWorkspaceTabIds, tab.id],
   );
 
   // active 切换:走 effect 通知 plugin(plugin 自己内部用 ctx.onVisibilityChange

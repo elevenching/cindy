@@ -2380,8 +2380,10 @@ describe('RightSidebarShell 全局页签跨任务存活', () => {
   const bodyKey = (props: TabKindBodyProps) =>
     (props.state as { instanceId?: string } | null)?.instanceId ?? props.ctx.tabId;
 
+  const lastRetainedWorkspaceTabIds = new Map<string, ReadonlySet<string> | undefined>();
   function LifecycleBody(props: TabKindBodyProps) {
     const key = bodyKey(props);
+    lastRetainedWorkspaceTabIds.set(key, props.ctx.retainedWorkspaceTabIds);
     useEffect(() => {
       bump(lifecycle.mounted, key);
       return () => {
@@ -2427,6 +2429,7 @@ describe('RightSidebarShell 全局页签跨任务存活', () => {
     rsbNativePopupEventListeners = [];
     lifecycle.mounted.clear();
     lifecycle.unmounted.clear();
+    lastRetainedWorkspaceTabIds.clear();
     tabsIpc = makeRightSidebarTabsIpc();
     installElectronApi(tabsIpc);
     installedGhostsMock.list = ['alpha', 'beta'].map((id) => ({
@@ -2545,6 +2548,61 @@ describe('RightSidebarShell 全局页签跨任务存活', () => {
     rerender(renderShell('task-a'));
     expect(screen.getByTestId('body-buildr-workspace')).toBe(body);
     expect([mounted('buildr-workspace'), unmounted('buildr-workspace')]).toEqual([1, 0]);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果:RightSidebarShell + useRetainedBrowserTabHosts；可观察的是两个会话都
+  //   打开 Buildr 后，关闭其中一个会话的 Buildr 页签时，共享 Buildr 宿主仍保留挂载且
+  //   retainedWorkspaceTabIds 只剩未关闭的页签；关闭最后一个会话的页签后宿主才卸载。
+  // - Bug / 规则依据:旧版只保留最近一个会话页签，关闭当前会话页签会连带卸载其它伙伴的 Buildr 页面。
+  // - 现有覆盖缺口:既有 Buildr 切换测试不涉及关闭其中一个会话页签。
+  // - 最小失败输入:bot-a 与 bot-b 均打开 buildr-workspace 页签，切到 bot-b 后关闭 buildr-bot-b。
+  // - tier:unit(jsdom)。
+  it('keeps the Buildr host mounted with remaining retainedWorkspaceTabIds when closing one companion tab', async () => {
+    installedGhostsMock.list = [{
+      enabled: true, approval: { state: 'approved', revision: 'r1' },
+      manifest: {
+        id: 'buildr-workspace', name: 'Buildr', sessionContext: true,
+        preview: { hosts: ['127.0.0.1'] }, node: { entry: 'worker.cjs' },
+        mainView: { html: 'page.html', workspaceWeb: 'http://127.0.0.1:4458' },
+      },
+    }];
+    tabsIpc.list.mockImplementation(async ({ sessionId }: { sessionId: string }) => {
+      const tabId = `buildr-${sessionId}`;
+      return {
+        tabs: [{ id: tabId, kind: 'plugin-view', state: { instanceId: 'buildr-workspace', view: 'main' } }],
+        activeTabId: tabId,
+      };
+    });
+
+    const { rerender } = render(renderShell('bot-a'));
+    const body = await screen.findByTestId('body-buildr-workspace');
+    expect([...(lastRetainedWorkspaceTabIds.get('buildr-workspace') ?? [])]).toEqual(['buildr-bot-a']);
+
+    rerender(renderShell('bot-b'));
+    await waitFor(() => {
+      expect([...(lastRetainedWorkspaceTabIds.get('buildr-workspace') ?? [])].sort()).toEqual([
+        'buildr-bot-a',
+        'buildr-bot-b',
+      ]);
+    });
+    expect(screen.getByTestId('body-buildr-workspace')).toBe(body);
+
+    await act(async () => {
+      await closeTab('bot-b', 'buildr-bot-b');
+    });
+    await waitFor(() => {
+      expect([...(lastRetainedWorkspaceTabIds.get('buildr-workspace') ?? [])]).toEqual(['buildr-bot-a']);
+    });
+    expect(screen.getByTestId('body-buildr-workspace')).toBe(body);
+    expect([mounted('buildr-workspace'), unmounted('buildr-workspace')]).toEqual([1, 0]);
+
+    rerender(renderShell('bot-a'));
+    expect(screen.getByTestId('body-buildr-workspace')).toBe(body);
+    await act(async () => {
+      await closeTab('bot-a', 'buildr-bot-a');
+    });
+    await waitFor(() => expect(unmounted('buildr-workspace')).toBe(1));
   });
 
 
