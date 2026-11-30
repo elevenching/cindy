@@ -140,6 +140,7 @@ import { PluginUiComposerActionScope, PluginUiComposerActionStatus, PluginUiSlot
 import { usePluginUiRegions } from '@/cindy-brain/pluginUiVisibility';
 import { PluginUiCompletionBridge, type PluginUiCompletionResult, type PluginUiCompletionRequest } from '@/cindy-brain/PluginUiCompletionBridge';
 import { registerPluginUiDraftEditor } from '@/cindy-brain/pluginUiContext';
+import { WorkbenchTaskLinkMark } from './WorkbenchTaskLinkMark';
 import type { SessionRuntimeProfileProjection, SessionRuntimePendingProjection } from '@/lib/ccAgent.types';
 import {
   ModelSelector,
@@ -2514,6 +2515,11 @@ export function ChatInput({
       GhostCommandDecoration,
       SlashCommandDecoration,
       QuickStartPillMark,
+      WorkbenchTaskLinkMark.configure({ open: href => {
+        void window.electronAPI.openExternal(href).then(result => {
+          if (!result.success) toast.error(t('chat.markdownRenderer.openLinkFailed'));
+        }).catch(() => toast.error(t('chat.markdownRenderer.openLinkFailed')));
+      } }),
     ],
     editorProps: {
       clipboardTextSerializer: (slice) => serializeEditorSlice(editorRef.current, slice),

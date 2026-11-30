@@ -1,4 +1,4 @@
-import { defineConfig, type Plugin } from 'vite';
+import { defineConfig, loadEnv, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -331,15 +331,25 @@ function omitDockPreviewAssetsPlugin(): Plugin {
   };
 }
 
-export default defineConfig(({ command }) => {
+export default defineConfig(({ command, mode }) => {
+  const localEnv = loadEnv(mode, __dirname, 'CINDY_BUILDR_WORKBENCH_PERSONAL_DEV');
+  const personalOptIn = localEnv.CINDY_BUILDR_WORKBENCH_PERSONAL_DEV === '1';
+  const previewOptIn = command === 'serve'
+    && process.env.XDT_ISOLATED === '1' && process.env.CINDY_BUILDR_WORKBENCH === '1';
+  const base = {
+    ...rendererConfig,
+    define: {
+      'import.meta.env.VITE_CINDY_BUILDR_WORKBENCH': JSON.stringify(personalOptIn || previewOptIn ? '1' : '0'),
+    },
+  };
   if (command === 'serve') invalidateStalePrebundleCache();
-  if (command !== 'build') return rendererConfig;
+  if (command !== 'build') return base;
   // 仅 fixtures 生产排除条件(implementation-plan v6.17 允许范围):renderer 现状
   // 不 import 登录 scenario fixtures,此 alias 为防御性兜底——未来任何 renderer
   // 代码引用 '@cindy/auth-client/fixtures',生产构建也只会拿到空 stub
   // (check-login-production-guard.mjs 以 sentinel 扫描产物兜底)。
   return {
-    ...rendererConfig,
+    ...base,
     plugins: [
       ...rendererConfig.plugins,
       ...(['darwin', 'mas'].includes(requestedTargetPlatform())

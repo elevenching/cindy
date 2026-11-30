@@ -112,8 +112,12 @@ import {
 } from '../cindy-brain/index.js';
 import { listPluginTargetCandidates, resolvePluginSessionTarget, resolvePluginTargetSession } from './pluginTargetCandidates.js';
 import { assertPluginObservableTask, listPluginObserveTasks } from './pluginObserveTasks.js';
-import { openPluginSession } from './pluginSessionNavigation.js';
-import { selectSessionWithCount } from '../localDb/sessionQueries.js';
+import { openPluginSession, readPluginSession, workbenchSessionWorkspaceName, type SessionLookupPorts } from './pluginSessionNavigation.js';
+import { startBuildrWorkbenchBridge } from './buildrWorkbenchBridge.js';
+import { appendBuildrWorkbenchDraft } from '../mcp-apps/hostUi.js';
+import { selectSessionWithCount, selectSessionsByIds } from '../localDb/sessionQueries.js';
+import { listProjectAliases } from '../localDb/ipc/projectAliasesCore.js';
+import { parseHostProjectAliasesSnapshot, PROJECT_ALIASES_GET_CHANNEL, type HostProjectAliasesSnapshot } from '@cindy/maker-shared/project-alias-sync';
 import { createPluginCompanionHost } from './pluginCompanionHost.js';
 import { createPluginTargetStore } from './pluginTargetStore.js';
 import { collectPluginAttachmentPayloadTexts, withPluginMessageAttachments } from '../cindy-media/pluginMessageAttachments.js';
@@ -16206,6 +16210,18 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     }
   };
   setPluginTaskHandler(handlePluginTask);
+  const sessionNavigationPorts: SessionLookupPorts = {
+    selfDeviceId: getSelfDeviceId,
+    closeEpoch: getRemoteLinkCloseEpoch,
+    readLocal: async id => {
+      const snapshot = getCurrentDbClientSnapshot();
+      if (!snapshot) throw new Error('HOST_NOT_READY');
+      return selectSessionWithCount(snapshot.client.drizzle, id);
+    },
+    readRemote: (device, id, preSend) => invokeBotPeer(device, 'local-db:sessions:get', [id], {
+      preSend, noResultCache: true,
+    }),
+  };
   setPluginObserveAdapter({
     projectTasks: listPluginObserveTasks,
     openTask: async (taskId, guard) => {
@@ -16214,18 +16230,89 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       openMainWindowSession(taskId, { focus: 'if-active' });
     },
     openSession: (sessionId, deviceId, guard) => openPluginSession({
-      selfDeviceId: getSelfDeviceId,
-      closeEpoch: getRemoteLinkCloseEpoch,
-      readLocal: async id => {
-        const snapshot = getCurrentDbClientSnapshot();
-        if (!snapshot) throw new Error('HOST_NOT_READY');
-        return selectSessionWithCount(snapshot.client.drizzle, id);
-      },
-      readRemote: (device, id, preSend) => invokeBotPeer(device, 'local-db:sessions:get', [id], {
-        preSend, noResultCache: true,
-      }),
+      ...sessionNavigationPorts,
       navigate: (id, device) => openMainWindowSession(id, { focus: 'if-active', deviceId: device }),
     }, sessionId, deviceId, guard),
+  });
+
+  function workbenchOwner() {
+    const snapshot = getCurrentDbClientSnapshot();
+    if (!snapshot || !getDeepLinkMainWindow() || isAppSessionBoundaryPending()) throw new Error('HOST_NOT_READY');
+    return { snapshot, assertCurrent: () => {
+      if (getCurrentDbClientSnapshot() !== snapshot || isAppSessionBoundaryPending()) throw new Error('PERMISSION_DENIED');
+    } };
+  }
+  const workbenchBuddyIsLocal = (id: string) => companionHomes.isHomeHere(id) && !isCompanionShadowed(id);
+  async function workbenchBuddies(owner: ReturnType<typeof workbenchOwner>, id?: string) {
+    const rows = await owner.snapshot.client.drizzle.select({
+      id: botProfiles.id, title: botProfiles.displayName, sessionId: sessions.id,
+    }).from(botProfiles).innerJoin(sessions, eq(botProfiles.canonicalSessionId, sessions.id)).where(and(
+      eq(botProfiles.status, 'active'), isNull(botProfiles.hiddenAt), eq(sessions.source, 'bot'),
+      eq(sessions.status, 'active'), isNull(sessions.remoteHostId), isNull(sessions.agentDeviceId),
+      id ? eq(botProfiles.id, id) : undefined,
+    )).orderBy(sql`case when ${botProfiles.id} = 'cindy-default' then 0 else 1 end`, asc(botProfiles.displayName)).limit(id ? 1 : 50);
+    owner.assertCurrent();
+    return rows.filter(row => workbenchBuddyIsLocal(row.id));
+  }
+  startBuildrWorkbenchBridge({
+    listBuddies: async () => {
+      const rows = await workbenchBuddies(workbenchOwner());
+      return rows.map(({ id, title }) => ({ id, title }));
+    },
+    openSession: (sessionId, deviceId) => {
+      const owner = workbenchOwner();
+      return openPluginSession({
+        ...sessionNavigationPorts,
+        navigate: (id, device) => openMainWindowSession(id, { deviceId: device }),
+      }, sessionId, deviceId, owner.assertCurrent);
+    },
+    describeSessions: async targets => {
+      const owner = workbenchOwner();
+      const localDeviceId = sessionNavigationPorts.selfDeviceId();
+      const localIds = targets.filter(target => !target.deviceId || target.deviceId === 'local' || target.deviceId === localDeviceId)
+        .map(target => target.sessionId);
+      const localSessions = new Map((await selectSessionsByIds(owner.snapshot.client.drizzle, localIds)).map(row => [row.id, row]));
+      owner.assertCurrent();
+      const lookup = { ...sessionNavigationPorts, readLocal: async (id: string) => localSessions.get(id) };
+      const aliases = new Map<string | undefined, Promise<HostProjectAliasesSnapshot | undefined>>();
+      async function readAliases(deviceId: string | undefined, preSend: () => void): Promise<HostProjectAliasesSnapshot | undefined> {
+        preSend();
+        let pending = aliases.get(deviceId);
+        if (!pending) {
+          pending = deviceId === undefined
+            ? listProjectAliases(owner.snapshot.client).then(rows => ({ aliases: rows, platform: process.platform }))
+            : invokeBotPeer(deviceId, PROJECT_ALIASES_GET_CHANNEL, [], { preSend, noResultCache: true })
+              .then(reply => reply.ok ? parseHostProjectAliasesSnapshot(reply.result) ?? undefined : undefined)
+              .catch(() => undefined);
+          aliases.set(deviceId, pending);
+        }
+        return pending;
+      }
+      const result = await Promise.all(targets.map(async target => {
+        try {
+          const session = await readPluginSession(lookup, target.sessionId, target.deviceId, owner.assertCurrent);
+          const workspaceName = await workbenchSessionWorkspaceName(session, readAliases);
+          return { ...target, available: true, workspaceName };
+        } catch (error) {
+          if (!(error instanceof Error) || !['TARGET_UNAVAILABLE', 'REMOTE_UNAVAILABLE'].includes(error.message)) throw error;
+          return { ...target, available: false, workspaceName: null };
+        }
+      }));
+      owner.assertCurrent();
+      return result;
+    },
+    appendReference: async (buddyId, title, reference, href) => {
+      const owner = workbenchOwner();
+      const [buddy] = await workbenchBuddies(owner, buddyId);
+      if (!buddy) throw new Error('TARGET_UNAVAILABLE');
+      const assertBuddyCurrent = () => {
+        owner.assertCurrent();
+        if (!workbenchBuddyIsLocal(buddy.id)) throw new Error('TARGET_UNAVAILABLE');
+      };
+      await appendBuildrWorkbenchDraft(buddy.sessionId, title, reference, href, assertBuddyCurrent);
+      assertBuddyCurrent();
+      openMainWindowSession(buddy.sessionId);
+    },
   });
   // cindy.companions: changes reach watching plugins as content-free notices (island activity, companion
   // homes, pushes from the computers companions run on); subscribed on first use, once the island service exists.

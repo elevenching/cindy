@@ -11,6 +11,7 @@ import {
   unescapeMarkdownLabelBrackets,
 } from '@/lib/deepLink';
 import { stripDeepLinkPathPrefix } from '../../../shared/deepLinkSchemes';
+import { workbenchTaskReferenceFromHref } from '../../../shared/buildrWorkbenchReference';
 
 /**
  * Combined linkify pattern: matches either
@@ -65,6 +66,7 @@ interface DeepLinkMatchFields {
 export type LinkifyMatch =
   | { kind: 'url'; index: number; length: number; text: string }
   | { kind: 'img'; index: number; length: number; text: string }
+  | ({ kind: 'workbench' } & DeepLinkMatchFields)
   | ({ kind: 'session' } & DeepLinkMatchFields)
   | ({ kind: 'project' } & DeepLinkMatchFields);
 
@@ -77,6 +79,17 @@ function pushUrlMatch(
   const end = clipBareHttpAutolink(raw, { prefix: source.slice(0, index) });
   if (end <= 0) return null;
   const text = raw.slice(0, end);
+  if (source[index - 1] === '(' && source[index - 2] === ']' && source[index + end] === ')' &&
+      workbenchTaskReferenceFromHref(text)) {
+    const labelStart = findMarkdownLabelStart(source, index - 2);
+    if (labelStart >= 0) {
+      const close = index + end + 1;
+      const label = source.slice(labelStart + 1, index - 2).replace(/\\([[\]\\])/g, '$1');
+      matches.push({ kind: 'workbench', index: labelStart, length: close - labelStart,
+        text: source.slice(labelStart, close), href: text, label });
+      return end;
+    }
+  }
   matches.push({
     kind: 'url',
     index,

@@ -46,9 +46,28 @@ beforeEach(() => {
     value: { writeText: mocks.writeText },
   });
 });
-afterEach(cleanup);
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe('message link entry points', () => {
+  // Unit, sent UserMessage path: Markdown titles with @mentions used to split
+  // before URL detection, exposing the raw private workbench destination.
+  it('opens a saved workbench message by its title without exposing the URL', async () => {
+    vi.stubGlobal('ResizeObserver', class {
+      observe() {}
+      disconnect() {}
+    });
+    const reference = 'buildr-workbench://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/5f0ef016-d569-4dbf-b5aa-c4655e512979';
+    const href = 'http://127.0.0.1:48300/development-workbench?focus=' + encodeURIComponent(reference);
+    render(<MemoryRouter><UserMessage pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
+      content={'[退款核对 @finance/user](' + href + ')'} workingDir="/workspace" sessionId="task" /></MemoryRouter>,
+    { wrapper: Tooltip.Provider });
+    const link = screen.getByRole('link', { name: '退款核对 @finance/user' });
+    expect(link.getAttribute('href')).toBe(href);
+    expect(screen.queryByText(href)).toBeNull();
+    fireEvent.click(link, { shiftKey: true });
+    await waitFor(() => expect(mocks.openExternal).toHaveBeenCalledExactlyOnceWith(href));
+  });
+
   it('uses the same preference and Shift override for assistant Markdown URLs', async () => {
     render(
       <MarkdownRenderer

@@ -185,7 +185,9 @@ export function usePluginUiComposerCandidates(allowInline = false) {
 export function PluginUiProvider({ children, host: hostNode, enabled = true }: { children: ReactNode; host?: ReactNode; enabled?: boolean }) {
   const ghosts = useInstalledGhosts(enabled);
   const directory = compiledDirectory(ghosts);
-  return <DirectoryContext.Provider value={directory.entries}><LauncherContext.Provider value={directory.launchers}>{directory.active && hostNode}{children}</LauncherContext.Provider></DirectoryContext.Provider>;
+  // Both explicit Buildr development pairings use this window's native draft receiver.
+  const hostNeeded = directory.active || (enabled && import.meta.env.VITE_CINDY_BUILDR_WORKBENCH === '1');
+  return <DirectoryContext.Provider value={directory.entries}><LauncherContext.Provider value={directory.launchers}>{hostNeeded && hostNode}{children}</LauncherContext.Provider></DirectoryContext.Provider>;
 }
 
 interface Target {

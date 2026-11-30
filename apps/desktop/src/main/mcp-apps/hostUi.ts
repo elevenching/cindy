@@ -80,6 +80,16 @@ async function rendererAction(caller: string, input: Record<string, unknown>, si
   return result;
 }
 
+/** Append only a checked workbench reference. The owning renderer acknowledges the draft write. */
+export async function appendBuildrWorkbenchDraft(sessionId: string, title: string, reference: string, href: string, assertCurrent: () => void) {
+  const window = getDeepLinkMainWindow();
+  if (!window || window.webContents.isLoading()) throw new Error('HOST_NOT_READY');
+  const receipt = await rendererAction(`renderer:${window.webContents.id}`, {
+    kind: 'draft', mode: 'append', sessionId, workbenchReference: { title, reference, href },
+  }, AbortSignal.timeout(7000), assertCurrent) as { workbenchDraftReady?: unknown } | undefined;
+  if (receipt?.workbenchDraftReady !== true) throw new Error('MCP_APP_DRAFT_UNAVAILABLE');
+}
+
 export async function hasComposerAttachmentInWindow({ caller, sessionId, viewId, resourceKey, signal, assertCurrent }:
   Parameters<NonNullable<import('./host.js').McpAppsHostDeps['hasComposerAttachment']>>[0]): Promise<boolean> {
   return await rendererAction(caller, { kind: 'contains', sessionId, viewId, resourceKey }, signal, assertCurrent) === true;

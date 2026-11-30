@@ -16,7 +16,7 @@ import { useOpenWithMenu } from './useOpenWithMenu';
 import { activateMessageUrl } from './messageLinkActions';
 import { activateInlineLinkFromKeyboard } from './linkInteraction';
 
-export function UserMessageUrlLink({ url, sessionId }: { url: string; sessionId?: string }) {
+export function UserMessageUrlLink({ url, label, sessionId }: { url: string; label?: string; sessionId?: string }) {
   const { t } = useTranslation();
   const sidebarTargetSessionId = useSidebarTargetSessionId(sessionId);
   const openWith = useOpenWithMenu({ sessionId });
@@ -52,7 +52,7 @@ export function UserMessageUrlLink({ url, sessionId }: { url: string; sessionId?
         openWith.onContextMenu(event, url);
       }}
     >
-      {url}
+      {label ?? url}
     </a>
   );
 

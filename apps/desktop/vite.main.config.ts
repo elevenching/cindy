@@ -44,6 +44,9 @@ export default defineConfig(({ mode }) => {
           : [],
     },
     define: {
+      'process.env.CINDY_BUILDR_WORKBENCH_PERSONAL_DEV': JSON.stringify(
+        readMainEnv('CINDY_BUILDR_WORKBENCH_PERSONAL_DEV') === '1' ? '1' : '0',
+      ),
       'import.meta.env.VITE_CINDY_AUTH_REGION': JSON.stringify(
         readViteEnv('VITE_CINDY_AUTH_REGION'),
       ),

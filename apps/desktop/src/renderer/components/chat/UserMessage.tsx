@@ -325,12 +325,13 @@ function renderTextWithLinks(
     if (match.index > lastIndex) {
       result.push(text.slice(lastIndex, match.index));
     }
-    if (match.kind === 'url') {
-      const url = match.text;
+    if (match.kind === 'url' || match.kind === 'workbench') {
+      const url = match.kind === 'url' ? match.text : match.href;
       result.push(
         <UserMessageUrlLink
           key={`${keyPrefix}-url-${match.index}`}
           url={url}
+          label={match.kind === 'workbench' ? match.label : undefined}
           sessionId={sessionId}
         />,
       );
@@ -466,7 +467,16 @@ function renderContentWithoutPastedText(
 
     // Parse @mentions in the remaining line. MENTION_TOKEN_SPLIT also captures
     // the `@"path with spaces"` quoted form so含空格的文件名不再被空格截断。
-    const parts = line.split(MENTION_TOKEN_SPLIT);
+    const parts: string[] = [];
+    let plainStart = 0;
+    if (line.includes('/development-workbench?focus=')) {
+      for (const link of findLinkifyMatches(line)) {
+        if (link.kind !== 'workbench') continue;
+        parts.push(...line.slice(plainStart, link.index).split(MENTION_TOKEN_SPLIT), link.text);
+        plainStart = link.index + link.length;
+      }
+    }
+    parts.push(...line.slice(plainStart).split(MENTION_TOKEN_SPLIT));
     for (let pi = 0; pi < parts.length; pi++) {
       const part = parts[pi];
       if (!part) continue;

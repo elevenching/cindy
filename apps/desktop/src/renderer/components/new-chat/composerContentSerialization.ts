@@ -26,6 +26,7 @@ import {
   type ComposerSerializedBlock,
 } from '@/lib/composerQuoteDocument';
 import type { PastedTextRange, SlashCommandRange } from '@/lib/imageRef';
+import { workbenchTaskReferenceFromHref } from '../../../shared/buildrWorkbenchReference';
 
 import type { MentionChipAttrs } from './MentionChipNode';
 import type { PastedTextChipAttrs } from './PastedTextChipNode';
@@ -422,6 +423,11 @@ function serializeComposerDocument(
 
       if (child.isText) {
         const childText = child.text ?? '';
+        const href = child.marks.find(mark => mark.type.name === 'workbenchTaskLink')?.attrs.href;
+        if (workbenchTaskReferenceFromHref(href)) {
+          buffer += `[${childText.replace(/([[\]\\])/g, '\\$1')}](${href})`;
+          return;
+        }
         const bufferStart = buffer.length;
         const documentStart = paragraphPosition + 1 + childOffset;
         buffer += childText;

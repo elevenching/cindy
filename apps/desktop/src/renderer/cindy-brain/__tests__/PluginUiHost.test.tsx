@@ -24,6 +24,9 @@ import { InteractionPromptHost } from '@/components/interaction-portal/Interacti
 import { setSlotElement } from '@/components/interaction-portal/store';
 import { McpAppPermissionPrompt } from '@/components/chat/McpAppPermissionPrompt';
 import { MentionChipNode } from '@/components/new-chat/MentionChipNode';
+import { WorkbenchTaskLinkMark } from '@/components/new-chat/WorkbenchTaskLinkMark';
+import { serializeEditorContent } from '@/components/new-chat/composerContentSerialization';
+import { findLinkifyMatches } from '@/components/chat/userMessageLinkify';
 import { isPluginUiElementVisible } from '../pluginUiVisibility';
 const appPermission = vi.hoisted(() => ({ respond: vi.fn(), snapshot: { pendingAppPermissions: [{
   requestId: 'app-approval', toolName: 'save', input: {},
@@ -263,6 +266,49 @@ it('appends after synchronously flushing the pending editor save', async () => {
   ]);
   expect(timers.size).toBe(0);
   expect(invoke).toHaveBeenCalledWith(null, expect.objectContaining({ op: 'host-result', error: undefined }));
+});
+
+// Unit: a native workbench reference must keep existing draft text, open the correct
+// instance and survive the real send serializer and sent user-message link parser.
+// Earlier plain text showed the URI and supplied no clickable title for either path.
+it('appends one clickable workbench title and retains its URL through serialization', async () => {
+  const sessionId = 'paired-workbench-task';
+  const reference = 'buildr-workbench://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/5f0ef016-d569-4dbf-b5aa-c4655e512979?preview=workbench';
+  const href = 'http://127.0.0.1:48300/development-workbench?focus=' + encodeURIComponent(reference);
+  const title = '核对 [退款] 清单';
+  const opening = vi.fn();
+  const container = document.body.appendChild(document.createElement('div'));
+  const original = plainTextToTiptapDoc('已有草稿');
+  const editor = new Editor({
+    element: container, content: original,
+    extensions: [Document, Paragraph, Text, WorkbenchTaskLinkMark.configure({ open: opening })],
+  });
+  const release = registerPluginUiDraftEditor(sessionId, editor, () => false);
+  render(<PluginUiHost />);
+  try {
+    const append = () => receive({ requestId: 'workbench-reference',
+      ownerStamp: { dataOwnerId: 'owner', ownerGeneration: 1 },
+      kind: 'draft', sessionId, mode: 'append', workbenchReference: { title, reference, href } });
+    await act(async () => { append(); append(); });
+    expect(invoke).toHaveBeenLastCalledWith(null, expect.objectContaining({ result: { workbenchDraftReady: true } }));
+    expect(editor.getText()).toBe('已有草稿\n\n' + title);
+    const anchor = container.querySelector<HTMLAnchorElement>('a');
+    expect(anchor?.textContent).toBe(title);
+    expect(anchor?.getAttribute('href')).toBe(href);
+    anchor?.click();
+    expect(opening).toHaveBeenCalledExactlyOnceWith(href);
+    expect(container.querySelectorAll('a')).toHaveLength(1);
+    const sent = serializeEditorContent(editor).text;
+    expect(sent).toContain('[核对 \\[退款\\] 清单](' + href + ')');
+    expect(findLinkifyMatches(sent)).toEqual([expect.objectContaining({ kind: 'workbench', label: title, href })]);
+    expect(findLinkifyMatches('ordinary https://example.com/page')).toEqual([
+      expect.objectContaining({ kind: 'url', text: 'https://example.com/page' }),
+    ]);
+  } finally {
+    release();
+    editor.destroy();
+    container.remove();
+  }
 });
 
 // PR #9496: append/replace bypassed the registered composer's send lock.

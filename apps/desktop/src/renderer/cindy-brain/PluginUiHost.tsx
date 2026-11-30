@@ -16,6 +16,13 @@ import { applyPluginUiRegions } from './pluginUiVisibility';
 import { applyPluginAppearanceInWindow } from './usePluginAppearance';
 import type { AppearanceSettings } from '../../shared/appearanceSettings';
 import { DEFAULT_PLUGIN_UI_REGIONS, type PluginUiRegions } from '../../shared/pluginUi';
+import { workbenchTaskReferenceFromHref } from '../../shared/buildrWorkbenchReference';
+
+function draftContainsWorkbenchReference(node: JSONContent | null | undefined, reference: string): boolean {
+  return !!node && (node.marks?.some(mark => mark.type === 'workbenchTaskLink'
+    && workbenchTaskReferenceFromHref(mark.attrs?.href) === reference)
+    || node.content?.some(child => draftContainsWorkbenchReference(child, reference)) || false);
+}
 
 /** Main routes editor/layout commands here, including those from detached Views. */
 export function PluginUiHost() {
@@ -106,6 +113,31 @@ export function PluginUiHost() {
             await openPluginUiView(action.instanceId, action.viewId, typeof action.sessionId === 'string' ? action.sessionId : null,
               action.input && typeof action.input === 'object' && !Array.isArray(action.input) ? action.input as Record<string, unknown> : undefined);
             result = { opened: true };
+          } else if (action.kind === 'draft' && typeof action.sessionId === 'string' &&
+            action.workbenchReference !== undefined) {
+            if (action.mode !== 'append' || !action.workbenchReference || typeof action.workbenchReference !== 'object') {
+              throw new Error('MCP_APP_INVALID_REQUEST');
+            }
+            const { reference, href, title } = action.workbenchReference as Record<string, unknown>;
+            if (typeof reference !== 'string' || workbenchTaskReferenceFromHref(href) !== reference
+                || typeof title !== 'string' || !title.trim()) throw new Error('MCP_APP_INVALID_REQUEST');
+            const editor = assertPluginUiDraftWritable(action.sessionId);
+            if (editor?.view.composing) throw new Error('MCP_APP_DRAFT_UNAVAILABLE');
+            pluginUiDraftSnapshot(action.sessionId);
+            const draft = getDraft(action.sessionId);
+            if (!draftContainsWorkbenchReference(editor?.getJSON() ?? draft?.text, reference)) {
+              const paragraph: JSONContent = {
+                type: 'paragraph', content: [{ type: 'text', text: title,
+                  marks: [{ type: 'workbenchTaskLink', attrs: { href } }] }],
+              };
+              if (editor) editPluginUiDraft(editor, { type: 'doc', content: [paragraph] }, 'append');
+              else saveDraft(action.sessionId, {
+                ...draft,
+                text: { type: 'doc', content: [...(draft?.text?.content ?? []), paragraph] },
+                attachments: draft?.attachments ?? [],
+              });
+            }
+            result = { workbenchDraftReady: true };
           } else if (action.kind === 'draft' && typeof action.sessionId === 'string' &&
             (typeof action.text === 'string' || action.document !== undefined)) {
             const inlineEditor = action.composerAction === undefined ? undefined
