@@ -361,6 +361,17 @@ skills:
     description: 收尾本工作区已合并或关闭的 GitHub PR，核对后停止对应跟进自动化、更新卡片，并检查分支和工作树是否可清理。适用于 PR 后台收到终态事件，也适用于用户主动要求收尾。
     assetIdentity: workspace:5caa9bcf-7548-422d-ae36-509e29ddaf6a:skill:pr-terminal-cleanup
     sourceIdentity: workspace:5caa9bcf-7548-422d-ae36-509e29ddaf6a:pr-terminal-cleanup
+  - id: environment-sync
+    assetIdentity: buildr:skill:environment-sync
+    sourceIdentity: package:skills/buildr/environment-sync
+    source: buildr
+    path: buildr/environment-sync
+    description: 用户说「同步当前工作环境」或要求同步当前 Agent 与工作空间环境时使用。发现共享配置、规则、技能、工具与依赖的差异，按可信来源和原生入口应用，从实际运行入口核验，保留本机设置和工作。
+    enabled: true
+    required: false
+    state: installed
+    runtimePath: environment-sync
+    resource: resources/workspace/skills/buildr/environment-sync
 contracts:
   - id: buildr.git-operations
     version: 1
