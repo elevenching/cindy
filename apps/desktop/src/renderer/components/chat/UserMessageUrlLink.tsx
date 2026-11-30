@@ -23,7 +23,7 @@ export function UserMessageUrlLink({ url, label, sessionId }: { url: string; lab
   const prLink = useMemo(() => parsePrLinkUrl(url), [url]);
 
   async function handleClick(event: MouseEvent<HTMLAnchorElement>): Promise<void> {
-    await activateMessageUrl(event, sidebarTargetSessionId, url, t);
+    await activateMessageUrl(event, sidebarTargetSessionId, url, t, sidebarTargetSessionId === sessionId);
   }
 
   const renderAnchor = (prHoverProps?: PrLinkHoverTriggerProps) => (

@@ -298,6 +298,8 @@ it('appends one clickable workbench title and retains its URL through serializat
     expect(anchor?.getAttribute('href')).toBe(href);
     anchor?.click();
     expect(opening).toHaveBeenCalledExactlyOnceWith(href);
+    anchor?.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true }));
+    expect(opening).toHaveBeenLastCalledWith(href, true);
     expect(container.querySelectorAll('a')).toHaveLength(1);
     const sent = serializeEditorContent(editor).text;
     expect(sent).toContain('[核对 \\[退款\\] 清单](' + href + ')');

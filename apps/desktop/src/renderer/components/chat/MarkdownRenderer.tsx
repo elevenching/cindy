@@ -1700,7 +1700,9 @@ function MarkdownTargetLink({
   };
   const activate = (event: React.MouseEvent<HTMLAnchorElement>) => {
     if (target.kind === 'external') {
-      return activateMessageUrl(event, sidebarTargetSessionId, target.href, t);
+      return activateMessageUrl(event, sidebarTargetSessionId, target.href, t,
+        allowPrivilegedLinks && !remoteMediaOrigin && fileCtx.origin.kind === 'local' &&
+        sidebarTargetSessionId === (sessionId ?? fileCtx.sessionId));
     }
     event.preventDefault();
     // Preserve the browser choice while an authored file link retries path resolution.

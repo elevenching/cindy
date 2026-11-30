@@ -1,8 +1,9 @@
+import { isSeparateLinkActivation } from '../chat/linkInteraction';
 import { Mark } from '@tiptap/core';
 import { Plugin } from '@tiptap/pm/state';
 import { workbenchTaskReferenceFromHref } from '../../../shared/buildrWorkbenchReference';
 
-export const WorkbenchTaskLinkMark = Mark.create<{ open(href: string): void }>({
+export const WorkbenchTaskLinkMark = Mark.create<{ open(href: string, separate?: boolean): void }>({
   name: 'workbenchTaskLink',
   inclusive: false,
   addOptions() {
@@ -27,7 +28,7 @@ export const WorkbenchTaskLinkMark = Mark.create<{ open(href: string): void }>({
   },
   addProseMirrorPlugins() {
     const open = this.options.open;
-    const activate = (event: Event) => {
+    const activate = (event: MouseEvent | KeyboardEvent) => {
       const link = event.target instanceof Element
         ? event.target.closest<HTMLAnchorElement>('a[data-buildr-workbench-task]')
         : null;
@@ -35,7 +36,8 @@ export const WorkbenchTaskLinkMark = Mark.create<{ open(href: string): void }>({
       if (!href || !workbenchTaskReferenceFromHref(href)) return false;
       event.preventDefault();
       event.stopPropagation();
-      open(href);
+      if (isSeparateLinkActivation(event)) open(href, true);
+      else open(href);
       return true;
     };
     return [new Plugin({

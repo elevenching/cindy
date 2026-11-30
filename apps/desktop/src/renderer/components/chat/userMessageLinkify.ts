@@ -11,7 +11,7 @@ import {
   unescapeMarkdownLabelBrackets,
 } from '@/lib/deepLink';
 import { stripDeepLinkPathPrefix } from '../../../shared/deepLinkSchemes';
-import { workbenchTaskReferenceFromHref } from '../../../shared/buildrWorkbenchReference';
+import { workbenchLinkTarget } from '../../../shared/buildrWorkbenchReference';
 
 /**
  * Combined linkify pattern: matches either
@@ -80,7 +80,7 @@ function pushUrlMatch(
   if (end <= 0) return null;
   const text = raw.slice(0, end);
   if (source[index - 1] === '(' && source[index - 2] === ']' && source[index + end] === ')' &&
-      workbenchTaskReferenceFromHref(text)) {
+      workbenchLinkTarget(text)) {
     const labelStart = findMarkdownLabelStart(source, index - 2);
     if (labelStart >= 0) {
       const close = index + end + 1;

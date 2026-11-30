@@ -12,6 +12,7 @@ import {
   openUrlInSidebarBrowser,
   pathToFileUrl,
 } from '@/features/right-sidebar/lib/openInSidebarBrowser';
+import { workbenchLinkTarget } from '../../../shared/buildrWorkbenchReference';
 import { isSeparateLinkActivation } from './linkInteraction';
 
 /** 在侧边栏浏览器打开 url,失败 toast(addTab 上限 / IPC 异常等)。 */
@@ -29,7 +30,13 @@ export async function openUrlByPreference(
   sessionId: string,
   url: string,
   t: TFunction,
+  allowWorkbench = true,
 ): Promise<void> {
+  const target = allowWorkbench && workbenchLinkTarget(url);
+  if (target) {
+    const { openWorkbenchTab } = await import('@/cindy-brain/workbenchTaskNavigation');
+    if (await openWorkbenchTab(sessionId, target)) return;
+  }
   if (url.startsWith('https://')) {
     let supported = false;
     try {
@@ -59,12 +66,13 @@ export async function activateMessageUrl(
   sessionId: string | undefined,
   url: string,
   t: TFunction,
+  allowWorkbench = true,
 ): Promise<void> {
   event.preventDefault();
   event.stopPropagation();
   try {
     if (sessionId && !isSeparateLinkActivation(event)) {
-      await openUrlByPreference(sessionId, url, t);
+      await openUrlByPreference(sessionId, url, t, allowWorkbench);
     } else {
       const result = await window.electronAPI.openExternal(url);
       if (!result.success) toast.error(t('chat.markdownRenderer.openLinkFailed'));

@@ -140,6 +140,7 @@ import { PluginUiComposerActionScope, PluginUiComposerActionStatus, PluginUiSlot
 import { usePluginUiRegions } from '@/cindy-brain/pluginUiVisibility';
 import { PluginUiCompletionBridge, type PluginUiCompletionResult, type PluginUiCompletionRequest } from '@/cindy-brain/PluginUiCompletionBridge';
 import { registerPluginUiDraftEditor } from '@/cindy-brain/pluginUiContext';
+import { openUrlByPreference } from '../chat/messageLinkActions';
 import { WorkbenchTaskLinkMark } from './WorkbenchTaskLinkMark';
 import type { SessionRuntimeProfileProjection, SessionRuntimePendingProjection } from '@/lib/ccAgent.types';
 import {
@@ -1909,6 +1910,8 @@ export function ChatInput({
   // per-session 来源(供应商)选择。session.providerId 尚未在 Session 类型回流前,
   // 这里用本地乐观态承接即时反馈:seed 自 initialProviderId,选择时乐观更新;
   // initialProviderId 变化(将来 session 回流)时跟随。null = 跟随默认路由。
+  const workbenchSessionRef = useRef(composerActionSessionId);
+  workbenchSessionRef.current = composerActionSessionId;
   const currentSessionIdRef = useRef(sessionId);
   const [makePreflight, setMakePreflight] = useState<
     Omit<CindyMakePreflightProps, 'onOpenChange'> | null
@@ -2515,7 +2518,12 @@ export function ChatInput({
       GhostCommandDecoration,
       SlashCommandDecoration,
       QuickStartPillMark,
-      WorkbenchTaskLinkMark.configure({ open: href => {
+      WorkbenchTaskLinkMark.configure({ open: (href, separate) => {
+        const localSession = workbenchSessionRef.current;
+        if (localSession && !separate) {
+          void openUrlByPreference(localSession, href, t).catch(() => toast.error(t('chat.markdownRenderer.openLinkFailed')));
+          return;
+        }
         void window.electronAPI.openExternal(href).then(result => {
           if (!result.success) toast.error(t('chat.markdownRenderer.openLinkFailed'));
         }).catch(() => toast.error(t('chat.markdownRenderer.openLinkFailed')));

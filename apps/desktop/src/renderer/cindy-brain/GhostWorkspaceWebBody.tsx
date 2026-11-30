@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { buildGhostWorkspaceThemeCss, createGhostThemeInjector, observeHostTheme } from './ghostPanelTheme';
 
+import { subscribeWorkbenchNavigation, takeWorkbenchNavigation } from './workbenchTaskNavigation';
 import { Button } from '@/components/ui/button';
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { Spinner } from '@/components/ui/spinner';
@@ -23,11 +24,14 @@ interface Props {
   visible?: boolean;
 }
 
-function WorkspaceGuest({ instanceId, url, sidebar, resolveAgain }: {
+function WorkspaceGuest({ instanceId, url, sidebar, resolveAgain, sessionId, tabId, guestKey }: {
   instanceId: string; url: string; sidebar: boolean; resolveAgain: () => Promise<boolean>;
+  sessionId?: string; tabId?: string; guestKey: string;
 }) {
   const { t } = useTranslation();
   const container = useRef<HTMLDivElement>(null);
+  const guestRef = useRef<WebviewTag | null>(null);
+  const [ready, setReady] = useState(false);
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [retrying, setRetrying] = useState(false);
@@ -35,9 +39,11 @@ function WorkspaceGuest({ instanceId, url, sidebar, resolveAgain }: {
     const host = container.current;
     if (!host) return;
     const guest = document.createElement('webview') as WebviewTag;
+    guestRef.current = guest;
     const theme = createGhostThemeInjector(guest, () => buildGhostWorkspaceThemeCss(sidebar));
     let stopObserving: (() => void) | undefined;
     const onReady = () => {
+      setReady(true);
       if (typeof guest.insertCSS !== 'function') return;
       theme.onDomReady();
       stopObserving ??= observeHostTheme(theme.inject);
@@ -57,10 +63,27 @@ function WorkspaceGuest({ instanceId, url, sidebar, resolveAgain }: {
     return () => {
       stopObserving?.();
       theme.dispose();
+      guestRef.current = null;
+      setReady(false);
       guest.remove();
     };
   }, [attempt, instanceId, sidebar, url]);
 
+  useEffect(() => {
+    const guest = guestRef.current;
+    if (!guest || !ready || !sessionId || !tabId) return;
+    const navigate = () => {
+      const destination = takeWorkbenchNavigation(instanceId, sessionId, tabId, guestKey, url);
+      if (destination) {
+        setFailed(false);
+        void guest.loadURL(destination).catch((error: Error) => {
+          if (!error.message.includes('ERR_ABORTED')) setFailed(true);
+        });
+      }
+    };
+    navigate();
+    return subscribeWorkbenchNavigation(navigate);
+  }, [ready, instanceId, sessionId, tabId, guestKey, url]);
   return (
     <div className="relative h-full min-h-0 w-full">
       <div ref={container} className={failed ? 'hidden' : 'h-full w-full'} />
@@ -221,6 +244,7 @@ export function GhostWorkspaceWebBody({
       {[...guests].map(([guestKey, entry]) => (
         <div key={entry.ownerTabId ? `${guestKey}:${entry.ownerTabId}` : guestKey} hidden={guestKey !== active} className="absolute inset-0">
           <WorkspaceGuest instanceId={instanceId} url={entry.page.url} sidebar={mode === 'sidebar'}
+            sessionId={visible && guestKey === active ? sessionId ?? undefined : undefined} tabId={tabId} guestKey={guestKey}
             resolveAgain={async () => {
               try {
                 return !!await window.electronAPI?.ghosts?.resolveWorkspaceWeb?.(instanceId, sessionIdRef.current);

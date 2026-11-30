@@ -25,6 +25,9 @@ vi.mock('../useForkAtMessage', () => ({
 vi.mock('../useDeleteMessage', () => ({ useDeleteMessage: () => async () => {} }));
 
 import { Tooltip } from '@/components/ui/tooltip';
+import { getBucket } from '@/features/right-sidebar/store';
+import { __resetInstalledGhostsStoreForTest } from '@/cindy-brain/useInstalledGhosts';
+import { takeWorkbenchNavigation } from '@/cindy-brain/workbenchTaskNavigation';
 import { MarkdownRenderer } from '../MarkdownRenderer';
 import { UserMessageImageLink } from '../UserMessageImageLink';
 import { UserMessage } from '../UserMessage';
@@ -66,6 +69,49 @@ describe('message link entry points', () => {
     expect(screen.queryByText(href)).toBeNull();
     fireEvent.click(link, { shiftKey: true });
     await waitFor(() => expect(mocks.openExternal).toHaveBeenCalledExactlyOnceWith(href));
+  });
+
+  // Unit: a double-click on a Bot's ordinary Markdown task link used to create
+  // browser tabs. Check the real sidebar bucket, instance and guest destination.
+  it('opens and reuses the approved Buildr tab for a Bot task link and saved reference', async () => {
+    const sessionId = 'local-bot-workbench';
+    const origin = 'http://127.0.0.1:4458';
+    const task = '5f0ef016-d569-4dbf-b5aa-c4655e512979';
+    const reference = 'buildr-workbench://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' + task;
+    const instanceId = '_ns__local__buildr-workspace';
+    const page = { workspaceId: null, url: origin + '/development-workbench', guestKey: 'bot:cindy' };
+    const resolveWorkspaceWeb = vi.fn(async () => page);
+    const ghost = { instanceKey: instanceId, enabled: true, approval: { state: 'approved', revision: 'r1' },
+      manifest: { id: 'buildr-workspace', sessionContext: true, preview: { hosts: ['127.0.0.1'] },
+        node: { entry: 'worker.cjs' }, mainView: { html: 'page.html', workspaceWeb: origin } } };
+    Object.assign(window.electronAPI, { ghosts: { listSync: () => ({ ghosts: [ghost] }), resolveWorkspaceWeb } });
+    __resetInstalledGhostsStoreForTest();
+    vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+    const focusHref = origin + '/development-workbench?focus=' + encodeURIComponent(reference);
+    render(<MemoryRouter>
+      <MarkdownRenderer currentSessionId={sessionId} workingDir="/workspace"
+        content={'[Workbench](' + origin + '/development-workbench?task=' + task + ')'} />
+      <UserMessage sessionId={sessionId} workingDir="/workspace" pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
+        content={'[Saved reference](' + focusHref + ')'} />
+    </MemoryRouter>, { wrapper: Tooltip.Provider });
+    const link = screen.getByRole('link', { name: 'Workbench' });
+    fireEvent.click(link);
+    fireEvent.click(link);
+    await waitFor(() => expect(resolveWorkspaceWeb).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(getBucket(sessionId).tabs).toHaveLength(1));
+    const [tab] = getBucket(sessionId).tabs;
+    expect(tab).toMatchObject({ kind: 'plugin-view', state: { view: 'main', instanceId } });
+    expect(getBucket(sessionId).activeTabId).toBe(tab.id);
+    expect(takeWorkbenchNavigation(instanceId, sessionId, tab.id, 'other-scope', page.url)).toBeNull();
+    expect(takeWorkbenchNavigation(instanceId, sessionId, tab.id, page.guestKey, page.url)).toBe(
+      origin + '/development-workbench?locate=' + task + '&embed=cindy');
+    fireEvent.click(screen.getByRole('link', { name: 'Saved reference' }));
+    await waitFor(() => expect(takeWorkbenchNavigation(instanceId, sessionId, tab.id, page.guestKey, page.url)).toBe(
+      focusHref + '&embed=cindy'));
+    expect(getBucket(sessionId).tabs.map(row => row.id)).toEqual([tab.id]);
+    expect(mocks.sidebar).not.toHaveBeenCalled();
+    expect(mocks.openExternal).not.toHaveBeenCalled();
+    __resetInstalledGhostsStoreForTest();
   });
 
   it('uses the same preference and Shift override for assistant Markdown URLs', async () => {

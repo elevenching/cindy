@@ -469,7 +469,7 @@ function renderContentWithoutPastedText(
     // the `@"path with spaces"` quoted form so含空格的文件名不再被空格截断。
     const parts: string[] = [];
     let plainStart = 0;
-    if (line.includes('/development-workbench?focus=')) {
+    if (line.includes('/development-workbench?')) {
       for (const link of findLinkifyMatches(line)) {
         if (link.kind !== 'workbench') continue;
         parts.push(...line.slice(plainStart, link.index).split(MENTION_TOKEN_SPLIT), link.text);
