@@ -346,6 +346,8 @@ export interface GhostManagerOptions {
   now?: () => number;
   /** 装/卸成功后通知(index.ts 用它广播 ghosts:changed 到所有窗口)。 */
   onChanged?: (ghosts: InstalledGhost[]) => void;
+  /** Desktop-injected hook for installing any bundled theme shipped inside a plugin package. */
+  onInstallBundledTheme?: (pluginDir: string) => Promise<void>;
   /** 当前宿主语言；插件未提供时由 shared 契约固定回退英文。 */
   getLocale?: () => string;
   /**
@@ -4540,6 +4542,14 @@ export class GhostManager {
       ...this.persistedNamespaceFields(opts ?? {}, null),
     };
     this.options.log?.info('ghost installed', { id: manifest.id, version: manifest.version });
+    if (this.options.onInstallBundledTheme) {
+      void this.options.onInstallBundledTheme(finalDir).catch(error => {
+        this.options.log?.warn('bundled plugin theme was not installed', {
+          id: manifest.id,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
+    }
     const projected = this.projectCommittedMutationResult(ghost);
     this.options.onChanged?.(projected.list);
     return { ghost: projected.ghost };
@@ -5096,6 +5106,14 @@ export class GhostManager {
     };
     opts?.onPackagePlaced?.();
     this.options.log?.info('ghost updated', { id: manifest.id, version: manifest.version });
+    if (this.options.onInstallBundledTheme) {
+      void this.options.onInstallBundledTheme(finalDir).catch(error => {
+        this.options.log?.warn('bundled plugin theme was not installed', {
+          id: manifest.id,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
+    }
     const projected = this.projectCommittedMutationResult(ghost);
     this.options.onChanged?.(projected.list);
     return { ghost: projected.ghost };

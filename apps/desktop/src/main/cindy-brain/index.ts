@@ -1,4 +1,5 @@
 import { LOCAL_PROJECT_DRAFT_SIDEBAR_PREFIX, approvedGhostWorkspaceWebOrigin, isGhostWorkspaceWebUrl, resolveGhostWorkspaceWebPage } from '../../shared/ghostWorkspaceWeb.js';
+import { installBundledPluginTheme } from './bundledPluginTheme.js';
 import { assertConfirmedGhostUninstallOwner, readConfirmedGhostUninstall } from './confirmedGhostUninstall.js';
 import type { ConfirmedGhostUninstall } from '../../shared/ghost.js';
 import { readGithubAppToken } from '../git-context/githubAppAuthorization.desktop.js';
@@ -2282,6 +2283,7 @@ export function getGhostManager(): GhostManager {
       getStateDir: () => ownerScopedUserDataPath('ghost-install-state'),
       getOwnerContextKey: activeOwnerScopeKey,
       onChanged: broadcastGhostsChanged,
+      onInstallBundledTheme: (pluginDir) => installBundledPluginTheme(pluginDir),
       getLocale: getResolvedMainLocale,
       trustRegistry: loadGhostTrustRegistry(),
       // 随包批准入口的 builtin-only 边界:id 必须对应一颗随包种子。该入口不经用户
