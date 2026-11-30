@@ -2,7 +2,7 @@
  * 测试价值
  * - 生产入口与可观察结果:resolveWorkspaceWebForSession（`ghosts:workspace-web:resolve` IPC 主体）；
  *   可观察的是传给插件 worker 的 workdir 及返回页中的 guestKey / url。
- * - Bug / 规则依据:protocol-compatibility/plugin-workspace-web；此前伙伴主对话与所有无工作空间的
+ * - Bug / 规则依据:protocol-compatibility/plugin-workspace-web；伙伴主对话应优先打开插件的伙伴入口；此前所有无工作空间的
  *   本机对话/项目草稿返回 workspaceId=null 后右栏误报「此对话没有关联的工作区」，且多对话无法保持各自页面。
  * - 现有覆盖缺口:既有测试只校验伙伴主对话，未覆盖无目录对话、非工作空间目录与本机项目草稿及未知会话边界。
  * - 最小失败输入:本机伙伴主对话与无工作空间普通本机对话分别调用 resolveWorkspaceWebForSession。
@@ -15,6 +15,7 @@ import { LOCAL_PROJECT_DRAFT_SIDEBAR_PREFIX } from '../../../shared/ghostWorkspa
 import { resolveWorkspaceWebForSession, type WorkspaceWebResolveDeps } from '../workspaceWebResolve';
 
 const ORIGIN = 'http://127.0.0.1:4458';
+const home = { workspaceId: null, path: '/?catalog=1', companionPath: '/development-workbench?embed=cindy' };
 
 function makeDeps(overrides: Partial<WorkspaceWebResolveDeps> = {}): WorkspaceWebResolveDeps {
   return {
@@ -28,17 +29,17 @@ function makeDeps(overrides: Partial<WorkspaceWebResolveDeps> = {}): WorkspaceWe
     resolveViaWorker: vi.fn(async (workdir: string | null) =>
       workdir === '/Users/chenjun/projects/demo'
         ? { ok: true, result: { workspaceId: 'ws-demo', path: '/workspaces/ws-demo/tasks' } }
-        : { ok: true, result: { workspaceId: null, path: '/?catalog=1' } },
+        : { ok: true, result: home },
     ),
     ...overrides,
   };
 }
 
 describe('resolveWorkspaceWebForSession', () => {
-  it('opens workspace home with per-bot guestKey for canonical companion chats', async () => {
+  it('opens the plugin’s companion page with per-bot guestKey for canonical companion chats', async () => {
     const resolveViaWorker = vi.fn(async () => ({
       ok: true,
-      result: { workspaceId: null, path: '/?catalog=1' },
+      result: home,
     }));
     const getCanonicalBotIdForSession = vi.fn(async (sessionId: string) =>
       sessionId === 's-cindy' ? 'cindy-default' : sessionId === 's-helper' ? 'helper-bot' : null,
@@ -60,14 +61,27 @@ describe('resolveWorkspaceWebForSession', () => {
     expect(resolveViaWorker).toHaveBeenNthCalledWith(2, null);
     expect(first).toEqual({
       workspaceId: null,
-      url: `${ORIGIN}/?catalog=1`,
+      url: `${ORIGIN}/development-workbench?embed=cindy`,
       guestKey: 'bot:cindy-default',
     });
     expect(second).toEqual({
       workspaceId: null,
-      url: `${ORIGIN}/?catalog=1`,
+      url: `${ORIGIN}/development-workbench?embed=cindy`,
       guestKey: 'bot:helper-bot',
     });
+  });
+
+  it('uses the default for legacy workers and rejects a cross-origin companion path', async () => {
+    const deps = makeDeps({
+      getCanonicalBotIdForSession: vi.fn(async () => 'companion'),
+      resolveViaWorker: vi.fn()
+        .mockResolvedValueOnce({ ok: true, result: { workspaceId: null, path: '/home' } })
+        .mockResolvedValueOnce({ ok: true, result: { ...home, companionPath: '//other.invalid/' } }),
+    });
+    expect(await resolveWorkspaceWebForSession('buildr-workspace', ORIGIN, 's-companion', deps)).toEqual({
+      workspaceId: null, url: ORIGIN + '/home', guestKey: 'bot:companion',
+    });
+    expect(await resolveWorkspaceWebForSession('buildr-workspace', ORIGIN, 's-companion', deps)).toBeNull();
   });
 
   it('passes real workingDir without guestKey for ordinary sessions and drafts matching a Buildr workspace', async () => {
@@ -179,7 +193,7 @@ describe('resolveWorkspaceWebForSession', () => {
       isCurrent: () => current,
       resolveViaWorker: vi.fn(async () => {
         current = false;
-        return { ok: true, result: { workspaceId: null, path: '/?catalog=1' } };
+        return { ok: true, result: home };
       }),
     });
     expect(await resolveWorkspaceWebForSession('buildr-workspace', ORIGIN, 's-cindy', staleDeps)).toBeNull();

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, render } from '@testing-library/react';
-import { Editor, Mark } from '@tiptap/core';
+import { Editor, Extension, Mark } from '@tiptap/core';
+import { Plugin } from '@tiptap/pm/state';
 import Document from '@tiptap/extension-document';
 import History from '@tiptap/extension-history';
 import Paragraph from '@tiptap/extension-paragraph';
@@ -309,6 +310,69 @@ it('appends one clickable workbench title and retains its URL through serializat
     editor.destroy();
     container.remove();
   }
+});
+
+// Unit: Buildr can rename a stable task or change its loopback port. Both draft
+// owners used to acknowledge the stale link. Keep unrelated input and editor selection.
+it.each(['mounted', 'stored'] as const)('refreshes the same task in a %s draft', async owner => {
+  const sessionId = 'rename-' + owner;
+  const reference = 'buildr-workbench://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/5f0ef016-d569-4dbf-b5aa-c4655e512979';
+  const base = 'http://127.0.0.1:48300/development-workbench?focus=';
+  const oldHref = base + encodeURIComponent(reference);
+  const href = oldHref.replace('48300', '4458');
+  const title = '核对退款明细';
+  const opening = vi.fn();
+  const link = (text: string, url: string) => ({ type: 'text', text,
+    marks: [{ type: 'workbenchTaskLink', attrs: { href: url } }] });
+  const documentWith = (label: string, url: string) => ({ type: 'doc', content: [{ type: 'paragraph', content: [
+    link('另一项任务', oldHref.replace('512979', '512970')), { type: 'text', text: ' 前文 ' },
+    link(label, url), { type: 'text', text: ' 正在编辑' },
+  ] }] });
+  const attachment = { id: 'keep', name: 'keep.txt', path: '/fixture/keep.txt', ext: '.txt',
+    size: 5, category: 'text' as const, mimeType: 'text/plain' };
+  const initial = documentWith('旧标题', oldHref);
+  saveDraft(sessionId, { text: initial, attachments: [attachment] });
+  const editor = owner === 'mounted' ? new Editor({
+    extensions: [Document, Paragraph, Text, WorkbenchTaskLinkMark.configure({ open: opening }), History],
+    content: initial, onUpdate: ({ editor }) => saveDraft(sessionId, { text: editor.getJSON(), attachments: [attachment] }, { silent: true }),
+  }) : undefined;
+  if (editor) {
+    stops.push(registerPluginUiDraftEditor(sessionId, editor, () => false), () => editor.destroy());
+    editor.commands.setTextSelection({ from: editor.state.doc.content.size - 5, to: editor.state.doc.content.size - 1 });
+  }
+  render(<PluginUiHost />);
+  const append = () => receive({ requestId: 'refresh-link', kind: 'draft', mode: 'append', sessionId,
+    ownerStamp: { dataOwnerId: 'owner', ownerGeneration: 1 }, workbenchReference: { title, reference, href } });
+  await act(async () => { append(); append(); });
+  expect(invoke).toHaveBeenLastCalledWith(null, expect.objectContaining({ result: { workbenchDraftReady: true } }));
+  expect(getDraft(sessionId)).toMatchObject({ text: documentWith(title, href), attachments: [attachment] });
+  if (editor) {
+    const { from, to } = editor.state.selection;
+    expect(editor.state.doc.textBetween(from, to)).toBe('正在编辑');
+    const anchor = editor.view.dom.querySelectorAll('a')[1];
+    anchor.click();
+    expect(opening).toHaveBeenCalledExactlyOnceWith(href);
+    expect(findLinkifyMatches(serializeEditorContent(editor).text)).toContainEqual(expect.objectContaining({ label: title, href }));
+    editor.commands.undo();
+    expect(editor.getJSON()).toEqual(initial);
+  }
+});
+
+// Unit: a real editor plugin may filter the write. A requested edit is not a receipt.
+it('rejects a workbench draft write filtered by the mounted editor', async () => {
+  const sessionId = 'filtered-workbench-link';
+  const reference = 'buildr-workbench://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/5f0ef016-d569-4dbf-b5aa-c4655e512979';
+  const href = 'http://127.0.0.1:4458/development-workbench?focus=' + encodeURIComponent(reference);
+  const denyUpdate = Extension.create({ name: 'denyUpdate',
+    addProseMirrorPlugins: () => [new Plugin({ filterTransaction: transaction => !transaction.docChanged })] });
+  const editor = new Editor({ extensions: [Document, Paragraph, Text, WorkbenchTaskLinkMark, denyUpdate],
+    content: plainTextToTiptapDoc('原草稿') });
+  stops.push(registerPluginUiDraftEditor(sessionId, editor, () => false), () => editor.destroy());
+  render(<PluginUiHost />);
+  await act(async () => receive({ requestId: 'filtered', kind: 'draft', mode: 'append', sessionId,
+    ownerStamp: { dataOwnerId: 'owner', ownerGeneration: 1 }, workbenchReference: { title: '标题', reference, href } }));
+  expect(invoke).toHaveBeenLastCalledWith(null, expect.objectContaining({ error: 'MCP_APP_DRAFT_UNAVAILABLE', result: undefined }));
+  expect(editor.getText()).toBe('原草稿');
 });
 
 // PR #9496: append/replace bypassed the registered composer's send lock.

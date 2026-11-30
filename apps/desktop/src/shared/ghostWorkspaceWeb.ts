@@ -46,9 +46,12 @@ export function isGhostWorkspaceWebUrl(origin: string, value: unknown): value is
   }
 }
 
-export function resolveGhostWorkspaceWebPage(origin: string, value: unknown): GhostWorkspaceWebPage | null {
+export function resolveGhostWorkspaceWebPage(
+  origin: string, value: unknown, entry: 'default' | 'companion' = 'default',
+): GhostWorkspaceWebPage | null {
   if (!value || typeof value !== 'object') return null;
-  const { workspaceId, path } = value as { workspaceId?: unknown; path?: unknown };
+  const { workspaceId, path: defaultPath, companionPath } = value as { workspaceId?: unknown; path?: unknown; companionPath?: unknown };
+  const path = entry === 'companion' && workspaceId === null && companionPath !== undefined ? companionPath : defaultPath;
   if (workspaceId !== null && (typeof workspaceId !== 'string' || !/^[A-Za-z0-9._-]{1,128}$/.test(workspaceId))) return null;
   if (typeof path !== 'string' || !path.startsWith('/') || path.startsWith('//')) return null;
   const url = origin + path;

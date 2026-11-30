@@ -61,7 +61,7 @@ export function registerPluginUiDraftEditor(sessionId: string, editor: Editor, l
   };
 }
 
-function dispatchComposerEdit(editor: Editor, transaction: Transaction, isolated: boolean) {
+export function dispatchComposerEdit(editor: Editor, transaction: Transaction, isolated: boolean) {
   if (isolated && transaction.doc.eq(transaction.before)) return;
   editor.view.dispatch(isolated ? closeHistory(transaction) : transaction);
   if (isolated) editor.view.dispatch(closeHistory(editor.state.tr));

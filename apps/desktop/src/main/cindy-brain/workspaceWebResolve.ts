@@ -21,7 +21,7 @@ export interface WorkspaceWebResolveDeps {
 
 /**
  * Resolve a workspace-web entry URL and isolation key for a desktop route/session.
- * Canonical companion main chats open the Buildr workspace home with a per-bot guestKey
+ * Canonical companion main chats open the plugin’s companion page with a per-bot guestKey
  * instead of matching their private workspace directory; other compliant local sessions
  * and local project drafts that do not match a registered Buildr workspace fall back to
  * the workspace home with a per-session guestKey. Disabled directories and remote or
@@ -55,7 +55,7 @@ export async function resolveWorkspaceWebForSession(
 
   const result = await deps.resolveViaWorker(workdir);
   if (!deps.isCurrent() || !result.ok) return null;
-  const page = resolveGhostWorkspaceWebPage(origin, result.result);
+  const page = resolveGhostWorkspaceWebPage(origin, result.result, canonicalBotId ? 'companion' : 'default');
   if (!page) return null;
   if (canonicalBotId) {
     return { ...page, guestKey: ghostWorkspaceWebBotGuestKey(canonicalBotId) };
