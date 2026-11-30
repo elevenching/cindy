@@ -6993,13 +6993,14 @@ export function MessageStream({
           latestTurnClientId={latestTurnClientId}
           activeTurnStartMs={turnHeaderProjection.activeRunningTurn?.startMs ?? null}
         >
-          <div className="relative h-full w-full">
+          <div className="flex h-full w-full flex-col">
             {stickyHeaderVisible && turnHeaderProjection.activeRunningTurn && !shareSelectionActive ? (
               <StickyTurnHeader
                 descriptor={turnHeaderProjection.activeRunningTurn}
                 contentWidth={contentWidth}
               />
             ) : null}
+            <div className="relative min-h-0 flex-1">
             {/* chat-text-quote:选中消息文字 → 浮出"添加到对话"按钮(portal 到 body)。
           绑定本流的滚动容器:协同模式多流并存时,选区归属按各自容器判定。 */}
             {sessionId ? (
@@ -7489,6 +7490,7 @@ export function MessageStream({
                 <PrevMessageJumpChip preview={prevPreview} onClick={handleJumpToPrevUserMsg} />,
                 chipSlot,
               )}
+            </div>
           </div>
         </ActiveTurnClockProvider>
       </GhostFulfillmentContext.Provider>

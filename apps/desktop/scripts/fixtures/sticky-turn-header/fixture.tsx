@@ -2,6 +2,7 @@ import { useLayoutEffect, useMemo, useRef } from 'react';
 import { mountPage, subscription } from '../../ui-page/harness';
 import wallpaper from '../../../src/renderer/assets/wallpapers/cindy-window.webp';
 import { MessageStream } from '../../../src/renderer/components/chat/MessageStream';
+import { SessionComposerRegion } from '../../../src/renderer/features/cc-agent/SessionComposerRegion';
 import { TopRightChipStack, TopRightChipStackProvider } from '../../../src/renderer/components/chat/TopRightChipStack';
 import type { TurnClockConfig } from '../../../src/renderer/components/chat/TurnClockContext';
 import type { TurnExecutionContext } from '../../../src/renderer/components/chat/turnHeaderModel';
@@ -215,8 +216,9 @@ function Fixture({ caseName }: { caseName: string }) {
         ref={containerRef}
         tabIndex={-1}
         data-ui-page-subject
-        className="app-wallpaper-surface relative h-screen w-screen overflow-hidden bg-[hsl(var(--content-area))] text-foreground"
+        className="app-wallpaper-surface relative flex h-screen w-screen flex-col overflow-hidden bg-[hsl(var(--content-area))] text-foreground"
       >
+        <div className="min-h-0 flex-1">
         <MessageStream
           sessionId={`sticky-${caseName}`}
           workingDir="/Users/demo/cindy"
@@ -226,7 +228,12 @@ function Fixture({ caseName }: { caseName: string }) {
           contentWidth={contentWidth}
           turnExecution={turnExecution}
           turnClock={turnClock}
+          bottomPadding={16}
         />
+        </div>
+        <SessionComposerRegion>
+          <input aria-label="Task input" className="h-12 w-4/5 rounded-xl border border-[var(--border-default)] bg-[var(--chat-input-bg)] px-3" />
+        </SessionComposerRegion>
         <TopRightChipStack />
       </div>
     </TopRightChipStackProvider>

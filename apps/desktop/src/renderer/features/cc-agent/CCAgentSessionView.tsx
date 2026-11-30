@@ -307,6 +307,7 @@ import { AuxiliaryModelHealthBanner } from './AuxiliaryModelHealthBanner';
 import { WorkingDirectoryTip } from './WorkingDirectoryTip';
 import { decideRemoteSessionExit } from './remoteSessionExit';
 import { RemoteSessionLoading } from './RemoteSessionLoading';
+import { SessionComposerRegion } from './SessionComposerRegion';
 import {
   ControlledBanner,
   useComposerCollapsed,
@@ -6698,8 +6699,12 @@ function CCAgentSessionContent({
       isLoadingMore={isLoadingMore}
       hasMoreMessages={hasMoreMessages}
       historyWindowHasIsland={historyWindowHasIsland}
-      bottomPadding={overlayHeight}
-      bottomCenterClearanceOffset={bottomCenterClearanceOffset}
+      bottomPadding={botChatIdentity ? overlayHeight : 16}
+      bottomCenterClearanceOffset={botChatIdentity
+        ? bottomCenterClearanceOffset
+        : bottomCenterClearanceOffset == null || bottomCenterClearanceOffset <= overlayHeight
+          ? undefined
+          : bottomCenterClearanceOffset - overlayHeight}
       contentWidth={messageWidth}
       getContentWidth={getMessageWidth}
       focusMessageClientId={focusedMessageTarget?.clientId ?? null}
@@ -6999,13 +7004,13 @@ function CCAgentSessionContent({
         {/* 辅助模型运行状态提示放在会话工具栏/标题之后、消息流之前，不打断当前对话。 */}
         {viewVisible && sessionId && !remoteDeviceId && !isRemoteWorktreeSession && <AuxiliaryModelHealthBanner sessionId={sessionId} />}
 
-        {/* Scroll container — full height, bottom padding reserves space for input overlay.
+        {/* Task messages flex between the header and the composer.
            key={sessionId}: force a full remount on session switch so scroll state,
            refs, and ResizeObservers are fresh — guarantees per-session isolation. */}
         <DiffPanelContainer
-          className="wallpaper-message-viewport relative min-h-0 flex-1"
+          className={cn('relative min-h-0 flex-1', botChatIdentity && 'wallpaper-message-viewport')}
           data-plugin-ui-element="messages"
-          style={{ '--wallpaper-composer-height': `${overlayHeight}px` } as CSSProperties}
+          style={botChatIdentity ? { '--wallpaper-composer-height': `${overlayHeight}px` } as CSSProperties : undefined}
         >
           {/* perf/session-switch 探针纯诊断:仅 DEV 用 Profiler 量 MessageStream commit,
             生产直接渲染 el(见上方 messageStreamEl),不引入多余 Profiler fiber。 */}
@@ -7021,21 +7026,10 @@ function CCAgentSessionContent({
           ) : null}
         </DiffPanelContainer>
 
-        {/* Input overlay — sticky at bottom with gradient fade.
-           左右 padding 由 useProportionalWidth.inputPad 计算:默认 40,compact
-           rail 为 0。inputWidth = messageWidth + 20,每侧多 10px,正好填满 overlay。 */}
-        <div
-          ref={overlayRef}
-          style={{ left: inputPad, right: inputPad }}
-          className="pointer-events-none absolute bottom-0 flex flex-col items-center"
+        <SessionComposerRegion
+          regionRef={overlayRef}
+          overlayInset={botChatIdentity ? inputPad : undefined}
         >
-          {/* Gradient mask: transparent → content-area */}
-          <div className="pointer-events-none h-8 w-full">
-            <div className="wallpaper-composer-fade h-full w-full bg-gradient-to-t from-[hsl(var(--content-area))] to-transparent" />
-          </div>
-
-          {/* Solid background zone */}
-          <div className="wallpaper-composer-zone pointer-events-auto flex w-full flex-col items-center bg-[hsl(var(--content-area))] pb-5">
             {/* 状态与输入区按钮共用一行。按钮由下方 ChatInput 持有，行内位置不随运行态切换。 */}
             <div
               className="mx-auto grid grid-cols-1 grid-rows-1 items-center"
@@ -7698,8 +7692,7 @@ function CCAgentSessionContent({
                 <PluginUiSlot position="statusbar" sessionId={sessionId} disabled={!!session?.remoteHostId || !!session?.deviceLinkDeviceId} />
               )}
             </div>
-          </div>
-        </div>
+        </SessionComposerRegion>
 
         {/* TopRightChipStack:聊天视图右上 chip 浮层。
           Windows 固定侧栏入口与远程桌面入口由 MainLayout 承载；任一入口位于右侧时

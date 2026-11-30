@@ -37,6 +37,15 @@ export default {
     await page.locator('[data-turn-status-row]').first().waitFor();
   },
   async check(page, ui) {
+    const scrollContainer = page.locator('[data-scroll-container]');
+    const composer = page.locator('[data-session-composer-region]');
+    const checkComposerBoundary = async () => {
+      const viewport = await scrollContainer.boundingBox();
+      const footer = await composer.boundingBox();
+      assert.ok(viewport && footer && Math.abs(viewport.y + viewport.height - footer.y) < 1,
+        'scrolling messages must end above the composer');
+    };
+    await checkComposerBoundary();
     if (ui.case === 'completed-multi') {
       const rows = page.locator('[data-turn-status-row]');
       assert.equal(await rows.count(), 2);
@@ -56,8 +65,6 @@ export default {
     if (ui.case === 'wallpaper') {
       await page.locator('html[data-wallpaper-active="true"]').waitFor({ state: 'attached' });
     }
-
-    const scrollContainer = page.locator('[data-scroll-container]');
 
     // Scroll down past the active user message so StickyTurnHeader engages.
     const scrolled = await scrollContainer.evaluate((el) => {
@@ -83,8 +90,9 @@ export default {
     assert.equal(backgroundAlpha, 255, 'the pinned header must cover the text scrolling behind it');
     const box = await sticky.boundingBox();
     const viewport = await scrollContainer.boundingBox();
-    assert.ok(box && viewport && box.y === viewport.y && box.height > 40,
-      'the pinned header must overlay the top of the message viewport');
+    assert.ok(box && viewport && Math.abs(box.y + box.height - viewport.y) < 1 && box.height > 40,
+      'the message viewport must start below the pinned header');
+    await checkComposerBoundary();
 
     const stickyText = (await sticky.textContent()) ?? '';
     assert.ok(stickyText.includes('Antigravity'));
@@ -98,6 +106,7 @@ export default {
       await ui.capture('collapsed');
       await toggle.click();
       assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
+      await checkComposerBoundary();
       await ui.capture('expanded');
       await toggle.click();
       assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
