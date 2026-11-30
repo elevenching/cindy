@@ -85,6 +85,39 @@ describe('verbForTool', () => {
     expect(verbForTool('FooBar')).toBe('used');
     expect(verbForTool('')).toBe('used');
   });
+
+  // 测试价值
+  // - 生产入口与可观察结果：verbForTool 与 aggregateVerbs 按 ACP/Antigravity 工具名、acpKind 与已解析描述符归类，
+  //   避免整组折叠为「调用 N 个工具」。
+  // - Bug／规则依据：Screenshot 1 中 49 个 Antigravity 工具因未识别全部计入 used（调用 49 个工具）。
+  // - 现有覆盖缺口：verbAggregator.test.ts 此前只测试 CC/Codex/pi 工具名。
+  // - 最小失败输入与 tier：unit，传入 ACP 工具名及带 acpKind/descriptor 元数据的条目断言具体动词。
+  it.each([
+    ['read_file', undefined, 'read'],
+    ['edit_file', undefined, 'edited'],
+    ['write_file', undefined, 'created'],
+    ['run_command', undefined, 'ran'],
+    ['grep_search', undefined, 'searched'],
+    ['search_web', undefined, 'fetched'],
+    ['update_steps', undefined, 'updated'],
+    ['Inspect', { acpKind: 'read' }, 'read'],
+    ['Custom shell', { descriptor: { kind: 'command' as const, toolName: 'Custom shell', command: 'ls' } }, 'ran'],
+  ] as const)('maps ACP tool %s to %s', (toolName, meta, expected) => {
+    expect(verbForTool(toolName, meta)).toBe(expected);
+  });
+
+  it('aggregates ACP tools using acpKind and toolInput rather than collapsing into used', () => {
+    const summary = aggregateVerbs([
+      { toolName: 'read_file', toolInput: { Path: '/a.ts' } },
+      { toolName: 'Custom inspect', acpKind: 'search', toolInput: { Query: 'foo' } },
+      { toolName: 'run_command', toolInput: { CommandLine: 'pnpm test' } },
+    ]);
+    expect(summary.verbs).toEqual([
+      { verb: 'ran', count: 1 },
+      { verb: 'read', count: 1 },
+      { verb: 'searched', count: 1 },
+    ]);
+  });
 });
 
 describe('verbLabelKeyForRow', () => {

@@ -16824,6 +16824,11 @@
         "targetCount_other": "Ziele: {{count}} Subagents",
         "prompt": "Anweisung: {{prompt}}",
         "model": "Modell: {{model}}"
+      },
+      "detail": {
+        "command": "Befehl",
+        "input": "Parameter",
+        "output": "Ausgabe"
       }
     },
     "systemCard": {

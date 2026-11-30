@@ -431,6 +431,9 @@ export class AcpAgent extends BaseAgent {
     const personalSystemPrompt = reviewMode || isolatedBotProfile(opts.botRuntimeProfile)
       ? undefined
       : opts.userPrompt?.trim();
+    const hostSystemPrompt = reviewMode || isolatedBotProfile(opts.botRuntimeProfile) || hosted?.guest
+      ? undefined
+      : this.deps.runtimeConfig.systemPrompt?.trim() || undefined;
     const open = async (): Promise<AcpSession> => {
       const tracked = trackClose(Object.keys(connectOptions).length
         ? await this.acpDeps.endpoints.connect(harnessKey, connectOptions)
@@ -461,6 +464,7 @@ export class AcpAgent extends BaseAgent {
             ? { captureSessionId: opts.sessionId, turnChangeCapture: this.deps.turnChangeCapture }
             : {}),
           ...(personalSystemPrompt ? { personalSystemPrompt } : {}),
+          ...(hostSystemPrompt ? { hostSystemPrompt } : {}),
           briefing,
           bindOrcaDiscoveryBriefing: !reviewMode && !hosted && !opts.botRuntimeProfile && !opts[LOCAL_AGENT_CLIENT] &&
             !opts.pluginEngineBriefing && !liveVendorOptions.orcaRemoteWorker ? opts.bindPluginEngineOrcaDiscoveryBriefing : undefined,

@@ -269,15 +269,16 @@ test('every engine the Host assembles gets the desktop runtime config: product p
 
   const prompts = path.join(path.dirname(fileURLToPath(import.meta.url)), '../../../desktop/src/main/maker-host');
   const read = name => fs.readFileSync(path.join(prompts, name), 'utf8');
-  const hostPrompt = (agentSpecific) => [read('host-system-prompt.md'), read('business-ownership-prompt.md'),
-    read('skill-source-precedence-prompt.md'), agentSpecific].map(s => s.trim()).filter(Boolean).join('\n\n');
+  const hostPrompt = (agentSpecific) => [read('host-system-prompt.md'), read('process-narration-prompt.md'),
+    read('business-ownership-prompt.md'), read('skill-source-precedence-prompt.md'), agentSpecific]
+    .map(s => s.trim()).filter(Boolean).join('\n\n');
   const claude = graph.agent.deps.runtimeConfig;
   const codex = graph.codex.deps.runtimeConfig;
   const pi = graph.pi.deps.runtimeConfig;
 
   assert.equal(claude.systemPrompt, hostPrompt(read('claude-system-prompt.md')));
   assert.equal(codex.systemPrompt, hostPrompt(read('codex-system-prompt.md')));
-  assert.equal(pi.systemPrompt, [`${read('host-system-prompt.md').trim()}\n\n${read('business-ownership-prompt.md').trim()}`,
+  assert.equal(pi.systemPrompt, [`${read('host-system-prompt.md').trim()}\n\n${read('process-narration-prompt.md').trim()}\n\n${read('business-ownership-prompt.md').trim()}`,
     read('pi-system-prompt.md')].map(s => s.trim()).filter(Boolean).join('\n\n'));
   assert.ok(claude.systemPrompt.startsWith('You are Cindy'));
   assert.equal(claude.answerDeliveryPrompt, ANSWER_DELIVERY_PROMPT);

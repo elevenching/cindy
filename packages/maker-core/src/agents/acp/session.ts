@@ -92,6 +92,8 @@ import { acpToolDisplayName, AcpUpdateTranslator, type AcpTurnOutcome } from './
 
 const DEFAULT_CANCEL_GRACE_MS = 15_000;
 const SESSION_CLOSE_TIMEOUT_MS = 5_000;
+/** Soft ceiling matching ACP personalization rule writers (e.g. Antigravity 8000 chars). */
+const ACP_APPEND_SYSTEM_PROMPT_SOFT_LIMIT = 8_000;
 /** Matched by the host's no-active-turn handling, which then delivers the message as the next turn. */
 const NO_ACTIVE_TURN_TO_STEER = 'No active turn to steer';
 /**
@@ -166,6 +168,8 @@ export interface OpenAcpSessionOptions {
   resumeSessionId?: string;
   /** Personal instructions to append to a supporting agent’s system prompt. */
   personalSystemPrompt?: string;
+  /** Shared host instructions to prepend before personalSystemPrompt (with briefing fallback). */
+  hostSystemPrompt?: string;
   model?: string;
   /** An explicit companion model must be accepted by this engine before it can receive a message. */
   requireSelectedModel?: boolean;
@@ -412,8 +416,30 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
       : [];
     const additionalDirsField = additionalDirs.length > 0 ? { additionalDirectories: additionalDirs } : {};
     const sessionParams: AcpRecord = { cwd: opts.cwd, mcpServers: accepted, ...additionalDirsField };
-    if (init.agentCapabilities.sessionCapabilities.systemPrompt && opts.personalSystemPrompt) {
-      sessionParams.systemPrompt = { mode: 'append', content: [{ type: 'text', text: opts.personalSystemPrompt }] };
+    const hostPrompt = opts.hostSystemPrompt?.trim() || '';
+    const personalPrompt = opts.personalSystemPrompt?.trim() || '';
+    const supportsSystemPrompt = init.agentCapabilities.sessionCapabilities.systemPrompt;
+    let systemPromptText = '';
+    let hostPromptFallbackForBriefing = '';
+    if (supportsSystemPrompt) {
+      const combined = [hostPrompt, personalPrompt].filter(Boolean).join('\n\n');
+      if (
+        hostPrompt
+        && personalPrompt
+        && personalPrompt.length <= ACP_APPEND_SYSTEM_PROMPT_SOFT_LIMIT
+        && combined.length > ACP_APPEND_SYSTEM_PROMPT_SOFT_LIMIT
+      ) {
+        // Preserve the user's valid personal prompt in ACP systemPrompt; deliver host prompt via new-session briefing.
+        systemPromptText = personalPrompt;
+        hostPromptFallbackForBriefing = hostPrompt;
+      } else {
+        systemPromptText = combined;
+      }
+    } else if (hostPrompt) {
+      hostPromptFallbackForBriefing = hostPrompt;
+    }
+    if (supportsSystemPrompt && systemPromptText) {
+      sessionParams.systemPrompt = { mode: 'append', content: [{ type: 'text', text: systemPromptText }] };
     }
 
     let sessionId: string;
@@ -456,6 +482,13 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
     }
 
     const acceptedMcpServers = accepted.map((server) => server.name);
+    const rawBriefing = outcome === 'new'
+      ? typeof opts.briefing === 'function' ? opts.briefing(acceptedMcpServers) : opts.briefing ?? ''
+      : '';
+    const fallbackNote = outcome === 'new' && hostPromptFallbackForBriefing
+      ? defusePluginEngineSlashMentions(hostPromptFallbackForBriefing, opts.skillCommandNames)
+      : '';
+    const briefing = [fallbackNote, rawBriefing].filter((part) => part.trim()).join('\n\n');
     const session = new AcpSession({
       connection,
       init,
@@ -464,9 +497,7 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
       resumeOutcome: outcome,
       acceptedMcpServers,
       droppedMcpServers: dropped,
-      briefing: outcome === 'new'
-        ? typeof opts.briefing === 'function' ? opts.briefing(acceptedMcpServers) : opts.briefing ?? ''
-        : '',
+      briefing,
       options: opts,
     });
     router.attach(session, Array.isArray(result.configOptions));

@@ -358,6 +358,9 @@ export class AcpUpdateTranslator {
         (fields.name !== undefined && fields.name !== tool.name)
         || (fields.title !== undefined && fields.title !== tool.title)
       );
+      const kindChanged = !tool.settled && fields.kind !== undefined && fields.kind !== tool.kind;
+      const locationsChanged = !tool.settled && fields.locations !== undefined
+        && !isDeepStrictEqual(fields.locations, tool.locations);
       const wasMountedMcp = namingChanged && this.mountedMcpTool(tool) !== null;
       if (fields.title !== undefined) tool.title = fields.title;
       if (fields.name !== undefined) tool.name = fields.name;
@@ -367,7 +370,7 @@ export class AcpUpdateTranslator {
       if (fields.locations !== undefined) tool.locations = fields.locations;
       if (fields.rawOutput !== undefined) tool.rawOutput = fields.rawOutput;
       const inputChanged = fields.rawInput !== undefined && !isDeepStrictEqual(fields.rawInput, tool.rawInput);
-      if (!tool.settled && (inputChanged || (namingChanged && (wasMountedMcp || this.mountedMcpTool(tool))))) {
+      if (!tool.settled && (inputChanged || kindChanged || locationsChanged || (namingChanged && (wasMountedMcp || this.mountedMcpTool(tool))))) {
         if (inputChanged) tool.rawInput = fields.rawInput;
         this.emitToolUse(tool, events, true);
       }

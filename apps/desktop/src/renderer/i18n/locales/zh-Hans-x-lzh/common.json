@@ -16779,6 +16779,11 @@
         "targetCount_other": "所向：{{count}} Subagent",
         "prompt": "谕旨：{{prompt}}",
         "model": "模型：{{model}}"
+      },
+      "detail": {
+        "command": "指令",
+        "input": "参数",
+        "output": "输出"
       }
     },
     "systemCard": {

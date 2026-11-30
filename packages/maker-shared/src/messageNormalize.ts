@@ -13,6 +13,9 @@ export interface MessageNormalizeToolUse {
   toolUseId?: string;
   toolName: string;
   input: unknown;
+  mcpToolName?: string;
+  acpKind?: string;
+  acpLocations?: Array<{ path: string; line?: number }>;
 }
 
 export interface MessageToolResultPairing<
@@ -89,11 +92,33 @@ export function parseMessageToolUse(message: MessageNormalizeSourceMessageLike):
       input = args ?? {};
     }
   }
+  const mcpToolName = readNonEmptyString(content?.mcpToolName) ?? undefined;
+  const rawAcpKind = readNonEmptyString(content?.acpKind);
+  const acpKind = rawAcpKind ? rawAcpKind.trim().toLowerCase() || undefined : undefined;
+  const acpLocations = readAcpLocations(content?.acpLocations);
   return {
     toolUseId: toolUseId ?? undefined,
     toolName,
     input,
+    ...(mcpToolName ? { mcpToolName } : {}),
+    ...(acpKind ? { acpKind } : {}),
+    ...(acpLocations ? { acpLocations } : {}),
   };
+}
+
+function readAcpLocations(value: unknown): Array<{ path: string; line?: number }> | undefined {
+  if (!Array.isArray(value) || value.length === 0) return undefined;
+  const out: Array<{ path: string; line?: number }> = [];
+  for (const entry of value) {
+    const rec = readRecord(entry);
+    const path = readNonEmptyString(rec?.path)?.trim();
+    if (!path) continue;
+    out.push({
+      path,
+      ...(typeof rec?.line === 'number' && Number.isFinite(rec.line) ? { line: rec.line } : {}),
+    });
+  }
+  return out.length > 0 ? out : undefined;
 }
 
 export function buildMessageToolResultPairing<

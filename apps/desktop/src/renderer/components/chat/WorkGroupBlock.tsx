@@ -20,7 +20,7 @@ import { segmentTeammateWork, summarizeTeammateWork, teammateWorkSummaryText } f
  * 时长缺失(老历史数据没有 createdAt)时退化为「工作过程」文案,不显示时间。
  */
 
-import { aggregateVerbs, formatSummary } from '@/lib/agent-actions/verbAggregator';
+import { aggregateVerbs, formatSummary, type VerbAggregateToolEntry } from '@/lib/agent-actions/verbAggregator';
 import { CHAT_CHEVRON_TRANSITION_CLASS } from './chatChrome';
 import {
   Fragment,
@@ -86,6 +86,34 @@ export type WorkGroupChild =
   | { kind: 'rendered'; key: string; renderNode: () => ReactNode };
 
 export type LiveWorkActivity = ProjectedWorkActivity;
+
+function collectToolSummarySources(
+  items: readonly WorkGroupChild[],
+): { entries: VerbAggregateToolEntry[]; deferredToolCount: number } {
+  const entries: VerbAggregateToolEntry[] = [];
+  let deferredToolCount = 0;
+  const walk = (children: readonly WorkGroupChild[]) => {
+    for (const child of children) {
+      if (child.kind === 'tools') {
+        entries.push(...child.toolCalls);
+        continue;
+      }
+      if (child.kind === 'group') {
+        const before = entries.length;
+        walk(child.childItems);
+        if (entries.length === before) {
+          const lines = child.deferred?.lines?.filter((line) => line.kind === 'tool') ?? [];
+          if (lines.length > 0) entries.push(...lines);
+          else if (child.deferred?.toolCount && child.deferred.toolCount > 0) {
+            deferredToolCount += child.deferred.toolCount;
+          }
+        }
+      }
+    }
+  };
+  walk(items);
+  return { entries, deferredToolCount };
+}
 
 /** 运行中默认只露出最近 5 条真实活动,与 Slack 远控的滚动窗口同一思路。 */
 export const MAX_LIVE_WORK_ACTIVITIES = 5;
@@ -213,8 +241,13 @@ function ThinkingActivityRow({ activity, hideExcerpt = false }: {
       <span
         ref={textRef}
         className={cn(
-          'min-w-0 flex-1 text-14 italic text-[var(--thinking-body-text)]',
-          expanded && !hideExcerpt ? 'whitespace-pre-wrap break-words' : 'truncate',
+          'min-w-0 flex-1 text-14',
+          hideExcerpt
+            ? 'text-[var(--text-tertiary)] truncate'
+            : [
+                'italic text-[var(--thinking-body-text)]',
+                expanded ? 'whitespace-pre-wrap break-words' : 'truncate',
+              ],
         )}
         title={expanded || hideExcerpt ? undefined : activity.content}
       >
@@ -606,12 +639,58 @@ function ActivityWorkGroupBlock({
   // activity records before the full command and result are available.
   const toolSummary = useMemo(() => {
     if (showLivePreview || compact) return '';
-    const calls = childItems.flatMap(child => child.kind === 'tools' ? child.toolCalls : []);
-    const tools = calls.length
-      ? calls
-      : deferred?.lines?.filter(line => line.kind === 'tool') ?? [];
-    return tools.length ? formatSummary(aggregateVerbs(tools), t) : '';
-  }, [showLivePreview, compact, childItems, deferred?.lines, t]);
+    const collected = collectToolSummarySources(childItems);
+    const tools: VerbAggregateToolEntry[] = collected.entries.length
+      ? collected.entries
+      : deferred?.lines?.filter((line) => line.kind === 'tool') ?? [];
+    const unloadedCount = tools.length === 0 ? (deferred?.toolCount ?? 0) : collected.deferredToolCount;
+    if (tools.length === 0 && unloadedCount === 0) return '';
+    if (tools.length > 0 && unloadedCount === 0) {
+      return formatSummary(aggregateVerbs(tools), t);
+    }
+    if (tools.length === 0) {
+      return formatSummary(
+        {
+          verbs: [{ verb: 'used', count: unloadedCount }],
+          totalCalls: unloadedCount,
+          truncatedExtra: 0,
+        },
+        t,
+      );
+    }
+    const summary = aggregateVerbs(tools);
+    const existingUsed = summary.verbs.find((entry) => entry.verb === 'used');
+    if (existingUsed) {
+      return formatSummary(
+        {
+          ...summary,
+          totalCalls: summary.totalCalls + unloadedCount,
+          verbs: summary.verbs.map((entry) =>
+            entry.verb === 'used' ? { verb: 'used', count: entry.count + unloadedCount } : entry,
+          ),
+        },
+        t,
+      );
+    }
+    if (summary.verbs.length < 5) {
+      return formatSummary(
+        {
+          ...summary,
+          totalCalls: summary.totalCalls + unloadedCount,
+          verbs: [...summary.verbs, { verb: 'used', count: unloadedCount }],
+        },
+        t,
+      );
+    }
+    return formatSummary(
+      {
+        ...summary,
+        totalCalls: summary.totalCalls + unloadedCount,
+        truncatedExtra: summary.truncatedExtra + 1,
+      },
+      t,
+    );
+  }, [showLivePreview, compact, childItems, deferred?.lines, deferred?.toolCount, t]);
 
   if (childItems.length === 0 && !deferred) return null;
 

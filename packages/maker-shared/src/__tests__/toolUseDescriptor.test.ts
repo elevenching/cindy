@@ -663,3 +663,133 @@ describe('中间件不算成品(素材候选)', () => {
     expect(sourcePathCandidatesFromDescriptor(d)).toEqual([]);
   });
 });
+
+// 测试价值
+// - 生产入口与可观察结果：describeToolUse 对 Antigravity/ACP 工具名、PascalCase 字段、acpKind/acpLocations/mcpToolName
+//   元数据返回结构化描述符；并在缺少 acpKind 时维持 generic 描述符不额外带 acpKind 属性，保证既有严格断言稳定。
+// - Bug／规则依据：Antigravity 等 ACP 引擎工具此前全部退化为 generic，导致桌面面板聚合成「调用 49 个工具」且行内只有「调用」。
+// - 现有覆盖缺口：此前 toolUseDescriptor.test.ts 仅覆盖 Claude Code / Codex / pi 三引擎。
+// - 最小失败输入与 tier：unit，传入 ACP/Antigravity 典型参数与 meta 进行表驱动断言。
+describe('describeToolUse — ACP / Antigravity tools & metadata', () => {
+  it.each([
+    [
+      'read_file with PascalCase Path',
+      'read_file',
+      { Path: '/repo/src/index.ts' },
+      undefined,
+      { kind: 'file', toolName: 'read_file', action: 'read', filePath: '/repo/src/index.ts', fileName: 'index.ts' },
+    ],
+    [
+      'view_file with AbsolutePath',
+      'view_file',
+      { AbsolutePath: '/repo/README.md' },
+      undefined,
+      { kind: 'file', toolName: 'view_file', action: 'read', filePath: '/repo/README.md', fileName: 'README.md' },
+    ],
+    [
+      'list_dir with DirectoryPath',
+      'list_dir',
+      { DirectoryPath: '/repo/src' },
+      undefined,
+      { kind: 'file', toolName: 'list_dir', action: 'read', filePath: '/repo/src', fileName: 'src' },
+    ],
+    [
+      'edit_file with TargetFile',
+      'edit_file',
+      { TargetFile: '/repo/src/app.ts', Target: 'a', Replacement: 'b' },
+      undefined,
+      { kind: 'file', toolName: 'edit_file', action: 'edit', filePath: '/repo/src/app.ts', fileName: 'app.ts' },
+    ],
+    [
+      'write_file with TargetFile',
+      'write_file',
+      { TargetFile: '/repo/src/new.ts', Content: 'hello' },
+      undefined,
+      { kind: 'file', toolName: 'write_file', action: 'create', filePath: '/repo/src/new.ts', fileName: 'new.ts' },
+    ],
+    [
+      'run_command with CommandLine + toolSummary + Cwd',
+      'run_command',
+      { CommandLine: 'git status --short', toolSummary: 'Check repo status', Cwd: '/repo' },
+      undefined,
+      { kind: 'command', toolName: 'run_command', description: 'Check repo status', command: 'git status --short', cwd: '/repo' },
+    ],
+    [
+      'grep_search with Query + SearchPath',
+      'grep_search',
+      { Query: 'needle', SearchPath: '/repo/src' },
+      undefined,
+      { kind: 'search', toolName: 'grep_search', mode: 'grep', pattern: 'needle', path: '/repo/src' },
+    ],
+    [
+      'find_by_name with Pattern + SearchDirectory',
+      'find_by_name',
+      { Pattern: '*.test.ts', SearchDirectory: '/repo' },
+      undefined,
+      { kind: 'search', toolName: 'find_by_name', mode: 'glob', pattern: '*.test.ts', path: '/repo' },
+    ],
+    [
+      'search_web with Query',
+      'search_web',
+      { Query: 'vitest docs' },
+      undefined,
+      { kind: 'web', toolName: 'search_web', mode: 'search', target: 'vitest docs' },
+    ],
+    [
+      'read_url_content with Url',
+      'read_url_content',
+      { Url: 'https://example.com' },
+      undefined,
+      { kind: 'web', toolName: 'read_url_content', mode: 'fetch', target: 'https://example.com' },
+    ],
+    [
+      'update_steps todo',
+      'update_steps',
+      { steps: [] },
+      undefined,
+      { kind: 'todo', toolName: 'update_steps' },
+    ],
+    [
+      'invoke_subagent task',
+      'invoke_subagent',
+      { Role: 'Code reviewer', TypeName: 'research' },
+      undefined,
+      { kind: 'task', toolName: 'invoke_subagent', description: 'Code reviewer', subagentType: 'research' },
+    ],
+    [
+      'acpKind=read + acpLocations fallback',
+      'Inspect artifact',
+      {},
+      { acpKind: 'read', acpLocations: [{ path: '/repo/docs/spec.md', line: 5 }] },
+      { kind: 'file', toolName: 'Inspect artifact', action: 'read', filePath: '/repo/docs/spec.md', fileName: 'spec.md' },
+    ],
+    [
+      'acpKind=execute + CommandLine fallback',
+      'Custom shell',
+      { CommandLine: 'pnpm --filter desktop test' },
+      { acpKind: 'execute' },
+      { kind: 'command', toolName: 'Custom shell', command: 'pnpm --filter desktop test', intent: { action: 'test' } },
+    ],
+    [
+      'acpKind generic keeps acpKind only when provided',
+      'read',
+      {},
+      { acpKind: 'read' },
+      { kind: 'generic', toolName: 'read', acpKind: 'read' },
+    ],
+    [
+      'meta.mcpToolName precedence with toolName detail fallback',
+      'Read Feishu Doc',
+      {},
+      { mcpToolName: 'mcp:feishu:read_by_url' },
+      { kind: 'mcp', toolName: 'mcp:feishu:read_by_url', server: 'feishu', tool: 'read_by_url', serverLabel: 'feishu', toolLabel: 'read by url', detail: 'Read Feishu Doc' },
+    ],
+  ])('describes %s', (_label, name, input, meta, expected) => {
+    expect(describeToolUse(name, input, meta)).toEqual(expected);
+  });
+
+  it('keeps generic descriptors free of acpKind when meta.acpKind is absent', () => {
+    expect(describeToolUse('Read', {})).toEqual({ kind: 'generic', toolName: 'Read' });
+    expect(describeToolUse('ls', {})).toEqual({ kind: 'generic', toolName: 'ls' });
+  });
+});

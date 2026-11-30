@@ -18,11 +18,15 @@ import { buildAcpAgentCore } from '../acpHostCore.js';
 //   需要在模块级替换 AcpAgent。
 
 const fakeSessions = vi.hoisted((): Array<{ isTurnRunning: () => boolean; close: () => Promise<void>; send: () => Promise<void>; running: boolean }> => []);
+const recordedDeps = vi.hoisted((): unknown[] => []);
 const startGate = vi.hoisted((): { wait: Promise<void> | null } => ({ wait: null }));
 
 vi.mock('@cindy/maker-core', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@cindy/maker-core')>();
   class FakeAcpAgent {
+    constructor(deps?: unknown) {
+      recordedDeps.push(deps);
+    }
     async startSession(_options: StartSessionOptions) {
       if (startGate.wait) await startGate.wait;
       const session = {
@@ -40,11 +44,29 @@ vi.mock('@cindy/maker-core', async (importOriginal) => {
 
 afterEach(() => {
   fakeSessions.length = 0;
+  recordedDeps.length = 0;
   startGate.wait = null;
   resetPluginEngineSessionsForTests();
 });
 
 describe('plugin engine turn tracking', () => {
+  // 测试价值
+  // - 生产入口与可观察结果：buildAcpAgentCore 在构建 ACP 引擎时把共享过程播报指引（process-narration-prompt.md）
+  //   写进 runtimeConfig.systemPrompt，确保插件引擎任务与 built-in 引擎遵循同一过程沟通规范。
+  // - 规则／Bug 依据：Antigravity 等 ACP 引擎此前 runtimeConfig 为 {}，用户看到的对话流跳过先接话和回合间说明。
+  // - 现有覆盖缺口：acpHostCore.test.ts 此前只断言 turn 追踪，未断言传入 AcpAgent 的 runtimeConfig.systemPrompt。
+  // - 最小失败输入与 tier：unit，调用 buildAcpAgentCore 并检查构造 AcpAgent 时收到的 runtimeConfig.systemPrompt。
+  it('wires the shared process-narration prompt into AcpAgent runtimeConfig', () => {
+    buildAcpAgentCore({
+      logger: { child: () => ({}) } as never,
+      appVersion: '0.0.0',
+      preparePiExtraSpawnConfig: vi.fn() as never,
+      spawnHarness: vi.fn() as never,
+    });
+    const deps = recordedDeps.at(-1) as { runtimeConfig?: { systemPrompt?: string } } | undefined;
+    expect(deps?.runtimeConfig?.systemPrompt).toContain('Before the first tool call, reply in 1–2 concise sentences');
+    expect(deps?.runtimeConfig?.systemPrompt).toContain('Between rounds of tool calls');
+  });
   it('reports a running turn for the plugin instance until the task session closes', async () => {
     const agent = buildAcpAgentCore({
       logger: { child: () => ({}) } as never,

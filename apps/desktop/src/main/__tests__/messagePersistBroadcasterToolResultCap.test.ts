@@ -298,4 +298,67 @@ describe('tool_result persistence cap', () => {
     expect(broadcaster.hasFailedWrites()).toBe(false);
     expect(succeededCount).toBe(512);
   });
+
+  // 测试价值
+  // - 生产入口与可观察结果：onToolUseEvent 仅在 acpTool 为 true 时持久化规范化后的 acpKind 与受限的 acpLocations
+  //   （剔除非法项、截断路径、限制数量上限 16），并在非 ACP 工具上忽略这些字段。
+  // - Bug／规则依据：此前落库层直接丢弃 acpKind 与 acpLocations，导致历史恢复与折叠摘要丢失 ACP 工具类别。
+  // - 现有覆盖缺口：messagePersistBroadcaster 测试此前未断言 ACP 元数据持久化。
+  // - 最小失败输入与 tier：unit，传入 acpTool: true 与非 ACP tool_use 事件验证落库 content 字段。
+  it('persists sanitized acpKind and acpLocations only for ACP tool_use events', async () => {
+    const longPath = `/repo/${'a'.repeat(600)}`;
+    const manyLocations = [
+      { path: '   ' },
+      { path: 123 as unknown as string },
+      { path: longPath, line: 42 },
+      ...Array.from({ length: 20 }, (_, i) => ({ path: `/repo/f-${i}.ts`, line: Number.NaN })),
+    ];
+    onToolUseEvent(
+      SESSION,
+      {
+        toolUseId: 'acp-meta-1',
+        toolName: 'Read',
+        input: {},
+        acpKind: '  READ  ',
+        acpLocations: manyLocations,
+      } as never,
+      null,
+      'turn',
+      undefined,
+      undefined,
+      true,
+    );
+    onToolUseEvent(
+      SESSION,
+      {
+        toolUseId: 'non-acp-1',
+        toolName: 'Bash',
+        input: {},
+        acpKind: 'execute',
+        acpLocations: [{ path: '/repo/ignored.ts' }],
+      } as never,
+      null,
+      'turn',
+      undefined,
+      undefined,
+      false,
+    );
+    await flushWrites();
+
+    const toolUses = vi
+      .mocked(createMessage)
+      .mock.calls.map(([, body]) => body as CreateBody)
+      .filter((body) => body.role === 'tool_use');
+    const acpContent = toolUses.find((b) => (b.content as { toolUseId?: string }).toolUseId === 'acp-meta-1')
+      ?.content as { acpKind?: string; acpLocations?: Array<{ path: string; line?: number }> };
+    const nonAcpContent = toolUses.find((b) => (b.content as { toolUseId?: string }).toolUseId === 'non-acp-1')
+      ?.content as { acpKind?: string; acpLocations?: unknown };
+
+    expect(acpContent.acpKind).toBe('read');
+    expect(acpContent.acpLocations).toHaveLength(16);
+    expect(acpContent.acpLocations?.[0]).toEqual({ path: longPath.slice(0, 512), line: 42 });
+    expect(acpContent.acpLocations?.[1]).toEqual({ path: '/repo/f-0.ts' });
+    expect(nonAcpContent.acpKind).toBeUndefined();
+    expect(nonAcpContent.acpLocations).toBeUndefined();
+  });
 });

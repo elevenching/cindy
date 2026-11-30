@@ -162,6 +162,39 @@ describe('projectHistoryWorkLines', () => {
     );
     expect(distinctLegacy.map((line) => line.key)).toEqual([legacyA.clientId, legacyB.clientId]);
   });
+
+  // 测试价值
+  // - 生产入口与可观察结果：projectHistoryWorkLines 从持久化/流式行解析 acpKind / acpLocations / mcpToolName，
+  //   并将完整类别写入 HistoryWorkLine.descriptor。
+  // - Bug／规则依据：远程运行预览只展示摘要行，此前遗漏 acpKind 等字段会退化为 generic「调用」。
+  // - 现有覆盖缺口：historyWorkLines.test.ts 此前只测试 Claude/Codex 形态。
+  // - 最小失败输入与 tier：unit，传入带 acpKind + acpLocations 的 tool_use 行断言产出 file 描述符。
+  it('preserves acpKind, acpLocations, and mcpToolName metadata into projected HistoryWorkLine descriptors', () => {
+    const acpRead = row('tool_use', {
+      toolName: 'Inspect',
+      toolUseId: 'tu-acp-read',
+      acpKind: 'read',
+      acpLocations: [{ path: '/repo/src/main.ts', line: 10 }],
+      input: {},
+    });
+    const acpMcp = row('tool_use', {
+      toolName: 'Read Doc',
+      toolUseId: 'tu-acp-mcp',
+      mcpToolName: 'mcp:cindy_docs:read_sheet',
+      input: {},
+    });
+    const lines = projectHistoryWorkLines([acpRead, result(acpRead, 'ok'), acpMcp], true);
+    expect(lines).toMatchObject([
+      {
+        kind: 'tool',
+        descriptor: { kind: 'file', action: 'read', filePath: '/repo/src/main.ts', fileName: 'main.ts' },
+      },
+      {
+        kind: 'tool',
+        descriptor: { kind: 'mcp', server: 'cindy_docs', tool: 'read_sheet' },
+      },
+    ]);
+  });
 });
 
 function summary(key: string, revision: string, lines?: HistoryWorkSummary['lines']): HistoryWorkSummary {
@@ -255,6 +288,28 @@ describe('HistoryViewController.applyWorkPatch', () => {
       },
     });
     expect(items[0].deferred?.lines).toEqual([{ kind: 'thinking', key: 'c9', text: 'next' }]);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：renderHistoryView 通过 DeferredHistoryWork 暴露绑定工作段的累计 toolCount，
+  //   使桌面未水合完成态工作段也能显示「调用 N 个工具」而不是空无一物。
+  // - Bug／规则依据：Screenshot 3 远程历史段仅显示「已工作 3m 39s」而丢失工具计数，因 deferred 丢弃 summary.toolCount。
+  // - 现有覆盖缺口：historyWorkLines.test.ts 此前只检查 deferred.lines 和 awaitingDetails。
+  // - 最小失败输入与 tier：unit，渲染带 summary.toolCount=1 的远端工作段检查 deferred.toolCount。
+  it('exposes the summed toolCount on deferred bindings for unloaded work groups', async () => {
+    const { view } = await fixture();
+    type Item = { key: string; ids: string[]; children?: Item[]; deferred?: { toolCount?: number } };
+    const items = renderHistoryView<HistoryMessageSource, Item>({
+      view, snapshot: view.getSnapshot(), liveMessages: [], streaming: true,
+      build: (rows) => [{ key: 'work', ids: [], children: rows.map((r) => ({ key: r.clientId, ids: [r.clientId] })) }],
+      structure: {
+        placeholder: (value) => row('thinking', '', { clientId: `placeholder-${value.key}` }),
+        children: (item) => item.children,
+        sourceIds: (item) => item.ids,
+        rebuild: (item, children, deferred) => ({ ...item, children, deferred }),
+      },
+    });
+    expect(items[0].deferred?.toolCount).toBe(1);
   });
 
   it('reports a group as awaiting details until its first detail rows land', async () => {

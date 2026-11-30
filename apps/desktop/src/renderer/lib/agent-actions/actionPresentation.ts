@@ -49,7 +49,8 @@ export function extractDisplayParam(
       if (intent) return null;
       if (!descriptor.command) return null;
       if (options.hideRawCommandFallback) return null;
-      return { text: truncateToolText(descriptor.command, 60), fullTitle: descriptor.command };
+      const singleLine = descriptor.command.replace(/\s+/g, ' ').trim();
+      return { text: truncateToolText(singleLine, 60), fullTitle: descriptor.command };
     }
     case 'file':
       return { text: descriptor.fileName, fullTitle: descriptor.filePath };
@@ -115,6 +116,17 @@ export function extractDisplayParam(
       return null;
     }
     case 'generic':
-      return { text: descriptor.toolName };
+      if (
+        descriptor.acpKind
+        && descriptor.toolName.trim().toLowerCase() === descriptor.acpKind.trim().toLowerCase()
+      ) {
+        return descriptor.detail ? { text: descriptor.detail } : null;
+      }
+      return {
+        text: descriptor.toolName,
+        ...(descriptor.detail
+          ? { fullTitle: `${descriptor.toolName}\n${descriptor.detail}` }
+          : {}),
+      };
   }
 }

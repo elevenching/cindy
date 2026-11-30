@@ -142,7 +142,11 @@ export function withHistoryArtifacts<T extends HistoryMessageSource>(row: T): T 
   }
   if (row.role !== 'tool_use') return row;
   const tool = parseMessageToolUse(row);
-  const descriptor = describeToolUse(tool.toolName, tool.input);
+  const descriptor = describeToolUse(tool.toolName, tool.input, {
+    ...(tool.acpKind ? { acpKind: tool.acpKind } : {}),
+    ...(tool.acpLocations ? { acpLocations: tool.acpLocations } : {}),
+    ...(tool.mcpToolName ? { mcpToolName: tool.mcpToolName } : {}),
+  });
   const paths = descriptor.kind === 'command'
     ? [...cachedCommandArtifacts(String(row.id), descriptor.command)] : createdPathsFromDescriptor(descriptor);
   const exclusions = descriptor.kind === 'file' && descriptor.action === 'edit'

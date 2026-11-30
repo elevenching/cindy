@@ -34,6 +34,7 @@ import type { NodeWorkerProcess } from '../cindy-brain/nodeRuntimeBroker.js';
 import { createAcpProcessTransport } from './acp-transport.js';
 import { withPluginEngineAccounts } from '../plugin-engine-accounts/agent.js';
 import { parsePluginEngineProviderId } from '../plugin-engine-accounts/ids.js';
+import processNarrationPrompt from './process-narration-prompt.md?raw';
 
 /** Plugin engines manage their own sign-in; Cindy holds no credentials for them. */
 const pluginEngineAuthAdapter: AuthAdapter = {
@@ -124,7 +125,7 @@ export function buildAcpAgentCore(opts: BuildAcpAgentCoreOpts): AcpAgent {
   const logger = opts.logger.child('acp');
   const agent = new AcpAgent({
     auth: pluginEngineAuthAdapter,
-    runtimeConfig: {},
+    runtimeConfig: { systemPrompt: processNarrationPrompt.trim() },
     binaryPath: '',
     logger,
     ...(opts.mcpProviders ? { mcpProviders: opts.mcpProviders } : {}),

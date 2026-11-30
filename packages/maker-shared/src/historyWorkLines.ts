@@ -137,7 +137,15 @@ export function projectHistoryWorkLines(
         tools = { kind: 'tools', key: row.clientId, toolCalls: [], resultMap: results };
         children.push(tools);
       }
-      tools.toolCalls!.push({ clientId: row.clientId, content: '', toolName: tool.toolName, toolInput: tool.input });
+      tools.toolCalls!.push({
+        clientId: row.clientId,
+        content: '',
+        toolName: tool.toolName,
+        toolInput: tool.input,
+        ...(tool.acpKind ? { acpKind: tool.acpKind } : {}),
+        ...(tool.acpLocations ? { acpLocations: tool.acpLocations } : {}),
+        ...(tool.mcpToolName ? { mcpToolName: tool.mcpToolName } : {}),
+      });
       continue;
     }
     if (row.role === 'tool_result') {
@@ -163,7 +171,11 @@ export function projectHistoryWorkLines(
     }
     const toolName = activity.message.toolName ?? '';
     const input = inputs.get(activity.message.clientId);
-    const resolved = describeToolUse(toolName, input);
+    const resolved = describeToolUse(toolName, input, {
+      ...(activity.message.acpKind ? { acpKind: activity.message.acpKind } : {}),
+      ...(activity.message.acpLocations ? { acpLocations: activity.message.acpLocations } : {}),
+      ...(activity.message.mcpToolName ? { mcpToolName: activity.message.mcpToolName } : {}),
+    });
     const descriptor = activity.intentOverride && resolved.kind === 'command' && !resolved.description
       ? { ...resolved, intent: activity.intentOverride }
       : resolved;

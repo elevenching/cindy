@@ -1522,6 +1522,24 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     idMap.set(toolUseId, persistId);
   }
 
+  function sanitizeAcpLocations(raw: unknown): Array<{ path: string; line?: number }> | undefined {
+    if (!Array.isArray(raw) || raw.length === 0) return undefined;
+    const locations: Array<{ path: string; line?: number }> = [];
+    for (const entry of raw) {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+      const rec = entry as { path?: unknown; line?: unknown };
+      if (typeof rec.path !== 'string') continue;
+      const trimmed = rec.path.trim();
+      if (!trimmed) continue;
+      locations.push({
+        path: trimmed.slice(0, 512),
+        ...(typeof rec.line === 'number' && Number.isFinite(rec.line) ? { line: rec.line } : {}),
+      });
+      if (locations.length >= 16) break;
+    }
+    return locations.length > 0 ? locations : undefined;
+  }
+
   /**
    * 处理 tool_use 事件:生成 persistId(cuid)、落库 tool_use 消息,返回 persistId 供
    * onEvent 盖进广播 payload(renderer 在途 tool_use 气泡用同一 id → onCreated dedup)。
@@ -1535,6 +1553,8 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       toolName?: unknown;
       input?: unknown;
       mcpToolName?: unknown;
+      acpKind?: unknown;
+      acpLocations?: unknown;
       acpInputPatch?: unknown;
       runtimeActivity?: unknown;
     },
@@ -1549,8 +1569,18 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     const toolName = typeof data.toolName === 'string' ? data.toolName : '';
     const isSnapshot = data.runtimeActivity === 'snapshot';
     const mcpToolName = acpTool && typeof data.mcpToolName === 'string' ? data.mcpToolName : undefined;
+    const rawAcpKind = acpTool && typeof data.acpKind === 'string' ? data.acpKind.trim().toLowerCase().slice(0, 64) : '';
+    const acpKind = rawAcpKind || undefined;
+    const acpLocations = acpTool ? sanitizeAcpLocations(data.acpLocations) : undefined;
     const persistedInput = redactToolInputForUntrustedBoundary(toolName, data.input);
-    const content = { toolUseId, toolName, input: persistedInput, ...(mcpToolName ? { mcpToolName } : {}) };
+    const content = {
+      toolUseId,
+      toolName,
+      input: persistedInput,
+      ...(mcpToolName ? { mcpToolName } : {}),
+      ...(acpKind ? { acpKind } : {}),
+      ...(acpLocations ? { acpLocations } : {}),
+    };
 
     if (acpTool && data.acpInputPatch === true) {
       const persistId = updatableToolUsePersistIdBySession.get(sessionId)?.get(toolUseId);

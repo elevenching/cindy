@@ -124,7 +124,14 @@ export function persistSessionStreamEventCore(
   } else if (event.type === 'tool_use') {
     // tool_use 边界:先 flush 在飞 assistant(保证 assistant 行先于其 tool_use 入队
     // 落库),再落 tool_use 本身,拿回 persistId 盖进 payload。两者都只入队、不阻塞。
-    const data = event.data as { toolUseId?: unknown; toolName?: unknown; input?: unknown; acpInputPatch?: unknown };
+    const data = event.data as {
+      toolUseId?: unknown;
+      toolName?: unknown;
+      input?: unknown;
+      acpKind?: unknown;
+      acpLocations?: unknown;
+      acpInputPatch?: unknown;
+    };
     const acpTool = session.agentKind === 'acp';
     persistedOnly = acpTool && data.acpInputPatch === true;
     if (!persistedOnly && event.turnScope !== 'background') flushAssistantBlock(session.id, eventAgentMeta);

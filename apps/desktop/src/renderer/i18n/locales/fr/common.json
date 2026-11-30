@@ -16984,6 +16984,11 @@
         "targetCount_many": "Cibles : {{count}} sous-Agents",
         "prompt": "Instruction : {{prompt}}",
         "model": "Modèle : {{model}}"
+      },
+      "detail": {
+        "command": "Commande",
+        "input": "Paramètres",
+        "output": "Sortie"
       }
     },
     "systemCard": {

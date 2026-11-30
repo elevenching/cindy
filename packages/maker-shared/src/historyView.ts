@@ -107,6 +107,8 @@ export interface DeferredHistoryWork {
   previewComplete?: boolean;
   /** Host-projected running lines; when present a folded preview needs no detail read. */
   lines?: readonly HistoryWorkLine[];
+  /** Total tool count across the bound work summaries (usable before full rows hydrate). */
+  toolCount?: number;
   /** No detail rows are in hand yet; an expanded group keeps showing `lines` until they arrive. */
   awaitingDetails?: boolean;
   expanded: boolean;

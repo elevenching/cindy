@@ -16788,6 +16788,11 @@
         "targetCount_other": "대상: 하위 에이전트 {{count}}개",
         "prompt": "지시: {{prompt}}",
         "model": "모델: {{model}}"
+      },
+      "detail": {
+        "command": "명령",
+        "input": "매개변수",
+        "output": "출력"
       }
     },
     "systemCard": {

@@ -878,4 +878,77 @@ describe('WorkGroupBlock — Host-projected running lines', () => {
     }));
     expect(remote.setVisible).toHaveBeenLastCalledWith(false, true);
   });
+
+  // 测试价值
+  // - 生产入口与可观察结果：完成态外层工作组（showLivePreview: false）递归汇总嵌套内层组及未水合 deferred.lines 的工具动作，
+  //   并在子组尚未加载明细时按 deferred.toolCount 回退为工具次数摘要。
+  // - Bug／规则依据：Screenshot 3 中外层完成态「已工作 3m 39s」未递归子组且忽略 deferred.toolCount，导致只显示耗时而无工作概括。
+  // - 现有覆盖缺口：此前 WorkGroupBlock 测试仅校验单层直接 tools[] 汇总。
+  // - 最小失败输入与 tier：unit（jsdom），渲染包含嵌套 group 的外组与仅含 deferred.toolCount 的未加载组。
+  it('recursively summarizes nested tool groups and falls back to deferred toolCount', () => {
+    const { rerender } = render(createElement(WorkGroupBlock, {
+      pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+      blockId: 'work:summary-nested',
+      durationMs: 12_000,
+      isStreaming: false,
+      showLivePreview: false,
+      childItems: [
+        rendered('step-1', 'Checking code'),
+        group('inner-1', 5_000, [
+          tools('seg-1', [
+            { ...mkTool('t-read', 'read'), toolName: 'read_file', toolInput: { Path: '/a.ts' } },
+            mkTool('t-exec', 'pnpm test'),
+          ]),
+        ]),
+        {
+          kind: 'group',
+          key: 'inner-unloaded',
+          blockId: 'work:inner-unloaded',
+          durationMs: 4_000,
+          isStreaming: false,
+          childItems: [],
+          deferred: {
+            owner: {},
+            key: 'unloaded-range',
+            expanded: false,
+            loading: false,
+            failed: false,
+            toolCount: 3,
+            toggle: vi.fn(),
+            retry: vi.fn(),
+            setVisible: vi.fn(),
+          },
+        },
+      ],
+    }));
+
+    const outerLabel = screen.getByRole('button').textContent ?? '';
+    expect(outerLabel).toContain('chat.workGroup.worked:12s');
+    expect(outerLabel).toContain('Chat.agentActions.part.ran:1');
+    expect(outerLabel).toContain('chat.agentActions.part.read:1');
+    expect(outerLabel).toContain('chat.agentActions.part.used:3');
+
+    rerender(createElement(WorkGroupBlock, {
+      pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+      blockId: 'work:deferred-only',
+      durationMs: 20_000,
+      isStreaming: false,
+      showLivePreview: false,
+      childItems: [],
+      deferred: {
+        owner: {},
+        key: 'deferred-only-range',
+        expanded: false,
+        loading: false,
+        failed: false,
+        toolCount: 7,
+        toggle: vi.fn(),
+        retry: vi.fn(),
+        setVisible: vi.fn(),
+      },
+    }));
+    const deferredOnly = screen.getByRole('button').textContent ?? '';
+    expect(deferredOnly).toContain('chat.workGroup.worked:20s');
+    expect(deferredOnly).toContain('Chat.agentActions.part.used:7');
+  });
 });

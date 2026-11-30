@@ -28,8 +28,10 @@
 
 import type { TFunction } from 'i18next';
 import {
+  describeToolUse,
   formatCollabTargetsSummary,
   type CommandIntentAction,
+  type ToolUseDescribeMeta,
   type ToolUseDescriptor,
 } from '@cindy/maker-shared';
 
@@ -69,16 +71,44 @@ const TOOL_TO_VERB: Record<string, Verb> = {
   Edit: 'edited',
   MultiEdit: 'edited',
   file_change: 'edited',
+  edit_file: 'edited',
+  replace_file_content: 'edited',
+  multi_replace_file_content: 'edited',
+  apply_patch: 'edited',
   Write: 'created',
+  write_file: 'created',
+  write_to_file: 'created',
+  create_file: 'created',
   Bash: 'ran',
   exec: 'ran',
+  run_command: 'ran',
+  execute_command: 'ran',
+  shell: 'ran',
+  terminal: 'ran',
   Read: 'read',
+  read_file: 'read',
+  view_file: 'read',
+  view_file_outline: 'read',
+  view_code_item: 'read',
+  list_dir: 'read',
+  list_directory: 'read',
   TodoWrite: 'updated',
+  update_plan: 'updated',
+  update_steps: 'updated',
+  todo_write: 'updated',
   Glob: 'searched',
   Grep: 'searched',
+  grep_search: 'searched',
+  find_by_name: 'searched',
+  search_files: 'searched',
+  ripgrep: 'searched',
   WebFetch: 'fetched',
   WebSearch: 'fetched',
   web_search: 'fetched',
+  search_web: 'fetched',
+  fetch_url: 'fetched',
+  read_url_content: 'fetched',
+  web_fetch: 'fetched',
   // pi 内置工具(全小写,见 toolUseDescriptor.ts 数据来源约定)。
   bash: 'ran',
   read: 'read',
@@ -87,6 +117,16 @@ const TOOL_TO_VERB: Record<string, Verb> = {
   write: 'created',
   grep: 'searched',
   find: 'searched',
+};
+
+const ACP_KIND_TO_VERB: Record<string, Verb> = {
+  read: 'read',
+  edit: 'edited',
+  delete: 'edited',
+  move: 'edited',
+  execute: 'ran',
+  search: 'searched',
+  fetch: 'fetched',
 };
 
 const ORDER: Verb[] = [
@@ -162,9 +202,55 @@ export function formatCollabRowLabel(
   return t(COLLAB_ROW_VERB_KEY[descriptor.action]);
 }
 
+export interface VerbLookupMeta extends ToolUseDescribeMeta {
+  descriptor?: ToolUseDescriptor;
+  toolInput?: unknown;
+}
+
+export function verbForDescriptor(descriptor: ToolUseDescriptor): Verb {
+  switch (descriptor.kind) {
+    case 'file':
+      return descriptor.action === 'read' ? 'read' : descriptor.action === 'create' ? 'created' : 'edited';
+    case 'fileChange':
+      return 'edited';
+    case 'command':
+      return 'ran';
+    case 'search':
+      return 'searched';
+    case 'web':
+      return 'fetched';
+    case 'todo':
+      return 'updated';
+    case 'generic':
+      if (descriptor.acpKind) {
+        const mapped = ACP_KIND_TO_VERB[descriptor.acpKind.toLowerCase()];
+        if (mapped) return mapped;
+      }
+      return TOOL_TO_VERB[descriptor.toolName] ?? 'used';
+    default:
+      return TOOL_TO_VERB[descriptor.toolName] ?? 'used';
+  }
+}
+
 /** Pure helper — exposed for unit testing the per-row label too. */
-export function verbForTool(toolName: string): Verb {
-  return TOOL_TO_VERB[toolName] ?? 'used';
+export function verbForTool(toolName: string, meta?: VerbLookupMeta): Verb {
+  if (meta?.descriptor) return verbForDescriptor(meta.descriptor);
+  const direct = TOOL_TO_VERB[toolName];
+  if (direct) return direct;
+  if (meta?.acpKind) {
+    const fromKind = ACP_KIND_TO_VERB[meta.acpKind.toLowerCase()];
+    if (fromKind) return fromKind;
+  }
+  if (meta && (meta.toolInput !== undefined || meta.acpLocations || meta.mcpToolName)) {
+    return verbForDescriptor(
+      describeToolUse(toolName, meta.toolInput, {
+        ...(meta.acpKind ? { acpKind: meta.acpKind } : {}),
+        ...(meta.acpLocations ? { acpLocations: meta.acpLocations } : {}),
+        ...(meta.mcpToolName ? { mcpToolName: meta.mcpToolName } : {}),
+      }),
+    );
+  }
+  return 'used';
 }
 
 /**
@@ -175,11 +261,22 @@ export function verbLabelKeyForRow(verb: Verb): string {
   return ROW_VERB_KEY[verb];
 }
 
+export type VerbAggregateToolEntry =
+  & Pick<ChatMessage, 'toolName'>
+  & Partial<Pick<ChatMessage, 'toolInput' | 'acpKind' | 'acpLocations' | 'mcpToolName'>>
+  & { descriptor?: ToolUseDescriptor };
+
 /** Aggregate a flat list of tool_use messages into the segment summary. */
-export function aggregateVerbs(toolCalls: readonly Pick<ChatMessage, 'toolName'>[]): AgentActionSummary {
+export function aggregateVerbs(toolCalls: readonly VerbAggregateToolEntry[]): AgentActionSummary {
   const counter = new Map<Verb, number>();
   for (const msg of toolCalls) {
-    const v = verbForTool(msg.toolName ?? '');
+    const v = verbForTool(msg.toolName ?? '', {
+      ...(msg.descriptor ? { descriptor: msg.descriptor } : {}),
+      ...(msg.acpKind ? { acpKind: msg.acpKind } : {}),
+      ...(msg.toolInput !== undefined ? { toolInput: msg.toolInput } : {}),
+      ...(msg.acpLocations ? { acpLocations: msg.acpLocations } : {}),
+      ...(msg.mcpToolName ? { mcpToolName: msg.mcpToolName } : {}),
+    });
     counter.set(v, (counter.get(v) ?? 0) + 1);
   }
 

@@ -133,7 +133,23 @@ import {
  * (isInlineExpand)。新增工具时按「点击后该看到什么」判断是否入列,别按
  * 描述符 kind 判断。
  */
-const FILE_PATH_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'Read', 'edit', 'write', 'read']);
+const FILE_PATH_TOOLS = new Set([
+  'Edit',
+  'Write',
+  'MultiEdit',
+  'Read',
+  'edit',
+  'write',
+  'read',
+  'read_file',
+  'view_file',
+  'edit_file',
+  'replace_file_content',
+  'write_file',
+  'write_to_file',
+  'create_file',
+]);
+const DIRECTORY_READ_TOOLS = new Set(['ls', 'list_dir', 'list_directory']);
 
 /**
  * v10 (2026-04-20): 命令类工具(Bash/Grep/Glob/WebFetch/WebSearch/...)的
@@ -553,9 +569,27 @@ export function humanizeDocumentToolResult(toolName: string, toolResult: string)
 }
 
 function commandDisplayText(inp: Record<string, unknown>): string {
-  if (typeof inp.displayCommand === 'string') return inp.displayCommand;
-  if (typeof inp.command !== 'string') return '';
-  return normalizeDisplayCommand(inp.command) ?? inp.command;
+  if (typeof inp.displayCommand === 'string' && inp.displayCommand.trim()) {
+    return inp.displayCommand;
+  }
+  const raw =
+    typeof inp.command === 'string'
+      ? inp.command
+      : typeof inp.CommandLine === 'string'
+        ? inp.CommandLine
+        : typeof inp.cmd === 'string'
+          ? inp.cmd
+          : '';
+  if (!raw) return '';
+  return normalizeDisplayCommand(raw) ?? raw;
+}
+
+function readInlineField(inp: Record<string, unknown>, keys: readonly string[]): string {
+  for (const key of keys) {
+    const value = inp[key];
+    if (typeof value === 'string' && value.trim()) return value;
+  }
+  return '';
 }
 
 function formatCollabInlineInput(
@@ -595,61 +629,69 @@ function humanizeCollabToolResult(
   });
 }
 
-function formatInlineInput(toolName: string, inp: Record<string, unknown> | null): string {
+function formatInlineInput(
+  toolName: string,
+  inp: Record<string, unknown> | null,
+  descriptor?: ToolUseDescriptor,
+): string {
   if (!inp) return '';
-  switch (toolName) {
-    case 'Bash':
-    case 'bash':
-    case 'exec': {
-      // description 已上移为行主文案(issue #450),这里只展示命令原文 + cwd,
-      // 避免同一句话在折叠行和展开区重复出现。
-      const cmd = commandDisplayText(inp);
-      const cwd = typeof inp.cwd === 'string' && inp.cwd ? `cwd: ${inp.cwd}` : '';
-      return cwd ? `${cmd}\n${cwd}` : cmd;
-    }
-    case 'Grep':
-    case 'grep': {
-      const pattern = typeof inp.pattern === 'string' ? inp.pattern : '';
-      const path = typeof inp.path === 'string' ? inp.path : '';
-      const glob = typeof inp.glob === 'string' ? inp.glob : '';
-      const type = typeof inp.type === 'string' ? inp.type : '';
-      const output_mode = typeof inp.output_mode === 'string' ? inp.output_mode : '';
-      return [
-        `pattern: ${pattern}`,
-        path && `path: ${path}`,
-        glob && `glob: ${glob}`,
-        type && `type: ${type}`,
-        output_mode && `output_mode: ${output_mode}`,
-      ]
-        .filter(Boolean)
-        .join('\n');
-    }
-    case 'Glob':
-    case 'find': {
-      const pattern = typeof inp.pattern === 'string' ? inp.pattern : '';
-      const path = typeof inp.path === 'string' ? inp.path : '';
+  if (
+    descriptor?.kind === 'command'
+    || toolName === 'Bash'
+    || toolName === 'bash'
+    || toolName === 'exec'
+  ) {
+    // description 已上移为行主文案(issue #450),这里只展示命令原文 + cwd,
+    // 避免同一句话在折叠行和展开区重复出现。
+    const cmd = commandDisplayText(inp);
+    const cwdValue = readInlineField(inp, ['cwd', 'Cwd', 'working_directory']);
+    const cwd = cwdValue ? `cwd: ${cwdValue}` : '';
+    return cwd ? (cmd ? `${cmd}\n${cwd}` : cwd) : cmd;
+  }
+  if (
+    descriptor?.kind === 'search'
+    || toolName === 'Grep'
+    || toolName === 'grep'
+    || toolName === 'Glob'
+    || toolName === 'find'
+  ) {
+    const mode = descriptor?.kind === 'search'
+      ? descriptor.mode
+      : (toolName === 'Glob' || toolName === 'find' ? 'glob' : 'grep');
+    const pattern = readInlineField(inp, ['pattern', 'Pattern', 'Query', 'query', 'SearchTerm']);
+    const path = readInlineField(inp, ['path', 'SearchPath', 'SearchDirectory', 'Directory']);
+    if (mode === 'glob') {
       return path ? `${pattern}\nin: ${path}` : pattern;
     }
-    case 'ls': {
-      // pi ls:path 可缺省(默认当前目录)。
-      const path = typeof inp.path === 'string' ? inp.path : '';
-      return path;
-    }
-    case 'WebFetch': {
-      const url = typeof inp.url === 'string' ? inp.url : '';
+    const glob = readInlineField(inp, ['glob', 'Includes']);
+    const type = typeof inp.type === 'string' ? inp.type : '';
+    const output_mode = typeof inp.output_mode === 'string' ? inp.output_mode : '';
+    return [
+      `pattern: ${pattern}`,
+      path && `path: ${path}`,
+      glob && `glob: ${glob}`,
+      type && `type: ${type}`,
+      output_mode && `output_mode: ${output_mode}`,
+    ]
+      .filter(Boolean)
+      .join('\n');
+  }
+  if (DIRECTORY_READ_TOOLS.has(toolName)) {
+    // pi ls:path 可缺省(默认当前目录)。
+    return readInlineField(inp, ['path', 'Path', 'AbsolutePath', 'DirectoryPath']);
+  }
+  if (descriptor?.kind === 'web' || toolName === 'WebFetch' || toolName === 'WebSearch') {
+    const url = readInlineField(inp, ['url', 'Url']);
+    if (url) {
       const prompt = typeof inp.prompt === 'string' ? inp.prompt : '';
       return prompt ? `${url}\n---\n${prompt}` : url;
     }
-    case 'WebSearch': {
-      const query = typeof inp.query === 'string' ? inp.query : '';
-      return query;
-    }
-    default:
-      try {
-        return JSON.stringify(inp, null, 2);
-      } catch {
-        return String(inp);
-      }
+    return readInlineField(inp, ['query', 'Query']);
+  }
+  try {
+    return JSON.stringify(inp, null, 2);
+  } catch {
+    return String(inp);
   }
 }
 
@@ -696,8 +738,13 @@ function buildDiffPayload(
       ],
     };
   }
-  if (toolName === 'Write' || toolName === 'write') {
-    const c = inp.content;
+  if (toolName === 'Write' || toolName === 'write' || toolName === 'write_file' || toolName === 'write_to_file' || toolName === 'create_file') {
+    const c =
+      typeof inp.Content === 'string'
+        ? inp.Content
+        : typeof inp.CodeContent === 'string'
+          ? inp.CodeContent
+          : inp.content;
     if (typeof c !== 'string') return null;
     return {
       kind: 'diff',
@@ -707,6 +754,33 @@ function buildDiffPayload(
           filePath,
           diffs: [
             { key: 'write:0', oldString: '', newString: c, analysis: detailByKey.get('write:0') },
+          ],
+        },
+      ],
+    };
+  }
+  if (toolName === 'edit_file' || toolName === 'replace_file_content') {
+    const o =
+      typeof inp.Target === 'string'
+        ? inp.Target
+        : typeof inp.TargetContent === 'string'
+          ? inp.TargetContent
+          : inp.old_string;
+    const n =
+      typeof inp.Replacement === 'string'
+        ? inp.Replacement
+        : typeof inp.ReplacementContent === 'string'
+          ? inp.ReplacementContent
+          : inp.new_string;
+    if (typeof o !== 'string' || typeof n !== 'string') return null;
+    return {
+      kind: 'diff',
+      files: [
+        {
+          key: filePath,
+          filePath,
+          diffs: [
+            { key: 'edit:0', oldString: o, newString: n, analysis: detailByKey.get('edit:0') },
           ],
         },
       ],
@@ -894,15 +968,27 @@ export function AgentActionRow({
 
   const descriptor = useMemo(() => {
     if (descriptorOverride) return descriptorOverride;
-    const resolved = describeToolUse(toolName, inp);
+    const resolved = describeToolUse(toolName, inp, {
+      ...(message.acpKind ? { acpKind: message.acpKind } : {}),
+      ...(message.acpLocations ? { acpLocations: message.acpLocations } : {}),
+      ...(message.mcpToolName ? { mcpToolName: message.mcpToolName } : {}),
+    });
     if (!intentOverride || resolved.kind !== 'command' || resolved.description) return resolved;
     return { ...resolved, intent: intentOverride };
-  }, [toolName, inp, intentOverride, descriptorOverride]);
+  }, [
+    toolName,
+    inp,
+    message.acpKind,
+    message.acpLocations,
+    message.mcpToolName,
+    intentOverride,
+    descriptorOverride,
+  ]);
   const isFileChange = descriptor.kind === 'fileChange';
   // command 类带模型 description 时,description 自含动词语义("查看工作区
   // 状态"),再渲染英文动词 label 会变成"Ran 查看工作区状态"的中英混排 —
   // 隐藏动词,让 description 独立成句(Claude App 同款形态)。
-  const hideVerb = !compactDetails && descriptor.kind === 'command' && !!descriptor.description;
+  const hideVerb = descriptor.kind === 'command' && !!descriptor.description;
   // command intent(codex commandActions / 本地规则解析)命中时,动词换成意图
   // 动词("读取"/"运行测试"),否则走工具名静态映射。description 存在时 intent
   // 不参与(hideVerb 已隐藏动词)。
@@ -914,7 +1000,7 @@ export function AgentActionRow({
     descriptor.kind === 'command' &&
     !descriptor.description &&
     !descriptor.intent &&
-    (showRawCommand || compactDetails);
+    showRawCommand;
   const collabVerb = descriptor.kind === 'collab' ? verbLabelKeyForCollab(descriptor) : null;
   const verbLabel = collabVerb
     ? collabVerb.count !== undefined
@@ -927,14 +1013,12 @@ export function AgentActionRow({
             ? 'chat.agentActionRow.verb.ranCommand'
             : isFileChange
               ? fileChangeVerbKey(descriptor)
-              : verbLabelKeyForRow(verbForTool(toolName)),
+              : verbLabelKeyForRow(verbForTool(toolName, { descriptor, acpKind: message.acpKind })),
       );
   // 意识行动词固定"召唤意识"(与其它工具的 Ran/Read 语系并列)。
   const rowVerbLabel = ghostInfo ? t('chat.ghostCall.verb') : verbLabel;
   const displayParam = useMemo(
-    () => compactDetails && descriptor.kind !== 'file' && descriptor.kind !== 'fileChange'
-      ? null
-      : extractDisplayParam(descriptor, { hideRawCommandFallback: showRawCommand }),
+    () => extractDisplayParam(descriptor, { hideRawCommandFallback: showRawCommand && !compactDetails }),
     [descriptor, showRawCommand, compactDetails],
   );
   const fileChangeCountText =
@@ -1007,7 +1091,9 @@ export function AgentActionRow({
     };
   }, [diffSources, initialStats, inp, syncDiff, toolName]);
   const stats = asyncDiff?.truncated ? null : (asyncDiff?.stats ?? initialStats);
-  const isFilePathTool = FILE_PATH_TOOLS.has(toolName);
+  const isFilePathTool =
+    FILE_PATH_TOOLS.has(toolName)
+    || (descriptor.kind === 'file' && !DIRECTORY_READ_TOOLS.has(toolName));
   const filePath = descriptor.kind === 'file' ? descriptor.filePath : '';
   const singleFileChange =
     isFileChange && descriptor.changes.length === 1 ? descriptor.changes[0] : null;
@@ -1053,10 +1139,18 @@ export function AgentActionRow({
         message.clientId,
         message.toolUseId,
       );
-      if (hydrated.toolUse && hydrated.toolUse.toolInput !== undefined) {
-        activeInput = (hydrated.toolUse.toolInput as Record<string, unknown> | null) ?? null;
+      const hydratedTool = hydrated.toolUse;
+      if (hydratedTool && hydratedTool.toolInput !== undefined) {
+        activeInput = (hydratedTool.toolInput as Record<string, unknown> | null) ?? null;
         if (!descriptorOverride) {
-          const resolved = describeToolUse(toolName, activeInput);
+          const hydratedAcpKind = hydratedTool.acpKind ?? message.acpKind;
+          const hydratedAcpLocations = hydratedTool.acpLocations ?? message.acpLocations;
+          const hydratedMcpToolName = hydratedTool.mcpToolName ?? message.mcpToolName;
+          const resolved = describeToolUse(toolName, activeInput, {
+            ...(hydratedAcpKind ? { acpKind: hydratedAcpKind } : {}),
+            ...(hydratedAcpLocations ? { acpLocations: hydratedAcpLocations } : {}),
+            ...(hydratedMcpToolName ? { mcpToolName: hydratedMcpToolName } : {}),
+          });
           activeDescriptor =
             intentOverride && resolved.kind === 'command' && !resolved.description
               ? { ...resolved, intent: intentOverride }
@@ -1081,7 +1175,12 @@ export function AgentActionRow({
     }
     triggerRef.current = anchor;
     const activeFilePath = activeDescriptor.kind === 'file' ? activeDescriptor.filePath : '';
-    if ((toolName === 'Read' || toolName === 'read') && activeFilePath) {
+    if (
+      activeDescriptor.kind === 'file'
+      && activeDescriptor.action === 'read'
+      && !DIRECTORY_READ_TOOLS.has(toolName)
+      && activeFilePath
+    ) {
       // 模型可能给相对路径(runtime 按会话工作目录解析后 Read 照样成功),而
       // 预览 / 定位 IPC 一律要求绝对路径 —— 先按 workingDir 补齐,镜像 runtime
       // 语义,保证 chip 打开的就是 agent 实际读到的那个文件。
@@ -1132,7 +1231,7 @@ export function AgentActionRow({
       expanded
         ? descriptor.kind === 'collab'
           ? formatCollabInlineInput(descriptor, inp, t)
-          : formatInlineInput(toolName, inp)
+          : formatInlineInput(toolName, inp, descriptor)
         : '',
     [expanded, descriptor, toolName, inp, t],
   );
@@ -1344,16 +1443,30 @@ export function AgentActionRow({
           )}
         >
           {inlineInputText && (
-            <pre className="whitespace-pre-wrap break-words m-0">{inlineInputText}</pre>
+            <div>
+              <div className="mb-1 select-none font-sans text-11 font-medium text-[var(--text-tertiary)]">
+                {t(
+                  descriptor.kind === 'command'
+                    ? 'chat.agentActionRow.detail.command'
+                    : 'chat.agentActionRow.detail.input',
+                )}
+              </div>
+              <pre className="whitespace-pre-wrap break-words m-0">{inlineInputText}</pre>
+            </div>
           )}
           {userFacingToolResult && (
             <>
               {inlineInputText && (
-                <div className="my-2 h-px bg-[var(--msg-tool-card-chevron)]/20" />
+                <div className="my-2 h-px bg-[var(--border-default)]" />
               )}
-              <pre className="whitespace-pre-wrap break-words m-0 text-[var(--msg-tool-card-chevron)]">
-                {userFacingToolResult}
-              </pre>
+              <div>
+                <div className="mb-1 select-none font-sans text-11 font-medium text-[var(--text-tertiary)]">
+                  {t('chat.agentActionRow.detail.output')}
+                </div>
+                <pre className="whitespace-pre-wrap break-words m-0 text-[var(--msg-tool-card-chevron)]">
+                  {userFacingToolResult}
+                </pre>
+              </div>
             </>
           )}
           {!inlineInputText && !userFacingToolResult && (

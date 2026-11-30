@@ -47,6 +47,7 @@ import {
   AgentStartupStoppedError,
   TurnPermissionPolicyUnsupportedError,
   type SendOptions,
+  type StartSessionOptions,
   type TurnPermissionPolicy,
 } from '../base-agent.js';
 import { NATIVE_SUBSCRIPTION_ACCOUNT } from '../../interfaces/auth-adapter.js';
@@ -4307,6 +4308,146 @@ describe('ACP native question forms', () => {
     expect(signal.aborted).toBe(true);
     await expect(answer).resolves.toEqual({ action: 'cancel' });
     agent.prompts[0]!.settle.resolve({ stopReason: 'cancelled' });
+    await session.close();
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：openAcpSession 与 AcpAgent.startSession 将共享 hostSystemPrompt 经 ACP systemPrompt
+  //   （并在超 8000 字符或不支持 systemPrompt 能力时回退为新会话脱敏 briefing）送达引擎；同时对 /review、隔离伙伴和 guest 分享保持隔离；
+  //   translator 在后续 update 补齐 kind / locations 时发 patch 保留元数据。
+  // - 规则／Bug 依据：docs/dev-rules/maker-core-and-agent-behavior.md 提示词隔离规则；antigravity-personalization 8000 字符上限；
+  //   线上 Antigravity 工具行因丢失 kind/locations/patch 退化为「调用」。
+  // - 现有覆盖缺口：此前仅测试 personalSystemPrompt 与 rawInput patch，未测 hostSystemPrompt 组合/回退/隔离及 kind/locations patch。
+  // - 最小失败输入与 tier：unit，使用内存 fake ACP 端点。
+  it('routes hostSystemPrompt via systemPrompt or defused new-session briefing and enforces isolation boundaries', async () => {
+    // 1. Supported systemPrompt combines host before personal when within the 8000-char soft ceiling.
+    const supportedAgent = createFakeAgent({ agentCapabilities: { sessionCapabilities: { systemPrompt: {} } } });
+    const supported = await open(supportedAgent, {
+      hostSystemPrompt: 'Host narration rules',
+      personalSystemPrompt: 'Personal style',
+      briefing: 'Session briefing',
+    });
+    expect((supportedAgent.sent[1]!.params as AcpRecord).systemPrompt).toEqual({
+      mode: 'append',
+      content: [{ type: 'text', text: 'Host narration rules\n\nPersonal style' }],
+    });
+    await supported.session.send({ type: 'user', content: 'hi' });
+    await vi.waitFor(() => expect(supportedAgent.prompts).toHaveLength(1));
+    expect(supportedAgent.prompts[0]!.params.prompt).toEqual([
+      { type: 'text', text: 'Session briefing' },
+      { type: 'text', text: 'hi' },
+    ]);
+    supportedAgent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await supported.session.close();
+
+    // 2. When combined prompt exceeds 8000 chars, valid personalPrompt stays in systemPrompt and hostPrompt falls back to briefing.
+    const overflowAgent = createFakeAgent({ agentCapabilities: { sessionCapabilities: { systemPrompt: {} } } });
+    const personalUnderCap = 'P'.repeat(7970);
+    const overflow = await open(overflowAgent, {
+      hostSystemPrompt: 'Use /help cautiously and narrate briefly.',
+      personalSystemPrompt: personalUnderCap,
+      briefing: 'Base briefing',
+      skillCommandNames: ['help'],
+    });
+    expect((overflowAgent.sent[1]!.params as AcpRecord).systemPrompt).toEqual({
+      mode: 'append',
+      content: [{ type: 'text', text: personalUnderCap }],
+    });
+    await overflow.session.send({ type: 'user', content: 'go' });
+    await vi.waitFor(() => expect(overflowAgent.prompts).toHaveLength(1));
+    const [overflowBriefing] = overflowAgent.prompts[0]!.params.prompt as Array<{ type: string; text: string }>;
+    expect(overflowBriefing!.text).toContain('Use help cautiously and narrate briefly.');
+    expect(overflowBriefing!.text).not.toContain('/help');
+    expect(overflowBriefing!.text).toContain('Base briefing');
+    overflowAgent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await overflow.session.close();
+
+    // 3. Unsupported systemPrompt capability delivers hostPrompt via new-session briefing only (never on resumed sessions).
+    const unsupportedAgent = createFakeAgent({ agentCapabilities: { sessionCapabilities: {} } });
+    const unsupported = await open(unsupportedAgent, {
+      hostSystemPrompt: 'Host narration rules',
+    });
+    expect((unsupportedAgent.sent[1]!.params as AcpRecord).systemPrompt).toBeUndefined();
+    await unsupported.session.send({ type: 'user', content: 'go' });
+    await vi.waitFor(() => expect(unsupportedAgent.prompts).toHaveLength(1));
+    expect(unsupportedAgent.prompts[0]!.params.prompt).toEqual([
+      { type: 'text', text: 'Host narration rules' },
+      { type: 'text', text: 'go' },
+    ]);
+    unsupportedAgent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await unsupported.session.close();
+
+    // 4. AcpAgent strips hostSystemPrompt for reviewMode, isolated companions, and hosted guest tasks, while keeping it for ordinary tasks.
+    const isolationScenarios: Array<{ label: string; opts: Partial<StartSessionOptions>; expectHost: boolean }> = [
+      { label: 'ordinary', opts: {}, expectHost: true },
+      { label: 'review', opts: { reviewMode: true }, expectHost: false },
+      { label: 'isolated-bot', opts: { botRuntimeProfile: { id: 'b', skillPolicy: { mode: 'allowlist', allowed: [] } } as never }, expectHost: false },
+      { label: 'hosted-guest', opts: { deviceHosted: { workingDir: '/remote', extraDirs: [], writableDirs: [], platform: 'darwin', shell: 'zsh', isGitRepo: false, tunnelUrl: 'http://127.0.0.1:4711/', tunnelToken: 'tok', mcpServers: [], guest: true } }, expectHost: false },
+    ];
+    for (const scenario of isolationScenarios) {
+      const mockAgent = createFakeAgent({
+        handlers: {
+          initialize: () => ({
+            protocolVersion: 1,
+            agentCapabilities: { mcpCapabilities: { http: true }, sessionCapabilities: { systemPrompt: {} } },
+            authMethods: [],
+            ...(scenario.label === 'review' ? { _meta: { permissionGate: { supported: true } } } : {}),
+          }),
+        },
+      });
+      const engine = new AcpAgent({
+        auth: { getState: async () => ({ authenticated: true }), triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
+        runtimeConfig: { systemPrompt: 'Shared narration prompt' },
+        binaryPath: '',
+        logger: silentLogger,
+        clientInfo: { name: 'cindy', version: 'test' },
+        endpoints: { connect: async () => mockAgent.transport },
+      });
+      const sess = await engine.startSession({
+        workingDir: process.cwd(),
+        model: '',
+        providerId: 'acp-plugin:test:agy',
+        ...scenario.opts,
+      });
+      const sysPrompt = (mockAgent.sent[1]!.params as AcpRecord).systemPrompt as { content?: Array<{ text?: string }> } | undefined;
+      if (scenario.expectHost) {
+        expect(sysPrompt?.content?.[0]?.text, scenario.label).toBe('Shared narration prompt');
+      } else {
+        expect(sysPrompt, scenario.label).toBeUndefined();
+      }
+      await sess.close();
+    }
+  });
+
+  it('emits an acpInputPatch tool_use update when kind or locations arrive after initial tool_call', async () => {
+    const agent = createFakeAgent();
+    const { session, events } = await open(agent);
+    await session.send({ type: 'user', content: 'inspect file' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+
+    agent.update({ sessionUpdate: 'tool_call', toolCallId: 't-loc', title: 'read', status: 'pending' });
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 't-loc',
+      status: 'in_progress',
+      kind: 'read',
+      locations: [{ path: '/repo/src/app.ts', line: 12 }],
+    });
+    agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 't-loc', status: 'completed' });
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('done'));
+
+    const toolEvents = events.filter((event) => event.type === 'tool_use').map((event) => event.data);
+    expect(toolEvents).toMatchObject([
+      { toolUseId: 't-loc', toolName: 'read', input: {} },
+      {
+        toolUseId: 't-loc',
+        toolName: 'read',
+        acpKind: 'read',
+        acpLocations: [{ path: '/repo/src/app.ts', line: 12 }],
+        acpInputPatch: true,
+      },
+    ]);
     await session.close();
   });
 

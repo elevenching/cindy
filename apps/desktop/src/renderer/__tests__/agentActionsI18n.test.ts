@@ -182,6 +182,9 @@ describe('agent actions i18n', () => {
       ...Object.values(COLLAB_ROW_VERB_KEY),
       ...Object.values(COLLAB_ROW_COUNT_VERB_KEY).flatMap((key) => [`${key}_one`, `${key}_other`]),
       'chat.agentActionRow.status.failed',
+      'chat.agentActionRow.detail.command',
+      'chat.agentActionRow.detail.input',
+      'chat.agentActionRow.detail.output',
       'chat.agentActionRow.collab.targets',
       'chat.agentActionRow.collab.targetCount_one',
       'chat.agentActionRow.collab.targetCount_other',
@@ -194,6 +197,32 @@ describe('agent actions i18n', () => {
     for (const locale of locales) {
       const bundle = readLocale(locale) as Record<string, unknown>;
       for (const key of allKeys) {
+        expect(lookup(bundle, key), `${locale} ${key}`).toEqual(expect.any(String));
+      }
+    }
+    const allSupportedLocales = [
+      'de',
+      'en',
+      'es',
+      'fr',
+      'ja',
+      'ko',
+      'pt-BR',
+      'pt-PT',
+      'zh-CN',
+      'zh-Hans-x-lzh',
+      'zh-Hant-x-lzh',
+      'zh-TW',
+    ] as const;
+    for (const locale of allSupportedLocales) {
+      const bundle = JSON.parse(
+        readFileSync(resolve(__dirname, '..', 'i18n', 'locales', locale, 'common.json'), 'utf8'),
+      ) as Record<string, unknown>;
+      for (const key of [
+        'chat.agentActionRow.detail.command',
+        'chat.agentActionRow.detail.input',
+        'chat.agentActionRow.detail.output',
+      ]) {
         expect(lookup(bundle, key), `${locale} ${key}`).toEqual(expect.any(String));
       }
     }

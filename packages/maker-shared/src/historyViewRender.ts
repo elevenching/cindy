@@ -186,6 +186,7 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
     const states = summaries.map((summary) => snapshot.details.get(
       readsPreview(summary, snapshot) ? summary.preview!.key : summary.key));
     const lines = [...summaries].reverse().find((summary) => summary.lines)?.lines;
+    const toolCount = summaries.reduce((sum, summary) => sum + summary.toolCount, 0);
     // A read preview can end in prose that seals this group in the regrouped render.
     // Deciding from that render would collapse and reopen the preview without end.
     const livePreview = !lines && summaries.some((summary) => summary.isStreaming && summary.preview);
@@ -197,6 +198,7 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
       revision: summaries.map((summary) => summary.revision).join('|'),
       previewComplete: summaries.every((summary) => summary.preview?.firstMessageId === summary.firstMessageId),
       ...(lines ? { lines } : {}),
+      ...(toolCount > 0 ? { toolCount } : {}),
       livePreview,
       awaitingDetails: states.some((state) => !state?.complete && !state?.messages.length),
       loading: states.some((state) => state?.loading), failed: states.some((state) => !!state?.error),

@@ -14,6 +14,7 @@ import {
   truncateToolText,
   type ToolUseDescriptor,
 } from './toolUseDescriptor';
+import { parseMessageToolUse } from './messageNormalize';
 import type { CommandIntent, CommandIntentAction } from './commandIntent';
 import {
   presentationText,
@@ -500,13 +501,26 @@ export function summarizeToolUseText(
 function toolRowDescriptor(tool: MessagePresentationToolLike): ToolUseDescriptor {
   const source = tool.source;
   const content = readRecordValue(source.content);
+  const parsed = parseMessageToolUse({ role: source.role ?? 'tool_use', content });
   const toolName = readNonEmptyStringValue(source.toolName)
-    ?? readNonEmptyStringValue(content?.toolName)
+    ?? (parsed.toolName || undefined)
     ?? readNonEmptyStringValue(content?.name)
     ?? tool.label
     ?? '';
-  const input = source.toolInput !== undefined ? source.toolInput : content?.input;
-  return describeToolUse(toolName, input);
+  const input = source.toolInput !== undefined ? source.toolInput : parsed.input ?? content?.input;
+  const rawSource = source as {
+    acpKind?: unknown;
+    acpLocations?: Array<{ path: string; line?: number }>;
+    mcpToolName?: unknown;
+  };
+  const acpKind = readNonEmptyStringValue(rawSource.acpKind) ?? parsed.acpKind;
+  const acpLocations = rawSource.acpLocations ?? parsed.acpLocations;
+  const mcpToolName = readNonEmptyStringValue(rawSource.mcpToolName) ?? parsed.mcpToolName;
+  return describeToolUse(toolName, input, {
+    ...(acpKind ? { acpKind } : {}),
+    ...(acpLocations ? { acpLocations } : {}),
+    ...(mcpToolName ? { mcpToolName } : {}),
+  });
 }
 
 /**
@@ -626,11 +640,38 @@ export function formatToolRowText(
         ...(detail ? { detail } : {}),
       };
     }
-    default:
+    default: {
+      const verbKey = descriptor.acpKind ? toolRowVerbForAcpKind(descriptor.acpKind) : undefined;
+      const verb = wording.verb(verbKey ?? 'use');
+      const redundantName =
+        !!descriptor.acpKind && descriptor.toolName.trim().toLowerCase() === descriptor.acpKind.toLowerCase();
+      const primaryText = redundantName ? (descriptor.detail ?? '') : descriptor.toolName;
       return {
-        label: joinVerb(wording.verb('use'), descriptor.toolName),
-        ...(descriptor.detail ? { detail: descriptor.detail } : {}),
+        label: joinVerb(verb, primaryText),
+        ...(!redundantName && descriptor.detail ? { detail: descriptor.detail } : {}),
       };
+    }
+  }
+}
+
+function toolRowVerbForAcpKind(acpKind: string): ToolRowVerbKey | undefined {
+  switch (acpKind.trim().toLowerCase()) {
+    case 'read':
+      return 'read';
+    case 'edit':
+      return 'edit';
+    case 'delete':
+      return 'delete';
+    case 'move':
+      return 'update';
+    case 'execute':
+      return 'run';
+    case 'search':
+      return 'search';
+    case 'fetch':
+      return 'fetch';
+    default:
+      return undefined;
   }
 }
 
@@ -797,12 +838,58 @@ function capitalizeFirst(text: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
+function summaryVerbForAcpKind(acpKind?: string): ToolSummaryVerb | undefined {
+  switch (acpKind?.trim().toLowerCase()) {
+    case 'read':
+      return 'read';
+    case 'edit':
+    case 'delete':
+    case 'move':
+      return 'edited';
+    case 'execute':
+      return 'ran';
+    case 'search':
+      return 'searched';
+    case 'fetch':
+      return 'fetched';
+    default:
+      return undefined;
+  }
+}
+
+function summaryVerbForTool<TMessage extends MessagePresentationToolLike>(tool: TMessage): ToolSummaryVerb {
+  const descriptor = toolRowDescriptor(tool);
+  switch (descriptor.kind) {
+    case 'file':
+      return descriptor.action === 'read' ? 'read' : descriptor.action === 'create' ? 'created' : 'edited';
+    case 'fileChange':
+      return 'edited';
+    case 'command':
+      return 'ran';
+    case 'search':
+      return 'searched';
+    case 'web':
+      return 'fetched';
+    case 'todo':
+      return 'updated';
+    case 'generic':
+      return (
+        summaryVerbForAcpKind(descriptor.acpKind)
+        ?? TOOL_SUMMARY_VERB_BY_LABEL[descriptor.toolName]
+        ?? TOOL_SUMMARY_VERB_BY_LABEL[tool.label]
+        ?? 'used'
+      );
+    default:
+      return 'used';
+  }
+}
+
 function aggregateToolSummaryVerbs<TMessage extends MessagePresentationToolLike>(
   tools: readonly TMessage[],
 ): ToolSummaryVerbEntry[] {
   const counter = new Map<ToolSummaryVerb, number>();
   for (const tool of tools) {
-    const verb = TOOL_SUMMARY_VERB_BY_LABEL[tool.label] ?? 'used';
+    const verb = summaryVerbForTool(tool);
     counter.set(verb, (counter.get(verb) ?? 0) + 1);
   }
   return TOOL_SUMMARY_VERB_ORDER

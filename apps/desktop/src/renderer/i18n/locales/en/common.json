@@ -16861,6 +16861,11 @@
         "targetCount_other": "Targets: {{count}} Subagents",
         "prompt": "Prompt: {{prompt}}",
         "model": "Model: {{model}}"
+      },
+      "detail": {
+        "command": "Command",
+        "input": "Parameters",
+        "output": "Output"
       }
     },
     "systemCard": {

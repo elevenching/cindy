@@ -341,6 +341,44 @@ export function diffSourcesForToolCall(
     };
   }
   if (toolName === 'edit') return boundedPiEditSources(inp);
+  if (toolName === 'edit_file' || toolName === 'replace_file_content') {
+    const oldString =
+      typeof inp.Target === 'string'
+        ? inp.Target
+        : typeof inp.TargetContent === 'string'
+          ? inp.TargetContent
+          : typeof inp.old_string === 'string'
+            ? inp.old_string
+            : null;
+    const newString =
+      typeof inp.Replacement === 'string'
+        ? inp.Replacement
+        : typeof inp.ReplacementContent === 'string'
+          ? inp.ReplacementContent
+          : typeof inp.new_string === 'string'
+            ? inp.new_string
+            : null;
+    if (oldString === null || newString === null) return null;
+    return {
+      segments: [{ key: 'edit:0', oldString, newString }],
+      truncated: false,
+    };
+  }
+  if (toolName === 'write_file' || toolName === 'write_to_file' || toolName === 'create_file') {
+    const content =
+      typeof inp.Content === 'string'
+        ? inp.Content
+        : typeof inp.CodeContent === 'string'
+          ? inp.CodeContent
+          : typeof inp.content === 'string'
+            ? inp.content
+            : null;
+    if (content === null) return null;
+    return {
+      segments: [{ key: 'write:0', oldString: '', newString: content }],
+      truncated: false,
+    };
+  }
   if (toolName === 'MultiEdit') {
     const rawEdits = Array.isArray(inp.edits) ? inp.edits : [];
     const truncated = rawEdits.length > DIFF_MAX_SEGMENTS;

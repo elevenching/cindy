@@ -225,9 +225,9 @@ describe('document tool result presentation', () => {
 });
 
 describe('AgentActionRow — 行主文案', () => {
-  // Unit: the first disclosure in a regular task used to leak a raw, unclassified
-  // command. A single command with a result covers the second disclosure too.
-  it('shows only an action until the user opens a compact command row', () => {
+  // Unit: compact rows keep secondary raw lines and full payloads hidden behind disclosure,
+  // while still showing action + concise target (here ran + command) and structured detail sections on expand.
+  it('shows action and concise target until the user opens a compact command row', () => {
     const command = 'docker ps';
     render(createElement(AgentActionRow, {
       pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
@@ -236,11 +236,15 @@ describe('AgentActionRow — 行主文案', () => {
       compactDetails: true,
     }));
 
-    const action = screen.getByRole('button', { name: 'chat.agentActionRow.verb.ranCommand' });
-    expect(screen.queryByText(command)).toBeNull();
+    const action = screen.getByRole('button', { name: `chat.agentActionRow.verb.ran ${command}` });
+    expect(screen.getByText('chat.agentActionRow.verb.ran')).toBeTruthy();
+    expect(screen.getByText(command)).toBeTruthy();
+    expect(document.querySelector('[data-agent-action-raw-command="true"]')).toBeNull();
     expect(screen.queryByText('Command output')).toBeNull();
     fireEvent.click(action);
-    expect(screen.getByText(command)).toBeTruthy();
+    expect(screen.getByText('chat.agentActionRow.detail.command')).toBeTruthy();
+    expect(screen.getByText('chat.agentActionRow.detail.output')).toBeTruthy();
+    expect(screen.getAllByText(command).length).toBeGreaterThanOrEqual(2);
     expect(screen.getByText('Command output')).toBeTruthy();
   });
 
@@ -608,6 +612,75 @@ describe('AgentActionRow — 行主文案', () => {
       }),
     );
     expect(container.querySelector('[data-message-client-id="t1"]')).toBeTruthy();
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：AgentActionRow 在 compactDetails 模式下为 Antigravity/ACP 工具渲染「动作 + 简短对象」
+  //   （run_command 的 toolSummary、read_file/edit_file 的文件 chip 与 diff 统计、同名 generic 工具去重），并在展开卡内用
+  //   结构化 Command/Output 标题展示干净命令原文而非 JSON 对象。
+  // - Bug／规则依据：Screenshot 1 与 Screenshot 2 中 ACP 工具行退化为裸「调用」且命令详情直接打印原始 JSON。
+  // - 现有覆盖缺口：此前渲染测试未覆盖 ACP PascalCase 参数、acpKind 元数据及详情分节标题。
+  // - 最小失败输入与 tier：unit（jsdom），分别渲染 ACP run_command / read_file / edit_file / generic(read)。
+  it('renders ACP run_command concise summary, clean CommandLine section, file chips/diffs, and non-redundant acpKind labels', () => {
+    // 1. run_command with toolSummary hides duplicate verb, keeps clean CommandLine under structured headers on expand.
+    render(createElement(AgentActionRow, {
+      pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+      message: mkTool('acp-cmd', 'run_command', {
+        CommandLine: 'rg -n foo src/',
+        Cwd: '/repo',
+        WaitMsBeforeAsync: 5000,
+        toolSummary: 'Search foo in source',
+      }),
+      toolResult: 'src/a.ts:1:foo',
+      compactDetails: true,
+    }));
+    const cmdButton = screen.getByRole('button', { name: 'Search foo in source' });
+    expect(screen.queryByText('chat.agentActionRow.verb.ran')).toBeNull();
+    expect(screen.queryByText('rg -n foo src/')).toBeNull();
+    fireEvent.click(cmdButton);
+    expect(screen.getByText('chat.agentActionRow.detail.command')).toBeTruthy();
+    expect(screen.getByText('chat.agentActionRow.detail.output')).toBeTruthy();
+    expect(document.body.textContent).toContain('rg -n foo src/\ncwd: /repo');
+    expect(document.body.textContent).not.toContain('WaitMsBeforeAsync');
+    expect(document.body.textContent).not.toContain('"CommandLine"');
+    cleanup();
+
+    // 2. read_file and edit_file show file chips and +N/-N diff stats.
+    render(createElement(AgentActionRow, {
+      pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+      message: {
+        ...mkTool('acp-read', 'read_file', { Path: '/repo/src/index.ts' }),
+      },
+      compactDetails: true,
+    }));
+    expect(screen.getByText('chat.agentActionRow.verb.read')).toBeTruthy();
+    expect(screen.getByText('index.ts')).toBeTruthy();
+    expect(document.querySelector('[data-agent-action-file-chip="true"]')).toBeTruthy();
+    cleanup();
+
+    render(createElement(AgentActionRow, {
+      pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+      message: mkTool('acp-edit', 'edit_file', {
+        TargetFile: '/repo/src/app.ts',
+        Target: 'oldLine',
+        Replacement: 'newLine1\nnewLine2',
+      }),
+      compactDetails: true,
+    }));
+    expect(screen.getByText('chat.agentActionRow.verb.edited')).toBeTruthy();
+    expect(screen.getByText('app.ts')).toBeTruthy();
+    expect(screen.getByText('+2')).toBeTruthy();
+    expect(screen.getByText('-1')).toBeTruthy();
+    cleanup();
+
+    // 3. Generic ACP tool where toolName matches acpKind ('read') avoids duplicating "read" next to verb.read.
+    render(createElement(AgentActionRow, {
+      pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+      message: { ...mkTool('acp-bare', 'read', {}), acpKind: 'read' },
+      compactDetails: true,
+    }));
+    expect(screen.getByRole('button', { name: 'chat.agentActionRow.verb.read' })).toBeTruthy();
+    expect(screen.queryByText('read')).toBeNull();
   });
 });
 

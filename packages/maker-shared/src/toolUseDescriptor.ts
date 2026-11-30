@@ -81,11 +81,17 @@ export function parseToolName(toolName: string): ParsedToolName {
 
 export type CollabToolAction = 'wait' | 'sendInput' | 'resume' | 'close' | 'spawn' | 'other';
 
+export interface ToolUseDescribeMeta {
+  acpKind?: string;
+  acpLocations?: ReadonlyArray<{ path: string; line?: number }>;
+  mcpToolName?: string;
+}
+
 export type ToolUseDescriptor =
   | {
       kind: 'command';
       toolName: string;
-      /** 模型填写的一句话人话描述（仅 Claude Code Bash 有；trim 后非空才认）。 */
+      /** 模型填写的一句话人话描述（仅 Claude Code Bash / Antigravity toolSummary 有；trim 后非空才认）。 */
       description?: string;
       /** 原始命令；缺失时为空串，消费端回退 toolName 展示。 */
       command: string;
@@ -193,7 +199,7 @@ export type ToolUseDescriptor =
       prompt?: string;
       detail?: string;
     }
-  | { kind: 'generic'; toolName: string; detail?: string };
+  | { kind: 'generic'; toolName: string; detail?: string; acpKind?: string };
 
 /** pi `edit` 的一段定向替换。 */
 export interface PiEditReplacement {
@@ -444,7 +450,23 @@ export function truncateToolText(text: string, max: number): string {
 }
 
 /** MCP / dynamic / collab / generic 的 detail 抽取字段优先级。 */
-const DETAIL_KEYS = ['description', 'url', 'query', 'path', 'file_path', 'title', 'name', 'prompt'] as const;
+const DETAIL_KEYS = [
+  'description',
+  'url',
+  'query',
+  'path',
+  'file_path',
+  'title',
+  'name',
+  'prompt',
+  'toolSummary',
+  'CommandLine',
+  'Path',
+  'Query',
+  'Url',
+  'Role',
+  'Title',
+] as const;
 
 const DETAIL_MAX_CHARS = 80;
 
@@ -455,9 +477,42 @@ const DETAIL_MAX_CHARS = 80;
  * 第三方 MCP、模型漏填），任何分支都不许抛异常 —— 拿不到关键参数时降级
  * generic（文件/搜索/Web 类）或空串回退（command 类）。
  */
-export function describeToolUse(toolName: string, input: unknown): ToolUseDescriptor {
-  ({ toolName, input } = parseMessageToolUse({ role: 'tool_use', content: { toolName, input } }));
+export function describeToolUse(
+  toolName: string,
+  input: unknown,
+  meta?: ToolUseDescribeMeta,
+): ToolUseDescriptor {
+  const normalized = parseMessageToolUse({ role: 'tool_use', content: { toolName, input } });
+  ({ toolName, input } = normalized);
+  const effectiveMeta: ToolUseDescribeMeta = {
+    acpKind: meta?.acpKind ?? normalized.acpKind,
+    acpLocations: meta?.acpLocations ?? normalized.acpLocations,
+    mcpToolName: meta?.mcpToolName ?? normalized.mcpToolName,
+  };
   const inp = readRecord(input);
+
+  if (effectiveMeta.mcpToolName) {
+    const mountedMcp = parseToolName(effectiveMeta.mcpToolName);
+    if (mountedMcp.kind === 'mcp') {
+      const createdPath = mcpOutputPath(inp);
+      const sourceCandidates = createdPath ? mcpSourceCandidates(inp, createdPath) : [];
+      const detail = extractDetail(inp)
+        ?? (toolName && toolName !== effectiveMeta.mcpToolName
+          ? truncateToolText(toolName, DETAIL_MAX_CHARS)
+          : undefined);
+      return {
+        kind: 'mcp',
+        toolName: effectiveMeta.mcpToolName,
+        server: mountedMcp.server,
+        tool: mountedMcp.tool,
+        serverLabel: mountedMcp.server,
+        toolLabel: humanizeToolToken(mountedMcp.tool),
+        ...(detail ? { detail } : {}),
+        ...(createdPath ? { createdPath } : {}),
+        ...(sourceCandidates.length > 0 ? { sourceCandidates } : {}),
+      };
+    }
+  }
 
   const parsed = parseToolName(toolName);
   if (parsed.kind === 'mcp') {
@@ -506,21 +561,15 @@ export function describeToolUse(toolName: string, input: unknown): ToolUseDescri
 
   switch (toolName) {
     // pi 内置 bash 与 Claude Code Bash 同构:input.command 必有,description
-    // 仅 CC 会填(pi schema 无此字段,自然走 intent 兜底),共用一条路径。
+    // 仅 CC 会填(pi schema 无此字段,自然走 intent 兜底),共用一条路径;
+    // ACP/Antigravity 命令工具 (run_command 等) 使用 CommandLine / toolSummary。
     case 'Bash':
-    case 'bash': {
-      const description = readNonEmptyString(inp?.description);
-      const command = readNonEmptyString(inp?.command) ?? '';
-      // description 缺失（模型漏填 / pi bash 无此字段）才兜底算 intent。
-      const intent = description ? undefined : commandIntentFromCommand(command);
-      return {
-        kind: 'command',
-        toolName,
-        ...(description ? { description } : {}),
-        command,
-        ...withCwd(inp),
-        ...(intent ? { intent } : {}),
-      };
+    case 'bash':
+    case 'run_command':
+    case 'execute_command':
+    case 'shell':
+    case 'terminal': {
+      return commandDescriptor(toolName, inp);
     }
     case 'exec': {
       // codex shell：displayCommand 是解包 wrapper 后的展示命令，优先。
@@ -542,51 +591,83 @@ export function describeToolUse(toolName: string, input: unknown): ToolUseDescri
     // pi ls 目标是目录,读取语义与 read 同档;path 可缺省(默认当前目录),
     // 缺省时 fileDescriptor 自然降级 generic。
     case 'ls':
-      return fileDescriptor(toolName, 'read', inp);
+    case 'read_file':
+    case 'view_file':
+    case 'view_file_outline':
+    case 'view_code_item':
+    case 'list_dir':
+    case 'list_directory':
+      return fileDescriptor(toolName, 'read', inp, effectiveMeta);
     case 'Edit':
     case 'MultiEdit':
     case 'edit':
-      return fileDescriptor(toolName, 'edit', inp);
+    case 'edit_file':
+    case 'replace_file_content':
+    case 'multi_replace_file_content':
+    case 'apply_patch':
+      return fileDescriptor(toolName, 'edit', inp, effectiveMeta);
     case 'Write':
     case 'write':
-      return fileDescriptor(toolName, 'create', inp);
+    case 'write_file':
+    case 'write_to_file':
+    case 'create_file':
+      return fileDescriptor(toolName, 'create', inp, effectiveMeta);
     // pi grep/find 与 CC Grep/Glob 同构:pattern 必有,path/glob 可选;
     // find 的 pattern 是 glob 表达式,归 glob 模式。
     case 'Grep':
     case 'Glob':
     case 'grep':
-    case 'find': {
-      const pattern = readNonEmptyString(inp?.pattern);
-      if (!pattern) return genericDescriptor(toolName, inp);
-      const path = readNonEmptyString(inp?.path);
-      const glob = readNonEmptyString(inp?.glob);
+    case 'find':
+    case 'grep_search':
+    case 'find_by_name':
+    case 'search_files':
+    case 'ripgrep': {
+      const pattern = readSearchPattern(inp);
+      if (!pattern) return acpKindFallbackOrGeneric(toolName, inp, effectiveMeta);
+      const path = readSearchPath(inp);
+      const glob = readSearchGlob(inp);
       return {
         kind: 'search',
         toolName,
-        mode: toolName === 'Grep' || toolName === 'grep' ? 'grep' : 'glob',
+        mode: toolName === 'Glob' || toolName === 'find' || toolName === 'find_by_name' || toolName === 'search_files'
+          ? 'glob'
+          : 'grep',
         pattern,
         ...(path ? { path } : {}),
         ...(glob ? { glob } : {}),
       };
     }
-    case 'WebFetch': {
-      const url = readNonEmptyString(inp?.url);
-      if (!url) return genericDescriptor(toolName, inp);
+    case 'WebFetch':
+    case 'fetch_url':
+    case 'read_url_content':
+    case 'web_fetch': {
+      const url = readNonEmptyString(inp?.url) ?? readNonEmptyString(inp?.Url);
+      if (!url) return acpKindFallbackOrGeneric(toolName, inp, effectiveMeta);
       return { kind: 'web', toolName, mode: 'fetch', target: url };
     }
     case 'WebSearch':
-    case 'web_search': {
-      const query = readNonEmptyString(inp?.query);
-      if (!query) return genericDescriptor(toolName, inp);
+    case 'web_search':
+    case 'search_web': {
+      const query = readNonEmptyString(inp?.query) ?? readNonEmptyString(inp?.Query);
+      if (!query) return acpKindFallbackOrGeneric(toolName, inp, effectiveMeta);
       return { kind: 'web', toolName, mode: 'search', target: query };
     }
     case 'TodoWrite':
     case 'update_plan':
+    case 'update_steps':
+    case 'todo_write':
       return { kind: 'todo', toolName };
     case 'Task':
-    case 'Agent': {
-      const description = readNonEmptyString(inp?.description);
-      const subagentType = readNonEmptyString(inp?.subagent_type);
+    case 'Agent':
+    case 'invoke_subagent':
+    case 'spawn_agent': {
+      const description =
+        readNonEmptyString(inp?.description)
+        ?? readNonEmptyString(inp?.Role)
+        ?? readNonEmptyString(inp?.toolSummary);
+      const subagentType =
+        readNonEmptyString(inp?.subagent_type)
+        ?? readNonEmptyString(inp?.TypeName);
       return {
         kind: 'task',
         toolName,
@@ -595,19 +676,160 @@ export function describeToolUse(toolName: string, input: unknown): ToolUseDescri
       };
     }
     default:
-      return genericDescriptor(toolName, inp);
+      return acpKindFallbackOrGeneric(toolName, inp, effectiveMeta);
   }
 }
 
 // ── 内部辅助 ────────────────────────────────────────────────────────────────
 
+function readFilePathFromInput(
+  inp: Record<string, unknown> | null,
+  meta?: ToolUseDescribeMeta,
+): string | undefined {
+  return (
+    readNonEmptyString(inp?.file_path)
+    ?? readNonEmptyString(inp?.path)
+    ?? readNonEmptyString(inp?.Path)
+    ?? readNonEmptyString(inp?.AbsolutePath)
+    ?? readNonEmptyString(inp?.DirectoryPath)
+    ?? readNonEmptyString(inp?.TargetFile)
+    ?? readNonEmptyString(inp?.file)
+    ?? readNonEmptyString(meta?.acpLocations?.[0]?.path)
+  );
+}
+
+function readSearchPattern(inp: Record<string, unknown> | null): string | undefined {
+  return (
+    readNonEmptyString(inp?.pattern)
+    ?? readNonEmptyString(inp?.Pattern)
+    ?? readNonEmptyString(inp?.Query)
+    ?? readNonEmptyString(inp?.query)
+    ?? readNonEmptyString(inp?.SearchTerm)
+  );
+}
+
+function readSearchPath(inp: Record<string, unknown> | null): string | undefined {
+  return (
+    readNonEmptyString(inp?.path)
+    ?? readNonEmptyString(inp?.SearchPath)
+    ?? readNonEmptyString(inp?.SearchDirectory)
+    ?? readNonEmptyString(inp?.Directory)
+  );
+}
+
+function readSearchGlob(inp: Record<string, unknown> | null): string | undefined {
+  return readNonEmptyString(inp?.glob) ?? readNonEmptyString(inp?.Includes);
+}
+
+function commandDescriptor(
+  toolName: string,
+  inp: Record<string, unknown> | null,
+): Extract<ToolUseDescriptor, { kind: 'command' }> {
+  const description =
+    readNonEmptyString(inp?.description)
+    ?? readNonEmptyString(inp?.toolSummary)
+    ?? readNonEmptyString(inp?.summary);
+  const rawCommand =
+    readNonEmptyString(inp?.command)
+    ?? readNonEmptyString(inp?.CommandLine)
+    ?? readNonEmptyString(inp?.cmd)
+    ?? '';
+  const command =
+    readNonEmptyString(inp?.displayCommand)
+    ?? normalizeDisplayCommand(rawCommand)
+    ?? rawCommand;
+  // description 缺失（模型漏填 / pi bash 无此字段）才兜底算 intent。
+  const intent = description ? undefined : commandIntentFromCommand(command);
+  return {
+    kind: 'command',
+    toolName,
+    ...(description ? { description } : {}),
+    command,
+    ...withCwd(inp),
+    ...(intent ? { intent } : {}),
+  };
+}
+
+function acpKindFallbackOrGeneric(
+  toolName: string,
+  inp: Record<string, unknown> | null,
+  meta?: ToolUseDescribeMeta,
+): ToolUseDescriptor {
+  const acpKind = readNonEmptyString(meta?.acpKind)?.toLowerCase();
+  if (!acpKind) return genericDescriptor(toolName, inp);
+  if (acpKind === 'read') {
+    const filePath = readFilePathFromInput(inp, meta);
+    if (filePath) {
+      return {
+        kind: 'file',
+        toolName,
+        action: 'read',
+        filePath,
+        fileName: basenameRemotePath(filePath) || filePath,
+      };
+    }
+    return { kind: 'generic', toolName, ...withDetail(inp), acpKind };
+  }
+  if (acpKind === 'edit' || acpKind === 'delete' || acpKind === 'move') {
+    const filePath = readFilePathFromInput(inp, meta);
+    if (filePath) {
+      return {
+        kind: 'file',
+        toolName,
+        action: 'edit',
+        filePath,
+        fileName: basenameRemotePath(filePath) || filePath,
+      };
+    }
+    return { kind: 'generic', toolName, ...withDetail(inp), acpKind };
+  }
+  if (acpKind === 'execute') {
+    const hasCmdOrDesc = Boolean(
+      readNonEmptyString(inp?.description)
+      ?? readNonEmptyString(inp?.toolSummary)
+      ?? readNonEmptyString(inp?.summary)
+      ?? readNonEmptyString(inp?.displayCommand)
+      ?? readNonEmptyString(inp?.command)
+      ?? readNonEmptyString(inp?.CommandLine)
+      ?? readNonEmptyString(inp?.cmd),
+    );
+    if (hasCmdOrDesc) return commandDescriptor(toolName, inp);
+    return { kind: 'generic', toolName, ...withDetail(inp), acpKind };
+  }
+  if (acpKind === 'search') {
+    const pattern = readSearchPattern(inp);
+    if (pattern) {
+      const path = readSearchPath(inp);
+      const glob = readSearchGlob(inp);
+      return {
+        kind: 'search',
+        toolName,
+        mode: 'grep',
+        pattern,
+        ...(path ? { path } : {}),
+        ...(glob ? { glob } : {}),
+      };
+    }
+    return { kind: 'generic', toolName, ...withDetail(inp), acpKind };
+  }
+  if (acpKind === 'fetch') {
+    const url = readNonEmptyString(inp?.url) ?? readNonEmptyString(inp?.Url);
+    if (url) return { kind: 'web', toolName, mode: 'fetch', target: url };
+    const query = readNonEmptyString(inp?.query) ?? readNonEmptyString(inp?.Query);
+    if (query) return { kind: 'web', toolName, mode: 'search', target: query };
+    return { kind: 'generic', toolName, ...withDetail(inp), acpKind };
+  }
+  return { kind: 'generic', toolName, ...withDetail(inp), acpKind };
+}
+
 function fileDescriptor(
   toolName: string,
   action: 'read' | 'edit' | 'create',
   inp: Record<string, unknown> | null,
+  meta?: ToolUseDescribeMeta,
 ): ToolUseDescriptor {
-  const filePath = readNonEmptyString(inp?.file_path) ?? readNonEmptyString(inp?.path);
-  if (!filePath) return genericDescriptor(toolName, inp);
+  const filePath = readFilePathFromInput(inp, meta);
+  if (!filePath) return acpKindFallbackOrGeneric(toolName, inp, meta);
   return {
     kind: 'file',
     toolName,
@@ -677,7 +899,10 @@ function withDetail(inp: Record<string, unknown> | null): { detail?: string } {
 }
 
 function withCwd(inp: Record<string, unknown> | null): { cwd?: string } {
-  const cwd = readNonEmptyString(inp?.cwd);
+  const cwd =
+    readNonEmptyString(inp?.cwd)
+    ?? readNonEmptyString(inp?.Cwd)
+    ?? readNonEmptyString(inp?.working_directory);
   return cwd ? { cwd } : {};
 }
 

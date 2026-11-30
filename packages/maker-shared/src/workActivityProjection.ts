@@ -23,6 +23,9 @@ export interface WorkActivityMessageLike {
   content: string;
   toolName?: string | null;
   toolInput?: unknown;
+  acpKind?: string;
+  acpLocations?: Array<{ path: string; line?: number }>;
+  mcpToolName?: string;
   thinkingRedacted?: boolean;
 }
 
@@ -172,7 +175,11 @@ function projectToolMessage<TMessage extends WorkActivityMessageLike>(
   isStreaming: boolean,
 ): ProjectedToolActivity<TMessage>[] {
   const input = (message.toolInput as Record<string, unknown> | null) ?? null;
-  const descriptor = describeToolUse(message.toolName ?? '', input);
+  const descriptor = describeToolUse(message.toolName ?? '', input, {
+    ...(message.acpKind ? { acpKind: message.acpKind } : {}),
+    ...(message.acpLocations ? { acpLocations: message.acpLocations } : {}),
+    ...(message.mcpToolName ? { mcpToolName: message.mcpToolName } : {}),
+  });
   const rawActions = input?.commandActions;
   const structured = inspectStructuredCommandActions(rawActions);
   const intents = descriptor.kind === 'command'
@@ -463,7 +470,11 @@ export function summarizeTeammateWork<T extends WorkActivityMessageLike>(
     const message = activity.message;
     calls.add(message.clientId);
     running ||= activity.status === 'running';
-    const descriptor = describeToolUse(message.toolName ?? '', message.toolInput);
+    const descriptor = describeToolUse(message.toolName ?? '', message.toolInput, {
+      ...(message.acpKind ? { acpKind: message.acpKind } : {}),
+      ...(message.acpLocations ? { acpLocations: message.acpLocations } : {}),
+      ...(message.mcpToolName ? { mcpToolName: message.mcpToolName } : {}),
+    });
     latestTool = descriptor.kind === 'command' && activity.intentOverride
       ? { ...descriptor, intent: activity.intentOverride } : descriptor;
     // Dispatch wrappers should identify the requested operation, not just

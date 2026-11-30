@@ -86,7 +86,11 @@ const rowFacts = new Map<string, RowFacts>();
 function computeRowFacts(row: HistoryMessageSource): RowFacts {
   if (row.role === 'tool_use') {
     const tool = parseMessageToolUse(row);
-    const descriptor = describeToolUse(tool.toolName, tool.input);
+    const descriptor = describeToolUse(tool.toolName, tool.input, {
+      ...(tool.acpKind ? { acpKind: tool.acpKind } : {}),
+      ...(tool.acpLocations ? { acpLocations: tool.acpLocations } : {}),
+      ...(tool.mcpToolName ? { mcpToolName: tool.mcpToolName } : {}),
+    });
     return { fileDelivery: descriptor.kind === 'mcp' && !!descriptor.createdPath, visibleResult: false };
   }
   if (row.role === 'tool_result') return { fileDelivery: false, visibleResult: hasVisibleHistoryResult(row.content) };

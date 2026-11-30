@@ -16788,6 +16788,11 @@
         "targetCount_other": "対象: {{count}} 件のサブエージェント",
         "prompt": "指示: {{prompt}}",
         "model": "モデル: {{model}}"
+      },
+      "detail": {
+        "command": "コマンド",
+        "input": "パラメーター",
+        "output": "出力"
       }
     },
     "systemCard": {
