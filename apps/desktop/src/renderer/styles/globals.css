@@ -2705,7 +2705,7 @@ html:is([data-wallpaper-active='true'], [data-desktop-background='true']) aside.
 }
 /* Fixed attachment uses the same viewport coordinates as the canvas. The
    footer masks scrolled messages without introducing a differently tinted slab. */
-html[data-wallpaper-active='true'] :is(.wallpaper-composer-zone, .wallpaper-composer-fade) {
+html[data-wallpaper-active='true'] :is(.wallpaper-composer-zone, .wallpaper-composer-fade, .wallpaper-sticky-turn-header) {
   position: relative;
   isolation: isolate;
   background-color: var(--surface);
@@ -2808,7 +2808,7 @@ html.dark:is([data-wallpaper-active='true'], [data-desktop-background='true']) {
    theme veil across the entire window without fading text or controls.
    Zero-specificity mode guards let local positioning and reduced motion win. */
 html[data-wallpaper-transition='true'] body::after,
-html[data-wallpaper-transition='true']:where(:not([data-wallpaper-motion='dynamic']):not([data-wallpaper-blur='true'])) :is(.wallpaper-composer-zone, .wallpaper-composer-fade)::before {
+html[data-wallpaper-transition='true']:where(:not([data-wallpaper-motion='dynamic']):not([data-wallpaper-blur='true'])) :is(.wallpaper-composer-zone, .wallpaper-composer-fade, .wallpaper-sticky-turn-header)::before {
   content: '';
   position: fixed;
   inset: 0;
@@ -2824,7 +2824,7 @@ html[data-wallpaper-transition='true']:where(:not([data-wallpaper-motion='dynami
   background-repeat: no-repeat;
   animation: app-wallpaper-image-out var(--motion-fast) var(--motion-ease-move) both;
 }
-html[data-wallpaper-transition='true'] :is(.wallpaper-composer-zone, .wallpaper-composer-fade)::before {
+html[data-wallpaper-transition='true'] :is(.wallpaper-composer-zone, .wallpaper-composer-fade, .wallpaper-sticky-turn-header)::before {
   position: absolute;
   z-index: -1;
   background-attachment: fixed;
@@ -2835,7 +2835,7 @@ html[data-wallpaper-transition='true'] :is(.wallpaper-composer-zone, .wallpaper-
 }
 @media (prefers-reduced-motion: reduce) {
   html[data-wallpaper-transition='true'] body::after,
-  html[data-wallpaper-transition='true'] :is(.wallpaper-composer-zone, .wallpaper-composer-fade)::before {
+  html[data-wallpaper-transition='true'] :is(.wallpaper-composer-zone, .wallpaper-composer-fade, .wallpaper-sticky-turn-header)::before {
     animation: none;
     opacity: 0;
   }

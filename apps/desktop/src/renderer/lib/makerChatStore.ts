@@ -816,6 +816,8 @@ export interface ChatMessage {
    * usage:message-model-mismatch 实时推送)。AssistantMessage 渲染降级提示行。
    */
   modelMismatch?: { selected: string; actual: string; providerName?: string };
+  /** Authoritative turn execution model snapshot persisted on the user message. */
+  executionModel?: import('./ccAgent.types').TurnExecutionModelMeta;
   /** 历史行由 device-link 压缩过;merge 时不能覆盖控制端已有的完整实时内容。 */
   remoteContentTruncated?: boolean;
   /** 历史页由 device-link 裁掉过部分行;分页状态需保持可继续加载。 */
@@ -20959,6 +20961,31 @@ function historyToolName(m: Message): string | undefined {
   return typeof toolName === 'string' ? toolName : undefined;
 }
 
+function readExecutionModelMeta(
+  meta: Message['agentMeta'] | undefined,
+): import('./ccAgent.types').TurnExecutionModelMeta | undefined {
+  const raw = meta && typeof meta === 'object' ? (meta as Record<string, unknown>).executionModel : undefined;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const candidate = raw as Record<string, unknown>;
+  const agentKind = typeof candidate.agentKind === 'string' && candidate.agentKind.trim()
+    ? candidate.agentKind.trim()
+    : undefined;
+  const model = typeof candidate.model === 'string' && candidate.model.trim()
+    ? candidate.model.trim()
+    : undefined;
+  const providerId = candidate.providerId === null
+    ? null
+    : typeof candidate.providerId === 'string' && candidate.providerId.trim()
+      ? candidate.providerId.trim()
+      : undefined;
+  if (agentKind === undefined && model === undefined && providerId === undefined) return undefined;
+  return {
+    ...(agentKind !== undefined ? { agentKind } : {}),
+    ...(model !== undefined ? { model } : {}),
+    ...(providerId !== undefined ? { providerId } : {}),
+  };
+}
+
 export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
   // Build per-clientId createdAt lookup so we can patch it onto every
   // mapped ChatMessage uniformly (each branch below builds a different
@@ -21429,6 +21456,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
         ?? (sourcePlugin?.relay
           ? createPluginRelayImSource(sourcePlugin.relay, splitPluginMessage(parsed.text, parsed.pastedTextRanges))
           : undefined);
+      const executionModel = readExecutionModelMeta(m.agentMeta);
       return {
         sharedAuthorName: sharedTaskAuthorName(m.agentMeta),
         ...(dispatchRoute ? { dispatchRoute } : {}),
@@ -21467,6 +21495,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
         ...(delivery === 'turn' || delivery === 'steer' ? { delivery } : {}),
         ...(goalObjective ? { goalBadge: goalObjective } : {}),
         ...(hookSource ? { hookSource } : {}),
+        ...(executionModel ? { executionModel } : {}),
         // 子代理内部的 user 行(SDK parent_tool_use_id):投影给计划归属判定,
         // 否则 maker-shared 会把它当成"用户开新话题"切断主线程计划 session。
         // 只提升 SDK tool-parent 形态:legacy Claude 导入把 transcript 链边

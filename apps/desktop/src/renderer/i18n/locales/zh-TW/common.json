@@ -17102,6 +17102,10 @@
       "groupSentNamed": "從群聊「{{name}}」傳送",
       "groupSent": "從群聊傳送"
     },
+    "turnHeader": {
+      "stickyAriaLabel": "目前任務指令與執行狀態",
+      "imageCount_other": "{{count}} 張圖片"
+    },
     "threadContext": {
       "cindyFrom": "Cindy · 來自 {{platform}}",
       "attachedContext": "這則訊息附帶的上下文",

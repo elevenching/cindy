@@ -410,6 +410,19 @@ import {
 } from './messageNavRailModel';
 import { createMessageNavigationProjection } from './messageNavigationProjection';
 import { resolveUserDisplayText } from './userMessageDisplayText';
+import {
+  ActiveTurnClockProvider,
+  type TurnClockConfig,
+} from './TurnClockContext';
+import { TurnStatusRow } from './TurnStatusRow';
+import { StickyTurnHeader } from './StickyTurnHeader';
+import {
+  buildTurnHeaderProjection,
+  insertTurnStatusItems,
+  type TurnExecutionContext,
+  type TurnHeaderProjection,
+} from './turnHeaderModel';
+import { useStickyTurnHeaderVisibility } from './useStickyTurnHeaderVisibility';
 import { detectScrollAnchoringApplied } from './scrollAnchoringDetect';
 import { resolveMessageStreamIndicatorBottomOffset } from './messageStreamIndicatorPosition';
 import {
@@ -584,7 +597,15 @@ interface MessageStreamProps {
    * 兜底胶囊是否需要接力；key 防止新旧计划切换时沿用上一张卡的可见状态。
    */
   onInlinePlanVisibilityChange?: (state: InlinePlanVisibility | null) => void;
+  turnExecution?: TurnExecutionContext;
+  turnClock?: TurnClockConfig;
 }
+
+const EMPTY_TURN_HEADER_PROJECTION: TurnHeaderProjection = {
+  turnStatusByUserClientId: new Map(),
+  activeRunningTurn: null,
+  activeUserRenderKey: null,
+};
 
 export interface InlinePlanVisibility {
   key: string;
@@ -1090,6 +1111,7 @@ export function restoreClientIdFromKey(key: string): string | undefined {
     'genfiles-',
     'msg-',
     'seg-',
+    'turn-status-',
     'work-',
     'media-',
     'ghostcard-',
@@ -1098,7 +1120,7 @@ export function restoreClientIdFromKey(key: string): string | undefined {
 }
 
 export function restoreClientIdForItem(item: RenderItem): string | undefined {
-  if (item.type === 'fork_origin') return undefined;
+  if (item.type === 'fork_origin' || item.type === 'turn_status') return undefined;
   if (item.type === 'agent_plan') return item.sourceClientIds[0];
   if (item.type === 'turn_changes') return item.changeSet.anchorClientId ?? undefined;
   if (item.type === 'ghost_card') return item.toolCall.clientId;
@@ -1155,7 +1177,7 @@ function recoverLostAnchorIdx(items: RenderItem[], lostKey: string): number {
         return i;
       // Remote deferred groups retain their key before their children are loaded.
       if (recoverLostAnchorIdx(it.children, lostKey) >= 0) return i;
-    } else if (it.type !== 'fork_origin') {
+    } else if (it.type !== 'fork_origin' && it.type !== 'turn_status') {
       // tool_media / ghost_card:其 key 派生自 stable message clientId,精确后缀匹配
       if (it.key === lostKey || it.key.endsWith(`-${lostCid}`)) return i;
     }
@@ -1460,7 +1482,7 @@ export function collectSessionImageSrcs(
   const out: GalleryImage[] = [];
   const ghostCardSpawnIndex = ghostCards ? createGhostCardSpawnIndex(ghostCards) : undefined;
   for (const item of items) {
-    if (item.type === 'fork_origin') {
+    if (item.type === 'fork_origin' || item.type === 'turn_status') {
       continue;
     } else if (item.type === 'tool_media') {
       for (const m of item.items) {
@@ -2922,7 +2944,7 @@ function collectWorkGroupClientIds(children: readonly RenderItem[]): string[] {
 }
 
 export function renderItemContainsClientId(item: RenderItem, clientId: string): boolean {
-  if (item.type === 'fork_origin') return false;
+  if (item.type === 'fork_origin' || item.type === 'turn_status') return false;
   if (item.type === 'message') {
     return item.message.clientId === clientId || item.collapsedClientIds?.includes(clientId) === true;
   }
@@ -3330,6 +3352,8 @@ export function MessageStream({
   isLocalUserSend,
   ownsHardwareScrollActions = true,
   onInlinePlanVisibilityChange,
+  turnExecution,
+  turnClock,
 }: MessageStreamProps) {
   const { i18n, t } = useTranslation();
   const pluginUi = usePluginUiMessageCandidates(sessionId);
@@ -3676,6 +3700,13 @@ export function MessageStream({
     () => collectTurnFinalAssistantClientIds(visibleMetadataMessages),
     [visibleMetadataMessages],
   );
+
+  // 使用未过滤子代理的 displayMessages,不走 visibleMessages:子代理消耗的 token 是这个 turn 的
+  // 真实花费,过滤掉等于把子代理的账从用量里抹掉(成本失真,比显示问题更糟)。
+  // 归属键 turnFinalAssistantClientIds 已按可见序列算出,聚合区间仍落在正确的 turn 内。
+  const userTurnUsageDetailsByAssistantId = useMemo(() => {
+    return collectAssistantTurnUsageDetails(metadataMessages, turnFinalAssistantClientIds);
+  }, [metadataMessages, turnFinalAssistantClientIds]);
   // subagent-model-chip: parentToolUseId(Agent/Task 行 id)→ 子代理模型,
   // 供 AgentActionsBlock 给 Agent/Task 行反查并渲染模型 chip。
   const subagentModelByToolUseId = useMemo(() => {
@@ -3699,30 +3730,72 @@ export function MessageStream({
     () => (simplifiedBotConversation ? tailReplyClientIds(displayMessages) : undefined),
     [displayMessages, simplifiedBotConversation],
   );
-  const allRenderItems = useMemo(() => {
-    const grouped = insertForkOriginItem(
-      workGroupProjection(
-        ungroupedRenderItems,
-        isSessionStreaming,
-        Boolean(historySnapshot?.ready),
+  const groupedRenderItems = useMemo(
+    () =>
+      insertForkOriginItem(
+        workGroupProjection(
+          ungroupedRenderItems,
+          isSessionStreaming,
+          Boolean(historySnapshot?.ready),
+        ),
+        forkOrigin,
       ),
+    [
+      ungroupedRenderItems,
+      isSessionStreaming,
+      historySnapshot?.ready,
+      workGroupProjection,
       forkOrigin,
-    );
+      visibleGeneratedFileKeys,
+    ],
+  );
+  const turnHeadersEnabled = !simplifiedBotConversation && Boolean(turnExecution);
+  const turnHeaderProjection = useMemo(
+    () =>
+      turnHeadersEnabled
+        ? buildTurnHeaderProjection({
+            items: groupedRenderItems,
+            isSessionStreaming,
+            userTurnUsageDetailsByAssistantId,
+            sessionExecution: turnExecution,
+            t,
+          })
+        : EMPTY_TURN_HEADER_PROJECTION,
+    [
+      turnHeadersEnabled,
+      groupedRenderItems,
+      isSessionStreaming,
+      userTurnUsageDetailsByAssistantId,
+      turnExecution,
+      t,
+    ],
+  );
+  const latestTurnClientId = useMemo(() => {
+    let latest: string | null = null;
+    for (const key of turnHeaderProjection.turnStatusByUserClientId.keys()) {
+      latest = key;
+    }
+    return latest;
+  }, [turnHeaderProjection.turnStatusByUserClientId]);
+  const allRenderItems = useMemo(() => {
+    const itemsWithTurnStatus = turnHeadersEnabled
+      ? insertTurnStatusItems(groupedRenderItems, turnHeaderProjection.turnStatusByUserClientId)
+      : groupedRenderItems;
     return appendPendingQueueItems(
       simplifiedBotConversation
-        ? attachBotStartedTasks(botProcessItems(grouped, isSessionStreaming, botTailReplyIds))
-        : grouped,
+        ? attachBotStartedTasks(
+            botProcessItems(groupedRenderItems, isSessionStreaming, botTailReplyIds),
+          )
+        : itemsWithTurnStatus,
       pendingMessages ?? [],
       messages,
     );
   }, [
-    ungroupedRenderItems,
+    groupedRenderItems,
+    turnHeadersEnabled,
+    turnHeaderProjection.turnStatusByUserClientId,
     isSessionStreaming,
-    forkOrigin,
     simplifiedBotConversation,
-    historySnapshot?.ready,
-    visibleGeneratedFileKeys,
-    workGroupProjection,
     pendingMessages,
     messages,
     botTailReplyIds,
@@ -6565,6 +6638,15 @@ export function MessageStream({
   // 所以不再需要旧的"通知父级 DiffToggle 让位"那套互斥 —— DiffToggle 与
   // chip 在栈里各占一行,自然共存。
   const prevUserMsgVisible = prevUserMsgId !== null;
+  const stickyHeaderVisible = useStickyTurnHeaderVisibility({
+    enabled: Boolean(turnHeaderProjection.activeRunningTurn && !shareSelectionActive),
+    scrollRef,
+    activeUserClientId: turnHeaderProjection.activeRunningTurn?.userClientId ?? null,
+    activeUserRenderKey: turnHeaderProjection.activeUserRenderKey,
+    visibleStartIdx,
+    allRenderItems,
+    visibleItemCount: visibleRenderItems.length,
+  });
 
   // ── message-nav-rail ──
   // 左缘"提问导航条":条目覆盖**全量已加载** messages(不同于 chip 的窗口内
@@ -6731,13 +6813,6 @@ export function MessageStream({
     () => findLastUserInputClientId(visibleMetadataMessages),
     [visibleMetadataMessages],
   );
-
-  // 使用未过滤子代理的 displayMessages,不走 visibleMessages:子代理消耗的 token 是这个 turn 的
-  // 真实花费,过滤掉等于把子代理的账从用量里抹掉(成本失真,比显示问题更糟)。
-  // 归属键 turnFinalAssistantClientIds 已按可见序列算出,聚合区间仍落在正确的 turn 内。
-  const userTurnUsageDetailsByAssistantId = useMemo(() => {
-    return collectAssistantTurnUsageDetails(metadataMessages, turnFinalAssistantClientIds);
-  }, [metadataMessages, turnFinalAssistantClientIds]);
 
   const previousLocalFileRefsRef = useRef<readonly KnownLocalFileRef[]>([]);
   const localFileRefs = useMemo<readonly KnownLocalFileRef[]>(() => {
@@ -6912,8 +6987,19 @@ export function MessageStream({
         不属于任何一行工具 —— 工具行被重建时浮层必须留着。 */}
       <FilePreviewLightboxProvider key={sessionId}>
       <GhostFulfillmentContext.Provider value={ghostCallsByUserTurn}>
-        <>
+        <ActiveTurnClockProvider
+          config={turnClock}
+          activeTurnClientId={turnHeaderProjection.activeRunningTurn?.userClientId ?? null}
+          latestTurnClientId={latestTurnClientId}
+          activeTurnStartMs={turnHeaderProjection.activeRunningTurn?.startMs ?? null}
+        >
           <div className="relative h-full w-full">
+            {stickyHeaderVisible && turnHeaderProjection.activeRunningTurn && !shareSelectionActive ? (
+              <StickyTurnHeader
+                descriptor={turnHeaderProjection.activeRunningTurn}
+                contentWidth={contentWidth}
+              />
+            ) : null}
             {/* chat-text-quote:选中消息文字 → 浮出"添加到对话"按钮(portal 到 body)。
           绑定本流的滚动容器:协同模式多流并存时,选区归属按各自容器判定。 */}
             {sessionId ? (
@@ -7012,6 +7098,28 @@ export function MessageStream({
                           renderItemKey={item.key}
                           key={item.key}
                           onClick={onOpenForkOrigin}
+                        />
+                      );
+                    }
+                    if (item.type === 'turn_status') {
+                      const descriptor = turnHeaderProjection.turnStatusByUserClientId.get(
+                        item.userClientId,
+                      );
+                      if (!descriptor) {
+                        return (
+                          <div
+                            key={item.key}
+                            data-render-item-key={item.key}
+                            aria-hidden="true"
+                          />
+                        );
+                      }
+                      return (
+                        <TurnStatusRow
+                          key={item.key}
+                          renderItemKey={item.key}
+                          descriptor={descriptor}
+                          variant="inline"
                         />
                       );
                     }
@@ -7373,12 +7481,16 @@ export function MessageStream({
               prevUserMsgVisible &&
               // 导航条完整覆盖导航时不再挂本 chip(入口去重,见 navRailCoversNav)。
               !navRailCoversNav &&
+              !(
+                stickyHeaderVisible &&
+                turnHeaderProjection.activeRunningTurn?.userClientId === prevUserMsgId
+              ) &&
               createPortal(
                 <PrevMessageJumpChip preview={prevPreview} onClick={handleJumpToPrevUserMsg} />,
                 chipSlot,
               )}
           </div>
-        </>
+        </ActiveTurnClockProvider>
       </GhostFulfillmentContext.Provider>
       </FilePreviewLightboxProvider>
     </ChatSessionFileProvider>

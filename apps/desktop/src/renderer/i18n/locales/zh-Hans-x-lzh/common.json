@@ -17094,6 +17094,10 @@
       "groupSentNamed": "自群议「{{name}}」所遣",
       "groupSent": "自群议所遣"
     },
+    "turnHeader": {
+      "stickyAriaLabel": "现时任务令文暨执行态",
+      "imageCount_other": "图 {{count}} 幅"
+    },
     "threadContext": {
       "cindyFrom": "Cindy · 自 {{platform}} 来",
       "attachedContext": "此讯所附之上下文",

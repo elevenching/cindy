@@ -17176,6 +17176,11 @@
       "groupSentNamed": "Sent from group “{{name}}”",
       "groupSent": "Sent from a group"
     },
+    "turnHeader": {
+      "stickyAriaLabel": "Current task instruction and execution status",
+      "imageCount_one": "{{count}} image",
+      "imageCount_other": "{{count}} images"
+    },
     "threadContext": {
       "cindyFrom": "Cindy · from {{platform}}",
       "attachedContext": "Context attached to this message",

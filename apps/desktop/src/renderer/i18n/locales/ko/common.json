@@ -17103,6 +17103,10 @@
       "groupSentNamed": "그룹 「{{name}}」에서 보냄",
       "groupSent": "그룹에서 보냄"
     },
+    "turnHeader": {
+      "stickyAriaLabel": "현재 작업 지시 및 실행 상태",
+      "imageCount_other": "이미지 {{count}}장"
+    },
     "threadContext": {
       "cindyFrom": "Cindy · {{platform}}에서",
       "attachedContext": "이 메시지에 첨부된 컨텍스트",

@@ -17299,6 +17299,12 @@
       "groupSentNamed": "Enviado do grupo “{{name}}”",
       "groupSent": "Enviado de um grupo"
     },
+    "turnHeader": {
+      "stickyAriaLabel": "Instrução atual da tarefa e status de execução",
+      "imageCount_one": "{{count}} imagem",
+      "imageCount_many": "{{count}} imagens",
+      "imageCount_other": "{{count}} imagens"
+    },
     "threadContext": {
       "cindyFrom": "Cindy · de {{platform}}",
       "attachedContext": "Contexto anexado a esta mensagem",

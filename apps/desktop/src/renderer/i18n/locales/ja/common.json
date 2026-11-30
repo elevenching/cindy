@@ -17103,6 +17103,10 @@
       "groupSentNamed": "グループ「{{name}}」から送信",
       "groupSent": "グループから送信"
     },
+    "turnHeader": {
+      "stickyAriaLabel": "現在のタスク指示と実行ステータス",
+      "imageCount_other": "{{count}} 枚の画像"
+    },
     "threadContext": {
       "cindyFrom": "Cindy · {{platform}} から",
       "attachedContext": "このメッセージに添付されたコンテキスト",

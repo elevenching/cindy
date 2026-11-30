@@ -1,0 +1,82 @@
+import assert from 'node:assert/strict';
+
+export default {
+  name: 'sticky-turn-header',
+  entry: './fixture.tsx',
+  viewport: { width: 960, height: 640 },
+  real: 'MessageStream, StickyTurnHeader, TurnStatusRow, TurnClockContext, useStickyTurnHeaderVisibility, UserMessage, WorkGroupBlock, TopRightChipStack and theme CSS layers',
+  notCovered:
+    'Live model streaming over IPC/device-link, main-process SQLite clock drift adjustments, and wallpaper blur transitions; host session clock reads use deterministic fixture values',
+  stubs: {
+    'src/renderer/components/chat/GhostToolCard':
+      'export const GhostToolCard = () => null; export const MailCardEditor = () => null; export const CARD_EXPAND_TOGGLE_EVENT = "xdt-card-expand-toggle";',
+  },
+  cases: {
+    default: {
+      about: 'Active running turn scrolled past the prompt pins user bubble and live HH:MM:SS status row at top',
+    },
+    'long-prompt': {
+      about: 'Long active user instruction collapses to two lines in the sticky header and toggles expand/collapse',
+    },
+    'completed-multi': {
+      about: 'Completed multi-turn conversation preserves per-turn executor, model, and total elapsed HH:MM:SS inline',
+    },
+    narrow: {
+      about: '360px split pane keeps sticky turn header aligned without overflow or floating chip collision',
+      viewport: { width: 360, height: 640 },
+    },
+  },
+  async ready(page) {
+    await page.locator('[data-scroll-container]').waitFor();
+    await page.locator('[data-turn-status-row]').first().waitFor();
+  },
+  async check(page, ui) {
+    if (ui.case === 'completed-multi') {
+      const rows = page.locator('[data-turn-status-row]');
+      assert.equal(await rows.count(), 2);
+      assert.equal(await page.locator('[data-sticky-turn-header]').count(), 0);
+      const firstText = (await rows.nth(0).textContent()) ?? '';
+      const secondText = (await rows.nth(1).textContent()) ?? '';
+      assert.ok(firstText.includes('Claude Code') && firstText.includes('00:01:35'));
+      assert.ok(secondText.includes('Antigravity') && secondText.includes('00:02:08'));
+      return;
+    }
+
+    // Scroll down past the active user message so StickyTurnHeader engages.
+    const scrolled = await page.locator('[data-scroll-container]').evaluate((el) => {
+      const targetTop = Math.min(360, Math.max(0, el.scrollHeight - el.clientHeight));
+      el.scrollTop = targetTop;
+      el.dispatchEvent(new Event('scroll'));
+      return { scrollHeight: el.scrollHeight, clientHeight: el.clientHeight, scrollTop: el.scrollTop };
+    });
+    assert.ok(scrolled.scrollHeight > scrolled.clientHeight && scrolled.scrollTop > 120);
+
+    const sticky = page.locator('[data-sticky-turn-header]');
+    await sticky.waitFor({ state: 'visible' });
+    const stickyText = (await sticky.textContent()) ?? '';
+    assert.ok(stickyText.includes('Antigravity'));
+    assert.ok(stickyText.includes('Google AI / Orchestrator (Neon)'));
+    assert.ok(stickyText.includes('03:15:28'));
+
+    if (ui.case === 'long-prompt') {
+      const toggle = sticky.locator('[data-sticky-turn-toggle]');
+      await toggle.waitFor({ state: 'visible' });
+      assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+      await ui.capture('collapsed');
+      await toggle.click();
+      assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
+      await ui.capture('expanded');
+      await toggle.click();
+      assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+      return;
+    }
+
+    // Verify PrevMessageJumpChip does not duplicate or overlap the pinned active user turn.
+    assert.equal(await page.locator('[data-top-right-chip-stack] button').count(), 0);
+
+    // Check horizontal alignment consistency against the content column.
+    const box = await sticky.boundingBox();
+    assert.ok(box && box.y >= 0 && box.height > 40);
+    await ui.capture('sticky-scrolled');
+  },
+};

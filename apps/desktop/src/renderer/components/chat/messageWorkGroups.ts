@@ -90,6 +90,12 @@ type GeneratedFilesRenderItem = {
   /** 最新一轮没有后续 user 边界时 turnEndMs 仍为空，用封口信号触发完成后复核。 */
   turnSealed?: boolean;
 };
+export type TurnStatusRenderItem = {
+  /** Per-turn executor + model + total turn elapsed row shown below the turn's user input. */
+  type: 'turn_status';
+  key: string;
+  userClientId: string;
+};
 
 /** 原子工作子项:tool / agent task / thinking / assistant 工作文字。 */
 export type WorkChildItem = ToolSegmentRenderItem | AgentTaskRenderItem | MessageRenderItem;
@@ -124,6 +130,7 @@ export type RenderItem =
   | ForkOriginRenderItem
   | TurnChangesRenderItem
   | GeneratedFilesRenderItem
+  | TurnStatusRenderItem
   | {
       /** Teammate chat: the tasks a reply started or sent work to (BotStartedTasks). */
       type: 'bot_started_tasks';

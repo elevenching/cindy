@@ -57,7 +57,9 @@ import { SessionRouteOriginGate } from './SessionRouteOriginGate';
 import { usePluginSkillSetup } from './pluginSkillSetup';
 import { useBotIslandVisibleSession } from '@/features/bots/useBotIslandVisibleSession';
 import { dbToMakerAgentKind, normalizeDbAgentKind } from '../../../shared/agentKindConversion';
-import { isPluginEngineEffort, isPluginEngineKind, isPluginEngineSwitchSourceAllowed, pluginEngineKeyFromProviderId } from '../../../shared/pluginEngines';
+import { isPluginEngineEffort, isPluginEngineKind, isPluginEngineSwitchSourceAllowed, pluginEngineKeyFromProviderId, type PluginEngineView } from '../../../shared/pluginEngines';
+import type { TurnClockConfig } from '@/components/chat/TurnClockContext';
+import type { TurnExecutionContext } from '@/components/chat/turnHeaderModel';
 import { isProviderShareAgentDeviceId } from '../../../shared/providerShare';
 import {
   findPluginEngine,
@@ -6559,6 +6561,78 @@ function CCAgentSessionContent({
             )}
 
   </>;
+  const turnExecutionPluginEngines = useMemo<readonly PluginEngineView[]>(() => {
+    const merged: PluginEngineView[] = [];
+    const seen = new Set<string>();
+    for (const list of [agentDevicePluginEngines, pluginEngines]) {
+      for (const engine of list ?? []) {
+        const key = `${engine.key}:${engine.providerId}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        merged.push(engine);
+      }
+    }
+    return merged;
+  }, [agentDevicePluginEngines, pluginEngines]);
+
+  const turnExecution = useMemo<TurnExecutionContext>(
+    () => ({
+      agentKind: session?.agentKind ?? displayAgentKind,
+      model: session?.model ?? null,
+      providerId: session?.providerId ?? null,
+      pluginEngines: turnExecutionPluginEngines,
+      providers,
+      builtinModels: sessionCaps?.availableModels,
+    }),
+    [
+      session?.agentKind,
+      displayAgentKind,
+      session?.model,
+      session?.providerId,
+      turnExecutionPluginEngines,
+      providers,
+      sessionCaps?.availableModels,
+    ],
+  );
+
+  const turnClockRunning =
+    !waitingRemoteStart && (agentStatus.startedAt !== null || isStreaming || pluginEngineBackgroundWork);
+  const turnClock = useMemo<TurnClockConfig>(
+    () => ({
+      sessionId: sessionId ?? null,
+      deviceId: turnActiveDeviceId,
+      enabled: viewVisible && (remoteConn === 'local' || remoteConn === 'connected'),
+      turnKey:
+        (waitingRemoteStart ? null : agentStatus.startedAt) ??
+        session?.activeTurnStartedAt ??
+        agentStatus.lastStartedAt ??
+        null,
+      running: turnClockRunning,
+      endedAt: turnClockRunning
+        ? null
+        : session?.id === sessionId
+          ? session?.lastTurnEndedAt ?? null
+          : null,
+      fallbackStartedAt:
+        (waitingRemoteStart ? null : agentStatus.startedAt) ??
+        session?.activeTurnStartedAt ??
+        null,
+    }),
+    [
+      sessionId,
+      turnActiveDeviceId,
+      viewVisible,
+      remoteConn,
+      waitingRemoteStart,
+      agentStatus.startedAt,
+      agentStatus.lastStartedAt,
+      session?.activeTurnStartedAt,
+      session?.id,
+      session?.lastTurnEndedAt,
+      turnClockRunning,
+    ],
+  );
+
   const pendingMcpSetup = useMcpSetupRequest(sessionId ?? null, !remoteDeviceId && !readOnly);
   const messageStreamEl = (
     <BotChatQuoteProvider value={botChatQuote}>
@@ -6635,6 +6709,8 @@ function CCAgentSessionContent({
       isLocalUserSend={isLocalUserSend}
       ownsHardwareScrollActions={ownsHardwareTaskActions}
       onInlinePlanVisibilityChange={handleInlinePlanVisibilityChange}
+      turnExecution={botChatIdentity ? undefined : turnExecution}
+      turnClock={botChatIdentity ? undefined : turnClock}
     />
     </MessageReadAloudContext.Provider>
     </BotChatQuoteProvider>

@@ -17103,6 +17103,10 @@
       "groupSentNamed": "从群聊「{{name}}」发送",
       "groupSent": "从群聊发送"
     },
+    "turnHeader": {
+      "stickyAriaLabel": "当前任务指令与执行状态",
+      "imageCount_other": "{{count}} 张图片"
+    },
     "threadContext": {
       "cindyFrom": "Cindy · 来自 {{platform}}",
       "attachedContext": "本条附带的上下文",
