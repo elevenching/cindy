@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto';
-import { and, desc, eq, isNull, like } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNotNull, isNull, like, ne, or } from 'drizzle-orm';
 import type { BuddyActivityCommand } from '@cindy/mcps';
 import { t } from '../i18n.desktop.js';
 import type { DbClient } from '../localDb/client/DbClient.js';
-import { botDelegations, botProfiles, botSessionLinks, sessions } from '../localDb/schema.js';
+import { botDelegations, botProfiles, botSessionLinks, orcaTeams, orcaWorkers, sessions } from '../localDb/schema.js';
 import { BUDDY_ACTIVITY_CHECKPOINT_PREFIX, type BuddyActivityPhase, type BuddyActivityView } from '../../shared/buddyActivity.js';
 import { workbenchTaskReferenceFromHref } from '../../shared/buildrWorkbenchReference.js';
 import { buildDeepLink } from '../../shared/deepLinkSchemes.js';
@@ -27,6 +27,7 @@ interface ActivityContext {
   reportHash?: string;
   conclusion?: string;
   evidence?: string;
+  finishedReportAt?: number;
   publication?: { sessionId: string; text: string; sourceRevision: number };
 }
 
@@ -49,7 +50,7 @@ function toView(row: Row, pending: (sessionId: string) => boolean): BuddyActivit
   return {
     id: row.id.slice(BUDDY_ACTIVITY_ROW_PREFIX.length),
     title: row.objective,
-    phase: row.childSessionId && ctx.phase !== 'completed' && pending(row.childSessionId) ? 'waiting' : ctx.phase,
+    phase: row.childSessionId && pending(row.childSessionId) ? 'waiting' : ctx.phase,
     progress: row.resultSummary,
     sessionId: row.childSessionId,
     workbenchUrl: ctx.workbenchUrl ?? null,
@@ -82,9 +83,33 @@ export async function listBuddyActivities(db: Db, sessionId: string, pending: (s
   const owner = await getCanonical(db, sessionId);
   if (!owner) return fail('NOT_A_BUDDY_CHAT', 'A local buddy’s private chat is required.');
   const rows = await db.select().from(botDelegations)
-    .where(and(activityRows, eq(botDelegations.requestingBotId, owner.botId)))
+    .where(and(activityRows, eq(botDelegations.requestingBotId, owner.botId),
+      or(isNotNull(botDelegations.acceptedAt), ne(botDelegations.status, 'queued'))))
     .orderBy(desc(botDelegations.updatedAt), desc(botDelegations.id)).limit(100);
-  return { ok: true as const, activities: rows.map(row => toView(row, pending)) };
+  const delivered = new Map(rows.flatMap(row => row.childSessionId && row.completionDeliveredAt !== null
+    ? [[row.childSessionId, row] as const] : []));
+  const workers = delivered.size === 0 ? [] : await db.select({
+    leadId: orcaTeams.leadSessionId, teamCreatedAt: orcaTeams.createdAt, teamCompletedAt: orcaTeams.completedAt,
+    sessionId: sessions.id, title: sessions.title,
+  }).from(orcaTeams).innerJoin(orcaWorkers, eq(orcaWorkers.teamId, orcaTeams.id))
+    .innerJoin(sessions, eq(sessions.id, orcaWorkers.sessionId))
+    .where(and(inArray(orcaTeams.leadSessionId, [...delivered.keys()]), eq(orcaTeams.status, 'completed'),
+      eq(orcaWorkers.status, 'done'), isNull(orcaWorkers.executionDeviceId),
+      eq(sessions.status, 'archived'), isNull(sessions.remoteHostId), isNull(sessions.agentDeviceId)))
+    .orderBy(desc(orcaTeams.completedAt), orcaWorkers.createdAt).limit(100);
+  const workersByLead = new Map<string, NonNullable<BuddyActivityView['archivedWorkers']>>();
+  for (const worker of workers) {
+    const row = delivered.get(worker.leadId)!;
+    if (row.acceptedAt === null || worker.teamCreatedAt < row.acceptedAt || worker.teamCompletedAt === null
+      || worker.teamCompletedAt > (readContext(row).finishedReportAt ?? row.completedAt ?? 0)) continue;
+    const list = workersByLead.get(worker.leadId) ?? [];
+    list.push({ sessionId: worker.sessionId, title: worker.title });
+    workersByLead.set(worker.leadId, list);
+  }
+  return { ok: true as const, activities: rows.map(row => ({
+    ...toView(row, pending),
+    ...(row.childSessionId && workersByLead.has(row.childSessionId) ? { archivedWorkers: workersByLead.get(row.childSessionId) } : {}),
+  })) };
 }
 
 /** Route only tracked children addressing their own buddy's private chat. Ordinary handoff stays intact. */
@@ -101,12 +126,15 @@ type SendResult = { ok: true; targetSessionId: string } | { ok: false; errorCode
 interface Ports {
   db: Db;
   assertCurrent(): void;
+  assertOwnerCurrent?(): void;
   notify(botId: string): void;
   notifyBinding?(botId: string): void;
   pending(sessionId: string): boolean;
   dispatch(input: Dispatch, executionId: string, message: string, bind: (sessionId: string) => Promise<void>): Promise<SendResult>;
+  dispatchWasAccepted?(sessionId: string): Promise<boolean>;
   send(input: { sessionId: string; message: string; clientId: string; coordination?: BotTaskCoordination }): Promise<SendResult>;
   publish(sessionId: string, clientId: string, message: string, stillNeeded?: () => boolean): Promise<void>;
+  closeout?(input: { sessionId: string; parentSessionId: string; finishedReportAt: number; botId: string }): void;
 }
 
 interface Caller {
@@ -150,21 +178,22 @@ export function createBuddyActivityService() {
       const { kind, conclusion, evidence } = readContext(row);
       return { ok: true as const, activity: { ...toView(row, ports.pending), kind, conclusion, evidence } };
     };
-    const update = async (row: Row, changes: Partial<Row>) => {
-      ports.assertCurrent();
+    const update = async (row: Row, changes: Partial<Row>, notify = true, assertCurrent = ports.assertCurrent) => {
+      assertCurrent();
       const [current] = await db.update(botDelegations).set({ ...changes, updatedAt: Date.now() })
         .where(and(eq(botDelegations.id, row.id), eq(botDelegations.runSequence, row.runSequence)))
         .returning();
       if (!current) throw new Error('Activity changed before update');
-      ports.notify(row.requestingBotId);
+      if (notify) ports.notify(row.requestingBotId);
       return current;
     };
-    const move = (row: Row, ctx: ActivityContext, phase: StoredPhase, progress = row.resultSummary) =>
+    const move = (row: Row, ctx: ActivityContext, phase: StoredPhase, progress = row.resultSummary,
+      acceptedAt = row.acceptedAt, assertCurrent = ports.assertCurrent) =>
       update(row, {
         status: statusByPhase[phase], contextRefsJson: JSON.stringify({ ...ctx, phase }),
-        runSequence: row.runSequence + 1, resultSummary: progress,
+        runSequence: row.runSequence + 1, resultSummary: progress, acceptedAt,
         ...(phase === 'completed' ? { completedAt: Date.now() } : {}),
-      });
+      }, true, assertCurrent);
 
     if (command.action === 'read') {
       if (!command.activity_id && owner) return listBuddyActivities(db, caller.sessionId, ports.pending);
@@ -190,12 +219,32 @@ export function createBuddyActivityService() {
       }
       const id = activityId(owner.botId, caller.requestId, command.key);
       const inputHash = hash(command);
+      const duplicate = (row: Row) => ({
+        ...fail('ALREADY_DISPATCHED', 'This request already has an accepted execution. Read the existing activity.'),
+        dispatchReceipt: 'duplicate' as const,
+        activity: toView(row, ports.pending),
+      });
+      const accept = (row: Row) => move(row, readContext(row), 'working', null, Date.now(), ports.assertOwnerCurrent);
+      const recoverAccepted = async (row: Row) => row.childSessionId === id && await ports.dispatchWasAccepted?.(id)
+        ? accept(row) : null;
       return exclusive(id, async () => {
         let row = await byId(id);
         if (row && readContext(row).requestHash !== inputHash)
           return fail('CONFLICT', 'This request key already has an activity. Use read to reconcile it.');
-        if (row?.acceptedAt) return result(row);
-        if (row?.childSessionId) return { ...fail('DELIVERY_UNCONFIRMED', 'The recorded execution session already exists. Continue it explicitly.'), activity: toView(row, ports.pending) };
+        if (row && row.acceptedAt !== null) return duplicate(row);
+        if (row?.childSessionId) {
+          const accepted = await recoverAccepted(row);
+          if (accepted) {
+            ports.notifyBinding?.(owner.botId);
+            return duplicate(accepted);
+          }
+          const unconfirmed = row.status === 'queued'
+            ? await move(row, readContext(row), 'failed', t('bots.activity.dispatchFailed')) : row;
+          return {
+            ...fail('DELIVERY_UNCONFIRMED', 'The execution session exists without an acceptance receipt. Read the activity and continue it explicitly.'),
+            activity: toView(unconfirmed, ports.pending),
+          };
+        }
         if (!row) {
           ports.assertCurrent();
           const ctx: ActivityContext = {
@@ -208,14 +257,12 @@ export function createBuddyActivityService() {
             createdAt: Date.now(), updatedAt: Date.now(),
           }).returning();
           row = created;
-          ports.notify(owner.botId);
         }
         if (!row) throw new Error('Could not reserve a buddy activity');
         const dispatchRow = row;
         const bind = async (executionId: string) => {
           if (executionId !== id) throw new Error('Unexpected activity execution session');
-          await update(dispatchRow, { childSessionId: executionId });
-          ports.notifyBinding?.(owner.botId);
+          await update(dispatchRow, { childSessionId: executionId }, false);
         };
         const request = command.message + '\n\n'
           + `[Buddy activity ${id}] Use cindy_helper buddy_activity read and report for this assignment. `
@@ -225,16 +272,26 @@ export function createBuddyActivityService() {
           + (command.kind === 'project'
             ? 'Report verifying before the check. After it passes, report completed with a conclusion and the evidence for buddy review.'
             : 'Report completed with the answer. This query must not create or update a Buildr workbench task.');
-        const sent = await ports.dispatch(command, id, request, bind);
+        const sent = await ports.dispatch(command, id, request, bind).catch(() => {
+          ports.assertCurrent();
+          return fail('DELIVERY_UNCONFIRMED', 'The host could not confirm the dispatch. Read the activity before retrying.');
+        });
         const current = await byId(id);
         if (!current) throw new Error('Activity disappeared during dispatch');
         if (!sent.ok) {
-          if (current.runSequence !== dispatchRow.runSequence) return result(current);
-          return { ...sent, activity: toView(await move(current, readContext(current), 'failed', t('bots.activity.dispatchFailed')), ports.pending) };
+          const accepted = await recoverAccepted(current);
+          if (accepted) {
+            ports.notifyBinding?.(owner.botId);
+            return duplicate(accepted);
+          }
+          const failed = await move(current, readContext(current), 'failed', t('bots.activity.dispatchFailed'));
+          if (failed.childSessionId) ports.notifyBinding?.(owner.botId);
+          return { ...sent, activity: toView(failed, ports.pending) };
         }
         if (sent.targetSessionId !== id || current.childSessionId !== id) throw new Error('Activity dispatch could not be reconciled');
-        const accepted = await update(current, { acceptedAt: Date.now() });
-        return result(accepted.runSequence === dispatchRow.runSequence ? await move(accepted, readContext(accepted), 'working') : accepted);
+        const accepted = await accept(current);
+        ports.notifyBinding?.(owner.botId);
+        return { ...result(accepted), dispatchReceipt: 'accepted' as const };
       });
     }
 
@@ -267,7 +324,13 @@ export function createBuddyActivityService() {
         const publication = readContext(current).publication;
         if (!publication) return fail('NOT_FOUND', 'No result is ready to publish.');
         await ports.publish(publication.sessionId, `buddy-activity:result:${command.activity_id}`, publication.text);
-        return result(await update(current, { completionDeliveredAt: Date.now() }));
+        const delivered = await update(current, { completionDeliveredAt: Date.now() });
+        const finishedReportAt = readContext(delivered).finishedReportAt;
+        if (delivered.childSessionId && delivered.parentSessionId && finishedReportAt !== undefined) {
+          ports.closeout?.({ sessionId: delivered.childSessionId, parentSessionId: delivered.parentSessionId,
+            finishedReportAt, botId: delivered.requestingBotId });
+        }
+        return result(delivered);
       };
       const finish = async (current: Row, context: ActivityContext, text: string, progress?: string) => {
         const sessionId = await canonicalForBot(db, current.requestingBotId);
@@ -283,7 +346,7 @@ export function createBuddyActivityService() {
         }
         const sent = await ports.send({ sessionId: row.childSessionId, message: command.message,
           clientId: `buddy-activity:continue:${command.activity_id}:${row.runSequence}` });
-        return sent.ok ? result(await move(row, ctx, 'retrying')) : sent;
+        return sent.ok ? result(await move(row, ctx, 'retrying', row.resultSummary, row.acceptedAt ?? Date.now())) : sent;
       }
 
       if (command.action === 'publish') {
@@ -311,11 +374,12 @@ export function createBuddyActivityService() {
         || (ctx.workbenchUrl && ctx.workbenchUrl !== command.workbench_url))) {
         return fail('INVALID_ARGS', 'Only an exact link for this project’s Buildr workbench task can be attached.');
       }
-      const nextContext = { ...ctx, reportHash, conclusion: command.conclusion, evidence: command.evidence,
+      const nextContext: ActivityContext = { ...ctx, reportHash, conclusion: command.conclusion, evidence: command.evidence,
         workbenchUrl: command.workbench_url ?? ctx.workbenchUrl };
       const progress = command.progress.replace(/\s+/g, ' ');
       if (command.phase === 'completed') {
         if (!command.conclusion) return fail('INVALID_ARGS', 'Include the conclusion.');
+        nextContext.finishedReportAt = Date.now();
         if (ctx.kind === 'query') return finish(row, nextContext, command.conclusion, progress);
         if (!canSubmitVerification(ctx, command)) return fail('CONFLICT', 'Report verifying and provide evidence of the passing check.');
       }
@@ -342,9 +406,9 @@ export async function noteBuddyActivityInteraction(
   ports.assertCurrent();
   const row = await childActivity(ports.db, input.sessionId);
   ports.assertCurrent();
-  if (!row || row.status === 'completed') return;
+  if (!row) return;
   ports.notify(row.requestingBotId);
-  if (!input.requestId || !input.pending()) return;
+  if (row.status === 'completed' || !input.requestId || !input.pending()) return;
   const target = await canonicalForBot(ports.db, row.requestingBotId);
   if (!target || !input.pending()) return;
   const title = row.objective.replace(/[\\`*_{}\[\]<>!]/g, '\\$&');

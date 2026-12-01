@@ -26,6 +26,7 @@ export type BuddyActivityCallback = (context: LiziMcpSessionContext, input: Budd
   ok: boolean;
   errorCode?: string;
   message?: string;
+  dispatchReceipt?: 'accepted' | 'duplicate';
   activity?: unknown;
   activities?: unknown[];
 }>;
@@ -41,6 +42,7 @@ export function registerBuddyActivityTool(
     description: [
       '本机桌面伙伴活动。主人私聊有需要独立执行的工程工作，或需要并行处理的短查询时，使用此入口派发。普通闲聊照常回答。',
       'dispatch 输入 key、title、kind=query|project、message，可选 project_path、working_dir、workbench_url。key 是当前用户请求内的稳定工作标识，对账必须原样复用。同次请求内不同工作使用不同 key。短查询不登记 Buildr；持久工程工作仅在获授权时沿用或关联现有 Buildr 任务。',
+      'dispatchReceipt=accepted 表示本次输入已持久受理。duplicate 指向同一已受理活动，可用 read 对账。拒绝时返回原因。',
       'read 可传 activity_id 查确切工作；省略时伙伴读近期活动，执行会话读自己的活动。返回 revision 和准确执行会话。',
       '执行会话使用 report，输入 activity_id、expected_revision、phase、progress。常规工作 working，验证 verifying，验证失败后在同一会话返修用 retrying，无法继续用 failed；这些回报留在活动。确需用户处理时用原生提问或审批。项目回报可补上此前未附的 workbench_url。通过复验后用 completed + conclusion + evidence；短查询结论不需要工程验证阶段。重复 report 使用原参数；版本过旧先读回，不用新版 revision 重放旧进展。不要用 send_to_session 另回原始报告。',
       '工程结果应由伙伴核对证据后用 publish + activity_id + expected_revision + conclusion 发布一次。获授权的伙伴可用 continue + activity_id + expected_revision + message 回原执行会话。派发后让用户继续对话，不等待执行会话完成。验收需要证据，接收派发回执只表示已排入执行。',

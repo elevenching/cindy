@@ -58,6 +58,11 @@ function ActivityRow({ item, expanded, toggle, openWorkbench }: {
                   {t('bots.activity.openWorkbench')}
                 </Button>
               )}
+              {item.archivedWorkers?.map(worker => (
+                <Suspense key={worker.sessionId} fallback={null}>
+                  <SessionLinkChip href={buildDeepLink('session/' + encodeURIComponent(worker.sessionId) + '?device=local')} label={worker.title} />
+                </Suspense>
+              ))}
             </div>
           )}
         </div>
@@ -66,11 +71,9 @@ function ActivityRow({ item, expanded, toggle, openWorkbench }: {
   );
 }
 
-function ActivityList({ botId, sessionId, close }: { botId: string; sessionId: string; close: () => void }) {
-  const { t } = useTranslation();
+function useActivities(botId: string, sessionId: string) {
   const [rows, setRows] = useState<BuddyActivityView[] | null>(null);
   const [failed, setFailed] = useState(false);
-  const [selected, setSelected] = useState<string | null>(null);
   const [reload, setReload] = useState(0);
 
   useEffect(() => {
@@ -109,6 +112,12 @@ function ActivityList({ botId, sessionId, close }: { botId: string; sessionId: s
       document.removeEventListener('visibilitychange', onVisible);
     };
   }, [botId, sessionId, reload]);
+  return { rows, failed, retry: () => setReload(value => value + 1) };
+}
+
+function ActivityList({ rows, failed, retry, sessionId, close }: ReturnType<typeof useActivities> & { sessionId: string; close: () => void }) {
+  const { t } = useTranslation();
+  const [selected, setSelected] = useState<string | null>(null);
 
   const openWorkbench = async (url: string) => {
     try {
@@ -126,7 +135,7 @@ function ActivityList({ botId, sessionId, close }: { botId: string; sessionId: s
       {failed && (
         <div className="flex flex-wrap items-center justify-between gap-1 px-2 py-1.5 text-13" role="status">
           <span>{t('bots.activity.loadFailed')}</span>
-          <Button size="sm" compact onClick={() => setReload(value => value + 1)}>{t('bots.activity.retry')}</Button>
+          <Button size="sm" compact onClick={retry}>{t('bots.activity.retry')}</Button>
         </div>
       )}
       {!rows && !failed && <div className="flex justify-center p-3" role="status" aria-label={t('bots.activity.loading')}><Spinner size={16} /></div>}
@@ -142,24 +151,35 @@ function ActivityList({ botId, sessionId, close }: { botId: string; sessionId: s
   );
 }
 
-export function BotActivityButton({ botId, sessionId }: { botId: string; sessionId: string }) {
+function ScopedActivityButton({ botId, sessionId }: { botId: string; sessionId: string }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
-  const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
   const titleId = useId();
+  const activities = useActivities(botId, sessionId);
+  const activeCount = activities.rows?.filter(item => item.phase !== 'completed').length ?? 0;
+  const changeOpen = (next: boolean) => {
+    setOpen(next);
+    if (next) activities.retry();
+  };
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover open={open} onOpenChange={changeOpen}>
       <PopoverTrigger asChild>
         <Button size="sm" tone="quiet" compact style={WINDOW_NO_DRAG_STYLE}>
           <History size={15} aria-hidden />
           {t('bots.activity.title')}
+          {activeCount > 0 && <span className="tabular-nums text-[var(--text-secondary)]">{activeCount}</span>}
         </Button>
       </PopoverTrigger>
       <PopoverContent align="end" collisionPadding={8} aria-labelledby={titleId}
         className="max-h-[min(440px,var(--radix-popover-content-available-height))] w-[360px] max-w-[calc(100vw-16px)] overflow-y-auto p-2">
         <h2 id={titleId} className="px-2 pb-2 pt-1 text-14 font-medium">{t('bots.activity.title')}</h2>
-        {open && <ActivityList key={`${owner.generation}:${sessionId}`} botId={botId} sessionId={sessionId} close={() => setOpen(false)} />}
+        {open && <ActivityList {...activities} sessionId={sessionId} close={() => setOpen(false)} />}
       </PopoverContent>
     </Popover>
   );
+}
+
+export function BotActivityButton(props: { botId: string; sessionId: string }) {
+  const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
+  return <ScopedActivityButton key={`${owner.generation}:${props.botId}:${props.sessionId}`} {...props} />;
 }

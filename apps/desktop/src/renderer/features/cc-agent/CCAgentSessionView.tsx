@@ -6672,6 +6672,7 @@ function CCAgentSessionContent({
       // 伙伴对话:assistant 气泡挂 TA 的头像(普通任务传 null,渲染完全不变)。
       assistantAvatar={botAssistantAvatar}
       simplifiedBotConversation={Boolean(botChatIdentity)}
+      showBuddyDispatch={Boolean(botChatIdentity?.canonicalChat && !remoteDeviceId && !session?.remoteHostId && !session?.agentDeviceId)}
       showLiveWorkPreview={Boolean(botChatIdentity || sideChatCreatedAt || session?.source === 'cindy-make')}
       botUnreadBoundaryAt={botChatIdentity ? botUnreadBoundaryAt : null}
       onBotReadThrough={viewVisible ? onBotReadThrough : undefined}

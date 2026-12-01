@@ -523,6 +523,7 @@ interface MessageStreamProps {
   assistantAvatar?: ReactNode;
   /** 伙伴专属轻量时间线：隐藏内部工作卡，只保留单一运行状态与分组时间。 */
   simplifiedBotConversation?: boolean;
+  showBuddyDispatch?: boolean;
   showLiveWorkPreview?: boolean;
   /** Bot read position captured before entry marks the conversation read. */
   botUnreadBoundaryAt?: number | null;
@@ -3277,6 +3278,7 @@ export const WorkGroupRenderItemView = memo(function WorkGroupRenderItemView({
       fitHeader={Boolean(companionAvatar)}
       showLivePreview={showLivePreview}
       journal={item.teammateJournal}
+      buddyDispatch={item.buddyDispatch}
       journalTitle={item.isStreaming ? (elapsed) => (
               <TeammateProcessStatus sessionId={context.sessionId}>{elapsed}</TeammateProcessStatus>
             )
@@ -3322,6 +3324,7 @@ export function MessageStream({
   workingDir,
   assistantAvatar,
   simplifiedBotConversation = false,
+  showBuddyDispatch = false,
   showLiveWorkPreview = true,
   botUnreadBoundaryAt = null,
   onBotReadThrough,
@@ -3784,7 +3787,7 @@ export function MessageStream({
     return appendPendingQueueItems(
       simplifiedBotConversation
         ? attachBotStartedTasks(
-            botProcessItems(groupedRenderItems, isSessionStreaming, botTailReplyIds),
+            botProcessItems(groupedRenderItems, isSessionStreaming, botTailReplyIds, showBuddyDispatch),
           )
         : itemsWithTurnStatus,
       pendingMessages ?? [],
@@ -3796,6 +3799,7 @@ export function MessageStream({
     turnHeaderProjection.turnStatusByUserClientId,
     isSessionStreaming,
     simplifiedBotConversation,
+    showBuddyDispatch,
     pendingMessages,
     messages,
     botTailReplyIds,

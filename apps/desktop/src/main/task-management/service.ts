@@ -37,6 +37,11 @@ const unavailable: ArchiveProtection = {
 export function isTaskBusyForArchive(id: string): boolean {
   return !runtime || runtime.busy(id) || isProvisionalSession(id);
 }
+export function isTaskProtectedForBuddyArchive(id: string, finishedReportAt: number): boolean {
+  const protection = platform?.protection() ?? unavailable;
+  return !protection.ready || protection.remoteUnknown || protection.viewed.has(id) || protection.drafts.has(id)
+    || (taskManagementStore.restoredAt()[id] ?? 0) >= finishedReportAt;
+}
 export const taskArchiveEngine = createTaskArchiveEngine({
   scope: () => {
     const scope = taskManagementScope();

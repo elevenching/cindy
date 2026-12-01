@@ -155,6 +155,7 @@ export interface WorkGroupBlockProps {
   fitHeader?: boolean;
   showLivePreview?: boolean;
   journal?: boolean;
+  buddyDispatch?: 'quiet' | 'failed';
   journalTitle?: ReactNode | ((elapsed: ReactNode) => ReactNode);
 }
 
@@ -424,11 +425,13 @@ export function WorkGroupBlock(props: WorkGroupBlockProps) {
 const InspectTeammateProcess = createContext<(() => void) | null>(null);
 
 /** One turn contains ordered work segments separated by unchanged public prose. */
-function TeammateProcessBlock({ blockId, childItems, isStreaming = false, journalTitle, deferred, durationMs, startedAtMs, pluginUi }: WorkGroupBlockProps) {
+function TeammateProcessBlock({ blockId, childItems, isStreaming = false, journalTitle, deferred, durationMs, startedAtMs, pluginUi, buddyDispatch }: WorkGroupBlockProps) {
   const { t } = useTranslation();
   const memory = useExpandedBlockMemory(blockId);
   const manual = useExpandedBlockMemory(`${blockId}:manual`);
-  const expanded = manual.expanded ? memory.expanded : isStreaming;
+  const expanded = manual.expanded ? memory.expanded : buddyDispatch === 'failed' || (isStreaming && buddyDispatch !== 'quiet');
+  // Keep the evidence classifying a live dispatch while its details are folded.
+  const retainDetails = expanded || (isStreaming && buddyDispatch === 'quiet');
   const flattened = useMemo(() => {
     const leaves: WorkGroupChild[] = [];
     const loaders: NonNullable<WorkGroupBlockProps['deferred']>[] = [];
@@ -448,19 +451,20 @@ function TeammateProcessBlock({ blockId, childItems, isStreaming = false, journa
   useLayoutEffect(() => {
     const loaders = loadersRef.current;
     const releases = loaders.map(loader => {
-      if (loader.setVisible) return loader.setVisible(expanded, false);
+      if (loader.setVisible) return loader.setVisible(retainDetails, false);
       if (expanded && !loader.expanded) loader.toggle();
       return undefined;
     });
     return () => releases.forEach(release => release?.());
-  }, [loaderKey, expanded]);
+  }, [loaderKey, expanded, retainDetails]);
   const segments = useMemo(() => segmentTeammateWork(flattened.leaves, child => child.kind === 'tools' || child.kind === 'thinking'), [flattened.leaves]);
   // Detail reads also refresh while work is running. Keep their feedback in the
   // existing heading slot so each read cannot add/remove a row and shift the chat.
   const loadingDetails = flattened.loaders.some(loader => loader.loading);
   const inspect = () => { memory.setExpanded(true); manual.setExpanded(true); };
   const elapsed = <TeammateElapsedTitle running={isStreaming} durationMs={durationMs} startedAtMs={startedAtMs} />;
-  const title = typeof journalTitle === 'function' ? journalTitle(elapsed) : journalTitle || elapsed;
+  const title = buddyDispatch === 'failed' ? t('bots.activity.dispatchFailed')
+    : typeof journalTitle === 'function' ? journalTitle(elapsed) : journalTitle || elapsed;
   return <div className="min-w-0" data-teammate-process="">
     <button type="button" data-scroll-disclosure-header="" aria-expanded={expanded}
       onClick={() => { memory.setExpanded(!expanded); manual.setExpanded(true); }}

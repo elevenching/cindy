@@ -110,6 +110,7 @@ interface WorkGroupRenderItem {
    *  仍保持折叠的内层动作段。tool_media 不参与合并,继续留在组外可见。 */
   type: 'work_group';
   teammateJournal?: boolean;
+  buddyDispatch?: 'quiet' | 'failed';
   key: string;
   children: WorkGroupChildItem[];
   deferred?: import('@cindy/maker-shared/message-window').DeferredHistoryWork;

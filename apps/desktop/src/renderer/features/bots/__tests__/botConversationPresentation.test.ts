@@ -53,6 +53,42 @@ it('keeps working prose through streaming metadata and tools, folding only after
   expect(completed.some(item => item.type === 'work_group' && !item.isStreaming)).toBe(true);
 });
 
+// Unit: use the real process projection for the private-chat dispatch trace. An exact
+// cindy_helper action and its receipt are needed to distinguish a failed or unrelated tool.
+it.each([
+  ['pending', undefined, false, 'quiet'],
+  ['accepted', JSON.stringify({ ok: true, dispatchReceipt: 'accepted', activity: { id: 'a', sessionId: 's' } }), true, 'quiet'],
+  ['rejected', JSON.stringify({ ok: false, errorCode: 'INVALID_ARGS' }), true, 'failed'],
+  ['ambiguous legacy result', JSON.stringify({ ok: true, activity: { id: 'a', sessionId: 's' } }), true, undefined],
+])('keeps the %s dispatch trace under its appropriate disclosure', (_case, output, settled, expected) => {
+  const call = tool('dispatch');
+  call.toolCalls[0].toolName = 'mcp:cindy_helper:call_tool';
+  call.toolCalls[0].toolInput = { name: 'buddy_activity', args: { action: 'dispatch' } };
+  call.resultMap = output === undefined ? new Map() : new Map([['dispatch', output as string]]);
+  if (!settled) call.settledIds.clear();
+  const rows = [message('u', 'user'), call];
+  const process = (source: RenderItem[], buddy = true) =>
+    botProcessItems(groupWorkRuns(source, true), true, undefined, buddy).find(item => item.type === 'work_group');
+  const scoped = process(rows);
+  expect(scoped?.buddyDispatch).toBe(expected);
+  expect(scoped && allKeys(scoped.children)).toContain('tools-dispatch');
+  expect(process(rows, false)?.buddyDispatch).toBeUndefined();
+  if (expected === 'quiet') {
+    expect(process([...rows, tool('other-work')])?.buddyDispatch).toBeUndefined();
+    const lookup = tool('lookup');
+    lookup.toolCalls[0].toolName = 'cindy_mcp_list_tools';
+    lookup.toolCalls[0].toolInput = { server: 'cindy_helper', tool: 'call_tool' };
+    lookup.resultMap.set('lookup', '{"ok":true,"tools":[]}');
+    expect(process([rows[0], lookup, call])?.buddyDispatch).toBe('quiet');
+    const deferred = { expanded: true, loading: false, failed: false, toggle() {}, retry() {} };
+    const work: RenderItem = { type: 'work_group', key: 'work-dispatch', isStreaming: true, children: [lookup, call],
+      deferred: { ...deferred, previewComplete: true, awaitingDetails: false } };
+    expect(botProcessItems([rows[0], work], true, undefined, true).at(-1)).toMatchObject({ buddyDispatch: 'quiet' });
+    work.deferred!.previewComplete = false;
+    expect(botProcessItems([rows[0], work], true, undefined, true).at(-1)).not.toMatchObject({ buddyDispatch: 'quiet' });
+  }
+});
+
 describe('teammate final-result presentation', () => {
   // User screenshot: NEW split one portrait's process from its result. The old
   // unread tests only selected a message ID, never its production render group.

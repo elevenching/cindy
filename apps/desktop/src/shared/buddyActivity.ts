@@ -15,6 +15,7 @@ export interface BuddyActivityView {
   sessionId: string | null;
   workbenchUrl: string | null;
   revision: number;
+  archivedWorkers?: { sessionId: string; title: string }[];
 }
 
 export type BuddyActivityListResult =

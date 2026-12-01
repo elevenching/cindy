@@ -65,6 +65,7 @@ import { broadcastBotLinkedProjectsChanged } from './botLinkedProjectStore.js';
 import { onBotRemoteResourceChanged, scheduleBotRemoteResourceChangedForFollowedSession, scheduleBotRemoteResourceChangedForSession } from './botRemoteResourceInvalidation.js';
 import { onBotReadStateChanged } from './botReadStateStore.js';
 import { createBuddyActivityService, isBuddyActivityReturn, listBuddyActivities, noteBuddyActivityInteraction } from './buddyActivity.js';
+import { archiveDeliveredBuddySession } from './buddyActivityArchive.js';
 import type { BuddyActivityCallback } from '@cindy/mcps';
 import { assertBotTaskCoordination } from './botTaskCoordination.js';
 import type { BotTaskCoordination } from '../../shared/botTaskCoordination.js';
@@ -946,7 +947,7 @@ import {
 import { createOrcaWorkerResumeScheduler } from './orcaWorkerResumeScheduler.js';
 import { readClaudeIdleMinutes } from '../maker-host/claude-idle-release-settings.js';
 import { createClaudeIdleReleaseWatcher, createIdleReleaseRuntimeClose, createOrdinaryIdleReleaseTaskCheck, ORDINARY_CLAUDE_TASK_SQL, ORDINARY_CODEX_TASK_SQL, ORDINARY_PLUGIN_ENGINE_TASK_SQL, DEFAULT_CODEX_IDLE_RELEASE_MINUTES, DEFAULT_PLUGIN_ENGINE_IDLE_RELEASE_MINUTES } from './claudeIdleReleaseWatcher.js';
-import { configureTaskArchiveRuntime } from '../task-management/service.js';
+import { configureTaskArchiveRuntime, isTaskProtectedForBuddyArchive } from '../task-management/service.js';
 import { hasIdleReleaseQueuedWork, hasPendingIdleReleaseInput as hasPendingIdleReleaseInputFor, hasScheduledIdleReleaseAutoResume } from './idleReleaseInputGates.js';
 import {
   createPiIdleReleaseWatcher,
@@ -3589,7 +3590,7 @@ function buddyActivityOwner() {
   };
   assertCurrent();
   return {
-    db: snapshot!.client.drizzle, assertCurrent, pending: buddyActivityPending,
+    client: snapshot!.client, db: snapshot!.client.drizzle, assertCurrent, pending: buddyActivityPending,
     notify: (botId: string) => broadcastToAllWindows(MAKER_PUSH.BOT_ACTIVITY_CHANGED, { botId }, scope),
     notifyBinding: (botId: string) => {
       assertCurrent();
@@ -13553,11 +13554,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           await enqueueSendToSessionMessage({ targetSessionId: session.id, message,
             persistedContent: persistedContent ?? message, clientId, meta, dbRow,
             origin: queuedOrigin, sourcePlugin, autoReviewUserText: params.autoReviewUserText,
-            onAccepted: async () => { broadcastSessionCreated(session.id); },
+            onAccepted: params.activitySessionId ? undefined : async () => { broadcastSessionCreated(session.id); },
+            durable: Boolean(params.activitySessionId),
             taskActionDeliveryGuard: params.taskActionDeliveryGuard,
             assertDispatchCurrent: params.assertDispatchCurrent,
           });
-          if (params.activitySessionId) await awaitAgentInputQueueSnapshotPersistence(session.id);
+          if (params.activitySessionId) broadcastSessionCreated(session.id);
         } else {
           const sendResult = await sendUserMessageWithAwaitedGitBaseline(session, message, clientId, {
             planMode: false,
@@ -14357,6 +14359,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     return buddyActivities.run({ sessionId: id, requestId, coordination: active?.botTaskCoordination }, command, {
       ...owner,
       assertCurrent: assertCaller,
+      assertOwnerCurrent: owner.assertCurrent,
       dispatch: async (dispatch, executionId, message, bind) => {
         const request = await captureSessionAgentRequest(id, message);
         const project = await resolveSessionProject({ callerSessionId: id,
@@ -14386,6 +14389,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           assertDispatchCurrent: assertCaller, beforeLocalTaskDispatch: bind,
         });
       },
+      dispatchWasAccepted: async (sessionId) => {
+        const clientId = 'buddy-activity:dispatch:' + sessionId;
+        const [receipt] = await readInputDeliveryReceipts(sessionId, [clientId]);
+        assertCaller();
+        return receipt?.state === 'accepted' || receipt?.state === 'pending';
+      },
       send: async ({ sessionId, message, clientId, coordination }) => {
         assertCaller();
         if (isSessionSharedTaskActive(sessionId)) {
@@ -14398,6 +14407,35 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           autoReviewUserText: { kind: coordination ? 'agent-request' : 'delegated-continuation' },
           assertDispatchCurrent: assertCaller,
         });
+      },
+      closeout: (request) => {
+        void archiveDeliveredBuddySession(request, {
+          client: owner.client,
+          assertCurrent: owner.assertCurrent,
+          restoreQueue: async sessionId => {
+            await inputCoordinator.ensureQueueRestored(sessionId);
+            return inputCoordinator.isQueueRestored(sessionId);
+          },
+          runtime: sessionId => {
+            const execution = maker.getSession(sessionId);
+            if (isSessionSharedTaskActive(sessionId) || getPendingInteractionsForSession(sessionId).length > 0
+              || (execution?.getTurnControlSnapshot().pendingInteractionCount ?? 0) > 0
+              || inputCoordinator.hasPendingQueuedWork(sessionId) || inputCoordinator.isExecutionPaused(sessionId)
+              || (inputCoordinator.getQueueControlSnapshot(sessionId).steeringQueueClientIds.length > 0)) return 'protected';
+            if (execution?.isTurnRunning() || isSessionInTurn(sessionId) || isSessionTurnPendingCompletion(sessionId)) return 'settling';
+            return hasIdleReleaseQueuedWork(inputCoordinator, sessionId) || pendingCredentialSwitchHolder?.has(sessionId)
+              ? 'protected' : 'idle';
+          },
+          isTurnLeaseActive: sessionId => sessionTurnLeaseTracker.isTurnActive(sessionId),
+          hasBackgroundWork: async sessionId => {
+            const execution = maker.getSession(sessionId);
+            return Boolean(execution?.listBackgroundTasks().length || getClaudeSessionBackgroundActivity(sessionId)
+              || await execution?.hasLiveBackgroundWork());
+          },
+          protection: isTaskProtectedForBuddyArchive,
+        }).then(archived => {
+          if (archived) owner.notify(request.botId);
+        }).catch(() => log.warn('Buddy activity execution archive could not finish'));
       },
     });
   };
@@ -16983,12 +17021,26 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     authorizationGuard?: BotAuthorizationInputGuard;
     /** Host-only fence checked synchronously at the final enqueue boundary. */
     assertDispatchCurrent?: () => void;
+    /** Used for new buddy activities, whose receipt requires a persisted queue item. */
+    durable?: boolean;
   }): Promise<void> {
     const queued = await buildSessionControlInputItem(params);
     // 崩溃恢复排序:确保先读回持久化队列再追加本条(见 ensureQueueRestored)。
     // 失败时 enqueue 照常入队(shouldQueueNewTurn 已守住不会直发)。
     await inputCoordinator.ensureQueueRestored(params.targetSessionId).catch(() => undefined);
     await assertTaskActionCurrent();
+    if (params.durable) {
+      if (!inputCoordinator.isQueueRestored(params.targetSessionId)) throw new Error('Input queue is unavailable');
+      await inputCoordinator.enqueueDurably(params.targetSessionId, queued, () => {
+        try {
+          params.assertDispatchCurrent?.();
+          return true;
+        } catch {
+          return false;
+        }
+      });
+      return;
+    }
     const enqueue = () => {
       params.assertDispatchCurrent?.();
       if (params.onAccepted) {

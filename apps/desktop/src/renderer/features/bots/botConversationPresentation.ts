@@ -1,6 +1,7 @@
 import { collapseLegacyIdleGapCards, groupTeammateProcess, isSteerUserRow } from '@cindy/maker-shared/message-render';
 import { isContinuationMessage } from '@cindy/maker-shared/synthetic-trigger';
 import { hasRichAnswer } from '@cindy/maker-shared/rich-answer';
+import { extractToolResultDiagnostics } from '@cindy/maker-shared/tool-result-compaction';
 import { botTaskResultKey, readBotCollaborationMeta } from '@cindy/maker-shared/botCollaboration';
 import { HISTORY_GAP_SPLIT_MS } from '@/lib/historyGap';
 import { collectBotTurnContinuations } from '@cindy/maker-shared/botTimeline';
@@ -176,6 +177,7 @@ export function botProcessItems(
   items: readonly RenderItem[],
   isStreaming: boolean,
   tailReplyIds?: ReadonlySet<string>,
+  showBuddyDispatch = false,
 ): RenderItem[] {
   const projected = simplifyBotRenderItems(items, isStreaming, undefined, tailReplyIds);
   const addressed = new Set<RenderItem>();
@@ -201,11 +203,86 @@ export function botProcessItems(
     streaming: item => item.type === 'work_group' ? item.isStreaming === true
       : liveItems.has(item),
     create: (children, key, streaming, start, end) => ({ type: 'work_group', teammateJournal: true, key,
+      ...(showBuddyDispatch && { buddyDispatch: buddyDispatchDisclosure(children) }),
       children: collapseLegacyIdleGapCards(children as WorkGroupChildItem[],
         child => child.type === 'message' ? child.message : undefined), isStreaming: streaming,
       ...(start !== null ? { startedAtMs: start } : {}),
       ...(start !== null && end !== null ? { durationMs: Math.max(0, end - start) } : {}) }),
   });
+}
+
+function asObject(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown> : undefined;
+}
+
+function isBuddyDispatchCall(call: ChatMessage): boolean {
+  const name = call.toolName?.replace(/^mcp__/, 'mcp:').replace(/__/g, ':');
+  const input = asObject(call.toolInput);
+  return (name === 'mcp:cindy_helper:call_tool' && input?.name === 'buddy_activity'
+    && asObject(input.args)?.action === 'dispatch')
+    || (name === 'mcp:cindy_helper:buddy_activity' && input?.action === 'dispatch');
+}
+
+function isDispatchToolLookup(call: ChatMessage, output: string | undefined): boolean {
+  const input = asObject(call.toolInput);
+  const name = call.toolName?.replace(/^mcp__/, 'mcp:').replace(/__/g, ':');
+  return ((name === 'cindy_mcp_list_tools' && input?.server === 'cindy_helper' && input.tool === 'call_tool')
+    || (name === 'mcp:cindy_helper:list_tools' && input?.name === 'buddy_activity'))
+    && extractToolResultDiagnostics(output)?.ok === true;
+}
+
+function dispatchReceipt(value: unknown, depth = 0): 'accepted' | 'duplicate' | undefined {
+  if (depth > 3) return undefined;
+  if (typeof value === 'string') {
+    if (value.length > 8192) return undefined;
+    try { return dispatchReceipt(JSON.parse(value), depth + 1); } catch { return undefined; }
+  }
+  const result = asObject(value);
+  if (Array.isArray(result?.content) && result.content.length === 1) {
+    const block = asObject(result.content[0]);
+    if (block?.type === 'text') return dispatchReceipt(block.text, depth + 1);
+  }
+  const activity = asObject(result?.activity);
+  if (typeof activity?.id !== 'string' || typeof activity.sessionId !== 'string') return undefined;
+  if (result?.ok === true && result.dispatchReceipt === 'accepted') return 'accepted';
+  if (result?.ok === false && result.dispatchReceipt === 'duplicate') return 'duplicate';
+  return undefined;
+}
+
+function buddyDispatchDisclosure(children: readonly RenderItem[]): WorkGroupItem['buddyDispatch'] {
+  let hasDispatch = false;
+  let hasOtherWork = false;
+  let rejected = false;
+  const visit = (item: RenderItem) => {
+    if (item.type === 'work_group') {
+      // The live history group keeps its loader even when its full range is
+      // available. Incomplete ranges may still contain unrelated or failed work.
+      hasOtherWork ||= Boolean(item.deferred && (!item.deferred.previewComplete
+        || item.deferred.awaitingDetails || item.deferred.failed));
+      item.children.forEach(visit);
+    } else if (item.type === 'tool_segment') {
+      for (const call of item.toolCalls) {
+        const output = item.resultMap.get(call.clientId);
+        if (!isBuddyDispatchCall(call)) {
+          hasOtherWork ||= !isDispatchToolLookup(call, output);
+          continue;
+        }
+        const receipt = dispatchReceipt(output);
+        hasDispatch ||= receipt !== undefined || !item.settledIds.has(call.clientId);
+        if (receipt === undefined && item.settledIds.has(call.clientId)) {
+          const diagnostics = extractToolResultDiagnostics(output);
+          rejected ||= diagnostics?.ok === false || diagnostics?.isError === true;
+          hasOtherWork = true;
+        }
+      }
+    } else if (item.type !== 'message' || (item.message.role !== 'assistant' && item.message.role !== 'thinking')) {
+      hasOtherWork = true;
+    }
+  };
+  children.forEach(visit);
+  if (rejected) return 'failed';
+  return hasDispatch && !hasOtherWork ? 'quiet' : undefined;
 }
 
 /**
