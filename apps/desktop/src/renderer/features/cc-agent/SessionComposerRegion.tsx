@@ -21,7 +21,7 @@ export function SessionComposerRegion({
         'flex flex-col items-center',
         overlay
           ? 'pointer-events-none absolute bottom-0'
-          : 'relative shrink-0 border-t border-[var(--border-default)] bg-[var(--surface)] pt-2',
+          : 'relative shrink-0 border-t border-[var(--border-default)] pt-2',
       )}
     >
       {overlay && (

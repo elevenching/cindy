@@ -216,7 +216,7 @@ function Fixture({ caseName }: { caseName: string }) {
         ref={containerRef}
         tabIndex={-1}
         data-ui-page-subject
-        className="app-wallpaper-surface relative flex h-screen w-screen flex-col overflow-hidden bg-[hsl(var(--content-area))] text-foreground"
+        className="relative flex h-full w-full flex-col overflow-hidden bg-content-area text-foreground"
       >
         <div className="min-h-0 flex-1">
         <MessageStream

@@ -4,7 +4,7 @@ export default {
   name: 'sticky-turn-header',
   entry: './fixture.tsx',
   viewport: { width: 960, height: 640 },
-  real: 'MessageStream, StickyTurnHeader, TurnStatusRow, TurnClockContext, useStickyTurnHeaderVisibility, UserMessage, WorkGroupBlock, TopRightChipStack and theme CSS layers',
+  real: 'MessageStream, StickyTurnHeader, SessionComposerRegion, TurnStatusRow, TurnClockContext, useStickyTurnHeaderVisibility, UserMessage, WorkGroupBlock, TopRightChipStack and theme CSS layers',
   notCovered:
     'Live model streaming over IPC/device-link, main-process SQLite clock drift adjustments, and wallpaper blur transitions; host session clock reads use deterministic fixture values',
   stubs: {
@@ -16,10 +16,10 @@ export default {
       about: 'Active running turn scrolled past the prompt pins user bubble and live HH:MM:SS status row at top',
     },
     'translucent-content': {
-      about: 'A translucent content area cannot make scrolled text visible through the pinned header',
+      about: 'Fixed regions share the translucent task background while the viewport clips scrolled messages',
     },
     wallpaper: {
-      about: 'The pinned header covers scrolled text without moving the message viewport when wallpaper is enabled',
+      about: 'The wallpaper spans the fixed header, scrolling messages and composer',
     },
     'long-prompt': {
       about: 'Long active user instruction collapses to two lines in the sticky header and toggles expand/collapse',
@@ -77,17 +77,23 @@ export default {
 
     const sticky = page.locator('[data-sticky-turn-header]');
     await sticky.waitFor({ state: 'visible' });
-    // Electron UI regression: reading the real CSS fill catches text showing
-    // through the header, which the existing presence and text checks miss.
-    const backgroundAlpha = await sticky.evaluate((el) => {
-      const canvas = document.createElement('canvas');
-      canvas.width = canvas.height = 1;
-      const ctx = canvas.getContext('2d');
-      ctx.fillStyle = getComputedStyle(el).backgroundColor;
-      ctx.fillRect(0, 0, 1, 1);
-      return ctx.getImageData(0, 0, 1, 1).data[3];
-    });
-    assert.equal(backgroundAlpha, 255, 'the pinned header must cover the text scrolling behind it');
+    // Electron UI regression for 332d3b52e0: pinning one running turn exposed
+    // two different fills. The boundary checks alone miss that color break.
+    const transparent = 'rgba(0, 0, 0, 0)';
+    const taskBackground = await page.locator('[data-ui-page-subject]').evaluate(
+      (el) => getComputedStyle(el).backgroundColor,
+    );
+    if (ui.case === 'wallpaper') {
+      assert.equal(taskBackground, transparent, 'the task must show the window wallpaper');
+    } else {
+      assert.notEqual(taskBackground, transparent, 'the task must paint its content background');
+    }
+    for (const region of [sticky, scrollContainer, composer]) {
+      assert.equal(await region.evaluate((el) => getComputedStyle(el).backgroundColor),
+        transparent, 'each region must show the shared task background');
+    }
+    assert.equal(await scrollContainer.evaluate((el) => getComputedStyle(el).overflowY), 'auto',
+      'the message viewport must clip its own scrolling content');
     const box = await sticky.boundingBox();
     const viewport = await scrollContainer.boundingBox();
     assert.ok(box && viewport && Math.abs(box.y + box.height - viewport.y) < 1 && box.height > 40,
