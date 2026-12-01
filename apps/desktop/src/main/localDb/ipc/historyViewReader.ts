@@ -1,10 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { buddyActivityToolOutcome, isPrivateBuddyActivityProcess } from '../../../shared/buddyActivity';
 import { throwIpcError } from '../../utils/ipcValidate';
 import { isDeliveryProseText } from '@cindy/maker-shared/message-render';
 import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
 import {
   HISTORY_VIEW_PAGE_BYTES, HISTORY_VIEW_PAGE_ITEMS, HISTORY_DETAIL_PAGE_BYTES,
-  HISTORY_WORK_LINE_LIMIT, completesHistoryTurn, projectHistoryView, projectHistoryWorkLines, historySubagentScopes, mapHistoryViewMessages, historyWorkSummaries,
+  HISTORY_WORK_LINE_LIMIT, completesHistoryTurn, hasVisibleHistoryResult, projectHistoryView, projectHistoryWorkLines, historySubagentScopes, mapHistoryViewMessages, historyWorkSummaries,
   type HistoryMessageSource, type HistoryWorkLine, type HistoryViewItem, type HistoryViewPage, type HistoryDetailPage, type HistoryWorkReference,
 } from '@cindy/maker-shared/message-window';
 
@@ -166,6 +167,29 @@ function historyPageStart<T extends HistoryMessageSource>(
   return start;
 }
 
+function quietBuddyHistoryClassifier(rows: readonly HistoryMessageSource[]) {
+  const results = new Map<string, HistoryMessageSource>();
+  for (const row of rows) {
+    if (row.role === 'tool_result' && row.toolUseId) results.set(row.toolUseId, row);
+  }
+  return (range: readonly HistoryMessageSource[], streaming: boolean): boolean => range.every(row => {
+    if (!row.agentMeta || !isPrivateBuddyActivityProcess(row.agentMeta) || row.historyArtifacts?.length) return false;
+    if (row.role === 'thinking') return true;
+    if (row.role === 'tool_result') return buddyActivityToolOutcome(row.content) === 'success';
+    if (row.role !== 'tool_use') return false;
+    const id = parseMessageToolUse(row).toolUseId;
+    if (!id) return false;
+    // A public result can land between the private tool call and its receipt.
+    // The page still owns both rows, even when the display splits the range.
+    const receipt = results.get(id);
+    if (!receipt) return streaming;
+    if (!receipt.agentMeta || !isPrivateBuddyActivityProcess(receipt.agentMeta)) return false;
+    return (receipt.agentMeta as { replyToClientId?: unknown }).replyToClientId
+      === (row.agentMeta as { replyToClientId?: unknown }).replyToClientId
+      && buddyActivityToolOutcome(receipt.content) === 'success' && !hasVisibleHistoryResult(receipt.content);
+  });
+}
+
 export function createHistoryViewReader<T extends HistoryMessageSource>(deps: HistoryViewReaderDependencies<T>) {
   let readRevision = 0;
   const readerEpoch = randomUUID();
@@ -206,10 +230,9 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
         // closes its turn when it is the first item of the newer page.
         const context = beforeAnchor?.role === 'assistant' && completesHistoryTurn(beforeAnchor)
           ? beforeAnchor : undefined;
-        const projected = projectHistoryView(
-          [...raw.slice(boundary), ...live, ...(context ? [context] : [])],
-          !before && deps.running(sessionId), lazyDetails,
-        );
+        const rows = [...raw.slice(boundary), ...live, ...(context ? [context] : [])];
+        const projected = projectHistoryView(rows, !before && deps.running(sessionId), lazyDetails,
+          lazyDetails ? quietBuddyHistoryClassifier(rows) : undefined);
         return context ? projected.filter((item) => firstId(item) !== context.id) : projected;
       };
       const unavailable = () => throwIpcError('UNSUPPORTED_CAPABILITY', 'History view scan budget exceeded');

@@ -1,8 +1,9 @@
 import { sql, type SQL } from 'drizzle-orm';
 import { describeToolUse, createdPathsFromDescriptor } from '@cindy/maker-shared/tool-use-descriptor';
 import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
-import type { HistoryMessageSource } from '@cindy/maker-shared/message-window';
+import { hasVisibleHistoryResult, type HistoryMessageSource } from '@cindy/maker-shared/message-window';
 import { extractCommandOutputPathCandidates } from '../../../shared/commandOutputPaths';
+import { BUDDY_ACTIVITY_CHECKPOINT_PREFIX, buddyActivityToolOutcome, isPrivateBuddyActivityProcess } from '../../../shared/buddyActivity';
 import { messages } from '../schema';
 
 /** Read-model headers only. Full content is read by ID after visible items are selected.
@@ -16,7 +17,14 @@ import { messages } from '../schema';
  */
 export function historyOutlineContent(): SQL<string> {
   const body = messages.content;
+  const metadata = sql`CASE WHEN json_valid(${messages.agentMeta}) THEN ${messages.agentMeta} END`;
+  // The bounded checkpoint receipt is needed to distinguish quiet success from a
+  // recoverable error before loading the whole work range.
   return sql<string>`CASE
+    WHEN ${messages.role} = 'tool_result' AND length(CAST(${body} AS BLOB)) <= 8192
+      AND json_extract(${metadata}, '$.botPrivateReply') = 1
+      AND substr(json_extract(${metadata}, '$.replyToClientId'), 1, ${BUDDY_ACTIVITY_CHECKPOINT_PREFIX.length}) = ${BUDDY_ACTIVITY_CHECKPOINT_PREFIX}
+      THEN ${body}
     WHEN ${messages.role} = 'tool_result' AND NOT json_valid(${body})
       AND NOT (length(${body}) <= 16384
         AND (instr(${body}, 'xdt-file://') > 0 OR instr(${body}, 'cindy-media://') > 0))
@@ -135,10 +143,18 @@ export function withHistoryArtifacts<T extends HistoryMessageSource>(row: T): T 
   // SDK routing/usage bookkeeping is repeated on thousands of hidden child rows.
   // It has no grouping meaning, but used to exhaust the scan's byte budget before
   // reaching their Agent header. Full bodies and metadata still come from hydrate.
+  const quiet = !!row.agentMeta && isPrivateBuddyActivityProcess(row.agentMeta);
   if (row.agentMeta) {
     const { uuid: _uuid, sdkSessionId: _sdkSessionId, requestId: _requestId,
-      replyToClientId: _replyToClientId, usage: _usage, ...agentMeta } = row.agentMeta as Record<string, unknown>;
-    row = { ...row, agentMeta };
+      replyToClientId, usage: _usage, ...agentMeta } = row.agentMeta as Record<string, unknown>;
+    row = { ...row, agentMeta: quiet ? { ...agentMeta, replyToClientId } : agentMeta };
+  }
+  if (quiet && row.role === 'tool_result' && !hasVisibleHistoryResult(row.content)) {
+    // Only a verdict enters the outline scan budget. Detail reads still return
+    // the original receipt, and deliverable cards/media retain their own path.
+    const outcome = buddyActivityToolOutcome(row.content);
+    return { ...row, content: outcome === 'success' ? { ok: true }
+      : outcome === 'failure' ? '<tool_use_error>' : '' };
   }
   if (row.role !== 'tool_use') return row;
   const tool = parseMessageToolUse(row);

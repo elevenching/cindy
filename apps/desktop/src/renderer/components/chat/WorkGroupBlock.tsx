@@ -35,6 +35,7 @@ import {
   type ReactNode,
 } from 'react';
 import { ChevronRight, Layers, Sparkles, Terminal } from 'lucide-react';
+import { buddyActivityToolOutcome, isPrivateBuddyActivityProcess } from '../../../shared/buddyActivity';
 import { TOOL_ROW_VERB_I18N_KEY, INTENT_ROW_VERB_KEY, UPDATED_VERB_I18N_KEY, FILE_CHANGE_FILES_I18N_KEY } from '../../../shared/agentActionVerbKeys';
 import { formatCollabRowLabel } from '@/lib/agent-actions/verbAggregator';
 import { useStableTranslation as useTranslation } from '@/hooks/useStableTranslation';
@@ -461,16 +462,30 @@ function TeammateProcessBlock({ blockId, childItems, isStreaming = false, journa
   // Detail reads also refresh while work is running. Keep their feedback in the
   // existing heading slot so each read cannot add/remove a row and shift the chat.
   const loadingDetails = flattened.loaders.some(loader => loader.loading);
+  const failedDetails = flattened.loaders.filter(loader => loader.failed);
+  const failedCheckpointCalls = useMemo(() => flattened.leaves.reduce((count, child) =>
+    child.kind === 'tools' ? count + child.toolCalls.filter(call => isPrivateBuddyActivityProcess(call)
+      && buddyActivityToolOutcome(child.resultMap.get(call.clientId)) === 'failure').length : count,
+  0), [flattened.leaves]);
   const inspect = () => { memory.setExpanded(true); manual.setExpanded(true); };
   const elapsed = <TeammateElapsedTitle running={isStreaming} durationMs={durationMs} startedAtMs={startedAtMs} />;
   const title = buddyDispatch === 'failed' ? t('bots.activity.dispatchFailed')
+    : !flattened.leaves.length && failedDetails.length ? t('chat.teammateProcess.unavailable')
+    : failedCheckpointCalls ? t('chat.teammateProcess.failed', { count: failedCheckpointCalls })
     : typeof journalTitle === 'function' ? journalTitle(elapsed) : journalTitle || elapsed;
+  const heading = <>
+    <span className="inline-flex w-4 shrink-0 items-center justify-center" aria-hidden>{isStreaming || loadingDetails ? <Spinner size={14} /> : <Layers size={14} />}</span>
+    <span className="min-w-0 break-words">{title}</span>
+  </>;
+  const headingClass = 'flex min-h-8 w-fit max-w-full items-center gap-2 rounded-none py-1 text-left text-14 text-[var(--text-secondary)]';
+  if (!flattened.leaves.length && !flattened.loaders.length && isStreaming) {
+    return <div className={headingClass} data-teammate-process="">{heading}</div>;
+  }
   return <div className="min-w-0" data-teammate-process="">
     <button type="button" data-scroll-disclosure-header="" aria-expanded={expanded}
       onClick={() => { memory.setExpanded(!expanded); manual.setExpanded(true); }}
-      className="flex min-h-8 w-fit max-w-full items-center gap-2 rounded-none py-1 text-left text-14 text-[var(--text-secondary)] focus-ring">
-      <span className="inline-flex w-4 shrink-0 items-center justify-center" aria-hidden>{isStreaming || loadingDetails ? <Spinner size={14} /> : <Layers size={14} />}</span>
-      <span className="min-w-0 break-words">{title}</span>
+      className={cn(headingClass, 'focus-ring')}>
+      {heading}
       <ChevronRight size={14} className={cn(CHAT_CHEVRON_TRANSITION_CLASS, 'shrink-0', expanded && 'rotate-90')} />
     </button>
     <Collapse open={expanded}>
@@ -482,7 +497,7 @@ function TeammateProcessBlock({ blockId, childItems, isStreaming = false, journa
             : <TeammateWorkSegment key={segment.key} blockId={`${blockId}:${segment.key}`} childItems={segment.items}
                 pluginUi={pluginUi}
                 active={isStreaming && index === segments.length - 1} onInspect={inspect} />)}
-          {flattened.loaders.filter(loader => loader.failed).map(loader => <Button key={loader.key} variant="secondary" onClick={loader.retry}>{t('chat.errorBanner.retry')}</Button>)}
+          {failedDetails.map(loader => <Button key={loader.key} variant="secondary" onClick={loader.retry}>{t('chat.errorBanner.retry')}</Button>)}
         </div></InspectTeammateProcess.Provider>
       </div>
     </Collapse>

@@ -5,7 +5,7 @@ import { extractToolResultDiagnostics } from '@cindy/maker-shared/tool-result-co
 import { botTaskResultKey, readBotCollaborationMeta } from '@cindy/maker-shared/botCollaboration';
 import { HISTORY_GAP_SPLIT_MS } from '@/lib/historyGap';
 import { collectBotTurnContinuations } from '@cindy/maker-shared/botTimeline';
-import { isBuddyActivityCheckpoint } from '../../../shared/buddyActivity';
+import { buddyActivityToolOutcome, isPrivateBuddyActivityProcess } from '../../../shared/buddyActivity';
 import type { ChatMessage } from '@/lib/makerChatStore';
 import {
   isCompletedAssistantMessage,
@@ -92,26 +92,34 @@ function expandWorkGroups(items: readonly RenderItem[]): RenderItem[] {
     item.type === 'work_group' ? expandWorkGroups(item.children) : [item]);
 }
 
-function isQuietActivityProcess(message: ChatMessage): boolean {
-  return message.botPrivateReply === true && isBuddyActivityCheckpoint(message.replyToClientId);
-}
-
-/** The ordinary private message contract keeps tool traces. A buddy activity checkpoint
- * is quieter, so its tools and prose stay in the underlying history only. */
+/** Private prose stays in history. Buddy checkpoints also keep routine tool
+ * traces out of the chat, while tool failures remain inspectable. */
 function withoutPrivateProse<T extends RenderItem>(items: readonly T[]): T[] {
   const visible: T[] = [];
   for (const item of items) {
     if (isProse(item) && item.message.botPrivateReply) continue;
-    if (item.type === 'message' && item.message.role === 'thinking' && isQuietActivityProcess(item.message)) continue;
-    if (item.type === 'agent_task' && item.toolCall && isQuietActivityProcess(item.toolCall)) continue;
+    if (item.type === 'message' && item.message.role === 'thinking' && isPrivateBuddyActivityProcess(item.message)) continue;
+    if (item.type === 'agent_task' && item.toolCall && isPrivateBuddyActivityProcess(item.toolCall)
+      && buddyActivityToolOutcome(item.result) !== 'failure') continue;
     if (item.type === 'tool_segment') {
-      const toolCalls = item.toolCalls.filter(message => !isQuietActivityProcess(message));
+      const toolCalls = item.toolCalls.filter(message => !isPrivateBuddyActivityProcess(message)
+        || buddyActivityToolOutcome(item.resultMap.get(message.clientId)) === 'failure');
       if (toolCalls.length > 0) visible.push(toolCalls.length === item.toolCalls.length ? item : { ...item, toolCalls });
       continue;
     }
     if (item.type === 'work_group') {
       const children = withoutPrivateProse(item.children);
-      if (children.length === 0 && !item.deferred) continue;
+      if (children.length === 0) {
+        const { deferred } = item;
+        // The Host hint survives detail cache eviction and covers every bound range.
+        const knownEmpty = !deferred || (deferred.quietBuddyActivity === true && !deferred.failed);
+        if (knownEmpty) {
+          if (item.isStreaming && (deferred || item.children.length)) {
+            visible.push({ ...item, children, deferred: undefined });
+          }
+          continue;
+        }
+      }
       visible.push(children.length === item.children.length && children.every((child, index) => child === item.children[index])
         ? item : { ...item, children });
       continue;
@@ -310,7 +318,8 @@ export function latestSettledAssistantMs(items: readonly RenderItem[]): number {
 
 /** Empty avatar rows never make a fold on their own; unloaded history still does. */
 function hasWorkContent(item: RenderItem): boolean {
-  if (item.type === 'work_group') return Boolean(item.deferred) || item.children.some(hasWorkContent);
+  if (item.type === 'work_group') return Boolean(item.deferred || (item.isStreaming && item.children.length === 0))
+    || item.children.some(hasWorkContent);
   if (isProse(item)) return Boolean(item.message.content.trim()) || hasAttachments(item.message);
   return true;
 }

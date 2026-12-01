@@ -73,6 +73,8 @@ export interface HistoryWorkSummary extends HistoryWorkReference {
   /** Original activity anchor; stable when its body has not been read yet. */
   anchorClientId?: string;
   artifacts?: HistoryFileArtifact[];
+  /** The Host identified this range as internal buddy work with no visible detail. */
+  quietBuddyActivity?: true;
   /** Actual child model from persisted metadata; not the requested model. */
   model?: string;
   /** Existing detail endpoint can read just the visible desktop tail. */
@@ -105,6 +107,7 @@ export interface DeferredHistoryWork {
   /** The Host range is running without projected lines, so a folded tail is read. */
   livePreview?: boolean;
   previewComplete?: boolean;
+  quietBuddyActivity?: true;
   /** Host-projected running lines; when present a folded preview needs no detail read. */
   lines?: readonly HistoryWorkLine[];
   /** Total tool count across the bound work summaries (usable before full rows hydrate). */

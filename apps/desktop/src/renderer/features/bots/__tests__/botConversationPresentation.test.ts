@@ -223,6 +223,44 @@ describe('teammate final-result presentation', () => {
     const segment = visible.find(item => item.type === 'tool_segment');
     expect(segment?.toolCalls.map(toolUse => toolUse.clientId)).toEqual(['ordinary']);
   });
+  // Unit regression, botProcessItems: a completed private archive left an empty
+  // disclosure after a visible publication. A deferred range is the missing
+  // input in the mixed-tool test above. An unread range still owns its loader.
+  it('omits completed quiet history while leaving unclassified history expandable', () => {
+    const published = message('published', 'assistant', 'Verified [evidence](cindy://session/evidence)', {
+      assistantPhase: 'final_answer', turnCompleted: true,
+    });
+    const deferred = { expanded: false, loading: false, failed: false, toggle() {}, retry() {} };
+    const quietHistory = { ...deferred, quietBuddyActivity: true } as const;
+    const range: Extract<RenderItem, { type: 'work_group' }> = {
+      type: 'work_group', key: 'work-archive', isStreaming: false, children: [], deferred: quietHistory,
+    };
+    expect(botProcessItems([published, range], false)).toEqual([published]);
+    expect(botProcessItems([range], false)).toEqual([]);
+    expect(botProcessItems([published, { ...range, deferred }], false)).toHaveLength(2);
+  });
+
+  // Unit, botProcessItems after detail hydration: a partial read can contain
+  // just the private archive. Only a whole-range hint can close its disclosure;
+  // failure or an ordinary call must still leave usable detail.
+  it('keeps unknown history, failures and ordinary tools during quiet range hydration', () => {
+    const quiet = { botPrivateReply: true, replyToClientId: 'buddy-activity:checkpoint:activity:10' };
+    const archive = tool('archive');
+    Object.assign(archive.toolCalls[0]!, quiet);
+    archive.resultMap.set('archive', '{"ok":true,"status":"archived"}');
+    const deferred = { expanded: true, loading: false, failed: false, toggle() {}, retry() {} };
+    const range: Extract<RenderItem, { type: 'work_group' }> = {
+      type: 'work_group', key: 'work-archive', isStreaming: false, children: [archive], deferred,
+    };
+    expect(botProcessItems([range], false)).toHaveLength(1);
+    const hydrated = { ...range, deferred: { ...deferred, quietBuddyActivity: true as const } };
+    expect(botProcessItems([hydrated], false)).toEqual([]);
+    expect(botProcessItems([{ ...hydrated, deferred: { ...hydrated.deferred, failed: true } }], false)).toHaveLength(1);
+    expect(allKeys(botProcessItems([{ ...hydrated, children: [archive, tool('read')] }], false))).toEqual(['tools-read']);
+    archive.resultMap.set('archive', '{"ok":false,"errorCode":"PRECONDITION_FAILED"}');
+    expect(allKeys(botProcessItems([hydrated], false))).toEqual(['tools-archive']);
+  });
+
   // #6351: provider final_answer only closes a message, not a successful sample.
   // Failed output remains in the expandable work history rather than being lifted
   // beside the real answer; normal commentary is governed by the existing rules.

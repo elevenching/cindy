@@ -138,6 +138,7 @@ export function projectHistoryView<T extends HistoryMessageSource>(
   rows: readonly T[],
   streaming: boolean,
   lazyDetails = false,
+  isQuietBuddyActivity?: (rows: readonly T[], streaming: boolean) => boolean,
 ): HistoryViewItem<T>[] {
   if (lazyDetails) {
     // Several passes inspect the same row. Reuse its facts within this synchronous
@@ -173,7 +174,7 @@ export function projectHistoryView<T extends HistoryMessageSource>(
         const result = file.toolUseId && results.get(file.toolUseId);
         return !result || !messageContentToPreview(result.content).includes('<tool_use_error>');
       }).map((file) => ({ ...file, ready: !file.toolUseId || results.has(file.toolUseId) })) } : row;
-    const projected = projectHistorySourceView(visible.map(withArtifacts), streaming, false, readFacts);
+    const projected = projectHistorySourceView(visible.map(withArtifacts), streaming, false, readFacts, isQuietBuddyActivity);
     const attach = (items: HistoryViewItem<T>[]): HistoryViewItem<T>[] => items.map((item) => {
       if (item.type === 'work') return { ...item, ...(item.children ? { children: attach(item.children) } : {}) };
       const header = item.messages.find((row) => row.role === 'tool_use');
@@ -207,6 +208,7 @@ export function projectHistoryView<T extends HistoryMessageSource>(
 function projectHistorySourceView<T extends HistoryMessageSource>(
   rows: readonly T[], streaming: boolean, preserveMixedSegments: boolean,
   readFacts: (row: HistoryMessageSource) => RowFacts,
+  isQuietBuddyActivity?: (rows: readonly T[], streaming: boolean) => boolean,
 ): HistoryViewItem<T>[] {
   const names = new Map<string, string>();
   const visibleResults = new Set<string>();
@@ -299,7 +301,8 @@ function projectHistorySourceView<T extends HistoryMessageSource>(
     const startedAtMs = boundary ?? Date.parse(first.createdAt);
     // 并行的动作可能乱序完成:按起点排的行里,更早的 thinking 可能结束得比最后一行还晚。
     const endedAtMs = run.reduce((end, item) => Math.max(end, rowEndMs(item.row)), 0);
-    const hash = historyRowsHash(run.map((item) => item.row));
+    const rows = run.map((item) => item.row);
+    const hash = historyRowsHash(rows);
     return { type: 'group', summary: {
       key: `work-${anchor.clientId || anchor.id}`,
       anchorClientId: anchor.clientId || anchor.id,
@@ -315,6 +318,7 @@ function projectHistorySourceView<T extends HistoryMessageSource>(
       messageCount: run.length,
       toolCount: run.filter((item) => item.row.role === 'tool_use').length,
       isStreaming: active,
+      ...(isQuietBuddyActivity?.(rows, active) ? { quietBuddyActivity: true } : {}),
       revision: `${last.id}:${run.length}:${hash}`,
     } };
   };

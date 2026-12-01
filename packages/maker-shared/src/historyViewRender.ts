@@ -197,6 +197,7 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
       owner: view, key: summaries.map((summary) => summary.key).join('|'), expanded,
       revision: summaries.map((summary) => summary.revision).join('|'),
       previewComplete: summaries.every((summary) => summary.preview?.firstMessageId === summary.firstMessageId),
+      ...(summaries.every((summary) => summary.quietBuddyActivity === true) ? { quietBuddyActivity: true } : {}),
       ...(lines ? { lines } : {}),
       ...(toolCount > 0 ? { toolCount } : {}),
       livePreview,

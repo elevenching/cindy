@@ -1,7 +1,9 @@
 import { DatabaseSync } from 'node:sqlite';
 import { SQLiteSyncDialect } from 'drizzle-orm/sqlite-core';
 import { describe, expect, it } from 'vitest';
+import { historyViewLeaves, type HistoryMessageSource } from '@cindy/maker-shared/message-window';
 import { historyOutlineContent, historyOutlineContentStamp, withHistoryArtifacts } from '../historyViewOutline';
+import { createHistoryViewReader } from '../historyViewReader';
 
 function outline(role: string, content: unknown, agentMeta: unknown = null, raw = false) {
   const db = new DatabaseSync(':memory:');
@@ -34,6 +36,83 @@ function legacyStamp(content: string | null): string | null {
 }
 
 describe('SQLite history outline', () => {
+  // Unit with in-memory SQLite: the public checkpoint result split the private
+  // publish call from its successful receipt. Reopening then showed an empty
+  // disclosure on either side of the result. Exercise the page contract before
+  // hydration and read back the original calls and receipts afterward.
+  it.each([
+    { scenario: 'successful archive', quiet: true },
+    { scenario: 'missing receipt', quiet: false },
+    { scenario: 'failed archive', quiet: false },
+    { scenario: 'mixed with ordinary work', quiet: false },
+  ])('classifies $scenario before hydration and keeps the original detail rows', async ({ scenario, quiet }) => {
+    const privateCheckpoint = { botPrivateReply: true, replyToClientId: 'buddy-activity:checkpoint:activity:10' };
+    const receipt = (result: Record<string, unknown>) => JSON.stringify({
+      content: [{ type: 'text', text: JSON.stringify(result) }],
+      ...(result.ok === false ? { isError: true } : {}),
+    });
+    const start = Date.parse('2026-12-01T09:28:18Z');
+    const at = (id: string, role: string, content: unknown, offset: number): HistoryMessageSource => ({
+      id, clientId: id, role, content, rowid: offset, createdAt: new Date(start + offset).toISOString(),
+    });
+    const checkpointTool = (id: string, role: string, content: unknown, offset: number, toolUseId: string) =>
+      ({ ...at(id, role, content, offset), agentMeta: privateCheckpoint, toolUseId });
+    const publish = checkpointTool('publish', 'tool_use', {
+      toolName: 'mcp__cindy_helper__call_tool',
+      input: { name: 'buddy_activity', args: { action: 'publish', activity_id: 'activity', expected_revision: 10 } },
+    }, 761, 'publish-call');
+    const published = {
+      ...at('buddy-activity:result:activity', 'assistant', '已完成。[验证证据](xdt-file:///work/check.png)', 768),
+      agentMeta: { assistantPhase: 'final_answer', turnCompleted: true },
+    };
+    const publishResult = checkpointTool('publish-result', 'tool_result',
+      receipt({ ok: true, activity: { id: 'activity', phase: 'completed' } }), 775, 'publish-call');
+    const archive = checkpointTool('archive', 'tool_use', {
+      toolName: 'mcp__cindy_helper__call_tool',
+      input: { name: 'archive_sessions', args: { session_ids: ['worker'] } },
+    }, 780, 'archive-call');
+    const source: HistoryMessageSource[] = [publish, published, publishResult, archive];
+    if (scenario !== 'missing receipt') {
+      const result = scenario === 'failed archive'
+        ? { ok: false, errorCode: 'NOT_FOUND' }
+        : { ok: true, status: 'archived', count: 1, changed: [{ session_id: 'worker' }] };
+      source.push(checkpointTool('archive-result', 'tool_result', receipt(result), 791, 'archive-call'));
+    }
+    if (scenario === 'mixed with ordinary work') {
+      source.push({
+        ...at('read', 'tool_use', { toolName: 'Read', input: { file_path: '/work/check.txt' } }, 800),
+        toolUseId: 'read-call',
+      }, {
+        ...at('read-result', 'tool_result', 'Evidence from a regular user turn', 810),
+        toolUseId: 'read-call',
+      });
+    }
+
+    const list = async (_sessionId: string, options: { after?: string }) => {
+      const start = options.after ? source.findIndex((message) => message.id === options.after) + 1 : 0;
+      return source.slice(start).reverse();
+    };
+    const reader = createHistoryViewReader({
+      list,
+      outline: async (sessionId, options) => (await list(sessionId, options)).map((message) =>
+        withHistoryArtifacts({ ...message, content: outline(message.role, message.content, message.agentMeta) })),
+      hydrate: async (_sessionId, ids) => source.filter((message) => ids.includes(message.id)),
+      anchor: async (_sessionId, id) => source.find((message) => message.id === id)!,
+      running: () => false,
+    });
+
+    const items = historyViewLeaves((await reader.page('s', undefined, true)).items);
+    expect(items.map((item) => item.type)).toEqual(['work', 'messages', 'messages', 'work']);
+    const [before, publication, lateReceipt, after] = items;
+    expect(publication).toMatchObject({ type: 'messages', messages: [published] });
+    expect(lateReceipt).toMatchObject({ type: 'messages', messages: [publishResult] });
+    if (before.type !== 'work' || after.type !== 'work') throw new Error('Expected deferred work around the published result');
+    expect(before.summary.quietBuddyActivity).toBe(true);
+    expect(after.summary.quietBuddyActivity).toBe(quiet ? true : undefined);
+    expect((await reader.details('s', before.summary)).messages).toEqual([publish]);
+    expect((await reader.details('s', after.summary)).messages).toEqual(source.slice(3));
+  });
+
   // 2026-10-25: repeated SDK bookkeeping exhausted the 8 MiB scan before
   // a long child-agent range could reach its header. This is an outline only;
   // grouping metadata and unknown fields must survive, full hydration is unchanged.
