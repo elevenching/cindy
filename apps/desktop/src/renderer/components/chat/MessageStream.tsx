@@ -5937,7 +5937,8 @@ export function MessageStream({
   // 详情进入阅读态；用户回到底部或发送后恢复跟随，不用定时器抢回阅读位置。
   useEffect(() => {
     const content = contentRef.current;
-    if (!content) return;
+    const scrollContainer = scrollRef.current;
+    if (!content || !scrollContainer) return;
     const onCardExpandToggle = (event: Event, preserveHeader = true) => {
       suppressHeightCompensationUntilRef.current = performance.now() + CARD_EXPAND_PIN_SUPPRESS_MS;
       restoringRef.current = false;
@@ -5975,6 +5976,7 @@ export function MessageStream({
     content.addEventListener('click', onDisclosureClick, true);
     content.addEventListener(CARD_EXPAND_TOGGLE_EVENT, onCardExpandToggle);
     let lastPinHeight = -1;
+    let lastPinViewportHeight = -1;
     const ro = new ResizeObserver(() => {
       // 还原中:内容高度因异步渲染 settle 时,持续按锚点纠偏(直到用户手动滚动接管)。
       if (restoringRef.current) {
@@ -6001,11 +6003,12 @@ export function MessageStream({
       }
       disclosureAnchorRef.current = null;
       if (isNearBottomRef.current) {
-        // 纯宽度变化的交付(窗口横拉、分享选中态的 padding 过渡)不会移动尾部:
-        // 只有内容高度真变了才 pin,避免逐帧重启 pin 循环。
-        const container = scrollRef.current;
-        if (container && container.scrollHeight === lastPinHeight) return;
-        if (container) lastPinHeight = container.scrollHeight;
+        // Follow changes to the content or to the visible area above the composer.
+        // Width-only changes that preserve both heights need no scroll write.
+        const { scrollHeight, clientHeight } = scrollContainer;
+        if (scrollHeight === lastPinHeight && clientHeight === lastPinViewportHeight) return;
+        lastPinHeight = scrollHeight;
+        lastPinViewportHeight = clientHeight;
         pinToBottom();
         return;
       }
@@ -6015,6 +6018,7 @@ export function MessageStream({
       refreshHiddenChildViewportAnchor();
     });
     ro.observe(content);
+    ro.observe(scrollContainer);
     if (itemsRef.current) ro.observe(itemsRef.current);
     return () => {
       content.removeEventListener(CARD_EXPAND_TOGGLE_EVENT, onCardExpandToggle);

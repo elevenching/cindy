@@ -73,7 +73,7 @@ Show the selected official wallpaper's bundled preview immediately while its ori
 is loading or decoding (user decision, 2026-11-03, #8591). Download or decode failure
 keeps that selection's preview, not the previous wallpaper. Reuse already decoded
 original URLs directly when revisiting a selection. Crossfade both the preview and
-the ready original on the static canvas and its composer copies using opacity and
+the ready original on the static window canvas using opacity and
 the fast motion token, respecting reduced motion. Custom image replacements still
 retain the previous background until decoding succeeds.
 Reuse the settings download percentage normalization. Browsing the grid or hiding the wallpaper does not
@@ -211,8 +211,8 @@ in whole steps, applying a CSS-pixel radius only to the wallpaper image/video. N
 theme backing, or text is blurred; opacity remains on the displayed video frame. At zero,
 retain the existing filter-free rendering path. Overscan the artwork by three radii
 and clip the video at the viewport to avoid transparent edges; static and video crops
-must match. For blurred static scenes, reuse the moving-scene message fade instead
-of repainting a sharp wallpaper behind the composer. Persist only explicit overrides;
+must match. The window canvas remains continuous behind the message viewport and
+its adjacent composer. Persist only explicit overrides;
 Reset removes the blur override. Reuse the settings Slider with a localized accessible
 label and hint; None uses the desktop behavior above. Explain the additional GPU cost for video.
 Dragging previews both visibility and blur locally; only a committed pointer/keyboard
@@ -250,9 +250,9 @@ still-image crossfade; maintainer ruling D-11, 2026-11-11), starting
 only after playback is ready. Switching back to Static releases the video after
 the fade; rapid toggles reverse it without adding a decoder. Reduced motion
 bypasses the transition and releases the video immediately.
-For moving scenes, fade the message layer above the composer instead of painting a
-static duplicate of the wallpaper over it. Check the loop seam and actual Light/Dark
-chat readability, including collapsed sidebars and resized windows.
+For moving scenes, the same window canvas extends behind the message viewport and
+the composer. Check the loop seam and actual Light/Dark chat readability, including
+collapsed sidebars and resized windows.
 
 #### Retired scenes (compatibility only)
 

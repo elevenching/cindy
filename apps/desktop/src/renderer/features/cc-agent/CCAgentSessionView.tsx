@@ -1154,7 +1154,6 @@ function CCAgentSessionContent({
     containerRef,
     messageWidth,
     inputWidth,
-    inputPad,
     inputHalfWidth,
     isCompact,
     getMessageWidth,
@@ -1783,12 +1782,8 @@ function CCAgentSessionContent({
     setIsDragOver(false);
   }, []);
 
-  // ── Dynamic overlay height for MessageStream bottom padding ──
-  // Callback ref: defensive against overlay DOM swap (e.g. Plan Viewer expand
-  // mounts a different wrapper). A plain `useRef` + `useEffect([])` would leave
-  // the observer bound to the dead node → stale `overlayHeight` → wrong
-  // `bottomPadding` → MessageStream pins to the wrong "bottom".
-  // A setState-based callback ref re-runs the observer effect on every node swap.
+  // Measure composer controls that extend above the message viewport boundary.
+  // The callback ref rebinds the observer when the composer node changes.
   const [overlayEl, setOverlayEl] = useState<HTMLDivElement | null>(null);
   const overlayRef = useCallback((node: HTMLDivElement | null) => {
     setOverlayEl(node);
@@ -6699,12 +6694,10 @@ function CCAgentSessionContent({
       isLoadingMore={isLoadingMore}
       hasMoreMessages={hasMoreMessages}
       historyWindowHasIsland={historyWindowHasIsland}
-      bottomPadding={botChatIdentity ? overlayHeight : 16}
-      bottomCenterClearanceOffset={botChatIdentity
-        ? bottomCenterClearanceOffset
-        : bottomCenterClearanceOffset == null || bottomCenterClearanceOffset <= overlayHeight
-          ? undefined
-          : bottomCenterClearanceOffset - overlayHeight}
+      bottomPadding={16}
+      bottomCenterClearanceOffset={bottomCenterClearanceOffset != null && bottomCenterClearanceOffset > overlayHeight
+        ? bottomCenterClearanceOffset - overlayHeight
+        : undefined}
       contentWidth={messageWidth}
       getContentWidth={getMessageWidth}
       focusMessageClientId={focusedMessageTarget?.clientId ?? null}
@@ -7008,9 +7001,8 @@ function CCAgentSessionContent({
            key={sessionId}: force a full remount on session switch so scroll state,
            refs, and ResizeObservers are fresh — guarantees per-session isolation. */}
         <DiffPanelContainer
-          className={cn('relative min-h-0 flex-1', botChatIdentity && 'wallpaper-message-viewport')}
+          className="relative min-h-0 flex-1"
           data-plugin-ui-element="messages"
-          style={botChatIdentity ? { '--wallpaper-composer-height': `${overlayHeight}px` } as CSSProperties : undefined}
         >
           {/* perf/session-switch 探针纯诊断:仅 DEV 用 Profiler 量 MessageStream commit,
             生产直接渲染 el(见上方 messageStreamEl),不引入多余 Profiler fiber。 */}
@@ -7022,14 +7014,11 @@ function CCAgentSessionContent({
             messageStreamWithQuickSend
           )}
           {botChatIdentity && isBotOpeningPending({ invitationStage: botInvitationStage, historyLoaded, messageCount: messages.length }) ? (
-            <BotOpeningPending name={botChatIdentity.name} bottomInset={overlayHeight} />
+            <BotOpeningPending name={botChatIdentity.name} />
           ) : null}
         </DiffPanelContainer>
 
-        <SessionComposerRegion
-          regionRef={overlayRef}
-          overlayInset={botChatIdentity ? inputPad : undefined}
-        >
+        <SessionComposerRegion regionRef={overlayRef}>
             {/* 状态与输入区按钮共用一行。按钮由下方 ChatInput 持有，行内位置不随运行态切换。 */}
             <div
               className="mx-auto grid grid-cols-1 grid-rows-1 items-center"

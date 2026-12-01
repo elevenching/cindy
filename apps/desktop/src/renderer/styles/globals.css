@@ -2703,25 +2703,6 @@ html:is([data-wallpaper-active='true'], [data-desktop-background='true']) :is(
 html:is([data-wallpaper-active='true'], [data-desktop-background='true']) aside.bg-sidebar:not([data-sidebar-peek-drawer]) {
   background: transparent;
 }
-/* Fixed attachment uses the same viewport coordinates as the canvas. The
-   footer masks scrolled messages without introducing a differently tinted slab. */
-html[data-wallpaper-active='true'] :is(.wallpaper-composer-zone, .wallpaper-composer-fade) {
-  position: relative;
-  isolation: isolate;
-  background-color: var(--surface);
-  background-image: linear-gradient(
-    color-mix(in srgb, var(--surface) var(--app-wallpaper-veil), transparent),
-    color-mix(in srgb, var(--surface) var(--app-wallpaper-veil), transparent)
-  ), var(--app-wallpaper-image);
-  background-size: auto, cover;
-  background-position: center;
-  background-repeat: no-repeat;
-  background-attachment: fixed;
-}
-html[data-wallpaper-active='true'] .wallpaper-composer-fade {
-  mask-image: linear-gradient(transparent, currentColor);
-}
-
 /* In-page raised surfaces tint artwork or the native desktop with their own token instead of
    covering it. CINDY themes only: their text is translucent ink, so the
    contrast floor below holds; other built-in themes use fixed text colors
@@ -2803,12 +2784,8 @@ html.dark:is([data-wallpaper-active='true'], [data-desktop-background='true']) {
   }
 }
 
-/* Keep the decoded old canvas above the new one and fade only its opacity.
-   Fixed composer copies follow the same transition, preserving the crop and
-   theme veil across the entire window without fading text or controls.
-   Zero-specificity mode guards let local positioning and reduced motion win. */
-html[data-wallpaper-transition='true'] body::after,
-html[data-wallpaper-transition='true']:where(:not([data-wallpaper-motion='dynamic']):not([data-wallpaper-blur='true'])) :is(.wallpaper-composer-zone, .wallpaper-composer-fade)::before {
+/* Fade the old window canvas above the new one independently of the UI. */
+html[data-wallpaper-transition='true'] body::after {
   content: '';
   position: fixed;
   inset: 0;
@@ -2824,18 +2801,12 @@ html[data-wallpaper-transition='true']:where(:not([data-wallpaper-motion='dynami
   background-repeat: no-repeat;
   animation: app-wallpaper-image-out var(--motion-fast) var(--motion-ease-move) both;
 }
-html[data-wallpaper-transition='true'] :is(.wallpaper-composer-zone, .wallpaper-composer-fade)::before {
-  position: absolute;
-  z-index: -1;
-  background-attachment: fixed;
-}
 @keyframes app-wallpaper-image-out {
   from { opacity: 1; }
   to { opacity: 0; }
 }
 @media (prefers-reduced-motion: reduce) {
-  html[data-wallpaper-transition='true'] body::after,
-  html[data-wallpaper-transition='true'] :is(.wallpaper-composer-zone, .wallpaper-composer-fade)::before {
+  html[data-wallpaper-transition='true'] body::after {
     animation: none;
     opacity: 0;
   }
@@ -2860,14 +2831,6 @@ html[data-wallpaper-transition='true'] :is(.wallpaper-composer-zone, .wallpaper-
   height: 100%;
   object-fit: cover;
   opacity: calc(100% - var(--app-wallpaper-veil));
-}
-/* Fade the message layer itself, so the moving scene remains continuous behind
-   the composer. Repainting a static copy there would create a visible seam. */
-html:is([data-wallpaper-motion='dynamic'], [data-wallpaper-blur='true']) .wallpaper-message-viewport [data-scroll-container] {
-  mask-image: linear-gradient(to bottom, black calc(100% - var(--wallpaper-composer-height)), transparent calc(100% - var(--wallpaper-composer-height) + 32px));
-}
-html:is([data-wallpaper-motion='dynamic'], [data-wallpaper-blur='true']) :is(.wallpaper-composer-zone, .wallpaper-composer-fade) {
-  background: transparent;
 }
 
 /* Opt-in media-only blur. Overscan by three radii before clipping to avoid
@@ -2908,13 +2871,6 @@ html[data-desktop-background='true'] body::before {
 html:is([data-theme='cindy-light'], [data-theme='cindy-dark'])[data-desktop-background='true'] body::before {
   left: var(--sidebar-visible-width, 0px);
 }
-html[data-desktop-background='true'] :is(.wallpaper-composer-zone, .wallpaper-composer-fade) {
-  background: transparent;
-}
-html[data-desktop-background='true'] .wallpaper-message-viewport [data-scroll-container] {
-  mask-image: linear-gradient(to bottom, black calc(100% - var(--wallpaper-composer-height)), transparent calc(100% - var(--wallpaper-composer-height) + 32px));
-}
-
 /* With artwork, the docked sidebar shares the canvas veil and blur in the main
    area's color; only its 1px divider separates it (user decision, 2026-11-10). */
 html:is([data-theme='cindy-light'], [data-theme='cindy-dark'])[data-wallpaper-active='true']

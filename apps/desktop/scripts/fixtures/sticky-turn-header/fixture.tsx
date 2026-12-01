@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { mountPage, subscription } from '../../ui-page/harness';
 import wallpaper from '../../../src/renderer/assets/wallpapers/cindy-window.webp';
 import { MessageStream } from '../../../src/renderer/components/chat/MessageStream';
@@ -177,18 +177,31 @@ function makeCompletedMultiTurnMessages(): ChatMessage[] {
 }
 
 function Fixture({ caseName }: { caseName: string }) {
+  const isCompanion = caseName.startsWith('companion');
+  const isWallpaper = caseName.endsWith('wallpaper');
+  const [composerExpanded, setComposerExpanded] = useState(false);
   useWallpaperBackground({
-    background: caseName === 'wallpaper' ? `url("${wallpaper}")` : undefined,
+    background: isWallpaper ? `url("${wallpaper}")` : undefined,
     visibility: 0.35,
-    blur: 0,
+    blur: caseName === 'companion-blurred-wallpaper' ? 6 : 0,
     reducedMotion: true,
   });
   const isCompleted = caseName === 'completed-multi';
   const isLongPrompt = caseName === 'long-prompt';
-  const isNarrow = caseName === 'narrow';
+  const isNarrow = caseName.endsWith('narrow');
   const messages = useMemo(
-    () => (isCompleted ? makeCompletedMultiTurnMessages() : makeRunningMessages(isLongPrompt)),
-    [isCompleted, isLongPrompt],
+    () => isCompanion
+      ? Array.from({ length: 18 }, (_, index): ChatMessage => ({
+          clientId: `companion-${index}`,
+          role: index % 2 === 0 ? 'user' : 'assistant',
+          content: index % 2 === 0
+            ? '请继续整理这份工作计划。'
+            : '我已整理本轮的工作进展，正在逐项核对剩余内容。',
+          createdAt: new Date(BASE_MS + index * 60_000).toISOString(),
+          turnCompleted: true,
+        }))
+      : isCompleted ? makeCompletedMultiTurnMessages() : makeRunningMessages(isLongPrompt),
+    [isCompanion, isCompleted, isLongPrompt],
   );
 
   const turnClock: TurnClockConfig = useMemo(
@@ -219,20 +232,24 @@ function Fixture({ caseName }: { caseName: string }) {
         className="relative flex h-full w-full flex-col overflow-hidden bg-content-area text-foreground"
       >
         <div className="min-h-0 flex-1">
-        <MessageStream
-          sessionId={`sticky-${caseName}`}
-          workingDir="/Users/demo/cindy"
-          historyLoaded
-          isSessionStreaming={!isCompleted}
-          messages={messages}
-          contentWidth={contentWidth}
-          turnExecution={turnExecution}
-          turnClock={turnClock}
-          bottomPadding={16}
-        />
+          <MessageStream
+            sessionId={`sticky-${caseName}`}
+            workingDir="/Users/demo/cindy"
+            historyLoaded
+            simplifiedBotConversation={isCompanion}
+            isSessionStreaming={!isCompleted && !isCompanion}
+            messages={messages}
+            contentWidth={contentWidth}
+            turnExecution={isCompanion ? undefined : turnExecution}
+            turnClock={isCompanion ? undefined : turnClock}
+            bottomPadding={16}
+          />
         </div>
         <SessionComposerRegion>
-          <input aria-label="Task input" className="h-12 w-4/5 rounded-xl border border-[var(--border-default)] bg-[var(--chat-input-bg)] px-3" />
+          <textarea aria-label="Task input" rows={composerExpanded ? 5 : 1} className="w-4/5 resize-none rounded-xl border border-[var(--border-default)] bg-[var(--chat-input-bg)] p-3" />
+          {isCompanion && (
+            <button type="button" data-ui-page-control onClick={() => setComposerExpanded(!composerExpanded)}>Toggle input height</button>
+          )}
         </SessionComposerRegion>
         <TopRightChipStack />
       </div>

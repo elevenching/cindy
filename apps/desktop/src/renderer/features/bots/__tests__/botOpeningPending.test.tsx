@@ -11,10 +11,9 @@ import { BotOpeningPending } from '../BotOpeningPending';
 afterEach(cleanup);
 
 it('shows the first-hello wait as a status line using the existing welcome copy, above the composer', () => {
-  const { container } = render(<BotOpeningPending name="Melody" bottomInset={120} />);
+  const { container } = render(<BotOpeningPending name="Melody" />);
   expect(screen.getByRole('status').textContent).toBe('bots.invitation.welcome:Melody');
   const layer = container.firstElementChild as HTMLElement;
-  expect(layer.style.bottom).toBe('120px');
   // Never intercepts clicks meant for the chat or the composer.
   expect(layer.className).toContain('pointer-events-none');
 });

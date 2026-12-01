@@ -76,7 +76,7 @@ export function StickyTurnHeader({ descriptor, contentWidth }: StickyTurnHeaderP
       data-sticky-turn-header=""
       role="region"
       aria-label={t('chat.turnHeader.stickyAriaLabel')}
-      className="shrink-0 border-b border-[var(--border-default)]"
+      className="shrink-0"
     >
       <div
         className="mx-auto flex w-full flex-col gap-2 pt-2.5 pb-2"

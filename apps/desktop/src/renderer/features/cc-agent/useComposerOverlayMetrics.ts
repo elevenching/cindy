@@ -7,7 +7,7 @@ import {
 } from '@/components/chat/messageStreamIndicatorPosition';
 
 export interface ComposerOverlayMetrics {
-  /** Feeds MessageStream bottomPadding. */
+  /** Height of the composer below the message viewport. */
   overlayHeight: number;
   /** Bottom-center clearance for the stream's floating indicators. */
   bottomCenterClearanceOffset: number | undefined;

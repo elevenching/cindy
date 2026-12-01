@@ -34,6 +34,9 @@ Chat prose and compact code use the existing `chatChrome.ts` presentation entry;
 实现见 `useProportionalWidth.ts`，真实组件几何与明暗回归见 `scripts/fixtures/task-content-width/`
 和 `scripts/fixtures/group-width/`。
 
+桌面普通会话和伙伴私聊共用连续的页面背景。吸顶指令区、消息滚动区与输入区之间无需分隔线，
+消息滚动止于输入区上缘。输入区高度变化时，正在跟随最新回复的读者仍可看到末尾。
+
 ### Desktop message nav rail preview
 
 提问导航条的悬停预览在首行标出发送者，有发送时间时一并显示。圆角底框只用来标出本人的提问：只有本人提问才放进与用户气泡同色（`--msg-user-bg`）的圆角框。本人身份与聊天来源一致，设备标签只说明发送设备。其他来源沿用聊天的署名和图标，正文使用次级文字色，不得加圆角底框；给所有消息加框就无法一眼认出自己的提问。

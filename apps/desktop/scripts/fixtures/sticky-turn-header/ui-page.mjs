@@ -31,10 +31,19 @@ export default {
       about: '360px split pane keeps sticky turn header aligned without overflow or floating chip collision',
       viewport: { width: 360, height: 640 },
     },
+    'companion-wallpaper': {
+      about: 'Companion bubbles stop above the borderless composer and share the window wallpaper',
+    },
+    'companion-blurred-wallpaper': {
+      about: 'Blurred wallpaper stays continuous behind companion messages and the composer',
+    },
+    'companion-narrow': {
+      about: 'Narrow companion chat keeps the latest message visible as its composer grows',
+      viewport: { width: 360, height: 640 },
+    },
   },
   async ready(page) {
     await page.locator('[data-scroll-container]').waitFor();
-    await page.locator('[data-turn-status-row]').first().waitFor();
   },
   async check(page, ui) {
     const scrollContainer = page.locator('[data-scroll-container]');
@@ -46,6 +55,38 @@ export default {
         'scrolling messages must end above the composer');
     };
     await checkComposerBoundary();
+    assert.equal(await composer.evaluate((el) => getComputedStyle(el).borderTopWidth),
+      '0px', 'the composer must meet the viewport without a divider');
+
+    // The pre-fix companion overlay occupied part of the scroll viewport.
+    // Render a narrow companion with real MessageStream bubbles and grow the
+    // composer to check that following the latest reply still works.
+    if (ui.case.startsWith('companion')) {
+      const waitForTail = () => page.waitForFunction(() => {
+        const viewport = document.querySelector('[data-scroll-container]');
+        return viewport && viewport.scrollHeight > viewport.clientHeight &&
+          viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop <= 1;
+      });
+      await waitForTail();
+      const before = await scrollContainer.boundingBox();
+      await page.getByRole('button', { name: 'Toggle input height' }).click();
+      await checkComposerBoundary();
+      const after = await scrollContainer.boundingBox();
+      assert.ok(before && after && after.height < before.height, 'the viewport must shrink as the composer grows');
+      await waitForTail();
+      for (const region of [scrollContainer, composer]) {
+        assert.equal(await region.evaluate((el) => getComputedStyle(el).backgroundColor), 'rgba(0, 0, 0, 0)');
+      }
+      if (ui.case.endsWith('wallpaper')) {
+        await page.locator('html[data-wallpaper-active="true"]').waitFor({ state: 'attached' });
+      }
+      if (ui.case === 'companion-blurred-wallpaper') {
+        await page.locator('html[data-wallpaper-blur="true"]').waitFor({ state: 'attached' });
+      }
+      await ui.capture('companion-expanded-composer');
+      return;
+    }
+    await page.locator('[data-turn-status-row]').first().waitFor();
     if (ui.case === 'completed-multi') {
       const rows = page.locator('[data-turn-status-row]');
       assert.equal(await rows.count(), 2);
@@ -77,6 +118,8 @@ export default {
 
     const sticky = page.locator('[data-sticky-turn-header]');
     await sticky.waitFor({ state: 'visible' });
+    assert.equal(await sticky.evaluate((el) => getComputedStyle(el).borderBottomWidth),
+      '0px', 'the sticky header must meet the viewport without a divider');
     // Electron UI regression for 332d3b52e0: pinning one running turn exposed
     // two different fills. The boundary checks alone miss that color break.
     const transparent = 'rgba(0, 0, 0, 0)';
