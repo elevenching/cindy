@@ -5,8 +5,9 @@
  * the "opened by this teammate" mark of old children readable. A row that was still running
  * at upgrade keeps its stored status; its child is an ordinary task now.
  */
-import { and, desc, eq, inArray, isNotNull, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNotNull, notLike, sql } from 'drizzle-orm';
 
+import { BUDDY_ACTIVITY_ROW_PREFIX } from './buddyActivity.js';
 import { getDbClient } from '../localDb/client/current.js';
 import { botDelegations, botProfiles, botSessionLinks, sessions } from '../localDb/schema.js';
 import type {
@@ -83,6 +84,7 @@ export async function listBotDelegationHistory(callerSessionId: string): Promise
     .from(botDelegations)
     .where(and(
       eq(botDelegations.requestingBotId, caller.botId),
+      notLike(botDelegations.id, BUDDY_ACTIVITY_ROW_PREFIX + '%'),
       originRoute
         ? sql`CASE WHEN json_valid(${botDelegations.permissionSnapshotJson}) THEN
             json_extract(${botDelegations.permissionSnapshotJson}, ${originRoute}) = ${caller.routeKey}

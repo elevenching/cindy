@@ -11862,6 +11862,28 @@
     }
   },
   "bots": {
+    "activity": {
+      "title": "アクティビティ",
+      "empty": "アクティビティはまだありません",
+      "loading": "アクティビティを読み込み中",
+      "loadFailed": "アクティビティを読み込めませんでした",
+      "retry": "再試行",
+      "openSession": "タスクを開く",
+      "openWorkbench": "Buildr ワークベンチを開く",
+      "openFailed": "ワークベンチを開けませんでした",
+      "dispatchFailed": "タスクを開始できませんでした",
+      "decisionMessage": "**{{title}}** に対応が必要です。[タスクを開く]({{taskLink}})",
+      "phase": {
+        "queued": "待機中",
+        "working": "進行中",
+        "verifying": "検証中",
+        "retrying": "修正中",
+        "waiting": "対応が必要",
+        "reviewing": "確認中",
+        "failed": "再開待ち",
+        "completed": "完了"
+      }
+    },
     "rosterLoadFailed": "仲間一覧を読み込めませんでした",
     "rosterReload": "仲間を再読み込み",
     "avatarStatus": {

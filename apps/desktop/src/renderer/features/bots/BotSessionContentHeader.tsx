@@ -19,6 +19,7 @@ import { useTranslation } from 'react-i18next';
 
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { useRegisterContentHeader } from '../feature-context';
+import { BotActivityButton } from './BotActivityButton';
 import { BotAddToGroupMenu } from './BotAddToGroupMenu';
 import { BotAvatar } from './BotAvatar';
 import { BotGlanceButton } from './BotGlancePopover';
@@ -48,6 +49,7 @@ export function BotSessionContentHeader({ bot }: { bot: BotChatIdentity }) {
   const homeKnown =
     cloud.enabled &&
     cloud.actors.some((actor) => actor.externalId === bot.id && !!actor.homeDeviceId);
+  const activitiesAvailable = bot.canonicalChat && !bot.deviceId && typeof window.electronAPI?.maker?.listBuddyActivities === 'function';
   const openSettings = () => {
     const search = new URLSearchParams(location.search);
     search.set('settings', '1');
@@ -71,6 +73,7 @@ export function BotSessionContentHeader({ bot }: { bot: BotChatIdentity }) {
       </button>
       <div className="ml-auto flex shrink-0 items-center gap-1">
         {bot.canonicalChat && !bot.deviceId ? <BotAddToGroupMenu botId={bot.id} /> : null}
+        {activitiesAvailable && bot.sessionId ? <BotActivityButton botId={bot.id} sessionId={bot.sessionId} /> : null}
         {bot.sessionId ? <BotGlanceButton bot={bot} cloudHome={homeKnown} /> : null}
         <button
           type="button"

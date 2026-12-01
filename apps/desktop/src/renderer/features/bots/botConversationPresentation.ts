@@ -4,6 +4,7 @@ import { hasRichAnswer } from '@cindy/maker-shared/rich-answer';
 import { botTaskResultKey, readBotCollaborationMeta } from '@cindy/maker-shared/botCollaboration';
 import { HISTORY_GAP_SPLIT_MS } from '@/lib/historyGap';
 import { collectBotTurnContinuations } from '@cindy/maker-shared/botTimeline';
+import { isBuddyActivityCheckpoint } from '../../../shared/buddyActivity';
 import type { ChatMessage } from '@/lib/makerChatStore';
 import {
   isCompletedAssistantMessage,
@@ -90,16 +91,33 @@ function expandWorkGroups(items: readonly RenderItem[]): RenderItem[] {
     item.type === 'work_group' ? expandWorkGroups(item.children) : [item]);
 }
 
-/** Internal model prose stays in storage, not in the owner's companion chat.
- * Keep trace cards, errors and the existing expandable work records. */
+function isQuietActivityProcess(message: ChatMessage): boolean {
+  return message.botPrivateReply === true && isBuddyActivityCheckpoint(message.replyToClientId);
+}
+
+/** The ordinary private message contract keeps tool traces. A buddy activity checkpoint
+ * is quieter, so its tools and prose stay in the underlying history only. */
 function withoutPrivateProse<T extends RenderItem>(items: readonly T[]): T[] {
-  return items.filter(item => !(isProse(item) && item.message.botPrivateReply))
-    .map(item => {
-      if (item.type !== 'work_group') return item;
+  const visible: T[] = [];
+  for (const item of items) {
+    if (isProse(item) && item.message.botPrivateReply) continue;
+    if (item.type === 'message' && item.message.role === 'thinking' && isQuietActivityProcess(item.message)) continue;
+    if (item.type === 'agent_task' && item.toolCall && isQuietActivityProcess(item.toolCall)) continue;
+    if (item.type === 'tool_segment') {
+      const toolCalls = item.toolCalls.filter(message => !isQuietActivityProcess(message));
+      if (toolCalls.length > 0) visible.push(toolCalls.length === item.toolCalls.length ? item : { ...item, toolCalls });
+      continue;
+    }
+    if (item.type === 'work_group') {
       const children = withoutPrivateProse(item.children);
-      return children.length === item.children.length && children.every((child, index) => child === item.children[index])
-        ? item : { ...item, children };
-    });
+      if (children.length === 0 && !item.deferred) continue;
+      visible.push(children.length === item.children.length && children.every((child, index) => child === item.children[index])
+        ? item : { ...item, children });
+      continue;
+    }
+    visible.push(item);
+  }
+  return visible;
 }
 
 /** A presentation-only projection. Never mutate messages or infer intent from prose.

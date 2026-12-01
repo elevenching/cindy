@@ -125,6 +125,7 @@ import { searchSessionsWithBotScope } from '../maker-host/session-search.js';
 import { readLspModeSettings } from '../maker-host/lsp-mode-store.js';
 import {
   tryGetBotDirectMessageService,
+  useBuddyActivityTool,
   tryGetOrcaCollabService,
   readLocalTaskQueuePaused,
   isSessionInTurn,
@@ -1295,6 +1296,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
             },
           }
         : {}),
+      buddyActivity: (context, input) => withAccountDataAccess(context.sessionId, () => useBuddyActivityTool(context, input)),
       sendToSharedTask: createSharedTaskDelivery({ ...sharedTaskCallerAccess, invoke: deps.invokeRemote, assertActionCurrent: assertTaskActionCurrent }),
       sendToSession: async ({
         device,

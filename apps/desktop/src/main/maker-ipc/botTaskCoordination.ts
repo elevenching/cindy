@@ -1,6 +1,7 @@
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, isNull, like, or } from 'drizzle-orm';
 import { getDbClient } from '../localDb/client/current.js';
 import { botDelegations, botProfiles, botSessionLinks, sessions } from '../localDb/schema.js';
+import { BUDDY_ACTIVITY_ROW_PREFIX } from './buddyActivity.js';
 import type { BotTaskCoordination } from '../../shared/botTaskCoordination.js';
 
 /** Same-owner DB joins, not the caller's source labels, prove the delegation. */
@@ -14,7 +15,7 @@ export async function readBotTaskCoordination(
     .innerJoin(botSessionLinks, and(eq(botSessionLinks.botId, botProfiles.id), eq(botSessionLinks.sessionId, targetSessionId)))
     .innerJoin(sessions, eq(sessions.id, botDelegations.childSessionId))
     .where(and(eq(botDelegations.childSessionId, senderSessionId),
-      eq(botDelegations.parentSessionId, targetSessionId),
+      or(eq(botDelegations.parentSessionId, targetSessionId), like(botDelegations.id, BUDDY_ACTIVITY_ROW_PREFIX + '%')),
       eq(botProfiles.canonicalSessionId, targetSessionId), eq(botProfiles.status, 'active'),
       eq(botSessionLinks.role, 'canonical'), isNull(botSessionLinks.archivedAt),
       eq(sessions.status, 'active'))).limit(1);

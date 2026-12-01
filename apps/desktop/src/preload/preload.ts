@@ -960,6 +960,7 @@ const fanOutBotGroupOutboxChanged = createIpcFanOut('maker:bot-group:outbox-chan
 const fanOutBotReadStateChanged = createIpcFanOut('maker:bot-read-state:changed');
 const fanOutCompanionCloudChanged = createIpcFanOut('maker:companion-cloud:changed');
 const fanOutBotProfileChanged = createIpcFanOut('maker:bot-profile:changed');
+const fanOutBotActivityChanged = createIpcFanOut('maker:bot-activity:changed');
 const fanOutBotWorkbenchChanged = createIpcFanOut('maker:bot-workbench:changed');
 const fanOutBotLifecycleChanged = createIpcFanOut('maker:bot-lifecycle:changed');
 const fanOutMakerPiPackagesChanged = createIpcFanOut('maker:pi-packages:changed');
@@ -7157,6 +7158,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     onAgentsChanged: fanOutMakerAgentsChanged,
     getCapabilities: (agentKind: 'claude-code' | 'codex' | 'pi'): Promise<unknown> =>
       ipcRenderer.invoke('maker:get-capabilities', agentKind),
+    listBuddyActivities: (sessionId: string): Promise<import('../shared/buddyActivity').BuddyActivityListResult> =>
+      ipcRenderer.invoke('maker:bot-activities:list', sessionId),
+    onBuddyActivityChanged: (callback: (event: { botId: string }, ownerStamp?: unknown) => void): (() => void) =>
+      fanOutBotActivityChanged(callback as IpcCallback),
     listBotDelegations: (
       parentSessionId: string,
     ): Promise<import('../shared/botDelegation').BotDelegationListResult> =>

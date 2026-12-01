@@ -11862,6 +11862,28 @@
     }
   },
   "bots": {
+    "activity": {
+      "title": "活動",
+      "empty": "尚無活動",
+      "loading": "載入活動中",
+      "loadFailed": "活動未能載入",
+      "retry": "重試",
+      "openSession": "啟任務",
+      "openWorkbench": "啟 Buildr 工作臺",
+      "openFailed": "工作臺未能開啟",
+      "dispatchFailed": "任務未能啟動",
+      "decisionMessage": "**{{title}}**需要你處理。[開啟任務]({{taskLink}})",
+      "phase": {
+        "queued": "已列候",
+        "working": "進行中",
+        "verifying": "驗證中",
+        "retrying": "修正中",
+        "waiting": "待你處理",
+        "reviewing": "核對中",
+        "failed": "待續辦",
+        "completed": "已成"
+      }
+    },
     "rosterLoadFailed": "未能讀取同伴名冊",
     "rosterReload": "重讀同伴名冊",
     "avatarStatus": {

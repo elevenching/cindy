@@ -12001,6 +12001,28 @@
     }
   },
   "bots": {
+    "activity": {
+      "title": "Activité",
+      "empty": "Aucune activité pour le moment",
+      "loading": "Chargement des activités",
+      "loadFailed": "Impossible de charger les activités",
+      "retry": "Réessayer",
+      "openSession": "Ouvrir la tâche",
+      "openWorkbench": "Ouvrir l’espace de travail Buildr",
+      "openFailed": "Impossible d’ouvrir l’espace de travail",
+      "dispatchFailed": "Impossible de démarrer la tâche",
+      "decisionMessage": "**{{title}}** nécessite votre intervention. [Ouvrir la tâche]({{taskLink}})",
+      "phase": {
+        "queued": "En attente",
+        "working": "En cours",
+        "verifying": "Vérification",
+        "retrying": "Correction",
+        "waiting": "À traiter",
+        "reviewing": "En révision",
+        "failed": "Suivi nécessaire",
+        "completed": "Terminée"
+      }
+    },
     "rosterLoadFailed": "Impossible de charger les amis",
     "rosterReload": "Recharger les amis",
     "avatarStatus": {

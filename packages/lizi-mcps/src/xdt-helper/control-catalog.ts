@@ -29,6 +29,7 @@ const setting = (key: string, domain: string, title: string, summary: string, se
 const helper = (key: string, domain: string, title: string, summary: string, tools: string[], aliases: string[], notes?: string): Control =>
   ({ key, domain, title, summary, tools, aliases, notes, server: 'cindy_helper' });
 const nativeSearchPhrases: Record<string, readonly string[] | undefined> = {
+  'native.buddy_activity': ['伙伴活动', '后台工作进展', '伙伴独立活动', 'buddy activity', 'parallel buddy work'],
   'native.send_to_session': [
     '给共享任务发消息', '向共享任务发送消息', '发给别人共享的任务', 'message a shared task', 'send to shared task',
     '发消息给另一个任务会话', '发消息给另一个任务', '发消息给另一个会话',

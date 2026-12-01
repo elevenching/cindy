@@ -11862,6 +11862,28 @@
     }
   },
   "bots": {
+    "activity": {
+      "title": "活动",
+      "empty": "暂无活动",
+      "loading": "正在加载活动",
+      "loadFailed": "无法加载活动",
+      "retry": "重试",
+      "openSession": "打开任务",
+      "openWorkbench": "打开 Buildr 工作台",
+      "openFailed": "无法打开工作台",
+      "dispatchFailed": "未能启动任务",
+      "decisionMessage": "**{{title}}**需要你处理。[打开任务]({{taskLink}})",
+      "phase": {
+        "queued": "已排队",
+        "working": "进行中",
+        "verifying": "验证中",
+        "retrying": "返修中",
+        "waiting": "待你处理",
+        "reviewing": "核对中",
+        "failed": "待续办",
+        "completed": "已完成"
+      }
+    },
     "rosterLoadFailed": "未能读取伙伴列表",
     "rosterReload": "重新读取伙伴",
     "avatarStatus": {

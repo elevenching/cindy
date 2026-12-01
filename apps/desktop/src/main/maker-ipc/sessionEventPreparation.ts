@@ -17,6 +17,7 @@ import { noteSubagentObservationTurnStarted } from '../subagentObservationRewind
 
 import { createLogger } from '../logger.js';
 import { t } from '../i18n.desktop.js';
+import { isBuddyActivityCheckpoint } from '../../shared/buddyActivity.js';
 import type { GitSnapshotCoordinator } from '../git-snapshot/gitSnapshotCoordinator.js';
 import { markSessionTurnStarted } from '../localDb/sessionActiveTurn.js';
 import {
@@ -191,8 +192,11 @@ export function prepareSessionEvent(
           ...event.agentMeta,
           // B2B is internal even when it carries a verified owner request: visibility
           // must not change that request's authority. Errors/recovery still reach the owner.
-          // Task coordination retains its separate, visible reply contract.
-          botPrivateReply: isBotGroupClientId(activeInputId)
+          // The accepted activity checkpoint is a quiet review turn. Errors and interactions
+          // still use the regular path, and a human steering the turn restores visibility.
+          botPrivateReply: (taskCoordination && isBuddyActivityCheckpoint(groupLaneInputClientId)
+              && event.type !== 'error' && !event.runtimeRecovery)
+            || isBotGroupClientId(activeInputId)
             || (!!groupLaneInputClientId?.startsWith('bot-dm:') && event.type !== 'error' && !event.runtimeRecovery),
           // Retain provenance for the existing quiet completion notification policy.
           botTaskCoordination: taskCoordination && !event.runtimeRecovery,

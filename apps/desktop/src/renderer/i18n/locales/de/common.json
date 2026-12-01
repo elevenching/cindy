@@ -11910,6 +11910,28 @@
     }
   },
   "bots": {
+    "activity": {
+      "title": "Aktivität",
+      "empty": "Noch keine Aktivitäten",
+      "loading": "Aktivitäten werden geladen",
+      "loadFailed": "Aktivitäten konnten nicht geladen werden",
+      "retry": "Erneut versuchen",
+      "openSession": "Aufgabe öffnen",
+      "openWorkbench": "Buildr-Arbeitsbereich öffnen",
+      "openFailed": "Arbeitsbereich konnte nicht geöffnet werden",
+      "dispatchFailed": "Aufgabe konnte nicht gestartet werden",
+      "decisionMessage": "**{{title}}** benötigt deine Eingabe. [Aufgabe öffnen]({{taskLink}})",
+      "phase": {
+        "queued": "In Warteschlange",
+        "working": "In Arbeit",
+        "verifying": "Wird geprüft",
+        "retrying": "Wird korrigiert",
+        "waiting": "Eingabe erforderlich",
+        "reviewing": "In Überprüfung",
+        "failed": "Fortsetzung nötig",
+        "completed": "Abgeschlossen"
+      }
+    },
     "rosterLoadFailed": "Freunde konnten nicht geladen werden",
     "rosterReload": "Freunde neu laden",
     "avatarStatus": {

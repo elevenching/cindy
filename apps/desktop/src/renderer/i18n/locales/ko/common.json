@@ -11862,6 +11862,28 @@
     }
   },
   "bots": {
+    "activity": {
+      "title": "활동",
+      "empty": "아직 활동이 없습니다",
+      "loading": "활동 불러오는 중",
+      "loadFailed": "활동을 불러올 수 없습니다",
+      "retry": "다시 시도",
+      "openSession": "작업 열기",
+      "openWorkbench": "Buildr 워크벤치 열기",
+      "openFailed": "워크벤치를 열 수 없습니다",
+      "dispatchFailed": "작업을 시작할 수 없습니다",
+      "decisionMessage": "**{{title}}**에 확인이 필요합니다. [작업 열기]({{taskLink}})",
+      "phase": {
+        "queued": "대기열",
+        "working": "진행 중",
+        "verifying": "검증 중",
+        "retrying": "수정 중",
+        "waiting": "확인 필요",
+        "reviewing": "검토 중",
+        "failed": "후속 조치 필요",
+        "completed": "완료"
+      }
+    },
     "rosterLoadFailed": "동반자 목록을 불러오지 못했어요",
     "rosterReload": "동반자 다시 불러오기",
     "avatarStatus": {

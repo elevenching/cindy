@@ -61,8 +61,11 @@ import type { WorkerWorktreeRequest } from '../../shared/orca-worker-project';
 import { captureAgentRequest as captureRequest, ownerChannelInputEvidence, type CapturedAgentRequest, type DelegationTarget } from './forwardedRequest.js';
 import { readChannelToolScope } from '../im/shared/channelToolScope.js';
 import { FORWARDED_REQUEST_RECEIPT, verifiedOwnerRequestText, type AgentRequestReceipt } from '../../shared/forwardedRequest.js';
+import { broadcastBotLinkedProjectsChanged } from './botLinkedProjectStore.js';
 import { onBotRemoteResourceChanged, scheduleBotRemoteResourceChangedForFollowedSession, scheduleBotRemoteResourceChangedForSession } from './botRemoteResourceInvalidation.js';
 import { onBotReadStateChanged } from './botReadStateStore.js';
+import { createBuddyActivityService, isBuddyActivityReturn, listBuddyActivities, noteBuddyActivityInteraction } from './buddyActivity.js';
+import type { BuddyActivityCallback } from '@cindy/mcps';
 import { assertBotTaskCoordination } from './botTaskCoordination.js';
 import type { BotTaskCoordination } from '../../shared/botTaskCoordination.js';
 import { openSession, setSessionOpeningModelAdmission } from '../localDb/sessionOpening.js';
@@ -1317,6 +1320,7 @@ import {
 } from '../../shared/orcaRemoteWorker.js';
 import {
   buildSessionCreatedBy,
+  parseSessionCreatedBy,
   serializeSessionCreatedBy,
   type SessionCreatedBy,
 } from '../../shared/sessionOrigin.js';
@@ -3566,6 +3570,56 @@ export function tryGetOrcaCollabService(): OrcaCollabService | null {
   return orcaCollabServiceHolder;
 }
 
+let buddyActivityCallback: BuddyActivityCallback | undefined;
+
+export const useBuddyActivityTool: BuddyActivityCallback = (context, command) => buddyActivityCallback
+  ? buddyActivityCallback(context, command)
+  : Promise.resolve({ ok: false, errorCode: 'HOST_NOT_READY', message: 'Buddy activities are not ready.' });
+
+function buddyActivityPending(sessionId: string): boolean {
+  return [...pendingInteractionResolvers.values()].some(entry => entry.sessionId === sessionId && !entry.migrated);
+}
+
+function buddyActivityOwner() {
+  const snapshot = getCurrentDbClientSnapshot();
+  const scope = captureDataOwnerBroadcastScope();
+  const assertCurrent = () => {
+    if (!snapshot || snapshot !== getCurrentDbClientSnapshot() || !isDataOwnerBroadcastScopeCurrent(scope)
+      || isAppSessionBoundaryPending()) throw new Error('Buddy activity account changed.');
+  };
+  assertCurrent();
+  return {
+    db: snapshot!.client.drizzle, assertCurrent, pending: buddyActivityPending,
+    notify: (botId: string) => broadcastToAllWindows(MAKER_PUSH.BOT_ACTIVITY_CHANGED, { botId }, scope),
+    notifyBinding: (botId: string) => {
+      assertCurrent();
+      broadcastBotLinkedProjectsChanged(botId);
+    },
+    publish: async (sessionId: string, clientId: string, message: string, stillNeeded?: () => boolean) => {
+      const beforePublish = async () => {
+        assertCurrent();
+        if (stillNeeded && !stillNeeded()) throw new Error('Buddy activity interaction is no longer pending.');
+      };
+      await beforePublish();
+      await createDbMessage(sessionId, {
+        clientId, role: 'assistant', content: message, agentMeta: { turnCompleted: true, assistantPhase: 'final_answer' },
+      }, { broadcastOwnerScope: scope, beforePublish });
+    },
+  };
+}
+
+function buddyActivityInteractionChanged(entry: PendingInteractionEntry, requestId?: string): void {
+  if (!getCurrentDbClientSnapshot() || isAppSessionBoundaryPending() || entry.sharedPermission) return;
+  const pending = () => !!requestId && pendingInteractionResolvers.get(requestId) === entry && !entry.migrated;
+  try {
+    const owner = buddyActivityOwner();
+    void noteBuddyActivityInteraction(owner, { sessionId: entry.sessionId, requestId, pending })
+      .catch(() => { if (!requestId || pending()) log.warn('Buddy activity interaction could not be recorded'); });
+  } catch {
+    // An owner transition must not affect the original interaction.
+  }
+}
+
 export function tryGetBotDirectMessageService(): BotDirectMessageService | null {
   return botDirectMessageServiceHolder;
 }
@@ -3988,7 +4042,10 @@ function clearPendingInteraction(requestId: string): PendingInteractionEntry | n
   const entry = pendingInteractionResolvers.get(requestId);
   if (!entry) return null;
   pendingInteractionResolvers.delete(requestId);
-  if (!entry.migrated) publishWorkerQuestionState(entry);
+  if (!entry.migrated) {
+    publishWorkerQuestionState(entry);
+    buddyActivityInteractionChanged(entry);
+  }
   if (entry.timeoutId) clearTimeout(entry.timeoutId);
   return entry;
 }
@@ -6144,6 +6201,7 @@ export function installDesktopInteractionListener(session: {
       // 「no pending resolver」,确认卡看起来没反应,Codex 最终却记成用户拒绝。
       pendingInteractionResolvers.set(req.requestId, entry);
       publishWorkerQuestionState(entry);
+      buddyActivityInteractionChanged(entry, req.requestId);
       if (sharedPermission) {
         bindSharedPermission(req.requestId, entry, sharedPermission);
       } else {
@@ -13133,6 +13191,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     pluginReply?: MessageSourcePluginReply;
     /** Host-only hook to record a new local task before its first input is dispatched. */
     beforeLocalTaskDispatch?: (taskId: string) => Promise<void>;
+    /** A local buddy activity reserves this identity before opening its ordinary session. */
+    activitySessionId?: string;
   }, hostDispatch?: 'bot' | 'group' | 'group-assistant', localSessionTool = false): Promise<SendToSessionInternalResult> {
     await assertTaskActionCurrent();
     if (hasTaskActionAuthorization()) params = { ...params, forceQueue: true };
@@ -13428,7 +13488,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const titleOwner = getCurrentDbClientSnapshot();
         const newTitle = title?.trim() || normalizeAutoTitle(message);
         const createOpts = buildCreateOptsWithStderr({
-          ...(handoffWorktree ? { id: handoffWorktree.sessionId } : {}),
+          ...(handoffWorktree ? { id: handoffWorktree.sessionId }
+            : params.activitySessionId ? { id: params.activitySessionId } : {}),
           agentKind: inherited.agentKind,
           workspaceKind: inherited.workspaceKind,
           projectDir: inherited.projectDir,
@@ -13477,13 +13538,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             });
           }
         }
-        const clientId = createId();
+        const clientId = explicitClientId ?? createId();
         createdPreviewSessionId = session.id;
         createdPreviewClientId = clientId;
         if (!inheritedAgentDeviceId && !session.remoteHostId && params.beforeLocalTaskDispatch) {
           await params.beforeLocalTaskDispatch(session.id);
         }
-        if (verifiedOwnerRequestText(params.autoReviewUserText) !== undefined) {
+        if (params.activitySessionId || verifiedOwnerRequestText(params.autoReviewUserText) !== undefined) {
           // New tasks need the same accepted-input provenance as busy and idle
           // recipients, so further handoffs cannot lose the original request.
           const meta = await maker.getSessionMeta(session.id);
@@ -13494,7 +13555,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             origin: queuedOrigin, sourcePlugin, autoReviewUserText: params.autoReviewUserText,
             onAccepted: async () => { broadcastSessionCreated(session.id); },
             taskActionDeliveryGuard: params.taskActionDeliveryGuard,
+            assertDispatchCurrent: params.assertDispatchCurrent,
           });
+          if (params.activitySessionId) await awaitAgentInputQueueSnapshotPersistence(session.id);
         } else {
           const sendResult = await sendUserMessageWithAwaitedGitBaseline(session, message, clientId, {
             planMode: false,
@@ -13681,8 +13744,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (sharedReconnectTarget || params.files?.length || params.contextFiles?.length || params.forceQueue || verifiedOwnerRequestText(params.autoReviewUserText) !== undefined || explicitClientId?.startsWith('bot-dm:') || explicitClientId?.startsWith(BOT_GROUP_CLIENT_ID_PREFIX) || explicitClientId?.startsWith('bot-authorization-resume:') || inputCoordinator.shouldQueueNewTurn(targetSessionId) || agentSwitchPending.get(targetSessionId)) {
         lockStage = 'enqueue-queued-message';
         const qClientId = explicitClientId ?? createId();
-        const durableScriptDelivery = qClientId.startsWith('schedule-delivery:');
-        if (durableScriptDelivery) {
+        const durableDelivery = qClientId.startsWith('schedule-delivery:') || qClientId.startsWith('buddy-activity:');
+        if (durableDelivery) {
           await inputCoordinator.ensureQueueRestored(targetSessionId);
           const persisted = await getPersistedInputClientIds(targetSessionId, [qClientId]);
           if (persisted.has(qClientId) || inputCoordinator.hasKnownClientId(targetSessionId, qClientId)) {
@@ -13715,7 +13778,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           taskActionDeliveryGuard: params.taskActionDeliveryGuard,
           ...(sharedReconnectTarget ? { sharedReconnectTarget } : {}),
         });
-        if (durableScriptDelivery) await awaitAgentInputQueueSnapshotPersistence(targetSessionId);
+        if (durableDelivery) await awaitAgentInputQueueSnapshotPersistence(targetSessionId);
         return {
           ok: true as const,
           targetSessionId,
@@ -14269,6 +14332,76 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       onAccepted: () => params.onAccepted?.() }, hostDispatch);
   };
 
+  const buddyActivities = createBuddyActivityService();
+  buddyActivityCallback = async (context, command) => {
+    const id = context.sessionId;
+    const live = id ? maker.getSession(id) : undefined;
+    if (!id || !live || context.sessionInstanceId !== live.instanceId || context.remoteHostId
+      || context.mcpCallerKind !== 'root' || context.mcpCallerAttested !== true
+      || live.remoteHostId || live.agentDeviceId || isDeviceLinkInvoke() || isSessionSharedTaskActive(id)
+      || live.getStatus() !== 'active' || !live.isTurnRunning()) {
+      return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'An active, local session is required for buddy activities.' };
+    }
+    const owner = buddyActivityOwner();
+    const active = inputCoordinator.getAcceptedInputProvenance(id);
+    const requestId = active && inputCoordinator.isActiveInputOwnerContinuation(id)
+      && (!active.originKind || active.originKind === 'desktop')
+      ? active.retrySourceClientId ?? active.clientId : undefined;
+    const assertCaller = () => {
+      owner.assertCurrent();
+      if (maker.getSession(id) !== live || isSessionSharedTaskActive(id)
+        || inputCoordinator.getAcceptedInputProvenance(id)?.clientId !== active?.clientId) {
+        throw new Error('Buddy activity caller changed.');
+      }
+    };
+    return buddyActivities.run({ sessionId: id, requestId, coordination: active?.botTaskCoordination }, command, {
+      ...owner,
+      assertCurrent: assertCaller,
+      dispatch: async (dispatch, executionId, message, bind) => {
+        const request = await captureSessionAgentRequest(id, message);
+        const project = await resolveSessionProject({ callerSessionId: id,
+          projectDir: dispatch.kind === 'query' ? null : dispatch.project_path,
+          workingDir: dispatch.working_dir,
+        });
+        if (!project.ok) return { ok: false, errorCode: 'INVALID_ARGS', message: project.message };
+        assertCaller();
+        const [existing] = await owner.db.select({ createdBySession: sessions.createdBySession })
+          .from(sessions).where(eq(sessions.id, executionId)).limit(1);
+        assertCaller();
+        if (existing) {
+          // A crash after opening the reserved session may leave the binding unwritten.
+          // Recover the identity, and let the buddy explicitly continue; do not replay the assignment.
+          if (parseSessionCreatedBy(existing.createdBySession)?.sessionId !== id) {
+            return { ok: false, errorCode: 'CONFLICT', message: 'Could not verify the reserved execution session.' };
+          }
+          await bind(executionId);
+          return { ok: false, errorCode: 'AGENT_NOT_READY', message: 'The execution session exists. Continue it explicitly.' };
+        }
+        return sendToSessionInternal({
+          dispatcherSessionId: id, activitySessionId: executionId,
+          title: dispatch.title, projectDir: project.projectDir,
+          workingDir: dispatch.working_dir ?? project.projectDir ?? undefined,
+          clientId: 'buddy-activity:dispatch:' + executionId,
+          message: request.message, autoReviewUserText: request.autoReviewUserText, forceQueue: true,
+          assertDispatchCurrent: assertCaller, beforeLocalTaskDispatch: bind,
+        });
+      },
+      send: async ({ sessionId, message, clientId, coordination }) => {
+        assertCaller();
+        if (isSessionSharedTaskActive(sessionId)) {
+          return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'This execution session is shared.' };
+        }
+        return sendToSessionInternal({
+          targetSessionId: sessionId, dispatcherSessionId: id, clientId, message,
+          ...(coordination ? { botTaskCoordination: coordination, persistedContent: UI_ACTION_TRIGGER_PREFIX + message } : {}),
+          forceQueue: true, resumeWithStoredPermissionMode: true, inheritTargetPlanMode: true,
+          autoReviewUserText: { kind: coordination ? 'agent-request' : 'delegated-continuation' },
+          assertDispatchCurrent: assertCaller,
+        });
+      },
+    });
+  };
+
   setVoiceTaskDispatch(dispatchBotSessionMessage);
   setVoiceCallMemoryReader(async botId =>
     (await maker.makerMemory?.getStore(buildBotMemoryScopeKey(botId)))?.getIndex() ?? '');
@@ -14798,6 +14931,18 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       assertOwner();
       await finishCompanionEnvironmentRemoval(ownerRoot, botId, assertOwner);
     },
+  });
+
+  ipcMain.handle(MAKER_INVOKE.BOT_ACTIVITIES_LIST, async (event, sessionId: unknown) => {
+    if (isDeviceLinkInvoke()) throwIpcError('PERMISSION_DENIED', 'This activity view is local.');
+    assertTrustedAppRendererEvent(event);
+    if (typeof sessionId !== 'string' || !sessionId || sessionId.length > 128) {
+      throwIpcError('INVALID_PARAMS', 'sessionId required');
+    }
+    const owner = buddyActivityOwner();
+    const result = await listBuddyActivities(owner.db, sessionId, owner.pending);
+    owner.assertCurrent();
+    return result;
   });
 
   ipcMain.handle(
@@ -19367,6 +19512,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const dispatcher = fromSessionTool && params.targetSessionId && params.dispatcherSessionId && !isDeviceLinkInvoke()
         ? maker.getSession(params.dispatcherSessionId) : undefined;
       const localSessionTool = dispatcher?.getStatus() === 'active' && !dispatcher.remoteHostId;
+      if (localSessionTool && params.targetSessionId && params.dispatcherSessionId
+        && !isSessionSharedTaskActive(params.dispatcherSessionId)
+        && await isBuddyActivityReturn(getDbClient().drizzle, params.dispatcherSessionId, params.targetSessionId)) {
+        return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY',
+          message: 'This is a buddy activity. Use buddy_activity report to update or return it without waking the private chat.' };
+      }
       const pluginSource = !params.dispatcherSessionId ? hostPluginInputSource() : undefined;
       // A task this turn opens is remembered for the plugin run that started the turn (follow-ups):
       // read the opener's inputs now, before any await can let the turn move on.

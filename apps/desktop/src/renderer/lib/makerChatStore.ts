@@ -7068,6 +7068,7 @@ export function handleStreamEvent(
           content: formatToolUseSummary(toolName, input),
           toolInput: input,
           ...(assistantMetaFields.replyToClientId ? { replyToClientId: assistantMetaFields.replyToClientId } : {}),
+          ...(assistantMetaFields.botPrivateReply === undefined ? {} : { botPrivateReply: assistantMetaFields.botPrivateReply }),
           ...(toolName === 'update_plan'
             ? { planUpdatedAtMs: Date.now(), terminalPlanSnapshot: false }
             : {}),
@@ -7093,6 +7094,7 @@ export function handleStreamEvent(
             ...(acpLocations ? { acpLocations } : {}),
             toolInput: input,
             ...(assistantMetaFields.replyToClientId ? { replyToClientId: assistantMetaFields.replyToClientId } : {}),
+            ...(assistantMetaFields.botPrivateReply === undefined ? {} : { botPrivateReply: assistantMetaFields.botPrivateReply }),
             ...(toolName === 'update_plan' ? { planUpdatedAtMs: Date.now() } : {}),
             isStreaming: false,
             createdAt: new Date().toISOString(),
@@ -21074,6 +21076,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
         ...(acpLocations ? { acpLocations } : {}),
         toolInput,
         ...replyToFields,
+        ...(m.agentMeta?.botPrivateReply === true ? { botPrivateReply: true } : {}),
         ...(agentTaskStatus ? { agentTaskStatus } : {}),
         ...(toolName === 'update_plan' && c.terminalPlanSnapshot === true
           ? {
@@ -21168,6 +21171,8 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
         isStreaming: false,
         thinkingDurationMs: durationMs,
         thinkingRedacted: isRedacted,
+        ...replyToFields,
+        ...(m.agentMeta?.botPrivateReply === true ? { botPrivateReply: true } : {}),
         ...(typeof finishedAt === 'number' && Number.isFinite(finishedAt)
           ? { thinkingFinishedAtMs: finishedAt }
           : {}),

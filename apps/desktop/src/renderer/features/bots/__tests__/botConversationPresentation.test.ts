@@ -170,6 +170,23 @@ describe('teammate final-result presentation', () => {
     expect(allKeys(result)).toEqual(expect.arrayContaining(['msg-trace', 'msg-owner', 'msg-error', 'tools-audit']));
     expect(internal.message.content).toBe('Internal answer');
   });
+  // Unit. V1 private replies deliberately keep their tools. A newer activity
+  // checkpoint must hide only its own tool calls, even in a mixed segment.
+  it('keeps a verified result and ordinary tools while hiding activity checkpoint process', () => {
+    const quiet = { botPrivateReply: true, replyToClientId: 'buddy-activity:checkpoint:activity:3' };
+    const calls = tool('ordinary');
+    calls.toolCalls.unshift({ ...tool('checkpoint').toolCalls[0]!, ...quiet });
+    const result = project([
+      calls, message('thinking', 'thinking', 'Private reasoning', quiet),
+      message('private-reply', 'assistant', 'Internal review', quiet),
+      message('published', 'assistant', 'Verified result', { turnCompleted: true }),
+    ], false);
+    expect(allKeys(result)).not.toContain('msg-thinking');
+    expect(proseIds(result)).toEqual(['published']);
+    const visible = result.flatMap<RenderItem>(item => item.type === 'work_group' ? item.children : [item]);
+    const segment = visible.find(item => item.type === 'tool_segment');
+    expect(segment?.toolCalls.map(toolUse => toolUse.clientId)).toEqual(['ordinary']);
+  });
   // #6351: provider final_answer only closes a message, not a successful sample.
   // Failed output remains in the expandable work history rather than being lifted
   // beside the real answer; normal commentary is governed by the existing rules.

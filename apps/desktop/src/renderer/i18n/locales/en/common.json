@@ -11910,6 +11910,28 @@
     }
   },
   "bots": {
+    "activity": {
+      "title": "Activity",
+      "empty": "No activities yet",
+      "loading": "Loading activities",
+      "loadFailed": "Couldn’t load activities",
+      "retry": "Retry",
+      "openSession": "Open task",
+      "openWorkbench": "Open Buildr workbench",
+      "openFailed": "Couldn’t open the workbench",
+      "dispatchFailed": "Couldn’t start the task",
+      "decisionMessage": "**{{title}}** needs your input. [Open task]({{taskLink}})",
+      "phase": {
+        "queued": "Queued",
+        "working": "In progress",
+        "verifying": "Verifying",
+        "retrying": "Retrying",
+        "waiting": "Needs input",
+        "reviewing": "In review",
+        "failed": "Needs follow-up",
+        "completed": "Completed"
+      }
+    },
     "rosterLoadFailed": "Could not load buddies",
     "rosterReload": "Reload buddies",
     "avatarStatus": {

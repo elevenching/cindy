@@ -1,0 +1,63 @@
+import { z } from 'zod';
+import type { XdtHelperToolRegistry } from '../lizi_xdtHelperToolRegistry.js';
+import type { LiziMcpSessionContext } from '../types.js';
+
+const id = z.string().uuid();
+const revision = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
+const line = z.string().trim().min(1).max(300);
+const message = z.string().trim().min(1).max(12_000);
+const workKey = z.string().regex(/^[a-zA-Z0-9_-]{1,80}$/);
+const filePath = z.string().trim().min(1).max(2048);
+
+const commands = z.discriminatedUnion('action', [
+  z.strictObject({ action: z.literal('dispatch'), key: workKey, title: line.max(120),
+    kind: z.enum(['query', 'project']), message, project_path: filePath.optional(),
+    working_dir: filePath.optional(), workbench_url: z.string().max(1024).optional() }),
+  z.strictObject({ action: z.literal('read'), activity_id: id.optional() }),
+  z.strictObject({ action: z.literal('continue'), activity_id: id, expected_revision: revision, message }),
+  z.strictObject({ action: z.literal('publish'), activity_id: id, expected_revision: revision, conclusion: message }),
+  z.strictObject({ action: z.literal('report'), activity_id: id, expected_revision: revision,
+    phase: z.enum(['working', 'verifying', 'retrying', 'failed', 'completed']), progress: line,
+    workbench_url: z.string().max(1024).optional(), conclusion: message.optional(), evidence: z.string().trim().min(1).max(3000).optional() }),
+]);
+
+export type BuddyActivityCommand = z.infer<typeof commands>;
+export type BuddyActivityCallback = (context: LiziMcpSessionContext, input: BuddyActivityCommand) => Promise<{
+  ok: boolean;
+  errorCode?: string;
+  message?: string;
+  activity?: unknown;
+  activities?: unknown[];
+}>;
+
+export function registerBuddyActivityTool(
+  registry: XdtHelperToolRegistry,
+  getContext: () => LiziMcpSessionContext,
+  execute: BuddyActivityCallback,
+): void {
+  registry.register({
+    name: 'buddy_activity',
+    category: 'handoff',
+    description: [
+      '本机桌面伙伴活动。主人私聊有需要独立执行的工程工作，或需要并行处理的短查询时，使用此入口派发。普通闲聊照常回答。',
+      'dispatch 输入 key、title、kind=query|project、message，可选 project_path、working_dir、workbench_url。key 是当前用户请求内的稳定工作标识，对账必须原样复用。同次请求内不同工作使用不同 key。短查询不登记 Buildr；持久工程工作仅在获授权时沿用或关联现有 Buildr 任务。',
+      'read 可传 activity_id 查确切工作；省略时伙伴读近期活动，执行会话读自己的活动。返回 revision 和准确执行会话。',
+      '执行会话使用 report，输入 activity_id、expected_revision、phase、progress。常规工作 working，验证 verifying，验证失败后在同一会话返修用 retrying，无法继续用 failed；这些回报留在活动。确需用户处理时用原生提问或审批。项目回报可补上此前未附的 workbench_url。通过复验后用 completed + conclusion + evidence；短查询结论不需要工程验证阶段。重复 report 使用原参数；版本过旧先读回，不用新版 revision 重放旧进展。不要用 send_to_session 另回原始报告。',
+      '工程结果应由伙伴核对证据后用 publish + activity_id + expected_revision + conclusion 发布一次。获授权的伙伴可用 continue + activity_id + expected_revision + message 回原执行会话。派发后让用户继续对话，不等待执行会话完成。验收需要证据，接收派发回执只表示已排入执行。',
+    ].join('\n'),
+    inputShape: commands.options.reduce<Record<string, z.ZodType>>((shape, variant) => {
+      for (const [name, schema] of Object.entries(variant.shape)) {
+        if (name !== 'action' && !shape[name]) shape[name] = (schema as z.ZodType).optional();
+      }
+      return shape;
+    }, { action: z.enum(['dispatch', 'read', 'continue', 'publish', 'report']) }),
+    async handler(args) {
+      const parsed = commands.safeParse(args);
+      const result = parsed.success ? await execute(getContext(), parsed.data) : {
+        ok: false, errorCode: 'INVALID_ARGS',
+        message: parsed.error.issues.map(issue => issue.path.join('.') + ' ' + issue.message).join('; '),
+      };
+      return { content: [{ type: 'text', text: JSON.stringify(result) }], ...(!result.ok ? { isError: true } : {}) };
+    },
+  });
+}

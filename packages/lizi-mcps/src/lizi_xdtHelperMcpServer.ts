@@ -53,6 +53,7 @@ import { registerReadSessionAttachmentTool } from './xdt-helper/read_session_att
 import { registerDeleteSessionTool, type DeleteSessionCallback } from './xdt-helper/delete_session.js';
 import { registerSessionHistoryTools, type SessionHistoryCallback } from './xdt-helper/session_history_control.js';
 import { registerSessionShareTools, type SessionShareCallbacks } from './xdt-helper/session_share.js';
+import { registerBuddyActivityTool, type BuddyActivityCallback } from './xdt-helper/buddy_activity.js';
 import { sessionDeliveryScope } from './xdt-helper/send_to_session.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { ListToolsRequestSchema, type Tool } from '@modelcontextprotocol/sdk/types.js';
@@ -372,7 +373,8 @@ function registerListToolsEntry(
               categories: registry.listCategories().filter((c) => (counts[c] ?? 0) > 0).map((c) => ({
                 name: c,
                 tool_count: counts[c] ?? 0,
-                description: (c === 'handoff' ? `给已有任务发消息（含伙伴主对话，${sendToSessionScope}）。` : '') + HELPER_CATEGORY_DESCRIPTIONS[c],
+                description: (c === 'handoff' ? `给已有任务发消息（含伙伴主对话，${sendToSessionScope}）。` : '') + HELPER_CATEGORY_DESCRIPTIONS[c]
+                  + (c === 'handoff' && registry.has('buddy_activity') ? ' 本机桌面伙伴的独立工作与并行查询使用 buddy_activity。' : ''),
               })),
               hint: '用 list_tools({category}) 查看某类目下的工具列表',
             }),
@@ -537,6 +539,7 @@ export interface XdtHelperMcpDeps {
    * 路由的原语, 放在 essential 的 cindy_helper 下常开保证 skill 永不断。
    */
   sendToSession?: SendToSessionCallback;
+  buddyActivity?: BuddyActivityCallback;
   /** Read-only catalog shared with ordinary task creation; does not enable collaboration. */
   listAvailableModels?: ListAvailableModelsDeps['listAvailableModels'];
   /** 另一台电脑上的既有任务(send_to_session 的 deviceId::sessionId 目标)。 */
@@ -849,6 +852,9 @@ export function createXdtHelperMcpServer(
       ...(deps.sendToRemoteSession ? { sendToRemoteSession: deps.sendToRemoteSession } : {}),
       ...(deps.sendToSharedTask ? { sendToSharedTask: deps.sendToSharedTask } : {}),
     });
+  }
+  if (deps.buddyActivity) {
+    registerBuddyActivityTool(registry, () => resolveLiziMcpSessionContext(sessionCtx), deps.buddyActivity);
   }
   if (deps.skillLearning && deps.authorizeSkillLearning) {
     registerStartSkillLearningTool(registry, {

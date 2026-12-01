@@ -36,6 +36,7 @@ export * from './ssh/index.js';
 export * from './lizi_xdtHelperMcpServer.js';
 export * from './lizi_xdtHelperToolRegistry.js';
 export * from './xdt-helper/index.js';
+export type { BuddyActivityCallback, BuddyActivityCommand } from './xdt-helper/buddy_activity.js';
 
 export { createCindyDocsMcpServer } from './cindy_docsMcpServer.js';
 export * from './cindy_docsToolRegistry.js';
