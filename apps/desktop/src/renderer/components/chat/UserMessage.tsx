@@ -1658,6 +1658,7 @@ export function UserMessage({
             无余文时气泡只剩标注行。 */}
                 {(inlineQuoteCount > 0 || displayBubbleBody.trim() || ghostChipDisplay || attachmentsInBubble) && (
                   <ChatBubble
+                    data-user-message-bubble=""
                     data-plugin-appearance-region
                     data-plugin-appearance-speaker="user"
                     speaker="user"

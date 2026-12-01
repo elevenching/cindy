@@ -5,9 +5,11 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type RefObject,
 } from 'react';
 import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
+import { ChatBubble } from './ChatBubble';
 import { TurnStatusRow } from './TurnStatusRow';
 import type { TurnHeaderDescriptor } from './turnHeaderModel';
 import { resolveUserDisplayText } from './userMessageDisplayText';
@@ -15,24 +17,29 @@ import { resolveUserDisplayText } from './userMessageDisplayText';
 export interface StickyTurnHeaderProps {
   descriptor: TurnHeaderDescriptor;
   contentWidth?: CSSProperties['maxWidth'];
+  phase: 'inline' | 'traveling' | 'docked';
+  headerRef: RefObject<HTMLDivElement | null>;
+  statusRef: RefObject<HTMLDivElement | null>;
 }
 
 /**
- * Fixed header row pinning the active running turn's user prompt and
- * live executor status row when the inline instruction scrolls out of view.
- * Sits as a sibling of the scroll container so MessageViewportGeometry rows
- * keep exact in-flow measurements.
+ * Measure the compact prompt before docking. When visible, this layer covers
+ * the clipped part of the scroll viewport and shares the task background.
  */
-export function StickyTurnHeader({ descriptor, contentWidth }: StickyTurnHeaderProps) {
+export function StickyTurnHeader({
+  descriptor, contentWidth, phase, headerRef, statusRef,
+}: StickyTurnHeaderProps) {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
   const [isTruncated, setIsTruncated] = useState(false);
   const textRef = useRef<HTMLDivElement>(null);
+  const visible = phase !== 'inline';
 
   const displayText = useMemo(
     () => resolveUserDisplayText(descriptor.userMessage).trim(),
     [descriptor.userMessage],
   );
+  const hasPromptText = Boolean(displayText);
 
   const attachmentSummary = useMemo(() => {
     const parts: string[] = [];
@@ -48,8 +55,8 @@ export function StickyTurnHeader({ descriptor, contentWidth }: StickyTurnHeaderP
   }, [descriptor.userMessage.files, descriptor.userMessage.images, t]);
 
   useEffect(() => {
-    setExpanded(false);
-  }, [descriptor.userClientId]);
+    if (!visible) setExpanded(false);
+  }, [visible]);
 
   useLayoutEffect(() => {
     const node = textRef.current;
@@ -59,9 +66,11 @@ export function StickyTurnHeader({ descriptor, contentWidth }: StickyTurnHeaderP
     }
 
     const measure = () => {
-      // Only detect clipping while line-clamped; once expanded, keep toggle visible so users can collapse.
+      // The travel phase reveals additional whole lines. Keep the toggle
+      // stable and measure against the two-line docked size throughout.
       if (expanded) return;
-      setIsTruncated(node.scrollHeight > node.clientHeight + 1);
+      const lineHeight = parseFloat(getComputedStyle(node).lineHeight);
+      setIsTruncated(node.scrollHeight > (lineHeight ? lineHeight * 2 : node.clientHeight) + 1);
     };
 
     measure();
@@ -73,28 +82,53 @@ export function StickyTurnHeader({ descriptor, contentWidth }: StickyTurnHeaderP
 
   return (
     <div
-      data-sticky-turn-header=""
+      ref={headerRef}
+      data-sticky-turn-layer=""
+      data-sticky-turn-travel={phase === 'traveling' ? '' : undefined}
+      data-sticky-turn-header={phase === 'docked' ? '' : undefined}
+      data-sticky-turn-has-text={hasPromptText ? '' : undefined}
+      inert={!visible}
       role="region"
       aria-label={t('chat.turnHeader.stickyAriaLabel')}
-      className="shrink-0"
+      className={cn(
+        'pointer-events-none absolute inset-x-0 top-0 z-raised overflow-hidden [scrollbar-gutter:stable_both-edges]',
+        !visible && 'invisible',
+      )}
     >
       <div
-        className="mx-auto flex w-full flex-col gap-2 pt-2.5 pb-2"
-        style={{ maxWidth: contentWidth ?? 880 }}
+        className="mx-auto flex w-full flex-col gap-3.5 pt-2.5 pb-3.5"
+        style={{
+          maxWidth: contentWidth ?? 880,
+          rowGap: hasPromptText ? 'calc(0.875rem + var(--sticky-turn-gap, 0px))' : undefined,
+        }}
       >
         {displayText || attachmentSummary ? (
           <div className="flex w-full justify-end">
-            <div className="pointer-events-auto max-w-[82%] rounded-xl border border-[var(--msg-user-border)] bg-[var(--msg-user-bg)] px-3.5 py-2 text-13 leading-relaxed text-foreground">
+            <ChatBubble
+              speaker="user"
+              data-sticky-turn-prompt=""
+              className="pointer-events-auto max-w-[min(100%,488px)]"
+            >
               {displayText ? (
                 <div
-                  ref={textRef}
-                  data-sticky-turn-text=""
-                  className={cn(
-                    'whitespace-pre-wrap break-words',
-                    expanded ? 'max-h-[35vh] overflow-y-auto' : 'line-clamp-2',
-                  )}
+                  className="chat-content-text"
+                  style={isTruncated && !expanded
+                    ? { minHeight: 'calc(2lh + var(--sticky-turn-text-extra, 0px))' }
+                    : { paddingBottom: 'var(--sticky-turn-text-extra, 0px)' }}
                 >
-                  {displayText}
+                  <div
+                    ref={textRef}
+                    data-sticky-turn-text=""
+                    className={cn(
+                      'whitespace-pre-wrap [overflow-wrap:anywhere]',
+                      expanded ? 'max-h-[35vh] overflow-y-auto' : 'line-clamp-2',
+                    )}
+                    style={isTruncated && !expanded
+                      ? { WebkitLineClamp: 'var(--sticky-turn-lines, 2)' }
+                      : undefined}
+                  >
+                    {displayText}
+                  </div>
                 </div>
               ) : null}
               {attachmentSummary ? (
@@ -122,12 +156,10 @@ export function StickyTurnHeader({ descriptor, contentWidth }: StickyTurnHeaderP
                   </button>
                 </div>
               ) : null}
-            </div>
+            </ChatBubble>
           </div>
         ) : null}
-        <div className="pointer-events-auto">
-          <TurnStatusRow descriptor={descriptor} variant="sticky" />
-        </div>
+        <TurnStatusRow ref={statusRef} descriptor={descriptor} variant="sticky" />
       </div>
     </div>
   );

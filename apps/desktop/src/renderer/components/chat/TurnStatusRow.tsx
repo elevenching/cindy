@@ -1,4 +1,4 @@
-import { memo } from 'react';
+import { memo, type Ref } from 'react';
 import { cn } from '@/lib/utils';
 import { SHARE_EXCLUDE_ATTR } from '@/lib/shareConversationImage';
 import { useTurnDisplayDurationMs } from './TurnClockContext';
@@ -9,6 +9,8 @@ export interface TurnStatusRowProps {
   variant: 'inline' | 'sticky';
   renderItemKey?: string;
   className?: string;
+  ref?: Ref<HTMLDivElement>;
+  inert?: boolean;
 }
 
 function TurnElapsedValue({ descriptor }: { descriptor: TurnHeaderDescriptor }) {
@@ -33,12 +35,16 @@ export const TurnStatusRow = memo(function TurnStatusRow({
   variant,
   renderItemKey,
   className,
+  ref,
+  inert,
 }: TurnStatusRowProps) {
   const { executorLabel, modelLabel, isRunning, userClientId } = descriptor;
   const hasIdentity = Boolean(executorLabel || modelLabel);
 
   return (
     <div
+      ref={ref}
+      inert={inert}
       data-turn-status-row={userClientId}
       data-turn-status-variant={variant}
       {...(renderItemKey ? { 'data-render-item-key': renderItemKey } : {})}

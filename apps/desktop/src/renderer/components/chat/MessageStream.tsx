@@ -181,12 +181,19 @@ const HISTORY_NAVIGATION_KEYS: ReadonlySet<string> = new Set(['PageUp', 'ArrowUp
 type ProgrammaticScrollEndDecision =
   'stale' | 'finished' | 'replay-deferred-delete' | 'consume-deferred-delete';
 
-type ChipJumpTarget = {
-  generation: number;
+type ChipJumpDestination = {
   clientId: string;
-  selector: 'message' | 'user-message';
-  topOffset: number;
-};
+} & (
+  | { selector: 'message' | 'user-message'; topOffset: number }
+  | { selector: 'page-text'; rangeOffset: number }
+);
+
+type ChipJumpTarget = ChipJumpDestination & { generation: number };
+
+function pageTextJumpTopOffset(viewportHeight: number, occlusion: number, rangeOffset: number) {
+  const visibleHeight = Math.max(0, viewportHeight - occlusion);
+  return occlusion + Math.min(80, visibleHeight / 3) - rangeOffset;
+}
 
 /**
  * 程序化滚动结束时的删除补偿裁决。用户接管必须重放延期补偿；显式的新导航有
@@ -3420,6 +3427,7 @@ export function MessageStream({
   // thumb 显隐)。data-scroll-container 给 ImageLightbox 等四个 lightbox
   // 的全局 querySelector 找锚点用。
   const scrollRef = useRef<HTMLDivElement>(null);
+  const stickyTurnOcclusionRef = useRef(0);
   const contentRef = useRef<HTMLDivElement>(null);
   /** 渲染 item 的内层 flex 容器；按 data-render-item-key 定位，异步卡片可不占 DOM。 */
   const itemsRef = useRef<HTMLDivElement>(null);
@@ -5273,7 +5281,9 @@ export function MessageStream({
             scrollTop: root.scrollTop,
             containerTop: root.getBoundingClientRect().top,
             targetTop: element.getBoundingClientRect().top,
-            topOffset: target.topOffset,
+            topOffset: target.selector === 'page-text'
+              ? pageTextJumpTopOffset(root.clientHeight, stickyTurnOcclusionRef.current, target.rangeOffset)
+              : target.topOffset,
           });
           if (Math.abs(correctedScrollTop - root.scrollTop) >= 1)
             root.scrollTop = correctedScrollTop;
@@ -5288,7 +5298,7 @@ export function MessageStream({
     [finishChipJump],
   );
   const beginChipJump = useCallback(
-    (target: Omit<ChipJumpTarget, 'generation'>) => {
+    (target: ChipJumpDestination) => {
       restoringRef.current = false;
       if (chipJumpClearTimerRef.current !== null) {
         window.clearTimeout(chipJumpClearTimerRef.current);
@@ -5314,16 +5324,16 @@ export function MessageStream({
       event.preventDefault();
       cancelFocusJump({ consumeDeferredDelete: true });
       unpinAutoFollowForUserUpIntent();
-      // Keep the exact text below the find bar. Reuse message navigation's
+      // Keep the exact text below the sticky header and find bar. Reuse message navigation's
       // ownership, cancellation and settling, so reaching the oldest loaded
       // row is not misread as user intent to fetch another history page.
       scrollRangeIntoView(range, root);
-      const topOffset = Math.min(80, root.clientHeight / 3)
-        - (range.getBoundingClientRect().top - element.getBoundingClientRect().top);
-      beginChipJump({ clientId, selector: 'message', topOffset });
+      const rangeOffset = range.getBoundingClientRect().top - element.getBoundingClientRect().top;
+      beginChipJump({ clientId, selector: 'page-text', rangeOffset });
       root.scrollTop = resolveChipJumpTargetScrollTop({
         scrollTop: root.scrollTop, containerTop: root.getBoundingClientRect().top,
-        targetTop: element.getBoundingClientRect().top, topOffset,
+        targetTop: element.getBoundingClientRect().top,
+        topOffset: pageTextJumpTopOffset(root.clientHeight, stickyTurnOcclusionRef.current, rangeOffset),
       });
       syncMessageViewport();
     };
@@ -6646,15 +6656,30 @@ export function MessageStream({
   // 所以不再需要旧的"通知父级 DiffToggle 让位"那套互斥 —— DiffToggle 与
   // chip 在栈里各占一行,自然共存。
   const prevUserMsgVisible = prevUserMsgId !== null;
-  const stickyHeaderVisible = useStickyTurnHeaderVisibility({
-    enabled: Boolean(turnHeaderProjection.activeRunningTurn && !shareSelectionActive),
+  const activeStickyTurn = shareSelectionActive ? null : turnHeaderProjection.activeRunningTurn;
+  const activeStickyUserId = activeStickyTurn?.userClientId ?? null;
+  const inlineTurnPromptRef = useRef<HTMLDivElement>(null);
+  const inlineTurnStatusRef = useRef<HTMLDivElement>(null);
+  const stickyTurnHeaderRef = useRef<HTMLDivElement>(null);
+  const stickyTurnStatusRef = useRef<HTMLDivElement>(null);
+  const statusBeforeWindow = useMemo(() => {
+    if (!activeStickyUserId || visibleStartIdx === 0) return false;
+    const index = allRenderItems.findIndex((item) =>
+      item.type === 'turn_status' && item.userClientId === activeStickyUserId);
+    return index >= 0 && index < visibleStartIdx;
+  }, [activeStickyUserId, allRenderItems, visibleStartIdx]);
+  const stickyHeaderPhase = useStickyTurnHeaderVisibility({
+    userClientId: activeStickyUserId,
     scrollRef,
-    activeUserClientId: turnHeaderProjection.activeRunningTurn?.userClientId ?? null,
-    activeUserRenderKey: turnHeaderProjection.activeUserRenderKey,
-    visibleStartIdx,
-    allRenderItems,
-    visibleItemCount: visibleRenderItems.length,
+    contentRef,
+    inlinePromptRef: inlineTurnPromptRef,
+    inlineStatusRef: inlineTurnStatusRef,
+    headerRef: stickyTurnHeaderRef,
+    stickyStatusRef: stickyTurnStatusRef,
+    occlusionRef: stickyTurnOcclusionRef,
+    statusBeforeWindow,
   });
+  const stickyHeaderVisible = stickyHeaderPhase !== 'inline';
 
   // ── message-nav-rail ──
   // 左缘"提问导航条":条目覆盖**全量已加载** messages(不同于 chip 的窗口内
@@ -7002,13 +7027,17 @@ export function MessageStream({
           activeTurnStartMs={turnHeaderProjection.activeRunningTurn?.startMs ?? null}
         >
           <div className="flex h-full w-full flex-col">
-            {stickyHeaderVisible && turnHeaderProjection.activeRunningTurn && !shareSelectionActive ? (
+            <div className="relative min-h-0 flex-1">
+            {activeStickyTurn ? (
               <StickyTurnHeader
-                descriptor={turnHeaderProjection.activeRunningTurn}
+                key={activeStickyUserId}
+                descriptor={activeStickyTurn}
                 contentWidth={contentWidth}
+                phase={stickyHeaderPhase}
+                headerRef={stickyTurnHeaderRef}
+                statusRef={stickyTurnStatusRef}
               />
             ) : null}
-            <div className="relative min-h-0 flex-1">
             {/* chat-text-quote:选中消息文字 → 浮出"添加到对话"按钮(portal 到 body)。
           绑定本流的滚动容器:协同模式多流并存时,选区归属按各自容器判定。 */}
             {sessionId ? (
@@ -7027,7 +7056,13 @@ export function MessageStream({
               ref={scrollRef}
               data-scroll-container=""
               onCopy={copyChatSelection}
-              className="h-full w-full overflow-y-auto overflow-x-hidden [scrollbar-gutter:stable_both-edges]"
+              className={cn(
+                'h-full w-full overflow-y-auto overflow-x-hidden [scrollbar-gutter:stable_both-edges]',
+                // Clip the scrolling paint beneath the header without moving its
+                // scroll origin or covering the task background with another fill.
+                stickyHeaderVisible &&
+                  '[clip-path:inset(var(--sticky-turn-occlusion)_0_0)] [scroll-padding-top:var(--sticky-turn-occlusion)]',
+              )}
               onScroll={handleScroll}
               onPointerDownCapture={() => refreshViewportAnchor()}
               onKeyDownCapture={() => refreshViewportAnchor()}
@@ -7123,12 +7158,17 @@ export function MessageStream({
                           />
                         );
                       }
+                      const isActiveStatus = item.userClientId === activeStickyUserId;
+                      const showStickyStatus = isActiveStatus && stickyHeaderVisible;
                       return (
                         <TurnStatusRow
                           key={item.key}
                           renderItemKey={item.key}
                           descriptor={descriptor}
                           variant="inline"
+                          ref={isActiveStatus ? inlineTurnStatusRef : undefined}
+                          inert={showStickyStatus}
+                          className={showStickyStatus ? 'invisible' : undefined}
                         />
                       );
                     }
@@ -7411,16 +7451,20 @@ export function MessageStream({
                       );
                     }
 
+                    const showStickyPrompt = msg.clientId === activeStickyUserId && stickyHeaderVisible;
                     return (
                       <div
                         key={item.key}
                         data-render-item-key={item.key}
                         data-message-client-id={msg.clientId}
                         {...shareAttributes}
+                        ref={msg.clientId === activeStickyUserId ? inlineTurnPromptRef : undefined}
+                        inert={showStickyPrompt}
                         className={cn(
                           'scroll-mt-20 rounded-xl', CHAT_MESSAGE_LOCATE_TRANSITION_CLASS,
                           shareable && 'relative',
                           highlightClass,
+                          showStickyPrompt && 'invisible',
                         )}
                       >
                         {shareable && shareSelectionActive ? (

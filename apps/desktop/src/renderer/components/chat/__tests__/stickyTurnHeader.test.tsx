@@ -15,6 +15,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as ReactI18next from 'react-i18next';
 import type { ChatMessage } from '@/lib/makerChatStore';
+import { requestPageTextNavigation } from '@/lib/pageTextAccess';
 import { shareSelectionStore } from '@/components/chat/shareSelectionStore';
 import { TopRightChipStack, TopRightChipStackProvider } from '@/components/chat/TopRightChipStack';
 import { MessageStream } from '@/components/chat/MessageStream';
@@ -159,14 +160,22 @@ const makeRect = (top: number, height: number): DOMRect =>
     toJSON() {},
   }) as DOMRect;
 
+function previewExtra(element: HTMLElement): number {
+  const style = element.closest<HTMLElement>('[data-sticky-turn-layer]')?.style;
+  return (parseFloat(style?.getPropertyValue('--sticky-turn-text-extra') ?? '') || 0)
+    + (parseFloat(style?.getPropertyValue('--sticky-turn-gap') ?? '') || 0);
+}
+
 describe('MessageStream TurnStatusRow and StickyTurnHeader', () => {
   let userRectTop = 24;
+  let inlineStatusBottom = 142;
   let stickyTextClipped = false;
 
   beforeEach(() => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-11-30T10:00:05.000Z'));
     userRectTop = 24;
+    inlineStatusBottom = 142;
     stickyTextClipped = false;
     resizeCallbacks = [];
     rafQueue = new Map();
@@ -207,8 +216,20 @@ describe('MessageStream TurnStatusRow and StickyTurnHeader', () => {
       if (this.hasAttribute('data-scroll-container')) {
         return makeRect(0, 500);
       }
-      if (this.hasAttribute('data-user-msg-id')) {
+      if (this.hasAttribute('data-user-msg-id') || this.hasAttribute('data-user-message-bubble')) {
         return makeRect(userRectTop, 48);
+      }
+      if (this.hasAttribute('data-sticky-turn-layer')) {
+        return makeRect(0, 80 + previewExtra(this));
+      }
+      if (this.hasAttribute('data-sticky-turn-prompt')) {
+        return makeRect(10, 26 + previewExtra(this));
+      }
+      if (this.getAttribute('data-turn-status-variant') === 'inline') {
+        return makeRect(inlineStatusBottom - 16, 16);
+      }
+      if (this.getAttribute('data-turn-status-variant') === 'sticky') {
+        return makeRect(50 + previewExtra(this), 16);
       }
       return makeRect(100, 48);
     });
@@ -267,7 +288,9 @@ describe('MessageStream TurnStatusRow and StickyTurnHeader', () => {
       ),
     );
 
-    const inlineRow = view.container.querySelector('[data-turn-status-row="u-1"]');
+    const inlineRow = view.container.querySelector(
+      '[data-turn-status-row="u-1"][data-turn-status-variant="inline"]',
+    );
     expect(inlineRow).toBeTruthy();
     expect(inlineRow?.getAttribute('data-turn-status-variant')).toBe('inline');
     expect(inlineRow?.textContent).toContain('Antigravity');
@@ -345,17 +368,37 @@ describe('MessageStream TurnStatusRow and StickyTurnHeader', () => {
     expect(view.container.querySelector('[data-sticky-turn-header]')).toBeNull();
 
     const scroller = view.container.querySelector('[data-scroll-container]') as HTMLDivElement;
-    scroller.scrollTop = 220;
-    userRectTop = -120;
-    await act(async () => {
-      fireEvent.scroll(scroller);
-      flushRafs();
-    });
+    const scroll = async (offset: number) => {
+      scroller.scrollTop = offset;
+      userRectTop = 24 - offset;
+      inlineStatusBottom = 142 - offset;
+      await act(async () => {
+        fireEvent.scroll(scroller);
+        flushRafs();
+      });
+    };
+    const inlineStatus = view.container.querySelector('[data-turn-status-variant="inline"]');
+    const inlineMessage = view.container.querySelector('[data-render-item-key="msg-u-1"]');
+    await scroll(12);
+    expect(view.container.querySelector('[data-sticky-turn-header]')).toBeNull();
+    expect(view.container.querySelector('[data-sticky-turn-travel]')).toBeNull();
+    expect(inlineStatus?.hasAttribute('inert')).toBe(false);
+
+    // Use the same readable preview while the prompt is approaching the dock.
+    await scroll(75);
+    expect(view.container.querySelector('[data-sticky-turn-header]')).toBeNull();
+    const traveling = view.container.querySelector('[data-sticky-turn-travel]');
+    expect(traveling?.textContent).toContain(longPrompt);
+    expect(inlineStatus?.hasAttribute('inert')).toBe(true);
+
+    await scroll(76);
 
     const stickyHeader = view.container.querySelector('[data-sticky-turn-header]');
-    expect(stickyHeader).toBeTruthy();
+    expect(stickyHeader).toBe(traveling);
     expect(stickyHeader?.textContent).toContain(longPrompt);
     expect(stickyHeader?.textContent).toContain('00:00:05');
+    expect(inlineStatus?.hasAttribute('inert')).toBe(true);
+    expect(inlineMessage?.hasAttribute('inert')).toBe(true);
 
     // Expand & collapse long prompt inside sticky bubble.
     const toggleBtn = stickyHeader?.querySelector('[data-sticky-turn-toggle]') as HTMLButtonElement;
@@ -390,21 +433,13 @@ describe('MessageStream TurnStatusRow and StickyTurnHeader', () => {
     expect(view.container.querySelector('[data-sticky-turn-header]')).toBeTruthy();
 
     // Scroll back up to top -> sticky header dismisses.
-    scroller.scrollTop = 0;
-    userRectTop = 24;
-    await act(async () => {
-      fireEvent.scroll(scroller);
-      flushRafs();
-    });
+    await scroll(12);
     expect(view.container.querySelector('[data-sticky-turn-header]')).toBeNull();
+    expect(inlineStatus?.hasAttribute('inert')).toBe(false);
+    expect(inlineMessage?.hasAttribute('inert')).toBe(false);
 
     // Re-scroll down then complete the turn -> sticky header disappears once finished.
-    scroller.scrollTop = 220;
-    userRectTop = -120;
-    await act(async () => {
-      fireEvent.scroll(scroller);
-      flushRafs();
-    });
+    await scroll(220);
     expect(view.container.querySelector('[data-sticky-turn-header]')).toBeTruthy();
 
     view.rerender(
@@ -432,6 +467,54 @@ describe('MessageStream TurnStatusRow and StickyTurnHeader', () => {
       ),
     );
     expect(view.container.querySelector('[data-sticky-turn-header]')).toBeNull();
+  });
+
+  // FindInPageBar tests only dispatch the request. An assistant match 80px
+  // from the unoccluded viewport top would be hidden by a taller sticky layer.
+  it('keeps a page-text match below the sticky header when the jump starts and settles', async () => {
+    const view = render(wrapTestProviders(
+      <div className="h-[500px]">
+        <MessageStream
+          sessionId="sess-sticky-find"
+          workingDir="/tmp/project"
+          historyLoaded
+          isSessionStreaming
+          messages={makeMessages({ streaming: false }).filter(({ role }) => role === 'user' || role === 'assistant')}
+          turnExecution={turnExecution}
+        />
+      </div>,
+    ));
+    const scroller = view.container.querySelector<HTMLElement>('[data-scroll-container]')!;
+    const sticky = view.container.querySelector<HTMLElement>('[data-sticky-turn-layer]')!;
+    let stickyHeight = 120;
+    vi.spyOn(sticky, 'getBoundingClientRect').mockImplementation(() => makeRect(0, stickyHeight));
+    inlineStatusBottom = -78;
+    scroller.scrollTop = 220;
+    await act(async () => {
+      fireEvent.scroll(scroller);
+      flushRafs();
+    });
+    expect(sticky.hasAttribute('data-sticky-turn-header')).toBe(true);
+
+    const match = view.getByText('Inspecting the message viewport geometry and turn status rendering.');
+    const item = match.closest<HTMLElement>('[data-message-client-id]')!;
+    vi.spyOn(item, 'getBoundingClientRect').mockImplementation(() => makeRect(440 - scroller.scrollTop, 48));
+    const range = document.createRange();
+    range.selectNodeContents(match.firstChild!);
+    range.getBoundingClientRect = () => makeRect(456 - scroller.scrollTop, 16);
+
+    await act(async () => {
+      expect(requestPageTextNavigation(range)).toBe(true);
+    });
+    expect(range.getBoundingClientRect().top).toBeGreaterThanOrEqual(stickyHeight);
+
+    stickyHeight = 220;
+    await act(async () => {
+      resizeCallbacks.forEach((callback) => callback());
+      fireEvent(scroller, new Event('scrollend'));
+      flushRafs();
+    });
+    expect(range.getBoundingClientRect().top).toBeGreaterThanOrEqual(stickyHeight);
   });
 
   it('excludes companion chats (simplifiedBotConversation) and resets clock when switching sessions', () => {

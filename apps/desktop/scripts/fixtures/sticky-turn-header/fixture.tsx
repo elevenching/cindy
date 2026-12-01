@@ -14,6 +14,8 @@ const BASE_MS = Date.parse('2026-11-30T10:00:00.000Z');
 const RUNNING_ELAPSED_MS = 3 * 3600_000 + 15 * 60_000 + 28_000;
 const COMPLETED_ACP_MS = 2 * 60_000 + 8_000;
 const COMPLETED_CC_MS = 95_000;
+const NEXT_TURN_START_MS = BASE_MS + RUNNING_ELAPSED_MS + 4_000;
+let fixtureTurnStartMs = BASE_MS;
 
 const pluginEngines: readonly PluginEngineView[] = [
   {
@@ -127,6 +129,40 @@ function makeRunningMessages(longPrompt: boolean): ChatMessage[] {
   ];
 }
 
+function makeSimulatedStream(longPrompt: boolean, step: number): ChatMessage[] {
+  const messages = makeRunningMessages(longPrompt);
+  if (step === 0) return messages;
+
+  const live = messages.pop()!;
+  messages.push(...makeFillerTools('stream-update', 35_000, 1), {
+    ...live,
+    content: `${live.content}\n\nNew simulated output received.`,
+    ...(step === 2 ? {
+      isStreaming: false,
+      turnUsageDetails: { turnDurationMs: RUNNING_ELAPSED_MS } as ChatMessage['turnUsageDetails'],
+    } : {}),
+  });
+  if (step === 1) return messages;
+
+  return [
+    ...messages,
+    ...makeRunningMessages(true).map((message): ChatMessage => ({
+      ...message,
+      clientId: `next-${message.clientId}`,
+      ...(message.toolUseId ? { toolUseId: `next-${message.toolUseId}` } : {}),
+      createdAt: new Date(NEXT_TURN_START_MS + Date.parse(message.createdAt) - BASE_MS).toISOString(),
+      ...(message.role === 'user' ? {
+        content: `Follow-up turn. ${message.content}`,
+        executionModel: {
+          agentKind: 'cc',
+          providerId: 'anthropic',
+          model: 'claude-sonnet-4-6',
+        },
+      } : {}),
+    })),
+  ];
+}
+
 function makeCompletedMultiTurnMessages(): ChatMessage[] {
   return [
     {
@@ -180,6 +216,7 @@ function Fixture({ caseName }: { caseName: string }) {
   const isCompanion = caseName.startsWith('companion');
   const isWallpaper = caseName.endsWith('wallpaper');
   const [composerExpanded, setComposerExpanded] = useState(false);
+  const [streamStep, setStreamStep] = useState(0);
   useWallpaperBackground({
     background: isWallpaper ? `url("${wallpaper}")` : undefined,
     visibility: 0.35,
@@ -187,7 +224,7 @@ function Fixture({ caseName }: { caseName: string }) {
     reducedMotion: true,
   });
   const isCompleted = caseName === 'completed-multi';
-  const isLongPrompt = caseName === 'long-prompt';
+  const isLongPrompt = caseName === 'long-prompt' || caseName === 'long-prompt-narrow';
   const isNarrow = caseName.endsWith('narrow');
   const messages = useMemo(
     () => isCompanion
@@ -200,20 +237,21 @@ function Fixture({ caseName }: { caseName: string }) {
           createdAt: new Date(BASE_MS + index * 60_000).toISOString(),
           turnCompleted: true,
         }))
-      : isCompleted ? makeCompletedMultiTurnMessages() : makeRunningMessages(isLongPrompt),
-    [isCompanion, isCompleted, isLongPrompt],
+      : isCompleted ? makeCompletedMultiTurnMessages() : makeSimulatedStream(isLongPrompt, streamStep),
+    [isCompanion, isCompleted, isLongPrompt, streamStep],
   );
+  const turnStartMs = streamStep === 2 ? NEXT_TURN_START_MS : BASE_MS;
 
   const turnClock: TurnClockConfig = useMemo(
     () => ({
       sessionId: `sticky-${caseName}`,
       enabled: true,
-      turnKey: BASE_MS,
+      turnKey: turnStartMs,
       running: !isCompleted,
       endedAt: isCompleted ? BASE_MS + 120_000 + COMPLETED_ACP_MS : null,
-      fallbackStartedAt: isCompleted ? null : BASE_MS,
+      fallbackStartedAt: isCompleted ? null : turnStartMs,
     }),
-    [caseName, isCompleted],
+    [caseName, isCompleted, turnStartMs],
   );
 
   // Align horizontal padding with CCAgentSessionView on both desktop and narrow split panes.
@@ -251,6 +289,19 @@ function Fixture({ caseName }: { caseName: string }) {
             <button type="button" data-ui-page-control onClick={() => setComposerExpanded(!composerExpanded)}>Toggle input height</button>
           )}
         </SessionComposerRegion>
+        {isLongPrompt && streamStep < 2 && (
+          <button
+            type="button"
+            data-ui-page-control
+            className="absolute bottom-1 left-1"
+            onClick={() => {
+              if (streamStep === 1) fixtureTurnStartMs = NEXT_TURN_START_MS;
+              setStreamStep(streamStep + 1);
+            }}
+          >
+            {streamStep === 0 ? 'Simulate streaming output' : 'Simulate next turn'}
+          </button>
+        )}
         <TopRightChipStack />
       </div>
     </TopRightChipStackProvider>
@@ -276,9 +327,10 @@ void mountPage({
         sessions: {
           get: async () => ({
             id: `sticky-${ctx.case}`,
-            activeTurnStartedAt: BASE_MS,
+            activeTurnStartedAt: fixtureTurnStartMs,
             lastTurnEndedAt: isCompleted ? BASE_MS + 120_000 + COMPLETED_ACP_MS : null,
-            turnElapsedMs: isCompleted ? COMPLETED_ACP_MS : RUNNING_ELAPSED_MS,
+            turnElapsedMs: isCompleted ? COMPLETED_ACP_MS
+              : fixtureTurnStartMs === BASE_MS ? RUNNING_ELAPSED_MS : 1_000,
           }),
         },
       },
