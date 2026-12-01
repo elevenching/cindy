@@ -53,7 +53,6 @@ import {
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
-import { Check, ChevronDown, ChevronRight } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { makerChatStore } from '@/lib/makerChatStore';
 import {
@@ -67,7 +66,6 @@ import {
 
 import { cn, basename } from '@/lib/utils';
 import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
-import { Spinner } from '@/components/ui/spinner';
 import type { ChatMessage } from '@/lib/makerChatStore';
 import {
   verbForTool,
@@ -104,12 +102,7 @@ import { useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
 import { useChatSessionFile } from './ChatSessionFileContext';
 import { renderPluginUiBody, type PluginUiMessageCandidates } from '@/cindy-brain/PluginUiContributions';
 import { isRemoteFileOrigin } from '@/lib/sessionFileOrigin';
-import {
-  ACTIVITY_ROW_CHEVRON_SLOT_CLASS,
-  ACTIVITY_ROW_COLOR_TRANSITION_CLASS,
-  ACTIVITY_ROW_HOVER_SURFACE_CLASS,
-  ACTIVITY_ROW_RADIUS_CLASS,
-} from './activityRowChrome';
+import { ToolActivityButton } from './ToolActivityRow';
 import { ImageGalleryContext, ImageGalleryScopeContext } from './ImageGalleryContext';
 import { AttachmentCollectionContext } from './AttachmentCollectionContext';
 import { ImageLightbox } from './ImageLightbox';
@@ -1325,8 +1318,9 @@ export function AgentActionRow({
 
   return (
     <div className="flex flex-col" data-message-client-id={message.clientId}>
-      <button
-        type="button"
+      <ToolActivityButton
+        status={status}
+        chevronExpanded={expanded}
         onClick={(e) => {
           const anchor = e.currentTarget;
           if (chipFilePath) fileChipMenu.onActivate(e, () => onActivate(anchor));
@@ -1349,31 +1343,7 @@ export function AgentActionRow({
                 : `${rowVerbLabel} ${displayParam?.text ?? fileChangeCountText ?? ''}`
               : rowVerbLabel
         }
-        className={cn(
-          'group flex w-full items-center gap-1.5',
-          ACTIVITY_ROW_RADIUS_CLASS,
-          'px-2 py-0.5',
-          ACTIVITY_ROW_HOVER_SURFACE_CLASS,
-          ACTIVITY_ROW_COLOR_TRANSITION_CLASS,
-          'cursor-pointer select-none outline-none',
-          'focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
-          'text-left',
-        )}
       >
-        {/* 状态图标(issue #450):固定 16px 槽位,所有行统一对齐。running→done
-            只在同槽位内换图标,零布局位移(规则 7 视觉连续性)。灰色方案对齐
-            AgentTaskCard 先例 — Thinking Orange 仅限 Running Status Bar。 */}
-        <span
-          role="img"
-          aria-label={
-            status === 'running'
-              ? t('chat.agentActionRow.status.running')
-              : t('chat.agentActionRow.status.done')
-          }
-          className="inline-flex h-[18px] w-4 items-center justify-center shrink-0 text-[var(--msg-tool-card-chevron)]"
-        >
-          {status === 'running' ? <Spinner size={13} /> : <Check size={13} />}
-        </span>
         {!hideVerb && (
           <span className="text-14 text-[var(--msg-tool-card-chevron)] shrink-0">
             {rowVerbLabel}
@@ -1395,12 +1365,7 @@ export function AgentActionRow({
             <span className="text-[var(--diff-del-fg)]">-{stats.del}</span>
           </span>
         )}
-        {/* v9: 移除 chevron 上的"查看详情" Tooltip。整行 button 已经是
-            统一激活目标，末尾 chevron 只保留视觉提示。 */}
-        <span aria-hidden="true" className={ACTIVITY_ROW_CHEVRON_SLOT_CLASS}>
-          {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-        </span>
-      </button>
+      </ToolActivityButton>
       {rawCommand && !expanded && (
         <div
           data-agent-action-raw-command="true"

@@ -158,6 +158,10 @@ export interface WorkGroupBlockProps {
   journal?: boolean;
   buddyDispatch?: 'quiet' | 'failed';
   journalTitle?: ReactNode | ((elapsed: ReactNode) => ReactNode);
+  /** Journal only: opens by itself while streaming. A group gives this to one run at a time. */
+  autoExpand?: boolean;
+  /** Journal only: nothing inside to read (another member's teammate), so a plain status line. */
+  expandable?: boolean;
 }
 
 function ToolActivityRow({ activity, pluginUi, compactDetails = false }: {
@@ -426,13 +430,18 @@ export function WorkGroupBlock(props: WorkGroupBlockProps) {
 const InspectTeammateProcess = createContext<(() => void) | null>(null);
 
 /** One turn contains ordered work segments separated by unchanged public prose. */
-function TeammateProcessBlock({ blockId, childItems, isStreaming = false, journalTitle, deferred, durationMs, startedAtMs, pluginUi, buddyDispatch }: WorkGroupBlockProps) {
+function TeammateProcessBlock({
+  blockId, childItems, isStreaming = false, journalTitle, deferred, durationMs, startedAtMs,
+  pluginUi, autoExpand = true, expandable = true, buddyDispatch,
+}: WorkGroupBlockProps) {
   const { t } = useTranslation();
   const memory = useExpandedBlockMemory(blockId);
   const manual = useExpandedBlockMemory(`${blockId}:manual`);
-  const expanded = manual.expanded ? memory.expanded : buddyDispatch === 'failed' || (isStreaming && buddyDispatch !== 'quiet');
+  const expanded = expandable && (manual.expanded
+    ? memory.expanded
+    : buddyDispatch === 'failed' || (isStreaming && autoExpand && buddyDispatch !== 'quiet'));
   // Keep the evidence classifying a live dispatch while its details are folded.
-  const retainDetails = expanded || (isStreaming && buddyDispatch === 'quiet');
+  const retainDetails = expandable && (expanded || (isStreaming && buddyDispatch === 'quiet'));
   const flattened = useMemo(() => {
     const leaves: WorkGroupChild[] = [];
     const loaders: NonNullable<WorkGroupBlockProps['deferred']>[] = [];
@@ -478,8 +487,10 @@ function TeammateProcessBlock({ blockId, childItems, isStreaming = false, journa
     <span className="min-w-0 break-words">{title}</span>
   </>;
   const headingClass = 'flex min-h-8 w-fit max-w-full items-center gap-2 rounded-none py-1 text-left text-14 text-[var(--text-secondary)]';
-  if (!flattened.leaves.length && !flattened.loaders.length && isStreaming) {
-    return <div className={headingClass} data-teammate-process="">{heading}</div>;
+  if (!expandable || (!flattened.leaves.length && !flattened.loaders.length && isStreaming)) {
+    return <div className="min-w-0" data-teammate-process="" data-expandable={expandable ? undefined : 'false'}>
+      <div className={headingClass}>{heading}</div>
+    </div>;
   }
   return <div className="min-w-0" data-teammate-process="">
     <button type="button" data-scroll-disclosure-header="" aria-expanded={expanded}
@@ -538,8 +549,10 @@ export function TeammateWorkSegment({ blockId, childItems, active = false, onIns
   const tools = childItems.filter(child => child.kind === 'tools');
   const icon = active && (summary.running || !summary.toolCount) ? <Spinner size={14} />
     : summary.toolCount ? <Terminal size={14} /> : <Sparkles size={14} />;
+  // 折叠态单行截断后原文不可见，悬停用原生 title 提示完整摘要（同文件思考行的做法）。
+  const collapsed = tools.length > 0 && !memory.expanded;
   const content = <><span aria-hidden className="inline-flex w-4 shrink-0 items-center justify-center">{icon}</span>
-    <span className={cn('min-w-0', tools.length && !memory.expanded ? 'truncate' : 'break-words')}>{title}</span></>;
+    <span className={cn('min-w-0', collapsed ? 'truncate' : 'break-words')} title={collapsed ? title : undefined}>{title}</span></>;
   return <div className="min-w-0" data-teammate-segment="">
     {tools.length ? <button type="button" aria-expanded={memory.expanded} data-scroll-disclosure-header=""
       onClick={() => { memory.setExpanded(value => !value); (onInspect ?? inspectParent)?.(); }}
