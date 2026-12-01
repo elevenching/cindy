@@ -1,6 +1,7 @@
 import { extractToolResultDiagnostics, parseToolResultCompactionMarker } from '@cindy/maker-shared/tool-result-compaction';
 import { isContentToolFailureLike } from '@cindy/maker-shared/message-presentation';
 
+export const BUDDY_ACTIVITY_ROW_PREFIX = 'activity:';
 export const BUDDY_ACTIVITY_CHECKPOINT_PREFIX = 'buddy-activity:checkpoint:';
 
 export function isBuddyActivityCheckpoint(inputId: string | null | undefined): boolean {

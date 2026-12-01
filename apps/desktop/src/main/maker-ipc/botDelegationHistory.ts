@@ -7,7 +7,7 @@
  */
 import { and, desc, eq, inArray, isNotNull, notLike, sql } from 'drizzle-orm';
 
-import { BUDDY_ACTIVITY_ROW_PREFIX } from './buddyActivity.js';
+import { BUDDY_ACTIVITY_ROW_PREFIX } from '../../shared/buddyActivity.js';
 import { getDbClient } from '../localDb/client/current.js';
 import { botDelegations, botProfiles, botSessionLinks, sessions } from '../localDb/schema.js';
 import type {

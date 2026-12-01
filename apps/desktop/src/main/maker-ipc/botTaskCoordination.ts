@@ -1,7 +1,7 @@
 import { and, eq, isNull, like, or } from 'drizzle-orm';
 import { getDbClient } from '../localDb/client/current.js';
 import { botDelegations, botProfiles, botSessionLinks, sessions } from '../localDb/schema.js';
-import { BUDDY_ACTIVITY_ROW_PREFIX } from './buddyActivity.js';
+import { BUDDY_ACTIVITY_ROW_PREFIX } from '../../shared/buddyActivity.js';
 import type { BotTaskCoordination } from '../../shared/botTaskCoordination.js';
 
 /** Same-owner DB joins, not the caller's source labels, prove the delegation. */

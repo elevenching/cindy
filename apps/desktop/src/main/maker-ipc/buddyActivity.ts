@@ -4,12 +4,11 @@ import type { BuddyActivityCommand } from '@cindy/mcps';
 import { t } from '../i18n.desktop.js';
 import type { DbClient } from '../localDb/client/DbClient.js';
 import { botDelegations, botProfiles, botSessionLinks, orcaTeams, orcaWorkers, sessions } from '../localDb/schema.js';
-import { BUDDY_ACTIVITY_CHECKPOINT_PREFIX, type BuddyActivityPhase, type BuddyActivityView } from '../../shared/buddyActivity.js';
+import { BUDDY_ACTIVITY_CHECKPOINT_PREFIX, BUDDY_ACTIVITY_ROW_PREFIX, type BuddyActivityPhase, type BuddyActivityView } from '../../shared/buddyActivity.js';
 import { workbenchTaskReferenceFromHref } from '../../shared/buildrWorkbenchReference.js';
 import { buildDeepLink } from '../../shared/deepLinkSchemes.js';
 import type { BotTaskCoordination } from '../../shared/botTaskCoordination.js';
 
-export const BUDDY_ACTIVITY_ROW_PREFIX = 'activity:';
 const activityRows = like(botDelegations.id, BUDDY_ACTIVITY_ROW_PREFIX + '%');
 
 type Row = typeof botDelegations.$inferSelect;
