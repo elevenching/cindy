@@ -52,6 +52,7 @@ function appRegionOf(element: HTMLElement): string {
 
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
   resetCompanionCloudStoreForTests();
   navigate.mockClear();
   deviceData.local = [];
@@ -86,6 +87,24 @@ describe('BotSessionContentHeader', () => {
     expect(screen.queryByRole('button', { name: 'bots.groupChat.addFromChat.triggerFor' })).toBeNull();
     view.rerender(<BotSessionContentHeader bot={{ ...localCindy, canonicalChat: true, deviceId: 'cloud', deviceName: 'Cloud' }} />);
     expect(screen.queryByRole('button', { name: 'bots.groupChat.addFromChat.triggerFor' })).toBeNull();
+  });
+
+  // Unit regression for the private-chat header contract in the buddy-activity spec.
+  // Other cases omit either a live local session or the activity API, so they cannot catch the old button.
+  it('omits the activity button even when the local private chat has activity support', () => {
+    vi.stubGlobal('electronAPI', {
+      maker: {
+        listBuddyActivities: async () => ({ ok: true, activities: [] }),
+        onBuddyActivityChanged: () => () => undefined,
+      },
+    });
+    deviceData.local = [localCindy];
+    render(<BotSessionContentHeader bot={{ ...localCindy, canonicalChat: true, sessionId: 'sess-1' }} />);
+
+    expect(screen.queryByRole('button', { name: 'bots.activity.title' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'bots.groupChat.addFromChat.triggerFor' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'bots.glance.open' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'bots.settings' })).toBeTruthy();
   });
 
   it('opens settings and offers 近况 for a remote teammate with a live main task', () => {
