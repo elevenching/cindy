@@ -189,7 +189,8 @@ it.each([
       if (boundary === 'done with no current connection') clearCurrentDbClient(client);
       if (boundary === 'done while buddy receipt is pending') {
         const receipt = terminal.deps.onBuddyReceiptTerminal?.(
-          runtime, { inputId: 'buddy-activity:dispatch:' + id }, 'completed', undefined, Promise.resolve(),
+          runtime, { inputId: 'buddy-activity:dispatch:' + id, senderSessionId: 'fixture-buddy', coordination: undefined },
+          'completed', undefined, Promise.resolve(),
         );
         expect(receipt).toBe(buddyReceipt.promise);
         register.markTurnEndedAfterPersistDrain(id, terminal.event, receipt);
