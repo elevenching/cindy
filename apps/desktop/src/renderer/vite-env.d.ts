@@ -3434,7 +3434,7 @@ interface ElectronAPI {
   onDeepLinkNavigate: (
     callback: (
       payload:
-        | { type: 'session'; id: string; deviceId?: string; messageClientId?: string; islandEntryId?: string; taskTab?: 'dispatch' | 'if-dispatched' }
+        | { type: 'session'; id: string; deviceId?: string; messageClientId?: string; islandEntryId?: string; taskTab?: 'dispatch' | 'if-dispatched'; dispatchOrigin?: import('../shared/sessionOrigin').SessionCreatedBy }
         | { type: 'chat-message'; groupId: string; messageId: string; threadRootId?: string; conversationKind?: 'direct' }
         | { type: 'project'; workingDir: string }
         | { type: 'new-session'; workingDir: string }
@@ -3462,7 +3462,7 @@ interface ElectronAPI {
    * Feishu OAuth 后能继续消费当时的"点击意图"。
    */
   takePendingDeepLink: () => Promise<
-    | { type: 'session'; id: string; deviceId?: string; messageClientId?: string; islandEntryId?: string; taskTab?: 'dispatch' | 'if-dispatched' }
+    | { type: 'session'; id: string; deviceId?: string; messageClientId?: string; islandEntryId?: string; taskTab?: 'dispatch' | 'if-dispatched'; dispatchOrigin?: import('../shared/sessionOrigin').SessionCreatedBy }
         | { type: 'chat-message'; groupId: string; messageId: string; threadRootId?: string; conversationKind?: 'direct' }
     | { type: 'project'; workingDir: string }
     | { type: 'new-session'; workingDir: string }

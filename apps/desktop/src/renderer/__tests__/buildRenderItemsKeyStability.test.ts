@@ -929,6 +929,30 @@ describe('buildRenderItems — key stability', () => {
       .filter((item) => item.type === 'bot_started_tasks')).toHaveLength(1);
   });
 
+  // Unit: the native dispatch receipt in the reported private chat was saved
+  // but the footer recognized only send_to_session. Replay that exact receipt
+  // shape, including a duplicate and a different action with the same fields.
+  it('keeps one original session under a buddy dispatch reply', () => {
+    const call = (id: string, action: string) => mkTool(id, 'mcp:cindy_helper:call_tool', {
+      name: 'buddy_activity', args: { action },
+    });
+    const receipt = (id: string, sessionId: string, duplicate = false) => mkResult(id + '-result', 'tu-' + id, JSON.stringify({
+      ok: !duplicate, dispatchReceipt: duplicate ? 'duplicate' : 'accepted',
+      activity: { id: sessionId, sessionId, title: '派发的原任务' },
+    }));
+    const messages = [
+      mkUser('u'), call('dispatch', 'dispatch'), receipt('dispatch', 'original'),
+      call('duplicate', 'dispatch'), receipt('duplicate', 'original', true),
+      call('read', 'read'), receipt('read', 'incorrect'),
+      mkAssistant('reply', '处理已开始。'), mkUser('later'),
+    ];
+    const items = attachBotStartedTasks(buildRenderItems(messages, undefined, undefined, { botSessionId: 'bot-chat' }).items);
+    const reply = items.find(item => item.type === 'message' && item.message.clientId === 'reply');
+    expect(reply?.type === 'message' && reply.message.botStartedTasks).toEqual([
+      { sessionId: 'original', title: '派发的原任务', created: false },
+    ]);
+  });
+
   describe('bot sessions hand the turn over to deliverables', () => {
     const messages = [
       mkUser('u1'),

@@ -124,8 +124,8 @@ function getSnapshot(): readonly BotFollowScope[] {
   return scopes;
 }
 
-/** Await the catalog's existing first read when a Workbench click arrives before hydration. */
-export async function hasRecordedBotDispatch(sessionId: string, deviceId?: string): Promise<boolean> {
+/** Await the catalog's existing first read when a click arrives before hydration. */
+export async function recordedBotDispatchIds(sessionId: string, deviceId?: string): Promise<string[]> {
   ensureOwner();
   if (!requested) {
     requested = true;
@@ -133,11 +133,12 @@ export async function hasRecordedBotDispatch(sessionId: string, deviceId?: strin
   }
   const targetOwner = owner;
   await pendingLoad;
-  return isDataOwnerGenerationCurrent(targetOwner) && scopes.some(scope =>
+  if (!isDataOwnerGenerationCurrent(targetOwner)) return [];
+  return scopes.filter(scope =>
     (scope.delegatedSessionIds ?? []).some(id => {
       const target = parseSourceSessionTarget(id);
       return target?.sessionId === sessionId && (target.deviceId ?? undefined) === deviceId;
-    }));
+    })).map(scope => scope.botId);
 }
 
 /** 本机普通任务:不是远程任务、伙伴自己的主任务或 Orca worker。 */

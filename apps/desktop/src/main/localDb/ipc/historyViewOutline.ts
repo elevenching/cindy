@@ -1,7 +1,7 @@
 import { sql, type SQL } from 'drizzle-orm';
 import { describeToolUse, createdPathsFromDescriptor } from '@cindy/maker-shared/tool-use-descriptor';
 import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
-import { hasVisibleHistoryResult, type HistoryMessageSource } from '@cindy/maker-shared/message-window';
+import { hasVisibleHistoryResult, readBuddyDispatchReceipt, type HistoryMessageSource } from '@cindy/maker-shared/message-window';
 import { extractCommandOutputPathCandidates } from '../../../shared/commandOutputPaths';
 import { BUDDY_ACTIVITY_CHECKPOINT_PREFIX, buddyActivityToolOutcome, buddyActivityExecReceiptKind, isPrivateBuddyActivityProcess } from '../../../shared/buddyActivity';
 import { messages } from '../schema';
@@ -44,8 +44,19 @@ export function historyOutlineContent(): SQL<string> {
     WHEN ${messages.role} = 'tool_use' THEN json_object(
       'toolName', json_extract(${body}, '$.toolName'),
       'toolUseId', json_extract(${body}, '$.toolUseId'),
-      'input', CASE WHEN json_extract(${body}, '$.toolName') = 'cindy_mcp_call_tool'
-        THEN json_object('server', json_extract(${body}, '$.input.server'), 'tool', json_extract(${body}, '$.input.tool'))
+      'input', CASE
+        WHEN json_extract(${body}, '$.toolName') IN ('mcp:cindy_helper:call_tool', 'mcp__cindy_helper__call_tool')
+          AND json_extract(${body}, '$.input.name') IN ('buddy_activity', 'send_to_session')
+          THEN json_object('name', json_extract(${body}, '$.input.name'),
+            'args', json_object('action', json_extract(${body}, '$.input.args.action')))
+        WHEN json_extract(${body}, '$.toolName') IN ('mcp:cindy_helper:buddy_activity', 'mcp__cindy_helper__buddy_activity')
+          THEN json_object('action', json_extract(${body}, '$.input.action'))
+        WHEN json_extract(${body}, '$.toolName') = 'cindy_mcp_call_tool'
+          THEN json_object('server', json_extract(${body}, '$.input.server'), 'tool', json_extract(${body}, '$.input.tool'),
+            'args', CASE WHEN json_extract(${body}, '$.input.server') = 'cindy_helper'
+              AND json_extract(${body}, '$.input.args.name') = 'buddy_activity'
+              THEN json_object('name', 'buddy_activity',
+                'args', json_object('action', json_extract(${body}, '$.input.args.args.action'))) END)
         ELSE json_object('file_path', json_extract(${body}, '$.input.file_path'),
           'path', json_extract(${body}, '$.input.path'),
           'command', json_extract(${body}, '$.input.command'),
@@ -59,7 +70,8 @@ export function historyOutlineContent(): SQL<string> {
         END)
     WHEN ${messages.role} = 'tool_result'
       AND instr(${body}, 'xdt_') = 0 AND instr(${body}, 'xdt-file:') = 0 AND instr(${body}, 'cindy-media:') = 0
-      -- A send_to_session receipt stays readable: the teammate chat lists the task it started.
+      -- Handoff and dispatch receipts reach the turn footer during paged reads.
+      AND NOT (length(CAST(${body} AS BLOB)) <= 8192 AND instr(${body}, 'dispatchReceipt') > 0 AND instr(${body}, 'sessionId') > 0)
       AND NOT (length(${body}) <= 16384 AND instr(${body}, '"target_session_id"') > 0 AND instr(${body}, '"wake_kind"') > 0)
       THEN json_quote(CASE WHEN instr(${body}, '<tool_use_error>') > 0 OR CASE
         WHEN json_valid(json_extract(${body}, '$')) THEN
@@ -148,6 +160,14 @@ export function withHistoryArtifacts<T extends HistoryMessageSource>(row: T): T 
     const { uuid: _uuid, sdkSessionId: _sdkSessionId, requestId: _requestId,
       replyToClientId, usage: _usage, ...agentMeta } = row.agentMeta as Record<string, unknown>;
     row = { ...row, agentMeta: quiet ? { ...agentMeta, replyToClientId } : agentMeta };
+  }
+  if (row.role === 'tool_result') {
+    const dispatch = readBuddyDispatchReceipt(row.content);
+    if (dispatch) return { ...row, content: {
+      ok: dispatch.disposition === 'accepted',
+      dispatchReceipt: dispatch.disposition,
+      activity: { id: dispatch.id, sessionId: dispatch.sessionId, title: dispatch.title },
+    } };
   }
   if (quiet && row.role === 'tool_result' && !hasVisibleHistoryResult(row.content)) {
     // Only a verdict enters the outline scan budget. Detail reads still return

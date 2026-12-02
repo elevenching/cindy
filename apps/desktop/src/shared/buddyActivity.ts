@@ -5,6 +5,22 @@ export const BUDDY_ACTIVITY_ROW_PREFIX = 'activity:';
 export const BUDDY_ACTIVITY_CHECKPOINT_PREFIX = 'buddy-activity:checkpoint:';
 export const BUDDY_ACTIVITY_DECISION_PREFIX = 'buddy-activity:decision:';
 
+/** Accept only the native dispatch operation. Other buddy tools can mention the
+ * same session without having handed it any work. */
+export function isBuddyDispatchCall(call: { toolName?: string; toolInput?: unknown }): boolean {
+  const name = call.toolName?.replace(/^mcp__/, 'mcp:').replace(/__/g, ':');
+  let value = call.toolInput;
+  if (typeof value === 'string') {
+    try { value = JSON.parse(value); } catch { return false; }
+  }
+  const input = value as { name?: unknown; action?: unknown; server?: unknown; tool?: unknown;
+    args?: { action?: unknown; name?: unknown; args?: { action?: unknown } } } | undefined;
+  return (name === 'mcp:cindy_helper:buddy_activity' && input?.action === 'dispatch')
+    || (name === 'mcp:cindy_helper:call_tool' && input?.name === 'buddy_activity' && input.args?.action === 'dispatch')
+    || (name === 'cindy_mcp_call_tool' && input?.server === 'cindy_helper' && input.tool === 'call_tool'
+      && input.args?.name === 'buddy_activity' && input.args.args?.action === 'dispatch');
+}
+
 export function isBuddyActivityCheckpoint(inputId: string | null | undefined): boolean {
   return inputId?.startsWith(BUDDY_ACTIVITY_CHECKPOINT_PREFIX) === true;
 }

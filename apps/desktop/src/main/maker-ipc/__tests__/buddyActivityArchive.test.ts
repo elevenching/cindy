@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { archiveDeliveredBuddySession } from '../buddyActivityArchive.js';
+import { archiveDeliveredBuddySession, createBuddyArchiveReconciler, type BuddyArchiveProtection } from '../buddyActivityArchive.js';
 
 const native = vi.hoisted(() => ({ patch: vi.fn() }));
 vi.mock('../../localDb/ipc/sessions.js', () => ({ patchSessionMetaInDb: native.patch }));
@@ -19,7 +19,8 @@ function fixture() {
     orcaRole: null, orcaRemoteLead: null, automation: 0, goal: 0, shared: 0, queued: 0, attached: 0,
     botLinked: 0, activeTeam: 0, pendingDecision: 0,
   };
-  let runtime: 'idle' | 'protected' = 'idle';
+  let busy = false;
+  let protection: BuddyArchiveProtection = 'clear';
   native.patch.mockReset().mockImplementation(async (_id, patch, options) => {
     options.beforeWrite();
     row.status = patch.status;
@@ -27,10 +28,11 @@ function fixture() {
   });
   const read = vi.fn(async () => row);
   return {
-    row, read, markPending: () => { runtime = 'protected'; },
+    row, read, markPending: () => { busy = true; },
+    setProtection: (value: BuddyArchiveProtection) => { protection = value; },
     ports: {
       client: { queryOne: read as Parameters<typeof archiveDeliveredBuddySession>[1]['client']['queryOne'] },
-      assertCurrent: () => undefined, runtime: () => runtime, protection: () => false,
+      assertCurrent: () => undefined, busy: () => busy, protection: () => protection,
       restoreQueue: async () => true, isTurnLeaseActive: async () => false, hasBackgroundWork: async () => false,
     },
   };
@@ -38,23 +40,25 @@ function fixture() {
 
 it('archives only the idle, delivered execution through the guarded native path', async () => {
   const f = fixture();
-  expect(await archiveDeliveredBuddySession(request, f.ports)).toBe(true);
+  expect(await archiveDeliveredBuddySession(request, f.ports)).toBe('archived');
   expect(f.row.status).toBe('archived');
   expect(native.patch).toHaveBeenCalledWith(request.sessionId, { status: 'archived' },
     expect.objectContaining({ routeLockHeld: true, idleArchiveCutoff: f.row.lastActivityAt }));
 });
 
 it.each([
-  { queued: 1 },
-  { pendingDecision: 1 },
-  { automation: 1 },
-  { activeTeam: 1 },
-  { botLinked: 1 },
-  { userSendAt: finishedReportAt + 1 },
-])('leaves an execution with protection %o active', async fields => {
+  [{ queued: 1 }, 'deferred'],
+  [{ pendingDecision: 1 }, 'deferred'],
+  [{ automation: 1 }, 'deferred'],
+  [{ activeTeam: 1 }, 'deferred'],
+  [{ lastTurnEndedAt: 0 }, 'deferred'],
+  [{ botLinked: 1 }, 'ineligible'],
+  [{ userSendAt: finishedReportAt + 1 }, 'ineligible'],
+  [{ activeTurnStartedAt: finishedReportAt + 1 }, 'ineligible'],
+])('leaves an execution with protection %o active', async (fields, expected) => {
   const f = fixture();
   Object.assign(f.row, fields);
-  expect(await archiveDeliveredBuddySession(request, f.ports)).toBe(false);
+  expect(await archiveDeliveredBuddySession(request, f.ports)).toBe(expected);
   expect(f.row.status).toBe('active');
   expect(native.patch).not.toHaveBeenCalled();
 });
@@ -67,8 +71,39 @@ it('preserves input received while the archive commits by restoring through the 
     f.row.status = patch.status;
     return f.row;
   });
-  expect(await archiveDeliveredBuddySession(request, f.ports)).toBe(false);
+  expect(await archiveDeliveredBuddySession(request, f.ports)).toBe('ineligible');
   expect(f.row.status).toBe('active');
   expect(native.patch).toHaveBeenLastCalledWith(request.sessionId, { status: 'active' },
     expect.objectContaining({ routeLockHeld: true }));
+});
+
+// Unit: a single held draft at publication used to consume the only closeout
+// attempt. Clearing it must archive via the real guarded writer, without
+// repeating the publication. A deliberate restore keeps the task active.
+it('retries a published execution after its draft protection clears and respects a manual restore', async () => {
+  vi.useFakeTimers();
+  try {
+    const f = fixture();
+    const reconciler = createBuddyArchiveReconciler(
+      item => archiveDeliveredBuddySession(item, f.ports), vi.fn(),
+    );
+    f.setProtection('temporary');
+    reconciler.track(request);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(f.row.status).toBe('active');
+    expect(native.patch).not.toHaveBeenCalled();
+    f.setProtection('clear');
+    reconciler.nudge(request.sessionId);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(f.row.status).toBe('archived');
+
+    f.row.status = 'active';
+    f.setProtection('restored');
+    reconciler.track(request);
+    await vi.runAllTimersAsync();
+    expect(f.row.status).toBe('active');
+    expect(native.patch).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
+  }
 });

@@ -1,8 +1,8 @@
 /**
  * Tasks a teammate started or handed work to in one reply, shown under that reply in the teammate
  * chat: one light chip per task that opens it (2026-11-10). The teammate's tool steps stay folded, so
- * without this the owner had only the reply text to find the task. Read from the `send_to_session`
- * receipts of the turn, not from what the reply says.
+ * without this the owner had only the reply text to find the task. The rows
+ * come from the turn’s handoff and buddy dispatch receipts.
  */
 import { useId, useSyncExternalStore } from 'react';
 import { ChevronDown, ChevronRight, CornerDownLeft, CornerDownRight } from 'lucide-react';
@@ -25,6 +25,8 @@ import { cn } from '@/lib/utils';
 import { buildSessionDeepLink } from '@/lib/deepLink';
 import { toast } from '@/lib/toast';
 import { useSessionLinkTarget } from './SessionLinkChip';
+import { readBuddyDispatchReceipt } from '@cindy/maker-shared/message-window';
+import { isBuddyDispatchCall } from '../../../shared/buddyActivity';
 import { parseSourceSessionTarget } from '@cindy/maker-shared/message-source';
 import { canonicalBotSessionId, useBotProfiles } from '@/features/bots/botStore';
 
@@ -67,21 +69,36 @@ function receiptOf(content: unknown): Record<string, unknown> | null {
 
 /** The tasks one turn started or sent work to, in order, once each. */
 export function collectBotStartedTasks(turn: readonly ChatMessage[]): BotStartedTask[] {
-  const sends = new Set(turn.filter((message) => message.role === 'tool_use' && isSendToSession(message))
-    .map((message) => message.toolUseId).filter((id): id is string => typeof id === 'string'));
+  const calls = new Map<string, 'dispatch' | 'handoff'>();
+  for (const message of turn) {
+    if (message.role !== 'tool_use' || !message.toolUseId) continue;
+    if (isBuddyDispatchCall(message)) calls.set(message.toolUseId, 'dispatch');
+    else if (isSendToSession(message)) calls.set(message.toolUseId, 'handoff');
+  }
   const tasks = new Map<string, BotStartedTask>();
   for (const message of turn) {
-    if (message.role !== 'tool_result' || !message.toolUseId || !sends.has(message.toolUseId)) continue;
-    const receipt = receiptOf(message.content);
-    if (!receipt) continue;
-    const sessionId = receipt.target_session_id as string;
-    const previous = tasks.get(sessionId);
-    tasks.set(sessionId, {
-      sessionId,
-      title: typeof receipt.target_title === 'string' && receipt.target_title.trim()
-        ? receipt.target_title.trim() : previous?.title ?? null,
-      created: previous?.created === true || receipt.wake_kind === 'created' || receipt.wake_kind === 'provisioning',
-    });
+    if (message.role !== 'tool_result' || !message.toolUseId) continue;
+    const kind = calls.get(message.toolUseId);
+    if (kind === 'dispatch') {
+      const receipt = readBuddyDispatchReceipt(message.content);
+      if (!receipt) continue;
+      const previous = tasks.get(receipt.sessionId);
+      tasks.set(receipt.sessionId, {
+        sessionId: receipt.sessionId, title: receipt.title ?? previous?.title ?? null,
+        created: previous?.created ?? false,
+      });
+    } else if (kind === 'handoff') {
+      const receipt = receiptOf(message.content);
+      if (!receipt) continue;
+      const sessionId = receipt.target_session_id as string;
+      const previous = tasks.get(sessionId);
+      tasks.set(sessionId, {
+        sessionId,
+        title: typeof receipt.target_title === 'string' && receipt.target_title.trim()
+          ? receipt.target_title.trim() : previous?.title ?? null,
+        created: previous?.created === true || receipt.wake_kind === 'created' || receipt.wake_kind === 'provisioning',
+      });
+    }
   }
   return [...tasks.values()];
 }
@@ -123,13 +140,13 @@ export function useLinkedTaskTitle(sessionId: string | undefined, hostSessionId:
 }
 
 /** Opens a task this chat refers to, or null where the chat cannot navigate there. */
-export function useOpenLinkedTask(sessionId: string | undefined, hostSessionId: string | undefined): (() => void) | null {
+export function useOpenLinkedTask(sessionId: string | undefined, hostSessionId: string | undefined, checkDispatch = false): (() => void) | null {
   const { t } = useTranslation();
   const target = parseSourceSessionTarget(sessionId);
   // An explicit receipt device wins over the computer hosting the teammate chat.
   const deviceId = target?.deviceId ?? getStickySessionDeviceId(hostSessionId);
   const { openTarget, navigationMode } = useSessionLinkTarget(
-    target ? buildSessionDeepLink(target.sessionId, { deviceId }) : '',
+    target ? buildSessionDeepLink(target.sessionId, { deviceId }) : '', undefined, checkDispatch,
   );
   if (!target || navigationMode === 'sidebar-embedded') return null;
   return () => {
@@ -222,7 +239,7 @@ export const BOT_TASK_PILL_CLASS = 'inline-flex h-7 min-w-0 max-w-full items-cen
 function TaskChip({ task, hostSessionId }: { task: BotStartedTask; hostSessionId?: string }) {
   const { t } = useTranslation();
   const title = useLinkedTaskTitle(task.sessionId, hostSessionId, task.title) || t('chat.botStartedTasks.untitled');
-  const open = useOpenLinkedTask(task.sessionId, hostSessionId);
+  const open = useOpenLinkedTask(task.sessionId, hostSessionId, true);
   const status = useLinkedTaskStatus(task.sessionId, hostSessionId);
   const statusId = useId();
   const content = (
@@ -253,7 +270,7 @@ function TaskChip({ task, hostSessionId }: { task: BotStartedTask; hostSessionId
 function TaskLink({ task, hostSessionId }: { task: BotStartedTask; hostSessionId?: string }) {
   const { t } = useTranslation();
   const title = useLinkedTaskTitle(task.sessionId, hostSessionId, task.title) || t('chat.botStartedTasks.untitled');
-  const open = useOpenLinkedTask(task.sessionId, hostSessionId);
+  const open = useOpenLinkedTask(task.sessionId, hostSessionId, true);
   const label = t(task.created ? 'chat.botStartedTasks.startedOne' : 'chat.botStartedTasks.handedToOne');
   return (
     <div className="flex min-w-0 items-center gap-1.5 text-13 leading-5 text-[var(--text-secondary)]">

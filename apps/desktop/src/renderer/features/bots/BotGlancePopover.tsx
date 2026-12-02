@@ -23,7 +23,7 @@ import { AutomationTimerIcon } from '@/features/cc-agent/sidebar/AutomationTimer
 import { SidebarRightStatusIndicator } from '@/features/cc-agent/sidebar/SidebarRightStatusIndicator';
 import { useActiveSessionPrFollowKeys } from '@/features/scheduler/lib/scheduleSessionBinding';
 import { isBotDispatchedTask, matchesBotDispatchCreator, matchesTaskCreators, useTaskCreatorIndex } from './botFollowScopes';
-import { openDispatchedTaskTab } from '@/features/right-sidebar/lib/openDispatchedTaskTab';
+import { openDispatchedTaskIfKnown } from '@/features/right-sidebar/lib/openDispatchedTaskTab';
 import type { Session } from '@/lib/ccAgent.types';
 import { remoteProjectsStore, useRemoteProjectSessions } from '@/features/device-link/remoteProjectsStore';
 import { refreshRemoteDeviceSessions } from '@/features/device-link/refreshRemoteSessions';
@@ -408,7 +408,8 @@ function subscribeGlanceTaskActivity(notify: () => void): () => void {
 function Activity({ bot, onClose }: { bot: BotChatIdentity; onClose(): void }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
-  const { sessions: local } = useCCSessions({ includeArchived: 'all' });
+  const { sessions: local } = useCCSessions({ includeArchived: 'active' });
+  const { sessions: archived } = useCCSessions({ includeArchived: 'archived' });
   const remote = useRemoteProjectSessions();
   const creators = useTaskCreatorIndex();
   const cloud = useCompanionCloud();
@@ -425,19 +426,22 @@ function Activity({ bot, onClose }: { bot: BotChatIdentity; onClose(): void }) {
         void refreshRemoteDeviceSessions(id, name, { status, coalescingMode: 'weak' });
     }
   }, [hostsKey]);
-  const tasks = useMemo(() => [...local, ...remote]
+  const attributed = useMemo(() => [...new Map([...archived, ...local, ...remote]
+    .map(task => [JSON.stringify([task.deviceLinkDeviceId ?? null, task.id]), task])).values()]
     .filter(task => task.id !== bot.sessionId && task.orcaRole !== 'worker'
       && (task.status === 'active' || task.status === 'archived'))
     .map(task => ({ task, dispatched: matchesBotDispatchCreator(task, bot, key, creators) }))
     .filter(({ task, dispatched }) => dispatched || matchesTaskCreators(task, [key], creators))
-    .sort((a, b) => sessionActivityMs(b.task) - sessionActivityMs(a.task)), [local, remote, creators, key, bot.id, bot.deviceId, bot.sessionId]);
+    .sort((a, b) => sessionActivityMs(b.task) - sessionActivityMs(a.task)), [archived, local, remote, creators, key, bot.id, bot.deviceId, bot.sessionId]);
+  const tasks = useMemo(() => attributed.filter(({ task }) => task.status === 'active'), [attributed]);
+  const archivedTasks = useMemo(() => attributed.filter(({ task }) => task.status === 'archived').slice(0, TASK_LIMIT), [attributed]);
   const hostActivity = useAgentIslandActivityMap();
   // Only promote the current execution state. Keep unrelated store updates
   // (such as streamed details) out of the render and the PR subscription effect.
   const readRunning = () => {
     const localStatus = makerChatStore.getRunningSnapshot();
     return tasks.map(({ task, dispatched }) => {
-      if (!dispatched || task.status !== 'active') return '0';
+      if (!dispatched) return '0';
       if (task.deviceLinkDeviceId) {
         return task.deviceLinkConnectionStatus === 'connected'
           && getRemoteSessionActivity(task.id, task.deviceLinkDeviceId)?.phase === 'running' ? '1' : '0';
@@ -484,16 +488,21 @@ function Activity({ bot, onClose }: { bot: BotChatIdentity; onClose(): void }) {
     return [...unique.values()];
   }, [refs]);
   const [allTasks, toggleTasks] = useToggle();
+  const [showHistory, toggleHistory] = useToggle();
   const openTask = async (task: Session) => {
-    if (isBotDispatchedTask(task, creators)) {
-      onClose();
-      await openDispatchedTaskTab(task.id, task.deviceLinkDeviceId)
-        .catch(() => toast.error(t('bots.glance.openFailed')));
-      return;
-    }
-    if (task.deviceLinkDeviceId) remoteProjectsStore.pinSessionOrigin(task.deviceLinkDeviceId, task.id);
+    const path = window.location.hash;
+    const current = () => path === window.location.hash;
     onClose();
-    navigate(await resolveSessionRoute(task.id));
+    try {
+      if (isBotDispatchedTask(task, creators) && await openDispatchedTaskIfKnown({
+        task, sessionId: task.id, deviceId: task.deviceLinkDeviceId, confirmed: true,
+      }, navigate, current)) return;
+      if (task.deviceLinkDeviceId) remoteProjectsStore.pinSessionOrigin(task.deviceLinkDeviceId, task.id);
+      const route = await resolveSessionRoute(task.id);
+      if (current()) navigate(route);
+    } catch {
+      if (current()) toast.error(t('bots.glance.openFailed'));
+    }
   };
   return <>
     {recentTasks.length > 0 ? <Section label={t('bots.glance.recentTasks')}>
@@ -501,6 +510,11 @@ function Activity({ bot, onClose }: { bot: BotChatIdentity; onClose(): void }) {
         <RecentTask key={`task:${task.deviceLinkDeviceId ?? ''}:${task.id}`} task={task} isRunning={isRunning} onOpen={() => void openTask(task)} />)}
       {recentTasks.length > TASK_PREVIEW ? <FoldRow indent open={allTasks} onClick={toggleTasks} label={t(allTasks ? 'bots.glance.showLess' : 'bots.glance.showMore')} /> : null}
     </Section> : null}
+    {archivedTasks.length > 0 ? <div className="border-t border-[var(--border-default)] px-2 py-1.5">
+      <FoldRow indent={false} open={showHistory} onClick={toggleHistory} label={t('bots.historyTitle')} />
+      {showHistory && archivedTasks.map(({ task }) => <RecentTask key={`task:${task.deviceLinkDeviceId ?? ''}:${task.id}`}
+        task={task} isRunning={false} onOpen={() => void openTask(task)} />)}
+    </div> : null}
     <Outputs sessionId={bot.sessionId ?? ''} botId={bot.id} onClose={onClose} prs={prs} />
   </>;
 }
@@ -510,7 +524,7 @@ function RecentTask({ task, isRunning, onOpen }: { task: Session; isRunning: boo
   const { t } = useTranslation();
   const prRefs = usePrRefsForTarget(task.id, task.deviceLinkDeviceId);
   const followKeys = useActiveSessionPrFollowKeys(task.id, task.deviceLinkDeviceId);
-  const followingPr = (!task.deviceLinkDeviceId || task.deviceLinkConnectionStatus === 'connected') &&
+  const followingPr = task.status === 'active' && (!task.deviceLinkDeviceId || task.deviceLinkConnectionStatus === 'connected') &&
     prRefs.some(ref => followKeys.includes(prStatusKey(ref)));
   // Older teammate routine lanes still read as automatic runs.
   const automatic = task.companion?.role === 'routine' || task.source === 'scheduler';

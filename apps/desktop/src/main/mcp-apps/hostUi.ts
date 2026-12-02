@@ -81,7 +81,7 @@ async function rendererAction(caller: string, input: Record<string, unknown>, si
 }
 
 /** Append only a checked workbench reference. The owning renderer acknowledges the draft write. */
-export async function appendBuildrWorkbenchDraft(sessionId: string, title: string, reference: string, href: string, assertCurrent: () => void) {
+export async function appendBuildrWorkbenchDraft(sessionId: string, title: string, reference: string, href: string, assertCurrent: () => void | Promise<void>) {
   const window = getDeepLinkMainWindow();
   if (!window || window.webContents.isLoading()) throw new Error('HOST_NOT_READY');
   const receipt = await rendererAction(`renderer:${window.webContents.id}`, {

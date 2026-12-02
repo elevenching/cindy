@@ -37,10 +37,17 @@ const unavailable: ArchiveProtection = {
 export function isTaskBusyForArchive(id: string): boolean {
   return !runtime || runtime.busy(id) || isProvisionalSession(id);
 }
-export function isTaskProtectedForBuddyArchive(id: string, finishedReportAt: number): boolean {
+export function taskProtectionForBuddyArchive(id: string, finishedReportAt: number): 'clear' | 'temporary' | 'restored' {
+  if ((taskManagementStore.restoredAt()[id] ?? 0) >= finishedReportAt) return 'restored';
   const protection = platform?.protection() ?? unavailable;
-  return !protection.ready || protection.remoteUnknown || protection.viewed.has(id) || protection.drafts.has(id)
-    || (taskManagementStore.restoredAt()[id] ?? 0) >= finishedReportAt;
+  return !platform?.canRun() || !protection.ready || protection.remoteUnknown || protection.viewed.has(id) || protection.drafts.has(id)
+    ? 'temporary' : 'clear';
+}
+
+/** The renderer's existing protection report is also a wake-up for buddy closeout. */
+let reconsiderBuddyArchives: (() => void) | undefined;
+export function setBuddyArchiveProtectionObserver(observer: () => void): void {
+  reconsiderBuddyArchives = observer;
 }
 export const taskArchiveEngine = createTaskArchiveEngine({
   scope: () => {
@@ -104,6 +111,7 @@ export function refreshTaskArchiveReadiness(): void {
     // Account/database boundaries are not ready for background maintenance.
   }
   scheduler.setReady(ready);
+  if (ready) reconsiderBuddyArchives?.();
 }
 export function requestTaskArchiveCheck(force = true): void {
   refreshTaskArchiveReadiness();

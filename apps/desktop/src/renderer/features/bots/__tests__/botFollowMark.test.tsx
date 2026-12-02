@@ -26,7 +26,7 @@ vi.mock('../botStore', () => ({
 vi.mock('../useRemoteBots', () => ({ useRemoteBots: () => h.remote, useRemoteCindyIds: () => h.cindyIds }));
 
 import { BotFollowMark, useSessionFollowers } from '../BotFollowMark';
-import { __testing, hasRecordedBotDispatch, isBotDispatchedTask, useSessionDelegatingBot, useTaskCreatorIndex, useTaskCreatorOptions, matchesTaskCreators, taskBotKey } from '../botFollowScopes';
+import { __testing, recordedBotDispatchIds, isBotDispatchedTask, useSessionDelegatingBot, useTaskCreatorIndex, useTaskCreatorOptions, matchesTaskCreators, taskBotKey } from '../botFollowScopes';
 import { resetCompanionCloudStoreForTests } from '../companionCloudStore';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 
@@ -354,9 +354,9 @@ it('keeps a cloud-only Cindy selection valid when identity and its home roster a
 // list must wait for the first read and retain its exact device scope.
 it('waits for the shared first scope read before classifying an old Workbench target', async () => {
   followScopes.mockResolvedValueOnce([{ botId: 'bot-1', delegatedSessionIds: ['test-peer::s1'] }]);
-  const remote = hasRecordedBotDispatch('s1', 'test-peer');
-  const local = hasRecordedBotDispatch('s1');
-  await expect(remote).resolves.toBe(true);
-  await expect(local).resolves.toBe(false);
+  const remote = recordedBotDispatchIds('s1', 'test-peer');
+  const local = recordedBotDispatchIds('s1');
+  await expect(remote).resolves.toEqual(['bot-1']);
+  await expect(local).resolves.toEqual([]);
   expect(followScopes).toHaveBeenCalledTimes(1);
 });

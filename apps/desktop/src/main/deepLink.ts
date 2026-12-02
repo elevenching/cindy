@@ -81,6 +81,8 @@ const URL_PREFIX = DEEP_LINK_URL_PREFIX;
 export const OPEN_FOLDER_FLAG = '--open-folder';
 export const OPEN_SHARE_FILE_FLAG = '--open-share-file';
 
+import type { SessionCreatedBy } from '../shared/sessionOrigin.js';
+
 export type DeepLinkPayload =
   | { type: 'chat-invite'; token: string }
   /** 点开的群邀请链接口令残缺或被改动：不带任何链接内容，只让 Renderer 明确告知。 */
@@ -96,7 +98,7 @@ export type DeepLinkPayload =
    * islandEntryId 只由主进程的灵动岛点击写入(URL 解析从不产生它),标识这一次点击,
    * 供 renderer 在导航落地后申请处置被点的那张卡。
    */
-  | { type: 'session'; id: string; deviceId?: string; messageClientId?: string; islandEntryId?: string; taskTab?: 'dispatch' | 'if-dispatched' }
+  | { type: 'session'; id: string; deviceId?: string; messageClientId?: string; islandEntryId?: string; taskTab?: 'dispatch' | 'if-dispatched'; dispatchOrigin?: SessionCreatedBy }
   | { type: 'chat-message'; groupId: string; messageId: string; threadRootId?: string; conversationKind?: 'direct' }
   | { type: 'project'; workingDir: string }
   /**
@@ -575,7 +577,7 @@ export function openMainWindowBillingTopUp(): void {
  */
 export function openMainWindowSession(
   sessionId: string,
-  options?: { focus?: boolean | 'if-active'; islandEntryId?: string; deviceId?: string; messageClientId?: string; taskTab?: 'dispatch' | 'if-dispatched' },
+  options?: { focus?: boolean | 'if-active'; islandEntryId?: string; deviceId?: string; messageClientId?: string; taskTab?: 'dispatch' | 'if-dispatched'; dispatchOrigin?: SessionCreatedBy },
 ): void {
   dispatchDeepLink(
     { type: 'session', id: sessionId,
@@ -583,6 +585,7 @@ export function openMainWindowSession(
       ...(options?.deviceId ? { deviceId: options.deviceId } : {}),
       ...(options?.messageClientId ? { messageClientId: options.messageClientId } : {}),
       ...(options?.taskTab ? { taskTab: options.taskTab } : {}),
+      ...(options?.dispatchOrigin ? { dispatchOrigin: options.dispatchOrigin } : {}),
     },
     options?.focus === 'if-active'
       ? BrowserWindow.getFocusedWindow() !== null

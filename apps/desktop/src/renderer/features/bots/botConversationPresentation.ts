@@ -5,7 +5,8 @@ import { extractToolResultDiagnostics } from '@cindy/maker-shared/tool-result-co
 import { botTaskResultKey, readBotCollaborationMeta } from '@cindy/maker-shared/botCollaboration';
 import { HISTORY_GAP_SPLIT_MS } from '@/lib/historyGap';
 import { collectBotTurnContinuations } from '@cindy/maker-shared/botTimeline';
-import { buddyActivityExecReceiptKind, buddyActivityToolOutcome, isPrivateBuddyActivityProcess } from '../../../shared/buddyActivity';
+import { readBuddyDispatchReceipt } from '@cindy/maker-shared/message-window';
+import { buddyActivityExecReceiptKind, buddyActivityToolOutcome, isBuddyDispatchCall, isPrivateBuddyActivityProcess } from '../../../shared/buddyActivity';
 import type { ChatMessage } from '@/lib/makerChatStore';
 import {
   isCompletedAssistantMessage,
@@ -229,38 +230,12 @@ function asObject(value: unknown): Record<string, unknown> | undefined {
     ? value as Record<string, unknown> : undefined;
 }
 
-function isBuddyDispatchCall(call: ChatMessage): boolean {
-  const name = call.toolName?.replace(/^mcp__/, 'mcp:').replace(/__/g, ':');
-  const input = asObject(call.toolInput);
-  return (name === 'mcp:cindy_helper:call_tool' && input?.name === 'buddy_activity'
-    && asObject(input.args)?.action === 'dispatch')
-    || (name === 'mcp:cindy_helper:buddy_activity' && input?.action === 'dispatch');
-}
-
 function isDispatchToolLookup(call: ChatMessage, output: string | undefined): boolean {
   const input = asObject(call.toolInput);
   const name = call.toolName?.replace(/^mcp__/, 'mcp:').replace(/__/g, ':');
   return ((name === 'cindy_mcp_list_tools' && input?.server === 'cindy_helper' && input.tool === 'call_tool')
     || (name === 'mcp:cindy_helper:list_tools' && input?.name === 'buddy_activity'))
     && extractToolResultDiagnostics(output)?.ok === true;
-}
-
-function dispatchReceipt(value: unknown, depth = 0): 'accepted' | 'duplicate' | undefined {
-  if (depth > 3) return undefined;
-  if (typeof value === 'string') {
-    if (value.length > 8192) return undefined;
-    try { return dispatchReceipt(JSON.parse(value), depth + 1); } catch { return undefined; }
-  }
-  const result = asObject(value);
-  if (Array.isArray(result?.content) && result.content.length === 1) {
-    const block = asObject(result.content[0]);
-    if (block?.type === 'text') return dispatchReceipt(block.text, depth + 1);
-  }
-  const activity = asObject(result?.activity);
-  if (typeof activity?.id !== 'string' || typeof activity.sessionId !== 'string') return undefined;
-  if (result?.ok === true && result.dispatchReceipt === 'accepted') return 'accepted';
-  if (result?.ok === false && result.dispatchReceipt === 'duplicate') return 'duplicate';
-  return undefined;
 }
 
 function buddyDispatchDisclosure(children: readonly RenderItem[]): WorkGroupItem['buddyDispatch'] {
@@ -281,7 +256,7 @@ function buddyDispatchDisclosure(children: readonly RenderItem[]): WorkGroupItem
           hasOtherWork ||= !isDispatchToolLookup(call, output);
           continue;
         }
-        const receipt = dispatchReceipt(output);
+        const receipt = readBuddyDispatchReceipt(output);
         hasDispatch ||= receipt !== undefined || !item.settledIds.has(call.clientId);
         if (receipt === undefined && item.settledIds.has(call.clientId)) {
           const diagnostics = extractToolResultDiagnostics(output);

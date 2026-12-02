@@ -39,7 +39,7 @@ import {
 import { InlineReferenceChip } from './InlineReferenceChip';
 import { QuoteChip } from './QuoteChip';
 import { toast } from '@/lib/toast';
-import { openDispatchedTaskTab } from '@/features/right-sidebar/lib/openDispatchedTaskTab';
+import { openDispatchedTaskIfKnown } from '@/features/right-sidebar/lib/openDispatchedTaskTab';
 import { useLinkContextMenu } from './useLinkContextMenu';
 import { activateInlineLinkFromKeyboard, isSeparateLinkActivation } from './linkInteraction';
 
@@ -59,7 +59,7 @@ function compactMessageLinkLabel(text: string): string {
 }
 
 /** Shared task navigation for chat links and inert plugin-card links. */
-export function useSessionLinkTarget(href: string, dispatchNoticeSessionId?: string) {
+export function useSessionLinkTarget(href: string, dispatchNoticeSessionId?: string, checkDispatch = false) {
   const navigate = useNavigate();
   const localDeviceId = useOptionalAuthDeviceId();
   const navigationMode = useSessionNavigationMode();
@@ -80,13 +80,15 @@ export function useSessionLinkTarget(href: string, dispatchNoticeSessionId?: str
   );
   const openTarget = async (separate: boolean) => {
     if (!target || !sessionId) return;
-    if (!separate && dispatchNoticeSessionId && !messageClientId) {
-      await openDispatchedTaskTab(sessionId, targetDeviceId);
-      return;
-    }
     const navigationRequestVersion = ++navigationRequestVersionRef.current;
     const owner = getDataOwnerGeneration();
-    const active = () => navigationRequestVersionRef.current === navigationRequestVersion && isDataOwnerGenerationCurrent(owner);
+    const path = window.location.hash;
+    const active = () => navigationRequestVersionRef.current === navigationRequestVersion
+      && isDataOwnerGenerationCurrent(owner) && window.location.hash === path;
+    if (!separate && !messageClientId && navigationMode !== 'sidebar-embedded' && (dispatchNoticeSessionId || checkDispatch)) {
+      const deviceId = targetDeviceId ?? getStickySessionDeviceId(sessionId);
+      if (await openDispatchedTaskIfKnown({ sessionId, deviceId, confirmed: Boolean(dispatchNoticeSessionId) }, navigate, active)) return;
+    }
     const resolveTargetRoute = async () => {
       let deviceId = targetDeviceId ?? getStickySessionDeviceId(sessionId);
       if (targetDeviceId) {

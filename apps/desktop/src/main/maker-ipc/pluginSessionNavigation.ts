@@ -4,7 +4,7 @@ import type { Schedule } from '@cindy/maker-scheduler';
 import type { InvokeResultPayload } from '@cindy/device-link';
 import { type HostProjectAliasesSnapshot, projectAliasesForSessionList } from '@cindy/maker-shared/project-alias-sync';
 import { sessionTaskProjectIconDirectory } from '@cindy/maker-shared/worktree-paths';
-import { parseSessionCreatedBy } from '../../shared/sessionOrigin.js';
+import { parseSessionCreatedBy, type SessionCreatedBy } from '../../shared/sessionOrigin.js';
 import { prFollowStatusesForSession } from '../../shared/prFollowStatus.js';
 import type { WorkbenchPullRequest } from './buildrWorkbenchBridge.js';
 import { extractIpcError } from '../../shared/ipcError.js';
@@ -73,18 +73,20 @@ export async function openPluginSession(
 export async function openWorkbenchSession(
   ports: SessionLookupPorts & {
     hasLocalDispatchRecord(sessionId: string): Promise<boolean>;
-    navigate(sessionId: string, deviceId: string, taskTab: 'dispatch' | 'if-dispatched'): void;
+    navigate(sessionId: string, deviceId: string, taskTab: 'dispatch' | 'if-dispatched', origin?: SessionCreatedBy): void;
   },
   sessionId: string,
   device: string | undefined,
   assertAuthorized: () => void,
 ): Promise<void> {
   const target = await readPluginSession(ports, sessionId, device, assertAuthorized);
-  const dispatched = Boolean(parseSessionCreatedBy(target.row.createdBySession)?.botId)
+  const origin = parseSessionCreatedBy(target.row.createdBySession);
+  const dispatched = Boolean(origin?.botId)
     || (target.deviceId === undefined && await ports.hasLocalDispatchRecord(sessionId));
   target.assertCurrent();
   // The renderer also has the account-scoped responsibility/peer roster projections.
-  ports.navigate(sessionId, target.deviceId ?? 'local', dispatched ? 'dispatch' : 'if-dispatched');
+  if (origin?.botId) ports.navigate(sessionId, target.deviceId ?? 'local', 'dispatch', origin);
+  else ports.navigate(sessionId, target.deviceId ?? 'local', dispatched ? 'dispatch' : 'if-dispatched');
 }
 
 export async function workbenchSessionWorkspaceName(

@@ -134,7 +134,8 @@ it('keeps Workbench dispatch placement scoped to the verified session and device
     ok: true, result: { ...session, createdBySession: { kind: 'session', sessionId: 'buddy', botId: 'bot' } },
   });
   await openWorkbenchSession(workbench, session.id, 'remote', () => {});
-  expect(ports.navigate).toHaveBeenLastCalledWith(session.id, 'remote', 'dispatch');
+  expect(ports.navigate).toHaveBeenLastCalledWith(session.id, 'remote', 'dispatch',
+    { kind: 'session', sessionId: 'buddy', botId: 'bot' });
 });
 
 // Unit: an owner switch during the legacy lookup must prevent navigation of

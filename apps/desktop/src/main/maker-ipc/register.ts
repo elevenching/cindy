@@ -70,7 +70,7 @@ import { broadcastBotLinkedProjectsChanged } from './botLinkedProjectStore.js';
 import { onBotRemoteResourceChanged, scheduleBotRemoteResourceChangedForFollowedSession, scheduleBotRemoteResourceChangedForSession } from './botRemoteResourceInvalidation.js';
 import { onBotReadStateChanged } from './botReadStateStore.js';
 import { createBuddyActivityService, isBuddyActivityReturn, listBuddyActivities, noteBuddyActivityInteraction } from './buddyActivity.js';
-import { archiveDeliveredBuddySession } from './buddyActivityArchive.js';
+import { archiveDeliveredBuddySession, createBuddyArchiveReconciler, recoverDeliveredBuddySessions } from './buddyActivityArchive.js';
 import type { BuddyActivityCallback } from '@cindy/mcps';
 import { assertBotTaskCoordination, BotTaskCoordinationChangedError, readBuddyActivityCheckpoint } from './botTaskCoordination.js';
 import { isBuddyActivityCheckpoint } from '../../shared/buddyActivity.js';
@@ -128,7 +128,9 @@ import {
 import { listPluginTargetCandidates, resolvePluginSessionTarget, resolvePluginTargetSession } from './pluginTargetCandidates.js';
 import { assertPluginObservableTask, listPluginObserveTasks } from './pluginObserveTasks.js';
 import { openPluginSession, openWorkbenchSession, readPluginSession, workbenchSessionPullRequests, workbenchSessionWorkspaceName, type SessionLookupPorts } from './pluginSessionNavigation.js';
-import { startBuildrWorkbenchBridge } from './buildrWorkbenchBridge.js';
+import { BUDDY_ACTIVITY_ROW_PREFIX } from '../../shared/buddyActivity.js';
+import { workbenchTaskReferenceFromHref } from '../../shared/buildrWorkbenchReference.js';
+import { appendWorkbenchTaskReference, startBuildrWorkbenchBridge } from './buildrWorkbenchBridge.js';
 import { appendBuildrWorkbenchDraft } from '../mcp-apps/hostUi.js';
 import { selectSessionWithCount, selectSessionsByIds } from '../localDb/sessionQueries.js';
 import { listProjectAliases } from '../localDb/ipc/projectAliasesCore.js';
@@ -353,7 +355,7 @@ import {
   readInputDeliveryClientIds,
   readUnsentInputMutation,
 } from '@cindy/device-link';
-import { and, asc, desc, eq, gte, inArray, isNull, like, lt, ne, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, like, lt, ne, or, sql } from 'drizzle-orm';
 import {
   applyScheduledModelSelection,
   createScheduledModelScope,
@@ -973,7 +975,7 @@ import {
 import { createOrcaWorkerResumeScheduler } from './orcaWorkerResumeScheduler.js';
 import { readClaudeIdleMinutes } from '../maker-host/claude-idle-release-settings.js';
 import { createClaudeIdleReleaseWatcher, createIdleReleaseRuntimeClose, createOrdinaryIdleReleaseTaskCheck, ORDINARY_CLAUDE_TASK_SQL, ORDINARY_CODEX_TASK_SQL, ORDINARY_PLUGIN_ENGINE_TASK_SQL, DEFAULT_CODEX_IDLE_RELEASE_MINUTES, DEFAULT_PLUGIN_ENGINE_IDLE_RELEASE_MINUTES } from './claudeIdleReleaseWatcher.js';
-import { configureTaskArchiveRuntime, isTaskProtectedForBuddyArchive } from '../task-management/service.js';
+import { configureTaskArchiveRuntime, setBuddyArchiveProtectionObserver, taskProtectionForBuddyArchive } from '../task-management/service.js';
 import { hasIdleReleaseQueuedWork, hasPendingIdleReleaseInput as hasPendingIdleReleaseInputFor, hasScheduledIdleReleaseAutoResume } from './idleReleaseInputGates.js';
 import {
   createPiIdleReleaseWatcher,
@@ -14709,38 +14711,46 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     || session.getTurnControlSnapshot().pendingInteractionCount > 0 || buddyActivityPending(session.id);
   const buddySessionHasBackgroundWork = async (session: Session) => Boolean(session.listBackgroundTasks().length
     || getClaudeSessionBackgroundActivity(session.id) || await session.hasLiveBackgroundWork());
+  const buddyArchives = createBuddyArchiveReconciler(async request => {
+    const owner = buddyActivityOwner();
+    const archived = await archiveDeliveredBuddySession(request, {
+      client: owner.client,
+      assertCurrent: owner.assertCurrent,
+      restoreQueue: async sessionId => {
+        await inputCoordinator.ensureQueueRestored(sessionId);
+        return inputCoordinator.isQueueRestored(sessionId);
+      },
+      busy: sessionId => {
+        const execution = maker.getSession(sessionId);
+        return isSessionSharedTaskActive(sessionId) || getPendingInteractionsForSession(sessionId).length > 0
+          || (execution?.getTurnControlSnapshot().pendingInteractionCount ?? 0) > 0
+          || inputCoordinator.isExecutionPaused(sessionId)
+          || inputCoordinator.getQueueControlSnapshot(sessionId).steeringQueueClientIds.length > 0
+          || !!execution?.isTurnRunning() || isSessionInTurn(sessionId) || isSessionTurnPendingCompletion(sessionId)
+          || hasIdleReleaseQueuedWork(inputCoordinator, sessionId) || pendingCredentialSwitchHolder?.has(sessionId) === true;
+      },
+      isTurnLeaseActive: sessionId => sessionTurnLeaseTracker.isTurnActive(sessionId),
+      hasBackgroundWork: async sessionId => {
+        const execution = maker.getSession(sessionId);
+        return Boolean(execution?.listBackgroundTasks().length || getClaudeSessionBackgroundActivity(sessionId)
+          || await execution?.hasLiveBackgroundWork());
+      },
+      protection: taskProtectionForBuddyArchive,
+    });
+    owner.assertCurrent();
+    if (archived === 'archived') owner.notify(request.botId);
+    return archived;
+  }, () => log.warn('Buddy activity execution archive could not finish'));
   const buddyActivityCloseout = (owner: ReturnType<typeof buddyActivityOwner>) =>
     (request: Parameters<typeof archiveDeliveredBuddySession>[0]) => {
-      void archiveDeliveredBuddySession(request, {
-        client: owner.client,
-        assertCurrent: owner.assertCurrent,
-        restoreQueue: async sessionId => {
-          await inputCoordinator.ensureQueueRestored(sessionId);
-          return inputCoordinator.isQueueRestored(sessionId);
-        },
-        runtime: sessionId => {
-          const execution = maker.getSession(sessionId);
-          if (isSessionSharedTaskActive(sessionId) || getPendingInteractionsForSession(sessionId).length > 0
-            || (execution?.getTurnControlSnapshot().pendingInteractionCount ?? 0) > 0
-            || inputCoordinator.hasPendingQueuedWork(sessionId) || inputCoordinator.isExecutionPaused(sessionId)
-            || (inputCoordinator.getQueueControlSnapshot(sessionId).steeringQueueClientIds.length > 0)) return 'protected';
-          if (execution?.isTurnRunning() || isSessionInTurn(sessionId) || isSessionTurnPendingCompletion(sessionId)) return 'settling';
-          return hasIdleReleaseQueuedWork(inputCoordinator, sessionId) || pendingCredentialSwitchHolder?.has(sessionId)
-            ? 'protected' : 'idle';
-        },
-        isTurnLeaseActive: sessionId => sessionTurnLeaseTracker.isTurnActive(sessionId),
-        hasBackgroundWork: async sessionId => {
-          const execution = maker.getSession(sessionId);
-          return Boolean(execution?.listBackgroundTasks().length || getClaudeSessionBackgroundActivity(sessionId)
-            || await execution?.hasLiveBackgroundWork());
-        },
-        protection: isTaskProtectedForBuddyArchive,
-      }).then(archived => {
-        if (archived) owner.notify(request.botId);
-      }).catch(() => log.warn('Buddy activity execution archive could not finish'));
+      owner.assertCurrent();
+      buddyArchives.track(request);
     };
+  setBuddyArchiveProtectionObserver(() => buddyArchives.nudge());
+  onAppSessionInvalidated(() => buddyArchives.clear());
   const buddyReceiptPorts = (owner: ReturnType<typeof buddyActivityOwner>) => ({
     ...owner,
+    closeout: buddyActivityCloseout(owner),
     deviceId: getSelfDeviceId(),
     getHeldTerminalReleaseGuard: async (sessionId: string) => {
       const execution = maker.getSession(sessionId);
@@ -14806,6 +14816,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     return settlement;
   };
   releaseHeldBuddyReceipt = (sessionId) => {
+    buddyArchives.nudge(sessionId);
     const snapshot = heldBuddyOwners.get(sessionId);
     if (!snapshot || releasingBuddyReceipts.has(sessionId) || isAppSessionBoundaryPending()) return;
     if (snapshot !== getCurrentDbClientSnapshot()) {
@@ -14826,9 +14837,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (!snapshot || recoveringBuddyOwner === snapshot || isAppSessionBoundaryPending()) return;
     const owner = buddyActivityOwner();
     recoveringBuddyOwner = snapshot;
-    void buddyActivities.recoverDelivery(buddyReceiptPorts(owner),
-      () => log.warn('Buddy activity delivery could not be recovered')).catch(() => {
-      log.warn('Buddy activity delivery recovery did not finish');
+    void Promise.allSettled([
+      buddyActivities.recoverDelivery(buddyReceiptPorts(owner),
+        () => log.warn('Buddy activity delivery could not be recovered')),
+      recoverDeliveredBuddySessions(owner.client, owner.assertCurrent, buddyActivityCloseout(owner)),
+    ]).then(results => {
+      if (results.some(result => result.status === 'rejected')) log.warn('Buddy activity recovery did not finish');
     }).finally(() => {
       if (recoveringBuddyOwner === snapshot) recoveringBuddyOwner = null;
     });
@@ -17172,7 +17186,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   async function workbenchBuddies(owner: ReturnType<typeof workbenchOwner>, id?: string) {
     const rows = await owner.snapshot.client.drizzle.select({
       id: botProfiles.id, title: botProfiles.displayName, sessionId: sessions.id,
-    }).from(botProfiles).innerJoin(sessions, eq(botProfiles.canonicalSessionId, sessions.id)).where(and(
+    }).from(botProfiles).innerJoin(sessions, eq(botProfiles.canonicalSessionId, sessions.id))
+      .innerJoin(botSessionLinks, and(eq(botSessionLinks.sessionId, sessions.id), eq(botSessionLinks.botId, botProfiles.id),
+        eq(botSessionLinks.role, 'canonical'), isNull(botSessionLinks.archivedAt))).where(and(
       eq(botProfiles.status, 'active'), isNull(botProfiles.hiddenAt), eq(sessions.source, 'bot'),
       eq(sessions.status, 'active'), isNull(sessions.remoteHostId), isNull(sessions.agentDeviceId),
       id ? eq(botProfiles.id, id) : undefined,
@@ -17180,11 +17196,22 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     owner.assertCurrent();
     return rows.filter(row => workbenchBuddyIsLocal(row.id));
   }
+  const listWorkbenchBuddies = async (owner = workbenchOwner()) =>
+    (await workbenchBuddies(owner)).map(({ id, title }) => ({ id, title }));
+  async function appendWorkbenchReference(owner: ReturnType<typeof workbenchOwner>,
+    buddyId: string, title: string, reference: string, href: string) {
+    const [buddy] = await workbenchBuddies(owner, buddyId);
+    if (!buddy) throw new Error('TARGET_UNAVAILABLE');
+    const assertBuddyCurrent = async () => {
+      const [current] = await workbenchBuddies(owner, buddyId);
+      if (current?.sessionId !== buddy.sessionId) throw new Error('TARGET_UNAVAILABLE');
+    };
+    await appendBuildrWorkbenchDraft(buddy.sessionId, title, reference, href, assertBuddyCurrent);
+    owner.assertCurrent();
+    openMainWindowSession(buddy.sessionId);
+  }
   startBuildrWorkbenchBridge({
-    listBuddies: async () => {
-      const rows = await workbenchBuddies(workbenchOwner());
-      return rows.map(({ id, title }) => ({ id, title }));
-    },
+    listBuddies: listWorkbenchBuddies,
     openSession: (sessionId, deviceId) => {
       const owner = workbenchOwner();
       return openWorkbenchSession({
@@ -17197,7 +17224,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             .limit(1);
           return Boolean(dispatch);
         },
-        navigate: (id, device, taskTab) => openMainWindowSession(id, { deviceId: device, taskTab }),
+        navigate: (id, device, taskTab, dispatchOrigin) => openMainWindowSession(id, { deviceId: device, taskTab, dispatchOrigin }),
       }, sessionId, deviceId, owner.assertCurrent);
     },
     describeSessions: async targets => {
@@ -17256,17 +17283,38 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       owner.assertCurrent();
       return result;
     },
-    appendReference: async (buddyId, title, reference, href) => {
+    appendReference: (buddyId, title, reference, href) => appendWorkbenchReference(workbenchOwner(), buddyId, title, reference, href),
+    appendTaskReference: input => {
       const owner = workbenchOwner();
-      const [buddy] = await workbenchBuddies(owner, buddyId);
-      if (!buddy) throw new Error('TARGET_UNAVAILABLE');
-      const assertBuddyCurrent = () => {
-        owner.assertCurrent();
-        if (!workbenchBuddyIsLocal(buddy.id)) throw new Error('TARGET_UNAVAILABLE');
-      };
-      await appendBuildrWorkbenchDraft(buddy.sessionId, title, reference, href, assertBuddyCurrent);
-      assertBuddyCurrent();
-      openMainWindowSession(buddy.sessionId);
+      const { drizzle: db } = owner.snapshot.client;
+      return appendWorkbenchTaskReference(input, {
+        readRegistrar: async ({ sessionId, deviceId }) => {
+          if (deviceId && deviceId !== 'local' && deviceId !== sessionNavigationPorts.selfDeviceId()) return null;
+          const [link] = await db.select({ botId: botSessionLinks.botId })
+            .from(botSessionLinks).innerJoin(sessions, eq(botSessionLinks.sessionId, sessions.id))
+            .where(and(eq(sessions.id, sessionId), eq(sessions.source, 'bot'), ne(sessions.status, 'deleted'),
+              isNull(sessions.remoteHostId), isNull(sessions.agentDeviceId),
+              inArray(botSessionLinks.role, ['canonical', 'history']))).limit(1);
+          owner.assertCurrent();
+          return link?.botId ?? null;
+        },
+        historicalOwners: async reference => {
+          // The stable reference contains the Buildr data-store identity. A task
+          // title, linked project or another task's execution never identifies its registrant.
+          const href = sql`CASE WHEN json_valid(${botDelegations.contextRefsJson}) THEN json_extract(${botDelegations.contextRefsJson}, '$.workbenchUrl') END`;
+          const rows = await db.selectDistinct({ botId: botDelegations.requestingBotId, workbenchUrl: sql<string>`${href}` })
+            .from(botDelegations).innerJoin(botSessionLinks, and(eq(botSessionLinks.sessionId, botDelegations.parentSessionId),
+              eq(botSessionLinks.botId, botDelegations.requestingBotId), inArray(botSessionLinks.role, ['canonical', 'history'])))
+            .where(and(sql`${botDelegations.id} LIKE ${BUDDY_ACTIVITY_ROW_PREFIX + '%'}`,
+              isNotNull(botDelegations.acceptedAt), isNotNull(botDelegations.childSessionId),
+              sql`instr(lower(${href}), ${encodeURIComponent(reference).toLowerCase()}) > 0`));
+          owner.assertCurrent();
+          return [...new Set(rows.filter(row => workbenchTaskReferenceFromHref(row.workbenchUrl) === reference)
+            .map(row => row.botId))];
+        },
+        listBuddies: () => listWorkbenchBuddies(owner),
+        appendReference: (id, title, reference, href) => appendWorkbenchReference(owner, id, title, reference, href),
+      });
     },
   });
   // cindy.companions: changes reach watching plugins as content-free notices (island activity, companion

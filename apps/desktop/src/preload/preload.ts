@@ -1,3 +1,4 @@
+import { parseSessionCreatedBy, type SessionCreatedBy } from '../shared/sessionOrigin';
 import { parseSettingsNavigationTarget, type SettingsNavigationTarget } from '@cindy/maker-shared/settings-navigation';
 import type { HostConnectionState } from '@cindy/maker-shared/host-event-stream';
 import { APP_PREFERENCE_REQUEST, APP_PREFERENCE_REPLY, APP_SETTINGS_CHANGED, type AppPreferenceControlBridge } from '../shared/appPreferenceControl.js';
@@ -4684,7 +4685,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   onDeepLinkNavigate: (
     callback: (
       payload:
-        | { type: 'session'; id: string; deviceId?: string; messageClientId?: string; islandEntryId?: string; taskTab?: 'dispatch' | 'if-dispatched' }
+        | { type: 'session'; id: string; deviceId?: string; messageClientId?: string; islandEntryId?: string; taskTab?: 'dispatch' | 'if-dispatched'; dispatchOrigin?: SessionCreatedBy }
         | { type: 'chat-message'; groupId: string; messageId: string; threadRootId?: string }
         | { type: 'project'; workingDir: string }
         | { type: 'new-session'; workingDir: string }
@@ -4728,15 +4729,18 @@ contextBridge.exposeInMainWorld('electronAPI', {
         deviceId?: unknown;
         islandEntryId?: unknown;
         taskTab?: unknown;
+        dispatchOrigin?: unknown;
         groupId?: unknown;
         messageId?: unknown;
         threadRootId?: unknown;
       };
       if (p.type === 'session' && typeof p.id === 'string' && p.id.length > 0) {
+        const dispatchOrigin = p.taskTab === 'dispatch' ? parseSessionCreatedBy(p.dispatchOrigin) : null;
         callback({
           type: 'session',
           id: p.id,
           ...(p.taskTab === 'dispatch' || p.taskTab === 'if-dispatched' ? { taskTab: p.taskTab } : {}),
+          ...(dispatchOrigin?.botId ? { dispatchOrigin } : {}),
           ...(typeof p.deviceId === 'string' && p.deviceId.length > 0
             ? { deviceId: p.deviceId }
             : {}),
@@ -4828,7 +4832,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // MainLayout mount 和供应商导入唤醒事件共用此入口，take 一次清空。
   // 详见 main/deepLink.ts 的 pending buffer 段。
   takePendingDeepLink: (): Promise<
-    | { type: 'session'; id: string; deviceId?: string; messageClientId?: string; islandEntryId?: string; taskTab?: 'dispatch' | 'if-dispatched' }
+    | { type: 'session'; id: string; deviceId?: string; messageClientId?: string; islandEntryId?: string; taskTab?: 'dispatch' | 'if-dispatched'; dispatchOrigin?: SessionCreatedBy }
         | { type: 'chat-message'; groupId: string; messageId: string; threadRootId?: string }
     | { type: 'project'; workingDir: string }
     | { type: 'new-session'; workingDir: string }

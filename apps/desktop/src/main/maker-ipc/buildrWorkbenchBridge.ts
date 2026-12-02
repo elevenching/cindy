@@ -10,14 +10,25 @@ const pathPrefix = '/buildr-workbench/v1/';
 const bodyLimit = 8192;
 const targetPattern = /^[A-Za-z0-9_.-]{1,256}$/;
 
-type WorkbenchSessionTarget = { sessionId: string; deviceId?: string };
+export type WorkbenchSessionTarget = { sessionId: string; deviceId?: string };
+type WorkbenchBuddy = { id: string; title: string };
+type WorkbenchDraftReference = { title: string; reference: string; href: string };
+export type WorkbenchTaskDraft = WorkbenchDraftReference & {
+  registeredFrom?: WorkbenchSessionTarget;
+  buddyId?: string;
+};
+
+export type WorkbenchTaskDraftResult =
+  | { draftReady: true }
+  | { requiresBuddySelection: true; buddies: WorkbenchBuddy[] };
 export type WorkbenchPullRequest = { url: string; followUpStatus: PrFollowStatus };
 
 export interface BuildrWorkbenchHost {
-  listBuddies(): Promise<{ id: string; title: string }[]>;
+  listBuddies(): Promise<WorkbenchBuddy[]>;
   openSession(sessionId: string, deviceId?: string): Promise<void>;
   describeSessions(targets: WorkbenchSessionTarget[]): Promise<Array<WorkbenchSessionTarget & { available: boolean; workspaceName: string | null; pullRequests?: WorkbenchPullRequest[] }>>;
   appendReference(buddyId: string, title: string, reference: string, href: string): Promise<void>;
+  appendTaskReference(input: WorkbenchTaskDraft): Promise<WorkbenchTaskDraftResult>;
 }
 
 function closeJson(body: unknown, keys: string[]) {
@@ -48,7 +59,38 @@ async function readBody(request: IncomingMessage) {
 }
 
 const expectedErrors = new Set(['INVALID_PARAMS', 'TARGET_UNAVAILABLE', 'REMOTE_UNAVAILABLE', 'PERMISSION_DENIED',
-  'HOST_NOT_READY', 'MCP_APP_DRAFT_UNAVAILABLE', 'MCP_APP_ACTION_CANCELLED', 'MCP_APP_ACTION_TIMEOUT']);
+  'WORKBENCH_REGISTRAR_CHANGED', 'HOST_NOT_READY', 'MCP_APP_DRAFT_UNAVAILABLE', 'MCP_APP_ACTION_CANCELLED', 'MCP_APP_ACTION_TIMEOUT']);
+
+
+function draftReference(input: Record<string, unknown>): WorkbenchDraftReference {
+  const { title, reference, href } = input;
+  if (typeof title !== 'string' || !title.trim() || title.length > 160 || /[\u0000-\u001f\u007f]/u.test(title)
+    || typeof reference !== 'string' || typeof href !== 'string' || href.length > 1024
+    || workbenchTaskReferenceFromHref(href) !== reference) throw new Error('INVALID_PARAMS');
+  return { title, reference, href };
+}
+
+/** Choose only from recorded ownership or a user's explicit fallback selection. */
+export async function appendWorkbenchTaskReference(input: WorkbenchTaskDraft, ports: {
+  readRegistrar(target: WorkbenchSessionTarget): Promise<string | null>;
+  historicalOwners(reference: string): Promise<string[]>;
+  listBuddies(): Promise<WorkbenchBuddy[]>;
+  appendReference(buddyId: string, title: string, reference: string, href: string): Promise<void>;
+}): Promise<WorkbenchTaskDraftResult> {
+  let owner: string | undefined;
+  if (input.registeredFrom) {
+    owner = (await ports.readRegistrar(input.registeredFrom)) ?? undefined;
+    if (!owner) throw new Error('TARGET_UNAVAILABLE');
+  } else {
+    const owners = await ports.historicalOwners(input.reference);
+    if (owners.length === 1) owner = owners[0];
+  }
+  if (owner && input.buddyId && input.buddyId !== owner) throw new Error('WORKBENCH_REGISTRAR_CHANGED');
+  const recipient = owner ?? input.buddyId;
+  if (!recipient) return { requiresBuddySelection: true, buddies: await ports.listBuddies() };
+  await ports.appendReference(recipient, input.title, input.reference, input.href);
+  return { draftReady: true };
+}
 
 
 async function applyAction(host: BuildrWorkbenchHost, request: IncomingMessage) {
@@ -68,13 +110,20 @@ async function applyAction(host: BuildrWorkbenchHost, request: IncomingMessage) 
   }
   if (request.url === pathPrefix + 'draft') {
     const value = closeJson(await readBody(request), ['buddyId', 'title', 'reference', 'href']);
-    const { buddyId, title, reference, href } = value;
-    if (typeof buddyId !== 'string' || !targetPattern.test(buddyId) || typeof title !== 'string' || !title.trim()
-      || title.length > 160 || /[\u0000-\u001f\u007f]/u.test(title)
-      || typeof reference !== 'string' || typeof href !== 'string' || href.length > 1024
-      || workbenchTaskReferenceFromHref(href) !== reference) throw new Error('INVALID_PARAMS');
+    const { buddyId } = value;
+    if (typeof buddyId !== 'string' || !targetPattern.test(buddyId)) throw new Error('INVALID_PARAMS');
+    const { title, reference, href } = draftReference(value);
     await host.appendReference(buddyId, title, reference, href);
     return { draftReady: true };
+  }
+  if (request.url === pathPrefix + 'task-draft') {
+    const value = closeJson(await readBody(request), ['registeredFrom', 'buddyId', 'title', 'reference', 'href']);
+    const { buddyId, registeredFrom } = value;
+    if (buddyId !== undefined && (typeof buddyId !== 'string' || !targetPattern.test(buddyId))) throw new Error('INVALID_PARAMS');
+    return host.appendTaskReference({
+      ...draftReference(value), buddyId,
+      ...(registeredFrom === undefined ? {} : { registeredFrom: sessionTarget(registeredFrom) }),
+    });
   }
   throw new Error('INVALID_PARAMS');
 }
@@ -114,7 +163,7 @@ export function startBuildrWorkbenchBridge(host: BuildrWorkbenchHost) {
     if (!address || typeof address === 'string') return;
     const temporary = descriptor + '.' + process.pid + '.tmp';
     try {
-      writeFileSync(temporary, JSON.stringify({ version: 1, port: address.port, pid: process.pid, token }), { mode: 0o600, flag: 'wx' });
+      writeFileSync(temporary, JSON.stringify({ version: 1, port: address.port, pid: process.pid, token, taskDraft: true }), { mode: 0o600, flag: 'wx' });
       renameSync(temporary, descriptor);
     } catch {
       try { unlinkSync(temporary); } catch { /* This launch did not leave a temporary file. */ }

@@ -282,6 +282,24 @@ describe('SQLite history outline', () => {
     expect(outline('tool_result', `"target_session_id" "wake_kind" ${'x'.repeat(17_000)}`, null, true)).toBe('');
   });
 
+  // DB tier: a saved accepted dispatch needs its action and original identity
+  // on the first paged read, without carrying the full assignment or workbench URL.
+  it('keeps only the native dispatch metadata needed for a private-chat footer', () => {
+    const tool = outline('tool_use', {
+      toolName: 'mcp:cindy_helper:call_tool', toolUseId: 'dispatch',
+      input: { name: 'buddy_activity', args: { action: 'dispatch', message: 'whole assignment' } },
+    });
+    expect(tool.input).toEqual({ name: 'buddy_activity', args: { action: 'dispatch' } });
+    const receipt = { ok: true, dispatchReceipt: 'accepted', activity: {
+      id: 'activity', sessionId: 'original', title: 'Original task', workbenchUrl: 'internal reference',
+    } };
+    const row = withHistoryArtifacts({
+      id: 'receipt', clientId: 'receipt', role: 'tool_result', toolUseId: 'dispatch',
+      content: outline('tool_result', JSON.stringify(receipt), null, true), createdAt: '',
+    });
+    expect(row.content).toEqual({ ...receipt, activity: { id: 'activity', sessionId: 'original', title: 'Original task' } });
+  });
+
   it('keeps document delivery metadata and file suppression without edit bodies', () => {
     const delivery = { toolName: 'cindy_mcp_call_tool', input: { server: 'documents', tool: 'render_pdf', args: { outPath: '/work/report.pdf', htmlPath: '/work/source.html' } } };
     expect(outline('tool_use', delivery)).toEqual(delivery);

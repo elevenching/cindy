@@ -1,5 +1,5 @@
-import { hasRecordedBotDispatch, isBotDispatchedTask, useTaskCreatorIndex } from '@/features/bots/botFollowScopes';
-import { openDispatchedTaskTab } from '@/features/right-sidebar/lib/openDispatchedTaskTab';
+import type { SessionCreatedBy } from '../../../shared/sessionOrigin';
+import { openDispatchedTaskIfKnown } from '@/features/right-sidebar/lib/openDispatchedTaskTab';
 import { collapsedForDraftProjectChange } from '@/features/cc-agent/newMakerDraftRightSidebar';
 import { useRightSidebarMaximizeEscape } from './useRightSidebarMaximizeEscape';
 import { useRememberedPluginMaximize } from './useRememberedPluginMaximize';
@@ -102,8 +102,10 @@ import {
   rememberPluginWindowPlacement,
   removeGlobalTab,
   setActiveGlobalTabId,
+  useActiveGlobalTabId,
   type PluginViewTabState,
 } from '@/features/right-sidebar/globalTabs';
+import { parseDispatchedTaskTabState } from '@/features/right-sidebar/dispatchedTaskTabState';
 import { TabGroupHostProvider, type TabGroupHostValue } from '@/features/right-sidebar/tabGroupHost';
 import { useTabGroupPanes } from '@/features/right-sidebar/tabGroupPanes';
 import { TabDragController } from '@/features/right-sidebar/TabDragController';
@@ -564,7 +566,15 @@ export function MainLayout() {
     [location.pathname, splitGroup.root],
   );
 
-  useTaskArchiveProtection(dataOwnerId, dataOwnerGeneration, visibleSessions);
+  const activeSidebarTabId = useActiveGlobalTabId();
+  const activeSidebarTab = activeSidebarTabId ? findGlobalTab(activeSidebarTabId) : null;
+  const viewedDispatch = !isSettingsRoute && (rsbDetached ? rsbWindow.open : !isRightSidebarCollapsed)
+    && activeSidebarTab?.kind === 'dispatched-task'
+    ? parseDispatchedTaskTabState(activeSidebarTab.state) : null;
+  const viewedDispatchId = viewedDispatch && viewedDispatch.deviceId === null ? viewedDispatch.sessionId : null;
+  const archiveViewedSessions = useMemo(() => viewedDispatchId
+    ? [...new Set([...(typeof visibleSessions === 'string' ? [visibleSessions] : (visibleSessions ?? [])), viewedDispatchId])] : visibleSessions, [visibleSessions, viewedDispatchId]);
+  useTaskArchiveProtection(dataOwnerId, dataOwnerGeneration, archiveViewedSessions);
   const syncAgentIslandVisibleSession = useCallback(() => {
     if (!isAgentIslandSupported()) return;
     if (!document.hasFocus()) return;
@@ -790,12 +800,11 @@ export function MainLayout() {
   // new-session: 右键 "通过 Cindy 打开" 入口。把 workingDir 写进 newMakerDraft
   //              (并清空 extraDirs,旧目录的附加只读引用对新目录无意义),然后
   //              navigate('/cc-agent/new')。NewMakerDraftRoute 订阅 store 自动反映。
-  const taskCreatorIndex = useTaskCreatorIndex();
   const sessionLinkRequest = useRef(0);
   const handleDeepLinkPayload = useCallback(
     (
       payload:
-        | { type: 'session'; id: string; deviceId?: string; messageClientId?: string; islandEntryId?: string; taskTab?: 'dispatch' | 'if-dispatched' }
+        | { type: 'session'; id: string; deviceId?: string; messageClientId?: string; islandEntryId?: string; taskTab?: 'dispatch' | 'if-dispatched'; dispatchOrigin?: SessionCreatedBy }
         | { type: 'chat-message'; groupId: string; messageId: string; threadRootId?: string; conversationKind?: 'direct' }
         | { type: 'project'; workingDir: string }
         | { type: 'new-session'; workingDir: string }
@@ -884,15 +893,14 @@ export function MainLayout() {
         }
         const owner = getDataOwnerGeneration();
         const originalPath = currentPathRef.current;
-        const deviceLinkDeviceId = payload.deviceId === 'local' ? undefined : payload.deviceId;
+        const current = () => isDataOwnerGenerationCurrent(owner) && sessionLinkRequest.current === request
+          && currentPathRef.current === originalPath;
         void (async () => {
-          const dispatched = payload.taskTab === 'dispatch'
-            || isBotDispatchedTask({ id: payload.id, deviceLinkDeviceId, createdBySession: null }, taskCreatorIndex)
-            || await hasRecordedBotDispatch(payload.id, deviceLinkDeviceId);
-          if (!isDataOwnerGenerationCurrent(owner) || sessionLinkRequest.current !== request
-            || currentPathRef.current !== originalPath) return;
-          if (dispatched) await openDispatchedTaskTab(payload.id, payload.deviceId);
-          else openMainTask();
+          const opened = await openDispatchedTaskIfKnown({
+            sessionId: payload.id, deviceId: payload.deviceId,
+            origin: payload.dispatchOrigin, confirmed: payload.taskTab === 'dispatch',
+          }, navigate, current);
+          if (!opened && current()) openMainTask();
         })().catch(() => {
           if (isDataOwnerGenerationCurrent(owner)) toast.error(t('chat.markdownRenderer.openLinkFailed'));
         });
@@ -946,7 +954,7 @@ export function MainLayout() {
         navigate(`/settings?tab=${payload.tab}${connect}${intent}${imGroup}${device}`);
       }
     },
-    [navigate, navigateToSession, openShareImport, t, taskCreatorIndex],
+    [navigate, navigateToSession, openShareImport, t],
   );
   useEffect(
     () =>

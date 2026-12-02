@@ -33,9 +33,38 @@ export function isHistoryDetailTool(name: string): boolean {
     && !/(?:^|:|__)(?:create_worker|create_workers|send_to_worker|ghost_call)$/.test(name);
 }
 
+/** A settled dispatch identifies its original execution in both live and
+ * paged conversation history. A rejected request or a progress report cannot. */
+export function readBuddyDispatchReceipt(content: unknown, depth = 0): {
+  disposition: 'accepted' | 'duplicate'; id: string; sessionId: string; title: string | null;
+} | undefined {
+  if (depth > 4) return undefined;
+  if (typeof content === 'string') {
+    if (content.length > 8192 || !content.includes('dispatchReceipt')) return undefined;
+    try { return readBuddyDispatchReceipt(JSON.parse(content), depth + 1); } catch { return undefined; }
+  }
+  if (Array.isArray(content)) {
+    for (const part of content) {
+      const found = readBuddyDispatchReceipt(part?.text ?? part, depth + 1);
+      if (found) return found;
+    }
+    return undefined;
+  }
+  if (!content || typeof content !== 'object') return undefined;
+  const result = content as Record<string, unknown>;
+  if (Array.isArray(result.content)) return readBuddyDispatchReceipt(result.content, depth + 1);
+  const activity = result.activity as Record<string, unknown> | null | undefined;
+  if (typeof activity?.id !== 'string' || typeof activity.sessionId !== 'string' || !activity.sessionId.trim()) return undefined;
+  const receipt = { id: activity.id, sessionId: activity.sessionId,
+    title: typeof activity.title === 'string' ? activity.title.trim().slice(0, 120) || null : null };
+  if (result.ok === true && result.dispatchReceipt === 'accepted') return { disposition: 'accepted', ...receipt };
+  if (result.ok === false && result.dispatchReceipt === 'duplicate') return { disposition: 'duplicate', ...receipt };
+}
+
 export function hasVisibleHistoryResult(content: unknown): boolean {
   const text = messageContentToPreview(content);
   if (extractPayloadToolResultMedia(text).length > 0 || extractPayloadToolResultFiles(text).length > 0 || extractPayloadToolCardIds(text).length > 0 || /^(?:cindy-media|xdt-file):\/\/\S+$/.test(text.trim())) return true;
+  if (readBuddyDispatchReceipt(content)) return true;
   // Source listings often contain these field names and error markers. Only a
   // real result object can claim a card; ordinary tool errors remain activities.
   try {

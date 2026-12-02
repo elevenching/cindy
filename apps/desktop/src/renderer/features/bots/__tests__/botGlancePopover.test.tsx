@@ -83,8 +83,8 @@ vi.mock('../BotHomeComputerSetting', () => ({
     setError: vi.fn(), setPending: vi.fn(),
   }),
 }));
-vi.mock('../botStore', () => ({ useBotProfiles: () => h.local, useBotUnreadCounts: () => ({}) }));
-vi.mock('../useRemoteBots', () => ({ useRemoteBots: () => h.remote, useRemoteCindyIds: () => new Set<string>() }));
+vi.mock('../botStore', () => ({ hasLoadedBotProfiles: () => true, ensureBotProfilesLoaded: async () => h.local, useBotProfiles: () => h.local, useBotUnreadCounts: () => ({}) }));
+vi.mock('../useRemoteBots', () => ({ readRemoteBots: () => h.remote, useRemoteBots: () => h.remote, useRemoteCindyIds: () => new Set<string>() }));
 vi.mock('@/features/device-link/refreshRemoteSessions', () => ({ refreshRemoteDeviceSessions: async () => 'done' }));
 vi.mock('@/hooks/useCCSessions', () => ({ useCCSessions: () => ({ sessions: h.sessions }) }));
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({
@@ -174,13 +174,15 @@ describe('BotGlanceButton', () => {
     h.refs = [a,b].map((task, i) => ({ id: String(i), sessionId: task.id, owner: 'makecindy', repo: 'cindy', prNumber: 123, lastSeenAt: 2-i }));
     h.statuses.set('github:github.com/makecindy/cindy#123', { ok: true, status: 'merged', title: 'Actual PR title' });
     await openGlance();
-    expect(screen.getAllByTestId('bot-glance-task')).toHaveLength(2);
+    expect(screen.getAllByTestId('bot-glance-task')).toHaveLength(1);
+    expect(screen.queryByText('Session title B')).toBeNull();
     expect(screen.queryByText('Unrelated')).toBeNull();
     expect(screen.getAllByLabelText('bots.glance.unread')).toHaveLength(1);
     expect(screen.getAllByTestId('bot-glance-pr')).toHaveLength(1);
     expect(screen.getByText('Actual PR title')).toBeTruthy();
     fireEvent.click(screen.getByTestId('bot-glance-pr'));
     expect(h.openExternal).toHaveBeenCalledWith('https://github.com/makecindy/cindy/pull/123');
+    fireEvent.click(screen.getByText('bots.historyTitle'));
     fireEvent.click(screen.getByText('Session title B'));
     // A durable legacy dispatch opens its original archived task without changing the buddy chat.
     // Project ownership alone follows the ordinary route (minimum distinct attribution inputs, unit).
@@ -362,7 +364,7 @@ describe('BotGlanceButton', () => {
     const running = () => screen.queryAllByRole('img', { name: 'ccAgent.sidebar.status.running' });
     expect(running()).toHaveLength(1);
     expect(running()[0].closest('button')?.textContent).toBe('headless');
-    expect(h.registerPrConsumer).toHaveBeenCalledTimes(ids.length);
+    expect(h.registerPrConsumer).toHaveBeenCalledTimes(ids.length - 1);
 
     act(() => {
       h.paused.add('headless');
@@ -377,7 +379,7 @@ describe('BotGlanceButton', () => {
 
     act(() => h.localActivityListener?.(hostSnapshots.slice(1)));
     expect(running()).toHaveLength(0);
-    expect(h.registerPrConsumer).toHaveBeenCalledTimes(ids.length);
+    expect(h.registerPrConsumer).toHaveBeenCalledTimes(ids.length - 1);
   });
 
   it('lists Cindy on each computer: this one first, online ones selectable, offline ones folded', async () => {
