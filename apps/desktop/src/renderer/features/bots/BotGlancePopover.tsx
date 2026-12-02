@@ -1,7 +1,7 @@
 /** Partner glance: existing computer controls, attributed tasks and outputs.
  * Task attention and PR state are read-only projections of the ordinary task list stores.
  */
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
 import { Check, ChevronDown, LayoutGrid, Monitor, MessageCircle, GitPullRequest } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -12,18 +12,22 @@ import { FileTypeIcon } from '@/components/ui/file-type-icon';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { AttentionDot } from '@/components/sidebar/AttentionDot';
 import { useSessionAttentionKind } from '@/lib/sessionAttentionStore';
+import { makerChatStore } from '@/lib/makerChatStore';
+import { useAgentIslandActivityMap } from '@/state/agentIslandActivity';
 import { useCCSessions } from '@/hooks/useCCSessions';
 import { usePrActions, usePrRefsForSessions, usePrRefsForTarget, usePrStatuses } from '@/contexts/PrRefsContext';
 import { prStatusKey, sessionPrUrl, type SessionPrRef } from '@cindy/maker-shared';
 import { PR_STATUS_ICON, prStatusColor } from '@/features/cc-agent/gitContextPrVisuals';
 import { sessionActivityMs } from '@/features/cc-agent/lib/dateSessionGrouping';
 import { AutomationTimerIcon } from '@/features/cc-agent/sidebar/AutomationTimerIcon';
+import { SidebarRightStatusIndicator } from '@/features/cc-agent/sidebar/SidebarRightStatusIndicator';
 import { useActiveSessionPrFollowKeys } from '@/features/scheduler/lib/scheduleSessionBinding';
 import { isBotDispatchedTask, matchesBotDispatchCreator, matchesTaskCreators, useTaskCreatorIndex } from './botFollowScopes';
 import { openDispatchedTaskTab } from '@/features/right-sidebar/lib/openDispatchedTaskTab';
 import type { Session } from '@/lib/ccAgent.types';
 import { remoteProjectsStore, useRemoteProjectSessions } from '@/features/device-link/remoteProjectsStore';
 import { refreshRemoteDeviceSessions } from '@/features/device-link/refreshRemoteSessions';
+import { getRemoteSessionActivity, subscribeRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
 import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
 import { resolveSessionRoute } from '@/lib/orcaSessionIdentity';
 import { toast } from '@/lib/toast';
@@ -43,6 +47,7 @@ import { useRemoteBots, useRemoteCindyIds } from './useRemoteBots';
 
 /** 每块先列几条，其余收进「显示更多」。 */
 const TASK_PREVIEW = 5;
+const TASK_LIMIT = 30;
 const OUTPUT_PREVIEW = 3;
 const OUTPUT_LIMIT = 30;
 
@@ -390,6 +395,15 @@ function Outputs({ sessionId, botId, onClose, prs }: { sessionId: string; botId:
   );
 }
 
+function subscribeGlanceTaskActivity(notify: () => void): () => void {
+  const stopLocal = makerChatStore.subscribeAll(notify);
+  const stopRemote = subscribeRemoteSessionActivity(notify);
+  return () => {
+    stopLocal();
+    stopRemote();
+  };
+}
+
 // ---------------------------------------------------------------- 近期任务与 PR。
 function Activity({ bot, onClose }: { bot: BotChatIdentity; onClose(): void }) {
   const { t } = useTranslation();
@@ -413,16 +427,54 @@ function Activity({ bot, onClose }: { bot: BotChatIdentity; onClose(): void }) {
   }, [hostsKey]);
   const tasks = useMemo(() => [...local, ...remote]
     .filter(task => task.id !== bot.sessionId && task.orcaRole !== 'worker'
-      && (task.status === 'active' || task.status === 'archived')
-      && (matchesBotDispatchCreator(task, bot, key, creators) || matchesTaskCreators(task, [key], creators)))
-    .sort((a, b) => sessionActivityMs(b) - sessionActivityMs(a)), [local, remote, creators, key, bot.id, bot.deviceId, bot.sessionId]);
-  const recentTasks = useMemo(() => tasks.slice(0, OUTPUT_LIMIT), [tasks]);
-  const ids = useMemo(() => recentTasks.map(task => task.id), [recentTasks]);
+      && (task.status === 'active' || task.status === 'archived'))
+    .map(task => ({ task, dispatched: matchesBotDispatchCreator(task, bot, key, creators) }))
+    .filter(({ task, dispatched }) => dispatched || matchesTaskCreators(task, [key], creators))
+    .sort((a, b) => sessionActivityMs(b.task) - sessionActivityMs(a.task)), [local, remote, creators, key, bot.id, bot.deviceId, bot.sessionId]);
+  const hostActivity = useAgentIslandActivityMap();
+  // Only promote the current execution state. Keep unrelated store updates
+  // (such as streamed details) out of the render and the PR subscription effect.
+  const readRunning = () => {
+    const localStatus = makerChatStore.getRunningSnapshot();
+    return tasks.map(({ task, dispatched }) => {
+      if (!dispatched || task.status !== 'active') return '0';
+      if (task.deviceLinkDeviceId) {
+        return task.deviceLinkConnectionStatus === 'connected'
+          && getRemoteSessionActivity(task.id, task.deviceLinkDeviceId)?.phase === 'running' ? '1' : '0';
+      }
+
+      const status = localStatus.get(task.id);
+      const phase = hostActivity.get(task.id)?.phase;
+      const waiting = phase === 'needs-interaction' || status?.hasPendingAskUser
+        || status?.hasPendingPermission || status?.hasPendingPlanReview || status?.hasPendingPluginSetup
+        || status?.hasPendingInputHandoff;
+      // The island covers headless dispatches. Queue settlement and recovery can
+      // keep the sidebar busy while the agent is waiting.
+      return (status?.isRunning === true || phase === 'running')
+        && !waiting
+        && !makerChatStore.hasPausedQueue(task.id)
+        && !makerChatStore.hasSessionRecoveryPending(task.id) ? '1' : '0';
+    }).join('');
+  };
+  const runningFlags = useSyncExternalStore(subscribeGlanceTaskActivity, readRunning, readRunning);
+  const recentTasks = useMemo(() => {
+    const running: { task: Session; isRunning: boolean }[] = [];
+    const other: typeof running = [];
+    for (const [index, { task }] of tasks.entries()) {
+      const isRunning = runningFlags[index] === '1';
+      (isRunning ? running : other).push({ task, isRunning });
+    }
+    return [...running, ...other].slice(0, TASK_LIMIT);
+  }, [tasks, runningFlags]);
+  // Visual promotion within the existing set must not re-register PR consumers.
+  const prTargetKey = JSON.stringify(recentTasks.map(({ task }) => [task.id, task.deviceLinkDeviceId ?? null]).sort());
+  const prTargets = useMemo(() => JSON.parse(prTargetKey) as [string, string | null][], [prTargetKey]);
+  const ids = useMemo(() => prTargets.map(([id]) => id), [prTargets]);
   const { registerPrConsumer } = usePrActions();
   useEffect(() => {
-    const stops = recentTasks.map(task => registerPrConsumer(task.id, task.deviceLinkDeviceId));
+    const stops = prTargets.map(([id, deviceId]) => registerPrConsumer(id, deviceId ?? undefined));
     return () => stops.forEach(stop => stop());
-  }, [recentTasks, registerPrConsumer]);
+  }, [prTargets, registerPrConsumer]);
   const refs = usePrRefsForSessions(ids);
   const prs = useMemo(() => {
     const unique = new Map<string, SessionPrRef>();
@@ -445,15 +497,15 @@ function Activity({ bot, onClose }: { bot: BotChatIdentity; onClose(): void }) {
   };
   return <>
     {recentTasks.length > 0 ? <Section label={t('bots.glance.recentTasks')}>
-      {(allTasks ? recentTasks : recentTasks.slice(0, TASK_PREVIEW)).map(task =>
-        <RecentTask key={`task:${task.deviceLinkDeviceId ?? ''}:${task.id}`} task={task} onOpen={() => void openTask(task)} />)}
+      {(allTasks ? recentTasks : recentTasks.slice(0, TASK_PREVIEW)).map(({ task, isRunning }) =>
+        <RecentTask key={`task:${task.deviceLinkDeviceId ?? ''}:${task.id}`} task={task} isRunning={isRunning} onOpen={() => void openTask(task)} />)}
       {recentTasks.length > TASK_PREVIEW ? <FoldRow indent open={allTasks} onClick={toggleTasks} label={t(allTasks ? 'bots.glance.showLess' : 'bots.glance.showMore')} /> : null}
     </Section> : null}
     <Outputs sessionId={bot.sessionId ?? ''} botId={bot.id} onClose={onClose} prs={prs} />
   </>;
 }
 
-function RecentTask({ task, onOpen }: { task: Session; onOpen(): void }) {
+function RecentTask({ task, isRunning, onOpen }: { task: Session; isRunning: boolean; onOpen(): void }) {
   const attention = useSessionAttentionKind(task.id);
   const { t } = useTranslation();
   const prRefs = usePrRefsForTarget(task.id, task.deviceLinkDeviceId);
@@ -468,7 +520,8 @@ function RecentTask({ task, onOpen }: { task: Session; onOpen(): void }) {
       </span>
     : <MessageCircle size={16} />} title={task.title}
     onClick={onOpen}
-    trailing={(followingPr || attention === 'done') ? <>
+    trailing={(isRunning || followingPr || attention === 'done') ? <>
+      {isRunning && <SidebarRightStatusIndicator kind="running" isActive={false} />}
       {followingPr && <span>{t('bots.glance.followingPr')}</span>}
       {attention === 'done' && (
         <span className="flex items-center" role="img" aria-label={t('bots.glance.unread')}><AttentionDot tone="done" /></span>

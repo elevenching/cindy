@@ -12,8 +12,12 @@
  * - tier：unit（jsdom 渲染真实组件，宿主 API 用内存 fake）。
  * - 实测耗时：见 PR（pnpm --dir apps/desktop exec vitest run 本文件）。
  */
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { applyRemoteSessionActivity, clearRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
+import type { SessionStatusInfo } from '@/lib/makerChatStore';
+import { __resetAgentIslandActivityForTests } from '@/state/agentIslandActivity';
+import type { AgentIslandSessionActivity } from '../../../../shared/agentIsland';
 import type { BotChatIdentity } from '../BotSessionContentHeader';
 import { __resetGlobalTabsForTest, getActiveGlobalTabId, getGlobalTabs } from '@/features/right-sidebar/globalTabs';
 
@@ -33,6 +37,12 @@ const h = vi.hoisted(() => ({
   remoteScheduleBindings: new Map<string, Array<Record<string, unknown>>>(),
   statuses: new Map(),
   attention: new Map(),
+  running: new Map<string, Partial<SessionStatusInfo>>(),
+  runningListeners: new Set<() => void>(),
+  localActivityListener: undefined as ((activity: AgentIslandSessionActivity[]) => void) | undefined,
+  paused: new Set<string>(),
+  recovering: new Set<string>(),
+  registerPrConsumer: vi.fn(() => () => undefined),
   scopes: [] as Array<Record<string, unknown>>,
   pin: vi.fn(),
   openExternal: vi.fn(),
@@ -41,15 +51,26 @@ const h = vi.hoisted(() => ({
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
-    t: (key: string, options?: Record<string, unknown>) =>
-      options && 'count' in options ? `${key}:${String(options.count)}` : key,
+    t: (key: string, options?: Record<string, unknown> | string) =>
+      options && typeof options === 'object' && 'count' in options ? `${key}:${String(options.count)}` : key,
     i18n: { language: 'en' },
   }),
 }));
 vi.mock('react-router-dom', () => ({ useNavigate: () => h.navigate }));
 vi.mock('@/lib/toast', () => ({ toast: { info: h.toastInfo, error: h.toastError } }));
 vi.mock('@/lib/orcaSessionIdentity', () => ({ resolveSessionRoute: async (id: string) => `/cc-agent/${id}` }));
-vi.mock('@/lib/makerChatStore', () => ({ makerChatStore: { sendMessage: h.send } }));
+vi.mock('@/lib/makerChatStore', () => ({
+  makerChatStore: {
+    sendMessage: h.send,
+    subscribeAll: (listener: () => void) => {
+      h.runningListeners.add(listener);
+      return () => h.runningListeners.delete(listener);
+    },
+    getRunningSnapshot: () => h.running,
+    hasPausedQueue: (id: string) => h.paused.has(id),
+    hasSessionRecoveryPending: (id: string) => h.recovering.has(id),
+  },
+}));
 vi.mock('@/lib/sessionService', () => ({
   get: async (id: string) => ({ id, model: 'm', effort: 'high', permissionMode: 'auto', workingDir: '/w' }),
 }));
@@ -86,7 +107,7 @@ vi.mock('@/features/scheduler/lib/schedulesStore', () => ({
   schedulesStore: { ensure: async () => h.schedules },
 }));
 vi.mock('@/contexts/PrRefsContext', () => ({
-  usePrActions: () => ({ registerPrConsumer: () => () => undefined }),
+  usePrActions: () => ({ registerPrConsumer: h.registerPrConsumer }),
   usePrRefsForSessions: (ids: string[]) => h.refs.filter(ref => ids.includes(ref.sessionId as string)),
   usePrRefsForTarget: (id: string, deviceId?: string) =>
     h.refs.filter(ref => ref.sessionId === id && ref.deviceId === deviceId),
@@ -103,6 +124,11 @@ const openPath = vi.fn(async () => ({ ok: true }));
 
 beforeEach(() => {
   h.sessions = []; h.remoteSessions = []; h.refs = []; h.scopes = []; h.statuses.clear(); h.attention.clear();
+  h.running = new Map();
+  h.paused.clear();
+  h.recovering.clear();
+  __resetAgentIslandActivityForTests();
+  clearRemoteSessionActivity();
   h.local = [];
   h.remote = [];
   h.delegations = [];
@@ -115,6 +141,12 @@ beforeEach(() => {
     localDb: { bots: { workbench: { followScopes: async () => h.scopes } } },
     maker: { onBotWorkbenchChanged: () => () => undefined },
     deviceLink: { invoke: vi.fn(), onRemotePush: () => () => undefined },
+    agentIsland: {
+      onSessionActivity: (listener: (activity: AgentIslandSessionActivity[]) => void) => {
+        h.localActivityListener = listener;
+        return () => undefined;
+      },
+    },
     openPath,
     openExternal: h.openExternal,
   };
@@ -217,10 +249,135 @@ describe('BotGlanceButton', () => {
     const hasBadge = (title: string) => screen.getByText(title).closest('button')?.textContent?.includes('bots.glance.followingPr');
     expect(hasBadge('Active follow-up')).toBe(true);
     expect(hasBadge('Confirmed peer follow-up')).toBe(true);
+    expect(screen.queryAllByRole('img', { name: 'ccAgent.sidebar.status.running' })).toHaveLength(0);
     for (const title of ['Paused follow-up', 'Stopped follow-up', 'Link only', 'Different PR follow-up',
       'Same ID on Mac mini', 'Offline peer', 'Unverified peer schedule']) {
       expect(hasBadge(title)).toBe(false);
     }
+  });
+
+  // Unit: exercise BotGlanceButton with statuses changing while it is open. An old dispatched task
+  // outside the 30-row cap was lost, and working, blocked, and unrelated tasks looked the same.
+  it('promotes live dispatched tasks before both caps and restores recency as work stops', async () => {
+    const task = (id: string, title: string, updatedAt = '2026-10-29T10:00:00Z') => ({
+      id, title, updatedAt, status: 'active',
+    });
+    const creator = { kind: 'session', sessionId: 's1', botId: 'bot-1' };
+    const remote = (id: string, title: string, deviceId = 'mini', online = true) => ({
+      ...task(id, title, '2026-10-29T08:00:00Z'),
+      deviceLinkDeviceId: deviceId,
+      deviceLinkConnectionStatus: online ? 'connected' : 'disconnected',
+    });
+    const ordinary = Array.from({ length: 30 }, (_, index) => ({
+      ...task(`ordinary-${index}`, `Ordinary ${index}`),
+      projectDir: '/tmp/owners/owner-a/bots/bot-1/workspace',
+      workspaceKind: 'project',
+    }));
+    h.sessions = [
+      ...ordinary,
+      { ...task('permission', 'Awaiting approval', '2026-10-29T09:30:00Z'), createdBySession: creator },
+      { ...task('dispatch', 'Working here', '2026-10-29T09:00:00Z'), createdBySession: creator },
+    ];
+    h.remoteSessions = [
+      remote('dispatch', 'Same ID on another computer', 'phone'),
+      remote('peer', 'Working on Mac mini'),
+      remote('offline', 'Disconnected computer', 'offline', false),
+    ];
+    h.scopes = [
+      { folder: 'bot-1' },
+      { sessionId: 'dispatch', deviceId: 'phone' },
+      { sessionId: 'peer', deviceId: 'mini' },
+      { sessionId: 'offline', deviceId: 'offline' },
+    ];
+    h.running = new Map([
+      ['ordinary-0', { isRunning: true }],
+      ['permission', { isRunning: true, hasPendingPermission: true }],
+      ['dispatch', { isRunning: true }],
+    ]);
+    h.attention.set('dispatch', 'done');
+    h.refs = [{ sessionId: 'dispatch', owner: 'sample', repo: 'project', prNumber: 9, lastSeenAt: 1 }];
+    h.schedules = [{
+      id: 'following', status: 'active', targetSessionId: 'dispatch',
+      prTrigger: { url: 'https://github.com/sample/project/pull/9', change: 'any' },
+    }];
+    applyRemoteSessionActivity('mini', { sessionId: 'peer', phase: 'running' });
+    applyRemoteSessionActivity('offline', { sessionId: 'offline', phase: 'running' });
+
+    await openGlance();
+    const rows = () => screen.getAllByTestId('bot-glance-task');
+    const running = () => screen.queryAllByRole('img', { name: 'ccAgent.sidebar.status.running' })
+      .map(icon => icon.closest('button')?.querySelector('[title]')?.textContent);
+    expect(rows().slice(0, 3).map(row => row.querySelector('[title]')?.textContent)).toEqual([
+      'Working here', 'Working on Mac mini', 'Ordinary 0',
+    ]);
+    expect(rows()).toHaveLength(5);
+    expect(running()).toEqual(['Working here', 'Working on Mac mini']);
+    expect(rows()[0].querySelector('[aria-label="bots.glance.unread"]')).toBeTruthy();
+    expect(rows()[0].textContent).toContain('bots.glance.followingPr');
+    fireEvent.click(screen.getByText('bots.glance.showMore'));
+    expect(rows()).toHaveLength(30);
+    expect(rows()[29].textContent).toBe('Ordinary 27');
+
+    act(() => {
+      h.running = new Map([...h.running].filter(([id]) => id !== 'dispatch'));
+      h.runningListeners.forEach(listener => listener());
+      applyRemoteSessionActivity('mini', { sessionId: 'peer', phase: 'needs-interaction' });
+      applyRemoteSessionActivity('different-computer', { sessionId: 'dispatch', phase: 'running' });
+    });
+    expect(running()).toEqual([]);
+    expect(rows()[0].textContent).toBe('Ordinary 0');
+    expect(rows()[29].textContent).toBe('Ordinary 29');
+  });
+
+  // Unit: the host covers headless work whose renderer snapshot is absent. A stale
+  // busy projection during a pause/recovery or after archiving must not promote the row.
+  it('uses live headless activity without treating paused, recovering or archived tasks as running', async () => {
+    const ids = ['headless', 'paused', 'recovering', 'archived'];
+    h.sessions = ids.map(id => ({
+      id, title: id, status: id === 'archived' ? 'archived' : 'active',
+      createdBySession: { kind: 'session', sessionId: 's1', botId: 'bot-1' },
+    }));
+    h.paused.add('paused');
+    h.recovering.add('recovering');
+    h.running = new Map([
+      ['paused', { isRunning: true }],
+      ['recovering', { isRunning: true }],
+    ]);
+    await openGlance();
+    const hostSnapshots = ids.map(sessionId => ({
+      sessionId,
+      phase: 'running' as const,
+      source: 'live' as const,
+      compactDetail: '',
+      currentActionSummary: null,
+      attention: false,
+      currentTurnActive: true,
+      startedAtMs: null,
+      lastActivityAtMs: null,
+      workflow: null,
+      turnGeneration: null,
+      gracefulStopState: 'none' as const,
+    }));
+    act(() => h.localActivityListener?.(hostSnapshots));
+    const running = () => screen.queryAllByRole('img', { name: 'ccAgent.sidebar.status.running' });
+    expect(running()).toHaveLength(1);
+    expect(running()[0].closest('button')?.textContent).toBe('headless');
+    expect(h.registerPrConsumer).toHaveBeenCalledTimes(ids.length);
+
+    act(() => {
+      h.paused.add('headless');
+      h.runningListeners.forEach(listener => listener());
+    });
+    expect(running()).toHaveLength(0);
+    act(() => {
+      h.paused.delete('headless');
+      h.runningListeners.forEach(listener => listener());
+    });
+    expect(running()).toHaveLength(1);
+
+    act(() => h.localActivityListener?.(hostSnapshots.slice(1)));
+    expect(running()).toHaveLength(0);
+    expect(h.registerPrConsumer).toHaveBeenCalledTimes(ids.length);
   });
 
   it('lists Cindy on each computer: this one first, online ones selectable, offline ones folded', async () => {

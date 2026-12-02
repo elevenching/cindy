@@ -52,8 +52,9 @@ export interface PopoutWindowOption {
 
 interface TabBarProps {
   tabs: TabState[];
-  /** 全局页签(不跟对话):钉在条首,不参与拖拽排序,切任务不变。 */
+  /** 固定插件页签排在条首，派发页签排在任务页签之后。两者都跨任务保留。 */
   pinnedTabs?: TabState[];
+  trailingGlobalTabs?: TabState[];
   activeTabId: string | null;
   sessionId?: string | null;
   onActivate: (id: string) => void;
@@ -106,8 +107,9 @@ interface TabBarProps {
 
 interface TabStripProps {
   tabs: TabState[];
-  /** 全局页签(不跟对话):钉在条首,不参与拖拽排序,切任务不变。 */
+  /** 固定插件页签排在条首，派发页签排在任务页签之后。两者都跨任务保留。 */
   pinnedTabs?: TabState[];
+  trailingGlobalTabs?: TabState[];
   activeTabId: string | null;
   sessionId?: string | null;
   onActivate: (id: string) => void;
@@ -225,6 +227,7 @@ function scrollTabIntoContainerView(container: HTMLElement | null, tab: HTMLElem
 export function TabBar({
   tabs,
   pinnedTabs,
+  trailingGlobalTabs,
   activeTabId,
   sessionId,
   onActivate,
@@ -262,6 +265,7 @@ export function TabBar({
       <TabStrip
         tabs={tabs}
         pinnedTabs={pinnedTabs}
+        trailingGlobalTabs={trailingGlobalTabs}
         activeTabId={activeTabId}
         sessionId={sessionId}
         onActivate={onActivate}
@@ -333,6 +337,7 @@ export function TabBar({
 export function TabStrip({
   tabs,
   pinnedTabs = [],
+  trailingGlobalTabs = [],
   activeTabId,
   sessionId = null,
   onActivate,
@@ -364,8 +369,8 @@ export function TabStrip({
   const [contextMenu, setContextMenu] = useState<{
     pos: { x: number; y: number };
     tabId: string;
-    /** 全局页签:右键只有「关闭」与「在独立窗口中打开」,不提供关闭其他 / 全部。 */
-    pinned: boolean;
+    /** 全局页签须逐个关闭，不参与任务内的「关闭其他 / 全部」。 */
+    global: boolean;
   } | null>(null);
   const closeContextMenu = () => setContextMenu(null);
 
@@ -399,13 +404,37 @@ export function TabStrip({
   // tabs 增删改变 scrollWidth,但不触发容器自身 resize —— 单独驱动一次重算。
   useEffect(() => {
     updateEdgeFade();
-  }, [tabs, updateEdgeFade]);
+  }, [pinnedTabs.length, tabs, trailingGlobalTabs.length, updateEdgeFade]);
   const fadeMaskImage =
     edgeFade.left || edgeFade.right
       ? `linear-gradient(to right, ${
           edgeFade.left ? 'transparent 0, black 24px' : 'black 0'
         }, ${edgeFade.right ? 'black calc(100% - 24px), transparent 100%' : 'black 100%'})`
       : undefined;
+
+  const renderPill = (tab: TabState, placement: 'pinned' | 'session' | 'trailing') => (
+    <TabPill
+      key={tab.id}
+      tab={tab}
+      active={tab.id === activeTabId}
+      pinned={placement === 'pinned'}
+      // 任务页签恢复前派发页签可能已激活；前面的页签出现后再次滚入视口。
+      precedingTabCount={placement === 'trailing' ? pinnedTabs.length + tabs.length : 0}
+      pillVariant={pillVariant}
+      sessionId={sessionId}
+      fallbackLabel={t(labelKeyForTabKind(tab.kind))}
+      t={t}
+      onActivate={() => onActivate(tab.id)}
+      onClose={() => onClose(tab.id)}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        setContextMenu({ pos: { x: e.clientX, y: e.clientY }, tabId: tab.id, global: placement !== 'session' });
+      }}
+      scrollContainerRef={tabsScrollRef}
+      closeAriaLabel={t('rightSidebar.tabs.tabCloseAria')}
+    />
+  );
 
   return (
     <div
@@ -435,7 +464,7 @@ export function TabStrip({
               chrome 风格),chip 用 items-center(与宿主栏其它控件同一中线)。 */}
       <div
         ref={tabsScrollRef}
-        // 钉住的全局页签与可拖拽的任务页签列表并排在同一条横向滚动容器里。
+        // 固定插件、可拖拽的任务页签与派发页签共用横向滚动容器。
         className={cn(
           'flex min-w-0 gap-1 overflow-x-auto scrollbar-hide',
           pillVariant === 'chip' ? 'items-center' : 'items-end',
@@ -460,59 +489,24 @@ export function TabStrip({
               pillVariant === 'chip' ? 'items-center' : 'items-end',
             )}
           >
-            {pinnedTabs.map((tab) => (
-              <TabPill
-                key={tab.id}
-                tab={tab}
-                active={tab.id === activeTabId}
-                pinned
-                pillVariant={pillVariant}
-                sessionId={sessionId}
-                fallbackLabel={t(labelKeyForTabKind(tab.kind))}
-                t={t}
-                onActivate={() => onActivate(tab.id)}
-                onClose={() => onClose(tab.id)}
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  setContextMenu({ pos: { x: e.clientX, y: e.clientY }, tabId: tab.id, pinned: true });
-                }}
-                scrollContainerRef={tabsScrollRef}
-                closeAriaLabel={t('rightSidebar.tabs.tabCloseAria')}
-              />
-            ))}
+            {pinnedTabs.map((tab) => renderPill(tab, 'pinned'))}
           </div>
         )}
-        <SortableList
-          items={tabs}
-          getId={(tab) => tab.id}
-          onReorder={onReorder}
-          reducedMotion={reducedMotion}
-          // 整个 tab 标题区都可拖,靠 fallbackTolerance 区分普通 click 与拖动;
-          // 只有关闭按钮显式 data-no-drag,避免用户想关 tab 时误起拖拽。
-          filter="input, textarea, select, a, [data-no-drag]"
-          className={cn('flex w-max gap-1', pillVariant === 'chip' ? 'items-center' : 'items-end')}
-          rowClassName="right-sidebar-tab-sortable-row shrink-0"
-          renderItem={(tab) => (
-            <TabPill
-              tab={tab}
-              active={tab.id === activeTabId}
-              pillVariant={pillVariant}
-              sessionId={sessionId}
-              fallbackLabel={t(labelKeyForTabKind(tab.kind))}
-              t={t}
-              onActivate={() => onActivate(tab.id)}
-              onClose={() => onClose(tab.id)}
-              onContextMenu={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                setContextMenu({ pos: { x: e.clientX, y: e.clientY }, tabId: tab.id, pinned: false });
-              }}
-              scrollContainerRef={tabsScrollRef}
-              closeAriaLabel={t('rightSidebar.tabs.tabCloseAria')}
-            />
-          )}
-        />
+        {tabs.length > 0 && (
+          <SortableList
+            items={tabs}
+            getId={(tab) => tab.id}
+            onReorder={onReorder}
+            reducedMotion={reducedMotion}
+            // 整个 tab 标题区都可拖,靠 fallbackTolerance 区分普通 click 与拖动;
+            // 只有关闭按钮显式 data-no-drag,避免用户想关 tab 时误起拖拽。
+            filter="input, textarea, select, a, [data-no-drag]"
+            className={cn('flex w-max gap-1', pillVariant === 'chip' ? 'items-center' : 'items-end')}
+            rowClassName="right-sidebar-tab-sortable-row shrink-0"
+            renderItem={(tab) => renderPill(tab, 'session')}
+          />
+        )}
+        {trailingGlobalTabs.map((tab) => renderPill(tab, 'trailing'))}
       </div>
       {/* 「+」按钮 wrapper:scroll 容器外、shrink-0 永远可见。菜单 portal 到 body,
           不被面板 overflow-hidden 切;非 modal,点菜单外的控件照常生效。 */}
@@ -588,7 +582,7 @@ export function TabStrip({
               >
                 {t('rightSidebar.tabs.contextMenu.close')}
               </DropdownMenuItem>
-              {!contextMenu.pinned && (
+              {!contextMenu.global && (
                 <DropdownMenuItem
                   disabled={tabs.length <= 1}
                   onClick={() => {
@@ -601,7 +595,7 @@ export function TabStrip({
                   {t('rightSidebar.tabs.contextMenu.closeOthers')}
                 </DropdownMenuItem>
               )}
-              {!contextMenu.pinned && (
+              {!contextMenu.global && (
                 <DropdownMenuItem
                   onClick={() => {
                     closeContextMenu();
@@ -706,6 +700,7 @@ function TabPill({
   tab,
   active,
   pinned = false,
+  precedingTabCount,
   pillVariant,
   sessionId,
   fallbackLabel,
@@ -718,8 +713,8 @@ function TabPill({
 }: {
   tab: TabState;
   active: boolean;
-  /** Global tab group membership. */
   pinned?: boolean;
+  precedingTabCount: number;
   /** 见 TabStripProps.pillVariant:flush = 贴底三边框 tab,chip = 居中四边框 chip。 */
   pillVariant: 'flush' | 'chip';
   sessionId: string | null;
@@ -745,7 +740,7 @@ function TabPill({
   useEffect(() => {
     if (!active) return;
     scrollTabIntoContainerView(scrollContainerRef.current, pillRef.current);
-  }, [active, scrollContainerRef]);
+  }, [active, precedingTabCount, scrollContainerRef]);
   return (
     <div
       ref={pillRef}

@@ -333,6 +333,7 @@ export function SidebarWindowLayout() {
               canonical: ctx.botOwner.canonical && !ctx.remoteHostId && !ctx.deviceLinkDeviceId }
           : null}>
           <RightSidebarShell
+            detachedSidebar
             onActiveTabChange={setActiveTabId}
             sessionId={sessionId}
             workdir={ctx?.workdir ?? ''}

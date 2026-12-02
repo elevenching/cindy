@@ -104,11 +104,11 @@ const EMPTY_TAB_ID_SET = new Set<string>();
 
 // helpers
 /** 已挂载页签里属于全局页签的那部分:全局页签跨任务存活,任务页签跟任务走。 */
-function selectPinnedTabIds(
+function selectGlobalTabIds(
   tabIds: ReadonlySet<string>,
-  pinnedTabIds: ReadonlySet<string>,
+  globalTabIds: ReadonlySet<string>,
 ): Set<string> {
-  return new Set([...tabIds].filter((tabId) => pinnedTabIds.has(tabId)));
+  return new Set([...tabIds].filter((tabId) => globalTabIds.has(tabId)));
 }
 /**
  * Mac 合并顶栏右端 spacer 宽度，对应 MainLayout 固定唤起按钮：28px 按钮 + 8px 右距。
@@ -175,6 +175,8 @@ interface RightSidebarShellProps {
    * 侧栏宿主权威)。页签全部从桶里消失后 Shell 渲染为空,由 SidebarTabWindowLayout 关窗。
    */
   hostedTabIds?: ReadonlySet<string>;
+  /** 整栏分离时没有边组 pane，在分离窗暂时展示这些组里的派发页签。 */
+  detachedSidebar?: boolean;
   /** 独立窗口形态:右键菜单「合并回侧边栏」作用于被点的页签。 */
   onMergeBackTab?: (tabId: string) => void;
   /** 独立窗口形态:本窗口里经「+」新建的页签(乐观插入那一刻回调),宿主拿去收编。 */
@@ -216,6 +218,7 @@ export function RightSidebarShell({
   isMaximized,
   onDetachTab,
   hostedTabIds,
+  detachedSidebar = false,
   onMergeBackTab,
   onTabCreated,
   onActiveTabChange,
@@ -355,7 +358,7 @@ export function RightSidebarShell({
     () => projectAvailableTabs(bucket.tabs, bucket.activeTabId, tabAvailability),
     [bucket.activeTabId, bucket.tabs, tabAvailability],
   );
-  const allPinnedTabs = useMemo(
+  const availableGlobalTabs = useMemo(
     () => projectAvailableTabs(globalTabs, null, availabilities.global).tabs,
     [availabilities.global, globalTabs],
   );
@@ -364,10 +367,21 @@ export function RightSidebarShell({
     (tabId: string) => soloMode || tabGroupOf(groupAssignments, tabId) === groupId,
     [groupAssignments, groupId, soloMode],
   );
-  const pinnedTabs = useMemo(
-    () => allPinnedTabs.filter((tab) => inGroup(tab.id)),
-    [allPinnedTabs, inGroup],
+  const globalTabsInGroup = useMemo(
+    () => availableGlobalTabs.filter(
+      (tab) => inGroup(tab.id) || (detachedSidebar && tab.kind === 'dispatched-task'),
+    ),
+    [availableGlobalTabs, detachedSidebar, inGroup],
   );
+  const { pinnedTabs, dispatchedTabs } = useMemo(() => {
+    const pinnedTabs: TabState[] = [];
+    const dispatchedTabs: TabState[] = [];
+    for (const tab of globalTabsInGroup) {
+      if (tab.kind === 'dispatched-task') dispatchedTabs.push(tab);
+      else pinnedTabs.push(tab);
+    }
+    return { pinnedTabs, dispatchedTabs };
+  }, [globalTabsInGroup]);
   const sessionTabs = useMemo(
     () => projectedTabs.tabs.filter((tab) => inGroup(tab.id)),
     [inGroup, projectedTabs.tabs],
@@ -379,23 +393,26 @@ export function RightSidebarShell({
     ? tabGroupOf(groupAssignments, firstTaskTab.id)
     : null;
   const keepGlobalPage = passiveGroup !== null &&
-    allPinnedTabs.some((tab) => tabGroupOf(groupAssignments, tab.id) === passiveGroup);
+    availableGlobalTabs.some((tab) => tabGroupOf(groupAssignments, tab.id) === passiveGroup);
   const sessionActiveTabId = keepGlobalPage ? null : projectedTabs.activeTabId;
-  /** 本组可见页签 = 归本组的全局页签(钉在前) + 归本组的当前任务页签。 */
-  const tabs = useMemo(() => [...pinnedTabs, ...sessionTabs], [pinnedTabs, sessionTabs]);
+  // 插件固定在条首；派发页签保留全局归属，按打开顺序排在当前任务页签之后。
+  const tabs = useMemo(
+    () => [...pinnedTabs, ...sessionTabs, ...dispatchedTabs],
+    [pinnedTabs, sessionTabs, dispatchedTabs],
+  );
   // 激活位:用户选中的全局页签优先并跨任务保持;否则是任务自己的激活页签(在本组时);
   // 本组不含任务级激活页签时用组内上次选中的;再没有就落到第一个页签。
   const groupRememberedActiveId = groupActiveVersion;
   const defaultTab = keepGlobalPage && passiveGroup === groupId
-    ? pinnedTabs[0]
-    : sessionTabs[0] ?? pinnedTabs[0];
+    ? globalTabsInGroup[0]
+    : sessionTabs[0] ?? globalTabsInGroup[0];
   // 独立窗口:激活位只在本窗口内存里(不写任务桶、不碰主窗的全局激活位)。
   const [hostedActiveTabId, setHostedActiveTabId] = useState<string | null>(null);
   const activeTabId = soloMode
     ? hostedActiveTabId && tabs.some((tab) => tab.id === hostedActiveTabId)
       ? hostedActiveTabId
       : (tabs.at(-1)?.id ?? null)
-    : activeGlobalTabId && pinnedTabs.some((tab) => tab.id === activeGlobalTabId)
+    : activeGlobalTabId && globalTabsInGroup.some((tab) => tab.id === activeGlobalTabId)
       ? activeGlobalTabId
       : sessionActiveTabId && sessionTabs.some((tab) => tab.id === sessionActiveTabId)
         ? sessionActiveTabId
@@ -414,20 +431,20 @@ export function RightSidebarShell({
     sessionId: string | null;
     tabIds: Set<string>;
   }>(() => ({ sessionId: null, tabIds: new Set() }));
-  const pinnedTabIds = useMemo(() => new Set(pinnedTabs.map((tab) => tab.id)), [pinnedTabs]);
+  const globalTabIds = useMemo(() => new Set(globalTabsInGroup.map((tab) => tab.id)), [globalTabsInGroup]);
   // 全局页签(webview 持有插件的页面状态)一旦挂载就不因任务变化卸载,所以换任务的这一帧
   // 也要保住它们——effect 来不及:它在 commit 之后才把状态换成新任务,而这一帧的 render
   // 已经决定了谁被卸载。任务页签仍按新任务重新计。
   const deferredMountedTabIds = useMemo(() => {
     if (deferredMountState.sessionId === sessionId) return deferredMountState.tabIds;
-    const kept = selectPinnedTabIds(deferredMountState.tabIds, pinnedTabIds);
+    const kept = selectGlobalTabIds(deferredMountState.tabIds, globalTabIds);
     return kept.size > 0 ? kept : EMPTY_TAB_ID_SET;
-  }, [deferredMountState, pinnedTabIds, sessionId]);
+  }, [deferredMountState, globalTabIds, sessionId]);
 
   useEffect(() => {
     setDeferredMountState((previous) => {
       if (previous.sessionId !== sessionId) {
-        const tabIds = selectPinnedTabIds(previous.tabIds, pinnedTabIds);
+        const tabIds = selectGlobalTabIds(previous.tabIds, globalTabIds);
         if (activeTabId) tabIds.add(activeTabId);
         return { sessionId, tabIds };
       }
@@ -436,7 +453,7 @@ export function RightSidebarShell({
       next.add(activeTabId);
       return { sessionId, tabIds: next };
     });
-  }, [activeTabId, pinnedTabIds, sessionId]);
+  }, [activeTabId, globalTabIds, sessionId]);
 
   useEffect(() => {
     if (!bucket.hydrated || !sessionId) return;
@@ -699,7 +716,7 @@ export function RightSidebarShell({
       // 选中本组的任务页签 = 离开本组里的全局页签(别的组里的全局页签不受影响);
       // 任务自己的激活位照常落库。
       const activeGlobal = activeGlobalTabId;
-      if (activeGlobal && pinnedTabs.some((tab) => tab.id === activeGlobal)) {
+      if (activeGlobal && globalTabsInGroup.some((tab) => tab.id === activeGlobal)) {
         setActiveGlobalTabId(null);
       }
       if (!sessionId) return;
@@ -707,12 +724,12 @@ export function RightSidebarShell({
         log.error('handleActivate failed', { sessionId, tabId, err });
       });
     },
-    [activeGlobalTabId, groupId, pinnedTabs, sessionId, soloMode],
+    [activeGlobalTabId, globalTabsInGroup, groupId, sessionId, soloMode],
   );
 
   // 程序打开的任务页签(插件任务页)要露出来:与用户点选同口径离开本组的全局页签。
-  const revealContextRef = useRef({ activeGlobalTabId, inGroup, pinnedTabs, hostedTabIds });
-  revealContextRef.current = { activeGlobalTabId, inGroup, pinnedTabs, hostedTabIds };
+  const revealContextRef = useRef({ activeGlobalTabId, inGroup, globalTabsInGroup, hostedTabIds });
+  revealContextRef.current = { activeGlobalTabId, inGroup, globalTabsInGroup, hostedTabIds };
   useEffect(() => {
     if (!sessionId) return undefined;
     return subscribeRevealSessionTab((targetSessionId, tabId) => {
@@ -726,7 +743,7 @@ export function RightSidebarShell({
       if (!context.inGroup(tabId) || isTabPoppedOut(tabId)) return;
       setGroupActiveTabId(groupId, sessionId, tabId);
       const activeGlobal = context.activeGlobalTabId;
-      if (activeGlobal && context.pinnedTabs.some((tab) => tab.id === activeGlobal)) {
+      if (activeGlobal && context.globalTabsInGroup.some((tab) => tab.id === activeGlobal)) {
         setActiveGlobalTabId(null);
       }
     });
@@ -875,7 +892,7 @@ export function RightSidebarShell({
   // 桶还没水合(contentReady=false)时只挡任务页签:全局页签不依赖任务桶,卸载它等于丢掉插件页面状态。
   const retainedHosts = useRetainedBrowserTabHosts(
     tabs
-      .filter((tab) => contentReady || pinnedTabIds.has(tab.id))
+      .filter((tab) => contentReady || globalTabIds.has(tab.id))
       .filter((tab) => tab.id === activeTabId || deferredMountedTabIds.has(tab.id))
       .map((tab) => ({
         tab, sessionId, workdir, remoteHostId, deviceLinkDeviceId,
@@ -886,8 +903,8 @@ export function RightSidebarShell({
   // 全局页签的 wrapper 在 keyed 列表里排最前、彼此顺序稳定:useRetainedBrowserTabHosts 会把
   // 浏览器页签排到前面,不重排的话 React 为了让位会移动全局页签的 wrapper,断开里面的 webview guest。
   const bodyHosts = [
-    ...retainedHosts.filter((host) => pinnedTabIds.has(host.tab.id)),
-    ...retainedHosts.filter((host) => !pinnedTabIds.has(host.tab.id)),
+    ...retainedHosts.filter((host) => globalTabIds.has(host.tab.id)),
+    ...retainedHosts.filter((host) => !globalTabIds.has(host.tab.id)),
   ];
 
   return (
@@ -949,6 +966,7 @@ export function RightSidebarShell({
           <TabStrip
             tabs={sessionTabs}
             pinnedTabs={pinnedTabs}
+            trailingGlobalTabs={dispatchedTabs}
             activeTabId={activeTabId}
             sessionId={sessionId}
             onActivate={handleActivate}
@@ -1004,6 +1022,7 @@ export function RightSidebarShell({
         <TabBar
           tabs={sessionTabs}
           pinnedTabs={pinnedTabs}
+          trailingGlobalTabs={dispatchedTabs}
           activeTabId={activeTabId}
           sessionId={sessionId}
           onActivate={handleActivate}

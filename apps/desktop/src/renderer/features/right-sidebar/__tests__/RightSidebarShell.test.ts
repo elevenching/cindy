@@ -69,6 +69,7 @@ vi.mock('../lib/rsbBrowserBridge', async () => {
   };
 });
 
+import { openDispatchedTaskTab } from '../lib/openDispatchedTaskTab';
 import { openSubagentsTab } from '../lib/openSubagentsTab';
 import { startSubagentTabDiscovery } from '../../cc-agent/subagentTabDiscovery';
 import { RightSidebarShell } from '../RightSidebarShell';
@@ -98,9 +99,10 @@ import {
   __resetGlobalTabsForTest,
   addGlobalPluginTab,
   getActiveGlobalTabId,
+  getGlobalTabs,
   requestRevealSessionTab,
 } from '../globalTabs';
-import { __resetTabGroupsForTest, getTabGroup } from '../tabGroups';
+import { __resetTabGroupsForTest, getTabGroup, setTabGroup } from '../tabGroups';
 import { toast } from '@/lib/toast';
 import { writePanelCollapsed } from '@/layout/collapsePrefs';
 import { CHROME_ACTIONS_GEOMETRY } from '@/components/layout/chromeActionsGeometry';
@@ -516,6 +518,85 @@ describe('RightSidebarShell empty state', () => {
     await waitFor(() => expect(screen.queryByTestId('right-sidebar-pinned-tabs')).toBeNull());
     expect(screen.getByText('rightSidebar.tabs.empty.title')).toBeTruthy();
     await waitFor(() => expect(onAllTabsClosed).toHaveBeenCalledOnce());
+  });
+
+  // 派发页签曾跟全局插件一起固定在条首。相邻用例只覆盖插件页签或任务页签。
+  // unit: 经统一打开入口加载至少一个固定插件和任务页签，验证新派发页签在末尾、
+  // 活跃页签可见且无图钉，关闭不经过任务桶，重开只恢复原视图。
+  it('appends an unpinned dispatched view after existing tabs and reopens the same execution', async () => {
+    installedGhostsMock.list = [
+      { manifest: { id: 'alpha', name: 'Alpha', panel: { html: 'p.html' } }, enabled: true },
+    ];
+    const plugin = addGlobalPluginTab('alpha')!;
+    let finishRestore!: () => void;
+    const restore = new Promise<void>((resolve) => { finishRestore = resolve; });
+    tabsIpc.list.mockImplementationOnce(async () => {
+      await restore;
+      return {
+        tabs: [{ id: 'tab-files', kind: 'file-browser', state: null }],
+        activeTabId: 'tab-files',
+      };
+    });
+    const active = vi.fn();
+    const { container } = render(createElement(RightSidebarShell, {
+      sessionId: 's1', workdir: '/tmp/repo', remoteHostId: null,
+      isMac: true, unifiedTopbar: true, onActiveTabChange: active,
+    }));
+    await act(() => openDispatchedTaskTab('execution', 'worker'));
+    const task = getGlobalTabs().at(-1)!;
+    const pills = () => [...container.querySelectorAll('[data-tab-pill]')];
+    const ids = () => pills().map((pill) => pill.getAttribute('data-tab-pill'));
+    expect(ids()).toEqual([plugin.id, task.id]);
+    await act(async () => finishRestore());
+    expect(ids()).toEqual([plugin.id, 'tab-files', task.id]);
+    expect(pills()[0].querySelector('[aria-label="rightSidebar.tabs.pinnedAria"]')).not.toBeNull();
+    expect(pills().at(-1)?.querySelector('[aria-label="rightSidebar.tabs.pinnedAria"]')).toBeNull();
+    expect(active).toHaveBeenLastCalledWith(task.id);
+
+    await act(() => openDispatchedTaskTab('second-execution'));
+    const second = getGlobalTabs().at(-1)!;
+    await act(() => openDispatchedTaskTab('execution', 'worker'));
+    expect(ids()).toEqual([plugin.id, 'tab-files', task.id, second.id]);
+    expect(active).toHaveBeenLastCalledWith(task.id);
+
+    fireEvent.click(pills()[2].querySelector('button[aria-label="rightSidebar.tabs.tabCloseAria"]')!);
+    expect(ids()).toEqual([plugin.id, 'tab-files', second.id]);
+    expect(tabsIpc.close).not.toHaveBeenCalled();
+    await act(() => openDispatchedTaskTab('execution', 'worker'));
+    expect(getGlobalTabs().at(-1)).toEqual(task);
+    expect(ids()).toEqual([plugin.id, 'tab-files', second.id, task.id]);
+    expect(active).toHaveBeenLastCalledWith(task.id);
+  });
+
+  // unit: a previously stored dispatch in an edge group remains reachable in its group,
+  // and in the detached whole-sidebar window where edge group panes aren't mounted.
+  it('keeps a restored dispatched view reachable without changing its saved group', async () => {
+    await openDispatchedTaskTab('old-execution');
+    const task = getGlobalTabs()[0];
+    setTabGroup(task.id, 'left');
+    __resetGlobalTabsForTest();
+    __resetTabGroupsForTest();
+
+    const active = vi.fn();
+    const shellProps = { sessionId: null, workdir: '', remoteHostId: null, isMac: true, onActiveTabChange: active };
+    const { container, rerender } = render(createElement(RightSidebarShell, { ...shellProps, groupId: 'left' }));
+    const pill = () => [...container.querySelectorAll('[data-tab-pill]')]
+      .find((element) => element.getAttribute('data-tab-pill') === task.id);
+    await act(() => openDispatchedTaskTab('old-execution'));
+    expect(pill()).toBeDefined();
+    expect(pill()?.querySelector('[aria-label="rightSidebar.tabs.pinnedAria"]')).toBeNull();
+    expect(active).toHaveBeenLastCalledWith(task.id);
+
+    rerender(createElement(RightSidebarShell, { ...shellProps, groupId: 'right', detachedSidebar: true }));
+    expect(pill()).toBeDefined();
+    expect(active).toHaveBeenLastCalledWith(task.id);
+    expect(getTabGroup(task.id)).toBe('left');
+
+    fireEvent.click(pill()!.querySelector('button[aria-label="rightSidebar.tabs.tabCloseAria"]')!);
+    expect(pill()).toBeUndefined();
+    await act(() => openDispatchedTaskTab('old-execution'));
+    expect(pill()).toBeDefined();
+    expect(getTabGroup(task.id)).toBe('left');
   });
 
   // 测试价值
