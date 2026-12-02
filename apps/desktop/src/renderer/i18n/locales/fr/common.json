@@ -12411,6 +12411,10 @@
       "openWorkbench": "Ouvrir l’espace de travail Buildr",
       "openFailed": "Impossible d’ouvrir l’espace de travail",
       "dispatchFailed": "Impossible de démarrer la tâche",
+      "checkpointInterrupted": "La vérification a été interrompue. Ouvre la tâche d’origine pour vérifier le résultat avec ton compagnon.",
+      "checkpointRecipientChanged": "La conversation de destination a changé. Ouvrez la tâche d’origine et demandez à votre partenaire de reprendre la vérification.",
+      "missingReceipt": "La tâche est terminée et reste à vérifier",
+      "missingReceiptAction": "**{{title}}** est terminée et reste à vérifier. Ouvrez la tâche pour examiner les preuves ou demandez à votre partenaire de faire le suivi. [Ouvrir la tâche]({{taskLink}})",
       "decisionMessage": "**{{title}}** nécessite votre intervention. [Ouvrir la tâche]({{taskLink}})",
       "phase": {
         "queued": "En attente",

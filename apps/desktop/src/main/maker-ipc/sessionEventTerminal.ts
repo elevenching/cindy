@@ -64,6 +64,9 @@ export interface FinishSessionTerminalEventDeps {
   readonly saveRemoteNativeHistory?: (sessionId: string, data: unknown, anchor: string, persisted: Promise<unknown>) => void;
   readonly sessionListActivityTracker: SessionListActivityTracker;
   readonly onPluginTaskTerminal?: (sessionId: string, execution: { instanceId: string; generation: number }, outcome: 'completed' | 'failed' | 'cancelled' | 'interrupted', outputMessageId?: string, inputClientIds?: string[]) => void;
+  readonly onBuddyReceiptTerminal?: (session: Session, receipt: NonNullable<PreparedSessionEvent['buddyReceiptInput']>,
+    outcome: 'completed' | 'failed' | 'cancelled' | 'interrupted', outputId: string | undefined,
+    persisted: Promise<unknown>) => Promise<unknown> | undefined;
   readonly onSuccessfulProductTurn?: (
     sessionId: string,
     owner?: ProductTurnFailureOwner,
@@ -142,7 +145,7 @@ export interface FinishSessionTerminalEventDeps {
     event: AgentEvent,
   ) => void;
   readonly log: Pick<ReturnType<typeof createLogger>, 'warn'>;
-  readonly markTurnEndedAfterPersistDrain: (sessionId: string, event: AgentEvent) => void;
+  readonly markTurnEndedAfterPersistDrain: (sessionId: string, event: AgentEvent, receipt?: Promise<unknown>) => void;
   readonly turnModelPromiseBySession: Map<string, Promise<string>>;
   readonly workerTurnStartSequencer: Pick<
     ReturnType<typeof createWorkerTurnStartSequencer>,
@@ -493,7 +496,7 @@ export function finishSessionTerminalEvent(
       );
     }
     if (!isContinuationBoundary) {
-      deps.markTurnEndedAfterPersistDrain(session.id, event);
+      if (!prepared.buddyReceiptInput) deps.markTurnEndedAfterPersistDrain(session.id, event);
       if (event.type === 'done' && event.source === 'pi' && turnBoundaryAssistantPersistId) {
         deps.saveRemoteNativeHistory?.(session.id, event.data, turnBoundaryAssistantPersistId, drainPersistQueue());
       }
@@ -635,6 +638,7 @@ export function finishSessionTerminalEvent(
         );
       }
     }
+    let buddyReceiptBarrier: Promise<unknown> | undefined;
     if (!skipWorkerTerminal) {
       // Capture before queue-drain microtasks can promote the follow-up turn.
       // Recovery-owned terminals are settled by their owner (deferred auth /
@@ -646,6 +650,12 @@ export function finishSessionTerminalEvent(
         const outcome = !isTerminalTurnErrorEvent(event)
           && (nativeStatus === 'cancelled' || nativeStatus === 'interrupted')
           ? nativeStatus : unsuccessfulBoundary ? 'failed' : 'completed';
+        if (prepared.buddyReceiptInput && event.turnScope !== 'background' && !isPlannedUpgradeClose
+          && !isRemoteAuthRetry && !isGatewayProxyTokenRecovery
+          && (event.data as { silentStop?: boolean } | null)?.silentStop !== true) {
+          buddyReceiptBarrier = deps.onBuddyReceiptTerminal?.(session, prepared.buddyReceiptInput, outcome,
+            turnBoundaryAssistantPersistId ?? undefined, drainPersistQueue());
+        }
         // Settle the precise native outcome before generic unsuccessful-turn
         // bookkeeping can enqueue its fallback failure for the same execution.
         deps.onPluginTaskTerminal?.(session.id, {
@@ -691,6 +701,9 @@ export function finishSessionTerminalEvent(
           }
         })();
       }
+    }
+    if (!isContinuationBoundary && prepared.buddyReceiptInput) {
+      deps.markTurnEndedAfterPersistDrain(session.id, event, buddyReceiptBarrier);
     }
   }
   return { turnAssistantPersistId };

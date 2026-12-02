@@ -989,6 +989,7 @@ import {
   registerMakerIpc as registerMakerCoreIpc,
   registerComputerUseIpc,
   restoreOrcaRemoteWorkersForCurrentOwner,
+  recoverBuddyActivityDeliveryForCurrentOwner,
   stopOrcaRemoteWorkersForOwnerBoundary,
   isSessionTurnPendingCompletion,
   isSessionInTurn,
@@ -11095,6 +11096,7 @@ app.on('ready', async () => {
       }
       checkDatabaseSizeWarningAtStartup();
       void restoreOrcaRemoteWorkersForCurrentOwner();
+      recoverBuddyActivityDeliveryForCurrentOwner();
       startReadyWorktreeMaintenance();
       // An Agent-approved update restarted the app: write its outcome back to the task.
       void deliverPendingAgentAppUpdateResult();

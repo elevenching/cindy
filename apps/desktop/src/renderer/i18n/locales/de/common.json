@@ -12319,6 +12319,10 @@
       "openWorkbench": "Buildr-Arbeitsbereich öffnen",
       "openFailed": "Arbeitsbereich konnte nicht geöffnet werden",
       "dispatchFailed": "Aufgabe konnte nicht gestartet werden",
+      "checkpointInterrupted": "Die Prüfung wurde unterbrochen. Öffne die ursprüngliche Aufgabe und prüfe das Ergebnis mit deinem Begleiter.",
+      "checkpointRecipientChanged": "Der bisherige Chat hat sich geändert. Öffne die ursprüngliche Aufgabe und bitte deinen Begleiter, die Prüfung zu übernehmen.",
+      "missingReceipt": "Aufgabe beendet, Ergebnis noch zu prüfen",
+      "missingReceiptAction": "**{{title}}** ist beendet. Das Ergebnis muss noch geprüft werden. Öffne die Aufgabe, um die Nachweise zu prüfen, oder bitte deinen Partner, nachzufassen. [Aufgabe öffnen]({{taskLink}})",
       "decisionMessage": "**{{title}}** benötigt deine Eingabe. [Aufgabe öffnen]({{taskLink}})",
       "phase": {
         "queued": "In Warteschlange",

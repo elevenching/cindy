@@ -193,6 +193,8 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
     onUserMessagePersistenceFailed: (id, item, options) => {
       ctx.afterSnapshot(id, () => ctx.attachmentOwnership.markPersistenceFailed(id, item.clientId, options));
     },
+    // Buddy activity coordination is currently assembled by the local Desktop.
+    reconcileBuddyCheckpoint: undefined,
     // Desktop register.ts (AgentInputCoordinator hooks): after the user row is durable
     // and before vendor dispatch, open the turn change record, then the Git baseline.
     beforeDispatchUserTurn: (id, item, signal) => {

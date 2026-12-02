@@ -1,7 +1,7 @@
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { assertBotTaskCoordination, readBotTaskCoordination } from '../botTaskCoordination';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { assertBotTaskCoordination, readBuddyActivityCheckpoint, readBotTaskCoordination } from '../botTaskCoordination';
 import { buildMakerUserMessage, sanitizeQueuedMessageForPersistence, type AgentInputQueuedMessage } from '../../../shared/agentInputQueue';
 import { redactMessageOriginForSharedGuest, redactQueueItemForSharedGuest } from '../../device-link/sharedTaskMessageOrigin';
 import { rebuildSessionQueueItem } from '../sessionControlService';
@@ -16,14 +16,14 @@ beforeEach(() => {
   db = new Database(':memory:');
   h.db = drizzle(db);
   db.exec(`
-    CREATE TABLE bot_delegations (id TEXT, child_session_id TEXT, requesting_bot_id TEXT, parent_session_id TEXT, run_sequence INTEGER);
+    CREATE TABLE bot_delegations (id TEXT, child_session_id TEXT, requesting_bot_id TEXT, parent_session_id TEXT, run_sequence INTEGER, context_refs_json TEXT, accepted_at INTEGER, status TEXT, completion_delivered_at INTEGER);
     CREATE TABLE bot_profiles (id TEXT, canonical_session_id TEXT, status TEXT);
     CREATE TABLE bot_session_links (bot_id TEXT, session_id TEXT, role TEXT, archived_at INTEGER);
-    CREATE TABLE sessions (id TEXT, status TEXT);
-    INSERT INTO bot_delegations VALUES ('delegation', 'child', 'bot', 'parent', 2);
+    CREATE TABLE sessions (id TEXT, status TEXT, source TEXT, remote_host_id TEXT, agent_device_id TEXT);
+    INSERT INTO bot_delegations (id, child_session_id, requesting_bot_id, parent_session_id, run_sequence) VALUES ('delegation', 'child', 'bot', 'parent', 2);
     INSERT INTO bot_profiles VALUES ('bot', 'parent', 'active');
     INSERT INTO bot_session_links VALUES ('bot', 'parent', 'canonical', NULL);
-    INSERT INTO sessions VALUES ('child', 'active');
+    INSERT INTO sessions (id, status) VALUES ('child', 'active');
   `);
 });
 afterEach(() => db.close());
@@ -80,4 +80,63 @@ it('retains hidden persistence and routing when the sending task edits its queue
   expect(edited.persistedContent).toBe('[UI_ACTION_TRIGGER]' + formatForwardedRequest({ userText: null }, 'Updated agreement'));
   expect(edited.botTaskCoordination).toEqual(receipt);
   expect(buildMakerUserMessage(edited)).toMatchObject({ content: expect.stringContaining('Updated agreement') });
+});
+
+// Unit DB fixture for the revision-15-after-revision-16 incident: the normal queue
+// dispatch predicate must prove delivery for the exact activity, execution and
+// recipient. A version mismatch alone cannot distinguish delivery from migration.
+describe('covered buddy activity checkpoint', () => {
+  const input = { delegationId: 'activity:work', senderSessionId: 'child', runSequence: 15 };
+  const clientId = 'buddy-activity:checkpoint:work:15';
+  const covered = (target = 'parent', client = clientId, coordination = input) =>
+    readBuddyActivityCheckpoint(h.db as unknown as Parameters<typeof readBuddyActivityCheckpoint>[0],
+      target, client, coordination);
+
+  beforeEach(() => {
+    const context = JSON.stringify({ version: 1, phase: 'completed',
+      publication: { sessionId: 'parent', sourceRevision: 15 } });
+    db.prepare(`INSERT INTO bot_delegations VALUES ('activity:work', 'child', 'bot', 'parent', 16, ?, 1, 'completed', 2)`).run(context);
+    db.exec(`
+      UPDATE sessions SET status = 'archived' WHERE id = 'child';
+      INSERT INTO sessions (id, status, source) VALUES ('parent', 'active', 'bot');
+    `);
+  });
+
+  it('settles a delivered match even after its exact execution is archived and keeps a parallel receipt live', async () => {
+    db.exec(`
+      INSERT INTO sessions (id, status) VALUES ('parallel-child', 'active');
+      INSERT INTO bot_delegations VALUES ('activity:parallel', 'parallel-child', 'bot', 'parent', 15, '{"version":1,"phase":"reviewing"}', 1, 'waiting', NULL);
+    `);
+    await expect(covered()).resolves.toBe('covered');
+    const parallel = { delegationId: 'activity:parallel', senderSessionId: 'parallel-child', runSequence: 15 };
+    await expect(covered('parent', 'buddy-activity:checkpoint:parallel:15', parallel)).resolves.toBe('ready');
+    await expect(assertBotTaskCoordination('parent', parallel)).resolves.toBeUndefined();
+    await expect(covered('parent', clientId, { ...input, senderSessionId: 'parallel-child' })).resolves.toBeUndefined();
+    await expect(covered('parent', 'buddy-activity:checkpoint:parallel:15')).resolves.toBeUndefined();
+  });
+
+  it('settles only the revision identified by a durable continuation accepted from the same recipient', async () => {
+    db.exec(`
+      UPDATE sessions SET status = 'active' WHERE id = 'child';
+      UPDATE bot_delegations SET completion_delivered_at = NULL, status = 'running',
+        context_refs_json = '{"version":1,"phase":"retrying","assignmentInputId":"buddy-activity:continue:work:15","assignmentSenderId":"parent"}'
+        WHERE id = 'activity:work';
+    `);
+    await expect(covered()).resolves.toBe('covered');
+    await expect(covered('parent', 'buddy-activity:checkpoint:work:14', { ...input, runSequence: 14 })).resolves.toBeUndefined();
+    db.exec("UPDATE bot_delegations SET context_refs_json = json_set(context_refs_json, '$.assignmentSenderId', 'replacement') WHERE id = 'activity:work'");
+    await expect(covered()).resolves.toBeUndefined();
+  });
+
+  it.each([
+    "UPDATE bot_profiles SET canonical_session_id = 'replacement'",
+    "UPDATE bot_session_links SET role = 'history'",
+    "UPDATE sessions SET remote_host_id = 'remote' WHERE id = 'parent'",
+    "UPDATE bot_delegations SET completion_delivered_at = NULL WHERE id = 'activity:work'",
+    "UPDATE bot_delegations SET context_refs_json = json_set(context_refs_json, '$.publication.sessionId', 'replacement') WHERE id = 'activity:work'",
+  ])('does not treat a changed or unconfirmed relationship as covered: %s', async sql => {
+    db.exec(sql);
+    await expect(covered()).resolves.toBeUndefined();
+    await expect(assertBotTaskCoordination('parent', input)).rejects.toThrow('changed');
+  });
 });

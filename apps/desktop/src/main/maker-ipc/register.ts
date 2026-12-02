@@ -72,7 +72,8 @@ import { onBotReadStateChanged } from './botReadStateStore.js';
 import { createBuddyActivityService, isBuddyActivityReturn, listBuddyActivities, noteBuddyActivityInteraction } from './buddyActivity.js';
 import { archiveDeliveredBuddySession } from './buddyActivityArchive.js';
 import type { BuddyActivityCallback } from '@cindy/mcps';
-import { assertBotTaskCoordination } from './botTaskCoordination.js';
+import { assertBotTaskCoordination, BotTaskCoordinationChangedError, readBuddyActivityCheckpoint } from './botTaskCoordination.js';
+import { isBuddyActivityCheckpoint } from '../../shared/buddyActivity.js';
 import type { BotTaskCoordination } from '../../shared/botTaskCoordination.js';
 import { openSession, setSessionOpeningModelAdmission } from '../localDb/sessionOpening.js';
 import type { OrcaMcpDeps } from '@cindy/mcps';
@@ -2891,8 +2892,10 @@ export function broadcastSessionCreated(sessionId: string): void {
 function markTurnEndedAfterPersistDrain(
   sessionId: string,
   event?: Parameters<typeof markSessionTurnEndedAfterBarrier>[2],
+  receipt?: Promise<unknown>,
 ): void {
-  markSessionTurnEndedAfterBarrier(sessionId, drainPersistQueue(), event);
+  const barrier = drainPersistQueue();
+  markSessionTurnEndedAfterBarrier(sessionId, receipt ? Promise.all([barrier, receipt]) : barrier, event, !!receipt);
 }
 
 // ─── Orca collab service holder ───────────────────────────────────────────
@@ -3592,6 +3595,13 @@ export function tryGetOrcaCollabService(): OrcaCollabService | null {
 }
 
 let buddyActivityCallback: BuddyActivityCallback | undefined;
+let buddyReceiptTerminal: SessionEventDependencies['onBuddyReceiptTerminal'];
+let releaseHeldBuddyReceipt: ((sessionId: string) => void) | undefined;
+let recoverBuddyActivityDelivery: (() => void) | undefined;
+
+export function recoverBuddyActivityDeliveryForCurrentOwner(): void {
+  recoverBuddyActivityDelivery?.();
+}
 
 export const useBuddyActivityTool: BuddyActivityCallback = (context, command) => buddyActivityCallback
   ? buddyActivityCallback(context, command)
@@ -3616,15 +3626,19 @@ function buddyActivityOwner() {
       assertCurrent();
       broadcastBotLinkedProjectsChanged(botId);
     },
-    publish: async (sessionId: string, clientId: string, message: string, stillNeeded?: () => boolean) => {
+    publish: async (sessionId: string, clientId: string, message: string, stillNeeded?: () => boolean | Promise<boolean>) => {
       const beforePublish = async () => {
         assertCurrent();
-        if (stillNeeded && !stillNeeded()) throw new Error('Buddy activity interaction is no longer pending.');
+        if (stillNeeded && !await stillNeeded()) throw new Error('Buddy activity delivery is no longer current.');
+        assertCurrent();
       };
       await beforePublish();
-      await createDbMessage(sessionId, {
+      const receipt = await createDbMessage(sessionId, {
         clientId, role: 'assistant', content: message, agentMeta: { turnCompleted: true, assistantPhase: 'final_answer' },
       }, { broadcastOwnerScope: scope, beforePublish });
+      assertCurrent();
+      if (receipt.role !== 'assistant' || receipt.clientId !== clientId)
+        throw new Error('Buddy activity publication was not confirmed.');
     },
   };
 }
@@ -4068,6 +4082,7 @@ function clearPendingInteraction(requestId: string): PendingInteractionEntry | n
   if (!entry.migrated) {
     publishWorkerQuestionState(entry);
     buddyActivityInteractionChanged(entry);
+    releaseHeldBuddyReceipt?.(entry.sessionId);
   }
   if (entry.timeoutId) clearTimeout(entry.timeoutId);
   return entry;
@@ -6995,6 +7010,7 @@ export function wireSessionToIpc(session: ReturnType<Maker['getSession']>): void
         lastReportedCostUsdBySession.set(session.id, data.total_cost_usd);
       }
     });
+    if (event.type === 'done') releaseHeldBuddyReceipt?.(session.id);
   };
   const ownerDb = getCurrentDbClientSnapshot();
   const ownerEventDependencies = Object.create(sessionEventDependencies) as SessionEventDependencies;
@@ -7006,6 +7022,11 @@ export function wireSessionToIpc(session: ReturnType<Maker['getSession']>): void
     value: (...args: Parameters<NonNullable<SessionEventDependencies['onPluginTaskTerminal']>>) => {
       if (!ownerDb || getCurrentDbClientSnapshot() !== ownerDb) return;
       sessionEventDependencies.onPluginTaskTerminal?.(...args);
+    },
+  });
+  Object.defineProperty(ownerEventDependencies, 'onBuddyReceiptTerminal', {
+    value: (...args: Parameters<NonNullable<SessionEventDependencies['onBuddyReceiptTerminal']>>) => {
+      if (ownerDb && getCurrentDbClientSnapshot() === ownerDb) return buddyReceiptTerminal?.(...args);
     },
   });
   // 「远程与分享」页按使用方的用量：本机自己的任务记在当前账号的账本里，换了账号之后的迟到事件不记。
@@ -14129,6 +14150,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           pastedTextRanges: params.pastedTextRanges,
           inheritTargetPlanMode: params.inheritTargetPlanMode,
           taskActionDeliveryGuard: params.taskActionDeliveryGuard,
+          durable: qClientId.startsWith('buddy-activity:'),
           ...(sharedReconnectTarget ? { sharedReconnectTarget } : {}),
         });
         if (durableDelivery) await awaitAgentInputQueueSnapshotPersistence(targetSessionId);
@@ -14674,6 +14696,107 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   };
 
   const buddyActivities = createBuddyActivityService();
+  const heldBuddyOwners = new Map<string, ReturnType<typeof getCurrentDbClientSnapshot>>();
+  const releasingBuddyReceipts = new Set<string>();
+  const buddySessionHeld = (session: Session) => isSessionSharedTaskActive(session.id)
+    || inputCoordinator.isExecutionPaused(session.id)
+    || session.getTurnControlSnapshot().pendingInteractionCount > 0 || buddyActivityPending(session.id);
+  const buddySessionHasBackgroundWork = async (session: Session) => Boolean(session.listBackgroundTasks().length
+    || getClaudeSessionBackgroundActivity(session.id) || await session.hasLiveBackgroundWork());
+  const buddyReceiptPorts = (owner: ReturnType<typeof buddyActivityOwner>) => ({
+    ...owner,
+    deviceId: getSelfDeviceId(),
+    getHeldTerminalReleaseGuard: async (sessionId: string) => {
+      const execution = maker.getSession(sessionId);
+      if (!execution || execution.getStatus() !== 'active' || execution.remoteHostId || execution.agentDeviceId
+        || execution.isTurnRunning() || buddySessionHeld(execution) || await buddySessionHasBackgroundWork(execution)) {
+        owner.assertCurrent();
+        heldBuddyOwners.set(sessionId, getCurrentDbClientSnapshot());
+        return undefined;
+      }
+      owner.assertCurrent();
+      const generation = execution.getTurnGeneration();
+      return () => maker.getSession(sessionId) === execution && execution.getTurnGeneration() === generation
+        && !execution.isTurnRunning() && !buddySessionHeld(execution);
+    },
+    restoreCheckpointQueue: async (sessionId: string) => {
+      owner.assertCurrent();
+      await inputCoordinator.ensureQueueRestored(sessionId);
+      owner.assertCurrent();
+    },
+    readInputReceipt: async (sessionId: string, clientId: string) => {
+      const [receipt] = await readInputDeliveryReceipts(sessionId, [clientId], { readOnly: true });
+      owner.assertCurrent();
+      return receipt?.state;
+    },
+    hasLiveCheckpoint: (sessionId: string, clientId: string, coordination: BotTaskCoordination) => {
+      owner.assertCurrent();
+      const active = inputCoordinator.getAcceptedInputProvenance(sessionId);
+      const checkpoint = active?.botTaskCoordination;
+      return Boolean((active?.clientId === clientId || active?.retrySourceClientId === clientId)
+        && checkpoint?.delegationId === coordination.delegationId && checkpoint.runSequence === coordination.runSequence
+        && checkpoint.senderSessionId === coordination.senderSessionId);
+    },
+    send: async ({ sessionId, message, clientId, coordination }: Parameters<Parameters<typeof buddyActivities.onTerminal>[1]['send']>[0]) => {
+      owner.assertCurrent();
+      if (!coordination || isSessionSharedTaskActive(sessionId) || isSessionSharedTaskActive(coordination.senderSessionId)) {
+        return { ok: false as const, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'Local buddy activity coordination is required.' };
+      }
+      return sendToSessionInternal({
+        targetSessionId: sessionId, dispatcherSessionId: coordination.senderSessionId, clientId, message,
+        botTaskCoordination: coordination, persistedContent: UI_ACTION_TRIGGER_PREFIX + message,
+        forceQueue: true, resumeWithStoredPermissionMode: true, inheritTargetPlanMode: true,
+        autoReviewUserText: { kind: 'agent-request' }, assertDispatchCurrent: owner.assertCurrent,
+      });
+    },
+  });
+  buddyReceiptTerminal = (session, receipt, outcome, outputId, persisted) => {
+    if (session.agentDeviceId || session.remoteHostId || isSessionSharedTaskActive(session.id)
+      || !getCurrentDbClientSnapshot() || isAppSessionBoundaryPending()) return;
+    const owner = buddyActivityOwner();
+    const settlement = persisted.then(async () => {
+      owner.assertCurrent();
+      const background = !receipt.coordination && await buddySessionHasBackgroundWork(session);
+      owner.assertCurrent();
+      const blocked = () => background || buddySessionHeld(session);
+      await buddyActivities.onTerminal({ sessionId: session.id, ...receipt, outcome, outputId, blocked }, buddyReceiptPorts(owner));
+      if (!receipt.coordination && (outcome === 'completed' || outcome === 'failed') && blocked()) {
+        owner.assertCurrent();
+        heldBuddyOwners.set(session.id, getCurrentDbClientSnapshot());
+        releaseHeldBuddyReceipt?.(session.id);
+      }
+    });
+    void settlement.catch(() => log.warn('Buddy activity terminal receipt could not be recorded'));
+    return settlement;
+  };
+  releaseHeldBuddyReceipt = (sessionId) => {
+    const snapshot = heldBuddyOwners.get(sessionId);
+    if (!snapshot || releasingBuddyReceipts.has(sessionId) || isAppSessionBoundaryPending()) return;
+    if (snapshot !== getCurrentDbClientSnapshot()) {
+      heldBuddyOwners.delete(sessionId);
+      return;
+    }
+    const owner = buddyActivityOwner();
+    releasingBuddyReceipts.add(sessionId);
+    void buddyActivities.releaseHeldTerminal(sessionId, buddyReceiptPorts(owner)).then(released => {
+      if (released && heldBuddyOwners.get(sessionId) === snapshot) heldBuddyOwners.delete(sessionId);
+    }).catch(() => log.warn('Held buddy activity receipt could not be reconciled')).finally(() => {
+      releasingBuddyReceipts.delete(sessionId);
+    });
+  };
+  let recoveringBuddyOwner: ReturnType<typeof getCurrentDbClientSnapshot> = null;
+  recoverBuddyActivityDelivery = () => {
+    const snapshot = getCurrentDbClientSnapshot();
+    if (!snapshot || recoveringBuddyOwner === snapshot || isAppSessionBoundaryPending()) return;
+    const owner = buddyActivityOwner();
+    recoveringBuddyOwner = snapshot;
+    void buddyActivities.recoverDelivery(buddyReceiptPorts(owner),
+      () => log.warn('Buddy activity delivery could not be recovered')).catch(() => {
+      log.warn('Buddy activity delivery recovery did not finish');
+    }).finally(() => {
+      if (recoveringBuddyOwner === snapshot) recoveringBuddyOwner = null;
+    });
+  };
   buddyActivityCallback = async (context, command) => {
     const id = context.sessionId;
     const live = id ? maker.getSession(id) : undefined;
@@ -14697,6 +14820,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     };
     return buddyActivities.run({ sessionId: id, requestId, coordination: active?.botTaskCoordination }, command, {
       ...owner,
+      deviceId: getSelfDeviceId(),
       assertCurrent: assertCaller,
       assertOwnerCurrent: owner.assertCurrent,
       dispatch: async (dispatch, executionId, message, bind) => {
@@ -22162,6 +22286,33 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     }
   };
 
+  async function reconcileBuddyCheckpoint(sessionId: string, item: AgentInputQueuedMessage, persisted = false) {
+    if (!item.botTaskCoordination || !isBuddyActivityCheckpoint(item.clientId)) return;
+    const owner = buddyActivityOwner();
+    const disposition = await readBuddyActivityCheckpoint(owner.db, sessionId, item.clientId, item.botTaskCoordination);
+    owner.assertCurrent();
+    if (disposition !== 'covered') {
+      if (isSessionSharedTaskActive(sessionId) || isSessionSharedTaskActive(item.botTaskCoordination.senderSessionId)) return;
+      if (disposition !== 'recipient-changed') return disposition;
+      if (!await buddyActivities.blockCheckpointDispatch(sessionId, item.clientId, item.botTaskCoordination, owner)) return;
+      owner.assertCurrent();
+    }
+
+    if (persisted) {
+      // A report can be published while this input waits for its DB write.
+      // Retain clientId idempotency, but leave no undelivered transcript row.
+      await rewindPersistedUserMessageAfterClear(sessionId, item.clientId);
+      owner.assertCurrent();
+      const [receipt] = await readInputDeliveryReceipts(sessionId, [item.clientId], { readOnly: true });
+      if (receipt?.state !== 'removed') throw new Error('Buddy checkpoint receipt could not be settled.');
+    } else if (!await saveCancelledInputDelivery(sessionId, item.clientId)) {
+      throw new Error('Buddy checkpoint receipt already belongs to an accepted input.');
+    }
+    owner.assertCurrent();
+    log.info('buddy activity checkpoint settled', { sessionId, clientId: item.clientId, disposition });
+    return 'settled' as const;
+  }
+
   const inputCoordinator: AgentInputCoordinator = new AgentInputCoordinator({
     sendToSessionHint: confirmedSendToSessionHint,
     workerInputs,
@@ -22622,7 +22773,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     onDiscardedQueuedMessage: (sessionId, item, opts) => {
       void settleTaskActionInput(item).catch(() => undefined);
       notePluginTaskLifecycle(service => service.discard(sessionId, item, 'cancelled'));
-      if ((item.durableDelivery === true || opts?.sealDelivery) && !opts?.mergedInto && !opts?.admissionFailed) {
+      if ((item.durableDelivery === true || opts?.sealDelivery) && !opts?.mergedInto && !opts?.admissionFailed && !opts?.deliverySettled) {
         const clientIds = new Set([item.clientId, ...(item.mergedDeliveryClientIds ?? [])]);
         for (const clientId of clientIds) void saveCancelledInputDelivery(sessionId, clientId).catch((error) => {
           log.warn('input delivery cancellation persistence failed', { sessionId, error: String(error) });
@@ -22687,9 +22838,19 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       getStableSessionForTurnBoundary, screenGhostUserMessage, rollbackAgentIslandUserPrompt,
       broadcastGhostMessageBlocked, revokeTrustedDesktopQueueOrigin, broadcastGhostMessageRewritten,
     }),
+    reconcileBuddyCheckpoint,
     beforeDispatchUserTurn: async (sessionId, item, signal) => {
       if (isRetiredGroupWelcomeInput(item)) throw new Error('INVALID_EXECUTION_TRIGGER');
-      if (item.botTaskCoordination) await assertBotTaskCoordination(sessionId, item.botTaskCoordination);
+      if (item.botTaskCoordination) {
+        if (isBuddyActivityCheckpoint(item.clientId)) {
+          signal?.throwIfAborted();
+          const disposition = await reconcileBuddyCheckpoint(sessionId, item, true);
+          if (disposition === 'settled') return disposition;
+          if (disposition !== 'ready') throw new BotTaskCoordinationChangedError();
+        } else {
+          await assertBotTaskCoordination(sessionId, item.botTaskCoordination);
+        }
+      }
       await awaitLocalAcpWorktreeCheckoutIfNeeded(sessionId, signal);
       autoResumeBookkeeping.markReplacementDispatching(sessionId, item.clientId);
       const liveSession = maker.getSession(sessionId);
@@ -22731,6 +22892,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     // Island does not remain in the "running" phase indefinitely.
     onQueueEmptied: (sessionId) => {
       getAgentIslandService()?.notifyQueueEmptied(sessionId);
+      releaseHeldBuddyReceipt?.(sessionId);
     },
     // 排队输入崩溃恢复(issue #761):快照写入 fire-and-forget(模块内 per-session
     // 写链保序 + 失败落日志),读回由 ensureQueueRestored 懒触发。恢复前先严格
@@ -22770,6 +22932,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
   });
   agentInputCoordinatorHolder = inputCoordinator;
+  recoverBuddyActivityDeliveryForCurrentOwner();
   setBotInvitationRuntimeReady({
     discardLegacyQueuedWelcome: async (sessionId) =>
       (await discardQueuedInvitationWelcomes(inputCoordinator, sessionId)) !== null,

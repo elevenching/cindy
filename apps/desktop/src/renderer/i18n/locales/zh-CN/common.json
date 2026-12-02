@@ -12271,6 +12271,10 @@
       "openWorkbench": "打开 Buildr 工作台",
       "openFailed": "无法打开工作台",
       "dispatchFailed": "未能启动任务",
+      "checkpointInterrupted": "核对已中断。请打开原任务，让伙伴接手核对。",
+      "checkpointRecipientChanged": "原接收对话已变更。请打开原任务，让伙伴接手核对。",
+      "missingReceipt": "任务已结束，仍待核实",
+      "missingReceiptAction": "**{{title}}** 已结束，结果仍待核实。请打开任务查看现有证据，或让伙伴接手续补回报。[打开任务]({{taskLink}})",
       "decisionMessage": "**{{title}}**需要你处理。[打开任务]({{taskLink}})",
       "phase": {
         "queued": "已排队",

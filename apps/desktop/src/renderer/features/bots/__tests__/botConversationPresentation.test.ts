@@ -240,6 +240,26 @@ describe('teammate final-result presentation', () => {
     expect(botProcessItems([published, { ...range, deferred }], false)).toHaveLength(2);
   });
 
+  // Unit, botProcessItems: finished internal coordination can leave an empty
+  // assistant placeholder in a quiet range, or in a slice after lifting a result.
+  // Empty range tests alone miss both. Keep real error and approval rows visible.
+  it('omits empty settled process slices without losing the result or required decisions', () => {
+    const result = message('published-result', 'assistant', 'Verified [evidence](cindy://session/evidence)', {
+      assistantPhase: 'final_answer', turnCompleted: true,
+    });
+    const internal = message('internal', 'assistant', 'Internal review', { botPrivateReply: true });
+    const blank = message('blank', 'assistant', '');
+    const permission = message('approval', 'assistant', '', { systemCardType: 'bot-authorization' });
+    const error = message('failure', 'error', 'The execution failed');
+    const quiet: Extract<RenderItem, { type: 'work_group' }> = {
+      type: 'work_group', key: 'work-private', isStreaming: false, children: [internal, blank],
+      deferred: { expanded: false, loading: false, failed: false, quietBuddyActivity: true, toggle() {}, retry() {} },
+    };
+    expect(botProcessItems([quiet, result, permission, error], false)).toEqual([result, permission, error]);
+    expect(botProcessItems([{ ...quiet, children: [internal, blank, result], deferred: undefined }], false))
+      .toEqual([result]);
+  });
+
   // Unit, botProcessItems after detail hydration: a partial read can contain
   // just the private archive. Only a whole-range hint can close its disclosure;
   // failure or an ordinary call must still leave usable detail.

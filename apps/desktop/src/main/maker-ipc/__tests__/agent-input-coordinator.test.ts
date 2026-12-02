@@ -2329,6 +2329,7 @@ function createHarness(opts?: {
   workerInputs?: WeakSet<object>;
   isScheduledQuotaInput?: (item: AgentInputQueuedMessage) => boolean;
   canRestoreOrcaReport?: AgentInputCoordinatorDeps['canRestoreOrcaReport'];
+  reconcileBuddyCheckpoint?: AgentInputCoordinatorDeps['reconcileBuddyCheckpoint'];
   awaitQueuePersistence?: AgentInputCoordinatorDeps['awaitQueuePersistence'];
   getRecoveryContextSnapshot?: (sessionId: string, userClientId: string) => Promise<RecoveryContextSnapshot>;
   providerGroupSwitchCandidate?: AgentInputCoordinatorDeps['providerGroupSwitchCandidate'];
@@ -2573,6 +2574,7 @@ function createHarness(opts?: {
     emitProjection,
     persistQueueSnapshot,
     canRestoreOrcaReport: opts?.canRestoreOrcaReport,
+    reconcileBuddyCheckpoint: opts?.reconcileBuddyCheckpoint,
     awaitQueuePersistence: opts?.awaitQueuePersistence,
     loadClearBoundary: (sessionId) =>
       loadClearBoundary ? loadClearBoundary(sessionId) : Promise.resolve(null),
@@ -21074,5 +21076,85 @@ describe('teammate relay review intent', () => {
     await flush();
     expect(h.sendToAgent).toHaveBeenCalledTimes(1);
     expect(h.sendToAgent.mock.calls[0][3][AUTO_REVIEW_SOURCE_CONTENT]).toBe(expected);
+  });
+});
+
+
+// The revision-15-after-revision-16 incident exercised drain and cold queue
+// recovery. A persisted settlement must release the queue without starting the
+// internal turn or reporting the owner's reply as failed (unit coordinator).
+describe('buddy checkpoint queue settlement', () => {
+  const sid = 'buddy-main-chat';
+  const checkpoint = makeItem('buddy-activity:checkpoint:work:15', 'Review completed work', {
+    durableDelivery: true,
+    botTaskCoordination: { delegationId: 'activity:work', senderSessionId: 'child', runSequence: 15 },
+  });
+
+  it('waits for the terminal receipt before dropping the checkpoint and sending the next owner message', async () => {
+    const receipt = deferred<'settled'>();
+    const reconcileBuddyCheckpoint = vi.fn(() => receipt.promise);
+    const h = createHarness({ reconcileBuddyCheckpoint });
+    await h.coordinator.ensureQueueRestored(sid);
+    h.setRunning(true);
+    h.coordinator.enqueue(sid, checkpoint);
+    h.coordinator.enqueue(sid, makeItem('owner-followup', 'Next request'));
+    await flush();
+    expect(reconcileBuddyCheckpoint).not.toHaveBeenCalled();
+    h.setRunning(false);
+    h.coordinator.wakeSession(sid, 'idle');
+    await vi.waitFor(() => expect(reconcileBuddyCheckpoint).toHaveBeenCalledOnce());
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    receipt.resolve('settled');
+    await vi.waitFor(() => expect(h.sendToAgent).toHaveBeenCalledOnce());
+    expect(h.sendToAgent.mock.calls[0]![3].persistUserMessage?.clientId).toBe('owner-followup');
+    expect(h.onDiscardedQueuedMessage).toHaveBeenCalledWith(sid, expect.objectContaining({
+      clientId: checkpoint.clientId,
+    }), { deliverySettled: true });
+    expect(h.persistTerminalSendError).not.toHaveBeenCalled();
+    expect(h.coordinator.getProjection(sid)).toMatchObject({ error: null, pendingQueue: [] });
+  });
+
+  it('clears a covered crash snapshot without unpausing a genuine owner input', async () => {
+    const h = createHarness({ reconcileBuddyCheckpoint: async () => 'settled' });
+    h.setLoadQueueSnapshot(async () => JSON.parse(JSON.stringify([checkpoint, makeItem('owner-followup', 'Next request')])));
+    await h.coordinator.ensureQueueRestored(sid);
+    expect(h.coordinator.getProjection(sid)).toMatchObject({
+      queuePaused: true, error: null, pendingQueue: [{ clientId: 'owner-followup' }],
+    });
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    expect(h.onDiscardedQueuedMessage).toHaveBeenCalledWith(sid, expect.objectContaining({
+      clientId: checkpoint.clientId,
+    }), { deliverySettled: true });
+    expect(h.persistQueueSnapshot.mock.lastCall?.[1].map(item => item.clientId)).toEqual(['owner-followup']);
+  });
+
+  it.each([false, true])('resumes only the verified leading checkpoint after restart, stopped=%s', async stopped => {
+    const h = createHarness({ reconcileBuddyCheckpoint: async () => 'ready' });
+    const values = [checkpoint, makeItem('owner-followup', 'Next request')];
+    h.setLoadQueueSnapshot(async () => ({ items: JSON.parse(JSON.stringify(values)), orcaReportsStopped: stopped }));
+    await h.coordinator.ensureQueueRestored(sid);
+    if (!stopped) await vi.waitFor(() => expect(h.sendToAgent).toHaveBeenCalledOnce());
+    const ids = h.coordinator.getProjection(sid).pendingQueue.map(item => item.clientId);
+    expect(h.sendToAgent.mock.calls.map(([, , , options]) => options.persistUserMessage?.clientId))
+      .toEqual(stopped ? [] : [checkpoint.clientId]);
+    expect(ids).toEqual(stopped ? [checkpoint.clientId, 'owner-followup'] : ['owner-followup']);
+    expect(h.coordinator.getProjection(sid).queuePaused).toBe(true);
+  });
+
+  it('does not enter vendor dispatch when a result settles during the user row write', async () => {
+    const h = createHarness({ reconcileBuddyCheckpoint: async () => undefined });
+    await h.coordinator.ensureQueueRestored(sid);
+    const vendorDispatch = vi.fn();
+    h.beforeDispatchUserTurn.mockResolvedValueOnce('settled');
+    h.sendToAgent.mockImplementation(async (_id, _message, _opts, sendOpts) => {
+      await sendOpts.persistUserMessage?.onPersisted?.();
+      vendorDispatch();
+      return sendSuccess();
+    });
+    h.coordinator.enqueue(sid, checkpoint);
+    await vi.waitFor(() => expect(h.onDiscardedQueuedMessage).toHaveBeenCalledOnce());
+    expect(vendorDispatch).not.toHaveBeenCalled();
+    expect(h.persistTerminalSendError).not.toHaveBeenCalled();
+    expect(h.coordinator.getProjection(sid)).toMatchObject({ error: null, pendingQueue: [] });
   });
 });

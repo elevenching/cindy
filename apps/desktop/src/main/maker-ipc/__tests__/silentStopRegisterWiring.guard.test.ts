@@ -44,7 +44,7 @@ function compileRegister(ports: Record<string, unknown>) {
     ...Object.values(ports),
   ) as {
     wireSessionToIpc(session: Session): void;
-    markTurnEndedAfterPersistDrain(sessionId: string, event: AgentEvent): void;
+    markTurnEndedAfterPersistDrain(sessionId: string, event: AgentEvent, receipt?: Promise<unknown>): void;
     reconcileSessionTurnIdle(sessionId: string, source: string): boolean;
   };
 }
@@ -53,11 +53,13 @@ function compileRegister(ports: Record<string, unknown>) {
 // the installed Session listener, without starting Electron or booting unrelated
 // providers. A provider entering continuation with an old completed timestamp
 // would lose the accepted input from the real restart list in all three cases.
+// A Buddy activity also waits for its own durable settlement: a native done with
+// a pending activity write must still be recoverable until that write finishes.
 it.each([
-  'quit', 'logout', 'crash', 'done', 'done with no current connection',
+  'quit', 'logout', 'crash', 'done', 'done with no current connection', 'done while buddy receipt is pending',
   'live idle without terminal', 'live idle overtaken by new turn', 'missing runtime',
 ] as const)('register wiring records the restart state after %s', async (boundary) => {
-  const sendsTerminal = boundary === 'done' || boundary === 'done with no current connection';
+  const sendsTerminal = boundary.startsWith('done');
   const replacesTurn = boundary === 'live idle overtaken by new turn';
   const reconcilesIdle = boundary === 'live idle without terminal' || replacesTurn || boundary === 'missing runtime';
   const expectsInterrupted = !sendsTerminal && boundary !== 'live idle without terminal';
@@ -119,6 +121,7 @@ it.each([
   const registration = { disposers: [] as Array<() => void> };
   let boundRuntime: Session | undefined = runtime;
   let persistBarrier = Promise.resolve();
+  const buddyReceipt = Promise.withResolvers<void>();
   const register = compileRegister({
     getActiveAppSession, getCurrentDbClientSnapshot, log,
     handleDesktopSilentStopTurnEnd,
@@ -139,6 +142,7 @@ it.each([
     noteClaudeSessionTurnState: noop, settlePendingCredentialSwitch: noop,
     settlePendingSessionRuntimeControlHolder: null, deferredCodexRestartHolder: null,
     gatewayCodexRestartHolder: null, refreshRemoteCodexMcpOnTurnSettledHolder: null,
+    buddyReceiptTerminal: () => buddyReceipt.promise, releaseHeldBuddyReceipt: undefined,
     sessionEventDependencies: {}, installDesktopInteractionListener: noop, installInteractionLifecycleObserver: noop,
     silentStopTurnLeaseGate: gate, agentInputCoordinatorHolder: null, silentStopAutoResumeGuard: guard,
     sessionListActivityTracker: { captureContinuation: () => noop, deleteSession: noop },
@@ -183,7 +187,19 @@ it.each([
       const terminal = await eventReceived.promise;
       expect(terminal.event.sessionTurnGeneration).toBe(runtime.getTurnGeneration());
       if (boundary === 'done with no current connection') clearCurrentDbClient(client);
-      register.markTurnEndedAfterPersistDrain(id, terminal.event);
+      if (boundary === 'done while buddy receipt is pending') {
+        const receipt = terminal.deps.onBuddyReceiptTerminal?.(
+          runtime, { inputId: 'buddy-activity:dispatch:' + id }, 'completed', undefined, Promise.resolve(),
+        );
+        expect(receipt).toBe(buddyReceipt.promise);
+        register.markTurnEndedAfterPersistDrain(id, terminal.event, receipt);
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(sqlite.prepare('SELECT last_turn_ended_at AS ended FROM sessions WHERE id = ?').get(id))
+          .toEqual({ ended: oldEndedAt });
+        buddyReceipt.resolve();
+      } else {
+        register.markTurnEndedAfterPersistDrain(id, terminal.event);
+      }
     }
     if (reconcilesIdle) {
       expect(runtime.isTurnRunning()).toBe(true);

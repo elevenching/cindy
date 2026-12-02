@@ -12411,6 +12411,10 @@
       "openWorkbench": "Abrir el espacio de trabajo de Buildr",
       "openFailed": "No se pudo abrir el espacio de trabajo",
       "dispatchFailed": "No se pudo iniciar la tarea",
+      "checkpointInterrupted": "La revisión se interrumpió. Abre la tarea original para verificar el resultado con tu compañero.",
+      "checkpointRecipientChanged": "El chat de destino cambió. Abre la tarea original y pide a tu compañero que se encargue de la revisión.",
+      "missingReceipt": "La tarea terminó y está pendiente de verificación",
+      "missingReceiptAction": "**{{title}}** terminó y está pendiente de verificación. Abre la tarea para revisar las pruebas o pide a tu compañero que haga el seguimiento. [Abrir tarea]({{taskLink}})",
       "decisionMessage": "**{{title}}** necesita tu intervención. [Abrir tarea]({{taskLink}})",
       "phase": {
         "queued": "En cola",

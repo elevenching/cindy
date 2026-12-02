@@ -479,7 +479,7 @@ export function markSessionTurnEnded(sessionId: string, endedAtOverride?: number
  * 入队时刻判定」的语义一致(barrier 版的"入队时刻"= 本函数调用时刻)。
  */
 export function markSessionTurnEndedAfterBarrier(
-  sessionId: string, barrier: Promise<unknown>, event?: MarkerTerminal,
+  sessionId: string, barrier: Promise<unknown>, event?: MarkerTerminal, requireSuccessfulBarrier = false,
 ): void {
   if (isEndedWriteSuppressed()) return;
   const observedAt = Date.now();
@@ -489,7 +489,9 @@ export function markSessionTurnEndedAfterBarrier(
   const db = captureMarkerDb();
   void barrier.then(
     () => enqueueEndedWrite(sessionId, endedAt, notifyContext, db, true),
-    () => enqueueEndedWrite(sessionId, endedAt, notifyContext, db, true),
+    () => {
+      if (!requireSuccessfulBarrier) enqueueEndedWrite(sessionId, endedAt, notifyContext, db, true);
+    },
   );
 }
 

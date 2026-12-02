@@ -92,12 +92,13 @@ function expandWorkGroups(items: readonly RenderItem[]): RenderItem[] {
     item.type === 'work_group' ? expandWorkGroups(item.children) : [item]);
 }
 
-/** Private prose stays in history. Buddy checkpoints also keep routine tool
- * traces out of the chat, while tool failures remain inspectable. */
-function withoutPrivateProse<T extends RenderItem>(items: readonly T[]): T[] {
+/** Remove private prose and empty placeholders before grouping, so lifting
+ * a published result cannot leave an empty journal behind. Tool failures
+ * remain inspectable. */
+function visibleBotWorkItems<T extends RenderItem>(items: readonly T[]): T[] {
   const visible: T[] = [];
   for (const item of items) {
-    if (isProse(item) && item.message.botPrivateReply) continue;
+    if (isProse(item) && (item.message.botPrivateReply || !hasWorkContent(item))) continue;
     if (item.type === 'message' && item.message.role === 'thinking' && isPrivateBuddyActivityProcess(item.message)) continue;
     if (item.type === 'agent_task' && item.toolCall && isPrivateBuddyActivityProcess(item.toolCall)
       && buddyActivityToolOutcome(item.result) !== 'failure') continue;
@@ -108,7 +109,7 @@ function withoutPrivateProse<T extends RenderItem>(items: readonly T[]): T[] {
       continue;
     }
     if (item.type === 'work_group') {
-      const children = withoutPrivateProse(item.children);
+      const children = visibleBotWorkItems(item.children);
       if (children.length === 0) {
         const { deferred } = item;
         // The Host hint survives detail cache eviction and covers every bound range.
@@ -146,7 +147,7 @@ export function simplifyBotRenderItems(
   const result: RenderItem[] = [];
   let window: RenderItem[] = [];
   let previousEnd: number | null = null;
-  for (const item of withoutPrivateProse(items)) {
+  for (const item of visibleBotWorkItems(items)) {
     const start = renderItemStartMs(item);
     const end = renderItemEndMs(item);
     const userBoundary = item.type === 'message' && item.message.role === 'user';

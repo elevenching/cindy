@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { and, desc, eq, inArray, isNotNull, isNull, like, ne, or } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNotNull, isNull, like, ne, or, sql } from 'drizzle-orm';
 import type { BuddyActivityCommand } from '@cindy/mcps';
 import { t } from '../i18n.desktop.js';
 import type { DbClient } from '../localDb/client/DbClient.js';
@@ -8,6 +8,7 @@ import { BUDDY_ACTIVITY_CHECKPOINT_PREFIX, BUDDY_ACTIVITY_DECISION_PREFIX, BUDDY
 import { workbenchTaskReferenceFromHref } from '../../shared/buildrWorkbenchReference.js';
 import { buildDeepLink } from '../../shared/deepLinkSchemes.js';
 import type { BotTaskCoordination } from '../../shared/botTaskCoordination.js';
+import { readBuddyActivityCheckpoint } from './botTaskCoordination.js';
 
 const activityRows = like(botDelegations.id, BUDDY_ACTIVITY_ROW_PREFIX + '%');
 
@@ -27,7 +28,14 @@ interface ActivityContext {
   conclusion?: string;
   evidence?: string;
   finishedReportAt?: number;
-  publication?: { sessionId: string; text: string; sourceRevision: number };
+  assignmentInputId?: string;
+  heldTerminal?: { inputId: string; senderSessionId: string; outputId?: string; outcome: 'completed' | 'failed' };
+  assignmentSenderId?: string;
+  continuation?: { inputId: string; senderSessionId: string };
+  checkpoint?: { sessionId: string; settled?: boolean; routeBlocked?: boolean; interrupted?: boolean };
+  missingReceipt?: { inputId: string; outputId?: string; sessionId: string; nativeFailure?: boolean;
+    needsAction?: boolean; actionDelivered?: boolean };
+  publication?: { sessionId: string; text: string; sourceRevision: number; conclusion?: string };
 }
 
 const fail = (errorCode: string, message: string) => ({ ok: false as const, errorCode, message });
@@ -49,8 +57,11 @@ function toView(row: Row, pending: (sessionId: string) => boolean): BuddyActivit
   return {
     id: row.id.slice(BUDDY_ACTIVITY_ROW_PREFIX.length),
     title: row.objective,
-    phase: row.childSessionId && pending(row.childSessionId) ? 'waiting' : ctx.phase,
-    progress: row.resultSummary,
+    phase: row.childSessionId && pending(row.childSessionId) ? 'waiting'
+      : ctx.checkpoint?.routeBlocked || ctx.checkpoint?.interrupted ? 'failed'
+      : ctx.phase === 'completed' && !row.completionDeliveredAt ? 'reviewing' : ctx.phase,
+    progress: ctx.checkpoint?.routeBlocked ? t('bots.activity.checkpointRecipientChanged')
+      : ctx.checkpoint?.interrupted ? t('bots.activity.checkpointInterrupted') : row.resultSummary,
     sessionId: row.childSessionId,
     workbenchUrl: ctx.workbenchUrl ?? null,
     revision: row.runSequence,
@@ -129,10 +140,11 @@ interface Ports {
   notify(botId: string): void;
   notifyBinding?(botId: string): void;
   pending(sessionId: string): boolean;
+  deviceId?: string | null;
   dispatch(input: Dispatch, executionId: string, message: string, bind: (sessionId: string) => Promise<void>): Promise<SendResult>;
   dispatchWasAccepted?(sessionId: string): Promise<boolean>;
   send(input: { sessionId: string; message: string; clientId: string; coordination?: BotTaskCoordination }): Promise<SendResult>;
-  publish(sessionId: string, clientId: string, message: string, stillNeeded?: () => boolean): Promise<void>;
+  publish(sessionId: string, clientId: string, message: string, stillNeeded?: () => boolean | Promise<boolean>): Promise<void>;
   closeout?(input: { sessionId: string; parentSessionId: string; finishedReportAt: number; botId: string }): void;
 }
 
@@ -143,10 +155,124 @@ interface Caller {
   coordination?: BotTaskCoordination;
 }
 
+type ReceiptPorts = Pick<Ports, 'db' | 'assertCurrent' | 'notify' | 'pending' | 'send' | 'publish' | 'closeout' | 'deviceId'> & {
+  readInputReceipt?(sessionId: string, clientId: string): Promise<string | undefined>;
+  hasLiveCheckpoint?(sessionId: string, clientId: string, coordination: BotTaskCoordination): boolean;
+  restoreCheckpointQueue?(sessionId: string): Promise<void>;
+  getHeldTerminalReleaseGuard?(sessionId: string): Promise<(() => boolean) | undefined>;
+};
+
+const activityKey = (row: Pick<Row, 'id'>) => row.id.slice(BUDDY_ACTIVITY_ROW_PREFIX.length);
+
 const statusByPhase = {
   queued: 'queued', working: 'running', verifying: 'running', retrying: 'running',
   reviewing: 'waiting', failed: 'failed', completed: 'completed',
 } as const satisfies Record<StoredPhase, Row['status']>;
+
+async function readById(db: Db, id: string) {
+  const [row] = await db.select().from(botDelegations).where(eq(botDelegations.id, BUDDY_ACTIVITY_ROW_PREFIX + id)).limit(1);
+  return row;
+}
+
+function activityResult(row: Row, pending: Ports['pending']) {
+  const { kind, conclusion, evidence, missingReceipt } = readContext(row);
+  return { ok: true as const, activity: { ...toView(row, pending), kind, conclusion, evidence,
+    ...(missingReceipt && { missingReceipt: { inputId: missingReceipt.inputId, outputId: missingReceipt.outputId } }),
+  } };
+}
+
+async function updateActivity(ports: Pick<ReceiptPorts, 'db' | 'assertCurrent' | 'notify'>, row: Row, changes: Partial<Row>, notify = true) {
+  ports.assertCurrent();
+  const [current] = await ports.db.update(botDelegations).set({ ...changes, updatedAt: Date.now() })
+    .where(and(eq(botDelegations.id, row.id), eq(botDelegations.runSequence, row.runSequence),
+      eq(botDelegations.contextRefsJson, row.contextRefsJson))).returning();
+  if (!current) throw new Error('Activity changed before update');
+  ports.assertCurrent();
+  if (notify) ports.notify(row.requestingBotId);
+  return current;
+}
+
+function moveActivity(ports: ReceiptPorts, row: Row, ctx: ActivityContext, phase: StoredPhase,
+  progress = row.resultSummary, acceptedAt = row.acceptedAt) {
+  return updateActivity(ports, row, {
+    status: statusByPhase[phase], contextRefsJson: JSON.stringify({ ...ctx, phase }),
+    runSequence: row.runSequence + 1, resultSummary: progress, acceptedAt,
+    ...(phase === 'completed' ? { completedAt: Date.now() } : {}),
+  });
+}
+
+function commitContinuation(ports: ReceiptPorts, row: Row, context: ActivityContext, intent: NonNullable<ActivityContext['continuation']>) {
+  return moveActivity(ports, row, {
+    ...context, continuation: undefined, heldTerminal: undefined,
+    assignmentInputId: intent.inputId, assignmentSenderId: intent.senderSessionId,
+    checkpoint: undefined, missingReceipt: context.missingReceipt && { ...context.missingReceipt, needsAction: false },
+  }, 'retrying', row.resultSummary, row.acceptedAt ?? Date.now());
+}
+
+async function canonicalMatches(ports: ReceiptPorts, row: Row, sessionId: string) {
+  const current = await canonicalForBot(ports.db, row.requestingBotId);
+  ports.assertCurrent();
+  return current === sessionId;
+}
+
+async function sendCheckpoint(ports: ReceiptPorts, row: Row): Promise<SendResult> {
+  const context = readContext(row);
+  const target = context.checkpoint?.sessionId ?? await canonicalForBot(ports.db, row.requestingBotId);
+  if (!target || !row.childSessionId || !await canonicalMatches(ports, row, target))
+    return fail('NOT_FOUND', 'The buddy’s intended private chat is unavailable.');
+  if (context.checkpoint?.settled) return { ok: true, targetSessionId: target };
+  const activityId = activityKey(row);
+  const recovery = context.missingReceipt?.inputId === context.assignmentInputId && !context.reportHash
+    ? context.missingReceipt : undefined;
+  const message = recovery?.nativeFailure
+    ? `Buddy activity ${activityId} ended with a native failure and no final receipt. Use buddy_activity read for the current revision and inspect the original execution's diagnostic. Tell the owner the cause, the next action and who owns it, with a local evidence link. Do not re-run the original work. If needed, use continue once to collect its existing diagnostic and missing receipt in the same task.`
+    : recovery
+      ? `Buddy activity ${activityId}'s original execution ended without a final receipt. Use buddy_activity read for the current revision and original session. Check the execution history or linked Buildr evidence independently. A plain final answer or completed workbench label is not proof. Use publish with the exact revision and corroborated evidence if verified. Otherwise use continue once to collect existing evidence and the missing receipt in the same task, without repeating its work, or leave an actionable handoff. The owner only needs the outcome or the next action and who owns it, with a local evidence link.`
+      : context.phase === 'failed'
+        ? `Buddy activity ${activityId} needs a technical decision. Read it for evidence. If the original scope permits a fix, use buddy_activity continue at this revision in the original execution session. Otherwise use the native question tool if the owner must decide.`
+        : `Buddy activity ${activityId} is ready for verification. Read its evidence and corroborate it with the execution session or Buildr. If sufficient, call buddy_activity publish with the exact revision and the one conclusion for the owner; otherwise continue the same execution session to obtain the missing proof.`;
+  return ports.send({ sessionId: target, message, clientId: `${BUDDY_ACTIVITY_CHECKPOINT_PREFIX}${activityId}:${row.runSequence}`,
+    coordination: { delegationId: row.id, runSequence: row.runSequence, senderSessionId: row.childSessionId } });
+}
+
+async function deliverResult(ports: ReceiptPorts, row: Row) {
+  if (row.completionDeliveredAt) return activityResult(row, ports.pending);
+  const { publication, finishedReportAt } = readContext(row);
+  if (!publication || !await canonicalMatches(ports, row, publication.sessionId))
+    return fail('NOT_FOUND', 'The intended recipient of this result is unavailable.');
+  await ports.publish(publication.sessionId, `buddy-activity:result:${activityKey(row)}`, publication.text,
+    () => canonicalMatches(ports, row, publication.sessionId));
+  const delivered = await updateActivity(ports, row, { completionDeliveredAt: Date.now() });
+  if (delivered.childSessionId && delivered.parentSessionId && finishedReportAt !== undefined) {
+    ports.closeout?.({ sessionId: delivered.childSessionId, parentSessionId: delivered.parentSessionId,
+      finishedReportAt, botId: delivered.requestingBotId });
+  }
+  return activityResult(delivered, ports.pending);
+}
+
+function activityTaskLink(sessionId: string, deviceId?: string | null) {
+  return buildDeepLink('session/' + encodeURIComponent(sessionId) + '?device=' + encodeURIComponent(deviceId ?? 'local'));
+}
+
+async function notifyMissingReceipt(ports: ReceiptPorts, row: Row) {
+  const context = readContext(row);
+  const detail = context.missingReceipt;
+  if (!detail?.needsAction || detail.actionDelivered || !row.childSessionId) return;
+  const childId = row.childSessionId;
+  const allowed = async () => !ports.pending(childId) && await canonicalMatches(ports, row, detail.sessionId);
+  if (!await allowed()) return;
+  const title = row.objective.replace(/[\\`*_{}\[\]<>!]/g, '\\$&');
+  const taskLink = activityTaskLink(childId, ports.deviceId);
+  await ports.publish(detail.sessionId, 'buddy-activity:missing-receipt:' + activityKey(row),
+    t('bots.activity.missingReceiptAction').replace(/{{title}}|{{taskLink}}/g, key => key === '{{title}}' ? title : taskLink), allowed);
+  await updateActivity(ports, row, { contextRefsJson: JSON.stringify({
+    ...context, missingReceipt: { ...detail, actionDelivered: true },
+  }) }, false);
+}
+
+type Terminal = { sessionId: string; inputId: string; outputId?: string;
+  senderSessionId?: string; coordination?: BotTaskCoordination;
+  outcome: 'completed' | 'failed' | 'cancelled' | 'interrupted'; blocked(): boolean };
 
 /** Uses the existing delegation relationship without creating a second execution queue or replay system. */
 export function createBuddyActivityService() {
@@ -163,36 +289,29 @@ export function createBuddyActivityService() {
     }
   }
 
+  async function reconcileExclusive<T>(id: string, execute: () => Promise<T>) {
+    // A host terminal has no caller to retry ACTIVITY_BUSY. Wait until the
+    // activity is available, then acquire it without yielding to another waiter.
+    let current = inFlight.get(id);
+    while (current) {
+      await current;
+      current = inFlight.get(id);
+    }
+    return exclusive(id, execute);
+  }
+
   async function run(caller: Caller, command: BuddyActivityCommand, ports: Ports) {
     const db = ports.db;
     ports.assertCurrent();
     const owner = await getCanonical(db, caller.sessionId);
     const child = owner ? null : await childActivity(db, caller.sessionId);
     ports.assertCurrent();
-    const byId = async (id: string) => {
-      const [row] = await db.select().from(botDelegations).where(eq(botDelegations.id, BUDDY_ACTIVITY_ROW_PREFIX + id)).limit(1);
-      return row;
-    };
-    const result = (row: Row) => {
-      const { kind, conclusion, evidence } = readContext(row);
-      return { ok: true as const, activity: { ...toView(row, ports.pending), kind, conclusion, evidence } };
-    };
-    const update = async (row: Row, changes: Partial<Row>, notify = true, assertCurrent = ports.assertCurrent) => {
-      assertCurrent();
-      const [current] = await db.update(botDelegations).set({ ...changes, updatedAt: Date.now() })
-        .where(and(eq(botDelegations.id, row.id), eq(botDelegations.runSequence, row.runSequence)))
-        .returning();
-      if (!current) throw new Error('Activity changed before update');
-      if (notify) ports.notify(row.requestingBotId);
-      return current;
-    };
+    const result = (row: Row) => activityResult(row, ports.pending);
+    const byId = (id: string) => readById(db, id);
+    const update = (row: Row, changes: Partial<Row>, notify = true) => updateActivity(ports, row, changes, notify);
     const move = (row: Row, ctx: ActivityContext, phase: StoredPhase, progress = row.resultSummary,
       acceptedAt = row.acceptedAt, assertCurrent = ports.assertCurrent) =>
-      update(row, {
-        status: statusByPhase[phase], contextRefsJson: JSON.stringify({ ...ctx, phase }),
-        runSequence: row.runSequence + 1, resultSummary: progress, acceptedAt,
-        ...(phase === 'completed' ? { completedAt: Date.now() } : {}),
-      }, true, assertCurrent);
+      moveActivity({ ...ports, assertCurrent }, row, ctx, phase, progress, acceptedAt);
 
     if (command.action === 'read') {
       if (!command.activity_id && owner) return listBuddyActivities(db, caller.sessionId, ports.pending);
@@ -223,7 +342,8 @@ export function createBuddyActivityService() {
         dispatchReceipt: 'duplicate' as const,
         activity: toView(row, ports.pending),
       });
-      const accept = (row: Row) => move(row, readContext(row), 'working', null, Date.now(), ports.assertOwnerCurrent);
+      const accept = (row: Row) => move(row, { ...readContext(row), assignmentInputId: 'buddy-activity:dispatch:' + id },
+        'working', null, Date.now(), ports.assertOwnerCurrent);
       const recoverAccepted = async (row: Row) => row.childSessionId === id && await ports.dispatchWasAccepted?.(id)
         ? accept(row) : null;
       return exclusive(id, async () => {
@@ -300,41 +420,22 @@ export function createBuddyActivityService() {
       const ctx = readContext(row);
       const sameOwner = owner?.botId === row.requestingBotId;
       const checkpoint = caller.coordination;
-      const ownCheckpoint = sameOwner && checkpoint?.delegationId === row.id
-        && checkpoint.senderSessionId === row.childSessionId;
+      const checkpointRecipient = ctx.checkpoint?.sessionId ?? ctx.publication?.sessionId;
+      const ownCheckpoint = sameOwner && (!checkpointRecipient || caller.sessionId === checkpointRecipient)
+        && !ctx.checkpoint?.routeBlocked
+        && checkpoint?.delegationId === row.id && checkpoint.senderSessionId === row.childSessionId;
       const canSupervise = sameOwner && (caller.requestId || (ownCheckpoint && checkpoint.runSequence === row.runSequence));
       const isExecution = row.childSessionId === caller.sessionId && child?.id === row.id;
 
-      const sendCheckpoint = async (current: Row) => {
-        const context = readContext(current);
-        // An automatic recovery cannot target a different buddy or a changed work revision.
-        const target = await canonicalForBot(db, current.requestingBotId);
-        if (!target || !current.childSessionId) return fail('NOT_FOUND', 'The buddy’s current private chat is unavailable.');
-        const view = toView(current, ports.pending);
-        const message = context.phase === 'failed'
-          ? `Buddy activity ${view.id} needs a technical decision. Read it for evidence. If the original scope permits a fix, use buddy_activity continue at this revision in the original execution session. Otherwise use the native question tool if the owner must decide.`
-          : `Buddy activity ${view.id} is ready for verification. Read its evidence and corroborate it with the execution session or Buildr. If sufficient, call buddy_activity publish with the exact revision and the one conclusion for the owner; otherwise continue the same execution session to obtain the missing proof.`;
-        return ports.send({ sessionId: target, message, clientId: `${BUDDY_ACTIVITY_CHECKPOINT_PREFIX}${view.id}:${view.revision}`,
-          coordination: { delegationId: current.id, runSequence: current.runSequence, senderSessionId: current.childSessionId } });
-      };
-
-      const deliver = async (current: Row) => {
-        if (current.completionDeliveredAt) return result(current);
-        const publication = readContext(current).publication;
-        if (!publication) return fail('NOT_FOUND', 'No result is ready to publish.');
-        await ports.publish(publication.sessionId, `buddy-activity:result:${command.activity_id}`, publication.text);
-        const delivered = await update(current, { completionDeliveredAt: Date.now() });
-        const finishedReportAt = readContext(delivered).finishedReportAt;
-        if (delivered.childSessionId && delivered.parentSessionId && finishedReportAt !== undefined) {
-          ports.closeout?.({ sessionId: delivered.childSessionId, parentSessionId: delivered.parentSessionId,
-            finishedReportAt, botId: delivered.requestingBotId });
-        }
-        return result(delivered);
-      };
       const finish = async (current: Row, context: ActivityContext, text: string, progress?: string) => {
         const sessionId = await canonicalForBot(db, current.requestingBotId);
-        if (!sessionId) return fail('NOT_FOUND', 'The buddy’s current private chat is unavailable.');
-        return deliver(await move(current, { ...context, publication: { sessionId, text, sourceRevision: current.runSequence } }, 'completed', progress));
+        if (!sessionId || (context.missingReceipt && context.missingReceipt.sessionId !== sessionId))
+          return fail('NOT_FOUND', 'The buddy’s original private chat is unavailable.');
+        const sourceLink = context.missingReceipt && current.childSessionId
+          ? `\n\n[${t('chat.botTaskLetter.openTask')}](${activityTaskLink(current.childSessionId, ports.deviceId)})` : '';
+        return deliverResult(ports, await move(current, { ...context, checkpoint: undefined,
+          publication: { sessionId, text: text + sourceLink, sourceRevision: current.runSequence, conclusion: text } },
+          'completed', progress));
       };
 
       if (command.action === 'continue') {
@@ -343,27 +444,43 @@ export function createBuddyActivityService() {
         if (ctx.phase !== 'failed' && ctx.phase !== 'reviewing' && ctx.phase !== 'retrying') {
           return fail('CONFLICT', 'This activity does not currently need continuation.');
         }
-        const sent = await ports.send({ sessionId: row.childSessionId, message: command.message,
-          clientId: `buddy-activity:continue:${command.activity_id}:${row.runSequence}` });
-        return sent.ok ? result(await move(row, ctx, 'retrying', row.resultSummary, row.acceptedAt ?? Date.now())) : sent;
+        if (ports.pending(row.childSessionId)) return fail('PENDING_INTERACTION', 'The execution needs a native response first.');
+        const clientId = `buddy-activity:continue:${command.activity_id}:${row.runSequence}`;
+        const collectingReceipt = ctx.missingReceipt && ctx.missingReceipt.inputId === ctx.assignmentInputId && !caller.requestId;
+        if (ctx.missingReceipt && (ctx.missingReceipt.sessionId !== caller.sessionId
+          || (!caller.requestId && !collectingReceipt)))
+          return fail('CONFLICT', 'Use the owner’s next request for any further execution.');
+        const message = collectingReceipt
+          ? `Buddy activity ${command.activity_id} needs its final receipt. Read the current revision and corroborate existing evidence. Do not re-run the original work or change its deliverables. Use buddy_activity report to submit the verifiable result, or report failed with the missing evidence and who can provide it.`
+          : command.message;
+        const intent = { inputId: clientId, senderSessionId: caller.sessionId };
+        if (ctx.continuation && (ctx.continuation.inputId !== intent.inputId || ctx.continuation.senderSessionId !== intent.senderSessionId))
+          return fail('CONFLICT', 'The recorded continuation has a different owner.');
+        const pending = { ...ctx, continuation: intent };
+        const reserved = ctx.continuation ? row : await update(row, { contextRefsJson: JSON.stringify(pending) }, false);
+        const sent = await ports.send({ sessionId: row.childSessionId, message, clientId });
+        return sent.ok ? result(await commitContinuation(ports, reserved, pending, intent)) : sent;
       }
 
       if (command.action === 'publish') {
-        if (ctx.phase === 'completed' && ctx.publication?.text === command.conclusion
-          && ctx.publication.sourceRevision === command.expected_revision
-          && (canSupervise || (ownCheckpoint && checkpoint.runSequence === command.expected_revision))) return deliver(row);
+        if (ctx.phase === 'completed' && (ctx.publication?.conclusion ?? ctx.publication?.text) === command.conclusion
+          && ctx.publication?.sourceRevision === command.expected_revision
+          && (canSupervise || (ownCheckpoint && checkpoint.runSequence === command.expected_revision))) return deliverResult(ports, row);
         if (!canSupervise) return fail('PERMISSION_DENIED', 'Only the buddy can publish an outcome it reviewed.');
         if (row.runSequence !== command.expected_revision) return fail('STALE_ACTIVITY', 'Read the current activity before publishing.');
-        if (ctx.phase !== 'reviewing' || !ctx.evidence) return fail('CONFLICT', 'The activity has no reviewable verification evidence.');
-        return finish(row, ctx, command.conclusion);
+        if (ports.pending(row.childSessionId)) return fail('PENDING_INTERACTION', 'The execution needs a native response first.');
+        const missingReceipt = ctx.missingReceipt && ctx.missingReceipt.inputId === ctx.assignmentInputId && !ctx.reportHash;
+        const evidence = missingReceipt ? command.evidence?.trim() : ctx.evidence;
+        if (ctx.phase !== 'reviewing' || !evidence) return fail('CONFLICT', 'The activity has no reviewable verification evidence.');
+        return finish(row, { ...ctx, evidence }, command.conclusion);
       }
 
       if (!isExecution) return fail('PERMISSION_DENIED', 'Only the bound execution session can report this activity.');
       const reportHash = hash(command);
       if (ctx.reportHash === reportHash) {
-        if (ctx.phase === 'completed') return deliver(row);
+        if (ctx.phase === 'completed') return deliverResult(ports, row);
         if (ctx.phase !== 'reviewing' && ctx.phase !== 'failed') return result(row);
-        const checkpointResult = await sendCheckpoint(row);
+        const checkpointResult = await sendCheckpoint(ports, row);
         return checkpointResult.ok ? result(row) : { ...checkpointResult, activity: toView(row, ports.pending) };
       }
       if (row.runSequence !== command.expected_revision) return fail('STALE_ACTIVITY', 'Read the current activity. Do not replay an old report at a new revision.');
@@ -383,14 +500,185 @@ export function createBuddyActivityService() {
         if (!canSubmitVerification(ctx, command)) return fail('CONFLICT', 'Report verifying and provide evidence of the passing check.');
       }
       const phase = command.phase === 'completed' ? 'reviewing' : command.phase;
-      const current = await move(row, nextContext, phase, progress);
-      if (phase !== 'reviewing' && phase !== 'failed') return result(current);
-      const checkpointResult = await sendCheckpoint(current);
+      if (phase !== 'reviewing' && phase !== 'failed') return result(await move(row, nextContext, phase, progress));
+      const target = await canonicalForBot(db, row.requestingBotId);
+      const current = await move(row, { ...nextContext, checkpoint: target ? { sessionId: target } : undefined }, phase, progress);
+      const checkpointResult = await sendCheckpoint(ports, current);
       return checkpointResult.ok ? result(current) : { ...checkpointResult, activity: toView(current, ports.pending) };
     });
   }
 
-  return { run };
+  async function onTerminal(input: Terminal, ports: ReceiptPorts) {
+    const checkpoint = input.inputId.startsWith(BUDDY_ACTIVITY_CHECKPOINT_PREFIX);
+    const id = checkpoint
+      ? input.inputId.slice(BUDDY_ACTIVITY_CHECKPOINT_PREFIX.length).split(':')[0]
+      : input.sessionId;
+    if (!id) return;
+    await reconcileExclusive(id, async () => {
+      let row = await readById(ports.db, id);
+      ports.assertCurrent();
+      if (!row?.childSessionId || row.acceptedAt === null) return;
+      const executionId = row.childSessionId;
+      let ctx = readContext(row);
+      if (!checkpoint && ctx.continuation?.inputId === input.inputId
+        && ctx.continuation.senderSessionId === input.senderSessionId && row.childSessionId === input.sessionId) {
+        row = await commitContinuation(ports, row, ctx, ctx.continuation);
+        ctx = readContext(row);
+      }
+      if (checkpoint) {
+        if (input.blocked() || ports.pending(executionId)) return;
+        if (ctx.checkpoint?.sessionId !== input.sessionId || ctx.checkpoint.settled
+          || input.coordination?.delegationId !== row.id || input.coordination.senderSessionId !== row.childSessionId
+          || input.coordination.runSequence !== row.runSequence
+          || input.inputId !== `${BUDDY_ACTIVITY_CHECKPOINT_PREFIX}${id}:${row.runSequence}`
+          || !await canonicalMatches(ports, row, input.sessionId)) return;
+        const unresolved = input.outcome !== 'cancelled' && input.outcome !== 'interrupted'
+          && ctx.missingReceipt && (ctx.phase === 'reviewing' || ctx.phase === 'failed') && !ctx.reportHash;
+        const current = await updateActivity(ports, row, { contextRefsJson: JSON.stringify({
+          ...ctx, checkpoint: { ...ctx.checkpoint, settled: true },
+          ...(unresolved && { missingReceipt: { ...ctx.missingReceipt, needsAction: true } }),
+        }) }, false);
+        if (unresolved) await notifyMissingReceipt(ports, current);
+        return;
+      }
+      if ((input.outcome !== 'completed' && input.outcome !== 'failed')
+        || row.childSessionId !== input.sessionId || row.status !== 'running' || !row.parentSessionId
+        || !['working', 'verifying', 'retrying'].includes(ctx.phase)) return;
+      const assignment = ctx.assignmentInputId ?? (ctx.phase === 'retrying'
+        ? `buddy-activity:continue:${id}:${row.runSequence - 1}`
+        : `buddy-activity:dispatch:${id}`);
+      if (assignment !== input.inputId || input.senderSessionId !== (ctx.assignmentSenderId ?? row.parentSessionId)) return;
+      const target = row.parentSessionId;
+      const routeCurrent = await canonicalMatches(ports, row, target);
+      if (input.blocked() || ports.pending(input.sessionId)) {
+        if (!ctx.heldTerminal) {
+          await updateActivity(ports, row, { contextRefsJson: JSON.stringify({ ...ctx, heldTerminal: {
+            inputId: assignment, senderSessionId: input.senderSessionId, outputId: input.outputId, outcome: input.outcome,
+          } }) }, false);
+        }
+        return;
+      }
+      const needsAction = Boolean(ctx.missingReceipt) || !routeCurrent;
+      const missingReceipt = ctx.missingReceipt
+        ? { ...ctx.missingReceipt, needsAction: true }
+        : { inputId: input.inputId, outputId: input.outputId, sessionId: target,
+          nativeFailure: input.outcome === 'failed', needsAction };
+      const current = await moveActivity(ports, row, { ...ctx, assignmentInputId: assignment, heldTerminal: undefined,
+        reportHash: undefined, conclusion: undefined, evidence: undefined, missingReceipt,
+        checkpoint: needsAction ? undefined : { sessionId: target },
+      }, needsAction || input.outcome === 'failed' ? 'failed' : 'reviewing', t('bots.activity.missingReceipt'));
+      if (needsAction) await notifyMissingReceipt(ports, current);
+      else await sendCheckpoint(ports, current);
+    });
+  }
+
+  async function releaseHeldTerminal(sessionId: string, ports: ReceiptPorts) {
+    const row = await childActivity(ports.db, sessionId);
+    ports.assertCurrent();
+    if (!row || row.status !== 'running') return true;
+    const terminal = readContext(row).heldTerminal;
+    if (!terminal) return true;
+    const stillIdle = await ports.getHeldTerminalReleaseGuard?.(sessionId);
+    if (!stillIdle?.()) return false;
+    ports.assertCurrent();
+    await onTerminal({ sessionId, ...terminal, blocked: () => !stillIdle() }, ports);
+    return stillIdle();
+  }
+
+  async function blockCheckpointDispatch(sessionId: string, clientId: string, coordination: BotTaskCoordination,
+    ports: Pick<ReceiptPorts, 'db' | 'assertCurrent' | 'notify'>) {
+    const id = coordination.delegationId.slice(BUDDY_ACTIVITY_ROW_PREFIX.length);
+    const row = await readById(ports.db, id);
+    ports.assertCurrent();
+    if (!row || await readBuddyActivityCheckpoint(ports.db, sessionId, clientId, coordination) !== 'recipient-changed')
+      return false;
+    ports.assertCurrent();
+    const ctx = readContext(row);
+    if (ctx.checkpoint?.routeBlocked) return true;
+    await updateActivity(ports, row, { contextRefsJson: JSON.stringify({
+      ...ctx, checkpoint: { sessionId, settled: true, routeBlocked: true },
+    }) });
+    return true;
+  }
+
+  async function recoverCheckpoint(ports: ReceiptPorts, row: Row, ctx: ActivityContext) {
+    const checkpoint = ctx.checkpoint;
+    if (!checkpoint || checkpoint.settled || !row.childSessionId) return;
+    const clientId = `${BUDDY_ACTIVITY_CHECKPOINT_PREFIX}${activityKey(row)}:${row.runSequence}`;
+    const state = await ports.readInputReceipt?.(checkpoint.sessionId, clientId);
+    ports.assertCurrent();
+    const coordination = { delegationId: row.id, runSequence: row.runSequence, senderSessionId: row.childSessionId };
+    if (!await canonicalMatches(ports, row, checkpoint.sessionId)) {
+      const blocked = await blockCheckpointDispatch(checkpoint.sessionId, clientId, coordination, ports);
+      if (blocked && (state === 'pending' || state === 'unsent')) await ports.restoreCheckpointQueue?.(checkpoint.sessionId);
+      return;
+    }
+    if (state !== 'accepted' && state !== 'removed') {
+      await sendCheckpoint(ports, row);
+      return;
+    }
+    if (ports.hasLiveCheckpoint?.(checkpoint.sessionId, clientId, coordination)) return;
+    // Persisted input proves ownership, not that a native review completed.
+    // Retain the original proof and revision for manual review; never replay this turn.
+    const missingReceipt = ctx.missingReceipt;
+    const interrupted = state === 'accepted';
+    const current = await updateActivity(ports, row, { contextRefsJson: JSON.stringify({
+      ...ctx, checkpoint: { ...checkpoint, settled: true, interrupted },
+      ...(interrupted && missingReceipt && { missingReceipt: { ...missingReceipt, needsAction: true } }),
+    }) });
+    if (interrupted && missingReceipt) await notifyMissingReceipt(ports, current);
+  }
+
+  async function recoverDelivery(ports: ReceiptPorts, onError: () => void) {
+    // One pass of unfinished deliveries for this owner when its database opens.
+    // Do not interpret historical answers, task data or modified wall-clock time as a terminal.
+    let after = '';
+    for (;;) {
+      const rows = await ports.db.select({ id: botDelegations.id }).from(botDelegations)
+        .where(and(activityRows, sql`${botDelegations.id} > ${after}`, or(
+          and(eq(botDelegations.status, 'completed'), isNull(botDelegations.completionDeliveredAt)),
+          and(inArray(botDelegations.status, ['failed', 'waiting', 'running']),
+            sql`json_valid(${botDelegations.contextRefsJson}) AND (
+              (json_extract(${botDelegations.contextRefsJson}, '$.checkpoint.sessionId') IS NOT NULL
+                AND coalesce(json_extract(${botDelegations.contextRefsJson}, '$.checkpoint.settled'), 0) = 0)
+              OR (json_extract(${botDelegations.contextRefsJson}, '$.missingReceipt.needsAction') = 1
+                AND coalesce(json_extract(${botDelegations.contextRefsJson}, '$.missingReceipt.actionDelivered'), 0) = 0)
+              OR json_extract(${botDelegations.contextRefsJson}, '$.heldTerminal.inputId') IS NOT NULL
+              OR json_extract(${botDelegations.contextRefsJson}, '$.continuation.inputId') IS NOT NULL)`),
+        )))
+        .orderBy(botDelegations.id).limit(32);
+      ports.assertCurrent();
+      for (const item of rows) {
+        const id = activityKey(item);
+        try {
+          const pending = await readById(ports.db, id);
+          ports.assertCurrent();
+          if (pending?.childSessionId && readContext(pending).heldTerminal) {
+            await releaseHeldTerminal(pending.childSessionId, ports);
+          }
+          await reconcileExclusive(id, async () => {
+            const row = await readById(ports.db, id);
+            ports.assertCurrent();
+            if (!row) return;
+            const ctx = readContext(row);
+            if (ctx.phase === 'completed' && !row.completionDeliveredAt) await deliverResult(ports, row);
+            else if (ctx.continuation && row.childSessionId) {
+              const state = await ports.readInputReceipt?.(row.childSessionId, ctx.continuation.inputId);
+              if (state === 'pending' || state === 'accepted') await commitContinuation(ports, row, ctx, ctx.continuation);
+            } else if (ctx.missingReceipt?.needsAction) await notifyMissingReceipt(ports, row);
+            else await recoverCheckpoint(ports, row, ctx);
+          });
+        } catch {
+          ports.assertCurrent();
+          onError();
+        }
+      }
+      if (rows.length < 32) return;
+      after = rows[rows.length - 1]!.id;
+    }
+  }
+
+  return { run, onTerminal, recoverDelivery, blockCheckpointDispatch, releaseHeldTerminal };
 }
 
 function canSubmitVerification(context: ActivityContext, report: Report): boolean {

@@ -184,8 +184,9 @@ export function deliverSessionEvent(
   } else if (shouldMarkTurnStatusIdleAfterBroadcast) {
     const wasInTurn = deps.sessionTurnActivityTracker.isSessionInTurn(session.id);
     deps.sessionTurnActivityTracker.scheduleIdleAfterStatusBroadcast(session.id);
-    // status:isRunning=false 即逻辑 turn 结束(可重试 error 不发这个信号)。
-    deps.markTurnEndedAfterPersistDrain(session.id, event);
+    // For a tracked assignment the native terminal seals the receipt along
+    // with the turn. An idle status alone cannot stand in for that terminal.
+    if (!prepared.buddyReceiptInput) deps.markTurnEndedAfterPersistDrain(session.id, event);
     if (
       wasInTurn &&
       event.turnOrigin?.kind !== 'goal' &&

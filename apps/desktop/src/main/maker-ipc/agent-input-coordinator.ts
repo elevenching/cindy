@@ -609,12 +609,17 @@ export interface AgentInputCoordinatorDeps {
     item: AgentInputQueuedMessage,
     info: { ghostId: string; ghostName: string; text: string; originalText: string },
   ) => void;
-  /** Awaited after the user message is persisted but before vendor dispatch starts. */
+  /** A verified checkpoint can cross only the pause created by cold queue restoration. */
+  reconcileBuddyCheckpoint?: (
+    sessionId: string,
+    item: AgentInputQueuedMessage,
+  ) => Promise<'settled' | 'ready' | undefined>;
+  /** Awaited after persistence. A terminal receipt can still prevent vendor dispatch. */
   beforeDispatchUserTurn?: (
     sessionId: string,
     item: AgentInputQueuedMessage,
     signal?: AbortSignal,
-  ) => void | Promise<void>;
+  ) => void | 'settled' | Promise<void | 'settled'>;
   /** Release completed preparation before an internally proven undispatched retry; keep its receipt pending. */
   onRetryUndispatchedUserTurn?: (sessionId: string, item: AgentInputQueuedMessage) => void;
   /**
@@ -698,7 +703,7 @@ export interface AgentInputCoordinatorDeps {
    * host 用它释放按 clientId 暂存的 accepted 副作用(如 orca 排队消息的回调表),
    * 否则被丢弃项的暂存条目会永久泄漏。
    */
-  onDiscardedQueuedMessage?: (sessionId: string, item: AgentInputQueuedMessage, opts?: { mergedInto?: string; admissionFailed?: true; sealDelivery?: true }) => void;
+  onDiscardedQueuedMessage?: (sessionId: string, item: AgentInputQueuedMessage, opts?: { mergedInto?: string; admissionFailed?: true; sealDelivery?: true; deliverySettled?: true }) => void;
   /**
    * 排队项派发那一刻，追加在发给模型的 wire 消息末尾的宿主说明；返回 null 不追加。
    * `pendingQueue` 是该项取出后仍在等待的队列。说明不写回队列项（不进排队正文与落库正文）。
@@ -1568,6 +1573,7 @@ export class AgentInputCoordinator {
   // snapshot restore produces a new object and does not inherit eligibility.
   private readonly localSessionReconnectTargets = new WeakMap<AgentInputQueuedMessage, Session>();
   private readonly restoredOrcaReports = new WeakSet<AgentInputQueuedMessage>();
+  private readonly restoredBuddyCheckpoints = new WeakSet<AgentInputQueuedMessage>();
   private readonly restoreAttempted = new Set<string>();
   private readonly queueRestorePromises = new Map<string, Promise<void>>();
   private readonly lastQueueSnapshotJson = new Map<string, string>();
@@ -1636,7 +1642,7 @@ export class AgentInputCoordinator {
 
   /** Authority follows the active input, never pending steering or cumulative reply attribution. */
   getAcceptedInputProvenance(sessionId: string): {
-    clientId: string; autoResume?: boolean; retrySourceClientId?: string; authoredText?: string; originKind?: string; orcaSenderSessionId?: string; delegatedRequest?: ForwardedRequestSource;
+    clientId: string; autoResume?: boolean; retrySourceClientId?: string; authoredText?: string; originKind?: string; senderSessionId?: string; orcaSenderSessionId?: string; delegatedRequest?: ForwardedRequestSource;
     botTaskCoordination?: AgentInputQueuedMessage['botTaskCoordination'];
   } | null {
     const active = this.states.get(sessionId)?.activeTurn;
@@ -1647,6 +1653,7 @@ export class AgentInputCoordinator {
       authoredText: typeof item.autoReviewUserText === 'string' ? item.autoReviewUserText : undefined,
       delegatedRequest: typeof item.autoReviewUserText === 'object' ? item.autoReviewUserText.request : undefined,
       originKind: item.origin?.kind,
+      senderSessionId: item.origin?.kind === 'session' ? item.origin.senderSessionId : undefined,
       botTaskCoordination: item.botTaskCoordination,
       orcaSenderSessionId: item.origin?.kind === 'orca' ? item.origin.senderSessionId : undefined,
       retrySourceClientId: item.retrySourceClientId ?? item.supersedesUserClientId };
@@ -2053,6 +2060,17 @@ export class AgentInputCoordinator {
         dropped: staleClearItems.length,
       });
     }
+    const settledCheckpoints = new Set<string>();
+    const resumableCheckpoints = new Set<string>();
+    if (this.deps.reconcileBuddyCheckpoint) {
+      for (const item of boundaryFilteredItems) {
+        if (item.unsentGeneration || !item.botTaskCoordination || existingIds.has(item.clientId)) continue;
+        const disposition = await this.deps.reconcileBuddyCheckpoint(sessionId, item);
+        if (this.getState(sessionId) !== preState || preState.generation !== preGeneration) return;
+        if (disposition === 'settled') settledCheckpoints.add(item.clientId);
+        if (disposition === 'ready') resumableCheckpoints.add(item.clientId);
+      }
+    }
     // 标记恢复完成:所有 async 工作已结束,此后 getDrainableHead 放行、
     // maybePersistQueueSnapshot 开闸。
     this.restoredQueueSessions.add(sessionId);
@@ -2072,6 +2090,10 @@ export class AgentInputCoordinator {
     // 排队/直发,不丢任务只丢陈旧副本。
     const restorable = boundaryFilteredItems.filter((item) => {
       if (existingIds.has(item.clientId)) return false;
+      if (settledCheckpoints.has(item.clientId)) {
+        this.deps.onDiscardedQueuedMessage?.(sessionId, item, { deliverySettled: true });
+        return false;
+      }
       // V1 private messages and delegation commands have no delivery owner in
       // V2. Discard before transcript persistence/accepted callbacks: rejecting
       // them there would leave a terminal error and block the following input
@@ -2164,6 +2186,7 @@ export class AgentInputCoordinator {
       !this.deps.isTurnRunning(sessionId);
     for (const item of restoredQueue) {
       this.restoredQueueItems.add(item);
+      if (resumableCheckpoints.has(item.clientId)) this.restoredBuddyCheckpoints.add(item);
       if (item.orcaReportDelivery && state.orcaReportsStopped) {
         item.orcaReportDelivery.recoveryBlocked = true;
       } else if (resumableReports.has(item.clientId)) this.restoredOrcaReports.add(item);
@@ -2186,7 +2209,8 @@ export class AgentInputCoordinator {
     // queueRestorePromises,必须在此之前清掉否则 getDrainableHead 永远返回 null。
     this.queueRestorePromises.delete(sessionId);
     this.emit(sessionId);
-    if (!state.queuePaused || this.restoredOrcaReports.has(state.pendingQueue[0]))
+    if (!state.queuePaused || this.restoredOrcaReports.has(state.pendingQueue[0])
+      || this.restoredBuddyCheckpoints.has(state.pendingQueue[0]))
       this.scheduleDrain(sessionId, 'queue-snapshot-restored');
   }
 
@@ -6320,7 +6344,8 @@ export class AgentInputCoordinator {
     if (state.pendingQueue.length === 0) return 'queue-empty';
     if (state.pendingQueue[0].origin?.kind === 'orca' && requiresOrcaReportPersistence(state.pendingQueue[0]) && state.orcaReportsStopped) return 'orca-report-stopped';
     if (state.queuePaused && !(state.queuePausedByRestore && (this.restoredUsageLimitRetryItems.has(state.pendingQueue[0])
-      || this.restoredOrcaReports.has(state.pendingQueue[0]))))
+      || this.restoredOrcaReports.has(state.pendingQueue[0])
+      || (!state.orcaReportsStopped && this.restoredBuddyCheckpoints.has(state.pendingQueue[0])))))
       return state.queuePausedByRestore ? 'queue-paused-by-restore' : 'queue-paused';
     if (state.queueAbortPending) return 'abort-pending';
     if (state.queueInteractionLocks.length > 0) return 'interaction-lock';
@@ -6544,7 +6569,16 @@ export class AgentInputCoordinator {
       return true;
     };
     let sharedSessionReconnectUndispatched = false;
+    let coveredCheckpoint = false;
     try {
+      if (head.botTaskCoordination && this.deps.reconcileBuddyCheckpoint) {
+        coveredCheckpoint = await this.deps.reconcileBuddyCheckpoint(sessionId, head) === 'settled';
+        if (!this.isActiveTurnCurrent(sessionId, active)) return;
+        if (coveredCheckpoint) {
+          this.finishCoveredBuddyCheckpoint(sessionId, active, head);
+          return;
+        }
+      }
       if (taskActionGuard) {
         // A revoked task action settles before screening, persistence or a vendor
         // turn, so the receiving task never shows a failed reply for it. A check that
@@ -6784,7 +6818,13 @@ export class AgentInputCoordinator {
             }
             const beforeRecoveryDispatch = this.pendingAutoResumeRecoveries.get(head.clientId)?.beforeDispatch;
             if (beforeRecoveryDispatch) await beforeRecoveryDispatch();
-            await this.deps.beforeDispatchUserTurn?.(sessionId, head, signal ?? this.getInputAbortSignal(sessionId, active.generation));
+            const disposition = await this.deps.beforeDispatchUserTurn?.(
+              sessionId, head, signal ?? this.getInputAbortSignal(sessionId, active.generation),
+            );
+            if (disposition === 'settled') {
+              coveredCheckpoint = true;
+              throw new Error('Buddy activity checkpoint settled before dispatch');
+            }
             if (!this.isActiveTurnCurrent(sessionId, active)) {
               throw new Error(
                 '[SEND_CANCELLED_BEFORE_DISPATCH] User turn was cancelled before vendor dispatch',
@@ -6819,6 +6859,10 @@ export class AgentInputCoordinator {
       if (this.discardOnStaleActiveTurn(sessionId, active, isSendDispatched(result))) return;
       active.persisting = false;
       if (!isSendDispatched(result)) {
+        if (coveredCheckpoint) {
+          this.finishCoveredBuddyCheckpoint(sessionId, active, head);
+          return;
+        }
         if (appMessageGuardRejected) {
           this.discardRevokedAppInput(sessionId, active, head);
           return;
@@ -6879,6 +6923,10 @@ export class AgentInputCoordinator {
       this.emit(sessionId);
     } catch (err) {
       if (this.discardOnStaleActiveTurn(sessionId, active)) return;
+      if (coveredCheckpoint) {
+        this.finishCoveredBuddyCheckpoint(sessionId, active, head);
+        return;
+      }
       if (appMessageGuardRejected) {
         this.discardRevokedAppInput(sessionId, active, head);
         return;
@@ -7043,6 +7091,20 @@ export class AgentInputCoordinator {
       // Hidden continuation items retain their existing recovery metadata.
       if (!active.persisted && !head.autoResume) delete head.autoResumeInfo;
     }
+  }
+
+  private finishCoveredBuddyCheckpoint(
+    sessionId: string,
+    active: ActiveTurn,
+    item: AgentInputQueuedMessage,
+  ): void {
+    const state = this.getState(sessionId);
+    this.discardDeferredResumableCandidate(sessionId, active);
+    state.activeTurn = null;
+    this.deps.onDiscardedQueuedMessage?.(sessionId, item, { deliverySettled: true });
+    this.emit(sessionId);
+    this.scheduleDrain(sessionId, 'buddy-checkpoint-settled');
+    this.deps.onQueueEmptied?.(sessionId);
   }
 
   /** A failed live View grant cannot become valid again by retrying this item. */
