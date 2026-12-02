@@ -281,6 +281,22 @@ describe('teammate final-result presentation', () => {
     expect(allKeys(botProcessItems([hydrated], false))).toEqual(['tools-archive']);
   });
 
+  // Unit, botProcessItems: once history hydrates, a private exec with a
+  // nonzero exit or unresolved status still needs its tool row. The archive
+  // fixture above only covers explicit business-level ok and error receipts.
+  it.each([
+    { result: 'ordinary stdout', output: '## dev...origin/dev', expected: [] },
+    { result: 'nonzero exit', output: 'Process exited with code 3\nOutput:\ncheck failed', expected: ['tools-exec'] },
+    { result: 'unknown despite ok', output: '{"ok":true,"status":"unknown"}', expected: ['tools-exec'] },
+  ])('projects $result in a hydrated private exec range', ({ output, expected }) => {
+    const exec = tool('exec');
+    Object.assign(exec.toolCalls[0]!, {
+      toolName: 'exec', botPrivateReply: true, replyToClientId: 'buddy-activity:checkpoint:activity:10',
+    });
+    exec.resultMap.set('exec', output);
+    expect(allKeys(botProcessItems(groupWorkRuns([exec], false), false))).toEqual(expected);
+  });
+
   // #6351: provider final_answer only closes a message, not a successful sample.
   // Failed output remains in the expandable work history rather than being lifted
   // beside the real answer; normal commentary is governed by the existing rules.

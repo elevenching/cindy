@@ -3,7 +3,7 @@ import { describeToolUse, createdPathsFromDescriptor } from '@cindy/maker-shared
 import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
 import { hasVisibleHistoryResult, type HistoryMessageSource } from '@cindy/maker-shared/message-window';
 import { extractCommandOutputPathCandidates } from '../../../shared/commandOutputPaths';
-import { BUDDY_ACTIVITY_CHECKPOINT_PREFIX, buddyActivityToolOutcome, isPrivateBuddyActivityProcess } from '../../../shared/buddyActivity';
+import { BUDDY_ACTIVITY_CHECKPOINT_PREFIX, buddyActivityToolOutcome, buddyActivityExecReceiptKind, isPrivateBuddyActivityProcess } from '../../../shared/buddyActivity';
 import { messages } from '../schema';
 
 /** Read-model headers only. Full content is read by ID after visible items are selected.
@@ -153,8 +153,12 @@ export function withHistoryArtifacts<T extends HistoryMessageSource>(row: T): T 
     // Only a verdict enters the outline scan budget. Detail reads still return
     // the original receipt, and deliverable cards/media retain their own path.
     const outcome = buddyActivityToolOutcome(row.content);
-    return { ...row, content: outcome === 'success' ? { ok: true }
-      : outcome === 'failure' ? '<tool_use_error>' : '' };
+    const execReceipt = row.toolUseId?.startsWith('exec-') ? buddyActivityExecReceiptKind(row.content) : undefined;
+    return {
+      ...row,
+      content: outcome === 'success' ? { ok: true } : outcome === 'failure' ? '<tool_use_error>' : '',
+      ...(execReceipt ? { historyBuddyExecReceipt: execReceipt } : {}),
+    };
   }
   if (row.role !== 'tool_use') return row;
   const tool = parseMessageToolUse(row);

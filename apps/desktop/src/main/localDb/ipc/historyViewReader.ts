@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { buddyActivityToolOutcome, isPrivateBuddyActivityProcess } from '../../../shared/buddyActivity';
+import { buddyActivityToolOutcome, buddyActivityExecReceiptKind, isPrivateBuddyActivityProcess } from '../../../shared/buddyActivity';
 import { throwIpcError } from '../../utils/ipcValidate';
 import { isDeliveryProseText } from '@cindy/maker-shared/message-render';
 import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
@@ -169,14 +169,41 @@ function historyPageStart<T extends HistoryMessageSource>(
 }
 
 function quietBuddyHistoryClassifier(rows: readonly HistoryMessageSource[]) {
+  const checkpoint = (row: HistoryMessageSource) => (row.agentMeta as { replyToClientId?: string } | undefined)?.replyToClientId;
   const results = new Map<string, HistoryMessageSource>();
+  const execCheckpoints = new Map<string, string>();
+  const sealedCheckpoints = new Map<string, HistoryMessageSource>();
   for (const row of rows) {
     if (row.role === 'tool_result' && row.toolUseId) results.set(row.toolUseId, row);
+    if (!row.agentMeta || !isPrivateBuddyActivityProcess(row.agentMeta)) continue;
+    const source = checkpoint(row)!;
+    if (row.role === 'assistant' && (row.agentMeta as { turnCompleted?: boolean }).turnCompleted === true) {
+      sealedCheckpoints.set(source, row);
+    }
+    if (row.role === 'tool_use') {
+      const tool = parseMessageToolUse(row);
+      if (tool.toolName === 'exec' && tool.toolUseId?.startsWith('exec-')) {
+        execCheckpoints.set(tool.toolUseId, source);
+      }
+    }
   }
+  const quietResult = (row: HistoryMessageSource) => {
+    const source = checkpoint(row);
+    const isExec = !!source && !!row.toolUseId && execCheckpoints.get(row.toolUseId) === source;
+    const exec = isExec ? row.historyBuddyExecReceipt ?? buddyActivityExecReceiptKind(row.content) : undefined;
+    if (exec === 'failure' || exec === 'unresolved') return false;
+    const outcome = buddyActivityToolOutcome(row.content);
+    if (outcome) return outcome === 'success';
+    const seal = source && sealedCheckpoints.get(source);
+    // A matched legacy Codex receipt in a finished checkpoint can be quiet
+    // even when stdout displaced the exit summary. A public seal or a
+    // settlement from a different checkpoint is insufficient.
+    return exec === 'output' && !!seal && compareRows(seal, row) >= 0;
+  };
   return (range: readonly HistoryMessageSource[], streaming: boolean): boolean => range.every(row => {
     if (!row.agentMeta || !isPrivateBuddyActivityProcess(row.agentMeta) || row.historyArtifacts?.length) return false;
     if (row.role === 'thinking') return true;
-    if (row.role === 'tool_result') return buddyActivityToolOutcome(row.content) === 'success';
+    if (row.role === 'tool_result') return quietResult(row);
     if (row.role !== 'tool_use') return false;
     const id = parseMessageToolUse(row).toolUseId;
     if (!id) return false;
@@ -185,9 +212,8 @@ function quietBuddyHistoryClassifier(rows: readonly HistoryMessageSource[]) {
     const receipt = results.get(id);
     if (!receipt) return streaming;
     if (!receipt.agentMeta || !isPrivateBuddyActivityProcess(receipt.agentMeta)) return false;
-    return (receipt.agentMeta as { replyToClientId?: unknown }).replyToClientId
-      === (row.agentMeta as { replyToClientId?: unknown }).replyToClientId
-      && buddyActivityToolOutcome(receipt.content) === 'success' && !hasVisibleHistoryResult(receipt.content);
+    return checkpoint(receipt) === checkpoint(row) && quietResult(receipt)
+      && !hasVisibleHistoryResult(receipt.content);
   });
 }
 

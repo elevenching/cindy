@@ -113,6 +113,69 @@ describe('SQLite history outline', () => {
     expect((await reader.details('s', after.summary)).messages).toEqual(source.slice(3));
   });
 
+  // Unit, production SQLite outline + page/details: the Dec 2 private
+  // checkpoint mixed raw Codex exec receipts with an explicit activity result.
+  // The older archive-only fixture did not cover stdout without an ok field.
+  it.each([
+    { scenario: 'plain command output', output: '## dev...origin/dev [ahead 2]\n', quiet: true },
+    { scenario: 'CLI JSON record', output: { id: 'work', status: 'active', revision: 4 }, quiet: true },
+    { scenario: 'command failed', output: '<tool_use_error>fatal: unknown revision</tool_use_error>', quiet: false },
+    { scenario: 'no receipt', output: undefined, quiet: false },
+    { scenario: 'unknown completion despite ok', output: { ok: true, status: 'unknown' }, quiet: false },
+    { scenario: 'nonzero exit wrapper', output: 'Chunk ID: example\nWall time: 0.5s\nProcess exited with code 3\nOutput:\ncheck failed', quiet: false },
+    { scenario: 'unsealed checkpoint', output: 'working tree clean', quiet: false },
+    { scenario: 'yielded command', output: 'Script running with cell ID 12\nWall time: 1s', quiet: false },
+    { scenario: 'MCP result with no disposition', output: { id: 'work', status: 'active' }, quiet: false },
+    { scenario: 'visible command result', output: 'cindy-media://blobs/evidence.png', quiet: false },
+  ])('preserves the cold history boundary for $scenario', async ({ scenario, output, quiet }) => {
+    const checkpoint = { botPrivateReply: true, botTaskCoordination: true,
+      replyToClientId: 'buddy-activity:checkpoint:review:7' };
+    const row = (id: string, role: string, content: unknown, second: number): HistoryMessageSource => ({
+      id, clientId: id, role, content, createdAt: new Date(Date.UTC(2026, 11, 2, 7, 20, second)).toISOString(),
+    });
+    const command = 'exec-11111111-1111-4111-8111-111111111111';
+    const toolUse = (id: string, content: unknown, second: number) => ({
+      ...row(id + '-call', 'tool_use', content, second), toolUseId: id, agentMeta: checkpoint,
+    });
+    const result = (id: string, content: unknown, second: number) => ({
+      ...row(id + '-result', 'tool_result', content, second), toolUseId: id, agentMeta: checkpoint,
+    });
+    const published = { ...row('publication', 'assistant', '结论及[证据](xdt-file:///work/check.png)', 45),
+      agentMeta: { assistantPhase: 'final_answer', turnCompleted: true } };
+    const call = scenario.startsWith('MCP') ? { toolName: 'mcp:example:check', input: {} }
+      : { toolName: 'exec', input: { command: 'git status --short --branch' } };
+    const tail = [toolUse(command, call, 55),
+      ...(output === undefined ? [] : [result(command, output, 56)]),
+      toolUse('activity', { toolName: 'mcp:cindy_helper:call_tool', input: {} }, 57),
+      result('activity', { ok: true, activity: { phase: 'completed' } }, 58)];
+    const seal = { ...row('private-final', 'assistant', '复核结束。', 59),
+      agentMeta: { ...checkpoint, assistantPhase: 'final_answer', turnCompleted: true } };
+    const source = [published, ...tail, ...(scenario === 'unsealed checkpoint' ? [] : [seal])];
+    const list = async (_sessionId: string, options: { after?: string }) => {
+      const first = options.after ? source.findIndex(message => message.id === options.after) + 1 : 0;
+      return source.slice(first).reverse();
+    };
+    const reader = createHistoryViewReader({
+      list,
+      outline: async (sessionId, options) => (await list(sessionId, options)).map(message =>
+        withHistoryArtifacts({ ...message, content: outline(message.role, message.content, message.agentMeta) })),
+      hydrate: async (_sessionId, ids) => source.filter(message => ids.includes(message.id)),
+      anchor: async (_sessionId, id) => source.find(message => message.id === id)!,
+      running: () => false,
+    });
+    const items = historyViewLeaves((await reader.page('s', undefined, true)).items);
+    expect(items[0]).toMatchObject({ type: 'messages', messages: [published] });
+    const ranges = items.flatMap(item => item.type === 'work' ? [item.summary] : []);
+    if (quiet) {
+      expect(ranges).toHaveLength(1);
+      expect(ranges[0]!.quietBuddyActivity).toBe(true);
+      expect((await reader.details('s', ranges[0]!)).messages).toEqual(tail);
+    } else {
+      expect(items.some(item => item.type === 'work' ? !item.summary.quietBuddyActivity
+        : item.messages.some(message => message.toolUseId === command))).toBe(true);
+    }
+  });
+
   // 2026-10-25: repeated SDK bookkeeping exhausted the 8 MiB scan before
   // a long child-agent range could reach its header. This is an outline only;
   // grouping metadata and unknown fields must survive, full hydration is unchanged.

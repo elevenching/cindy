@@ -17,14 +17,40 @@ export function isPrivateBuddyActivityProcess(meta: {
     && isBuddyActivityCheckpoint(meta.replyToClientId);
 }
 
-export function buddyActivityToolOutcome(output: unknown): 'success' | 'failure' | undefined {
+export function buddyActivityToolOutcome(output: unknown, toolName?: string): 'success' | 'failure' | undefined {
   const result = parseToolResultCompactionMarker(output)?.diagnostics ?? extractToolResultDiagnostics(output);
   if (result?.ok === false || result?.isError === true || result?.outcomeUnknown === true
     || result?.outcome === 'failed' || result?.outcome === 'unknown'
     || result?.effect === 'refused' || result?.effect === 'unverifiable') return 'failure';
   const text = typeof output === 'string' ? output : JSON.stringify(output);
   if (isContentToolFailureLike({ body: '', secondaryBody: text })) return 'failure';
-  if (result?.ok === true) return 'success';
+  const exec = toolName === 'exec' ? buddyActivityExecReceiptKind(output) : undefined;
+  if (exec === 'failure') return 'failure';
+  if (exec !== 'unresolved' && result?.ok === true) return 'success';
+}
+
+const UNRESOLVED_EXEC_STATUS = /^(?:pending|running|in[_ -]?progress|unknown|interrupted|declined|cancell?ed|failed|timed[_ -]?out|timeout)$/i;
+
+/** Codex may persist stdout in place of the exit-code summary. Ordinary output
+ * is only a receipt shape, and does not prove the command's exit status. */
+export function buddyActivityExecReceiptKind(output: unknown): 'output' | 'failure' | 'unresolved' | undefined {
+  let body = output;
+  if (typeof body === 'string') {
+    const text = body.trim();
+    if (!text || text.length > 8192 || text.includes('[tool result truncated:')) return;
+    if (/(?:^|\r?\n)(?:Script running with cell ID|Process running with session ID)\b/i.test(text)
+      || UNRESOLVED_EXEC_STATUS.test(text)) return 'unresolved';
+    if (/^Exit\s+(?!0$)-?\d+$/i.test(text)
+      || /^(?:Chunk ID:[^\r\n]+\r?\nWall time:[^\r\n]+\r?\n)?Process exited with code (?!0(?:\s|$))-?\d+(?:\s|$)/i.test(text)) return 'failure';
+    if (!text.startsWith('{') && !text.startsWith('[')) return 'output';
+    try { body = JSON.parse(text); } catch { return undefined; }
+  }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return;
+  const record = body as Record<string, unknown>;
+  if (typeof record.status === 'string' && UNRESOLVED_EXEC_STATUS.test(record.status.trim())) return 'unresolved';
+  if (Object.keys(record).length > 0 && record.type !== 'tool_result_compacted' && record.truncated !== true
+    && !Array.isArray(record.content) && !['ok', 'success', 'isError', 'is_error', 'outcome', 'outcome_unknown',
+      'effect', 'errorCode', 'exitCode', 'exit_code'].some(key => key in record)) return 'output';
 }
 
 export type BuddyActivityPhase =

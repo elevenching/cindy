@@ -5,7 +5,7 @@ import { extractToolResultDiagnostics } from '@cindy/maker-shared/tool-result-co
 import { botTaskResultKey, readBotCollaborationMeta } from '@cindy/maker-shared/botCollaboration';
 import { HISTORY_GAP_SPLIT_MS } from '@/lib/historyGap';
 import { collectBotTurnContinuations } from '@cindy/maker-shared/botTimeline';
-import { buddyActivityToolOutcome, isPrivateBuddyActivityProcess } from '../../../shared/buddyActivity';
+import { buddyActivityExecReceiptKind, buddyActivityToolOutcome, isPrivateBuddyActivityProcess } from '../../../shared/buddyActivity';
 import type { ChatMessage } from '@/lib/makerChatStore';
 import {
   isCompletedAssistantMessage,
@@ -103,8 +103,12 @@ function visibleBotWorkItems<T extends RenderItem>(items: readonly T[]): T[] {
     if (item.type === 'agent_task' && item.toolCall && isPrivateBuddyActivityProcess(item.toolCall)
       && buddyActivityToolOutcome(item.result) !== 'failure') continue;
     if (item.type === 'tool_segment') {
-      const toolCalls = item.toolCalls.filter(message => !isPrivateBuddyActivityProcess(message)
-        || buddyActivityToolOutcome(item.resultMap.get(message.clientId)) === 'failure');
+      const toolCalls = item.toolCalls.filter(message => {
+        if (!isPrivateBuddyActivityProcess(message)) return true;
+        const output = item.resultMap.get(message.clientId);
+        return buddyActivityToolOutcome(output, message.toolName) === 'failure'
+          || (message.toolName === 'exec' && buddyActivityExecReceiptKind(output) === 'unresolved');
+      });
       if (toolCalls.length > 0) visible.push(toolCalls.length === item.toolCalls.length ? item : { ...item, toolCalls });
       continue;
     }

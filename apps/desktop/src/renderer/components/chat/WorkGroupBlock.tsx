@@ -474,7 +474,7 @@ function TeammateProcessBlock({
   const failedDetails = flattened.loaders.filter(loader => loader.failed);
   const failedCheckpointCalls = useMemo(() => flattened.leaves.reduce((count, child) =>
     child.kind === 'tools' ? count + child.toolCalls.filter(call => isPrivateBuddyActivityProcess(call)
-      && buddyActivityToolOutcome(child.resultMap.get(call.clientId)) === 'failure').length : count,
+      && buddyActivityToolOutcome(child.resultMap.get(call.clientId), call.toolName) === 'failure').length : count,
   0), [flattened.leaves]);
   const inspect = () => { memory.setExpanded(true); manual.setExpanded(true); };
   const elapsed = <TeammateElapsedTitle running={isStreaming} durationMs={durationMs} startedAtMs={startedAtMs} />;

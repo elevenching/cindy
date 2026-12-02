@@ -54,6 +54,8 @@ export interface HistoryMessageSource {
   historyArtifacts?: HistoryFileArtifact[];
   /** Host outline only: changes when the hidden body is rewritten; hashed into revisions. */
   historyContentStamp?: string;
+  /** Host outline only: a bounded receipt's command-specific disposition. */
+  historyBuddyExecReceipt?: 'output' | 'failure' | 'unresolved';
 }
 
 /** Both endpoints are real host message IDs, inclusive, in host database order. */
