@@ -2,6 +2,7 @@ import { PROJECT_ARCHIVE_GUARD_SQL, type ProjectArchiveGuard } from '../../proje
 import { deleteDeletedSessionViewStates, saveMcpAppViewState } from './mcpAppViewState.js';
 import { fastModeFromStorage, fastModeToStorage } from '@cindy/maker-shared';
 import { extractToolResultDiagnostics } from '@cindy/maker-shared/tool-result-compaction';
+import { settleBuddyActivityCurrentReply } from './buddyActivityReplyTx.js';
 import { runPluginUsageTransaction } from './pluginUsageTx.js';
 import { runSessionImportTransaction } from './sessionImportTx.js';
 import { registerPluginPage, updatePluginPage } from './pluginPageRegistration.js';
@@ -166,6 +167,8 @@ function dispatchTransaction(db: Database.Database, args: unknown): unknown {
       return imDeleteBindings(db, txArgs);
     case 'im.replaceBinding':
       return imReplaceBinding(db, txArgs);
+    case 'buddyActivity.settleCurrentReply':
+      return settleBuddyActivityCurrentReply(db, txArgs as import('../../client/tx/types.js').BuddyActivitySettleCurrentReplyArgs);
     case 'bots.createProfile':
       return botsCreateProfile(db, txArgs);
     case 'bots.updateProfile':

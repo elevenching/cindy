@@ -51,7 +51,7 @@ import {
 import { isSuccessfulAssistantReplyDoneData } from '../cindy-brain/assistantReplyHook.js';
 import { hasEnabledGhostAssistantHook, runGhostAssistantReplyHook } from '../cindy-brain/index.js';
 import { withGhostAssistantHookModel } from '../cindy-brain/subscriptionGateway.js';
-import type { PreparedSessionEvent } from './sessionEventPreparation.js';
+import type { BuddyCurrentReplyTurn, PreparedSessionEvent } from './sessionEventPreparation.js';
 import type { SessionDeliveryResult } from './sessionEventDelivery.js';
 import { isSessionErrorSuppressed } from './sessionErrorSuppression.js';
 import { isSilencedSchedulerTurn } from '../scheduler-host/silent-output.js';
@@ -64,6 +64,9 @@ export interface FinishSessionTerminalEventDeps {
   readonly saveRemoteNativeHistory?: (sessionId: string, data: unknown, anchor: string, persisted: Promise<unknown>) => void;
   readonly sessionListActivityTracker: SessionListActivityTracker;
   readonly onPluginTaskTerminal?: (sessionId: string, execution: { instanceId: string; generation: number }, outcome: 'completed' | 'failed' | 'cancelled' | 'interrupted', outputMessageId?: string, inputClientIds?: string[]) => void;
+  /** Capture the current data owner before the queued seal runs. */
+  readonly onBuddyCurrentReply?: (session: Session, turn: BuddyCurrentReplyTurn,
+    finalClientId: string) => (() => Promise<unknown>) | undefined;
   readonly onBuddyReceiptTerminal?: (session: Session, receipt: NonNullable<PreparedSessionEvent['buddyReceiptInput']>,
     outcome: 'completed' | 'failed' | 'cancelled' | 'interrupted', outputId: string | undefined,
     persisted: Promise<unknown>) => Promise<unknown> | undefined;
@@ -243,12 +246,24 @@ export function finishSessionTerminalEvent(
         void markAssistantTurnFailed(session.id, turnBoundaryAssistantPersistId);
       } else if (!isPairedFailedTurnDone) {
         const nativeForkAnchor = eventAgentMeta?.nativeForkAnchor;
-        void markAssistantTurnCompleted(
-          session.id,
-          turnBoundaryAssistantPersistId,
-          nativeForkAnchor ? { nativeForkAnchor } : undefined,
-          ...(prepared.botTaskResultInputIds?.length ? [prepared.botTaskResultInputIds] : []),
-        );
+        const metaPatch = nativeForkAnchor ? { nativeForkAnchor } : undefined;
+        const done = event.data as { cancelled?: boolean; silentStop?: boolean } | null | undefined;
+        const taskResultInputs = prepared.botTaskResultInputIds?.length ? prepared.botTaskResultInputIds : undefined;
+        const replyTurn = prepared.buddyCurrentReplyTurn;
+        const observed = replyTurn && session.getObservedCurrentTurnTerminal();
+        const beforeSeal = replyTurn && !isContinuationBoundary && !isPlannedUpgradeClose
+          && !isRemoteAuthRetry && !isGatewayProxyTokenRecovery && !event.runtimeRecovery
+          && done?.cancelled !== true && done?.silentStop !== true && !deps.autoResumeBookkeeping.hasSuppressedError(session.id)
+          && !(observed?.kind === 'error' && observed.generation === replyTurn.generation)
+          ? deps.onBuddyCurrentReply?.(session, replyTurn, turnBoundaryAssistantPersistId)
+          : undefined;
+        if (beforeSeal) {
+          void markAssistantTurnCompleted(session.id, turnBoundaryAssistantPersistId, metaPatch, taskResultInputs, beforeSeal);
+        } else if (taskResultInputs) {
+          void markAssistantTurnCompleted(session.id, turnBoundaryAssistantPersistId, metaPatch, taskResultInputs);
+        } else {
+          void markAssistantTurnCompleted(session.id, turnBoundaryAssistantPersistId, metaPatch);
+        }
       }
     }
     if (!isContinuationBoundary) {

@@ -2,7 +2,10 @@ import { readFileSync } from 'node:fs';
 import Database from 'better-sqlite3';
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { createDrizzleProxy } from '../../localDb/client/drizzleProxy.js';
+import type { DbClient } from '../../localDb/client/DbClient.js';
+import { settleBuddyActivityCurrentReply } from '../../localDb/worker/opHandlers/buddyActivityReplyTx.js';
 import type { DbTransport } from '../../localDb/client/DbTransport.js';
+import { readBuddyActivityCheckpoint } from '../botTaskCoordination.js';
 import { createBuddyActivityService, isBuddyActivityReturn, listBuddyActivities, noteBuddyActivityInteraction } from '../buddyActivity.js';
 import type { BuddyActivityCommand } from '@cindy/mcps';
 
@@ -21,7 +24,9 @@ beforeAll(() => {
   sqlite = new Database(':memory:');
   const read = (migration: string) => readFileSync(new URL('../../../../drizzle/' + migration, import.meta.url), 'utf8');
   sqlite.exec(`
-    CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT, status TEXT, remote_host_id TEXT, agent_device_id TEXT, title TEXT);
+    CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT, status TEXT, remote_host_id TEXT, agent_device_id TEXT, title TEXT, cleared_at INTEGER, list_preview TEXT, list_preview_role TEXT);
+    CREATE TABLE messages (id TEXT PRIMARY KEY, session_id TEXT, client_id TEXT, role TEXT,
+      content TEXT, agent_meta TEXT, tool_use_id TEXT, created_at INTEGER, rewind_at INTEGER, UNIQUE(session_id, client_id));
     CREATE TABLE bot_profiles (id TEXT PRIMARY KEY, canonical_session_id TEXT, status TEXT);
     CREATE TABLE bot_session_links (session_id TEXT PRIMARY KEY, bot_id TEXT, role TEXT, archived_at INTEGER);
     CREATE TABLE orca_teams (id TEXT PRIMARY KEY, lead_session_id TEXT, status TEXT, created_at INTEGER, completed_at INTEGER);
@@ -41,6 +46,7 @@ beforeAll(() => {
 });
 beforeEach(() => {
   sqlite.exec(`
+    DELETE FROM messages;
     DELETE FROM orca_workers; DELETE FROM orca_teams;
     DELETE FROM bot_delegations; DELETE FROM bot_session_links; DELETE FROM bot_profiles; DELETE FROM sessions;
     INSERT INTO sessions(id,source,status) VALUES ('lead','bot','active'), ('other','bot','active'),
@@ -359,6 +365,131 @@ it('records the missing receipt as blocked when the original user conversation w
   expect(f.input.size).toBe(0);
   expect(f.chat.size).toBe(0);
 });
+
+// Unit, buddy_activity with its production SQLite transaction. A direct owner
+// question used to post a reviewed result separately from the normal assistant reply.
+// Existing background cases cannot show two activities sharing one persisted reply.
+it('keeps multiple verified deliveries in the owner reply and reconciles their receipts after reopening', async () => {
+  const f = fixture();
+  const first = await reviewedResult(f, 'first', 'First result.');
+  const second = await reviewedResult(f, 'second', 'Second result.');
+  expect(await f.run('lead', first, 'question')).toMatchObject({ errorCode: 'PERMISSION_DENIED' });
+
+  const original = { requestId: 'question', activeInputId: 'question', sessionInstanceId: 'instance', generation: 1 };
+  const caller = { sessionId: 'lead', requestId: original.requestId, currentReply: original };
+  const awaiting = { ok: true, activity: { phase: 'reviewing', publicationReceipt: { state: 'pending_reply' } } };
+  await expect(f.service.run(caller, first, f.ports)).resolves.toMatchObject(awaiting);
+  await expect(f.service.run(caller, first, f.ports)).resolves.toMatchObject(awaiting);
+  const { delivery: _delivery, ...legacy } = first;
+  await expect(f.service.run(caller, legacy, f.ports)).resolves.toMatchObject({ errorCode: 'CONFLICT' });
+  expect(f.chat.size).toBe(0);
+
+  // A restart before a final answer only has the intent. A retry binds its own generation.
+  const restored = createBuddyActivityService();
+  await restored.recoverDelivery(f.ports, () => { throw new Error('Unrecovered delivery'); });
+  const readFirst = { action: 'read', activity_id: first.activity_id } as const;
+  await expect(restored.run(caller, readFirst, f.ports)).resolves.toMatchObject(awaiting);
+  // The previously queued quiet review still drains after a disconnected owner turn.
+  // Its exact stored scope is superseded, while its parallel activity must still review.
+  const pendingCheckpoints = [...f.input].flatMap(([key, value]) =>
+    value.coordination ? [{ key, coordination: value.coordination }] : []);
+  const [stagedCheckpoint, parallelCheckpoint] = pendingCheckpoints;
+  await expect(readBuddyActivityCheckpoint(db, 'lead', stagedCheckpoint!.key, stagedCheckpoint!.coordination)).resolves.toBe('covered');
+  await expect(readBuddyActivityCheckpoint(db, 'lead', parallelCheckpoint!.key, parallelCheckpoint!.coordination)).resolves.toBe('ready');
+  const retry = { ...original, activeInputId: 'retry', sessionInstanceId: 'new-instance', generation: 1 };
+  const retryCaller = { ...caller, currentReply: retry };
+  for (const command of [first, second]) {
+    await expect(restored.run(retryCaller, command, f.ports)).resolves.toMatchObject(awaiting);
+  }
+
+  const ports = settlementPorts(f);
+  const output = { sessionId: caller.sessionId, outputId: 'answer', ...retry };
+  putMessage('question', 'user', 'Did both pass? Also can I keep editing?', 1);
+  putMessage('tool', 'tool_use', 'Earlier tool', 2, { replyToClientId: 'retry' }, 'media-tool');
+  putMessage('answer', 'assistant', 'You can keep editing.', 3, { replyToClientId: 'retry' });
+  putMessage('media', 'tool_result', 'Late media result', 4, { replyToClientId: 'retry' }, 'media-tool');
+  putMessage('background', 'tool_use', 'Independent background tool', 5);
+  expect(restored.takeCurrentReply({ ...output, generation: 0 })).toBeUndefined();
+  const settle = restored.takeCurrentReply(output)!;
+  expect(restored.takeCurrentReply(output)).toBeUndefined();
+  await expect(settle(ports)).resolves.toBe(true);
+  await expect(settle(ports)).resolves.toBe(false);
+  expect(f.chat.size).toBe(0);
+  expect(readReplies()).toEqual([{
+    content: 'You can keep editing.\n\nFirst result.\n\nSecond result.',
+    agentMeta: JSON.stringify({ replyToClientId: 'question', turnCompleted: true }),
+  }]);
+  expect(f.closeouts).toHaveLength(2);
+  const delivered = { ok: true, activity: { phase: 'completed',
+    publicationReceipt: { state: 'delivered', clientId: 'answer', sessionId: 'lead' } } };
+  const reopened = createBuddyActivityService();
+  await reopened.recoverDelivery(f.ports, () => { throw new Error('Unrecovered delivery'); });
+  await expect(reopened.run(caller, readFirst, f.ports)).resolves.toMatchObject(delivered);
+  await expect(reopened.run(retryCaller, second, f.ports)).resolves.toMatchObject(delivered);
+  expect(readReplies()).toHaveLength(1);
+});
+
+// The delivery transaction must reject tool/interaction-only turns and roll
+// back the receipt if the reply update fails. Existing lost-receipt tests cover
+// the separate, legacy insert path only.
+it('keeps a staged delivery pending until an eligible reply and its receipt commit', async () => {
+  const f = fixture();
+  const publish = await reviewedResult(f, 'retry', 'The task passed.');
+  const requestId = 'question';
+  const original = { requestId, activeInputId: requestId, sessionInstanceId: 'instance', generation: 1 };
+  const caller = { sessionId: 'lead', requestId, currentReply: original };
+  putMessage(requestId, 'user', 'Did the task pass?', 1);
+  putMessage('progress', 'assistant', 'I am checking.', 2, { replyToClientId: requestId });
+  putMessage('permission', 'ask_user', 'Grant access?', 3);
+  const ports = settlementPorts(f);
+  await f.service.run(caller, publish, ports);
+  await expect(f.service.takeCurrentReply({ sessionId: 'lead', outputId: 'progress', ...original })!(ports)).resolves.toBe(false);
+  expect(readReplies()).toEqual([{ content: 'I am checking.', agentMeta: JSON.stringify({ replyToClientId: requestId }) }]);
+
+  const retry = { ...original, generation: 2 };
+  const retryCaller = { ...caller, currentReply: retry };
+  putMessage('answer', 'assistant', JSON.stringify('Yes.'), 4, { replyToClientId: requestId });
+  const output = { sessionId: 'lead', outputId: 'answer', ...retry };
+  await f.service.run(retryCaller, publish, ports);
+  sqlite.exec("CREATE TEMP TRIGGER fail_reply BEFORE UPDATE OF content ON messages BEGIN SELECT RAISE(ABORT, 'reply unavailable'); END");
+  try {
+    await expect(f.service.takeCurrentReply(output)!(ports)).rejects.toThrow('reply unavailable');
+  } finally {
+    sqlite.exec('DROP TRIGGER fail_reply');
+  }
+  await expect(f.service.run(retryCaller, { action: 'read', activity_id: publish.activity_id }, ports))
+    .resolves.toMatchObject({ activity: { phase: 'reviewing', publicationReceipt: { state: 'pending_reply' } } });
+  expect(readReplies().at(-1)).toMatchObject({ content: JSON.stringify('Yes.') });
+  await f.service.run(retryCaller, publish, ports);
+  await expect(f.service.takeCurrentReply(output)!(ports)).resolves.toBe(true);
+  expect(readReplies().at(-1)).toMatchObject({ content: 'Yes.\n\nThe task passed.' });
+});
+
+function settlementPorts(f: ReturnType<typeof fixture>) {
+  const tx = async (_name: string, input: Parameters<typeof settleBuddyActivityCurrentReply>[1]) =>
+    settleBuddyActivityCurrentReply(sqlite, input);
+  return { ...f.ports, client: { tx: tx as DbClient['tx'] } };
+}
+
+async function reviewedResult(f: ReturnType<typeof fixture>, key: string, conclusion: string) {
+  const a = mustRead(await f.run('lead', { action: 'dispatch', key, kind: 'project',
+    title: key, message: 'Run the check' }, 'assignment'));
+  const verifying = mustRead(await f.run(a.sessionId, { action: 'report', activity_id: a.id,
+    expected_revision: a.revision, phase: 'verifying', progress: 'Checking' }));
+  const reviewing = mustRead(await f.run(a.sessionId, { action: 'report', activity_id: a.id,
+    expected_revision: verifying.revision, phase: 'completed', progress: 'Checked', conclusion, evidence: 'Exit 0' }));
+  return { action: 'publish', activity_id: a.id, expected_revision: reviewing.revision, conclusion,
+    delivery: 'current_reply' } as const;
+}
+
+function putMessage(id: string, role: string, content: string, createdAt: number, agentMeta?: object, toolUseId?: string) {
+  sqlite.prepare("INSERT INTO messages (id, session_id, client_id, role, content, created_at, agent_meta, tool_use_id) VALUES (?, 'lead', ?, ?, ?, ?, ?, ?)")
+    .run(id, id, role, content, createdAt, agentMeta ? JSON.stringify(agentMeta) : null, toolUseId ?? null);
+}
+
+function readReplies() {
+  return sqlite.prepare("SELECT content, agent_meta AS agentMeta FROM messages WHERE role = 'assistant' ORDER BY created_at").all();
+}
 
 it('reconciles a result appended before the durable delivery receipt was lost', async () => {
   const f = fixture();

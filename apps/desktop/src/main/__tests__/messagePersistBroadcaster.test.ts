@@ -4901,6 +4901,27 @@ it('persists bound results with the final seal, and a failed result lookup canno
   expect(patchMessageAgentMetaWithResult).toHaveBeenCalledWith(SESSION, 'other', { turnCompleted: true });
 });
 
+// Unit regression: a current-reply delivery must have a committed row before it can
+// attach a receipt, and the final push must still happen when delivery lookup fails.
+it('attaches an accepted delivery after the final insert and before the same row is broadcast', async () => {
+  const reply = onAssistantTextEvent(SESSION, { text: 'Answer the other question', isFinal: true },
+    { replyToClientId: 'question' })!;
+  const attach = vi.fn(async () => {});
+  await expect(markAssistantTurnCompleted(SESSION, reply, undefined, undefined, attach)).resolves.toBe(true);
+  expect(createMessage).toHaveBeenCalledWith(SESSION, expect.objectContaining({ clientId: reply,
+    content: 'Answer the other question', agentMeta: expect.objectContaining({ replyToClientId: 'question' }),
+  }), expect.anything());
+  expect(attach).toHaveBeenCalledOnce();
+  expect(vi.mocked(createMessage).mock.invocationCallOrder[0]).toBeLessThan(attach.mock.invocationCallOrder[0]!);
+  expect(attach.mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(broadcastMessageAgentMetaUpdate).mock.invocationCallOrder[0]!);
+  expect(broadcastMessageAgentMetaUpdate).toHaveBeenCalledWith(SESSION, reply, expect.anything());
+
+  await expect(markAssistantTurnCompleted(SESSION, reply, undefined, undefined, async () => {
+    throw new Error('Delivery unavailable');
+  })).resolves.toBe(true);
+  expect(broadcastMessageAgentMetaUpdate).toHaveBeenCalledTimes(2);
+});
+
 // Unit regression: a late import updates the original result, never the next turn.
 it('persists process media on its accepted result and broadcasts the durable row', async () => {
   onToolUseEvent(SESSION, { toolUseId: 'native-image', toolName: 'Read', input: {} }, null);

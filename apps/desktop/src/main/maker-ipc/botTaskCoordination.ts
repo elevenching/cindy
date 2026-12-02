@@ -84,6 +84,7 @@ export async function readBuddyActivityCheckpoint(
     version?: number;
     phase?: string;
     publication?: { sessionId?: string; sourceRevision?: number };
+    currentReply?: { sessionId?: string; sourceRevision?: number };
     checkpoint?: { sessionId?: string; settled?: boolean; routeBlocked?: boolean };
     assignmentInputId?: string;
     assignmentSenderId?: string;
@@ -111,6 +112,12 @@ export async function readBuddyActivityCheckpoint(
     && context.publication?.sessionId === targetSessionId
     && context.publication.sourceRevision === row.revision - 1
     && receipt.runSequence <= context.publication.sourceRevision) return 'covered';
+
+  // An owner turn can take over the quiet checkpoint and still end without a
+  // final reply. Settle that exact internal input; the activity remains reviewing.
+  if (currentExecution && context.phase === 'reviewing' && context.checkpoint?.settled
+    && context.checkpoint.sessionId === targetSessionId && context.currentReply?.sessionId === targetSessionId
+    && context.currentReply.sourceRevision === receipt.runSequence) return 'covered';
 
   // A durable continuation from this recipient supersedes only the checkpoint
   // whose revision the host embedded in that accepted continuation's ID.

@@ -3596,6 +3596,7 @@ export function tryGetOrcaCollabService(): OrcaCollabService | null {
 
 let buddyActivityCallback: BuddyActivityCallback | undefined;
 let buddyReceiptTerminal: SessionEventDependencies['onBuddyReceiptTerminal'];
+let buddyCurrentReply: SessionEventDependencies['onBuddyCurrentReply'];
 let releaseHeldBuddyReceipt: ((sessionId: string) => void) | undefined;
 let recoverBuddyActivityDelivery: (() => void) | undefined;
 
@@ -7027,6 +7028,11 @@ export function wireSessionToIpc(session: ReturnType<Maker['getSession']>): void
   Object.defineProperty(ownerEventDependencies, 'onBuddyReceiptTerminal', {
     value: (...args: Parameters<NonNullable<SessionEventDependencies['onBuddyReceiptTerminal']>>) => {
       if (ownerDb && getCurrentDbClientSnapshot() === ownerDb) return buddyReceiptTerminal?.(...args);
+    },
+  });
+  Object.defineProperty(ownerEventDependencies, 'onBuddyCurrentReply', {
+    value: (...args: Parameters<NonNullable<SessionEventDependencies['onBuddyCurrentReply']>>) => {
+      if (ownerDb && getCurrentDbClientSnapshot() === ownerDb) return buddyCurrentReply?.(...args);
     },
   });
   // 「远程与分享」页按使用方的用量：本机自己的任务记在当前账号的账本里，换了账号之后的迟到事件不记。
@@ -14703,6 +14709,36 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     || session.getTurnControlSnapshot().pendingInteractionCount > 0 || buddyActivityPending(session.id);
   const buddySessionHasBackgroundWork = async (session: Session) => Boolean(session.listBackgroundTasks().length
     || getClaudeSessionBackgroundActivity(session.id) || await session.hasLiveBackgroundWork());
+  const buddyActivityCloseout = (owner: ReturnType<typeof buddyActivityOwner>) =>
+    (request: Parameters<typeof archiveDeliveredBuddySession>[0]) => {
+      void archiveDeliveredBuddySession(request, {
+        client: owner.client,
+        assertCurrent: owner.assertCurrent,
+        restoreQueue: async sessionId => {
+          await inputCoordinator.ensureQueueRestored(sessionId);
+          return inputCoordinator.isQueueRestored(sessionId);
+        },
+        runtime: sessionId => {
+          const execution = maker.getSession(sessionId);
+          if (isSessionSharedTaskActive(sessionId) || getPendingInteractionsForSession(sessionId).length > 0
+            || (execution?.getTurnControlSnapshot().pendingInteractionCount ?? 0) > 0
+            || inputCoordinator.hasPendingQueuedWork(sessionId) || inputCoordinator.isExecutionPaused(sessionId)
+            || (inputCoordinator.getQueueControlSnapshot(sessionId).steeringQueueClientIds.length > 0)) return 'protected';
+          if (execution?.isTurnRunning() || isSessionInTurn(sessionId) || isSessionTurnPendingCompletion(sessionId)) return 'settling';
+          return hasIdleReleaseQueuedWork(inputCoordinator, sessionId) || pendingCredentialSwitchHolder?.has(sessionId)
+            ? 'protected' : 'idle';
+        },
+        isTurnLeaseActive: sessionId => sessionTurnLeaseTracker.isTurnActive(sessionId),
+        hasBackgroundWork: async sessionId => {
+          const execution = maker.getSession(sessionId);
+          return Boolean(execution?.listBackgroundTasks().length || getClaudeSessionBackgroundActivity(sessionId)
+            || await execution?.hasLiveBackgroundWork());
+        },
+        protection: isTaskProtectedForBuddyArchive,
+      }).then(archived => {
+        if (archived) owner.notify(request.botId);
+      }).catch(() => log.warn('Buddy activity execution archive could not finish'));
+    };
   const buddyReceiptPorts = (owner: ReturnType<typeof buddyActivityOwner>) => ({
     ...owner,
     deviceId: getSelfDeviceId(),
@@ -14797,6 +14833,19 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (recoveringBuddyOwner === snapshot) recoveringBuddyOwner = null;
     });
   };
+  buddyCurrentReply = (session, currentReply, outputId) => {
+    const input = { sessionId: session.id, ...currentReply, outputId };
+    if (session.remoteHostId || session.agentDeviceId || isSessionSharedTaskActive(session.id)
+      || isAppSessionBoundaryPending()) return;
+    const settle = buddyActivities.takeCurrentReply(input);
+    if (!settle) return;
+    const owner = buddyActivityOwner();
+    return async () => {
+      owner.assertCurrent();
+      if (isSessionSharedTaskActive(session.id)) return;
+      await settle({ ...owner, closeout: buddyActivityCloseout(owner) });
+    };
+  };
   buddyActivityCallback = async (context, command) => {
     const id = context.sessionId;
     const live = id ? maker.getSession(id) : undefined;
@@ -14811,14 +14860,22 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const requestId = active && inputCoordinator.isActiveInputOwnerContinuation(id)
       && (!active.originKind || active.originKind === 'desktop')
       ? active.retrySourceClientId ?? active.clientId : undefined;
+    const generation = live.getTurnGeneration();
+    const currentReply = requestId && active && !active.botTaskCoordination
+      && inputCoordinator.getActiveInputClientId(id, generation) === active.clientId
+      ? { requestId, activeInputId: active.clientId, sessionInstanceId: live.instanceId, generation }
+      : undefined;
     const assertCaller = () => {
       owner.assertCurrent();
       if (maker.getSession(id) !== live || isSessionSharedTaskActive(id)
-        || inputCoordinator.getAcceptedInputProvenance(id)?.clientId !== active?.clientId) {
+        || inputCoordinator.getAcceptedInputProvenance(id)?.clientId !== active?.clientId
+        || (command.action === 'publish' && command.delivery === 'current_reply' && currentReply
+          && (live.getTurnGeneration() !== generation
+            || inputCoordinator.getActiveInputClientId(id, generation) !== currentReply.activeInputId))) {
         throw new Error('Buddy activity caller changed.');
       }
     };
-    return buddyActivities.run({ sessionId: id, requestId, coordination: active?.botTaskCoordination }, command, {
+    return buddyActivities.run({ sessionId: id, requestId, currentReply, coordination: active?.botTaskCoordination }, command, {
       ...owner,
       deviceId: getSelfDeviceId(),
       assertCurrent: assertCaller,
@@ -14871,35 +14928,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           assertDispatchCurrent: assertCaller,
         });
       },
-      closeout: (request) => {
-        void archiveDeliveredBuddySession(request, {
-          client: owner.client,
-          assertCurrent: owner.assertCurrent,
-          restoreQueue: async sessionId => {
-            await inputCoordinator.ensureQueueRestored(sessionId);
-            return inputCoordinator.isQueueRestored(sessionId);
-          },
-          runtime: sessionId => {
-            const execution = maker.getSession(sessionId);
-            if (isSessionSharedTaskActive(sessionId) || getPendingInteractionsForSession(sessionId).length > 0
-              || (execution?.getTurnControlSnapshot().pendingInteractionCount ?? 0) > 0
-              || inputCoordinator.hasPendingQueuedWork(sessionId) || inputCoordinator.isExecutionPaused(sessionId)
-              || (inputCoordinator.getQueueControlSnapshot(sessionId).steeringQueueClientIds.length > 0)) return 'protected';
-            if (execution?.isTurnRunning() || isSessionInTurn(sessionId) || isSessionTurnPendingCompletion(sessionId)) return 'settling';
-            return hasIdleReleaseQueuedWork(inputCoordinator, sessionId) || pendingCredentialSwitchHolder?.has(sessionId)
-              ? 'protected' : 'idle';
-          },
-          isTurnLeaseActive: sessionId => sessionTurnLeaseTracker.isTurnActive(sessionId),
-          hasBackgroundWork: async sessionId => {
-            const execution = maker.getSession(sessionId);
-            return Boolean(execution?.listBackgroundTasks().length || getClaudeSessionBackgroundActivity(sessionId)
-              || await execution?.hasLiveBackgroundWork());
-          },
-          protection: isTaskProtectedForBuddyArchive,
-        }).then(archived => {
-          if (archived) owner.notify(request.botId);
-        }).catch(() => log.warn('Buddy activity execution archive could not finish'));
-      },
+      closeout: buddyActivityCloseout(owner),
     });
   };
 

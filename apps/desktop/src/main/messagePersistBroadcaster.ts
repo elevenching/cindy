@@ -663,6 +663,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     completed: boolean,
     metaPatch?: Pick<AgentMeta, 'nativeForkAnchor'>,
     taskResultInputIds?: readonly string[],
+    beforeSeal?: () => Promise<unknown>,
   ): Promise<boolean> {
     if (!sessionId || !clientId) return Promise.resolve(false);
     return enqueueDurableWrite(
@@ -675,6 +676,16 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
                 return [];
               })
             : [];
+        // The final reply insert precedes this FIFO entry. Deliveries can update the
+        // durable reply in place and the ordinary seal broadcast projects that row.
+        if (beforeSeal) {
+          try {
+            await beforeSeal();
+          } catch {
+            log.warn('Buddy delivery could not be attached to the reply');
+          }
+          if (!isOwnerScopeCurrent(ownerScope)) return false;
+        }
         const patched = await patchMessageAgentMetaWithResult(sessionId, clientId, {
           ...metaPatch,
           ...(botTaskResults.length ? { botTaskResults } : {}),
@@ -696,8 +707,9 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     clientId: string | undefined,
     metaPatch?: Pick<AgentMeta, 'nativeForkAnchor'>,
     taskResultInputIds?: readonly string[],
+    beforeSeal?: () => Promise<unknown>,
   ): Promise<boolean> {
-    return markAssistantTurnBoundary(sessionId, clientId, true, metaPatch, taskResultInputIds);
+    return markAssistantTurnBoundary(sessionId, clientId, true, metaPatch, taskResultInputIds, beforeSeal);
   }
 
   /**

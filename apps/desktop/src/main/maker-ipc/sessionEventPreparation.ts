@@ -63,6 +63,14 @@ import {
   type InteractionDismissedDeps,
 } from './sessionEventPreparationSteps.js';
 
+/** Host-owned identity of the user request and its particular runtime attempt. */
+export interface BuddyCurrentReplyTurn {
+  requestId: string;
+  activeInputId: string;
+  sessionInstanceId: string;
+  generation: number;
+}
+
 export interface PrepareSessionEventDeps extends InteractionDismissedDeps {
   readonly sessionListActivityTracker: SessionListActivityTracker;
   readonly botCompactRuntimeRefreshCoordinator: Pick<BotCompactRuntimeRefreshCoordinator, 'noteBoundary'>;
@@ -106,7 +114,7 @@ export interface PrepareSessionEventDeps extends InteractionDismissedDeps {
   readonly agentInputCoordinatorHolder: Pick<
     AgentInputCoordinator,
     'onTurnEvent' | 'noteSuppressedTerminalError' | 'getActiveInputClientId' | 'getActiveInputClientIds' | 'getAcceptedInputProvenance' | 'isActiveTaskCoordination'
-  > & Partial<Pick<AgentInputCoordinator, 'isActiveInputOwnerAuthored' | 'reclaimDiscardedSteers'>> | null;
+  > & Partial<Pick<AgentInputCoordinator, 'isActiveInputOwnerAuthored' | 'isActiveInputOwnerContinuation' | 'reclaimDiscardedSteers'>> | null;
   readonly handleSilentStopTurnEnd: (
     session: Session,
     doneAt: number,
@@ -181,6 +189,19 @@ export function prepareSessionEvent(
   const provenance = deps.agentInputCoordinatorHolder?.getAcceptedInputProvenance(session.id);
   const reportInputId = activeInputId && provenance?.clientId === activeInputId
     ? (provenance.retrySourceClientId ?? activeInputId) : undefined;
+  const buddyCurrentReplyTurn: BuddyCurrentReplyTurn | undefined = event.type === 'done'
+    && activeInputId && reportInputId && !provenance?.botTaskCoordination
+    && (!provenance?.originKind || provenance.originKind === 'desktop')
+    && deps.agentInputCoordinatorHolder?.isActiveInputOwnerContinuation?.(session.id)
+    && typeof event.sessionTurnGeneration === 'number'
+    && (event.sessionInstanceId === undefined || event.sessionInstanceId === session.instanceId)
+    ? {
+        requestId: reportInputId,
+        activeInputId,
+        sessionInstanceId: session.instanceId,
+        generation: event.sessionTurnGeneration,
+      }
+    : undefined;
   const buddyReceiptInput = reportInputId && (
     (provenance?.botTaskCoordination && isBuddyActivityCheckpoint(reportInputId))
     || (provenance?.senderSessionId && (reportInputId === 'buddy-activity:dispatch:' + session.id
@@ -490,6 +511,7 @@ export function prepareSessionEvent(
     botTaskResultInputIds,
     pluginTargetInputIds,
     buddyReceiptInput,
+    buddyCurrentReplyTurn,
     activeInputId,
     groupLaneInputClientId,
     broadcastEvent,

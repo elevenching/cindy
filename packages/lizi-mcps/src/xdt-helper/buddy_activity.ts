@@ -16,7 +16,7 @@ const commands = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('read'), activity_id: id.optional() }),
   z.strictObject({ action: z.literal('continue'), activity_id: id, expected_revision: revision, message }),
   z.strictObject({ action: z.literal('publish'), activity_id: id, expected_revision: revision, conclusion: message,
-    evidence: z.string().trim().min(1).max(3000).optional() }),
+    delivery: z.literal('current_reply').optional(), evidence: z.string().trim().min(1).max(3000).optional() }),
   z.strictObject({ action: z.literal('report'), activity_id: id, expected_revision: revision,
     phase: z.enum(['working', 'verifying', 'retrying', 'failed', 'completed']), progress: line,
     workbench_url: z.string().max(1024).optional(), conclusion: message.optional(), evidence: z.string().trim().min(1).max(3000).optional() }),
@@ -46,7 +46,9 @@ export function registerBuddyActivityTool(
       'dispatchReceipt=accepted 表示本次输入已持久受理。duplicate 指向同一已受理活动，可用 read 对账。拒绝时返回原因。',
       'read 可传 activity_id 查确切工作；省略时伙伴读近期活动，执行会话读自己的活动。返回 revision 和准确执行会话。',
       '执行会话使用 report，输入 activity_id、expected_revision、phase、progress。常规工作 working，验证 verifying，验证失败后在同一会话返修用 retrying，无法继续用 failed；这些回报留在活动。确需用户处理时用原生提问或审批。项目回报可补上此前未附的 workbench_url。通过复验后用 completed + conclusion + evidence；短查询结论不需要工程验证阶段。重复 report 使用原参数；版本过旧先读回，不用新版 revision 重放旧进展。不要用 send_to_session 另回原始报告。',
-      '工程结果应由伙伴核对证据后用 publish + activity_id + expected_revision + conclusion 发布一次。获授权的伙伴可用 continue + activity_id + expected_revision + message 回原执行会话。派发后让用户继续对话，不等待执行会话完成。宿主发现原任务遗漏回报时，可先核对原任务或工作台的可定位证据，然后给 publish 补上 evidence。证据不足时仅补取证据或说明待办与接手人，不重跑业务。接收派发回执只表示已排入执行。',
+      '工程结果由伙伴核对证据后用 publish + activity_id + expected_revision + conclusion 交付。当前私聊的主人消息直接追问交付时，设 delivery=current_reply，宿主把每项 conclusion 并入同一条最终答复。正常完成答复，保留对其他问题的回答；只有任务结论时可用简短引导语。后台复核通知省略 delivery，走独立发布。',
+      'activity.publicationReceipt.state=pending_reply 表示宿主已登记、结论尚未送达。最终答复持久保存后，用 read + activity_id 可查到 delivered 与对应的消息 clientId。',
+      '获授权的伙伴可用 continue + activity_id + expected_revision + message 回原执行会话。派发后让用户继续对话，不等待执行会话完成。宿主发现原任务遗漏回报时，可先核对原任务或工作台的可定位证据，然后给 publish 补上 evidence。证据不足时仅补取证据或说明待办与接手人，不重跑业务。接收派发回执只表示已排入执行。',
     ].join('\n'),
     inputShape: commands.options.reduce<Record<string, z.ZodType>>((shape, variant) => {
       for (const [name, schema] of Object.entries(variant.shape)) {

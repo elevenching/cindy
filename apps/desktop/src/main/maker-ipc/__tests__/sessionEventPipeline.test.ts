@@ -312,6 +312,7 @@ function harness(remoteHandle?: AgentSessionHandle, agentKind: Session['agentKin
     owner.generation === session.getTurnGeneration();
   const deps = {
     onPluginTaskTerminal: vi.fn(),
+    onBuddyCurrentReply: vi.fn<NonNullable<SessionEventDependencies['onBuddyCurrentReply']>>(),
     onSuccessfulProductTurn: vi.fn(async () => {}),
     onUnsuccessfulProductTurn: vi.fn(createProductTurnFailureFinalizer({
       gate: failureGate,
@@ -380,6 +381,7 @@ function harness(remoteHandle?: AgentSessionHandle, agentKind: Session['agentKin
       getAcceptedInputProvenance: vi.fn((): { clientId: string; autoResume?: boolean; retrySourceClientId?: string } | null => null),
       getActiveInputClientIds: vi.fn((): string[] => []),
       isActiveTaskCoordination: vi.fn(() => false),
+      isActiveInputOwnerContinuation: vi.fn(() => false),
       getQueueControlSnapshot: vi.fn(() => ({ pendingQueue: [] as unknown[] })),
       onTurnEvent: vi.fn(),
       bindErrorPersistId: vi.fn(),
@@ -4370,6 +4372,46 @@ describe('Bot adapters in the shared event pipeline', () => {
     expect(bootstrap).toHaveBeenCalledOnce();
     await h.dispose();
   });
+});
+
+// Unit regression: only the successful foreground answer owned by the accepted request
+// can carry a delivery. Existing terminal cases never covered a staged delivery, where
+// accepting a partial or steered answer could mark the activity sent to the wrong message.
+it.each([
+  { name: 'successful owner reply', attach: true },
+  { name: 'cancelled reply', data: { cancelled: true } },
+  { name: 'failed reply', data: { status: 'failed' } },
+  { name: 'observed native error followed by a done tail', observedError: true },
+  { name: 'background reply', extra: { turnScope: 'background' } as const },
+  { name: 'continuation boundary', extra: { turnContinuationId: 1 } },
+  { name: 'silent stop', data: { silentStop: true } },
+  { name: 'stale instance', extra: { sessionInstanceId: 'previous-instance' } },
+  { name: 'unaccepted steer', activeId: 'pending-steer' },
+  { name: 'native interaction without a final reply', noFinal: true },
+])('associates a buddy delivery only with its eligible final ($name)', async scenario => {
+  const h = harness();
+  const coordinator = h.deps.agentInputCoordinatorHolder;
+  coordinator.getActiveInputClientId.mockReturnValue(scenario.activeId ?? 'accepted-retry');
+  coordinator.getAcceptedInputProvenance.mockReturnValue({ clientId: 'accepted-retry', retrySourceClientId: 'owner-question' });
+  coordinator.isActiveInputOwnerContinuation.mockReturnValue(true);
+  coordinator.onTurnEvent.mockImplementationOnce(() => coordinator.getAcceptedInputProvenance.mockReturnValue(null));
+  if (!scenario.noFinal) effects.fn('consumeLastTopLevelAssistantPersistId').mockReturnValueOnce('reply');
+  if (scenario.observedError) vi.spyOn(h.session, 'getObservedCurrentTurnTerminal').mockReturnValue({ kind: 'error', generation: 4 });
+  const attach = vi.fn(async () => {});
+  h.deps.onBuddyCurrentReply.mockReturnValue(attach);
+  h.emit(event('done', { status: 'completed', ...scenario.data }, {
+    source: 'pi', sessionTurnGeneration: 4, sessionInstanceId: h.session.instanceId, ...scenario.extra,
+  }));
+  if (scenario.attach) {
+    expect(h.deps.onBuddyCurrentReply).toHaveBeenCalledWith(h.session, {
+      requestId: 'owner-question', activeInputId: 'accepted-retry',
+      sessionInstanceId: h.session.instanceId, generation: 4,
+    }, 'reply');
+    expect(effects.fn('markAssistantTurnCompleted')).toHaveBeenCalledWith('task', 'reply', undefined, undefined, attach);
+  } else {
+    expect(h.deps.onBuddyCurrentReply).not.toHaveBeenCalled();
+  }
+  await h.dispose();
 });
 
 it('captures task completion inputs before queue advancement and binds only a successful final', async () => {

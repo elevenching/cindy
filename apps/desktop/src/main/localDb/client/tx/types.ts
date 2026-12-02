@@ -48,6 +48,7 @@ export type DbTxName =
   | 'message.delete'
   | 'im.deleteBindings'
   | 'im.replaceBinding'
+  | 'buddyActivity.settleCurrentReply'
   | 'bots.createProfile'
   | 'bots.updateProfile'
   | 'bots.updateAttention'
@@ -96,6 +97,25 @@ export type DbTxName =
   | 'wechatUnbindCleanup'
   | 'skillUsage.applyMutation'
   | 'session.importShare';
+
+export interface BuddyActivityCurrentReply {
+  requestId: string;
+  activeInputId: string;
+  sessionInstanceId: string;
+  generation: number;
+}
+
+export interface BuddyActivitySettleCurrentReplyArgs extends BuddyActivityCurrentReply {
+  sessionId: string;
+  outputId: string;
+  activities: Array<{ id: string; context: string }>;
+  now: number;
+}
+
+export interface BuddyActivitySettledReply {
+  botId: string;
+  closeouts: Array<{ sessionId: string; parentSessionId: string; finishedReportAt: number }>;
+}
 
 export interface RewindCommitArgs {
   sessionId: string;
@@ -1391,6 +1411,7 @@ export type DbTxArgsByName = {
   'message.delete': MessageDeleteArgs;
   'im.deleteBindings': ImDeleteBindingsArgs;
   'im.replaceBinding': ImReplaceBindingArgs;
+  'buddyActivity.settleCurrentReply': BuddyActivitySettleCurrentReplyArgs;
   'bots.createProfile': BotsCreateProfileArgs;
   'bots.updateProfile': BotsUpdateProfileArgs;
   'bots.updateAttention': BotsUpdateAttentionArgs;
@@ -1442,6 +1463,7 @@ export type DbTxArgsByName = {
 };
 
 export type DbTxResultByName = {
+  'buddyActivity.settleCurrentReply': BuddyActivitySettledReply | null;
   'pluginTasks.createPage': void;
   'pluginTasks.updatePage': ReturnType<typeof import('../../worker/opHandlers/pluginPageRegistration.js').updatePluginPage>;
   'mcpApps.viewState.save': void;
