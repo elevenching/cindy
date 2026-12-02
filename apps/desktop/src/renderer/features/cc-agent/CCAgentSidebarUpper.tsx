@@ -5,6 +5,7 @@ import { rememberDeviceTaskWorkspace } from '@/state/lastCreatedTaskWorkspace';
 import { HeaderProjectDropdown } from './sidebar/HeaderProjectDropdown';
 import { InboxUnreadReporter, useTaskListMode } from '@/hooks/useTaskListMode';
 import {
+  isBotDispatchedTask,
   useTaskCreatorIndex,
   useTaskCreatorOptions,
 } from '@/features/bots/botFollowScopes';
@@ -189,7 +190,7 @@ import {
 import { projectDisplayLabelWithMachine } from './lib/remoteProjectIdentity';
 import { useSessionGroupArchive } from './hooks/useSessionGroupArchive';
 import { useBulkSessionArchive } from './hooks/useBulkSessionArchive';
-import { cutoffForLastActivity, filterSidebarTasks } from './lib/sidebarTaskFilters';
+import { cutoffForLastActivity, filterBotDispatchedSidebarTasks, filterSidebarTasks } from './lib/sidebarTaskFilters';
 import { matchesSidebarSessionStatus } from './lib/sidebarSessionStatusFilter';
 import { observeSidebarTaskChanges } from './lib/sidebarTaskObserver';
 import {
@@ -1717,17 +1718,21 @@ function ExpandedView({
       ),
     [sessions, remoteProjectSessions, selectedMachineId, passesOrcaAndStatus],
   );
+  const taskCreatorIndex = useTaskCreatorIndex();
+  const isDispatchedTask = useCallback(
+    (session: Session) => isBotDispatchedTask(session, taskCreatorIndex),
+    [taskCreatorIndex],
+  );
   const sidebarSessions = useMemo(
     () =>
       sidebarSessionsWithHiddenProjectsAsDialogues(
-        scopedSidebarSessions,
+        filterBotDispatchedSidebarTasks(scopedSidebarSessions, taskCreatorIndex),
         hiddenProjectKeys,
         localPlatform,
       ),
-    [scopedSidebarSessions, hiddenProjectKeys, localPlatform],
+    [scopedSidebarSessions, taskCreatorIndex, hiddenProjectKeys, localPlatform],
   );
 
-  const taskCreatorIndex = useTaskCreatorIndex();
   const { hideAutomations, hideTaskCreated, creators, lastActivity } = filter;
   const filterTaskSessions = useCallback(
     (source: Session[]) => filterSidebarTasks(source, { hideAutomations, hideTaskCreated, creators, lastActivity }, taskCreatorIndex),
@@ -1751,9 +1756,11 @@ function ExpandedView({
       .filter(session => matchesPluginSessionSource(session, filter.pluginSources)),
     [statusIndependentSidebarSessions, inboxFilter, taskCreatorIndex, filter.pluginSources],
   );
-  // A teammate's own conversations and its project's tasks stay out of the inbox until they need the
-  // owner; a task it opened elsewhere is ordinary work (shared with the phone).
-  const isInboxTeammateTask = isTeammateOwnInboxTask;
+  // Unread completions of dispatched work stay with the teammate, like its own conversations.
+  const isInboxTeammateTask = useCallback(
+    (session: Session) => isDispatchedTask(session) || isTeammateOwnInboxTask(session),
+    [isDispatchedTask],
+  );
   // Pins are shortcuts. Classify the task through its own project or dialogue in the inbox.
   const inboxGroups = useProjectGroups(inboxSourceSessions, projectAliases.aliases, true,
     undefined, localPlatform, undefined, projectAliasMembers);
@@ -1769,7 +1776,9 @@ function ExpandedView({
 
   /* ---- Grouping & collapse ---- */
   const { mode: taskListMode } = useTaskListMode();
-  const pinnedSourceSessions = taskListMode === 'inbox' ? statusIndependentSidebarSessions : sidebarSessions;
+  const pinnedSourceSessions = useMemo(() => taskListMode === 'inbox'
+    ? filterBotDispatchedSidebarTasks(statusIndependentSidebarSessions, taskCreatorIndex)
+    : sidebarSessions, [taskListMode, statusIndependentSidebarSessions, taskCreatorIndex, sidebarSessions]);
   const allGroups = useProjectGroups(
     pinnedSourceSessions,
     projectAliases.aliases,
@@ -4288,7 +4297,8 @@ function ExpandedView({
                   inboxLocalUrgentSessionIds={inboxLocalUrgentSessionIds}
                   inboxPriorityContext={inboxPriorityContext}
                   onInboxAction={handleInboxAction}
-                  isInboxTeammateTask={isInboxTeammateTask}
+                  isInboxTeammateTask={isTeammateOwnInboxTask}
+                  isInboxDispatchedTask={isDispatchedTask}
                   inboxHealthAlerts={inboxEnvironmentHealth.alerts}
                   onInboxHealthAlertAction={inboxEnvironmentHealth.onAction}
                   onDismissInboxHealthAlert={inboxEnvironmentHealth.onDismiss}

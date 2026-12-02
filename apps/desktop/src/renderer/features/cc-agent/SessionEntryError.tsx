@@ -13,9 +13,10 @@ export function sessionEntryFailure(error: unknown): 'missing' | 'denied' | 'fai
 }
 
 /** Keep the original address on failure; returning to the list is an explicit action. */
-export function SessionEntryError({ reason, onRetry }: {
+export function SessionEntryError({ reason, onRetry, hideBack }: {
   reason: 'missing' | 'denied' | 'failed';
   onRetry?: () => void;
+  hideBack?: boolean;
 }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -23,7 +24,7 @@ export function SessionEntryError({ reason, onRetry }: {
     <section role="alert" className="w-full max-w-md text-center">
       <p className="text-14 leading-6 text-[var(--text-primary)]">{t(`ccAgent.sessionEntry.${reason}`)}</p>
       <div className="mt-4 flex flex-wrap justify-center gap-2">
-        <Button variant="secondary" onClick={() => navigate('/cc-agent')}>{t('ccAgent.sessionEntry.back')}</Button>
+        {!hideBack && <Button variant="secondary" onClick={() => navigate('/cc-agent')}>{t('ccAgent.sessionEntry.back')}</Button>}
         {reason === 'failed' && onRetry ? <Button variant="secondary" onClick={onRetry}>{t('ccAgent.sessionEntry.retry')}</Button> : null}
       </div>
     </section>

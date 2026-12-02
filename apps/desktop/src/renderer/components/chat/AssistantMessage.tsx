@@ -1,3 +1,4 @@
+import { BUDDY_ACTIVITY_DECISION_PREFIX } from '../../../shared/buddyActivity';
 import { BotChatReplyTarget } from '@/features/bots/BotChatQuoteViews';
 import { BotStartedTasksFooter, type BotStartedTask } from './BotStartedTasks';
 import { useBotChatQuote } from '@/features/bots/botChatQuoteContext';
@@ -464,6 +465,7 @@ export const AssistantMessage = memo(function AssistantMessage({
               isStreaming={isStreaming}
               streamFadeKey={streamFadeKey}
               galleryMessageKey={messageClientId}
+              dispatchDecisionNotice={messageClientId?.startsWith(BUDDY_ACTIVITY_DECISION_PREFIX)}
               localFileRefs={localFileRefs}
               currentSessionId={currentSessionId}
               currentSessionTitle={currentSessionTitle}

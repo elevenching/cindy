@@ -3,6 +3,7 @@ import { readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage } from 'node:http';
 import path from 'node:path';
 import { app } from 'electron';
+import type { PrFollowStatus } from '../../shared/prFollowStatus.js';
 import { workbenchTaskReferenceFromHref } from '../../shared/buildrWorkbenchReference.js';
 
 const pathPrefix = '/buildr-workbench/v1/';
@@ -10,11 +11,12 @@ const bodyLimit = 8192;
 const targetPattern = /^[A-Za-z0-9_.-]{1,256}$/;
 
 type WorkbenchSessionTarget = { sessionId: string; deviceId?: string };
+export type WorkbenchPullRequest = { url: string; followUpStatus: PrFollowStatus };
 
 export interface BuildrWorkbenchHost {
   listBuddies(): Promise<{ id: string; title: string }[]>;
   openSession(sessionId: string, deviceId?: string): Promise<void>;
-  describeSessions(targets: WorkbenchSessionTarget[]): Promise<Array<WorkbenchSessionTarget & { available: boolean; workspaceName: string | null }>>;
+  describeSessions(targets: WorkbenchSessionTarget[]): Promise<Array<WorkbenchSessionTarget & { available: boolean; workspaceName: string | null; pullRequests?: WorkbenchPullRequest[] }>>;
   appendReference(buddyId: string, title: string, reference: string, href: string): Promise<void>;
 }
 

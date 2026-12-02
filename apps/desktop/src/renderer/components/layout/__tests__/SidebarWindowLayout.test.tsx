@@ -17,6 +17,7 @@ vi.mock('@/features/right-sidebar/globalTabs', () => ({ getGlobalTabs: () => [
   { id: 'legacy-panel', kind: 'plugin-view', state: { instanceId: 'legacy', view: 'panel' } },
   { id: 'legacy-main', kind: 'plugin-view', state: { instanceId: 'legacy', view: 'main' } },
   { id: 'g_plugin_view_board', kind: 'plugin-view', state: { instanceId: 'board', resourceViewId: 'board' } },
+  { id: 'dispatch', kind: 'dispatched-task', state: { sessionId: 'execution', deviceId: null } },
 ] }));
 vi.mock('@/features/device-link/useDeviceLinkRemoteProjects', () => ({ useDeviceLinkRemoteProjects() {} }));
 vi.mock('@/cindy-brain/ghostPanels', () => ({ ensureGhostPanelsRegistered() {}, useGhostPanelsSync() {} }));
@@ -46,8 +47,11 @@ it('shows a global page without a task and retains the hidden-window placeholder
     await act(async () => { h.selection?.(id); });
     expect(screen.queryByText('rightSidebar.window.followPlaceholder')).not.toBeNull();
   }
-  await act(async () => { h.selection?.('g_plugin_view_board'); });
-  expect(screen.queryByText('rightSidebar.window.followPlaceholder')).toBeNull();
+  // A dispatch with no current chat must also bypass the placeholder (minimum input: one active global task).
+  for (const id of ['g_plugin_view_board', 'dispatch']) {
+    await act(async () => { h.selection?.(id); });
+    expect(screen.queryByText('rightSidebar.window.followPlaceholder')).toBeNull();
+  }
   await act(async () => { h.visibility?.({ visible: false }); });
   expect(screen.queryByText('rightSidebar.window.followPlaceholder')).not.toBeNull();
   await act(async () => { h.visibility?.({ visible: true }); });

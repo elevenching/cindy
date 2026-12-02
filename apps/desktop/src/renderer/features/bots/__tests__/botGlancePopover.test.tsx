@@ -15,6 +15,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BotChatIdentity } from '../BotSessionContentHeader';
+import { __resetGlobalTabsForTest, getActiveGlobalTabId, getGlobalTabs } from '@/features/right-sidebar/globalTabs';
 
 const h = vi.hoisted(() => ({
   navigate: vi.fn(),
@@ -28,6 +29,8 @@ const h = vi.hoisted(() => ({
   sessions: [] as Array<Record<string, unknown>>,
   remoteSessions: [] as Array<Record<string, unknown>>,
   refs: [] as Array<Record<string, unknown>>,
+  schedules: [] as Array<Record<string, unknown>>,
+  remoteScheduleBindings: new Map<string, Array<Record<string, unknown>>>(),
   statuses: new Map(),
   attention: new Map(),
   scopes: [] as Array<Record<string, unknown>>,
@@ -65,18 +68,28 @@ vi.mock('@/features/device-link/refreshRemoteSessions', () => ({ refreshRemoteDe
 vi.mock('@/hooks/useCCSessions', () => ({ useCCSessions: () => ({ sessions: h.sessions }) }));
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({
   useRemoteProjectSessions: () => h.remoteSessions,
+  useRemoteSessionScheduleBindings: (deviceId: string, sessionId: string) =>
+    h.remoteScheduleBindings.get(JSON.stringify([deviceId, sessionId])) ?? [],
   remoteProjectsStore: { getSessionDeviceId: (id: string) => h.remoteSessions.find(task => task.id === id)?.deviceLinkDeviceId,
     getDeviceSessions: () => h.remoteSessions, pinSessionOrigin: h.pin },
 }));
 vi.mock('../botFollowScopes', async importOriginal => {
   const actual = await importOriginal<typeof import('../botFollowScopes')>();
   return { ...actual, useTaskCreatorIndex: () => new Map(h.scopes.map(scope =>
-    [JSON.stringify([scope.deviceId ?? null, scope.sessionId]), new Set([JSON.stringify([null, 'bot-1'])])])) };
+    [JSON.stringify(scope.folder ? ['project', scope.deviceId ?? null, scope.folder] : [scope.deviceId ?? null, scope.sessionId]),
+      new Set([JSON.stringify([null, 'bot-1'])])])) };
 });
 vi.mock('@/lib/sessionAttentionStore', () => ({ useSessionAttentionKind: (id: string) => h.attention.get(id) }));
+vi.mock('@/features/scheduler/lib/schedulesStore', () => ({
+  useSchedulesSnapshot: () => h.schedules,
+  useSchedulesError: () => null,
+  schedulesStore: { ensure: async () => h.schedules },
+}));
 vi.mock('@/contexts/PrRefsContext', () => ({
   usePrActions: () => ({ registerPrConsumer: () => () => undefined }),
   usePrRefsForSessions: (ids: string[]) => h.refs.filter(ref => ids.includes(ref.sessionId as string)),
+  usePrRefsForTarget: (id: string, deviceId?: string) =>
+    h.refs.filter(ref => ref.sessionId === id && ref.deviceId === deviceId),
   usePrStatuses: () => ({ statuses: h.statuses, successfulStatuses: new Map() }),
 }));
 vi.mock('../botDelegationHistory', () => ({ useBotDelegationRecords: () => h.delegations }));
@@ -94,7 +107,10 @@ beforeEach(() => {
   h.remote = [];
   h.delegations = [];
   h.homeTargets = [];
+  h.schedules = [];
+  h.remoteScheduleBindings.clear();
   window.localStorage.clear();
+  __resetGlobalTabsForTest();
   (window as unknown as { electronAPI: unknown }).electronAPI = {
     localDb: { bots: { workbench: { followScopes: async () => h.scopes } } },
     maker: { onBotWorkbenchChanged: () => () => undefined },
@@ -118,10 +134,10 @@ async function openGlance(target: BotChatIdentity = bot) {
 
 describe('BotGlanceButton', () => {
   it('opens the correct task host, reads existing attention and deduplicates true PR outputs', async () => {
-    const a = { id: 'task-a', title: 'Session title A', status: 'active', updatedAt: '2026-10-28T10:00:00Z' };
-    const b = { id: 'task-b', title: 'Session title B', status: 'active', updatedAt: '2026-10-28T09:00:00Z', deviceLinkDeviceId: 'mini', deviceLinkDeviceName: 'Mac mini' };
-    h.sessions = [a, { ...a, id: 'unrelated', title: 'Unrelated' }]; h.remoteSessions = [b];
-    h.scopes = [{ sessionId: a.id }, { sessionId: b.id, deviceId: 'mini' }];
+    const a = { id: 'task-a', title: 'Session title A', projectDir: '/tmp/owners/owner-a/bots/bot-1/workspace', workspaceKind: 'project', status: 'active', updatedAt: '2026-10-28T10:00:00Z' };
+    const b = { id: 'task-b', title: 'Session title B', status: 'archived', updatedAt: '2026-10-28T09:00:00Z', deviceLinkDeviceId: 'mini', deviceLinkDeviceName: 'Mac mini' };
+    h.sessions = [a, { ...a, id: 'unrelated', title: 'Unrelated', projectDir: null }]; h.remoteSessions = [b];
+    h.scopes = [{ folder: 'bot-1' }, { sessionId: b.id, deviceId: 'mini' }];
     h.attention.set(a.id, 'done'); h.attention.set(b.id, 'error');
     h.refs = [a,b].map((task, i) => ({ id: String(i), sessionId: task.id, owner: 'makecindy', repo: 'cindy', prNumber: 123, lastSeenAt: 2-i }));
     h.statuses.set('github:github.com/makecindy/cindy#123', { ok: true, status: 'merged', title: 'Actual PR title' });
@@ -134,8 +150,77 @@ describe('BotGlanceButton', () => {
     fireEvent.click(screen.getByTestId('bot-glance-pr'));
     expect(h.openExternal).toHaveBeenCalledWith('https://github.com/makecindy/cindy/pull/123');
     fireEvent.click(screen.getByText('Session title B'));
-    await waitFor(() => expect(h.navigate).toHaveBeenCalledWith('/cc-agent/task-b'));
-    expect(h.pin).toHaveBeenCalledWith('mini', 'task-b');
+    // A durable legacy dispatch opens its original archived task without changing the buddy chat.
+    // Project ownership alone follows the ordinary route (minimum distinct attribution inputs, unit).
+    await waitFor(() => expect(getGlobalTabs()).toEqual([
+      expect.objectContaining({ kind: 'dispatched-task', state: { sessionId: 'task-b', deviceId: 'mini' } }),
+    ]));
+    expect(getActiveGlobalTabId()).toBe(getGlobalTabs()[0].id);
+    expect(h.navigate).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('bot-glance-button'));
+    fireEvent.click(await screen.findByText('Session title A'));
+    await waitFor(() => expect(h.navigate).toHaveBeenCalledWith('/cc-agent/task-a'));
+
+  });
+
+  // A durable source can outlive scope entries; an unrelated same-ID bot must stay separate.
+  // The minimum input is two attributed tasks with the same botId but different source devices.
+  it('finds a persisted dispatch without a scope row only for its actual creator device', async () => {
+    const task = { id: 'dispatched', title: 'Direct dispatch', status: 'active',
+      projectDir: '/tmp/owners/owner-a/bots/other/workspace', workspaceKind: 'project',
+      createdBySession: { kind: 'session', sessionId: 'start', botId: 'bot-1' } };
+    h.sessions = [task, { ...task, id: 'remote-dispatch', title: 'Different bot', createdBySession: {
+      ...task.createdBySession, sessionId: 'different-peer::start', deviceId: 'different-peer',
+    } }];
+    await openGlance();
+    expect(screen.queryByText('Different bot')).toBeNull();
+    fireEvent.click(screen.getByText('Direct dispatch'));
+    await waitFor(() => expect(getGlobalTabs()[0]?.state).toEqual({ sessionId: 'dispatched', deviceId: null }));
+    expect(h.navigate).not.toHaveBeenCalled();
+  });
+
+  // Unit: render the actual Recent Tasks and bound-schedule selector. A linked PR must agree
+  // with the binding, and the same bare task ID from another device supplies no evidence.
+  it('shows PR follow-up only for an active matching PR on the exact execution device', async () => {
+    const task = (id: string, title: string) => ({ id, title, status: 'active', updatedAt: '2026-10-29T12:00:00Z' });
+    const remote = { ...task('active', 'Same ID on Mac mini'), deviceLinkDeviceId: 'mini', deviceLinkConnectionStatus: 'connected' };
+    h.sessions = [
+      task('active', 'Active follow-up'), task('paused', 'Paused follow-up'), task('stopped', 'Stopped follow-up'),
+      task('linked', 'Link only'), task('other', 'Different PR follow-up'),
+    ];
+    h.remoteSessions = [
+      remote,
+      { ...remote, id: 'peer-follow', title: 'Confirmed peer follow-up' },
+      { ...remote, id: 'offline-follow', title: 'Offline peer', deviceLinkConnectionStatus: 'disconnected' },
+      { ...remote, id: 'unknown-follow', title: 'Unverified peer schedule' },
+    ];
+    h.scopes = [...h.sessions.map(session => ({ sessionId: session.id })),
+      ...h.remoteSessions.map(session => ({ sessionId: session.id, deviceId: 'mini' }))];
+    const ref = { owner: 'sample', repo: 'project', prNumber: 9, lastSeenAt: 1 };
+    h.refs = [
+      ...h.sessions.map(session => ({ ...ref, sessionId: session.id })),
+      ...h.remoteSessions.slice(1).map(session => ({ ...ref, sessionId: session.id, deviceId: 'mini' })),
+    ];
+    h.schedules = ['active', 'paused', 'stopped', 'other'].map(id => ({
+      id, status: id === 'paused' ? 'paused' : id === 'stopped' ? 'expired' : 'active', targetSessionId: id,
+      cronExpr: '', manual: true, recurring: true,
+      prTrigger: { url: 'https://github.com/sample/project/pull/' + (id === 'other' ? 10 : 9), change: 'any' },
+    }));
+    for (const id of ['active', 'peer-follow', 'offline-follow']) {
+      h.remoteScheduleBindings.set(JSON.stringify(['mini', id]), [
+        { id: 'remote-follow', status: 'active', prFollowKeys: ['github:github.com/sample/project#9'] },
+      ]);
+    }
+
+    await openGlance();
+    fireEvent.click(screen.getByText('bots.glance.showMore'));
+    const hasBadge = (title: string) => screen.getByText(title).closest('button')?.textContent?.includes('bots.glance.followingPr');
+    expect(hasBadge('Active follow-up')).toBe(true);
+    expect(hasBadge('Confirmed peer follow-up')).toBe(true);
+    for (const title of ['Paused follow-up', 'Stopped follow-up', 'Link only', 'Different PR follow-up',
+      'Same ID on Mac mini', 'Offline peer', 'Unverified peer schedule']) {
+      expect(hasBadge(title)).toBe(false);
+    }
   });
 
   it('lists Cindy on each computer: this one first, online ones selectable, offline ones folded', async () => {

@@ -31,6 +31,7 @@ export type BuiltinTabKindId =
   | 'orca-workers'
   | 'subagents'
   | 'side-chat'
+  | 'dispatched-task'
   | 'background-tasks'
   | 'resource-usage'
   | 'cindy-make'

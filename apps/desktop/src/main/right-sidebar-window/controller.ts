@@ -125,7 +125,7 @@ const MAX_DEFERRED_COMMANDS_PER_SESSION = 32;
  */
 function commandHostSessionId(cmd: RsbWindowCommand): string {
   // Global commands are delivered directly, without a task bucket or adoption.
-  if (cmd.type === 'open-plugin-view') return '';
+  if (cmd.type === 'open-plugin-view' || cmd.type === 'open-dispatched-task') return '';
   return cmd.type === 'open-turn-review' ? (cmd.hostSessionId ?? cmd.sessionId) : cmd.sessionId;
 }
 
@@ -472,6 +472,7 @@ export class RsbWindowController {
   /** main 原子裁决 command ownership；renderer 只在 attached 结果下写本地 store。 */
   async routeCommand(
     request: RsbWindowCommandRouteRequest,
+    isCurrent?: () => boolean,
   ): Promise<RsbWindowCommandRouteResult> {
     const { allowOpen } = request;
     // 子窗口执行开页时也需要原点击来源。只从既有路由信封派生一次，
@@ -481,8 +482,9 @@ export class RsbWindowController {
       : request.command;
     const userInitiated = request.userInitiated !== false;
     if (!this.deps.settings.read().detached) return 'attached';
-    if (command.type === 'open-plugin-view') {
+    if (command.type === 'open-plugin-view' || command.type === 'open-dispatched-task') {
       if (allowOpen) await this.ensureOpenForAutomation({ userInitiated });
+      if (isCurrent && !isCurrent()) return 'stale-context';
       if (!this.deps.settings.read().detached) return 'attached';
       const win = this.winRef;
       if (!win || win.isDestroyed() || !this.presentationReady || !this.visible) return 'stale-context';

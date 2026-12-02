@@ -125,11 +125,11 @@ it('keeps the same composer from the side-chat preview through snapshot retireme
 // surviving a renderer reload must pin its host before the first metadata read,
 // even when no mirror has persisted. Exercise the production gates and router.
 describe('remote task route origin', () => {
-  function mountRoute(route: string, ownsWindowRoute = true, sessionId = 'child') {
+  function mountRoute(route: string, ownsWindowRoute = true, sessionId = 'child', explicitDeviceId?: string) {
     return render(<StrictMode><MemoryRouter initialEntries={[route]}>
       <Routes>
         <Route path="/cc-agent/:sessionId" element={
-          <SessionRouteOriginGate sessionId={sessionId} ownsWindowRoute={ownsWindowRoute}>
+          <SessionRouteOriginGate sessionId={sessionId} ownsWindowRoute={ownsWindowRoute} explicitDeviceId={explicitDeviceId}>
             <CindyMakeSessionGate sessionId={sessionId}><div>Remote composer</div></CindyMakeSessionGate>
           </SessionRouteOriginGate>
         } />
@@ -151,6 +151,16 @@ describe('remote task route origin', () => {
   it('does not mount an explicitly local composer on a cached remote origin', async () => {
     state.origins.set('child', 'other');
     await act(async () => { mountRoute('/cc-agent/child?device=local'); });
+    expect(screen.getByRole('alert')).toBeTruthy();
+    expect(screen.queryByText('Remote composer')).toBeNull();
+    expect(state.getSession).not.toHaveBeenCalled();
+  });
+
+  // Two independently keyed tabs may name the same bare ID. The shared
+  // conversation transport cannot route both; fail closed without mounting a composer.
+  it('keeps a conflicting embedded device out of the conversation transport', async () => {
+    state.origins.set('child', 'real-host');
+    await act(async () => { mountRoute('/cc-agent/current-chat?device=real-host', false, 'child', 'other-host'); });
     expect(screen.getByRole('alert')).toBeTruthy();
     expect(screen.queryByText('Remote composer')).toBeNull();
     expect(state.getSession).not.toHaveBeenCalled();

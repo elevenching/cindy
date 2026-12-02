@@ -18,7 +18,7 @@ vi.mock('@/lib/logger', () => ({
   createLogger: () => ({ warn: vi.fn(), debug: vi.fn() }),
 }));
 
-import { PrRefsProvider, useLocalPrAuthAlerts, usePrRefsForSession, usePrActions, usePrStatus, usePrStatuses, useTaskPrArchiveEligibility } from '../PrRefsContext';
+import { PrRefsProvider, useLocalPrAuthAlerts, usePrRefsForSession, usePrRefsForTarget, usePrActions, usePrStatus, usePrStatuses, useTaskPrArchiveEligibility } from '../PrRefsContext';
 import { __testing as dataOwnerGenerationTesting, setDataOwnerGeneration } from '../dataOwnerGeneration';
 import { unresponsiveDevicesStore } from '@/features/device-link/unresponsiveDevicesStore';
 import { PR_STATUS_REFRESH_INTERVAL_MS } from '@/lib/prStatus';
@@ -64,6 +64,33 @@ describe('PrRefsProvider local owner', () => {
     expect(mocks.listAllPrRefs).toHaveBeenCalledOnce();
     expect(mocks.onPrRefsChanged).toHaveBeenCalledOnce();
   });
+});
+
+// Unit: exact-device association snapshots must never treat another peer or the local
+// database as the owner of an otherwise identical session ID.
+it('exposes a remote association only to the device that supplied it', async () => {
+  const ref = {
+    id: 'remote-ref', sessionId: 'shared-id', owner: 'sample', repo: 'project', prNumber: 9,
+    url: 'https://github.com/sample/project/pull/9', firstSeenAt: 1, lastSeenAt: 1,
+  };
+  window.electronAPI = {
+    gitContext: { listAllPrRefs: async () => [], onPrRefsChanged: mocks.onPrRefsChanged },
+    deviceLink: { invoke: async (_device: string, channel: string) =>
+      channel === 'git-context:pr-refs:list' ? [ref] : [] },
+  } as unknown as typeof window.electronAPI;
+  function Target({ deviceId }: { deviceId?: string }) {
+    const { registerPrConsumer } = usePrActions();
+    const refs = usePrRefsForTarget(ref.sessionId, deviceId);
+    useEffect(() => {
+      if (deviceId === 'home') return registerPrConsumer(ref.sessionId, deviceId);
+    }, [deviceId, registerPrConsumer]);
+    return <div>{deviceId ?? 'local'}:{refs.length}</div>;
+  }
+  const mounted = render(<PrRefsProvider><Target deviceId="home" /><Target deviceId="other" /><Target /></PrRefsProvider>);
+  expect(await screen.findByText('home:1')).toBeTruthy();
+  expect(screen.getByText('other:0')).toBeTruthy();
+  expect(screen.getByText('local:0')).toBeTruthy();
+  mounted.unmount();
 });
 
 function RemoteRefs() {

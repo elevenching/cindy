@@ -12309,6 +12309,7 @@
       "showLess": "收起",
       "doneCount_other": "已完成 {{count}}",
       "recentTasks": "近期任務",
+      "followingPr": "PR 跟進中",
       "unread": "未讀結果",
       "outputs": "輸出內容",
       "outputMeta": "{{time}} · {{task}}",

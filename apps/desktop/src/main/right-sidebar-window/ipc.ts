@@ -33,6 +33,7 @@ import { isDataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
 import { isPluginInstanceKey } from '../../shared/pluginIdentity.js';
 import { hasActiveRsbNativePopupSurfaces } from '../rsb-browser-bridge/native-popup-surfaces.js';
 import type { RsbWindowController } from './controller.js';
+import { isTrustedTopLevelCindyRendererEvent } from '../security/trustedAppRenderer.js';
 
 const log = createLogger('right-sidebar-window-ipc');
 const SUBAGENT_PROVIDERS = [
@@ -109,6 +110,13 @@ function parsePluginResource(r: Record<string, unknown>) {
 
 function parseCommand(raw: unknown): RsbWindowCommand {
   const r = requireObject(raw, 'command');
+  if (r.type === 'open-dispatched-task') {
+    const { sessionId, deviceId, ownerStamp } = r;
+    if (typeof sessionId !== 'string' || !sessionId || sessionId.length > 256 ||
+       (deviceId !== null && (typeof deviceId !== 'string' || !deviceId || deviceId.length > 256)) ||
+       !isDataOwnerPushStamp(ownerStamp)) throwIpcError('INVALID_PARAMS', 'Invalid dispatched task target');
+    return { type: r.type, sessionId, deviceId, ownerStamp };
+  }
   if (r.type === 'open-plugin-view') {
     if (r.sessionId !== undefined || r.resourceViewId === undefined)
       throwIpcError('INVALID_PARAMS', 'Global plugin views require a resource and no task');
@@ -515,6 +523,17 @@ export function registerRsbWindowIpc(opts: {
     if (!main || main.isDestroyed() || event.sender !== main.webContents) {
       log.warn('RSB_WINDOW_SEND_COMMAND from non-main-window sender, dropped');
       return 'stale-context';
+    }
+    if (request.command.type === 'open-dispatched-task') {
+      if (!isTrustedTopLevelCindyRendererEvent(event)) return 'stale-context';
+      const { ownerStamp } = request.command;
+      const isCurrent = () => {
+        const current = getActiveDataOwnerPushStamp();
+        return !isAppSessionBoundaryPending() && ownerStamp.dataOwnerId === current.dataOwnerId &&
+          ownerStamp.ownerGeneration === current.ownerGeneration;
+      };
+      if (!isCurrent()) return 'stale-context';
+      return controller.routeCommand(request, isCurrent);
     }
     if (request.command.type === 'open-web-browser' && request.command.pluginPreview) {
       const { ownerStamp } = request.command.pluginPreview;

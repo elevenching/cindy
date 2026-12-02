@@ -32,7 +32,10 @@ import { MarkdownRenderer } from '../MarkdownRenderer';
 import { UserMessageImageLink } from '../UserMessageImageLink';
 import { UserMessage } from '../UserMessage';
 import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContributions';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useLocation } from 'react-router-dom';
+import { getGlobalTabs, removeGlobalTab } from '@/features/right-sidebar/globalTabs';
+import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { __resetStickySessionOriginForTest } from '@/features/device-link/stickySessionOrigin';
 import { toMessageAutomationOrigin } from '@/lib/messageAutomationOrigin';
 import { _resetLinkOpenPreferenceForTests } from '@/hooks/useLinkOpenPreference';
 
@@ -125,6 +128,35 @@ describe('message link entry points', () => {
     expect(mocks.sidebar).not.toHaveBeenCalled();
     expect(mocks.openExternal).not.toHaveBeenCalled();
     __resetInstalledGhostsStoreForTest();
+  });
+
+  // Unit: an older Buddy decision used device=local on its publishing peer.
+  // A click from the host chat must open the original remote task tab and keep
+  // that chat selected. General message-link tests don't cover this host scope.
+  it('opens a legacy Buddy decision link on the device that published it', async () => {
+    const host = 'buddy-on-other-computer';
+    const target = 'dispatched-pending-task';
+    const device = 'other-computer';
+    remoteProjectsStore.pinSessionOrigin(device, host);
+    function CurrentRoute() {
+      return <output>{useLocation().pathname}</output>;
+    }
+    try {
+      render(<MemoryRouter initialEntries={['/bots/buddy']}>
+        <CurrentRoute />
+        <MarkdownRenderer currentSessionId={host} workingDir="" dispatchDecisionNotice
+          content={`[Open pending task](cindy://session/${target}?device=local)`} />
+      </MemoryRouter>, { wrapper: Tooltip.Provider });
+      fireEvent.click(screen.getByRole('button', { name: 'Open pending task' }));
+      await waitFor(() => expect(getGlobalTabs()).toContainEqual(expect.objectContaining({
+        kind: 'dispatched-task', state: { sessionId: target, deviceId: device },
+      })));
+      expect(screen.getByText('/bots/buddy')).toBeTruthy();
+    } finally {
+      for (const tab of getGlobalTabs()) if (tab.kind === 'dispatched-task') removeGlobalTab(tab.id);
+      remoteProjectsStore.clear();
+      __resetStickySessionOriginForTest();
+    }
   });
 
   it('uses the same preference and Shift override for assistant Markdown URLs', async () => {

@@ -12451,6 +12451,7 @@
       "doneCount_one": "{{count}} completado",
       "doneCount_other": "{{count}} completados",
       "recentTasks": "Tareas recientes",
+      "followingPr": "Seguimiento de PR",
       "unread": "Resultado no leído",
       "outputs": "Salidas",
       "outputMeta": "{{time}} · {{task}}",

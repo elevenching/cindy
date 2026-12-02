@@ -130,7 +130,7 @@ export function useTabGroupPanes(input: TabGroupPanesInput): boolean {
       : [];
     const pinned = projectAvailableTabs(globalTabs, null, availability.global).tabs;
     for (const tab of pinned) {
-      if ((tab.state as PluginViewTabState | null)?.resourceViewId) {
+      if (tab.kind === 'dispatched-task' || (tab.state as PluginViewTabState | null)?.resourceViewId) {
         globalViewGroups.add(tabGroupOf(assignments, tab.id));
       }
     }

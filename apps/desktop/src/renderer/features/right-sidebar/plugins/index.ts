@@ -18,6 +18,7 @@ import './review';
 import './orca-workers';
 import './subagents';
 import './side-chat';
+import './dispatched-task';
 import './background-tasks';
 import './resource-usage';
 import './plugin-view';

@@ -5,7 +5,11 @@ export type ScheduleBinding = Pick<
   Schedule,
   'id' | 'name' | 'status' | 'targetSessionId' | 'cronExpr' | 'manual' | 'intervalMs'
 > &
-  Partial<Pick<Schedule, 'recurring' | 'persistentSession' | 'source'>>;
+  Partial<Pick<Schedule, 'recurring' | 'persistentSession' | 'source' | 'prTrigger' | 'preRunHook' | 'webhookTrigger'>> & {
+    /** Only normalized PR identities from a peer which can report active follow-ups. */
+    prFollowKeys?: readonly string[];
+    expireAt?: number;
+  };
 
 function isScheduleSource(value: unknown): value is NonNullable<Schedule['source']> {
   return value === 'user' || value === 'project' || value === 'bot';
@@ -69,6 +73,12 @@ export function parseScheduleBindings(raw: unknown): ScheduleBinding[] {
       ...(isScheduleSource(s.source) ? { source: s.source } : {}),
       // 保留运行模式；持续与手动绑定的自动任务都会恢复已归档的普通任务。
       ...(s.persistentSession === true ? { persistentSession: true } : {}),
+      ...(Array.isArray(s.prFollowKeys) ? {
+        prFollowKeys: s.prFollowKeys.slice(0, 16).filter(
+          (key): key is string => typeof key === 'string' && key.length > 0 && key.length <= 2048,
+        ),
+      } : {}),
+      ...(typeof s.expireAt === 'number' && Number.isFinite(s.expireAt) ? { expireAt: s.expireAt } : {}),
     });
   }
   return result;

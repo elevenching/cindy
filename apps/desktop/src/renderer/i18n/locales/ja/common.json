@@ -12309,6 +12309,7 @@
       "showLess": "閉じる",
       "doneCount_other": "完了 {{count}}",
       "recentTasks": "最近のセッション",
+      "followingPr": "PRをフォロー中",
       "unread": "未読の結果",
       "outputs": "成果物",
       "outputMeta": "{{time}} · {{task}}",

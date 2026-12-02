@@ -3,10 +3,10 @@ import Database from 'better-sqlite3';
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { createDrizzleProxy } from '../../localDb/client/drizzleProxy.js';
 import type { DbTransport } from '../../localDb/client/DbTransport.js';
-import { createBuddyActivityService, isBuddyActivityReturn, listBuddyActivities } from '../buddyActivity.js';
+import { createBuddyActivityService, isBuddyActivityReturn, listBuddyActivities, noteBuddyActivityInteraction } from '../buddyActivity.js';
 import type { BuddyActivityCommand } from '@cindy/mcps';
 
-vi.mock('../../i18n.desktop.js', () => ({ t: (key: string) => key }));
+vi.mock('../../i18n.desktop.js', () => ({ t: (key: string) => key === 'bots.activity.decisionMessage' ? '[{{title}}]({{taskLink}})' : key }));
 
 // Unit, in-memory SQLite. Existing V1 coordination tests don't dispatch modern activities.
 // Reuse the real delegation schema and async DB proxy to cover persisted membership,
@@ -207,4 +207,26 @@ it('reconciles a lost return from the exact durable input without a second dispa
   expect(await listBuddyActivities(db, 'lead', f.ports.pending)).toMatchObject({
     activities: [{ title: input.title, sessionId: f.starts[0], phase: 'working' }],
   });
+});
+
+// Unit: the native pending notice must carry the execution device, so the
+// same reminder opened from another computer cannot resolve their local ID.
+it('links a follow-up decision to its execution device after the outcome was delivered', async () => {
+  const f = fixture();
+  const activity = mustRead(await f.run('lead', {
+    action: 'dispatch', key: 'needs-input', kind: 'query', title: 'Test question', message: 'Ask',
+  }, 'owner-input'));
+  expect(mustRead(await f.run(activity.sessionId, {
+    action: 'report', activity_id: activity.id, expected_revision: activity.revision,
+    phase: 'completed', progress: 'Delivered', conclusion: 'PR follow-up is enabled',
+  })).phase).toBe('completed');
+  expect(f.closeouts).toEqual([activity.sessionId]);
+
+  await noteBuddyActivityInteraction(f.ports, {
+    sessionId: activity.sessionId, requestId: 'test-request', pending: () => true, deviceId: 'test-computer',
+  });
+  expect([...f.chat.values()]).toEqual([
+    { sessionId: 'lead', message: 'PR follow-up is enabled' },
+    { sessionId: 'lead', message: `[Test question](cindy://session/${activity.sessionId}?device=test-computer)` },
+  ]);
 });

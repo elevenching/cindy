@@ -4,7 +4,7 @@ import type { BuddyActivityCommand } from '@cindy/mcps';
 import { t } from '../i18n.desktop.js';
 import type { DbClient } from '../localDb/client/DbClient.js';
 import { botDelegations, botProfiles, botSessionLinks, orcaTeams, orcaWorkers, sessions } from '../localDb/schema.js';
-import { BUDDY_ACTIVITY_CHECKPOINT_PREFIX, BUDDY_ACTIVITY_ROW_PREFIX, type BuddyActivityPhase, type BuddyActivityView } from '../../shared/buddyActivity.js';
+import { BUDDY_ACTIVITY_CHECKPOINT_PREFIX, BUDDY_ACTIVITY_DECISION_PREFIX, BUDDY_ACTIVITY_ROW_PREFIX, type BuddyActivityPhase, type BuddyActivityView } from '../../shared/buddyActivity.js';
 import { workbenchTaskReferenceFromHref } from '../../shared/buildrWorkbenchReference.js';
 import { buildDeepLink } from '../../shared/deepLinkSchemes.js';
 import type { BotTaskCoordination } from '../../shared/botTaskCoordination.js';
@@ -400,18 +400,20 @@ function canSubmitVerification(context: ActivityContext, report: Report): boolea
 /** Called only for native, pending interactions. The existing question keeps its resolver and authority. */
 export async function noteBuddyActivityInteraction(
   ports: Pick<Ports, 'db' | 'assertCurrent' | 'notify' | 'publish'>,
-  input: { sessionId: string; requestId?: string; pending: () => boolean },
+  input: { sessionId: string; requestId?: string; pending: () => boolean; deviceId?: string | null },
 ) {
   ports.assertCurrent();
   const row = await childActivity(ports.db, input.sessionId);
   ports.assertCurrent();
   if (!row) return;
   ports.notify(row.requestingBotId);
-  if (row.status === 'completed' || !input.requestId || !input.pending()) return;
+  // A later turn can need the owner after the original outcome was delivered.
+  if (!input.requestId || !input.pending()) return;
   const target = await canonicalForBot(ports.db, row.requestingBotId);
   if (!target || !input.pending()) return;
   const title = row.objective.replace(/[\\`*_{}\[\]<>!]/g, '\\$&');
-  const taskLink = buildDeepLink('session/' + encodeURIComponent(input.sessionId) + '?device=local');
-  await ports.publish(target, 'buddy-activity:decision:' + hash([row.id, input.requestId]),
+  const taskLink = buildDeepLink('session/' + encodeURIComponent(input.sessionId)
+    + '?device=' + encodeURIComponent(input.deviceId ?? 'local'));
+  await ports.publish(target, BUDDY_ACTIVITY_DECISION_PREFIX + hash([row.id, input.requestId]),
     t('bots.activity.decisionMessage').replace(/{{title}}|{{taskLink}}/g, key => key === '{{title}}' ? title : taskLink), input.pending);
 }

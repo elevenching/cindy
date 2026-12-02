@@ -28,6 +28,7 @@ import {
 } from '../../hooks/helpers/sidebarFilterCore';
 import {
   collectSidebarHiddenSessionIds,
+  filterBotDispatchedSidebarTasks,
   filterSidebarTasks,
   isSessionHiddenBySidebarRules,
   type SidebarVisibilityContext,
@@ -68,6 +69,29 @@ function makeSession(overrides: Partial<Session> & { id: string }): Session {
 }
 
 const emptyCreators = new Map<string, ReadonlySet<string>>();
+
+// Default task groups must omit three proven dispatches even when their titles match ordinary tasks.
+// Unit: the earlier generic creator filters did not distinguish recorded dispatches from related tasks.
+it('omits active and historical dispatches while retaining ordinary, unknown and pinned tasks', () => {
+  const botOrigin = { kind: 'session', sessionId: 'bot-chat', botId: 'cindy-default' } as const;
+  const creatorIndex = new Map([
+    [JSON.stringify([null, 'legacy-child']), new Set(['bot'])],
+    [JSON.stringify(['studio', 'remote-child']), new Set(['bot'])],
+    [JSON.stringify(['project', null, 'buddy-folder']), new Set(['bot'])],
+  ]);
+  const sessions = [
+    makeSession({ id: 'fresh-child', createdBySession: botOrigin }),
+    makeSession({ id: 'legacy-child', status: 'archived' }),
+    makeSession({ id: 'remote-child', deviceLinkDeviceId: 'studio' }),
+    makeSession({ id: 'remote-child', deviceLinkDeviceId: 'laptop' }),
+    makeSession({ id: 'unknown', createdBySession: { kind: 'session', sessionId: 'bot-chat' } }),
+    makeSession({ id: 'regular', title: 'fresh-child' }),
+    makeSession({ id: 'bot-chat', source: 'bot', companion: { id: 'cindy-default', role: 'canonical' } }),
+    makeSession({ id: 'pin', createdBySession: botOrigin, pinnedAt: '2026-11-27T10:00:00.000Z' }),
+  ];
+
+  expect(filterBotDispatchedSidebarTasks(sessions, creatorIndex)).toEqual(sessions.slice(3));
+});
 
 describe('filterSidebarTasks', () => {
   it('hides scheduler, legacy [Schedule] prefix, and teammate routine tasks when hideAutomations is enabled', () => {

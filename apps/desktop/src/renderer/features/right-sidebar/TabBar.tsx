@@ -22,7 +22,7 @@ import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Activity, MessagesSquare, Bot, FolderTree, Globe, Terminal, GitPullRequestArrow, UsersRound, ListTodo, Pin, Plus, Puzzle, X, Maximize2, Minimize2, PictureInPicture2, Wrench } from 'lucide-react';
+import { Activity, MessageCircle, MessagesSquare, Bot, FolderTree, Globe, Terminal, GitPullRequestArrow, UsersRound, ListTodo, Pin, Plus, Puzzle, X, Maximize2, Minimize2, PictureInPicture2, Wrench } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
@@ -154,6 +154,7 @@ const KIND_ICON: Record<BuiltinTabKindId, LucideIcon> = {
   'orca-workers': UsersRound,
   subagents: Bot,
   'side-chat': MessagesSquare,
+  'dispatched-task': MessageCircle,
   'background-tasks': ListTodo,
   'resource-usage': Activity,
   'cindy-make': Wrench,
@@ -171,6 +172,7 @@ const KIND_LABEL_KEY: Record<BuiltinTabKindId, string> = {
   'orca-workers': 'rightSidebar.tabs.kinds.collaboration',
   subagents: 'rightSidebar.tabs.kinds.subagents',
   'side-chat': 'chat.sideChat.title',
+  'dispatched-task': 'chat.botStartedTasks.untitled',
   'background-tasks': 'rightSidebar.tabs.kinds.backgroundTasks',
   'resource-usage': 'rightSidebar.tabs.kinds.resourceUsage',
   'cindy-make': 'settings.cindyMake.title',

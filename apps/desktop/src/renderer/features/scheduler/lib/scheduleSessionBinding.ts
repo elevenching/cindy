@@ -24,6 +24,7 @@ import {
   type OrcaBoundSessionRef,
   type OrcaRetainedWorkerProjection,
 } from '@cindy/maker-shared/orca-team';
+import { activePrFollowKeys } from '../../../../shared/prFollowStatus';
 import { useCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
 import {
   listRetainedWorkerProjections,
@@ -32,7 +33,7 @@ import {
 import { remoteProjectsStore, useRemoteSessionScheduleBindings } from '@/features/device-link/remoteProjectsStore';
 import { sessionsStore } from '@/lib/sessionsStore';
 import { buildBindingMap, type ScheduleBinding } from './scheduleBindingIndex';
-import { schedulesStore, useSchedulesSnapshot } from './schedulesStore';
+import { schedulesStore, useSchedulesError, useSchedulesSnapshot } from './schedulesStore';
 
 export { buildBindingMap, __resetBindingMemoForTest } from './scheduleBindingIndex';
 
@@ -89,6 +90,22 @@ export function useSessionBoundSchedules(
   // 显式按任务所属设备取值；远端无绑定/尚未加载时绝不回退到本机同 ID。
   if (deviceLinkDeviceId) return remoteBindings;
   return buildBindingMap(snapshot).get(sessionId) ?? EMPTY;
+}
+
+/** Exact binding only; unlike Inbox grouping, a Lead does not inherit a Worker's tracking badge. */
+export function useActiveSessionPrFollowKeys(
+  sessionId: string,
+  deviceId?: string | null,
+): readonly string[] {
+  const bindings = useSessionBoundSchedules(sessionId, deviceId);
+  const localError = useSchedulesError();
+  const now = Date.now();
+  if (!deviceId && localError) return [];
+  return bindings.flatMap(binding => deviceId
+    ? binding.status === 'active' && (binding.expireAt === undefined || binding.expireAt > now)
+      ? binding.prFollowKeys ?? [] : []
+    : activePrFollowKeys({ ...binding, recurring: binding.recurring === true }, now),
+  );
 }
 
 /**

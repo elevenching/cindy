@@ -98,6 +98,7 @@ function sameStatus(a: PrStatusResult | undefined, b: PrStatusResult): boolean {
 interface PrCacheStore {
   subscribe: (listener: () => void) => () => void;
   getRefs: (sessionId: string) => SessionPrRef[];
+  getRefsForTarget: (sessionId: string, deviceId?: string | null) => readonly SessionPrRef[];
   getStatus: (sessionId: string, key: string) => PrStatusResult | undefined;
   /** 单会话状态快照(该会话未变时引用稳定)。 */
   getStatusesForSession: (sessionId: string) => ReadonlyMap<string, PrStatusResult>;
@@ -118,7 +119,7 @@ interface PrCacheStore {
     keep: (sessionId: string) => boolean,
   ) => void;
   /** 单会话 refs 覆盖(空列表 = 删除)。内容未变不通知。 */
-  setSessionRefs: (sessionId: string, refs: readonly SessionPrRef[]) => void;
+  setSessionRefs: (sessionId: string, refs: readonly SessionPrRef[], deviceId?: string) => void;
   /** 批量落入指定会话的状态。同会话后写覆盖前写;传入发出前 pushSeq 时跳过期间已收到更新推送的条目。 */
   applyStatuses: (
     sessionId: string,
@@ -138,7 +139,7 @@ interface PrCacheStore {
 }
 
 function createPrCacheStore(): PrCacheStore {
-  const refsBySession = new Map<string, SessionPrRef[]>();
+  const refsBySession = new Map<string, { refs: SessionPrRef[]; deviceId?: string }>();
   const statusesBySession = new Map<string, Map<string, PrStatusResult>>();
   const statusSnapshots = new Map<string, ReadonlyMap<string, PrStatusResult>>();
   const successfulStatusSnapshots = new Map<string, ReadonlyMap<string, PrStatusResult>>();
@@ -216,7 +217,14 @@ function createPrCacheStore(): PrCacheStore {
       };
     },
     getRefs(sessionId) {
-      return refsBySession.get(sessionId) ?? EMPTY_REFS;
+      return refsBySession.get(sessionId)?.refs ?? EMPTY_REFS;
+    },
+    getRefsForTarget(sessionId, deviceId) {
+      const cached = refsBySession.get(sessionId);
+      if (!cached || cached.deviceId !== (deviceId ?? undefined) || refreshErrors.get(sessionId)?.has('refs')) {
+        return EMPTY_REFS;
+      }
+      return cached.refs;
     },
     getStatus(sessionId, key) {
       return statusesBySession
@@ -274,8 +282,8 @@ function createPrCacheStore(): PrCacheStore {
       // 覆盖/新增本地条目(内容未变时保旧引用)。
       for (const [sessionId, refs] of grouped) {
         const prev = refsBySession.get(sessionId);
-        if (sameRefList(prev, refs)) continue;
-        refsBySession.set(sessionId, refs);
+        if (prev && prev.deviceId === undefined && sameRefList(prev.refs, refs)) continue;
+        refsBySession.set(sessionId, { refs });
         changed = true;
       }
       // 清掉既不在本次全量、也不该保留(非远程簿记)的旧条目。
@@ -286,15 +294,15 @@ function createPrCacheStore(): PrCacheStore {
       }
       if (changed) notify();
     },
-    setSessionRefs(sessionId, refs) {
+    setSessionRefs(sessionId, refs, deviceId) {
       if (refs.length === 0) {
         if (!refsBySession.delete(sessionId)) return;
         notify();
         return;
       }
       const prev = refsBySession.get(sessionId);
-      if (sameRefList(prev, refs)) return;
-      refsBySession.set(sessionId, [...refs]);
+      if (prev?.deviceId === deviceId && sameRefList(prev?.refs, refs)) return;
+      refsBySession.set(sessionId, { deviceId, refs: [...refs] });
       notify();
     },
     applyStatuses(sessionId, results, asOfPushSeq) {
@@ -306,7 +314,7 @@ function createPrCacheStore(): PrCacheStore {
     applyPushedStatus(result, isLocalSession) {
       const key = prStatusKey(result);
       let anyChanged = false;
-      for (const [sessionId, refs] of refsBySession) {
+      for (const [sessionId, { refs }] of refsBySession) {
         if (!isLocalSession(sessionId)) continue;
         if (!refs.some((ref) => prStatusKey(ref) === key)) continue;
         if (applyToSession(sessionId, [result], { fromPush: true })) anyChanged = true;
@@ -696,7 +704,7 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
         remoteRefsFetchedAt.current.set(sessionId, Date.now());
         store.setRefreshError(sessionId, 'refs', false);
         log.debug('remote pr refs fetched', { sessionId, count: refs.length });
-        store.setSessionRefs(sessionId, refs);
+        store.setSessionRefs(sessionId, refs, deviceId);
         // 该会话仍有消费者在展示 → 引用到位后立即补状态,不等 90s 周期
         // (顶栏没有徽标挂载 effect,只读缓存,必须由这里主动触发)。
         if (refs.length > 0 && prConsumers.current.has(sessionId)) {
@@ -938,6 +946,13 @@ export function usePrRefsForSession(sessionId: string): SessionPrRef[] {
     () => store.getRefs(sessionId),
     () => store.getRefs(sessionId),
   );
+}
+
+/** A status assertion must use associations confirmed by the task's exact owner device. */
+export function usePrRefsForTarget(sessionId: string, deviceId?: string | null): readonly SessionPrRef[] {
+  const store = useContext(PrStoreContext);
+  const read = () => store.getRefsForTarget(sessionId, deviceId);
+  return useSyncExternalStore(store.subscribe, read, read);
 }
 
 /** Bounded multi-task views reuse the same refs cache; unrelated changes keep the snapshot stable. */

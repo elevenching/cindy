@@ -261,6 +261,7 @@ import { ackErrorAlertHandled } from '@/lib/errorAlertAck';
 import { cleanupRemovedCachedImage, useAttachments } from '@/hooks/useAttachments';
 import { useCCSessions } from '@/hooks/useCCSessions';
 import { SessionContentHeaderRegistration } from './SessionContentHeader';
+import { GitContextBadge } from './GitContextBadge';
 import { LinkedSideChatOrigin } from './LinkedSideChatOrigin';
 import { resolveSessionInterruptCandidate } from './sessionInterruptBannerModel';
 import { useSessionBinding } from '@/hooks/useSessionBinding';
@@ -636,6 +637,8 @@ interface CCAgentSessionViewProps {
    * 解耦。
    */
   compactToolbar?: boolean;
+  /** Keep the task's existing PR controls in an embedded view without registering the window header. */
+  showEmbeddedGitContext?: boolean;
   /**
    * 在非 ownsRoute 实例中也显示右栏开关按钮(Windows)。
    * 由 OrcaSplitView 传给 lead 实例,解决协同模式下 ownsRoute=false 导致
@@ -985,6 +988,7 @@ function CCAgentSessionContent({
   orcaMode,
   showControlledBanner = false,
   compactToolbar = false,
+  showEmbeddedGitContext = false,
   showRsbToggle = false,
   viewVisible = true,
   chatRealtime = true,
@@ -7057,6 +7061,11 @@ function CCAgentSessionContent({
           }
         }}
       >
+        {showEmbeddedGitContext && session && (
+          <div className="flex shrink-0 items-center justify-end px-3 empty:hidden">
+            <GitContextBadge session={session} />
+          </div>
+        )}
         {ownsRoute && session?.sideChatPromoted && (
           <LinkedSideChatOrigin
             key={JSON.stringify([session.id, session.parentSessionId, originDeviceId, originAccessAvailable])}

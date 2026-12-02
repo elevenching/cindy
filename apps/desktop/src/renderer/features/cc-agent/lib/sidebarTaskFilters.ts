@@ -5,7 +5,7 @@ import {
   teammateFolderOfProjectPath,
 } from '@cindy/maker-shared/teammate-project';
 import { sessionTaskProjectDirectory } from '@cindy/maker-shared/worktree-paths';
-import { matchesTaskCreators } from '@/features/bots/botFollowScopes';
+import { isBotDispatchedTask, matchesTaskCreators } from '@/features/bots/botFollowScopes';
 import type { TaskListMode } from '@/hooks/useTaskListMode';
 import type { Session } from '@/lib/ccAgent.types';
 import { isOrcaLeadSession } from '@/lib/orcaSessionIdentity';
@@ -66,6 +66,15 @@ export function cutoffForLastActivity(
 ): number | null {
   if (lastActivity === 'all') return null;
   return now - LAST_ACTIVITY_DAY_COUNTS[lastActivity] * DAY_MS;
+}
+
+/** Individually pinned dispatches remain explicit shortcuts. Default task groups omit them. */
+export function filterBotDispatchedSidebarTasks(
+  sessions: Session[],
+  creatorIndex: ReadonlyMap<string, ReadonlySet<string>>,
+): Session[] {
+  const isVisible = (session: Session) => session.pinnedAt != null || !isBotDispatchedTask(session, creatorIndex);
+  return sessions.every(isVisible) ? sessions : sessions.filter(isVisible);
 }
 
 /** Both modes narrow individual tasks before grouping. Pinned rows use their own unfiltered catalogue. */

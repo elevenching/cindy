@@ -12359,6 +12359,7 @@
       "doneCount_one": "{{count}} done",
       "doneCount_other": "{{count}} done",
       "recentTasks": "Recent tasks",
+      "followingPr": "Following PR",
       "unread": "Unread result",
       "outputs": "Outputs",
       "outputMeta": "{{time}} · {{task}}",

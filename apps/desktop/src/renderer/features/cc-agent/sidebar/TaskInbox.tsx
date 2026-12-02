@@ -24,9 +24,12 @@ import {
 } from '@/lib/silencedSessionDoneStore';
 import { ConfettiBurst } from '@/components/ui/ConfettiBurst';
 import type { Session } from '@/lib/ccAgent.types';
+import { toast } from '@/lib/toast';
+import { openDispatchedTaskTab } from '@/features/right-sidebar/lib/openDispatchedTaskTab';
 import { forgetInboxDisposition, markInboxDisposition, recordInboxKeyboard, recordInboxPointer, settleInboxDisposition, subscribeInboxDispositions, takeInboxClear, type InboxClearOrigin } from './inboxClearCelebration';
 import { randomClearedMood, TaskInboxClearedState } from './TaskInboxClearedState';
 import { SessionEntryRows, type SessionEntryRowsProps } from './SessionEntryList';
+import type { SessionClickModifiers } from './SessionItem';
 import { SessionAttentionUrgencyProvider } from '../contexts/SessionAttentionUrgencyContext';
 import { SectionCollapse } from './SectionCollapse';
 import { sessionRowKey } from './sessionRowKey';
@@ -50,6 +53,8 @@ export type TaskInboxProps = Omit<SessionEntryRowsProps, 'entries' | 'onAction'>
   priorityContext: MainListPriorityContext;
   /** A teammate's task is listed only while it needs the user or runs. */
   isTeammateTask?: (session: Session) => boolean;
+  /** Dispatched work surfaces here only when the owner has an action to take. */
+  isDispatchedTask?: (session: Session) => boolean;
   /** Aggregated environment-level health alerts; omitted or empty renders zero vertical footprint. */
   healthAlerts?: readonly EnvironmentHealthAlert[];
   onHealthAlertAction?: (action: EnvironmentHealthAction, alert: EnvironmentHealthAlert) => void;
@@ -68,13 +73,23 @@ const sessionOfflineIntent = (session: Session) =>
 
 type InboxRowAction = Parameters<SessionEntryRowsProps['onAction']>[1];
 
-const InboxSessionRow = memo(function InboxSessionRow({ session, remoteRank, onSessionAction, ...rows }: Omit<SessionEntryRowsProps, 'entries' | 'onAction'> & {
+const InboxSessionRow = memo(function InboxSessionRow({ session, remoteRank, onSessionAction, onOpenDispatchedTask, onSessionClick, ...rows }: Omit<SessionEntryRowsProps, 'entries' | 'onAction'> & {
   session: Session;
   remoteRank?: number;
   onSessionAction: (session: Session, action: InboxRowAction) => ReturnType<TaskInboxProps['onAction']>;
+  onOpenDispatchedTask?: (session: Session) => void;
 }) {
   const dispatch = useCallback((_id: string, action: InboxRowAction) => onSessionAction(session, action), [session, onSessionAction]);
-  return <SessionEntryRows {...rows} inboxRemoteRank={remoteRank} onAction={dispatch} inboxMode entries={[{ kind: 'session', session }]} showFirstDivider={false} />;
+  const handleClick = useCallback((id: string, modifiers?: SessionClickModifiers) => {
+    if (onOpenDispatchedTask && !modifiers?.shiftKey && !modifiers?.metaKey && !modifiers?.ctrlKey
+      && !modifiers?.altKey && (modifiers?.button ?? 0) === 0) {
+      onOpenDispatchedTask(session);
+      return;
+    }
+    onSessionClick(id, modifiers);
+  }, [onOpenDispatchedTask, onSessionClick, session]);
+  return <SessionEntryRows {...rows} inboxRemoteRank={remoteRank} onSessionClick={handleClick}
+    onAction={dispatch} inboxMode entries={[{ kind: 'session', session }]} showFirstDivider={false} />;
 });
 
 const EMPTY_KEYS: ReadonlySet<string> = new Set();
@@ -86,6 +101,7 @@ export function TaskInbox({
   localUrgentSessionIds = EMPTY_KEYS,
   priorityContext,
   isTeammateTask,
+  isDispatchedTask,
   healthAlerts,
   onHealthAlertAction,
   onDismissHealthAlert,
@@ -93,6 +109,10 @@ export function TaskInbox({
   ...rows
 }: TaskInboxProps) {
   const { t, i18n } = useTranslation();
+  const openDispatchedTask = useCallback((session: Session) => {
+    void openDispatchedTaskTab(session.id, session.deviceLinkDeviceId)
+      .catch(() => toast.error(t('bots.glance.openFailed')));
+  }, [t]);
   const followingSessions = useActiveFollowUpSessions(sessions);
   const inflightSilencedSessions = useSyncExternalStore(
     subscribeInflightSilencedSessionIds,
@@ -167,22 +187,24 @@ export function TaskInbox({
     // section, never the order inside it (2026-11-25 user decision).
     for (const session of sortedSessions) {
       if (session.status === 'deleted') continue;
+      const naturalRank = sessionNaturalPriorityRank(session, inboxContext);
+      const signals = taskInboxSignalsFromRank(
+        settledWhileOpen.has(sessionRowKey(session))
+          ? naturalRank
+          : sessionPriorityRank(session, inboxContext),
+        naturalRank,
+      );
       const section = taskInboxSection(
         session,
         {
-          ...taskInboxSignalsFromRank(
-            settledWhileOpen.has(sessionRowKey(session))
-              ? sessionNaturalPriorityRank(session, inboxContext)
-              : sessionPriorityRank(session, inboxContext),
-            sessionNaturalPriorityRank(session, inboxContext),
-          ),
+          ...signals,
           following: followingSessions.has(session)
             || (!session.deviceLinkDeviceId && inflightSilencedSessions.has(session.id)),
           teammate: isTeammateTask?.(session) === true,
         },
         now,
       );
-      // An idle teammate task stays with the teammate, outside the inbox.
+      if (isDispatchedTask?.(session) && (section !== 'inbox' || !signals.waiting)) continue;
       if (section) result.get(section)!.push(session);
     }
     result.get('snoozed')!.sort((a, b) => taskSnoozeUntil(a) - taskSnoozeUntil(b));
@@ -192,7 +214,7 @@ export function TaskInbox({
     // The open task moves like any other (a reply sends it to Working at once); its row does not
     // scroll the sidebar after it (useScrollActiveRowIntoView).
     return result;
-  }, [sortedSessions, inboxContext, now, followingSessions, inflightSilencedSessions, isTeammateTask, settledWhileOpen]);
+  }, [sortedSessions, inboxContext, now, followingSessions, inflightSilencedSessions, isTeammateTask, isDispatchedTask, settledWhileOpen]);
   // Pending by the task data, not the optimistic hide while Done is in flight: a completion that is
   // cancelled at the archive confirmation or blocked remotely must not celebrate.
   const pendingKeys = useMemo(() => groups.get('inbox')!.map(sessionRowKey), [groups]);
@@ -355,6 +377,7 @@ export function TaskInbox({
                 <div key={sessionRowKey(session)} className="w-full">
                   <div className="min-w-0 flex-1">
                     <InboxSessionRow {...rows} session={session}
+                      onOpenDispatchedTask={isDispatchedTask?.(session) ? openDispatchedTask : undefined}
                       remoteRank={inboxContext.remotePriorityByRow?.get(sessionRowKey(session))}
                       onSessionAction={handleAction} />
                     {section === 'snoozed' && (

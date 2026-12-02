@@ -109,6 +109,38 @@ describe('schedule binding list projection', () => {
     expect(Buffer.byteLength(JSON.stringify(full))).toBeGreaterThan(4 * 1024 * 1024);
     expect(Buffer.byteLength(JSON.stringify(projected))).toBeLessThan(1536);
   });
+  // Unit: use the real response projector. Smallest missing signal is one exact
+  // active follow-up; a paused/expired binding or a guest must not expose its PR.
+  it('attests to bounded active PR follows in the same-account binding reply', () => {
+    const urls = Array.from({ length: 24 }, (_, i) => 'https://github.com/example/project/pull/' + (i + 1));
+    const expireAt = Date.now() + 60_000;
+    const trigger = { url: 'https://github.com/example/project/pull/25', change: 'review' };
+    const options = [null, { sessionBindings: true }];
+    const full = [
+      { ...fields, id: 'active', status: 'active', expireAt, preRunHook: { command: 'private script ' + urls.join(' ') } },
+      { ...fields, id: 'event-only', status: 'active', manual: true, prTrigger: trigger },
+      { ...fields, id: 'paused', prTrigger: trigger },
+      { ...fields, id: 'elapsed', status: 'active', expireAt: 1, prTrigger: trigger },
+      { ...fields, id: 'unrelated', status: 'active', prompt: urls[0] },
+    ];
+    const sameAccount = __testing.projectInvokeResultForTunnel(
+      'maker:schedule:list', full, false, options, true,
+    ) as Record<string, unknown>[];
+    expect(sameAccount[0]).toMatchObject({
+      targetSessionId: 'task', expireAt,
+      prFollowKeys: urls.slice(0, 16).map((_, i) => 'github:github.com/example/project#' + (i + 1)),
+    });
+    expect(sameAccount[1].prFollowKeys).toEqual(['github:github.com/example/project#25']);
+    expect(sameAccount.slice(2).every(row => row.prFollowKeys === undefined)).toBe(true);
+    expect(JSON.stringify(sameAccount)).not.toMatch(/private script|preRunHook|prTrigger|prompt/);
+
+    const otherAccount = __testing.projectInvokeResultForTunnel(
+      'maker:schedule:list', full, false, options, false,
+    ) as Record<string, unknown>[];
+    expect(otherAccount.map(row => row.id)).toEqual(full.map(row => row.id));
+    expect(otherAccount.every(row => row.prFollowKeys === undefined && row.expireAt === undefined)).toBe(true);
+  });
+
   it('keeps existing local/mobile/old-controller list responses intact without explicit opt-in', () => {
     const full = [{ ...fields, prompt: 'execution config' }];
     for (const args of [[], [null], [null, { sessionBindings: false }], [null, { summaryOnly: false }]]) {

@@ -13,12 +13,14 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { AttentionDot } from '@/components/sidebar/AttentionDot';
 import { useSessionAttentionKind } from '@/lib/sessionAttentionStore';
 import { useCCSessions } from '@/hooks/useCCSessions';
-import { usePrActions, usePrRefsForSessions, usePrStatuses } from '@/contexts/PrRefsContext';
+import { usePrActions, usePrRefsForSessions, usePrRefsForTarget, usePrStatuses } from '@/contexts/PrRefsContext';
 import { prStatusKey, sessionPrUrl, type SessionPrRef } from '@cindy/maker-shared';
 import { PR_STATUS_ICON, prStatusColor } from '@/features/cc-agent/gitContextPrVisuals';
 import { sessionActivityMs } from '@/features/cc-agent/lib/dateSessionGrouping';
 import { AutomationTimerIcon } from '@/features/cc-agent/sidebar/AutomationTimerIcon';
-import { matchesTaskCreators, useTaskCreatorIndex } from './botFollowScopes';
+import { useActiveSessionPrFollowKeys } from '@/features/scheduler/lib/scheduleSessionBinding';
+import { isBotDispatchedTask, matchesBotDispatchCreator, matchesTaskCreators, useTaskCreatorIndex } from './botFollowScopes';
+import { openDispatchedTaskTab } from '@/features/right-sidebar/lib/openDispatchedTaskTab';
 import type { Session } from '@/lib/ccAgent.types';
 import { remoteProjectsStore, useRemoteProjectSessions } from '@/features/device-link/remoteProjectsStore';
 import { refreshRemoteDeviceSessions } from '@/features/device-link/refreshRemoteSessions';
@@ -412,8 +414,8 @@ function Activity({ bot, onClose }: { bot: BotChatIdentity; onClose(): void }) {
   const tasks = useMemo(() => [...local, ...remote]
     .filter(task => task.id !== bot.sessionId && task.orcaRole !== 'worker'
       && (task.status === 'active' || task.status === 'archived')
-      && matchesTaskCreators(task, [key], creators))
-    .sort((a, b) => sessionActivityMs(b) - sessionActivityMs(a)), [local, remote, creators, key, bot.sessionId]);
+      && (matchesBotDispatchCreator(task, bot, key, creators) || matchesTaskCreators(task, [key], creators)))
+    .sort((a, b) => sessionActivityMs(b) - sessionActivityMs(a)), [local, remote, creators, key, bot.id, bot.deviceId, bot.sessionId]);
   const recentTasks = useMemo(() => tasks.slice(0, OUTPUT_LIMIT), [tasks]);
   const ids = useMemo(() => recentTasks.map(task => task.id), [recentTasks]);
   const { registerPrConsumer } = usePrActions();
@@ -431,6 +433,12 @@ function Activity({ bot, onClose }: { bot: BotChatIdentity; onClose(): void }) {
   }, [refs]);
   const [allTasks, toggleTasks] = useToggle();
   const openTask = async (task: Session) => {
+    if (isBotDispatchedTask(task, creators)) {
+      onClose();
+      await openDispatchedTaskTab(task.id, task.deviceLinkDeviceId)
+        .catch(() => toast.error(t('bots.glance.openFailed')));
+      return;
+    }
     if (task.deviceLinkDeviceId) remoteProjectsStore.pinSessionOrigin(task.deviceLinkDeviceId, task.id);
     onClose();
     navigate(await resolveSessionRoute(task.id));
@@ -448,6 +456,10 @@ function Activity({ bot, onClose }: { bot: BotChatIdentity; onClose(): void }) {
 function RecentTask({ task, onOpen }: { task: Session; onOpen(): void }) {
   const attention = useSessionAttentionKind(task.id);
   const { t } = useTranslation();
+  const prRefs = usePrRefsForTarget(task.id, task.deviceLinkDeviceId);
+  const followKeys = useActiveSessionPrFollowKeys(task.id, task.deviceLinkDeviceId);
+  const followingPr = (!task.deviceLinkDeviceId || task.deviceLinkConnectionStatus === 'connected') &&
+    prRefs.some(ref => followKeys.includes(prStatusKey(ref)));
   // Older teammate routine lanes still read as automatic runs.
   const automatic = task.companion?.role === 'routine' || task.source === 'scheduler';
   return <Row testId="bot-glance-task" icon={automatic
@@ -456,9 +468,12 @@ function RecentTask({ task, onOpen }: { task: Session; onOpen(): void }) {
       </span>
     : <MessageCircle size={16} />} title={task.title}
     onClick={onOpen}
-    trailing={attention === 'done'
-      ? <span className="flex items-center" role="img" aria-label={t('bots.glance.unread')}><AttentionDot tone="done" /></span>
-      : undefined} />;
+    trailing={(followingPr || attention === 'done') ? <>
+      {followingPr && <span>{t('bots.glance.followingPr')}</span>}
+      {attention === 'done' && (
+        <span className="flex items-center" role="img" aria-label={t('bots.glance.unread')}><AttentionDot tone="done" /></span>
+      )}
+    </> : undefined} />;
 }
 
 function PrOutput({ pr }: { pr: SessionPrRef }) {

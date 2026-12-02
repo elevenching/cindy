@@ -186,6 +186,22 @@ it('routes a global plugin view to the detached host without changing its task',
   expect(h.controller.getContext()?.sessionId).toBe('s1');
 });
 
+// Dispatch view routing can wait for a detached window. Owner changes during
+// that wait must prevent publishing the task to the newly active account (unit).
+it.each([true, false])('delivers the dispatch without adopting its task only if the original account is current: %s', async valid => {
+  const h = makeHarness({ detached: true });
+  h.controller.setContext(ctx);
+  const command = { type: 'open-dispatched-task' as const, sessionId: 'execution', deviceId: 'different-device',
+    ownerStamp: { dataOwnerId: 'owner', ownerGeneration: 1 } };
+  let current = true;
+  const pending = h.controller.routeCommand({ command, allowOpen: true }, () => current);
+  current = valid;
+  markReady(h.controller, h.windows[0]);
+  await expect(pending).resolves.toBe(valid ? 'routed' : 'stale-context');
+  expect(h.sends.filter(entry => entry.channel === 'cmd-channel')).toEqual(valid ? [{ channel: 'cmd-channel', payload: command }] : []);
+  expect(h.controller.getContext()?.sessionId).toBe('s1');
+});
+
 beforeEach(() => { vi.useFakeTimers(); });
 afterEach(() => { vi.useRealTimers(); });
 

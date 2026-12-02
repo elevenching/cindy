@@ -1,3 +1,5 @@
+import { hasRecordedBotDispatch, isBotDispatchedTask, useTaskCreatorIndex } from '@/features/bots/botFollowScopes';
+import { openDispatchedTaskTab } from '@/features/right-sidebar/lib/openDispatchedTaskTab';
 import { collapsedForDraftProjectChange } from '@/features/cc-agent/newMakerDraftRightSidebar';
 import { useRightSidebarMaximizeEscape } from './useRightSidebarMaximizeEscape';
 import { useRememberedPluginMaximize } from './useRememberedPluginMaximize';
@@ -96,7 +98,9 @@ import {
 import { browserWebviewPool } from '@/features/right-sidebar/lib/browserWebviewPool';
 import {
   findGlobalTab,
+  getActiveGlobalTabId,
   rememberPluginWindowPlacement,
+  removeGlobalTab,
   setActiveGlobalTabId,
   type PluginViewTabState,
 } from '@/features/right-sidebar/globalTabs';
@@ -786,10 +790,12 @@ export function MainLayout() {
   // new-session: 右键 "通过 Cindy 打开" 入口。把 workingDir 写进 newMakerDraft
   //              (并清空 extraDirs,旧目录的附加只读引用对新目录无意义),然后
   //              navigate('/cc-agent/new')。NewMakerDraftRoute 订阅 store 自动反映。
+  const taskCreatorIndex = useTaskCreatorIndex();
+  const sessionLinkRequest = useRef(0);
   const handleDeepLinkPayload = useCallback(
     (
       payload:
-        | { type: 'session'; id: string; deviceId?: string; messageClientId?: string; islandEntryId?: string }
+        | { type: 'session'; id: string; deviceId?: string; messageClientId?: string; islandEntryId?: string; taskTab?: 'dispatch' | 'if-dispatched' }
         | { type: 'chat-message'; groupId: string; messageId: string; threadRootId?: string; conversationKind?: 'direct' }
         | { type: 'project'; workingDir: string }
         | { type: 'new-session'; workingDir: string }
@@ -869,7 +875,27 @@ export function MainLayout() {
         return;
       }
       if (payload.type === 'session') {
-        navigateToSession(payload.id, payload.messageClientId, payload.islandEntryId, payload.deviceId);
+        const request = ++sessionLinkRequest.current;
+        const openMainTask = () =>
+          navigateToSession(payload.id, payload.messageClientId, payload.islandEntryId, payload.deviceId);
+        if (!payload.taskTab) {
+          openMainTask();
+          return;
+        }
+        const owner = getDataOwnerGeneration();
+        const originalPath = currentPathRef.current;
+        const deviceLinkDeviceId = payload.deviceId === 'local' ? undefined : payload.deviceId;
+        void (async () => {
+          const dispatched = payload.taskTab === 'dispatch'
+            || isBotDispatchedTask({ id: payload.id, deviceLinkDeviceId, createdBySession: null }, taskCreatorIndex)
+            || await hasRecordedBotDispatch(payload.id, deviceLinkDeviceId);
+          if (!isDataOwnerGenerationCurrent(owner) || sessionLinkRequest.current !== request
+            || currentPathRef.current !== originalPath) return;
+          if (dispatched) await openDispatchedTaskTab(payload.id, payload.deviceId);
+          else openMainTask();
+        })().catch(() => {
+          if (isDataOwnerGenerationCurrent(owner)) toast.error(t('chat.markdownRenderer.openLinkFailed'));
+        });
         return;
       }
       if (payload.type === 'project') {
@@ -920,7 +946,7 @@ export function MainLayout() {
         navigate(`/settings?tab=${payload.tab}${connect}${intent}${imGroup}${device}`);
       }
     },
-    [navigate, navigateToSession, openShareImport],
+    [navigate, navigateToSession, openShareImport, t, taskCreatorIndex],
   );
   useEffect(
     () =>
@@ -1249,7 +1275,8 @@ export function MainLayout() {
   useEffect(() => {
     if (isSecondaryWindow()) return;
     return window.electronAPI.rightSidebarWindow.onCommand((command) => {
-      if (command.type !== 'open-plugin-view' && command.sessionId !== rightSidebarSessionIdRef.current) return;
+      if (command.type !== 'open-plugin-view' && command.type !== 'open-dispatched-task'
+        && command.sessionId !== rightSidebarSessionIdRef.current) return;
       void executeSidebarCommand(command, {
         sessionId: rightSidebarSessionIdRef.current,
         deviceLinkDeviceId: rightSidebarWorkdirInfoRef.current.deviceLinkDeviceId,
@@ -1972,9 +1999,14 @@ export function MainLayout() {
       activeEl && activeEl !== document.body
         ? Boolean(activeEl.closest(RSB_TERRITORY_SELECTOR))
         : lastInteractionInRsbRef.current;
-    if (sessionId && !rsbDetached && !isRightSidebarCollapsed && userInRsb) {
-      const bucket = getBucket(sessionId);
-      if (bucket.activeTabId) {
+    if (!rsbDetached && !isRightSidebarCollapsed && userInRsb) {
+      const activeGlobalId = getActiveGlobalTabId();
+      if (activeGlobalId && findGlobalTab(activeGlobalId)?.kind === 'dispatched-task') {
+        removeGlobalTab(activeGlobalId);
+        return true;
+      }
+      const bucket = sessionId ? getBucket(sessionId) : null;
+      if (sessionId && bucket?.activeTabId) {
         void closeTab(sessionId, bucket.activeTabId).catch((err) => {
           applicationMenuLog.warn('close sidebar tab via shortcut failed', err);
         });

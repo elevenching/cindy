@@ -14,6 +14,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { openDispatchedTaskTab } from '../lib/openDispatchedTaskTab';
 import {
   __resetGlobalTabsForTest,
   addGlobalPluginTab,
@@ -72,6 +73,28 @@ afterEach(() => {
 });
 
 describe('globalTabs', () => {
+  // Dispatch acceptance: no existing plugin fixture covers two entry points opening the same
+  // original execution. Unit, minimum input is one repeated pair plus the same ID on another device.
+  it('opens one view per original device/session and closes it without dismissing a plugin', async () => {
+    const plugin = addGlobalPluginTab('planner', { resourceViewId: 'board' });
+    await Promise.all([openDispatchedTaskTab('same', 'mac-mini'), openDispatchedTaskTab('same', 'mac-mini')]);
+    const opened = getGlobalTabs().slice(1);
+    expect(opened).toHaveLength(1);
+    const [task] = opened;
+    expect(getActiveGlobalTabId()).toBe(task.id);
+    await openDispatchedTaskTab('same', 'another-device');
+    expect(getGlobalTabs().map(tab => tab.state)).toEqual([
+      plugin?.state,
+      { sessionId: 'same', deviceId: 'mac-mini' },
+      { sessionId: 'same', deviceId: 'another-device' },
+    ]);
+    removeGlobalTab(task.id);
+    expect(getGlobalTabsSnapshot().dismissedInstanceIds).toEqual([]);
+    await openDispatchedTaskTab('same', 'mac-mini');
+    expect(getGlobalTabs().at(-1)).toEqual(task);
+    expect(getGlobalTabs()[0]).toEqual(plugin);
+  });
+
   it('adds one tab per plugin instance, persists per data owner and remembers dismissals', () => {
     const tab = addGlobalPluginTab('alpha')!;
     expect(addGlobalPluginTab('alpha')).toEqual(tab);

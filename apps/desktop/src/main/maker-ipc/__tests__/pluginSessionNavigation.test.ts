@@ -1,7 +1,9 @@
 import { expect, it, vi } from 'vitest';
+import type { Schedule } from '@cindy/maker-scheduler';
+import type { SessionPrRef } from '@cindy/maker-shared';
 import type { InvokeResultPayload } from '@cindy/device-link';
 import { handlePluginObserveRequest } from '../../cindy-brain/pluginObserveSlot.js';
-import { openPluginSession, readPluginSession, workbenchSessionWorkspaceName } from '../pluginSessionNavigation.js';
+import { openPluginSession, openWorkbenchSession, readPluginSession, workbenchSessionPullRequests, workbenchSessionWorkspaceName } from '../pluginSessionNavigation.js';
 
 function fixture() {
   const session = { id: 'session', status: 'active', hiddenAt: null as string | null };
@@ -113,4 +115,80 @@ it('distinguishes a missing remote session from an unavailable connection', asyn
   ports.readRemote.mockResolvedValueOnce({ ok: false, error: { code: 'DEVICE_OFFLINE', message: 'Offline' } });
   await expect(request('remote')).resolves.toMatchObject({ error: { code: 'REMOTE_UNAVAILABLE' } });
   expect(ports.navigate).not.toHaveBeenCalled();
+});
+
+// Unit: existing plugin navigation tests do not distinguish the Workbench's
+// tab placement for an archived dispatch from a same-ID task on another device.
+it('keeps Workbench dispatch placement scoped to the verified session and device', async () => {
+  const { ports, session } = fixture();
+  session.status = 'archived';
+  const workbench = { ...ports, hasLocalDispatchRecord: vi.fn(async () => true) };
+  await openWorkbenchSession(workbench, session.id, 'self', () => {});
+  expect(ports.navigate).toHaveBeenLastCalledWith(session.id, 'local', 'dispatch');
+
+  await openWorkbenchSession(workbench, session.id, 'remote', () => {});
+  expect(ports.navigate).toHaveBeenLastCalledWith(session.id, 'remote', 'if-dispatched');
+  expect(workbench.hasLocalDispatchRecord).toHaveBeenCalledTimes(1);
+
+  ports.readRemote.mockResolvedValueOnce({
+    ok: true, result: { ...session, createdBySession: { kind: 'session', sessionId: 'buddy', botId: 'bot' } },
+  });
+  await openWorkbenchSession(workbench, session.id, 'remote', () => {});
+  expect(ports.navigate).toHaveBeenLastCalledWith(session.id, 'remote', 'dispatch');
+});
+
+// Unit: an owner switch during the legacy lookup must prevent navigation of
+// the just-authorized session. The existing tests switch during the first read.
+it('rechecks Workbench owner after looking up older dispatch records', async () => {
+  const { ports, session } = fixture();
+  let current = true;
+  const workbench = { ...ports, hasLocalDispatchRecord: async () => {
+    current = false;
+    return true;
+  } };
+  await expect(openWorkbenchSession(workbench, session.id, 'self', () => {
+    if (!current) throw new Error('PERMISSION_DENIED');
+  })).rejects.toThrow('PERMISSION_DENIED');
+  expect(ports.navigate).not.toHaveBeenCalled();
+});
+
+
+const prUrl = (number: number) => `https://github.com/test-org/sample/pull/${number}`;
+const pr = (number: number, sessionId = 'session', url = prUrl(number)) =>
+  ({ sessionId, url, associationSource: 'explicit' }) as SessionPrRef;
+const follows = (number: number, status: Schedule['status'], targetSessionId = 'session') =>
+  ({ targetSessionId, status, prTrigger: { url: prUrl(number), change: 'any' } }) as Schedule;
+
+// Unit: existing Workbench metadata tests verify origin but do not join PR refs
+// to schedules. A same-ID local schedule or a schedule bound to another task
+// would report a false live status without the verified host and session checks.
+it('describes PRs and their confirmed follow-up states from the target computer only', async () => {
+  const { ports } = fixture();
+  const target = await readPluginSession(ports, 'session', 'remote', () => {});
+  const refs = vi.fn(async () => [pr(1), pr(2), pr(3), pr(4), pr(5, 'other'), pr(6, 'session', 'https://elsewhere.example/path')]);
+  const schedules = vi.fn(async () => [
+    follows(1, 'active'), follows(2, 'paused'), follows(3, 'expired'), follows(4, 'active', 'other'),
+  ]);
+  await expect(workbenchSessionPullRequests(target, refs, schedules)).resolves.toEqual([
+    { url: prUrl(1), followUpStatus: 'active' },
+    { url: prUrl(2), followUpStatus: 'paused' },
+    { url: prUrl(3), followUpStatus: 'stopped' },
+    { url: prUrl(4), followUpStatus: 'linked' },
+  ]);
+  expect(refs).toHaveBeenCalledExactlyOnceWith('remote', 'session', expect.any(Function));
+  expect(schedules).toHaveBeenCalledExactlyOnceWith('remote', expect.any(Function));
+});
+
+// Unit: older peers can read PR refs while the scheduler read is unsupported.
+// Keep the link and expose unknown, then fail closed if owner/transport changed.
+it('preserves an observed link if schedule data is unavailable and rejects stale replies', async () => {
+  const { ports } = fixture();
+  const target = await readPluginSession(ports, 'session', 'remote', () => {});
+  await expect(workbenchSessionPullRequests(target, async () => undefined, async () => [])).resolves.toBeUndefined();
+  await expect(workbenchSessionPullRequests(target, async () => [pr(1)], async () => undefined))
+    .resolves.toEqual([{ url: prUrl(1), followUpStatus: 'unknown' }]);
+  await expect(workbenchSessionPullRequests(target, async () => [pr(1)], async () => {
+    ports.closeEpoch.mockReturnValue(1);
+    return [follows(1, 'active')];
+  })).rejects.toThrow('REMOTE_UNAVAILABLE');
 });

@@ -26,7 +26,7 @@ vi.mock('../botStore', () => ({
 vi.mock('../useRemoteBots', () => ({ useRemoteBots: () => h.remote, useRemoteCindyIds: () => h.cindyIds }));
 
 import { BotFollowMark, useSessionFollowers } from '../BotFollowMark';
-import { __testing, useSessionDelegatingBot, useTaskCreatorIndex, useTaskCreatorOptions, matchesTaskCreators, taskBotKey } from '../botFollowScopes';
+import { __testing, hasRecordedBotDispatch, isBotDispatchedTask, useSessionDelegatingBot, useTaskCreatorIndex, useTaskCreatorOptions, matchesTaskCreators, taskBotKey } from '../botFollowScopes';
 import { resetCompanionCloudStoreForTests } from '../companionCloudStore';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 
@@ -290,6 +290,23 @@ it('hides retired copies and filters one cloud companion across its old and curr
   expect(matchesTaskCreators(session({ id: 'remote-child', deviceLinkDeviceId: 'laptop' }), selection, result.current.index)).toBe(true);
 });
 
+// Unit: an existing cross-device creation receipt names the target device, even if the Bot is local.
+it('recognizes a qualified stored dispatch only on its target device', async () => {
+  h.profiles = [bot('bot-1', 'Dash')];
+  followScopes.mockResolvedValueOnce([{
+    botId: 'bot-1',
+    sessionIds: ['taken-over', 'studio::child'],
+    delegatedSessionIds: ['studio::child'],
+  }]);
+  const { result } = renderHook(useTaskCreatorIndex);
+  await act(async () => {});
+  const task = session({ id: 'child', status: 'archived' });
+
+  expect(isBotDispatchedTask({ ...task, deviceLinkDeviceId: 'studio' }, result.current)).toBe(true);
+  expect(isBotDispatchedTask({ ...task, deviceLinkDeviceId: 'laptop' }, result.current)).toBe(false);
+  expect(isBotDispatchedTask(session({ id: 'taken-over' }), result.current)).toBe(false);
+});
+
 // Unit: the same bot id on another device must not steal ownership; archived lanes retain their avatar.
 it.each(['routine', 'channel'])('uses exact local/remote ownership for %s avatars and filtering', async role => {
   h.remote = [bot('bot-1', 'Remote Dash', { deviceId: 'remote', deviceName: 'Mac' })];
@@ -330,4 +347,16 @@ it('keeps a cloud-only Cindy selection valid when identity and its home roster a
   const selected = normalizeTaskCreators(old, result.current.options);
   expect(matchesTaskCreators(session({ id: 'child', deviceLinkDeviceId: 'laptop' }), selected, result.current.index)).toBe(true);
   expect(normalizeTaskCreators([...old, cindyKey], result.current.options)).toEqual([cindyKey]);
+});
+
+
+// Unit: an old Workbench target identified only by the persisted responsibility
+// list must wait for the first read and retain its exact device scope.
+it('waits for the shared first scope read before classifying an old Workbench target', async () => {
+  followScopes.mockResolvedValueOnce([{ botId: 'bot-1', delegatedSessionIds: ['test-peer::s1'] }]);
+  const remote = hasRecordedBotDispatch('s1', 'test-peer');
+  const local = hasRecordedBotDispatch('s1');
+  await expect(remote).resolves.toBe(true);
+  await expect(local).resolves.toBe(false);
+  expect(followScopes).toHaveBeenCalledTimes(1);
 });

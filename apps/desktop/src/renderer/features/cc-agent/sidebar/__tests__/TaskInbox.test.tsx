@@ -8,6 +8,7 @@ import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@t
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Session } from '@/lib/ccAgent.types';
+import { isBotDispatchedTask } from '@/features/bots/botFollowScopes';
 vi.mock('react-i18next', async (original) => ({
   ...await original<typeof import('react-i18next')>(),
   useTranslation: () => ({ t: (s: string) => s, i18n: { language: 'en' } }),
@@ -16,6 +17,8 @@ import { applyRemoteSessionActivity, clearRemoteSessionActivity } from '@/featur
 import { remoteProjectsStore, useRemoteUnreadScheduleRows } from '@/features/device-link/remoteProjectsStore';
 const following = vi.hoisted(() => new Set<Session>());
 const mockNavigate = vi.hoisted(() => vi.fn());
+const openDispatchedTaskTab = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock('@/features/right-sidebar/lib/openDispatchedTaskTab', () => ({ openDispatchedTaskTab }));
 vi.mock('react-router-dom', () => ({ useNavigate: () => mockNavigate }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ dataOwnerId: 'test', dataOwnerGeneration: 1 }) }));
 vi.mock('@/contexts/PrRefsContext', () => ({ useLocalPrAuthAlerts: () => ({}) }));
@@ -26,10 +29,14 @@ vi.mock('@/features/scheduler/lib/scheduleSessionBinding', () => ({
   scheduleFocusPath: (scheduleId: string) => `/cc-agent/scheduled?focus=${encodeURIComponent(scheduleId)}`,
 }));
 vi.mock('../SectionCollapse', () => ({ SectionCollapse: ({ children }: { children: React.ReactNode }) => children }));
-vi.mock('../SessionEntryList', () => ({ SessionEntryRows: ({ entries, onAction }: {
-  entries: { session: Session }[]; onAction: (id: string, action: 'complete') => unknown;
+vi.mock('../SessionEntryList', () => ({ SessionEntryRows: ({ entries, onAction, onSessionClick }: {
+  entries: { session: Session }[];
+  onAction: (id: string, action: 'complete') => unknown;
+  onSessionClick: (id: string) => void;
 }) => <div data-testid="row" data-device={entries[0].session.deviceLinkDeviceId}>{entries[0].session.id}<button data-inbox-complete aria-label={`complete:${entries[0].session.id}`}
-  onClick={() => { void onAction(entries[0].session.id, 'complete'); }} /></div> }));
+  onClick={() => { void onAction(entries[0].session.id, 'complete'); }} />
+  <button aria-label={`open:${entries[0].session.id}`} onClick={() => onSessionClick(entries[0].session.id)} />
+  </div> }));
 vi.mock('@/components/ui/ConfettiBurst', () => ({ ConfettiBurst: ({ origin }: { origin: { x: number; y: number } }) =>
   <div data-testid="confetti" data-origin={`${origin.x},${origin.y}`} /> }));
 const patchMeta = vi.hoisted(() => vi.fn(async (_id: string, meta: { snoozedUntil: string | null }) => meta));
@@ -100,6 +107,60 @@ it('moves only the waiting or finished device’s task to Pending without a list
   expect(rows(pending)).toEqual(['studio', null]);
   push('studio', 'running');
   expect(rows(pending)).toEqual([null]);
+});
+
+// Unit regression: with synthetic host activity and a bound follow-up, Pending alone keeps an actionable dispatch visible.
+it('opens the original dispatched task for a pending interaction or failed follow-up on its device', () => {
+  openDispatchedTaskTab.mockClear();
+  const task = {
+    id: 'dispatch',
+    title: 'Dispatched',
+    status: 'active',
+    deviceLinkDeviceId: 'studio',
+    createdBySession: { kind: 'session', sessionId: 'bot-chat', botId: 'cindy-default' },
+  } as Session;
+  const ordinaryTask = { ...task, deviceLinkDeviceId: 'laptop', createdBySession: null };
+  const empty = new Set<string>();
+  const creatorIndex = new Map();
+  const hasDispatchSource = (session: Session) => isBotDispatchedTask(session, creatorIndex);
+  const push = (phase: 'running' | 'needs-interaction' | 'completed') => {
+    act(() => applyRemoteSessionActivity('studio', { sessionId: task.id, phase, attention: true }));
+  };
+  remoteProjectsStore.setDeviceSessions('studio', 'Studio', [task]);
+  const onSessionClick = vi.fn();
+  function Inbox() {
+    const remoteWaitingRows = useRemoteSidebarWaitingRows();
+    return <TaskInbox
+      sessions={[task, ordinaryTask]}
+      priorityContext={{ runningSessionIds: empty, attentionSessionIds: empty, remoteWaitingRows }}
+      isDispatchedTask={hasDispatchSource}
+      runningSessionIds={empty} attachedSessionIds={empty} notifications={empty}
+      onSessionClick={onSessionClick} onAction={() => {}} onRename={() => {}} onTogglePin={() => {}} onScheduleAction={() => {}}
+    />;
+  }
+  push('running');
+  const view = render(<Inbox />);
+  const visibleDevices = () => screen.getAllByTestId('row').map(row => row.getAttribute('data-device'));
+  expect(visibleDevices()).toEqual(['laptop']);
+
+  push('needs-interaction');
+  const [pending] = view.container.querySelectorAll('section');
+  const openPending = () => fireEvent.click(pending.querySelector<HTMLButtonElement>('[data-device="studio"] [aria-label="open:dispatch"]')!);
+  openPending();
+  expect(openDispatchedTaskTab).toHaveBeenCalledWith(task.id, 'studio');
+
+  push('completed');
+  expect(visibleDevices()).toEqual(['laptop']);
+  act(() => publishScheduleIndex('studio', new Map([[task.id, {
+    scheduleId: 'follow-pr', scheduleName: 'Follow PR', hasUnreadRun: true,
+    unreadRunIds: ['failure'], hasUnreadFailedRun: true, unreadFailedRunIds: ['failure'],
+  }]])));
+  openPending();
+  expect(openDispatchedTaskTab).toHaveBeenCalledTimes(2);
+  act(() => publishScheduleIndex('studio', new Map()));
+  expect(visibleDevices()).toEqual(['laptop']);
+  fireEvent.click(screen.getByRole('button', { name: 'open:dispatch' }));
+  expect(onSessionClick).toHaveBeenCalledWith(ordinaryTask.id, undefined);
 });
 
 it('moves a remote task to Working immediately after sending, before its first host push', () => {

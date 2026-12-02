@@ -1,3 +1,4 @@
+import type { Schedule } from '@cindy/maker-scheduler';
 import { createSessionModelChoiceStore, finalizeAppliedSessionModelChoice, parseSessionModelChoice } from '../localDb/sessionModelChoice.js';
 import { companionMergeIds, companionSwitchOptions, registerCompanionCloudControl } from '../companion-cloud/control.js';
 import { getPluginModelPickerAgents, isPluginModelPickerRouteAvailable } from '../cindy-brain/ghostModelPicker.js';
@@ -125,7 +126,7 @@ import {
 } from '../cindy-brain/index.js';
 import { listPluginTargetCandidates, resolvePluginSessionTarget, resolvePluginTargetSession } from './pluginTargetCandidates.js';
 import { assertPluginObservableTask, listPluginObserveTasks } from './pluginObserveTasks.js';
-import { openPluginSession, readPluginSession, workbenchSessionWorkspaceName, type SessionLookupPorts } from './pluginSessionNavigation.js';
+import { openPluginSession, openWorkbenchSession, readPluginSession, workbenchSessionPullRequests, workbenchSessionWorkspaceName, type SessionLookupPorts } from './pluginSessionNavigation.js';
 import { startBuildrWorkbenchBridge } from './buildrWorkbenchBridge.js';
 import { appendBuildrWorkbenchDraft } from '../mcp-apps/hostUi.js';
 import { selectSessionWithCount, selectSessionsByIds } from '../localDb/sessionQueries.js';
@@ -756,6 +757,7 @@ import {
   updateWorkerStatus,
 } from '../localDb/orcaTeamStore.js';
 import {
+  botDelegations,
   botLifecycleEvents,
   botProfileVersions,
   botProfiles,
@@ -3632,7 +3634,9 @@ function buddyActivityInteractionChanged(entry: PendingInteractionEntry, request
   const pending = () => !!requestId && pendingInteractionResolvers.get(requestId) === entry && !entry.migrated;
   try {
     const owner = buddyActivityOwner();
-    void noteBuddyActivityInteraction(owner, { sessionId: entry.sessionId, requestId, pending })
+    void noteBuddyActivityInteraction(owner, {
+      sessionId: entry.sessionId, requestId, pending, deviceId: getSelfDeviceId(),
+    })
       .catch(() => { if (!requestId || pending()) log.warn('Buddy activity interaction could not be recorded'); });
   } catch {
     // An owner transition must not affect the original interaction.
@@ -17030,9 +17034,17 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     openSession: (sessionId, deviceId) => {
       const owner = workbenchOwner();
-      return openPluginSession({
+      return openWorkbenchSession({
         ...sessionNavigationPorts,
-        navigate: (id, device) => openMainWindowSession(id, { deviceId: device }),
+        hasLocalDispatchRecord: async id => {
+          const [dispatch] = await owner.snapshot.client.drizzle
+            .select({ id: botDelegations.id })
+            .from(botDelegations)
+            .where(eq(botDelegations.childSessionId, id))
+            .limit(1);
+          return Boolean(dispatch);
+        },
+        navigate: (id, device, taskTab) => openMainWindowSession(id, { deviceId: device, taskTab }),
       }, sessionId, deviceId, owner.assertCurrent);
     },
     describeSessions: async targets => {
@@ -17057,11 +17069,32 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         }
         return pending;
       }
+      const peerSchedules = new Map<string | undefined, Promise<Schedule[] | undefined>>();
+      function readFollowSchedules(deviceId: string | undefined, preSend: () => void) {
+        preSend();
+        const pending = peerSchedules.get(deviceId);
+        if (pending) return pending;
+        const next = deviceId === undefined
+          ? getSchedulerIfInitialized()?.list() ?? Promise.resolve(undefined)
+          : invokeBotPeer(deviceId, MAKER_INVOKE.SCHEDULE_LIST, [], { preSend, noResultCache: true })
+            .then(reply => reply.ok && Array.isArray(reply.result) ? reply.result as Schedule[] : undefined);
+        peerSchedules.set(deviceId, next);
+        return next;
+      }
       const result = await Promise.all(targets.map(async target => {
         try {
           const session = await readPluginSession(lookup, target.sessionId, target.deviceId, owner.assertCurrent);
-          const workspaceName = await workbenchSessionWorkspaceName(session, readAliases);
-          return { ...target, available: true, workspaceName };
+          const [workspaceName, pullRequests] = await Promise.all([
+            workbenchSessionWorkspaceName(session, readAliases),
+            workbenchSessionPullRequests(session, async (device, id, preSend) => {
+              preSend();
+              if (!device) return listPrRefs(id);
+              const reply = await invokeBotPeer(device, 'git-context:pr-refs:list', [id], { preSend, noResultCache: true });
+              return reply.ok && Array.isArray(reply.result) ? reply.result as Awaited<ReturnType<typeof listPrRefs>> : undefined;
+            }, readFollowSchedules),
+          ]);
+          session.assertCurrent();
+          return { ...target, available: true, workspaceName, ...(pullRequests === undefined ? {} : { pullRequests }) };
         } catch (error) {
           if (!(error instanceof Error) || !['TARGET_UNAVAILABLE', 'REMOTE_UNAVAILABLE'].includes(error.message)) throw error;
           return { ...target, available: false, workspaceName: null };

@@ -3,6 +3,7 @@ import { isContentToolFailureLike } from '@cindy/maker-shared/message-presentati
 
 export const BUDDY_ACTIVITY_ROW_PREFIX = 'activity:';
 export const BUDDY_ACTIVITY_CHECKPOINT_PREFIX = 'buddy-activity:checkpoint:';
+export const BUDDY_ACTIVITY_DECISION_PREFIX = 'buddy-activity:decision:';
 
 export function isBuddyActivityCheckpoint(inputId: string | null | undefined): boolean {
   return inputId?.startsWith(BUDDY_ACTIVITY_CHECKPOINT_PREFIX) === true;

@@ -1,4 +1,6 @@
 import { openPluginTaskTab } from './openPluginTaskTab';
+import { openDispatchedTaskTab } from './openDispatchedTaskTab';
+import { isDataOwnerPushStampCurrent } from '@/contexts/dataOwnerGeneration';
 import { openPluginUiView } from './openPluginUiView';
 import { openMailPreview, openMailCard } from './mailPreview';
 /** 执行 main 已裁决并推给当前 renderer host 的 RSB command。 */
@@ -24,6 +26,12 @@ export async function executeSidebarCommand(
   command: RsbWindowCommand,
   attachedContext?: Pick<RsbWindowContext, 'sessionId' | 'deviceLinkDeviceId'>,
 ): Promise<void> {
+  if (command.type === 'open-dispatched-task') {
+    if (isDataOwnerPushStampCurrent(command.ownerStamp)) {
+      await openDispatchedTaskTab(command.sessionId, command.deviceId);
+    }
+    return;
+  }
   if (command.type === 'open-plugin-view') {
     await openPluginUiView(command.instanceId, command.resourceViewId, null, command.resourceInput);
     return;

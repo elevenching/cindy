@@ -2,12 +2,14 @@
  * Older hosts without task IDs produce no marks; changes and owner switches reload the snapshot.
  */
 import { useMemo, useSyncExternalStore } from 'react';
+import { parseSourceSessionTarget } from '@cindy/maker-shared/message-source';
 import { teammateFolderName, teammateFolderOfProjectPath } from '@cindy/maker-shared/teammate-project';
 import { sessionProjectDirectory } from '@cindy/maker-shared/worktree-paths';
 
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import type { Session } from '@/lib/ccAgent.types';
 import { createLogger } from '@/lib/logger';
+import { getCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
 
 import { isTeammateTaskSession } from '../../../shared/sessionSource';
 import { isWorkbenchTaskSource } from '../../../shared/botWorkbench';
@@ -34,6 +36,7 @@ const EMPTY: readonly BotFollowScope[] = [];
 let scopes: readonly BotFollowScope[] = EMPTY;
 let owner = getDataOwnerGeneration();
 let requested = false;
+let pendingLoad: Promise<void> | null = null;
 let loadSeq = 0;
 let changeSubscribed = false;
 const listeners = new Set<() => void>();
@@ -55,7 +58,7 @@ function load(attempt = 0): void {
   }
   const seq = ++loadSeq;
   const loadOwner = getDataOwnerGeneration();
-  void api()
+  const pending = api()
     .then((next) => {
       if (seq !== loadSeq || !isDataOwnerGenerationCurrent(loadOwner)) return;
       scopes = Array.isArray(next) ? next : EMPTY;
@@ -76,7 +79,11 @@ function load(attempt = 0): void {
         retryTimer = null;
         if (seq === loadSeq && isDataOwnerGenerationCurrent(loadOwner)) load(attempt + 1);
       }, delay);
+    })
+    .finally(() => {
+      if (pendingLoad === pending) pendingLoad = null;
     });
+  pendingLoad = pending;
 }
 
 /** 换账号时清空并重读;快照读取里只重置,不同步发 IPC。 */
@@ -85,6 +92,7 @@ function ensureOwner(): void {
   owner = getDataOwnerGeneration();
   scopes = EMPTY;
   requested = false;
+  pendingLoad = null;
 }
 
 function subscribe(listener: () => void): () => void {
@@ -114,6 +122,22 @@ function getSnapshot(): readonly BotFollowScope[] {
     });
   }
   return scopes;
+}
+
+/** Await the catalog's existing first read when a Workbench click arrives before hydration. */
+export async function hasRecordedBotDispatch(sessionId: string, deviceId?: string): Promise<boolean> {
+  ensureOwner();
+  if (!requested) {
+    requested = true;
+    load();
+  }
+  const targetOwner = owner;
+  await pendingLoad;
+  return isDataOwnerGenerationCurrent(targetOwner) && scopes.some(scope =>
+    (scope.delegatedSessionIds ?? []).some(id => {
+      const target = parseSourceSessionTarget(id);
+      return target?.sessionId === sessionId && (target.deviceId ?? undefined) === deviceId;
+    }));
 }
 
 /** 本机普通任务:不是远程任务、伙伴自己的主任务或 Orca worker。 */
@@ -193,7 +217,9 @@ export function useTaskCreatorIndex(): ReadonlyMap<string, ReadonlySet<string>> 
       taskCreatorFilterKey(cindyIds.has(bot.id) ? { ...bot, templateId: 'cindy' } : bot, cloud);
     const add = (bot: Pick<TaskBotIdentity, 'id' | 'deviceId' | 'templateId'>, ids: readonly string[] | undefined) => {
       for (const id of ids ?? []) {
-        const key = taskCreatorSessionKey(id, bot.deviceId);
+        const target = parseSourceSessionTarget(id);
+        if (!target) continue;
+        const key = taskCreatorSessionKey(target.sessionId, target.deviceId ?? bot.deviceId);
         const creators = index.get(key) ?? new Set<string>();
         creators.add(filterKey(bot));
         index.set(key, creators);
@@ -212,6 +238,32 @@ export function useTaskCreatorIndex(): ReadonlyMap<string, ReadonlySet<string>> 
 
 function taskCreatorSessionKey(id: string, deviceId?: string): string {
   return JSON.stringify([deviceId ?? null, id]);
+}
+
+/** Persisted creation metadata or a device-scoped dispatch record. Project ownership and following are independent. */
+export function isBotDispatchedTask(
+  session: Pick<Session, 'id' | 'deviceLinkDeviceId' | 'createdBySession'>,
+  creatorIndex: ReadonlyMap<string, ReadonlySet<string>>,
+): boolean {
+  return Boolean(session.createdBySession?.botId
+    || creatorIndex.get(taskCreatorSessionKey(session.id, session.deviceLinkDeviceId))?.size);
+}
+
+/** Exact dispatch membership also applies when a task runs in another teammate's project. */
+export function matchesBotDispatchCreator(
+  session: Pick<Session, 'id' | 'deviceLinkDeviceId' | 'createdBySession'>,
+  bot: { id: string; deviceId?: string },
+  filterKey: string,
+  index: ReadonlyMap<string, ReadonlySet<string>>,
+): boolean {
+  if (index.get(taskCreatorSessionKey(session.id, session.deviceLinkDeviceId))?.has(filterKey)) return true;
+  const origin = session.createdBySession;
+  if (!origin?.botId) return false;
+  const sourceDevice = origin.deviceId ?? parseSourceSessionTarget(origin.sessionId)?.deviceId;
+  const device = sourceDevice === 'local' ? session.deviceLinkDeviceId : sourceDevice ?? session.deviceLinkDeviceId;
+  const deviceId = device === getCurrentAuthDeviceId() ? undefined : device;
+  const exactKey = taskBotKey({ id: origin.botId, deviceId });
+  return exactKey === taskBotKey(bot) || index.get(`creator:${exactKey}`)?.has(filterKey) === true;
 }
 
 function taskCreatorProjectKey(folder: string, deviceId?: string | null): string {

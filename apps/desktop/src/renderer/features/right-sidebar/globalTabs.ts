@@ -2,8 +2,7 @@
  * globalTabs —— 右侧栏「不跟对话」的全局页签。
  *
  * 右侧栏的页签分两类:任务页签(store.ts,按任务分桶、切任务跟着换)与全局页签
- * (本模块,全局一份、切任务留在原位)。全局页签今天只有一种内容:插件视图
- * (kind `plugin-view`,承载插件的 `mainView` 或 `panel` 页面)。
+ * (本模块,全局一份、切任务留在原位)。全局页签承载插件视图或独立打开的派发任务。
  *
  * 持久化:renderer 自有的 localStorage(按数据所有者分键,重启保留,不经 main),
  * 与旧停靠面板的最小化状态同一条路;`storage` 事件做跨窗口同步(主窗 / 副窗 /
@@ -31,6 +30,7 @@ import { isSidebarTabWindow } from '@/lib/sidebarTabWindow';
 import { isTabPoppedOut } from '@/lib/sidebarTabWindowState';
 import { clearTabGroup, getTabGroupAssignments, setTabGroup, type TabGroupId } from './tabGroups';
 import type { TabState } from './types';
+import { dispatchedTaskTabId, parseDispatchedTaskTabState, type DispatchedTaskTabState } from './dispatchedTaskTabState';
 
 const log = createLogger('rightSidebar.globalTabs');
 
@@ -136,6 +136,15 @@ export function sanitizeGlobalTabsSnapshot(raw: unknown): GlobalTabsSnapshot {
     for (const entry of raw.tabs) {
       if (!isPlainObject(entry)) continue;
       if (typeof entry.id !== 'string' || !entry.id || seen.has(entry.id)) continue;
+      if (entry.kind === 'dispatched-task') {
+        const state = parseDispatchedTaskTabState(entry.state);
+        if (state && entry.id === dispatchedTaskTabId(state)) {
+          seen.add(entry.id);
+          tabs.push({ id: entry.id, kind: entry.kind, state });
+        }
+        if (tabs.length >= MAX_GLOBAL_TABS) break;
+        continue;
+      }
       if (entry.kind !== 'plugin-view') continue;
       if (!isPlainObject(entry.state) || typeof entry.state.instanceId !== 'string') continue;
       seen.add(entry.id);
@@ -328,15 +337,27 @@ export function addGlobalPluginTab(
   return tab;
 }
 
+/** A view of the original execution, keyed by its owning device and session. */
+export function addGlobalDispatchedTaskTab(state: DispatchedTaskTabState): TabState | null {
+  const current = freshSnapshot();
+  const id = dispatchedTaskTabId(state);
+  const existing = current.tabs.find(tab => tab.id === id);
+  if (existing) return existing;
+  if (current.tabs.length >= MAX_GLOBAL_TABS) return null;
+  const tab = { id, kind: 'dispatched-task', state } satisfies TabState;
+  persist({ ...current, tabs: [...current.tabs, tab] });
+  return tab;
+}
+
 /** 用户关闭全局页签:全局动作,同时记 dismissed,插件不再自动加回。 */
 export function removeGlobalTab(tabId: string): void {
   const current = freshSnapshot();
   const tab = current.tabs.find((candidate) => candidate.id === tabId);
   if (!tab) return;
-  const instanceId = (tab.state as PluginViewTabState).instanceId;
-  const dismissed = current.dismissedInstanceIds.includes(instanceId)
-    ? current.dismissedInstanceIds
-    : [...current.dismissedInstanceIds, instanceId];
+  const instanceId = tab.kind === 'plugin-view' ? (tab.state as PluginViewTabState).instanceId : null;
+  const dismissed = instanceId && !current.dismissedInstanceIds.includes(instanceId)
+    ? [...current.dismissedInstanceIds, instanceId]
+    : current.dismissedInstanceIds;
   if (activeGlobalTabId === tabId) activeGlobalTabId = null;
   // 组归属不清:关掉再打开回到用户上次放的那一边(放置记忆)。
   persist({
@@ -524,6 +545,7 @@ export function reconcileGlobalPluginTabs(ghosts: readonly InstalledGhost[]): vo
   const current = freshSnapshot();
   const installed = new Map(ghosts.map((ghost) => [installedGhostStoragePart(ghost), ghost]));
   let tabs = current.tabs.filter((tab) => {
+    if (tab.kind !== 'plugin-view') return true;
     const state = tab.state as PluginViewTabState;
     const ghost = installed.get(state.instanceId);
     // Old Buildr views have no conversation owner and cannot be restored into one.
@@ -534,7 +556,8 @@ export function reconcileGlobalPluginTabs(ghosts: readonly InstalledGhost[]): vo
   let placed = current.placedInstanceIds.filter((id) => installed.has(id));
   const windowed = current.windowInstanceIds.filter((id) => installed.has(id));
   const maximized = current.maximizedInstanceIds.filter((id) => installed.has(id));
-  const present = new Set(tabs.map((tab) => (tab.state as PluginViewTabState).instanceId));
+  const present = new Set(tabs.filter(tab => tab.kind === 'plugin-view')
+    .map(tab => (tab.state as PluginViewTabState).instanceId));
   let legacyMinimized: Set<string> | undefined;
   for (const [instanceId, ghost] of installed) {
     if (!isAutoGlobalPanelGhost(ghost)) continue;

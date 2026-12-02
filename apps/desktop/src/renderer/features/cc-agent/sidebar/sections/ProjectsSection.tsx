@@ -205,6 +205,7 @@ export interface ProjectsSectionProps {
   inboxNow?: number;
   /** Inbox: whether a task belongs to a teammate (the task list's teammate-filter test). */
   isInboxTeammateTask?: (session: Session) => boolean;
+  isInboxDispatchedTask?: (session: Session) => boolean;
   /** Inbox: aggregated environment health alerts rendered at the top of TaskInbox. */
   inboxLocalUrgentSessionIds?: ReadonlySet<string>;
   inboxPriorityContext?: MainListPriorityContext;
@@ -309,6 +310,7 @@ export function ProjectsSection({
   inboxSessions,
   inboxNow,
   isInboxTeammateTask,
+  isInboxDispatchedTask,
   inboxLocalUrgentSessionIds,
   inboxPriorityContext,
   onInboxAction,
@@ -1452,6 +1454,7 @@ export function ProjectsSection({
           sessions={inboxSessions}
           contentFiltered={sidebarContentFilterCount(filter) > 0}
           isTeammateTask={isInboxTeammateTask}
+          isDispatchedTask={isInboxDispatchedTask}
           healthAlerts={inboxHealthAlerts}
           onHealthAlertAction={onInboxHealthAlertAction}
           onDismissHealthAlert={onDismissInboxHealthAlert}

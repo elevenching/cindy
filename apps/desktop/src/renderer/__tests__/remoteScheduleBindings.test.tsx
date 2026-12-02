@@ -202,6 +202,16 @@ describe('remote schedule binding badges', () => {
     expect(() => parseScheduleBindings([{ ...binding(), recurring: 'false' }])).toThrow();
   });
 
+  // Unit: older peers may omit the optional hints, so only an explicit valid key
+  // enters the existing mirror. An unrelated malformed key must not break the binding.
+  it('reads bounded exact PR follow hints with their expiry and tolerates older replies', () => {
+    const key = 'github:github.com/example/project#9';
+    const expireAt = Date.now() + 60_000;
+    expect(parseScheduleBindings([binding(), {
+      ...binding({ id: 'with-follow' }), prFollowKeys: [key, null, 'x'.repeat(2049)], expireAt,
+    }])).toEqual([binding(), { ...binding({ id: 'with-follow' }), prFollowKeys: [key], expireAt }]);
+  });
+
   it('keeps the persistent-session flag only when true, so archive confirmation can skip it', () => {
     expect(parseScheduleBindings([{ ...binding(), persistentSession: true }])).toEqual([
       { ...binding(), persistentSession: true },

@@ -12309,6 +12309,7 @@
       "showLess": "접기",
       "doneCount_other": "완료 {{count}}",
       "recentTasks": "최근 세션",
+      "followingPr": "PR 팔로우 중",
       "unread": "읽지 않은 결과",
       "outputs": "결과물",
       "outputMeta": "{{time}} · {{task}}",

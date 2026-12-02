@@ -47,6 +47,7 @@ it('archives only the idle, delivered execution through the guarded native path'
 it.each([
   { queued: 1 },
   { pendingDecision: 1 },
+  { automation: 1 },
   { activeTeam: 1 },
   { botLinked: 1 },
   { userSendAt: finishedReportAt + 1 },

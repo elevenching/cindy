@@ -409,6 +409,7 @@ interface MarkdownRendererProps {
    * opens the task image gallery at the copy that was clicked (replySectionId).
    */
   galleryMessageKey?: string;
+  dispatchDecisionNotice?: boolean;
   /** Internal: replySectionId of the part / component node this renderer shows. */
   gallerySection?: string;
   /** F1: session cwd used to resolve relative paths in markdown links.
@@ -1956,6 +1957,7 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
   enableDocumentGallery = false,
   insideCarousel = false,
   gallerySection,
+  dispatchDecisionNotice,
   onPreviewOpenChange,
 }: MarkdownRendererProps) {
   const embeddedMediaStreaming = mediaStreaming ?? isStreaming;
@@ -2326,6 +2328,7 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
           return (
             <SessionLinkChip
               href={href}
+              dispatchNoticeSessionId={dispatchDecisionNotice ? currentSessionId : undefined}
               label={childrenText && childrenText !== href ? childrenText : undefined}
             />
           );
@@ -2369,6 +2372,7 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
       emitSourceLines,
       currentSessionId,
       currentSessionTitle,
+      dispatchDecisionNotice,
       allowPrivilegedLinks,
       resolveImageSrc,
       readableBareLinks,

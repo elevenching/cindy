@@ -96,7 +96,7 @@ export type DeepLinkPayload =
    * islandEntryId 只由主进程的灵动岛点击写入(URL 解析从不产生它),标识这一次点击,
    * 供 renderer 在导航落地后申请处置被点的那张卡。
    */
-  | { type: 'session'; id: string; deviceId?: string; messageClientId?: string; islandEntryId?: string }
+  | { type: 'session'; id: string; deviceId?: string; messageClientId?: string; islandEntryId?: string; taskTab?: 'dispatch' | 'if-dispatched' }
   | { type: 'chat-message'; groupId: string; messageId: string; threadRootId?: string; conversationKind?: 'direct' }
   | { type: 'project'; workingDir: string }
   /**
@@ -575,13 +575,14 @@ export function openMainWindowBillingTopUp(): void {
  */
 export function openMainWindowSession(
   sessionId: string,
-  options?: { focus?: boolean | 'if-active'; islandEntryId?: string; deviceId?: string; messageClientId?: string },
+  options?: { focus?: boolean | 'if-active'; islandEntryId?: string; deviceId?: string; messageClientId?: string; taskTab?: 'dispatch' | 'if-dispatched' },
 ): void {
   dispatchDeepLink(
     { type: 'session', id: sessionId,
       ...(options?.islandEntryId ? { islandEntryId: options.islandEntryId } : {}),
       ...(options?.deviceId ? { deviceId: options.deviceId } : {}),
       ...(options?.messageClientId ? { messageClientId: options.messageClientId } : {}),
+      ...(options?.taskTab ? { taskTab: options.taskTab } : {}),
     },
     options?.focus === 'if-active'
       ? BrowserWindow.getFocusedWindow() !== null

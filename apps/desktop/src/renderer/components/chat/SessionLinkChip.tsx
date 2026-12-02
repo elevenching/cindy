@@ -39,6 +39,7 @@ import {
 import { InlineReferenceChip } from './InlineReferenceChip';
 import { QuoteChip } from './QuoteChip';
 import { toast } from '@/lib/toast';
+import { openDispatchedTaskTab } from '@/features/right-sidebar/lib/openDispatchedTaskTab';
 import { useLinkContextMenu } from './useLinkContextMenu';
 import { activateInlineLinkFromKeyboard, isSeparateLinkActivation } from './linkInteraction';
 
@@ -48,6 +49,7 @@ export interface SessionLinkChipProps {
   href: string;
   /** 作者显式链接文案(`[label](…)`,label ≠ href 时传入);有值则不查标题。 */
   label?: string;
+  dispatchNoticeSessionId?: string;
 }
 
 function compactMessageLinkLabel(text: string): string {
@@ -57,7 +59,7 @@ function compactMessageLinkLabel(text: string): string {
 }
 
 /** Shared task navigation for chat links and inert plugin-card links. */
-export function useSessionLinkTarget(href: string) {
+export function useSessionLinkTarget(href: string, dispatchNoticeSessionId?: string) {
   const navigate = useNavigate();
   const localDeviceId = useOptionalAuthDeviceId();
   const navigationMode = useSessionNavigationMode();
@@ -66,7 +68,10 @@ export function useSessionLinkTarget(href: string) {
   const navigationRequestVersionRef = useRef(0);
   const sessionId = target?.sessionId ?? null;
   const messageClientId = target?.messageClientId ?? null;
-  const targetDeviceId = target?.deviceId ?? null;
+  // Old notices said "local" relative to the computer that published the notice.
+  const targetDeviceId = dispatchNoticeSessionId && (!target?.deviceId || target.deviceId === 'local')
+    ? getStickySessionDeviceId(dispatchNoticeSessionId) ?? 'local'
+    : target?.deviceId ?? null;
   useEffect(
     () => () => {
       navigationRequestVersionRef.current += 1;
@@ -75,6 +80,10 @@ export function useSessionLinkTarget(href: string) {
   );
   const openTarget = async (separate: boolean) => {
     if (!target || !sessionId) return;
+    if (!separate && dispatchNoticeSessionId && !messageClientId) {
+      await openDispatchedTaskTab(sessionId, targetDeviceId);
+      return;
+    }
     const navigationRequestVersion = ++navigationRequestVersionRef.current;
     const owner = getDataOwnerGeneration();
     const active = () => navigationRequestVersionRef.current === navigationRequestVersion && isDataOwnerGenerationCurrent(owner);
@@ -134,8 +143,8 @@ export function useSessionLinkTarget(href: string) {
   return { openTarget, navigationMode };
 }
 
-export function SessionLinkChip({ href, label }: SessionLinkChipProps) {
-  const { openTarget, navigationMode } = useSessionLinkTarget(href);
+export function SessionLinkChip({ href, label, dispatchNoticeSessionId }: SessionLinkChipProps) {
+  const { openTarget, navigationMode } = useSessionLinkTarget(href, dispatchNoticeSessionId);
   const { t } = useTranslation();
   const localDeviceId = useOptionalAuthDeviceId();
   const target = useMemo(() => parseSessionDeepLinkHref(href), [href]);
