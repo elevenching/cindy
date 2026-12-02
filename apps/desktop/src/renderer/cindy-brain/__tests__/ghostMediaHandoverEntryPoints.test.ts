@@ -30,17 +30,17 @@ function loadDropBranch(filename: string, attach: ReturnType<typeof vi.fn>) {
   expect(statements).not.toBe('');
   const compiled = ts.transpileModule(statements, {}).outputText;
   return (dataTransfer: DataTransfer) => new Function(
-    'e', 'event', 'storageKey', 'sessionId', 'attachmentScope', 'NEW_MAKER_DRAFT_KEY', 't',
+    'e', 'event', 'storageKey', 'sessionId', 'composerDraftKey', 'attachmentScope', 'NEW_MAKER_DRAFT_KEY', 't',
     'getGhostMediaHandoverFromDataTransfer', 'attachGhostMediaToSession', compiled,
-  )({ dataTransfer, preventDefault: vi.fn(), stopPropagation: vi.fn() }, { dataTransfer }, 'draft', 'session', 'group', 'maker-draft', vi.fn(), getGhostMediaHandoverFromDataTransfer, attach);
+  )({ dataTransfer, preventDefault: vi.fn(), stopPropagation: vi.fn() }, { dataTransfer }, 'draft', 'session', 'scoped-session', 'group', 'maker-draft', vi.fn(), getGhostMediaHandoverFromDataTransfer, attach);
 }
 
 describe.each([
-  ['../../components/new-chat/ChatInput.tsx', 'draft'],
-  ['../../features/cc-agent/CCAgentSessionView.tsx', 'session'],
-  ['../../features/cc-agent/NewMakerDraftRoute.tsx', 'maker-draft'],
-  ['../../features/bots/BotGroupChatView.tsx', 'group'],
-])('%s Ghost drop branch', (filename, session) => {
+  ['../../components/new-chat/ChatInput.tsx', 'session', 'draft'],
+  ['../../features/cc-agent/CCAgentSessionView.tsx', 'session', 'scoped-session'],
+  ['../../features/cc-agent/NewMakerDraftRoute.tsx', 'maker-draft', undefined],
+  ['../../features/bots/BotGroupChatView.tsx', 'group', undefined],
+])('%s Ghost drop branch', (filename, session, draftKey) => {
   it.each(['media', 'preview'])('hands the %s source token intact to the shared attachment chain', (shape) => {
     const uri = 'cindy-ghost://helper/' + shape + '/' + 'a'.repeat(64) + '.png';
     const values: Record<string, string> = {
@@ -49,6 +49,7 @@ describe.each([
     };
     const attach = vi.fn();
     loadDropBranch(filename, attach)({ types: Object.keys(values), getData: (type: string) => values[type] ?? '' } as unknown as DataTransfer);
-    expect(attach).toHaveBeenCalledExactlyOnceWith({ uri, sourceToken: 'opaque-source' }, session, expect.any(Function));
+    expect(attach).toHaveBeenCalledExactlyOnceWith({ uri, sourceToken: 'opaque-source' }, session, expect.any(Function),
+      ...(draftKey ? [draftKey] : []));
   });
 });

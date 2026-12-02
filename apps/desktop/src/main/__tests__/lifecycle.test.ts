@@ -33,6 +33,7 @@ vi.mock('electron', () => ({
     getVersion: () => '0.0.0-test',
   },
   BrowserWindow: { getAllWindows: () => [] },
+  session: { defaultSession: { flushStorageData: vi.fn() } },
   crashReporter: { start: vi.fn() },
 }));
 
@@ -959,6 +960,45 @@ describe('installQuitHandler', () => {
       );
     } finally {
       snapshot.restore();
+    }
+  });
+
+  // Normal quit must save the last edit before closing a separate task window.
+  // The existing shutdown tests start disposers immediately; an unresolved
+  // renderer acknowledgement is the minimal extra input for this unit case.
+  it('settles the renderer draft request once before normal quit disposes windows', async () => {
+    const snapshot = snapshotProcessListeners([
+      'SIGINT', 'SIGTERM', 'exit', 'uncaughtException', 'unhandledRejection',
+    ]);
+    const sigbreakBefore = new Set(process.listeners('SIGBREAK'));
+    try {
+      const lifecycle = await freshLifecycle();
+      const { app, session } = await import('electron');
+      vi.mocked(session.defaultSession.flushStorageData).mockClear();
+      let ack!: () => void;
+      const flush = vi.fn(() => new Promise<void>(resolve => { ack = resolve; }));
+      const dispose = vi.fn();
+      lifecycle.onQuit('task-window', dispose, 'sync');
+      lifecycle.installQuitHandler(50, flush);
+      const [, beforeQuit] = (vi.mocked(app.on).mock.calls as unknown as Array<[
+        string, (event: { preventDefault(): void }) => void,
+      ]>).find(([event]) => event === 'before-quit')!;
+      const event = { preventDefault: vi.fn() };
+      beforeQuit(event);
+      beforeQuit(event);
+      await Promise.resolve();
+      expect(flush).toHaveBeenCalledOnce();
+      expect(event.preventDefault).toHaveBeenCalledTimes(2);
+      expect(dispose).not.toHaveBeenCalled();
+      ack();
+      await vi.waitFor(() => expect(app.exit).toHaveBeenCalledWith(0));
+      expect(dispose).toHaveBeenCalledOnce();
+      expect(session.defaultSession.flushStorageData).toHaveBeenCalledOnce();
+    } finally {
+      snapshot.restore();
+      for (const listener of process.listeners('SIGBREAK')) {
+        if (!sigbreakBefore.has(listener)) process.removeListener('SIGBREAK', listener);
+      }
     }
   });
 

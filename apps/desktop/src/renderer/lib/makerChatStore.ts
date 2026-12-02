@@ -1246,6 +1246,7 @@ interface RemoteOptimisticSendRecord {
   steerDispatchUncertain: boolean;
   authRetryPersistOnProjectionError?: SendMessageOpts['authRetryPersistOnProjectionError'];
   onRemoteOptimisticFailure?: SendMessageOpts['onRemoteOptimisticFailure'];
+  releaseComposerDraft?: () => void;
   /** Media needed by either dispatch or composer recovery while this item is pending. */
   attachmentUrls: string[];
   /** 点击时副作用中必须等附件烧录成功的部分（当前为自动起名）。 */
@@ -1822,6 +1823,7 @@ function registerRemoteOptimisticSend(
     steerDispatchUncertain: false,
     authRetryPersistOnProjectionError: opts?.authRetryPersistOnProjectionError,
     onRemoteOptimisticFailure: opts?.onRemoteOptimisticFailure,
+    releaseComposerDraft: opts?.onRemoteOptimisticDraftQueued?.(),
     attachmentUrls: [
       ...new Set([
         ...collectRemoteOptimisticAttachmentUrls(queued.files),
@@ -1999,6 +2001,8 @@ function markRemoteOptimisticSendAccepted(
 ): void {
   const record = remoteOptimisticSendRecords(sessionId)?.get(clientId);
   if (!record) return;
+  record.releaseComposerDraft?.();
+  record.releaseComposerDraft = undefined;
   traceRemoteSendAccepted(clientId);
   record.accepted = true;
   record.currentlyQueued = true;
@@ -2252,7 +2256,9 @@ function retainOrClearRemoteOptimisticSendAfterProjection(
 
 function clearRemoteOptimisticSend(sessionId: string, clientId: string): void {
   const records = remoteOptimisticSends.get(sessionId);
+  const record = records?.get(clientId);
   const deleted = records?.delete(clientId) === true;
+  record?.releaseComposerDraft?.();
   if (records?.size === 0) remoteOptimisticSends.delete(sessionId);
   cancelRemoteOptimisticSettlingRetirement(sessionId, clientId);
   const removed = remoteOptimisticLocallyRemoved.get(sessionId);
@@ -2263,6 +2269,9 @@ function clearRemoteOptimisticSend(sessionId: string, clientId: string): void {
 }
 
 function clearRemoteOptimisticSendsForSession(sessionId: string): void {
+  for (const record of remoteOptimisticSends.get(sessionId)?.values() ?? []) {
+    record.releaseComposerDraft?.();
+  }
   const deleted = remoteOptimisticSends.delete(sessionId);
   remoteInputProjectionRequests.delete(sessionId);
   remoteInputProjectionProbeStateBySession.delete(sessionId);
@@ -16899,6 +16908,7 @@ type SendMessageOpts = {
   onInputCreated?: (clientId: string) => void;
   /** 远程乐观发送在稍后确认永久失败时恢复 composer。 */
   onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => void;
+  onRemoteOptimisticDraftQueued?: () => () => void;
   /**
    * 标注烧录失败时中止本次发送(返回 false、提示用户、不产生任何消息),而不是
    * 降级发原图。只有「返回 false 必定原样保留草稿」的调用方才能传(输入框对
@@ -17435,6 +17445,7 @@ function steerMessage(
     /** Renderer-local correlation, never serialized into a message or wire payload. */
     onInputCreated?: (clientId: string) => void;
     onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => void;
+    onRemoteOptimisticDraftQueued?: () => () => void;
     /** 见 SendMessageOpts.annotationBurnFailure。 */
     annotationBurnFailure?: 'abort';
   },
@@ -17595,6 +17606,7 @@ async function steerMessageCore(
     /** Renderer-local correlation, never serialized into a message or wire payload. */
     onInputCreated?: (clientId: string) => void;
     onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => void;
+    onRemoteOptimisticDraftQueued?: () => () => void;
   },
   clearGenerationAtStart = 0,
   remoteScopeAtStart: RemoteOptimisticSendScope | null = null,

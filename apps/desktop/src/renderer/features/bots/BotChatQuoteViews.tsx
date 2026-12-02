@@ -48,8 +48,8 @@ export function BotChatReplyTarget({ message, context }: {
 }
 
 /** The quote waiting above the composer; removing it keeps whatever was typed. */
-export function BotChatQuoteComposerPreview({ sessionId, quote, getMessage, names }: {
-  sessionId: string;
+export function BotChatQuoteComposerPreview({ composerKey, quote, getMessage, names }: {
+  composerKey: string;
   quote: ChatReplyQuote;
   getMessage: (clientId: string) => ChatMessage | undefined;
   names: BotChatQuoteValue['names'];
@@ -57,7 +57,7 @@ export function BotChatQuoteComposerPreview({ sessionId, quote, getMessage, name
   return (
     <div className="px-3 py-2">
       <BotGroupQuotePreview display={botReplyQuoteDisplay(quote, getMessage(quote.clientId), names)}
-        onRemove={() => setPendingBotReplyQuote(sessionId, null)} />
+        onRemove={() => setPendingBotReplyQuote(composerKey, null)} />
     </div>
   );
 }

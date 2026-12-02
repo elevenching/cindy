@@ -53,6 +53,7 @@ import {
   type StartupGateStallSnapshot,
 } from '../shared/startupGateStall';
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
+import { FLUSH_COMPOSER_DRAFTS } from '../shared/composerDraftFlush';
 import { createRemoteReadBridge } from './remoteReadBridge';
 import { createChatFolderUpload } from './chatFolderUpload';
 import { DESKTOP_LOCAL, type RemoteDesktopApi } from '../shared/remoteDesktop';
@@ -1243,6 +1244,17 @@ const voiceInputDataSnapshot = createVoiceInputDataSnapshot();
 
 const remoteReads = createRemoteReadBridge(ipcRenderer);
 contextBridge.exposeInMainWorld('electronAPI', {
+  onFlushComposerDrafts: (flush: () => void): void => {
+    ipcRenderer.on(FLUSH_COMPOSER_DRAFTS, (event) => {
+      const port = event.ports[0];
+      try {
+        flush();
+      } finally {
+        port?.postMessage(null);
+        port?.close();
+      }
+    });
+  },
   /** Same opaque owner key as owners/<scope>; never persist the raw account id in renderer preferences. */
   workerPrefsOwnerScopeKey: (ownerId: string): string => workerPrefsOwnerScopeKey(ownerId),
   setForegroundLightboxOpen: (layerId: number, open: boolean): void =>

@@ -1280,6 +1280,7 @@ interface ElectronAPI {
   windowSidebarExpansion?: (width: number, shrink?: number, adopt?: boolean) => Promise<number | void>;
   onSidebarWindowUserResize?: (callback: () => void) => () => void;
   windowExitFullscreen: () => void;
+  onFlushComposerDrafts?: (flush: () => void) => void;
   windowClose: (once?: 'quit' | 'tray' | 'minimize') => void;
   /** 通知主进程当前窗口是否存在全屏预览浮层（图片/视频/文档等），供全局语音浮层的 Esc 让位。 */
   setForegroundLightboxOpen?: (layerId: number, open: boolean) => void;

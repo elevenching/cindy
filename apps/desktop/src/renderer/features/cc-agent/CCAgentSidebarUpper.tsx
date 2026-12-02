@@ -118,7 +118,7 @@ import { Tip, Tooltip } from '@/components/ui/tooltip';
 import { isRemoteSessionDeletionUnknown } from '@cindy/device-link';
 import * as sessionService from '@/lib/sessionService';
 import { makerChatStore } from '@/lib/makerChatStore';
-import { discardDraft as discardComposerDraft } from '@/lib/composerDraftStore';
+import { discardDraftTree as discardComposerDraftTree } from '@/lib/composerDraftStore';
 import { cleanupSessionLayoutPrefs } from '@/lib/sessionLayoutPrefs';
 import {
   countDirtyWorktreesForRemoval,
@@ -3790,7 +3790,7 @@ function ExpandedView({
             remoteProjectsStore.applyPatch(statusWriteTarget.deviceId, session.id, { status: 'deleted' });
           }
           makerChatStore.purgeSession(session.id);
-          discardComposerDraft(session.id);
+          if (statusWriteTarget.kind === 'local') discardComposerDraftTree(session.id);
           // RSB 布局偏好(fraction / treeWidth / collapsed)走 localStorage 是
           // 本机概念,本地 + 远程 session 都要清(被控端的 localStorage 由被控端自己处理)。
           cleanupSessionLayoutPrefs(session.id);

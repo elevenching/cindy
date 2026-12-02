@@ -53,7 +53,7 @@ import { setAgentDeviceModelMemoryOwner } from '@/state/agentDeviceModelMemory';
 import { setFavoriteAnchorMemoryOwner } from '@/state/favoriteAnchorMemory';
 import { setNewMakerDraftOwner } from '@/state/newMakerDraft';
 import { setModelVisibilityOwner } from '@/state/modelVisibilityPrefs';
-import { setComposerDraftOwner } from '@/lib/composerDraftStore';
+import { flushMountedDrafts, setComposerDraftOwner } from '@/lib/composerDraftStore';
 import { setBotReadStateOwner } from '@/features/bots/botReadState';
 import { setPendingHandoffOwner } from '@/state/pendingFirstMessage';
 import { rememberSsoOrgIdentifier } from '@/state/ssoOrgHistory';
@@ -221,6 +221,7 @@ export function AuthProvider({
     // Invalidate old-owner ingress before crossing IPC, but defer stopping the
     // cached turn until the new owner has committed. On failure, reconcile
     // against Main: an early rejection keeps the runtime, a late one may not.
+    flushMountedDrafts();
     publishDataOwnerGeneration(null, undefined, { finalizeSessions: false });
     try {
       const result = await operation();
@@ -340,6 +341,7 @@ export function AuthProvider({
       // that push use the default finalizer would stop the current owner's
       // task even when the boundary later rejects. Only a committed owner
       // change may finalize the previous owner's sessions.
+      if (rendererOwnerGeneration.dataOwnerId !== state.dataOwnerId) flushMountedDrafts();
       publishDataOwnerGeneration(
         state.dataOwnerId,
         state.ownerGeneration,
@@ -499,6 +501,7 @@ export function AuthProvider({
       if (handling) return;
       handling = true;
       // Invalidate in-flight remote sends before the confirmation dialog resolves.
+      flushMountedDrafts();
       publishDataOwnerGeneration(null);
       // main 只给客户端内部分类(不透传服务端原文),按 reason 选本地化文案,
       // 让用户区分「被顶下线 / 凭证被外部实例清除 / 自然过期 / 账号不可用」。

@@ -110,7 +110,10 @@ import {
 } from '@/lib/fileDrop';
 import {
   getDraft as getComposerDraft,
+  captureDraftDiscardToken,
+  isDraftDiscardTokenCurrent,
   getOrCreateRemoteOptimisticTransitionCheckpoint,
+  holdComposerDraftForSend,
   removeRemoteOptimisticDraftFragment,
   type RemoteOptimisticTransitionCheckpoint,
   type BuiltInSkillDraftIntent,
@@ -582,6 +585,7 @@ interface ChatInputProps {
       onAccepted?: () => void;
       /** 远端乐观发送稍后永久失败时恢复本地 composer。 */
       onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => void;
+      onRemoteOptimisticDraftQueued?: () => () => void;
       /** 发送因补选目录暂缓时，由父组件在后续真正受理后完成原 composer 的清理。 */
       onDeferredAccepted?: () => void;
       /**
@@ -5873,6 +5877,11 @@ export function ChatInput({
         ? [...browserCommentsRef.current]
         : [...(frozenSourceAtStart?.comments ?? sourceDraftAtStart?.browserComments ?? [])];
       const dataOwnerAtOptimisticClear = getDataOwnerGeneration();
+      const sourceDiscardToken = sourceStorageKey ? captureDraftDiscardToken(sourceStorageKey) : undefined;
+      const sourceDraftIsCurrent = () => isDataOwnerIdCurrent(dataOwnerAtOptimisticClear)
+        && (!sourceDiscardToken || isDraftDiscardTokenCurrent(sourceDiscardToken));
+      let releaseDraftHold: (() => void) | undefined;
+      let outboxOwnsDraftHold = false;
       const finishAgentSendDispatch = sourceSessionId
         ? tryBeginAgentSendDispatch(sourceSessionId)
         : () => {};
@@ -6217,11 +6226,7 @@ export function ChatInput({
           ? findGhostByCommand(eligibleGhosts, ghostCommandToken.word, ghostCommandToken.namespace)
           : null;
         let routedText = expandGhostCommand(text, eligibleGhosts);
-        const sendSnapshot = captureComposerSendSnapshot(
-          editor.getJSON(),
-          latestAttachmentsRef.current,
-          browserCommentsRef.current,
-        );
+
         if (
           !optimisticallyClearRemoteComposer &&
           editorOwnsSourceDraft({
@@ -6240,6 +6245,11 @@ export function ChatInput({
           attachmentsBeforeOptimisticClear = [...latestAttachmentsRef.current];
           commentsBeforeOptimisticClear = [...browserCommentsRef.current];
         }
+        const sendSnapshot = captureComposerSendSnapshot(
+          documentBeforeOptimisticClear,
+          attachmentsBeforeOptimisticClear,
+          commentsBeforeOptimisticClear,
+        );
         // Recovered worktree drafts can now live in an existing task. Resolve
         // their identity before optimistic clearing and ordinary slash dispatch,
         // on every retry. Home still owns resolution after creating its worktree.
@@ -6275,7 +6285,8 @@ export function ChatInput({
             );
           });
         };
-        const clearSentComposer = (options?: { preserveNewerContent?: boolean }) => {
+        const clearSentComposer = (options?: { preserveNewerContent?: boolean }): boolean => {
+          if (!sourceDraftIsCurrent()) return false;
           const editorOwnsSource = editorOwnsSourceDraft({
             editorDestroyed: editor.isDestroyed,
             editorStorageKey: storageKeyForDraftRef.current,
@@ -6290,7 +6301,6 @@ export function ChatInput({
           // deferred for voice stop/refine/send.
           if (
             !options?.preserveNewerContent &&
-            !optimisticallyClearRemoteComposer &&
             isCurrentComposer &&
             !isComposerSendSnapshotCurrent(
               sendSnapshot,
@@ -6299,34 +6309,20 @@ export function ChatInput({
               browserCommentsRef.current,
             )
           ) {
-            return;
+            return false;
           }
           if (!isCurrentComposer) {
-            if (!optimisticallyClearRemoteComposer) {
-              if (editorOwnsSource) {
-                isRestoringRef.current = true;
-                try {
-                  editor.commands.clearContent(true);
-                } finally {
-                  isRestoringRef.current = false;
-                }
-                historyIndexRef.current = -1;
-                hydratedHistoryDocumentRef.current = null;
-                draftRef.current = null;
-              }
-              if (sourceStorageKey) clearComposerDraft(sourceStorageKey);
-              return;
-            }
-            if (!options?.preserveNewerContent || !sourceStorageKey) {
-              if (sourceStorageKey) clearComposerDraft(sourceStorageKey);
-              return;
-            }
-            // The original ChatInput may have unmounted after a session switch,
-            // but the old storage slot can already contain newer text/files from
-            // another mounted composer. Remove only the click-time fragment;
-            // never clear that whole slot from a stale continuation.
+            if (!sourceStorageKey) return false;
+            // Another composer can already be editing this source. Only
+            // consume the sent snapshot, including after directory selection.
             const currentDraft = getComposerDraft(sourceStorageKey);
-            if (!currentDraft) return;
+            if (!currentDraft) return false;
+            if (!options?.preserveNewerContent && !isComposerSendSnapshotCurrent(
+              sendSnapshot,
+              currentDraft.text ?? { type: 'doc', content: [{ type: 'paragraph' }] },
+              currentDraft.attachments,
+              currentDraft.browserComments ?? [],
+            )) return false;
             const next = removeRemoteOptimisticDraftFragment(
               {
                 text: currentDraft.text,
@@ -6347,7 +6343,7 @@ export function ChatInput({
               next.browserComments.some(
                 (comment, index) => comment !== (currentDraft.browserComments ?? [])[index],
               );
-            if (!changed) return;
+            if (!changed) return false;
             saveComposerDraft(
               sourceStorageKey,
               {
@@ -6356,9 +6352,9 @@ export function ChatInput({
                 attachments: [...next.attachments],
                 browserComments: [...next.browserComments],
               },
-              { silent: true, preserveRemoteOptimisticRecovery: true },
+              { preserveRemoteOptimisticRecovery: true },
             );
-            return;
+            return true;
           }
           if (options?.preserveNewerContent) {
             const currentDocument = editor.getJSON();
@@ -6384,7 +6380,7 @@ export function ChatInput({
               next.browserComments.some(
                 (comment, index) => comment !== browserCommentsRef.current[index],
               );
-            if (!changed) return;
+            if (!changed) return false;
             isRestoringRef.current = true;
             try {
               if (next.text !== currentDocument) {
@@ -6414,7 +6410,7 @@ export function ChatInput({
                 { silent: true, preserveRemoteOptimisticRecovery: true },
               );
             }
-            return;
+            return true;
           }
           // Suppress onUpdate's draft-save during clearContent so we don't write a
           // transient empty-doc entry that we're about to drop.
@@ -6431,7 +6427,9 @@ export function ChatInput({
           hydratedHistoryDocumentRef.current = null;
           draftRef.current = null;
           if (sourceStorageKey) clearComposerDraft(sourceStorageKey);
+          return true;
         };
+        let didClearOptimistically = false;
         let optimisticComposerRestored = false;
         const immediateRestoreClientId =
           typeof crypto?.randomUUID === 'function'
@@ -6445,11 +6443,10 @@ export function ChatInput({
           }: { updateLive?: boolean; recoveryBatch?: object } = {},
         ) => {
           if (
-            !documentBeforeOptimisticClear ||
+            !didClearOptimistically ||
             optimisticComposerRestored ||
             !sourceStorageKey ||
-            (dataOwnerAtOptimisticClear &&
-              !isDataOwnerGenerationCurrent(dataOwnerAtOptimisticClear))
+            !sourceDraftIsCurrent()
           ) {
             return;
           }
@@ -6532,7 +6529,7 @@ export function ChatInput({
             // 补选目录后若真正受理，需要开启一轮新的失败恢复资格，再只清掉原草稿；
             // 否则后续 outbox 永久失败会因为 optimisticComposerRestored=true 而无法恢复。
             optimisticComposerRestored = false;
-            clearSentComposer({ preserveNewerContent: true });
+            didClearOptimistically = clearSentComposer({ preserveNewerContent: true });
           } else {
             // Folder-picker / deferred local accept: the first attempt already
             // restored the click-time draft. Clear it now, but keep any newer
@@ -6558,7 +6555,10 @@ export function ChatInput({
         // an existing-session send had failed.
         if (sourceSessionId) {
           try {
-            clearSentComposer();
+            if (sourceStorageKey && sourceDraftIsCurrent()) {
+              releaseDraftHold = holdComposerDraftForSend(sourceStorageKey);
+            }
+            didClearOptimistically = clearSentComposer();
           } catch (error) {
             restoreRemoteComposerAndRelease();
             throw error;
@@ -6659,7 +6659,13 @@ export function ChatInput({
               ...(pastedTextRanges.length > 0 ? { pastedTextRanges } : {}),
               slashCommandRanges,
               ...(usedGhost ? { onAccepted: markRecentPluginUsage } : {}),
-              ...(onRemoteOptimisticFailure ? { onRemoteOptimisticFailure } : {}),
+              ...(onRemoteOptimisticFailure ? {
+                onRemoteOptimisticFailure,
+                onRemoteOptimisticDraftQueued: () => {
+                  outboxOwnsDraftHold = true;
+                  return releaseDraftHold ?? (() => {});
+                },
+              } : {}),
               onDeferredAccepted,
               ...(sourceSessionId ? { annotationBurnFailure: 'abort' as const } : {}),
             },
@@ -6677,6 +6683,7 @@ export function ChatInput({
         releaseRemoteComposerTransition();
         markRecentPluginUsage();
       } finally {
+        if (!outboxOwnsDraftHold) releaseDraftHold?.();
         dispatchSendInFlightKeysRef.current.delete(sendInFlightKey);
         dispatchSendClearedKeysRef.current.delete(sendInFlightKey);
         if (lockCurrentComposer && storageKeyForDraftRef.current === sourceStorageKey) {
@@ -9854,7 +9861,7 @@ export function ChatInput({
               // sessionId,附件落草稿命名空间,发送时 rehomeDraftAttachments 迁移。
               const ghostMediaUri = getGhostMediaHandoverFromDataTransfer(e.dataTransfer);
               if (ghostMediaUri) {
-                if (storageKey) void attachGhostMediaToSession(ghostMediaUri, storageKey, t);
+                if (storageKey) void attachGhostMediaToSession(ghostMediaUri, sessionId ?? storageKey, t, storageKey);
                 return;
               }
               const attachDroppedItems = (

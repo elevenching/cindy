@@ -33,7 +33,7 @@ import { useTranslation } from 'react-i18next';
 import { toast } from '@/lib/toast';
 import * as sessionService from '@/lib/sessionService';
 import { makerChatStore } from '@/lib/makerChatStore';
-import { discardDraft as discardComposerDraft } from '@/lib/composerDraftStore';
+import { discardDraftTree as discardComposerDraftTree } from '@/lib/composerDraftStore';
 import { cleanupSessionLayoutPrefs } from '@/lib/sessionLayoutPrefs';
 import { sessionsStore, type SessionStatusTransitionToken } from '@/lib/sessionsStore';
 import { useCCSessions } from '@/hooks/useCCSessions';
@@ -326,7 +326,7 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
       if (action === 'delete') {
         if (!rowTarget || !isDeviceLinkSession) {
           // 未发送草稿和图片缓存随删除清理。归档可恢复，保留草稿和历史图片。
-          discardComposerDraft(sessionId);
+          if (!isDeviceLinkSession) discardComposerDraftTree(sessionId);
           void window.electronAPI.cleanupSessionImages(sessionId).catch((err: unknown) => {
             log.warn('[session delete] cleanup images failed', err);
           });

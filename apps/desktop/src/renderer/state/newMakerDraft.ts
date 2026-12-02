@@ -9,14 +9,12 @@ import {
  *     并由 NewMakerDraftRoute 消费此 store 的状态。
  *   - vendor 当前选择 + 每个 vendor 上次的 model/effort/permissionMode 都存这里。
  *     Fast Mode 按模型记忆;workingDir 也存这里(初次为 null,Project 行内 + 会预填到此)。
- *   - 文本内容仍由 ChatInput 自己的 composerDraftStore 按 sessionId='new' 持久化,本 store 不掺和。
- *   - 附件不持久化(useAttachments 内存为主)。
+ *   - 文本、引用和可恢复的附件由 composerDraftStore 按新增入口和账号保存在本机。
  *   - localStorage key 带 v1 后缀便于将来 schema 升级时静默回退。
  *
  * 跨 app 重启行为(冒险者明确要求):
  *   - vendor / lastByVendor / fastModeByModel / workingDir → 保留
- *   - 文本(composerDraftStore) → 保留
- *   - 附件 → 丢失(产品决策)
+ *   - 输入内容(composerDraftStore) → 保留，附件依赖已缓存的媒体或原文件。
  *   - extraDirs → 丢失(2026-07-25 用户定稿:引用目录是单次草稿的临时授权范围,
  *     不是偏好记忆;静默还原会让旧目录无感知地带进新会话)
  */

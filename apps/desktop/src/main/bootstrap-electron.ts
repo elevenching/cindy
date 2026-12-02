@@ -651,6 +651,7 @@ import {
 } from '@cindy/maker-core/pi-subagent-runs';
 
 import { onQuit, installQuitHandler, trackMainWindow } from './lifecycle';
+import { flushOpenComposerDrafts } from './flushComposerDrafts';
 import { initStartupDiagnostics, noteSystemResume, noteSystemSuspend } from './startup-diagnostics';
 import { isRunningUnderArm64Translation } from './arm64Translation';
 import { createStartupGateStallReporter } from './startupGateStallReport';
@@ -12187,7 +12188,7 @@ onQuit('local-db-close', () => localDbCloseDb(), 'post-async');
 // A display restore may join an in-flight native mode write (5s), restore the
 // original mode (5s), then await Electron geometry (5s). Keep a margin before
 // the existing 20s hard-exit watchdog; completed disposers never wait this long.
-installQuitHandler(16000);
+installQuitHandler(16000, flushOpenComposerDrafts);
 if (!app.isPackaged && process.platform === 'win32') {
   const stopQuitRequests = enableDesktopDevQuitRequests(() => app.quit());
   onQuit('dev-quit-requests', stopQuitRequests);

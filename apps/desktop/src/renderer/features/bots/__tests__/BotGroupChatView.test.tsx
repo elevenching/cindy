@@ -486,7 +486,8 @@ describe('BotGroupChatView', () => {
     return { ok: true, owner: request.owner, instanceId: 'main-test', revision: 1, entries };
   }
 
-  it('keeps text and files after durable enqueue rejection, and retries the same immutable operation', async () => {
+  // Unit regression: the old in-memory attempt id changed after an interrupted enqueue and remount.
+  it('keeps text and files after durable enqueue rejection, and retries the same operation after remount', async () => {
     const attempts: Extract<BotGroupOutboxCommandRequest, { action: 'enqueue' }>[] = [];
     window.electronAPI.maker.botGroupOutbox = async () => [];
     window.electronAPI.maker.botGroupOutboxCommand = async request => {
@@ -494,7 +495,7 @@ describe('BotGroupChatView', () => {
       attempts.push(request);
       throw new Error('OUTBOX_SOURCE_CONSUMED');
     };
-    renderView();
+    const view = renderView();
     const input = await screen.findByRole('textbox') as HTMLTextAreaElement;
     fireEvent.change(input, { target: { value: '不能丢掉的正文' } });
     pickFiles([diskFile('kept.png', 'image/png')]);
@@ -503,6 +504,10 @@ describe('BotGroupChatView', () => {
     await waitFor(() => expect(mocks.toastError).toHaveBeenCalledWith('bots.groupChat.composer.sendFailed'));
     expect(input.value).toBe('不能丢掉的正文');
     expect(screen.getAllByAltText('kept.png')).toHaveLength(1);
+    view.unmount();
+    renderView();
+    expect((await screen.findByRole('textbox') as HTMLTextAreaElement).value).toBe('不能丢掉的正文');
+    await screen.findByAltText('kept.png');
     fireEvent.click(screen.getByRole('button', { name: 'bots.send' }));
     await waitFor(() => expect(attempts).toHaveLength(2));
     expect(attempts[1]!.enqueueOperationId).toBe(attempts[0]!.enqueueOperationId);

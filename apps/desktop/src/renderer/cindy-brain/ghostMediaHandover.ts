@@ -77,6 +77,7 @@ export async function attachGhostMediaToSession(
   source: string | GhostMediaHandover,
   sessionId: string,
   t: TFunction,
+  draftKey = sessionId,
 ): Promise<void> {
   try {
     // main 过闸:归属/形状/mime 任一不过统一 NOT_FOUND。
@@ -88,7 +89,7 @@ export async function attachGhostMediaToSession(
       // 视频:不复制字节,直接以指纹仓磁盘路径落 file 类别附件(与从系统
       // 拖 .mp4 进聊天完全同款——发送时路径透传给 agent)。托盘移除 file
       // 附件不清理源文件,总仓 blob 不受影响。
-      appendDraftAttachment(sessionId, {
+      appendDraftAttachment(draftKey, {
         id: crypto.randomUUID(),
         name: resolved.name,
         path: resolved.absPath,
@@ -103,7 +104,7 @@ export async function attachGhostMediaToSession(
     // 图片:与 ImageLightbox「发送到对话」同一条链路——复制进会话私有缓存
     // (托盘移除附件会删缓存文件,绝不直接引用总仓 blob)。
     const meta = await window.electronAPI.cacheMediaForSession({ url: resolved.url, sessionId });
-    appendDraftAttachment(sessionId, {
+    appendDraftAttachment(draftKey, {
       id: crypto.randomUUID(),
       name: meta.name,
       // 与 `clipboard://paste-*` 同型:图片附件以 url 为准,path 只是来源占位。

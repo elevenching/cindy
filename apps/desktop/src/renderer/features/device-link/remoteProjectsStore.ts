@@ -48,6 +48,8 @@ import { useSyncExternalStore } from 'react';
 import { getSessionListActivityAt } from '@cindy/maker-shared/session-activity';
 import { DEFAULT_DRAFT_SESSION_TITLE } from '@cindy/maker-shared/session-title';
 import type { DeviceLinkConnectionStatus, Session } from '@/lib/ccAgent.types';
+import { discardDraftTree } from '@/lib/composerDraftStore';
+import { sessionComposerDraftKey } from '@/lib/sessionComposerDraftKey';
 import { sessionRowKey } from '@/features/cc-agent/sidebar/sessionRowKey';
 import type { ListStatusFilter } from '@/lib/sessionService';
 import type { AutomationScheduleSessionInfo } from '../cc-agent/lib/automationSidebarGrouping';
@@ -1147,6 +1149,7 @@ const actions = {
     // 浏览栈等旁路状态只看得到 sessionId:删除通知必须发在下面所有早退之前,会话不在
     // 当前分片时也要能收到(同一行的消息缓存清理已出于同样理由前置)。
     if (deleted) {
+      discardDraftTree(sessionComposerDraftKey(sessionId, deviceId));
       if (creationPreviews.get(sessionId)?.row.deviceLinkDeviceId === deviceId) {
         dropSessionOverlays(sessionId);
         actions.clearCreationPreview(sessionId);

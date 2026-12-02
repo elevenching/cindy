@@ -25,7 +25,8 @@ import { prepareLocalGoalWorktree } from '../localGoalWorktree';
 import { create as createSessionViaIpc } from '@/lib/sessionService';
 import type { Effort } from '@/lib/userPreferences.types';
 import type { AgentSkillCommand } from '@cindy/maker-core';
-import { plainTextToTiptapDoc, type BuiltInSkillDraftIntent } from '@/lib/composerDraftStore';
+import { plainTextToTiptapDoc, type BuiltInSkillDraftIntent, type ComposerDraft } from '@/lib/composerDraftStore';
+import { sessionComposerDraftKey } from '@/lib/sessionComposerDraftKey';
 import { leadingSlashInvocation, rebaseInlineRangesAfterSlashCommandRewrite, rewriteBuiltInSkillDraftForSend } from '@/lib/slashCommands';
 import { deviceDisplayName } from '@/lib/deviceName';
 import { isSharedTaskPeer } from '@cindy/device-link';
@@ -279,6 +280,9 @@ async function submit(options: {
   workingDir?: string;
   finishPluginCheckout?: (request: { name: string; sourceBranch: string }) => Promise<void>;
   onFirstSend?: () => void;
+  firstSendAccepted?: boolean;
+  newerDraftDuringSend?: string;
+  holdRemoteUntilHostAck?: boolean;
 } = {}) {
   const providers = options.providers ?? [provider()];
   const backend = options.backendProviders ?? providers;
@@ -380,13 +384,19 @@ async function submit(options: {
     try { return await createSessionViaIpc(body); }
     catch (error) { errors.push(error); return null; }
   });
-  const sendMessage = vi.fn(async (_id, _text, model, effort) => {
+  let releaseRemoteDraft: (() => void) | undefined;
+  let heldRemoteDraft: { key: string; draft: ComposerDraft } | undefined;
+  const sendMessage = vi.fn(async (_id, _text, model, effort, _mode, _cwd, _files, _mentions, opts) => {
     // The session sends on the provider it was created with, as setSessionRuntime records it.
     if (!options.activePluginEngine) {
       admit({ model, effort, agentKind, providerId: createSession.mock.calls.at(-1)?.[0]?.providerId ?? selectedProviderId });
     }
     options.onFirstSend?.();
-    return true;
+    if (options.newerDraftDuringSend) {
+      sourceDraft = { text: plainTextToTiptapDoc(options.newerDraftDuringSend), attachments: [] };
+    }
+    if (options.holdRemoteUntilHostAck) releaseRemoteDraft = opts?.onRemoteOptimisticDraftQueued?.();
+    return options.firstSendAccepted ?? true;
   });
   let done!: () => void;
   const finished = new Promise<void>(resolve => { done = resolve; });
@@ -400,6 +410,11 @@ async function submit(options: {
   const toastError = vi.fn();
   const toastWarning = vi.fn();
   const clearDraft = vi.fn();
+  let sourceDraft: ComposerDraft | undefined = {
+    text: plainTextToTiptapDoc(options.message ?? 'hello'),
+    attachments: options.files ?? [],
+    builtInSkillIntent: options.builtInSkillIntent,
+  };
   const refreshDisplayedBranch = vi.fn();
   let started = false;
   const activeDraftPage = { current: {} as object | null };
@@ -510,9 +525,22 @@ async function submit(options: {
     buildTaskCreationPreview, buildUserMessageAttachmentPayload, createSessionRow: createSession,
     sessionsStore: { patchLocal: noop, setCreationPreview: vi.fn(), getCreationPreview: () => ({}), clearCreationPreview: vi.fn() },
     markSessionStarting: noop, clearSessionStarting: noop,
-    rehomeDraftAttachments: options.copyAttachments ?? (async () => []), getComposerDraft: () => options.builtInSkillIntent
-      ? { builtInSkillIntent: options.builtInSkillIntent } : null,
-    NEW_MAKER_DRAFT_KEY: 'fixture', rewriteBrowserCommentsFromRehomedFiles: () => [],
+    rehomeDraftAttachments: options.copyAttachments ?? (async () => []),
+    getComposerDraft: () => sourceDraft,
+    holdComposerDraftForSend: (key: string, submitted: ComposerDraft | undefined) => {
+      heldRemoteDraft = submitted ? { key, draft: submitted } : undefined;
+      return () => { heldRemoteDraft = undefined; };
+    },
+    captureDraftRecoveryScope: (key: string) => ({
+      get: () => sourceDraft,
+      clearIfCurrent: (expected: ComposerDraft | undefined) => {
+        if (sourceDraft !== expected) return false;
+        sourceDraft = undefined;
+        clearDraft(key);
+        return true;
+      },
+    }),
+    NEW_MAKER_DRAFT_KEY: 'fixture', sessionComposerDraftKey, rewriteBrowserCommentsFromRehomedFiles: () => [],
     leadingSlashInvocation, rebaseInlineRangesAfterSlashCommandRewrite, rewriteBuiltInSkillDraftForSend, setPending, setPendingGoal,
     rewritePiSkillMessageForSend: async ({ message }: { message: string }) => message,
     clearComposerDraftAndNotify: clearDraft, attachmentState: { clearFiles: vi.fn() },
@@ -606,7 +634,8 @@ async function submit(options: {
     }
     if (started) await finished;
     if (hasWorktree && !options.activePluginEngine && createSession.mock.calls.length) await worktreeFinished;
-    return { createSession, ipcCreate, createWorktree, sendMessage, setGoal, errors, environment, setPending, setPendingGoal, toastError, toastWarning, clearDraft, refreshDisplayedBranch, detectCwd, listAgentSkills, invokeRemote, enableOrca, createNote, checkAndConfirm, remoteProjectsStore };
+    return { getHeldRemoteDraft: () => heldRemoteDraft, receiveHostAck: () => releaseRemoteDraft?.(),
+      createSession, ipcCreate, createWorktree, sendMessage, setGoal, errors, environment, setPending, setPendingGoal, toastError, toastWarning, clearDraft, refreshDisplayedBranch, detectCwd, listAgentSkills, invokeRemote, enableOrca, createNote, checkAndConfirm, remoteProjectsStore };
   } finally { vi.unstubAllGlobals(); }
 }
 
@@ -733,7 +762,54 @@ describe('homepage submission to Main admission and first-message handoff', () =
     expect(createRemote).toHaveBeenCalledTimes(1);
     expect(result.sendMessage).toHaveBeenCalledTimes(1);
     expect(result.sendMessage.mock.calls[0][0]).toBe('remote-created');
-    expect(result.environment.rememberRecoverableHandoff).toHaveBeenCalledWith('remote-created', 'message', 'hello', undefined);
+    expect(result.environment.rememberRecoverableHandoff).not.toHaveBeenCalled();
+  });
+
+  // Existing route submission fixture. A locally confirmed refusal must
+  // restore into the owning remote task, even when the create itself succeeded.
+  it('restores a refused remote outbox admission without handing it off to send again', async () => {
+    const result = await submit({
+      deviceId: 'host',
+      createRemote: async sessionId => ({ sessionId, workDir: '/remote' }),
+      providers: [provider(providerId, ['medium'])],
+      firstSendAccepted: false,
+    });
+    expect(result.sendMessage).toHaveBeenCalledOnce();
+    expect(result.setPending).not.toHaveBeenCalled();
+    expect(result.environment.restoreRemoteOptimisticDraft).toHaveBeenCalledWith(
+      sessionComposerDraftKey('remote-created', 'host'),
+      expect.objectContaining({ text: plainTextToTiptapDoc('hello') }),
+    );
+  });
+
+  // Host acknowledgement is distinct from the local outbox's successful return.
+  // The existing fixture exercised direct send only through the local return.
+  it('holds the submitted new-task draft until the remote outbox receives host acknowledgement', async () => {
+    const result = await submit({
+      deviceId: 'host',
+      createRemote: async sessionId => ({ sessionId, workDir: '/remote' }),
+      providers: [provider(providerId, ['medium'])],
+      holdRemoteUntilHostAck: true,
+      newerDraftDuringSend: 'next draft',
+    });
+    expect(result.sendMessage).toHaveBeenCalledOnce();
+    expect(result.errors).toEqual([]);
+    expect(result.getHeldRemoteDraft()).toMatchObject({
+      key: sessionComposerDraftKey('remote-created', 'host'),
+      draft: { text: plainTextToTiptapDoc('hello') },
+    });
+    expect(result.environment.getComposerDraft()?.text).toEqual(plainTextToTiptapDoc('next draft'));
+    result.receiveHostAck();
+    expect(result.getHeldRemoteDraft()).toBeUndefined();
+    expect(result.environment.getComposerDraft()?.text).toEqual(plainTextToTiptapDoc('next draft'));
+  });
+
+  // The existing fixture only settled the submitted draft. Make the first
+  // send resolve after a newer write to the live New Maker slot.
+  it('keeps newer input in the new-task draft when the original send settles', async () => {
+    const result = await submit({ newerDraftDuringSend: 'next draft' });
+    expect(result.sendMessage).toHaveBeenCalledOnce();
+    expect(result.environment.getComposerDraft()?.text).toEqual(plainTextToTiptapDoc('next draft'));
   });
 
   it('returns a rejected first message to editing without sending it or opening another task', async () => {

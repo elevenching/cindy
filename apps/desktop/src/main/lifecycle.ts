@@ -586,7 +586,10 @@ function beginShutdown(timeoutMs: number, reason: string): Promise<void> {
   return _disposeStarted;
 }
 
-export function installQuitHandler(timeoutMs = 2000): void {
+export function installQuitHandler(
+  timeoutMs = 2000,
+  flushRendererDrafts?: () => Promise<void>,
+): void {
   if (_installed) return;
   _installed = true;
 
@@ -632,14 +635,23 @@ export function installQuitHandler(timeoutMs = 2000): void {
     // 幂等,与 beginShutdown 里的布防互为兜底。
     armShutdownHardKillWatchdog();
     log.info('before-quit received');
-    if (_isDisposing) {
-      // 再次退出也必须等待已启动的清理链，否则 Electron 可能以默认状态码退出。
-      if (beforeQuitExitCode !== undefined) e.preventDefault();
+    if (beforeQuitExitCode !== undefined) {
+      e.preventDefault();
       return;
     }
+    if (_isDisposing) return;
     e.preventDefault();
     beforeQuitExitCode = 0;
-    void beginShutdown(timeoutMs, 'before-quit').finally(() => app.exit(beforeQuitExitCode));
+    const finish = () => beginShutdown(timeoutMs, 'before-quit').finally(() => app.exit(beforeQuitExitCode));
+    if (!flushRendererDrafts) {
+      void finish();
+      return;
+    }
+    // Ask the live editors before the disposers close standalone task windows.
+    // Chromium's existing post-async flush commits the resulting localStorage writes.
+    void Promise.resolve().then(flushRendererDrafts)
+      .catch(() => log.warn('Could not flush renderer composer drafts'))
+      .then(finish);
   });
 
   // ── Layer 2: Unix process signals ───────────────────────────────────────

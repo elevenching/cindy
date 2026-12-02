@@ -65,12 +65,8 @@ import { isModelEnabled, useModelVisibilityVersion } from '@/state/modelVisibili
  *
  * 文本/附件持久化:
  *   - vendor / workingDir / lastByVendor → localStorage 跨重启保留
- *   - 输入文本/附件 → 走 composerDraftStore,以 NEW_MAKER_DRAFT_KEY 为键,
- *     "侧边栏切走再切回"内容仍在;应用重启则丢(store 是内存 Map)
- *   - send 成功 navigate 之前主动 clearComposerDraftAndNotify(不是裸 clear):
- *     onSend 返回 false 让 ChatInput 没清自己的编辑器,必须通知它同步清空,否则
- *     navigate 卸载时 ChatInput 兜底 effect 会把残留文本写回,下次回到
- *     /cc-agent/new 还会看到上一次的草稿
+ *   - 输入内容由 composerDraftStore 按入口保存。首条消息受理或交接接管后，
+ *     只清理提交时的快照，并通知编辑器，防止卸载时写回旧内容。
  */
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
@@ -197,20 +193,23 @@ import {
 } from '@/state/providerModelMemory';
 import { useAgentDeviceModelMemoryVersion } from '@/state/agentDeviceModelMemory';
 import {
-  deliverRecoverableHandoff,
   rememberRecoverableHandoff,
   setPending,
   setPendingGoal,
 } from '@/state/pendingFirstMessage';
 import {
+  captureDraftRecoveryScope,
   clearDraftAndNotify as clearComposerDraftAndNotify,
   flushDraft,
+  getAllDraftAttachmentUrls,
   getDraft as getComposerDraft,
   getDraftPresence as getComposerDraftPresence,
+  holdComposerDraftForSend,
   plainTextToTiptapDoc,
   restoreRemoteOptimisticDraft,
   saveDraft as saveComposerDraft,
 } from '@/lib/composerDraftStore';
+import { sessionComposerDraftKey } from '@/lib/sessionComposerDraftKey';
 import { useProvisionalDraftEmptyCleanup } from './hooks/useProvisionalDraftEmptyCleanup';
 import {
   canOpenProvisionalDraftTask,
@@ -705,7 +704,7 @@ function draftEnableOrcaOptions(
  *     评论截图走这里):复制成真实会话的一份新缓存并改写 URL —— 否则已发
  *     消息会永久指向草稿命名空间,删会话时 `removeSession(realSessionId)`
  *     清不到它们,截图在磁盘上无主累积(Codex review P2)。复制成功后
- *     best-effort 删除草稿原件(此刻旧 URL 仅剩即将被清空的草稿引用)。
+ *     仅释放已不被草稿引用的原件。仍可恢复的源草稿必须保留原 URL。
  *
  * fail-soft:单张迁移失败保留原字段,不阻塞发送(base64 保持原样;草稿
  * 命名空间 URL 保持可显示,仅回到修复前的残留行为)。
@@ -758,8 +757,9 @@ async function rehomeDraftAttachments(
   );
   recovery?.onCopied(rehomed);
   if (migratedDraftUrls.length > 0) {
-    // 草稿原件清理是收尾优化,失败无害(下次同名草稿覆盖或人工清理)。
-    void window.electronAPI.cleanupCachedImages(migratedDraftUrls).catch(() => undefined);
+    const liveUrls = new Set(getAllDraftAttachmentUrls());
+    const unusedUrls = migratedDraftUrls.filter((url) => !liveUrls.has(url));
+    if (unusedUrls.length > 0) void window.electronAPI.cleanupCachedImages(unusedUrls).catch(() => undefined);
   }
   return rehomed;
 }
@@ -1149,11 +1149,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   // 协同与项目/对话形态正交:两种草稿都向 ChatInput 提供入口;项目读项目级策略,
   // 对话只读用户级/全局级策略。发送成功后 resetDraftWorkspaceTargets 显式消费本次选择。
   const collab = draft.collab;
-  // ChatInput 现在要求显式拥有 attachmentState。这条 transient 路由没有
-  // sessionId(还没建会话),sessionId 仍传 undefined(图片本地缓存走 base64
-  // fallback——草稿态没真实会话目录可写),但 draftKey 用 NEW_MAKER_DRAFT_KEY
-  // 让附件能在"切走再切回"时存活。
-  const attachmentState = useAttachments(undefined, NEW_MAKER_DRAFT_KEY);
+  // The media cache accepts the draft scope before a session exists. This
+  // keeps pasted and selected images in the same cache as session attachments.
+  const attachmentState = useAttachments(NEW_MAKER_DRAFT_KEY, NEW_MAKER_DRAFT_KEY);
   /**
    * 剥掉项目相对的 @file / @dir / @agent chip；换设备时另剥只在原电脑可解析的伙伴引用。
    *
@@ -5176,12 +5174,20 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       }
       const engineDataOwnerAtSend = getDataOwnerGeneration();
       const submittingPage = activeDraftPage.current;
-      if (baseRepo) flushDraft(NEW_MAKER_DRAFT_KEY);
-      const sourceDraft = getComposerDraft(NEW_MAKER_DRAFT_KEY);
+      flushDraft(NEW_MAKER_DRAFT_KEY);
+      const sourceScope = captureDraftRecoveryScope(NEW_MAKER_DRAFT_KEY);
+      const sourceDraft = sourceScope.get();
       const targetDraft = getDraft();
       const isCurrentDataOwner = () =>
         engineDataOwnerAtSend.dataOwnerId === dataOwnerId &&
         isDataOwnerGenerationCurrent(engineDataOwnerAtSend);
+      const clearSubmittedDraft = () => {
+        if (!isCurrentDataOwner()) return;
+        if (!sourceScope.clearIfCurrent(sourceDraft) || getDraft() !== targetDraft) return;
+        setAlternateModel(null);
+        resetDraftWorkspaceAfterSend();
+      };
+
       const createFields = pluginEngineSessionCreateFields(selection);
       const enginePermissionMode = pluginEnginePermissionMode(permissionMode, selection.engine);
       const remoteDeviceId = isDeviceLinkDraft ? effectiveDeviceLinkDeviceId : undefined;
@@ -5333,11 +5339,13 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 }
                 if (remoteDeviceId && !wantsWorktree) rememberRemoteCreationRetry(presetSessionId, remoteDeviceId, createArgs);
                 const recoveredKey = `remote-create-draft-${presetSessionId}`;
-                flushDraft(presetSessionId);
-                const followup = getComposerDraft(presetSessionId);
+                const followupKey = sessionComposerDraftKey(presetSessionId, remoteDeviceId);
+                flushDraft(followupKey);
+                const followup = getComposerDraft(followupKey);
                 if (followup) saveComposerDraft(recoveredKey, followup);
                 restoreRemoteOptimisticDraft(recoveredKey, recoveryFragment());
-                clearComposerDraftAndNotify(presetSessionId);
+                clearSubmittedDraft();
+                clearComposerDraftAndNotify(followupKey);
                 patchDraft({
                   workingDir: targetDraft.workingDir,
                   explicitNoProject: targetDraft.explicitNoProject,
@@ -5365,14 +5373,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             };
             const stillOnSubmittingPage =
               submittingPage !== null && activeDraftPage.current === submittingPage;
-            if (stillOnSubmittingPage || getComposerDraft(NEW_MAKER_DRAFT_KEY) === sourceDraft) {
-              clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY);
-            }
             if (stillOnSubmittingPage) {
-              attachmentState.clearFiles();
-              setAlternateModel(null);
               setRemoteDraftPluginEngine(null);
-              resetDraftWorkspaceAfterSend();
               navigate(`/cc-agent/${presetSessionId}`, { replace: true });
             }
             if (!remoteDeviceId) {
@@ -5424,6 +5426,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               if (!isCurrentDataOwner()) return;
               if (accepted) {
                 sessionsStore.clearCreationPreview(session.id);
+                clearSubmittedDraft();
                 opts?.onAccepted?.();
               } else failedPreview();
               return;
@@ -5507,13 +5510,14 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               logTag: 'draft send plugin engine',
               markFirstSend: remoteDirectSend,
             });
-            rememberRecoverableHandoff(remoteSessionId, 'message', message);
+            const remoteDraftKey = sessionComposerDraftKey(remoteSessionId, remoteDeviceId);
             markedStartingSessionId = remoteSessionId;
             failedPreview = () => {
               if (!isCurrentDataOwner()) return;
-              restoreRemoteOptimisticDraft(remoteSessionId, recoveryFragment());
+              restoreRemoteOptimisticDraft(remoteDraftKey, recoveryFragment());
+              clearSubmittedDraft();
               remoteProjectsStore.clearCreationPreview(remoteSessionId);
-              void deliverRecoverableHandoff(remoteSessionId, () => true);
+              remoteProjectsStore.clearPendingFirstSend(remoteSessionId);
             };
             const rehydratedFiles = await attachmentCopy;
             if (!isCurrentDataOwner()) {
@@ -5526,53 +5530,63 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 planModeEnabled: false,
                 sessionProviderId: createFields.providerId,
               });
-              const accepted = await deliverRecoverableHandoff(remoteSessionId, () =>
-                makerChatStore.sendMessage(
-                  remoteSessionId,
-                  message,
-                  createArgs.model,
-                  createArgs.effort,
-                  createArgs.permissionMode,
-                  remoteSendWorkingDir,
-                  rehydratedFiles,
-                  mentions,
-                  {
-                    ...(opts?.quotesEncoded ? { quotesEncoded: true } : {}),
-                    ...(opts?.agentReferences?.length ? { agentReferences: opts.agentReferences } : {}),
-                    ...(opts?.pastedTextRanges?.length ? { pastedTextRanges: opts.pastedTextRanges } : {}),
-                    ...(opts?.slashCommandRanges !== undefined
-                      ? { slashCommandRanges: opts.slashCommandRanges }
-                      : {}),
-                    firstMessageIdentity,
-                    beforeEnqueue: async () => {
-                      try {
-                        if (!(await hasAcknowledgedRemoteSessionSubscription(remoteDeviceId, remoteSessionId))) {
-                          await window.electronAPI.deviceLink.subscribe?.(remoteDeviceId, [`session:${remoteSessionId}`]);
-                        }
-                      } catch (err) {
-                        log.warn('[draft send plugin engine] subscribe before remote first send failed', err);
+              let queuedForHost = false;
+              const accepted = await makerChatStore.sendMessage(
+                remoteSessionId,
+                message,
+                createArgs.model,
+                createArgs.effort,
+                createArgs.permissionMode,
+                remoteSendWorkingDir,
+                rehydratedFiles,
+                mentions,
+                {
+                  ...(opts?.quotesEncoded ? { quotesEncoded: true } : {}),
+                  ...(opts?.agentReferences?.length ? { agentReferences: opts.agentReferences } : {}),
+                  ...(opts?.pastedTextRanges?.length ? { pastedTextRanges: opts.pastedTextRanges } : {}),
+                  ...(opts?.slashCommandRanges !== undefined
+                    ? { slashCommandRanges: opts.slashCommandRanges }
+                    : {}),
+                  firstMessageIdentity,
+                  beforeEnqueue: async () => {
+                    try {
+                      if (!(await hasAcknowledgedRemoteSessionSubscription(remoteDeviceId, remoteSessionId))) {
+                        await window.electronAPI.deviceLink.subscribe?.(remoteDeviceId, [`session:${remoteSessionId}`]);
                       }
-                      return true;
-                    },
-                    onRemoteOptimisticFailure: (clientId) => {
-                      restoreRemoteOptimisticDraft(remoteSessionId, { ...recoveryFragment(), clientId });
-                      remoteProjectsStore.clearPendingTitlePreview(remoteSessionId);
-                      remoteProjectsStore.clearPendingFirstSend(remoteSessionId);
-                    },
+                    } catch (err) {
+                      log.warn('[draft send plugin engine] subscribe before remote first send failed', err);
+                    }
+                    return true;
                   },
-                ),
+                  onRemoteOptimisticDraftQueued: () => {
+                    if (!isCurrentDataOwner()) return () => {};
+                    queuedForHost = true;
+                    const release = holdComposerDraftForSend(remoteDraftKey, sourceDraft);
+                    clearSubmittedDraft();
+                    return release;
+                  },
+                  onRemoteOptimisticFailure: (clientId) => {
+                    if (!isCurrentDataOwner()) return;
+                    restoreRemoteOptimisticDraft(remoteDraftKey, { ...recoveryFragment(), clientId });
+                    remoteProjectsStore.clearPendingTitlePreview(remoteSessionId);
+                    remoteProjectsStore.clearPendingFirstSend(remoteSessionId);
+                  },
+                },
               ).catch((err: unknown) => {
-                log.warn('[draft send plugin engine] remote first send threw; handing off to SessionView', err);
+                log.warn('[draft send plugin engine] remote first send failed', err);
                 return false;
               });
               if (!isCurrentDataOwner() || !remoteProjectsStore.getCreationPreview(remoteSessionId)) return;
               if (accepted) {
                 remoteProjectsStore.clearCreationPreview(remoteSessionId);
+                if (!queuedForHost) clearSubmittedDraft();
                 opts?.onAccepted?.();
                 return;
               }
-              remoteProjectsStore.clearPendingFirstSend(remoteSessionId);
+              failedPreview();
+              return;
             }
+            rememberRecoverableHandoff(remoteSessionId, 'message', message);
             setPending(remoteSessionId, {
               text: message,
               files: rehydratedFiles,
@@ -5582,6 +5596,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               ...(opts?.pastedTextRanges?.length ? { pastedTextRanges: opts.pastedTextRanges } : {}),
               ...(opts?.slashCommandRanges !== undefined ? { slashCommandRanges: opts.slashCommandRanges } : {}),
             });
+            clearSubmittedDraft();
             opts?.onAccepted?.();
             const pendingPreview = remoteProjectsStore.getCreationPreview(remoteSessionId);
             if (pendingPreview) remoteProjectsStore.setCreationPreview({ ...pendingPreview, handedOff: true });
@@ -5630,33 +5645,33 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           });
           const rehydratedFiles = await rehomeDraftAttachments(files, newSession.id);
           const sendWorkingDir = selectedWorkingDir ?? newSession.workingDir;
-          const preNavDraft = getComposerDraft(NEW_MAKER_DRAFT_KEY);
+          const preNavDraft = sourceDraft;
           const preNavDraftDoc = opts?.recoveryDraftDoc ?? preNavDraft?.text ?? null;
           const preNavBrowserComments = rewriteBrowserCommentsFromRehomedFiles(
             preNavDraft?.browserComments,
             rehydratedFiles,
           );
           const restoreEngineFirstMessageDraft = () => {
+            if (!isCurrentDataOwner()) return;
             restoreRemoteOptimisticDraft(newSession.id, {
               clientId: `local-first:${newSession.id}`,
               text: preNavDraftDoc ?? plainTextToTiptapDoc(message),
               attachments: excludeCommentScreenshots(rehydratedFiles, preNavBrowserComments),
               browserComments: preNavBrowserComments,
             });
+            clearSubmittedDraft();
             emitAutoTitlePreviewCleared(newSession.id);
             clearSessionStarting(newSession.id);
           };
-          const handOffAndNavigate = () => {
-            clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY);
-            attachmentState.clearFiles();
-            setAlternateModel(null);
-            resetDraftWorkspaceAfterSend();
-            navigate(`/cc-agent/${newSession.id}`, { replace: true, flushSync: true });
+          const navigateToEngineSession = () => {
+            if (isCurrentDataOwner() && submittingPage !== null && activeDraftPage.current === submittingPage) {
+              navigate(`/cc-agent/${newSession.id}`, { replace: true, flushSync: true });
+            }
           };
           if (!sendWorkingDir) {
             log.error('[draft send] plugin engine task missing workingDir');
             restoreEngineFirstMessageDraft();
-            handOffAndNavigate();
+            navigateToEngineSession();
             return;
           }
           // 原样发出：插件引擎自己解释 `/` 命令，不经内置 Harness 的斜杠命令分派。
@@ -5676,11 +5691,16 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               ...(opts?.slashCommandRanges !== undefined ? { slashCommandRanges: opts.slashCommandRanges } : {}),
             },
           );
-          handOffAndNavigate();
+          navigateToEngineSession();
           void sendPromise.then(
             (accepted) => {
-              if (accepted) opts?.onAccepted?.();
-              else restoreEngineFirstMessageDraft();
+              if (!isCurrentDataOwner()) return;
+              if (accepted) {
+                clearSubmittedDraft();
+                opts?.onAccepted?.();
+              } else {
+                restoreEngineFirstMessageDraft();
+              }
             },
             (err) => {
               log.error('[draft send] plugin engine', err);
@@ -5924,12 +5944,21 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       }
       const dataOwnerAtSend = getDataOwnerGeneration();
       const submittingPage = activeDraftPage.current;
-      const sourceDraft = getComposerDraft(NEW_MAKER_DRAFT_KEY);
+      flushDraft(NEW_MAKER_DRAFT_KEY);
+      const sourceScope = captureDraftRecoveryScope(NEW_MAKER_DRAFT_KEY);
+      const sourceDraft = sourceScope.get();
       const targetDraft = getDraft();
       const builtInSkillIntent = sourceDraft?.builtInSkillIntent;
       const isCurrentDataOwner = () =>
         dataOwnerAtSend.dataOwnerId === dataOwnerId &&
         isDataOwnerGenerationCurrent(dataOwnerAtSend);
+
+      const clearSubmittedDraft = () => {
+        if (!isCurrentDataOwner()) return;
+        if (!sourceScope.clearIfCurrent(sourceDraft) || getDraft() !== targetDraft) return;
+        setAlternateModel(null);
+        resetDraftWorkspaceAfterSend();
+      };
 
       const sendBaseRoute = { persistedAgentKind, model, submittedEffort, providerId, effectiveFastMode };
       // 选着的是某条供应商路由成员的模型但没记路由(旧草稿、最近、收藏)：照样按那条路由选成员(implicitSourceRouteSelection)。
@@ -6254,11 +6283,13 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 if (getCurrentRoutePath() !== editingRoute || !isCurrentDataOwner() || !remoteProjectsStore.getCreationPreview(presetSessionId)) return;
                 if (!usesWorktree) rememberRemoteCreationRetry(presetSessionId, deviceId, createArgs);
                 const recoveredKey = `remote-create-draft-${presetSessionId}`;
-                flushDraft(presetSessionId);
-                const followup = getComposerDraft(presetSessionId);
+                const followupKey = sessionComposerDraftKey(presetSessionId, deviceId);
+                flushDraft(followupKey);
+                const followup = getComposerDraft(followupKey);
                 if (followup) saveComposerDraft(recoveredKey, followup);
                 restoreRemoteOptimisticDraft(recoveredKey, recoveryFragment());
-                clearComposerDraftAndNotify(presetSessionId);
+                clearSubmittedDraft();
+                clearComposerDraftAndNotify(followupKey);
                 patchDraft({
                   workingDir: targetDraft.workingDir, explicitNoProject: targetDraft.explicitNoProject,
                   deviceLinkDeviceId: targetDraft.deviceLinkDeviceId, deviceLinkDeviceName: targetDraft.deviceLinkDeviceName,
@@ -6272,13 +6303,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               remoteProjectsStore.setCreationPreview({ ...preview, editAfterFailure });
             };
             const stillOnSubmittingPage = submittingPage !== null && activeDraftPage.current === submittingPage;
-            if (stillOnSubmittingPage || getComposerDraft(NEW_MAKER_DRAFT_KEY) === sourceDraft) {
-              clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY);
-            }
             if (stillOnSubmittingPage) {
-              attachmentState.clearFiles();
-              setAlternateModel(null);
-              resetDraftWorkspaceAfterSend();
               navigate(`/cc-agent/${presetSessionId}`, { replace: true });
             }
             // 生效条件 = 勾选 && baseRepo 已就绪 && 被控端明确支持 recoveryKey discard。
@@ -6392,16 +6417,15 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               logTag: 'draft send',
               markFirstSend: remoteDirectSend,
             });
-            // Before confirmation the editable message and attachments live together in the preview.
-            // A persisted handoff only has a recovery destination once the host task exists.
-            rememberRecoverableHandoff(remoteSessionId, 'message', message, currentBuiltInSkillIntent());
+            const remoteDraftKey = sessionComposerDraftKey(remoteSessionId, deviceId);
             markedStartingSessionId = remoteSessionId;
             failedPreview = () => {
               if (!isCurrentDataOwner()) return;
               // A confirmed task can recover its first input here; never reopen creation.
-              restoreRemoteOptimisticDraft(remoteSessionId, recoveryFragment());
+              restoreRemoteOptimisticDraft(remoteDraftKey, recoveryFragment());
+              clearSubmittedDraft();
               remoteProjectsStore.clearCreationPreview(remoteSessionId);
-              void deliverRecoverableHandoff(remoteSessionId, () => true);
+              remoteProjectsStore.clearPendingFirstSend(remoteSessionId);
             };
             // 草稿里选中的那条收藏跟着会话走(见 carryDraftFavoriteAnchorToSession)。锚点是
             // **控制端的 UI 态**,与被控端无关:按对端会话 id 记在本机即可,不进任何 payload。
@@ -6429,65 +6453,73 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 planModeEnabled: createArgs.planMode ?? false,
                 sessionProviderId: createArgs.providerId ?? null,
               });
-              // 远程发送受理即返回 true(只登记发件队列,不等隧道),所以这里 await 不会卡住
-              // 新建页;受理后副本即可丢弃 —— 之后的投递失败由下面的回调把正文放回输入框。
-              // 已过提交点:抛错也只退回视图交接,不能落到外层「创建失败」提示。
-              const accepted = await deliverRecoverableHandoff(remoteSessionId, () =>
-                makerChatStore.sendMessage(
-                  remoteSessionId,
-                  message,
-                  createArgs.model,
-                  createArgs.effort,
-                  createArgs.permissionMode,
-                  remoteSendWorkingDir,
-                  rehydratedFiles,
-                  mentions,
-                  {
-                    ...(opts?.quotesEncoded ? { quotesEncoded: true } : {}),
-                    ...(opts?.agentReferences?.length
-                      ? { agentReferences: opts.agentReferences }
-                      : {}),
-                    ...(opts?.pastedTextRanges?.length
-                      ? { pastedTextRanges: opts.pastedTextRanges }
-                      : {}),
-                    ...(opts?.slashCommandRanges !== undefined
-                      ? { slashCommandRanges: opts.slashCommandRanges }
-                      : {}),
-                    // 优先复用创建期间已建立的会话订阅，首轮推送不用再等一次往返。
-                    // 用户已离开或连接换代时，发件队列仍独立补订阅和投递。
-                    firstMessageIdentity,
-                    beforeEnqueue: async () => {
-                      try {
-                        if (!await hasAcknowledgedRemoteSessionSubscription(deviceId, remoteSessionId)) {
-                          await window.electronAPI.deviceLink.subscribe(deviceId, [`session:${remoteSessionId}`]);
-                        }
-                      } catch (err) {
-                        log.warn('[draft send] subscribe before remote first send failed', err);
+              // Once the task exists, keep the submitted draft under that
+              // peer and task until the host acknowledges its enqueue.
+              let queuedForHost = false;
+              const accepted = await makerChatStore.sendMessage(
+                remoteSessionId,
+                message,
+                createArgs.model,
+                createArgs.effort,
+                createArgs.permissionMode,
+                remoteSendWorkingDir,
+                rehydratedFiles,
+                mentions,
+                {
+                  ...(opts?.quotesEncoded ? { quotesEncoded: true } : {}),
+                  ...(opts?.agentReferences?.length
+                    ? { agentReferences: opts.agentReferences }
+                    : {}),
+                  ...(opts?.pastedTextRanges?.length
+                    ? { pastedTextRanges: opts.pastedTextRanges }
+                    : {}),
+                  ...(opts?.slashCommandRanges !== undefined
+                    ? { slashCommandRanges: opts.slashCommandRanges }
+                    : {}),
+                  // 优先复用创建期间已建立的会话订阅，首轮推送不用再等一次往返。
+                  // 用户已离开或连接换代时，发件队列仍独立补订阅和投递。
+                  firstMessageIdentity,
+                  beforeEnqueue: async () => {
+                    try {
+                      if (!await hasAcknowledgedRemoteSessionSubscription(deviceId, remoteSessionId)) {
+                        await window.electronAPI.deviceLink.subscribe(deviceId, [`session:${remoteSessionId}`]);
                       }
-                      return true;
-                    },
-                    onRemoteOptimisticFailure: (clientId) => {
-                      // FIFO 插回没送达的首条,不覆盖用户之后在该任务输入框里写的内容;
-                      // 撤回两层叠加层,空会话照实回到草稿区、标题回落到权威值。
-                      restoreRemoteOptimisticDraft(remoteSessionId, { ...recoveryFragment(), clientId });
-                      remoteProjectsStore.clearPendingTitlePreview(remoteSessionId);
-                      remoteProjectsStore.clearPendingFirstSend(remoteSessionId);
-                    },
+                    } catch (err) {
+                      log.warn('[draft send] subscribe before remote first send failed', err);
+                    }
+                    return true;
                   },
-                ),
+                  onRemoteOptimisticDraftQueued: () => {
+                    if (!isCurrentDataOwner()) return () => {};
+                    queuedForHost = true;
+                    const release = holdComposerDraftForSend(remoteDraftKey, sourceDraft);
+                    clearSubmittedDraft();
+                    return release;
+                  },
+                  onRemoteOptimisticFailure: (clientId) => {
+                    // FIFO 插回没送达的首条,不覆盖用户之后在该任务输入框里写的内容;
+                    // 撤回两层叠加层,空会话照实回到草稿区、标题回落到权威值。
+                    if (!isCurrentDataOwner()) return;
+                    restoreRemoteOptimisticDraft(remoteDraftKey, { ...recoveryFragment(), clientId });
+                    remoteProjectsStore.clearPendingTitlePreview(remoteSessionId);
+                    remoteProjectsStore.clearPendingFirstSend(remoteSessionId);
+                  },
+                },
               ).catch((err: unknown) => {
-                log.warn('[draft send] remote first send threw; handing off to SessionView', err);
+                log.warn('[draft send] remote first send failed', err);
                 return false;
               });
               if (!isCurrentDataOwner() || !remoteProjectsStore.getCreationPreview(remoteSessionId)) return;
               if (accepted) {
                 remoteProjectsStore.clearCreationPreview(remoteSessionId);
+                if (!queuedForHost) clearSubmittedDraft();
                 opts?.onAccepted?.();
                 return;
               }
-              // 没受理(归属切换 / 会话已删等):撤回首条标记,退回下面的视图交接,与改动前行为一致。
-              remoteProjectsStore.clearPendingFirstSend(remoteSessionId);
+              failedPreview();
+              return;
             }
+            rememberRecoverableHandoff(remoteSessionId, 'message', message, currentBuiltInSkillIntent());
             setPending(remoteSessionId, {
               text: message,
               builtInSkillIntent: currentBuiltInSkillIntent(),
@@ -6518,6 +6550,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 ? { slashCommandRanges: opts.slashCommandRanges }
                 : {}),
             });
+            clearSubmittedDraft();
             opts?.onAccepted?.();
             const pendingPreview = remoteProjectsStore.getCreationPreview(remoteSessionId);
             if (pendingPreview) remoteProjectsStore.setCreationPreview({ ...pendingPreview, handedOff: true });
@@ -6639,23 +6672,13 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               },
             });
 
-            // navigate FIRST, 然后再清 draft store —— 避免用户看到 "draft 输入框清空
-            // 但还没跳走" 的中间帧。React 18 会把这一段 sync 调用 batch 到一次 commit
-            // 里, route change 在那次 commit 同时发生,旧的 draft route 直接被 unmount,
-            // 不会暴露 cleared 后的视觉状态。clearFiles 仍然在 React 提交 unmount cleanup
-            // 之前同步执行,所以 useAttachments 的 cleanup 不会把刚送出去的附件回写到 store。
-            // 推荐恢复独立的完整内容；普通发送保留原始富文本，供 worktree 失败时还原。
-            const preNavDraft = getComposerDraft(NEW_MAKER_DRAFT_KEY);
-            const preNavDraftDoc = opts?.recoveryDraftDoc ?? preNavDraft?.text ?? null;
-            const preNavBrowserComments = preNavDraft?.browserComments ?? [];
-            navigate(`/cc-agent/${newSession.id}`, { replace: true });
-            // clearDraftAndNotify (not bare clear): onSend returned false above
-            // so ChatInput never cleared its editor — without notifying it, the
-            // unmount cleanup would snapshot the stale text back under this key.
-            clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY);
-            attachmentState.clearFiles();
-            setAlternateModel(null);
-            resetDraftWorkspaceAfterSend();
+            // Open the worktree preview immediately, but keep the source draft
+            // until the new task accepts the message or owns its recovery.
+            const preNavDraftDoc = opts?.recoveryDraftDoc ?? sourceDraft?.text ?? null;
+            const preNavBrowserComments = sourceDraft?.browserComments ?? [];
+            if (isCurrentDataOwner() && submittingPage !== null && activeDraftPage.current === submittingPage) {
+              navigate(`/cc-agent/${newSession.id}`, { replace: true });
+            }
 
             void (async () => {
               // rehome 必须先于 worktreeCreate:失败分支的 restoreFirstMessageDraft
@@ -6675,6 +6698,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   attachments: excludeCommentScreenshots(rehomedFiles, rehomedComments),
                   browserComments: rehomedComments,
                 });
+                clearSubmittedDraft();
                 // 第一条消息退回草稿 = 它没被交出去,也就永远不会有权威标题回流。
                 // 不撤回的话标题预览会一直盖着 DB 里的哨兵(每次全量刷新后重新盖上),
                 // 会话永久显示一句**没发出去**的话(PR #1031 review P1)。
@@ -6867,6 +6891,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   },
                 );
                 if (accepted) {
+                  clearSubmittedDraft();
                   opts?.onAccepted?.();
                   writePluginRouteNote(newSession.id);
                   void dispatchDeferredUiAssignment(newSession.id, deferredUiAssignment).catch(
@@ -6988,13 +7013,14 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           // URL。必须在发出首条之前,否则消息里还是草稿命名空间。
           const rehydratedFiles = await rehomeDraftAttachments(files, newSession.id);
           const sendWorkingDir = workingDir ?? newSession.workingDir;
-          const preNavDraft = getComposerDraft(NEW_MAKER_DRAFT_KEY);
+          const preNavDraft = sourceDraft;
           const preNavDraftDoc = opts?.recoveryDraftDoc ?? preNavDraft?.text ?? null;
           const preNavBrowserComments = rewriteBrowserCommentsFromRehomedFiles(
             preNavDraft?.browserComments,
             rehydratedFiles,
           );
           const restoreFirstMessageDraft = () => {
+            if (!isCurrentDataOwner()) return;
             // FIFO 插回失败的首条,不覆盖用户在等待期间已经写进新任务输入框的内容。
             restoreRemoteOptimisticDraft(newSession.id, {
               clientId: `local-first:${newSession.id}`,
@@ -7003,10 +7029,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               attachments: excludeCommentScreenshots(rehydratedFiles, preNavBrowserComments),
               browserComments: preNavBrowserComments,
             });
+            clearSubmittedDraft();
             emitAutoTitlePreviewCleared(newSession.id);
             clearSessionStarting(newSession.id);
           };
           const navigateToSession = () => {
+            if (!isCurrentDataOwner() || submittingPage === null || activeDraftPage.current !== submittingPage) return;
             navigate(orcaNavTarget ?? `/cc-agent/${newSession.id}`, {
               replace: true,
               // 新任务已发布到侧栏；同步提交详情，避免默认 transition 继续显示首页。
@@ -7016,22 +7044,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 : undefined,
             });
           };
-          const handOffDraftToSession = () => {
-            // 用 clearDraftAndNotify:上面 onSend return false,ChatInput 没清自己的
-            // 编辑器,这里必须通知它同步清空,否则 navigate 卸载时 ChatInput 的兜底
-            // effect 会把残留文本写回 NEW_MAKER_DRAFT_KEY,撤销这次 clear。
-            clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY);
-            attachmentState.clearFiles();
-            setAlternateModel(null);
-            resetDraftWorkspaceAfterSend();
-          };
-
           // 本机首条消息在草稿路由发出,不把发送绑在 SessionView hydrate 上。
           // sendMessage 同步推入 store 后再 navigate,切走只换画面、不撤发送。
           if (!sendWorkingDir) {
             log.error('[draft send] created session missing workingDir');
             restoreFirstMessageDraft();
-            handOffDraftToSession();
             navigateToSession();
             return;
           }
@@ -7067,7 +7084,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               });
               // 模型在建任务时已定，交接给会话页发送也要写说明行(说明行自己等首条消息落库)。
               writePluginRouteNote(newSession.id);
-              handOffDraftToSession();
+              rememberRecoverableHandoff(newSession.id, 'message', message, currentBuiltInSkillIntent());
+              clearSubmittedDraft();
               navigateToSession();
               return;
             }
@@ -7108,11 +7126,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   : {}),
               },
             );
-            handOffDraftToSession();
             navigateToSession();
             void sendPromise.then(
               (accepted) => {
+                if (!isCurrentDataOwner()) return;
                 if (accepted) {
+                  clearSubmittedDraft();
                   opts?.onAccepted?.();
                   writePluginRouteNote(newSession.id);
                   void dispatchDeferredUiAssignment(newSession.id, deferredUiAssignment).catch(
@@ -7136,7 +7155,6 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           } catch (err) {
             log.error('[draft send]', err);
             restoreFirstMessageDraft();
-            handOffDraftToSession();
             navigateToSession();
           }
         } catch (err) {

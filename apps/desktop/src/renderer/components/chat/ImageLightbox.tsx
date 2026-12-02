@@ -96,6 +96,8 @@ import {
 import { AnnotationStrokesSvg, type AnnotationDraftPathRefs } from './AnnotationStrokesSvg';
 import { useOptionalConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { getDraft, saveDraft } from '@/lib/composerDraftStore';
+import { sessionComposerDraftKey } from '@/lib/sessionComposerDraftKey';
+import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -1333,6 +1335,7 @@ function ImageLightboxContent({
    */
   async function handleSendToChat(afterSave = handleClose): Promise<void> {
     if (!chatSessionId) return;
+    const draftKey = sessionComposerDraftKey(chatSessionId, getStickySessionDeviceId(chatSessionId));
     setMenuPos(null);
     try {
       const strokes = strokesRef.current;
@@ -1444,9 +1447,9 @@ function ImageLightboxContent({
       ) {
         attached = { ...attached, baseAnnotated: true };
       }
-      const existing = getDraft(chatSessionId);
+      const existing = getDraft(draftKey);
       saveDraft(
-        chatSessionId,
+        draftKey,
         {
           text: existing?.text ?? null,
           attachments: [...(existing?.attachments ?? []), attached],

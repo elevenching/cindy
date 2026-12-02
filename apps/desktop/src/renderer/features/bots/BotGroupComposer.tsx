@@ -65,9 +65,12 @@ import { resolveComposerEnterIntent, useComposerSendShortcutPreference } from '@
 import {
   areAttachedFileSnapshotsEqual,
   captureDraftDiscardToken,
+  captureDraftRecoveryScope,
   getDraft,
   isDraftDiscardTokenCurrent,
+  registerDraftFlush,
   saveDraft,
+  subscribeDraft,
   subscribeDraftContent,
 } from '@/lib/composerDraftStore';
 import type { AttachedFile } from '@/lib/fileTypes';
@@ -309,7 +312,7 @@ export function BotGroupComposer({
     editSource?: { groupId: string; clientId: string; revision: number } } | null>(
       savedEdit?.source.groupId === groupId
         ? { clientId: savedEdit.clientId, signature: savedEdit.signature, editSource: savedEdit.source,
-            enqueueOperationId: savedEdit.enqueueOperationId } : null);
+            enqueueOperationId: savedEdit.enqueueOperationId } : savedDraft?.botGroupSendAttempt ?? null);
   const [menuOpen, setMenuOpen] = useState(false);
   const textareaRef = useRef<BotGroupTextInput | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -343,6 +346,7 @@ export function BotGroupComposer({
     onTextChange: (value) => {
       // A 话题 reply is a new attempt as soon as its text changes (even if typed back the same).
       if (thread && threadAttempt && threadAttempt.text !== value.trim()) setBotGroupThreadReplyAttempt(draftKey, null);
+      textRef.current = value;
       setText(value);
     },
     members,
@@ -398,19 +402,23 @@ export function BotGroupComposer({
 
   // Keep the unsent text with the group (or 话题), like a task's composer draft.
   const discardTokenRef = useRef(captureDraftDiscardToken(draftKey));
+  const draftScope = useRef(captureDraftRecoveryScope(draftKey)).current;
   const trackedRef = useRef(mention.tracked);
   trackedRef.current = mention.tracked;
   const persistDraft = useRef((value: string, tracked = trackedRef.current) => {
     if (!isDraftDiscardTokenCurrent(discardTokenRef.current)) return;
-    const existing = getDraft(draftKey);
+    const existing = draftScope.get();
     if (!existing && !value) return;
-    saveDraft(
-      draftKey,
+    const attempt = groupAttemptRef.current;
+    draftScope.save(
       { ...existing, attachments: existing?.attachments ?? [], text: value ? botGroupDraftDoc(value) : null,
         botGroupMentions: !thread && value && tracked.length ? tracked : undefined,
-        botGroupEdit: groupAttemptRef.current?.editSource
-          ? { source: groupAttemptRef.current.editSource, signature: groupAttemptRef.current.signature,
-              clientId: groupAttemptRef.current.clientId, enqueueOperationId: groupAttemptRef.current.enqueueOperationId } : undefined },
+        botGroupEdit: attempt?.editSource
+          ? { source: attempt.editSource, signature: attempt.signature,
+              clientId: attempt.clientId, enqueueOperationId: attempt.enqueueOperationId } : undefined,
+        botGroupSendAttempt: !attempt?.editSource && attempt?.enqueueOperationId
+          ? { clientId: attempt.clientId, signature: attempt.signature, enqueueOperationId: attempt.enqueueOperationId }
+          : undefined },
       { silent: true },
     );
   }).current;
@@ -418,15 +426,33 @@ export function BotGroupComposer({
     if (thread) return;
     const owner = getDataOwnerGeneration();
     return subscribeDraftContent(draftKey, () => {
-      if (isDataOwnerGenerationCurrent(owner) && groupAttemptRef.current?.editSource
-        && !getDraft(draftKey)?.botGroupEdit) groupAttemptRef.current = null;
+      if (!isDataOwnerGenerationCurrent(owner)) return;
+      const attempt = groupAttemptRef.current;
+      const saved = getDraft(draftKey);
+      if (attempt?.editSource ? !saved?.botGroupEdit : attempt?.enqueueOperationId && !saved?.botGroupSendAttempt) {
+        groupAttemptRef.current = null;
+      }
     });
   }, [draftKey, thread]);
   useEffect(() => {
     const timer = window.setTimeout(() => persistDraft(text), DRAFT_SAVE_DELAY_MS);
     return () => window.clearTimeout(timer);
   }, [persistDraft, text, mention.tracked]);
-  useEffect(() => () => persistDraft(textRef.current), [persistDraft]);
+  useEffect(() => {
+    const flush = () => persistDraft(textRef.current);
+    const unregister = registerDraftFlush(draftKey, flush);
+    return () => { unregister(); flush(); };
+  }, [draftKey, persistDraft]);
+  useEffect(() => thread ? undefined : subscribeDraft(draftKey, (change) => {
+    if (change !== 'clear') return;
+    textRef.current = '';
+    setText('');
+    mention.reset();
+    setDivision(false);
+    divisionRef.current = false;
+    quoteRef.current = null;
+    onQuoteChangeRef.current?.(null);
+  }), [draftKey, thread, mention.reset]);
 
   // Auto-grow; the CSS max height caps it and turns on scrolling. A width change (window
   // resize, the 话题 panel opening) rewraps the text, so the height is fitted again then.
@@ -603,25 +629,34 @@ export function BotGroupComposer({
     // Retain the exact operation on an unknown/failed enqueue. A later retry is not a new send.
     groupAttemptRef.current = attempt;
     const owner = getDataOwnerGeneration();
+    persistDraft(text, tracked);
+    const submittedDraft = draftScope.get();
     const revision = inputVersion.current.revision;
     sendingRef.current = true; setSending(true);
-    try { const saved = enqueueBotGroupSend({
-      input: { ...fields, clientId },
-      signature,
-      draft: text,
-      tracked,
-      quote: sentQuote,
-      files,
-      attachmentScope,
-      enqueueOperationId: attempt.enqueueOperationId,
-      ...(attempt.editSource ? { editSource: attempt.editSource } : {}),
-    });
+    try {
+      const saved = enqueueBotGroupSend({
+        input: { ...fields, clientId },
+        signature,
+        draft: text,
+        tracked,
+        quote: sentQuote,
+        files,
+        attachmentScope,
+        enqueueOperationId: attempt.enqueueOperationId,
+        ...(attempt.editSource ? { editSource: attempt.editSource } : {}),
+      });
+      // The legacy in-memory queue takes ownership on the same call stack;
+      // coordinated persistence must return its acceptance receipt first.
       if (botGroupApi()?.botGroupOutboxCommand || botGroupApi()?.botGroupOutbox) await saved;
       else void saved.catch(() => undefined);
     } catch {
       toast.error(t('bots.groupChat.composer.sendFailed'));
       return;
     } finally { sendingRef.current = false; setSending(false); }
+    // A remounted group may have edited this slot while Main was accepting.
+    // Flush that editor and consume only the submitted snapshot.
+    const cleared = inputVersion.current.revision === revision
+      && submittedDraft !== undefined && draftScope.clearIfCurrent(submittedDraft);
     // The quote is part of the message now. Clear it by identity so a quote picked while
     // main was saving survives, and so it leaves the saved draft even if this page is gone.
     if (sentQuote) {
@@ -629,6 +664,10 @@ export function BotGroupComposer({
       onQuoteAccepted?.(sentQuote);
     }
     if (groupAttemptRef.current === attempt) groupAttemptRef.current = null;
+    const savedAfterAcceptance = draftScope.get();
+    if (savedAfterAcceptance?.botGroupSendAttempt?.enqueueOperationId === attempt.enqueueOperationId) {
+      draftScope.save({ ...savedAfterAcceptance, botGroupSendAttempt: undefined }, { silent: true });
+    }
     // A remounted composer may already hold newer text. Consume only this edit's
     // metadata; its live subscriber also retires the restored attempt.
     if (attempt.editSource && isDataOwnerGenerationCurrent(owner)
@@ -641,8 +680,8 @@ export function BotGroupComposer({
       }
     }
     // A durable enqueue may return after another input/target/account has taken its place.
-    if (!isDataOwnerGenerationCurrent(owner) || !isDraftDiscardTokenCurrent(discardTokenRef.current)
-      || inputVersion.current.revision !== revision) return;
+    if (!cleared || !isDataOwnerGenerationCurrent(owner)
+      || !isDraftDiscardTokenCurrent(discardTokenRef.current)) return;
     // Main now owns this snapshot. Clearing the tray does not delete its files.
     textRef.current = '';
     setText('');

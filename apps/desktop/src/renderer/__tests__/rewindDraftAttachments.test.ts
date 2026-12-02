@@ -166,7 +166,7 @@ describe('rewind draft attachment wiring', () => {
     expect(userMessageSrc).toMatch(/probe\.imagesForDraft\(\)/);
     expect(userMessageSrc).not.toMatch(/dropMissingAnnotationSources\([^)]*\)\.then/);
     expect(userMessageSrc).toMatch(
-      /saveComposerDraft\(sessionId,\s*\{\s*text:\s*draftText,\s*attachments:\s*draftAttachments/s,
+      /saveComposerDraft\(sessionComposerDraftKey\(sessionId, remoteDeviceId\),\s*\{\s*text:\s*draftText,\s*attachments:\s*draftAttachments/s,
     );
   });
 

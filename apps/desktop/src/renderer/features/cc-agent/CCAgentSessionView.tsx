@@ -442,6 +442,7 @@ import {
   type BuiltInSkillDraftIntent,
 } from '@/lib/composerDraftStore';
 import { setLastWorkingDir } from '@/state/lastWorkingDir';
+import { sessionComposerDraftKey } from '@/lib/sessionComposerDraftKey';
 import { consumeComposerMentionDrop, isComposerAttachmentDrag } from '@/lib/composerDrop';
 import { hasSplitGroupSessionType } from './splitGroupDnd';
 import { splitGroupStore } from './splitGroupStore';
@@ -1786,7 +1787,15 @@ function CCAgentSessionContent({
     edit: QueueComposerEditState;
     files: readonly AttachedFile[];
   } | null>(null);
-  const composerDraftKey = activeQueueComposerEdit?.draftKey ?? draftKeyProp ?? sessionId;
+  const composerRouteDeviceId = !sessionIdProp && navigationMode === 'route-owner'
+    ? new URLSearchParams(location.search).get('device')
+    : null;
+  const sessionDraftKey = sessionId
+    ? sessionComposerDraftKey(sessionId,
+        composerRouteDeviceId === 'local' ? null
+          : composerRouteDeviceId ?? sessionSnapshotProp?.deviceLinkDeviceId ?? rightSidebarDeviceLinkDeviceId)
+    : undefined;
+  const composerDraftKey = activeQueueComposerEdit?.draftKey ?? draftKeyProp ?? sessionDraftKey;
   const attachmentState = useAttachments(confirmedSessionId ?? sidebarTargetSessionId ?? sessionId, composerDraftKey);
   const queueComposerEditAttachmentsRef = useRef<readonly AttachedFile[]>([]);
   queueComposerEditAttachmentsRef.current = attachmentState.attachments;
@@ -4975,6 +4984,7 @@ function CCAgentSessionContent({
         pastedTextRanges?: PastedTextRange[];
         slashCommandRanges?: SlashCommandRange[];
         onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => void;
+        onRemoteOptimisticDraftQueued?: () => () => void;
         onDeferredAccepted?: () => void;
         annotationBurnFailure?: 'abort';
       },
@@ -5356,7 +5366,7 @@ function CCAgentSessionContent({
       // ④ Execute send — effort + permissionMode came straight from ChatInput (fresh value)
       let rebalanceClientId: string | undefined;
       // 伙伴私聊引用回复:点发送时的待发引用随这条消息一起落库,送出后从输入框上方撤下。
-      const replyQuote = botChatIdentity && !opts?.independent ? getPendingBotReplyQuote(sessionId) : null;
+      const replyQuote = botChatIdentity && !opts?.independent ? getPendingBotReplyQuote(sessionDraftKey) : null;
       const callerBeforeEnqueue = opts?.beforeEnqueue;
       const sendOptions = {
         ...(replyQuote ? { replyQuote } : {}),
@@ -5381,6 +5391,9 @@ function CCAgentSessionContent({
         ...(opts?.onRemoteOptimisticFailure
           ? { onRemoteOptimisticFailure: opts.onRemoteOptimisticFailure }
           : {}),
+        ...(opts?.onRemoteOptimisticDraftQueued
+          ? { onRemoteOptimisticDraftQueued: opts.onRemoteOptimisticDraftQueued }
+          : {}),
         ...(opts?.onDeferredAccepted ? { onDeferredAccepted: opts.onDeferredAccepted } : {}),
         // 输入框在返回 false 时会原样恢复草稿:标注烧录失败可安全中止(见 SendMessageOpts)。
         ...(opts?.annotationBurnFailure
@@ -5400,7 +5413,7 @@ function CCAgentSessionContent({
           mentions,
           sendOptions,
         );
-        if (accepted && sessionId && replyQuote) clearSentBotReplyQuote(sessionId, replyQuote);
+        if (accepted && sessionDraftKey && replyQuote) clearSentBotReplyQuote(sessionDraftKey, replyQuote);
         if (accepted && sessionId) {
           void dispatchDeferredUiAssignment(sessionId, undefined).catch((err) => {
             log.error('recover deferred Worker assignment after user message failed', err);
@@ -5421,7 +5434,7 @@ function CCAgentSessionContent({
         mentions,
         sendOptions,
       );
-      if (accepted && sessionId && replyQuote) clearSentBotReplyQuote(sessionId, replyQuote);
+      if (accepted && sessionDraftKey && replyQuote) clearSentBotReplyQuote(sessionDraftKey, replyQuote);
       if (accepted && sessionId) {
         void dispatchDeferredUiAssignment(sessionId, undefined).catch((err) => {
           log.error('recover deferred Worker assignment after user message failed', err);
@@ -5463,6 +5476,7 @@ function CCAgentSessionContent({
       botChatIdentity,
       awaitingSessionCreation,
       composerDraftKey,
+      sessionDraftKey,
       creationFailed,
       onPendingSendStateChange,
     ],
@@ -5951,19 +5965,19 @@ function CCAgentSessionContent({
   const handoffRestoredRef = useRef<string | null>(null);
   const restoreRecoverableHandoff = useCallback(
     (kind: RecoverableHandoffKind) => {
-      if (!sessionId) return;
-      const restoreKey = `${sessionId}:${kind}`;
+      if (!sessionId || !sessionDraftKey) return;
+      const restoreKey = `${sessionDraftKey}:${kind}`;
       if (handoffRestoredRef.current === restoreKey) return;
       // 输入框已经有内容时不动它:用户自己敲的东西优先级永远高于恢复。
       // 此时**不取走**副本,留给下一次输入框为空时再回填 —— 宁可晚一点恢复,
       // 也不能为了恢复把用户正在写的东西覆盖掉。
-      if (getComposerDraftPresence(sessionId)) return;
+      if (getComposerDraftPresence(sessionDraftKey)) return;
       const payload = takeRecoverableHandoffPayload(sessionId, kind);
       if (payload === null) return;
       handoffRestoredRef.current = restoreKey;
       // 非 silent:挂载中的 ChatInput 要靠这次 notify 把正文 setContent 进编辑器
       // (与 rewind / fork 预填同一条既有通道)。
-      saveComposerDraft(sessionId, {
+      saveComposerDraft(sessionDraftKey, {
         text: plainTextToTiptapDoc(payload.text),
         attachments: [],
         builtInSkillIntent: payload.builtInSkillIntent,
@@ -5974,7 +5988,7 @@ function CCAgentSessionContent({
           : t('newChat.collaboration.handoffRecoveredMessage'),
       );
     },
-    [sessionId, t],
+    [sessionId, sessionDraftKey, t],
   );
 
   // delayed-create:device-link 远程草稿的协同 / 斜杠命令首条,以及本机斜杠命令首条(含 Pi 空白
@@ -5983,7 +5997,7 @@ function CCAgentSessionContent({
   // StrictMode 双 mount / 重渲染时重复发送。
   const pendingConsumedRef = useRef(false);
   useEffect(() => {
-    if (awaitingCreation || creationPreview?.dispatching || !sessionId || !historyLoaded || !session) return;
+    if (awaitingCreation || creationPreview?.dispatching || !sessionId || !sessionDraftKey || !historyLoaded || !session) return;
     const workingDir = session.workingDir;
     if (!workingDir) return;
     if (pendingConsumedRef.current) return;
@@ -6018,7 +6032,7 @@ function CCAgentSessionContent({
       if (holdComposer) setRemoteHandoffPreparing(true);
       const restoreBuiltInHandoff = async () => {
         if (!pending.builtInSkillIntent || !isDataOwnerGenerationCurrent(handoffOwner)) return;
-        restoreRemoteOptimisticDraft(sessionId, {
+        restoreRemoteOptimisticDraft(sessionDraftKey, {
           clientId: `pending-built-in:${pending.createdAt}`,
           text: plainTextToTiptapDoc(pending.text),
           builtInSkillIntent: pending.builtInSkillIntent,
@@ -6065,7 +6079,7 @@ function CCAgentSessionContent({
             // 一起放回新会话输入框。复用失败发送的 FIFO 恢复器，避免覆盖用户在
             // IPC 等待期间已经输入的新内容。恢复成功后 composer/draft 已成为新的
             // 可靠归宿，旧交接副本必须消费，避免下次空输入框再次恢复过期命令。
-            restoreRemoteOptimisticDraft(sessionId, {
+            restoreRemoteOptimisticDraft(sessionDraftKey, {
               clientId: `pending-review:${pending.createdAt}`,
               text: plainTextToTiptapDoc(pending.text),
               builtInSkillIntent: pending.builtInSkillIntent,
@@ -6179,6 +6193,7 @@ function CCAgentSessionContent({
     sendMessage,
     session,
     sessionId,
+    sessionDraftKey,
   ]);
 
   // 远程草稿「新建目标」交接:draft route 只建会话 + 登记 pendingGoal,goal 首轮
@@ -6453,7 +6468,7 @@ function CCAgentSessionContent({
     () => ({ owner: botQuoteOwnerName, companion: botQuoteCompanionName }),
     [botQuoteOwnerName, botQuoteCompanionName],
   );
-  const pendingReplyQuote = usePendingBotReplyQuote(botChatIdentity && !readOnly ? sessionId : null);
+  const pendingReplyQuote = usePendingBotReplyQuote(botChatIdentity && !readOnly ? sessionDraftKey : null);
   const botChatQuote = useMemo<BotChatQuoteValue | null>(() => botChatIdentity && sessionId ? {
     sessionId,
     names: botQuoteNames,
@@ -6468,9 +6483,9 @@ function CCAgentSessionContent({
       return false;
     },
     showReplyTargets: showBotReplyTargets,
-    quote: (quote) => { if (!readOnly) setPendingBotReplyQuote(sessionId, quote); },
+    quote: (quote) => { if (!readOnly && sessionDraftKey) setPendingBotReplyQuote(sessionDraftKey, quote); },
     locate: (clientId) => requestChatTaskFocus(sessionId, clientId),
-  } : null, [botChatIdentity, botQuoteNames, getQuoteMessage, readOnly, sessionId, showBotReplyTargets]);
+  } : null, [botChatIdentity, botQuoteNames, getQuoteMessage, readOnly, sessionDraftKey, sessionId, showBotReplyTargets]);
   const openVoiceTask = useCallback((clientId: string) => {
     if (sessionId) requestChatTaskFocus(sessionId, clientId);
   }, [sessionId]);
@@ -6799,7 +6814,7 @@ function CCAgentSessionContent({
       </>}
       key={sessionId}
       sessionId={sessionId}
-      quoteDraftKey={draftKeyProp ? composerDraftKey : undefined}
+      quoteDraftKey={composerDraftKey}
       sessionTitle={session?.title ?? null}
       // 透传 agentKind 让 UserMessage 能按 capabilities.fork / rewind 决定
       // 消息下方 Fork / Rewind icon 的显示 (Codex rewind=false → 隐藏)。
@@ -7035,7 +7050,7 @@ function CCAgentSessionContent({
           // main 验归属后图片落图片附件、视频落路径引用的 file 附件(托盘可见)。
           const ghostMediaUri = getGhostMediaHandoverFromDataTransfer(e.dataTransfer);
           if (ghostMediaUri) {
-            if (sessionId) void attachGhostMediaToSession(ghostMediaUri, sessionId, t);
+            if (sessionId) void attachGhostMediaToSession(ghostMediaUri, sessionId, t, composerDraftKey);
             return;
           }
           const attachDroppedItems = (items: Pick<DroppedFileItems, 'files' | 'directories'>) => {
@@ -7501,8 +7516,8 @@ function CCAgentSessionContent({
                       sessionId={session.id}
                       messageId={cindyMakeRecoveryId}
                     />
-                  ) : pendingReplyQuote && sessionId ? (
-                    <BotChatQuoteComposerPreview sessionId={sessionId} quote={pendingReplyQuote}
+                  ) : pendingReplyQuote && sessionDraftKey ? (
+                    <BotChatQuoteComposerPreview composerKey={sessionDraftKey} quote={pendingReplyQuote}
                       getMessage={getQuoteMessage} names={botQuoteNames} />
                   ) : remoteMakeCards.handlesSession ? <SessionResourceCards state={remoteMakeCards} /> : undefined}
                   // Picking 「回复」 brings the caret here, ready to type the reply.

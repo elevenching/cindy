@@ -26,6 +26,7 @@ import { cn } from '@/lib/utils';
 import type { Session } from '@/lib/ccAgent.types';
 import { isOrcaLeadSession } from '@/lib/orcaSessionIdentity';
 import { useComposerDraftPresence } from '@/hooks/useComposerDraftPresence';
+import { sessionComposerDraftKey } from '@/lib/sessionComposerDraftKey';
 import { useSessionPausedQueue } from '@/hooks/useSessionPausedQueue';
 import { useGhostSessionBusy } from '@/cindy-brain/ghostSessionActivityStore';
 import { useSessionAttentionKind } from '@/lib/sessionAttentionStore';
@@ -257,7 +258,7 @@ export function SessionStatusIcon({
         ? 'awaiting'
         : 'done');
   // 有"未发送内容"(输入框草稿 或 被暂停的待发队列)且当前未选中 → 右下铅笔提示。
-  const hasDraft = useComposerDraftPresence(session.id);
+  const hasDraft = useComposerDraftPresence(sessionComposerDraftKey(session.id, session.deviceLinkDeviceId));
   const hasPausedQueue = useSessionPausedQueue(session.id);
   const showDraftIndicator = (hasDraft || hasPausedQueue) && !isActive;
   const draftIndicatorLabel = hasDraft
