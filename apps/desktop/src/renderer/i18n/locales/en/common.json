@@ -15620,6 +15620,15 @@
       "sendBlocked": "Source disconnected — switch or reconnect a source to send"
     },
     "sendButton": {
+      "parallel": "Send independently",
+      "parallelInputUnsupported": "Independent sends currently support plain text and a chat reply quote in a local buddy chat.",
+      "parallelSendFailed": "The independent send was not accepted. Check that the current buddy model supports isolated execution.",
+      "parallelStatus": {
+        "accepted": "Independent reply in progress",
+        "completed": "Independent reply completed",
+        "failed": "Independent reply failed",
+        "interrupted": "Independent reply unconfirmed"
+      },
       "send": "Send message",
       "queue": "Queue message",
       "stop": "Stop generating",

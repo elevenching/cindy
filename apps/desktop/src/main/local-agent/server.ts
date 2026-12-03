@@ -40,7 +40,9 @@ export interface LocalAgentOpen {
   mcpName: string;
   legacyRuntime: boolean;
   cwd: string;
-  model: LocalAgentModel;
+  model: Omit<LocalAgentModel, 'engine'> & { engine: LocalAgentModel['engine'] | 'acp' };
+  /** Host-owned, absent on the application RPC. */
+  hostOwned?: true;
   effort?: string;
   instructions?: string;
   access: 'none' | 'full';
@@ -82,8 +84,16 @@ interface Pair {
   approval?: Promise<void>;
   consent?: AbortController;
 }
+/** Main-only caller. It has no application grant or RPC session identity. */
+export interface HostToolRun {
+  signal: AbortSignal;
+  emit(event: unknown): void;
+  invoke(name: string, args: Record<string, unknown>): Promise<unknown>;
+}
+
 interface Run {
   owner: string;
+  host?: HostToolRun;
   runtime?: LocalAgentRuntime;
   touched: number;
   seq: number;
@@ -690,6 +700,65 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
     })();
     return pair.approval;
   };
+
+  const authorizedTools = (run: Run) => run.host
+    ? Boolean(deps.scope()) && !run.host.signal.aborted
+    : grants.some(g => g.id === run.owner && g.scope === deps.scope());
+
+  async function openHostRun(
+    input: Omit<LocalAgentOpen, 'access' | 'legacyRuntime' | 'resume' | 'visibleSession' | 'hostOwned'>,
+    host: HostToolRun,
+  ): Promise<LocalAgentRuntime> {
+    host.signal.throwIfAborted();
+    if (closing || !deps.scope() || runs.size >= MAX_RUNS) {
+      throw new LocalAgentError('SESSION_UNAVAILABLE', 'Cindy cannot start a host-owned run.');
+    }
+    // A random, separate identity prevents the application RPC from finding
+    // this run. Only the scoped model tool connection gets its bearer token.
+    const id = token();
+    const run: Run = {
+      owner: '', host, touched: Date.now(), seq: 0, events: [], bytes: 0,
+      waiters: new Set(), closed: false, tools: input.tools, mcpToken: token(), pending: new Map(),
+    };
+    runs.set(id, run);
+    const close = () => closeRun(id, run);
+    const abort = () => { void close().catch(() => deps.warn('RUNTIME_CLOSE_UNCONFIRMED')); };
+    host.signal.addEventListener('abort', abort, { once: true });
+    try {
+      run.opening = deps.open({ ...input, access: 'none', legacyRuntime: false, hostOwned: true }, {
+        url: `${base}/mcp/${id}`,
+        token: run.mcpToken,
+        emit: event => {
+          if (!run.closed && runs.get(id) === run && authorizedTools(run)) host.emit(event);
+        },
+      });
+      const runtime = await run.opening;
+      if (run.closed || !authorizedTools(run)) {
+        throw new LocalAgentError('SESSION_UNAVAILABLE', 'The host-owned run has ended.');
+      }
+      run.runtime = runtime;
+      return {
+        get id() { return runtime.id; },
+        get resumed() { return runtime.resumed; },
+        call: (method, params) => {
+          host.signal.throwIfAborted();
+          if (run.closed || !authorizedTools(run)) {
+            throw new LocalAgentError('SESSION_UNAVAILABLE', 'The host-owned run has ended.');
+          }
+          run.touched = Date.now();
+          return runtime.call(method, params);
+        },
+        close: async () => {
+          host.signal.removeEventListener('abort', abort);
+          await close();
+        },
+      };
+    } catch (error) {
+      host.signal.removeEventListener('abort', abort);
+      await close();
+      throw error;
+    }
+  }
   const server = createServer(async (req, res) => {
     try {
       if (closing) throw new LocalAgentError('SESSION_UNAVAILABLE', '本机应用连接已关闭。');
@@ -718,13 +787,15 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
         return;
       }
       if (req.method === 'POST' && req.url?.startsWith('/mcp/')) {
-        const id = req.url.slice(5);
+        const [id, suffix, ...unexpected] = req.url.slice(5).split('/');
         const run = runs.get(id);
+        const empty = suffix === 'empty' && Boolean(run?.host) && unexpected.length === 0;
         if (
           !run ||
+          (suffix !== undefined && !empty) ||
           run.closed ||
           !equal(req.headers.authorization ?? '', `Bearer ${run.mcpToken}`) ||
-          !grants.some((g) => g.id === run.owner && g.scope === deps.scope())
+          !authorizedTools(run)
         )
           throw new LocalAgentError('UNAUTHORIZED', '工具连接已失效。');
         const rpc = await body(req);
@@ -732,7 +803,7 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
         if (
           run.closed ||
           runs.get(id) !== run ||
-          !grants.some((g) => g.id === run.owner && g.scope === deps.scope())
+          !authorizedTools(run)
         ) {
           throw new LocalAgentError('UNAUTHORIZED', '工具连接已失效。');
         }
@@ -750,7 +821,7 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
           };
         else if (method === 'tools/list')
           result = {
-            tools: run.tools.map((t) => ({
+            tools: (empty ? [] : run.tools).map((t) => ({
               name: t.name,
               description: t.description,
               inputSchema: t.parameters,
@@ -760,10 +831,19 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
         else if (method === 'tools/call') {
           const params = record(rpc.params);
           const name = text(params.name, 64);
-          if (!run.tools.some((t) => t.name === name))
+          if (empty || !run.tools.some((t) => t.name === name))
             throw new LocalAgentError('TOOL_UNAVAILABLE', '未登记此宿主工具。');
           if (run.pending.size >= 64) throw new LocalAgentError('BUSY', '等待中的宿主工具过多。');
           const arguments_ = record(params.arguments ?? {});
+          if (run.host) {
+            const value = await run.host.invoke(name, arguments_);
+            if (run.closed || !authorizedTools(run)) {
+              throw new LocalAgentError('UNAUTHORIZED', '工具连接已失效。');
+            }
+            result = { content: [{ type: 'text', text: JSON.stringify(value) }] };
+            json(res, 200, { jsonrpc: '2.0', id: rpc.id, result });
+            return;
+          }
           const callId = token();
           result = await new Promise((resolve) => {
             const timer = setTimeout(() => {
@@ -949,7 +1029,7 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
       if (
         !run.closed &&
         (run.touched + RUN_IDLE < Date.now() ||
-          !grants.some((g) => g.id === run.owner && g.scope === deps.scope()))
+          !authorizedTools(run))
       )
         void closeRun(id).catch(() => {});
   }, 1000).unref();
@@ -957,6 +1037,7 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
     base,
     rpc: Object.freeze({ protocol: 1 as const, port: address.port, instance: instanceId }),
     discoveryFile,
+    openHostRun,
     connections: () =>
       grants
         .filter((g) => g.scope === deps.scope())
@@ -1002,7 +1083,7 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
       retired.clear();
       await Promise.all([
         persist(),
-        Promise.all([...runs.keys()].map((id) => closeRun(id))).then(() => lateClosed()),
+        Promise.all([...runs].filter(([, run]) => !run.host).map(([id]) => closeRun(id))).then(() => lateClosed()),
       ]);
       deps.changed?.();
     },

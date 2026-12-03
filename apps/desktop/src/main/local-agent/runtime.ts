@@ -230,6 +230,11 @@ export async function openLocalAgentRuntime(
   resolveRoute?: LocalAgentRouteResolver,
   trackLoad?: LocalAgentLoadTracker,
 ): Promise<LocalAgentRuntime> {
+  const engine = input.model.engine;
+  if (engine === 'acp' && (!input.hostOwned || input.access !== 'none' ||
+    input.resume || input.visibleSession || input.model[LOCAL_AGENT_ROUTE])) {
+    throw new LocalAgentError('UNSUPPORTED_ACCESS', 'This ACP session needs local host-only isolation.');
+  }
   let resumeBinding: ReturnType<typeof readLocalAgentResumeId>;
   try { resumeBinding = readLocalAgentResumeId(input.resume); }
   catch { throw new LocalAgentError('RESUME_UNAVAILABLE', 'Cindy 原会话无法恢复，请在调用应用中开始新的任务。'); }
@@ -327,20 +332,23 @@ export async function openLocalAgentRuntime(
       // A pre-group binding ran directly on its original source. Never assign
       // a new location to an existing native thread, including legacy bindings.
       ? Promise.resolve(resumeBinding.route ?? initialRoute)
-      : resolveRoute
-        ? resolveRoute({ ...initialRoute, sessionId, agentKind: input.model.engine, model: input.model.model })
+      : resolveRoute && engine !== 'acp'
+        ? resolveRoute({ ...initialRoute, sessionId, agentKind: engine, model: input.model.model })
         : Promise.resolve(initialRoute)).catch(remoteFailure);
     assertCurrent(expected);
+    if (input.hostOwned && route.agentDeviceId) {
+      throw new LocalAgentError('SESSION_UNAVAILABLE', 'A host-owned run requires a local execution provider.');
+    }
     executionRoute = route;
     const opts: StartSessionOptions = {
       sessionId,
-      workingDir: input.cwd,
+      workingDir: input.hostOwned ? temporary : input.cwd,
       providerId: route.providerId,
       model: input.model.model,
       effort: effort as StartSessionOptions['effort'],
       userPrompt: instructions,
       makerMemoryEnabled: false,
-      permissionMode: 'bypassPermissions',
+      permissionMode: engine === 'acp' ? 'ask' : 'bypassPermissions',
       resumeSessionId: resume,
       [LOCAL_AGENT_CLIENT]: {
         ...(route.agentDeviceId ? { agentDeviceId: route.agentDeviceId } : {}),
@@ -348,10 +356,13 @@ export async function openLocalAgentRuntime(
         url: bridge.url,
         token: bridge.token,
         hostToolsOnly: input.access === 'none',
+        ...(input.hostOwned && engine === 'acp' ? {
+          isolatedPluginEngine: { toolNames: input.tools.map(tool => tool.name), emptyUrl: bridge.url + '/empty' },
+        } : {}),
         mcpName: input.mcpName,
         ...(input.legacyRuntime && !input.model[LOCAL_AGENT_ROUTE]
           ? {}
-          : { storageDirectory: path.join(applicationDirectory, input.model.engine) }),
+          : { storageDirectory: path.join(input.hostOwned ? temporary : applicationDirectory, input.model.engine) }),
       },
       onInvalidResumeSession: async () => {
         resumed = false;
@@ -367,16 +378,16 @@ export async function openLocalAgentRuntime(
       : undefined;
     let next: Session;
     try {
-      next = visibleHost
+      next = visibleHost && engine !== 'acp'
         ? await visibleHost.open({
             ...opts,
             agentDeviceId: route.agentDeviceId,
             id: sessionId,
-            agentKind: input.model.engine,
+            agentKind: engine,
             title: input.visibleSession!.title,
             workspaceKind: 'dialogue',
           })
-        : await maker.startLocalAgentSession(input.model.engine, opts);
+        : await maker.startLocalAgentSession(engine, opts);
     } catch (error) {
       providerBinding?.release();
       return remoteFailure(error);

@@ -177,6 +177,14 @@ Chris：「私聊话题和群聊话题，要真的能把独立事件隔离到独
   1:1 房间）；私聊表情回应另做。实现见 `localDb/ipc/bots.ts`（`ensureBotDmThreadSession` /
   `listBotDmThreads`）、`maker-ipc/botDmThreadContext.ts` 与 renderer `features/bots/BotDmThread*`。
 
+### 本机伙伴私聊独立发送
+
+Desktop 本机主力电脑上的主人私聊可以通过输入框「独立发送」处理纯文本和消息引用。独立执行各用自己的模型会话，在同一主私聊保存原消息、状态与引用答复。明确引用仍在执行的独立事项时，追加进入该事项的队列。常规发送、排队与插话沿原输入入口。独立答复及派发回执按原输入引用，已落库的结果可进入后续对话上下文。
+
+独立轮复用伙伴当前模型及供应商。模型只能调用该轮的宿主项目工具，项目派发使用已有伙伴活动、派发模型设置与真实工作树，权限沿现有原生准入。项目受理与待核对回执直接回到发起消息，结果继续由伙伴核对后发布。支持隔离启动的 ACP 还须声明远程及访客工作区隔离并支持 HTTP MCP。失效账号、停用伙伴或被清除的请求不能继续派发。发送超时或退出后的未确认结果保留原记录，宿主不自动重放。其他电脑、手机、IM 和语音沿用各自入口。
+
+实现见 [并发执行](../../apps/desktop/src/main/maker-ipc/buddyParallelExecution.ts)、[伙伴活动](../../apps/desktop/src/main/maker-ipc/buddyActivity.ts)与[宿主工具桥](../../apps/desktop/src/main/local-agent/server.ts)。
+
 ### 私聊引用回复（2026-10-22）
 
 私聊复用群聊的引用回复（[伙伴群聊](bot-group-chat.md) §10「引用回复」）：

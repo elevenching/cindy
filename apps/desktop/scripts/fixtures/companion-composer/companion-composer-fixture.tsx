@@ -183,12 +183,13 @@ function Fixture() {
               chatMessage: { clientId: 'queued-header', role: 'user', content: '验收排队消息', isStreaming: false },
               createOpts: { workingDir: '/fixture' } } as QueuedMessage]} /> : undefined}
           isStreaming={running}
+          allowParallelBuddy={Boolean(ctx.data.parallelBuddy)}
           onStop={() => setRunning(false)}
           onQueueSteer={typeof ctx.data.followUp === 'string' ? async () => true : undefined}
           onStartVoiceConversation={() => setCallOpen(true)}
           voiceConversationActive={callOpen}
           onSend={async (text, _model, _effort, _permission, _files, _mentions, opts) => {
-            setSent(typeof ctx.data.followUp === 'string' ? `${opts?.deliveryMode}:${text}` : text);
+            setSent(opts?.parallelBuddy ? `parallel:${text}` : typeof ctx.data.followUp === 'string' ? `${opts?.deliveryMode}:${text}` : text);
             return true;
           }}
         />
@@ -278,6 +279,6 @@ void mountPage({
     else localStorage.removeItem('chat.sendShortcutPreference');
     (window as unknown as { __pluginActions: string[] }).__pluginActions = pluginActions;
     (window as unknown as { __pluginItemValues: string[] }).__pluginItemValues = pluginItemValues;
-    return <PluginUiProvider>{ctx.case === 'late-attachment' ? <CacheScenario /> : <Fixture />}</PluginUiProvider>;
+    return <PluginUiProvider enabled={ctx.case !== 'parallel-while-running'}>{ctx.case === 'late-attachment' ? <CacheScenario /> : <Fixture />}</PluginUiProvider>;
   },
 });

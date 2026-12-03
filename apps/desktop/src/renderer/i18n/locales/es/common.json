@@ -15748,6 +15748,15 @@
       "sendBlocked": "Fuente desconectada: cambia de fuente o vuelve a conectarla para enviar"
     },
     "sendButton": {
+      "parallel": "Enviar por separado",
+      "parallelInputUnsupported": "El envío independiente admite texto y citas de mensajes en el chat local con el amigo.",
+      "parallelSendFailed": "No se aceptó el envío independiente. Comprueba si el modelo actual admite la ejecución aislada.",
+      "parallelStatus": {
+        "accepted": "Respuesta independiente en curso",
+        "completed": "Respuesta independiente completada",
+        "failed": "Error en la respuesta independiente",
+        "interrupted": "Respuesta independiente sin confirmar"
+      },
       "send": "Enviar mensaje",
       "queue": "Poner mensaje en cola",
       "stop": "Detener generación",

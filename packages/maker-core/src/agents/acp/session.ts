@@ -275,6 +275,8 @@ export interface OpenAcpSessionOptions {
   libraryRoot?: string | null;
   /** Read-only `/review` sandbox; requires `init.permissionGate` and cannot be bypassed. */
   reviewMode?: boolean;
+  /** This one mounted MCP server may ask to call its allowlisted host tools. */
+  hostMcpTools?: { serverName: string; toolNames: readonly string[] };
   /** Validated read-only review grants (`cwd` + `reviewReadPaths`). */
   reviewReadGrants?: readonly ReviewReadGrant[];
   logger?: Logger;
@@ -518,8 +520,7 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
       clientCapabilities: {
         fs: { readTextFile: false, writeTextFile: false },
         terminal: false,
-        subagents: {},
-        elicitation: { form: {} },
+        ...(!opts.hostMcpTools ? { subagents: {}, elicitation: { form: {} } } : {}),
       },
       clientInfo: { name: opts.clientInfo.name, version: opts.clientInfo.version, ...(opts.clientInfo.title ? { title: opts.clientInfo.title } : {}) },
     }));
@@ -844,6 +845,7 @@ export class AcpSession {
   private readonly connection: AcpConnection;
   private readonly cwd: string;
   private readonly reviewMode: boolean;
+  private readonly hostMcpTools: OpenAcpSessionOptions['hostMcpTools'];
   private readonly reviewReadGrants: readonly ReviewReadGrant[];
   private extraDirs: string[];
   private readonly boundAdditionalDirs: string[];
@@ -958,6 +960,7 @@ export class AcpSession {
     this.imagePromptByteLimit = init.options.imagePromptByteLimit;
     this.cwd = init.options.cwd;
     this.reviewMode = init.options.reviewMode === true;
+    this.hostMcpTools = init.options.hostMcpTools;
     this.reviewReadGrants = this.reviewMode ? [...(init.options.reviewReadGrants ?? [])] : [];
     this.extraDirs = this.reviewMode ? [] : [...new Set((init.options.extraDirs ?? []).map((dir) => dir.trim()).filter(Boolean))];
     this.boundAdditionalDirs = this.reviewMode || !init.init.agentCapabilities.sessionCapabilities.additionalDirectories
@@ -1926,6 +1929,7 @@ export class AcpSession {
       return { outcome: await this.decidePermission(params, signal) };
     }
     if (method === ACP_ELICITATION_CREATE_METHOD) {
+      if (this.hostMcpTools) throw new AcpHandlerError(JSONRPC_INVALID_PARAMS, 'This session does not allow interactive requests');
       const belongsToSession = params.sessionId === this.id || this.subagents.get(params.sessionId) !== undefined;
       if (!belongsToSession || params.requestId !== undefined) {
         throw new AcpHandlerError(JSONRPC_INVALID_PARAMS, 'ACP question must belong to this session');
@@ -2660,6 +2664,15 @@ export class AcpSession {
     if (gate?.toolsDisabled) return selected(reject);
     const allowOnce = firstOfKind(options, ['allow_once']);
     const fields = normalizeToolCallFields(params.toolCall);
+    if (this.hostMcpTools) {
+      const target = fields && resolveAcpMcpApprovalTarget(fields, this.acceptedMcpServers);
+      const allowed = this.turn && params.sessionId === this.id && fields?.kind === 'other'
+        && target?.serverName === this.hostMcpTools.serverName
+        && this.hostMcpTools.toolNames.includes(target.toolName);
+      // The authenticated host endpoint rechecks the actual tool and owner
+      // provenance. Native tools and the empty compatibility port stay denied.
+      return selected(allowed ? allowOnce ?? reject : reject);
+    }
     if ((gate?.policy || this.reviewMode) && !fields) return selected(reject);
     const child = this.subagents.get(params.sessionId);
     // A relative path in a different child cwd cannot be authorized as a path in the root.

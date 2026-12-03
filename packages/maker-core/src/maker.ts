@@ -1763,12 +1763,15 @@ export class Maker {
   }
 
   /** A local application owns the transcript; supplier execution stays in Maker. */
-  async startLocalAgentSession(kind: AgentKind, opts: StartSessionOptions): Promise<Session> {
+  async startLocalAgentSession(kind: EngineKind, opts: StartSessionOptions): Promise<Session> {
     if (this.shutdownStarted) throw new Error('Maker is shutting down');
     if (!opts[LOCAL_AGENT_CLIENT] || opts.deviceHosted || opts.remoteHostId) {
       throw new Error('Local application sessions require a Main-process capability');
     }
     const deviceId = opts[LOCAL_AGENT_CLIENT]!.agentDeviceId;
+    if (kind === 'acp' && (deviceId || !opts[LOCAL_AGENT_CLIENT].hostToolsOnly || !opts[LOCAL_AGENT_CLIENT].isolatedPluginEngine)) {
+      throw new Error('Plugin execution requires the local host-owned isolation contract.');
+    }
     const agent = deviceId ? undefined : this.requireAgent(kind);
     if (deviceId && !this.startDeviceAgentSession) throw new Error('Remote agent execution is unavailable');
     const creation = (async () => {

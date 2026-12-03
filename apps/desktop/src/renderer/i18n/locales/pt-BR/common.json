@@ -15748,6 +15748,15 @@
       "sendBlocked": "Fonte desconectada — troque ou reconecte uma fonte para enviar"
     },
     "sendButton": {
+      "parallel": "Enviar separadamente",
+      "parallelInputUnsupported": "O envio independente aceita texto e citações na conversa local com o companheiro.",
+      "parallelSendFailed": "O envio independente não foi aceito. Verifique se o modelo atual oferece execução isolada.",
+      "parallelStatus": {
+        "accepted": "Resposta independente em andamento",
+        "completed": "Resposta independente concluída",
+        "failed": "Falha na resposta independente",
+        "interrupted": "Resposta independente não confirmada"
+      },
       "send": "Enviar mensagem",
       "queue": "Adicionar mensagem à fila",
       "stop": "Parar geração",

@@ -15563,6 +15563,15 @@
       "sendBlocked": "来源已断开，无法发送 — 请切换或重新连接来源"
     },
     "sendButton": {
+      "parallel": "独立发送",
+      "parallelInputUnsupported": "本机伙伴私聊的独立发送目前支持纯文本和消息引用。",
+      "parallelSendFailed": "独立发送未受理。请检查当前伙伴模型是否支持隔离执行。",
+      "parallelStatus": {
+        "accepted": "独立执行中",
+        "completed": "独立执行已完成",
+        "failed": "独立执行失败",
+        "interrupted": "独立执行结果待核对"
+      },
       "send": "发送消息",
       "queue": "排队发送",
       "stop": "停止生成",

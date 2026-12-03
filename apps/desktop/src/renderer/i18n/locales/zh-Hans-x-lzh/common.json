@@ -15563,6 +15563,15 @@
       "sendBlocked": "来源已断，不能遣 — 请切换或重连来源"
     },
     "sendButton": {
+      "parallel": "独发",
+      "parallelInputUnsupported": "本机伙伴私谈，独发可用文字及引语。",
+      "parallelSendFailed": "未受独发。请察伙伴之模型可否隔离运行。",
+      "parallelStatus": {
+        "accepted": "独行中",
+        "completed": "独行已毕",
+        "failed": "独行未成",
+        "interrupted": "独行之果待察"
+      },
       "send": "遣讯",
       "queue": "排队遣",
       "stop": "止生成",

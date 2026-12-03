@@ -29,6 +29,11 @@ export default {
     'src/renderer/voice-input/useVoiceInput': `import { useState, useRef } from 'react'; export function useVoiceInput(editor) { const [state, setState] = useState('idle'); const current = useRef(state); const update = value => { current.current = value; setState(value); }; return { state, getState: () => current.current, isListening: state === 'listening', isBusy: state !== 'idle', speakerFiltered: state === 'listening' && window.__uiPage.ctx.case === 'voice-speaker-filtered', draftText: '', start: () => { update('listening'); return true; }, stop: async () => { update('idle'); editor?.commands.setContent('<p>Dictated message</p>'); }, cancel: async () => update('idle') }; }`,
   },
   cases: {
+    'parallel-while-running': {
+      about: 'While a buddy is busy, the independent action sends the draft and leaves the queue default available',
+      data: { parallelBuddy: true, followUp: 'queue' },
+      viewport: { width: 360, height: 420 },
+    },
     'late-attachment': {
       about: 'A cache result from the unmounted composer restores its image without replacing fresh text inside the 120ms save window',
     },
@@ -86,6 +91,19 @@ export default {
     await page.locator('[contenteditable="true"]').waitFor();
   },
   async check(page, ui) {
+    if (ui.case === 'parallel-while-running') {
+      const editor = page.locator('[contenteditable="true"]');
+      await editor.fill('Independent follow-up');
+      const separate = page.getByRole('button', { name: await ui.t('newChat.sendButton.parallel'), exact: true });
+      await separate.waitFor();
+      await ui.capture('two-send-actions');
+      await separate.click();
+      await page.getByText('parallel:Independent follow-up', { exact: true }).waitFor();
+      await editor.fill('Wait for the main task');
+      await page.getByRole('button', { name: await ui.t('newChat.sendButton.queue'), exact: true }).click();
+      await page.getByText('queue:Wait for the main task', { exact: true }).waitFor();
+      return;
+    }
     if (ui.case === 'late-attachment') {
       await page.locator('input[type="file"]').setInputFiles({
         name: 'late.png', mimeType: 'image/png', buffer: Buffer.from('fixture-image-bytes'),

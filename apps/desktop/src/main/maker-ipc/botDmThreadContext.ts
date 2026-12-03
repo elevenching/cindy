@@ -1,8 +1,9 @@
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, desc, eq, gt, isNull, like, or, sql } from 'drizzle-orm';
 
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { privateMessageParts, type PrivateChatContext } from './privateChatContext.js';
-import { botSessionLinks, messages } from '../localDb/schema.js';
+import { botSessionLinks, messages, sessions } from '../localDb/schema.js';
+import { readParallelBuddyMeta, renderParallelBuddyContext } from '../../shared/buddyParallelDm.js';
 import { parseBotDmThreadRouteKey } from '../../shared/botDmThread.js';
 
 /** Long roots are cut here; the topic only needs to know what it is about. */
@@ -25,6 +26,32 @@ export async function readBotDmThreadContextNote(sessionId: string): Promise<Pri
     .from(botSessionLinks)
     .where(and(eq(botSessionLinks.sessionId, sessionId), isNull(botSessionLinks.archivedAt)))
     .limit(1);
+  if (link?.role === 'canonical') {
+    const [session] = await db.select({ clearedAt: sessions.clearedAt }).from(sessions)
+      .where(eq(sessions.id, sessionId)).limit(1);
+    if (!session) return null;
+    const replyTo = sql<string | null>`CASE WHEN json_valid(${messages.agentMeta})
+      THEN json_extract(${messages.agentMeta}, '$.replyToClientId') END`;
+    const rows = await db.select({
+      role: messages.role, content: messages.content, agentMeta: messages.agentMeta, clientId: messages.clientId, replyTo,
+    })
+      .from(messages).where(and(eq(messages.sessionId, sessionId), isNull(messages.rewindAt),
+        session.clearedAt === null ? undefined : gt(messages.createdAt, session.clearedAt),
+        or(like(messages.clientId, 'buddy-parallel:%'), like(messages.clientId, 'buddy-parallel-answer:%'),
+          like(messages.clientId, 'buddy-parallel-dispatch:%'), and(
+            like(messages.clientId, 'buddy-activity:result:%'),
+            sql`(${replyTo}) LIKE 'buddy-parallel:%'`,
+          ))))
+      .orderBy(desc(messages.createdAt), desc(messages.id)).limit(12);
+    const context = rows.reverse().flatMap(row => {
+      if (row.role === 'user' && readParallelBuddyMeta(row.agentMeta)?.state !== 'completed') return [];
+      if (row.role !== 'user' && row.role !== 'assistant') return [];
+      const parts = privateMessageParts(row.content, row.role);
+      return parts?.text ? [{ role: row.role, text: parts.text, id: row.clientId ?? undefined, replyTo: row.replyTo ?? undefined }] : [];
+    });
+    const text = renderParallelBuddyContext(context);
+    return text ? { owner, sourceSessionId: sessionId, imageUrls: [], text } : null;
+  }
   if (link?.role !== 'thread') return null;
   const root = parseBotDmThreadRouteKey(link.routeKey);
   if (!root) return null;

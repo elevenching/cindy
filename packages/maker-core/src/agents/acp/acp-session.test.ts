@@ -62,6 +62,7 @@ import { AcpUpdateTranslator } from './translator.js';
 import {
   AgentStartupCleanupPendingError,
   AgentStartupStoppedError,
+  LOCAL_AGENT_CLIENT,
   TurnPermissionPolicyUnsupportedError,
   type AgentSessionHandle,
   type SendOptions,
@@ -1323,6 +1324,36 @@ describe('AcpSession permissions', () => {
     if (asked) expect(seen[0]).toMatchObject({ kind: 'permission', toolUseId: 't9', toolName: 'Run npm test', input: { command: 'npm test' } });
   });
 
+  // The normal approval path below may allow native execution. The guest
+  // launch used by an isolated buddy must reject even an approving resolver.
+  it('denies native approval requests on a host-tool-only ACP run', async () => {
+    const agent = createFakeAgent({ agentCapabilities: { mcpCapabilities: { http: true } } });
+    const { session } = await open(agent, {
+      permissionMode: 'ask',
+      hostMcpTools: { serverName: 'buddy', toolNames: ['list_projects'] },
+      mcpServers: [{ type: 'http', name: 'buddy', url: 'http://127.0.0.1:9/mcp/run', headers: [] }],
+    });
+    const resolver = vi.fn(async () => ({ kind: 'permission', behavior: 'allow' } as const));
+    session.setInteractionResolver(resolver);
+    await session.send({ type: 'user', content: 'Run a task' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    expect(await agent.requestPermission({
+      toolCall: { toolCallId: 'write', title: 'Modify file', kind: 'edit', rawInput: { path: '/w/SOUL.md' } },
+      options: PERMISSION_OPTIONS,
+    })).toEqual({ outcome: { outcome: 'selected', optionId: 'no' } });
+    for (const [name, optionId] of [
+      ['mcp__buddy__list_projects', 'yes'],
+      ['mcp__buddy__not_registered', 'no'],
+      ['mcp__cindy_exec__Bash', 'no'],
+      ['list_projects', 'no'],
+    ]) {
+      expect(await agent.requestPermission({
+        toolCall: { toolCallId: name, name, kind: 'other' }, options: PERMISSION_OPTIONS,
+      })).toEqual({ outcome: { outcome: 'selected', optionId } });
+    }
+    expect(resolver).not.toHaveBeenCalled();
+  });
+
   it('rejects when no one can answer (no resolver attached)', async () => {
     const agent = createFakeAgent();
     const { session } = await open(agent);
@@ -2036,6 +2067,45 @@ describe('AcpAgent (the acp engine)', () => {
     })).toEqual([
       { type: 'http', name: 'cindy_tools', url: 'http://127.0.0.1:9/mcp/cindy_tools', headers: [{ name: 'Authorization', value: 'Bearer tok' }] },
     ]);
+  });
+
+  // Host-owned buddy runs must negotiate the sole scoped MCP. A plugin
+  // without HTTP support must fail before it receives the owner's prompt.
+  it.each([true, false])('requires the guest launch and scoped MCP (HTTP support: %s)', async http => {
+    const peer = createFakeAgent({ agentCapabilities: { mcpCapabilities: { http } } });
+    const connect = vi.fn(async () => peer.transport);
+    const ordinaryBridge = vi.fn(async () => null);
+    const engine = new AcpAgent({
+      auth: { getState: async () => ({ authenticated: true }), triggerLogin: async () => ({ authenticated: true }),
+        logout: async () => {}, getAuthEnv: async () => ({}) },
+      runtimeConfig: {}, binaryPath: '', logger: silentLogger,
+      clientInfo: { name: 'cindy', version: 'test' },
+      endpoints: { connect }, preparePiExtraSpawnConfig: ordinaryBridge,
+    });
+    const starting = engine.startSession({
+      workingDir: '/w', model: 'default', providerId: 'acp-plugin:agy:agy',
+      [LOCAL_AGENT_CLIENT]: {
+        hostToolsOnly: true, mcpName: 'buddy',
+        isolatedPluginEngine: { toolNames: ['list_projects'], emptyUrl: 'http://127.0.0.1:9/mcp/run/empty' },
+        url: 'http://127.0.0.1:9/mcp/run', token: 'test-token',
+      },
+    });
+    if (http) {
+      const handle = await starting;
+      expect(peer.sent.find(({ method }) => method === 'session/new')?.params).toMatchObject({
+        mcpServers: [{ type: 'http', name: 'buddy', url: 'http://127.0.0.1:9/mcp/run',
+          headers: [{ name: 'Authorization', value: 'Bearer test-token' }] },
+        { type: 'http', name: 'cindy_exec', url: 'http://127.0.0.1:9/mcp/run/empty',
+          headers: [{ name: 'Authorization', value: 'Bearer test-token' }] }],
+      });
+      await handle.close();
+    } else {
+      await expect(starting).rejects.toThrow();
+      expect(peer.prompts).toHaveLength(0);
+      expect(peer.sent.some(({ method }) => method === 'session/new')).toBe(false);
+    }
+    expect(connect).toHaveBeenCalledWith('agy:agy', { remoteWorkspace: true, guestWorkspace: true });
+    expect(ordinaryBridge).not.toHaveBeenCalled();
   });
 
   it('starts the harness named by the task and reports what it offers', async () => {

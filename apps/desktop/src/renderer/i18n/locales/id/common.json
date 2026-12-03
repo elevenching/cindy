@@ -15588,6 +15588,15 @@
       "sendBlocked": "Sumber terputus, tidak bisa mengirim — ganti atau hubungkan ulang sumber"
     },
     "sendButton": {
+      "parallel": "Kirim secara terpisah",
+      "parallelInputUnsupported": "Pengiriman terpisah mendukung teks biasa dan kutipan pesan dalam obrolan Buddy lokal.",
+      "parallelSendFailed": "Pengiriman terpisah tidak diterima. Periksa apakah model Buddy saat ini mendukung eksekusi terisolasi.",
+      "parallelStatus": {
+        "accepted": "Balasan terpisah sedang diproses",
+        "completed": "Balasan terpisah selesai",
+        "failed": "Balasan terpisah gagal",
+        "interrupted": "Balasan terpisah belum dikonfirmasi"
+      },
       "send": "Kirim pesan",
       "queue": "Antrekan pesan",
       "stop": "Hentikan pembuatan",

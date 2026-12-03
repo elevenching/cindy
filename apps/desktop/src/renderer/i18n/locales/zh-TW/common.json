@@ -15563,6 +15563,15 @@
       "sendBlocked": "來源已斷開，無法傳送 — 請切換或重新連線來源"
     },
     "sendButton": {
+      "parallel": "獨立傳送",
+      "parallelInputUnsupported": "本機夥伴私聊的獨立傳送目前支援純文字和訊息引用。",
+      "parallelSendFailed": "獨立傳送未受理。請確認目前的夥伴模型是否支援隔離執行。",
+      "parallelStatus": {
+        "accepted": "獨立執行中",
+        "completed": "獨立執行已完成",
+        "failed": "獨立執行失敗",
+        "interrupted": "獨立執行結果待核對"
+      },
       "send": "傳送訊息",
       "queue": "排隊傳送",
       "stop": "停止生成",

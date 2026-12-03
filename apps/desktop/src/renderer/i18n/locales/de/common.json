@@ -15622,6 +15622,15 @@
       "sendBlocked": "Quelle getrennt — wechsle oder verbinde eine Quelle zum Senden"
     },
     "sendButton": {
+      "parallel": "Unabhängig senden",
+      "parallelInputUnsupported": "Unabhängiges Senden im lokalen Buddy-Chat unterstützt nur Text und Nachrichtenzitate.",
+      "parallelSendFailed": "Unabhängiges Senden wurde nicht angenommen. Prüfe, ob das aktuelle Buddy-Modell isolierte Ausführung unterstützt.",
+      "parallelStatus": {
+        "accepted": "Unabhängige Antwort läuft",
+        "completed": "Unabhängige Antwort abgeschlossen",
+        "failed": "Unabhängige Antwort fehlgeschlagen",
+        "interrupted": "Unabhängige Antwort unbestätigt"
+      },
       "send": "Nachricht senden",
       "queue": "Nachricht einreihen",
       "stop": "Generierung stoppen",

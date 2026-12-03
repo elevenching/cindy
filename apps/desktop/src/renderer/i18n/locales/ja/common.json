@@ -15563,6 +15563,15 @@
       "sendBlocked": "ソースが切断されているため送信できません。ソースを切り替えるか再接続してください"
     },
     "sendButton": {
+      "parallel": "独立して送信",
+      "parallelInputUnsupported": "ローカルのバディとのチャットでは、テキストとメッセージの引用を独立して送信できます。",
+      "parallelSendFailed": "独立送信を受け付けられませんでした。現在のバディのモデルが分離実行に対応しているか確認してください。",
+      "parallelStatus": {
+        "accepted": "独立した返信を処理中",
+        "completed": "独立した返信が完了",
+        "failed": "独立した返信に失敗",
+        "interrupted": "独立した返信の結果は未確認"
+      },
       "send": "メッセージを送信",
       "queue": "キューに追加",
       "stop": "生成を停止",

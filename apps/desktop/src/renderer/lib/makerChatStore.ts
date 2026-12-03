@@ -1,3 +1,4 @@
+import { readParallelBuddyMeta, type ParallelBuddyMeta } from '../../shared/buddyParallelDm';
 import { recordGithubStarPromptSend, recordGithubStarPromptCompletion } from './githubStarPrompt';
 import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-shared';
 import { pendingGhostCardFormDelivery } from '@cindy/maker-shared/ghost-card-form';
@@ -515,6 +516,7 @@ function parseReconnectHandoff(reason: unknown, value: unknown): ReconnectHandof
 }
 
 export interface ChatMessage {
+  buddyParallel?: ParallelBuddyMeta;
   /** Presentation-only timestamp for placing a retained row in the message stream. */
   unsentInputReceivedAt?: number;
   /** Local durable-push order, retained by the display cache. */
@@ -22216,6 +22218,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
         ...(parsed.images.length > 0 && { images: parsed.images }),
         ...(parsed.files.length > 0 && { files: parsed.files }),
         ...(parsed.quotesEncoded === true && { quotesEncoded: true }),
+        buddyParallel: readParallelBuddyMeta(m.agentMeta),
         ...(parsed.replyQuote && { replyQuote: parsed.replyQuote }),
         ...(parsed.agentReferences?.length && {
           agentReferences: parsed.agentReferences,

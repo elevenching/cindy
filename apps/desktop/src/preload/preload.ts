@@ -9090,6 +9090,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     },
 
     input: {
+      sendParallelBuddy: (sessionId: string, payload: import('../shared/buddyParallelDm').ParallelBuddyInput): Promise<void> =>
+        ipcRenderer.invoke('maker:buddy-parallel:send', sessionId, payload),
       getProjection: (
         sessionId: string,
       ): Promise<import('../shared/agentInputQueue').AgentInputProjection> =>

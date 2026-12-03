@@ -15563,6 +15563,15 @@
       "sendBlocked": "소스 연결이 끊어져 보낼 수 없습니다. 소스를 전환하거나 다시 연결하세요"
     },
     "sendButton": {
+      "parallel": "독립적으로 보내기",
+      "parallelInputUnsupported": "로컬 버디 채팅에서 독립 전송은 텍스트와 메시지 인용을 지원합니다.",
+      "parallelSendFailed": "독립 전송이 수락되지 않았습니다. 현재 버디 모델이 격리 실행을 지원하는지 확인하세요.",
+      "parallelStatus": {
+        "accepted": "독립 응답 처리 중",
+        "completed": "독립 응답 완료",
+        "failed": "독립 응답 실패",
+        "interrupted": "독립 응답 결과 미확인"
+      },
       "send": "메시지 전송",
       "queue": "대기열에 추가",
       "stop": "생성 중지",

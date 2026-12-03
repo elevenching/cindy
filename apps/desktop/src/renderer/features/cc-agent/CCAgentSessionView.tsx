@@ -5019,6 +5019,7 @@ function CCAgentSessionContent({
     );
   }, [awaitingCreation, cindyMakeInputLocked, confirmedSessionId, readOnly, session, worktreePreparing]);
 
+  const parallelInputAttempt = useRef<{ key: string; clientId: string } | undefined>(undefined);
   const handleSend = useCallback(
     async (
       message: string,
@@ -5029,6 +5030,7 @@ function CCAgentSessionContent({
       mentions?: MentionedResource[],
       opts?: {
         deliveryMode?: MessageDeliveryMode;
+        parallelBuddy?: boolean;
         providerId?: string | null;
         baselineRecovery?: boolean;
         managedSourceRecovery?: boolean;
@@ -5052,6 +5054,31 @@ function CCAgentSessionContent({
       if (sessionHandoffPreparing) return false;
       if (cindyMakeInputLocked) return false;
       if (creationFailed) return false;
+      if (opts?.parallelBuddy) {
+        if (!sessionId || !botChatIdentity?.canonicalChat || remoteDeviceId || session?.remoteHostId ||
+          session?.agentDeviceId || files?.length || mentions?.length || opts.slashCommandRanges?.length) {
+          toast.error(t('newChat.sendButton.parallelInputUnsupported'));
+          return false;
+        }
+        const quote = getPendingBotReplyQuote(sessionDraftKey);
+        const key = JSON.stringify([sessionId, quote?.clientId, message]);
+        const clientId = parallelInputAttempt.current?.key === key
+          ? parallelInputAttempt.current.clientId : 'buddy-parallel:' + crypto.randomUUID();
+        parallelInputAttempt.current = { key, clientId };
+        try {
+          const followGeneration = readSendFollowCancelGeneration(sessionId);
+          await window.electronAPI.maker.input.sendParallelBuddy(sessionId, {
+            clientId, text: message, ...(quote ? { replyToClientId: quote.clientId } : {}),
+          });
+          requestFollowLatest(sessionId, followGeneration);
+          if (parallelInputAttempt.current?.clientId === clientId) parallelInputAttempt.current = undefined;
+          if (sessionDraftKey && quote) clearSentBotReplyQuote(sessionDraftKey, quote);
+          return true;
+        } catch {
+          toast.error(t('newChat.sendButton.parallelSendFailed'));
+          return false;
+        }
+      }
       if (awaitingSessionCreation) {
         if (deferredCreationSendRef.current || onPendingSendStateChange?.(true) === false) return false;
         const owner = getDataOwnerGeneration();
@@ -7661,6 +7688,8 @@ function CCAgentSessionContent({
                   showBuddyNewHint={botChatIdentity?.canonicalChat === true}
                   buddy={botChatIdentity ?? undefined}
                   onSend={handleSend}
+                  allowParallelBuddy={Boolean(botChatIdentity?.canonicalChat && !remoteDeviceId &&
+                    !session?.remoteHostId && !session?.agentDeviceId)}
                   onComposerTyping={handleComposerTyping}
                   onBeforeVoiceInputStart={handleBeforeVoiceInputStart}
                   onStartVoiceConversation={voiceModeAvailable ? startVoiceMode : undefined}

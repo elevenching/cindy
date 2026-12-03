@@ -34,7 +34,7 @@ export function BotChatReplyTarget({ message, context }: {
   context: BotChatQuoteValue;
 }) {
   const target = message.replyToClientId;
-  if (!context.showReplyTargets || !target) return null;
+  if (!target || (!context.showReplyTargets && !target.startsWith('buddy-parallel:'))) return null;
   const original = context.getMessage(target);
   if (!isOwnerMessage(original) || !context.isFirstReplyFor(message.clientId, target)) return null;
   const quote = botReplyQuoteFor(original);

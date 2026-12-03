@@ -2146,6 +2146,8 @@ export interface LocalAgentClient {
   url: string;
   token: string;
   hostToolsOnly: boolean;
+  /** Desktop-owned ACP isolation; never exposed by application RPC. */
+  isolatedPluginEngine?: { toolNames: readonly string[]; emptyUrl: string };
   /** Host-issued namespace; old stored grants may retain their historical name. */
   mcpName?: string;
   /** Owner/grant-scoped runtime storage supplied only by Desktop Main. */

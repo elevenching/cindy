@@ -7817,6 +7817,28 @@ export function withAssistantAvatar(
   );
 }
 
+function BuddyParallelStatus({ meta, createdAt }: {
+  meta: NonNullable<ChatMessage['buddyParallel']>;
+  createdAt: ChatMessage['createdAt'];
+}) {
+  const { t } = useTranslation();
+  const [expired, setExpired] = useState(false);
+  const active = meta.state === 'accepted' || meta.state === 'running';
+  useEffect(() => {
+    if (!active || !createdAt) return;
+    const remaining = Date.parse(createdAt) + 5 * 60_000 - Date.now();
+    if (remaining <= 0) {
+      setExpired(true);
+      return;
+    }
+    const id = setTimeout(() => setExpired(true), remaining);
+    return () => clearTimeout(id);
+  }, [active, createdAt]);
+  if (meta.state === 'accepted' && !expired) return t('bots.activity.phase.queued');
+  const state = active && expired ? 'interrupted' : meta.state === 'running' ? 'accepted' : meta.state;
+  return t(`newChat.sendButton.parallelStatus.${state}`);
+}
+
 const MessageItem = memo(function MessageItem({
   pluginUi,
   message,
@@ -7976,6 +7998,12 @@ const MessageItem = memo(function MessageItem({
             simplifiedBotConversation={simplifiedBotConversation}
             replyQuote={message.replyQuote}
           />
+          {message.buddyParallel && simplifiedBotConversation && (
+            <div className="text-xs text-[var(--text-secondary)] text-right" role="status">
+              <BuddyParallelStatus meta={message.buddyParallel} createdAt={message.createdAt} />
+            </div>
+          )}
+
           {message.usageLimitAutoResumeInfo && (
             <SystemCard
               cardType="auto-resume"

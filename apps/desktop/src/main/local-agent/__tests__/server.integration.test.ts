@@ -129,6 +129,41 @@ describe('local application authorization and lifecycle', () => {
   // #7631: only the owner setting may publish app sessions. RPC parameters
   // cannot enable it; the preference survives an API restart without allowing
   // the caller to select an existing Cindy task.
+  // The public app test does not exercise Main-created runs. A connection
+  // attempting a tool call without the run token is the minimal failing case.
+  it('exposes only the Main-owned tools and revokes them on isolated-run abort', async () => {
+    const f = await fixture();
+    const controller = new AbortController();
+    const tool = vi.fn(async () => ({ accepted: true }));
+    const runtime = await f.server().openHostRun({
+      isolationKey: 'buddy', mcpName: 'buddy', cwd: f.directory, model,
+      tools: [{ name: 'dispatch_project', description: '', parameters: { type: 'object' } }],
+    }, { signal: controller.signal, emit: () => {}, invoke: tool });
+    const bridge = f.bridge();
+    const mcp = async (name: string, token: string, suffix = '') => fetch(bridge.url + suffix, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: {} } }),
+    });
+    expect((await mcp('dispatch_project', 'wrong')).status).toBe(403);
+    expect((await mcp('shell', bridge.token)).ok).toBe(false);
+    expect((await mcp('dispatch_project', bridge.token, '/empty')).ok).toBe(false);
+    expect(await (await fetch(bridge.url + '/empty', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${bridge.token}` },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }),
+    })).json()).toMatchObject({ result: { tools: [] } });
+    expect(tool).not.toHaveBeenCalled();
+    expect(await (await mcp('dispatch_project', bridge.token)).json()).toMatchObject({
+      result: { content: [{ text: '{"accepted":true}' }] },
+    });
+    expect(tool).toHaveBeenCalledTimes(1);
+    controller.abort();
+    await runtime.close();
+    expect((await mcp('dispatch_project', bridge.token)).status).toBe(403);
+    expect(tool).toHaveBeenCalledTimes(1);
+  });
+
   it('defaults to private sessions and persists visibility independently for each authorized app', async () => {
     const f = await fixture();
     const first = await f.connect({ id: 'org.example.first', name: 'First' });

@@ -105,6 +105,17 @@ async function startWithProfileLease(deps: LocalAgentServerDeps) {
   return started;
 }
 
+/** Internal-only tool run. Local applications cannot request or attach to it. */
+export async function openCindyHostToolRun(
+  ...args: Parameters<Awaited<ReturnType<typeof createLocalAgentServer>>['openHostRun']>
+) {
+  const server = readyServer ?? await current;
+  if (!server || isAppSessionBoundaryPending()) {
+    throw new LocalAgentError('SESSION_UNAVAILABLE', 'The local model runtime is unavailable.');
+  }
+  return server.openHostRun(...args);
+}
+
 export function installLocalAgentHost(maker: Maker): void {
   if (current) return;
   const session = getActiveAppSession();

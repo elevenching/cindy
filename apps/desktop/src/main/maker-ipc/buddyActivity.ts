@@ -23,6 +23,7 @@ interface ActivityContext {
   version: 1;
   kind: Dispatch['kind'];
   requestHash: string;
+  parallelReplyToClientId?: string;
   followUp?: { previousActivityId: string; executionSessionId: string };
   phase: StoredPhase;
   workbenchUrl?: string;
@@ -177,7 +178,7 @@ interface Ports {
   dispatchWasAccepted?(sessionId: string): Promise<boolean>;
   readInputReceipt?(sessionId: string, clientId: string): Promise<string | undefined>;
   send(input: { sessionId: string; message: string; clientId: string; coordination?: BotTaskCoordination; reuseExecution?: boolean }): Promise<SendResult>;
-  publish(sessionId: string, clientId: string, message: string, stillNeeded?: () => boolean | Promise<boolean>): Promise<void>;
+  publish(sessionId: string, clientId: string, message: string, stillNeeded?: () => boolean | Promise<boolean>, replyToClientId?: string): Promise<void>;
   closeout?(input: { sessionId: string; parentSessionId: string; finishedReportAt: number; botId: string }): void;
 }
 
@@ -186,6 +187,7 @@ interface Caller {
   /** Provided only for accepted owner-authored input (or a recovered retry of that input). */
   requestId?: string;
   inputId?: string;
+  parallelReplyToClientId?: string;
   coordination?: BotTaskCoordination;
   currentReply?: BuddyActivityCurrentReply;
 }
@@ -280,7 +282,8 @@ async function acceptFollowUp(ports: Ports, row: Row & { childSessionId: string 
 }
 
 async function canonicalMatches(ports: ReceiptPorts, row: Row, sessionId: string) {
-  if (readContext(row).followUp && row.parentSessionId !== sessionId) return false;
+  const context = readContext(row);
+  if ((context.followUp || context.parallelReplyToClientId) && row.parentSessionId !== sessionId) return false;
   const current = await canonicalForBot(ports.db, row.requestingBotId);
   ports.assertCurrent();
   return current === sessionId;
@@ -293,6 +296,13 @@ async function sendCheckpoint(ports: ReceiptPorts, row: Row): Promise<SendResult
     return fail('NOT_FOUND', 'The buddy’s intended private chat is unavailable.');
   if (context.checkpoint?.settled) return { ok: true, targetSessionId: target };
   const activityId = activityKey(row);
+  if (context.parallelReplyToClientId && (context.phase === 'reviewing' || context.phase === 'failed')) {
+    const title = row.objective.replace(/[\[\]\r\n]/g, ' ');
+    const phase = t(`bots.activity.phase.${context.phase}`);
+    const link = activityTaskLink(row.childSessionId, ports.deviceId);
+    await ports.publish(target, `buddy-parallel-progress:${activityId}:${row.runSequence}`,
+      `[${title}](${link}) · ${phase}`, () => canonicalMatches(ports, row, target), context.parallelReplyToClientId);
+  }
   const recovery = context.missingReceipt?.inputId === context.assignmentInputId && !context.reportHash
     ? context.missingReceipt : undefined;
   const message = recovery?.nativeFailure
@@ -321,11 +331,11 @@ function matchesCurrentReply(
 
 async function deliverResult(ports: ReceiptPorts, row: Row) {
   if (row.completionDeliveredAt) return activityResult(row, ports.pending);
-  const { publication, finishedReportAt } = readContext(row);
+  const { publication, finishedReportAt, parallelReplyToClientId } = readContext(row);
   if (!publication || !await canonicalMatches(ports, row, publication.sessionId))
     return fail('NOT_FOUND', 'The intended recipient of this result is unavailable.');
   await ports.publish(publication.sessionId, resultClientId(row), publication.text,
-    () => canonicalMatches(ports, row, publication.sessionId));
+    () => canonicalMatches(ports, row, publication.sessionId), parallelReplyToClientId);
   const delivered = await updateActivity(ports, row, { completionDeliveredAt: Date.now() });
   if (delivered.childSessionId && delivered.parentSessionId && finishedReportAt !== undefined) {
     ports.closeout?.({ sessionId: delivered.childSessionId, parentSessionId: delivered.parentSessionId,
@@ -501,6 +511,7 @@ export function createBuddyActivityService() {
           ports.assertCurrent();
           const ctx: ActivityContext = {
             version: 1, kind: command.kind, requestHash: inputHash, phase: 'queued',
+            ...(caller.parallelReplyToClientId ? { parallelReplyToClientId: caller.parallelReplyToClientId } : {}),
             ...(command.workbench_url ? { workbenchUrl: command.workbench_url } : {}),
           };
           const [created] = await db.insert(botDelegations).values({
@@ -555,12 +566,13 @@ export function createBuddyActivityService() {
 
       const finish = async (current: Row, context: ActivityContext, text: string, progress?: string, currentReply?: BuddyActivityCurrentReply) => {
         const sessionId = await canonicalForBot(db, current.requestingBotId);
-        if (!sessionId || (context.followUp && current.parentSessionId !== sessionId)
+        if (!sessionId || ((context.followUp || context.parallelReplyToClientId) && current.parentSessionId !== sessionId)
           || (context.missingReceipt && context.missingReceipt.sessionId !== sessionId))
           return fail('NOT_FOUND', 'The buddy’s original private chat is unavailable.');
         const sourceLink = context.missingReceipt && current.childSessionId
           ? `\n\n[${t('chat.botTaskLetter.openTask')}](${activityTaskLink(current.childSessionId, ports.deviceId)})` : '';
-        const publication = { sessionId, text: text + sourceLink, sourceRevision: current.runSequence, conclusion: text };
+        const publication = { sessionId, text: text + sourceLink, sourceRevision: current.runSequence, conclusion: text,
+          ...(context.parallelReplyToClientId && { replyToClientId: context.parallelReplyToClientId }) };
         if (currentReply) {
           if (sessionId !== caller.sessionId) return fail('NOT_FOUND', 'The owner reply recipient changed.');
           const staged = { ...currentReply, ...publication };
@@ -672,7 +684,7 @@ export function createBuddyActivityService() {
       }
       const phase = command.phase === 'completed' ? 'reviewing' : command.phase;
       if (phase !== 'reviewing' && phase !== 'failed') return result(await move(row, nextContext, phase, progress));
-      const target = ctx.followUp ? row.parentSessionId : await canonicalForBot(db, row.requestingBotId);
+      const target = ctx.followUp || ctx.parallelReplyToClientId ? row.parentSessionId : await canonicalForBot(db, row.requestingBotId);
       const current = await move(row, { ...nextContext, checkpoint: target ? { sessionId: target } : undefined }, phase, progress);
       const checkpointResult = await sendCheckpoint(ports, current);
       return checkpointResult.ok ? result(current) : { ...checkpointResult, activity: toView(current, ports.pending) };

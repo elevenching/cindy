@@ -56,6 +56,7 @@ export const MAKER_INVOKE = {
   GET_CONTEXT_USAGE: 'maker:get-context-usage',
   INPUT_GET_PROJECTION: 'maker:input:get-projection',
   INPUT_ENQUEUE: 'maker:input:enqueue',
+  BUDDY_PARALLEL_SEND: 'maker:buddy-parallel:send',
   INPUT_COMPACT: 'maker:input:compact',
   INPUT_STEER: 'maker:input:steer',
   INPUT_STOP: 'maker:input:stop',

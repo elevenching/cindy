@@ -71,7 +71,7 @@ function handle(id: string) {
     }),
   };
 }
-async function fixture(options: { visible?: boolean; engine?: 'claude-code' | 'pi' | 'codex'; route?: { deviceId: string; providerId: string }; resolveRoute?: LocalAgentRouteResolver; resume?: string; trackLoad?: Parameters<typeof openLocalAgentRuntime>[6] } = {}) {
+async function fixture(options: { visible?: boolean; hostOwned?: true; engine?: 'claude-code' | 'pi' | 'codex'; route?: { deviceId: string; providerId: string }; resolveRoute?: LocalAgentRouteResolver; resume?: string; trackLoad?: Parameters<typeof openLocalAgentRuntime>[6] } = {}) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-local-runtime-'));
   cleanups.push(() => fs.rm(directory, { recursive: true, force: true }));
   const first = handle('first');
@@ -103,6 +103,7 @@ async function fixture(options: { visible?: boolean; engine?: 'claude-code' | 'p
         ...(options.route ? { [LOCAL_AGENT_ROUTE]: options.route } : {}),
       },
       access: 'none',
+      hostOwned: options.hostOwned,
       tools: [],
       resume: options.resume,
       ...(options.visible ? { visibleSession: { title: 'TapTap', clientId: 'com.taptap.pc' } } : {}),
@@ -126,6 +127,20 @@ async function inputFiles(directory: string) {
   return (await Promise.all(inputs.map((name) => fs.readdir(path.join(root, name))))).flat();
 }
 const message = { parts: [{ type: 'text', text: 'hello' }], effort: 'high' };
+
+// Integration: a regular connection can route to another device and retain
+// per-client native history. A private-chat execution cannot share either.
+it('starts host-owned work locally with a disposable native workspace', async () => {
+  const fixtureRun = await fixture({ engine: 'codex', hostOwned: true });
+  const opts = fixtureRun.maker.startLocalAgentSession.mock.calls[0][1];
+  expect(path.relative(fixtureRun.directory, opts.workingDir)).toMatch(/^clients\/grant-a\/input-/);
+  expect(opts[LOCAL_AGENT_CLIENT].storageDirectory).toBe(path.join(opts.workingDir, 'codex'));
+  await fixtureRun.runtime.close();
+  await expect(fs.stat(opts.workingDir)).rejects.toMatchObject({ code: 'ENOENT' });
+  await expect(fixture({ hostOwned: true, resolveRoute: async () => ({
+    providerId: 'remote-model', agentDeviceId: 'remote-computer',
+  }) })).rejects.toThrow('requires a local execution provider');
+});
 
 describe('local client runtime lifecycle', () => {
   // #14746: a hidden Codex turn must find the selected model on its custom

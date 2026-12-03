@@ -255,6 +255,11 @@ export class AcpAgent extends BaseAgent {
     }
     const hosted = opts.deviceHosted;
     const reviewMode = opts.reviewMode === true;
+    const isolatedClient = opts[LOCAL_AGENT_CLIENT]?.isolatedPluginEngine ? opts[LOCAL_AGENT_CLIENT] : undefined;
+    if (isolatedClient && (reviewMode || hosted || !isolatedClient.hostToolsOnly || opts.resumeSessionId)) {
+      throw new AgentStartupStoppedError(new Error('Invalid isolated plugin execution.'));
+    }
+
     if (reviewMode && hosted) {
       throw new AgentStartupStoppedError(new NotSupportedError('reviewMode', {
         supported: false,
@@ -291,8 +296,10 @@ export class AcpAgent extends BaseAgent {
     // `setVendorOptions` calls (e.g. upgrading a live task to Orca Lead) take effect immediately.
     const liveVendorOptions: Record<string, unknown> = { ...(opts.vendorOptions ?? {}) };
     const initialOrcaRole = liveVendorOptions.orcaRole;
-    const requiredRoleServers = requiredOrcaMcpServers(reviewMode ? undefined : liveVendorOptions.orcaRole);
-    const memoryEnabled = (opts.makerMemoryEnabled ?? this.deps.runtimeConfig.makerMemoryEnabled) === true;
+    const isolatedMcpName = isolatedClient?.mcpName ?? 'client';
+    const requiredRoleServers = isolatedClient ? [isolatedMcpName, DEVICE_HOSTED_EXEC_MCP_SERVER]
+      : requiredOrcaMcpServers(reviewMode ? undefined : liveVendorOptions.orcaRole);
+    const memoryEnabled = !isolatedClient && (opts.makerMemoryEnabled ?? this.deps.runtimeConfig.makerMemoryEnabled) === true;
     const memoryScopeKey = memoryEnabled && !hosted
       ? (opts.makerMemoryScopeKey ?? (await resolveMemoryScopeKey(opts.workingDir, opts.remoteHostId)))
       : (opts.makerMemoryScopeKey ?? opts.workingDir);
@@ -300,7 +307,7 @@ export class AcpAgent extends BaseAgent {
     // Hosted for another computer: Cindy tools are that computer's and arrive through the tunnel,
     // so this computer's own tool bridge (and its installed plugins, memory, sessions) stays out.
     // Read-only /review strips all MCP servers, matching claude-code and pi.
-    if (!hosted && !reviewMode && this.deps.preparePiExtraSpawnConfig) {
+    if (!hosted && !reviewMode && !isolatedClient && this.deps.preparePiExtraSpawnConfig) {
       try {
         extra = await this.deps.preparePiExtraSpawnConfig(this.deps.mcpProviders ?? [], {
           // Same Cindy tool scope as the built-in Pi engine (product decision 2026-11-18).
@@ -335,7 +342,15 @@ export class AcpAgent extends BaseAgent {
       }
     };
 
-    const mcpServers = reviewMode ? [] : hosted ? acpMcpServersForHostedTask(hosted) : acpMcpServersFromBridge(extra);
+    const mcpServers: AcpMcpServer[] = isolatedClient ? [{
+      type: 'http', name: isolatedMcpName, url: isolatedClient.url,
+      headers: [{ name: 'Authorization', value: `Bearer ${isolatedClient.token}` }],
+    }, {
+      // Antigravity's guest launcher requires the standard remote MCP name.
+      // This endpoint provides zero tools and cannot execute remote commands.
+      type: 'http', name: DEVICE_HOSTED_EXEC_MCP_SERVER, url: isolatedClient.isolatedPluginEngine!.emptyUrl,
+      headers: [{ name: 'Authorization', value: `Bearer ${isolatedClient.token}` }],
+    }] : reviewMode ? [] : hosted ? acpMcpServersForHostedTask(hosted) : acpMcpServersFromBridge(extra);
     const missingRoleServers = requiredRoleServers.filter((name) => !mcpServers.some((server) => server.name === name));
     if (missingRoleServers.length > 0) {
       disposeBridge();
@@ -376,7 +391,7 @@ export class AcpAgent extends BaseAgent {
       }
     };
     const loadCapabilitiesForBriefing = async (): Promise<{ pluginRoster: string; skills: readonly PluginEngineBriefingSkill[] } | null> => {
-      if (reviewMode || isolatedBotProfile(opts.botRuntimeProfile)) return null;
+      if (reviewMode || isolatedClient || isolatedBotProfile(opts.botRuntimeProfile)) return null;
       if (hosted) {
         return { pluginRoster: deviceHostedGhostRoster(hosted, opts.ghostRosterSnapshot, () => ''), skills: [] };
       }
@@ -436,7 +451,7 @@ export class AcpAgent extends BaseAgent {
         skillCommandNames: freshSkillNames,
       };
     };
-    const watermarkStore = !reviewMode && !hosted?.guest ? this.acpDeps.contextWatermarkStore : undefined;
+    const watermarkStore = !reviewMode && !isolatedClient && !hosted?.guest ? this.acpDeps.contextWatermarkStore : undefined;
     const initialContextWatermark = watermarkStore && opts.resumeSessionId
       ? watermarkStore.read(opts.resumeSessionId)
       : undefined;
@@ -444,22 +459,22 @@ export class AcpAgent extends BaseAgent {
     // message that asks for one (resumed conversations included). Same exclusions as the Skill list:
     // an isolated companion keeps its frozen capability set, and a task of another computer has no
     // Skill source here.
-    const expandSlashInvocation = reviewMode || isolatedBotProfile(opts.botRuntimeProfile) || hosted ? undefined
+    const expandSlashInvocation = reviewMode || isolatedClient || isolatedBotProfile(opts.botRuntimeProfile) || hosted ? undefined
       : (text: string) => expandPluginEngineSkillInvocation(
           text,
           () => this.readSessionSkills(opts.workingDir, logger),
           (message) => logger.warn('acp: Skill invocation left unexpanded', { message }),
         );
-    const extraDirs = reviewMode || hosted ? [] : (opts.extraDirs ?? []);
-    const writableDirs = reviewMode || hosted ? [] : (opts.writableDirs ?? []);
-    const libraryRoot = reviewMode || hosted ? undefined : opts[LIBRARY_READ_ROOT];
+    const extraDirs = reviewMode || hosted || isolatedClient ? [] : (opts.extraDirs ?? []);
+    const writableDirs = reviewMode || hosted || isolatedClient ? [] : (opts.writableDirs ?? []);
+    const libraryRoot = reviewMode || hosted || isolatedClient ? undefined : opts[LIBRARY_READ_ROOT];
     // The host's account pool picked an account Cindy added (its own directory); the agent's
     // original login runs exactly as before.
     const account = opts[NATIVE_SUBSCRIPTION_ACCOUNT];
     const accountDir = account && !account.defaultProfile && account.configDir ? account.configDir : undefined;
     const connectOptions: AcpEndpointConnectOptions = {
-      ...(hosted ? { remoteWorkspace: true } : {}),
-      ...(hosted?.guest ? { guestWorkspace: true } : {}),
+      ...(hosted || isolatedClient ? { remoteWorkspace: true } : {}),
+      ...(hosted?.guest || isolatedClient ? { guestWorkspace: true } : {}),
       ...(accountDir ? { accountDir } : {}),
     };
     // A task hosted for another computer (the same account's or a provider-share guest's) gets the
@@ -470,7 +485,7 @@ export class AcpAgent extends BaseAgent {
     const personalSystemPrompt = reviewMode || isolatedBotProfile(opts.botRuntimeProfile)
       ? undefined
       : opts.userPrompt?.trim();
-    const hostSystemPrompt = reviewMode || isolatedBotProfile(opts.botRuntimeProfile) || hosted?.guest
+    const hostSystemPrompt = reviewMode || isolatedClient || isolatedBotProfile(opts.botRuntimeProfile) || hosted?.guest
       ? undefined
       : this.deps.runtimeConfig.systemPrompt?.trim() || undefined;
     const open = async (): Promise<AcpSession> => {
@@ -487,14 +502,17 @@ export class AcpAgent extends BaseAgent {
           mcpServers,
           // A role is not hydrated until the negotiated ACP transport can carry its tools.
           requiredMcpServers: [...(hosted ? [DEVICE_HOSTED_EXEC_MCP_SERVER] : []), ...requiredRoleServers],
+          ...(isolatedClient ? { hostMcpTools: {
+            serverName: isolatedMcpName, toolNames: isolatedClient.isolatedPluginEngine!.toolNames,
+          } } : {}),
           getOrcaRole: reviewMode ? undefined : () => liveVendorOptions.orcaRole,
           getPersistentRoleBriefing: reviewMode ? undefined : () =>
             initialOrcaRole && liveVendorOptions.orcaRole === initialOrcaRole ? opts.pluginEngineBriefing : undefined,
           ...(!reviewMode && opts.resumeSessionId ? { resumeSessionId: opts.resumeSessionId } : {}),
           ...(opts.model ? { model: opts.model } : {}),
-          ...(!reviewMode && (opts.botRuntimeProfile || hosted) ? { requireSelectedModel: true } : {}),
+          ...(!reviewMode && (opts.botRuntimeProfile || hosted || isolatedClient) ? { requireSelectedModel: true } : {}),
           ...(opts.effort ? { effort: opts.effort } : {}),
-          ...(reviewMode ? { permissionMode: 'ask' as const } : opts.permissionMode ? { permissionMode: opts.permissionMode } : {}),
+          ...(reviewMode || isolatedClient ? { permissionMode: 'ask' as const } : opts.permissionMode ? { permissionMode: opts.permissionMode } : {}),
           ...(!reviewMode && opts.planMode ? { planMode: true } : {}),
           ...(extraDirs.length > 0 ? { extraDirs } : {}),
           ...(writableDirs.length > 0 ? { writableDirs } : {}),
@@ -502,7 +520,7 @@ export class AcpAgent extends BaseAgent {
           ...(reviewMode ? { reviewMode: true, reviewReadGrants } : {}),
           // Device-hosted tasks mutate files on the controller computer through cindy_exec,
           // where RemoteExecutor captures pre-write snapshots on the real workspace.
-          ...(!reviewMode && !hosted && opts.sessionId && this.deps.turnChangeCapture
+          ...(!reviewMode && !hosted && !isolatedClient && opts.sessionId && this.deps.turnChangeCapture
             ? { captureSessionId: opts.sessionId, turnChangeCapture: this.deps.turnChangeCapture }
             : {}),
           ...(opts.sessionId ? { cindySessionId: opts.sessionId } : {}),

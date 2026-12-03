@@ -91,6 +91,40 @@ function mustRead(response: { ok: boolean; activity?: unknown }) {
   return response.activity as { id: string; sessionId: string; phase: string; revision: number; progress: string; evidence?: string };
 }
 
+// The standard activity tests check independent IDs, but not which user
+// message an out-of-order completion references. Reuse real SQLite rows.
+it('keeps the initiating user quote when independent project results arrive in reverse order', async () => {
+  const f = fixture();
+  const publish = vi.fn(async () => {});
+  const ports = { ...f.ports, publish };
+  const starts = ['A', 'B'].map(n => f.service.run({
+    sessionId: 'lead', requestId: n, parallelReplyToClientId: n,
+  }, { action: 'dispatch', kind: 'project', key: 'one', title: n, message: 'Run ' + n }, ports));
+  const [a, b] = (await Promise.all(starts)).map(mustRead);
+  expect(f.starts).toHaveLength(2);
+  for (const row of [b!, a!]) {
+    const verifying = mustRead(await f.service.run({ sessionId: row.sessionId }, {
+      action: 'report', activity_id: row.id, expected_revision: row.revision,
+      phase: 'verifying', progress: 'Checking',
+    }, ports));
+    const done = mustRead(await f.service.run({ sessionId: row.sessionId }, {
+      action: 'report', activity_id: row.id, expected_revision: verifying.revision,
+      phase: 'completed', progress: 'Passed', conclusion: 'Verified ' + row.id, evidence: 'test results',
+    }, ports));
+    const checkpoint = [...f.input.values()].at(-1)!;
+    const decision = { action: 'publish', activity_id: row.id, expected_revision: done.revision,
+      conclusion: 'Verified ' + row.id } as const;
+    const receiver = { sessionId: 'lead', coordination: checkpoint.coordination };
+    expect((await f.service.run(receiver, decision, ports)).ok).toBe(true);
+  }
+  expect(publish.mock.calls).toEqual([
+    ['lead', 'buddy-parallel-progress:' + b!.id + ':4', expect.stringContaining(b!.sessionId), expect.any(Function), 'B'],
+    ['lead', 'buddy-activity:result:' + b!.id, 'Verified ' + b!.id, expect.any(Function), 'B'],
+    ['lead', 'buddy-parallel-progress:' + a!.id + ':4', expect.stringContaining(a!.sessionId), expect.any(Function), 'A'],
+    ['lead', 'buddy-activity:result:' + a!.id, 'Verified ' + a!.id, expect.any(Function), 'A'],
+  ]);
+});
+
 it('compares exact revisions, keeps A and B distinct and only delivers their authorized results', async () => {
   const f = fixture();
   const a = { action: 'dispatch', key: 'one', kind: 'project', title: 'A', message: 'Run the check' } as const;
