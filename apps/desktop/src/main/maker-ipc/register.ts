@@ -15237,6 +15237,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         }
         return sendToSessionInternal({
           dispatcherSessionId: id, activitySessionId: executionId,
+          // Activity binding and report authorization require a local execution session.
+          agentDeviceId: null,
           title: dispatch.title, projectDir: project.projectDir,
           workingDir: dispatch.working_dir ?? project.projectDir ?? undefined,
           clientId: 'buddy-activity:dispatch:' + executionId,

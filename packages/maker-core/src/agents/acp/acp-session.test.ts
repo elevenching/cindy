@@ -5030,7 +5030,7 @@ describe('ACP native question forms', () => {
     });
     expect(resolver).toHaveBeenCalledWith(expect.objectContaining({
       kind: 'ask_user_question',
-      requestId: 'acp-elicitation-1',
+      requestId: expect.stringMatching(/^acp-elicitation-[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i),
     }), expect.any(AbortSignal));
     await session.close();
   });
