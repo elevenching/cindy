@@ -26,12 +26,12 @@ import { buildSessionDeepLink } from '@/lib/deepLink';
 import { toast } from '@/lib/toast';
 import { useSessionLinkTarget } from './SessionLinkChip';
 import { readBuddyDispatchReceipt } from '@cindy/maker-shared/message-window';
-import { isBuddyDispatchCall } from '../../../shared/buddyActivity';
+import { isBuddyActivityCheckpoint, isBuddyDispatchCall } from '../../../shared/buddyActivity';
 import { parseSourceSessionTarget } from '@cindy/maker-shared/message-source';
 import { canonicalBotSessionId, useBotProfiles } from '@/features/bots/botStore';
 
 import { CHAT_COLOR_TRANSITION_CLASS, CHAT_FOCUS_CLASS } from './chatChrome';
-import type { RenderItem } from './messageWorkGroups';
+import { isCompletedAssistantMessage, type RenderItem } from './messageWorkGroups';
 
 export interface BotStartedTask {
   sessionId: string;
@@ -67,29 +67,88 @@ function receiptOf(content: unknown): Record<string, unknown> | null {
   return receipt?.ok === true && typeof receipt.target_session_id === 'string' ? receipt : null;
 }
 
-/** The tasks one turn started or sent work to, in order, once each. */
-export function collectBotStartedTasks(turn: readonly ChatMessage[]): BotStartedTask[] {
-  const calls = new Map<string, 'dispatch' | 'handoff'>();
+const NON_DISPATCH_REPLY_PREFIXES = [
+  'buddy-activity:result:',
+  'buddy-activity:missing-receipt:',
+  'buddy-parallel-progress:',
+  'buddy-parallel-dispatch:',
+  'buddy-parallel-answer:',
+  'schedule-result:',
+  'bot-opening:',
+] as const;
+
+/** Host-published notifications, activity receipts, fallbacks, and parallel DM answers never announce a main-turn dispatch. */
+export function isIndependentHostBuddyMessage(message: ChatMessage): boolean {
+  if (message.role !== 'assistant') return false;
+  if (message.buddyParallel) return true;
+  if (message.sourceGroup) return true;
+  return NON_DISPATCH_REPLY_PREFIXES.some((prefix) => message.clientId.startsWith(prefix));
+}
+
+export function isEligibleBotStartedTasksReply(message: ChatMessage): boolean {
+  return (
+    message.role === 'assistant' &&
+    !message.systemCardType &&
+    !message.botPrivateReply &&
+    !message.failedSamplingAttempt &&
+    !isIndependentHostBuddyMessage(message) &&
+    message.content.trim().length > 0
+  );
+}
+
+export interface BotStartedTaskBatch {
+  tasks: BotStartedTask[];
+  replyToClientId?: string;
+}
+
+/** Collects tasks started in one dispatch sub-turn plus the shared owner input id when unambiguous. */
+export function collectBotStartedTaskBatch(
+  turn: readonly ChatMessage[],
+  externalResults?: ReadonlyMap<string, string>,
+): BotStartedTaskBatch {
+  const calls = new Map<string, { kind: 'dispatch' | 'handoff'; replyToClientId?: string }>();
+  const callOrder: string[] = [];
   for (const message of turn) {
     if (message.role !== 'tool_use' || !message.toolUseId) continue;
-    if (isBuddyDispatchCall(message)) calls.set(message.toolUseId, 'dispatch');
-    else if (isSendToSession(message)) calls.set(message.toolUseId, 'handoff');
+    const kind = isBuddyDispatchCall(message) ? 'dispatch' : isSendToSession(message) ? 'handoff' : null;
+    if (!kind) continue;
+    if (!calls.has(message.toolUseId)) callOrder.push(message.toolUseId);
+    calls.set(message.toolUseId, { kind, replyToClientId: message.replyToClientId });
   }
   const tasks = new Map<string, BotStartedTask>();
+  const localResults = new Map<string, unknown>();
+  const localResultOrder: string[] = [];
   for (const message of turn) {
-    if (message.role !== 'tool_result' || !message.toolUseId) continue;
-    const kind = calls.get(message.toolUseId);
-    if (kind === 'dispatch') {
-      const receipt = readBuddyDispatchReceipt(message.content);
-      if (!receipt) continue;
+    if (message.role !== 'tool_result' || !message.toolUseId || !calls.has(message.toolUseId)) continue;
+    localResults.set(message.toolUseId, message.content);
+    localResultOrder.push(message.toolUseId);
+  }
+  let sharedReplyTo: string | null | undefined;
+  const noteReplyTo = (replyToClientId: string | undefined) => {
+    if (!replyToClientId || isBuddyActivityCheckpoint(replyToClientId)) {
+      sharedReplyTo = null;
+      return;
+    }
+    if (sharedReplyTo === undefined) sharedReplyTo = replyToClientId;
+    else if (sharedReplyTo !== replyToClientId) sharedReplyTo = null;
+  };
+  const consumeResult = (toolUseId: string, content: unknown) => {
+    const call = calls.get(toolUseId);
+    if (!call) return;
+    if (call.kind === 'dispatch') {
+      const receipt = readBuddyDispatchReceipt(content);
+      if (!receipt) return;
+      noteReplyTo(call.replyToClientId);
       const previous = tasks.get(receipt.sessionId);
       tasks.set(receipt.sessionId, {
-        sessionId: receipt.sessionId, title: receipt.title ?? previous?.title ?? null,
+        sessionId: receipt.sessionId,
+        title: receipt.title ?? previous?.title ?? null,
         created: previous?.created ?? false,
       });
-    } else if (kind === 'handoff') {
-      const receipt = receiptOf(message.content);
-      if (!receipt) continue;
+    } else {
+      const receipt = receiptOf(content);
+      if (!receipt) return;
+      noteReplyTo(call.replyToClientId);
       const sessionId = receipt.target_session_id as string;
       const previous = tasks.get(sessionId);
       tasks.set(sessionId, {
@@ -99,8 +158,29 @@ export function collectBotStartedTasks(turn: readonly ChatMessage[]): BotStarted
         created: previous?.created === true || receipt.wake_kind === 'created' || receipt.wake_kind === 'provisioning',
       });
     }
+  };
+  for (const toolUseId of localResultOrder) {
+    consumeResult(toolUseId, localResults.get(toolUseId));
   }
-  return [...tasks.values()];
+  if (externalResults) {
+    for (const toolUseId of callOrder) {
+      if (localResults.has(toolUseId)) continue;
+      const content = externalResults.get(toolUseId);
+      if (content !== undefined) consumeResult(toolUseId, content);
+    }
+  }
+  return {
+    tasks: [...tasks.values()],
+    ...(typeof sharedReplyTo === 'string' ? { replyToClientId: sharedReplyTo } : {}),
+  };
+}
+
+/** The tasks one turn started or sent work to, in order, once each. */
+export function collectBotStartedTasks(
+  turn: readonly ChatMessage[],
+  externalResults?: ReadonlyMap<string, string>,
+): BotStartedTask[] {
+  return collectBotStartedTaskBatch(turn, externalResults).tasks;
 }
 
 /**
@@ -300,23 +380,115 @@ export function BotStartedTasksFooter({ tasks, hostSessionId }: { tasks: readonl
   );
 }
 
+function mergeBotStartedTasks(
+  existing: readonly BotStartedTask[] | undefined,
+  incoming: readonly BotStartedTask[],
+): BotStartedTask[] {
+  if (!existing?.length) return [...incoming];
+  const merged = new Map<string, BotStartedTask>();
+  for (const task of existing) merged.set(task.sessionId, task);
+  for (const task of incoming) {
+    const previous = merged.get(task.sessionId);
+    merged.set(task.sessionId, {
+      sessionId: task.sessionId,
+      title: task.title ?? previous?.title ?? null,
+      created: previous?.created === true || task.created,
+    });
+  }
+  return [...merged.values()];
+}
+
 /**
  * Moves each turn's started tasks into the reply that announced them; a turn without a reply
- * (still working, or only tool steps) keeps the standalone row.
+ * (still working, or only tool steps) keeps the standalone row without stealing unrelated host
+ * receipts, fallbacks, or parallel DM replies.
  */
 export function attachBotStartedTasks(items: RenderItem[]): RenderItem[] {
   const result: RenderItem[] = [];
-  for (const item of items) {
-    if (item.type !== 'bot_started_tasks') { result.push(item); continue; }
-    let reply = -1;
-    for (let index = result.length - 1; index >= 0; index -= 1) {
-      const candidate = result[index]!;
-      if (candidate.type === 'message' && candidate.message.role === 'user') break;
-      if (candidate.type === 'message' && candidate.message.role === 'assistant' && candidate.message.content.trim()) { reply = index; break; }
+  const deferredByClientId = new Map<string, BotStartedTask[]>();
+  for (let itemIndex = 0; itemIndex < items.length; itemIndex += 1) {
+    const item = items[itemIndex]!;
+    if (item.type !== 'bot_started_tasks') {
+      if (item.type === 'message') {
+        const deferred = deferredByClientId.get(item.message.clientId);
+        if (deferred) {
+          deferredByClientId.delete(item.message.clientId);
+          result.push({
+            ...item,
+            message: {
+              ...item.message,
+              botStartedTasks: mergeBotStartedTasks(item.message.botStartedTasks, deferred),
+            },
+          });
+          continue;
+        }
+      }
+      result.push(item);
+      continue;
     }
-    if (reply < 0) { result.push(item); continue; }
-    const target = result[reply] as Extract<RenderItem, { type: 'message' }>;
-    result[reply] = { ...target, message: { ...target.message, botStartedTasks: item.tasks } };
+
+    const allowedIds = item.candidateReplyIds !== undefined ? new Set(item.candidateReplyIds) : null;
+    let reply = -1;
+    if (allowedIds === null || allowedIds.size > 0) {
+      for (let index = result.length - 1; index >= 0; index -= 1) {
+        const candidate = result[index]!;
+        if (candidate.type === 'message' && candidate.message.role === 'user' && candidate.message.delivery !== 'steer') break;
+        if (
+          candidate.type === 'message' &&
+          isEligibleBotStartedTasksReply(candidate.message) &&
+          (allowedIds === null || allowedIds.has(candidate.message.clientId))
+        ) {
+          reply = index;
+          break;
+        }
+      }
+    }
+    if (reply >= 0) {
+      const target = result[reply] as Extract<RenderItem, { type: 'message' }>;
+      result[reply] = {
+        ...target,
+        message: {
+          ...target.message,
+          botStartedTasks: mergeBotStartedTasks(target.message.botStartedTasks, item.tasks),
+        },
+      };
+      continue;
+    }
+
+    // Concurrent private DM turns can interleave a parallel user turn between the main
+    // dispatch tool call and its reply. Rebind forward only by exact replyToClientId match.
+    if (item.replyToClientId && !isBuddyActivityCheckpoint(item.replyToClientId)) {
+      let forwardTargetClientId: string | null = null;
+      for (let forward = itemIndex + 1; forward < items.length; forward += 1) {
+        const candidate = items[forward]!;
+        if (
+          candidate.type === 'message' &&
+          isEligibleBotStartedTasksReply(candidate.message) &&
+          candidate.message.replyToClientId === item.replyToClientId
+        ) {
+          forwardTargetClientId = candidate.message.clientId;
+          if (isCompletedAssistantMessage(candidate.message)) break;
+        }
+      }
+      if (forwardTargetClientId) {
+        deferredByClientId.set(
+          forwardTargetClientId,
+          mergeBotStartedTasks(deferredByClientId.get(forwardTargetClientId), item.tasks),
+        );
+        continue;
+      }
+    }
+
+    // Keep unreplied standalone chips above any trailing independent host/parallel messages.
+    let insertAt = result.length;
+    while (
+      insertAt > 0 &&
+      result[insertAt - 1]?.type === 'message' &&
+      isIndependentHostBuddyMessage((result[insertAt - 1] as Extract<RenderItem, { type: 'message' }>).message)
+    ) {
+      insertAt -= 1;
+    }
+    result.splice(insertAt, 0, item);
   }
   return result;
 }

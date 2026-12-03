@@ -19,6 +19,7 @@
 import { describe, it, expect } from 'vitest';
 import { join } from 'node:path';
 import { attachBotStartedTasks } from '../components/chat/BotStartedTasks';
+import { tailReplyClientIds } from '@/features/bots/botConversationPresentation';
 import {
   assistantHasFollowingUserBoundary,
   botProcessItems,
@@ -951,6 +952,216 @@ describe('buildRenderItems — key stability', () => {
     expect(reply?.type === 'message' && reply.message.botStartedTasks).toEqual([
       { sessionId: 'original', title: '派发的原任务', created: false },
     ]);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：buildRenderItems -> groupWorkRuns -> botProcessItems -> attachBotStartedTasks 完整伙伴私聊渲染链路；断言每个派发徽章严格显示在发起该派发的回复下，绝不错贴到后续回执/兜底/并行回复气泡。
+  // - Bug／规则依据：伙伴私聊实机回归（Buildr task fix-bot-started-tasks-binding，19:42 派发徽章被错贴到 20:00 的 buddy-activity:missing-receipt 兜底消息下）及私聊并发调度 40df2c4d32 兼容性。
+  // - 现有覆盖缺口：既有测试仅覆盖单个可见用户消息后紧跟单条回复，未覆盖隐藏内部协调回调（isSyntheticTrigger）、宿主插入回执/漏回执兜底、无回复后置兜底、跨子回合防回挂、并发私聊穿插及乱序 tool_result。
+  // - 最小失败输入：u1 -> buddy_activity(dispatch) -> reply1(turnCompleted) -> 隐藏 checkpoint + missing-receipt 兜底消息，旧实现会把徽章挂到 missing-receipt 而非 reply1。
+  // - tier：unit（纯函数渲染投影，node 环境毫秒级运行）。
+  describe('bot started task badge binding boundaries', () => {
+    const dispatchCall = (id: string, extra?: Partial<ChatMessage>): ChatMessage => ({
+      ...mkTool(id, 'mcp:cindy_helper:call_tool', { name: 'buddy_activity', args: { action: 'dispatch' } }),
+      ...extra,
+    });
+    const dispatchReceipt = (id: string, sessionId: string, title: string): ChatMessage =>
+      mkResult(`${id}-result`, `tu-${id}`, JSON.stringify({
+        ok: true,
+        dispatchReceipt: 'accepted',
+        activity: { id: `act-${sessionId}`, sessionId, title },
+      }));
+    const projectBot = (messages: ChatMessage[], isStreaming = false) => {
+      const { items } = buildRenderItems(messages, undefined, undefined, { botSessionId: 'bot-chat' });
+      const grouped = groupWorkRuns(items, isStreaming);
+      return attachBotStartedTasks(botProcessItems(grouped, isStreaming, tailReplyClientIds(messages), true));
+    };
+    const tasksOn = (items: RenderItem[], clientId: string) => {
+      const found = items.find((item) => item.type === 'message' && item.message.clientId === clientId);
+      return found?.type === 'message' ? found.message.botStartedTasks : undefined;
+    };
+
+    it('keeps dispatch badge on the originating reply when hidden checkpoints, results, and missing-receipt fallbacks follow', () => {
+      const messages: ChatMessage[] = [
+        { ...mkUser('u-1941', '集鲜生猪自营订单补录附件合并与命名 这个任务已经上线，收尾吧'), createdAt: '2026-12-03T11:41:00.000Z' },
+        { ...dispatchCall('d-jixian', { replyToClientId: 'u-1941' }), createdAt: '2026-12-03T11:42:00.000Z' },
+        { ...dispatchReceipt('d-jixian', 'sess-jixian', '集鲜生猪自营订单补录附件合并与命名'), createdAt: '2026-12-03T11:42:01.000Z' },
+        {
+          ...mkAssistant('a-1942', '已交给任务处理收尾。'),
+          replyToClientId: 'u-1941',
+          assistantPhase: 'final_answer',
+          turnCompleted: true,
+          createdAt: '2026-12-03T11:42:05.000Z',
+        },
+        {
+          ...mkUser('buddy-activity:checkpoint:act-sess-jixian:2', ''),
+          isSyntheticTrigger: true,
+          createdAt: '2026-12-03T11:44:00.000Z',
+        },
+        {
+          ...mkTool('cp-tool', 'mcp:cindy_helper:call_tool', { name: 'buddy_activity', args: { action: 'publish' } }),
+          botPrivateReply: true,
+          replyToClientId: 'buddy-activity:checkpoint:act-sess-jixian:2',
+          createdAt: '2026-12-03T11:44:01.000Z',
+        },
+        { ...mkResult('cp-tool-r', 'tu-cp-tool', '{"ok":true}'), createdAt: '2026-12-03T11:44:02.000Z' },
+        {
+          ...mkAssistant('a-cp-private', '内部复核通过'),
+          botPrivateReply: true,
+          replyToClientId: 'buddy-activity:checkpoint:act-sess-jixian:2',
+          turnCompleted: true,
+          createdAt: '2026-12-03T11:44:03.000Z',
+        },
+        {
+          ...mkAssistant('buddy-activity:result:act-sess-jixian', '集鲜任务已收尾完成。'),
+          assistantPhase: 'final_answer',
+          turnCompleted: true,
+          createdAt: '2026-12-03T11:44:04.000Z',
+        },
+        {
+          ...mkAssistant('buddy-activity:missing-receipt:act-other', '**模型静默卡死超时自动中断并切换第二模型续跑** 已结束，结果仍待核实……'),
+          assistantPhase: 'final_answer',
+          turnCompleted: true,
+          createdAt: '2026-12-03T12:00:00.000Z',
+        },
+      ];
+
+      const items = projectBot(messages);
+      expect(items.filter((item) => item.type === 'bot_started_tasks')).toEqual([]);
+      expect(tasksOn(items, 'a-1942')).toEqual([
+        { sessionId: 'sess-jixian', title: '集鲜生猪自营订单补录附件合并与命名', created: false },
+      ]);
+      expect(tasksOn(items, 'buddy-activity:result:act-sess-jixian')).toBeUndefined();
+      expect(tasksOn(items, 'buddy-activity:missing-receipt:act-other')).toBeUndefined();
+    });
+
+    it('separates dispatch badges across non-continuation synthetic triggers even without turnCompleted', () => {
+      const messages: ChatMessage[] = [
+        mkUser('u1'),
+        dispatchCall('d1'),
+        dispatchReceipt('d1', 's1', '任务一'),
+        mkAssistant('a1', '任务一已派发。'),
+        { ...mkUser('buddy-activity:checkpoint:act-1:2', ''), isSyntheticTrigger: true },
+        dispatchCall('d2'),
+        dispatchReceipt('d2', 's2', '任务二'),
+        { ...mkAssistant('a2', '任务二已派发。'), turnCompleted: true },
+      ];
+
+      const items = projectBot(messages);
+      expect(tasksOn(items, 'a1')).toEqual([{ sessionId: 's1', title: '任务一', created: false }]);
+      expect(tasksOn(items, 'a2')).toEqual([{ sessionId: 's2', title: '任务二', created: false }]);
+    });
+
+    it('never attaches an unreplied dispatch to a later fallback message or an earlier completed reply', () => {
+      const unrepliedBeforeFallback: ChatMessage[] = [
+        mkUser('u1'),
+        dispatchCall('d1', { replyToClientId: 'u1' }),
+        dispatchReceipt('d1', 's1', '任务一'),
+        {
+          ...mkAssistant('buddy-activity:missing-receipt:act-other', '其他任务结果待核实'),
+          assistantPhase: 'final_answer',
+          turnCompleted: true,
+        },
+      ];
+      const fallbackItems = projectBot(unrepliedBeforeFallback);
+      expect(tasksOn(fallbackItems, 'buddy-activity:missing-receipt:act-other')).toBeUndefined();
+      const standaloneIdx = fallbackItems.findIndex((item) => item.type === 'bot_started_tasks');
+      const fallbackIdx = fallbackItems.findIndex(
+        (item) => item.type === 'message' && item.message.clientId === 'buddy-activity:missing-receipt:act-other',
+      );
+      expect(standaloneIdx).toBeGreaterThan(-1);
+      expect(standaloneIdx).toBeLessThan(fallbackIdx);
+
+      const laterUnrepliedAfterCompleted: ChatMessage[] = [
+        mkUser('u1'),
+        { ...mkAssistant('a1', '收到，不需要派发。'), turnCompleted: true },
+        { ...mkUser('buddy-activity:checkpoint:act-2:1', ''), isSyntheticTrigger: true },
+        dispatchCall('d2'),
+        dispatchReceipt('d2', 's2', '后台任务'),
+      ];
+      const laterItems = projectBot(laterUnrepliedAfterCompleted);
+      expect(tasksOn(laterItems, 'a1')).toBeUndefined();
+      expect(laterItems.filter((item) => item.type === 'bot_started_tasks')).toHaveLength(1);
+    });
+
+    it('stays compatible with concurrent private DM replies (interleaved parallel answer or parallel user turn)', () => {
+      const parallelAnswerBetween: ChatMessage[] = [
+        { ...mkUser('u-p', '并行查一下 B'), buddyParallel: { rootId: 'u-p', state: 'completed' } },
+        mkUser('u-main', '帮我派发 A'),
+        dispatchCall('d-main', { replyToClientId: 'u-main' }),
+        dispatchReceipt('d-main', 's-a', '任务 A'),
+        {
+          ...mkAssistant('buddy-parallel-answer:u-p', 'B 的并行回复'),
+          replyToClientId: 'u-p',
+          buddyParallel: { rootId: 'u-p', state: 'completed' },
+          assistantPhase: 'final_answer',
+          turnCompleted: true,
+        },
+        {
+          ...mkAssistant('a-main', '已将 A 交给任务处理。'),
+          replyToClientId: 'u-main',
+          assistantPhase: 'final_answer',
+          turnCompleted: true,
+        },
+        {
+          ...mkAssistant('buddy-parallel-dispatch:act-p', '[并行派发](cindy://session/s-p)'),
+          replyToClientId: 'u-p',
+          assistantPhase: 'final_answer',
+          turnCompleted: true,
+        },
+      ];
+      const betweenItems = projectBot(parallelAnswerBetween);
+      expect(tasksOn(betweenItems, 'a-main')).toEqual([{ sessionId: 's-a', title: '任务 A', created: false }]);
+      expect(tasksOn(betweenItems, 'buddy-parallel-answer:u-p')).toBeUndefined();
+      expect(tasksOn(betweenItems, 'buddy-parallel-dispatch:act-p')).toBeUndefined();
+
+      const parallelUserInterleaved: ChatMessage[] = [
+        mkUser('u-main', '帮我派发 A'),
+        dispatchCall('d-main', { replyToClientId: 'u-main' }),
+        dispatchReceipt('d-main', 's-a', '任务 A'),
+        { ...mkUser('u-p', '并行查一下 B'), buddyParallel: { rootId: 'u-p', state: 'completed' } },
+        {
+          ...mkAssistant('buddy-parallel-answer:u-p', 'B 的并行回复'),
+          replyToClientId: 'u-p',
+          buddyParallel: { rootId: 'u-p', state: 'completed' },
+          assistantPhase: 'final_answer',
+          turnCompleted: true,
+        },
+        {
+          ...mkAssistant('a-main', '已将 A 交给任务处理。'),
+          replyToClientId: 'u-main',
+          assistantPhase: 'final_answer',
+          turnCompleted: true,
+        },
+      ];
+      const interleavedItems = projectBot(parallelUserInterleaved);
+      expect(tasksOn(interleavedItems, 'a-main')).toEqual([{ sessionId: 's-a', title: '任务 A', created: false }]);
+      expect(tasksOn(interleavedItems, 'buddy-parallel-answer:u-p')).toBeUndefined();
+      expect(interleavedItems.filter((item) => item.type === 'bot_started_tasks')).toEqual([]);
+    });
+
+    it('preserves dispatch binding across out-of-order tool_result and auto-resume continuation', () => {
+      const outOfOrderResult: ChatMessage[] = [
+        mkUser('u1'),
+        dispatchCall('d1', { replyToClientId: 'u1' }),
+        { ...mkAssistant('a1', '已交给任务一。'), replyToClientId: 'u1', turnCompleted: true },
+        dispatchReceipt('d1', 's1', '任务一'),
+        { ...mkAssistant('buddy-activity:missing-receipt:act-2', '兜底消息'), turnCompleted: true },
+      ];
+      const oooItems = projectBot(outOfOrderResult);
+      expect(tasksOn(oooItems, 'a1')).toEqual([{ sessionId: 's1', title: '任务一', created: false }]);
+      expect(tasksOn(oooItems, 'buddy-activity:missing-receipt:act-2')).toBeUndefined();
+
+      const resumedTurn: ChatMessage[] = [
+        mkUser('u1'),
+        dispatchCall('d1', { replyToClientId: 'u1' }),
+        dispatchReceipt('d1', 's1', '任务一'),
+        { ...mkUser('u-cont', ''), isSyntheticTrigger: true, isContinuationTrigger: true },
+        { ...mkAssistant('a1', '恢复后完成派发。'), replyToClientId: 'u1', turnCompleted: true },
+      ];
+      const resumedItems = projectBot(resumedTurn);
+      expect(tasksOn(resumedItems, 'a1')).toEqual([{ sessionId: 's1', title: '任务一', created: false }]);
+    });
   });
 
   describe('bot sessions hand the turn over to deliverables', () => {

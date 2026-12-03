@@ -137,6 +137,10 @@ export type RenderItem =
       type: 'bot_started_tasks';
       key: string;
       tasks: BotStartedTask[];
+      /** Eligible reply clientIds observed inside the exact dispatch sub-turn. */
+      candidateReplyIds?: readonly string[];
+      /** Shared non-checkpoint replyToClientId from the dispatch tool calls, when unambiguous. */
+      replyToClientId?: string;
     }
   | {
       /** tool-result-media: 把 tool_result 里的 xdt_image_url(s) / xdt_video_urls

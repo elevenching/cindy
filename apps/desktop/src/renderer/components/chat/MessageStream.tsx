@@ -354,15 +354,23 @@ function hasNestedScrollableAncestorThatCanScrollDown(
 import { UserMessage } from './UserMessage';
 import { AssistantMessage, assistantDisplayContent } from './AssistantMessage';
 import { MessageSourceLabels } from './MessageSourceLabels';
-import { attachBotStartedTasks, BotStartedTasks, collectBotStartedTasks } from './BotStartedTasks';
+import {
+  attachBotStartedTasks,
+  BotStartedTasks,
+  collectBotStartedTaskBatch,
+  isEligibleBotStartedTasksReply,
+  isIndependentHostBuddyMessage,
+} from './BotStartedTasks';
 import { BotMessageTimelineHeader } from './BotMessageTimelineHeader';
 import { AskUserQuestionBubble, toAskQuestionContextMessages } from './AskUserQuestionBubble';
 import {
   buildAskUserFollowUpIndex,
   findAskQuestionContextTarget,
+  isAnsweredAsyncQuestionClientId,
   type AskQuestionContextTarget,
   type AskUserFollowUpEntry,
 } from '@cindy/maker-shared/interaction';
+import { isContinuationMessage } from '@cindy/maker-shared/synthetic-trigger';
 import type { ErrorDiagnosisSource } from '@/lib/errorDiagnosisPrompt';
 import { ErrorMessageCard } from './ErrorMessageCard';
 import { APP_EXIT_INTERRUPTED_REASON } from '../../../shared/interruptedTurn';
@@ -2179,6 +2187,45 @@ export function buildRenderItems(
   const artifactTimes = datedArtifacts.map((entry) => entry.time);
 
   let turnStartIdx = 0;
+  let startedTasksLo = 0;
+  let startedTasksPrevEndMs: number | null = null;
+  const startedTasksResultLookup = (() => {
+    if (!opts?.botSessionId) return undefined;
+    if (!hasSubagentInternalMessages) return resultByToolUseId;
+    const lookup = new Map<string, string>();
+    for (const m of allMessages) {
+      if (m.role === 'tool_result' && typeof m.toolUseId === 'string' && m.toolUseId.length > 0) {
+        lookup.set(m.toolUseId, m.content);
+      }
+    }
+    return lookup;
+  })();
+  const noteStartedTasksEnd = (ms: number | null | undefined): void => {
+    if (!opts?.botSessionId || ms === null || ms === undefined || !Number.isFinite(ms)) return;
+    startedTasksPrevEndMs = startedTasksPrevEndMs === null ? ms : Math.max(startedTasksPrevEndMs, ms);
+  };
+  const flushStartedTasks = (lo: number, hi: number): void => {
+    if (!opts?.botSessionId || hi <= lo) return;
+    const subSlice = originalTurnSlice(lo, hi);
+    const batch = collectBotStartedTaskBatch(subSlice, startedTasksResultLookup);
+    if (batch.tasks.length === 0) return;
+    const candidateReplyIds: string[] = [];
+    for (let idx = lo; idx < hi; idx += 1) {
+      const candidate = messages[idx];
+      if (candidate && isEligibleBotStartedTasksReply(candidate)) {
+        candidateReplyIds.push(candidate.clientId);
+      }
+    }
+    const anchorId = messages[lo]?.clientId ?? messages[turnStartIdx]?.clientId ?? String(lo);
+    const includeCandidates = candidateReplyIds.length > 0 || lo > turnStartIdx;
+    items.push({
+      type: 'bot_started_tasks',
+      key: `started-tasks-${anchorId}`,
+      tasks: batch.tasks,
+      ...(includeCandidates ? { candidateReplyIds } : {}),
+      ...(batch.replyToClientId ? { replyToClientId: batch.replyToClientId } : {}),
+    });
+  };
   const flushTurnEnd = (lo: number, hi: number): void => {
     flushTurnChanges(lo, hi);
     for (const gc of pendingTurnEndGhostCards) items.push(gc);
@@ -2247,12 +2294,6 @@ export function buildRenderItems(
     }
 
     const slice = originalTurnSlice(lo, hi);
-    if (opts?.botSessionId) {
-      const startedTasks = collectBotStartedTasks(slice);
-      if (startedTasks.length > 0) {
-        items.push({ type: 'bot_started_tasks', key: `started-tasks-${messages[lo].clientId}`, tasks: startedTasks });
-      }
-    }
     const generatedByPath = new Map<string, GeneratedFileRef>();
     if (opts?.botSessionId) {
       for (const changeSet of changeSets) {
@@ -2337,8 +2378,36 @@ export function buildRenderItems(
     // so the preceding turn's file-change card stays above them.
     if (isRenderTurnBoundary(msg)) {
       flushSegment();
+      flushStartedTasks(startedTasksLo, i);
       flushTurnEnd(turnStartIdx, i);
       turnStartIdx = i;
+      startedTasksLo = i;
+      startedTasksPrevEndMs = null;
+    } else if (
+      opts?.botSessionId &&
+      msg.role === 'user' &&
+      msg.isSyntheticTrigger === true &&
+      !isContinuationMessage(msg) &&
+      !isAnsweredAsyncQuestionClientId(msg.clientId)
+    ) {
+      // Hidden internal coordination / scheduled triggers start an independent bot execution
+      // sub-turn; earlier dispatch badges must never cross into them.
+      flushSegment();
+      flushStartedTasks(startedTasksLo, i);
+      startedTasksLo = i;
+      startedTasksPrevEndMs = null;
+    } else if (opts?.botSessionId && !isIndependentHostBuddyMessage(msg)) {
+      const currentMs = messageTs(msg);
+      if (
+        currentMs !== null &&
+        startedTasksPrevEndMs !== null &&
+        currentMs - startedTasksPrevEndMs > HISTORY_GAP_SPLIT_MS
+      ) {
+        flushSegment();
+        flushStartedTasks(startedTasksLo, i);
+        startedTasksLo = i;
+        startedTasksPrevEndMs = null;
+      }
     }
 
     // Pending questions live in the input overlay. Settled questions preserve
@@ -2350,6 +2419,12 @@ export function buildRenderItems(
 
     if (msg.role === 'tool_use') {
       const toolName = msg.toolName ?? '';
+      if (opts?.botSessionId) {
+        noteStartedTasksEnd(messageTs(msg));
+        if (typeof msg.toolUseId === 'string' && msg.toolUseId.length > 0) {
+          noteStartedTasksEnd(resultTsByToolUseId.get(msg.toolUseId));
+        }
+      }
 
       // F7: AskUserQuestion / ExitPlanMode are filtered out entirely. They
       // do NOT cut the current tool_segment — surrounding tools stay
@@ -2671,6 +2746,19 @@ export function buildRenderItems(
       // segments appear above their text result, not after it.
       flushSegment();
       items.push({ type: 'message', key: `msg-${msg.clientId}`, message: msg });
+      if (opts?.botSessionId) {
+        if (!isIndependentHostBuddyMessage(msg)) {
+          noteStartedTasksEnd(messageTs(msg));
+        }
+        if (
+          (isEligibleBotStartedTasksReply(msg) || (msg.role === 'assistant' && msg.botPrivateReply === true)) &&
+          isCompletedAssistantMessage(msg)
+        ) {
+          flushStartedTasks(startedTasksLo, i + 1);
+          startedTasksLo = i + 1;
+          startedTasksPrevEndMs = null;
+        }
+      }
       i++;
     }
   }
@@ -2678,6 +2766,7 @@ export function buildRenderItems(
   // Flush trailing segment — important for streaming, where the turn often
   // ends mid-segment (no closing text yet).
   flushSegment();
+  flushStartedTasks(startedTasksLo, messages.length);
   // 末尾 turn 的改动卡 / 产出文件卡 / 排在本轮末尾的插件卡(没有后续 user 边界触发)。
   flushTurnEnd(turnStartIdx, messages.length);
 
