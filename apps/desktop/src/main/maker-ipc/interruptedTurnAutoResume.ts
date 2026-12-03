@@ -33,6 +33,7 @@ import {
   isNetworkishErrorMessage,
   isOverloadErrorMessage,
   UPSTREAM_OVERLOAD_REASON,
+  MODEL_SILENCE_FAILOVER_TIMEOUT_REASON,
 } from '@cindy/maker-core';
 import { isProviderSafetyRefusalError } from '@cindy/maker-shared/error-redaction';
 
@@ -158,8 +159,13 @@ function isStreamTruncationError(signals: InterruptedTurnErrorSignals): boolean 
  * 都是这种形态）。同时它允许已批准的续跑跨过随后 250ms terminal-error drain 触发的 unexpected close。
  * `empty-response` / 流截断可以发生在零副作用的 admission 阶段，克隆原文仍然安全。
  */
+export const MODEL_SILENCE_RECOVERY_NOTE =
+  'Before retrying any write or external action from the interrupted turn, verify its actual effect using read-only checks. ' +
+  'If the outcome cannot be verified, ask the user before repeating it.';
+
 export function isAcceptedTurnContinuationOnlyReason(reason: unknown): boolean {
   return (
+    reason === MODEL_SILENCE_FAILOVER_TIMEOUT_REASON ||
     reason === 'turn_no_event_timeout' ||
     reason === 'upstream_response_idle_timeout' ||
     reason === 'codex_reconnect_stalled' ||

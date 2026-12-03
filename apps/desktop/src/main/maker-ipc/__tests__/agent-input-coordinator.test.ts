@@ -18278,6 +18278,7 @@ describe('AgentInputCoordinator 中断自动续跑', () => {
 
   it.each([
     ['turn_no_event_timeout', false, true],
+    ['model_silence_failover_timeout', false, true],
     ['upstream_response_idle_timeout', false, true],
     ['codex_reconnect_stalled', true, true],
     ['turn_no_event_timeout', true, false],
@@ -18301,9 +18302,12 @@ describe('AgentInputCoordinator 中断自动续跑', () => {
     expect(h.sendToAgent).toHaveBeenCalledTimes(2);
     expect(h.sendToAgent.mock.calls[1]?.[1]).toEqual({
       type: 'user',
-      content: reason === 'codex_reconnect_stalled'
+      content: reason === 'codex_reconnect_stalled' || reason === 'model_silence_failover_timeout'
         ? expect.stringContaining(CONTINUE_AFTER_ERROR_PROMPT) : CONTINUE_AFTER_ERROR_PROMPT,
     });
+    if (reason === 'model_silence_failover_timeout') {
+      expect(h.sendToAgent.mock.calls[1]?.[1]).toMatchObject({ content: expect.stringContaining('verify its actual effect') });
+    }
     expect(h.sendToAgent.mock.calls[1]?.[3]?.persistUserMessage?.autoResume).toBe(true);
     expect(h.sendToAgent.mock.calls[1]?.[2]).toMatchObject({ planMode, permissionMode: 'bypassPermissions' });
     expect(h.onDispatchedUserTurn.mock.calls[1]?.[1]).toEqual(

@@ -125,12 +125,12 @@ export interface ModelGroupResolverDeps {
    * SSH 远程主机候选过滤：当请求带 sshHostId 时调用，返回该候选是否可在目标 SSH 主机上运行
    * (剔除订阅直连、本机桥接 Codex、非 SSH 原生 Codex 等不兼容源)。
    */
-  sshFilter?(sshHostId: string, candidate: ModelGroupCandidate, view: ProviderView | undefined): Promise<boolean> | boolean;
+  sshFilter?(sshHostId: string, candidate: ModelGroupCandidate, view: ProviderView | undefined, snapshotOnly?: boolean): Promise<boolean> | boolean;
   /**
    * 目标 SSH 主机原生 Codex 供应商目录(与 listSshCodexProviders 同源)：用于在 SSH 任务里判断
    * Codex 候选可用性与能力，不依赖本机 openai 登录或本机 codex 安装。
    */
-  sshCodexViews?(sshHostId: string): Promise<ProviderView[] | null>;
+  sshCodexViews?(sshHostId: string, snapshotOnly?: boolean): Promise<ProviderView[] | null>;
   /**
    * 「最省钱」用的报价目录，与模型选择器显示价格同一来源：Cindy AI(xd)取网关报价，其余取参考价
    * (注册表、连接自带价、用户自定价)。只在路线选法是 cheapest 时读取；没提供时一律按没有标价。
@@ -282,7 +282,16 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
    * 路线里不在本机的来源要用的位置名单与各位置目录：同时开始读，各自有时限，读不到为 null。
    * 路线里没有这种来源(或都已停用)时不读。
    */
-  function remoteReads(route: ModelGroupRoute) {
+  function remoteReads(route: ModelGroupRoute, snapshot?: ModelGroupCandidateFactsOptions['snapshot']) {
+    if (snapshot) {
+      return {
+        harness: new Map<string, boolean>(),
+        locations: { locations: [...new Set([...snapshot.remoteViews.keys(), ...snapshot.remotePluginEngines.keys()])]
+          .map(agentDeviceId => ({ agentDeviceId })) },
+        views: snapshot.remoteViews,
+        pluginEngines: snapshot.remotePluginEngines,
+      };
+    }
     const builtinIds = [...new Set(route.candidates.flatMap((candidate) =>
       (candidate.agentDeviceId && !candidate.off && candidate.agentKind !== 'acp' ? [candidate.agentDeviceId] : [])))];
     const pluginIds = [...new Set(route.candidates.flatMap((candidate) =>
@@ -325,26 +334,27 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
     dryRun = false,
     passiveQuota = false,
     continuingSourceKey?: string,
+    snapshot?: ModelGroupCandidateFactsOptions['snapshot'],
   ): Promise<ModelGroupCandidateFacts[]> {
     const agents = deps.agents();
     // 推理强度逐个来源定(modelGroupEffortChain)：任务自己选的 → 来源的 → 路由的；供应商路由展开出来的路由最后看用户在
     // 模型行上选的。取选中模型支持的第一档，都不支持时不带。Fast 只有展开路由用用户选的。
     const wantedFast = route.parent ? context?.fastMode : undefined;
     // 远程读取、SSH Codex 目录读取与读额度同时进行，整体仍在额度等待的时限内。
-    const remote = remoteReads(route);
+    const remote = remoteReads(route, snapshot);
     const hasSshCodex = Boolean(
       sshHostId && deps.sshCodexViews && route.candidates.some(
         (candidate) => !candidate.off && !candidate.agentDeviceId && candidate.agentKind === 'codex' && candidate.providerId === 'openai',
       ),
     );
     const sshCodexPromise = hasSshCodex
-      ? within(Promise.resolve().then(() => deps.sshCodexViews!(sshHostId!)), deps.remoteWaitMs ?? MODEL_GROUP_REMOTE_WAIT_MS).catch(() => null)
+      ? within(Promise.resolve().then(() => deps.sshCodexViews!(sshHostId!, !!snapshot)), deps.remoteWaitMs ?? MODEL_GROUP_REMOTE_WAIT_MS).catch(() => null)
       : Promise.resolve(null);
     // cachedQuota(只为显示)：用手头的读数，不等一份新的；dryRun(「试一下」)允许取新快照。
     const quota = await deps.quotaWindows(
       cachedQuota || dryRun || passiveQuota ? { ...(cachedQuota ? { cached: true } : {}), ...(dryRun ? { dryRun: true } : {}), ...(passiveQuota ? { passive: true } : {}) } : undefined,
     ).catch(() => new Map<string, never[]>());
-    const pricing = usesStrategy(route, 'cheapest') && deps.pricing ? await deps.pricing().catch(() => null) : null;
+    const pricing = !snapshot && usesStrategy(route, 'cheapest') && deps.pricing ? await deps.pricing().catch(() => null) : null;
     const sshCodex = await sshCodexPromise;
     const installed = new Map<string, boolean>();
     for (const candidate of route.candidates) {
@@ -457,12 +467,12 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         .map(({ usedPercent, resetAtMs, windowMs }) => ({ usedPercent, resetAtMs, windowMs }));
       const exact = { agentKind: candidate.agentKind, providerId: candidate.providerId, model: candidate.model, effort: '', fastMode: false as const };
       // 拆平后的单账号候选与供应商路由（route.parent）不再套第二层内层自动选路。
-      const inner = remoteAllowed && !mergedAlias && !agentDeviceId && !sshHostId && !candidate.accountId && !route.parent && deps.innerQuota
+      const inner = !snapshot && remoteAllowed && !mergedAlias && !agentDeviceId && !sshHostId && !candidate.accountId && !route.parent && deps.innerQuota
         ? await deps.innerQuota({ providerId: candidate.providerId, model: candidate.model, agentKind: candidate.agentKind }).catch(() => null)
         : null;
       const sshAllowed = !sshHostId
         ? true
-        : !agentDeviceId && (!deps.sshFilter || await Promise.resolve(deps.sshFilter(sshHostId, candidate, view)).catch(() => false));
+        : !agentDeviceId && (!deps.sshFilter || await Promise.resolve(deps.sshFilter(sshHostId, candidate, view, !!snapshot)).catch(() => false));
       const baseAvailable = sshAllowed
         && (!view || !!agentDeviceId || useSshCodex || !!candidate.accountId || deps.localCandidateAvailable?.(view, agent) !== false)
         && (!!agentDeviceId || !heldProviders.has(candidate.providerId)) && (agentDeviceId
@@ -601,8 +611,10 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
     route: ModelGroupRoute,
     context?: ModelGroupResolveRequest['context'],
     options?: ModelGroupCandidateFactsOptions,
+    snapshotViews?: ProviderView[],
   ): Promise<ModelGroupCandidateFacts[]> {
-    return inspect(route, await deps.views(), context, options?.cachedQuota === true, options?.remoteInvocableOnly === true, options?.sshHostId, false, false, options?.continuingSourceKey);
+    return inspect(route, snapshotViews ?? await deps.views(), context, options?.cachedQuota === true,
+      options?.remoteInvocableOnly === true, options?.sshHostId, false, !!options?.snapshot, options?.continuingSourceKey, options?.snapshot);
   }
 
   function dispose(): void {

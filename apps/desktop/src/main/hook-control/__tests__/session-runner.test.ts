@@ -192,7 +192,8 @@ vi.mock('@cindy/maker-core', async (importOriginal) => {
     parseOverloadRetryProgress: actual.parseOverloadRetryProgress,
     parseTerminalRateLimitRetryProgress: actual.parseTerminalRateLimitRetryProgress,
     parseToolLoopErrorDetails: actual.parseToolLoopErrorDetails,
-    UPSTREAM_OVERLOAD_REASON: actual.UPSTREAM_OVERLOAD_REASON,
+    MODEL_SILENCE_FAILOVER_TIMEOUT_REASON: 'model_silence_failover_timeout',
+  UPSTREAM_OVERLOAD_REASON: actual.UPSTREAM_OVERLOAD_REASON,
     UPSTREAM_STREAM_INTERRUPTED_REASON: actual.UPSTREAM_STREAM_INTERRUPTED_REASON,
   };
 });

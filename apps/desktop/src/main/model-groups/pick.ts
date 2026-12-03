@@ -1,3 +1,5 @@
+import type { ProviderView } from '@cindy/model-providers';
+import type { PluginEngineView } from '../../shared/pluginEngines.js';
 /**
  * 模型组选路：一条路线里这次用哪个来源。纯函数，不读任何状态：「轮流」「用完再换」要的上一次选中、
  * 「按权重」的计数都由调用方传入；按权重这一步怎么改计数随结果返回，采用后由调用方记下。
@@ -36,6 +38,10 @@ export interface ModelGroupCandidateFactsOptions {
   remoteInvocableOnly?: boolean;
   sshHostId?: string;
   cachedQuota?: boolean;
+  snapshot?: {
+    remoteViews: ReadonlyMap<string, ProviderView[]>;
+    remotePluginEngines: ReadonlyMap<string, PluginEngineView[]>;
+  };
   /** Only this exact source may retain a merged alias while resuming its existing native thread. */
   continuingSourceKey?: string;
 }

@@ -116,6 +116,30 @@ export type InteractionRequestListener = (req: InteractionRequest, signal?: Abor
 const DEFAULT_TURN_STALL_MS = 45 * 60_000;
 
 /**
+ * Stable terminal error reason emitted when a turn with an alternative failover model
+ * stays completely silent (zero streaming output / product progress) while idle with
+ * no running tools, no pending user interactions, and no background tasks.
+ */
+export const MODEL_SILENCE_FAILOVER_TIMEOUT_REASON = 'model_silence_failover_timeout';
+
+/**
+ * Default model-silence failover threshold (ms) for multi-candidate turns (3 minutes).
+ * Long enough to avoid false positives on legitimate deep-reasoning cold TTFT spikes
+ * (60–120s), while cutting off 6–10 minute silent upstream hangs (e.g. ACP/Antigravity).
+ * Overridable via `XDT_MODEL_SILENCE_FAILOVER_TIMEOUT_MS` (0 = disabled).
+ */
+export const DEFAULT_MODEL_SILENCE_FAILOVER_MS = 3 * 60_000;
+
+export function parseModelSilenceFailoverTimeoutMs(
+  raw: string | undefined = process.env.XDT_MODEL_SILENCE_FAILOVER_TIMEOUT_MS,
+): number {
+  if (raw === undefined || raw === '') return DEFAULT_MODEL_SILENCE_FAILOVER_MS;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0 || n > Number.MAX_SAFE_INTEGER) return DEFAULT_MODEL_SILENCE_FAILOVER_MS;
+  return Math.floor(n);
+}
+
+/**
  * 看门狗 abort 之后复核"turn 真的停了吗"的宽限(ms)。
  *
  * 为什么必须复核:各 agent 的 abort 在中断失败时都只记日志、**不改** turn-in-flight
@@ -726,6 +750,14 @@ export class Session {
   private turnStallRemainingMs = 0;
   /** 当前分片的起始壁钟时刻;片尾据此识别系统挂起。 */
   private turnStallSliceStartedAt = 0;
+  // ── 多顺位模型静默看门狗（仅无工具、无交互、无后台任务且宿主启用时计时）────
+  private currentTurnModelSilenceMs = 0;
+  private canFailoverOnModelSilence: SendOptions['canFailoverOnModelSilence'];
+  private modelSilenceWatchdogEpoch = 0;
+  private modelSilenceInterruptedGeneration: number | null = null;
+  private modelSilenceTimer: ReturnType<typeof setTimeout> | null = null;
+  private modelSilenceRemainingMs = 0;
+  private modelSilenceSliceStartedAt = 0;
   /** 正在等用户回应的交互数；>0 期间不计 stall 额度（没事件是正常的）。 */
   private pendingInteractions = 0;
   /** 最近一次 fan-out 事件的时刻，仅用于日志诊断。 */
@@ -1076,12 +1108,18 @@ export class Session {
     const {
       afterTurnReserved,
       beforeProviderStart,
+      modelSilenceTimeoutMs,
+      canFailoverOnModelSilence,
       onAccepted,
       onDispatching,
       onTurnReserved,
       resolveAutoReviewUserIntent,
       ...handleOpts
     } = opts ?? {};
+    const requestedModelSilenceMs =
+      typeof modelSilenceTimeoutMs === 'number' && Number.isFinite(modelSilenceTimeoutMs) && modelSilenceTimeoutMs > 0
+        ? Math.floor(modelSilenceTimeoutMs)
+        : 0;
     const cancelledBeforeReservation = (): SessionSendResult | null =>
       handleOpts.signal?.aborted === true
         ? { accepted: false, reason: 'cancelled-before-dispatch' }
@@ -1332,6 +1370,11 @@ export class Session {
       // turn 真正开始跑 → 起 stall 看门狗。后续产品进展事件会重置它；status /
       // account_usage 心跳不算。done / 终态 error 会清掉它（见 armTurnStallWatchdog）。
       this.armTurnStallWatchdog();
+      if (this.turnGeneration === reservedTurnGeneration && this.hasUnsettledTurn()) {
+        this.currentTurnModelSilenceMs = requestedModelSilenceMs;
+        this.canFailoverOnModelSilence = requestedModelSilenceMs ? canFailoverOnModelSilence : undefined;
+        this.armModelSilenceWatchdog();
+      }
       return { accepted: true };
     } catch (e) {
       if (this.sendReservation === reservation) {
@@ -1535,6 +1578,9 @@ export class Session {
     this.cancelSendReservation(this.sendReservation);
     // 中断已在进行:不再计 stall 额度(下一个 turn 的 send 会重新起表)。
     this.clearTurnStallWatchdog();
+    this.clearModelSilenceWatchdog();
+    this.currentTurnModelSilenceMs = 0;
+    this.canFailoverOnModelSilence = undefined;
     // 但**不能就这么放手**:用户按 Stop 时若 transport 已经不响应,codex 的
     // turn/interrupt 可能永久悬挂、claude 的 q.interrupt() 可能失败且不清 turn-in-flight
     // 标记。这一行刚把 Session 层唯一的复核定时器关掉,agent 层的 idle watchdog 也随
@@ -1947,6 +1993,8 @@ export class Session {
         this.settleUnfinishedTurn(SESSION_CLOSED_MID_TURN_MESSAGE, 'session_closed_mid_turn', interruptedCompaction);
       }
       this.clearTurnStallWatchdog();
+      this.clearModelSilenceWatchdog();
+      this.currentTurnModelSilenceMs = 0;
       this.clearTerminalErrorDrain();
       this.cancelSendReservation(this.sendReservation);
       await this.handle.close(teardown);
@@ -2012,6 +2060,8 @@ export class Session {
     this.terminationStarted = true;
     this.turnControlState?.toolLoopMonitor?.dispose();
     this.clearTurnStallWatchdog();
+    this.clearModelSilenceWatchdog();
+    this.currentTurnModelSilenceMs = 0;
     this.clearTerminalErrorDrain();
     // No callbacks or AbortSignal here: an in-flight send can wire its signal
     // directly to the SDK process. detach() cancels it after the tree sweep.
@@ -2764,12 +2814,14 @@ export class Session {
     this.pendingInteractions += 1;
     const runtime = this.observeInteractionStarted(request);
     this.armTurnStallWatchdog();
+    this.armModelSilenceWatchdog();
     try {
       return await resolve();
     } finally {
       this.pendingInteractions = Math.max(0, this.pendingInteractions - 1);
       this.observeInteractionSettled(runtime);
       this.armTurnStallWatchdog();
+      this.armModelSilenceWatchdog();
     }
   }
 
@@ -3543,8 +3595,11 @@ export class Session {
     if (isCurrentGeneration && isTerminal && !isLeftoverProductTerminal) {
       this.currentTurnOrigin = null;
       this.currentTurnAttemptToken = null;
+      this.currentTurnModelSilenceMs = 0;
+      this.canFailoverOnModelSilence = undefined;
       // 终态之后不再计 stall 额度。
       this.clearTurnStallWatchdog();
+      this.clearModelSilenceWatchdog();
       if (
         fromEventLoop &&
         this.status !== 'aborting' &&
@@ -3558,6 +3613,7 @@ export class Session {
       this.finishRetirementIfSettled();
     } else if (isCurrentGeneration && isTurnWatchdogLivenessEvent(event)) {
       this.armTurnStallWatchdog();
+      this.armModelSilenceWatchdog();
     }
     // Deliver the completed tool result before the loop error; never discard
     // evidence or count both full and summary projections of the same result.
@@ -3670,6 +3726,134 @@ export class Session {
       this.logger.info('turn stall watchdog disarmed', { status: this.status });
       this.turnStallDiagnosticState = 'idle';
     }
+  }
+
+  private clearModelSilenceWatchdog(): void {
+    this.modelSilenceWatchdogEpoch += 1;
+    if (this.modelSilenceTimer) {
+      clearTimeout(this.modelSilenceTimer);
+      this.modelSilenceTimer = null;
+    }
+    this.modelSilenceRemainingMs = 0;
+    this.modelSilenceSliceStartedAt = 0;
+  }
+
+  private getActiveToolCount(): number {
+    const control =
+      this.turnControlState?.generation === this.turnGeneration
+        ? this.turnControlState
+        : null;
+    return control ? control.activeToolIds.size + control.anonymousActiveTools : 0;
+  }
+
+  private isHandleModelWaitPaused(): boolean {
+    try {
+      return this.handle.isModelWaitPaused?.() === true;
+    } catch (e) {
+      this.logger.warn('isModelWaitPaused threw while arming silence watchdog', { error: String(e) });
+      return true;
+    }
+  }
+
+  private isModelSilencePaused(): boolean {
+    return this.pendingInteractions > 0 || this.getActiveToolCount() > 0 ||
+      this.hasRunningBackgroundTasks() || this.isHandleModelWaitPaused();
+  }
+
+  /**
+   * 多顺位模型静默超时看门狗：只在「无运行中工具、无等待用户交互、无后台任务、
+   * 无引擎级非模型等待」且宿主为本轮显式启用时计时。任意实质进展事件（含流式
+   * 文本/思考、工具起止）刷新或暂停；系统挂起的分片同样作废重判。
+   */
+  private armModelSilenceWatchdog(): void {
+    if (this.currentTurnModelSilenceMs <= 0) return;
+    this.clearModelSilenceWatchdog();
+    if (this.status !== 'active' || this.closePromise ||
+        (!this.isTurnRunning() && !this.hasUnsettledTurn())) return;
+    this.modelSilenceRemainingMs = this.currentTurnModelSilenceMs;
+    this.armModelSilenceSlice(this.isModelSilencePaused());
+  }
+
+  private armModelSilenceSlice(pausedAtStart: boolean): void {
+    // Some provider-owned waits can begin or end without emitting a product event.
+    const slice = Math.min(this.modelSilenceRemainingMs, 5_000);
+    this.modelSilenceTimer = setTimeout(() => {
+      this.modelSilenceTimer = null;
+      const elapsed = Date.now() - this.modelSilenceSliceStartedAt;
+      const paused = this.isModelSilencePaused();
+      if (pausedAtStart || paused || elapsed > slice + TURN_STALL_SUSPEND_GAP_MS) {
+        this.modelSilenceRemainingMs = this.currentTurnModelSilenceMs;
+      } else {
+        this.modelSilenceRemainingMs -= Math.max(0, elapsed);
+      }
+      if (this.modelSilenceRemainingMs > 0) {
+        this.armModelSilenceSlice(paused);
+        return;
+      }
+      void this.onModelSilenceTimeout();
+    }, slice);
+    this.modelSilenceSliceStartedAt = Date.now();
+    this.modelSilenceTimer.unref?.();
+  }
+
+  /** Retire only the stalled runtime if switching cannot wait for its interrupt to settle. */
+  async retireModelSilenceInterruptedTurn(): Promise<void> {
+    if (this.modelSilenceInterruptedGeneration !== this.turnGeneration) return;
+    if (this.status !== 'aborting' && !this.isTurnRunning() && !this.hasUnsettledTurn()) return;
+    await this.closeFromRuntime();
+  }
+
+  private async onModelSilenceTimeout(): Promise<void> {
+    const epoch = this.modelSilenceWatchdogEpoch;
+    const generation = this.turnGeneration;
+    let canFailover = true;
+    try {
+      if (this.canFailoverOnModelSilence) canFailover = await this.canFailoverOnModelSilence();
+    } catch {
+      canFailover = false;
+    }
+    if (this.modelSilenceWatchdogEpoch !== epoch || this.turnGeneration !== generation ||
+        this.status !== 'active' || this.closePromise || this.currentTurnModelSilenceMs <= 0 ||
+        (!this.isTurnRunning() && !this.hasUnsettledTurn())) return;
+    if (!canFailover) {
+      this.currentTurnModelSilenceMs = 0;
+      return;
+    }
+    if (this.isModelSilencePaused()) {
+      this.armModelSilenceWatchdog();
+      return;
+    }
+    this.modelSilenceInterruptedGeneration = this.turnGeneration;
+    const timeoutMs = this.currentTurnModelSilenceMs;
+    const now = Date.now();
+    const msSinceLastEvent = this.lastEventAt > 0 ? now - this.lastEventAt : null;
+    this.logger.warn('model silence failover watchdog tripped — no model output while idle, interrupting turn', {
+      modelSilenceTimeoutMs: timeoutMs,
+      lastEventType: this.lastEventType,
+      msSinceLastEvent,
+    });
+    const seconds = Math.max(1, Math.round(timeoutMs / 1_000));
+    const durationLabel = seconds >= 60 && seconds % 60 === 0
+      ? `${seconds / 60} minute${seconds === 60 ? '' : 's'}`
+      : `${seconds} seconds`;
+    this.fanOutEvent({
+      type: 'error',
+      data: {
+        message:
+          `The model produced no streaming output for ${durationLabel} while idle; ` +
+          'this turn was interrupted automatically.',
+        isTerminal: true,
+        reason: MODEL_SILENCE_FAILOVER_TIMEOUT_REASON,
+        modelSilenceTimeoutMs: timeoutMs,
+        lastEventType: this.lastEventType,
+        msSinceLastEvent,
+      },
+      source: this.eventSource,
+    } as AgentEvent);
+    this.scheduleAbortRecoveryCheck(STALL_ABORT_RECOVERY_GRACE_MS, 'stall-watchdog');
+    void this.abort().catch((e) => {
+      this.logger.warn('model silence failover watchdog abort failed', { error: String(e) });
+    });
   }
 
   private clearTerminalErrorDrain(): void {
@@ -4176,6 +4360,8 @@ export class Session {
     this.closePromise = Promise.resolve();
     this.settleUnfinishedTurn('Session event loop stopped unexpectedly without a terminal event', 'session_event_loop_crashed');
     this.clearTurnStallWatchdog();
+    this.clearModelSilenceWatchdog();
+    this.currentTurnModelSilenceMs = 0;
     this.cancelSendReservation(this.sendReservation);
     this.sendReservation = null;
     this.unacceptedSendGeneration = null;

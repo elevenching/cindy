@@ -10,6 +10,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
   MANUAL_ABORT_RECOVERY_GRACE_MS,
+  MODEL_SILENCE_FAILOVER_TIMEOUT_REASON,
   STALL_ABORT_RECOVERY_GRACE_MS,
   Session,
 } from './session.js';
@@ -1093,4 +1094,63 @@ describe('Session turn stall watchdog', () => {
       vi.useRealTimers();
     }
   });
+});
+
+describe('Session model silence failover', () => {
+  // Unit: Session.send -> terminal event/abort. The ordinary stall tests do not cover
+  // the short model-groups timeout or its requirement to wait for an open tool.
+  it.each(['silence', 'progress', 'tool', 'provider-wait', 'disabled', 'fallback-removed'] as const)(
+    'starts a fresh silence window after %s',
+    async (scenario) => {
+      vi.useFakeTimers();
+      const stub = createStubHandle();
+      let providerWait = scenario === 'provider-wait';
+      stub.handle.isModelWaitPaused = () => providerWait;
+      const session = createSession(stub);
+      const seen: AgentEvent[] = [];
+      session.onEvent(event => seen.push(event));
+      const source = 'claude-code';
+      const emit = async (event: AgentEvent) => {
+        stub.pushEvent(event);
+        await vi.advanceTimersByTimeAsync(0);
+      };
+      try {
+        await session.send('work', {
+          modelSilenceTimeoutMs: scenario === 'disabled' ? undefined : 1_000,
+          canFailoverOnModelSilence: async () => scenario !== 'fallback-removed',
+        });
+        if (scenario === 'tool') {
+          await emit({ type: 'tool_use', source, data: { toolUseId: 'write', name: 'Write', args: {} } });
+          await vi.advanceTimersByTimeAsync(2_000);
+          expect(stub.abort).not.toHaveBeenCalled();
+          await emit({ type: 'tool_result', source, data: { toolUseId: 'write', result: 'written' } });
+        } else if (scenario === 'provider-wait') {
+          await vi.advanceTimersByTimeAsync(2_000);
+          expect(stub.abort).not.toHaveBeenCalled();
+          providerWait = false;
+          await vi.advanceTimersByTimeAsync(1_000);
+        } else if (scenario === 'progress') {
+          await vi.advanceTimersByTimeAsync(900);
+          await emit({ type: 'thinking', source, data: { text: 'planning the next step' } });
+        }
+        await vi.advanceTimersByTimeAsync(900);
+        await emit({ type: 'status', source, data: { status: 'running' } });
+        expect(stub.abort).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(101);
+        const failures = seen.filter(event => event.type === 'error');
+        if (scenario === 'disabled' || scenario === 'fallback-removed') {
+          expect(failures).toEqual([]);
+          expect(stub.abort).not.toHaveBeenCalled();
+        } else {
+          expect(failures).toEqual([expect.objectContaining({
+            type: 'error', data: expect.objectContaining({ reason: MODEL_SILENCE_FAILOVER_TIMEOUT_REASON }),
+          })]);
+          expect(stub.abort).toHaveBeenCalledOnce();
+        }
+      } finally {
+        await session.close();
+        vi.useRealTimers();
+      }
+    },
+  );
 });

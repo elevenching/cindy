@@ -65,7 +65,7 @@ import { restorePluginPageSession } from '../mcp-apps/pluginPageCall.js';
 import { getSchedulerIfInitialized, getScheduleStorageIfInitialized, resumeInterruptedScheduleRun } from '../scheduler-host/index.desktop.js';
 import { setVoiceTaskDispatch, setVoiceCallMemoryReader, setVoiceCallUserMemoryReader, setVoiceCallUserNameReader } from '../voice-conversation/taskBridge.js';
 import { getAuthState } from '../authManager.js';
-import { buildBotMemoryScopeKey, SessionCreationCleanupPendingError } from '@cindy/maker-core';
+import { buildBotMemoryScopeKey, parseModelSilenceFailoverTimeoutMs, SessionCreationCleanupPendingError } from '@cindy/maker-core';
 import { createOrcaWorkerProjectHandlers } from './orcaWorkerProjectHandlers';
 import { getTeamByWorkerSession } from '../localDb/orcaTeamStore';
 import { readWorkerProjectContext, createWorkerWorktree, rememberWorkerProject, probeWorkerProject, resolveWorkerWorktreeSourceSelection, getWorkerOwnedWorktree } from './orcaWorkerProject';
@@ -803,7 +803,7 @@ import {
   sessions,
   schedules,
 } from '../localDb/schema.js';
-import { selectBotFallbackRoute, normalizeBotModelChain, type BotModelRoute } from '../../shared/botModelChain.js';
+import { botModelRouteRuntimeKey, selectBotFallbackRoute, normalizeBotModelChain, type BotModelRoute } from '../../shared/botModelChain.js';
 import { createBotModelRouteApplier, createBotModelRouteReconciler } from './botModelRouteReconciler.js';
 import { BotRouteWaitingForIdleError } from './modelSelectionBusyError.js';
 import { createBotRouteAppliedStore } from './botRouteAppliedStore.js';
@@ -5197,6 +5197,11 @@ export async function tryGoalModelGroupRecovery(
 }
 
 export { startSessionRuntimeFallbackTurn };
+
+let readModelSilenceTimeoutHolder: ((sessionId: string, hasImages: boolean) => Promise<number>) | null = null;
+export async function readModelSilenceTimeout(sessionId: string, hasImages: boolean): Promise<number> {
+  return await readModelSilenceTimeoutHolder?.(sessionId, hasImages) ?? 0;
+}
 
 let canUseModelGroupOverloadFallbackHolder: ((sessionId: string) => Promise<boolean>) | null = null;
 let canUseBotRuntimeFallbackHolder: ((sessionId: string) => Promise<boolean>) | null = null;
@@ -13411,8 +13416,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       // Idle direct sends never carry internal coordination (that is force-queued).
       const releaseTurnSource = noteChannelTurnSource(session.id, channelTurnSourceFor(source?.origin, false));
       try {
+        const modelSilenceTimeoutMs = recoveryItem && recoverySignal
+          ? await readModelSilenceTimeout(session.id, false).catch(() => 0) : 0;
         const sendResult = await session.send(outgoingMessage, {
           ...opts,
+          ...(modelSilenceTimeoutMs ? {
+            modelSilenceTimeoutMs,
+            canFailoverOnModelSilence: async () => (await readModelSilenceTimeout(session.id, false)) > 0,
+          } : {}),
           onAccepted: async (signal) => {
             await opts.onAccepted?.(signal);
             await beginTurnChangeSetAtDispatch(session, anchorClientId);
@@ -20221,6 +20232,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     current: FallbackRouteProfile,
     controlSessionId = sessionId,
     eligibleForSchedule?: (route: BotModelRoute) => boolean,
+    silenceProbe?: { hasImages: boolean },
   ): Promise<{ isBot: boolean; candidate: FallbackRouteProfile | null; routeLocked?: boolean }> => {
     const [row] = await getDbClient()
       .drizzle.select({
@@ -20255,8 +20267,31 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return { isBot: true, candidate: null };
     }
     // A model group continues through its other sources before the next saved route.
-    await refreshAutoModelGroupRoutes();
-    const chain = expandBotModelGroups(await readEffectiveBotModelChain(config), readModelGroupsConfigForSelected(), Date.now());
+    if (!silenceProbe) await refreshAutoModelGroupRoutes();
+    const providers = silenceProbe
+      ? await getDesktopProviderService({ allowSideEffects: false }).listProviders({ allowSideEffects: false, snapshotOnly: true })
+      : undefined;
+    const chain = expandBotModelGroups(await readEffectiveBotModelChain(config, providers ? { providers, snapshotOnly: true } : undefined),
+      readModelGroupsConfigForSelected(), Date.now());
+    let eligible = eligibleForSchedule;
+    if (silenceProbe) {
+      const candidates = chain.map(route => ({
+        agentKind: route.harness === 'claude' ? 'cc' as const : route.harness,
+        providerId: route.providerId ?? '',
+        model: route.model,
+        agentDeviceId: route.agentDeviceId ?? undefined,
+      }));
+      const facts = await desktopModelGroupRuntime.readCandidateFacts(
+        { id: '', name: '', strategy: 'order', candidates }, undefined,
+        { snapshotOnly: true, sshHostId: row.remoteHostId ?? undefined },
+      );
+      const usable = new Set(chain.filter((_, index) => {
+        const fact = facts[index];
+        return fact?.available && (!silenceProbe.hasImages || fact.acceptsImage) &&
+          !fact.windows?.some(window => window.usedPercent >= 100 && (window.resetAtMs ?? Infinity) > Date.now());
+      }).map(botModelRouteRuntimeKey));
+      eligible = route => usable.has(botModelRouteRuntimeKey(route));
+    }
     const currentHarness = current.agentKind === 'claude-code' ? 'claude' : current.agentKind;
     const control = getSessionRuntimeControlSnapshot(controlSessionId);
     const [controlSession] = controlSessionId === sessionId ? [{ remoteHostId: row.remoteHostId }]
@@ -20267,7 +20302,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     };
     // A route that failed this task a few minutes ago is tried last (model-groups.md §4.2).
     const select = (visited: readonly string[]) => selectBotFallbackRoute(
-      chain, currentRoute, visited, controlSession?.remoteHostId, readMergedProviderAccount, eligibleForSchedule,
+      chain, currentRoute, visited, controlSession?.remoteHostId, readMergedProviderAccount, eligible,
     );
     const fresh = control.coolingRoutes.length > 0 ? select([...control.visitedRoutes, ...control.coolingRoutes]) : null;
     const { route, routeLocked } = fresh?.route ? fresh : select(control.visitedRoutes);
@@ -20293,7 +20328,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     log,
   });
 
-  async function readBotProfileModelGroupSelection(sessionId: string): Promise<ModelGroupSelection | null> {
+  async function readBotProfileModelGroupSelection(sessionId: string, snapshotOnly = false): Promise<ModelGroupSelection | null> {
     const [row] = await getDbClient()
       .drizzle.select({ capabilitiesJson: botProfileVersions.capabilitiesJson })
       .from(botSessionLinks)
@@ -20316,7 +20351,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     try {
       const parsed = JSON.parse(row.capabilitiesJson) as unknown;
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
-      const chain = await readEffectiveBotModelChain(parsed as Record<string, unknown>);
+      const providers = snapshotOnly
+        ? await getDesktopProviderService({ allowSideEffects: false }).listProviders({ allowSideEffects: false, snapshotOnly: true })
+        : undefined;
+      const chain = await readEffectiveBotModelChain(parsed as Record<string, unknown>, providers ? { providers, snapshotOnly: true } : undefined);
       const groupId = chain[0]?.modelGroup;
       return groupId ? { type: 'route', id: groupId } : null;
     } catch {
@@ -20326,9 +20364,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   async function activeModelGroupBinding(sessionId: string, row: {
     source?: string | null; agentKind?: string | null; model?: string | null; providerId?: string | null; agentDeviceId?: string | null;
-  }) {
+  }, snapshotOnly = false) {
     // 供应商路由按目录展开，不存盘：先让配置跟上此刻的目录，再判断任务记下的路由还在不在。
-    await refreshAutoModelGroupRoutes();
+    if (!snapshotOnly) await refreshAutoModelGroupRoutes();
     if (!row.providerId || !row.model ||
         (row.agentKind !== 'cc' && row.agentKind !== 'codex' && row.agentKind !== 'pi' && row.agentKind !== 'acp')) return null;
     const currentKey = modelGroupCandidateKey({
@@ -20340,7 +20378,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const binding = await readActiveModelGroupBindingForDispatch(sessionId, row);
     if (binding) return binding;
     if (row.source === 'bot' && !(await isModelGroupSessionDetachedForDispatch(sessionId))) {
-      const profileSelection = await readBotProfileModelGroupSelection(sessionId).catch(() => null);
+      const profileSelection = await readBotProfileModelGroupSelection(sessionId, snapshotOnly).catch(() => null);
       if (profileSelection) {
         return { selection: profileSelection, pickedKey: currentKey, at: Date.now(), fromBotProfile: true as const };
       }
@@ -20485,75 +20523,111 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       options,
     );
 
+  const readDesktopModelGroupFallbackCandidate: NonNullable<
+    Parameters<typeof createSessionRuntimeFallback<Session>>[0]['readModelGroupFallbackCandidate']
+  > = async (sessionId, current, visited, recovery, generation) => {
+    const row = await getSessionRowSnapshot(sessionId);
+    const binding = row && await activeModelGroupBinding(sessionId, row, recovery.snapshotOnly);
+    const currentProviderId = current.providerId;
+    if (!binding || !currentProviderId) return null;
+    const excluded = new Set(visited.map(key => key.replace(/^claude-code\u0000/, 'cc\u0000')));
+
+    const offer = await runOutsideDeviceLinkInvokeContext(() => readModelGroupRecoveryOffer(sessionId, {
+      visited: excluded,
+      ...recovery,
+      ...('fromBotProfile' in binding ? { overrideSelection: binding.selection } : {}),
+      recordUnavailable: (candidate) => !recovery.snapshotOnly && recordFailedSessionRuntimeFallbackCandidate(sessionId, generation, {
+        ...current,
+        agentKind: dbToMakerEngineKind(candidate.agentKind),
+        providerId: candidate.providerId,
+        model: candidate.model,
+        agentDeviceId: candidate.agentDeviceId ?? null,
+        accountId: candidate.accountId,
+      }),
+      current: {
+        agentKind: makerToDbEngineKind(current.agentKind),
+        providerId: currentProviderId,
+        model: current.model,
+        agentDeviceId: current.agentDeviceId ?? null,
+        effort: current.effort,
+        fastMode: current.fastMode,
+      },
+    }));
+    if (recovery.manualOffer && (!offer
+      || modelGroupCandidateKey(offer) !== modelGroupCandidateKey(recovery.manualOffer)
+      || offer.selection.type !== recovery.manualOffer.selection.type
+      || offer.selection.id !== recovery.manualOffer.selection.id)) return { candidate: null };
+    if (!offer) return { candidate: null };
+    // The account is bound only when this candidate's switch commits; a skipped candidate leaves it alone.
+    const localAccount = offer.agentDeviceId ? undefined : routedLocalAccountStep(sessionId, offer.providerId, offer.accountId);
+    if (dbToMakerEngineKind(offer.agentKind) === current.agentKind
+      && offer.providerId === current.providerId
+      && offer.model === current.model
+      && (offer.agentDeviceId ?? null) === (current.agentDeviceId ?? null)
+      && !localAccount?.changes) return { candidate: null };
+    return {
+      candidate: {
+        agentKind: dbToMakerEngineKind(offer.agentKind),
+        model: offer.model,
+        providerId: offer.providerId,
+        agentDeviceId: offer.agentDeviceId ?? null,
+        accountId: offer.accountId,
+        effort: (offer.effort as SessionRuntimeProfile['effort']) ?? null,
+        fastMode: offer.agentKind === 'acp' ? false : (offer.fastMode ?? false),
+      },
+      labels: { from: offer.fromLabel ?? current.model, to: `${offer.modelName} · ${offer.sourceName}` },
+      bindCommittedRoute: profile => {
+        if (profile.providerId) bindModelGroupSession(sessionId, binding.selection, modelGroupCandidateKey({
+          agentKind: makerToDbEngineKind(profile.agentKind),
+          model: profile.model,
+          providerId: profile.providerId,
+          agentDeviceId: profile.agentDeviceId || undefined,
+          accountId: profile.accountId,
+        }));
+      },
+      ...(localAccount ? { localAccount } : {}),
+    };
+  };
+
+  readModelSilenceTimeoutHolder = async (sessionId, hasImages) => {
+    const timeoutMs = parseModelSilenceFailoverTimeoutMs();
+    if (!timeoutMs) return 0;
+    const row = await getSessionRowSnapshot(sessionId);
+    if (!row || row.status !== 'active' || row.scheduledModelBaseline || !isModelGroupRecoverySource(row.source)) return 0;
+    const binding = await activeModelGroupBinding(sessionId, row, true);
+    if (binding && !modelGroupAutoSwitchFor(readModelGroupsConfigForSelected(), binding.selection)) return 0;
+    if (!binding && row.source !== 'bot') return 0;
+    if (await hasExplicitSessionTaskModel(sessionId)) return 0;
+    const profiles = await readSessionRuntimeProfiles(sessionId);
+    const control = profiles?.control ?? getSessionRuntimeControlSnapshot(sessionId);
+    if (control.pending || !canApplyAutomaticRuntimeSelection(sessionId, control.generation)) return 0;
+    if (!profiles && (!row.model || row.agentKind !== 'acp')) return 0;
+    const current: FallbackRouteProfile = profiles?.effective ?? getSessionRuntimeControlSnapshot(sessionId).effectiveOverride ?? {
+      agentKind: 'acp',
+      model: row.model!,
+      providerId: row.providerId,
+      agentDeviceId: row.agentDeviceId,
+      effort: (row.effort ?? null) as FallbackRouteProfile['effort'],
+      fastMode: false,
+    };
+    if (binding) {
+      const group = await readDesktopModelGroupFallbackCandidate(sessionId, current, control.visitedRoutes, {
+        accountUnavailable: false, hasImages, snapshotOnly: true, coolingRoutes: control.coolingRoutes,
+      }, control.generation);
+      if (group?.candidate) return timeoutMs;
+    }
+    if (row.source !== 'bot') return 0;
+    const bot = await readBotFallbackCandidate(sessionId, current, sessionId, undefined, { hasImages });
+    return bot.candidate ? timeoutMs : 0;
+  };
+
   // Assembled before the runtime selection and the other helpers below; each is read when a fallback runs.
   const maybeApplySessionRuntimeFallback = createSessionRuntimeFallback<Session>({
     maker,
     readSessionRuntimeProfiles: (sessionId) => readSessionRuntimeProfiles(sessionId),
     canApplyAutomaticRuntimeSelection: (sessionId, generation) => canApplyAutomaticRuntimeSelection(sessionId, generation),
     readBotFallbackCandidate: (sessionId, current) => readBotFallbackCandidate(sessionId, current),
-    readModelGroupFallbackCandidate: async (sessionId, current, visited, recovery, generation) => {
-      const row = await getSessionRowSnapshot(sessionId);
-      const binding = row && await activeModelGroupBinding(sessionId, row);
-      const currentProviderId = current.providerId;
-      if (!binding || !currentProviderId) return null;
-      const excluded = new Set(visited.map(key => key.replace(/^claude-code\u0000/, 'cc\u0000')));
-
-      const offer = await runOutsideDeviceLinkInvokeContext(() => readModelGroupRecoveryOffer(sessionId, {
-        visited: excluded,
-        ...recovery,
-        ...('fromBotProfile' in binding ? { overrideSelection: binding.selection } : {}),
-        recordUnavailable: (candidate) => recordFailedSessionRuntimeFallbackCandidate(sessionId, generation, {
-          ...current,
-          agentKind: dbToMakerEngineKind(candidate.agentKind),
-          providerId: candidate.providerId,
-          model: candidate.model,
-          agentDeviceId: candidate.agentDeviceId ?? null,
-          accountId: candidate.accountId,
-        }),
-        current: {
-          agentKind: makerToDbEngineKind(current.agentKind),
-          providerId: currentProviderId,
-          model: current.model,
-          agentDeviceId: current.agentDeviceId ?? null,
-          effort: current.effort,
-          fastMode: current.fastMode,
-        },
-      }));
-      if (recovery.manualOffer && (!offer
-        || modelGroupCandidateKey(offer) !== modelGroupCandidateKey(recovery.manualOffer)
-        || offer.selection.type !== recovery.manualOffer.selection.type
-        || offer.selection.id !== recovery.manualOffer.selection.id)) return { candidate: null };
-      if (!offer) return { candidate: null };
-      // The account is bound only when this candidate's switch commits; a skipped candidate leaves it alone.
-      const localAccount = offer.agentDeviceId ? undefined : routedLocalAccountStep(sessionId, offer.providerId, offer.accountId);
-      if (dbToMakerEngineKind(offer.agentKind) === current.agentKind
-        && offer.providerId === current.providerId
-        && offer.model === current.model
-        && (offer.agentDeviceId ?? null) === (current.agentDeviceId ?? null)
-        && !localAccount?.changes) return { candidate: null };
-      return {
-        candidate: {
-          agentKind: dbToMakerEngineKind(offer.agentKind),
-          model: offer.model,
-          providerId: offer.providerId,
-          agentDeviceId: offer.agentDeviceId ?? null,
-          accountId: offer.accountId,
-          effort: (offer.effort as SessionRuntimeProfile['effort']) ?? null,
-          fastMode: offer.agentKind === 'acp' ? false : (offer.fastMode ?? false),
-        },
-        labels: { from: offer.fromLabel ?? current.model, to: `${offer.modelName} · ${offer.sourceName}` },
-        bindCommittedRoute: profile => {
-          if (profile.providerId) bindModelGroupSession(sessionId, binding.selection, modelGroupCandidateKey({
-            agentKind: makerToDbEngineKind(profile.agentKind),
-            model: profile.model,
-            providerId: profile.providerId,
-            agentDeviceId: profile.agentDeviceId || undefined,
-            accountId: profile.accountId,
-          }));
-        },
-        ...(localAccount ? { localAccount } : {}),
-      };
-    },
+    readModelGroupFallbackCandidate: readDesktopModelGroupFallbackCandidate,
     readSessionAgentDeviceId: (sessionId) => readSessionAgentDeviceId(sessionId),
     readSessionRuntimeFallbackSettings, getDesktopProviderService, pendingSessionRuntimeFallbackRebuilds,
     applySessionRuntimeSelection: (...args) => applySessionRuntimeSelection(...args),
@@ -22156,6 +22230,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       });
     },
     prepareUnhealthySession: prepareUnhealthySessionForSend,
+    readModelSilenceTimeout,
     workdirDiagnostics: workdirLog,
     log,
   });

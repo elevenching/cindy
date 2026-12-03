@@ -43,6 +43,7 @@ export interface ImRuntimePorts {
         options?: { scheduled?: boolean; hasImages?: boolean },
       ): Promise<() => void>;
       startSessionRuntimeFallbackTurn?: typeof sessionControl.startSessionRuntimeFallbackTurn;
+      readModelSilenceTimeout?: typeof sessionControl.readModelSilenceTimeout;
       canUseModelGroupOverloadFallback?: typeof sessionControl.canUseModelGroupOverloadFallback;
       canUseBotRuntimeFallback?: typeof sessionControl.canUseBotRuntimeFallback;
       tryChannelModelGroupOverloadFallback?: typeof sessionControl.tryChannelModelGroupOverloadFallback;

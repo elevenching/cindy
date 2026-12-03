@@ -1,3 +1,4 @@
+import { parseModelSilenceFailoverTimeoutMs } from '@cindy/maker-core';
 import type { AgentKind, Effort, Maker, Session } from '@cindy/maker-core';
 import type { ProviderView } from '@cindy/model-providers';
 import { captureMessageDispatchRoute } from '@cindy/maker-shared/message-source';
@@ -990,7 +991,21 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     log: deps.log,
   });
 
+  async function readModelSilenceTimeout(sessionId: string, hasImages: boolean): Promise<number> {
+    const timeoutMs = parseModelSilenceFailoverTimeoutMs();
+    if (!timeoutMs || !deps.modelGroups || deps.inputQueue.isHeldForDesktop()) return 0;
+    const profiles = await readSessionRuntimeProfiles(sessionId);
+    const control = profiles?.control;
+    if (!control || control.pending || !canApplyAutomaticRuntimeSelection(sessionId, control.generation) ||
+        await hasExplicitSessionTaskModel(sessionId)) return 0;
+    const next = await deps.modelGroups.readFallbackCandidate(sessionId, profiles.effective, control.visitedRoutes, {
+      accountUnavailable: false, hasImages, snapshotOnly: true, coolingRoutes: control.coolingRoutes,
+    }, control.generation);
+    return next?.candidate ? timeoutMs : 0;
+  }
+
   const imSessionControl = {
+    readModelSilenceTimeout,
     startSessionRuntimeFallbackTurn,
     canUseModelGroupOverloadFallback,
     canUseBotRuntimeFallback: async () => false,
@@ -1149,6 +1164,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     /** The interrupted-turn auto-resume's route change (auto-resume.ts), and the rebuild leases it marks. */
     maybeApplySessionRuntimeFallback,
     pendingSessionRuntimeFallbackRebuilds,
+    readModelSilenceTimeout,
     /**
      * The start admission of a task runtime (register.ts bootstrapSession's admitLocalRoute): a start
      * that is not a verified resume of the task's stored route is refused on a disabled, retired or
@@ -1442,13 +1458,15 @@ export function bindHostSessionRuntimeHooks(selection: {
  */
 export function hostRuntimeSelectionQueueHooks(
   getSelection: () => Pick<HostRuntimeSelection,
-    'applyPendingAgentSwitch' | 'hasPendingCredentialSwitch' | 'onTurnSettled' | 'deferredTurnSettlements' | 'holdTurnSettlements' | 'disposeTurnSettlements' | 'persistAgentPlanModeChange'
+    'applyPendingAgentSwitch' | 'readModelSilenceTimeout' | 'hasPendingCredentialSwitch' | 'onTurnSettled' | 'deferredTurnSettlements' | 'holdTurnSettlements' | 'disposeTurnSettlements' | 'persistAgentPlanModeChange'
     | 'maybeApplySessionRuntimeFallback' | 'pendingSessionRuntimeFallbackRebuilds' | 'admitLocalRoute' | 'readDispatchRoute'>,
   ports: { isSessionRestarting(sessionId: string): boolean; afterTurnSettled?(sessionId: string): void },
 ) {
   return {
     applyPendingAgentSwitch: (sessionId: string, options?: HostPendingSwitchOptions) =>
       getSelection().applyPendingAgentSwitch(sessionId, options),
+    readModelSilenceTimeout: (...args: Parameters<HostRuntimeSelection['readModelSilenceTimeout']>) =>
+      getSelection().readModelSilenceTimeout(...args),
     readDispatchRoute: (...args: Parameters<HostRuntimeSelection['readDispatchRoute']>) =>
       getSelection().readDispatchRoute(...args),
     hasPendingCredentialSwitch: createDeferredRestartQueueGate(explicitPorts<Parameters<typeof createDeferredRestartQueueGate>[0]>({

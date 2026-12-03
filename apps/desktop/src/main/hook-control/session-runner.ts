@@ -43,7 +43,7 @@ import { getSessionRowSnapshot, getSessionRowSnapshotStrict } from '../localDb/s
 import { listMessagesForAgentHandoff } from '../localDb/agentHandoffHistory.js';
 import { isUnsafeLocalTaskImagePath, localTaskImagePath, rewriteTaskImageReferences } from '../cindy-media/taskImageMarkdown';
 import { stripInternalWebCitations } from '@cindy/maker-shared/internal-citation';
-import { MAIN_OWNED_SEND_CONTEXT, UPSTREAM_OVERLOAD_REASON } from '@cindy/maker-core';
+import { MAIN_OWNED_SEND_CONTEXT, MODEL_SILENCE_FAILOVER_TIMEOUT_REASON, UPSTREAM_OVERLOAD_REASON } from '@cindy/maker-core';
 import { dbToMakerEngineKind } from '../../shared/agentKindConversion.js';
 
 import type {
@@ -66,6 +66,8 @@ import {
 import { getModelGroupStartBridge } from '../model-groups/startBridge.js';
 import { setSessionEffort, setSessionFastMode } from '../maker-host/session-effort-store.js';
 import { resolveLenientRoute } from '../maker-host/model-route-guard.js';
+import { messageContainsImage } from '../model-groups/applyTurnRouting.js';
+import { MODEL_SILENCE_RECOVERY_NOTE } from '../maker-ipc/interruptedTurnAutoResume.js';
 import { CONTINUE_AFTER_ERROR_PROMPT } from '../../shared/interruptedTurn.js';
 import { clearPendingTurnChangeSets } from '../turn-change-set/store.js';
 import {
@@ -197,7 +199,17 @@ async function sendHookTurn(
   connectionId: string,
   options: NonNullable<Parameters<HookSession['send']>[1]>,
 ) {
-  const prepare = readImRuntimePorts().prepareDirectTurn;
+  const { prepareDirectTurn: prepare, sessionControl } = readImRuntimePorts();
+  const hasImages = messageContainsImage(message);
+  const readSilenceTimeout = sessionControl.readModelSilenceTimeout;
+  const modelSilenceTimeoutMs = await readSilenceTimeout?.(session.id, hasImages).catch(() => 0);
+  if (modelSilenceTimeoutMs && readSilenceTimeout) {
+    options = {
+      ...options,
+      modelSilenceTimeoutMs,
+      canFailoverOnModelSilence: async () => (await readSilenceTimeout(session.id, hasImages)) > 0,
+    };
+  }
   const provisional: { abandon?: () => Promise<void> } = {};
   const sendOptions: typeof options = prepare ? {
     ...options,
@@ -2338,6 +2350,7 @@ export function createMakerHookSessionRunner(
             const fallbackResult = activeSessionControl.tryChannelModelGroupOverloadFallback
               ? await activeSessionControl.tryChannelModelGroupOverloadFallback(req.sessionId, {
                   hasImages,
+                  ...(errReason === MODEL_SILENCE_FAILOVER_TIMEOUT_REASON ? { modelSilence: true } : {}),
                   ...(!useContinuationPrompt && userMessagePersisted ? { retryClientId: turnChangeAnchorClientId } : {}),
                   ...(recovery.accountUnavailable ? { accountUnavailable: true } : {}),
                   ...(recovery.providerGroupExhausted ? { providerGroupExhausted: true } : {}),
@@ -2517,7 +2530,10 @@ export function createMakerHookSessionRunner(
                 !useContinuationPrompt ? turnChangeAnchorClientId : undefined,
               );
               const effectiveHandoff = retryHandoff ?? retryPendingHandoff;
-              const retryBaseContent = useContinuationPrompt ? CONTINUE_AFTER_ERROR_PROMPT : sendContent;
+              const retryBaseContent = useContinuationPrompt
+                ? CONTINUE_AFTER_ERROR_PROMPT + (errReason === MODEL_SILENCE_FAILOVER_TIMEOUT_REASON
+                  ? '\n\n' + MODEL_SILENCE_RECOVERY_NOTE : '')
+                : sendContent;
               const retryMessage: UserMessage = effectiveHandoff
                 ? (prependHandoffToUserMessage(
                     { type: 'user', content: retryBaseContent },

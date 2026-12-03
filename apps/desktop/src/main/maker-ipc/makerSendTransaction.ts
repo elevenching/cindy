@@ -318,6 +318,7 @@ export interface MakerSendTransactionLog {
 }
 
 export interface MakerSendTransactionDeps {
+  readModelSilenceTimeout?(sessionId: string, hasImages: boolean): Promise<number>;
   /** Synchronous executor facts; returns a snapshot only on fallback mismatch. */
   readDispatchRoute?(session: MakerSendTransactionSession, scheduled: boolean): import('@cindy/maker-shared/message-source').MessageDispatchRoute | undefined;
   onUserProviderDispatch?(sessionId: string): void;
@@ -2115,12 +2116,20 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
               await assertAppCurrent?.();
             }
           : assertAppCurrent;
+        const hasImagesForFallback = messageContainsImage(outgoing, persistUserMessage?.content);
+        const readSilenceTimeout = persistUserMessage && deps.readModelSilenceTimeout
+          ? () => deps.readModelSilenceTimeout!(sessionId, hasImagesForFallback) : undefined;
+        const modelSilenceTimeoutMs = await readSilenceTimeout?.().catch(() => 0);
         // Cross-task mail uses the session binding; question answers carry their own scoped route.
         const send = () => withChannelTurnSource(sess.id, channelTurnSourceFor(
           persistUserMessage?.origin,
           persistUserMessage?.botTaskCoordination !== undefined,
         ), () => withTelegramQuestionPolicy(so[TELEGRAM_QUESTION_ORIGIN], sess, questionOptions => sess.send(outgoing as never, {
           ...questionOptions,
+          ...(modelSilenceTimeoutMs && readSilenceTimeout ? {
+            modelSilenceTimeoutMs,
+            canFailoverOnModelSilence: async () => (await readSilenceTimeout()) > 0,
+          } : {}),
           ...(retryTranscriptUserEntryId ? { retryTranscriptUserEntryId } : {}),
           ...(beforeProviderStart ? { beforeProviderStart } : {}),
           ...(assertAppCurrent || deps.assertQuotaContinuation

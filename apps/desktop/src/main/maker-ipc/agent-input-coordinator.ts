@@ -3,7 +3,7 @@ import { ACCEPTED_ATTACHMENT_REPLAY } from './attachmentReplay.js';
 import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-shared';
 import { FORWARDED_REQUEST_RECEIPT, verifiedOwnerRequestText, type ForwardedRequestSource } from '../../shared/forwardedRequest.js';
 import { TELEGRAM_QUESTION_ORIGIN, telegramQuestionAnswerOrigin, inheritTelegramQuestionRetry } from './telegramQuestionReply.js';
-import type { Session } from '@cindy/maker-core';
+import { MODEL_SILENCE_FAILOVER_TIMEOUT_REASON, type Session } from '@cindy/maker-core';
 import { ACP_IMAGE_PROMPT_TOO_LARGE, TurnDispatchRejectedError } from '@cindy/maker-core';
 import { ASYNC_QUESTION_ANSWER, SUPERSEDE_ASYNC_QUESTIONS, AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT } from '@cindy/maker-core';
 import { getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
@@ -67,6 +67,7 @@ import {
   isContinuationOnlyAutoResumeReason,
   isUnexpectedWorkerStreamEnd,
   type InterruptedTurnErrorSignals,
+  MODEL_SILENCE_RECOVERY_NOTE,
 } from './interruptedTurnAutoResume.js';
 import type { SuppressedTurnErrorOwner } from './autoResumeBookkeeping.js';
 import {
@@ -4310,9 +4311,12 @@ export class AgentInputCoordinator {
         ? { ...usageWait.info, ...(state.error && !providerRestart ? { error: state.error } : {}) }
         : null;
     const attemptToken = opts?.auto ? (opts.attemptToken ?? null) : null;
+    const interruptedReason = state.errorReason ?? state.autoResumePending?.reason;
     const reconnectNote = this.reconnectRecoveryNotes.get(recovery) ??
-      ((state.errorReason ?? state.autoResumePending?.reason) === 'codex_reconnect_stalled'
-        ? codexReconnectRecoveryNote({}) : undefined);
+      (interruptedReason === 'codex_reconnect_stalled' ? codexReconnectRecoveryNote({}) : undefined) ??
+      (interruptedReason === MODEL_SILENCE_FAILOVER_TIMEOUT_REASON
+        ? MODEL_SILENCE_RECOVERY_NOTE
+        : undefined);
     const continuationOnly = opts?.forceContinuationOnly || providerRestart || reconnectNote !== undefined || Boolean(
       opts?.auto && isContinuationOnlyAutoResumeReason(previousAutoResumeInfo?.reason),
     );

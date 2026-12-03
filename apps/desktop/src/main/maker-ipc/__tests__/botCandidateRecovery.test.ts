@@ -514,7 +514,7 @@ describe('model group failure handling', () => {
     expect(modelGroupFailureScope(signals as never)).toBe(scope);
   });
 
-  function groupHarness(policy: 'enabled' | 'disabled' = 'enabled', interruptedResumeEnabled = true, isBot = false) {
+  function groupHarness(policy: 'enabled' | 'disabled' | null = 'enabled', interruptedResumeEnabled = true, isBot = false) {
     const item = { clientId: 'input', createOpts: {} };
     const botFallbackInputs = new WeakSet<object>();
     if (isBot) botFallbackInputs.add(item.createOpts);
@@ -553,7 +553,7 @@ describe('model group failure handling', () => {
       log,
       botFallbackInputs,
       modelGroupInputs: {
-        get: (opts: object) => opts === item.createOpts ? policy : undefined,
+        get: (opts: object) => opts === item.createOpts ? policy ?? undefined : undefined,
         isInterruptedTurnAutoResumeEnabled: () => interruptedResumeEnabled,
       },
       providerGroupHeldErrors: { stash: vi.fn() }, providerGroupHeldTerminals: { stash: vi.fn() },
@@ -728,6 +728,33 @@ describe('model group failure handling', () => {
     h.fallback.mockResolvedValueOnce({ session: null, outcome: 'switched', sourceSwitch: { from: 'Claude · A', to: 'GPT · B' } });
     await h.fail(signals);
     expect(h.resume.mock.calls.at(-1)).toEqual(['s', 1, { agentSwitch: { from: 'Claude · A', to: 'GPT · B', cause } }]);
+  });
+
+  // Unit, model-groups §4.1: an accepted silent turn requires a route change,
+  // even at zero visible output. Existing transient cases allow a same-source retry.
+  it.each([
+    ['enabled', false, 'switched'],
+    [null, true, 'switched'],
+    ['enabled', false, 'exhausted'],
+    ['disabled', true, 'unchanged'],
+  ] as const)('handles model silence with group=%s bot=%s next route=%s', async (policy, bot, outcome) => {
+    const h = groupHarness(policy, false, bot);
+    h.fallback.mockResolvedValueOnce({ session: null, outcome });
+    const result = await h.fail({ reason: 'model_silence_failover_timeout' });
+    if (policy === 'disabled') {
+      expect(result).toBeNull();
+      expect(h.fallback).not.toHaveBeenCalled();
+      expect(h.resume).not.toHaveBeenCalled();
+      return;
+    }
+    expect(result?.requireRouteChange).toBe(true);
+    expect(h.fallback.mock.calls[0]?.[6]).toBe('unavailable');
+    if (outcome === 'exhausted') {
+      expect(h.resume).not.toHaveBeenCalled();
+      expect(h.finalize).toHaveBeenCalledWith('s', 1, { surfaceBanner: true });
+    } else {
+      expect(h.resume).toHaveBeenCalledOnce();
+    }
   });
 
   it('records nothing extra when the source stayed', async () => {

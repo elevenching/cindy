@@ -36,6 +36,7 @@ export const ERROR_REASON_I18N_KEYS: Record<string, string> = {
   'runtime-selection-cancelled': 'newChat.chatInput.switchFailed',
   'codex-auto-review-unavailable': 'logic.errors.codexAutoReviewUnavailable',
   'host-shell-command-blocked': 'logic.errors.hostShellCommandBlocked',
+  model_silence_failover_timeout: 'logic.errors.upstreamResponseIdleTimeout',
   upstream_response_idle_timeout: 'logic.errors.upstreamResponseIdleTimeout',
   bridge_upstream_response_idle_timeout: 'logic.errors.upstreamResponseIdleTimeout',
   codex_reconnect_stalled: 'logic.errors.codexReconnectStalled',

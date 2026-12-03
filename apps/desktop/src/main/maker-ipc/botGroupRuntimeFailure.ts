@@ -43,7 +43,7 @@ export function botGroupRuntimeFailureCode(error: unknown): BotGroupRuntimeFailu
     return 'RUNTIME_ERROR';
   }
   if (data?.reason === 'pi-prompt-timeout' || isPiPromptRpcTimeoutError(data ?? { message: error })
-    || (typeof data?.reason === 'string' && /^(?:bridge_)?(?:turn_no_event_timeout|upstream_response_idle_timeout)$/.test(data.reason))) return 'RUNTIME_TIMEOUT';
+    || (typeof data?.reason === 'string' && /^(?:bridge_)?(?:turn_no_event_timeout|upstream_response_idle_timeout|model_silence_failover_timeout)$/.test(data.reason))) return 'RUNTIME_TIMEOUT';
   const stringValues = values.filter((value): value is string => typeof value === 'string');
   if (stringValues.some((value) => isProviderSafetyRefusalError(value, data?.reason))) {
     return 'RUNTIME_ERROR';

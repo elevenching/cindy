@@ -1,5 +1,6 @@
 import {
   isOverloadErrorMessage,
+  MODEL_SILENCE_FAILOVER_TIMEOUT_REASON,
   UPSTREAM_OVERLOAD_REASON,
 } from '@cindy/maker-core';
 import type { AgentInputCoordinatorDeps } from './agent-input-coordinator.js';
@@ -73,6 +74,8 @@ export interface InterruptedTurnAutoResumeHookPorts<RuntimeSession extends objec
     isCurrent: () => boolean,
     groupRecovery?: ModelGroupRecovery,
     fallbackReason?: string,
+    retryClientId?: string,
+    modelSilence?: boolean,
   ): Promise<RuntimeFallbackResult<RuntimeSession>>;
   pendingSessionRuntimeFallbackRebuilds: { delete(session: RuntimeSession): unknown };
   providerGroupHeldErrors: { stash(sessionId: string, holdId: number, detail: unknown): void };
@@ -106,6 +109,9 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
   const canRecoverTurn = (signals: InterruptedTurnErrorSignals, item?: AgentInputQueuedMessage | null) =>
     item && scheduledQuotaInputs?.has(item.createOpts) && isAccountUsageLimitError(signals)
       ? false // Same-provider quota waiting owns this run; never enter a cross-route candidate chain.
+      : signals.reason === MODEL_SILENCE_FAILOVER_TIMEOUT_REASON
+      ? !!item && (modelGroupInputs?.get(item.createOpts) === 'enabled' ||
+          (modelGroupInputs?.get(item.createOpts) !== 'disabled' && botFallbackInputs.has(item.createOpts)))
       : signals.reason === 'scheduler-snapshot-preparation'
       ? item?.origin?.kind === 'scheduler' && !!item.origin.runId
       : signals.reason === 'orca-report-preparation'
@@ -157,6 +163,7 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
       // model-groups.md §4.1: a source/connection failure switches now; transient and capacity overload
       // retry the same model/source first, then switch at 0ms once same-source retries are exhausted.
       const groupScope = modelGroupPolicy === 'enabled' ? modelGroupFailureScope(signals) : null;
+      const modelSilence = signals.reason === MODEL_SILENCE_FAILOVER_TIMEOUT_REASON;
       const groupSwitchesNow = groupScope === 'model' || groupScope === 'connection';
       const reportPreparation = signals.reason === 'orca-report-preparation';
       const localPreparation = signals.reason === 'scheduler-snapshot-preparation';
@@ -171,7 +178,7 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
       const repeatReconnect = ordinaryReconnect && item.autoResume === true &&
         item.autoResumeInfo?.reason === signals.reason;
       const decision = interruptedTurnAutoResumeGuard.onInterruptedTurn(sessionId, erroredAt, {
-        ...(groupScope !== null ? { enabled: true, maxEpisodeAttempts: modelGroupEpisodeLimit }
+        ...(groupScope !== null || modelSilence ? { enabled: true, maxEpisodeAttempts: modelGroupEpisodeLimit }
           : modelGroupPolicy !== undefined ? { enabled: modelGroupInputs?.isInterruptedTurnAutoResumeEnabled() } : {}),
         ...(repeatReconnect ? { maxConsecutiveAttempts: 1 } : {}),
       });
@@ -205,7 +212,7 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
         ? groupSwitch
         : botFallbackInputs.has(item.createOpts) && isBotCandidateUnavailable(signals);
       // A source switch runs at once; same-source retries back off (or expedite to 500ms if a sibling account is ready).
-      const scheduledDelayMs = groupSwitch ? 0 : decision.delayMs;
+      const scheduledDelayMs = modelSilence ? ACCOUNT_SWITCH_RESUME_DELAY_MS : groupSwitch ? 0 : decision.delayMs;
       log.info('interrupted-turn auto-resume scheduled', {
         sessionId,
         attempt: decision.attempt,
@@ -241,9 +248,9 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
             let fallbackRebuildSession: RuntimeSession | null = null;
             let fallbackSwitched = false;
             const isCurrent = () => attempt.isCurrent() && !inputCoordinator.isExecutionPaused(sessionId)
-              && (!startupAdmission || inputCoordinator.isAutoResumeAttemptCurrent(sessionId, decision.attemptToken) === true);
+              && (!(startupAdmission || modelSilence) || inputCoordinator.isAutoResumeAttemptCurrent(sessionId, decision.attemptToken) === true);
             const ownsAttempt = () => attempt.isCurrent()
-              && (!startupAdmission || inputCoordinator.isAutoResumeAttemptCurrent(sessionId, decision.attemptToken) === true);
+              && (!(startupAdmission || modelSilence) || inputCoordinator.isAutoResumeAttemptCurrent(sessionId, decision.attemptToken) === true);
             const mayContinue = settlePausedResumeIntoHistory ? () => {
               if (!ownsAttempt()) return false;
               if (!inputCoordinator.isExecutionPaused(sessionId)) return true;
@@ -259,10 +266,8 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
                 ? PROVIDER_SAFETY_REFUSAL_REASON
                 : groupScope !== null
                   ? modelGroupSwitchCause(signals, groupScope)
-                  : sanitizeRouteChangeReason(signals.reason) ?? undefined;
-              const fallback: RuntimeFallbackResult<RuntimeSession> = reportPreparation || localPreparation
-                ? { session: null, outcome: 'unchanged' }
-                : await maybeApplySessionRuntimeFallback(
+                  : modelSilence ? 'unavailable' : sanitizeRouteChangeReason(signals.reason) ?? undefined;
+              const fallbackArgs: Parameters<typeof maybeApplySessionRuntimeFallback> = [
                   sessionId,
                   decision.episodeAttempt,
                   decision.attemptToken,
@@ -278,7 +283,11 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
                       || (Array.isArray((item as { images?: unknown[] }).images) && (item as { images?: unknown[] }).images!.length > 0),
                   } : undefined,
                   fallbackReason,
-                );
+              ];
+              if (modelSilence) fallbackArgs[8] = true;
+              const fallback: RuntimeFallbackResult<RuntimeSession> = reportPreparation || localPreparation
+                ? { session: null, outcome: 'unchanged' }
+                : await maybeApplySessionRuntimeFallback(...fallbackArgs);
               fallbackRebuildSession = fallback.session;
               fallbackSwitched = fallback.outcome === 'switched';
               if (!mayContinue()) return;
@@ -292,7 +301,7 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
                 }
                 return;
               }
-              if (groupSwitch && fallback.outcome === 'switched') {
+              if ((groupSwitch || modelSilence) && fallback.outcome === 'switched') {
                 interruptedTurnAutoResumeGuard.noteSourceSwitched(sessionId, decision.attemptToken);
               }
               // 退避窗口内用户可能已经自己发了消息 / 清了会话。判据是 coordinator 的 recovery

@@ -54,7 +54,7 @@ import { isImSubagentEvent } from './agentEventScope';
 import { isExpiredPermissionDecision, type SharedPermission } from '../../maker-ipc/sharedPermission';
 import { permissionExpiredText, presentSharedPermissionCard } from './permissionPresentation';
 import { describeInteractionSource } from './interactionSource';
-import { hasSessionPermissionUpdates } from '@cindy/maker-core';
+import { hasSessionPermissionUpdates, MODEL_SILENCE_FAILOVER_TIMEOUT_REASON } from '@cindy/maker-core';
 
 /**
  * 群里的授权卡改投宿主私聊时, 加在卡片正文顶部的说明。
@@ -201,6 +201,8 @@ import type {
   ChannelModelGroupOverloadFallbackOptions,
   ChannelModelGroupOverloadFallbackResult,
 } from '../../maker-ipc/channelModelGroupFallback.js';
+import { messageContainsImage } from '../../model-groups/applyTurnRouting';
+import { MODEL_SILENCE_RECOVERY_NOTE } from '../../maker-ipc/interruptedTurnAutoResume';
 import { CONTINUE_AFTER_ERROR_PROMPT } from '../../../shared/interruptedTurn';
 import { resolveSessionErrorContext } from './sessionProviderLabel';
 import { createTurnPresenter, DEFAULT_PRESENTER_POLICY, type TurnPresenter } from './turnPresenter';
@@ -830,6 +832,7 @@ export interface ImTurnRunnerDeps {
   /** 同池是否存在另一个此刻可接手该任务的健康账号（用于过载立即切号重试）。 */
   canSwitchAccount?: (sessionId: string) => Promise<boolean>;
   /** 会话是否绑定了开启自动换源的智能路由（用于按 model-groups.md §4.1 换源）。 */
+  readModelSilenceTimeout?: (sessionId: string, hasImages: boolean) => Promise<number>;
   canUseModelGroupOverloadFallback?: (sessionId: string) => Promise<boolean>;
   /** 会话是否属于伙伴会话（未绑智能路由时允许回落伙伴静态备用链）。 */
   canUseBotRuntimeFallback?: (sessionId: string) => Promise<boolean>;
@@ -2321,7 +2324,14 @@ export function createTurnRunner(
         runtime.readAutoReviewHistory,
       );
       failureSource = 'session.send';
+      const hasImagesForFallback = messageContainsImage(outgoingMessage);
+      const readSilenceTimeout = deps.readModelSilenceTimeout;
+      const modelSilenceTimeoutMs = await readSilenceTimeout?.(rowId, hasImagesForFallback).catch(() => 0);
       const sendResult = await sendWithDirectTurn(rowId, prepare => state.makerSession.send(outgoingMessage as typeof item.userMessage, {
+        ...(modelSilenceTimeoutMs && readSilenceTimeout ? {
+          modelSilenceTimeoutMs,
+          canFailoverOnModelSilence: async () => (await readSilenceTimeout(rowId, hasImagesForFallback)) > 0,
+        } : {}),
         planMode: false,
         // IM owns successful replies, including turns in an attached desktop task.
         origin: channel === 'telegram' && ownsChannelOutput(state) && !item.turn.notificationReply
@@ -4926,6 +4936,8 @@ export function createTurnRunner(
       let retryHandoff: string | undefined;
       let sourceSwitch: { from: string; to: string } | undefined;
       const useContinuationPrompt = turn.hadOutput || turn.forceContinuationOnRetry;
+      const modelSilence = errData !== null && typeof errData === 'object' &&
+        'reason' in errData && errData.reason === MODEL_SILENCE_FAILOVER_TIMEOUT_REASON;
       if (plan.mode === 'switch-model-group') {
         const hasImages =
           item.attachments.some((att) => att.kind === 'image') ||
@@ -4940,6 +4952,7 @@ export function createTurnRunner(
           fallbackResult = deps.tryModelGroupOverloadFallback
             ? await deps.tryModelGroupOverloadFallback(rowId, {
                 hasImages,
+                ...(modelSilence ? { modelSilence: true } : {}),
                 ...(!useContinuationPrompt && item.prePersistedUserMessage?.clientId
                   ? { retryClientId: item.prePersistedUserMessage.clientId }
                   : {}),
@@ -5009,7 +5022,7 @@ export function createTurnRunner(
       );
       const effectiveHandoff = retryHandoff ?? retryPendingHandoff;
       const baseMsg = useContinuationPrompt
-        ? ({ type: 'user', content: CONTINUE_AFTER_ERROR_PROMPT } as typeof item.userMessage)
+        ? ({ type: 'user', content: CONTINUE_AFTER_ERROR_PROMPT + (modelSilence ? '\n\n' + MODEL_SILENCE_RECOVERY_NOTE : '') } as typeof item.userMessage)
         : item.userMessage;
       const retryOutgoing = effectiveHandoff
         ? prependHandoffToUserMessage(
@@ -5029,7 +5042,15 @@ export function createTurnRunner(
         runtime.readAutoReviewHistory,
         { hadOutput: useContinuationPrompt },
       );
+      const hasImagesForFallback = messageContainsImage(retryOutgoing);
+      const readSilenceTimeout = deps.readModelSilenceTimeout;
+      const modelSilenceTimeoutMs = await readSilenceTimeout?.(rowId, hasImagesForFallback).catch(() => 0);
+      if (!isStillCurrent()) return;
       const sendResult = await sendWithDirectTurn(rowId, prepare => state.makerSession.send(retryOutgoing as typeof item.userMessage, {
+        ...(modelSilenceTimeoutMs && readSilenceTimeout ? {
+          modelSilenceTimeoutMs,
+          canFailoverOnModelSilence: async () => (await readSilenceTimeout(rowId, hasImagesForFallback)) > 0,
+        } : {}),
         planMode: false,
         origin: channel === 'telegram' && ownsChannelOutput(state) && !turn.notificationReply
           ? telegramOriginForTurn(state, userId, turn.scopeKey, item.requesterIsOwner === true, effectiveTurnPolicy)

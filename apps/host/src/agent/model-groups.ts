@@ -308,7 +308,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
       visited: excluded,
       ...recovery,
       recordUnavailable: (candidate) => {
-        if (candidate.agentKind === 'acp') return;
+        if (recovery.snapshotOnly || candidate.agentKind === 'acp') return;
         recordFailedSessionRuntimeFallbackCandidate(sessionId, generation, {
           ...current,
           agentKind: dbToMakerEngineKind(candidate.agentKind),

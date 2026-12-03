@@ -1154,6 +1154,21 @@ export class AcpSession {
     return this.hasBackgroundWork();
   }
 
+  /**
+   * AgentSessionHandle: true while ACP is waiting on interactive verification,
+   * permission/elicitation responses, open tool calls, or running subagents.
+   * Keeps the Session model-silence failover watchdog paused during non-model waits.
+   */
+  isModelWaitPaused(): boolean {
+    return Boolean(
+      this.turn?.verification ||
+      this.turn?.compaction ||
+      this.interactionControllers.size > 0 ||
+      this.subagents.hasRunningChild ||
+      this.translator.openToolCount() > 0,
+    );
+  }
+
   /** The next send reopens this session with `session/resume` or `session/load`; without either a resume fails. */
   canResumeAfterClose(): boolean {
     const { loadSession, sessionCapabilities } = this.initializeResult.agentCapabilities;

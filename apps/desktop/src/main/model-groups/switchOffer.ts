@@ -43,7 +43,7 @@ export interface ModelGroupSwitchOfferDeps {
   candidateFacts(
     route: ModelGroupRoute,
     context?: ModelGroupResolveRequest['context'],
-    options?: { sshHostId?: string; cachedQuota?: boolean },
+    options?: { sshHostId?: string; snapshotOnly?: boolean },
   ): Promise<ModelGroupCandidateFacts[]>;
   now(): number;
 }
@@ -63,6 +63,7 @@ export function isModelGroupRecoverySource(source: string | null | undefined): b
 
 export interface ModelGroupRecoveryRequest {
   scheduled?: boolean;
+  snapshotOnly?: boolean;
   visited: ReadonlySet<string>;
   coolingRoutes?: readonly string[];
   accountUnavailable: boolean;
@@ -186,7 +187,7 @@ export async function computeModelGroupSwitchOffer(
       ...(wanted?.fastMode ? { fastMode: wanted.fastMode } : {}),
       ...(preferredTaskEffort ? { taskEffort: true as const } : {}),
     } : undefined,
-    sshHostId ? { sshHostId } : undefined,
+    { sshHostId, snapshotOnly: recovery?.snapshotOnly },
   );
 
   const needsImage = recovery?.hasImages === true && (

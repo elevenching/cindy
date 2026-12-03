@@ -22,9 +22,10 @@ export function createSshModelGroupSupport(ports: {
   const codexCache = new Map<string, { at: number; views: ProviderView[] | null }>();
   const now = ports.now ?? Date.now;
 
-  async function sshCodexViews(hostId: string): Promise<ProviderView[] | null> {
+  async function sshCodexViews(hostId: string, snapshotOnly = false): Promise<ProviderView[] | null> {
     if (!ports.listSshCodexProviders) return null;
     const cached = codexCache.get(hostId);
+    if (snapshotOnly) return cached?.views ?? null;
     if (cached && now() - cached.at < SSH_CODEX_CACHE_TTL_MS) return cached.views;
     try {
       const views = await ports.listSshCodexProviders(hostId);
@@ -40,13 +41,14 @@ export function createSshModelGroupSupport(ports: {
     sshHostId: string,
     candidate: ModelGroupCandidate,
     view: ProviderView | undefined,
+    snapshotOnly = false,
   ): Promise<boolean> {
     if (candidate.agentDeviceId) return false;
     if (candidate.agentKind === 'acp') return false;
     if (isSubscriptionDirectModel(candidate.model)) return false;
     if (candidate.agentKind === 'codex') {
       if (candidate.providerId !== 'openai') return false;
-      const remoteViews = await sshCodexViews(sshHostId);
+      const remoteViews = await sshCodexViews(sshHostId, snapshotOnly);
       const remoteModels = remoteViews?.[0]?.models.codex;
       // 读不到远端 Codex 目录时拒绝，不把本机 Codex 错路由过去。
       return Boolean(remoteModels?.some((item) => item.id === candidate.model));

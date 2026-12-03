@@ -587,6 +587,7 @@ const HOOK_LOGGABLE_ERROR_REASONS: ReadonlyMap<string, string> = new Map([
   ['upstream-overload', 'upstream-overload'],
   ['UPSTREAM_OVERLOADED', 'upstream-overload'],
   ['codex_reconnect_stalled', 'codex_reconnect_stalled'],
+  ['model_silence_failover_timeout', 'model_silence_failover_timeout'],
   ['upstream_response_idle_timeout', 'upstream_response_idle_timeout'],
   ['bridge_upstream_response_idle_timeout', 'upstream_response_idle_timeout'],
   ['turn_no_event_timeout', 'turn_no_event_timeout'],

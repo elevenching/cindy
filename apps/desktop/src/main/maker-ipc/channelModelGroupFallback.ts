@@ -21,6 +21,7 @@ export interface ChannelModelGroupOverloadFallbackOptions {
   fallbackReason?: string;
   /** 允许未绑智能路由的伙伴任务回落到伙伴静态备用链。 */
   allowBotFallback?: boolean;
+  modelSilence?: boolean;
 }
 
 export interface ChannelModelGroupOverloadFallbackResult {
@@ -41,6 +42,7 @@ export interface ChannelModelGroupOverloadFallbackPorts<RuntimeSession> {
     groupRecovery?: ModelGroupRecovery,
     fallbackReason?: string,
     retryClientId?: string,
+    modelSilence?: boolean,
   ): Promise<RuntimeFallbackResult<RuntimeSession>>;
   pendingSessionRuntimeFallbackRebuilds: { delete(session: RuntimeSession): unknown };
   log: { warn(message: string, meta?: Record<string, unknown>): void };
@@ -90,7 +92,7 @@ export function createChannelModelGroupOverloadFallback<RuntimeSession>(
     if (!isCurrent()) return { outcome: 'superseded' };
     if (!modelGroupEligible && !botEligible) return { outcome: 'unchanged' };
 
-    if (ports.isSessionBusy(sessionId)) {
+    if (!options.modelSilence && ports.isSessionBusy(sessionId)) {
       const deadline = Date.now() + settleTimeoutMs;
       while (ports.isSessionBusy(sessionId) && isCurrent() && Date.now() < deadline) {
         const remaining = deadline - Date.now();
@@ -127,6 +129,7 @@ export function createChannelModelGroupOverloadFallback<RuntimeSession>(
         groupRecovery,
         options.fallbackReason ?? (modelGroupEligible ? 'overload' : 'fallback'),
         options.retryClientId,
+        ...(options.modelSilence ? [true] as const : []),
       );
       fallbackSession = fallback.session;
       return {

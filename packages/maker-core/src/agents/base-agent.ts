@@ -2539,6 +2539,16 @@ export interface SendOptions {
    */
   planMode?: boolean;
   /**
+   * Optional per-turn model silence failover timeout (ms).
+   * Armed by `Session` only while waiting on the model with zero active tools,
+   * zero pending user interactions, and zero running background tasks.
+   * Hosts set this only when an alternative failover candidate exists for this turn.
+   * Undefined or <= 0 disables the silence failover watchdog for this turn.
+   */
+  modelSilenceTimeoutMs?: number;
+  /** Recheck the host's current fallback eligibility before interrupting a silent turn. */
+  canFailoverOnModelSilence?(): Promise<boolean>;
+  /**
    * 调用方要求 Codex turn/start 失败时 reject。普通 send 的历史契约是通过事件流
    * 上报失败,不 reject；但 desktop renderer 队列路径需要“agent 已接受才落库”的
    * 确定性语义,Codex 插话也需要知道 follow-up turn 是否真正启动。未知 agent 必须
@@ -2907,6 +2917,14 @@ export interface AgentSessionHandle {
 
   /** Synchronous mirror of `hasLiveBackgroundWork` when the engine tracks background work locally. */
   hasActiveBackgroundWork?(): boolean;
+
+  /**
+   * Optional probe: true while the handle is intentionally waiting on non-model work
+   * (e.g. ACP interactive account verification, pending permissions/elicitations, open tools,
+   * or running ACP subagents) so the Session model-silence failover watchdog pauses instead
+   * of mistaking it for a silent model hang.
+   */
+  isModelWaitPaused?(): boolean;
 
   /**
    * Whether closing this runtime keeps the conversation: the next send can reopen

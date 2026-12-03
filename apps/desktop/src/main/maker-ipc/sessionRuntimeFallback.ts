@@ -26,6 +26,12 @@ import {
   type SessionRuntimeRouteChangeAttribution,
 } from './sessionRuntimeControl.js';
 
+type FallbackRuntimeSession = {
+  agentKind: string;
+  remoteHostId?: string | null;
+  retireModelSilenceInterruptedTurn?(): Promise<void>;
+};
+
 type FallbackPick = Parameters<typeof pickSessionRuntimeFallback>[0];
 export type { FallbackRouteProfile } from './sessionRuntimeControl.js';
 
@@ -60,7 +66,7 @@ export type FallbackRuntimeSelection = (
 type PerformSessionAgentSwitch = typeof import('./sessionAgentSwitchHandler.js').performSessionAgentSwitch;
 
 /** What the automatic runtime fallback reads and acts through (the desktop: register.ts). */
-export interface SessionRuntimeFallbackPorts<RuntimeSession extends { agentKind: string; remoteHostId?: string | null }> {
+export interface SessionRuntimeFallbackPorts<RuntimeSession extends FallbackRuntimeSession> {
   maker: { getSession(sessionId: string): RuntimeSession | undefined; closeSession(sessionId: string): Promise<void> };
   readSessionRuntimeProfiles(sessionId: string): Promise<{
     effective: SessionRuntimeProfile;
@@ -108,7 +114,7 @@ export interface SessionRuntimeFallbackPorts<RuntimeSession extends { agentKind:
  * provider's candidate on its second attempt, recorded as a runtime override. Shared by the desktop
  * and the Node Host.
  */
-export function createSessionRuntimeFallback<RuntimeSession extends { agentKind: string; remoteHostId?: string | null }>({
+export function createSessionRuntimeFallback<RuntimeSession extends FallbackRuntimeSession>({
   maker, readSessionRuntimeProfiles, canApplyAutomaticRuntimeSelection, readBotFallbackCandidate,
   readModelGroupFallbackCandidate, readSessionAgentDeviceId, readSessionRuntimeFallbackSettings, getDesktopProviderService,
   pendingSessionRuntimeFallbackRebuilds, applySessionRuntimeSelection, getPendingCredentialSwitchTarget,
@@ -124,6 +130,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
     groupRecovery?: ModelGroupRecovery,
     fallbackReason?: string,
     retryClientId?: string,
+    modelSilence = false,
   ): Promise<RuntimeFallbackResult<RuntimeSession>> => {
     const runtimeOwnerEpoch = captureSessionRuntimeControlOwnerEpoch();
     let runtimeSession: RuntimeSession | null = null;
@@ -145,8 +152,9 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
           .where(and(eq(sessions.id, sessionId), eq(sessions.status, 'active'), eq(sessions.agentKind, 'acp')))
           .limit(1);
         if (pluginRow) {
+          const control = getSessionRuntimeControlSnapshot(sessionId);
           profiles = {
-            effective: {
+            effective: control.effectiveOverride ?? {
               agentKind: 'acp',
               agentDeviceId: pluginRow.agentDeviceId,
               model: pluginRow.model,
@@ -154,7 +162,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
               effort: pluginRow.effort,
               fastMode: false,
             },
-            control: getSessionRuntimeControlSnapshot(sessionId),
+            control,
           };
         }
       }
@@ -311,6 +319,17 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
         candidate = next.candidate;
         return candidate !== null;
       };
+
+      if (modelSilence) {
+        await withSendToSessionLock(sessionId, async () => {
+          if (!isCurrent() || !sessionRuntimeControlOwnerEpochMatches(runtimeOwnerEpoch) ||
+              !canApplyAutomaticRuntimeSelection(sessionId, expectedGeneration)) return;
+          if (!usingGroup) recordFailedSessionRuntimeFallbackCandidate(sessionId, expectedGeneration, currentForFallback);
+          if (runtimeSession && maker.getSession(sessionId) === runtimeSession) {
+            await runtimeSession.retireModelSilenceInterruptedTurn?.();
+          }
+        });
+      }
 
       // A configured route can itself be unusable (missing login, unsupported
       // harness on a remote host, disabled provider). Skip such routes inside

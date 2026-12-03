@@ -127,7 +127,7 @@ export function createBotModelChainStore(ports: {
   }
 
   async function readBotModelChainSettingsState(
-    options?: { rootPath?: string; providers?: readonly ProviderView[]; availableAgents?: ReadonlySet<'cc' | 'codex' | 'pi'> },
+    options?: { rootPath?: string; providers?: readonly ProviderView[]; availableAgents?: ReadonlySet<'cc' | 'codex' | 'pi'>; snapshotOnly?: boolean },
   ): Promise<OverrideSettingsState<BotModelChainSettings>> {
     const store = currentStore(options?.rootPath);
     store.invalidateIfChanged();
@@ -135,7 +135,7 @@ export function createBotModelChainStore(ports: {
     if (state.isCustomized) return state;
     // Capture the owner before reading live connections; never persist derived defaults.
     const owner = activeOwnerScopeKey();
-    await ports.waitForModelVisibility?.();
+    if (!options?.snapshotOnly) await ports.waitForModelVisibility?.();
     const providers = options?.providers ?? await readConnectedProviders(owner);
     if (activeOwnerScopeKey() !== owner) throw new Error('Bot model defaults owner changed');
     store.invalidateIfChanged();

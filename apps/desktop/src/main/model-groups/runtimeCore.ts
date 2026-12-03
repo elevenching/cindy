@@ -301,19 +301,34 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
     sshCodexViews,
   });
 
+  function readCandidateFacts(
+    route: Parameters<typeof resolver.candidateFacts>[0],
+    context?: ModelGroupResolveRequest['context'],
+    options?: { sshHostId?: string; snapshotOnly?: boolean },
+  ) {
+    if (!options?.snapshotOnly) return resolver.candidateFacts(route, context, options);
+    const scope = ports.scope();
+    const remote = remoteCatalogs?.scope === scope && !remoteCatalogs.provisional
+      ? remoteCatalogs : null;
+    return resolver.candidateFacts(route, context, {
+      sshHostId: options.sshHostId,
+      cachedQuota: true,
+      snapshot: { remoteViews: remote?.value ?? new Map(), remotePluginEngines: remote?.pluginEngines ?? new Map() },
+    }, lastLocal?.scope === scope ? lastLocal.views : []);
+  }
+
   const switchOfferDeps = {
     readBinding: readModelGroupSessionBinding,
     readSession: (sessionId: string) => ports.readSession(sessionId),
     isShared: (sessionId: string) => ports.isShared(sessionId),
     hasGoal: (sessionId: string) => ports.hasGoal(sessionId),
     config: readModelGroupsConfigForSelected,
-    candidateFacts: (route: Parameters<typeof resolver.candidateFacts>[0], context?: ModelGroupResolveRequest['context'], options?: { sshHostId?: string; cachedQuota?: boolean }) =>
-      resolver.candidateFacts(route, context, options),
+    candidateFacts: readCandidateFacts,
     now,
   };
 
   async function readModelGroupRecoveryOffer(sessionId: string, recovery?: ModelGroupRecoveryRequest, hint?: ModelGroupSwitchOfferHint) {
-    await refreshAutoModelGroupRoutes({ waitRemote: true });
+    if (!recovery?.snapshotOnly) await refreshAutoModelGroupRoutes({ waitRemote: true });
     return computeModelGroupSwitchOffer(switchOfferDeps, sessionId, recovery, hint);
   }
 
@@ -384,6 +399,7 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
 
   return {
     resolver,
+    readCandidateFacts,
     localProviderView,
     autoModelPriorities,
     refreshLocalPluginEngines,
