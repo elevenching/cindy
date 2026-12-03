@@ -297,6 +297,24 @@ describe('teammate final-result presentation', () => {
     expect(allKeys(botProcessItems(groupWorkRuns([exec], false), false))).toEqual(expected);
   });
 
+  // Unit, production buddy projection after loading details: ACP failures and
+  // results with an artifact must leave usable tool rows in the disclosure.
+  const completedAcpCommand = 'Created At: 2026-12-03T22:08:43+08:00\nCompleted At: 2026-12-03T22:08:48+08:00\n';
+  it.each([
+    { label: 'success', output: `${completedAcpCommand}Command exited with code 0.\n\nCommand output:\n{"revision":5}`, visible: false },
+    { label: 'nonzero exit', output: `${completedAcpCommand}Command exited with code 3.\n\nCommand output:\nupdate failed`, visible: true },
+    { label: 'still running', output: undefined, visible: true },
+    { label: 'file receipt', output: `${completedAcpCommand}Command exited with code 0.\n\nCommand output:\nxdt-file:///work/report.txt`, visible: true },
+  ])('projects a hydrated ACP command with $label', ({ output, visible }) => {
+    const exec = tool('acp-exec');
+    Object.assign(exec.toolCalls[0]!, {
+      toolName: 'buildr development-workbench update work --json', toolUseId: 'call_123456789', acpKind: 'execute',
+      botPrivateReply: true, replyToClientId: 'buddy-activity:checkpoint:activity:10',
+    });
+    if (output !== undefined) exec.resultMap.set('acp-exec', output);
+    expect(allKeys(botProcessItems(groupWorkRuns([exec], false), false))).toEqual(visible ? ['tools-acp-exec'] : []);
+  });
+
   // #6351: provider final_answer only closes a message, not a successful sample.
   // Failed output remains in the expandable work history rather than being lifted
   // beside the real answer; normal commentary is governed by the existing rules.

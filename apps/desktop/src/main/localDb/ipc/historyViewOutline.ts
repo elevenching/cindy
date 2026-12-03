@@ -3,7 +3,7 @@ import { describeToolUse, createdPathsFromDescriptor } from '@cindy/maker-shared
 import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
 import { hasVisibleHistoryResult, readBuddyDispatchReceipt, type HistoryMessageSource } from '@cindy/maker-shared/message-window';
 import { extractCommandOutputPathCandidates } from '../../../shared/commandOutputPaths';
-import { BUDDY_ACTIVITY_CHECKPOINT_PREFIX, buddyActivityToolOutcome, buddyActivityExecReceiptKind, isPrivateBuddyActivityProcess } from '../../../shared/buddyActivity';
+import { BUDDY_ACTIVITY_CHECKPOINT_PREFIX, buddyActivityToolOutcome, buddyActivityExecReceiptKind, isPrivateBuddyActivityProcess, isQuietBuddyActivityAcpCommandResult } from '../../../shared/buddyActivity';
 import { messages } from '../schema';
 
 /** Read-model headers only. Full content is read by ID after visible items are selected.
@@ -18,12 +18,14 @@ import { messages } from '../schema';
 export function historyOutlineContent(): SQL<string> {
   const body = messages.content;
   const metadata = sql`CASE WHEN json_valid(${messages.agentMeta}) THEN ${messages.agentMeta} END`;
+  const privateCheckpoint = sql`json_extract(${metadata}, '$.botPrivateReply') = 1
+    AND substr(json_extract(${metadata}, '$.replyToClientId'), 1, ${BUDDY_ACTIVITY_CHECKPOINT_PREFIX.length}) = ${BUDDY_ACTIVITY_CHECKPOINT_PREFIX}`;
+  const acpCommand = sql`json_extract(${body}, '$.acpKind') = 'execute' AND ${privateCheckpoint}`;
   // The bounded checkpoint receipt is needed to distinguish quiet success from a
   // recoverable error before loading the whole work range.
   return sql<string>`CASE
     WHEN ${messages.role} = 'tool_result' AND length(CAST(${body} AS BLOB)) <= 8192
-      AND json_extract(${metadata}, '$.botPrivateReply') = 1
-      AND substr(json_extract(${metadata}, '$.replyToClientId'), 1, ${BUDDY_ACTIVITY_CHECKPOINT_PREFIX.length}) = ${BUDDY_ACTIVITY_CHECKPOINT_PREFIX}
+      AND ${privateCheckpoint}
       THEN ${body}
     WHEN ${messages.role} = 'tool_result' AND NOT json_valid(${body})
       AND NOT (length(${body}) <= 16384
@@ -44,6 +46,7 @@ export function historyOutlineContent(): SQL<string> {
     WHEN ${messages.role} = 'tool_use' THEN json_object(
       'toolName', json_extract(${body}, '$.toolName'),
       'toolUseId', json_extract(${body}, '$.toolUseId'),
+      'acpKind', CASE WHEN ${acpCommand} THEN 'execute' END,
       'input', CASE
         WHEN json_extract(${body}, '$.toolName') IN ('mcp:cindy_helper:call_tool', 'mcp__cindy_helper__call_tool')
           AND json_extract(${body}, '$.input.name') IN ('buddy_activity', 'send_to_session')
@@ -59,7 +62,10 @@ export function historyOutlineContent(): SQL<string> {
                 'args', json_object('action', json_extract(${body}, '$.input.args.args.action'))) END)
         ELSE json_object('file_path', json_extract(${body}, '$.input.file_path'),
           'path', json_extract(${body}, '$.input.path'),
-          'command', json_extract(${body}, '$.input.command'),
+          'command', CASE WHEN ${acpCommand} THEN COALESCE(
+            NULLIF(json_extract(${body}, '$.input.command'), ''),
+            NULLIF(json_extract(${body}, '$.input.CommandLine'), ''), json_extract(${body}, '$.input.cmd'))
+            ELSE json_extract(${body}, '$.input.command') END,
           'displayCommand', json_extract(${body}, '$.input.displayCommand'),
           'changes', json(COALESCE((SELECT json_group_array(json_object('path', json_extract(CASE WHEN json_valid(value) THEN value ELSE '{}' END, '$.path'),
             'kind', json_extract(CASE WHEN json_valid(value) THEN value ELSE '{}' END, '$.kind'),
@@ -173,7 +179,8 @@ export function withHistoryArtifacts<T extends HistoryMessageSource>(row: T): T 
     // Only a verdict enters the outline scan budget. Detail reads still return
     // the original receipt, and deliverable cards/media retain their own path.
     const outcome = buddyActivityToolOutcome(row.content);
-    const execReceipt = row.toolUseId?.startsWith('exec-') ? buddyActivityExecReceiptKind(row.content) : undefined;
+    const execReceipt = row.toolUseId?.startsWith('exec-') ? buddyActivityExecReceiptKind(row.content)
+      : row.toolUseId?.startsWith('call_') && isQuietBuddyActivityAcpCommandResult(row.content) ? 'output' : undefined;
     return {
       ...row,
       content: outcome === 'success' ? { ok: true } : outcome === 'failure' ? '<tool_use_error>' : '',
@@ -199,7 +206,7 @@ export function withHistoryArtifacts<T extends HistoryMessageSource>(row: T): T 
   const outlined = descriptor.kind === 'command' ? { ...row, content: {
     ...row.content as object,
     input: Object.fromEntries(Object.entries((tool.input ?? {}) as Record<string, unknown>).map(([key, value]) =>
-      [key, (key === 'command' || key === 'displayCommand') && typeof value === 'string'
+      [key, (key === 'command' || key === 'CommandLine' || key === 'cmd' || key === 'displayCommand') && typeof value === 'string'
         ? value.slice(0, 256) : value])),
   } } : row;
   if (!paths.length && !exclusions.length) return outlined;

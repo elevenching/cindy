@@ -115,7 +115,9 @@ describe('SQLite history outline', () => {
 
   // Unit, production SQLite outline + page/details: the Dec 2 private
   // checkpoint mixed raw Codex exec receipts with an explicit activity result.
-  // The older archive-only fixture did not cover stdout without an ok field.
+  // On Dec 3 the same history entry point exposed a completed ACP command.
+  const acpHeader = 'Created At: 2026-12-03T22:08:43+08:00\nCompleted At: 2026-12-03T22:08:48+08:00\n';
+  const acpReceipt = (output: string, code = 0) => `${acpHeader}Command exited with code ${code}.\n\nCommand output:\n${output}`;
   it.each([
     { scenario: 'plain command output', output: '## dev...origin/dev [ahead 2]\n', quiet: true },
     { scenario: 'CLI JSON record', output: { id: 'work', status: 'active', revision: 4 }, quiet: true },
@@ -127,13 +129,22 @@ describe('SQLite history outline', () => {
     { scenario: 'yielded command', output: 'Script running with cell ID 12\nWall time: 1s', quiet: false },
     { scenario: 'MCP result with no disposition', output: { id: 'work', status: 'active' }, quiet: false },
     { scenario: 'visible command result', output: 'cindy-media://blobs/evidence.png', quiet: false },
+    { scenario: 'ACP successful update', output: acpReceipt('{"id":"work","status":"active","revision":5}\r\n'), quiet: true },
+    { scenario: 'ACP failed update', output: acpReceipt('update failed', 1), quiet: false },
+    { scenario: 'ACP unfinished command', output: 'Created At: 2026-12-03T22:08:43+08:00\nCommand is still running.\n', quiet: false },
+    { scenario: 'ACP unsealed checkpoint', output: acpReceipt('updated'), quiet: false },
+    { scenario: 'ACP status quoted by output', output: `text from a file\n${acpReceipt('example')}`, quiet: false },
+    { scenario: 'ACP non-command tool with the same body', output: acpReceipt('example'), quiet: false },
+    { scenario: 'ACP delivered media', output: acpReceipt('{"xdt_image_url":"cindy-media://blobs/evidence.png"}'), quiet: false },
+    { scenario: 'ACP command created a file', output: acpReceipt('written'), quiet: false },
   ])('preserves the cold history boundary for $scenario', async ({ scenario, output, quiet }) => {
     const checkpoint = { botPrivateReply: true, botTaskCoordination: true,
       replyToClientId: 'buddy-activity:checkpoint:review:7' };
     const row = (id: string, role: string, content: unknown, second: number): HistoryMessageSource => ({
       id, clientId: id, role, content, createdAt: new Date(Date.UTC(2026, 11, 2, 7, 20, second)).toISOString(),
     });
-    const command = 'exec-11111111-1111-4111-8111-111111111111';
+    const acp = scenario.startsWith('ACP');
+    const command = acp ? 'call_123456789' : 'exec-11111111-1111-4111-8111-111111111111';
     const toolUse = (id: string, content: unknown, second: number) => ({
       ...row(id + '-call', 'tool_use', content, second), toolUseId: id, agentMeta: checkpoint,
     });
@@ -142,7 +153,13 @@ describe('SQLite history outline', () => {
     });
     const published = { ...row('publication', 'assistant', '结论及[证据](xdt-file:///work/check.png)', 45),
       agentMeta: { assistantPhase: 'final_answer', turnCompleted: true } };
-    const call = scenario.startsWith('MCP') ? { toolName: 'mcp:example:check', input: {} }
+    const commandLine = scenario === 'ACP command created a file' ? 'printf written > /work/report.txt'
+      : 'buildr development-workbench update work --json';
+    const call = acp ? {
+      toolName: commandLine,
+      acpKind: scenario === 'ACP non-command tool with the same body' ? 'read' : 'execute',
+      input: { CommandLine: commandLine },
+    } : scenario.startsWith('MCP') ? { toolName: 'mcp:example:check', input: {} }
       : { toolName: 'exec', input: { command: 'git status --short --branch' } };
     const tail = [toolUse(command, call, 55),
       ...(output === undefined ? [] : [result(command, output, 56)]),
@@ -150,7 +167,7 @@ describe('SQLite history outline', () => {
       result('activity', { ok: true, activity: { phase: 'completed' } }, 58)];
     const seal = { ...row('private-final', 'assistant', '复核结束。', 59),
       agentMeta: { ...checkpoint, assistantPhase: 'final_answer', turnCompleted: true } };
-    const source = [published, ...tail, ...(scenario === 'unsealed checkpoint' ? [] : [seal])];
+    const source = [published, ...tail, ...(scenario.endsWith('unsealed checkpoint') ? [] : [seal])];
     const list = async (_sessionId: string, options: { after?: string }) => {
       const first = options.after ? source.findIndex(message => message.id === options.after) + 1 : 0;
       return source.slice(first).reverse();
@@ -173,6 +190,9 @@ describe('SQLite history outline', () => {
     } else {
       expect(items.some(item => item.type === 'work' ? !item.summary.quietBuddyActivity
         : item.messages.some(message => message.toolUseId === command))).toBe(true);
+    }
+    if (scenario === 'ACP command created a file') {
+      expect(ranges.flatMap(range => range.artifacts ?? [])).toMatchObject([{ path: '/work/report.txt', source: 'command' }]);
     }
   });
 

@@ -1,5 +1,6 @@
 import { extractToolResultDiagnostics, parseToolResultCompactionMarker } from '@cindy/maker-shared/tool-result-compaction';
 import { isContentToolFailureLike } from '@cindy/maker-shared/message-presentation';
+import { hasVisibleHistoryResult } from '@cindy/maker-shared/message-window';
 
 export const BUDDY_ACTIVITY_ROW_PREFIX = 'activity:';
 export const BUDDY_ACTIVITY_CHECKPOINT_PREFIX = 'buddy-activity:checkpoint:';
@@ -67,6 +68,25 @@ export function buddyActivityExecReceiptKind(output: unknown): 'output' | 'failu
   if (Object.keys(record).length > 0 && record.type !== 'tool_result_compacted' && record.truncated !== true
     && !Array.isArray(record.content) && !['ok', 'success', 'isError', 'is_error', 'outcome', 'outcome_unknown',
       'effect', 'errorCode', 'exitCode', 'exit_code'].some(key => key in record)) return 'output';
+}
+
+export function isBuddyActivityAcpCommand(tool: { toolUseId?: string; acpKind?: string }): boolean {
+  return tool.acpKind === 'execute' && tool.toolUseId?.startsWith('call_') === true;
+}
+
+const ACP_COMMAND_TIMESTAMP = String.raw`\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})`;
+const ACP_SUCCESS_HEADER = new RegExp(
+  String.raw`^Created At: ${ACP_COMMAND_TIMESTAMP}\r?\nCompleted At: ${ACP_COMMAND_TIMESTAMP}\r?\n`
+  + String.raw`Command exited with code 0\.\r?\n\r?\nCommand output:(?:\r?\n|$)`,
+);
+
+/** A matching private ACP execute call may have a terminal receipt before stdout. */
+export function isQuietBuddyActivityAcpCommandResult(output: unknown): boolean {
+  if (typeof output !== 'string' || output.length > 8192 || output.includes('[tool result truncated:')) return false;
+  const header = ACP_SUCCESS_HEADER.exec(output);
+  if (!header || buddyActivityToolOutcome(output) === 'failure') return false;
+  const stdout = output.slice(header[0].length);
+  return !hasVisibleHistoryResult(stdout) && buddyActivityToolOutcome(stdout) !== 'failure';
 }
 
 export type BuddyActivityPhase =
