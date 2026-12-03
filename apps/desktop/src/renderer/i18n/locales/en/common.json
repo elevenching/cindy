@@ -12874,7 +12874,19 @@
       "title": "Buddies",
       "rosterNote": "The shipped roster grows with each release.",
       "showReplyTarget": "Show which message a reply answers",
-      "showReplyTargetHint": "Above a buddy’s reply, show which of your messages it answers. Older replies don’t show this."
+      "showReplyTargetHint": "Above a buddy’s reply, show which of your messages it answers. Older replies don’t show this.",
+      "followUp": {
+        "label": "While a buddy is running",
+        "ariaLabel": "Message delivery while a buddy is running",
+        "hintFollow": "Follows the general setting ({{current}}). Changing this only affects buddy chats, not regular tasks.",
+        "hintQueue": "While a buddy is running, new messages queue by default. Regular tasks stay unchanged.",
+        "hintSteer": "While a buddy is running, new messages steer the current turn by default. Regular tasks stay unchanged.",
+        "options": {
+          "follow": "Follow general",
+          "queue": "Queue",
+          "steer": "Steer"
+        }
+      }
     },
     "session": {
       "ownedByBot": "Opened by {{name}}",
@@ -25181,7 +25193,10 @@
       "devicePageHint": "Pick from the models and smart routes that computer can use. Saved on that computer.",
       "deviceDefaultReadOnly": "Update that computer to change its default model here.",
       "deviceUnavailable": "Can’t read that computer’s buddy settings right now. Make sure it’s online, then open this again.",
-      "deviceLoading": "Reading that computer’s settings…"
+      "deviceLoading": "Reading that computer’s settings…",
+      "dispatchLabel": "Dispatched task model",
+      "dispatchHint": "Default model and thinking effort for new execution tasks dispatched by buddies. When unset, follows the buddy’s current model. Existing tasks keep their own model.",
+      "dispatchPlaceholder": "Follow buddy’s model"
     },
     "turnSwitch": {
       "preflightUnavailable": "Current source unavailable or out of quota; switched before sending",

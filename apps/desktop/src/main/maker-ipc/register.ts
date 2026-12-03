@@ -804,6 +804,8 @@ import {
   stagedCindyAutoSwitch,
 } from './cindyAutoRouteFollow.js';
 import { readEffectiveBotModelChain, readEffectiveBotModelSelection, setBotModelGroupPreview } from '../maker-host/bot-model-chain-settings-store.js';
+import { readEffectiveBotDispatchRoute } from '../maker-host/bot-dispatch-model-settings-store.js';
+import { resolveBuddyDispatchSendParams } from './buddyDispatchModelRoute.js';
 import {
   isOrcaWorkerPermissionMode,
   type OrcaWorkerPermissionMode,
@@ -13739,6 +13741,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       try {
         const db = getDbClient().drizzle;
         let inherited: SendToSessionCreateDefaults;
+        let effectiveExecutionOverrides = executionOverrides;
         if (dispatcherSessionId) {
           // agentKind/workDir/model 取规范化后的 meta(与 jump 路径同源,绕开 DB 里
           // agent_kind 的 'cc' 旧值歧义);effort/fastMode 从 DB 行补全。
@@ -13804,19 +13807,49 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             permissionMode: permissionModeOrAsk(row?.permissionMode),
           };
           inherited = inheritedBase;
-          const explicitModelGroup = requestedModelGroup?.trim() || undefined;
-          const hasExplicitRouteOverride =
-            executionOverrides?.agentKind !== undefined
-            || executionOverrides?.model !== undefined
-            || executionOverrides?.providerId !== undefined
-            || requestedAgentDeviceId !== undefined;
-          if (explicitModelGroup && hasExplicitRouteOverride) {
+          let effectiveRequestedAgentDeviceId = requestedAgentDeviceId;
+          let explicitModelGroup = requestedModelGroup?.trim() || undefined;
+          const callerHasExplicitRouteOverride =
+            effectiveExecutionOverrides?.agentKind !== undefined
+            || effectiveExecutionOverrides?.model !== undefined
+            || effectiveExecutionOverrides?.providerId !== undefined
+            || effectiveRequestedAgentDeviceId !== undefined;
+          if (explicitModelGroup && callerHasExplicitRouteOverride) {
             return {
               ok: false,
               errorCode: 'INVALID_ARGS',
               message: 'model_group 不能与 agent_kind / model / provider_id / provider_device_id 同时提供。',
             };
           }
+          if (
+            !explicitModelGroup
+            && !callerHasExplicitRouteOverride
+            && effectiveExecutionOverrides?.effort === undefined
+            && effectiveExecutionOverrides?.fastMode === undefined
+            && !params.activitySessionId
+            && !sourcePlugin
+            && !hostDispatch
+            && !meta.remoteHostId
+          ) {
+            const [dispatcherBotLink] = await db
+              .select({ botId: botSessionLinks.botId })
+              .from(botSessionLinks)
+              .where(and(eq(botSessionLinks.sessionId, dispatcherSessionId), isNull(botSessionLinks.archivedAt)))
+              .limit(1);
+            if (dispatcherBotLink) {
+              const dispatchDefaults = resolveBuddyDispatchSendParams(readEffectiveBotDispatchRoute());
+              if (dispatchDefaults.modelGroup) explicitModelGroup = dispatchDefaults.modelGroup;
+              if (dispatchDefaults.execution) effectiveExecutionOverrides = dispatchDefaults.execution;
+              if (dispatchDefaults.agentDeviceId !== undefined) {
+                effectiveRequestedAgentDeviceId = dispatchDefaults.agentDeviceId;
+              }
+            }
+          }
+          const hasExplicitRouteOverride =
+            effectiveExecutionOverrides?.agentKind !== undefined
+            || effectiveExecutionOverrides?.model !== undefined
+            || effectiveExecutionOverrides?.providerId !== undefined
+            || effectiveRequestedAgentDeviceId !== undefined;
           let selectedModelGroupId = explicitModelGroup;
           if (!selectedModelGroupId && !hasExplicitRouteOverride && row && typeof activeModelGroupBinding === 'function') {
             const parentBinding = await activeModelGroupBinding(dispatcherSessionId, row).catch(() => null);
@@ -13837,6 +13870,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               };
             }
             if (prepared?.route) {
+              if (params.activitySessionId && prepared.route.agentDeviceId) {
+                return {
+                  ok: false,
+                  errorCode: 'PROVIDER_ROUTE_UNAVAILABLE',
+                  message: '伙伴派发执行任务需要使用本机模型路由。',
+                };
+              }
               const routeAgentKind: EngineKind =
                 prepared.route.agentKind === 'cc' ? 'claude-code' : prepared.route.agentKind;
               inheritedAgentDeviceId = prepared.route.agentDeviceId ?? undefined;
@@ -13859,14 +13899,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           }
           // Both routes use the same execution admission. For a model group, validate explicit
           // axes against the selected model and provider on the selected computer.
-          const hasExplicitAxes = executionOverrides?.effort !== undefined || executionOverrides?.fastMode !== undefined;
+          const hasExplicitAxes = effectiveExecutionOverrides?.effort !== undefined || effectiveExecutionOverrides?.fastMode !== undefined;
           if (!preparedModelGroup || hasExplicitAxes) {
             const route = await resolveSendToSessionCreateRoute({
               source: { ...inherited, fastMode: inherited.fastMode ?? false },
               sourceAgentDeviceId: preparedModelGroup ? inheritedAgentDeviceId ?? null : sourceAgentDeviceId,
               sourceIsSsh: Boolean(meta.remoteHostId),
-              ...(requestedAgentDeviceId !== undefined ? { requestedAgentDeviceId } : {}),
-              ...(executionOverrides ? { overrides: executionOverrides } : {}),
+              ...(effectiveRequestedAgentDeviceId !== undefined ? { requestedAgentDeviceId: effectiveRequestedAgentDeviceId } : {}),
+              ...(effectiveExecutionOverrides ? { overrides: effectiveExecutionOverrides } : {}),
             }, {
               isSelfDeviceId: (deviceId) => deviceId === getSelfDeviceId(),
               readLocalRouting: async (agentKind) => ({
@@ -13994,8 +14034,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             }
             if (preparedModelGroup) {
               modelGroupSessionStart.attach(provisionedSessionId, preparedModelGroup.token);
-              if (executionOverrides?.effort !== undefined) {
-                markModelGroupSessionTaskEffort(provisionedSessionId, executionOverrides.effort);
+              if (effectiveExecutionOverrides?.effort !== undefined) {
+                markModelGroupSessionTaskEffort(provisionedSessionId, effectiveExecutionOverrides.effort);
               }
               if (preparedModelGroup.account) {
                 await pinRoutedLocalSource(
@@ -14203,8 +14243,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           const created = await bootstrapSession({ ...createOpts, id: row.id, model: row.model,
             providerId: row.providerId, effort: (row.effort || undefined) as CreateOpts['effort'],
             fastMode: row.fastMode, workingDir: row.workingDir ?? createOpts.workingDir }, assertCurrent);
-          if (preparedModelGroup && executionOverrides?.effort !== undefined) {
-            markModelGroupSessionTaskEffort(created.session.id, executionOverrides.effort);
+          if (preparedModelGroup && effectiveExecutionOverrides?.effort !== undefined) {
+            markModelGroupSessionTaskEffort(created.session.id, effectiveExecutionOverrides.effort);
           }
           // A later owner check must not reclaim a worktree whose Session already exists.
           createdPreviewSessionId = created.session.id;
@@ -15258,10 +15298,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           await bind(executionId);
           return { ok: false, errorCode: 'AGENT_NOT_READY', message: 'The execution session exists. Continue it explicitly.' };
         }
+        const dispatchRoute = resolveBuddyDispatchSendParams(readEffectiveBotDispatchRoute(), { requireLocal: true });
         return sendToSessionInternal({
           dispatcherSessionId: id, activitySessionId: executionId,
           // Activity binding and report authorization require a local execution session.
-          agentDeviceId: null,
+          ...dispatchRoute,
           title: dispatch.title, projectDir: project.projectDir,
           workingDir: dispatch.working_dir ?? project.projectDir ?? undefined,
           clientId: 'buddy-activity:dispatch:' + executionId,

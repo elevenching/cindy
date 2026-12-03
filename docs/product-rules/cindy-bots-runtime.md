@@ -210,6 +210,10 @@ Chris：「引用可以有个设置，做个开关。默认关就好。你太智
 - **显示**：设置 › 通用 › 伙伴「显示回复对应的消息」，默认关（本机偏好）。打开后，每一轮最后一条伙伴回复的气泡顶部
   显示它回的是主人哪条消息（同一引用块，点击跳过去）；只认主人亲手发的可见消息，内部续跑、任务回执等隐藏输入不显示；
   对应的消息不在已加载记录里时不显示。
+- **运行中发送方式（个人 Dev）**：设置 › 通用 › 伙伴「运行中发送方式」，默认「跟随通用」（与普通任务的 `chat.followUpBehavior` 一致），
+  可单独设为「排队」或「插话」，仅作用于桌面伙伴对话（含主对话、私聊话题与远程伙伴），不影响普通任务。按当前账号持久化在
+  `<ownerRoot>/bot-chat-settings.json`（只保存非默认 override，选回「跟随通用」删除覆盖文件）。伙伴输入框的发送提示「对调」只修改该伙伴偏好。
+  实现见 `shared/botChatSettings.ts`、`main/maker-host/bot-chat-settings-store.ts`、`useBotFollowUpPreference.ts` 与 `BotsGlobalSettingsSection.tsx`。
 - **手机端**：伙伴资料页「对话」分组的同名开关，默认关，本机偏好、对所有伙伴生效，与 Desktop 各自独立；显示规则同上。
   实现见 Mobile `companionReplyTargetPreference.ts`。
 - **暂不覆盖**：IM 渠道。
@@ -974,6 +978,12 @@ V1 的伙伴专用后台任务（「委派」：`start_session_task` / `check_se
 结论送达后，Cindy 对可确认已结束、无队列和待回应的本机执行任务走原生归档。被用户查看、恢复或继续使用的任务，
 以及仍有启用中自动化（包括 PR 跟进）或受协同、工作树等运行状态管理的任务受保护。活动记录保留原执行任务及确切的已归档协同 Worker 关联。归档失败时
 可继续使用原任务的归档入口。伙伴负责核对交付证据、按用户授权结束空闲协同和组织确认措辞。
+
+**派发执行任务模型（个人 Dev）**：设置 › 模型供应商 › 智能路由 › 伙伴的模型提供本机账号级的「派发执行任务模型」配置
+（`<ownerRoot>/bot-dispatch-model-settings.json`，仅接受本机模型路由与思考深度，未配置时跟随伙伴当前模型，「恢复默认」删除覆盖文件），
+与伙伴自身聊天模型独立，不改变已退役的 V1 逐伙伴 `taskModelOverride` 语义。配置后，`buddy_activity(dispatch)` 新建执行会话以及本机伙伴经
+`send_to_session` 未显式指定模型的新建普通任务默认按该路由与思考深度启动；已有执行会话的接续（`previous_activity_id`、`continue`、`targetSessionId`）
+继续沿用原会话模型。实现见 `main/maker-host/bot-dispatch-model-settings-store.ts`、`main/maker-ipc/buddyDispatchModelRoute.ts` 与 `BuddyModelSettings.tsx`。
 
 伙伴之间的消息同样走 `send_to_session`（2026-11-08 起；V1 的 `send_to_agent` / `check_agent_message`、跨电脑私信
 传输与接收、待投递恢复和往来上限已移除）：

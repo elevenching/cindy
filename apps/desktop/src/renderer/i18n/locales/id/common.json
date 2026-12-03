@@ -12842,7 +12842,19 @@
       "title": "Rekan",
       "rosterNote": "Susunan bawaan bertambah seiring setiap rilis.",
       "showReplyTarget": "Tampilkan pesan yang dibalas",
-      "showReplyTargetHint": "Di atas balasan Rekan, tampilkan pesanmu mana yang dibalasnya. Balasan lama tidak menampilkannya."
+      "showReplyTargetHint": "Di atas balasan Rekan, tampilkan pesanmu mana yang dibalasnya. Balasan lama tidak menampilkannya.",
+      "followUp": {
+        "label": "Saat Rekan sedang berjalan",
+        "ariaLabel": "Pengiriman pesan saat Rekan sedang berjalan",
+        "hintFollow": "Mengikuti pengaturan umum ({{current}}). Mengubah ini hanya memengaruhi obrolan Rekan, bukan tugas biasa.",
+        "hintQueue": "Saat Rekan sedang berjalan, pesan baru masuk antrean secara default. Tugas biasa tetap tidak berubah.",
+        "hintSteer": "Saat Rekan sedang berjalan, pesan baru disisipkan ke giliran saat ini secara default. Tugas biasa tetap tidak berubah.",
+        "options": {
+          "follow": "Ikuti umum",
+          "queue": "Antre",
+          "steer": "Sisipkan"
+        }
+      }
     },
     "session": {
       "ownedByBot": "Dibuka oleh {{name}}",
@@ -25139,7 +25151,10 @@
       "devicePageHint": "Pilih dari model dan rute pintar yang bisa dipakai komputer itu. Disimpan di komputer itu.",
       "deviceDefaultReadOnly": "Perbarui komputer itu untuk mengubah model default-nya di sini.",
       "deviceUnavailable": "Pengaturan buddy komputer itu tidak dapat dibaca saat ini. Pastikan online, lalu buka lagi.",
-      "deviceLoading": "Membaca pengaturan komputer itu…"
+      "deviceLoading": "Membaca pengaturan komputer itu…",
+      "dispatchLabel": "Model tugas yang dikirimkan",
+      "dispatchHint": "Model dan kedalaman berpikir default untuk tugas eksekusi baru yang dikirimkan Rekan. Jika belum diatur, mengikuti model Rekan saat ini. Tugas yang sudah ada tetap memakai modelnya.",
+      "dispatchPlaceholder": "Ikuti model Rekan"
     },
     "turnSwitch": {
       "preflightUnavailable": "Sumber saat ini tidak tersedia atau kuota habis; berganti sebelum mengirim",

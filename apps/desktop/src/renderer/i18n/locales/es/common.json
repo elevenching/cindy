@@ -12969,7 +12969,19 @@
       "title": "Amigos",
       "rosterNote": "La lista de amigos incluidos crece con cada versión.",
       "showReplyTarget": "Mostrar a qué mensaje responde cada respuesta",
-      "showReplyTargetHint": "Muestra encima de la respuesta de un amigo a cuál de tus mensajes responde. Las respuestas anteriores no lo muestran."
+      "showReplyTargetHint": "Muestra encima de la respuesta de un amigo a cuál de tus mensajes responde. Las respuestas anteriores no lo muestran.",
+      "followUp": {
+        "label": "Mientras un amigo está ejecutando",
+        "ariaLabel": "Envío de mensajes mientras un amigo está ejecutando",
+        "hintFollow": "Sigue el ajuste general ({{current}}). Cambiarlo solo afecta a los chats con amigos, no a las tareas normales.",
+        "hintQueue": "Mientras un amigo está ejecutando, los mensajes nuevos se ponen en cola de forma predeterminada. Las tareas normales no cambian.",
+        "hintSteer": "Mientras un amigo está ejecutando, los mensajes nuevos dan indicaciones al turno actual de forma predeterminada. Las tareas normales no cambian.",
+        "options": {
+          "follow": "Seguir general",
+          "queue": "Poner en cola",
+          "steer": "Dar indicaciones"
+        }
+      }
     },
     "session": {
       "ownedByBot": "Abierta por {{name}}",
@@ -25433,7 +25445,10 @@
       "devicePageHint": "Elige entre los modelos y enrutamientos inteligentes que puede usar esa computadora. Se guarda allí.",
       "deviceDefaultReadOnly": "Actualiza esa computadora para cambiar aquí su modelo predeterminado.",
       "deviceUnavailable": "Ahora no se pueden leer los ajustes de amigos de esa computadora. Comprueba que esté en línea y vuelve a abrirlo.",
-      "deviceLoading": "Leyendo los ajustes de esa computadora…"
+      "deviceLoading": "Leyendo los ajustes de esa computadora…",
+      "dispatchLabel": "Modelo para tareas enviadas",
+      "dispatchHint": "Modelo y nivel de razonamiento predeterminados para las nuevas tareas de ejecución iniciadas por amigos. Si no se define, sigue el modelo actual del amigo. Las tareas existentes conservan su modelo.",
+      "dispatchPlaceholder": "Seguir modelo del amigo"
     },
     "turnSwitch": {
       "preflightUnavailable": "Fuente actual no disponible o sin cuota; cambiado antes de enviar",

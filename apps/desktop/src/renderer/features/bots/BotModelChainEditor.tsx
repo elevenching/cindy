@@ -60,6 +60,8 @@ export function BotModelChainEditor({
   disabled = false,
   hiddenVendors = [],
   remote = false,
+  localOnly = false,
+  placeholder,
   deviceId,
   label,
   onRestoreDefault,
@@ -74,6 +76,10 @@ export function BotModelChainEditor({
   disabled?: boolean;
   hiddenVendors?: MakerVendor[];
   remote?: boolean;
+  /** Restrict model/plugin/group selection to local routes on this computer. */
+  localOnly?: boolean;
+  /** Label shown when `value` is empty (e.g. following buddy's own model). */
+  placeholder?: string;
   /** Device-link target; `remote` alone denotes the existing SSH restrictions. */
   deviceId?: string;
   label?: string;
@@ -132,7 +138,7 @@ export function BotModelChainEditor({
   );
   // 与新任务草稿 / 会话模型列表一致：本机伙伴免装列出同账号其他电脑与已收到插件引擎分享；
   // 远程控制的伙伴除宿主电脑的插件引擎外，也保留已保存的远程/分享插件引擎回显。
-  const pluginEngineDevicesKey = pluginEnginesAllowed
+  const pluginEngineDevicesKey = pluginEnginesAllowed && !localOnly
     ? JSON.stringify(
         !deviceId
           ? [
@@ -192,6 +198,7 @@ export function BotModelChainEditor({
       }
       return base;
     }
+    if (localOnly) return localPluginEngines;
     const remoteChoices = remotePluginEngineChoices(
       pluginEngineDevices,
       devicePluginEngines,
@@ -299,7 +306,11 @@ export function BotModelChainEditor({
     const stillChosen = entry ? entry.modelGroup === selection.id && entry.model === chosenFrom : !chosenFrom;
     if (seq !== pickSeq.current || !stillChosen) return;
     // 与选普通模型同一条限制：这个伙伴不能用的引擎不收。
-    if (result?.outcome !== 'routed' || !canUseGroupKind(result.route.agentKind)) {
+    if (
+      result?.outcome !== 'routed'
+      || !canUseGroupKind(result.route.agentKind)
+      || (localOnly && Boolean(result.route.agentDeviceId))
+    ) {
       toast.warning(t('modelGroups.picker.chooseUnavailable', { name }));
       latest.current.replace(index, { modelGroup: previousGroup });
       return;
@@ -329,6 +340,8 @@ export function BotModelChainEditor({
           deviceId={deviceId}
           agentDeviceId={routeIsPluginEngine ? undefined : route.agentDeviceId}
           sshRemote={remote && !deviceId}
+          hostOnly={localOnly}
+          placeholder={placeholder}
           vendorKey={vendorFor(route.harness)}
           modelId={route.model}
           effort={route.effort}
@@ -373,6 +386,7 @@ export function BotModelChainEditor({
           } : undefined}
           onUnifiedSelect={(selection) => {
             if (!visibleVendors.includes(selection.engine)) return false;
+            if (localOnly && selection.agentDevice) return false;
             const patch: Partial<BotModelRoute> = {
               harness: harnessFor(selection.engine),
               ...(route.agentDeviceId || selection.agentDevice ? { agentDeviceId: selection.agentDevice?.deviceId ?? null } : {}),

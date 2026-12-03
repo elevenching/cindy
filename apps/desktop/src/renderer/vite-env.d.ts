@@ -5581,6 +5581,39 @@ interface ElectronAPI {
         modelChain: import('../shared/botModelChain').BotModelRoute[];
         isCustomized: boolean;
       }>;
+      getChatSettings?: () => Promise<{
+        followUpBehavior: import('../shared/botChatSettings').BotFollowUpBehavior;
+        isCustomized: boolean;
+      }>;
+      setChatSettings?: (body: {
+        followUpBehavior: import('../shared/botChatSettings').BotFollowUpBehavior;
+      }) => Promise<{
+        followUpBehavior: import('../shared/botChatSettings').BotFollowUpBehavior;
+        isCustomized: boolean;
+      }>;
+      onChatSettingsChanged?: (
+        callback: (
+          payload: {
+            followUpBehavior: import('../shared/botChatSettings').BotFollowUpBehavior;
+            isCustomized: boolean;
+          },
+          ownerStamp?: unknown,
+        ) => void,
+      ) => () => void;
+      getDispatchModelSettings?: () => Promise<{
+        modelChain: import('../shared/botModelChain').BotModelRoute[];
+        isCustomized: boolean;
+      }>;
+      resetDispatchModelSettings?: () => Promise<{
+        modelChain: import('../shared/botModelChain').BotModelRoute[];
+        isCustomized: boolean;
+      }>;
+      setDispatchModelSettings?: (body: {
+        modelChain: import('../shared/botModelChain').BotModelRoute[];
+      }) => Promise<{
+        modelChain: import('../shared/botModelChain').BotModelRoute[];
+        isCustomized: boolean;
+      }>;
       list: (body?: {
         lastReadAtByBotId?: Record<string, number>;
         welcomeContext?: import('../shared/botWelcomeContext').BotWelcomeContext;

@@ -663,6 +663,7 @@ function createIpcFanOut(channel: string): FanOut {
 const fanOutLocalDbRuntimeCorruption = createIpcFanOut('local-db:runtime-corruption');
 const fanOutUpdateStatus = createIpcFanOut('update-status');
 const fanOutHostBotReadStateChanged = createIpcFanOut('local-db:bots:read-state:changed');
+const fanOutBotChatSettingsChanged = createIpcFanOut('local-db:bots:chat-settings-changed');
 const fanOutSkillhubLocalStateChanged = createIpcFanOut('skillhub:local-state-changed');
 const fanOutDatabaseSizeWarningChanged = createIpcFanOut('database-size-warning:changed');
 const fanOutDbSlimmingStartupProgress = createIpcFanOut(
@@ -6888,6 +6889,31 @@ contextBridge.exposeInMainWorld('electronAPI', {
         modelChain: import('../shared/botModelChain').BotModelRoute[];
         isCustomized: boolean;
       }> => ipcRenderer.invoke('local-db:bots:model-chain-settings-set', body),
+      getChatSettings: (): Promise<{
+        followUpBehavior: import('../shared/botChatSettings').BotFollowUpBehavior;
+        isCustomized: boolean;
+      }> => ipcRenderer.invoke('local-db:bots:chat-settings-get'),
+      setChatSettings: (body: {
+        followUpBehavior: import('../shared/botChatSettings').BotFollowUpBehavior;
+      }): Promise<{
+        followUpBehavior: import('../shared/botChatSettings').BotFollowUpBehavior;
+        isCustomized: boolean;
+      }> => ipcRenderer.invoke('local-db:bots:chat-settings-set', body),
+      onChatSettingsChanged: fanOutBotChatSettingsChanged,
+      getDispatchModelSettings: (): Promise<{
+        modelChain: import('../shared/botModelChain').BotModelRoute[];
+        isCustomized: boolean;
+      }> => ipcRenderer.invoke('local-db:bots:dispatch-model-settings-get'),
+      resetDispatchModelSettings: (): Promise<{
+        modelChain: import('../shared/botModelChain').BotModelRoute[];
+        isCustomized: boolean;
+      }> => ipcRenderer.invoke('local-db:bots:dispatch-model-settings-reset'),
+      setDispatchModelSettings: (body: {
+        modelChain: import('../shared/botModelChain').BotModelRoute[];
+      }): Promise<{
+        modelChain: import('../shared/botModelChain').BotModelRoute[];
+        isCustomized: boolean;
+      }> => ipcRenderer.invoke('local-db:bots:dispatch-model-settings-set', body),
       ownsProject: (workingDir: string): Promise<boolean> =>
         ipcRenderer.invoke('local-db:bots:owns-project', workingDir),
       list: (body?: {

@@ -12825,7 +12825,19 @@
       "title": "同伴",
       "rosterNote": "預置陣容隨版本而增。",
       "showReplyTarget": "顯回覆所應之訊",
-      "showReplyTargetHint": "同伴回覆之上，標其所回乃君何訊。較早之回覆不顯。"
+      "showReplyTargetHint": "同伴回覆之上，標其所回乃君何訊。較早之回覆不顯。",
+      "followUp": {
+        "label": "行役時遣言之法",
+        "ariaLabel": "同伴對談行役時遣言之法",
+        "hintFollow": "今從常制（{{current}}）。更之唯及同伴對談，無涉常役。",
+        "hintQueue": "與同伴對談方行役時，新言預設排隊，無涉常役。",
+        "hintSteer": "與同伴對談方行役時，新言預設插話入當輪，無涉常役。",
+        "options": {
+          "follow": "從常制",
+          "queue": "排隊",
+          "steer": "插話"
+        }
+      }
     },
     "session": {
       "ownedByBot": "{{name}} 所開",
@@ -25077,7 +25089,10 @@
       "devicePageHint": "於彼機可用之模型與智慧路由中擇之，存於彼機。",
       "deviceDefaultReadOnly": "彼機更新後，方可於此改其預設模型。",
       "deviceUnavailable": "今不能讀彼機夥伴之設。確其在線後再開。",
-      "deviceLoading": "方讀彼機之設…"
+      "deviceLoading": "方讀彼機之設…",
+      "dispatchLabel": "派役執行模型",
+      "dispatchHint": "同伴新派執行差事預設用此模型與思度；未設則從同伴今用模型。舊差事仍依原模型。",
+      "dispatchPlaceholder": "從同伴今用模型"
     },
     "turnSwitch": {
       "preflightUnavailable": "今源暫不可用或額已滿，發前自易他源",

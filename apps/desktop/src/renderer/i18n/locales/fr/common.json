@@ -12969,7 +12969,19 @@
       "title": "Amis",
       "rosterNote": "La liste fournie s'enrichit à chaque version.",
       "showReplyTarget": "Afficher le message auquel chaque réponse se rapporte",
-      "showReplyTargetHint": "Au-dessus de la réponse d'un ami, affiche celui de vos messages auquel elle répond. Les réponses plus anciennes ne l'affichent pas."
+      "showReplyTargetHint": "Au-dessus de la réponse d'un ami, affiche celui de vos messages auquel elle répond. Les réponses plus anciennes ne l'affichent pas.",
+      "followUp": {
+        "label": "Pendant qu’un ami travaille",
+        "ariaLabel": "Envoi des messages pendant qu’un ami travaille",
+        "hintFollow": "Suit le réglage général ({{current}}). Ce choix ne s’applique qu’aux discussions avec des amis, pas aux tâches ordinaires.",
+        "hintQueue": "Pendant qu’un ami travaille, les nouveaux messages passent en file d’attente par défaut. Les tâches ordinaires ne changent pas.",
+        "hintSteer": "Pendant qu’un ami travaille, les nouveaux messages réorientent le tour en cours par défaut. Les tâches ordinaires ne changent pas.",
+        "options": {
+          "follow": "Suivre le réglage général",
+          "queue": "File d'attente",
+          "steer": "Réorienter"
+        }
+      }
     },
     "session": {
       "ownedByBot": "Ouverte par {{name}}",
@@ -25433,7 +25445,10 @@
       "devicePageHint": "Choisissez parmi les modèles et routages intelligents utilisables sur cet ordinateur. Enregistré sur celui-ci.",
       "deviceDefaultReadOnly": "Mettez cet ordinateur à jour pour modifier ici son modèle par défaut.",
       "deviceUnavailable": "Impossible de lire les réglages des compagnons de cet ordinateur pour le moment. Vérifiez qu’il est en ligne, puis rouvrez.",
-      "deviceLoading": "Lecture des réglages de cet ordinateur…"
+      "deviceLoading": "Lecture des réglages de cet ordinateur…",
+      "dispatchLabel": "Modèle des tâches déléguées",
+      "dispatchHint": "Modèle et niveau de réflexion par défaut pour les nouvelles tâches d’exécution lancées par les amis. Non défini, il suit le modèle actuel de l’ami. Les tâches existantes gardent leur modèle.",
+      "dispatchPlaceholder": "Suivre le modèle de l’ami"
     },
     "turnSwitch": {
       "preflightUnavailable": "Source actuelle indisponible ou quota épuisé ; bascule avant envoi",

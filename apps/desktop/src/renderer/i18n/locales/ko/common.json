@@ -12825,7 +12825,19 @@
       "title": "동반자",
       "rosterNote": "기본 제공되는 구성원은 버전마다 늘어납니다.",
       "showReplyTarget": "답장 대상 메시지 표시",
-      "showReplyTargetHint": "동반자 답장 위에 어떤 메시지에 대한 답장인지 표시합니다. 이전 답장에는 표시되지 않습니다."
+      "showReplyTargetHint": "동반자 답장 위에 어떤 메시지에 대한 답장인지 표시합니다. 이전 답장에는 표시되지 않습니다.",
+      "followUp": {
+        "label": "동반자 실행 중 전송 방식",
+        "ariaLabel": "동반자 실행 중 메시지 전송 방식",
+        "hintFollow": "일반 설정({{current}})을 따릅니다. 변경해도 동반자 대화에만 적용되며 일반 작업에는 영향을 주지 않습니다.",
+        "hintQueue": "동반자가 실행 중일 때 새 메시지는 기본적으로 대기열에 추가됩니다. 일반 작업은 그대로 유지됩니다.",
+        "hintSteer": "동반자가 실행 중일 때 새 메시지는 기본적으로 현재 턴에 끼어듭니다. 일반 작업은 그대로 유지됩니다.",
+        "options": {
+          "follow": "일반 설정 따르기",
+          "queue": "대기열에 추가",
+          "steer": "끼어들기"
+        }
+      }
     },
     "session": {
       "ownedByBot": "{{name}}이(가) 연 세션",
@@ -25077,7 +25089,10 @@
       "devicePageHint": "그 컴퓨터에서 쓸 수 있는 모델과 스마트 라우팅 중에서 선택하며, 그 컴퓨터에 저장됩니다.",
       "deviceDefaultReadOnly": "그 컴퓨터를 업데이트하면 여기서 기본 모델을 바꿀 수 있습니다.",
       "deviceUnavailable": "지금은 그 컴퓨터의 버디 설정을 읽을 수 없습니다. 온라인인지 확인한 뒤 다시 여세요.",
-      "deviceLoading": "그 컴퓨터의 설정을 읽는 중…"
+      "deviceLoading": "그 컴퓨터의 설정을 읽는 중…",
+      "dispatchLabel": "위임 실행 작업 모델",
+      "dispatchHint": "동반자가 새로 위임하는 실행 작업의 기본 모델과 사고 깊이입니다. 설정하지 않으면 동반자의 현재 모델을 따릅니다. 기존 작업은 원래 모델을 유지합니다.",
+      "dispatchPlaceholder": "동반자 모델 따르기"
     },
     "turnSwitch": {
       "preflightUnavailable": "현재 소스를 사용할 수 없거나 할당량이 소진되어 전송 전 자동 전환됨",

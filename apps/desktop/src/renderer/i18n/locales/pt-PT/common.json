@@ -12969,7 +12969,19 @@
       "title": "Amigos",
       "rosterNote": "A lista incluída cresce a cada versão.",
       "showReplyTarget": "Mostrar a que mensagem responde uma resposta",
-      "showReplyTargetHint": "Mostrar, acima da resposta de um amigo, a qual das suas mensagens responde. Não se aplica a respostas antigas."
+      "showReplyTargetHint": "Mostrar, acima da resposta de um amigo, a qual das suas mensagens responde. Não se aplica a respostas antigas.",
+      "followUp": {
+        "label": "Enquanto um amigo está em execução",
+        "ariaLabel": "Envio de mensagens enquanto um amigo está em execução",
+        "hintFollow": "Segue a definição geral ({{current}}). A alteração afeta apenas conversas com amigos, não tarefas comuns.",
+        "hintQueue": "Enquanto um amigo está em execução, novas mensagens entram em fila por predefinição. Tarefas comuns não mudam.",
+        "hintSteer": "Enquanto um amigo está em execução, novas mensagens orientam o turno atual por predefinição. Tarefas comuns não mudam.",
+        "options": {
+          "follow": "Seguir geral",
+          "queue": "Colocar em fila",
+          "steer": "Orientar"
+        }
+      }
     },
     "session": {
       "ownedByBot": "Aberta por {{name}}",
@@ -25433,7 +25445,10 @@
       "devicePageHint": "Escolha entre os modelos e roteamentos inteligentes que esse computador pode usar. Guardado nele.",
       "deviceDefaultReadOnly": "Atualize esse computador para alterar aqui o modelo predefinido dele.",
       "deviceUnavailable": "Não é possível ler agora as definições de parceiros desse computador. Verifique se está online e abra de novo.",
-      "deviceLoading": "A ler as definições desse computador…"
+      "deviceLoading": "A ler as definições desse computador…",
+      "dispatchLabel": "Modelo de tarefas enviadas",
+      "dispatchHint": "Modelo e nível de raciocínio predefinidos para novas tarefas de execução enviadas por amigos. Sem definição, segue o modelo atual do amigo. Tarefas existentes mantêm o seu modelo.",
+      "dispatchPlaceholder": "Seguir modelo do amigo"
     },
     "turnSwitch": {
       "preflightUnavailable": "Fonte atual indisponível ou sem quota; alterada antes de enviar",

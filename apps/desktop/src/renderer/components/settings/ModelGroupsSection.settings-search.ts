@@ -50,8 +50,24 @@ export const modelGroupsSettings = defineSettings({
     titleKey: 'modelGroups.buddies.title',
     descriptionKey: 'modelGroups.buddies.description',
     sectionKey: 'settings.tabs.modelGroups',
-    keywordKeys: ['modelGroups.buddies.defaultLabel', 'modelGroups.buddies.ownTitle', 'modelGroups.buddies.otherComputers'],
-    aliases: ['伙伴模型', '伙伴默认模型', '伙伴的模型', 'buddy model', 'buddies', 'companion model', 'default buddy model'],
+    keywordKeys: [
+      'modelGroups.buddies.defaultLabel',
+      'modelGroups.buddies.dispatchLabel',
+      'modelGroups.buddies.ownTitle',
+      'modelGroups.buddies.otherComputers',
+    ],
+    aliases: [
+      '伙伴模型',
+      '伙伴默认模型',
+      '伙伴的模型',
+      '派发执行任务模型',
+      '派发模型',
+      'buddy model',
+      'buddy dispatch model',
+      'buddies',
+      'companion model',
+      'default buddy model',
+    ],
   },
 });
 

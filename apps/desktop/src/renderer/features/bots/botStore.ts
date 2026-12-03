@@ -267,9 +267,85 @@ let globalModelChainCache: {
 } | null = null;
 // Unknown until Main answers; a failed read must not hide the recovery action.
 let globalModelChainCustomized: boolean | null = null;
+let dispatchModelChainCache: BotModelRoute[] = [];
+let dispatchModelChainCustomized = false;
+const botDispatchModelListeners = new Set<() => void>();
+let dispatchModelSettingsQueue: Promise<unknown> = Promise.resolve();
 // Serialize writes and legacy migration with settings reads. A late read must not
 // reapply an old override, and a migration must finish before a requested reset.
 let modelSettingsQueue: Promise<unknown> = Promise.resolve();
+
+function queueDispatchModelSettings<T>(operation: () => Promise<T>): Promise<T> {
+  ensureProfileOwner();
+  const owner = getDataOwnerGeneration();
+  const result = dispatchModelSettingsQueue.then(async () => {
+    assertCurrentOwner(owner);
+    return operation();
+  });
+  dispatchModelSettingsQueue = result.catch(() => undefined);
+  return result;
+}
+
+function applyDispatchModelChain(state: { modelChain: BotModelRoute[]; isCustomized: boolean }): void {
+  const normalized = normalizeBotModelChain(state.modelChain).filter((route) => !route.agentDeviceId);
+  dispatchModelChainCache = state.isCustomized ? normalized : [];
+  dispatchModelChainCustomized = state.isCustomized && normalized.length > 0;
+  for (const listener of botDispatchModelListeners) listener();
+}
+
+export function getBotDispatchModelChain(): BotModelRoute[] {
+  ensureProfileOwner();
+  return dispatchModelChainCache;
+}
+
+export function isBotDispatchModelChainCustomized(): boolean {
+  ensureProfileOwner();
+  return dispatchModelChainCustomized;
+}
+
+export function subscribeBotDispatchModel(listener: () => void): () => void {
+  botDispatchModelListeners.add(listener);
+  return () => botDispatchModelListeners.delete(listener);
+}
+
+export function refreshBotDispatchModelChain(): Promise<void> {
+  return queueDispatchModelSettings(async () => {
+    const owner = getDataOwnerGeneration();
+    const api = botsApi();
+    if (!api || typeof api.getDispatchModelSettings !== 'function') return;
+    const state = await api.getDispatchModelSettings();
+    assertCurrentOwner(owner);
+    applyDispatchModelChain(state);
+  });
+}
+
+export function setBotDispatchModelChain(chain: BotModelRoute[]): Promise<void> {
+  const normalized = normalizeBotModelChain(chain);
+  if (normalized.length === 0) throw new Error('Choose a valid local dispatch model route');
+  return queueDispatchModelSettings(async () => {
+    const owner = getDataOwnerGeneration();
+    const api = botsApi();
+    if (!api || typeof api.setDispatchModelSettings !== 'function') {
+      throw new Error('Buddy dispatch model settings are not ready');
+    }
+    const state = await api.setDispatchModelSettings({ modelChain: normalized });
+    assertCurrentOwner(owner);
+    applyDispatchModelChain(state);
+  });
+}
+
+export function resetBotDispatchModelChain(): Promise<void> {
+  return queueDispatchModelSettings(async () => {
+    const owner = getDataOwnerGeneration();
+    const api = botsApi();
+    if (!api || typeof api.resetDispatchModelSettings !== 'function') {
+      throw new Error('Buddy dispatch model settings are not ready');
+    }
+    const state = await api.resetDispatchModelSettings();
+    assertCurrentOwner(owner);
+    applyDispatchModelChain(state);
+  });
+}
 
 function queueModelSettings<T>(operation: () => Promise<T>): Promise<T> {
   ensureProfileOwner();
@@ -550,6 +626,9 @@ function ensureProfileOwner(): void {
   unreadCounts = {};
   globalModelChainCache = null;
   globalModelChainCustomized = null;
+  dispatchModelChainCache = [];
+  dispatchModelChainCustomized = false;
+  dispatchModelSettingsQueue = Promise.resolve();
   modelSettingsQueue = Promise.resolve();
   profileWriteGenerations.clear();
   hydrationPromises.clear();
@@ -817,6 +896,18 @@ async function hydrateFromDatabase(): Promise<void> {
       } catch {
         // Profile hydration remains usable if the settings file is temporarily
         // unavailable. A later explicit refresh retries the Main-owned source.
+      }
+    }
+    if (typeof api.getDispatchModelSettings === 'function') {
+      try {
+        await queueDispatchModelSettings(async () => {
+          if (!isCurrent()) return;
+          const state = await api.getDispatchModelSettings!();
+          if (!isCurrent()) return;
+          applyDispatchModelChain(state);
+        });
+      } catch {
+        // Dispatch model settings remain optional and retry on settings view mount.
       }
     }
     if (!isCurrent()) return;

@@ -12825,7 +12825,19 @@
       "title": "夥伴",
       "rosterNote": "預置陣容會隨版本更新。",
       "showReplyTarget": "顯示回覆對應的訊息",
-      "showReplyTargetHint": "夥伴回覆上方標出它回的是你哪則訊息。較早的回覆不顯示。"
+      "showReplyTargetHint": "夥伴回覆上方標出它回的是你哪則訊息。較早的回覆不顯示。",
+      "followUp": {
+        "label": "執行中傳送方式",
+        "ariaLabel": "夥伴對話執行中的傳送方式",
+        "hintFollow": "目前跟隨一般傳送方式（{{current}}）。調整後只影響夥伴對話，不影響一般任務。",
+        "hintQueue": "與夥伴對話且夥伴正在處理時，新訊息預設排隊傳送，不影響一般任務。",
+        "hintSteer": "與夥伴對話且夥伴正在處理時，新訊息預設插話到目前輪次，不影響一般任務。",
+        "options": {
+          "follow": "跟隨一般",
+          "queue": "排隊",
+          "steer": "插話"
+        }
+      }
     },
     "session": {
       "ownedByBot": "{{name}} 開的",
@@ -25072,7 +25084,10 @@
       "devicePageHint": "從那台電腦能用的模型和智慧路由裡選，儲存在那台電腦上。",
       "deviceDefaultReadOnly": "那台電腦更新到新版本後，才能在這裡改它的預設模型。",
       "deviceUnavailable": "現在讀不到那台電腦的夥伴設定。確認它在線上後再開啟。",
-      "deviceLoading": "正在讀取那台電腦的設定…"
+      "deviceLoading": "正在讀取那台電腦的設定…",
+      "dispatchLabel": "派發執行任務模型",
+      "dispatchHint": "夥伴派發新執行任務時預設使用此模型與推理強度；未設定時跟隨夥伴目前模型。既有執行任務沿用原模型。",
+      "dispatchPlaceholder": "跟隨夥伴目前模型"
     },
     "turnSwitch": {
       "preflightUnavailable": "目前來源暫不可用或配額已滿，傳送前自動切換",

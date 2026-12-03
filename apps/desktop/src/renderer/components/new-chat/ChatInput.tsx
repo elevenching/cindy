@@ -361,6 +361,11 @@ import {
   getComposerFollowUpBehavior,
   useComposerFollowUpPreference,
 } from '@/hooks/useComposerFollowUpPreference';
+import {
+  getEffectiveBotFollowUpBehavior,
+  useBotFollowUpPreference,
+} from '@/features/bots/useBotFollowUpPreference';
+import { resolveBotFollowUpBehavior } from '../../../shared/botChatSettings';
 import { SendDeliveryTip } from './SendDeliveryTip';
 import { usePromptRecommendationPreference } from '@/hooks/usePromptRecommendationPreference';
 import { usePromptRecommendationPrediction } from '@/hooks/usePromptRecommendationPrediction';
@@ -1432,6 +1437,14 @@ export function ChatInput({
   const { preference: composerSendShortcutPreference } = useComposerSendShortcutPreference();
   const { preference: followUpBehavior, setPreference: setFollowUpBehavior } =
     useComposerFollowUpPreference();
+  const { preference: botFollowUpBehavior, setPreference: setBotFollowUpBehavior } =
+    useBotFollowUpPreference();
+  const isBuddyChat = Boolean(buddy);
+  const isBuddyChatRef = useRef(isBuddyChat);
+  isBuddyChatRef.current = isBuddyChat;
+  const effectiveFollowUpBehavior = isBuddyChat
+    ? resolveBotFollowUpBehavior(botFollowUpBehavior, followUpBehavior)
+    : followUpBehavior;
   // 发送键上的投递提示指向「另一种方式」时为 true,发送键图标随之变化。
   const [alternateSendPreview, setAlternateSendPreview] = useState(false);
   // ── 推荐提示词 ────────────────────────────────────────────────────
@@ -1576,7 +1589,7 @@ export function ChatInput({
   const showStopButtonRef = useRef(showStopButton);
   showStopButtonRef.current = showStopButton;
   // Only surfaces that can steer a running turn (the task view) honor a steer default.
-  const runningDeliveryMode: MessageDeliveryMode = onQueueSteer ? followUpBehavior : 'queue';
+  const runningDeliveryMode: MessageDeliveryMode = onQueueSteer ? effectiveFollowUpBehavior : 'queue';
   const alternateDeliveryMode: MessageDeliveryMode = runningDeliveryMode === 'steer' ? 'queue' : 'steer';
   // The same surfaces offer both modes for one message: with Enter as the send key,
   // modifier+Enter (and modifier+click) sends it the other way. Key handlers read the ref.
@@ -3072,7 +3085,9 @@ export function ChatInput({
         const enterIntent = resolveComposerEnterIntent(event, getComposerSendShortcutPreference(), {
           turnRunning: showStopButtonRef.current,
           platform: window.electronAPI?.platform,
-          followUpBehavior: getComposerFollowUpBehavior(),
+          followUpBehavior: isBuddyChatRef.current
+            ? getEffectiveBotFollowUpBehavior()
+            : getComposerFollowUpBehavior(),
           alternateOnModifier: canSteerRunningTurnRef.current,
         });
         if (enterIntent === 'native') return false;
@@ -3820,7 +3835,9 @@ export function ChatInput({
       const enterIntent = resolveComposerEnterIntent(event, getComposerSendShortcutPreference(), {
         turnRunning: showStopButtonRef.current,
         platform,
-        followUpBehavior: getComposerFollowUpBehavior(),
+        followUpBehavior: isBuddyChatRef.current
+          ? getEffectiveBotFollowUpBehavior()
+          : getComposerFollowUpBehavior(),
         alternateOnModifier: canSteerRunningTurnRef.current,
       });
       const isModifiedEnter = hasComposerModifier(event, platform);
@@ -10693,7 +10710,7 @@ export function ChatInput({
                       modifierSendsAlternate={modifierSendsAlternate}
                       platform={window.electronAPI?.platform}
                       onSend={(mode) => void handleClickSend(mode)}
-                      onDefaultChange={setFollowUpBehavior}
+                      onDefaultChange={isBuddyChat ? setBotFollowUpBehavior : setFollowUpBehavior}
                       onAlternatePreviewChange={setAlternateSendPreview}
                     >
                       <Tip

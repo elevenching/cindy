@@ -127,6 +127,30 @@ export const additionalSettings = defineSettings({
     descriptionKey: 'bots.globalSettings.showReplyTargetHint',
     sectionKey: 'settings.sections.bots',
   },
+  botFollowUpBehavior: {
+    id: 'general.botFollowUpBehavior',
+    tab: 'general',
+    targetId: 'settings-bot-follow-up-behavior',
+    titleKey: 'bots.globalSettings.followUp.label',
+    descriptionKey: 'bots.globalSettings.followUp.hintQueue',
+    sectionKey: 'settings.sections.bots',
+    keywordKeys: ['bots.globalSettings.followUp.ariaLabel'],
+    options: [
+      { value: 'follow', labelKey: 'bots.globalSettings.followUp.options.follow' },
+      { value: 'queue', labelKey: 'bots.globalSettings.followUp.options.queue' },
+      { value: 'steer', labelKey: 'bots.globalSettings.followUp.options.steer' },
+    ],
+    aliases: [
+      'buddy queue',
+      'bot queue',
+      'bot steer',
+      'buddy follow-up',
+      '伙伴排队',
+      '伙伴插话',
+      '伙伴运行中发送',
+      '机器人排队',
+    ],
+  },
 });
 
 export default {

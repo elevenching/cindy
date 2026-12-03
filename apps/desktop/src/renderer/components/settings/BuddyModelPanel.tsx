@@ -31,6 +31,10 @@ export function BuddyModelPanel({
   onDefaultChange,
   onDefaultRestore,
   defaultNote,
+  dispatchChain,
+  dispatchCustomized = false,
+  onDispatchChange,
+  onDispatchRestore,
   buddies,
   onSetBuddy,
   deviceId,
@@ -45,6 +49,11 @@ export function BuddyModelPanel({
   /** 默认模型是自定义的：给「恢复默认」，回到按产品推荐自动选。 */
   onDefaultRestore?(): void;
   defaultNote?: string;
+  /** 伙伴派发执行任务的默认模型（空表示跟随伙伴当前模型）。仅本机提供。 */
+  dispatchChain?: BotModelRoute[];
+  dispatchCustomized?: boolean;
+  onDispatchChange?(chain: BotModelRoute[]): void;
+  onDispatchRestore?(): void;
   buddies: readonly BuddyModelPanelBuddy[];
   /** chain 为 null：改回跟随默认。 */
   onSetBuddy(id: string, chain: BotModelRoute[] | null): void;
@@ -85,6 +94,24 @@ export function BuddyModelPanel({
           {...(onDefaultChange && onDefaultRestore ? { onRestoreDefault: onDefaultRestore } : {})}
           {...editorProps}
         />
+        {onDispatchChange ? (
+          <BotModelChainEditor
+            data-settings-search-action="Sets the default model and thinking effort for tasks dispatched by buddies; indexed by the buddy models section entry"
+            layout="settings"
+            localOnly
+            placeholder={t('modelGroups.buddies.dispatchPlaceholder')}
+            settingsRows={{
+              primaryLabel: t('modelGroups.buddies.dispatchLabel'),
+              primaryHint: t('modelGroups.buddies.dispatchHint'),
+              hideCustomizedBadge: true,
+            }}
+            value={dispatchChain ?? []}
+            disabled={disabled}
+            onChange={(chain) => { if (chain.length) onDispatchChange(chain); }}
+            {...(dispatchCustomized && onDispatchRestore ? { onRestoreDefault: onDispatchRestore } : {})}
+            {...editorProps}
+          />
+        ) : null}
       </SettingsCard>
       {buddies.length > 0 && (
         <div className="flex min-w-0 flex-col gap-2">

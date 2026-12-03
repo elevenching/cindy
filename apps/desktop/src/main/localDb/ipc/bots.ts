@@ -62,6 +62,16 @@ import {
   readEffectiveBotPrimaryRoute,
   writeBotModelChainSettings,
 } from '../../maker-host/bot-model-chain-settings-store.js';
+import {
+  readBotChatSettingsState,
+  writeBotChatSettings,
+} from '../../maker-host/bot-chat-settings-store.js';
+import {
+  readBotDispatchModelSettingsState,
+  resetBotDispatchModelSettings,
+  writeBotDispatchModelSettings,
+} from '../../maker-host/bot-dispatch-model-settings-store.js';
+import { parseBotFollowUpBehavior } from '../../../shared/botChatSettings.js';
 import { extractMessagePreview, sessionToCamel } from '../mapper.js';
 import { normalizeBotToolCapabilities } from '../../../shared/botCapabilitySelection.js';
 import {
@@ -87,6 +97,7 @@ import { normalizeBotModelChain } from '../../../shared/botModelChain.js';
 import { validateTaskModel } from '../../maker-ipc/appDefaultModelControl.js';
 import {
   activeOwnerScopeKey,
+  getActiveDataOwnerPushStamp,
   isAppSessionBoundaryPending,
   ownerScopedUserDataPath,
 } from '../../appSessionState.js';
@@ -1418,6 +1429,21 @@ export function broadcastBotTaskListChanged(botId: string): void {
   sendBotProfileChangedToWindows({ botId, change: 'updated' });
 }
 
+function sendBotChatSettingsChangedToWindows(payload: {
+  followUpBehavior: string;
+  isCustomized: boolean;
+}): void {
+  const stamp = getActiveDataOwnerPushStamp();
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (win.isDestroyed()) continue;
+    try {
+      win.webContents.send('local-db:bots:chat-settings-changed', payload, stamp);
+    } catch (error) {
+      log.warn('Bot chat settings broadcast failed', { error: String(error) });
+    }
+  }
+}
+
 function sendBotProfileChangedToWindows(payload: { botId: string; change: 'created' | 'updated' }): void {
   for (const win of BrowserWindow.getAllWindows()) {
     if (win.isDestroyed()) continue;
@@ -1639,6 +1665,59 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
     } catch {
       owner.assertCurrent();
       throwIpcError('INTERNAL', 'Could not restore Bot model defaults');
+    }
+  });
+
+  ipcMain.handle('local-db:bots:chat-settings-get', async (event) => {
+    assertTrustedAppRendererEvent(event);
+    const state = readBotChatSettingsState();
+    return { followUpBehavior: state.value.followUpBehavior, isCustomized: state.isCustomized };
+  });
+
+  ipcMain.handle('local-db:bots:chat-settings-set', async (event, raw: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    const body =
+      raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+    const parsed = parseBotFollowUpBehavior(body.followUpBehavior);
+    if (!parsed) {
+      throwIpcError('INVALID_PARAMS', 'followUpBehavior must be follow, queue, or steer');
+    }
+    const owner = captureBotOperationOwner();
+    const state = await writeBotChatSettings({ followUpBehavior: parsed });
+    owner.assertCurrent();
+    const payload = { followUpBehavior: state.value.followUpBehavior, isCustomized: state.isCustomized };
+    sendBotChatSettingsChangedToWindows(payload);
+    return payload;
+  });
+
+  ipcMain.handle('local-db:bots:dispatch-model-settings-get', async (event) => {
+    assertTrustedAppRendererEvent(event);
+    const state = readBotDispatchModelSettingsState();
+    return { modelChain: state.value.modelChain, isCustomized: state.isCustomized };
+  });
+
+  ipcMain.handle('local-db:bots:dispatch-model-settings-set', async (event, raw: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    const body =
+      raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+    try {
+      const state = await writeBotDispatchModelSettings(body.modelChain);
+      return { modelChain: state.value.modelChain, isCustomized: state.isCustomized };
+    } catch (error) {
+      throwIpcError('INVALID_PARAMS', error instanceof Error ? error.message : 'Invalid buddy dispatch model');
+    }
+  });
+
+  ipcMain.handle('local-db:bots:dispatch-model-settings-reset', async (event) => {
+    assertTrustedAppRendererEvent(event);
+    const owner = captureBotOperationOwner();
+    try {
+      const state = await resetBotDispatchModelSettings();
+      owner.assertCurrent();
+      return { modelChain: state.value.modelChain, isCustomized: state.isCustomized };
+    } catch {
+      owner.assertCurrent();
+      throwIpcError('INTERNAL', 'Could not restore buddy dispatch model defaults');
     }
   });
 

@@ -63,11 +63,23 @@ vi.mock('../botStore', () => ({
 }));
 
 import { BotsGlobalSettingsSection } from '../BotsGlobalSettingsSection';
+import {
+  BOT_FOLLOW_UP_STORAGE_KEY,
+  _resetBotFollowUpPreferenceForTests,
+  getEffectiveBotFollowUpBehavior,
+} from '../useBotFollowUpPreference';
+import {
+  COMPOSER_FOLLOW_UP_STORAGE_KEY,
+  _resetComposerFollowUpPreferenceForTests,
+} from '@/hooks/useComposerFollowUpPreference';
 
 beforeEach(() => {
   mocks.setBotGlobalModelChain.mockClear();
   mocks.resetBotGlobalModelChain.mockReset();
   mocks.customized = true;
+  localStorage.clear();
+  _resetBotFollowUpPreferenceForTests();
+  _resetComposerFollowUpPreferenceForTests();
 });
 
 afterEach(() => cleanup());
@@ -112,5 +124,39 @@ describe('设置 › 伙伴', () => {
     expect(screen.queryByText('model-chain-editor')).toBeNull();
     expect(screen.queryByText('restore-default')).toBeNull();
     expect(mocks.setBotGlobalModelChain).not.toHaveBeenCalled();
+  });
+
+  // 依据：1B（cindy-bots-runtime.md「运行中发送方式」），伙伴对话运行中发送行为独立于普通任务。
+  // 最小失败输入：普通任务设为 steer 时，把伙伴设为 queue 不应改写 chat.followUpBehavior，且选回 follow 删除覆盖。
+  it('configures bot running follow-up behavior independently of ordinary task follow-up', () => {
+    localStorage.setItem(COMPOSER_FOLLOW_UP_STORAGE_KEY, 'steer');
+    const setChatSettings = vi.fn(async ({ followUpBehavior }: { followUpBehavior: string }) => ({
+      followUpBehavior,
+      isCustomized: followUpBehavior !== 'follow',
+    }));
+    const getChatSettings = vi.fn(async () => ({ followUpBehavior: 'follow', isCustomized: false }));
+    vi.stubGlobal('electronAPI', {
+      localDb: { bots: { getChatSettings, setChatSettings, onChatSettingsChanged: vi.fn(() => () => {}) } },
+    });
+
+    try {
+      render(<BotsGlobalSettingsSection />);
+      expect(getEffectiveBotFollowUpBehavior('steer')).toBe('steer');
+
+      const queueRadio = screen.getByRole('radio', { name: 'bots.globalSettings.followUp.options.queue' });
+      fireEvent.click(queueRadio);
+      expect(localStorage.getItem(BOT_FOLLOW_UP_STORAGE_KEY)).toBe('queue');
+      expect(localStorage.getItem(COMPOSER_FOLLOW_UP_STORAGE_KEY)).toBe('steer');
+      expect(getEffectiveBotFollowUpBehavior('steer')).toBe('queue');
+      expect(setChatSettings).toHaveBeenCalledWith({ followUpBehavior: 'queue' });
+
+      const followRadio = screen.getByRole('radio', { name: 'bots.globalSettings.followUp.options.follow' });
+      fireEvent.click(followRadio);
+      expect(localStorage.getItem(BOT_FOLLOW_UP_STORAGE_KEY)).toBeNull();
+      expect(getEffectiveBotFollowUpBehavior('steer')).toBe('steer');
+      expect(setChatSettings).toHaveBeenLastCalledWith({ followUpBehavior: 'follow' });
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

@@ -14,9 +14,15 @@ import {
   createBuddyModelSaveQueue,
 } from '@/features/bots/botModelChainPatch';
 import {
+  getBotDispatchModelChain,
+  isBotDispatchModelChainCustomized,
   isBotGlobalModelChainCustomized,
+  refreshBotDispatchModelChain,
+  resetBotDispatchModelChain,
   resetBotGlobalModelChain,
+  setBotDispatchModelChain,
   setBotGlobalModelChain,
+  subscribeBotDispatchModel,
   subscribeBotGlobalModel,
   useBotProfiles,
 } from '@/features/bots/botStore';
@@ -52,6 +58,11 @@ export function BuddyModelSettings({ onOpenDevice }: { onOpenDevice?(deviceId: s
   const defaultChain = localBotSettingsTarget.useDefaultModelChain();
   // 还没读到(null)时也给恢复入口，读失败不能把它藏起来。
   const defaultCustomized = useSyncExternalStore(subscribeBotGlobalModel, isBotGlobalModelChainCustomized) !== false;
+  const dispatchChain = useSyncExternalStore(subscribeBotDispatchModel, getBotDispatchModelChain);
+  const dispatchCustomized = useSyncExternalStore(subscribeBotDispatchModel, isBotDispatchModelChainCustomized);
+  useEffect(() => {
+    void refreshBotDispatchModelChain().catch(() => undefined);
+  }, []);
   const hiddenVendors = localBotSettingsTarget.useHiddenVendors();
   const failed = () => toast.error(t('modelGroups.buddies.saveFailed'));
   const latestRef = useRef({ roster, defaultChain, failed });
@@ -83,6 +94,10 @@ export function BuddyModelSettings({ onOpenDevice }: { onOpenDevice?(deviceId: s
           defaultChain={defaultChain}
           onDefaultChange={(chain) => { void setBotGlobalModelChain(chain).catch(failed); }}
           {...(defaultCustomized ? { onDefaultRestore: () => { void resetBotGlobalModelChain().catch(failed); } } : {})}
+          dispatchChain={dispatchChain}
+          dispatchCustomized={dispatchCustomized}
+          onDispatchChange={(chain) => { void setBotDispatchModelChain(chain).catch(failed); }}
+          onDispatchRestore={() => { void resetBotDispatchModelChain().catch(failed); }}
           buddies={roster.map((bot) => ({ id: bot.id, name: bot.name, avatar: bot, capabilities: bot.capabilities }))}
           onSetBuddy={(id, chain) => saveQueueRef.current?.enqueue(id, chain)}
           hiddenVendors={hiddenVendors}

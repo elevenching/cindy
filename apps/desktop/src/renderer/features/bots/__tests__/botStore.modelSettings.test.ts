@@ -35,6 +35,7 @@ function deferred<T>() {
 }
 function apiFixture() {
   let disk = saved;
+  let dispatchDisk: { modelChain: typeof saved.modelChain; isCustomized: boolean } = { modelChain: [], isCustomized: false };
   const api = {
     list: vi.fn(async () => [] as unknown[]),
     create: vi.fn(async (input: Record<string, unknown>) => input),
@@ -44,6 +45,15 @@ function apiFixture() {
       return disk;
     }),
     resetModelChainSettings: vi.fn(async () => { disk = defaults; return disk; }),
+    getDispatchModelSettings: vi.fn(async () => dispatchDisk),
+    setDispatchModelSettings: vi.fn(async ({ modelChain }: { modelChain: typeof saved.modelChain }) => {
+      dispatchDisk = { modelChain, isCustomized: true };
+      return dispatchDisk;
+    }),
+    resetDispatchModelSettings: vi.fn(async () => {
+      dispatchDisk = { modelChain: [], isCustomized: false };
+      return dispatchDisk;
+    }),
   };
   Object.defineProperty(window, 'electronAPI', { configurable: true, value: { localDb: { bots: api } } });
   return api;
@@ -227,6 +237,36 @@ describe('global teammate model restore', () => {
     expect(api.setModelChainSettings).not.toHaveBeenCalled();
     expect(store.isBotGlobalModelChainCustomized()).toBe(false);
     expect(store.getEffectiveBotModelChain()).toEqual(defaults.modelChain);
+  });
+
+  // 依据：2B（cindy-bots-runtime.md「派发执行任务模型」），伙伴派发执行模型独立于伙伴自身模型且随账号重置。
+  // 最小失败输入：保存派发模型后切账号未清空缓存，或恢复默认后仍残留旧派发模型。
+  it('saves, resets, and owner-isolates buddy dispatch model settings without altering buddy default model', async () => {
+    const api = apiFixture();
+    const store = await hydratedStore(api);
+    expect(store.getBotDispatchModelChain()).toEqual([]);
+    expect(store.isBotDispatchModelChainCustomized()).toBe(false);
+
+    const dispatchRoute = {
+      harness: 'codex' as const,
+      model: 'gpt-6.2-sol',
+      providerId: 'openai',
+      effort: 'medium',
+      fastMode: false,
+    };
+    await store.setBotDispatchModelChain([dispatchRoute]);
+    expect(store.getBotDispatchModelChain()).toEqual([dispatchRoute]);
+    expect(store.isBotDispatchModelChainCustomized()).toBe(true);
+    expect(store.getEffectiveBotModelChain()).toEqual(saved.modelChain);
+
+    await store.resetBotDispatchModelChain();
+    expect(store.getBotDispatchModelChain()).toEqual([]);
+    expect(store.isBotDispatchModelChainCustomized()).toBe(false);
+
+    await store.setBotDispatchModelChain([dispatchRoute]);
+    owner.setDataOwnerGeneration('next-dispatch-owner');
+    expect(store.getBotDispatchModelChain()).toEqual([]);
+    expect(store.isBotDispatchModelChainCustomized()).toBe(false);
   });
 
 });
