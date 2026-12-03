@@ -60,8 +60,29 @@ export function buddyActivityExecReceiptKind(output: unknown): 'output' | 'failu
     if (/^Exit\s+(?!0$)-?\d+$/i.test(text)
       || /^(?:Chunk ID:[^\r\n]+\r?\nWall time:[^\r\n]+\r?\n)?Process exited with code (?!0(?:\s|$))-?\d+(?:\s|$)/i.test(text)) return 'failure';
     if (!text.startsWith('{') && !text.startsWith('[')) return 'output';
-    try { body = JSON.parse(text); } catch { return undefined; }
+    try {
+      body = JSON.parse(text);
+    } catch {
+      // Some CLI batches emit one JSON object per line. Check every record
+      // conservatively before treating the batch as ordinary stdout.
+      const lines = text.split(/\r?\n/);
+      if (!text.startsWith('{') || lines.length < 2) return;
+      let allOutput = true;
+      for (const line of lines) {
+        let record: unknown;
+        try { record = JSON.parse(line); } catch { return; }
+        const kind = buddyActivityExecRecordKind(record);
+        if (buddyActivityToolOutcome(record) === 'failure') return 'failure';
+        if (kind === 'unresolved') return 'unresolved';
+        if (kind !== 'output' || hasVisibleHistoryResult(record)) allOutput = false;
+      }
+      return allOutput ? 'output' : undefined;
+    }
   }
+  return buddyActivityExecRecordKind(body);
+}
+
+function buddyActivityExecRecordKind(body: unknown): 'output' | 'unresolved' | undefined {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return;
   const record = body as Record<string, unknown>;
   if (typeof record.status === 'string' && UNRESOLVED_EXEC_STATUS.test(record.status.trim())) return 'unresolved';

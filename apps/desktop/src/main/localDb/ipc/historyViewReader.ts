@@ -208,6 +208,8 @@ function quietBuddyHistoryClassifier(rows: readonly HistoryMessageSource[]) {
   return (range: readonly HistoryMessageSource[], streaming: boolean): boolean => range.every(row => {
     if (!row.agentMeta || !isPrivateBuddyActivityProcess(row.agentMeta) || row.historyArtifacts?.length) return false;
     if (row.role === 'thinking') return true;
+    // The buddy renderer suppresses private assistant prose even after hydration.
+    if (row.role === 'assistant' && !(row.agentMeta as { systemCardType?: unknown }).systemCardType) return true;
     if (row.role === 'tool_result') return quietResult(row);
     if (row.role !== 'tool_use') return false;
     const tool = parseMessageToolUse(row);

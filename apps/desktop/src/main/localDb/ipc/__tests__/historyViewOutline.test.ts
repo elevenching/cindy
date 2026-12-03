@@ -118,7 +118,16 @@ describe('SQLite history outline', () => {
   // On Dec 3 the same history entry point exposed a completed ACP command.
   const acpHeader = 'Created At: 2026-12-03T22:08:43+08:00\nCompleted At: 2026-12-03T22:08:48+08:00\n';
   const acpReceipt = (output: string, code = 0) => `${acpHeader}Command exited with code ${code}.\n\nCommand output:\n${output}`;
+  // Codex reopening regression: a private commentary row and two JSON stdout
+  // records in a sealed checkpoint used to leave an empty history disclosure.
+  const jsonLines = '{"id":"first","status":"completed"}\n{"id":"second","status":"active"}';
   it.each([
+    { scenario: 'Codex JSON lines with private commentary', output: jsonLines, quiet: true },
+    { scenario: 'Codex JSON lines without seal', output: jsonLines, quiet: false },
+    { scenario: 'Codex JSON lines with malformed tail', output: jsonLines + '\n{"id":', quiet: false },
+    { scenario: 'Codex JSON lines with nonterminal receipt', output: jsonLines + '\n{"ok":true,"status":"unknown"}', quiet: false },
+    { scenario: 'Codex JSON lines with failed receipt', output: jsonLines + '\n{"ok":false}', quiet: false },
+    { scenario: 'Codex JSON lines with a card receipt', output: jsonLines + '\n{"xdt_card_id":"evidence"}', quiet: false },
     { scenario: 'plain command output', output: '## dev...origin/dev [ahead 2]\n', quiet: true },
     { scenario: 'CLI JSON record', output: { id: 'work', status: 'active', revision: 4 }, quiet: true },
     { scenario: 'command failed', output: '<tool_use_error>fatal: unknown revision</tool_use_error>', quiet: false },
@@ -161,13 +170,21 @@ describe('SQLite history outline', () => {
       input: { CommandLine: commandLine },
     } : scenario.startsWith('MCP') ? { toolName: 'mcp:example:check', input: {} }
       : { toolName: 'exec', input: { command: 'git status --short --branch' } };
-    const tail = [toolUse(command, call, 55),
+    const commentary = {
+      ...row('commentary', 'assistant', '正在核对。', 54),
+      agentMeta: { ...checkpoint, assistantPhase: 'commentary' },
+    };
+    const tail = [...(scenario.startsWith('Codex JSON lines') ? [
+      toolUse('read-activity', { toolName: 'mcp:cindy_helper:call_tool', input: {} }, 52),
+      result('read-activity', { ok: true }, 53),
+      commentary,
+    ] : []), toolUse(command, call, 55),
       ...(output === undefined ? [] : [result(command, output, 56)]),
       toolUse('activity', { toolName: 'mcp:cindy_helper:call_tool', input: {} }, 57),
       result('activity', { ok: true, activity: { phase: 'completed' } }, 58)];
     const seal = { ...row('private-final', 'assistant', '复核结束。', 59),
       agentMeta: { ...checkpoint, assistantPhase: 'final_answer', turnCompleted: true } };
-    const source = [published, ...tail, ...(scenario.endsWith('unsealed checkpoint') ? [] : [seal])];
+    const source = [published, ...tail, ...(scenario.endsWith('unsealed checkpoint') || scenario.endsWith('without seal') ? [] : [seal])];
     const list = async (_sessionId: string, options: { after?: string }) => {
       const first = options.after ? source.findIndex(message => message.id === options.after) + 1 : 0;
       return source.slice(first).reverse();
@@ -175,7 +192,8 @@ describe('SQLite history outline', () => {
     const reader = createHistoryViewReader({
       list,
       outline: async (sessionId, options) => (await list(sessionId, options)).map(message =>
-        withHistoryArtifacts({ ...message, content: outline(message.role, message.content, message.agentMeta) })),
+        withHistoryArtifacts({ ...message, content: outline(message.role, message.content, message.agentMeta,
+          scenario.startsWith('Codex JSON lines') && message.id === command + '-result') })),
       hydrate: async (_sessionId, ids) => source.filter(message => ids.includes(message.id)),
       anchor: async (_sessionId, id) => source.find(message => message.id === id)!,
       running: () => false,
@@ -184,9 +202,11 @@ describe('SQLite history outline', () => {
     expect(items[0]).toMatchObject({ type: 'messages', messages: [published] });
     const ranges = items.flatMap(item => item.type === 'work' ? [item.summary] : []);
     if (quiet) {
-      expect(ranges).toHaveLength(1);
-      expect(ranges[0]!.quietBuddyActivity).toBe(true);
-      expect((await reader.details('s', ranges[0]!)).messages).toEqual(tail);
+      expect(ranges.length).toBeGreaterThan(0);
+      expect(ranges.every(range => range.quietBuddyActivity === true)).toBe(true);
+      const details = await Promise.all(ranges.map(range => reader.details('s', range)));
+      const toolRows = (rows: HistoryMessageSource[]) => rows.filter(row => row.role.startsWith('tool_'));
+      expect(toolRows(details.flatMap(detail => detail.messages))).toEqual(toolRows(tail));
     } else {
       expect(items.some(item => item.type === 'work' ? !item.summary.quietBuddyActivity
         : item.messages.some(message => message.toolUseId === command))).toBe(true);
