@@ -1,3 +1,4 @@
+import { createCodexWebSocketRetryGuard } from './codex-websocket-retry-guard.js';
 import { createInlineImagePreprocessor } from './inlineImagePreprocessor.js';
 import { withCopilotForwardHeaders } from './copilot-account-url.js';
 
@@ -4048,6 +4049,7 @@ async function createCodexProxyHandle(
   guestProviderId?: string,
   guestSessionId?: string,
 ): Promise<ProxyHandle> {
+  const websocketRetry = createCodexWebSocketRetryGuard(fields => log.info('codex upstream websocket close frame', fields));
   const execAdapter = createCodexResponsesCompatibilityAdapter();
   let alive = true;
   const pricing: XaiRequestPricing = new Map();
@@ -4247,10 +4249,12 @@ async function createCodexProxyHandle(
     // Accepted WebSockets route exclusively to CODEX_OAUTH_UPSTREAM (see resolver below).
     webSocketTransforms: ctx => {
       const wsThreadId = selectedThreadIdFromHeaders(ctx.headers);
+      const observation = websocketRetry.observeConnection(wsThreadId);
       return codexTextOnlyWebSocketTransforms(
         () => isCodexTextOnly(wsThreadId),
         true,
-        (message, signal) => {
+        async (message, signal) => {
+          const preparationStartedAt = performance.now();
           const body: unknown = JSON.parse(message.toString('utf8'));
           // A subsequent WebSocket sample also supersedes any HTTP compaction denial
           // and any earlier upstream capacity observation for this thread.
@@ -4262,12 +4266,22 @@ async function createCodexProxyHandle(
           const next = shortenCodexCallIds(sanitizedReasoning ?? body) ?? sanitizedReasoning;
           const request = next ? Buffer.from(JSON.stringify(next)) : message;
           const fullReplay = isFullCodexWebSocketReplay(body);
-          return fitWebSocketRequest(request, next ?? body, fullReplay, ctx, signal);
+          const fitted = await fitWebSocketRequest(request, next ?? body, fullReplay, ctx, signal);
+          if (!signal.aborted && isPlainObject(body)) {
+            if (body.type === 'response.create' && body.generate !== false) {
+              observation.sent(message.length, fitted, preparationStartedAt, fullReplay);
+            } else if (body.type === 'response.cancel' || body.type === 'response.interrupt') {
+              observation.cancelled();
+            }
+          }
+          return fitted;
         },
         (message) => {
           observeInboundWebSocketCapacity(wsThreadId, message);
           observeInboundWebSocketUsage(ctx.headers, wsThreadId, message);
+          observation.received(message);
         },
+        code => observation.closed(code),
       );
     },
     transformResponse: (ctx) => {
@@ -4414,6 +4428,10 @@ async function createCodexProxyHandle(
               }
             : {}),
         });
+        return null;
+      }
+      if (websocketRetry.shouldUseHttps(threadId)) {
+        log.info('codex websocket declined after repeated large request closes', { threadId });
         return null;
       }
       return CODEX_OAUTH_UPSTREAM;

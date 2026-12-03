@@ -157,6 +157,7 @@ export function codexTextOnlyWebSocketTransforms(
   requiresSerial = false,
   transformRequest: (message: Buffer, signal: AbortSignal) => Buffer | Promise<Buffer> = message => message,
   observeInbound?: (message: Buffer) => void,
+  observeUpstreamClose?: (code: number | undefined) => void,
 ) {
   // Frozen at each request, never relaxed by a subsequent UI send or teardown.
   let restricted = false;
@@ -179,6 +180,6 @@ export function codexTextOnlyWebSocketTransforms(
         if (object(event) && ['response.completed', 'response.done', 'response.failed', 'response.incomplete', 'error'].includes(String(event.type))) completed = true;
       }
       return message;
-    }),
+    }, undefined, observeUpstreamClose),
   };
 }

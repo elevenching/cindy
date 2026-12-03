@@ -11434,3 +11434,78 @@ it('captures upstream capacity signals on WebSocket inbound frames and HTTP 503 
     await host.disposeCodexProxy();
   }
 });
+
+// Unit, through the production proxy assembly and frame transforms. The incident
+// replayed the same >8 MiB frame after a metadata-only response and upstream close.
+// Existing HTTP recovery tests cover typed server errors, not bare close frames.
+it('declines only the next upgrade after two identical large requests close before output', async () => {
+  const host = await freshCodexProxyHost();
+  mockState.createAnthropicCompatProxy.mockResolvedValueOnce({ url: 'http://127.0.0.1:43219', dispose: vi.fn() });
+  await host.ensureCodexProxyReady();
+  host.setCodexProxyAuthInjection('oauth-bearer');
+  const proxy = mockState.createAnthropicCompatProxy.mock.calls[0]![0];
+  const context = (threadId: string) => ({ url: '/responses', headers: { 'thread-id': threadId } });
+  const upstream = 'https://chatgpt.com/backend-api/codex';
+  const large = JSON.stringify({ type: 'response.create', model: 'gpt-6.2-sol', input: [
+    { role: 'user', content: 'x'.repeat(8 * 1024 * 1024) },
+  ] });
+  const small = '{"type":"response.create","model":"gpt-6.2-sol","input":[]}';
+  const closeBody = Buffer.concat([Buffer.from([3, 243]), Buffer.from('private close reason')]);
+  const closeFrame = Buffer.concat([Buffer.from([0x88, closeBody.length]), closeBody]);
+  const send = (stream: Transform, frame: Buffer) =>
+    new Promise<void>((resolve, reject) => stream.write(frame, error => error ? reject(error) : resolve()));
+
+  async function closeAttempt(threadId: string, body: string, event = '{"type":"response.created"}') {
+    const { inbound, outbound } = proxy.webSocketTransforms(context(threadId));
+    inbound.resume();
+    outbound.resume();
+    const payload = Buffer.from(body);
+    const header = Buffer.alloc(14);
+    header[0] = 0x81;
+    header[1] = 0xff;
+    header.writeBigUInt64BE(BigInt(payload.length), 2);
+    // A zero mask is valid RFC 6455 framing for this deterministic fixture.
+    try {
+      await send(outbound, Buffer.concat([header, payload]));
+      const response = Buffer.from(event);
+      await send(inbound, Buffer.concat([Buffer.from([0x81, response.length]), response]));
+      await send(inbound, closeFrame);
+    } finally {
+      inbound.destroy();
+      outbound.destroy();
+    }
+  }
+
+  try {
+    await closeAttempt('repeat', large);
+    expect(proxy.resolveWebSocketUpstream(context('repeat'))).toBe(upstream);
+    await closeAttempt('repeat', large);
+    expect(proxy.resolveWebSocketUpstream(context('elsewhere'))).toBe(upstream);
+    expect(proxy.resolveWebSocketUpstream(context('repeat'))).toBeNull();
+    expect(proxy.resolveWebSocketUpstream(context('repeat'))).toBe(upstream);
+
+    await closeAttempt('small', small);
+    await closeAttempt('small', small);
+    expect(proxy.resolveWebSocketUpstream(context('small'))).toBe(upstream);
+
+    await closeAttempt('progress', large);
+    await closeAttempt('progress', large, '{"type":"response.output_text.delta","delta":"hello"}');
+    await closeAttempt('progress', large);
+    expect(proxy.resolveWebSocketUpstream(context('progress'))).toBe(upstream);
+
+    const closeLogs = mockState.logger.info.mock.calls
+      .map(([line]) => String(line))
+      .filter(line => line.startsWith('codex upstream websocket close frame'));
+    const repeatedClose = closeLogs.find(line => /consecutiveLargeRequestCloses +: 2/.test(line));
+    expect(repeatedClose).toBeDefined();
+    expect(repeatedClose).toMatch(/threadId +: repeat/);
+    expect(repeatedClose).toMatch(/closeCode +: 1011/);
+    expect(repeatedClose).toContain(String(Buffer.byteLength(large)));
+    for (const field of ['requestBytes', 'preparationMs', 'requestToCloseMs', 'requestToFirstEventMs', 'lastEventToCloseMs']) {
+      expect(repeatedClose).toMatch(new RegExp(`${field} +: [0-9]+`));
+    }
+    expect(closeLogs.join('\n')).not.toContain('private close reason');
+  } finally {
+    await host.disposeCodexProxy();
+  }
+});

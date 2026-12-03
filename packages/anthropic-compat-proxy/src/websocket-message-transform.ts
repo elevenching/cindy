@@ -10,6 +10,7 @@ export function createWebSocketMessageTransform(
   masked: boolean,
   filter: (message: Buffer, signal: AbortSignal) => Buffer | Promise<Buffer>,
   maxBytes = 128 * 1024 * 1024,
+  onCloseFrame?: (code: number | undefined) => void,
 ): Transform {
   const abort = new AbortController();
   // Queue incoming chunks: a large frame arriving in small packets must not
@@ -77,6 +78,11 @@ export function createWebSocketMessageTransform(
           if (masked) for (let i = 0; i < payload.length; i++) payload[i] ^= frame[maskOffset + i % 4]!;
           if (op >= 8) {
             if (!fin || length > 125 || ![8, 9, 10].includes(op)) throw new Error('Invalid websocket control frame');
+            if (op === 8 && onCloseFrame && length !== 1) {
+              // Observe before forwarding: the peer can immediately start a new handshake.
+              // The reason can contain arbitrary upstream text. Expose only the numeric code.
+              try { onCloseFrame(length >= 2 ? payload.readUInt16BE(0) : undefined); } catch { /* Observation cannot interrupt forwarding. */ }
+            }
             this.push(frame); continue;
           }
           if (op === 0 ? opcode === 0 : opcode !== 0 || op !== 1) throw new Error('Expected a websocket text message');
