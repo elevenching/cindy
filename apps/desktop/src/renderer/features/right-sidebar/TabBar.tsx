@@ -31,11 +31,13 @@ import { RightSidebarToggle } from '@/components/layout/RightSidebarToggle';
 import { Tip } from '@/components/ui/tooltip';
 import { SortableList } from '@/components/sidebar/SortableList';
 import { useReducedMotion } from '@/hooks/useReducedMotion';
+import { useAppShortcutDisplay } from '@/hooks/useAppShortcut';
 import { cn } from '@/lib/utils';
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { AddTabDropdown } from './AddTabDropdown';
@@ -359,6 +361,7 @@ export function TabStrip({
 }: TabStripProps) {
   const { t } = useTranslation();
   const reducedMotion = useReducedMotion();
+  const closeTabShortcut = useAppShortcutDisplay('close-tab-or-window');
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const closeDropdown = useCallback(() => setDropdownOpen(false), []);
   const tabsScrollRef = useRef<HTMLDivElement | null>(null);
@@ -433,6 +436,7 @@ export function TabStrip({
       }}
       scrollContainerRef={tabsScrollRef}
       closeAriaLabel={t('rightSidebar.tabs.tabCloseAria')}
+      closeShortcut={tab.id === activeTabId ? closeTabShortcut : undefined}
     />
   );
 
@@ -581,6 +585,9 @@ export function TabStrip({
                 }}
               >
                 {t('rightSidebar.tabs.contextMenu.close')}
+                {contextMenu.tabId === activeTabId && closeTabShortcut ? (
+                  <DropdownMenuShortcut aria-hidden>{closeTabShortcut}</DropdownMenuShortcut>
+                ) : null}
               </DropdownMenuItem>
               {!contextMenu.global && (
                 <DropdownMenuItem
@@ -710,6 +717,7 @@ function TabPill({
   onContextMenu,
   scrollContainerRef,
   closeAriaLabel,
+  closeShortcut,
 }: {
   tab: TabState;
   active: boolean;
@@ -725,6 +733,7 @@ function TabPill({
   onContextMenu: (e: React.MouseEvent) => void;
   scrollContainerRef: React.RefObject<HTMLDivElement | null>;
   closeAriaLabel: string;
+  closeShortcut?: string;
 }) {
   const plugin = getTabKind(tab.kind);
   const FallbackIcon = iconForTabKind(tab.kind);
@@ -806,7 +815,7 @@ function TabPill({
           )}
         </span>
       </button>
-      <Tip text={closeAriaLabel}>
+      <Tip text={closeAriaLabel} shortcut={closeShortcut}>
         <button
           type="button"
           data-no-drag

@@ -9,6 +9,7 @@ import { DetachedBotMenuOwnerContext } from '../botMenuOwnerContext';
 import { useRemoteProjectSessions } from '@/features/device-link/remoteProjectsStore';
 import { isRemoteSessionWriteBlocked } from '@/features/cc-agent/lib/remoteSessionWriteGuard';
 import { sessionsStore } from '@/lib/sessionsStore';
+import { useAppShortcutDisplay } from '@/hooks/useAppShortcut';
 import { listTabKindMenuMetas, useTabKindRegistryVersion } from '../registry';
 import type { TabKindId, TabKindMenuMeta } from '../types';
 import { canOpenSideChat, openSideChatTab, type SideChatTabPlacement } from './openSideChatTab';
@@ -36,7 +37,7 @@ export interface TabCreationSelectionOptions {
 
 export interface TabCreationMenu {
   items: Array<TabKindMenuMeta & {
-    disabled: boolean; busy: boolean; group?: 'plugins' | 'workspace'; alreadyOpen?: boolean;
+    disabled: boolean; busy: boolean; group?: 'plugins' | 'workspace'; alreadyOpen?: boolean; shortcut?: string;
   }>;
   select: (kind: TabKindId, options?: TabCreationSelectionOptions) => void;
 }
@@ -49,6 +50,8 @@ export function useTabCreationMenu({
   reviewAvailable = true,
   onSelect,
   sideChatPlacement,
+  showCreationShortcuts = false,
+  existingTabs,
 }: {
   sessionId: string | null | undefined;
   subagentsAvailable: boolean;
@@ -56,10 +59,20 @@ export function useTabCreationMenu({
   reviewAvailable?: boolean;
   onSelect: (kind: TabKindId) => void;
   sideChatPlacement?: SideChatTabPlacement;
+  showCreationShortcuts?: boolean;
+  existingTabs?: ReadonlyArray<{ kind: TabKindId }>;
 }): TabCreationMenu {
   useTabKindRegistryVersion();
   const { t } = useTranslation();
   const bucket = useSyncExternalStore(subscribe, () => getBucket(sessionId ?? null));
+  const terminalShortcut = useAppShortcutDisplay('open-terminal');
+  const reviewShortcut = useAppShortcutDisplay('toggle-review-tab');
+  const browserShortcut = useAppShortcutDisplay('open-browser-tab');
+  const creationShortcuts: Partial<Record<TabKindId, string>> = showCreationShortcuts ? {
+    terminal: existingTabs?.some(tab => tab.kind === 'terminal') ? undefined : terminalShortcut,
+    review: existingTabs?.some(tab => tab.kind === 'review') ? undefined : reviewShortcut,
+    'web-browser': browserShortcut,
+  } : {};
   const installedGhosts = useInstalledGhosts();
   const globalTabs = useGlobalTabs();
   const pluginEntries = installedGhosts.filter(isGlobalTabCapableGhost).map(ghost => {
@@ -100,11 +113,13 @@ export function useTabCreationMenu({
     return !isBotSession || !BOT_SECONDARY_KINDS.has(item.kind);
   }).map(item => {
     const busy = item.kind === 'side-chat' && !!sessionId && openingSessionId === sessionId;
+    const disabled = !sessionId || !item.enabled || busy
+      || (item.kind === 'side-chat' && isRemoteSessionWriteBlocked(session));
     return {
       ...item,
       busy,
-      disabled: !sessionId || !item.enabled || busy
-        || (item.kind === 'side-chat' && isRemoteSessionWriteBlocked(session)),
+      disabled,
+      shortcut: disabled ? undefined : creationShortcuts[item.kind],
     };
   });
 

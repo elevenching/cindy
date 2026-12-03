@@ -20,7 +20,8 @@ const mockNavigate = vi.hoisted(() => vi.fn());
 const openDispatchedTaskTab = vi.hoisted(() => vi.fn(async () => {}));
 vi.mock('@/features/right-sidebar/lib/openDispatchedTaskTab', () => ({ openDispatchedTaskTab }));
 vi.mock('react-router-dom', () => ({ useNavigate: () => mockNavigate }));
-vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ dataOwnerId: 'test', dataOwnerGeneration: 1 }) }));
+const owner = vi.hoisted(() => ({ dataOwnerId: 'test', dataOwnerGeneration: 1 }));
+vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => owner }));
 vi.mock('@/contexts/PrRefsContext', () => ({ useLocalPrAuthAlerts: () => ({}) }));
 vi.mock('@/hooks/useProviders', () => ({ useProviders: () => ({ providers: [] }) }));
 vi.mock('@/features/cc-agent/GithubAccountCard', () => ({ GithubAccountCard: () => null }));
@@ -56,6 +57,53 @@ import type { AutomationScheduleSessionInfo } from '../../lib/automationSidebarG
 import { useSessionAttentionKindsWithOrcaLeads } from '../../lib/orcaLeadWorkerAttention';
 import { useRemoteSidebarWaitingRows } from '../../lib/sidebarPriorityContext';
 beforeEach(() => following.clear());
+// #14665 (unit): the strip-only test cannot observe the asynchronous gap on Inbox re-entry.
+it('retains the dismissed worktree group until a successful snapshot changes it or the owner changes', async () => {
+  const paused = ['one', 'two'].map((id) => ({
+    id, generation: '1', name: id, path: id, state: 'paused' as const, failures: 1, reason: 'storage' as const,
+  }));
+  let rows = paused;
+  const list = vi.fn(async () => rows);
+  const off = vi.fn();
+  const subscribe = vi.fn(() => off);
+  vi.stubGlobal('electronAPI', { worktreeRecycle: { list }, onWorktreeChanged: subscribe });
+  try {
+    const hook = renderHook(({ enabled }) => useEnvironmentHealthAlerts({ enabled, localSessions: [] }), {
+      initialProps: { enabled: true },
+    });
+    const alerts = () => hook.result.current.alerts;
+    const dismiss = () => act(() => hook.result.current.onDismiss(alerts()[0].fingerprint));
+    const refresh = () => act(async () => { window.dispatchEvent(new Event('focus')); });
+    await waitFor(() => expect(alerts()).toHaveLength(1));
+    dismiss();
+    hook.rerender({ enabled: false });
+    expect(off).toHaveBeenCalledOnce();
+    await refresh();
+    expect(list).toHaveBeenCalledTimes(1);
+    let resolveList!: (value: typeof paused) => void;
+    list.mockImplementationOnce(() => new Promise((resolve) => { resolveList = resolve; }));
+    hook.rerender({ enabled: true });
+    expect(alerts()).toHaveLength(0);
+    await act(async () => resolveList([...paused].reverse()));
+    expect(alerts()).toHaveLength(0);
+    rows = [];
+    await refresh();
+    rows = paused;
+    await refresh();
+    expect(alerts()).toHaveLength(1);
+    dismiss();
+    rows = paused.map((row) => ({ ...row, generation: '2' }));
+    await refresh();
+    expect(alerts()).toHaveLength(1);
+    dismiss();
+    owner.dataOwnerGeneration++;
+    await act(async () => hook.rerender({ enabled: true }));
+    expect(alerts()).toHaveLength(1);
+  } finally {
+    owner.dataOwnerGeneration = 1;
+    vi.unstubAllGlobals();
+  }
+});
 afterEach(() => {
   cleanup();
   clearRemoteSessionActivity();

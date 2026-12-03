@@ -45,6 +45,7 @@ import { useTranslation } from 'react-i18next';
 
 import { cn } from '@/lib/utils';
 import { subscribeDesktopShortcutCommand } from '@/lib/desktopShortcutCommands';
+import { useAppShortcutDisplay } from '@/hooks/useAppShortcut';
 import { CountBadge } from '@/components/ui/badge';
 import { useAuth } from '@/contexts/AuthContext';
 import { usePluginReviewUpdates } from '@/contexts/PluginReviewUpdatesContext';
@@ -492,6 +493,7 @@ export function SidebarTopNav({
 
   const showPinned = section !== 'scrollable' && section !== 'rail';
   const showScrollable = section !== 'pinned' && section !== 'rail';
+  const newTaskShortcut = useAppShortcutDisplay('new-maker');
 
   useEffect(() => {
     if (!showScrollable) return;
@@ -703,7 +705,7 @@ export function SidebarTopNav({
             onContextMenu={newTaskMenu.onContextMenu}
             onKeyDown={newTaskMenu.onKeyDown}
             aria-haspopup="menu"
-            className={cn(ROW_CLASS, newTaskMenu.menuOpen && 'bg-sidebar-item-hover')}
+            className={cn('group', ROW_CLASS, newTaskMenu.menuOpen && 'bg-sidebar-item-hover')}
             aria-label={t('ccAgent.layout.new')}
           >
             <CirclePlus
@@ -712,6 +714,14 @@ export function SidebarTopNav({
               className="shrink-0 text-[var(--sidebar-nav-text)]"
             />
             <span className="leading-none">{t('ccAgent.layout.new')}</span>
+            {newTaskShortcut ? (
+              <span
+                aria-hidden="true"
+                className="ml-auto text-12 font-normal tracking-widest text-[var(--cmd-palette-item-meta)] opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"
+              >
+                {newTaskShortcut}
+              </span>
+            ) : null}
           </button>
           {newTaskMenu.contextMenu}
         </>
