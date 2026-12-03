@@ -683,7 +683,7 @@ export function BotSettings({
           <BotWallpaperSettings companionKey={wallpaperKey} />
         ) : null}
         {page === 'projects' && <BotProjectsSettings key={bot.id} botId={bot.id} />}
-        {page === 'automations' && <BotAutomationsSettings key={bot.id} bot={bot} beforeLeave={canLeave} />}
+        {page === 'automations' && <BotAutomationsSettings key={bot.id} bot={bot} beforeLeave={canLeave} allowSessionOpen={!isRemote} />}
         {page === 'capabilities' && (
           <div>
             <BotCapabilitySettings
