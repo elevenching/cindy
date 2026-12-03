@@ -49,7 +49,7 @@ export async function readPluginSession(
   assertCurrent();
   const row = value as {
     id?: unknown; status?: unknown; hiddenAt?: unknown; orcaRole?: unknown; source?: unknown; companion?: unknown;
-    workspaceKind?: unknown; projectDir?: unknown; workingDir?: unknown; remoteHostId?: unknown; createdBySession?: unknown;
+    title?: unknown; workspaceKind?: unknown; projectDir?: unknown; workingDir?: unknown; remoteHostId?: unknown; createdBySession?: unknown;
   } | null;
   if (row?.id !== sessionId || (row.status !== 'active' && row.status !== 'archived')
     || row.hiddenAt != null || row.orcaRole === 'worker' || row.source === 'bot' || row.source === 'review' || row.companion) {

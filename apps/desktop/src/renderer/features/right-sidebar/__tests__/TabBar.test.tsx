@@ -169,6 +169,31 @@ describe('TabStrip context menu · move to group', () => {
   });
 });
 
+// Production TabStrip menu, regression for a dispatched tab with no ID entry.
+// The existing menu tests use non-session tabs. Minimal fixture: a remote tab
+// whose view ID is not its session ID. Tier: unit (jsdom).
+it('copies the original session ID, remote device ID and task link from a dispatched tab', () => {
+  const originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+  try {
+    render(<StripWithMenu tabs={TABS} trailingGlobalTabs={[
+      { id: 'view-1', kind: 'dispatched-task', state: { sessionId: 'original-7', deviceId: 'peer-mac' } },
+    ]} activeTabId={null} onActivate={vi.fn()} onClose={vi.fn()} onReorder={vi.fn()} />);
+    const pill = pillFor('chat.botStartedTasks.untitled');
+    for (const item of ['copySessionId', 'copyDeviceId', 'copySessionLink']) {
+      fireEvent.contextMenu(pill);
+      fireEvent.click(screen.getByRole('menuitem', { name: 'ccAgent.sidebar.sessionMenu.' + item }));
+    }
+    expect(writeText.mock.calls).toEqual([
+      ['original-7'], ['peer-mac'], ['cindy://session/original-7?device=peer-mac'],
+    ]);
+  } finally {
+    if (originalClipboard) Object.defineProperty(navigator, 'clipboard', originalClipboard);
+    else Reflect.deleteProperty(navigator, 'clipboard');
+  }
+});
+
 // 测试价值
 // - 生产入口与可观察结果:页签右键菜单的「移到窗口 …」(主窗,按已弹出窗口列出)与
 //   「合并回侧边栏」(弹出窗口);可观察的是回调带被点页签与目标窗口 id。

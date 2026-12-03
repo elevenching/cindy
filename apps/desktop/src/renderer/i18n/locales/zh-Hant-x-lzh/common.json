@@ -18960,7 +18960,9 @@
         "compactResumeFirst": "請先遣一訊以續此差事，再壓縮上下文。",
         "compactNothing": "無可壓縮者",
         "sessionBranches": "差事分支",
-        "copySessionLink": "錄差事連結"
+        "copySessionLink": "錄差事連結",
+        "copySessionId": "錄差事識別碼",
+        "copyDeviceId": "錄裝置識別碼"
       },
       "sessionBranches": {
         "title": "差事分支",

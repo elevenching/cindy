@@ -19229,7 +19229,9 @@
         "compactResumeFirst": "Envie uma mensagem para retomar esta tarefa antes de compactar o contexto.",
         "compactNothing": "Ainda não há nada para compactar",
         "sessionBranches": "Branches da sessão",
-        "copySessionLink": "Copiar ligação da sessão"
+        "copySessionLink": "Copiar ligação da sessão",
+        "copySessionId": "Copiar ID da sessão",
+        "copyDeviceId": "Copiar ID do dispositivo"
       },
       "sessionBranches": {
         "title": "Branches da sessão",

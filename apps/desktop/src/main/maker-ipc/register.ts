@@ -17643,7 +17643,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         navigate: (id, device, taskTab, dispatchOrigin) => openMainWindowSession(id, { deviceId: device, taskTab, dispatchOrigin }),
       }, sessionId, deviceId, owner.assertCurrent);
     },
-    describeSessions: async targets => {
+    describeSessions: async (targets, titleOnly) => {
       const owner = workbenchOwner();
       const localDeviceId = sessionNavigationPorts.selfDeviceId();
       const localIds = targets.filter(target => !target.deviceId || target.deviceId === 'local' || target.deviceId === localDeviceId)
@@ -17680,6 +17680,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const result = await Promise.all(targets.map(async target => {
         try {
           const session = await readPluginSession(lookup, target.sessionId, target.deviceId, owner.assertCurrent);
+          const title = typeof session.row.title === 'string' ? session.row.title.trim() : '';
+          const metadata = { ...target, available: true, ...(title ? { title } : {}) };
+          if (titleOnly) return { ...metadata, workspaceName: null };
           const [workspaceName, pullRequests] = await Promise.all([
             workbenchSessionWorkspaceName(session, readAliases),
             workbenchSessionPullRequests(session, async (device, id, preSend) => {
@@ -17690,7 +17693,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             }, readFollowSchedules),
           ]);
           session.assertCurrent();
-          return { ...target, available: true, workspaceName, ...(pullRequests === undefined ? {} : { pullRequests }) };
+          return { ...metadata, workspaceName, ...(pullRequests === undefined ? {} : { pullRequests }) };
         } catch (error) {
           if (!(error instanceof Error) || !['TARGET_UNAVAILABLE', 'REMOTE_UNAVAILABLE'].includes(error.message)) throw error;
           return { ...target, available: false, workspaceName: null };

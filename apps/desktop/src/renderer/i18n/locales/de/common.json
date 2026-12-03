@@ -19043,7 +19043,9 @@
         "compactResumeFirst": "Sende zuerst eine Nachricht, um diese Aufgabe fortzusetzen, bevor du den Kontext komprimierst.",
         "compactNothing": "Noch nichts zu komprimieren",
         "sessionBranches": "Sitzungszweige",
-        "copySessionLink": "Sitzungslink kopieren"
+        "copySessionLink": "Sitzungslink kopieren",
+        "copySessionId": "Sitzungs-ID kopieren",
+        "copyDeviceId": "Geräte-ID kopieren"
       },
       "sessionBranches": {
         "title": "Sitzungszweige",

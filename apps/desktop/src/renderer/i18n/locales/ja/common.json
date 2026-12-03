@@ -18960,7 +18960,9 @@
         "compactResumeFirst": "先にメッセージを送信してタスクを再開してから、コンテキストを圧縮してください。",
         "compactNothing": "圧縮できる内容がまだありません",
         "sessionBranches": "セッション分岐",
-        "copySessionLink": "セッションリンクをコピー"
+        "copySessionLink": "セッションリンクをコピー",
+        "copySessionId": "セッション ID をコピー",
+        "copyDeviceId": "デバイス ID をコピー"
       },
       "sessionBranches": {
         "title": "セッション分岐",

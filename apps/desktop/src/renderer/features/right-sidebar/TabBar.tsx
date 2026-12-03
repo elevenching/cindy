@@ -33,6 +33,9 @@ import { SortableList } from '@/components/sidebar/SortableList';
 import { useReducedMotion } from '@/hooks/useReducedMotion';
 import { useAppShortcutDisplay } from '@/hooks/useAppShortcut';
 import { cn } from '@/lib/utils';
+import { buildSessionDeepLink } from '@/lib/deepLink';
+import { toast } from '@/lib/toast';
+import { parseDispatchedTaskTabState, type DispatchedTaskTabState } from './dispatchedTaskTabState';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -374,8 +377,20 @@ export function TabStrip({
     tabId: string;
     /** 全局页签须逐个关闭，不参与任务内的「关闭其他 / 全部」。 */
     global: boolean;
+    dispatchedTask: DispatchedTaskTabState | null;
   } | null>(null);
   const closeContextMenu = () => setContextMenu(null);
+  const dispatchedTask = contextMenu?.dispatchedTask;
+  const dispatchedDeviceId = dispatchedTask?.deviceId;
+  async function copyTaskIdentity(value: string) {
+    closeContextMenu();
+    try {
+      await navigator.clipboard.writeText(value);
+      toast.success(t('chat.messageActionBar.copied'));
+    } catch {
+      toast.warning(t('ccAgent.sidebar.deepLink.copyFailed'));
+    }
+  }
 
   // 溢出渐变遮罩:只在对应侧**真的有溢出**时才启用那一侧的 fade。
   // 历史坑(2026-07-01):全量常开的 fade-mask 会把首尾 active pill 的 1px border
@@ -432,7 +447,12 @@ export function TabStrip({
       onContextMenu={(e) => {
         e.preventDefault();
         e.stopPropagation();
-        setContextMenu({ pos: { x: e.clientX, y: e.clientY }, tabId: tab.id, global: placement !== 'session' });
+        setContextMenu({
+          pos: { x: e.clientX, y: e.clientY },
+          tabId: tab.id,
+          global: placement !== 'session',
+          dispatchedTask: tab.kind === 'dispatched-task' ? parseDispatchedTaskTabState(tab.state) : null,
+        });
       }}
       scrollContainerRef={tabsScrollRef}
       closeAriaLabel={t('rightSidebar.tabs.tabCloseAria')}
@@ -577,6 +597,25 @@ export function TabStrip({
         >
           {contextMenu && (
             <>
+              {dispatchedTask && (
+                <>
+                  <DropdownMenuItem title={dispatchedTask.sessionId}
+                    onSelect={() => void copyTaskIdentity(dispatchedTask.sessionId)}>
+                    {t('ccAgent.sidebar.sessionMenu.copySessionId')}
+                  </DropdownMenuItem>
+                  {dispatchedDeviceId && (
+                    <DropdownMenuItem title={dispatchedDeviceId}
+                      onSelect={() => void copyTaskIdentity(dispatchedDeviceId)}>
+                      {t('ccAgent.sidebar.sessionMenu.copyDeviceId')}
+                    </DropdownMenuItem>
+                  )}
+                  <DropdownMenuItem onSelect={() => void copyTaskIdentity(
+                    buildSessionDeepLink(dispatchedTask.sessionId, { deviceId: dispatchedTask.deviceId }),
+                  )}>
+                    {t('ccAgent.sidebar.sessionMenu.copySessionLink')}
+                  </DropdownMenuItem>
+                </>
+              )}
               <DropdownMenuItem
                 onClick={() => {
                   const id = contextMenu.tabId;

@@ -26,7 +26,9 @@ export type WorkbenchPullRequest = { url: string; followUpStatus: PrFollowStatus
 export interface BuildrWorkbenchHost {
   listBuddies(): Promise<WorkbenchBuddy[]>;
   openSession(sessionId: string, deviceId?: string): Promise<void>;
-  describeSessions(targets: WorkbenchSessionTarget[]): Promise<Array<WorkbenchSessionTarget & { available: boolean; workspaceName: string | null; pullRequests?: WorkbenchPullRequest[] }>>;
+  describeSessions(targets: WorkbenchSessionTarget[], titleOnly?: boolean): Promise<Array<WorkbenchSessionTarget & {
+    available: boolean; title?: string; workspaceName: string | null; pullRequests?: WorkbenchPullRequest[];
+  }>>;
   appendReference(buddyId: string, title: string, reference: string, href: string): Promise<void>;
   appendTaskReference(input: WorkbenchTaskDraft): Promise<WorkbenchTaskDraftResult>;
 }
@@ -104,9 +106,11 @@ async function applyAction(host: BuildrWorkbenchHost, request: IncomingMessage) 
     return { navigationRequested: true };
   }
   if (request.url === pathPrefix + 'sessions') {
-    const { targets } = closeJson(await readBody(request), ['targets']);
-    if (!Array.isArray(targets) || targets.length > 12) throw new Error('INVALID_PARAMS');
-    return { sessions: await host.describeSessions(targets.map(sessionTarget)) };
+    const { targets, titleOnly } = closeJson(await readBody(request), ['targets', 'titleOnly']);
+    if (!Array.isArray(targets) || targets.length > 12 || (titleOnly !== undefined && titleOnly !== true)) {
+      throw new Error('INVALID_PARAMS');
+    }
+    return { sessions: await host.describeSessions(targets.map(sessionTarget), titleOnly) };
   }
   if (request.url === pathPrefix + 'draft') {
     const value = closeJson(await readBody(request), ['buddyId', 'title', 'reference', 'href']);
