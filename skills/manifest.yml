@@ -372,6 +372,11 @@ skills:
     state: installed
     runtimePath: environment-sync
     resource: resources/workspace/skills/buildr/environment-sync
+  - id: cindy-delivery-closeout
+    path: cindy-delivery-closeout
+    description: 本机 Cindy 开发任务的交付边界、待重启启用收口与运行资源全周期回收规则。涉及区分「不发官方 PR」与「不推送个人远端（origin/dev）」、构建通过但待重启 Cindy Dev 时的工作台状态与启用后日常入口复验，或创建与回收工作树、隔离应用及配置、候选构建包、预览、监听进程、专用终端及失败/替代尝试时使用；配合 task-finish、cindy-contribute、sync-cindy-dev 与 prepare-restart 执行，不替代它们。
+    assetIdentity: workspace:5caa9bcf-7548-422d-ae36-509e29ddaf6a:skill:cindy-delivery-closeout
+    sourceIdentity: workspace:5caa9bcf-7548-422d-ae36-509e29ddaf6a:cindy-delivery-closeout
 contracts:
   - id: buildr.git-operations
     version: 1
