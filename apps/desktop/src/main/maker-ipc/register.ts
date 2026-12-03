@@ -13565,6 +13565,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     beforeLocalTaskDispatch?: (taskId: string) => Promise<void>;
     /** A local buddy activity reserves this identity before opening its ordinary session. */
     activitySessionId?: string;
+    /** Verified local buddy follow-up may restore the same execution before queue admission. */
+    reuseBuddyActivityExecution?: boolean;
   }, hostDispatch?: 'bot' | 'group' | 'group-assistant', localSessionTool = false): Promise<SendToSessionInternalResult> {
     await assertTaskActionCurrent();
     if (hasTaskActionAuthorization()) params = { ...params, forceQueue: true };
@@ -14401,6 +14403,26 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       ]);
       let dbRow = initialDbRow;
 
+      if (params.reuseBuddyActivityExecution && dbRow) {
+        const assertExecutionLocal = () => {
+          params.assertDispatchCurrent?.();
+          if (isSessionSharedTaskActive(targetSessionId)) {
+            throw new Error('This execution session is shared.');
+          }
+        };
+        if (dbRow.remoteHostId || dbRow.agentDeviceId || isSessionSharedTaskActive(targetSessionId)) {
+          return { ok: false as const, errorCode: 'UNSUPPORTED_CAPABILITY' as const, message: 'A local, unshared execution session is required.' };
+        }
+        if (dbRow.status === 'archived') {
+          await restoreArchivedSessionForSend(targetSessionId, { routeLockHeld: true, beforeWrite: assertExecutionLocal });
+          dbRow = await getSessionRowSnapshotStrict(targetSessionId);
+          assertExecutionLocal();
+          if (dbRow?.remoteHostId || dbRow?.agentDeviceId) {
+            return { ok: false as const, errorCode: 'UNSUPPORTED_CAPABILITY' as const, message: 'The execution is no longer local.' };
+          }
+        }
+      }
+
       if (!meta || !dbRow) {
         return {
           ok: false as const,
@@ -15210,8 +15232,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         throw new Error('Buddy activity caller changed.');
       }
     };
-    return buddyActivities.run({ sessionId: id, requestId, currentReply, coordination: active?.botTaskCoordination }, command, {
-      ...owner,
+    return buddyActivities.run({ sessionId: id, requestId, currentReply, coordination: active?.botTaskCoordination,
+      inputId: active?.retrySourceClientId ?? active?.clientId }, command, {
+      ...buddyReceiptPorts(owner),
       deviceId: getSelfDeviceId(),
       assertCurrent: assertCaller,
       assertOwnerCurrent: owner.assertCurrent,
@@ -15252,17 +15275,23 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         assertCaller();
         return receipt?.state === 'accepted' || receipt?.state === 'pending';
       },
-      send: async ({ sessionId, message, clientId, coordination }) => {
+      send: async ({ sessionId, message, clientId, coordination, reuseExecution }) => {
+        assertCaller();
+        const request = reuseExecution && requestId ? await captureSessionAgentRequest(id, message, { sessionId }) : undefined;
         assertCaller();
         if (isSessionSharedTaskActive(sessionId)) {
           return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'This execution session is shared.' };
         }
         return sendToSessionInternal({
-          targetSessionId: sessionId, dispatcherSessionId: id, clientId, message,
+          targetSessionId: sessionId, dispatcherSessionId: id, clientId, message: request?.message ?? message,
           ...(coordination ? { botTaskCoordination: coordination, persistedContent: UI_ACTION_TRIGGER_PREFIX + message } : {}),
           forceQueue: true, resumeWithStoredPermissionMode: true, inheritTargetPlanMode: true,
-          autoReviewUserText: { kind: coordination ? 'agent-request' : 'delegated-continuation' },
-          assertDispatchCurrent: assertCaller,
+          autoReviewUserText: { ...request?.autoReviewUserText, kind: coordination ? 'agent-request' : 'delegated-continuation' },
+          reuseBuddyActivityExecution: reuseExecution,
+          assertDispatchCurrent: () => {
+            assertCaller();
+            if (reuseExecution && isSessionSharedTaskActive(sessionId)) throw new Error('This execution session is shared.');
+          },
         });
       },
       closeout: buddyActivityCloseout(owner),

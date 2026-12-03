@@ -1,4 +1,4 @@
-import { and, eq, isNotNull, isNull, like, or } from 'drizzle-orm';
+import { and, eq, isNotNull, isNull, like, or, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/sqlite-core';
 import { getDbClient } from '../localDb/client/current.js';
 import { botDelegations, botProfiles, botSessionLinks, sessions } from '../localDb/schema.js';
@@ -53,6 +53,9 @@ export async function readBuddyActivityCheckpoint(
   if (clientId !== `${BUDDY_ACTIVITY_CHECKPOINT_PREFIX}${id}:${receipt.runSequence}`) return;
 
   const recipient = alias(sessions, 'checkpoint_recipient');
+  const executionId = sql`coalesce(${botDelegations.childSessionId},
+    json_extract(CASE WHEN json_valid(${botDelegations.contextRefsJson}) THEN ${botDelegations.contextRefsJson} END,
+      '$.followUp.executionSessionId'))`;
   const [row] = await db.select({
     revision: botDelegations.runSequence,
     context: botDelegations.contextRefsJson,
@@ -72,9 +75,9 @@ export async function readBuddyActivityCheckpoint(
     .innerJoin(botProfiles, eq(botProfiles.id, botDelegations.requestingBotId))
     .leftJoin(botSessionLinks, and(eq(botSessionLinks.botId, botProfiles.id), eq(botSessionLinks.sessionId, targetSessionId)))
     .leftJoin(recipient, eq(recipient.id, botSessionLinks.sessionId))
-    .innerJoin(sessions, eq(sessions.id, botDelegations.childSessionId))
+    .innerJoin(sessions, eq(sessions.id, executionId))
     .where(and(eq(botDelegations.id, receipt.delegationId),
-      eq(botDelegations.childSessionId, receipt.senderSessionId),
+      eq(executionId, receipt.senderSessionId),
       or(eq(sessions.status, 'active'), eq(sessions.status, 'archived')),
       isNull(sessions.remoteHostId), isNull(sessions.agentDeviceId),
       isNotNull(botDelegations.acceptedAt))).limit(1);

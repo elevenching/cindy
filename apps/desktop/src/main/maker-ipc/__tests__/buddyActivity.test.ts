@@ -544,3 +544,71 @@ it('records a moved checkpoint against its own activity without sending to eithe
   expect(f.chat.size).toBe(0);
   expect(f.input.size).toBe(1);
 });
+
+// Unit, durable Desktop activity lifecycle. The unique initial child binding
+// used to make the second project report impossible after the first delivery.
+// Hold the second queue receipt across service restart to catch re-enqueue and
+// old terminal/review events that could otherwise settle the new round.
+it('delivers two projects from the same task with separate receipts across a lost dispatch reply', async () => {
+  const f = fixture();
+  const dispatch = { action: 'dispatch', kind: 'project', key: 'project', title: 'First round',
+    workbench_url: 'http://127.0.0.1:4458/development-workbench?focus=buildr-workbench%3A%2F%2F00000000000000000000000000000000%2F00000000-0000-0000-0000-000000000000',
+    message: 'First assignment' } as const;
+  const first = mustRead(await f.run('lead', dispatch, 'request-first'));
+  const runReport = (service: typeof f.service, activity: ReturnType<typeof mustRead>, phase: 'completed' | 'verifying', inputId?: string) =>
+    service.run({ sessionId: first.sessionId, inputId }, {
+      action: 'report', activity_id: activity.id, expected_revision: activity.revision, phase, progress: 'Checked',
+      ...(phase === 'completed' ? { conclusion: 'Candidate', evidence: 'Check passed' } : {}),
+    }, f.ports);
+  const firstReview = mustRead(await runReport(f.service, mustRead(await runReport(f.service, first, 'verifying')), 'completed'));
+  const publication = (activity: ReturnType<typeof mustRead>, conclusion: string) => ({
+    action: 'publish', activity_id: activity.id, expected_revision: activity.revision, conclusion,
+  } as const);
+  const publishFirst = publication(firstReview, 'First result');
+  const firstDelivered = await f.run('lead', publishFirst, 'review-first');
+  const { workbench_url: workbenchUrl, ...base } = dispatch;
+  const next = { ...base, title: 'Second round', previous_activity_id: first.id, message: 'Follow-up assignment' };
+  expect(await f.run('lead', next)).toMatchObject({ errorCode: 'PERMISSION_DENIED' });
+  expect(await f.run('other', next, 'unrelated-request')).toMatchObject({ errorCode: 'NOT_FOUND' });
+
+  const send = f.ports.send;
+  let recoveredState: string | undefined;
+  f.ports.readInputReceipt = async (_, clientId) => clientId.startsWith('buddy-activity:follow-up:') ? recoveredState : undefined;
+  f.ports.send = vi.fn(async item => {
+    const sent = await send(item);
+    if (item.reuseExecution) throw new Error('Input persisted while the host was shutting down');
+    return sent;
+  });
+  const lost = await f.run('lead', next, 'request-second');
+  expect(lost).toMatchObject({ ok: false, errorCode: 'DELIVERY_UNCONFIRMED', activity: { phase: 'failed' } });
+  if (!('activity' in lost) || !lost.activity) throw new Error('Missing reserved activity');
+  const reserved = lost.activity;
+  expect(await f.run('lead', { ...next, key: 'different' }, 'request-overlap')).toMatchObject({ errorCode: 'CONFLICT' });
+  const restarted = createBuddyActivityService();
+  recoveredState = 'pending';
+  await restarted.recoverDelivery(f.ports, () => { throw new Error('Unexpected recovery error'); });
+  expect(await restarted.run({ sessionId: 'lead', requestId: 'request-second' }, next, f.ports))
+    .toMatchObject({ dispatchReceipt: 'duplicate', activity: { id: reserved.id } });
+  expect(f.ports.send).toHaveBeenCalledTimes(1);
+  expect(f.starts).toEqual([first.sessionId]);
+
+  const second = mustRead(await restarted.run({ sessionId: first.sessionId }, { action: 'read' }, f.ports));
+  expect(second).toMatchObject({ id: reserved.id, sessionId: first.sessionId, workbenchUrl, previousActivityId: first.id, phase: 'working' });
+  expect(await runReport(restarted, second, 'verifying', 'ordinary-input')).toMatchObject({ errorCode: 'CONFLICT' });
+  await restarted.onTerminal({ sessionId: first.sessionId, inputId: `buddy-activity:dispatch:${first.id}`,
+    senderSessionId: 'lead', outcome: 'completed', blocked: () => false }, f.ports);
+  expect(await f.run('lead', publishFirst, 'review-first')).toEqual(firstDelivered);
+  const assignmentId = `buddy-activity:follow-up:${second.id}`;
+  recoveredState = 'accepted';
+  const verifying = mustRead(await runReport(restarted, second, 'verifying', assignmentId));
+  const review = mustRead(await runReport(restarted, verifying, 'completed', assignmentId));
+  const publishSecond = publication(review, 'Second result');
+  const checkpointId = `buddy-activity:checkpoint:${second.id}:${review.revision}`;
+  expect(await readBuddyActivityCheckpoint(db, 'lead', checkpointId, f.input.get(checkpointId)!.coordination!)).toBe('ready');
+  const secondDelivery = await restarted.run({ sessionId: 'lead', requestId: 'review-second' }, publishSecond, f.ports);
+  expect(secondDelivery).toMatchObject({ ok: true, activity: { publicationReceipt: { state: 'delivered',
+    clientId: `buddy-activity:result:${second.id}` } } });
+  expect(await restarted.run({ sessionId: 'lead', requestId: 'review-second' }, publishSecond, f.ports)).toEqual(secondDelivery);
+  expect(await restarted.run({ sessionId: first.sessionId }, { action: 'read', activity_id: first.id }, f.ports)).toEqual(firstDelivered);
+  expect([...f.chat.keys()]).toEqual([`buddy-activity:result:${first.id}`, `buddy-activity:result:${second.id}`]);
+});

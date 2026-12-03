@@ -66,9 +66,11 @@ export function settleBuddyActivityCurrentReply(
       || meta.assistantPhase === 'commentary' || meta.botCollaboration || meta.botDirectMessage) return null;
 
     const selectActivity = db.prepare(`
-      SELECT parent_session_id AS parentSessionId, child_session_id AS sessionId, run_sequence AS revision
+      SELECT parent_session_id AS parentSessionId,
+        coalesce(child_session_id, json_extract(CASE WHEN json_valid(context_refs_json) THEN context_refs_json END,
+          '$.followUp.executionSessionId')) AS sessionId, run_sequence AS revision
       FROM bot_delegations
-      WHERE id = ? AND requesting_bot_id = ? AND status = 'waiting' AND child_session_id IS NOT NULL
+      WHERE id = ? AND requesting_bot_id = ? AND status = 'waiting'
         AND completion_delivered_at IS NULL AND context_refs_json = ?
     `);
     const updateActivity = db.prepare(`
@@ -83,7 +85,7 @@ export function settleBuddyActivityCurrentReply(
       const row = selectActivity.get(item.id, reply.botId, item.context) as
         | { parentSessionId: string | null; sessionId: string; revision: number }
         | undefined;
-      if (!row) continue;
+      if (!row?.sessionId) continue;
       const context = JSON.parse(item.context) as {
         version: number; phase: string; currentReply?: StagedPublication; continuation?: unknown; finishedReportAt?: number;
       };

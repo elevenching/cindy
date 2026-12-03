@@ -36,13 +36,20 @@ interface ArchivePorts {
 }
 
 const REPORT_TIME = "CASE WHEN json_valid(b.context_refs_json) THEN json_extract(b.context_refs_json, '$.finishedReportAt') END";
+const followUpExecution = (alias: 'b' | 'later') =>
+  `json_extract(CASE WHEN json_valid(${alias}.context_refs_json) THEN ${alias}.context_refs_json END, '$.followUp.executionSessionId')`;
+const EXECUTION_ID = `coalesce(b.child_session_id, ${followUpExecution('b')})`;
 const DELIVERED = `b.id LIKE '${BUDDY_ACTIVITY_ROW_PREFIX}%' AND b.status = 'completed'
   AND b.completion_delivered_at IS NOT NULL AND b.parent_session_id IS NOT NULL
   AND CASE WHEN json_valid(b.context_refs_json) THEN
     json_extract(b.context_refs_json, '$.version') = 1
     AND json_extract(b.context_refs_json, '$.phase') = 'completed'
     AND json_extract(b.context_refs_json, '$.continuation') IS NULL
-    AND json_type(b.context_refs_json, '$.finishedReportAt') = 'integer' END`;
+    AND json_type(b.context_refs_json, '$.finishedReportAt') = 'integer' END
+  AND NOT EXISTS(SELECT 1 FROM bot_delegations later WHERE later.requesting_bot_id = b.requesting_bot_id
+    AND later.id LIKE '${BUDDY_ACTIVITY_ROW_PREFIX}%' AND later.child_session_id IS NULL
+    AND later.created_at >= b.created_at AND later.id <> b.id
+    AND ${followUpExecution('later')} = s.id)`;
 
 const ARCHIVE_ROW = `SELECT candidate.*, s.created_by_session AS createdBySession,
   s.user_send_at AS userSendAt, s.cleared_at AS clearedAt, s.snoozed_until AS snoozedUntil,
@@ -52,7 +59,7 @@ const ARCHIVE_ROW = `SELECT candidate.*, s.created_by_session AS createdBySessio
     AND m.rewind_at IS NULL AND m.created_at >= COALESCE(s.cleared_at, 0)
     AND CASE WHEN json_valid(m.content) THEN json_extract(m.content, '$.status') = 'pending' ELSE 1 END) AS pendingDecision
   FROM (${ARCHIVE_CANDIDATE_SELECT}) candidate JOIN sessions s ON s.id = candidate.id
-  WHERE s.id = ? AND EXISTS(SELECT 1 FROM bot_delegations b WHERE b.child_session_id = s.id
+  WHERE s.id = ? AND EXISTS(SELECT 1 FROM bot_delegations b WHERE ${EXECUTION_ID} = s.id
     AND ${DELIVERED} AND b.parent_session_id = ? AND b.requesting_bot_id = ? AND (${REPORT_TIME}) = ?)`;
 
 const noWindowProtection = { ready: true, viewed: new Set<string>(), drafts: new Set<string>(), remoteUnknown: false };
@@ -69,7 +76,7 @@ export async function recoverDeliveredBuddySessions(
     const rows = await client.query<BuddyActivityArchiveRequest & { activityId: string }>(
       `SELECT b.id AS activityId, s.id AS sessionId, b.parent_session_id AS parentSessionId,
         b.requesting_bot_id AS botId, (${REPORT_TIME}) AS finishedReportAt
-        FROM bot_delegations b JOIN sessions s ON s.id = b.child_session_id
+        FROM bot_delegations b JOIN sessions s ON s.id = ${EXECUTION_ID}
         WHERE ${DELIVERED} AND s.status = 'active' AND b.id > ?
         ORDER BY b.id LIMIT 32`, [after]);
     assertCurrent();
