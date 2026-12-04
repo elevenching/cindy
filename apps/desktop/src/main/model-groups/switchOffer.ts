@@ -43,7 +43,7 @@ export interface ModelGroupSwitchOfferDeps {
   candidateFacts(
     route: ModelGroupRoute,
     context?: ModelGroupResolveRequest['context'],
-    options?: { sshHostId?: string; snapshotOnly?: boolean },
+    options?: { sshHostId?: string; cachedQuota?: boolean; freshQuota?: boolean; snapshotOnly?: boolean },
   ): Promise<ModelGroupCandidateFacts[]>;
   now(): number;
 }

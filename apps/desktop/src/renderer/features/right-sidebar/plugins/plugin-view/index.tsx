@@ -111,7 +111,12 @@ function PluginViewBody({ state, ctx, active, shellVisible }: TabKindBodyProps<P
       {panelHtml ? (
         <GhostChipPanelBody ghost={ghost} />
       ) : (
-        <GhostWebviewBody ghost={ghost} html={ghost.manifest.mainView?.html} wallpaperCanvas />
+        <GhostWebviewBody
+          ghost={ghost}
+          html={ghost.manifest.mainView?.html}
+          wallpaperCanvas
+          allowMultiple={ghost.manifest.mainView?.multiple === true}
+        />
       )}
     </div>
   );

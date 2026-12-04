@@ -37,7 +37,8 @@ import { useContentRecoveryDiagnostics } from '@/debug/useContentRecoveryDiagnos
 import { blockedSessionModelAtSend, taskModelCatalogRoutes } from '@/session/sessionModelAtSend';
 import { MountOnFirstOpen } from '@/session/MountOnFirstOpen';
 import { RunningTokenRatePopover } from '@/session/RunningTokenRatePopover';
-import { companionProcessItems } from '@/session/companionConversationPresentation';
+import { attachCompanionStartedTasks, companionProcessItems } from '@/session/companionConversationPresentation';
+import { SessionOriginBanner } from '@/session/CompanionTaskLinks';
 import { useRunningTokenRateHistory } from '@/session/useRunningTokenRateHistory';
 import Svg, { Path, Rect } from 'react-native-svg';
 import { HomeHeaderGlassButton } from '@/session/HomeHeaderGlassButton';
@@ -340,6 +341,7 @@ import { compactModelDisplayName, resolveAgentCapability } from '@cindy/model-pr
 import { ModelPickerSheet } from '@/session/ModelPickerSheet';
 import {
   applyHostModelGroupResult,
+  formatHostModelGroupSwitchOfferModel,
   parseHostModelGroupSessionBinding,
   stageHostSessionModelGroup,
   resolveHostModelGroup,
@@ -5365,8 +5367,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     !(item.type === 'message' && optimisticClientIds.has(item.message.source.clientId))),
   [renderWindow.items, optimisticClientIds]);
   const timelineItems = useMemo(
-    () => companionChat ? companionProcessItems(renderWindow.items, isMessageListStreaming) : renderWindow.items,
-    [companionChat, isMessageListStreaming, renderWindow.items],
+    () => companionChat
+      ? companionProcessItems(renderWindow.items, isMessageListStreaming)
+      : isSharedTaskPeer(deviceId)
+        ? renderWindow.items
+        : attachCompanionStartedTasks(renderWindow.items),
+    [companionChat, deviceId, isMessageListStreaming, renderWindow.items],
   );
   const renderItemsStructureKey = useMemo(
     () => ({}),
@@ -10645,12 +10651,32 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     }
   }, [currentSession, canConfigureSessionModel, controlBusy, readCurrentRecoveryClientId, selectComposerPluginEngine, selectUnifiedComposerModel, maker, sessionId,
     continueTailBanner, inputProjection.errorRetryText, retryQueueErrorWithRecovery, canContinueError, continueQueueError]);
-  const formatSwitchOfferLabel = useCallback((offer: HostModelGroupSwitchOffer) => (
-    t('models.modelGroups.switchOffer.button', {
-      model: `${offer.modelName} · ${offer.sourceName}`,
-      defaultValue: `Switch to ${offer.modelName} · ${offer.sourceName}`,
-    })
-  ), [t]);
+  const switchOfferRemoteDeviceId = sessionModelGroupSwitchOffer?.agentDeviceId ?? null;
+  const switchOfferKeepDeviceIds = useMemo(
+    () => (switchOfferRemoteDeviceId ? [switchOfferRemoteDeviceId] : []),
+    [switchOfferRemoteDeviceId],
+  );
+  const switchOfferRemoteCatalogs = useRemoteAgentCatalogs({
+    enabled: !!deviceId && !isSharedTaskPeer(deviceId) && !!switchOfferRemoteDeviceId
+      && !remoteAgentCatalogs.some((catalog) => catalog.deviceId === switchOfferRemoteDeviceId),
+    controlledDeviceId: deviceId,
+    keepDeviceIds: switchOfferKeepDeviceIds,
+    keepOnly: true,
+  });
+  const formatSwitchOfferLabel = useCallback((offer: HostModelGroupSwitchOffer) => {
+    const model = formatHostModelGroupSwitchOfferModel(
+      offer,
+      t,
+      (agentDeviceId) =>
+        remoteAgentCatalogs.find((catalog) => catalog.deviceId === agentDeviceId)?.name
+        ?? switchOfferRemoteCatalogs.find((catalog) => catalog.deviceId === agentDeviceId)?.name
+        ?? t('models.modelGroups.anotherDevice'),
+    );
+    return t('models.modelGroups.switchOffer.button', {
+      model,
+      defaultValue: `Switch to ${model}`,
+    });
+  }, [remoteAgentCatalogs, switchOfferRemoteCatalogs, t]);
 
   const selectComposerFlatModel = useCallback((option: MobileModelOption) => {
     setModelSheetOpen(false);
@@ -11812,6 +11838,14 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           {/* iOS chat headers sit on the task header's feathered blur; an opaque band left a hard edge. */}
           <View style={[styles.sessionChromeContent, { paddingTop: sessionHeaderTop }, companionChat && Platform.OS !== 'ios' && { backgroundColor: colors.surface }]}>
             {headerNode}
+
+            {!companionChat && !isSharedTaskAccessRevoked && !isSharedTaskPeer(deviceId) && !currentSession?.orcaRemoteLead && currentSession?.createdBySession ? (
+              <SessionOriginBanner
+                origin={currentSession.createdBySession}
+                hostDeviceId={deviceId}
+                onOpenSession={openOriginSession}
+              />
+            ) : null}
 
             {cloudHomeActor && cloudHomeUnreachable ? (
               <CloudHomeUnreachableNotice deviceName={deviceName} onSwitch={() => router.push({

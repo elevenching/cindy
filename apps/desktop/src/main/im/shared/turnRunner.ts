@@ -259,6 +259,7 @@ interface TurnState {
   questionRespondentId?: string;
   /** Direct Stop cancels this exact turn, independently of session disposal. */
   stopRequested?: boolean;
+  permissionWait?: AbortController;
   userId: string;
   /** thread = session 模型的会话维度键(slack thread root ts);feishu undefined。 */
   scopeKey?: string;
@@ -2063,6 +2064,8 @@ export function createTurnRunner(
     let failureSource = 'session.prepare';
 
     let releaseAgentSwitchLock = (): void => {};
+    const permissionWait = new AbortController();
+    item.turn.permissionWait = permissionWait;
     try {
       if (item.turn.notificationReply) {
         await item.turn.revalidateNotificationReply?.();
@@ -2081,7 +2084,7 @@ export function createTurnRunner(
         if (deps.acquirePendingAgentSwitch) {
           expectedSessionCloses.set(rowId, { expectedSession: state.makerSession });
           try {
-            blocked = await deps.companion.prepareSend(rowId);
+            blocked = await deps.companion.prepareSend(rowId, permissionWait.signal);
           } finally {
             expectedSessionCloses.delete(rowId);
           }
@@ -2091,7 +2094,7 @@ export function createTurnRunner(
             );
           }
         } else {
-          blocked = await deps.companion.prepareSend(rowId);
+          blocked = await deps.companion.prepareSend(rowId, permissionWait.signal);
         }
         if (blocked) {
           const text = ui.agent.companionUnavailable?.(blocked) ?? ui.agent.runtimeError(blocked);
@@ -2782,6 +2785,7 @@ export function createTurnRunner(
       });
       return { kind: 'rejected', reason: normalized.reason };
     } finally {
+      if (item.turn.permissionWait === permissionWait) item.turn.permissionWait = undefined;
       releaseAgentSwitchLock();
     }
   }
@@ -6041,6 +6045,7 @@ export function createTurnRunner(
       if (!active || !matches(active)) return { stopped: removed.length > 0, droppedQueued: removed.length };
       active.stopRequested = true;
       active.terminalKind = 'aborted';
+      active.permissionWait?.abort();
       const waitingOverloadRetry = active.overloadRetryPending || active.overloadRetryTimer !== null;
       clearOverloadRetryTimer(active);
       // 与桌面 Stop 同一套清理(撤续跑 / 取消恢复 / 暂停 Goal / 停输入队列并中止当前一轮)。
@@ -6060,6 +6065,7 @@ export function createTurnRunner(
     if (activeTurn) {
       activeTurn.stopRequested = true;
       activeTurn.terminalKind = 'aborted';
+      activeTurn.permissionWait?.abort();
       waitingOverloadRetry = activeTurn.overloadRetryPending || activeTurn.overloadRetryTimer !== null;
       clearOverloadRetryTimer(activeTurn);
     }
@@ -6125,6 +6131,7 @@ export function createTurnRunner(
     for (const turn of state.queue) {
       releaseTurnInteractionRoute(turn, 'session_cleanup');
       turn.terminalKind = 'aborted';
+      turn.permissionWait?.abort();
       turn.terminalErrorCode ??= 'session_cleanup';
       settleTurnTerminal(turn);
     }

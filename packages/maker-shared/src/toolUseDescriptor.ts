@@ -470,6 +470,15 @@ const DETAIL_KEYS = [
 
 const DETAIL_MAX_CHARS = 80;
 
+export interface DescribeToolUseOptions {
+  /**
+   * 是否为命令工具解析结构化人话意图（`commandIntentFromActions` / `commandIntentFromCommand`）。
+   * 默认 `true`；仅读取结构分类 / 产出路径的调用方（如历史大纲、行事实投影）可传 `false`
+   * 跳过命令文本的完整词法/形态解析，避免主线程同步阻塞。
+   */
+  includeCommandIntent?: boolean;
+}
+
 /**
  * 解析一次工具调用为结构化描述符。
  *
@@ -480,14 +489,15 @@ const DETAIL_MAX_CHARS = 80;
 export function describeToolUse(
   toolName: string,
   input: unknown,
-  meta?: ToolUseDescribeMeta,
+  options?: ToolUseDescribeMeta & DescribeToolUseOptions,
 ): ToolUseDescriptor {
   const normalized = parseMessageToolUse({ role: 'tool_use', content: { toolName, input } });
   ({ toolName, input } = normalized);
+  const includeCommandIntent = options?.includeCommandIntent !== false;
   const effectiveMeta: ToolUseDescribeMeta = {
-    acpKind: meta?.acpKind ?? normalized.acpKind,
-    acpLocations: meta?.acpLocations ?? normalized.acpLocations,
-    mcpToolName: meta?.mcpToolName ?? normalized.mcpToolName,
+    acpKind: options?.acpKind ?? normalized.acpKind,
+    acpLocations: options?.acpLocations ?? normalized.acpLocations,
+    mcpToolName: options?.mcpToolName ?? normalized.mcpToolName,
   };
   const inp = readRecord(input);
 
@@ -569,7 +579,7 @@ export function describeToolUse(
     case 'execute_command':
     case 'shell':
     case 'terminal': {
-      return commandDescriptor(toolName, inp);
+      return commandDescriptor(toolName, inp, includeCommandIntent);
     }
     case 'exec': {
       // codex shell：displayCommand 是解包 wrapper 后的展示命令，优先。
@@ -580,8 +590,9 @@ export function describeToolUse(
       // codex 官方 commandActions（translator 透传）优先,本地规则解析兜底。
       // 完整命令一并传入:commandActions 采纳前先过同一道形态安全闸
       // (防止 `cat a | tee b` 这类后段副作用绕过,见 commandIntent 注释)。
-      const intent =
-        commandIntentFromActions(inp?.commandActions, command) ?? commandIntentFromCommand(command);
+      const intent = includeCommandIntent
+        ? commandIntentFromActions(inp?.commandActions, command) ?? commandIntentFromCommand(command)
+        : undefined;
       return { kind: 'command', toolName, command, ...withCwd(inp), ...(intent ? { intent } : {}) };
     }
     case 'file_change':
@@ -676,7 +687,7 @@ export function describeToolUse(
       };
     }
     default:
-      return acpKindFallbackOrGeneric(toolName, inp, effectiveMeta);
+      return acpKindFallbackOrGeneric(toolName, inp, effectiveMeta, includeCommandIntent);
   }
 }
 
@@ -724,6 +735,7 @@ function readSearchGlob(inp: Record<string, unknown> | null): string | undefined
 function commandDescriptor(
   toolName: string,
   inp: Record<string, unknown> | null,
+  includeCommandIntent = true,
 ): Extract<ToolUseDescriptor, { kind: 'command' }> {
   const description =
     readNonEmptyString(inp?.description)
@@ -739,7 +751,8 @@ function commandDescriptor(
     ?? normalizeDisplayCommand(rawCommand)
     ?? rawCommand;
   // description 缺失（模型漏填 / pi bash 无此字段）才兜底算 intent。
-  const intent = description ? undefined : commandIntentFromCommand(command);
+  const intent =
+    !includeCommandIntent || description ? undefined : commandIntentFromCommand(command);
   return {
     kind: 'command',
     toolName,
@@ -754,6 +767,7 @@ function acpKindFallbackOrGeneric(
   toolName: string,
   inp: Record<string, unknown> | null,
   meta?: ToolUseDescribeMeta,
+  includeCommandIntent = true,
 ): ToolUseDescriptor {
   const acpKind = readNonEmptyString(meta?.acpKind)?.toLowerCase();
   if (!acpKind) return genericDescriptor(toolName, inp);
@@ -793,7 +807,7 @@ function acpKindFallbackOrGeneric(
       ?? readNonEmptyString(inp?.CommandLine)
       ?? readNonEmptyString(inp?.cmd),
     );
-    if (hasCmdOrDesc) return commandDescriptor(toolName, inp);
+    if (hasCmdOrDesc) return commandDescriptor(toolName, inp, includeCommandIntent);
     return { kind: 'generic', toolName, ...withDetail(inp), acpKind };
   }
   if (acpKind === 'search') {
