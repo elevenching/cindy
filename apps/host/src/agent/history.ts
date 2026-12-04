@@ -155,6 +155,8 @@ export function createHostHistoryReader(ports: HostHistoryReaderPorts) {
     // unpaged read (runMessagesListImportSideEffects). It needs the desktop's agent registries and
     // is not on the Host: the Host's own list (readMessagesList above) does not import either.
     importBeforeList: undefined,
+    // The Desktop owns locally indexed Codex rollouts. Missing native evidence stays inspectable.
+    readLegacyBuddyCodexEvidence: undefined,
     // Local task images on durable assistant rows (restoreTaskImageRows): taskImageDelivery.ts loads
     // Electron through the desktop media ingest and ref journal, so it cannot load on the Host yet;
     // rows are returned as read (release table section 5, Host history reader ④, 甲类次要).

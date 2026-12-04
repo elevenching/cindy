@@ -4,6 +4,7 @@ import { botTaskResultKey, readBotTaskResults } from '@cindy/maker-shared/botCol
 import { HISTORY_GAP_SPLIT_MS } from '@cindy/maker-shared/history-gap';
 import { collectBotTurnContinuations } from '@cindy/maker-shared/botTimeline';
 import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
+import { hasVisibleHistoryResult } from '@cindy/maker-shared/message-window';
 import { startedTaskFromTool, type MobileBotStartedTask } from './companionStartedTasks';
 import type { MobileMessageRenderItem, MobileWorkGroupItem, MobileWorkChildItem } from './messageRenderModel';
 
@@ -58,15 +59,32 @@ export function companionTimeGroupRows(
 const expandWorkGroups = (items: readonly MobileMessageRenderItem[]): MobileMessageRenderItem[] =>
   items.flatMap(item => item.type === 'work_group' ? expandWorkGroups(item.children) : [item]);
 
+function isPrivateCheckpoint(message: { source: { agentMeta?: unknown } }): boolean {
+  const meta = message.source.agentMeta as { botPrivateReply?: boolean; replyToClientId?: string } | undefined;
+  return meta?.botPrivateReply === true && meta.replyToClientId?.startsWith('buddy-activity:checkpoint:') === true;
+}
+
+function isQuietHistoryGroup(group: MobileWorkGroupItem): boolean {
+  return group.deferred?.quietBuddyActivity === true && !group.deferred.failed && !group.isStreaming
+    && group.children.every(child => {
+      if (child.type === 'thinking') return isPrivateCheckpoint(child.message);
+      if (child.type === 'tool_group') {
+        return child.tools.every(tool => isPrivateCheckpoint(tool) && !hasVisibleHistoryResult(tool.secondaryBody));
+      }
+      return child.type === 'work_group' && isQuietHistoryGroup(child);
+    });
+}
+
 /** Match Desktop: keep internal model prose in storage, with traces and work still accessible. */
 function withoutPrivateProse<T extends MobileMessageRenderItem>(items: readonly T[]): T[] {
-  return items.filter(item => !(item.type === 'message' && item.message.kind === 'assistant'
-    && !item.message.systemCardType && !item.message.companion
-    && item.message.source.agentMeta?.botPrivateReply === true)).map(item => {
-    if (item.type !== 'work_group') return item;
+  return items.flatMap<T>(item => {
+    if (item.type === 'message' && item.message.kind === 'assistant' && !item.message.systemCardType
+      && !item.message.companion && item.message.source.agentMeta?.botPrivateReply === true) return [];
+    if (item.type !== 'work_group') return [item];
     const children = withoutPrivateProse(item.children);
-    return children.length === item.children.length && children.every((child, index) => child === item.children[index])
+    const group = children.length === item.children.length && children.every((child, index) => child === item.children[index])
       ? item : { ...item, children };
+    return group.type === 'work_group' && isQuietHistoryGroup(group) ? [] : [group];
   });
 }
 

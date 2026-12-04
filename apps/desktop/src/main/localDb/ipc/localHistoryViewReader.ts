@@ -13,7 +13,7 @@
  */
 import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, lte, or, sql, type SQL } from 'drizzle-orm';
 import { sumUsageAmounts, supplementalConversationAmounts } from '@cindy/maker-shared/usage-cost-details';
-import { historyOutlineContent, historyOutlineContentStamp, withHistoryArtifacts } from './historyViewOutline';
+import { historyCheckpointSettled, historyOutlineContent, historyOutlineContentStamp, withHistoryArtifacts } from './historyViewOutline';
 import { getDbClient, getCurrentDbClientSnapshot } from '../client/current';
 import type { DbClient } from '../client/DbClient';
 import { messages, sessions } from '../schema';
@@ -33,7 +33,7 @@ import {
   type RegionalMoney,
 } from '../../../shared/regionalMoney.js';
 import type { Message } from '../../../renderer/lib/ccAgent.types';
-import { createHistoryViewReader } from './historyViewReader';
+import { createHistoryViewReader, type HistoryViewReaderDependencies } from './historyViewReader';
 import { HISTORY_SESSION_WRITES_TABLE } from '../historySessionWrites';
 
 type MessageRow = typeof messages.$inferSelect;
@@ -53,6 +53,7 @@ export interface LocalHistoryViewReaderPorts extends LocalHistoryReadPorts {
   live(sessionId: string): Message[];
   /** The call comes from a device-link peer (the desktop: isDeviceLinkInvoke). */
   isDeviceLinkCaller?(): boolean;
+  readLegacyBuddyCodexEvidence?: HistoryViewReaderDependencies<Message>['readLegacyBuddyCodexEvidence'];
 }
 
 const DEFAULT_LIMIT = 50;
@@ -166,7 +167,10 @@ export function createReadMessagesList(ports: LocalHistoryReadPorts) {
     const rows = await db
       .select({
         ...getMessageSelectFields(),
-        ...(outline ? { content: historyOutlineContent(), historyContentStamp: historyOutlineContentStamp() } : {}),
+        ...(outline ? {
+          content: historyOutlineContent(), historyContentStamp: historyOutlineContentStamp(),
+          historyBuddyCheckpointSettled: historyCheckpointSettled(clearedAtMs),
+        } : {}),
         rowid: messageRowid,
       })
       .from(messages)
@@ -180,8 +184,16 @@ export function createReadMessagesList(ports: LocalHistoryReadPorts) {
     const restored = ports.restoreTaskImages ? await ports.restoreTaskImages(imageDbClient, orderedRows) : orderedRows;
     const listed = await hydrateLegacyUserTurnCosts(restored.map(messageToCamelWithRowid));
     if (!outline) return listed;
-    const stamps = new Map(orderedRows.map((row) => [row.id, (row as { historyContentStamp?: string }).historyContentStamp]));
-    return listed.map((row) => withHistoryArtifacts({ ...row, historyContentStamp: stamps.get(row.id) ?? undefined }));
+    const headerById = new Map(orderedRows.map((row) => [row.id, row as MessageRowWithRowid & {
+      historyContentStamp?: string; historyBuddyCheckpointSettled?: number;
+    }]));
+    return listed.map((row) => {
+      const header = headerById.get(row.id);
+      return withHistoryArtifacts({
+        ...row, historyContentStamp: header?.historyContentStamp,
+        ...(header?.historyBuddyCheckpointSettled === 1 ? { historyBuddyCheckpointSettled: true as const } : {}),
+      });
+    });
   };
 }
 
@@ -215,6 +227,7 @@ export function createLocalHistoryViewReader(ports: LocalHistoryViewReaderPorts)
     shareScope: () => (ports.isDeviceLinkCaller?.() ? 'device-link' : 'local'),
     isVolatileItemId: (id: string) => id.startsWith('history-live:'),
     revision: readHistorySessionRevision,
+    readLegacyBuddyCodexEvidence: ports.readLegacyBuddyCodexEvidence,
     outline: (sid, opts, skipImport) => readMessagesList(sid, opts, skipImport, true),
     hydrate: async (sid, ids) => {
       const imageDbClient = getDbClient();

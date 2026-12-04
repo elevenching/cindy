@@ -7,7 +7,7 @@ import { reconcileMobileMessageRenderItems } from '../session/messageRenderRecon
 import { buildMobileStreamingRenderWindow } from '../session/messageRenderStreamingCache';
 import { CONTINUE_AFTER_ERROR_PROMPT } from '@cindy/maker-shared/synthetic-trigger';
 import { shouldRestoreMobileReadingPosition } from '../session/messageReadingPosition';
-import { companionConversationItems } from '../session/companionConversationPresentation';
+import { companionConversationItems, companionProcessItems } from '../session/companionConversationPresentation';
 
 function row(index: number, role: RemoteMessage['role'], content: unknown, toolUseId: string | null = null): RemoteMessage {
   return { id: `id-${index}`, clientId: `client-${index}`, sessionId: 'session', role, content, toolUseId,
@@ -38,6 +38,34 @@ function harness(rows: RemoteMessage[], streaming = false, lazyDetails = false,
 }
 
 describe('remote history preserves original folding', () => {
+
+  // Unit, real Host snapshot to mobile companion projection. The checkpoint
+  // summary changes from inspectable to quiet without dropping the public reply.
+  it('uses the host checkpoint verdict after reloading buddy history', async () => {
+    const privateMeta = { botPrivateReply: true, replyToClientId: 'buddy-activity:checkpoint:job:3' };
+    const rows = [row(0, 'user', 'Question'), { ...call(1), agentMeta: privateMeta },
+      { ...row(2, 'tool_result', 'stdout', 'tool-1'), agentMeta: privateMeta },
+      { ...row(3, 'assistant', 'Delivered result'), agentMeta: { turnCompleted: true, assistantPhase: 'final_answer' } }];
+    let quiet = false;
+    const view = new HistoryViewController<RemoteMessage>({
+      page: async () => ({ version: 1, items: projectHistoryView(rows, false, true, () => quiet), hasMore: false, nextCursor: null }),
+      details: async () => ({ version: 1, messages: rows.slice(1, 3), hasMore: false, nextCursor: null }),
+      expanded: async () => undefined,
+    });
+    const render = () => companionProcessItems(buildMobileHistoryRenderItems({
+      view, snapshot: view.getSnapshot(), messages: [], streaming: false, sessionId: 'session',
+    }), false);
+    try {
+      await view.refresh();
+      expect(render().some(item => item.type === 'work_group')).toBe(true);
+      quiet = true;
+      await view.refresh();
+      expect(render().some(item => item.type === 'work_group')).toBe(false);
+      expect(render().some(item => item.type === 'message' && item.message.body === 'Delivered result')).toBe(true);
+    } finally { view.setActive(false); }
+  });
+
+
   // Unit #14561: cold projection can prove advancement across identity domains
   // without keeping or loading activity details, even beyond the previous leaf.
   it.each(['live work start', 'nonadjacent reply', 'prior folded work'] as const)(

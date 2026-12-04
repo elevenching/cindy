@@ -33,7 +33,9 @@ import { createId } from '@paralleldrive/cuid2';
 import { historyViewLeaves, isHistoryViewUnavailable } from '@cindy/maker-shared/message-window';
 import { projectMcpAppHistory } from '../../mcp-apps/history.js';
 
-import { getDbClient } from '../client/current';
+import { getCurrentDbClientSnapshot, getDbClient } from '../client/current';
+import { readCodexThreadStorageForArchiveAsync } from '../../maker-host/codex-local-sessions';
+import { readLegacyBuddyCodexEvidence, type LegacyBuddyCodexEvidence } from './legacyBuddyCodexEvidence';
 import type { DbClient } from '../client/DbClient';
 import type { ContextRebuildArgs } from '../client/tx/types';
 import { latestVisiblePreviewRow } from '../latestMessageText';
@@ -288,7 +290,30 @@ export function registerMessageIpc(
   ipcMain.handle('local-db:messages:list', (_e, sessionId: unknown, opts: unknown) =>
     readMessagesList(sessionId, opts));
 
+  const legacyEvidence = new Map<string, { until: number; result: Promise<LegacyBuddyCodexEvidence> }>();
+  let legacyOwner: ReturnType<typeof getCurrentDbClientSnapshot>;
   const historyView = createLocalHistoryViewReader({
+    readLegacyBuddyCodexEvidence: async (threadId) => {
+      const owner = getCurrentDbClientSnapshot();
+      if (!owner || getDeviceLinkInvokeContext()?.sharedTask) return new Map();
+      if (legacyOwner !== owner) {
+        legacyEvidence.clear();
+        legacyOwner = owner;
+      }
+      const now = Date.now();
+      let entry = legacyEvidence.get(threadId);
+      if (!entry || entry.until < now) {
+        const result = (async () => {
+          const storage = await readCodexThreadStorageForArchiveAsync(threadId, { indexedOnly: true });
+          return storage ? readLegacyBuddyCodexEvidence(storage.rolloutPath, threadId) : new Map();
+        })().catch(() => new Map());
+        if (legacyEvidence.size >= 4) legacyEvidence.delete(legacyEvidence.keys().next().value!);
+        entry = { until: now + 60000, result };
+        legacyEvidence.set(threadId, entry);
+      }
+      const evidence = await entry.result;
+      return getCurrentDbClientSnapshot() === owner ? evidence : new Map();
+    },
     running: readRunning,
     live: readLive,
     isDeviceLinkCaller: () => isDeviceLinkInvoke(),

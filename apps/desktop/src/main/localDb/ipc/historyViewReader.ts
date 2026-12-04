@@ -1,3 +1,4 @@
+import type { LegacyBuddyCodexEvidence } from './legacyBuddyCodexEvidence';
 import { createHash, randomUUID } from 'node:crypto';
 import { buddyActivityToolOutcome, buddyActivityExecReceiptKind, isBuddyActivityAcpCommand, isPrivateBuddyActivityProcess, isQuietBuddyActivityAcpCommandResult } from '../../../shared/buddyActivity';
 import { throwIpcError } from '../../utils/ipcValidate';
@@ -80,6 +81,7 @@ export interface HistoryViewReaderDependencies<T extends HistoryMessageSource> {
   validate?(sessionId: string, ids: string[]): Promise<void>;
   /** Must reject anchors outside this session, cleared history or rewound history. */
   anchor(sessionId: string, id: string, outline?: boolean): Promise<T>;
+  readLegacyBuddyCodexEvidence?(threadId: string): Promise<LegacyBuddyCodexEvidence>;
   running(sessionId: string): boolean;
   live?(sessionId: string): T[];
   /** Caller context that changes what `list` does (e.g. import side effects). Read per call. */
@@ -168,60 +170,101 @@ function historyPageStart<T extends HistoryMessageSource>(
   return start;
 }
 
-function quietBuddyHistoryClassifier(rows: readonly HistoryMessageSource[]) {
-  const checkpoint = (row: HistoryMessageSource) => (row.agentMeta as { replyToClientId?: string } | undefined)?.replyToClientId;
+type BuddyHistoryMeta = {
+  replyToClientId?: string;
+  turnCompleted?: boolean;
+  systemCardType?: unknown;
+  buddyCheckpointRun?: string;
+  buddyCheckpointExitCode?: number;
+  nativeForkAnchor?: { agentKind?: string; sdkSessionId?: string; kind?: string; id?: string };
+};
+
+function buddyHistoryMeta(row: HistoryMessageSource): BuddyHistoryMeta | undefined {
+  return row.agentMeta as BuddyHistoryMeta | undefined;
+}
+
+function legacyCodexTurn(row: HistoryMessageSource) {
+  const meta = buddyHistoryMeta(row);
+  const anchor = meta?.nativeForkAnchor;
+  if (row.role === 'assistant' && row.agentMeta && isPrivateBuddyActivityProcess(row.agentMeta)
+    && !meta?.buddyCheckpointRun && meta?.turnCompleted === true && anchor?.agentKind === 'codex'
+    && anchor.kind === 'turn' && anchor.sdkSessionId && anchor.id) {
+    return { threadId: anchor.sdkSessionId, turnId: anchor.id };
+  }
+}
+
+function quietBuddyHistoryClassifier(
+  rows: readonly HistoryMessageSource[],
+  legacy: ReadonlyMap<string, LegacyBuddyCodexEvidence>,
+) {
   const results = new Map<string, HistoryMessageSource>();
-  const execCheckpoints = new Map<string, { source: string; acp: boolean }>();
-  const sealedCheckpoints = new Map<string, HistoryMessageSource>();
+  const calls = new Map<string, HistoryMessageSource>();
+  const seals = new Map<string, HistoryMessageSource>();
+  const failed = new Set<string>();
+  const settledInputs = new Map<string, string>();
   for (const row of rows) {
+    if (row.role === 'user') {
+      const terminal = (row.agentMeta as { buddyCheckpointTerminal?: { run?: string; outcome?: string } } | undefined)?.buddyCheckpointTerminal;
+      if (terminal?.run && terminal.outcome === 'completed') settledInputs.set(row.clientId, terminal.run);
+    }
     if (row.role === 'tool_result' && row.toolUseId) results.set(row.toolUseId, row);
     if (!row.agentMeta || !isPrivateBuddyActivityProcess(row.agentMeta)) continue;
-    const source = checkpoint(row)!;
-    if (row.role === 'assistant' && (row.agentMeta as { turnCompleted?: boolean }).turnCompleted === true) {
-      sealedCheckpoints.set(source, row);
+    const meta = buddyHistoryMeta(row)!;
+    if (row.role === 'assistant') {
+      if (meta.turnCompleted === false) failed.add(meta.replyToClientId!);
+      if (meta.turnCompleted === true) seals.set(meta.replyToClientId!, row);
     }
     if (row.role === 'tool_use') {
       const tool = parseMessageToolUse(row);
-      const acp = isBuddyActivityAcpCommand(tool);
-      if (tool.toolUseId && (acp || (tool.toolName === 'exec' && tool.toolUseId.startsWith('exec-')))) {
-        execCheckpoints.set(tool.toolUseId, { source, acp });
-      }
+      if (tool.toolUseId) calls.set(tool.toolUseId, row);
     }
   }
+  const isSettled = (row: HistoryMessageSource, meta: BuddyHistoryMeta) =>
+    row.historyBuddyCheckpointSettled === true
+    || settledInputs.get(meta.replyToClientId!) === meta.buddyCheckpointRun;
   const quietResult = (row: HistoryMessageSource) => {
-    const source = checkpoint(row);
-    const matched = row.toolUseId ? execCheckpoints.get(row.toolUseId) : undefined;
-    const command = matched?.source === source ? matched : undefined;
-    const exec = command && !command.acp
-      ? row.historyBuddyExecReceipt ?? buddyActivityExecReceiptKind(row.content) : undefined;
-    if (exec === 'failure' || exec === 'unresolved') return false;
+    const meta = buddyHistoryMeta(row)!;
+    const source = meta.replyToClientId!;
+    const call = row.toolUseId ? calls.get(row.toolUseId) : undefined;
+    const callMeta = call && buddyHistoryMeta(call);
+    if (!call?.agentMeta || !isPrivateBuddyActivityProcess(call.agentMeta)
+      || callMeta?.replyToClientId !== source || callMeta.buddyCheckpointRun !== meta.buddyCheckpointRun
+      || hasVisibleHistoryResult(row.content)) return false;
+    const tool = parseMessageToolUse(call);
+    const isAcp = isBuddyActivityAcpCommand(tool);
+    const isExec = tool.toolName === 'exec' && tool.toolUseId?.startsWith('exec-');
+    const exec = isExec ? row.historyBuddyExecReceipt ?? buddyActivityExecReceiptKind(row.content) : undefined;
+    if (exec === 'failure' || exec === 'unresolved' || (meta.buddyCheckpointExitCode !== undefined && meta.buddyCheckpointExitCode !== 0)) return false;
     const outcome = buddyActivityToolOutcome(row.content);
-    if (outcome) return outcome === 'success';
-    const seal = source && sealedCheckpoints.get(source);
-    if (!seal || compareRows(seal, row) < 0) return false;
-    if (command?.acp) {
-      return row.historyBuddyExecReceipt === 'output' || isQuietBuddyActivityAcpCommandResult(row.content);
+    if (outcome === 'failure') return false;
+    const acpSuccess = isAcp && (row.historyBuddyExecReceipt === 'output' || isQuietBuddyActivityAcpCommandResult(row.content));
+    if (meta.buddyCheckpointRun) {
+      return isSettled(row, meta) && (outcome === 'success' || acpSuccess
+        || (isExec === true && meta.buddyCheckpointExitCode === 0));
     }
-    // Codex may store stdout in place of its exit summary.
-    return exec === 'output';
+    if (failed.has(source)) return false;
+    const seal = seals.get(source);
+    const native = seal && legacyCodexTurn(seal);
+    const nativeResult = native && row.toolUseId
+      ? legacy.get(native.threadId)?.get(native.turnId)?.get(row.toolUseId) : undefined;
+    if (nativeResult !== undefined) return nativeResult;
+    if (outcome === 'success') return true;
+    // Preserve the two existing legacy shapes only when the page has a later seal.
+    return !!seal && compareRows(seal, row) >= 0 && (acpSuccess || exec === 'output');
   };
-  return (range: readonly HistoryMessageSource[], streaming: boolean): boolean => range.every(row => {
+  return (range: readonly HistoryMessageSource[]): boolean => range.every(row => {
     if (!row.agentMeta || !isPrivateBuddyActivityProcess(row.agentMeta) || row.historyArtifacts?.length) return false;
+    const meta = buddyHistoryMeta(row)!;
+    if (meta.buddyCheckpointRun && !isSettled(row, meta)) return false;
     if (row.role === 'thinking') return true;
-    // The buddy renderer suppresses private assistant prose even after hydration.
-    if (row.role === 'assistant' && !(row.agentMeta as { systemCardType?: unknown }).systemCardType) return true;
+    if (row.role === 'assistant') return !meta.systemCardType && meta.turnCompleted !== false;
     if (row.role === 'tool_result') return quietResult(row);
     if (row.role !== 'tool_use') return false;
     const tool = parseMessageToolUse(row);
-    const id = tool.toolUseId;
-    if (!id) return false;
-    // A public result can land between the private tool call and its receipt.
-    // The page still owns both rows, even when the display splits the range.
-    const receipt = results.get(id);
-    if (!receipt) return streaming && !isBuddyActivityAcpCommand(tool);
-    if (!receipt.agentMeta || !isPrivateBuddyActivityProcess(receipt.agentMeta)) return false;
-    return checkpoint(receipt) === checkpoint(row) && quietResult(receipt)
-      && !hasVisibleHistoryResult(receipt.content);
+    const receipt = tool.toolUseId && results.get(tool.toolUseId);
+    if (!receipt) return false;
+    return !!receipt.agentMeta && isPrivateBuddyActivityProcess(receipt.agentMeta)
+      && quietResult(receipt);
   });
 }
 
@@ -251,6 +294,7 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
       let live: T[] = [];
       let scannedRows = 0;
       let scannedBytes = 0;
+      const legacyEvidence = new Map<string, LegacyBuddyCodexEvidence>();
       const project = (live: T[]) => {
         const boundary = exhausted ? 0 : raw.findIndex(isHistoryPageBoundary);
         if (boundary < 0) return [];
@@ -267,7 +311,7 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
           ? beforeAnchor : undefined;
         const rows = [...raw.slice(boundary), ...live, ...(context ? [context] : [])];
         const projected = projectHistoryView(rows, !before && deps.running(sessionId), lazyDetails,
-          lazyDetails ? quietBuddyHistoryClassifier(rows) : undefined);
+          lazyDetails ? quietBuddyHistoryClassifier([...raw, ...live], legacyEvidence) : undefined);
         return context ? projected.filter((item) => firstId(item) !== context.id) : projected;
       };
       const unavailable = () => throwIpcError('UNSUPPORTED_CAPABILITY', 'History view scan budget exceeded');
@@ -359,7 +403,37 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
       // settled snapshot is reused as-is.
       if (stale) projectAll();
       if (cut && items.length === 0) unavailable();
+      // Reconcile only old local checkpoint turns in the selected history window.
+      // The normal scan never opens provider history and keeps its original budgets.
       const safeStarts = historyPageSafeStarts([...raw, ...live]);
+      if (lazyDetails && deps.readLegacyBuddyCodexEvidence && items.length) {
+        const pageItems = items.slice(historyPageStart(items, safeStarts, false));
+        const sources = new Set<string>();
+        const positions = new Map(raw.map((row, index) => [row.id, index]));
+        for (const summary of historyWorkSummaries(pageItems)) {
+          if (summary.quietBuddyActivity || summary.isStreaming) continue;
+          const first = positions.get(summary.firstMessageId);
+          const last = positions.get(summary.lastMessageId);
+          if (first === undefined || last === undefined) continue;
+          for (const row of raw.slice(first, last + 1)) {
+            const meta = buddyHistoryMeta(row);
+            if (row.role === 'tool_result' && row.toolUseId?.startsWith('exec-') && meta?.replyToClientId
+              && !meta.buddyCheckpointRun && row.agentMeta && isPrivateBuddyActivityProcess(row.agentMeta)) {
+              sources.add(meta.replyToClientId);
+            }
+          }
+        }
+        const threads = [...new Set(raw.flatMap(row => {
+          const source = buddyHistoryMeta(row)?.replyToClientId;
+          const turn = source && sources.has(source) ? legacyCodexTurn(row) : undefined;
+          return turn ? [turn.threadId] : [];
+        }))].slice(-2);
+        for (const thread of threads) {
+          const evidence = await deps.readLegacyBuddyCodexEvidence(thread).catch(() => undefined);
+          if (evidence?.size) legacyEvidence.set(thread, evidence);
+        }
+        if (legacyEvidence.size) items = project(live);
+      }
       if (outlined) {
         // Select by visible objects before reading any hidden payloads. Every
         // hydrated row is rechecked against the current session/rewind epoch.

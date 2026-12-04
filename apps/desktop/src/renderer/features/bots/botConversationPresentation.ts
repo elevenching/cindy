@@ -96,7 +96,7 @@ function expandWorkGroups(items: readonly RenderItem[]): RenderItem[] {
 /** Remove private prose and empty placeholders before grouping, so lifting
  * a published result cannot leave an empty journal behind. Tool failures
  * remain inspectable. */
-function visibleBotWorkItems<T extends RenderItem>(items: readonly T[]): T[] {
+function visibleBotWorkItems<T extends RenderItem>(items: readonly T[], inspectUnknown = false): T[] {
   const visible: T[] = [];
   for (const item of items) {
     if (isProse(item) && (item.message.botPrivateReply || !hasWorkContent(item))) continue;
@@ -112,14 +112,14 @@ function visibleBotWorkItems<T extends RenderItem>(items: readonly T[]): T[] {
           if (outcome === 'success') return hasVisibleHistoryResult(output);
           return !isQuietBuddyActivityAcpCommandResult(output);
         }
-        return outcome === 'failure'
+        return outcome === 'failure' || hasVisibleHistoryResult(output) || (inspectUnknown && outcome !== 'success')
           || (message.toolName === 'exec' && buddyActivityExecReceiptKind(output) === 'unresolved');
       });
       if (toolCalls.length > 0) visible.push(toolCalls.length === item.toolCalls.length ? item : { ...item, toolCalls });
       continue;
     }
     if (item.type === 'work_group') {
-      const children = visibleBotWorkItems(item.children);
+      const children = visibleBotWorkItems(item.children, inspectUnknown || Boolean(item.deferred && !item.deferred.quietBuddyActivity));
       if (children.length === 0) {
         const { deferred } = item;
         // The Host hint survives detail cache eviction and covers every bound range.
@@ -157,7 +157,7 @@ export function simplifyBotRenderItems(
   const result: RenderItem[] = [];
   let window: RenderItem[] = [];
   let previousEnd: number | null = null;
-  for (const item of visibleBotWorkItems(items)) {
+  for (const item of visibleBotWorkItems(items, isStreaming)) {
     const start = renderItemStartMs(item);
     const end = renderItemEndMs(item);
     const userBoundary = item.type === 'message' && item.message.role === 'user';

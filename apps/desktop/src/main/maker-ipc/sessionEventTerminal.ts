@@ -668,7 +668,11 @@ export function finishSessionTerminalEvent(
         if (prepared.buddyReceiptInput && event.turnScope !== 'background' && !isPlannedUpgradeClose
           && !isRemoteAuthRetry && !isGatewayProxyTokenRecovery
           && (event.data as { silentStop?: boolean } | null)?.silentStop !== true) {
-          buddyReceiptBarrier = deps.onBuddyReceiptTerminal?.(session, prepared.buddyReceiptInput, outcome,
+          const receipt = prepared.buddyReceiptInput;
+          const checkpointTerminal = outcome !== 'completed' || event.source !== 'codex'
+            || isSuccessfulCodexDoneEventData(event.data);
+          buddyReceiptBarrier = deps.onBuddyReceiptTerminal?.(session,
+            checkpointTerminal ? receipt : { ...receipt, checkpointRun: undefined }, outcome,
             turnBoundaryAssistantPersistId ?? undefined, drainPersistQueue());
         }
         // Settle the precise native outcome before generic unsuccessful-turn

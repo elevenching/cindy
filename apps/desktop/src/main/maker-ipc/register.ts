@@ -1050,6 +1050,7 @@ import {
   consumeLastAssistantPersistId,
   consumeLastTopLevelAssistantPersistId,
   drainPersistQueue,
+  hasFailedWrites,
   enqueueDurableWrite,
   flushAssistantBlock,
   flushOrphanToolResults,
@@ -15230,11 +15231,37 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (session.agentDeviceId || session.remoteHostId || isSessionSharedTaskActive(session.id)
       || !getCurrentDbClientSnapshot() || isAppSessionBoundaryPending()) return;
     const owner = buddyActivityOwner();
+    const ownerScope = captureDataOwnerBroadcastScope();
+    const run = receipt.checkpointRun;
     const settlement = persisted.then(async () => {
       owner.assertCurrent();
       const background = !receipt.coordination && await buddySessionHasBackgroundWork(session);
       owner.assertCurrent();
       const blocked = () => background || buddySessionHeld(session);
+      if (receipt.coordination && run === `${session.instanceId}:${session.getTurnGeneration()}`
+        && isBuddyActivityCheckpoint(receipt.inputId) && !blocked() && !hasFailedWrites(session.id)) {
+        try {
+          const meta = sql`CASE WHEN json_valid(${messages.agentMeta}) THEN ${messages.agentMeta} ELSE '{}' END`;
+          const terminal = JSON.stringify({ run, outcome });
+          const [updated] = await drizzleForWrite(owner.client, owner.assertCurrent).update(messages)
+            .set({ agentMeta: sql`json_set(${meta}, '$.buddyCheckpointTerminal', json(${terminal}))` })
+            .where(and(eq(messages.sessionId, session.id), eq(messages.clientId, receipt.inputId),
+              eq(messages.role, 'user'), isNull(messages.rewindAt),
+              sql`json_extract(${meta}, '$.botTaskCoordinationInput.delegationId') = ${receipt.coordination.delegationId}
+                AND json_extract(${meta}, '$.botTaskCoordinationInput.senderSessionId') = ${receipt.coordination.senderSessionId}
+                AND json_extract(${meta}, '$.botTaskCoordinationInput.runSequence') = ${receipt.coordination.runSequence}`,
+              exists(owner.db.select({ id: sessions.id }).from(sessions).where(and(eq(sessions.id, session.id),
+                or(isNull(sessions.clearedAt), gt(messages.createdAt, sessions.clearedAt))))),
+              // A paired or stale done must not replace a recorded failure.
+              sql`(json_extract(${meta}, '$.buddyCheckpointTerminal.run') IS NOT ${run}
+                OR json_extract(${meta}, '$.buddyCheckpointTerminal.outcome') = 'completed')`))
+            .returning({ id: messages.id });
+          if (updated) await broadcastMessageAgentMetaUpdate(session.id, receipt.inputId, ownerScope);
+        } catch {
+          owner.assertCurrent();
+          log.warn('Buddy checkpoint history terminal could not be recorded');
+        }
+      }
       await buddyActivities.onTerminal({ sessionId: session.id, ...receipt, outcome, outputId, blocked }, buddyReceiptPorts(owner));
       if (!receipt.coordination && (outcome === 'completed' || outcome === 'failed') && blocked()) {
         owner.assertCurrent();

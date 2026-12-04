@@ -1,9 +1,13 @@
 import { DatabaseSync } from 'node:sqlite';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { SQLiteSyncDialect } from 'drizzle-orm/sqlite-core';
 import { describe, expect, it } from 'vitest';
 import { historyViewLeaves, type HistoryMessageSource } from '@cindy/maker-shared/message-window';
-import { historyOutlineContent, historyOutlineContentStamp, withHistoryArtifacts } from '../historyViewOutline';
+import { historyCheckpointSettled, historyOutlineContent, historyOutlineContentStamp, withHistoryArtifacts } from '../historyViewOutline';
 import { createHistoryViewReader } from '../historyViewReader';
+import { readLegacyBuddyCodexEvidence } from '../legacyBuddyCodexEvidence';
 
 function outline(role: string, content: unknown, agentMeta: unknown = null, raw = false) {
   const db = new DatabaseSync(':memory:');
@@ -36,6 +40,86 @@ function legacyStamp(content: string | null): string | null {
 }
 
 describe('SQLite history outline', () => {
+
+  // Unit, exact SQLite outline: an accepted input can land on a different page
+  // from its result. A pending, failed or previous attempt cannot settle the row.
+  it('reads only the successful terminal for the exact checkpoint attempt', () => {
+    const db = new DatabaseSync(':memory:');
+    try {
+      db.exec('CREATE TABLE messages (session_id TEXT, client_id TEXT, role TEXT, rewind_at INTEGER, agent_meta TEXT)');
+      const input = 'buddy-activity:checkpoint:work:2';
+      const insert = db.prepare('INSERT INTO messages VALUES (?, ?, ?, NULL, ?)');
+      insert.run('s', input, 'user', '{}');
+      insert.run('s', 'receipt', 'tool_result', JSON.stringify({
+        botPrivateReply: true, replyToClientId: input, buddyCheckpointRun: 'runtime:2',
+      }));
+      insert.run('other', input, 'user', JSON.stringify({
+        buddyCheckpointTerminal: { run: 'runtime:2', outcome: 'completed' },
+      }));
+      const query = new SQLiteSyncDialect().sqlToQuery(historyCheckpointSettled());
+      const settled = () => db.prepare(`SELECT ${query.sql} AS value FROM messages WHERE client_id = 'receipt'`)
+        .get(...query.params as string[])?.value;
+      const update = db.prepare('UPDATE messages SET agent_meta = ? WHERE session_id = ? AND client_id = ?');
+      expect(settled()).toBe(0);
+      for (const [run, outcome, expected] of [
+        ['runtime:1', 'completed', 0], ['runtime:2', 'failed', 0], ['runtime:2', 'completed', 1],
+      ] as const) {
+        update.run(JSON.stringify({ buddyCheckpointTerminal: { run, outcome } }), 's', input);
+        expect(settled()).toBe(expected);
+      }
+    } finally { db.close(); }
+  });
+
+  // Unit using native rollout records, through the production page classifier.
+  // Only the earlier assistant row carries the turn id; publication splits the page.
+  it('uses the indexed native terminal and exact exit receipt after early publication', async () => {
+    const folder = await mkdtemp(path.join(tmpdir(), 'cindy-buddy-evidence-'));
+    try {
+      const checkpoint = 'buddy-activity:checkpoint:job:9';
+      const meta = { botPrivateReply: true, replyToClientId: checkpoint };
+      const last = 'exec-result';
+      const toolUseId = 'exec-command';
+      const at = (id: string, role: string, content: unknown, index: number, agentMeta?: object): HistoryMessageSource =>
+        ({ id, clientId: id, role, content, createdAt: new Date(index * 1000).toISOString(), agentMeta });
+      const source = [
+        at('status', 'assistant', 'Checking', 1, {
+          ...meta, turnCompleted: true, assistantPhase: 'commentary',
+          nativeForkAnchor: { agentKind: 'codex', sdkSessionId: 'thread', kind: 'turn', id: 'turn' },
+        }),
+        at('publication', 'assistant', 'Public reply', 2, { turnCompleted: true, assistantPhase: 'final_answer' }),
+        { ...at('exec-call', 'tool_use', { toolName: 'exec', input: { command: 'git status' } }, 3, meta), toolUseId },
+        { ...at(last, 'tool_result', '{"id":"row","status":"completed"}', 4, meta), toolUseId },
+      ];
+      const file = path.join(folder, 'rollout.jsonl');
+      const nativeEvent = (payload: object) => ({ type: 'event_msg', payload: { turn_id: 'turn', ...payload } });
+      const list = async (_session: string, options: { after?: string }) =>
+        source.slice(options.after ? source.findIndex(row => row.id === options.after) + 1 : 0).reverse();
+      const reader = createHistoryViewReader({
+        list,
+        outline: async (session, options) => (await list(session, options)).map(withHistoryArtifacts),
+        hydrate: async (_session, ids) => source.filter(row => ids.includes(row.id)),
+        anchor: async (_session, id) => source.find(row => row.id === id)!,
+        running: () => false,
+        readLegacyBuddyCodexEvidence: thread => readLegacyBuddyCodexEvidence(file, thread),
+      });
+      for (const [exitCode, terminal, quiet] of [[0, 'task_complete', true], [2, 'task_complete', false], [0, 'turn_aborted', false]] as const) {
+        await writeFile(file, [
+          { type: 'session_meta', payload: { id: 'thread' } },
+          nativeEvent({ type: 'task_started', root_turn_id: 'turn' }),
+          nativeEvent({ type: 'item_completed', thread_id: 'thread',
+            item: { id: toolUseId, type: 'CommandExecution', status: 'completed', exit_code: exitCode } }),
+          nativeEvent({ type: terminal, root_turn_id: 'turn' }),
+        ].map(event => JSON.stringify(event)).join('\n') + '\n');
+        const page = await reader.page('s', undefined, true);
+        const range = historyViewLeaves(page.items).find(item => item.type === 'work' && item.summary.lastMessageId === last);
+        if (!range || range.type !== 'work') throw new Error('Expected an expandable source range');
+        expect(range.summary.quietBuddyActivity === true).toBe(quiet);
+        expect((await reader.details('s', range.summary)).messages.at(-1)?.id).toBe(last);
+      }
+    } finally { await rm(folder, { recursive: true }); }
+  });
+
+
   // Unit with in-memory SQLite: the public checkpoint result split the private
   // publish call from its successful receipt. Reopening then showed an empty
   // disclosure on either side of the result. Exercise the page contract before
@@ -111,6 +195,53 @@ describe('SQLite history outline', () => {
     expect(after.summary.quietBuddyActivity).toBe(quiet ? true : undefined);
     expect((await reader.details('s', before.summary)).messages).toEqual([publish]);
     expect((await reader.details('s', after.summary)).messages).toEqual(source.slice(3));
+  });
+
+
+  // Unit, a new checkpoint with no assistant body transitions on the persisted
+  // host terminal. Publishing independently and a typed exit zero alone cannot
+  // hide a running or interrupted tool-only checkpoint.
+  it('waits for the exact host terminal after a tool-only checkpoint publishes', async () => {
+    const inputId = 'buddy-activity:checkpoint:job:4';
+    const privateMeta = { botPrivateReply: true, replyToClientId: inputId, buddyCheckpointRun: 'host:4' };
+    const at = (id: string, role: string, content: unknown, index: number): HistoryMessageSource => ({
+      id, clientId: id, role, content, createdAt: new Date(index * 1000).toISOString(),
+    });
+    const input = at(inputId, 'user', '[UI_ACTION_TRIGGER]Verify', 1);
+    const publish = { ...at('published', 'assistant', 'Delivered', 2),
+      agentMeta: { assistantPhase: 'final_answer', turnCompleted: true } };
+    const call = { ...at('tool', 'tool_use', { toolName: 'exec', input: { command: 'git status' } }, 3),
+      toolUseId: 'exec-tool', agentMeta: privateMeta };
+    const result = { ...at('result', 'tool_result', 'stdout', 4), toolUseId: 'exec-tool',
+      agentMeta: { ...privateMeta, buddyCheckpointExitCode: 0 } };
+    const source = [input, publish, call, result];
+    let running = true;
+    const list = async (_session: string, options: { after?: string }) =>
+      source.slice(options.after ? source.findIndex(row => row.id === options.after) + 1 : 0).reverse();
+    const reader = createHistoryViewReader({
+      list,
+      outline: async (session, options) => (await list(session, options)).map(withHistoryArtifacts),
+      hydrate: async (_session, ids) => source.filter(row => ids.includes(row.id)),
+      anchor: async (_session, id) => source.find(row => row.id === id)!,
+      running: () => running,
+    });
+    const work = async () => {
+      const items = historyViewLeaves((await reader.page('s', undefined, true)).items);
+      expect(items.some(item => item.type === 'messages' && item.messages.some(row => row.id === 'published'))).toBe(true);
+      const range = items.find(item => item.type === 'work' && item.summary.lastMessageId === 'result');
+      if (!range || range.type !== 'work') throw new Error('Expected the checkpoint receipt range');
+      return range.summary;
+    };
+    expect((await work()).quietBuddyActivity).toBeUndefined();
+    running = false;
+    input.agentMeta = { buddyCheckpointTerminal: { run: 'host:4', outcome: 'interrupted' } };
+    expect((await work()).quietBuddyActivity).toBeUndefined();
+    input.agentMeta = { buddyCheckpointTerminal: { run: 'host:4', outcome: 'completed' } };
+    expect((await work()).quietBuddyActivity).toBe(true);
+    result.agentMeta.buddyCheckpointExitCode = 2;
+    const failed = await work();
+    expect(failed.quietBuddyActivity).toBeUndefined();
+    expect((await reader.details('s', failed)).messages.at(-1)?.content).toBe('stdout');
   });
 
   // Unit, production SQLite outline + page/details: the Dec 2 private

@@ -6,6 +6,24 @@ import { extractCommandOutputPathCandidates } from '../../../shared/commandOutpu
 import { BUDDY_ACTIVITY_CHECKPOINT_PREFIX, buddyActivityToolOutcome, buddyActivityExecReceiptKind, isPrivateBuddyActivityProcess, isQuietBuddyActivityAcpCommandResult } from '../../../shared/buddyActivity';
 import { messages } from '../schema';
 
+/** An indexed lookup of the accepted input, even when a history page splits the checkpoint. */
+export function historyCheckpointSettled(clearedAt?: number | null): SQL<number> {
+  const meta = sql`CASE WHEN json_valid(${messages.agentMeta}) THEN ${messages.agentMeta} END`;
+  const run = sql`json_extract(${meta}, '$.buddyCheckpointRun')`;
+  const input = sql`json_extract(${meta}, '$.replyToClientId')`;
+  return sql<number>`CASE WHEN ${run} IS NOT NULL AND json_extract(${meta}, '$.botPrivateReply') = 1
+      AND substr(${input}, 1, ${BUDDY_ACTIVITY_CHECKPOINT_PREFIX.length}) = ${BUDDY_ACTIVITY_CHECKPOINT_PREFIX}
+    THEN EXISTS (SELECT 1 FROM messages AS checkpoint
+      WHERE checkpoint.session_id = ${messages.sessionId} AND checkpoint.client_id = ${input}
+        AND checkpoint.role = 'user' AND checkpoint.rewind_at IS NULL
+        ${clearedAt == null ? sql`` : sql`AND checkpoint.created_at > ${clearedAt}`}
+        AND CASE WHEN json_valid(checkpoint.agent_meta) THEN
+          json_extract(checkpoint.agent_meta, '$.buddyCheckpointTerminal.run') = ${run}
+          AND json_extract(checkpoint.agent_meta, '$.buddyCheckpointTerminal.outcome') = 'completed'
+        END)
+    ELSE 0 END`;
+}
+
 /** Read-model headers only. Full content is read by ID after visible items are selected.
  * Candidate artifact results are conservative: the shared parser remains authoritative.
  * Invalid legacy JSON stays intact instead of disappearing from the history.

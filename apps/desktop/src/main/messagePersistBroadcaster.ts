@@ -2152,7 +2152,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
    */
   function onToolResultEvent(
     sessionId: string,
-    data: { summary?: unknown; toolUseIds?: unknown },
+    data: { summary?: unknown; toolUseIds?: unknown; commandExitCode?: unknown },
     agentMeta: AgentMeta | null,
     scope: 'turn' | 'background' = 'turn',
   ): { persistId: string; content: string } | null {
@@ -2198,6 +2198,9 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       createdAt = clampAfterLatestToolUse(sessionId, ids, createdAt, createdAtMap);
     }
     const primaryToolUseId = ids[0];
+    const exitCode = scope === 'turn' && ids.length === 1 && agentMeta?.buddyCheckpointRun
+      && typeof data.commandExitCode === 'number' && Number.isSafeInteger(data.commandExitCode)
+      ? data.commandExitCode : undefined;
 
     // 已有映射(多 toolUseId 归并到同一条)?
     let existing: string | undefined;
@@ -2210,6 +2213,11 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     }
 
     if (existing) {
+      if (exitCode !== undefined) {
+        const clientId = existing;
+        void enqueueDurableWrite(`buddy-command-exit:${sessionId}:${clientId}`, async () =>
+          patchMessageAgentMetaWithResult(sessionId, clientId, { buddyCheckpointExitCode: exitCode }));
+      }
       for (const id of ids) idMap.set(id, existing);
       releaseToolUseInputOnResult(sessionId, ids);
       const prev = contentMap.get(existing);
@@ -2264,7 +2272,8 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       role: 'tool_result',
       content: capped,
       toolUseId: primaryToolUseId,
-      agentMeta: backgroundState ? backgroundState.agentMeta : toolResultMeta(sessionId, agentMeta),
+      agentMeta: backgroundState ? backgroundState.agentMeta : toolResultMeta(sessionId,
+        exitCode === undefined ? agentMeta : { ...agentMeta, buddyCheckpointExitCode: exitCode }),
       createdAt,
     });
     if (scope !== 'background') notePersistedMessage(sessionId, 'tool_result', persistId);
@@ -3727,7 +3736,9 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
   }
   return {
     retryFailedWrites,
-    hasFailedWrites: () => failedWrites.length > 0,
+    hasFailedWrites: (sessionId?: string) => sessionId
+      ? droppedFailedWritesCount > 0 || failedWrites.some(({ label }) => label.split(':', 2)[1] === sessionId)
+      : failedWrites.length > 0,
     redactToolInputForUntrustedBoundary,
     getAssistantSamplingRuntimeId,
     flushAssistantSamplingMetadata,

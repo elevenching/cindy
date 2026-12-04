@@ -148,6 +148,12 @@ export interface CcMeta {
   botLearning?: import('@cindy/maker-shared/bot-learning').BotLearningReceipt[];
   /** Provider text phase, retained to exclude commentary from notification previews. */
   assistantPhase?: string;
+  /** Host-owned identity of one attempt at a private buddy checkpoint. */
+  buddyCheckpointRun?: string;
+  /** Written on the accepted checkpoint input after its durable terminal. */
+  buddyCheckpointTerminal?: { run: string; outcome: 'completed' | 'failed' | 'cancelled' | 'interrupted' };
+  /** Native command exit code, independent of the displayed stdout. */
+  buddyCheckpointExitCode?: number;
   /** Set only on finished user-visible progress for a foreground plugin task input. */
   pluginProgressInputId?: string;
   /** Native text item identity, used to reconcile streamed and imported history. */

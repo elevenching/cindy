@@ -206,7 +206,9 @@ export function prepareSessionEvent(
     (provenance?.botTaskCoordination && isBuddyActivityCheckpoint(reportInputId))
     || (provenance?.senderSessionId && (reportInputId === 'buddy-activity:dispatch:' + session.id
       || reportInputId.startsWith('buddy-activity:continue:' + session.id + ':')))
-  ) ? { inputId: reportInputId, senderSessionId: provenance?.senderSessionId, coordination: provenance?.botTaskCoordination } : undefined;
+  ) ? { inputId: reportInputId, senderSessionId: provenance?.senderSessionId, coordination: provenance?.botTaskCoordination,
+    ...(provenance?.botTaskCoordination && reportInputId === activeInputId && event.sessionTurnGeneration !== undefined
+      ? { checkpointRun: `${session.instanceId}:${event.sessionTurnGeneration}` } : {}) } : undefined;
   // Capture ownership before onTurnEvent releases the accepted receipt. Automatic
   // retries keep the original group execution; human steering owns its own input.
   const groupLaneInputClientId = activeInputId && provenance?.clientId === activeInputId && provenance.autoResume
@@ -231,6 +233,8 @@ export function prepareSessionEvent(
           // The user input this turn answers; companion chats can show it above the reply
           // (cindy-bots-runtime.md「回复对应的消息」). Hidden trigger inputs are skipped on display.
           replyToClientId: activeInputId,
+          ...(buddyReceiptInput?.checkpointRun && !event.runtimeRecovery
+            ? { buddyCheckpointRun: buddyReceiptInput.checkpointRun } : {}),
           // A group-lane turn is delivered into the group chat; its hidden Session never
           // raises completion/error attention of its own (docs/product-rules/bot-group-chat.md §3).
           ...(groupLaneInputClientId && isBotGroupClientId(groupLaneInputClientId) ? { botGroupLane: true } : {}),

@@ -56,6 +56,8 @@ export interface HistoryMessageSource {
   historyContentStamp?: string;
   /** Host outline only: a bounded receipt's command-specific disposition. */
   historyBuddyExecReceipt?: 'output' | 'failure' | 'unresolved';
+  /** Host outline only: the exact accepted checkpoint attempt completed durably. */
+  historyBuddyCheckpointSettled?: true;
 }
 
 /** Both endpoints are real host message IDs, inclusive, in host database order. */

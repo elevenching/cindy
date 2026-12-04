@@ -2150,7 +2150,7 @@ function handleCommandExecution(
   const exitLabel = item.exitCode != null ? `Exit ${item.exitCode}` : item.status;
   queue.push({
     type: 'tool_result',
-    data: { summary: exitLabel, toolUseIds: [item.id] },
+    data: { summary: exitLabel, toolUseIds: [item.id], ...(item.exitCode != null && { commandExitCode: item.exitCode }) },
     source: 'codex',
   });
 }

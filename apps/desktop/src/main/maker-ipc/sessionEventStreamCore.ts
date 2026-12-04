@@ -146,7 +146,7 @@ export function persistSessionStreamEventCore(
   } else if (event.type === 'tool_result') {
     const r = onToolResultEvent(
       session.id,
-      event.data as { summary?: unknown; toolUseIds?: unknown },
+      event.data as { summary?: unknown; toolUseIds?: unknown; commandExitCode?: unknown },
       eventAgentMeta,
       event.turnScope === 'background' ? 'background' : 'turn',
     );

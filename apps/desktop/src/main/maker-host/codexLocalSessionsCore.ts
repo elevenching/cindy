@@ -405,7 +405,7 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
   }
 
   /** Read-only discovery yields between directories and stats only matching IDs. */
-  async function readCodexThreadStorageForArchiveAsync(threadId: string): Promise<{
+  async function readCodexThreadStorageForArchiveAsync(threadId: string, options?: { indexedOnly?: boolean }): Promise<{
     historyHome: string; sqliteHome: string; rolloutPath: string;
   } | undefined> {
     if (!isLikelyThreadId(threadId)) return;
@@ -413,7 +413,7 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     const externalHomes = discoverExternalCodexHomesSync();
     const find = async (home: string): Promise<CodexThreadSummary | null> => {
       const indexed = findThreadByIdInDatabase(home, threadId);
-      if (indexed) return indexed;
+      if (indexed || options?.indexedOnly) return indexed;
       const candidates: Array<{ file: string; mtime: number }> = [];
       const visit = async (dir: string, depth: number): Promise<void> => {
         if (depth > 6) return;

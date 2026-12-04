@@ -38,6 +38,22 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { AutoResumeBookkeeping } from '../maker-ipc/autoResumeBookkeeping.js';
 import { createSessionBindingLifecycle } from '../maker-ipc/sessionBindingLifecycle.js';
 
+// Unit, native Codex stdout eagerly persisted before the exit summary arrives.
+// The original body remains readable and exit status is kept independently.
+it('persists the native checkpoint exit code when the stdout already owns the result row', async () => {
+  const id = 'checkpoint-native-exit';
+  clearSessionPersistState(id);
+  const meta = { botPrivateReply: true, replyToClientId: 'buddy-activity:checkpoint:job:3', buddyCheckpointRun: 'instance:1' };
+  onToolUseEvent(id, { toolName: 'exec', toolUseId: 'exec-a', input: {} }, meta);
+  const receipt = onToolResultFullEvent(id, { toolUseId: 'exec-a', fullText: '{"id":"saved"}', isError: false }, meta);
+  expect(receipt?.content).toBe('{"id":"saved"}');
+  onToolResultEvent(id, { toolUseIds: ['exec-a'], summary: 'Exit 0', commandExitCode: 0 }, meta);
+  await drainPersistQueue();
+  expect(patchMessageAgentMetaWithResult).toHaveBeenCalledWith(id, receipt?.persistId, { buddyCheckpointExitCode: 0 });
+  clearSessionPersistState(id);
+});
+
+
 it.each([false, true])('retires old native items on same-kind instance replacement (buffered=%s)', async buffered => {
   const sessionId = `sampling-replacement-${buffered}`;
   clearSessionPersistState(sessionId);

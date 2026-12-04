@@ -9,10 +9,10 @@ export function readCodexThreadStorageForArchive(threadId: string): {
   return desktopCodexLocalSessions.readCodexThreadStorageForArchive(threadId);
 }
 
-export async function readCodexThreadStorageForArchiveAsync(threadId: string): Promise<{
+export async function readCodexThreadStorageForArchiveAsync(threadId: string, options?: { indexedOnly?: boolean }): Promise<{
   historyHome: string; sqliteHome: string; rolloutPath: string;
 } | undefined> {
-  return desktopCodexLocalSessions.readCodexThreadStorageForArchiveAsync(threadId);
+  return desktopCodexLocalSessions.readCodexThreadStorageForArchiveAsync(threadId, options);
 }
 
 export function locateChildRollout(storage: { sqliteHome: string; historyHome: string }, childId: string) {
