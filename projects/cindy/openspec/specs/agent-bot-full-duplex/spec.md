@@ -1,7 +1,7 @@
 # agent-bot-full-duplex Specification
 
 ## Purpose
-TBD - created by archiving change agent-bot-full-duplex. Update Purpose after archive.
+让本机 Desktop 的 Agent Bot 主私聊持续接收指令，同时按活动并行处理问答和项目工作，在同一时间线上发布完整、可追溯的回复。
 
 ## Requirements
 
