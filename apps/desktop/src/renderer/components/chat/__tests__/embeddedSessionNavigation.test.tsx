@@ -463,7 +463,9 @@ describe('sidebar-embedded session navigation boundary', () => {
     );
 
     fireEvent.click(screen.getByRole('button'));
-    expect(mocks.resolveSessionRoute).toHaveBeenCalledWith('session-target', null, { remote: false });
+    await waitFor(() =>
+      expect(mocks.resolveSessionRoute).toHaveBeenCalledWith('session-target', null, { remote: false }),
+    );
     view.unmount();
 
     await act(async () => {

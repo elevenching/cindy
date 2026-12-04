@@ -27,7 +27,11 @@ import { buildSessionDeepLink, parseSessionDeepLinkHref } from '@/lib/deepLink';
 import { toast } from '@/lib/toast';
 import { useSessionLinkTarget } from './SessionLinkChip';
 import { readBuddyDispatchReceipt } from '@cindy/maker-shared/message-window';
-import { isBuddyActivityCheckpoint, isBuddyDispatchCall } from '../../../shared/buddyActivity';
+import {
+  BUDDY_ACTIVITY_MISSING_RECEIPT_PREFIX,
+  isBuddyActivityCheckpoint,
+  isBuddyDispatchCall,
+} from '../../../shared/buddyActivity';
 import { parseSourceSessionTarget } from '@cindy/maker-shared/message-source';
 import { canonicalBotSessionId, useBotProfiles } from '@/features/bots/botStore';
 
@@ -70,7 +74,7 @@ function receiptOf(content: unknown): Record<string, unknown> | null {
 
 const NON_DISPATCH_REPLY_PREFIXES = [
   'buddy-activity:result:',
-  'buddy-activity:missing-receipt:',
+  BUDDY_ACTIVITY_MISSING_RECEIPT_PREFIX,
   'buddy-parallel-progress:',
   'buddy-parallel-dispatch:',
   'buddy-parallel-answer:',
@@ -559,7 +563,7 @@ export function BotTaskLetterPill({ senderSessionId, senderTitle, hostSessionId,
 /** Opens the task a letter came from, under the expanded text. */
 export function BotTaskLetterOpen({ senderSessionId, hostSessionId }: { senderSessionId?: string; hostSessionId?: string }) {
   const { t } = useTranslation();
-  const open = useOpenLinkedTask(senderSessionId, hostSessionId);
+  const open = useOpenLinkedTask(senderSessionId, hostSessionId, true);
   if (!open) return null;
   return (
     <button type="button" data-split-pane-route-action="" onClick={open}

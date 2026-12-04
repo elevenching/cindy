@@ -85,23 +85,25 @@ export function useSessionLinkTarget(href: string, dispatchNoticeSessionId?: str
     const path = window.location.hash;
     const active = () => navigationRequestVersionRef.current === navigationRequestVersion
       && isDataOwnerGenerationCurrent(owner) && window.location.hash === path;
-    if (!separate && !messageClientId && navigationMode !== 'sidebar-embedded' && (dispatchNoticeSessionId || checkDispatch)) {
-      const deviceId = targetDeviceId ?? getStickySessionDeviceId(sessionId);
+    const canOpenDispatchedTab = !separate && !messageClientId && navigationMode !== 'sidebar-embedded'
+      && Boolean(dispatchNoticeSessionId || checkDispatch);
+    let deviceId = targetDeviceId ?? getStickySessionDeviceId(sessionId);
+    if (targetDeviceId) {
+      const selfDeviceId = localDeviceId ?? (await window.electronAPI?.getDeviceId?.()) ?? null;
+      if (!active()) return;
+      const known = getStickySessionDeviceId(sessionId);
+      if (targetDeviceId === selfDeviceId || targetDeviceId === 'local') {
+        if (known) throw new Error('Conflicting local session origin');
+        deviceId = undefined;
+      } else if (known && known !== deviceId) {
+        throw new Error('Conflicting remote session origin');
+      }
+    }
+    if (canOpenDispatchedTab) {
       if (await openDispatchedTaskIfKnown({ sessionId, deviceId, confirmed: Boolean(dispatchNoticeSessionId) }, navigate, active)) return;
+      if (!active()) return;
     }
     const resolveTargetRoute = async () => {
-      let deviceId = targetDeviceId ?? getStickySessionDeviceId(sessionId);
-      if (targetDeviceId) {
-        const selfDeviceId = localDeviceId ?? (await window.electronAPI.getDeviceId());
-        if (!active()) return null;
-        const known = getStickySessionDeviceId(sessionId);
-        if (targetDeviceId === selfDeviceId || targetDeviceId === 'local') {
-          if (known) throw new Error('Conflicting local session origin');
-          deviceId = undefined;
-        } else if (known && known !== deviceId) {
-          throw new Error('Conflicting remote session origin');
-        }
-      }
       let remoteSession = null;
       if (!separate && deviceId) {
         if (!targetDeviceId) {
@@ -112,6 +114,10 @@ export function useSessionLinkTarget(href: string, dispatchNoticeSessionId?: str
         }
       }
       if (!active()) return null;
+      if (canOpenDispatchedTab && remoteSession?.createdBySession?.botId) {
+        if (await openDispatchedTaskIfKnown({ sessionId, deviceId, task: remoteSession }, navigate, active)) return null;
+        if (!active()) return null;
+      }
       if (separate) {
         await window.electronAPI.maker.openSessionInNewWindow(sessionId, deviceId, messageClientId);
         return null;
@@ -146,7 +152,7 @@ export function useSessionLinkTarget(href: string, dispatchNoticeSessionId?: str
 }
 
 export function SessionLinkChip({ href, label, dispatchNoticeSessionId }: SessionLinkChipProps) {
-  const { openTarget, navigationMode } = useSessionLinkTarget(href, dispatchNoticeSessionId);
+  const { openTarget, navigationMode } = useSessionLinkTarget(href, dispatchNoticeSessionId, true);
   const { t } = useTranslation();
   const localDeviceId = useOptionalAuthDeviceId();
   const target = useMemo(() => parseSessionDeepLinkHref(href), [href]);

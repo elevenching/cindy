@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   openPath: vi.fn(async () => ({ success: true })),
   writeText: vi.fn(async () => undefined),
   sidebar: vi.fn(async () => undefined),
+  openSessionInNewWindow: vi.fn(async () => undefined),
 }));
 vi.mock('react-i18next', async (original) => ({
   ...(await original<typeof import('react-i18next')>()),
@@ -29,15 +30,29 @@ import { getBucket } from '@/features/right-sidebar/store';
 import { __resetInstalledGhostsStoreForTest } from '@/cindy-brain/useInstalledGhosts';
 import { takeWorkbenchNavigation } from '@/cindy-brain/workbenchTaskNavigation';
 import { MarkdownRenderer } from '../MarkdownRenderer';
+import { AssistantMessage } from '../AssistantMessage';
 import { UserMessageImageLink } from '../UserMessageImageLink';
 import { UserMessage } from '../UserMessage';
 import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContributions';
 import { MemoryRouter, useLocation } from 'react-router-dom';
-import { getGlobalTabs, removeGlobalTab } from '@/features/right-sidebar/globalTabs';
+import {
+  __resetGlobalTabsForTest,
+  getActiveGlobalTabId,
+  getGlobalTabs,
+  removeGlobalTab,
+} from '@/features/right-sidebar/globalTabs';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { __resetStickySessionOriginForTest } from '@/features/device-link/stickySessionOrigin';
 import { toMessageAutomationOrigin } from '@/lib/messageAutomationOrigin';
 import { _resetLinkOpenPreferenceForTests } from '@/hooks/useLinkOpenPreference';
+import { SessionNavigationModeProvider } from '@/features/cc-agent/embeddedSessionNavigation';
+import { setCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
+import { __testing as dataOwnerTesting, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { ensureBotProfilesLoaded } from '@/features/bots/botStore';
+import { __testing as botFollowScopesTesting } from '@/features/bots/botFollowScopes';
+import { sessionsStore } from '@/lib/sessionsStore';
+import { resetLocalSessionReadFlightForTests } from '@/lib/localSessionReadFlight';
+import { toast } from '@/lib/toast';
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -249,5 +264,337 @@ describe('message link entry points', () => {
       await screen.findByRole('menuitem', { name: 'chat.markdownRenderer.copyFilePath' }),
     );
     await waitFor(() => expect(mocks.writeText).toHaveBeenCalledWith('/images/example.png'));
+  });
+});
+
+/**
+ * 测试价值
+ * - 生产入口与可观察结果：真实 MarkdownRenderer / AssistantMessage / SessionLinkChip 点击路径与全局右栏标签 / 路由切换结果。
+ * - Bug／规则依据：SessionLinkChip 默认未开启 checkDispatch，导致伙伴回复正文里的 cindy://session/... 链接跳过派发判定直接切去全局页（docs/product-rules/cindy-bots-runtime.md）。
+ * - 现有覆盖缺口：此前仅测试了带 dispatchDecisionNotice 的旧派发通知，未覆盖普通回复正文中的派发会话、带锚点、新窗口/嵌入式及 missing-receipt 兜底通知与冲突来源。
+ * - 最小失败输入：伙伴私聊正文含 `[查看任务](cindy://session/dispatched-1)`（会话带有 createdBySession.botId 或在 followScopes.delegatedSessionIds 中），点击后未产生右栏 dispatched-task 标签而导航到 /cc-agent/dispatched-1。
+ * - tier：unit（jsdom 渲染真实组件与真实全局标签/导航状态，electronAPI 用内存替身）。
+ * - 实测耗时：见单测输出（pnpm --filter desktop exec vitest run src/renderer/components/chat/__tests__/messageLinkActions.test.tsx）。
+ */
+describe('session deep link dispatch routing', () => {
+  function RouteProbe() {
+    const location = useLocation();
+    const state = location.state as { searchJump?: unknown } | null;
+    return (
+      <>
+        <output data-testid="route-path">{location.pathname}</output>
+        <output data-testid="route-search-jump">{state?.searchJump ? JSON.stringify(state.searchJump) : ''}</output>
+      </>
+    );
+  }
+
+  let ownerSeq = 1;
+  const sessionRecords = new Map<string, Record<string, unknown>>();
+  const remoteSessionRecords = new Map<string, Record<string, unknown>>();
+  let followScopesRows: Array<{ botId: string; sessionIds?: string[]; delegatedSessionIds?: string[] }> = [];
+
+  beforeEach(async () => {
+    ownerSeq += 1;
+    setDataOwnerGeneration(`dispatch-link-test-${ownerSeq}`, ownerSeq);
+    setCurrentAuthDeviceId('this-mac');
+    sessionRecords.clear();
+    remoteSessionRecords.clear();
+    followScopesRows = [];
+    sessionRecords.set('dispatched-1', {
+      id: 'dispatched-1',
+      title: 'Dispatched task',
+      status: 'active',
+      source: 'desktop',
+      createdAt: '2026-12-04T00:00:00Z',
+      updatedAt: '2026-12-04T00:00:00Z',
+      createdBySession: { kind: 'session', sessionId: 'bot-chat', botId: 'cindy-default' },
+    });
+    sessionRecords.set('dispatched-scope', {
+      id: 'dispatched-scope',
+      title: 'Scoped task',
+      status: 'active',
+      source: 'desktop',
+      createdAt: '2026-12-04T00:00:00Z',
+      updatedAt: '2026-12-04T00:00:00Z',
+    });
+    sessionRecords.set('ordinary-1', {
+      id: 'ordinary-1',
+      title: 'Ordinary task',
+      status: 'active',
+      source: 'desktop',
+      createdAt: '2026-12-04T00:00:00Z',
+      updatedAt: '2026-12-04T00:00:00Z',
+    });
+    followScopesRows = [{ botId: 'cindy-default', delegatedSessionIds: ['dispatched-scope'] }];
+
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      value: {
+        openExternal: mocks.openExternal,
+        openPath: mocks.openPath,
+        getDeviceId: vi.fn(async () => 'this-mac'),
+        maker: { openSessionInNewWindow: mocks.openSessionInNewWindow },
+        deviceLink: {
+          invoke: vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
+            if (channel === 'local-db:sessions:get') {
+              const id = String(args?.[0] ?? '');
+              return remoteSessionRecords.get(id) ?? null;
+            }
+            return null;
+          }),
+        },
+        localDb: {
+          sessions: {
+            list: vi.fn(async () => Array.from(sessionRecords.values())),
+            get: vi.fn(async (id: string) => sessionRecords.get(id) ?? { id, title: id, status: 'active' }),
+            resolveReferences: vi.fn(async (ids: string[]) => ids.map((sessionId) => ({ sessionId, state: 'missing' }))),
+          },
+          bots: {
+            list: vi.fn(async () => [
+              {
+                id: 'cindy-default',
+                name: 'Cindy',
+                status: 'active',
+                enabled: true,
+                canonicalSessionId: 'bot-chat',
+                sessions: [{ id: 'bot-chat', role: 'canonical' }],
+              },
+            ]),
+            workbench: {
+              followScopes: vi.fn(async () => followScopesRows),
+            },
+          },
+        },
+      },
+    });
+    await act(async () => {
+      await ensureBotProfilesLoaded(true);
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    window.location.hash = '';
+    __resetGlobalTabsForTest();
+    sessionsStore.reset();
+    botFollowScopesTesting.reset();
+    remoteProjectsStore.clear();
+    __resetStickySessionOriginForTest();
+    setCurrentAuthDeviceId(null);
+    resetLocalSessionReadFlightForTests();
+    dataOwnerTesting.reset();
+  });
+
+  it.each([
+    {
+      name: 'plain session deep link in buddy chat when already on the buddy route',
+      href: 'cindy://session/dispatched-1',
+      initialPath: '/bots/cindy-default/session/bot-chat',
+      expectedRoute: '/bots/cindy-default/session/bot-chat',
+      clearAuthDeviceSnapshot: false,
+    },
+    {
+      name: 'explicit local-device link via followScopes when currently on another route',
+      href: 'cindy://session/dispatched-scope?device=this-mac',
+      initialPath: '/cc-agent/other-task',
+      expectedRoute: '/bots/cindy-default/session/bot-chat',
+      clearAuthDeviceSnapshot: true,
+    },
+  ])('opens dispatched task in Bot right sidebar for $name', async ({ href, initialPath, expectedRoute, clearAuthDeviceSnapshot }) => {
+    if (clearAuthDeviceSnapshot) setCurrentAuthDeviceId(null);
+    window.location.hash = `#${initialPath}`;
+    render(
+      <MemoryRouter initialEntries={[initialPath]}>
+        <RouteProbe />
+        <MarkdownRenderer
+          currentSessionId="bot-chat"
+          workingDir="/workspace"
+          content={`请查看 [查看任务](${href})`}
+        />
+      </MemoryRouter>,
+      { wrapper: Tooltip.Provider },
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: '查看任务' }));
+    await waitFor(() =>
+      expect(getGlobalTabs()).toContainEqual(
+        expect.objectContaining({
+          kind: 'dispatched-task',
+          state: { sessionId: expect.stringMatching(/^dispatched-/), deviceId: null },
+        }),
+      ),
+    );
+    expect(getActiveGlobalTabId()).toBe(getGlobalTabs()[0]!.id);
+    await waitFor(() => expect(screen.getByTestId('route-path').textContent).toBe(expectedRoute));
+    expect(mocks.openSessionInNewWindow).not.toHaveBeenCalled();
+  });
+
+  it('opens an unmirrored remote dispatched task in Bot right sidebar after confirming remote origin', async () => {
+    remoteSessionRecords.set('remote-unmirrored', {
+      id: 'remote-unmirrored',
+      title: 'Remote dispatched task',
+      status: 'active',
+      createdBySession: { kind: 'session', sessionId: 'remote-bot-chat', botId: 'remote-bot-1', deviceId: 'remote-mac' },
+    });
+    window.location.hash = '#/bots/cindy-default/session/bot-chat';
+    render(
+      <MemoryRouter initialEntries={['/bots/cindy-default/session/bot-chat']}>
+        <RouteProbe />
+        <MarkdownRenderer
+          currentSessionId="bot-chat"
+          workingDir="/workspace"
+          content="[远程派发](cindy://session/remote-unmirrored?device=remote-mac)"
+        />
+      </MemoryRouter>,
+      { wrapper: Tooltip.Provider },
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: '远程派发' }));
+    await waitFor(() =>
+      expect(getGlobalTabs()).toContainEqual(
+        expect.objectContaining({
+          kind: 'dispatched-task',
+          state: { sessionId: 'remote-unmirrored', deviceId: 'remote-mac' },
+        }),
+      ),
+    );
+    expect(screen.getByTestId('route-path').textContent).toBe('/bots/cindy-default/session/bot-chat');
+  });
+
+  it('keeps ordinary non-dispatched session links on the main task route', async () => {
+    window.location.hash = '#/bots/cindy-default/session/bot-chat';
+    render(
+      <MemoryRouter initialEntries={['/bots/cindy-default/session/bot-chat']}>
+        <RouteProbe />
+        <MarkdownRenderer
+          currentSessionId="bot-chat"
+          workingDir="/workspace"
+          content="[普通会话](cindy://session/ordinary-1)"
+        />
+      </MemoryRouter>,
+      { wrapper: Tooltip.Provider },
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: '普通会话' }));
+    await waitFor(() => expect(screen.getByTestId('route-path').textContent).toBe('/cc-agent/ordinary-1'));
+    expect(getGlobalTabs()).toEqual([]);
+  });
+
+  it('keeps message-anchored links to a dispatched task on the main route with searchJump state', async () => {
+    window.location.hash = '#/bots/cindy-default/session/bot-chat';
+    render(
+      <MemoryRouter initialEntries={['/bots/cindy-default/session/bot-chat']}>
+        <RouteProbe />
+        <MarkdownRenderer
+          currentSessionId="bot-chat"
+          workingDir="/workspace"
+          content="[定位消息](cindy://session/dispatched-1?message=msg-9)"
+        />
+      </MemoryRouter>,
+      { wrapper: Tooltip.Provider },
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: '定位消息' }));
+    await waitFor(() => expect(screen.getByTestId('route-path').textContent).toBe('/cc-agent/dispatched-1'));
+    expect(screen.getByTestId('route-search-jump').textContent).toContain('"messageClientId":"msg-9"');
+    expect(getGlobalTabs()).toEqual([]);
+  });
+
+  it('opens dispatched session links in a new window for Shift+click, middle-click, context menu, and sidebar-embedded mode', async () => {
+    window.location.hash = '#/bots/cindy-default/session/bot-chat';
+    const { rerender } = render(
+      <MemoryRouter initialEntries={['/bots/cindy-default/session/bot-chat']}>
+        <RouteProbe />
+        <MarkdownRenderer
+          currentSessionId="bot-chat"
+          workingDir="/workspace"
+          content="[派发任务](cindy://session/dispatched-1)"
+        />
+      </MemoryRouter>,
+      { wrapper: Tooltip.Provider },
+    );
+
+    const chip = screen.getByRole('button', { name: '派发任务' });
+    fireEvent.click(chip, { shiftKey: true });
+    await waitFor(() => expect(mocks.openSessionInNewWindow).toHaveBeenCalledWith('dispatched-1', undefined, null));
+
+    fireEvent(chip, new MouseEvent('auxclick', { bubbles: true, button: 1 }));
+    await waitFor(() => expect(mocks.openSessionInNewWindow).toHaveBeenCalledTimes(2));
+
+    fireEvent.contextMenu(chip, { clientX: 16, clientY: 24 });
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'ccAgent.sidebar.sessionMenu.openInNewWindow' }));
+    await waitFor(() => expect(mocks.openSessionInNewWindow).toHaveBeenCalledTimes(3));
+
+    rerender(
+      <MemoryRouter initialEntries={['/bots/cindy-default/session/bot-chat']}>
+        <RouteProbe />
+        <SessionNavigationModeProvider mode="sidebar-embedded">
+          <MarkdownRenderer
+            currentSessionId="bot-chat"
+            workingDir="/workspace"
+            content="[派发任务](cindy://session/dispatched-1)"
+          />
+        </SessionNavigationModeProvider>
+      </MemoryRouter>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: '派发任务' }));
+    await waitFor(() => expect(mocks.openSessionInNewWindow).toHaveBeenCalledTimes(4));
+    expect(getGlobalTabs()).toEqual([]);
+    expect(screen.getByTestId('route-path').textContent).toBe('/bots/cindy-default/session/bot-chat');
+  });
+
+  it('resolves legacy ?device=local links inside missing-receipt AssistantMessage notices on remote hosts', async () => {
+    const host = 'remote-buddy-host';
+    const target = 'remote-missing-receipt-task';
+    const device = 'other-computer';
+    remoteProjectsStore.pinSessionOrigin(device, host);
+    window.location.hash = '#/bots/remote/other-computer/cindy/session/' + host;
+
+    render(
+      <MemoryRouter initialEntries={[`/bots/remote/${device}/cindy/session/${host}`]}>
+        <RouteProbe />
+        <AssistantMessage
+          pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
+          currentSessionId={host}
+          messageClientId="buddy-activity:missing-receipt:act-1"
+          workingDir=""
+          content={`**任务** 已结束，结果仍待核实。[打开任务](cindy://session/${target}?device=local)`}
+        />
+      </MemoryRouter>,
+      { wrapper: Tooltip.Provider },
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: '打开任务' }));
+    await waitFor(() =>
+      expect(getGlobalTabs()).toContainEqual(
+        expect.objectContaining({
+          kind: 'dispatched-task',
+          state: { sessionId: target, deviceId: device },
+        }),
+      ),
+    );
+    expect(screen.getByTestId('route-path').textContent).toBe(`/bots/remote/${device}/cindy/session/${host}`);
+  });
+
+  it('rejects conflicting local origin before opening a dispatched task tab', async () => {
+    remoteProjectsStore.pinSessionOrigin('mac-a', 'conflict-1');
+    window.location.hash = '#/bots/cindy-default/session/bot-chat';
+
+    render(
+      <MemoryRouter initialEntries={['/bots/cindy-default/session/bot-chat']}>
+        <RouteProbe />
+        <MarkdownRenderer
+          currentSessionId="bot-chat"
+          workingDir="/workspace"
+          content="[冲突会话](cindy://session/conflict-1?device=local)"
+        />
+      </MemoryRouter>,
+      { wrapper: Tooltip.Provider },
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: '冲突会话' }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('chat.markdownRenderer.openLinkFailed'));
+    expect(getGlobalTabs()).toEqual([]);
+    expect(screen.getByTestId('route-path').textContent).toBe('/bots/cindy-default/session/bot-chat');
   });
 });

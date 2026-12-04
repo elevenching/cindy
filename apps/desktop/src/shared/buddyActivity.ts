@@ -5,6 +5,7 @@ import { hasVisibleHistoryResult } from '@cindy/maker-shared/message-window';
 export const BUDDY_ACTIVITY_ROW_PREFIX = 'activity:';
 export const BUDDY_ACTIVITY_CHECKPOINT_PREFIX = 'buddy-activity:checkpoint:';
 export const BUDDY_ACTIVITY_DECISION_PREFIX = 'buddy-activity:decision:';
+export const BUDDY_ACTIVITY_MISSING_RECEIPT_PREFIX = 'buddy-activity:missing-receipt:';
 
 /** Accept only the native dispatch operation. Other buddy tools can mention the
  * same session without having handed it any work. */

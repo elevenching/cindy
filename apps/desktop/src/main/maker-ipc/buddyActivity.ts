@@ -5,7 +5,14 @@ import { t } from '../i18n.desktop.js';
 import type { BuddyActivityCurrentReply, BuddyActivitySettleCurrentReplyArgs } from '../localDb/client/tx/types.js';
 import type { DbClient } from '../localDb/client/DbClient.js';
 import { botDelegations, botProfiles, botSessionLinks, orcaTeams, orcaWorkers, sessions } from '../localDb/schema.js';
-import { BUDDY_ACTIVITY_CHECKPOINT_PREFIX, BUDDY_ACTIVITY_DECISION_PREFIX, BUDDY_ACTIVITY_ROW_PREFIX, type BuddyActivityPhase, type BuddyActivityView } from '../../shared/buddyActivity.js';
+import {
+  BUDDY_ACTIVITY_CHECKPOINT_PREFIX,
+  BUDDY_ACTIVITY_DECISION_PREFIX,
+  BUDDY_ACTIVITY_MISSING_RECEIPT_PREFIX,
+  BUDDY_ACTIVITY_ROW_PREFIX,
+  type BuddyActivityPhase,
+  type BuddyActivityView,
+} from '../../shared/buddyActivity.js';
 import { workbenchTaskReferenceFromHref } from '../../shared/buildrWorkbenchReference.js';
 import { buildDeepLink } from '../../shared/deepLinkSchemes.js';
 import type { BotTaskCoordination } from '../../shared/botTaskCoordination.js';
@@ -357,7 +364,7 @@ async function notifyMissingReceipt(ports: ReceiptPorts, row: Row) {
   if (!await allowed()) return;
   const title = row.objective.replace(/[\\`*_{}\[\]<>!]/g, '\\$&');
   const taskLink = activityTaskLink(childId, ports.deviceId);
-  await ports.publish(detail.sessionId, 'buddy-activity:missing-receipt:' + activityKey(row),
+  await ports.publish(detail.sessionId, BUDDY_ACTIVITY_MISSING_RECEIPT_PREFIX + activityKey(row),
     t('bots.activity.missingReceiptAction').replace(/{{title}}|{{taskLink}}/g, key => key === '{{title}}' ? title : taskLink), allowed);
   await updateActivity(ports, row, { contextRefsJson: JSON.stringify({
     ...context, missingReceipt: { ...detail, actionDelivered: true },

@@ -5,7 +5,11 @@ import { isSeparateLinkActivation } from './linkInteraction';
 import { toast } from '@/lib/toast';
 
 export function GhostCardSessionLink({ element }: { element: HTMLElement }) {
-  const { openTarget, navigationMode } = useSessionLinkTarget(element.dataset.ghostSessionLink ?? element.dataset.ghostLink ?? '');
+  const { openTarget, navigationMode } = useSessionLinkTarget(
+    element.dataset.ghostSessionLink ?? element.dataset.ghostLink ?? '',
+    undefined,
+    true,
+  );
   const { t } = useTranslation();
   useEffect(() => {
     const open = (event: Event) => {
