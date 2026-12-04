@@ -33,6 +33,7 @@ import {
 } from '../../../shared/botModelChain';
 
 export interface BotCapabilities {
+  workMode?: 'agent-duplex';
   model: string;
   /** Only present when the user explicitly chose a model for this Bot. */
   modelOverride?: BotModelOverride | null;
@@ -576,6 +577,7 @@ function defaultCapabilities(
 }
 
 export interface CreateBotProfileInput {
+  workMode?: 'agent-duplex';
   creationDraftToken?: string;
   prepareInvitation?: boolean;
   /** Unsaved image bytes, validated and ingested by main on creation only. */
@@ -1054,6 +1056,7 @@ export function addBotProfile(input: CreateBotProfileInput): BotProfile {
   const capabilities = {
     ...defaults,
     ...requested,
+    ...(input.workMode ? { workMode: input.workMode } : {}),
     ...(explicitPrimary
       ? {
           ...explicitPrimary,
@@ -1128,6 +1131,7 @@ export async function addBotProfileAndWait(input: CreateBotProfileInput): Promis
     const created = normalizeDbProfile(
       await api.create({
         id: bot.id,
+        ...(input.workMode ? { workMode: input.workMode } : {}),
         name: bot.name,
         description: bot.description,
         avatar: bot.avatar,

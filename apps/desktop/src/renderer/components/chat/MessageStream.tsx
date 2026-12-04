@@ -7982,9 +7982,17 @@ function BuddyParallelStatus({ meta, createdAt }: {
     const id = setTimeout(() => setExpired(true), remaining);
     return () => clearTimeout(id);
   }, [active, createdAt]);
-  if (meta.state === 'accepted' && !expired) return t('bots.activity.phase.queued');
-  const state = active && expired ? 'interrupted' : meta.state === 'running' ? 'accepted' : meta.state;
-  return t(`newChat.sendButton.parallelStatus.${state}`);
+  let label: string;
+  if (meta.surface === 'agent-duplex') {
+    if ((active && !expired) || meta.state === 'completed') return null;
+    label = t(expired || meta.state === 'interrupted' ? 'bots.duplex.unconfirmed' : 'bots.duplex.failed');
+  } else if (meta.state === 'accepted' && !expired) {
+    label = t('bots.activity.phase.queued');
+  } else {
+    const state = active && expired ? 'interrupted' : meta.state === 'running' ? 'accepted' : meta.state;
+    label = t(`newChat.sendButton.parallelStatus.${state}`);
+  }
+  return <div className="text-xs text-[var(--text-secondary)] text-right" role="status">{label}</div>;
 }
 
 const MessageItem = memo(function MessageItem({
@@ -8147,9 +8155,7 @@ const MessageItem = memo(function MessageItem({
             replyQuote={message.replyQuote}
           />
           {message.buddyParallel && simplifiedBotConversation && (
-            <div className="text-xs text-[var(--text-secondary)] text-right" role="status">
-              <BuddyParallelStatus meta={message.buddyParallel} createdAt={message.createdAt} />
-            </div>
+            <BuddyParallelStatus meta={message.buddyParallel} createdAt={message.createdAt} />
           )}
 
           {message.usageLimitAutoResumeInfo && (

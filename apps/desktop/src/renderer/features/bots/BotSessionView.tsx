@@ -38,9 +38,13 @@ type BotSessionGate =
   | { kind: 'error'; reason: ReturnType<typeof sessionEntryFailure> };
 
 function readBotChatIdentity(bot: unknown, botId: string): BotChatIdentity {
-  const candidate = (bot ?? {}) as { name?: unknown; avatar?: unknown; avatarColor?: unknown; templateId?: unknown };
+  const candidate = (bot ?? {}) as {
+    name?: unknown; avatar?: unknown; avatarColor?: unknown; templateId?: unknown;
+    capabilities?: { workMode?: unknown };
+  };
   return {
     id: botId,
+    ...(candidate.capabilities?.workMode === 'agent-duplex' ? { workMode: 'agent-duplex' as const } : {}),
     templateId: typeof candidate.templateId === 'string' ? candidate.templateId : undefined,
     name: typeof candidate.name === 'string' ? candidate.name : '',
     avatar: typeof candidate.avatar === 'string' ? candidate.avatar : null,
@@ -115,6 +119,7 @@ function BotSessionGateView() {
   // still reach the open chat's header and composer.
   const liveProfile = useBotProfiles().find((profile) => profile.id === botId);
   const liveName = liveProfile?.name;
+  const workMode = liveProfile?.capabilities.workMode;
   const liveAvatar = liveProfile?.avatar;
   const liveAvatarColor = liveProfile?.avatarColor;
   const liveInvitationStage = liveProfile?.invitation?.stage;
@@ -125,12 +130,13 @@ function BotSessionGateView() {
       gateIdentity && liveName !== undefined
         ? {
             ...gateIdentity,
+            workMode: workMode ?? gateIdentity.workMode,
             name: liveName,
             avatar: liveAvatar ?? gateIdentity.avatar,
             avatarColor: liveAvatarColor ?? gateIdentity.avatarColor,
           }
         : gateIdentity,
-    [gateIdentity, liveName, liveAvatar, liveAvatarColor],
+    [gateIdentity, liveName, liveAvatar, liveAvatarColor, workMode],
   );
   // A read-only demoted copy offers no add-to-group entry, like its settings.
   const canonicalChat = gate.kind === 'ready' && gate.verified && gate.isCanonical && !shadowed;

@@ -12613,6 +12613,13 @@
     }
   },
   "bots": {
+    "duplex": {
+      "active": "Activities in progress: {{count}}",
+      "projectAccepted": "Project task accepted.",
+      "projectSupplementAccepted": "The project task received the follow-up.",
+      "failed": "This activity could not finish.",
+      "unconfirmed": "This activity’s result is unconfirmed."
+    },
     "activity": {
       "title": "Activity",
       "empty": "No activities yet",
@@ -12810,6 +12817,7 @@
     "close": "Close",
     "list": {
       "createMenu": "Create",
+      "createAgentBot": "New Agent Bot (full duplex)",
       "createTeammate": "New buddy",
       "joinWithLink": "Enter Invite Link…",
       "startChat": "Start the conversation",

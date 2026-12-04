@@ -2234,6 +2234,19 @@ describe('Bot canonical Session lifecycle', () => {
     expect(readProvenance(untrusted.id)).toBeUndefined();
   });
 
+  // The existing SQLite fixture verifies the immutable, opt-in mode on the same
+  // writer and readback used by the UI. A stale capabilities save cannot change it.
+  it('keeps the Agent Bot mode explicit and immutable across stored edits', async () => {
+    const duplex = await createBotProfile({ name: 'Agent mode fixture', workMode: 'agent-duplex' });
+    const ordinary = await createBotProfile({ name: 'Ordinary mode fixture', capabilities: { workMode: 'agent-duplex' } });
+    expect(duplex.capabilities.workMode).toBe('agent-duplex');
+    expect(ordinary.capabilities.workMode).toBeUndefined();
+    const edited = await updateStoredBotProfile({ id: duplex.id, name: 'Renamed Agent fixture', capabilities: { workMode: null } });
+    expect(edited.capabilities.workMode).toBe('agent-duplex');
+    const spoofed = await updateStoredBotProfile({ id: ordinary.id, capabilities: { workMode: 'agent-duplex' } });
+    expect(spoofed.capabilities.workMode).toBeUndefined();
+  });
+
   it('creates a real gallery portrait when the shared tool entry receives only a name', async () => {
     const { createBotProfile } = await import('../bots');
     const created = await createBotProfile({ name: 'Name only' });

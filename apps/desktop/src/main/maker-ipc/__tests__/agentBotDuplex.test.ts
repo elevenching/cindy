@@ -1,0 +1,222 @@
+/**
+ * Unit tier. Exercise the host's public receive/route/execute entry and model
+ * transport with deferred events. The manual parallel runner cannot test
+ * serialized classification, prepublication replacement, or correcting route
+ * ownership. A slow A plus B and A's supplement reproduces the attribution gap.
+ */
+import { describe, expect, it, vi } from 'vitest';
+import {
+  createAgentBotDuplex, readAgentBotRoute, runAgentBotModel,
+  type AgentBotDuplexPorts, type AgentBotDuplexRun, type Route,
+} from '../agentBotDuplex.js';
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>(done => { resolve = done; });
+  return { promise, resolve };
+}
+
+function harness(decisions: Map<string, Route>) {
+  const duplex = createAgentBotDuplex();
+  const timeline: string[] = [];
+  const bound = new Map<string, string>();
+  const routeLog: string[] = [];
+  const recorded = new Set<string>();
+  const runs = new Map<string, ReturnType<typeof deferred<string>>>();
+  const observed = new Map<string, ReturnType<typeof deferred<AgentBotDuplexRun>>>();
+  const publications = new Map<string, ReturnType<typeof deferred<string>>>();
+  const final = new Map<string, ReturnType<typeof deferred<string>>>();
+  let barrier: Promise<void> | undefined;
+  const port: AgentBotDuplexPorts = {
+    sessionId: 'canonical-private-chat',
+    receive: async input => {
+      if (recorded.has(input.clientId)) return 'duplicate';
+      recorded.add(input.clientId);
+      timeline.push('user:' + input.clientId);
+      return 'accepted';
+    },
+    waitUntilReady: async signal => {
+      await barrier;
+      signal.throwIfAborted();
+    },
+    async decide(input) {
+      routeLog.push(input.clientId);
+      const decision = decisions.get(input.clientId);
+      if (!decision) throw new Error('No published decision.');
+      return decision;
+    },
+    async bind(input, id) {
+      bound.set(input.clientId, id);
+    },
+    async run(batch) {
+      const key = batch.inputs.map(input => input.clientId).join('+');
+      observed.get(key)?.resolve(batch);
+      return runs.get(key)?.promise ?? key;
+    },
+    async publish(root, inputs, text) {
+      const ids = inputs.map(input => input.clientId).join('+');
+      timeline.push(`assistant:${root}:${ids}:${text}`);
+      publications.get(ids)?.resolve(text);
+    },
+    async settle(input, _root, status) {
+      final.get(input.clientId)?.resolve(status);
+    },
+    warn: vi.fn(),
+  };
+  return {
+    duplex, timeline, port, bound, routeLog,
+    barrier(time: Promise<void>) { barrier = time; },
+    send(id: string) { return duplex.submit({ clientId: id, text: 'input ' + id }, port); },
+    stage(key: string) {
+      const started = deferred<AgentBotDuplexRun>();
+      const result = deferred<string>();
+      observed.set(key, started);
+      runs.set(key, result);
+      return { started: started.promise, finish: result.resolve };
+    },
+    expectPublication(ids: string) {
+      const result = deferred<string>();
+      publications.set(ids, result);
+      return result.promise;
+    },
+    expectSettlement(id: string) {
+      const result = deferred<string>();
+      final.set(id, result);
+      return result.promise;
+    },
+  };
+}
+
+const question = { kind: 'question', goal: 'Explain a term' } as const;
+const project = { kind: 'project', goal: 'Investigate in the workspace' } as const;
+const append = (activityId: string, moveInputIds: string[] = []): Route => ({ kind: 'append', activityId, moveInputIds });
+
+describe('Agent Bot private timeline', () => {
+  it('admits five inputs while blocked, deduplicates retries, and lets a fast answer finish ahead of the project', async () => {
+    const h = harness(new Map([['A', project], ['B', question], ['C', append('A')], ['D', question], ['E', question]]));
+    const unblock = deferred<void>();
+    h.barrier(unblock.promise);
+    const a = h.stage('A');
+    const combined = h.stage('A+C');
+    const b = h.expectPublication('B');
+    const final = h.expectPublication('A+C');
+    const allRouted = deferred<void>();
+    const bind = h.port.bind;
+    h.port.bind = async (input, root) => {
+      await bind(input, root);
+      if (input.clientId === 'E') allRouted.resolve();
+    };
+    await Promise.all(['A', 'B', 'C', 'D', 'E', 'B'].map(id => h.send(id)));
+    expect(h.timeline).toEqual(['user:A', 'user:B', 'user:C', 'user:D', 'user:E']);
+    expect(h.routeLog).toEqual([]);
+    unblock.resolve();
+    await a.started;
+    expect(await b).toBe('B');
+    await allRouted.promise;
+    expect(h.bound.get('C')).toBe('A');
+    expect(h.routeLog).toEqual(['A', 'B', 'C', 'D', 'E']);
+    a.finish('stale partial');
+    const work = await combined.started;
+    expect(work.kind).toBe('project');
+    expect(work.inputs.map(input => input.text)).toEqual(['input A', 'input C']);
+    combined.finish('A and C');
+    expect(await final).toBe('A and C');
+    expect(h.timeline.filter(message => message.includes('assistant:A:'))).toEqual(['assistant:A:A+C:A and C']);
+    h.duplex.abortAll();
+  });
+
+  it('includes a durable supplement when the draft finishes before its routing decision', async () => {
+    const h = harness(new Map([['A', question], ['B', append('A')]]));
+    const first = h.stage('A');
+    const second = h.stage('A+B');
+    const classified = deferred<void>();
+    const decide = h.port.decide;
+    h.port.decide = async (input, activities, signal) => {
+      if (input.clientId === 'B') await classified.promise;
+      return decide(input, activities, signal);
+    };
+    const answer = h.expectPublication('A+B');
+    await h.send('A');
+    await first.started;
+    await h.send('B');
+    first.finish('stale draft');
+    classified.resolve();
+    await second.started;
+    second.finish('one combined answer');
+    await answer;
+    expect(h.timeline).toEqual(['user:A', 'user:B', 'assistant:A:A+B:one combined answer']);
+    h.duplex.abortAll();
+  });
+
+  it('publishes a later addition independently without changing the already published reply', async () => {
+    const h = harness(new Map([['A', question], ['B', append('A')]]));
+    const first = h.expectPublication('A');
+    const second = h.stage('B');
+    const last = h.expectPublication('B');
+    await h.send('A');
+    await first;
+    await h.send('B');
+    expect((await second.started).conclusion).toBe('A');
+    second.finish('follow-up');
+    await last;
+    expect(h.timeline).toEqual(['user:A', 'assistant:A:A:A', 'user:B', 'assistant:A:B:follow-up']);
+    h.duplex.abortAll();
+  });
+
+  it('moves incorrectly routed in-flight content before publishing a combined answer', async () => {
+    const h = harness(new Map([['A', question], ['B', question], ['C', append('A', ['B'])]]));
+    const a = h.stage('A');
+    const b = h.stage('B');
+    const correction = h.stage('A+B+C');
+    const result = h.expectPublication('A+B+C');
+    await h.send('A');
+    await h.send('B');
+    await Promise.all([a.started, b.started]);
+    const bound = deferred<void>();
+    const bind = h.port.bind;
+    h.port.bind = async (input, root) => {
+      await bind(input, root);
+      if (input.clientId === 'B' && root === 'A') bound.resolve();
+    };
+    await h.send('C');
+    await bound.promise;
+    a.finish('old A');
+    b.finish('old B');
+    await correction.started;
+    correction.finish('corrected');
+    await result;
+    expect(h.timeline.filter(message => message.startsWith('assistant:'))).toEqual(['assistant:A:A+B+C:corrected']);
+    h.duplex.abortAll();
+  });
+
+  it('marks an unconfirmed input as failed so the next input can still complete', async () => {
+    const h = harness(new Map([['B', question]]));
+    const failure = h.expectSettlement('A');
+    const answer = h.expectPublication('B');
+    await h.send('A');
+    await h.send('B');
+    expect(await failure).toBe('failed');
+    expect(await answer).toBe('B');
+    h.duplex.abortAll();
+  });
+
+  it('reports a complete model result only after the terminal event and rejects a tool request from the discriminator', async () => {
+    const opened = deferred<Parameters<Parameters<typeof runAgentBotModel>[0]>[0]>();
+    const reply = runAgentBotModel(async host => {
+      opened.resolve(host);
+      return { id: 'model', resumed: false, close: async () => {}, call: async () => {} };
+    }, 'classify', new AbortController().signal);
+    const published = vi.fn();
+    void reply.then(published);
+    const host = await opened.promise;
+    await expect(host.invoke('dispatch_project', {})).rejects.toThrow('discriminator has no tools');
+    host.emit({ type: 'text', data: 'unpublished working note' });
+    host.emit({ type: 'tool_started' });
+    host.emit({ type: 'text', data: '{"kind":' });
+    expect(published).not.toHaveBeenCalled();
+    host.emit({ type: 'text', data: '"question","goal":"terms"}' });
+    host.emit({ type: 'turn_end', data: { status: 'completed' } });
+    expect(readAgentBotRoute(await reply, [])).toEqual({ kind: 'question', goal: 'terms' });
+    expect(() => readAgentBotRoute('{"kind":"append","activityId":"foreign"}', [])).toThrow(/available activity/);
+  });
+});

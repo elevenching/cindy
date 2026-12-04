@@ -1,3 +1,4 @@
+import { AgentBotDuplexStatus } from '../bots/AgentBotDuplexStatus';
 import { isSameAcpModelRoute } from '@cindy/maker-shared/model-route';
 import { useInCompanionSplitPane, useSplitPaneFocus } from '@/features/cc-agent/splitPaneFocus';
 import { useProjectInfo } from './hooks/useProjectInfo';
@@ -1028,6 +1029,7 @@ function CCAgentSessionContent({
   const { sessionId: paramSessionId } = useParams<{ sessionId: string }>();
   const sessionId = sessionIdProp ?? paramSessionId;
   const botChatIdentity = resolveBotChatIdentity(botIdentity, sessionId);
+  const duplexBot = botChatIdentity?.canonicalChat && botChatIdentity.workMode === 'agent-duplex';
   const localCreationPreview = useSyncExternalStore(sessionsStore.subscribe, () => sessionsStore.getCreationPreview(sessionId));
   const remoteCreationPreview = useSyncExternalStore(remoteProjectsStore.subscribe, () =>
     remoteProjectsStore.getCreationPreview(sessionId));
@@ -5095,9 +5097,9 @@ function CCAgentSessionContent({
       if (sessionHandoffPreparing) return false;
       if (cindyMakeInputLocked) return false;
       if (creationFailed) return false;
-      if (opts?.parallelBuddy) {
+      if (duplexBot || opts?.parallelBuddy) {
         if (!sessionId || !botChatIdentity?.canonicalChat || remoteDeviceId || session?.remoteHostId ||
-          session?.agentDeviceId || files?.length || mentions?.length || opts.slashCommandRanges?.length) {
+          session?.agentDeviceId || files?.length || mentions?.length || opts?.slashCommandRanges?.length) {
           toast.error(t('newChat.sendButton.parallelInputUnsupported'));
           return false;
         }
@@ -5625,6 +5627,7 @@ function CCAgentSessionContent({
       sessionHandoffPreparing,
       cindyMakeInputLocked,
       botChatIdentity,
+      duplexBot,
       awaitingSessionCreation,
       composerDraftKey,
       sessionDraftKey,
@@ -7723,6 +7726,10 @@ function CCAgentSessionContent({
                   <SessionProjectSettingsDialog key={session.id} session={session}
                     onClose={() => setProjectSettingsOpen(false)} />
                 )}
+                {duplexBot && sessionId && botChatIdentity && viewVisible && (
+                  <AgentBotDuplexStatus key={sessionId} sessionId={sessionId}
+                    botId={botChatIdentity.id} messages={timelineMessages} />
+                )}
                 <ChatInput
                   onOpenProjectSettings={(projectInfo?.settingsVersion ?? 0) >= 6 && session?.workspaceKind === 'project' &&
                     !isSharedTaskPeer(session.deviceLinkDeviceId ?? '')
@@ -7747,7 +7754,7 @@ function CCAgentSessionContent({
                   showBuddyNewHint={botChatIdentity?.canonicalChat === true}
                   buddy={botChatIdentity ?? undefined}
                   onSend={handleSend}
-                  allowParallelBuddy={Boolean(botChatIdentity?.canonicalChat && !remoteDeviceId &&
+                  allowParallelBuddy={Boolean(!duplexBot && botChatIdentity?.canonicalChat && !remoteDeviceId &&
                     !session?.remoteHostId && !session?.agentDeviceId)}
                   onComposerTyping={handleComposerTyping}
                   onBeforeVoiceInputStart={handleBeforeVoiceInputStart}

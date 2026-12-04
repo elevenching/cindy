@@ -12566,6 +12566,13 @@
     }
   },
   "bots": {
+    "duplex": {
+      "active": "{{count}} 項活動進行中",
+      "projectAccepted": "專案工作已受理。",
+      "projectSupplementAccepted": "補充指令已交給原專案工作。",
+      "failed": "這項活動未能完成。",
+      "unconfirmed": "暫時無法確認這項活動的結果。"
+    },
     "activity": {
       "title": "活動",
       "empty": "尚無活動",
@@ -12761,6 +12768,7 @@
     "close": "關閉",
     "list": {
       "createMenu": "新增",
+      "createAgentBot": "新建 Agent Bot（全雙工模式）",
       "createTeammate": "新增夥伴",
       "joinWithLink": "輸入邀請連結…",
       "startChat": "開始對話",

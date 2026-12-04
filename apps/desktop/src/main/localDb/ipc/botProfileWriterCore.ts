@@ -246,6 +246,10 @@ export function createBotProfileWriter<T>(ports: BotProfileWriterPorts<T>) {
     // Progress is main-owned; callers can request an invitation, never supply its result.
     delete persistedCapabilities.invitation;
     delete persistedCapabilities.templateId;
+    delete persistedCapabilities.workMode;
+    if (!restored && !templateId && body.workMode === 'agent-duplex') {
+      persistedCapabilities.workMode = 'agent-duplex';
+    }
     delete persistedCapabilities.cloudAvatarFallback;
     if (restored?.avatarFallback === true) persistedCapabilities.cloudAvatarFallback = true;
     if (templateId) persistedCapabilities.templateId = templateId;
@@ -446,6 +450,8 @@ export function createBotProfileWriter<T>(ports: BotProfileWriterPorts<T>) {
     const retainedTemplate = typeof previous.templateId === 'string' ? previous.templateId
       : isBotTemplatePresetId(restored?.templateId) ? restored.templateId
         : inferBotTemplatePresetId(version?.identitySource ?? '');
+    if (previous.workMode === 'agent-duplex') nextConfig.workMode = previous.workMode;
+    else delete nextConfig.workMode;
     if (retainedTemplate) nextConfig.templateId = retainedTemplate;
     else delete nextConfig.templateId;
     // Keep preparation checkpoints outside caller-editable capabilities. Dropping the record also

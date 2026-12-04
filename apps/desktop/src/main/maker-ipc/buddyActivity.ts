@@ -99,6 +99,7 @@ function toView(row: Row, pending: (sessionId: string) => boolean): BuddyActivit
       : ctx.checkpoint?.interrupted ? t('bots.activity.checkpointInterrupted') : row.resultSummary,
     sessionId: row.childSessionId,
     workbenchUrl: ctx.workbenchUrl ?? null,
+    ...(ctx.parallelReplyToClientId ? { requestClientId: ctx.parallelReplyToClientId } : {}),
     revision: row.runSequence,
   };
 }

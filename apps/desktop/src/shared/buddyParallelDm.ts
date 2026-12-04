@@ -6,6 +6,8 @@ export interface ParallelBuddyInput {
 
 export interface ParallelBuddyMeta {
   rootId: string;
+  surface?: 'agent-duplex';
+  inputIds?: string[];
   state: 'accepted' | 'running' | 'completed' | 'failed' | 'interrupted';
 }
 

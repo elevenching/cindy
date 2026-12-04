@@ -12566,6 +12566,13 @@
     }
   },
   "bots": {
+    "duplex": {
+      "active": "進行中のアクティビティ：{{count}} 件",
+      "projectAccepted": "プロジェクトのタスクが受理されました。",
+      "projectSupplementAccepted": "追加の指示を同じプロジェクトのタスクに送りました。",
+      "failed": "このアクティビティを完了できませんでした。",
+      "unconfirmed": "このアクティビティの結果は未確認です。"
+    },
     "activity": {
       "title": "アクティビティ",
       "empty": "アクティビティはまだありません",
@@ -12761,6 +12768,7 @@
     "close": "閉じる",
     "list": {
       "createMenu": "新規作成",
+      "createAgentBot": "Agent Botを新規作成（全二重モード）",
       "createTeammate": "仲間を作成",
       "joinWithLink": "招待リンクを入力…",
       "startChat": "会話を始める",

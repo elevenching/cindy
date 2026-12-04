@@ -116,6 +116,7 @@ export type BuddyActivityPhase =
 
 export interface BuddyActivityView {
   id: string;
+  requestClientId?: string;
   title: string;
   phase: BuddyActivityPhase;
   progress: string | null;

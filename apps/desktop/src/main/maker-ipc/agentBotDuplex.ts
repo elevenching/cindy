@@ -1,0 +1,296 @@
+import { setTimeout as delay } from 'node:timers/promises';
+import type { HostToolRun, LocalAgentRuntime } from '../local-agent/server.js';
+import type { ParallelBuddyInput } from '../../shared/buddyParallelDm.js';
+
+export type ActivityKind = 'question' | 'project';
+type Input = ParallelBuddyInput;
+
+export interface ActivitySummary {
+  id: string;
+  kind: ActivityKind;
+  goal: string;
+  pendingInputs: Array<{ id: string; text: string }>;
+  conclusion?: string;
+}
+
+export type Route =
+  | { kind: ActivityKind; goal: string }
+  | { kind: 'append'; activityId: string; moveInputIds: string[] };
+
+export function readAgentBotRoute(text: string, candidates: readonly ActivitySummary[]): Route {
+  const source = text.trim();
+  const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(source);
+  const raw: unknown = JSON.parse(fenced?.[1] ?? source);
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Invalid Agent Bot decision.');
+  const route = raw as Record<string, unknown>;
+  if (route.kind === 'question' || route.kind === 'project') {
+    if (typeof route.goal !== 'string' || !route.goal.trim() || route.goal.length > 240) {
+      throw new Error('Invalid Agent Bot activity goal.');
+    }
+    return { kind: route.kind, goal: route.goal.trim() };
+  }
+  if (route.kind === 'append' && typeof route.activityId === 'string' &&
+      candidates.some(activity => activity.id === route.activityId)) {
+    const moves = route.moveInputIds ?? [];
+    if (!Array.isArray(moves) || moves.length > 8 || !moves.every(id => typeof id === 'string')) {
+      throw new Error('Invalid Agent Bot routing correction.');
+    }
+    return { kind: 'append', activityId: route.activityId, moveInputIds: [...new Set(moves)] };
+  }
+  throw new Error('Agent Bot decision did not name an available activity.');
+}
+
+interface RoutedInput {
+  input: Input;
+  ports: AgentBotDuplexPorts;
+  movedInputIds?: string[];
+}
+
+interface Activity extends ActivitySummary {
+  inputs: RoutedInput[];
+  running: boolean;
+  sealed: boolean;
+  version: number;
+  toolStarted: boolean;
+  project?: { activityId: string; sessionId: string; inputIds: string[] };
+}
+
+export interface AgentBotDuplexRun {
+  rootId: string;
+  kind: ActivityKind;
+  goal: string;
+  inputs: Input[];
+  movedInputIds: string[];
+  conclusion?: string;
+  project?: { activityId: string; sessionId: string; inputIds: string[] };
+  recordProject(project: NonNullable<AgentBotDuplexRun['project']>): void;
+  markToolStarted(): void;
+}
+
+export interface AgentBotDuplexPorts {
+  sessionId: string;
+  receive(input: Input): Promise<'accepted' | 'duplicate'>;
+  waitUntilReady(signal: AbortSignal): Promise<void>;
+  decide(input: Input, activities: readonly ActivitySummary[], signal: AbortSignal): Promise<Route>;
+  bind(input: Input, rootId: string): Promise<void>;
+  run(batch: AgentBotDuplexRun, signal: AbortSignal): Promise<string>;
+  publish(rootId: string, inputs: Input[], text: string): Promise<void>;
+  settle(input: Input, rootId: string, result: 'completed' | 'failed' | 'interrupted'): Promise<void>;
+  warn(): void;
+}
+
+interface Chat {
+  admission: Promise<void>;
+  routing: Promise<void>;
+  controller: AbortController;
+  activities: Map<string, Activity>;
+  running: number;
+}
+
+const MAX_ACTIVE = 4;
+const MAX_RECENT = 12;
+
+function summaries(chat: Chat): ActivitySummary[] {
+  const active = [...chat.activities.values()].filter(activity => activity.running || activity.inputs.length > 0);
+  const recent = [...chat.activities.values()].filter(activity => !activity.running && !activity.inputs.length).slice(-MAX_RECENT);
+  return [...active, ...recent].map(activity => ({
+    id: activity.id, kind: activity.kind, goal: activity.goal,
+    pendingInputs: activity.sealed || activity.toolStarted ? [] : activity.inputs.slice(0, 8).map(({ input }) => ({
+      id: input.clientId, text: input.text.slice(0, 800),
+    })),
+    conclusion: activity.conclusion,
+  }));
+}
+
+/** Main-process routing and execution belong to the private chat, not to a renderer. */
+export function createAgentBotDuplex() {
+  const chats = new Map<string, Chat>();
+
+  const pump = (chat: Chat) => {
+    for (const activity of chat.activities.values()) {
+      if (chat.controller.signal.aborted || chat.running >= MAX_ACTIVE) return;
+      if (activity.running || !activity.inputs.length) continue;
+      activity.running = true;
+      chat.running++;
+      void execute(chat, activity).finally(() => {
+        activity.running = false;
+        chat.running--;
+        const idle = [...chat.activities.values()].filter(value => !value.running && !value.inputs.length);
+        for (const value of idle.slice(0, Math.max(0, idle.length - MAX_RECENT))) chat.activities.delete(value.id);
+        pump(chat);
+      }).catch(activity.inputs[0]?.ports.warn ?? (() => {}));
+    }
+  };
+
+  async function execute(chat: Chat, activity: Activity) {
+    while (activity.inputs.length && !chat.controller.signal.aborted) {
+      const batch = activity.inputs.slice();
+      const { ports } = batch[batch.length - 1]!;
+      const inputs = batch.map(({ input }) => input);
+      const version = activity.version;
+      activity.toolStarted = false;
+      let result: 'completed' | 'failed' | 'interrupted' = 'failed';
+      try {
+        await ports.waitUntilReady(chat.controller.signal);
+        if (activity.version !== version) continue;
+        const text = await ports.run({
+          rootId: activity.id, kind: activity.kind, goal: activity.goal, inputs,
+          movedInputIds: batch.flatMap(entry => entry.movedInputIds ?? []),
+          conclusion: activity.conclusion, project: activity.project,
+          recordProject: project => { activity.project = project; },
+          markToolStarted: () => {
+            chat.controller.signal.throwIfAborted();
+            if (activity.version !== version || activity.sealed) throw new Error('The Agent Bot draft changed.');
+            activity.toolStarted = true;
+          },
+        }, chat.controller.signal);
+        // Inputs already in the timeline get a routing decision before the draft
+        // can seal. Waiting on a snapshot of routing never waits for another model's answer.
+        let routing: Promise<void>;
+        do {
+          routing = chat.routing;
+          await routing;
+          chat.controller.signal.throwIfAborted();
+        } while (routing !== chat.routing);
+        // Append and sealing are synchronous decisions in the same host event loop.
+        // An earlier append invalidates a draft, including an already returned model result.
+        if (activity.version !== version) continue;
+        if (!text.trim()) throw new Error('The Agent Bot activity returned no result.');
+        activity.sealed = true;
+        await ports.publish(activity.id, inputs, text);
+        activity.conclusion = text.slice(0, 1200);
+        result = 'completed';
+      } catch {
+        if (activity.version !== version && !activity.sealed && !chat.controller.signal.aborted) continue;
+        result = chat.controller.signal.aborted ? 'interrupted' : 'failed';
+      }
+      const settled = new Set(inputs.map(input => input.clientId));
+      activity.inputs = activity.inputs.filter(({ input }) => !settled.has(input.clientId));
+      for (const { input, ports: source } of batch) await source.settle(input, activity.id, result).catch(source.warn);
+      activity.sealed = false;
+    }
+  }
+
+  async function route(chat: Chat, input: Input, ports: AgentBotDuplexPorts) {
+    let boundRoot = input.clientId;
+    try {
+      const { signal } = chat.controller;
+      await ports.waitUntilReady(signal);
+      const decision = await ports.decide(input, summaries(chat), signal);
+      await ports.waitUntilReady(signal);
+      signal.throwIfAborted();
+      const existing = decision.kind === 'append' ? chat.activities.get(decision.activityId) : undefined;
+      if (decision.kind === 'append' && !existing) throw new Error('The selected activity is no longer available.');
+      const target = existing ?? (decision.kind !== 'append' ? {
+        id: input.clientId, kind: decision.kind, goal: decision.goal,
+        inputs: [], pendingInputs: [], running: false, sealed: false, version: 0, toolStarted: false,
+      } satisfies Activity : undefined);
+      if (!target) throw new Error('The Agent Bot target is unavailable.');
+      await ports.bind(input, target.id);
+      boundRoot = target.id;
+      signal.throwIfAborted();
+      const movedInputIds: string[] = [];
+      if (decision.kind === 'append') {
+        const moves = new Set(decision.moveInputIds);
+        for (const activity of chat.activities.values()) {
+          if (activity === target || activity.sealed || activity.toolStarted || activity.project) continue;
+          const movable = activity.inputs.filter(({ input: source }) => moves.has(source.clientId));
+          for (const entry of movable) {
+            // Invalidate the draft before the durable write can yield.
+            activity.inputs = activity.inputs.filter(value => value !== entry);
+            activity.version++;
+            try {
+              await entry.ports.bind(entry.input, target.id);
+              target.inputs.push(entry);
+              movedInputIds.push(entry.input.clientId);
+              if (!target.sealed) target.version++;
+            } catch {
+              activity.inputs.unshift(entry);
+              throw new Error('Could not update the Agent Bot input binding.');
+            }
+          }
+        }
+      }
+      if (!target.sealed) target.version++;
+      target.inputs.push({ input, ports, movedInputIds });
+      chat.activities.set(target.id, target);
+      pump(chat);
+    } catch {
+      await ports.settle(input, boundRoot, chat.controller.signal.aborted ? 'interrupted' : 'failed').catch(ports.warn);
+      pump(chat);
+    }
+  }
+
+  return {
+    async submit(input: Input, ports: AgentBotDuplexPorts) {
+      let chat = chats.get(ports.sessionId);
+      if (!chat) {
+        chat = { admission: Promise.resolve(), routing: Promise.resolve(), activities: new Map(),
+          controller: new AbortController(), running: 0 };
+        chats.set(ports.sessionId, chat);
+      }
+      const scope = chat;
+      const admission = scope.admission.then(async () => {
+        scope.controller.signal.throwIfAborted();
+        if (await ports.receive(input) === 'duplicate') return;
+        scope.routing = scope.routing.then(() => route(scope, input, ports)).catch(ports.warn);
+      });
+      scope.admission = admission.catch(() => {});
+      await admission;
+    },
+    abortAll() {
+      for (const chat of chats.values()) chat.controller.abort();
+      chats.clear();
+    },
+  };
+}
+
+export async function runAgentBotModel(
+  open: (host: HostToolRun) => Promise<LocalAgentRuntime>,
+  prompt: string,
+  signal: AbortSignal,
+  invoke?: HostToolRun['invoke'],
+): Promise<string> {
+  const stop = AbortSignal.any([signal, AbortSignal.timeout(180_000)]);
+  stop.throwIfAborted();
+  let runtime: LocalAgentRuntime | undefined;
+  let text = '';
+  let ended = false;
+  let settle!: (value: boolean) => void;
+  const terminal = new Promise<boolean>(resolve => { settle = resolve; });
+  const abort = () => settle(false);
+  stop.addEventListener('abort', abort, { once: true });
+  try {
+    runtime = await open({
+      signal: stop,
+      emit: event => {
+        if (ended || !event || typeof event !== 'object' || stop.aborted) return;
+        const { type, data } = event as { type?: string; data?: unknown };
+        if (type === 'tool_started') text = '';
+        if (type === 'text' && typeof data === 'string') text = (text + data).slice(0, 192_000);
+        if (type === 'turn_end') {
+          ended = true;
+          settle((data as { status?: string } | null)?.status === 'completed');
+        }
+      },
+      invoke: invoke ?? (() => Promise.reject(new Error('The Agent Bot discriminator has no tools.'))),
+    });
+    stop.throwIfAborted();
+    void runtime.call('send', { parts: [{ type: 'text', text: prompt }] }).catch(() => settle(false));
+    if (!await terminal) throw new Error('Agent Bot model did not finish.');
+    stop.throwIfAborted();
+    return text.trim();
+  } finally {
+    stop.removeEventListener('abort', abort);
+    await runtime?.close();
+  }
+}
+
+export async function waitForAgentBotBarrier(isBlocked: () => boolean, signal: AbortSignal) {
+  const timeout = Date.now() + 180_000;
+  while (isBlocked()) {
+    if (Date.now() >= timeout) throw new Error('Agent Bot system wait timed out.');
+    await delay(250, undefined, { signal, ref: false });
+  }
+  signal.throwIfAborted();
+}

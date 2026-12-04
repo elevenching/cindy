@@ -12566,6 +12566,13 @@
     }
   },
   "bots": {
+    "duplex": {
+      "active": "진행 중인 활동: {{count}}개",
+      "projectAccepted": "프로젝트 작업이 접수되었습니다.",
+      "projectSupplementAccepted": "추가 지시를 기존 프로젝트 작업에 전달했습니다.",
+      "failed": "이 활동을 완료하지 못했습니다.",
+      "unconfirmed": "이 활동의 결과를 확인하지 못했습니다."
+    },
     "activity": {
       "title": "활동",
       "empty": "아직 활동이 없습니다",
@@ -12761,6 +12768,7 @@
     "close": "닫기",
     "list": {
       "createMenu": "새로 만들기",
+      "createAgentBot": "새 Agent Bot (전이중 모드)",
       "createTeammate": "새 동반자",
       "joinWithLink": "초대 링크 입력…",
       "startChat": "대화 시작하기",

@@ -38,6 +38,7 @@ export interface BotChatIdentity {
   avatarColor?: string | null;
   /** Only the teammate's own canonical private chat (not channel routes or read-only history) can start a group. */
   canonicalChat?: boolean;
+  workMode?: 'agent-duplex';
 }
 
 function useOpenBotSettings() {

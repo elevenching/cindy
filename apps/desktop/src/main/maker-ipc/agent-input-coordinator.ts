@@ -2351,6 +2351,12 @@ export class AgentInputCoordinator {
     );
   }
 
+  isAgentBotSystemWait(sessionId: string): boolean {
+    const state = this.states.get(sessionId);
+    return state?.activeTurn?.controlKind === 'compact' || Boolean(state?.pendingCompacts.length)
+      || this.deps.hasPendingCredentialSwitch?.(sessionId) === true;
+  }
+
   hasPendingQueuedWork(sessionId: string): boolean {
     const state = this.getState(sessionId);
     return state.pendingQueue.length > 0 || state.pendingCompacts.length > 0;

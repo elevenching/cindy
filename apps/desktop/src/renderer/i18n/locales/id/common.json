@@ -12608,6 +12608,13 @@
     }
   },
   "bots": {
+    "duplex": {
+      "active": "Aktivitas berjalan: {{count}}",
+      "projectAccepted": "Tugas proyek diterima.",
+      "projectSupplementAccepted": "Tugas proyek menerima pesan lanjutan.",
+      "failed": "Aktivitas ini tidak dapat diselesaikan.",
+      "unconfirmed": "Hasil aktivitas ini belum terkonfirmasi."
+    },
     "rosterLoadFailed": "Tidak dapat membaca daftar buddy",
     "rosterReload": "Baca ulang buddy",
     "avatarStatus": {
@@ -12805,6 +12812,7 @@
     "close": "Tutup",
     "list": {
       "createMenu": "Buat",
+      "createAgentBot": "Agent Bot baru (dupleks penuh)",
       "createTeammate": "Rekan baru",
       "joinWithLink": "Masukkan tautan undangan…",
       "startChat": "Mulai obrolan",

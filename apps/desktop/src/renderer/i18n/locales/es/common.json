@@ -12708,6 +12708,13 @@
     }
   },
   "bots": {
+    "duplex": {
+      "active": "Actividades en curso: {{count}}",
+      "projectAccepted": "Tarea de proyecto aceptada.",
+      "projectSupplementAccepted": "La tarea de proyecto recibió el mensaje de seguimiento.",
+      "failed": "No se pudo completar esta actividad.",
+      "unconfirmed": "El resultado de esta actividad no se ha confirmado."
+    },
     "activity": {
       "title": "Actividad",
       "empty": "Aún no hay actividad",
@@ -12907,6 +12914,7 @@
     "close": "Cerrar",
     "list": {
       "createMenu": "Crear",
+      "createAgentBot": "Nuevo Agent Bot (dúplex completo)",
       "createTeammate": "Nuevo amigo",
       "joinWithLink": "Ingresa el enlace de invitación…",
       "startChat": "Iniciar la conversación",

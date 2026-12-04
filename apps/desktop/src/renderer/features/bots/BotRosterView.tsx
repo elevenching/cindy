@@ -25,6 +25,8 @@ let providerSetupDraft: {
 } | null = null;
 
 interface BotRosterViewProps {
+  workMode?: 'agent-duplex';
+  onChooseAgentBot?: () => void;
   onCreated?: (bot: BotProfile) => void;
   onClose?: () => void;
   restoreFocus?: () => void;
@@ -32,7 +34,9 @@ interface BotRosterViewProps {
 }
 
 /** A name creates a usable profile; identity and working habits develop in its own chat. */
-export function BotRosterView({ onCreated, onClose, restoreFocus, inline = false }: BotRosterViewProps = {}) {
+export function BotRosterView({
+  onCreated, onClose, restoreFocus, inline = false, workMode, onChooseAgentBot,
+}: BotRosterViewProps = {}) {
   const { t } = useTranslation();
   const { dataOwnerId } = useAuth();
   const navigate = useNavigate();
@@ -77,7 +81,7 @@ export function BotRosterView({ onCreated, onClose, restoreFocus, inline = false
     try {
       const bot = await addBotProfileAndWait({ name: name.trim(), description: '',
         ...(modelOverride ? { capabilities: { ...modelOverride[0], modelChain: modelOverride, modelChainOverride: modelOverride } } : {}),
-        avatarImageBase64: portrait.split(',')[1], prepareInvitation: true });
+        avatarImageBase64: portrait.split(',')[1], workMode, prepareInvitation: !workMode });
       if (!alive.current) return;
       if (onCreated) onCreated(bot); else navigate(`/bots/${bot.id}`);
       onClose?.();
@@ -89,7 +93,7 @@ export function BotRosterView({ onCreated, onClose, restoreFocus, inline = false
       if (alive.current) setCreating(false);
     }
   };
-  const title = t(importing ? 'bots.import.title' : 'bots.guided.title');
+  const title = t(importing ? 'bots.import.title' : workMode ? 'bots.list.createAgentBot' : 'bots.guided.title');
   const content = (
     <>
       <div className="mb-8 flex shrink-0 items-center justify-between gap-4">
@@ -139,7 +143,10 @@ export function BotRosterView({ onCreated, onClose, restoreFocus, inline = false
           <p role="alert" className="mt-4 text-13 text-[var(--text-danger)]">{duplicate ? t('bots.guided.duplicateName') : error}</p>
         )}
         <div className="mt-8 flex justify-between gap-3">
-          <Button variant="secondary" size="lg" type="button" disabled={creating} onClick={() => setImporting(true)}>{t('bots.import.entry')}</Button>
+          <div className="flex flex-wrap gap-2">
+            {!workMode && <Button variant="secondary" size="lg" type="button" disabled={creating} onClick={() => setImporting(true)}>{t('bots.import.entry')}</Button>}
+            {onChooseAgentBot && <Button variant="secondary" size="lg" type="button" disabled={creating} onClick={onChooseAgentBot}>{t('bots.list.createAgentBot')}</Button>}
+          </div>
           <Button
             variant="cta"
             size="lg"

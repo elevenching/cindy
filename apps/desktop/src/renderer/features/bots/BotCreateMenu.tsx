@@ -16,7 +16,7 @@ export function BotCreateMenu({ variant, label }: {
 }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
-  const [dialog, setDialog] = useState<'bot' | 'group' | 'join' | null>(null);
+  const [dialog, setDialog] = useState<'bot' | 'agent-bot' | 'group' | 'join' | null>(null);
   const trigger = useRef<HTMLButtonElement>(null);
 
   return (
@@ -54,6 +54,10 @@ export function BotCreateMenu({ variant, label }: {
               <Bot size={14} className="mr-2" />
               {t('bots.list.createTeammate')}
             </DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => setDialog('agent-bot')}>
+              <Bot size={14} className="mr-2" />
+              {t('bots.list.createAgentBot')}
+            </DropdownMenuItem>
             <DropdownMenuItem onSelect={() => setDialog('group')}>
               <Users size={14} className="mr-2" />
               {t('bots.groupChat.create.title')}
@@ -68,8 +72,11 @@ export function BotCreateMenu({ variant, label }: {
           </DropdownMenuContent>
         </DropdownMenu>
       )}
-      {dialog === 'bot' ? (
+      {dialog === 'bot' || dialog === 'agent-bot' ? (
         <BotRosterView
+          key={dialog}
+          workMode={dialog === 'agent-bot' ? 'agent-duplex' : undefined}
+          onChooseAgentBot={label && dialog === 'bot' ? () => setDialog('agent-bot') : undefined}
           restoreFocus={() => trigger.current?.focus()}
           onClose={() => setDialog(null)}
         />

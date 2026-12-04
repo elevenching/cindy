@@ -893,6 +893,7 @@ async function readProfile(
       ? config.skills.filter((item): item is string => typeof item === 'string')
       : [],
     capabilities: {
+      ...(config.workMode === 'agent-duplex' ? { workMode: 'agent-duplex' as const } : {}),
       model:
         primaryModelRoute?.model ??
         (typeof config.model === 'string' ? config.model : 'claude-sonnet-4-6'),
@@ -1874,7 +1875,7 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
   ipcMain.handle('local-db:bots:create', async (event, raw: unknown) => {
     assertTrustedAppRendererEvent(event);
     const body = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
-    if (body.prepareInvitation === true) {
+    if (body.prepareInvitation === true || body.workMode === 'agent-duplex') {
       const owner = captureBotOperationOwner();
       const capabilities = body.capabilities && typeof body.capabilities === 'object' && !Array.isArray(body.capabilities)
         ? body.capabilities as Record<string, unknown> : {};
