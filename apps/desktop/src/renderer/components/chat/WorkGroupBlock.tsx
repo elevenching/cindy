@@ -261,74 +261,73 @@ function ThinkingActivityRow({ activity, node, hideExcerpt = false }: {
     return () => observer.disconnect();
   }, [activity.content, expanded, hasExplicitLineBreak, hideExcerpt]);
 
+  const header = (
+    <button
+      type="button"
+      data-live-work-activity="thinking"
+      data-message-client-id={activity.key}
+      data-work-thinking-expandable={canExpand ? 'true' : 'false'}
+      data-scroll-disclosure-header=""
+      disabled={!canExpand}
+      aria-expanded={canExpand ? expanded : undefined}
+      onClick={() => setExpanded((value) => !value)}
+      className={cn(
+        'work-step-button flex w-full min-w-0 gap-1.5 px-2 py-0.5 text-left outline-none',
+        ACTIVITY_ROW_RADIUS_CLASS,
+        expanded && !hideExcerpt ? 'items-start' : 'items-center',
+        canExpand
+          ? [
+              'group cursor-pointer select-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
+              ACTIVITY_ROW_COLOR_TRANSITION_CLASS,
+              ACTIVITY_ROW_HOVER_SURFACE_CLASS,
+            ]
+          : 'cursor-default',
+      )}
+    >
+      <span className="work-step-text">
+        <span
+          ref={textRef}
+          className={cn(
+            'work-step-label min-w-0 text-14',
+            hideExcerpt ? 'text-[var(--text-tertiary)]' : 'italic text-[var(--thinking-body-text)]',
+            expanded ? 'whitespace-pre-wrap break-words' : 'truncate',
+          )}
+          title={expanded || hideExcerpt ? undefined : activity.content}
+        >
+          {hideExcerpt ? t('chat.teammateProcess.thought') : <ThinkingText content={expanded ? rawContent : activity.content} />}
+        </span>
+        {node?.live && !hideExcerpt && (
+          <WorkStepSheen>
+            <span className={cn(
+              'work-step-label min-w-0 text-14 italic',
+              expanded ? 'whitespace-pre-wrap break-words' : 'truncate',
+            )}>
+              <ThinkingSheenText content={expanded ? rawContent : activity.content} />
+            </span>
+          </WorkStepSheen>
+        )}
+      </span>
+      {canExpand && (
+        <span aria-hidden="true" className={WORK_STEP_CHEVRON_CLASS}>
+          <ChevronRight
+            size={13}
+            className={cn(CHAT_CHEVRON_TRANSITION_CLASS, expanded && 'rotate-90')}
+          />
+        </span>
+      )}
+    </button>
+  );
   return (
     <WorkStepFrame node={node}>
-      <button
-        type="button"
-        data-live-work-activity="thinking"
-        data-message-client-id={activity.key}
-        data-work-thinking-expandable={canExpand ? 'true' : 'false'}
-        data-scroll-disclosure-header=""
-        disabled={!canExpand}
-        aria-expanded={canExpand ? expanded : undefined}
-        onClick={() => setExpanded((value) => !value)}
-        className={cn(
-          'work-step-button flex w-full min-w-0 gap-1.5 px-2 py-0.5 text-left outline-none',
-          ACTIVITY_ROW_RADIUS_CLASS,
-          expanded && !hideExcerpt ? 'items-start' : 'items-center',
-          canExpand
-            ? [
-                'group cursor-pointer select-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
-                ACTIVITY_ROW_COLOR_TRANSITION_CLASS,
-                ACTIVITY_ROW_HOVER_SURFACE_CLASS,
-              ]
-            : 'cursor-default',
-        )}
-      >
-        <span className="work-step-text">
-          <span
-            ref={textRef}
-            className={cn(
-              'work-step-label min-w-0 text-14',
-              hideExcerpt ? 'text-[var(--text-tertiary)]' : 'italic text-[var(--thinking-body-text)]',
-              expanded ? 'whitespace-pre-wrap break-words' : 'truncate',
-            )}
-            title={expanded || hideExcerpt ? undefined : activity.content}
-          >
-            {hideExcerpt ? t('chat.teammateProcess.thought') : <ThinkingText content={expanded ? rawContent : activity.content} />}
-          </span>
-          {node?.live && !hideExcerpt && (
-            <WorkStepSheen>
-              <span className={cn(
-                'work-step-label min-w-0 text-14 italic',
-                expanded ? 'whitespace-pre-wrap break-words' : 'truncate',
-              )}>
-                <ThinkingSheenText content={expanded ? rawContent : activity.content} />
-              </span>
-            </WorkStepSheen>
-          )}
-        </span>
-        {canExpand && (
-          <span aria-hidden="true" className={WORK_STEP_CHEVRON_CLASS}>
-            <ChevronRight
-              size={13}
-              className={cn(CHAT_CHEVRON_TRANSITION_CLASS, expanded && 'rotate-90')}
-            />
-          </span>
-        )}
-      </button>
-    </WorkStepFrame>
-  );
-  if (!hideExcerpt) return header;
-  return (
-    <div className="min-w-0">
       {header}
-      <Collapse open={expanded}>
-        <div className="ml-7 py-1 whitespace-pre-wrap break-words select-text text-14 text-[var(--thinking-body-text)]">
-          <ThinkingText content={rawContent} />
-        </div>
-      </Collapse>
-    </div>
+      {hideExcerpt && (
+        <Collapse open={expanded}>
+          <div className="ml-7 py-1 whitespace-pre-wrap break-words select-text text-14 text-[var(--thinking-body-text)]">
+            <ThinkingText content={rawContent} />
+          </div>
+        </Collapse>
+      )}
+    </WorkStepFrame>
   );
 }
 
