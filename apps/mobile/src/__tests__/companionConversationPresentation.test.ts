@@ -1,4 +1,6 @@
 import { redactMessageRowForSharedGuest } from '../../../desktop/src/main/device-link/sharedTaskMessageOrigin';
+import { HistoryViewController, historyWorkSummaries, projectHistoryView } from '@cindy/maker-shared/message-window';
+import { buildMobileHistoryRenderItems } from '../session/mobileHistoryRender';
 import { HISTORY_GAP_SPLIT_MS } from '@cindy/maker-shared/history-gap';
 import { expect, it } from 'vitest';
 import { buildMobileMessageRenderItems } from '../session/messageRenderModel';
@@ -116,6 +118,29 @@ it('keeps live work and completed process details reachable like Desktop', () =>
   expect(complete.filter(item => item.type === 'message').map(item => item.message.body)).toEqual(['Help', 'Answer']);
   expect(JSON.stringify(complete)).toContain('Public progress');
   expect(base[1].content).toBe('Public progress');
+});
+// Unit regression through the phone's real history renderer: one deferred tool
+// must keep the preceding narration inside the same completed journal.
+it('preserves the completed journal and reply order as history details load', async () => {
+  const source = [...base, row('a4', 'assistant', 'Answer', { turnCompleted: true })];
+  const view = new HistoryViewController<RemoteMessage>({
+    page: async () => ({ version: 1, items: projectHistoryView(source, false, true), hasMore: false, nextCursor: null }),
+    details: async () => ({ version: 1, messages: base.slice(2), hasMore: false, nextCursor: null }),
+    expanded: async () => undefined,
+  });
+  await view.refresh();
+  const project = () => companionProcessItems(buildMobileHistoryRenderItems({
+    view, snapshot: view.getSnapshot(), messages: [], streaming: false, sessionId: 'chat',
+  }), false);
+  const before = project();
+  const work = historyWorkSummaries(view.getSnapshot().items)[0]!;
+  await view.loadDetails(work);
+  const after = project();
+  expect(before.map(item => item.type)).toEqual(['message', 'work_group', 'message']);
+  expect(after.map(item => item.key)).toEqual(before.map(item => item.key));
+  expect(after.flatMap(item => item.type === 'message' ? [item.message.body] : [])).toEqual(['Help', 'Answer']);
+  expect(JSON.stringify(after[1])).toContain('technical details');
+  expect(JSON.stringify(after[1])).toContain('Public progress');
 });
 it('keeps a provider final reply visible while streaming and after tool/history updates', () => {
   const answer = row('a1', 'assistant', 'Visible first reply', { assistantPhase: 'final_answer', isStreaming: true });

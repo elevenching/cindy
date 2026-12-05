@@ -352,6 +352,8 @@ export function renderItemStartMs(item: RenderItem): number | null {
     return Number.isFinite(ms) ? ms : null;
   }
   if (item.type === 'work_group') {
+    // Settled history keeps the same interval while its details load.
+    if (item.deferred && !item.isStreaming && item.startedAtMs !== undefined) return item.startedAtMs;
     for (const child of item.children) {
       const childMs = renderItemStartMs(child);
       if (childMs !== null) return childMs;
@@ -407,6 +409,9 @@ export function renderItemEndMs(item: RenderItem): number | null {
     return startMs === null ? item.resultTsMs : Math.max(startMs, item.resultTsMs);
   }
   if (item.type === 'work_group') {
+    if (item.deferred && !item.isStreaming && item.startedAtMs !== undefined && item.durationMs !== undefined) {
+      return item.startedAtMs + item.durationMs;
+    }
     // 全量取 max,不是"最后一个 child":children 按**发起**时刻排列,并行的 Agent/Task 乱序完成时
     // 真正的结束时刻可能落在更靠前的 child 上(先发起、更晚 settle)。取最后一个会低估组的结束
     // 时间,于是空洞判定的锚点变小、把本来连续的 turn 误判成空洞切开 —— 与本函数 tool_segment

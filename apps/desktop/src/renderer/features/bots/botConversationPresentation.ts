@@ -89,8 +89,10 @@ function hasAttachments(message: ChatMessage): boolean {
 }
 
 function expandWorkGroups(items: readonly RenderItem[]): RenderItem[] {
+  // The history placeholder still separates prose before its tool rows load.
   return items.flatMap((item): RenderItem[] =>
-    item.type === 'work_group' ? expandWorkGroups(item.children) : [item]);
+    item.type === 'work_group' && (item.children.length > 0 || !item.deferred)
+      ? expandWorkGroups(item.children) : [item]);
 }
 
 /** Remove private prose and empty placeholders before grouping, so lifting

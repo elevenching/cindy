@@ -10,7 +10,8 @@ vi.mock('react-i18next', async (importOriginal) => ({
   ...await importOriginal<typeof import('react-i18next')>(),
   useTranslation: () => ({ t: (key: string) => key }),
 }));
-vi.mock('@/components/chat/AgentActionRow', () => ({
+vi.mock('@/components/chat/AgentActionRow', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/components/chat/AgentActionRow')>(),
   AgentActionRow: (props: { toolResult?: string }) =>
     createElement('div', { 'data-testid': 'tool-result' }, props.toolResult),
 }));
@@ -24,7 +25,8 @@ vi.mock('@/lib/agent-actions/workActivityProjection', async (importOriginal) => 
   return { ...actual, projectWorkActivities: vi.fn(actual.projectWorkActivities) };
 });
 
-import { HistoryViewController, projectHistoryView } from '@cindy/maker-shared/message-window';
+import { HistoryViewController, mapHistoryViewMessages, projectHistoryView } from '@cindy/maker-shared/message-window';
+import { botProcessItems } from '@/features/bots/botConversationPresentation';
 import { buildMessageStreamRenderProjection, WorkGroupRenderItemView, snapRenderWindowStartIdx, RENDER_WINDOW_INITIAL_ITEMS } from '@/components/chat/MessageStream';
 import { WorkGroupBlock } from '@/components/chat/WorkGroupBlock';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
@@ -183,6 +185,58 @@ describe('remote running work preview', () => {
       view.setActive(false);
     }
   });
+  // Unit regression: one unmarked progress message before a deferred tool could
+  // escape the fold until the tool loaded. The real disclosure then remounted closed.
+  it('keeps a completed teammate disclosure in place and open when its tool details arrive', async () => {
+    const row = (id: number, role: HistoryChatMessage['role'], content: string): HistoryChatMessage => ({
+      id: String(id), clientId: `c${id}`, role, content,
+      createdAt: new Date(Date.UTC(2026, 9, 30) + id * 1000).toISOString(),
+    });
+    const input = { file_path: '/project/a.ts' };
+    const tool = { ...row(3, 'tool_use', ''), toolUseId: 'read', toolName: 'Read', toolInput: input };
+    const result = { ...row(4, 'tool_result', 'Technical details'), toolUseId: 'read' };
+    const rows = [row(1, 'user', 'Work'), row(2, 'assistant', 'Checking the build'),
+      { ...tool, content: { toolName: 'Read', toolUseId: 'read', input } }, result,
+      { ...row(5, 'assistant', 'Done'), turnCompleted: true, agentMeta: { turnCompleted: true } }];
+    const items = mapHistoryViewMessages(projectHistoryView(rows, false, true),
+      messages => messages.map(message => typeof message.content === 'string' ? { ...message, content: message.content } : tool));
+    const view = new HistoryViewController<HistoryChatMessage>({
+      page: async () => ({ version: 1, items, hasMore: false, nextCursor: null }),
+      details: async () => ({ version: 1, messages: [tool, result], hasMore: false, nextCursor: null }),
+      expanded: async () => undefined,
+    });
+    await view.refresh();
+    function TeammateStream() {
+      const snapshot = useSyncExternalStore(view.subscribe, view.getSnapshot);
+      const projection = buildMessageStreamRenderProjection({
+        historyView: view, historySnapshot: snapshot, historyLiveMessages: [], isSessionStreaming: false,
+        generatedFilesItemCache: new Map(), buildRaw: () => ({ items: [], singleResultMap: new Map() }),
+      });
+      return botProcessItems(projection.items, false).map(item => item.type === 'work_group'
+        ? <WorkGroupRenderItemView key={item.key} item={item} context={context} compact={false} />
+        : <div key={item.key}>{item.type === 'message' ? item.message.content : null}</div>);
+    }
+    const mounted = render(<TeammateStream />, { wrapper: ChatProviders });
+    const header = () => mounted.container.querySelector('[data-teammate-process] > button')!;
+    try {
+      const before = header();
+      expect(screen.queryByText('Checking the build')).toBeNull();
+      const elapsed = before.textContent;
+      expect(elapsed).toBe('chat.teammateProcess.took');
+      expect(screen.getByText('Done')).toBeTruthy();
+      await act(async () => { fireEvent.click(before); });
+      expect(screen.getByTitle('chat.agentActionRow.verb.read a.ts')).toBeTruthy();
+      expect(header()).toBe(before);
+      expect(before.textContent).toBe(elapsed);
+      expect(before.getAttribute('aria-expanded')).toBe('true');
+      expect(before.closest('[data-teammate-process]')?.contains(screen.getByText('Checking the build'))).toBe(true);
+      expect(screen.getByText('Done')).toBeTruthy();
+    } finally {
+      mounted.unmount();
+      view.setActive(false);
+    }
+  });
+
   // Unit regression for the retain/release history contract introduced by #8066.
   // Existing preview coverage uses ordinary work groups, not the teammate journal.
   // One completed remote work range must release its Host detail interest on both

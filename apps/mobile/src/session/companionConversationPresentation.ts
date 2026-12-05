@@ -56,8 +56,10 @@ export function companionTimeGroupRows(
   return rows;
 }
 
+// The history placeholder still separates prose before its tool rows load.
 const expandWorkGroups = (items: readonly MobileMessageRenderItem[]): MobileMessageRenderItem[] =>
-  items.flatMap(item => item.type === 'work_group' ? expandWorkGroups(item.children) : [item]);
+  items.flatMap(item => item.type === 'work_group' && (item.children.length > 0 || !item.deferred)
+    ? expandWorkGroups(item.children) : [item]);
 
 function isPrivateCheckpoint(message: { source: { agentMeta?: unknown } }): boolean {
   const meta = message.source.agentMeta as { botPrivateReply?: boolean; replyToClientId?: string } | undefined;
