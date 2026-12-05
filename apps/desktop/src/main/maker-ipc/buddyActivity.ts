@@ -210,7 +210,9 @@ interface Ports {
   dispatchWasAccepted?(sessionId: string): Promise<boolean>;
   readInputReceipt?(sessionId: string, clientId: string): Promise<string | undefined>;
   send(input: { sessionId: string; message: string; clientId: string; coordination?: BotTaskCoordination; reuseExecution?: boolean }): Promise<SendResult>;
-  publish(sessionId: string, clientId: string, message: string, stillNeeded?: () => boolean | Promise<boolean>, replyToClientId?: string): Promise<void>;
+  publish(sessionId: string, clientId: string, message: string,
+    stillNeeded?: () => boolean | Promise<boolean>, replyToClientId?: string,
+    duplexSources?: { rootId: string; inputIds: string[] }): Promise<void>;
   closeout?(input: { sessionId: string; parentSessionId: string; finishedReportAt: number; botId: string }): void;
 }
 
@@ -385,11 +387,16 @@ function matchesCurrentReply(
 
 async function deliverResult(ports: ReceiptPorts, row: Row) {
   if (row.completionDeliveredAt) return activityResult(row, ports.pending);
-  const { publication, finishedReportAt, parallelReplyToClientId } = readContext(row);
+  const { publication, finishedReportAt, parallelReplyToClientId, duplex } = readContext(row);
   if (!publication || !await canonicalMatches(ports, row, publication.sessionId))
     return fail('NOT_FOUND', 'The intended recipient of this result is unavailable.');
-  await ports.publish(publication.sessionId, resultClientId(row), publication.text,
-    () => canonicalMatches(ports, row, publication.sessionId), parallelReplyToClientId);
+  const verifiedRecipient = () => canonicalMatches(ports, row, publication.sessionId);
+  if (duplex) {
+    await ports.publish(publication.sessionId, resultClientId(row), publication.text,
+      verifiedRecipient, parallelReplyToClientId, { rootId: duplex.rootId, inputIds: duplex.inputIds });
+  } else {
+    await ports.publish(publication.sessionId, resultClientId(row), publication.text, verifiedRecipient, parallelReplyToClientId);
+  }
   const delivered = await updateActivity(ports, row, { completionDeliveredAt: Date.now() });
   if (delivered.childSessionId && delivered.parentSessionId && finishedReportAt !== undefined) {
     ports.closeout?.({ sessionId: delivered.childSessionId, parentSessionId: delivered.parentSessionId,

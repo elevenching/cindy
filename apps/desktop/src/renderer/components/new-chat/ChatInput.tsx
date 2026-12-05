@@ -281,6 +281,8 @@ import {
 import { upgradePastedPathsToChips, type PendingPathRange } from './pathPaste';
 import {
   composerDocIsEmpty,
+  composerDocIsMultiline,
+  compactRestoredComposerParagraphs,
   isSmartComposerDraftMultiline,
 } from './composerDocState';
 import { canUseLocalAttachmentPicker } from './localAttachmentPicker';
@@ -1860,7 +1862,11 @@ export function ChatInput({
   // Every restored draft drops retired capability atoms while preserving its content.
   const normalizeRestoredComposerDraft = (
     draftText: JSONContent | null | undefined,
-  ): JSONContent | null => draftText ? normalizeComposerDocumentJSON(draftText) : null;
+  ): JSONContent | null => {
+    if (!draftText) return null;
+    const normalized = normalizeComposerDocumentJSON(draftText);
+    return duplexInbox ? compactRestoredComposerParagraphs(normalized) : normalized;
+  };
   const tRef = useRef(t);
   tRef.current = t;
   // 长文本粘贴 chip 的点击编辑目标。保存时用 nodePos + originalText 双重校验，
@@ -3175,6 +3181,13 @@ export function ChatInput({
     },
     // Tick state on every update so triggerState below recomputes.
     onUpdate: ({ editor: ed, transaction }) => {
+      if (duplexInbox && !ed.view.composing && !isRestoringRef.current
+        && composerDocIsEmpty(ed.state.doc) && composerDocIsMultiline(ed.state.doc)) {
+        const emptyDraft = ed.state.doc;
+        queueMicrotask(() => {
+          if (!ed.isDestroyed && ed.state.doc === emptyDraft && !ed.view.composing) ed.commands.clearContent();
+        });
+      }
       const syntheticRangeEnd = syntheticAtRangeEndRef.current;
       if (syntheticRangeEnd !== null && transaction.docChanged) {
         syntheticAtRangeEndRef.current = transaction.mapping.map(syntheticRangeEnd, 1);
@@ -3299,7 +3312,13 @@ export function ChatInput({
       // 方向键移动光标也要跟随（例如 ↓ 把光标从可见区移到 doc 末尾）
       scheduleCaretScroll(ed);
     },
-    onBlur: () => {
+    onBlur: ({ editor: ed }) => {
+      if (duplexInbox && !ed.isDestroyed && !ed.view.composing) {
+        const document = ed.getJSON();
+        const compact = compactRestoredComposerParagraphs(document);
+        if (JSON.stringify(document) !== JSON.stringify(compact)) ed.commands.setContent(compact);
+        scheduleCaretScroll(ed);
+      }
       draftSaveSchedulerRef.current?.flush();
       // Focus left the editor. Spec F1/F2 require the palette to close on
       // blur. We defer by a microtask so mouse-click selections on the
@@ -4479,6 +4498,7 @@ export function ChatInput({
           isRestoringRef.current = true;
           try {
             editor.commands.setContent(normalizeRestoredComposerDraft(draftDocument));
+            if (duplexInbox) scheduleCaretScroll(editor);
           } finally {
             isRestoringRef.current = false;
           }
@@ -4546,6 +4566,7 @@ export function ChatInput({
       } finally {
         isRestoringRef.current = false;
       }
+      if (duplexInbox) scheduleCaretScroll(editor);
       editorStorageKeyRef.current = storageKey;
       storageKeyForDraftRef.current = storageKey;
       editorDataOwnerRef.current = dataOwnerAtTransition;
@@ -9598,7 +9619,7 @@ export function ChatInput({
   });
   // 推荐 overlay 的可见判据:开关开启 + 有推荐词 + 输入框空 + 无附件/浏览器评论/语音草稿 + 输入框未锁定。
   // composerMutationLocked 涵盖 disabled、sendDispatchInFlight、当前输入框所属语音及远程只读/锁定状态。
-  const showRecommendationOverlay = shouldShowComposerPromptRecommendation({
+  const showRecommendationOverlay = !duplexInbox && shouldShowComposerPromptRecommendation({
     ...recommendationComposerState,
     prompt: recommendedPrompt,
   });

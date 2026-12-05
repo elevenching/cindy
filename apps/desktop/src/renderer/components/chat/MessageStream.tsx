@@ -8357,6 +8357,7 @@ const MessageItem = memo(function MessageItem({
             createdAt={message.createdAt}
             messageClientId={message.clientId}
             replyToClientId={message.replyToClientId}
+            agentBotReplySourceIds={message.buddyParallel?.surface === 'agent-duplex' ? message.buddyParallel.inputIds : undefined}
             agentKind={agentKind}
             remoteHostId={remoteHostId}
             forkBlocked={assistantForkBlocked}

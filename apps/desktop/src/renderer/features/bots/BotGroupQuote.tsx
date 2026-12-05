@@ -71,10 +71,12 @@ export function BotGroupQuoteBlock({
   display,
   onLocate,
   align = 'left',
+  compact = false,
 }: {
   display: BotGroupQuoteDisplay;
   onLocate?: () => void;
   align?: 'left' | 'right';
+  compact?: boolean;
 }) {
   const { t } = useTranslation();
   const pendingJump = useRef<number | undefined>(undefined);
@@ -84,7 +86,7 @@ export function BotGroupQuoteBlock({
   const body = (
     <>
       <span aria-hidden className="w-0.5 shrink-0 self-stretch bg-[var(--msg-blockquote-border)]" />
-      <QuoteLines display={display} compact={false} />
+      <QuoteLines display={display} compact={compact} />
     </>
   );
   const frame = cn(

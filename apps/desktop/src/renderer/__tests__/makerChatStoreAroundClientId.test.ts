@@ -107,6 +107,20 @@ describe('makerChatStore loadAroundMessageClientId', () => {
     ]);
   });
 
+  // Unit tier: the persisted assistant row used to lose both sources on history hydration.
+  it('loads the ordered sources of a published Agent Bot reply', async () => {
+    vi.mocked(aroundMessagesByClientIdFor).mockResolvedValueOnce([
+      serverMessage({ clientId: 'merged-answer', role: 'assistant', content: 'Both results',
+        agentMeta: { turnCompleted: true, replyToClientId: 'a',
+          buddyParallel: { rootId: 'a', state: 'completed', surface: 'agent-duplex', inputIds: ['a', 'b'] } } }),
+    ]);
+
+    const answer = await makerChatStore.loadAroundMessageClientId(SID, 'merged-answer', { radius: 10 });
+    expect(answer).toMatchObject({
+      content: 'Both results', replyToClientId: 'a', buddyParallel: { surface: 'agent-duplex', inputIds: ['a', 'b'] },
+    });
+  });
+
   it.each([true, false])('keeps a redacted group delivery visible without sealing private progress (running=%s)', async (running) => {
     const rows = [
       serverMessage({ clientId: 'progress-before', role: 'assistant', content: 'Working before' }),

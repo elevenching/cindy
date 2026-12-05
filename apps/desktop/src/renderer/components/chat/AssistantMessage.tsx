@@ -211,6 +211,7 @@ interface AssistantMessageProps {
   messageClientId?: string;
   /** The owner message this reply answers; shown above the bubble when the setting is on. */
   replyToClientId?: string;
+  agentBotReplySourceIds?: readonly string[];
   /** Owning agent kind — gates Fork icon visibility via capabilities,
    *  same scheme as UserMessage. */
   agentKind?: RendererAgentKind | 'acp';
@@ -268,6 +269,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   createdAt,
   messageClientId,
   replyToClientId,
+  agentBotReplySourceIds,
   agentKind,
   remoteHostId,
   forkBlocked,
@@ -427,7 +429,7 @@ export const AssistantMessage = memo(function AssistantMessage({
         className={botBubble ? cn(CHAT_BUBBLE_COLUMN_CLASS, hasRichAnswer(content) ? 'w-full' : 'w-fit') : undefined}
       >
         {botBubble && botQuote && messageClientId ? (
-          <BotChatReplyTarget message={{ clientId: messageClientId, replyToClientId }} context={botQuote} />
+          <BotChatReplyTarget message={{ clientId: messageClientId, replyToClientId }} agentBotReplySourceIds={agentBotReplySourceIds} context={botQuote} />
         ) : null}
         {failedSamplingAttempt && <FailedSamplingNotice />}
         <div data-selection-quote-body="" className="contents">

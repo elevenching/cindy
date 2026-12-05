@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import {
   composerDocIsEmpty,
+  compactRestoredComposerParagraphs,
   composerDocIsMultiline,
   docContainsAtomChip,
   docContainsStructuredList,
@@ -224,4 +225,21 @@ describe('composerDocState', () => {
       }),
     ).toBe(true);
   });
+});
+
+// Unit via the production normalization shared by restore and blur. Empty
+// edges should collapse, but a meaningful multiline draft must survive.
+it('removes blank edges, preserving interior line breaks and inline atoms', () => {
+  const blank = { type: 'paragraph' };
+  const content = [
+    { type: 'paragraph', content: [{ type: 'hardBreak' }, { type: 'text', text: 'first line' }] },
+    blank,
+    { type: 'paragraph', content: [{ type: 'mentionChip' }, { type: 'hardBreak' }] },
+  ];
+  expect(compactRestoredComposerParagraphs({ type: 'doc', content: [blank, ...content, blank] }).content).toEqual([
+    { type: 'paragraph', content: [{ type: 'text', text: 'first line' }] },
+    blank,
+    { type: 'paragraph', content: [{ type: 'mentionChip' }] },
+  ]);
+  expect(compactRestoredComposerParagraphs({ type: 'doc', content: [blank, blank, blank] }).content).toEqual([blank]);
 });

@@ -70,6 +70,7 @@ export function BotModelChainEditor({
   settingsRows,
   hostModelGroups,
   closeOnGroupSelect,
+  composer,
 }: {
   'data-setting-id'?: string;
   value: BotModelRoute[];
@@ -100,6 +101,7 @@ export function BotModelChainEditor({
    */
   hostModelGroups?: ModelGroupsConfig;
   closeOnGroupSelect?: boolean;
+  composer?: { runtime?: BotModelRoute; appliedGroupId?: string; dense?: boolean };
 }) {
   const { t } = useBotTranslation();
   const catalog = useDeviceProviders(deviceId);
@@ -331,27 +333,41 @@ export function BotModelChainEditor({
   };
   // 选择框最窄 200px(MODEL_FIELD_MIN_WIDTH_CLASS)：和改回默认挤不下时换到下一行，不被压窄。
   const picker = (route: BotModelRoute, index: number, wrapperClassName = cn('flex-[1_1_200px]', MODEL_FIELD_MIN_WIDTH_CLASS)) => {
-    const routeIsPluginEngine = route.harness === 'acp' && !!route.providerId;
+    const activeGroup = groupsConfig.routes.find(group => group.id === route.modelGroup);
+    const shown = activeGroup && composer?.appliedGroupId === activeGroup.id && composer.runtime ? composer.runtime : route;
+    const routeIsPluginEngine = shown.harness === 'acp' && !!shown.providerId;
+    const engine = routeIsPluginEngine ? pluginEngineChoices.find(choice => choice.providerId === shown.providerId) : undefined;
     const showPluginEngines = pluginEnginesAllowed
       && (pluginEngineChoices.length > 0 || pluginEngineDevices.length > 0 || routeIsPluginEngine);
     return (
       <div className={wrapperClassName}>
         <ModelRouteSelector
-          purpose="task-config"
+          purpose={composer ? 'chat' : 'task-config'}
           disabled={disabled}
           deviceId={deviceId}
           agentDeviceId={routeIsPluginEngine ? undefined : route.agentDeviceId}
           sshRemote={remote && !deviceId}
           hostOnly={localOnly}
           placeholder={placeholder}
-          vendorKey={vendorFor(route.harness)}
-          modelId={route.model}
-          effort={route.effort}
-          currentProviderId={routeIsPluginEngine ? null : route.providerId}
+          vendorKey={vendorFor(shown.harness)}
+          modelId={shown.model}
+          effort={shown.effort}
+          currentProviderId={routeIsPluginEngine ? null : shown.providerId}
           checkSavedSource={!!route.model && !remote && !deviceId && !route.agentDeviceId && !routeIsPluginEngine && !route.modelGroup}
-          agentIdentity={route.model ? { vendorKey: vendorFor(route.harness), state: 'current' } : undefined}
-          triggerVariant="field"
-          popoverSide="bottom"
+          agentIdentity={shown.model ? { vendorKey: vendorFor(shown.harness), state: 'current' } : undefined}
+          triggerVariant={composer ? 'toolbar' : 'field'}
+          useMorphPopover={!!composer}
+          actualRoute={!!composer}
+          dense={composer?.dense}
+          pluginEngineSession={composer && engine && shown.providerId ? {
+            providerId: shown.providerId, engine, engineName: engine.name,
+            modelId: shown.model, effort: shown.effort,
+            onSelectModel: (model, effort) => replace(index, {
+              harness: 'acp', providerId: shown.providerId, model, effort: effort ?? '', modelGroup: undefined,
+            }),
+            onSelectEffort: effort => replace(index, { effort }),
+          } : undefined}
+          popoverSide={composer ? 'top' : 'bottom'}
           ariaContext={t('bots.modelChain.routeLabel', { index: index + 1 })}
           excludeSubscriptionDirect={remote && !deviceId}
           excludeChatBridgedCodex={remote && !deviceId}
@@ -410,6 +426,13 @@ export function BotModelChainEditor({
               active: route.modelGroup && groupsConfig.routes.some((item) => item.id === route.modelGroup)
                 ? { type: 'route' as const, id: route.modelGroup }
                 : null,
+              ...(composer && activeGroup && shown.model && shown.providerId ? {
+                managedMeta: {
+                  selection: { type: 'route' as const, id: activeGroup.id },
+                  routeName: activeGroup.name,
+                  autoSwitch: activeGroup.autoSwitch !== false,
+                },
+              } : {}),
               closeOnSelect: closeOnGroupSelect,
               onSelect: (selection: ModelGroupSelection) => { void pickGroup(index, selection); },
               // 合并整个供应商的路由像一个供应商列出来，选其中的模型 = 记下这个模型，由路由决定每次用哪个成员(SSH 不合并跨机供应商路由)。
@@ -426,7 +449,7 @@ export function BotModelChainEditor({
             },
           } : {})}
           unknownModelLabel={(model) => t('bots.modelUnavailable', { model })}
-          unknownModelDescription={t('settings.auxiliaryModels.unavailable')}
+          unknownModelDescription={composer && activeGroup ? undefined : t('settings.auxiliaryModels.unavailable')}
         />
         {deviceId && !routeIsPluginEngine && !route.agentDeviceId && route.providerId
           ? (() => {
@@ -449,6 +472,8 @@ export function BotModelChainEditor({
   };
   const primaryRoute =
     routes[0] ?? { harness: 'pi' as const, model: '', providerId: null, effort: '', fastMode: false };
+
+  if (composer) return picker(primaryRoute, 0, 'min-w-0 max-w-full');
 
   if (layout === 'settings' && settingsRows) {
     return (

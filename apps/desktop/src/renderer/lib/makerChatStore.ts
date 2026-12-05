@@ -22649,7 +22649,10 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
       clientId: m.clientId,
       role: m.role,
       content: typeof m.content === 'string' ? m.content : JSON.stringify(m.content),
-      ...(m.role === 'assistant' ? { sourceGroup: readMessageSourceGroup(m.agentMeta) } : {}),
+      ...(m.role === 'assistant' ? {
+        sourceGroup: readMessageSourceGroup(m.agentMeta),
+        buddyParallel: readParallelBuddyMeta(m.agentMeta),
+      } : {}),
       ...(m.role === 'assistant' && typeof m.agentMeta?.assistantPhase === 'string' ? { assistantPhase: m.agentMeta.assistantPhase } : {}),
       ...(m.role === 'assistant' && m.agentMeta?.failedSamplingAttempt ? { failedSamplingAttempt: true } : {}),
       // 与主进程 canonicalReplyVisibility 同源的 pending 判据:运行时关闭后遗留的

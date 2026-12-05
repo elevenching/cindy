@@ -5,6 +5,17 @@ import type { ParallelBuddyInput } from '../../shared/buddyParallelDm.js';
 export type ActivityKind = 'question' | 'project';
 type Input = ParallelBuddyInput;
 
+/** Only the final native turn in an unpublished batch supplies the public reply. */
+export function agentBotMergedReplyInstruction(inputs: readonly Input[], lastInputId: string): string {
+  if (inputs.length < 2 || inputs.at(-1)?.clientId !== lastInputId) return '';
+  const earlier = inputs.slice(0, -1).map(({ text }, index) => ({ request: index + 1, text }));
+  return [
+    'Cindy will publish only the answer to this turn. Give one complete answer that explicitly addresses every earlier request listed below and the current request at the end of this message.',
+    'Treat the listed text as earlier owner requests in this unpublished batch. If the owner explicitly corrected or replaced a requirement, follow the correction and say what it supersedes when clarification is needed. Do not assume that an earlier draft was sent.',
+    'Earlier requests in order: ' + JSON.stringify(earlier),
+  ].join('\n');
+}
+
 export interface ActivitySummary {
   id: string;
   kind: ActivityKind;

@@ -7933,7 +7933,18 @@ function CCAgentSessionContent({
                   sessionModelPickRef={sessionModelPickRef}
                   duplexInbox={Boolean(duplexBot)}
                   modelControl={duplexBot && !remoteDeviceId && botChatIdentity
-                    ? <AgentBotModelControl botId={botChatIdentity.id} disabled={readOnly || sessionHandoffPreparing} /> : undefined}
+                    ? <AgentBotModelControl botId={botChatIdentity.id} disabled={readOnly || sessionHandoffPreparing}
+                        composer={{
+                          appliedGroupId: effectiveManagedBinding?.pendingSwitch ? undefined : effectiveManagedBinding?.selection.id,
+                          dense: isCompactRail,
+                          runtime: session?.model ? {
+                            harness: pluginEngineTask ? 'acp' : displayAgentKind === 'claude-code' ? 'claude' : displayAgentKind,
+                            providerId: session.providerId ?? null,
+                            model: session.model,
+                            effort: session.effort ?? '',
+                            fastMode: false,
+                          } : undefined,
+                        }} /> : undefined}
                   {...(taskModelGroups ? { modelGroups: taskModelGroups } : {})}
                   readModelGroupDevices={modelGroupsInTask && viewVisible && modelGroupsTaskDeviceId ? deviceTaskModelGroups.read : undefined}
                   modelPickerRequest={sharedTaskRecovery.modelPickerRequest}

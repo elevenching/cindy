@@ -681,8 +681,10 @@ it('supervises the newest complete Agent Bot goal in isolation, including after 
   const f = fixture();
   const schedule = vi.fn();
   const sends = new Map<string, string>();
+  const publish = vi.fn(f.ports.publish);
   const ports = {
     ...f.ports,
+    publish,
     scheduleDuplexReview: schedule,
     sendDuplexContinuation: async ({ childSessionId, clientId, message }: {
       childSessionId: string; clientId: string; message: string;
@@ -733,6 +735,8 @@ it('supervises the newest complete Agent Bot goal in isolation, including after 
   expect(await restart.settleDuplexReview(latest, { action: 'publish', text: 'A, B, and C verified' }, ports)).toBe(true);
   expect(await restart.settleDuplexReview(latest, { action: 'publish', text: 'Duplicate' }, ports)).toBe(false);
   expect([...f.chat.values()]).toEqual([{ sessionId: 'lead', message: 'A, B, and C verified' }]);
+  expect(publish).toHaveBeenCalledExactlyOnceWith('lead', `buddy-activity:result:${initial.id}`,
+    'A, B, and C verified', expect.any(Function), 'A', { rootId: 'A', inputIds: ['A', 'B', 'C'] });
 });
 
 it('keeps a missing receipt in its own activity and stops automatic continuation at the native decision', async () => {

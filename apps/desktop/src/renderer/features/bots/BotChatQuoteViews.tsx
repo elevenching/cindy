@@ -29,10 +29,26 @@ function isOwnerMessage(message: ChatMessage | undefined): message is ChatMessag
  * Only with the setting on, only when that message is loaded here; nothing for older replies
  * that never recorded it.
  */
-export function BotChatReplyTarget({ message, context }: {
+export function BotChatReplyTarget({ message, context, agentBotReplySourceIds }: {
   message: Pick<ChatMessage, 'clientId' | 'replyToClientId'>;
+  agentBotReplySourceIds?: readonly string[];
   context: BotChatQuoteValue;
 }) {
+  if (agentBotReplySourceIds?.length) {
+    const quotes = [...new Set(agentBotReplySourceIds)].flatMap(target => {
+      const original = context.getMessage(target);
+      const quote = isOwnerMessage(original) ? botReplyQuoteFor(original) : undefined;
+      return quote ? [{ target, display: botReplyQuoteDisplay(quote, original, context.names) }] : [];
+    });
+    if (!quotes.length) return null;
+    return <div className="mb-1.5 flex min-w-0 max-w-full flex-col">
+      {quotes.map(({ target, display }) => (
+        <div key={target} data-bot-reply-target={target} className="min-w-0">
+          <BotGroupQuoteBlock display={display} compact={quotes.length > 1} onLocate={() => context.locate(target)} />
+        </div>
+      ))}
+    </div>;
+  }
   const target = message.replyToClientId;
   if (!target || (!context.showReplyTargets && !target.startsWith('buddy-parallel:'))) return null;
   const original = context.getMessage(target);

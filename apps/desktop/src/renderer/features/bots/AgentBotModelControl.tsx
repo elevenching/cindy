@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useSyncExternalStore, type ComponentProps } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from '@/lib/toast';
 import { BotModelChainEditor } from './BotModelChainEditor';
@@ -11,7 +11,11 @@ import {
   modelSelectionPatch,
 } from './botModelChainPatch';
 
-export function AgentBotModelControl({ botId, disabled }: { botId: string; disabled?: boolean }) {
+export function AgentBotModelControl({ botId, disabled, composer }: {
+  botId: string;
+  disabled?: boolean;
+  composer?: ComponentProps<typeof BotModelChainEditor>['composer'];
+}) {
   const { t } = useTranslation();
   const bot = useBotProfiles().find(profile => profile.id === botId);
   useSyncExternalStore(subscribeBotGlobalModel, () => JSON.stringify(getEffectiveBotModelChain()));
@@ -31,7 +35,7 @@ export function AgentBotModelControl({ botId, disabled }: { botId: string; disab
   }), [t]);
   useEffect(() => () => queue.dispose(), [queue]);
   if (!bot) return null;
-  return <BotModelChainEditor localOnly disabled={disabled} closeOnGroupSelect
+  return <BotModelChainEditor localOnly disabled={disabled} closeOnGroupSelect composer={composer}
     value={displayedModelChain(bot.capabilities, getEffectiveBotModelChain()).slice(0, 1)}
     onChange={routes => queue.enqueue(botId, routes.slice(0, 1))}
     onRestoreDefault={bot.capabilities.modelChainOverride === null ? undefined : () => queue.enqueue(botId, null)} />;

@@ -7,6 +7,7 @@
  * 只含折叠粘贴 chip 的草稿整段 replaceWith 覆盖,payload 静默丢失)。
  * 判空必须同时确认无 chip,这里收敛成单一实现供调用点共享。
  */
+import type { JSONContent } from '@tiptap/core';
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
 
 /** 输入框里有文本投影缺失的 atom chip 的节点类型名。 */
@@ -106,4 +107,31 @@ export function isSmartComposerDraftMultiline(input: {
 }): boolean {
   if (input.doc && composerDocIsMultiline(input.doc)) return true;
   return input.voiceBusyOnCurrentComposer && isMultilineComposerText(input.voiceDraftText);
+}
+
+/** Remove vacant edge lines on private-chat draft restore. Preserve interior
+ * newlines, code blocks, lists and inline attachments/mentions. */
+export function compactRestoredComposerParagraphs(doc: JSONContent): JSONContent {
+  if (doc.type !== 'doc' || !doc.content) return doc;
+  const vacantInline = (node: JSONContent) =>
+    node.type === 'hardBreak' || (node.type === 'text' && !node.text?.trim());
+  const vacantParagraph = (node: JSONContent) =>
+    node.type === 'paragraph' && (node.content ?? []).every(vacantInline);
+  const start = doc.content.findIndex(node => !vacantParagraph(node));
+  if (start === -1) return { ...doc, content: [{ type: 'paragraph' }] };
+  const end = doc.content.findLastIndex(node => !vacantParagraph(node));
+  const content = doc.content.slice(start, end + 1);
+  const first = content[0]!;
+  if (first.type === 'paragraph' && first.content?.some(node => !vacantInline(node))) {
+    const leading = first.content.slice(0, first.content.findIndex(node => !vacantInline(node)));
+    const lastBreak = leading.findLastIndex(node => node.type === 'hardBreak');
+    if (lastBreak !== -1) content[0] = { ...first, content: first.content.slice(lastBreak + 1) };
+  }
+  const last = content.at(-1)!;
+  if (last.type === 'paragraph' && last.content?.some(node => !vacantInline(node))) {
+    const lastVisible = last.content.findLastIndex(node => !vacantInline(node));
+    const firstBreak = last.content.findIndex((node, index) => index > lastVisible && node.type === 'hardBreak');
+    if (firstBreak !== -1) content[content.length - 1] = { ...last, content: last.content.slice(0, firstBreak) };
+  }
+  return { ...doc, content };
 }

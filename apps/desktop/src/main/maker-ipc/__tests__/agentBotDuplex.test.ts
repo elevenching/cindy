@@ -6,7 +6,7 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 import {
-  createAgentBotDuplex, readAgentBotRoute, runAgentBotModel,
+  agentBotMergedReplyInstruction, createAgentBotDuplex, readAgentBotRoute, runAgentBotModel,
   type AgentBotDuplexPorts, type AgentBotDuplexRun, type Route,
 } from '../agentBotDuplex.js';
 
@@ -252,4 +252,17 @@ it('resumes an accepted cloud message without requiring another send', async () 
   await Promise.all([h.duplex.submit(input, port), h.duplex.submit(input, port)]);
   expect(h.routeLog).toEqual([input.clientId]);
   expect(h.timeline).toEqual([`assistant:${input.clientId}:${input.clientId}:${input.clientId}`]);
+});
+
+// Unit through the native request builder: previously B inherited the chat,
+// but was only asked to answer B, even though only B would be published.
+it('asks the last turn to cover every earlier unpublished request', () => {
+  const inputs = [
+    { clientId: 'a', text: 'Which tasks are unfinished?' },
+    { clientId: 'b', text: 'Which tasks are currently running?' },
+  ];
+  expect(agentBotMergedReplyInstruction(inputs, 'a')).toBe('');
+  expect(agentBotMergedReplyInstruction(inputs, 'b')).toContain('Which tasks are unfinished?');
+  expect(agentBotMergedReplyInstruction(inputs, 'b')).toContain('current request');
+  expect(agentBotMergedReplyInstruction([inputs[1]!], 'b')).toBe('');
 });

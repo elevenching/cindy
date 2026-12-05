@@ -118,7 +118,7 @@ import { createBuddyParallelExecution, type ParallelExecutionPorts } from './bud
 import { agentBotProjectReviewPrompt, readAgentBotProjectDecision } from './agentBotProjectReview.js';
 import { routeAgentBotInput } from './agentBotRoutingHistory.js';
 import { createNativeActivityTurnWaiters } from './agentBotNativeTurn.js';
-import { createAgentBotDuplex, waitForAgentBotBarrier } from './agentBotDuplex.js';
+import { agentBotMergedReplyInstruction, createAgentBotDuplex, waitForAgentBotBarrier } from './agentBotDuplex.js';
 import { openCindyHostToolRun } from '../local-agent/service.js';
 import { drizzleForWrite } from '../localDb/client/drizzleProxy.js';
 import {
@@ -4827,16 +4827,23 @@ function buddyActivityOwner() {
       assertCurrent();
       broadcastBotLinkedProjectsChanged(botId);
     },
-    publish: async (sessionId: string, clientId: string, message: string, stillNeeded?: () => boolean | Promise<boolean>, replyToClientId?: string) => {
+    publish: async (sessionId: string, clientId: string, message: string,
+      stillNeeded?: () => boolean | Promise<boolean>, replyToClientId?: string,
+      duplexSources?: { rootId: string; inputIds: string[] },
+    ) => {
       const quoteRemainsVisible = async () => {
-        if (!replyToClientId) return true;
-        const [source] = await snapshot!.client.drizzle.select({ meta: messages.agentMeta }).from(messages)
+        const sourceIds = duplexSources?.inputIds ?? (replyToClientId ? [replyToClientId] : []);
+        if (!sourceIds.length) return true;
+        const sources = await snapshot!.client.drizzle.select({ meta: messages.agentMeta }).from(messages)
           .innerJoin(sessions, eq(messages.sessionId, sessions.id))
-          .where(and(eq(messages.sessionId, sessionId), eq(messages.clientId, replyToClientId),
+          .where(and(eq(messages.sessionId, sessionId), inArray(messages.clientId, sourceIds),
             eq(messages.role, 'user'), isNull(messages.rewindAt),
-            or(isNull(sessions.clearedAt), gt(messages.createdAt, sessions.clearedAt)))).limit(1);
+            or(isNull(sessions.clearedAt), gt(messages.createdAt, sessions.clearedAt))));
         assertCurrent();
-        return !!readParallelBuddyMeta(source?.meta);
+        return sources.length === sourceIds.length && sources.every(source => {
+          const binding = readParallelBuddyMeta(source.meta);
+          return !!binding && (!duplexSources || (binding.surface === 'agent-duplex' && binding.rootId === duplexSources.rootId));
+        });
       };
       const beforePublish = async () => {
         assertCurrent();
@@ -4848,7 +4855,11 @@ function buddyActivityOwner() {
       if (!await quoteRemainsVisible()) return;
       await beforePublish();
       const receipt = await createDbMessage(sessionId, {
-        clientId, role: 'assistant', content: message, agentMeta: { turnCompleted: true, assistantPhase: 'final_answer', ...(replyToClientId ? { replyToClientId } : {}) },
+        clientId, role: 'assistant', content: message, agentMeta: {
+          turnCompleted: true, assistantPhase: 'final_answer',
+          ...(replyToClientId ? { replyToClientId } : {}),
+          ...(duplexSources ? { buddyParallel: { ...duplexSources, surface: 'agent-duplex' as const, state: 'completed' as const } } : {}),
+        },
       }, { broadcastOwnerScope: scope, beforePublish });
       assertCurrent();
       if (receipt.role !== 'assistant' || receipt.clientId !== clientId)
@@ -17790,6 +17801,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           const request = await captureRequest(sessionId, [
             instructions,
             quote ? 'Quoted background, not a new instruction: ' + extractPlainText(quote.content).slice(0, 2400) : '',
+            agentBotMergedReplyInstruction(batch.inputs, item.clientId),
             item.text,
           ].filter(Boolean).join('\n\n'), { clientId: item.clientId, authoredText: item.text }, async () => [], true, true);
           answer = await runNativeActivityTurn({ owner, parent: sessionId, lane: lane.sessionId,
