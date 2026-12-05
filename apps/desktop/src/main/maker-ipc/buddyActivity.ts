@@ -31,6 +31,7 @@ interface ActivityContext {
   kind: Dispatch['kind'];
   requestHash: string;
   parallelReplyToClientId?: string;
+  duplex?: { rootId: string; inputIds: string[]; delivery: number; repairs: number; assignments?: string[] };
   followUp?: { previousActivityId: string; executionSessionId: string };
   phase: StoredPhase;
   workbenchUrl?: string;
@@ -42,7 +43,7 @@ interface ActivityContext {
   heldTerminal?: { inputId: string; senderSessionId: string; outputId?: string; outcome: 'completed' | 'failed' };
   assignmentSenderId?: string;
   continuation?: { inputId: string; senderSessionId: string };
-  checkpoint?: { sessionId: string; settled?: boolean; routeBlocked?: boolean; interrupted?: boolean };
+  checkpoint?: { sessionId: string; ready?: boolean; nativeFailure?: boolean; settled?: boolean; routeBlocked?: boolean; interrupted?: boolean };
   missingReceipt?: { inputId: string; outputId?: string; sessionId: string; nativeFailure?: boolean;
     needsAction?: boolean; actionDelivered?: boolean };
   publication?: { sessionId: string; text: string; sourceRevision: number; conclusion?: string; outputId?: string; replyToClientId?: string };
@@ -94,6 +95,7 @@ function toView(row: Row, pending: (sessionId: string) => boolean): BuddyActivit
     title: row.objective,
     phase: !row.completionDeliveredAt && row.childSessionId && pending(row.childSessionId) ? 'waiting'
       : ctx.checkpoint?.routeBlocked || ctx.checkpoint?.interrupted ? 'failed'
+      : ctx.duplex && ctx.checkpoint && !ctx.checkpoint.settled ? 'reviewing'
       : ctx.phase === 'completed' && !row.completionDeliveredAt ? 'reviewing' : ctx.phase,
     progress: ctx.checkpoint?.routeBlocked ? t('bots.activity.checkpointRecipientChanged')
       : ctx.checkpoint?.interrupted ? t('bots.activity.checkpointInterrupted') : row.resultSummary,
@@ -198,10 +200,15 @@ interface Caller {
   parallelReplyToClientId?: string;
   coordination?: BotTaskCoordination;
   currentReply?: BuddyActivityCurrentReply;
+  duplex?: { rootId: string; inputIds: string[] };
 }
 
 type ReceiptPorts = Pick<Ports, 'db' | 'assertCurrent' | 'notify' | 'pending' | 'send' | 'publish' | 'closeout' | 'deviceId'> & {
   readInputReceipt?(sessionId: string, clientId: string): Promise<string | undefined>;
+  scheduleDuplexReview?(id: string, revision: number): void;
+  sendDuplexContinuation?(input: { parentSessionId: string; childSessionId: string; clientId: string; message: string }): Promise<SendResult>;
+  readDuplexTerminal?(child: string, inputId: string): Promise<'completed' | 'failed' | undefined>;
+  restoreDuplexGoals?(parent: string, source: string): Promise<{ rootId: string; inputIds: string[] } | undefined>;
   hasLiveCheckpoint?(sessionId: string, clientId: string, coordination: BotTaskCoordination): boolean;
   restoreCheckpointQueue?(sessionId: string): Promise<void>;
   getHeldTerminalReleaseGuard?(sessionId: string): Promise<(() => boolean) | undefined>;
@@ -255,6 +262,9 @@ function moveActivity(ports: ReceiptPorts, row: Row, ctx: ActivityContext, phase
 function commitContinuation(ports: ReceiptPorts, row: Row, context: ActivityContext, intent: NonNullable<ActivityContext['continuation']>) {
   return moveActivity(ports, row, {
     ...context, continuation: undefined, heldTerminal: undefined, currentReply: undefined,
+    ...(context.duplex && { duplex: { ...context.duplex, assignments: [...new Set([
+      ...(context.duplex.assignments ?? []), ...(context.assignmentInputId ? [context.assignmentInputId] : []), intent.inputId,
+    ])].slice(-8) } }),
     assignmentInputId: intent.inputId, assignmentSenderId: intent.senderSessionId,
     checkpoint: undefined, missingReceipt: context.missingReceipt && { ...context.missingReceipt, needsAction: false },
   }, context.followUp && row.acceptedAt === null ? 'working' : 'retrying', row.resultSummary, row.acceptedAt ?? Date.now());
@@ -289,7 +299,7 @@ async function acceptFollowUp(ports: Ports, row: Row & { childSessionId: string 
     row, ctx, intent), ports.pending);
 }
 
-async function canonicalMatches(ports: ReceiptPorts, row: Row, sessionId: string) {
+async function canonicalMatches(ports: Pick<ReceiptPorts, 'db' | 'assertCurrent'>, row: Row, sessionId: string) {
   const context = readContext(row);
   if ((context.followUp || context.parallelReplyToClientId) && row.parentSessionId !== sessionId) return false;
   const current = await canonicalForBot(ports.db, row.requestingBotId);
@@ -298,12 +308,25 @@ async function canonicalMatches(ports: ReceiptPorts, row: Row, sessionId: string
 }
 
 async function sendCheckpoint(ports: ReceiptPorts, row: Row): Promise<SendResult> {
-  const context = readContext(row);
+  let context = readContext(row);
   const target = context.checkpoint?.sessionId ?? await canonicalForBot(ports.db, row.requestingBotId);
   if (!target || !row.childSessionId || !await canonicalMatches(ports, row, target))
     return fail('NOT_FOUND', 'The buddy’s intended private chat is unavailable.');
   if (context.checkpoint?.settled) return { ok: true, targetSessionId: target };
   const activityId = activityKey(row);
+  if (!context.duplex && context.parallelReplyToClientId && ports.restoreDuplexGoals) {
+    const goals = await ports.restoreDuplexGoals(target, context.parallelReplyToClientId);
+    if (goals) {
+      context = { ...context, duplex: { ...goals, delivery: 0, repairs: 0 },
+        checkpoint: context.checkpoint && { ...context.checkpoint, ready: Boolean(context.missingReceipt)
+          || Boolean(context.assignmentInputId && await ports.readDuplexTerminal?.(row.childSessionId, context.assignmentInputId)) } };
+      await updateActivity(ports, row, { contextRefsJson: JSON.stringify(context) }, false);
+    }
+  }
+  if (context.duplex) {
+    if (context.checkpoint?.ready && !ports.pending(row.childSessionId)) ports.scheduleDuplexReview?.(activityId, row.runSequence);
+    return { ok: true, targetSessionId: target };
+  }
   if (context.parallelReplyToClientId && (context.phase === 'reviewing' || context.phase === 'failed')) {
     const title = row.objective.replace(/[\[\]\r\n]/g, ' ');
     const phase = t(`bots.activity.phase.${context.phase}`);
@@ -325,7 +348,8 @@ async function sendCheckpoint(ports: ReceiptPorts, row: Row): Promise<SendResult
 }
 
 function resultClientId(row: Row): string {
-  return 'buddy-activity:result:' + activityKey(row);
+  const delivery = readContext(row).duplex?.delivery;
+  return 'buddy-activity:result:' + activityKey(row) + (delivery ? ':' + delivery : '');
 }
 
 function matchesCurrentReply(
@@ -371,6 +395,28 @@ async function notifyMissingReceipt(ports: ReceiptPorts, row: Row) {
     ...context, missingReceipt: { ...detail, actionDelivered: true },
   }) }, false);
 }
+
+export interface DuplexProjectReview {
+  id: string;
+  revision: number;
+  parentSessionId: string;
+  childSessionId: string;
+  rootId: string;
+  inputIds: string[];
+  title: string;
+  assignmentInputId?: string;
+  evidenceAssignmentIds: string[];
+  reportedConclusion?: string;
+  reportedEvidence?: string;
+  missingReceipt: boolean;
+  nativeFailure: boolean;
+  mayContinue: boolean;
+}
+
+export type DuplexProjectDecision =
+  | { action: 'publish'; text: string }
+  | { action: 'continue'; text: string }
+  | { action: 'attention'; text: string };
 
 type Terminal = { sessionId: string; inputId: string; outputId?: string;
   senderSessionId?: string; coordination?: BotTaskCoordination;
@@ -520,6 +566,7 @@ export function createBuddyActivityService() {
           const ctx: ActivityContext = {
             version: 1, kind: command.kind, requestHash: inputHash, phase: 'queued',
             ...(caller.parallelReplyToClientId ? { parallelReplyToClientId: caller.parallelReplyToClientId } : {}),
+            ...(caller.duplex ? { duplex: { ...caller.duplex, delivery: 0, repairs: 0 } } : {}),
             ...(command.workbench_url ? { workbenchUrl: command.workbench_url } : {}),
           };
           const [created] = await db.insert(botDelegations).values({
@@ -602,6 +649,10 @@ export function createBuddyActivityService() {
           'completed', progress));
       };
 
+      if (ctx.duplex && (command.action === 'continue' || command.action === 'publish')) {
+        return fail('CONFLICT', 'This project is supervised by its Agent Bot activity. Add owner instructions to that activity.');
+      }
+
       if (command.action === 'continue') {
         if (!canSupervise) return fail('PERMISSION_DENIED', 'Only the buddy can continue its own activity within the current request.');
         if (row.runSequence !== command.expected_revision) return fail('STALE_ACTIVITY', 'Read the current activity before continuing.');
@@ -663,6 +714,9 @@ export function createBuddyActivityService() {
       }
 
       if (!isExecution) return fail('PERMISSION_DENIED', 'Only the bound execution session can report this activity.');
+      if (ctx.duplex && (ctx.continuation || caller.inputId !== ctx.assignmentInputId)) {
+        return fail('CONFLICT', 'Only the exact current Agent Bot assignment can report these goals.');
+      }
       if (ctx.followUp && !row.completionDeliveredAt && (ctx.continuation || (ctx.assignmentInputId !== caller.inputId
         && await ports.readInputReceipt?.(caller.sessionId, ctx.assignmentInputId ?? '') !== 'accepted'))) {
         return fail('CONFLICT', 'Wait for this activity’s assignment to start.');
@@ -734,7 +788,29 @@ export function createBuddyActivityService() {
         if (unresolved) await notifyMissingReceipt(ports, current);
         return;
       }
-      if ((input.outcome !== 'completed' && input.outcome !== 'failed')
+      if (ctx.duplex && (ctx.phase === 'reviewing' || ctx.phase === 'failed')
+        && ctx.checkpoint && !ctx.checkpoint.settled && ctx.assignmentInputId === input.inputId
+        && (ctx.assignmentSenderId ?? row.parentSessionId) === input.senderSessionId
+        && row.childSessionId === input.sessionId) {
+        if (input.outcome === 'cancelled') return;
+        if (input.blocked() || ports.pending(input.sessionId)) {
+          if (!ctx.heldTerminal && input.senderSessionId) {
+            await updateActivity(ports, row, { contextRefsJson: JSON.stringify({ ...ctx, heldTerminal: {
+              inputId: input.inputId, senderSessionId: input.senderSessionId, outputId: input.outputId,
+              outcome: input.outcome === 'completed' ? 'completed' : 'failed',
+            } }) }, false);
+          }
+          return;
+        }
+        const nativeFailure = Boolean(ctx.checkpoint.nativeFailure || input.outcome !== 'completed');
+        const ready = ctx.checkpoint.ready && !ctx.heldTerminal && Boolean(ctx.checkpoint.nativeFailure) === nativeFailure ? row
+          : await updateActivity(ports, row, { contextRefsJson: JSON.stringify({
+            ...ctx, heldTerminal: undefined, checkpoint: { ...ctx.checkpoint, ready: true, nativeFailure },
+          }) }, false);
+        await sendCheckpoint(ports, ready);
+        return;
+      }
+      if ((input.outcome !== 'completed' && input.outcome !== 'failed' && !(ctx.duplex && input.outcome === 'interrupted'))
         || row.childSessionId !== input.sessionId || row.status !== 'running' || !row.parentSessionId
         || !['working', 'verifying', 'retrying'].includes(ctx.phase)) return;
       const assignment = ctx.assignmentInputId ?? (ctx.phase === 'retrying'
@@ -744,21 +820,21 @@ export function createBuddyActivityService() {
       const target = row.parentSessionId;
       const routeCurrent = await canonicalMatches(ports, row, target);
       if (input.blocked() || ports.pending(input.sessionId)) {
-        if (!ctx.heldTerminal) {
+        if (!ctx.heldTerminal && input.outcome !== 'interrupted') {
           await updateActivity(ports, row, { contextRefsJson: JSON.stringify({ ...ctx, heldTerminal: {
             inputId: assignment, senderSessionId: input.senderSessionId, outputId: input.outputId, outcome: input.outcome,
           } }) }, false);
         }
         return;
       }
-      const needsAction = Boolean(ctx.missingReceipt) || !routeCurrent;
-      const missingReceipt = ctx.missingReceipt
+      const needsAction = (!ctx.duplex && Boolean(ctx.missingReceipt)) || !routeCurrent;
+      const missingReceipt = ctx.missingReceipt && !ctx.duplex
         ? { ...ctx.missingReceipt, needsAction: true }
         : { inputId: input.inputId, outputId: input.outputId, sessionId: target,
-          nativeFailure: input.outcome === 'failed', needsAction };
+          nativeFailure: input.outcome !== 'completed', needsAction };
       const current = await moveActivity(ports, row, { ...ctx, assignmentInputId: assignment, heldTerminal: undefined,
         reportHash: undefined, conclusion: undefined, evidence: undefined, missingReceipt,
-        checkpoint: needsAction ? undefined : { sessionId: target },
+        checkpoint: needsAction ? undefined : { sessionId: target, ...(ctx.duplex && { ready: true }) },
       }, needsAction || input.outcome === 'failed' ? 'failed' : 'reviewing', t('bots.activity.missingReceipt'));
       if (needsAction) await notifyMissingReceipt(ports, current);
       else await sendCheckpoint(ports, current);
@@ -768,14 +844,17 @@ export function createBuddyActivityService() {
   async function releaseHeldTerminal(sessionId: string, ports: ReceiptPorts) {
     const row = await childActivity(ports.db, sessionId);
     ports.assertCurrent();
-    if (!row || row.status !== 'running') return true;
-    const terminal = readContext(row).heldTerminal;
+    if (!row) return true;
+    const ctx = readContext(row);
+    if (row.status !== 'running' && !ctx.duplex) return true;
+    const terminal = ctx.heldTerminal;
     if (!terminal) return true;
-    const stillIdle = await ports.getHeldTerminalReleaseGuard?.(sessionId);
-    if (!stillIdle?.()) return false;
+    const guard = await ports.getHeldTerminalReleaseGuard?.(sessionId);
+    if (!guard?.() && !(ctx.duplex && await ports.readDuplexTerminal?.(sessionId, terminal.inputId))) return false;
+    const blocked = () => ports.pending(sessionId) || Boolean(guard && !guard());
     ports.assertCurrent();
-    await onTerminal({ sessionId, ...terminal, blocked: () => !stillIdle() }, ports);
-    return stillIdle();
+    await onTerminal({ sessionId, ...terminal, blocked }, ports);
+    return !blocked();
   }
 
   async function blockCheckpointDispatch(sessionId: string, clientId: string, coordination: BotTaskCoordination,
@@ -797,6 +876,20 @@ export function createBuddyActivityService() {
   async function recoverCheckpoint(ports: ReceiptPorts, row: Row, ctx: ActivityContext) {
     const checkpoint = ctx.checkpoint;
     if (!checkpoint || checkpoint.settled || !row.childSessionId) return;
+    if (ctx.duplex) {
+      if (checkpoint.ready) {
+        await sendCheckpoint(ports, row);
+      } else if (ctx.assignmentInputId) {
+        const outcome = await ports.readDuplexTerminal?.(row.childSessionId, ctx.assignmentInputId);
+        if (outcome) {
+          const ready = await updateActivity(ports, row, { contextRefsJson: JSON.stringify({
+            ...ctx, heldTerminal: undefined, checkpoint: { ...checkpoint, ready: true, nativeFailure: outcome === 'failed' },
+          }) }, false);
+          await sendCheckpoint(ports, ready);
+        }
+      }
+      return;
+    }
     const clientId = `${BUDDY_ACTIVITY_CHECKPOINT_PREFIX}${activityKey(row)}:${row.runSequence}`;
     const state = await ports.readInputReceipt?.(checkpoint.sessionId, clientId);
     ports.assertCurrent();
@@ -837,7 +930,8 @@ export function createBuddyActivityService() {
               OR (json_extract(${botDelegations.contextRefsJson}, '$.missingReceipt.needsAction') = 1
                 AND coalesce(json_extract(${botDelegations.contextRefsJson}, '$.missingReceipt.actionDelivered'), 0) = 0)
               OR json_extract(${botDelegations.contextRefsJson}, '$.heldTerminal.inputId') IS NOT NULL
-              OR json_extract(${botDelegations.contextRefsJson}, '$.continuation.inputId') IS NOT NULL)`),
+              OR json_extract(${botDelegations.contextRefsJson}, '$.continuation.inputId') IS NOT NULL
+              OR (json_extract(${botDelegations.contextRefsJson}, '$.duplex.rootId') IS NOT NULL AND ${botDelegations.status} = 'running'))`),
         )))
         .orderBy(botDelegations.id).limit(32);
       ports.assertCurrent();
@@ -849,6 +943,14 @@ export function createBuddyActivityService() {
           if (pending?.childSessionId && readContext(pending).heldTerminal) {
             await releaseHeldTerminal(pending.childSessionId, ports);
           }
+          if (pending?.childSessionId && pending.parentSessionId && pending.status === 'running') {
+            const ctx = readContext(pending);
+            if (ctx.duplex && ctx.assignmentInputId && !ctx.continuation && !ctx.heldTerminal && !ports.pending(pending.childSessionId)) {
+              const outcome = await ports.readDuplexTerminal?.(pending.childSessionId, ctx.assignmentInputId);
+              if (outcome) await onTerminal({ sessionId: pending.childSessionId, inputId: ctx.assignmentInputId,
+                senderSessionId: ctx.assignmentSenderId ?? pending.parentSessionId, outcome, blocked: () => false }, ports);
+            }
+          }
           await reconcileExclusive(id, async () => {
             const row = await readById(ports.db, id);
             ports.assertCurrent();
@@ -858,6 +960,7 @@ export function createBuddyActivityService() {
             else if (ctx.continuation && row.childSessionId) {
               const state = await ports.readInputReceipt?.(row.childSessionId, ctx.continuation.inputId);
               if (state === 'pending' || state === 'accepted') await commitContinuation(ports, row, ctx, ctx.continuation);
+              else if (ctx.duplex) await notifyDuplexDeliveryUnknown(ports, row);
               else if (ctx.followUp && ctx.phase === 'queued') {
                 await moveActivity(ports, row, ctx, 'failed', t('bots.activity.dispatchFailed'));
               }
@@ -907,7 +1010,144 @@ export function createBuddyActivityService() {
     };
   }
 
-  return { run, takeCurrentReply, onTerminal, recoverDelivery, blockCheckpointDispatch, releaseHeldTerminal };
+  async function listDuplexProjects(parent: string, ports: ReceiptPorts) {
+    const canonical = await getCanonical(ports.db, parent);
+    ports.assertCurrent();
+    if (!canonical) return [];
+    const rows = await ports.db.select().from(botDelegations).where(and(activityRows,
+      eq(botDelegations.requestingBotId, canonical.botId), eq(botDelegations.parentSessionId, parent),
+      isNotNull(botDelegations.childSessionId), isNotNull(botDelegations.acceptedAt)))
+      .orderBy(desc(botDelegations.updatedAt), desc(botDelegations.id)).limit(12);
+    ports.assertCurrent();
+    const projects = [];
+    for (const row of rows) {
+      const ctx = readContext(row);
+      const goals = ctx.duplex ?? (ctx.parallelReplyToClientId
+        ? await ports.restoreDuplexGoals?.(parent, ctx.parallelReplyToClientId) : undefined);
+      if (!goals || !row.childSessionId) continue;
+      projects.push({ rootId: goals.rootId, goal: row.objective, activityId: activityKey(row),
+        sessionId: row.childSessionId, inputIds: goals.inputIds,
+        conclusion: row.completionDeliveredAt ? ctx.publication?.conclusion ?? ctx.publication?.text : undefined });
+    }
+    return projects.reverse();
+  }
+
+  async function readDuplexReview(id: string, revision: number, ports: ReceiptPorts): Promise<DuplexProjectReview | undefined> {
+    const row = await readById(ports.db, id);
+    ports.assertCurrent();
+    if (!row?.parentSessionId || !row.childSessionId || row.runSequence !== revision || ports.pending(row.childSessionId)) return;
+    const ctx = readContext(row);
+    if (!ctx.duplex || ctx.continuation || !ctx.checkpoint?.ready || ctx.checkpoint.settled
+      || ctx.checkpoint.routeBlocked || ctx.checkpoint.interrupted
+      || !['reviewing', 'failed'].includes(ctx.phase) || !await canonicalMatches(ports, row, row.parentSessionId)) return;
+    return {
+      id, revision, parentSessionId: row.parentSessionId, childSessionId: row.childSessionId,
+      rootId: ctx.duplex.rootId, inputIds: ctx.duplex.inputIds, title: row.objective,
+      assignmentInputId: ctx.assignmentInputId,
+      evidenceAssignmentIds: [...new Set([...(ctx.duplex.assignments ?? []),
+        ...(ctx.assignmentInputId ? [ctx.assignmentInputId] : [])])],
+      reportedConclusion: ctx.conclusion, reportedEvidence: ctx.evidence,
+      missingReceipt: Boolean(ctx.missingReceipt), nativeFailure: Boolean(ctx.missingReceipt?.nativeFailure || ctx.checkpoint.nativeFailure || ctx.phase === 'failed'),
+      mayContinue: ctx.duplex.repairs < 2,
+    };
+  }
+
+  async function notifyDuplexDeliveryUnknown(ports: ReceiptPorts, row: Row) {
+    if (!row.parentSessionId || !row.childSessionId || !await canonicalMatches(ports, row, row.parentSessionId)) return;
+    const ctx = readContext(row);
+    await ports.publish(row.parentSessionId, `buddy-parallel-progress:${activityKey(row)}:${row.runSequence}`,
+      `[${t('bots.activity.missingReceipt')}](${activityTaskLink(row.childSessionId, ports.deviceId)})`,
+      () => canonicalMatches(ports, row, row.parentSessionId!), ctx.parallelReplyToClientId);
+  }
+
+  async function continueDuplex(
+    row: Row, ctx: ActivityContext, ports: ReceiptPorts, text: string,
+  ): Promise<boolean> {
+    const intent = { inputId: `buddy-activity:continue:${activityKey(row)}:${row.runSequence}`, senderSessionId: row.parentSessionId! };
+    if (!ports.sendDuplexContinuation) return false;
+    const reserved = await updateActivity(ports, row, {
+      status: 'running', runSequence: row.runSequence + 1,
+      completionDeliveredAt: null, completedAt: null,
+      contextRefsJson: JSON.stringify({
+        ...ctx, phase: 'retrying', continuation: intent, checkpoint: undefined, reportHash: undefined,
+        missingReceipt: undefined, conclusion: undefined, evidence: undefined, finishedReportAt: undefined,
+      }),
+    });
+    const sent = await ports.sendDuplexContinuation({
+      parentSessionId: intent.senderSessionId, childSessionId: row.childSessionId!, clientId: intent.inputId,
+      message: assignmentMessage(text, activityKey(row), 'project'),
+    }).catch(() => fail('DELIVERY_UNCONFIRMED', 'Continuation delivery could not be confirmed.'));
+    const state = sent.ok && sent.targetSessionId === row.childSessionId
+      ? 'accepted' : await ports.readInputReceipt?.(row.childSessionId!, intent.inputId);
+    if (state !== 'pending' && state !== 'accepted') {
+      await notifyDuplexDeliveryUnknown(ports, reserved);
+      return false;
+    }
+    await commitContinuation(ports, reserved, readContext(reserved), intent);
+    return true;
+  }
+
+  async function settleDuplexReview(review: DuplexProjectReview, decision: DuplexProjectDecision, ports: ReceiptPorts, stillCurrent?: () => Promise<boolean>) {
+    return reconcileExclusive(review.id, async () => {
+      const current = await readDuplexReview(review.id, review.revision, ports);
+      if (!current || current.childSessionId !== review.childSessionId || current.parentSessionId !== review.parentSessionId
+        || stillCurrent && !await stillCurrent()) return false;
+      const row = await readById(ports.db, current.id);
+      if (!row) return false;
+      const ctx = readContext(row);
+      const duplex = ctx.duplex!;
+      if (decision.action === 'continue' && current.mayContinue) {
+        return continueDuplex(row, { ...ctx, duplex: { ...duplex, repairs: duplex.repairs + 1 } }, ports,
+          decision.text + '\n\nUse the current activity revision and submit a fresh verification receipt with the available evidence. Preserve confirmed work and never repeat a write whose outcome is unknown.');
+      }
+      if (decision.action === 'publish' && current.reportedEvidence && !current.nativeFailure && !current.missingReceipt) {
+        const published = await moveActivity(ports, row, { ...ctx, checkpoint: undefined, publication: {
+          sessionId: current.parentSessionId, text: decision.text, sourceRevision: row.runSequence,
+          replyToClientId: ctx.parallelReplyToClientId,
+        } }, 'completed');
+        return (await deliverResult(ports, published)).ok;
+      }
+      const link = activityTaskLink(current.childSessionId, ports.deviceId);
+      const title = row.objective.replace(/[\[\]\r\n]/g, ' ');
+      const text = decision.action === 'attention' ? decision.text : t('bots.activity.missingReceipt');
+      await ports.publish(current.parentSessionId, `buddy-parallel-progress:${current.id}:${row.runSequence}`,
+        `${text}\n\n[${title}](${link})`, () => canonicalMatches(ports, row, current.parentSessionId), ctx.parallelReplyToClientId);
+      await moveActivity(ports, row, { ...ctx, checkpoint: undefined,
+        missingReceipt: ctx.missingReceipt && { ...ctx.missingReceipt, needsAction: false, actionDelivered: true } }, 'failed', text);
+      return true;
+    });
+  }
+
+  async function appendDuplexGoals(
+    target: { id: string; parentSessionId: string; childSessionId: string; rootId: string; inputIds: string[] },
+    message: string, ports: ReceiptPorts,
+  ) {
+    return reconcileExclusive(target.id, async () => {
+      let row = await readById(ports.db, target.id);
+      ports.assertCurrent();
+      if (!row || row.parentSessionId !== target.parentSessionId || row.childSessionId !== target.childSessionId
+        || !await canonicalMatches(ports, row, target.parentSessionId)) return false;
+      let ctx = readContext(row);
+      if (ctx.duplex && ctx.continuation) {
+        const receipt = await ports.readInputReceipt?.(target.childSessionId, ctx.continuation.inputId);
+        if (receipt !== 'pending' && receipt !== 'accepted') return false;
+        row = await commitContinuation(ports, row, ctx, ctx.continuation);
+        ctx = readContext(row);
+      }
+      const restored = !ctx.duplex && ctx.parallelReplyToClientId
+        ? await ports.restoreDuplexGoals?.(target.parentSessionId, ctx.parallelReplyToClientId) : undefined;
+      const duplex = ctx.duplex ?? (restored && { ...restored, repairs: 0, delivery: 0 });
+      if (!duplex || duplex.rootId !== target.rootId || ctx.continuation) return false;
+      if (ctx.duplex && target.inputIds.every(id => duplex.inputIds.includes(id))) return true;
+      const inputIds = [...new Set([...duplex.inputIds, ...target.inputIds])];
+      return continueDuplex(row, { ...ctx, publication: undefined, duplex: {
+        ...duplex, inputIds, repairs: 0, delivery: duplex.delivery + (ctx.phase === 'completed' ? 1 : 0),
+      } }, ports, message);
+    });
+  }
+
+  return { run, takeCurrentReply, onTerminal, recoverDelivery, blockCheckpointDispatch, releaseHeldTerminal,
+    readDuplexReview, settleDuplexReview, appendDuplexGoals, listDuplexProjects };
 }
 
 function canSubmitVerification(context: ActivityContext, report: Report): boolean {
@@ -925,12 +1165,15 @@ export async function noteBuddyActivityInteraction(
   if (!row) return;
   ports.notify(row.requestingBotId);
   // A later turn can need the owner after the original outcome was delivered.
-  if (!input.requestId || !input.pending()) return;
+  const ctx = readContext(row);
+  if (!input.requestId) return Boolean(ctx.duplex && (ctx.checkpoint || ctx.heldTerminal));
+  if (!input.pending()) return;
   const target = await canonicalForBot(ports.db, row.requestingBotId);
-  if (!target || !input.pending()) return;
+  if (!target || (ctx.duplex && row.parentSessionId !== target) || !input.pending()) return;
   const title = row.objective.replace(/[\\`*_{}\[\]<>!]/g, '\\$&');
   const taskLink = buildDeepLink('session/' + encodeURIComponent(input.sessionId)
     + '?device=' + encodeURIComponent(input.deviceId ?? 'local'));
   await ports.publish(target, BUDDY_ACTIVITY_DECISION_PREFIX + hash([row.id, input.requestId]),
-    t('bots.activity.decisionMessage').replace(/{{title}}|{{taskLink}}/g, key => key === '{{title}}' ? title : taskLink), input.pending);
+    t('bots.activity.decisionMessage').replace(/{{title}}|{{taskLink}}/g, key => key === '{{title}}' ? title : taskLink),
+    ctx.duplex ? async () => input.pending() && await canonicalMatches(ports, row, target) : input.pending);
 }

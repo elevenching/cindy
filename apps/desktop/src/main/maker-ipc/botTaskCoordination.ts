@@ -89,6 +89,7 @@ export async function readBuddyActivityCheckpoint(
     publication?: { sessionId?: string; sourceRevision?: number };
     currentReply?: { sessionId?: string; sourceRevision?: number };
     checkpoint?: { sessionId?: string; settled?: boolean; routeBlocked?: boolean };
+    duplex?: { rootId?: string };
     assignmentInputId?: string;
     assignmentSenderId?: string;
   };
@@ -111,6 +112,10 @@ export async function readBuddyActivityCheckpoint(
     && row.recipientSource === 'bot' && row.recipientStatus === 'active'
     && row.recipientRemoteHostId === null && row.recipientAgentDeviceId === null;
   if (!canonical) return;
+  // This synthetic input was queued by an earlier client. The durable review
+  // now belongs to the isolated Agent Bot activity.
+  if (context.duplex?.rootId && row.parentSessionId === targetSessionId
+    && originalRecipient === targetSessionId) return 'covered';
   if (row.status === 'completed' && row.deliveredAt !== null && context.phase === 'completed'
     && context.publication?.sessionId === targetSessionId
     && context.publication.sourceRevision === row.revision - 1

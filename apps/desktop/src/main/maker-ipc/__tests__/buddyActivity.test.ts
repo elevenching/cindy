@@ -6,6 +6,7 @@ import type { DbClient } from '../../localDb/client/DbClient.js';
 import { settleBuddyActivityCurrentReply } from '../../localDb/worker/opHandlers/buddyActivityReplyTx.js';
 import type { DbTransport } from '../../localDb/client/DbTransport.js';
 import { readBuddyActivityCheckpoint } from '../botTaskCoordination.js';
+import { readAgentBotProjectDecision } from '../agentBotProjectReview.js';
 import { createBuddyActivityService, isBuddyActivityReturn, listBuddyActivities, noteBuddyActivityInteraction } from '../buddyActivity.js';
 import type { BuddyActivityCommand } from '@cindy/mcps';
 
@@ -645,4 +646,134 @@ it('delivers two projects from the same task with separate receipts across a los
   expect(await restarted.run({ sessionId: 'lead', requestId: 'review-second' }, publishSecond, f.ports)).toEqual(secondDelivery);
   expect(await restarted.run({ sessionId: first.sessionId }, { action: 'read', activity_id: first.id }, f.ports)).toEqual(firstDelivered);
   expect([...f.chat.keys()]).toEqual([`buddy-activity:result:${first.id}`, `buddy-activity:result:${second.id}`]);
+});
+
+// Unit tier, existing SQLite fixture. The old checkpoint route used the main
+// chat and its revision did not include owner supplements. Use a real queued
+// supplement and stale report to exercise the persisted supervision boundary.
+it('supervises the newest complete Agent Bot goal in isolation, including after service recreation', async () => {
+  const f = fixture();
+  const schedule = vi.fn();
+  const sends = new Map<string, string>();
+  const ports = {
+    ...f.ports,
+    scheduleDuplexReview: schedule,
+    sendDuplexContinuation: async ({ childSessionId, clientId, message }: {
+      childSessionId: string; clientId: string; message: string;
+    }) => {
+      expect(sends.has(clientId)).toBe(false);
+      sends.set(clientId, message);
+      return { ok: true as const, targetSessionId: childSessionId };
+    },
+  };
+  const initial = mustRead(await f.service.run({ sessionId: 'lead', requestId: 'A', parallelReplyToClientId: 'A',
+    duplex: { rootId: 'A', inputIds: ['A'] } },
+  { action: 'dispatch', kind: 'project', key: 'one', title: 'Goal', message: 'Do A' }, ports));
+  const assignment = `buddy-activity:dispatch:${initial.id}`;
+  const report = async (inputId: string) => {
+    const revision = mustRead(await f.service.run({ sessionId: initial.sessionId }, { action: 'read' }, ports)).revision;
+    const verifying = mustRead(await f.service.run({ sessionId: initial.sessionId, inputId }, {
+      action: 'report', activity_id: initial.id, expected_revision: revision, phase: 'verifying', progress: 'Checking',
+    }, ports));
+    const reported = mustRead(await f.service.run({ sessionId: initial.sessionId, inputId }, {
+      action: 'report', activity_id: initial.id, expected_revision: verifying.revision,
+      phase: 'completed', progress: 'Passed', conclusion: 'Done', evidence: 'Check output',
+    }, ports));
+    expect(await f.service.readDuplexReview(initial.id, reported.revision, ports)).toBeUndefined();
+    await f.service.onTerminal({ sessionId: initial.sessionId, inputId, senderSessionId: 'lead',
+      outcome: 'completed', blocked: () => false }, ports);
+    return reported;
+  };
+  const first = await report(assignment);
+  const stale = (await f.service.readDuplexReview(initial.id, first.revision, ports))!;
+  expect(stale.inputIds).toEqual(['A']);
+  expect(await f.service.run({ sessionId: 'lead', requestId: 'other-user-turn' }, {
+    action: 'publish', activity_id: initial.id, expected_revision: first.revision, conclusion: 'Wrong caller',
+  }, ports)).toMatchObject({ ok: false, errorCode: 'CONFLICT' });
+  expect(f.input.size).toBe(0);
+  expect(f.chat.size).toBe(0);
+  expect(await f.service.appendDuplexGoals({
+    id: initial.id, parentSessionId: 'lead', childSessionId: initial.sessionId, rootId: 'A', inputIds: ['B', 'C'],
+  }, 'Also check B and C', ports)).toBe(true);
+  expect(await f.service.settleDuplexReview(stale, { action: 'publish', text: 'Obsolete' }, ports)).toBe(false);
+  expect(sends.size).toBe(1);
+  const next = [...sends.keys()][0]!;
+  const second = await report(next);
+  const restart = createBuddyActivityService();
+  await restart.recoverDelivery(ports, () => { throw new Error('Unexpected recovery failure'); });
+  expect(schedule).toHaveBeenCalledWith(initial.id, second.revision);
+  const latest = (await restart.readDuplexReview(initial.id, second.revision, ports))!;
+  expect(latest.inputIds).toEqual(['A', 'B', 'C']);
+  expect(await restart.settleDuplexReview(latest, { action: 'publish', text: 'A, B, and C verified' }, ports)).toBe(true);
+  expect(await restart.settleDuplexReview(latest, { action: 'publish', text: 'Duplicate' }, ports)).toBe(false);
+  expect([...f.chat.values()]).toEqual([{ sessionId: 'lead', message: 'A, B, and C verified' }]);
+});
+
+it('keeps a missing receipt in its own activity and stops automatic continuation at the native decision', async () => {
+  const f = fixture();
+  const schedule = vi.fn();
+  let pending = false;
+  const sendDuplexContinuation = vi.fn(async ({ childSessionId }: { childSessionId: string }) =>
+    ({ ok: true as const, targetSessionId: childSessionId }));
+  const ports = { ...f.ports, pending: () => pending, scheduleDuplexReview: schedule, sendDuplexContinuation };
+  const initial = mustRead(await f.service.run({ sessionId: 'lead', requestId: 'A', parallelReplyToClientId: 'A',
+    duplex: { rootId: 'A', inputIds: ['A'] } },
+  { action: 'dispatch', kind: 'project', key: 'one', title: 'Goal', message: 'Do A' }, ports));
+  await f.service.onTerminal({ sessionId: initial.sessionId, inputId: `buddy-activity:dispatch:${initial.id}`,
+    senderSessionId: 'lead', outcome: 'failed', blocked: () => false }, ports);
+  const revision = schedule.mock.lastCall?.[1] as number;
+  const review = (await f.service.readDuplexReview(initial.id, revision, ports))!;
+  expect(review).toMatchObject({ missingReceipt: true, nativeFailure: true, inputIds: ['A'] });
+  expect(f.input.size).toBe(0);
+  pending = true;
+  expect(await f.service.settleDuplexReview(review, { action: 'continue', text: 'Gather available evidence' }, ports)).toBe(false);
+  expect(sendDuplexContinuation).not.toHaveBeenCalled();
+  pending = false;
+  expect(await f.service.settleDuplexReview(review, { action: 'continue', text: 'Gather available evidence' }, ports)).toBe(true);
+  expect(sendDuplexContinuation.mock.lastCall?.[0]).toMatchObject({ childSessionId: initial.sessionId });
+  expect(f.chat.size).toBe(0);
+});
+
+it('recovers a lost terminal hook from the exact assignment and never replays an uncertain repair delivery', async () => {
+  const f = fixture();
+  const schedule = vi.fn();
+  const readDuplexTerminal = vi.fn(async () => 'completed' as const);
+  const sendDuplexContinuation = vi.fn(async () => {
+    throw new Error('Acknowledgement lost');
+  });
+  const publish = vi.fn(async () => undefined);
+  let queueReceipt: string | undefined;
+  const ports = { ...f.ports, scheduleDuplexReview: schedule, readDuplexTerminal, sendDuplexContinuation,
+    readInputReceipt: async () => queueReceipt, publish };
+  const start = mustRead(await f.service.run({ sessionId: 'lead', requestId: 'A', parallelReplyToClientId: 'A',
+    duplex: { rootId: 'A', inputIds: ['A'] } },
+  { action: 'dispatch', kind: 'project', key: 'recover', title: 'Original goal', message: 'Read A' }, ports));
+  const restart = createBuddyActivityService();
+  await restart.recoverDelivery(ports, () => { throw new Error('Unexpected recovery failure'); });
+  expect(readDuplexTerminal).toHaveBeenCalledWith(start.sessionId, `buddy-activity:dispatch:${start.id}`);
+  const review = (await restart.readDuplexReview(start.id, schedule.mock.lastCall?.[1], ports))!;
+  expect(review.missingReceipt).toBe(true);
+  expect(await restart.settleDuplexReview(review, { action: 'continue', text: 'Collect the existing receipt' }, ports)).toBe(false);
+  expect(sendDuplexContinuation).toHaveBeenCalledTimes(1);
+  queueReceipt = 'accepted';
+  const resumed = createBuddyActivityService();
+  await resumed.recoverDelivery(ports, () => { throw new Error('Unexpected recovery failure'); });
+  expect(sendDuplexContinuation).toHaveBeenCalledTimes(1);
+  expect((await resumed.listDuplexProjects('lead', ports))[0]).toMatchObject({
+    rootId: 'A', inputIds: ['A'], activityId: start.id, sessionId: start.sessionId,
+  });
+});
+
+
+// Unit tier, production decision parser. A model approving the old A-only
+// receipt must not cover the appended B goal or an invented tool result ID.
+it('requires observed proof for every goal before accepting a publish decision', () => {
+  const goalIds = ['A', 'B'];
+  const observed = new Set(['result-A', 'result-B']);
+  const approve = (coverage: { goalId: string; evidenceIds: string[] }[]) =>
+    readAgentBotProjectDecision(JSON.stringify({ action: 'publish', text: 'Verified', coverage }), goalIds, observed);
+  const a = { goalId: 'A', evidenceIds: ['result-A'] };
+  expect(approve([a]).action).toBe('continue');
+  expect(approve([a, { goalId: 'B', evidenceIds: ['unknown'] }]).action).toBe('continue');
+  expect(approve([a, { goalId: 'B', evidenceIds: ['result-B'] }])).toEqual({ action: 'publish', text: 'Verified' });
 });

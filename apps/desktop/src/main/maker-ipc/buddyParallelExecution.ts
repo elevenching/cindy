@@ -16,7 +16,7 @@ export interface ParallelExecutionPorts {
   open(rootId: string, run: HostToolRun): Promise<LocalAgentRuntime>;
   markRunning(input: ParallelInput, rootId: string): Promise<void>;
   publish(input: ParallelInput, rootId: string, outcome: 'completed' | 'failed' | 'interrupted', text: string): Promise<void>;
-  invoke(input: ParallelInput, name: string, args: Record<string, unknown>, assertTurn: () => void): Promise<unknown>;
+  invoke(input: ParallelInput, name: string, args: Record<string, unknown>, assertTurn: () => void, duplex?: { rootId: string; inputIds: string[] }): Promise<unknown>;
   warn(): void;
 }
 

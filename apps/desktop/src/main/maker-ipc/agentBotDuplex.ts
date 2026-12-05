@@ -69,6 +69,7 @@ export interface AgentBotDuplexRun {
 
 export interface AgentBotDuplexPorts {
   sessionId: string;
+  restoreProjects?(): Promise<{ rootId: string; goal: string; activityId: string; sessionId: string; inputIds: string[]; conclusion?: string }[]>;
   receive(input: Input): Promise<'accepted' | 'duplicate'>;
   waitUntilReady(signal: AbortSignal): Promise<void>;
   decide(input: Input, activities: readonly ActivitySummary[], signal: AbortSignal): Promise<Route>;
@@ -85,6 +86,7 @@ interface Chat {
   controller: AbortController;
   activities: Map<string, Activity>;
   running: number;
+  restored?: boolean;
 }
 
 const MAX_ACTIVE = 4;
@@ -176,6 +178,17 @@ export function createAgentBotDuplex() {
     try {
       const { signal } = chat.controller;
       await ports.waitUntilReady(signal);
+      if (!chat.restored) {
+        const projects = await ports.restoreProjects?.() ?? [];
+        signal.throwIfAborted();
+        for (const project of projects) {
+          if (!chat.activities.has(project.rootId)) chat.activities.set(project.rootId, {
+            id: project.rootId, kind: 'project', goal: project.goal, conclusion: project.conclusion, project,
+            inputs: [], pendingInputs: [], running: false, sealed: false, version: 0, toolStarted: false,
+          });
+        }
+        chat.restored = true;
+      }
       const decision = await ports.decide(input, summaries(chat), signal);
       await ports.waitUntilReady(signal);
       signal.throwIfAborted();
