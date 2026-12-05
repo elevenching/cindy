@@ -63,6 +63,7 @@ import { cindyDeviceKey, cindyDeviceOptions } from './cindyDeviceRoster';
 import { BotAvatar } from './BotAvatar';
 import { BotCreateMenu } from './BotCreateMenu';
 import { BotDeleteDialog } from './BotDeleteDialog';
+import { AgentBotActivityList } from './AgentBotActivityWorkspace';
 import { BotGroupSidebarRow } from './BotGroupSidebarRow';
 import { BotGroupSidebarAvatar } from './BotGroupAvatars';
 import { refreshBotGroups, useBotGroupList } from './botGroupStore';
@@ -245,6 +246,10 @@ export function TeammatesSection() {
   const profilesLoaded = hasLoadedBotProfiles();
   // A demoted local copy runs on its main computer now; it is listed there, not here.
   const bots = useMemo(() => withoutShadowedBots(allBots, cloud), [allBots, cloud]);
+  const selectedAgentBot = !deviceId && localRoute && !pathname.includes('/history/') && !pathname.includes('/direct/')
+    ? bots.find(bot => bot.id === botId && bot.status === 'active' && bot.capabilities.workMode === 'agent-duplex')
+    : undefined;
+  const agentBotSessionId = selectedAgentBot ? canonicalBotSessionId(selectedAgentBot) : null;
   const { groups } = useBotGroupList();
   useSyncExternalStore(subscribeBotReadState, readRevision, readRevision);
   const unreadByBotId = useBotUnreadCounts();
@@ -1404,6 +1409,9 @@ export function TeammatesSection() {
       </div>
       </div>
       </SectionCollapse>
+      {selectedAgentBot && agentBotSessionId && (
+        <AgentBotActivityList key={JSON.stringify([dataOwnerId, agentBotSessionId])} botId={selectedAgentBot.id} sessionId={agentBotSessionId} />
+      )}
       <BotDeleteDialog
         bot={deleteTarget}
         onOpenChange={(open) => {

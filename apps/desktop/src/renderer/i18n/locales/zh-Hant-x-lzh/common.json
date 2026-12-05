@@ -12895,6 +12895,12 @@
   },
   "bots": {
     "duplex": {
+      "earlierActivities": "舊事",
+      "moreActivities": "展更多",
+      "supplement": "補述",
+      "supplementTo": "補於：{{title}}",
+      "cancelSupplement": "撤所指定",
+      "viewActivity": "觀其事",
       "received": "已收",
       "processing": "處理中",
       "sendFailed": "未能傳訊，請再試。",

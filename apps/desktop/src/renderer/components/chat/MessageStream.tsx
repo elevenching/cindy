@@ -71,7 +71,9 @@ import {
 import { isCindyMakeCompletionMessage, isCindyMakePreparationMessage } from '@/lib/cindyMakeComposer';
 import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { createPortal, flushSync } from 'react-dom';
-import { Check, Clock3, GitFork } from 'lucide-react';
+import { GitFork } from 'lucide-react';
+import { isAgentBotActivityInternalInput } from '../../../shared/agentBotActivities';
+import { AgentBotActivityReceipt } from '@/features/bots/AgentBotActivityWorkspace';
 import { SelectionQuoteButton } from './SelectionQuoteButton';
 import { copyChatSelection } from './chatSelectionClipboard';
 import {
@@ -517,6 +519,7 @@ interface MessageStreamProps {
   footer?: ReactNode;
   historyVisibleAfter?: number;
   agentBotTimeline?: boolean;
+  agentBotActivityProcess?: boolean;
   onAskInSideChat?: (quote: string) => Promise<boolean>;
   /** Active session id — used to reset scroll state on session switch. */
   sessionId?: string;
@@ -3582,6 +3585,7 @@ export function MessageStream({
   onAskInSideChat,
   historyVisibleAfter,
   agentBotTimeline = false,
+  agentBotActivityProcess = false,
   sessionId,
   quoteDraftKey,
   sessionTitle,
@@ -4035,7 +4039,9 @@ export function MessageStream({
   ]);
   const ungroupedRenderItems = useMemo(() => agentBotTimeline
     ? projectedRenderItems.filter(item => item.type === 'message' && isAgentBotTimelineMessage(item.message))
-    : projectedRenderItems, [agentBotTimeline, projectedRenderItems]);
+    : agentBotActivityProcess
+      ? projectedRenderItems.filter(item => item.type !== 'message' || !isAgentBotActivityInternalInput(item.message))
+      : projectedRenderItems, [agentBotActivityProcess, agentBotTimeline, projectedRenderItems]);
   if (hasOutline) readingTailRef.current = outlineReadingTail;
   const assistantsWithFollowingUserBoundary = useMemo(
     () => collectAssistantsWithFollowingUserBoundary(visibleMetadataMessages),
@@ -8094,14 +8100,6 @@ export function isAgentBotTimelineMessage(message: ChatMessage): boolean {
     !message.botPrivateReply && !message.isStreaming && !message.systemCardType;
 }
 
-function AgentBotReceipt({ state }: { state: NonNullable<ChatMessage['buddyParallel']>['state'] }) {
-  const { t } = useTranslation();
-  if (state === 'failed' || state === 'interrupted') return null;
-  const label = t(state === 'running' ? 'bots.duplex.processing' : 'bots.duplex.received');
-  const Icon = state === 'running' ? Clock3 : Check;
-  return <span role="img" aria-label={label} title={label}><Icon size={13} aria-hidden="true" /></span>;
-}
-
 function BuddyParallelStatus({ meta, createdAt }: {
   meta: NonNullable<ChatMessage['buddyParallel']>;
   createdAt: ChatMessage['createdAt'];
@@ -8110,7 +8108,7 @@ function BuddyParallelStatus({ meta, createdAt }: {
   const [expired, setExpired] = useState(false);
   const active = meta.state === 'accepted' || meta.state === 'running';
   useEffect(() => {
-    if (!active || !createdAt || meta.surface === 'agent-duplex') return;
+    if (!active || !createdAt) return;
     const remaining = Date.parse(createdAt) + 5 * 60_000 - Date.now();
     if (remaining <= 0) {
       setExpired(true);
@@ -8118,12 +8116,9 @@ function BuddyParallelStatus({ meta, createdAt }: {
     }
     const id = setTimeout(() => setExpired(true), remaining);
     return () => clearTimeout(id);
-  }, [active, createdAt, meta.surface]);
+  }, [active, createdAt]);
   let label: string;
-  if (meta.surface === 'agent-duplex') {
-    if (active || meta.state === 'completed') return null;
-    label = t(meta.state === 'interrupted' ? 'bots.duplex.unconfirmed' : 'bots.duplex.failed');
-  } else if (meta.state === 'accepted' && !expired) {
+  if (meta.state === 'accepted' && !expired) {
     label = t('bots.activity.phase.queued');
   } else {
     const state = active && expired ? 'interrupted' : meta.state === 'running' ? 'accepted' : meta.state;
@@ -8292,10 +8287,10 @@ const MessageItem = memo(function MessageItem({
             inputNotice={message.inputNotice}
             simplifiedBotConversation={simplifiedBotConversation}
             pendingIndicator={message.buddyParallel?.surface === 'agent-duplex' &&
-              <AgentBotReceipt state={message.buddyParallel.state} />}
+              <AgentBotActivityReceipt />}
             replyQuote={message.replyQuote}
           />
-          {message.buddyParallel && simplifiedBotConversation && (
+          {message.buddyParallel && message.buddyParallel.surface !== 'agent-duplex' && simplifiedBotConversation && (
             <BuddyParallelStatus meta={message.buddyParallel} createdAt={message.createdAt} />
           )}
 
@@ -8357,6 +8352,7 @@ const MessageItem = memo(function MessageItem({
             createdAt={message.createdAt}
             messageClientId={message.clientId}
             replyToClientId={message.replyToClientId}
+            agentBotActivityId={message.buddyParallel?.surface === 'agent-duplex' ? message.buddyParallel.rootId : undefined}
             agentBotReplySourceIds={message.buddyParallel?.surface === 'agent-duplex' ? message.buddyParallel.inputIds : undefined}
             agentKind={agentKind}
             remoteHostId={remoteHostId}

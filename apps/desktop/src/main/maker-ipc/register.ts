@@ -118,6 +118,8 @@ import { createBuddyParallelExecution, type ParallelExecutionPorts } from './bud
 import { agentBotProjectReviewPrompt, readAgentBotProjectDecision } from './agentBotProjectReview.js';
 import { routeAgentBotInput } from './agentBotRoutingHistory.js';
 import { createNativeActivityTurnWaiters } from './agentBotNativeTurn.js';
+import { readAgentBotActivityInbox } from './agentBotActivityInbox.js';
+import type { AgentBotActivityQuery } from '../../shared/agentBotActivities.js';
 import { agentBotMergedReplyInstruction, createAgentBotDuplex, waitForAgentBotBarrier } from './agentBotDuplex.js';
 import { openCindyHostToolRun } from '../local-agent/service.js';
 import { drizzleForWrite } from '../localDb/client/drizzleProxy.js';
@@ -16955,6 +16957,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const lane = await ensureBotDmThreadSession({ botId: profile.botId, rootSessionId: review.parentSessionId,
       rootClientId: review.rootId, activity: true });
     if (!lane.ok) throw new Error(lane.message);
+    if (lane.created) owner.notify(profile.botId);
     const assertReview = async () => {
       signal.throwIfAborted();
       const parent = await readLocalBuddy(owner, review.parentSessionId);
@@ -17387,7 +17390,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const ownerScope = captureDataOwnerBroadcastScope();
     const currentLink = () => readLocalBuddy(owner, sessionId);
     const start = await currentLink();
-    if (duplexOnly && !start.duplex) {
+    if ((duplexOnly || send?.activityRootId) && !start.duplex) {
       if (!send) return;
       throwIpcError('PRECONDITION_FAILED', 'The Agent Bot mode changed.');
     }
@@ -17599,6 +17602,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return;
     }
 
+    const readTarget = async (rootId: string) => {
+      const root = await visibleMessage(rootId);
+      const binding = readParallelBuddyMeta(root?.agentMeta);
+      if (root?.role !== 'user' || binding?.surface !== 'agent-duplex' || binding.rootId !== rootId || binding.state === 'accepted') {
+        throwIpcError('PRECONDITION_FAILED', 'The selected Agent Bot activity is unavailable.');
+      }
+      return root;
+    };
     await agentBotDuplex.submit(send, {
       sessionId,
       restorePending: async () => {
@@ -17631,8 +17642,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         return rows.flatMap(row => {
           const meta = readParallelBuddyMeta(row.meta);
           if (!row.id || !meta || covered.has(row.id)) return [];
-          const body = JSON.parse(row.content) as { replyQuote?: { clientId?: string } };
-          return [{ input: { clientId: row.id, text: extractPlainText(row.content), replyToClientId: body.replyQuote?.clientId },
+          const body = JSON.parse(row.content) as { replyQuote?: { clientId?: string }; activityRootId?: string };
+          return [{ input: { clientId: row.id, text: extractPlainText(row.content), replyToClientId: body.replyQuote?.clientId,
+            activityRootId: body.activityRootId },
             ...(meta.state === 'running' && { rootId: meta.rootId }) }];
         });
       },
@@ -17657,6 +17669,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         await assertCurrent();
         return buddyActivities.listDuplexProjects(sessionId, buddyReceiptPorts(owner));
       },
+      resolveTarget: async rootId => {
+        const root = await readTarget(rootId);
+        const project = (await buddyActivities.listDuplexProjects(sessionId, buddyReceiptPorts(owner), { rootId }))
+          .find(item => item.rootId === rootId);
+        return { goal: project?.goal ?? extractPlainText(root.content).slice(0, 240), project,
+          conclusion: project?.conclusion };
+      },
       receive: async input => {
         assertAdmissionCurrent?.();
         await assertCurrent();
@@ -17665,7 +17684,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         assertAdmissionCurrent?.();
         if (previous) {
           if (previous.role !== 'user' || readParallelBuddyMeta(previous.agentMeta)?.surface !== 'agent-duplex'
-            || extractPlainText(previous.content) !== input.text || previous.quoteId !== (input.replyToClientId ?? null)) {
+            || extractPlainText(previous.content) !== input.text || previous.quoteId !== (input.replyToClientId ?? null)
+            || (JSON.parse(previous.content) as { activityRootId?: string }).activityRootId !== input.activityRootId) {
             throwIpcError('PRECONDITION_FAILED', 'That message identity is already in use.');
           }
           return 'duplicate';
@@ -17674,19 +17694,21 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           // A delayed cloud delivery from before the local clear must not revive that input.
           return 'duplicate';
         }
+        if (input.activityRootId) await readTarget(input.activityRootId);
         const quote = input.replyToClientId ? await visibleMessage(input.replyToClientId) : undefined;
         if (input.replyToClientId && (!quote || (quote.role !== 'user' && quote.role !== 'assistant'))) {
           throwIpcError('PRECONDITION_FAILED', 'The quoted message is no longer available.');
         }
         const receipt = await createDbMessage(sessionId, {
           clientId: input.clientId, role: 'user', createdAt: sourceCreatedAt,
-          content: { text: input.text, ...(quote && input.replyToClientId ? {
+          content: { text: input.text, ...(input.activityRootId && { activityRootId: input.activityRootId }), ...(quote && input.replyToClientId ? {
             replyQuote: { clientId: input.replyToClientId, role: quote.role, excerpt: extractPlainText(quote.content).slice(0, 480) },
           } : {}) },
           agentMeta: { buddyParallel: { rootId: input.clientId, state: 'accepted', surface: 'agent-duplex' } },
         }, { broadcastOwnerScope: ownerScope, beforePublish: async () => {
           await assertCurrent();
           assertAdmissionCurrent?.();
+          if (input.activityRootId) await readTarget(input.activityRootId);
         } });
         if (receipt.clientId !== input.clientId) throw new Error('Agent Bot input receipt was not confirmed.');
         return 'accepted';
@@ -17791,6 +17813,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           rootClientId: batch.rootId, activity: true });
         if (!lane.ok) throw new Error(lane.message);
         await requireBatch();
+        if (lane.created) owner.notify(start.botId);
         let answer = '';
         for (const item of batch.inputs) {
           batch.markToolStarted();
@@ -17877,10 +17900,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const input = payload as Partial<ParallelBuddyInput> | null;
     if (!input || typeof input.clientId !== 'string' || !/^buddy-parallel:[a-f0-9-]{36}$/.test(input.clientId) ||
       typeof input.text !== 'string' || !input.text.trim() || input.text.length > 32_000 ||
-      (input.replyToClientId !== undefined && (typeof input.replyToClientId !== 'string' || input.replyToClientId.length > 1024))) {
+      (input.replyToClientId !== undefined && (typeof input.replyToClientId !== 'string' || input.replyToClientId.length > 1024)) ||
+      (input.activityRootId !== undefined && (typeof input.activityRootId !== 'string' || !/^\S{1,256}$/.test(input.activityRootId)))) {
       throwIpcError('INVALID_PARAMS', 'Invalid parallel buddy input.');
     }
-    await submitBuddyParallelInput(sessionId, { clientId: input.clientId, text: input.text, replyToClientId: input.replyToClientId });
+    await submitBuddyParallelInput(sessionId, { clientId: input.clientId, text: input.text, replyToClientId: input.replyToClientId,
+      activityRootId: input.activityRootId });
   });
 
   setVoiceTaskDispatch(dispatchBotSessionMessage);
@@ -18674,6 +18699,28 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       assertOwner();
       await finishCompanionEnvironmentRemoval(ownerRoot, botId, assertOwner);
     },
+  });
+
+  ipcMain.handle(MAKER_INVOKE.AGENT_BOT_ACTIVITIES_LIST, async (event, raw: unknown) => {
+    if (isDeviceLinkInvoke()) throwIpcError('PERMISSION_DENIED', 'This activity view is local.');
+    assertTrustedAppRendererEvent(event);
+    const query = raw as Partial<AgentBotActivityQuery> | null;
+    const validRoot = (id: unknown) => typeof id === 'string' && /^\S{1,256}$/.test(id);
+    if (!query || (query.rootId !== undefined && !validRoot(query.rootId)) ||
+      (query.olderThan !== undefined && (!query.olderThan || !validRoot(query.olderThan.rootId)
+        || !Number.isSafeInteger(query.olderThan.updatedAt) || query.olderThan.updatedAt < 0))) {
+      throwIpcError('INVALID_PARAMS', 'Invalid Agent Bot activity query.');
+    }
+    const sessionId = requireSessionId(query.sessionId);
+    const owner = buddyActivityOwner();
+    const original = await readLocalBuddy(owner, sessionId);
+    if (!original.duplex) return [];
+    const projects = await buddyActivities.listDuplexProjects(sessionId, buddyReceiptPorts(owner), { rootId: query.rootId });
+    const rows = await readAgentBotActivityInbox(owner.db, {
+      sessionId, rootId: query.rootId, olderThan: query.olderThan,
+    }, { botId: original.botId, clearedAt: original.session.clearedAt }, projects, owner.pending);
+    const current = await readLocalBuddy(owner, sessionId);
+    return current.duplex && current.botId === original.botId && current.session.clearedAt === original.session.clearedAt ? rows : [];
   });
 
   ipcMain.handle(MAKER_INVOKE.BOT_ACTIVITIES_LIST, async (event, sessionId: unknown) => {

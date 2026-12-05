@@ -17,7 +17,7 @@ const dmThreadPlugin: TabKindPlugin<DmThreadTabState> = {
     enabled: true,
     hiddenFromMenu: true,
   },
-  TabPillTitle: ({ state, t }) => <>{state.title || t('bots.groupChat.server.topic')}</>,
+  TabPillTitle: ({ state, t }) => <>{state.title || t(state.activity ? 'bots.duplex.viewActivity' : 'bots.groupChat.server.topic')}</>,
   TabPillIcon: () => <MessagesSquare size={13} />,
   TabBody: DmThreadTabBody,
   defaultState: () => ({ botId: '', rootSessionId: '', rootClientId: '' }),

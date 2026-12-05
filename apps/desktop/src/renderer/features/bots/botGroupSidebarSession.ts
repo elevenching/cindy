@@ -36,6 +36,7 @@ export interface DmThreadTabState {
   rootSessionId: string;
   rootClientId: string;
   threadSessionId?: string | null;
+  activity?: true;
   title?: string;
 }
 
@@ -73,6 +74,7 @@ export function hydrateDmThreadTabState(raw: unknown): DmThreadTabState {
   return {
     botId: typeof obj.botId === 'string' ? obj.botId : '',
     rootSessionId: typeof obj.rootSessionId === 'string' ? obj.rootSessionId : '',
+    ...(obj.activity === true && { activity: true as const }),
     rootClientId: typeof obj.rootClientId === 'string' ? obj.rootClientId : '',
     ...(typeof obj.threadSessionId === 'string' && obj.threadSessionId
       ? { threadSessionId: obj.threadSessionId }
@@ -89,8 +91,9 @@ export function groupThreadListTopicKey(groupId: string): string {
   return `group-thread-list:${groupId}`;
 }
 
-export function dmThreadTopicKey(rootSessionId: string, rootClientId: string): string {
-  return `dm-thread:${rootSessionId}:${rootClientId}`;
+export function dmThreadTopicKey(rootSessionId: string, rootClientId: string, activity?: true): string {
+  const kind = activity ? 'agent-bot-activity' : 'dm-thread';
+  return `${kind}:${rootSessionId}:${rootClientId}`;
 }
 
 /** Stable cross-window dedupe key for topic tabs so clicking an already-popped-out topic jumps straight to its window. */
@@ -112,7 +115,7 @@ export function topicKeyForTab(
     const state = hydrateDmThreadTabState(tab.state);
     const rootSessionId = state.rootSessionId || (typeof sessionId === 'string' ? sessionId : '');
     return rootSessionId && state.rootClientId
-      ? dmThreadTopicKey(rootSessionId, state.rootClientId)
+      ? dmThreadTopicKey(rootSessionId, state.rootClientId, state.activity)
       : undefined;
   }
   return undefined;

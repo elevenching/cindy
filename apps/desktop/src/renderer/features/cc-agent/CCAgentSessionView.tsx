@@ -371,6 +371,9 @@ import {
 } from '@/features/right-sidebar/plugins/background-tasks/chatTaskFocusIntent';
 import { BotChatQuoteProvider, type BotChatQuoteValue } from '@/features/bots/botChatQuoteContext';
 import { BotChatQuoteComposerPreview } from '@/features/bots/BotChatQuoteViews';
+import { isAgentBotActivityInternalInput } from '../../../shared/agentBotActivities';
+import { AgentBotActivityComposerTarget } from '@/features/bots/AgentBotActivityWorkspace';
+import { clearAgentBotActivityTarget, readAgentBotActivityTarget, useAgentBotActivityTarget } from '@/features/bots/agentBotActivityTarget';
 import { clearSentBotReplyQuote, getPendingBotReplyQuote, setPendingBotReplyQuote, usePendingBotReplyQuote } from '@/features/bots/botDmQuote';
 import { useBotReplyTargetPreference } from '@/features/bots/useBotReplyTargetPreference';
 import { canFocusWithoutJumpLoad } from '@/lib/searchJumpTargeting';
@@ -657,6 +660,8 @@ interface CCAgentSessionViewProps {
   /** Keep the task's existing PR controls in an embedded view without registering the window header. */
   showEmbeddedGitContext?: boolean;
   hideRuntimeControls?: boolean;
+  /** Activity panels display the task and its native decisions without a second entry for instructions. */
+  activityProcess?: boolean;
   /**
    * 在非 ownsRoute 实例中也显示右栏开关按钮(Windows)。
    * 由 OrcaSplitView 传给 lead 实例,解决协同模式下 ownsRoute=false 导致
@@ -1102,6 +1107,7 @@ function CCAgentSessionContent({
   compact,
   orcaMode,
   compactToolbar = false,
+  activityProcess = false,
   showEmbeddedGitContext = false,
   hideRuntimeControls = false,
   showRsbToggle = false,
@@ -1139,6 +1145,7 @@ function CCAgentSessionContent({
   const sessionId = sessionIdProp ?? paramSessionId;
   const botChatIdentity = resolveBotChatIdentity(botIdentity, sessionId);
   const duplexBot = botChatIdentity?.canonicalChat && botChatIdentity.workMode === 'agent-duplex';
+  const activityTarget = useAgentBotActivityTarget(duplexBot ? sessionId : undefined);
   const localCreationPreview = useSyncExternalStore(sessionsStore.subscribe, () => sessionsStore.getCreationPreview(sessionId));
   const remoteCreationPreview = useSyncExternalStore(remoteProjectsStore.subscribe, () =>
     remoteProjectsStore.getCreationPreview(sessionId));
@@ -5239,7 +5246,7 @@ function CCAgentSessionContent({
         firstMessageIdentity?: { clientId: string; createdAt: string };
       },
     ) => {
-      if (readOnly) return false;
+      if (readOnly || activityProcess) return false;
       if (sessionHandoffPreparing) return false;
       if (cindyMakeInputLocked) return false;
       if (creationFailed) return false;
@@ -5250,7 +5257,8 @@ function CCAgentSessionContent({
           return false;
         }
         const quote = getPendingBotReplyQuote(sessionDraftKey);
-        const key = JSON.stringify([sessionId, quote?.clientId, message]);
+        const target = duplexBot ? readAgentBotActivityTarget(sessionId) : null;
+        const key = JSON.stringify([sessionId, quote?.clientId, target?.rootId, message]);
         const clientId = parallelInputAttempt.current?.key === key
           ? parallelInputAttempt.current.clientId : 'buddy-parallel:' + crypto.randomUUID();
         parallelInputAttempt.current = { key, clientId };
@@ -5258,10 +5266,12 @@ function CCAgentSessionContent({
           const followGeneration = readSendFollowCancelGeneration(sessionId);
           await window.electronAPI.maker.input.sendParallelBuddy(sessionId, {
             clientId, text: message, ...(quote ? { replyToClientId: quote.clientId } : {}),
+            ...(target && { activityRootId: target.rootId }),
           });
           requestFollowLatest(sessionId, followGeneration);
           if (parallelInputAttempt.current?.clientId === clientId) parallelInputAttempt.current = undefined;
           if (sessionDraftKey && quote) clearSentBotReplyQuote(sessionDraftKey, quote);
+          if (target) clearAgentBotActivityTarget(target);
           return true;
         } catch {
           toast.error(t(duplexBot ? 'bots.duplex.sendFailed' : 'newChat.sendButton.parallelSendFailed'));
@@ -5774,6 +5784,7 @@ function CCAgentSessionContent({
       cindyMakeInputLocked,
       botChatIdentity,
       duplexBot,
+      activityProcess,
       awaitingSessionCreation,
       composerDraftKey,
       sessionDraftKey,
@@ -6820,11 +6831,12 @@ function CCAgentSessionContent({
   const timelineMessages = useMemo(
     () => {
       const visible = visibleVoiceCallMessages(sideChatMessages, activeVoiceCallId);
+      if (activityProcess) return visible.filter(message => !isAgentBotActivityInternalInput(message));
       return duplexBot ? visible.filter(message => message.role === 'user'
         ? !message.content.startsWith('[UI_ACTION_TRIGGER]')
         : message.role === 'assistant' && !message.botPrivateReply && message.turnCompleted === true) : visible;
     },
-    [sideChatMessages, activeVoiceCallId, duplexBot],
+    [sideChatMessages, activeVoiceCallId, duplexBot, activityProcess],
   );
   // 伙伴私聊的引用回复与「回复对应的消息」(cindy-bots-runtime.md):气泡经稳定读取函数找原消息，
   // 流式输出不会让每个气泡跟着重渲染。
@@ -6852,6 +6864,7 @@ function CCAgentSessionContent({
   const pendingReplyQuote = usePendingBotReplyQuote(botChatIdentity && !readOnly ? sessionDraftKey : null);
   const botChatQuote = useMemo<BotChatQuoteValue | null>(() => botChatIdentity && sessionId ? {
     sessionId,
+    ...(duplexBot && !remoteDeviceId && { agentBotId: botChatIdentity.id }),
     names: botQuoteNames,
     getMessage: getQuoteMessage,
     // The turn's last loaded reply carries the marker, so it shows once per turn.
@@ -6866,7 +6879,7 @@ function CCAgentSessionContent({
     showReplyTargets: showBotReplyTargets,
     quote: (quote) => { if (!readOnly && sessionDraftKey) setPendingBotReplyQuote(sessionDraftKey, quote); },
     locate: (clientId) => requestChatTaskFocus(sessionId, clientId),
-  } : null, [botChatIdentity, botQuoteNames, getQuoteMessage, readOnly, sessionDraftKey, sessionId, showBotReplyTargets]);
+  } : null, [botChatIdentity, botQuoteNames, duplexBot, getQuoteMessage, readOnly, remoteDeviceId, sessionDraftKey, sessionId, showBotReplyTargets]);
   const openVoiceTask = useCallback((clientId: string) => {
     if (sessionId) requestChatTaskFocus(sessionId, clientId);
   }, [sessionId]);
@@ -7223,7 +7236,7 @@ function CCAgentSessionContent({
       firstMessagePreview={firstMessagePreview}
       deferredCreationOptimisticMessage={deferredCreationSend?.optimisticMessage}
       pendingQueueLength={pendingQueue.length}
-      pendingMessages={pendingMessages}
+      pendingMessages={activityProcess ? undefined : pendingMessages}
       renderPendingMessage={renderPendingMessage}
       header={messageStreamHeader}
       footer={<>
@@ -7264,7 +7277,8 @@ function CCAgentSessionContent({
       simplifiedBotConversation={Boolean(botChatIdentity)}
       showBuddyDispatch={!duplexBot && Boolean(botChatIdentity?.canonicalChat && !remoteDeviceId && !session?.remoteHostId && !session?.agentDeviceId)}
       agentBotTimeline={Boolean(duplexBot)}
-      showLiveWorkPreview={!duplexBot && Boolean(botChatIdentity || sideChatCreatedAt || session?.source === 'cindy-make')}
+      agentBotActivityProcess={activityProcess}
+      showLiveWorkPreview={!duplexBot && Boolean(activityProcess || botChatIdentity || sideChatCreatedAt || session?.source === 'cindy-make')}
       botUnreadBoundaryAt={botChatIdentity ? botUnreadBoundaryAt : null}
       onBotReadThrough={viewVisible ? onBotReadThrough : undefined}
       messages={timelineMessages}
@@ -7332,7 +7346,7 @@ function CCAgentSessionContent({
     },
   }), [handleSend, session, remoteDeviceId, t]);
   const messageStreamWithQuickSend = (
-    <SessionQuickSendProvider value={readOnly || cindyMakeInputLocked ? null : quickSend}>{messageStreamEl}</SessionQuickSendProvider>
+    <SessionQuickSendProvider value={readOnly || activityProcess || cindyMakeInputLocked ? null : quickSend}>{messageStreamEl}</SessionQuickSendProvider>
   );
 
   const originDeviceId = rightSidebarDeviceLinkDeviceId ?? null;
@@ -7914,7 +7928,7 @@ function CCAgentSessionContent({
                     cindyMakeEditing.continueEditing(cindyMakePendingTest.completionId)
                   }
                 />
-              ) : shareSelectionActive && sessionId ? (
+              ) : activityProcess ? null : shareSelectionActive && sessionId ? (
                 <ShareSelectionBar
                   sessionId={sessionId}
                   barWidth={inputWidth}
@@ -7955,12 +7969,18 @@ function CCAgentSessionContent({
                       sessionId={session.id}
                       messageId={cindyMakeRecoveryId}
                     />
+                  ) : activityTarget && sessionId && !remoteDeviceId ? (
+                    <>
+                      <AgentBotActivityComposerTarget sessionId={sessionId} />
+                      {pendingReplyQuote && sessionDraftKey && <BotChatQuoteComposerPreview composerKey={sessionDraftKey}
+                        quote={pendingReplyQuote} getMessage={getQuoteMessage} names={botQuoteNames} />}
+                    </>
                   ) : pendingReplyQuote && sessionDraftKey ? (
                     <BotChatQuoteComposerPreview composerKey={sessionDraftKey} quote={pendingReplyQuote}
                       getMessage={getQuoteMessage} names={botQuoteNames} />
                   ) : remoteMakeCards.handlesSession ? <SessionResourceCards state={remoteMakeCards} /> : undefined}
                   // Picking 「回复」 brings the caret here, ready to type the reply.
-                  focusRequest={pendingReplyQuote}
+                  focusRequest={activityTarget ?? pendingReplyQuote}
                   showBuddyNewHint={botChatIdentity?.canonicalChat === true}
                   buddy={botChatIdentity ?? undefined}
                   onSend={handleSend}

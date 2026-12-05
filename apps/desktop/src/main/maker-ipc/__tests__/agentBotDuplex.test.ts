@@ -92,6 +92,28 @@ const project = { kind: 'project', goal: 'Investigate in the workspace' } as con
 const append = (activityId: string, moveInputIds: string[] = []): Route => ({ kind: 'append', activityId, moveInputIds });
 
 describe('Agent Bot private timeline', () => {
+  // Unit, production routing loop: named supplements must resume the verified
+  // root even when it has been evicted from the classifier's recent list.
+  it('binds an explicit supplement to an older activity without asking the classifier', async () => {
+    const h = harness(new Map());
+    h.port.resolveTarget = async rootId => {
+      if (rootId !== 'older-root') throw new Error('Unknown activity');
+      return { goal: 'Original goal' };
+    };
+    const first = h.stage('follow-up');
+    const publication = h.expectPublication('follow-up');
+    await h.duplex.submit({ clientId: 'follow-up', text: 'New requirement', activityRootId: 'older-root' }, h.port);
+    expect((await first.started).rootId).toBe('older-root');
+    expect(h.routeLog).toEqual([]);
+    first.finish('New answer');
+    expect(await publication).toBe('New answer');
+    const rejected = h.expectSettlement('wrong');
+    await h.duplex.submit({ clientId: 'wrong', text: 'Wrong root', activityRootId: 'foreign-root' }, h.port);
+    expect(await rejected).toBe('failed');
+    expect(h.bound.has('wrong')).toBe(false);
+    expect(h.routeLog).toEqual([]);
+  });
+
   it('admits five inputs while blocked, deduplicates retries, and lets a fast answer finish ahead of the project', async () => {
     const h = harness(new Map([['A', project], ['B', question], ['C', append('A')], ['D', question], ['E', question]]));
     const unblock = deferred<void>();

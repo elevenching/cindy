@@ -85,6 +85,7 @@ export interface AgentBotDuplexPorts {
   restoreProjects?(): Promise<{ rootId: string; goal: string; activityId: string; sessionId: string; inputIds: string[]; conclusion?: string }[]>;
   receive(input: Input): Promise<'accepted' | 'duplicate'>;
   waitUntilReady(signal: AbortSignal): Promise<void>;
+  resolveTarget?(rootId: string): Promise<{ goal: string; project?: AgentBotDuplexRun['project']; conclusion?: string }>;
   decide(input: Input, activities: readonly ActivitySummary[], signal: AbortSignal): Promise<Route>;
   bind(input: Input, rootId: string): Promise<void>;
   run(batch: AgentBotDuplexRun, signal: AbortSignal): Promise<string>;
@@ -210,11 +211,21 @@ export function createAgentBotDuplex() {
         }
         chat.restored = true;
       }
-      if (alreadyBound && !chat.activities.has(alreadyBound)) chat.activities.set(alreadyBound, {
+      if (alreadyBound && !input.activityRootId && !chat.activities.has(alreadyBound)) chat.activities.set(alreadyBound, {
         id: alreadyBound, kind: 'question', goal: input.text.slice(0, 240), pendingInputs: [],
         inputs: [], running: false, sealed: false, version: 0, toolStarted: false,
       });
-      const decision: Route = alreadyBound ? { kind: 'append', activityId: alreadyBound, moveInputIds: [] }
+      if (input.activityRootId) {
+        if (!ports.resolveTarget) throw new Error('The Agent Bot target is unavailable.');
+        const resolved = await ports.resolveTarget(input.activityRootId);
+        if (!chat.activities.has(input.activityRootId)) chat.activities.set(input.activityRootId, {
+          id: input.activityRootId, goal: resolved.goal, project: resolved.project, conclusion: resolved.conclusion,
+          kind: resolved.project ? 'project' : 'question', pendingInputs: [], inputs: [],
+          running: false, sealed: false, version: 0, toolStarted: false,
+        });
+      }
+      const explicitRoot = input.activityRootId ?? alreadyBound;
+      const decision: Route = explicitRoot ? { kind: 'append', activityId: explicitRoot, moveInputIds: [] }
         : await ports.decide(input, summaries(chat), signal);
       await ports.waitUntilReady(signal);
       signal.throwIfAborted();

@@ -7567,6 +7567,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     onAgentsChanged: fanOutMakerAgentsChanged,
     getCapabilities: (agentKind: 'claude-code' | 'codex' | 'pi'): Promise<unknown> =>
       ipcRenderer.invoke('maker:get-capabilities', agentKind),
+    listAgentBotActivities: (query: import('../shared/agentBotActivities').AgentBotActivityQuery): Promise<import('../shared/agentBotActivities').AgentBotActivityItem[]> =>
+      ipcRenderer.invoke('maker:agent-bot-activities:list', query),
     listBuddyActivities: (sessionId: string): Promise<import('../shared/buddyActivity').BuddyActivityListResult> =>
       ipcRenderer.invoke('maker:bot-activities:list', sessionId),
     onBuddyActivityChanged: (callback: (event: { botId: string }, ownerStamp?: unknown) => void): (() => void) =>

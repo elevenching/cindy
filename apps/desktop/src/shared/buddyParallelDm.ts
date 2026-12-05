@@ -2,6 +2,7 @@ export interface ParallelBuddyInput {
   clientId: string;
   text: string;
   replyToClientId?: string;
+  activityRootId?: string;
 }
 
 export interface ParallelBuddyMeta {

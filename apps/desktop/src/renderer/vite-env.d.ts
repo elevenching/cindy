@@ -6308,6 +6308,7 @@ interface ElectronAPI {
     onAgentsChanged: (cb: () => void) => () => void;
     getCapabilities: (agentKind: 'claude-code' | 'codex' | 'pi') => Promise<unknown>;
     /** Read-only: the V1 background tasks a teammate chat started (stored rows). */
+    listAgentBotActivities: (query: import('../shared/agentBotActivities').AgentBotActivityQuery) => Promise<import('../shared/agentBotActivities').AgentBotActivityItem[]>;
     listBuddyActivities: (sessionId: string) => Promise<import('../shared/buddyActivity').BuddyActivityListResult>;
     onBuddyActivityChanged: (callback: (event: { botId: string }, ownerStamp?: unknown) => void) => () => void;
     listBotDelegations: (

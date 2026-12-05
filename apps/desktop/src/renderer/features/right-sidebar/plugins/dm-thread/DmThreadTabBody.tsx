@@ -32,6 +32,8 @@ import type { BotChatIdentity } from '@/features/bots/BotSessionContentHeader';
 import { closeTab } from '../../store';
 import type { TabKindBodyProps } from '../../types';
 
+import { AgentBotActivityProcess } from '@/features/bots/AgentBotActivityProcess';
+
 const DM_TOPIC_TITLE_LIMIT = 60;
 
 function dmEnsureTitle(text: string | undefined): string {
@@ -39,7 +41,11 @@ function dmEnsureTitle(text: string | undefined): string {
   return line.length > DM_TOPIC_TITLE_LIMIT ? `${line.slice(0, DM_TOPIC_TITLE_LIMIT - 1)}…` : line;
 }
 
-export function DmThreadTabBody({
+export function DmThreadTabBody(props: TabKindBodyProps<DmThreadTabState>) {
+  return props.state.activity ? <AgentBotActivityProcess {...props} /> : <PrivateTopicBody {...props} />;
+}
+
+function PrivateTopicBody({
   state,
   ctx,
   active = true,

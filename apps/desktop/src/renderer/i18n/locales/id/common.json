@@ -12942,6 +12942,12 @@
   },
   "bots": {
     "duplex": {
+      "earlierActivities": "Aktivitas sebelumnya",
+      "moreActivities": "Tampilkan lebih banyak",
+      "supplement": "Tambahkan ke aktivitas",
+      "supplementTo": "Tambahkan ke: {{title}}",
+      "cancelSupplement": "Batalkan pilihan aktivitas",
+      "viewActivity": "Lihat aktivitas",
       "received": "Diterima",
       "processing": "Sedang diproses",
       "sendFailed": "Pesan belum terkirim. Coba lagi.",

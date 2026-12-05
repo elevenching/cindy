@@ -12963,6 +12963,12 @@
   },
   "bots": {
     "duplex": {
+      "earlierActivities": "Frühere Aktivitäten",
+      "moreActivities": "Mehr anzeigen",
+      "supplement": "Aktivität ergänzen",
+      "supplementTo": "Ergänzen: {{title}}",
+      "cancelSupplement": "Aktivitätsauswahl aufheben",
+      "viewActivity": "Aktivität ansehen",
       "received": "Empfangen",
       "processing": "In Bearbeitung",
       "sendFailed": "Nachricht konnte nicht gesendet werden. Erneut versuchen.",

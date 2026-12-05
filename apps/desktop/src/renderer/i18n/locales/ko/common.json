@@ -12895,6 +12895,12 @@
   },
   "bots": {
     "duplex": {
+      "earlierActivities": "이전 활동",
+      "moreActivities": "더 보기",
+      "supplement": "활동에 추가",
+      "supplementTo": "추가할 활동: {{title}}",
+      "cancelSupplement": "활동 선택 취소",
+      "viewActivity": "활동 보기",
       "received": "수신됨",
       "processing": "처리 중",
       "sendFailed": "메시지를 보내지 못했습니다. 다시 시도하세요.",

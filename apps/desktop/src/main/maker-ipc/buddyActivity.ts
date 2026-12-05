@@ -1039,14 +1039,15 @@ export function createBuddyActivityService() {
     };
   }
 
-  async function listDuplexProjects(parent: string, ports: ReceiptPorts) {
+  async function listDuplexProjects(parent: string, ports: ReceiptPorts, view?: { rootId?: string }) {
     const canonical = await getCanonical(ports.db, parent);
     ports.assertCurrent();
     if (!canonical) return [];
     const rows = await ports.db.select().from(botDelegations).where(and(activityRows,
       eq(botDelegations.requestingBotId, canonical.botId), eq(botDelegations.parentSessionId, parent),
-      isNotNull(botDelegations.childSessionId), isNotNull(botDelegations.acceptedAt)))
-      .orderBy(desc(botDelegations.updatedAt), desc(botDelegations.id)).limit(12);
+      isNotNull(botDelegations.childSessionId), isNotNull(botDelegations.acceptedAt),
+      view?.rootId ? sql`json_extract(${botDelegations.contextRefsJson}, '$.duplex.rootId') = ${view.rootId}` : undefined))
+      .orderBy(desc(botDelegations.updatedAt), desc(botDelegations.id)).limit(view ? 100 : 12);
     ports.assertCurrent();
     const projects = [];
     for (const row of rows) {
@@ -1055,6 +1056,7 @@ export function createBuddyActivityService() {
         ? await ports.restoreDuplexGoals?.(parent, ctx.parallelReplyToClientId) : undefined);
       if (!goals || !row.childSessionId) continue;
       projects.push({ rootId: goals.rootId, goal: row.objective, activityId: activityKey(row),
+        view: toView(row, ports.pending),
         sessionId: row.childSessionId, inputIds: goals.inputIds,
         conclusion: row.completionDeliveredAt ? ctx.publication?.conclusion ?? ctx.publication?.text : undefined });
     }

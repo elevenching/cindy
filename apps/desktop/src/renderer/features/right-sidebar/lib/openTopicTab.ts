@@ -300,10 +300,11 @@ export async function openDmThreadTab(opts: {
   rootSessionId: string;
   rootClientId: string;
   threadSessionId?: string | null;
+  activity?: true;
   title?: string;
 }): Promise<string> {
   const sessionId = opts.rootSessionId;
-  const topicKey = dmThreadTopicKey(opts.rootSessionId, opts.rootClientId);
+  const topicKey = dmThreadTopicKey(opts.rootSessionId, opts.rootClientId, opts.activity);
 
   await ensureSidebarTabWindowsStateReady();
   const poppedTabId = findPoppedOutTabIdByTopicKey(topicKey);
@@ -321,7 +322,7 @@ export async function openDmThreadTab(opts: {
   const existing = bucket.tabs.find((tab) => {
     if (tab.kind !== 'dm-thread') return false;
     const state = hydrateDmThreadTabState(tab.state);
-    return state.rootClientId === opts.rootClientId;
+    return state.rootClientId === opts.rootClientId && state.activity === opts.activity;
   });
 
   if (existing) {
@@ -363,6 +364,7 @@ export async function openDmThreadTab(opts: {
     botId: opts.botId,
     rootSessionId: opts.rootSessionId,
     rootClientId: opts.rootClientId,
+    ...(opts.activity && { activity: true }),
     ...(opts.threadSessionId ? { threadSessionId: opts.threadSessionId } : {}),
     ...(opts.title ? { title: opts.title } : {}),
   };

@@ -830,6 +830,7 @@ export const MAKER_INVOKE = {
   GOAL_RESUME: 'maker:goal:resume',
   GOAL_UPDATE: 'maker:goal:update',
   /** Read-only: the V1 background tasks (delegations) a teammate conversation started, for old task cards. */
+  AGENT_BOT_ACTIVITIES_LIST: 'maker:agent-bot-activities:list',
   BOT_ACTIVITIES_LIST: 'maker:bot-activities:list',
   BOT_DELEGATIONS_LIST: 'maker:bot-delegations:list',
   /** Kept for older controllers over device-link; answers UNSUPPORTED_CAPABILITY. */

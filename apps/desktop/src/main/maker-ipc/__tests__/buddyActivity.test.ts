@@ -6,6 +6,7 @@ import type { DbClient } from '../../localDb/client/DbClient.js';
 import { settleBuddyActivityCurrentReply } from '../../localDb/worker/opHandlers/buddyActivityReplyTx.js';
 import type { DbTransport } from '../../localDb/client/DbTransport.js';
 import { readBuddyActivityCheckpoint } from '../botTaskCoordination.js';
+import { readAgentBotActivityInbox } from '../agentBotActivityInbox.js';
 import { readAgentBotProjectDecision } from '../agentBotProjectReview.js';
 import { createBuddyActivityService, buddyActivityReturnRoute, publishBuddyFollowUpReceipt, listBuddyActivities, noteBuddyActivityInteraction } from '../buddyActivity.js';
 import type { BuddyActivityCommand } from '@cindy/mcps';
@@ -29,7 +30,7 @@ beforeAll(() => {
     CREATE TABLE messages (id TEXT PRIMARY KEY, session_id TEXT, client_id TEXT, role TEXT,
       content TEXT, agent_meta TEXT, tool_use_id TEXT, created_at INTEGER, rewind_at INTEGER, UNIQUE(session_id, client_id));
     CREATE TABLE bot_profiles (id TEXT PRIMARY KEY, canonical_session_id TEXT, status TEXT);
-    CREATE TABLE bot_session_links (session_id TEXT PRIMARY KEY, bot_id TEXT, role TEXT, archived_at INTEGER);
+    CREATE TABLE bot_session_links (session_id TEXT PRIMARY KEY, bot_id TEXT, role TEXT, archived_at INTEGER, route_key TEXT);
     CREATE TABLE orca_teams (id TEXT PRIMARY KEY, lead_session_id TEXT, status TEXT, created_at INTEGER, completed_at INTEGER);
     CREATE TABLE orca_workers (id TEXT PRIMARY KEY, team_id TEXT, session_id TEXT, status TEXT, execution_device_id TEXT, created_at INTEGER);
   `);
@@ -53,7 +54,7 @@ beforeEach(() => {
     INSERT INTO sessions(id,source,status) VALUES ('lead','bot','active'), ('other','bot','active'),
       ('new-lead','bot','active'), ('group','bot','active');
     INSERT INTO bot_profiles VALUES ('bot','lead','active'), ('other-bot','other','active');
-    INSERT INTO bot_session_links VALUES ('lead','bot','canonical',NULL), ('other','other-bot','canonical',NULL),
+    INSERT INTO bot_session_links(session_id,bot_id,role,archived_at) VALUES ('lead','bot','canonical',NULL), ('other','other-bot','canonical',NULL),
       ('new-lead','bot','history',0), ('group','bot','group',NULL);
   `);
 });
@@ -806,4 +807,32 @@ it('requires observed proof for every goal before accepting a publish decision',
   expect(approve([a]).action).toBe('continue');
   expect(approve([a, { goalId: 'B', evidenceIds: ['unknown'] }]).action).toBe('continue');
   expect(approve([a, { goalId: 'B', evidenceIds: ['result-B'] }])).toEqual({ action: 'publish', text: 'Verified' });
+});
+
+// Unit tier: drive the real bounded SQLite inbox query against overlapping
+// input IDs on two chats and a project waiting after its handoff was settled.
+it('projects only this chat’s surviving activity, with project decisions and the native lane', async () => {
+  const put = sqlite.prepare(`INSERT INTO messages (id, session_id, client_id, role, content, agent_meta, created_at, rewind_at)
+    VALUES (?, ?, ?, 'user', ?, ?, ?, ?)`);
+  const meta = (rootId: string, state: string) => JSON.stringify({ buddyParallel: { rootId, state, surface: 'agent-duplex' } });
+  put.run('1', 'lead', 'a', '{"text":"Latest work"}', meta('a', 'completed'), 21, null);
+  put.run('2', 'lead', 'a2', '{}', meta('a', 'completed'), 22, null);
+  put.run('3', 'lead', 'b', '{"text":"New work"}', meta('b', 'running'), 25, null);
+  put.run('4', 'other', 'a', '{"text":"Other chat"}', meta('a', 'running'), 40, null);
+  put.run('5', 'lead', 'cleared', '{}', meta('cleared', 'running'), 5, null);
+  put.run('6', 'lead', 'rewound', '{}', meta('rewound', 'running'), 28, 30);
+  sqlite.exec(`INSERT INTO sessions(id,source,status,title) VALUES ('lane','bot','active','Original goal'), ('other-lane','bot','active','Other goal');
+    INSERT INTO bot_session_links(session_id,bot_id,role,route_key) VALUES
+      ('lane','bot','thread','agent-bot-activity:lead:a'),('other-lane','other-bot','thread','agent-bot-activity:other:a');`);
+  const waiting = { id: 'p', title: 'Project', phase: 'waiting' as const, progress: 'Awaiting decision',
+    sessionId: 'project-session', workbenchUrl: null, revision: 1 };
+  const bot = { botId: 'bot', clearedAt: 10 };
+  const result = await readAgentBotActivityInbox(db, { sessionId: 'lead' }, bot, [{ rootId: 'a', view: waiting }], () => false);
+  expect(result).toEqual([
+    { rootId: 'b', title: 'New work', sessionId: null, updatedAt: 25, state: 'running', canSupplement: true, projects: [] },
+    { rootId: 'a', title: 'Original goal', sessionId: 'lane', updatedAt: 22, state: 'waiting', canSupplement: true, projects: [waiting] },
+  ]);
+  expect(await readAgentBotActivityInbox(db, { sessionId: 'lead', rootId: 'cleared' }, bot, [], () => false)).toEqual([]);
+  const history = await readAgentBotActivityInbox(db, { sessionId: 'lead', olderThan: { updatedAt: 25, rootId: 'b' } }, bot, [], () => false);
+  expect(history.map(row => [row.rootId, row.state])).toEqual([['a', 'completed']]);
 });

@@ -758,6 +758,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     push: (params: unknown): Promise<unknown> => ipcRenderer.invoke('git-review:push', params),
   },
   maker: {
+    listAgentBotActivities: (query: import('../shared/agentBotActivities').AgentBotActivityQuery): Promise<import('../shared/agentBotActivities').AgentBotActivityItem[]> =>
+      ipcRenderer.invoke('maker:agent-bot-activities:list', query),
+    onBuddyActivityChanged: (cb: (payload: unknown, ownerStamp?: unknown) => void): (() => void) =>
+      onPayloadWithMetadata('maker:bot-activity:changed', cb),
     mcpApps: (sessionId: string | null, input: unknown): Promise<unknown> => ipcRenderer.invoke('maker:mcp-apps:v1', sessionId, input),
     onPluginUiAction: (cb: (input: unknown) => void) => onPayload('plugin-ui:action', cb),
     onPluginUiState: (cb: (input: { epoch: string; updates: import('../shared/pluginUi').PluginUiStateChange[] }) => void) => onPayload('plugin-ui:state', cb),

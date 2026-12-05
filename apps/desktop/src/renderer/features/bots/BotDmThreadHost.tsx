@@ -79,9 +79,9 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
   const nativeActiveTab = !rightSidebarCollapsed
     ? sidebarBucket?.tabs.find((tab) => tab.id === (visibleTopicTabId === undefined ? sidebarBucket.activeTabId : visibleTopicTabId))
     : undefined;
-  const nativeOpenRootClientId =
+  const nativeOpenTopic =
     nativeActiveTab?.kind === 'dm-thread'
-      ? hydrateDmThreadTabState(nativeActiveTab.state).rootClientId || null
+      ? hydrateDmThreadTabState(nativeActiveTab.state)
       : null;
 
   const [open, setOpen] = useState<{ rootClientId: string; state: BotDmThreadPanelState } | null>(null);
@@ -182,7 +182,7 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
     bot,
     rootSessionId,
     threads,
-    openRootClientId: useNativeSidebar ? nativeOpenRootClientId : (open?.rootClientId ?? null),
+    openRootClientId: useNativeSidebar ? (nativeOpenTopic?.activity ? null : nativeOpenTopic?.rootClientId || null) : (open?.rootClientId ?? null),
     isUnread: (thread) => isBotDmThreadUnread(thread),
     openThread: (rootClientId) => {
       if (useNativeSidebar) {
@@ -192,7 +192,7 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
       if (open?.rootClientId !== rootClientId || open.state.kind === 'failed') ensure(rootClientId);
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps -- readVersion re-renders the unread dots
-  } : null, [bot, enabled, ensure, nativeOpenRootClientId, open, openNativeThread, rootSessionId, threads, readVersion, useNativeSidebar]);
+  } : null, [bot, enabled, ensure, nativeOpenTopic, open, openNativeThread, rootSessionId, threads, readVersion, useNativeSidebar]);
 
   const openThread = open ? threads.get(open.rootClientId) : undefined;
   return (

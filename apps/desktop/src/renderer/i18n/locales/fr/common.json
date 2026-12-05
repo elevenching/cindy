@@ -13078,6 +13078,12 @@
   },
   "bots": {
     "duplex": {
+      "earlierActivities": "Activités précédentes",
+      "moreActivities": "Afficher plus",
+      "supplement": "Compléter l’activité",
+      "supplementTo": "Ajouter à : {{title}}",
+      "cancelSupplement": "Annuler la sélection",
+      "viewActivity": "Voir l’activité",
       "received": "Reçu",
       "processing": "En cours",
       "sendFailed": "Le message n’a pas été envoyé. Réessayez.",

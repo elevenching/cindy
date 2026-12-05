@@ -12962,6 +12962,12 @@
   },
   "bots": {
     "duplex": {
+      "earlierActivities": "Earlier activities",
+      "moreActivities": "Show more",
+      "supplement": "Add to activity",
+      "supplementTo": "Add to: {{title}}",
+      "cancelSupplement": "Cancel activity selection",
+      "viewActivity": "View activity",
       "received": "Received",
       "processing": "Processing",
       "sendFailed": "Could not send. Try again.",

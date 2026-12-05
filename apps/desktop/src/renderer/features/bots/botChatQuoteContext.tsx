@@ -12,6 +12,7 @@ import type { ChatReplyQuote } from '../../../shared/chatReplyQuote';
 
 export interface BotChatQuoteValue {
   sessionId: string;
+  agentBotId?: string;
   names: { owner: string; companion: string };
   /** The message as this chat has it loaded. */
   getMessage: (clientId: string) => ChatMessage | undefined;

@@ -4,6 +4,7 @@ import {
 } from '../../../shared/buddyActivity';
 import { BotChatReplyTarget } from '@/features/bots/BotChatQuoteViews';
 import { BotStartedTasksFooter, type BotStartedTask } from './BotStartedTasks';
+import { AgentBotActivityReplyLink } from '@/features/bots/AgentBotActivityWorkspace';
 import { useBotChatQuote } from '@/features/bots/botChatQuoteContext';
 import { botReplyQuoteFor } from '@/features/bots/botDmQuote';
 import { hasRichAnswer, richAnswerText } from '@cindy/maker-shared/rich-answer';
@@ -211,6 +212,7 @@ interface AssistantMessageProps {
   messageClientId?: string;
   /** The owner message this reply answers; shown above the bubble when the setting is on. */
   replyToClientId?: string;
+  agentBotActivityId?: string;
   agentBotReplySourceIds?: readonly string[];
   /** Owning agent kind — gates Fork icon visibility via capabilities,
    *  same scheme as UserMessage. */
@@ -269,6 +271,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   createdAt,
   messageClientId,
   replyToClientId,
+  agentBotActivityId,
   agentBotReplySourceIds,
   agentKind,
   remoteHostId,
@@ -511,6 +514,9 @@ export const AssistantMessage = memo(function AssistantMessage({
           <BotStartedTasksFooter tasks={botStartedTasks} hostSessionId={currentSessionId} />
         ) : null}
         {modelMismatch && <ModelMismatchNotice mismatch={modelMismatch} />}
+        {currentSessionId && botQuote?.agentBotId && agentBotActivityId && (
+          <AgentBotActivityReplyLink botId={botQuote.agentBotId} sessionId={currentSessionId} rootId={agentBotActivityId} />
+        )}
       </ChatBubble>
       {botBubble && actionBar}
       {dmThread?.thread && !isStreaming ? (
