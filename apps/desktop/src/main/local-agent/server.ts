@@ -43,6 +43,8 @@ export interface LocalAgentOpen {
   model: Omit<LocalAgentModel, 'engine'> & { engine: LocalAgentModel['engine'] | 'acp' };
   /** Host-owned, absent on the application RPC. */
   hostOwned?: true;
+  /** Internal zero-tool conversation. Never supplied by local applications. */
+  durableDiscriminator?: { key: string; resume?: string };
   effort?: string;
   instructions?: string;
   access: 'none' | 'full';
@@ -705,11 +707,20 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
     ? Boolean(deps.scope()) && !run.host.signal.aborted
     : grants.some(g => g.id === run.owner && g.scope === deps.scope());
 
+  const durableDiscriminators = new Set<string>();
+
   async function openHostRun(
     input: Omit<LocalAgentOpen, 'access' | 'legacyRuntime' | 'resume' | 'visibleSession' | 'hostOwned'>,
     host: HostToolRun,
   ): Promise<LocalAgentRuntime> {
     host.signal.throwIfAborted();
+    const durable = input.durableDiscriminator;
+    if (durable && (!/^[a-f0-9]{64}$/.test(durable.key) || input.tools.length > 0 || input.model.engine === 'acp')) {
+      throw new LocalAgentError('UNSUPPORTED_ACCESS', 'The model cannot open this durable zero-tool conversation.');
+    }
+    if (durable && durableDiscriminators.has(durable.key)) {
+      throw new LocalAgentError('SESSION_UNAVAILABLE', 'The discriminator conversation is already in use.');
+    }
     if (closing || !deps.scope() || runs.size >= MAX_RUNS) {
       throw new LocalAgentError('SESSION_UNAVAILABLE', 'Cindy cannot start a host-owned run.');
     }
@@ -721,11 +732,15 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
       waiters: new Set(), closed: false, tools: input.tools, mcpToken: token(), pending: new Map(),
     };
     runs.set(id, run);
-    const close = () => closeRun(id, run);
+    if (durable) durableDiscriminators.add(durable.key);
+    const close = async () => {
+      await closeRun(id, run);
+      if (durable) durableDiscriminators.delete(durable.key);
+    };
     const abort = () => { void close().catch(() => deps.warn('RUNTIME_CLOSE_UNCONFIRMED')); };
     host.signal.addEventListener('abort', abort, { once: true });
     try {
-      run.opening = deps.open({ ...input, access: 'none', legacyRuntime: false, hostOwned: true }, {
+      run.opening = deps.open({ ...input, resume: durable?.resume, access: 'none', legacyRuntime: false, hostOwned: true }, {
         url: `${base}/mcp/${id}`,
         token: run.mcpToken,
         emit: event => {

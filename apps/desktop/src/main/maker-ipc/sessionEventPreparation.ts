@@ -225,7 +225,9 @@ export function prepareSessionEvent(
   const buddyReceiptInput = reportInputId && (
     (provenance?.botTaskCoordination && isBuddyActivityCheckpoint(reportInputId))
     || (provenance?.senderSessionId && (reportInputId === 'buddy-activity:dispatch:' + session.id
-      || reportInputId.startsWith('buddy-activity:continue:' + session.id + ':')))
+      || reportInputId.startsWith('buddy-activity:continue:' + session.id + ':')
+      || reportInputId.startsWith('agent-bot-activity-input:')
+      || reportInputId.startsWith('agent-bot-activity-review:')))
   ) ? { inputId: reportInputId, senderSessionId: provenance?.senderSessionId, coordination: provenance?.botTaskCoordination,
     ...(provenance?.botTaskCoordination && reportInputId === activeInputId && event.sessionTurnGeneration !== undefined
       ? { checkpointRun: `${session.instanceId}:${event.sessionTurnGeneration}` } : {}) } : undefined;

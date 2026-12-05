@@ -35,4 +35,16 @@ export function parseBotDmThreadRouteKey(
   return { rootSessionId, rootClientId };
 }
 
+const AGENT_BOT_ACTIVITY_PREFIX = 'agent-bot-activity:';
+
+export function agentBotActivityRouteKey(rootSessionId: string, rootClientId: string): string {
+  const topic = botDmThreadRouteKey(rootSessionId, rootClientId);
+  return AGENT_BOT_ACTIVITY_PREFIX + topic.slice(BOT_DM_THREAD_ROUTE_PREFIX.length);
+}
+
+export function parseAgentBotActivityRouteKey(routeKey: string | null | undefined) {
+  return routeKey?.startsWith(AGENT_BOT_ACTIVITY_PREFIX)
+    ? parseBotDmThreadRouteKey(BOT_DM_THREAD_ROUTE_PREFIX + routeKey.slice(AGENT_BOT_ACTIVITY_PREFIX.length)) : null;
+}
+
 export type { BotDmThreadSummary } from '@cindy/maker-shared';

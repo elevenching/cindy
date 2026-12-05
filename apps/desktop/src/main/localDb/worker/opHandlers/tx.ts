@@ -992,7 +992,10 @@ function botsCreateThreadLane(db: Database.Database, args: BotsCreateThreadLaneA
   const routeKey = expectString(p.routeKey, 'routeKey');
   const rootSessionId = expectString(p.rootSessionId, 'rootSessionId');
   const rootClientId = expectString(p.rootClientId, 'rootClientId');
-  if (routeKey !== `dm-thread:${rootSessionId}:${rootClientId}`) throw new Error('Thread lane route key does not match its root');
+  const activity = p.activity === true;
+  if (routeKey !== `${activity ? 'agent-bot-activity' : 'dm-thread'}:${rootSessionId}:${rootClientId}`) {
+    throw new Error('Thread lane route key does not match its root');
+  }
   const s = asRecord(p.session, 'session');
   const sessionId = expectString(s.id, 'session.id');
   const createdAt = expectNumber(s.createdAt, 'session.createdAt');
@@ -1011,6 +1014,20 @@ function botsCreateThreadLane(db: Database.Database, args: BotsCreateThreadLaneA
         AND s.source = 'bot' AND s.status = 'active'
       LIMIT 1`).get(rootSessionId, rootClientId, botId);
     if (!root) throw Object.assign(new Error('原消息已不在私聊里'), { code: 'ROOT_UNAVAILABLE' });
+    if (activity && !db.prepare(`SELECT 1 FROM bot_profiles p
+      JOIN bot_profile_versions v ON v.bot_id = p.id AND v.version = p.current_version
+      JOIN messages m ON m.session_id = p.canonical_session_id
+      JOIN sessions s ON s.id = m.session_id
+      WHERE p.id = ? AND p.canonical_session_id = ? AND m.client_id = ?
+        AND s.remote_host_id IS NULL AND s.agent_device_id IS NULL
+        AND (s.cleared_at IS NULL OR m.created_at > s.cleared_at)
+        AND m.role = 'user' AND m.rewind_at IS NULL
+        AND json_valid(m.agent_meta) AND json_extract(m.agent_meta, '$.buddyParallel.surface') = 'agent-duplex'
+        AND json_extract(m.agent_meta, '$.buddyParallel.rootId') = m.client_id
+        AND json_valid(v.capabilities_json) AND json_extract(v.capabilities_json, '$.workMode') = 'agent-duplex'
+      LIMIT 1`).get(botId, rootSessionId, rootClientId)) {
+      throw Object.assign(new Error('The Agent Bot activity root is unavailable.'), { code: 'ROOT_UNAVAILABLE' });
+    }
     const existing = db.prepare(`SELECT l.session_id AS sessionId FROM bot_session_links l
       INNER JOIN sessions s ON s.id = l.session_id
       WHERE l.bot_id = ? AND l.role = 'thread' AND l.route_key = ? AND l.archived_at IS NULL

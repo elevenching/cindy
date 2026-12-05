@@ -69,6 +69,8 @@ export interface AgentBotDuplexRun {
 
 export interface AgentBotDuplexPorts {
   sessionId: string;
+  restorePending?(): Promise<{ input: Input; rootId?: string }[]>;
+  restoreActivities?(): Promise<{ id: string; goal: string; conclusion?: string }[]>;
   restoreProjects?(): Promise<{ rootId: string; goal: string; activityId: string; sessionId: string; inputIds: string[]; conclusion?: string }[]>;
   receive(input: Input): Promise<'accepted' | 'duplicate'>;
   waitUntilReady(signal: AbortSignal): Promise<void>;
@@ -87,6 +89,7 @@ interface Chat {
   activities: Map<string, Activity>;
   running: number;
   restored?: boolean;
+  restoredPending?: boolean;
 }
 
 const MAX_ACTIVE = 4;
@@ -173,14 +176,21 @@ export function createAgentBotDuplex() {
     }
   }
 
-  async function route(chat: Chat, input: Input, ports: AgentBotDuplexPorts) {
+  async function route(chat: Chat, input: Input, ports: AgentBotDuplexPorts, alreadyBound?: string) {
     let boundRoot = input.clientId;
     try {
       const { signal } = chat.controller;
       await ports.waitUntilReady(signal);
       if (!chat.restored) {
+        const restored = await ports.restoreActivities?.() ?? [];
         const projects = await ports.restoreProjects?.() ?? [];
         signal.throwIfAborted();
+        for (const activity of restored) {
+          if (!chat.activities.has(activity.id)) chat.activities.set(activity.id, {
+            ...activity, kind: 'question', pendingInputs: [], inputs: [], running: false,
+            sealed: false, version: 0, toolStarted: false,
+          });
+        }
         for (const project of projects) {
           if (!chat.activities.has(project.rootId)) chat.activities.set(project.rootId, {
             id: project.rootId, kind: 'project', goal: project.goal, conclusion: project.conclusion, project,
@@ -189,7 +199,12 @@ export function createAgentBotDuplex() {
         }
         chat.restored = true;
       }
-      const decision = await ports.decide(input, summaries(chat), signal);
+      if (alreadyBound && !chat.activities.has(alreadyBound)) chat.activities.set(alreadyBound, {
+        id: alreadyBound, kind: 'question', goal: input.text.slice(0, 240), pendingInputs: [],
+        inputs: [], running: false, sealed: false, version: 0, toolStarted: false,
+      });
+      const decision: Route = alreadyBound ? { kind: 'append', activityId: alreadyBound, moveInputIds: [] }
+        : await ports.decide(input, summaries(chat), signal);
       await ports.waitUntilReady(signal);
       signal.throwIfAborted();
       const existing = decision.kind === 'append' ? chat.activities.get(decision.activityId) : undefined;
@@ -245,8 +260,16 @@ export function createAgentBotDuplex() {
       const scope = chat;
       const admission = scope.admission.then(async () => {
         scope.controller.signal.throwIfAborted();
-        if (await ports.receive(input) === 'duplicate') return;
-        scope.routing = scope.routing.then(() => route(scope, input, ports)).catch(ports.warn);
+        const received = await ports.receive(input);
+        if (!scope.restoredPending) {
+          const pending = await ports.restorePending?.() ?? [];
+          scope.restoredPending = true;
+          for (const entry of pending) {
+            if (entry.input.clientId === input.clientId && received !== 'duplicate') continue;
+            scope.routing = scope.routing.then(() => route(scope, entry.input, ports, entry.rootId)).catch(ports.warn);
+          }
+        }
+        if (received !== 'duplicate') scope.routing = scope.routing.then(() => route(scope, input, ports)).catch(ports.warn);
       });
       scope.admission = admission.catch(() => {});
       await admission;
@@ -263,6 +286,7 @@ export async function runAgentBotModel(
   prompt: string,
   signal: AbortSignal,
   invoke?: HostToolRun['invoke'],
+  observe?: { beforeSend(runtime: LocalAgentRuntime): Promise<void>; complete(runtime: LocalAgentRuntime): Promise<void> },
 ): Promise<string> {
   const stop = AbortSignal.any([signal, AbortSignal.timeout(180_000)]);
   stop.throwIfAborted();
@@ -289,9 +313,12 @@ export async function runAgentBotModel(
       invoke: invoke ?? (() => Promise.reject(new Error('The Agent Bot discriminator has no tools.'))),
     });
     stop.throwIfAborted();
+    await observe?.beforeSend(runtime);
+    stop.throwIfAborted();
     void runtime.call('send', { parts: [{ type: 'text', text: prompt }] }).catch(() => settle(false));
     if (!await terminal) throw new Error('Agent Bot model did not finish.');
     stop.throwIfAborted();
+    await observe?.complete(runtime);
     return text.trim();
   } finally {
     stop.removeEventListener('abort', abort);

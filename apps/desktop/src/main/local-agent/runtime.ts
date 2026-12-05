@@ -235,6 +235,11 @@ export async function openLocalAgentRuntime(
     input.resume || input.visibleSession || input.model[LOCAL_AGENT_ROUTE])) {
     throw new LocalAgentError('UNSUPPORTED_ACCESS', 'This ACP session needs local host-only isolation.');
   }
+  const durable = input.durableDiscriminator;
+  if (durable && (!input.hostOwned || input.access !== 'none' || input.tools.length
+    || !/^[a-f0-9]{64}$/.test(durable.key))) {
+    throw new LocalAgentError('UNSUPPORTED_ACCESS', 'The discriminator must use the host-only zero-tool capability.');
+  }
   let resumeBinding: ReturnType<typeof readLocalAgentResumeId>;
   try { resumeBinding = readLocalAgentResumeId(input.resume); }
   catch { throw new LocalAgentError('RESUME_UNAVAILABLE', 'Cindy 原会话无法恢复，请在调用应用中开始新的任务。'); }
@@ -283,6 +288,13 @@ export async function openLocalAgentRuntime(
   };
   const applicationDirectory = path.join(directory, 'clients', input.isolationKey);
   await fs.mkdir(applicationDirectory, { recursive: true, mode: 0o700 });
+  const durableDirectory = durable ? path.join(applicationDirectory, 'discriminator-' + durable.key) : undefined;
+  if (durableDirectory) {
+    await fs.mkdir(durableDirectory, { recursive: true, mode: 0o700 });
+    if (!(await fs.lstat(durableDirectory)).isDirectory() || await fs.realpath(durableDirectory) !== path.join(await fs.realpath(applicationDirectory), path.basename(durableDirectory))) {
+      throw new LocalAgentError('UNSUPPORTED_ACCESS', 'The durable conversation directory is unavailable.');
+    }
+  }
   const temporary = await fs.mkdtemp(path.join(applicationDirectory, 'input-'));
   const projection = createEventProjection(bridge.emit, input.mcpName, localize);
   // Pin the actual execution location across instruction rebuilds/native resume.
@@ -342,7 +354,7 @@ export async function openLocalAgentRuntime(
     executionRoute = route;
     const opts: StartSessionOptions = {
       sessionId,
-      workingDir: input.hostOwned ? temporary : input.cwd,
+      workingDir: durableDirectory ?? (input.hostOwned ? temporary : input.cwd),
       providerId: route.providerId,
       model: input.model.model,
       effort: effort as StartSessionOptions['effort'],
@@ -362,7 +374,7 @@ export async function openLocalAgentRuntime(
         mcpName: input.mcpName,
         ...(input.legacyRuntime && !input.model[LOCAL_AGENT_ROUTE]
           ? {}
-          : { storageDirectory: path.join(input.hostOwned ? temporary : applicationDirectory, input.model.engine) }),
+          : { storageDirectory: path.join(durableDirectory ?? (input.hostOwned ? temporary : applicationDirectory), input.model.engine) }),
       },
       onInvalidResumeSession: async () => {
         resumed = false;

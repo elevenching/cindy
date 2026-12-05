@@ -120,7 +120,7 @@ import { broadcastSessionPatched, restoreArchivedSessionForSend } from './sessio
 import { generateBotCreationDraft, readBotCreationDraft, generateBotCreationAvatar } from '../../maker-ipc/botCreationDraft.js';
 import { botInvitationProgress, type BotInvitationProgress } from '../../../shared/botInvitation.js';
 import type { BotPackageOpening } from '../../../shared/botMarket.js';
-import { botDmThreadRouteKey, parseBotDmThreadRouteKey, type BotDmThreadSummary } from '../../../shared/botDmThread.js';
+import { agentBotActivityRouteKey, botDmThreadRouteKey, parseBotDmThreadRouteKey, type BotDmThreadSummary } from '../../../shared/botDmThread.js';
 import { parseBotGroupIdFromRouteKey } from '../../../shared/botGroupChat.js';
 import { ensureBotGroupLane, type BotGroupLaneInput } from './botGroupLaneCore.js';
 import { queueBotInvitation as enqueueBotInvitation } from '../../maker-ipc/botInvitation.js';
@@ -266,11 +266,13 @@ export async function ensureBotDmThreadSession(input: {
   botId: string;
   rootSessionId: string;
   rootClientId: string;
+  activity?: true;
 }, onCreated?: (id: string, subject: string, initialTitle: string) => void): Promise<EnsureBotDmThreadResult> {
   const owner = captureBotOperationOwner();
   const client = getDbClient();
   const db = client.drizzle;
-  const routeKey = botDmThreadRouteKey(input.rootSessionId, input.rootClientId);
+  const routeKey = input.activity ? agentBotActivityRouteKey(input.rootSessionId, input.rootClientId)
+    : botDmThreadRouteKey(input.rootSessionId, input.rootClientId);
   const [existing] = await db
     .select({ sessionId: botSessionLinks.sessionId })
     .from(botSessionLinks)
@@ -332,6 +334,7 @@ export async function ensureBotDmThreadSession(input: {
       routeKey,
       rootSessionId: input.rootSessionId,
       rootClientId: input.rootClientId,
+      ...(input.activity && { activity: true }),
       session: { ...botSessionPayload(row), permissionMode: canonical?.permissionMode ?? row.permissionMode },
     })));
   } catch (cause) {

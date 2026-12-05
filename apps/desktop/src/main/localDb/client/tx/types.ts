@@ -857,6 +857,7 @@ export interface BotsCreateThreadLaneArgs {
   routeKey: string;
   rootSessionId: string;
   rootClientId: string;
+  activity?: true;
   session: BotsReplaceCanonicalSessionArgs['session'];
 }
 

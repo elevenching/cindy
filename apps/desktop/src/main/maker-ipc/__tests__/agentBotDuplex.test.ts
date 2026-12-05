@@ -220,3 +220,19 @@ describe('Agent Bot private timeline', () => {
     expect(() => readAgentBotRoute('{"kind":"append","activityId":"foreign"}', [])).toThrow(/available activity/);
   });
 });
+
+
+// Production coordinator, no transport replay. Previously a renderer refresh
+// after a host restart had no route back to a durably bound in-flight input.
+it('restores an already-bound goal without rerouting it ahead of a new message', async () => {
+  const h = harness(new Map([['B', { kind: 'question', goal: 'New topic' }]]));
+  h.port.restorePending = async () => [{ input: { clientId: 'A', text: 'persisted A' }, rootId: 'A-root' }];
+  const restored = h.expectPublication('A');
+  const fresh = h.expectPublication('B');
+  await h.send('B');
+  await Promise.all([restored, fresh]);
+  expect(h.routeLog).toEqual(['B']);
+  expect(h.bound.get('A')).toBe('A-root');
+  expect(h.timeline.some(event => event === 'user:A')).toBe(false);
+  h.duplex.abortAll();
+});
