@@ -13,6 +13,7 @@ const MAX_REF_LENGTH = 200;
 type SelectionMode = 'inherit' | 'allowlist';
 
 export interface CompanionCapabilitiesValue {
+  workMode?: 'agent-duplex';
   skills?: string[];
   skillMode?: SelectionMode;
   skillsExcluded?: string[];
@@ -78,6 +79,7 @@ function carriedTaskModel(value: unknown): BotModelRoute | undefined {
 export function portableCompanionCapabilities(config: Record<string, unknown>, explicitChain: BotModelRoute[] | null,
   localMcpNames: Record<string, string> = {}): CompanionCapabilitiesValue {
   const value: CompanionCapabilitiesValue = {};
+  if (config.workMode === 'agent-duplex') value.workMode = config.workMode;
   for (const [field, selection] of [['skills', 'skillMode'], ['toolsets', 'toolsetMode'], ['mcpServers', 'mcpMode']] as const) {
     const list = refs(config[field]);
     if (list) value[field] = list;
@@ -106,6 +108,7 @@ export function parseCompanionCapabilities(raw: unknown): CompanionCapabilitiesV
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const input = raw as Record<string, unknown>;
   const value: CompanionCapabilitiesValue = {};
+  if (input.workMode === 'agent-duplex') value.workMode = input.workMode;
   for (const [field, selection] of [['skills', 'skillMode'], ['toolsets', 'toolsetMode'], ['mcpServers', 'mcpMode']] as const) {
     const list = refs(input[field]);
     if (list) value[field] = list;
@@ -137,6 +140,7 @@ export type CompanionArrivalNotice = 'permissions' | 'model' | 'model_setup' | '
  */
 export function companionCapabilitiesPatch(value: CompanionCapabilitiesValue): Record<string, unknown> {
   const patch: Record<string, unknown> = {};
+  if (value.workMode === 'agent-duplex') patch.workMode = value.workMode;
   for (const field of ['skills', 'skillMode', 'skillsExcluded', 'toolsets', 'toolsetMode', 'mcpServers', 'mcpMode', 'mcpServerNames', 'memory', 'inputHandoff', 'allowSchedulerFollow', 'systemSkillsOff'] as const) {
     if (value[field] !== undefined) patch[field] = value[field];
   }

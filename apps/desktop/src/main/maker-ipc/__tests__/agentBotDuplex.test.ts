@@ -236,3 +236,20 @@ it('restores an already-bound goal without rerouting it ahead of a new message',
   expect(h.timeline.some(event => event === 'user:A')).toBe(false);
   h.duplex.abortAll();
 });
+
+// Unit: a cloud lease may already be complete when the host restarts. The
+// persisted input alone must finish and a redelivered lease must not run it again.
+it('resumes an accepted cloud message without requiring another send', async () => {
+  const input = { clientId: 'chat-direct:agent-bot:source', text: 'from phone' };
+  const goal = { kind: 'question', goal: 'Cloud question' } as const;
+  const h = harness(new Map([[input.clientId, goal]]));
+  const published = h.expectPublication(input.clientId);
+  const receive = vi.fn(async () => 'duplicate' as const);
+  const port = { ...h.port, receive, restorePending: async () => [{ input }] };
+
+  await h.duplex.submit(undefined, port);
+  await published;
+  await Promise.all([h.duplex.submit(input, port), h.duplex.submit(input, port)]);
+  expect(h.routeLog).toEqual([input.clientId]);
+  expect(h.timeline).toEqual([`assistant:${input.clientId}:${input.clientId}:${input.clientId}`]);
+});

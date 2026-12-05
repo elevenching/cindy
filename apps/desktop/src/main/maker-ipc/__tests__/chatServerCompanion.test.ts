@@ -611,7 +611,7 @@ describe('Chat Server cloud companions', () => {
     await vi.advanceTimersByTimeAsync(0);
     // The server only hands 1:1 room work to a claim that declares it can run it.
     expect(calls('/executions/claim')[0]![2]).toMatchObject({ directRoomVersion: 1, accessPolicyVersion: 1, planVersion: 1 });
-    expect(host.deliverToCanonical).toHaveBeenCalledWith('local-bot', 'hi\n[附件: a.png]', `chat-direct:${execution.id}:${sourceId}`, [expect.objectContaining({ name: 'a.png', url: 'cindy-media://image' })]);
+    expect(host.deliverToCanonical).toHaveBeenCalledWith('local-bot', 'hi\n[附件: a.png]', `chat-direct:${execution.id}:${sourceId}`, [expect.objectContaining({ name: 'a.png', url: 'cindy-media://image' })], expect.objectContaining({ createdAt: Date.parse('2026-10-13T00:00:00Z'), assertLease: expect.any(Function) }));
     expect(deps.ensureLane).not.toHaveBeenCalled();
     expect(deps.dispatch).not.toHaveBeenCalled();
     const results = fixture.handle.mock.calls.filter(([route, , body]) => route === `/conversations/${roomId}/executions/${execution.id}`
@@ -660,6 +660,27 @@ describe('Chat Server cloud companions', () => {
     expect(result?.[2]).not.toHaveProperty('content');
     expect(host.deliverToCanonical).toHaveBeenCalledOnce();
     expect(deps.dispatch).not.toHaveBeenCalled();
+  });
+
+  // Unit with the existing Chat Server fixture: an ACK can be lost after a
+  // phone message is durable locally. Retrying that settlement must not run
+  // the canonical input again or post a second room reply.
+  it('retries a lost direct-room completion with the same operation and no further delivery', async () => {
+    const completions: unknown[] = [];
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (body?.action === 'complete') {
+        completions.push(body);
+        if (completions.length === 1) throw new Error('connection lost after receiving request');
+      }
+      return respond(route, method, body);
+    });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(host.deliverToCanonical).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(25_000);
+    expect(completions).toHaveLength(2);
+    expect(completions[1]).toEqual(completions[0]);
+    expect(completions[1]).not.toHaveProperty('content');
+    expect(host.deliverToCanonical).toHaveBeenCalledOnce();
   });
 
   it('claims without directRoomVersion from a server that does not offer the capability', async () => {

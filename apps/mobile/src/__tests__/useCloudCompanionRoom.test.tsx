@@ -3,7 +3,7 @@ import { act, createElement, useEffect } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
-const h = vi.hoisted(() => ({ owner: 'owner:1:global', current: true, companionRoom: vi.fn(), history: vi.fn(), media: vi.fn(), disk: new Map<string, string>(), appStateListeners: new Set<(state: string) => void>() }));
+const h = vi.hoisted(() => ({ owner: 'owner:1:global', current: true, directSend: vi.fn(), endpoint: vi.fn(), posted: vi.fn(), addOutbox: vi.fn(), companionRoom: vi.fn(), history: vi.fn(), media: vi.fn(), disk: new Map<string, string>(), appStateListeners: new Set<(state: string) => void>() }));
 vi.mock('@/session/historyDiskStoreExpo', () => ({ createHistoryDiskIO: () => ({
   read: async (key: string) => h.disk.get(key) ?? null,
   write: async (key: string, value: string) => { h.disk.set(key, value); },
@@ -19,10 +19,14 @@ vi.mock('expo-router', async () => {
   const { useEffect } = await import('react');
   return { useFocusEffect: (effect: () => void | (() => void)) => useEffect(effect, [effect]) };
 });
+vi.mock('@/session/mobileDurableOutbox', () => ({ mobileDurableOutbox: {
+  subscribe: () => () => {}, getSnapshot: () => emptyOutbox, getAccountId: () => JSON.stringify(['global', 'owner']), add: h.addOutbox,
+} }));
+const emptyOutbox: never[] = [];
 vi.mock('@/chat/useChatServer', async () => {
   const { useMemo } = await import('react');
-  return { useChatClient: () => useMemo(() => ({ owner: h.owner, enabled: true, current: () => h.current,
-    client: { companionRoom: h.companionRoom, history: h.history, media: h.media } }), [h.owner]) };
+  return { useChatClient: () => useMemo(() => ({ owner: h.owner, enabled: true, current: () => h.current, endpoint: h.endpoint, subscribePosted: h.posted,
+    client: { agentBotDirectSend: h.directSend, companionRoom: h.companionRoom, history: h.history, media: h.media } }), [h.owner]) };
 });
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { clearHistoryDisk } from '@/session/remoteHistoryDiskCache';
@@ -40,6 +44,7 @@ const render = () => act(async () => root.render(createElement(Probe)));
 beforeEach(async () => {
   setMobileAuthOwner(null); peekCloudConversation('actor'); await clearHistoryDisk(); setMobileAuthOwner('owner');
   vi.resetAllMocks(); h.owner = 'owner:1:global'; h.current = true; h.appStateListeners.clear();
+  h.directSend.mockResolvedValue(false); h.endpoint.mockRejectedValue(new Error('offline'));
   h.companionRoom.mockResolvedValue(ROOM); h.history.mockResolvedValue({ messages: [], before: null });
   root = createRoot(document.createElement('div'));
 });
@@ -182,4 +187,21 @@ it('restores a saved cloud transcript across remount and process-cache loss, the
   h.history.mockRejectedValue({ status: 403 });
   await act(async () => result.reload());
   expect(result.messages).toEqual([]); expect(peekCloudConversation('actor')).toBeNull();
+});
+
+// Unit: the room screen can add an offline text message to the same durable
+// outbox used by other Chat Server sends, and cannot add after an owner switch.
+it('uses a stable direct-room outbox operation and protects it across owner changes', async () => {
+  h.directSend.mockResolvedValue(true);
+  h.history.mockResolvedValue({ messages: [{ id: 'latest', seq: '13' }], before: null });
+  await render();
+
+  await act(async () => result.send({ clientId: 'phone-send-1', text: 'From phone' }));
+  expect(h.addOutbox).toHaveBeenCalledTimes(1);
+  expect(h.addOutbox.mock.calls[0]?.[0]).toMatchObject({ state: 'queued', chat: {
+    roomId: ROOM, input: { conversationKind: 'direct', clientId: 'phone-send-1', text: 'From phone' }, afterServerSequence: '13',
+  } });
+  h.current = false;
+  await expect(result.send({ clientId: 'phone-send-2', text: 'Wrong account' })).rejects.toThrow('CHAT_SEND_UNAVAILABLE');
+  expect(h.addOutbox).toHaveBeenCalledTimes(1);
 });

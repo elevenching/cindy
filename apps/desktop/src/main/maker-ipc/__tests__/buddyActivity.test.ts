@@ -7,7 +7,7 @@ import { settleBuddyActivityCurrentReply } from '../../localDb/worker/opHandlers
 import type { DbTransport } from '../../localDb/client/DbTransport.js';
 import { readBuddyActivityCheckpoint } from '../botTaskCoordination.js';
 import { readAgentBotProjectDecision } from '../agentBotProjectReview.js';
-import { createBuddyActivityService, isBuddyActivityReturn, listBuddyActivities, noteBuddyActivityInteraction } from '../buddyActivity.js';
+import { createBuddyActivityService, buddyActivityReturnRoute, publishBuddyFollowUpReceipt, listBuddyActivities, noteBuddyActivityInteraction } from '../buddyActivity.js';
 import type { BuddyActivityCommand } from '@cindy/mcps';
 
 vi.mock('../../i18n.desktop.js', () => ({ t: (key: string) =>
@@ -126,6 +126,32 @@ it('keeps the initiating user quote when independent project results arrive in r
   ]);
 });
 
+// Unit with existing SQLite fixture: the completed activity used to block every
+// handoff for the lifetime of its child. Exercise publication for a newer owner
+// turn, including retry and loss of the active owner request.
+it('publishes a new owner turn once after the original activity is delivered', async () => {
+  const f = fixture();
+  const row = mustRead(await f.run('lead', { action: 'dispatch', key: 'one', kind: 'query', title: 'A', message: 'Initial' }, 'original'));
+  const input = { childId: row.sessionId, targetId: 'lead', requestId: 'new-owner-request', text: 'Updated answer',
+    currentOwnerRequest: () => true };
+  expect(await publishBuddyFollowUpReceipt(input, f.ports)).toBe(false);
+  mustRead(await f.run(row.sessionId, { action: 'report', phase: 'completed', progress: 'Done', conclusion: 'Original answer',
+    activity_id: row.id, expected_revision: row.revision }));
+  const ports = { ...f.ports, publish: async (sessionId: string, clientId: string, message: string, verify?: () => boolean | Promise<boolean>) => {
+    expect(await verify?.()).toBe(true);
+    if (!f.chat.has(clientId)) f.chat.set(clientId, { sessionId, message });
+  } };
+  expect(await publishBuddyFollowUpReceipt({ ...input, targetId: 'new-lead' }, ports)).toBe(false);
+  expect(await publishBuddyFollowUpReceipt({ ...input, currentOwnerRequest: () => false }, ports)).toBe(false);
+  expect(await publishBuddyFollowUpReceipt(input, ports)).toBe(true);
+  expect(await publishBuddyFollowUpReceipt(input, ports)).toBe(true);
+  expect([...f.chat.values()]).toEqual([
+    { sessionId: 'lead', message: 'Original answer' }, { sessionId: 'lead', message: 'Updated answer' },
+  ]);
+  expect(mustRead(await f.run(row.sessionId, { action: 'read' })).phase).toBe('completed');
+  expect(f.input.size).toBe(0);
+});
+
 it('compares exact revisions, keeps A and B distinct and only delivers their authorized results', async () => {
   const f = fixture();
   const a = { action: 'dispatch', key: 'one', kind: 'project', title: 'A', message: 'Run the check' } as const;
@@ -167,9 +193,9 @@ it('compares exact revisions, keeps A and B distinct and only delivers their aut
     UPDATE bot_session_links SET role='history', archived_at=1 WHERE session_id='lead';
     UPDATE bot_session_links SET role='canonical', archived_at=NULL WHERE session_id='new-lead';
   `);
-  expect(await isBuddyActivityReturn(db, A.sessionId, 'lead')).toBe(true);
-  expect(await isBuddyActivityReturn(db, A.sessionId, 'new-lead')).toBe(true);
-  expect(await isBuddyActivityReturn(db, A.sessionId, 'other')).toBe(false);
+  expect(await buddyActivityReturnRoute(db, A.sessionId, 'lead')).toBe('report');
+  expect(await buddyActivityReturnRoute(db, A.sessionId, 'new-lead')).toBe('report');
+  expect(await buddyActivityReturnRoute(db, A.sessionId, 'other')).toBeNull();
   const result = mustRead(await f.run(A.sessionId, { ...first, expected_revision: checking.revision, phase: 'completed',
     progress: 'Check passed', conclusion: 'A candidate', evidence: 'Check exited 0' }));
   expect(result.phase).toBe('reviewing');

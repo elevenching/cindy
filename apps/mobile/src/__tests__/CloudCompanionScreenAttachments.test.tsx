@@ -22,7 +22,7 @@ vi.mock('react-native', async () => {
     useImperativeHandle(props.ref, () => ({ scrollToEnd: h.scrollToEnd }));
     return view(props);
   };
-  return { View: view, ScrollView, ActivityIndicator: view, Platform: { OS: 'ios', select: (o: any) => o.ios ?? o.default },
+  return { View: view, ScrollView, KeyboardAvoidingView: view, ActivityIndicator: view, Platform: { OS: 'ios', select: (o: any) => o.ios ?? o.default },
     StyleSheet: { create: (s: any) => s, hairlineWidth: 1 } };
 });
 vi.mock('expo-router', () => ({ Stack: { Screen: () => null }, useRouter: () => ({}), useNavigation: () => ({ getState: () => h.navState }), useFocusEffect: () => {} }));
@@ -34,6 +34,7 @@ vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ user: { id: 'u' } }) })
 vi.mock('@/components/AppText', async () => ({ Text: (await import('react-native')).View }));
 vi.mock('@/components/RemoteCompanionAvatar', () => ({ RemoteCompanionAvatar: h.stub('avatar') }));
 vi.mock('@/chat/useCloudCompanion', () => ({ useCloudCompanionHome: () => ({ actors: [{ id: 'actor', name: 'Mia', avatar: null, homeDeviceId: 'mac' }], setHome: vi.fn(), refresh: vi.fn() }) }));
+vi.mock('@/session/BotGroupComposer', () => ({ BotGroupComposer: h.stub('composer') }));
 vi.mock('@/chat/useCloudCompanionRoom', () => ({ useCloudCompanionRoom: () => h.room }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({ readDeviceList: vi.fn() }) }));
 vi.mock('@/device-link/devices', () => ({ toDeviceListItems: () => [] }));

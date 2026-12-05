@@ -250,7 +250,7 @@ export function createAgentBotDuplex() {
   }
 
   return {
-    async submit(input: Input, ports: AgentBotDuplexPorts) {
+    async submit(input: Input | undefined, ports: AgentBotDuplexPorts) {
       let chat = chats.get(ports.sessionId);
       if (!chat) {
         chat = { admission: Promise.resolve(), routing: Promise.resolve(), activities: new Map(),
@@ -260,16 +260,16 @@ export function createAgentBotDuplex() {
       const scope = chat;
       const admission = scope.admission.then(async () => {
         scope.controller.signal.throwIfAborted();
-        const received = await ports.receive(input);
+        const received = input ? await ports.receive(input) : undefined;
         if (!scope.restoredPending) {
           const pending = await ports.restorePending?.() ?? [];
           scope.restoredPending = true;
           for (const entry of pending) {
-            if (entry.input.clientId === input.clientId && received !== 'duplicate') continue;
+            if (entry.input.clientId === input?.clientId && received !== 'duplicate') continue;
             scope.routing = scope.routing.then(() => route(scope, entry.input, ports, entry.rootId)).catch(ports.warn);
           }
         }
-        if (received !== 'duplicate') scope.routing = scope.routing.then(() => route(scope, input, ports)).catch(ports.warn);
+        if (input && received !== 'duplicate') scope.routing = scope.routing.then(() => route(scope, input, ports)).catch(ports.warn);
       });
       scope.admission = admission.catch(() => {});
       await admission;

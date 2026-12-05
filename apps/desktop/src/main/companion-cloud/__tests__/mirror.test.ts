@@ -133,6 +133,24 @@ describe('companion conversation mirror', () => {
     expect(t.imported()[1]!.map(m => m.content[0]!.text)).toEqual(['again']);
   });
 
+  // Unit against the production mirror, using the smallest cloud receipt pair.
+  // An offline import must keep the finalized answer and replay its original id.
+  it('retries an Agent Bot reply without mirroring the already posted phone input', async () => {
+    const source = user('From phone', { clientId: 'chat-direct:agent-bot:source' });
+    const final = reply('Complete reply', { agentMeta: JSON.stringify({ turnCompleted: true, assistantPhase: 'final_answer' }) });
+    const t = setup([source, final], attempt => attempt === 1);
+
+    await expect(t.mirror.syncBot('bot', 'actor', 'Mia')).rejects.toThrow('UNAVAILABLE');
+    await t.mirror.syncBot('bot', 'actor', 'Mia');
+    await t.mirror.syncBot('bot', 'actor', 'Mia');
+
+    const expected = expect.objectContaining({
+      sourceId: `cindy:session-1:${final.id}`, authorId: 'actor', content: [{ type: 'text', text: 'Complete reply' }],
+    });
+    expect(t.imported()).toEqual([[expected], [expected]]);
+    expect(t.state.bot('bot')?.mirror?.id).toBe(final.id);
+  });
+
   it('does not mirror failed sampling attempts as replies', async () => {
     const failed = reply('partial answer', { agentMeta: JSON.stringify({ failedSamplingAttempt: { threadId: 't', turnId: 'u', attempt: 1, itemId: 'i' } }) });
     const rows = [user('hi'), failed, reply('done')];

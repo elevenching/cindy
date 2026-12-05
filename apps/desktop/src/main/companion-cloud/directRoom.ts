@@ -14,12 +14,14 @@ export const DIRECT_ROOM_COMPLETION = Object.freeze({ continueDiscussion: false 
 export interface DirectRoomSource {
   id: string;
   authorId: string;
+  createdAt?: string;
   deleted?: boolean;
   origin?: string;
   content?: ChatContentBlock[];
 }
 
-export type DeliverToCanonical = (botId: string, text: string, clientId: string, attachments?: BotGroupAttachment[]) =>
+export type DeliverToCanonical = (botId: string, text: string, clientId: string, attachments?: BotGroupAttachment[],
+  source?: { assertLease(): void; createdAt?: number }) =>
   Promise<{ ok: true } | { ok: false; errorCode: string }>;
 
 /** Names both the execution and the room message, so a take-over never re-inserts it as history. */
@@ -51,6 +53,7 @@ export async function deliverDirectRoomMessage(input: {
   deliver: DeliverToCanonical;
   /** Lease check right before the irreversible hand-off. */
   beforeDeliver?: () => Promise<void>;
+  assertLease?: () => void;
 }): Promise<string> {
   const source = await input.api<DirectRoomSource>(`/conversations/${input.roomId}/messages/${input.sourceMessageId}`);
   if (source.id !== input.sourceMessageId || source.deleted || source.origin === 'system' || source.authorId !== input.humanActorId)
@@ -63,9 +66,14 @@ export async function deliverDirectRoomMessage(input: {
   await input.beforeDeliver?.();
   const clientId = directRoomClientId(input.executionId, input.sourceMessageId);
   const message = prepared?.notice ? `${text}\n\n${prepared.notice}` : text;
-  const delivered = prepared?.attachments.length
-    ? await input.deliver(input.botId, message, clientId, prepared.attachments)
-    : await input.deliver(input.botId, message, clientId);
+  const createdAt = Date.parse(source.createdAt ?? '');
+  const delivered = input.assertLease
+    ? await input.deliver(input.botId, message, clientId, prepared?.attachments, {
+      assertLease: input.assertLease, ...(Number.isFinite(createdAt) ? { createdAt } : {}),
+    })
+    : prepared?.attachments.length
+      ? await input.deliver(input.botId, message, clientId, prepared.attachments)
+      : await input.deliver(input.botId, message, clientId);
   if (!delivered.ok) throw new Error(delivered.errorCode);
   return clientId;
 }

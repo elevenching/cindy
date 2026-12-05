@@ -164,16 +164,38 @@ export async function listBuddyActivities(db: Db, sessionId: string, pending: (s
   })) };
 }
 
-/** Route only tracked children addressing their own buddy's private chat. Ordinary handoff stays intact. */
-export async function isBuddyActivityReturn(db: Db, childId: string, targetId: string): Promise<boolean> {
-  const [activity] = await db.select().from(botDelegations)
-    .where(and(activityRows, eq(botDelegations.childSessionId, childId))).limit(1);
-  if (!activity) return false;
-  if (activity.parentSessionId === targetId) return true;
+/** Historical bindings keep ordinary work out of the parent input queue. A delivered
+ * activity can also own a visible receipt for a new, independently authorized owner turn. */
+export async function buddyActivityReturnRoute(db: Db, childId: string, targetId: string): Promise<'receipt' | 'report' | null> {
+  const activity = await childActivity(db, childId);
+  if (!activity) return null;
+  const owner = await getCanonical(db, targetId);
+  if (owner?.botId === activity.requestingBotId) {
+    return activity.completionDeliveredAt !== null && activity.parentSessionId === targetId ? 'receipt' : 'report';
+  }
+  if (activity.parentSessionId === targetId) return 'report';
   const [link] = await db.select({ botId: botSessionLinks.botId, role: botSessionLinks.role })
     .from(botSessionLinks).where(eq(botSessionLinks.sessionId, targetId)).limit(1);
-  return link?.botId === activity.requestingBotId && (link.role === 'canonical' || link.role === 'history');
+  return link?.botId === activity.requestingBotId && (link.role === 'canonical' || link.role === 'history') ? 'report' : null;
 }
+
+/** An independently authorized follow-up has its own publication, outside the old report. */
+export async function publishBuddyFollowUpReceipt(input: {
+  childId: string; targetId: string; requestId: string; text: string;
+  currentOwnerRequest(): boolean;
+}, ports: Pick<Ports, 'db' | 'assertCurrent' | 'publish'>): Promise<boolean> {
+  const current = async () => {
+    ports.assertCurrent();
+    return input.currentOwnerRequest()
+      && await buddyActivityReturnRoute(ports.db, input.childId, input.targetId) === 'receipt'
+      && input.currentOwnerRequest();
+  };
+  if (!input.text.trim() || !await current()) return false;
+  const clientId = 'buddy-activity:result:' + hash(['follow-up', input.childId, input.targetId, input.requestId]);
+  await ports.publish(input.targetId, clientId, input.text, current);
+  return true;
+}
+
 
 type SendResult = { ok: true; targetSessionId: string } | { ok: false; errorCode: string; message: string };
 interface Ports {

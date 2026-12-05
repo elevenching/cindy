@@ -94,6 +94,7 @@ export interface CompanionCloudHostPorts {
   resolveBlob(url: string): { absPath: string; mimeType: string };
   parseBlobUrl(url: string): { hash: string } | null;
   deliverToCanonical: CompanionCloudHost['deliverToCanonical'];
+  recoverDirectInbox?: CompanionCloudHost['recoverDirectInbox'];
   ensureCanonicalSession: CompanionMaterializeHost['ensureCanonicalSession'];
   discardInvitationWelcome?: (sessionId: string) => Promise<boolean>;
   rebuildContext: CompanionMaterializeHost['rebuildContext'];
@@ -524,6 +525,7 @@ export function createCompanionCloudHostCore(input: CompanionCloudHostPorts): Co
       ...(input.log ? { log: input.log } : {}),
     }),
     deliverToCanonical: input.deliverToCanonical,
+    ...(input.recoverDirectInbox ? { recoverDirectInbox: input.recoverDirectInbox } : {}),
     ...(input.onLocalChange ? { onLocalChange: input.onLocalChange } : {}),
     materializer: createMaterializer(input),
     upgradeArrived: input.upgradeArrived,

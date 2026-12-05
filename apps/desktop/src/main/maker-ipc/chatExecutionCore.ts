@@ -1430,6 +1430,11 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     if (!ports.deliverToCanonical) throw new Error('MEMBER_UNAVAILABLE');
     if (execution.plan_id) throw new Error('INVALID_EXECUTION_TRIGGER');
     run.clientId = directRoomClientId(execution.id, execution.source_message_id);
+    const assertLease = () => {
+      if (!current() || running.get(execution.id) !== run || run.settlement) throw new Error('STALE_EXECUTOR');
+      // Handed to another computer since the claim: never run it here.
+      if (ports.companion?.isShadowed(botId) || !ports.companion?.installConfirmed(botId)) throw new Error('MEMBER_UNAVAILABLE');
+    };
     await deliverDirectRoomMessage({ api, roomId, executionId: execution.id, sourceMessageId: id.parse(execution.source_message_id),
       humanActorId: ports.selfId, botId, deliver: ports.deliverToCanonical,
       prepareAttachments: async content => {
@@ -1437,11 +1442,10 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         return { attachments, ...(downloadFailed || limitReached || content.some(block => !block.mediaId)
           ? { notice: t('bots.groupChat.notice.capability.ATTACHMENTS_UNAVAILABLE').replaceAll('{{name}}', () => localBot(execution.bot_id)?.displayName ?? BOT_GROUP_ASSISTANT_NAME) } : {}) };
       },
+      assertLease,
       beforeDeliver: async () => {
         await updateExecution(run, 'heartbeat');
-        if (!current() || running.get(execution.id) !== run) throw new Error('STALE_EXECUTOR');
-        // Handed to another computer since the claim (the hand-over demotes this copy): never run it here.
-        if (ports.companion?.isShadowed(botId) || !ports.companion?.installConfirmed(botId)) throw new Error('MEMBER_UNAVAILABLE');
+        assertLease();
       } });
     run.accepted = true;
     run.lifecycle.markDispatched();

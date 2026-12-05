@@ -3,7 +3,7 @@ import { useFocusedCompanionWallpaper } from '@/theme/useFocusedCompanionWallpap
 import { companionWallpaperKey } from '@/theme/wallpaper';
 import type { ScrollViewInstance } from 'react-native';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Platform, ScrollView, StyleSheet, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
+import { ActivityIndicator, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
 import { Stack, useNavigation, useRouter } from 'expo-router';
 import { useHeaderHeight } from 'expo-router/react-navigation';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -27,6 +27,7 @@ import { fontWeight, lineHeight, radius, spacing, typeScale } from '@/theme/toke
 import { useUserBubbleAppearance } from '@/theme/userBubblePreference';
 import { useTaskListBack } from '@/utils/useTaskListBack';
 import { BOT_GROUP_MESSAGE_AVATAR_SIZE } from './BotGroupAvatars';
+import { BotGroupComposer } from './BotGroupComposer';
 import { BotGroupMessageAttachments } from './BotGroupMessageAttachments';
 import { ChatMediaTintColor } from './ChatMediaTint';
 import { BotGroupMarkdownText, BotGroupUserText } from './BotGroupMessageText';
@@ -183,7 +184,7 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
     handedBack.current = state ? staleCompanionChatCount(state.routes.slice(0, state.index + 1), botId, deviceId) > 0 : false;
   }
   useEffect(() => {
-    if (handedBack.current || switching.phase !== 'idle' || !currentHome) return;
+    if (handedBack.current || switching.phase !== 'idle' || !currentHome || room.canSend || (typeof room.send === 'function' && room.canSend === undefined)) return;
     const back = cloudSwitchArrival(roster.items, currentHome, botId, row => roster.isOnline(row.host));
     if (!back) return;
     handedBack.current = true;
@@ -194,6 +195,9 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
     const timer = setInterval(() => { void rosterRef.current.refresh(); tick(); }, CLOUD_SWITCH_POLL_MS);
     return () => clearInterval(timer);
   }, [tick, waiting]);
+
+  const homeOnline = !!cloudSwitchArrival(roster.items, currentHome, botId, row => roster.isOnline(row.host));
+  const subtitle = room.canSend && homeOnline ? t('devices.cloudCompanion.runsOn', { device: homeName }) : homeOffline;
 
   // Timeline: newest at the bottom; older pages load near the top.
   const messages = useMemo(() => cloudCompanionMessages(room.messages, actorId), [actorId, room.messages]);
@@ -282,7 +286,7 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
               testID="cloudCompanion.loadOlder" />
           </CompanionCardActions> : null}
       </View>
-      {messages.length === 0 ? <Text style={styles.centerText} testID="cloudCompanion.empty">{t('devices.cloudCompanion.empty')}</Text> : null}
+      {messages.length === 0 && !room.pending?.length ? <Text style={styles.centerText} testID="cloudCompanion.empty">{t('devices.cloudCompanion.empty')}</Text> : null}
       {messages.map((message, index) => {
         const attachments = message.attachments.length
           ? <BotGroupMessageAttachments messageId={message.id} attachments={message.attachments} align={message.fromCompanion ? 'left' : 'right'}
@@ -306,6 +310,12 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
           </View>
         </View>;
       })}
+      {room.pending?.map(row => <View key={row.item.clientId} style={styles.userRow}>
+        <View style={[styles.userBubble, userBubbleColors && { backgroundColor: userBubbleColors.background, borderColor: userBubbleColors.border }]}>
+          <BotGroupUserText content={row.chat!.input.text} mentionLabels={NO_MENTIONS} />
+          <Text style={styles.footerText}>{t(row.state === 'failed' ? 'groupChat.composer.sendFailed' : 'groupChat.speaking.queued')}</Text>
+        </View>
+      </View>)}
     </ScrollView>;
   }
 
@@ -319,26 +329,31 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
       title={name}
       subtitle={<View style={styles.subtitleRow}>
         <View style={styles.presenceOff} testID="cloudCompanion.header.presence" />
-        <ChatIdentitySubtitle>{homeOffline}</ChatIdentitySubtitle>
+        <ChatIdentitySubtitle>{subtitle}</ChatIdentitySubtitle>
       </View>}
-      identityLabel={[name, homeOffline].join(', ')}
+      identityLabel={[name, subtitle].join(', ')}
       onBack={backToTaskList} />
-    <View style={styles.banner} testID="cloudCompanion.banner">
+    {room.canSend && homeOnline ? null : <View style={styles.banner} testID="cloudCompanion.banner">
       <Text style={styles.bannerTitle}>{homeOffline}</Text>
-      {status ?? <Text style={styles.bannerCopy}>{t('devices.cloudCompanion.readOnlyNote')}</Text>}
+      {status ?? (!room.canSend ? <Text style={styles.bannerCopy}>{t('devices.cloudCompanion.readOnlyNote')}</Text> : null)}
       {waiting ? null : <CompanionCardActions>
         {switching.phase === 'timeout' ? <CompanionCardButton label={t('devices.resources.retry')} testID="cloudCompanion.retryWait"
           onPress={() => setSwitching({ phase: 'waiting', target: switching.target, since: Date.now() })} /> : null}
         <CompanionCardButton primary busy={busy} label={t('devices.cloudCompanion.switchAction')} testID="cloudCompanion.switch"
           onPress={() => { void openPicker(); }} />
       </CompanionCardActions>}
-    </View>
+    </View>}
+    <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
     <ChatMediaTintColor.Provider value={colors.textPrimary}>{timeline}</ChatMediaTintColor.Provider>
     {openMedia ? <ImageLightbox images={gallery} initialUrl={openMedia.media.url}
       onClose={() => setOpenMedia(null)} onResolveRemoteMedia={noRemoteMedia} /> : null}
-    <View style={styles.footer} testID="cloudCompanion.composerHint">
+    {room.canSend ? <BotGroupComposer key={`${accountGeneration}:${actorId}`} members={[]} conversationKind="direct"
+      identityFor={id => ({ botId: id, name })} deviceId="" online={room.status === 'ready'}
+      running={false} canStop={false} onStop={async () => {}} onSend={room.send} planState={null} attachmentsSupported={false}
+      allowMentionAll={false} /> : <View style={styles.footer} testID="cloudCompanion.composerHint">
       <Text style={styles.footerText}>{t('devices.cloudCompanion.composerHint')}</Text>
-    </View>
+    </View>}
+    </KeyboardAvoidingView>
     <CompanionSheet visible={picker} title={t('devices.cloudCompanion.switchAction')} testID="cloudCompanion.picker"
       onClose={() => { pendingChoice.current = null; setPicker(false); }}
       onClosed={() => { const choice = pendingChoice.current; pendingChoice.current = null; if (choice) void moveTo(choice); }}>

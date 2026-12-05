@@ -122,15 +122,27 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
   const listedCompanions = roster.items.map(row => `${row.key}\t${row.item.revision}`).sort().join('\n');
   const refreshCloud = cloud.refresh;
   useEffect(() => { if (cloud.supported) void refreshCloud(); }, [cloud.supported, listedCompanions, refreshCloud, refreshKey]);
-  const cloudActor = (row: HostedRemoteCollectionItem) => cloud.supported && row.item.revision === CLOUD_ROW_REVISION ? cloudActorForRow(cloud.actors, row) : null;
   const quietPresence = (row: HostedRemoteCollectionItem) => cloud.supported && !!cloudActorForRow(cloud.actors, row);
   const showGroups = groups.supported || groups.items.length > 0;
   const search = query.trim();
   const entries = useTeammateEntries(items, showGroups ? groups.items : undefined, search);
+  const openAttempt = useRef(0);
+  const openOwner = useRef(navigation.owner);
+  openOwner.current = navigation.owner;
+  useEffect(() => () => { openAttempt.current++; }, []);
   const openTeammate = (row: HostedRemoteCollectionItem) => {
-    const actor = cloudActor(row);
-    if (actor) { Keyboard.dismiss(); push(cloudCompanionRoute(row, actor.id, i18n.language)); }
-    else void navigation.openTeammate(row);
+    const actor = cloud.supported ? cloudActorForRow(cloud.actors, row) : null;
+    const attempt = ++openAttempt.current;
+    const owner = openOwner.current;
+    const openCloud = (id: string) => { Keyboard.dismiss(); push(cloudCompanionRoute(row, id, i18n.language)); };
+    if (actor && row.item.revision === CLOUD_ROW_REVISION) openCloud(actor.id);
+    else if (actor && cloud.agentBotDirectSend) {
+      void cloud.agentBotDirectSend(actor.id).catch(() => false).then(enabled => {
+        if (attempt !== openAttempt.current || owner !== openOwner.current) return;
+        if (enabled) openCloud(actor.id);
+        else void navigation.openTeammate(row);
+      });
+    } else void navigation.openTeammate(row);
   };
   const openGroup = (row: HostedRemoteCollectionItem) => { Keyboard.dismiss(); push(botGroupRoute(row.host, row.item.ref.id)); };
   const activities = useRosterActivities(items);

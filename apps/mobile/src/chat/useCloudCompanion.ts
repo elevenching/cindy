@@ -83,6 +83,6 @@ export function useCloudCompanionHome(enabled: boolean) {
     if (!actor) throw new Error('COMPANION_NOT_FOUND');
     return actor.homeDeviceId;
   }, [api]);
-  return { supported: cached?.supported === true, actors: cached?.actors ?? NO_ACTORS,
+  return { agentBotDirectSend: api.client.agentBotDirectSend?.bind(api.client), supported: cached?.supported === true, actors: cached?.actors ?? NO_ACTORS,
     cindyIds: cached?.cindyIds ?? NO_CINDY_IDS, deviceNames, error: failure?.owner === api.owner ? failure.error : null, refresh, setHome, readHome };
 }

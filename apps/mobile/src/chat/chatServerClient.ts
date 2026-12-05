@@ -140,10 +140,10 @@ export interface ChatLoadOptions {
 export type ChatRequest = <T>(path: string, method?: 'GET' | 'POST' | 'PATCH', body?: unknown, actorId?: string, signal?: AbortSignal) => Promise<T>;
 /** An actor the account owns; a companion's `externalId` is its bot id on every computer. */
 export interface ChatActor { id: string; kind: string; externalId: string; name: string; avatar: string | null; homeDeviceId: string | null }
-export interface ChatCapabilities { companionHome: boolean }
+export interface ChatCapabilities { companionHome: boolean; directRoomClaim?: true }
 /** Compare-and-set result: a conflict carries the main computer another device already chose. */
 export type ChatSetHomeResult = { ok: true; homeDeviceId: string } | { ok: false; homeDeviceId: string | null };
-export interface ChatHistoryPage { messages: ChatMessage[]; before: string | null; historyRevision?: string; messageUpdates?: ChatMessage[] }
+export interface ChatHistoryPage { cursor?: string; messages: ChatMessage[]; before: string | null; historyRevision?: string; messageUpdates?: ChatMessage[] }
 export type ChatGroupSettingsAction =
   | { type: 'assistantDevice'; deviceId: string }
   | { type: 'notifications'; mode: ChatGroupNotificationMode }
@@ -939,7 +939,7 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
       if (attempt >= 2) throw new Error('CHAT_HISTORY_CHANGED');
       return history(roomId, before, shownIds, attempt + 1);
     }
-    return { messages, before: next, ...(projection ? { historyRevision: projection.generation, messageUpdates: projection.messages } : {}) };
+    return { messages, before: next, ...(snapshot ? { cursor: snapshot.cursor } : {}), ...(projection ? { historyRevision: projection.generation, messageUpdates: projection.messages } : {}) };
   }
   let supportsDissolve = false;
   let supportsListRemoval = false;
@@ -1238,8 +1238,16 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
     },
     /** Server feature switches; an older server without them keeps per-computer companions. */
     async capabilities(): Promise<ChatCapabilities> {
-      const me = await request<{ actor?: { kind?: string }; capabilities?: { companionHome?: unknown } }>('/me');
-      return { companionHome: me?.actor?.kind === 'human' && me.capabilities?.companionHome === true };
+      const me = await request<{ actor?: { kind?: string }; capabilities?: { companionHome?: unknown; directRoomClaim?: unknown } }>('/me');
+      const companionHome = me?.actor?.kind === 'human' && me.capabilities?.companionHome === true;
+      return { companionHome, ...(companionHome && me.capabilities?.directRoomClaim === true ? { directRoomClaim: true as const } : {}) };
+    },
+    async agentBotDirectSend(actorId: string): Promise<boolean> {
+      if (!(await this.capabilities()).directRoomClaim) return false;
+      const key = 'companion.capabilities.v1';
+      const rows = await request<Array<{ key?: unknown; value?: { workMode?: unknown }; deleted?: boolean }>>(
+        `/preferences?key=${encodeURIComponent(key)}`, 'GET', undefined, chatId(actorId));
+      return Array.isArray(rows) && rows.some(row => row?.key === key && !row.deleted && row.value?.workMode === 'agent-duplex');
     },
     async actors(): Promise<ChatActor[]> {
       const rows = await request<Array<ChatActor & { disabled?: unknown }>>('/actors');

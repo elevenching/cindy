@@ -24,7 +24,7 @@ const valuesPorts = {
 };
 export const readCompanionValues = createCompanionValuesReader(valuesPorts);
 
-type DesktopPorts = Pick<CompanionCloudHostPorts, 'deliverToCanonical' | 'discardInvitationWelcome' |
+type DesktopPorts = Pick<CompanionCloudHostPorts, 'deliverToCanonical' | 'recoverDirectInbox' | 'discardInvitationWelcome' |
   'rebuildContext' | 'isTurnActive' | 'listDevices' | 'probeCompanionCloud' | 'homeLink' | 'selfDeviceId' | 'stopTurn' | 'log'> & {
   ensureCanonicalSession(botId: string, options?: { allowMissingModel?: boolean }): Promise<string | { sessionId: string; missingModel?: boolean }>;
 };

@@ -143,6 +143,17 @@ describe('Chat Server client for companions', () => {
     await expect(client.capabilities()).resolves.toEqual({ companionHome: false });
   });
 
+  // Unit: the cloud composer must require both the server claim contract and
+  // the companion's opt-in. Existing tests cover room creation, not admission.
+  it.each([[false, 'agent-duplex', false], [true, undefined, false], [true, 'agent-duplex', true]])(
+    'gates direct sending on server claim=%s and companion mode=%s', async (directRoomClaim, workMode, expected) => {
+      const calls = vi.fn(async (path: string) => path === '/me'
+        ? { actor: { kind: 'human' }, capabilities: { companionHome: true, directRoomClaim } }
+        : [{ key: 'companion.capabilities.v1', value: { workMode } }]);
+      const client = createChatServerClient(calls as never);
+      await expect(client.agentBotDirectSend(id(1))).resolves.toBe(expected);
+      expect(calls).toHaveBeenCalledTimes(directRoomClaim ? 2 : 1);
+    });
   it('reads the profile snapshot as the companion, and only a complete one counts', async () => {
     const request = vi.fn(async (): Promise<unknown> => [{ key: 'companion.profile.v1',
       value: { name: 'Cindy', description: '', soul: '', systemPrompt: '', user: '' } }]);

@@ -63,6 +63,7 @@ export interface CompanionCloudHost {
   latestRows: (sessionId: string, limit: number, options?: { excludeClientIdPrefix?: string }) => Promise<CompanionMirrorRow[]>;
   /** Hand a room message to the companion's canonical Session as an ordinary user message. */
   deliverToCanonical: DeliverToCanonical;
+  recoverDirectInbox?: (sessionId: string, assertHome: () => void) => Promise<void>;
   /** Local profile, memory, skill or canonical message change of a companion. */
   onLocalChange?: (listener: (botId: string) => void) => () => void;
   /** Local side of taking a companion over; absent disables take-over and auto-materialize. */
@@ -431,6 +432,7 @@ export function startCompanionCloud(input: {
       }
     }
   }, input.uploadIntervalMs ?? 60_000, 15_000);
+  const recoveredInbox = new Set<string>();
   const mirrors = loop(async only => {
     for (const bot of pick(only)) {
       if (!live()) return;
@@ -441,6 +443,18 @@ export function startCompanionCloud(input: {
           if (sessionId) await rebuildPending({ state, host: input.host.materializer, botId: bot.botId, actorId: bot.actorId, sessionId, fence });
         }
         await backgroundMirror.syncBot(bot.botId, bot.actorId, bot.name);
+        if (input.host.recoverDirectInbox && !recoveredInbox.has(bot.actorId) && runtime.installConfirmed(bot.botId)) {
+          const assertHome = () => {
+            if (!live() || actorOf(bot.botId)?.homeDeviceId !== input.selfDeviceId ||
+              !runtime.installConfirmed(bot.botId) || runtime.isShadowed(bot.botId)) throw new Error('HOME_CHANGED');
+          };
+          assertHome();
+          const sessionId = await input.host.canonicalSession(bot.botId);
+          if (sessionId) {
+            await input.host.recoverDirectInbox(sessionId, assertHome);
+            recoveredInbox.add(bot.actorId);
+          }
+        }
       } catch (error) {
         if (input.backgroundIdentity?.isDeferred(error)) return;
         input.log?.warn('Companion conversation mirror will retry', { actorId: bot.actorId, code: errorCode(error) });
