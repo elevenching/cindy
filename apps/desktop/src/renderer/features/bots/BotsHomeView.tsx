@@ -1,3 +1,4 @@
+import { AgentBotModelControl } from './AgentBotModelControl';
 import { BotRosterLoadError } from './BotRosterLoadError';
 import { Button } from '@/components/ui/button';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
@@ -662,14 +663,17 @@ export function BotSettings({
                 <span aria-hidden="true"> · </span>
                 <span>{followsDefaultModel(capabilities) ? t('bots.model.followsDefault') : t('bots.model.ownModel')}</span>
               </span>
-              <BotModelChainEditor
-                hiddenVendors={hiddenVendors}
-                deviceId={target.deviceId}
-                value={shownModelChain}
-                disabled
-                onChange={() => undefined}
-              />
+              {capabilities.workMode === 'agent-duplex' && !isRemote
+                ? <AgentBotModelControl botId={bot.id} />
+                : <BotModelChainEditor
+                    hiddenVendors={hiddenVendors}
+                    deviceId={target.deviceId}
+                    value={shownModelChain}
+                    disabled
+                    onChange={() => undefined}
+                  />}
             </div>
+            {capabilities.workMode !== 'agent-duplex' && (
             <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-2">
               <span className="min-w-0 flex-1 text-13 leading-[1.5] text-[var(--text-secondary)]">{t('bots.model.managedInSettings')}</span>
               <Button variant="secondary" size="md" compact type="button" className="shrink-0"
@@ -677,6 +681,7 @@ export function BotSettings({
                 {t('bots.model.openSettings')}
               </Button>
             </div>
+            )}
           </div>
         </section>
         {page === 'wallpaper' && wallpaperKey ? (

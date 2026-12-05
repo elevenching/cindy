@@ -18,7 +18,7 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { buildRenderItems, groupWorkRuns } from '../components/chat/MessageStream';
+import { buildAgentBotTimelineItems, buildRenderItems, groupWorkRuns } from '../components/chat/MessageStream';
 import type { ChatMessage } from '@/lib/makerChatStore';
 
 // ── 工厂 ───────────────────────────────────────────────────────────────────
@@ -237,4 +237,17 @@ describe('empty assistant wrap-up', () => {
     expect(items.some((item) => item.type === 'message' && item.message.clientId === 'eos')).toBe(false);
     expect(items.some((item) => item.type === 'message' && item.message.clientId === 'say')).toBe(true);
   });
+});
+
+// Unit via the production Agent Bot projection. Two consecutive final replies
+// with no new user boundary used to collapse the first into process history.
+it('keeps two ordered Agent Bot answers independently visible and drops interim work', () => {
+  const rows = [
+    mkUser('input-a'), mkUser('input-b'),
+    mkAssistant('draft-a', 'Looking into it'),
+    mkAssistant('final-a', 'A result', true),
+    mkTool('tool-b'),
+    mkAssistant('final-b', 'B result', true),
+  ];
+  expect(topLevelMessageIds(buildAgentBotTimelineItems(rows))).toEqual(['input-a', 'input-b', 'final-a', 'final-b']);
 });

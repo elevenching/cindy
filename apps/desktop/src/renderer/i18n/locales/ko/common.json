@@ -12895,6 +12895,10 @@
   },
   "bots": {
     "duplex": {
+      "received": "수신됨",
+      "processing": "처리 중",
+      "sendFailed": "메시지를 보내지 못했습니다. 다시 시도하세요.",
+      "textOnly": "이 대화에서는 텍스트를 보낼 수 있습니다.",
       "active": "진행 중인 활동: {{count}}개",
       "projectAccepted": "프로젝트 작업이 접수되었습니다.",
       "projectSupplementAccepted": "추가 지시를 기존 프로젝트 작업에 전달했습니다.",

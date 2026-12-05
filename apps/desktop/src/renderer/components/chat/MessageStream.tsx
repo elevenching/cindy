@@ -71,7 +71,7 @@ import {
 import { isCindyMakeCompletionMessage, isCindyMakePreparationMessage } from '@/lib/cindyMakeComposer';
 import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { createPortal, flushSync } from 'react-dom';
-import { GitFork } from 'lucide-react';
+import { Check, Clock3, GitFork } from 'lucide-react';
 import { SelectionQuoteButton } from './SelectionQuoteButton';
 import { copyChatSelection } from './chatSelectionClipboard';
 import {
@@ -516,6 +516,7 @@ interface MessageStreamProps {
   /** Host forms share the measured scroll area, outside message virtualization. */
   footer?: ReactNode;
   historyVisibleAfter?: number;
+  agentBotTimeline?: boolean;
   onAskInSideChat?: (quote: string) => Promise<boolean>;
   /** Active session id — used to reset scroll state on session switch. */
   sessionId?: string;
@@ -2986,6 +2987,7 @@ export function buildMessageStreamRenderProjection({
   generatedFilesItemCache,
   historyProjection,
   buildRaw,
+  agentBotTimeline = false,
 }: {
   historyView: HistoryViewController<HistoryChatMessage> | null | undefined;
   historySnapshot: HistoryViewSnapshot<HistoryChatMessage> | null;
@@ -2999,6 +3001,7 @@ export function buildMessageStreamRenderProjection({
   /** Mounted-view cache for ready history, separate from the raw fallback. */
   historyProjection?: ReturnType<typeof createStreamingMessageProjection>;
   buildRaw: () => RenderProjection;
+  agentBotTimeline?: boolean;
 }): RenderProjection {
   if (historyView && historySnapshot?.ready) {
     const buildHistory = (): RenderProjection => {
@@ -3022,6 +3025,7 @@ export function buildMessageStreamRenderProjection({
             !!row.blockedByGhost ||
             !!row.localSendPrecedingClientIds),
         build: (rows, _streaming, historyArtifacts) => {
+          if (agentBotTimeline) return buildAgentBotTimelineItems(rows);
           // History chunks are freshly assembled arrays, not reusable source snapshots.
           const chunk = buildRenderItems([...rows], taskUpdates, ghostCardSnapshot, {
             ...renderOptions,
@@ -3577,6 +3581,7 @@ export function MessageStream({
   renderPendingMessage,
   onAskInSideChat,
   historyVisibleAfter,
+  agentBotTimeline = false,
   sessionId,
   quoteDraftKey,
   sessionTitle,
@@ -3948,8 +3953,8 @@ export function MessageStream({
     [sessionId],
   );
   const sharedGuest = Boolean(ownerDeviceId && isSharedTaskPeer(ownerDeviceId));
-  const { items: ungroupedRenderItems, singleResultMap, readingTail: outlineReadingTail } = useMemo(() => buildMessageStreamRenderProjection({
-    historyView, historySnapshot, historyLiveMessages, isSessionStreaming, handoff,
+  const { items: projectedRenderItems, singleResultMap, readingTail: outlineReadingTail } = useMemo(() => buildMessageStreamRenderProjection({
+    historyView, historySnapshot, historyLiveMessages, isSessionStreaming, handoff, agentBotTimeline,
     taskUpdates, ghostCardSnapshot,
     historyProjection,
     generatedFilesItemCache,
@@ -3961,7 +3966,9 @@ export function MessageStream({
       markdownImageTargetCache,
       cindyMakeSessionId, cindyMakeCompletionInComposer, subagentRunStatuses,
     },
-    buildRaw: () => streamProjection(
+    buildRaw: () => agentBotTimeline
+      ? { items: buildAgentBotTimelineItems(displayMessages), singleResultMap: new Map() }
+      : streamProjection(
       displayMessages,
       [
         getDataOwnerGeneration(),
@@ -4001,6 +4008,7 @@ export function MessageStream({
     ),
   }), [
     displayMessages,
+    agentBotTimeline,
     activeVoiceCallId,
     cindyMakeSessionId,
     cindyMakeCompletionInComposer,
@@ -4025,6 +4033,9 @@ export function MessageStream({
     generatedFilesItemCache,
     markdownImageTargetCache,
   ]);
+  const ungroupedRenderItems = useMemo(() => agentBotTimeline
+    ? projectedRenderItems.filter(item => item.type === 'message' && isAgentBotTimelineMessage(item.message))
+    : projectedRenderItems, [agentBotTimeline, projectedRenderItems]);
   if (hasOutline) readingTailRef.current = outlineReadingTail;
   const assistantsWithFollowingUserBoundary = useMemo(
     () => collectAssistantsWithFollowingUserBoundary(visibleMetadataMessages),
@@ -4113,6 +4124,7 @@ export function MessageStream({
     return latest;
   }, [turnHeaderProjection.turnStatusByUserClientId]);
   const allRenderItems = useMemo(() => {
+    if (agentBotTimeline) return ungroupedRenderItems;
     const itemsWithTurnStatus = turnHeadersEnabled
       ? insertTurnStatusItems(groupedRenderItems, turnHeaderProjection.turnStatusByUserClientId)
       : groupedRenderItems;
@@ -4126,6 +4138,8 @@ export function MessageStream({
       messages,
     );
   }, [
+    agentBotTimeline,
+    ungroupedRenderItems,
     groupedRenderItems,
     turnHeadersEnabled,
     turnHeaderProjection.turnStatusByUserClientId,
@@ -4138,8 +4152,8 @@ export function MessageStream({
   ]);
   const renderMetadataItems = renderMetadataProjection(allRenderItems);
   const botContinuationKeys = useMemo(
-    () => simplifiedBotConversation ? botTurnContinuations(allRenderItems) : new Set<string>(),
-    [allRenderItems, simplifiedBotConversation],
+    () => simplifiedBotConversation && !agentBotTimeline ? botTurnContinuations(allRenderItems) : new Set<string>(),
+    [allRenderItems, simplifiedBotConversation, agentBotTimeline],
   );
   const botMessageTimeGroups = useMemo(() => {
     if (!simplifiedBotConversation) return new Map<string, number>();
@@ -7973,22 +7987,21 @@ export function MessageStream({
             {/* F1 / F3: 新消息悬浮提示——挂在 scrollRef 的 relative wrapper 内部，
            与滚动容器平级。visible 由 `!isNearBottom && unreadCount > 0` 双重
            守护；bottomOffset 让按钮位于输入框上边缘上方约 6px。 */}
-            <NewMessageIndicator
-              visible={!isNearBottom && unreadCount > 0}
-              count={unreadCount}
-              onClick={scrollToBottomSmooth}
-              bottomOffset={indicatorBottomOffset}
-            />
+            {allRenderItems.length > 0 && (!agentBotTimeline || unreadCount > 0) &&
+              <NewMessageIndicator
+                visible={!isNearBottom && unreadCount > 0}
+                count={unreadCount}
+                onClick={scrollToBottomSmooth}
+                bottomOffset={indicatorBottomOffset}
+              />}
 
             {/* jump-to-bottom: 向下滚动时的扁平快捷跳底 pill。
           互斥规则:NewMessageIndicator 有未读时优先(信息密度高),所以
           unreadCount===0 才显示;isNearBottom=true 时无意义,handleScroll
           已经会 reset showJumpDown,这里再叠一层 visible 守护防边界 race。 */}
-            <JumpToBottomChip
-              visible={showJumpDown && unreadCount === 0 && !isNearBottom}
-              onClick={scrollToBottomSmooth}
-              bottomOffset={indicatorBottomOffset}
-            />
+            {allRenderItems.length > 0 && showJumpDown && unreadCount === 0 && !isNearBottom && (
+              <JumpToBottomChip visible onClick={scrollToBottomSmooth} bottomOffset={indicatorBottomOffset} />
+            )}
 
             {/* message-nav-rail: 左缘提问导航条(每条提问一根刻度,当前项加深,
           hover 预览,点击跳转)。仅普通任务按个性化开关挂载;挂载后的
@@ -8070,6 +8083,25 @@ export function withAssistantAvatar(
   );
 }
 
+export function buildAgentBotTimelineItems(messages: readonly ChatMessage[]): RenderItem[] {
+  return messages.filter(isAgentBotTimelineMessage)
+    .map(message => ({ type: 'message', key: message.clientId, message }));
+}
+
+export function isAgentBotTimelineMessage(message: ChatMessage): boolean {
+  if (message.role === 'user') return !message.content.startsWith('[UI_ACTION_TRIGGER]');
+  return message.role === 'assistant' && message.turnCompleted === true &&
+    !message.botPrivateReply && !message.isStreaming && !message.systemCardType;
+}
+
+function AgentBotReceipt({ state }: { state: NonNullable<ChatMessage['buddyParallel']>['state'] }) {
+  const { t } = useTranslation();
+  if (state === 'failed' || state === 'interrupted') return null;
+  const label = t(state === 'running' ? 'bots.duplex.processing' : 'bots.duplex.received');
+  const Icon = state === 'running' ? Clock3 : Check;
+  return <span role="img" aria-label={label} title={label}><Icon size={13} aria-hidden="true" /></span>;
+}
+
 function BuddyParallelStatus({ meta, createdAt }: {
   meta: NonNullable<ChatMessage['buddyParallel']>;
   createdAt: ChatMessage['createdAt'];
@@ -8078,7 +8110,7 @@ function BuddyParallelStatus({ meta, createdAt }: {
   const [expired, setExpired] = useState(false);
   const active = meta.state === 'accepted' || meta.state === 'running';
   useEffect(() => {
-    if (!active || !createdAt) return;
+    if (!active || !createdAt || meta.surface === 'agent-duplex') return;
     const remaining = Date.parse(createdAt) + 5 * 60_000 - Date.now();
     if (remaining <= 0) {
       setExpired(true);
@@ -8086,11 +8118,11 @@ function BuddyParallelStatus({ meta, createdAt }: {
     }
     const id = setTimeout(() => setExpired(true), remaining);
     return () => clearTimeout(id);
-  }, [active, createdAt]);
+  }, [active, createdAt, meta.surface]);
   let label: string;
   if (meta.surface === 'agent-duplex') {
-    if ((active && !expired) || meta.state === 'completed') return null;
-    label = t(expired || meta.state === 'interrupted' ? 'bots.duplex.unconfirmed' : 'bots.duplex.failed');
+    if (active || meta.state === 'completed') return null;
+    label = t(meta.state === 'interrupted' ? 'bots.duplex.unconfirmed' : 'bots.duplex.failed');
   } else if (meta.state === 'accepted' && !expired) {
     label = t('bots.activity.phase.queued');
   } else {
@@ -8259,6 +8291,8 @@ const MessageItem = memo(function MessageItem({
             blockedByGhost={message.blockedByGhost}
             inputNotice={message.inputNotice}
             simplifiedBotConversation={simplifiedBotConversation}
+            pendingIndicator={message.buddyParallel?.surface === 'agent-duplex' &&
+              <AgentBotReceipt state={message.buddyParallel.state} />}
             replyQuote={message.replyQuote}
           />
           {message.buddyParallel && simplifiedBotConversation && (

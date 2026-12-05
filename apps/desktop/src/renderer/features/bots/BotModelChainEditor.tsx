@@ -69,6 +69,7 @@ export function BotModelChainEditor({
   layout = 'inline',
   settingsRows,
   hostModelGroups,
+  closeOnGroupSelect,
 }: {
   'data-setting-id'?: string;
   value: BotModelRoute[];
@@ -98,6 +99,7 @@ export function BotModelChainEditor({
    * 保存时由那台电脑按组此刻会选的来源补全具体模型(model-groups.md §6.2)。旧版本不带时不提供。
    */
   hostModelGroups?: ModelGroupsConfig;
+  closeOnGroupSelect?: boolean;
 }) {
   const { t } = useBotTranslation();
   const catalog = useDeviceProviders(deviceId);
@@ -347,7 +349,7 @@ export function BotModelChainEditor({
           effort={route.effort}
           currentProviderId={routeIsPluginEngine ? null : route.providerId}
           checkSavedSource={!!route.model && !remote && !deviceId && !route.agentDeviceId && !routeIsPluginEngine && !route.modelGroup}
-          agentIdentity={{ vendorKey: vendorFor(route.harness), state: 'current' }}
+          agentIdentity={route.model ? { vendorKey: vendorFor(route.harness), state: 'current' } : undefined}
           triggerVariant="field"
           popoverSide="bottom"
           ariaContext={t('bots.modelChain.routeLabel', { index: index + 1 })}
@@ -408,6 +410,7 @@ export function BotModelChainEditor({
               active: route.modelGroup && groupsConfig.routes.some((item) => item.id === route.modelGroup)
                 ? { type: 'route' as const, id: route.modelGroup }
                 : null,
+              closeOnSelect: closeOnGroupSelect,
               onSelect: (selection: ModelGroupSelection) => { void pickGroup(index, selection); },
               // 合并整个供应商的路由像一个供应商列出来，选其中的模型 = 记下这个模型，由路由决定每次用哪个成员(SSH 不合并跨机供应商路由)。
               ...(!remote ? {

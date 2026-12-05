@@ -762,6 +762,29 @@ describe('MCP App queued message grants', () => {
   });
 });
 
+// Unit via the production IPC handler: an ordinary remote ACP send to an
+// Agent Bot must reach the private inbox before Worker-only ACP admission.
+it('receives remote ACP Agent Bot text without queueing a native turn', async () => {
+  const h = createHarness();
+  const sid = 'agent-bot-canonical';
+  const item = makeItem('remote-agent-bot', 'Independent request');
+  item.createOpts = { ...item.createOpts, agentKind: 'acp' };
+  const receive = vi.fn(async (sessionId: string, message: AgentInputQueuedMessage, assertCurrent: () => void) => {
+    expect(sessionId).toBe(sid);
+    expect(message.clientId).toBe(item.clientId);
+    assertCurrent();
+    return true;
+  });
+  const { enqueue } = createInputEnqueueHarness(h.coordinator, {
+    getInputSessionRow: async () => ({ clearedAt: null, agentKind: 'acp' }),
+    receiveAgentBotOwnerInput: receive,
+  });
+  await enqueue({}, sid, item);
+  expect(receive).toHaveBeenCalledOnce();
+  expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+  expect(h.sendToAgent).not.toHaveBeenCalled();
+});
+
 describe('INPUT_ENQUEUE crash-restored remote Worker pause', () => {
   // #13225, unit: exercise the production handler against a wrong peer and a temporary state read failure.
   it.each(['lead-computer', 'other-computer', 'database-unavailable', 'released-before-enqueue'])('authorizes ACP input from the linked Lead (%s)', async controllerDeviceId => {

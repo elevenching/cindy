@@ -13078,6 +13078,10 @@
   },
   "bots": {
     "duplex": {
+      "received": "Reçu",
+      "processing": "En cours",
+      "sendFailed": "Le message n’a pas été envoyé. Réessayez.",
+      "textOnly": "Envoyez du texte dans cette conversation.",
       "active": "Activités en cours : {{count}}",
       "projectAccepted": "Tâche de projet acceptée.",
       "projectSupplementAccepted": "Le complément a été transmis à la tâche de projet.",

@@ -48,6 +48,17 @@ describe('bot remote resource projection', () => {
     });
   });
 
+  // Unit: a new controller must recognize a dual inbox on the same
+  // conversation link. An older or ordinary resource has no mode field.
+  it('advertises the Agent Bot mode as an optional display fact', () => {
+    const before = botRemoteCollectionItemFromSource(source);
+    const after = botRemoteCollectionItemFromSource({ ...source, workMode: 'agent-duplex' });
+    expect(before.display).not.toHaveProperty('workMode');
+    expect(after.display.workMode).toBe('agent-duplex');
+    expect(after.links).toEqual(before.links);
+    expect(after.revision).not.toBe(before.revision);
+  });
+
   // Mobile task rows draw the follow mark from these links; the revision must move when they do.
   it('links the open tasks a teammate looks after and revises the row when they change', () => {
     const before = botRemoteCollectionItemFromSource(source);

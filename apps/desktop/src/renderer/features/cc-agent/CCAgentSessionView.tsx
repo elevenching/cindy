@@ -1,4 +1,4 @@
-import { AgentBotDuplexStatus } from '../bots/AgentBotDuplexStatus';
+import { AgentBotModelControl } from '../bots/AgentBotModelControl';
 import { isSameAcpModelRoute } from '@cindy/maker-shared/model-route';
 import { useInCompanionSplitPane, useSplitPaneFocus } from '@/features/cc-agent/splitPaneFocus';
 import { useProjectInfo } from './hooks/useProjectInfo';
@@ -3445,6 +3445,7 @@ function CCAgentSessionContent({
         managedMeta: effectiveManagedBinding,
         onDetach: effectiveManagedBinding ? detachTaskModelGroup : undefined,
         detachDisabled: taskModelGroupSwitchBusy,
+        closeOnSelect: Boolean(duplexBot),
         onSelect: (selection: ModelGroupSelection) => switchTaskByModelGroup(selection),
         ...(effectiveManagedBinding?.pendingSwitch && !effectiveManagedBinding.isSourceRoute
           ? { onResetDeferredEffort: resetDeferredModelGroupEffort }
@@ -3461,7 +3462,7 @@ function CCAgentSessionContent({
           ),
         }),
       }
-    : undefined), [modelGroupsInTask, modelGroupsConfig, effectiveManagedBinding, detachTaskModelGroup, taskModelGroupSwitchBusy, switchTaskByModelGroup, resetDeferredModelGroupEffort, session?.remoteHostId, navigate, modelGroupsTaskDeviceId]);
+    : undefined), [modelGroupsInTask, modelGroupsConfig, duplexBot, effectiveManagedBinding, detachTaskModelGroup, taskModelGroupSwitchBusy, switchTaskByModelGroup, resetDeferredModelGroupEffort, session?.remoteHostId, navigate, modelGroupsTaskDeviceId]);
   // 本地隐藏态:点主按钮后立即隐藏,不等新消息入流(视觉连续性,规则 7)。
   // 「忽略/关闭」走 store 的乐观 errorDismissed 更新,无需本地态。
   // 按错误行 clientId 归属(不是 sessionId,review P2):续跑后同一会话再次以
@@ -5242,10 +5243,10 @@ function CCAgentSessionContent({
       if (sessionHandoffPreparing) return false;
       if (cindyMakeInputLocked) return false;
       if (creationFailed) return false;
-      if (duplexBot || opts?.parallelBuddy) {
+      if ((duplexBot && !remoteDeviceId) || opts?.parallelBuddy) {
         if (!sessionId || !botChatIdentity?.canonicalChat || remoteDeviceId || session?.remoteHostId ||
           session?.agentDeviceId || files?.length || mentions?.length || opts?.slashCommandRanges?.length) {
-          toast.error(t('newChat.sendButton.parallelInputUnsupported'));
+          toast.error(t(duplexBot ? 'bots.duplex.textOnly' : 'newChat.sendButton.parallelInputUnsupported'));
           return false;
         }
         const quote = getPendingBotReplyQuote(sessionDraftKey);
@@ -5263,7 +5264,7 @@ function CCAgentSessionContent({
           if (sessionDraftKey && quote) clearSentBotReplyQuote(sessionDraftKey, quote);
           return true;
         } catch {
-          toast.error(t('newChat.sendButton.parallelSendFailed'));
+          toast.error(t(duplexBot ? 'bots.duplex.sendFailed' : 'newChat.sendButton.parallelSendFailed'));
           return false;
         }
       }
@@ -6817,8 +6818,13 @@ function CCAgentSessionContent({
     onPendingDraftSettled();
   }, [awaitingCreation, confirmedSessionId, draftKeyProp, onPendingDraftSettled, pendingQueue.length, sideChatMessages]);
   const timelineMessages = useMemo(
-    () => visibleVoiceCallMessages(sideChatMessages, activeVoiceCallId),
-    [sideChatMessages, activeVoiceCallId],
+    () => {
+      const visible = visibleVoiceCallMessages(sideChatMessages, activeVoiceCallId);
+      return duplexBot ? visible.filter(message => message.role === 'user'
+        ? !message.content.startsWith('[UI_ACTION_TRIGGER]')
+        : message.role === 'assistant' && !message.botPrivateReply && message.turnCompleted === true) : visible;
+    },
+    [sideChatMessages, activeVoiceCallId, duplexBot],
   );
   // 伙伴私聊的引用回复与「回复对应的消息」(cindy-bots-runtime.md):气泡经稳定读取函数找原消息，
   // 流式输出不会让每个气泡跟着重渲染。
@@ -7256,8 +7262,9 @@ function CCAgentSessionContent({
       // 伙伴对话:assistant 气泡挂 TA 的头像(普通任务传 null,渲染完全不变)。
       assistantAvatar={botAssistantAvatar}
       simplifiedBotConversation={Boolean(botChatIdentity)}
-      showBuddyDispatch={Boolean(botChatIdentity?.canonicalChat && !remoteDeviceId && !session?.remoteHostId && !session?.agentDeviceId)}
-      showLiveWorkPreview={Boolean(botChatIdentity || sideChatCreatedAt || session?.source === 'cindy-make')}
+      showBuddyDispatch={!duplexBot && Boolean(botChatIdentity?.canonicalChat && !remoteDeviceId && !session?.remoteHostId && !session?.agentDeviceId)}
+      agentBotTimeline={Boolean(duplexBot)}
+      showLiveWorkPreview={!duplexBot && Boolean(botChatIdentity || sideChatCreatedAt || session?.source === 'cindy-make')}
       botUnreadBoundaryAt={botChatIdentity ? botUnreadBoundaryAt : null}
       onBotReadThrough={viewVisible ? onBotReadThrough : undefined}
       messages={timelineMessages}
@@ -7275,7 +7282,7 @@ function CCAgentSessionContent({
       historyCleared={Boolean(session?.clearedAt)}
       taskUpdates={taskUpdates}
       subagentRunStatuses={subagentRunStatuses}
-      isSessionStreaming={isStreaming || pluginEngineBackgroundWork}
+      isSessionStreaming={!duplexBot && (isStreaming || pluginEngineBackgroundWork)}
       continuationTurnClientId={continuationTurnClientId}
       continuationInFlightProjectionCapability={continuationInFlightProjectionCapability}
       onLoadMore={loadOlderMessages}
@@ -7627,7 +7634,7 @@ function CCAgentSessionContent({
               className="mx-auto grid grid-cols-1 grid-rows-1 items-center"
               style={{ width: inputWidth }}
             >
-              {!pendingPlanReview ? (
+              {!pendingPlanReview && !duplexBot ? (
                 <RunningStatusBar
                   key={sessionId}
                   sessionKey={sessionId ?? null}
@@ -7919,15 +7926,14 @@ function CCAgentSessionContent({
                   <SessionProjectSettingsDialog key={session.id} session={session}
                     onClose={() => setProjectSettingsOpen(false)} />
                 )}
-                {duplexBot && sessionId && botChatIdentity && viewVisible && (
-                  <AgentBotDuplexStatus key={sessionId} sessionId={sessionId}
-                    botId={botChatIdentity.id} messages={timelineMessages} />
-                )}
                 <ChatInput
                   onOpenProjectSettings={(projectInfo?.settingsVersion ?? 0) >= 6 && session?.workspaceKind === 'project' &&
                     !isSharedTaskPeer(session.deviceLinkDeviceId ?? '')
                     ? () => setProjectSettingsOpen(true) : undefined}
                   sessionModelPickRef={sessionModelPickRef}
+                  duplexInbox={Boolean(duplexBot)}
+                  modelControl={duplexBot && !remoteDeviceId && botChatIdentity
+                    ? <AgentBotModelControl botId={botChatIdentity.id} disabled={readOnly || sessionHandoffPreparing} /> : undefined}
                   {...(taskModelGroups ? { modelGroups: taskModelGroups } : {})}
                   readModelGroupDevices={modelGroupsInTask && viewVisible && modelGroupsTaskDeviceId ? deviceTaskModelGroups.read : undefined}
                   modelPickerRequest={sharedTaskRecovery.modelPickerRequest}
@@ -7998,11 +8004,11 @@ function CCAgentSessionContent({
                   fastMode={fastMode}
                   onFastModeChange={pluginEngineTask ? undefined : setFastMode}
                   onWorkingDirChange={handleWorkingDirChange}
-                  isStreaming={isStreaming}
-                  isAgentBusy={isAgentBusy}
-                  manualCompacting={agentStatus.isRunning && agentStatus.manualCompact === true}
-                  onStop={handleStopSession}
-                  pendingQueue={pendingQueue}
+                  isStreaming={!duplexBot && isStreaming}
+                  isAgentBusy={!duplexBot && isAgentBusy}
+                  manualCompacting={!duplexBot && agentStatus.isRunning && agentStatus.manualCompact === true}
+                  onStop={duplexBot ? undefined : handleStopSession}
+                  pendingQueue={duplexBot ? undefined : pendingQueue}
                   sendBlocked={sessionHandoffPreparing || creationFailed || Boolean(deferredCreationSend)}
                   disabled={readOnly || remoteHandoffPreparing || session?.source === 'review'}
                   settingsLocked={

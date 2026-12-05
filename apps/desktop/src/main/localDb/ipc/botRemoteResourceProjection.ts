@@ -86,6 +86,7 @@ function resourceRef(id: string) {
 function sourceRevision(source: BotRemoteResourceSource): string {
   return [
     source.currentVersion,
+    source.workMode ?? '',
     source.invitation?.stage ?? '',
     source.updatedAt,
     source.lastMessageAt ?? 0,
@@ -120,6 +121,7 @@ export function botRemoteCollectionItemFromSource(
     ref: resourceRef(source.id),
     display: {
       title: source.name,
+      ...(source.workMode ? { workMode: source.workMode } : {}),
       teammateActivity: { phase: source.needsAttention ? 'error'
         : source.lastMessageRole === 'assistant' && source.lastMessageAt === source.lastReplyAt ? 'completed' : 'idle' },
       lastReplyAt: source.lastReplyAt ?? 0,

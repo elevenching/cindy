@@ -156,6 +156,7 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
   getInputSessionRow?: () => Promise<{ clearedAt: number | null; agentKind?: string; orcaRemoteLead?: string }>;
   resumeInterruptedScheduleRun?: typeof import('../../scheduler-host/index.desktop.js').resumeInterruptedScheduleRun;
   getSessionFsSnapshot?: () => Promise<{ planModeEnabled?: boolean } | null>;
+  receiveAgentBotOwnerInput?: (sessionId: string, item: AgentInputQueuedMessage, assertCurrent: () => void) => Promise<boolean>;
 } = {}) {
   const { remote = true, mobile = false, resumeInterruptedScheduleRun = async () => null } = options;
   const noop = () => undefined;
@@ -187,6 +188,7 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
     log: { warn: noop },
     requireSessionId: (id: string) => id,
     requireQueuedMessage: sameItem,
+    receiveAgentBotOwnerInput: options.receiveAgentBotOwnerInput ?? (async () => false),
     prepareSharedTaskInput: (_sid: string, item: AgentInputQueuedMessage) =>
       options.sharedTask
         ? stampSharedTaskInput(item, options.sharedTask.capture, options.sharedTask.task)

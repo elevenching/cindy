@@ -79,7 +79,7 @@ export interface AgentBotDuplexPorts {
   run(batch: AgentBotDuplexRun, signal: AbortSignal): Promise<string>;
   publish(rootId: string, inputs: Input[], text: string): Promise<void>;
   settle(input: Input, rootId: string, result: 'completed' | 'failed' | 'interrupted'): Promise<void>;
-  warn(): void;
+  warn(error?: unknown): void;
 }
 
 interface Chat {
@@ -243,7 +243,8 @@ export function createAgentBotDuplex() {
       target.inputs.push({ input, ports, movedInputIds });
       chat.activities.set(target.id, target);
       pump(chat);
-    } catch {
+    } catch (error) {
+      if (!chat.controller.signal.aborted) ports.warn(error);
       await ports.settle(input, boundRoot, chat.controller.signal.aborted ? 'interrupted' : 'failed').catch(ports.warn);
       pump(chat);
     }

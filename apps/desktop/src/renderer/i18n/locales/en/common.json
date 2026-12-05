@@ -12962,6 +12962,10 @@
   },
   "bots": {
     "duplex": {
+      "received": "Received",
+      "processing": "Processing",
+      "sendFailed": "Could not send. Try again.",
+      "textOnly": "Send text in this conversation.",
       "active": "Activities in progress: {{count}}",
       "projectAccepted": "Project task accepted.",
       "projectSupplementAccepted": "The project task received the follow-up.",

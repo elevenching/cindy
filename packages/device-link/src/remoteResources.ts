@@ -75,6 +75,7 @@ export interface RemoteResourceDisplay {
   generation?: { phase: string; startedAt: number | null };
   /** Optional roster activity; older hosts omit it, older controllers ignore it. */
   teammateActivity?: { phase: string };
+  workMode?: 'agent-duplex';
   timestamp?: number;
   /** Latest visible reply in host time. */
   lastReplyAt?: number;

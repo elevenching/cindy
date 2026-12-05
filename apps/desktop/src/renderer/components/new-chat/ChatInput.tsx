@@ -998,6 +998,8 @@ interface ChatInputProps {
   pluginModels?: PluginModelsPickerProps;
   /** 新任务的模型组(只有新任务草稿传)。 */
   modelGroups?: ModelGroupsPickerProps;
+  modelControl?: ReactNode;
+  duplexInbox?: boolean;
   readModelGroupDevices?(): void | (() => void);
   /**
    * 插件提供的执行引擎(docs/plans/acp-plugin-bridge.md)。只有本机新任务草稿在至少有一个引擎时传。
@@ -1154,7 +1156,10 @@ function scrollCaretIntoView(editor: Editor, position?: number): void {
   const scroller = view.dom as HTMLElement; // .ProseMirror element
   if (!scroller) return;
   // 仅当容器真有溢出滚动时才需要处理
-  if (scroller.scrollHeight <= scroller.clientHeight) return;
+  if (scroller.scrollHeight <= scroller.clientHeight + 1 || scroller.scrollHeight <= 29) {
+    if (scroller.scrollTop !== 0) scroller.scrollTop = 0;
+    return;
+  }
   try {
     const head = position ?? view.state.selection.head;
     const caret = view.coordsAtPos(head);
@@ -1369,6 +1374,8 @@ export function ChatInput({
   onUnifiedDraftSelect,
   pluginModels,
   modelGroups,
+  modelControl,
+  duplexInbox = false,
   readModelGroupDevices,
   pluginEngines,
   pluginEngineSession,
@@ -5929,7 +5936,7 @@ export function ChatInput({
   const dispatchSend = useCallback(
     async (deliveryMode: MessageDeliveryMode = 'queue', parallelBuddy = false) => {
       if (!editor) return;
-      if (disabled || sendBlocked || sessionModelLoading) return;
+      if (disabled || sendBlocked || (!duplexInbox && sessionModelLoading)) return;
       if ((folderTransfers.hasPending || waitingForFoldersRef.current) &&
           (!(await waitForFolders()) || editor.isDestroyed)) return;
       // React 的 disabled 状态可能尚未完成下一帧渲染；同步读协调器兜住点击、快捷键、
@@ -6239,7 +6246,7 @@ export function ChatInput({
 
         // device-link 模型清单未结算或真实读取失败时禁止发送。模型选择器会同步显示
         // loading / error；这里兜住快捷键、语音等间接派发入口，避免旧快照继续路由。
-        if (remoteModelListBlocked) {
+        if (!duplexInbox && remoteModelListBlocked) {
           if (remoteModelListStatus === 'error' || (sshCodexHostId && sshCodexProviders.status === 'error')) {
             toast.error(t('newChat.modelSelector.remoteLoadFailed'));
           } else {
@@ -6253,7 +6260,7 @@ export function ChatInput({
         // 弹窗给出明确原因 + 去设置入口,而不是让请求出去撞一个原始错误码。
         // Send 按钮已被 selectedSourceDisconnected 禁用,此 guard 兜底覆盖间接派发路径。
         const managedSourceRecovery = canRecoverManagedSource && deliveryMode !== 'steer';
-        if (selectedSourceDisconnected && !canAttemptBaselineRecovery && !managedSourceRecovery) {
+        if (!duplexInbox && selectedSourceDisconnected && !canAttemptBaselineRecovery && !managedSourceRecovery) {
           const goConnect = await confirmDialog({
             title: t('newChat.sourceDisconnected.title'),
             description: t('newChat.sourceDisconnected.description'),
@@ -6280,7 +6287,7 @@ export function ChatInput({
         // 处理,不误伤。用 chatEligibleSourcesForModel 而非裸 sourcesForModel:
         // 非聊天来源不该被当成"可以发"放行(issue #882 第 3 点,2026-07 review)。
         if (
-          enforceConnectedSourceGate && !canAttemptBaselineRecovery &&
+          !duplexInbox && enforceConnectedSourceGate && !canAttemptBaselineRecovery &&
           currentModelAgentKind && !sendRoutesOwnModel && !managedSourceRecovery &&
           // 旧被控端明确不支持 provider:list 时，控制端没有可检查的来源镜像；
           // 与模型列表一致交给 capabilities + 被控端发送链路做兼容回退。
@@ -6804,6 +6811,7 @@ export function ChatInput({
     [
       editor,
       disabled,
+      duplexInbox,
       sendBlocked,
       sessionModelLoading,
       waitForFolders,
@@ -9690,7 +9698,7 @@ export function ChatInput({
       serializeEditorContent(editor).text, slashCommandsReady ? mergedCommands : null,
     ).kind === 'start';
   const [voiceReleaseToSendActive, setVoiceReleaseToSendActive] = useState(false);
-  const sourceGateApplies = !makeNeedsNoModel && !canAttemptBaselineRecovery && (noConnectedSource || selectedSourceDisconnected);
+  const sourceGateApplies = !duplexInbox && !makeNeedsNoModel && !canAttemptBaselineRecovery && (noConnectedSource || selectedSourceDisconnected);
   const commonSendDisabled = queueEditActive
     ? Boolean(
         disabled || sendBlocked || waitingForFolders ||
@@ -9699,10 +9707,10 @@ export function ChatInput({
           (!hasMessage && !hasPreparedOrPendingAttachments),
       )
     : Boolean(
-    disabled || sendBlocked || sessionModelLoading || waitingForFolders ||
+    disabled || sendBlocked || (!duplexInbox && sessionModelLoading) || waitingForFolders ||
     // device-link 模型目录仍在读取或真实失败 → 禁止旧快照继续发送；旧端明确
     // unsupported 已由 remoteModelListStatus 归并为 ready，不会误伤兼容回退。
-    remoteModelListBlocked ||
+    (!duplexInbox && remoteModelListBlocked) ||
     // host 尚未完成切换意图登记时不能发送，否则 maker:send 可能先被旧引擎消费。
     agentSwitchInFlight ||
     sendDispatchInFlight ||
@@ -9738,10 +9746,12 @@ export function ChatInput({
   // (listening + submitting + refining), 让槽位从开录到润色结束保持不变; 润色期间主槽是
   // 禁用态 Send (见 sendButtonDisabled), 停止任务的能力由次槽 Stop 承担.
   const mainSlotIsStop =
+    !duplexInbox &&
     !queueEditActive &&
     showStopButton &&
     (sendDispatchInFlight || (!canSend && !voiceBusyOnCurrentComposer));
   const showSecondaryStop =
+    !duplexInbox &&
     !queueEditActive &&
     showStopButton &&
     (canSend || voiceBusyOnCurrentComposer) &&
@@ -9752,6 +9762,7 @@ export function ChatInput({
   // A recommendation is still a suggestion: keep the call available until the
   // user accepts it into the draft. Its Tab/click acceptance and Enter send remain available.
   const mainSlotIsVoice = Boolean(
+    !duplexInbox &&
     onStartVoiceConversation &&
       !voiceConversationActive &&
       !queueEditActive &&
@@ -9763,6 +9774,7 @@ export function ChatInput({
   // 任务运行中、主槽是可用的发送键、当前界面能插话时,这条消息有「排队 / 插话」两种发法:
   // 发送键的悬停提示换成 SendDeliveryTip。录音、编辑排队消息、松手发送期间保持原有提示。
   const deliveryChoiceAvailable =
+    !duplexInbox &&
     showStopButton &&
     Boolean(onQueueSteer) &&
     !queueEditActive &&
@@ -10481,7 +10493,7 @@ export function ChatInput({
                     sessionId && sessionModelLoading && 'w-[148px]',
                   )}
                 >
-                  {!sessionModelLoading && <ModelSelector
+                  {modelControl ?? (!sessionModelLoading && <ModelSelector
                     purpose="chat"
                     draftModelPending={draftModelPending}
                     openRequest={modelPickerRequest}
@@ -10726,7 +10738,7 @@ export function ChatInput({
                     // settings/CreateWorker 不传该 prop → Radix 回退,不 morph。
                     useMorphPopover
                     restoreFocusTarget={composerSuggestionFocusTarget}
-                  />}
+                  />)}
                 </div>
                 ) : null}
                 <div

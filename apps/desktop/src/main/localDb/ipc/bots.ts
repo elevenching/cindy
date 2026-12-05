@@ -975,6 +975,7 @@ async function readRemoteBotProfile(client: ReturnType<typeof getDbClient>, botI
  * device-link boundary.
  */
 export interface BotRemoteResourceSource {
+  workMode?: 'agent-duplex';
   invitation?: BotInvitationProgress;
   id: string;
   name: string;
@@ -1086,13 +1087,15 @@ async function readBotRemoteResourceSource(
   const latest = await readCanonicalChatPreview(db, canonicalSessionId, canonical?.clearedAt ?? null);
   const [version] = await db.select({ capabilitiesJson: botProfileVersions.capabilitiesJson })
     .from(botProfileVersions).where(and(eq(botProfileVersions.botId, botId), eq(botProfileVersions.version, profile.currentVersion))).limit(1);
-  const invitation = botInvitationProgress(parseJson(version?.capabilitiesJson ?? '{}').invitation);
+  const config = parseJson(version?.capabilitiesJson ?? '{}');
+  const invitation = botInvitationProgress(config.invitation);
   const reply = latest.role === 'assistant' ? latest : await readCanonicalChatPreview(db, canonicalSessionId, canonical?.clearedAt ?? null, true);
   // Paused or archived companions show no mark, as on the desktop sidebar.
   const followingSessionIds = profile.status === 'active' ? await readFollowedTaskIds(db, owner.userDataDir, botId) : [];
   owner.assertCurrent();
   return {
     ...(invitation ? { invitation } : {}),
+    ...(config.workMode === 'agent-duplex' ? { workMode: 'agent-duplex' as const } : {}),
     id: profile.id,
     name: profile.displayName,
     description: profile.description,

@@ -947,7 +947,7 @@ import { readSessionNotificationPreview } from '../localDb/sessionNotificationPr
 import { botGroupFolderPath, createBotGroupWorkDir } from './botGroupWorkDir.js';
 import { createBotGroupAttachmentStore } from './botGroupAttachments.js';
 import { requestUtilityText } from '../utility-model/oneShotCandidates.js';
-import { getEffectiveAuxiliaryModelChainSnapshot, getEffectiveAuxiliaryModelRefs } from '../utility-model/resolveAuxiliaryModelChain.js';
+import { getEffectiveAuxiliaryModelChain, getEffectiveAuxiliaryModelChainSnapshot, getEffectiveAuxiliaryModelRefs } from '../utility-model/resolveAuxiliaryModelChain.js';
 import {
   auxiliaryChainSessionCandidates,
   pluginTaskRouteAttempts,
@@ -15192,6 +15192,19 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       }
       const rejected = await rejectUnsupportedTarget(targetSessionId);
       if (rejected) return rejected;
+      if (dispatchCompanionLink?.role === 'canonical' && await isAgentBotCanonical(targetSessionId)) {
+        if (isSessionSharedTaskActive(targetSessionId) || params.files?.length || params.contextFiles?.length
+          || params.botTaskCoordination || params.authorizationGuard || params.taskActionDeliveryGuard || !message.trim() || message.length > 32_000) {
+          return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'This input cannot be sent to the Agent Bot inbox.' };
+        }
+        const assertAdmission = () => params.assertDispatchCurrent?.();
+        const profile = await readLocalBuddy(buddyActivityOwner(), targetSessionId);
+        await assertTaskActionCurrent();
+        await submitBuddyParallelInput(targetSessionId, { clientId: explicitClientId ?? createId(), text: message }, assertAdmission, true);
+        await params.onAccepted?.();
+        return { ok: true, targetSessionId, wakeKind: 'already-active', agentKind: dbToMakerEngineKind(profile.session.agentKind),
+          targetTitle: profile.session.title, targetLastUserSendAt: null };
+      }
       await syncBotLanePermission(targetSessionId);
       try {
         await reconcileBotModelRoute(targetSessionId);
@@ -16703,6 +16716,20 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     };
   setBuddyArchiveProtectionObserver(() => buddyArchives.nudge());
   onAppSessionInvalidated(() => buddyArchives.clear());
+  async function isAgentBotCanonical(sessionId: string) {
+    const owner = buddyActivityOwner();
+    const [row] = await owner.db.select({ id: botProfiles.id }).from(botProfiles)
+      .innerJoin(botSessionLinks, and(eq(botSessionLinks.sessionId, botProfiles.canonicalSessionId),
+        eq(botSessionLinks.botId, botProfiles.id), eq(botSessionLinks.role, 'canonical'), isNull(botSessionLinks.archivedAt)))
+      .innerJoin(botProfileVersions, and(eq(botProfileVersions.botId, botProfiles.id),
+        eq(botProfileVersions.version, botProfiles.currentVersion)))
+      .where(and(eq(botProfiles.canonicalSessionId, sessionId),
+        sql`json_extract(case when json_valid(${botProfileVersions.capabilitiesJson}) then ${botProfileVersions.capabilitiesJson} end, '$.workMode') = 'agent-duplex'`))
+      .limit(1);
+    owner.assertCurrent();
+    return !!row;
+  }
+
   const readLocalBuddy = async (owner: ReturnType<typeof buddyActivityOwner>, sessionId: string) => {
     owner.assertCurrent();
     const [row] = await owner.db.select({
@@ -17298,18 +17325,40 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   };
 
   const agentBotDiscriminatorRoute = async () => {
-    // ACP's guest runner deliberately disallows resume. Keep its activity
-    // engine while selecting an already configured, local auxiliary backend.
-    for (const { candidate, effort } of pluginTaskRouteAttempts(auxiliaryChainSessionCandidates(getEffectiveAuxiliaryModelRefs()))) {
+    // ACP activities keep their chosen engine. The durable zero-tool
+    // discriminator uses the configured auxiliary chain.
+    const chain = getEffectiveAuxiliaryModelChain();
+    const options = pluginTaskRouteAttempts(auxiliaryChainSessionCandidates(chain.refs));
+    for (const { candidate, effort } of options) {
       try {
         const route = await resolveSessionExecution({ ...candidate, ...(effort ? { effort } : {}) });
-        if (!route.providerId || (route.agentKind !== 'codex' && route.agentKind !== 'claude-code' && route.agentKind !== 'pi')) continue;
-        return { agentKind: route.agentKind, providerId: route.providerId, model: route.model, effort: route.effort ?? '' } as const;
+        if (route.providerId && (route.agentKind === 'codex' || route.agentKind === 'claude-code' || route.agentKind === 'pi')) {
+          return { ...route, agentKind: route.agentKind, providerId: route.providerId, effort: route.effort ?? '' };
+        }
       } catch {
         // Disabled or disconnected candidates stay outside the tool-free runtime.
       }
     }
-    throw new Error('No configured auxiliary model supports a durable zero-tool discriminator.');
+    // The automatic chain can be unavailable on a local-only installation.
+    // Try its already configured native new-task route. Respect explicit
+    // auxiliary restrictions, including a custom chain that is offline.
+    if (chain.source === 'auto') {
+      const route = await resolveSessionExecution({}).catch(() => null);
+      if (route?.providerId && route.providerId !== 'xd'
+        && (route.agentKind === 'codex' || route.agentKind === 'claude-code' || route.agentKind === 'pi')) {
+        return { ...route, agentKind: route.agentKind, providerId: route.providerId, effort: route.effort ?? '' };
+      }
+      const { availability } = await getProviderRoutingContext();
+      for (const agentKind of ['codex', 'claude-code', 'pi'] as const) {
+        const source = availability[agentKind].find(provider => provider.id !== 'xd' && provider.models.length);
+        if (!source) continue;
+        const route = await resolveSessionExecution({
+          agentKind, model: source.models[0], providerId: source.id,
+        }, null).catch(() => null);
+        if (route?.providerId) return { ...route, agentKind, providerId: route.providerId, effort: route.effort ?? '' };
+      }
+    }
+    throw Object.assign(new Error('No configured local model can classify Agent Bot messages.'), { code: 'AGENT_BOT_AUXILIARY_UNAVAILABLE' });
   };
 
   const parallelBuddy = createBuddyParallelExecution();
@@ -17335,11 +17384,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       assertAdmissionCurrent?.();
       if (start.session.planModeEnabled || start.session.permissionMode === 'plan') return;
     }
-    const { agentKind, chosenProvider, ensureEngineAvailable } = localBuddyModel(sessionId, start);
     const assertCurrent = async () => {
       const row = await currentLink();
       if (row.botId !== start.botId || row.session.clearedAt !== start.session.clearedAt ||
-        row.profileVersion !== start.profileVersion || row.session.permissionMode !== start.session.permissionMode ||
+        Boolean(row.duplex) !== Boolean(start.duplex) ||
+        (!start.duplex && row.profileVersion !== start.profileVersion) || row.session.permissionMode !== start.session.permissionMode ||
         row.session.planModeEnabled || row.session.permissionMode === 'plan') {
         throwIpcError('PRECONDITION_FAILED', 'The buddy owner, permissions or chat changed.');
       }
@@ -17378,7 +17427,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return Boolean(updated);
     };
 
-    const legacyPorts = (send: ParallelBuddyInput): ParallelExecutionPorts => ({
+    const legacyPorts = (send: ParallelBuddyInput,
+      { agentKind, chosenProvider, ensureEngineAvailable }: ReturnType<typeof localBuddyModel>,
+    ): ParallelExecutionPorts => ({
       sessionId, assertCurrent,
       prepare: async (message, canAccept, isActive) => {
         ensureEngineAvailable();
@@ -17533,7 +17584,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       warn: () => log.warn('Buddy parallel execution settlement failed'),
     });
     if (!start.duplex) {
-      if (send) await parallelBuddy.submit(send, legacyPorts(send));
+      if (send) await parallelBuddy.submit(send, legacyPorts(send, localBuddyModel(sessionId, start)));
       return;
     }
 
@@ -17622,7 +17673,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             replyQuote: { clientId: input.replyToClientId, role: quote.role, excerpt: extractPlainText(quote.content).slice(0, 480) },
           } : {}) },
           agentMeta: { buddyParallel: { rootId: input.clientId, state: 'accepted', surface: 'agent-duplex' } },
-        }, { broadcastOwnerScope: ownerScope, expectedClearBoundaryMs: start.session.clearedAt, beforePublish: async () => {
+        }, { broadcastOwnerScope: ownerScope, beforePublish: async () => {
           await assertCurrent();
           assertAdmissionCurrent?.();
         } });
@@ -17652,9 +17703,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             conclusion: project.conclusion.slice(0, 1200),
           });
         }
+        // Admission is independent of the configured model. Resolve the saved
+        // route only once the input is readable and ready to be classified.
+        await reconcileBotModelRoute(sessionId);
+        await assertCurrent();
+        const currentBuddy = await currentLink();
+        const { agentKind, chosenProvider } = localBuddyModel(sessionId, currentBuddy);
         const auxiliary = agentKind === 'acp' ? getEffectiveAuxiliaryModelChainSnapshot() : undefined;
         const nativeRoute = agentKind === 'acp' ? await agentBotDiscriminatorRoute()
-          : { agentKind, providerId: chosenProvider, model: start.session.model, effort: start.session.effort };
+          : { agentKind, providerId: chosenProvider, model: currentBuddy.session.model, effort: currentBuddy.session.effort };
         const assertRouting = async () => {
           await assertCurrent();
           if (auxiliary && auxiliary !== getEffectiveAuxiliaryModelChainSnapshot()) {
@@ -17775,8 +17832,30 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const meta = readParallelBuddyMeta((await visibleMessage(input.clientId))?.agentMeta);
         if (meta?.rootId === rootId) await updateInputState(input.clientId, rootId, outcome);
       },
-      warn: () => log.warn('Agent Bot activity settlement failed'),
+      warn: (error?: unknown) => log.warn('Agent Bot activity could not finish', {
+        stage: (error as { code?: unknown } | undefined)?.code === 'AGENT_BOT_AUXILIARY_UNAVAILABLE' ? 'auxiliary-model' : 'activity',
+      }),
     });
+  };
+
+  const receiveAgentBotOwnerInput = async (
+    sessionId: string, item: AgentInputQueuedMessage, assertCurrent: () => void,
+  ): Promise<boolean> => {
+    if (!await isAgentBotCanonical(sessionId)) return false;
+    assertCurrent();
+    if (item.sharedTaskAuthor) throwIpcError('PERMISSION_DENIED', 'Only the owner can send to this Agent Bot.');
+    if (!item.text.trim() || item.text.length > 32_000 || item.files?.length || item.chatMessage.images?.length
+      || item.chatMessage.files?.length || item.contextFiles?.length) {
+      throwIpcError('INVALID_PARAMS', 'This Agent Bot accepts text messages here.');
+    }
+    let replyToClientId: string | undefined;
+    try {
+      const body = JSON.parse(item.persistedContent) as { replyQuote?: { clientId?: unknown } } | null;
+      const quoted = body?.replyQuote?.clientId;
+      if (typeof quoted === 'string' && quoted.length <= 1024) replyToClientId = quoted;
+    } catch { /* Plain input does not have a quote envelope. */ }
+    await submitBuddyParallelInput(sessionId, { clientId: item.clientId, text: item.text, replyToClientId }, assertCurrent, true);
+    return true;
   };
 
   ipcMain.handle(MAKER_INVOKE.BUDDY_PARALLEL_SEND, async (event, rawSessionId: unknown, payload: unknown) => {
@@ -24997,6 +25076,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   const sendToAgentAccepted: typeof sendToAgentAcceptedUnlocked = async (...args) => {
     const [sessionId] = args;
     if (typeof sessionId !== 'string') return await sendToAgentAcceptedUnlocked(...args);
+    if (await isAgentBotCanonical(sessionId)) {
+      throwIpcError('UNSUPPORTED_CAPABILITY', 'Use the Agent Bot inbox for this conversation.');
+    }
     agentPrewarmer.markUsed(sessionId);
     // 新建页的未发送任务第一次发送：renderer 通常已先转正，这里兜底。
     if (isProvisionalSession(sessionId)) await commitProvisionalSession(sessionId);
@@ -25086,6 +25168,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     });
   };
   prepareBotSessionForImSendHolder = async (sessionId, signal) => {
+    if (await isAgentBotCanonical(sessionId)) {
+      throwIpcError('UNSUPPORTED_CAPABILITY', 'Use the Agent Bot private conversation for this message.');
+    }
     const [botInput] = await getDbClient()
       .drizzle.select({
         source: sessions.source,
@@ -27736,13 +27821,22 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       // 入队前仍会再读一次，覆盖准备期间发生的删除竞态。
       let inputSessionRow = deviceLinkInvoke ? await getInputSessionRow(sid) : undefined;
       // 复用记录清空代次后的首个会话快照，避免 ACP 准入时清空任务却接受旧输入。
-      if (isPluginInput) assertPluginEngineInput(inputSessionRow);
       if (deviceLinkInvoke) {
         inputCoordinator.observeClearBoundary(sid, inputSessionRow?.clearedAt);
         assertRemoteInputClearNotInFlight(sid, true);
         assertExpectedRemoteInputClearBoundary(sid, clearBoundaryPrecondition, inputSessionRow);
       }
       assertCurrentInputGeneration();
+      if (await receiveAgentBotOwnerInput(sid, parsed, () => {
+        assertCurrentInputGeneration();
+        if (inputOwner !== getCurrentDbClientSnapshot()) throwIpcError('PRECONDITION_FAILED', 'Account changed before input');
+        assertRemoteInputClearNotInFlight(sid, deviceLinkInvoke);
+        pluginLink?.assertInputDeliveryAccess?.();
+      })) {
+        sendTrace?.finish('agent-bot-accepted');
+        return inputCoordinator.getProjection(sid);
+      }
+      if (isPluginInput) assertPluginEngineInput(inputSessionRow);
       sendTrace?.stage('gate');
       // 恢复先于入队:普通新输入保持 FIFO；「继续任务」由 coordinator 在完整旧队列
       // 恢复后再明确插到队首，避免恢复竞态把它重新压到后面。
@@ -28038,6 +28132,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         assertExpectedRemoteInputClearBoundary(sid, clearBoundaryPrecondition, inputSessionRow);
       }
       assertCurrentInputGeneration();
+      if (!steerOpts?.removeFromQueue && await receiveAgentBotOwnerInput(sid, parsed, () => {
+        assertCurrentInputGeneration();
+        assertRemoteInputClearNotInFlight(sid, deviceLinkInvoke);
+      })) return true;
+      if (steerOpts?.removeFromQueue && await isAgentBotCanonical(sid)) return false;
       const restoreQueue = inputCoordinator.ensureQueueRestored(sid);
       if (deviceLinkInvoke) {
         await restoreQueue.catch(() => {

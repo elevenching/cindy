@@ -200,7 +200,9 @@ function BotCreationForm({ onCreated, onClose, restoreFocus, inline = false, wor
         {!target && <div className="mt-5">
           <BotModelChainEditor
             label={t('bots.settingsTabs.model')}
-            value={(modelOverride ?? getEffectiveBotModelChain()).slice(0, 1)}
+            value={(modelOverride ?? (workMode ? [] : getEffectiveBotModelChain())).slice(0, 1)}
+            localOnly={workMode === 'agent-duplex'}
+            placeholder={workMode ? t('bots.guided.modelFollowsDefault') : undefined}
             disabled={creating}
             onChange={(routes) => { setModelOverride(routes.slice(0, 1)); setError(null); }}
             onNavigateToProviders={() => {

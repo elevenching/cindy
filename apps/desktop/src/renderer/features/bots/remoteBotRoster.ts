@@ -1,5 +1,6 @@
 import { readWorkingPhase, type WorkingPhase } from '../../../shared/workingStatus';
 export interface RemoteBot {
+  workMode?: 'agent-duplex';
   templateId?: string;
   id: string;
   deviceId: string;
@@ -92,6 +93,7 @@ export function parseRemoteBots(value: unknown, deviceId: string, deviceName: st
       deviceId,
       deviceName,
       name: text(display.title),
+      ...(display.workMode === 'agent-duplex' ? { workMode: 'agent-duplex' as const } : {}),
       avatar: text(avatar.value),
       avatarColor: text(avatar.color),
       description: text(display.subtitle),

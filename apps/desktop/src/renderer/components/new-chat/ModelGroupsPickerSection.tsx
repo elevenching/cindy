@@ -50,6 +50,7 @@ export interface ModelGroupsPickerProps {
    * 返回 `false` 或 reject 表示取消/失败，保持面板打开不触发 `onPicked`。
    */
   onSelect(selection: ModelGroupSelection): void | boolean | Promise<void | boolean>;
+  closeOnSelect?: boolean;
   /**
    * 进行中的任务在待切换自定义路由（pendingSwitch）上清除已写入的待切换推理强度覆盖（deferredEffort），
    * 恢复按路由默认或各来源独立设置生效。
@@ -221,13 +222,12 @@ export function ModelGroupsPickerSection({
   const { t } = useTranslation();
   const selectionInFlight = useRef(false);
   const mountedRef = useRef(true);
-  const [quickEffortOpen, setQuickEffortOpen] = useState<{ rowKey: string; anchor: HTMLElement } | null>(null);
   useEffect(() => {
     mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
+    return () => { mountedRef.current = false; };
   }, []);
+  const [quickEffortOpen, setQuickEffortOpen] = useState<{ rowKey: string; anchor: HTMLElement } | null>(null);
+
   const device = deviceId ? picker.devices?.find((item) => item.deviceId === deviceId) : undefined;
   const rows = useModelGroupPickerRows(device?.config ?? picker.config, device?.deviceId);
   const starEnabled = !device;
@@ -318,16 +318,12 @@ export function ModelGroupsPickerSection({
               const result = picker.onSelect(row.selection);
               if (result && typeof result === 'object' && 'then' in result) {
                 selectionInFlight.current = true;
-                void Promise.resolve(result)
-                  .then(
-                    (applied) => {
-                      if (applied !== false && mountedRef.current) onPicked();
-                    },
-                    () => {},
-                  )
-                  .finally(() => {
-                    selectionInFlight.current = false;
-                  });
+                if (picker.closeOnSelect) onPicked();
+                void Promise.resolve(result).then(applied => {
+                  if (!picker.closeOnSelect && applied !== false && mountedRef.current) onPicked();
+                }, () => {}).finally(() => {
+                  selectionInFlight.current = false;
+                });
                 return;
               }
               if (result !== false) onPicked();
