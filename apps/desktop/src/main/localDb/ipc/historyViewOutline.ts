@@ -4,6 +4,7 @@ import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
 import { hasVisibleHistoryResult, readBuddyDispatchReceipt, type HistoryMessageSource } from '@cindy/maker-shared/message-window';
 import { extractCommandOutputPathCandidates } from '../../../shared/commandOutputPaths';
 import { BUDDY_ACTIVITY_CHECKPOINT_PREFIX, buddyActivityToolOutcome, buddyActivityExecReceiptKind, isPrivateBuddyActivityProcess, isQuietBuddyActivityAcpCommandResult } from '../../../shared/buddyActivity';
+import { GHOST_CALL_TOOL_NAMES } from '../../../shared/ghost';
 import { messages } from '../schema';
 
 /** An indexed lookup of the accepted input, even when a history page splits the checkpoint. */
@@ -35,6 +36,11 @@ export function historyCheckpointSettled(clearedAt?: number | null): SQL<number>
  */
 export function historyOutlineContent(): SQL<string> {
   const body = messages.content;
+  const callNames = sql.join(GHOST_CALL_TOOL_NAMES.map(name => sql`${name}`), sql`, `);
+  const pluginTarget = (path: string) => sql`CASE WHEN json_type(${body}, ${`${path}.namespace`}) IS NULL
+    THEN json_object('ghost_id', json_extract(${body}, ${`${path}.ghost_id`}))
+    ELSE json_object('ghost_id', json_extract(${body}, ${`${path}.ghost_id`}),
+      'namespace', json_extract(${body}, ${`${path}.namespace`})) END`;
   const metadata = sql`CASE WHEN json_valid(${messages.agentMeta}) THEN ${messages.agentMeta} END`;
   const privateCheckpoint = sql`json_extract(${metadata}, '$.botPrivateReply') = 1
     AND substr(json_extract(${metadata}, '$.replyToClientId'), 1, ${BUDDY_ACTIVITY_CHECKPOINT_PREFIX.length}) = ${BUDDY_ACTIVITY_CHECKPOINT_PREFIX}`;
@@ -61,6 +67,16 @@ export function historyOutlineContent(): SQL<string> {
         json_extract(${body}, '$.input.args.outPath'), json_extract(${body}, '$.input.args.out_path'),
         json_extract(${body}, '$.input.args.outputPath'), json_extract(${body}, '$.input.args.output_path')) IS NOT NULL
       ) THEN ${body}
+    WHEN ${messages.role} = 'tool_use' AND (
+      json_extract(${body}, '$.toolName') IN (${callNames})
+      OR (json_extract(${body}, '$.toolName') = 'cindy_mcp_call_tool'
+        AND ('mcp:' || json_extract(${body}, '$.input.server') || ':' || json_extract(${body}, '$.input.tool')) IN (${callNames})))
+      THEN json_object('toolName', json_extract(${body}, '$.toolName'),
+        'toolUseId', json_extract(${body}, '$.toolUseId'),
+        'input', CASE WHEN json_extract(${body}, '$.toolName') = 'cindy_mcp_call_tool'
+          THEN json_object('server', json_extract(${body}, '$.input.server'),
+            'tool', json_extract(${body}, '$.input.tool'), 'args', ${pluginTarget('$.input.args')})
+          ELSE ${pluginTarget('$.input')} END)
     WHEN ${messages.role} = 'tool_use' THEN json_object(
       'toolName', json_extract(${body}, '$.toolName'),
       'toolUseId', json_extract(${body}, '$.toolUseId'),
@@ -310,7 +326,10 @@ export function withHistoryArtifacts<T extends HistoryMessageSource>(row: T): T 
   if (row.agentMeta) {
     const { uuid: _uuid, sdkSessionId: _sdkSessionId, requestId: _requestId,
       replyToClientId, usage: _usage, ...agentMeta } = row.agentMeta as Record<string, unknown>;
-    row = { ...row, agentMeta: quiet ? { ...agentMeta, replyToClientId } : agentMeta };
+    const pluginCall = row.role === 'tool_use'
+      && GHOST_CALL_TOOL_NAMES.some(name => name === parseMessageToolUse(row).toolName);
+    if (typeof replyToClientId === 'string' && (quiet || pluginCall)) agentMeta.replyToClientId = replyToClientId;
+    row = { ...row, agentMeta };
   }
   if (row.role === 'tool_result') {
     const dispatch = readBuddyDispatchReceipt(row.content);

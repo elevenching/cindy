@@ -1,13 +1,26 @@
-import { segmentTeammateWork, summarizeTeammateWork, teammateWorkSummaryText } from '@cindy/maker-shared/work-activity-projection';
+import {
+  buildWorkRhythm,
+  pickLiveWorkPreview,
+  projectWorkTimeline,
+  segmentTeammateWork,
+  summarizeTeammateWork,
+  teammateWorkSummaryText,
+  workBeatForStep,
+  type WorkBeat,
+  type WorkTimelineNode,
+} from '@cindy/maker-shared/work-activity-projection';
 /**
  * WorkGroupBlock
  * ---------------------------------------------------------------------------
  * 「工作过程」组 — 运行中的连续动作由 MessageStream 聚成稳定 work_group;
- * turn 完成后再用外层 work_group 收起此前持续可见的 assistant 工作文字,
+ * 一轮里出现已完成的前置阶段(动作组 + 说明文字)后,外层 work_group(摘要)边跑边折:
+ * 运行中摘要行为「正在工作 <用时> › 节奏条」,下方只留当前这句说明与正在跑的动作组
+ * (headless,不再有第二行「正在工作」);完成后为「已工作 <用时> › 节奏条」。
  * 文字之间的动作段仍保留为内层 work_group。运行中默认展示最近 5 条活动。
  *
  * 交互契约:
- *   - 运行中动作组默认露出 latest-five preview;点组头在最近 5 条与全部明细
+ *   - 运行中动作组默认露出最近 5 条的 preview;最近 5 条都已结束而更早仍有调用在跑时,
+ *     最近那条仍在跑的调用占第一行(并行慢调用不被挤出)。点组头在 preview 与全部明细
  *     之间切换,不会把活动完全隐藏。完成态默认 collapsed。
  *   - 运行中若展开也不会露出更多内容(全部活动 ≤ 5 条且没有 preview 之外的
  *     子项),组头不提供折叠交互也不显示箭头,避免"点了闪一下又弹回来"。
@@ -25,6 +38,7 @@ import { CHAT_CHEVRON_TRANSITION_CLASS } from './chatChrome';
 import {
   Fragment,
   createContext,
+  memo,
   useContext,
   useCallback,
   useEffect,
@@ -48,16 +62,17 @@ import { Spinner } from '@/components/ui/spinner';
 import { Button } from '@/components/ui/button';
 
 import {
-  ACTIVITY_ROW_CHEVRON_SLOT_CLASS,
+  WORK_STEP_CHEVRON_CLASS,
   ACTIVITY_ROW_COLOR_TRANSITION_CLASS,
   ACTIVITY_ROW_HOVER_SURFACE_CLASS,
   ACTIVITY_ROW_RADIUS_CLASS,
 } from './activityRowChrome';
 import { AgentActionRow } from './AgentActionRow';
+import { WorkStepSheen } from './ToolActivityRow';
 import { ThinkingCard, formatDuration } from './ThinkingCard';
-import { ThinkingText } from './ThinkingText';
+import { ThinkingSheenText, ThinkingText } from './ThinkingText';
 import {
-  projectRecentWorkActivities,
+  projectLiveWorkPreview,
   projectWorkActivities,
   type ProjectedThinkingActivity,
   type ProjectedToolActivity,
@@ -133,7 +148,7 @@ export function collectLiveWorkActivities(
   childItems: WorkGroupChild[],
   isStreaming: boolean,
 ): LiveWorkActivity[] {
-  return projectRecentWorkActivities(childItems, isStreaming, MAX_LIVE_WORK_ACTIVITIES);
+  return projectLiveWorkPreview(childItems, isStreaming, MAX_LIVE_WORK_ACTIVITIES).activities;
 }
 
 export interface WorkGroupBlockProps {
@@ -152,7 +167,7 @@ export interface WorkGroupBlockProps {
    *  the first activity — falling back to the first activity timestamp. */
   startedAtMs?: number;
   childItems: WorkGroupChild[];
-  /** The header hugs its text (teammate chats) instead of pinning the chevron to the far edge. */
+  /** Limit the header hit target to its content (teammate chats). */
   fitHeader?: boolean;
   showLivePreview?: boolean;
   journal?: boolean;
@@ -162,31 +177,62 @@ export interface WorkGroupBlockProps {
   autoExpand?: boolean;
   /** Journal only: nothing inside to read (another member's teammate), so a plain status line. */
   expandable?: boolean;
+  /**
+   * Outer summary of a turn's process (`work-summary-*`): its header carries the rhythm bar.
+   * Completed turns fold everything; an unanswered turn keeps `openTail` children below it.
+   */
+  summary?: boolean;
+  /** Summary only: trailing children shown while closed (current narration and group). */
+  openTail?: number;
+  expandRequestKey?: string;
+  /**
+   * Running group shown under a summary that already says the turn is working and for how
+   * long: only its live steps are drawn, without a second “Working” header.
+   */
+  onExpandSummary?: () => void;
 }
 
-function ToolActivityRow({ activity, pluginUi, compactDetails = false }: {
-  activity: ProjectedToolActivity;
-  pluginUi: WorkGroupBlockProps['pluginUi'];
-  compactDetails?: boolean;
-}) {
+/** The two rail segments span the entire row, including opened tool details. */
+function WorkStepFrame({ node, children }: { node?: WorkTimelineNode; children: ReactNode }) {
+  if (!node) return <>{children}</>;
   return (
-    <div data-live-work-activity="tool" className="w-full min-w-0">
-      <AgentActionRow
-        pluginUi={pluginUi}
-        message={activity.message}
-        toolResult={activity.toolResult}
-        showRawCommand={!compactDetails}
-        compactDetails={compactDetails}
-        status={activity.status}
-        intentOverride={activity.intentOverride}
-        repeatCount={activity.repeatCount}
-      />
+    <div className="work-step" data-step-state={node.state} data-step-live={node.live || undefined}
+      data-step-last={node.last || undefined} aria-current={node.live ? 'step' : undefined}>
+      <span className="work-step-dot" aria-hidden="true" />
+      {children}
     </div>
   );
 }
 
-function ThinkingActivityRow({ activity, hideExcerpt = false }: {
+function ToolActivityRow({ activity, node, pluginUi, compactDetails = false }: {
+  activity: ProjectedToolActivity;
+  node?: WorkTimelineNode;
+  pluginUi: WorkGroupBlockProps['pluginUi'];
+  compactDetails?: boolean;
+}) {
+  return (
+    <WorkStepFrame node={node}>
+      <div data-live-work-activity="tool" className="w-full min-w-0">
+        <AgentActionRow
+          pluginUi={pluginUi}
+          message={activity.message}
+          toolResult={activity.toolResult}
+          showRawCommand={!compactDetails}
+          compactDetails={compactDetails}
+          timelineState={node?.state}
+          timelineLive={node?.live}
+          status={activity.status}
+          intentOverride={activity.intentOverride}
+          repeatCount={activity.repeatCount}
+        />
+      </div>
+    </WorkStepFrame>
+  );
+}
+
+function ThinkingActivityRow({ activity, node, hideExcerpt = false }: {
   activity: ProjectedThinkingActivity;
+  node?: WorkTimelineNode;
   hideExcerpt?: boolean;
 }) {
   const { t } = useTranslation();
@@ -215,61 +261,63 @@ function ThinkingActivityRow({ activity, hideExcerpt = false }: {
     return () => observer.disconnect();
   }, [activity.content, expanded, hasExplicitLineBreak, hideExcerpt]);
 
-  const header = (
-    <button
-      type="button"
-      data-live-work-activity="thinking"
-      data-message-client-id={activity.key}
-      data-work-thinking-expandable={canExpand ? 'true' : 'false'}
-      data-scroll-disclosure-header=""
-      disabled={!canExpand}
-      aria-expanded={canExpand ? expanded : undefined}
-      onClick={() => setExpanded((value) => !value)}
-      className={cn(
-        'flex w-full min-w-0 gap-1.5 px-2 py-0.5 text-left outline-none',
-        ACTIVITY_ROW_RADIUS_CLASS,
-        expanded && !hideExcerpt ? 'items-start' : 'items-center',
-        canExpand
-          ? [
-              'group cursor-pointer select-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
-              ACTIVITY_ROW_COLOR_TRANSITION_CLASS,
-              ACTIVITY_ROW_HOVER_SURFACE_CLASS,
-            ]
-          : 'cursor-default',
-      )}
-    >
-      <span
-        aria-hidden="true"
-        className="inline-flex h-[18px] w-4 shrink-0 items-center justify-center text-[var(--msg-tool-card-chevron)]"
-      >
-        <Sparkles size={13} />
-      </span>
-      <span
-        ref={textRef}
+  return (
+    <WorkStepFrame node={node}>
+      <button
+        type="button"
+        data-live-work-activity="thinking"
+        data-message-client-id={activity.key}
+        data-work-thinking-expandable={canExpand ? 'true' : 'false'}
+        data-scroll-disclosure-header=""
+        disabled={!canExpand}
+        aria-expanded={canExpand ? expanded : undefined}
+        onClick={() => setExpanded((value) => !value)}
         className={cn(
-          'min-w-0 flex-1 text-14',
-          hideExcerpt
-            ? 'text-[var(--text-tertiary)] truncate'
-            : [
-                'italic text-[var(--thinking-body-text)]',
-                expanded ? 'whitespace-pre-wrap break-words' : 'truncate',
-              ],
+          'work-step-button flex w-full min-w-0 gap-1.5 px-2 py-0.5 text-left outline-none',
+          ACTIVITY_ROW_RADIUS_CLASS,
+          expanded && !hideExcerpt ? 'items-start' : 'items-center',
+          canExpand
+            ? [
+                'group cursor-pointer select-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
+                ACTIVITY_ROW_COLOR_TRANSITION_CLASS,
+                ACTIVITY_ROW_HOVER_SURFACE_CLASS,
+              ]
+            : 'cursor-default',
         )}
-        title={expanded || hideExcerpt ? undefined : activity.content}
       >
-        {hideExcerpt
-          ? t('chat.teammateProcess.thought')
-          : <ThinkingText content={expanded ? rawContent : activity.content} />}
-      </span>
-      <span aria-hidden="true" className={ACTIVITY_ROW_CHEVRON_SLOT_CLASS}>
-        {canExpand ? (
-          <ChevronRight
-            size={13}
-            className={cn(CHAT_CHEVRON_TRANSITION_CLASS, expanded && 'rotate-90')}
-          />
-        ) : null}
-      </span>
-    </button>
+        <span className="work-step-text">
+          <span
+            ref={textRef}
+            className={cn(
+              'work-step-label min-w-0 text-14',
+              hideExcerpt ? 'text-[var(--text-tertiary)]' : 'italic text-[var(--thinking-body-text)]',
+              expanded ? 'whitespace-pre-wrap break-words' : 'truncate',
+            )}
+            title={expanded || hideExcerpt ? undefined : activity.content}
+          >
+            {hideExcerpt ? t('chat.teammateProcess.thought') : <ThinkingText content={expanded ? rawContent : activity.content} />}
+          </span>
+          {node?.live && !hideExcerpt && (
+            <WorkStepSheen>
+              <span className={cn(
+                'work-step-label min-w-0 text-14 italic',
+                expanded ? 'whitespace-pre-wrap break-words' : 'truncate',
+              )}>
+                <ThinkingSheenText content={expanded ? rawContent : activity.content} />
+              </span>
+            </WorkStepSheen>
+          )}
+        </span>
+        {canExpand && (
+          <span aria-hidden="true" className={WORK_STEP_CHEVRON_CLASS}>
+            <ChevronRight
+              size={13}
+              className={cn(CHAT_CHEVRON_TRANSITION_CLASS, expanded && 'rotate-90')}
+            />
+          </span>
+        )}
+      </button>
+    </WorkStepFrame>
   );
   if (!hideExcerpt) return header;
   return (
@@ -289,10 +337,12 @@ type HistoryWorkLine = import('@cindy/maker-shared/message-window').HistoryWorkL
 /** Remote running line: the Host already resolved the descriptor from the full input. */
 function ToolLineRow({
   line,
+  node,
   onActivate,
   pluginUi,
 }: {
   line: Extract<HistoryWorkLine, { kind: 'tool' }>;
+  node?: WorkTimelineNode;
   onActivate: () => void;
   pluginUi: WorkGroupBlockProps['pluginUi'];
 }) {
@@ -307,65 +357,76 @@ function ToolLineRow({
     [line.key, line.toolName, line.ghost],
   );
   return (
-    <div data-live-work-activity="tool" className="w-full min-w-0">
-      <AgentActionRow
-        pluginUi={pluginUi}
-        message={message}
-        showRawCommand
-        status={line.status}
-        repeatCount={line.repeatCount}
-        descriptorOverride={line.descriptor}
-        onActivateOverride={onActivate}
-      />
-    </div>
+    <WorkStepFrame node={node}>
+      <div data-live-work-activity="tool" className="w-full min-w-0">
+        <AgentActionRow
+          pluginUi={pluginUi}
+          message={message}
+          showRawCommand
+          timelineState={node?.state}
+          timelineLive={node?.live}
+          status={line.status}
+          repeatCount={line.repeatCount}
+          descriptorOverride={line.descriptor}
+          onActivateOverride={onActivate}
+        />
+      </div>
+    </WorkStepFrame>
   );
 }
 
 /** Remote running thought: only its opening is on this device; the full text opens with the group. */
 function ThinkingLineRow({
   line,
+  node,
   onActivate,
 }: {
   line: Extract<HistoryWorkLine, { kind: 'thinking' }>;
+  node?: WorkTimelineNode;
   onActivate: () => void;
 }) {
   return (
-    <button
-      type="button"
-      data-live-work-activity="thinking"
-      data-message-client-id={line.key}
-      data-scroll-disclosure-header=""
-      onClick={onActivate}
-      className={cn(
-        'group flex w-full min-w-0 cursor-pointer select-none items-center gap-1.5 px-2 py-0.5 text-left outline-none',
-        'focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
-        ACTIVITY_ROW_RADIUS_CLASS,
-        ACTIVITY_ROW_COLOR_TRANSITION_CLASS,
-        ACTIVITY_ROW_HOVER_SURFACE_CLASS,
-      )}
-    >
-      <span
-        aria-hidden="true"
-        className="inline-flex h-[18px] w-4 shrink-0 items-center justify-center text-[var(--msg-tool-card-chevron)]"
+    <WorkStepFrame node={node}>
+      <button
+        type="button"
+        data-live-work-activity="thinking"
+        data-message-client-id={line.key}
+        data-scroll-disclosure-header=""
+        onClick={onActivate}
+        className={cn(
+          'work-step-button group flex w-full min-w-0 cursor-pointer select-none items-center gap-1.5 px-2 py-0.5 text-left outline-none',
+          'focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
+          ACTIVITY_ROW_RADIUS_CLASS,
+          ACTIVITY_ROW_COLOR_TRANSITION_CLASS,
+          ACTIVITY_ROW_HOVER_SURFACE_CLASS,
+        )}
       >
-        <Sparkles size={13} />
-      </span>
-      <span
-        className="min-w-0 flex-1 truncate text-14 italic text-[var(--thinking-body-text)]"
-        title={line.text}
-      >
-        <ThinkingText content={line.text} />
-      </span>
-      <span aria-hidden="true" className={ACTIVITY_ROW_CHEVRON_SLOT_CLASS}>
-        <ChevronRight size={13} />
-      </span>
-    </button>
+        <span className="work-step-text">
+          <span
+            className="work-step-label min-w-0 truncate text-14 italic text-[var(--thinking-body-text)]"
+            title={line.text}
+          >
+            <ThinkingText content={line.text} />
+          </span>
+          {node?.live && (
+            <WorkStepSheen>
+              <span className="work-step-label min-w-0 truncate text-14 italic">
+                <ThinkingSheenText content={line.text} />
+              </span>
+            </WorkStepSheen>
+          )}
+        </span>
+        <span aria-hidden="true" className={WORK_STEP_CHEVRON_CLASS}>
+          <ChevronRight size={13} />
+        </span>
+      </button>
+    </WorkStepFrame>
   );
 }
 
 /** 展开动作段里的 thinking:与 live preview 共用 ThinkingActivityRow,
- *  保证右侧三角槽同一套布局;redacted 仍走 ThinkingCard。 */
-function ExpandedThinkingRow({ message, hideExcerpt }: { message: ChatMessage; hideExcerpt: boolean }) {
+ *  保证节点与展开箭头布局一致;redacted 仍走 ThinkingCard。 */
+function ExpandedThinkingRow({ message, node, hideExcerpt }: { message: ChatMessage; node?: WorkTimelineNode; hideExcerpt: boolean }) {
   const activity = thinkingActivityForMessage(message);
   if (!activity) {
     if (!message.thinkingRedacted) return null;
@@ -376,34 +437,38 @@ function ExpandedThinkingRow({ message, hideExcerpt }: { message: ChatMessage; h
     );
   }
 
-  return <ThinkingActivityRow activity={activity} hideExcerpt={hideExcerpt} />;
+  return <ThinkingActivityRow activity={activity} node={node} hideExcerpt={hideExcerpt} />;
 }
 
 /** 同一个子项渲染器递归服务运行态动作组、完成态内层动作组和外层文字时间线。 */
 function ExpandedWorkGroupChild({
   child,
   toolActivities,
+  timeline,
   compact,
   compactDetails = false,
   pluginUi,
+  onExpandSummary,
 }: {
   child: WorkGroupChild;
   toolActivities?: ProjectedToolActivity[];
+  timeline?: ReadonlyMap<string, WorkTimelineNode>;
   compact?: boolean;
   compactDetails?: boolean;
   pluginUi: WorkGroupBlockProps['pluginUi'];
+  onExpandSummary?: () => void;
 }) {
   if (child.kind === 'tools') {
     return (
       <>
         {toolActivities?.map((activity) => (
-          <ToolActivityRow key={activity.key} activity={activity} pluginUi={pluginUi} compactDetails={compactDetails} />
+          <ToolActivityRow key={activity.key} activity={activity} node={timeline?.get(activity.key)} pluginUi={pluginUi} compactDetails={compactDetails} />
         ))}
       </>
     );
   }
   if (child.kind === 'thinking') {
-    return <ExpandedThinkingRow message={child.message} hideExcerpt={compactDetails} />;
+    return <ExpandedThinkingRow message={child.message} node={timeline?.get(child.message.clientId)} hideExcerpt={compactDetails} />;
   }
   if (child.kind === 'group') {
     return (
@@ -417,6 +482,7 @@ function ExpandedWorkGroupChild({
         startedAtMs={child.startedAtMs}
         childItems={child.childItems}
         deferred={child.deferred}
+        onExpandSummary={onExpandSummary}
       />
     );
   }
@@ -565,6 +631,78 @@ export function TeammateWorkSegment({ blockId, childItems, active = false, onIns
   </div>;
 }
 
+/** Keep the elapsed clock independent of the tool rows, including an expanded long run. */
+function WorkGroupElapsed({ startedAtMs }: { startedAtMs: number }) {
+  const { t } = useTranslation();
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const id = window.setInterval(() => setNow(Date.now()), 500);
+    return () => window.clearInterval(id);
+  }, []);
+  return <span className="shrink-0 font-mono text-12 tabular-nums text-[var(--msg-tool-card-chevron)]">
+    {formatDuration(Math.max(0, now - startedAtMs), t)}
+  </span>;
+}
+
+/** Beats per activity list. Unchanged groups return the same cached projection, so a streaming
+ *  summary only classifies the steps of the group that is still growing. */
+const beatsByActivities = new WeakMap<readonly unknown[], WorkBeat[]>();
+
+function groupBeats(child: Extract<WorkGroupChild, { kind: 'group' }>): WorkBeat[] {
+  // A remote running group may carry only the Host's latest lines before its details load.
+  const lines = child.isStreaming ? child.deferred?.lines : undefined;
+  const steps = lines?.length ? lines : projectWorkActivities(child.childItems, child.isStreaming).activities;
+  let beats = beatsByActivities.get(steps);
+  if (!beats) {
+    beats = steps.map(workBeatForStep);
+    beatsByActivities.set(steps, beats);
+  }
+  return beats;
+}
+
+/** Serialised rhythm (`2341|13e2`: digit = level, `e` = failed step, `|` between groups), so the
+ *  strip only re-renders when a tick changes, not on every streamed token. */
+function summaryRhythm(childItems: WorkGroupChild[]): string {
+  const groups = childItems.flatMap((child) => (child.kind === 'group' ? [groupBeats(child)] : []));
+  return buildWorkRhythm(groups)
+    .map((cluster) => cluster.map((beat) => `${beat.level}${beat.error ? 'e' : ''}`).join(''))
+    .join('|');
+}
+
+/**
+ * Rhythm bar after a summary header: one tick per step, height by kind (thinking, looking, acting,
+ * editing), failed steps in the error color, and the newest tick marked while the turn runs.
+ * Decorative: the header text already states the work and its duration.
+ */
+const WorkRhythmBar = memo(function WorkRhythmBar({ rhythm, running }: { rhythm: string; running: boolean }) {
+  const clusters = useMemo(
+    () => rhythm.split('|').map((cluster) => [...cluster.matchAll(/(\d)(e?)/g)].map((tick) => ({
+      level: tick[1],
+      error: tick[2] === 'e',
+    }))),
+    [rhythm],
+  );
+  if (clusters.reduce((sum, cluster) => sum + cluster.length, 0) < 2) return null;
+  const lastCluster = clusters.length - 1;
+  return (
+    <span className="work-rhythm" aria-hidden="true" data-work-rhythm="">
+      {clusters.map((cluster, clusterIndex) => (
+        <span key={clusterIndex} className="work-rhythm-cluster">
+          {cluster.map((beat, beatIndex) => (
+            <i
+              key={beatIndex}
+              className="work-rhythm-beat"
+              data-level={beat.level}
+              data-error={beat.error || undefined}
+              data-live={(running && clusterIndex === lastCluster && beatIndex === cluster.length - 1) || undefined}
+            />
+          ))}
+        </span>
+      ))}
+    </span>
+  );
+});
+
 function ActivityWorkGroupBlock({
   pluginUi,
   compact = false,
@@ -576,17 +714,34 @@ function ActivityWorkGroupBlock({
   childItems,
   fitHeader = false,
   showLivePreview = true,
+  summary = false,
+  openTail = 0,
+  expandRequestKey,
+  onExpandSummary,
 }: WorkGroupBlockProps) {
   const { t } = useTranslation();
   const { expanded: rememberedExpanded, setExpanded } = useExpandedBlockMemory(blockId);
-  const expanded = deferred?.setVisible
-    ? rememberedExpanded
-    : (deferred?.expanded ?? rememberedExpanded);
+  const [appliedReveal, setAppliedReveal] = useState<{ requestKey: string; collapseKey?: string }>();
+  const reveal = expandRequestKey !== undefined && appliedReveal?.requestKey !== expandRequestKey;
+  const collapseKey = reveal && !rememberedExpanded ? expandRequestKey : appliedReveal?.collapseKey;
+  useLayoutEffect(() => {
+    if (!reveal) return;
+    setExpanded(true);
+    setAppliedReveal({ requestKey: expandRequestKey, collapseKey });
+  }, [reveal, expandRequestKey, collapseKey, setExpanded]);
+  // A headless group is the current phase under a working summary: its own detail toggle is
+  // gone, so it always shows the live steps (the summary toggle opens the whole process).
+  const liveHeadless = onExpandSummary !== undefined && isStreaming && !compact;
+  const expanded = liveHeadless
+    ? false
+    : reveal || (deferred?.setVisible
+      ? rememberedExpanded
+      : (deferred?.expanded ?? rememberedExpanded));
   const deferredRef = useRef(deferred);
   deferredRef.current = deferred;
   // A Host that projects running lines makes the folded preview need no detail read.
-  // Older Hosts omit them and keep the latest-five detail tail below.
-  const workLines = showLivePreview && !compact && isStreaming ? deferred?.lines : undefined;
+  const hostLines = showLivePreview && !compact && isStreaming ? deferred?.lines : undefined;
+  const workLines = useMemo(() => hostLines && pickLiveWorkPreview(hostLines, MAX_LIVE_WORK_ACTIVITIES), [hostLines]);
   const lineMode = workLines !== undefined;
   // Register before paint. Switching back to a running task remounts this group;
   // a passive effect can lag 50–300ms behind the stream's mount, showing a
@@ -596,29 +751,15 @@ function ActivityWorkGroupBlock({
     () => deferredRef.current?.setVisible?.(expanded, !compact),
     [deferred?.owner, deferred?.key, deferred?.livePreview, expanded, compact],
   );
-  const [elapsedMs, setElapsedMs] = useState(0);
-
-  useEffect(() => {
-    if (compact || !isStreaming || startedAtMs === undefined) return;
-    setElapsedMs(Math.max(0, Date.now() - startedAtMs));
-    const id = window.setInterval(() => {
-      setElapsedMs(Math.max(0, Date.now() - startedAtMs));
-    }, 500);
-    return () => window.clearInterval(id);
-  }, [isStreaming, startedAtMs, compact]);
-
-  // 多取一条即可判断展开是否能露出更多活动，显示仍只取最近 5 条。
-  const recentActivities = useMemo(
+  // 多取一条即可判断展开是否能露出更多活动;显示最近 5 条,更早仍在跑的慢调用占第一行。
+  const liveActivityPreview = useMemo(
     () =>
       showLivePreview && !compact && isStreaming && !lineMode
-        ? projectRecentWorkActivities(childItems, true, MAX_LIVE_WORK_ACTIVITIES + 1)
-        : [],
+        ? projectLiveWorkPreview(childItems, true, MAX_LIVE_WORK_ACTIVITIES)
+        : null,
     [childItems, isStreaming, compact, lineMode, showLivePreview],
   );
-  const liveActivities = useMemo(
-    () => recentActivities.slice(-MAX_LIVE_WORK_ACTIVITIES),
-    [recentActivities],
-  );
+  const liveActivities = useMemo(() => liveActivityPreview?.activities ?? [], [liveActivityPreview]);
   // preview 只投影 tools / thinking；嵌套组、rendered 文字和 redacted thinking
   // 只在展开态可见，存在它们时展开仍有意义。
   const hasBeyondPreviewChild = useMemo(
@@ -639,7 +780,7 @@ function ActivityWorkGroupBlock({
     (!!deferred && !deferred.previewComplete) ||
     !isStreaming ||
     hasBeyondPreviewChild ||
-    recentActivities.length > MAX_LIVE_WORK_ACTIVITIES;
+    liveActivityPreview?.hasHidden === true;
   const effectiveExpanded = expanded && canToggle;
   // Expanding keeps the running lines on screen until the detail read has rows to replace them.
   // The body opens right away (spinner only), so the handoff swaps rows inside an open Collapse.
@@ -647,7 +788,7 @@ function ActivityWorkGroupBlock({
   const isLivePreviewVisible =
     showLivePreview && !compact && isStreaming && (!effectiveExpanded || holdLines)
     && (workLines ? workLines.length > 0 : liveActivities.length > 0);
-  // 完成态只计算一次完整摘要；运行态保持折叠时走上面的反向 latest-five
+  // 完成态只计算一次完整摘要；运行态保持折叠时走上面的反向 latest-N
   // 热路径，用户主动展开后才投影全部历史。
   const activityProjection = useMemo(
     () =>
@@ -656,6 +797,15 @@ function ActivityWorkGroupBlock({
         : null,
     [childItems, effectiveExpanded, isStreaming, compact],
   );
+
+  const visibleSteps = isLivePreviewVisible ? workLines ?? liveActivities
+    : effectiveExpanded ? activityProjection?.activities : undefined;
+  const timeline = useMemo(() => projectWorkTimeline(visibleSteps ?? [], isStreaming), [visibleSteps, isStreaming]);
+  // Summary rows: the rhythm of the folded steps, and the children an unanswered turn keeps open.
+  const rhythm = useMemo(() => (summary && !compact ? summaryRhythm(childItems) : ''), [summary, compact, childItems]);
+  const tailCount = summary ? Math.max(0, Math.min(openTail, childItems.length)) : 0;
+  const foldedChildren = tailCount > 0 ? childItems.slice(0, childItems.length - tailCount) : childItems;
+  const tailChildren = tailCount > 0 ? childItems.slice(childItems.length - tailCount) : [];
 
   // 外层完成态组展开成文字 + 内层动作组;内层动作组与运行态组复用本组件,
   // 展开后直接渲染 thinking /工具行,不再多套一层子卡摘要。
@@ -666,6 +816,18 @@ function ActivityWorkGroupBlock({
     }
     setExpanded((v) => !v);
   }, [deferred, setExpanded]);
+  const onActivatePreview = useCallback(() => {
+    if (!liveHeadless) {
+      onToggle();
+      return;
+    }
+    if (deferred && !deferred.setVisible) {
+      if (!deferred.expanded) deferred.toggle();
+    } else {
+      setExpanded(true);
+    }
+    onExpandSummary();
+  }, [deferred, liveHeadless, onExpandSummary, onToggle, setExpanded]);
 
   // Read the invocation types only. Remote windows can have lightweight
   // activity records before the full command and result are available.
@@ -726,6 +888,38 @@ function ActivityWorkGroupBlock({
 
   if (childItems.length === 0 && !deferred) return null;
 
+  const livePreview = isLivePreviewVisible && (
+    <div
+      data-live-work-preview="true"
+      className={cn('flex min-w-0 flex-col', !liveHeadless && 'mt-1')}
+    >
+      {workLines
+        ? workLines.map((line) =>
+            line.kind === 'tool' ? (
+              <ToolLineRow key={line.key} line={line} node={timeline.get(line.key)} onActivate={onActivatePreview} pluginUi={pluginUi} />
+            ) : (
+              <ThinkingLineRow key={line.key} line={line} node={timeline.get(line.key)} onActivate={onActivatePreview} />
+            ),
+          )
+        : liveActivities.map((activity) =>
+            activity.kind === 'tool' ? (
+              <ToolActivityRow key={activity.key} activity={activity} node={timeline.get(activity.key)} pluginUi={pluginUi} />
+            ) : (
+              <ThinkingActivityRow key={activity.key} activity={activity} node={timeline.get(activity.key)} />
+            ),
+          )}
+    </div>
+  );
+
+  // The summary header above already reads “Working <elapsed>”: draw only the live steps.
+  if (liveHeadless) {
+    return livePreview ? (
+      <div className="work-group flex w-full min-w-0 justify-start" data-work-group-headless="">
+        <div className="w-full min-w-0">{livePreview}</div>
+      </div>
+    ) : null;
+  }
+
   // durationMs === 0(同毫秒时间戳的极短 run)也显示时长 — formatDuration
   // 自带最小 1s 钳制;只有时间戳缺失(undefined)才退化为无时长文案。
   const baseSummaryText = compact
@@ -761,7 +955,7 @@ function ActivityWorkGroupBlock({
   const summaryText = activitySummary ? `${baseSummaryText} · ${activitySummary}` : baseSummaryText;
 
   return (
-    <div className="flex w-full min-w-0 justify-start">
+    <div className="work-group flex w-full min-w-0 justify-start" data-work-summary={summary || undefined}>
       <div className="w-full min-w-0">
         <button
           type="button"
@@ -778,21 +972,14 @@ function ActivityWorkGroupBlock({
           )}
           aria-expanded={canToggle ? effectiveExpanded || isLivePreviewVisible : undefined}
         >
-          <span className="inline-flex h-[1lh] items-center shrink-0">
-            {isStreaming ? (
-              <Spinner size={14} className="text-[var(--msg-tool-card-chevron)]" />
-            ) : (
-              <Layers size={14} className="text-[var(--msg-tool-card-chevron)]" />
-            )}
+          <span key={blockId} className="work-group-glyph" data-running={isStreaming || undefined} aria-hidden="true">
+            <span className="work-group-orbit"><span className="work-group-ring" /></span>
           </span>
-          <span className="text-14 text-[var(--msg-tool-card-chevron)] truncate min-w-0 translate-y-[1px]">
+          <span className="work-group-title min-w-0 truncate text-14 text-[var(--msg-tool-card-chevron)]">
             {summaryText}
           </span>
-          {!fitHeader && <div className="flex-1" />}
           {!compact && isStreaming && startedAtMs !== undefined && (
-            <span className="font-mono text-12 text-[var(--msg-tool-card-chevron)]">
-              {formatDuration(elapsedMs, t)}
-            </span>
+            <WorkGroupElapsed startedAtMs={startedAtMs} />
           )}
           {canToggle && (
             <ChevronRight
@@ -804,50 +991,28 @@ function ActivityWorkGroupBlock({
               )}
             />
           )}
+          {rhythm && <WorkRhythmBar rhythm={rhythm} running={isStreaming} />}
         </button>
 
-        {isLivePreviewVisible && (
-          <div
-            data-live-work-preview="true"
-            className={cn(
-              'mt-1 min-w-0 border-l-2 border-[var(--agent-actions-rail)] py-0.5 pl-3',
-              'flex flex-col',
-            )}
-          >
-            {workLines
-              ? workLines.map((line) =>
-                  line.kind === 'tool' ? (
-                    <ToolLineRow key={line.key} line={line} onActivate={onToggle} pluginUi={pluginUi} />
-                  ) : (
-                    <ThinkingLineRow key={line.key} line={line} onActivate={onToggle} />
-                  ),
-                )
-              : liveActivities.map((activity) =>
-                  activity.kind === 'tool' ? (
-                    <ToolActivityRow key={activity.key} activity={activity} pluginUi={pluginUi} />
-                  ) : (
-                    <ThinkingActivityRow key={activity.key} activity={activity} />
-                  ),
-                )}
-          </div>
-        )}
+        {livePreview}
 
-        <Collapse open={effectiveExpanded}>
+        <Collapse key={collapseKey} open={effectiveExpanded}>
           <div
             className={cn(
-              'mt-1 min-w-0 pl-3 py-0.5',
-              'border-l-2 border-[var(--agent-actions-rail)]',
-              'flex flex-col gap-2',
+              'mt-1 flex min-w-0 flex-col',
+              compact && 'ml-2',
+              !timeline.size && 'gap-2 border-l border-[var(--agent-actions-rail)] py-0.5 pl-3',
             )}
           >
             {effectiveExpanded && !holdLines &&
-              childItems.map((child) => (
+              foldedChildren.map((child) => (
                 <Fragment key={child.key}>
                   <ExpandedWorkGroupChild
                     pluginUi={pluginUi}
                     child={child}
                     compact={compact}
                     compactDetails={!showLivePreview}
+                    timeline={timeline}
                     toolActivities={
                       child.kind === 'tools'
                         ? activityProjection?.toolActivitiesByChildKey.get(child.key)
@@ -864,6 +1029,23 @@ function ActivityWorkGroupBlock({
             )}
           </div>
         </Collapse>
+
+        {tailChildren.length > 0 && (
+          // The phase the turn is on (or stopped on) stays out of the fold, at the stream's own
+          // indentation, so a phase change never remounts it inside a collapsing container.
+          <div className="mt-2 flex min-w-0 flex-col gap-2" data-work-fold-tail="">
+            {tailChildren.map((child) => (
+              <Fragment key={child.key}>
+                <ExpandedWorkGroupChild
+                  pluginUi={pluginUi}
+                  child={child}
+                  compact={compact}
+                  onExpandSummary={isStreaming && !effectiveExpanded ? onToggle : undefined}
+                />
+              </Fragment>
+            ))}
+          </div>
+        )}
       </div>
     </div>
   );

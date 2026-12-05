@@ -50,6 +50,7 @@ export async function executeSidebarCommand(
       ...(command.resourceViewId ? { resourceViewId: command.resourceViewId } : {}),
       ...(command.resourceWorkingDir ? { resourceWorkingDir: command.resourceWorkingDir } : {}),
       ...(command.resourceInput ? { resourceInput: command.resourceInput } : {}),
+      ...(command.usageActivation ? { usageActivation: command.usageActivation } : {}),
     });
     return;
   }

@@ -18,7 +18,10 @@ import {
 import type { PreparedSessionEvent } from './sessionEventPreparation.js';
 import type { SessionStreamResult } from './sessionEventStream.js';
 import { isSessionErrorSuppressed } from './sessionErrorSuppression.js';
-import { isSilencedSchedulerTurn } from '../scheduler-host/silent-output.js';
+import {
+  isEventMarkedSilentCompletion,
+  type TurnNotificationRegistry,
+} from './turnNotificationState.js';
 export interface DeliverSessionEventDeps {
   readonly sessionListActivityTracker: SessionListActivityTracker;
   readonly attemptBotCompactRuntimeRefresh: (session: Session, reason: string) => void;
@@ -66,6 +69,7 @@ export interface DeliverSessionEventDeps {
    * 智能体不会回报自己用的是哪把 Key。
    */
   readonly reportAgentCindyGatewayKeyRejected?: () => void;
+  readonly turnNotificationRegistry?: Pick<TurnNotificationRegistry, 'isSilenced'> | null;
 }
 
 export function deliverSessionEvent(
@@ -189,10 +193,13 @@ export function deliverSessionEvent(
     // For a tracked assignment the native terminal seals the receipt along
     // with the turn. An idle status alone cannot stand in for that terminal.
     if (!prepared.buddyReceiptInput) deps.markTurnEndedAfterPersistDrain(session.id, event);
+    const turnSilenced =
+      deps.turnNotificationRegistry?.isSilenced(session.id, attributedEvent) ??
+      isEventMarkedSilentCompletion(attributedEvent);
     if (
       wasInTurn &&
       event.turnOrigin?.kind !== 'goal' &&
-      !isSilencedSchedulerTurn(event.turnOrigin)
+      !turnSilenced
     ) {
       deps.sessionListActivityTracker.end(session.id, {
         identity: event.sessionTurnGeneration === undefined ? undefined

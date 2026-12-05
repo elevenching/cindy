@@ -1,10 +1,11 @@
 import { useEffect } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useLocation, useNavigate, useParams } from 'react-router-dom';
 
 import { GhostWorkspaceWebBody } from '@/cindy-brain/GhostWorkspaceWebBody';
 import { approvedGhostWorkspaceWebOrigin } from '../../../shared/ghostWorkspaceWeb';
 import { ghostInstallApprovalToken } from '../../../shared/ghost';
 import { useGhostMainViews } from '@/cindy-brain/ghostMainViews';
+import { acceptPluginViewIntent, takePluginViewNavigation } from '@/cindy-brain/pluginViewUsage';
 import { GhostPanelError, GhostWebviewBody } from '@/cindy-brain/ghostPanelBody';
 import { useGhostRuntimeState } from '@/cindy-brain/runtimeStates';
 import {
@@ -20,6 +21,7 @@ import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
 export function GhostMainViewHost() {
   const { ghostId = '' } = useParams<{ ghostId: string }>();
   const navigate = useNavigate();
+  const { state } = useLocation();
   const { routeCapable } = useGhostMainViews();
   const item = routeCapable.find((candidate) => candidate.instanceId === ghostId);
   const runtimeState = useGhostRuntimeState(
@@ -33,12 +35,17 @@ export function GhostMainViewHost() {
   useEffect(() => {
     if (!item) navigate('/plugins', { replace: true });
   }, [item, navigate]);
+  const broken = runtimeState === 'crashed' || runtimeState === 'fused';
+  useEffect(() => {
+    if (!item) return;
+    acceptPluginViewIntent(takePluginViewNavigation(state, item.instanceId, 'main-view'),
+      broken ? null : item.installedGhost);
+  }, [broken, item, state]);
 
   if (!item) return <div className="h-full w-full bg-content-area" />;
 
   const { manifest, installedGhost } = item;
   const workspaceWeb = approvedGhostWorkspaceWebOrigin(installedGhost);
-  const broken = runtimeState === 'crashed' || runtimeState === 'fused';
   return (
     <section
       className="flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden bg-content-area"

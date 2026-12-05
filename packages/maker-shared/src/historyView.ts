@@ -39,6 +39,17 @@ export interface HistoryFileArtifact {
   exclude?: 'command' | 'all';
 }
 
+/** Plugin-call identity only; never tool arguments or result bodies. */
+export interface HistoryPluginCall {
+  clientId: string;
+  replyToClientId?: string;
+  toolName: string;
+  toolUseId?: string;
+  ghostId: string;
+  namespace?: string | null;
+  settled: boolean;
+}
+
 export interface HistoryMessageSource {
   id: string;
   clientId: string;
@@ -79,6 +90,8 @@ export interface HistoryWorkSummary extends HistoryWorkReference {
   artifacts?: HistoryFileArtifact[];
   /** The Host identified this range as internal buddy work with no visible detail. */
   quietBuddyActivity?: true;
+  /** Optional for older Hosts; preserves annotations while details stay folded. */
+  pluginCalls?: HistoryPluginCall[];
   /** Actual child model from persisted metadata; not the requested model. */
   model?: string;
   /** Existing detail endpoint can read just the visible desktop tail. */

@@ -140,6 +140,15 @@ function visibleBotWorkItems<T extends RenderItem>(items: readonly T[], inspectU
   return visible;
 }
 
+/** Companion chats keep their own teammate journal for an unanswered turn, so the running
+ * process fold of normal tasks (a summary carrying `openTail`) is opened back into the
+ * inner groups and narration it wraps, in their original order. */
+function withoutProcessFolds(items: readonly RenderItem[]): RenderItem[] {
+  if (!items.some(item => item.type === 'work_group' && item.openTail !== undefined)) return items as RenderItem[];
+  return items.flatMap((item): RenderItem[] =>
+    item.type === 'work_group' && item.openTail !== undefined ? item.children : [item]);
+}
+
 /** A presentation-only projection. Never mutate messages or infer intent from prose.
  * isFinal from the adapters closes a text block, not a turn (Pi/Claude can call
  * another tool afterwards). Normal task grouping owns progress visibility and
@@ -157,7 +166,7 @@ export function simplifyBotRenderItems(
   const result: RenderItem[] = [];
   let window: RenderItem[] = [];
   let previousEnd: number | null = null;
-  for (const item of visibleBotWorkItems(items, isStreaming)) {
+  for (const item of visibleBotWorkItems(withoutProcessFolds(items), isStreaming)) {
     const start = renderItemStartMs(item);
     const end = renderItemEndMs(item);
     const userBoundary = item.type === 'message' && item.message.role === 'user';
