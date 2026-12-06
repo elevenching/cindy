@@ -1,4 +1,5 @@
 import { Button } from '@/components/ui/button';
+import { isWindowSlashCommand } from '@/../shared/windowSlashCommands';
 import '@/styles/chatContentDirection.css';
 import {
   useCallback,
@@ -92,6 +93,8 @@ import {
   replaceSlashCommandRunWithText,
   resolveSlashCommandRunEnd,
   setSlashCommandRoster,
+  selectedWindowSlashCommand,
+  selectWindowSlashCommand,
   SlashCommandDecoration,
 } from './SlashCommandDecoration';
 import { detectTrigger, type TriggerState } from './composerTrigger';
@@ -613,6 +616,7 @@ interface ChatInputProps {
       pastedTextRanges?: PastedTextRange[];
       /** Exact local display ranges for slash commands confirmed by this composer. */
       slashCommandRanges?: SlashCommandRange[];
+      selectedSlashCommand?: UnifiedCommand;
       /**
        * New Maker 会异步创建会话并自己清理草稿，onSend 为保留编辑器
        * 始终返回 false。它在消息真正移交给新会话后调本回调，与
@@ -635,7 +639,7 @@ interface ChatInputProps {
    * 用户开始往输入框里放内容：键盘 / 输入法输入、粘贴、开始语音输入（不含草稿恢复、
    * 语音回填、发送后清空等程序写入）。父组件据此提前启动 Agent；每次都会调用，节流由接收方负责。
    */
-  onComposerTyping?: () => void;
+  onComposerTyping?: (leadingSlash?: boolean) => void;
   /** Includes recording, transcription and refinement, before preview text becomes a saved draft. */
   onComposerVoiceBusyChange?: (busy: boolean) => void;
   /** Capture source ownership before unmount; returned callback runs after detached ASR settles. */
@@ -2666,9 +2670,10 @@ export function ChatInput({
       clipboardTextSerializer: (slice) => serializeEditorSlice(editorRef.current, slice),
       // typing-first：键盘字符输入是唯一开窗入口（handleTextInput 不会在程序性
       // dispatch / 语音回填时触发）；IME 组合输入在 onUpdate 里补（见该处注释）。
-      handleTextInput: () => {
+      handleTextInput: (view, from, _to, text) => {
         markComposerTypingActivity();
-        onComposerTypingRef.current?.();
+        const leadingSlash = (from === 1 ? text : view.state.doc.textContent).startsWith('/');
+        onComposerTypingRef.current?.(leadingSlash);
         return false; // 不拦截默认插入
       },
       attributes: {
@@ -2733,9 +2738,12 @@ export function ChatInput({
         }
         return false;
       },
-      handlePaste(view, event) {
+      handlePaste(view, event, slice) {
         if (composerMutationLockedRef.current) return true;
-        onComposerTypingRef.current?.();
+        const pastedStart = slice.content.firstChild?.textContent;
+        const leadingSlash = (view.state.selection.from <= 1 && pastedStart
+          ? pastedStart : view.state.doc.textContent).startsWith('/');
+        onComposerTypingRef.current?.(leadingSlash);
         // Intercept clipboard file/folder/image. Three sources to handle,
         // matching the onDrop logic below:
         //   1. Folder copied from OS file manager  → addFolderPath (@dir chip)
@@ -3300,7 +3308,7 @@ export function ChatInput({
         (ed.view.composing || transaction.getMeta('composition') === true)
       ) {
         markComposerTypingActivity();
-        onComposerTypingRef.current?.();
+        onComposerTypingRef.current?.(ed.getText().startsWith('/'));
       }
       // composer-draft-mount-race 修复 (issue #40):hydration 还没跑过 → 这次
       // onUpdate 是 Tiptap mount 期间的初始触发(空 editor),不能写 store。
@@ -5768,6 +5776,8 @@ export function ChatInput({
           } else {
             // 展示层写入人类名(`/git`);Pi 线路名(`/skill:git`)只在发送期改写。
             replaceSlashCommandRunWithText(tr, editor.schema, from, runEnd, cmd.name);
+            if (window.electronAPI.hostClientMode && from === 1 && isWindowSlashCommand(cmd.name))
+              selectWindowSlashCommand(tr, cmd);
           }
           return true;
         })
@@ -6049,6 +6059,8 @@ export function ChatInput({
       // 语音发送等所有入口，确保 host 已登记切换意图后才允许 maker:send。
       if (sessionId && hasPendingAgentSendDispatch(sessionId)) return;
       const sourceSessionId = sessionId;
+      const selectedSlashCommand = window.electronAPI.hostClientMode
+        ? selectedWindowSlashCommand(editor.state) : undefined;
       const sourceRemoteGhosts = deviceLinkDeviceId ? composerGhostsRef.current : null;
       const sourceStorageKey = storageKey;
       const sourceWorkingDir = workingDirRef.current;
@@ -6879,6 +6891,7 @@ export function ChatInput({
               ...(agentReferences.length > 0 ? { agentReferences } : {}),
               ...(pastedTextRanges.length > 0 ? { pastedTextRanges } : {}),
               slashCommandRanges,
+              ...(selectedSlashCommand ? { selectedSlashCommand } : {}),
               ...(usedGhost ? { onAccepted: markRecentPluginUsage } : {}),
               ...(onRemoteOptimisticFailure ? {
                 onRemoteOptimisticFailure,
