@@ -48,7 +48,7 @@ import type { JSONContent } from '@tiptap/core';
 import { leadingSlashInvocation } from '@cindy/maker-shared';
 import { createLogger } from '@/lib/logger';
 import { cleanupStagedChatAttachmentFiles } from './chatAttachmentStageCleanup';
-import { createComposerDraftPersistence } from './composerDraftPersistence';
+import { createComposerDraftPersistence, persistableAttachment } from './composerDraftPersistence';
 import {
   insertComposerDocumentForRestore,
   normalizeComposerDocumentJSON,
@@ -304,7 +304,41 @@ export function setComposerDraftOwner(ownerId: string | null): void {
   if (ownerId !== null) {
     persistence.restore((key, draft) => {
       if (!drafts.has(key)) drafts.set(key, draft);
-    }, syncDraftUrlsToMain);
+    }, key => {
+      const prefix = ownerPrefix();
+      if (key.startsWith(prefix)) flushDraft(key.slice(prefix.length));
+    }, (key, incoming) => {
+      const prefix = ownerPrefix();
+      if (unacceptedDrafts.has(key)) {
+        syncDraftUrlsToMain();
+        return;
+      }
+      const current = drafts.get(key);
+      if (!current && !incoming) return;
+      const next = {
+        ...current,
+        text: incoming?.text ?? null,
+        attachments: [
+          ...(incoming?.attachments ?? []),
+          ...(current?.attachments.filter(file => !persistableAttachment(file)) ?? []),
+        ],
+        builtInSkillIntent: incoming?.builtInSkillIntent,
+        botGroupQuote: incoming?.botGroupQuote,
+        botReplyQuote: incoming?.botReplyQuote,
+        botGroupMentions: incoming?.botGroupMentions,
+        botGroupEdit: incoming?.botGroupEdit,
+        botGroupSendAttempt: incoming?.botGroupSendAttempt,
+      };
+      if (draftContentIdentity(current) === draftContentIdentity(next)) return;
+      drafts.set(key, next);
+      if (activeDataOwnerId !== null && key.startsWith(prefix)) {
+        for (const listener of listeners.get(key) ?? []) {
+          try { listener(); } catch { log.warn('Could not refresh the composer draft'); }
+        }
+        recomputeDraftPresence(key.slice(prefix.length), key);
+      }
+      syncDraftUrlsToMain();
+    });
     syncDraftUrlsToMain();
   }
 }
@@ -412,6 +446,9 @@ export function flushMountedDrafts(): void {
     }
   }
 }
+
+// Keystroke saves commit immediately when the mounted editor is flushed.
+export const flushComposerDraftPersistence = flushMountedDrafts;
 
 if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   window.electronAPI?.onFlushComposerDrafts?.(flushMountedDrafts);

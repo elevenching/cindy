@@ -145,6 +145,13 @@ const FILE_PATH_TOOLS = new Set([
 ]);
 const DIRECTORY_READ_TOOLS = new Set(['ls', 'list_dir', 'list_directory']);
 
+function readPreviewPath(descriptor: ToolUseDescriptor, message: ChatMessage): string | undefined {
+  if (descriptor.kind !== 'file' || descriptor.action !== 'read' || !descriptor.filePath) return;
+  // Directory listings and mounted MCP calls keep their own interactions.
+  if (message.mcpToolName || DIRECTORY_READ_TOOLS.has(descriptor.toolName)) return;
+  return descriptor.filePath;
+}
+
 /**
  * v10 (2026-04-20): 命令类工具(Bash/Grep/Glob/WebFetch/WebSearch/...)的
  * 二级查看从 lightbox 改为就地展开 — 用户反馈:文稿浏览器只该用于"打开
@@ -972,6 +979,7 @@ export function AgentActionRow({
   const descriptor = useMemo(() => {
     if (descriptorOverride) return descriptorOverride;
     const resolved = describeToolUse(toolName, inp, {
+      ...(message.acp ? { acp: message.acp } : {}),
       ...(message.acpKind ? { acpKind: message.acpKind } : {}),
       ...(message.acpLocations ? { acpLocations: message.acpLocations } : {}),
       ...(message.mcpToolName ? { mcpToolName: message.mcpToolName } : {}),
@@ -981,6 +989,7 @@ export function AgentActionRow({
   }, [
     toolName,
     inp,
+    message.acp,
     message.acpKind,
     message.acpLocations,
     message.mcpToolName,
@@ -1094,18 +1103,18 @@ export function AgentActionRow({
     };
   }, [diffSources, initialStats, inp, syncDiff, toolName]);
   const stats = asyncDiff?.truncated ? null : (asyncDiff?.stats ?? initialStats);
-  const isFilePathTool =
-    FILE_PATH_TOOLS.has(toolName)
-    || (descriptor.kind === 'file' && !DIRECTORY_READ_TOOLS.has(toolName));
+  const isFilePathTool = descriptor.kind === 'file' && descriptor.action !== 'read';
   const filePath = descriptor.kind === 'file' ? descriptor.filePath : '';
   const singleFileChange =
     isFileChange && descriptor.changes.length === 1 ? descriptor.changes[0] : null;
   const chipFilePath = filePath || singleFileChange?.movePath || singleFileChange?.path || '';
   // v10:命令类工具走就地展开；Claude/Codex 文件编辑统一走 diff lightbox。
-  const isInlineExpand = !(isFilePathTool && filePath) && !isFileChange;
+  const [expanded, setExpanded] = useState(false);
+  const previewPath = readPreviewPath(descriptor, message);
+  const hasResultToggle = message.acp?.kind === 'read' && !!previewPath && !!userFacingToolResult && !onActivateOverride;
+  const isInlineExpand = expanded || (!previewPath && !(isFilePathTool && filePath) && !isFileChange);
 
   const [lightbox, setLightbox] = useState<LightboxState>({ kind: 'none' });
-  const [expanded, setExpanded] = useState(false);
   const triggerRef = useRef<HTMLElement | null>(null);
   const fileChipRef = useRef<HTMLSpanElement | null>(null);
   // 文件预览交给会话级宿主(issue #12851):这一行随时会被重建(实时预览区收起 /
@@ -1122,15 +1131,17 @@ export function AgentActionRow({
    *   - Claude/Codex 文件编辑 → 同一个 diff lightbox
    *   - Read → 文稿/图片 lightbox
    */
-  const onActivate = async (anchor: HTMLElement) => {
+  const onActivate = async (anchor: HTMLElement, showResult = false) => {
     if (onActivateOverride) {
       onActivateOverride();
       return;
     }
-    if (expanded) {
+    // An open detail stays dismissible if this same tool row gains a preview target.
+    if (expanded && (showResult || !hasResultToggle)) {
       setExpanded(false);
       return;
     }
+    let activeMessage = message;
     let activeInput = inp;
     let activeDescriptor = descriptor;
     if (
@@ -1142,24 +1153,21 @@ export function AgentActionRow({
         message.clientId,
         message.toolUseId,
       );
-      const hydratedTool = hydrated.toolUse;
-      if (hydratedTool && hydratedTool.toolInput !== undefined) {
-        activeInput = (hydratedTool.toolInput as Record<string, unknown> | null) ?? null;
+      if (hydrated.toolUse && hydrated.toolUse.toolInput !== undefined) {
+        activeMessage = { ...message, ...hydrated.toolUse };
+        activeInput = (hydrated.toolUse.toolInput as Record<string, unknown> | null) ?? null;
         if (!descriptorOverride) {
-          const hydratedAcpKind = hydratedTool.acpKind ?? message.acpKind;
-          const hydratedAcpLocations = hydratedTool.acpLocations ?? message.acpLocations;
-          const hydratedMcpToolName = hydratedTool.mcpToolName ?? message.mcpToolName;
-          const resolved = describeToolUse(toolName, activeInput, {
-            ...(hydratedAcpKind ? { acpKind: hydratedAcpKind } : {}),
-            ...(hydratedAcpLocations ? { acpLocations: hydratedAcpLocations } : {}),
-            ...(hydratedMcpToolName ? { mcpToolName: hydratedMcpToolName } : {}),
-          });
+          const resolved = describeToolUse(toolName, activeInput, activeMessage);
           activeDescriptor =
             intentOverride && resolved.kind === 'command' && !resolved.description
               ? { ...resolved, intent: intentOverride }
               : resolved;
         }
       }
+    }
+    if (showResult) {
+      setExpanded(true);
+      return;
     }
     const diffPayload = buildDiffPayload(activeDescriptor, activeInput, asyncDiff ?? syncDiff);
     if (diffPayload) {
@@ -1176,18 +1184,13 @@ export function AgentActionRow({
       }
       return;
     }
-    triggerRef.current = anchor;
-    const activeFilePath = activeDescriptor.kind === 'file' ? activeDescriptor.filePath : '';
-    if (
-      activeDescriptor.kind === 'file'
-      && activeDescriptor.action === 'read'
-      && !DIRECTORY_READ_TOOLS.has(toolName)
-      && activeFilePath
-    ) {
+    const activePath = readPreviewPath(activeDescriptor, activeMessage);
+    if (activePath) {
+      triggerRef.current = anchor;
       // 模型可能给相对路径(runtime 按会话工作目录解析后 Read 照样成功),而
       // 预览 / 定位 IPC 一律要求绝对路径 —— 先按 workingDir 补齐,镜像 runtime
       // 语义,保证 chip 打开的就是 agent 实际读到的那个文件。
-      const absPath = resolveToolFilePath(activeFilePath, fileCtx.workingDir);
+      const absPath = resolveToolFilePath(activePath, fileCtx.workingDir);
       // 按扩展名分流:图片 → ImageLightbox(xdt-file:// 协议直接渲染),
       // 其他 → TextLightbox(文稿浏览器)。镜像 MarkdownRenderer / UserMessage
       // 里 image-local vs text-local 的同款决策(见 localPathResolver.classifyMarkdownHref)。
@@ -1349,7 +1352,7 @@ export function AgentActionRow({
       <ToolActivityButton
         status={status}
         timelineState={timelineState}
-        chevronExpanded={expanded}
+        chevronExpanded={!hasResultToggle && isInlineExpand && expanded}
         onClick={(e) => {
           const anchor = e.currentTarget;
           if (chipFilePath) fileChipMenu.onActivate(e, () => onActivate(anchor));
@@ -1362,7 +1365,7 @@ export function AgentActionRow({
         }}
         onContextMenu={onRowContextMenu}
         onKeyDown={onRowKeyDown}
-        aria-expanded={(isInlineExpand || expanded) && !onActivateOverride ? expanded : undefined}
+        aria-expanded={!hasResultToggle && isInlineExpand && !onActivateOverride ? expanded : undefined}
         aria-label={
           ghostInfo
             ? `${rowVerbLabel} ${ghostInfo.name} ${ghostInfo.tool}`
@@ -1377,19 +1380,29 @@ export function AgentActionRow({
         {repeatCount && repeatCount > 1 && (
           <span
             data-agent-action-repeat-count={repeatCount}
-            className="shrink-0 font-mono text-11 leading-[1.454545] tabular-nums text-[var(--text-tertiary)]"
+            className="shrink-0 text-11 leading-[1.454545] tabular-nums text-[var(--text-tertiary)]"
           >
             ×{repeatCount}
           </span>
         )}
         {!timelineState && <span className="flex-1" />}
         {stats && (
-          <span className="font-mono text-13 font-medium shrink-0 flex gap-1">
+          <span className="text-13 font-medium tabular-nums shrink-0 flex gap-1">
             <span className="text-[var(--diff-add-fg)]">+{stats.add}</span>
             <span className="text-[var(--diff-del-fg)]">-{stats.del}</span>
           </span>
         )}
       </ToolActivityButton>
+      {hasResultToggle && (
+        <button
+          type="button"
+          aria-expanded={expanded}
+          className="self-start ml-[30px] text-12 text-[var(--text-secondary)] hover:underline"
+          onClick={event => void onActivate(event.currentTarget, true)}
+        >
+          {t(expanded ? 'bots.collab.collapseResult' : 'bots.collab.expandResult')}
+        </button>
+      )}
       {rawCommand && !expanded && (
         <div
           data-agent-action-raw-command="true"

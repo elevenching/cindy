@@ -50,7 +50,9 @@ import {
   createAutoReviewAgentTextTracker,
   createAutoReviewConfirmUndeliveredNotice,
   createAutoReviewUnavailableNotice,
+  formatPermissionDenial,
   isAutoReviewNewUserInput,
+  isPermissionConfirmationTimeoutReason,
   isSystemPermissionDenialReason,
   normalizeAutoReviewUserIntent,
   resolveAutoReviewDecision,
@@ -255,6 +257,8 @@ export interface OpenAcpSessionOptions {
   cwd: string;
   clientInfo: AcpClientInfo;
   mcpServers?: readonly AcpMcpServer[];
+  /** A remote application's sole MCP server and its host-assigned history directory. */
+  hostToolsOnly?: { mcpName: string; storageDirectory: string };
   /**
    * Names in `mcpServers` the task cannot run without (for a task whose files are on another
    * computer, the server that replaces the agent's own file and command tools). An agent that
@@ -493,6 +497,8 @@ class AcpRouter {
   private replayCutoff = 0;
   private announced = new Set<string>();
 
+  constructor(private readonly hostToolsOnly: boolean) {}
+
   notification(method: string, params: AcpRecord): void {
     if (this.target) {
       this.target.handleNotification(method, params);
@@ -505,6 +511,8 @@ class AcpRouter {
       if (childId && this.announced.size < 1024) this.announced.add(childId);
     }
     if (STATE_UPDATES.has(update.sessionUpdate) || update.sessionUpdate === 'subagent_update'
+      || (this.hostToolsOnly && this.buffered.length < 2048
+        && (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update'))
       || (this.buffered.length < 2048 && typeof params.sessionId === 'string' && this.announced.has(params.sessionId))) this.buffered.push(params);
   }
 
@@ -591,7 +599,7 @@ export function canonicalAcpCwd(cwd: string): string {
 }
 
 export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSession> {
-  const router = new AcpRouter();
+  const router = new AcpRouter(!!opts.hostToolsOnly);
   const connection = new AcpConnection(opts.transport, {
     ...(opts.logger ? { logger: opts.logger } : {}),
     ...(opts.requestTimeoutMs !== undefined ? { requestTimeoutMs: opts.requestTimeoutMs } : {}),
@@ -606,7 +614,7 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
       clientCapabilities: {
         fs: { readTextFile: false, writeTextFile: false },
         terminal: false,
-        ...(!opts.hostMcpTools ? { subagents: {}, elicitation: { form: {} } } : {}),
+        ...(!opts.hostToolsOnly && !opts.hostMcpTools ? { subagents: {}, elicitation: { form: {} } } : {}),
       },
       clientInfo: { name: opts.clientInfo.name, version: opts.clientInfo.version, ...(opts.clientInfo.title ? { title: opts.clientInfo.title } : {}) },
     }));
@@ -631,11 +639,18 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
     }
     const missing = (opts.requiredMcpServers ?? []).filter((name) => !accepted.some((server) => server.name === name));
     if (missing.length > 0) throw new AcpRequiredMcpUnavailableError(missing);
+    const application = opts.hostToolsOnly;
+    if (application && (accepted.length !== 1 || accepted[0]?.name !== application.mcpName)) {
+      throw new AcpRequiredMcpUnavailableError([application.mcpName]);
+    }
     const additionalDirs = !opts.reviewMode && init.agentCapabilities.sessionCapabilities.additionalDirectories
       ? userExtraDirsForHandshake(opts.extraDirs, opts.libraryRoot)
       : [];
     const additionalDirsField = additionalDirs.length > 0 ? { additionalDirectories: additionalDirs } : {};
     const sessionParams: AcpRecord = { cwd: canonicalAcpCwd(opts.cwd), mcpServers: accepted, ...additionalDirsField };
+    if (application) {
+      sessionParams._meta = { cindy: { hostToolsOnly: true, storageDirectory: application.storageDirectory } };
+    }
     const hostPrompt = opts.hostSystemPrompt?.trim() || '';
     const personalPrompt = opts.personalSystemPrompt?.trim() || '';
     const supportsSystemPrompt = init.agentCapabilities.sessionCapabilities.systemPrompt;
@@ -703,6 +718,9 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
       outcome = 'new';
     }
 
+    if (application && asRecord(asRecord(result._meta).cindy).hostToolsOnly !== true) {
+      throw new Error('[ACP_HOST_TOOLS_ONLY_UNCONFIRMED] The plugin engine did not confirm application tools only.');
+    }
     const acceptedMcpServers = accepted.map((server) => server.name);
     const rawBriefing = outcome === 'new'
       ? typeof opts.briefing === 'function' ? opts.briefing(acceptedMcpServers) : opts.briefing ?? ''
@@ -937,6 +955,7 @@ export class AcpSession {
   private readonly cwd: string;
   private readonly reviewMode: boolean;
   private readonly hostMcpTools: OpenAcpSessionOptions['hostMcpTools'];
+  private readonly hostToolsOnly: boolean;
   private readonly reviewReadGrants: readonly ReviewReadGrant[];
   private extraDirs: string[];
   private readonly boundAdditionalDirs: string[];
@@ -1067,6 +1086,7 @@ export class AcpSession {
     this.cwd = init.options.cwd;
     this.reviewMode = init.options.reviewMode === true;
     this.hostMcpTools = init.options.hostMcpTools;
+    this.hostToolsOnly = !!init.options.hostToolsOnly;
     this.reviewReadGrants = this.reviewMode ? [...(init.options.reviewReadGrants ?? [])] : [];
     this.extraDirs = this.reviewMode ? [] : [...new Set((init.options.extraDirs ?? []).map((dir) => dir.trim()).filter(Boolean))];
     this.boundAdditionalDirs = this.reviewMode || !init.init.agentCapabilities.sessionCapabilities.additionalDirectories
@@ -1156,10 +1176,7 @@ export class AcpSession {
     });
     this.translator = createTranslator(`acp-${init.sessionId}`);
     this.subagents = new AcpSubagents(events => this.emit(events), createTranslator);
-    const emitAutoReviewRuntimeNotice = (message: string): void => {
-      if (this.ended) return;
-      this.queue.push({ type: 'error', data: { message, isTerminal: false } });
-    };
+    const emitAutoReviewRuntimeNotice = (message: string): void => this.emitDiagnosticNotice(message);
     this.autoReviewUnavailableNotice = createAutoReviewUnavailableNotice(emitAutoReviewRuntimeNotice);
     this.autoReviewConfirmUndeliveredNotice = createAutoReviewConfirmUndeliveredNotice(emitAutoReviewRuntimeNotice);
     if (this.reviewMode) this.applyPermissionMode('ask');
@@ -1992,6 +2009,19 @@ export class AcpSession {
   handleNotification(method: string, params: AcpRecord, replay = false): void {
     if (method !== 'session/update' || typeof params.sessionId !== 'string') return;
     const update = asRecord(params.update);
+    if (this.hostToolsOnly) {
+      if (this.closing || this.ended) return;
+      if (update.sessionUpdate === 'subagent_update') {
+        if (!replay) this.stopForHostToolsOnlyViolation();
+        return;
+      }
+      if (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update') {
+        if (!replay && (params.sessionId !== this.id || !this.isApplicationToolCall(update, update.sessionUpdate === 'tool_call_update'))) {
+          this.stopForHostToolsOnlyViolation();
+        }
+        if (replay || this.closing || params.sessionId !== this.id) return;
+      }
+    }
     if (replay && update.sessionUpdate === 'subagent_update') {
       this.subagents.announce(this.id, params.sessionId, update, true);
       return;
@@ -2028,6 +2058,7 @@ export class AcpSession {
         return;
       default:
         if (STATE_UPDATES.has(update.sessionUpdate)) return;
+        if (this.translator.isRejectedToolUpdate(update)) return;
         if (this.turn?.compaction) {
           // The agent's own compaction turn is not a reply: none of it is shown or saved.
           this.logger?.debug('acp: dropped output of the compaction turn', { update: String(update.sessionUpdate) });
@@ -2098,10 +2129,13 @@ export class AcpSession {
   /** @internal Called by the connection router. */
   async handleRequest(method: string, params: AcpRecord, signal: AbortSignal): Promise<unknown> {
     if (method === 'session/request_permission' && (params.sessionId === this.id || this.subagents.get(params.sessionId))) {
+      if (this.hostToolsOnly && (this.closing || !this.isApplicationToolCall(params.toolCall, true))) {
+        return { outcome: selected(firstOfKind(normalizePermissionOptions(params.options), ['reject_once'])) };
+      }
       return { outcome: await this.decidePermission(params, signal) };
     }
     if (method === ACP_ELICITATION_CREATE_METHOD) {
-      if (this.hostMcpTools) throw new AcpHandlerError(JSONRPC_INVALID_PARAMS, 'This session does not allow interactive requests');
+      if (this.hostMcpTools || this.hostToolsOnly) throw new AcpHandlerError(JSONRPC_INVALID_PARAMS, 'This session does not allow interactive requests');
       const belongsToSession = params.sessionId === this.id || this.subagents.get(params.sessionId) !== undefined;
       if (!belongsToSession || params.requestId !== undefined) {
         throw new AcpHandlerError(JSONRPC_INVALID_PARAMS, 'ACP question must belong to this session');
@@ -2110,6 +2144,21 @@ export class AcpSession {
     }
     // fs/* and terminal/* are not advertised in phase 1.
     throw methodNotFound(method);
+  }
+
+  private isApplicationToolCall(value: unknown, allowKnownId: boolean): boolean {
+    const fields = normalizeToolCallFields(value);
+    if (!fields) return false;
+    const name = fields.name ?? (allowKnownId && !('name' in asRecord(value))
+      ? this.translator.getToolCall(fields.toolCallId)?.name : undefined);
+    return !!name?.startsWith('mcp:') && resolveAcpMcpApprovalTarget({ name }, this.acceptedMcpServers) !== null;
+  }
+
+  private stopForHostToolsOnlyViolation(): void {
+    const error = '[ACP_HOST_TOOLS_ONLY_VIOLATION] The plugin engine reported a tool outside the application MCP server.';
+    this.retireEndpoint();
+    if (this.turn) this.finishTurn(this.turn.token, { error, reason: 'acp-host-tools-only-violation' });
+    else this.emitDiagnosticNotice(error);
   }
 
   private discardPendingPrompts(): void {
@@ -2880,6 +2929,7 @@ export class AcpSession {
         return Promise.resolve({
           verdict: 'block',
           reason: 'User instructions changed; retry against the current request.',
+          policyReason: true,
         });
       }
       cacheKey = JSON.stringify([prepared, hostAutoApprove, hostShortcutOnly]);
@@ -2900,14 +2950,69 @@ export class AcpSession {
         || request.userIntent !== this.currentAutoReviewIntent
         || request.authorizationContext !== (this.currentAutoReviewAuthority ?? undefined)
         || this.autoReviewDecisionCache.get(cacheKey) !== pending) {
-        return { verdict: 'block', reason: 'User instructions changed; retry against the latest authorization.' };
+        return {
+          verdict: 'block',
+          reason: 'User instructions changed; retry against the latest authorization.',
+          policyReason: true,
+        };
       }
       if (directoryGeneration !== this.directoryGeneration) {
-        return { verdict: 'block', reason: 'Directory permissions changed; retry with the current scope.' };
+        return {
+          verdict: 'block',
+          reason: 'Directory permissions changed; retry with the current scope.',
+          policyReason: true,
+        };
       }
       this.autoReviewActionContext.record(action, decision);
       return decision;
     });
+  }
+
+  private emitDiagnosticNotice(message: string): void {
+    if (this.ended) return;
+    this.queue.push({ type: 'error', data: { message, isTerminal: false } });
+  }
+
+  /**
+   * Preserves the real cause of an ACP permission rejection in logs and Cindy's UI notice channel.
+   * ACP `session/request_permission` responses only carry an optionId (`reject_once`), so external
+   * engines flatten every rejection into "user denied permission". Diagnostics carry
+   * host-authored causes and scope flags.
+   */
+  private reportPermissionDenial(opts: {
+    source: 'auto-review' | 'system' | 'user';
+    cause: string;
+    logLevel: 'info' | 'warn';
+    noticeCode?: 'MCP_APPROVAL_AUTO_BLOCKED' | 'MCP_APPROVAL_CONFIRMATION_TIMEOUT' | 'MCP_APPROVAL_CONFIRMATION_UNAVAILABLE';
+    policyCause?: string;
+    gateScope?: {
+      hasActiveTurn: boolean;
+      hasBackgroundPermission: boolean;
+      hasRequestTurnId: boolean;
+    };
+  }): void {
+    const fields: Record<string, unknown> = {
+      source: opts.source,
+      cause: opts.cause,
+      ...(opts.policyCause ? { causeDetail: opts.policyCause } : {}),
+      ...opts.gateScope,
+    };
+    this.logger?.[opts.logLevel]('acp: permission denied', fields);
+    if (!opts.noticeCode) return;
+    if (opts.noticeCode === 'MCP_APPROVAL_AUTO_BLOCKED') {
+      const base = 'Automatic approval review blocked this tool call. No user rejection was received.';
+      this.emitDiagnosticNotice(`[MCP_APPROVAL_AUTO_BLOCKED] ${base}${opts.policyCause ? ` ${opts.policyCause}` : ''}`);
+      return;
+    }
+    if (opts.noticeCode === 'MCP_APPROVAL_CONFIRMATION_TIMEOUT') {
+      this.emitDiagnosticNotice(
+        '[MCP_APPROVAL_CONFIRMATION_TIMEOUT] The permission request timed out without a confirmed decision. This does not establish whether the user clicked a button.',
+      );
+      return;
+    }
+    this.emitDiagnosticNotice(
+      '[MCP_APPROVAL_CONFIRMATION_UNAVAILABLE] The permission confirmation could not be completed. No user rejection was received.',
+    );
   }
 
   private async decidePermission(params: AcpRecord, signal: AbortSignal): Promise<AcpPermissionOutcome> {
@@ -2915,16 +3020,71 @@ export class AcpSession {
     if (signal.aborted || this.closing || this.turn?.cancelTimer || this.turn?.compaction) return { outcome: 'cancelled' };
     const options = normalizePermissionOptions(params.options);
     const reject = firstOfKind(options, ['reject_once']);
+    const allowOnce = firstOfKind(options, ['allow_once']);
+    const fields = normalizeToolCallFields(params.toolCall);
+    const child = this.subagents.get(params.sessionId);
     const permission = this.turn ?? this.backgroundPermission;
     const requestGate = asRecord(asRecord(params._meta).permissionGate);
+    const settleAlreadyTracked = (denialText: string): void => {
+      if (!fields) return;
+      const translator = child?.translator ?? this.translator;
+      if (!translator.getToolCall(fields.toolCallId)) return;
+      const settled = translator.rejectToolCall(fields.toolCallId, denialText);
+      if (child) this.subagents.tools(child, settled);
+      else this.emit(settled);
+      const scopedId = child ? child.taskId + '/' + fields.toolCallId : fields.toolCallId;
+      this.notePermissionRejected(scopedId);
+      if (!child && this.turn && this.generationTiming.observeToolCall(scopedId, 'failed', this.now())) {
+        this.emitRunningStatus();
+      }
+    };
+    const noteAndRejectEarly = (denialText: string): AcpPermissionOutcome => {
+      const translator = child?.translator ?? this.translator;
+      const { events, toolCall: nativeCall } = translator
+        .noteToolCall(fields ?? { toolCallId: `acp-permission-${randomUUID()}` });
+      const settled = translator.rejectToolCall(nativeCall.toolCallId, denialText);
+      const combined = [...events, ...settled];
+      if (child) this.subagents.tools(child, combined);
+      else this.emit(combined);
+      const scopedId = child ? child.taskId + '/' + nativeCall.toolCallId : nativeCall.toolCallId;
+      this.notePermissionRejected(scopedId);
+      if (!child && this.turn && this.generationTiming.observeToolCall(scopedId, 'failed', this.now())) {
+        this.emitRunningStatus();
+      }
+      return selected(reject);
+    };
     if (this.initializeResult.permissionGate
       && (!permission?.permissionTurnId || requestGate.turnId !== permission.permissionTurnId)) {
+      const hasActivePermissionScope = Boolean(permission?.permissionTurnId);
+      this.reportPermissionDenial({
+        source: 'system',
+        cause: hasActivePermissionScope ? 'permission-gate-turn-mismatch' : 'permission-gate-no-active-turn',
+        logLevel: 'warn',
+        ...(hasActivePermissionScope ? { noticeCode: 'MCP_APPROVAL_CONFIRMATION_UNAVAILABLE' as const } : {}),
+        gateScope: {
+          hasActiveTurn: this.turn !== null,
+          hasBackgroundPermission: this.backgroundPermission !== null,
+          hasRequestTurnId: typeof requestGate.turnId === 'string' && requestGate.turnId.length > 0,
+        },
+      });
+      if (hasActivePermissionScope) {
+        return noteAndRejectEarly(
+          formatPermissionDenial('system', 'Permission request turn did not match the active turn.'),
+        );
+      }
+      settleAlreadyTracked(formatPermissionDenial('system', 'No active turn could authorize this tool call.'));
       return selected(reject);
     }
     const gate = permission?.gate;
-    if (gate?.toolsDisabled) return selected(reject);
-    const allowOnce = firstOfKind(options, ['allow_once']);
-    const fields = normalizeToolCallFields(params.toolCall);
+    if (gate?.toolsDisabled) {
+      this.reportPermissionDenial({
+        source: 'system',
+        cause: 'tools-disabled',
+        logLevel: 'info',
+      });
+      settleAlreadyTracked(formatPermissionDenial('system', 'Tools are disabled for this turn.'));
+      return selected(reject);
+    }
     if (this.hostMcpTools) {
       const target = fields && resolveAcpMcpApprovalTarget(fields, this.acceptedMcpServers);
       const allowed = this.turn && params.sessionId === this.id && fields?.kind === 'other'
@@ -2934,11 +3094,28 @@ export class AcpSession {
       // provenance. Native tools and the empty compatibility port stay denied.
       return selected(allowed ? allowOnce ?? reject : reject);
     }
-    if ((gate?.policy || this.reviewMode) && !fields) return selected(reject);
-    const child = this.subagents.get(params.sessionId);
+    if ((gate?.policy || this.reviewMode) && !fields) {
+      this.reportPermissionDenial({
+        source: 'system',
+        cause: 'missing-tool-call-fields',
+        logLevel: 'warn',
+        noticeCode: 'MCP_APPROVAL_CONFIRMATION_UNAVAILABLE',
+      });
+      return selected(reject);
+    }
     // A relative path in a different child cwd cannot be authorized as a path in the root.
     if (child && (this.subagents.effectiveCwd(child.id, this.cwd) !== this.cwd
-      || this.subagents.usesDifferentDirectories(child.id, this.writableDirs))) return selected(reject);
+      || this.subagents.usesDifferentDirectories(child.id, this.writableDirs))) {
+      this.reportPermissionDenial({
+        source: 'system',
+        cause: 'subagent-directory-mismatch',
+        logLevel: 'warn',
+        noticeCode: 'MCP_APPROVAL_CONFIRMATION_UNAVAILABLE',
+      });
+      return noteAndRejectEarly(
+        formatPermissionDenial('system', 'Subagent working directory does not match the session directory scope.'),
+      );
+    }
     const { events, toolCall: nativeCall } = (child?.translator ?? this.translator)
       .noteToolCall(fields ?? { toolCallId: `acp-permission-${randomUUID()}` });
     if (child) this.subagents.tools(child, events);
@@ -2947,12 +3124,28 @@ export class AcpSession {
     if (!child && this.turn && this.generationTiming.observeToolCall(toolCall.toolCallId, toolCall.status, this.now())) {
       this.emitRunningStatus();
     }
-    const rejectDecision = (): AcpPermissionOutcome => {
+    const mcpTarget = resolveAcpMcpApprovalTarget(toolCall, this.acceptedMcpServers);
+    const rejectDecision = (denialText: string): AcpPermissionOutcome => {
       this.notePermissionRejected(toolCall.toolCallId);
+      const settled = (child?.translator ?? this.translator).rejectToolCall(nativeCall.toolCallId, denialText);
+      if (child) this.subagents.tools(child, settled);
+      else this.emit(settled);
+      if (!child && this.turn && this.generationTiming.observeToolCall(toolCall.toolCallId, 'failed', this.now())) {
+        this.emitRunningStatus();
+      }
       return selected(reject);
     };
+    const rejectMissingAllowOption = (): AcpPermissionOutcome => {
+      this.reportPermissionDenial({
+        source: 'system',
+        cause: 'missing-allow-option',
+        logLevel: 'warn',
+        noticeCode: 'MCP_APPROVAL_CONFIRMATION_UNAVAILABLE',
+      });
+      return rejectDecision(formatPermissionDenial('system', 'Agent did not offer an allow option for this tool call.'));
+    };
     const allowDecision = async (): Promise<AcpPermissionOutcome> => {
-      if (!allowOnce) return rejectDecision();
+      if (!allowOnce) return rejectMissingAllowOption();
       await this.captureBeforeAllowedToolCall(toolCall);
       if (signal.aborted || this.closing || this.turn?.cancelTimer) return { outcome: 'cancelled' };
       return selected(allowOnce);
@@ -2960,7 +3153,15 @@ export class AcpSession {
     if (this.reviewMode) {
       const allowed = await isAcpReviewToolCallAllowed(toolCall, this.cwd, this.reviewReadGrants);
       if (signal.aborted || this.closing || this.turn?.cancelTimer) return { outcome: 'cancelled' };
-      return allowed ? (allowOnce ? selected(allowOnce) : rejectDecision()) : rejectDecision();
+      if (!allowed) {
+        this.reportPermissionDenial({
+          source: 'system',
+          cause: 'review-mode-blocked',
+          logLevel: 'info',
+        });
+        return rejectDecision(formatPermissionDenial('system', 'Read-only review mode does not allow this tool call.'));
+      }
+      return allowOnce ? selected(allowOnce) : rejectMissingAllowOption();
     }
     if (this.permissionMode === 'bypassPermissions') {
       return allowDecision();
@@ -2976,7 +3177,13 @@ export class AcpSession {
     // A shell approval without a command would also leave the channel's destructive-command check blind.
     if (gate?.policy && toolCall.kind === 'execute'
       && (typeof requestInput.command !== 'string' || requestInput.command.trim() === '')) {
-      return rejectDecision();
+      this.reportPermissionDenial({
+        source: 'system',
+        cause: 'policy-missing-command',
+        logLevel: 'warn',
+        noticeCode: 'MCP_APPROVAL_CONFIRMATION_UNAVAILABLE',
+      });
+      return rejectDecision(formatPermissionDenial('system', 'Command review needs concrete command text.'));
     }
     // An IM policy can defer authorization to the normal approval chain, including the
     // owner's review of guest writes. Only explicitly read-only kinds can skip that chain.
@@ -3023,7 +3230,7 @@ export class AcpSession {
         writeOutsideAllowedDirs = !verifiedWithin;
       }
       if (!writeOutsideAllowedDirs) {
-        if (!allowOnce) return rejectDecision();
+        if (!allowOnce) return rejectMissingAllowOption();
         await this.captureBeforeAllowedToolCall(toolCall);
         if (signal.aborted || this.closing || this.turn?.cancelTimer) return { outcome: 'cancelled' };
         if (verifiedGeneration === undefined || this.directoryGeneration === verifiedGeneration) {
@@ -3032,7 +3239,6 @@ export class AcpSession {
       }
     }
 
-    const mcpTarget = resolveAcpMcpApprovalTarget(toolCall, this.acceptedMcpServers);
     const mcpPolicy = this.classifyMcpToolApprovalPolicy(mcpTarget, toolCall.rawInput);
     const nonOwnerImAction = gate?.policy?.origin.kind === 'im'
       && !canRunRoutine
@@ -3062,7 +3268,17 @@ export class AcpSession {
         deviceHosted: this.deviceHostedWorkingDir !== undefined,
       });
       if (signal.aborted || this.closing || this.turn?.cancelTimer) return { outcome: 'cancelled' };
-      if (normalizationGeneration !== this.directoryGeneration) return rejectDecision();
+      if (normalizationGeneration !== this.directoryGeneration) {
+        const policyCause = 'Directory permissions changed; retry with the current scope.';
+        this.reportPermissionDenial({
+          source: 'auto-review',
+          cause: 'MCP_APPROVAL_AUTO_BLOCKED',
+          logLevel: 'info',
+          noticeCode: 'MCP_APPROVAL_AUTO_BLOCKED',
+          policyCause,
+        });
+        return rejectDecision(formatPermissionDenial('auto', policyCause));
+      }
 
       const actionToReview = turnPolicyForcePrompt || nonOwnerImAction
         ? toolAutoReviewAction(toolName, reviewInput, undefined, normalizedAction)
@@ -3087,11 +3303,15 @@ export class AcpSession {
           return allowDecision();
         }
         if (inAutoReview && decision.verdict === 'block') {
-          this.logger?.debug('acp: auto-review blocked tool call', {
-            toolName,
-            ...(decision.policyReason ? { reason: decision.reason } : {}),
+          const policyCause = decision.policyReason === true ? decision.reason : undefined;
+          this.reportPermissionDenial({
+            source: 'auto-review',
+            cause: 'MCP_APPROVAL_AUTO_BLOCKED',
+            logLevel: 'info',
+            noticeCode: 'MCP_APPROVAL_AUTO_BLOCKED',
+            policyCause,
           });
-          return rejectDecision();
+          return rejectDecision(formatPermissionDenial('auto', decision.reason));
         }
         if (inAutoReview) {
           if (decision.unavailable) this.autoReviewUnavailableNotice.notify(decision);
@@ -3103,7 +3323,13 @@ export class AcpSession {
     const resolver = this.resolver;
     if (!resolver) {
       if (autoReviewDecision?.unavailable) this.autoReviewConfirmUndeliveredNotice.notify();
-      return rejectDecision();
+      this.reportPermissionDenial({
+        source: 'system',
+        cause: 'no-resolver',
+        logLevel: 'warn',
+        ...(autoReviewDecision?.unavailable ? {} : { noticeCode: 'MCP_APPROVAL_CONFIRMATION_UNAVAILABLE' as const }),
+      });
+      return rejectDecision(formatPermissionDenial('system', 'No confirmation handler was available.'));
     }
 
     const controller = new AbortController();
@@ -3138,18 +3364,40 @@ export class AcpSession {
       const decision = await untilAborted(resolver(request, controller.signal), controller.signal);
       if (decision === ABORTED || controller.signal.aborted) return { outcome: 'cancelled' };
       if (decision.kind !== 'permission' || decision.behavior !== 'allow') {
-        if (autoReviewDecision?.unavailable
-          && (decision.kind !== 'permission' || isSystemPermissionDenialReason(decision.reason))) {
+        const denialReason = decision.kind === 'permission' ? decision.reason : undefined;
+        const isSystemDenial = decision.kind !== 'permission' || isSystemPermissionDenialReason(denialReason);
+        if (autoReviewDecision?.unavailable && isSystemDenial) {
           this.autoReviewConfirmUndeliveredNotice.notify();
         }
-        return rejectDecision();
+        if (isSystemDenial) {
+          const timedOut = isPermissionConfirmationTimeoutReason(denialReason);
+          const cause = timedOut ? 'MCP_APPROVAL_CONFIRMATION_TIMEOUT' : 'MCP_APPROVAL_CONFIRMATION_UNAVAILABLE';
+          this.reportPermissionDenial({
+            source: 'system',
+            cause,
+            logLevel: 'warn',
+            ...(autoReviewDecision?.unavailable ? {} : { noticeCode: cause }),
+          });
+          return rejectDecision(formatPermissionDenial('system', denialReason ?? 'Approval could not be completed.'));
+        }
+        this.reportPermissionDenial({
+          source: 'user',
+          cause: 'user-denied',
+          logLevel: 'info',
+        });
+        return rejectDecision(formatPermissionDenial('user', denialReason));
       }
       return await allowDecision();
-    } catch (error) {
+    } catch {
       if (controller.signal.aborted) return { outcome: 'cancelled' };
       if (autoReviewDecision?.unavailable) this.autoReviewConfirmUndeliveredNotice.notify();
-      this.logger?.warn('acp: permission resolver failed; rejecting', { error: String(error) });
-      return rejectDecision();
+      this.reportPermissionDenial({
+        source: 'system',
+        cause: 'resolver-error',
+        logLevel: 'warn',
+        ...(autoReviewDecision?.unavailable ? {} : { noticeCode: 'MCP_APPROVAL_CONFIRMATION_UNAVAILABLE' as const }),
+      });
+      return rejectDecision(formatPermissionDenial('system', 'Approval could not be completed.'));
     } finally {
       this.generationTiming.resumeInteraction(pauseId, this.now());
       signal.removeEventListener('abort', forwardAbort);

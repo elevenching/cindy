@@ -99,6 +99,8 @@ import {
   type ErrorDiagnosisSource,
 } from '@/lib/errorDiagnosisPrompt';
 import {
+  formatModelRecoveryAction,
+  formatModelSourceSwitch,
   isCodexResumeNotReadyProjectionError,
   type AgentInputReference,
 } from '@cindy/maker-shared/agent-input-projection';
@@ -151,6 +153,7 @@ import {
   useModelGroups,
   useModelGroupSwitchOffer,
 } from '@/features/model-groups/modelGroupsClient';
+import { modelGroupSwitchFailedText, modelGroupSwitchUnavailableText } from '@/features/model-groups/modelGroupSwitchFailure';
 import { TaskMixedBalanceScope } from '@/features/model-groups/TaskMixedBalance';
 import {
   bindDeviceModelGroupSession,
@@ -693,6 +696,7 @@ interface CCAgentSessionViewProps {
   disableAutofocus?: boolean;
   /** 打开就是为了输入的紧凑视图（伙伴私聊话题面板）：照常把焦点放进输入框。 */
   focusComposerOnOpen?: boolean;
+  shortcutFocusKey?: string;
   /** 历史回查只读视图：保留消息流与上下文，但不允许发送或修改 Session。 */
   readOnly?: boolean;
   /** Bot 路由提供的其它持久 Bot，交给标准输入框作为结构化委派目标。 */
@@ -1120,6 +1124,7 @@ function CCAgentSessionContent({
   sidebarTargetSessionId,
   disableAutofocus = false,
   focusComposerOnOpen = false,
+  shortcutFocusKey,
   readOnly = false,
   botMentions,
   botIdentity,
@@ -1136,7 +1141,8 @@ function CCAgentSessionContent({
   const inheritedSessionNavigate = useSessionNavigationIntent();
   const navigationMode = navigationModeProp ?? inheritedNavigationMode;
   const onSessionNavigate = onSessionNavigateProp ?? inheritedSessionNavigate ?? undefined;
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const uiLocale = i18n.resolvedLanguage ?? i18n.language;
   const hasWorkdirMenu = usePluginUiHas('workdir.menu');
   const hasPluginStatusbar = usePluginUiHas('statusbar');
   const hasComposerHeader = usePluginUiHas('composer.header');
@@ -3056,9 +3062,16 @@ function CCAgentSessionContent({
     }),
     [messages, agentStatus.isRunning, isStreaming, continuationTurnClientId, continuationInFlightProjectionCapability],
   );
+  const routeRecoveryStatus = activeReconnect?.recoveryAction
+    ? activeReconnect.agentSwitch
+      ? formatModelSourceSwitch(activeReconnect.agentSwitch, t)
+      : formatModelRecoveryAction(activeReconnect, true, t)
+    : null;
   const reconnectStatus = activeReconnect
     ? activeReconnect.groupSwitchPending
       ? t('chat.systemCard.autoResumePending.groupSwitch')
+      : routeRecoveryStatus !== null
+      ? routeRecoveryStatus
       : activeReconnect.attempt !== undefined && activeReconnect.maxAttempts !== undefined
       ? t(
           activeReconnect.providerRestarting
@@ -3369,32 +3382,45 @@ function CCAgentSessionContent({
       const sshHostId = session?.remoteHostId || undefined;
       // 非 SSH 任务不锁位置，允许按路由规则跨本机 / 分享 / 其他电脑交接；SSH 任务按远端主机能力过滤并保持本机发起。
       const fallbackName = (modelGroupsConfig ? findModelGroupRoute(modelGroupsConfig, selection)?.name : undefined) || '';
-      const result = modelGroupsTaskDeviceId
-        ? await resolveDeviceModelGroup(modelGroupsTaskDeviceId, selection, context, undefined, { existingSession: true, ...(sshHostId ? { sshHostId } : {}) })
-        : await resolveModelGroup(selection, context, undefined, { existingSession: true, ...(sshHostId ? { sshHostId } : {}) });
+      const resolveOptions = { existingSession: true as const, throwOnError: true as const, ...(sshHostId ? { sshHostId } : {}) };
+      let result: Awaited<ReturnType<typeof resolveModelGroup>>;
+      try {
+        result = modelGroupsTaskDeviceId
+          ? await resolveDeviceModelGroup(modelGroupsTaskDeviceId, selection, context, undefined, resolveOptions)
+          : await resolveModelGroup(selection, context, undefined, resolveOptions);
+      } catch (err) {
+        if (sessionNavigationVersionRef.current === navigationVersion) {
+          toast.warning(modelGroupSwitchFailedText(err, fallbackName, t, 'resolve'));
+        }
+        return false;
+      }
       if (sessionNavigationVersionRef.current !== navigationVersion) return false;
       if (!result || result.outcome !== 'routed') {
-        toast.warning(t('modelGroups.picker.switchUnavailable', { name: result?.groupName || fallbackName }));
+        toast.warning(modelGroupSwitchUnavailableText(result, fallbackName, t, uiLocale, modelGroupSwitchLocationName));
         return false;
       }
       if (result.supportsDeferredSessionSelection && !isSameAcpModelRoute({
         agentKind: session?.agentKind, providerId: session?.providerId, agentDeviceId: session?.agentDeviceId,
       }, result.route)) {
-        const saved = modelGroupsTaskDeviceId
+        const stage = modelGroupsTaskDeviceId
           ? await stageDeviceSessionModelGroup(modelGroupsTaskDeviceId, sessionId, selection, context ?? {})
           : await stageSessionModelGroup(sessionId, selection, context ?? {});
-        if (!saved) toast.warning(t('modelGroups.picker.switchUnavailable', { name: result.groupName || fallbackName }));
-        else {
+        if (!stage.staged) {
+          // 登记被拒绝时说出原因(如任务已删除)；没被拒绝却也没登记上，才是路由此刻用不了。
+          toast.warning(stage.error !== undefined
+            ? modelGroupSwitchFailedText(stage.error, result.groupName || fallbackName, t, 'stage')
+            : t('modelGroups.picker.switchUnavailable', { name: result.groupName || fallbackName }));
+        } else {
           setDetachedBindingKey(null);
           toast.success(t('modelGroups.picker.switched', { name: result.groupName, model: `${result.modelName} · ${result.sourceName}` }));
         }
-        return saved;
+        return stage.staged;
       }
       let applied: boolean;
       if (result.route.agentKind === 'acp') {
         const switchPlugin = pluginEngineSwitchSelectRef.current;
         if (!switchPlugin) {
-          toast.warning(t('modelGroups.picker.switchUnavailable', { name: result.groupName || fallbackName }));
+          toast.warning(t('newChat.chatInput.switchFailed'));
           return false;
         }
         applied = await switchPlugin({
@@ -3406,7 +3432,7 @@ function CCAgentSessionContent({
       } else {
         const pick = sessionModelPickRef.current;
         if (!pick) {
-          toast.warning(t('modelGroups.picker.switchUnavailable', { name: result.groupName || fallbackName }));
+          toast.warning(t('newChat.chatInput.switchFailed'));
           return false;
         }
         applied = await pick({
@@ -3432,15 +3458,17 @@ function CCAgentSessionContent({
     } finally {
       finishSwitch();
     }
-  }, [sessionId, session?.remoteHostId, session?.agentKind, session?.providerId, session?.agentDeviceId, modelGroupsConfig, t, modelGroupsTaskDeviceId]);
+  }, [sessionId, session?.remoteHostId, session?.agentKind, session?.providerId, session?.agentDeviceId, modelGroupsConfig, t, uiLocale,
+    modelGroupSwitchLocationName, modelGroupsTaskDeviceId]);
   const resetDeferredModelGroupEffort = useCallback(async (): Promise<boolean> => {
     if (!sessionId || !effectiveManagedBinding?.pendingSwitch || effectiveManagedBinding.isSourceRoute) return false;
     if (hasPendingAgentSendDispatch(sessionId) || hasPendingAgentSwitchOperation(sessionId)) return false;
     const finishSwitch = beginAgentSwitchOperation(sessionId);
     try {
-      return modelGroupsTaskDeviceId
+      const stage = modelGroupsTaskDeviceId
         ? await stageDeviceSessionModelGroup(modelGroupsTaskDeviceId, sessionId, effectiveManagedBinding.selection, {})
         : await stageSessionModelGroup(sessionId, effectiveManagedBinding.selection, {});
+      return stage.staged;
     } finally {
       finishSwitch();
     }
@@ -6942,8 +6970,9 @@ function CCAgentSessionContent({
       }}
     /> : null;
   };
+  const recoveryPending = syntheticContinuationPending || !!activeReconnect?.recoveryAction;
   const showErrorTailBanner = !readOnly && !!errorTailMsg && !errorTailBannerHidden
-    && !syntheticContinuationPending && !error && !credentialSwitchWait
+    && !recoveryPending && !error && !credentialSwitchWait
     && !isStreaming && !agentStatus.isRunning && !!sessionId;
   const showLiveErrorBanner = !readOnly && !!error && !hasInlineOverloadRetry({
     error, errorReason, isRecoverable: errorIsRecoverable, messages, continuationTurnClientId,
@@ -6955,12 +6984,12 @@ function CCAgentSessionContent({
   const retryErrorClientId = !readOnly && !!sessionId && !!dismissedErrorTailMsg
     && dismissedErrorTailMsg.errorReason !== APP_EXIT_INTERRUPTED_REASON
     && errorTailBannerHiddenFor !== dismissedErrorTailMsg.clientId
-    && !syntheticContinuationPending && !error && !credentialSwitchWait
+    && !recoveryPending && !error && !credentialSwitchWait
     && !isStreaming && !agentStatus.isRunning
     ? dismissedErrorTailMsg.clientId
     : null;
   const reselectFailedModel = !readOnly && !remoteWritesBlocked && session?.source !== 'review'
-    && storedAgentSwitchIntent?.preparation === 'failed' ? sharedTaskRecovery.openModelPicker : undefined;
+    ? sharedTaskRecovery.openModelPicker : undefined;
   const queueNotices = <>
             {/* Error display.
               - agentKind 传到 ErrorBanner 让 codex 401 / Missing bearer 不仅在远端
@@ -7040,7 +7069,7 @@ function CCAgentSessionContent({
             {!readOnly &&
               !errorTailMsg &&
               interruptedFromSession &&
-              !syntheticContinuationPending &&
+              !recoveryPending &&
               !error &&
               !credentialSwitchWait &&
               !isStreaming &&
@@ -7063,7 +7092,7 @@ function CCAgentSessionContent({
               activeTurnStartedAt: session?.id === sessionId ? session?.activeTurnStartedAt : undefined,
               lastTurnEndedAt: session?.id === sessionId ? session?.lastTurnEndedAt : undefined,
               readOnly, tailError: !!errorTailMsg, interrupted: !!interruptedFromSession,
-              continuationPending: !!syntheticContinuationPending, error: !!error,
+              continuationPending: recoveryPending, error: !!error,
               credentialWait: !!credentialSwitchWait, streaming: isStreaming, running: agentStatus.isRunning,
             }) && (
                 <UnreadFailedScheduleBanner
@@ -7072,6 +7101,7 @@ function CCAgentSessionContent({
                   sessionId={sessionId}
                   latestFailedRun={scheduleSessionInfo.latestFailedRun}
                   remote={rightSidebarDeviceLinkDeviceId !== null}
+                  allowAiResolve={canDiagnoseError}
                   onDiagnose={canDiagnoseError ? handleDiagnoseError : undefined}
                   style={{ width: '100%' }}
                   className="py-1"
@@ -7980,6 +8010,7 @@ function CCAgentSessionContent({
                       getMessage={getQuoteMessage} names={botQuoteNames} />
                   ) : remoteMakeCards.handlesSession ? <SessionResourceCards state={remoteMakeCards} /> : undefined}
                   // Picking 「回复」 brings the caret here, ready to type the reply.
+                  shortcutFocusKey={viewVisible && paneFocused ? shortcutFocusKey : undefined}
                   focusRequest={activityTarget ?? pendingReplyQuote}
                   showBuddyNewHint={botChatIdentity?.canonicalChat === true}
                   buddy={botChatIdentity ?? undefined}
@@ -8040,6 +8071,7 @@ function CCAgentSessionContent({
                   manualCompacting={!duplexBot && agentStatus.isRunning && agentStatus.manualCompact === true}
                   onStop={duplexBot ? undefined : handleStopSession}
                   pendingQueue={duplexBot ? undefined : pendingQueue}
+                  queuePaused={!duplexBot && queuePaused}
                   sendBlocked={sessionHandoffPreparing || creationFailed || Boolean(deferredCreationSend)}
                   disabled={readOnly || remoteHandoffPreparing || session?.source === 'review'}
                   settingsLocked={

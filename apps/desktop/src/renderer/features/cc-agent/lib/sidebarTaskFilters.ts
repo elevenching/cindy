@@ -1,5 +1,5 @@
 import { taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
-import { isImSidebarSession } from '@cindy/maker-shared/session-list';
+import { isAutomationHiddenSidebarSession, isImSidebarSession } from '@cindy/maker-shared/session-list';
 import {
   isTeammateProjectPath,
   teammateFolderName,
@@ -20,7 +20,7 @@ import {
   type FilterVendor,
 } from '../hooks/helpers/sidebarFilterCore';
 import type { UseSidebarFilterReturn } from '../hooks/useSidebarFilter';
-import { isAutomationSidebarSession } from './automationSidebarGrouping';
+import type { AutomationScheduleSessionInfo } from './automationSidebarGrouping';
 import { sessionActivityMs } from './dateSessionGrouping';
 import { normalizeWorkingDir, projectIdentityKeyForSession } from './projectGrouping';
 import {
@@ -28,9 +28,12 @@ import {
   projectKeyComparisonSetHas,
 } from './sidebarProjectVisibility';
 
+type ScheduleIndex = ReadonlyMap<string, Pick<AutomationScheduleSessionInfo, 'hasActiveFollowUp' | 'latestRunAt'>>;
+
 type TaskContentFilters = Pick<UseSidebarFilterReturn, 'lastActivity' | 'creators' | 'hideAutomations'> & {
   hideIm?: boolean;
   hideTaskCreated?: boolean;
+  remoteScheduleIndex?: ScheduleIndex;
 };
 
 export interface SidebarDisplayFilterRules {
@@ -50,6 +53,7 @@ export interface SidebarVisibilityContext {
   pinnedProjectKeys: ReadonlySet<string>;
   taskCreatorIndex: ReadonlyMap<string, ReadonlySet<string>>;
   teammatesElsewhere?: readonly string[];
+  remoteScheduleIndex?: ScheduleIndex;
   localPlatform: string;
   now?: number;
 }
@@ -80,17 +84,27 @@ export function filterBotDispatchedSidebarTasks(
   return sessions.every(isVisible) ? sessions : sessions.filter(isVisible);
 }
 
+function isAutomationHidden(session: Session, remoteScheduleIndex?: ScheduleIndex): boolean {
+  const followUp = session.deviceLinkDeviceId && session.lastUserTurnFromAutomation === undefined
+    ? remoteScheduleIndex?.get(session.id)
+    : undefined;
+  return isAutomationHiddenSidebarSession(session, followUp && {
+    hasActiveFollowUp: followUp.hasActiveFollowUp,
+    latestRunAt: followUp.latestRunAt ?? 0,
+  });
+}
+
 /** Both modes narrow individual tasks before grouping. Pinned rows use their own unfiltered catalogue. */
 export function filterSidebarTasks(
   sessions: Session[],
-  { hideAutomations, hideIm = false, hideTaskCreated = false, creators, lastActivity }: TaskContentFilters,
+  { hideAutomations, hideIm = false, hideTaskCreated = false, creators, lastActivity, remoteScheduleIndex }: TaskContentFilters,
   creatorIndex: ReadonlyMap<string, ReadonlySet<string>>,
   now = Date.now(),
 ): Session[] {
   const cutoff = cutoffForLastActivity(lastActivity, now);
   if (!hideAutomations && !hideIm && !hideTaskCreated && creators === 'all' && cutoff === null) return sessions;
   return sessions.filter(session =>
-    (!hideAutomations || !isAutomationSidebarSession(session))
+    (!hideAutomations || !isAutomationHidden(session, remoteScheduleIndex))
     && (!hideIm || !isImSidebarSession(session))
     && (!hideTaskCreated || !session.createdBySession)
     && (cutoff === null || sessionActivityMs(session) >= cutoff)
@@ -107,6 +121,7 @@ interface PreparedSidebarVisibility {
   pinnedProjectComparisonKeys: Set<string>;
   demotedFolders: Set<string>;
   taskCreatorIndex: ReadonlyMap<string, ReadonlySet<string>>;
+  remoteScheduleIndex?: ScheduleIndex;
   localPlatform: string;
 }
 
@@ -128,6 +143,7 @@ function prepareSidebarVisibility(context: SidebarVisibilityContext): PreparedSi
     ),
     demotedFolders: new Set((context.teammatesElsewhere ?? []).map(teammateFolderName)),
     taskCreatorIndex: context.taskCreatorIndex,
+    remoteScheduleIndex: context.remoteScheduleIndex,
     localPlatform: context.localPlatform,
   };
 }
@@ -190,7 +206,7 @@ function isSessionHiddenWithPrepared(
     if (folder && demotedFolders.has(folder)) return true;
   }
 
-  if (rules.hideAutomations && isAutomationSidebarSession(normalized)) return true;
+  if (rules.hideAutomations && isAutomationHidden(normalized, prepared.remoteScheduleIndex)) return true;
   if (rules.hideIm && isImSidebarSession(normalized)) return true;
   if (rules.hideTaskCreated && Boolean(normalized.createdBySession)) return true;
   if (cutoff !== null && sessionActivityMs(normalized) < cutoff) return true;

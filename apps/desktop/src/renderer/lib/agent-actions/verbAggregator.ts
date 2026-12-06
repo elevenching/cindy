@@ -125,6 +125,7 @@ const ACP_KIND_TO_VERB: Record<string, Verb> = {
   delete: 'edited',
   move: 'edited',
   execute: 'ran',
+  command: 'ran',
   search: 'searched',
   fetch: 'fetched',
 };
@@ -203,6 +204,7 @@ export function formatCollabRowLabel(
 }
 
 export interface VerbLookupMeta extends ToolUseDescribeMeta {
+  acp?: ChatMessage['acp'];
   descriptor?: ToolUseDescriptor;
   toolInput?: unknown;
 }
@@ -237,13 +239,15 @@ export function verbForTool(toolName: string, meta?: VerbLookupMeta): Verb {
   if (meta?.descriptor) return verbForDescriptor(meta.descriptor);
   const direct = TOOL_TO_VERB[toolName];
   if (direct) return direct;
-  if (meta?.acpKind) {
-    const fromKind = ACP_KIND_TO_VERB[meta.acpKind.toLowerCase()];
+  const kind = meta?.acp?.kind ?? meta?.acpKind;
+  if (kind) {
+    const fromKind = ACP_KIND_TO_VERB[kind.toLowerCase()];
     if (fromKind) return fromKind;
   }
-  if (meta && (meta.toolInput !== undefined || meta.acpLocations || meta.mcpToolName)) {
+  if (meta && (meta.toolInput !== undefined || meta.acp || meta.acpLocations || meta.mcpToolName)) {
     return verbForDescriptor(
       describeToolUse(toolName, meta.toolInput, {
+        ...(meta.acp ? { acp: meta.acp } : {}),
         ...(meta.acpKind ? { acpKind: meta.acpKind } : {}),
         ...(meta.acpLocations ? { acpLocations: meta.acpLocations } : {}),
         ...(meta.mcpToolName ? { mcpToolName: meta.mcpToolName } : {}),
@@ -263,7 +267,7 @@ export function verbLabelKeyForRow(verb: Verb): string {
 
 export type VerbAggregateToolEntry =
   & Pick<ChatMessage, 'toolName'>
-  & Partial<Pick<ChatMessage, 'toolInput' | 'acpKind' | 'acpLocations' | 'mcpToolName'>>
+  & Partial<Pick<ChatMessage, 'toolInput' | 'acp' | 'acpKind' | 'acpLocations' | 'mcpToolName'>>
   & { descriptor?: ToolUseDescriptor };
 
 /** Aggregate a flat list of tool_use messages into the segment summary. */
@@ -271,6 +275,7 @@ export function aggregateVerbs(toolCalls: readonly VerbAggregateToolEntry[]): Ag
   const counter = new Map<Verb, number>();
   for (const msg of toolCalls) {
     const v = verbForTool(msg.toolName ?? '', {
+      ...(msg.acp ? { acp: msg.acp } : {}),
       ...(msg.descriptor ? { descriptor: msg.descriptor } : {}),
       ...(msg.acpKind ? { acpKind: msg.acpKind } : {}),
       ...(msg.toolInput !== undefined ? { toolInput: msg.toolInput } : {}),

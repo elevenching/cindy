@@ -128,14 +128,12 @@ export function projectHistoryWorkLines(
   const children: ProjectableWorkChild<LineSource>[] = [];
   const toolClientIds = new Map<string, string>();
   const results = new Map<string, string>();
-  const inputs = new Map<string, unknown>();
   let tools: ProjectableWorkChild<LineSource> | null = null;
   for (const row of rows) {
     if ((row.agentMeta as { parentUuid?: unknown } | null | undefined)?.parentUuid) continue;
     if (row.role === 'tool_use') {
       const tool = parseMessageToolUse(row);
       if (tool.toolUseId) toolClientIds.set(tool.toolUseId, row.clientId);
-      inputs.set(row.clientId, tool.input);
       if (!tools) {
         tools = { kind: 'tools', key: row.clientId, toolCalls: [], resultMap: results };
         children.push(tools);
@@ -145,6 +143,7 @@ export function projectHistoryWorkLines(
         content: '',
         toolName: tool.toolName,
         toolInput: tool.input,
+        ...(tool.acp ? { acp: tool.acp } : {}),
         ...(tool.acpKind ? { acpKind: tool.acpKind } : {}),
         ...(tool.acpLocations ? { acpLocations: tool.acpLocations } : {}),
         ...(tool.mcpToolName ? { mcpToolName: tool.mcpToolName } : {}),
@@ -173,12 +172,8 @@ export function projectHistoryWorkLines(
       return { kind: 'thinking', key: activity.key, text, ...(text !== activity.content ? { truncated: true as const } : {}) };
     }
     const toolName = activity.message.toolName ?? '';
-    const input = inputs.get(activity.message.clientId);
-    const resolved = describeToolUse(toolName, input, {
-      ...(activity.message.acpKind ? { acpKind: activity.message.acpKind } : {}),
-      ...(activity.message.acpLocations ? { acpLocations: activity.message.acpLocations } : {}),
-      ...(activity.message.mcpToolName ? { mcpToolName: activity.message.mcpToolName } : {}),
-    });
+    const input = activity.message.toolInput;
+    const resolved = describeToolUse(toolName, input, activity.message);
     const descriptor = activity.intentOverride && resolved.kind === 'command' && !resolved.description
       ? { ...resolved, intent: activity.intentOverride }
       : resolved;

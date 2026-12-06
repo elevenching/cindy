@@ -48,6 +48,7 @@ import {
   type ProviderShareGroupState,
   type RemoteAgentTeardownReason,
   PROVIDER_SHARE_GUEST_RUNNING_FIELD,
+  CONTROLLER_CAPABILITY_PHONE_DIAGNOSTICS_V1,
   CONTROLLER_CAPABILITY_SESSION_LIST_MESSAGES_V1,
   isListMessagePush,
   mapMessageBodies,
@@ -183,6 +184,8 @@ import { clearHistoryViewDeltas, withoutHistoryViewDeltaToken } from './historyV
 import { HISTORY_WORK_PATCH_CHANNEL } from '@cindy/maker-shared/message-window';
 import { mapHistoryViewMessages, type HistoryMessageSource, type HistoryViewItem } from '@cindy/maker-shared/message-window';
 import { createLogger } from '../logger';
+import { ACP_PATH_ARGUMENTS, acpArgumentPath } from '@cindy/maker-shared/tool-use-descriptor';
+import { projectAcpLocations, readAcpToolPresentation, type AcpToolPresentation } from '@cindy/maker-shared/message-normalize';
 import { projectMobileMessagePage, projectMobileToolPush } from './mobileToolProjection';
 import { createToolBodyPushProjector } from './toolBodyProjection';
 import { createToolResultLiveLimiter } from './toolResultLiveLimit';
@@ -3329,6 +3332,22 @@ function forwardProviderGroupChange(
 }
 
 function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerStamp): void {
+  // This card is for one phone only, not every subscriber. No offline queue or
+  // recovery scheduling: pending-interaction snapshots already restore it.
+  if ((channel === MAKER_PUSH.INTERACTION_REQUEST || channel === MAKER_PUSH.INTERACTION_DISMISSED)
+      && payload && typeof payload === 'object' && 'phoneDiagnosticTarget' in payload) {
+    const { phoneDiagnosticTarget: dst, ...outgoing } = payload as {
+      phoneDiagnosticTarget: unknown; sessionId?: string; request?: { kind?: string };
+    };
+    if (typeof dst === 'string' && isCatalogPeerAllowed(dst, readDeviceLinkSettings())
+        && (channel === MAKER_PUSH.INTERACTION_DISMISSED || outgoing.request?.kind === 'phone_diagnostics')
+        && activeClient && subscriptions.controllerHasTopic(dst, `session:${outgoing.sessionId}`)
+        && subscriptions.controllerSupports(dst, CONTROLLER_CAPABILITY_PHONE_DIAGNOSTICS_V1)
+        && captureInboundController(dst)() && canUsePeerDataPath(activeClient, dst)) {
+      try { activeClient.sendPush(dst, channel, outgoing, ownerStamp); } catch { /* snapshot recovery only */ }
+    }
+    return;
+  }
   remoteExecutionTracker.observeBroadcast(channel, payload);
   if (
     channel === PROVIDER_GROUP_CHANGED_CHANNEL
@@ -5742,17 +5761,17 @@ function compactRemoteToolUseContent(content: unknown, force: boolean): unknown 
   }
 
   const record = content as Record<string, unknown>;
-  const compacted = compactRemoteToolUseMetadata(record);
+  const acp = readAcpToolPresentation(record);
+  const compacted = compactRemoteToolUseMetadata(record, acp?.path);
   if ('input' in record) {
-    compacted.input = compactRemoteToolUseInput(
-      record.input,
+    compacted.input = compactRemoteToolUseInput(record.input,
       force ? REMOTE_TOOL_USE_FORCED_INPUT_STRING_LIMIT : REMOTE_TOOL_USE_INPUT_STRING_LIMIT,
-    );
+      acp);
   }
   return compacted;
 }
 
-function compactRemoteToolUseMetadata(record: Record<string, unknown>): Record<string, unknown> {
+function compactRemoteToolUseMetadata(record: Record<string, unknown>, path?: string | null): Record<string, unknown> {
   const compacted: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(record)) {
     if (key === 'input') continue;
@@ -5764,17 +5783,25 @@ function compactRemoteToolUseMetadata(record: Record<string, unknown>): Record<s
       compacted[key] = value;
     }
   }
-  return compacted;
+  // Keep the same structured target as the work row; never transmit a shortened file path.
+  return { ...compacted, ...projectAcpLocations(path, value => encodedByteLength(value) <= REMOTE_TOOL_USE_METADATA_STRING_LIMIT) };
 }
 
-function compactRemoteToolUseInput(input: unknown, stringLimit: number): unknown {
+function compactRemoteToolUseInput(input: unknown, stringLimit: number, acp?: AcpToolPresentation): unknown {
   if (typeof input === 'string') return truncateRemoteInvokeString(input, stringLimit);
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
     return compactRemoteMessageContent(input, stringLimit);
   }
 
+  const target = acp ? acpArgumentPath(input) : undefined;
+  const omitArgumentPaths = (target && encodedByteLength(target) > stringLimit)
+    || (acp?.path && encodedByteLength(acp.path) > REMOTE_TOOL_USE_METADATA_STRING_LIMIT);
   const compacted: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(input as Record<string, unknown>)) {
+    if (acp && ACP_PATH_ARGUMENTS.includes(key)) {
+      if (!omitArgumentPaths && typeof value === 'string' && encodedByteLength(value) <= stringLimit) compacted[key] = value;
+      continue;
+    }
     if (typeof value === 'string') {
       compacted[key] = truncateRemoteInvokeString(value, stringLimit);
       continue;

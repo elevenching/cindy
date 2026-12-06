@@ -98,7 +98,8 @@ function recomputeScheduleIndex(): void {
   const nextFailedRows = new Set<string>();
   for (const shard of shards.values()) {
     for (const [id, info] of shard.scheduleIndex ?? []) {
-      next.set(id, info);
+      const hasActiveFollowUp = shard.scheduleBindings?.get(id)?.some(binding => binding.status === 'active');
+      next.set(id, hasActiveFollowUp ? { ...info, hasActiveFollowUp } : info);
       const row = sessionRowKey({ id, deviceLinkDeviceId: shard.deviceId });
       if (info.hasUnreadRun) nextUnreadRows.add(row);
       if (info.hasUnreadFailedRun) nextFailedRows.add(row);
@@ -889,6 +890,7 @@ const actions = {
     const next = buildBindingMap(bindings);
     if (JSON.stringify([...(shard.scheduleBindings ?? [])]) === JSON.stringify([...next])) return;
     shard.scheduleBindings = next;
+    recomputeScheduleIndex();
     subs.forEach((fn) => fn());
   },
   getSessionScheduleBindings(deviceId: string, sessionId: string): readonly ScheduleBinding[] {
@@ -1957,11 +1959,15 @@ export function useRemoteSessionScheduleInfo(
   );
 }
 
+export function getRemoteScheduleIndex(): ReadonlyMap<string, AutomationScheduleSessionInfo> {
+  return mergedScheduleIndex;
+}
+
 export function useRemoteScheduleIndex(): ReadonlyMap<string, AutomationScheduleSessionInfo> {
   return useSyncExternalStore(
     subscribe,
-    () => mergedScheduleIndex,
-    () => mergedScheduleIndex,
+    getRemoteScheduleIndex,
+    getRemoteScheduleIndex,
   );
 }
 
