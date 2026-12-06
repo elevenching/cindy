@@ -24,10 +24,10 @@ import { withSessionPermissionChange } from '../../../desktop/src/main/maker-ipc
 import { withBotPermissionChangeForBot } from '../../../desktop/src/main/maker-ipc/botPermissionDispatch.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { createCompanionCloudHostCore, type CompanionCloudHostPorts } from '../../../desktop/src/main/companion-cloud/hostCore.js';
+import type { DeliverToCanonical } from '../../../desktop/src/main/companion-cloud/directRoom.js';
 import { restoreCloudAvatar } from '../../../desktop/src/main/companion-cloud/avatarRestore.js';
 import { readExplicitBotModelChain } from '../../../desktop/src/main/maker-host/bot-model-chain-settingsCore.js';
 import type { BotModelRoute } from '../../../desktop/src/shared/botModelChain.js';
-import type { BotGroupAttachment } from '../../../desktop/src/shared/botGroupChat.js';
 import type { createHostMemoryManager } from './memory.mjs';
 import { hostBlobStore, hostChatAttachments } from '../media-store.js';
 import type { HostCompanionHome } from './companion-entry.js';
@@ -190,21 +190,26 @@ export function createHostCompanionLocal(ports: {
     requestRefresh: async () => {},
   });
 
-  async function deliverToCanonical(botId: string, message: string, clientId: string, attachments?: BotGroupAttachment[], home?: HostCompanionHome) {
+  async function deliverToCanonical(home: HostCompanionHome | undefined, ...args: Parameters<DeliverToCanonical>) {
+    const [botId, message, clientId, attachments, source] = args;
     if (!ports.remoteControlEnabled()) return { ok: false as const, errorCode: 'REMOTE_CONTROL_DISABLED' };
-    let proof = home ?? await ports.captureDelivery(botId);
+    const proof = home ?? await ports.captureDelivery(botId);
     if (!proof) return { ok: false as const, errorCode: 'MEMBER_UNAVAILABLE' };
-    proof.assertCurrent();
-    const ensure = await ensureCanonical(botId, proof.assertCurrent);
-    if (!proof.isFresh()) proof = await ports.captureDelivery(botId);
-    if (!proof) return { ok: false as const, errorCode: 'MEMBER_UNAVAILABLE' };
-    const authorize = proof.assertCurrent;
+    const check = (current: HostCompanionHome) => {
+      current.assertCurrent();
+      source?.assertLease();
+    };
+    check(proof);
+    const ensure = await ensureCanonical(botId, () => check(proof));
+    const target = proof.isFresh() ? proof : await ports.captureDelivery(botId);
+    if (!target) return { ok: false as const, errorCode: 'MEMBER_UNAVAILABLE' };
+    const authorize = () => {
+      check(target);
+      if (!ports.remoteControlEnabled()) throwIpcError('PRECONDITION_FAILED', 'Remote control is disabled');
+    };
     authorize();
     const files = attachments?.map(file => ({ name: file.name, mimeType: file.mimeType, path: file.path ?? undefined, url: file.url ?? undefined }));
-    return ports.enqueue(ensure.sessionId, { clientId, text: message, files }, () => {
-      authorize();
-      if (!ports.remoteControlEnabled()) throwIpcError('PRECONDITION_FAILED', 'Remote control is disabled');
-    });
+    return ports.enqueue(ensure.sessionId, { clientId, text: message, files }, authorize);
   }
 
   const host = createCompanionCloudHostCore({
@@ -240,7 +245,7 @@ export function createHostCompanionLocal(ports: {
     onLocalChange: ports.localChanges,
     resolveBlob: hostBlobStore.resolveSafe,
     parseBlobUrl: hostBlobStore.parseBlobUrl,
-    deliverToCanonical,
+    deliverToCanonical: (...args) => deliverToCanonical(undefined, ...args),
     ensureCanonicalSession: async (botId, fence, opts) => ensureCanonical(botId, fence.assertCurrent, opts?.allowMissingModel),
     rebuildContext: ports.rebuildContext,
     isTurnActive: ports.isTurnActive,
@@ -274,8 +279,7 @@ export function createHostCompanionLocal(ports: {
         readAvatar: hostBlobStore.readFile,
         uploadAvatar: image => ports.coordination!.uploadAvatar(image, assertCurrent) });
     } : undefined,
-    deliverClaimed: (home: HostCompanionHome, botId: string, message: string, clientId: string, files?: BotGroupAttachment[]) =>
-      deliverToCanonical(botId, message, clientId, files, home),
+    deliverClaimed: deliverToCanonical,
     reconcile,
     async readDelivery(botId: string, clientId: string) {
       const canonical = await resolveBotCanonicalSession(botId);

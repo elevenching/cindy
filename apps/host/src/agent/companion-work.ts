@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { DIRECT_ROOM_COMPLETION, deliverDirectRoomMessage, directRoomClientId } from '../../../desktop/src/main/companion-cloud/directRoom.js';
+import { DIRECT_ROOM_COMPLETION, deliverDirectRoomMessage, directRoomClientId, type DeliverToCanonical } from '../../../desktop/src/main/companion-cloud/directRoom.js';
 import { botGroupRuntimeFailureCode, botGroupRuntimeFailureDetail } from '../../../desktop/src/main/maker-ipc/botGroupRuntimeFailure.js';
 import { chatExecutionClaimBody, chatExecutionUpdateBody } from '../../../desktop/src/main/maker-ipc/chatExecutionRequests.js';
 import { downloadTaskAttachments } from '../../../desktop/src/main/maker-ipc/chatTaskAttachments.js';
@@ -59,7 +59,7 @@ interface DirectWorkPorts {
   rooms(): CompanionRoom[];
   retryNotBefore(): number;
   captureHome(botId: string): Promise<HostCompanionHome | null>;
-  deliver(home: HostCompanionHome, botId: string, text: string, clientId: string, files?: BotGroupAttachment[]): ReturnType<Parameters<typeof deliverDirectRoomMessage>[0]['deliver']>;
+  deliver(home: HostCompanionHome, ...args: Parameters<DeliverToCanonical>): ReturnType<DeliverToCanonical>;
   readDelivery(botId: string, clientId: string): Promise<boolean>;
   download(roomId: string, mediaId: string): Promise<BotGroupAttachment>;
   attachmentNotice(name: string): string;
@@ -240,6 +240,7 @@ export function createHostCompanionWork(ports: DirectWorkPorts) {
             return { attachments, ...(downloadFailed || limitReached || content.some(block => !block.mediaId)
               ? { notice: ports.attachmentNotice(room.name) } : {}) };
           },
+          assertLease: () => assertLease(claim),
           beforeDeliver: async () => {
             await renew(room, claim);
             await ensureClaimHome(room, claim, true);
