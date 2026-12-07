@@ -863,7 +863,7 @@ export interface AgentInputCoordinatorDeps {
     sessionId: string,
     items: AgentInputQueueSnapshotItem[],
     orcaReportsStopped?: boolean,
-    queuePausedByUser?: boolean,
+    queuePause?: boolean | 'startup',
   ) => void | Promise<void>;
   loadClearBoundary?: (sessionId: string) => Promise<unknown>;
   loadQueueSnapshot?: (sessionId: string) => Promise<AgentInputQueuedMessage[] | AgentInputQueueSnapshotState>;
@@ -1010,6 +1010,7 @@ interface SessionInputState {
    * 放行;而用户显式 Stop 出来的暂停必须保持,不许新输入静默释放旧队列。
    */
   queuePausedByRestore: boolean;
+  pausedAtStartup?: boolean;
   /** Queue head whose steer delivery is unknown; its protective pause needs an explicit user decision. */
   uncertainDeliveryClientId: string | null;
   queueExpanded: boolean;
@@ -2265,10 +2266,12 @@ export class AgentInputCoordinator {
     let items: SnapshotQueueItem[];
     let savedOrcaReportsStopped = false;
     let savedQueuePausedByUser = false;
+    let savedStartupPause = false;
     try {
       const snapshot = await this.deps.loadQueueSnapshot!(sessionId);
       savedOrcaReportsStopped = !Array.isArray(snapshot) && snapshot.orcaReportsStopped;
       savedQueuePausedByUser = !Array.isArray(snapshot) && snapshot.queuePausedByUser === true;
+      savedStartupPause = !Array.isArray(snapshot) && snapshot.pausedAtStartup === true;
       items = (Array.isArray(snapshot) ? snapshot : snapshot.items)
         .map(sanitizeQueuedMessageForPersistence)
         .map(normalizeRestoredSyntheticTrigger)
@@ -2525,6 +2528,7 @@ export class AgentInputCoordinator {
     } else if (!state.queuePaused && (wasQuiet || state.orcaReportsStopped === true)) {
       state.queuePaused = true;
       state.queuePausedByRestore = true;
+      state.pausedAtStartup = savedStartupPause;
     }
     log.info('restored queued input from crash snapshot', {
       sessionId,
@@ -2669,10 +2673,11 @@ export class AgentInputCoordinator {
   }
 
   enqueueStartupInterruptedContinuation(sessionId: string, item: AgentInputQueuedMessage): boolean {
-    if (!this.canResumeStartupInterruptedTurn(sessionId) || !isUiContinuationItem(captureOriginalSyntheticTrigger(item))) {
+    const continuation = item.originalSyntheticTrigger === 'continue' ? item : captureOriginalSyntheticTrigger(item);
+    if (!this.canResumeStartupInterruptedTurn(sessionId) || !isUiContinuationItem(continuation)) {
       return false;
     }
-    this.enqueue(sessionId, item, { [startupInterruptedContinuation]: true });
+    this.enqueue(sessionId, continuation, { [startupInterruptedContinuation]: true });
     return true;
   }
 
@@ -2681,6 +2686,14 @@ export class AgentInputCoordinator {
    * queued inputs were not explicitly paused by the user and have no interrupted turn
    * or blocking recovery ahead of them.
    */
+  async keepRestoredQueuePaused(sessionId: string): Promise<void> {
+    const state = this.getState(sessionId);
+    if (!state.queuePausedByRestore || state.pendingQueue.length === 0) return;
+    state.pausedAtStartup = true;
+    this.maybePersistQueueSnapshot(sessionId);
+    await this.deps.awaitQueuePersistence?.(sessionId);
+  }
+
   resumeRestoredQueueForStartup(sessionId: string): boolean {
     const state = this.getState(sessionId);
     if (
@@ -2707,6 +2720,7 @@ export class AgentInputCoordinator {
     return Boolean(
       state.queuePaused &&
       state.queuePausedByRestore &&
+      !state.pausedAtStartup &&
       state.orcaReportsStopped !== true &&
       head &&
       !this.queuedRemoteCompatRefusals.has(head) &&
@@ -2856,7 +2870,8 @@ export class AgentInputCoordinator {
     sharedReconnectTarget?: Session,
   ): AgentInputProjection {
     const state = this.getState(sessionId);
-    item = captureOriginalSyntheticTrigger(stripHostOwnedQueueMarkers(item));
+    item = stripHostOwnedQueueMarkers(item);
+    if (!opts?.[startupInterruptedContinuation]) item = captureOriginalSyntheticTrigger(item);
     // Only the host's own continuation, enqueued inside its runHostWake dispatch, gets a route.
     stampHostWakeInput(sessionId, item);
     assertSharedTaskQueueMutation(getDeviceLinkInvokeContext()?.sharedTask, sessionId, 'input.send');
@@ -2961,6 +2976,7 @@ export class AgentInputCoordinator {
     // 派发不出去,会话直到重启都处于"全部排队"死锁。用户显式 Stop 的暂停
     // (queuePausedByRestore=false)不受影响;Orca 等 main 侧自动投递不带本 flag。
     if (opts?.resumeRestorePausedQueue && state.queuePaused && state.queuePausedByRestore) {
+      state.pausedAtStartup = false;
       state.queuePaused = false;
       state.queuePausedByRestore = false;
       log.info('crash-restored paused queue released by explicit user input', {
@@ -6687,11 +6703,12 @@ export class AgentInputCoordinator {
     const items = this.computeQueueSnapshotItems(sessionId, state);
     const orcaReportsStopped = state.orcaReportsStopped === true;
     const queuePausedByUser = items.length > 0 && state.queuePaused && !state.queuePausedByRestore;
-    const json = JSON.stringify([items, orcaReportsStopped, queuePausedByUser]);
+    const queuePause = queuePausedByUser || (items.length > 0 && state.queuePausedByRestore && state.pausedAtStartup ? 'startup' : false);
+    const json = JSON.stringify([items, orcaReportsStopped, queuePause]);
     if (this.lastQueueSnapshotJson.get(sessionId) === json) return;
     this.lastQueueSnapshotJson.set(sessionId, json);
-    const result = queuePausedByUser
-      ? this.deps.persistQueueSnapshot(sessionId, items, orcaReportsStopped, true)
+    const result = queuePause
+      ? this.deps.persistQueueSnapshot(sessionId, items, orcaReportsStopped, queuePause)
       : orcaReportsStopped
         ? this.deps.persistQueueSnapshot(sessionId, items, true)
         : this.deps.persistQueueSnapshot(sessionId, items);

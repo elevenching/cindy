@@ -383,7 +383,7 @@ export function createInputQueue(deps) {
         if (state.deleted) return;
         assertCurrent();
         return queuePausedByUser
-          ? deps.persistQueueSnapshot?.(id, snapshot, orcaReportsStopped, true)
+          ? deps.persistQueueSnapshot?.(id, snapshot, orcaReportsStopped, queuePausedByUser)
           : orcaReportsStopped
             ? deps.persistQueueSnapshot?.(id, snapshot, true)
             : deps.persistQueueSnapshot?.(id, snapshot);

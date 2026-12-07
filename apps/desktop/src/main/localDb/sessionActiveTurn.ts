@@ -1,8 +1,7 @@
 /**
  * interrupted-turn-resume — 会话级「疑似中断」检测(简化版)。
  *
- * 需求:app 退出(崩溃 / ⌘Q)时在飞的任务,重启后在会话里给出「继续任务 / 忽略」
- * 提示,不再靠用户口头输入"继续"。
+ * App 退出时仍在执行的轮次保留中断证据。桌面启动统一确认,按原轮次条件写入处置结果。
  *
  * 设计(2026-07-06 产品决策的简化重构,替代早期的多进程标记所有权协议):
  *  - sessions 上两个 **append-only 覆盖写**的时间戳,没有"清除"操作:
@@ -12,8 +11,7 @@
  *  - 「疑似中断」= 纯读判定:startedAt > endedAt(且 > cleared_at,且会话空闲)。
  *    崩溃 / 强杀没有机会写 ended;⌘Q 由退出编排的 freeze 挡住 shutdown close
  *    触发的 ended 写 —— 两者重启后都满足 startedAt > endedAt。
- *  - **不往消息流插任何行**:提示是纯 UI 态(renderer 打开会话时读 session 行
- *    判定,InterruptedTurnBanner 展示);「忽略」立即写 ended，「继续」在 vendor
+ *  - **不往消息流插中断行**:暂不恢复时立即写 ended，确认继续时在 vendor
  *    dispatch 成功后用 dispatch 前冻结的时间戳写 ended。旧版本
  *    插入的 reason='app-exit-interrupted' 历史行仍由 renderer 按尾部错误行优雅
  *    展示。「继续」先把续跑项插到队首，真正 dispatch 后才确认旧中断；续跑
@@ -669,7 +667,7 @@ export interface InterruptedBotTaskLink {
 }
 
 export async function listInterruptedPendingRows(
-  options: { includeBotTasks?: boolean; sessionId?: string } = {},
+  options: { includeBotTasks?: boolean; includeActivityLanes?: boolean; sessionId?: string } = {},
 ): Promise<{ sessionId: string; startedAt: number; botTask?: InterruptedBotTaskLink }[]> {
   const db = getDbClient().drizzle;
   // 只统计桌面 sidebar 可见来源(含 feishu/slack 等 IM 渠道)——
@@ -678,12 +676,14 @@ export async function listInterruptedPendingRows(
   // 伙伴任务只给启动弹窗用(includeBotTasks):范围只收有页面 / 列在普通任务列表的角色
   // (主对话、委派、例行、渠道);group 与私聊话题专线是隐藏专线,history 只读。能不能
   // 真正继续(伙伴启用、未降级)不在这里重写判据,由调用方用发送路径同一套守卫判定。
-  const visibleBotRole = inArray(botSessionLinks.role, [
+  const visibleBotRole = or(inArray(botSessionLinks.role, [
     'canonical',
     'delegation',
     'routine',
     'channel',
-  ]);
+  ]), options.includeActivityLanes
+    ? and(eq(botSessionLinks.role, 'thread'), sql`${botSessionLinks.routeKey} like 'agent-bot-activity:%'`)
+    : undefined);
   const rows = await db
     .select({
       id: sessions.id,

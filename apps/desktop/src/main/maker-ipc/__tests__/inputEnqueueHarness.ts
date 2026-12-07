@@ -84,6 +84,7 @@ export function createSavedQuotaRestoreHarness(coordinator: AgentInputCoordinato
     app: { isPackaged: true },
     usageLimitRecoveryStore: { readAll: options.readAll, take: async () => true },
     activeOwnerScopeKey: () => 'owner',
+    mayRestoreDesktopStartupWork: () => true,
     isSavedUsageLimitWaitValid: options.validate,
     isUsageLimitAutoResumeEligible: async () => true,
     forgetSavedUsageLimitWait: () => {},

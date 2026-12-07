@@ -15899,6 +15899,29 @@ describe('AgentInputCoordinator crash-recovery queue snapshots (issue #761)', ()
     expect(restarted.sendToAgent.mock.calls[0]?.[1]).toEqual({ type: 'user', content: 'queued before stop' });
   });
 
+  it('keeps a declined startup queue dormant until the owner sends in the original session', async () => {
+    const sid = 'declined-startup-queue';
+    const live = createHarness();
+    live.setLoadQueueSnapshot(async () => [makeItem('saved', 'queued before restart')]);
+    await live.coordinator.ensureQueueRestored(sid);
+    await live.coordinator.keepRestoredQueuePaused(sid);
+    const persisted = live.persistQueueSnapshot.mock.calls.at(-1)!;
+    expect(persisted[3]).toBe('startup');
+    expect(live.sendToAgent).not.toHaveBeenCalled();
+
+    const restarted = createHarness();
+    restarted.setLoadQueueSnapshot(async () => ({
+      items: persisted[1], orcaReportsStopped: false, pausedAtStartup: true,
+    }));
+    await restarted.coordinator.ensureQueueRestored(sid);
+    expect(restarted.coordinator.resumeRestoredQueueForStartup(sid)).toBe(false);
+    expect(restarted.sendToAgent).not.toHaveBeenCalled();
+    restarted.coordinator.enqueue(sid, makeItem('new', 'continue work'), { resumeRestorePausedQueue: true });
+    await flush();
+    expect(restarted.sendToAgent).toHaveBeenCalledOnce();
+    expect(restarted.sendToAgent.mock.calls[0]?.[1]).toEqual({ type: 'user', content: 'queued before restart' });
+  });
+
   // Standard regression: pre-restart unpaused queued messages auto-unlock on startup and
   // still honor a persisted user stop point (held: true) without dispatching past it.
   it.each([false, true])('resumeRestoredQueueForStartup unlocks unpaused restored queue (headHeld=%s)', async (headHeld) => {

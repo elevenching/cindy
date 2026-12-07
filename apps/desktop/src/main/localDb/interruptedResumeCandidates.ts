@@ -51,8 +51,9 @@ function parseToolUse(raw: string | null): InterruptedTurnToolUse | null {
  */
 export async function listInterruptedResumeCandidateRows(
   canResumeBotTask: (task: InterruptedBotTaskLink) => boolean,
+  options: { includeActivityLanes?: boolean } = {},
 ): Promise<InterruptedResumeCandidateRow[]> {
-  const pending = (await listInterruptedPendingRows({ includeBotTasks: true })).filter(
+  const pending = (await listInterruptedPendingRows({ ...options, includeBotTasks: true })).filter(
     (row) => !row.botTask || canResumeBotTask(row.botTask),
   );
   if (pending.length === 0) return [];

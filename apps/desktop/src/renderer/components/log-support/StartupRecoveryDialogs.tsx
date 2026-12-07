@@ -5,6 +5,7 @@ import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { useAppShellCover } from '@/contexts/AppShellCoverContext';
 import { useAuth } from '@/contexts/AuthContext';
 import { useLoginHandoff } from '@/contexts/LoginHandoffContext';
+import { StartupWorkRecoveryDialog } from '@/features/cc-agent/StartupWorkRecoveryDialog';
 import { InterruptedTasksResumeDialog } from '@/features/cc-agent/InterruptedTasksResumeDialog';
 import { buildErrorDiagnosisPrompt, prefillErrorDiagnosisDraft } from '@/lib/errorDiagnosisPrompt';
 import { toast } from '@/lib/toast';
@@ -32,6 +33,8 @@ export function StartupRecoveryDialogs({ suspended = false }: { suspended?: bool
   const { dataOwnerId } = useAuth();
   const { coverHeld, localDbGateStatus } = useAppShellCover();
   const { brandStageMounted } = useLoginHandoff();
+  const desktopConfirmation = !window.electronAPI.hostClientMode
+    && Boolean(window.electronAPI.localDb?.sessions?.startupWorkRecovery);
   const [pending, setPending] = useState<CrashDiagnosisSummary | null>(null);
   const [resumePending, setResumePending] = useState(true);
   const [autoContinueInterrupted, setAutoContinueInterrupted] = useState<boolean | null>(() => (
@@ -68,13 +71,13 @@ export function StartupRecoveryDialogs({ suspended = false }: { suspended?: bool
     }
     let active = true;
     void consume()
-      .then((value) => { if (active) setAutoContinueInterrupted(Boolean(value)); })
+      .then((value) => { if (active && !desktopConfirmation) setAutoContinueInterrupted(Boolean(value)); })
       .catch(() => { if (active) setAutoContinueInterrupted(false); });
     return () => { active = false; };
-  }, []);
+  }, [desktopConfirmation]);
 
   useEffect(() => {
-    if (localDbGateStatus !== 'ready') return;
+    if (desktopConfirmation || localDbGateStatus !== 'ready') return;
     let active = true;
     const reader = window.electronAPI.localDb?.sessions?.startupAutoResumeSummary;
     if (!reader) {
@@ -113,7 +116,7 @@ export function StartupRecoveryDialogs({ suspended = false }: { suspended?: bool
     return () => {
       active = false;
     };
-  }, [dataOwnerId, localDbGateStatus]);
+  }, [dataOwnerId, desktopConfirmation, localDbGateStatus]);
 
   useEffect(() => {
     if (hidden || !pendingAutoResumeToast || _notifiedStartupAutoResumeOwners.has(dataOwnerId)) {
@@ -171,7 +174,9 @@ export function StartupRecoveryDialogs({ suspended = false }: { suspended?: bool
       loading={loading}
       onConfirm={() => { void diagnose(); }}
     />
-    {autoResumeDisabled ? (
+    {desktopConfirmation ? (
+      localDbGateStatus === 'ready' && <StartupWorkRecoveryDialog suspended={hidden} onPendingChange={setResumePending} />
+    ) : autoResumeDisabled ? (
       <InterruptedTasksResumeDialog suspended={hidden} autoContinue={autoContinueInterrupted} onPendingChange={setResumePending} />
     ) : autoResumeSettled && (
       // Leftovers include Orca Workers, which must never be continued without a person choosing.

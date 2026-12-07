@@ -7138,6 +7138,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
       interruptedResumeCandidates: (): Promise<
         { sessionId: string; interruptedAt: number; activity: string | null }[]
       > => ipcRenderer.invoke('local-db:sessions:interrupted-resume-candidates'),
+      startupWorkRecovery: (): Promise<import('../shared/startupWorkRecovery').StartupWorkBatch> =>
+        ipcRenderer.invoke('startup-work-recovery:list'),
+      decideStartupWorkRecovery: (batchId: string, selected: string[]): Promise<string[]> =>
+        ipcRenderer.invoke('startup-work-recovery:decide', batchId, selected),
       /** 启动期无人值守中断任务自动恢复摘要，供轻量提示消费。 */
       startupAutoResumeSummary: (): Promise<{
         mode: 'resumed' | 'waiting-network' | 'disabled' | 'none';

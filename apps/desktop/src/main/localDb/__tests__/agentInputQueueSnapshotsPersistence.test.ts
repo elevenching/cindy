@@ -276,6 +276,12 @@ describe('agent input queue snapshot durability boundary', () => {
       sqlite.prepare('INSERT INTO agent_input_queue_snapshots VALUES (?, ?, 1500)').run('corrupt-task', '{');
 
       expect(await listResumableQueuedSessionIds()).toEqual(['resumable-newer', 'resumable-older']);
+      expect(await listResumableQueuedSessionIds(1500)).toEqual(['resumable-older']);
+      await saveAgentInputQueueSnapshot('resumable-newer', [ordinary], false, 'startup');
+      expect(await loadAgentInputQueueSnapshotState('resumable-newer')).toEqual({
+        items: [ordinary], orcaReportsStopped: false, pausedAtStartup: true,
+      });
+      expect(await listResumableQueuedSessionIds()).toEqual(['resumable-older']);
 
       // Clearing userPaused makes the session discoverable again.
       await saveAgentInputQueueSnapshot('user-paused', [ordinary], false, false);

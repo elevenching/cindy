@@ -36,6 +36,7 @@ export interface AgentInputQueueSnapshotState {
   orcaReportsStopped: boolean;
   /** True when the user explicitly paused the queue (Stop / Rewind), distinct from restore pause. */
   queuePausedByUser?: boolean;
+  pausedAtStartup?: boolean;
 }
 export type AgentInputQueueSnapshotItem = AgentInputQueuedMessage & {
   /** Only coordinator-owned snapshots may carry this pre-vendor/ACK boundary. */
@@ -98,6 +99,13 @@ export function isQueueUserPausedSnapshotMarker(value: unknown): boolean {
     && Object.keys(value).length === 2
     && (value as typeof QUEUE_USER_PAUSED).type === QUEUE_USER_PAUSED.type
     && (value as typeof QUEUE_USER_PAUSED).version === 1;
+}
+
+const QUEUE_STARTUP_PAUSED = { type: 'queue-startup-paused', version: 1 } as const;
+function isQueueStartupPausedMarker(value: unknown): boolean {
+  return !!value && typeof value === 'object' && Object.keys(value).length === 2
+    && (value as typeof QUEUE_STARTUP_PAUSED).type === QUEUE_STARTUP_PAUSED.type
+    && (value as typeof QUEUE_STARTUP_PAUSED).version === 1;
 }
 
 /** per-session 写链:只做覆盖写/删除排队保序,无读改写。 */
@@ -333,7 +341,7 @@ export function saveAgentInputQueueSnapshot(
   sessionId: string,
   items: AgentInputQueueSnapshotItem[],
   orcaReportsStopped = false,
-  queuePausedByUser = false,
+  queuePause: boolean | 'startup' = false,
 ): Promise<void> {
   return chainWrite(sessionId, 'snapshot', async (owner) => {
     try {
@@ -354,9 +362,9 @@ export function saveAgentInputQueueSnapshot(
             ...(acceptedReplay && !generation ? [{ type: ACCEPTED_REPLAY_TYPE, clientId: item.clientId }] : []),
           ];
         });
-        const markers: Array<typeof ORCA_REPORT_STOP | typeof QUEUE_USER_PAUSED> = [];
+        const markers: Array<typeof ORCA_REPORT_STOP | typeof QUEUE_USER_PAUSED | typeof QUEUE_STARTUP_PAUSED> = [];
         if (orcaReportsStopped) markers.push(ORCA_REPORT_STOP);
-        if (rows.length > 0 && queuePausedByUser) markers.push(QUEUE_USER_PAUSED);
+        if (rows.length > 0 && queuePause) markers.push(queuePause === 'startup' ? QUEUE_STARTUP_PAUSED : QUEUE_USER_PAUSED);
         return JSON.stringify(markers.length > 0 ? [...records, ...markers] : records);
       };
       let payload = encode(persistableItems);
@@ -475,7 +483,7 @@ export async function hasPendingStartupQueueError(sessionId: string): Promise<bo
  * are intentionally excluded here so queued follow-ups never jump ahead of that interrupted turn;
  * they unlock automatically once the interrupted turn finishes or is resumed.
  */
-export async function listResumableQueuedSessionIds(): Promise<string[]> {
+export async function listResumableQueuedSessionIds(before?: number): Promise<string[]> {
   const owner = queueOwner();
   const rows = await owner.client.query<{ sessionId: string }>(
     `SELECT snapshot.session_id AS sessionId
@@ -483,6 +491,7 @@ export async function listResumableQueuedSessionIds(): Promise<string[]> {
      JOIN sessions AS session ON session.id = snapshot.session_id
      WHERE session.status = 'active'
        AND session.archived_at IS NULL
+       AND (? IS NULL OR snapshot.updated_at < ?)
        AND (
          session.active_turn_started_at IS NULL
          OR session.active_turn_started_at <= COALESCE(session.last_turn_ended_at, 0)
@@ -509,7 +518,7 @@ export async function listResumableQueuedSessionIds(): Promise<string[]> {
            (
              (
                json_extract(marker.value, '$.type') = 'queue-user-paused'
-               OR json_extract(marker.value, '$.type') = 'orca-report-stop'
+               OR json_extract(marker.value, '$.type') IN ('orca-report-stop', 'queue-startup-paused')
              )
              AND json_extract(marker.value, '$.version') = 1
              AND (SELECT count(*) FROM json_each(marker.value)) = 2
@@ -518,7 +527,7 @@ export async function listResumableQueuedSessionIds(): Promise<string[]> {
        )
        AND NOT ${pendingErrorTail}
      ORDER BY snapshot.updated_at DESC`,
-    [],
+    [before ?? null, before ?? null],
   );
   assertQueueOwner(owner);
   return rows.map(row => row.sessionId);
@@ -660,6 +669,7 @@ export async function loadAgentInputQueueSnapshotState(
   }
   const orcaReportsStopped = parsed.some(isOrcaReportStopSnapshotMarker);
   const userPausedMarkers = parsed.filter(isQueueUserPausedSnapshotMarker).length;
+  const startupPausedMarkers = parsed.filter(isQueueStartupPausedMarker).length;
   const attachmentReceipts = new Map<string, QueuedAttachmentReceipt[]>();
   let attachmentMarkers = 0;
   for (const value of parsed) {
@@ -689,9 +699,10 @@ export async function loadAgentInputQueueSnapshotState(
       : item;
   });
   const queuePausedByUser = items.length > 0 && userPausedMarkers > 0;
+  const pausedAtStartup = items.length > 0 && startupPausedMarkers > 0;
   const malformedCount = parsed.length - validItems.length - attachmentMarkers - replayMarkers
     - parsed.filter(isOrcaReportStopSnapshotMarker).length
-    - userPausedMarkers;
+    - userPausedMarkers - startupPausedMarkers;
   if (malformedCount > 0) {
     log.warn('dropped malformed rows from queue snapshot', {
       sessionId,
@@ -704,11 +715,11 @@ export async function loadAgentInputQueueSnapshotState(
       sessionId,
       items: items.length,
     });
-    if (repair) void saveAgentInputQueueSnapshot(sessionId, items, orcaReportsStopped, queuePausedByUser).catch(() => undefined);
+    if (repair) void saveAgentInputQueueSnapshot(sessionId, items, orcaReportsStopped, queuePausedByUser || (pausedAtStartup ? 'startup' : false)).catch(() => undefined);
   }
   return queuePausedByUser
     ? { items, orcaReportsStopped, queuePausedByUser: true }
-    : { items, orcaReportsStopped };
+    : { items, orcaReportsStopped, ...(pausedAtStartup && { pausedAtStartup }) };
 }
 
 export async function getPersistedInputClientIds(

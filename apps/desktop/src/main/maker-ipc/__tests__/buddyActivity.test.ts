@@ -852,3 +852,81 @@ it('projects only this chat’s surviving activity, with project decisions and t
   const history = await readAgentBotActivityInbox(db, { sessionId: 'lead', olderThan: { updatedAt: 25, rootId: 'b' } }, bot, [], () => false);
   expect(history.map(row => [row.rootId, row.state])).toEqual([['a', 'completed']]);
 });
+
+it('preserves the project receipt and original activity when selectively continuing after restart', async () => {
+  const f = fixture();
+  const scheduleDuplexReview = vi.fn();
+  const sendStartupContinuation = vi.fn(async (_input: { parent: string; child: string; clientId: string; message: string }) => true);
+  const ports = { ...f.ports, scheduleDuplexReview, sendStartupContinuation };
+  const dispatch = async (title: string) => mustRead(await f.service.run({
+    sessionId: 'lead', requestId: 'source-' + title, parallelReplyToClientId: 'root',
+    duplex: { rootId: 'root', inputIds: ['root'] },
+  }, { action: 'dispatch', kind: 'project', key: title, title, message: title }, ports));
+  const first = await dispatch('first');
+  const second = await dispatch('second');
+  const restarted = createBuddyActivityService();
+  const picked = (await restarted.readStartupProject(first.sessionId, ports))!;
+  const deferred = (await restarted.readStartupProject(second.sessionId, ports))!;
+  expect(picked.rootId).toBe(deferred.rootId);
+
+  await expect(restarted.decideStartupProject(deferred, false, ports, '')).resolves.toBe(true);
+  await expect(restarted.decideStartupProject(picked, true, ports, 'Continue from prior work')).resolves.toBe(true);
+  expect(sendStartupContinuation).toHaveBeenCalledExactlyOnceWith({
+    parent: 'lead', child: first.sessionId, clientId: expect.stringMatching(/^buddy-activity:continue:/),
+    message: expect.stringContaining(first.id),
+  });
+  const [{ clientId }] = sendStartupContinuation.mock.calls[0]!;
+  const execution = { sessionId: first.sessionId, inputId: clientId };
+  const current = mustRead(await restarted.run(execution, { action: 'read' }, ports));
+  const verifying = mustRead(await restarted.run(execution, {
+    action: 'report', activity_id: first.id, expected_revision: current.revision, phase: 'verifying', progress: 'Checking',
+  }, ports));
+  mustRead(await restarted.run(execution, {
+    action: 'report', activity_id: first.id, expected_revision: verifying.revision, phase: 'completed', progress: 'Verified',
+    conclusion: 'Continued project completed', evidence: 'Verified the changed code',
+  }, ports));
+  await restarted.onTerminal({ inputId: clientId, sessionId: first.sessionId, senderSessionId: 'lead',
+    outcome: 'completed', blocked: () => false }, ports);
+
+  expect(scheduleDuplexReview).toHaveBeenCalledTimes(1);
+  const revision = scheduleDuplexReview.mock.calls[0]![1] as number;
+  const review = (await restarted.readDuplexReview(first.id, revision, ports))!;
+  expect(review.evidenceAssignmentIds).toContain(clientId);
+  expect(review.rootId).toBe('root');
+  await expect(restarted.settleDuplexReview(review, { action: 'publish', text: 'Continued project completed' }, ports)).resolves.toBe(true);
+  expect([...f.chat.values()]).toEqual([{ sessionId: 'lead', message: 'Continued project completed' }]);
+  expect(mustRead(await restarted.run({ sessionId: second.sessionId }, { action: 'read' }, ports)).phase).toBe('waiting');
+});
+
+it('uses the saved assignment terminal for delivery without requesting a continuation', async () => {
+  const f = fixture();
+  const initial = mustRead(await f.service.run({
+    sessionId: 'lead', requestId: 'root', parallelReplyToClientId: 'root',
+    duplex: { rootId: 'root', inputIds: ['root'] },
+  }, { action: 'dispatch', kind: 'project', key: 'one', title: 'Previously done', message: 'Run work' }, f.ports));
+  const inputId = 'buddy-activity:dispatch:' + initial.id;
+  const ports = {
+    ...f.ports,
+    readDuplexTerminal: vi.fn(async (sessionId: string, id: string) =>
+      sessionId === initial.sessionId && id === inputId ? 'completed' as const : undefined),
+    sendStartupContinuation: vi.fn(async () => true),
+    scheduleDuplexReview: vi.fn(),
+  };
+  const execution = { sessionId: initial.sessionId, inputId };
+  const verifying = mustRead(await f.service.run(execution, {
+    action: 'report', activity_id: initial.id, expected_revision: initial.revision, phase: 'verifying', progress: 'Checking',
+  }, ports));
+  mustRead(await f.service.run(execution, {
+    action: 'report', activity_id: initial.id, expected_revision: verifying.revision, phase: 'completed', progress: 'Verified',
+    conclusion: 'Saved result', evidence: 'The original evidence is durable',
+  }, ports));
+  const restarted = createBuddyActivityService();
+  expect(await restarted.readStartupProject(initial.sessionId, ports)).toMatchObject({ terminal: true });
+  await restarted.recoverDelivery(ports, () => { throw new Error('Delivery was not recovered'); });
+  expect(ports.sendStartupContinuation).not.toHaveBeenCalled();
+  const revision = ports.scheduleDuplexReview.mock.calls[0]![1] as number;
+  const review = (await restarted.readDuplexReview(initial.id, revision, ports))!;
+  expect(review.assignmentInputId).toBe(inputId);
+  await expect(restarted.settleDuplexReview(review, { action: 'publish', text: 'Saved result' }, ports)).resolves.toBe(true);
+  expect([...f.chat.values()]).toEqual([{ sessionId: 'lead', message: 'Saved result' }]);
+});

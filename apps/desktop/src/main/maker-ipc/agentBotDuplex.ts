@@ -340,7 +340,7 @@ export function createAgentBotDuplex() {
   }
 
   return {
-    async submit(input: Input | undefined, ports: AgentBotDuplexPorts) {
+    async submit(input: Input | undefined, ports: AgentBotDuplexPorts, restoreSelection = false) {
       let chat = chats.get(ports.sessionId);
       if (!chat) {
         chat = { admission: Promise.resolve(), routing: Promise.resolve(), activities: new Map(),
@@ -351,7 +351,7 @@ export function createAgentBotDuplex() {
       const admission = scope.admission.then(async () => {
         scope.controller.signal.throwIfAborted();
         const received = input ? await ports.receive(input) : undefined;
-        if (!scope.restoredPending) {
+        if (!scope.restoredPending || restoreSelection) {
           const pending = await ports.restorePending?.() ?? [];
           scope.restoredPending = true;
           for (const entry of pending) {

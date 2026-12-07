@@ -1565,7 +1565,7 @@ export class GoalController {
     }
     if (this.disposed || this.disposing) return;
     if (this.turns.get(sessionId) !== lifecycleBoundary) return;
-    if (!state || state.status !== 'active') {
+    if (!state || state.status !== 'active' || this.deps.canRestoreGoal?.(state) === false) {
       if (this.turns.get(sessionId) === lifecycleBoundary) this.turns.delete(sessionId);
       return; // 只续 active dormant;paused/blocked 走手动 resume
     }
@@ -1665,7 +1665,8 @@ export class GoalController {
       if (this.turns.has(snapshot.sessionId)) continue;
       const state = await this.deps.storage.get(snapshot.sessionId);
       if (this.disposed || this.disposing) return;
-      if (!state || state.status !== 'active' || this.turns.has(snapshot.sessionId)) continue;
+      if (!state || state.status !== 'active' || this.turns.has(snapshot.sessionId)
+        || this.deps.canRestoreGoal?.(state) === false) continue;
       // 保守:只对**已经活着**的会话重挂 + 续跑;不在启动时强行 spawn agent
       //(开机就偷偷跑目标过于激进)。没活的留 dormant,等用户重发 /goal 时由
       // setGoal 的 ensureSession 接管。
@@ -1701,7 +1702,7 @@ export class GoalController {
     let rescheduled = 0;
     for (const g of limited) {
       if (this.disposed || this.disposing) return;
-      if (g.usageResetAt == null) continue;
+      if (g.usageResetAt == null || this.deps.canRestoreGoal?.(g) === false) continue;
       if (g.lastReason === NETWORK_OUTAGE_LAST_REASON) {
         const originAt = g.networkFirstFailedAt
           ?? (Number.isFinite(g.updatedAt) && g.updatedAt > 0 ? g.updatedAt : this.now());
