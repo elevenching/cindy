@@ -1,3 +1,4 @@
+import { BUDDY_ARCHIVE_GUARD_SQL } from '../../task-management/buddyArchiveGuard.js';
 import { scanWorktreeReferenceFiles } from '../worker/worktreeReferences.js';
 import { installDeletedTaskVectorCleanup } from '../deletedTaskVectors.js';
 import { installHistorySessionWriteCounters } from '../historySessionWrites.js';
@@ -66,6 +67,7 @@ const batchAutoReviewProjection = ${batchAutoReviewProjection.toString()};
 const CLOSE_SHARED_TASKS_FOR_SESSION_SQL = ${JSON.stringify(CLOSE_SHARED_TASKS_FOR_SESSION_SQL)};
 const PROJECT_ARCHIVE_GUARD_SQL = ${JSON.stringify(PROJECT_ARCHIVE_GUARD_SQL)};
 const IDLE_ARCHIVE_GUARD_SQL = ${JSON.stringify(IDLE_ARCHIVE_GUARD_SQL)};
+const BUDDY_ARCHIVE_GUARD_SQL = ${JSON.stringify(BUDDY_ARCHIVE_GUARD_SQL)};
 const COMMITTED_SIDE_CHAT_WORKER_SQL = ${JSON.stringify(COMMITTED_SIDE_CHAT_WORKER_SQL)};
 const ORCA_WORKER_LINK_TEAM_SQL = ${JSON.stringify(ORCA_WORKER_LINK_TEAM_SQL)};
 const assertSessionDeleteTarget = ${assertSessionDeleteTarget.toString()};
@@ -1342,9 +1344,13 @@ function sessionsSetTerminalStatus(readyDb, args) {
     if (guard && !readyDb.prepare(PROJECT_ARCHIVE_GUARD_SQL).get(
       sessionId, guard.workingDir, guard.projectDir, guard.workspaceKind, guard.remoteHostId, 'active',
     )) throw Object.assign(new Error('Project task changed'), { code: 'PRECONDITION_FAILED' });
-    if (payload.idleArchiveCutoff !== undefined && (status !== 'archived'
-      || typeof payload.idleArchiveCutoff !== 'number' || !Number.isFinite(payload.idleArchiveCutoff)
-      || !readyDb.prepare(IDLE_ARCHIVE_GUARD_SQL).get(sessionId, payload.idleArchiveCutoff))) {
+    const buddy = payload.buddyArchiveGuard;
+    const cutoff = payload.idleArchiveCutoff;
+    if ((cutoff !== undefined || buddy) && (status !== 'archived'
+      || typeof cutoff !== 'number' || !Number.isFinite(cutoff)
+      || !(buddy
+        ? readyDb.prepare(BUDDY_ARCHIVE_GUARD_SQL).get(sessionId, buddy.parentSessionId, buddy.botId, buddy.finishedReportAt, cutoff, Date.now())
+        : readyDb.prepare(IDLE_ARCHIVE_GUARD_SQL).get(sessionId, cutoff)))) {
       throw Object.assign(new Error('Task is no longer idle'), { code: 'PRECONDITION_FAILED' });
     }
     if (payload.unusedOnly !== undefined && (payload.unusedOnly !== true || status !== 'deleted'

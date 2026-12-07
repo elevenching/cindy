@@ -25,7 +25,7 @@ import {
 import { physicalWorktreeKey, withWorktreeResourceLock } from './resourceLock';
 import { isManagedWorktreePath } from './safety';
 import {
-  assertManagedResourcePath, assertWorktreeGitIdentity, formatDirectoryIdentity,
+  assertManagedResourceLocation, assertManagedResourcePath, assertWorktreeGitIdentity, formatDirectoryIdentity,
   gitMetadataUsable, isSameDirectoryIdentity, isUnprovableLegacyDirectoryIdentity,
 } from './resourceSafety';
 import { isManagedWorktreeBranchForName } from '../../shared/managedWorktreeBranches';
@@ -340,8 +340,10 @@ async function recycleManagedWorktreeInSlot(meta: WorktreeMeta, options: Managed
       if (identity === null) {
         // Prune before finishRemoval so branch occupancy sees the gone worktree as pruned.
         await gitExec(['worktree', 'prune'], meta.baseRepo).catch(() => undefined);
-        // Nothing left to delete, so other references cannot keep this request waiting.
-        await finishRemoval(record, record.phase === 'removing');
+        if (registered && !record.snapshot && !record.discardRecovery && !record.archive && await canRemove()) {
+          await pinMissingWorktreeHead(record);
+        }
+        await finishRemoval(record, record.phase === 'removing', canRemove);
         await options.onRemoved?.();
         if (await canRemove()) await unregisterResource(meta);
         else await store.del(meta.sessionId);
@@ -482,7 +484,7 @@ async function recycleManagedWorktreeInSlot(meta: WorktreeMeta, options: Managed
       }
       if (await directoryIdentity(meta.path) !== null) return defer('directory-still-present');
       await gitExec(['worktree', 'prune'], meta.baseRepo);
-      await finishRemoval(record, true);
+      await finishRemoval(record, true, canRemove);
       await options.onRemoved?.();
       await unregisterResource(meta);
       return true;
@@ -547,36 +549,44 @@ async function isBranchCheckedOutInWorktree(baseRepo: string, headRef: string): 
   }
 }
 
-/**
- * Atomically CAS-delete this worktree's own managed `cindy/*` branch when the worktree had zero
- * uncommitted diff, zero unique commits (contained in another branch/remote ref), and no other
- * worktree has it checked out. Non-managed branches and branches with unique commits stay intact.
- */
-async function cleanupCleanManagedBranch(
-  record: WorktreeRecycleRecord,
-  snapshot: NonNullable<WorktreeRecycleRecord['snapshot']>,
-): Promise<boolean> {
-  const headRef = snapshot.headRef;
-  if (!headRef || !headRef.startsWith('refs/heads/')) return false;
-  const branchName = headRef.slice('refs/heads/'.length);
-  if (!isManagedWorktreeBranchForName(branchName, record.meta.name)) return false;
-  const containing = await listContainingRefs(record.meta.baseRepo, snapshot.head, ['refs/heads', 'refs/remotes']);
-  if (!containing || !containing.some((ref) => ref !== headRef)) return false;
-  if (await isBranchCheckedOutInWorktree(record.meta.baseRepo, headRef)) return false;
-  try {
-    await gitExec(['update-ref', '-d', headRef, snapshot.head], record.meta.baseRepo);
-    return true;
-  } catch {
-    return false;
-  }
+async function readRetainedManagedHead(meta: WorktreeMeta, headRef: string): Promise<string | null> {
+  const { stdout } = await gitExec(['for-each-ref', '--format=%(refname) %(objectname)', headRef], meta.baseRepo);
+  const head = stdout.split(/\r?\n/).find((line) => line.startsWith(headRef + ' '))?.slice(headRef.length + 1);
+  if (!head || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(head)) return null;
+  const containing = await listContainingRefs(meta.baseRepo, head, ['refs/heads', 'refs/remotes']);
+  return containing?.some((ref) => ref !== headRef) ? head : null;
 }
 
-async function finishRemoval(record: WorktreeRecycleRecord, removedByCindy: boolean): Promise<void> {
+/** For a directory lost before snapshotting, preserve the committed contents that still exist. */
+async function pinMissingWorktreeHead(record: WorktreeRecycleRecord): Promise<void> {
+  const { meta } = record;
+  if (!isManagedWorktreeBranchForName(meta.branch, meta.name) || path.basename(meta.path) !== meta.name) return;
+  await assertManagedResourceLocation(meta, store.getAllPaths());
+  const { stdout } = await gitExec(['rev-parse', '--show-toplevel'], meta.baseRepo);
+  if (!stdout.trim() || await physicalWorktreeKey(stdout.trim()) !== await physicalWorktreeKey(meta.baseRepo)) return;
+  const headRef = `refs/heads/${meta.branch}`;
+  const head = await readRetainedManagedHead(meta, headRef);
+  if (!head || await isBranchCheckedOutInWorktree(meta.baseRepo, headRef)) return;
+  const tree = (await gitExec(['rev-parse', '--verify', `${head}^{tree}`], meta.baseRepo)).stdout.trim();
+  if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(tree)) return;
+  const ref = `${SNAPSHOT_REF_PREFIX}${record.id}/${randomUUID()}`;
+  await gitExec(['update-ref', ref, head, '0'.repeat(head.length)], meta.baseRepo);
+  // The Git tree is self-contained for recovery. The empty index hash marks
+  // that it represents the committed tree of a missing checkout.
+  record.snapshot = { head, headRef, tree, indexTree: tree, commit: head, ref, indexHash: '', untracked: true };
+}
+
+async function finishRemoval(
+  record: WorktreeRecycleRecord, removedByCindy: boolean, canRemove: () => Promise<boolean>,
+): Promise<void> {
+  let branchHead: string | null = null;
+  const { meta } = record;
+  const headRef = `refs/heads/${meta.branch}`;
   if (removedByCindy && record.discardRecovery && record.snapshot) {
     const { ref, commit } = record.snapshot;
     record.discardedSnapshot = { ref, commit };
     delete record.snapshot;
-  } else if (removedByCindy && !record.discardRecovery && record.snapshot) {
+  } else if (!record.discardRecovery && record.snapshot) {
     const snapshot = record.snapshot;
     if (await isSnapshotClean(record.meta.baseRepo, record, snapshot)) {
       // Keep an independent pin on HEAD for as long as the archived task is restorable.
@@ -584,7 +594,7 @@ async function finishRemoval(record: WorktreeRecycleRecord, removedByCindy: bool
       if (snapshot.commit !== snapshot.head && snapshot.ref.startsWith(SNAPSHOT_REF_PREFIX)) {
         const headRef = `${snapshot.ref}-head`;
         try {
-          await gitExec(['update-ref', headRef, snapshot.head, '0'.repeat(40)], record.meta.baseRepo);
+          await gitExec(['update-ref', headRef, snapshot.head, '0'.repeat(snapshot.head.length)], record.meta.baseRepo);
         } catch (error) {
           // A crash after creating the pin but before journaling removal is safe to retry.
           const existing = await gitExec(['rev-parse', '--verify', headRef], record.meta.baseRepo).catch(() => null);
@@ -593,7 +603,12 @@ async function finishRemoval(record: WorktreeRecycleRecord, removedByCindy: bool
         record.discardedSnapshot = { ref: snapshot.ref, commit: snapshot.commit };
         record.snapshot = { ...snapshot, commit: snapshot.head, ref: headRef };
       }
-      await cleanupCleanManagedBranch(record, snapshot);
+      if (snapshot.headRef === headRef) {
+        branchHead = snapshot.head;
+      } else if (isManagedWorktreeBranchForName(meta.branch, meta.name)) {
+        // Older executions can have switched to another branch before the snapshot.
+        branchHead = await readRetainedManagedHead(meta, headRef);
+      }
     }
   }
   delete record.discardRecovery;
@@ -602,6 +617,17 @@ async function finishRemoval(record: WorktreeRecycleRecord, removedByCindy: bool
   record.reason = undefined;
   await writeRecycleRecord(record);
   if (record.discardedSnapshot) await releaseSnapshotRef(record.meta.baseRepo, record.discardedSnapshot);
+  if (!branchHead || !isManagedWorktreeBranchForName(meta.branch, meta.name)) return;
+  const containing = await listContainingRefs(meta.baseRepo, branchHead, ['refs/heads', 'refs/remotes']);
+  if (!containing?.includes(headRef) || !containing.some((ref) => ref !== headRef)) return;
+  if (await isBranchCheckedOutInWorktree(meta.baseRepo, headRef) || !(await canRemove())
+    || await directoryIdentity(meta.path) !== null) return;
+  try {
+    await gitExec(['update-ref', '--no-deref', '-d', headRef, branchHead], meta.baseRepo);
+  } catch (error) {
+    // Retry a transient failure, but never retarget a ref that moved after the snapshot.
+    if (await readRetainedManagedHead(meta, headRef) === branchHead) throw error;
+  }
 }
 
 async function unregisterResource(meta: WorktreeMeta): Promise<void> {

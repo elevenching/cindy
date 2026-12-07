@@ -1,20 +1,18 @@
 import type { DbClient } from '../localDb/client/DbClient.js';
 import { patchSessionMetaInDb } from '../localDb/ipc/sessions.js';
 import { withSessionRouteLock } from '../localDb/sessionRouteLock.js';
-import { ARCHIVE_CANDIDATE_SELECT, taskArchiveKeepReason, type ArchiveCandidateRow } from '../task-management/eligibility.js';
-import { BUDDY_ACTIVITY_ROW_PREFIX } from '../../shared/buddyActivity.js';
+import { taskArchiveKeepReason, type ArchiveCandidateRow } from '../task-management/eligibility.js';
+import { BUDDY_ARCHIVE_ROW_SQL, DELIVERED, EXECUTION_ID, REPORT_TIME, type BuddyArchiveGuard } from '../task-management/buddyArchiveGuard.js';
 import { parseSessionCreatedBy } from '../../shared/sessionOrigin.js';
 import { extractIpcError } from '../../shared/ipcError.js';
 
-export interface BuddyActivityArchiveRequest {
+export interface BuddyActivityArchiveRequest extends BuddyArchiveGuard {
   sessionId: string;
-  parentSessionId: string;
-  finishedReportAt: number;
-  botId: string;
 }
 
 interface ArchiveRow extends ArchiveCandidateRow {
   createdBySession: string | null;
+  duplexProject: number | null;
   userSendAt: number | null;
   clearedAt: number | null;
   snoozedUntil: number | null;
@@ -34,33 +32,6 @@ interface ArchivePorts {
   hasBackgroundWork(id: string): Promise<boolean>;
   protection(id: string, finishedReportAt: number): BuddyArchiveProtection;
 }
-
-const REPORT_TIME = "CASE WHEN json_valid(b.context_refs_json) THEN json_extract(b.context_refs_json, '$.finishedReportAt') END";
-const followUpExecution = (alias: 'b' | 'later') =>
-  `json_extract(CASE WHEN json_valid(${alias}.context_refs_json) THEN ${alias}.context_refs_json END, '$.followUp.executionSessionId')`;
-const EXECUTION_ID = `coalesce(b.child_session_id, ${followUpExecution('b')})`;
-const DELIVERED = `b.id LIKE '${BUDDY_ACTIVITY_ROW_PREFIX}%' AND b.status = 'completed'
-  AND b.completion_delivered_at IS NOT NULL AND b.parent_session_id IS NOT NULL
-  AND CASE WHEN json_valid(b.context_refs_json) THEN
-    json_extract(b.context_refs_json, '$.version') = 1
-    AND json_extract(b.context_refs_json, '$.phase') = 'completed'
-    AND json_extract(b.context_refs_json, '$.continuation') IS NULL
-    AND json_type(b.context_refs_json, '$.finishedReportAt') = 'integer' END
-  AND NOT EXISTS(SELECT 1 FROM bot_delegations later WHERE later.requesting_bot_id = b.requesting_bot_id
-    AND later.id LIKE '${BUDDY_ACTIVITY_ROW_PREFIX}%' AND later.child_session_id IS NULL
-    AND later.created_at >= b.created_at AND later.id <> b.id
-    AND ${followUpExecution('later')} = s.id)`;
-
-const ARCHIVE_ROW = `SELECT candidate.*, s.created_by_session AS createdBySession,
-  s.user_send_at AS userSendAt, s.cleared_at AS clearedAt, s.snoozed_until AS snoozedUntil,
-  EXISTS(SELECT 1 FROM bot_session_links b WHERE b.session_id = s.id) AS botLinked,
-  EXISTS(SELECT 1 FROM orca_teams o WHERE o.lead_session_id = s.id AND o.status = 'active') AS activeTeam,
-  EXISTS(SELECT 1 FROM messages m WHERE m.session_id = s.id AND m.role IN ('ask_user', 'plan_review')
-    AND m.rewind_at IS NULL AND m.created_at >= COALESCE(s.cleared_at, 0)
-    AND CASE WHEN json_valid(m.content) THEN json_extract(m.content, '$.status') = 'pending' ELSE 1 END) AS pendingDecision
-  FROM (${ARCHIVE_CANDIDATE_SELECT}) candidate JOIN sessions s ON s.id = candidate.id
-  WHERE s.id = ? AND EXISTS(SELECT 1 FROM bot_delegations b WHERE ${EXECUTION_ID} = s.id
-    AND ${DELIVERED} AND b.parent_session_id = ? AND b.requesting_bot_id = ? AND (${REPORT_TIME}) = ?)`;
 
 const noWindowProtection = { ready: true, viewed: new Set<string>(), drafts: new Set<string>(), remoteUnknown: false };
 
@@ -94,14 +65,16 @@ export async function archiveDeliveredBuddySession(request: BuddyActivityArchive
   if (id === parentSessionId) return 'ineligible';
   return withSessionRouteLock(id, async () => {
     ports.assertCurrent();
-    const row = await ports.client.queryOne<ArchiveRow>(ARCHIVE_ROW, [id, parentSessionId, botId, finishedReportAt]);
+    const row = await ports.client.queryOne<ArchiveRow>(BUDDY_ARCHIVE_ROW_SQL, [id, parentSessionId, botId, finishedReportAt]);
     ports.assertCurrent();
     if (!row || row.status !== 'active' || row.source !== 'desktop' || row.botLinked
       || (row.userSendAt ?? 0) > finishedReportAt || (row.clearedAt ?? 0) > finishedReportAt
       || !row.activeTurnStartedAt || row.activeTurnStartedAt > finishedReportAt
       || parseSessionCreatedBy(row.createdBySession)?.sessionId !== parentSessionId) return 'ineligible';
 
-    const reason = taskArchiveKeepReason(row, { now: Date.now(), days: 0, busy: false, protection: noWindowProtection });
+    const buddyArchiveGuard = row.duplexProject ? { parentSessionId, botId, finishedReportAt } : undefined;
+    const candidate = buddyArchiveGuard ? { ...row, worktreePath: null } : row;
+    const reason = taskArchiveKeepReason(candidate, { now: Date.now(), days: 0, busy: false, protection: noWindowProtection });
     if (reason === 'managed' || reason === 'unknown' && !row.attached) return 'ineligible';
     const protection = () => ports.protection(id, finishedReportAt);
     if (protection() === 'restored') return 'ineligible';
@@ -115,7 +88,7 @@ export async function archiveDeliveredBuddySession(request: BuddyActivityArchive
     };
     try {
       const archived = await patchSessionMetaInDb(id, { status: 'archived' }, {
-        routeLockHeld: true, beforeWrite, idleArchiveCutoff: row.lastActivityAt,
+        routeLockHeld: true, beforeWrite, idleArchiveCutoff: row.lastActivityAt, buddyArchiveGuard,
       });
       ports.assertCurrent();
       if (archived.status !== 'archived') return 'deferred';

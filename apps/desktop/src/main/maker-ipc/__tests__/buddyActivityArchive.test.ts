@@ -15,9 +15,9 @@ function fixture() {
     id: request.sessionId, status: 'active', updatedAt: 1200, lastActivityAt: 1200,
     source: 'desktop', createdBySession: JSON.stringify({ kind: 'session', sessionId: request.parentSessionId }),
     activeTurnStartedAt: 500, lastTurnEndedAt: 1100, userSendAt: 475,
-    pinnedAt: null, hiddenAt: null, worktreePath: null, remoteHostId: null, agentDeviceId: null,
+    pinnedAt: null, hiddenAt: null, worktreePath: null as string | null, remoteHostId: null, agentDeviceId: null,
     orcaRole: null, orcaRemoteLead: null, automation: 0, goal: 0, shared: 0, queued: 0, attached: 0,
-    botLinked: 0, activeTeam: 0, pendingDecision: 0,
+    duplexProject: 0, botLinked: 0, activeTeam: 0, pendingDecision: 0,
   };
   let busy = false;
   let protection: BuddyArchiveProtection = 'clear';
@@ -46,6 +46,18 @@ it('archives only the idle, delivered execution through the guarded native path'
     expect.objectContaining({ routeLockHeld: true, idleArchiveCutoff: f.row.lastActivityAt }));
 });
 
+it('archives an idle delivered Agent Bot project with a worktree through its dedicated guard', async () => {
+  const f = fixture();
+  f.row.worktreePath = '/repo/.cindy-worktrees/child';
+  expect(await archiveDeliveredBuddySession(request, f.ports)).toBe('deferred');
+  f.row.duplexProject = 1;
+  expect(await archiveDeliveredBuddySession(request, f.ports)).toBe('archived');
+  expect(native.patch).toHaveBeenCalledWith(request.sessionId, { status: 'archived' }, expect.objectContaining({
+    buddyArchiveGuard: { parentSessionId: request.parentSessionId, botId: request.botId, finishedReportAt },
+    idleArchiveCutoff: f.row.lastActivityAt,
+  }));
+});
+
 it.each([
   [{ queued: 1 }, 'deferred'],
   [{ pendingDecision: 1 }, 'deferred'],
@@ -57,7 +69,7 @@ it.each([
   [{ activeTurnStartedAt: finishedReportAt + 1 }, 'ineligible'],
 ])('leaves an execution with protection %o active', async (fields, expected) => {
   const f = fixture();
-  Object.assign(f.row, fields);
+  Object.assign(f.row, { duplexProject: 1, worktreePath: '/repo/.cindy-worktrees/child' }, fields);
   expect(await archiveDeliveredBuddySession(request, f.ports)).toBe(expected);
   expect(f.row.status).toBe('active');
   expect(native.patch).not.toHaveBeenCalled();

@@ -24,7 +24,7 @@ export interface WorktreeMeta {
   path: string;
   /** 创建 worktree 时所在的 git repo 根目录（cwd）。 */
   baseRepo: string;
-  /** 托管分支名；新建为 `cindy/<name>`，历史记录也可能为 `xdt/<name>`。回收目录时分支保留。 */
+  /** 托管分支名；新建为 `cindy/<name>`，历史记录也可能为 `xdt/<name>`。安全回收时可随目录清理。 */
   branch: string;
   /** 用户在 worktree 创建表单选择的源分支（git worktree add -b <branch> <path> <sourceBranch>）。 */
   sourceBranch: string;

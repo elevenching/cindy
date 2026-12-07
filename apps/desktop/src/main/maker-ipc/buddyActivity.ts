@@ -99,6 +99,14 @@ export function resolveBuddyProjectDispatchPlan(
   };
 }
 
+export async function resolveBuddyProjectWorktreeBase(
+  plan: ReturnType<typeof resolveBuddyProjectDispatchPlan>,
+  projectDir: string | null,
+  resolveCommit: (directory: string, ref: string) => Promise<string | null>,
+): Promise<string | null> {
+  return plan.isolatedWorktree && projectDir ? resolveCommit(projectDir, 'HEAD') : null;
+}
+
 function assignmentMessage(message: string, id: string, kind: Dispatch['kind']) {
   return message + '\n\n'
     + `[Buddy activity ${id}] Use cindy_helper buddy_activity read and report for this assignment. `

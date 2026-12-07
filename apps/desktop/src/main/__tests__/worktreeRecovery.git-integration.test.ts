@@ -114,6 +114,31 @@ describe('worktree recovery with real Git', () => {
     return meta;
   };
 
+  // Regression: an external cleanup can remove the checkout while Cindy still
+  // owns the branch. Verify the exact managed branch can be restored after GC.
+  it('recycles and restores a merged branch after its registered checkout disappeared', async () => {
+    const meta = await createFixture('missing-merged');
+    await fs.unlink(path.join(meta.path, 'draft.txt'));
+    const head = await git(meta.path, 'rev-parse', 'HEAD');
+    await git(repo, 'worktree', 'remove', meta.path);
+
+    await expect(recycleManagedWorktree(meta, { canRemove: async () => false })).resolves.toBe(false);
+    expect(await git(repo, 'branch', '--list', meta.branch)).toContain(meta.branch);
+    expect(state.registry.has(meta.sessionId)).toBe(true);
+
+    await expect(recycleManagedWorktree(meta, { canRemove: async () => true })).resolves.toBe(true);
+    expect(await git(repo, 'branch', '--list', meta.branch)).toBe('');
+    expect(state.registry.has(meta.sessionId)).toBe(false);
+    const record = await readRecycleRecord(meta.path);
+    expect(record).toMatchObject({ phase: 'removed', snapshot: { head, headRef: 'refs/heads/' + meta.branch, commit: head } });
+    expect(await git(repo, 'rev-parse', record!.snapshot!.ref)).toBe(head);
+
+    await expect(restoreRecordedWorktree(meta.sessionId, meta.path)).resolves.toBe(true);
+    expect(await git(meta.path, 'branch', '--show-current')).toBe(meta.branch);
+    expect(await git(meta.path, 'rev-parse', 'HEAD')).toBe(head);
+    expect(await fs.readFile(path.join(meta.path, 'tracked.txt'), 'utf8')).toBe('base\n');
+  });
+
   // #6625: existing recovery cases do not bridge a durable runner record to the
   // audit and storage status. Real Git and an offline RPC peer require git-integration.
   it.each(['direct', 'registration', 'database'] as const)('explains worktree retention from Pi records via %s', async (source) => {

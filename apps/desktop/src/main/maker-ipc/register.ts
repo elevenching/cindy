@@ -112,7 +112,7 @@ import { FORWARDED_REQUEST_RECEIPT, verifiedOwnerRequestText, type AgentRequestR
 import { broadcastBotLinkedProjectsChanged } from './botLinkedProjectStore.js';
 import { onBotRemoteResourceChanged, scheduleBotRemoteResourceChangedForFollowedSession, scheduleBotRemoteResourceChangedForSession } from './botRemoteResourceInvalidation.js';
 import { onBotReadStateChanged } from './botReadStateStore.js';
-import { createBuddyActivityService, buddyActivityReturnRoute, publishBuddyFollowUpReceipt, listBuddyActivities, noteBuddyActivityInteraction, projectDisplayNameFromPath, resolveBuddyProjectDispatchPlan, type DuplexProjectReview } from './buddyActivity.js';
+import { createBuddyActivityService, buddyActivityReturnRoute, publishBuddyFollowUpReceipt, listBuddyActivities, noteBuddyActivityInteraction, projectDisplayNameFromPath, resolveBuddyProjectDispatchPlan, resolveBuddyProjectWorktreeBase, type DuplexProjectReview } from './buddyActivity.js';
 import { archiveDeliveredBuddySession, createBuddyArchiveReconciler, recoverDeliveredBuddySessions } from './buddyActivityArchive.js';
 import type { BuddyActivityCallback } from '@cindy/mcps';
 import { buildBotProfilePrompt } from './botProfileRuntime.js';
@@ -17632,10 +17632,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       await bind(executionId);
       return { ok: false as const, errorCode: 'AGENT_NOT_READY', message: 'The execution session exists. Continue it explicitly.' };
     }
+    const baseRef = await resolveBuddyProjectWorktreeBase(dispatchPlan, project.projectDir, worktreeManager.revParseCommit);
+    assertCaller();
+    if (dispatchPlan.isolatedWorktree && !baseRef) {
+      return { ok: false as const, errorCode: 'WORKTREE_UNAVAILABLE', message: 'Could not resolve HEAD in the registered project.' };
+    }
     const dispatchRoute = resolveBuddyDispatchSendParams(readEffectiveBotDispatchRoute(), { requireLocal: true });
     return sendToSessionInternal({
       dispatcherSessionId: id, activitySessionId: executionId,
-      ...(dispatchPlan.isolatedWorktree ? { useWorktree: true } : {}),
+      ...(baseRef ? { useWorktree: true, baseRef } : {}),
       // Activity binding and report authorization require a local execution session.
       ...dispatchRoute,
       title: dispatch.title, projectDir: project.projectDir,

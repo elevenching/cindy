@@ -1,3 +1,4 @@
+import type { BuddyArchiveGuard } from '../../task-management/buddyArchiveGuard.js';
 import type { SessionModelChoiceCommit } from '../sessionModelChoice.js';
 import { INDEFINITE_SNOOZE_UNTIL } from '@cindy/maker-shared/live-task-priority';
 import { assertTaskNotBusyForArchive } from '../archiveBusyGuard.js';
@@ -494,8 +495,9 @@ async function setTerminalSessionStatus(
   dbClient: DbClient,
   sessionId: string,
   status: 'archived' | 'deleted',
-  { idleArchiveCutoff, archivedAt, unusedOnly, projectGuard, deleteTarget, sideChatCloseParentId }: {
+  { idleArchiveCutoff, buddyArchiveGuard, archivedAt, unusedOnly, projectGuard, deleteTarget, sideChatCloseParentId }: {
     idleArchiveCutoff?: number;
+    buddyArchiveGuard?: BuddyArchiveGuard;
     archivedAt?: number | null;
     unusedOnly?: boolean;
     projectGuard?: ProjectArchiveGuard;
@@ -506,6 +508,7 @@ async function setTerminalSessionStatus(
   try {
     const result = await dbClient.tx('sessions.setTerminalStatus', { sessionId, status,
       ...(idleArchiveCutoff !== undefined ? { idleArchiveCutoff } : {}),
+      ...(buddyArchiveGuard && { buddyArchiveGuard }),
       ...(archivedAt !== undefined ? { archivedAt } : {}),
       ...(projectGuard && { projectGuard }),
       ...(deleteTarget !== undefined && { deleteTarget }),
@@ -2414,7 +2417,7 @@ export async function patchSessionMetaInDb(
     snoozedUntil?: string | null;
     inboxHandled?: string | null;
   },
-  options: { routeLockHeld?: boolean; signal?: AbortSignal; beforeWrite?: () => void; isBusyForArchive?: (sessionId: string) => boolean; idleArchiveCutoff?: number; archivedAt?: number | null; unusedOnly?: boolean; projectGuard?: ProjectArchiveGuard; preserveFiles?: boolean; linkedArchive?: { parentId: string; finish: () => Promise<void> } } = {},
+  options: { routeLockHeld?: boolean; signal?: AbortSignal; beforeWrite?: () => void; isBusyForArchive?: (sessionId: string) => boolean; idleArchiveCutoff?: number; buddyArchiveGuard?: BuddyArchiveGuard; archivedAt?: number | null; unusedOnly?: boolean; projectGuard?: ProjectArchiveGuard; preserveFiles?: boolean; linkedArchive?: { parentId: string; finish: () => Promise<void> } } = {},
 ): Promise<ReturnType<typeof sessionToCamel>> {
   const ownerScope = captureOwnerScope();
   const { discardWorktreeChanges: discardRequested, deleteTarget: deleteRequested, archiveSideChatParentId, ...patch } = rawPatch;
@@ -2482,6 +2485,8 @@ export async function patchSessionMetaInDb(
     if (patch.title !== undefined) noteUserTitleWritten(sessionId, readCurrentDbClientSnapshot());
     let deletedSideChats: SessionsSetTerminalStatusResult['deletedSideChats'] | undefined;
     // Guarded cleanup must not cancel a task before its unused check commits.
+    if (options.buddyArchiveGuard && (patch.status !== 'archived' || options.idleArchiveCutoff === undefined || typeof dbClient.tx !== 'function'))
+      throwIpcError('PRECONDITION_FAILED', 'Atomic delivered activity archive unavailable');
     if (options.unusedOnly && (patch.status !== 'deleted' || typeof dbClient.tx !== 'function'))
       throwIpcError('PRECONDITION_FAILED', 'Atomic unused cleanup unavailable');
     if (!options.unusedOnly) await cancelValidatedCreation(dbClient, sessionId, patch.status, () => {
@@ -2509,6 +2514,7 @@ export async function patchSessionMetaInDb(
           beforeWrite();
           deletedSideChats = await setTerminalSessionStatus(dbClient, sessionId, patch.status as 'archived' | 'deleted', {
             idleArchiveCutoff: options.idleArchiveCutoff,
+            buddyArchiveGuard: options.buddyArchiveGuard,
             archivedAt: options.archivedAt,
             unusedOnly: options.unusedOnly,
             projectGuard: options.projectGuard,
@@ -2569,7 +2575,9 @@ export async function patchSessionMetaInDb(
         await closeSharedTaskForTask(sessionId, dbClient);
       }
       return sessionToCamel(row);
-    }, options.routeLockHeld, beforeWrite, options.idleArchiveCutoff !== undefined, options.unusedOnly, discardWorktreeChanges, options.preserveFiles, deleteTarget, Boolean(options.linkedArchive));
+    }, options.routeLockHeld, beforeWrite,
+    options.idleArchiveCutoff !== undefined && !options.buddyArchiveGuard, options.unusedOnly,
+    discardWorktreeChanges, options.preserveFiles, deleteTarget, Boolean(options.linkedArchive));
     if (pinOnly && !pinChanged) return updated;
     await options.linkedArchive?.finish();
     if (updated.status === 'deleted' && isOwnerScopeCurrent(ownerScope)) {

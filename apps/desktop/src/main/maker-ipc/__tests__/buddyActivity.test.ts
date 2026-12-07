@@ -9,7 +9,7 @@ import type { DbTransport } from '../../localDb/client/DbTransport.js';
 import { readBuddyActivityCheckpoint } from '../botTaskCoordination.js';
 import { readAgentBotActivityInbox } from '../agentBotActivityInbox.js';
 import { readAgentBotProjectDecision } from '../agentBotProjectReview.js';
-import { createBuddyActivityService, buddyActivityReturnRoute, publishBuddyFollowUpReceipt, listBuddyActivities, noteBuddyActivityInteraction, projectDisplayNameFromPath, resolveBuddyProjectDispatchPlan } from '../buddyActivity.js';
+import { createBuddyActivityService, buddyActivityReturnRoute, publishBuddyFollowUpReceipt, listBuddyActivities, noteBuddyActivityInteraction, projectDisplayNameFromPath, resolveBuddyProjectDispatchPlan, resolveBuddyProjectWorktreeBase } from '../buddyActivity.js';
 import type { BuddyActivityCommand } from '@cindy/mcps';
 
 vi.mock('../../i18n.desktop.js', () => ({ t: (key: string) =>
@@ -1069,4 +1069,17 @@ it('dispatches kind=query with project_path without worktree/workbench and route
   expect(readAgentBotProjectDecision(
     JSON.stringify({ action: 'publish', text: 'Ok' }), ['Q2'], new Set(), { kind: 'query' },
   )).toEqual({ action: 'publish', text: 'Ok' });
+});
+
+it('pins an Agent Bot project assignment to the registered checkout HEAD', async () => {
+  const dispatch = { kind: 'project', project_path: '/registered', working_dir: '/registered/apps' } as const;
+  const resolveCommit = vi.fn(async () => 'a'.repeat(40));
+  await expect(resolveBuddyProjectWorktreeBase(resolveBuddyProjectDispatchPlan(dispatch, true), '/registered', resolveCommit))
+    .resolves.toBe('a'.repeat(40));
+  expect(resolveCommit).toHaveBeenCalledExactlyOnceWith('/registered', 'HEAD');
+  await expect(resolveBuddyProjectWorktreeBase(resolveBuddyProjectDispatchPlan(dispatch, false), '/registered', resolveCommit))
+    .resolves.toBeNull();
+  await expect(resolveBuddyProjectWorktreeBase(resolveBuddyProjectDispatchPlan({ ...dispatch, kind: 'query' }, true), '/registered', resolveCommit))
+    .resolves.toBeNull();
+  expect(resolveCommit).toHaveBeenCalledTimes(1);
 });

@@ -1,3 +1,4 @@
+import { BUDDY_ARCHIVE_GUARD_SQL, type BuddyArchiveGuard } from '../../../task-management/buddyArchiveGuard.js';
 import { PROJECT_ARCHIVE_GUARD_SQL, type ProjectArchiveGuard } from '../../projectArchiveGuard.js';
 import { deleteDeletedSessionViewStates, saveMcpAppViewState } from './mcpAppViewState.js';
 import { fastModeFromStorage, fastModeToStorage } from '@cindy/maker-shared';
@@ -2380,9 +2381,13 @@ function sessionsSetTerminalStatus(db: Database.Database, args: unknown): Sessio
     if (guard && !db.prepare(PROJECT_ARCHIVE_GUARD_SQL).get(
       sessionId, guard.workingDir, guard.projectDir, guard.workspaceKind, guard.remoteHostId, 'active',
     )) throw Object.assign(new Error('Project task changed'), { code: 'PRECONDITION_FAILED' });
-    if (payload.idleArchiveCutoff !== undefined && (status !== 'archived'
-      || typeof payload.idleArchiveCutoff !== 'number' || !Number.isFinite(payload.idleArchiveCutoff)
-      || !db.prepare(IDLE_ARCHIVE_GUARD_SQL).get(sessionId, payload.idleArchiveCutoff))) {
+    const buddy = payload.buddyArchiveGuard as BuddyArchiveGuard | undefined;
+    const cutoff = payload.idleArchiveCutoff;
+    if ((cutoff !== undefined || buddy) && (status !== 'archived'
+      || typeof cutoff !== 'number' || !Number.isFinite(cutoff)
+      || !(buddy
+        ? db.prepare(BUDDY_ARCHIVE_GUARD_SQL).get(sessionId, buddy.parentSessionId, buddy.botId, buddy.finishedReportAt, cutoff, Date.now())
+        : db.prepare(IDLE_ARCHIVE_GUARD_SQL).get(sessionId, cutoff)))) {
       throw Object.assign(new Error('Task is no longer idle'), { code: 'PRECONDITION_FAILED' });
     }
     if (payload.unusedOnly !== undefined && (payload.unusedOnly !== true || status !== 'deleted'

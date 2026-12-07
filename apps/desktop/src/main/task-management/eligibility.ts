@@ -88,11 +88,12 @@ export const ARCHIVE_CANDIDATE_SELECT = `SELECT s.id, s.status, s.updated_at AS 
   EXISTS(SELECT 1 FROM im_bindings b WHERE b.target_session_id = s.id) AS attached
   FROM sessions s`;
 
-/** Rechecked in the same transaction as the ordinary archive write. */
-export const IDLE_ARCHIVE_GUARD_SQL = `SELECT id FROM (${ARCHIVE_CANDIDATE_SELECT})
-  WHERE id = ? AND status = 'active' AND lastActivityAt <= ?
+export const IDLE_ARCHIVE_SAFETY_SQL = `status = 'active'
     AND pinnedAt IS NULL AND hiddenAt IS NULL AND source IN ('desktop', 'scheduler', 'plugin', 'shared')
-    AND worktreePath IS NULL AND remoteHostId IS NULL AND agentDeviceId IS NULL
-    AND orcaRole IS NULL AND orcaRemoteLead IS NULL
+    AND remoteHostId IS NULL AND agentDeviceId IS NULL AND orcaRole IS NULL AND orcaRemoteLead IS NULL
     AND COALESCE(activeTurnStartedAt, 0) <= COALESCE(lastTurnEndedAt, 0)
     AND automation = 0 AND goal = 0 AND shared = 0 AND queued = 0 AND attached = 0`;
+
+/** Rechecked in the same transaction as the ordinary archive write. */
+export const IDLE_ARCHIVE_GUARD_SQL = `SELECT id FROM (${ARCHIVE_CANDIDATE_SELECT})
+  WHERE id = ? AND lastActivityAt <= ? AND worktreePath IS NULL AND ${IDLE_ARCHIVE_SAFETY_SQL}`;

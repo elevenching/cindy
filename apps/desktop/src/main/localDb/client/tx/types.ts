@@ -1,3 +1,4 @@
+import type { BuddyArchiveGuard } from '../../../task-management/buddyArchiveGuard.js';
 import type { ProjectArchiveGuard } from '../../projectArchiveGuard.js';
 import type { PluginUsageTransaction, PluginUsageHandle } from '../../../../shared/pluginUsage.js';
 import type { TaskTagRequest, TaskTagResult } from '@cindy/maker-shared';
@@ -409,6 +410,7 @@ export interface SessionsSetTerminalStatusArgs {
   sideChatCloseParentId?: string;
   /** Internal automatic housekeeping only; never accepted as renderer metadata. */
   idleArchiveCutoff?: number;
+  buddyArchiveGuard?: BuddyArchiveGuard;
   /** Internal automatic housekeeping only: null leaves archived_at unset; a finite unix-ms number restores a prior value. */
   archivedAt?: number | null;
   unusedOnly?: boolean;

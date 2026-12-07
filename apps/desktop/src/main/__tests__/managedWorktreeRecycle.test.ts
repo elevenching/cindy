@@ -724,7 +724,7 @@ describe('shared worktree recycling', () => {
     });
 
     expect(await recycle()).toBe(true);
-    expect(git).toHaveBeenCalledWith(['update-ref', '-d', 'refs/heads/cindy/one', headSha], meta.baseRepo);
+    expect(git).toHaveBeenCalledWith(['update-ref', '--no-deref', '-d', 'refs/heads/cindy/one', headSha], meta.baseRepo);
     expect(git).toHaveBeenCalledWith(['update-ref', `${recoveryRef}-head`, headSha, '0'.repeat(40)], meta.baseRepo);
     expect(releaseSnapshot).toHaveBeenCalledWith(meta.baseRepo, { ref: recoveryRef, commit: commitSha });
     const record = (await readRecycleRecord(meta.path))!;
@@ -752,7 +752,7 @@ describe('shared worktree recycling', () => {
     });
 
     expect(await recycle()).toBe(true);
-    expect(git).not.toHaveBeenCalledWith(['update-ref', '-d', 'refs/heads/cindy/one', headSha], meta.baseRepo);
+    expect(git).not.toHaveBeenCalledWith(['update-ref', '--no-deref', '-d', 'refs/heads/cindy/one', headSha], meta.baseRepo);
     // Synthetic recovery ref is still released because the surviving branch anchors HEAD.
     expect(releaseSnapshot).toHaveBeenCalledWith(meta.baseRepo, { ref: recoveryRef, commit: commitSha });
   });
@@ -795,7 +795,7 @@ describe('shared worktree recycling', () => {
     });
 
     expect(await recycle()).toBe(true);
-    expect(git).not.toHaveBeenCalledWith(['update-ref', '-d', 'refs/heads/cindy/one', headSha], meta.baseRepo);
+    expect(git).not.toHaveBeenCalledWith(['update-ref', '--no-deref', '-d', 'refs/heads/cindy/one', headSha], meta.baseRepo);
     expect(releaseSnapshot).not.toHaveBeenCalled();
     const record = (await readRecycleRecord(meta.path))!;
     expect(record.snapshot).toMatchObject({ commit: commitSha, ref: recoveryRef, conflictTree: conflictTreeSha });

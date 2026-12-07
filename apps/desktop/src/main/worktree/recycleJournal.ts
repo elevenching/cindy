@@ -40,7 +40,7 @@ export interface WorktreeRecycleRecord {
   discardUnmerged?: { head: string; headRef?: string | null; indexHash: string; tree: string };
   /** Keeps a failed Git ref deletion eligible for the startup sweep, without exposing recovery. */
   discardedSnapshot?: Pick<NonNullable<WorktreeRecycleRecord['snapshot']>, 'ref' | 'commit'>;
-  /** `untracked` marks a tree that also holds new non-ignored files; older snapshots relied on `archive`. */
+  /** `untracked` marks self-contained Git recovery, including available untracked files. Older snapshots relied on `archive`. */
   snapshot?: {
     head: string;
     headRef?: string | null;
@@ -49,6 +49,7 @@ export interface WorktreeRecycleRecord {
     conflictTree?: string;
     commit: string;
     ref: string;
+    /** Empty for a commit-only recovery record when the checkout was already missing. */
     indexHash: string;
     untracked?: true;
   };

@@ -421,7 +421,7 @@ describe('db worker tx handlers', () => {
   // or a concurrently enabled automation. Exercise both production transports.
   // Inbox merge regression: archive must clear both snooze fields while maintenance
   // preserves updated_at (#10953); prior fixtures had no snooze metadata.
-  it.each([false, true])('rechecks idle eligibility in the archive transaction (inline=%s)', async useInlineWorker => {
+  it.each([false, true])('rechecks ordinary and delivered project eligibility in the archive transaction (inline=%s)', async useInlineWorker => {
     await withClient(async client => {
       await client.exec('ALTER TABLE sessions ADD COLUMN last_activity_at INTEGER');
       await client.exec('ALTER TABLE sessions ADD COLUMN hidden_at INTEGER');
@@ -448,6 +448,35 @@ describe('db worker tx handlers', () => {
       await expect(archive()).resolves.toMatchObject({ sessionId: 'idle', status: 'archived', archivedAt: null });
       expect(await client.queryOne("SELECT updated_at AS updatedAt, archived_at AS archivedAt, snoozed_until AS snoozedUntil, snoozed_at AS snoozedAt FROM sessions WHERE id = 'idle'"))
         .toEqual({ updatedAt: 123, archivedAt: null, snoozedUntil: null, snoozedAt: null });
+      await client.exec('CREATE TABLE bot_session_links (session_id TEXT)');
+      await client.exec(`CREATE TABLE bot_delegations (id TEXT PRIMARY KEY, child_session_id TEXT, parent_session_id TEXT,
+        requesting_bot_id TEXT, created_at INTEGER, status TEXT, completion_delivered_at INTEGER, context_refs_json TEXT)`);
+      await seedSession(client, 'project-execution', { status: 'active' });
+      const report = '{"version":1,"kind":"project","phase":"completed","finishedReportAt":100,"duplex":{}}';
+      await client.exec(`UPDATE sessions SET worktree_path = '/repo/.cindy-worktrees/execution',
+        last_activity_at = 120, active_turn_started_at = 60, last_turn_ended_at = 120,
+        created_by_session = '{"kind":"session","sessionId":"lead"}' WHERE id = 'project-execution'`);
+      await client.exec(`INSERT INTO bot_delegations VALUES ('activity:test', 'project-execution', 'lead', 'bot', 1,
+        'completed', NULL, ?)`, [report]);
+      const projectStatus = { sessionId: 'project-execution', status: 'archived', idleArchiveCutoff: 120 } as const;
+      const archiveProject = () => client.tx('sessions.setTerminalStatus', {
+        ...projectStatus, buddyArchiveGuard: { parentSessionId: 'lead', botId: 'bot', finishedReportAt: 100 },
+      });
+      await expect(archiveProject()).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+      await client.exec(`UPDATE bot_delegations SET completion_delivered_at = 121`);
+      await expect(client.tx('sessions.setTerminalStatus', projectStatus)).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+      await client.exec(`UPDATE sessions SET user_send_at = 110 WHERE id = 'project-execution'`);
+      await expect(archiveProject()).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+      await client.exec(`UPDATE sessions SET user_send_at = NULL WHERE id = 'project-execution'`);
+      await client.exec(`UPDATE bot_delegations SET context_refs_json = json_set(context_refs_json, '$.continuation', json('{}'))`);
+      await expect(archiveProject()).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+      await client.exec(`UPDATE bot_delegations SET context_refs_json = ?`, [report]);
+      await client.exec(`INSERT INTO agent_input_queue_snapshots VALUES ('project-execution', '[{}]')`);
+      await expect(archiveProject()).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+      await client.exec(`DELETE FROM agent_input_queue_snapshots WHERE session_id = 'project-execution'`);
+      await expect(archiveProject()).resolves.toMatchObject({ status: 'archived' });
+      await client.tx('sessions.setStatus', { sessionIds: ['project-execution'], status: 'active' });
+      expect(await client.queryOne("SELECT status FROM sessions WHERE id = 'project-execution'")).toEqual({ status: 'active' });
       // A manual archive continues to use the existing flow, without idle guards, and stamps archived_at.
       await seedSession(client, 'manual', { status: 'active', pinnedAt: 50 });
       await client.exec("UPDATE sessions SET updated_at = 123 WHERE id = 'manual'");
