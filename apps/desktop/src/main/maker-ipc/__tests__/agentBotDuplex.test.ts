@@ -467,3 +467,34 @@ it('binds two targets atomically, runs each part once and independently restores
   expect(resumed.bound.size).toBe(0);
   resumed.duplex.abortAll();
 });
+
+
+it('anchors replies to a split input even when a target already has an unpublished draft', async () => {
+  const h = harness(new Map<string, Route>([
+    ['A', question],
+    ['combined', { targets: [
+      { activityId: 'A', part: 'Continue A' },
+      { new: question, part: 'Investigate independently' },
+    ], moveInputIds: [] }],
+  ]));
+  const prior = h.stage('A');
+  const priorReply = h.expectPublication('A');
+  const published = deferred<void>();
+  const replies: string[] = [];
+  const original = h.port.publish;
+  h.port.publish = async (root, inputs, text) => {
+    await original(root, inputs, text);
+    if (inputs.some(input => input.clientId === 'combined')) {
+      replies.push(root + ':' + inputs.map(input => input.clientId).join(','));
+      if (replies.length === 2) published.resolve();
+    }
+  };
+  await h.send('A');
+  await prior.started;
+  await h.send('combined');
+  prior.finish('First draft');
+  await priorReply;
+  await published.promise;
+  expect(replies.sort()).toEqual(['A:combined', 'combined:combined']);
+  h.duplex.abortAll();
+});

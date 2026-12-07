@@ -268,7 +268,10 @@ export function createAgentBotDuplex() {
 
   async function execute(chat: Chat, activity: Activity) {
     while (activity.inputs.length && !chat.controller.signal.aborted) {
-      const batch = activity.inputs.slice();
+      // A split request needs its own public reply in each lane. Keep the
+      // ordinary merged-reply behavior on either side of that request.
+      const split = activity.inputs.findIndex(entry => entry.target?.part);
+      const batch = activity.inputs.slice(0, split === -1 ? undefined : Math.max(1, split));
       const { ports } = batch[batch.length - 1]!;
       const inputs = batch.map(({ input, target }) => target?.part ? { ...input, part: target.part } : input);
       const version = activity.version;
