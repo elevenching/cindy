@@ -565,7 +565,7 @@ import { createIpcChannelUsage, registeredIpcChannels, tapIpcChannelUsage } from
 import { hasRecentWorkdir, listRecentWorkdirs } from './localDb/ipc/recentWorkdirs';
 import { getActiveCatalog } from './maker-host/active-catalog';
 import { resolveSessionContextWindow } from '../shared/sessionContextWindow';
-import { resumeDeletedPiSubagentCleanup, setStartupAutoResumeCoveredReader, setStartupAutoResumeSummaryReader, setWorktreePathInDb } from './localDb/ipc/sessions';
+import { resumeDeletedPiSubagentCleanup, setStartupAutoResumeSummaryReader, setWorktreePathInDb } from './localDb/ipc/sessions';
 import { setHostAutoContinuePendingRegistry } from './localDb/sessionInterruptionBoot';
 import {
   didMigrateLegacyDataForUser,
@@ -1080,11 +1080,10 @@ import {
   applyCodexSpawnConfigChangeWithRestart,
   clearDeferredCodexRestartForOwnerBoundary,
   restoreUsageLimitWaits,
+  setStartupGoalChoiceHandler,
   suspendUsageLimitWaits,
   flushUsageLimitWaits,
   reconcileScheduledUsageLimitWaits,
-  resumeStartupQueuedSessionsForCurrentOwner,
-  cancelStartupQueuedSessionResumes,
   restoreNetworkRecoveryWaits,
   suspendNetworkRecoveryWaits,
   flushNetworkRecoveryWaits,
@@ -1092,10 +1091,7 @@ import {
   snapshotPendingAutoResumesForQuit,
   notifyNetworkRecoveryConnectivityChange,
   notifyNetworkRecoveryRemoteDeviceOnline,
-  runStartupInterruptedAutoResumeForActiveOwner,
   cancelStartupInterruptedAutoResume,
-  getStartupInterruptedAutoResumeSummary,
-  listStartupAutoResumeCoveredSessionIds,
   startupAutoContinuePending,
   clearWorkingDirectoryRecoveryForOwnerBoundary,
   disposeRemoteStartupRecoveriesForOwnerBoundary,
@@ -1581,6 +1577,7 @@ import { attachProjectAutomationEventListeners, registerProjectAutomationIpc } f
 import {
   startGoalController,
   getGoalController,
+  waitForGoalController,
   notifyGoalConnectivityRecovered,
   resetGoalController,
   getGoalTeardownGeneration,
@@ -2433,7 +2430,7 @@ async function attemptStartSchedulerOnce(): Promise<void> {
     return;
   }
   // GoalController 与 scheduler 同就绪点启动(maker + localDb 均 ready):内部幂等
-  // (_controller 已存在则直接返回),启动时 resume 所有 active goal。失败非致命。
+  // (_controller 已存在则直接返回),启动遗留的目标由恢复弹窗确认。失败非致命。
   try {
     startGoalController({
       maker,
@@ -2476,13 +2473,6 @@ async function attemptStartSchedulerOnce(): Promise<void> {
   } catch (err) {
     console.error('[bootstrap-electron] startLearnHost failed (non-fatal):', err);
   }
-  if (getGoalTeardownGeneration() !== goalGenBefore) return;
-  // Unattended restart recovery: auto-continue tasks interrupted by app exit/crash
-  // (staggered when online, or parked in durable network-recovery waits when offline).
-  void runStartupInterruptedAutoResumeForActiveOwner().catch((err) => {
-    console.warn('[bootstrap-electron] startup interrupted auto-resume failed (non-fatal):', err);
-  });
-  void resumeStartupQueuedSessionsForCurrentOwner();
 }
 
 const _scheduleIpcRegistered = new WeakSet<object>();
@@ -3150,7 +3140,6 @@ async function teardownAuthAccountBoundary(reason: string): Promise<void> {
     // 等 relogin 后的 setSchedulerReady 喂入**新实例**(与 worker bug #1 的 relogin
     // 路径同构,这里关掉 teardown 路径的对偶窗口)。
     // 不 reject _pending — 让在途请求继续等下次 setSchedulerReady,30s 超时兜底。
-    cancelStartupQueuedSessionResumes();
     suspendUsageLimitWaits();
     cancelStartupInterruptedAutoResume();
     suspendNetworkRecoveryWaits();
@@ -8670,6 +8659,14 @@ const registerIpcHandlers = () => {
       });
       // Goal handlers also wait for account-host readiness when startup is still in flight.
       registerGoalHandlers();
+      setStartupGoalChoiceHandler(async (sid, status, selected, assertCurrent) => {
+        const controller = await waitForGoalController();
+        assertCurrent();
+        if (!controller) throw new Error('Goal recovery is still initializing.');
+        if (!selected) await controller.pauseGoal(sid);
+        else if (status === 'active') await controller.resumeOnOpen(sid, { waitForDispatch: true });
+        else await controller.resumeGoal(sid);
+      });
       // clear-context 清目标 / turn 收尾 idle 兜底续跑(setter 注入,null-safe)。
       setGoalClearObserver((sid) => {
         void getGoalController()?.clearGoal(sid);
@@ -11738,19 +11735,7 @@ app.on('ready', async () => {
   registerLegacyMigrationIpc();
   setToolProcessMediaRemoteReader(materializeSshRemoteMedia);
   setHistoryToolNameReader(getHistoryToolName);
-  setStartupAutoResumeSummaryReader(
-    // Host client mode has no startup auto-resume runner of its own; run() lives in the
-    // Desktop main process only, while the Host still exposes the manual interrupted-task
-    // candidates. Report 'disabled' so the renderer keeps that batch recovery dialog
-    // instead of silently dropping both automatic and manual recovery.
-    hostClientMode
-      ? async () => ({ mode: 'disabled', count: 0 })
-      : getStartupInterruptedAutoResumeSummary,
-  );
-  // Host client mode keeps every candidate in the dialog (no local auto-resume to defer to).
-  setStartupAutoResumeCoveredReader(hostClientMode ? null : listStartupAutoResumeCoveredSessionIds);
-  // Same boundary: only this process's runner continues interruptions, so only it may present
-  // them as "waiting to continue" instead of red.
+  setStartupAutoResumeSummaryReader(async () => ({ mode: 'disabled', count: 0 }));
   setHostAutoContinuePendingRegistry(hostClientMode ? null : startupAutoContinuePending);
   setProjectIconCacheResolver(hostClientMode ? null : projectIconCache);
   registerLocalDbIpc({
@@ -12717,7 +12702,6 @@ let schedulerQuit: Promise<void> | undefined;
 onQuit(
   'session-active-turn-freeze',
   () => {
-    cancelStartupQueuedSessionResumes();
     suspendUsageLimitWaits();
     cancelStartupInterruptedAutoResume();
     snapshotPendingAutoResumesForQuit();

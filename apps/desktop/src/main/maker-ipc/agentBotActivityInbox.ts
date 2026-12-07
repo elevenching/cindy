@@ -28,10 +28,11 @@ export async function readAgentBotActivityInbox(
   const updatedAt = sql<number>`max(${messages.createdAt})`;
   const running = sql<number>`max(case when ${state} in ('accepted', 'running') then 1 else 0 end)`;
   const settled = sql<number>`max(case when ${state} = 'completed' then ${messages.createdAt} else 0 end)`;
+  const paused = sql<number>`max(case when ${state} = 'interrupted' and json_extract(${meta}, '$.buddyParallel.pausedAtStartup') = 1 then ${messages.createdAt} else 0 end)`;
   const failed = sql<number>`max(case when ${state} in ('failed', 'interrupted') then ${messages.createdAt} else 0 end)`;
   const visibleInChat = and(eq(messages.sessionId, query.sessionId), eq(messages.role, 'user'),
     isNull(messages.rewindAt), bot.clearedAt === null ? undefined : gt(messages.createdAt, bot.clearedAt));
-  const rows = await db.select({ root, updatedAt, running, settled, failed }).from(messages)
+  const rows = await db.select({ root, updatedAt, running, settled, failed, paused }).from(messages)
     .where(and(visibleInChat, sql`json_extract(${meta}, '$.buddyParallel.surface') = 'agent-duplex'`,
       sql`typeof(${root}) = 'text' and length(${root}) between 1 and 256`,
       sql`${state} in ('running', 'completed', 'failed', 'interrupted')`, query.rootId ? eq(root, query.rootId) : undefined))
@@ -61,6 +62,7 @@ export async function readAgentBotActivityInbox(
     const state: AgentBotActivityItem['state'] =
       related.some(project => project.phase === 'waiting') || (lane && pending(lane.id)) ? 'waiting'
         : row.running || related.some(project => project.phase !== 'completed' && project.phase !== 'failed') ? 'running'
+        : row.paused > row.settled && row.paused >= row.failed ? 'waiting'
         : row.failed > row.settled || related.some(project => project.phase === 'failed') ? 'failed' : 'completed';
     return { rootId: row.root, title: lane?.title ?? extractPlainText(source?.content).replace(/\s+/g, ' ').trim().slice(0, 100),
       sessionId: lane?.id ?? null, updatedAt: row.updatedAt, state,

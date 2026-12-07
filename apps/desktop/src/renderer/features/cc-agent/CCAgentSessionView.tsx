@@ -7269,13 +7269,13 @@ function CCAgentSessionContent({
                 Retry 门控与恢复路径(同步登录态 / fork 剥离),此前的简化红条
                 一律显示重试会把用户带进同样的失败循环。onRetry 忽略 retryText
                 (typed token),发隐藏续跑指令;onCancel = dismiss 持久化。 */}
-            {showErrorTailBanner && (errorTailKind === 'interrupted' ? (
+            {showErrorTailBanner && (errorTailKind === 'interrupted' ? ((!window.electronAPI.localDb?.sessions?.startupWorkRecovery || window.electronAPI.hostClientMode || !!remoteDeviceId) && (
                 <InterruptedTurnBanner
                   onContinue={handleErrorTailContinue}
                   onDismiss={handleErrorTailDismiss}
                   style={{ width: '100%' }}
                 />
-              ) : (
+              )) : (
                 <ErrorTailErrorBanner
                   onReselectFailedModel={reselectFailedModel}
                   onChooseComputer={sharedTaskRecovery.askAgain}
@@ -7316,6 +7316,7 @@ function CCAgentSessionContent({
             {!readOnly &&
               !errorTailMsg &&
               interruptedFromSession &&
+              (!window.electronAPI.localDb?.sessions?.startupWorkRecovery || window.electronAPI.hostClientMode || !!remoteDeviceId) &&
               !recoveryPending &&
               !error &&
               !credentialSwitchWait &&

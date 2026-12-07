@@ -40,6 +40,7 @@ vi.mock('../../maker-ipc/register.js', () => ({
   isSessionInTurn: () => false,
   ensureGoalInputReady: async (id: string) => !host.goalInputBlocked(id),
   isGoalInputBlocked: host.goalInputBlocked,
+  mayRestoreDesktopStartupWork: () => true,
   stopActiveGoalTurnForClear: async () => {},
   resolveSessionRuntimeRoute: () => ({ providerId: host.row.providerId, modelId: host.row.model }),
   tryGoalModelGroupRecovery: vi.fn(async () => false),

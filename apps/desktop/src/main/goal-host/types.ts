@@ -187,6 +187,7 @@ export type GoalTurnEventObserver = (event: AgentEvent, phase?: 'segment' | 'set
 /** GoalController 注入依赖。 */
 export interface GoalControllerDeps {
   storage: GoalStorageLike;
+  canRestoreGoal?: (state: GoalState) => boolean;
   pendingHandoff?: Pick<ReturnType<typeof import('../maker-ipc/agentHandoffPending').createAgentHandoffPending>, 'peek' | 'consume'>;
   onIntervention?: (listener: (sessionId: string) => void) => () => void;
   /** Node Host owns command/route admission and supplies the locked Session. */

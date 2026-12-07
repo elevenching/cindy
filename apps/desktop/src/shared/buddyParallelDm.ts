@@ -9,6 +9,7 @@ export interface ParallelBuddyMeta {
   rootId: string;
   surface?: 'agent-duplex';
   inputIds?: string[];
+  startupContinuationId?: string;
   state: 'accepted' | 'running' | 'completed' | 'failed' | 'interrupted';
 }
 

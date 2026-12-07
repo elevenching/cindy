@@ -39,6 +39,7 @@ interface ActivityContext {
   conclusion?: string;
   evidence?: string;
   finishedReportAt?: number;
+  startupPaused?: boolean;
   assignmentInputId?: string;
   heldTerminal?: { inputId: string; senderSessionId: string; outputId?: string; outcome: 'completed' | 'failed' };
   assignmentSenderId?: string;
@@ -93,7 +94,7 @@ function toView(row: Row, pending: (sessionId: string) => boolean): BuddyActivit
   return {
     id: row.id.slice(BUDDY_ACTIVITY_ROW_PREFIX.length),
     title: row.objective,
-    phase: !row.completionDeliveredAt && row.childSessionId && pending(row.childSessionId) ? 'waiting'
+    phase: ctx.startupPaused ? 'waiting' : !row.completionDeliveredAt && row.childSessionId && pending(row.childSessionId) ? 'waiting'
       : ctx.checkpoint?.routeBlocked || ctx.checkpoint?.interrupted ? 'failed'
       : ctx.duplex && ctx.checkpoint && !ctx.checkpoint.settled ? 'reviewing'
       : ctx.phase === 'completed' && !row.completionDeliveredAt ? 'reviewing' : ctx.phase,
@@ -231,6 +232,7 @@ type ReceiptPorts = Pick<Ports, 'db' | 'assertCurrent' | 'notify' | 'pending' | 
   readInputReceipt?(sessionId: string, clientId: string): Promise<string | undefined>;
   scheduleDuplexReview?(id: string, revision: number): void;
   sendDuplexContinuation?(input: { parentSessionId: string; childSessionId: string; clientId: string; message: string }): Promise<SendResult>;
+  sendStartupContinuation?(input: { parent: string; child: string; clientId: string; message: string }): Promise<boolean>;
   readDuplexTerminal?(child: string, inputId: string): Promise<'completed' | 'failed' | undefined>;
   restoreDuplexGoals?(parent: string, source: string): Promise<{ rootId: string; inputIds: string[] } | undefined>;
   hasLiveCheckpoint?(sessionId: string, clientId: string, coordination: BotTaskCoordination): boolean;
@@ -285,7 +287,7 @@ function moveActivity(ports: ReceiptPorts, row: Row, ctx: ActivityContext, phase
 
 function commitContinuation(ports: ReceiptPorts, row: Row, context: ActivityContext, intent: NonNullable<ActivityContext['continuation']>) {
   return moveActivity(ports, row, {
-    ...context, continuation: undefined, heldTerminal: undefined, currentReply: undefined,
+    ...context, startupPaused: undefined, continuation: undefined, heldTerminal: undefined, currentReply: undefined,
     ...(context.duplex && { duplex: { ...context.duplex, assignments: [...new Set([
       ...(context.duplex.assignments ?? []), ...(context.assignmentInputId ? [context.assignmentInputId] : []), intent.inputId,
     ])].slice(-8) } }),
@@ -764,7 +766,7 @@ export function createBuddyActivityService() {
         || (ctx.workbenchUrl && ctx.workbenchUrl !== command.workbench_url))) {
         return fail('INVALID_ARGS', 'Only an exact link for this project’s Buildr workbench task can be attached.');
       }
-      const nextContext: ActivityContext = { ...ctx, reportHash, conclusion: command.conclusion, evidence: command.evidence,
+      const nextContext: ActivityContext = { ...ctx, startupPaused: undefined, reportHash, conclusion: command.conclusion, evidence: command.evidence,
         workbenchUrl: command.workbench_url ?? ctx.workbenchUrl };
       const progress = command.progress.replace(/\s+/g, ' ');
       if (command.phase === 'completed') {
@@ -960,7 +962,7 @@ export function createBuddyActivityService() {
                 AND coalesce(json_extract(${botDelegations.contextRefsJson}, '$.missingReceipt.actionDelivered'), 0) = 0)
               OR json_extract(${botDelegations.contextRefsJson}, '$.heldTerminal.inputId') IS NOT NULL
               OR json_extract(${botDelegations.contextRefsJson}, '$.continuation.inputId') IS NOT NULL
-              OR (json_extract(${botDelegations.contextRefsJson}, '$.duplex.rootId') IS NOT NULL AND ${botDelegations.status} = 'running'))`),
+              OR ${botDelegations.status} = 'running')`),
         )))
         .orderBy(botDelegations.id).limit(32);
       ports.assertCurrent();
@@ -974,10 +976,12 @@ export function createBuddyActivityService() {
           }
           if (pending?.childSessionId && pending.parentSessionId && pending.status === 'running') {
             const ctx = readContext(pending);
-            if (ctx.duplex && ctx.assignmentInputId && !ctx.continuation && !ctx.heldTerminal && !ports.pending(pending.childSessionId)) {
-              const outcome = await ports.readDuplexTerminal?.(pending.childSessionId, ctx.assignmentInputId);
-              if (outcome) await onTerminal({ sessionId: pending.childSessionId, inputId: ctx.assignmentInputId,
-                senderSessionId: ctx.assignmentSenderId ?? pending.parentSessionId, outcome, blocked: () => false }, ports);
+            const inputId = ctx.continuation?.inputId ?? ctx.assignmentInputId ?? `buddy-activity:dispatch:${id}`;
+            if (!ctx.heldTerminal && !ports.pending(pending.childSessionId)) {
+              const outcome = await ports.readDuplexTerminal?.(pending.childSessionId, inputId);
+              if (outcome) await onTerminal({ sessionId: pending.childSessionId, inputId,
+                senderSessionId: ctx.continuation?.senderSessionId ?? ctx.assignmentSenderId ?? pending.parentSessionId,
+                outcome, blocked: () => false }, ports);
             }
           }
           await reconcileExclusive(id, async () => {
@@ -1118,6 +1122,65 @@ export function createBuddyActivityService() {
     return true;
   }
 
+  async function readStartupProject(sessionId: string, ports: ReceiptPorts) {
+    const row = await childActivity(ports.db, sessionId);
+    ports.assertCurrent();
+    if (!row?.parentSessionId || row.childSessionId !== sessionId) return;
+    const ctx = readContext(row);
+    if (!await canonicalMatches(ports, row, row.parentSessionId)) return;
+    const rootId = ctx.duplex?.rootId ?? ctx.parallelReplyToClientId ?? activityKey(row);
+    const input = ctx.continuation?.inputId ?? ctx.assignmentInputId ?? `buddy-activity:dispatch:${activityKey(row)}`;
+    const terminal = ctx.phase === 'completed' || Boolean(ctx.checkpoint?.ready || ctx.heldTerminal)
+      || Boolean(await ports.readDuplexTerminal?.(sessionId, input));
+    const state = terminal ? undefined : await ports.readInputReceipt?.(sessionId, input);
+    return {
+      id: activityKey(row), revision: row.runSequence, rootId, parent: row.parentSessionId,
+      title: row.objective, progress: row.resultSummary, terminal, pending: state === 'pending',
+    };
+  }
+
+  async function decideStartupProject(
+    project: NonNullable<Awaited<ReturnType<typeof readStartupProject>>>,
+    continueWork: boolean, ports: ReceiptPorts, message: string,
+  ): Promise<boolean> {
+    return true === await reconcileExclusive(project.id, async () => {
+      const row = await readById(ports.db, project.id);
+      ports.assertCurrent();
+      if (!row?.childSessionId || row.runSequence !== project.revision
+        || !await canonicalMatches(ports, row, project.parent)) return false;
+      const ctx = readContext(row);
+      const inputId = ctx.continuation?.inputId ?? ctx.assignmentInputId ?? `buddy-activity:dispatch:${project.id}`;
+      if (ctx.phase === 'completed' || ctx.checkpoint?.ready || ctx.heldTerminal
+        || await ports.readDuplexTerminal?.(row.childSessionId, inputId)) return false;
+      if (!continueWork || project.pending) {
+        await updateActivity(ports, row, {
+          status: continueWork ? 'running' : 'waiting',
+          contextRefsJson: JSON.stringify({ ...ctx, startupPaused: continueWork ? undefined : true }),
+        });
+        return true;
+      }
+      if (!ports.sendStartupContinuation) return false;
+      const intent = ctx.continuation ?? {
+        inputId: `buddy-activity:continue:${project.id}:${row.runSequence}`, senderSessionId: project.parent,
+      };
+      const state = await ports.readInputReceipt?.(row.childSessionId, intent.inputId);
+      if (state === 'pending' || state === 'accepted') {
+        await commitContinuation(ports, row, ctx, intent);
+        return true;
+      }
+      if (state === 'removed') return false;
+      const pending = { ...ctx, continuation: intent };
+      const reserved = await updateActivity(ports, row, { contextRefsJson: JSON.stringify(pending) }, false);
+      const sent = await ports.sendStartupContinuation({
+        parent: project.parent, child: row.childSessionId, clientId: intent.inputId,
+        message: assignmentMessage(message, project.id, ctx.kind),
+      });
+      if (!sent) return false;
+      await commitContinuation(ports, reserved, pending, intent);
+      return true;
+    });
+  }
+
   async function settleDuplexReview(review: DuplexProjectReview, decision: DuplexProjectDecision, ports: ReceiptPorts, stillCurrent?: () => Promise<boolean>) {
     return reconcileExclusive(review.id, async () => {
       const current = await readDuplexReview(review.id, review.revision, ports);
@@ -1193,7 +1256,7 @@ export function createBuddyActivityService() {
   }
 
   return { run, takeCurrentReply, onTerminal, recoverDelivery, blockCheckpointDispatch, releaseHeldTerminal,
-    readDuplexReview, settleDuplexReview, appendDuplexGoals, listDuplexProjects };
+    readDuplexReview, settleDuplexReview, appendDuplexGoals, listDuplexProjects, readStartupProject, decideStartupProject };
 }
 
 function canSubmitVerification(context: ActivityContext, report: Report): boolean {

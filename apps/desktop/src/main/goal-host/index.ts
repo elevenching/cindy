@@ -18,6 +18,7 @@ import { providerRoutingForModel } from '../maker-host/provider-route.js';
 import { createLogger } from '../logger.js';
 import {
   hasRestoredCodexQuota,
+  mayRestoreDesktopStartupWork,
   probeWaitingHostConnectivity,
   readLocalSubscriptionTaskUsageLimit,
   acquirePendingAgentSwitchForDirectSend,
@@ -77,6 +78,7 @@ export function startGoalController(deps: StartGoalControllerDeps): GoalControll
   const storage = new GoalStorage(deps.getDb);
   const controller = new GoalController({
     storage,
+    canRestoreGoal: state => mayRestoreDesktopStartupWork(state.sessionId, state.updatedAt),
     pendingHandoff: agentHandoffPending,
     onIntervention: onUiSessionIntervention,
     // 插件引擎任务同样能设目标(2026-11-25)：每轮按与用户发送相同的路径交给它自己的引擎。

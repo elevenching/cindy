@@ -5774,6 +5774,8 @@ interface ElectronAPI {
         { sessionId: string; interruptedAt: number; activity: string | null }[]
       >;
       /** 启动期无人值守中断任务自动恢复摘要，供轻量提示消费。 */
+      startupWorkRecovery?: () => Promise<import('../shared/startupWorkRecovery').StartupWorkBatch>;
+      decideStartupWorkRecovery?: (batchId: string, selected: string[]) => Promise<string[]>;
       startupAutoResumeSummary?: () => Promise<{
         mode: 'resumed' | 'waiting-network' | 'disabled' | 'none';
         count: number;
