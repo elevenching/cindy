@@ -9,7 +9,7 @@ export default {
   name: 'teammate-glance',
   entry: './glance-fixture.tsx',
   viewport: { width: 1040, height: 760 },
-  real: 'BotSessionContentHeader, BotGlancePopover (computers, tasks, outputs), Radix popover/menu, theme and translations',
+  real: 'BotSessionContentHeader, BotGlancePopover (computers, Agent Bot activities, tasks, outputs), Radix popover/menu, theme and translations',
   notCovered:
     'Stored background-task data, cloud companion home switching, remote teammates over device-link, opening files',
   stubs: {
@@ -37,6 +37,7 @@ export default {
     default: { about: 'Cindy on several computers, finished deliverables' },
     new: { about: 'Empty teammate: only Computers; no outputs' },
     activity: { about: 'Attributed recent tasks, unread result and true PR title' },
+    'agent-duplex': { about: 'Agent Bot waiting badge, activity rows, earlier activities and deduplicated recent tasks' },
     'header-icons': { about: 'Complete local private-chat action row: colours, pointer and keyboard states' },
     'header-remote': { about: 'Shared remote private-chat header retains its two permitted actions' },
     'header-no-session': { about: 'Private chat without a main session keeps settings and group entry' },
@@ -111,6 +112,20 @@ export default {
     await button.click();
     const popover = page.getByTestId('bot-glance-popover');
     await popover.waitFor();
+    if (ui.case === 'agent-duplex') {
+      await popover.getByText('确认客户反馈的分类').waitFor();
+      assert.equal(await button.locator('[data-agent-activity-badge="waiting"]').textContent(), '2');
+      assert.deepEqual(await popover.locator('[data-agent-activity-state]').evaluateAll(nodes =>
+        nodes.map(node => node.getAttribute('data-agent-activity-state'))),
+        ['waiting', 'running', 'completed', 'completed', 'completed']);
+      assert.equal(await popover.getByText('整理项目反馈', { exact: true }).count(), 0);
+      assert.equal(await popover.getByText('完善手机任务入口', { exact: true }).count(), 1);
+      await ui.capture('agent-activities', { locator: popover });
+      await popover.getByRole('button', { name: await ui.t('bots.duplex.earlierActivities') }).click();
+      await popover.getByText('梳理上周待办').waitFor();
+      await ui.capture('earlier-activities', { locator: popover });
+      return;
+    }
     if (ui.case !== 'new') {
       const unread = page.getByTestId('bot-glance-computer').getByLabel(await ui.t('bots.devicePicker.unread'));
       assert.equal(await unread.count(), 1, 'remote computer exposes one unread indicator');

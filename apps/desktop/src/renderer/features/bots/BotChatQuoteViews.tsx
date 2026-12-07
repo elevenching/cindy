@@ -2,11 +2,13 @@
  * 伙伴私聊的引用块（docs/product-rules/cindy-bots-runtime.md「私聊引用回复」「回复对应的消息」），
  * 与群聊引用回复同一组件：用户消息里的引用、伙伴回复上方「回复对应的消息」、输入框上方等待发出的引用。
  */
+import { useTranslation } from 'react-i18next';
 import type { ChatMessage } from '@/lib/makerChatStore';
 import type { ChatReplyQuote } from '../../../shared/chatReplyQuote';
 import { BotGroupQuoteBlock, BotGroupQuotePreview } from './BotGroupQuote';
 import type { BotChatQuoteValue } from './botChatQuoteContext';
-import { botReplyQuoteDisplay, botReplyQuoteFor, setPendingBotReplyQuote } from './botDmQuote';
+import { botReplyQuoteDisplay, botReplyQuoteFor, quotedBotActivityRoot, setPendingBotReplyQuote, type PendingBotReplyQuote } from './botDmQuote';
+import { useAgentBotActivities } from './useAgentBotActivities';
 
 /** The quote an owner message carries, above its text; clicking goes to the original. */
 export function BotChatQuoteInBubble({ quote, context, align = 'right' }: {
@@ -64,14 +66,31 @@ export function BotChatReplyTarget({ message, context, agentBotReplySourceIds }:
 }
 
 /** The quote waiting above the composer; removing it keeps whatever was typed. */
-export function BotChatQuoteComposerPreview({ composerKey, quote, getMessage, names }: {
+export function BotChatQuoteComposerPreview({ composerKey, quote, getMessage, names, agentBot, supplementing }: {
   composerKey: string;
-  quote: ChatReplyQuote;
+  quote: PendingBotReplyQuote;
   getMessage: (clientId: string) => ChatMessage | undefined;
   names: BotChatQuoteValue['names'];
+  agentBot?: { botId: string; sessionId: string };
+  supplementing?: boolean;
 }) {
+  const { t } = useTranslation();
+  const rootId = agentBot && !quote.detachActivity && !supplementing ? quotedBotActivityRoot(quote, getMessage) : undefined;
+  const { rows } = useAgentBotActivities(agentBot?.botId ?? '', agentBot?.sessionId ?? '', rootId, Boolean(rootId));
+  const activity = rootId ? rows?.find(row => row.rootId === rootId && row.canSupplement) : undefined;
   return (
     <div className="px-3 py-2">
+      {activity && (
+        <div className="mb-1 flex min-w-0 flex-wrap items-center gap-x-2 text-12 text-[var(--text-secondary)]">
+          <span className="min-w-0 truncate" title={activity.title}>
+            {t('bots.duplex.quoteAppendsTo', { title: activity.title || t('bots.activity.title') })}
+          </span>
+          <button type="button" className="shrink-0 rounded px-1.5 py-0.5 underline hover:bg-[var(--surface-hover)]"
+            onClick={() => setPendingBotReplyQuote(composerKey, { ...quote, detachActivity: true })}>
+            {t('bots.duplex.detachActivity')}
+          </button>
+        </div>
+      )}
       <BotGroupQuotePreview display={botReplyQuoteDisplay(quote, getMessage(quote.clientId), names)}
         onRemove={() => setPendingBotReplyQuote(composerKey, null)} />
     </div>

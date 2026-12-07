@@ -100,10 +100,16 @@ describe('Agent Bot private timeline', () => {
       if (rootId !== 'older-root') throw new Error('Unknown activity');
       return { goal: 'Original goal' };
     };
+    const resolveQuote = vi.fn(async () => ({ id: 'quoted-root', goal: 'Quoted goal' }));
+    h.port.resolveQuotedActivity = resolveQuote;
     const first = h.stage('follow-up');
     const publication = h.expectPublication('follow-up');
-    await h.duplex.submit({ clientId: 'follow-up', text: 'New requirement', activityRootId: 'older-root' }, h.port);
-    expect((await first.started).rootId).toBe('older-root');
+    await h.duplex.submit({ clientId: 'follow-up', text: 'New requirement', activityRootId: 'older-root',
+      replyToClientId: 'quoted-reply', detachActivity: true }, h.port);
+    expect(await first.started).toMatchObject({
+      rootId: 'older-root', inputs: [{ replyToClientId: 'quoted-reply' }],
+    });
+    expect(resolveQuote).not.toHaveBeenCalled();
     expect(h.routeLog).toEqual([]);
     first.finish('New answer');
     expect(await publication).toBe('New answer');
@@ -293,9 +299,9 @@ it('asks the last turn to cover every earlier unpublished request', () => {
   expect(agentBotMergedReplyInstruction([inputs[1]!], 'b')).toBe('');
 });
 
-it('hydrates an evicted quoted activity into classifier candidates and avoids overwriting conclusion when publish returns false', async () => {
+it('rehydrates and appends to an evicted quoted activity without asking the classifier', async () => {
   const h = harness(new Map());
-  const decided: Array<{ id: string; summaries: readonly unknown[]; quoted?: string }> = [];
+  const decide = vi.fn(async () => question);
   h.port.resolveQuotedActivity = async input => input.replyToClientId === 'older-reply'
     ? {
       id: 'older-root',
@@ -305,13 +311,7 @@ it('hydrates an evicted quoted activity into classifier candidates and avoids ov
       projects: [{ id: 'proj-old', title: 'Old project', state: 'completed' }],
     }
     : undefined;
-  h.port.decide = async (input, activities, _signal, quotedActivityId) => {
-    decided.push({ id: input.clientId, summaries: activities, quoted: quotedActivityId });
-    if (input.clientId === 'followup-quoted' || input.clientId === 'suppressed-turn' || input.clientId === 'after-suppressed') {
-      return append('older-root');
-    }
-    return question;
-  };
+  h.port.decide = decide;
   let suppressPublish = false;
   const basePublish = h.port.publish;
   h.port.publish = async (root, inputs, text) => {
@@ -326,6 +326,7 @@ it('hydrates an evicted quoted activity into classifier candidates and avoids ov
     await h.send(id);
     await pub;
   }
+  decide.mockClear();
 
   const stageFollowUp = h.stage('followup-quoted');
   const pubFollowUp = h.expectPublication('followup-quoted');
@@ -334,17 +335,10 @@ it('hydrates an evicted quoted activity into classifier candidates and avoids ov
     text: 'Check one more thing on the older task',
     replyToClientId: 'older-reply',
   }, h.port);
-  expect((await stageFollowUp.started).rootId).toBe('older-root');
+  expect(await stageFollowUp.started).toMatchObject({ rootId: 'older-root', conclusion: 'Initial conclusion',
+    inputs: [{ replyToClientId: 'older-reply' }] });
   stageFollowUp.finish('Follow-up answer');
   await pubFollowUp;
-
-  const firstDecision = decided.find(entry => entry.id === 'followup-quoted')!;
-  expect(firstDecision.quoted).toBe('older-root');
-  expect((firstDecision.summaries as Array<{ id: string; status?: string; projects?: unknown[] }>).find(s => s.id === 'older-root')).toMatchObject({
-    id: 'older-root',
-    status: 'settled',
-    projects: [{ id: 'proj-old', title: 'Old project', state: 'completed' }],
-  });
 
   suppressPublish = true;
   const suppressedStage = h.stage('suppressed-turn');
@@ -366,10 +360,25 @@ it('hydrates an evicted quoted activity into classifier candidates and avoids ov
     text: 'Inspect status again',
     replyToClientId: 'older-reply',
   }, h.port);
-  await afterStage.started;
+  expect(await afterStage.started).toMatchObject({ rootId: 'older-root', conclusion: 'Follow-up answer' });
   afterStage.finish('Still older');
   await afterPub;
-  const laterDecision = decided.find(entry => entry.id === 'after-suppressed')!;
-  expect((laterDecision.summaries as Array<{ id: string; conclusion?: string }>).find(s => s.id === 'older-root')?.conclusion).toBe('Follow-up answer');
+  expect(decide).not.toHaveBeenCalled();
+  h.duplex.abortAll();
+});
+
+it.each([true, undefined])('uses automatic routing for detached or unbound quotes (detachActivity=%s)', async detachActivity => {
+  const h = harness(new Map([['follow-up', question]]));
+  const resolveQuote = vi.fn(async () => detachActivity ? { id: 'original-root', goal: 'Previous goal' } : undefined);
+  h.port.resolveQuotedActivity = resolveQuote;
+  const turn = h.stage('follow-up');
+  const publication = h.expectPublication('follow-up');
+  const replyToClientId = detachActivity ? 'duplex-reply' : 'legacy-reply';
+  await h.duplex.submit({ clientId: 'follow-up', text: 'A different question', replyToClientId, detachActivity }, h.port);
+  expect(await turn.started).toMatchObject({ rootId: 'follow-up', inputs: [{ replyToClientId }] });
+  expect(h.routeLog).toEqual(['follow-up']);
+  expect(resolveQuote).toHaveBeenCalledTimes(detachActivity ? 0 : 1);
+  turn.finish('New answer');
+  await publication;
   h.duplex.abortAll();
 });

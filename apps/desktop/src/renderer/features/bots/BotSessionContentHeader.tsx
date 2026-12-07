@@ -52,7 +52,7 @@ function useOpenBotSettings() {
   };
 }
 
-function BotSessionActions({ bot }: { bot: BotChatIdentity }) {
+function BotSessionActions({ bot, activitiesUnavailable }: { bot: BotChatIdentity; activitiesUnavailable?: boolean }) {
   const { t } = useTranslation();
   const openSettings = useOpenBotSettings();
   const cloud = useCompanionCloud();
@@ -64,7 +64,7 @@ function BotSessionActions({ bot }: { bot: BotChatIdentity }) {
   return (
     <div className="ml-auto flex shrink-0 items-center gap-1 text-[hsl(var(--titlebar-icon))]">
       {bot.canonicalChat && !bot.deviceId ? <BotAddToGroupMenu botId={bot.id} /> : null}
-      {bot.sessionId ? <BotGlanceButton bot={bot} cloudHome={homeKnown} /> : null}
+      {bot.sessionId ? <BotGlanceButton bot={bot} cloudHome={homeKnown} activitiesUnavailable={activitiesUnavailable} /> : null}
       <ChromeIconButton
         tooltip={t('bots.settings')}
         onClick={openSettings}
@@ -80,7 +80,9 @@ function BotSessionActions({ bot }: { bot: BotChatIdentity }) {
   );
 }
 
-export function BotSessionContentHeader({ bot, showActions = true }: { bot: BotChatIdentity; showActions?: boolean }) {
+export function BotSessionContentHeader({ bot, showActions = true, activitiesUnavailable }: {
+  bot: BotChatIdentity; showActions?: boolean; activitiesUnavailable?: boolean;
+}) {
   const { t } = useTranslation();
   const openSettings = useOpenBotSettings();
   return (
@@ -100,7 +102,7 @@ export function BotSessionContentHeader({ bot, showActions = true }: { bot: BotC
         <BotAvatar bot={bot} size="xs" />
         <span className="min-w-0 truncate">{bot.name}</span>
       </button>
-      {showActions && <BotSessionActions bot={bot} />}
+      {showActions && <BotSessionActions bot={bot} activitiesUnavailable={activitiesUnavailable} />}
     </div>
   );
 }
@@ -110,12 +112,15 @@ export function BotSessionContentHeader({ bot, showActions = true }: { bot: BotC
  * mounting registers, unmounting clears, and only the route-owning chat instance
  * renders it. On Windows this wrapper also renders the actions in the chat body.
  */
-export function BotSessionContentHeaderRegistration(props: { bot: BotChatIdentity }) {
-  const { bot } = props;
+export function BotSessionContentHeaderRegistration({ bot, activitiesUnavailable }: {
+  bot: BotChatIdentity; activitiesUnavailable?: boolean;
+}) {
   const actionsInContent = window.electronAPI?.platform === 'win32';
   useRegisterContentHeader(useMemo(
-    () => <BotSessionContentHeader bot={bot} showActions={!actionsInContent} />,
-    [bot, actionsInContent],
+    () => <BotSessionContentHeader bot={bot} showActions={!actionsInContent} activitiesUnavailable={activitiesUnavailable} />,
+    [bot, actionsInContent, activitiesUnavailable],
   ));
-  return actionsInContent ? <BotChatContentActions><BotSessionActions bot={bot} /></BotChatContentActions> : null;
+  return actionsInContent ? <BotChatContentActions>
+    <BotSessionActions bot={bot} activitiesUnavailable={activitiesUnavailable} />
+  </BotChatContentActions> : null;
 }

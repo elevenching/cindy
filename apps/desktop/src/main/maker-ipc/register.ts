@@ -18227,7 +18227,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           if (!row.id || !meta || covered.has(row.id) || !startupInputs?.has(row.id)) return [];
           const body = readAgentBotInputBody(row.content);
           return [{ input: { clientId: row.id, text: extractPlainText(row.content), replyToClientId: body.replyQuote?.clientId,
-            activityRootId: body.activityRootId,
+            activityRootId: body.activityRootId, detachActivity: body.detachActivity === true,
             attachmentNames: body.duplexAttachments?.map(file => file.name) },
             ...(meta.state === 'running' && { rootId: meta.rootId }) }];
         });
@@ -18296,10 +18296,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const previous = await visibleMessage(input.clientId);
         assertAdmissionCurrent?.();
         if (previous) {
+          const body = readAgentBotInputBody(previous.content);
           if (previous.role !== 'user' || readParallelBuddyMeta(previous.agentMeta)?.surface !== 'agent-duplex'
             || extractPlainText(previous.content) !== input.text || previous.quoteId !== (input.replyToClientId ?? null)
-            || readAgentBotInputBody(previous.content).activityRootId !== input.activityRootId
-            || readAgentBotInputBody(previous.content).duplexAttachmentIdentity !== inputIdentity) {
+            || body.activityRootId !== input.activityRootId
+            || (body.detachActivity === true) !== (input.detachActivity === true)
+            || body.duplexAttachmentIdentity !== inputIdentity) {
             throwIpcError('PRECONDITION_FAILED', 'That message identity is already in use.');
           }
           return 'duplicate';
@@ -18325,6 +18327,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const receipt = await createDbMessage(sessionId, {
           clientId: input.clientId, role: 'user', createdAt: sourceCreatedAt,
           content: { text: input.text, ...agentBotAttachmentBody(files, inputIdentity),
+            ...(input.detachActivity && { detachActivity: true }),
             ...(input.activityRootId && { activityRootId: input.activityRootId }), ...(quote && input.replyToClientId ? {
             replyQuote: { clientId: input.replyToClientId, role: quote.role,
               excerpt: (extractPlainText(quote.content) || agentBotAttachmentSummary(quote.content)).slice(0, 480) },
@@ -18356,11 +18359,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         }, signal);
         await assertCurrent();
       },
-      decide: async (input, activities, signal, quotedActivityId) => {
+      decide: async (input, activities, signal) => {
         const quote = input.replyToClientId ? await visibleMessage(input.replyToClientId) : undefined;
         const quoteBinding = readParallelBuddyMeta(quote?.agentMeta)
           ?? (quote?.replyId ? readParallelBuddyMeta((await visibleMessage(quote.replyId))?.agentMeta) : undefined);
-        const resolvedQuotedId = quotedActivityId ?? (quoteBinding?.surface === 'agent-duplex' ? quoteBinding.rootId : undefined);
+        const resolvedQuotedId = !input.detachActivity && quoteBinding?.surface === 'agent-duplex' ? quoteBinding.rootId : undefined;
         const projects = await buddyActivities.listDuplexProjects(sessionId, buddyReceiptPorts(owner));
         const projectsByRoot = new Map<string, typeof projects>();
         for (const project of projects) {
@@ -18845,6 +18848,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (!input || typeof input.clientId !== 'string' || !/^buddy-parallel:[a-f0-9-]{36}$/.test(input.clientId) ||
       typeof input.text !== 'string' || input.text.length > 32_000 ||
       (input.replyToClientId !== undefined && (typeof input.replyToClientId !== 'string' || input.replyToClientId.length > 1024)) ||
+      (input.detachActivity !== undefined && (typeof input.detachActivity !== 'boolean' || (input.detachActivity && !input.replyToClientId))) ||
       (input.activityRootId !== undefined && (typeof input.activityRootId !== 'string' || !/^\S{1,256}$/.test(input.activityRootId)))) {
       throwIpcError('INVALID_PARAMS', 'Invalid parallel buddy input.');
     }
@@ -18856,7 +18860,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     }
     if (!input.text.trim() && !files.length) throwIpcError('INVALID_PARAMS', 'Empty parallel buddy input.');
     await submitBuddyParallelInput(sessionId, { clientId: input.clientId, text: input.text, replyToClientId: input.replyToClientId,
-      activityRootId: input.activityRootId }, undefined, false, undefined, undefined, files);
+      activityRootId: input.activityRootId, detachActivity: input.detachActivity }, undefined, false, undefined, undefined, files);
   });
 
   setVoiceTaskDispatch(dispatchBotSessionMessage);

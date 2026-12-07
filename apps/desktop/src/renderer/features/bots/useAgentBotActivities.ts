@@ -70,5 +70,5 @@ export function useAgentBotActivities(botId: string, sessionId: string, rootId?:
       window.removeEventListener('focus', schedule);
     };
   }, [botId, enabled, key, owner, retry, rootId, sessionId, visible]);
-  return { ...(snapshot?.key === key ? snapshot : {}), retry: () => setRetry(value => value + 1) };
+  return { ...(snapshot?.key === key && enabled ? snapshot : {}), key, retry: () => setRetry(value => value + 1) };
 }

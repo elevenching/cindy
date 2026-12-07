@@ -8,7 +8,7 @@ import { forwardedRequestDisplayText } from '@cindy/maker-shared/message-source'
 
 import { isFeishuIm, resolveUserDisplayText } from '@/components/chat/userMessageDisplayText';
 import type { ChatMessage } from '@/lib/makerChatStore';
-import { clearDraft, getDraft, saveDraft, subscribeDraftContent } from '@/lib/composerDraftStore';
+import { clearDraft, getDraft, saveDraft, subscribeDraftContent, type ComposerDraft } from '@/lib/composerDraftStore';
 import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import type { BotGroupQuoteDisplay } from '../../../shared/botGroupChat';
 import { chatReplyQuoteExcerpt, type ChatReplyQuote } from '../../../shared/chatReplyQuote';
@@ -16,14 +16,15 @@ import { chatReplyQuoteExcerpt, type ChatReplyQuote } from '../../../shared/chat
 // The quote has an independent lifetime: the text editor can clear its
 // optimistic snapshot before the accepted reply consumes this reference.
 const quoteDraftKey = (composerKey: string) => `${composerKey}:bot-reply-quote`;
+export type PendingBotReplyQuote = NonNullable<ComposerDraft['botReplyQuote']>;
 
-export function setPendingBotReplyQuote(composerKey: string, quote: ChatReplyQuote | null): void {
+export function setPendingBotReplyQuote(composerKey: string, quote: PendingBotReplyQuote | null): void {
   const key = quoteDraftKey(composerKey);
   if (quote) saveDraft(key, { text: null, attachments: [], botReplyQuote: quote });
   else if (getDraft(key)) clearDraft(key);
 }
 
-export function getPendingBotReplyQuote(composerKey: string | null | undefined): ChatReplyQuote | null {
+export function getPendingBotReplyQuote(composerKey: string | null | undefined): PendingBotReplyQuote | null {
   return composerKey ? getDraft(quoteDraftKey(composerKey))?.botReplyQuote ?? null : null;
 }
 
@@ -32,11 +33,18 @@ export function clearSentBotReplyQuote(composerKey: string, sent: ChatReplyQuote
   if (getPendingBotReplyQuote(composerKey) === sent) setPendingBotReplyQuote(composerKey, null);
 }
 
-export function usePendingBotReplyQuote(composerKey: string | null | undefined): ChatReplyQuote | null {
+export function usePendingBotReplyQuote(composerKey: string | null | undefined): PendingBotReplyQuote | null {
   const { dataOwnerId } = getDataOwnerGeneration();
   const subscribe = useCallback((listener: () => void) =>
     composerKey ? subscribeDraftContent(quoteDraftKey(composerKey), listener) : () => {}, [composerKey, dataOwnerId]);
   return useSyncExternalStore(subscribe, () => getPendingBotReplyQuote(composerKey), () => null);
+}
+
+export function quotedBotActivityRoot(quote: PendingBotReplyQuote, getMessage: (id: string) => ChatMessage | undefined) {
+  const message = getMessage(quote.clientId);
+  const binding = message?.buddyParallel
+    ?? (message?.replyToClientId ? getMessage(message.replyToClientId)?.buddyParallel : undefined);
+  return binding?.surface === 'agent-duplex' ? binding.rootId : quote.activityRootId;
 }
 
 type QuotableMessage = Pick<ChatMessage, 'clientId' | 'role' | 'content' | 'images' | 'files' | 'automationOrigin' | 'hookSource'>;

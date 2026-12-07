@@ -5,6 +5,7 @@ export interface ParallelBuddyInput {
   text: string;
   replyToClientId?: string;
   activityRootId?: string;
+  detachActivity?: boolean;
   /** Persisted attachment names are sufficient for the zero-tool discriminator. */
   attachmentNames?: string[];
 }

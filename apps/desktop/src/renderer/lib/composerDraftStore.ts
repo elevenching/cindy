@@ -91,7 +91,7 @@ export interface ComposerDraft {
   quotes?: ChatQuote[];
   /** Unsent group reply reference, scoped to the same owner/group as this draft. */
   botGroupQuote?: BotGroupQuoteView;
-  botReplyQuote?: ChatReplyQuote;
+  botReplyQuote?: ChatReplyQuote & { activityRootId?: string; detachActivity?: boolean };
   botGroupMentions?: BotGroupTrackedMention[];
   /**
    * 内置浏览器页面评论(browser-comment-chip):待随下一条消息发送的评论列表,

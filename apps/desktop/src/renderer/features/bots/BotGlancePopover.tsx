@@ -2,7 +2,7 @@
  * Task attention and PR state are read-only projections of the ordinary task list stores.
  */
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
-import { Check, ChevronDown, LayoutGrid, Monitor, MessageCircle, GitPullRequest } from 'lucide-react';
+import { Check, ChevronDown, LayoutGrid, ListTree, Monitor, MessageCircle, GitPullRequest } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { isCloudDeviceId } from '@cindy/device-link';
@@ -35,6 +35,9 @@ import { resolveSessionRoute } from '@/lib/orcaSessionIdentity';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import { shouldShowOpenPathError } from '../../../shared/openPathResult';
+import type { AgentBotActivityItem } from '../../../shared/agentBotActivities';
+import { agentBotActivityPhase, openActivity, useEarlierAgentBotActivities } from './AgentBotActivityWorkspace';
+import { setAgentBotActivityTarget } from './agentBotActivityTarget';
 import { BotAvatar } from './BotAvatar';
 import { isBotKnownOffline } from './BotConnectionStatus';
 import { HomeSwitchConfirm, useCompanionHomeSwitch, type HomeSwitch } from './BotHomeComputerSetting';
@@ -46,6 +49,7 @@ import { cloudRemoteBots, withoutCloudCompanions, withoutShadowedBots } from './
 import { useCompanionCloud } from './companionCloudStore';
 import { cindyDeviceKey, cindyDeviceOptions, isCindyDeviceBot, taskCreatorFilterKey } from './cindyDeviceRoster';
 import { useRemoteBots, useRemoteCindyIds } from './useRemoteBots';
+import { useAgentBotActivities } from './useAgentBotActivities';
 
 /** 每块先列几条，其余收进「显示更多」。 */
 const TASK_PREVIEW = 5;
@@ -407,7 +411,9 @@ function subscribeGlanceTaskActivity(notify: () => void): () => void {
 }
 
 // ---------------------------------------------------------------- 近期任务与 PR。
-function Activity({ bot, onClose }: { bot: BotChatIdentity; onClose(): void }) {
+function Activity({ bot, onClose, activityProjectIds }: {
+  bot: BotChatIdentity; onClose(): void; activityProjectIds?: ReadonlySet<string>;
+}) {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const { sessions: local } = useCCSessions({ includeArchived: 'active' });
@@ -470,10 +476,13 @@ function Activity({ bot, onClose }: { bot: BotChatIdentity; onClose(): void }) {
       const isRunning = runningFlags[index] === '1';
       (isRunning ? running : other).push({ task, isRunning });
     }
-    return [...running, ...other].slice(0, TASK_LIMIT);
+    return [...running, ...other];
   }, [tasks, runningFlags]);
+  const visibleTasks = recentTasks
+    .filter(({ task }) => task.deviceLinkDeviceId || !activityProjectIds?.has(task.id))
+    .slice(0, TASK_LIMIT);
   // Visual promotion within the existing set must not re-register PR consumers.
-  const prTargetKey = JSON.stringify(recentTasks.map(({ task }) => [task.id, task.deviceLinkDeviceId ?? null]).sort());
+  const prTargetKey = JSON.stringify(recentTasks.slice(0, TASK_LIMIT).map(({ task }) => [task.id, task.deviceLinkDeviceId ?? null]).sort());
   const prTargets = useMemo(() => JSON.parse(prTargetKey) as [string, string | null][], [prTargetKey]);
   const ids = useMemo(() => prTargets.map(([id]) => id), [prTargets]);
   const { registerPrConsumer } = usePrActions();
@@ -507,10 +516,10 @@ function Activity({ bot, onClose }: { bot: BotChatIdentity; onClose(): void }) {
     }
   };
   return <>
-    {recentTasks.length > 0 ? <Section label={t('bots.glance.recentTasks')}>
-      {(allTasks ? recentTasks : recentTasks.slice(0, TASK_PREVIEW)).map(({ task, isRunning }) =>
+    {visibleTasks.length > 0 ? <Section label={t('bots.glance.recentTasks')}>
+      {(allTasks ? visibleTasks : visibleTasks.slice(0, TASK_PREVIEW)).map(({ task, isRunning }) =>
         <RecentTask key={`task:${task.deviceLinkDeviceId ?? ''}:${task.id}`} task={task} isRunning={isRunning} onOpen={() => void openTask(task)} />)}
-      {recentTasks.length > TASK_PREVIEW ? <FoldRow indent open={allTasks} onClick={toggleTasks} label={t(allTasks ? 'bots.glance.showLess' : 'bots.glance.showMore')} /> : null}
+      {visibleTasks.length > TASK_PREVIEW ? <FoldRow indent open={allTasks} onClick={toggleTasks} label={t(allTasks ? 'bots.glance.showLess' : 'bots.glance.showMore')} /> : null}
     </Section> : null}
     {archivedTasks.length > 0 ? <div className="border-t border-[var(--border-default)] px-2 py-1.5">
       <FoldRow indent={false} open={showHistory} onClick={toggleHistory} label={t('bots.historyTitle')} />
@@ -566,16 +575,88 @@ function PrOutput({ pr }: { pr: SessionPrRef }) {
   );
 }
 
+function AgentBotGlanceActivities({ bot, sessionId, rows, failed, retry, onClose, onSupplement }: {
+  bot: BotChatIdentity;
+  sessionId: string;
+  rows?: AgentBotActivityItem[];
+  failed?: boolean;
+  retry(): void;
+  onClose(): void;
+  onSupplement(item: AgentBotActivityItem, title: string): void;
+}) {
+  const { t } = useTranslation();
+  const [expanded, toggleExpanded] = useToggle();
+  const { recent, earlier, canLoad, loading, loadOlder } = useEarlierAgentBotActivities(sessionId, rows ?? []);
+  const active = rows?.filter(row => row.state === 'waiting' || row.state === 'running')
+    .sort((a, b) => Number(b.state === 'waiting') - Number(a.state === 'waiting')) ?? [];
+  const projectIds = new Set([...active, ...recent, ...earlier].flatMap(row =>
+    row.projects.flatMap(project => project.sessionId ? [project.sessionId] : [])));
+  const renderActivity = (item: AgentBotActivityItem) => {
+    const title = item.title || t('bots.activity.title');
+    return (
+      <div key={item.rootId} className="flex min-w-0 items-center" data-agent-activity-state={item.state}>
+        <div className="min-w-0 flex-1">
+          <Row
+            icon={<ListTree size={16} aria-hidden />}
+            title={title}
+            meta={t(`bots.activity.phase.${agentBotActivityPhase[item.state]}`)}
+            inlineMeta
+            onClick={() => {
+              onClose();
+              void openActivity({ botId: bot.id, sessionId }, item.rootId, title)
+                .catch(() => toast.error(t('bots.dmThread.openFailed')));
+            }}
+          />
+        </div>
+        {item.canSupplement && (
+          <button type="button" aria-label={t('bots.duplex.supplementTo', { title })}
+            className="min-h-8 shrink-0 rounded-lg px-2 text-12 text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]"
+            onClick={() => onSupplement(item, title)}>
+            {t('bots.duplex.supplement')}
+          </button>
+        )}
+      </div>
+    );
+  };
+  return <>
+    <Section label={t('bots.activity.title')}>
+      {active.map(renderActivity)}
+      {recent.map(renderActivity)}
+      {(earlier.length > 0 || canLoad) && (
+        <FoldRow indent={false} open={expanded} onClick={toggleExpanded} label={t('bots.duplex.earlierActivities')} />
+      )}
+      {expanded && earlier.map(renderActivity)}
+      {expanded && canLoad && (
+        <button type="button" disabled={loading} onClick={() => void loadOlder()}
+          className="min-h-8 rounded-lg px-2 text-left text-12 text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]">
+          {t(loading ? 'bots.activity.loading' : 'bots.duplex.moreActivities')}
+        </button>
+      )}
+      {failed ? <Row title={t('bots.activity.loadFailed')} trailing={t('bots.activity.retry')} onClick={retry} />
+        : !rows?.length ? <Row title={t(rows ? 'bots.activity.empty' : 'bots.activity.loading')} muted /> : null}
+    </Section>
+    <Activity bot={bot} onClose={onClose} activityProjectIds={projectIds} />
+  </>;
+}
+
 // ---------------------------------------------------------------- 入口
 
-export function BotGlanceButton({ bot, cloudHome }: { bot: BotChatIdentity; cloudHome: boolean }) {
+export function BotGlanceButton({ bot, cloudHome, activitiesUnavailable }: {
+  bot: BotChatIdentity; cloudHome: boolean; activitiesUnavailable?: boolean;
+}) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const homeSwitch = useCompanionHomeSwitch({ id: bot.id, name: bot.name }, 'toast');
   const sessionId = bot.sessionId ?? '';
+  const showActivities = Boolean(sessionId && bot.canonicalChat && bot.workMode === 'agent-duplex' && !bot.deviceId && !activitiesUnavailable);
+  const activities = useAgentBotActivities(bot.id, sessionId, undefined, showActivities);
+  const waiting = activities.rows?.filter(row => row.state === 'waiting').length ?? 0;
+  const activeCount = waiting + (activities.rows?.filter(row => row.state === 'running').length ?? 0);
+  const focusComposerOnClose = useRef(false);
   if (!sessionId) return null;
 
   const label = t('bots.glance.open', { name: bot.name });
+  const close = () => setOpen(false);
   return (
     <>
     <Popover open={open} onOpenChange={setOpen}>
@@ -583,7 +664,7 @@ export function BotGlanceButton({ bot, cloudHome }: { bot: BotChatIdentity; clou
         <button
           type="button"
           data-testid="bot-glance-button"
-          aria-label={label}
+          aria-label={activeCount ? `${label} · ${t('bots.duplex.active', { count: activeCount })}` : label}
           className={cn(
             'cindy-button-frame relative flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition-colors enabled:[&:not([aria-disabled=true])]:hover:[--button-face-bg:var(--surface-hover)] enabled:[&:not([aria-disabled=true])]:active:[--button-face-bg:var(--surface-hover)] enabled:hover:text-[var(--text-primary)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
             open && '[--button-face-bg:var(--surface-hover)] text-[var(--text-primary)]',
@@ -591,6 +672,12 @@ export function BotGlanceButton({ bot, cloudHome }: { bot: BotChatIdentity; clou
           style={WINDOW_NO_DRAG_STYLE}
         >
           <LayoutGrid size={15} aria-hidden />
+          {activeCount > 0 && <span aria-hidden data-agent-activity-badge={waiting ? 'waiting' : 'running'}
+            className={cn('absolute -right-1 -top-1 min-w-3.5 rounded-full px-0.5 text-center text-10 tabular-nums',
+              waiting ? 'bg-[var(--card-status-awaiting)] text-[var(--surface-on-card)]'
+                : 'bg-[var(--surface-chip)] text-[var(--text-primary)]')}>
+            {activeCount}
+          </span>}
         </button>
       </PopoverTrigger></Tip>
       <PopoverContent
@@ -599,6 +686,11 @@ export function BotGlanceButton({ bot, cloudHome }: { bot: BotChatIdentity; clou
         collisionPadding={12}
         data-testid="bot-glance-popover"
         aria-label={label}
+        onCloseAutoFocus={event => {
+          if (!focusComposerOnClose.current) return;
+          focusComposerOnClose.current = false;
+          event.preventDefault();
+        }}
         className="w-[360px] max-w-[calc(100vw-24px)] overflow-y-auto p-0"
         style={{ maxHeight: 'var(--radix-popover-content-available-height, calc(100dvh - 24px))', ...WINDOW_NO_DRAG_STYLE }}
       >
@@ -612,10 +704,18 @@ export function BotGlanceButton({ bot, cloudHome }: { bot: BotChatIdentity; clou
             open={open}
             cloudHome={cloudHome}
             homeSwitch={homeSwitch}
-            onClose={() => setOpen(false)}
+            onClose={close}
           />
         </Section>
-        <Activity bot={bot} onClose={() => setOpen(false)} />
+        {showActivities ? (
+          <AgentBotGlanceActivities key={activities.key} bot={bot} sessionId={sessionId}
+            rows={activities.rows} failed={activities.failed} retry={activities.retry} onClose={close}
+            onSupplement={(item, title) => {
+              focusComposerOnClose.current = true;
+              setAgentBotActivityTarget(sessionId, item.rootId, title);
+              close();
+            }} />
+        ) : <Activity bot={bot} onClose={close} />}
       </PopoverContent>
     </Popover>
     {cloudHome ? <HomeSwitchConfirm bot={{ id: bot.id, name: bot.name }} state={homeSwitch} /> : null}

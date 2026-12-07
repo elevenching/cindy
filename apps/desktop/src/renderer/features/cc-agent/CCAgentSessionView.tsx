@@ -397,7 +397,7 @@ import { BotChatQuoteComposerPreview } from '@/features/bots/BotChatQuoteViews';
 import { isAgentBotActivityInternalInput } from '../../../shared/agentBotActivities';
 import { AgentBotActivityComposerTarget } from '@/features/bots/AgentBotActivityWorkspace';
 import { clearAgentBotActivityTarget, readAgentBotActivityTarget, useAgentBotActivityTarget } from '@/features/bots/agentBotActivityTarget';
-import { clearSentBotReplyQuote, getPendingBotReplyQuote, setPendingBotReplyQuote, usePendingBotReplyQuote } from '@/features/bots/botDmQuote';
+import { clearSentBotReplyQuote, getPendingBotReplyQuote, quotedBotActivityRoot, setPendingBotReplyQuote, usePendingBotReplyQuote } from '@/features/bots/botDmQuote';
 import { useBotReplyTargetPreference } from '@/features/bots/useBotReplyTargetPreference';
 import { canFocusWithoutJumpLoad } from '@/lib/searchJumpTargeting';
 import { getMakerMemoryEnabled } from '@/lib/memorySettingsStore';
@@ -5508,7 +5508,8 @@ function CCAgentSessionContent({
         }
         const quote = getPendingBotReplyQuote(sessionDraftKey);
         const target = duplexBot ? readAgentBotActivityTarget(sessionId) : null;
-        const key = JSON.stringify([sessionId, quote?.clientId, target?.rootId, message,
+        const detachActivity = Boolean(duplexBot && quote?.detachActivity);
+        const key = JSON.stringify([sessionId, quote?.clientId, target?.rootId, detachActivity, message,
           files?.map(file => [file.id, file.name, file.path, file.url, file.annotationStrokes])]);
         const clientId = parallelInputAttempt.current?.key === key
           ? parallelInputAttempt.current.clientId : 'buddy-parallel:' + crypto.randomUUID();
@@ -5521,6 +5522,7 @@ function CCAgentSessionContent({
           await window.electronAPI.maker.input.sendParallelBuddy(sessionId, {
             clientId, text: message, ...(quote ? { replyToClientId: quote.clientId } : {}),
             ...(target && { activityRootId: target.rootId }),
+            ...(detachActivity && { detachActivity }),
             ...(prepared && { files: serializeAttachedFiles(prepared) }),
           });
           requestFollowLatest(sessionId, followGeneration);
@@ -7141,6 +7143,8 @@ function CCAgentSessionContent({
     [botQuoteOwnerName, botQuoteCompanionName],
   );
   const pendingReplyQuote = usePendingBotReplyQuote(botChatIdentity && !readOnly ? sessionDraftKey : null);
+  const composerAgentBot = duplexBot && sessionId && !remoteDeviceId && !session?.remoteHostId && !session?.agentDeviceId
+    ? { botId: botChatIdentity.id, sessionId } : undefined;
   const botChatQuote = useMemo<BotChatQuoteValue | null>(() => botChatIdentity && sessionId ? {
     sessionId,
     ...(duplexBot && !remoteDeviceId && { agentBotId: botChatIdentity.id }),
@@ -7156,7 +7160,11 @@ function CCAgentSessionContent({
       return false;
     },
     showReplyTargets: showBotReplyTargets,
-    quote: (quote) => { if (!readOnly && sessionDraftKey) setPendingBotReplyQuote(sessionDraftKey, quote); },
+    quote: (quote) => {
+      if (readOnly || !sessionDraftKey) return;
+      const activityRootId = duplexBot ? quotedBotActivityRoot(quote, getQuoteMessage) : undefined;
+      setPendingBotReplyQuote(sessionDraftKey, activityRootId ? { ...quote, activityRootId } : quote);
+    },
     locate: (clientId) => requestChatTaskFocus(sessionId, clientId),
   } : null, [botChatIdentity, botQuoteNames, duplexBot, getQuoteMessage, readOnly, remoteDeviceId, sessionDraftKey, sessionId, showBotReplyTargets]);
   const openVoiceTask = useCallback((clientId: string) => {
@@ -7804,7 +7812,9 @@ function CCAgentSessionContent({
           // 伙伴对话不是用户经营的任务:它拿的是「跟谁说话 + 进 TA 的设置」,
           // 不是重命名/置顶/归档/导出那一套任务菜单。
           botChatIdentity ? (
-            <BotSessionContentHeaderRegistration bot={botChatIdentity} />
+            <BotSessionContentHeaderRegistration bot={botChatIdentity} activitiesUnavailable={Boolean(
+              readOnly || remoteDeviceId || session?.remoteHostId || session?.agentDeviceId
+            )} />
           ) : (
             <SessionContentHeaderRegistration
               session={session}
@@ -8279,15 +8289,13 @@ function CCAgentSessionContent({
                       sessionId={session.id}
                       messageId={cindyMakeRecoveryId}
                     />
-                  ) : activityTarget && sessionId && !remoteDeviceId ? (
+                  ) : (activityTarget && composerAgentBot) || (pendingReplyQuote && sessionDraftKey) ? (
                     <>
-                      <AgentBotActivityComposerTarget sessionId={sessionId} />
+                      {activityTarget && composerAgentBot && <AgentBotActivityComposerTarget sessionId={composerAgentBot.sessionId} />}
                       {pendingReplyQuote && sessionDraftKey && <BotChatQuoteComposerPreview composerKey={sessionDraftKey}
-                        quote={pendingReplyQuote} getMessage={getQuoteMessage} names={botQuoteNames} />}
+                        quote={pendingReplyQuote} getMessage={getQuoteMessage} names={botQuoteNames}
+                        agentBot={composerAgentBot} supplementing={Boolean(activityTarget)} />}
                     </>
-                  ) : pendingReplyQuote && sessionDraftKey ? (
-                    <BotChatQuoteComposerPreview composerKey={sessionDraftKey} quote={pendingReplyQuote}
-                      getMessage={getQuoteMessage} names={botQuoteNames} />
                   ) : remoteMakeCards.handlesSession ? <SessionResourceCards state={remoteMakeCards} /> : undefined}
                   // Picking 「回复」 brings the caret here, ready to type the reply.
                   shortcutFocusKey={viewVisible && paneFocused ? shortcutFocusKey : undefined}

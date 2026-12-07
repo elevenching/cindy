@@ -1,6 +1,7 @@
 import { AppFrame, forbid, mountPage, subscription } from '../../ui-page/harness';
 import { useLocation } from 'react-router-dom';
 import { BotSessionContentHeaderRegistration } from '../../../src/renderer/features/bots/BotSessionContentHeader';
+import type { AgentBotActivityItem } from '../../../src/shared/agentBotActivities';
 
 // Roster, device list and delegation hooks are replaced at build time (ui-page.mjs `stubs`); the
 // header, 近况 popover, menus, toast, theme and translations are the production implementations.
@@ -10,10 +11,24 @@ function RouteProbe() {
   return <output hidden data-ui-page-control data-testid="header-route">{location.search}</output>;
 }
 
+const exampleActivities: AgentBotActivityItem[] = [
+  { rootId: 'waiting', title: '确认客户反馈的分类', state: 'waiting', sessionId: null, updatedAt: 6, canSupplement: true,
+    projects: [{ id: 'activity-project', title: '整理项目反馈', sessionId: 'task-1', phase: 'waiting',
+      revision: 1, progress: null, workbenchUrl: null }] },
+  { rootId: 'running', title: '核对发布日志', state: 'running', sessionId: null, updatedAt: 5, canSupplement: true, projects: [] },
+  ...['汇总这周的回归结果', '更新测试说明', '整理新需求', '梳理上周待办'].map((title, index): AgentBotActivityItem => ({
+    rootId: `finished-${index}`, title, sessionId: null, state: 'completed', updatedAt: 4 - index, canSupplement: true, projects: [],
+  })),
+];
+
 mountPage({
   route: '/bots/cindy-default',
   host: () => ({
     maker: {
+      listAgentBotActivities: async () => exampleActivities,
+      onBuddyActivityChanged: subscription('buddyActivityChanged'),
+      onInteractionRequest: subscription('interactionRequest'),
+      onInteractionDismissed: subscription('interactionDismissed'),
       onBotWorkbenchChanged: subscription('workbench'),
       listBotGroups: async () => ({ ok: true, groups: [{ id: 'header-group', name: 'UI 验证群', serverBacked: true, members: [] }] }),
       onBotGroupChanged: subscription('botGroupChanged'),
@@ -21,6 +36,9 @@ mountPage({
         ownedBots: async () => ({ ok: true, bots: [{ actorId: 'header-actor', botId: 'cindy-default', name: 'Cindy' }] }),
         manage: () => new Promise(resolve => { Object.assign(window, { __finishHeaderJoin: () => resolve({ ok: true }) }); }),
       },
+    },
+    localDb: {
+      messages: { onCreated: subscription('messageCreated'), onDeleted: subscription('messageDeleted') },
     },
     deviceLink: { invoke: forbid('deviceLink.invoke'), onRemotePush: subscription('remote') },
     openPath: forbid('openPath'),
@@ -32,6 +50,7 @@ mountPage({
           ? { id: 'bot-new', name: '葫芦', sessionId: 'chat-new', canonicalChat: true }
           : { id: 'cindy-default', name: 'Cindy', avatar: 'cindy://avatar/preset/cindy', templateId: 'cindy',
             sessionId: ctx.case === 'header-no-session' ? null : 'chat-1', canonicalChat: true,
+            ...(ctx.case === 'agent-duplex' ? { workMode: 'agent-duplex' } : {}),
             ...(ctx.case === 'header-remote' ? { deviceId: 'mini', deviceName: 'Mac-mini' } : {}) }}
       />
       <RouteProbe />

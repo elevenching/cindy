@@ -111,7 +111,7 @@ export interface AgentBotDuplexPorts {
     status?: ActivityLifecycleStatus;
     projects?: ActivityProjectSummary[];
   } | undefined>;
-  decide(input: Input, activities: readonly ActivitySummary[], signal: AbortSignal, quotedActivityId?: string): Promise<Route>;
+  decide(input: Input, activities: readonly ActivitySummary[], signal: AbortSignal): Promise<Route>;
   bind(input: Input, rootId: string): Promise<void>;
   run(batch: AgentBotDuplexRun, signal: AbortSignal): Promise<string>;
   publish(rootId: string, inputs: Input[], text: string): Promise<boolean | void>;
@@ -132,15 +132,10 @@ interface Chat {
 const MAX_ACTIVE = 4;
 const MAX_RECENT = 12;
 
-function summaries(chat: Chat, pinnedActivityId?: string): ActivitySummary[] {
+function summaries(chat: Chat): ActivitySummary[] {
   const active = [...chat.activities.values()].filter(activity => activity.running || activity.inputs.length > 0);
   const recent = [...chat.activities.values()].filter(activity => !activity.running && !activity.inputs.length).slice(-MAX_RECENT);
-  const combined = [...active, ...recent];
-  const pinned = pinnedActivityId ? chat.activities.get(pinnedActivityId) : undefined;
-  if (pinned && !combined.some(activity => activity.id === pinned.id)) {
-    combined.push(pinned);
-  }
-  return combined.map(activity => ({
+  return [...active, ...recent].map(activity => ({
     id: activity.id,
     kind: activity.kind,
     goal: activity.goal,
@@ -274,8 +269,8 @@ export function createAgentBotDuplex() {
         });
       }
       const explicitRoot = input.activityRootId ?? alreadyBound;
-      const quoted = !explicitRoot && input.replyToClientId && ports.resolveQuotedActivity
-        ? await ports.resolveQuotedActivity(input)
+      const quoted = !explicitRoot && input.replyToClientId && !input.detachActivity
+        ? await ports.resolveQuotedActivity?.(input)
         : undefined;
       if (quoted) {
         const existingQuoted = chat.activities.get(quoted.id);
@@ -294,8 +289,9 @@ export function createAgentBotDuplex() {
           if (!existingQuoted.projects?.length && quoted.projects?.length) existingQuoted.projects = quoted.projects;
         }
       }
-      const decision: Route = explicitRoot ? { kind: 'append', activityId: explicitRoot, moveInputIds: [] }
-        : await ports.decide(input, summaries(chat, quoted?.id), signal, quoted?.id);
+      const targetRoot = explicitRoot ?? quoted?.id;
+      const decision: Route = targetRoot ? { kind: 'append', activityId: targetRoot, moveInputIds: [] }
+        : await ports.decide(input, summaries(chat), signal);
       await ports.waitUntilReady(signal);
       signal.throwIfAborted();
       const existing = decision.kind === 'append' ? chat.activities.get(decision.activityId) : undefined;

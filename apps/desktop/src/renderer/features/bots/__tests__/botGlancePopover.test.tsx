@@ -12,13 +12,16 @@
  * - tier：unit（jsdom 渲染真实组件，宿主 API 用内存 fake）。
  * - 实测耗时：见 PR（pnpm --dir apps/desktop exec vitest run 本文件）。
  */
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { applyRemoteSessionActivity, clearRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
 import type { SessionStatusInfo } from '@/lib/makerChatStore';
 import { __resetAgentIslandActivityForTests } from '@/state/agentIslandActivity';
 import type { AgentIslandSessionActivity } from '../../../../shared/agentIsland';
+import type { AgentBotActivityItem, AgentBotActivityQuery } from '../../../../shared/agentBotActivities';
 import type { BotChatIdentity } from '../BotSessionContentHeader';
+import { clearAgentBotActivityTarget, readAgentBotActivityTarget } from '../agentBotActivityTarget';
+import { getBucket } from '@/features/right-sidebar/store';
 import { __resetGlobalTabsForTest, getActiveGlobalTabId, getGlobalTabs } from '@/features/right-sidebar/globalTabs';
 
 const h = vi.hoisted(() => ({
@@ -47,6 +50,7 @@ const h = vi.hoisted(() => ({
   pin: vi.fn(),
   openExternal: vi.fn(),
   homeTargets: [] as Array<Record<string, unknown>>,
+  listActivities: vi.fn<(query: AgentBotActivityQuery) => Promise<AgentBotActivityItem[]>>(),
 }));
 
 vi.mock('react-i18next', () => ({
@@ -135,11 +139,21 @@ beforeEach(() => {
   h.homeTargets = [];
   h.schedules = [];
   h.remoteScheduleBindings.clear();
+  h.listActivities.mockReset().mockResolvedValue([]);
   window.localStorage.clear();
   __resetGlobalTabsForTest();
   (window as unknown as { electronAPI: unknown }).electronAPI = {
-    localDb: { bots: { workbench: { followScopes: async () => h.scopes } } },
-    maker: { onBotWorkbenchChanged: () => () => undefined },
+    localDb: {
+      bots: { workbench: { followScopes: async () => h.scopes } },
+      messages: { onCreated: () => () => undefined, onDeleted: () => () => undefined },
+    },
+    maker: {
+      onBotWorkbenchChanged: () => () => undefined,
+      onBuddyActivityChanged: () => () => undefined,
+      onInteractionRequest: () => () => undefined,
+      onInteractionDismissed: () => () => undefined,
+      listAgentBotActivities: h.listActivities,
+    },
     deviceLink: { invoke: vi.fn(), onRemotePush: () => () => undefined },
     agentIsland: {
       onSessionActivity: (listener: (activity: AgentIslandSessionActivity[]) => void) => {
@@ -165,6 +179,64 @@ async function openGlance(target: BotChatIdentity = bot) {
 }
 
 describe('BotGlanceButton', () => {
+  const agentBot = { ...bot, sessionId: 'duplex-session', canonicalChat: true, workMode: 'agent-duplex' } as const;
+  const activity = (number: number, state: AgentBotActivityItem['state'] = 'completed'): AgentBotActivityItem => ({
+    rootId: `root-${number}`, title: `Activity ${number}`, sessionId: null, updatedAt: 100 - number,
+    state, canSupplement: state === 'waiting', projects: [],
+  });
+
+  // Production popover with local IPC fakes: the same host snapshot drives the
+  // closed badge, ordering, page cursor, project rows and supplement action.
+  it('shows active work first and pages older activities without repeating linked tasks', async () => {
+    const linked = { id: 'linked', title: 'Activity project task', status: 'active', updatedAt: '2026-11-01T10:00:00Z' };
+    h.sessions = [linked, { ...linked, id: 'ordinary', title: 'Separate recent task' }];
+    h.scopes = [{ sessionId: 'linked' }, { sessionId: 'ordinary' }];
+    const waiting: AgentBotActivityItem = { ...activity(2, 'waiting'), projects: [
+      { id: 'project', title: linked.title, phase: 'waiting', sessionId: linked.id, progress: null, workbenchUrl: null, revision: 1 },
+    ] };
+    const page = [activity(1, 'running'), waiting, ...Array.from({ length: 38 }, (_, i) => activity(i + 3))];
+    h.listActivities.mockResolvedValueOnce(page).mockResolvedValueOnce([activity(41)]);
+    const card = await openGlance(agentBot);
+    await screen.findByText('Activity 2');
+    const items = Array.from(card.querySelectorAll('[data-agent-activity-state]'));
+    expect(items.map(row => row.querySelector('button')?.textContent)).toEqual([
+      'Activity 2bots.activity.phase.waiting', 'Activity 1bots.activity.phase.working',
+      'Activity 3bots.activity.phase.completed', 'Activity 4bots.activity.phase.completed', 'Activity 5bots.activity.phase.completed',
+    ]);
+    expect(screen.getByTestId('bot-glance-button').getAttribute('aria-label')).toContain('bots.duplex.active:2');
+    expect(screen.getByTestId('bot-glance-button').querySelector('[data-agent-activity-badge="waiting"]')).toBeTruthy();
+    expect(within(card).queryByText(linked.title)).toBeNull();
+    expect(within(card).getByText('Separate recent task')).toBeTruthy();
+
+    fireEvent.click(within(card).getByText('bots.duplex.earlierActivities'));
+    fireEvent.click(within(card).getByText('bots.duplex.moreActivities'));
+    expect(await within(card).findByText('Activity 41')).toBeTruthy();
+    expect(h.listActivities).toHaveBeenLastCalledWith({
+      sessionId: agentBot.sessionId, olderThan: { rootId: 'root-40', updatedAt: 60 },
+    });
+    fireEvent.click(within(card).getByText('bots.duplex.supplement'));
+    await waitFor(() => expect(screen.queryByTestId('bot-glance-popover')).toBeNull());
+    const target = readAgentBotActivityTarget(agentBot.sessionId);
+    expect(target).toMatchObject({ rootId: 'root-2', title: 'Activity 2' });
+    if (target) clearAgentBotActivityTarget(target);
+  });
+
+  it('closes the card and opens the existing right activity tab when selecting a row', async () => {
+    h.listActivities.mockResolvedValue([activity(3)]);
+    await openGlance(agentBot);
+    fireEvent.click(await screen.findByText('Activity 3'));
+    await waitFor(() => expect(getBucket(agentBot.sessionId).tabs).toEqual([
+      expect.objectContaining({ kind: 'dm-thread', state: expect.objectContaining({ rootClientId: 'root-3', activity: true }) }),
+    ]));
+    expect(screen.queryByTestId('bot-glance-popover')).toBeNull();
+  });
+
+  it('skips local activity reads for an Agent Bot on another computer', async () => {
+    const card = await openGlance({ ...agentBot, deviceId: 'mini' });
+    expect(within(card).queryByText('bots.activity.title')).toBeNull();
+    expect(h.listActivities).not.toHaveBeenCalled();
+  });
+
   it('opens the correct task host, reads existing attention and deduplicates true PR outputs', async () => {
     const a = { id: 'task-a', title: 'Session title A', projectDir: '/tmp/owners/owner-a/bots/bot-1/workspace', workspaceKind: 'project', status: 'active', updatedAt: '2026-10-28T10:00:00Z' };
     const b = { id: 'task-b', title: 'Session title B', status: 'archived', updatedAt: '2026-10-28T09:00:00Z', deviceLinkDeviceId: 'mini', deviceLinkDeviceName: 'Mac mini' };
