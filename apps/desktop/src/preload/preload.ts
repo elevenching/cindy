@@ -2,7 +2,7 @@ import { parseSessionCreatedBy, type SessionCreatedBy } from '../shared/sessionO
 import { HOST_CLIENT_MODE_ARGUMENT } from '../shared/windowSlashCommands';
 import { parseSettingsNavigationTarget, type SettingsNavigationTarget } from '@cindy/maker-shared/settings-navigation';
 import type { HostConnectionState } from '@cindy/maker-shared/host-event-stream';
-import { APP_PREFERENCE_REQUEST, APP_PREFERENCE_REPLY, APP_SETTINGS_CHANGED, type AppPreferenceControlBridge } from '../shared/appPreferenceControl.js';
+import { APP_PREFERENCE_REQUEST, APP_PREFERENCE_REPLY, APP_SETTINGS_CHANGED, USER_PROMPT_SETTING, type AppPreferenceControlBridge } from '../shared/appPreferenceControl.js';
 import { cloudWindowBridges } from './cloudBridges';
 import type { VoiceConversationApi } from '../shared/voiceConversation';
 import { PERFORMANCE_TRACE_CHANNEL, PERFORMANCE_TRACE_EVENTS_CHANNEL, PERFORMANCE_TRACE_STATE_CHANNEL, type PerformanceTraceAPI, type PerformanceTraceState } from '../shared/performanceTrace';
@@ -1337,6 +1337,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     retry: (): void => ipcRenderer.send('host-client:retry'),
   },
   appPreferenceControl: {
+    userPrompt: (owner, request) => ipcRenderer.invoke(USER_PROMPT_SETTING, owner, request),
     onSettingsChanged(listener) {
       const receive = (_event: Electron.IpcRendererEvent, value: Parameters<typeof listener>[0]) => listener(value);
       ipcRenderer.on(APP_SETTINGS_CHANGED, receive);

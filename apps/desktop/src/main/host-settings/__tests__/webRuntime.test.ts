@@ -14,15 +14,13 @@ vi.mock('../../appearance-settings-ipc.js', async () => {
     resetAppearanceFromSettings: async () => { return store.resetAppearanceSettings(); },
   };
 });
-// Custom instructions live in the app window; this stands in for that window.
-const appWindow = vi.hoisted(() => ({ userPrompt: '' }));
-vi.mock('../../app-settings/preferences.js', async (importOriginal) => ({
-  ...await importOriginal<typeof import('../../app-settings/preferences.js')>(),
-  manageAppPreferences: async (operation: string, _patch?: unknown, _visibility?: unknown, { userPrompt }: { userPrompt?: string } = {}) => {
-    if (operation !== 'user-prompt') throw new Error('PREFERENCE_WINDOW_NOT_READY');
-    if (userPrompt !== undefined) appWindow.userPrompt = userPrompt;
-    return { value: {}, userPrompt: appWindow.userPrompt };
-  },
+vi.mock('../../app-settings/changes.js', () => ({ notifyAppSettingsChanged: vi.fn() }));
+vi.mock('../../ownerContext.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../ownerContext.js')>(),
+  activeDataOwnerId: () => 'fixture-owner',
+  ownerGeneration: () => isolated.generation,
+  isOwnerBoundaryPending: () => false,
+  ownerScopedPath: (...parts: string[]) => path.join(isolated.root, 'owners', 'fixture-owner', ...parts),
 }));
 // New-task defaults are Host-owned only on a managed cloud instance.
 vi.mock('../../instance-runtime/config.js', () => ({ getInstanceConfig: () => ({}) }));
@@ -39,6 +37,7 @@ vi.mock('../managementRuntime.js', () => ({
 }));
 vi.mock('../../maker-host/model-visibility-mirror.js', () => ({ getModelVisibilityOverride: () => undefined }));
 vi.mock('../catalog.js', () => ({ readSettingsModelCatalog: async () => ({ providers: [], agents: [], assertCurrent() {} }) }));
+import { readUserPrompt } from '../userPromptStore.js';
 import { executeWebSettingsRequest } from '../webRuntime.js';
 import { configureHostSettingsApplication } from '../index.js';
 import { settingsWebResultSchema, type SettingsWebCommand, type SettingsWebEnvelope } from '../../../shared/settingsWeb.js';
@@ -57,7 +56,6 @@ const noMaintenance: InstanceMaintenanceGate = { admit() {}, run: (_kind, work) 
 const input = (command: SettingsWebCommand, sessionKey = 'a'.repeat(64)): SettingsWebEnvelope => ({ requestId: randomUUID(), runtimeId: randomUUID(), sessionKey, expiresAtMs: Date.now() + 30_000, command });
 beforeEach(() => {
   isolated.root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-web-settings-')); isolated.generation += 1;
-  appWindow.userPrompt = '';
   configureHostSettingsApplication({ databaseWarning() {} });
 });
 afterEach(() => { fs.rmSync(isolated.root, { recursive: true, force: true }); connectInstanceMaintenance(noMaintenance); });
@@ -121,7 +119,7 @@ describe('web adapter uses actual Host settings files', () => {
     expect(after).toMatchObject({ settings: { customizedKeys: Object.keys(set), isCustomized: true } });
     if (domain === 'personalization') {
       expect(JSON.stringify(after)).not.toContain('fixture custom prompt');
-      expect(appWindow.userPrompt).toBe('fixture custom prompt');
+      expect(readUserPrompt()).toBe('fixture custom prompt');
     }
   });
   it('reports new-task defaults as kept by the app window, like any desktop', async () => {

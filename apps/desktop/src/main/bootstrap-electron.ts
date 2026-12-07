@@ -608,6 +608,7 @@ import {
   getDatabaseSizeWarningSettingsFilePath,
 } from './database-size-warning-settings';
 import { createDatabaseSizeWarningSettingsWatcher } from './database-size-warning-settings-watcher.js';
+import { registerUserPromptIpc } from './host-settings/userPromptIpc.js';
 import { registerHostSettingsIpc } from './host-settings/ipc.js';
 import { markCloudLoginWindow } from './cloud-settings-client/login-window-registry.js';
 import { cloudInstancesEnabled, cloudWindowArguments } from './cloud-settings-client/enabled.js';
@@ -6781,6 +6782,7 @@ const registerIpcHandlers = () => {
     },
   );
 
+  registerUserPromptIpc(ipcMain);
   registerDesktopMemoryBootstrap(ipcMain, { hostClientMode, getMakerIfReady });
   cloudManagementProviderRegistry({ handle: (channel, handler) => ipcMain.handle(channel, handler) }).handle(
     MAKER_IPC_INVOKE.IM_DEFAULT_SETTINGS_GET,

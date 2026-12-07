@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AppPreferenceRequest, AppPreferenceReply } from '../../../shared/appPreferenceControl';
+import type { AppPreferenceRequest, AppPreferenceReply, UserPromptRequest } from '../../../shared/appPreferenceControl';
 
 vi.mock('@/hooks/useTheme', () => ({
   useTheme: () => ({ theme: 'system', familyId: 'cindy', setTheme: vi.fn(), setFamily: vi.fn() }),
@@ -31,8 +31,12 @@ async function send(value: AppPreferenceRequest): Promise<AppPreferenceReply> {
 beforeEach(() => {
   localStorage.clear();
   listener = null;
+  let prompt: string | null = null;
   Object.assign(window, { electronAPI: {
-    appPreferenceControl: { onRequest: (next: Listener) => { listener = next; return () => {}; }, reply, onSettingsChanged: () => () => {} },
+    appPreferenceControl: { userPrompt: async (_owner: unknown, request: UserPromptRequest) => {
+      if (request.operation === 'save') prompt = request.value;
+      return { value: prompt, revision: 'revision' };
+    }, onRequest: (next: Listener) => { listener = next; return () => {}; }, reply, onSettingsChanged: () => () => {} },
     ccSetDebugNet: setDebugNet,
     windowBehavior: { setSwallowActivationClick: setSwallow },
   } });
@@ -73,16 +77,16 @@ describe('AppPreferenceControl', () => {
 
   it('reads and saves the custom instructions in the same store as the Settings editor', async () => {
     const { setUserPromptOwner, getUserPrompt } = await import('@/lib/userPromptStore');
-    setUserPromptOwner('owner');
+    setUserPromptOwner('owner', 1);
     render(<AppPreferenceControl />);
     expect((await send(request('user-prompt'))).userPrompt).toBe('');
     const saved = await send(request('user-prompt', undefined, { userPrompt: '实例说明' }));
     expect(saved).toMatchObject({ ok: true, userPrompt: '实例说明' });
     expect(getUserPrompt()).toBe('实例说明');
-    expect(localStorage.getItem('userPrompt.value.owner')).toBe('实例说明');
+    expect(localStorage.getItem('userPrompt.value.owner')).toBeNull();
     const cleared = await send(request('user-prompt', undefined, { userPrompt: '' }));
     expect(cleared).toMatchObject({ ok: true, userPrompt: '' });
-    setUserPromptOwner(null);
+    setUserPromptOwner(null, 2);
   });
 
   it('reads and saves a model\'s reasoning effort in the model memory the model settings use', async () => {

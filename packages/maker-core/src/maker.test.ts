@@ -4748,6 +4748,38 @@ describe('Maker invalid-resume persistence bridge', () => {
     expect(startSession.mock.lastCall?.[0].userPrompt).toBe(expected);
   });
 
+  it.each(['claude-code', 'codex', 'pi', 'acp'] as const)('delivers current companion instructions to %s at its native startup boundary', async (agentKind) => {
+    let personal = 'First instruction';
+    const startSession = vi.fn<(opts: CreateSessionOptions) => Promise<AgentSessionHandle>>(async () => ({ ...createHandle({ id: 'sdk-1' }), agentKind }));
+    const maker = new Maker({
+      agents: { [agentKind]: { ...createAgent(startSession), kind: agentKind } },
+      storage: createStorage(),
+      logger: createLogger(),
+      lifecycleHooks: {
+        prepareStartOptions: (_id, opts) => {
+          opts.hostStartupPreferences = { userPrompt: personal };
+          opts.readUserPromptForNativeStart = () => personal;
+          opts.userPrompt = 'Internal project context';
+        },
+      },
+    });
+    const policy = { mode: 'allowlist' as const, configured: [], catalog: [] };
+    const session = await maker.createSession({
+      id: 'session-1', agentKind, workingDir: '/repo', model: 'default',
+      ...(agentKind === 'acp' ? { providerId: 'acp-plugin:test:fixture' } : {}),
+      botRuntimeProfile: { botId: 'fixture', profileVersion: 1, skillPolicy: policy, mcpPolicy: policy, toolsetPolicy: policy },
+    });
+    const delivered = startSession.mock.lastCall![0];
+    expect(delivered.userPrompt?.match(/First instruction/g)).toHaveLength(1);
+    expect(delivered.userPrompt).not.toContain('Internal project context');
+    personal = 'Replacement instruction';
+    expect(session.hostStartupPreferences?.userPrompt).toBe('First instruction');
+    expect(delivered.readUserPromptForNativeStart?.()).toContain('Replacement instruction');
+    personal = '';
+    expect(delivered.readUserPromptForNativeStart?.()).toBeUndefined();
+    await maker.shutdown();
+  });
+
   it('injects a compare-and-clear callback for fresh (non-resume) Claude sessions too', async () => {
     // 全新会话(无 resumeSessionId)也可能把首个 turn 崩溃前落库的 fresh sdk id 变成幽灵 id,
     // 需要同一把 CAS 才能清掉。之前该回调只对 resume 会话装配,全新会话会漏。

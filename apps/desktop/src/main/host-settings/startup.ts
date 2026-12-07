@@ -1,14 +1,32 @@
-import type { CreateSessionOptions } from '@cindy/maker-core';
-import { isManagedCloudInstance, windowUserPrompt } from './personalization.js';
+import { INTERNAL_SESSION_WITHOUT_PERSONALIZATION, type CreateSessionOptions } from '@cindy/maker-core';
+import type { SessionRowSnapshot } from '../localDb/sessionDispatchSnapshot.js';
+import { activeDataOwnerId, isOwnerBoundaryPending, ownerGeneration } from '../ownerContext.js';
+import { readUserPrompt } from './userPromptStore.js';
 
-/** 在生成项目上下文之前冻结启动偏好；后续拼接顺序和存活任务快照保持不变。
- * 托管云实例改用实例窗口里保存的正文，读不到时拒绝启动而不用控制端副本；普通桌面沿用 Renderer 随请求带来的正文。 */
-export async function captureHostPersonalization(opts: Pick<CreateSessionOptions,
-  'userPrompt' | 'hostStartupPreferences' | 'makerMemoryEnabled' | 'displayReasoning'>): Promise<void> {
-  const userPrompt = isManagedCloudInstance() ? await windowUserPrompt() : opts.userPrompt;
-  opts.userPrompt = userPrompt;
+type PersonalizationOptions = Pick<CreateSessionOptions,
+  'hostStartupPreferences' | 'readUserPromptForNativeStart' | 'makerMemoryEnabled' | 'displayReasoning' | 'deviceHosted' | 'reviewMode' | 'vendorOptions'>
+  & { [INTERNAL_SESSION_WITHOUT_PERSONALIZATION]?: true };
+
+export function captureHostPersonalization(opts: PersonalizationOptions, row?: Pick<SessionRowSnapshot, 'source' | 'orcaRole'> | null): void {
+  if (opts.deviceHosted) return;
+  const excluded = opts.reviewMode || row?.source === 'review' || row?.source === 'learn'
+    || row?.orcaRole === 'worker' || opts.vendorOptions?.orcaRole === 'worker'
+    || opts[INTERNAL_SESSION_WITHOUT_PERSONALIZATION];
+  opts.readUserPromptForNativeStart = undefined;
+  if (!excluded && !isOwnerBoundaryPending()) {
+    const owner = activeDataOwnerId();
+    const generation = ownerGeneration();
+    if (owner) {
+      opts.readUserPromptForNativeStart = () => {
+        if (isOwnerBoundaryPending() || activeDataOwnerId() !== owner || ownerGeneration() !== generation) {
+          throw new Error('[PRECONDITION_FAILED] Account changed during agent startup');
+        }
+        return readUserPrompt() ?? undefined;
+      };
+    }
+  }
   opts.hostStartupPreferences = {
-    userPrompt,
+    userPrompt: opts.readUserPromptForNativeStart?.(),
     makerMemoryEnabled: opts.makerMemoryEnabled,
     displayReasoning: opts.displayReasoning,
   };

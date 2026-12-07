@@ -456,7 +456,6 @@ import { matchNavigationCommandName, matchWindowSlashCommandName, tryHandleNavig
 import { extractIpcError, mapIpcErrorToI18nKey } from '@/utils/ipcError';
 import { listActiveRunsForSession } from '@/features/learn/useLearnRun';
 import { subscribeLearnEvents } from '@/features/learn/learnTransport';
-import { getUserPrompt } from '@/lib/userPromptStore';
 import { makerApiForSticky } from '@/lib/makerTransport';
 import {
   consumePending,
@@ -5366,7 +5365,6 @@ function CCAgentSessionContent({
             effort: session.effort,
             fastMode,
             permissionMode: session.permissionMode,
-            userPrompt: getUserPrompt(),
             // device-link executes on the target desktop, so let that runtime
             // own the setting. SSH remote follows the controller's global
             // setting like local sessions (memory scoped per hostId+remote

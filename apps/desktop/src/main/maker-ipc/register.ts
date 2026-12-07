@@ -1368,8 +1368,6 @@ import { resolveOrcaImageAttachmentInput } from './orcaImageAttachments.js';
 import { buildOrcaQueueDispatchNote } from './orcaQueueNote.js';
 import { createOrcaWorkerReportQueue, type OrcaWorkerReportQueue } from './orcaWorkerReportQueue.js';
 import { OrcaWorkerPermissionConfirmBridge } from './orcaWorkerPermissionConfirmBridge.js';
-import { captureHostPersonalization } from '../host-settings/startup.js';
-import { getInstanceConfig } from '../instance-runtime/config.js';
 import { assertTaskActionCurrent, runTaskActionRequest, runTaskActionRewindBoundary, captureTaskActionGuard, bindTaskActionInput, hasTaskActionAuthorization, taskActionInputGuard, settleTaskActionInput, type TaskActionDeliveryGuard, type TaskActionConfirmation } from './taskActionAuthorization.js';
 import {
   getOrcaWorkerDiagnosticStatusReadOnly,
@@ -11429,13 +11427,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         });
       });
     }
-    o.hostStartupPreferences = {
-      userPrompt: o.userPrompt,
-      makerMemoryEnabled: o.makerMemoryEnabled,
-      displayReasoning: o.displayReasoning,
-    };
-    // 托管云实例用实例自己保存的个性化正文，不用控制端传来的副本。
-    if (getInstanceConfig()) await captureHostPersonalization(o);
+    // Older clients may still supply their copy. The task-owning host reads its own
+    // settings at Maker startup. userPrompt below is reserved for task-specific text.
+    delete o.userPrompt;
     startTimer.lap('workdir');
     assertAccess?.();
     // Plugin engines bring their own models and sign-in: never wait on (or fail with) the Cindy

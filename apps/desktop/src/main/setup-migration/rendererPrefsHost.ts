@@ -5,6 +5,7 @@
  * and the snapshot reports the section as unavailable instead of guessing.
  */
 import { randomUUID } from 'node:crypto';
+import { readUserPrompt } from '../host-settings/userPromptStore.js';
 import { ipcMain, type WebContents } from 'electron';
 
 import {
@@ -63,8 +64,21 @@ export function registerSetupMigrationRendererHost(): SetupMigrationRendererHost
   return {
     read: () => {
       if (isAppSessionBoundaryPending() || pending.size >= 8) return Promise.resolve(null);
+      const stamp = getActiveDataOwnerPushStamp();
+      const mergePrompt = (prefs: Record<string, string> | null) => {
+        if (!stamp.dataOwnerId) return prefs;
+        const key = `userPrompt.value.${stamp.dataOwnerId}`;
+        try {
+          const value = readUserPrompt();
+          return value === null ? prefs : { ...prefs, [key]: value };
+        } catch {
+          if (!prefs) return null;
+          const { [key]: _unreadable, ...otherPrefs } = prefs;
+          return otherPrefs;
+        }
+      };
       const host = [...hosts.values()].find((value) => !value.isDestroyed());
-      if (!host) return Promise.resolve(null);
+      if (!host) return Promise.resolve(mergePrompt(null));
       const owner = activeOwnerScopeKey();
       const requestId = randomUUID();
       return new Promise((resolve) => {
@@ -72,10 +86,10 @@ export function registerSetupMigrationRendererHost(): SetupMigrationRendererHost
           if (!pending.delete(requestId)) return;
           clearTimeout(timer);
           if (!reply || reply.failed || isAppSessionBoundaryPending() || activeOwnerScopeKey() !== owner) {
-            resolve(null);
+            resolve(!isAppSessionBoundaryPending() && activeOwnerScopeKey() === owner ? mergePrompt(null) : null);
             return;
           }
-          resolve(sanitizeRendererPrefs(reply.prefs));
+          resolve(mergePrompt(sanitizeRendererPrefs(reply.prefs)));
         };
         const timer = setTimeout(() => settle(), REPLY_TIMEOUT_MS);
         pending.set(requestId, { sender: host.id, settle });

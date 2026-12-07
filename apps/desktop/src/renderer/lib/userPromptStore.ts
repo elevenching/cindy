@@ -1,85 +1,85 @@
-/**
- * userPromptStore — 用户级 system prompt 的本地持久化层（纯 TS，0 React 依赖）。
- * ---------------------------------------------------------------------------
- * 设计取舍：
- *   - 不上服务器（隐私 + server 端没有 push 同步能力）。
- *   - 用 localStorage 落 `userData/Local Storage/`，重启不丢；跟 useTheme/
- *     useNotificationSettings 同源存储位置。
- *   - **不绑 React** —— 任何 renderer 路径都可以 `getUserPrompt()` 同步取值
- *     （例如 ChatInput 启 session 时透传），不需要 hook context。
- *   - hook (`useUserPrompt`) 是上层薄包装，订阅本 store 的变化。
- *
- * 跨进程：localStorage 仅 renderer 可达，main 进程的 maker-host 拿不到。
- * Agent 注入走「renderer 启 session 时透传 userPrompt 到 IPC」 ——
- * 跟 model/effort 完全同模式，main 不需要知道 storage 实现。
- */
+import {
+  USER_PROMPT_MAX_LENGTH,
+  type UserPromptRequest,
+  type UserPromptSnapshot,
+} from '../../shared/appPreferenceControl';
+import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush';
 
-const STORAGE_KEY_PREFIX = 'userPrompt.value';
-const LEGACY_STORAGE_KEY = STORAGE_KEY_PREFIX;
-let activeOwnerId: string | null = null;
+const LEGACY_KEY = 'userPrompt.value';
+let owner: DataOwnerPushStamp | null = null;
+let snapshot: UserPromptSnapshot | null = null;
+let sequence = 0;
+const subscribers = new Set<() => void>();
 
-function storageKey(): string {
-  return `${STORAGE_KEY_PREFIX}.${activeOwnerId ?? 'signed-out'}`;
+function publish(next: UserPromptSnapshot | null): void {
+  snapshot = next;
+  subscribers.forEach(listener => listener());
 }
 
-function migrateLegacyPrompt(ownerId: string): void {
+function legacyPrompt(ownerId: string) {
   try {
-    const scopedKey = `${STORAGE_KEY_PREFIX}.${ownerId}`;
-    if (localStorage.getItem(scopedKey) !== null) return;
-    const legacyValue = localStorage.getItem(LEGACY_STORAGE_KEY);
-    if (legacyValue === null) return;
-    localStorage.setItem(scopedKey, legacyValue);
-    localStorage.removeItem(LEGACY_STORAGE_KEY);
+    const scoped = localStorage.getItem(`${LEGACY_KEY}.${ownerId}`);
+    return { value: scoped ?? localStorage.getItem(LEGACY_KEY), unscoped: scoped === null };
   } catch {
-    // localStorage 不可用时保留现有的空值回退语义。
+    return { value: null, unscoped: false };
   }
 }
 
-/** Select the owner namespace used by this renderer's personal prompt cache. */
-export function setUserPromptOwner(ownerId: string | null): void {
-  if (activeOwnerId === ownerId) return;
-  activeOwnerId = ownerId;
-  if (ownerId) migrateLegacyPrompt(ownerId);
-  const value = getUserPrompt();
-  subscribers.forEach((cb) => cb(value));
+async function invokePrompt(request: UserPromptRequest): Promise<UserPromptSnapshot> {
+  const current = owner;
+  const api = window.electronAPI?.appPreferenceControl;
+  if (!current?.dataOwnerId || !api?.userPrompt) throw new Error('USER_PROMPT_UNAVAILABLE');
+  const ticket = ++sequence;
+  const result = await api.userPrompt(current, request);
+  if (owner !== current) throw new Error('OWNER_CHANGED');
+  if (ticket === sequence) publish(result);
+  return result;
 }
 
-type Subscriber = (value: string) => void;
-const subscribers = new Set<Subscriber>();
+export async function refreshUserPrompt(): Promise<UserPromptSnapshot> {
+  return invokePrompt({ operation: 'read' });
+}
 
-/** 同步读 —— 给 hook 之外路径用（ChatInput 启 session 时透传等）。坏数据兜底空串。 */
+export function setUserPromptOwner(ownerId: string | null, ownerGeneration: number): void {
+  if (owner?.dataOwnerId === ownerId && owner.ownerGeneration === ownerGeneration) return;
+  const current = { dataOwnerId: ownerId, ownerGeneration };
+  owner = current;
+  publish(null);
+  if (!ownerId || !window.electronAPI?.appPreferenceControl?.userPrompt) return;
+  const { value, unscoped } = legacyPrompt(ownerId);
+  if (value === null) {
+    void refreshUserPrompt().catch(() => {});
+    return;
+  }
+  // Import only on a successful read/write against the same committed owner.
+  const prompt = value.slice(0, USER_PROMPT_MAX_LENGTH);
+  void invokePrompt({ operation: 'migrate', value: prompt }).then((result) => {
+    if (owner === current && unscoped && result.value === prompt && localStorage.getItem(LEGACY_KEY) === value) {
+      localStorage.removeItem(LEGACY_KEY);
+    }
+  }).catch(() => {});
+}
+
+export function getUserPromptSnapshot(): UserPromptSnapshot | null {
+  return snapshot;
+}
+
 export function getUserPrompt(): string {
-  try {
-    const raw = localStorage.getItem(storageKey());
-    return typeof raw === 'string' ? raw : '';
-  } catch {
-    return '';
-  }
+  return snapshot?.value ?? '';
 }
 
-/** 同步写 —— 落盘 + 通知本 tab 内所有 subscriber（storage 事件本身不会触发当前 tab）。 */
-export function setUserPrompt(next: string): void {
-  try {
-    localStorage.setItem(storageKey(), next);
-  } catch {
-    // localStorage 不可用 —— 忽略，调用方应自行处理 UI 反馈。
-  }
-  subscribers.forEach((cb) => cb(next));
+export async function setUserPrompt(value: string, revision: string): Promise<void> {
+  await invokePrompt({ operation: 'save', value, revision });
 }
 
-/** 订阅变化 —— hook 用，也可以给非 React 路径用。返回 unsubscribe。 */
-export function subscribeUserPrompt(cb: Subscriber): () => void {
-  subscribers.add(cb);
+export async function importUserPrompt(value: string): Promise<boolean> {
+  const before = await refreshUserPrompt();
+  if (before.value !== null) return false;
+  const saved = await invokePrompt({ operation: 'migrate', value: value.slice(0, USER_PROMPT_MAX_LENGTH) });
+  return saved.value === value.slice(0, USER_PROMPT_MAX_LENGTH);
+}
 
-  // 监听跨实例 storage 事件（多窗口兜底；Electron 单窗口下几乎不触发）。
-  const storageHandler = (e: StorageEvent) => {
-    if (e.key !== storageKey()) return;
-    cb(getUserPrompt());
-  };
-  window.addEventListener('storage', storageHandler);
-
-  return () => {
-    subscribers.delete(cb);
-    window.removeEventListener('storage', storageHandler);
-  };
+export function subscribeUserPrompt(listener: () => void): () => void {
+  subscribers.add(listener);
+  return () => { subscribers.delete(listener); };
 }

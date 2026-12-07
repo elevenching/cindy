@@ -190,7 +190,11 @@ export class SessionCreationCleanupPendingError extends Error {
   }
 }
 
+/** Process-local opt-out for hidden jobs that start before they have a session row. */
+export const INTERNAL_SESSION_WITHOUT_PERSONALIZATION = Symbol('internalSessionWithoutPersonalization');
+
 export interface CreateSessionOptions extends StartSessionOptions {
+  [INTERNAL_SESSION_WITHOUT_PERSONALIZATION]?: true;
   /** Host-only opt-in: retain confirmed-exit evidence for bounded startup recovery. */
   preserveStartupStoppedError?: boolean;
   /** Host caller preferences before generated context; retained only by the live Session. */
@@ -935,16 +939,28 @@ export class Maker {
       }
       agentStartAttempted = true;
       if (startOpts.fastModePolicy && !(startOpts.fastModePolicy.isRequestAllowed?.() ?? startOpts.fastModePolicy.isAllowed())) startOpts.fastMode = false;
-      // Desktop enriches userPrompt for built-in engines (project context; collaboration role
-      // instructions from prepareStartOptions, also on starts that bypass bootstrap such as goal
-      // restore). A plugin engine gets it as its ACP system prompt, so it receives only the
-      // personal instructions frozen before any of that, and none when a start froze none.
-      // Isolated companions and read-only reviews get none, decided here: an engine on another
-      // computer sees only the remote-agent start options, which carry no companion profile.
-      if (opts.agentKind === 'acp') {
-        startOpts.userPrompt = startOpts.reviewMode || isolatedBotProfile(startOpts.botRuntimeProfile)
-          ? undefined
-          : startOpts.hostStartupPreferences?.userPrompt;
+      // The task-owning host captures personal instructions separately from
+      // project and collaboration text. ACP and isolated companions receive
+      // only that personal portion. Hosted execution has a separate entry.
+      const personalOnly = opts.agentKind === 'acp' || isolatedBotProfile(startOpts.botRuntimeProfile);
+      const taskPrompt = personalOnly ? undefined : startOpts.userPrompt?.trim();
+      const composePrompt = (value?: string) => {
+        const personal = value?.trim();
+        const supplement = personal && startOpts.botRuntimeProfile
+          ? `Personal instructions (supplement the active profile and preserve its identity):\n${personal}`
+          : personal;
+        return [taskPrompt, supplement].filter(Boolean).join('\n\n') || undefined;
+      };
+      const readPersonal = startOpts.readUserPromptForNativeStart;
+      startOpts.readUserPromptForNativeStart = !startOpts.reviewMode && !startOpts.agentDeviceId && readPersonal
+        ? () => composePrompt(readPersonal())
+        : undefined;
+      if (startOpts.reviewMode) {
+        startOpts.userPrompt = undefined;
+      } else if (startOpts.hostStartupPreferences) {
+        startOpts.userPrompt = composePrompt(startOpts.hostStartupPreferences.userPrompt);
+      } else if (personalOnly) {
+        startOpts.userPrompt = undefined;
       }
       if (startOpts.agentDeviceId) {
         if (startOpts.remoteHostId) {
@@ -1277,7 +1293,7 @@ export class Maker {
       projectDir: meta.projectDir,
       workspaceKind: meta.workspaceKind,
       handle,
-      hostStartupPreferences: opts.hostStartupPreferences,
+      hostStartupPreferences: startOpts.hostStartupPreferences,
       beforeTurn: this.lifecycleHooks.beforeTurn,
       capabilities: capabilitiesForSession(
         meta.agentKind,
@@ -1797,7 +1813,7 @@ export class Maker {
       // The adapter has not been invoked, so this attempt cannot own a native runtime.
       throw new AgentStartupStoppedError(error);
     }
-    return withFastModePolicy(await agent.startSession(opts), opts.fastModePolicy);
+    return withFastModePolicy(await agent.startSession({ ...opts, readUserPromptForNativeStart: undefined }), opts.fastModePolicy);
   }
 
   /** A local application owns the transcript; supplier execution stays in Maker. */

@@ -24,7 +24,6 @@ import { resolveLocalMcpDuplicateChoices } from './mcp-duplicate-preferences.js'
 import { cindyMakeManager } from '../cindy-make/manager.js';
 import { makeSourceRoot } from '../cindy-make/sourcePaths.js';
 import { captureHostPersonalization } from '../host-settings/startup.js';
-import { isManagedCloudInstance } from '../host-settings/personalization.js';
 import { clearCodexAccountUsageSnapshot, peekClaudeSubscriptionUsageSnapshot } from '../usageBroadcaster.js';
 /**
  * apps/desktop/src/main/maker-host
@@ -2769,6 +2768,7 @@ export function getMaker(): Maker {
           await applyProjectDirectoriesForTurn(session);
         },
         prepareStartOptions: async (sessionId, opts) => {
+          const startupOwner = activeOwnerScopeKey();
           pendingBotRuntimeSnapshots.delete(sessionId);
           // Agent 在另一台电脑上运行的任务：所有入口(界面、定时任务、IM、协同等)恢复时都以任务
           // 记录为准，Agent 回到原来那台电脑。读失败按本机任务处理(本机任务的启动与原来完全一致；
@@ -2801,8 +2801,6 @@ export function getMaker(): Maker {
           }
           // 所有创建路径共用的派发边界,opts.providerId 此刻已是本次启动的终值。
           freezeSessionProviderAtStart(sessionId, opts.providerId);
-          // 托管云实例:没有经过 IPC 装配的创建路径也用实例自己的个性化正文。
-          if (!opts.hostStartupPreferences && isManagedCloudInstance()) await captureHostPersonalization(opts);
           const interfaceProvider = getActiveCatalog().providers.find(p => p.id === opts.providerId);
           // Plugin engines are not catalog providers: no model interface to record.
           const interfaceKind = builtinAgentKindOrNull(opts.agentKind);
@@ -2824,6 +2822,12 @@ export function getMaker(): Maker {
             getActiveCatalog(),
           );
           await preparePersistedOrcaSessionStart(sessionId, opts as MakerSessionCreateOpts);
+          const row = await getSessionRowSnapshotStrict(sessionId);
+          if (startupOwner !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) {
+            throw new Error('[PRECONDITION_FAILED] Account changed during agent startup');
+          }
+          if (row?.source === 'review') opts.reviewMode = true;
+          captureHostPersonalization(opts, row);
           // Resolve the startup tool surface from the persisted task, not the
           // source or marker supplied by a renderer or queued request.
           if (opts.vendorOptions && STARTUP_GHOST_TOOLS_OWNER_KEY in opts.vendorOptions) {
@@ -2845,10 +2849,6 @@ export function getMaker(): Maker {
             !opts.deviceHosted;
           if (builtinDiscovery || localAcpDiscovery || startupToolsEligible) {
             const owner = activeOwnerScopeKey();
-            const row = await getSessionRowSnapshotStrict(sessionId).catch(error => {
-              desktopMakerLogger.warn('Session startup source lookup failed', { sessionId, error: String(error) });
-              return undefined;
-            });
             if (owner === activeOwnerScopeKey() && !isAppSessionBoundaryPending()) {
               if (builtinDiscovery || localAcpDiscovery) {
                 appendOrcaDiscoveryPrompt(opts, row, (id, dir) => getPluginRegistry().isEnabled(id, dir), isManagedDialogueWorkspace, sessionId);

@@ -1,6 +1,6 @@
 import { setModelVisibility, resetModelVisibilities, isModelEnabled, isModelVisibilityCustomized } from '@/state/modelVisibilityPrefs';
 import { clearModelEngineOverride, getModelEngineOverride, listModelEngineOverrides, setModelEngineOverride } from '@/state/modelEnginePrefs';
-import { getUserPrompt, setUserPrompt } from '@/lib/userPromptStore';
+import { refreshUserPrompt, setUserPrompt } from '@/lib/userPromptStore';
 import { clearProviderModelEffort, getProviderModelEffort, setProviderModelEffort } from '@/state/providerModelMemory';
 import { modelEffortSnapshot } from '@/state/modelEffortSnapshot';
 import type { Effort } from '@/lib/userPreferences.types';
@@ -149,11 +149,12 @@ export function AppPreferenceControl() {
         }
         let userPrompt: string | undefined;
         if (request.operation === 'user-prompt') {
+          const current = await refreshUserPrompt();
+          if (!isDataOwnerPushStampCurrent(request.ownerStamp) || Date.now() > request.expiresAt) throw new Error('REQUEST_STALE');
           if (request.userPrompt !== undefined) {
-            setUserPrompt(request.userPrompt);
-            if (getUserPrompt() !== request.userPrompt) throw new Error('USER_PROMPT_NOT_SAVED');
+            await setUserPrompt(request.userPrompt, current.revision);
           }
-          userPrompt = getUserPrompt();
+          userPrompt = request.userPrompt ?? current.value ?? '';
         }
         let modelEfforts: Record<string, Record<string, string>> | undefined;
         if (request.operation === 'model-effort') {

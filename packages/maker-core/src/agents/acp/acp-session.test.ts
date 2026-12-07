@@ -2237,18 +2237,13 @@ describe('AcpSession stop and failure', () => {
     } });
   });
 
-  // 测试价值：AcpAgent.startSession 发出的 session/new 是否带 ACP `systemPrompt`。依据 #13515：远程供应商与
-  // 分享供应商的插件引擎任务收不到用户的自定义提示词。托管任务的 `userPrompt` 是任务所在电脑随任务发来的
-  // （remote-agent 启动参数，见 mirror.test.ts），不是执行端自己的设置，所以同账号与受邀者都要带上；
-  // 隔离伙伴与只读 /review 不带（#13564 审查 P1：审查隔离只清 userPrompt，Maker 会从冻结的启动偏好取回）。
-  // 缺口：原用例只有本机与隔离伙伴。最小失败输入：带 deviceHosted 的启动；带 userPrompt 的 reviewMode 启动。unit tier。
   const isolatedPolicy = { mode: 'allowlist' as const, configured: [], catalog: [] };
   it.each([
     { name: 'a local task', extra: {}, sent: true },
     { name: 'a read-only review', extra: { reviewMode: true as const }, sent: false },
     { name: 'an isolated companion', extra: {
       botRuntimeProfile: { botId: 'test', profileVersion: 1, skillPolicy: isolatedPolicy, mcpPolicy: isolatedPolicy, toolsetPolicy: isolatedPolicy },
-    }, sent: false },
+    }, sent: true },
     { name: 'a task hosted for another computer of the account', extra: {
       deviceHosted: {
         workingDir: '/shadow/p', extraDirs: [], writableDirs: [], platform: 'darwin' as const, shell: 'zsh', isGitRepo: true,
@@ -2275,6 +2270,21 @@ describe('AcpSession stop and failure', () => {
       sent ? { mode: 'append', content: [{ type: 'text', text: 'x' }] } : undefined,
     );
     await handle.close();
+  });
+
+  it('adds personal instructions once to the first briefing when ACP cannot set a system prompt', async () => {
+    const agent = createFakeAgent();
+    const { session } = await open(agent, {
+      briefing: 'Companion profile',
+      personalSystemPrompt: 'Personal instructions',
+    });
+    expect((agent.sent.find(message => message.method === 'session/new')?.params as AcpRecord).systemPrompt).toBeUndefined();
+    await session.send({ type: 'user', content: 'First message' });
+    await vi.waitFor(() => expect(JSON.stringify(agent.prompts)).toContain('Companion profile'));
+    const text = JSON.stringify(agent.prompts);
+    expect(text.match(/Personal instructions/g)).toHaveLength(1);
+    expect(text.indexOf('Companion profile')).toBeLessThan(text.indexOf('Personal instructions'));
+    await session.close();
   });
 
   // 引擎账号：运行中的额度用完、服务繁忙带上 Cindy 失败判定认得的字段并保留上游原文；不认识的 kind 照普通错误处理。

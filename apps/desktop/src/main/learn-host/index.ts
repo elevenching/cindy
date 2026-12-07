@@ -1,3 +1,4 @@
+import { INTERNAL_SESSION_WITHOUT_PERSONALIZATION } from '@cindy/maker-core';
 /**
  * learn-host 单例 + 启停 —— 镜像 goal-host/index.ts。
  *
@@ -191,6 +192,7 @@ export function startLearnHost(deps: StartLearnHostDeps): LearnController {
         // 罕见的越权请求会以权限卡片出现,由用户显式决定。
         permissionMode: 'acceptEdits',
         title: opts.title,
+        [INTERNAL_SESSION_WITHOUT_PERSONALIZATION]: true,
       });
       // 不 wire → 蒸馏过程在 UI 一片空白(scheduler runner.ts 同款教训);幂等。
       wireSessionToIpc(session);

@@ -6,6 +6,7 @@
 import { isLocalePreference, LOCALE_STORAGE_KEY } from '../../../shared/locale';
 import { writeStoredLocale } from '@/lib/localePreference';
 import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { getUserPromptSnapshot, importUserPrompt } from '@/lib/userPromptStore';
 import {
   isPortableRendererPrefKey,
   type SetupMigrationRendererPrefsItem,
@@ -15,8 +16,8 @@ const MAX_VALUE_LENGTH = 32 * 1024;
 const USER_PROMPT_KEY_PREFIX = 'userPrompt.value.';
 
 /**
- * The personal prompt is kept per account in this storage, and accounts that once signed in
- * here keep theirs. Only the signed-in account's own prompt moves.
+ * Keep the portable key compatible with older devices. Only the signed-in
+ * account's own prompt moves.
  */
 function isMovablePrefKey(key: string, ownerId: string | null): boolean {
   if (!isPortableRendererPrefKey(key)) return false;
@@ -52,6 +53,10 @@ export async function applyPortableRendererPrefs(
   let language: string | undefined;
   for (const [key, value] of Object.entries(values)) {
     if (!isMovablePrefKey(key, ownerId) || typeof value !== 'string' || value.length > MAX_VALUE_LENGTH) continue;
+    if (key.startsWith(USER_PROMPT_KEY_PREFIX) && window.electronAPI?.appPreferenceControl?.userPrompt) {
+      if (await importUserPrompt(value)) changed += 1;
+      continue;
+    }
     if (storage.getItem(key) !== null) continue;
     if (key === LOCALE_STORAGE_KEY) {
       language = value;
@@ -78,7 +83,9 @@ export function diffPortableRendererPrefs(
   let sameCount = 0;
   for (const [key, value] of Object.entries(values)) {
     if (!isMovablePrefKey(key, ownerId) || typeof value !== 'string' || value.length > MAX_VALUE_LENGTH) continue;
-    const current = storage.getItem(key);
+    const current = key.startsWith(USER_PROMPT_KEY_PREFIX) && window.electronAPI?.appPreferenceControl?.userPrompt
+      ? getUserPromptSnapshot()?.value ?? null
+      : storage.getItem(key);
     if (current === null) {
       applyCount += 1;
     } else if (current === value) {

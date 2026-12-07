@@ -1,32 +1,23 @@
-/**
- * useUserPrompt — React 包装，订阅 userPromptStore 的变化。
- *
- * 真正的 storage 实现在 lib/userPromptStore.ts，本 hook 只负责把它接入 React 状态。
- * 非 React 路径（如 ChatInput 启 session 时透传）应直接用 store 的 getUserPrompt()，
- * 避免无谓的 hook context 依赖。
- */
+import { useEffect, useSyncExternalStore } from 'react';
+import { getDataOwnerGeneration, isDataOwnerPushStampCurrent } from '@/contexts/dataOwnerGeneration';
+import { getUserPromptSnapshot, refreshUserPrompt, setUserPrompt, subscribeUserPrompt } from '@/lib/userPromptStore';
 
-import { useCallback, useEffect, useState } from 'react';
-
-import {
-  getUserPrompt,
-  setUserPrompt,
-  subscribeUserPrompt,
-} from '@/lib/userPromptStore';
-
-export function useUserPrompt(): {
-  value: string;
-  setValue: (next: string) => void;
-} {
-  const [value, setValueState] = useState<string>(getUserPrompt);
-
-  const setValue = useCallback((next: string) => {
-    setUserPrompt(next);
-    // 走 store.setUserPrompt 之后，subscribe 回调会更新本地 state，
-    // 这里不重复 setValueState。
+export function useUserPrompt() {
+  const snapshot = useSyncExternalStore(subscribeUserPrompt, getUserPromptSnapshot);
+  useEffect(() => {
+    // Retry a read if the owner was settling when this window first attached.
+    void refreshUserPrompt().catch(() => {});
+    return window.electronAPI?.appPreferenceControl?.onSettingsChanged?.(({ section, ownerStamp }) => {
+      if (section === 'personalization' && isDataOwnerPushStampCurrent(ownerStamp)) {
+        void refreshUserPrompt().catch(() => {});
+      }
+    });
   }, []);
-
-  useEffect(() => subscribeUserPrompt(setValueState), []);
-
-  return { value, setValue };
+  const owner = getDataOwnerGeneration();
+  return {
+    value: snapshot?.value ?? '',
+    revision: snapshot?.revision ?? null,
+    ownerKey: `${owner.dataOwnerId}:${owner.generation}`,
+    setValue: setUserPrompt,
+  };
 }

@@ -7978,9 +7978,15 @@ assertRouteCurrent();
       botProfilePrompt: reviewMode ? undefined : opts.botProfilePrompt,
       botProfileContextPrompt: reviewMode ? undefined : opts.botProfileContextPrompt,
       botUserProfilePrompt: reviewMode ? undefined : opts.botUserProfilePrompt,
-      userPrompt: reviewMode || isolatedBotProfile(opts.botRuntimeProfile) ? undefined : opts.userPrompt,
+      userPrompt: reviewMode ? undefined : opts.userPrompt,
     };
-    const developerInstructions = buildCodexDeveloperInstructions(developerInstructionParts);
+    const readDeveloperInstructionsForNativeStart = () => {
+      if (!reviewMode && opts.readUserPromptForNativeStart) {
+        developerInstructionParts.userPrompt = opts.readUserPromptForNativeStart();
+      }
+      return buildCodexDeveloperInstructions(developerInstructionParts);
+    };
+    const developerInstructions = readDeveloperInstructionsForNativeStart();
     const logStartupContextFootprint = (config: ThreadStartParams['config']) => {
       const mcpServerNames = Object.keys(config ?? {}).flatMap((key) => {
         const match = /^mcp_servers\.([A-Za-z0-9_-]+)\.(?:url|command)$/.exec(key);
@@ -8370,7 +8376,7 @@ assertRouteCurrent();
       const shouldSendNativeDeveloperInstructions =
         !!developerInstructions
         && !useProxyChannel
-        && (!!opts.botRuntimeProfile || threadUsesWebSocket || opts.codexHistoryHasProductPrompt !== true);
+        && (!!opts.readUserPromptForNativeStart || !!opts.botRuntimeProfile || threadUsesWebSocket || opts.codexHistoryHasProductPrompt !== true);
       // The native catalog also describes subscription and smart-child models. Only a
       // previous root model offered by this connection may use its own larger budget.
       const providerModels = host.getContextProviderModels?.();
@@ -8740,6 +8746,7 @@ assertRouteCurrent();
           await host.selectModelProvider?.(threadModelProvider);
           assertCurrentHost('summary provider transition');
         }
+        const developerInstructions = readDeveloperInstructionsForNativeStart();
         const resp = await requestProfileLifecycle<ThreadStartResponse>({
           action: 'replacement',
           signal,
@@ -15903,6 +15910,7 @@ assertRouteCurrent();
               subscription = host.subscribeThread(threadId, handlers, threadOwner);
               const resumeModel = mutableModel;
               const resumeServiceTierGeneration = serviceTierMutationGeneration;
+              const currentDeveloperInstructions = readDeveloperInstructionsForNativeStart();
               const resumeParams: ThreadResumeParams = {
                 threadId,
                 ...(resumeExcludeTurnsSupported ? { excludeTurns: true } : {}),
@@ -15911,12 +15919,13 @@ assertRouteCurrent();
                 ...(threadModelProvider ? { modelProvider: threadModelProvider } : {}),
                 ...(resumeModel && resumeModel !== 'gpt-5' ? { model: resumeModel } : {}),
                 ...(serviceTierState.value !== undefined ? { serviceTier: serviceTierState.value } : {}),
-                ...(developerInstructions && !useProxyChannel ? { developerInstructions } : {}),
+                ...(currentDeveloperInstructions && !useProxyChannel ? { developerInstructions: currentDeveloperInstructions } : {}),
               };
               const resumeResp = await host.request<ThreadResumeResponse>(Method.ThreadResume, resumeParams, {
                 ...criticalThreadRpcOptions(),
                 threadOwner,
               });
+              if (hostUsesCodexProxy) registerCodexDeveloperInstructions(threadId, currentDeveloperInstructions);
               if (mutableModel === resumeModel && resumeModel === 'gpt-5' && resumeResp.model) {
                 mutableModel = resumeResp.model;
                 // 与 thread/start 的哨兵解析同理:'gpt-5' 是占位、不是目录条目, 解析出的真实
@@ -16794,6 +16803,7 @@ assertRouteCurrent();
         }
         const previousThreadId = threadId;
         let replacementThread: ThreadRollbackResponse['thread'] | undefined;
+        let replacementDeveloperInstructions = registeredDeveloperInstructions;
         // 运行时 ≥ 0.156.0 已移除 thread/rollback(#4994):不再白发一次注定 -32600 的
         // 请求,直接走原生边界 fork。版本未知/更老的 daemon 仍先试 rollback。
         let rollbackUnavailableReason: string | undefined = supportsCodexThreadRollback(initResp.userAgent)
@@ -16879,6 +16889,7 @@ assertRouteCurrent();
             reason: unavailableReason,
           });
           assertCurrentHost('thread/fork (rewind)');
+          replacementDeveloperInstructions = readDeveloperInstructionsForNativeStart();
           const forkParams: ThreadForkParams = {
             threadId,
             lastTurnId,
@@ -16891,7 +16902,7 @@ assertRouteCurrent();
             ...(threadModelProvider ? { modelProvider: threadModelProvider } : {}),
             ...(mutableModel && mutableModel !== 'gpt-5' ? { model: mutableModel } : {}),
             ...(serviceTierState.value !== undefined ? { serviceTier: serviceTierState.value } : {}),
-            ...(developerInstructions && !useProxyChannel ? { developerInstructions } : {}),
+            ...(replacementDeveloperInstructions && !useProxyChannel ? { developerInstructions: replacementDeveloperInstructions } : {}),
           };
           const forkResp = await withMcpDiscoveryContext(() => host.request<ThreadForkResponse>(
             Method.ThreadFork, forkParams, criticalThreadRpcOptions(),
@@ -16925,7 +16936,7 @@ assertRouteCurrent();
           subscription = host.subscribeThread(threadId, handlers, threadOwner);
           registerRootCodexMcpContext();
           refreshCodexAutoReviewerRoute(threadId);
-          registerCodexDeveloperInstructions(threadId, registeredDeveloperInstructions);
+          registerCodexDeveloperInstructions(threadId, replacementDeveloperInstructions);
           eventQueue.push({ type: 'session_id', data: sdkSessionId, source: 'codex' });
           await reportExpectedRuntimeMcpAvailability();
         } else {

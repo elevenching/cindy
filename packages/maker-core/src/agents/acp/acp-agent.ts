@@ -564,13 +564,12 @@ export class AcpAgent extends BaseAgent {
     // options), never this computer's own: hosted starts bypass this host's personalization.
     // A read-only /review runs without the user's own instructions, like it runs without memory:
     // the frozen start preferences can still carry them after review isolation cleared userPrompt.
-    const personalSystemPrompt = reviewMode || isolatedBotProfile(opts.botRuntimeProfile)
-      ? undefined
-      : opts.userPrompt?.trim();
     const hostSystemPrompt = reviewMode || application || isolatedClient || isolatedBotProfile(opts.botRuntimeProfile) || hosted?.guest
       ? undefined
       : this.deps.runtimeConfig.systemPrompt?.trim() || undefined;
     const open = async (): Promise<AcpSession> => {
+      const personalSystemPrompt = reviewMode ? undefined
+        : (opts.readUserPromptForNativeStart ? opts.readUserPromptForNativeStart() : opts.userPrompt)?.trim();
       const tracked = trackClose(Object.keys(connectOptions).length
         ? await this.acpDeps.endpoints.connect(harnessKey, connectOptions)
         : await this.acpDeps.endpoints.connect(harnessKey));

@@ -1,32 +1,48 @@
 // @vitest-environment jsdom
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { UserPromptRequest } from '../../shared/appPreferenceControl';
+import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush';
+import { getUserPrompt, getUserPromptSnapshot, setUserPromptOwner } from '@/lib/userPromptStore';
 
-import { getUserPrompt, setUserPromptOwner } from '@/lib/userPromptStore';
+const saved = new Map<string, string>();
+const main = vi.fn(async (owner: DataOwnerPushStamp, request: UserPromptRequest) => {
+  const id = owner.dataOwnerId!;
+  if (request.operation === 'migrate' && !saved.has(id)) saved.set(id, request.value);
+  return { value: saved.get(id) ?? null, revision: 'fixture' };
+});
 
+beforeEach(() => {
+  saved.clear();
+  main.mockClear();
+  vi.stubGlobal('electronAPI', { appPreferenceControl: { userPrompt: main } });
+});
 afterEach(() => {
   localStorage.clear();
-  setUserPromptOwner(null);
+  setUserPromptOwner(null, 0);
+  vi.unstubAllGlobals();
 });
 
 describe('userPromptStore legacy migration', () => {
-  it('imports the legacy prompt into the first owner namespace', () => {
+  it('commits the unscoped legacy prompt before dropping the old key', async () => {
     localStorage.setItem('userPrompt.value', 'legacy prompt');
-
-    setUserPromptOwner('owner-a');
-
+    setUserPromptOwner('owner-a', 1);
+    expect(localStorage.getItem('userPrompt.value')).toBe('legacy prompt');
+    await vi.waitFor(() => expect(localStorage.getItem('userPrompt.value')).toBeNull());
+    expect(saved.get('owner-a')).toBe('legacy prompt');
     expect(getUserPrompt()).toBe('legacy prompt');
-    expect(localStorage.getItem('userPrompt.value.owner-a')).toBe('legacy prompt');
-    expect(localStorage.getItem('userPrompt.value')).toBeNull();
+    setUserPromptOwner('owner-b', 2);
+    await vi.waitFor(() => expect(getUserPromptSnapshot()).toMatchObject({ value: null }));
+    expect(saved.has('owner-b')).toBe(false);
   });
 
-  it('does not overwrite an existing owner prompt', () => {
-    localStorage.setItem('userPrompt.value', 'legacy prompt');
-    localStorage.setItem('userPrompt.value.owner-a', 'owner prompt');
-
-    setUserPromptOwner('owner-a');
-
-    expect(getUserPrompt()).toBe('owner prompt');
-    expect(localStorage.getItem('userPrompt.value')).toBe('legacy prompt');
+  it('prefers the owner-scoped legacy value and cannot overwrite an explicit clear', async () => {
+    localStorage.setItem('userPrompt.value', 'unscoped prompt');
+    localStorage.setItem('userPrompt.value.owner-a', 'scoped prompt');
+    saved.set('owner-a', '');
+    setUserPromptOwner('owner-a', 1);
+    await vi.waitFor(() => expect(getUserPromptSnapshot()).toMatchObject({ value: '' }));
+    expect(main).toHaveBeenCalledWith({ dataOwnerId: 'owner-a', ownerGeneration: 1 }, { operation: 'migrate', value: 'scoped prompt' });
+    expect(localStorage.getItem('userPrompt.value')).toBe('unscoped prompt');
   });
 });

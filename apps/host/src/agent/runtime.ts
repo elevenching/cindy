@@ -1,3 +1,4 @@
+import { captureHostPersonalization } from '../../../desktop/src/main/host-settings/startup.js';
 import { applyProjectDirectoriesForTurn } from '../../../desktop/src/main/projectDirectoryRuntime.js';
 import { createOneShotUsageRecorder } from '../../../desktop/src/main/usage/auxiliaryUsage.js';
 import { getDesktopClaudeReadOnlyAllowedTools, getDesktopMcpToolApprovalPolicy } from '../../../desktop/src/main/maker-host/mcp-tool-approval-policy.js';
@@ -670,6 +671,7 @@ export function createHostMakerLifecycleHooks(
         opts.makerMemoryEnabled = !opts.reviewMode && (local || opts.makerMemoryEnabled !== false)
           && options.makerMemory.isEnabled();
       }
+      captureHostPersonalization(opts, row);
     },
     onBeforeStart: startOptions.onBeforeStart,
     onStartFailed: startOptions.onStartFailed,

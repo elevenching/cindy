@@ -1165,7 +1165,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
     // running handle; callers that rebuild createOpts from the DB do not carry them.
     const startupPreferences = Object.fromEntries(
       Object.entries(sess.hostStartupPreferences ?? {})
-        .filter(([key]) => createOpts[key as keyof typeof createOpts] === undefined),
+        .filter(([key]) => key !== 'userPrompt' && createOpts[key as keyof typeof createOpts] === undefined),
     );
     const co = deps.buildCreateOptsWithStderr({ ...createOpts, ...startupPreferences, id: sessionId });
     const shouldHydrateOrcaMcp = await deps.synthesizeOrcaVendorOptionsFromDb(sessionId, co);
@@ -1568,7 +1568,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             await deps.readWorkingDirectoryRecoveryCreateOpts(sessionId);
           const startupPreferences = sess.hostStartupPreferences ?? {};
           const preferences = Object.fromEntries(Object.entries(startupPreferences)
-            .filter(([key]) => supplied[key as keyof typeof startupPreferences] === undefined));
+            .filter(([key]) => key !== 'userPrompt' && supplied[key as keyof typeof startupPreferences] === undefined));
           const co = deps.buildCreateOptsWithStderr({
             ...supplied,
             ...preferences,

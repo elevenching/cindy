@@ -15,16 +15,15 @@ import { VoiceInputButton } from '@/voice-input/VoiceInputButton';
 import appI18n from 'i18next';
 
 export function UserPromptSection() {
-  const { value, setValue } = useUserPrompt();
-  // 存在 localStorage：随时可写、同步保存，外部值变化即刷新草稿。
+  const { value, revision, ownerKey, setValue } = useUserPrompt();
   return (
     <UserPromptEditor
       value={value}
-      ready
+      ready={revision !== null}
       unavailable={false}
       customized={value !== ''}
-      revision="local"
-      ownerKey={`local:${value}`}
+      revision={revision}
+      ownerKey={ownerKey}
       setValue={setValue}
     />
   );
@@ -57,7 +56,6 @@ export interface UserPromptEditorProps {
   revision: string | null;
   ownerKey: string;
   setValue(value: string, revision: string): Promise<void> | void;
-  /** Host 正本才有「跟随默认」;本机 localStorage 只有保存。 */
   resetValue?(revision: string): Promise<void>;
   onDirtyChange?(dirty: boolean): void;
 }

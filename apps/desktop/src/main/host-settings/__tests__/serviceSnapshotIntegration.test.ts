@@ -19,15 +19,13 @@ vi.mock('../../appearance-settings-ipc.js', async () => {
     resetAppearanceFromSettings: async () => { appearanceApplied(); return store.resetAppearanceSettings(); },
   };
 });
-// Custom instructions live in the app window; this stands in for that window.
-const appWindow = vi.hoisted(() => ({ userPrompt: '', answers: true }));
-vi.mock('../../app-settings/preferences.js', async (importOriginal) => ({
-  ...await importOriginal<typeof import('../../app-settings/preferences.js')>(),
-  manageAppPreferences: async (operation: string, _patch?: unknown, _visibility?: unknown, { userPrompt }: { userPrompt?: string } = {}) => {
-    if (!appWindow.answers || operation !== 'user-prompt') throw new Error('PREFERENCE_WINDOW_NOT_READY');
-    if (userPrompt !== undefined) appWindow.userPrompt = userPrompt;
-    return { value: {}, userPrompt: appWindow.userPrompt };
-  },
+vi.mock('../../app-settings/changes.js', () => ({ notifyAppSettingsChanged: vi.fn() }));
+vi.mock('../../ownerContext.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../ownerContext.js')>(),
+  activeDataOwnerId: () => isolated.owner,
+  ownerGeneration: () => isolated.generation,
+  isOwnerBoundaryPending: () => isolated.pending,
+  ownerScopedPath: (...parts: string[]) => path.join(isolated.root, 'owners', isolated.owner, ...parts),
 }));
 // Profile preferences are Host-owned only on a managed cloud instance.
 vi.mock('../../instance-runtime/config.js', () => ({ getInstanceConfig: () => ({}) }));
@@ -47,7 +45,10 @@ import {
 } from '../index.js';
 import { projectSettingsSnapshot } from '../snapshotProjection.js';
 import { inspectPreferenceSettingsForSnapshot } from '../readers/preferences.js';
+import { SESSION_SOURCES } from '../../../shared/sessionSource.js';
+import { INTERNAL_SESSION_WITHOUT_PERSONALIZATION } from '@cindy/maker-core';
 import { captureHostPersonalization } from '../startup.js';
+import { readUserPrompt, writeUserPrompt } from '../userPromptStore.js';
 import { readPersonalization } from '../personalization.js';
 import { writeDatabaseSizeWarningSettings } from '../../database-size-warning-settings.js';
 
@@ -62,7 +63,6 @@ async function change(domain: HostSettingsDomain, values: Pick<HostSettingsUpdat
 beforeEach(() => {
   isolated.root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-service-snapshot-'));
   isolated.owner = 'fixture-owner'; isolated.generation += 1; isolated.pending = false;
-  appWindow.userPrompt = ''; appWindow.answers = true;
   vi.clearAllMocks(); warning.mockImplementation(() => {});
   configureHostSettingsApplication({ databaseWarning: warning });
 });
@@ -139,56 +139,71 @@ describe('真实 Host 领域保存到脱敏快照的集成', () => {
     } });
   });
 
-  it('个性化正文保存在窗口里，查询只说是否自定义，Host 不另存文件', async () => {
+  it('个性化正文由 Host 读写，设置查询只返回自定义标志', async () => {
     const body = '仅用于隔离测试的个性化说明';
     const receipt = await updateHostSettings(caller, await change('personalization', { set: { userPrompt: body } }));
     expect(receipt).toMatchObject({ saved: true, application: 'next_agent_start' });
-    expect(appWindow.userPrompt).toBe(body);
+    expect(readUserPrompt()).toBe(body);
     const state = await getHostSettings(caller, 'personalization');
     expect(state).toMatchObject({ status: 'ready', value: { isCustomized: true } });
     expect(JSON.stringify(state)).not.toContain(body);
     expect(JSON.stringify(projectSettingsSnapshot(readHostSettings()))).not.toContain(body);
     await updateHostSettings(caller, await change('personalization', { clear: ['userPrompt'] }));
-    expect(appWindow.userPrompt).toBe('');
+    expect(readUserPrompt()).toBe('');
     expect(await getHostSettings(caller, 'personalization')).toMatchObject({ status: 'ready', value: { isCustomized: false } });
-    expect(fs.readdirSync(isolated.root)).toEqual([]);
+    expect(fs.readFileSync(path.join(isolated.root, 'owners', isolated.owner, 'user-prompt.txt'), 'utf8')).toBe('');
   });
 
-  it('窗口在别处改过正文时，旧版本号的保存被拒绝', async () => {
+  it('设置在别处改过正文时，旧版本号的保存被拒绝', async () => {
     const request = await change('personalization', { set: { userPrompt: '控制端看到的旧版本' } });
-    appWindow.userPrompt = '实例窗口里刚改的';
+    writeUserPrompt('另一处刚保存的设置');
     expect(await updateHostSettings(caller, request)).toMatchObject({ saved: false, code: 'CONFLICT' });
-    expect(appWindow.userPrompt).toBe('实例窗口里刚改的');
+    expect(readUserPrompt()).toBe('另一处刚保存的设置');
   });
 
-  it('启动从实例窗口读正文，拒绝控制端副本；生成上下文保持尾部拼接，旧任务不热改', async () => {
-    await updateHostSettings(caller, await change('personalization', { set: { userPrompt: 'Host 第一版' } }));
+  it('freezes live preferences and reads the latest value on a new native context', () => {
+    writeUserPrompt('Host first');
     const first: Parameters<typeof captureHostPersonalization>[0] = {
-      userPrompt: '控制端副本', makerMemoryEnabled: true, displayReasoning: 'summarized',
-      hostStartupPreferences: { userPrompt: '控制端伪造快照' },
+      makerMemoryEnabled: true, displayReasoning: 'summarized',
+      hostStartupPreferences: { userPrompt: 'stale cached value' },
     };
-    await captureHostPersonalization(first);
-    first.userPrompt += '\n\n项目生成上下文';
-    expect(first.hostStartupPreferences).toEqual({ userPrompt: 'Host 第一版', makerMemoryEnabled: true, displayReasoning: 'summarized' });
-    expect(first.userPrompt).toBe('Host 第一版\n\n项目生成上下文');
-    await updateHostSettings(caller, await change('personalization', { set: { userPrompt: 'Host 第二版' } }));
-    expect(first.hostStartupPreferences?.userPrompt).toBe('Host 第一版');
+    captureHostPersonalization(first);
+    expect(first.hostStartupPreferences).toEqual({ userPrompt: 'Host first', makerMemoryEnabled: true, displayReasoning: 'summarized' });
+    writeUserPrompt('Host second');
+    expect(first.hostStartupPreferences?.userPrompt).toBe('Host first');
+    expect(first.readUserPromptForNativeStart?.()).toBe('Host second');
     const next: Parameters<typeof captureHostPersonalization>[0] = {};
-    await captureHostPersonalization(next);
-    expect(next.userPrompt).toBe('Host 第二版');
+    captureHostPersonalization(next);
+    expect(next.hostStartupPreferences?.userPrompt).toBe('Host second');
+    isolated.owner = 'another-owner';
+    isolated.generation += 1;
+    expect(readUserPrompt()).toBeNull();
+    expect(() => first.readUserPromptForNativeStart?.()).toThrow('Account changed');
   });
 
-  it('窗口一直不应答时阻止启动，不偷偷使用默认值或控制端副本', async () => {
-    vi.useFakeTimers();
-    try {
-      appWindow.answers = false;
-      const opts: Parameters<typeof captureHostPersonalization>[0] = { userPrompt: '不应启用' };
-      const started = captureHostPersonalization(opts);
-      const settled = expect(started).rejects.toMatchObject({ code: 'UNREADABLE' });
-      await vi.runAllTimersAsync();
-      await settled;
-      expect(opts.hostStartupPreferences).toBeUndefined();
-    } finally { vi.useRealTimers(); }
+  it.each(SESSION_SOURCES)('uses host personalization only for eligible %s session rows', (source) => {
+    writeUserPrompt('machine instructions');
+    const opts: Parameters<typeof captureHostPersonalization>[0] = {};
+    captureHostPersonalization(opts, { source });
+    expect(opts.hostStartupPreferences?.userPrompt).toBe(
+      source === 'review' || source === 'learn' ? undefined : 'machine instructions',
+    );
+  });
+
+  it('keeps review, Worker and pre-row internal starts outside personalization', () => {
+    writeUserPrompt('machine instructions');
+    for (const opts of [
+      { reviewMode: true as const },
+      { vendorOptions: { orcaRole: 'worker' } },
+      { [INTERNAL_SESSION_WITHOUT_PERSONALIZATION]: true as const },
+    ] satisfies Parameters<typeof captureHostPersonalization>[0][]) {
+      const start: Parameters<typeof captureHostPersonalization>[0] = {
+        ...opts, hostStartupPreferences: { userPrompt: 'old instructions' },
+      };
+      captureHostPersonalization(start);
+      expect(start.hostStartupPreferences?.userPrompt).toBeUndefined();
+      expect(start.readUserPromptForNativeStart).toBeUndefined();
+    }
   });
 
   it('字体正文只留 Host，快照只带自定义标志和数值', async () => {

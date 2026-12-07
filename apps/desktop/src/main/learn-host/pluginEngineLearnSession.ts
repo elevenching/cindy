@@ -1,3 +1,4 @@
+import { INTERNAL_SESSION_WITHOUT_PERSONALIZATION } from '@cindy/maker-core';
 /**
  * /learn on a task running on a plugin engine (docs/plans/acp-plugin-bridge.md, 2026-11-25): the
  * distillation task runs on the same plugin engine and model, never on a built-in engine.
@@ -53,5 +54,6 @@ export async function createPluginEngineLearnSession(
     fastMode: false,
     permissionMode: admitted.permissionMode as PermissionMode,
     title: opts.title,
+    [INTERNAL_SESSION_WITHOUT_PERSONALIZATION]: true,
   });
 }

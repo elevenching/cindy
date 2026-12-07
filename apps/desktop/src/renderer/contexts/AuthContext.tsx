@@ -397,7 +397,7 @@ export function AuthProvider({
       setBotReadStateOwner(state.dataOwnerId);
       setPendingHandoffOwner(state.dataOwnerId);
       setDeferredUiAssignmentOwner(state.dataOwnerId);
-      setUserPromptOwner(state.dataOwnerId);
+      setUserPromptOwner(state.dataOwnerId, state.ownerGeneration);
       void setModelVisibilityOwner(state.dataOwnerId, state.ownerGeneration, state.mode);
       const chatEmbeddingOwnerChanged = setChatEmbeddingSettingsOwner(
         state.dataOwnerId,

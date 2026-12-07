@@ -2,6 +2,19 @@ import { z } from 'zod';
 import { SUPPORTED_LOCALES } from './locale.js';
 import type { DataOwnerPushStamp } from './dataOwnerPush.js';
 
+export const USER_PROMPT_MAX_LENGTH = 8000;
+export const USER_PROMPT_SETTING = 'app-preferences:user-prompt';
+export const userPromptRequestSchema = z.discriminatedUnion('operation', [
+  z.strictObject({ operation: z.literal('read') }),
+  z.strictObject({ operation: z.literal('migrate'), value: z.string().max(USER_PROMPT_MAX_LENGTH) }),
+  z.strictObject({ operation: z.literal('save'), value: z.string().max(USER_PROMPT_MAX_LENGTH), revision: z.string().min(1).max(100) }),
+]);
+export type UserPromptRequest = z.infer<typeof userPromptRequestSchema>;
+export interface UserPromptSnapshot {
+  value: string | null;
+  revision: string;
+}
+
 export const APP_PREFERENCE_REQUEST = 'app-preferences:request';
 export const APP_SETTINGS_CHANGED = 'app-settings:changed';
 export const APP_PREFERENCE_REPLY = 'app-preferences:reply';
@@ -59,6 +72,7 @@ export interface AppPreferenceReply {
   modelEfforts?: Record<string, Record<string, string>>;
 }
 export interface AppPreferenceControlBridge {
+  userPrompt(owner: DataOwnerPushStamp, request: UserPromptRequest): Promise<UserPromptSnapshot>;
   onSettingsChanged(listener: (event: { section: string; ownerStamp: DataOwnerPushStamp }) => void): () => void;
   onRequest(listener: (request: AppPreferenceRequest) => void): () => void;
   reply(reply: AppPreferenceReply): void;

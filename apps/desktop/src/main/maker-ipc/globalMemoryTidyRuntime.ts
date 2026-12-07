@@ -1,3 +1,4 @@
+import { INTERNAL_SESSION_WITHOUT_PERSONALIZATION } from '@cindy/maker-core';
 /**
  * Desktop runtime wiring for:
  *  1. One-time retirement of legacy per-teammate `teammate-memory-review` automations,
@@ -423,6 +424,7 @@ async function executeGlobalTidyPrompt(input: {
   const ephemeralId = `global-memory-tidy-${randomUUID()}`;
   const session = await maker.createSession({
     id: ephemeralId,
+    [INTERNAL_SESSION_WITHOUT_PERSONALIZATION]: true,
     agentKind: route.agentKind,
     model: route.model,
     providerId: route.providerId,

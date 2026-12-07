@@ -656,7 +656,7 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
       sessionParams._meta = { cindy: { hostToolsOnly: true, storageDirectory: application.storageDirectory } };
     }
     const hostPrompt = opts.hostSystemPrompt?.trim() || '';
-    const personalPrompt = opts.personalSystemPrompt?.trim() || '';
+    const personalPrompt = opts.reviewMode ? '' : opts.personalSystemPrompt?.trim() || '';
     const supportsSystemPrompt = init.agentCapabilities.sessionCapabilities.systemPrompt;
     let systemPromptText = '';
     let hostPromptFallbackForBriefing = '';
@@ -732,7 +732,9 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
     const fallbackNote = outcome === 'new' && hostPromptFallbackForBriefing
       ? defusePluginEngineSlashMentions(hostPromptFallbackForBriefing, opts.skillCommandNames)
       : '';
-    const briefing = [fallbackNote, rawBriefing].filter((part) => part.trim()).join('\n\n');
+    const personalFallback = supportsSystemPrompt ? '' : personalPrompt;
+    const briefing = [fallbackNote, rawBriefing, personalFallback].filter((part) => part.trim()).join('\n\n');
+    const resumedCompanionBriefing = [opts.resumedCompanionBriefing, personalFallback].filter(Boolean).join('\n\n');
     const session = new AcpSession({
       connection,
       init,
@@ -742,7 +744,7 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
       acceptedMcpServers,
       droppedMcpServers: dropped,
       briefing,
-      options: opts,
+      options: { ...opts, resumedCompanionBriefing },
     });
     router.attach(session, Array.isArray(result.configOptions));
     await session.applyInitialSelection(

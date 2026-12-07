@@ -3399,7 +3399,7 @@ describe('maker SEND transaction', () => {
     expect(deps.closeSession).toHaveBeenCalledOnce();
     expect(deps.bootstrapSession).toHaveBeenCalledWith(expect.objectContaining({
       workingDir: oldSession.workDir, resumeSessionId: 'native-history',
-      permissionMode: 'ask', planMode: true, userPrompt: 'Keep the caller preference',
+      permissionMode: 'ask', planMode: true,
       makerMemoryEnabled: true,
     }));
     expect(oldSession.send).not.toHaveBeenCalled();
@@ -3419,7 +3419,7 @@ describe('maker SEND transaction', () => {
       agentKind: 'pi', makerMemoryEnabled,
     })).resolves.toMatchObject({ accepted: true });
     expect(deps.bootstrapSession).toHaveBeenCalledWith(expect.objectContaining({
-      userPrompt: 'Original preference', displayReasoning: 'off',
+      displayReasoning: 'off',
       makerMemoryEnabled: makerMemoryEnabled ?? true,
     }));
   });
@@ -4299,9 +4299,8 @@ describe('maker SEND transaction', () => {
     await expect(transaction.hydrateActiveOrcaSession('orca-session', createOpts)).resolves.toBe(true);
     expect(deps.closeSession).toHaveBeenCalledTimes(1);
     expect(deps.bootstrapSession).toHaveBeenCalledTimes(1);
-    // Startup preferences of the replaced runtime survive the rebuild.
+    // Non-prompt startup preferences survive the rebuild.
     expect(deps.bootstrapSession).toHaveBeenCalledWith(expect.objectContaining({
-      userPrompt: 'custom prompt',
       makerMemoryEnabled: false,
     }));
     expect(deps.markOrcaRoleIfNeeded).toHaveBeenCalledWith('orca-session', 'lead');

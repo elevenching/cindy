@@ -130,15 +130,12 @@ describe('Maker: agent on another computer', () => {
     await maker.shutdown();
   });
 
-  // 测试价值：引擎在另一台电脑时 Maker 经 startDeviceAgentSession 转发的 userPrompt，执行端插件引擎会把它作为
-  // ACP systemPrompt 发出。依据：#13564 审查 P1，隔离伙伴档案不过线，执行端无法排除，只能在这里决定。
-  // 缺口：此前只测执行端 AcpAgent。最小失败输入：acp + agentDeviceId + 隔离伙伴 + 冻结的用户个性化。unit tier。
   const isolated = { mode: 'allowlist' as const, configured: [], catalog: [] };
   it.each([
     { name: 'an ordinary task', extra: {}, expected: 'OWNER PERSONAL' },
     { name: 'an isolated companion', extra: {
       botRuntimeProfile: { botId: 'b', profileVersion: 1, skillPolicy: isolated, mcpPolicy: isolated, toolsetPolicy: isolated },
-    }, expected: undefined },
+    }, expected: 'Personal instructions (supplement the active profile and preserve its identity):\nOWNER PERSONAL' },
     { name: 'a read-only review', extra: { reviewMode: true as const }, expected: undefined },
   ])('forwards to a plugin engine on another computer the personal instructions of $name: $expected', async ({ extra, expected }) => {
     const remote = { ...handle('remote-acp'), agentKind: 'acp' as const, negotiatedCapabilities: {} as Capabilities } as unknown as AgentSessionHandle;
