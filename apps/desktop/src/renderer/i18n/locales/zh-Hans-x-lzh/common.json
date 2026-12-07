@@ -13237,6 +13237,13 @@
         "reviewing": "核对中",
         "failed": "待续办",
         "completed": "已成"
+      },
+      "executionSessions": "行事差事",
+      "executionSessionCount_other": "凡 {{count}} 差事",
+      "completedSessions": "已成 ({{count}})",
+      "kind": {
+        "query": "考稽",
+        "project": "营造"
       }
     },
     "rosterLoadFailed": "未能读取同伴名册",

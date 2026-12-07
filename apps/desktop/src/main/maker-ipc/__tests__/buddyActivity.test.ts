@@ -9,7 +9,7 @@ import type { DbTransport } from '../../localDb/client/DbTransport.js';
 import { readBuddyActivityCheckpoint } from '../botTaskCoordination.js';
 import { readAgentBotActivityInbox } from '../agentBotActivityInbox.js';
 import { readAgentBotProjectDecision } from '../agentBotProjectReview.js';
-import { createBuddyActivityService, buddyActivityReturnRoute, publishBuddyFollowUpReceipt, listBuddyActivities, noteBuddyActivityInteraction } from '../buddyActivity.js';
+import { createBuddyActivityService, buddyActivityReturnRoute, publishBuddyFollowUpReceipt, listBuddyActivities, noteBuddyActivityInteraction, projectDisplayNameFromPath, resolveBuddyProjectDispatchPlan } from '../buddyActivity.js';
 import type { BuddyActivityCommand } from '@cindy/mcps';
 
 vi.mock('../../i18n.desktop.js', () => ({ t: (key: string) =>
@@ -851,9 +851,14 @@ it('projects only this chat’s surviving activity, with project decisions and t
   const bot = { botId: 'bot', clearedAt: 10 };
   const result = await readAgentBotActivityInbox(db, { sessionId: 'lead' }, bot, [{ rootId: 'a', view: waiting }], () => false);
   expect(result).toEqual([
-    { rootId: 'b', title: 'New work', sessionId: null, updatedAt: 25, state: 'running', canSupplement: true, projects: [] },
-    { rootId: 'a', title: 'Original goal', sessionId: 'lane', updatedAt: 22, state: 'waiting', canSupplement: true, projects: [waiting] },
+    { rootId: 'b', title: 'New work', sessionId: null, updatedAt: 25, state: 'running', canSupplement: true, projects: [], executionSessionCount: 0 },
+    { rootId: 'a', title: 'Original goal', sessionId: 'lane', updatedAt: 22, state: 'waiting', canSupplement: true, projects: [waiting], executionSessionCount: 1 },
   ]);
+  const queryView = { id: 'q', kind: 'query' as const, title: 'Inspect config', projectPath: '/repo/cindy', projectName: 'CindyRepo',
+    phase: 'completed' as const, progress: 'Done', sessionId: 'query-session', workbenchUrl: null, revision: 2 };
+  const mixed = await readAgentBotActivityInbox(db, { sessionId: 'lead', rootId: 'a' }, bot,
+    [{ rootId: 'a', view: waiting }, { rootId: 'a', view: queryView }], () => false);
+  expect(mixed).toMatchObject([{ rootId: 'a', executionSessionCount: 2, projects: [waiting, queryView] }]);
   expect(await readAgentBotActivityInbox(db, { sessionId: 'lead', rootId: 'cleared' }, bot, [], () => false)).toEqual([]);
   const history = await readAgentBotActivityInbox(db, { sessionId: 'lead', olderThan: { updatedAt: 25, rootId: 'b' } }, bot, [], () => false);
   expect(history.map(row => [row.rootId, row.state])).toEqual([['a', 'completed']]);
@@ -935,4 +940,133 @@ it('uses the saved assignment terminal for delivery without requesting a continu
   expect(review.assignmentInputId).toBe(inputId);
   await expect(restarted.settleDuplexReview(review, { action: 'publish', text: 'Saved result' }, ports)).resolves.toBe(true);
   expect([...f.chat.values()]).toEqual([{ sessionId: 'lead', message: 'Saved result' }]);
+});
+
+it('dispatches kind=query with project_path without worktree/workbench and routes duplex completions through review', async () => {
+  expect(projectDisplayNameFromPath('/Users/chenjun/workspaces/cindy/')).toBe('cindy');
+  expect(projectDisplayNameFromPath('C:\\work\\my-app\\')).toBe('my-app');
+  expect(resolveBuddyProjectDispatchPlan({ kind: 'query', project_path: '/repo/cindy', working_dir: '/repo/cindy/apps' }, true)).toEqual({
+    projectDir: '/repo/cindy', isolatedWorktree: false,
+  });
+  expect(resolveBuddyProjectDispatchPlan({ kind: 'query' }, false)).toEqual({
+    projectDir: null, isolatedWorktree: false,
+  });
+  expect(resolveBuddyProjectDispatchPlan({ kind: 'project', project_path: '/repo/cindy' }, true)).toEqual({
+    projectDir: '/repo/cindy', isolatedWorktree: true,
+  });
+
+  const f = fixture();
+  const dispatchedMessages: string[] = [];
+  const continuedMessages: string[] = [];
+  const schedule = vi.fn();
+  const ports = {
+    ...f.ports,
+    scheduleDuplexReview: schedule,
+    dispatch: async (input: Extract<BuddyActivityCommand, { action: 'dispatch' }>, sessionId: string, message: string, bind: (id: string) => Promise<void>) => {
+      dispatchedMessages.push(message);
+      return f.ports.dispatch(input, sessionId, message, bind);
+    },
+    sendDuplexContinuation: async ({ childSessionId, message }: { childSessionId: string; clientId: string; message: string }) => {
+      continuedMessages.push(message);
+      return { ok: true as const, targetSessionId: childSessionId };
+    },
+    resolveProjectMeta: async (items: readonly { id: string; sessionId: string | null; projectPath?: string | null }[]) =>
+      new Map(items.map(item => [item.id, { projectPath: item.projectPath, projectName: item.projectPath === '/repo/cindy' ? 'Cindy Repo' : 'Fallback' }])),
+  };
+
+  // Reject workbench_url on kind=query dispatch, even when project_path is present.
+  expect(await f.service.run({ sessionId: 'lead', requestId: 'bad-wb' }, {
+    action: 'dispatch', kind: 'query', key: 'bad', title: 'Bad query', message: 'Inspect',
+    project_path: '/repo/cindy', workbench_url: 'http://127.0.0.1:3000/development-workbench?focus=buildr-workbench://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/5f0ef016-d569-4dbf-b5aa-c4655e512979',
+  }, ports)).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+
+  // Ordinary (non-duplex) kind=query with project_path still finishes directly without verifying or reviewing.
+  const directQuery = mustRead(await f.service.run({ sessionId: 'lead', requestId: 'direct-q' }, {
+    action: 'dispatch', kind: 'query', key: 'dq', title: 'Direct project query', message: 'Check README',
+    project_path: '/repo/cindy', working_dir: '/repo/cindy/docs',
+  }, ports));
+  expect(directQuery).toMatchObject({ kind: 'query', projectPath: '/repo/cindy', projectName: 'cindy' });
+  expect(await f.service.run({ sessionId: directQuery.sessionId }, {
+    action: 'report', activity_id: directQuery.id, expected_revision: directQuery.revision,
+    phase: 'completed', progress: 'Read README', conclusion: 'Direct query answer',
+  }, ports)).toMatchObject({ ok: true, activity: { phase: 'completed' } });
+  expect(f.chat.get(`buddy-activity:result:${directQuery.id}`)).toEqual({ sessionId: 'lead', message: 'Direct query answer' });
+
+  // Duplex (Agent Bot activity) kind=query with project_path must NOT bypass the activity unit via direct finish.
+  const duplexQuery = mustRead(await f.service.run({
+    sessionId: 'lead', requestId: 'Q1', parallelReplyToClientId: 'Q1', duplex: { rootId: 'Q1', inputIds: ['Q1'] },
+  }, {
+    action: 'dispatch', kind: 'query', key: 'q-proj', title: 'Inspect activity routing', message: 'Check buddyActivity.ts',
+    project_path: '/repo/cindy', working_dir: '/repo/cindy/apps/desktop',
+  }, ports));
+  expect(dispatchedMessages.at(-1)).toContain('does not need a verifying phase');
+
+  // Reject workbench_url on query report as well.
+  expect(await f.service.run({ sessionId: duplexQuery.sessionId, inputId: `buddy-activity:dispatch:${duplexQuery.id}` }, {
+    action: 'report', activity_id: duplexQuery.id, expected_revision: duplexQuery.revision,
+    phase: 'working', progress: 'Reading',
+    workbench_url: 'http://127.0.0.1:3000/development-workbench?focus=buildr-workbench://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/5f0ef016-d569-4dbf-b5aa-c4655e512979',
+  }, ports)).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+
+  // Report completed directly without prior verifying/evidence -> enters reviewing for activity unit synthesis.
+  const reviewing = mustRead(await f.service.run({ sessionId: duplexQuery.sessionId, inputId: `buddy-activity:dispatch:${duplexQuery.id}` }, {
+    action: 'report', activity_id: duplexQuery.id, expected_revision: duplexQuery.revision,
+    phase: 'completed', progress: 'Inspected code', conclusion: 'Found 4 guard checks',
+  }, ports));
+  expect(reviewing.phase).toBe('reviewing');
+  expect(f.chat.has(`buddy-activity:result:${duplexQuery.id}`)).toBe(false);
+
+  await f.service.onTerminal({
+    sessionId: duplexQuery.sessionId, inputId: `buddy-activity:dispatch:${duplexQuery.id}`,
+    senderSessionId: 'lead', outcome: 'completed', blocked: () => false,
+  }, ports);
+  expect(schedule).toHaveBeenCalledWith(duplexQuery.id, reviewing.revision);
+  const review = (await f.service.readDuplexReview(duplexQuery.id, reviewing.revision, ports))!;
+  expect(review).toMatchObject({ kind: 'query', projectPath: '/repo/cindy', reportedConclusion: 'Found 4 guard checks' });
+  expect(await f.service.settleDuplexReview(review, { action: 'publish', text: 'Reviewed: 4 guard checks confirmed' }, ports)).toBe(true);
+  expect(f.chat.get(`buddy-activity:result:${duplexQuery.id}`)).toEqual({
+    sessionId: 'lead', message: 'Reviewed: 4 guard checks confirmed',
+  });
+
+  // Reusing the same query session within the activity via appendDuplexGoals keeps kind='query'.
+  expect(await f.service.appendDuplexGoals({
+    id: duplexQuery.id, parentSessionId: 'lead', childSessionId: duplexQuery.sessionId, rootId: 'Q1', inputIds: ['Q2'],
+  }, 'Also check register.ts lines', ports)).toBe(true);
+  expect(continuedMessages.at(-1)).toContain('does not need a verifying phase');
+  const nextRevision = mustRead(await f.service.run({ sessionId: duplexQuery.sessionId }, { action: 'read' }, ports)).revision;
+  const secondInputId = `buddy-activity:continue:${duplexQuery.id}:${reviewing.revision + 1}`;
+  const round2 = mustRead(await f.service.run({ sessionId: duplexQuery.sessionId, inputId: secondInputId }, {
+    action: 'report', activity_id: duplexQuery.id, expected_revision: nextRevision,
+    phase: 'completed', progress: 'Checked register.ts', conclusion: 'Confirmed lines',
+  }, ports));
+  expect(round2.phase).toBe('reviewing');
+  await f.service.onTerminal({
+    sessionId: duplexQuery.sessionId, inputId: secondInputId, senderSessionId: 'lead', outcome: 'completed', blocked: () => false,
+  }, ports);
+  const review2 = (await f.service.readDuplexReview(duplexQuery.id, round2.revision, ports))!;
+  expect(await f.service.settleDuplexReview(review2, { action: 'publish', text: 'Round 2 answer' }, ports)).toBe(true);
+
+  // Also dispatch a kind=project in the same activity and confirm listDuplexProjects returns both with resolved metadata.
+  const duplexProject = mustRead(await f.service.run({
+    sessionId: 'lead', requestId: 'Q3', parallelReplyToClientId: 'Q3', duplex: { rootId: 'Q1', inputIds: ['Q3'] },
+  }, {
+    action: 'dispatch', kind: 'project', key: 'p-proj', title: 'Implement fix', message: 'Edit file',
+    project_path: '/repo/cindy',
+  }, ports));
+  const listed = await f.service.listDuplexProjects('lead', ports, { rootId: 'Q1' });
+  expect(listed).toHaveLength(2);
+  expect(listed.map(item => ({ id: item.activityId, kind: item.view.kind, projectName: item.view.projectName, sessionId: item.sessionId }))).toEqual(
+    expect.arrayContaining([
+      { id: duplexQuery.id, kind: 'query', projectName: 'Cindy Repo', sessionId: duplexQuery.sessionId },
+      { id: duplexProject.id, kind: 'project', projectName: 'Cindy Repo', sessionId: duplexProject.sessionId },
+    ]),
+  );
+
+  // Query decision parser still validates coverage when tool results exist, and allows publish when none were emitted.
+  expect(readAgentBotProjectDecision(
+    JSON.stringify({ action: 'publish', text: 'Ok' }), ['Q2'], new Set(['tool-1']), { kind: 'query' },
+  ).action).toBe('continue');
+  expect(readAgentBotProjectDecision(
+    JSON.stringify({ action: 'publish', text: 'Ok' }), ['Q2'], new Set(), { kind: 'query' },
+  )).toEqual({ action: 'publish', text: 'Ok' });
 });

@@ -593,13 +593,18 @@ function AgentBotGlanceActivities({ bot, sessionId, rows, failed, retry, onClose
     row.projects.flatMap(project => project.sessionId ? [project.sessionId] : [])));
   const renderActivity = (item: AgentBotActivityItem) => {
     const title = item.title || t('bots.activity.title');
+    const executionCount = item.executionSessionCount ?? item.projects.length;
+    const phaseLabel = t(`bots.activity.phase.${agentBotActivityPhase[item.state]}`);
+    const meta = executionCount > 0
+      ? `${phaseLabel} · ${t('bots.activity.executionSessionCount', { count: executionCount })}`
+      : phaseLabel;
     return (
       <div key={item.rootId} className="flex min-w-0 items-center" data-agent-activity-state={item.state}>
         <div className="min-w-0 flex-1">
           <Row
             icon={<ListTree size={16} aria-hidden />}
             title={title}
-            meta={t(`bots.activity.phase.${agentBotActivityPhase[item.state]}`)}
+            meta={meta}
             inlineMeta
             onClick={() => {
               onClose();

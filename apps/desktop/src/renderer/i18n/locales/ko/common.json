@@ -13237,6 +13237,13 @@
         "reviewing": "검토 중",
         "failed": "후속 조치 필요",
         "completed": "완료"
+      },
+      "executionSessions": "실행 작업",
+      "executionSessionCount_other": "실행 작업 {{count}}개",
+      "completedSessions": "완료 ({{count}})",
+      "kind": {
+        "query": "조사",
+        "project": "엔지니어링"
       }
     },
     "rosterLoadFailed": "동반자 목록을 불러오지 못했어요",

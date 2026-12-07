@@ -13,6 +13,7 @@ export interface AgentBotActivityItem {
   state: 'waiting' | 'running' | 'completed' | 'failed';
   canSupplement: boolean;
   projects: BuddyActivityView[];
+  executionSessionCount?: number;
 }
 
 export interface AgentBotActivityQuery {

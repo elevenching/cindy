@@ -13303,6 +13303,14 @@
         "reviewing": "In review",
         "failed": "Needs follow-up",
         "completed": "Completed"
+      },
+      "executionSessions": "Execution tasks",
+      "executionSessionCount_one": "{{count}} execution task",
+      "executionSessionCount_other": "{{count}} execution tasks",
+      "completedSessions": "Completed ({{count}})",
+      "kind": {
+        "query": "Research",
+        "project": "Engineering"
       }
     },
     "rosterLoadFailed": "Could not load buddies",

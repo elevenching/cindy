@@ -1,17 +1,22 @@
-import type { BuddyActivityPhase } from '../../shared/buddyActivity.js';
+import type { BuddyActivityKind, BuddyActivityPhase } from '../../shared/buddyActivity.js';
 
 export type ActivityLifecycleStatus = 'in_progress' | 'waiting' | 'settled' | 'failed';
 export type ActivityProjectSummaryState = 'running' | 'waiting' | 'completed' | 'failed';
 
 export interface ActivityProjectSummary {
   id: string;
+  kind?: BuddyActivityKind;
   title: string;
+  projectName?: string | null;
   state: ActivityProjectSummaryState;
 }
 
 export interface AgentBotBoundProjectSnapshot {
   id: string;
+  kind?: BuddyActivityKind;
   title: string;
+  projectPath?: string | null;
+  projectName?: string | null;
   phase: BuddyActivityPhase;
   sessionId: string | null;
   workbenchUrl: string | null;
@@ -59,18 +64,20 @@ const INITIAL_ACTIVITY_HEADER = [
 
 const PROJECT_SESSION_REUSE_POLICY = [
   'Project task routing & session reuse policy:',
-  '1. Explicit pointer priority: When explicitPointer is "supplement" or "quote", strongly respect the owner’s continuity pointer and reuse the matching existing project task unless the owner explicitly asks for a separate project task or the goal clearly starts an independent new phase.',
-  '2. Never split by turn count: Do NOT start a fresh project session merely because of turn or round count; keep the existing project session while iteratively troubleshooting, retrying, or refuting hypotheses on the same unfinished problem.',
-  '3. Continue an existing bound project task (call buddy_activity read, then continue) when handling:',
+  '1. Explicit pointer priority: When explicitPointer is "supplement" or "quote", strongly respect the owner’s continuity pointer and reuse the matching existing execution session unless the owner explicitly asks for a separate execution session or the goal clearly starts an independent new phase.',
+  '2. Never split by turn count: Do NOT start a fresh execution session merely because of turn or round count; keep the existing execution session while iteratively troubleshooting, retrying, or refuting hypotheses on the same unfinished problem.',
+  '3. Continue an existing bound execution session (call buddy_activity read, then continue) when handling:',
+  '   - Follow-up read-only research on the same registered project within this activity (reuse the existing bound kind="query" session for that project);',
   '   - Ongoing investigation, debugging, or trial-and-error refinement on the same unfinished problem;',
   '   - Immediate rework, gap fixes, re-verification, deployment, release, or wrap-up tied to the previous round;',
   '   - Writing summary or architecture documentation for code just changed in that project task;',
-  '   - Follow-up requirements for an actively running project task on the same goal.',
-  '4. Dispatch a clean new project task (call buddy_activity dispatch with a new key and project_path, without previous_activity_id) when:',
-  '   - Entering a clearly independent new stage (even within the same repository or feature area);',
-  '   - Parallel independent execution is needed;',
-  '   - The existing project task has already spanned multiple completed stages and accumulated unrelated historical baggage, so starting cleanly from the latest code and authoritative docs is better.',
-  '5. If the request does not require registered-project engineering work (ordinary Q&A, status summary, or non-project coordination), answer directly in this activity without dispatching a project task.',
+  '   - Follow-up requirements for an actively running execution session on the same goal.',
+  '4. Dispatch a clean new execution session (call buddy_activity dispatch with a new key and registered project_path, without previous_activity_id) when:',
+  '   - Using kind="query" + project_path for read-only research on a registered project (code inspection, checking configs or implementations; runs directly in the project directory without a worktree or Buildr link);',
+  '   - Using kind="project" + project_path for engineering work (modifying code, building, testing, fixing bugs) when entering a clearly independent new stage (even within the same repository or feature area), when parallel independent execution is needed, or when the existing project session has spanned multiple completed stages and accumulated unrelated historical baggage.',
+  '5. Registered-project boundary vs. direct activity handling:',
+  '   - Whenever a request involves a registered project — including read-only research, inspecting code, or checking configuration or implementation — you MUST dispatch it to an execution session for that project: use kind="query" + project_path for read-only research (prefer buddy_activity read + continue to reuse the same query session for that project within this activity), and use kind="project" + project_path for engineering work (editing code, building, testing, bug fixes).',
+  '   - Handle directly inside this activity unit ONLY when the request does NOT involve a registered project: general Q&A and discussion unrelated to registered projects, progress summaries, cross-project coordination, and synthesizing execution session reports to make decisions (when verifying an execution report, you may spot-check a few files to corroborate evidence, but never use spot-checks as a substitute for dispatching registered-project research).',
 ].join('\n');
 
 export function buildAgentBotActivityTurnEnvelope(input: {
@@ -83,7 +90,10 @@ export function buildAgentBotActivityTurnEnvelope(input: {
 }): string {
   const boundProjects = input.projects.map(project => ({
     id: project.id,
+    kind: project.kind ?? 'project',
     title: project.title,
+    ...(project.projectName !== undefined ? { projectName: project.projectName } : {}),
+    ...(project.projectPath !== undefined ? { projectPath: project.projectPath } : {}),
     phase: project.phase,
     sessionId: project.sessionId,
     workbenchUrl: project.workbenchUrl,

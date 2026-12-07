@@ -13420,6 +13420,15 @@
         "reviewing": "En révision",
         "failed": "Suivi nécessaire",
         "completed": "Terminée"
+      },
+      "executionSessions": "Tâches d’exécution",
+      "executionSessionCount_one": "{{count}} tâche d’exécution",
+      "executionSessionCount_many": "{{count}} tâches d’exécution",
+      "executionSessionCount_other": "{{count}} tâches d’exécution",
+      "completedSessions": "Terminées ({{count}})",
+      "kind": {
+        "query": "Recherche",
+        "project": "Ingénierie"
       }
     },
     "rosterLoadFailed": "Impossible de charger les amis",

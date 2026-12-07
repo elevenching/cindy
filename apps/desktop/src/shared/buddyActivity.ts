@@ -111,13 +111,18 @@ export function isQuietBuddyActivityAcpCommandResult(output: unknown): boolean {
   return !hasVisibleHistoryResult(stdout) && buddyActivityToolOutcome(stdout) !== 'failure';
 }
 
+export type BuddyActivityKind = 'query' | 'project';
+
 export type BuddyActivityPhase =
   | 'queued' | 'working' | 'verifying' | 'retrying' | 'waiting' | 'reviewing' | 'failed' | 'completed';
 
 export interface BuddyActivityView {
   id: string;
+  kind?: BuddyActivityKind;
   requestClientId?: string;
   title: string;
+  projectPath?: string | null;
+  projectName?: string | null;
   phase: BuddyActivityPhase;
   progress: string | null;
   sessionId: string | null;

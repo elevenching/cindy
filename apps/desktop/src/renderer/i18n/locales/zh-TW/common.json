@@ -13237,6 +13237,13 @@
         "reviewing": "核對中",
         "failed": "待續辦",
         "completed": "已完成"
+      },
+      "executionSessions": "執行任務",
+      "executionSessionCount_other": "{{count}} 個執行任務",
+      "completedSessions": "已完成 ({{count}})",
+      "kind": {
+        "query": "調研",
+        "project": "工程"
       }
     },
     "rosterLoadFailed": "未能讀取夥伴列表",

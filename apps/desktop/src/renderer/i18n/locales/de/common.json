@@ -13304,6 +13304,14 @@
         "reviewing": "In Überprüfung",
         "failed": "Fortsetzung nötig",
         "completed": "Abgeschlossen"
+      },
+      "executionSessions": "Ausführungsaufgaben",
+      "executionSessionCount_one": "{{count}} Ausführungsaufgabe",
+      "executionSessionCount_other": "{{count}} Ausführungsaufgaben",
+      "completedSessions": "Abgeschlossen ({{count}})",
+      "kind": {
+        "query": "Recherche",
+        "project": "Entwicklung"
       }
     },
     "rosterLoadFailed": "Freunde konnten nicht geladen werden",

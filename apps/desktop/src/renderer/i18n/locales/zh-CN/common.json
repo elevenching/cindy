@@ -13237,6 +13237,13 @@
         "reviewing": "核对中",
         "failed": "待续办",
         "completed": "已完成"
+      },
+      "executionSessions": "执行任务",
+      "executionSessionCount_other": "{{count}} 个执行任务",
+      "completedSessions": "已完成 ({{count}})",
+      "kind": {
+        "query": "调研",
+        "project": "工程"
       }
     },
     "rosterLoadFailed": "未能读取伙伴列表",

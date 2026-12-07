@@ -1,0 +1,223 @@
+// @vitest-environment jsdom
+
+/**
+ * 测试价值
+ * - 生产入口与可观察结果：Agent Bot 活动详情页（AgentBotActivityProcess）顶部的「执行任务」区块。
+ *   统一覆盖 kind=project 与 kind=query，校验所属项目名、类型标签、标题、状态与单行最新进度、未完成置顶与已完成折叠展开、
+ *   点击打开执行任务标签、独立 Buildr 工作台入口与无停止/归档按钮约束。
+ * - tier：unit（jsdom 渲染真实组件，导航与活动订阅使用内存 fake）。
+ */
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { TabKindBodyProps } from '@/features/right-sidebar/types';
+import type { AgentBotActivityItem } from '../../../../shared/agentBotActivities';
+import type { DmThreadTabState } from '../botGroupSidebarSession';
+import { AgentBotActivityProcess } from '../AgentBotActivityProcess';
+
+const h = vi.hoisted(() => ({
+  rows: undefined as AgentBotActivityItem[] | undefined,
+  failed: false,
+  retry: vi.fn(),
+  openDispatchedTaskTab: vi.fn(async (_sessionId: string) => undefined),
+  openWorkbenchTab: vi.fn(async () => true),
+  openExternal: vi.fn(async () => ({ success: true })),
+  setAgentBotActivityTarget: vi.fn(),
+  patchState: vi.fn(),
+  toastError: vi.fn(),
+}));
+
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({
+    t: (key: string, options?: Record<string, unknown>) =>
+      options && typeof options === 'object' && 'count' in options ? `${key}:${String(options.count)}` : key,
+  }),
+}));
+vi.mock('@/lib/toast', () => ({ toast: { error: h.toastError } }));
+vi.mock('../useAgentBotActivities', () => ({
+  useAgentBotActivities: () => ({ rows: h.rows, failed: h.failed, retry: h.retry }),
+}));
+vi.mock('@/features/right-sidebar/lib/openDispatchedTaskTab', () => ({
+  openDispatchedTaskTab: h.openDispatchedTaskTab,
+}));
+vi.mock('@/cindy-brain/workbenchTaskNavigation', () => ({
+  openWorkbenchTab: h.openWorkbenchTab,
+}));
+vi.mock('../agentBotActivityTarget', () => ({
+  setAgentBotActivityTarget: h.setAgentBotActivityTarget,
+}));
+vi.mock('@/features/cc-agent/SessionRouteOriginGate', () => ({
+  SessionRouteOriginGate: ({ children }: { children: unknown }) => <div data-testid="origin-gate">{children as never}</div>,
+}));
+vi.mock('@/features/cc-agent/CCAgentSessionView', () => ({
+  CCAgentSessionView: ({ sessionIdProp }: { sessionIdProp: string }) => <div data-testid={`lane-${sessionIdProp}`} />,
+}));
+
+const tabState: DmThreadTabState = {
+  botId: 'bot-1',
+  rootSessionId: 'lead-1',
+  rootClientId: 'root-1',
+  title: 'Investigate & fix',
+  activity: true,
+};
+
+const tabCtx = {
+  patchState: h.patchState,
+} as unknown as TabKindBodyProps<DmThreadTabState>['ctx'];
+
+beforeEach(() => {
+  h.rows = undefined;
+  h.failed = false;
+  (window as unknown as { electronAPI: unknown }).electronAPI = {
+    openExternal: h.openExternal,
+  };
+});
+
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+});
+
+describe('AgentBotActivityProcess', () => {
+  it('orders active execution sessions before collapsed completed ones across project and query kinds', async () => {
+    const wbUrl = 'http://127.0.0.1:4123/development-workbench?focus='
+      + encodeURIComponent('buildr-workbench://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/5f0ef016-d569-4dbf-b5aa-c4655e512979');
+    h.rows = [{
+      rootId: 'root-1',
+      title: 'Fix query routing',
+      sessionId: 'lane-session',
+      updatedAt: 100,
+      state: 'running',
+      canSupplement: true,
+      executionSessionCount: 4,
+      projects: [
+        {
+          id: 'done-query',
+          kind: 'query',
+          title: 'Initial repo inspection',
+          projectPath: '/Users/chenjun/workspaces/cindy',
+          phase: 'completed',
+          progress: 'Found 4 blocker points',
+          sessionId: 'sess-done-query',
+          workbenchUrl: null,
+          revision: 3,
+        },
+        {
+          id: 'run-proj',
+          kind: 'project',
+          title: 'Implement backend handler',
+          projectName: 'Cindy Desktop',
+          projectPath: '/Users/chenjun/workspaces/cindy',
+          phase: 'verifying',
+          progress: 'Running vitest suite',
+          sessionId: 'sess-run-proj',
+          workbenchUrl: wbUrl,
+          revision: 2,
+        },
+        {
+          id: 'wait-query',
+          kind: 'query',
+          title: 'Confirm schema question',
+          projectPath: '/Users/chenjun/workspaces/docs',
+          phase: 'waiting',
+          progress: 'Awaiting decision',
+          sessionId: 'sess-wait-query',
+          workbenchUrl: null,
+          revision: 1,
+        },
+        {
+          id: 'fail-proj',
+          kind: 'project',
+          title: 'Legacy migration check',
+          projectName: 'Buildr App',
+          phase: 'failed',
+          progress: 'Missing fixture',
+          sessionId: 'sess-fail-proj',
+          workbenchUrl: null,
+          revision: 1,
+        },
+      ],
+    }];
+
+    const { container } = render(<AgentBotActivityProcess state={tabState} ctx={tabCtx} />);
+    const section = screen.getByLabelText('bots.activity.executionSessions');
+
+    // Non-completed sessions are shown immediately in priority order (waiting -> verifying -> failed).
+    const activeRows = Array.from(container.querySelectorAll('[data-execution-session]'));
+    expect(activeRows.map(el => el.getAttribute('data-execution-session'))).toEqual([
+      'wait-query',
+      'run-proj',
+      'fail-proj',
+    ]);
+    expect(within(section).queryByText('Initial repo inspection')).toBeNull();
+
+    // Project label (alias and basename fallback), kind badge, phase, and progress render cleanly.
+    expect(within(section).getByText('docs')).toBeTruthy();
+    expect(within(section).getByText('Cindy Desktop')).toBeTruthy();
+    expect(within(section).getByText('bots.activity.kind.query')).toBeTruthy();
+    expect(within(section).getAllByText('bots.activity.kind.project')).toHaveLength(2);
+    expect(within(section).getByText('Running vitest suite')).toBeTruthy();
+
+    // No stop or archive management buttons exist inside the section.
+    expect(within(section).queryByRole('button', { name: /stop|archive|停止|归档/i })).toBeNull();
+
+    // Clicking supplementHere still wires setAgentBotActivityTarget.
+    fireEvent.click(screen.getByText('bots.duplex.supplementHere'));
+    expect(h.setAgentBotActivityTarget).toHaveBeenCalledWith('lead-1', 'root-1', 'Fix query routing');
+
+    // Clicking a session row opens the dispatched task tab.
+    fireEvent.click(within(section).getByText('Implement backend handler'));
+    expect(h.openDispatchedTaskTab).toHaveBeenCalledExactlyOnceWith('sess-run-proj');
+
+    // Clicking the independent Buildr workbench button opens workbench WITHOUT opening the task tab again.
+    h.openDispatchedTaskTab.mockClear();
+    fireEvent.click(within(section).getByRole('button', { name: 'bots.activity.openWorkbench' }));
+    await waitFor(() => expect(h.openWorkbenchTab).toHaveBeenCalledWith('lead-1', {
+      origin: 'http://127.0.0.1:4123',
+      path: '/development-workbench?focus=buildr-workbench%3A%2F%2Faaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa%2F5f0ef016-d569-4dbf-b5aa-c4655e512979&embed=cindy',
+    }));
+    expect(h.openDispatchedTaskTab).not.toHaveBeenCalled();
+
+    // Expanding completed toggle reveals the completed query session.
+    const toggle = within(section).getByRole('button', { name: 'bots.activity.completedSessions:1' });
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(within(section).getByText('Initial repo inspection')).toBeTruthy();
+    expect(within(section).getByText('cindy')).toBeTruthy();
+  });
+
+  it('keeps completed-only sessions clearly visible behind the collapsible toggle and falls back to openExternal', async () => {
+    h.openWorkbenchTab.mockResolvedValueOnce(false);
+    h.rows = [{
+      rootId: 'root-1',
+      title: 'All done activity',
+      sessionId: 'lane-session',
+      updatedAt: 200,
+      state: 'completed',
+      canSupplement: false,
+      executionSessionCount: 1,
+      projects: [{
+        id: 'only-done',
+        kind: 'project',
+        title: 'Build feature',
+        projectName: 'Main Repo',
+        phase: 'completed',
+        progress: 'Merged',
+        sessionId: 'sess-only-done',
+        workbenchUrl: 'http://127.0.0.1:4123/development-workbench?task=5f0ef016-d569-4dbf-b5aa-c4655e512979',
+        revision: 4,
+      }],
+    }];
+
+    render(<AgentBotActivityProcess state={tabState} ctx={tabCtx} />);
+    const toggle = screen.getByRole('button', { name: 'bots.activity.completedSessions:1' });
+    expect(screen.queryByText('Build feature')).toBeNull();
+    fireEvent.click(toggle);
+    expect(screen.getByText('Build feature')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'bots.activity.openWorkbench' }));
+    await waitFor(() => expect(h.openExternal).toHaveBeenCalledWith(
+      'http://127.0.0.1:4123/development-workbench?task=5f0ef016-d569-4dbf-b5aa-c4655e512979',
+    ));
+  });
+});

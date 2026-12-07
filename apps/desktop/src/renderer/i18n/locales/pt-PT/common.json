@@ -13420,6 +13420,15 @@
         "reviewing": "Em revisão",
         "failed": "A aguardar seguimento",
         "completed": "Concluída"
+      },
+      "executionSessions": "Tarefas de execução",
+      "executionSessionCount_one": "{{count}} tarefa de execução",
+      "executionSessionCount_many": "{{count}} tarefas de execução",
+      "executionSessionCount_other": "{{count}} tarefas de execução",
+      "completedSessions": "Concluídas ({{count}})",
+      "kind": {
+        "query": "Investigação",
+        "project": "Engenharia"
       }
     },
     "rosterLoadFailed": "Não foi possível carregar os amigos",

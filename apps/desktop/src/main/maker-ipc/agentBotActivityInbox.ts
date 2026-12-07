@@ -67,6 +67,6 @@ export async function readAgentBotActivityInbox(
         : row.failed > row.settled || related.some(project => project.phase === 'failed') ? 'failed' : 'completed';
     return { rootId: row.root, title: lane?.title ?? (extractPlainText(source?.content) || agentBotAttachmentSummary(source?.content)).replace(/\s+/g, ' ').trim().slice(0, 100),
       sessionId: lane?.id ?? null, updatedAt: row.updatedAt, state,
-      canSupplement: source?.root === row.root, projects: related };
+      canSupplement: source?.root === row.root, projects: related, executionSessionCount: related.length };
   });
 }

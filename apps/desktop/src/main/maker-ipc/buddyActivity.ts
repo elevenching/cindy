@@ -10,6 +10,7 @@ import {
   BUDDY_ACTIVITY_DECISION_PREFIX,
   BUDDY_ACTIVITY_MISSING_RECEIPT_PREFIX,
   BUDDY_ACTIVITY_ROW_PREFIX,
+  type BuddyActivityKind,
   type BuddyActivityPhase,
   type BuddyActivityView,
 } from '../../shared/buddyActivity.js';
@@ -30,6 +31,7 @@ type Report = Extract<BuddyActivityCommand, { action: 'report' }>;
 interface ActivityContext {
   version: 1;
   kind: Dispatch['kind'];
+  projectPath?: string;
   requestHash: string;
   parallelReplyToClientId?: string;
   duplex?: { rootId: string; inputIds: string[]; delivery: number; repairs: number; assignments?: string[] };
@@ -79,6 +81,24 @@ function followUpsFor(root: Row) {
       '$.followUp.executionSessionId') = ${root.childSessionId}`);
 }
 
+export function projectDisplayNameFromPath(projectPath: string | null | undefined): string | null {
+  const trimmed = projectPath?.trim().replace(/[\\/]+$/, '');
+  if (!trimmed) return null;
+  const segments = trimmed.split(/[\\/]/).filter(Boolean);
+  return segments.at(-1) ?? null;
+}
+
+export function resolveBuddyProjectDispatchPlan(
+  dispatch: Pick<Dispatch, 'kind' | 'project_path' | 'working_dir'>,
+  isAgentBotActivity: boolean,
+): { projectDir: string | null | undefined; isolatedWorktree: boolean } {
+  return {
+    // Keep non-project queries explicitly null so resolveSessionProject does not inherit a buddy folder.
+    projectDir: dispatch.kind === 'query' ? (dispatch.project_path ?? null) : dispatch.project_path,
+    isolatedWorktree: isAgentBotActivity && dispatch.kind === 'project',
+  };
+}
+
 function assignmentMessage(message: string, id: string, kind: Dispatch['kind']) {
   return message + '\n\n'
     + `[Buddy activity ${id}] Use cindy_helper buddy_activity read and report for this assignment. `
@@ -87,14 +107,23 @@ function assignmentMessage(message: string, id: string, kind: Dispatch['kind']) 
     + 'Use a native question or permission request only for an actual owner decision. Do not send raw reports back to the chat. '
     + (kind === 'project'
       ? 'Report verifying before the check. After it passes, report completed with a conclusion and the evidence for buddy review.'
-      : 'Report completed with the answer. This query must not create or update a Buildr workbench task.');
+      : 'Report completed with the answer (include concrete evidence when inspecting a project). This query does not need a verifying phase and must not create or update a Buildr workbench task.');
 }
 
-function toView(row: Row, pending: (sessionId: string) => boolean): BuddyActivityView {
+function toView(
+  row: Row,
+  pending: (sessionId: string) => boolean,
+  projectMeta?: { projectPath?: string | null; projectName?: string | null },
+): BuddyActivityView {
   const ctx = readContext(row);
+  const projectPath = projectMeta?.projectPath ?? ctx.projectPath ?? null;
+  const projectName = projectMeta?.projectName ?? projectDisplayNameFromPath(projectPath);
   return {
     id: row.id.slice(BUDDY_ACTIVITY_ROW_PREFIX.length),
+    kind: ctx.kind,
     title: row.objective,
+    ...(projectPath ? { projectPath } : {}),
+    ...(projectName ? { projectName } : {}),
     phase: ctx.startupPaused ? 'waiting' : !row.completionDeliveredAt && row.childSessionId && pending(row.childSessionId) ? 'waiting'
       : ctx.checkpoint?.routeBlocked || ctx.checkpoint?.interrupted ? 'failed'
       : ctx.duplex && ctx.checkpoint && !ctx.checkpoint.settled ? 'reviewing'
@@ -239,6 +268,9 @@ type ReceiptPorts = Pick<Ports, 'db' | 'assertCurrent' | 'notify' | 'pending' | 
   hasLiveCheckpoint?(sessionId: string, clientId: string, coordination: BotTaskCoordination): boolean;
   restoreCheckpointQueue?(sessionId: string): Promise<void>;
   getHeldTerminalReleaseGuard?(sessionId: string): Promise<(() => boolean) | undefined>;
+  resolveProjectMeta?(
+    items: readonly { id: string; sessionId: string | null; projectPath?: string | null }[],
+  ): Promise<Map<string, { projectPath?: string | null; projectName?: string | null }>>;
 };
 
 const activityKey = (row: Pick<Row, 'id'>) => row.id.slice(BUDDY_ACTIVITY_ROW_PREFIX.length);
@@ -430,6 +462,8 @@ async function notifyMissingReceipt(ports: ReceiptPorts, row: Row) {
 
 export interface DuplexProjectReview {
   id: string;
+  kind: BuddyActivityKind;
+  projectPath?: string;
   revision: number;
   parentSessionId: string;
   childSessionId: string;
@@ -510,8 +544,8 @@ export function createBuddyActivityService() {
 
     if (command.action === 'dispatch') {
       if (!owner || !caller.requestId) return fail('PERMISSION_DENIED', 'The buddy needs an active request from the owner.');
-      if (command.kind === 'query' && (command.workbench_url || command.project_path || command.working_dir)) {
-        return fail('INVALID_ARGS', 'A short query uses a standalone session without a workbench or project link.');
+      if (command.kind === 'query' && command.workbench_url) {
+        return fail('INVALID_ARGS', 'A query activity cannot be linked to a Buildr workbench task.');
       }
       if (command.workbench_url && !workbenchTaskReferenceFromHref(command.workbench_url)) {
         return fail('INVALID_ARGS', 'Use the exact Buildr workbench URL supplied by its task link.');
@@ -597,6 +631,7 @@ export function createBuddyActivityService() {
           ports.assertCurrent();
           const ctx: ActivityContext = {
             version: 1, kind: command.kind, requestHash: inputHash, phase: 'queued',
+            ...(command.project_path ? { projectPath: command.project_path } : {}),
             ...(caller.parallelReplyToClientId ? { parallelReplyToClientId: caller.parallelReplyToClientId } : {}),
             ...(caller.duplex ? { duplex: { ...caller.duplex, delivery: 0, repairs: 0 } } : {}),
             ...(command.workbench_url ? { workbenchUrl: command.workbench_url } : {}),
@@ -773,8 +808,10 @@ export function createBuddyActivityService() {
       if (command.phase === 'completed') {
         if (!command.conclusion) return fail('INVALID_ARGS', 'Include the conclusion.');
         nextContext.finishedReportAt = Date.now();
-        if (ctx.kind === 'query') return finish(row, nextContext, command.conclusion, progress);
-        if (!canSubmitVerification(ctx, command)) return fail('CONFLICT', 'Report verifying and provide evidence of the passing check.');
+        if (ctx.kind === 'query' && !ctx.duplex) return finish(row, nextContext, command.conclusion, progress);
+        if (ctx.kind === 'project' && !canSubmitVerification(ctx, command)) {
+          return fail('CONFLICT', 'Report verifying and provide evidence of the passing check.');
+        }
       }
       const phase = command.phase === 'completed' ? 'reviewing' : command.phase;
       if (phase !== 'reviewing' && phase !== 'failed') return result(await move(row, nextContext, phase, progress));
@@ -1054,17 +1091,33 @@ export function createBuddyActivityService() {
       view?.rootId ? sql`json_extract(${botDelegations.contextRefsJson}, '$.duplex.rootId') = ${view.rootId}` : undefined))
       .orderBy(desc(botDelegations.updatedAt), desc(botDelegations.id)).limit(view ? 100 : 48);
     ports.assertCurrent();
-    const projects = [];
+    const matched: { row: Row; ctx: ActivityContext; goals: { rootId: string; inputIds: string[] }; childSessionId: string }[] = [];
     for (const row of rows) {
       const ctx = readContext(row);
       const goals = ctx.duplex ?? (ctx.parallelReplyToClientId
         ? await ports.restoreDuplexGoals?.(parent, ctx.parallelReplyToClientId) : undefined);
       if (!goals || !row.childSessionId) continue;
-      projects.push({ rootId: goals.rootId, goal: row.objective, activityId: activityKey(row),
-        view: toView(row, ports.pending),
-        sessionId: row.childSessionId, inputIds: goals.inputIds,
-        conclusion: row.completionDeliveredAt ? ctx.publication?.conclusion ?? ctx.publication?.text : undefined });
+      matched.push({ row, ctx, goals, childSessionId: row.childSessionId });
     }
+    const metaMap = matched.length && ports.resolveProjectMeta
+      ? await ports.resolveProjectMeta(matched.map(({ row, ctx, childSessionId }) => ({
+        id: activityKey(row), sessionId: childSessionId, projectPath: ctx.projectPath ?? null,
+      })))
+      : undefined;
+    ports.assertCurrent();
+    const projects = matched.map(({ row, ctx, goals, childSessionId }) => {
+      const id = activityKey(row);
+      return {
+        rootId: goals.rootId,
+        goal: row.objective,
+        activityId: id,
+        kind: ctx.kind,
+        view: toView(row, ports.pending, metaMap?.get(id)),
+        sessionId: childSessionId,
+        inputIds: goals.inputIds,
+        conclusion: row.completionDeliveredAt ? ctx.publication?.conclusion ?? ctx.publication?.text : undefined,
+      };
+    });
     return projects.reverse();
   }
 
@@ -1077,7 +1130,8 @@ export function createBuddyActivityService() {
       || ctx.checkpoint.routeBlocked || ctx.checkpoint.interrupted
       || !['reviewing', 'failed'].includes(ctx.phase) || !await canonicalMatches(ports, row, row.parentSessionId)) return;
     return {
-      id, revision, parentSessionId: row.parentSessionId, childSessionId: row.childSessionId,
+      id, kind: ctx.kind, ...(ctx.projectPath ? { projectPath: ctx.projectPath } : {}),
+      revision, parentSessionId: row.parentSessionId, childSessionId: row.childSessionId,
       rootId: ctx.duplex.rootId, inputIds: ctx.duplex.inputIds, title: row.objective,
       assignmentInputId: ctx.assignmentInputId,
       evidenceAssignmentIds: [...new Set([...(ctx.duplex.assignments ?? []),
@@ -1111,7 +1165,7 @@ export function createBuddyActivityService() {
     });
     const sent = await ports.sendDuplexContinuation({
       parentSessionId: intent.senderSessionId, childSessionId: row.childSessionId!, clientId: intent.inputId,
-      message: assignmentMessage(text, activityKey(row), 'project'),
+      message: assignmentMessage(text, activityKey(row), ctx.kind),
       ...(files?.length && { files }),
     }).catch(() => fail('DELIVERY_UNCONFIRMED', 'Continuation delivery could not be confirmed.'));
     const state = sent.ok && sent.targetSessionId === row.childSessionId
@@ -1193,10 +1247,16 @@ export function createBuddyActivityService() {
       const ctx = readContext(row);
       const duplex = ctx.duplex!;
       if (decision.action === 'continue' && current.mayContinue) {
+        const continueGuidance = current.kind === 'query'
+          ? '\n\nUse the current activity revision and report completed with the answer and supporting evidence. Preserve confirmed findings and do not create or update Buildr workbench tasks.'
+          : '\n\nUse the current activity revision and submit a fresh verification receipt with the available evidence. Preserve confirmed work and never repeat a write whose outcome is unknown.';
         return continueDuplex(row, { ...ctx, duplex: { ...duplex, repairs: duplex.repairs + 1 } }, ports,
-          decision.text + '\n\nUse the current activity revision and submit a fresh verification receipt with the available evidence. Preserve confirmed work and never repeat a write whose outcome is unknown.');
+          decision.text + continueGuidance);
       }
-      if (decision.action === 'publish' && current.reportedEvidence && !current.nativeFailure && !current.missingReceipt) {
+      const hasReportProof = current.kind === 'query'
+        ? Boolean(current.reportedConclusion)
+        : Boolean(current.reportedEvidence);
+      if (decision.action === 'publish' && hasReportProof && !current.nativeFailure && !current.missingReceipt) {
         const published = await moveActivity(ports, row, { ...ctx, checkpoint: undefined, publication: {
           sessionId: current.parentSessionId, text: decision.text, sourceRevision: row.runSequence,
           replyToClientId: ctx.parallelReplyToClientId,

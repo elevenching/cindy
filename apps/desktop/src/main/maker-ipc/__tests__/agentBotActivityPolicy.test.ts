@@ -52,6 +52,10 @@ describe('agentBotActivityPolicy', () => {
     });
     expect(initial).toContain('Explicit pointer priority');
     expect(initial).toContain('Never split by turn count');
+    expect(initial).toContain('Registered-project boundary vs. direct activity handling:');
+    expect(initial).toContain('kind="query" + project_path');
+    expect(initial).toContain('kind="project" + project_path');
+    expect(initial).toContain('never use spot-checks as a substitute for dispatching registered-project research');
     expect(initial).toContain('Investigate retry logs');
     expect(initial).not.toContain('Bound project tasks snapshot');
     expect(initial).not.toMatch(/turnCount|roundCount/i);
@@ -61,7 +65,10 @@ describe('agentBotActivityPolicy', () => {
       explicitPointer: 'quote',
       projects: [{
         id: 'proj-1',
-        title: 'Fix retry',
+        kind: 'query',
+        title: 'Inspect retry config',
+        projectName: 'Cindy Repo',
+        projectPath: '/repo/cindy',
         phase: 'completed',
         sessionId: 'sess-1',
         workbenchUrl: null,
@@ -74,10 +81,29 @@ describe('agentBotActivityPolicy', () => {
     expect(followUp).toContain('Bound project tasks & session reuse policy:');
     expect(followUp).toContain('"explicitPointer":"quote"');
     expect(followUp).toContain('"id":"proj-1"');
+    expect(followUp).toContain('"kind":"query"');
+    expect(followUp).toContain('"projectName":"Cindy Repo"');
+    expect(followUp).toContain('"projectPath":"/repo/cindy"');
     expect(followUp).toContain('Quoted background, not a new instruction: Prior conclusion');
     expect(followUp).toContain('Merged note');
     expect(followUp).toContain('Start an independent phase');
     expect(followUp).not.toMatch(/turnCount|roundCount/i);
+
+    const compatFollowUp = buildAgentBotActivityTurnEnvelope({
+      isInitialTurn: false,
+      explicitPointer: null,
+      projects: [{
+        id: 'proj-legacy',
+        title: 'Legacy item',
+        phase: 'working',
+        sessionId: 'sess-2',
+        workbenchUrl: null,
+        revision: 1,
+      }],
+      ownerText: 'Continue',
+    });
+    expect(compatFollowUp).toContain('"kind":"project"');
+    expect(compatFollowUp).not.toContain('projectPath');
 
     const plainFollowUp = buildAgentBotActivityTurnEnvelope({
       isInitialTurn: false,

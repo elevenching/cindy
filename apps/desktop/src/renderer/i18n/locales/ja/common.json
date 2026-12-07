@@ -13237,6 +13237,13 @@
         "reviewing": "確認中",
         "failed": "再開待ち",
         "completed": "完了"
+      },
+      "executionSessions": "実行タスク",
+      "executionSessionCount_other": "{{count}} 件の実行タスク",
+      "completedSessions": "完了 ({{count}})",
+      "kind": {
+        "query": "調査",
+        "project": "開発"
       }
     },
     "rosterLoadFailed": "仲間一覧を読み込めませんでした",

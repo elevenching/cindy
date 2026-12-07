@@ -200,7 +200,7 @@ describe('BotGlanceButton', () => {
     await screen.findByText('Activity 2');
     const items = Array.from(card.querySelectorAll('[data-agent-activity-state]'));
     expect(items.map(row => row.querySelector('button')?.textContent)).toEqual([
-      'Activity 2bots.activity.phase.waiting', 'Activity 1bots.activity.phase.working',
+      'Activity 2bots.activity.phase.waiting · bots.activity.executionSessionCount:1', 'Activity 1bots.activity.phase.working',
       'Activity 3bots.activity.phase.completed', 'Activity 4bots.activity.phase.completed', 'Activity 5bots.activity.phase.completed',
     ]);
     expect(screen.getByTestId('bot-glance-button').getAttribute('aria-label')).toContain('bots.duplex.active:2');
@@ -235,6 +235,26 @@ describe('BotGlanceButton', () => {
     const card = await openGlance({ ...agentBot, deviceId: 'mini' });
     expect(within(card).queryByText('bots.activity.title')).toBeNull();
     expect(h.listActivities).not.toHaveBeenCalled();
+  });
+
+  it('shows execution session count on activity rows only when greater than zero (covering project + query)', async () => {
+    const mixed: AgentBotActivityItem = {
+      ...activity(1, 'running'),
+      executionSessionCount: 2,
+      projects: [
+        { id: 'p1', kind: 'project', title: 'Fix bug', phase: 'working', progress: null, sessionId: 's-p1', workbenchUrl: null, revision: 1 },
+        { id: 'q1', kind: 'query', title: 'Inspect docs', phase: 'completed', progress: null, sessionId: 's-q1', workbenchUrl: null, revision: 2 },
+      ],
+    };
+    const zero: AgentBotActivityItem = { ...activity(2, 'completed'), executionSessionCount: 0, projects: [] };
+    h.listActivities.mockResolvedValue([mixed, zero]);
+    const card = await openGlance(agentBot);
+    await screen.findByText('Activity 1');
+    const items = Array.from(card.querySelectorAll('[data-agent-activity-state]'));
+    expect(items.map(row => row.querySelector('button')?.textContent)).toEqual([
+      'Activity 1bots.activity.phase.working · bots.activity.executionSessionCount:2',
+      'Activity 2bots.activity.phase.completed',
+    ]);
   });
 
   it('opens the correct task host, reads existing attention and deduplicates true PR outputs', async () => {

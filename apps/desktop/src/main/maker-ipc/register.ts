@@ -112,7 +112,7 @@ import { FORWARDED_REQUEST_RECEIPT, verifiedOwnerRequestText, type AgentRequestR
 import { broadcastBotLinkedProjectsChanged } from './botLinkedProjectStore.js';
 import { onBotRemoteResourceChanged, scheduleBotRemoteResourceChangedForFollowedSession, scheduleBotRemoteResourceChangedForSession } from './botRemoteResourceInvalidation.js';
 import { onBotReadStateChanged } from './botReadStateStore.js';
-import { createBuddyActivityService, buddyActivityReturnRoute, publishBuddyFollowUpReceipt, listBuddyActivities, noteBuddyActivityInteraction, type DuplexProjectReview } from './buddyActivity.js';
+import { createBuddyActivityService, buddyActivityReturnRoute, publishBuddyFollowUpReceipt, listBuddyActivities, noteBuddyActivityInteraction, projectDisplayNameFromPath, resolveBuddyProjectDispatchPlan, type DuplexProjectReview } from './buddyActivity.js';
 import { archiveDeliveredBuddySession, createBuddyArchiveReconciler, recoverDeliveredBuddySessions } from './buddyActivityArchive.js';
 import type { BuddyActivityCallback } from '@cindy/mcps';
 import { buildBotProfilePrompt } from './botProfileRuntime.js';
@@ -216,6 +216,8 @@ import { appendWorkbenchTaskReference, startBuildrWorkbenchBridge } from './buil
 import { appendBuildrWorkbenchDraft } from '../mcp-apps/hostUi.js';
 import { selectSessionWithCount, selectSessionsByIds } from '../localDb/sessionQueries.js';
 import { listProjectAliases } from '../localDb/ipc/projectAliasesCore.js';
+import { collapseWorktreeDirForGrouping } from '@cindy/maker-shared/worktree-paths';
+import { projectKeyComparisonKey } from '../../shared/projectKeys.js';
 import { parseHostProjectAliasesSnapshot, PROJECT_ALIASES_GET_CHANNEL, type HostProjectAliasesSnapshot } from '@cindy/maker-shared/project-alias-sync';
 import { createPluginCompanionHost } from './pluginCompanionHost.js';
 import { createPluginTargetStore } from './pluginTargetStore.js';
@@ -17352,6 +17354,34 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         autoReviewUserText: { kind: 'agent-request' }, assertDispatchCurrent: owner.assertCurrent,
       });
     },
+    resolveProjectMeta: async (items: readonly { id: string; sessionId: string | null; projectPath?: string | null }[]) => {
+      const result = new Map<string, { projectPath?: string | null; projectName?: string | null }>();
+      if (!items.length) return result;
+      const missingIds = [...new Set(items.filter(item => !item.projectPath && item.sessionId).map(item => item.sessionId!))];
+      const sessionRows = missingIds.length ? await owner.db.select({
+        id: sessions.id, projectDir: sessions.projectDir, workingDir: sessions.workingDir, workspaceKind: sessions.workspaceKind,
+      }).from(sessions).where(inArray(sessions.id, missingIds)) : [];
+      owner.assertCurrent();
+      const sessionById = new Map(sessionRows.map(row => [row.id, row]));
+      const aliases = await listProjectAliases(owner.client).catch(() => []);
+      owner.assertCurrent();
+      const aliasByKey = new Map<string, string>();
+      for (const alias of aliases) {
+        const key = projectKeyComparisonKey(alias.projectKey, process.platform);
+        if (key && alias.alias) aliasByKey.set(key, alias.alias);
+      }
+      for (const item of items) {
+        const row = item.sessionId ? sessionById.get(item.sessionId) : undefined;
+        const fallbackDir = row && row.workspaceKind !== 'dialogue'
+          ? (row.projectDir ?? (row.workingDir ? collapseWorktreeDirForGrouping(row.workingDir) : null))
+          : null;
+        const projectPath = item.projectPath ?? fallbackDir ?? null;
+        const key = projectPath ? projectKeyComparisonKey(`local:${projectPath}`, process.platform) : null;
+        const projectName = (key && aliasByKey.get(key)) || projectDisplayNameFromPath(projectPath);
+        result.set(item.id, { projectPath, projectName });
+      }
+      return result;
+    },
   });
   const reviewJobs = new Set<string>();
   let reviewQueue = Promise.resolve();
@@ -17420,7 +17450,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (latest.session.clearedAt !== profile.session.clearedAt || latest.botId !== profile.botId
       || isSessionSharedTaskActive(review.childSessionId)) return;
     const decision = readAgentBotProjectDecision(output, review.inputIds,
-      new Set(evidence.filter(item => item.role === 'tool_result' && item.text.trim()).map(item => item.id)));
+      new Set(evidence.filter(item => item.role === 'tool_result' && item.text.trim()).map(item => item.id)),
+      { kind: review.kind });
     await buddyActivities.settleDuplexReview(review, decision, buddyReceiptPorts(owner), async () => {
         const child = await readExecution();
         if (!child || child.remote || child.device || child.clearedAt !== execution.clearedAt
@@ -17582,8 +17613,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     isolatedWorktree = false,
     files?: AgentInputQueuedMessage['files'],
   ) => {
+    const dispatchPlan = resolveBuddyProjectDispatchPlan(dispatch, isolatedWorktree);
     const project = await resolveSessionProject({ callerSessionId: id,
-      projectDir: dispatch.kind === 'query' ? null : dispatch.project_path,
+      projectDir: dispatchPlan.projectDir,
       workingDir: dispatch.working_dir,
     });
     if (!project.ok) return { ok: false as const, errorCode: 'INVALID_ARGS', message: project.message };
@@ -17603,7 +17635,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const dispatchRoute = resolveBuddyDispatchSendParams(readEffectiveBotDispatchRoute(), { requireLocal: true });
     return sendToSessionInternal({
       dispatcherSessionId: id, activitySessionId: executionId,
-      ...(isolatedWorktree ? { useWorktree: true } : {}),
+      ...(dispatchPlan.isolatedWorktree ? { useWorktree: true } : {}),
       // Activity binding and report authorization require a local execution session.
       ...dispatchRoute,
       title: dispatch.title, projectDir: project.projectDir,
@@ -17724,7 +17756,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             message: 'Use continue to reuse an existing bound project task in an Agent Bot activity, or omit previous_activity_id to start a clean new project task.',
           };
         }
-        if (command.kind !== 'project' || !command.project_path || !await registeredTaskProject(command.project_path)) {
+        if ((command.kind !== 'project' && command.kind !== 'query')
+          || !command.project_path
+          || !await registeredTaskProject(command.project_path)) {
           return { ok: false, errorCode: 'INVALID_ARGS', message: 'Use a registered project for an Agent Bot activity.' };
         }
         const claimedByProjects = new Set(ownProjects.flatMap(candidate => candidate.inputIds));
@@ -17744,7 +17778,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             const request = await captureRequest(route.rootSessionId, assignment,
               { clientId: source.id, authoredText: source.text }, async () => [], true, true);
             assertCaller();
-            return dispatchBuddyProject(owner, route.rootSessionId, assertCaller, request, dispatch, executionId, bind, true,
+            return dispatchBuddyProject(owner, route.rootSessionId, assertCaller, request, dispatch, executionId, bind,
+              dispatch.kind === 'project',
               await projectFiles(goals.filter(goal => inputIds.includes(goal.id))));
           },
           dispatchWasAccepted: executionId => buddyDispatchWasAccepted(executionId, assertCaller),
@@ -18384,7 +18419,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           const related = projectsByRoot.get(rootId) ?? [];
           const projectSummaries: ActivityProjectSummary[] = related.slice(-4).map(item => ({
             id: item.activityId,
+            kind: item.view.kind ?? 'project',
             title: item.view.title,
+            ...(item.view.projectName ? { projectName: item.view.projectName } : {}),
             state: projectPhaseToSummaryState(item.view.phase),
           }));
           const latestProjectConclusion = [...related].reverse().find(item => item.conclusion)?.conclusion;
@@ -18486,7 +18523,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             explicitPointer,
             projects: ownProjects.map(project => ({
               id: project.activityId,
+              kind: project.view.kind ?? 'project',
               title: project.view.title,
+              projectPath: project.view.projectPath ?? null,
+              projectName: project.view.projectName ?? null,
               phase: project.view.phase,
               sessionId: project.view.sessionId,
               workbenchUrl: project.view.workbenchUrl,

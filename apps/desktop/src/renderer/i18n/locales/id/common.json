@@ -13317,6 +13317,13 @@
         "reviewing": "Sedang ditinjau",
         "failed": "Perlu tindak lanjut",
         "completed": "Selesai"
+      },
+      "executionSessions": "Tugas eksekusi",
+      "executionSessionCount_other": "{{count}} tugas eksekusi",
+      "completedSessions": "Selesai ({{count}})",
+      "kind": {
+        "query": "Riset",
+        "project": "Rekayasa"
       }
     },
     "remoteSettings": {
