@@ -43,7 +43,7 @@ export function registerBuddyActivityTool(
     description: [
       '本机桌面伙伴活动。所属用户私聊有需要独立执行的工程工作，或需要并行处理的短查询时，使用此入口派发。普通闲聊照常回答。',
       'dispatch 输入 key、title、kind=query|project、message，可选 project_path、working_dir、workbench_url。key 是当前用户请求内的稳定工作标识，对账必须原样复用。同次请求内不同工作使用不同 key。短查询不登记 Buildr；持久工程工作仅在获授权时沿用或关联现有 Buildr 任务。',
-      '所属用户明确要求续办已交付工程活动且需要单独回报时，用 dispatch 加 previous_activity_id，沿用原会话、目录和工作台。使用本轮的 key 和任务说明，省略路径与工作台参数。普通提问、补充和进度查询仍使用现有消息入口。在原活动内返修或补回执用 continue。',
+      '会话复用与新开尺子（严禁按轮次数量切分）：同一未完问题的持续排查与反复试错推翻、紧接上一轮的返修/补漏/复验/部署/发版/收尾、顺手补写刚改完代码的总结或架构文档，以及显式引用/补充指向原工作时优先继续复用原项目会话（普通伙伴在已交付后需单独回报用 dispatch 加 previous_activity_id 沿用原会话、目录和工作台；活动内用 continue）；进入目标明显独立的新阶段、需要并行推进、或原项目会话已跨越多个已完成阶段沉淀无关旧包袱时，用 dispatch（不传 previous_activity_id、使用新 key）新开干净项目会话。普通提问和进度查询仍使用现有消息入口。',
       'dispatchReceipt=accepted 表示本次输入已持久受理。duplicate 指向同一已受理活动，可用 read 对账。拒绝时返回原因。',
       'read 可传 activity_id 查确切工作；省略时伙伴读近期活动，执行会话读自己的活动。返回 revision 和准确执行会话。',
       '执行会话使用 report，输入 activity_id、expected_revision、phase、progress。常规工作 working，验证 verifying，验证失败后在同一会话返修用 retrying，无法继续用 failed；这些回报留在活动。确需用户处理时用原生提问或审批。项目回报可补上此前未附的 workbench_url。通过复验后用 completed + conclusion + evidence；短查询结论不需要工程验证阶段。重复 report 使用原参数；版本过旧先读回，不用新版 revision 重放旧进展。不要用 send_to_session 另回原始报告。',

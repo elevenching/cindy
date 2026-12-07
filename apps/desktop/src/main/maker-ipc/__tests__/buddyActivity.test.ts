@@ -738,6 +738,22 @@ it('supervises the newest complete Agent Bot goal in isolation, including after 
   expect([...f.chat.values()]).toEqual([{ sessionId: 'lead', message: 'A, B, and C verified' }]);
   expect(publish).toHaveBeenCalledExactlyOnceWith('lead', `buddy-activity:result:${initial.id}`,
     'A, B, and C verified', expect.any(Function), 'A', { rootId: 'A', inputIds: ['A', 'B', 'C'] });
+
+  expect(await restart.appendDuplexGoals({
+    id: initial.id,
+    parentSessionId: 'lead',
+    childSessionId: initial.sessionId,
+    rootId: 'A',
+    inputIds: ['D'],
+  }, 'Post-delivery fix D', ports)).toBe(true);
+  const thirdKey = [...sends.keys()].find(key => key !== next)!;
+  const third = await report(thirdKey);
+  const postDeliveryReview = (await restart.readDuplexReview(initial.id, third.revision, ports))!;
+  expect(postDeliveryReview.inputIds).toEqual(['D']);
+  expect(postDeliveryReview.evidenceAssignmentIds).toEqual([thirdKey]);
+  expect(await restart.settleDuplexReview(postDeliveryReview, { action: 'publish', text: 'D verified' }, ports)).toBe(true);
+  expect(publish).toHaveBeenLastCalledWith('lead', `buddy-activity:result:${initial.id}:1`,
+    'D verified', expect.any(Function), 'D', { rootId: 'A', inputIds: ['D'] });
 });
 
 it('keeps a missing receipt in its own activity and stops automatic continuation at the native decision', async () => {
