@@ -78,6 +78,7 @@ function hostFixture(): Parameters<typeof createXdtHelperMcpServer>[0] {
 }
 
 const INPUTS: Record<string, Record<string, unknown>> = {
+  buddy_activity: { action: 'dispatch', key: 'fixture-query', title: 'Fixture query', kind: 'query', message: 'Check the fixture.' },
   create_project: { name: 'Fixture project' },
   update_project_info: { project_key: 'local:/repo', field: 'notificationsMuted', value: false },
   snooze_sessions: { until: 'indefinite' },

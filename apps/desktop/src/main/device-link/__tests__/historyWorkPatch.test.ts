@@ -94,7 +94,7 @@ const bigOutput = (n: number) => `line ${n}: ${'output '.repeat(3000)}`;
 afterEach(() => setHistoryWorkPageReader(null));
 
 describe('running work lines', () => {
-  it('attaches the latest three Host-projected lines to the running item without any body', async () => {
+  it('attaches the latest five Host-projected lines to the running item without any body', async () => {
     const source = [user(0), assistant(1, 'Starting.')];
     let n = 2;
     for (let step = 0; step < 8; step += 1) {
@@ -106,11 +106,11 @@ describe('running work lines', () => {
     const running = page.items.at(-1);
     if (running?.type !== 'work') throw new Error('missing running item');
     const lines = running.summary.lines!;
-    expect(lines).toHaveLength(3);
+    expect(lines).toHaveLength(5);
     expect(lines.at(-1)).toMatchObject({ kind: 'thinking', truncated: true });
     const last = lines.at(-1)!;
     expect(last.kind === 'thinking' ? last.text.length : Infinity).toBeLessThanOrEqual(160);
-    expect(lines.slice(0, 2).every((line) => line.kind === 'tool' && line.status === 'done')).toBe(true);
+    expect(lines.slice(0, -1).every((line) => line.kind === 'tool' && line.status === 'done')).toBe(true);
     expect(JSON.stringify(lines)).not.toContain('output output');
     expect(shape.running.get(running.key)).toBe(running.summary.revision);
   });
@@ -118,7 +118,7 @@ describe('running work lines', () => {
   // Basis: P4-1 (xdanger/cindy#118) — Host lines follow the shared slow-call rule. Gap: the Host
   // reads only a bounded tail of rows, so a slow call older than that tail was never seen.
   // Minimum: a still-running call followed by fifteen settled ones (beyond the first 24-row
-  // read) → the slow call, then the two newest settled calls. Tier: unit.
+  // read) → the slow call, then the four newest settled calls. Tier: unit.
   it('keeps a slow running call that started before the scanned tail on the first line', async () => {
     const source = [user(0), toolUse(1, 'Bash', { command: 'pnpm test' })];
     let n = 2;
@@ -130,11 +130,11 @@ describe('running work lines', () => {
     const running = page.items.at(-1);
     if (running?.type !== 'work') throw new Error('missing running item');
     expect(running.summary.lines!.map((line) => line.kind === 'tool' ? [line.key, line.status] : [line.key]))
-      .toEqual([['c1', 'running'], [`c${n - 4}`, 'done'], [`c${n - 2}`, 'done']]);
+      .toEqual([['c1', 'running'], [`c${n - 8}`, 'done'], [`c${n - 6}`, 'done'], [`c${n - 4}`, 'done'], [`c${n - 2}`, 'done']]);
   });
 
   // Basis: P4-1 previews are a display hint; the extra older row is optional. Gap: a failed
-  // hydration of that row used to discard the complete three-row tail. Minimum: the pending
+  // hydration of that row used to discard the complete five-row tail. Minimum: the pending
   // row cannot be read while fifteen settled calls still produce a preview. Tier: unit.
   it('keeps the complete tail when the older slow call cannot be hydrated', async () => {
     const source = [user(0), toolUse(1, 'Bash', { command: 'pnpm test' })];
@@ -147,7 +147,7 @@ describe('running work lines', () => {
     const running = page.items.at(-1);
     if (running?.type !== 'work') throw new Error('missing running item');
     expect(running.summary.lines!.map((line) => line.key))
-      .toEqual(['c' + (n - 6), 'c' + (n - 4), 'c' + (n - 2)]);
+      .toEqual([n - 10, n - 8, n - 6, n - 4, n - 2].map(index => `c${index}`));
   });
 
   it('resolves intent from the full command before cutting it, so a long command keeps its intent', async () => {
@@ -295,7 +295,7 @@ describe('running work lines', () => {
     const running = page.items.at(-1);
     if (running?.type !== 'work') throw new Error('missing running item');
     expect(running.summary.lines!.map((line) => line.kind === 'tool' && line.descriptor.kind === 'file' ? line.descriptor.filePath : line.kind))
-      .toEqual(['/d', '/e', '/z']);
+      .toEqual(['/b', '/c', '/d', '/e', '/z']);
   });
 });
 

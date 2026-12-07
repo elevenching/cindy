@@ -89,6 +89,8 @@ function harness() {
     usageLimitAutoResume: { noteUserAction: vi.fn() },
     networkRecoveryAutoResume: { noteUserAction: vi.fn() },
     pendingInteractionResolvers: entries,
+    buddyActivityInteractionChanged: vi.fn(),
+    releaseHeldBuddyReceipt: undefined,
     isKnownOrcaWorkerSession: (id: string) => id === 'worker',
     broadcastSessionPatched: vi.fn(),
     agentInputCoordinatorHolder: coordinator, inputCoordinator: coordinator,

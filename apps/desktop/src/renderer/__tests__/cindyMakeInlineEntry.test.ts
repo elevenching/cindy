@@ -101,7 +101,7 @@ describe('Cindy Make composer presentation', () => {
         cindyMakeRecoveryId,
         session,
         sessionId: session?.id,
-        pendingReplyQuote: null,
+        pendingReplyQuote: null, duplexBot: false, activityTarget: null,
         remoteMakeCards: { blocked: false, handlesSession: false, supported: false },
       });
 
@@ -119,7 +119,7 @@ describe('Cindy Make composer presentation', () => {
         cindyMakeComposerPhase: null, cindyMakePendingTest: null,
         cindyMakeRecoveryId: 'continued-completion',
         remoteMakeCards: { blocked: false, handlesSession: false, supported: false },
-        worktreePreparing: false, smoothedBranchName: null, shareSelectionActive: false,
+        worktreePreparing: false, smoothedBranchName: null, shareSelectionActive: false, activityProcess: null,
       })), parent.condition.getText(ast)).toBe(false);
     }
 

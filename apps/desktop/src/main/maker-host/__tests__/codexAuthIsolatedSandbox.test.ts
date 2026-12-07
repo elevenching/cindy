@@ -22,6 +22,12 @@ import {
 } from '../codex-auth-invalidation.js';
 import { getPreferredSharedCodexAuthPath } from '../codex-shared-auth.js';
 
+// These fixtures describe the Global edition regardless of the launching app.
+vi.mock('../../../shared/brandRegion.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../../shared/brandRegion.js')>(),
+  CURRENT_CINDY_REGION: 'global',
+}));
+
 // CI #12846: ownership checks must not depend on cold native process startup.
 // Fail fast if this unit fixture escapes its process boundary.
 vi.mock('node:child_process', async (importOriginal) => ({

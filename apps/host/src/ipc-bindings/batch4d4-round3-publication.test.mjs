@@ -909,7 +909,8 @@ for (const [result, remote, recorded] of [
 
     Object.assign(controls, remote);
     assert.equal((await f.resetRoute()).success, true);
-    assert.deepEqual(f.stages(), []);
+    // The foreground scan may return before the recovery flight finishes its reads.
+    await t.waitFor(() => assert.deepEqual(f.stages(), []), { timeout: 3000 });
     assert.equal(f.requestsOf('GET', '/files?version=1.1.0&includeHashes=1'), 1);
     const installed = await registry.getInstall(f.name, f.absolutePath);
     const snapshot = getSnapshotPath(f.name, f.owner.dataOwnerId);

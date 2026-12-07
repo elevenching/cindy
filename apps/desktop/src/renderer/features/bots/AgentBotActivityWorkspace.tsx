@@ -45,7 +45,7 @@ export function AgentBotActivityList({ botId, sessionId }: ActivityScope) {
       {item.canSupplement && <button type="button" aria-pressed={selected?.rootId === item.rootId}
         aria-label={t('bots.duplex.supplementTo', { title: title(item) })} title={t('bots.duplex.supplement')}
         onClick={() => setAgentBotActivityTarget(sessionId, item.rootId, title(item))}
-        className="mr-1 grid size-7 shrink-0 place-items-center rounded-md text-[var(--sidebar-list-muted)] hover:bg-sidebar-item-hover hover:text-foreground aria-pressed:text-foreground">
+        className="mr-1 grid size-7 shrink-0 place-items-center rounded-lg text-[var(--sidebar-list-muted)] hover:bg-sidebar-item-hover hover:text-foreground aria-pressed:text-foreground">
         <CornerUpRight size={14} aria-hidden />
       </button>}
     </div>
@@ -110,7 +110,7 @@ export function AgentBotActivityReplyLink({ botId, sessionId, rootId }: Activity
   const { t } = useTranslation();
   return <button type="button" onClick={() => {
     void openActivity({ botId, sessionId }, rootId).catch(() => toast.error(t('bots.dmThread.openFailed')));
-  }} className="mt-2 inline-flex h-7 items-center gap-1.5 rounded-md px-1 text-12 text-[var(--text-secondary)] hover:text-foreground focus-visible:ring-1 focus-visible:ring-[var(--focus-ring)]">
+  }} className="mt-2 inline-flex h-7 items-center gap-1.5 rounded-lg px-1 text-12 text-[var(--text-secondary)] hover:text-foreground focus-visible:ring-1 focus-visible:ring-[var(--focus-ring)]">
     <ListTree size={13} aria-hidden />{t('bots.duplex.viewActivity')}
   </button>;
 }
@@ -123,7 +123,7 @@ export function AgentBotActivityComposerTarget({ sessionId }: { sessionId: strin
     <CornerUpRight size={14} aria-hidden className="shrink-0" />
     <span className="truncate" title={target.title}>{t('bots.duplex.supplementTo', { title: target.title })}</span>
     <button type="button" aria-label={t('bots.duplex.cancelSupplement')} onClick={() => clearAgentBotActivityTarget(target)}
-      className="grid size-7 shrink-0 place-items-center rounded-md hover:bg-[var(--surface-hover)]">
+      className="grid size-7 shrink-0 place-items-center rounded-lg hover:bg-[var(--surface-hover)]">
       <X size={14} aria-hidden />
     </button>
   </div>;

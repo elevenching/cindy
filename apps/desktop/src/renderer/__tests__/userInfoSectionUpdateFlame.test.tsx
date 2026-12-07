@@ -14,6 +14,12 @@ import {
 } from '@/hooks/useUpdateBannerDismiss';
 import type { RawReleaseNotes } from '../../shared/releaseNotesContent';
 
+// These fixtures describe the Global edition regardless of the launching app.
+vi.mock('../../shared/brandRegion', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../shared/brandRegion')>(),
+  CURRENT_CINDY_REGION: 'global',
+}));
+
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     t: (key: string) => key,

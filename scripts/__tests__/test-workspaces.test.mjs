@@ -781,7 +781,8 @@ test("unit workspace concurrency reserves the full worker budget for heavy works
 	]);
 	assert.equal(desktopUnitWorkerCount(1, {}), 1);
 	assert.equal(desktopUnitWorkerCount(4, {}), 4);
-	assert.equal(desktopUnitWorkerCount(32, {}), 8);
+	assert.equal(desktopUnitWorkerCount(32, {}, "linux"), 8);
+	assert.equal(desktopUnitWorkerCount(32, {}, "darwin"), 6);
 	assert.equal(desktopUnitWorkerCount(Number.NaN, {}), 1);
 	assert.equal(
 		desktopUnitWorkerCount(16, { CINDY_VITEST_MAX_WORKERS: "3" }),
@@ -916,9 +917,11 @@ test("nodeWebstorageEnabled detects the globals that force the webstorage flag",
 	);
 });
 
-test("desktop unit uses forks on Node 24+ to avoid native finalizer crashes", () => {
+test("desktop unit isolates native finalizers with forks on macOS Node 22 and on Node 24+", () => {
 	assert.equal(desktopUnitPool("darwin", "24.18.0", false), "forks");
-	assert.equal(desktopUnitPool("darwin", "22.23.0", false), "threads");
+	assert.equal(desktopUnitPool("darwin", "22.22.3", false), "forks");
+	assert.equal(desktopUnitPool("linux", "22.22.3", false), "threads");
+	assert.equal(desktopUnitPool("linux", "24.18.0", false), "forks");
 	assert.equal(desktopUnitPool("win32", "22.23.0", false), "forks");
 	assert.equal(desktopUnitPool("darwin", "25.0.0", true), "forks");
 });

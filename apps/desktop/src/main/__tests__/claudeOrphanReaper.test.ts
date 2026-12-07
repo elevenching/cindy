@@ -7,6 +7,12 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+// These fixtures describe the Global edition regardless of the launching app.
+vi.mock('../../shared/brandRegion.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../shared/brandRegion.js')>(),
+  CURRENT_CINDY_REGION: 'global',
+}));
+
 const logger = {
   trace: vi.fn(),
   debug: vi.fn(),

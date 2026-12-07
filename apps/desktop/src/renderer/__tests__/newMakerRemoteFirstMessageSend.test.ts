@@ -23,7 +23,7 @@ describe('NewMakerDraftRoute remote first-message send', () => {
     '远程普通首条在草稿路由直接交给 makerChatStore 的远程发件队列',
   );
   const remoteSend = source.indexOf(
-    'makerChatStore.sendMessage(\n                  remoteSessionId,',
+    'const accepted = await makerChatStore.sendMessage(\n                remoteSessionId,',
     remoteFence,
   );
   const remotePending = source.indexOf('setPending(remoteSessionId, {', remoteFence);
@@ -34,11 +34,13 @@ describe('NewMakerDraftRoute remote first-message send', () => {
     expect(remoteSend).toBeGreaterThan(remoteFence);
     expect(remoteNavigate).toBeGreaterThan(-1);
     expect(remoteNavigate).toBeLessThan(remoteSend);
-    // 视图交接只剩退路:排在直接发送之后。
+    // 普通首条交给 outbox，协同和命令才登记视图交接。
     expect(remotePending).toBeGreaterThan(remoteSend);
-    expect(source.slice(remoteFence, remoteSend)).toContain(
-      'deliverRecoverableHandoff(remoteSessionId',
-    );
+    const direct = source.slice(remoteSend, remotePending);
+    const holdDraft = direct.indexOf('holdComposerDraftForSend(remoteDraftKey, sourceDraft)');
+    expect(holdDraft).toBeGreaterThan(direct.indexOf('onRemoteOptimisticDraftQueued: () => {'));
+    expect(holdDraft).toBeLessThan(direct.indexOf('clearSubmittedDraft()'));
+    expect(direct).toMatch(/failedPreview\(\);\s*return;\s*\}\s*rememberRecoverableHandoff\(/);
   });
 
   it('keeps collaboration and slash-command first messages on the SessionView handoff', () => {
@@ -78,7 +80,8 @@ describe('NewMakerDraftRoute remote first-message send', () => {
     const failure = source.indexOf('onRemoteOptimisticFailure: (clientId) => {', remoteSend);
     const block = source.slice(failure, remotePending);
     expect(failure).toBeGreaterThan(remoteSend);
-    expect(block).toContain('restoreRemoteOptimisticDraft(remoteSessionId, {');
+    expect(source.slice(remoteFence, remoteSend)).toContain('const remoteDraftKey = sessionComposerDraftKey(remoteSessionId, deviceId);');
+    expect(block).toContain('restoreRemoteOptimisticDraft(remoteDraftKey, { ...recoveryFragment(), clientId });');
     expect(block).toContain('remoteProjectsStore.clearPendingTitlePreview(remoteSessionId)');
     expect(block).toContain('remoteProjectsStore.clearPendingFirstSend(remoteSessionId)');
   });
@@ -106,12 +109,13 @@ describe('NewMakerDraftRoute remote first-message send', () => {
     expect(goalCommit).not.toContain('markFirstSend');
   });
 
-  it('withdraws the first-send mark before falling back to the SessionView handoff', () => {
-    const fallback = source.indexOf(
-      'remoteProjectsStore.clearPendingFirstSend(remoteSessionId);\n            }',
-      remoteSend,
+  it('withdraws the first-send mark on direct failure without enqueueing a view handoff', () => {
+    const failedPreview = source.slice(
+      source.indexOf('failedPreview = () => {', remoteFence),
+      source.indexOf('const rehydratedFiles = await attachmentCopy;', remoteFence),
     );
-    expect(fallback).toBeGreaterThan(remoteSend);
-    expect(fallback).toBeLessThan(remotePending);
+    expect(failedPreview).toContain('restoreRemoteOptimisticDraft(remoteDraftKey, recoveryFragment())');
+    expect(failedPreview).toContain('remoteProjectsStore.clearPendingFirstSend(remoteSessionId)');
+    expect(source.slice(remoteSend, remotePending)).toMatch(/failedPreview\(\);\s*return;\s*\}\s*rememberRecoverableHandoff\(/);
   });
 });

@@ -29,10 +29,10 @@ const vitestBin = (...args) => ({ type: 'packageBin', bin: 'vitest', args });
 // which a worker cannot see because `process.env` there is a thread-local copy
 // while `os.homedir()` reads the real environment through libuv.
 //
-// Node 24+ opts desktop out of threads: the suite segfaults during native-addon
-// finalization on macOS as well as Windows, even without the webstorage
-// execArgv. Older Node 22 macOS runs stay on threads to avoid process churn;
-// Windows has no launchservicesd, so it stays on forks regardless of version.
+// Desktop's native finalizers can crash during worker teardown. This was
+// reproduced on macOS with Node 22.22.3 as well as Node 24. Use forks there,
+// with a lower worker cap to limit LaunchServices process churn. Windows
+// also uses forks; Linux uses threads unless its Node runtime opts out.
 //
 // Keep every opt-out listed in the pool regression test, and keep the list
 // short: at 1330 of this tier's 1845 files, desktop alone decides whether the
@@ -46,7 +46,7 @@ export function desktopUnitPool(
   webstorageEnabled = nodeWebstorageEnabled(),
 ) {
   const nodeMajor = Number.parseInt(nodeVersion, 10);
-  return webstorageEnabled || platform === 'win32' || nodeMajor >= 24 ? 'forks' : 'threads';
+  return webstorageEnabled || platform === 'darwin' || platform === 'win32' || nodeMajor >= 24 ? 'forks' : 'threads';
 }
 
 /**
@@ -350,13 +350,15 @@ const desktopGuardInclude = [
 export function desktopUnitWorkerCount(
   availableParallelism = os.availableParallelism(),
   env = process.env,
+  platform = process.platform,
 ) {
   const override = resolveExplicitLocalVitestMaxWorkers(env);
   if (override !== undefined) return override;
   const available = Number.isFinite(availableParallelism)
     ? Math.floor(availableParallelism)
     : 1;
-  return Math.max(1, Math.min(DEFAULT_LOCAL_VITEST_MAX_WORKERS, available));
+  const cap = platform === 'darwin' ? 6 : DEFAULT_LOCAL_VITEST_MAX_WORKERS;
+  return Math.max(1, Math.min(cap, available));
 }
 
 const noCollectableWorkspace = (name, cwd, reason = noCollectableTestsReason) => ({
@@ -399,15 +401,8 @@ export default {
           // found eight workers to be the best complexity/resource tradeoff.
           // Lower-CPU hosts stay capped by their available parallelism.
           // It runs exclusively so these workers never overlap outer workspaces.
-          // The pool follows the webstorage flag, because the flag cannot
-          // coexist with worker threads — see scripts/shared/node-webstorage.mjs
-          // for the crash it causes and the measurements. On Node 22, which is
-          // what local dev and CI run, the flag is a no-op, so this suite's 1330
-          // files take threads and stop spawning a process each. On a
-          // webstorage-enabled Node the flag wins and the suite stays on forks.
-          // win32 stays on forks unconditionally — threads segfaults there and
-          // the churn threads exists to avoid is macOS-only (see the pool note
-          // at the top of this file).
+          // The pool isolates native finalizers where worker teardown can crash.
+          // The local worker cap keeps that process churn in check.
           command: unitVitestCommand(
             desktopUnitWorkerCount(),
             desktopUnitPool(),

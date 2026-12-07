@@ -114,7 +114,7 @@ describe('CCAgentSessionView 接线不变式', () => {
     );
     expect(chatInputSrc).toContain('onDeferredAccepted,');
     expect(chatInputSrc).toMatch(
-      /if \(optimisticallyClearRemoteComposer\) \{\s*\/\/[^\n]*\n(?:\s*\/\/[^\n]*\n){2}\s*optimisticComposerRestored = false;\s*clearSentComposer\(\{ preserveNewerContent: true \}\);\s*\} else \{[\s\S]*?clearSentComposer\(\{ preserveNewerContent: true \}\);\s*\}/,
+      /if \(optimisticallyClearRemoteComposer\) \{\s*\/\/[^\n]*\n(?:\s*\/\/[^\n]*\n){2}\s*optimisticComposerRestored = false;\s*didClearOptimistically = clearSentComposer\(\{ preserveNewerContent: true \}\);\s*\} else \{[\s\S]*?clearSentComposer\(\{ preserveNewerContent: true \}\);\s*\}/,
     );
   });
   it('已有设备互联任务与保留原路由的 SSH 任务跳过来源门禁，草稿与本地任务仍保留门禁', () => {
@@ -126,7 +126,7 @@ describe('CCAgentSessionView 接线不变式', () => {
       /const noConnectedSource =\s*enforceConnectedSourceGate &&\s*!!currentModelAgentKind/,
     );
     expect(chatInputSrc).toMatch(
-      /if\s*\(\s*enforceConnectedSourceGate\s*&&\s*!canAttemptBaselineRecovery\s*&&\s*currentModelAgentKind\s*&&[\s\S]*?\)\s*\{/,
+      /if\s*\(\s*!duplexInbox\s*&&\s*enforceConnectedSourceGate\s*&&\s*!canAttemptBaselineRecovery\s*&&\s*currentModelAgentKind\s*&&[\s\S]*?\)\s*\{/,
     );
   });
   it('断线缓存的远程 session 可查看,但生命周期/元数据写操作必须走统一 gate', () => {
@@ -146,7 +146,7 @@ describe('CCAgentSessionView 接线不变式', () => {
   it('断线 device-link session 不能触发 Stop 或新窗口写入口', () => {
     expect(sessionViewSrc).toContain('const handleStopSession = useCallback');
     expect(sessionViewSrc).toContain('if (remoteSessionUnavailable)');
-    expect(sessionViewSrc).toContain('onStop={handleStopSession}');
+    expect(sessionViewSrc).toContain('onStop={duplexBot ? undefined : handleStopSession}');
     for (const source of [sessionHeaderSrc, sessionItemSrc, sessionCardSrc]) {
       expect(source).toMatch(/<SessionTaskMenu[\s\S]*?writeBlocked=\{remoteWritesBlocked\}/);
       expect(source).toMatch(/onOpenInNewWindow=\{handleOpenInNewWindow(?:Select)?\}/);

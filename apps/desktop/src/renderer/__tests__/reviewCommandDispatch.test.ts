@@ -41,7 +41,7 @@ describe('/review command dispatch', () => {
 
   it('restores a rejected pending first Review with both text and attachments', () => {
     expect(sessionViewSource).toContain('if (!slashDispatch.accepted)');
-    expect(sessionViewSource).toContain('restoreRemoteOptimisticDraft(sessionId, {');
+    expect(sessionViewSource).toContain('restoreRemoteOptimisticDraft(sessionDraftKey, {');
     expect(sessionViewSource).toContain('text: plainTextToTiptapDoc(pending.text)');
     expect(sessionViewSource).toContain('attachments: pending.files ?? []');
   });
@@ -58,7 +58,7 @@ describe('/review command dispatch', () => {
       ),
     );
 
-    expect(pendingReviewBranch).toContain('restoreRemoteOptimisticDraft(sessionId, {');
+    expect(pendingReviewBranch).toContain('restoreRemoteOptimisticDraft(sessionDraftKey, {');
     expect(pendingReviewBranch).toContain(
       'await deliverRecoverableHandoff(sessionId, () => true);',
     );

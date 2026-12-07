@@ -26,6 +26,11 @@ const h = vi.hoisted(() => {
   return { state, next };
 });
 
+vi.mock('../../../shared/brandRegion.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../../shared/brandRegion.js')>(),
+  CURRENT_CINDY_REGION: 'global',
+}));
+
 vi.mock('electron', () => ({
   app: { on: () => {}, removeListener: () => {}, isPackaged: true, getPath: () => '/nonexistent' },
   BrowserWindow: { getAllWindows: () => [] },

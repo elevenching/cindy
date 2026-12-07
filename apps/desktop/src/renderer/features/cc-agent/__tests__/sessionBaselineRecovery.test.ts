@@ -7,6 +7,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { __testing as ownerTesting, getDataOwnerGeneration, isDataOwnerGenerationCurrent, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { renderHook } from '@testing-library/react';
 import { useVendorAuthGate } from '../../../hooks/useVendorAuthGate';
+import { sessionComposerDraftKey } from '../../../lib/sessionComposerDraftKey';
 import { modelCatalogKey } from '../../../../shared/controlledModelCatalog';
 import { matchNavigationCommandName, matchWindowSlashCommandName, tryHandleNavigationCommand } from '../../../lib/navigationCommands';
 
@@ -66,6 +67,10 @@ function bindSend(env: Record<string, unknown>) {
   // These cases exercise baseline recovery and normal dispatch without a managed route.
   return runInNewContext(code, {
     window,
+    activityProcess: null, duplexBot: false, sessionHandoffPreparing: false,
+    sessionDraftKey: typeof env.sessionId === 'string'
+      ? sessionComposerDraftKey(env.sessionId, typeof env.remoteDeviceId === 'string' ? env.remoteDeviceId : null)
+      : undefined,
     effectiveManagedBinding: null, usageSwitchPending: false, allowManagedSourceSwitch: false,
     ...env,
   });

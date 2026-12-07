@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const state = vi.hoisted(() => ({ key: 'account:1', endpoint: 'https://relay.example.test', authenticated: true, boundary: false, accountId: 'owner', region: 'global', token: 'test-old-token' }));
 const http = vi.hoisted(() => vi.fn());
@@ -31,6 +31,8 @@ beforeEach(() => {
   http.mockReset();
   v2.enabled = false; v2.known.clear(); v2.request.mockReset(); v2.rememberService.mockReset(); v2.rememberHost.mockReset();
 });
+afterEach(() => vi.unstubAllEnvs());
+
 describe('sharedTask Main HTTP adapter', () => {
   // Public Main API: V2 creations and later mutations stay on their pinned
   // service even after the selection changes. Old tests only exercised V1.
@@ -67,11 +69,13 @@ describe('sharedTask Main HTTP adapter', () => {
     await expect(sharedTaskApi.invite('shared')).resolves.toMatchObject(receipt);
     expect(http).toHaveBeenCalledTimes(3);
   });
-  it('adds a fragment invitation link without changing the legacy invite result', async () => {
+  it.each([['global', ''], ['cn', '?app=cindycn'], ['dev', '?app=cindydev']])(
+    'adds a %s fragment invitation link without changing the legacy invite result', async (region, appSuffix) => {
+    vi.stubEnv('VITE_CINDY_AUTH_REGION', region);
     const invitation = 'A'.repeat(43);
     http.mockResolvedValue({ sharedTaskId: 'shared', invitation });
     await expect(sharedTaskApi.invite('shared')).resolves.toEqual({ sharedTaskId: 'shared', invitation,
-      invitationLink: state.endpoint + '/shared-task/join#' + invitation });
+      invitationLink: state.endpoint + '/shared-task/join#' + invitation + appSuffix });
   });
   it('joins a link using the account nickname even when an old caller supplies a custom name', async () => {
     const invitation = 'A'.repeat(43);

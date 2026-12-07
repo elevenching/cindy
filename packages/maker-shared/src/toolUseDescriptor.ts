@@ -760,16 +760,11 @@ function readFilePathFromInput(
   inp: Record<string, unknown> | null,
   meta?: ToolUseDescribeMeta,
 ): string | undefined {
-  return (
-    readNonEmptyString(inp?.file_path)
-    ?? readNonEmptyString(inp?.path)
-    ?? readNonEmptyString(inp?.Path)
-    ?? readNonEmptyString(inp?.AbsolutePath)
-    ?? readNonEmptyString(inp?.DirectoryPath)
-    ?? readNonEmptyString(inp?.TargetFile)
-    ?? readNonEmptyString(inp?.file)
-    ?? readNonEmptyString(meta?.acpLocations?.[0]?.path)
-  );
+  // Whitespace can be part of a real file name. Do not redirect a click by trimming it.
+  return [
+    inp?.file_path, inp?.path, inp?.Path, inp?.AbsolutePath, inp?.DirectoryPath,
+    inp?.TargetFile, inp?.file, meta?.acpLocations?.[0]?.path,
+  ].find((value): value is string => typeof value === 'string' && value.trim().length > 0);
 }
 
 function readSearchPattern(inp: Record<string, unknown> | null): string | undefined {

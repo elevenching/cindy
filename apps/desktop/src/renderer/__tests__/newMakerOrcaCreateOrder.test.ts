@@ -317,23 +317,21 @@ describe('NewMakerDraftRoute Orca worker create order', () => {
       expect(pluginSendRemember).toBeGreaterThan(-1);
       expect(sendRemember).toBeGreaterThan(-1);
       expect(goalRemember).toBeGreaterThan(-1);
-      // 副本要**紧贴提交点**:排在 commitRemoteSessionHandoff 之后,但在附件迁移那次
-      // await 之前 —— 提交点之后每多一次 await,「对端会话已建好、正文却还没有第二份」
-      // 的窗口就长一分(codex P2 第五轮)。普通远程首条与远程插件引擎首条两条互斥路径都守同一顺序。
-      const pluginSendCommit = source.lastIndexOf(
-        "logTag: 'draft send plugin engine',",
-        pluginSendRemember,
-      );
-      const pluginRehome = source.indexOf('await attachmentCopy', pluginSendCommit);
-      expect(pluginSendCommit).toBeGreaterThan(-1);
-      expect(pluginSendCommit).toBeLessThan(pluginSendRemember);
-      expect(pluginSendRemember).toBeLessThan(pluginRehome);
-
-      const sendCommit = source.lastIndexOf("logTag: 'draft send',", sendRemember);
-      const rehome = source.indexOf('await attachmentCopy', sendCommit);
-      expect(sendCommit).toBeGreaterThan(-1);
-      expect(sendCommit).toBeLessThan(sendRemember);
-      expect(sendRemember).toBeLessThan(rehome);
+      // Both branches retain the original draft during attachment migration.
+      // Only a failed-preview callback may clear it there, after restoring it.
+      for (const [tag, remember] of [['draft send plugin engine', pluginSendRemember], ['draft send', sendRemember]] as const) {
+        const commit = source.lastIndexOf(`logTag: '${tag}',`, remember);
+        const rehome = source.indexOf('await attachmentCopy', commit);
+        const pending = source.indexOf('setPending(remoteSessionId, {', remember);
+        expect(commit).toBeGreaterThan(-1);
+        expect(rehome).toBeGreaterThan(commit);
+        expect(remember).toBeGreaterThan(rehome);
+        expect(pending).toBeGreaterThan(remember);
+        const beforeRehome = source.slice(commit, rehome);
+        const restore = /failedPreview = \(\) => \{[\s\S]*?restoreRemoteOptimisticDraft\(remoteDraftKey, recoveryFragment\(\)\);[\s\S]*?\n\s*\};/;
+        expect(beforeRehome).toMatch(restore);
+        expect(beforeRehome.replace(restore, '')).not.toContain('clearSubmittedDraft()');
+      }
       expect(source.lastIndexOf('setPendingGoal(remoteSessionId, {', goalRemember)).toBeGreaterThan(
         -1,
       );
@@ -410,12 +408,12 @@ describe('NewMakerDraftRoute Orca worker create order', () => {
       const restore = sessionViewSource.slice(
         sessionViewSource.indexOf('const restoreRecoverableHandoff = useCallback('),
       );
-      const body = restore.slice(0, restore.indexOf('[sessionId, t]'));
-      expect(body).toContain('saveComposerDraft(sessionId,');
+      const body = restore.slice(0, restore.indexOf('[sessionId, sessionDraftKey, t]'));
+      expect(body).toContain('saveComposerDraft(sessionDraftKey,');
       expect(body).not.toContain('sendMessage(');
       // 输入框已有内容时先让路,且必须在 take 之前判断 —— 否则副本已被取走,
       // 让路就变成了直接丢弃。
-      expect(body.indexOf('getComposerDraftPresence(sessionId)')).toBeLessThan(
+      expect(body.indexOf('getComposerDraftPresence(sessionDraftKey)')).toBeLessThan(
         body.indexOf('takeRecoverableHandoffPayload(sessionId, kind)'),
       );
     });

@@ -226,6 +226,7 @@ it.each(['restart-kv', 'restart-credential', 'reinstall', 'reinstall-blocked'] a
       loadGhostTrustRegistry: () => ({}), isTrustedBundledSource: () => false,
       listBuiltinSeedIds: () => [], builtinSeedRootDirs: () => [], readBuiltinSeededIds: () => [],
       getPluginMarketLedger: () => marketLedger, projectPluginInstallationSource, projectPluginPublishingSource,
+      installBundledPluginTheme: vi.fn(async () => undefined),
       getGhostSetupManifestTracker: () => ({ seed: noop }), log,
       pluginDownloads: download, getGhostHandoffStore: () => handoff,
       captureGhostMutationOwner: activeOwnerScopeKey, isSameGhostMutationOwner: (ownerScope: string) => ownerScope === scope,
