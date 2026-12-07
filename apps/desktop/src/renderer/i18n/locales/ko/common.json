@@ -13236,6 +13236,13 @@
         "failed": "후속 조치 필요",
         "completed": "완료"
       },
+      "archive": "활동 보관",
+      "restore": "활동 복원",
+      "archiveHistory": "보관 기록",
+      "archiveEmpty": "보관된 활동이 없습니다",
+      "archiveBusy": "활동이 실행 중이거나 대기열 또는 입력 대기 상태입니다.",
+      "archiveChanged": "활동이 변경되었습니다. 최신 상태를 확인한 뒤 다시 시도하세요.",
+      "archiveFailed": "활동 보관 상태를 업데이트하지 못했습니다",
       "executionSessions": "실행 작업",
       "executionSessionCount_other": "실행 작업 {{count}}개",
       "completedSessions": "완료 ({{count}})",

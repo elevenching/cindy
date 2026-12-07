@@ -13236,6 +13236,13 @@
         "failed": "待續辦",
         "completed": "已完成"
       },
+      "archive": "封存活動",
+      "restore": "還原活動",
+      "archiveHistory": "封存記錄",
+      "archiveEmpty": "目前沒有封存的活動",
+      "archiveBusy": "活動正在執行、排隊或等待處理，暫時無法封存。",
+      "archiveChanged": "活動已更新，請查看最新狀態後再試。",
+      "archiveFailed": "無法更新活動封存狀態",
       "executionSessions": "執行任務",
       "executionSessionCount_other": "{{count}} 個執行任務",
       "completedSessions": "已完成 ({{count}})",

@@ -30,7 +30,7 @@ function isFinishedActivity(item: AgentBotActivityItem) {
   return item.state === 'completed' || item.state === 'failed';
 }
 
-export function useEarlierAgentBotActivities(sessionId: string, rows: readonly AgentBotActivityItem[]) {
+export function useEarlierAgentBotActivities(sessionId: string, rows: readonly AgentBotActivityItem[], archived = false) {
   const { t } = useTranslation();
   type Cursor = NonNullable<AgentBotActivityQuery['olderThan']>;
   const [history, setHistory] = useState<{ rows: AgentBotActivityItem[]; next: Cursor | null }>();
@@ -38,10 +38,13 @@ export function useEarlierAgentBotActivities(sessionId: string, rows: readonly A
   const requestPending = useRef(false);
   const recentIds = new Set(rows.map(row => row.rootId));
   const items = [...rows, ...(history?.rows.filter(row => !recentIds.has(row.rootId)) ?? [])];
-  const finished = items.filter(isFinishedActivity);
-  const lastRecent = rows.findLast(isFinishedActivity);
+  const finished = archived ? items : items.filter(isFinishedActivity);
+  const lastRecent = archived ? rows.at(-1) : rows.findLast(isFinishedActivity);
+  const cursorFor = (row: AgentBotActivityItem): Cursor => ({
+    rootId: row.rootId, updatedAt: archived ? row.archivedAt ?? row.updatedAt : row.updatedAt,
+  });
   const initialCursor = rows.length < ACTIVITY_FETCH_LIMIT ? null : lastRecent
-    ? { rootId: lastRecent.rootId, updatedAt: lastRecent.updatedAt }
+    ? cursorFor(lastRecent)
     : { rootId: '~', updatedAt: Number.MAX_SAFE_INTEGER };
   const next = history ? history.next : initialCursor;
 
@@ -56,18 +59,20 @@ export function useEarlierAgentBotActivities(sessionId: string, rows: readonly A
     const older = [...(history?.rows ?? [])];
     try {
       while (cursor && finishedCount < minimum) {
-        const page: AgentBotActivityItem[] = await window.electronAPI.maker.listAgentBotActivities({ sessionId, olderThan: cursor });
+        const page: AgentBotActivityItem[] = await window.electronAPI.maker.listAgentBotActivities({
+          sessionId, olderThan: cursor, ...(archived && { archived }),
+        });
         if (!isDataOwnerGenerationCurrent(owner)) return;
         for (const item of page) {
           if (known.has(item.rootId)) continue;
           known.add(item.rootId);
           older.push(item);
-          if (isFinishedActivity(item)) finishedCount += 1;
+          if (archived || isFinishedActivity(item)) finishedCount += 1;
         }
-        const last = page.at(-1);
-        cursor = page.length === ACTIVITY_FETCH_LIMIT && last && (last.updatedAt < cursor.updatedAt ||
+        const last = page.length === ACTIVITY_FETCH_LIMIT ? cursorFor(page[page.length - 1]!) : null;
+        cursor = last && (last.updatedAt < cursor.updatedAt ||
           (last.updatedAt === cursor.updatedAt && last.rootId !== cursor.rootId))
-          ? { rootId: last.rootId, updatedAt: last.updatedAt }
+          ? last
           : null;
         setHistory({ rows: [...older], next: cursor });
       }

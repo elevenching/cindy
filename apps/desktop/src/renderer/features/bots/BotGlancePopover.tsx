@@ -2,7 +2,7 @@
  * Task attention and PR state are read-only projections of the ordinary task list stores.
  */
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
-import { Check, ChevronDown, LayoutGrid, ListTree, Monitor, MessageCircle, GitPullRequest } from 'lucide-react';
+import { Archive, ArchiveRestore, Check, ChevronDown, LayoutGrid, ListTree, Monitor, MessageCircle, GitPullRequest } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { isCloudDeviceId } from '@cindy/device-link';
@@ -19,6 +19,7 @@ import { makerChatStore } from '@/lib/makerChatStore';
 import { useAgentIslandActivityMap } from '@/state/agentIslandActivity';
 import { useCCSessions } from '@/hooks/useCCSessions';
 import { usePrActions, usePrRefsForSessions, usePrRefsForTarget, usePrStatuses } from '@/contexts/PrRefsContext';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { prStatusKey, sessionPrUrl, type SessionPrRef } from '@cindy/maker-shared';
 import { PR_STATUS_ICON, prStatusColor } from '@/features/cc-agent/gitContextPrVisuals';
 import { sessionActivityMs } from '@/features/cc-agent/lib/dateSessionGrouping';
@@ -586,20 +587,26 @@ function PrOutput({ pr }: { pr: SessionPrRef }) {
   );
 }
 
-function AgentBotGlanceActivities({ bot, sessionId, rows, failed, retry, onClose, onSupplement }: {
+function AgentBotGlanceActivities({ bot, sessionId, rows, failed, retry, showArchive, toggleArchive, onClose, onSupplement }: {
   bot: BotChatIdentity;
   sessionId: string;
   rows?: AgentBotActivityItem[];
   failed?: boolean;
   retry(): void;
+  showArchive: boolean;
+  toggleArchive(): void;
   onClose(): void;
   onSupplement(item: AgentBotActivityItem, title: string): void;
 }) {
   const { t } = useTranslation();
   const [pages, setPages] = useState(1);
+  const [historyLimit, setHistoryLimit] = useState(ACTIVITY_PAGE_SIZE);
+  const [changingArchive, setChangingArchive] = useState(false);
   const activityList = useRef<HTMLDivElement>(null);
   const pageRequest = useRef(0);
   const { items, finished, canLoad, loading, loadOlder } = useEarlierAgentBotActivities(sessionId, rows ?? []);
+  const archived = useAgentBotActivities(bot.id, sessionId, undefined, true, true);
+  const history = useEarlierAgentBotActivities(sessionId, archived.rows ?? [], true);
   const active = items.filter(row => row.state === 'waiting' || row.state === 'running')
     .sort((a, b) => Number(b.state === 'waiting') - Number(a.state === 'waiting'));
   const firstPageSize = Math.max(ACTIVITY_PAGE_SIZE, active.length);
@@ -608,7 +615,7 @@ function AgentBotGlanceActivities({ bot, sessionId, rows, failed, retry, onClose
   const more = finished.length > finishedSlots || canLoad;
   const expanded = visible.length > firstPageSize;
   const scrolling = visible.length > ACTIVITY_UNSCROLLED_PAGES * ACTIVITY_PAGE_SIZE;
-  const projectIds = new Set(items.flatMap(row =>
+  const projectIds = new Set([...items, ...history.items].flatMap(row =>
     row.projects.flatMap(project => project.sessionId ? [project.sessionId] : [])));
   const showMore = async () => {
     const nextCount = finishedSlots + ACTIVITY_PAGE_SIZE;
@@ -621,9 +628,35 @@ function AgentBotGlanceActivities({ bot, sessionId, rows, failed, retry, onClose
     if (activityList.current) activityList.current.scrollTop = 0;
     setPages(1);
   };
+  const showMoreHistory = async () => {
+    const limit = historyLimit + ACTIVITY_PAGE_SIZE;
+    if (history.items.length < limit && history.canLoad) await history.loadOlder(limit);
+    setHistoryLimit(limit);
+  };
+  const changeArchive = async (item: AgentBotActivityItem, archived: boolean) => {
+    const owner = getDataOwnerGeneration();
+    setChangingArchive(true);
+    try {
+      const result = await window.electronAPI.maker.changeAgentBotActivityArchive({
+        sessionId, rootId: item.rootId,
+        ...(archived ? { action: 'restore' } : { action: 'archive', updatedAt: item.updatedAt }),
+      });
+      if (!isDataOwnerGenerationCurrent(owner)) return;
+      if (result !== 'ok') {
+        toast.error(t(result === 'busy' ? 'bots.activity.archiveBusy' : 'bots.activity.archiveChanged'));
+        retry();
+      }
+    } catch {
+      if (isDataOwnerGenerationCurrent(owner)) toast.error(t('bots.activity.archiveFailed'));
+    } finally {
+      setChangingArchive(false);
+    }
+  };
   const renderActivity = (item: AgentBotActivityItem) => {
     const title = item.title || t('bots.activity.title');
     const executionCount = item.executionSessionCount ?? item.projects.length;
+    const isArchived = item.archivedAt !== undefined;
+    const archiveLabel = t(isArchived ? 'bots.activity.restore' : 'bots.activity.archive');
     return (
       <div key={item.rootId} className="col-span-full grid grid-cols-subgrid items-center" data-agent-activity-state={item.state}>
         <button
@@ -651,9 +684,19 @@ function AgentBotGlanceActivities({ bot, sessionId, rows, failed, retry, onClose
             />
           )}
         </button>
-        {item.canSupplement && (
+        {(isArchived || (item.canSupplement && item.state !== 'waiting' && item.state !== 'running')) && (
+          <Tip text={archiveLabel}>
+            <button type="button" aria-label={archiveLabel} disabled={changingArchive}
+              className={cn(isArchived ? 'col-start-5 justify-self-end' : 'col-start-4',
+                'grid size-8 place-items-center rounded-lg text-[var(--text-secondary)] enabled:hover:bg-[var(--surface-hover)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)] disabled:text-[var(--text-disabled)]')}
+              onClick={() => void changeArchive(item, isArchived)}>
+              {isArchived ? <ArchiveRestore size={15} aria-hidden /> : <Archive size={15} aria-hidden />}
+            </button>
+          </Tip>
+        )}
+        {item.canSupplement && !isArchived && (
           <button type="button" aria-label={t('bots.duplex.supplementTo', { title })}
-            className="min-h-8 shrink-0 rounded-lg px-2 text-12 text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]"
+            className="col-start-5 min-h-8 shrink-0 rounded-lg px-2 text-12 text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]"
             onClick={() => onSupplement(item, title)}>
             {t('bots.duplex.supplement')}
           </button>
@@ -664,7 +707,7 @@ function AgentBotGlanceActivities({ bot, sessionId, rows, failed, retry, onClose
   return <>
     <Section label={t('bots.activity.title')} minimumHeight={scrolling ? '6.25rem' : undefined}>
       <div ref={activityList} data-testid="bot-glance-activity-list"
-        className={cn('grid grid-cols-[minmax(0,1fr)_auto_auto_auto] content-start', scrolling && 'min-h-0 max-h-80 overflow-y-auto overscroll-contain')}>
+        className={cn('grid grid-cols-[minmax(0,1fr)_auto_auto_auto_auto] content-start', scrolling && 'min-h-0 max-h-80 overflow-y-auto overscroll-contain')}>
         {visible.map(renderActivity)}
       </div>
       {(more || expanded) && <div className="flex shrink-0 justify-between">
@@ -674,6 +717,17 @@ function AgentBotGlanceActivities({ bot, sessionId, rows, failed, retry, onClose
       </div>}
       {failed ? <Row title={t('bots.activity.loadFailed')} trailing={t('bots.activity.retry')} onClick={retry} />
         : !rows?.length ? <Row title={t(rows ? 'bots.activity.empty' : 'bots.activity.loading')} muted /> : null}
+      <FoldRow indent={false} open={showArchive} onClick={toggleArchive} label={t('bots.activity.archiveHistory')} />
+      {showArchive && <>
+        <div className="grid grid-cols-[minmax(0,1fr)_auto_auto_auto_auto] content-start">
+          {history.items.slice(0, historyLimit).map(renderActivity)}
+        </div>
+        {(history.items.length > historyLimit || history.canLoad) && <FoldRow indent={false} open={false}
+          disabled={history.loading} onClick={() => void showMoreHistory()}
+          label={t(history.loading ? 'bots.activity.loading' : 'bots.glance.showMore')} />}
+        {archived.failed ? <Row title={t('bots.activity.loadFailed')} trailing={t('bots.activity.retry')} onClick={archived.retry} />
+          : !history.items.length ? <Row title={t(archived.rows ? 'bots.activity.archiveEmpty' : 'bots.activity.loading')} muted /> : null}
+      </>}
     </Section>
     <Activity bot={bot} onClose={onClose} activityProjectIds={projectIds} />
   </>;
@@ -690,6 +744,7 @@ export function BotGlanceButton({ bot, cloudHome, activitiesUnavailable }: {
   const sessionId = bot.sessionId ?? '';
   const showActivities = Boolean(sessionId && bot.canonicalChat && bot.workMode === 'agent-duplex' && !bot.deviceId && !activitiesUnavailable);
   const activities = useAgentBotActivities(bot.id, sessionId, undefined, showActivities);
+  const [archiveOpenKey, setArchiveOpenKey] = useState<string>();
   const waiting = activities.rows?.filter(row => row.state === 'waiting').length ?? 0;
   const activeCount = waiting + (activities.rows?.filter(row => row.state === 'running').length ?? 0);
   const focusComposerOnClose = useRef(false);
@@ -748,8 +803,10 @@ export function BotGlanceButton({ bot, cloudHome, activitiesUnavailable }: {
           />
         </Section>
         {showActivities ? (
-          <AgentBotGlanceActivities key={activities.key} bot={bot} sessionId={sessionId}
+          <AgentBotGlanceActivities key={`${activities.key}:${activities.archiveRevision}`} bot={bot} sessionId={sessionId}
             rows={activities.rows} failed={activities.failed} retry={activities.retry} onClose={close}
+            showArchive={archiveOpenKey === activities.key}
+            toggleArchive={() => setArchiveOpenKey(key => key === activities.key ? undefined : activities.key)}
             onSupplement={(item, title) => {
               focusComposerOnClose.current = true;
               setAgentBotActivityTarget(sessionId, item.rootId, title);

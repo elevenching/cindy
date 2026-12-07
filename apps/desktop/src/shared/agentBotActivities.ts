@@ -14,10 +14,18 @@ export interface AgentBotActivityItem {
   canSupplement: boolean;
   projects: BuddyActivityView[];
   executionSessionCount?: number;
+  archivedAt?: number;
 }
 
 export interface AgentBotActivityQuery {
   sessionId: string;
   rootId?: string;
+  /** Archive pages use the archive timestamp for the cursor. */
   olderThan?: { updatedAt: number; rootId: string };
+  archived?: boolean;
 }
+
+export type AgentBotActivityArchiveRequest = { sessionId: string; rootId: string } & (
+  { action: 'archive'; updatedAt: number } | { action: 'restore' }
+);
+export type AgentBotActivityArchiveResult = 'ok' | 'busy' | 'changed';

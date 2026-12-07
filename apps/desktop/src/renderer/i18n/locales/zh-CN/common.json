@@ -13236,6 +13236,13 @@
         "failed": "待续办",
         "completed": "已完成"
       },
+      "archive": "归档活动",
+      "restore": "恢复活动",
+      "archiveHistory": "归档历史",
+      "archiveEmpty": "暂无归档活动",
+      "archiveBusy": "活动正在运行、排队或等待处理，暂不能归档。",
+      "archiveChanged": "活动已更新，查看最新状态后再试。",
+      "archiveFailed": "无法更新活动归档状态",
       "executionSessions": "执行任务",
       "executionSessionCount_other": "{{count}} 个执行任务",
       "completedSessions": "已完成 ({{count}})",

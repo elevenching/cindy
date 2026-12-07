@@ -192,6 +192,7 @@ export interface AgentBotDuplexPorts {
   resolveQuotedActivity?(input: Input): Promise<{
     id: string;
     goal: string;
+    archived?: boolean;
     conclusion?: string;
     status?: ActivityLifecycleStatus;
     projects?: ActivityProjectSummary[];
@@ -210,6 +211,7 @@ interface Chat {
   controller: AbortController;
   activities: Map<string, Activity>;
   running: number;
+  routingCount: number;
   restored?: boolean;
   restoredPending?: boolean;
 }
@@ -217,10 +219,10 @@ interface Chat {
 const MAX_ACTIVE = 4;
 const MAX_RECENT = 12;
 
-function summaries(chat: Chat, pinned?: string): ActivitySummary[] {
-  const active = [...chat.activities.values()].filter(activity => activity.running || activity.inputs.length > 0);
-  const recent = [...chat.activities.values()].filter(activity => !activity.running && !activity.inputs.length).slice(-MAX_RECENT);
-  const quoted = pinned ? chat.activities.get(pinned) : undefined;
+function summaries(activities: ReadonlyMap<string, Activity>, pinned?: string): ActivitySummary[] {
+  const active = [...activities.values()].filter(activity => activity.running || activity.inputs.length > 0);
+  const recent = [...activities.values()].filter(activity => !activity.running && !activity.inputs.length).slice(-MAX_RECENT);
+  const quoted = pinned ? activities.get(pinned) : undefined;
   const candidates = [...active, ...recent];
   if (quoted && !candidates.includes(quoted)) candidates.push(quoted);
   return candidates.map(activity => ({
@@ -245,6 +247,31 @@ function summaries(chat: Chat, pinned?: string): ActivitySummary[] {
 /** Main-process routing and execution belong to the private chat, not to a renderer. */
 export function createAgentBotDuplex() {
   const chats = new Map<string, Chat>();
+
+  function chatFor(sessionId: string): Chat {
+    const existing = chats.get(sessionId);
+    if (existing) return existing;
+    const chat = { admission: Promise.resolve(), routing: Promise.resolve(), activities: new Map<string, Activity>(),
+      controller: new AbortController(), running: 0, routingCount: 0 };
+    chats.set(sessionId, chat);
+    return chat;
+  }
+
+  function admit<T>(chat: Chat, operation: () => Promise<T>): Promise<T> {
+    const next = chat.admission.then(() => {
+      chat.controller.signal.throwIfAborted();
+      return operation();
+    });
+    chat.admission = next.then(() => {}, () => {});
+    return next;
+  }
+
+  function enqueueRoute(chat: Chat, input: Input, ports: AgentBotDuplexPorts,
+    rootId?: string, targets?: AgentBotInputTarget[]) {
+    chat.routingCount++;
+    chat.routing = chat.routing.then(() => route(chat, input, ports, rootId, targets)).catch(ports.warn)
+      .finally(() => { chat.routingCount--; });
+  }
 
   const pump = (chat: Chat) => {
     for (const activity of chat.activities.values()) {
@@ -356,10 +383,11 @@ export function createAgentBotDuplex() {
         id: alreadyBound, kind: 'question', goal: (input.text || input.attachmentNames?.join(', ') || '').slice(0, 240), pendingInputs: [],
         inputs: [], running: false, sealed: false, version: 0, toolStarted: false,
       });
+      const candidates = new Map(chat.activities);
       if (!restoredTargets && !alreadyBound && input.activityRootId) {
         if (!ports.resolveTarget) throw new Error('The Agent Bot target is unavailable.');
         const resolved = await ports.resolveTarget(input.activityRootId);
-        if (!chat.activities.has(input.activityRootId)) chat.activities.set(input.activityRootId, {
+        if (!candidates.has(input.activityRootId)) candidates.set(input.activityRootId, {
           id: input.activityRootId, goal: resolved.goal, project: resolved.project, conclusion: resolved.conclusion,
           kind: resolved.project ? 'project' : 'question', pendingInputs: [], inputs: [],
           running: false, sealed: false, version: 0, toolStarted: false,
@@ -372,7 +400,7 @@ export function createAgentBotDuplex() {
       if (quoted) {
         const existingQuoted = chat.activities.get(quoted.id);
         if (!existingQuoted) {
-          chat.activities.set(quoted.id, {
+          const activity: Activity = {
             id: quoted.id,
             goal: quoted.goal,
             conclusion: quoted.conclusion,
@@ -380,18 +408,19 @@ export function createAgentBotDuplex() {
             ...(quoted.projects?.length ? { projects: quoted.projects } : {}),
             kind: quoted.projects?.length ? 'project' : 'question',
             pendingInputs: [], inputs: [], running: false, sealed: false, version: 0, toolStarted: false,
-          });
+          };
+          candidates.set(quoted.id, activity);
+          if (!quoted.archived) chat.activities.set(quoted.id, activity);
         } else {
           if (!existingQuoted.conclusion && quoted.conclusion) existingQuoted.conclusion = quoted.conclusion;
           if (!existingQuoted.projects?.length && quoted.projects?.length) existingQuoted.projects = quoted.projects;
         }
       }
-      const candidates = new Map(chat.activities);
       let targets = restoredTargets;
       let moves: string[] = [];
       if (!targets) {
         const decision: Route = explicitRoot ? { kind: 'append', activityId: explicitRoot, moveInputIds: [] }
-          : await ports.decide(input, summaries(chat, quoted?.id), signal, quoted?.id);
+          : await ports.decide(input, summaries(candidates, quoted?.id), signal, quoted?.id);
         const routes: RouteTarget[] = 'targets' in decision ? decision.targets
           : decision.kind === 'append' ? [{ activityId: decision.activityId }] : [{ new: decision }];
         moves = 'moveInputIds' in decision ? decision.moveInputIds : [];
@@ -452,28 +481,32 @@ export function createAgentBotDuplex() {
 
   return {
     async submit(input: Input | undefined, ports: AgentBotDuplexPorts, restoreSelection = false) {
-      let chat = chats.get(ports.sessionId);
-      if (!chat) {
-        chat = { admission: Promise.resolve(), routing: Promise.resolve(), activities: new Map(),
-          controller: new AbortController(), running: 0 };
-        chats.set(ports.sessionId, chat);
-      }
-      const scope = chat;
-      const admission = scope.admission.then(async () => {
-        scope.controller.signal.throwIfAborted();
+      const scope = chatFor(ports.sessionId);
+      await admit(scope, async () => {
         const received = input ? await ports.receive(input) : undefined;
         if (!scope.restoredPending || restoreSelection) {
           const pending = await ports.restorePending?.() ?? [];
           scope.restoredPending = true;
           for (const entry of pending) {
             if (entry.input.clientId === input?.clientId && received !== 'duplicate') continue;
-            scope.routing = scope.routing.then(() => route(scope, entry.input, ports, entry.rootId, entry.targets)).catch(ports.warn);
+            enqueueRoute(scope, entry.input, ports, entry.rootId, entry.targets);
           }
         }
-        if (input && received !== 'duplicate') scope.routing = scope.routing.then(() => route(scope, input, ports)).catch(ports.warn);
+        if (input && received !== 'duplicate') enqueueRoute(scope, input, ports);
       });
-      scope.admission = admission.catch(() => {});
-      await admission;
+    },
+    changeArchive(sessionId: string, rootId: string, archive: boolean,
+      write: () => Promise<'ok' | 'busy' | 'changed'>) {
+      const chat = chatFor(sessionId);
+      return admit(chat, async () => {
+        const activity = chat.activities.get(rootId);
+        // An unclassified input can still select this activity.
+        if (archive && (chat.routingCount || activity?.running || activity?.inputs.length)) return 'busy';
+        const result = await write();
+        if (archive && result === 'ok') chat.activities.delete(rootId);
+        if (!archive && result === 'ok') chat.restored = false;
+        return result;
+      });
     },
     abortAll() {
       for (const chat of chats.values()) chat.controller.abort();

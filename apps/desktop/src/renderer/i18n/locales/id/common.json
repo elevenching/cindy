@@ -13316,6 +13316,13 @@
         "failed": "Perlu tindak lanjut",
         "completed": "Selesai"
       },
+      "archive": "Arsipkan aktivitas",
+      "restore": "Pulihkan aktivitas",
+      "archiveHistory": "Riwayat arsip",
+      "archiveEmpty": "Tidak ada aktivitas yang diarsipkan",
+      "archiveBusy": "Aktivitas ini sedang berjalan, dalam antrean, atau menunggu masukan.",
+      "archiveChanged": "Aktivitas telah berubah. Periksa status terbarunya lalu coba lagi.",
+      "archiveFailed": "Status arsip aktivitas tidak dapat diperbarui",
       "executionSessions": "Tugas eksekusi",
       "executionSessionCount_other": "{{count}} tugas eksekusi",
       "completedSessions": "Selesai ({{count}})",

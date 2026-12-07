@@ -11,7 +11,7 @@ import { agentBotAnswerId, readParallelBuddyMeta } from '../../../shared/buddyPa
 import { patchAgentBotTarget, readAgentBotBackground, readAgentBotRoutingTurns, updateAgentBotInput } from '../agentBotLedger.js';
 import { AGENT_BOT_BACKGROUND_BUDGET, buildAgentBotActivityTurnEnvelope } from '../agentBotActivityPolicy.js';
 import { readAgentBotRoute } from '../agentBotDuplex.js';
-import { readAgentBotActivityInbox } from '../agentBotActivityInbox.js';
+import { readAgentBotActivityInbox, writeAgentBotActivityArchive } from '../agentBotActivityInbox.js';
 import { readAgentBotProjectDecision } from '../agentBotProjectReview.js';
 import { createBuddyActivityService, buddyActivityReturnRoute, publishBuddyFollowUpReceipt, listBuddyActivities, noteBuddyActivityInteraction, projectDisplayNameFromPath, resolveBuddyProjectDispatchPlan, resolveBuddyProjectWorktreeBase } from '../buddyActivity.js';
 import type { BuddyActivityCommand } from '@cindy/mcps';
@@ -868,6 +868,47 @@ it('projects only this chat’s surviving activity, with project decisions and t
   expect(history.map(row => [row.rootId, row.state])).toEqual([['a', 'completed']]);
 });
 
+it('archives an exact root across inbox reads while keeping old messages, lanes and project links', async () => {
+  sqlite.exec(`INSERT INTO sessions(id,source,status,title) VALUES ('lane','bot','active','Original lane');
+    INSERT INTO bot_session_links(session_id,bot_id,role,route_key) VALUES
+      ('lane','bot','thread','agent-bot-activity:lead:linked');`);
+  const put = sqlite.prepare(`INSERT INTO messages (id, session_id, client_id, role, content, agent_meta, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?)`);
+  const old = { rootId: 'old', state: 'completed' };
+  const linked = { rootId: 'linked', state: 'completed' };
+  const meta = (target: typeof old, targets?: (typeof old)[]) =>
+    JSON.stringify({ buddyParallel: { surface: 'agent-duplex', ...target, targets } });
+  put.run('1', 'lead', 'old', 'user', '{"text":"Historical check"}', meta(old), 10);
+  put.run('2', 'lead', 'linked', 'user', '{"text":"Original project"}', meta(old, [old, linked]), 11);
+  put.run('3', 'other', 'old', 'user', '{"text":"Other chat"}', meta(old), 12);
+  put.run('4', 'lead', 'answer', 'assistant', '"Original answer"', meta(old), 13);
+  const owner = { client: { drizzle: db } as unknown as DbClient, assertCurrent() {} };
+  const project = { id: 'project', title: 'Original project', phase: 'completed' as const, sessionId: 'execution',
+    progress: null, workbenchUrl: 'http://localhost/workbench', revision: 2 };
+  const read = (query: Omit<Parameters<typeof readAgentBotActivityInbox>[1], 'sessionId'> = {}, sessionId = 'lead') =>
+    readAgentBotActivityInbox(db, { sessionId, ...query }, { botId: 'bot', clearedAt: null },
+      [{ rootId: 'linked', view: project }], () => false);
+  expect(await read({ rootId: 'old' })).toMatchObject([{ rootId: 'old', sessionId: null, state: 'completed' }]);
+  expect(await writeAgentBotActivityArchive(owner, 'lead', 'answer', 20)).toBe(false);
+  expect(await writeAgentBotActivityArchive(owner, 'lead', 'old', 20)).toBe(true);
+  expect((await read()).map(row => row.rootId)).toEqual(['linked']);
+  expect(await read({}, 'other')).toMatchObject([{ rootId: 'old', title: 'Other chat' }]);
+  expect(await writeAgentBotActivityArchive(owner, 'lead', 'linked', 21)).toBe(true);
+  expect(await read({ archived: true })).toMatchObject([
+    { rootId: 'linked', sessionId: 'lane', archivedAt: 21, projects: [project] },
+    { rootId: 'old', archivedAt: 20 },
+  ]);
+  expect(await read({ archived: true, olderThan: { updatedAt: 21, rootId: 'linked' } })).toMatchObject([
+    { rootId: 'old', archivedAt: 20 },
+  ]);
+  expect(await read({ rootId: 'old' })).toMatchObject([{ rootId: 'old', sessionId: null, archivedAt: 20 }]);
+  expect(await writeAgentBotActivityArchive(owner, 'lead', 'old', null)).toBe(true);
+  expect((await read()).map(row => row.rootId)).toEqual(['old']);
+  const root = sqlite.prepare("SELECT content, agent_meta FROM messages WHERE id = '1'").get();
+  expect(root).toEqual({ content: '{"text":"Historical check"}', agent_meta: meta(old) });
+  expect(sqlite.prepare("SELECT content FROM messages WHERE id = '4'").pluck().get()).toBe('"Original answer"');
+});
+
 it('preserves the project receipt and original activity when selectively continuing after restart', async () => {
   const f = fixture();
   const scheduleDuplexReview = vi.fn();
@@ -1065,6 +1106,18 @@ it('dispatches kind=query with project_path without worktree/workbench and route
       { id: duplexProject.id, kind: 'project', projectName: 'Cindy Repo', sessionId: duplexProject.sessionId },
     ]),
   );
+  sqlite.prepare(`INSERT INTO messages (id, session_id, client_id, role, content, agent_meta, created_at)
+    VALUES ('q3-message', 'lead', 'Q3', 'user', '{}', ?, 30)`).run(
+    JSON.stringify({ buddyParallel: { surface: 'agent-duplex', rootId: 'Q1', state: 'completed' } }),
+  );
+  sqlite.prepare(`UPDATE bot_delegations SET context_refs_json = json_remove(context_refs_json, '$.duplex')
+    WHERE child_session_id = ?`).run(duplexProject.sessionId);
+  const legacyPorts = { ...ports, restoreDuplexGoals: async (_parent: string, source: string) =>
+    source === 'Q3' ? { rootId: 'Q1', inputIds: [source] } : undefined };
+  expect(await f.service.listDuplexProjects('lead', legacyPorts, { rootId: 'Q1' })).toEqual(expect.arrayContaining([
+    expect.objectContaining({ activityId: duplexProject.id, rootId: 'Q1', sessionId: duplexProject.sessionId }),
+  ]));
+  expect(await f.service.listDuplexProjects('lead', legacyPorts, { rootId: 'Q3' })).toEqual([]);
 
   // Query decision parser still validates coverage when tool results exist, and allows publish when none were emitted.
   expect(readAgentBotProjectDecision(

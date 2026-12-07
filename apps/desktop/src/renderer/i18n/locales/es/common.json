@@ -13419,6 +13419,13 @@
         "failed": "Pendiente de seguimiento",
         "completed": "Completada"
       },
+      "archive": "Archivar actividad",
+      "restore": "Restaurar actividad",
+      "archiveHistory": "Historial de archivado",
+      "archiveEmpty": "No hay actividades archivadas",
+      "archiveBusy": "Esta actividad está en curso, en cola o esperando una respuesta.",
+      "archiveChanged": "La actividad ha cambiado. Comprueba su estado actual y vuelve a intentarlo.",
+      "archiveFailed": "No se pudo actualizar el estado de archivado",
       "executionSessions": "Tareas de ejecución",
       "executionSessionCount_one": "{{count}} tarea de ejecución",
       "executionSessionCount_many": "{{count}} tareas de ejecución",

@@ -13303,6 +13303,13 @@
         "failed": "Fortsetzung nötig",
         "completed": "Abgeschlossen"
       },
+      "archive": "Aktivität archivieren",
+      "restore": "Aktivität wiederherstellen",
+      "archiveHistory": "Archivverlauf",
+      "archiveEmpty": "Keine archivierten Aktivitäten",
+      "archiveBusy": "Diese Aktivität läuft, steht in der Warteschlange oder wartet auf eine Eingabe.",
+      "archiveChanged": "Die Aktivität wurde geändert. Prüfe den aktuellen Stand und versuche es erneut.",
+      "archiveFailed": "Der Archivstatus konnte nicht aktualisiert werden",
       "executionSessions": "Ausführungsaufgaben",
       "executionSessionCount_one": "{{count}} Ausführungsaufgabe",
       "executionSessionCount_other": "{{count}} Ausführungsaufgaben",

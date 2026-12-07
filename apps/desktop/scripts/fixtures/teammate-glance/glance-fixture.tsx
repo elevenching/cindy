@@ -1,7 +1,8 @@
 import { AppFrame, forbid, mountPage, subscription } from '../../ui-page/harness';
+import type { UiPageRuntime } from '../../ui-page/harness/types';
 import { useLocation } from 'react-router-dom';
 import { BotSessionContentHeaderRegistration } from '../../../src/renderer/features/bots/BotSessionContentHeader';
-import type { AgentBotActivityItem } from '../../../src/shared/agentBotActivities';
+import type { AgentBotActivityArchiveRequest, AgentBotActivityItem, AgentBotActivityQuery } from '../../../src/shared/agentBotActivities';
 
 // Roster, device list and delegation hooks are replaced at build time (ui-page.mjs `stubs`); the
 // header, 近况 popover, menus, toast, theme and translations are the production implementations.
@@ -27,26 +28,38 @@ const exampleActivities: AgentBotActivityItem[] = [
 
 mountPage({
   route: '/bots/cindy-default',
-  host: () => ({
-    maker: {
-      listAgentBotActivities: async () => exampleActivities,
-      onBuddyActivityChanged: subscription('buddyActivityChanged'),
-      onInteractionRequest: subscription('interactionRequest'),
-      onInteractionDismissed: subscription('interactionDismissed'),
-      onBotWorkbenchChanged: subscription('workbench'),
-      listBotGroups: async () => ({ ok: true, groups: [{ id: 'header-group', name: 'UI 验证群', serverBacked: true, members: [] }] }),
-      onBotGroupChanged: subscription('botGroupChanged'),
-      chatServer: {
-        ownedBots: async () => ({ ok: true, bots: [{ actorId: 'header-actor', botId: 'cindy-default', name: 'Cindy' }] }),
-        manage: () => new Promise(resolve => { Object.assign(window, { __finishHeaderJoin: () => resolve({ ok: true }) }); }),
+  host: () => {
+    const archive = new Map<string, number>();
+    return {
+      maker: {
+        listAgentBotActivities: async ({ archived }: AgentBotActivityQuery) => exampleActivities
+          .filter(activity => archive.has(activity.rootId) === Boolean(archived))
+          .map(activity => ({ ...activity, archivedAt: archive.get(activity.rootId) })),
+        changeAgentBotActivityArchive: async (request: AgentBotActivityArchiveRequest) => {
+          if (request.action === 'archive') archive.set(request.rootId, Date.now());
+          else archive.delete(request.rootId);
+          const runtime = (window as unknown as { __uiPage: UiPageRuntime }).__uiPage;
+          runtime.emit?.('buddyActivityChanged', { botId: 'cindy-default', archiveChanged: true });
+          return 'ok';
+        },
+        onBuddyActivityChanged: subscription('buddyActivityChanged'),
+        onInteractionRequest: subscription('interactionRequest'),
+        onInteractionDismissed: subscription('interactionDismissed'),
+        onBotWorkbenchChanged: subscription('workbench'),
+        listBotGroups: async () => ({ ok: true, groups: [{ id: 'header-group', name: 'UI 验证群', serverBacked: true, members: [] }] }),
+        onBotGroupChanged: subscription('botGroupChanged'),
+        chatServer: {
+          ownedBots: async () => ({ ok: true, bots: [{ actorId: 'header-actor', botId: 'cindy-default', name: 'Cindy' }] }),
+          manage: () => new Promise(resolve => { Object.assign(window, { __finishHeaderJoin: () => resolve({ ok: true }) }); }),
+        },
       },
-    },
-    localDb: {
-      messages: { onCreated: subscription('messageCreated'), onDeleted: subscription('messageDeleted') },
-    },
-    deviceLink: { invoke: forbid('deviceLink.invoke'), onRemotePush: subscription('remote') },
-    openPath: forbid('openPath'),
-  }),
+      localDb: {
+        messages: { onCreated: subscription('messageCreated'), onDeleted: subscription('messageDeleted') },
+      },
+      deviceLink: { invoke: forbid('deviceLink.invoke'), onRemotePush: subscription('remote') },
+      openPath: forbid('openPath'),
+    };
+  },
   render: (ctx) => (
     <AppFrame>
       <BotSessionContentHeaderRegistration

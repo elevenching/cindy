@@ -13419,6 +13419,13 @@
         "failed": "Suivi nécessaire",
         "completed": "Terminée"
       },
+      "archive": "Archiver l’activité",
+      "restore": "Restaurer l’activité",
+      "archiveHistory": "Historique des archives",
+      "archiveEmpty": "Aucune activité archivée",
+      "archiveBusy": "Cette activité est en cours, en file d’attente ou attend une réponse.",
+      "archiveChanged": "L’activité a changé. Vérifiez son état actuel, puis réessayez.",
+      "archiveFailed": "Impossible de mettre à jour l’état d’archivage",
       "executionSessions": "Tâches d’exécution",
       "executionSessionCount_one": "{{count}} tâche d’exécution",
       "executionSessionCount_many": "{{count}} tâches d’exécution",

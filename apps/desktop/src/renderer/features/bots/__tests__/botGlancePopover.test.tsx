@@ -18,7 +18,7 @@ import { applyRemoteSessionActivity, clearRemoteSessionActivity } from '@/featur
 import type { SessionStatusInfo } from '@/lib/makerChatStore';
 import { __resetAgentIslandActivityForTests } from '@/state/agentIslandActivity';
 import type { AgentIslandSessionActivity } from '../../../../shared/agentIsland';
-import type { AgentBotActivityItem, AgentBotActivityQuery } from '../../../../shared/agentBotActivities';
+import type { AgentBotActivityArchiveRequest, AgentBotActivityArchiveResult, AgentBotActivityItem, AgentBotActivityQuery } from '../../../../shared/agentBotActivities';
 import type { BotChatIdentity } from '../BotSessionContentHeader';
 import { clearAgentBotActivityTarget, readAgentBotActivityTarget } from '../agentBotActivityTarget';
 import { getBucket } from '@/features/right-sidebar/store';
@@ -51,6 +51,9 @@ const h = vi.hoisted(() => ({
   openExternal: vi.fn(),
   homeTargets: [] as Array<Record<string, unknown>>,
   listActivities: vi.fn<(query: AgentBotActivityQuery) => Promise<AgentBotActivityItem[]>>(),
+  listArchived: vi.fn<(query: AgentBotActivityQuery) => Promise<AgentBotActivityItem[]>>(),
+  changeArchive: vi.fn<(request: AgentBotActivityArchiveRequest) => Promise<AgentBotActivityArchiveResult>>(),
+  activityListeners: new Set<(event: { botId: string; archiveChanged?: true }) => void>(),
 }));
 
 vi.mock('react-i18next', () => ({
@@ -140,6 +143,9 @@ beforeEach(() => {
   h.schedules = [];
   h.remoteScheduleBindings.clear();
   h.listActivities.mockReset().mockResolvedValue([]);
+  h.listArchived.mockReset().mockResolvedValue([]);
+  h.changeArchive.mockReset();
+  h.activityListeners.clear();
   window.localStorage.clear();
   __resetGlobalTabsForTest();
   (window as unknown as { electronAPI: unknown }).electronAPI = {
@@ -149,10 +155,14 @@ beforeEach(() => {
     },
     maker: {
       onBotWorkbenchChanged: () => () => undefined,
-      onBuddyActivityChanged: () => () => undefined,
+      onBuddyActivityChanged: (listener: (event: { botId: string; archiveChanged?: true }) => void) => {
+        h.activityListeners.add(listener);
+        return () => h.activityListeners.delete(listener);
+      },
       onInteractionRequest: () => () => undefined,
       onInteractionDismissed: () => () => undefined,
-      listAgentBotActivities: h.listActivities,
+      listAgentBotActivities: (query: AgentBotActivityQuery) => query.archived ? h.listArchived(query) : h.listActivities(query),
+      changeAgentBotActivityArchive: h.changeArchive,
     },
     deviceLink: { invoke: vi.fn(), onRemotePush: () => () => undefined },
     agentIsland: {
@@ -289,10 +299,44 @@ describe('BotGlanceButton', () => {
     expect(screen.queryByTestId('bot-glance-popover')).toBeNull();
   });
 
+  it('archives and restores an old activity without a session and opens the original tab from history', async () => {
+    const old = { ...activity(3), title: 'Historical check', canSupplement: true };
+    const waiting = activity(4, 'waiting');
+    const running = activity(5, 'running');
+    let archived = false;
+    h.listActivities.mockImplementation(async () => [waiting, running, ...(archived ? [] : [old])]);
+    h.listArchived.mockImplementation(async () => archived ? [{ ...old, archivedAt: 200 }] : []);
+    h.changeArchive.mockImplementation(async request => {
+      archived = request.action === 'archive';
+      for (const listener of [...h.activityListeners]) listener({ botId: agentBot.id, archiveChanged: true });
+      return 'ok';
+    });
+    const card = within(await openGlance(agentBot));
+    const recent = () => within(card.getByTestId('bot-glance-activity-list'));
+    fireEvent.click(await recent().findByRole('button', { name: 'bots.activity.archive' }));
+    expect(h.changeArchive).toHaveBeenLastCalledWith({
+      sessionId: agentBot.sessionId, rootId: old.rootId, action: 'archive', updatedAt: old.updatedAt,
+    });
+    await waitFor(() => expect(recent().queryByText(old.title)).toBeNull());
+    expect(recent().queryByRole('button', { name: 'bots.activity.archive' })).toBeNull();
+    fireEvent.click(card.getByRole('button', { name: 'bots.activity.archiveHistory' }));
+    fireEvent.click(await card.findByText(old.title));
+    await waitFor(() => expect(getBucket(agentBot.sessionId).tabs).toEqual([
+      expect.objectContaining({ kind: 'dm-thread', state: expect.objectContaining({ rootClientId: old.rootId, activity: true }) }),
+    ]));
+    fireEvent.click(screen.getByTestId('bot-glance-button'));
+    const reopened = within(await screen.findByTestId('bot-glance-popover'));
+    fireEvent.click(await reopened.findByRole('button', { name: 'bots.activity.restore' }));
+    expect(h.changeArchive).toHaveBeenLastCalledWith({ sessionId: agentBot.sessionId, rootId: old.rootId, action: 'restore' });
+    expect(await within(reopened.getByTestId('bot-glance-activity-list')).findByText(old.title)).toBeTruthy();
+    expect(await reopened.findByText('bots.activity.archiveEmpty')).toBeTruthy();
+  });
+
   it('skips local activity reads for an Agent Bot on another computer', async () => {
     const card = await openGlance({ ...agentBot, deviceId: 'mini' });
     expect(within(card).queryByText('bots.activity.title')).toBeNull();
     expect(h.listActivities).not.toHaveBeenCalled();
+    expect(h.listArchived).not.toHaveBeenCalled();
   });
 
   it('shows a numeric execution badge with an accessible count for project and query tasks', async () => {

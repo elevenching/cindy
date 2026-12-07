@@ -92,6 +92,52 @@ const project = { kind: 'project', goal: 'Investigate in the workspace' } as con
 const append = (activityId: string, moveInputIds: string[] = []): Route => ({ kind: 'append', activityId, moveInputIds });
 
 describe('Agent Bot private timeline', () => {
+  it('serializes archive with incoming input and leaves archived roots out of unrelated routing', async () => {
+    const h = harness(new Map());
+    h.port.restoreActivities = async () => [{ id: 'original', goal: 'Original activity' }];
+    const seen = new Map<string, string[]>();
+    h.port.decide = async (input, candidates) => {
+      seen.set(input.clientId, candidates.map(item => item.id));
+      return input.clientId === 'first' ? append('original') : question;
+    };
+    const routing = deferred<void>();
+    h.barrier(routing.promise);
+    const run = h.stage('first');
+    const finished = h.expectSettlement('first');
+    const write = vi.fn(async () => 'ok' as const);
+    await h.send('first');
+    const change = () => h.duplex.changeArchive(h.port.sessionId, 'original', true, write);
+    expect(await change()).toBe('busy');
+    routing.resolve();
+    expect(await run.started).toMatchObject({ rootId: 'original' });
+    expect(await change()).toBe('busy');
+    expect(write).not.toHaveBeenCalled();
+    run.finish('Original reply');
+    expect(await finished).toBe('completed');
+    await vi.waitFor(async () => expect(await change()).toBe('ok'));
+
+    const updating = deferred<'ok'>();
+    const changeStarted = deferred<void>();
+    const secondArchive = h.duplex.changeArchive(h.port.sessionId, 'original', true, async () => {
+      changeStarted.resolve();
+      return updating.promise;
+    });
+    await changeStarted.promise;
+    const unrelated = h.expectSettlement('new');
+    const newInput = h.send('new');
+    expect(h.timeline).not.toContain('user:new');
+    updating.resolve('ok');
+    await secondArchive;
+    await newInput;
+    expect(await unrelated).toBe('completed');
+    expect(seen.get('new')).not.toContain('original');
+    h.port.resolveTarget = async () => ({ goal: 'Original activity' });
+    const supplement = h.expectPublication('follow-up');
+    await h.duplex.submit({ clientId: 'follow-up', text: 'Continue this', activityRootId: 'original' }, h.port);
+    await supplement;
+    expect(h.bound.get('follow-up')).toBe('original');
+  });
+
   // Unit, production routing loop: named supplements must resume the verified
   // root even when it has been evicted from the classifier's recent list.
   it('binds an explicit supplement to an older activity without asking the classifier', async () => {

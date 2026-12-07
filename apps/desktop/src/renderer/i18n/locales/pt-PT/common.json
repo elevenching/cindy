@@ -13419,6 +13419,13 @@
         "failed": "A aguardar seguimento",
         "completed": "Concluída"
       },
+      "archive": "Arquivar atividade",
+      "restore": "Restaurar atividade",
+      "archiveHistory": "Histórico de arquivo",
+      "archiveEmpty": "Não existem atividades arquivadas",
+      "archiveBusy": "Esta atividade está em execução, em fila de espera ou aguarda uma resposta.",
+      "archiveChanged": "A atividade mudou. Verifique o estado atual e tente novamente.",
+      "archiveFailed": "Não foi possível atualizar o estado do arquivo",
       "executionSessions": "Tarefas de execução",
       "executionSessionCount_one": "{{count}} tarefa de execução",
       "executionSessionCount_many": "{{count}} tarefas de execução",

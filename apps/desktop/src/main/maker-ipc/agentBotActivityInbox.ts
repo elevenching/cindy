@@ -1,12 +1,44 @@
 import { and, desc, eq, gt, inArray, isNull, lt, or, sql } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/sqlite-core';
 import { agentBotActivityRouteKey, parseAgentBotActivityRouteKey } from '../../shared/botDmThread.js';
 import type { AgentBotActivityItem, AgentBotActivityQuery } from '../../shared/agentBotActivities.js';
 import type { BuddyActivityView } from '../../shared/buddyActivity.js';
 import type { DbClient } from '../localDb/client/DbClient.js';
+import { drizzleForWrite } from '../localDb/client/drizzleProxy.js';
 import { botSessionLinks, messages, sessions } from '../localDb/schema.js';
 import { agentBotAttachmentSummary } from './agentBotAttachments.js';
-import { duplexPaused, duplexRoot, duplexState, duplexSurface, duplexTargets } from './agentBotLedger.js';
+import { duplexMetaJson, duplexPaused, duplexRoot, duplexState, duplexSurface, duplexTargets } from './agentBotLedger.js';
 import { extractPlainText } from './agentHandoff.js';
+
+const archivePath = '$.agentBotArchivedAt';
+const rootMessage = alias(messages, 'activity_root');
+const archivedAt = sql<number | null>`case when json_valid(${rootMessage.agentMeta})
+  then json_extract(${rootMessage.agentMeta}, ${archivePath}) end`;
+
+export const duplexRootArchivedAt = sql<number | null>`json_extract(${duplexMetaJson}, ${archivePath})`;
+
+export async function writeAgentBotActivityArchive(
+  owner: { client: DbClient; assertCurrent(): void },
+  sessionId: string,
+  rootId: string,
+  timestamp: number | null,
+  beforeWrite = owner.assertCurrent,
+): Promise<boolean> {
+  owner.assertCurrent();
+  const [row] = await drizzleForWrite(owner.client, beforeWrite).update(messages)
+    .set({ agentMeta: timestamp === null
+      ? sql`json_remove(${duplexMetaJson}, ${archivePath})`
+      : sql`json_set(${duplexMetaJson}, ${archivePath}, ${timestamp})` })
+    .where(and(eq(messages.sessionId, sessionId), eq(messages.clientId, rootId), eq(messages.role, 'user'),
+      isNull(messages.rewindAt), duplexSurface,
+      sql`exists (select 1 from ${duplexTargets} where ${duplexRoot} = ${rootId} and ${duplexState} <> 'accepted')`,
+      sql`exists (select 1 from ${sessions} where ${sessions.id} = ${messages.sessionId}
+        and ${sessions.status} = 'active'
+        and (${sessions.clearedAt} is null or ${messages.createdAt} > ${sessions.clearedAt}))`))
+    .returning({ id: messages.id });
+  owner.assertCurrent();
+  return Boolean(row);
+}
 
 export async function readAgentBotActivityInbox(
   db: DbClient['drizzle'],
@@ -27,24 +59,33 @@ export async function readAgentBotActivityInbox(
   const root = duplexRoot;
   const state = duplexState;
   const updatedAt = sql<number>`max(${messages.createdAt})`;
+  const archiveTime = sql<number | null>`max(${archivedAt})`;
+  const sortTime = query.archived ? archiveTime : updatedAt;
   const running = sql<number>`max(case when ${state} in ('accepted', 'running') then 1 else 0 end)`;
   const settled = sql<number>`max(case when ${state} = 'completed' then ${messages.createdAt} else 0 end)`;
   const paused = sql<number>`max(case when ${state} = 'interrupted' and ${duplexPaused} = 1 then ${messages.createdAt} else 0 end)`;
   const failed = sql<number>`max(case when ${state} in ('failed', 'interrupted') then ${messages.createdAt} else 0 end)`;
   const visibleInChat = and(eq(messages.sessionId, query.sessionId), eq(messages.role, 'user'),
     isNull(messages.rewindAt), bot.clearedAt === null ? undefined : gt(messages.createdAt, bot.clearedAt));
-  const rows = await db.select({ root, updatedAt, running, settled, failed, paused }).from(messages)
+  const rows = await db.select({ root, updatedAt, running, settled, failed, paused, archivedAt: archiveTime }).from(messages)
     .innerJoin(duplexTargets, sql`true`)
+    .leftJoin(rootMessage, and(eq(rootMessage.sessionId, messages.sessionId), eq(rootMessage.clientId, root),
+      eq(rootMessage.role, 'user'), isNull(rootMessage.rewindAt),
+      bot.clearedAt === null ? undefined : gt(rootMessage.createdAt, bot.clearedAt)))
     .where(and(visibleInChat, duplexSurface,
       sql`typeof(${root}) = 'text' and length(${root}) between 1 and 256`,
-      sql`${state} in ('running', 'completed', 'failed', 'interrupted')`, query.rootId ? eq(root, query.rootId) : undefined))
+      sql`${state} in ('accepted', 'running', 'completed', 'failed', 'interrupted')`,
+      query.rootId ? eq(root, query.rootId) : query.archived ? sql`${archivedAt} is not null` : isNull(archivedAt)))
     .groupBy(root)
-    .having(query.olderThan ? and(eq(running, 0),
-      activeProjectIds.length ? sql`not (${inArray(root, activeProjectIds)})` : undefined,
-      or(lt(updatedAt, query.olderThan.updatedAt),
-        and(eq(updatedAt, query.olderThan.updatedAt), lt(root, query.olderThan.rootId)))) : undefined)
-    .orderBy(desc(activeProjectIds.length ? sql`case when ${inArray(root, activeProjectIds)} then 1 else ${running} end` : running),
-      desc(updatedAt), desc(root))
+    .having(and(sql`max(case when ${state} <> 'accepted' then 1 else 0 end) = 1`,
+      query.olderThan ? and(query.archived ? undefined : eq(running, 0),
+        !query.archived && activeProjectIds.length ? sql`not (${inArray(root, activeProjectIds)})` : undefined,
+        or(lt(sortTime, query.olderThan.updatedAt),
+          and(eq(sortTime, query.olderThan.updatedAt), lt(root, query.olderThan.rootId)))) : undefined))
+    .orderBy(...(query.archived ? [] : [
+      desc(activeProjectIds.length ? sql`case when ${inArray(root, activeProjectIds)} then 1 else ${running} end` : running),
+    ]),
+      desc(sortTime), desc(root))
     .limit(query.rootId ? 1 : 40);
   if (!rows.length) return [];
   const ids = rows.map(row => row.root);
@@ -70,6 +111,7 @@ export async function readAgentBotActivityInbox(
         : row.failed > row.settled || related.some(project => project.phase === 'failed') ? 'failed' : 'completed';
     return { rootId: row.root, title: source?.goal ?? lane?.title ?? (extractPlainText(source?.content) || agentBotAttachmentSummary(source?.content)).replace(/\s+/g, ' ').trim().slice(0, 100),
       sessionId: lane?.id ?? null, updatedAt: row.updatedAt, state,
-      canSupplement: source?.root === row.root, projects: related, executionSessionCount: related.length };
+      canSupplement: source?.root === row.root, projects: related, executionSessionCount: related.length,
+      ...(row.archivedAt === null ? {} : { archivedAt: row.archivedAt }) };
   });
 }

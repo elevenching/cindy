@@ -124,13 +124,13 @@ import {
   readAgentBotInputBody, readAgentBotSendFiles,
 } from './agentBotAttachments.js';
 import {
-  duplexPaused, duplexRoot, duplexState, duplexSurface, duplexTargets, patchAgentBotTarget,
+  duplexMetaJson, duplexPaused, duplexRoot, duplexState, duplexSurface, duplexTargets, patchAgentBotTarget,
   readAgentBotBackground, readAgentBotRoutingTurns, updateAgentBotInput,
 } from './agentBotLedger.js';
 import { routeAgentBotInput } from './agentBotRoutingHistory.js';
 import { createNativeActivityTurnWaiters } from './agentBotNativeTurn.js';
-import { readAgentBotActivityInbox } from './agentBotActivityInbox.js';
-import type { AgentBotActivityQuery } from '../../shared/agentBotActivities.js';
+import { duplexRootArchivedAt, readAgentBotActivityInbox, writeAgentBotActivityArchive } from './agentBotActivityInbox.js';
+import type { AgentBotActivityArchiveResult, AgentBotActivityQuery } from '../../shared/agentBotActivities.js';
 import { agentBotMergedReplyInstruction, createAgentBotDuplex, waitForAgentBotBarrier, type ActivityProjectSummary } from './agentBotDuplex.js';
 import {
   buildAgentBotActivityTurnEnvelope,
@@ -4811,7 +4811,8 @@ function buddyActivityOwner() {
   assertCurrent();
   return {
     client: snapshot!.client, db: snapshot!.client.drizzle, assertCurrent, pending: buddyActivityPending,
-    notify: (botId: string) => broadcastToAllWindows(MAKER_PUSH.BOT_ACTIVITY_CHANGED, { botId }, scope),
+    notify: (botId: string, archiveChanged?: true) => broadcastToAllWindows(MAKER_PUSH.BOT_ACTIVITY_CHANGED,
+      { botId, ...(archiveChanged && { archiveChanged }) }, scope),
     notifyBinding: (botId: string) => {
       assertCurrent();
       broadcastBotLinkedProjectsChanged(botId);
@@ -18004,6 +18005,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const visibleMessage = async (clientId: string) => {
       const [row] = await owner.db.select({
         role: messages.role, content: messages.content, agentMeta: messages.agentMeta, createdAt: messages.createdAt,
+        archivedAt: duplexRootArchivedAt,
         replyId: sql<string | null>`CASE WHEN json_valid(${messages.agentMeta})
           THEN json_extract(${messages.agentMeta}, '$.replyToClientId') END`,
         quoteId: sql<string | null>`CASE WHEN json_valid(${messages.content})
@@ -18304,11 +18306,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       },
       restoreActivities: async () => {
         await assertCurrent();
+        const prefix = 'agent-bot-activity:' + sessionId + ':';
         const children = await owner.db.select({ sessionId: sessions.id, route: botSessionLinks.routeKey, title: sessions.title })
           .from(botSessionLinks).innerJoin(sessions, eq(sessions.id, botSessionLinks.sessionId))
           .where(and(eq(botSessionLinks.botId, start.botId), eq(botSessionLinks.role, 'thread'),
             isNull(botSessionLinks.archivedAt), eq(sessions.status, 'active'),
-            like(botSessionLinks.routeKey, 'agent-bot-activity:' + sessionId + ':%')))
+            like(botSessionLinks.routeKey, prefix + '%'),
+            sql`not exists (select 1 from ${messages}
+              where ${messages.sessionId} = ${sessionId} and ${messages.role} = 'user' and ${messages.rewindAt} is null
+                and ${messages.clientId} = substr(${botSessionLinks.routeKey}, ${prefix.length + 1})
+                and ${duplexRootArchivedAt} is not null)`))
           .orderBy(desc(sessions.updatedAt), desc(sessions.id)).limit(24);
         await assertCurrent();
         const projects = await buddyActivities.listDuplexProjects(sessionId, buddyReceiptPorts(owner));
@@ -18319,7 +18326,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           if (root?.rootSessionId !== sessionId) continue;
           const source = await visibleMessage(root.rootClientId);
           const target = parallelBuddyTarget(readParallelBuddyMeta(source?.agentMeta), root.rootClientId);
-          if (!target) continue;
+          if (!source || !target || source.archivedAt !== null) continue;
           restored.push(await readActivitySummaryState(root.rootClientId, target.new?.goal ?? child.title, projects, child.sessionId));
         }
         return restored.reverse();
@@ -18327,17 +18334,23 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       restoreProjects: async () => {
         await assertCurrent();
         const projects = await buddyActivities.listDuplexProjects(sessionId, buddyReceiptPorts(owner));
-        return projects.filter(project => !project.conclusion && project.view.phase !== 'failed');
+        const unfinished = projects.filter(project => !project.conclusion &&
+          project.view.phase !== 'failed' && project.view.phase !== 'completed');
+        const roots = await Promise.all([...new Set(unfinished.map(project => project.rootId))]
+          .map(async rootId => [rootId, await visibleMessage(rootId)] as const));
+        const visibleRoots = new Set(roots.flatMap(([rootId, message]) => message?.archivedAt === null ? [rootId] : []));
+        return unfinished.filter(project => visibleRoots.has(project.rootId));
       },
       resolveTarget: async rootId => {
         const root = await readTarget(rootId);
         const projects = await buddyActivities.listDuplexProjects(sessionId, buddyReceiptPorts(owner), { rootId });
         const activeProject = projects.find(item => item.rootId === rootId && !item.conclusion && item.view.phase !== 'failed');
-        const latestConclusion = [...projects].reverse().find(item => item.conclusion)?.conclusion;
+        const goal = root.goal ?? activeProject?.goal ?? projects.at(-1)?.goal ?? (extractPlainText(root.content) || agentBotAttachmentSummary(root.content)).slice(0, 240);
+        const summary = await readActivitySummaryState(rootId, goal, projects);
         return {
-          goal: root.goal ?? activeProject?.goal ?? projects.at(-1)?.goal ?? (extractPlainText(root.content) || agentBotAttachmentSummary(root.content)).slice(0, 240),
+          goal,
           project: activeProject,
-          conclusion: latestConclusion,
+          conclusion: summary.conclusion,
         };
       },
       resolveQuotedActivity: async input => {
@@ -18360,7 +18373,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           .limit(1);
         const projects = await buddyActivities.listDuplexProjects(sessionId, buddyReceiptPorts(owner), { rootId: quoteBinding.rootId });
         const goal = rootRow.goal ?? lane?.title ?? projects.at(-1)?.goal ?? (extractPlainText(rootRow.content) || agentBotAttachmentSummary(rootRow.content)).slice(0, 240);
-        return readActivitySummaryState(quoteBinding.rootId, goal, projects, lane?.sessionId);
+        return { ...await readActivitySummaryState(quoteBinding.rootId, goal, projects, lane?.sessionId),
+          archived: rootRow.archivedAt !== null };
       },
       receive: async input => {
         assertAdmissionCurrent?.();
@@ -18549,6 +18563,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         };
         await requireBatch();
 
+        const root = await readTarget(batch.rootId);
+        if (root.archivedAt !== null) {
+          if (!await writeAgentBotActivityArchive(owner, sessionId, batch.rootId, null)) {
+            throw new Error('The selected Agent Bot activity is unavailable.');
+          }
+          owner.notify(start.botId, true);
+        }
         const lane = await ensureBotDmThreadSession({ botId: start.botId, rootSessionId: sessionId,
           rootClientId: batch.rootId, activity: true });
         if (!lane.ok) throw new Error(lane.message);
@@ -19794,13 +19815,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
   });
 
+  const validActivityRoot = (id: unknown): id is string => typeof id === 'string' && /^\S{1,256}$/.test(id);
   ipcMain.handle(MAKER_INVOKE.AGENT_BOT_ACTIVITIES_LIST, async (event, raw: unknown) => {
     if (isDeviceLinkInvoke()) throwIpcError('PERMISSION_DENIED', 'This activity view is local.');
     assertTrustedAppRendererEvent(event);
     const query = raw as Partial<AgentBotActivityQuery> | null;
-    const validRoot = (id: unknown) => typeof id === 'string' && /^\S{1,256}$/.test(id);
-    if (!query || (query.rootId !== undefined && !validRoot(query.rootId)) ||
-      (query.olderThan !== undefined && (!query.olderThan || !validRoot(query.olderThan.rootId)
+    if (!query || (query.rootId !== undefined && !validActivityRoot(query.rootId)) ||
+      (query.archived !== undefined && typeof query.archived !== 'boolean') ||
+      (query.olderThan !== undefined && (!query.olderThan || !validActivityRoot(query.olderThan.rootId)
         || !Number.isSafeInteger(query.olderThan.updatedAt) || query.olderThan.updatedAt < 0))) {
       throwIpcError('INVALID_PARAMS', 'Invalid Agent Bot activity query.');
     }
@@ -19810,10 +19832,68 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (!original.duplex) return [];
     const projects = await buddyActivities.listDuplexProjects(sessionId, buddyReceiptPorts(owner), { rootId: query.rootId });
     const rows = await readAgentBotActivityInbox(owner.db, {
-      sessionId, rootId: query.rootId, olderThan: query.olderThan,
+      sessionId, rootId: query.rootId, olderThan: query.olderThan, archived: query.archived,
     }, { botId: original.botId, clearedAt: original.session.clearedAt }, projects, owner.pending);
     const current = await readLocalBuddy(owner, sessionId);
     return current.duplex && current.botId === original.botId && current.session.clearedAt === original.session.clearedAt ? rows : [];
+  });
+
+  ipcMain.handle(MAKER_INVOKE.AGENT_BOT_ACTIVITY_ARCHIVE, async (event, raw: unknown): Promise<AgentBotActivityArchiveResult> => {
+    if (isDeviceLinkInvoke()) throwIpcError('PERMISSION_DENIED', 'This activity view is local.');
+    assertTrustedAppRendererEvent(event);
+    const request = requireObject(raw, 'Agent Bot activity archive request');
+    const sessionId = requireSessionId(request.sessionId);
+    const rootId = request.rootId;
+    const action = requireEnum(request.action, ['archive', 'restore'] as const, 'action');
+    const updatedAt = request.updatedAt;
+    if (!validActivityRoot(rootId) ||
+      (action === 'archive' && (typeof updatedAt !== 'number' || !Number.isSafeInteger(updatedAt) || updatedAt < 0))) {
+      throwIpcError('INVALID_PARAMS', 'Invalid Agent Bot activity archive request.');
+    }
+    const owner = buddyActivityOwner();
+    const original = await readLocalBuddy(owner, sessionId);
+    if (!original.duplex) return 'changed';
+    const archive = action === 'archive';
+    return agentBotDuplex.changeArchive(sessionId, rootId, archive, async () => {
+      const projects = await buddyActivities.listDuplexProjects(sessionId, buddyReceiptPorts(owner), { rootId });
+      const [item] = await readAgentBotActivityInbox(owner.db, { sessionId, rootId },
+        { botId: original.botId, clearedAt: original.session.clearedAt }, projects, owner.pending);
+      if (!item?.canSupplement) return 'changed';
+      if ((item.archivedAt !== undefined) === archive) return 'ok';
+      if (archive && (item.state === 'running' || item.state === 'waiting')) return 'busy';
+      if (archive && item.updatedAt !== updatedAt) return 'changed';
+      const linkedSessions = [item.sessionId, ...projects.map(project => project.sessionId)].filter(id => id !== null);
+      if (archive) {
+        await Promise.all([...new Set(linkedSessions)].map(id => inputCoordinator.ensureQueueRestored(id)));
+        if (linkedSessions.some(id => !inputCoordinator.isQueueRestored(id))) return 'busy';
+        const [pending] = await owner.db.select({ id: messages.id }).from(messages)
+          .where(and(eq(messages.sessionId, sessionId), eq(messages.role, 'user'), isNull(messages.rewindAt),
+            original.session.clearedAt === null ? undefined : gt(messages.createdAt, original.session.clearedAt), duplexSurface,
+            sql`json_extract(${duplexMetaJson}, '$.buddyParallel.state') = 'accepted'`,
+            sql`coalesce(json_extract(case when json_valid(${messages.content}) then ${messages.content} end,
+              '$.activityRootId'), ${rootId}) = ${rootId}`)).limit(1);
+        if (pending) return 'busy';
+      }
+      const current = await readLocalBuddy(owner, sessionId);
+      if (!current.duplex || current.botId !== original.botId || current.session.clearedAt !== original.session.clearedAt) return 'changed';
+      const busy = () => archive && linkedSessions.some(id => buddyActivityPending(id) || companionTurnActive(id)
+        || sessionTurnActivityTracker.isSessionInTurn(id) || sendToSessionLocks.has(id)
+        || inputCoordinator.getQueueControlSnapshot(id).steeringQueueClientIds.length > 0);
+      if (busy()) return 'busy';
+      const busyError = new Error('The activity became busy.');
+      try {
+        const written = await writeAgentBotActivityArchive(owner, sessionId, rootId, archive ? Date.now() : null, () => {
+          owner.assertCurrent();
+          if (busy()) throw busyError;
+        });
+        if (!written) return 'changed';
+      } catch (error) {
+        if (error === busyError) return 'busy';
+        throw error;
+      }
+      owner.notify(original.botId, true);
+      return 'ok';
+    });
   });
 
   ipcMain.handle(MAKER_INVOKE.BOT_ACTIVITIES_LIST, async (event, sessionId: unknown) => {

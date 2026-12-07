@@ -37,7 +37,7 @@ export default {
     default: { about: 'Cindy on several computers, finished deliverables' },
     new: { about: 'Empty teammate: only Computers; no outputs' },
     activity: { about: 'Attributed recent tasks, unread result and true PR title' },
-    'agent-duplex': { about: 'Agent Bot activity pages, internal scrolling, and deduplicated recent tasks' },
+    'agent-duplex': { about: 'Agent Bot activity pages, internal scrolling, and activity archive and restore' },
     'header-icons': { about: 'Complete local private-chat action row: colours, pointer and keyboard states' },
     'header-remote': { about: 'Shared remote private-chat header retains its two permitted actions' },
     'header-no-session': { about: 'Private chat without a main session keeps settings and group entry' },
@@ -195,6 +195,20 @@ export default {
       assert.equal(await showLess.count(), 0);
       assert.deepEqual(await measureList(), { height: 160, content: 160, top: 0 });
       await ui.capture('activities-collapsed', { locator: popover });
+      const historicalTitle = '更新测试说明';
+      const historyToggle = activities.getByRole('button', { name: await ui.t('bots.activity.archiveHistory'), exact: true });
+      const archive = await ui.t('bots.activity.archive');
+      const restore = await ui.t('bots.activity.restore');
+      assert.equal(await list.locator('[data-agent-activity-state="waiting"]').getByRole('button', { name: archive, exact: true }).count(), 0);
+      await list.locator('[data-agent-activity-state]').filter({ hasText: historicalTitle }).getByRole('button', { name: archive, exact: true }).click();
+      await list.getByText(historicalTitle, { exact: true }).waitFor({ state: 'hidden' });
+      await historyToggle.click();
+      const archivedRow = activities.locator('[data-agent-activity-state]').filter({ hasText: historicalTitle });
+      await archivedRow.getByRole('button', { name: restore, exact: true }).waitFor();
+      await ui.capture('archived-activity', { locator: popover });
+      await archivedRow.getByRole('button', { name: restore, exact: true }).click();
+      await list.getByText(historicalTitle, { exact: true }).waitFor();
+      await activities.getByText(await ui.t('bots.activity.archiveEmpty'), { exact: true }).waitFor();
       return;
     }
     if (ui.case !== 'new') {

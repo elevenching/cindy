@@ -4,7 +4,7 @@ import type { BuddyActivityCommand } from '@cindy/mcps';
 import { t } from '../i18n.desktop.js';
 import type { BuddyActivityCurrentReply, BuddyActivitySettleCurrentReplyArgs } from '../localDb/client/tx/types.js';
 import type { DbClient } from '../localDb/client/DbClient.js';
-import { botDelegations, botProfiles, botSessionLinks, orcaTeams, orcaWorkers, sessions } from '../localDb/schema.js';
+import { botDelegations, botProfiles, botSessionLinks, messages, orcaTeams, orcaWorkers, sessions } from '../localDb/schema.js';
 import {
   BUDDY_ACTIVITY_CHECKPOINT_PREFIX,
   BUDDY_ACTIVITY_DECISION_PREFIX,
@@ -19,6 +19,7 @@ import { buildDeepLink } from '../../shared/deepLinkSchemes.js';
 import type { AgentInputSerializedFile } from '../../shared/agentInputQueue.js';
 import type { BotTaskCoordination } from '../../shared/botTaskCoordination.js';
 import { readBuddyActivityCheckpoint } from './botTaskCoordination.js';
+import { duplexMetaJson, duplexSurface } from './agentBotLedger.js';
 
 const activityRows = like(botDelegations.id, BUDDY_ACTIVITY_ROW_PREFIX + '%');
 
@@ -1098,7 +1099,12 @@ export function createBuddyActivityService() {
     const rows = await ports.db.select().from(botDelegations).where(and(activityRows,
       eq(botDelegations.requestingBotId, canonical.botId), eq(botDelegations.parentSessionId, parent),
       isNotNull(botDelegations.childSessionId), isNotNull(botDelegations.acceptedAt),
-      view?.rootId ? sql`json_extract(${botDelegations.contextRefsJson}, '$.duplex.rootId') = ${view.rootId}` : undefined))
+      view?.rootId ? sql`coalesce(json_extract(${botDelegations.contextRefsJson}, '$.duplex.rootId'), (
+        select json_extract(${duplexMetaJson}, '$.buddyParallel.rootId') from ${messages}
+        where ${messages.sessionId} = ${parent} and ${messages.role} = 'user' and ${messages.rewindAt} is null
+          and ${messages.clientId} = json_extract(${botDelegations.contextRefsJson}, '$.parallelReplyToClientId')
+          and ${duplexSurface}
+      )) = ${view.rootId}` : undefined))
       .orderBy(desc(botDelegations.updatedAt), desc(botDelegations.id)).limit(view ? 100 : 48);
     ports.assertCurrent();
     const matched: { row: Row; ctx: ActivityContext; goals: { rootId: string; inputIds: string[] }; childSessionId: string }[] = [];
@@ -1106,7 +1112,7 @@ export function createBuddyActivityService() {
       const ctx = readContext(row);
       const goals = ctx.duplex ?? (ctx.parallelReplyToClientId
         ? await ports.restoreDuplexGoals?.(parent, ctx.parallelReplyToClientId) : undefined);
-      if (!goals || !row.childSessionId) continue;
+      if (!goals || !row.childSessionId || (view?.rootId && goals.rootId !== view.rootId)) continue;
       matched.push({ row, ctx, goals, childSessionId: row.childSessionId });
     }
     const metaMap = matched.length && ports.resolveProjectMeta

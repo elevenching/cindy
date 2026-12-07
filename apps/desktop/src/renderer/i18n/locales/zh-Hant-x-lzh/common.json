@@ -13236,6 +13236,13 @@
         "failed": "待續辦",
         "completed": "已成"
       },
+      "archive": "藏此事",
+      "restore": "復此事",
+      "archiveHistory": "藏事舊錄",
+      "archiveEmpty": "未有藏事",
+      "archiveBusy": "此事方行、候辦或待處，未可藏。",
+      "archiveChanged": "此事已變，察其近況而後試。",
+      "archiveFailed": "未能更易藏事之狀",
       "executionSessions": "行事差事",
       "executionSessionCount_other": "凡 {{count}} 差事",
       "completedSessions": "已成 ({{count}})",
