@@ -7370,7 +7370,7 @@ describe('CodexAgent.startSession developerInstructions', () => {
     await handle.close();
   });
 
-  it('keeps global Cindy prompts and discovery context out of a Bot thread', async () => {
+  it('appends the personal prompt to a Bot thread while keeping host and discovery prompts isolated', async () => {
     const getGhostRosterPrompt = vi.fn(() => 'GLOBAL GHOST ROSTER');
     const agent = new CodexAgent(createDeps(
       { systemPrompt: 'GLOBAL CINDY HOST PROMPT' },
@@ -7409,7 +7409,9 @@ describe('CodexAgent.startSession developerInstructions', () => {
     expect(params.developerInstructions).toContain('BOT HOME CONTEXT');
     expect(params.developerInstructions).not.toContain('GLOBAL CINDY HOST PROMPT');
     expect(params.developerInstructions).not.toContain('GLOBAL GHOST ROSTER');
-    expect(params.developerInstructions).not.toContain('GLOBAL USER PROMPT');
+    const prompt = params.developerInstructions ?? '';
+    expect(prompt.match(/GLOBAL USER PROMPT/g)).toHaveLength(1);
+    expect(prompt.indexOf('GLOBAL USER PROMPT')).toBeGreaterThan(prompt.indexOf('BOT HOME CONTEXT'));
     expect(getGhostRosterPrompt).not.toHaveBeenCalled();
     await handle.close();
   });
@@ -7428,6 +7430,8 @@ describe('CodexAgent.startSession developerInstructions', () => {
       codexHistoryHasProductPrompt: true,
       workingDir: '/repo', model: 'gpt-5.6-luna', providerId: 'openai', effort: 'medium',
       botProfilePrompt: 'EXISTING USER PERSONA', botProfileContextPrompt: 'CURRENT TEAMMATE GUIDE',
+      userPrompt: 'STALE PERSONAL INSTRUCTIONS',
+      readUserPromptForNativeStart: () => 'CURRENT PERSONAL INSTRUCTIONS',
       botRuntimeProfile: {
         botId: 'old', profileVersion: 5,
         skillPolicy: { mode: 'allowlist', configured: [], catalog: [] },
@@ -7456,6 +7460,8 @@ describe('CodexAgent.startSession developerInstructions', () => {
     expect(params.items[0].role).toBe('developer');
     expect(params.items[0].content[0].text).toContain('CURRENT TEAMMATE GUIDE');
     expect(params.items[0].content[0].text).toContain('EXISTING USER PERSONA');
+    expect(params.items[0].content[0].text).toContain('CURRENT PERSONAL INSTRUCTIONS');
+    expect(params.items[0].content[0].text).not.toContain('STALE PERSONAL INSTRUCTIONS');
     expect(handle.codexProductPromptDelivery).toEqual({ threadId: 'resume-thread-id', historyHasProductPrompt: true });
     await handle.close();
   });

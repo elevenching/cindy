@@ -9,6 +9,7 @@ const LEGACY_KEY = 'userPrompt.value';
 let owner: DataOwnerPushStamp | null = null;
 let snapshot: UserPromptSnapshot | null = null;
 let sequence = 0;
+let stopObserving: (() => void) | undefined;
 const subscribers = new Set<() => void>();
 
 function publish(next: UserPromptSnapshot | null): void {
@@ -40,24 +41,38 @@ export async function refreshUserPrompt(): Promise<UserPromptSnapshot> {
   return invokePrompt({ operation: 'read' });
 }
 
+export async function hydrateUserPrompt(): Promise<void> {
+  const current = owner;
+  if (!current?.dataOwnerId) return;
+  const { value, unscoped } = legacyPrompt(current.dataOwnerId);
+  if (value === null) {
+    await refreshUserPrompt();
+    return;
+  }
+  // Drop the unscoped local copy only after the same committed account has it.
+  const prompt = value.slice(0, USER_PROMPT_MAX_LENGTH);
+  const result = await invokePrompt({ operation: 'migrate', value: prompt });
+  if (owner === current && unscoped && result.value === prompt && localStorage.getItem(LEGACY_KEY) === value) {
+    localStorage.removeItem(LEGACY_KEY);
+  }
+}
+
 export function setUserPromptOwner(ownerId: string | null, ownerGeneration: number): void {
   if (owner?.dataOwnerId === ownerId && owner.ownerGeneration === ownerGeneration) return;
+  stopObserving?.();
+  stopObserving = undefined;
   const current = { dataOwnerId: ownerId, ownerGeneration };
   owner = current;
   publish(null);
-  if (!ownerId || !window.electronAPI?.appPreferenceControl?.userPrompt) return;
-  const { value, unscoped } = legacyPrompt(ownerId);
-  if (value === null) {
-    void refreshUserPrompt().catch(() => {});
-    return;
-  }
-  // Import only on a successful read/write against the same committed owner.
-  const prompt = value.slice(0, USER_PROMPT_MAX_LENGTH);
-  void invokePrompt({ operation: 'migrate', value: prompt }).then((result) => {
-    if (owner === current && unscoped && result.value === prompt && localStorage.getItem(LEGACY_KEY) === value) {
-      localStorage.removeItem(LEGACY_KEY);
+  const bridge = window.electronAPI?.appPreferenceControl;
+  if (!ownerId || !bridge?.userPrompt) return;
+  stopObserving = bridge.onSettingsChanged?.(({ section, ownerStamp }) => {
+    if (owner === current && section === 'personalization'
+      && ownerStamp.dataOwnerId === ownerId && ownerStamp.ownerGeneration === ownerGeneration) {
+      void refreshUserPrompt().catch(() => {});
     }
-  }).catch(() => {});
+  });
+  void hydrateUserPrompt().catch(() => {});
 }
 
 export function getUserPromptSnapshot(): UserPromptSnapshot | null {

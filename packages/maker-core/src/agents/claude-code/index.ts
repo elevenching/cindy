@@ -4825,8 +4825,7 @@ export class ClaudeCodeAgent extends BaseAgent {
           //   [6] hostSystemPrompt           — host runtime (runtimeConfig.systemPrompt)
           //   [7] makerMemoryIndex           — 当前 workdir MEMORY.md 内容 (条件式, 紧邻 userPrompt
           //                                    高优先级, 启动时快照 — 跟 userPrompt 同语义)
-          //   [8] opts.userPrompt            — per-call 用户级 (renderer 本地 storage,
-          //                                    每次 startSession 透传, 优先级最高)
+          //   [8] 本次启动的任务指令和任务所在设备的自定义提示词。
           // 空段被 .filter 跳过 (.md 文件为空 / userPrompt 为空 = 不 append).
           systemPrompt: (() => {
             const appendParts = {

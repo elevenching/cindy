@@ -3532,7 +3532,8 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
       expect(botPrompt).toContain('DELIVERY PROTOCOL');
       expect(botPrompt).not.toContain('BOT ROSTER');
       expect(botPrompt).not.toContain('You are Cindy.');
-      expect(botPrompt).not.toContain('GLOBAL USER PROMPT');
+      expect(botPrompt.match(/GLOBAL USER PROMPT/g)).toHaveLength(1);
+      expect(botPrompt.indexOf('GLOBAL USER PROMPT')).toBeGreaterThan(botPrompt.indexOf('Call the user Chris'));
       expect(botPrompt).toContain('frozen memory');
       expect(botPrompt).toContain('Call the user Chris');
       expect(botPrompt.indexOf('frozen memory')).toBeLessThan(

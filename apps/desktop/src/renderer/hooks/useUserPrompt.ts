@@ -1,17 +1,12 @@
 import { useEffect, useSyncExternalStore } from 'react';
-import { getDataOwnerGeneration, isDataOwnerPushStampCurrent } from '@/contexts/dataOwnerGeneration';
-import { getUserPromptSnapshot, refreshUserPrompt, setUserPrompt, subscribeUserPrompt } from '@/lib/userPromptStore';
+import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { getUserPromptSnapshot, hydrateUserPrompt, setUserPrompt, subscribeUserPrompt } from '@/lib/userPromptStore';
 
 export function useUserPrompt() {
   const snapshot = useSyncExternalStore(subscribeUserPrompt, getUserPromptSnapshot);
   useEffect(() => {
-    // Retry a read if the owner was settling when this window first attached.
-    void refreshUserPrompt().catch(() => {});
-    return window.electronAPI?.appPreferenceControl?.onSettingsChanged?.(({ section, ownerStamp }) => {
-      if (section === 'personalization' && isDataOwnerPushStampCurrent(ownerStamp)) {
-        void refreshUserPrompt().catch(() => {});
-      }
-    });
+    // Retry migration if this window first attached while the owner was settling.
+    void hydrateUserPrompt().catch(() => {});
   }, []);
   const owner = getDataOwnerGeneration();
   return {

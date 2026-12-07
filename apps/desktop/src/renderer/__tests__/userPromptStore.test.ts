@@ -6,6 +6,7 @@ import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush';
 import { getUserPrompt, getUserPromptSnapshot, setUserPromptOwner } from '@/lib/userPromptStore';
 
 const saved = new Map<string, string>();
+let changed: ((event: { section: string; ownerStamp: DataOwnerPushStamp }) => void) | undefined;
 const main = vi.fn(async (owner: DataOwnerPushStamp, request: UserPromptRequest) => {
   const id = owner.dataOwnerId!;
   if (request.operation === 'migrate' && !saved.has(id)) saved.set(id, request.value);
@@ -15,7 +16,13 @@ const main = vi.fn(async (owner: DataOwnerPushStamp, request: UserPromptRequest)
 beforeEach(() => {
   saved.clear();
   main.mockClear();
-  vi.stubGlobal('electronAPI', { appPreferenceControl: { userPrompt: main } });
+  vi.stubGlobal('electronAPI', { appPreferenceControl: {
+    userPrompt: main,
+    onSettingsChanged: (listener: typeof changed) => {
+      changed = listener;
+      return () => { changed = undefined; };
+    },
+  } });
 });
 afterEach(() => {
   localStorage.clear();
@@ -44,5 +51,13 @@ describe('userPromptStore legacy migration', () => {
     await vi.waitFor(() => expect(getUserPromptSnapshot()).toMatchObject({ value: '' }));
     expect(main).toHaveBeenCalledWith({ dataOwnerId: 'owner-a', ownerGeneration: 1 }, { operation: 'migrate', value: 'scoped prompt' });
     expect(localStorage.getItem('userPrompt.value')).toBe('unscoped prompt');
+  });
+
+  it('keeps the migration preview cache current after a remote settings save', async () => {
+    setUserPromptOwner('owner-a', 1);
+    await vi.waitFor(() => expect(getUserPromptSnapshot()).toMatchObject({ value: null }));
+    saved.set('owner-a', 'updated on the host');
+    changed?.({ section: 'personalization', ownerStamp: { dataOwnerId: 'owner-a', ownerGeneration: 1 } });
+    await vi.waitFor(() => expect(getUserPrompt()).toBe('updated on the host'));
   });
 });

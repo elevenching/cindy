@@ -380,7 +380,7 @@ describe('Claude Code mounts the Bot\'s own learned Skills', () => {
     expect(v2.systemPrompt?.append).toContain('BOT SOUL');
     const classic = await startBotSession({});
     expect(classic.settingSources).toEqual([]);
-    expect(classic.systemPrompt?.append).not.toContain('GLOBAL USER PROMPT');
+    expect(classic.systemPrompt?.append).toContain('GLOBAL USER PROMPT');
   });
 
   it('passes the per-Bot skill root as a local plugin', async () => {
@@ -426,14 +426,15 @@ describe('Claude Code mounts the Bot\'s own learned Skills', () => {
     expect(options.plugins).toEqual([{ type: 'local', path: OWN_SKILL_ROOT }]);
   });
 
-  it('keeps global Cindy identity, roster, and user prompt out of Bot context', async () => {
+  it('keeps Cindy identity and roster isolated and appends the personal prompt after the Bot profile', async () => {
     const options = await startBotSession({});
     const prompt = options.systemPrompt?.append ?? '';
     expect(prompt).toContain('BOT SOUL');
     expect(prompt).toContain('BOT HOME CONTEXT');
     expect(prompt).not.toContain('GLOBAL CINDY HOST PROMPT');
     expect(prompt).not.toContain('GLOBAL GHOST ROSTER');
-    expect(prompt).not.toContain('GLOBAL USER PROMPT');
+    expect(prompt.match(/GLOBAL USER PROMPT/g)).toHaveLength(1);
+    expect(prompt.indexOf('GLOBAL USER PROMPT')).toBeGreaterThan(prompt.indexOf('BOT HOME CONTEXT'));
   });
 });
 

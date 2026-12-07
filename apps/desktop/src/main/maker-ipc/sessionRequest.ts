@@ -23,11 +23,7 @@ export interface MakerSessionCreateOpts extends CreateSessionOptions {
    * maker.createSession caller (IPC / scheduler / Feishu).
    */
   codexHistoryHasProductPrompt?: boolean;
-  /**
-   * 用户级 system prompt 末段；renderer 的 userPromptStore 来源，不写 DB。
-   * 仅 lazy-create 那一次生效，已 spawn 的 session 走 maker.getSession 直送，
-   * 自然忽略此字段。
-   */
+  /** Kept for older clients. The owning host resolves personalization at engine start. */
   userPrompt?: string;
   /**
    * Maker Memory 启用 flag。跟 userPrompt 同语义：老 session 维持启动时快照，

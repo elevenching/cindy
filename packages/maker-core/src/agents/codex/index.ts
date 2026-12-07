@@ -8591,8 +8591,7 @@ assertRouteCurrent();
       //   [4] runtimeConfig.systemPrompt       — host runtime (host 维护的 .md)
       //   [5] makerMemoryIndex                 — 当前 workdir MEMORY.md 内容 (条件式,
       //                                          紧邻 userPrompt 高优先级, 启动时快照)
-      //   [6] opts.userPrompt                  — per-call 用户级 (renderer 本地 storage,
-      //                                          每次 startSession 透传, 优先级最高)
+      //   [6] 本次启动的任务指令和任务所在设备的自定义提示词。
       // 段序语义与 claude-code 对齐(claude 的 [1] 是 SDK 内嵌 preset, 此处无对应段,
       // 故编号从 [2] 起、共五段)。空段被 .filter 跳过,
       // 内容为空时不发送 developerInstructions 字段。
