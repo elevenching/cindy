@@ -31,7 +31,6 @@ const PROFILE: HostIpcSchema = {
       snoozedUntil: nullableText, snoozedAt: nullableText, userSendAt: nullableText,
     } },
     capabilities: { type: 'object', properties: {
-      workMode: { ...optionalText, enum: ['agent-duplex'] },
       model: text, modelOverride, providerId: { ...nullableText, optional: true }, effort: text,
       fastMode: { type: 'oneOf', variants: [flag, { ...text, enum: ['ultrafast'] }] }, harness: text,
       modelChain, modelChainOverride: { ...modelChain, nullable: true },

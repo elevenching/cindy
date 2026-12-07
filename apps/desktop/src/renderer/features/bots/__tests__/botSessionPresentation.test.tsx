@@ -9,7 +9,11 @@ const h = vi.hoisted(() => ({
   location: { key: '', state: null as null | { companionShortcut: true } },
   redirect: vi.fn(),
   get: vi.fn(), list: vi.fn(), history: vi.fn(), invoke: vi.fn(),
-  profiles: [] as Array<{ id: string; name: string; avatar: string; avatarColor: string; invitation?: { stage: string } }>,
+  profiles: [] as Array<{
+    id: string; name: string; avatar: string; avatarColor: string; status?: 'active';
+    sessions?: Array<{ id: string; kind: 'chat'; status: 'active'; role: 'canonical' }>;
+    invitation?: { stage: string };
+  }>,
   profileListeners: new Set<() => void>(),
   cloud: null as null | import('../../../../shared/companionCloud').CompanionCloudSnapshot,
 }));
@@ -48,7 +52,7 @@ vi.mock('@/features/cc-agent/CCAgentSessionView', () => ({
     // The real chat header requires session metadata from this mirror. Keep the
     // production gate/store path; omit the unrelated editor and transcript tree.
     if (h.params.deviceId && !sessions.some(row => row.id === h.params.sessionId)) return <div>metadata-loading</div>;
-    return <div data-shortcut-focus={shortcutFocusKey} data-name={identity?.name} data-avatar={identity?.avatar} data-device-id={identity?.deviceId} data-read-only={readOnly} data-invitation-stage={botInvitationStage ?? ''} data-mentions={(botMentions ?? []).map(item => item.id).join(',')}>{identity ? `companion:${identity.id}` : 'task controls'}</div>;
+    return <div data-work-mode={identity?.workMode} data-shortcut-focus={shortcutFocusKey} data-name={identity?.name} data-avatar={identity?.avatar} data-device-id={identity?.deviceId} data-read-only={readOnly} data-invitation-stage={botInvitationStage ?? ''} data-mentions={(botMentions ?? []).map(item => item.id).join(',')}>{identity ? `companion:${identity.id}` : 'task controls'}</div>;
   },
 }));
 import { BotSessionView } from '../BotSessionView';
@@ -124,6 +128,28 @@ it('opens the original task when a stale bot URL rejects with NOT_FOUND, without
   expect(h.redirect).toHaveBeenCalledWith({ to: '/cc-agent/chat', state: null, replace: true });
   expect(screen.queryByText('companion:bot')).toBeNull();
 });
+it('uses the verified native profile mode when the cached roster lacks it', async () => {
+  const profile = {
+    id: 'bot', name: 'Melody', avatar: '🎵', avatarColor: 'violet', status: 'active' as const,
+    sessions: [{ id: 'chat', kind: 'chat', status: 'active', role: 'canonical' }] as const,
+  };
+  h.profiles = [{ ...profile, sessions: [...profile.sessions] }];
+  let verify!: (value: unknown) => void;
+  h.get.mockReturnValue(new Promise(resolve => { verify = resolve; }));
+
+  render(<BotSessionView />);
+  expect(screen.getByText('companion:bot').getAttribute('data-work-mode')).toBeNull();
+  await act(async () => verify({ ...profile, capabilities: { workMode: 'agent-duplex' } }));
+  expect(screen.getByText('companion:bot').getAttribute('data-work-mode')).toBe('agent-duplex');
+  await act(async () => {
+    h.profiles = [{ ...h.profiles[0]!, name: 'Melody Two' }];
+    for (const listener of h.profileListeners) listener();
+  });
+  const chat = screen.getByText('companion:bot');
+  expect(chat.getAttribute('data-name')).toBe('Melody Two');
+  expect(chat.getAttribute('data-work-mode')).toBe('agent-duplex');
+});
+
 it('follows a rename saved from settings while the chat stays open', async () => {
   h.get.mockResolvedValue({ id: 'bot', name: 'Melody', status: 'active', sessions: [
     { id: 'chat', kind: 'chat', status: 'active', role: 'canonical' },

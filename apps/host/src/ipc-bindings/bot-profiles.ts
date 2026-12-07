@@ -56,7 +56,7 @@ export const BOT_PROFILES_RESULT_FIELDS = {
       snoozedUntil: 'required', snoozedAt: 'required', userSendAt: 'required',
     } satisfies ResultFields<NonNullable<Profile['inboxSnooze']>>,
     'result[].capabilities': {
-      workMode: 'optional', model: 'required', modelOverride: 'required', providerId: 'optional', effort: 'required',
+      model: 'required', modelOverride: 'required', providerId: 'optional', effort: 'required',
       fastMode: 'required', harness: 'required', modelChain: 'required', modelChainOverride: 'required',
       skillMode: 'required', skillsExcluded: 'required', toolsetMode: 'required', toolsets: 'required',
       mcpMode: 'required', mcpServers: 'required', mcpServerNames: 'optional', memory: 'required',

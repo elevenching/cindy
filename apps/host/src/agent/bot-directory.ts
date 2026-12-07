@@ -107,10 +107,13 @@ export function createHostBotDirectory(ports: HostCompanionProfilePorts & {
       for (const row of rows) {
         owner.assertCurrent();
         const canonical = await resolveBotCanonicalSession(row.id, owner.client);
-        profiles.push(await readBotProfileProjection(owner, row, canonical.sessionId, lastReadAt.get(row.id) ?? null, {
+        const profile = await readBotProfileProjection(owner, row, canonical.sessionId, lastReadAt.get(row.id) ?? null, {
           isTurnRunning: ports.isTurnRunning,
           readModelChain,
-        }));
+        });
+        // Agent Bot mode is retained on the native Desktop profile. The Host list uses its existing contract.
+        const { workMode: _workMode, ...capabilities } = profile.capabilities;
+        profiles.push({ ...profile, capabilities });
       }
       owner.assertCurrent();
       return profiles;

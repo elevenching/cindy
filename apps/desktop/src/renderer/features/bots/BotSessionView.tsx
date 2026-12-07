@@ -85,6 +85,7 @@ function sameBotIdentity(a: BotChatBinding, b: BotChatBinding): boolean {
     a.id === b.id &&
     a.sessionId === b.sessionId &&
     a.templateId === b.templateId &&
+    a.workMode === b.workMode &&
     a.name === b.name &&
     a.avatar === b.avatar &&
     a.avatarColor === b.avatarColor
@@ -147,7 +148,6 @@ function BotSessionGateView() {
   // still reach the open chat's header and composer.
   const liveProfile = useBotProfiles().find((profile) => profile.id === botId);
   const liveName = homeActor?.name || liveProfile?.name;
-  const workMode = liveProfile?.capabilities.workMode;
   const liveAvatar = liveProfile?.avatar;
   const liveAvatarColor = liveProfile?.avatarColor;
   const liveInvitationStage = liveProfile?.invitation?.stage;
@@ -158,13 +158,12 @@ function BotSessionGateView() {
       gateIdentity && liveName !== undefined
         ? {
             ...gateIdentity,
-            workMode: workMode ?? gateIdentity.workMode,
             name: liveName,
             avatar: liveAvatar ?? gateIdentity.avatar,
             avatarColor: liveAvatarColor ?? gateIdentity.avatarColor,
           }
         : gateIdentity,
-    [gateIdentity, liveName, liveAvatar, liveAvatarColor, workMode],
+    [gateIdentity, liveName, liveAvatar, liveAvatarColor],
   );
   // A read-only demoted copy offers no add-to-group entry, like its settings.
   const canonicalChat = gate.kind === 'ready' && gate.verified && gate.isCanonical && !shadowed;

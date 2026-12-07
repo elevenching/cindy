@@ -2264,6 +2264,7 @@ describe('Bot canonical Session lifecycle', () => {
     expect(ordinary.capabilities.workMode).toBeUndefined();
     const edited = await updateStoredBotProfile({ id: duplex.id, name: 'Renamed Agent fixture', capabilities: { workMode: null } });
     expect(edited.capabilities.workMode).toBe('agent-duplex');
+    expect((await invoke('local-db:bots:get', duplex.id)).capabilities.workMode).toBe('agent-duplex');
     const spoofed = await updateStoredBotProfile({ id: ordinary.id, capabilities: { workMode: 'agent-duplex' } });
     expect(spoofed.capabilities.workMode).toBeUndefined();
   });

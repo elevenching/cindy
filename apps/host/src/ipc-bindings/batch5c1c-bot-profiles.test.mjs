@@ -155,7 +155,7 @@ test('malformed modelOverride values are projected as null', async t => {
   h.assertShape();
 });
 
-test('directory IPC preserves Agent Bot work mode and omits it for older profiles', async t => {
+test('directory IPC keeps the existing profile shape for Agent Bot and ordinary companions', async t => {
   const h = await fixture(t);
   await addProfile(h, 'duplex');
   await addProfile(h, 'ordinary');
@@ -164,7 +164,7 @@ test('directory IPC preserves Agent Bot work mode and omits it for older profile
     capabilitiesJson: JSON.stringify({ workMode: 'agent-duplex' }),
   }).run();
   const profiles = new Map((await h.invoke(LIST)).map(row => [row.id, row]));
-  assert.equal(profiles.get('duplex').capabilities.workMode, 'agent-duplex');
+  assert.equal(Object.hasOwn(profiles.get('duplex').capabilities, 'workMode'), false);
   assert.equal(Object.hasOwn(profiles.get('ordinary').capabilities, 'workMode'), false);
   h.assertShape();
 });
