@@ -2,6 +2,13 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { HostToolRun, LocalAgentRuntime } from '../local-agent/server.js';
 import type { ParallelBuddyInput } from '../../shared/buddyParallelDm.js';
 
+import {
+  deriveActivityLifecycleStatus,
+  type ActivityLifecycleStatus,
+  type ActivityProjectSummary,
+} from './agentBotActivityPolicy.js';
+
+export type { ActivityLifecycleStatus, ActivityProjectSummary };
 export type ActivityKind = 'question' | 'project';
 type Input = ParallelBuddyInput;
 
@@ -20,8 +27,10 @@ export interface ActivitySummary {
   id: string;
   kind: ActivityKind;
   goal: string;
+  status?: ActivityLifecycleStatus;
   pendingInputs: Array<{ id: string; text: string }>;
   conclusion?: string;
+  projects?: ActivityProjectSummary[];
 }
 
 export type Route =
@@ -63,6 +72,7 @@ interface Activity extends ActivitySummary {
   sealed: boolean;
   version: number;
   toolStarted: boolean;
+  lastOutcome?: 'completed' | 'failed' | 'interrupted';
   project?: { activityId: string; sessionId: string; inputIds: string[] };
 }
 
@@ -81,15 +91,28 @@ export interface AgentBotDuplexRun {
 export interface AgentBotDuplexPorts {
   sessionId: string;
   restorePending?(): Promise<{ input: Input; rootId?: string }[]>;
-  restoreActivities?(): Promise<{ id: string; goal: string; conclusion?: string }[]>;
+  restoreActivities?(): Promise<{
+    id: string;
+    goal: string;
+    conclusion?: string;
+    status?: ActivityLifecycleStatus;
+    projects?: ActivityProjectSummary[];
+  }[]>;
   restoreProjects?(): Promise<{ rootId: string; goal: string; activityId: string; sessionId: string; inputIds: string[]; conclusion?: string }[]>;
   receive(input: Input): Promise<'accepted' | 'duplicate'>;
   waitUntilReady(signal: AbortSignal): Promise<void>;
   resolveTarget?(rootId: string): Promise<{ goal: string; project?: AgentBotDuplexRun['project']; conclusion?: string }>;
-  decide(input: Input, activities: readonly ActivitySummary[], signal: AbortSignal): Promise<Route>;
+  resolveQuotedActivity?(input: Input): Promise<{
+    id: string;
+    goal: string;
+    conclusion?: string;
+    status?: ActivityLifecycleStatus;
+    projects?: ActivityProjectSummary[];
+  } | undefined>;
+  decide(input: Input, activities: readonly ActivitySummary[], signal: AbortSignal, quotedActivityId?: string): Promise<Route>;
   bind(input: Input, rootId: string): Promise<void>;
   run(batch: AgentBotDuplexRun, signal: AbortSignal): Promise<string>;
-  publish(rootId: string, inputs: Input[], text: string): Promise<void>;
+  publish(rootId: string, inputs: Input[], text: string): Promise<boolean | void>;
   settle(input: Input, rootId: string, result: 'completed' | 'failed' | 'interrupted'): Promise<void>;
   warn(error?: unknown): void;
 }
@@ -107,15 +130,30 @@ interface Chat {
 const MAX_ACTIVE = 4;
 const MAX_RECENT = 12;
 
-function summaries(chat: Chat): ActivitySummary[] {
+function summaries(chat: Chat, pinnedActivityId?: string): ActivitySummary[] {
   const active = [...chat.activities.values()].filter(activity => activity.running || activity.inputs.length > 0);
   const recent = [...chat.activities.values()].filter(activity => !activity.running && !activity.inputs.length).slice(-MAX_RECENT);
-  return [...active, ...recent].map(activity => ({
-    id: activity.id, kind: activity.kind, goal: activity.goal,
+  const combined = [...active, ...recent];
+  const pinned = pinnedActivityId ? chat.activities.get(pinnedActivityId) : undefined;
+  if (pinned && !combined.some(activity => activity.id === pinned.id)) {
+    combined.push(pinned);
+  }
+  return combined.map(activity => ({
+    id: activity.id,
+    kind: activity.kind,
+    goal: activity.goal,
+    status: deriveActivityLifecycleStatus({
+      running: activity.running,
+      hasPendingInputs: activity.inputs.length > 0,
+      hasConclusion: Boolean(activity.conclusion),
+      lastOutcome: activity.lastOutcome,
+      projects: activity.projects,
+    }),
     pendingInputs: activity.sealed || activity.toolStarted ? [] : activity.inputs.slice(0, 8).map(({ input }) => ({
       id: input.clientId, text: input.text.slice(0, 800),
     })),
     conclusion: activity.conclusion,
+    ...(activity.projects?.length ? { projects: activity.projects } : {}),
   }));
 }
 
@@ -174,13 +212,16 @@ export function createAgentBotDuplex() {
         if (activity.version !== version) continue;
         if (!text.trim()) throw new Error('The Agent Bot activity returned no result.');
         activity.sealed = true;
-        await ports.publish(activity.id, inputs, text);
-        activity.conclusion = text.slice(0, 1200);
+        const published = await ports.publish(activity.id, inputs, text);
+        if (published !== false) {
+          activity.conclusion = text.slice(0, 1200);
+        }
         result = 'completed';
       } catch {
         if (activity.version !== version && !activity.sealed && !chat.controller.signal.aborted) continue;
         result = chat.controller.signal.aborted ? 'interrupted' : 'failed';
       }
+      activity.lastOutcome = result;
       const settled = new Set(inputs.map(input => input.clientId));
       activity.inputs = activity.inputs.filter(({ input }) => !settled.has(input.clientId));
       for (const { input, ports: source } of batch) await source.settle(input, activity.id, result).catch(source.warn);
@@ -199,7 +240,13 @@ export function createAgentBotDuplex() {
         signal.throwIfAborted();
         for (const activity of restored) {
           if (!chat.activities.has(activity.id)) chat.activities.set(activity.id, {
-            ...activity, kind: 'question', pendingInputs: [], inputs: [], running: false,
+            id: activity.id,
+            goal: activity.goal,
+            conclusion: activity.conclusion,
+            ...(activity.status === 'failed' ? { lastOutcome: 'failed' as const } : {}),
+            ...(activity.projects?.length ? { projects: activity.projects } : {}),
+            kind: activity.projects?.length ? 'project' : 'question',
+            pendingInputs: [], inputs: [], running: false,
             sealed: false, version: 0, toolStarted: false,
           });
         }
@@ -225,8 +272,28 @@ export function createAgentBotDuplex() {
         });
       }
       const explicitRoot = input.activityRootId ?? alreadyBound;
+      const quoted = !explicitRoot && input.replyToClientId && ports.resolveQuotedActivity
+        ? await ports.resolveQuotedActivity(input)
+        : undefined;
+      if (quoted) {
+        const existingQuoted = chat.activities.get(quoted.id);
+        if (!existingQuoted) {
+          chat.activities.set(quoted.id, {
+            id: quoted.id,
+            goal: quoted.goal,
+            conclusion: quoted.conclusion,
+            ...(quoted.status === 'failed' ? { lastOutcome: 'failed' as const } : {}),
+            ...(quoted.projects?.length ? { projects: quoted.projects } : {}),
+            kind: quoted.projects?.length ? 'project' : 'question',
+            pendingInputs: [], inputs: [], running: false, sealed: false, version: 0, toolStarted: false,
+          });
+        } else {
+          if (!existingQuoted.conclusion && quoted.conclusion) existingQuoted.conclusion = quoted.conclusion;
+          if (!existingQuoted.projects?.length && quoted.projects?.length) existingQuoted.projects = quoted.projects;
+        }
+      }
       const decision: Route = explicitRoot ? { kind: 'append', activityId: explicitRoot, moveInputIds: [] }
-        : await ports.decide(input, summaries(chat), signal);
+        : await ports.decide(input, summaries(chat, quoted?.id), signal, quoted?.id);
       await ports.waitUntilReady(signal);
       signal.throwIfAborted();
       const existing = decision.kind === 'append' ? chat.activities.get(decision.activityId) : undefined;

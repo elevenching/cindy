@@ -1047,7 +1047,7 @@ export function createBuddyActivityService() {
       eq(botDelegations.requestingBotId, canonical.botId), eq(botDelegations.parentSessionId, parent),
       isNotNull(botDelegations.childSessionId), isNotNull(botDelegations.acceptedAt),
       view?.rootId ? sql`json_extract(${botDelegations.contextRefsJson}, '$.duplex.rootId') = ${view.rootId}` : undefined))
-      .orderBy(desc(botDelegations.updatedAt), desc(botDelegations.id)).limit(view ? 100 : 12);
+      .orderBy(desc(botDelegations.updatedAt), desc(botDelegations.id)).limit(view ? 100 : 48);
     ports.assertCurrent();
     const projects = [];
     for (const row of rows) {
@@ -1170,10 +1170,25 @@ export function createBuddyActivityService() {
       const duplex = ctx.duplex ?? (restored && { ...restored, repairs: 0, delivery: 0 });
       if (!duplex || duplex.rootId !== target.rootId || ctx.continuation) return false;
       if (ctx.duplex && target.inputIds.every(id => duplex.inputIds.includes(id))) return true;
-      const inputIds = [...new Set([...duplex.inputIds, ...target.inputIds])];
-      return continueDuplex(row, { ...ctx, publication: undefined, duplex: {
-        ...duplex, inputIds, repairs: 0, delivery: duplex.delivery + (ctx.phase === 'completed' ? 1 : 0),
-      } }, ports, message);
+      const nextDelivery = ctx.phase === 'completed';
+      const inputIds = nextDelivery
+        ? [...new Set(target.inputIds)]
+        : [...new Set([...duplex.inputIds, ...target.inputIds])];
+      return continueDuplex(row, {
+        ...ctx,
+        publication: undefined,
+        ...(nextDelivery && {
+          parallelReplyToClientId: inputIds[0] ?? ctx.parallelReplyToClientId,
+          assignmentInputId: undefined,
+        }),
+        duplex: {
+          ...duplex,
+          inputIds,
+          ...(nextDelivery && { assignments: [] }),
+          repairs: 0,
+          delivery: duplex.delivery + (nextDelivery ? 1 : 0),
+        },
+      }, ports, message);
     });
   }
 

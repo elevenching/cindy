@@ -288,3 +288,84 @@ it('asks the last turn to cover every earlier unpublished request', () => {
   expect(agentBotMergedReplyInstruction(inputs, 'b')).toContain('current request');
   expect(agentBotMergedReplyInstruction([inputs[1]!], 'b')).toBe('');
 });
+
+it('hydrates an evicted quoted activity into classifier candidates and avoids overwriting conclusion when publish returns false', async () => {
+  const h = harness(new Map());
+  const decided: Array<{ id: string; summaries: readonly unknown[]; quoted?: string }> = [];
+  h.port.resolveQuotedActivity = async input => input.replyToClientId === 'older-reply'
+    ? {
+      id: 'older-root',
+      goal: 'Earlier settled investigation',
+      conclusion: 'Initial conclusion',
+      status: 'settled',
+      projects: [{ id: 'proj-old', title: 'Old project', state: 'completed' }],
+    }
+    : undefined;
+  h.port.decide = async (input, activities, _signal, quotedActivityId) => {
+    decided.push({ id: input.clientId, summaries: activities, quoted: quotedActivityId });
+    if (input.clientId === 'followup-quoted' || input.clientId === 'suppressed-turn' || input.clientId === 'after-suppressed') {
+      return append('older-root');
+    }
+    return question;
+  };
+  let suppressPublish = false;
+  const basePublish = h.port.publish;
+  h.port.publish = async (root, inputs, text) => {
+    if (suppressPublish) return false;
+    await basePublish(root, inputs, text);
+    return true;
+  };
+
+  for (let i = 1; i <= 13; i++) {
+    const id = `filler-${i}`;
+    const pub = h.expectPublication(id);
+    await h.send(id);
+    await pub;
+  }
+
+  const stageFollowUp = h.stage('followup-quoted');
+  const pubFollowUp = h.expectPublication('followup-quoted');
+  await h.duplex.submit({
+    clientId: 'followup-quoted',
+    text: 'Check one more thing on the older task',
+    replyToClientId: 'older-reply',
+  }, h.port);
+  expect((await stageFollowUp.started).rootId).toBe('older-root');
+  stageFollowUp.finish('Follow-up answer');
+  await pubFollowUp;
+
+  const firstDecision = decided.find(entry => entry.id === 'followup-quoted')!;
+  expect(firstDecision.quoted).toBe('older-root');
+  expect((firstDecision.summaries as Array<{ id: string; status?: string; projects?: unknown[] }>).find(s => s.id === 'older-root')).toMatchObject({
+    id: 'older-root',
+    status: 'settled',
+    projects: [{ id: 'proj-old', title: 'Old project', state: 'completed' }],
+  });
+
+  suppressPublish = true;
+  const suppressedStage = h.stage('suppressed-turn');
+  const suppressedSettled = h.expectSettlement('suppressed-turn');
+  await h.duplex.submit({
+    clientId: 'suppressed-turn',
+    text: 'Delegate to project',
+    replyToClientId: 'older-reply',
+  }, h.port);
+  await suppressedStage.started;
+  suppressedStage.finish('Intermediate delegation acknowledgement');
+  expect(await suppressedSettled).toBe('completed');
+
+  suppressPublish = false;
+  const afterStage = h.stage('after-suppressed');
+  const afterPub = h.expectPublication('after-suppressed');
+  await h.duplex.submit({
+    clientId: 'after-suppressed',
+    text: 'Inspect status again',
+    replyToClientId: 'older-reply',
+  }, h.port);
+  await afterStage.started;
+  afterStage.finish('Still older');
+  await afterPub;
+  const laterDecision = decided.find(entry => entry.id === 'after-suppressed')!;
+  expect((laterDecision.summaries as Array<{ id: string; conclusion?: string }>).find(s => s.id === 'older-root')?.conclusion).toBe('Follow-up answer');
+  h.duplex.abortAll();
+});

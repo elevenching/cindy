@@ -4,7 +4,8 @@
  * cannot catch a sliding prompt or a restarted router accepting a duplicate.
  * Smallest inputs are A and an unrelated B with an unchanged activity A.
  */
-import { mkdtemp, rm } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { expect, it } from 'vitest';
@@ -53,4 +54,74 @@ it('completes the native wait only for the accepted activity and input', async (
     turns.settle('lane-A', ['input-2'], { outcome: 'completed', outputId: 'final-answer' });
   });
   await expect(waiting).resolves.toEqual({ outcome: 'completed', outputId: 'final-answer' });
+});
+
+it('upgrades legacy resumed discriminator checkpoints once without resetting history and forwards non-quantitative summaries', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-routing-upgrade-'));
+  const sends: string[] = [];
+  const resumes: Array<string | undefined> = [];
+  const open = async ({ resume }: { resume?: string }, host: HostToolRun) => {
+    resumes.push(resume);
+    return {
+      id: 'native-discriminator', resumed: Boolean(resume), close: async () => {},
+      async call(_method: string, input: Record<string, unknown>) {
+        sends.push((input.parts as { text: string }[])[0]!.text);
+        host.emit({ type: 'text', data: '{"kind":"append","activityId":"old-root","moveInputIds":[]}' });
+        host.emit({ type: 'turn_end', data: { status: 'completed' } });
+      },
+    };
+  };
+  try {
+    const scope = ['lead', 'bot'];
+    const key = createHash('sha256').update(JSON.stringify(scope)).digest('hex');
+    const file = path.join(directory, `${key}.json`);
+    await writeFile(file, JSON.stringify({
+      version: 1,
+      resume: 'native-discriminator',
+      offered: {},
+    }), 'utf8');
+
+    const activities = [{
+      id: 'old-root',
+      kind: 'project' as const,
+      goal: 'Fix retry loop',
+      status: 'settled' as const,
+      pendingInputs: [],
+      conclusion: 'Deployed patch to staging',
+      projects: [{ id: 'p-1', title: 'Retry fix', state: 'completed' as const }],
+    }];
+    const common = {
+      directory,
+      open,
+      scope,
+      signal: new AbortController().signal,
+      assertCurrent: async () => {},
+      activities,
+      quotedActivityId: 'old-root',
+    };
+
+    await routeAgentBotInput({ ...common, input: { clientId: 'C1', text: 'Follow up on that fix' } });
+    await routeAgentBotInput({ ...common, input: { clientId: 'C2', text: 'Another follow-up' } });
+
+    expect(resumes).toEqual(['native-discriminator', 'native-discriminator']);
+    expect(sends[0]).toContain('Updated routing rules (supersede earlier routing instructions):');
+    expect(sends[0]).toContain('Priority 1 — Explicit pointer:');
+    expect(sends[0]).toContain('NEVER split or open a new activity merely because of turn or round count');
+    expect(sends[0]).toContain('"explicitReplyActivity":"old-root"');
+    expect(sends[0]).toContain('"status":"settled"');
+    expect(sends[0]).toContain('"projects":[{"id":"p-1","title":"Retry fix","state":"completed"}]');
+    expect(sends[0]).not.toMatch(/turnCount|roundCount/i);
+
+    expect(JSON.parse(sends[1]!)).toEqual({
+      updated: [],
+      removed: [],
+      ownerMessage: { clientId: 'C2', text: 'Another follow-up' },
+      explicitReplyActivity: 'old-root',
+    });
+
+    const persisted = JSON.parse(await readFile(file, 'utf8')) as { instructionHash?: string };
+    expect(typeof persisted.instructionHash).toBe('string');
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 });

@@ -12,7 +12,7 @@ artifacts:
     kind: document
     path: knowledge/docs/architecture/agent-bot-full-duplex.md
     objects: [agent-bot-full-duplex]
-    sources: [agent-bot-duplex-spec, duplex-router, duplex-discriminator, duplex-room, duplex-mirror, duplex-mobile, duplex-timeline, duplex-lane, duplex-workspace, duplex-project, duplex-review]
+    sources: [agent-bot-duplex-spec, duplex-router, duplex-discriminator, duplex-reuse-policy, duplex-room, duplex-mirror, duplex-mobile, duplex-timeline, duplex-lane, duplex-workspace, duplex-project, duplex-review]
 sources:
   - id: agent-bot-duplex-spec
     title: Agent Bot 双全工产品契约
@@ -28,6 +28,11 @@ sources:
     kind: code
     scope: { kind: service, id: desktop }
     path: src/main/maker-ipc/agentBotRoutingHistory.ts
+  - id: duplex-reuse-policy
+    title: 会话复用与新开判定策略
+    kind: code
+    scope: { kind: service, id: desktop }
+    path: src/main/maker-ipc/agentBotActivityPolicy.ts
   - id: duplex-room
     title: 云端房间投递
     kind: code
