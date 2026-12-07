@@ -155,6 +155,20 @@ test('malformed modelOverride values are projected as null', async t => {
   h.assertShape();
 });
 
+test('directory IPC preserves Agent Bot work mode and omits it for older profiles', async t => {
+  const h = await fixture(t);
+  await addProfile(h, 'duplex');
+  await addProfile(h, 'ordinary');
+  await h.db.insert(botProfileVersions).values({
+    id: 'version-duplex', botId: 'duplex', version: 1, identitySource: 'synthetic', createdAt: 1,
+    capabilitiesJson: JSON.stringify({ workMode: 'agent-duplex' }),
+  }).run();
+  const profiles = new Map((await h.invoke(LIST)).map(row => [row.id, row]));
+  assert.equal(profiles.get('duplex').capabilities.workMode, 'agent-duplex');
+  assert.equal(Object.hasOwn(profiles.get('ordinary').capabilities, 'workMode'), false);
+  h.assertShape();
+});
+
 test('directory IPC preserves valid private-chat topic roots and omits other roots', async t => {
   const h = await fixture(t);
   const root = { rootSessionId: 'private-chat', rootClientId: 'message:opening' };

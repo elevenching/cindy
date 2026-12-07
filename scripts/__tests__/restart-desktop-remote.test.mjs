@@ -1287,7 +1287,7 @@ test("devEnvPrefix passes XDT_LOGIN_SCENARIO and VITE_SPLASH_PHASE_FIXTURE throu
 	);
 	assert.equal(
 		prefix,
-		"XDT_LOGIN_SCENARIO='error:verify-code:INVALID_CODE' VITE_SPLASH_PHASE_FIXTURE='spawn_failed' CINDY_CUA_SMOKE='0' ",
+		"XDT_LOGIN_SCENARIO='error:verify-code:INVALID_CODE' VITE_SPLASH_PHASE_FIXTURE='spawn_failed' CINDY_BUILDR_WORKBENCH='0' CINDY_CUA_SMOKE='0' ",
 	);
 });
 
@@ -1308,7 +1308,7 @@ test("devEnvPrefix passes harness envs through on Windows cmd with quote strippi
 	);
 	assert.equal(
 		prefix,
-		'set "XDT_LOGIN_SCENARIO=providers:both" && set "VITE_SPLASH_PHASE_FIXTURE=updating" && set "CINDY_CUA_SMOKE=0" && ',
+		'set "XDT_LOGIN_SCENARIO=providers:both" && set "VITE_SPLASH_PHASE_FIXTURE=updating" && set "CINDY_BUILDR_WORKBENCH=0" && set "CINDY_CUA_SMOKE=0" && ',
 	);
 });
 
@@ -1342,11 +1342,11 @@ test("devEnvPrefix forwards only the requested local relay override and unsets s
 test("devEnvPrefix carries the Cindy Make test-window marker through restart", () => {
 	assert.equal(
 		devEnvPrefix({ XDT_CINDY_MAKE_TEST: "1" }, "darwin"),
-		"XDT_CINDY_MAKE_TEST='1' CINDY_CUA_SMOKE='0' ",
+		"XDT_CINDY_MAKE_TEST='1' CINDY_BUILDR_WORKBENCH='0' CINDY_CUA_SMOKE='0' ",
 	);
 	assert.equal(
 		devEnvPrefix({ XDT_CINDY_MAKE_TEST: "1" }, "win32"),
-		'set "XDT_CINDY_MAKE_TEST=1" && set "CINDY_CUA_SMOKE=0" && ',
+		'set "XDT_CINDY_MAKE_TEST=1" && set "CINDY_BUILDR_WORKBENCH=0" && set "CINDY_CUA_SMOKE=0" && ',
 	);
 });
 
@@ -1383,7 +1383,7 @@ test("devEnvPrefix overrides a stale Computer Use smoke flag in the target shell
 });
 
 test("devEnvPrefix omits harness envs when unset (whitelist stays opt-in)", () => {
-	assert.equal(devEnvPrefix({}, "darwin"), "CINDY_CUA_SMOKE='0' ");
+	assert.equal(devEnvPrefix({}, "darwin"), "CINDY_BUILDR_WORKBENCH='0' CINDY_CUA_SMOKE='0' ");
 });
 
 // Regression: an Agent PTY now opens a fresh Terminal.app, which does not inherit
@@ -1412,7 +1412,7 @@ test("devEnvPrefix passes the explicit isolated OAuth write escape hatch", () =>
 			"darwin",
 		),
 		"XDT_ISOLATED_AUTH='1' XDT_ALLOW_DEV_OAUTH_WRITE='1' " +
-			"XDT_ISOLATED_AUTH_PROOF='proof-nonce' CINDY_CUA_SMOKE='0' ",
+			"XDT_ISOLATED_AUTH_PROOF='proof-nonce' CINDY_BUILDR_WORKBENCH='0' CINDY_CUA_SMOKE='0' ",
 	);
 });
 
@@ -1427,7 +1427,7 @@ test("devEnvPrefix passes explicit model catalog test controls to Desktop", () =
 	);
 	assert.equal(
 		prefix,
-		"CINDY_CUA_SMOKE='0' XDT_MODELS_URL='http://127.0.0.1:43181/api/model-catalog/catalog' " +
+		"CINDY_BUILDR_WORKBENCH='0' CINDY_CUA_SMOKE='0' XDT_MODELS_URL='http://127.0.0.1:43181/api/model-catalog/catalog' " +
 			"XDT_MODELS_PATH='/tmp/model catalog.json' XDT_DISABLE_MODELS_FETCH='1' ",
 	);
 });
