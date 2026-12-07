@@ -129,8 +129,10 @@ import {
 } from './agentBotLedger.js';
 import { routeAgentBotInput } from './agentBotRoutingHistory.js';
 import { createNativeActivityTurnWaiters } from './agentBotNativeTurn.js';
+import { restoreTaskImageRows } from '../cindy-media/taskImageDelivery.js';
+import { readAgentBotActivityTranscript } from './agentBotActivityTranscript.js';
 import { readAgentBotActivityInbox } from './agentBotActivityInbox.js';
-import type { AgentBotActivityQuery } from '../../shared/agentBotActivities.js';
+import { isAgentBotActivityInputId, type AgentBotActivityQuery } from '../../shared/agentBotActivities.js';
 import { agentBotMergedReplyInstruction, createAgentBotDuplex, waitForAgentBotBarrier, type ActivityProjectSummary } from './agentBotDuplex.js';
 import {
   buildAgentBotActivityTurnEnvelope,
@@ -4847,7 +4849,7 @@ function buddyActivityOwner() {
         clientId, role: 'assistant', content: message, agentMeta: {
           turnCompleted: true, assistantPhase: 'final_answer',
           ...(replyToClientId ? { replyToClientId } : {}),
-          ...(duplexSources ? { buddyParallel: { ...duplexSources, surface: 'agent-duplex' as const, state: 'completed' as const } } : {}),
+          ...(duplexSources ? { buddyParallel: { rootId: duplexSources.rootId, inputIds: duplexSources.inputIds, surface: 'agent-duplex' as const, state: 'completed' as const } } : {}),
         },
       }, { broadcastOwnerScope: scope, beforePublish });
       assertCurrent();
@@ -17443,7 +17445,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         return { id: row.id, role: row.role, text: text.slice(0, 2000) };
       });
     const lane = await ensureBotDmThreadSession({ botId: profile.botId, rootSessionId: review.parentSessionId,
-      rootClientId: review.rootId, activity: true });
+      rootClientId: review.rootId, activity: true },
+      (id, subject, initialTitle) => { void refineCreatedTaskTitle(id, subject, { initialTitle }); });
     if (!lane.ok) throw new Error(lane.message);
     if (lane.created) owner.notify(profile.botId);
     const assertReview = async () => {
@@ -17525,7 +17528,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (session.agentDeviceId || session.remoteHostId || isSessionSharedTaskActive(session.id)
       || !getCurrentDbClientSnapshot() || isAppSessionBoundaryPending()) return;
     const owner = buddyActivityOwner();
-    if (receipt.inputId.startsWith('agent-bot-activity-input:') || receipt.inputId.startsWith('agent-bot-activity-review:')) {
+    if (isAgentBotActivityInputId(receipt.inputId)) {
       return persisted.then(() => {
         owner.assertCurrent();
         nativeActivityTurns.settle(session.id, [receipt.inputId], { outcome, outputId });
@@ -18550,7 +18553,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         await requireBatch();
 
         const lane = await ensureBotDmThreadSession({ botId: start.botId, rootSessionId: sessionId,
-          rootClientId: batch.rootId, activity: true });
+          rootClientId: batch.rootId, activity: true },
+          (id, subject, initialTitle) => { void refineCreatedTaskTitle(id, subject, { initialTitle }); });
         if (!lane.ok) throw new Error(lane.message);
         await requireBatch();
         if (lane.created) owner.notify(start.botId);
@@ -19798,8 +19802,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (isDeviceLinkInvoke()) throwIpcError('PERMISSION_DENIED', 'This activity view is local.');
     assertTrustedAppRendererEvent(event);
     const query = raw as Partial<AgentBotActivityQuery> | null;
+    const before = query?.transcript?.before;
     const validRoot = (id: unknown) => typeof id === 'string' && /^\S{1,256}$/.test(id);
-    if (!query || (query.rootId !== undefined && !validRoot(query.rootId)) ||
+    if (!query || (query.botId !== undefined && !validRoot(query.botId)) || (query.rootId !== undefined && !validRoot(query.rootId)) ||
+      (query.transcript !== undefined && (!query.transcript || typeof query.transcript !== 'object' ||
+        !query.rootId || query.olderThan !== undefined)) ||
+      (before !== undefined && (!before || !Number.isSafeInteger(before.rowid) || before.rowid < 1 ||
+        !Number.isSafeInteger(before.createdAt) || before.createdAt < 0)) ||
       (query.olderThan !== undefined && (!query.olderThan || !validRoot(query.olderThan.rootId)
         || !Number.isSafeInteger(query.olderThan.updatedAt) || query.olderThan.updatedAt < 0))) {
       throwIpcError('INVALID_PARAMS', 'Invalid Agent Bot activity query.');
@@ -19807,11 +19816,36 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const sessionId = requireSessionId(query.sessionId);
     const owner = buddyActivityOwner();
     const original = await readLocalBuddy(owner, sessionId);
-    if (!original.duplex) return [];
+    if (!original.duplex || (query.botId !== undefined && query.botId !== original.botId)) return [];
     const projects = await buddyActivities.listDuplexProjects(sessionId, buddyReceiptPorts(owner), { rootId: query.rootId });
     const rows = await readAgentBotActivityInbox(owner.db, {
       sessionId, rootId: query.rootId, olderThan: query.olderThan,
     }, { botId: original.botId, clearedAt: original.session.clearedAt }, projects, owner.pending);
+    const detail = rows[0];
+    if (detail && query.transcript) {
+      const page = await readAgentBotActivityTranscript(owner.db, {
+        sessionId, rootId: detail.rootId, clearedAt: original.session.clearedAt, before,
+      }, detail.projects.map(project => project.id));
+      owner.assertCurrent();
+      const restored = await restoreTaskImageRows(owner.client, page.rows);
+      owner.assertCurrent();
+      detail.transcript = {
+        next: page.next,
+        companionName: original.name,
+        messages: restored.map(row => {
+          const message = { ...messageToCamel(row), rowid: row.rowid };
+          if (message.role === 'user' && message.content && typeof message.content === 'object' &&
+              'replyQuote' in message.content) {
+            const quote = message.content.replyQuote as { clientId?: string } | null;
+            if (quote?.clientId && page.unavailableQuotes.has(quote.clientId)) {
+              const { replyQuote: _quote, ...visible } = message.content;
+              return { ...message, content: visible };
+            }
+          }
+          return message;
+        }),
+      };
+    }
     const current = await readLocalBuddy(owner, sessionId);
     return current.duplex && current.botId === original.botId && current.session.clearedAt === original.session.clearedAt ? rows : [];
   });

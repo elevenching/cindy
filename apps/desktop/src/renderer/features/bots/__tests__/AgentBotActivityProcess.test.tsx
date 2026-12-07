@@ -18,6 +18,7 @@ const h = vi.hoisted(() => ({
   rows: undefined as AgentBotActivityItem[] | undefined,
   failed: false,
   retry: vi.fn(),
+  loadMore: vi.fn(async () => true),
   openDispatchedTaskTab: vi.fn(async (_sessionId: string) => undefined),
   openWorkbenchTab: vi.fn(async () => true),
   openExternal: vi.fn(async () => ({ success: true })),
@@ -34,7 +35,7 @@ vi.mock('react-i18next', () => ({
 }));
 vi.mock('@/lib/toast', () => ({ toast: { error: h.toastError } }));
 vi.mock('../useAgentBotActivities', () => ({
-  useAgentBotActivities: () => ({ rows: h.rows, failed: h.failed, retry: h.retry }),
+  useAgentBotActivities: () => ({ rows: h.rows, failed: h.failed, retry: h.retry, loadMore: h.loadMore, loadingMore: false }),
 }));
 vi.mock('@/features/right-sidebar/lib/openDispatchedTaskTab', () => ({
   openDispatchedTaskTab: h.openDispatchedTaskTab,
@@ -51,6 +52,9 @@ vi.mock('@/features/cc-agent/SessionRouteOriginGate', () => ({
 vi.mock('@/features/cc-agent/CCAgentSessionView', () => ({
   CCAgentSessionView: ({ sessionIdProp }: { sessionIdProp: string }) => <div data-testid={`lane-${sessionIdProp}`} />,
 }));
+
+vi.mock('@/components/chat/MessageStream', () => ({ MessageStream: () => null }));
+vi.mock('@/lib/makerChatStore', () => ({ mapServerMessages: (messages: unknown[]) => messages }));
 
 const tabState: DmThreadTabState = {
   botId: 'bot-1',
@@ -138,11 +142,16 @@ describe('AgentBotActivityProcess', () => {
       ],
     }];
 
-    const { container } = render(<AgentBotActivityProcess state={tabState} ctx={tabCtx} />);
-    const section = screen.getByLabelText('bots.activity.executionSessions');
+    render(<AgentBotActivityProcess state={tabState} ctx={tabCtx} />);
+    const trigger = screen.getByRole('button', { name: 'bots.activity.executionSessions' });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.getByRole('heading').getAttribute('title')).toBe('Fix query routing');
+    expect(h.patchState).toHaveBeenCalledWith({ title: 'Fix query routing' });
+    fireEvent.click(trigger);
+    const section = screen.getByRole('dialog', { name: 'bots.activity.executionSessions' });
 
     // Non-completed sessions are shown immediately in priority order (waiting -> verifying -> failed).
-    const activeRows = Array.from(container.querySelectorAll('[data-execution-session]'));
+    const activeRows = Array.from(section.querySelectorAll('[data-execution-session]'));
     expect(activeRows.map(el => el.getAttribute('data-execution-session'))).toEqual([
       'wait-query',
       'run-proj',
@@ -210,6 +219,7 @@ describe('AgentBotActivityProcess', () => {
     }];
 
     render(<AgentBotActivityProcess state={tabState} ctx={tabCtx} />);
+    fireEvent.click(screen.getByRole('button', { name: 'bots.activity.executionSessions' }));
     const toggle = screen.getByRole('button', { name: 'bots.activity.completedSessions:1' });
     expect(screen.queryByText('Build feature')).toBeNull();
     fireEvent.click(toggle);

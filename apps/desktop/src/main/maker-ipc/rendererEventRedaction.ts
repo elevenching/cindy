@@ -85,3 +85,18 @@ export function redactEventForRenderer(event: AgentEvent): AgentEvent {
 
   return changed ? ({ ...rendererEvent, data: safeData } as AgentEvent) : rendererEvent;
 }
+
+/** Keep an activity draft private until its canonical publication is committed. */
+export function redactActivityDraftForRenderer(event: AgentEvent): AgentEvent {
+  if (!event.data || typeof event.data !== 'object') return event;
+  if (event.type === 'text' || event.type === 'thinking') {
+    return { ...event, data: { ...event.data, text: '' } };
+  }
+  if (event.type !== 'done') return event;
+  const { result: _result, text: _text, raw, ...data } = event.data as Record<string, unknown>;
+  if (raw && typeof raw === 'object') {
+    const { result: _rawResult, text: _rawText, ...terminal } = raw as Record<string, unknown>;
+    data.raw = terminal;
+  }
+  return { ...event, data };
+}

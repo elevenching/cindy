@@ -11,6 +11,7 @@ import { agentBotAnswerId, readParallelBuddyMeta } from '../../../shared/buddyPa
 import { patchAgentBotTarget, readAgentBotBackground, readAgentBotRoutingTurns, updateAgentBotInput } from '../agentBotLedger.js';
 import { AGENT_BOT_BACKGROUND_BUDGET, buildAgentBotActivityTurnEnvelope } from '../agentBotActivityPolicy.js';
 import { readAgentBotRoute } from '../agentBotDuplex.js';
+import { readAgentBotActivityTranscript } from '../agentBotActivityTranscript.js';
 import { readAgentBotActivityInbox } from '../agentBotActivityInbox.js';
 import { readAgentBotProjectDecision } from '../agentBotProjectReview.js';
 import { createBuddyActivityService, buddyActivityReturnRoute, publishBuddyFollowUpReceipt, listBuddyActivities, noteBuddyActivityInteraction, projectDisplayNameFromPath, resolveBuddyProjectDispatchPlan, resolveBuddyProjectWorktreeBase } from '../buddyActivity.js';
@@ -33,7 +34,7 @@ beforeAll(() => {
   sqlite.exec(`
     CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT, status TEXT, remote_host_id TEXT, agent_device_id TEXT, title TEXT, cleared_at INTEGER, list_preview TEXT, list_preview_role TEXT);
     CREATE TABLE messages (id TEXT PRIMARY KEY, session_id TEXT, client_id TEXT, role TEXT,
-      content TEXT, agent_meta TEXT, tool_use_id TEXT, created_at INTEGER, rewind_at INTEGER, UNIQUE(session_id, client_id));
+      content TEXT, agent_meta TEXT, tool_use_id TEXT, agent_kind TEXT, created_at INTEGER, rewind_at INTEGER, UNIQUE(session_id, client_id));
     CREATE TABLE bot_profiles (id TEXT PRIMARY KEY, canonical_session_id TEXT, status TEXT);
     CREATE TABLE bot_session_links (session_id TEXT PRIMARY KEY, bot_id TEXT, role TEXT, archived_at INTEGER, route_key TEXT);
     CREATE TABLE orca_teams (id TEXT PRIMARY KEY, lead_session_id TEXT, status TEXT, created_at INTEGER, completed_at INTEGER);
@@ -1192,4 +1193,55 @@ it('preserves quoted and cross-activity text and replaces the oldest originals u
   expect(over).toContain('Recent full text');
   expect(over).toContain(original);
   expect(over.length).toBeLessThan(AGENT_BOT_BACKGROUND_BUDGET);
+});
+
+
+// The real host reader sees the same durable rows as the canonical chat. Use
+// overlapping IDs and a single timestamp to exercise owner scope and pagination.
+it('pages bound owner turns and sealed publications without recovering lane drafts', async () => {
+  const write = sqlite.prepare(`INSERT INTO messages (id, session_id, client_id, role, content, agent_meta, created_at, rewind_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
+  const put = (id: string, role: string, body: unknown, meta: object, session = 'lead', at = 12, rewind = null) =>
+    write.run(session + ':' + id, session, id, role, JSON.stringify(body), JSON.stringify(meta), at, rewind);
+  const binding = (rootId: string, fields: object = {}) =>
+    ({ rootId, state: 'completed', surface: 'agent-duplex', ...fields });
+  const user = (root: string) => ({ buddyParallel: binding(root) });
+  const reply = (root: string, source: string, inputIds: string[] = [source]) =>
+    ({ buddyParallel: binding(root, { inputIds }), replyToClientId: source, turnCompleted: true });
+  const files = { text: '', images: [{ url: 'cindy-media://picture' }], files: [{ name: 'brief.pdf', path: '/fixtures/brief.pdf' }] };
+  const structured = '{"action":"publish","text":"user requested JSON","coverage":[]}';
+  put('a', 'user', files, user('a'));
+  put('b', 'user', { text: 'A separate activity' }, user('b'));
+  put('multi', 'user', { text: 'One original', replyQuote: { clientId: 'b', role: 'user', excerpt: 'A separate activity' } }, {
+    buddyParallel: binding('a', { targets: [{ rootId: 'a', state: 'completed' }, { rootId: 'b', state: 'completed' }] }),
+  });
+  put('quote-detached', 'user', { text: 'Independent reply', replyQuote: { clientId: 'a' } }, user('quote-detached'));
+  put('first-answer', 'assistant', structured, reply('a', 'a'));
+  put('answer-a', 'assistant', '```cindy-ui\n{"version":1,"seq":1}\n```', reply('a', 'multi'));
+  put('answer-b', 'assistant', 'Reply for B', reply('b', 'multi'));
+  put('buddy-parallel-progress:p:1', 'assistant', 'Approved public status', { turnCompleted: true, replyToClientId: 'multi' });
+  put('bad-batch', 'assistant', 'Wrong source in batch', reply('a', 'a', ['a', 'b']));
+  put('private', 'assistant', structured, { ...reply('a', 'a'), botPrivateReply: true });
+  put('unconfirmed', 'assistant', structured, { ...reply('a', 'a'), turnCompleted: false });
+  put('raw-review', 'assistant', structured, reply('a', 'a'), 'activity-lane');
+  put('other-account', 'assistant', 'Unrelated', reply('a', 'a'), 'other');
+  put('cleared', 'assistant', 'Cleared', reply('a', 'a'), 'lead', 3);
+  for (let index = 0; index < 40; index += 1) put('older-order-' + index, 'user', { text: 'Follow-up ' + index }, user('a'));
+  const read = (rootId: string, before?: { createdAt: number; rowid: number }) =>
+    readAgentBotActivityTranscript(db, { sessionId: 'lead', rootId, clearedAt: 4, before }, rootId === 'a' ? ['p'] : []);
+  const newest = await read('a');
+  expect(newest.rows.map(row => row.clientId)).toEqual(Array.from({ length: 40 }, (_, index) => 'older-order-' + index));
+  const earlier = await read('a', newest.next!);
+  expect(earlier.rows.map(row => row.clientId)).toEqual(['a', 'multi', 'first-answer', 'answer-a', 'buddy-parallel-progress:p:1']);
+  expect(JSON.parse(earlier.rows[0]!.content)).toEqual(files);
+  expect(JSON.parse(earlier.rows[2]!.content)).toBe(structured);
+  expect(earlier.unavailableQuotes.size).toBe(0);
+  expect(earlier.next).toBeNull();
+  expect((await read('b')).rows.map(row => row.clientId)).toEqual(['b', 'multi', 'answer-b']);
+  expect((await read('quote-detached')).rows.map(row => row.clientId)).toEqual(['quote-detached']);
+  sqlite.prepare("UPDATE messages SET rewind_at = 42 WHERE id = 'lead:b'").run();
+  expect((await read('a', newest.next!)).unavailableQuotes).toEqual(new Set(['b']));
+  expect((await read('b')).rows).toEqual([]);
+  sqlite.prepare("UPDATE messages SET rewind_at = 43 WHERE id = 'lead:a'").run();
+  expect((await read('a')).rows).toEqual([]);
 });

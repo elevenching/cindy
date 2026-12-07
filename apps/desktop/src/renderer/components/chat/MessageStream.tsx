@@ -1,3 +1,4 @@
+import { useBotChatQuote } from '@/features/bots/botChatQuoteContext';
 import { appendPendingQueueItems } from './pendingQueueItems';
 import { AttachmentCollectionContext, type AttachmentCollectionItem } from './AttachmentCollection';
 import { isSharedTaskPeer } from '@cindy/device-link';
@@ -72,7 +73,6 @@ import { isCindyMakeCompletionMessage, isCindyMakePreparationMessage } from '@/l
 import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { createPortal, flushSync } from 'react-dom';
 import { GitFork } from 'lucide-react';
-import { isAgentBotActivityInternalInput } from '../../../shared/agentBotActivities';
 import { AgentBotActivityReceipt } from '@/features/bots/AgentBotActivityWorkspace';
 import { SelectionQuoteButton } from './SelectionQuoteButton';
 import { copyChatSelection } from './chatSelectionClipboard';
@@ -3648,7 +3648,7 @@ export function MessageStream({
 }: MessageStreamProps) {
   const { i18n, t } = useTranslation();
   const pluginUi = usePluginUiMessageCandidates(sessionId);
-  const historyView = sessionId ? getRemoteHistoryView(sessionId) : undefined;
+  const historyView = sessionId && !agentBotActivityProcess ? getRemoteHistoryView(sessionId) : undefined;
   const fullHistorySnapshot = useSyncExternalStore(
     historyView?.subscribe ?? NOOP_HISTORY_VIEW_SUBSCRIBE,
     historyView?.getSnapshot ?? NOOP_HISTORY_VIEW_SNAPSHOT,
@@ -4046,9 +4046,7 @@ export function MessageStream({
   ]);
   const ungroupedRenderItems = useMemo(() => agentBotTimeline
     ? projectedRenderItems.filter(item => item.type === 'message' && isAgentBotTimelineMessage(item.message))
-    : agentBotActivityProcess
-      ? projectedRenderItems.filter(item => item.type !== 'message' || !isAgentBotActivityInternalInput(item.message))
-      : projectedRenderItems, [agentBotActivityProcess, agentBotTimeline, projectedRenderItems]);
+    : projectedRenderItems, [agentBotTimeline, projectedRenderItems]);
   if (hasOutline) readingTailRef.current = outlineReadingTail;
   const assistantsWithFollowingUserBoundary = useMemo(
     () => collectAssistantsWithFollowingUserBoundary(visibleMetadataMessages),
@@ -8231,6 +8229,7 @@ const MessageItem = memo(function MessageItem({
   askUserSourceTarget?: AskQuestionContextTarget | null;
   onJumpToMessage?: (clientId: string) => void;
 }) {
+  const messageSessionId = useBotChatQuote(sessionId)?.messageSessionId;
   // silent-stop 自动续跑行(isSyntheticTrigger + systemCardType):渲染成
   // 「已自动继续」分隔线,必须在 synthetic early-return 之前检查,否则分隔线被吞。
   if (message.role === 'user' && message.systemCardType === 'input-handoff') {
@@ -8276,7 +8275,7 @@ const MessageItem = memo(function MessageItem({
             images={message.images}
             files={message.files}
             createdAt={message.createdAt}
-            sessionId={sessionId}
+            sessionId={messageSessionId ?? sessionId}
             agentKind={agentKind}
             remoteHostId={remoteHostId}
             messageClientId={message.clientId}
@@ -8294,7 +8293,7 @@ const MessageItem = memo(function MessageItem({
             goalBadge={message.goalBadge}
             blockedByGhost={message.blockedByGhost}
             inputNotice={message.inputNotice}
-            simplifiedBotConversation={simplifiedBotConversation}
+            simplifiedBotConversation={simplifiedBotConversation || Boolean(messageSessionId)}
             pendingIndicator={message.buddyParallel?.surface === 'agent-duplex' &&
               <AgentBotActivityReceipt />}
             replyQuote={message.replyQuote}
@@ -8354,7 +8353,7 @@ const MessageItem = memo(function MessageItem({
             pluginUi={pluginUi}
             workingDir={workingDir}
             localFileRefs={localFileRefs}
-            currentSessionId={sessionId}
+            currentSessionId={messageSessionId ?? sessionId}
             currentSessionTitle={sessionTitle}
             content={message.content}
             isStreaming={message.isStreaming}
@@ -8381,7 +8380,7 @@ const MessageItem = memo(function MessageItem({
             modelMismatch={message.modelMismatch}
             failedSamplingAttempt={message.failedSamplingAttempt}
             ghostReplyPending={message.ghostReplyPending}
-            simplifiedBotConversation={simplifiedBotConversation}
+            simplifiedBotConversation={simplifiedBotConversation || Boolean(messageSessionId)}
             botLearning={message.botLearning}
             botStarterOptions={message.botStarterOptions}
             starterOptionsLocked={starterOptionsLocked}

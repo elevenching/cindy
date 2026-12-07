@@ -1,5 +1,12 @@
-import { useEffect, useState } from 'react';
-import { ChevronRight, ExternalLink } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { ChevronRight, ExternalLink, ListTree } from 'lucide-react';
+import { MessageStream } from '@/components/chat/MessageStream';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { sessionComposerDraftKey } from '@/lib/sessionComposerDraftKey';
+import { setPendingBotReplyQuote } from './botDmQuote';
+import { mapServerMessages } from '@/lib/makerChatStore';
+import { requestChatTaskFocus } from '@/features/right-sidebar/plugins/background-tasks/chatTaskFocusIntent';
+import { BotChatQuoteProvider, type BotChatQuoteValue } from './botChatQuoteContext';
 import { useTranslation } from 'react-i18next';
 import { openWorkbenchTab } from '@/cindy-brain/workbenchTaskNavigation';
 import { CCAgentSessionView } from '@/features/cc-agent/CCAgentSessionView';
@@ -50,13 +57,40 @@ function executionProjectLabel(project: BuddyActivityView): string | null {
 export function AgentBotActivityProcess({ state, ctx, active = true, shellVisible = true }: TabKindBodyProps<DmThreadTabState>) {
   const { t } = useTranslation();
   const visible = active && shellVisible;
-  const { rows, failed, retry } = useAgentBotActivities(state.botId, state.rootSessionId, state.rootClientId, visible);
-  const [completedExpanded, setCompletedExpanded] = useState(false);
+  const { rows, failed, retry, loadMore, loadingMore } = useAgentBotActivities(
+    state.botId, state.rootSessionId, state.rootClientId, visible, true,
+  );
+  const [expandedRoot, setExpandedRoot] = useState<string>();
+  const [sessionsOpenRoot, setSessionsOpenRoot] = useState<string>();
   const activity = rows?.[0];
   const title = formatTopicTabTitle(activity?.title);
+  const completedExpanded = expandedRoot !== undefined && expandedRoot === activity?.rootId;
+  const conversation = useMemo(() => mapServerMessages(activity?.transcript?.messages ?? []), [activity?.transcript?.messages]);
+  const quoteContext = useMemo<BotChatQuoteValue>(() => {
+    const messages = new Map(conversation.map(message => [message.clientId, message]));
+    return {
+      sessionId: activity?.sessionId ?? state.rootSessionId,
+      messageSessionId: state.rootSessionId,
+      names: { owner: t('bots.dmThread.you'), companion: activity?.transcript?.companionName ?? '' },
+      getMessage: id => messages.get(id),
+      showReplyTargets: true,
+      isFirstReplyFor: (id, target) => conversation.findLast(row => row.replyToClientId === target)?.clientId === id,
+      quote: quote => {
+        if (!activity?.canSupplement) return;
+        setPendingBotReplyQuote(sessionComposerDraftKey(state.rootSessionId, null),
+          { ...quote, activityRootId: activity.rootId });
+        setAgentBotActivityTarget(state.rootSessionId, activity.rootId, activity.title || t('bots.activity.title'));
+      },
+      locate: id => requestChatTaskFocus(state.rootSessionId, id),
+    };
+  }, [activity, conversation, state.rootSessionId, t]);
   useEffect(() => {
-    if (visible && !state.title && title) ctx.patchState({ title });
+    if (visible && title && title !== state.title) ctx.patchState({ title });
   }, [ctx, state.title, title, visible]);
+  useEffect(() => {
+    setSessionsOpenRoot(undefined);
+    setExpandedRoot(undefined);
+  }, [state.rootClientId, state.rootSessionId, visible]);
   if (!visible) return null;
   if (!activity) return <div className="px-4 py-3 text-13 text-[var(--text-secondary)]" role="status">
     {t(failed ? 'bots.activity.loadFailed' : rows ? 'bots.dmThread.rootUnavailable' : 'bots.activity.loading')}
@@ -136,34 +170,31 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
   };
 
   return <div className="flex h-full min-h-0 flex-col" data-agent-activity-process={activity.rootId}>
-    <div className="shrink-0 border-b border-[var(--border-default)] px-4 py-2">
-      <div className="flex flex-wrap items-start justify-between gap-x-2 gap-y-1">
-        <div className="min-w-0 flex-1">
-          <p className="truncate text-13 font-medium" title={activity.title}>{activity.title || t('bots.activity.title')}</p>
-          <p className="text-12 text-[var(--text-secondary)]">{t(`bots.activity.phase.${agentBotActivityPhase[activity.state]}`)}</p>
-        </div>
-        {activity.canSupplement && (
-          <button type="button"
-            className="min-h-7 rounded-lg px-2 text-12 text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
-            onClick={() => setAgentBotActivityTarget(state.rootSessionId, activity.rootId, activity.title || t('bots.activity.title'))}>
-            {t('bots.duplex.supplementHere')}
+    <div className="grid h-10 shrink-0 grid-cols-[minmax(0,1fr)_minmax(0,2fr)_minmax(0,1fr)] items-center border-b border-[var(--border-default)] px-2">
+      <p role="status" className="min-w-0 truncate px-1 text-12 text-[var(--text-secondary)]">
+        {t(`bots.activity.phase.${agentBotActivityPhase[activity.state]}`)}
+      </p>
+      <h2 className="min-w-0 truncate text-center text-13 font-medium" title={activity.title || t('bots.activity.title')}>
+        {activity.title || t('bots.activity.title')}
+      </h2>
+      {activity.projects.length > 0 && <Popover open={sessionsOpenRoot === activity.rootId}
+        onOpenChange={open => setSessionsOpenRoot(open ? activity.rootId : undefined)}>
+        <PopoverTrigger asChild>
+          <button type="button" aria-label={t('bots.activity.executionSessions')} title={t('bots.activity.executionSessions')}
+            className="grid size-8 place-items-center justify-self-end rounded-lg text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]">
+            <ListTree size={16} aria-hidden />
           </button>
-        )}
-      </div>
-      {activity.projects.length > 0 && (
-        <section className="mt-2.5 border-t border-[var(--border-default)] pt-2" aria-label={t('bots.activity.executionSessions')}>
-          <div className="flex items-center gap-1.5">
-            <h3 className="text-12 font-medium text-[var(--text-secondary)]">{t('bots.activity.executionSessions')}</h3>
-            <span className="tabular-nums text-11 text-[var(--text-tertiary)]">{activity.projects.length}</span>
-          </div>
-          <div className="mt-1.5 flex max-h-56 flex-col gap-1 overflow-y-auto">
+        </PopoverTrigger>
+        <PopoverContent align="end" aria-label={t('bots.activity.executionSessions')}
+          className="w-[min(23rem,var(--radix-popover-content-available-width))] border-[var(--border-default)] p-2">
+          <div className="flex max-h-[min(24rem,calc(var(--radix-popover-content-available-height)-1rem))] flex-col gap-1 overflow-y-auto">
             {activeSessions.map(renderExecutionRow)}
             {completedSessions.length > 0 && (
               <>
                 <button
                   type="button"
                   aria-expanded={completedExpanded}
-                  onClick={() => setCompletedExpanded(previous => !previous)}
+                  onClick={() => setExpandedRoot(completedExpanded ? undefined : activity.rootId)}
                   className="flex min-h-7 w-full items-center gap-1.5 rounded-lg px-2 text-left text-12 text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
                 >
                   <ChevronRight
@@ -177,15 +208,34 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
               </>
             )}
           </div>
-        </section>
+        </PopoverContent>
+      </Popover>}
+    </div>
+    <div className="min-h-0 flex-1">
+      {activity.sessionId ? (
+        <SessionRouteOriginGate sessionId={activity.sessionId} ownsWindowRoute={false} explicitDeviceId="local">
+          <CCAgentSessionView key={activity.sessionId} sessionIdProp={activity.sessionId} compact compactToolbar
+            activityProcess hideRuntimeControls disableAutofocus navigationMode="sidebar-embedded"
+            activityTranscript={{ messages: conversation, quoteContext, hasMore: Boolean(activity.transcript?.next),
+              loadingMore, loadMore }}
+            sidebarTargetSessionId={state.rootSessionId} searchJumpProp={null} />
+        </SessionRouteOriginGate>
+      ) : (
+        <BotChatQuoteProvider value={quoteContext}>
+          <MessageStream key={activity.rootId} sessionId={state.rootSessionId}
+            ownerDeviceId={null} workingDir="" messages={conversation} historyLoaded
+            readOnly agentBotTimeline showLiveWorkPreview={false} hasMoreMessages={Boolean(activity.transcript?.next)}
+            isLoadingMore={loadingMore} onLoadMore={loadMore} />
+        </BotChatQuoteProvider>
       )}
     </div>
-    {activity.sessionId && <div className="min-h-0 flex-1">
-      <SessionRouteOriginGate sessionId={activity.sessionId} ownsWindowRoute={false} explicitDeviceId="local">
-        <CCAgentSessionView key={activity.sessionId} sessionIdProp={activity.sessionId} compact compactToolbar
-          activityProcess hideRuntimeControls disableAutofocus navigationMode="sidebar-embedded"
-          sidebarTargetSessionId={state.rootSessionId} searchJumpProp={null} />
-      </SessionRouteOriginGate>
+    {(activity.canSupplement || failed) && <div className="flex shrink-0 items-center gap-2 border-t border-[var(--border-default)] px-2 py-1">
+      {activity.canSupplement && <button type="button"
+        className="min-h-8 rounded-lg px-2 text-12 text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+        onClick={() => setAgentBotActivityTarget(state.rootSessionId, activity.rootId, activity.title || t('bots.activity.title'))}>
+        {t('bots.duplex.supplementHere')}
+      </button>}
+      {failed && <button type="button" className="underline" onClick={retry}>{t('bots.activity.retry')}</button>}
     </div>}
   </div>;
 }

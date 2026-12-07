@@ -1,3 +1,5 @@
+import { redactActivityDraftForRenderer } from './rendererEventRedaction.js';
+import { isAgentBotActivityInputId } from '../../shared/agentBotActivities.js';
 import { beginCompanyTurn } from '../usage/companyTokenFacts.js';
 import { NATIVE_HISTORY_CHECKPOINT } from '../remote-agent/nativeHistoryTransfer.js';
 import { NATIVE_SUBSCRIPTION_ACCOUNT } from '@cindy/maker-core';
@@ -228,8 +230,7 @@ export function prepareSessionEvent(
     || (provenance?.senderSessionId && (reportInputId === 'buddy-activity:dispatch:' + session.id
       || reportInputId.startsWith('buddy-activity:continue:')
       || reportInputId.startsWith('buddy-activity:follow-up:')
-      || reportInputId.startsWith('agent-bot-activity-input:')
-      || reportInputId.startsWith('agent-bot-activity-review:')))
+      || isAgentBotActivityInputId(reportInputId)))
   ) ? { inputId: reportInputId, senderSessionId: provenance?.senderSessionId, coordination: provenance?.botTaskCoordination,
     ...(provenance?.botTaskCoordination && reportInputId === activeInputId && event.sessionTurnGeneration !== undefined
       ? { checkpointRun: `${session.instanceId}:${event.sessionTurnGeneration}` } : {}) } : undefined;
@@ -237,6 +238,8 @@ export function prepareSessionEvent(
   // retries keep the original group execution; human steering owns its own input.
   const groupLaneInputClientId = activeInputId && provenance?.clientId === activeInputId && provenance.autoResume
     ? provenance.retrySourceClientId ?? activeInputId : activeInputId ?? null;
+  const activityLaneDraft = isAgentBotActivityInputId(groupLaneInputClientId)
+    || isAgentBotActivityInputId(reportInputId);
   // The host's accepted input owns provenance across all three SDKs. Explicit
   // false restores normal replies when the user steers a private message turn.
   let attributedEvent = activeInputId
@@ -248,7 +251,8 @@ export function prepareSessionEvent(
           // must not change that request's authority. Errors/recovery still reach the owner.
           // The accepted activity checkpoint is a quiet review turn. Errors and interactions
           // still use the regular path, and a human steering the turn restores visibility.
-          botPrivateReply: (taskCoordination && isBuddyActivityCheckpoint(groupLaneInputClientId)
+          botPrivateReply: (activityLaneDraft && event.type !== 'error' && !event.runtimeRecovery)
+            || (taskCoordination && isBuddyActivityCheckpoint(groupLaneInputClientId)
               && event.type !== 'error' && !event.runtimeRecovery)
             || isBotGroupClientId(activeInputId)
             || (!!groupLaneInputClientId?.startsWith('bot-dm:') && event.type !== 'error' && !event.runtimeRecovery),
@@ -306,7 +310,9 @@ export function prepareSessionEvent(
   if (isFinalNonErrorDoneForSilence) {
     attributedEvent = stampTurnCompletionPolicy(deps.turnNotificationRegistry, session.id, attributedEvent, event);
   }
-  const broadcastEvent = deps.redactEventForRenderer(attributedEvent);
+  // The original event still feeds native turn persistence and completion.
+  const rendererEvent = deps.redactEventForRenderer(attributedEvent);
+  const broadcastEvent = activityLaneDraft ? redactActivityDraftForRenderer(rendererEvent) : rendererEvent;
   if (event.type === 'done' && broadcastEvent.data && typeof broadcastEvent.data === 'object'
     && NATIVE_HISTORY_CHECKPOINT in broadcastEvent.data) {
     const { [NATIVE_HISTORY_CHECKPOINT]: _checkpoint, ...data } = broadcastEvent.data as Record<string, unknown>;

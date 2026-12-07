@@ -394,7 +394,7 @@ import {
 } from '@/features/right-sidebar/plugins/background-tasks/chatTaskFocusIntent';
 import { BotChatQuoteProvider, type BotChatQuoteValue } from '@/features/bots/botChatQuoteContext';
 import { BotChatQuoteComposerPreview } from '@/features/bots/BotChatQuoteViews';
-import { isAgentBotActivityInternalInput } from '../../../shared/agentBotActivities';
+import { mergeAgentBotActivityMessages } from '@/features/bots/agentBotActivityMessages';
 import { AgentBotActivityComposerTarget } from '@/features/bots/AgentBotActivityWorkspace';
 import { clearAgentBotActivityTarget, readAgentBotActivityTarget, useAgentBotActivityTarget } from '@/features/bots/agentBotActivityTarget';
 import { clearSentBotReplyQuote, getPendingBotReplyQuote, quotedBotActivityRoot, setPendingBotReplyQuote, usePendingBotReplyQuote } from '@/features/bots/botDmQuote';
@@ -684,6 +684,13 @@ interface CCAgentSessionViewProps {
   hideRuntimeControls?: boolean;
   /** Activity panels display the task and its native decisions without a second entry for instructions. */
   activityProcess?: boolean;
+  activityTranscript?: {
+    messages: ChatMessage[];
+    quoteContext: BotChatQuoteValue;
+    hasMore: boolean;
+    loadingMore: boolean;
+    loadMore(): Promise<boolean>;
+  };
   /**
    * 在非 ownsRoute 实例中也显示右栏开关按钮(Windows)。
    * 由 OrcaSplitView 传给 lead 实例,解决协同模式下 ownsRoute=false 导致
@@ -985,6 +992,7 @@ export function createWritableDirRemovalQueue() {
 const EMPTY_STRING_ARRAY: string[] = [];
 
 type SessionMessageStreamProps = React.ComponentProps<typeof MessageStream> & {
+  activityMessages?: ChatMessage[];
   liveSessionId?: string;
   liveChatRealtime?: boolean;
   sideChatCreatedAt?: string;
@@ -1022,6 +1030,7 @@ function computeSideChatVisibleMessages(
 
 function SessionMessageStream({
   liveSessionId,
+  activityMessages,
   liveChatRealtime = true,
   sideChatCreatedAt,
   firstMessagePreview,
@@ -1043,9 +1052,11 @@ function SessionMessageStream({
       deferredCreationOptimisticMessage,
       pendingQueueLength,
     );
-    return visibleVoiceCallMessages(sideVisible, restProps.activeVoiceCallId ?? null);
+    const visible = visibleVoiceCallMessages(sideVisible, restProps.activeVoiceCallId ?? null);
+    return activityMessages ? mergeAgentBotActivityMessages(activityMessages, visible) : visible;
   }, [
     liveSessionId,
+    activityMessages,
     fallbackMessages,
     rawMessages,
     sideChatCreatedAt,
@@ -1147,6 +1158,7 @@ function CCAgentSessionContent({
   orcaMode,
   compactToolbar = false,
   activityProcess = false,
+  activityTranscript,
   showEmbeddedGitContext = false,
   hideRuntimeControls = false,
   showRsbToggle = false,
@@ -7110,12 +7122,12 @@ function CCAgentSessionContent({
   const timelineMessages = useMemo(
     () => {
       const visible = visibleVoiceCallMessages(sideChatMessages, activeVoiceCallId);
-      if (activityProcess) return visible.filter(message => !isAgentBotActivityInternalInput(message));
+      if (activityProcess) return mergeAgentBotActivityMessages(activityTranscript?.messages ?? [], visible);
       return duplexBot ? visible.filter(message => message.role === 'user'
         ? !message.content.startsWith('[UI_ACTION_TRIGGER]')
         : message.role === 'assistant' && !message.botPrivateReply && message.turnCompleted === true) : visible;
     },
-    [sideChatMessages, activeVoiceCallId, duplexBot, activityProcess],
+    [sideChatMessages, activeVoiceCallId, duplexBot, activityProcess, activityTranscript?.messages],
   );
   // 伙伴私聊的引用回复与「回复对应的消息」(cindy-bots-runtime.md):气泡经稳定读取函数找原消息，
   // 流式输出不会让每个气泡跟着重渲染。
@@ -7516,11 +7528,19 @@ function CCAgentSessionContent({
   );
   const providersContextValue = useMemo(() => ({ providers }), [providers]);
   const pendingMcpSetup = useMcpSetupRequest(sessionId ?? null, !remoteDeviceId && !readOnly);
+  const loadEarlierActivity = useCallback(async (automatic?: boolean) => {
+    const [laneLoaded, transcriptLoaded] = await Promise.all([
+      hasMoreMessages ? loadOlderMessages(automatic) : false,
+      activityTranscript?.hasMore ? activityTranscript.loadMore() : false,
+    ]);
+    return laneLoaded || transcriptLoaded;
+  }, [activityTranscript, hasMoreMessages, loadOlderMessages]);
   const messageStreamEl = (
-    <BotChatQuoteProvider value={botChatQuote}>
+    <BotChatQuoteProvider value={activityTranscript?.quoteContext ?? botChatQuote}>
     <MessageReadAloudContext.Provider value={messageReadAloud.value}>
     <SessionMessageStream
       liveSessionId={confirmedSessionId}
+      activityMessages={activityTranscript?.messages}
       liveChatRealtime={chatRealtime}
       sideChatCreatedAt={sideChatCreatedAt}
       firstMessagePreview={firstMessagePreview}
@@ -7575,7 +7595,7 @@ function CCAgentSessionContent({
       showBuddyDispatch={!duplexBot && Boolean(botChatIdentity?.canonicalChat && !remoteDeviceId && !session?.remoteHostId && !session?.agentDeviceId)}
       agentBotTimeline={Boolean(duplexBot)}
       agentBotActivityProcess={activityProcess}
-      showLiveWorkPreview={!duplexBot && Boolean(activityProcess || botChatIdentity || sideChatCreatedAt || session?.source === 'cindy-make')}
+      showLiveWorkPreview={!activityProcess && !duplexBot && Boolean(botChatIdentity || sideChatCreatedAt || session?.source === 'cindy-make')}
       botUnreadBoundaryAt={botChatIdentity ? botUnreadBoundaryAt : null}
       onBotReadThrough={viewVisible ? onBotReadThrough : undefined}
       messages={timelineMessages}
@@ -7589,16 +7609,16 @@ function CCAgentSessionContent({
       cindyMakeSessionId={session?.source === 'cindy-make' ? sessionId : undefined}
       cindyMakeCompletionInComposer={session?.source === 'cindy-make' && (remoteMakeCards.supported || (!remoteDeviceId && !readOnly && typeof window.electronAPI.cindyMakeTest === 'function'))}
       historyLoaded={historyLoaded || !!firstMessagePreview || awaitingSessionCreation || creationFailed}
-      historyReadSource={historyReadSource}
+      historyReadSource={activityProcess ? 'raw' : historyReadSource}
       historyCleared={Boolean(session?.clearedAt)}
       taskUpdates={taskUpdates}
       subagentRunStatuses={subagentRunStatuses}
       isSessionStreaming={!duplexBot && (isStreaming || pluginEngineBackgroundWork)}
       continuationTurnClientId={continuationTurnClientId}
       continuationInFlightProjectionCapability={continuationInFlightProjectionCapability}
-      onLoadMore={loadOlderMessages}
-      isLoadingMore={isLoadingMore}
-      hasMoreMessages={hasMoreMessages}
+      onLoadMore={activityTranscript ? loadEarlierActivity : loadOlderMessages}
+      isLoadingMore={isLoadingMore || activityTranscript?.loadingMore}
+      hasMoreMessages={hasMoreMessages || activityTranscript?.hasMore}
       historyWindowHasIsland={historyWindowHasIsland}
       bottomPadding={16}
       bottomCenterClearanceOffset={bottomCenterClearanceOffset != null && bottomCenterClearanceOffset > overlayHeight
@@ -8000,7 +8020,7 @@ function CCAgentSessionContent({
                     backgroundBash.stopping ||
                     remoteBackground.stopping
                   }
-                  suppressContent={Boolean(pendingPlanReview) || errorReason === 'unexecuted-tool-markup'}
+                  suppressContent={activityProcess || Boolean(pendingPlanReview) || errorReason === 'unexecuted-tool-markup'}
                   viewVisible={viewVisible}
                   onStopBackgroundTasks={() => {
                     if (remoteDeviceId) void remoteBackground.stopAll();
@@ -8296,7 +8316,7 @@ function CCAgentSessionContent({
                     </>
                   ) : remoteMakeCards.handlesSession ? <SessionResourceCards state={remoteMakeCards} /> : undefined}
                   // Picking 「回复」 brings the caret here, ready to type the reply.
-                  shortcutFocusKey={viewVisible && paneFocused ? shortcutFocusKey : undefined}
+                  shortcutFocusKey={viewVisible ? activityTarget?.focusKey ?? (paneFocused ? shortcutFocusKey : undefined) : undefined}
                   focusRequest={activityTarget ?? pendingReplyQuote}
                   showBuddyNewHint={botChatIdentity?.canonicalChat === true}
                   buddy={botChatIdentity ?? undefined}
