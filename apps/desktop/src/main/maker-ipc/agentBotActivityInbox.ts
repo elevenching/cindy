@@ -4,6 +4,7 @@ import type { AgentBotActivityItem, AgentBotActivityQuery } from '../../shared/a
 import type { BuddyActivityView } from '../../shared/buddyActivity.js';
 import type { DbClient } from '../localDb/client/DbClient.js';
 import { botSessionLinks, messages, sessions } from '../localDb/schema.js';
+import { agentBotAttachmentSummary } from './agentBotAttachments.js';
 import { extractPlainText } from './agentHandoff.js';
 
 export async function readAgentBotActivityInbox(
@@ -64,7 +65,7 @@ export async function readAgentBotActivityInbox(
         : row.running || related.some(project => project.phase !== 'completed' && project.phase !== 'failed') ? 'running'
         : row.paused > row.settled && row.paused >= row.failed ? 'waiting'
         : row.failed > row.settled || related.some(project => project.phase === 'failed') ? 'failed' : 'completed';
-    return { rootId: row.root, title: lane?.title ?? extractPlainText(source?.content).replace(/\s+/g, ' ').trim().slice(0, 100),
+    return { rootId: row.root, title: lane?.title ?? (extractPlainText(source?.content) || agentBotAttachmentSummary(source?.content)).replace(/\s+/g, ' ').trim().slice(0, 100),
       sessionId: lane?.id ?? null, updatedAt: row.updatedAt, state,
       canSupplement: source?.root === row.root, projects: related };
   });

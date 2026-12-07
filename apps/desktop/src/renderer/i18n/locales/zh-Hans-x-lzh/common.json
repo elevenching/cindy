@@ -13204,7 +13204,6 @@
       "received": "已收",
       "processing": "处理中",
       "sendFailed": "未能传讯，请再试。",
-      "textOnly": "此对话可传文字。",
       "active": "{{count}} 事进行中",
       "projectAccepted": "项目任务已受。",
       "projectSupplementAccepted": "补令已付原任务。",

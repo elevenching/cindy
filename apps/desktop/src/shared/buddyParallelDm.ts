@@ -1,8 +1,17 @@
+import type { AgentInputSerializedFile } from './agentInputQueue.js';
+
 export interface ParallelBuddyInput {
   clientId: string;
   text: string;
   replyToClientId?: string;
   activityRootId?: string;
+  /** Persisted attachment names are sufficient for the zero-tool discriminator. */
+  attachmentNames?: string[];
+}
+
+/** Local Desktop IPC payload. The discriminator never receives local paths or media bytes. */
+export interface ParallelBuddySend extends ParallelBuddyInput {
+  files?: AgentInputSerializedFile[];
 }
 
 export interface ParallelBuddyMeta {

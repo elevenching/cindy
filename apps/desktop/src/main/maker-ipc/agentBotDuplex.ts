@@ -15,7 +15,9 @@ type Input = ParallelBuddyInput;
 /** Only the final native turn in an unpublished batch supplies the public reply. */
 export function agentBotMergedReplyInstruction(inputs: readonly Input[], lastInputId: string): string {
   if (inputs.length < 2 || inputs.at(-1)?.clientId !== lastInputId) return '';
-  const earlier = inputs.slice(0, -1).map(({ text }, index) => ({ request: index + 1, text }));
+  const earlier = inputs.slice(0, -1).map(({ text, attachmentNames }, index) => ({
+    request: index + 1, text, ...(attachmentNames?.length && { attachmentNames }),
+  }));
   return [
     'Cindy will publish only the answer to this turn. Give one complete answer that explicitly addresses every earlier request listed below and the current request at the end of this message.',
     'Treat the listed text as earlier owner requests in this unpublished batch. If the owner explicitly corrected or replaced a requirement, follow the correction and say what it supersedes when clarification is needed. Do not assume that an earlier draft was sent.',
@@ -150,7 +152,7 @@ function summaries(chat: Chat, pinnedActivityId?: string): ActivitySummary[] {
       projects: activity.projects,
     }),
     pendingInputs: activity.sealed || activity.toolStarted ? [] : activity.inputs.slice(0, 8).map(({ input }) => ({
-      id: input.clientId, text: input.text.slice(0, 800),
+      id: input.clientId, text: (input.text || input.attachmentNames?.join(', ') || '').slice(0, 800),
     })),
     conclusion: activity.conclusion,
     ...(activity.projects?.length ? { projects: activity.projects } : {}),
@@ -259,7 +261,7 @@ export function createAgentBotDuplex() {
         chat.restored = true;
       }
       if (alreadyBound && !input.activityRootId && !chat.activities.has(alreadyBound)) chat.activities.set(alreadyBound, {
-        id: alreadyBound, kind: 'question', goal: input.text.slice(0, 240), pendingInputs: [],
+        id: alreadyBound, kind: 'question', goal: (input.text || input.attachmentNames?.join(', ') || '').slice(0, 240), pendingInputs: [],
         inputs: [], running: false, sealed: false, version: 0, toolStarted: false,
       });
       if (input.activityRootId) {

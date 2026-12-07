@@ -15,6 +15,7 @@ import {
 } from '../../shared/buddyActivity.js';
 import { workbenchTaskReferenceFromHref } from '../../shared/buildrWorkbenchReference.js';
 import { buildDeepLink } from '../../shared/deepLinkSchemes.js';
+import type { AgentInputSerializedFile } from '../../shared/agentInputQueue.js';
 import type { BotTaskCoordination } from '../../shared/botTaskCoordination.js';
 import { readBuddyActivityCheckpoint } from './botTaskCoordination.js';
 
@@ -231,7 +232,7 @@ interface Caller {
 type ReceiptPorts = Pick<Ports, 'db' | 'assertCurrent' | 'notify' | 'pending' | 'send' | 'publish' | 'closeout' | 'deviceId'> & {
   readInputReceipt?(sessionId: string, clientId: string): Promise<string | undefined>;
   scheduleDuplexReview?(id: string, revision: number): void;
-  sendDuplexContinuation?(input: { parentSessionId: string; childSessionId: string; clientId: string; message: string }): Promise<SendResult>;
+  sendDuplexContinuation?(input: { parentSessionId: string; childSessionId: string; clientId: string; message: string; files?: AgentInputSerializedFile[] }): Promise<SendResult>;
   sendStartupContinuation?(input: { parent: string; child: string; clientId: string; message: string }): Promise<boolean>;
   readDuplexTerminal?(child: string, inputId: string): Promise<'completed' | 'failed' | undefined>;
   restoreDuplexGoals?(parent: string, source: string): Promise<{ rootId: string; inputIds: string[] } | undefined>;
@@ -1096,7 +1097,7 @@ export function createBuddyActivityService() {
   }
 
   async function continueDuplex(
-    row: Row, ctx: ActivityContext, ports: ReceiptPorts, text: string,
+    row: Row, ctx: ActivityContext, ports: ReceiptPorts, text: string, files?: AgentInputSerializedFile[],
   ): Promise<boolean> {
     const intent = { inputId: `buddy-activity:continue:${activityKey(row)}:${row.runSequence}`, senderSessionId: row.parentSessionId! };
     if (!ports.sendDuplexContinuation) return false;
@@ -1111,6 +1112,7 @@ export function createBuddyActivityService() {
     const sent = await ports.sendDuplexContinuation({
       parentSessionId: intent.senderSessionId, childSessionId: row.childSessionId!, clientId: intent.inputId,
       message: assignmentMessage(text, activityKey(row), 'project'),
+      ...(files?.length && { files }),
     }).catch(() => fail('DELIVERY_UNCONFIRMED', 'Continuation delivery could not be confirmed.'));
     const state = sent.ok && sent.targetSessionId === row.childSessionId
       ? 'accepted' : await ports.readInputReceipt?.(row.childSessionId!, intent.inputId);
@@ -1214,7 +1216,7 @@ export function createBuddyActivityService() {
 
   async function appendDuplexGoals(
     target: { id: string; parentSessionId: string; childSessionId: string; rootId: string; inputIds: string[] },
-    message: string, ports: ReceiptPorts,
+    message: string, ports: ReceiptPorts, files?: AgentInputSerializedFile[],
   ) {
     return reconcileExclusive(target.id, async () => {
       let row = await readById(ports.db, target.id);
@@ -1251,7 +1253,7 @@ export function createBuddyActivityService() {
           repairs: 0,
           delivery: duplex.delivery + (nextDelivery ? 1 : 0),
         },
-      }, ports, message);
+      }, ports, message, files);
     });
   }
 

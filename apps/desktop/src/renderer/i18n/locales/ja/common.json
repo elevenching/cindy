@@ -13204,7 +13204,6 @@
       "received": "受信済み",
       "processing": "処理中",
       "sendFailed": "送信できませんでした。もう一度お試しください。",
-      "textOnly": "この会話ではテキストを送信できます。",
       "active": "進行中のアクティビティ：{{count}} 件",
       "projectAccepted": "プロジェクトのタスクが受理されました。",
       "projectSupplementAccepted": "追加の指示を同じプロジェクトのタスクに送りました。",

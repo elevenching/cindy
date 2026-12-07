@@ -13271,7 +13271,6 @@
       "received": "Empfangen",
       "processing": "In Bearbeitung",
       "sendFailed": "Nachricht konnte nicht gesendet werden. Erneut versuchen.",
-      "textOnly": "In diesem Gespräch kannst du Text senden.",
       "active": "Laufende Aktivitäten: {{count}}",
       "projectAccepted": "Projektaufgabe angenommen.",
       "projectSupplementAccepted": "Die Ergänzung wurde an die Projektaufgabe übergeben.",

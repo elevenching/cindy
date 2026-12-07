@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import Database from 'better-sqlite3';
+import type { AgentInputSerializedFile } from '../../../shared/agentInputQueue.js';
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { createDrizzleProxy } from '../../localDb/client/drizzleProxy.js';
 import type { DbClient } from '../../localDb/client/DbClient.js';
@@ -682,14 +683,18 @@ it('supervises the newest complete Agent Bot goal in isolation, including after 
   const f = fixture();
   const schedule = vi.fn();
   const sends = new Map<string, string>();
+  const attachments = [{ id: 'report', name: 'report.pdf', category: 'pdf' as const,
+    ext: '.pdf', path: '/fixture/report.pdf', size: 22, mimeType: 'application/pdf' }];
+  const sentAttachments = vi.fn();
   const publish = vi.fn(f.ports.publish);
   const ports = {
     ...f.ports,
     publish,
     scheduleDuplexReview: schedule,
-    sendDuplexContinuation: async ({ childSessionId, clientId, message }: {
-      childSessionId: string; clientId: string; message: string;
+    sendDuplexContinuation: async ({ childSessionId, clientId, message, files }: {
+      childSessionId: string; clientId: string; message: string; files?: AgentInputSerializedFile[];
     }) => {
+      sentAttachments(files);
       expect(sends.has(clientId)).toBe(false);
       sends.set(clientId, message);
       return { ok: true as const, targetSessionId: childSessionId };
@@ -723,7 +728,8 @@ it('supervises the newest complete Agent Bot goal in isolation, including after 
   expect(f.chat.size).toBe(0);
   expect(await f.service.appendDuplexGoals({
     id: initial.id, parentSessionId: 'lead', childSessionId: initial.sessionId, rootId: 'A', inputIds: ['B', 'C'],
-  }, 'Also check B and C', ports)).toBe(true);
+  }, 'Also check B and C', ports, attachments)).toBe(true);
+  expect(sentAttachments).toHaveBeenCalledExactlyOnceWith(attachments);
   expect(await f.service.settleDuplexReview(stale, { action: 'publish', text: 'Obsolete' }, ports)).toBe(false);
   expect(sends.size).toBe(1);
   const next = [...sends.keys()][0]!;

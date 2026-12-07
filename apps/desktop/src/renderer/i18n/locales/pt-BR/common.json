@@ -13387,7 +13387,6 @@
       "received": "Recebido",
       "processing": "Processando",
       "sendFailed": "Não foi possível enviar a mensagem. Tente novamente.",
-      "textOnly": "Envie texto nesta conversa.",
       "active": "Atividades em andamento: {{count}}",
       "projectAccepted": "Tarefa de projeto aceita.",
       "projectSupplementAccepted": "A tarefa de projeto recebeu a instrução adicional.",

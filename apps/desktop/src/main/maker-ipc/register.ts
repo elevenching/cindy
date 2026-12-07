@@ -119,6 +119,10 @@ import { buildBotProfilePrompt } from './botProfileRuntime.js';
 import { buildDeepLink } from '../../shared/deepLinkSchemes.js';
 import { createBuddyParallelExecution, type ParallelExecutionPorts } from './buddyParallelExecution.js';
 import { agentBotProjectReviewPrompt, readAgentBotProjectDecision } from './agentBotProjectReview.js';
+import {
+  agentBotAttachmentBody, agentBotAttachmentIdentity, agentBotAttachmentSummary, prepareAgentBotSendFiles,
+  readAgentBotInputBody, readAgentBotSendFiles,
+} from './agentBotAttachments.js';
 import { routeAgentBotInput } from './agentBotRoutingHistory.js';
 import { createNativeActivityTurnWaiters } from './agentBotNativeTurn.js';
 import { readAgentBotActivityInbox } from './agentBotActivityInbox.js';
@@ -17206,6 +17210,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const rows = await owner.db.select({
       id: messages.clientId,
       content: messages.content,
+      agentMeta: messages.agentMeta,
       state: sql<string>`coalesce(json_extract(${meta}, '$.buddyParallel.state'), '')`,
     }).from(messages)
       .innerJoin(sessions, eq(sessions.id, messages.sessionId))
@@ -17216,7 +17221,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       .orderBy(messages.createdAt, messages.id).limit(129);
     owner.assertCurrent();
     if (rows.length > 128) throw new Error('Agent Bot project has too many instructions to review safely.');
-    return rows.flatMap(row => row.id ? [{ id: row.id, text: extractPlainText(row.content), state: row.state }] : []);
+    return rows.flatMap(row => row.id ? [{
+      id: row.id, text: extractPlainText(row.content), state: row.state,
+      startupContinuationId: readParallelBuddyMeta(row.agentMeta)?.startupContinuationId,
+      quotedClientId: readAgentBotInputBody(row.content).replyQuote?.clientId,
+      files: readAgentBotInputBody(row.content).duplexAttachments ?? [],
+    }] : []);
   };
 
   let scheduleDuplexReview: (owner: BuddyOwner, id: string, revision: number) => void = () => {};
@@ -17255,8 +17265,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return (await readInputDeliveryReceipts(child, [clientId], { readOnly: true }))
         .some(receipt => receipt.state === 'pending' || receipt.state === 'accepted');
     },
-    sendDuplexContinuation: async ({ parentSessionId, childSessionId, clientId, message }: {
-      parentSessionId: string; childSessionId: string; clientId: string; message: string;
+    sendDuplexContinuation: async ({ parentSessionId, childSessionId, clientId, message, files }: {
+      parentSessionId: string; childSessionId: string; clientId: string; message: string; files?: AgentInputQueuedMessage['files'];
     }) => {
       const profile = await readLocalBuddy(owner, parentSessionId);
       const [child] = await owner.db.select({ remote: sessions.remoteHostId, device: sessions.agentDeviceId })
@@ -17268,7 +17278,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         return { ok: false as const, errorCode: 'PERMISSION_DENIED', message: 'The original local activity changed or is paused.' };
       }
       return sendToSessionInternal({
-        targetSessionId: childSessionId, dispatcherSessionId: parentSessionId, clientId, message,
+        targetSessionId: childSessionId, dispatcherSessionId: parentSessionId, clientId, message, files,
         forceQueue: true, resumeWithStoredPermissionMode: true, inheritTargetPlanMode: true,
         autoReviewUserText: { kind: 'delegated-continuation' }, reuseBuddyActivityExecution: true,
         assertDispatchCurrent: () => {
@@ -17570,6 +17580,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     executionId: string,
     bind: (sessionId: string) => Promise<void>,
     isolatedWorktree = false,
+    files?: AgentInputQueuedMessage['files'],
   ) => {
     const project = await resolveSessionProject({ callerSessionId: id,
       projectDir: dispatch.kind === 'query' ? null : dispatch.project_path,
@@ -17598,7 +17609,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       title: dispatch.title, projectDir: project.projectDir,
       workingDir: dispatch.working_dir ?? project.projectDir ?? undefined,
       clientId: 'buddy-activity:dispatch:' + executionId,
-      message: request.message, autoReviewUserText: request.autoReviewUserText, forceQueue: true,
+      message: request.message, files, autoReviewUserText: request.autoReviewUserText, forceQueue: true,
       assertDispatchCurrent: assertCaller, beforeLocalTaskDispatch: bind,
     });
   };
@@ -17647,7 +17658,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (!route || !link) return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'Activity ownership could not be verified.' };
       const parent = await readLocalBuddy(owner, route.rootSessionId);
       const goals = await visibleDuplexGoals(owner, route.rootSessionId, route.rootClientId);
-      const source = goals.find(goal => goal.id === nativeInput.slice(prefix.length));
+      const source = goals.find(goal => prefix + goal.id === nativeInput || goal.startupContinuationId === nativeInput);
       assertCaller();
       if (!parent.duplex || parent.botId !== link.botId || !source) {
         return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'Activity input ownership changed.' };
@@ -17666,6 +17677,20 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         }
       }
       if (command.action === 'continue' || command.action === 'dispatch') {
+        const projectFiles = async (selectedGoals: typeof goals) => {
+          const selected = new Set(selectedGoals.map(goal => goal.id));
+          const quoteIds = [...new Set(selectedGoals.flatMap(goal =>
+            goal.quotedClientId && !selected.has(goal.quotedClientId) ? [goal.quotedClientId] : []))];
+          const quotes = quoteIds.length ? await owner.db.select({
+            clientId: messages.clientId, content: messages.content, meta: messages.agentMeta,
+          }).from(messages).where(and(eq(messages.sessionId, route.rootSessionId), eq(messages.role, 'user'),
+            inArray(messages.clientId, quoteIds), isNull(messages.rewindAt),
+            parent.session.clearedAt === null ? undefined : gt(messages.createdAt, parent.session.clearedAt))) : [];
+          assertCaller();
+          const byId = new Map(quotes.filter(row => readParallelBuddyMeta(row.meta)?.surface === 'agent-duplex')
+            .map(row => [row.clientId, readAgentBotInputBody(row.content).duplexAttachments ?? []]));
+          return selectedGoals.flatMap(goal => [...goal.files, ...(byId.get(goal.quotedClientId ?? '') ?? [])]);
+        };
         const admitted = await owner.db.select({ id: messages.clientId }).from(messages)
           .where(and(eq(messages.sessionId, id), eq(messages.role, 'user'), isNull(messages.rewindAt),
             inArray(messages.clientId, goals.map(goal => prefix + goal.id))));
@@ -17681,14 +17706,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             goals, sourceId: source.id, admittedInputIds, claimedByProjects: claimedByOtherProjects,
           });
           const guidance = command.message.trim();
-          const baseText = goals.filter(goal => inputIds.includes(goal.id)).map(goal => goal.text).join('\n\n') || source.text;
+          const selectedGoals = goals.filter(goal => inputIds.includes(goal.id));
+          const baseText = selectedGoals.map(goal => goal.text).filter(Boolean).join('\n\n') || source.text;
           const forwardMessage = guidance && guidance !== source.text.trim()
             ? `${baseText}\n\n[Activity guidance]\n${guidance}`
             : baseText;
           const result = await buddyActivities.appendDuplexGoals({
             id: project.activityId, parentSessionId: route.rootSessionId, childSessionId: project.sessionId,
             rootId: route.rootClientId, inputIds,
-          }, forwardMessage, buddyReceiptPorts(owner));
+          }, forwardMessage, buddyReceiptPorts(owner), await projectFiles(selectedGoals));
           return result ? { ok: true as const } : { ok: false, errorCode: 'DELIVERY_UNCONFIRMED', message: 'The supplement is not confirmed.' };
         }
         if (command.previous_activity_id) {
@@ -17718,7 +17744,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             const request = await captureRequest(route.rootSessionId, assignment,
               { clientId: source.id, authoredText: source.text }, async () => [], true, true);
             assertCaller();
-            return dispatchBuddyProject(owner, route.rootSessionId, assertCaller, request, dispatch, executionId, bind, true);
+            return dispatchBuddyProject(owner, route.rootSessionId, assertCaller, request, dispatch, executionId, bind, true,
+              await projectFiles(goals.filter(goal => inputIds.includes(goal.id))));
           },
           dispatchWasAccepted: executionId => buddyDispatchWasAccepted(executionId, assertCaller),
         });
@@ -17786,8 +17813,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     owner: BuddyOwner; parent: string; lane: string; clientId: string; message: string;
     signal: AbortSignal; assertCurrent(): Promise<void>; provenance?: AgentInputQueuedMessage['autoReviewUserText'];
     resumeStartupQueue?: boolean;
+    files?: AgentInputQueuedMessage['files'];
   }) => {
-    const { owner, parent, lane, clientId, message, signal, assertCurrent, provenance } = args;
+    const { owner, parent, lane, clientId, message, signal, assertCurrent, provenance, files } = args;
     const stored = await readNativeActivityAnswer(owner, lane, clientId);
     if (stored) return stored;
     const [receipt] = await readInputDeliveryReceipts(lane, [clientId], { readOnly: true });
@@ -17812,14 +17840,18 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         await assertCurrent();
         const persistedContent = message.startsWith(UI_ACTION_TRIGGER_PREFIX) ? message : UI_ACTION_TRIGGER_PREFIX + message;
         if (row?.workingDir && inputCoordinator.enqueueStartupInterruptedContinuation(lane, {
-          ...buildStartupContinueQueuedItem(row), clientId, text: message, persistedContent,
+          ...buildStartupContinueQueuedItem(row), clientId, text: message,
+          persistedContent: files?.length
+            ? JSON.stringify({ text: persistedContent, ...agentBotAttachmentBody(files) })
+            : persistedContent,
+          files, autoReviewUserText: provenance,
           silent: true, origin: { kind: 'session', senderSessionId: parent, displayText: '' },
           chatMessage: { clientId, role: 'user', content: persistedContent, createdAt: new Date().toISOString() },
         })) return;
         throw new Error('The startup activity continuation is no longer available.');
       }
       const sent = await sendToSessionInternal({
-        targetSessionId: lane, dispatcherSessionId: parent, clientId, message, forceQueue: true, silent: true,
+        targetSessionId: lane, dispatcherSessionId: parent, clientId, message, files, forceQueue: true, silent: true,
         inheritTargetPlanMode: true, resumeWithStoredPermissionMode: true, autoReviewUserText: provenance,
         assertDispatchCurrent: () => { owner.assertCurrent(); signal.throwIfAborted(); },
       });
@@ -17888,12 +17920,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     sessionId: string, send: ParallelBuddyInput | undefined,
     assertAdmissionCurrent?: () => void, duplexOnly = false, sourceCreatedAt?: number,
     startupInputs?: ReadonlyMap<string, boolean>,
+    sendFiles: NonNullable<AgentInputQueuedMessage['files']> = [],
   ) => {
     const owner = buddyActivityOwner();
     const ownerScope = captureDataOwnerBroadcastScope();
     const currentLink = () => readLocalBuddy(owner, sessionId);
     const start = await currentLink();
-    if ((duplexOnly || send?.activityRootId) && !start.duplex) {
+    if ((duplexOnly || send?.activityRootId || sendFiles.length) && !start.duplex) {
       if (!send) return;
       throwIpcError('PRECONDITION_FAILED', 'The Agent Bot mode changed.');
     }
@@ -18156,7 +18189,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       });
       return { id: rootClientId, goal, conclusion, status, projects: projectSummaries };
     };
-    await agentBotDuplex.submit(send, {
+    const inputIdentity = agentBotAttachmentIdentity(sendFiles);
+    const admittedSend = sendFiles.length && send ? { ...send, attachmentNames: sendFiles.map(file => file.name) } : send;
+    await agentBotDuplex.submit(admittedSend, {
       sessionId,
       restorePending: async () => {
         await assertCurrent();
@@ -18190,9 +18225,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         return rows.flatMap(row => {
           const meta = readParallelBuddyMeta(row.meta);
           if (!row.id || !meta || covered.has(row.id) || !startupInputs?.has(row.id)) return [];
-          const body = JSON.parse(row.content) as { replyQuote?: { clientId?: string }; activityRootId?: string };
+          const body = readAgentBotInputBody(row.content);
           return [{ input: { clientId: row.id, text: extractPlainText(row.content), replyToClientId: body.replyQuote?.clientId,
-            activityRootId: body.activityRootId },
+            activityRootId: body.activityRootId,
+            attachmentNames: body.duplexAttachments?.map(file => file.name) },
             ...(meta.state === 'running' && { rootId: meta.rootId }) }];
         });
       },
@@ -18226,7 +18262,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const activeProject = projects.find(item => item.rootId === rootId && !item.conclusion && item.view.phase !== 'failed');
         const latestConclusion = [...projects].reverse().find(item => item.conclusion)?.conclusion;
         return {
-          goal: activeProject?.goal ?? projects.at(-1)?.goal ?? extractPlainText(root.content).slice(0, 240),
+          goal: activeProject?.goal ?? projects.at(-1)?.goal ?? (extractPlainText(root.content) || agentBotAttachmentSummary(root.content)).slice(0, 240),
           project: activeProject,
           conclusion: latestConclusion,
         };
@@ -18250,7 +18286,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             isNull(botSessionLinks.archivedAt), eq(sessions.status, 'active')))
           .limit(1);
         const projects = await buddyActivities.listDuplexProjects(sessionId, buddyReceiptPorts(owner), { rootId: quoteBinding.rootId });
-        const goal = lane?.title ?? projects.at(-1)?.goal ?? extractPlainText(rootRow.content).slice(0, 240);
+        const goal = lane?.title ?? projects.at(-1)?.goal ?? (extractPlainText(rootRow.content) || agentBotAttachmentSummary(rootRow.content)).slice(0, 240);
         return readActivitySummaryState(quoteBinding.rootId, goal, projects, lane?.sessionId);
       },
       receive: async input => {
@@ -18262,7 +18298,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (previous) {
           if (previous.role !== 'user' || readParallelBuddyMeta(previous.agentMeta)?.surface !== 'agent-duplex'
             || extractPlainText(previous.content) !== input.text || previous.quoteId !== (input.replyToClientId ?? null)
-            || (JSON.parse(previous.content) as { activityRootId?: string }).activityRootId !== input.activityRootId) {
+            || readAgentBotInputBody(previous.content).activityRootId !== input.activityRootId
+            || readAgentBotInputBody(previous.content).duplexAttachmentIdentity !== inputIdentity) {
             throwIpcError('PRECONDITION_FAILED', 'That message identity is already in use.');
           }
           return 'duplicate';
@@ -18276,18 +18313,37 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (input.replyToClientId && (!quote || (quote.role !== 'user' && quote.role !== 'assistant'))) {
           throwIpcError('PRECONDITION_FAILED', 'The quoted message is no longer available.');
         }
+        const files = await prepareAgentBotSendFiles(sendFiles, {
+          resolve: url => url.startsWith('cindy-media://')
+            ? resolveCindyMediaUrl(url).absPath : imageCacheStore.resolveSafe(url).absPath,
+          storeImage: async (source, mimeType) => (await ingestMedia({
+            ...source, mimeType, refs: [], assertStillValid: owner.assertCurrent,
+          }, owner.db)).url,
+        });
+        await assertCurrent();
+        assertAdmissionCurrent?.();
         const receipt = await createDbMessage(sessionId, {
           clientId: input.clientId, role: 'user', createdAt: sourceCreatedAt,
-          content: { text: input.text, ...(input.activityRootId && { activityRootId: input.activityRootId }), ...(quote && input.replyToClientId ? {
-            replyQuote: { clientId: input.replyToClientId, role: quote.role, excerpt: extractPlainText(quote.content).slice(0, 480) },
+          content: { text: input.text, ...agentBotAttachmentBody(files, inputIdentity),
+            ...(input.activityRootId && { activityRootId: input.activityRootId }), ...(quote && input.replyToClientId ? {
+            replyQuote: { clientId: input.replyToClientId, role: quote.role,
+              excerpt: (extractPlainText(quote.content) || agentBotAttachmentSummary(quote.content)).slice(0, 480) },
           } : {}) },
           agentMeta: { buddyParallel: { rootId: input.clientId, state: 'accepted', surface: 'agent-duplex' } },
         }, { broadcastOwnerScope: ownerScope, beforePublish: async () => {
           await assertCurrent();
           assertAdmissionCurrent?.();
           if (input.activityRootId) await readTarget(input.activityRootId);
+          if (input.replyToClientId && !await visibleMessage(input.replyToClientId)) {
+            throwIpcError('PRECONDITION_FAILED', 'The quoted message is no longer available.');
+          }
         } });
-        if (receipt.clientId !== input.clientId) throw new Error('Agent Bot input receipt was not confirmed.');
+        if (receipt.clientId !== input.clientId ||
+          readParallelBuddyMeta((await visibleMessage(input.clientId))?.agentMeta)?.surface !== 'agent-duplex') {
+          throw new Error('Agent Bot input receipt was not confirmed.');
+        }
+        const cacheUrls = files.flatMap(file => file.url?.startsWith('xdt-image://') ? [file.url] : []);
+        if (cacheUrls.length) await imageCacheStore.markFilesCommitted(cacheUrls);
         return 'accepted';
       },
       waitUntilReady: async signal => {
@@ -18433,7 +18489,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               workbenchUrl: project.view.workbenchUrl,
               revision: project.view.revision,
             })),
-            quotedText: quote ? extractPlainText(quote.content) : undefined,
+            quotedText: quote ? extractPlainText(quote.content) || agentBotAttachmentSummary(quote.content) : undefined,
             mergedReplyInstruction: agentBotMergedReplyInstruction(batch.inputs, item.clientId),
             ownerText: item.text,
           });
@@ -18442,6 +18498,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           const sourceId = 'agent-bot-activity-input:' + item.clientId;
           const previous = await visibleMessage(item.clientId);
           const meta = readParallelBuddyMeta(previous?.agentMeta);
+          const files = [
+            ...(readAgentBotInputBody(previous?.content).duplexAttachments ?? []),
+            ...(readParallelBuddyMeta(quote?.agentMeta)?.surface === 'agent-duplex'
+              ? readAgentBotInputBody(quote?.content).duplexAttachments ?? [] : []),
+          ];
           let clientId = meta?.startupContinuationId ?? sourceId;
           let message = meta?.startupContinuationId ? CONTINUE_AFTER_APP_EXIT_PROMPT + '\n\n' + request.message : request.message;
           if (startupInputs?.get(item.clientId) === true
@@ -18460,7 +18521,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             }
           }
           answer = await runNativeActivityTurn({ owner, parent: sessionId, lane: lane.sessionId,
-            clientId, message, resumeStartupQueue: startupInputs?.get(item.clientId) === true,
+            clientId, message, files, resumeStartupQueue: startupInputs?.get(item.clientId) === true,
             provenance: request.autoReviewUserText, signal, assertCurrent: requireBatch });
         }
         return answer;
@@ -18563,7 +18624,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (!meta || !input.id || isCompanionShadowed(input.botId)) continue;
       const id = agentBotActivityRouteKey(input.parent, meta.rootId);
       const lane = laneByRoute.get(id);
-      const title = lane?.title || extractPlainText(input.content).replace(/\s+/g, ' ').trim().slice(0, 120);
+      const title = lane?.title || (extractPlainText(input.content) || agentBotAttachmentSummary(input.content)).replace(/\s+/g, ' ').trim().slice(0, 120);
       const [published] = await owner.db.select({ id: messages.id }).from(messages)
         .where(and(eq(messages.sessionId, input.parent), eq(messages.role, 'assistant'), isNull(messages.rewindAt),
           sql`json_extract(${raw}, '$.buddyParallel.surface') = 'agent-duplex'
@@ -18780,15 +18841,22 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (isDeviceLinkInvoke()) throwIpcError('PERMISSION_DENIED', 'Parallel buddy input is local-only.');
     assertTrustedAppRendererEvent(event);
     const sessionId = requireSessionId(rawSessionId);
-    const input = payload as Partial<ParallelBuddyInput> | null;
+    const input = payload as (Partial<ParallelBuddyInput> & { files?: unknown }) | null;
     if (!input || typeof input.clientId !== 'string' || !/^buddy-parallel:[a-f0-9-]{36}$/.test(input.clientId) ||
-      typeof input.text !== 'string' || !input.text.trim() || input.text.length > 32_000 ||
+      typeof input.text !== 'string' || input.text.length > 32_000 ||
       (input.replyToClientId !== undefined && (typeof input.replyToClientId !== 'string' || input.replyToClientId.length > 1024)) ||
       (input.activityRootId !== undefined && (typeof input.activityRootId !== 'string' || !/^\S{1,256}$/.test(input.activityRootId)))) {
       throwIpcError('INVALID_PARAMS', 'Invalid parallel buddy input.');
     }
+    let files: ReturnType<typeof readAgentBotSendFiles>;
+    try {
+      files = readAgentBotSendFiles(input.files);
+    } catch {
+      throwIpcError('INVALID_PARAMS', 'Invalid Agent Bot attachments.');
+    }
+    if (!input.text.trim() && !files.length) throwIpcError('INVALID_PARAMS', 'Empty parallel buddy input.');
     await submitBuddyParallelInput(sessionId, { clientId: input.clientId, text: input.text, replyToClientId: input.replyToClientId,
-      activityRootId: input.activityRootId });
+      activityRootId: input.activityRootId }, undefined, false, undefined, undefined, files);
   });
 
   setVoiceTaskDispatch(dispatchBotSessionMessage);

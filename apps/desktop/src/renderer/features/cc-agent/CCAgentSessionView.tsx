@@ -5,6 +5,7 @@ import { useProjectInfo } from './hooks/useProjectInfo';
 import { SessionProjectSettingsDialog } from './sidebar/SessionProjectMenuButton';
 import { acquireQueueEditLock, releaseQueueEditLock, type QueueEditLockOwner } from '@/components/new-chat/pendingQueueLocks';
 import { getLiveErrorMessageClientId, type ChatMessage } from '@/lib/makerChatStore';
+import { materializeAnnotatedAttachmentsForSend } from '@/lib/annotationBurnIn';
 import { buildUserMessageAttachmentPayload } from '@/lib/messageAttachmentPayload';
 import { findDismissedErrorTailMessage, findErrorTailMessage } from '@/lib/errorTailMessage';
 import { PendingQueueBubble } from '@/components/chat/PendingQueueBubble';
@@ -5501,21 +5502,26 @@ function CCAgentSessionContent({
       if (creationFailed) return false;
       if ((duplexBot && !remoteDeviceId) || opts?.parallelBuddy) {
         if (!sessionId || !botChatIdentity?.canonicalChat || remoteDeviceId || session?.remoteHostId ||
-          session?.agentDeviceId || files?.length || mentions?.length || opts?.slashCommandRanges?.length) {
-          toast.error(t(duplexBot ? 'bots.duplex.textOnly' : 'newChat.sendButton.parallelInputUnsupported'));
+          session?.agentDeviceId || (!duplexBot && files?.length) || mentions?.length || opts?.slashCommandRanges?.length) {
+          toast.error(t(duplexBot ? 'bots.duplex.sendFailed' : 'newChat.sendButton.parallelInputUnsupported'));
           return false;
         }
         const quote = getPendingBotReplyQuote(sessionDraftKey);
         const target = duplexBot ? readAgentBotActivityTarget(sessionId) : null;
-        const key = JSON.stringify([sessionId, quote?.clientId, target?.rootId, message]);
+        const key = JSON.stringify([sessionId, quote?.clientId, target?.rootId, message,
+          files?.map(file => [file.id, file.name, file.path, file.url, file.annotationStrokes])]);
         const clientId = parallelInputAttempt.current?.key === key
           ? parallelInputAttempt.current.clientId : 'buddy-parallel:' + crypto.randomUUID();
         parallelInputAttempt.current = { key, clientId };
         try {
           const followGeneration = readSendFollowCancelGeneration(sessionId);
+          const prepared = files?.length
+            ? await materializeAnnotatedAttachmentsForSend(files, sessionId, { burnFailure: 'abort' })
+            : undefined;
           await window.electronAPI.maker.input.sendParallelBuddy(sessionId, {
             clientId, text: message, ...(quote ? { replyToClientId: quote.clientId } : {}),
             ...(target && { activityRootId: target.rootId }),
+            ...(prepared && { files: serializeAttachedFiles(prepared) }),
           });
           requestFollowLatest(sessionId, followGeneration);
           if (parallelInputAttempt.current?.clientId === clientId) parallelInputAttempt.current = undefined;

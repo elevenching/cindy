@@ -13204,7 +13204,6 @@
       "received": "已接收",
       "processing": "處理中",
       "sendFailed": "訊息未發出，請重試。",
-      "textOnly": "此對話支援傳送文字。",
       "active": "{{count}} 項活動進行中",
       "projectAccepted": "專案工作已受理。",
       "projectSupplementAccepted": "補充指令已交給原專案工作。",

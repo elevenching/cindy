@@ -248,13 +248,17 @@ describe('Agent Bot private timeline', () => {
 // after a host restart had no route back to a durably bound in-flight input.
 it('restores an already-bound goal without rerouting it ahead of a new message', async () => {
   const h = harness(new Map([['B', { kind: 'question', goal: 'New topic' }]]));
-  h.port.restorePending = async () => [{ input: { clientId: 'A', text: 'persisted A' }, rootId: 'A-root' }];
+  h.port.restorePending = async () => [{ input: { clientId: 'A', text: '', attachmentNames: ['screenshot.png'] }, rootId: 'A-root' }];
+  const nativeRun = vi.spyOn(h.port, 'run');
   const restored = h.expectPublication('A');
   const fresh = h.expectPublication('B');
   await h.send('B');
   await Promise.all([restored, fresh]);
   expect(h.routeLog).toEqual(['B']);
   expect(h.bound.get('A')).toBe('A-root');
+  expect(nativeRun).toHaveBeenCalledWith(expect.objectContaining({
+    rootId: 'A-root', inputs: [{ clientId: 'A', text: '', attachmentNames: ['screenshot.png'] }],
+  }), expect.any(AbortSignal));
   expect(h.timeline.some(event => event === 'user:A')).toBe(false);
   h.duplex.abortAll();
 });

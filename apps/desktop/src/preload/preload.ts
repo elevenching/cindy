@@ -9480,7 +9480,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     },
 
     input: {
-      sendParallelBuddy: (sessionId: string, payload: import('../shared/buddyParallelDm').ParallelBuddyInput): Promise<void> =>
+      sendParallelBuddy: (sessionId: string, payload: import('../shared/buddyParallelDm').ParallelBuddySend): Promise<void> =>
         ipcRenderer.invoke('maker:buddy-parallel:send', sessionId, payload),
       getProjection: (
         sessionId: string,

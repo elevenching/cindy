@@ -13250,7 +13250,6 @@
       "received": "Diterima",
       "processing": "Sedang diproses",
       "sendFailed": "Pesan belum terkirim. Coba lagi.",
-      "textOnly": "Kirim teks dalam percakapan ini.",
       "active": "Aktivitas berjalan: {{count}}",
       "projectAccepted": "Tugas proyek diterima.",
       "projectSupplementAccepted": "Tugas proyek menerima pesan lanjutan.",
