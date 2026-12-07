@@ -1,0 +1,61 @@
+schemaVersion: buildr.knowledge-index/v1
+scope: { kind: project, id: cindy }
+entryObject: agent-bot-full-duplex
+entryDocument: { location: scope, path: knowledge/docs/architecture/agent-bot-full-duplex.md }
+objects:
+  - id: agent-bot-full-duplex
+    title: Agent Bot 双全工
+    summary: 主聊消息账本、统一收件、活动分流、项目督办和结果写回
+artifacts:
+  - id: agent-bot-duplex-architecture
+    title: Agent Bot 双全工架构与信息流
+    kind: document
+    path: knowledge/docs/architecture/agent-bot-full-duplex.md
+    objects: [agent-bot-full-duplex]
+    sources: [agent-bot-duplex-spec, duplex-router, duplex-discriminator, duplex-room, duplex-mirror, duplex-mobile, duplex-timeline, duplex-project, duplex-review]
+sources:
+  - id: agent-bot-duplex-spec
+    title: Agent Bot 双全工产品契约
+    kind: spec
+    path: openspec/specs/agent-bot-full-duplex/spec.md
+  - id: duplex-router
+    title: 调度与并发执行
+    kind: code
+    scope: { kind: service, id: desktop }
+    path: src/main/maker-ipc/agentBotDuplex.ts
+  - id: duplex-discriminator
+    title: 原生判别上下文
+    kind: code
+    scope: { kind: service, id: desktop }
+    path: src/main/maker-ipc/agentBotRoutingHistory.ts
+  - id: duplex-room
+    title: 云端房间投递
+    kind: code
+    scope: { kind: service, id: desktop }
+    path: src/main/companion-cloud/directRoom.ts
+  - id: duplex-mirror
+    title: 主聊消息镜像
+    kind: code
+    scope: { kind: service, id: desktop }
+    path: src/main/companion-cloud/mirror.ts
+  - id: duplex-mobile
+    title: 手机云端私聊
+    kind: code
+    scope: { kind: service, id: mobile }
+    path: src/chat/useCloudCompanionRoom.ts
+  - id: duplex-timeline
+    title: 桌面主聊与静态回执
+    kind: code
+    scope: { kind: service, id: desktop }
+    path: src/renderer/components/chat/MessageStream.tsx
+  - id: duplex-project
+    title: 项目委派与回执
+    kind: code
+    scope: { kind: service, id: desktop }
+    path: src/main/maker-ipc/buddyActivity.ts
+  - id: duplex-review
+    title: 项目独立核验
+    kind: code
+    scope: { kind: service, id: desktop }
+    path: src/main/maker-ipc/agentBotProjectReview.ts
+relations: []
