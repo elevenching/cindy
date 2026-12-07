@@ -3000,7 +3000,8 @@ describe('plugin engine draft collaboration', () => {
     const enable = vi.fn(async () => ({ ok: true }));
     const errors = vi.fn();
     const env = {
-      sessionId, session: { id: sessionId, agentKind: 'acp', workingDir: '/fixture/repo',
+      sessionId, sessionDraftKey: sessionComposerDraftKey(sessionId, 'task-computer'),
+      session: { id: sessionId, agentKind: 'acp', workingDir: '/fixture/repo',
         model: syntheticPluginEngine.modelId, effort: syntheticPluginEngine.effort, permissionMode: 'default' },
       awaitingCreation: false, creationPreview: null, historyLoaded: true,
       pendingConsumedRef: { current: false }, consumePending: () => pending,
