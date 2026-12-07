@@ -56,6 +56,23 @@ describe('orcaTeamStore', () => {
     rawDb = null;
   });
 
+  it('links ordinary companions from their own chat and rejects Agent Bot links', async () => {
+    const { linkBotToCollabSession } = await import('../orcaTeamStore.js');
+    const client = createTestDbClient();
+    setCurrentDbClient(client, 'owner-a');
+    rawDb!.exec(`
+      INSERT INTO bot_profiles (id, display_name, status, canonical_session_id) VALUES
+        ('ordinary', 'Cindy', 'active', 'cindy-chat'), ('duplex', 'Agent Bot', 'active', 'agent-chat');
+      INSERT INTO bot_profile_versions (bot_id, version, capabilities_json) VALUES
+        ('ordinary', 1, '{}'), ('duplex', 1, '{"workMode":"agent-duplex"}');
+    `);
+
+    await expect(linkBotToCollabSession('ordinary', 'lead', 'cindy-chat')).resolves.toMatchObject({ id: 'ordinary' });
+    await expect(linkBotToCollabSession('ordinary', 'mismatched', 'agent-chat')).resolves.toBeNull();
+    await expect(linkBotToCollabSession('duplex', 'worker')).resolves.toBeNull();
+    expect(rawDb!.prepare('SELECT session_id FROM bot_session_links').all()).toEqual([{ session_id: 'lead' }]);
+  });
+
   // F6-B, integration: real SQLite role writes stay in their captured owner.
   it.each(['owner', 'cancel'] as const)('rejects a stale %s before role mutation', async reason => {
     const { setSessionOrcaRole } = await import('../orcaTeamStore.js');
@@ -760,6 +777,17 @@ describe('orcaTeamStore', () => {
         updated_at INTEGER NOT NULL
       );
 
+      CREATE TABLE bot_profiles (
+        id TEXT PRIMARY KEY, display_name TEXT NOT NULL, avatar TEXT, avatar_color TEXT, status TEXT NOT NULL,
+        current_version INTEGER NOT NULL DEFAULT 1, canonical_session_id TEXT
+      );
+      CREATE TABLE bot_profile_versions (
+        bot_id TEXT NOT NULL, version INTEGER NOT NULL, capabilities_json TEXT NOT NULL
+      );
+      CREATE TABLE bot_session_links (
+        id TEXT PRIMARY KEY, session_id TEXT NOT NULL UNIQUE, bot_id TEXT NOT NULL,
+        role TEXT NOT NULL, profile_version INTEGER NOT NULL, route_key TEXT, created_at INTEGER NOT NULL, archived_at INTEGER
+      );
       CREATE TABLE orca_worker_creation_reservations (
         id TEXT PRIMARY KEY,
         team_id TEXT NOT NULL,

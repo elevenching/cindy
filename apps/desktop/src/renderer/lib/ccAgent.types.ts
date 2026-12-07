@@ -146,6 +146,14 @@ export interface TurnExecutionModelMeta {
   providerId?: string | null;
 }
 
+export interface TaskMoveDividerMeta {
+  direction: 'out' | 'in';
+  from: string;
+  to: string;
+  /** The task's model is unavailable on the new computer, which continues on this one. */
+  model?: { from: string; to: string };
+}
+
 export interface CcMeta {
   /** Authoritative turn execution model snapshot persisted on the turn's user message. */
   executionModel?: TurnExecutionModelMeta;
@@ -155,6 +163,8 @@ export interface CcMeta {
   pluginModelRoute?: PluginModelRouteNote;
   /** Model boundary recorded by the host when the next input is dispatched. */
   modelChange?: { fromModel: string; toModel: string; modelOnly: true };
+  /** Host-written divider: the task moved between computers here. Display only. */
+  taskMove?: TaskMoveDividerMeta;
   /** Host-authored official MCP App snapshot; not an assistant prose reply. */
   mcpApp?: boolean;
   botLearning?: import('@cindy/maker-shared/bot-learning').BotLearningReceipt[];
@@ -416,6 +426,14 @@ export interface CcMeta {
  */
 export type AgentMeta = CcMeta;
 
+export interface SessionTaskMove {
+  state: 'moving' | 'moved';
+  deviceId: string;
+  deviceName?: string;
+  /** The task on the other computer (its lead's, for an Orca Worker). */
+  sessionId: string;
+}
+
 export interface Session {
   pluginSession?: import('@cindy/maker-shared/mcp-apps').PluginSessionSource;
   pluginPageHoverText?: string | null;
@@ -511,8 +529,6 @@ export interface Session {
   source?: SessionSource;
   /** 外部 IM 渠道标识（如 'wechat' / 'slack' / 'feishu' / 'x'，或通用 'im'）。 */
   imChannel?: string | null;
-  /** 最近一条有效 user 消息是否由自动化任务发出（不含官方 IM hook）。 */
-  lastUserTurnFromAutomation?: boolean;
   /** This follow-up is also visible as an independent task. */
   sideChatPromoted?: true;
   /** Host-owned teammate link, also used by the existing history API. Display only. */
@@ -542,6 +558,11 @@ export interface Session {
    * Only meaningful while the turn is still unended; absent on older hosts.
    */
   autoContinuePending?: boolean;
+  /**
+   * The task is moving to another computer, or continues there now: it takes no input here.
+   * Absent (or null in a patch) when the task is not fenced by a move.
+   */
+  taskMove?: SessionTaskMove | null;
   lastTurnEndedAt?: number | null;
   /**
    * worktree-parallel-sessions: 本 session 绑定的 git worktree 绝对路径（null = 无 worktree）。

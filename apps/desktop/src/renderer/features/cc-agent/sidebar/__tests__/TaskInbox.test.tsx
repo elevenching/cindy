@@ -43,6 +43,7 @@ vi.mock('../SessionEntryList', () => ({ SessionEntryRows: ({ entries, hideInboxA
   </div> }));
 const patchMeta = vi.hoisted(() => vi.fn(async (_id: string, meta: { snoozedUntil: string | null }) => meta));
 vi.mock('@/lib/sessionService', () => ({ patchMeta }));
+import { makerChatStore, type SessionStatusInfo } from '@/lib/makerChatStore';
 import { markSessionStarting, clearSessionStarting } from '@/lib/sessionStartingStore';
 import {
   markNextSessionDoneSilenced,
@@ -212,6 +213,42 @@ it('opens the original dispatched task for a pending interaction or failed follo
   expect(visibleDevices()).toEqual(['laptop']);
   fireEvent.click(screen.getByRole('button', { name: 'open:dispatch' }));
   expect(onSessionClick).toHaveBeenCalledWith(ordinaryTask.id, undefined);
+});
+
+// 2026-11-22 user report: a running task showing "waiting for your reply" sat in Working. The
+// local waiting dot is raised once per request and cleared once the task is viewed, but an
+// unanswered question is still the user's turn. Remote cases above use the host's live phase;
+// nothing covered a local pending request without the dot. Minimal input: running local task
+// with a pending question and no waiting dot. Unit: real ranks, chat status snapshot stubbed.
+it('keeps a running local task with an unanswered question in Pending without its waiting dot', () => {
+  let statuses = new Map<string, SessionStatusInfo>();
+  const listeners = new Set<() => void>();
+  const snapshot = vi.spyOn(makerChatStore, 'getRunningSnapshot').mockImplementation(() => statuses);
+  const subscribe = vi.spyOn(makerChatStore, 'subscribeAll').mockImplementation((listener) => {
+    listeners.add(listener);
+    return () => { listeners.delete(listener); };
+  });
+  const setAsking = (hasPendingAskUser: boolean) => act(() => {
+    statuses = new Map([['asking', { isRunning: true, hasError: false, hasPendingAskUser, hasPendingPermission: false,
+      hasPendingPlanReview: false, hasPendingPluginSetup: false }]]);
+    for (const listener of listeners) listener();
+  });
+  try {
+    const task = { id: 'asking', title: 'Asking', status: 'active' } as Session;
+    const running = new Set([task.id]);
+    const view = render(<TaskInbox sessions={[task]} priorityContext={{ runningSessionIds: running, attentionSessionIds: new Set() }}
+      activeSessionId={task.id} runningSessionIds={running} attachedSessionIds={new Set()} notifications={new Set()}
+      onSessionClick={() => {}} onAction={() => {}} onRename={() => {}} onTogglePin={() => {}} onScheduleAction={() => {}} />);
+    const [pending, working] = view.container.querySelectorAll('section');
+    expect(working.contains(screen.getByTestId('row'))).toBe(true);
+    setAsking(true);
+    expect(pending.contains(screen.getByTestId('row'))).toBe(true);
+    setAsking(false);
+    expect(working.contains(screen.getByTestId('row'))).toBe(true);
+  } finally {
+    snapshot.mockRestore();
+    subscribe.mockRestore();
+  }
 });
 
 it('moves a remote task to Working immediately after sending, before its first host push', () => {

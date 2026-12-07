@@ -12,6 +12,7 @@ import {
 import {
   describeToolUse,
   formatCollabTargetsSummary,
+  formatWaitDuration,
   truncateToolText,
   type ToolUseDescriptor,
 } from './toolUseDescriptor';
@@ -209,6 +210,7 @@ const TOOL_ROW_VERB_ZH = {
   search: '搜索',
   fetch: '访问',
   use: '调用',
+  wait: '等待',
   updateTodos: '更新待办',
 } as const;
 
@@ -642,6 +644,12 @@ export function formatToolRowText(
         ...(detail ? { detail } : {}),
       };
     }
+    case 'wait':
+      return {
+        label: descriptor.durationMs !== undefined
+          ? joinVerb(wording.verb('wait'), formatWaitDuration(descriptor.durationMs))
+          : wording.verb('wait'),
+      };
     default: {
       const verbKey = descriptor.acpKind ? toolRowVerbForAcpKind(descriptor.acpKind) : undefined;
       const verb = wording.verb(verbKey ?? 'use');

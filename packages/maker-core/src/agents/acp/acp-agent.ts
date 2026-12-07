@@ -363,7 +363,11 @@ export class AcpAgent extends BaseAgent {
     const isolatedMcpName = isolatedClient?.mcpName ?? 'client';
     const requiredRoleServers = isolatedClient ? [isolatedMcpName, DEVICE_HOSTED_EXEC_MCP_SERVER]
       : requiredOrcaMcpServers(reviewMode || application ? undefined : liveVendorOptions.orcaRole);
-    const memoryEnabled = !isolatedClient && (opts.makerMemoryEnabled ?? this.deps.runtimeConfig.makerMemoryEnabled) === true;
+    // A controller omits its memory switch when opening a project on this computer.
+    // Hosted tasks and companion profiles receive their own owner's decision.
+    const useProjectMemoryDefault = !hosted && !opts.botRuntimeProfile && !opts.makerMemorySwitchOwned && !opts.makerMemoryScopeKey;
+    const memoryEnabled = !isolatedClient && !reviewMode && (opts.makerMemoryEnabled ?? this.deps.runtimeConfig.makerMemoryEnabled
+      ?? (useProjectMemoryDefault && this.deps.makerMemory?.isEnabled())) === true;
     const memoryScopeKey = memoryEnabled && !hosted
       ? (opts.makerMemoryScopeKey ?? (await resolveMemoryScopeKey(opts.workingDir, opts.remoteHostId)))
       : (opts.makerMemoryScopeKey ?? opts.workingDir);
