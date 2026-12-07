@@ -13200,7 +13200,7 @@
       "supplement": "补述",
       "supplementTo": "补于：{{title}}",
       "supplementHere": "补于此事",
-      "quoteAppendsTo": "引言 · 附于「{{title}}」",
+      "quoteSource": "引自「{{title}}」",
       "detachActivity": "解其关联",
       "cancelSupplement": "撤所指定",
       "viewActivity": "观其事",

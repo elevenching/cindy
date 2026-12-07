@@ -125,3 +125,45 @@ it('upgrades legacy resumed discriminator checkpoints once without resetting his
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+
+it('offers changed turns once, rebuilding the full index when the model changes or its thread disappears', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-routing-turns-'));
+  const resumes: Array<string | undefined> = [];
+  const sends: string[] = [];
+  let unavailable = false;
+  const open = async ({ resume }: { resume?: string }, host: HostToolRun) => {
+    resumes.push(resume);
+    if (resume && unavailable) throw Object.assign(new Error('History removed'), { code: 'RESUME_UNAVAILABLE' });
+    return {
+      id: 'native', resumed: Boolean(resume), close: async () => {},
+      async call(_method: string, input: Record<string, unknown>) {
+        sends.push((input.parts as { text: string }[])[0]!.text);
+        host.emit({ type: 'text', data: '{"kind":"append","activityId":"root"}' });
+        host.emit({ type: 'turn_end', data: { status: 'completed' } });
+      },
+    };
+  };
+  try {
+    const turns = [{ rootId: 'root', inputId: 'old', ownerText: 'Prior input' }];
+    const options = { directory, open, scope: ['lead'], assertCurrent: async () => {},
+      signal: new AbortController().signal,
+      activities: [{ id: 'root', kind: 'question' as const, goal: 'Old work', pendingInputs: [] }] };
+    const route = (clientId: string, modelIdentity = 'model A', answered = false) =>
+      routeAgentBotInput({ ...options, modelIdentity, input: { clientId, text: 'Continue' },
+        turns: answered ? [{ ...turns[0]!, answerId: 'r', answerExcerpt: 'A previous answer' }] : turns });
+    await route('one');
+    await route('two');
+    await route('three', 'model A', true);
+    await route('four', 'model B', true);
+    unavailable = true;
+    await route('five', 'model B', true);
+    expect(resumes).toEqual([undefined, 'native', 'native', undefined, 'native', undefined]);
+    const payloads = sends.map(prompt => JSON.parse(prompt.split('\n').at(-1)!));
+    expect(payloads.map(payload => payload.turnUpdates.length)).toEqual([1, 0, 1, 1, 1]);
+    expect(payloads[2].turnUpdates[0].answerExcerpt).toBe('A previous answer');
+    expect(payloads[4].updated[0].id).toBe('root');
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});

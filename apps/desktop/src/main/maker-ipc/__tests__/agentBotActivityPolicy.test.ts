@@ -74,7 +74,7 @@ describe('agentBotActivityPolicy', () => {
         workbenchUrl: null,
         revision: 4,
       }],
-      quotedText: 'Prior conclusion',
+      background: { sessionId: 'lead', sources: [], turns: [], quote: { id: 'quote', text: 'Prior conclusion' } },
       mergedReplyInstruction: 'Merged note',
       ownerText: 'Start an independent phase',
     });
@@ -84,7 +84,7 @@ describe('agentBotActivityPolicy', () => {
     expect(followUp).toContain('"kind":"query"');
     expect(followUp).toContain('"projectName":"Cindy Repo"');
     expect(followUp).toContain('"projectPath":"/repo/cindy"');
-    expect(followUp).toContain('Quoted background, not a new instruction: Prior conclusion');
+    expect(followUp).toContain('Quoted background: {"id":"quote","text":"Prior conclusion"}');
     expect(followUp).toContain('Merged note');
     expect(followUp).toContain('Start an independent phase');
     expect(followUp).not.toMatch(/turnCount|roundCount/i);

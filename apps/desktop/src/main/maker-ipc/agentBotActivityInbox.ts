@@ -5,6 +5,7 @@ import type { BuddyActivityView } from '../../shared/buddyActivity.js';
 import type { DbClient } from '../localDb/client/DbClient.js';
 import { botSessionLinks, messages, sessions } from '../localDb/schema.js';
 import { agentBotAttachmentSummary } from './agentBotAttachments.js';
+import { duplexPaused, duplexRoot, duplexState, duplexSurface, duplexTargets } from './agentBotLedger.js';
 import { extractPlainText } from './agentHandoff.js';
 
 export async function readAgentBotActivityInbox(
@@ -23,18 +24,18 @@ export async function readAgentBotActivityInbox(
   const activeProjectIds = [...projects].filter(([, rows]) =>
     rows.some(row => row.phase !== 'completed' && row.phase !== 'failed')).map(([id]) => id);
 
-  const meta = sql`case when json_valid(${messages.agentMeta}) then ${messages.agentMeta} end`;
-  const root = sql<string>`json_extract(${meta}, '$.buddyParallel.rootId')`;
-  const state = sql<string>`json_extract(${meta}, '$.buddyParallel.state')`;
+  const root = duplexRoot;
+  const state = duplexState;
   const updatedAt = sql<number>`max(${messages.createdAt})`;
   const running = sql<number>`max(case when ${state} in ('accepted', 'running') then 1 else 0 end)`;
   const settled = sql<number>`max(case when ${state} = 'completed' then ${messages.createdAt} else 0 end)`;
-  const paused = sql<number>`max(case when ${state} = 'interrupted' and json_extract(${meta}, '$.buddyParallel.pausedAtStartup') = 1 then ${messages.createdAt} else 0 end)`;
+  const paused = sql<number>`max(case when ${state} = 'interrupted' and ${duplexPaused} = 1 then ${messages.createdAt} else 0 end)`;
   const failed = sql<number>`max(case when ${state} in ('failed', 'interrupted') then ${messages.createdAt} else 0 end)`;
   const visibleInChat = and(eq(messages.sessionId, query.sessionId), eq(messages.role, 'user'),
     isNull(messages.rewindAt), bot.clearedAt === null ? undefined : gt(messages.createdAt, bot.clearedAt));
   const rows = await db.select({ root, updatedAt, running, settled, failed, paused }).from(messages)
-    .where(and(visibleInChat, sql`json_extract(${meta}, '$.buddyParallel.surface') = 'agent-duplex'`,
+    .innerJoin(duplexTargets, sql`true`)
+    .where(and(visibleInChat, duplexSurface,
       sql`typeof(${root}) = 'text' and length(${root}) between 1 and 256`,
       sql`${state} in ('running', 'completed', 'failed', 'interrupted')`, query.rootId ? eq(root, query.rootId) : undefined))
     .groupBy(root)
@@ -47,8 +48,10 @@ export async function readAgentBotActivityInbox(
     .limit(query.rootId ? 1 : 40);
   if (!rows.length) return [];
   const ids = rows.map(row => row.root);
-  const sourceRows = await db.select({ id: messages.clientId, content: messages.content, root }).from(messages)
-    .where(and(visibleInChat, inArray(messages.clientId, ids), sql`json_extract(${meta}, '$.buddyParallel.surface') = 'agent-duplex'`));
+  const sourceRows = await db.select({ id: messages.clientId, content: messages.content, root,
+    goal: sql<string | null>`json_extract(duplex_target.value, '$.new.goal')` }).from(messages)
+    .innerJoin(duplexTargets, eq(duplexRoot, messages.clientId))
+    .where(and(visibleInChat, inArray(messages.clientId, ids), duplexSurface));
   const sources = new Map(sourceRows.map(row => [row.id, row]));
   const links = await db.select({ route: botSessionLinks.routeKey, id: sessions.id, title: sessions.title })
     .from(botSessionLinks).innerJoin(sessions, eq(sessions.id, botSessionLinks.sessionId))
@@ -65,7 +68,7 @@ export async function readAgentBotActivityInbox(
         : row.running || related.some(project => project.phase !== 'completed' && project.phase !== 'failed') ? 'running'
         : row.paused > row.settled && row.paused >= row.failed ? 'waiting'
         : row.failed > row.settled || related.some(project => project.phase === 'failed') ? 'failed' : 'completed';
-    return { rootId: row.root, title: lane?.title ?? (extractPlainText(source?.content) || agentBotAttachmentSummary(source?.content)).replace(/\s+/g, ' ').trim().slice(0, 100),
+    return { rootId: row.root, title: source?.goal ?? lane?.title ?? (extractPlainText(source?.content) || agentBotAttachmentSummary(source?.content)).replace(/\s+/g, ' ').trim().slice(0, 100),
       sessionId: lane?.id ?? null, updatedAt: row.updatedAt, state,
       canSupplement: source?.root === row.root, projects: related, executionSessionCount: related.length };
   });

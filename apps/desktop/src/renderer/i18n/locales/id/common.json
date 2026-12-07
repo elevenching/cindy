@@ -13246,7 +13246,7 @@
       "supplement": "Tambahkan ke aktivitas",
       "supplementTo": "Tambahkan ke: {{title}}",
       "supplementHere": "Tambahkan ke aktivitas ini",
-      "quoteAppendsTo": "Pesan dikutip · Ditambahkan ke “{{title}}”",
+      "quoteSource": "Dikutip dari “{{title}}”",
       "detachActivity": "Lepas dari aktivitas",
       "cancelSupplement": "Batalkan pilihan aktivitas",
       "viewActivity": "Lihat aktivitas",

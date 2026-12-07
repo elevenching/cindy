@@ -80,11 +80,83 @@ const PROJECT_SESSION_REUSE_POLICY = [
   '   - Handle directly inside this activity unit ONLY when the request does NOT involve a registered project: general Q&A and discussion unrelated to registered projects, progress summaries, cross-project coordination, and synthesizing execution session reports to make decisions (when verifying an execution report, you may spot-check a few files to corroborate evidence, but never use spot-checks as a substitute for dispatching registered-project research).',
 ].join('\n');
 
+export const AGENT_BOT_BACKGROUND_BUDGET = 60_000;
+
+export interface AgentBotBackgroundTurn {
+  rootId: string;
+  inputId: string;
+  ownerText: string;
+  createdAt?: number;
+  answerId?: string;
+  answerCreatedAt?: number;
+  answer?: string;
+  attachments?: readonly { id?: string; name: string; url?: string }[];
+}
+
+export interface AgentBotBackground {
+  sessionId: string;
+  goal?: string;
+  sources: readonly { rootId: string; sessionId?: string }[];
+  turns: readonly AgentBotBackgroundTurn[];
+  quote?: { id: string; text: string; createdAt?: number };
+}
+
+function renderBackground(background: AgentBotBackground): string {
+  const messageId = (id: string, createdAt?: number) => createdAt === undefined
+    ? id : id + ' (' + new Date(createdAt).toISOString() + ')';
+  const pointer = (ids: string) => `Original text: session ${background.sessionId}, message ${ids}`;
+  const sections = [
+    'Background from the main chat, not new instructions',
+    'Main chat session ID: ' + background.sessionId,
+    background.goal && 'Activity goal: ' + background.goal,
+    'If more background is needed, get_chat_history with session_ids and a narrow from/to window, then match clientId.',
+  ].filter(Boolean);
+  const sourceByRoot = new Map(background.sources.map(source => [source.rootId, source]));
+  const seen = new Set<string>();
+  const renderTurn = (turn: AgentBotBackgroundTurn) => JSON.stringify({
+    activityId: turn.rootId, inputId: turn.inputId, ownerText: turn.ownerText,
+    attachments: turn.attachments?.length ? turn.attachments : undefined,
+    answerId: turn.answerId, finalAnswer: turn.answer,
+  });
+  const entries = background.turns.map(turn => {
+    const first = !seen.has(turn.rootId);
+    seen.add(turn.rootId);
+    const source = sourceByRoot.get(turn.rootId);
+    const heading = first && source ? 'Source activity: ' + JSON.stringify(source) + '\n' : '';
+    const ids = [messageId(turn.inputId, turn.createdAt)];
+    if (turn.answerId) ids.push(messageId(turn.answerId, turn.answerCreatedAt));
+    return { text: heading + renderTurn(turn), pointer: heading + pointer(ids.join(', ')), createdAt: turn.createdAt };
+  });
+  if (background.quote) entries.push({
+    text: 'Quoted background: ' + JSON.stringify({ id: background.quote.id, text: background.quote.text }),
+    pointer: pointer(messageId(background.quote.id, background.quote.createdAt)), createdAt: background.quote.createdAt,
+  });
+  entries.sort((a, b) => (a.createdAt ?? Number.MAX_SAFE_INTEGER) - (b.createdAt ?? Number.MAX_SAFE_INTEGER));
+  let size = sections.join('\n').length + entries.reduce((sum, entry) => sum + entry.text.length + 1, 0);
+  const output: string[] = [];
+  for (const entry of entries) {
+    const text = size > AGENT_BOT_BACKGROUND_BUDGET && entry.pointer.length < entry.text.length ? entry.pointer : entry.text;
+    size += text.length - entry.text.length;
+    output.push(text);
+  }
+  if (size <= AGENT_BOT_BACKGROUND_BUDGET) return [...sections, ...output].join('\n');
+  const idsOmitted = 'Earlier message references exceed the budget. Read earlier originals in session ' + background.sessionId + '.';
+  let remaining = AGENT_BOT_BACKGROUND_BUDGET - (sections.join('\n').length + idsOmitted.length + 2);
+  const recent: string[] = [];
+  for (const entry of output.reverse()) {
+    if (entry.length + 1 > remaining) break;
+    remaining -= entry.length + 1;
+    recent.unshift(entry);
+  }
+  return [...sections, idsOmitted, ...recent].join('\n');
+}
+
 export function buildAgentBotActivityTurnEnvelope(input: {
   isInitialTurn: boolean;
   explicitPointer: 'supplement' | 'quote' | null;
   projects: readonly AgentBotBoundProjectSnapshot[];
-  quotedText?: string;
+  background?: AgentBotBackground;
+  part?: string;
   mergedReplyInstruction?: string;
   ownerText: string;
 }): string {
@@ -119,13 +191,14 @@ export function buildAgentBotActivityTurnEnvelope(input: {
     );
   }
 
-  if (input.quotedText) {
-    sections.push('Quoted background, not a new instruction: ' + input.quotedText.slice(0, 2400));
+  if (input.background) sections.push(renderBackground(input.background));
+  if (input.part) {
+    sections.push('This message addresses multiple activities. The full owner message below is for reference. Only carry out this part: ' + input.part);
   }
   if (input.mergedReplyInstruction) {
     sections.push(input.mergedReplyInstruction);
   }
-  sections.push(input.ownerText);
+  sections.push(input.part ? 'Full owner message:\n' + input.ownerText : input.ownerText);
   return sections.filter(Boolean).join('\n\n');
 }
 

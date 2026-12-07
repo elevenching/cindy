@@ -261,7 +261,7 @@ it('restores an already-bound goal without rerouting it ahead of a new message',
   await h.send('B');
   await Promise.all([restored, fresh]);
   expect(h.routeLog).toEqual(['B']);
-  expect(h.bound.get('A')).toBe('A-root');
+  expect(h.bound.has('A')).toBe(false);
   expect(nativeRun).toHaveBeenCalledWith(expect.objectContaining({
     rootId: 'A-root', inputs: [{ clientId: 'A', text: '', attachmentNames: ['screenshot.png'] }],
   }), expect.any(AbortSignal));
@@ -299,9 +299,13 @@ it('asks the last turn to cover every earlier unpublished request', () => {
   expect(agentBotMergedReplyInstruction([inputs[1]!], 'b')).toBe('');
 });
 
-it('rehydrates and appends to an evicted quoted activity without asking the classifier', async () => {
+it('pins an evicted quoted activity for the classifier and can append to it', async () => {
   const h = harness(new Map());
-  const decide = vi.fn(async () => question);
+  const decide = vi.fn<AgentBotDuplexPorts['decide']>(async (_input, candidates, _signal, quoted) => {
+    if (!quoted) return question;
+    expect(candidates.some(candidate => candidate.id === quoted)).toBe(true);
+    return append(quoted);
+  });
   h.port.resolveQuotedActivity = async input => input.replyToClientId === 'older-reply'
     ? {
       id: 'older-root',
@@ -363,7 +367,7 @@ it('rehydrates and appends to an evicted quoted activity without asking the clas
   expect(await afterStage.started).toMatchObject({ rootId: 'older-root', conclusion: 'Follow-up answer' });
   afterStage.finish('Still older');
   await afterPub;
-  expect(decide).not.toHaveBeenCalled();
+  expect(decide.mock.calls.map(call => call[3])).toEqual(['older-root', 'older-root', 'older-root']);
   h.duplex.abortAll();
 });
 
@@ -377,8 +381,89 @@ it.each([true, undefined])('uses automatic routing for detached or unbound quote
   await h.duplex.submit({ clientId: 'follow-up', text: 'A different question', replyToClientId, detachActivity }, h.port);
   expect(await turn.started).toMatchObject({ rootId: 'follow-up', inputs: [{ replyToClientId }] });
   expect(h.routeLog).toEqual(['follow-up']);
-  expect(resolveQuote).toHaveBeenCalledTimes(detachActivity ? 0 : 1);
+  expect(resolveQuote).toHaveBeenCalledTimes(1);
   turn.finish('New answer');
   await publication;
   h.duplex.abortAll();
+});
+
+
+it('rejects invalid multi-target decisions and removes unavailable or already-known context', () => {
+  const candidates = [
+    { id: 'A', kind: 'project' as const, goal: 'A', pendingInputs: [] },
+    { id: 'B', kind: 'project' as const, goal: 'B', pendingInputs: [] },
+  ];
+  const warn = vi.fn();
+  const index = { inputId: 'current', warn, turns: [
+    { inputId: 'a1', rootId: 'A', ownerText: 'Existing' },
+    { inputId: 'b1', rootId: 'B', ownerText: 'Background', answerId: 'r1' },
+    { inputId: 'current', rootId: 'B', ownerText: 'Current' },
+  ] };
+  const parse = (targets: object[]) => readAgentBotRoute(JSON.stringify({ targets }), candidates, index);
+  const a = { activityId: 'A', part: 'Finish A', context: {
+    activities: ['A', 'B', 'foreign'], inputs: ['a1', 'b1', 'current', 123],
+  } };
+  const b = { new: project, part: 'Review B' };
+  expect(parse([a, b])).toMatchObject({ targets: [
+    { activityId: 'A', part: 'Finish A', context: {
+      activities: ['B'], inputs: ['b1'], turns: [{ rootId: 'B', inputId: 'b1', answerId: 'r1' }],
+    } },
+    { new: project, part: 'Review B' },
+  ], moveInputIds: [] });
+  expect(warn).toHaveBeenCalledTimes(3);
+  for (const targets of [[], [a, a], [b, b], [{ activityId: 'foreign' }], [a, { activityId: 'B' }],
+    [a, a, a, a, b]]) expect(() => parse(targets)).toThrow();
+});
+
+it('binds two targets atomically, runs each part once and independently restores a selected target', async () => {
+  const decision: Route = { targets: [
+    { activityId: 'original', part: 'Finish original' },
+    { new: project, part: 'Review separately', context: { activities: ['original'], inputs: [] } },
+  ], moveInputIds: [] };
+  const h = harness(new Map([['combined', decision]]));
+  const bind = vi.fn(h.port.bind);
+  h.port.bind = bind;
+  h.port.resolveQuotedActivity = async () => ({ id: 'original', goal: 'Original' });
+  const runs = new Map<string, AgentBotDuplexRun>();
+  const both = deferred<void>();
+  h.port.run = async batch => {
+    runs.set(batch.rootId, batch);
+    if (runs.size === 2) both.resolve();
+    return batch.goal;
+  };
+  const results: string[] = [];
+  const published = deferred<void>();
+  h.port.publish = async (root, _, answer) => {
+    results.push(root + ': ' + answer);
+    if (results.length === 2) published.resolve();
+  };
+  const input = { clientId: 'combined', text: 'Finish original and review separately', replyToClientId: 'quote' };
+  await h.duplex.submit(input, h.port);
+  await both.promise;
+  await h.duplex.submit(input, h.port);
+  await published.promise;
+  expect(bind).toHaveBeenCalledTimes(1);
+  expect(bind).toHaveBeenCalledWith(input, 'original', expect.arrayContaining([
+    expect.objectContaining({ rootId: 'original', part: 'Finish original' }),
+    expect.objectContaining({ rootId: 'combined', new: project, part: 'Review separately' }),
+  ]));
+  expect([...results].sort()).toEqual(['combined: ' + project.goal, 'original: Original']);
+  expect(runs.get('original')?.inputs[0]?.part).toBe('Finish original');
+  expect(runs.get('combined')?.inputs[0]?.part).toBe('Review separately');
+  h.duplex.abortAll();
+
+  const resumed = harness(new Map());
+  const replayed = resumed.stage('combined');
+  const done = resumed.expectPublication('combined');
+  resumed.port.restorePending = async () => [{ input, targets: [{
+    rootId: 'combined', new: project, part: 'Review separately', state: 'running',
+    context: { activities: ['original'], inputs: ['first-turn'] },
+  }] }];
+  await resumed.duplex.submit(undefined, resumed.port, true);
+  expect(await replayed.started).toMatchObject({ rootId: 'combined', goal: project.goal, inputs: [{ part: 'Review separately' }] });
+  replayed.finish('Restored');
+  expect(await done).toBe('Restored');
+  expect(resumed.routeLog).toEqual([]);
+  expect(resumed.bound.size).toBe(0);
+  resumed.duplex.abortAll();
 });

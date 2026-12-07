@@ -13200,7 +13200,7 @@
       "supplement": "補足する",
       "supplementTo": "補足先：{{title}}",
       "supplementHere": "このアクティビティに追記",
-      "quoteAppendsTo": "引用メッセージ · 「{{title}}」に追記",
+      "quoteSource": "引用元「{{title}}」",
       "detachActivity": "アクティビティとの紐付けを解除",
       "cancelSupplement": "アクティビティの選択を解除",
       "viewActivity": "アクティビティを表示",

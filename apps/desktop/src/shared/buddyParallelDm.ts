@@ -15,12 +15,39 @@ export interface ParallelBuddySend extends ParallelBuddyInput {
   files?: AgentInputSerializedFile[];
 }
 
+export interface AgentBotRouteContext {
+  activities: string[];
+  inputs: string[];
+  turns?: AgentBotContextTurnRef[];
+}
+
+export interface AgentBotContextTurnRef {
+  rootId: string;
+  inputId: string;
+  answerId?: string;
+}
+
+export type ParallelBuddyState = 'accepted' | 'running' | 'completed' | 'failed' | 'interrupted';
+
+export interface AgentBotInputTarget {
+  rootId: string;
+  new?: { kind: 'question' | 'project'; goal: string };
+  part?: string;
+  context?: AgentBotRouteContext;
+  state: ParallelBuddyState;
+  startupContinuationId?: string;
+  pausedAtStartup?: boolean;
+  delegated?: boolean;
+}
+
 export interface ParallelBuddyMeta {
   rootId: string;
   surface?: 'agent-duplex';
   inputIds?: string[];
   startupContinuationId?: string;
-  state: 'accepted' | 'running' | 'completed' | 'failed' | 'interrupted';
+  pausedAtStartup?: boolean | 1;
+  state: ParallelBuddyState;
+  targets?: AgentBotInputTarget[];
 }
 
 export function readParallelBuddyMeta(value: unknown): ParallelBuddyMeta | undefined {
@@ -31,6 +58,27 @@ export function readParallelBuddyMeta(value: unknown): ParallelBuddyMeta | undef
   if (typeof meta?.rootId !== 'string' ||
       !['accepted', 'running', 'completed', 'failed', 'interrupted'].includes(meta.state)) return undefined;
   return meta;
+}
+
+export function parallelBuddyTargets(meta: ParallelBuddyMeta): readonly AgentBotInputTarget[] {
+  return meta.targets ?? [{ rootId: meta.rootId, state: meta.state, startupContinuationId: meta.startupContinuationId,
+    pausedAtStartup: Boolean(meta.pausedAtStartup) }];
+}
+
+export function parallelBuddyTarget(meta: ParallelBuddyMeta | undefined, rootId: string): AgentBotInputTarget | undefined {
+  return meta && parallelBuddyTargets(meta).find(target => target.rootId === rootId);
+}
+
+export function summarizeParallelBuddyTargets(targets: readonly AgentBotInputTarget[]): ParallelBuddyState {
+  if (targets.some(target => target.state === 'accepted' || target.state === 'running')) return 'running';
+  if (targets.some(target => target.state === 'failed')) return 'failed';
+  if (targets.some(target => target.state === 'interrupted')) return 'interrupted';
+  return 'completed';
+}
+
+export function agentBotAnswerId(inputId: string, rootId: string, primaryRootId: string): string {
+  const id = 'buddy-parallel-answer:' + inputId;
+  return rootId === primaryRootId ? id : id + ':' + rootId;
 }
 
 export const parallelBuddyDispatchTool = {

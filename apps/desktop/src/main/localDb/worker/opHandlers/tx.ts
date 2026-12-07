@@ -1028,7 +1028,10 @@ function botsCreateThreadLane(db: Database.Database, args: BotsCreateThreadLaneA
         AND (s.cleared_at IS NULL OR m.created_at > s.cleared_at)
         AND m.role = 'user' AND m.rewind_at IS NULL
         AND json_valid(m.agent_meta) AND json_extract(m.agent_meta, '$.buddyParallel.surface') = 'agent-duplex'
-        AND json_extract(m.agent_meta, '$.buddyParallel.rootId') = m.client_id
+        AND EXISTS (SELECT 1 FROM json_each(coalesce(json_extract(m.agent_meta, '$.buddyParallel.targets'),
+          json_array(json_extract(m.agent_meta, '$.buddyParallel')))) target
+          WHERE json_extract(target.value, '$.rootId') = m.client_id
+            AND json_extract(target.value, '$.state') <> 'accepted')
         AND json_valid(v.capabilities_json) AND json_extract(v.capabilities_json, '$.workMode') = 'agent-duplex'
       LIMIT 1`).get(botId, rootSessionId, rootClientId)) {
       throw Object.assign(new Error('The Agent Bot activity root is unavailable.'), { code: 'ROOT_UNAVAILABLE' });

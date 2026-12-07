@@ -35,10 +35,10 @@ afterEach(() => {
 it('detaches an older activity without removing the quoted message', () => {
   setPendingBotReplyQuote(composerKey, quote);
   render(<ComposerPreview />);
-  expect(screen.getByText('bots.duplex.quoteAppendsTo Earlier investigation')).toBeTruthy();
+  expect(screen.getByText('bots.duplex.quoteSource Earlier investigation')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'bots.duplex.detachActivity' }));
   expect(getPendingBotReplyQuote(composerKey)).toEqual({ ...quote, detachActivity: true });
-  expect(screen.queryByText('bots.duplex.quoteAppendsTo Earlier investigation')).toBeNull();
+  expect(screen.queryByText('bots.duplex.quoteSource Earlier investigation')).toBeNull();
   expect(screen.getByText(quote.excerpt)).toBeTruthy();
 });
 
@@ -46,6 +46,6 @@ it('keeps the quote visible when an explicit supplement takes precedence', () =>
   setPendingBotReplyQuote(composerKey, quote);
   render(<ComposerPreview supplementing />);
   expect(screen.getByText(quote.excerpt)).toBeTruthy();
-  expect(screen.queryByText('bots.duplex.quoteAppendsTo Earlier investigation')).toBeNull();
+  expect(screen.queryByText('bots.duplex.quoteSource Earlier investigation')).toBeNull();
   expect(getPendingBotReplyQuote(composerKey)).toEqual(quote);
 });

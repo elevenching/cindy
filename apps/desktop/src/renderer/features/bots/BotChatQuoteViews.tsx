@@ -83,7 +83,7 @@ export function BotChatQuoteComposerPreview({ composerKey, quote, getMessage, na
       {activity && (
         <div className="mb-1 flex min-w-0 flex-wrap items-center gap-x-2 text-12 text-[var(--text-secondary)]">
           <span className="min-w-0 truncate" title={activity.title}>
-            {t('bots.duplex.quoteAppendsTo', { title: activity.title || t('bots.activity.title') })}
+            {t('bots.duplex.quoteSource', { title: activity.title || t('bots.activity.title') })}
           </span>
           <button type="button" className="shrink-0 rounded px-1.5 py-0.5 underline hover:bg-[var(--surface-hover)]"
             onClick={() => setPendingBotReplyQuote(composerKey, { ...quote, detachActivity: true })}>

@@ -269,6 +269,7 @@ interface Caller {
 type ReceiptPorts = Pick<Ports, 'db' | 'assertCurrent' | 'notify' | 'pending' | 'send' | 'publish' | 'closeout' | 'deviceId'> & {
   readInputReceipt?(sessionId: string, clientId: string): Promise<string | undefined>;
   scheduleDuplexReview?(id: string, revision: number): void;
+  settleDuplexTargets?(parent: string, rootId: string, inputIds: readonly string[]): Promise<void>;
   sendDuplexContinuation?(input: { parentSessionId: string; childSessionId: string; clientId: string; message: string; files?: AgentInputSerializedFile[] }): Promise<SendResult>;
   sendStartupContinuation?(input: { parent: string; child: string; clientId: string; message: string }): Promise<boolean>;
   readDuplexTerminal?(child: string, inputId: string): Promise<'completed' | 'failed' | undefined>;
@@ -441,6 +442,7 @@ async function deliverResult(ports: ReceiptPorts, row: Row) {
     await ports.publish(publication.sessionId, resultClientId(row), publication.text, verifiedRecipient, parallelReplyToClientId);
   }
   const delivered = await updateActivity(ports, row, { completionDeliveredAt: Date.now() });
+  if (duplex) await ports.settleDuplexTargets?.(publication.sessionId, duplex.rootId, duplex.inputIds);
   if (delivered.childSessionId && delivered.parentSessionId && finishedReportAt !== undefined) {
     ports.closeout?.({ sessionId: delivered.childSessionId, parentSessionId: delivered.parentSessionId,
       finishedReportAt, botId: delivered.requestingBotId });
@@ -1278,6 +1280,7 @@ export function createBuddyActivityService() {
         `${text}\n\n[${title}](${link})`, () => canonicalMatches(ports, row, current.parentSessionId), ctx.parallelReplyToClientId);
       await moveActivity(ports, row, { ...ctx, checkpoint: undefined,
         missingReceipt: ctx.missingReceipt && { ...ctx.missingReceipt, needsAction: false, actionDelivered: true } }, 'failed', text);
+      await ports.settleDuplexTargets?.(current.parentSessionId, duplex.rootId, duplex.inputIds);
       return true;
     });
   }

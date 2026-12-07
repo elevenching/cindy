@@ -13266,7 +13266,7 @@
       "supplement": "Add to activity",
       "supplementTo": "Add to: {{title}}",
       "supplementHere": "Add to this activity",
-      "quoteAppendsTo": "Quoted message · Adds to “{{title}}”",
+      "quoteSource": "Quoted from “{{title}}”",
       "detachActivity": "Detach from activity",
       "cancelSupplement": "Cancel activity selection",
       "viewActivity": "View activity",

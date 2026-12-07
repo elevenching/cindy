@@ -1,6 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import type { HostToolRun, LocalAgentRuntime } from '../local-agent/server.js';
-import type { ParallelBuddyInput } from '../../shared/buddyParallelDm.js';
+import type { AgentBotContextTurnRef, AgentBotInputTarget, AgentBotRouteContext, ParallelBuddyInput } from '../../shared/buddyParallelDm.js';
 
 import {
   deriveActivityLifecycleStatus,
@@ -13,10 +13,10 @@ export type ActivityKind = 'question' | 'project';
 type Input = ParallelBuddyInput;
 
 /** Only the final native turn in an unpublished batch supplies the public reply. */
-export function agentBotMergedReplyInstruction(inputs: readonly Input[], lastInputId: string): string {
+export function agentBotMergedReplyInstruction(inputs: readonly (Input & { part?: string })[], lastInputId: string): string {
   if (inputs.length < 2 || inputs.at(-1)?.clientId !== lastInputId) return '';
-  const earlier = inputs.slice(0, -1).map(({ text, attachmentNames }, index) => ({
-    request: index + 1, text, ...(attachmentNames?.length && { attachmentNames }),
+  const earlier = inputs.slice(0, -1).map(({ text, part, attachmentNames }, index) => ({
+    request: index + 1, text: part ?? text, ...(attachmentNames?.length && { attachmentNames }),
   }));
   return [
     'Cindy will publish only the answer to this turn. Give one complete answer that explicitly addresses every earlier request listed below and the current request at the end of this message.',
@@ -35,29 +35,113 @@ export interface ActivitySummary {
   projects?: ActivityProjectSummary[];
 }
 
+export interface AgentBotRoutingTurn extends AgentBotContextTurnRef {
+  ownerText: string;
+  answerExcerpt?: string;
+}
+
+type RouteTarget = ({ activityId: string } | { new: NonNullable<AgentBotInputTarget['new']> }) & {
+  part?: string;
+  context?: AgentBotRouteContext;
+};
+
 export type Route =
+  | { targets: RouteTarget[]; moveInputIds: string[] }
   | { kind: ActivityKind; goal: string }
   | { kind: 'append'; activityId: string; moveInputIds: string[] };
 
-export function readAgentBotRoute(text: string, candidates: readonly ActivitySummary[]): Route {
+function readGoal(value: Record<string, unknown>): NonNullable<AgentBotInputTarget['new']> {
+  if ((value.kind !== 'question' && value.kind !== 'project') ||
+    typeof value.goal !== 'string' || !value.goal.trim() || value.goal.length > 240) {
+    throw new Error('Invalid Agent Bot activity goal.');
+  }
+  return { kind: value.kind, goal: value.goal.trim() };
+}
+
+function readMoves(value: unknown): string[] {
+  const moves = value ?? [];
+  if (!Array.isArray(moves) || moves.length > 8 || !moves.every(id => typeof id === 'string')) {
+    throw new Error('Invalid Agent Bot routing correction.');
+  }
+  return [...new Set(moves)];
+}
+
+function readContext(value: unknown, ownActivity: string | undefined, index: {
+  turns: readonly AgentBotRoutingTurn[];
+  inputId: string;
+  warn?: () => void;
+} | undefined): AgentBotRouteContext {
+  if (value !== undefined && (!value || typeof value !== 'object' || Array.isArray(value))) index?.warn?.();
+  const context = value as Partial<AgentBotRouteContext> | null | undefined;
+  const turns = (index?.turns ?? []).filter(turn => turn.inputId !== index?.inputId);
+  const readIds = (ids: unknown, valid: ReadonlySet<string>) => {
+    if (ids === undefined) return [];
+    if (!Array.isArray(ids)) {
+      index?.warn?.();
+      return [];
+    }
+    return [...new Set(ids.filter((id): id is string => {
+      if (typeof id === 'string' && valid.has(id)) return true;
+      index?.warn?.();
+      return false;
+    }))];
+  };
+  const activities = readIds(context?.activities, new Set(turns.map(turn => turn.rootId))).filter(id => id !== ownActivity);
+  const ownInputs = new Set(turns.filter(turn => turn.rootId === ownActivity).map(turn => turn.inputId));
+  const inputs = readIds(context?.inputs, new Set(turns.map(turn => turn.inputId))).filter(id => !ownInputs.has(id));
+  const selectedActivities = new Set(activities);
+  const selectedInputs = new Set(inputs);
+  const selected = turns.filter(turn => !ownInputs.has(turn.inputId)
+    && (selectedActivities.has(turn.rootId) || selectedInputs.has(turn.inputId)));
+  return { activities, inputs, turns: selected.map(({ rootId, inputId, answerId }) => ({ rootId, inputId, answerId })) };
+}
+
+export function readAgentBotRoute(text: string, candidates: readonly ActivitySummary[], index?: {
+  turns: readonly AgentBotRoutingTurn[];
+  inputId: string;
+  warn?: () => void;
+}): Route {
   const source = text.trim();
   const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(source);
   const raw: unknown = JSON.parse(fenced?.[1] ?? source);
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Invalid Agent Bot decision.');
   const route = raw as Record<string, unknown>;
-  if (route.kind === 'question' || route.kind === 'project') {
-    if (typeof route.goal !== 'string' || !route.goal.trim() || route.goal.length > 240) {
-      throw new Error('Invalid Agent Bot activity goal.');
+  if (Object.hasOwn(route, 'targets')) {
+    if (!Array.isArray(route.targets) || route.targets.length < 1 || route.targets.length > 4) {
+      throw new Error('Invalid Agent Bot target count.');
     }
-    return { kind: route.kind, goal: route.goal.trim() };
+    const ids = new Set<string>();
+    let newCount = 0;
+    const targets = route.targets.map((target: Record<string, unknown>): RouteTarget => {
+      if (!target || typeof target !== 'object' || Array.isArray(target)) throw new Error('Invalid Agent Bot target.');
+      const multiple = (route.targets as unknown[]).length > 1;
+      if (multiple && (typeof target.part !== 'string' || !target.part.trim() || target.part.length > 60_000)) {
+        throw new Error('Each Agent Bot target must specify its part.');
+      }
+      const part = multiple ? (target.part as string).trim() : undefined;
+      if (Object.hasOwn(target, 'new')) {
+        if (++newCount > 1 || Object.hasOwn(target, 'activityId') || !target.new || typeof target.new !== 'object') {
+          throw new Error('Invalid new Agent Bot target.');
+        }
+        return { new: readGoal(target.new as Record<string, unknown>), part, context: readContext(target.context, undefined, index) };
+      }
+      const id = target.activityId;
+      if (typeof id !== 'string' || ids.has(id) || !candidates.some(activity => activity.id === id)) {
+        throw new Error('Agent Bot decision did not name a distinct available activity.');
+      }
+      ids.add(id);
+      return { activityId: id, part, context: readContext(target.context, id, index) };
+    });
+    const moveInputIds = readMoves(route.moveInputIds);
+    if (moveInputIds.length && (targets.length !== 1 || !('activityId' in targets[0]!))) {
+      throw new Error('Agent Bot routing corrections need one existing target.');
+    }
+    return { targets, moveInputIds };
   }
+  if (route.kind === 'question' || route.kind === 'project') return readGoal(route);
   if (route.kind === 'append' && typeof route.activityId === 'string' &&
       candidates.some(activity => activity.id === route.activityId)) {
-    const moves = route.moveInputIds ?? [];
-    if (!Array.isArray(moves) || moves.length > 8 || !moves.every(id => typeof id === 'string')) {
-      throw new Error('Invalid Agent Bot routing correction.');
-    }
-    return { kind: 'append', activityId: route.activityId, moveInputIds: [...new Set(moves)] };
+    return { kind: 'append', activityId: route.activityId, moveInputIds: readMoves(route.moveInputIds) };
   }
   throw new Error('Agent Bot decision did not name an available activity.');
 }
@@ -66,6 +150,7 @@ interface RoutedInput {
   input: Input;
   ports: AgentBotDuplexPorts;
   movedInputIds?: string[];
+  target?: AgentBotInputTarget;
 }
 
 interface Activity extends ActivitySummary {
@@ -82,7 +167,7 @@ export interface AgentBotDuplexRun {
   rootId: string;
   kind: ActivityKind;
   goal: string;
-  inputs: Input[];
+  inputs: (Input & { part?: string })[];
   movedInputIds: string[];
   conclusion?: string;
   project?: { activityId: string; sessionId: string; inputIds: string[] };
@@ -92,7 +177,7 @@ export interface AgentBotDuplexRun {
 
 export interface AgentBotDuplexPorts {
   sessionId: string;
-  restorePending?(): Promise<{ input: Input; rootId?: string }[]>;
+  restorePending?(): Promise<{ input: Input; rootId?: string; targets?: AgentBotInputTarget[] }[]>;
   restoreActivities?(): Promise<{
     id: string;
     goal: string;
@@ -111,11 +196,11 @@ export interface AgentBotDuplexPorts {
     status?: ActivityLifecycleStatus;
     projects?: ActivityProjectSummary[];
   } | undefined>;
-  decide(input: Input, activities: readonly ActivitySummary[], signal: AbortSignal): Promise<Route>;
-  bind(input: Input, rootId: string): Promise<void>;
+  decide(input: Input, activities: readonly ActivitySummary[], signal: AbortSignal, quotedActivityId?: string): Promise<Route>;
+  bind(input: Input, rootId: string, targets?: AgentBotInputTarget[]): Promise<void>;
   run(batch: AgentBotDuplexRun, signal: AbortSignal): Promise<string>;
   publish(rootId: string, inputs: Input[], text: string): Promise<boolean | void>;
-  settle(input: Input, rootId: string, result: 'completed' | 'failed' | 'interrupted'): Promise<void>;
+  settle(input: Input, rootId: string, result: 'completed' | 'failed' | 'interrupted', delegated?: boolean): Promise<void>;
   warn(error?: unknown): void;
 }
 
@@ -132,10 +217,13 @@ interface Chat {
 const MAX_ACTIVE = 4;
 const MAX_RECENT = 12;
 
-function summaries(chat: Chat): ActivitySummary[] {
+function summaries(chat: Chat, pinned?: string): ActivitySummary[] {
   const active = [...chat.activities.values()].filter(activity => activity.running || activity.inputs.length > 0);
   const recent = [...chat.activities.values()].filter(activity => !activity.running && !activity.inputs.length).slice(-MAX_RECENT);
-  return [...active, ...recent].map(activity => ({
+  const quoted = pinned ? chat.activities.get(pinned) : undefined;
+  const candidates = [...active, ...recent];
+  if (quoted && !candidates.includes(quoted)) candidates.push(quoted);
+  return candidates.map(activity => ({
     id: activity.id,
     kind: activity.kind,
     goal: activity.goal,
@@ -146,7 +234,7 @@ function summaries(chat: Chat): ActivitySummary[] {
       lastOutcome: activity.lastOutcome,
       projects: activity.projects,
     }),
-    pendingInputs: activity.sealed || activity.toolStarted ? [] : activity.inputs.slice(0, 8).map(({ input }) => ({
+    pendingInputs: activity.sealed || activity.toolStarted ? [] : activity.inputs.filter(entry => !entry.target?.part).slice(0, 8).map(({ input }) => ({
       id: input.clientId, text: (input.text || input.attachmentNames?.join(', ') || '').slice(0, 800),
     })),
     conclusion: activity.conclusion,
@@ -167,6 +255,10 @@ export function createAgentBotDuplex() {
       void execute(chat, activity).finally(() => {
         activity.running = false;
         chat.running--;
+        if (chat.activities.get(activity.id) === activity) {
+          chat.activities.delete(activity.id);
+          chat.activities.set(activity.id, activity);
+        }
         const idle = [...chat.activities.values()].filter(value => !value.running && !value.inputs.length);
         for (const value of idle.slice(0, Math.max(0, idle.length - MAX_RECENT))) chat.activities.delete(value.id);
         pump(chat);
@@ -178,10 +270,11 @@ export function createAgentBotDuplex() {
     while (activity.inputs.length && !chat.controller.signal.aborted) {
       const batch = activity.inputs.slice();
       const { ports } = batch[batch.length - 1]!;
-      const inputs = batch.map(({ input }) => input);
+      const inputs = batch.map(({ input, target }) => target?.part ? { ...input, part: target.part } : input);
       const version = activity.version;
       activity.toolStarted = false;
       let result: 'completed' | 'failed' | 'interrupted' = 'failed';
+      let delegated = false;
       try {
         await ports.waitUntilReady(chat.controller.signal);
         if (activity.version !== version) continue;
@@ -210,7 +303,8 @@ export function createAgentBotDuplex() {
         if (!text.trim()) throw new Error('The Agent Bot activity returned no result.');
         activity.sealed = true;
         const published = await ports.publish(activity.id, inputs, text);
-        if (published !== false) {
+        delegated = published === false;
+        if (!delegated) {
           activity.conclusion = text.slice(0, 1200);
         }
         result = 'completed';
@@ -221,13 +315,13 @@ export function createAgentBotDuplex() {
       activity.lastOutcome = result;
       const settled = new Set(inputs.map(input => input.clientId));
       activity.inputs = activity.inputs.filter(({ input }) => !settled.has(input.clientId));
-      for (const { input, ports: source } of batch) await source.settle(input, activity.id, result).catch(source.warn);
+      for (const { input, ports: source } of batch) await source.settle(input, activity.id, result, delegated).catch(source.warn);
       activity.sealed = false;
     }
   }
 
-  async function route(chat: Chat, input: Input, ports: AgentBotDuplexPorts, alreadyBound?: string) {
-    let boundRoot = input.clientId;
+  async function route(chat: Chat, input: Input, ports: AgentBotDuplexPorts, alreadyBound?: string, restoredTargets?: AgentBotInputTarget[]) {
+    let boundRoots = [input.clientId];
     try {
       const { signal } = chat.controller;
       await ports.waitUntilReady(signal);
@@ -259,7 +353,7 @@ export function createAgentBotDuplex() {
         id: alreadyBound, kind: 'question', goal: (input.text || input.attachmentNames?.join(', ') || '').slice(0, 240), pendingInputs: [],
         inputs: [], running: false, sealed: false, version: 0, toolStarted: false,
       });
-      if (input.activityRootId) {
+      if (!restoredTargets && !alreadyBound && input.activityRootId) {
         if (!ports.resolveTarget) throw new Error('The Agent Bot target is unavailable.');
         const resolved = await ports.resolveTarget(input.activityRootId);
         if (!chat.activities.has(input.activityRootId)) chat.activities.set(input.activityRootId, {
@@ -268,8 +362,8 @@ export function createAgentBotDuplex() {
           running: false, sealed: false, version: 0, toolStarted: false,
         });
       }
-      const explicitRoot = input.activityRootId ?? alreadyBound;
-      const quoted = !explicitRoot && input.replyToClientId && !input.detachActivity
+      const explicitRoot = alreadyBound ?? input.activityRootId;
+      const quoted = !restoredTargets && !explicitRoot && input.replyToClientId
         ? await ports.resolveQuotedActivity?.(input)
         : undefined;
       if (quoted) {
@@ -289,50 +383,66 @@ export function createAgentBotDuplex() {
           if (!existingQuoted.projects?.length && quoted.projects?.length) existingQuoted.projects = quoted.projects;
         }
       }
-      const targetRoot = explicitRoot ?? quoted?.id;
-      const decision: Route = targetRoot ? { kind: 'append', activityId: targetRoot, moveInputIds: [] }
-        : await ports.decide(input, summaries(chat), signal);
-      await ports.waitUntilReady(signal);
+      const candidates = new Map(chat.activities);
+      let targets = restoredTargets;
+      let moves: string[] = [];
+      if (!targets) {
+        const decision: Route = explicitRoot ? { kind: 'append', activityId: explicitRoot, moveInputIds: [] }
+          : await ports.decide(input, summaries(chat, quoted?.id), signal, quoted?.id);
+        const routes: RouteTarget[] = 'targets' in decision ? decision.targets
+          : decision.kind === 'append' ? [{ activityId: decision.activityId }] : [{ new: decision }];
+        moves = 'moveInputIds' in decision ? decision.moveInputIds : [];
+        targets = routes.map(target => ({
+          rootId: 'activityId' in target ? target.activityId : input.clientId,
+          ...('new' in target && { new: target.new }),
+          part: target.part, context: target.context, state: 'running',
+        }));
+        if (routes.some(target => 'activityId' in target && !candidates.has(target.activityId))) {
+          throw new Error('The selected activity is no longer available.');
+        }
+        await ports.waitUntilReady(signal);
+        signal.throwIfAborted();
+        if (!alreadyBound) await ports.bind(input, targets[0]!.rootId, targets);
+      }
+      boundRoots = targets.map(target => target.rootId);
       signal.throwIfAborted();
-      const existing = decision.kind === 'append' ? chat.activities.get(decision.activityId) : undefined;
-      if (decision.kind === 'append' && !existing) throw new Error('The selected activity is no longer available.');
-      const target = existing ?? (decision.kind !== 'append' ? {
-        id: input.clientId, kind: decision.kind, goal: decision.goal,
-        inputs: [], pendingInputs: [], running: false, sealed: false, version: 0, toolStarted: false,
-      } satisfies Activity : undefined);
-      if (!target) throw new Error('The Agent Bot target is unavailable.');
-      await ports.bind(input, target.id);
-      boundRoot = target.id;
-      signal.throwIfAborted();
-      const movedInputIds: string[] = [];
-      if (decision.kind === 'append') {
-        const moves = new Set(decision.moveInputIds);
-        for (const activity of chat.activities.values()) {
-          if (activity === target || activity.sealed || activity.toolStarted || activity.project) continue;
-          const movable = activity.inputs.filter(({ input: source }) => moves.has(source.clientId));
-          for (const entry of movable) {
-            // Invalidate the draft before the durable write can yield.
-            activity.inputs = activity.inputs.filter(value => value !== entry);
-            activity.version++;
-            try {
-              await entry.ports.bind(entry.input, target.id);
-              target.inputs.push(entry);
-              movedInputIds.push(entry.input.clientId);
-              if (!target.sealed) target.version++;
-            } catch {
-              activity.inputs.unshift(entry);
-              throw new Error('Could not update the Agent Bot input binding.');
+      for (const binding of targets) {
+        const target: Activity = chat.activities.get(binding.rootId) ?? candidates.get(binding.rootId) ?? {
+          id: binding.rootId, kind: binding.new?.kind ?? 'question',
+          goal: binding.new?.goal ?? (input.text || input.attachmentNames?.join(', ') || '').slice(0, 240),
+          inputs: [], pendingInputs: [], running: false, sealed: false, version: 0, toolStarted: false,
+        };
+        if (target.inputs.some(entry => entry.input.clientId === input.clientId)) continue;
+        const movedInputIds: string[] = [];
+        if (moves.length) {
+          for (const activity of chat.activities.values()) {
+            if (activity === target || activity.sealed || activity.toolStarted || activity.project) continue;
+            const movable = activity.inputs.filter(entry => !entry.target?.part && moves.includes(entry.input.clientId));
+            for (const entry of movable) {
+              activity.inputs = activity.inputs.filter(value => value !== entry);
+              activity.version++;
+              try {
+                await entry.ports.bind(entry.input, target.id);
+                target.inputs.push(entry);
+                movedInputIds.push(entry.input.clientId);
+                if (!target.sealed) target.version++;
+              } catch {
+                activity.inputs.unshift(entry);
+                ports.warn(new Error('Could not update the Agent Bot input binding.'));
+              }
             }
           }
         }
+        if (!target.sealed) target.version++;
+        target.inputs.push({ input, ports, movedInputIds, target: binding });
+        chat.activities.set(target.id, target);
       }
-      if (!target.sealed) target.version++;
-      target.inputs.push({ input, ports, movedInputIds });
-      chat.activities.set(target.id, target);
       pump(chat);
     } catch (error) {
       if (!chat.controller.signal.aborted) ports.warn(error);
-      await ports.settle(input, boundRoot, chat.controller.signal.aborted ? 'interrupted' : 'failed').catch(ports.warn);
+      for (const root of boundRoots) {
+        await ports.settle(input, root, chat.controller.signal.aborted ? 'interrupted' : 'failed').catch(ports.warn);
+      }
       pump(chat);
     }
   }
@@ -354,7 +464,7 @@ export function createAgentBotDuplex() {
           scope.restoredPending = true;
           for (const entry of pending) {
             if (entry.input.clientId === input?.clientId && received !== 'duplicate') continue;
-            scope.routing = scope.routing.then(() => route(scope, entry.input, ports, entry.rootId)).catch(ports.warn);
+            scope.routing = scope.routing.then(() => route(scope, entry.input, ports, entry.rootId, entry.targets)).catch(ports.warn);
           }
         }
         if (input && received !== 'duplicate') scope.routing = scope.routing.then(() => route(scope, input, ports)).catch(ports.warn);

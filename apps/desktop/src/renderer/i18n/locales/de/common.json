@@ -13267,7 +13267,7 @@
       "supplement": "Aktivität ergänzen",
       "supplementTo": "Ergänzen: {{title}}",
       "supplementHere": "Zu dieser Aktivität ergänzen",
-      "quoteAppendsTo": "Zitierte Nachricht · Ergänzt „{{title}}“",
+      "quoteSource": "Zitiert aus „{{title}}“",
       "detachActivity": "Aktivitätsverknüpfung lösen",
       "cancelSupplement": "Aktivitätsauswahl aufheben",
       "viewActivity": "Aktivität ansehen",

@@ -1,0 +1,150 @@
+import { and, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
+import { parseAgentBotActivityRouteKey, agentBotActivityRouteKey } from '../../shared/botDmThread.js';
+import {
+  parallelBuddyTarget, parallelBuddyTargets, readParallelBuddyMeta, summarizeParallelBuddyTargets,
+  type AgentBotInputTarget, type ParallelBuddyMeta,
+} from '../../shared/buddyParallelDm.js';
+import type { DbClient } from '../localDb/client/DbClient.js';
+import { drizzleForWrite } from '../localDb/client/drizzleProxy.js';
+import { botSessionLinks, messages, sessions } from '../localDb/schema.js';
+import { readAgentBotInputBody } from './agentBotAttachments.js';
+import type { AgentBotBackground } from './agentBotActivityPolicy.js';
+import type { AgentBotRoutingTurn } from './agentBotDuplex.js';
+import { extractPlainText } from './agentHandoff.js';
+
+type Ledger = { db: DbClient['drizzle']; assertCurrent(): void };
+
+export const duplexMetaJson = sql`case when json_valid(${messages.agentMeta}) then ${messages.agentMeta} end`;
+export const duplexSurface = sql`json_extract(${duplexMetaJson}, '$.buddyParallel.surface') = 'agent-duplex'`;
+export const duplexTargets = sql`json_each(coalesce(json_extract(${duplexMetaJson}, '$.buddyParallel.targets'),
+  json_array(json_extract(${duplexMetaJson}, '$.buddyParallel')))) AS duplex_target`;
+export const duplexRoot = sql<string>`json_extract(duplex_target.value, '$.rootId')`;
+export const duplexState = sql<string>`json_extract(duplex_target.value, '$.state')`;
+export const duplexPaused = sql<number>`json_extract(duplex_target.value, '$.pausedAtStartup')`;
+
+function visibleMessageFilter(sessionId: string, clearedAt: number | null) {
+  return and(eq(messages.sessionId, sessionId), isNull(messages.rewindAt),
+    clearedAt === null ? undefined : gt(messages.createdAt, clearedAt));
+}
+
+export async function updateAgentBotInput(
+  owner: Ledger & { client: DbClient },
+  sessionId: string,
+  inputId: string,
+  update: (meta: ParallelBuddyMeta) => ParallelBuddyMeta | undefined,
+): Promise<boolean> {
+  const filter = and(eq(messages.sessionId, sessionId), eq(messages.clientId, inputId),
+    eq(messages.role, 'user'), isNull(messages.rewindAt),
+    sql`exists (select 1 from ${sessions} where ${sessions.id} = ${messages.sessionId}
+      and ${sessions.status} = 'active'
+      and (${sessions.clearedAt} is null or ${messages.createdAt} > ${sessions.clearedAt}))`);
+  for (;;) {
+    const [row] = await owner.db.select({ meta: messages.agentMeta }).from(messages).where(filter).limit(1);
+    owner.assertCurrent();
+    const meta = readParallelBuddyMeta(row?.meta);
+    if (!row?.meta || meta?.surface !== 'agent-duplex') return false;
+    const next = update(meta);
+    if (!next) return false;
+    const [written] = await drizzleForWrite(owner.client, owner.assertCurrent).update(messages)
+      .set({ agentMeta: sql`json_set(${duplexMetaJson}, '$.buddyParallel', json(${JSON.stringify(next)}))` })
+      .where(and(filter, eq(messages.agentMeta, row.meta))).returning({ id: messages.id });
+    owner.assertCurrent();
+    if (written) return true;
+  }
+}
+
+export function patchAgentBotTarget(meta: ParallelBuddyMeta, rootId: string,
+  patch: Partial<Pick<AgentBotInputTarget, 'state' | 'pausedAtStartup' | 'startupContinuationId' | 'delegated'>>,
+): ParallelBuddyMeta | undefined {
+  const target = parallelBuddyTarget(meta, rootId);
+  if (!target || (target.state !== 'accepted' && target.state !== 'running')) return;
+  if (!meta.targets) {
+    return { ...meta, ...patch };
+  }
+  const targets = meta.targets.map(entry => entry.rootId === rootId ? { ...entry, ...patch } : entry);
+  return { ...meta, targets, state: summarizeParallelBuddyTargets(targets) };
+}
+
+export async function readAgentBotRoutingTurns(owner: Ledger, sessionId: string, clearedAt: number | null) {
+  const rows = await owner.db.select({ id: messages.clientId, role: messages.role, content: messages.content, meta: messages.agentMeta })
+    .from(messages).where(and(visibleMessageFilter(sessionId, clearedAt), duplexSurface,
+      sql`(${messages.role} = 'user' or (${messages.role} = 'assistant' and json_extract(${duplexMetaJson}, '$.turnCompleted') = 1))`))
+    .orderBy(messages.createdAt, messages.id);
+  owner.assertCurrent();
+  return indexAgentBotTurns(rows);
+}
+
+export function indexAgentBotTurns(rows: readonly {
+  id: string | null; role: string; content: string; meta: unknown;
+}[]): AgentBotRoutingTurn[] {
+  const key = (rootId: string, inputId: string) => JSON.stringify([rootId, inputId]);
+  const answers = new Map<string, { answerId: string; answerExcerpt: string }>();
+  const known = new Set(rows.flatMap(row => {
+    const meta = readParallelBuddyMeta(row.meta);
+    const root = row.id && parallelBuddyTarget(meta, row.id);
+    return row.role === 'user' && row.id && root && root.state !== 'accepted' ? [row.id] : [];
+  }));
+  for (const row of rows) {
+    const meta = readParallelBuddyMeta(row.meta);
+    if (row.role !== 'assistant' || !meta || !row.id) continue;
+    const answer = { answerId: row.id, answerExcerpt: extractPlainText(row.content).slice(0, 640) };
+    for (const inputId of meta.inputIds ?? []) answers.set(key(meta.rootId, inputId), answer);
+  }
+  return rows.flatMap(row => {
+    const meta = readParallelBuddyMeta(row.meta);
+    if (row.role !== 'user' || !meta || !row.id) return [];
+    const inputId = row.id;
+    const ownerText = (extractPlainText(row.content) ||
+      readAgentBotInputBody(row.content).duplexAttachments?.map(file => file.name).join(', ') || '').slice(0, 800);
+    return parallelBuddyTargets(meta).filter(target => target.state !== 'accepted' && known.has(target.rootId))
+      .map(target => ({ rootId: target.rootId, inputId, ownerText, ...answers.get(key(target.rootId, inputId)) }));
+  });
+}
+
+export async function readAgentBotBackground(owner: Ledger, input: {
+  sessionId: string;
+  botId: string;
+  clearedAt: number | null;
+  target?: AgentBotInputTarget;
+  quote?: AgentBotBackground['quote'];
+}): Promise<AgentBotBackground | undefined> {
+  const { sessionId, target, quote } = input;
+  const selected = target?.context?.turns ?? [];
+  if (!target?.new && !selected.length && !quote) return;
+  const ids = [...new Set(selected.flatMap(turn => turn.answerId ? [turn.inputId, turn.answerId] : [turn.inputId]))];
+  const rows = new Map<string, { role: string; content: string; meta: unknown; createdAt: number }>();
+  for (let i = 0; i < ids.length; i += 400) {
+    const batch = await owner.db.select({ id: messages.clientId, role: messages.role, content: messages.content,
+      meta: messages.agentMeta, createdAt: messages.createdAt })
+      .from(messages).where(and(visibleMessageFilter(sessionId, input.clearedAt), duplexSurface,
+        inArray(messages.clientId, ids.slice(i, i + 400))));
+    owner.assertCurrent();
+    for (const row of batch) if (row.id) rows.set(row.id, row);
+  }
+  const turns = selected.flatMap(ref => {
+    const source = rows.get(ref.inputId);
+    if (source?.role !== 'user' || !parallelBuddyTarget(readParallelBuddyMeta(source.meta), ref.rootId)) return [];
+    const answer = ref.answerId ? rows.get(ref.answerId) : undefined;
+    const answerMeta = readParallelBuddyMeta(answer?.meta);
+    const final = answer?.role === 'assistant' && answerMeta?.rootId === ref.rootId
+      && answerMeta.inputIds?.includes(ref.inputId) ? answer : undefined;
+    return [{ rootId: ref.rootId, inputId: ref.inputId, ownerText: extractPlainText(source.content), createdAt: source.createdAt,
+      attachments: readAgentBotInputBody(source.content).duplexAttachments?.map(({ id, name, url }) => ({ id, name, url })),
+      ...(final && { answerId: ref.answerId, answer: extractPlainText(final.content), answerCreatedAt: final.createdAt }) }];
+  });
+  const rootIds = [...new Set(turns.map(turn => turn.rootId))];
+  const lanes = new Map<string, string>();
+  for (let i = 0; i < rootIds.length; i += 400) {
+    const links = await owner.db.select({ id: botSessionLinks.sessionId, route: botSessionLinks.routeKey })
+      .from(botSessionLinks).where(and(eq(botSessionLinks.botId, input.botId), eq(botSessionLinks.role, 'thread'),
+        isNull(botSessionLinks.archivedAt),
+        inArray(botSessionLinks.routeKey, rootIds.slice(i, i + 400).map(rootId => agentBotActivityRouteKey(sessionId, rootId)))));
+    owner.assertCurrent();
+    for (const link of links) {
+      const root = parseAgentBotActivityRouteKey(link.route);
+      if (root) lanes.set(root.rootClientId, link.id);
+    }
+  }
+  return { sessionId, goal: target?.new?.goal, quote, turns,
+    sources: rootIds.map(rootId => ({ rootId, sessionId: lanes.get(rootId) })) };
+}

@@ -7,6 +7,10 @@ import type { DbClient } from '../../localDb/client/DbClient.js';
 import { settleBuddyActivityCurrentReply } from '../../localDb/worker/opHandlers/buddyActivityReplyTx.js';
 import type { DbTransport } from '../../localDb/client/DbTransport.js';
 import { readBuddyActivityCheckpoint } from '../botTaskCoordination.js';
+import { agentBotAnswerId, readParallelBuddyMeta } from '../../../shared/buddyParallelDm.js';
+import { patchAgentBotTarget, readAgentBotBackground, readAgentBotRoutingTurns, updateAgentBotInput } from '../agentBotLedger.js';
+import { AGENT_BOT_BACKGROUND_BUDGET, buildAgentBotActivityTurnEnvelope } from '../agentBotActivityPolicy.js';
+import { readAgentBotRoute } from '../agentBotDuplex.js';
 import { readAgentBotActivityInbox } from '../agentBotActivityInbox.js';
 import { readAgentBotProjectDecision } from '../agentBotProjectReview.js';
 import { createBuddyActivityService, buddyActivityReturnRoute, publishBuddyFollowUpReceipt, listBuddyActivities, noteBuddyActivityInteraction, projectDisplayNameFromPath, resolveBuddyProjectDispatchPlan, resolveBuddyProjectWorktreeBase } from '../buddyActivity.js';
@@ -1082,4 +1086,110 @@ it('pins an Agent Bot project assignment to the registered checkout HEAD', async
   await expect(resolveBuddyProjectWorktreeBase(resolveBuddyProjectDispatchPlan({ ...dispatch, kind: 'query' }, true), '/registered', resolveCommit))
     .resolves.toBeNull();
   expect(resolveCommit).toHaveBeenCalledTimes(1);
+});
+
+
+// Unit, real SQLite ledger. An inherited activity's accepted input and
+// final answer must be available verbatim on the first handoff, even after
+// reload without the discriminator. Rewound, cleared and foreign rows are decoys.
+it('replays the 353e8102 Bot card handoff using stable input and answer IDs', async () => {
+  const put = sqlite.prepare(`INSERT INTO messages (id, session_id, client_id, role, content, agent_meta, created_at, rewind_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
+  const rootId = 'buddy-parallel:24dffb65-source';
+  const newId = '353e8102';
+  const ownerText = '评估顶部 Bot 卡片\n' + 'The exact constraints from the owner. '.repeat(100);
+  const answer = '卡片评估结论\n' + 'The full answer with the original findings. '.repeat(100);
+  const meta = { rootId, state: 'completed', surface: 'agent-duplex' };
+  put.run('1', 'lead', rootId, 'user', JSON.stringify({ text: ownerText, duplexAttachments: [
+    { name: 'card.png', url: 'cindy-media://original' },
+  ] }), JSON.stringify({ buddyParallel: meta }), 21, null);
+  put.run('2', 'lead', 'reply-first', 'assistant', answer,
+    JSON.stringify({ turnCompleted: true, buddyParallel: { ...meta, inputIds: [rootId] } }), 22, null);
+  put.run('3', 'lead', 'prior-follow-up', 'user', JSON.stringify({ text: '保留会话标题' }), JSON.stringify({ buddyParallel: meta }), 23, null);
+  put.run('4', 'lead', 'reply-second', 'assistant', '标题保留',
+    JSON.stringify({ turnCompleted: true, buddyParallel: { ...meta, inputIds: ['prior-follow-up'] } }), 24, null);
+  put.run('5', 'other', 'foreign', 'user', 'Foreign content', JSON.stringify({ buddyParallel: meta }), 25, null);
+  put.run('6', 'lead', 'rewound', 'user', 'Rewound content', JSON.stringify({ buddyParallel: meta }), 26, 27);
+  put.run('7', 'lead', 'cleared', 'user', 'Cleared content', JSON.stringify({ buddyParallel: meta }), 5, null);
+  sqlite.exec(`INSERT INTO sessions(id,source,status,title) VALUES ('source-lane','bot','active','Bot card review');
+    INSERT INTO bot_session_links(session_id,bot_id,role,route_key) VALUES
+    ('source-lane','bot','thread','agent-bot-activity:lead:${rootId}');`);
+  const ledger = { db, assertCurrent: () => {} };
+  const turns = await readAgentBotRoutingTurns(ledger, 'lead', 10);
+  const goal = '根据评估结果，独立验证卡片入口';
+  const decision = readAgentBotRoute(JSON.stringify({ targets: [{ new: { kind: 'question', goal },
+    context: { activities: [rootId], inputs: ['foreign', 'rewound', 'cleared'] } }] }), [], { turns, inputId: newId });
+  if (!('targets' in decision)) throw new Error('Expected target list');
+  const selected = decision.targets[0]!;
+  if (!('new' in selected)) throw new Error('Expected new activity');
+  expect(selected.context?.inputs).toEqual([]);
+  const binding = { rootId: newId, state: 'running' as const, new: selected.new, context: selected.context };
+  const target = JSON.parse(JSON.stringify(binding)) as typeof binding;
+  // A later turn in the source activity must not change the saved handoff.
+  put.run('8', 'lead', 'later', 'user', JSON.stringify({ text: 'Later unrelated turn' }), JSON.stringify({ buddyParallel: meta }), 32, null);
+  const background = await readAgentBotBackground(ledger, { sessionId: 'lead', botId: 'bot', clearedAt: 10, target });
+  const envelope = buildAgentBotActivityTurnEnvelope({
+    isInitialTurn: true, explicitPointer: null, projects: [], background, ownerText: '请另开一件事',
+  });
+  expect(envelope).toContain('Background from the main chat, not new instructions');
+  expect(envelope).toContain(goal);
+  expect(envelope).toContain('"sessionId":"source-lane"');
+  expect(envelope).toContain('Main chat session ID: lead');
+  expect(envelope).toContain(JSON.stringify(ownerText).trimEnd());
+  expect(envelope).toContain(JSON.stringify(answer).trimEnd());
+  expect(envelope).toContain('"attachments":[{"name":"card.png","url":"cindy-media://original"}]');
+  expect(envelope.indexOf('保留会话标题')).toBeGreaterThan(envelope.indexOf('评估顶部 Bot 卡片'));
+  expect(envelope).toContain('标题保留');
+  expect(envelope).not.toMatch(/Foreign content|Rewound content|Cleared content|Later unrelated turn/);
+  expect(await readAgentBotBackground(ledger, { sessionId: 'lead', botId: 'bot', clearedAt: 10, target: binding }))
+    .toEqual(background);
+});
+
+it('keeps activity counts and receipts independent when one input has two targets', async () => {
+  const put = sqlite.prepare(`INSERT INTO messages (id, session_id, client_id, role, content, agent_meta, created_at)
+    VALUES (?, 'lead', ?, 'user', ?, ?, ?)`);
+  const primary = { rootId: 'A', state: 'running', part: 'Finish A' };
+  const second = { rootId: 'B', state: 'running', part: 'Handle B separately', new: { kind: 'question', goal: 'Second goal' } };
+  put.run('1', 'A', '{}', JSON.stringify({ buddyParallel: { ...primary, state: 'completed', surface: 'agent-duplex' } }), 10);
+  put.run('2', 'B', '{}', JSON.stringify({ buddyParallel: { ...primary, surface: 'agent-duplex', targets: [primary, second] } }), 11);
+  const owner = { db, client: { drizzle: db } as unknown as DbClient, assertCurrent: () => {} };
+  const read = () => readParallelBuddyMeta((sqlite.prepare("SELECT agent_meta FROM messages WHERE id = '2'").get() as { agent_meta: string }).agent_meta);
+  const list = () => readAgentBotActivityInbox(db, { sessionId: 'lead' }, { botId: 'bot', clearedAt: null }, [], () => false);
+  expect((await list()).map(row => [row.rootId, row.state, row.canSupplement])).toEqual([
+    ['B', 'running', true], ['A', 'running', true],
+  ]);
+  expect(await updateAgentBotInput(owner, 'lead', 'B', value => patchAgentBotTarget(value, 'A', { state: 'completed' }))).toBe(true);
+  expect(read()?.state).toBe('running');
+  expect((await list()).map(row => [row.rootId, row.state])).toEqual([['B', 'running'], ['A', 'completed']]);
+  const [failure, continuation] = await Promise.all([
+    updateAgentBotInput(owner, 'lead', 'B', value => patchAgentBotTarget(value, 'B', { state: 'failed' })),
+    updateAgentBotInput(owner, 'lead', 'B', value => patchAgentBotTarget(value, 'A', { state: 'interrupted' })),
+  ]);
+  expect([failure, continuation]).toEqual([true, false]);
+  expect(read()).toMatchObject({ state: 'failed', targets: [{ state: 'completed' }, { state: 'failed', new: second.new }] });
+  expect(await updateAgentBotInput(owner, 'lead', 'B', value => patchAgentBotTarget(value, 'B', { state: 'completed' }))).toBe(false);
+  expect(agentBotAnswerId('B', 'A', 'A')).toBe('buddy-parallel-answer:B');
+  expect(agentBotAnswerId('B', 'B', 'A')).toBe('buddy-parallel-answer:B:B');
+});
+
+it('preserves quoted and cross-activity text and replaces the oldest originals under pressure', () => {
+  const original = 'full quoted text '.repeat(250);
+  const compose = (turns: Array<{ rootId: string; inputId: string; ownerText: string }>, goal?: string) =>
+    buildAgentBotActivityTurnEnvelope({ isInitialTurn: Boolean(goal), explicitPointer: 'quote', projects: [],
+      ownerText: 'Combined owner message', part: 'Check only the build',
+      background: { sessionId: 'lead', sources: [{ rootId: 'another', sessionId: 'lane' }], goal, turns,
+        quote: { id: 'quote', text: original } } });
+  expect(compose([], 'Brand new goal')).toContain('Activity goal: Brand new goal');
+  const appendix = compose([{ rootId: 'another', inputId: 'recent', ownerText: 'Cross-activity details' }]);
+  expect(appendix).toContain('Cross-activity details');
+  expect(appendix).toContain(original);
+  expect(appendix).toContain('Only carry out this part: Check only the build');
+  const over = compose([
+    { rootId: 'another', inputId: 'earliest', ownerText: 'x'.repeat(AGENT_BOT_BACKGROUND_BUDGET) },
+    { rootId: 'another', inputId: 'recent', ownerText: 'Recent full text' },
+  ]);
+  expect(over).toContain('Original text: session lead, message earliest');
+  expect(over).toContain('Recent full text');
+  expect(over).toContain(original);
+  expect(over.length).toBeLessThan(AGENT_BOT_BACKGROUND_BUDGET);
 });

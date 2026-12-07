@@ -13383,7 +13383,7 @@
       "supplement": "Añadir a la actividad",
       "supplementTo": "Añadir a: {{title}}",
       "supplementHere": "Añadir a esta actividad",
-      "quoteAppendsTo": "Mensaje citado · Se añade a «{{title}}»",
+      "quoteSource": "Cita de «{{title}}»",
       "detachActivity": "Desvincular de la actividad",
       "cancelSupplement": "Cancelar selección de actividad",
       "viewActivity": "Ver actividad",
