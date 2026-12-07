@@ -37,7 +37,7 @@ export default {
     default: { about: 'Cindy on several computers, finished deliverables' },
     new: { about: 'Empty teammate: only Computers; no outputs' },
     activity: { about: 'Attributed recent tasks, unread result and true PR title' },
-    'agent-duplex': { about: 'Agent Bot waiting badge, activity rows, earlier activities and deduplicated recent tasks' },
+    'agent-duplex': { about: 'Agent Bot activity pages, internal scrolling, and deduplicated recent tasks' },
     'header-icons': { about: 'Complete local private-chat action row: colours, pointer and keyboard states' },
     'header-remote': { about: 'Shared remote private-chat header retains its two permitted actions' },
     'header-no-session': { about: 'Private chat without a main session keeps settings and group entry' },
@@ -114,16 +114,87 @@ export default {
     await popover.waitFor();
     if (ui.case === 'agent-duplex') {
       await popover.getByText('确认客户反馈的分类').waitFor();
+      const activities = popover.locator('section').filter({
+        has: page.getByRole('heading', { name: await ui.t('bots.activity.title'), exact: true }),
+      });
+      const rows = activities.locator('[data-agent-activity-state]');
       assert.equal(await button.locator('[data-agent-activity-badge="waiting"]').textContent(), '2');
-      assert.deepEqual(await popover.locator('[data-agent-activity-state]').evaluateAll(nodes =>
+      assert.deepEqual(await rows.evaluateAll(nodes =>
         nodes.map(node => node.getAttribute('data-agent-activity-state'))),
         ['waiting', 'running', 'completed', 'completed', 'completed']);
+      const phases = ['waiting', 'working', 'completed', 'completed', 'completed'];
+      const phaseEdges = await Promise.all(phases.map(async (phase, index) => {
+        const label = rows.nth(index).getByText(await ui.t(`bots.activity.phase.${phase}`), { exact: true });
+        return label.evaluate(node => {
+          const { x, width } = node.getBoundingClientRect();
+          return { right: x + width, clipped: node.scrollWidth > node.clientWidth };
+        });
+      }));
+      assert.ok(phaseEdges.every(({ right, clipped }) => !clipped && Math.abs(right - phaseEdges[0].right) < 1),
+        'activity statuses share their right edge and remain fully visible');
+      const countBadges = await Promise.all([1, 2].map(async (count, index) => {
+        const badge = rows.nth(index * 2).getByRole('img', { name: await ui.t('bots.activity.executionSessionCount', { count }), exact: true });
+        assert.equal(await badge.textContent(), String(count));
+        const box = await badge.boundingBox();
+        return box.x + box.width;
+      }));
+      assert.ok(Math.abs(countBadges[0] - countBadges[1]) < 1, 'execution badges share their right edge');
+      assert.equal(await rows.nth(1).getByRole('img').count(), 0, 'zero executions have no badge');
+      const longTitle = rows.nth(2).getByText('汇总这周的回归结果并核对各项目的发布记录和待办事项', { exact: true });
+      assert.equal(await longTitle.evaluate(node => node.scrollWidth > node.clientWidth && getComputedStyle(node).textOverflow === 'ellipsis'), true,
+        'the long activity title truncates');
+      const supplement = rows.first().getByRole('button', { name: await ui.t('bots.duplex.supplementTo', { title: '确认客户反馈的分类' }) });
+      const [supplementBox, rowBox] = await Promise.all([supplement.boundingBox(), rows.first().boundingBox()]);
+      assert.ok(Math.abs(supplementBox.x + supplementBox.width - rowBox.x - rowBox.width) < 1,
+        'the supplement action stays at the right edge');
       assert.equal(await popover.getByText('整理项目反馈', { exact: true }).count(), 0);
       assert.equal(await popover.getByText('完善手机任务入口', { exact: true }).count(), 1);
-      await ui.capture('agent-activities', { locator: popover });
-      await popover.getByRole('button', { name: await ui.t('bots.duplex.earlierActivities') }).click();
-      await popover.getByText('梳理上周待办').waitFor();
-      await ui.capture('earlier-activities', { locator: popover });
+      const showMore = activities.getByRole('button', { name: await ui.t('bots.glance.showMore'), expanded: false, exact: true });
+      const showLess = activities.getByRole('button', { name: await ui.t('bots.glance.showLess'), expanded: true, exact: true });
+      const list = activities.getByTestId('bot-glance-activity-list');
+      const measureList = () => list.evaluate(node => ({
+        height: node.clientHeight, content: node.scrollHeight, top: node.scrollTop,
+      }));
+      await showMore.waitFor();
+      assert.equal(await rows.count(), 5);
+      assert.equal(await showLess.count(), 0);
+      assert.deepEqual(await measureList(), { height: 160, content: 160, top: 0 });
+      await ui.capture('activities-page-1', { locator: popover });
+      await showMore.click();
+      await showLess.waitFor();
+      assert.equal(await rows.count(), 10);
+      assert.deepEqual(await measureList(), { height: 320, content: 320, top: 0 });
+      await ui.capture('activities-page-2', { locator: popover });
+      await showMore.click();
+      assert.equal(await rows.count(), 15);
+      const third = await measureList();
+      assert.equal(await list.evaluate(node => getComputedStyle(node).maxHeight), '320px');
+      assert.ok(third.height <= 320 && third.content === 480 && third.top === 0, 'page three scrolls the entire list within ten rows');
+      if (ui.viewport.height >= 960) assert.equal(third.height, 320, 'the list uses all ten rows when the viewport has room');
+      const [listBox, moreBox, lessBox, activeBox] = await Promise.all([
+        list.boundingBox(), showMore.boundingBox(), showLess.boundingBox(), rows.first().boundingBox(),
+      ]);
+      assert.ok(Math.abs(activeBox.y - listBox.y) < 1, 'active rows start at the top of the activity scroller');
+      assert.ok(moreBox.y >= listBox.y + listBox.height - 1, 'pagination actions stay below the activity scroller');
+      assert.equal(moreBox.y, lessBox.y, 'both pagination actions share a footer row');
+      assert.ok(await popover.evaluate(node => node.scrollHeight <= node.clientHeight + 1), 'the activity scroller fits the available card height');
+      const popoverBox = await popover.boundingBox();
+      assert.ok(popoverBox.y >= 0 && popoverBox.y + popoverBox.height <= ui.viewport.height + 1, 'the card fits inside the viewport');
+      await list.evaluate(node => { node.scrollTop = node.scrollHeight; });
+      assert.ok((await measureList()).top > 0);
+      assert.ok((await rows.first().boundingBox()).y < listBox.y, 'active rows scroll together with the rest of the list');
+      assert.equal((await showLess.boundingBox()).y, lessBox.y, 'the footer stays in place while the activity list scrolls');
+      await ui.capture('activities-page-3-scroll', { locator: popover });
+      await showMore.click();
+      assert.equal(await rows.count(), 20);
+      assert.equal(await showMore.count(), 0);
+      assert.equal((await measureList()).height, third.height, 'the activity viewport stays fixed for further pages');
+      await showLess.click();
+      await showMore.waitFor();
+      assert.equal(await rows.count(), 5);
+      assert.equal(await showLess.count(), 0);
+      assert.deepEqual(await measureList(), { height: 160, content: 160, top: 0 });
+      await ui.capture('activities-collapsed', { locator: popover });
       return;
     }
     if (ui.case !== 'new') {

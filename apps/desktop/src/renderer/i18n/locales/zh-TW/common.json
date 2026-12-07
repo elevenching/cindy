@@ -13195,8 +13195,6 @@
   },
   "bots": {
     "duplex": {
-      "earlierActivities": "更早的活動",
-      "moreActivities": "顯示更多",
       "supplement": "補充",
       "supplementTo": "補充給：{{title}}",
       "supplementHere": "補充至此活動",

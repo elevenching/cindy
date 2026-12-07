@@ -13195,8 +13195,6 @@
   },
   "bots": {
     "duplex": {
-      "earlierActivities": "更早的活动",
-      "moreActivities": "显示更多",
       "supplement": "补充",
       "supplementTo": "补充给：{{title}}",
       "supplementHere": "补充到此活动",

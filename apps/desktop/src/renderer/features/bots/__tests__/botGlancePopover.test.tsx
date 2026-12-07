@@ -186,39 +186,97 @@ describe('BotGlanceButton', () => {
   });
 
   // Production popover with local IPC fakes: the same host snapshot drives the
-  // closed badge, ordering, page cursor, project rows and supplement action.
-  it('shows active work first and pages older activities without repeating linked tasks', async () => {
+  // closed badge, ordering, project rows and supplement action.
+  it('pages the whole activity list in groups of five without repeating linked tasks', async () => {
     const linked = { id: 'linked', title: 'Activity project task', status: 'active', updatedAt: '2026-11-01T10:00:00Z' };
     h.sessions = [linked, { ...linked, id: 'ordinary', title: 'Separate recent task' }];
     h.scopes = [{ sessionId: 'linked' }, { sessionId: 'ordinary' }];
     const waiting: AgentBotActivityItem = { ...activity(2, 'waiting'), projects: [
       { id: 'project', title: linked.title, phase: 'waiting', sessionId: linked.id, progress: null, workbenchUrl: null, revision: 1 },
     ] };
-    const page = [activity(1, 'running'), waiting, ...Array.from({ length: 38 }, (_, i) => activity(i + 3))];
-    h.listActivities.mockResolvedValueOnce(page).mockResolvedValueOnce([activity(41)]);
+    h.listActivities.mockResolvedValueOnce([activity(1, 'running'), waiting, ...Array.from({ length: 13 }, (_, i) => activity(i + 3))]);
     const card = await openGlance(agentBot);
     await screen.findByText('Activity 2');
-    const items = Array.from(card.querySelectorAll('[data-agent-activity-state]'));
+    const items = Array.from(card.querySelectorAll<HTMLElement>('[data-agent-activity-state]'));
     expect(items.map(row => row.querySelector('button')?.textContent)).toEqual([
-      'Activity 2bots.activity.phase.waiting · bots.activity.executionSessionCount:1', 'Activity 1bots.activity.phase.working',
+      'Activity 2bots.activity.phase.waiting1', 'Activity 1bots.activity.phase.working',
       'Activity 3bots.activity.phase.completed', 'Activity 4bots.activity.phase.completed', 'Activity 5bots.activity.phase.completed',
     ]);
+    expect(within(items[0]).getByRole('img', { name: 'bots.activity.executionSessionCount:1' }).textContent).toBe('1');
     expect(screen.getByTestId('bot-glance-button').getAttribute('aria-label')).toContain('bots.duplex.active:2');
     expect(screen.getByTestId('bot-glance-button').querySelector('[data-agent-activity-badge="waiting"]')).toBeTruthy();
     expect(within(card).queryByText(linked.title)).toBeNull();
     expect(within(card).getByText('Separate recent task')).toBeTruthy();
 
-    fireEvent.click(within(card).getByText('bots.duplex.earlierActivities'));
-    fireEvent.click(within(card).getByText('bots.duplex.moreActivities'));
-    expect(await within(card).findByText('Activity 41')).toBeTruthy();
-    expect(h.listActivities).toHaveBeenLastCalledWith({
-      sessionId: agentBot.sessionId, olderThan: { rootId: 'root-40', updatedAt: 60 },
-    });
+    const list = within(card).getByTestId('bot-glance-activity-list');
+    const count = () => list.querySelectorAll('[data-agent-activity-state]').length;
+    const more = () => within(card).queryByRole('button', { name: 'bots.glance.showMore', expanded: false });
+    const less = () => within(card).queryByRole('button', { name: 'bots.glance.showLess', expanded: true });
+    expect(count()).toBe(5);
+    expect(less()).toBeNull();
+    expect(more()?.querySelector('svg')?.classList.contains('rotate-180')).toBe(false);
+    fireEvent.click(more()!);
+    expect(count()).toBe(10);
+    const footer = less()!.parentElement;
+    expect(more()?.parentElement).toBe(footer);
+    expect(less()?.querySelector('svg')?.classList.contains('rotate-180')).toBe(true);
+    expect(footer?.previousElementSibling).toBe(list);
+    expect(list.classList.contains('overflow-y-auto')).toBe(false);
+    fireEvent.click(more()!);
+    expect(count()).toBe(15);
+    expect(more()).toBeNull();
+    expect(list.classList.contains('overflow-y-auto')).toBe(true);
+    expect(list.classList.contains('max-h-80')).toBe(true);
+    list.scrollTop = 48;
+    fireEvent.click(less()!);
+    expect(count()).toBe(5);
+    expect(less()).toBeNull();
+    expect(list.scrollTop).toBe(0);
+    expect(h.listActivities).toHaveBeenCalledTimes(1);
     fireEvent.click(within(card).getByText('bots.duplex.supplement'));
     await waitFor(() => expect(screen.queryByTestId('bot-glance-popover')).toBeNull());
     const target = readAgentBotActivityTarget(agentBot.sessionId);
     expect(target).toMatchObject({ rootId: 'root-2', title: 'Activity 2' });
     if (target) clearAgentBotActivityTarget(target);
+  });
+
+  it('keeps all active rows above the preview limit, fills a partial page once and reuses the cache', async () => {
+    const active = Array.from({ length: 8 }, (_, i) => activity(i + 1, 'running'));
+    const first = [...active, ...Array.from({ length: 32 }, (_, i) => activity(i + 9))];
+    let resolvePage!: (rows: AgentBotActivityItem[]) => void;
+    const nextPage = new Promise<AgentBotActivityItem[]>(resolve => { resolvePage = resolve; });
+    h.listActivities.mockResolvedValueOnce(first).mockReturnValueOnce(nextPage);
+    const card = within(await openGlance(agentBot));
+    await card.findByText('Activity 8');
+    const list = card.getByTestId('bot-glance-activity-list');
+    const count = () => list.querySelectorAll('[data-agent-activity-state]').length;
+    const clickMore = () => fireEvent.click(card.getByRole('button', { name: 'bots.glance.showMore' }));
+    expect(count()).toBe(8);
+    expect(list.querySelectorAll('[data-agent-activity-state="running"]')).toHaveLength(8);
+    expect(card.queryByText('Activity 9')).toBeNull();
+    for (let end = 13; end <= 38; end += 5) {
+      clickMore();
+      expect(count()).toBe(end);
+    }
+    expect(h.listActivities).toHaveBeenCalledTimes(1);
+    clickMore();
+    expect(h.listActivities).toHaveBeenLastCalledWith({ sessionId: agentBot.sessionId, olderThan: { rootId: 'root-40', updatedAt: 60 } });
+    const loading = card.getByRole<HTMLButtonElement>('button', { name: 'bots.activity.loading' });
+    expect(loading.disabled).toBe(true);
+    fireEvent.click(loading);
+    expect(h.listActivities).toHaveBeenCalledTimes(2);
+    expect(count()).toBe(38);
+    await act(async () => resolvePage([activity(41), activity(42), activity(43), activity(44)]));
+    expect(count()).toBe(43);
+    expect(card.getByText('Activity 41')).toBeTruthy();
+    clickMore();
+    expect(count()).toBe(44);
+    expect(card.queryByRole('button', { name: 'bots.glance.showMore' })).toBeNull();
+    fireEvent.click(card.getByRole('button', { name: 'bots.glance.showLess' }));
+    expect(count()).toBe(8);
+    for (let end = 13; end <= 48; end += 5) clickMore();
+    expect(count()).toBe(44);
+    expect(h.listActivities).toHaveBeenCalledTimes(2);
   });
 
   it('closes the card and opens the existing right activity tab when selecting a row', async () => {
@@ -237,7 +295,7 @@ describe('BotGlanceButton', () => {
     expect(h.listActivities).not.toHaveBeenCalled();
   });
 
-  it('shows execution session count on activity rows only when greater than zero (covering project + query)', async () => {
+  it('shows a numeric execution badge with an accessible count for project and query tasks', async () => {
     const mixed: AgentBotActivityItem = {
       ...activity(1, 'running'),
       executionSessionCount: 2,
@@ -249,12 +307,15 @@ describe('BotGlanceButton', () => {
     const zero: AgentBotActivityItem = { ...activity(2, 'completed'), executionSessionCount: 0, projects: [] };
     h.listActivities.mockResolvedValue([mixed, zero]);
     const card = await openGlance(agentBot);
-    await screen.findByText('Activity 1');
-    const items = Array.from(card.querySelectorAll('[data-agent-activity-state]'));
-    expect(items.map(row => row.querySelector('button')?.textContent)).toEqual([
-      'Activity 1bots.activity.phase.working · bots.activity.executionSessionCount:2',
-      'Activity 2bots.activity.phase.completed',
-    ]);
+    const label = 'bots.activity.executionSessionCount:2';
+    const counted = await within(card).findByRole('button', { name: /^Activity 1\s*bots\.activity\.phase\.working\s*bots\.activity\.executionSessionCount:2$/ });
+    const badge = within(counted).getByRole('img', { name: label });
+    expect(badge.textContent).toBe('2');
+    expect(badge.getAttribute('title')).toBe(label);
+    const uncounted = within(card).getByRole('button', { name: /^Activity 2\s*bots\.activity\.phase\.completed$/ });
+    expect(within(uncounted).queryByRole('img')).toBeNull();
+    expect(within(card).queryByRole('button', { name: 'bots.glance.showMore' })).toBeNull();
+    expect(within(card).queryByRole('button', { name: 'bots.glance.showLess' })).toBeNull();
   });
 
   it('opens the correct task host, reads existing attention and deduplicates true PR outputs', async () => {

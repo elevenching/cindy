@@ -1,10 +1,10 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Check, CornerUpRight, ListTree, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { openDmThreadTab } from '@/features/right-sidebar/lib/openTopicTab';
 import { toast } from '@/lib/toast';
-import type { AgentBotActivityItem } from '../../../shared/agentBotActivities';
+import type { AgentBotActivityItem, AgentBotActivityQuery } from '../../../shared/agentBotActivities';
 import { formatTopicTabTitle } from './botGroupSidebarSession';
 import { clearAgentBotActivityTarget, useAgentBotActivityTarget } from './agentBotActivityTarget';
 
@@ -24,34 +24,63 @@ export function openActivity(scope: ActivityScope, rootId: string, title?: strin
   });
 }
 
+const ACTIVITY_FETCH_LIMIT = 40; // Matches the activity inbox query in the host.
+
+function isFinishedActivity(item: AgentBotActivityItem) {
+  return item.state === 'completed' || item.state === 'failed';
+}
+
 export function useEarlierAgentBotActivities(sessionId: string, rows: readonly AgentBotActivityItem[]) {
   const { t } = useTranslation();
-  const [older, setOlder] = useState<AgentBotActivityItem[]>([]);
-  const [olderStatus, setOlderStatus] = useState<'idle' | 'loading' | 'end'>('idle');
-  const finished = rows.filter(row => row.state === 'completed' || row.state === 'failed');
-  const earlier = rows.length
-    ? [...finished.slice(3), ...older.filter(item => !rows.some(row => row.rootId === item.rootId))]
-    : [];
-  const canLoad = olderStatus !== 'end' && rows.length === 40 && Boolean(finished.length);
-  const loadOlder = async () => {
-    const last = older.at(-1) ?? finished.at(-1);
-    if (!last || olderStatus !== 'idle') return;
+  type Cursor = NonNullable<AgentBotActivityQuery['olderThan']>;
+  const [history, setHistory] = useState<{ rows: AgentBotActivityItem[]; next: Cursor | null }>();
+  const [loading, setLoading] = useState(false);
+  const requestPending = useRef(false);
+  const recentIds = new Set(rows.map(row => row.rootId));
+  const items = [...rows, ...(history?.rows.filter(row => !recentIds.has(row.rootId)) ?? [])];
+  const finished = items.filter(isFinishedActivity);
+  const lastRecent = rows.findLast(isFinishedActivity);
+  const initialCursor = rows.length < ACTIVITY_FETCH_LIMIT ? null : lastRecent
+    ? { rootId: lastRecent.rootId, updatedAt: lastRecent.updatedAt }
+    : { rootId: '~', updatedAt: Number.MAX_SAFE_INTEGER };
+  const next = history ? history.next : initialCursor;
+
+  const loadOlder = async (minimum: number): Promise<number | undefined> => {
+    if (!next || requestPending.current) return;
     const owner = getDataOwnerGeneration();
-    setOlderStatus('loading');
+    requestPending.current = true;
+    setLoading(true);
+    let cursor: Cursor | null = next;
+    let finishedCount = finished.length;
+    const known = new Set(items.map(row => row.rootId));
+    const older = [...(history?.rows ?? [])];
     try {
-      const page = await window.electronAPI.maker.listAgentBotActivities({
-        sessionId, olderThan: { updatedAt: last.updatedAt, rootId: last.rootId },
-      });
-      if (!isDataOwnerGenerationCurrent(owner)) return;
-      setOlder(previous => [...previous, ...page.filter(item => !previous.some(row => row.rootId === item.rootId))]);
-      setOlderStatus(page.length === 40 ? 'idle' : 'end');
+      while (cursor && finishedCount < minimum) {
+        const page: AgentBotActivityItem[] = await window.electronAPI.maker.listAgentBotActivities({ sessionId, olderThan: cursor });
+        if (!isDataOwnerGenerationCurrent(owner)) return;
+        for (const item of page) {
+          if (known.has(item.rootId)) continue;
+          known.add(item.rootId);
+          older.push(item);
+          if (isFinishedActivity(item)) finishedCount += 1;
+        }
+        const last = page.at(-1);
+        cursor = page.length === ACTIVITY_FETCH_LIMIT && last && (last.updatedAt < cursor.updatedAt ||
+          (last.updatedAt === cursor.updatedAt && last.rootId !== cursor.rootId))
+          ? { rootId: last.rootId, updatedAt: last.updatedAt }
+          : null;
+        setHistory({ rows: [...older], next: cursor });
+      }
+      return finishedCount;
     } catch {
       if (!isDataOwnerGenerationCurrent(owner)) return;
-      setOlderStatus('idle');
       toast.error(t('bots.activity.loadFailed'));
+    } finally {
+      requestPending.current = false;
+      if (isDataOwnerGenerationCurrent(owner)) setLoading(false);
     }
   };
-  return { recent: finished.slice(0, 3), earlier, canLoad, loading: olderStatus === 'loading', loadOlder };
+  return { items, finished, canLoad: Boolean(next), loading, loadOlder };
 }
 
 export function AgentBotActivityReceipt() {

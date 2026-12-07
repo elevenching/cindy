@@ -13241,8 +13241,6 @@
   },
   "bots": {
     "duplex": {
-      "earlierActivities": "Aktivitas sebelumnya",
-      "moreActivities": "Tampilkan lebih banyak",
       "supplement": "Tambahkan ke aktivitas",
       "supplementTo": "Tambahkan ke: {{title}}",
       "supplementHere": "Tambahkan ke aktivitas ini",

@@ -13262,8 +13262,6 @@
   },
   "bots": {
     "duplex": {
-      "earlierActivities": "Frühere Aktivitäten",
-      "moreActivities": "Mehr anzeigen",
       "supplement": "Aktivität ergänzen",
       "supplementTo": "Ergänzen: {{title}}",
       "supplementHere": "Zu dieser Aktivität ergänzen",

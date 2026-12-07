@@ -16,8 +16,12 @@ const exampleActivities: AgentBotActivityItem[] = [
     projects: [{ id: 'activity-project', title: '整理项目反馈', sessionId: 'task-1', phase: 'waiting',
       revision: 1, progress: null, workbenchUrl: null }] },
   { rootId: 'running', title: '核对发布日志', state: 'running', sessionId: null, updatedAt: 5, canSupplement: true, projects: [] },
-  ...['汇总这周的回归结果', '更新测试说明', '整理新需求', '梳理上周待办'].map((title, index): AgentBotActivityItem => ({
-    rootId: `finished-${index}`, title, sessionId: null, state: 'completed', updatedAt: 4 - index, canSupplement: true, projects: [],
+  ...['汇总这周的回归结果并核对各项目的发布记录和待办事项', '更新测试说明', '整理新需求',
+    '梳理上周待办', '检查手机端布局', '汇总本月反馈', '核对回归用例', '更新发布记录', '整理项目资料',
+    '检查历史任务', '汇总文档修订', '整理交付清单', '确认修复范围', '补齐截图说明', '检查翻译反馈',
+    '更新项目排期', '核对交付文件', '汇总活动摘要'].map((title, index): AgentBotActivityItem => ({
+    rootId: `finished-${index}`, title, sessionId: null, state: 'completed', updatedAt: 4 - index,
+    canSupplement: index !== 0, projects: [], executionSessionCount: index === 0 ? 2 : 0,
   })),
 ];
 
