@@ -12,7 +12,7 @@ artifacts:
     kind: document
     path: knowledge/docs/architecture/agent-bot-full-duplex.md
     objects: [agent-bot-full-duplex]
-    sources: [agent-bot-duplex-spec, duplex-router, duplex-discriminator, duplex-room, duplex-mirror, duplex-mobile, duplex-timeline, duplex-project, duplex-review]
+    sources: [agent-bot-duplex-spec, duplex-router, duplex-discriminator, duplex-room, duplex-mirror, duplex-mobile, duplex-timeline, duplex-lane, duplex-workspace, duplex-project, duplex-review]
 sources:
   - id: agent-bot-duplex-spec
     title: Agent Bot 双全工产品契约
@@ -48,6 +48,16 @@ sources:
     kind: code
     scope: { kind: service, id: desktop }
     path: src/renderer/components/chat/MessageStream.tsx
+  - id: duplex-lane
+    title: 活动会话创建与复用
+    kind: code
+    scope: { kind: service, id: desktop }
+    path: src/main/localDb/ipc/bots.ts
+  - id: duplex-workspace
+    title: 活动工作空间解析
+    kind: code
+    scope: { kind: service, id: desktop }
+    path: src/main/maker-ipc/botWorkspaceRuntime.ts
   - id: duplex-project
     title: 项目委派与回执
     kind: code
