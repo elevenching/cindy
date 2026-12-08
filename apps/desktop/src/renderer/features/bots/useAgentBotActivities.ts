@@ -21,6 +21,8 @@ export function useAgentBotActivities(botId: string, sessionId: string, rootId?:
     let reading = false;
     let dirty = false;
     const activitySessions = new Set<string>();
+    const executionSessions = new Set<string>();
+    const updatedDuringRead = new Set<string>();
     const usable = () => current && isDataOwnerGenerationCurrent(owner);
     const query: AgentBotActivityQuery = { sessionId, botId, rootId, ...(includeTranscript && { transcript: {} }), ...(archived && { archived }) };
     const read = async () => {
@@ -49,11 +51,20 @@ export function useAgentBotActivities(botId: string, sessionId: string, rootId?:
           detail.transcript = { ...detail.transcript, next, messages: pages.reverse().flat() };
         }
         activitySessions.clear();
-        for (const row of rows) if (row.sessionId) activitySessions.add(row.sessionId);
+        executionSessions.clear();
+        for (const row of rows) {
+          if (row.sessionId) activitySessions.add(row.sessionId);
+          if (includeTranscript) {
+            for (const project of row.projects) if (project.sessionId) executionSessions.add(project.sessionId);
+          }
+        }
+        // A rename can land before the response tells us which sessions belong to this activity.
+        if ([...updatedDuringRead].some(id => activitySessions.has(id) || executionSessions.has(id))) dirty = true;
         setSnapshot({ key, rows, pageCount });
       } catch {
         if (usable()) setSnapshot({ key, failed: true });
       } finally {
+        updatedDuringRead.clear();
         reading = false;
         if (dirty) { dirty = false; schedule(); }
       }
@@ -76,9 +87,12 @@ export function useAgentBotActivities(botId: string, sessionId: string, rootId?:
       if (payload.sessionId === sessionId && isDataOwnerPushCurrent(stamp)) invalidateTranscript();
     });
     const offPatched = events.localDb.sessionsPush?.onPatched(({ sessionId: id, patch }, stamp) => {
-      if (!isDataOwnerPushCurrent(stamp) || (id !== sessionId && !activitySessions.has(id))) return;
+      if (!isDataOwnerPushCurrent(stamp)) return;
       if (id === sessionId && ('clearedAt' in patch || 'status' in patch)) invalidateTranscript();
-      else if ('title' in patch || 'status' in patch) schedule();
+      else if ('title' in patch || 'status' in patch) {
+        if (id === sessionId || activitySessions.has(id) || executionSessions.has(id)) schedule();
+        else if (reading) updatedDuringRead.add(id);
+      }
     });
     const offProject = events.maker.onBuddyActivityChanged((event, stamp) => {
       if (event.botId !== botId || !isDataOwnerPushCurrent(stamp)) return;

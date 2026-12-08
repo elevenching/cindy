@@ -2,8 +2,8 @@
 
 /**
  * 测试价值
- * - 生产入口与可观察结果：Agent Bot 活动详情页（AgentBotActivityProcess）顶部的「执行任务」区块。
- *   统一覆盖 kind=project 与 kind=query，校验所属项目名、类型标签、标题、状态与单行最新进度、未完成置顶与已完成折叠展开、
+ * - 生产入口与可观察结果：Agent Bot 活动详情页（AgentBotActivityProcess）顶部的「执行会话」浮层。
+ *   统一覆盖工程与查询会话，校验两行信息、完整标题和各状态直接可见，
  *   点击打开执行任务标签、独立 Buildr 工作台入口与无停止/归档按钮约束。
  * - tier：unit（jsdom 渲染真实组件，导航与活动订阅使用内存 fake）。
  */
@@ -101,7 +101,7 @@ describe('AgentBotActivityProcess', () => {
     await waitFor(() => expect(h.changeArchive).toHaveBeenCalledTimes(2));
   });
 
-  it('orders active execution sessions before collapsed completed ones across project and query kinds', async () => {
+  it('shows all execution sessions immediately with titles, projects and states', async () => {
     const wbUrl = 'http://127.0.0.1:4123/development-workbench?focus='
       + encodeURIComponent('buildr-workbench://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/5f0ef016-d569-4dbf-b5aa-c4655e512979');
     h.rows = [{
@@ -169,21 +169,17 @@ describe('AgentBotActivityProcess', () => {
     fireEvent.click(trigger);
     const section = screen.getByRole('dialog', { name: 'bots.activity.executionSessions' });
 
-    // Non-completed sessions are shown immediately in priority order (waiting -> verifying -> failed).
-    const activeRows = Array.from(section.querySelectorAll('[data-execution-session]'));
-    expect(activeRows.map(el => el.getAttribute('data-execution-session'))).toEqual([
-      'wait-query',
-      'run-proj',
-      'fail-proj',
+    const rows = Array.from(section.querySelectorAll('[data-execution-session]'));
+    expect(rows.map(el => el.getAttribute('data-execution-session'))).toEqual([
+      'done-query', 'run-proj', 'wait-query', 'fail-proj',
     ]);
-    expect(within(section).queryByText('Initial repo inspection')).toBeNull();
-
-    // Project label (alias and basename fallback), kind badge, phase, and progress render cleanly.
+    expect(within(section).getByText('Initial repo inspection')).toBeTruthy();
+    expect(within(section).getByText('cindy')).toBeTruthy();
     expect(within(section).getByText('docs')).toBeTruthy();
     expect(within(section).getByText('Cindy Desktop')).toBeTruthy();
-    expect(within(section).getByText('bots.activity.kind.query')).toBeTruthy();
-    expect(within(section).getAllByText('bots.activity.kind.project')).toHaveLength(2);
-    expect(within(section).getByText('Running vitest suite')).toBeTruthy();
+    expect(within(section).getByText('bots.activity.phase.verifying')).toBeTruthy();
+    expect(within(section).queryByText(/bots.activity.kind\./)).toBeNull();
+    expect(within(section).queryByText('Running vitest suite')).toBeNull();
 
     // No stop or archive management buttons exist inside the section.
     expect(within(section).queryByRole('button', { name: /stop|archive|停止|归档/i })).toBeNull();
@@ -205,16 +201,9 @@ describe('AgentBotActivityProcess', () => {
     }));
     expect(h.openDispatchedTaskTab).not.toHaveBeenCalled();
 
-    // Expanding completed toggle reveals the completed query session.
-    const toggle = within(section).getByRole('button', { name: 'bots.activity.completedSessions:1' });
-    expect(toggle.getAttribute('aria-expanded')).toBe('false');
-    fireEvent.click(toggle);
-    expect(toggle.getAttribute('aria-expanded')).toBe('true');
-    expect(within(section).getByText('Initial repo inspection')).toBeTruthy();
-    expect(within(section).getByText('cindy')).toBeTruthy();
   });
 
-  it('keeps completed-only sessions clearly visible behind the collapsible toggle and falls back to openExternal', async () => {
+  it('keeps completed sessions visible, updates full titles and falls back to openExternal', async () => {
     h.openWorkbenchTab.mockResolvedValueOnce(false);
     h.rows = [{
       rootId: 'root-1',
@@ -237,12 +226,19 @@ describe('AgentBotActivityProcess', () => {
       }],
     }];
 
-    render(<AgentBotActivityProcess state={tabState} ctx={tabCtx} />);
+    const view = render(<AgentBotActivityProcess state={tabState} ctx={tabCtx} />);
+    expect(screen.queryByRole('status')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'bots.activity.executionSessions' }));
-    const toggle = screen.getByRole('button', { name: 'bots.activity.completedSessions:1' });
-    expect(screen.queryByText('Build feature')).toBeNull();
-    fireEvent.click(toggle);
     expect(screen.getByText('Build feature')).toBeTruthy();
+
+    const activityTitle = 'All done activity '.repeat(10).trim();
+    const executionTitle = 'A long renamed execution session '.repeat(10).trim();
+    const activity = h.rows[0]!;
+    h.rows = [{ ...activity, title: activityTitle, projects: [{ ...activity.projects[0]!, title: executionTitle }] }];
+    view.rerender(<AgentBotActivityProcess state={tabState} ctx={tabCtx} />);
+    expect(screen.getByRole('heading').getAttribute('title')).toBe(activityTitle);
+    expect(screen.getByTitle(executionTitle)).toBeTruthy();
+    expect(screen.queryByText('Build feature')).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'bots.activity.openWorkbench' }));
     await waitFor(() => expect(h.openExternal).toHaveBeenCalledWith(

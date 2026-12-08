@@ -864,6 +864,13 @@ it('projects only this chat’s surviving activity, with project decisions and t
   const mixed = await readAgentBotActivityInbox(db, { sessionId: 'lead', rootId: 'a' }, bot,
     [{ rootId: 'a', view: waiting }, { rootId: 'a', view: queryView }], () => false);
   expect(mixed).toMatchObject([{ rootId: 'a', executionSessionCount: 2, projects: [waiting, queryView] }]);
+  sqlite.exec(`INSERT INTO sessions(id,source,status,title) VALUES
+    ('project-session','desktop','active','New Maker'), ('query-session','desktop','archived','Inspection result');`);
+  const readDetail = () => readAgentBotActivityInbox(db, { sessionId: 'lead', rootId: 'a', transcript: {} }, bot,
+    [{ rootId: 'a', view: waiting }, { rootId: 'a', view: queryView }], () => false);
+  expect((await readDetail())[0]?.projects).toEqual([waiting, { ...queryView, title: 'Inspection result' }]);
+  sqlite.prepare("UPDATE sessions SET title = ? WHERE id = 'project-session'").run('Renamed project');
+  expect((await readDetail())[0]?.projects[0]).toEqual({ ...waiting, title: 'Renamed project' });
   expect(await readAgentBotActivityInbox(db, { sessionId: 'lead', rootId: 'cleared' }, bot, [], () => false)).toEqual([]);
   const history = await readAgentBotActivityInbox(db, { sessionId: 'lead', olderThan: { updatedAt: 25, rootId: 'b' } }, bot, [], () => false);
   expect(history.map(row => [row.rootId, row.state])).toEqual([['a', 'completed']]);

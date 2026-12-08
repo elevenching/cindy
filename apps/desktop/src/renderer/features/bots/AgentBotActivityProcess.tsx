@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ChevronRight, ExternalLink, ListTree } from 'lucide-react';
+import { ExternalLink, ListTree } from 'lucide-react';
 import { MessageStream } from '@/components/chat/MessageStream';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { sessionComposerDraftKey } from '@/lib/sessionComposerDraftKey';
@@ -15,35 +15,11 @@ import type { TabKindBodyProps } from '@/features/right-sidebar/types';
 import { openDispatchedTaskTab } from '@/features/right-sidebar/lib/openDispatchedTaskTab';
 import { toast } from '@/lib/toast';
 import { workbenchLinkTarget } from '../../../shared/buildrWorkbenchReference';
-import type { BuddyActivityPhase, BuddyActivityView } from '../../../shared/buddyActivity';
-import { AgentBotCloseoutProgress, agentBotActivityPhase, useAgentBotActivityActions } from './AgentBotActivityWorkspace';
+import type { BuddyActivityView } from '../../../shared/buddyActivity';
+import { AgentBotCloseoutProgress, useAgentBotActivityActions } from './AgentBotActivityWorkspace';
 import { setAgentBotActivityTarget } from './agentBotActivityTarget';
 import { formatTopicTabTitle, type DmThreadTabState } from './botGroupSidebarSession';
 import { useAgentBotActivities } from './useAgentBotActivities';
-
-function sessionPriority(phase: BuddyActivityPhase): number {
-  if (phase === 'waiting') return 0;
-  if (phase === 'failed') return 2;
-  return 1;
-}
-
-export function partitionExecutionSessions(projects: readonly BuddyActivityView[]): {
-  activeSessions: BuddyActivityView[];
-  completedSessions: BuddyActivityView[];
-} {
-  const activeWithIndex: { item: BuddyActivityView; index: number }[] = [];
-  const completedSessions: BuddyActivityView[] = [];
-  projects.forEach((item, index) => {
-    if (item.phase === 'completed') completedSessions.push(item);
-    else activeWithIndex.push({ item, index });
-  });
-  activeWithIndex.sort((a, b) =>
-    sessionPriority(a.item.phase) - sessionPriority(b.item.phase) || a.index - b.index);
-  return {
-    activeSessions: activeWithIndex.map(entry => entry.item),
-    completedSessions,
-  };
-}
 
 function executionProjectLabel(project: BuddyActivityView): string | null {
   const name = project.projectName?.trim();
@@ -60,12 +36,10 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
   const { rows, failed, retry, loadMore, loadingMore } = useAgentBotActivities(
     state.botId, state.rootSessionId, state.rootClientId, visible, true,
   );
-  const [expandedRoot, setExpandedRoot] = useState<string>();
   const [sessionsOpenRoot, setSessionsOpenRoot] = useState<string>();
   const activity = rows?.[0];
   const activityActions = useAgentBotActivityActions(state.rootSessionId, retry);
   const title = formatTopicTabTitle(activity?.title);
-  const completedExpanded = expandedRoot !== undefined && expandedRoot === activity?.rootId;
   const conversation = useMemo(() => mapServerMessages(activity?.transcript?.messages ?? []), [activity?.transcript?.messages]);
   const quoteContext = useMemo<BotChatQuoteValue>(() => {
     const messages = new Map(conversation.map(message => [message.clientId, message]));
@@ -90,7 +64,6 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
   }, [ctx, state.title, title, visible]);
   useEffect(() => {
     setSessionsOpenRoot(undefined);
-    setExpandedRoot(undefined);
   }, [state.rootClientId, state.rootSessionId, visible]);
   if (!visible) return null;
   if (!activity) return <div className="px-4 py-3 text-13 text-[var(--text-secondary)]" role="status">
@@ -98,7 +71,7 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
     {failed && <button type="button" className="ml-2 underline" onClick={retry}>{t('bots.activity.retry')}</button>}
   </div>;
 
-  const { activeSessions, completedSessions } = partitionExecutionSessions(activity.projects);
+  const heading = activity.title || t('bots.activity.title');
   const handleOpenWorkbench = async (url: string) => {
     try {
       const target = workbenchLinkTarget(url);
@@ -112,14 +85,13 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
 
   const renderExecutionRow = (project: BuddyActivityView) => {
     const projectLabel = executionProjectLabel(project);
-    const kind = project.kind ?? 'project';
+    const executionTitle = project.title || t('bots.activity.openSession');
     return (
       <div
         key={project.id}
         data-execution-session={project.id}
-        data-execution-kind={kind}
         data-execution-phase={project.phase}
-        className="flex min-w-0 items-start gap-1 rounded-lg border border-[var(--border-default)] bg-[var(--surface-elevated)] p-1.5"
+        className="flex min-w-0 shrink-0 items-center gap-1 rounded-lg border border-[var(--border-default)] bg-[var(--surface-elevated)] p-1.5"
       >
         <button
           type="button"
@@ -130,30 +102,15 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
               .catch(() => toast.error(t('bots.dmThread.openFailed')));
           }}
         >
-          <div className="flex min-w-0 items-center gap-1.5">
-            {projectLabel && (
-              <span
-                className="max-w-[120px] shrink-0 truncate rounded-lg bg-[var(--surface-chip)] px-1.5 py-0.5 text-11 text-[var(--text-secondary)]"
-                title={project.projectPath ?? projectLabel}
-              >
-                {projectLabel}
-              </span>
-            )}
-            <span className="shrink-0 text-11 text-[var(--text-tertiary)]">
-              {t(`bots.activity.kind.${kind}`)}
-            </span>
-            <span className="min-w-0 flex-1 truncate text-12 font-medium text-[var(--text-primary)]" title={project.title}>
-              {project.title || t('bots.activity.openSession')}
-            </span>
-            <span className="shrink-0 text-11 text-[var(--text-secondary)]">
+          <span className="block truncate text-12 font-medium text-[var(--text-primary)]" title={executionTitle}>
+            {executionTitle}
+          </span>
+          <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-11 text-[var(--text-secondary)]">
+            {projectLabel && <span className="min-w-0 truncate" title={project.projectPath ?? projectLabel}>{projectLabel}</span>}
+            <span className="max-w-full shrink-0 truncate">
               {t(`bots.activity.phase.${project.phase}`)}
             </span>
-          </div>
-          {project.progress && (
-            <p className="mt-0.5 truncate text-11 text-[var(--text-secondary)]" title={project.progress}>
-              {project.progress}
-            </p>
-          )}
+          </span>
         </button>
         {project.workbenchUrl && (
           <button
@@ -173,43 +130,20 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
   const archived = activity.archivedAt !== undefined;
   const canClose = !archived && activity.canSupplement && (activity.state === 'completed' || activity.state === 'failed');
   return <div className="flex h-full min-h-0 flex-col" data-agent-activity-process={activity.rootId}>
-    <div className="grid h-10 shrink-0 grid-cols-[minmax(0,1fr)_minmax(0,2fr)_minmax(0,1fr)] items-center border-b border-[var(--border-default)] px-2">
-      <p role="status" className="min-w-0 truncate px-1 text-12 text-[var(--text-secondary)]">
-        {t(`bots.activity.phase.${agentBotActivityPhase[activity.state]}`)}
-      </p>
-      <h2 className="min-w-0 truncate text-center text-13 font-medium" title={activity.title || t('bots.activity.title')}>
-        {activity.title || t('bots.activity.title')}
-      </h2>
+    <div className="flex h-10 shrink-0 items-center gap-2 border-b border-[var(--border-default)] px-2">
+      <h2 className="min-w-0 flex-1 truncate px-1 text-13 font-medium" title={heading}>{heading}</h2>
       {activity.projects.length > 0 && <Popover open={sessionsOpenRoot === activity.rootId}
         onOpenChange={open => setSessionsOpenRoot(open ? activity.rootId : undefined)}>
         <PopoverTrigger asChild>
           <button type="button" aria-label={t('bots.activity.executionSessions')} title={t('bots.activity.executionSessions')}
-            className="grid size-8 place-items-center justify-self-end rounded-lg text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]">
+            className="grid size-8 shrink-0 place-items-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]">
             <ListTree size={16} aria-hidden />
           </button>
         </PopoverTrigger>
         <PopoverContent align="end" aria-label={t('bots.activity.executionSessions')}
           className="w-[min(23rem,var(--radix-popover-content-available-width))] border-[var(--border-default)] p-2">
           <div className="flex max-h-[min(24rem,calc(var(--radix-popover-content-available-height)-1rem))] flex-col gap-1 overflow-y-auto">
-            {activeSessions.map(renderExecutionRow)}
-            {completedSessions.length > 0 && (
-              <>
-                <button
-                  type="button"
-                  aria-expanded={completedExpanded}
-                  onClick={() => setExpandedRoot(completedExpanded ? undefined : activity.rootId)}
-                  className="flex min-h-7 w-full items-center gap-1.5 rounded-lg px-2 text-left text-12 text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
-                >
-                  <ChevronRight
-                    size={12}
-                    aria-hidden
-                    className={completedExpanded ? 'shrink-0 rotate-90 transition-transform duration-150' : 'shrink-0 transition-transform duration-150'}
-                  />
-                  <span className="tabular-nums">{t('bots.activity.completedSessions', { count: completedSessions.length })}</span>
-                </button>
-                {completedExpanded && completedSessions.map(renderExecutionRow)}
-              </>
-            )}
+            {activity.projects.map(renderExecutionRow)}
           </div>
         </PopoverContent>
       </Popover>}

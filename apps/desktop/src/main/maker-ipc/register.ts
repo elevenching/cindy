@@ -19874,7 +19874,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (!original.duplex || (query.botId !== undefined && query.botId !== original.botId)) return [];
     const projects = await buddyActivities.listDuplexProjects(sessionId, buddyReceiptPorts(owner), { rootId: query.rootId });
     const rows = await readAgentBotActivityInbox(owner.db, {
-      sessionId, rootId: query.rootId, olderThan: query.olderThan, archived: query.archived,
+      sessionId, rootId: query.rootId, olderThan: query.olderThan, archived: query.archived, transcript: query.transcript,
     }, { botId: original.botId, clearedAt: original.session.clearedAt }, projects, owner.pending);
     const detail = rows[0];
     if (detail && query.transcript) {

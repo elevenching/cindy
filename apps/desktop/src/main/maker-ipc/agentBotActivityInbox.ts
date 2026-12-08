@@ -1,4 +1,4 @@
-import { and, desc, eq, gt, inArray, isNull, lt, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, isNull, lt, ne, or, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/sqlite-core';
 import { agentBotActivityRouteKey, parseAgentBotActivityRouteKey } from '../../shared/botDmThread.js';
 import type { AgentBotActivityCloseout, AgentBotActivityItem, AgentBotActivityQuery } from '../../shared/agentBotActivities.js';
@@ -119,10 +119,19 @@ export async function readAgentBotActivityInbox(
       isNull(botSessionLinks.archivedAt), eq(sessions.source, 'bot'), eq(sessions.status, 'active'),
       inArray(botSessionLinks.routeKey, ids.map(id => agentBotActivityRouteKey(query.sessionId, id)))));
   const lanes = new Map(links.map(link => [parseAgentBotActivityRouteKey(link.route)?.rootClientId, link]));
+  const executionIds = query.transcript
+    ? [...new Set((projects.get(rows[0]!.root) ?? []).flatMap(project => project.sessionId ? [project.sessionId] : []))]
+    : [];
+  const executions = executionIds.length ? await db.select({ id: sessions.id, title: sessions.title })
+    .from(sessions).where(and(inArray(sessions.id, executionIds), ne(sessions.status, 'deleted'))) : [];
+  const executionTitles = new Map(executions.map(row => [row.id, row.title.trim()]));
   return rows.map(row => {
     const source = sources.get(row.root);
     const lane = lanes.get(row.root);
-    const related = projects.get(row.root) ?? [];
+    const related = (projects.get(row.root) ?? []).map(project => {
+      const title = project.sessionId ? executionTitles.get(project.sessionId) : undefined;
+      return title && title !== DEFAULT_DRAFT_SESSION_TITLE ? { ...project, title } : project;
+    });
     const state: AgentBotActivityItem['state'] =
       related.some(project => project.phase === 'waiting') || (lane && pending(lane.id)) ? 'waiting'
         : row.running || related.some(project => project.phase !== 'completed' && project.phase !== 'failed') ? 'running'
