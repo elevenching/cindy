@@ -5,7 +5,7 @@ entryDocument: { location: scope, path: knowledge/docs/architecture/agent-bot-fu
 objects:
   - id: agent-bot-full-duplex
     title: Agent Bot 双全工
-    summary: 主聊消息账本、统一收件、活动分流、项目督办和结果写回
+    summary: 无限群成员动态群聊心智、三层双向信息流（主对话↔活动单元↔执行会话）、主聊账本、活动分流、项目督办与结果写回
 artifacts:
   - id: agent-bot-duplex-architecture
     title: Agent Bot 双全工架构与信息流

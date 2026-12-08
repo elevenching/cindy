@@ -50,7 +50,7 @@ Desktop 本机主力电脑上的所属用户私聊可以通过输入框「独立
 
 ## Agent Bot 双全工工作模式
 
-主聊账本、跨端收件、分流、持久活动、项目督办和结果发布见 [Agent Bot 双全工架构与信息流](../../projects/cindy/knowledge/docs/architecture/agent-bot-full-duplex.md)。
+Agent Bot 以「无限群成员的动态群聊」为核心心智，采用「主对话 ↔ 活动单元 ↔ 执行会话」三层双向信息流架构；产品动机、三层定位、现状与目标演进边界，以及主聊账本、跨端收件、分流、持久活动、项目督办与结果发布详见唯一权威正文 [Agent Bot 双全工架构与信息流](../../projects/cindy/knowledge/docs/architecture/agent-bot-full-duplex.md)。
 
 ## 伙伴的任务与发送入口（个人 Dev）
 
