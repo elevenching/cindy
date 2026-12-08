@@ -12,6 +12,8 @@ import type { ChatReplyQuote } from '../../../shared/chatReplyQuote';
 
 export interface BotChatQuoteValue {
   sessionId: string;
+  /** Canonical ownership of messages displayed alongside another session's decision cards. */
+  messageSessionId?: string;
   agentBotId?: string;
   names: { owner: string; companion: string };
   /** The message as this chat has it loaded. */
@@ -35,5 +37,5 @@ export function BotChatQuoteProvider({ value, children }: { value: BotChatQuoteV
 /** The quote context of the companion chat a bubble is in; null in ordinary tasks. */
 export function useBotChatQuote(sessionId: string | undefined): BotChatQuoteValue | null {
   const value = useContext(BotChatQuoteContext);
-  return value && sessionId && value.sessionId === sessionId ? value : null;
+  return value && sessionId && (value.sessionId === sessionId || value.messageSessionId === sessionId) ? value : null;
 }

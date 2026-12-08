@@ -1338,8 +1338,9 @@ export function UserMessage({
   const attachmentsInBubble =
     simplifiedBotConversation && !editing && !orcaCommunication && !hookSource && !botLetter && (hasImages || hasFiles);
   // 伙伴私聊：常用操作始终在气泡下方，保留群聊原图标与菜单。
+  const hasReplyQuote = Boolean(replyQuote && botQuote);
   const bubbleActions = simplifiedBotConversation && !editing && !orcaCommunication && !hookSource && !botLetter
-    && Boolean(inlineQuoteCount > 0 || displayBubbleBody.trim() || ghostChipDisplay || attachmentsInBubble);
+    && Boolean(hasReplyQuote || inlineQuoteCount > 0 || displayBubbleBody.trim() || ghostChipDisplay || attachmentsInBubble);
   // 私聊话题：只有本机伙伴主对话里、用户自己发的消息能开话题（cindy-bots-runtime.md「私聊话题」）。
   const dmThread = useBotDmThreadForMessage(
     simplifiedBotConversation && !sharedGuest && !isBlocked && !isPendingPersist && !automationOrigin && !orcaCommunication && !hookSource ? sessionId : undefined,
@@ -1720,7 +1721,7 @@ export function UserMessage({
                 {/* 召唤标注行(chip)嵌进气泡顶部;正文永远回归文字气泡(2026-07-29
             取消合并形态)。气泡在有标注、有引用或有正文任一时渲染——$指令
             无余文时气泡只剩标注行。 */}
-                {(inlineQuoteCount > 0 || displayBubbleBody.trim() || ghostChipDisplay || attachmentsInBubble) && (
+                {(hasReplyQuote || inlineQuoteCount > 0 || displayBubbleBody.trim() || ghostChipDisplay || attachmentsInBubble) && (
                   <ChatBubble
                     data-user-message-bubble=""
                     data-plugin-appearance-region

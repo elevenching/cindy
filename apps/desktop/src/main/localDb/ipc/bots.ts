@@ -1,3 +1,4 @@
+import { parallelBuddyTarget, readParallelBuddyMeta } from '../../../shared/buddyParallelDm.js';
 import { DEFAULT_DRAFT_SESSION_TITLE, normalizeAutoTitle } from '@cindy/maker-shared/session-title';
 import { emitSessionCreated } from './sessionCreatedBroadcast.js';
 import { readBotProfileSource } from '../../../shared/botProfileSources.js';
@@ -313,11 +314,12 @@ export async function ensureBotDmThreadSession(input: {
   const now = Date.now();
   // Both phone and desktop send a display excerpt. Read the original visible text on
   // the owning device so attachment labels and stale client previews never reach a title model.
-  const [root] = await db.select({ role: messages.role, content: messages.content })
+  const [root] = await db.select({ role: messages.role, content: messages.content, meta: messages.agentMeta })
     .from(messages).where(and(eq(messages.sessionId, input.rootSessionId),
       eq(messages.clientId, input.rootClientId), isNull(messages.rewindAt))).limit(1);
   const subject = root ? extractMessagePreview(root.content, root.role) ?? '' : '';
-  const title = normalizeAutoTitle(subject) || DEFAULT_DRAFT_SESSION_TITLE;
+  const goal = input.activity ? parallelBuddyTarget(readParallelBuddyMeta(root?.meta), input.rootClientId)?.new?.goal : undefined;
+  const title = normalizeAutoTitle(goal || subject) || DEFAULT_DRAFT_SESSION_TITLE;
   owner.assertCurrent();
   const sessionId = resolveBusinessSessionId(undefined);
   let result: BotGroupsCreateLaneResult;

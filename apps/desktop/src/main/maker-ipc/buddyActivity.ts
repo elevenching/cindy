@@ -1163,7 +1163,7 @@ export function createBuddyActivityService() {
     const ctx = readContext(row);
     await ports.publish(row.parentSessionId, `buddy-parallel-progress:${activityKey(row)}:${row.runSequence}`,
       `[${t('bots.activity.missingReceipt')}](${activityTaskLink(row.childSessionId, ports.deviceId)})`,
-      () => canonicalMatches(ports, row, row.parentSessionId!), ctx.parallelReplyToClientId);
+      () => canonicalMatches(ports, row, row.parentSessionId!), ctx.parallelReplyToClientId, ctx.duplex);
   }
 
   async function continueDuplex(
@@ -1283,7 +1283,7 @@ export function createBuddyActivityService() {
       const title = row.objective.replace(/[\[\]\r\n]/g, ' ');
       const text = decision.action === 'attention' ? decision.text : t('bots.activity.missingReceipt');
       await ports.publish(current.parentSessionId, `buddy-parallel-progress:${current.id}:${row.runSequence}`,
-        `${text}\n\n[${title}](${link})`, () => canonicalMatches(ports, row, current.parentSessionId), ctx.parallelReplyToClientId);
+        `${text}\n\n[${title}](${link})`, () => canonicalMatches(ports, row, current.parentSessionId), ctx.parallelReplyToClientId, duplex);
       await moveActivity(ports, row, { ...ctx, checkpoint: undefined,
         missingReceipt: ctx.missingReceipt && { ...ctx.missingReceipt, needsAction: false, actionDelivered: true } }, 'failed', text);
       await ports.settleDuplexTargets?.(current.parentSessionId, duplex.rootId, duplex.inputIds);

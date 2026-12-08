@@ -3,6 +3,7 @@ import { alias } from 'drizzle-orm/sqlite-core';
 import { agentBotActivityRouteKey, parseAgentBotActivityRouteKey } from '../../shared/botDmThread.js';
 import type { AgentBotActivityItem, AgentBotActivityQuery } from '../../shared/agentBotActivities.js';
 import type { BuddyActivityView } from '../../shared/buddyActivity.js';
+import { DEFAULT_DRAFT_SESSION_TITLE } from '@cindy/maker-shared/session-title';
 import type { DbClient } from '../localDb/client/DbClient.js';
 import { drizzleForWrite } from '../localDb/client/drizzleProxy.js';
 import { botSessionLinks, messages, sessions } from '../localDb/schema.js';
@@ -109,7 +110,10 @@ export async function readAgentBotActivityInbox(
         : row.running || related.some(project => project.phase !== 'completed' && project.phase !== 'failed') ? 'running'
         : row.paused > row.settled && row.paused >= row.failed ? 'waiting'
         : row.failed > row.settled || related.some(project => project.phase === 'failed') ? 'failed' : 'completed';
-    return { rootId: row.root, title: source?.goal ?? lane?.title ?? (extractPlainText(source?.content) || agentBotAttachmentSummary(source?.content)).replace(/\s+/g, ' ').trim().slice(0, 100),
+    const fallback = source?.goal || (extractPlainText(source?.content) || agentBotAttachmentSummary(source?.content))
+      .replace(/\s+/g, ' ').trim().slice(0, 100);
+    const title = lane?.title && lane.title !== DEFAULT_DRAFT_SESSION_TITLE ? lane.title : fallback;
+    return { rootId: row.root, title,
       sessionId: lane?.id ?? null, updatedAt: row.updatedAt, state,
       canSupplement: source?.root === row.root, projects: related, executionSessionCount: related.length,
       ...(row.archivedAt === null ? {} : { archivedAt: row.archivedAt }) };

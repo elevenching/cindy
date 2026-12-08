@@ -4590,6 +4590,52 @@ describe('Bot adapters in the shared event pipeline', () => {
     }));
   });
 
+  it.each([
+    ['agent-bot-activity-review:review:1', undefined],
+    ['agent-bot-activity-input:owner:continue:next', undefined],
+    ['retry-checkpoint', 'agent-bot-activity-review:review:1'],
+  ])('keeps activity drafts private from the first delta through cancel (%s)', async (inputId, retrySourceClientId) => {
+    const h = harness();
+    const privateText = '{"action":"continue","text":"internal","coverage":[]}';
+    h.deps.redactEventForRenderer.mockImplementation(value => ({ ...value }));
+    h.deps.agentInputCoordinatorHolder.getActiveInputClientId.mockReturnValue(inputId);
+    const accepted = { clientId: inputId, retrySourceClientId, autoResume: Boolean(retrySourceClientId), senderSessionId: 'lead' };
+    h.deps.agentInputCoordinatorHolder.getAcceptedInputProvenance.mockReturnValue(accepted);
+    h.emit(event('text', { text: privateText, isFinal: false }));
+    expect(h.deps.broadcastToAllWindows).toHaveBeenLastCalledWith('maker:event', expect.objectContaining({
+      event: expect.objectContaining({
+        type: 'text', data: { text: '', isFinal: false },
+        agentMeta: expect.objectContaining({ botPrivateReply: true }),
+      }),
+    }));
+    h.emit(event('done', { result: privateText, raw: { result: privateText }, cancelled: true }));
+    expect(h.deps.broadcastToAllWindows).toHaveBeenCalledWith('maker:event', expect.objectContaining({
+      event: expect.objectContaining({ type: 'done', data: { raw: {}, cancelled: true } }),
+    }));
+    expect(JSON.stringify(h.deps.broadcastToAllWindows.mock.calls)).not.toContain('coverage');
+    await h.dispose();
+  });
+
+  it('passes ordinary structured text and activity errors to the renderer', async () => {
+    const h = harness();
+    const publicText = '{"action":"ordinary answer","coverage":[]}';
+    h.deps.redactEventForRenderer.mockImplementation(value => ({ ...value }));
+    h.deps.agentInputCoordinatorHolder.getActiveInputClientId.mockReturnValue('user-authored');
+    h.emit(event('text', { text: publicText, isFinal: false }));
+    expect(h.deps.broadcastToAllWindows).toHaveBeenLastCalledWith('maker:event', expect.objectContaining({
+      event: expect.objectContaining({ data: { text: publicText, isFinal: false } }),
+    }));
+    h.deps.agentInputCoordinatorHolder.getActiveInputClientId.mockReturnValue('agent-bot-activity-review:review:1');
+    h.emit(event('error', { message: 'Execution failed', isTerminal: true }));
+    expect(h.deps.broadcastToAllWindows).toHaveBeenCalledWith('maker:event', expect.objectContaining({
+      event: expect.objectContaining({
+        type: 'error', data: expect.objectContaining({ message: 'Execution failed' }),
+        agentMeta: expect.objectContaining({ botPrivateReply: false }),
+      }),
+    }));
+    await h.dispose();
+  });
+
   // B2B noise regression: accepted input owns visibility, including retry and human steering.
   it.each([
     ['bot-dm:thread:delivery', null, true],

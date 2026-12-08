@@ -605,7 +605,7 @@ function AgentBotGlanceActivities({ bot, sessionId, rows, failed, retry, showArc
   const activityList = useRef<HTMLDivElement>(null);
   const pageRequest = useRef(0);
   const { items, finished, canLoad, loading, loadOlder } = useEarlierAgentBotActivities(sessionId, rows ?? []);
-  const archived = useAgentBotActivities(bot.id, sessionId, undefined, true, true);
+  const archived = useAgentBotActivities(bot.id, sessionId, undefined, true, false, true);
   const history = useEarlierAgentBotActivities(sessionId, archived.rows ?? [], true);
   const active = items.filter(row => row.state === 'waiting' || row.state === 'running')
     .sort((a, b) => Number(b.state === 'waiting') - Number(a.state === 'waiting'));

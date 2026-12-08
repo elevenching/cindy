@@ -7,9 +7,11 @@ interface ActivityTarget {
   sessionId: string;
   rootId: string;
   title: string;
+  focusKey: string;
   owner: ReturnType<typeof getDataOwnerGeneration>;
 }
 
+let focusRequest = 0;
 let target: ActivityTarget | null = null;
 const listeners = new Set<() => void>();
 function subscribe(listener: () => void) {
@@ -23,7 +25,7 @@ export function readAgentBotActivityTarget(sessionId: string | undefined) {
 }
 
 export function setAgentBotActivityTarget(sessionId: string, rootId: string, title: string) {
-  target = { sessionId, rootId, title, owner: getDataOwnerGeneration() };
+  target = { sessionId, rootId, title, focusKey: 'agent-bot-activity:' + ++focusRequest, owner: getDataOwnerGeneration() };
   listeners.forEach(listener => listener());
 }
 
