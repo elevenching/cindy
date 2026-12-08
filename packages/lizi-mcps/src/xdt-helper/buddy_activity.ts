@@ -17,8 +17,12 @@ const commands = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('continue'), activity_id: id, expected_revision: revision, message }),
   z.strictObject({ action: z.literal('publish'), activity_id: id, expected_revision: revision, conclusion: message,
     delivery: z.literal('current_reply').optional(), evidence: z.string().trim().min(1).max(3000).optional() }),
+  z.strictObject({ action: z.literal('post'), key: workKey,
+    message_kind: z.enum(['chat', 'progress', 'question', 'attention']), message }),
+  z.strictObject({ action: z.literal('silence') }),
+  z.strictObject({ action: z.literal('observe') }),
   z.strictObject({ action: z.literal('report'), activity_id: id, expected_revision: revision,
-    phase: z.enum(['working', 'verifying', 'retrying', 'failed', 'completed']), progress: line,
+    phase: z.enum(['working', 'verifying', 'retrying', 'failed', 'completed']), progress: line, escalate: z.boolean().optional(),
     workbench_url: z.string().max(1024).optional(), conclusion: message.optional(), evidence: z.string().trim().min(1).max(3000).optional() }),
 ]);
 
@@ -50,13 +54,15 @@ export function registerBuddyActivityTool(
       '结果核对与交付：普通伙伴派发的项目结果由伙伴核对证据后用 publish + activity_id + expected_revision + conclusion 交付；Agent Bot 活动派发的 query 与 project 结果均由活动单元统一汇总并回复。当前私聊的所属用户消息直接追问交付时，设 delivery=current_reply，宿主把每项 conclusion 并入同一条最终答复。正常完成答复，保留对其他问题的回答；只有任务结论时可用简短引导语。后台复核通知省略 delivery，走独立发布。',
       'activity.publicationReceipt.state=pending_reply 表示宿主已登记、结论尚未送达。最终答复持久保存后，用 read + activity_id 可查到 delivered 与对应的消息 clientId。',
       '获授权的伙伴可用 continue + activity_id + expected_revision + message 回原执行会话。派发后让用户继续对话，不等待执行会话完成。宿主发现原任务遗漏回报时，可先核对原任务或工作台的可定位证据，然后给 publish 补上 evidence。证据不足时仅补取证据或说明待办与接手人，不重跑业务。接收派发回执只表示已排入执行。',
+      'Agent Bot 活动可用 post 主动发言。传稳定 key、message_kind=chat|progress|question|attention 和 message。宿主会自动发布正常的回合末正文，重复正文只发一次。用 silence 显式跳过回合末发布。交付仍由宿主核验。',
+      '执行会话遇到需要协调的阻塞时可在 report 中加 escalate=true 唤醒本活动。协作活动用 observe 查看获授权的同组活动结果与证据。',
     ].join('\n'),
     inputShape: commands.options.reduce<Record<string, z.ZodType>>((shape, variant) => {
       for (const [name, schema] of Object.entries(variant.shape)) {
         if (name !== 'action' && !shape[name]) shape[name] = (schema as z.ZodType).optional();
       }
       return shape;
-    }, { action: z.enum(['dispatch', 'read', 'continue', 'publish', 'report']) }),
+    }, { action: z.enum(['dispatch', 'read', 'continue', 'publish', 'report', 'post', 'silence', 'observe']) }),
     async handler(args) {
       const parsed = commands.safeParse(args);
       const result = parsed.success ? await execute(getContext(), parsed.data) : {

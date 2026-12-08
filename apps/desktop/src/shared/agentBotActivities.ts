@@ -3,7 +3,8 @@ import type { Message } from '../renderer/lib/ccAgent.types';
 
 export function isAgentBotActivityInputId(clientId: string | null | undefined): boolean {
   return !!clientId && (clientId.startsWith('agent-bot-activity-input:') ||
-    clientId.startsWith('agent-bot-activity-review:'));
+    clientId.startsWith('agent-bot-activity-review:') || clientId.startsWith('agent-bot-activity-signal:') ||
+    clientId.startsWith('agent-bot-activity-collaboration:'));
 }
 
 export interface AgentBotActivityMessageCursor {

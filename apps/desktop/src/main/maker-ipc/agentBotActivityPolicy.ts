@@ -1,3 +1,4 @@
+import type { AgentBotMessageKind } from '../../shared/buddyParallelDm.js';
 import type { BuddyActivityKind, BuddyActivityPhase } from '../../shared/buddyActivity.js';
 
 export type ActivityLifecycleStatus = 'in_progress' | 'waiting' | 'settled' | 'failed';
@@ -217,33 +218,24 @@ export function selectNewDuplexProjectInputIds(input: {
 
 export function isDuplexProjectReviewStillCurrent(input: {
   reviewGoals: readonly { id: string; text: string }[];
-  currentGoals: readonly { id: string; text: string; state: string }[];
-  otherProjectInputIds: ReadonlySet<string>;
+  currentGoals: readonly { id: string; text: string; state?: string }[];
 }): boolean {
-  const byId = new Map(input.currentGoals.map(goal => [goal.id, goal]));
-  if (!input.reviewGoals.every(goal => byId.get(goal.id)?.text === goal.text)) {
-    return false;
-  }
-  const reviewedIds = new Set(input.reviewGoals.map(goal => goal.id));
-  return !input.currentGoals.some(goal =>
-    !reviewedIds.has(goal.id)
-    && !input.otherProjectInputIds.has(goal.id)
-    && (goal.state === 'accepted' || goal.state === 'running'));
+  const byId = new Map(input.currentGoals.map(goal => [goal.id, goal.text]));
+  return input.reviewGoals.every(goal => byId.get(goal.id) === goal.text);
 }
 
-export function shouldSuppressActivityLanePublish(input: {
-  rootId: string;
-  batchInputIds: readonly string[];
-  projects: readonly {
-    rootId: string;
-    conclusion?: string;
-    phase: BuddyActivityPhase;
-    inputIds: readonly string[];
-  }[];
-}): boolean {
-  return input.projects.some(project =>
-    project.rootId === input.rootId
-    && !project.conclusion
-    && project.phase !== 'failed'
-    && input.batchInputIds.some(id => project.inputIds.includes(id)));
+export function classifyActivityLanePublish(input: {
+  text: string;
+  silent?: boolean;
+  requestedKind?: AgentBotMessageKind;
+  hasUnreviewedExecution: boolean;
+  hasDelegatedInputs: boolean;
+}) {
+  const messageKind = input.requestedKind ?? (input.hasUnreviewedExecution ? 'chat' : 'delivery');
+  const requiresReview = messageKind === 'delivery' || messageKind === 'closeout';
+  return {
+    shouldPublish: Boolean(input.text.trim()) && !input.silent && !(requiresReview && input.hasUnreviewedExecution),
+    messageKind,
+    keepDelegated: input.hasDelegatedInputs,
+  };
 }

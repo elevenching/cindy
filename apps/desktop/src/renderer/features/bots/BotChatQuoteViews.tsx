@@ -31,13 +31,17 @@ function isOwnerMessage(message: ChatMessage | undefined): message is ChatMessag
  * Only with the setting on, only when that message is loaded here; nothing for older replies
  * that never recorded it.
  */
-export function BotChatReplyTarget({ message, context, agentBotReplySourceIds }: {
+export function BotChatReplyTarget({ message, context, agentBotReplySourceIds, agentBotActivityId }: {
   message: Pick<ChatMessage, 'clientId' | 'replyToClientId'>;
   agentBotReplySourceIds?: readonly string[];
+  agentBotActivityId?: string;
   context: BotChatQuoteValue;
 }) {
-  if (agentBotReplySourceIds?.length) {
-    const quotes = [...new Set(agentBotReplySourceIds)].flatMap(target => {
+  const sourceIds = agentBotReplySourceIds ?? (agentBotActivityId && message.replyToClientId ? [message.replyToClientId] : []);
+  if (sourceIds.length) {
+    const quotes = [...new Set(sourceIds)].flatMap(target => {
+      if (agentBotActivityId && context.isFirstAgentBotReplyFor
+        && !context.isFirstAgentBotReplyFor(message.clientId, agentBotActivityId, target)) return [];
       const original = context.getMessage(target);
       const quote = isOwnerMessage(original) ? botReplyQuoteFor(original) : undefined;
       return quote ? [{ target, display: botReplyQuoteDisplay(quote, original, context.names) }] : [];
@@ -51,6 +55,7 @@ export function BotChatReplyTarget({ message, context, agentBotReplySourceIds }:
       ))}
     </div>;
   }
+  if (agentBotActivityId) return null;
   const target = message.replyToClientId;
   if (!target || (!context.showReplyTargets && !target.startsWith('buddy-parallel:'))) return null;
   const original = context.getMessage(target);

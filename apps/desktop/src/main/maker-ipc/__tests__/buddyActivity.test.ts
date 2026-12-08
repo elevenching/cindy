@@ -1364,3 +1364,67 @@ it('pages bound owner turns and sealed publications without recovering lane draf
   sqlite.prepare("UPDATE messages SET rewind_at = 43 WHERE id = 'lead:a'").run();
   expect((await read('a')).rows).toEqual([]);
 });
+
+it('keeps verifying during a supplement and associates the completion with its exact assignment', async () => {
+  const f = fixture();
+  const signal = vi.fn();
+  const continuation = vi.fn(async ({ childSessionId }: { childSessionId: string; clientId: string }) =>
+    ({ ok: true as const, targetSessionId: childSessionId }));
+  const ports = { ...f.ports, sendDuplexContinuation: continuation, scheduleDuplexSignal: signal };
+  const activity = mustRead(await f.service.run({ sessionId: 'lead', requestId: 'A', parallelReplyToClientId: 'A',
+    duplex: { rootId: 'A', inputIds: ['A'] } },
+  { action: 'dispatch', kind: 'project', key: 'exact', title: 'Project', message: 'Do A' }, ports));
+  const assign = 'buddy-activity:dispatch:' + activity.id;
+  const caller = (inputId: string) => ({ sessionId: activity.sessionId, inputId });
+  const report = { action: 'report' as const, activity_id: activity.id, phase: 'verifying' as const, progress: 'Checking' };
+  const verifying = mustRead(await f.service.run(caller(assign), { ...report, expected_revision: activity.revision }, ports));
+  const destination = { id: activity.id, parentSessionId: 'lead', childSessionId: activity.sessionId, rootId: 'A', inputIds: ['B'] };
+  expect(await f.service.appendDuplexGoals(destination, 'Also check B', ports)).toBe(true);
+  const next = continuation.mock.calls[0]![0].clientId;
+  const read = async () => mustRead(await f.service.run(caller(next), { action: 'read' }, ports));
+  const supplemented = await read();
+  expect(supplemented.phase).toBe('verifying');
+  expect(supplemented.revision).toBeGreaterThan(verifying.revision);
+  const escalated = mustRead(await f.service.run(caller(assign), { ...report,
+    expected_revision: supplemented.revision, escalate: true }, ports));
+  expect(signal).toHaveBeenCalledWith({ parent: 'lead', rootId: 'A', id: activity.id,
+    revision: escalated.revision, progress: 'Checking' });
+  const done = { ...report, phase: 'completed' as const, progress: 'Done', conclusion: 'A and B', evidence: 'Output' };
+  expect(await f.service.run(caller(next), { ...done, expected_revision: escalated.revision }, ports))
+    .toMatchObject({ ok: false, errorCode: 'CONFLICT' });
+  const checked = mustRead(await f.service.run(caller(next), { ...report, expected_revision: escalated.revision }, ports));
+  const completed = mustRead(await f.service.run(caller(next), { ...done, expected_revision: checked.revision }, ports));
+  await f.service.onTerminal({ sessionId: activity.sessionId, inputId: assign, senderSessionId: 'lead',
+    outcome: 'completed', blocked: () => false }, ports);
+  expect(await f.service.readDuplexReview(activity.id, completed.revision, ports)).toBeUndefined();
+  await f.service.onTerminal({ sessionId: activity.sessionId, inputId: next, senderSessionId: 'lead',
+    outcome: 'completed', blocked: () => false }, ports);
+  expect(await f.service.readDuplexReview(activity.id, completed.revision, ports)).toMatchObject({
+    inputIds: ['A', 'B'], evidenceAssignmentIds: [assign, next],
+  });
+});
+
+it('archives a derived root independently and reads its unsolicited posts only while the root is visible', async () => {
+  const branch = 'activity-' + 'a'.repeat(40);
+  const put = sqlite.prepare(`INSERT INTO messages (id, session_id, client_id, role, content, agent_meta, created_at)
+    VALUES (?, 'lead', ?, ?, ?, ?, ?)`);
+  const meta = { rootId: 'origin', state: 'completed', surface: 'agent-duplex' };
+  put.run('user', 'origin', 'user', '{}', JSON.stringify({ buddyParallel: { ...meta, targets: [
+    { rootId: 'origin', state: 'completed' },
+    { rootId: branch, rootInputId: 'origin', state: 'completed', new: { kind: 'question', goal: 'Perspective B' } },
+  ] } }), 10);
+  put.run('post', 'post', 'assistant', 'Raised a question',
+    JSON.stringify({ turnCompleted: true, buddyParallel: { ...meta, rootId: branch, messageKind: 'question', inputIds: [] } }), 11);
+  const owner = { client: { drizzle: db } as unknown as DbClient, assertCurrent() {} };
+  const bot = { botId: 'bot', clearedAt: null };
+  const read = () => readAgentBotActivityTranscript(db, { sessionId: 'lead', rootId: branch, clearedAt: null }, []);
+  expect((await read()).rows.map(row => row.clientId)).toEqual(['origin', 'post']);
+  expect(await writeAgentBotActivityArchive(owner, 'lead', branch, 12)).toBe(true);
+  expect((await readAgentBotActivityInbox(db, { sessionId: 'lead' }, bot, [], () => false)).map(row => row.rootId))
+    .toEqual(['origin']);
+  expect(await readAgentBotActivityInbox(db, { sessionId: 'lead', archived: true }, bot, [], () => false))
+    .toMatchObject([{ rootId: branch, archivedAt: 12, canSupplement: true }]);
+  expect(await writeAgentBotActivityArchive(owner, 'lead', branch, null)).toBe(true);
+  sqlite.prepare("UPDATE messages SET rewind_at = 13 WHERE id = 'user'").run();
+  expect((await read()).rows).toEqual([]);
+});

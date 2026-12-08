@@ -1,4 +1,3 @@
-import { parallelBuddyTarget, readParallelBuddyMeta } from '../../../shared/buddyParallelDm.js';
 import { DEFAULT_DRAFT_SESSION_TITLE, normalizeAutoTitle } from '@cindy/maker-shared/session-title';
 import { emitSessionCreated } from './sessionCreatedBroadcast.js';
 import { readBotProfileSource } from '../../../shared/botProfileSources.js';
@@ -120,6 +119,7 @@ import { broadcastSessionPatched, restoreArchivedSessionForSend } from './sessio
 import { generateBotCreationDraft, readBotCreationDraft, generateBotCreationAvatar } from '../../maker-ipc/botCreationDraft.js';
 import { botInvitationProgress, type BotInvitationProgress } from '../../../shared/botInvitation.js';
 import type { BotPackageOpening } from '../../../shared/botMarket.js';
+import { readAgentBotActivityRoot } from '../../maker-ipc/agentBotLedger.js';
 import { agentBotActivityRouteKey, botDmThreadRouteKey, parseBotDmThreadRouteKey, type BotDmThreadSummary } from '../../../shared/botDmThread.js';
 import { ensureBotGroupLane, type BotGroupLaneInput } from './botGroupLaneCore.js';
 import { queueBotInvitation as enqueueBotInvitation } from '../../maker-ipc/botInvitation.js';
@@ -314,11 +314,14 @@ export async function ensureBotDmThreadSession(input: {
   const now = Date.now();
   // Both phone and desktop send a display excerpt. Read the original visible text on
   // the owning device so attachment labels and stale client previews never reach a title model.
-  const [root] = await db.select({ role: messages.role, content: messages.content, meta: messages.agentMeta })
-    .from(messages).where(and(eq(messages.sessionId, input.rootSessionId),
-      eq(messages.clientId, input.rootClientId), isNull(messages.rewindAt))).limit(1);
+  const activityRoot = input.activity ? await readAgentBotActivityRoot(db, input.rootSessionId, input.rootClientId) : undefined;
+  if (input.activity && !activityRoot) return { ok: false, errorCode: 'ROOT_UNAVAILABLE', message: 'The original activity is unavailable.' };
+  const [root] = activityRoot ? [{ role: 'user', content: activityRoot.content }]
+    : await db.select({ role: messages.role, content: messages.content })
+      .from(messages).where(and(eq(messages.sessionId, input.rootSessionId),
+        eq(messages.clientId, input.rootClientId), isNull(messages.rewindAt))).limit(1);
   const subject = root ? extractMessagePreview(root.content, root.role) ?? '' : '';
-  const goal = input.activity ? parallelBuddyTarget(readParallelBuddyMeta(root?.meta), input.rootClientId)?.new?.goal : undefined;
+  const goal = activityRoot?.target.new?.goal;
   const title = normalizeAutoTitle(goal || subject) || DEFAULT_DRAFT_SESSION_TITLE;
   owner.assertCurrent();
   const sessionId = resolveBusinessSessionId(undefined);

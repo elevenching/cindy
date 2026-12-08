@@ -50,6 +50,9 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
       names: { owner: t('bots.dmThread.you'), companion: activity?.transcript?.companionName ?? '' },
       getMessage: id => messages.get(id),
       showReplyTargets: true,
+      isFirstAgentBotReplyFor: (id, rootId, inputId) => conversation.find(row =>
+        row.role === 'assistant' && row.buddyParallel?.rootId === rootId
+        && (row.buddyParallel.inputIds?.includes(inputId) ?? row.replyToClientId === inputId))?.clientId === id,
       isFirstReplyFor: (id, target) => conversation.findLast(row => row.replyToClientId === target)?.clientId === id,
       quote: quote => {
         if (!activity?.canSupplement) return;

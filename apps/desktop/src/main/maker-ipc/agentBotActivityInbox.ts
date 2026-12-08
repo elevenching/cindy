@@ -1,4 +1,4 @@
-import { and, desc, eq, gt, inArray, isNull, lt, ne, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, isNotNull, isNull, lt, ne, or, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/sqlite-core';
 import { agentBotActivityRouteKey, parseAgentBotActivityRouteKey } from '../../shared/botDmThread.js';
 import type { AgentBotActivityCloseout, AgentBotActivityItem, AgentBotActivityQuery } from '../../shared/agentBotActivities.js';
@@ -8,16 +8,31 @@ import type { DbClient } from '../localDb/client/DbClient.js';
 import { drizzleForWrite } from '../localDb/client/drizzleProxy.js';
 import { botSessionLinks, messages, sessions } from '../localDb/schema.js';
 import { agentBotAttachmentSummary } from './agentBotAttachments.js';
-import { duplexMetaJson, duplexPaused, duplexRoot, duplexState, duplexSurface, duplexTargets } from './agentBotLedger.js';
+import { duplexMetaJson, duplexPaused, duplexRoot, duplexRootInput, duplexState, duplexSurface, duplexTargets } from './agentBotLedger.js';
 import { extractPlainText } from './agentHandoff.js';
 
-const archivePath = '$.agentBotArchivedAt';
-const closeoutPath = '$.agentBotCloseout';
 const rootMessage = alias(messages, 'activity_root');
-const archivedAt = sql<number | null>`case when json_valid(${rootMessage.agentMeta})
-  then json_extract(${rootMessage.agentMeta}, ${archivePath}) end`;
 
-export const duplexRootArchivedAt = sql<number | null>`json_extract(${duplexMetaJson}, ${archivePath})`;
+function rootMetadataPath(key: 'agentBotArchivedAt' | 'agentBotCloseout', rootId: string) {
+  return /^activity-[a-f0-9]{40}$/.test(rootId) ? `$.${key}ByRoot."${rootId}"` : '$.' + key;
+}
+
+export function readAgentBotArchiveTime(meta: unknown, rootId: string): number | null {
+  try {
+    const value = typeof meta === 'string' ? JSON.parse(meta) : meta;
+    const time = /^activity-[a-f0-9]{40}$/.test(rootId) ? value?.agentBotArchivedAtByRoot?.[rootId] : value?.agentBotArchivedAt;
+    return typeof time === 'number' ? time : null;
+  } catch {
+    return null;
+  }
+}
+
+const rootJson = sql`case when json_valid(${rootMessage.agentMeta}) then ${rootMessage.agentMeta} end`;
+const archivedAt = sql<number | null>`json_extract(${rootJson},
+  case when ${duplexRootInput} = ${duplexRoot} then '$.agentBotArchivedAt'
+    else '$.agentBotArchivedAtByRoot."' || ${duplexRoot} || '"' end)`;
+
+export const duplexRootArchivedAt = sql<number | null>`json_extract(${duplexMetaJson}, '$.agentBotArchivedAt')`;
 
 async function writeActivityRoot(
   owner: { client: DbClient; assertCurrent(): void },
@@ -29,9 +44,9 @@ async function writeActivityRoot(
   owner.assertCurrent();
   const [row] = await drizzleForWrite(owner.client, beforeWrite).update(messages)
     .set({ agentMeta: patch })
-    .where(and(eq(messages.sessionId, sessionId), eq(messages.clientId, rootId), eq(messages.role, 'user'),
+    .where(and(eq(messages.sessionId, sessionId), eq(messages.role, 'user'),
       isNull(messages.rewindAt), duplexSurface,
-      sql`exists (select 1 from ${duplexTargets} where ${duplexRoot} = ${rootId} and ${duplexState} <> 'accepted')`,
+      sql`exists (select 1 from ${duplexTargets} where ${duplexRoot} = ${rootId} and ${duplexRootInput} = ${messages.clientId} and ${duplexState} <> 'accepted')`,
       sql`exists (select 1 from ${sessions} where ${sessions.id} = ${messages.sessionId}
         and ${sessions.status} = 'active'
         and (${sessions.clearedAt} is null or ${messages.createdAt} > ${sessions.clearedAt}))`))
@@ -44,6 +59,8 @@ export function writeAgentBotActivityArchive(
   owner: Parameters<typeof writeActivityRoot>[0], sessionId: string, rootId: string, timestamp: number | null,
   beforeWrite?: () => void,
 ) {
+  const archivePath = rootMetadataPath('agentBotArchivedAt', rootId);
+  const closeoutPath = rootMetadataPath('agentBotCloseout', rootId);
   return writeActivityRoot(owner, sessionId, rootId, timestamp === null
     ? sql`json_remove(${duplexMetaJson}, ${archivePath}, ${closeoutPath})`
     : sql`json_set(${duplexMetaJson}, ${archivePath}, ${timestamp})`, beforeWrite);
@@ -52,6 +69,8 @@ export function writeAgentBotActivityArchive(
 export function writeAgentBotActivityCloseout(
   owner: Parameters<typeof writeActivityRoot>[0], sessionId: string, rootId: string, receipt: AgentBotActivityCloseout,
 ) {
+  const archivePath = rootMetadataPath('agentBotArchivedAt', rootId);
+  const closeoutPath = rootMetadataPath('agentBotCloseout', rootId);
   const updated = sql`json_set(${duplexMetaJson}, ${closeoutPath}, json(${JSON.stringify(receipt)}))`;
   return writeActivityRoot(owner, sessionId, rootId, receipt.phase === 'completed'
     ? sql`json_set(${updated}, ${archivePath}, ${Date.now()})` : updated);
@@ -63,6 +82,7 @@ export async function readAgentBotActivityInbox(
   bot: { botId: string; clearedAt: number | null },
   projectRows: readonly { rootId: string; view: BuddyActivityView }[],
   pending: (sessionId: string) => boolean,
+  activityRunning: (sessionId: string) => boolean = () => false,
 ): Promise<AgentBotActivityItem[]> {
   const projects = new Map<string, BuddyActivityView[]>();
   for (const row of projectRows) {
@@ -87,10 +107,10 @@ export async function readAgentBotActivityInbox(
   const inputRevision = sql<string>`max(${messages}.rowid) || ':' || count(*)`;
   const rows = await db.select({ root, updatedAt, running, settled, failed, paused, archivedAt: archiveTime, inputRevision }).from(messages)
     .innerJoin(duplexTargets, sql`true`)
-    .leftJoin(rootMessage, and(eq(rootMessage.sessionId, messages.sessionId), eq(rootMessage.clientId, root),
+    .leftJoin(rootMessage, and(eq(rootMessage.sessionId, messages.sessionId), eq(rootMessage.clientId, duplexRootInput),
       eq(rootMessage.role, 'user'), isNull(rootMessage.rewindAt),
       bot.clearedAt === null ? undefined : gt(rootMessage.createdAt, bot.clearedAt)))
-    .where(and(visibleInChat, duplexSurface,
+    .where(and(visibleInChat, duplexSurface, isNotNull(rootMessage.id),
       sql`typeof(${root}) = 'text' and length(${root}) between 1 and 256`,
       sql`${state} in ('accepted', 'running', 'completed', 'failed', 'interrupted')`,
       query.rootId ? eq(root, query.rootId) : query.archived ? sql`${archivedAt} is not null` : isNull(archivedAt)))
@@ -108,11 +128,13 @@ export async function readAgentBotActivityInbox(
   if (!rows.length) return [];
   const ids = rows.map(row => row.root);
   const sourceRows = await db.select({ id: messages.clientId, content: messages.content, root,
-    closeout: sql<string | null>`json_extract(${duplexMetaJson}, ${closeoutPath})`,
+    closeout: sql<string | null>`json_extract(${duplexMetaJson},
+      case when ${duplexRootInput} = ${root} then '$.agentBotCloseout'
+        else '$.agentBotCloseoutByRoot."' || ${root} || '"' end)`,
     goal: sql<string | null>`json_extract(duplex_target.value, '$.new.goal')` }).from(messages)
-    .innerJoin(duplexTargets, eq(duplexRoot, messages.clientId))
-    .where(and(visibleInChat, inArray(messages.clientId, ids), duplexSurface));
-  const sources = new Map(sourceRows.map(row => [row.id, row]));
+    .innerJoin(duplexTargets, eq(duplexRootInput, messages.clientId))
+    .where(and(visibleInChat, inArray(root, ids), duplexSurface));
+  const sources = new Map(sourceRows.map(row => [row.root, row]));
   const links = await db.select({ route: botSessionLinks.routeKey, id: sessions.id, title: sessions.title })
     .from(botSessionLinks).innerJoin(sessions, eq(sessions.id, botSessionLinks.sessionId))
     .where(and(eq(botSessionLinks.botId, bot.botId), eq(botSessionLinks.role, 'thread'),
@@ -134,7 +156,7 @@ export async function readAgentBotActivityInbox(
     });
     const state: AgentBotActivityItem['state'] =
       related.some(project => project.phase === 'waiting') || (lane && pending(lane.id)) ? 'waiting'
-        : row.running || related.some(project => project.phase !== 'completed' && project.phase !== 'failed') ? 'running'
+        : row.running || (lane && activityRunning(lane.id)) || related.some(project => project.phase !== 'completed' && project.phase !== 'failed') ? 'running'
         : row.paused > row.settled && row.paused >= row.failed ? 'waiting'
         : row.failed > row.settled || related.some(project => project.phase === 'failed') ? 'failed' : 'completed';
     const fallback = source?.goal || (extractPlainText(source?.content) || agentBotAttachmentSummary(source?.content))

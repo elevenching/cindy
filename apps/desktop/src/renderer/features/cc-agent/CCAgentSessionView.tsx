@@ -7160,6 +7160,9 @@ function CCAgentSessionContent({
     ...(duplexBot && !remoteDeviceId && { agentBotId: botChatIdentity.id }),
     names: botQuoteNames,
     getMessage: getQuoteMessage,
+    isFirstAgentBotReplyFor: (id, rootId, inputId) => quoteMessagesRef.current.find(row =>
+      row.role === 'assistant' && row.buddyParallel?.rootId === rootId
+      && (row.buddyParallel.inputIds?.includes(inputId) ?? row.replyToClientId === inputId))?.clientId === id,
     // The turn's last loaded reply carries the marker, so it shows once per turn.
     isFirstReplyFor: (assistantClientId, replyToClientId) => {
       const rows = quoteMessagesRef.current;

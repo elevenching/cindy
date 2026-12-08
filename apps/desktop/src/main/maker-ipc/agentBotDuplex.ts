@@ -1,6 +1,7 @@
+import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { HostToolRun, LocalAgentRuntime } from '../local-agent/server.js';
-import type { AgentBotContextTurnRef, AgentBotInputTarget, AgentBotRouteContext, ParallelBuddyInput } from '../../shared/buddyParallelDm.js';
+import type { AgentBotActivityIdentity, AgentBotContextTurnRef, AgentBotInputTarget, AgentBotRouteContext, ParallelBuddyInput } from '../../shared/buddyParallelDm.js';
 import type { AgentBotActivityArchiveResult } from '../../shared/agentBotActivities.js';
 
 import {
@@ -44,7 +45,7 @@ export interface AgentBotRoutingTurn extends AgentBotContextTurnRef {
 type RouteTarget = ({ activityId: string } | { new: NonNullable<AgentBotInputTarget['new']> }) & {
   part?: string;
   context?: AgentBotRouteContext;
-};
+} & AgentBotActivityIdentity;
 
 export type Route =
   | { targets: RouteTarget[]; moveInputIds: string[] }
@@ -108,11 +109,15 @@ export function readAgentBotRoute(text: string, candidates: readonly ActivitySum
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Invalid Agent Bot decision.');
   const route = raw as Record<string, unknown>;
   if (Object.hasOwn(route, 'targets')) {
-    if (!Array.isArray(route.targets) || route.targets.length < 1 || route.targets.length > 4) {
+    if (!Array.isArray(route.targets) || route.targets.length < 1 || route.targets.length > 24) {
       throw new Error('Invalid Agent Bot target count.');
     }
     const ids = new Set<string>();
-    let newCount = 0;
+    const collaborationMode = route.collaborationMode;
+    if (collaborationMode !== undefined && collaborationMode !== 'independent'
+      && collaborationMode !== 'round_robin' && collaborationMode !== 'compete_and_review') {
+      throw new Error('Invalid Agent Bot collaboration mode.');
+    }
     const targets = route.targets.map((target: Record<string, unknown>): RouteTarget => {
       if (!target || typeof target !== 'object' || Array.isArray(target)) throw new Error('Invalid Agent Bot target.');
       const multiple = (route.targets as unknown[]).length > 1;
@@ -121,10 +126,22 @@ export function readAgentBotRoute(text: string, candidates: readonly ActivitySum
       }
       const part = multiple ? (target.part as string).trim() : undefined;
       if (Object.hasOwn(target, 'new')) {
-        if (++newCount > 1 || Object.hasOwn(target, 'activityId') || !target.new || typeof target.new !== 'object') {
+        if (Object.hasOwn(target, 'activityId') || !target.new || typeof target.new !== 'object') {
           throw new Error('Invalid new Agent Bot target.');
         }
-        return { new: readGoal(target.new as Record<string, unknown>), part, context: readContext(target.context, undefined, index) };
+        const speakerLabel = target.speakerLabel;
+        if (speakerLabel !== undefined && (typeof speakerLabel !== 'string' || !speakerLabel.trim() || speakerLabel.length > 80)) {
+          throw new Error('Invalid Agent Bot speaker label.');
+        }
+        const observedActivityIds = target.observedActivityIds;
+        if (observedActivityIds !== undefined && (!Array.isArray(observedActivityIds) || observedActivityIds.length > 24
+          || !observedActivityIds.every(id => typeof id === 'string' && candidates.some(activity => activity.id === id)))) {
+          throw new Error('Invalid observed Agent Bot activity.');
+        }
+        return { new: readGoal(target.new as Record<string, unknown>), part,
+          speakerLabel: speakerLabel?.trim(), collaborationMode,
+          observedActivityIds: observedActivityIds && [...new Set(observedActivityIds)],
+          context: readContext(target.context, undefined, index) };
       }
       const id = target.activityId;
       if (typeof id !== 'string' || ids.has(id) || !candidates.some(activity => activity.id === id)) {
@@ -201,7 +218,9 @@ export interface AgentBotDuplexPorts {
   decide(input: Input, activities: readonly ActivitySummary[], signal: AbortSignal, quotedActivityId?: string): Promise<Route>;
   bind(input: Input, rootId: string, targets?: AgentBotInputTarget[]): Promise<void>;
   run(batch: AgentBotDuplexRun, signal: AbortSignal): Promise<string>;
-  publish(rootId: string, inputs: Input[], text: string): Promise<boolean | void>;
+  publish(rootId: string, inputs: Input[], text: string): Promise<{
+    published: boolean; delegated: boolean; delivered: boolean;
+  }>;
   settle(input: Input, rootId: string, result: 'completed' | 'failed' | 'interrupted', delegated?: boolean): Promise<void>;
   warn(error?: unknown): void;
 }
@@ -331,11 +350,10 @@ export function createAgentBotDuplex() {
         // Append and sealing are synchronous decisions in the same host event loop.
         // An earlier append invalidates a draft, including an already returned model result.
         if (activity.version !== version) continue;
-        if (!text.trim()) throw new Error('The Agent Bot activity returned no result.');
         activity.sealed = true;
         const published = await ports.publish(activity.id, inputs, text);
-        delegated = published === false;
-        if (!delegated) {
+        delegated = published.delegated;
+        if (published.delivered) {
           activity.conclusion = text.slice(0, 1200);
         }
         result = 'completed';
@@ -425,11 +443,25 @@ export function createAgentBotDuplex() {
         const routes: RouteTarget[] = 'targets' in decision ? decision.targets
           : decision.kind === 'append' ? [{ activityId: decision.activityId }] : [{ new: decision }];
         moves = 'moveInputIds' in decision ? decision.moveInputIds : [];
-        targets = routes.map(target => ({
-          rootId: 'activityId' in target ? target.activityId : input.clientId,
-          ...('new' in target && { new: target.new }),
+        const newRoutes = routes.filter(target => 'new' in target);
+        const correlationId = newRoutes.length > 1 ? input.clientId : undefined;
+        const rootIds = newRoutes.map((_, index) => index === 0 ? input.clientId
+          : 'activity-' + createHash('sha256').update(JSON.stringify([input.clientId, index])).digest('hex').slice(0, 40));
+        targets = routes.map(target => {
+          const index = 'new' in target ? newRoutes.indexOf(target) : -1;
+          const rootId = 'activityId' in target ? target.activityId : rootIds[index]!;
+          return {
+          rootId,
+          ...('new' in target && {
+            new: target.new, ...(rootId !== input.clientId && { rootInputId: input.clientId }), speakerLabel: target.speakerLabel,
+            correlationId, collaborationMode: target.collaborationMode,
+            observedActivityIds: target.collaborationMode === 'compete_and_review' && index === rootIds.length - 1
+              ? [...new Set([...rootIds.slice(0, -1), ...target.observedActivityIds ?? []])]
+              : target.observedActivityIds,
+          }),
           part: target.part, context: target.context, state: 'running',
-        }));
+          };
+        });
         if (routes.some(target => 'activityId' in target && !candidates.has(target.activityId))) {
           throw new Error('The selected activity is no longer available.');
         }
@@ -458,7 +490,7 @@ export function createAgentBotDuplex() {
                 await entry.ports.bind(entry.input, target.id);
                 target.inputs.push(entry);
                 movedInputIds.push(entry.input.clientId);
-                if (!target.sealed) target.version++;
+                if (!target.sealed && !target.toolStarted) target.version++;
               } catch {
                 activity.inputs.unshift(entry);
                 ports.warn(new Error('Could not update the Agent Bot input binding.'));
@@ -466,7 +498,7 @@ export function createAgentBotDuplex() {
             }
           }
         }
-        if (!target.sealed) target.version++;
+        if (!target.sealed && !target.toolStarted) target.version++;
         target.inputs.push({ input, ports, movedInputIds, target: binding });
         chat.activities.set(target.id, target);
       }

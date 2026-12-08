@@ -9,7 +9,7 @@ import {
   isDuplexProjectReviewStillCurrent,
   projectPhaseToSummaryState,
   selectNewDuplexProjectInputIds,
-  shouldSuppressActivityLanePublish,
+  classifyActivityLanePublish,
 } from '../agentBotActivityPolicy.js';
 
 describe('agentBotActivityPolicy', () => {
@@ -136,7 +136,6 @@ describe('agentBotActivityPolicy', () => {
         { id: 'm1', text: 'Done stage', state: 'completed' },
         { id: 'm2', text: 'New stage', state: 'running' },
       ],
-      otherProjectInputIds: new Set(['m1']),
     })).toBe(true);
 
     expect(isDuplexProjectReviewStillCurrent({
@@ -146,8 +145,7 @@ describe('agentBotActivityPolicy', () => {
         { id: 'm2', text: 'New stage', state: 'running' },
         { id: 'm3', text: 'Unclaimed supplement', state: 'running' },
       ],
-      otherProjectInputIds: new Set(['m1']),
-    })).toBe(false);
+    })).toBe(true);
 
     expect(isDuplexProjectReviewStillCurrent({
       reviewGoals: [{ id: 'm2', text: 'New stage' }],
@@ -155,24 +153,20 @@ describe('agentBotActivityPolicy', () => {
         { id: 'm1', text: 'Done stage', state: 'completed' },
         { id: 'm2', text: 'Edited stage', state: 'running' },
       ],
-      otherProjectInputIds: new Set(['m1']),
     })).toBe(false);
   });
 
-  it('suppresses activity lane publish only when an active project claims the current batch', () => {
-    expect(shouldSuppressActivityLanePublish({
-      rootId: 'r1',
-      batchInputIds: ['m2'],
-      projects: [{ rootId: 'r1', phase: 'working', inputIds: ['m2'] }],
-    })).toBe(true);
-
-    expect(shouldSuppressActivityLanePublish({
-      rootId: 'r1',
-      batchInputIds: ['m2'],
-      projects: [
-        { rootId: 'r1', phase: 'completed', conclusion: 'Done m1', inputIds: ['m1'] },
-        { rootId: 'r1', phase: 'failed', inputIds: ['m2'] },
-      ],
-    })).toBe(false);
+  it('publishes chat without closing a delegated goal and requires verification for delivery', () => {
+    const waiting = { text: 'Checking the second case.', hasUnreviewedExecution: true, hasDelegatedInputs: true };
+    expect(classifyActivityLanePublish(waiting)).toEqual({
+      shouldPublish: true, messageKind: 'chat', keepDelegated: true,
+    });
+    expect(classifyActivityLanePublish({ ...waiting, requestedKind: 'delivery' })).toMatchObject({ shouldPublish: false });
+    expect(classifyActivityLanePublish({ ...waiting, requestedKind: 'closeout' })).toMatchObject({ shouldPublish: false });
+    expect(classifyActivityLanePublish({ ...waiting, requestedKind: 'question' })).toMatchObject({ shouldPublish: true });
+    expect(classifyActivityLanePublish({ ...waiting, silent: true })).toMatchObject({ shouldPublish: false });
+    expect(classifyActivityLanePublish({ ...waiting, text: ' ' })).toMatchObject({ shouldPublish: false });
+    expect(classifyActivityLanePublish({ ...waiting, hasUnreviewedExecution: false, hasDelegatedInputs: false }))
+      .toEqual({ shouldPublish: true, messageKind: 'delivery', keepDelegated: false });
   });
 });
