@@ -269,6 +269,7 @@ import {
   onAgentTaskUpdateEvent,
   persistCodexPlanOnDone,
   persistCodexPlanOnTerminalError,
+  persistAcpPlanOnDone,
   onToolResultEvent,
   onToolResultFullEvent,
   prepareSyntheticToolEventForBroadcast,
@@ -1672,6 +1673,49 @@ describe('update_plan tool_use persistence', () => {
     resetTurnPersistState(SESSION);
 
     expect(persistCodexPlanOnTerminalError(SESSION)).toBe(false);
+  });
+
+  it('seals or fails ACP update_plan rows on done and ignores cleared rows', async () => {
+    const acpPlan = [{ step: 'Step 1', status: 'in_progress' }];
+    const persistId = onToolUseEvent(
+      SESSION,
+      {
+        toolUseId: 'plan:acp-1',
+        toolName: 'update_plan',
+        input: { plan: acpPlan },
+      },
+      null,
+    );
+
+    expect(persistAcpPlanOnDone(SESSION, true)).toBe(true);
+    await flushWrites();
+    expect(updateMessageContent).toHaveBeenCalledWith(SESSION, persistId, {
+      toolUseId: 'plan:acp-1',
+      toolName: 'update_plan',
+      input: { plan: acpPlan },
+      terminalPlanSnapshot: true,
+      terminalPlanAtMs: expect.any(Number),
+    });
+    expect(broadcastMessageRow).toHaveBeenCalledWith(
+      SESSION,
+      expect.any(Object),
+      ownerScopeState.scope,
+    );
+
+    vi.mocked(updateMessageContent).mockClear();
+    expect(persistAcpPlanOnDone(SESSION, false)).toBe(true);
+    await flushWrites();
+    expect(updateMessageContent).toHaveBeenCalledWith(SESSION, persistId, {
+      toolUseId: 'plan:acp-1',
+      toolName: 'update_plan',
+      input: { plan: acpPlan },
+      turnCompleted: false,
+    });
+    const failedPayload = vi.mocked(updateMessageContent).mock.calls[0]?.[2] as Record<string, unknown>;
+    expect(failedPayload).not.toHaveProperty('terminalPlanSnapshot');
+
+    clearCodexPlanRowsForSession(SESSION);
+    expect(persistAcpPlanOnDone(SESSION, true)).toBe(false);
   });
 
   it('does not dedupe ordinary repeated tool_use ids', async () => {

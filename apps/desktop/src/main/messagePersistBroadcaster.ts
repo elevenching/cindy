@@ -1950,6 +1950,44 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
   }
 
   /**
+   * ACP 的 `update_plan` 同样依赖当前轮 `done` 写入终态章（`terminalPlanSnapshot`）
+   * 或失败印记（`turnCompleted: false`）。此前只有 Codex 路径落章，导致 ACP 自身
+   * 正常收尾后计划行也永久未盖章。这里复用按-turn 缓存里的最新 `update_plan` 行
+   * 在 turn 结束时写回持久化状态并广播，保持重开/切页后状态与实时流一致。
+   */
+  function persistAcpPlanOnDone(
+    sessionId: string,
+    isSuccessfulTerminal: boolean,
+  ): boolean {
+    const planRowMap = codexPlanRowByTurnToolUseId.get(sessionId);
+    if (!planRowMap || planRowMap.size === 0) return false;
+    const terminalPlanAtMs = Date.now();
+    let updatedAny = false;
+    for (const [toolUseId, planRow] of planRowMap) {
+      const persistId = planRow.persistId;
+      if (!persistId) continue;
+      const input =
+        planRow.input && typeof planRow.input === 'object' && !Array.isArray(planRow.input)
+          ? (planRow.input as Record<string, unknown>)
+          : null;
+      if (!input || !Array.isArray(input.plan)) continue;
+      enqueueWrite(`acp_plan_done:${sessionId}:${persistId}`, async (ownerScope) => {
+        const updated = await updateDbMessageContent(sessionId, persistId, {
+          toolUseId,
+          toolName: 'update_plan',
+          input,
+          ...(isSuccessfulTerminal
+            ? { terminalPlanSnapshot: true, terminalPlanAtMs }
+            : { turnCompleted: false }),
+        });
+        if (updated) broadcastMessageRow(sessionId, updated, ownerScope);
+      });
+      updatedAny = true;
+    }
+    return updatedAny;
+  }
+
+  /**
    * Main 侧合成 tool 事件也必须遵守 renderer 的展示契约:
    * tool_result / tool_result_full 只有带 persistId + resolvedContent 才会渲染。
    *
@@ -3887,6 +3925,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     onToolUseEvent,
     persistCodexPlanOnDone,
     persistCodexPlanOnTerminalError,
+    persistAcpPlanOnDone,
     prepareSyntheticToolEventForBroadcast,
     onThinkingEvent,
     onToolResultEvent,

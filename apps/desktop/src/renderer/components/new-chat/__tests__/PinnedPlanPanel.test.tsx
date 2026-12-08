@@ -1097,3 +1097,142 @@ describe('createPinnedPlanStateProjection', () => {
     expect(project(corrected, true)).toEqual(derive(corrected, true));
   });
 });
+
+describe('PinnedPlanPanel cross-engine switch and turn-end retirement', () => {
+  it('immediately retires a prior-engine open plan after cross-engine auto-resume', () => {
+    const sevenSteps = Array.from({ length: 7 }, (_, i) => ({
+      step: `Step ${i + 1}`,
+      status: i === 0 ? ('completed' as const) : i === 1 ? ('in_progress' as const) : ('pending' as const),
+    }));
+    const acpPlan: ChatMessage = {
+      clientId: 'plan-acp-1',
+      role: 'tool_use',
+      content: '',
+      toolName: 'update_plan',
+      toolUseId: 'plan:acp-turn-1',
+      toolInput: { plan: sevenSteps },
+      createdAt: new Date(T0).toISOString(),
+    };
+
+    const messages: ChatMessage[] = [
+      { clientId: 'u-0', role: 'user', content: 'Implement feature' },
+      acpPlan,
+      {
+        clientId: 'switch-1',
+        role: 'assistant',
+        content: '',
+        systemCardType: 'agent-switch',
+        systemCardData: { fromAgentKind: 'acp', toAgentKind: 'codex', resumed: false },
+      },
+      {
+        clientId: 'u-auto',
+        role: 'user',
+        content: 'Continue',
+        isSyntheticTrigger: true,
+      },
+      {
+        clientId: 'codex-final',
+        role: 'assistant',
+        content: 'All done',
+        turnCompleted: true,
+        createdAt: new Date(T0 + 5_000).toISOString(),
+      },
+    ];
+
+    render(
+      <PinnedPlanPanel
+        sessionId="cross-engine-repro"
+        messages={messages}
+        animated={false}
+        streaming={false}
+        width={400}
+      />,
+    );
+
+    expect(screen.queryByTestId('plan-pill')).toBeNull();
+  });
+
+  it('shows a new plan created by the target engine after cross-engine switch', () => {
+    const oldPlan = planMessage('in_progress', T0);
+    const newPlan: ChatMessage = {
+      ...planMessage('in_progress', T0 + 10_000, undefined, 2),
+      clientId: 'plan-codex-2',
+      toolUseId: 'plan:codex-turn-2',
+      toolInput: {
+        plan: [
+          { step: 'Codex step 1', status: 'in_progress' },
+          { step: 'Codex step 2', status: 'pending' },
+        ],
+      },
+    };
+
+    render(
+      <PinnedPlanPanel
+        sessionId="cross-engine-new-plan"
+        messages={[
+          { clientId: 'u-0', role: 'user', content: 'Work' },
+          oldPlan,
+          {
+            clientId: 'switch-1',
+            role: 'assistant',
+            content: '',
+            systemCardType: 'agent-switch',
+            systemCardData: { fromAgentKind: 'acp', toAgentKind: 'codex', resumed: false },
+          },
+          { clientId: 'u-auto', role: 'user', content: 'Continue', isSyntheticTrigger: true },
+          newPlan,
+        ]}
+        animated
+        streaming
+        width={400}
+      />,
+    );
+
+    expect(screen.getByTestId('plan-pill').textContent).toBe('Codex step 1,Codex step 2');
+  });
+
+  it('keeps same-engine resumed plan alive while running and retires it once the turn completes', () => {
+    const runningMessages: ChatMessage[] = [
+      { clientId: 'u-0', role: 'user', content: 'Work' },
+      planMessage('in_progress', T0),
+      {
+        clientId: 'u-auto',
+        role: 'user',
+        content: 'Continue',
+        isSyntheticTrigger: true,
+      },
+    ];
+
+    const view = render(
+      <PinnedPlanPanel
+        sessionId="same-engine-auto-resume"
+        messages={runningMessages}
+        animated
+        streaming
+        width={400}
+      />,
+    );
+    expect(screen.queryByTestId('plan-pill')).not.toBeNull();
+
+    vi.setSystemTime(T0 + 5_000);
+    view.rerender(
+      <PinnedPlanPanel
+        sessionId="same-engine-auto-resume"
+        messages={[
+          ...runningMessages,
+          {
+            clientId: 'assistant-final',
+            role: 'assistant',
+            content: 'Finished',
+            turnCompleted: true,
+            createdAt: new Date(T0 + 1_000).toISOString(),
+          },
+        ]}
+        animated={false}
+        streaming={false}
+        width={400}
+      />,
+    );
+    expect(screen.queryByTestId('plan-pill')).toBeNull();
+  });
+});

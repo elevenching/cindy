@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { applyCodexPlanSnapshotOnDone, markCodexPlanTurnFailed } from '../messageRender.js';
+import {
+  applyCodexPlanSnapshotOnDone,
+  getLatestMessageTodoState,
+  isPlanEngineSwitchBoundary,
+  isTopLevelCompletedAssistantRow,
+  markCodexPlanTurnFailed,
+  sealLatestOpenUpdatePlanOnDone,
+} from '../messageRender.js';
 
 function planMessage(id: string, plan: unknown) {
   return {
@@ -343,5 +350,153 @@ describe('markCodexPlanTurnFailed', () => {
     const result = markCodexPlanTurnFailed([newUserTurn, currentPlan]);
     expect(result.changed).toBe(true);
     expect(result.messages[1]).toMatchObject({ turnCompleted: false });
+  });
+
+  it('stops failure scan at an engine-switch boundary instead of stamping the prior engine plan', () => {
+    const acpPlan = planMessage('plan:acp-1', [{ step: 'Inspect', status: 'in_progress' }]);
+    const switchRow = {
+      role: 'agent_switch' as const,
+      clientId: 'switch-1',
+      content: JSON.stringify({ fromAgentKind: 'acp', toAgentKind: 'codex', resumed: false }),
+    };
+
+    expect(markCodexPlanTurnFailed([acpPlan, switchRow]).changed).toBe(false);
+  });
+});
+
+describe('cross-engine and turn-end plan boundary helpers', () => {
+  it('recognizes cross-engine agent_switch rows in both DB and desktop systemCard shapes', () => {
+    expect(isPlanEngineSwitchBoundary({
+      role: 'agent_switch',
+      content: JSON.stringify({ fromAgentKind: 'acp', toAgentKind: 'codex', resumed: false }),
+    })).toBe(true);
+
+    expect(isPlanEngineSwitchBoundary({
+      role: 'assistant',
+      systemCardType: 'agent-switch',
+      systemCardData: { fromAgentKind: 'acp', toAgentKind: 'codex', resumed: false },
+    })).toBe(true);
+
+    // 不同 ACP 插件引擎切换同样切断旧引擎计划所有权
+    expect(isPlanEngineSwitchBoundary({
+      role: 'agent_switch',
+      content: { fromAgentKind: 'acp', toAgentKind: 'acp', fromProviderId: 'p1', toProviderId: 'p2', resumed: false },
+    })).toBe(true);
+
+    // 同引擎且原生续接保留原计划
+    expect(isPlanEngineSwitchBoundary({
+      role: 'agent_switch',
+      content: { fromAgentKind: 'codex', toAgentKind: 'codex', resumed: true },
+    })).toBe(false);
+
+    // 同引擎但新建原生会话（resumed: false）切断旧计划
+    expect(isPlanEngineSwitchBoundary({
+      role: 'agent_switch',
+      content: { fromAgentKind: 'codex', toAgentKind: 'codex', resumed: false },
+    })).toBe(true);
+  });
+
+  it('marks supersededByEngineSwitch and completedByLaterTurnEnd in getLatestMessageTodoState', () => {
+    const acpPlan = planMessage('plan:acp-1', [
+      { step: 'Step 1', status: 'completed' },
+      { step: 'Step 2', status: 'in_progress' },
+    ]);
+    const switched = getLatestMessageTodoState([
+      { role: 'user', clientId: 'u-0', content: 'Fix bug' },
+      acpPlan,
+      {
+        role: 'assistant',
+        clientId: 'sw-1',
+        systemCardType: 'agent-switch',
+        systemCardData: { fromAgentKind: 'acp', toAgentKind: 'codex', resumed: false },
+      },
+      { role: 'user', clientId: 'u-auto', agentMeta: { autoResume: true }, content: 'continue' },
+    ]);
+    expect(switched.supersededByEngineSwitch).toBe(true);
+    expect(switched.completedByLaterTurnEnd).toBeUndefined();
+
+    // 切换后新引擎自己发了新计划，旧切换边界不再压制新计划
+    const newPlan = planMessage('plan:turn-2', [
+      { step: 'New 1', status: 'in_progress' },
+      { step: 'New 2', status: 'pending' },
+    ]);
+    const reclaimed = getLatestMessageTodoState([
+      { role: 'user', clientId: 'u-0', content: 'Fix bug' },
+      acpPlan,
+      {
+        role: 'agent_switch',
+        clientId: 'sw-1',
+        content: { fromAgentKind: 'acp', toAgentKind: 'codex', resumed: false },
+      },
+      newPlan,
+    ]);
+    expect(reclaimed.supersededByEngineSwitch).toBeUndefined();
+    expect(reclaimed.insertion?.todos[0]?.content).toBe('New 1');
+
+    // 同引擎自动续跑完成后产出顶层 turnCompleted=true 回复 -> completedByLaterTurnEnd=true
+    const completedByAnswer = getLatestMessageTodoState([
+      { role: 'user', clientId: 'u-0', content: 'Fix bug' },
+      acpPlan,
+      { role: 'user', clientId: 'u-auto', agentMeta: { autoResume: true }, content: 'continue' },
+      {
+        role: 'assistant',
+        clientId: 'a-final',
+        createdAt: '2026-12-08T05:35:00.000Z',
+        agentMeta: { turnCompleted: true },
+      },
+    ]);
+    expect(completedByAnswer.completedByLaterTurnEnd).toBe(true);
+    expect(completedByAnswer.completedByLaterTurnEndAtMs).toBe(Date.parse('2026-12-08T05:35:00.000Z'));
+
+    // 无切换/续跑分隔的同轮未盖章计划，不因后续 turnCompleted=true 回复误判退场（兼容老历史数据）
+    const sameTurnUnsealed = getLatestMessageTodoState([
+      { role: 'user', clientId: 'u-0', content: 'Fix bug' },
+      acpPlan,
+      {
+        role: 'assistant',
+        clientId: 'a-final',
+        createdAt: '2026-12-08T05:35:00.000Z',
+        agentMeta: { turnCompleted: true },
+      },
+    ]);
+    expect(sameTurnUnsealed.completedByLaterTurnEnd).toBeUndefined();
+    expect(sameTurnUnsealed.supersededByEngineSwitch).toBeUndefined();
+
+    // 失败采样 / 系统卡 / 子代理回复均不触发 completedByLaterTurnEnd
+    expect(isTopLevelCompletedAssistantRow({
+      role: 'assistant',
+      turnCompleted: true,
+      failedSamplingAttempt: true,
+    })).toBe(false);
+    expect(isTopLevelCompletedAssistantRow({
+      role: 'assistant',
+      turnCompleted: true,
+      parentToolUseId: 'toolu_sub1',
+    })).toBe(false);
+  });
+
+  it('seals or fails the latest open update_plan row on ACP terminal events', () => {
+    const open = planMessage('plan:acp-1', [
+      { step: 'Step 1', status: 'completed' },
+      { step: 'Step 2', status: 'in_progress' },
+    ]);
+    const sealed = sealLatestOpenUpdatePlanOnDone([open], {
+      isSuccessfulTerminal: true,
+      terminalAtMs: 2_000,
+    });
+    expect(sealed.changed).toBe(true);
+    expect(sealed.toolUseId).toBe('plan:acp-1');
+    expect(sealed.messages[0]).toMatchObject({
+      terminalPlanSnapshot: true,
+      terminalPlanAtMs: 2_000,
+    });
+    expect(sealed.messages[0].content).toMatchObject({
+      terminalPlanSnapshot: true,
+      terminalPlanAtMs: 2_000,
+    });
+
+    const failed = sealLatestOpenUpdatePlanOnDone([open], { isSuccessfulTerminal: false });
+    expect(failed.changed).toBe(true);
+    expect(failed.messages[0]).toMatchObject({ turnCompleted: false });
   });
 });

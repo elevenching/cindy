@@ -21,7 +21,7 @@
  */
 
 import {
-  findLatestMessageTodoInsertion,
+  getLatestMessageTodoState,
   type MessageRenderSourceMessageLike,
 } from '@cindy/maker-shared/message-render';
 
@@ -50,6 +50,12 @@ function toRenderSourceMessage(row: PlanReconcileCandidateRow): MessageRenderSou
   const meta = row.agentMeta ?? null;
   const parentToolUseId =
     typeof content?.parentToolUseId === 'string' ? content.parentToolUseId : undefined;
+  const turnCompleted =
+    content?.turnCompleted === false
+      ? (false as const)
+      : meta?.turnCompleted === true
+        ? (true as const)
+        : undefined;
   return {
     clientId: row.clientId,
     role: row.role,
@@ -60,8 +66,9 @@ function toRenderSourceMessage(row: PlanReconcileCandidateRow): MessageRenderSou
     ...(toolInput !== undefined ? { toolInput } : {}),
     ...(toolUseId ? { toolUseId } : {}),
     ...(parentToolUseId ? { parentToolUseId } : {}),
+    ...(meta?.failedSamplingAttempt === true ? { failedSamplingAttempt: true } : {}),
     ...(content?.terminalPlanSnapshot === true ? { terminalPlanSnapshot: true } : {}),
-    ...(content?.turnCompleted === false ? { turnCompleted: false as const } : {}),
+    ...(turnCompleted !== undefined ? { turnCompleted } : {}),
   };
 }
 
@@ -81,9 +88,12 @@ export interface OpenPlanSummary {
 export function summarizeOpenPlan(
   rows: readonly PlanReconcileCandidateRow[],
 ): OpenPlanSummary | null {
-  const insertion = findLatestMessageTodoInsertion(rows.map(toRenderSourceMessage));
+  const state = getLatestMessageTodoState(rows.map(toRenderSourceMessage));
+  const insertion = state.insertion;
   if (!insertion) return null;
   if (insertion.sealed === true) return null;
+  if (state.supersededByEngineSwitch === true) return null;
+  if (state.completedByLaterTurnEnd === true) return null;
   const openSteps = insertion.todos
     .filter((todo) => todo.status !== 'completed')
     .map((todo) => todo.content);

@@ -195,6 +195,7 @@ vi.mock('../../messagePersistBroadcaster.desktop.js', () => ({
   markAssistantTurnCompleted: effects.fn('markAssistantTurnCompleted'),
   markAssistantTurnFailed: effects.fn('markAssistantTurnFailed'),
   clearCodexPlanRowsForSession: effects.fn('clearCodexPlanRowsForSession'),
+  persistAcpPlanOnDone: effects.fn('persistAcpPlanOnDone'),
   persistCodexPlanOnDone: effects.fn('persistCodexPlanOnDone'),
   persistCodexPlanOnTerminalError: effects.fn('persistCodexPlanOnTerminalError'),
   preserveTurnPersistStateForBackground: effects.fn('preserveTurnPersistStateForBackground'),
@@ -3033,6 +3034,30 @@ describe('usage through the production event pipeline', () => {
           trace,
         }),
       }));
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  it('persists ACP plan terminal state on runtime done without event.source', async () => {
+    const h = harness(undefined, 'acp');
+    try {
+      h.emit({
+        type: 'done',
+        sessionTurnGeneration: 1,
+        data: { type: 'acp/prompt_end', status: 'completed', result: 'All done' },
+      });
+      await microtasks();
+      expect(effects.fn('persistAcpPlanOnDone')).toHaveBeenCalledExactlyOnceWith('task', true);
+
+      effects.fn('persistAcpPlanOnDone').mockClear();
+      h.emit({
+        type: 'done',
+        sessionTurnGeneration: 1,
+        data: { type: 'acp/prompt_end', status: 'cancelled', cancelled: true },
+      });
+      await microtasks();
+      expect(effects.fn('persistAcpPlanOnDone')).toHaveBeenCalledExactlyOnceWith('task', false);
     } finally {
       await h.dispose();
     }

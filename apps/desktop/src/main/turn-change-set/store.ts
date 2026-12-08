@@ -1,7 +1,8 @@
 import { createId } from '@paralleldrive/cuid2';
 import { createTwoFilesPatch, formatPatch, parsePatch, reversePatch } from 'diff';
-import { realpathSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
@@ -58,6 +59,13 @@ interface CapturedFile {
   beforeMode: number | null;
 }
 
+interface CodexGitWorkspaceBaseline {
+  repoRoot: string;
+  relativePrefix: string;
+  baseHead: string | null;
+  baseTree: string;
+}
+
 interface PendingTurnChangeSet {
   id: string;
   ownerScope: broadcastTap.DataOwnerBroadcastScope;
@@ -72,6 +80,8 @@ interface PendingTurnChangeSet {
   captureTasks: Map<string, Promise<void>>;
   capturedBytes: number;
   incompleteReasons: Set<TurnChangeIncompleteReason>;
+  sawCodexExec: boolean;
+  gitBaseline: CodexGitWorkspaceBaseline | null;
 }
 
 interface TurnChangeIndexV3 {
@@ -792,6 +802,144 @@ function broadcastUpdated(
   }
 }
 
+const MAX_GIT_STATUS_BYTES = 2 * 1024 * 1024;
+const MAX_GIT_STATUS_ENTRIES = 2_000;
+
+function hasGitMarkerAncestor(cwd: string): boolean {
+  if (process.env.GIT_DIR) return true;
+  if (!cwd) return false;
+  let current = path.resolve(cwd);
+  while (true) {
+    if (existsSync(path.join(current, '.git'))) return true;
+    const parent = path.dirname(current);
+    if (parent === current) return false;
+    current = parent;
+  }
+}
+
+async function captureGitWorkspaceSnapshot(cwd: string): Promise<CodexGitWorkspaceBaseline | null> {
+  try {
+    const topRes = await runGit(['rev-parse', '--show-toplevel'], { cwd, timeoutMs: 2_000 });
+    const rawRoot = topRes.stdout.trim();
+    if (!rawRoot) return null;
+    const realRepoRoot = await fs.realpath(rawRoot).catch(() => path.resolve(rawRoot));
+    const realCwd = await fs.realpath(cwd).catch(() => path.resolve(cwd));
+    const rel = path.relative(realRepoRoot, realCwd).split(path.sep).join('/');
+    if (rel === '..' || rel.startsWith('../') || path.isAbsolute(rel)) return null;
+    const relativePrefix = rel === '.' ? '' : rel;
+
+    const headRes = await runGit(['rev-parse', '--verify', '--quiet', 'HEAD'], {
+      cwd: realRepoRoot,
+      timeoutMs: 2_000,
+      allowedExitCodes: [0, 1],
+    });
+    const baseHead = headRes.exitCode === 0 && headRes.stdout.trim() ? headRes.stdout.trim() : null;
+
+    const statusRes = await runGit(['status', '--porcelain=v1', '-z', '--untracked-files=normal'], {
+      cwd: realRepoRoot,
+      timeoutMs: 2_000,
+      maxStdoutBytes: MAX_GIT_STATUS_BYTES,
+    });
+    if (statusRes.stdout.length === 0 && baseHead) {
+      const treeRes = await runGit(['rev-parse', '--verify', '--quiet', 'HEAD^{tree}'], {
+        cwd: realRepoRoot,
+        timeoutMs: 2_000,
+        allowedExitCodes: [0, 1],
+      });
+      const headTree = treeRes.exitCode === 0 && treeRes.stdout.trim() ? treeRes.stdout.trim() : null;
+      if (headTree) {
+        return { repoRoot: realRepoRoot, relativePrefix, baseHead, baseTree: headTree };
+      }
+    }
+
+    const tokens = statusRes.stdout.split('\0').filter(Boolean);
+    if (tokens.length > MAX_GIT_STATUS_ENTRIES * 2) return null;
+
+    const tempIndex = path.join(os.tmpdir(), `cindy-tcs-index-${createId()}`);
+    const extraEnv = { GIT_INDEX_FILE: tempIndex };
+    try {
+      if (baseHead) {
+        await runGit(['read-tree', 'HEAD'], { cwd: realRepoRoot, extraEnv, timeoutMs: 2_000 });
+      }
+      await runGit(['add', '-A', '--', '.'], { cwd: realRepoRoot, extraEnv, timeoutMs: 3_000 });
+      const treeRes = await runGit(['write-tree'], { cwd: realRepoRoot, extraEnv, timeoutMs: 2_000 });
+      const baseTree = treeRes.stdout.trim();
+      if (!baseTree) return null;
+      return { repoRoot: realRepoRoot, relativePrefix, baseHead, baseTree };
+    } finally {
+      await fs.rm(tempIndex, { force: true }).catch(() => undefined);
+    }
+  } catch {
+    return null;
+  }
+}
+
+async function diffGitWorkspaceSnapshots(
+  pending: PendingTurnChangeSet,
+  baseline: CodexGitWorkspaceBaseline,
+  endSnapshot: CodexGitWorkspaceBaseline,
+): Promise<{ diff: string; oversized: boolean } | null> {
+  if (baseline.repoRoot !== endSnapshot.repoRoot) return null;
+  if (baseline.baseTree === endSnapshot.baseTree) return { diff: '', oversized: false };
+  const args = ['diff', '--no-ext-diff', '--no-color', '--binary', '--find-renames'];
+  if (baseline.relativePrefix) {
+    args.push(`--relative=${baseline.relativePrefix}`);
+  }
+  args.push(baseline.baseTree, endSnapshot.baseTree);
+  if (baseline.relativePrefix) {
+    args.push('--', baseline.relativePrefix);
+  }
+  try {
+    const res = await runGit(args, {
+      cwd: baseline.repoRoot,
+      timeoutMs: 5_000,
+      maxStdoutBytes: TURN_CHANGE_SET_MAX_DIFF_BYTES + 64 * 1024,
+    });
+    const safeDiff = filterSensitiveDiffBlocks(pending, res.stdout);
+    if (byteLength(safeDiff) > TURN_CHANGE_SET_MAX_DIFF_BYTES) {
+      return { diff: '', oversized: true };
+    }
+    return { diff: safeDiff, oversized: false };
+  } catch (error) {
+    if (error instanceof GitRunError && error.message.includes('exceeded stdout limit')) {
+      return { diff: '', oversized: true };
+    }
+    return null;
+  }
+}
+
+function normalizeDiffComparisonKey(diff: FileDiff) {
+  return {
+    path: diff.path,
+    oldPath: diff.oldPath,
+    status: diff.status,
+    additions: diff.additions,
+    deletions: diff.deletions,
+    isBinary: diff.isBinary,
+    hunks: diff.hunks.map((hunk) => ({
+      oldStart: hunk.oldStart,
+      oldLines: hunk.oldLines,
+      newStart: hunk.newStart,
+      newLines: hunk.newLines,
+      lines: hunk.lines.map((line) => `${line.type}:${line.raw}`),
+    })),
+  };
+}
+
+function diffRepresentsSameFileChanges(
+  leftDiff: string,
+  rightDiff: string,
+  idPrefix: string,
+): boolean {
+  const left = parseDiffs(idPrefix, leftDiff)
+    .map(normalizeDiffComparisonKey)
+    .sort((a, b) => a.path.localeCompare(b.path));
+  const right = parseDiffs(idPrefix, rightDiff)
+    .map(normalizeDiffComparisonKey)
+    .sort((a, b) => a.path.localeCompare(b.path));
+  return isDeepStrictEqual(left, right);
+}
+
 function ensurePending(
   sessionId: string,
   provider: TurnChangeProvider,
@@ -813,6 +961,8 @@ function ensurePending(
     captureTasks: new Map(),
     capturedBytes: 0,
     incompleteReasons: new Set(),
+    sawCodexExec: false,
+    gitBaseline: null,
   };
   pendingBySession.set(sessionId, pending);
   registerPendingWorkspace(sessionId, cwd);
@@ -843,6 +993,11 @@ export async function beginTurnChangeSet(input: BeginTurnChangeSetInput): Promis
   await waitForWorkspaceSeals(input.cwd);
   await waitForWorkspaceActions(input.cwd);
   if ((beginEpochBySession.get(input.sessionId) ?? 0) !== epoch) return;
+  let gitBaseline: CodexGitWorkspaceBaseline | null = null;
+  if (input.provider === 'codex' && hasGitMarkerAncestor(input.cwd)) {
+    gitBaseline = await captureGitWorkspaceSnapshot(input.cwd);
+    if ((beginEpochBySession.get(input.sessionId) ?? 0) !== epoch) return;
+  }
   const raced = pendingBySession.get(input.sessionId);
   if (raced && raced.anchorClientId !== null && raced.anchorClientId !== input.anchorClientId) {
     pendingBySession.delete(input.sessionId);
@@ -850,6 +1005,9 @@ export async function beginTurnChangeSet(input: BeginTurnChangeSetInput): Promis
   }
   const pending = ensurePending(input.sessionId, input.provider, input.cwd);
   pending.anchorClientId = input.anchorClientId;
+  if (gitBaseline && !pending.gitBaseline) {
+    pending.gitBaseline = gitBaseline;
+  }
   markConcurrentWorkspaceCapture(input.sessionId);
 }
 
@@ -1056,6 +1214,24 @@ export function noteOpaqueTurnChange(input: OpaqueTurnChangeCapture): void {
   addIncompleteReason(pending, 'opaque-tool');
 }
 
+/**
+ * Codex 通过 `exec`（commandExecution）写文件或执行 `git commit` 时不会触发
+ * `turn/diff/updated`。记录本轮出现过 `exec`，供 `persistPending` 在结束时对照
+ * 派发前抓取的 Git 工作树基线做兜底采集。
+ */
+export function noteCodexCommandTurnChange(
+  sessionId: string,
+  event: AgentEvent,
+  remote = false,
+): void {
+  if (remote) return;
+  if (event.source !== 'codex' || event.type !== 'tool_use') return;
+  const data = event.data as { toolName?: unknown } | null | undefined;
+  if (data?.toolName !== 'exec') return;
+  const pending = pendingBySession.get(sessionId);
+  if (pending) pending.sawCodexExec = true;
+}
+
 export function noteTurnDiffEvent(sessionId: string, event: AgentEvent, remote = false): void {
   if (remote) return;
   if (event.type !== 'turn_diff' || event.source !== 'codex') return;
@@ -1150,9 +1326,36 @@ async function persistPending(
   // Remote workspaces are deliberately unsupported in this phase. Do not retain a
   // patch that no local renderer is allowed to review.
   if (pending.incompleteReasons.has('remote-session')) return;
-  const unifiedDiff = pending.nativeDiff !== undefined
+  let unifiedDiff = pending.nativeDiff !== undefined
     ? (pending.nativeDiff ?? '')
     : await buildCapturedPatch(pending);
+  let usedGitFallback = false;
+  if (
+    pending.provider === 'codex' &&
+    pending.sawCodexExec &&
+    pending.gitBaseline &&
+    !pending.incompleteReasons.has('concurrent-workspace') &&
+    !pending.incompleteReasons.has('diff-too-large')
+  ) {
+    const endSnapshot = await captureGitWorkspaceSnapshot(pending.cwd);
+    if (endSnapshot && endSnapshot.baseTree !== pending.gitBaseline.baseTree) {
+      const gitResult = await diffGitWorkspaceSnapshots(pending, pending.gitBaseline, endSnapshot);
+      if (gitResult?.oversized) {
+        addIncompleteReason(pending, 'diff-too-large');
+        unifiedDiff = '';
+        pending.nativeFiles = [];
+        usedGitFallback = true;
+      } else if (gitResult && gitResult.diff.length > 0) {
+        if (
+          !unifiedDiff ||
+          !diffRepresentsSameFileChanges(unifiedDiff, gitResult.diff, pending.id)
+        ) {
+          unifiedDiff = gitResult.diff;
+          usedGitFallback = true;
+        }
+      }
+    }
+  }
   const diffs = unifiedDiff ? parseDiffs(pending.id, unifiedDiff) : [];
   const files = diffs.length > 0 ? summarizeDiffs(diffs) : pending.nativeFiles;
   // An opaque tool with no known paths is still important turn metadata. Persist a
@@ -1175,7 +1378,7 @@ async function persistPending(
   const incompleteReasons = [...pending.incompleteReasons];
   let value: PersistedTurnChangeSetV1 = {
     version: 1,
-    reversibleFormat: 'exact-text-v1',
+    ...(usedGitFallback ? {} : { reversibleFormat: 'exact-text-v1' as const }),
     id: pending.id,
     sessionId,
     anchorClientId,

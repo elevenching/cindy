@@ -41,7 +41,7 @@ import {
 } from '@cindy/maker-shared/agent-task';
 import type { MobileGoalStatusPayload } from '@cindy/maker-shared/device-link-contract';
 import { isRemoteTextDelta, readRemoteTextSnapshot, reconcileRemoteText, consumeRemoteSessionSync } from '@cindy/maker-shared/message-window';
-import { applyCodexPlanSnapshotOnDone, markCodexPlanTurnFailed } from '@cindy/maker-shared/message-render';
+import { applyCodexPlanSnapshotOnDone, markCodexPlanTurnFailed, sealLatestOpenUpdatePlanOnDone } from '@cindy/maker-shared/message-render';
 import {
   buildSessionMessagePreviewIndex,
   sessionRowMessagePreview,
@@ -5918,28 +5918,47 @@ export const remoteSessionStore = {
       || (!isTurnContinuationBoundaryEvent(event) && isTerminalMakerErrorEvent(event))
     ) {
       let terminalPlanChanged = false;
-      if (fullMessageWriteAllowed && type === 'done' && readString(event, 'source') === 'codex') {
-        const data = isRecord(event.data) ? event.data : null;
+      const eventSource = readString(event, 'source');
+      const data = isRecord(event.data) ? event.data : null;
+      const sessionAgentKind = mergedSessionById.get(sessionId)?.agentKind;
+      const isAcpEvent =
+        eventSource === 'acp'
+        || (!eventSource && (readString(data, 'type') === 'acp/prompt_end' || sessionAgentKind === 'acp'));
+      if (fullMessageWriteAllowed && type === 'done' && (eventSource === 'codex' || isAcpEvent)) {
         const rawTurn = isRecord(data?.raw) ? data.raw : null;
         const turnId = readString(rawTurn, 'id');
         const turnStatus = readString(rawTurn, 'status');
         const turnCancelled = data?.cancelled === true;
         const currentMessages = messages.get(sessionId) ?? [];
-        const completed = applyCodexPlanSnapshotOnDone(
-          currentMessages,
-          data?.plan,
-          turnId,
-          turnStatus,
-          undefined,
-          turnCancelled,
-        );
-        completeLivePlanSnapshotOnDone(
-          sessionId,
-          data?.plan,
-          turnId,
-          turnStatus,
-          turnCancelled,
-        );
+        const acpDoneStatus = readString(data, 'status');
+        const acpIsError = data?.is_error === true;
+        const completed =
+          eventSource === 'codex'
+            ? applyCodexPlanSnapshotOnDone(
+                currentMessages,
+                data?.plan,
+                turnId,
+                turnStatus,
+                undefined,
+                turnCancelled,
+              )
+            : sealLatestOpenUpdatePlanOnDone(currentMessages, {
+                isSuccessfulTerminal:
+                  !turnCancelled &&
+                  !acpIsError &&
+                  acpDoneStatus !== 'failed' &&
+                  acpDoneStatus !== 'cancelled' &&
+                  acpDoneStatus !== 'interrupted',
+              });
+        if (eventSource === 'codex') {
+          completeLivePlanSnapshotOnDone(
+            sessionId,
+            data?.plan,
+            turnId,
+            turnStatus,
+            turnCancelled,
+          );
+        }
         terminalPlanChanged = completed.changed;
         if (completed.changed) {
           messages.set(sessionId, [...completed.messages]);
@@ -5955,8 +5974,8 @@ export const remoteSessionStore = {
             );
           }
         }
-      } else if (fullMessageWriteAllowed && readString(event, 'source') === 'codex') {
-        // 没有 done 的 codex 终态 error:这一轮的计划行等不到章,也等不到
+      } else if (fullMessageWriteAllowed && type !== 'done' && (eventSource === 'codex' || isAcpEvent)) {
+        // 没有 done 的 codex/acp 终态 error:这一轮的计划行等不到章,也等不到
         // persistCodexPlanOnDone 的 turnCompleted:false。与 desktop renderer 的
         // markCodexPlanTurnFailed 同款补印记,否则全勾完的失败计划会按旧数据
         // 兜底退场——任务还活着,用户正要接着指挥。

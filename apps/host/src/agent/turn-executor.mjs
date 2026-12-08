@@ -40,7 +40,7 @@ import { isTurnContinuationBoundaryEvent } from '@cindy/maker-shared/turn-contin
 import { isTerminalTurnErrorEvent } from '../../../desktop/src/main/maker-ipc/sessionTurnActivityTracker.ts';
 import { noteClaudeSessionTurnState } from '../../../desktop/src/main/maker-host/claude-session-background-activity.ts';
 import { syncBackgroundCommandWork } from '../../../desktop/src/main/maker-host/claude-background-command-work-sync.ts';
-import { clearPendingTurnChangeSets, finalizeTurnChangeSet, noteTurnDiffEvent } from '../../../desktop/src/main/turn-change-set/store.ts';
+import { clearPendingTurnChangeSets, finalizeTurnChangeSet, noteCodexCommandTurnChange, noteTurnDiffEvent } from '../../../desktop/src/main/turn-change-set/store.ts';
 import { beginTurnChangeSetAtDispatch } from '../../../desktop/src/main/turn-change-set/dispatchBoundary.ts';
 import { setSessionProvider, clearSessionProvider, getSessionProvider, hydrateSessionProvider } from '../../../desktop/src/main/maker-host/session-provider-store.ts';
 import { setSessionEffort } from '../../../desktop/src/main/maker-host/session-effort-store.ts';
@@ -338,8 +338,16 @@ export function createTurnExecutor(deps) {
         if (event && isTerminalTurnErrorEvent(event)) autoResumeStepDeps()?.autoResumeBookkeeping.discardReplacementProvenByProviderEvent(sessionId);
       }
     }
+    const isAcpTurn =
+      event?.source !== 'codex' &&
+      (deps.getMaker()?.getSession(sessionId)?.agentKind === 'acp' ||
+        event?.data?.type === 'acp/prompt_end');
     if (error) history.persistCodexPlanOnTerminalError(sessionId);
-    else if (event) history.persistCodexPlanOnDone(sessionId, event.data);
+    else if (event?.source === 'codex') history.persistCodexPlanOnDone(sessionId, event.data);
+    else if (event?.type === 'done' && isAcpTurn) {
+      const successfulAcp = event.data?.cancelled !== true && isSuccessfulAssistantReplyDoneData(event.data);
+      history.persistAcpPlanOnDone(sessionId, successfulAcp);
+    }
     history.preserveTurnPersistStateForBackground(sessionId);
     history.resetTurnPersistState(sessionId);
     turn.settlement = history.drain().then(async () => {
@@ -757,6 +765,7 @@ export function createTurnExecutor(deps) {
       // Desktop records Codex's native turn diff from the event stream (register.ts)
       // and closes the turn change record at the turn's end (sessionEventPreparation.ts).
       noteTurnDiffEvent(sessionId, event, session.remoteHostId !== null);
+      noteCodexCommandTurnChange(sessionId, event, session.remoteHostId !== null);
       // As the desktop (sessionEventPreparation.ts): the diff is kept by the change record only; it is
       // not saved as history or sent to clients (it can be several megabytes).
       if (event.type === 'turn_diff') return;

@@ -104,10 +104,12 @@ export const TurnChangesCard = memo(function TurnChangesCard({
   renderItemKey,
   sessionId,
   changeSet,
+  reviewChangeSetIds,
 }: {
   renderItemKey?: string;
   sessionId: string;
   changeSet: TurnChangeSetSummary;
+  reviewChangeSetIds?: readonly string[];
 }) {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
@@ -144,7 +146,11 @@ export const TurnChangesCard = memo(function TurnChangesCard({
   // 主实例 hostSessionId 为 null,openTurnReview 落到本会话桶,行为不变。
   const hostSessionId = useSidebarHostSessionId();
   const openReview = (selectedDiffId?: string): void => {
-    void openTurnReview(sessionId, [changeSet.id], {
+    const targetIds =
+      reviewChangeSetIds && reviewChangeSetIds.length > 0
+        ? [...reviewChangeSetIds]
+        : [changeSet.id];
+    void openTurnReview(sessionId, targetIds, {
       selectedDiffId: selectedDiffId ?? null,
       hostSessionId,
     });

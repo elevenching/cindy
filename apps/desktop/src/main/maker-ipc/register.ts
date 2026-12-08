@@ -1355,6 +1355,7 @@ import {
   finalizeTurnChangeSet,
   getTurnChangeSets,
   listTurnChangeSets,
+  noteCodexCommandTurnChange,
   noteTurnDiffEvent,
   normalizeTurnChangeSetWorkspaceKey,
   waitForTurnChangeSetSeal,
@@ -8467,6 +8468,7 @@ export function wireSessionToIpc(session: ReturnType<Maker['getSession']>): void
     session.onEvent((event: AgentEvent) => {
       if (isFencedStaleSessionTerminal(session.id, event)) return;
       noteTurnDiffEvent(session.id, event, session.remoteHostId !== null);
+      noteCodexCommandTurnChange(session.id, event, session.remoteHostId !== null);
       ghostSessionTap.handleEvent(
         event as { type: string; data?: unknown; source?: string; turnOrigin?: { kind?: string } },
       );

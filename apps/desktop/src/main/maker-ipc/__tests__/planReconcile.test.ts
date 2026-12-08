@@ -124,6 +124,38 @@ describe('summarizeOpenPlan', () => {
     // 只对账当前(最新 session)的清单,不把上一轮被 supersede 的旧步骤翻出来。
     expect(summary?.openSteps).toEqual(['Current work', 'Current next']);
   });
+
+  it('returns null after a cross-engine agent_switch or auto-resumed completed assistant reply', () => {
+    expect(
+      summarizeOpenPlan([
+        row('user', { text: 'Implement' }),
+        planRow([{ step: 'Open ACP step', status: 'in_progress' }]),
+        row('agent_switch', JSON.stringify({ fromAgentKind: 'acp', toAgentKind: 'codex', resumed: false })),
+        { ...row('user', { text: 'Continue' }), agentMeta: { autoResume: true } },
+      ]),
+    ).toBeNull();
+
+    expect(
+      summarizeOpenPlan([
+        row('user', { text: 'Implement' }),
+        planRow([{ step: 'Open ACP step', status: 'in_progress' }]),
+        { ...row('user', { text: 'Continue' }), agentMeta: { autoResume: true } },
+        { ...row('assistant', 'Done'), agentMeta: { turnCompleted: true } },
+      ]),
+    ).toBeNull();
+
+    // 没有引擎切换也没有自动续跑边界时，同轮未盖章计划仍保留对账入口
+    expect(
+      summarizeOpenPlan([
+        row('user', { text: 'Implement' }),
+        planRow([{ step: 'Open Codex step', status: 'in_progress' }]),
+        { ...row('assistant', 'Dev server started'), agentMeta: { turnCompleted: true } },
+      ]),
+    ).toEqual({
+      openSteps: ['Open Codex step'],
+      totalSteps: 1,
+    });
+  });
 });
 
   it('keeps a reconcile path for a fully-completed plan whose turn failed', () => {

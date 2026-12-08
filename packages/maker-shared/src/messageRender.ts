@@ -46,6 +46,11 @@ export interface MessageRenderSourceMessageLike {
   isSyntheticTrigger?: boolean;
   /** Desktop renderer projection of scheduler-originated user rows. */
   automationOrigin?: unknown;
+  /** Desktop renderer projection of `agent_switch` and other system cards. */
+  systemCardType?: string;
+  systemCardData?: Record<string, unknown> | null;
+  /** SDK-proven failed sampling attempt row (must not count as a completed turn answer). */
+  failedSamplingAttempt?: boolean;
   /** Host-persisted SDK turn boundary on the final assistant or owning Codex plan row. */
   turnCompleted?: boolean;
   /**
@@ -279,6 +284,12 @@ export interface MessageRenderLatestTodoState {
   isResolved: boolean;
   latestPlanIndex: number;
   latestInsertionIndex: number;
+  /** True when a cross-engine (or non-resumed engine) switch boundary follows the latest plan. */
+  supersededByEngineSwitch?: boolean;
+  /** True when a top-level completed assistant reply closed the turn after the latest plan. */
+  completedByLaterTurnEnd?: boolean;
+  /** Timestamp (ms) of the latest top-level completed assistant reply following the latest plan. */
+  completedByLaterTurnEndAtMs?: number;
 }
 
 export interface MessageRenderTodoGroupingOptions {
@@ -573,6 +584,93 @@ export function isPlanUserBoundary(message: MessageRenderSourceMessageLike): boo
   return message.role === 'user' && !isSyntheticUserRow(message);
 }
 
+function isPlanContinuationUserRow(message: MessageRenderSourceMessageLike): boolean {
+  if (message.role !== 'user') return false;
+  if (isHookUserRow(message) || hasSubagentParent(message) || isSteerUserRow(message)) return false;
+  const meta = message.agentMeta;
+  return (
+    message.isSyntheticTrigger === true ||
+    meta?.autoResume === true ||
+    message.systemCardType === 'auto-resume' ||
+    isContinuationMessage(message)
+  );
+}
+
+function parseAgentSwitchBoundaryPayload(
+  message: MessageRenderSourceMessageLike,
+): Record<string, unknown> | null {
+  if (message.role === 'agent_switch') {
+    if (typeof message.content === 'string') {
+      try {
+        const parsed = JSON.parse(message.content) as unknown;
+        return readRecord(parsed);
+      } catch {
+        return null;
+      }
+    }
+    return readRecord(message.content);
+  }
+  if (message.role === 'assistant' && message.systemCardType === 'agent-switch') {
+    return readRecord(message.systemCardData);
+  }
+  return null;
+}
+
+/**
+ * 跨引擎 / 非原生续接的引擎切换边界：
+ * 当会话切到另一个引擎（或同引擎切换到全新原生会话且依赖文本交接）时，
+ * 原引擎产生的未完成计划不再归属当前执行引擎，必须终止其所有权，避免把
+ * 旧引擎遗留的「第 2 / 7 步」继续挂在新引擎会话底部。
+ */
+export function isPlanEngineSwitchBoundary(message: MessageRenderSourceMessageLike): boolean {
+  const isSwitchRow =
+    message.role === 'agent_switch' ||
+    (message.role === 'assistant' && message.systemCardType === 'agent-switch');
+  if (!isSwitchRow) return false;
+  const payload = parseAgentSwitchBoundaryPayload(message);
+  if (!payload) return true;
+  const fromKind = typeof payload.fromAgentKind === 'string' && payload.fromAgentKind.trim()
+    ? payload.fromAgentKind.trim()
+    : null;
+  const toKind = typeof payload.toAgentKind === 'string' && payload.toAgentKind.trim()
+    ? payload.toAgentKind.trim()
+    : null;
+  if (!fromKind || !toKind) return true;
+  if (fromKind !== toKind) return true;
+  if (toKind === 'acp') {
+    const fromProvider = typeof payload.fromProviderId === 'string' && payload.fromProviderId
+      ? payload.fromProviderId
+      : null;
+    const toProvider = typeof payload.toProviderId === 'string' && payload.toProviderId
+      ? payload.toProviderId
+      : null;
+    if (fromProvider !== toProvider) return true;
+  }
+  if (payload.resumed === true) return false;
+  if (payload.resumed === false) return true;
+  return false;
+}
+
+/**
+ * 计划所有权边界：真实用户发言或跨引擎（/全新原生）切换行都会切断上一份计划的所有权。
+ */
+export function isPlanOwnershipBoundary(message: MessageRenderSourceMessageLike): boolean {
+  return isPlanUserBoundary(message) || isPlanEngineSwitchBoundary(message);
+}
+
+/**
+ * 顶层正常完结助手回复判定（排除子代理消息、系统卡、私聊内部回复与失败采样）。
+ */
+export function isTopLevelCompletedAssistantRow(message: MessageRenderSourceMessageLike): boolean {
+  if (message.role !== 'assistant') return false;
+  if (hasSubagentParent(message)) return false;
+  const meta = message.agentMeta;
+  if (message.systemCardType || meta?.systemCardType) return false;
+  if (meta?.botPrivateReply === true) return false;
+  if (message.failedSamplingAttempt === true || meta?.failedSamplingAttempt === true) return false;
+  return message.turnCompleted === true || meta?.turnCompleted === true;
+}
+
 function isHookUserRow(message: MessageRenderSourceMessageLike): boolean {
   const hookSource =
     (message as Record<string, unknown>).hookSource ??
@@ -666,10 +764,11 @@ export function findMessageTodoInsertions<TMessage extends MessageRenderSourceMe
 
   for (let index = 0; index < messages.length; index++) {
     const message = messages[index];
-    if (message.role === 'user') {
-      if (isPlanUserBoundary(message)) lastUserIndex = index;
+    if (isPlanOwnershipBoundary(message)) {
+      lastUserIndex = index;
       continue;
     }
+    if (message.role === 'user') continue;
     const source = agentPlanSource(toolNameOf(message));
     if (!source) continue;
     // 子代理内部的计划调用不属于顶层面板:它们的 owner 是那个 Agent/Task 工具行,
@@ -814,6 +913,33 @@ export function getLatestMessageTodoState<TMessage extends MessageRenderSourceMe
     latestPlanMessage !== null &&
     (isExplicitPlanClearEvent(latestPlanMessage) ||
       latestTaskEventClearsPlan(messages, latestPlanIndex));
+  let supersededByEngineSwitch = false;
+  let completedByLaterTurnEnd = false;
+  let completedByLaterTurnEndAtMs: number | undefined;
+  let sawContinuationAfterPlan = false;
+  if (insertionBelongsToLatestEvent && latestIndex >= 0) {
+    for (let index = latestIndex + 1; index < messages.length; index += 1) {
+      const candidate = messages[index];
+      if (isPlanEngineSwitchBoundary(candidate)) {
+        supersededByEngineSwitch = true;
+        break;
+      }
+      if (isPlanUserBoundary(candidate)) {
+        break;
+      }
+      if (isPlanContinuationUserRow(candidate)) {
+        sawContinuationAfterPlan = true;
+        continue;
+      }
+      if (sawContinuationAfterPlan && isTopLevelCompletedAssistantRow(candidate)) {
+        completedByLaterTurnEnd = true;
+        const parsedMs = parseTimestampMs(candidate.createdAt);
+        if (parsedMs !== null) {
+          completedByLaterTurnEndAtMs = parsedMs;
+        }
+      }
+    }
+  }
   return {
     insertion: insertionBelongsToLatestEvent ? latest : null,
     hasPlanEvent,
@@ -823,6 +949,11 @@ export function getLatestMessageTodoState<TMessage extends MessageRenderSourceMe
       (latestTaskWindowResolved && latestEventClearsPlan),
     latestPlanIndex,
     latestInsertionIndex: latestIndex,
+    ...(supersededByEngineSwitch ? { supersededByEngineSwitch: true } : {}),
+    ...(completedByLaterTurnEnd ? { completedByLaterTurnEnd: true } : {}),
+    ...(completedByLaterTurnEnd && completedByLaterTurnEndAtMs !== undefined
+      ? { completedByLaterTurnEndAtMs }
+      : {}),
   };
 }
 
@@ -986,7 +1117,7 @@ export function markCodexPlanTurnFailed<TMessage extends MessageRenderSourceMess
 ): { messages: readonly TMessage[]; changed: boolean; toolUseId: string | null } {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
-    if (isPlanUserBoundary(message)) break;
+    if (isPlanOwnershipBoundary(message)) break;
     if (message.role !== 'tool_use' || toolNameOf(message) !== 'update_plan') continue;
     if (planRowSealOf(message).sealed || planRowTurnFailed(message)) {
       return { messages, changed: false, toolUseId: null };
@@ -1120,6 +1251,57 @@ function latestTaskEventClearsPlan<TMessage extends MessageRenderSourceMessageLi
 }
 
 /**
+ * 在非 Codex（如 ACP）引擎的 turn 终态（done / terminal error）时，对当前轮内
+ * 最近一条尚未盖章的顶层 `update_plan` 行即时写入终态章或失败印记，避免卡片与
+ * 底部胶囊在等待持久行广播或重载前停留在活跃态。
+ */
+export function sealLatestOpenUpdatePlanOnDone<TMessage extends MessageRenderSourceMessageLike>(
+  messages: readonly TMessage[],
+  options: { isSuccessfulTerminal: boolean; terminalAtMs?: number },
+): { messages: readonly TMessage[]; changed: boolean; toolUseId: string | null } {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (isPlanOwnershipBoundary(message)) break;
+    if (message.role !== 'tool_use' || toolNameOf(message) !== 'update_plan') continue;
+    if (hasSubagentParent(message)) continue;
+    const input = readRecord(toolInputOf(message));
+    if (!input || !Array.isArray(input.plan)) continue;
+
+    const alreadySealed = planRowSealOf(message).sealed;
+    const alreadyFailed = planRowTurnFailed(message);
+    if (alreadySealed) {
+      return { messages, changed: false, toolUseId: toolUseIdOf(message) ?? null };
+    }
+    if (!options.isSuccessfulTerminal && alreadyFailed) {
+      return { messages, changed: false, toolUseId: toolUseIdOf(message) ?? null };
+    }
+
+    const content = readRecord(message.content);
+    const stamp = options.isSuccessfulTerminal
+      ? {
+          terminalPlanSnapshot: true,
+          ...(typeof options.terminalAtMs === 'number' && Number.isFinite(options.terminalAtMs)
+            ? { terminalPlanAtMs: options.terminalAtMs }
+            : {}),
+        }
+      : { turnCompleted: false };
+    const next = [...messages];
+    next[index] = {
+      ...message,
+      ...stamp,
+      ...(options.isSuccessfulTerminal &&
+      typeof options.terminalAtMs === 'number' &&
+      Number.isFinite(options.terminalAtMs)
+        ? { planUpdatedAtMs: options.terminalAtMs }
+        : {}),
+      ...(content ? { content: { ...content, ...stamp } } : {}),
+    };
+    return { messages: next, changed: true, toolUseId: toolUseIdOf(message) ?? null };
+  }
+  return { messages, changed: false, toolUseId: null };
+}
+
+/**
  * A paged history window is only a complete Task-plan snapshot when every
  * status/read event in the current task session can be tied back to a visible
  * TaskCreate or an authoritative TaskList snapshot. Otherwise an unrelated
@@ -1145,7 +1327,7 @@ function isTaskPlanWindowResolved<TMessage extends MessageRenderSourceMessageLik
 
   for (let index = 0; index <= latestPlanIndex; index += 1) {
     const message = messages[index];
-    if (isPlanUserBoundary(message)) {
+    if (isPlanOwnershipBoundary(message)) {
       lastUserBoundaryIndex = index;
       continue;
     }

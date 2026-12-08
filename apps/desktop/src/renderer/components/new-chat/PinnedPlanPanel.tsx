@@ -117,9 +117,10 @@ export function PinnedPlanPanel({
     taskHistoryMayBeIncomplete,
   );
   const insertion = todoState.insertion;
+  const supersededByEngineSwitch = todoState.supersededByEngineSwitch === true;
   const planBelongsToLatestTurn =
     todoState.latestInsertionIndex < 0 ||
-    latestPlanUserBoundaryIndex <= todoState.latestInsertionIndex;
+    (latestPlanUserBoundaryIndex <= todoState.latestInsertionIndex && !supersededByEngineSwitch);
   const allDone = Boolean(
     insertion &&
     insertion.todos.length > 0 &&
@@ -140,13 +141,20 @@ export function PinnedPlanPanel({
     planBelongsToLatestTurn &&
     (streaming || insertion.turnFailed === true);
   const supersededPlan = !planBelongsToLatestTurn;
-  // 退场 = host 盖了终态章(权威),或后续 user turn 已取代这份
-  // 计划(所有权边界),或计划自己勾完了(没有章的旧数据兜底)。
+  const retiredByTurnEnd = todoState.completedByLaterTurnEnd === true;
+  // 退场 = host 盖了终态章(权威),或后续 user turn / 跨引擎切换已取代这份
+  // 计划(所有权边界),或顶层回复已正常完成(retiredByTurnEnd),或计划自己勾完了(没有章的旧数据兜底)。
   const retired =
     Boolean(insertion) &&
-    (insertion?.sealed === true || supersededPlan || (allDone && !codexPlanAlive));
+    (insertion?.sealed === true ||
+      supersededPlan ||
+      retiredByTurnEnd ||
+      (allDone && !codexPlanAlive));
   const completedAtMs =
-    insertion?.sealedAtMs ?? insertion?.updatedAtMs ?? Date.parse(insertion?.createdAt ?? '');
+    insertion?.sealedAtMs ??
+    todoState.completedByLaterTurnEndAtMs ??
+    insertion?.updatedAtMs ??
+    Date.parse(insertion?.createdAt ?? '');
   // 章的时刻来自执行端时钟;device-link 被控场景下本机时钟可能与其偏差任意大。
   // "未来"的时刻不可信(执行端偏快会让胶囊多挂整个偏差时长)——按缺失处理,
   // 落进下方 fallback 通道:按身份一次性记"本地看到章的此刻 + 2 秒",不随渲染
@@ -241,6 +249,7 @@ export function PinnedPlanPanel({
   if (
     !visible ||
     hiddenByInlinePlan ||
+    supersededByEngineSwitch ||
     !insertion ||
     insertion.todos.length < 2 ||
     completedInlinePlan ||

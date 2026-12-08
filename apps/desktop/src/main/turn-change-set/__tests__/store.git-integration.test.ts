@@ -39,6 +39,7 @@ import {
   getTurnChangeSets,
   listTurnChangeSets,
   normalizeTurnChangeSetWorkspaceKey,
+  noteCodexCommandTurnChange,
   noteOpaqueTurnChange,
   noteTurnDiffEvent,
   recordKnownFilePreimage,
@@ -1894,5 +1895,146 @@ describe('turn change-set sidecar store', () => {
     );
     expect(detailRaw).not.toContain('SECRET=');
     expect(detailRaw).not.toContain('outside-new');
+  });
+
+  it('captures Codex exec file edits and git commits against the turn baseline without turn_diff', async () => {
+    await runGit(['init', '-q'], { cwd: workdir });
+    await runGit(['config', 'user.email', 'test@cindy.app'], { cwd: workdir });
+    await runGit(['config', 'user.name', 'Cindy Test'], { cwd: workdir });
+    await fs.writeFile(path.join(workdir, 'tracked.ts'), 'export const a = 1;\n', 'utf8');
+    await fs.writeFile(path.join(workdir, '.env'), 'SECRET=old\n', 'utf8');
+    await runGit(['add', 'tracked.ts'], { cwd: workdir });
+    await runGit(['commit', '-q', '-m', 'init'], { cwd: workdir });
+
+    await beginTurnChangeSet({
+      sessionId: 'session-1',
+      anchorClientId: 'user-2',
+      provider: 'codex',
+      cwd: workdir,
+    });
+    noteCodexCommandTurnChange('session-1', {
+      type: 'tool_use',
+      source: 'codex',
+      data: { toolName: 'exec', input: { command: 'update files and commit' } },
+    });
+    await fs.writeFile(path.join(workdir, 'tracked.ts'), 'export const a = 2;\n', 'utf8');
+    await fs.writeFile(path.join(workdir, 'created.ts'), 'export const b = 1;\n', 'utf8');
+    await fs.writeFile(path.join(workdir, '.env'), 'SECRET=new\n', 'utf8');
+    await runGit(['add', 'tracked.ts', 'created.ts'], { cwd: workdir });
+    await runGit(['commit', '-q', '-m', 'codex commit'], { cwd: workdir });
+
+    await finalizeTurnChangeSet('session-1', 'codex-turn-exec', 'complete');
+    const [summary] = await listTurnChangeSets('session-1');
+    expect(summary).toMatchObject({
+      anchorClientId: 'user-2',
+      provider: 'codex',
+      state: 'partial',
+      isReversible: false,
+      fileCount: 2,
+      incompleteReasons: ['sensitive-file'],
+    });
+    expect(summary!.files.map((file) => `${file.path}:${file.status}`).sort()).toEqual([
+      'created.ts:added',
+      'tracked.ts:modified',
+    ]);
+  });
+
+  it('preserves reversible native turn_diff when Codex only runs read-only exec commands', async () => {
+    await runGit(['init', '-q'], { cwd: workdir });
+    await runGit(['config', 'user.email', 'test@cindy.app'], { cwd: workdir });
+    await runGit(['config', 'user.name', 'Cindy Test'], { cwd: workdir });
+    await fs.writeFile(path.join(workdir, 'a.ts'), 'old\n', 'utf8');
+    await runGit(['add', 'a.ts'], { cwd: workdir });
+    await runGit(['commit', '-q', '-m', 'init'], { cwd: workdir });
+
+    await beginTurnChangeSet({
+      sessionId: 'session-1',
+      anchorClientId: 'user-1',
+      provider: 'codex',
+      cwd: workdir,
+    });
+    await fs.writeFile(path.join(workdir, 'a.ts'), 'new\n', 'utf8');
+    noteTurnDiffEvent('session-1', {
+      type: 'turn_diff',
+      source: 'codex',
+      data: {
+        turnId: 'turn-readonly-exec',
+        cwd: workdir,
+        diff: [
+          'diff --git a/a.ts b/a.ts',
+          '--- a/a.ts',
+          '+++ b/a.ts',
+          '@@ -1 +1 @@',
+          '-old',
+          '+new',
+          '',
+        ].join('\n'),
+      },
+    });
+    noteCodexCommandTurnChange('session-1', {
+      type: 'tool_use',
+      source: 'codex',
+      data: { toolName: 'exec', input: { command: 'pnpm test' } },
+    });
+    await finalizeTurnChangeSet('session-1', 'turn-readonly-exec', 'complete');
+
+    const [summary] = await listTurnChangeSets('session-1');
+    expect(summary).toMatchObject({
+      provider: 'codex',
+      state: 'complete',
+      isReversible: true,
+      fileCount: 1,
+    });
+  });
+
+  it('merges native turn_diff with extra Codex exec edits when both modify the workspace', async () => {
+    await runGit(['init', '-q'], { cwd: workdir });
+    await runGit(['config', 'user.email', 'test@cindy.app'], { cwd: workdir });
+    await runGit(['config', 'user.name', 'Cindy Test'], { cwd: workdir });
+    await fs.writeFile(path.join(workdir, 'a.ts'), 'old\n', 'utf8');
+    await fs.writeFile(path.join(workdir, 'b.ts'), 'b-old\n', 'utf8');
+    await runGit(['add', 'a.ts', 'b.ts'], { cwd: workdir });
+    await runGit(['commit', '-q', '-m', 'init'], { cwd: workdir });
+
+    await beginTurnChangeSet({
+      sessionId: 'session-1',
+      anchorClientId: 'user-1',
+      provider: 'codex',
+      cwd: workdir,
+    });
+    await fs.writeFile(path.join(workdir, 'a.ts'), 'new\n', 'utf8');
+    noteTurnDiffEvent('session-1', {
+      type: 'turn_diff',
+      source: 'codex',
+      data: {
+        turnId: 'turn-mixed',
+        cwd: workdir,
+        diff: [
+          'diff --git a/a.ts b/a.ts',
+          '--- a/a.ts',
+          '+++ b/a.ts',
+          '@@ -1 +1 @@',
+          '-old',
+          '+new',
+          '',
+        ].join('\n'),
+      },
+    });
+    noteCodexCommandTurnChange('session-1', {
+      type: 'tool_use',
+      source: 'codex',
+      data: { toolName: 'exec', input: { command: 'edit b.ts' } },
+    });
+    await fs.writeFile(path.join(workdir, 'b.ts'), 'b-new\n', 'utf8');
+    await finalizeTurnChangeSet('session-1', 'turn-mixed', 'complete');
+
+    const [summary] = await listTurnChangeSets('session-1');
+    expect(summary).toMatchObject({
+      provider: 'codex',
+      state: 'complete',
+      isReversible: false,
+      fileCount: 2,
+    });
+    expect(summary!.files.map((file) => file.path).sort()).toEqual(['a.ts', 'b.ts']);
   });
 });

@@ -345,4 +345,28 @@ describe('TurnChangesCard file actions', () => {
     ));
     expect(screen.getByRole('button', { name: 'chat.turnChanges.undoAria' })).toBeTruthy();
   });
+
+  it('forwards all aggregated reviewChangeSetIds when reviewing or clicking a file row', () => {
+    render(
+      <TurnChangesCard
+        sessionId="session-1"
+        changeSet={CHANGE_SET}
+        reviewChangeSetIds={['change-acp', 'change-1']}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'chat.turnChanges.review' }));
+    expect(mocks.openTurnReview).toHaveBeenCalledWith(
+      'session-1',
+      ['change-acp', 'change-1'],
+      { selectedDiffId: null, hostSessionId: null },
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /src\/test\.ts/ }));
+    expect(mocks.openTurnReview).toHaveBeenLastCalledWith(
+      'session-1',
+      ['change-acp', 'change-1'],
+      { selectedDiffId: 'file-1', hostSessionId: null },
+    );
+  });
 });

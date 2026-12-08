@@ -21,6 +21,7 @@ import {
   markAssistantTurnCompleted,
   markAssistantTurnFailed,
   clearCodexPlanRowsForSession,
+  persistAcpPlanOnDone,
   persistCodexPlanOnDone,
   persistCodexPlanOnTerminalError,
   preserveTurnPersistStateForBackground,
@@ -501,11 +502,12 @@ export function finishSessionTerminalEvent(
     // 兜底退场。在这里补失败印记——只盖 turn 存活标记,不动步骤状态。
     if (
       !isContinuationBoundary &&
-      event.source === 'codex' &&
+      (event.source === 'codex' || session.agentKind === 'acp') &&
       event.type !== 'done' &&
       isTerminalTurnErrorEvent(event)
     ) {
       const errorTurnId =
+        event.source === 'codex' &&
         typeof (event.data as { raw?: { id?: unknown } } | null | undefined)?.raw?.id === 'string'
           ? ((event.data as { raw?: { id?: unknown } }).raw!.id as string)
           : null;
@@ -521,6 +523,14 @@ export function finishSessionTerminalEvent(
         event.data as
           { plan?: unknown; raw?: { id?: unknown; status?: unknown } } | null | undefined,
       );
+    } else if (!isContinuationBoundary && session.agentKind === 'acp' && event.type === 'done') {
+      const acpDoneData = event.data as { cancelled?: unknown } | null | undefined;
+      const isSuccessfulAcpDone =
+        !isPairedFailedTurnDone &&
+        !isTerminalTurnErrorEvent(event) &&
+        acpDoneData?.cancelled !== true &&
+        isSuccessfulAssistantReplyDoneData(event.data);
+      persistAcpPlanOnDone(session.id, isSuccessfulAcpDone);
     }
     if (!isContinuationBoundary) {
       if (!prepared.buddyReceiptInput) deps.markTurnEndedAfterPersistDrain(session.id, event);

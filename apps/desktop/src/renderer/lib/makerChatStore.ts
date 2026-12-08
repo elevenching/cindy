@@ -99,6 +99,7 @@ import {
   isAgentPlanToolName,
   isSubagentParentToolUseId,
   markCodexPlanTurnFailed,
+  sealLatestOpenUpdatePlanOnDone,
 } from '@cindy/maker-shared/message-render';
 import {
   normalizeAgentTaskTerminalStatus,
@@ -7573,6 +7574,17 @@ export function handleStreamEvent(
         terminalData?.cancelled === true ||
         terminalData?.reason === 'turn_continuation_cancelled' ||
         terminalData?.reason === 'user_stop_unconfirmed_wake_tasks';
+      const doneStatus =
+        typeof (terminalData as { status?: unknown } | null | undefined)?.status === 'string'
+          ? (terminalData as { status: string }).status
+          : null;
+      const isSuccessfulAcpDone =
+        !terminalCancelled &&
+        finalized.error === null &&
+        (terminalData as { is_error?: unknown } | null | undefined)?.is_error !== true &&
+        doneStatus !== 'failed' &&
+        doneStatus !== 'cancelled' &&
+        doneStatus !== 'interrupted';
       const doneMessages =
         event.source === 'codex'
           ? applyCodexPlanSnapshotOnDone(
@@ -7583,7 +7595,12 @@ export function handleStreamEvent(
               Date.now(),
               terminalCancelled,
             ).messages
-          : cleanedMessages;
+          : event.source === undefined && state.agentKind !== 'codex'
+            ? sealLatestOpenUpdatePlanOnDone(cleanedMessages, {
+                isSuccessfulTerminal: isSuccessfulAcpDone,
+                terminalAtMs: Date.now(),
+              }).messages
+            : cleanedMessages;
 
       // Only a whole, plain-text task result is covered by reading its group copy.
       const accepted = incomingMeta?.replyToClientId;
@@ -7764,7 +7781,7 @@ export function handleStreamEvent(
       // (main 的 persistCodexPlanOnTerminalError 落库版本随行广播稍后到达),
       // 否则钉住面板会把全勾完的失败计划当旧数据兜底退场。
       const terminalErrorMessages =
-        event.source === 'codex'
+        event.source === 'codex' || event.source === undefined
           ? markCodexPlanTurnFailed(finalized.messages).messages
           : finalized.messages;
       return {

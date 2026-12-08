@@ -392,6 +392,10 @@ import { ThinkingCard } from './ThinkingCard';
 import { AgentActionsBlock } from './AgentActionsBlock';
 import { AgentTaskCard } from './AgentTaskCard';
 import { TurnChangesCard } from './TurnChangesCard';
+import {
+  aggregateTurnChangeSets,
+  collectTurnAnchorClientIds,
+} from './turnChangeAggregation';
 import { useBotGeneratedFileDeliveries } from '@/features/bots/useBotGeneratedFileDeliveries';
 import { GeneratedFilesCard, generatedFilesCheckKey } from './GeneratedFilesCard';
 import { WorkGroupBlock, type WorkGroupChild } from './WorkGroupBlock';
@@ -508,7 +512,7 @@ import { suppressScrollbarActivation } from '@/lib/scrollbarAutoHide';
 import { useAutomaticHistoryLoadBudget } from './useAutomaticHistoryLoadBudget';
 import { collectAssistantTurnUsageDetails } from '@/lib/userTurnUsage';
 import type { TurnUsageDetails } from '../../../shared/turnUsageDetails';
-import { hasReviewableTurnChanges, type TurnChangeSetSummary } from '../../../shared/turnChangeSet';
+import type { TurnChangeSetSummary } from '../../../shared/turnChangeSet';
 
 interface MessageStreamProps {
   pendingMessages?: readonly ChatMessage[];
@@ -2300,8 +2304,9 @@ export function buildRenderItems(
     if (hi <= lo) return;
     const anchorClientId = messages[lo]?.clientId;
     if (!anchorClientId) return;
-    const changeSets = (opts?.turnChangeSets ?? []).filter(
-      (changeSet) => changeSet.anchorClientId === anchorClientId,
+    const turnAnchorIds = collectTurnAnchorClientIds(messages, lo, hi);
+    const changeSets = (opts?.turnChangeSets ?? []).filter((changeSet) =>
+      turnAnchorIds.has(changeSet.anchorClientId),
     );
     const exactPaths = new Set<string>();
     const pathKey = (value: string): string => {
@@ -2317,14 +2322,13 @@ export function buildRenderItems(
       }
     }
     if (!opts?.botSessionId) {
-      for (const changeSet of changeSets) {
-        // Zero-file entries have nothing the user can inspect or act on. Keep their
-        // diagnostic sidecars in Main, but do not add a warning-only chat card.
-        if (!hasReviewableTurnChanges(changeSet)) continue;
+      const aggregated = aggregateTurnChangeSets(changeSets, anchorClientId);
+      if (aggregated) {
         items.push({
           type: 'turn_changes',
-          key: `turnchanges-${changeSet.id}`,
-          changeSet,
+          key: aggregated.key,
+          changeSet: aggregated.summary,
+          reviewChangeSetIds: aggregated.reviewChangeSetIds,
         });
       }
     }
@@ -7687,6 +7691,7 @@ export function MessageStream({
                           renderItemKey={item.key}
                           sessionId={sessionId}
                           changeSet={item.changeSet}
+                          reviewChangeSetIds={item.reviewChangeSetIds}
                         />
                       );
                     }

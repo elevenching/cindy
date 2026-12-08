@@ -82,6 +82,8 @@ type TurnChangesRenderItem = {
   type: 'turn_changes';
   key: string;
   changeSet: TurnChangeSetSummary;
+  /** All underlying turn change-set ids included in this card (multi-attempt / cross-engine resume). */
+  reviewChangeSetIds?: readonly string[];
 };
 type GeneratedFilesRenderItem = {
   type: 'generated_files';
