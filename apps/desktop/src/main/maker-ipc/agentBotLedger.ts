@@ -43,7 +43,9 @@ export function agentBotPublicationId(rootId: string, turnId: string, postKey: s
 }
 
 export async function readActivityTurnPosts(owner: Ledger, sessionId: string, rootId: string, turnId: string) {
-  const rows = await owner.db.select({ content: messages.content }).from(messages)
+  const rows = await owner.db.select({ content: messages.content,
+    messageKind: sql<string | null>`json_extract(${duplexMetaJson}, '$.buddyParallel.messageKind')`,
+  }).from(messages)
     .where(and(eq(messages.sessionId, sessionId), eq(messages.role, 'assistant'), isNull(messages.rewindAt),
       duplexSurface, sql`json_extract(${duplexMetaJson}, '$.buddyParallel.rootId') = ${rootId}
         and json_extract(${duplexMetaJson}, '$.buddyParallel.turnId') = ${turnId}

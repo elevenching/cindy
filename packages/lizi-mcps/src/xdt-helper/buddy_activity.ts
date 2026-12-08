@@ -13,7 +13,7 @@ const sessionId = z.string().trim().min(1).max(128);
 
 const commands = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('dispatch'), key: workKey, title: line.max(120),
-    kind: z.enum(['query', 'project']), message, project_path: filePath.optional(),
+    kind: z.enum(['query', 'project']).optional(), message, project_path: filePath.optional(),
     working_dir: filePath.optional(), previous_activity_id: id.optional(), workbench_url: z.string().max(1024).optional() }),
   z.strictObject({ action: z.literal('read'), activity_id: id.optional() }),
   z.strictObject({ action: z.literal('continue'), activity_id: id, expected_revision: revision, message }),
@@ -56,13 +56,13 @@ export function registerBuddyActivityTool(
     name: 'buddy_activity',
     category: 'handoff',
     description: [
-      '本机桌面伙伴活动。所属用户私聊有需要独立执行的工程工作，或需要并行处理的短查询 / 已注册项目只读调研时，使用此入口派发。普通闲聊照常回答。',
-      'dispatch 输入 key、title、kind=query|project、message，可选 project_path、working_dir、workbench_url。key 是当前用户请求内的稳定工作标识，对账必须原样复用。同次请求内不同工作使用不同 key。kind=query 用于只读查询/项目调研（可传已注册的 project_path 与合理 working_dir，直接在项目目录启动、不建隔离 worktree，且严禁传 workbench_url、不登记 Buildr）；kind=project 用于修改代码、构建、测试、修 bug 等工程工作（仅在获授权时沿用或关联现有 Buildr 任务）。Agent Bot 活动内派发时，query 与 project 均须传已注册项目的 project_path。',
-      '会话复用与新开尺子（严禁按轮次数量切分）：同一未完问题的持续排查与反复试错推翻、紧接上一轮的返修/补漏/复验/部署/发版/收尾、顺手补写刚改完代码的总结或架构文档，以及显式引用/补充指向原工作时优先继续复用原执行会话（普通伙伴在已交付后需单独回报项目工作用 dispatch 加 previous_activity_id 沿用原会话、目录和工作台；Agent Bot 活动内对同一项目的调研或工程工作优先用 read + continue 复用同一个执行会话）；进入目标明显独立的新阶段、需要并行推进、或原项目会话已跨越多个已完成阶段沉淀无关旧包袱时，用 dispatch（不传 previous_activity_id、使用新 key）新开干净执行会话。普通提问和进度查询仍使用现有消息入口。',
+      '本机桌面伙伴活动。所属用户私聊有需要独立执行的工程工作，或需要并行处理的短查询 / 已注册项目只读调研时，使用此入口派发；Agent Bot 活动内除轻量目标对齐、澄清与结果汇总外，需查询、调研或修改事项也统一由此下沉执行（保留已有活动与独立 Cindy Bot 职责）。普通闲聊照常回答。',
+      'dispatch 输入 key、title、message，独立 Cindy Bot 须传 kind=query|project，Agent Bot 活动内 kind 可省略（不再区分查询与工程执行类型），可选 project_path、working_dir、workbench_url。key 是当前用户请求内的稳定工作标识，对账必须原样复用。同次请求内不同工作使用不同 key。独立 Cindy Bot 中，kind=query 用于只读查询/项目调研（直接在项目目录启动、不建隔离 worktree，严禁传 workbench_url、不登记 Buildr），kind=project 用于修改代码、构建、测试等工程工作（仅在获授权时沿用或关联现有 Buildr 任务）。Agent Bot 活动内统一薄交接给独立执行会话：涉及已登记项目时传 project_path（按成熟 Cindy Bot 方式在项目目录运行，读写遵从本轮授权）；与已登记项目无关的查改事项省略 project_path（不得传 workbench_url）下沉无项目执行会话，保持活动非阻塞。',
+      '会话复用与新开尺子（严禁按轮次数量切分）：同一未完问题的持续排查与反复试错推翻、紧接上一轮的返修/补漏/复验/部署/发版/收尾、顺手补写刚改完代码的总结或架构文档、以及从项目调研转入修改或显式引用补充指向原工作时，优先继续复用原执行会话（普通伙伴在已交付后需单独回报项目工作用 dispatch 加 previous_activity_id 沿用原会话、目录和工作台；Agent Bot 活动内同一事项或同项目的查改优先用 read + continue 复用同一个执行会话）；进入目标明显独立的新阶段、需要并行推进、或原项目会话已跨越多个已完成阶段沉淀无关旧包袱时，用 dispatch（不传 previous_activity_id、使用新 key）新开干净执行会话。普通提问和进度查询仍使用现有消息入口。',
       'dispatchReceipt=accepted 表示本次输入已持久受理。duplicate 指向同一已受理活动，可用 read 对账。拒绝时返回原因。',
       'read 可传 activity_id 查确切工作；省略时伙伴读近期活动，执行会话读自己的活动。返回 revision 和准确执行会话。',
-      '执行会话使用 report，输入 activity_id、expected_revision、phase、progress。常规工作 working，验证 verifying，验证失败后在同一会话返修用 retrying，无法继续用 failed；这些回报留在活动。确需用户处理时用原生提问或审批。项目回报可补上此前未附的 workbench_url（query 不可附）。工程工作通过复验后用 completed + conclusion + evidence；kind=query 不需要工程 verifying 阶段（项目调研可附具体 evidence），在 Agent Bot 活动中汇报 completed 后仍回到活动单元汇总复核，不绕过活动单元直接对外发布。重复 report 使用原参数；版本过旧先读回，不用新版 revision 重放旧进展。不要用 send_to_session 另回原始报告。',
-      '结果核对与交付：普通伙伴派发的项目结果由伙伴核对证据后用 publish + activity_id + expected_revision + conclusion 交付；Agent Bot 活动派发的 query 与 project 结果均由活动单元统一汇总并回复。当前私聊的所属用户消息直接追问交付时，设 delivery=current_reply，宿主把每项 conclusion 并入同一条最终答复。正常完成答复，保留对其他问题的回答；只有任务结论时可用简短引导语。后台复核通知省略 delivery，走独立发布。',
+      '执行会话使用 report，输入 activity_id、expected_revision、phase、progress。常规工作 working，验证 verifying，验证失败后在同一会话返修用 retrying，无法继续用 failed；这些回报留在活动。确需用户处理时用原生提问或审批。已登记项目的执行可补上此前未附的 workbench_url，独立 Cindy Bot 的 query 和 Agent Bot 无项目执行不得附带。独立 Cindy Bot 工程工作通过复验后用 completed + conclusion + evidence；kind=query 不需要工程 verifying 阶段（项目调研可附具体 evidence）。Agent Bot 活动中执行会话回报 completed（附 conclusion，工程或调研附具体 evidence）后通过检查点回到活动单元核验或继续，不绕过活动单元直接对外发布。重复 report 使用原参数；版本过旧先读回，不用新版 revision 重放旧进展。不要用 send_to_session 另回原始报告。',
+      '结果核对与交付：普通伙伴派发的项目结果由伙伴核对证据后用 publish + activity_id + expected_revision + conclusion 交付；Agent Bot 活动派发的结果也在活动单元收到执行检查点后，核对事实与证据再决定用 continue 追问返修或用 publish 向主对话交付一次核验后的结论，另需提问或提醒时用 post。当前私聊的所属用户消息直接追问交付时，设 delivery=current_reply，宿主把每项 conclusion 并入同一条最终答复。正常完成答复，保留对其他问题的回答；只有任务结论时可用简短引导语。后台复核通知省略 delivery，走独立发布。',
       'activity.publicationReceipt.state=pending_reply 表示宿主已登记、结论尚未送达。最终答复持久保存后，用 read + activity_id 可查到 delivered 与对应的消息 clientId。',
       '获授权的伙伴可用 continue + activity_id + expected_revision + message 回原执行会话。派发后让用户继续对话，不等待执行会话完成。宿主发现原任务遗漏回报时，可先核对原任务或工作台的可定位证据，然后给 publish 补上 evidence。证据不足时仅补取证据或说明待办与接手人，不重跑业务。接收派发回执只表示已排入执行。',
       'Agent Bot 活动收尾专属底座动作（仅限活动单元操作本活动资源）：先用 inspect_closeout 盘点关联执行会话、工作树及暂存目录；对明确可安全回收的执行会话调用 archive_execution（传 session_id/session_ids 或省略作用于全部可收执行会话），对活动自身或执行会话调用 recycle_temporary 清理可丢弃暂存（保留成品与外部目录）；全部干净无阻塞后调用 commit_closeout 登记「本轮收尾汇报送达主对话后原子归档本活动」再输出最终收尾汇报。遇执行运行中、工作树有未提交改动或分支未合入源分支等高风险项严禁擅自强删强合，也不要调 commit_closeout，停下向用户说明现状与原因等拍板；仅当用户明确批准保留原工作树继续归档时传 preserve_dirty_worktree=true。',

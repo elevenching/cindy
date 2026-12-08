@@ -59,26 +59,17 @@ export function deriveActivityLifecycleStatus(input: {
 }
 
 const INITIAL_ACTIVITY_HEADER = [
-  'This is a persistent Agent Bot activity for one goal. Investigate with your normal approved tools.',
-  'Cindy publishes your final reply to the original private chat, so never forward answers there as a new input.',
+  'You coordinate a persistent Agent Bot activity. Keep the activity available for the owner and the other activities.',
+  'Cindy publishes your final reply to the original private chat. Use buddy_activity post for a separate question, progress update or coordination message.',
 ].join(' ');
 
-const PROJECT_SESSION_REUSE_POLICY = [
-  'Project task routing & session reuse policy:',
-  '1. Explicit pointer priority: When explicitPointer is "supplement" or "quote", strongly respect the owner’s continuity pointer and reuse the matching existing execution session unless the owner explicitly asks for a separate execution session or the goal clearly starts an independent new phase.',
-  '2. Never split by turn count: Do NOT start a fresh execution session merely because of turn or round count; keep the existing execution session while iteratively troubleshooting, retrying, or refuting hypotheses on the same unfinished problem.',
-  '3. Continue an existing bound execution session (call buddy_activity read, then continue) when handling:',
-  '   - Follow-up read-only research on the same registered project within this activity (reuse the existing bound kind="query" session for that project);',
-  '   - Ongoing investigation, debugging, or trial-and-error refinement on the same unfinished problem;',
-  '   - Immediate rework, gap fixes, re-verification, deployment, release, or wrap-up tied to the previous round;',
-  '   - Writing summary or architecture documentation for code just changed in that project task;',
-  '   - Follow-up requirements for an actively running execution session on the same goal.',
-  '4. Dispatch a clean new execution session (call buddy_activity dispatch with a new key and registered project_path, without previous_activity_id) when:',
-  '   - Using kind="query" + project_path for read-only research on a registered project (code inspection, checking configs or implementations; runs directly in the project directory without a worktree or Buildr link);',
-  '   - Using kind="project" + project_path for engineering work (modifying code, building, testing, fixing bugs) when entering a clearly independent new stage (even within the same repository or feature area), when parallel independent execution is needed, or when the existing project session has spanned multiple completed stages and accumulated unrelated historical baggage.',
-  '5. Registered-project boundary vs. direct activity handling:',
-  '   - Whenever a request involves a registered project — including read-only research, inspecting code, or checking configuration or implementation — you MUST dispatch it to an execution session for that project: use kind="query" + project_path for read-only research (prefer buddy_activity read + continue to reuse the same query session for that project within this activity), and use kind="project" + project_path for engineering work (editing code, building, testing, bug fixes).',
-  '   - Handle directly inside this activity unit ONLY when the request does NOT involve a registered project: general Q&A and discussion unrelated to registered projects, progress summaries, cross-project coordination, and synthesizing execution session reports to make decisions (when verifying an execution report, you may spot-check a few files to corroborate evidence, but never use spot-checks as a substitute for dispatching registered-project research).',
+const EXECUTION_SESSION_POLICY = [
+  'Execution handoff and session reuse:',
+  '1. Delegate whenever the request needs research, inspection, testing or modification. Use buddy_activity dispatch with a stable key, title and a short assignment covering the goal, owner authorization, constraints and expected evidence.',
+  '2. Use project_path for a registered project. For work outside registered projects, omit project_path. Both use the same dispatch and continue actions. Omit kind. Leave any authorized workspace isolation and verification to the execution session under its project rules.',
+  '3. Explicit pointer priority: A supplement or quote points to the same work. Read the bound execution and continue it for follow-up investigation, approved changes, verification or repair. Never split by turn count. Dispatch with a new key for an independent goal or intentionally parallel work.',
+  '4. Keep the activity turn short. Handle clarification, simple answers and coordination here. After the execution accepts the handoff, reply and yield so the owner can keep talking. Do not wait or poll for it.',
+  '5. On an execution checkpoint, read the exact execution and corroborate its evidence. Publish the verified conclusion once or continue in the same session to obtain evidence or fix an authorized gap. If a receipt is missing, inspect existing evidence before taking action and do not repeat uncertain work.',
 ].join('\n');
 
 export const AGENT_BOT_BACKGROUND_BUDGET = 60_000;
@@ -163,7 +154,6 @@ export function buildAgentBotActivityTurnEnvelope(input: {
 }): string {
   const boundProjects = input.projects.map(project => ({
     id: project.id,
-    kind: project.kind ?? 'project',
     title: project.title,
     ...(project.projectName !== undefined ? { projectName: project.projectName } : {}),
     ...(project.projectPath !== undefined ? { projectPath: project.projectPath } : {}),
@@ -178,18 +168,10 @@ export function buildAgentBotActivityTurnEnvelope(input: {
   });
 
   const sections: string[] = [];
-  if (input.isInitialTurn) {
-    sections.push(INITIAL_ACTIVITY_HEADER);
-    sections.push(PROJECT_SESSION_REUSE_POLICY);
-    if (boundProjects.length > 0 || input.explicitPointer !== null) {
-      sections.push('Bound project tasks snapshot (non-quantitative): ' + snapshotJson);
-    }
-  } else if (boundProjects.length > 0 || input.explicitPointer !== null) {
-    sections.push(
-      'Bound project tasks & session reuse policy:\n'
-      + PROJECT_SESSION_REUSE_POLICY + '\n'
-      + 'Bound project tasks snapshot (non-quantitative): ' + snapshotJson,
-    );
+  if (input.isInitialTurn) sections.push(INITIAL_ACTIVITY_HEADER);
+  sections.push(EXECUTION_SESSION_POLICY);
+  if (boundProjects.length > 0 || input.explicitPointer !== null) {
+    sections.push('Bound execution sessions: ' + snapshotJson);
   }
 
   if (input.background) sections.push(renderBackground(input.background));
@@ -205,9 +187,9 @@ export function buildAgentBotActivityTurnEnvelope(input: {
 
 const ACTIVITY_CLOSEOUT_POLICY = [
   'Unified Activity Closeout & Archive Protocol (follow strictly):',
-  '1. Inventory first: Call buddy_activity with action="inspect_closeout" to inspect every bound execution session (type, phase, archive status, delivery visibility, worktree cleanliness, branch merge status into sourceBranch, running/queued occupancy) and host-registered temporary directories.',
+  '1. Inventory first: Call buddy_activity with action="inspect_closeout" to inspect every bound execution session (phase, archive status, delivery visibility, worktree cleanliness, branch merge status into sourceBranch, running/queued occupancy) and host-registered temporary directories.',
   '2. Reclaim only clearly safe resources:',
-  '   - You may archive completed, idle, cleanly delivered execution sessions (including query sessions, or project sessions whose worktree is clean and already merged into sourceBranch) via buddy_activity action="archive_execution" (pass session_id/session_ids, or omit to process all eligible safe executions).',
+  '   - You may archive completed, idle, cleanly delivered execution sessions whose worktrees, when present, are clean and already merged into sourceBranch via buddy_activity action="archive_execution" (pass session_id/session_ids, or omit to process all eligible safe executions).',
   '   - You may reclaim disposable host-registered temporary files via buddy_activity action="recycle_temporary" (optional session_id). Deliverables, delivery citations, and external/unregistered entries are automatically preserved.',
   '3. High-risk safety boundary — NEVER force-delete, merge, push, or discard unmerged/dirty code on your own:',
   '   - If any execution session is still running/queued/awaiting interaction, lacks verified delivery, has uncommitted worktree changes (dirty_files), or has unmerged local commits (unmerged_branch), DO NOT force removal or run git merge/push/reset, and DO NOT call commit_closeout while any such blocker is unresolved.',
@@ -229,7 +211,6 @@ export function buildAgentBotActivityCloseoutEnvelope(input: {
 }): string {
   const boundProjects = input.projects.map(project => ({
     id: project.id,
-    kind: project.kind ?? 'project',
     title: project.title,
     ...(project.projectName !== undefined ? { projectName: project.projectName } : {}),
     ...(project.projectPath !== undefined ? { projectPath: project.projectPath } : {}),
@@ -269,14 +250,6 @@ export function selectNewDuplexProjectInputIds(input: {
       goal.id === input.sourceId
       || (input.admittedInputIds.has(goal.id) && goal.state === 'running' && !input.claimedByProjects.has(goal.id)))
     .map(goal => goal.id);
-}
-
-export function isDuplexProjectReviewStillCurrent(input: {
-  reviewGoals: readonly { id: string; text: string }[];
-  currentGoals: readonly { id: string; text: string; state?: string }[];
-}): boolean {
-  const byId = new Map(input.currentGoals.map(goal => [goal.id, goal.text]));
-  return input.reviewGoals.every(goal => byId.get(goal.id) === goal.text);
 }
 
 export function classifyActivityLanePublish(input: {

@@ -26,8 +26,7 @@ export const DELIVERED = `b.id LIKE '${BUDDY_ACTIVITY_ROW_PREFIX}%' AND b.status
 export const BUDDY_ARCHIVE_ROW_SQL = `SELECT candidate.*, s.created_by_session AS createdBySession,
   b.parent_session_id AS parentSessionId, (${REPORT_TIME}) AS finishedReportAt,
   CASE WHEN json_valid(b.context_refs_json) THEN
-    json_extract(b.context_refs_json, '$.kind') = 'project'
-    AND json_type(b.context_refs_json, '$.duplex') = 'object' ELSE 0 END AS duplexProject,
+    json_type(b.context_refs_json, '$.duplex') = 'object' ELSE 0 END AS duplexProject,
   s.user_send_at AS userSendAt, s.cleared_at AS clearedAt, s.snoozed_until AS snoozedUntil,
   EXISTS(SELECT 1 FROM bot_session_links b WHERE b.session_id = s.id) AS botLinked,
   EXISTS(SELECT 1 FROM orca_teams o WHERE o.lead_session_id = s.id AND o.status = 'active') AS activeTeam,

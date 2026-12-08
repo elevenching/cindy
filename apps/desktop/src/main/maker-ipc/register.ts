@@ -113,13 +113,12 @@ import { FORWARDED_REQUEST_RECEIPT, verifiedOwnerRequestText, type AgentRequestR
 import { broadcastBotLinkedProjectsChanged } from './botLinkedProjectStore.js';
 import { onBotRemoteResourceChanged, scheduleBotRemoteResourceChangedForFollowedSession, scheduleBotRemoteResourceChangedForSession } from './botRemoteResourceInvalidation.js';
 import { onBotReadStateChanged } from './botReadStateStore.js';
-import { createBuddyActivityService, buddyActivityReturnRoute, publishBuddyFollowUpReceipt, listBuddyActivities, noteBuddyActivityInteraction, projectDisplayNameFromPath, resolveBuddyProjectDispatchPlan, resolveBuddyProjectWorktreeBase, type DuplexProjectReview } from './buddyActivity.js';
+import { createBuddyActivityService, buddyActivityReturnRoute, publishBuddyFollowUpReceipt, listBuddyActivities, noteBuddyActivityInteraction, projectDisplayNameFromPath, resolveBuddyProjectDispatchPlan, resolveBuddyProjectWorktreeBase } from './buddyActivity.js';
 import { archiveDeliveredBuddySession, createBuddyArchiveReconciler, recoverDeliveredBuddySessions } from './buddyActivityArchive.js';
 import type { BuddyActivityCallback } from '@cindy/mcps';
 import { buildBotProfilePrompt } from './botProfileRuntime.js';
 import { buildDeepLink } from '../../shared/deepLinkSchemes.js';
 import { createBuddyParallelExecution, type ParallelExecutionPorts } from './buddyParallelExecution.js';
-import { agentBotProjectReviewPrompt, readAgentBotProjectDecision } from './agentBotProjectReview.js';
 import {
   agentBotAttachmentBody, agentBotAttachmentIdentity, agentBotAttachmentSummary, prepareAgentBotSendFiles,
   readAgentBotInputBody, readAgentBotSendFiles,
@@ -146,7 +145,6 @@ import {
   buildAgentBotActivityCloseoutEnvelope,
   buildAgentBotActivityTurnEnvelope,
   deriveActivityLifecycleStatus,
-  isDuplexProjectReviewStillCurrent,
   projectPhaseToSummaryState,
   selectNewDuplexProjectInputIds,
   classifyActivityLanePublish,
@@ -4508,7 +4506,10 @@ function buddyActivityOwner() {
     ) => {
       const quoteRemainsVisible = async () => {
         const sourceIds = duplexSources?.inputIds ?? (replyToClientId ? [replyToClientId] : []);
-        if (duplexSources && !await readAgentBotActivityRoot(snapshot!.client.drizzle, sessionId, duplexSources.rootId)) return false;
+        if (duplexSources) {
+          const root = await readAgentBotActivityRoot(snapshot!.client.drizzle, sessionId, duplexSources.rootId);
+          if (!root || readAgentBotArchiveTime(root.agentMeta, duplexSources.rootId) !== null) return false;
+        }
         if (!sourceIds.length) return true;
         const sources = await snapshot!.client.drizzle.select({ meta: messages.agentMeta }).from(messages)
           .innerJoin(sessions, eq(messages.sessionId, sessions.id))
@@ -15467,12 +15468,37 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   };
   const internalActivityTurns = new Map<string, InternalActivityTurn>();
   let scheduleAgentBotEvent: (owner: BuddyOwner, event: AgentBotCoordinationEvent) => void = () => {};
-  let scheduleDuplexReview: (owner: BuddyOwner, id: string, revision: number) => void = () => {};
   const buddyReceiptPorts = (owner: ReturnType<typeof buddyActivityOwner>) => ({
     ...owner,
     closeout: buddyActivityCloseout(owner),
     deviceId: getSelfDeviceId(),
-    scheduleDuplexReview: (id: string, revision: number) => scheduleDuplexReview(owner, id, revision),
+    resolveDuplexLane: async (parent: string, rootId: string, pinnedLane?: string) => {
+      const profile = await readLocalBuddy(owner, parent).catch(() => undefined);
+      if (!profile?.duplex || isCompanionShadowed(profile.botId)) return;
+      const root = await readAgentBotActivityRoot(owner.db, parent, rootId);
+      owner.assertCurrent();
+      if (!root || readAgentBotArchiveTime(root.agentMeta, rootId) !== null) return;
+      if (pinnedLane) {
+        const [link] = await owner.db.select({ id: botSessionLinks.sessionId }).from(botSessionLinks)
+          .innerJoin(sessions, eq(sessions.id, botSessionLinks.sessionId))
+          .where(and(eq(botSessionLinks.sessionId, pinnedLane), eq(botSessionLinks.botId, profile.botId),
+            eq(botSessionLinks.role, 'thread'), eq(botSessionLinks.routeKey, agentBotActivityRouteKey(parent, rootId)),
+            isNull(botSessionLinks.archivedAt), eq(sessions.source, 'bot'), eq(sessions.status, 'active'),
+            isNull(sessions.remoteHostId), isNull(sessions.agentDeviceId))).limit(1);
+        owner.assertCurrent();
+        if (link && !isSessionSharedTaskActive(pinnedLane)) return link.id;
+        return;
+      }
+      const lane = await ensureBotDmThreadSession({ botId: profile.botId, rootSessionId: parent, rootClientId: rootId, activity: true });
+      owner.assertCurrent();
+      if (!lane.ok) return;
+      if (lane.created) owner.notify(profile.botId);
+      return lane.sessionId;
+    },
+    hasDuplexAttention: async (parent: string, rootId: string, turnId: string) => {
+      const posts = await readActivityTurnPosts(owner, parent, rootId, turnId);
+      return posts.some(post => post.messageKind === 'attention' || post.messageKind === 'question');
+    },
     scheduleDuplexSignal: (event: Omit<Extract<AgentBotCoordinationEvent, { origin: 'execution_signal' }>, 'origin'>) =>
       scheduleAgentBotEvent(owner, { ...event, origin: 'execution_signal' }),
     settleDuplexTargets: async (parent: string, rootId: string, inputIds: readonly string[]) => {
@@ -15586,13 +15612,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         && checkpoint?.delegationId === coordination.delegationId && checkpoint.runSequence === coordination.runSequence
         && checkpoint.senderSessionId === coordination.senderSessionId);
     },
-    send: async ({ sessionId, message, clientId, coordination }: Parameters<Parameters<typeof buddyActivities.onTerminal>[1]['send']>[0]) => {
+    send: async ({ sessionId, message, clientId, coordination, silent }: Parameters<Parameters<typeof buddyActivities.onTerminal>[1]['send']>[0]) => {
       owner.assertCurrent();
       if (!coordination || isSessionSharedTaskActive(sessionId) || isSessionSharedTaskActive(coordination.senderSessionId)) {
         return { ok: false as const, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'Local buddy activity coordination is required.' };
       }
       return sendToSessionInternal({
-        targetSessionId: sessionId, dispatcherSessionId: coordination.senderSessionId, clientId, message,
+        targetSessionId: sessionId, dispatcherSessionId: coordination.senderSessionId, clientId, message, silent,
         botTaskCoordination: coordination, persistedContent: UI_ACTION_TRIGGER_PREFIX + message,
         forceQueue: true, resumeWithStoredPermissionMode: true, inheritTargetPlanMode: true,
         autoReviewUserText: { kind: 'agent-request' }, assertDispatchCurrent: owner.assertCurrent,
@@ -15627,126 +15653,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return result;
     },
   });
-  const reviewJobs = new Set<string>();
-  let reviewQueue = Promise.resolve();
-  let reviewController = new AbortController();
-  onAppSessionInvalidated(() => {
-    reviewController.abort();
-    reviewController = new AbortController();
-    reviewJobs.clear();
-    reviewQueue = Promise.resolve();
-  });
-
-  const reviewDuplexProject = async (owner: BuddyOwner, review: DuplexProjectReview, signal: AbortSignal) => {
-    const profile = await readLocalBuddy(owner, review.parentSessionId);
-    const readExecution = async () => {
-      const [execution] = await owner.db.select({
-        remote: sessions.remoteHostId, device: sessions.agentDeviceId, clearedAt: sessions.clearedAt, status: sessions.status,
-      }).from(sessions).where(eq(sessions.id, review.childSessionId)).limit(1);
-      owner.assertCurrent();
-      return execution;
-    };
-    const execution = await readExecution();
-    owner.assertCurrent();
-    if (!profile.duplex || !execution || execution.remote || execution.device || isSessionSharedTaskActive(review.childSessionId)) return;
-    const meta = sql`case when json_valid(${messages.agentMeta}) then ${messages.agentMeta} end`;
-    const goals = (await visibleDuplexGoals(owner, review.parentSessionId, review.rootId))
-      .filter(goal => review.inputIds.includes(goal.id))
-      .map(({ id, text }) => ({ id, text }));
-    if (goals.length !== review.inputIds.length || goals.reduce((sum, goal) => sum + goal.text.length, 0) > 64_000) {
-      throw new Error('The current Agent Bot goals cannot be verified from their original messages.');
-    }
-    if (!goals.length && review.assignmentInputId) {
-      const [assignment] = await owner.db.select({ content: messages.content }).from(messages)
-        .where(and(eq(messages.sessionId, review.childSessionId), eq(messages.clientId, review.assignmentInputId),
-          eq(messages.role, 'user'), isNull(messages.rewindAt))).limit(1);
-      owner.assertCurrent();
-      if (!assignment) throw new Error('The execution assignment is unavailable.');
-      goals.push({ id: review.assignmentInputId, text: extractPlainText(assignment.content) });
-    }
-    const trace = review.evidenceAssignmentIds.length ? await owner.db.select({
-      id: messages.id, role: messages.role, content: messages.content, toolUseId: messages.toolUseId,
-    }).from(messages).where(and(eq(messages.sessionId, review.childSessionId), isNull(messages.rewindAt),
-      inArray(messages.role, ['assistant', 'tool_result', 'tool_use', 'error']),
-      inArray(sql<string>`json_extract(${meta}, '$.replyToClientId')`, review.evidenceAssignmentIds)))
-      .orderBy(desc(messages.createdAt), desc(messages.id)).limit(64) : [];
-    owner.assertCurrent();
-    const observedTools = new Set(trace.filter(row => row.role === 'tool_use' && row.toolUseId
-      && !row.content.includes('buddy_activity')).map(row => row.toolUseId));
-    const evidence = trace.reverse().filter(row => row.role !== 'tool_use'
-      && (row.role !== 'tool_result' || observedTools.has(row.toolUseId)))
-      .map(row => {
-        const text = extractPlainText(row.content) || (row.role === 'tool_result' ? row.content : '');
-        return { id: row.id, role: row.role, text: text.slice(0, 2000) };
-      });
-    const lane = await ensureBotDmThreadSession({ botId: profile.botId, rootSessionId: review.parentSessionId,
-      rootClientId: review.rootId, activity: true },
-      (id, subject, initialTitle) => { void refineCreatedTaskTitle(id, subject, { initialTitle }); });
-    if (!lane.ok) throw new Error(lane.message);
-    if (lane.created) owner.notify(profile.botId);
-    const assertReview = async () => {
-      signal.throwIfAborted();
-      const parent = await readLocalBuddy(owner, review.parentSessionId);
-      if (parent.botId !== profile.botId || parent.session.clearedAt !== profile.session.clearedAt
-        || !await buddyActivities.readDuplexReview(review.id, review.revision, buddyReceiptPorts(owner))) {
-        throw new Error('The project activity review is no longer current.');
-      }
-    };
-    const output = await runNativeActivityTurn({
-      owner, parent: review.parentSessionId, lane: lane.sessionId,
-      clientId: `agent-bot-activity-review:${review.id}:${review.revision}`,
-      message: agentBotProjectReviewPrompt(review, goals, evidence),
-      signal, assertCurrent: assertReview, provenance: { kind: 'agent-request' },
-    });
-    signal.throwIfAborted();
-    const latest = await readLocalBuddy(owner, review.parentSessionId);
-    if (latest.session.clearedAt !== profile.session.clearedAt || latest.botId !== profile.botId
-      || isSessionSharedTaskActive(review.childSessionId)) return;
-    const decision = readAgentBotProjectDecision(output, goals.map(goal => goal.id),
-      new Set(evidence.filter(item => item.role === 'tool_result' && item.text.trim()).map(item => item.id)),
-      { kind: review.kind });
-    await buddyActivities.settleDuplexReview(review, decision, buddyReceiptPorts(owner), async () => {
-        const child = await readExecution();
-        if (!child || child.remote || child.device || child.clearedAt !== execution.clearedAt
-          || child.status !== execution.status || isSessionSharedTaskActive(review.childSessionId)) return false;
-        const currentGoals = await visibleDuplexGoals(owner, review.parentSessionId, review.rootId);
-        return isDuplexProjectReviewStillCurrent({ reviewGoals: goals.filter(goal => review.inputIds.includes(goal.id)), currentGoals });
-      });
-  };
-  scheduleDuplexReview = (owner, id, revision) => {
-    const key = `${id}:${revision}`;
-    if (reviewJobs.has(key)) return;
-    reviewJobs.add(key);
-    const { signal } = reviewController;
-    reviewQueue = reviewQueue.then(async () => {
-      try {
-        signal.throwIfAborted();
-        const review = await buddyActivities.readDuplexReview(id, revision, buddyReceiptPorts(owner));
-        if (!review) return;
-        try {
-          await reviewDuplexProject(owner, review, signal);
-        } catch {
-          signal.throwIfAborted();
-          owner.assertCurrent();
-          const current = await buddyActivities.readDuplexReview(id, revision, buddyReceiptPorts(owner));
-          if (current) {
-            try {
-              await reviewDuplexProject(owner, current, signal);
-            } catch {
-              signal.throwIfAborted();
-              await buddyActivities.settleDuplexReview(current, { action: 'attention',
-                text: t('bots.activity.missingReceipt') }, buddyReceiptPorts(owner));
-            }
-          }
-        }
-      } catch {
-        if (!signal.aborted) log.warn('Agent Bot project review deferred');
-      } finally {
-        if (!signal.aborted) reviewJobs.delete(key);
-      }
-    });
-  };
-
   buddyReceiptTerminal = (session, receipt, outcome, outputId, persisted) => {
     if (session.agentDeviceId || session.remoteHostId || isSessionSharedTaskActive(session.id)
       || !getCurrentDbClientSnapshot() || isAppSessionBoundaryPending()) return;
@@ -15854,7 +15760,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     files?: AgentInputQueuedMessage['files'],
     rootId?: string,
   ) => {
-    const dispatchPlan = resolveBuddyProjectDispatchPlan(dispatch, isolatedWorktree);
+    const dispatchPlan = resolveBuddyProjectDispatchPlan(dispatch, rootId ? 'agent-activity' : isolatedWorktree ? 'parallel' : 'buddy');
     const project = await resolveSessionProject({ callerSessionId: id,
       projectDir: dispatchPlan.projectDir,
       workingDir: dispatch.working_dir,
@@ -16195,7 +16101,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const prefix = 'agent-bot-activity-input:';
     const nativeInput = active?.retrySourceClientId ?? active?.clientId;
     const event = nativeInput ? internalActivityTurns.get(JSON.stringify([id, nativeInput])) : undefined;
-    if (nativeInput && (nativeInput.startsWith(prefix) || event)) {
+    const checkpoint = nativeInput && isBuddyActivityCheckpoint(nativeInput) ? active?.botTaskCoordination : undefined;
+    if (nativeInput && (nativeInput.startsWith(prefix) || event || checkpoint)) {
       const [link] = await owner.db.select({ route: botSessionLinks.routeKey, botId: botSessionLinks.botId })
         .from(botSessionLinks).where(and(eq(botSessionLinks.sessionId, id), eq(botSessionLinks.role, 'thread'),
           isNull(botSessionLinks.archivedAt))).limit(1);
@@ -16205,8 +16112,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const goals = await visibleDuplexGoals(owner, route.rootSessionId, route.rootClientId);
       const source = goals.find(goal => prefix + goal.id === nativeInput || goal.startupContinuationId === nativeInput);
       assertCaller();
+      const checkpointReady = checkpoint && await readBuddyActivityCheckpoint(owner.db, id, nativeInput, checkpoint) === 'ready';
+      assertCaller();
       if (!parent.duplex || parent.botId !== link.botId
-        || (event ? event.parent !== route.rootSessionId || event.rootId !== route.rootClientId : !source)) {
+        || (event ? event.parent !== route.rootSessionId || event.rootId !== route.rootClientId : !source && !checkpointReady)) {
         return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'Activity input ownership changed.' };
       }
       const root = await readAgentBotActivityRoot(owner.db, route.rootSessionId, route.rootClientId);
@@ -16220,6 +16129,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         };
         if (command.action === 'silence') {
           if (event) { event.silent = true; return { ok: true }; }
+          if (checkpoint) return { ok: true };
           if (!source) return { ok: false, errorCode: 'NOT_FOUND', message: 'Activity input unavailable.' };
           const written = await updateAgentBotInput({ ...owner, assertCurrent: assertCaller }, route.rootSessionId,
             source.id, meta => patchAgentBotTarget(meta, route.rootClientId, { silent: true }));
@@ -16233,12 +16143,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         scheduleAgentBotEvent(owner, { origin: 'activity_post', parent: route.rootSessionId, rootId: route.rootClientId });
         return { ok: true };
       }
-      if (command.action !== 'read' && command.action !== 'continue' && command.action !== 'dispatch') {
-        return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'Only the bound project can report, and the activity publishes its final review.' };
+      if (command.action !== 'read' && command.action !== 'continue' && command.action !== 'dispatch' && command.action !== 'publish') {
+        return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'Only the bound execution can report.' };
       }
       const ownProjects = await buddyActivities.listDuplexProjects(route.rootSessionId, buddyReceiptPorts(owner), { rootId: route.rootClientId });
       assertCaller();
-      if (command.action === 'read') {
+      if (command.action === 'read' || command.action === 'publish') {
         if (!command.activity_id) {
           return { ok: true as const, activities: ownProjects.map(project => project.view) };
         }
@@ -16247,7 +16157,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         }
       }
       if (command.action === 'continue' || command.action === 'dispatch') {
-        if (event?.terminal || (event?.executionId && (command.action !== 'continue' || event.executionId !== command.activity_id))) {
+        if (event?.terminal || (checkpoint && (command.action !== 'continue'
+          || checkpoint.delegationId !== BUDDY_ACTIVITY_ROW_PREFIX + command.activity_id))
+          || (event?.executionId && (command.action !== 'continue' || event.executionId !== command.activity_id))) {
           return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'The event may only coordinate its existing execution.' };
         }
         const projectFiles = async (selectedGoals: typeof goals) => {
@@ -16275,7 +16187,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           const claimedByOtherProjects = new Set(
             ownProjects.filter(candidate => candidate.activityId !== project.activityId).flatMap(candidate => candidate.inputIds),
           );
-          const inputIds = event ? [] : selectNewDuplexProjectInputIds({
+          const inputIds = event || checkpoint ? [] : selectNewDuplexProjectInputIds({
             goals, sourceId: source?.id ?? nativeInput, admittedInputIds, claimedByProjects: claimedByOtherProjects,
           });
           const guidance = command.message.trim();
@@ -16286,8 +16198,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             : guidance || baseText;
           const result = await buddyActivities.appendDuplexGoals({
             id: project.activityId, parentSessionId: route.rootSessionId, childSessionId: project.sessionId,
-            rootId: route.rootClientId, inputIds, ...(event && { coordinationKey: nativeInput }),
-          }, forwardMessage, buddyReceiptPorts(owner), await projectFiles(selectedGoals));
+            rootId: route.rootClientId, inputIds, ...((event || checkpoint) && { coordinationKey: nativeInput }),
+          }, forwardMessage, buddyReceiptPorts(owner), await projectFiles(selectedGoals),
+          { expectedRevision: command.expected_revision, checkpoint });
           return result ? { ok: true as const } : { ok: false, errorCode: 'DELIVERY_UNCONFIRMED', message: 'The supplement is not confirmed.' };
         }
         if (command.previous_activity_id) {
@@ -16297,13 +16210,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             message: 'Use continue to reuse an existing bound project task in an Agent Bot activity, or omit previous_activity_id to start a clean new project task.',
           };
         }
-        if ((command.kind !== 'project' && command.kind !== 'query')
-          || !command.project_path
-          || !await registeredTaskProject(command.project_path)) {
-          return { ok: false, errorCode: 'INVALID_ARGS', message: 'Use a registered project for an Agent Bot activity.' };
+        if (command.project_path && !await registeredTaskProject(command.project_path)) {
+          return { ok: false, errorCode: 'INVALID_ARGS', message: 'Use a registered project path or omit it for non-project work.' };
         }
         const claimedByProjects = new Set(ownProjects.flatMap(candidate => candidate.inputIds));
-        const inputIds = event ? [] : selectNewDuplexProjectInputIds({
+        const inputIds = event || checkpoint ? [] : selectNewDuplexProjectInputIds({
           goals, sourceId: source?.id ?? nativeInput, admittedInputIds, claimedByProjects,
         });
         assertCaller();
@@ -16312,7 +16223,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           requestId: source?.primaryRootId === route.rootClientId && source
             ? source.id : JSON.stringify([source?.id ?? nativeInput, route.rootClientId]),
           parallelReplyToClientId: inputIds[0] ?? source?.id,
-          duplex: { rootId: route.rootClientId, inputIds },
+          duplex: { rootId: route.rootClientId, inputIds, laneSessionId: id },
         }, command, {
           ...buddyReceiptPorts(owner), assertCurrent: assertCaller, assertOwnerCurrent: owner.assertCurrent,
           dispatch: async (dispatch, executionId, assignment, bind) => {
@@ -16321,15 +16232,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               source ? { clientId: source.id, authoredText: source.ownerText } : null, async () => [], true, true);
             assertCaller();
             return dispatchBuddyProject(owner, route.rootSessionId, assertCaller, request, dispatch, executionId, bind,
-              dispatch.kind === 'project',
+              false,
               await projectFiles(goals.filter(goal => inputIds.includes(goal.id))), route.rootClientId);
           },
           dispatchWasAccepted: executionId => buddyDispatchWasAccepted(executionId, assertCaller),
         });
       }
       return buddyActivities.run({
-        sessionId: route.rootSessionId, requestId: route.rootClientId, parallelReplyToClientId: route.rootClientId,
-        duplex: { rootId: route.rootClientId, inputIds: source ? [source.id] : [] },
+        sessionId: route.rootSessionId, requestId: source?.id, coordination: checkpoint,
+        duplex: { rootId: route.rootClientId, inputIds: source ? [source.id] : [], laneSessionId: id },
       }, command, {
         ...buddyReceiptPorts(owner), assertCurrent: assertCaller, assertOwnerCurrent: owner.assertCurrent,
         dispatch: async () => {
@@ -16661,6 +16572,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
 
   const coordinationJobs = new Map<string, { dirty: boolean }>();
+  let coordinationController = new AbortController();
+  onAppSessionInvalidated(() => {
+    coordinationController.abort();
+    coordinationController = new AbortController();
+    coordinationJobs.clear();
+  });
 
   const runAgentBotEventTurn = async (owner: BuddyOwner, event: InternalActivityTurn, turnId: string, message: string,
     signal: AbortSignal) => {
@@ -16807,7 +16724,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   };
 
   scheduleAgentBotEvent = (owner, event) => {
-    const { signal } = reviewController;
+    const { signal } = coordinationController;
     void (async () => {
       const source = await readAgentBotActivityRoot(owner.db, event.parent, event.rootId);
       if (!source || signal.aborted) return;
@@ -16824,7 +16741,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           await coordinateAgentBotEvent(owner, event, signal);
         } while (job.dirty && !signal.aborted);
       } finally {
-        coordinationJobs.delete(key);
+        if (coordinationJobs.get(key) === job) coordinationJobs.delete(key);
       }
     })().catch(() => {
       if (!signal.aborted) log.warn('Agent Bot coordination turn deferred');

@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import {
   buildAgentBotActivityTurnEnvelope,
   deriveActivityLifecycleStatus,
-  isDuplexProjectReviewStillCurrent,
   projectPhaseToSummaryState,
   selectNewDuplexProjectInputIds,
   classifyActivityLanePublish,
@@ -48,12 +47,11 @@ describe('agentBotActivityPolicy', () => {
     });
     expect(initial).toContain('Explicit pointer priority');
     expect(initial).toContain('Never split by turn count');
-    expect(initial).toContain('Registered-project boundary vs. direct activity handling:');
-    expect(initial).toContain('kind="query" + project_path');
-    expect(initial).toContain('kind="project" + project_path');
-    expect(initial).toContain('never use spot-checks as a substitute for dispatching registered-project research');
+    expect(initial).toContain('Use project_path for a registered project. For work outside registered projects, omit project_path.');
+    expect(initial).toContain('reply and yield so the owner can keep talking');
+    expect(initial).toContain('On an execution checkpoint');
     expect(initial).toContain('Investigate retry logs');
-    expect(initial).not.toContain('Bound project tasks snapshot');
+    expect(initial).not.toContain('Bound execution sessions');
     expect(initial).not.toMatch(/turnCount|roundCount/i);
 
     const followUp = buildAgentBotActivityTurnEnvelope({
@@ -74,10 +72,10 @@ describe('agentBotActivityPolicy', () => {
       mergedReplyInstruction: 'Merged note',
       ownerText: 'Start an independent phase',
     });
-    expect(followUp).toContain('Bound project tasks & session reuse policy:');
+    expect(followUp).toContain('Execution handoff and session reuse:');
     expect(followUp).toContain('"explicitPointer":"quote"');
     expect(followUp).toContain('"id":"proj-1"');
-    expect(followUp).toContain('"kind":"query"');
+    expect(followUp).not.toContain('"kind"');
     expect(followUp).toContain('"projectName":"Cindy Repo"');
     expect(followUp).toContain('"projectPath":"/repo/cindy"');
     expect(followUp).toContain('Quoted background: {"id":"quote","text":"Prior conclusion"}');
@@ -98,8 +96,8 @@ describe('agentBotActivityPolicy', () => {
       }],
       ownerText: 'Continue',
     });
-    expect(compatFollowUp).toContain('"kind":"project"');
-    expect(compatFollowUp).not.toContain('projectPath');
+    expect(compatFollowUp).toContain('"id":"proj-legacy"');
+    expect(compatFollowUp).not.toContain('"projectPath"');
 
     const plainFollowUp = buildAgentBotActivityTurnEnvelope({
       isInitialTurn: false,
@@ -107,7 +105,7 @@ describe('agentBotActivityPolicy', () => {
       projects: [],
       ownerText: 'Clarify the wording',
     });
-    expect(plainFollowUp).toBe('Clarify the wording');
+    expect(plainFollowUp).toMatch(/Clarify the wording$/);
   });
 
   it('selects only current unclaimed running inputs for a newly dispatched project', () => {
@@ -123,33 +121,6 @@ describe('agentBotActivityPolicy', () => {
       claimedByProjects: new Set(['m1', 'm2']),
     });
     expect(selected).toEqual(['m3', 'm4']);
-  });
-
-  it('checks review currency without being blocked by prior completed or sibling project inputs', () => {
-    expect(isDuplexProjectReviewStillCurrent({
-      reviewGoals: [{ id: 'm2', text: 'New stage' }],
-      currentGoals: [
-        { id: 'm1', text: 'Done stage', state: 'completed' },
-        { id: 'm2', text: 'New stage', state: 'running' },
-      ],
-    })).toBe(true);
-
-    expect(isDuplexProjectReviewStillCurrent({
-      reviewGoals: [{ id: 'm2', text: 'New stage' }],
-      currentGoals: [
-        { id: 'm1', text: 'Done stage', state: 'completed' },
-        { id: 'm2', text: 'New stage', state: 'running' },
-        { id: 'm3', text: 'Unclaimed supplement', state: 'running' },
-      ],
-    })).toBe(true);
-
-    expect(isDuplexProjectReviewStillCurrent({
-      reviewGoals: [{ id: 'm2', text: 'New stage' }],
-      currentGoals: [
-        { id: 'm1', text: 'Done stage', state: 'completed' },
-        { id: 'm2', text: 'Edited stage', state: 'running' },
-      ],
-    })).toBe(false);
   });
 
   it('publishes chat without closing a delegated goal and requires verification for delivery', () => {

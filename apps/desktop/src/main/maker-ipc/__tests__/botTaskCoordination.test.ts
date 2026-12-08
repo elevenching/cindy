@@ -18,11 +18,11 @@ beforeEach(() => {
   db.exec(`
     CREATE TABLE bot_delegations (id TEXT, child_session_id TEXT, requesting_bot_id TEXT, parent_session_id TEXT, run_sequence INTEGER, context_refs_json TEXT, accepted_at INTEGER, status TEXT, completion_delivered_at INTEGER);
     CREATE TABLE bot_profiles (id TEXT, canonical_session_id TEXT, status TEXT);
-    CREATE TABLE bot_session_links (bot_id TEXT, session_id TEXT, role TEXT, archived_at INTEGER);
+    CREATE TABLE bot_session_links (bot_id TEXT, session_id TEXT, role TEXT, archived_at INTEGER, route_key TEXT);
     CREATE TABLE sessions (id TEXT, status TEXT, source TEXT, remote_host_id TEXT, agent_device_id TEXT);
     INSERT INTO bot_delegations (id, child_session_id, requesting_bot_id, parent_session_id, run_sequence) VALUES ('delegation', 'child', 'bot', 'parent', 2);
     INSERT INTO bot_profiles VALUES ('bot', 'parent', 'active');
-    INSERT INTO bot_session_links VALUES ('bot', 'parent', 'canonical', NULL);
+    INSERT INTO bot_session_links VALUES ('bot', 'parent', 'canonical', NULL, NULL);
     INSERT INTO sessions (id, status) VALUES ('child', 'active');
   `);
 });

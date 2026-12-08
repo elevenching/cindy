@@ -3,6 +3,9 @@ import { alias } from 'drizzle-orm/sqlite-core';
 import { getDbClient } from '../localDb/client/current.js';
 import { botDelegations, botProfiles, botSessionLinks, sessions } from '../localDb/schema.js';
 import { BUDDY_ACTIVITY_CHECKPOINT_PREFIX, BUDDY_ACTIVITY_ROW_PREFIX } from '../../shared/buddyActivity.js';
+import { agentBotActivityRouteKey } from '../../shared/botDmThread.js';
+import { readAgentBotActivityRoot } from './agentBotLedger.js';
+import { readAgentBotArchiveTime } from './agentBotActivityInbox.js';
 import type { BotTaskCoordination } from '../../shared/botTaskCoordination.js';
 
 export async function readBotTaskCoordination(
@@ -64,6 +67,7 @@ export async function readBuddyActivityCheckpoint(
     canonicalSessionId: botProfiles.canonicalSessionId,
     botStatus: botProfiles.status,
     recipientRole: botSessionLinks.role,
+    recipientRoute: botSessionLinks.routeKey,
     recipientArchivedAt: botSessionLinks.archivedAt,
     recipientSource: recipient.source,
     recipientStatus: recipient.status,
@@ -86,8 +90,8 @@ export async function readBuddyActivityCheckpoint(
     phase?: string;
     publication?: { sessionId?: string; sourceRevision?: number };
     currentReply?: { sessionId?: string; sourceRevision?: number };
-    checkpoint?: { sessionId?: string; settled?: boolean; routeBlocked?: boolean };
-    duplex?: { rootId?: string };
+    checkpoint?: { sessionId?: string; settled?: boolean; routeBlocked?: boolean; ready?: boolean };
+    duplex?: { rootId?: string; laneSessionId?: string };
     assignmentInputId?: string;
     assignmentSenderId?: string;
   };
@@ -102,16 +106,29 @@ export async function readBuddyActivityCheckpoint(
   const canDispatchPhase = (row.status === 'waiting' && context.phase === 'reviewing')
     || (row.status === 'failed' && context.phase === 'failed');
   const currentExecution = row.revision === receipt.runSequence && row.executionStatus === 'active' && canDispatchPhase;
-  if (currentExecution && originalRecipient === targetSessionId && (context.checkpoint?.routeBlocked
-    || (row.canonicalSessionId && row.canonicalSessionId !== targetSessionId))) return 'recipient-changed';
-
-  const canonical = row.canonicalSessionId === targetSessionId && row.botStatus === 'active'
-    && row.recipientRole === 'canonical' && row.recipientArchivedAt === null
+  const localRecipient = row.botStatus === 'active' && row.recipientArchivedAt === null
     && row.recipientSource === 'bot' && row.recipientStatus === 'active'
     && row.recipientRemoteHostId === null && row.recipientAgentDeviceId === null;
+  const canonical = localRecipient && row.canonicalSessionId === targetSessionId && row.recipientRole === 'canonical';
+  if (context.duplex?.rootId) {
+    const parent = row.parentSessionId;
+    if (canonical && parent === targetSessionId) return 'covered';
+    const pinnedLane = context.duplex.laneSessionId === targetSessionId;
+    const linkedLane = Boolean(parent && localRecipient && row.canonicalSessionId === parent
+      && row.recipientRole === 'thread' && row.recipientRoute === agentBotActivityRouteKey(parent, context.duplex.rootId));
+    if (!linkedLane) return pinnedLane && originalRecipient === targetSessionId && currentExecution ? 'recipient-changed' : undefined;
+    if (row.revision > receipt.runSequence) return 'covered';
+    const root = parent && await readAgentBotActivityRoot(db, parent, context.duplex.rootId);
+    if (!root || readAgentBotArchiveTime(root.agentMeta, context.duplex.rootId) !== null || context.checkpoint?.routeBlocked)
+      return 'recipient-changed';
+    if (context.checkpoint?.settled) return 'covered';
+    if (currentExecution && pinnedLane && originalRecipient === targetSessionId && context.checkpoint?.ready) return 'ready';
+    return;
+  }
+
+  if (currentExecution && originalRecipient === targetSessionId && (context.checkpoint?.routeBlocked
+    || (row.canonicalSessionId && row.canonicalSessionId !== targetSessionId))) return 'recipient-changed';
   if (!canonical) return;
-  if (context.duplex?.rootId && row.parentSessionId === targetSessionId
-    && originalRecipient === targetSessionId) return 'covered';
   if (row.status === 'completed' && row.deliveredAt !== null && context.phase === 'completed'
     && context.publication?.sessionId === targetSessionId
     && context.publication.sourceRevision === row.revision - 1

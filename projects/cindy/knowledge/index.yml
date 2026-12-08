@@ -64,13 +64,13 @@ sources:
     scope: { kind: service, id: desktop }
     path: src/main/maker-ipc/botWorkspaceRuntime.ts
   - id: duplex-project
-    title: 项目委派与回执
+    title: 执行会话派发与回执
     kind: code
     scope: { kind: service, id: desktop }
     path: src/main/maker-ipc/buddyActivity.ts
   - id: duplex-review
-    title: 项目独立核验
+    title: 原活动检查点校验
     kind: code
     scope: { kind: service, id: desktop }
-    path: src/main/maker-ipc/agentBotProjectReview.ts
+    path: src/main/maker-ipc/botTaskCoordination.ts
 relations: []
