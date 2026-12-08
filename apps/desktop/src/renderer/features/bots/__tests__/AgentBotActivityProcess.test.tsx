@@ -6,6 +6,8 @@ import type { TabKindBodyProps } from '@/features/right-sidebar/types';
 import type { AgentBotActivityItem } from '../../../../shared/agentBotActivities';
 import type { DmThreadTabState } from '../botGroupSidebarSession';
 import { AgentBotActivityProcess } from '../AgentBotActivityProcess';
+import { mergeAgentBotActivityMessages } from '../agentBotActivityMessages';
+import { BUDDY_ACTIVITY_CHECKPOINT_PREFIX } from '../../../../shared/buddyActivity';
 import { AgentBotActivityInputStatus, AgentBotActivityReplyLink } from '../AgentBotActivityWorkspace';
 import { BotChatQuoteProvider, useBotChatQuote, type BotChatQuoteValue } from '../botChatQuoteContext';
 import { BotChatReplyTarget } from '../BotChatQuoteViews';
@@ -101,6 +103,21 @@ afterEach(() => {
 });
 
 describe('AgentBotActivityProcess', () => {
+  it('keeps user decisions and activity plans visible while hiding checkpoint plans', () => {
+    const timestamp = '2026-12-08T00:00:00.000Z';
+    const checkpointId = BUDDY_ACTIVITY_CHECKPOINT_PREFIX + 'execution:3';
+    const plan = (id: string, replyToClientId: string): ChatMessage => ({
+      clientId: id, role: 'tool_use', content: '', createdAt: timestamp, toolName: 'update_plan', replyToClientId,
+    });
+    const decision: ChatMessage = {
+      clientId: 'decision', role: 'ask_user', content: '', createdAt: timestamp, replyToClientId: checkpointId,
+    };
+    expect(mergeAgentBotActivityMessages([], [
+      plan('checkpoint-plan', checkpointId), plan('old-plan', 'agent-bot-activity-review:execution:2'),
+      plan('owner-plan', 'agent-bot-activity-input:owner'), decision,
+    ]).map(message => message.clientId)).toEqual(['owner-plan', 'decision']);
+  });
+
   it('sends closeout for the exact activity behind a historical conversation without a lane', async () => {
     h.rows = [{ rootId: 'root-1', title: 'Historical calculation', sessionId: null, updatedAt: 20,
       state: 'completed', projects: [], canSupplement: true }];

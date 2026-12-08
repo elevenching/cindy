@@ -2901,8 +2901,9 @@ describe('schedule_create dedicatedSession atomic provisioning', () => {
     const grant = vi.fn(async () => undefined);
     const captureCindyGroupDeliveryOwner = vi.fn(() => grant);
     const groupUuid = '20000000-0000-4000-8000-000000000100';
+    const context = { sessionId: 'companion-dm-1', agentKind: 'claude-code', workingDir: '/repo' } as const;
     const h = await makeHarness({
-      context: { sessionId: 'companion-dm-1' },
+      context,
       captureCindyGroupDeliveryOwner,
       resolveCallerCompanionBotId: async () => 'bot-helper-1',
     });
@@ -2935,7 +2936,7 @@ describe('schedule_create dedicatedSession atomic provisioning', () => {
           },
         },
       });
-      expect(captureCindyGroupDeliveryOwner).toHaveBeenCalledWith({ sessionId: 'companion-dm-1' });
+      expect(captureCindyGroupDeliveryOwner).toHaveBeenCalledWith(context);
       expect(grant).toHaveBeenCalledTimes(1);
 
       const scheduleId = ((created.envelope as { ok: true; data: { id: string } }).data).id;
@@ -3000,7 +3001,7 @@ describe('schedule_create dedicatedSession atomic provisioning', () => {
       resolveCallerCompanionBotId: async () => 'my-bot',
       remote: { invoke, listDevices: async () => [] },
     };
-    const context = () => ({ sessionId: 'companion-dm' });
+    const context = (): LiziMcpSessionContext => ({ sessionId: 'companion-dm', agentKind: 'claude-code', workingDir: '/repo' });
     registerScheduleCreateTool(registry, deps, context);
     registerScheduleUpdateTool(registry, deps, context);
     const groupId = '20000000-0000-4000-8000-000000000100';
