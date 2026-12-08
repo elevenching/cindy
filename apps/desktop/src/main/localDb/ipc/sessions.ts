@@ -53,7 +53,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 
 import { ipcMain, app, BrowserWindow } from 'electron';
-import { eq, ne, and, desc, inArray, isNull, sql, type SQL } from 'drizzle-orm';
+import { eq, ne, and, desc, inArray, isNull, or, sql, type SQL } from 'drizzle-orm';
 
 import {
   clearPiSubagentDeletedTombstone,
@@ -1106,8 +1106,8 @@ let _onUserTitleWritten: UserTitleListener | null = null;
  *
  * 为什么条件写不够:`persistSessionTitleIfStillDraft` 靠 `WHERE title = 期望值` 实现
  * user rename wins,但用户把标题改成**与占位逐字相同**的串时这条件仍然成立,随后的
- * 智能标题会把他刚保存的名字覆盖掉(PR #510 review P1)。`sessions` 表没有「谁写的」
- * 这一列,所以由改名出口显式说一声,自动起名据此收手。
+ * 智能标题会把他刚保存的名字覆盖掉(PR #510 review P1)。改名通知取消进程内的起名工作，
+ * 条件写同时检查持久化的标题来源，覆盖通知尚未到达或进程重启的情况。
  */
 type StartupAutoResumeSummaryReader = () => Promise<{
   mode: 'resumed' | 'waiting-network' | 'disabled' | 'none';
@@ -1171,7 +1171,7 @@ export async function getOverwritableAutoTitle(
 ): Promise<OverwritableAutoTitleTarget | null> {
   const db = getDbClient().drizzle;
   const row = await selectSessionWithCount(db, id);
-  if (!row) return null;
+  if (!row || row.titleSource === 'user') return null;
   // 插件引擎任务只用辅助模型起名(null)，不把对话交给另一个引擎。
   const agentKind =
     row.agentKind === 'acp' ? null
@@ -1222,17 +1222,18 @@ export async function persistSessionTitleIfStillDraft(
   // 读一次真实标题再回答,避免调用方把"没写成"当成"已写入"(PR #510 review)。
   if (cleanTitle === expectedTitle) {
     const current = await selectSessionWithCount(db, sessionId);
-    return !!current && current.title === cleanTitle;
+    return !!current && current.titleSource !== 'user' && current.title === cleanTitle;
   }
 
   const setObj = sessionPatchToRow({ title: cleanTitle, titleSource: 'auto' }, { bumpUpdatedAt: false });
   await db
     .update(sessions)
     .set(setObj)
-    .where(and(eq(sessions.id, sessionId), eq(sessions.title, expectedTitle)));
+    .where(and(eq(sessions.id, sessionId), eq(sessions.title, expectedTitle),
+      or(isNull(sessions.titleSource), ne(sessions.titleSource, 'user'))));
 
   const row = await selectSessionWithCount(db, sessionId);
-  if (!row || row.title !== cleanTitle) return false;
+  if (!row || row.titleSource === 'user' || row.title !== cleanTitle) return false;
 
   const updated = sessionToCamel(row);
   notifyAgentIslandSessionPatch(updated.id, {

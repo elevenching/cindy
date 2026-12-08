@@ -20,6 +20,7 @@ import type { AgentInputSerializedFile } from '../../shared/agentInputQueue.js';
 import type { BotTaskCoordination } from '../../shared/botTaskCoordination.js';
 import { readBuddyActivityCheckpoint } from './botTaskCoordination.js';
 import { duplexMetaJson, duplexSurface } from './agentBotLedger.js';
+import { refineCreatedTaskTitle } from './createdTaskTitles.js';
 
 const activityRows = like(botDelegations.id, BUDDY_ACTIVITY_ROW_PREFIX + '%');
 
@@ -568,8 +569,16 @@ export function createBuddyActivityService() {
         dispatchReceipt: 'duplicate' as const,
         activity: toView(row, ports.pending),
       });
-      const accept = (row: Row) => move(row, { ...readContext(row), assignmentInputId: 'buddy-activity:dispatch:' + id },
-        'working', null, Date.now(), ports.assertOwnerCurrent);
+      const accept = async (row: Row) => {
+        const accepted = await move(row, { ...readContext(row), assignmentInputId: 'buddy-activity:dispatch:' + id },
+          'working', null, Date.now(), ports.assertOwnerCurrent);
+        const initialTitle = command.title.trim();
+        if (caller.duplex && initialTitle) {
+          // Start after the receipt commits, using the task body before host handoff instructions are appended.
+          void refineCreatedTaskTitle(id, command.message, { initialTitle, keepInitialTitle: true });
+        }
+        return accepted;
+      };
       const recoverAccepted = async (row: Row) => row.childSessionId === id && await ports.dispatchWasAccepted?.(id)
         ? accept(row) : null;
       const previousActivityId = command.previous_activity_id;

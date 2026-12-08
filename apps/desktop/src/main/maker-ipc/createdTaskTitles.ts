@@ -2,6 +2,7 @@
  * storage modules can use it without loading the maker runtime during their own startup. */
 export interface CreatedTaskTitle {
   initialTitle: string;
+  keepInitialTitle?: boolean;
   format?: (topic: string) => string;
   compose?: (topic: string) => Promise<string | null>;
 }

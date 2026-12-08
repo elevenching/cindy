@@ -5,16 +5,23 @@
  * 核心不变量:写入只在当前标题等于期望值时生效(user rename wins),且返回值必须
  * 如实反映"库里现在是不是目标标题"——不能凭期望值想当然报成功(PR #510 review)。
  */
+import { readFileSync } from 'node:fs';
 import Database from 'better-sqlite3';
 import os from 'node:os';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { messages, sessions } from '../../schema';
+import { tapWindowBroadcast } from '../../../device-link/broadcast-tap.js';
+import { readAgentBotActivityInbox } from '../../../maker-ipc/agentBotActivityInbox.js';
+import { createBuddyActivityService } from '../../../maker-ipc/buddyActivity.js';
+import { registerSessionAutoTitleHooks, __resetSessionAutoTitleStateForTest, refineCreatedTaskTitle } from '../../../maker-ipc/sessionAutoTitle.js';
 
 const h = vi.hoisted(() => ({
   db: null as ReturnType<typeof drizzle> | null,
   sqlite: null as InstanceType<typeof import('better-sqlite3')> | null,
+  owner: { userId: 'test-user' },
+  generateTitle: vi.fn<() => Promise<string | null>>(),
 }));
 
 vi.mock('electron', () => ({
@@ -29,7 +36,9 @@ vi.mock('../../../logger', () => ({
 vi.mock('../../client/current', () => ({
   getDbClient: () => ({ drizzle: h.db }),
   getCurrentDbClientUserId: () => 'test-user',
+  getCurrentDbClientSnapshot: () => h.owner,
 }));
+vi.mock('../../../maker-ipc/title.js', () => ({ generateMakerSessionTitle: h.generateTitle }));
 vi.mock('../../dialogueWorkspace', () => ({ ensureDialogueWorkspaceDir: vi.fn() }));
 vi.mock('../../../git-context/prRefsStore', () => ({
   recomputePrRefsForSession: vi.fn(async () => undefined),
@@ -61,8 +70,8 @@ const SESSION_ID = 's1';
 function createDb(initialTitle: string): void {
   const sqlite = new Database(':memory:');
   sqlite.exec(`
-    CREATE TABLE bot_session_links(session_id TEXT, bot_id TEXT, role TEXT, route_key TEXT);
-    CREATE TABLE bot_profiles(id TEXT, status TEXT, hidden_at INTEGER);
+    CREATE TABLE bot_session_links(session_id TEXT, bot_id TEXT, role TEXT, route_key TEXT, archived_at INTEGER);
+    CREATE TABLE bot_profiles(id TEXT PRIMARY KEY, status TEXT, hidden_at INTEGER, canonical_session_id TEXT);
     CREATE TABLE task_tags (
       id TEXT PRIMARY KEY NOT NULL,
       name TEXT NOT NULL,
@@ -195,6 +204,13 @@ describe('persistSessionTitleIfStillDraft — 条件写', () => {
     expect(currentTitle()).toBe('我自己起的名字');
   });
 
+  it('protects a persisted manual title even when its text equals the dispatch title', async () => {
+    h.sqlite!.prepare("UPDATE sessions SET title = ?, title_source = 'user' WHERE id = ?").run('派发短标题', SESSION_ID);
+    expect(await getOverwritableAutoTitle(SESSION_ID, '派发短标题')).toBeNull();
+    expect(await persistSessionTitleIfStillDraft(SESSION_ID, '智能标题', '派发短标题')).toBe(false);
+    expect(currentTitle()).toBe('派发短标题');
+  });
+
   it('用显式期望值覆盖上一次写的占位', async () => {
     await persistSessionTitleIfStillDraft(SESSION_ID, '帮我排查登录失败');
 
@@ -232,6 +248,95 @@ describe('persistSessionTitleIfStillDraft — 条件写', () => {
   it('写入前归一化:折叠空白并截断 40 字', async () => {
     await persistSessionTitleIfStillDraft(SESSION_ID, `  ${'排'.repeat(60)}  `);
     expect(currentTitle()).toBe('排'.repeat(40));
+  });
+});
+
+describe('Agent Bot execution titles after dispatch acceptance', () => {
+  beforeEach(() => {
+    createDb('Ordinary task');
+    vi.clearAllMocks();
+    __resetSessionAutoTitleStateForTest();
+    registerSessionAutoTitleHooks();
+    const migration = (file: string) => readFileSync(new URL('../../../../../drizzle/' + file, import.meta.url), 'utf8');
+    h.sqlite!.exec(migration('0103_bot_mode.sql').split('--> statement-breakpoint')[0]!);
+    h.sqlite!.exec(migration('0127_bot_group_task_posts.sql'));
+    h.sqlite!.exec(`
+      INSERT INTO sessions (id, title, source, created_at, updated_at) VALUES ('lead','Agent Bot','bot',1,1);
+      INSERT INTO bot_profiles (id, status, canonical_session_id) VALUES ('bot','active','lead');
+      INSERT INTO bot_session_links (session_id, bot_id, role) VALUES ('lead','bot','canonical');
+    `);
+    h.sqlite!.prepare(`INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at)
+      VALUES ('root','root','lead','user','{}',?,2)`).run(JSON.stringify({
+      buddyParallel: { rootId: 'root', state: 'running', surface: 'agent-duplex' },
+    }));
+  });
+
+  // Unit tier. Use the actual acceptance, auto-title, persistence, push and activity detail reads.
+  // Agent dispatch and the auxiliary model are controlled so we can observe the exact intermediate title.
+  it.each([
+    ['query', false, false],
+    ['project', false, false],
+    ['query', true, false],
+    ['project', false, true],
+  ] as const)('names a %s after receipt (recovered: %s, manual rename: %s)', async (kind, recovered, manualRename) => {
+    const service = createBuddyActivityService();
+    const shortTitle = '先显示派发标题'.repeat(8);
+    const taskBody = kind === 'query' ? '只读检查登录路由与错误提示' : '修复登录失败时的路由回退并验证';
+    const generated = '登录路由与错误提示';
+    const model = Promise.withResolvers<string>();
+    let executionId: string | undefined;
+    h.generateTitle.mockImplementationOnce(() => {
+      expect(h.sqlite!.prepare('SELECT accepted_at FROM bot_delegations WHERE child_session_id = ?').get(executionId))
+        .toEqual({ accepted_at: expect.any(Number) });
+      return model.promise;
+    });
+    const dispatch = vi.fn<Parameters<typeof service.run>[2]['dispatch']>(async (command, id, assignment, bind) => {
+      expect(h.generateTitle).not.toHaveBeenCalled();
+      expect(assignment).toContain('[Buddy activity ');
+      h.sqlite!.prepare(`INSERT INTO sessions (id, title, title_source, created_at, updated_at)
+        VALUES (?, ?, 'default', 1, 1)`).run(id, command.title);
+      executionId = id;
+      await bind(id);
+      return recovered ? { ok: false, errorCode: 'DELIVERY_UNCONFIRMED', message: 'Lost return' }
+        : { ok: true, targetSessionId: id };
+    });
+    const db = h.db as unknown as Parameters<typeof service.run>[2]['db'];
+    const ports: Parameters<typeof service.run>[2] = {
+      db, assertCurrent() {}, notify() {}, pending: () => false, dispatch,
+      dispatchWasAccepted: async id => recovered && id === executionId,
+      send: async () => { throw new Error('Unexpected continuation'); },
+      publish: async () => { throw new Error('Unexpected publication'); },
+    };
+    const caller = { sessionId: 'lead', requestId: 'root', duplex: { rootId: 'root', inputIds: ['root'] } };
+    const command = { action: 'dispatch', key: 'login', kind, title: shortTitle, message: taskBody, project_path: '/project' } as const;
+    const readTitle = async () => (await readAgentBotActivityInbox(db, {
+      sessionId: 'lead', rootId: 'root', transcript: {},
+    }, { botId: 'bot', clearedAt: null }, await service.listDuplexProjects('lead', ports, { rootId: 'root' }), ports.pending))[0]?.projects[0]?.title;
+    expect(await service.run(caller, command, ports)).toMatchObject({ dispatchReceipt: recovered ? 'duplicate' : 'accepted' });
+    await vi.waitFor(() => expect(h.generateTitle).toHaveBeenCalledExactlyOnceWith(taskBody, 'claude-code', executionId));
+    expect(await readTitle()).toBe(shortTitle);
+    expect(await service.run(caller, command, ports)).toMatchObject({ dispatchReceipt: 'duplicate' });
+    expect(dispatch).toHaveBeenCalledTimes(1);
+
+    if (manualRename) {
+      // Same text saved manually while the generator is in flight, even before the process-local rename notice.
+      h.sqlite!.prepare("UPDATE sessions SET title_source = 'user' WHERE id = ?").run(executionId);
+    }
+    model.resolve(generated);
+    if (manualRename) {
+      // Wait for the in-flight title job to leave the per-session queue before checking what it wrote.
+      await refineCreatedTaskTitle(executionId!, taskBody, { initialTitle: shortTitle, keepInitialTitle: true });
+      expect(await readTitle()).toBe(shortTitle);
+      expect(tapWindowBroadcast).not.toHaveBeenCalledWith('local-db:sessions:patched', {
+        sessionId: executionId, patch: { title: generated },
+      });
+    } else {
+      await vi.waitFor(async () => expect(await readTitle()).toBe(generated));
+      expect(tapWindowBroadcast).toHaveBeenCalledWith('local-db:sessions:patched', {
+        sessionId: executionId, patch: { title: generated },
+      });
+    }
+    expect(h.generateTitle).toHaveBeenCalledTimes(1);
   });
 });
 

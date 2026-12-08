@@ -132,7 +132,7 @@ export function createSessionAutoTitleCore(ports: SessionAutoTitleCorePorts) {
   }
 
   async function runUnsynchronized(
-    request: Omit<SessionAutoTitleRequest, 'agentKind'>,
+    request: Omit<SessionAutoTitleRequest, 'agentKind'> & { keepInitialTitle?: boolean },
     deps: SessionAutoTitleDeps,
     owner: TitleOwner,
   ): Promise<SessionAutoTitleResult> {
@@ -160,21 +160,25 @@ export function createSessionAutoTitleCore(ports: SessionAutoTitleCorePorts) {
       return { applied: false, done: true };
     }
 
-    const placeholder = normalizeAutoTitle(request.placeholderText?.trim() || seedText);
+    const placeholder = request.keepInitialTitle
+      ? target.title
+      : normalizeAutoTitle(request.placeholderText?.trim() || seedText);
     if (!placeholder) return { applied: false, done: false };
 
     if (request.isUserText === false && !target.isDefaultDraftTitle) {
       return { applied: false, done: false };
     }
 
-    let placeholderPersisted = false;
-    try {
-      placeholderPersisted = await deps.persistTitle(request.sessionId, placeholder, target.title);
-    } catch (err) {
-      log.warn('auto-title placeholder write failed (continuing)', {
-        sessionId: request.sessionId,
-        err: err instanceof Error ? err.message : String(err),
-      });
+    let placeholderPersisted = request.keepInitialTitle === true;
+    if (!placeholderPersisted) {
+      try {
+        placeholderPersisted = await deps.persistTitle(request.sessionId, placeholder, target.title);
+      } catch (err) {
+        log.warn('auto-title placeholder write failed (continuing)', {
+          sessionId: request.sessionId,
+          err: err instanceof Error ? err.message : String(err),
+        });
+      }
     }
 
     if (request.isUserText === false) {
@@ -249,13 +253,13 @@ export function createSessionAutoTitleCore(ports: SessionAutoTitleCorePorts) {
       return null;
     }
     awaitingTopicText.delete(sessionId);
-    const { initialTitle, format = normalizeAutoTitle, compose } = naming;
+    const { initialTitle, keepInitialTitle, format = normalizeAutoTitle, compose } = naming;
     let applied: string | null = null;
     const baseDeps = ports.getDefaultDeps();
     try {
       await enqueuePerSession(owner, sessionId, () =>
         runUnsynchronized(
-          { sessionId, text, placeholderText: format(text) },
+          { sessionId, text, placeholderText: format(text), keepInitialTitle },
           {
             resolveOverwritableTitle: async (id, attempted) => {
               if (!current()) return null;
