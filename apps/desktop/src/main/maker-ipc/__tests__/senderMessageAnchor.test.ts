@@ -149,6 +149,9 @@ describe('senderMessageAnchor', () => {
 
     setSessionSenderAnchorCandidateReader(() => ['u-hidden', 'missing-id']);
     await expect(readSessionSenderMessageAnchor(db, 's-1')).resolves.toBe('u-2');
+    await expect(readSessionSenderMessageAnchor(db, 's-1', {
+      explicitClientId: 'u-1', candidateClientIds: ['u-2'],
+    })).resolves.toBe('u-1');
 
     insertSession('s-assistant-only');
     insertMessage({

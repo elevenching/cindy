@@ -113,7 +113,7 @@ import { FORWARDED_REQUEST_RECEIPT, verifiedOwnerRequestText, type AgentRequestR
 import { broadcastBotLinkedProjectsChanged } from './botLinkedProjectStore.js';
 import { onBotRemoteResourceChanged, scheduleBotRemoteResourceChangedForFollowedSession, scheduleBotRemoteResourceChangedForSession } from './botRemoteResourceInvalidation.js';
 import { onBotReadStateChanged } from './botReadStateStore.js';
-import { createBuddyActivityService, buddyActivityReturnRoute, publishBuddyFollowUpReceipt, listBuddyActivities, noteBuddyActivityInteraction, projectDisplayNameFromPath, resolveBuddyProjectDispatchPlan, resolveBuddyProjectWorktreeBase } from './buddyActivity.js';
+import { createBuddyActivityService, isAgentBotExecutionAssignment, buddyActivityReturnRoute, publishBuddyFollowUpReceipt, listBuddyActivities, noteBuddyActivityInteraction, projectDisplayNameFromPath, resolveBuddyProjectDispatchPlan, resolveBuddyProjectWorktreeBase } from './buddyActivity.js';
 import { archiveDeliveredBuddySession, createBuddyArchiveReconciler, recoverDeliveredBuddySessions } from './buddyActivityArchive.js';
 import type { BuddyActivityCallback } from '@cindy/mcps';
 import { buildBotProfilePrompt } from './botProfileRuntime.js';
@@ -13703,7 +13703,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   async function readSenderIdentity(
     sessionId: string | undefined,
-    explicitMessageClientId?: string,
+    explicitMessageClientId?: string | null,
   ): Promise<{
     dispatcherSessionTitle?: string | null;
     dispatcherBot?: { id: string; name: string } | null;
@@ -13723,7 +13723,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           .leftJoin(botProfiles, eq(botProfiles.id, botSessionLinks.botId))
           .where(eq(sessions.id, sessionId))
           .limit(1),
-        readSessionSenderMessageAnchor(db, sessionId, {
+        explicitMessageClientId === null ? undefined : readSessionSenderMessageAnchor(db, sessionId, {
           explicitClientId: explicitMessageClientId,
           candidateClientIds: liveSenderAnchorCandidates(sessionId),
         }),
@@ -13772,6 +13772,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     contextFiles?: AgentInputQueuedMessage['contextFiles'];
     clientId?: string;
     dispatcherSessionId?: string;
+    dispatcherMessageClientId?: string | null;
     title?: string;
     useWorktree?: boolean;
     baseRef?: string;
@@ -13825,7 +13826,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     } = params;
     const queuedOrigin = sessionQueueOriginForDispatcher({
       dispatcherSessionId,
-      ...(await readSenderIdentity(origin ? undefined : dispatcherSessionId)),
+      ...(await readSenderIdentity(origin ? undefined : dispatcherSessionId, params.dispatcherMessageClientId)),
       message,
       explicitOrigin: origin,
       ...(params.pluginReply ? { pluginReply: params.pluginReply } : {}),
@@ -15537,8 +15538,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return (await readInputDeliveryReceipts(child, [clientId], { readOnly: true }))
         .some(receipt => receipt.state === 'pending' || receipt.state === 'accepted');
     },
-    sendDuplexContinuation: async ({ parentSessionId, childSessionId, rootId, clientId, message, files }: {
-      parentSessionId: string; childSessionId: string; rootId?: string; clientId: string; message: string; files?: AgentInputQueuedMessage['files'];
+    sendDuplexContinuation: async ({ parentSessionId, childSessionId, rootId, sourceClientId, clientId, message, files }: {
+      parentSessionId: string; childSessionId: string; rootId?: string; sourceClientId?: string; clientId: string; message: string; files?: AgentInputQueuedMessage['files'];
     }) => {
       const profile = await readLocalBuddy(owner, parentSessionId);
       const [child] = await owner.db.select({ remote: sessions.remoteHostId, device: sessions.agentDeviceId })
@@ -15550,7 +15551,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         return { ok: false as const, errorCode: 'PERMISSION_DENIED', message: 'The original local activity changed or is paused.' };
       }
       return sendToSessionInternal({
-        targetSessionId: childSessionId, dispatcherSessionId: parentSessionId, clientId, files,
+        targetSessionId: childSessionId, dispatcherSessionId: parentSessionId, dispatcherMessageClientId: sourceClientId ?? null, clientId, files,
         message: rootId ? await prepareAgentBotAssignment(owner, { parentSessionId, rootId, sessionId: childSessionId }, clientId, message) : message,
         forceQueue: true, resumeWithStoredPermissionMode: true, inheritTargetPlanMode: true,
         autoReviewUserText: { kind: 'delegated-continuation' }, reuseBuddyActivityExecution: true,
@@ -15759,8 +15760,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     bind: (sessionId: string) => Promise<void>,
     isolatedWorktree = false,
     files?: AgentInputQueuedMessage['files'],
-    rootId?: string,
+    activity?: { rootId: string; sourceClientId: string },
   ) => {
+    const rootId = activity?.rootId;
     const dispatchPlan = resolveBuddyProjectDispatchPlan(dispatch, rootId ? 'agent-activity' : isolatedWorktree ? 'parallel' : 'buddy');
     const project = await resolveSessionProject({ callerSessionId: id,
       projectDir: dispatchPlan.projectDir,
@@ -15790,7 +15792,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     }, clientId, request.message) : request.message;
     assertCaller();
     return sendToSessionInternal({
-      dispatcherSessionId: id, activitySessionId: executionId,
+      dispatcherSessionId: id, dispatcherMessageClientId: activity?.sourceClientId, activitySessionId: executionId,
       ...(baseRef ? { useWorktree: true, baseRef } : {}),
       ...dispatchRoute,
       title: dispatch.title, projectDir: project.projectDir,
@@ -16202,7 +16204,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             : guidance || baseText;
           const result = await buddyActivities.appendDuplexGoals({
             id: project.activityId, parentSessionId: route.rootSessionId, childSessionId: project.sessionId,
-            rootId: route.rootClientId, inputIds, ...((event || checkpoint) && { coordinationKey: nativeInput }),
+            rootId: route.rootClientId, inputIds, sourceClientId: source?.id, ...((event || checkpoint) && { coordinationKey: nativeInput }),
           }, forwardMessage, buddyReceiptPorts(owner), await projectFiles(selectedGoals),
           { expectedRevision: command.expected_revision, checkpoint });
           return result ? { ok: true as const } : { ok: false, errorCode: 'DELIVERY_UNCONFIRMED', message: 'The supplement is not confirmed.' };
@@ -16237,7 +16239,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             assertCaller();
             return dispatchBuddyProject(owner, route.rootSessionId, assertCaller, request, dispatch, executionId, bind,
               false,
-              await projectFiles(goals.filter(goal => inputIds.includes(goal.id))), route.rootClientId);
+              await projectFiles(goals.filter(goal => inputIds.includes(goal.id))),
+              { rootId: route.rootClientId, sourceClientId: source?.id ?? root.clientId });
           },
           dispatchWasAccepted: executionId => buddyDispatchWasAccepted(executionId, assertCaller),
         });
@@ -25294,6 +25297,38 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     prepareUnhealthySession: prepareUnhealthySessionForSend,
     readModelSilenceTimeout,
+    readAgentBotIdleTurn: async (sessionId, clientId, coordination) => {
+      const checkpoint = Boolean(coordination && isBuddyActivityCheckpoint(clientId));
+      const activityInput = clientId.startsWith('agent-bot-activity-input:');
+      const executionInput = clientId.startsWith('buddy-activity:dispatch:') || clientId.startsWith('buddy-activity:continue:');
+      if ((!checkpoint && !activityInput && !executionInput) || isSessionSharedTaskActive(sessionId)) return;
+      const live = maker.getSession(sessionId);
+      if (!live || live.remoteHostId || live.agentDeviceId) return;
+      const owner = buddyActivityOwner();
+      if (executionInput) {
+        const bound = await isAgentBotExecutionAssignment(owner.db, sessionId, clientId);
+        owner.assertCurrent();
+        return bound ? { timeoutMs: 90_000 } : undefined;
+      }
+      const [link] = await owner.db.select({ route: botSessionLinks.routeKey }).from(botSessionLinks)
+        .where(and(eq(botSessionLinks.sessionId, sessionId), eq(botSessionLinks.role, 'thread'),
+          isNull(botSessionLinks.archivedAt))).limit(1);
+      owner.assertCurrent();
+      if (!parseAgentBotActivityRouteKey(link?.route)) return;
+      return {
+        timeoutMs: 90_000,
+        ...(checkpoint && coordination && {
+          hasWaitingInput: () => inputCoordinator.hasQueuedItemWhere(sessionId,
+            item => item.clientId.startsWith('agent-bot-activity-input:') && item.clientId !== clientId),
+          suppressError: async () => {
+            owner.assertCurrent();
+            const state = await readBuddyActivityCheckpoint(owner.db, sessionId, clientId, coordination);
+            owner.assertCurrent();
+            return state === 'covered';
+          },
+        }),
+      };
+    },
     workdirDiagnostics: workdirLog,
     log,
   });

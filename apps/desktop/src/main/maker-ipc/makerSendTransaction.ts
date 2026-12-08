@@ -1,3 +1,4 @@
+import type { BotTaskCoordination } from '../../shared/botTaskCoordination.js';
 import { ACP_BYOK_MODEL_RELAY_REVOKED_REASON } from '@cindy/maker-shared/error-redaction';
 import { QUEUED_TURN_BATCH, QUEUED_TURN_BATCH_ATTEMPT, type QueuedTurnBatchAttempt } from './queuedTurnBatch.js';
 import { CodexAccountReadDeferred } from '../subscription-accounts/accountServiceError.js';
@@ -30,6 +31,7 @@ import {
   type MainOwnedSendContext,
   type SessionSendOptions,
   type Session,
+  type AgentBotIdleTurnPolicy,
   type SessionSendResult,
   type UserMessage,
 } from '@cindy/maker-core';
@@ -290,6 +292,7 @@ export interface MakerSendTransactionLog {
 
 export interface MakerSendTransactionDeps {
   readModelSilenceTimeout?(sessionId: string, hasImages: boolean): Promise<number>;
+  readAgentBotIdleTurn?(sessionId: string, clientId: string, coordination?: BotTaskCoordination): Promise<AgentBotIdleTurnPolicy | undefined>;
   readDispatchRoute?(session: MakerSendTransactionSession, scheduled: boolean): import('@cindy/maker-shared/message-source').MessageDispatchRoute | undefined;
   onUserProviderDispatch?(sessionId: string): void;
   onManualPiDispatch?(sessionId: string): void;
@@ -1851,6 +1854,9 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         const readSilenceTimeout = persistUserMessage && deps.readModelSilenceTimeout
           ? () => deps.readModelSilenceTimeout!(sessionId, hasImagesForFallback) : undefined;
         const modelSilenceTimeoutMs = await readSilenceTimeout?.().catch(() => 0);
+        const idleTurn = persistUserMessage?.clientId && await deps.readAgentBotIdleTurn?.(
+          sessionId, persistUserMessage.clientId, persistUserMessage.botTaskCoordination,
+        ).catch(() => undefined);
         const withInputPolicy = (dispatch: Parameters<typeof withImTurnPermissions>[1]) => {
           if (!so.feishuGuestScope) return withTelegramQuestionPolicy(so[TELEGRAM_QUESTION_ORIGIN], sess, dispatch);
           const imSession = getImMaker().getSession(sessionId);
@@ -1860,6 +1866,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         };
         const send = () => withInputPolicy(questionOptions => sess.send(outgoing as never, {
           ...questionOptions,
+          ...(idleTurn && { agentBotIdleTurn: idleTurn }),
           ...(modelSilenceTimeoutMs && readSilenceTimeout ? {
             modelSilenceTimeoutMs,
             canFailoverOnModelSilence: async () => (await readSilenceTimeout()) > 0,

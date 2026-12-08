@@ -19,7 +19,7 @@ import type { AgentBotActivityCloseout } from '../../../shared/agentBotActivitie
 import { withSendToSessionLock } from '../sendToSessionLock.js';
 import { agentBotActivityRouteKey } from '../../../shared/botDmThread.js';
 import { BUDDY_ACTIVITY_CHECKPOINT_PREFIX } from '../../../shared/buddyActivity.js';
-import { createBuddyActivityService, buddyActivityReturnRoute, publishBuddyFollowUpReceipt, listBuddyActivities, noteBuddyActivityInteraction, projectDisplayNameFromPath, resolveBuddyProjectDispatchPlan, resolveBuddyProjectWorktreeBase } from '../buddyActivity.js';
+import { createBuddyActivityService, isAgentBotExecutionAssignment, buddyActivityReturnRoute, publishBuddyFollowUpReceipt, listBuddyActivities, noteBuddyActivityInteraction, projectDisplayNameFromPath, resolveBuddyProjectDispatchPlan, resolveBuddyProjectWorktreeBase } from '../buddyActivity.js';
 import type { BuddyActivityCommand } from '@cindy/mcps';
 
 vi.mock('../../i18n.desktop.js', () => ({ t: (key: string) =>
@@ -693,14 +693,16 @@ it('supervises the newest complete Agent Bot goal in isolation, including after 
   const attachments = [{ id: 'report', name: 'report.pdf', category: 'pdf' as const,
     ext: '.pdf', path: '/fixture/report.pdf', size: 22, mimeType: 'application/pdf' }];
   const sentAttachments = vi.fn();
+  const sentSources = vi.fn();
   const publish = vi.fn(f.ports.publish);
   const ports = {
     ...f.ports,
     publish,
-    sendDuplexContinuation: async ({ childSessionId, clientId, message, files }: {
-      childSessionId: string; clientId: string; message: string; files?: AgentInputSerializedFile[];
+    sendDuplexContinuation: async ({ childSessionId, clientId, message, files, sourceClientId }: {
+      childSessionId: string; clientId: string; message: string; files?: AgentInputSerializedFile[]; sourceClientId?: string;
     }) => {
       sentAttachments(files);
+      sentSources(sourceClientId);
       expect(sends.has(clientId)).toBe(false);
       sends.set(clientId, message);
       return { ok: true as const, targetSessionId: childSessionId };
@@ -733,9 +735,13 @@ it('supervises the newest complete Agent Bot goal in isolation, including after 
   }, ports)).toMatchObject({ ok: false, errorCode: 'PERMISSION_DENIED' });
   expect(f.chat.size).toBe(0);
   expect(await f.service.appendDuplexGoals({
-    id: initial.id, parentSessionId: 'lead', childSessionId: initial.sessionId, rootId: 'A', inputIds: ['B', 'C'],
+    id: initial.id, parentSessionId: 'lead', childSessionId: initial.sessionId, rootId: 'A', inputIds: ['B', 'C'], sourceClientId: 'C',
   }, 'Also check B and C', ports, attachments)).toBe(true);
   expect(sentAttachments).toHaveBeenCalledExactlyOnceWith(attachments);
+  expect(sentSources).toHaveBeenCalledExactlyOnceWith('C');
+  const queuedAssignment = [...sends.keys()][0]!;
+  expect(await isAgentBotExecutionAssignment(db, initial.sessionId, queuedAssignment)).toBe(true);
+  expect(await isAgentBotExecutionAssignment(db, initial.sessionId, 'buddy-activity:continue:foreign:1')).toBe(false);
   expect(await reviewResult(f.service, f, 'A', initial.id, first.revision, 'Obsolete', ports)).toMatchObject({ ok: false });
   expect(await readBuddyActivityCheckpoint(db, 'lane-A', stale.clientId, stale.coordination)).toBe('covered');
   expect(sends.size).toBe(1);

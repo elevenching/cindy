@@ -247,7 +247,14 @@ function redactNestedStrings(value: unknown, onChange: () => void): unknown {
   return copy;
 }
 
+export interface AgentBotIdleTurnPolicy {
+  timeoutMs: number;
+  suppressError?: () => Promise<boolean>;
+  hasWaitingInput?: () => boolean;
+}
+
 export interface SessionSendOptions extends SendOptions {
+  agentBotIdleTurn?: AgentBotIdleTurnPolicy;
   resolveAutoReviewUserIntent?: () => Promise<AutoReviewUserIntent | undefined>;
   afterTurnReserved?: () => void | Promise<void>;
   beforeProviderStart?: () => void | Promise<void>;
@@ -501,10 +508,12 @@ export class Session {
   private readonly projectImportWaits = new Set<{ generation: number; deadline: number }>();
   private armedTurnStallMs = 0;
   private turnStallTimer: ReturnType<typeof setTimeout> | null = null;
+  private turnStallEpoch = 0;
   private turnStallDiagnosticState = 'idle';
   private turnStallLastDiagnosticAt = 0;
   private turnStallRemainingMs = 0;
   private turnStallSliceStartedAt = 0;
+  private agentBotIdleTurn: (AgentBotIdleTurnPolicy & { generation: number }) | undefined;
   private currentTurnModelSilenceMs = 0;
   private canFailoverOnModelSilence: SendOptions['canFailoverOnModelSilence'];
   private modelSilenceWatchdogEpoch = 0;
@@ -831,6 +840,7 @@ export class Session {
     allowRetirementContinuation: boolean,
   ): Promise<SessionSendResult> {
     const {
+      agentBotIdleTurn,
       afterTurnReserved,
       beforeProviderStart,
       modelSilenceTimeoutMs,
@@ -1047,12 +1057,13 @@ export class Session {
       turnDispatched = true;
       reservation.accepted = true;
       this.unacceptedSendGeneration = null;
-      this.armTurnStallWatchdog();
       if (this.turnGeneration === reservedTurnGeneration && this.hasUnsettledTurn()) {
+        this.agentBotIdleTurn = agentBotIdleTurn && { ...agentBotIdleTurn, generation: reservedTurnGeneration };
         this.currentTurnModelSilenceMs = requestedModelSilenceMs;
         this.canFailoverOnModelSilence = requestedModelSilenceMs ? canFailoverOnModelSilence : undefined;
         this.armModelSilenceWatchdog();
       }
+      this.armTurnStallWatchdog();
       return { accepted: true };
     } catch (e) {
       if (this.sendReservation === reservation) {
@@ -2888,6 +2899,7 @@ export class Session {
     if (isCurrentGeneration && isTerminal && !isLeftoverProductTerminal) {
       this.currentTurnOrigin = null;
       this.currentTurnAttemptToken = null;
+      this.agentBotIdleTurn = undefined;
       this.currentTurnModelSilenceMs = 0;
       this.canFailoverOnModelSilence = undefined;
       this.clearTurnStallWatchdog();
@@ -3000,6 +3012,7 @@ export class Session {
   }
 
   private clearTurnStallWatchdog(refresh = false): void {
+    this.turnStallEpoch += 1;
     if (this.turnStallTimer) {
       clearTimeout(this.turnStallTimer);
       this.turnStallTimer = null;
@@ -3175,7 +3188,8 @@ export class Session {
       return;
     }
     const now = Date.now();
-    this.armedTurnStallMs = this.turnStallMs;
+    const idlePolicy = this.agentBotIdleTurn?.generation === this.turnGeneration ? this.agentBotIdleTurn : undefined;
+    this.armedTurnStallMs = idlePolicy ? Math.min(this.turnStallMs, idlePolicy.timeoutMs) : this.turnStallMs;
     for (const wait of this.projectImportWaits) {
       if (wait.generation !== this.turnGeneration || wait.deadline <= now) this.projectImportWaits.delete(wait);
       else this.armedTurnStallMs = Math.max(this.armedTurnStallMs, wait.deadline - now);
@@ -3195,8 +3209,10 @@ export class Session {
   }
 
   private armTurnStallSlice(): void {
-    const slice = Math.min(this.turnStallRemainingMs, TURN_STALL_SLICE_MS);
+    const policy = this.agentBotIdleTurn?.generation === this.turnGeneration ? this.agentBotIdleTurn : undefined;
+    const slice = Math.min(this.turnStallRemainingMs, policy?.hasWaitingInput ? 5_000 : TURN_STALL_SLICE_MS);
     this.turnStallSliceStartedAt = Date.now();
+    const epoch = this.turnStallEpoch;
     this.turnStallTimer = setTimeout(() => {
       this.turnStallTimer = null;
       const elapsed = Date.now() - this.turnStallSliceStartedAt;
@@ -3209,11 +3225,14 @@ export class Session {
         return;
       }
       this.turnStallRemainingMs -= Math.max(0, elapsed);
-      if (this.turnStallRemainingMs > 0) {
+      const expired = this.turnStallRemainingMs <= 0;
+      if (policy && (expired || policy.hasWaitingInput?.())) {
+        void this.onAgentBotIdleTurn(policy, expired, epoch);
+      } else if (expired) {
+        this.onTurnStallTimeout();
+      } else {
         this.armTurnStallSlice();
-        return;
       }
-      this.onTurnStallTimeout();
     }, slice);
     (this.turnStallTimer as unknown as { unref?: () => void }).unref?.();
   }
@@ -3225,6 +3244,41 @@ export class Session {
       this.logger.warn('listBackgroundTasks threw while arming stall watchdog', { error: String(e) });
       return false;
     }
+  }
+
+  private async onAgentBotIdleTurn(policy: NonNullable<Session['agentBotIdleTurn']>, expired: boolean, epoch: number): Promise<void> {
+    if (this.isModelSilencePaused()) {
+      this.armTurnStallWatchdog();
+      return;
+    }
+    const background = await this.hasLiveBackgroundWork();
+    const quiet = !background && await policy.suppressError?.().catch(() => false);
+    if (this.turnStallEpoch !== epoch || this.agentBotIdleTurn !== policy || this.turnGeneration !== policy.generation
+      || this.status !== 'active' || this.closePromise || (!this.isTurnRunning() && !this.hasUnsettledTurn())) return;
+    if (background || this.isModelSilencePaused()) {
+      this.armTurnStallWatchdog();
+      return;
+    }
+    if (!expired && (!quiet || !policy.hasWaitingInput?.())) {
+      this.armTurnStallSlice();
+      return;
+    }
+    if (!quiet) {
+      this.fanOutEvent({
+        type: 'error',
+        data: {
+          message: 'This Agent Bot turn stopped after receiving no new output while idle. The accepted work was not repeated.',
+          isTerminal: true,
+          reason: 'agent_bot_turn_idle_timeout',
+        },
+        source: this.eventSource,
+      } as AgentEvent);
+    }
+    if (this.turnGeneration !== policy.generation) return;
+    this.scheduleAbortRecoveryCheck(STALL_ABORT_RECOVERY_GRACE_MS, 'stall-watchdog');
+    void this.abort().catch((error) => {
+      this.logger.warn('Agent Bot idle turn abort failed', { error: String(error) });
+    });
   }
 
   private onTurnStallTimeout(): void {

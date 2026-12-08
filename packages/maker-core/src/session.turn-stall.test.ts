@@ -1040,6 +1040,76 @@ describe('Session turn stall watchdog', () => {
   });
 });
 
+describe('Agent Bot idle turns', () => {
+  it.each([false, true])('terminates a stalled turn and preserves a settled checkpoint (settled: %s)', async settled => {
+    vi.useFakeTimers();
+    const stub = createStubHandle();
+    const session = createSession(stub, { turnStallMs: 45 * 60_000 });
+    const events: AgentEvent[] = [];
+    session.onEvent(event => events.push(event));
+    try {
+      await session.send('waiting', { agentBotIdleTurn: { timeoutMs: 90_000, suppressError: async () => settled } });
+      await vi.advanceTimersByTimeAsync(89_999);
+      expect(stub.abort).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(stub.abort).toHaveBeenCalledOnce();
+      expect(stub.handle.send).toHaveBeenCalledOnce();
+      expect(events.filter(event => event.type === 'error')).toEqual(settled ? [] : [
+        expect.objectContaining({ data: expect.objectContaining({ reason: 'agent_bot_turn_idle_timeout' }) }),
+      ]);
+    } finally {
+      await session.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it('yields an already settled checkpoint when its next activity message is waiting', async () => {
+    vi.useFakeTimers();
+    const stub = createStubHandle();
+    const session = createSession(stub, { turnStallMs: 45 * 60_000 });
+    const events: AgentEvent[] = [];
+    session.onEvent(event => events.push(event));
+    let waiting = false;
+    let settled = false;
+    try {
+      await session.send('checkpoint', { agentBotIdleTurn: {
+        timeoutMs: 90_000, hasWaitingInput: () => waiting, suppressError: async () => settled,
+      } });
+      await vi.advanceTimersByTimeAsync(5_000);
+      waiting = true;
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(stub.abort).not.toHaveBeenCalled();
+      settled = true;
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(stub.abort).toHaveBeenCalledOnce();
+      expect(events.filter(event => event.type === 'error')).toEqual([]);
+    } finally {
+      await session.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it('allows a long tool to finish before measuring the idle interval', async () => {
+    vi.useFakeTimers();
+    const stub = createStubHandle();
+    const session = createSession(stub, { turnStallMs: 45 * 60_000 });
+    try {
+      await session.send('verify', { agentBotIdleTurn: { timeoutMs: 90_000 } });
+      stub.pushEvent({ type: 'tool_use', source: 'claude-code', data: { toolUseId: 'verify', name: 'Verify', args: {} } });
+      await vi.advanceTimersByTimeAsync(180_000);
+      expect(stub.abort).not.toHaveBeenCalled();
+      stub.pushEvent({ type: 'tool_result', source: 'claude-code', data: { toolUseId: 'verify', result: 'verified' } });
+      await vi.advanceTimersByTimeAsync(89_999);
+      expect(stub.abort).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(stub.abort).toHaveBeenCalledOnce();
+    } finally {
+      await session.close();
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe('Session model silence failover', () => {
   it('defaults the multi-candidate silence timeout to 5 minutes', () => {
     expect(DEFAULT_MODEL_SILENCE_FAILOVER_MS).toBe(5 * 60_000);

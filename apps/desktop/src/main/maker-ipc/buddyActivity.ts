@@ -285,7 +285,7 @@ interface DuplexExecutionSignal {
 type ReceiptPorts = Pick<Ports, 'db' | 'assertCurrent' | 'notify' | 'pending' | 'send' | 'publish' | 'closeout' | 'deviceId' | 'resolveDuplexLane' | 'hasDuplexAttention' | 'settleDuplexTargets'> & {
   readInputReceipt?(sessionId: string, clientId: string): Promise<string | undefined>;
   scheduleDuplexSignal?(signal: DuplexExecutionSignal): void;
-  sendDuplexContinuation?(input: { parentSessionId: string; childSessionId: string; rootId?: string; clientId: string; message: string; files?: AgentInputSerializedFile[] }): Promise<SendResult>;
+  sendDuplexContinuation?(input: { parentSessionId: string; childSessionId: string; rootId?: string; sourceClientId?: string; clientId: string; message: string; files?: AgentInputSerializedFile[] }): Promise<SendResult>;
   sendStartupContinuation?(input: { parent: string; child: string; rootId?: string; clientId: string; message: string }): Promise<boolean>;
   readDuplexTerminal?(child: string, inputId: string): Promise<'completed' | 'failed' | undefined>;
   restoreDuplexGoals?(parent: string, source: string): Promise<{ rootId: string; inputIds: string[] } | undefined>;
@@ -307,6 +307,15 @@ const statusByPhase = {
 async function readById(db: Db, id: string) {
   const [row] = await db.select().from(botDelegations).where(eq(botDelegations.id, BUDDY_ACTIVITY_ROW_PREFIX + id)).limit(1);
   return row && withExecution(row);
+}
+
+export async function isAgentBotExecutionAssignment(db: Db, sessionId: string, clientId: string): Promise<boolean> {
+  const row = await childActivity(db, sessionId);
+  if (!row) return false;
+  const context = readContext(row);
+  return Boolean(context.duplex && (context.continuation?.inputId === clientId
+    || activeDuplexAssignments(context).includes(clientId)
+    || (!context.assignmentInputId && clientId === 'buddy-activity:dispatch:' + activityKey(row))));
 }
 
 function activityResult(row: Row, pending: Ports['pending']) {
@@ -1234,7 +1243,7 @@ export function createBuddyActivityService() {
   }
 
   async function supplementRunningDuplex(
-    row: Row, ctx: ActivityContext, ports: ReceiptPorts, inputIds: string[], text: string, files?: AgentInputSerializedFile[], coordinationKey?: string,
+    row: Row, ctx: ActivityContext, ports: ReceiptPorts, inputIds: string[], text: string, files?: AgentInputSerializedFile[], coordinationKey?: string, sourceClientId?: string,
   ): Promise<boolean> {
     if (!ports.sendDuplexContinuation) return false;
     const intent = {
@@ -1246,7 +1255,7 @@ export function createBuddyActivityService() {
     const reserved = await updateActivity(ports, row, { contextRefsJson: JSON.stringify(pending) }, false);
     const sent = await ports.sendDuplexContinuation({
       parentSessionId: intent.senderSessionId, childSessionId: row.childSessionId!,
-      clientId: intent.inputId, rootId: ctx.duplex?.rootId,
+      clientId: intent.inputId, rootId: ctx.duplex?.rootId, sourceClientId: sourceClientId ?? inputIds[0] ?? ctx.parallelReplyToClientId,
       message: assignmentMessage(text, activityKey(row), ctx.kind, true),
       ...(files?.length && { files }),
     }).catch(() => fail('DELIVERY_UNCONFIRMED', 'Supplement delivery could not be confirmed.'));
@@ -1262,7 +1271,7 @@ export function createBuddyActivityService() {
   }
 
   async function continueDuplex(
-    row: Row, ctx: ActivityContext, ports: ReceiptPorts, text: string, files?: AgentInputSerializedFile[], coordinationKey?: string,
+    row: Row, ctx: ActivityContext, ports: ReceiptPorts, text: string, files?: AgentInputSerializedFile[], coordinationKey?: string, sourceClientId?: string,
   ): Promise<boolean> {
     const intent = { inputId: `buddy-activity:continue:${activityKey(row)}:${row.runSequence}`,
       senderSessionId: row.parentSessionId!, coordinationKey };
@@ -1278,7 +1287,7 @@ export function createBuddyActivityService() {
     });
     const sent = await ports.sendDuplexContinuation({
       parentSessionId: intent.senderSessionId, childSessionId: row.childSessionId!, clientId: intent.inputId,
-      ...(ctx.duplex && { rootId: ctx.duplex.rootId }),
+      ...(ctx.duplex && { rootId: ctx.duplex.rootId, sourceClientId: sourceClientId ?? ctx.parallelReplyToClientId }),
       message: assignmentMessage(text, activityKey(row), ctx.kind, true),
       ...(files?.length && { files }),
     }).catch(() => fail('DELIVERY_UNCONFIRMED', 'Continuation delivery could not be confirmed.'));
@@ -1353,7 +1362,7 @@ export function createBuddyActivityService() {
   }
 
   async function appendDuplexGoals(
-    target: { id: string; parentSessionId: string; childSessionId: string; rootId: string; inputIds: string[]; coordinationKey?: string },
+    target: { id: string; parentSessionId: string; childSessionId: string; rootId: string; inputIds: string[]; coordinationKey?: string; sourceClientId?: string },
     message: string, ports: ReceiptPorts, files?: AgentInputSerializedFile[],
     options?: { forceContinue?: boolean; expectedRevision?: number; checkpoint?: BotTaskCoordination },
   ) {
@@ -1387,7 +1396,7 @@ export function createBuddyActivityService() {
       if (target.coordinationKey && ctx.coordinatedContinuations?.includes(target.coordinationKey)) return true;
       if (ctx.duplex && target.inputIds.length > 0 && target.inputIds.every(id => duplex.inputIds.includes(id))) return true;
       if (!options?.forceContinue && ctx.duplex && (ctx.phase === 'working' || ctx.phase === 'verifying' || ctx.phase === 'retrying')) {
-        return supplementRunningDuplex(row, ctx, ports, target.inputIds, message, files, target.coordinationKey);
+        return supplementRunningDuplex(row, ctx, ports, target.inputIds, message, files, target.coordinationKey, target.sourceClientId);
       }
       const nextDelivery = ctx.phase === 'completed' || (options?.forceContinue === true && ctx.phase === 'failed');
       const inputIds = nextDelivery
@@ -1408,7 +1417,7 @@ export function createBuddyActivityService() {
           ...(nextDelivery && { activeAssignmentIds: [] }),
           delivery: duplex.delivery + (nextDelivery ? 1 : 0),
         },
-      }, ports, message, files, target.coordinationKey);
+      }, ports, message, files, target.coordinationKey, target.sourceClientId);
     });
   }
 
