@@ -51,20 +51,20 @@ export function hasInterruptionContext(info: AutoResumeCardInfo): boolean {
 export function readAutoResumeInfo(data?: Record<string, unknown>): AutoResumeCardInfo {
   const num = (value: unknown) =>
     typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
+  const agentSwitch = readAgentSwitch(data?.agentSwitch, data?.reason);
+  const agentReconnect = readAgentReconnect(data?.agentReconnect);
+  const groupSwitch = readGroupSwitch(data?.groupSwitch);
+  const groupSwitchPending = readGroupSwitch(data?.groupSwitchPending);
   return {
     recoveryAction: readModelRecoveryAction(data?.recoveryAction),
     ...(data?.reason === 'codex_reconnect_stalled' ? { reconnectStalled: true } : {}),
     ...(data?.geminiInputRetry === true ? { geminiInputRetry: true as const } : {}),
     ...(data?.reason === USAGE_LIMIT_RESET_AUTO_RESUME_REASON ? { usageLimitReset: true } : {}),
     ...(data?.reason === NETWORK_RECOVERY_AUTO_RESUME_REASON ? { networkRecovery: true } : {}),
-    ...(readAgentSwitch(data?.agentSwitch) ? { agentSwitch: readAgentSwitch(data?.agentSwitch)! } : {}),
-    ...(readAgentReconnect(data?.agentReconnect)
-      ? { agentReconnect: readAgentReconnect(data?.agentReconnect)! }
-      : {}),
-    ...(readGroupSwitch(data?.groupSwitch) ? { groupSwitch: readGroupSwitch(data?.groupSwitch)! } : {}),
-    ...(readGroupSwitch(data?.groupSwitchPending)
-      ? { groupSwitchPending: readGroupSwitch(data?.groupSwitchPending)! }
-      : {}),
+    ...(agentSwitch ? { agentSwitch } : {}),
+    ...(agentReconnect ? { agentReconnect } : {}),
+    ...(groupSwitch ? { groupSwitch } : {}),
+    ...(groupSwitchPending ? { groupSwitchPending } : {}),
     ...(data?.providerRestarting === true ? { providerRestarting: true as const } : {}),
     ...(typeof data?.error === 'string' && data.error.length > 0 ? { error: data.error } : {}),
     ...(num(data?.attempt) !== undefined ? { attempt: num(data?.attempt) } : {}),
@@ -76,14 +76,18 @@ export function readAutoResumeInfo(data?: Record<string, unknown>): AutoResumeCa
   };
 }
 
-const AGENT_SWITCH_CAUSES: readonly AutoResumeAgentSwitchCause[] = ['usage-limit', 'auth', 'unavailable', 'overload', 'failed'];
+const AGENT_SWITCH_CAUSES: readonly AutoResumeAgentSwitchCause[] = ['usage-limit', 'auth', 'unavailable', 'overload', 'timeout', 'failed'];
 
-function readAgentSwitch(value: unknown): AutoResumeAgentSwitch | null {
+function readAgentSwitch(value: unknown, reason?: unknown): AutoResumeAgentSwitch | null {
   if (!value || typeof value !== 'object') return null;
   const { from, to, cause } = value as Record<string, unknown>;
   if (typeof from !== 'string' || !from || typeof to !== 'string' || !to) return null;
   if (!AGENT_SWITCH_CAUSES.includes(cause as AutoResumeAgentSwitchCause)) return null;
-  return { from: from.slice(0, 128), to: to.slice(0, 128), cause: cause as AutoResumeAgentSwitchCause };
+  const normalizedCause: AutoResumeAgentSwitchCause =
+    reason === 'model_silence_failover_timeout' && cause === 'unavailable'
+      ? 'timeout'
+      : (cause as AutoResumeAgentSwitchCause);
+  return { from: from.slice(0, 128), to: to.slice(0, 128), cause: normalizedCause };
 }
 
 function readAgentReconnect(value: unknown): AutoResumeAgentReconnect | null {

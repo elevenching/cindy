@@ -9,8 +9,10 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+  DEFAULT_MODEL_SILENCE_FAILOVER_MS,
   MANUAL_ABORT_RECOVERY_GRACE_MS,
   MODEL_SILENCE_FAILOVER_TIMEOUT_REASON,
+  parseModelSilenceFailoverTimeoutMs,
   STALL_ABORT_RECOVERY_GRACE_MS,
   Session,
 } from './session.js';
@@ -1115,6 +1117,12 @@ describe('Session turn stall watchdog', () => {
 });
 
 describe('Session model silence failover', () => {
+  it('defaults the multi-candidate silence timeout to 5 minutes', () => {
+    expect(DEFAULT_MODEL_SILENCE_FAILOVER_MS).toBe(5 * 60_000);
+    expect(parseModelSilenceFailoverTimeoutMs(undefined)).toBe(5 * 60_000);
+    expect(parseModelSilenceFailoverTimeoutMs('')).toBe(5 * 60_000);
+  });
+
   // Unit: Session.send -> terminal event/abort. The ordinary stall tests do not cover
   // the short model-groups timeout or its requirement to wait for an open tool.
   it.each(['silence', 'progress', 'tool', 'provider-wait', 'disabled', 'fallback-removed'] as const)(

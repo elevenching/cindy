@@ -15,7 +15,7 @@ export function remoteRetryLabelKey({ kind }: RemoteSessionReconnectAttempt) {
 const USAGE_LIMIT_RESET_REASON = 'usage-limit-reset';
 const NETWORK_RECOVERY_REASON = 'network-recovery';
 
-export type MobileAutoResumeAgentSwitchCause = 'usage-limit' | 'auth' | 'unavailable' | 'overload' | 'failed';
+export type MobileAutoResumeAgentSwitchCause = 'usage-limit' | 'auth' | 'unavailable' | 'overload' | 'timeout' | 'failed';
 
 /** 对齐桌面 AutoResumeAgentSwitch:供应商组自动换电脑后继续。 */
 export interface MobileAutoResumeAgentSwitch {
@@ -24,14 +24,18 @@ export interface MobileAutoResumeAgentSwitch {
   cause: MobileAutoResumeAgentSwitchCause;
 }
 
-const AGENT_SWITCH_CAUSES: readonly MobileAutoResumeAgentSwitchCause[] = ['usage-limit', 'auth', 'unavailable', 'overload', 'failed'];
+const AGENT_SWITCH_CAUSES: readonly MobileAutoResumeAgentSwitchCause[] = ['usage-limit', 'auth', 'unavailable', 'overload', 'timeout', 'failed'];
 
-function readAgentSwitch(value: unknown): MobileAutoResumeAgentSwitch | undefined {
+function readAgentSwitch(value: unknown, reason?: unknown): MobileAutoResumeAgentSwitch | undefined {
   if (!value || typeof value !== 'object') return undefined;
   const { from, to, cause } = value as Record<string, unknown>;
   if (typeof from !== 'string' || !from || typeof to !== 'string' || !to) return undefined;
   if (!AGENT_SWITCH_CAUSES.includes(cause as MobileAutoResumeAgentSwitchCause)) return undefined;
-  return { from: from.slice(0, 128), to: to.slice(0, 128), cause: cause as MobileAutoResumeAgentSwitchCause };
+  const normalizedCause: MobileAutoResumeAgentSwitchCause =
+    reason === 'model_silence_failover_timeout' && cause === 'unavailable'
+      ? 'timeout'
+      : (cause as MobileAutoResumeAgentSwitchCause);
+  return { from: from.slice(0, 128), to: to.slice(0, 128), cause: normalizedCause };
 }
 
 /** 对齐桌面 AutoResumeAgentReconnect:供应商组等原电脑恢复后在原电脑继续(读不到名称时为空)。 */
@@ -99,7 +103,7 @@ export function readMobileAutoResumeInfo(data?: Record<string, unknown>): Mobile
   const attempt = suppressAttempts ? undefined : number(data?.attempt);
   const maxAttempts = suppressAttempts ? undefined : number(data?.maxAttempts);
   const sessionTotal = suppressAttempts || recoveryAction ? undefined : number(data?.sessionTotal);
-  const agentSwitch = readAgentSwitch(data?.agentSwitch);
+  const agentSwitch = readAgentSwitch(data?.agentSwitch, data?.reason);
   const agentReconnect = readAgentReconnect(data?.agentReconnect);
   const groupSwitch = readGroupSwitch(data?.groupSwitch);
   const groupSwitchPending = readGroupSwitch(data?.groupSwitchPending);

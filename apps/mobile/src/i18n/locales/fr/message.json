@@ -480,6 +480,7 @@
         "auth": "{{from}} est déconnecté ; poursuite sur {{to}}",
         "unavailable": "Impossible de joindre {{from}} ; poursuite sur {{to}}",
         "overload": "{{from}} était surchargé ; poursuite sur {{to}}",
+        "timeout": "{{from}} ne répondait plus ; poursuite sur {{to}}",
         "failed": "{{from}} a rencontré un problème ; poursuite sur {{to}}"
       },
       "agentReconnect": {

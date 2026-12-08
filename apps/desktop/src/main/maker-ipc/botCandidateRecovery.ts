@@ -260,7 +260,7 @@ export interface ModelGroupRecovery {
 }
 
 /** The activity line's cause, the same words as a provider group's computer switch (agentInputQueue.ts AutoResumeAgentSwitchCause). */
-export type ModelGroupSwitchCause = 'usage-limit' | 'auth' | 'unavailable' | 'overload' | 'failed';
+export type ModelGroupSwitchCause = 'usage-limit' | 'auth' | 'unavailable' | 'overload' | 'timeout' | 'failed';
 
 export function modelGroupSwitchCause(signals: InterruptedTurnErrorSignals, scope: ModelGroupFailureScope | null): ModelGroupSwitchCause {
   const reason = signals.reason ?? '';
@@ -279,8 +279,9 @@ export function modelGroupSwitchCause(signals: InterruptedTurnErrorSignals, scop
       ['upstream-overload', 'acp-overloaded', 'provider_rate_limit', 'provider_server_error'].includes(reason) ||
       [429, 500, 502, 503, 504, 529].includes(signals.errorStatus ?? leadingHttpStatus(text) ?? 0) ||
       ['rate_limit', 'server_error'].includes(tag) || isOverloadErrorMessage(text, signals.errorStatus)))) return 'overload';
+  if (reason === MODEL_SILENCE_FAILOVER_TIMEOUT_REASON) return 'timeout';
   if (isRemoteAgentRouteLostReason(signals.reason) || reason === 'remote_agent_restarted'
-    || [MODEL_SILENCE_FAILOVER_TIMEOUT_REASON, 'model_unavailable', 'user_model_access_denied', 'agent-start-failed'].includes(reason)
+    || ['model_unavailable', 'user_model_access_denied', 'agent-start-failed'].includes(reason)
     || tag === 'model_not_found'
     || /\bmodel_not_found\b/i.test(text)) return 'unavailable';
   return 'failed';

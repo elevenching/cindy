@@ -138,4 +138,26 @@ describe('provider group computer switch', () => {
     expect(readMobileAutoResumeInfo({ reason: 'usage-limit-reset', agentReconnect: 'Mac mini' }))
       .toEqual({ usageLimitReset: true });
   });
+
+  it('reads timeout switch cause and normalizes historical model_silence_failover_timeout switches', () => {
+    expect(readMobileAutoResumeInfo({
+      reason: 'model_silence_failover_timeout',
+      agentSwitch: { from: 'Gemini 4 Neon', to: 'GPT-6.2-Sol', cause: 'timeout' },
+    })).toEqual({
+      agentSwitch: { from: 'Gemini 4 Neon', to: 'GPT-6.2-Sol', cause: 'timeout' },
+    });
+    expect(readMobileAutoResumeInfo({
+      reason: 'model_silence_failover_timeout',
+      agentSwitch: { from: 'Gemini 4 Neon', to: 'GPT-6.2-Sol', cause: 'unavailable' },
+    })).toEqual({
+      agentSwitch: { from: 'Gemini 4 Neon', to: 'GPT-6.2-Sol', cause: 'timeout' },
+    });
+    expect(readMobileAutoResumeInfo({
+      reason: 'usage-limit-reset',
+      agentSwitch: { from: 'Mac mini', to: 'Studio-PC', cause: 'unavailable' },
+    })).toEqual({
+      usageLimitReset: true,
+      agentSwitch: { from: 'Mac mini', to: 'Studio-PC', cause: 'unavailable' },
+    });
+  });
 });

@@ -319,7 +319,7 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
                 ? PROVIDER_SAFETY_REFUSAL_REASON
                 : groupScope !== null
                   ? modelGroupSwitchCause(signals, groupScope)
-                  : modelSilence ? 'unavailable' : sanitizeRouteChangeReason(signals.reason) ?? undefined;
+                  : modelSilence ? 'timeout' : sanitizeRouteChangeReason(signals.reason) ?? undefined;
               const fallbackArgs: Parameters<typeof maybeApplySessionRuntimeFallback> = [
                   sessionId,
                   decision.episodeAttempt,

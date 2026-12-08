@@ -485,6 +485,7 @@
         "auth": "A sessão de {{from}} está terminada; continuação em {{to}}",
         "unavailable": "Não foi possível contactar {{from}}; continuação em {{to}}",
         "overload": "{{from}} estava sobrecarregado; continuação em {{to}}",
+        "timeout": "{{from}} deixou de responder; continuação em {{to}}",
         "failed": "{{from}} encontrou um problema; continuação em {{to}}"
       },
       "agentReconnect": {

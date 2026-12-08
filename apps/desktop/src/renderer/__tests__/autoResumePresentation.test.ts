@@ -178,4 +178,26 @@ describe('provider group switch presentation', () => {
       }),
     ).toMatchObject({ attempt: 1, maxAttempts: 6, providerRestarting: true });
   });
+
+  it('reads timeout switch cause and normalizes historical model_silence_failover_timeout switches', () => {
+    expect(readAutoResumeInfo({
+      reason: 'model_silence_failover_timeout',
+      agentSwitch: { from: 'Gemini 4 Neon', to: 'GPT-6.2-Sol', cause: 'timeout' },
+    })).toEqual({
+      agentSwitch: { from: 'Gemini 4 Neon', to: 'GPT-6.2-Sol', cause: 'timeout' },
+    });
+    expect(readAutoResumeInfo({
+      reason: 'model_silence_failover_timeout',
+      agentSwitch: { from: 'Gemini 4 Neon', to: 'GPT-6.2-Sol', cause: 'unavailable' },
+    })).toEqual({
+      agentSwitch: { from: 'Gemini 4 Neon', to: 'GPT-6.2-Sol', cause: 'timeout' },
+    });
+    expect(readAutoResumeInfo({
+      reason: 'usage-limit-reset',
+      agentSwitch: { from: 'Mac mini', to: 'Studio-PC', cause: 'unavailable' },
+    })).toEqual({
+      usageLimitReset: true,
+      agentSwitch: { from: 'Mac mini', to: 'Studio-PC', cause: 'unavailable' },
+    });
+  });
 });

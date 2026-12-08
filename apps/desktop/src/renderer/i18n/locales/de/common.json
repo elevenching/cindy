@@ -18792,6 +18792,7 @@
           "auth": "{{from}} ist abgemeldet; mit {{to}} fortgesetzt",
           "unavailable": "{{from}} nicht erreichbar; mit {{to}} fortgesetzt",
           "overload": "{{from}} war überlastet; mit {{to}} fortgesetzt",
+          "timeout": "{{from}} hat nicht mehr geantwortet; mit {{to}} fortgesetzt",
           "failed": "Bei {{from}} ist ein Problem aufgetreten; mit {{to}} fortgesetzt"
         },
         "agentReconnect": {

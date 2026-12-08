@@ -18983,6 +18983,7 @@
           "auth": "{{from}} não está autenticado; continuou em {{to}}",
           "unavailable": "Não foi possível acessar {{from}}; continuou em {{to}}",
           "overload": "{{from}} estava sobrecarregado; continuou em {{to}}",
+          "timeout": "{{from}} parou de responder; continuou em {{to}}",
           "failed": "{{from}} teve um problema; continuou em {{to}}"
         },
         "agentReconnect": {

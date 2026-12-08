@@ -18827,6 +18827,7 @@
           "auth": "{{from}} is signed out; continued on {{to}}",
           "unavailable": "Couldn’t reach {{from}}; continued on {{to}}",
           "overload": "{{from}} was overloaded; continued on {{to}}",
+          "timeout": "{{from}} stopped responding; continued on {{to}}",
           "failed": "{{from}} ran into a problem; continued on {{to}}"
         },
         "agentReconnect": {

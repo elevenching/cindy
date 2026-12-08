@@ -786,13 +786,27 @@ describe('model group failure handling', () => {
       return;
     }
     expect(result?.requireRouteChange).toBe(true);
-    expect(h.fallback.mock.calls[0]?.[6]).toBe('unavailable');
+    expect(h.fallback.mock.calls[0]?.[6]).toBe('timeout');
     if (outcome === 'exhausted') {
       expect(h.resume).not.toHaveBeenCalled();
       expect(h.finalize).toHaveBeenCalledWith('s', 1, { surfaceBanner: true });
     } else {
       expect(h.resume).toHaveBeenCalledOnce();
     }
+  });
+
+  it('records cause=timeout for model_silence_failover_timeout switches', async () => {
+    expect(modelGroupSwitchCause({ reason: 'model_silence_failover_timeout' }, 'model')).toBe('timeout');
+    const h = groupHarness('enabled', false, false);
+    h.fallback.mockResolvedValueOnce({
+      session: null,
+      outcome: 'switched',
+      sourceSwitch: { from: 'Gemini 4 Neon', to: 'GPT-6.2-Sol' },
+    });
+    await h.fail({ reason: 'model_silence_failover_timeout' });
+    expect(h.resume).toHaveBeenCalledWith('s', 1, {
+      agentSwitch: { from: 'Gemini 4 Neon', to: 'GPT-6.2-Sol', cause: 'timeout' },
+    });
   });
 
   it('records nothing extra when the source stayed', async () => {

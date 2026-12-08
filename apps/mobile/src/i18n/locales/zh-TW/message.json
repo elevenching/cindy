@@ -484,6 +484,7 @@
         "auth": "{{from}} 登入已失效，已換到 {{to}} 繼續",
         "unavailable": "{{from}} 連不上，已換到 {{to}} 繼續",
         "overload": "{{from}} 的服務繁忙，已換到 {{to}} 繼續",
+        "timeout": "{{from}} 長時間無回應，已換到 {{to}} 繼續",
         "failed": "{{from}} 出了問題，已換到 {{to}} 繼續"
       },
       "agentReconnect": {

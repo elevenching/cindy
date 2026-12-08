@@ -23,7 +23,6 @@ import {
   readProviderBillingCode,
 } from '@cindy/maker-shared/error-redaction';
 
-import type { AutoResumeAgentSwitchCause } from '../../shared/agentInputQueue.js';
 import type { ProviderGroupUsageLimit } from '../../shared/providerGroup.js';
 import { SHARED_PROVIDER_SCOPE_DENIAL_MESSAGE } from '../../shared/providerShare.js';
 import { isBillingDepletionError } from '../../shared/usageLimitRecovery.js';
@@ -38,7 +37,7 @@ import type { InterruptedTurnErrorSignals } from '../maker-ipc/interruptedTurnAu
  * - unavailable：那台电脑离线、不可达、关闭了远程调用、分享被暂停或删除、不提供这个模型；
  * - failed：那台出了别的问题(Agent 起不来、意外退出、服务报错且重试用尽等)。
  */
-export type ProviderGroupFailureCause = AutoResumeAgentSwitchCause;
+export type ProviderGroupFailureCause = 'usage-limit' | 'auth' | 'unavailable' | 'overload' | 'failed';
 
 /**
  * 失败发生在哪一步：

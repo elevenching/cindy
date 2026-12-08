@@ -127,12 +127,13 @@ const DEFAULT_TURN_STALL_MS = 45 * 60_000;
 export const MODEL_SILENCE_FAILOVER_TIMEOUT_REASON = 'model_silence_failover_timeout';
 
 /**
- * Default model-silence failover threshold (ms) for multi-candidate turns (3 minutes).
- * Long enough to avoid false positives on legitimate deep-reasoning cold TTFT spikes
- * (60–120s), while cutting off 6–10 minute silent upstream hangs (e.g. ACP/Antigravity).
+ * Default model-silence failover threshold (ms) for multi-candidate turns (5 minutes).
+ * Long enough to avoid false positives on legitimate deep-reasoning cold TTFT or
+ * large tool-call generation spikes (up to ~3–5 minutes on ACP/Antigravity), while
+ * cutting off prolonged silent upstream hangs.
  * Overridable via `XDT_MODEL_SILENCE_FAILOVER_TIMEOUT_MS` (0 = disabled).
  */
-export const DEFAULT_MODEL_SILENCE_FAILOVER_MS = 3 * 60_000;
+export const DEFAULT_MODEL_SILENCE_FAILOVER_MS = 5 * 60_000;
 
 export function parseModelSilenceFailoverTimeoutMs(
   raw: string | undefined = process.env.XDT_MODEL_SILENCE_FAILOVER_TIMEOUT_MS,
