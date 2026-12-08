@@ -11,7 +11,7 @@ import { agentBotAnswerId, readParallelBuddyMeta } from '../../../shared/buddyPa
 import { patchAgentBotTarget, readAgentBotBackground, readAgentBotRoutingTurns, updateAgentBotInput } from '../agentBotLedger.js';
 import { AGENT_BOT_BACKGROUND_BUDGET, buildAgentBotActivityTurnEnvelope } from '../agentBotActivityPolicy.js';
 import { readAgentBotRoute } from '../agentBotDuplex.js';
-import { readAgentBotActivityInbox, writeAgentBotActivityArchive } from '../agentBotActivityInbox.js';
+import { readAgentBotActivityInbox, writeAgentBotActivityArchive, writeAgentBotActivityCloseout } from '../agentBotActivityInbox.js';
 import { readAgentBotActivityTranscript } from '../agentBotActivityTranscript.js';
 import { readAgentBotProjectDecision } from '../agentBotProjectReview.js';
 import { createBuddyActivityService, buddyActivityReturnRoute, publishBuddyFollowUpReceipt, listBuddyActivities, noteBuddyActivityInteraction, projectDisplayNameFromPath, resolveBuddyProjectDispatchPlan, resolveBuddyProjectWorktreeBase } from '../buddyActivity.js';
@@ -908,6 +908,20 @@ it('archives an exact root across inbox reads while keeping old messages, lanes 
   const root = sqlite.prepare("SELECT content, agent_meta FROM messages WHERE id = '1'").get();
   expect(root).toEqual({ content: '{"text":"Historical check"}', agent_meta: meta(old) });
   expect(sqlite.prepare("SELECT content FROM messages WHERE id = '4'").pluck().get()).toBe('"Original answer"');
+
+  const [original] = await read({ rootId: 'old' });
+  const closeout = { id: 'test-closeout', updatedAt: original!.updatedAt,
+    inputRevision: original!.inputRevision!, phase: 'ready' as const, items: [] };
+  expect(await writeAgentBotActivityCloseout(owner, 'lead', 'old', closeout)).toBe(true);
+  expect(await read({ rootId: 'old' })).toMatchObject([{ closeout }]);
+  put.run('5', 'lead', 'follow-up', 'user', '{"text":"New work"}', meta(old), original!.updatedAt);
+  expect((await read({ rootId: 'old' }))[0]?.closeout).toBeUndefined();
+  const [supplemented] = await read({ rootId: 'old' });
+  const completed = { ...closeout, inputRevision: supplemented!.inputRevision!, phase: 'completed' as const };
+  expect(await writeAgentBotActivityCloseout(owner, 'lead', 'old', completed)).toBe(true);
+  expect(await read({ archived: true })).toMatchObject([{ rootId: 'old', closeout: completed }, { rootId: 'linked' }]);
+  expect(await writeAgentBotActivityArchive(owner, 'lead', 'old', null)).toBe(true);
+  expect((await read({ rootId: 'old' }))[0]?.closeout).toBeUndefined();
 });
 
 it('preserves the project receipt and original activity when selectively continuing after restart', async () => {

@@ -351,6 +351,7 @@ async function withStatusWriteLock<T>(
   preserveFiles = false,
   deleteTarget?: SessionDeleteTarget,
   resumingLinkedClose = false,
+  ownWorktreeOnly = false,
 ): Promise<T> {
   const write = async () => {
     const resources = status === undefined ? [] : await readSessionWorktreeResources(db, sessionId);
@@ -375,7 +376,7 @@ async function withStatusWriteLock<T>(
       }
       if (!recycleAfterWrite && (status === 'archived' || status === 'deleted')
         && (!discardWorktreeChanges || discardOnTransition))
-        await requestWorktreeRecycle(sessionId, resources, preserveFiles ? 'keep' : undefined);
+        await requestWorktreeRecycle(sessionId, ownWorktreeOnly ? [] : resources, preserveFiles ? 'keep' : undefined);
       beforeWrite?.();
       const result = await task();
       if (recycleAfterWrite) await requestWorktreeRecycle(sessionId, resources);
@@ -748,12 +749,13 @@ export async function recycleSessionWorktreeForStatusChange(
   sessionId: string,
   status: unknown,
   capturedScope?: SessionRecycleScope,
+  ownWorktreeOnly = false,
 ): Promise<void> {
   if (status !== 'deleted' && status !== 'archived') return;
   // Capture before queueing: an account switch while waiting cannot redirect cleanup.
   try {
     const scope = capturedScope ?? captureSessionRecycleScope();
-    await queueSessionWorktreeRecycle(() => recycleSessionWorktreeInQueue(sessionId, scope));
+    await queueSessionWorktreeRecycle(() => recycleSessionWorktreeInQueue(sessionId, scope, ownWorktreeOnly));
   } catch (error) {
     log.warn('worktree recycle scheduling postponed', {
       sessionId,
@@ -765,6 +767,7 @@ export async function recycleSessionWorktreeForStatusChange(
 async function recycleSessionWorktreeInQueue(
   sessionId: string,
   capturedScope: SessionRecycleScope,
+  ownWorktreeOnly: boolean,
 ): Promise<void> {
   const affectedWorktreeSessionIds = new Set<string>();
   try {
@@ -824,7 +827,7 @@ async function recycleSessionWorktreeInQueue(
         });
       });
     };
-    await closeAndRecycle(sessionId, true);
+    await closeAndRecycle(sessionId, !ownWorktreeOnly);
   } catch (err) {
     log.warn('worktree recycle after session status change failed', {
       sessionId,
@@ -2417,7 +2420,7 @@ export async function patchSessionMetaInDb(
     snoozedUntil?: string | null;
     inboxHandled?: string | null;
   },
-  options: { routeLockHeld?: boolean; signal?: AbortSignal; beforeWrite?: () => void; isBusyForArchive?: (sessionId: string) => boolean; idleArchiveCutoff?: number; buddyArchiveGuard?: BuddyArchiveGuard; archivedAt?: number | null; unusedOnly?: boolean; projectGuard?: ProjectArchiveGuard; preserveFiles?: boolean; linkedArchive?: { parentId: string; finish: () => Promise<void> } } = {},
+  options: { routeLockHeld?: boolean; signal?: AbortSignal; beforeWrite?: () => void; isBusyForArchive?: (sessionId: string) => boolean; idleArchiveCutoff?: number; buddyArchiveGuard?: BuddyArchiveGuard; archivedAt?: number | null; unusedOnly?: boolean; projectGuard?: ProjectArchiveGuard; preserveFiles?: boolean; ownWorktreeOnly?: boolean; linkedArchive?: { parentId: string; finish: () => Promise<void> } } = {},
 ): Promise<ReturnType<typeof sessionToCamel>> {
   const ownerScope = captureOwnerScope();
   const { discardWorktreeChanges: discardRequested, deleteTarget: deleteRequested, archiveSideChatParentId, ...patch } = rawPatch;
@@ -2577,7 +2580,7 @@ export async function patchSessionMetaInDb(
       return sessionToCamel(row);
     }, options.routeLockHeld, beforeWrite,
     options.idleArchiveCutoff !== undefined && !options.buddyArchiveGuard, options.unusedOnly,
-    discardWorktreeChanges, options.preserveFiles, deleteTarget, Boolean(options.linkedArchive));
+    discardWorktreeChanges, options.preserveFiles, deleteTarget, Boolean(options.linkedArchive), options.ownWorktreeOnly);
     if (pinOnly && !pinChanged) return updated;
     await options.linkedArchive?.finish();
     if (updated.status === 'deleted' && isOwnerScopeCurrent(ownerScope)) {
@@ -2598,7 +2601,9 @@ export async function patchSessionMetaInDb(
       });
     }
     cleanupSessionTerminalArtifacts(sessionId, patch.status);
-    if (!options.preserveFiles) scheduleWorktreeRecycleForStatusChange(sessionId, patch.status, { ownerScope, mediaDb: db });
+    if (!options.preserveFiles && !options.ownWorktreeOnly) {
+      scheduleWorktreeRecycleForStatusChange(sessionId, patch.status, { ownerScope, mediaDb: db });
+    }
     notifyGhostSessionStatusChange(sessionId, patch.status, updated.workingDir);
     // 远程 / MCP 改动绕过 renderer 乐观更新,故主动广播 sessions:patched:
     //   - sessionsStore.onPatched → patchLocal,即时反映到 sidebar(删/归档移出 active 桶、改名/置顶刷新);

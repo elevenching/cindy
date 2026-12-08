@@ -36,7 +36,7 @@ mountPage({
           .filter(activity => archive.has(activity.rootId) === Boolean(archived))
           .map(activity => ({ ...activity, archivedAt: archive.get(activity.rootId) })),
         changeAgentBotActivityArchive: async (request: AgentBotActivityArchiveRequest) => {
-          if (request.action === 'archive') archive.set(request.rootId, Date.now());
+          if (request.action !== 'restore') archive.set(request.rootId, Date.now());
           else archive.delete(request.rootId);
           const runtime = (window as unknown as { __uiPage: UiPageRuntime }).__uiPage;
           runtime.emit?.('buddyActivityChanged', { botId: 'cindy-default', archiveChanged: true });

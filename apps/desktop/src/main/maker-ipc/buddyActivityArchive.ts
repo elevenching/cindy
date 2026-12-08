@@ -31,6 +31,7 @@ interface ArchivePorts {
   isTurnLeaseActive(id: string): Promise<boolean>;
   hasBackgroundWork(id: string): Promise<boolean>;
   protection(id: string, finishedReportAt: number): BuddyArchiveProtection;
+  preserveFiles?(): Promise<boolean>;
 }
 
 const noWindowProtection = { ready: true, viewed: new Set<string>(), drafts: new Set<string>(), remoteUnknown: false };
@@ -87,8 +88,10 @@ export async function archiveDeliveredBuddySession(request: BuddyActivityArchive
       if (!stillIdle()) throw new ArchiveProtected();
     };
     try {
+      const preserveFiles = await ports.preserveFiles?.();
       const archived = await patchSessionMetaInDb(id, { status: 'archived' }, {
         routeLockHeld: true, beforeWrite, idleArchiveCutoff: row.lastActivityAt, buddyArchiveGuard,
+        ...(ports.preserveFiles && { preserveFiles, ownWorktreeOnly: true }),
       });
       ports.assertCurrent();
       if (archived.status !== 'archived') return 'deferred';

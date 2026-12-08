@@ -1092,7 +1092,7 @@ export function createBuddyActivityService() {
     };
   }
 
-  async function listDuplexProjects(parent: string, ports: ReceiptPorts, view?: { rootId?: string }) {
+  async function listDuplexProjects(parent: string, ports: ReceiptPorts, view?: { rootId?: string; exhaustive?: boolean }) {
     const canonical = await getCanonical(ports.db, parent);
     ports.assertCurrent();
     if (!canonical) return [];
@@ -1105,7 +1105,7 @@ export function createBuddyActivityService() {
           and ${messages.clientId} = json_extract(${botDelegations.contextRefsJson}, '$.parallelReplyToClientId')
           and ${duplexSurface}
       )) = ${view.rootId}` : undefined))
-      .orderBy(desc(botDelegations.updatedAt), desc(botDelegations.id)).limit(view ? 100 : 48);
+      .orderBy(desc(botDelegations.updatedAt), desc(botDelegations.id)).limit(view?.exhaustive ? -1 : view ? 100 : 48);
     ports.assertCurrent();
     const matched: { row: Row; ctx: ActivityContext; goals: { rootId: string; inputIds: string[] }; childSessionId: string }[] = [];
     for (const row of rows) {
@@ -1132,6 +1132,8 @@ export function createBuddyActivityService() {
         sessionId: childSessionId,
         inputIds: goals.inputIds,
         conclusion: row.completionDeliveredAt ? ctx.publication?.conclusion ?? ctx.publication?.text : undefined,
+        delivery: row.completionDeliveredAt ? { clientId: resultClientId(row), finishedAt: ctx.finishedReportAt } : undefined,
+        outputArtifacts: row.outputArtifactsJson,
       };
     });
     return projects.reverse();

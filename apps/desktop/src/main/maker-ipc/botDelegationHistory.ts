@@ -33,7 +33,7 @@ function parseStringArray(value: string | null | undefined): string[] {
   return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === 'string') : [];
 }
 
-function parseArtifacts(value: string | null | undefined): BotDelegationArtifact[] {
+export function parseArtifacts(value: string | null | undefined): BotDelegationArtifact[] {
   const parsed = parseJson(value, []);
   if (!Array.isArray(parsed)) return [];
   return parsed.flatMap((item) => {

@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { openDmThreadTab } from '@/features/right-sidebar/lib/openTopicTab';
 import { toast } from '@/lib/toast';
-import type { AgentBotActivityItem, AgentBotActivityQuery } from '../../../shared/agentBotActivities';
+import type { AgentBotActivityArchiveRequest, AgentBotActivityItem, AgentBotActivityQuery } from '../../../shared/agentBotActivities';
 import { formatTopicTabTitle } from './botGroupSidebarSession';
 import { clearAgentBotActivityTarget, useAgentBotActivityTarget } from './agentBotActivityTarget';
 
@@ -16,6 +16,48 @@ export const agentBotActivityPhase = {
 } as const;
 
 interface ActivityScope { botId: string; sessionId: string }
+
+export function useAgentBotActivityActions(sessionId: string, reload: () => void) {
+  const { t } = useTranslation();
+  const applying = useRef(false);
+  const [pending, setPending] = useState<string>();
+  const change = async (item: AgentBotActivityItem, action: AgentBotActivityArchiveRequest['action']) => {
+    if (applying.current) return;
+    const owner = getDataOwnerGeneration();
+    applying.current = true;
+    setPending(item.rootId);
+    try {
+      const request = { sessionId, rootId: item.rootId };
+      const result = await window.electronAPI.maker.changeAgentBotActivityArchive(action === 'restore'
+        ? { ...request, action } : { ...request, action, updatedAt: item.updatedAt });
+      if (!isDataOwnerGenerationCurrent(owner)) return;
+      if (result === 'busy') toast.error(t('bots.activity.archiveBusy'));
+      if (result === 'changed') toast.error(t('bots.activity.archiveChanged'));
+      if (result !== 'ok') reload();
+    } catch {
+      if (isDataOwnerGenerationCurrent(owner)) toast.error(t(action === 'closeout' ? 'bots.activity.closeoutFailed' : 'bots.activity.archiveFailed'));
+    } finally {
+      applying.current = false;
+      setPending(undefined);
+    }
+  };
+  return { pending, change };
+}
+
+export function AgentBotCloseoutProgress({ item, working }: { item: AgentBotActivityItem; working?: boolean }) {
+  const { t } = useTranslation();
+  const receipt = item.closeout;
+  if (!working && (!receipt || receipt.phase === 'completed' || item.archivedAt !== undefined)) return null;
+  const issues = receipt?.items.filter(entry => entry.state === 'pending') ?? [];
+  return <div role="status" className="px-2 py-1 text-12 text-[var(--text-secondary)]">
+    {working ? t('bots.activity.closing') : t('bots.activity.closeoutPending')}
+    {issues.length > 0 && <ul className="mt-1">
+      {issues.map(entry => <li className="break-words" key={entry.sessionId}>
+        {entry.title} · {t(`bots.activity.closeoutReason.${entry.reason ?? 'unverified'}`)}
+      </li>)}
+    </ul>}
+  </div>;
+}
 
 export function openActivity(scope: ActivityScope, rootId: string, title?: string) {
   return openDmThreadTab({

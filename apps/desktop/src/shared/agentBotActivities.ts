@@ -27,6 +27,8 @@ export interface AgentBotActivityItem {
   projects: BuddyActivityView[];
   executionSessionCount?: number;
   archivedAt?: number;
+  closeout?: AgentBotActivityCloseout;
+  inputRevision?: string;
   transcript?: AgentBotActivityTranscript;
 }
 
@@ -41,6 +43,20 @@ export interface AgentBotActivityQuery {
 }
 
 export type AgentBotActivityArchiveRequest = { sessionId: string; rootId: string } & (
-  { action: 'archive'; updatedAt: number } | { action: 'restore' }
+  { action: 'archive' | 'closeout'; updatedAt: number } | { action: 'restore' }
 );
-export type AgentBotActivityArchiveResult = 'ok' | 'busy' | 'changed';
+export type AgentBotActivityArchiveResult = 'ok' | 'busy' | 'changed' | 'pending';
+export type AgentBotCloseoutReason = 'delivery' | 'busy' | 'recycle' | 'protected' | 'unverified' | 'files';
+export interface AgentBotCloseoutItem {
+  sessionId: string;
+  title: string;
+  state: 'archived' | 'recycled' | 'retained' | 'pending';
+  reason?: AgentBotCloseoutReason;
+}
+export interface AgentBotActivityCloseout {
+  id: string;
+  updatedAt: number;
+  inputRevision: string;
+  phase: 'working' | 'pending' | 'ready' | 'completed';
+  items: AgentBotCloseoutItem[];
+}

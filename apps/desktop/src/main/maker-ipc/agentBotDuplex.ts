@@ -1,6 +1,7 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import type { HostToolRun, LocalAgentRuntime } from '../local-agent/server.js';
 import type { AgentBotContextTurnRef, AgentBotInputTarget, AgentBotRouteContext, ParallelBuddyInput } from '../../shared/buddyParallelDm.js';
+import type { AgentBotActivityArchiveResult } from '../../shared/agentBotActivities.js';
 
 import {
   deriveActivityLifecycleStatus,
@@ -496,7 +497,7 @@ export function createAgentBotDuplex() {
       });
     },
     changeArchive(sessionId: string, rootId: string, archive: boolean,
-      write: () => Promise<'ok' | 'busy' | 'changed'>) {
+      write: () => Promise<AgentBotActivityArchiveResult>) {
       const chat = chatFor(sessionId);
       return admit(chat, async () => {
         const activity = chat.activities.get(rootId);

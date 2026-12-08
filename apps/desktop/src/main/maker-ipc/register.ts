@@ -129,8 +129,12 @@ import {
 } from './agentBotLedger.js';
 import { routeAgentBotInput } from './agentBotRoutingHistory.js';
 import { createNativeActivityTurnWaiters } from './agentBotNativeTurn.js';
-import { duplexRootArchivedAt, readAgentBotActivityInbox, writeAgentBotActivityArchive } from './agentBotActivityInbox.js';
-import { isAgentBotActivityInputId, type AgentBotActivityArchiveResult, type AgentBotActivityQuery } from '../../shared/agentBotActivities.js';
+import { duplexRootArchivedAt, readAgentBotActivityInbox, writeAgentBotActivityArchive, writeAgentBotActivityCloseout } from './agentBotActivityInbox.js';
+import { isAgentBotActivityInputId, type AgentBotActivityArchiveResult, type AgentBotActivityQuery, type AgentBotCloseoutItem } from '../../shared/agentBotActivities.js';
+import { finishAgentBotActivity, keepCloseoutWorktree, verifyCloseoutRecycle } from './agentBotActivityCloseout.js';
+import { listRecycleRecordsWithHistory, worktreeGeneration } from '../worktree/recycleJournal.js';
+import { controlWorktreeRecycle } from '../worktree/recycleControls.js';
+import { isReferenceWaitReason, recyclePolicy } from '../worktree/recyclePolicy.js';
 import { restoreTaskImageRows } from '../cindy-media/taskImageDelivery.js';
 import { readAgentBotActivityTranscript } from './agentBotActivityTranscript.js';
 import { agentBotMergedReplyInstruction, createAgentBotDuplex, waitForAgentBotBarrier, type ActivityProjectSummary } from './agentBotDuplex.js';
@@ -355,7 +359,7 @@ import { clearXaiRateLimitSnapshot } from '../usageBroadcaster.js';
 import { subscriptionAccountKind, subscriptionAccountState, loginSubscriptionAccount, logoutSubscriptionAccount, cancelSubscriptionAccountLogin, removeSubscriptionAccountCredentialsReversibly } from '../maker-host/subscription-account-auth.js';
 import { isCodexAccountProvider, codexAccountState, codexAccountLoginName, loginCodexAccount, logoutCodexAccount, cancelCodexAccountLogin, removeCodexAccountCredentialsReversibly, retireCodexAccount } from '../maker-host/codex-account-auth.desktop.js';
 import { projectRemoteBotDelegations } from './remoteBotDelegations.js';
-import { hasExplicitSessionTaskModel, listBotDelegationHistory } from './botDelegationHistory.js';
+import { hasExplicitSessionTaskModel, listBotDelegationHistory, parseArtifacts } from './botDelegationHistory.js';
 import { ensureBotCanonicalSession } from './botCanonicalSessionEnsure.js';
 /**
  * registerMakerIpc — 把 Maker Core 的能力暴露为 maker:* IPC channel。
@@ -17110,8 +17114,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     || session.getTurnControlSnapshot().pendingInteractionCount > 0 || buddyActivityPending(session.id);
   const buddySessionHasBackgroundWork = async (session: Session) => Boolean(session.listBackgroundTasks().length
     || getClaudeSessionBackgroundActivity(session.id) || await session.hasLiveBackgroundWork());
-  const buddyArchives = createBuddyArchiveReconciler(async request => {
-    const owner = buddyActivityOwner();
+  const archiveBuddyExecution = async (request: Parameters<typeof archiveDeliveredBuddySession>[0],
+    owner = buddyActivityOwner(), preserveFiles?: () => Promise<boolean>) => {
     const archived = await archiveDeliveredBuddySession(request, {
       client: owner.client,
       assertCurrent: owner.assertCurrent,
@@ -17135,11 +17139,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           || await execution?.hasLiveBackgroundWork());
       },
       protection: taskProtectionForBuddyArchive,
+      preserveFiles,
     });
     owner.assertCurrent();
     if (archived === 'archived') owner.notify(request.botId);
     return archived;
-  }, () => log.warn('Buddy activity execution archive could not finish'));
+  };
+  const buddyArchives = createBuddyArchiveReconciler(archiveBuddyExecution,
+    () => log.warn('Buddy activity execution archive could not finish'));
   const buddyActivityCloseout = (owner: ReturnType<typeof buddyActivityOwner>) =>
     (request: Parameters<typeof archiveDeliveredBuddySession>[0]) => {
       owner.assertCurrent();
@@ -19878,25 +19885,26 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const request = requireObject(raw, 'Agent Bot activity archive request');
     const sessionId = requireSessionId(request.sessionId);
     const rootId = request.rootId;
-    const action = requireEnum(request.action, ['archive', 'restore'] as const, 'action');
+    const action = requireEnum(request.action, ['archive', 'restore', 'closeout'] as const, 'action');
     const updatedAt = request.updatedAt;
     if (!validActivityRoot(rootId) ||
-      (action === 'archive' && (typeof updatedAt !== 'number' || !Number.isSafeInteger(updatedAt) || updatedAt < 0))) {
+      (action !== 'restore' && (typeof updatedAt !== 'number' || !Number.isSafeInteger(updatedAt) || updatedAt < 0))) {
       throwIpcError('INVALID_PARAMS', 'Invalid Agent Bot activity archive request.');
     }
     const owner = buddyActivityOwner();
     const original = await readLocalBuddy(owner, sessionId);
     if (!original.duplex) return 'changed';
-    const archive = action === 'archive';
+    const archive = action !== 'restore';
+    const closing = action === 'closeout';
     return agentBotDuplex.changeArchive(sessionId, rootId, archive, async () => {
-      const projects = await buddyActivities.listDuplexProjects(sessionId, buddyReceiptPorts(owner), { rootId });
+      const projects = await buddyActivities.listDuplexProjects(sessionId, buddyReceiptPorts(owner), { rootId, exhaustive: closing });
       const [item] = await readAgentBotActivityInbox(owner.db, { sessionId, rootId },
         { botId: original.botId, clearedAt: original.session.clearedAt }, projects, owner.pending);
       if (!item?.canSupplement) return 'changed';
       if ((item.archivedAt !== undefined) === archive) return 'ok';
       if (archive && (item.state === 'running' || item.state === 'waiting')) return 'busy';
       if (archive && item.updatedAt !== updatedAt) return 'changed';
-      const linkedSessions = [item.sessionId, ...projects.map(project => project.sessionId)].filter(id => id !== null);
+      const linkedSessions = [item.sessionId, ...(closing ? [] : projects.map(project => project.sessionId))].filter(id => id !== null);
       if (archive) {
         await Promise.all([...new Set(linkedSessions)].map(id => inputCoordinator.ensureQueueRestored(id)));
         if (linkedSessions.some(id => !inputCoordinator.isQueueRestored(id))) return 'busy';
@@ -19914,6 +19922,139 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         || sessionTurnActivityTracker.isSessionInTurn(id) || sendToSessionLocks.has(id)
         || inputCoordinator.getQueueControlSnapshot(id).steeringQueueClientIds.length > 0);
       if (busy()) return 'busy';
+      if (closing) {
+        const visibleReply = async (clientId: string) => {
+          const [reply] = await owner.db.select({ id: messages.id }).from(messages).where(and(
+            eq(messages.sessionId, sessionId), eq(messages.clientId, clientId), eq(messages.role, 'assistant'),
+            isNull(messages.rewindAt), original.session.clearedAt === null ? undefined : gt(messages.createdAt, original.session.clearedAt),
+            sql`json_extract(${duplexMetaJson}, '$.turnCompleted') = 1`,
+          )).limit(1);
+          owner.assertCurrent();
+          return Boolean(reply);
+        };
+        const assertCloseoutCurrent = async () => {
+          const latest = await readLocalBuddy(owner, sessionId);
+          if (!latest.duplex || latest.botId !== original.botId || latest.session.clearedAt !== original.session.clearedAt || busy()) {
+            throw new Error('The Agent Bot activity changed during closeout.');
+          }
+        };
+        const finalizedProjects = new Set<string>();
+        const projectsStillCurrent = async () => {
+          const latest = await buddyActivities.listDuplexProjects(sessionId, buddyReceiptPorts(owner), { rootId, exhaustive: true });
+          const versions = (rows: typeof projects) => JSON.stringify(rows.map(project =>
+            [project.activityId, project.sessionId, project.view.revision, project.view.phase]).sort());
+          if (versions(latest) !== versions(projects)) return false;
+          if (finalizedProjects.size === 0) return true;
+          const archived = await owner.db.select({ id: sessions.id }).from(sessions).where(and(
+            inArray(sessions.id, [...finalizedProjects]), eq(sessions.status, 'archived'),
+          ));
+          return archived.length === finalizedProjects.size;
+        };
+        const inspectProject = async (project: typeof projects[number]): Promise<AgentBotCloseoutItem> => {
+          const id = project.sessionId;
+          const entry = { sessionId: id, title: project.view.title };
+          const pending = (reason: AgentBotCloseoutItem['reason']): AgentBotCloseoutItem => ({ ...entry, state: 'pending', reason });
+          const retained = (reason: AgentBotCloseoutItem['reason']): AgentBotCloseoutItem => ({ ...entry, state: 'retained', reason });
+          await assertCloseoutCurrent();
+          if (project.view.phase !== 'completed' || !project.delivery || !await visibleReply(project.delivery.clientId)) return pending('delivery');
+          const [row] = await owner.db.select({
+            status: sessions.status, source: sessions.source, remoteHostId: sessions.remoteHostId,
+            agentDeviceId: sessions.agentDeviceId, worktreePath: sessions.worktreePath,
+          }).from(sessions).where(eq(sessions.id, id)).limit(1);
+          owner.assertCurrent();
+          if (!row || row.source !== 'desktop' || row.remoteHostId || row.agentDeviceId || isSessionSharedTaskActive(id)) return retained('protected');
+          const outputFiles = parseArtifacts(project.outputArtifacts).filter(file => file.status !== 'deleted')
+            .map(file => file.absolutePath).filter(file => path.isAbsolute(file));
+          const readable = await Promise.all(outputFiles.map(file => fsp.access(file).then(() => true, () => false)));
+          if (readable.includes(false)) return pending('delivery');
+          const meta = worktreeStore.get(id);
+          let keepReason: AgentBotCloseoutItem['reason'];
+          if (row.status === 'active') {
+            if (!project.delivery.finishedAt) return retained('unverified');
+            const outcome = await archiveBuddyExecution({
+              sessionId: id, parentSessionId: sessionId, botId: original.botId, finishedReportAt: project.delivery.finishedAt,
+            }, owner, async () => {
+              await assertCloseoutCurrent();
+              const currentMeta = worktreeStore.get(id);
+              keepReason = !currentMeta ? (row.worktreePath ? 'unverified' : undefined)
+                : !meta || worktreeGeneration(meta) !== worktreeGeneration(currentMeta) ? 'protected'
+                : await keepCloseoutWorktree(currentMeta, outputFiles);
+              return keepReason !== undefined;
+            });
+            if (outcome === 'deferred') return pending('busy');
+            if (outcome === 'ineligible') {
+              const currentRow = await getSessionRowSnapshot(id);
+              if (currentRow?.status !== 'archived') return retained('protected');
+            }
+            if (outcome === 'archived' && !keepReason && meta) {
+              await recycleSessionWorktreeForStatusChange(id, 'archived', captureSessionRecycleScope(), true);
+            }
+          } else if (row.status !== 'archived') return retained('protected');
+          else {
+            await inputCoordinator.ensureQueueRestored(id);
+            const runtime = maker.getSession(id);
+            if (!inputCoordinator.isQueueRestored(id) || hasIdleReleaseQueuedWork(inputCoordinator, id)
+              || getPendingInteractionsForSession(id).length > 0 || await sessionTurnLeaseTracker.isTurnActive(id)
+              || (runtime && (buddySessionHeld(runtime) || await buddySessionHasBackgroundWork(runtime)))) return pending('busy');
+          }
+          if (keepReason) return retained(keepReason);
+          const journal = await listRecycleRecordsWithHistory();
+          const records = journal?.filter(record => record.meta.sessionId === id &&
+            (!meta || record.generation === worktreeGeneration(meta))).sort((a, b) => b.requestedAt.localeCompare(a.requestedAt));
+          const record = records?.[0];
+          if (record && await verifyCloseoutRecycle(record)) {
+            finalizedProjects.add(id);
+            return { ...entry, state: 'recycled' };
+          }
+          if (record && recyclePolicy(record).state === 'kept') {
+            const saved = item.closeout?.items.find(result => result.sessionId === id && result.state === 'retained');
+            return retained(saved?.reason ?? 'protected');
+          }
+          if (record && record.phase !== 'removed' && record.phase !== 'restoring' && record.phase !== 'restored') {
+            // A retry may only nudge the journal entry for the exact current generation.
+            if (meta && record.generation === worktreeGeneration(meta) && recyclePolicy(record).state === 'paused'
+              && !await keepCloseoutWorktree(meta, outputFiles)) {
+              await assertCloseoutCurrent();
+              await controlWorktreeRecycle({ id: record.id, generation: record.generation, action: 'retry' });
+            }
+            return pending(isReferenceWaitReason(record.reason) ? 'busy' : 'recycle');
+          }
+          if (meta || row.worktreePath || record || !journal) return retained('unverified');
+          finalizedProjects.add(id);
+          return { ...entry, state: 'archived' };
+        };
+        if (!item.inputRevision) return 'changed';
+        return finishAgentBotActivity({ updatedAt: item.updatedAt, inputRevision: item.inputRevision }, item.closeout, {
+          persist: async receipt => {
+            await assertCloseoutCurrent();
+            if (receipt.phase === 'completed' && !await projectsStillCurrent()) throw new Error('An execution changed during activity closeout.');
+            if (!await writeAgentBotActivityCloseout(owner, sessionId, rootId, receipt)) throw new Error('The activity is unavailable.');
+            owner.notify(original.botId, receipt.phase === 'completed' ? true : undefined);
+          },
+          inspect: async () => {
+            const latestByExecution = new Map(projects.map(project => [project.sessionId, project]));
+            const results: AgentBotCloseoutItem[] = [];
+            for (const project of latestByExecution.values()) results.push(await inspectProject(project));
+            return results;
+          },
+          publish: async receipt => {
+            if (!await projectsStillCurrent()) return false;
+            const id = 'agent-bot-closeout:' + receipt.id;
+            if (await visibleReply(id)) return true;
+            const lines = receipt.items.map(entry => {
+              const title = entry.title.replace(/[\[\]\r\n]/g, ' ').slice(0, 200);
+              const link = buildDeepLink('session/' + encodeURIComponent(entry.sessionId) + '?device=local');
+              const state = t(`bots.activity.closeoutState.${entry.state}`);
+              const reason = entry.reason ? ' · ' + t(`bots.activity.closeoutReason.${entry.reason}`) : '';
+              return '- [' + title + '](' + link + ') · ' + state + reason;
+            });
+            await owner.publish(sessionId, id, [t('bots.activity.closeoutResult'), ...lines,
+              ...(lines.length ? [t('bots.activity.closeoutUnregistered')] : [])].join('\n\n'),
+              async () => { await assertCloseoutCurrent(); return true; }, rootId, { rootId, inputIds: [rootId] });
+            return visibleReply(id);
+          },
+        });
+      }
       const busyError = new Error('The activity became busy.');
       try {
         const written = await writeAgentBotActivityArchive(owner, sessionId, rootId, archive ? Date.now() : null, () => {

@@ -209,6 +209,11 @@ export default {
       await archivedRow.getByRole('button', { name: restore, exact: true }).click();
       await list.getByText(historicalTitle, { exact: true }).waitFor();
       await activities.getByText(await ui.t('bots.activity.archiveEmpty'), { exact: true }).waitFor();
+      const closeout = await ui.t('bots.activity.closeout');
+      await list.locator('[data-agent-activity-state]').filter({ hasText: historicalTitle })
+        .getByRole('button', { name: closeout, exact: true }).click();
+      await list.getByText(historicalTitle, { exact: true }).waitFor({ state: 'hidden' });
+      await activities.getByText(historicalTitle, { exact: true }).waitFor();
       return;
     }
     if (ui.case !== 'new') {

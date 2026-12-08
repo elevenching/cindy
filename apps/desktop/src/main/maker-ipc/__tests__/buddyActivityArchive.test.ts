@@ -58,6 +58,17 @@ it('archives an idle delivered Agent Bot project with a worktree through its ded
   }));
 });
 
+it('keeps protected worktree files while archiving only the verified execution', async () => {
+  const f = fixture();
+  Object.assign(f.row, { duplexProject: 1, worktreePath: '/repo/.cindy-worktrees/child' });
+  const preserveFiles = vi.fn(async () => true);
+  expect(await archiveDeliveredBuddySession(request, { ...f.ports, preserveFiles })).toBe('archived');
+  expect(preserveFiles).toHaveBeenCalledOnce();
+  expect(native.patch).toHaveBeenCalledWith(request.sessionId, { status: 'archived' }, expect.objectContaining({
+    ownWorktreeOnly: true, preserveFiles: true, buddyArchiveGuard: expect.objectContaining({ parentSessionId: request.parentSessionId }),
+  }));
+});
+
 it.each([
   [{ queued: 1 }, 'deferred'],
   [{ pendingDecision: 1 }, 'deferred'],

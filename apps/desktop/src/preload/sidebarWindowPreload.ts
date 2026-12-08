@@ -761,6 +761,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   maker: {
     listAgentBotActivities: (query: import('../shared/agentBotActivities').AgentBotActivityQuery): Promise<import('../shared/agentBotActivities').AgentBotActivityItem[]> =>
       ipcRenderer.invoke('maker:agent-bot-activities:list', query),
+    changeAgentBotActivityArchive: (request: import('../shared/agentBotActivities').AgentBotActivityArchiveRequest): Promise<import('../shared/agentBotActivities').AgentBotActivityArchiveResult> =>
+      ipcRenderer.invoke('maker:agent-bot-activities:archive', request),
     onBuddyActivityChanged: (cb: (payload: unknown, ownerStamp?: unknown) => void): (() => void) =>
       onPayloadWithMetadata('maker:bot-activity:changed', cb),
     mcpApps: (sessionId: string | null, input: unknown): Promise<unknown> => ipcRenderer.invoke('maker:mcp-apps:v1', sessionId, input),

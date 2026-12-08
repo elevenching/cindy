@@ -25,6 +25,7 @@ const h = vi.hoisted(() => ({
   setAgentBotActivityTarget: vi.fn(),
   patchState: vi.fn(),
   toastError: vi.fn(),
+  changeArchive: vi.fn(async (_request: unknown) => 'pending'),
 }));
 
 vi.mock('react-i18next', () => ({
@@ -73,6 +74,7 @@ beforeEach(() => {
   h.failed = false;
   (window as unknown as { electronAPI: unknown }).electronAPI = {
     openExternal: h.openExternal,
+    maker: { changeAgentBotActivityArchive: h.changeArchive },
   };
 });
 
@@ -82,6 +84,23 @@ afterEach(() => {
 });
 
 describe('AgentBotActivityProcess', () => {
+  it('sends closeout for the exact activity behind a historical conversation without a lane', async () => {
+    h.rows = [{ rootId: 'root-1', title: 'Historical calculation', sessionId: null, updatedAt: 20,
+      state: 'completed', projects: [], canSupplement: true }];
+    const view = render(<AgentBotActivityProcess state={tabState} ctx={tabCtx} />);
+    fireEvent.click(screen.getByRole('button', { name: 'bots.activity.closeout' }));
+    expect(h.changeArchive).toHaveBeenCalledExactlyOnceWith({
+      sessionId: 'lead-1', rootId: 'root-1', updatedAt: 20, action: 'closeout',
+    });
+    await waitFor(() => expect(h.retry).toHaveBeenCalled());
+    h.rows = [{ ...h.rows[0]!, closeout: { id: 'request', updatedAt: 20, inputRevision: '1:1', phase: 'pending',
+      items: [{ sessionId: 'execution', title: 'Project in use', state: 'pending', reason: 'busy' }] } }];
+    view.rerender(<AgentBotActivityProcess state={tabState} ctx={tabCtx} />);
+    expect(screen.getByText(/Project in use.*closeoutReason.busy/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'bots.activity.closeoutRetry' }));
+    await waitFor(() => expect(h.changeArchive).toHaveBeenCalledTimes(2));
+  });
+
   it('orders active execution sessions before collapsed completed ones across project and query kinds', async () => {
     const wbUrl = 'http://127.0.0.1:4123/development-workbench?focus='
       + encodeURIComponent('buildr-workbench://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/5f0ef016-d569-4dbf-b5aa-c4655e512979');

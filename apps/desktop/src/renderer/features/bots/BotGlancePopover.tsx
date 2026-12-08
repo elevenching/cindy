@@ -19,7 +19,6 @@ import { makerChatStore } from '@/lib/makerChatStore';
 import { useAgentIslandActivityMap } from '@/state/agentIslandActivity';
 import { useCCSessions } from '@/hooks/useCCSessions';
 import { usePrActions, usePrRefsForSessions, usePrRefsForTarget, usePrStatuses } from '@/contexts/PrRefsContext';
-import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { prStatusKey, sessionPrUrl, type SessionPrRef } from '@cindy/maker-shared';
 import { PR_STATUS_ICON, prStatusColor } from '@/features/cc-agent/gitContextPrVisuals';
 import { sessionActivityMs } from '@/features/cc-agent/lib/dateSessionGrouping';
@@ -38,7 +37,7 @@ import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import { shouldShowOpenPathError } from '../../../shared/openPathResult';
 import type { AgentBotActivityItem } from '../../../shared/agentBotActivities';
-import { agentBotActivityPhase, openActivity, useEarlierAgentBotActivities } from './AgentBotActivityWorkspace';
+import { AgentBotCloseoutProgress, agentBotActivityPhase, openActivity, useAgentBotActivityActions, useEarlierAgentBotActivities } from './AgentBotActivityWorkspace';
 import { setAgentBotActivityTarget } from './agentBotActivityTarget';
 import { BotAvatar } from './BotAvatar';
 import { isBotKnownOffline } from './BotConnectionStatus';
@@ -601,7 +600,7 @@ function AgentBotGlanceActivities({ bot, sessionId, rows, failed, retry, showArc
   const { t } = useTranslation();
   const [pages, setPages] = useState(1);
   const [historyLimit, setHistoryLimit] = useState(ACTIVITY_PAGE_SIZE);
-  const [changingArchive, setChangingArchive] = useState(false);
+  const activityActions = useAgentBotActivityActions(sessionId, retry);
   const activityList = useRef<HTMLDivElement>(null);
   const pageRequest = useRef(0);
   const { items, finished, canLoad, loading, loadOlder } = useEarlierAgentBotActivities(sessionId, rows ?? []);
@@ -633,30 +632,12 @@ function AgentBotGlanceActivities({ bot, sessionId, rows, failed, retry, showArc
     if (history.items.length < limit && history.canLoad) await history.loadOlder(limit);
     setHistoryLimit(limit);
   };
-  const changeArchive = async (item: AgentBotActivityItem, archived: boolean) => {
-    const owner = getDataOwnerGeneration();
-    setChangingArchive(true);
-    try {
-      const result = await window.electronAPI.maker.changeAgentBotActivityArchive({
-        sessionId, rootId: item.rootId,
-        ...(archived ? { action: 'restore' } : { action: 'archive', updatedAt: item.updatedAt }),
-      });
-      if (!isDataOwnerGenerationCurrent(owner)) return;
-      if (result !== 'ok') {
-        toast.error(t(result === 'busy' ? 'bots.activity.archiveBusy' : 'bots.activity.archiveChanged'));
-        retry();
-      }
-    } catch {
-      if (isDataOwnerGenerationCurrent(owner)) toast.error(t('bots.activity.archiveFailed'));
-    } finally {
-      setChangingArchive(false);
-    }
-  };
   const renderActivity = (item: AgentBotActivityItem) => {
     const title = item.title || t('bots.activity.title');
     const executionCount = item.executionSessionCount ?? item.projects.length;
     const isArchived = item.archivedAt !== undefined;
     const archiveLabel = t(isArchived ? 'bots.activity.restore' : 'bots.activity.archive');
+    const canClose = !isArchived && item.canSupplement && (item.state === 'failed' || item.state === 'completed');
     return (
       <div key={item.rootId} className="col-span-full grid grid-cols-subgrid items-center" data-agent-activity-state={item.state}>
         <button
@@ -684,30 +665,38 @@ function AgentBotGlanceActivities({ bot, sessionId, rows, failed, retry, showArc
             />
           )}
         </button>
-        {(isArchived || (item.canSupplement && item.state !== 'waiting' && item.state !== 'running')) && (
+        {(isArchived || canClose) && (
           <Tip text={archiveLabel}>
-            <button type="button" aria-label={archiveLabel} disabled={changingArchive}
-              className={cn(isArchived ? 'col-start-5 justify-self-end' : 'col-start-4',
+            <button type="button" aria-label={archiveLabel} disabled={Boolean(activityActions.pending)}
+              className={cn(isArchived ? 'col-start-6 justify-self-end' : 'col-start-4',
                 'grid size-8 place-items-center rounded-lg text-[var(--text-secondary)] enabled:hover:bg-[var(--surface-hover)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)] disabled:text-[var(--text-disabled)]')}
-              onClick={() => void changeArchive(item, isArchived)}>
+              onClick={() => void activityActions.change(item, isArchived ? 'restore' : 'archive')}>
               {isArchived ? <ArchiveRestore size={15} aria-hidden /> : <Archive size={15} aria-hidden />}
             </button>
           </Tip>
         )}
+        {canClose && <button type="button" disabled={Boolean(activityActions.pending)}
+          className="col-start-5 min-h-8 whitespace-nowrap rounded-lg px-2 text-12 font-medium text-foreground enabled:hover:bg-[var(--surface-hover)] disabled:text-[var(--text-disabled)]"
+          onClick={() => void activityActions.change(item, 'closeout')}>
+          {t(item.closeout ? 'bots.activity.closeoutRetry' : 'bots.activity.closeout')}
+        </button>}
         {item.canSupplement && !isArchived && (
           <button type="button" aria-label={t('bots.duplex.supplementTo', { title })}
-            className="col-start-5 min-h-8 shrink-0 rounded-lg px-2 text-12 text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]"
+            className="col-start-6 min-h-8 shrink-0 rounded-lg px-2 text-12 text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]"
             onClick={() => onSupplement(item, title)}>
             {t('bots.duplex.supplement')}
           </button>
         )}
+        <div className="col-span-full empty:hidden">
+          <AgentBotCloseoutProgress item={item} working={activityActions.pending === item.rootId} />
+        </div>
       </div>
     );
   };
   return <>
     <Section label={t('bots.activity.title')} minimumHeight={scrolling ? '6.25rem' : undefined}>
       <div ref={activityList} data-testid="bot-glance-activity-list"
-        className={cn('grid grid-cols-[minmax(0,1fr)_auto_auto_auto_auto] content-start', scrolling && 'min-h-0 max-h-80 overflow-y-auto overscroll-contain')}>
+        className={cn('grid grid-cols-[minmax(0,1fr)_auto_auto_auto_auto_auto] content-start', scrolling && 'min-h-0 max-h-80 overflow-y-auto overscroll-contain')}>
         {visible.map(renderActivity)}
       </div>
       {(more || expanded) && <div className="flex shrink-0 justify-between">
@@ -719,7 +708,7 @@ function AgentBotGlanceActivities({ bot, sessionId, rows, failed, retry, showArc
         : !rows?.length ? <Row title={t(rows ? 'bots.activity.empty' : 'bots.activity.loading')} muted /> : null}
       <FoldRow indent={false} open={showArchive} onClick={toggleArchive} label={t('bots.activity.archiveHistory')} />
       {showArchive && <>
-        <div className="grid grid-cols-[minmax(0,1fr)_auto_auto_auto_auto] content-start">
+        <div className="grid grid-cols-[minmax(0,1fr)_auto_auto_auto_auto_auto] content-start">
           {history.items.slice(0, historyLimit).map(renderActivity)}
         </div>
         {(history.items.length > historyLimit || history.canLoad) && <FoldRow indent={false} open={false}

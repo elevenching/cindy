@@ -16,7 +16,7 @@ import { openDispatchedTaskTab } from '@/features/right-sidebar/lib/openDispatch
 import { toast } from '@/lib/toast';
 import { workbenchLinkTarget } from '../../../shared/buildrWorkbenchReference';
 import type { BuddyActivityPhase, BuddyActivityView } from '../../../shared/buddyActivity';
-import { agentBotActivityPhase } from './AgentBotActivityWorkspace';
+import { AgentBotCloseoutProgress, agentBotActivityPhase, useAgentBotActivityActions } from './AgentBotActivityWorkspace';
 import { setAgentBotActivityTarget } from './agentBotActivityTarget';
 import { formatTopicTabTitle, type DmThreadTabState } from './botGroupSidebarSession';
 import { useAgentBotActivities } from './useAgentBotActivities';
@@ -63,6 +63,7 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
   const [expandedRoot, setExpandedRoot] = useState<string>();
   const [sessionsOpenRoot, setSessionsOpenRoot] = useState<string>();
   const activity = rows?.[0];
+  const activityActions = useAgentBotActivityActions(state.rootSessionId, retry);
   const title = formatTopicTabTitle(activity?.title);
   const completedExpanded = expandedRoot !== undefined && expandedRoot === activity?.rootId;
   const conversation = useMemo(() => mapServerMessages(activity?.transcript?.messages ?? []), [activity?.transcript?.messages]);
@@ -169,6 +170,8 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
     );
   };
 
+  const archived = activity.archivedAt !== undefined;
+  const canClose = !archived && activity.canSupplement && (activity.state === 'completed' || activity.state === 'failed');
   return <div className="flex h-full min-h-0 flex-col" data-agent-activity-process={activity.rootId}>
     <div className="grid h-10 shrink-0 grid-cols-[minmax(0,1fr)_minmax(0,2fr)_minmax(0,1fr)] items-center border-b border-[var(--border-default)] px-2">
       <p role="status" className="min-w-0 truncate px-1 text-12 text-[var(--text-secondary)]">
@@ -229,13 +232,24 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
         </BotChatQuoteProvider>
       )}
     </div>
-    {(activity.canSupplement || failed) && <div className="flex shrink-0 items-center gap-2 border-t border-[var(--border-default)] px-2 py-1">
+    <AgentBotCloseoutProgress item={activity} working={activityActions.pending === activity.rootId} />
+    {(activity.canSupplement || failed) && <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-[var(--border-default)] px-2 py-1">
       {activity.canSupplement && <button type="button"
         className="min-h-8 rounded-lg px-2 text-12 text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
         onClick={() => setAgentBotActivityTarget(state.rootSessionId, activity.rootId, activity.title || t('bots.activity.title'))}>
         {t('bots.duplex.supplementHere')}
       </button>}
       {failed && <button type="button" className="underline" onClick={retry}>{t('bots.activity.retry')}</button>}
+      {(archived || canClose) && <button type="button" disabled={Boolean(activityActions.pending)}
+        className="ml-auto min-h-8 rounded-lg px-2 text-12 text-[var(--text-secondary)] enabled:hover:bg-[var(--surface-hover)] disabled:text-[var(--text-disabled)]"
+        onClick={() => void activityActions.change(activity, archived ? 'restore' : 'archive')}>
+        {t(archived ? 'bots.activity.restore' : 'bots.activity.archive')}
+      </button>}
+      {canClose && <button type="button" disabled={Boolean(activityActions.pending)}
+        className="min-h-8 rounded-lg bg-[var(--surface-chip)] px-3 text-12 font-medium text-foreground enabled:hover:bg-[var(--surface-hover)] disabled:text-[var(--text-disabled)]"
+        onClick={() => void activityActions.change(activity, 'closeout')}>
+        {t(activity.closeout ? 'bots.activity.closeoutRetry' : 'bots.activity.closeout')}
+      </button>}
     </div>}
   </div>;
 }
