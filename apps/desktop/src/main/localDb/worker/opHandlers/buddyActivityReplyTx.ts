@@ -17,7 +17,6 @@ interface StagedPublication {
   sourceRevision: number;
 }
 
-/** A native final answer can carry several task deliveries. Their bodies and receipts commit together. */
 export function settleBuddyActivityCurrentReply(
   db: Database.Database,
   input: BuddyActivitySettleCurrentReplyArgs,
@@ -118,7 +117,6 @@ export function settleBuddyActivityCurrentReply(
   })();
 }
 
-/** The stream assembler writes native text. Older rows can store an encoded string. */
 function readReplyText(content: string): string {
   if (!content.trimStart().startsWith('"')) return content;
   try {

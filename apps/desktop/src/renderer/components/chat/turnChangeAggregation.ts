@@ -19,12 +19,6 @@ function normalizeSummaryFileKey(filePath: string): string {
   return /^[a-zA-Z]:\//.test(slashed) ? slashed.toLowerCase() : slashed;
 }
 
-/**
- * 收集同一可见用户轮次（`[lo, hi)`）内所有可持有变更集的锚点 clientId。
- * 除首条可见用户消息 `messages[lo]` 外，同一轮内的自动续跑 / 跨引擎续跑
- * （`isSyntheticTrigger`）与同轮 `steer` 用户消息在后端都会以各自 `clientId`
- * 启动独立的 `turnChangeSet`，因此必须全部纳入归集范围。
- */
 export function collectTurnAnchorClientIds(
   messages: readonly ChatMessage[],
   lo: number,
@@ -74,14 +68,6 @@ function mergeIncompleteReasons(
   return { state, reasons };
 }
 
-/**
- * 将同一可见用户轮次下的多段（含跨自动续跑 / 跨引擎换源）变更集汇总为一张卡片。
- *
- * - 若只有一段可审查变更集且其后没有携带其他不完整原因的条目，保留原 summary 的
- *   `id`、`state`、`isReversible` 与撤销/重做能力，保证单引擎与纯续跑场景完全不变；
- * - 若可审查变更集之后还有带不透明工具/超限等风险标记的续跑条目，或跨多段均有
- *   文件变更，则按路径合并统计、禁用单段撤销并透传完整 `reviewChangeSetIds` 供审查面板展示。
- */
 export function aggregateTurnChangeSets(
   changeSets: readonly TurnChangeSetSummary[],
   primaryAnchorClientId: string,

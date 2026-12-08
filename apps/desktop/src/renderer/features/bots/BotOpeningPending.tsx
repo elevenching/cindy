@@ -1,7 +1,6 @@
 import { Spinner } from '@/components/ui/spinner';
 import { useBotTranslation } from './botPronounContext';
 
-/** Same line and spinner as the invitation welcome, shown inside the open chat while the first hello is composed. */
 export function BotOpeningPending({ name }: { name: string }) {
   const { t } = useBotTranslation();
   return (

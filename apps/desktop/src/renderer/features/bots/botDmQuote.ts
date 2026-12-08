@@ -1,7 +1,3 @@
-/**
- * 伙伴私聊的引用回复（docs/product-rules/cindy-bots-runtime.md「私聊引用回复」）：输入框上方等待发出的
- * 引用，以及把引用落成与群聊同一个引用块的显示数据。
- */
 import { useCallback, useSyncExternalStore } from 'react';
 import { richAnswerText } from '@cindy/maker-shared/rich-answer';
 import { forwardedRequestDisplayText } from '@cindy/maker-shared/message-source';
@@ -13,8 +9,6 @@ import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import type { BotGroupQuoteDisplay } from '../../../shared/botGroupChat';
 import { chatReplyQuoteExcerpt, type ChatReplyQuote } from '../../../shared/chatReplyQuote';
 
-// The quote has an independent lifetime: the text editor can clear its
-// optimistic snapshot before the accepted reply consumes this reference.
 const quoteDraftKey = (composerKey: string) => `${composerKey}:bot-reply-quote`;
 export type PendingBotReplyQuote = NonNullable<ComposerDraft['botReplyQuote']>;
 
@@ -28,7 +22,6 @@ export function getPendingBotReplyQuote(composerKey: string | null | undefined):
   return composerKey ? getDraft(quoteDraftKey(composerKey))?.botReplyQuote ?? null : null;
 }
 
-/** Drop the quote that was just sent, unless another one replaced it meanwhile. */
 export function clearSentBotReplyQuote(composerKey: string, sent: ChatReplyQuote): void {
   if (getPendingBotReplyQuote(composerKey) === sent) setPendingBotReplyQuote(composerKey, null);
 }
@@ -49,7 +42,6 @@ export function quotedBotActivityRoot(quote: PendingBotReplyQuote, getMessage: (
 
 type QuotableMessage = Pick<ChatMessage, 'clientId' | 'role' | 'content' | 'images' | 'files' | 'automationOrigin' | 'hookSource'>;
 
-/** The text the user reads: a companion reply's components as their visible text, not their source. */
 function readableText(message: QuotableMessage): string {
   if (message.role === 'assistant') return richAnswerText(message.content);
   if (isFeishuIm(message.hookSource?.im)) return resolveUserDisplayText(message);
@@ -65,7 +57,6 @@ function attachmentSummary(message: QuotableMessage | undefined): { count: numbe
   return { count: names.length, name: names[0] ?? null };
 }
 
-/** The quote a reply on `message` carries; only user and companion messages can be quoted. */
 export function botReplyQuoteFor(message: QuotableMessage): ChatReplyQuote | null {
   if (message.role !== 'user' && message.role !== 'assistant') return null;
   const excerpt = chatReplyQuoteExcerpt(readableText(message));
@@ -73,10 +64,6 @@ export function botReplyQuoteFor(message: QuotableMessage): ChatReplyQuote | nul
   return { clientId: message.clientId, role: message.role, excerpt: excerpt || attachments.name || '' };
 }
 
-/**
- * How a private-chat quote reads now: from the original while it is loaded in this chat,
- * otherwise from the snapshot taken when the quote was sent.
- */
 export function botReplyQuoteDisplay(
   quote: ChatReplyQuote,
   original: QuotableMessage | undefined,

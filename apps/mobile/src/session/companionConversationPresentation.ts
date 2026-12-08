@@ -1,4 +1,5 @@
-import { collapseLegacyIdleGapCards, groupTeammateProcess } from '@cindy/maker-shared/message-render';
+import { collectOrcaDispatchEvidence, orcaDispatchToolFromCall, type OrcaDispatchEvidence } from '@cindy/maker-shared/orca-team';
+import { collapseLegacyIdleGapCards, groupTeammateProcess, isSteerUserRow } from '@cindy/maker-shared/message-render';
 import { hasRichAnswer } from '@cindy/maker-shared/rich-answer';
 import { botTaskResultKey, readBotTaskResults } from '@cindy/maker-shared/botCollaboration';
 import { HISTORY_GAP_SPLIT_MS } from '@cindy/maker-shared/history-gap';
@@ -31,7 +32,6 @@ export function companionTurnContinuations(items: readonly MobileMessageRenderIt
   });
 }
 
-/** Display the reply's own clock above the first process row of its turn. */
 export function companionTimeGroupRows(
   items: readonly MobileMessageRenderItem[],
   groups: ReadonlyMap<string, number>,
@@ -50,13 +50,11 @@ export function companionTimeGroupRows(
       const owner = kind === 'reply' && continuations.has(item.key) ? processKey : undefined;
       rows.set(owner ?? item.key, timestamp);
     }
-    // A later clock must stay below any earlier clock, reply, or turn boundary.
     if (timestamp !== undefined || kind === 'reply' || kind === 'boundary') processKey = undefined;
   }
   return rows;
 }
 
-// The history placeholder still separates prose before its tool rows load.
 const expandWorkGroups = (items: readonly MobileMessageRenderItem[]): MobileMessageRenderItem[] =>
   items.flatMap(item => item.type === 'work_group' && (item.children.length > 0 || !item.deferred)
     ? expandWorkGroups(item.children) : [item]);
@@ -77,7 +75,6 @@ function isQuietHistoryGroup(group: MobileWorkGroupItem): boolean {
     });
 }
 
-/** Match Desktop: keep internal model prose in storage, with traces and work still accessible. */
 function withoutPrivateProse<T extends MobileMessageRenderItem>(items: readonly T[]): T[] {
   return items.flatMap<T>(item => {
     if (item.type === 'message' && item.message.kind === 'assistant' && !item.message.systemCardType
@@ -90,7 +87,6 @@ function withoutPrivateProse<T extends MobileMessageRenderItem>(items: readonly 
   });
 }
 
-/** Lift addressed replies without destroying the process tree or its lazy loader. */
 function liftReplies(group: MobileWorkGroupItem, isReply: (item: MobileMessageRenderItem) => boolean): MobileMessageRenderItem[] {
   if (!group.children.some(isReply)) return [group];
   const result: MobileMessageRenderItem[] = [];
@@ -123,10 +119,6 @@ function liftReplies(group: MobileWorkGroupItem, isReply: (item: MobileMessageRe
   return result;
 }
 
-/** Presentation only. The host's persisted messages and lazy history remain intact. */
-/** Companion chats keep their own teammate journal for an unanswered turn, so the running
- * process fold of normal tasks (a summary carrying `openTail`) is opened back into the
- * inner groups and narration it wraps, in their original order (same as desktop). */
 function withoutProcessFolds(items: readonly MobileMessageRenderItem[]): readonly MobileMessageRenderItem[] {
   if (!items.some(item => item.type === 'work_group' && item.openTail !== undefined)) return items;
   return items.flatMap((item): MobileMessageRenderItem[] =>
@@ -135,8 +127,6 @@ function withoutProcessFolds(items: readonly MobileMessageRenderItem[]): readonl
 
 export function companionConversationItems(items: readonly MobileMessageRenderItem[]): MobileMessageRenderItem[] {
   items = withoutPrivateProse(withoutProcessFolds(items));
-  // The main timeline folds earlier background-wake seals into work groups; teammate chats
-  // still show every sealed reply, so find sealed runs with tools/thinking as boundaries.
   const sealed = new Set<string>();
   let sealedRun = false;
   let nextAssistantAt: number | null = null;
@@ -148,8 +138,6 @@ export function companionConversationItems(items: readonly MobileMessageRenderIt
     } else {
       const createdAt = Date.parse(item.message.createdAt);
       if (Number.isFinite(createdAt)) {
-        // Missing history may hide the user boundary between these messages.
-        // A newer final marker can only seal prose in the same loaded window.
         if (nextAssistantAt !== null && nextAssistantAt - createdAt > HISTORY_GAP_SPLIT_MS) sealedRun = false;
         nextAssistantAt = createdAt;
       }
@@ -174,17 +162,12 @@ export function companionConversationItems(items: readonly MobileMessageRenderIt
     if (item.type === 'thinking') return false;
     if (item.type !== 'message') return true;
     const message = item.message;
-    // Failed samples remain available inside the preserved work group, never as replies.
     if (message.kind === 'assistant' && message.failedSamplingAttempt) return false;
-    // Desktop drops persisted synthetic resume separators from teammate chats; only the live
-    // reconnect card (still in progress) remains. The composer status carries recovery copy.
     if (message.isSyntheticTrigger && message.systemCardType === 'auto-resume') {
       return message.systemCardData?.live === true;
     }
     if (message.systemCardType) return true;
     if (message.kind === 'thinking' || message.kind === 'tool') return false;
-    // Ordinary task grouping owns when prose enters the completed work fold.
-    // Metadata arriving after a text delta must not hide a still-visible row.
     return true;
   });
   return visible;
@@ -239,11 +222,21 @@ export function companionProcessItems(items: readonly MobileMessageRenderItem[],
 function collectItemStartedTasks(
   item: MobileMessageRenderItem | MobileWorkChildItem,
   tasks: Map<string, MobileBotStartedTask>,
+  pendingBatches: Set<string>,
 ): void {
+  function addEvidence(evidence?: OrcaDispatchEvidence) {
+    for (const task of collectOrcaDispatchEvidence(evidence, pendingBatches)) {
+      const key = `orca:${task.orcaWorkerRef ? 'ref:' : ''}${task.sessionId}`;
+      tasks.set(key, { ...task, title: task.title ?? tasks.get(key)?.title ?? null });
+    }
+  }
+  if (item.type === 'message') addEvidence(item.message.orcaDispatchEvidence);
   if (item.type === 'tool_group') {
     for (const tool of item.tools) {
+      addEvidence(tool.orcaDispatchEvidence);
       if (!tool.secondaryBody || !/(?:send_to_session|call_tool)$/.test(tool.label)) continue;
-      const { toolName, input } = parseMessageToolUse(tool.source);
+      const { toolName, mcpToolName, input } = parseMessageToolUse(tool.source);
+      if (orcaDispatchToolFromCall(mcpToolName ?? toolName, input)) continue;
       const task = startedTaskFromTool(toolName, input, tool.secondaryBody);
       if (!task) continue;
       const previous = tasks.get(task.sessionId);
@@ -254,11 +247,11 @@ function collectItemStartedTasks(
     return;
   }
   if (item.type === 'work_group') {
-    for (const child of item.children) collectItemStartedTasks(child, tasks);
+    for (const child of item.children) collectItemStartedTasks(child, tasks, pendingBatches);
     return;
   }
   if (item.type === 'subagent_group') {
-    for (const child of item.childItems) collectItemStartedTasks(child, tasks);
+    for (const child of item.childItems) collectItemStartedTasks(child, tasks, pendingBatches);
   }
 }
 
@@ -274,19 +267,20 @@ function isVisibleCompanionReply(
 
 function isStartedTaskTurnBoundary(item: MobileMessageRenderItem): boolean {
   if (item.type === 'pending_send' || item.type === 'fork_origin') return true;
-  return item.type === 'message' && item.message.kind === 'user' && !item.message.systemCardType;
+  return item.type === 'message' && item.message.kind === 'user' && !item.message.systemCardType
+    && !isSteerUserRow(item.message.source);
 }
 
 export function attachCompanionStartedTasks(items: MobileMessageRenderItem[]): MobileMessageRenderItem[];
 export function attachCompanionStartedTasks(items: readonly MobileMessageRenderItem[]): readonly MobileMessageRenderItem[];
 export function attachCompanionStartedTasks(items: readonly MobileMessageRenderItem[]): readonly MobileMessageRenderItem[] {
   const tasks = new Map<string, MobileBotStartedTask>();
+  const pendingBatches = new Set<string>();
   let output: MobileMessageRenderItem[] | undefined;
   let firstKey: string | undefined;
   let replyIndex = -1;
   let previousEnd: number | null = null;
 
-  // Copy the timeline only when a turn actually contains a task receipt.
   function finishTurn(end: number) {
     if (tasks.size) {
       output ??= items.slice(0, end);
@@ -295,10 +289,12 @@ export function attachCompanionStartedTasks(items: readonly MobileMessageRenderI
       if (reply?.type === 'message') {
         output[replyIndex] = { ...reply, message: { ...reply.message, botStartedTasks: started } };
       } else {
-        output.push({ type: 'bot_started_tasks', key: `started-tasks-${firstKey}`, tasks: started });
+        const standalone = started.filter(task => !task.orcaDispatch);
+        if (standalone.length) output.push({ type: 'bot_started_tasks', key: `started-tasks-${firstKey}`, tasks: standalone });
       }
       tasks.clear();
     }
+    pendingBatches.clear();
     firstKey = undefined;
     replyIndex = -1;
   }
@@ -315,7 +311,7 @@ export function attachCompanionStartedTasks(items: readonly MobileMessageRenderI
     firstKey ??= item.key;
     const position = output?.length ?? index;
     output?.push(item);
-    collectItemStartedTasks(item, tasks);
+    collectItemStartedTasks(item, tasks, pendingBatches);
     if (isVisibleCompanionReply(item)) {
       replyIndex = position;
       if (item.message.turnCompleted) finishTurn(index + 1);

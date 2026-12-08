@@ -1,22 +1,6 @@
 import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContributions';
 // @vitest-environment jsdom
 
-/**
- * agentActionRowRendering.test.ts
- * ---------------------------------------------------------------------------
- * issue #450 — AgentActionRow / AgentActionsBlock 的 DOM 级渲染断言(jsdom +
- * testing-library),覆盖源码扫描测试覆盖不到的「实际渲染出什么」:
- *
- *   - Bash 有 description:description 独立成句、动词 label 隐藏、hover
- *     title = 命令原文
- *   - 无 description(codex exec / 模型漏填):动词 + 命令回退
- *   - MCP 行:`server · tool` 人话形态
- *   - 状态图标:running spinner / done 灰勾(经 aria-label);块头 Bot ↔
- *     spinner 切换;settledIds(orca 隐藏结果)按 done 渲染
- *   - 友好命令不重复显示次行，点击后仍可查看命令原文
- *   - Codex file_change 与 Claude 文件编辑共用 diff lightbox
- */
-
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createElement } from 'react';
@@ -30,7 +14,6 @@ vi.mock('@/cindy-brain/useInstalledGhosts', () => ({
 
 vi.mock('react-i18next', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react-i18next')>()),
-  // Image delivery uses production translations; other rows retain stable key-based assertions.
   useTranslation: () => ({
     t: (key: string, options?: Record<string, unknown>) =>
       key.startsWith('chat.imageDelivery.')
@@ -43,8 +26,6 @@ vi.mock('react-i18next', async (importOriginal) => ({
   }),
 }));
 
-// Lightbox 家族与文件 chip 菜单只在交互后出现,渲染测试不涉及 — mock 掉,
-// 避免拖进重型依赖(DiffView / 文稿浏览器)。
 vi.mock('@/components/chat/TextLightbox', () => ({
   formatBytes: (bytes: number) => `${bytes / 1024} KB`,
   TextLightbox: () => null,
@@ -73,8 +54,6 @@ import { __test_internals as expandMemory } from '@/hooks/useExpandedBlockMemory
 import type { ChatMessage } from '@/lib/makerChatStore';
 
 afterEach(cleanup);
-// useExpandedBlockMemory 是 module-level 内存态,blockId(agent:<clientId>)
-// 相同会让展开状态跨用例泄漏 — 每个用例前清空。
 beforeEach(() => {
   expandMemory.reset();
   ghostFixtures.ghosts = [];
@@ -90,8 +69,6 @@ const mkTool = (id: string, toolName: string, toolInput: unknown): ChatMessage =
   toolInput,
 });
 
-// #12851 (unit): the latest-five projection tests replace the clickable tool row.
-// Open the oldest Write chip, then let an unrelated sixth action evict its row.
 it('keeps the opened Write snapshot when its chip leaves the running group', () => {
   const calls = Array.from({ length: 6 }, (_, index) =>
     mkTool(String(index), 'Write', { file_path: `/repo/file-${index}.ts`, content: `snapshot-${index}` }));
@@ -225,8 +202,6 @@ describe('document tool result presentation', () => {
 });
 
 describe('AgentActionRow — 行主文案', () => {
-  // Unit: compact rows keep secondary raw lines and full payloads hidden behind disclosure,
-  // while still showing action + concise target (here ran + command) and structured detail sections on expand.
   it('shows action and concise target until the user opens a compact command row', () => {
     const command = 'docker ps';
     render(createElement(AgentActionRow, {
@@ -248,8 +223,6 @@ describe('AgentActionRow — 行主文案', () => {
     expect(screen.getByText('Command output')).toBeTruthy();
   });
 
-  // Unit: incomplete file records used to open a blank diff or leave the row
-  // unchanged. The stored result must stay readable without a file viewer.
   it.each([
     ['Read', {}, 'File path missing'],
     ['Edit', { file_path: '/repo/example.ts' }, 'Edit details missing'],
@@ -285,16 +258,12 @@ describe('AgentActionRow — 行主文案', () => {
   });
 
   it('ACP 把整条命令当工具名时:标签单行截断但保留完整原文供悬停', () => {
-    // ACP 引擎会把整条多行命令直接当工具名上报（#13720 同源场景）。这类行没有
-    // description/command 可供 fullTitle，标签被 CSS 截断后用户读不到末行，
-    // 仓库 UI 审计也会记一条「truncated without title」。
     const command = "python3 - <<'PY'\nprint('sample')\nPY";
     render(
       createElement(AgentActionRow, { pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
         message: mkTool('t1', command, {}),
       }),
     );
-    // 多行文本用正则取（testing-library 的默认归一化会把换行折成空格，字符串匹配对不上）。
     const label = screen.getByText(/python3 - <<'PY'/);
     expect(label.textContent).toBe(command);
     expect(label.className).toContain('truncate');
@@ -385,7 +354,6 @@ describe('AgentActionRow — 行主文案', () => {
       }),
     );
     expect(screen.getByText('chat.agentActionRow.verb.ranTests')).toBeTruthy();
-    // 无 target 的意图首行只留完整标题，真实命令由工作过程的次行/详情承载。
     expect(screen.queryByText('pnpm --filter desktop test')).toBeNull();
   });
 
@@ -534,8 +502,6 @@ describe('AgentActionRow — 行主文案', () => {
     expect(document.body.textContent).toContain('"newString":"new"');
   });
 
-  // pi 0.83.0 的 edit 同时接受 legacy 顶层单段(LegacyEditToolInput);只认 edits[]
-  // 会让这种事件退化成空 diff 与 +0 -0。
   it('pi edit:legacy 顶层 oldText/newText 也给出真实统计与非空 diff', () => {
     render(
       createElement(AgentActionRow, { pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
@@ -553,7 +519,6 @@ describe('AgentActionRow — 行主文案', () => {
     fireEvent.click(screen.getByRole('button'));
     expect(document.body.textContent).toContain('"oldString":"old A\\nold B"');
     expect(document.body.textContent).toContain('"newString":"new A"');
-    // 空 diffs 数组会渲染成 "diffs":[] —— 明确断死它没退化。
     expect(document.body.textContent).not.toContain('"diffs":[]');
   });
 
@@ -581,7 +546,6 @@ describe('AgentActionRow — 行主文案', () => {
       }),
     );
     fireEvent.click(screen.getByRole('button'));
-    // 展开后 <pre> 里是命令原文;description 只在行主文案出现一次,无 "# " 前缀行。
     expect(screen.getByText('git status')).toBeTruthy();
     expect(screen.getAllByText('查看工作区状态')).toHaveLength(1);
     expect(screen.queryByText(/^# /)).toBeNull();
@@ -614,15 +578,7 @@ describe('AgentActionRow — 行主文案', () => {
     expect(container.querySelector('[data-message-client-id="t1"]')).toBeTruthy();
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：AgentActionRow 在 compactDetails 模式下为 Antigravity/ACP 工具渲染「动作 + 简短对象」
-  //   （run_command 的 toolSummary、read_file/edit_file 的文件 chip 与 diff 统计、同名 generic 工具去重），并在展开卡内用
-  //   结构化 Command/Output 标题展示干净命令原文而非 JSON 对象。
-  // - Bug／规则依据：Screenshot 1 与 Screenshot 2 中 ACP 工具行退化为裸「调用」且命令详情直接打印原始 JSON。
-  // - 现有覆盖缺口：此前渲染测试未覆盖 ACP PascalCase 参数、acpKind 元数据及详情分节标题。
-  // - 最小失败输入与 tier：unit（jsdom），分别渲染 ACP run_command / read_file / edit_file / generic(read)。
   it('renders ACP run_command concise summary, clean CommandLine section, file chips/diffs, and non-redundant acpKind labels', () => {
-    // 1. run_command with toolSummary hides duplicate verb, keeps clean CommandLine under structured headers on expand.
     render(createElement(AgentActionRow, {
       pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
       message: mkTool('acp-cmd', 'run_command', {
@@ -645,7 +601,6 @@ describe('AgentActionRow — 行主文案', () => {
     expect(document.body.textContent).not.toContain('"CommandLine"');
     cleanup();
 
-    // 2. read_file and edit_file show file chips and +N/-N diff stats.
     render(createElement(AgentActionRow, {
       pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
       message: {
@@ -673,7 +628,6 @@ describe('AgentActionRow — 行主文案', () => {
     expect(screen.getByText('-1')).toBeTruthy();
     cleanup();
 
-    // 3. Generic ACP tool where toolName matches acpKind ('read') avoids duplicating "read" next to verb.read.
     render(createElement(AgentActionRow, {
       pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
       message: { ...mkTool('acp-bare', 'read', {}), acpKind: 'read' },
@@ -686,7 +640,6 @@ describe('AgentActionRow — 行主文案', () => {
 
 describe('AgentActionsBlock — 状态判定与块头', () => {
   const expandBlock = () => {
-    // 块默认折叠;首个 button 是块头,点击展开行列表。
     fireEvent.click(screen.getAllByRole('button')[0]);
   };
 
@@ -741,7 +694,6 @@ describe('AgentActionsBlock — 状态判定与块头', () => {
     const uuid1 = '019d8f44-1111-7222-8333-444444444444';
     const uuid2 = '019d8f44-2222-7222-8333-444444444444';
 
-    // 1) Named targets from V2 collab:wait + legacy bare "completed" result: zero JSON or UUID leakage.
     render(
       createElement(AgentActionRow, {
         pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
@@ -763,7 +715,6 @@ describe('AgentActionsBlock — 状态判定与块头', () => {
     expect(screen.getByText('chat.agentActionRow.status.done')).toBeTruthy();
     cleanup();
 
-    // 2) Legacy collab:wait with only receiverThreadIds shows count phrasing without leaking UUIDs.
     render(
       createElement(AgentActionRow, {
         pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
@@ -781,7 +732,6 @@ describe('AgentActionsBlock — 状态判定与块头', () => {
     expect(screen.getByText('chat.agentActionRow.collab.targetCount:2')).toBeTruthy();
     cleanup();
 
-    // 3) sendInput / resumeAgent / closeAgent use dedicated verbs and human-readable details.
     render(
       createElement(AgentActionRow, {
         pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
@@ -801,7 +751,6 @@ describe('AgentActionsBlock — 状态判定与块头', () => {
     expect(screen.getByText(/chat\.agentActionRow\.collab\.prompt/)).toBeTruthy();
     cleanup();
 
-    // 4) Consecutive non-error collab:wait calls collapse into a single row with ×3 badge in AgentActionsBlock.
     const { container } = render(
       createElement(AgentActionsBlock, {
         pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
@@ -824,7 +773,6 @@ describe('AgentActionsBlock — 状态判定与块头', () => {
     expect(screen.getByLabelText('chat.agentActionRow.status.running')).toBeTruthy();
     cleanup();
 
-    // 5) Consecutive waits targeting different subagents stay separate rows so earlier results remain inspectable.
     const distinct = render(
       createElement(AgentActionsBlock, {
         pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
@@ -847,8 +795,6 @@ describe('AgentActionsBlock — 状态判定与块头', () => {
   });
 });
 
-// #6412 / PR #6420: real locale lookup catches misplaced keys hidden by the previous identity mock.
-// The retry button must display translated text and target the existing artifact on the task host.
 it.each(['local', 'device'] as const)('retries image delivery through the %s task route without sending a model message', async (kind) => {
   const retry = vi.fn(async () => {});
   const invoke = vi.fn(async () => {});

@@ -49,7 +49,6 @@ export async function hydrateUserPrompt(): Promise<void> {
     await refreshUserPrompt();
     return;
   }
-  // Drop the unscoped local copy only after the same committed account has it.
   const prompt = value.slice(0, USER_PROMPT_MAX_LENGTH);
   const result = await invokePrompt({ operation: 'migrate', value: prompt });
   if (owner === current && unscoped && result.value === prompt && localStorage.getItem(LEGACY_KEY) === value) {

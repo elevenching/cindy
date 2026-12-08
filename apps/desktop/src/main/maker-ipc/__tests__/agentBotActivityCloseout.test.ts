@@ -1,5 +1,3 @@
-/** Unit tier. Drive the production closeout receipt state machine with in-memory
- * delivery ports and use a disposable Git checkout to exercise resource proofs. */
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';

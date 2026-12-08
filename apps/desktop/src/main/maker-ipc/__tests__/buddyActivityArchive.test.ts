@@ -4,9 +4,6 @@ import { archiveDeliveredBuddySession, createBuddyArchiveReconciler, type BuddyA
 const native = vi.hoisted(() => ({ patch: vi.fn() }));
 vi.mock('../../localDb/ipc/sessions.js', () => ({ patchSessionMetaInDb: native.patch }));
 
-// Unit: exercise the production closeout against the native lifecycle port.
-// A later input during the SQLite commit is invisible to the first idle check.
-// The generic archive tests don't exercise an activity's identity and release fence.
 const finishedReportAt = 1000;
 const request = { sessionId: 'child', parentSessionId: 'private-chat', botId: 'bot', finishedReportAt };
 
@@ -100,9 +97,6 @@ it('preserves input received while the archive commits by restoring through the 
     expect.objectContaining({ routeLockHeld: true }));
 });
 
-// Unit: a single held draft at publication used to consume the only closeout
-// attempt. Clearing it must archive via the real guarded writer, without
-// repeating the publication. A deliberate restore keeps the task active.
 it('retries a published execution after its draft protection clears and respects a manual restore', async () => {
   vi.useFakeTimers();
   try {

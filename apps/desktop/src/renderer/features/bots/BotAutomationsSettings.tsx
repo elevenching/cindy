@@ -23,21 +23,15 @@ function normalizeProjectPath(path: string | null | undefined): string | undefin
   return path?.replace(/\\/g, '/').replace(/\/+$/, '');
 }
 
-/** The automations of a teammate's own project, as in the Automations page. */
 export function teammateProjectSchedules(schedules: readonly Schedule[], botId: string): Schedule[] {
   const folder = teammateFolderName(botId);
   return schedules.filter((schedule) => schedule.workspaceKind !== 'dialogue'
     && teammateFolderOfProjectPath(schedule.workingDir) === folder);
 }
 
-/**
- * The 「自动化」 page of a V2 teammate (2026-11-10 owner): its project's automations with their timing
- * and an on/off switch. Editing stays in the Automations page, which each row opens.
- */
 export function BotAutomationsSettings({ bot, beforeLeave, allowSessionOpen }: {
   bot: BotProfile;
   allowSessionOpen?: boolean;
-  /** Saves pending profile edits before leaving for the Automations page. */
   beforeLeave?: () => Promise<boolean>;
 }) {
   const { t } = useBotTranslation();
@@ -105,7 +99,6 @@ export function BotAutomationsSettings({ bot, beforeLeave, allowSessionOpen }: {
       if (on) {
         await window.electronAPI.maker.schedule.resume(schedule.id);
       } else {
-        // Same as the Automations page: pausing stops runs in progress, so ask first.
         const inflight = await window.electronAPI.maker.schedule.getInflightCount(schedule.id).catch(() => 0);
         if (inflight > 0 && !(await confirm({
           title: tr('scheduler.confirm.pause.title', { name: schedule.name }),

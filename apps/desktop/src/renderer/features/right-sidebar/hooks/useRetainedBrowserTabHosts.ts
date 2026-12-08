@@ -21,17 +21,6 @@ function canHostGuest(tab: TabState): boolean {
   return tab.kind === 'web-browser' || tab.kind === 'file-browser';
 }
 
-/**
- * Keep the slots of live browser, file preview and workspace webpage guests connected when their task leaves the
- * sidebar. Moving a pooled webview to parking and back recreates its Electron
- * guest, even when the wrapper DOM object itself survives.
- *
- * Browser and file preview guests remain bound to the pool. Workspace webpages
- * share one body per plugin in this window, while each task still owns its tab
- * state. Closing the tab or handing it off releases the hidden body; for
- * multi-guest workspace plugins (e.g. per-companion pages), the host stays
- * mounted until the last open workspace tab in this window closes.
- */
 export function useRetainedBrowserTabHosts(
   current: readonly TabBodyHostDescriptor[],
   installedGhosts: readonly InstalledGhost[],
@@ -132,17 +121,12 @@ export function useRetainedBrowserTabHosts(
       remaining.delete(hostId);
       continue;
     }
-    // 页签已不由本 renderer 承载(弹出到别的窗口 / 从多页签窗口合并回去):不再保留它的后台 body。
     if (!host.sessionId || !isTabHostedHere(host.tab.id)) continue;
     if (!browserWebviewPool.peek(host.tab.id)) continue;
-    // Background navigation/close updates belong to the original task. Never
-    // reuse the foreground task's context or revive a tab missing from its bucket.
     const bucket = getBucket(host.sessionId);
     const tab = bucket.hydrated && bucket.tabs.find((candidate) => candidate.id === host.tab.id);
     if (tab && canHostGuest(tab)) hosts.push({ ...host, tab });
   }
-  // Stable browser order matters too: React moving an ancestor of a webview
-  // within this list disconnects the guest just like reparenting its wrapper.
   for (const host of remaining.values()) {
     if (host.workspaceHostId) {
       const { tabIds } = pruneWorkspaceHosts(host.workspaceHostId);
@@ -153,8 +137,6 @@ export function useRetainedBrowserTabHosts(
   }
 
   useLayoutEffect(() => {
-    // Capture current candidates too: their child effects may materialize the
-    // guest later in this commit, before the user can switch tasks.
     previous.current = hosts.filter(({ tab, workspaceHostId }) => workspaceHostId || canHostGuest(tab));
   });
 

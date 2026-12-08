@@ -65,12 +65,6 @@ async function sampleTurn(page, userId, top) {
   }, { userId, top });
 }
 
-/**
- * Production MessageStream, isolated UI integration. The old first-prompt-top
- * trigger showed two headers and moved the scroll viewport on a long prompt.
- * Checking only a deep scroll misses both failures, so sweep the status/response
- * boundary in both directions, with DOM geometry and screenshots at the switch.
- */
 async function checkHandoff(page, ui, userId) {
   const atStart = await sampleTurn(page, userId);
   assert.ok(atStart.inlineStatusBottom !== undefined && atStart.inlineUserTop !== undefined);
@@ -230,9 +224,6 @@ export default {
     assert.equal(await composer.evaluate((el) => getComputedStyle(el).borderTopWidth),
       '0px', 'the composer must meet the viewport without a divider');
 
-    // The pre-fix companion overlay occupied part of the scroll viewport.
-    // Render a narrow companion with real MessageStream bubbles and grow the
-    // composer to check that following the latest reply still works.
     if (ui.case.startsWith('companion')) {
       const waitForTail = () => page.waitForFunction(() => {
         const viewport = document.querySelector('[data-scroll-container]');
@@ -295,8 +286,6 @@ export default {
     await sticky.waitFor({ state: 'visible' });
     assert.equal(await sticky.evaluate((el) => getComputedStyle(el).borderBottomWidth),
       '0px', 'the sticky header must meet the viewport without a divider');
-    // Electron UI regression for 332d3b52e0: pinning one running turn exposed
-    // two different fills. The boundary checks alone miss that color break.
     const transparent = 'rgba(0, 0, 0, 0)';
     const taskBackground = await page.locator('[data-ui-page-subject]').evaluate(
       (el) => getComputedStyle(el).backgroundColor,
@@ -351,8 +340,6 @@ export default {
 
       await page.getByRole('button', { name: 'Simulate next turn' }).click();
       await sticky.locator('[data-turn-status-row="u-active"]').waitFor({ state: 'detached' });
-      // A reader following the first turn stays at their earlier scroll position
-      // when the next turn appears. Approach the new turn's own boundary.
       await scrollContainer.evaluate((viewport) => {
         const user = viewport.querySelector('[data-user-msg-id="next-u-active"]');
         if (!user) throw new Error('follow-up prompt is missing from the transcript');
@@ -368,7 +355,6 @@ export default {
       return;
     }
 
-    // Verify PrevMessageJumpChip does not duplicate or overlap the pinned active user turn.
     assert.equal(await page.locator('[data-top-right-chip-stack] button').count(), 0);
 
     await ui.capture('sticky-scrolled');

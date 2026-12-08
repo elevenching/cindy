@@ -14,11 +14,6 @@ interface StickyTurnHeaderVisibilityParams {
   statusBeforeWindow: boolean;
 }
 
-/**
- * Keep the first lines of a long prompt readable as it reaches the top.
- * Its preview contracts in place while the status row follows the inline
- * status to its docked position. Keyed rows retain their original heights.
- */
 export function useStickyTurnHeaderVisibility({
   userClientId,
   scrollRef,
@@ -70,12 +65,8 @@ export function useStickyTurnHeaderVisibility({
             const inlineBubbleRect = inlineBubble.getBoundingClientRect();
             const previewBubbleRect = previewBubble.getBoundingClientRect();
             const travelDistance = previewBubbleRect.top - inlineBubbleRect.top;
-            // An inline prompt can be expanded to arbitrary length. Leave a
-            // body area to scroll in while that prompt is still passing by.
             if (travelDistance >= 0 && dockedHeight + remaining <= viewport.clientHeight - 32) {
               phase = 'traveling';
-              // The source reserves room for message actions, so preserve its
-              // gap at the start and let it taper to the normal message gap.
               const dockedGap = stickyStatusRect.top - previewBubbleRect.bottom - currentGapExtra;
               const inlineGap = inlineStatus.top - inlineBubbleRect.bottom;
               gapExtra = Math.min(remaining, Math.max(0, inlineGap - dockedGap) *
@@ -116,7 +107,6 @@ export function useStickyTurnHeaderVisibility({
     statusBeforeWindow, stickyStatusRef, userClientId,
   ]);
 
-  // A new render window can mount or remove the inline status row.
   useLayoutEffect(evaluate);
 
   useLayoutEffect(() => {

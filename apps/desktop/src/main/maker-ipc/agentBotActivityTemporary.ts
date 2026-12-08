@@ -115,8 +115,6 @@ async function readTemporaryIdentity(manifest: string): Promise<string | undefin
   }
 }
 
-/** Only the Host allocates destinations. An input ID with uncertain delivery
- * reuses the same record, and a retired directory is never recreated for it. */
 export async function withAgentBotTemporaryAssignment(
   owner: TemporaryOwner, scope: AgentBotTemporaryScope, inputId: string, message: string,
 ) {
@@ -128,7 +126,6 @@ export async function withAgentBotTemporaryAssignment(
   const manifest = join(registry, id + '.json');
   if (!await readFileStats(manifest)) {
     owner.assertCurrent();
-    // A directory already present without a receipt is deliberately preserved.
     await mkdir(path, { mode: 0o700 });
     const current = await readFileStats(path);
     if (!current?.isDirectory() || await realpath(path) !== path) throw new Error('Temporary directory identity changed');
@@ -164,7 +161,6 @@ async function canRemoveTree(path: string, expected: string, references: readonl
       if (++count > 10_000 || !current || current.dev !== root.dev || entry.name === '.git') return false;
       if (current.isDirectory() && await realpath(file) === file) dirs.push(file);
       else if (!current.isFile() || current.nlink !== 1n) return false;
-      // Some delivery cards save only a basename. Preserve ambiguous matches.
       if (related.some(text => text.includes(entry.name))) return false;
     }
   }
@@ -225,7 +221,6 @@ export async function recycleAgentBotTemporary(
         if (owner.isBusy?.()) { results.push('pending'); continue; }
         await rm(retired, { recursive: true });
       }
-      // The durable allocation remains as a tombstone after removal.
       results.push(await readFileStats(live) || await readFileStats(retired) ? 'pending' : 'removed');
     } catch {
       owner.assertCurrent();

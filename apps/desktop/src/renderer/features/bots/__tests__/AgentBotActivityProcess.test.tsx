@@ -1,12 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * 测试价值
- * - 生产入口与可观察结果：Agent Bot 活动详情页（AgentBotActivityProcess）顶部的「执行会话」浮层。
- *   统一覆盖工程与查询会话，校验两行信息、完整标题和各状态直接可见，
- *   点击打开执行任务标签、独立 Buildr 工作台入口与无停止/归档按钮约束。
- * - tier：unit（jsdom 渲染真实组件，导航与活动订阅使用内存 fake）。
- */
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TabKindBodyProps } from '@/features/right-sidebar/types';
@@ -215,18 +208,14 @@ describe('AgentBotActivityProcess', () => {
     expect(within(section).queryByText(/bots.activity.kind\./)).toBeNull();
     expect(within(section).queryByText('Running vitest suite')).toBeNull();
 
-    // No stop or archive management buttons exist inside the section.
     expect(within(section).queryByRole('button', { name: /stop|archive|停止|归档/i })).toBeNull();
 
-    // Clicking supplementHere still wires setAgentBotActivityTarget.
     fireEvent.click(screen.getByText('bots.duplex.supplementHere'));
     expect(h.setAgentBotActivityTarget).toHaveBeenCalledWith('lead-1', 'root-1', 'Fix query routing');
 
-    // Clicking a session row opens the dispatched task tab.
     fireEvent.click(within(section).getByText('Implement backend handler'));
     expect(h.openDispatchedTaskTab).toHaveBeenCalledExactlyOnceWith('sess-run-proj');
 
-    // Clicking the independent Buildr workbench button opens workbench WITHOUT opening the task tab again.
     h.openDispatchedTaskTab.mockClear();
     fireEvent.click(within(section).getByRole('button', { name: 'bots.activity.openWorkbench' }));
     await waitFor(() => expect(h.openWorkbenchTab).toHaveBeenCalledWith('lead-1', {

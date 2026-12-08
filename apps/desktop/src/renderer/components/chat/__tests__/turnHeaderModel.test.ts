@@ -1,13 +1,3 @@
-/**
- * turnHeaderModel.test.ts
- * ---------------------------------------------------------------------------
- * 依据：桌面普通任务每回合需要稳定的执行器/模型归属、HH:MM:SS 墙上总耗时与 ACP 历史区间回退。
- * 覆盖缺口：既有用例仅测底部状态栏单一计时与工作组局部分段耗时，未覆盖 ChatMessage.executionModel 投射、跨引擎混合多轮投影、非边界 user 行过滤及 turn_status 插槽生成。
- * 最小失败输入：1) mapServerMessages 遗漏 user 行的 agentMeta.executionModel；2) 历史 ACP 回合无 turnDurationMs 时未回退到 response span；3) steer / pending / synthetic user 行被误当成独立回合边界。
- * tier: unit
- * 实测耗时：~15ms
- */
-
 import { describe, expect, it, vi } from 'vitest';
 import type { TFunction } from 'i18next';
 import { PLUGIN_ENGINE_DEFAULT_MODEL, type PluginEngineView } from '../../../../shared/pluginEngines';

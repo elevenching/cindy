@@ -1,11 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { Transform, type TransformCallback } from 'node:stream';
 
-/**
- * Opt-in RFC6455 message filter. Negotiation must exclude compression/extensions.
- * An async filter holds back later frames until it settles, so message order is kept;
- * its signal aborts when the stream is destroyed.
- */
 export function createWebSocketMessageTransform(
   masked: boolean,
   filter: (message: Buffer, signal: AbortSignal) => Buffer | Promise<Buffer>,
@@ -13,8 +8,6 @@ export function createWebSocketMessageTransform(
   onCloseFrame?: (code: number | undefined) => void,
 ): Transform {
   const abort = new AbortController();
-  // Queue incoming chunks: a large frame arriving in small packets must not
-  // repeatedly copy its entire accumulated prefix (quadratic in frame size).
   let chunks: Array<Buffer | undefined> = [];
   let head = 0;
   let headOffset = 0;
@@ -79,9 +72,7 @@ export function createWebSocketMessageTransform(
           if (op >= 8) {
             if (!fin || length > 125 || ![8, 9, 10].includes(op)) throw new Error('Invalid websocket control frame');
             if (op === 8 && onCloseFrame && length !== 1) {
-              // Observe before forwarding: the peer can immediately start a new handshake.
-              // The reason can contain arbitrary upstream text. Expose only the numeric code.
-              try { onCloseFrame(length >= 2 ? payload.readUInt16BE(0) : undefined); } catch { /* Observation cannot interrupt forwarding. */ }
+              try { onCloseFrame(length >= 2 ? payload.readUInt16BE(0) : undefined); } catch { }
             }
             this.push(frame); continue;
           }

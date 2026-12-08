@@ -69,7 +69,6 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
-// #14110: the composer tests mock Markdown. Exercise the final DOM, including inline formatting.
 it('retains line breaks and different paragraph gaps in human group prose', () => {
   const { container } = render(<MarkdownRenderer workingDir="" allowPrivilegedLinks={false}
     preserveGroupMessageLines content={'一、甲\n二、乙 docs/report.md\n见附件\n\n三、丙\n\n\n**四、丁**\n\n- docs/a.md\n  docs/b.md\n  - nested'} />);
@@ -83,8 +82,6 @@ it('retains line breaks and different paragraph gaps in human group prose', () =
 });
 
 describe('message link entry points', () => {
-  // Unit, sent UserMessage path: Markdown titles with @mentions used to split
-  // before URL detection, exposing the raw private workbench destination.
   it('opens a saved workbench message by its title without exposing the URL', async () => {
     vi.stubGlobal('ResizeObserver', class {
       observe() {}
@@ -102,8 +99,6 @@ describe('message link entry points', () => {
     await waitFor(() => expect(mocks.openExternal).toHaveBeenCalledExactlyOnceWith(href));
   });
 
-  // Unit: a double-click on a Bot's ordinary Markdown task link used to create
-  // browser tabs. Check the real sidebar bucket, instance and guest destination.
   it('opens and reuses the approved Buildr tab for a Bot task link and saved reference', async () => {
     const sessionId = 'local-bot-workbench';
     const origin = 'http://127.0.0.1:4458';
@@ -145,9 +140,6 @@ describe('message link entry points', () => {
     __resetInstalledGhostsStoreForTest();
   });
 
-  // Unit: an older Buddy decision used device=local on its publishing peer.
-  // A click from the host chat must open the original remote task tab and keep
-  // that chat selected. General message-link tests don't cover this host scope.
   it('opens a legacy Buddy decision link on the device that published it', async () => {
     const host = 'buddy-on-other-computer';
     const target = 'dispatched-pending-task';
@@ -192,8 +184,6 @@ describe('message link entry points', () => {
     expect(mocks.sidebar).toHaveBeenCalledOnce();
   });
 
-  // 回归：带首个 Worker 身份的合批必须显示数量并保留全部正文（unit）。宿主盖章的 Orca 行画成
-  // 发送方一行 + 正文（message-source.md「协同任务里 Agent 发来的消息」），合批不归属首个 Worker、没有打开入口。
   it.each([undefined, 2])('renders Orca history for %s workers without a misleading source link', async count => {
     const body = 'Worker A (worker-1): done\nA full report\nWorker B (worker-2): error\nB full report';
     const automationOrigin = toMessageAutomationOrigin({ kind: 'orca', senderLabel: 'A', senderSessionId: 'worker-1',
@@ -202,7 +192,6 @@ describe('message link entry points', () => {
       workingDir="/workspace" automationOrigin={automationOrigin} /></MemoryRouter>, { wrapper: Tooltip.Provider });
     const message = document.querySelector('[data-agent-message]') as HTMLElement;
     expect(message.textContent).toContain(count ? `chat.userMessage.agentSender.workers:${count}` : 'A');
-    // 正文走聊天 Markdown 渲染：仍要保住合并后的完整正文，而不是只剩首条摘要。
     const bodyElement = await waitFor(() => {
       const element = document.querySelector('[data-selection-quote-body]');
       expect(element).toBeTruthy();
@@ -215,12 +204,7 @@ describe('message link entry points', () => {
     else expect(screen.getByRole('button', { name: 'chat.userMessage.agentSender.openTask' })).toBeTruthy();
   });
 
-  // Unit, docs/plans/acp-plugin-bridge.md「分叉、侧聊与起名」: plugin engine tasks fork from Cindy's
-  // record, so the message keeps its Fork action; rewind still needs the agent's own history and stays
-  // hidden. Before, both actions were hidden for every plugin engine task (agentKind 'acp').
   it('offers Fork but not Rewind on a plugin engine task message', () => {
-    // Renderer Session types list the built-in kinds only; a plugin engine task's 'acp' arrives as a
-    // runtime value through session.agentKind (docs/plans/acp-plugin-bridge.md「硬约束」).
     const pluginEngineKind = 'acp' as unknown as 'cc';
     render(<MemoryRouter><UserMessage pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} content="continue"
       workingDir="/workspace" sessionId="task" messageClientId="user-2" agentKind={pluginEngineKind} /></MemoryRouter>,
@@ -269,15 +253,6 @@ describe('message link entry points', () => {
   });
 });
 
-/**
- * 测试价值
- * - 生产入口与可观察结果：真实 MarkdownRenderer / AssistantMessage / SessionLinkChip 点击路径与全局右栏标签 / 路由切换结果。
- * - Bug／规则依据：SessionLinkChip 默认未开启 checkDispatch，导致伙伴回复正文里的 cindy://session/... 链接跳过派发判定直接切去全局页（docs/product-rules/cindy-bots-runtime.md）。
- * - 现有覆盖缺口：此前仅测试了带 dispatchDecisionNotice 的旧派发通知，未覆盖普通回复正文中的派发会话、带锚点、新窗口/嵌入式及 missing-receipt 兜底通知与冲突来源。
- * - 最小失败输入：伙伴私聊正文含 `[查看任务](cindy://session/dispatched-1)`（会话带有 createdBySession.botId 或在 followScopes.delegatedSessionIds 中），点击后未产生右栏 dispatched-task 标签而导航到 /cc-agent/dispatched-1。
- * - tier：unit（jsdom 渲染真实组件与真实全局标签/导航状态，electronAPI 用内存替身）。
- * - 实测耗时：见单测输出（pnpm --filter desktop exec vitest run src/renderer/components/chat/__tests__/messageLinkActions.test.tsx）。
- */
 describe('session deep link dispatch routing', () => {
   function RouteProbe() {
     const location = useLocation();

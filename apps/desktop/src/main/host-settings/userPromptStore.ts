@@ -3,7 +3,6 @@ import { activeDataOwnerId, isOwnerBoundaryPending, ownerScopedPath } from '../o
 import { USER_PROMPT_MAX_LENGTH } from '../../shared/appPreferenceControl.js';
 import { HostSettingsError } from './operations.js';
 
-/** Null means no saved value; an empty saved value still takes precedence over legacy data. */
 export function readUserPrompt(): string | null {
   if (isOwnerBoundaryPending() || !activeDataOwnerId()) return null;
   const value = readAtomicFileSync(ownerScopedPath('user-prompt.txt'));

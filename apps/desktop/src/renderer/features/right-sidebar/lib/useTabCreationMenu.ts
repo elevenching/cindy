@@ -49,7 +49,6 @@ export interface TabCreationMenu {
   select: (kind: TabKindId, options?: TabCreationSelectionOptions) => void;
 }
 
-/** Both entry surfaces share the registry, eligibility, pending state and open actions. */
 export function useTabCreationMenu({
   sessionId,
   subagentsAvailable,
@@ -191,7 +190,6 @@ export function useTabCreationMenu({
     onSelect(kind);
   };
 
-  // Keep unavailable future entries last on both surfaces.
   const pluginItems = pluginEntries.map(entry => ({
       kind: entry.kind, labelKey: 'rightSidebar.tabs.menu.pluginsLabel', labelText: entry.title,
       descriptionKey: 'rightSidebar.tabs.menu.pluginsLabel', icon: entry.icon, order: 0,

@@ -1,5 +1,3 @@
-/** Unit tier. Simulate deliveries while using the production assignment and
- * recycle entry points on real files outside the fixture worktree. */
 import { lstat, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -72,7 +70,6 @@ it('reads back a prior move before retrying and preserves a replacement or occup
     expect(await recycleAgentBotTemporary(owner, scope, [])).toEqual(['pending']);
     expect(await readFile(join(original.path, 'discard.txt'), 'utf8')).toBe('disposable');
     busy = false;
-    // Interrupt after quarantine rename and before the file removal.
     await rename(original.path, original.path + '.recycling');
     expect(await recycleAgentBotTemporary(owner, scope, [])).toEqual(['removed']);
     await expect(lstat(original.path + '.recycling')).rejects.toMatchObject({ code: 'ENOENT' });

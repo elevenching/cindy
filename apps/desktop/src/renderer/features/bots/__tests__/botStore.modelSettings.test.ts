@@ -239,8 +239,6 @@ describe('global teammate model restore', () => {
     expect(store.getEffectiveBotModelChain()).toEqual(defaults.modelChain);
   });
 
-  // 依据：2B（cindy-bots-runtime.md「派发执行任务模型」），伙伴派发执行模型独立于伙伴自身模型且随账号重置。
-  // 最小失败输入：保存派发模型后切账号未清空缓存，或恢复默认后仍残留旧派发模型。
   it('saves, resets, and owner-isolates buddy dispatch model settings without altering buddy default model', async () => {
     const api = apiFixture();
     const store = await hydratedStore(api);
@@ -271,8 +269,6 @@ describe('global teammate model restore', () => {
 
 });
 
-// #9706 / unit-jsdom: the real ready-window sync, rather than module import,
-// owns startup reads. Preserve the saved locale before Provider mount.
 it('automatically hydrates the saved locale when ready-window sync mounts before a provider', async () => {
   const api = apiFixture();
   Object.assign(window.electronAPI, { preferredSystemLocale: 'en', setApplicationMenuLocale: vi.fn() });

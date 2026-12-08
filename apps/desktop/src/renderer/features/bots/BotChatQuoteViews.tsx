@@ -1,7 +1,3 @@
-/**
- * 伙伴私聊的引用块（docs/product-rules/cindy-bots-runtime.md「私聊引用回复」「回复对应的消息」），
- * 与群聊引用回复同一组件：用户消息里的引用、伙伴回复上方「回复对应的消息」、输入框上方等待发出的引用。
- */
 import { useTranslation } from 'react-i18next';
 import type { ChatMessage } from '@/lib/makerChatStore';
 import type { ChatReplyQuote } from '../../../shared/chatReplyQuote';
@@ -10,7 +6,6 @@ import type { BotChatQuoteValue } from './botChatQuoteContext';
 import { botReplyQuoteDisplay, botReplyQuoteFor, quotedBotActivityRoot, setPendingBotReplyQuote, type PendingBotReplyQuote } from './botDmQuote';
 import { useAgentBotActivities } from './useAgentBotActivities';
 
-/** The quote an owner message carries, above its text; clicking goes to the original. */
 export function BotChatQuoteInBubble({ quote, context, align = 'right' }: {
   quote: ChatReplyQuote;
   context: BotChatQuoteValue;
@@ -20,17 +15,11 @@ export function BotChatQuoteInBubble({ quote, context, align = 'right' }: {
   return <BotGroupQuoteBlock display={display} align={align} onLocate={() => context.locate(quote.clientId)} />;
 }
 
-/** A message the companion's reply can point back to: a visible message the owner typed. */
 function isOwnerMessage(message: ChatMessage | undefined): message is ChatMessage {
   return !!message && message.role === 'user' && !message.isSyntheticTrigger && !message.automationOrigin
     && !message.hookSource && !message.blockedByGhost;
 }
 
-/**
- * 「回复对应的消息」: above the first reply of a turn, the owner message that turn answers.
- * Only with the setting on, only when that message is loaded here; nothing for older replies
- * that never recorded it.
- */
 export function BotChatReplyTarget({ message, context, agentBotReplySourceIds, agentBotActivityId }: {
   message: Pick<ChatMessage, 'clientId' | 'replyToClientId'>;
   agentBotReplySourceIds?: readonly string[];
@@ -70,7 +59,6 @@ export function BotChatReplyTarget({ message, context, agentBotReplySourceIds, a
   );
 }
 
-/** The quote waiting above the composer; removing it keeps whatever was typed. */
 export function BotChatQuoteComposerPreview({ composerKey, quote, getMessage, names, agentBot, supplementing }: {
   composerKey: string;
   quote: PendingBotReplyQuote;

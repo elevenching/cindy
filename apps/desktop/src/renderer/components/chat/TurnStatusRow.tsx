@@ -29,7 +29,6 @@ function TurnElapsedValue({ descriptor }: { descriptor: TurnHeaderDescriptor }) 
   );
 }
 
-/** Quiet single-line execution metadata row rendered directly beneath each turn prompt or in the sticky header. */
 export const TurnStatusRow = memo(function TurnStatusRow({
   descriptor,
   variant,

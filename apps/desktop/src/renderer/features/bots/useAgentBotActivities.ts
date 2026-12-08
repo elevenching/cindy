@@ -58,7 +58,6 @@ export function useAgentBotActivities(botId: string, sessionId: string, rootId?:
             for (const project of row.projects) if (project.sessionId) executionSessions.add(project.sessionId);
           }
         }
-        // A rename can land before the response tells us which sessions belong to this activity.
         if ([...updatedDuringRead].some(id => activitySessions.has(id) || executionSessions.has(id))) dirty = true;
         setSnapshot({ key, rows, pageCount });
       } catch {

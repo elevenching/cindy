@@ -5,7 +5,6 @@ export interface StartupWork extends StartupWorkCandidate {
   decide(continueWork: boolean): Promise<void>;
 }
 
-/** Keep decision authority in the owner process, even when a renderer reloads. */
 export function createStartupWorkRecovery(scopeKey: () => unknown, load: () => Promise<StartupWork[]>) {
   let current: {
     scope: unknown;
@@ -41,7 +40,6 @@ export function createStartupWorkRecovery(scopeKey: () => unknown, load: () => P
       const selected = new Set(selection);
       if (selection.some(key => !work.has(key))) throw new Error('Unknown startup recovery selection');
       const failed: string[] = [];
-      // Apply pauses first so selected activity work sees its siblings already suspended.
       const ordered = [...work].sort(([a], [b]) => Number(selected.has(a)) - Number(selected.has(b)));
       for (const [key, item] of ordered) {
         if (batch.scope !== scopeKey()) throw new Error('Startup recovery owner changed');

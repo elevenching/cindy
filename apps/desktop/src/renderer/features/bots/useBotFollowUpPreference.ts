@@ -1,12 +1,3 @@
-/**
- * 伙伴对话运行中发送消息的默认投递方式：
- *   - follow 跟随通用：与普通任务的运行中发送偏好（chat.followUpBehavior）一致（默认）。
- *   - queue 排队：消息排在当前轮之后发出。
- *   - steer 插话：消息并入正在运行的这一轮，不打断。
- *
- * 主进程按账号作用域持久化在 `<ownerRoot>/bot-chat-settings.json`（仅存 override，选回默认删除文件）；
- * renderer 保留模块级同步真相源与 localStorage 镜像，保障键盘热路径同步读取与首帧无闪烁。
- */
 import { useCallback, useEffect, useState } from 'react';
 import {
   getDataOwnerGeneration,
@@ -53,7 +44,6 @@ function writeStorageMirror(next: BotFollowUpBehavior): void {
       localStorage.setItem(BOT_FOLLOW_UP_STORAGE_KEY, next);
     }
   } catch {
-    // localStorage may be unavailable in a restricted renderer.
   }
 }
 
@@ -123,7 +113,6 @@ function syncFromHost(): Promise<void> {
       applyValue(parsed);
     })
     .catch(() => {
-      // Keep the local mirror when IPC is unavailable or reloading.
     })
     .finally(() => {
       if (loadPromise === run) loadPromise = null;
@@ -138,7 +127,6 @@ export function getBotFollowUpBehavior(): BotFollowUpBehavior {
     const parsed = parseBotFollowUpBehavior(localStorage.getItem(BOT_FOLLOW_UP_STORAGE_KEY));
     if (parsed) return (memoryValue = parsed);
   } catch {
-    // localStorage may be unavailable in a restricted renderer.
   }
   return DEFAULT_BOT_FOLLOW_UP;
 }
@@ -166,7 +154,6 @@ export function setBotFollowUpBehavior(next: BotFollowUpBehavior): void {
       applyValue(parsed);
     })
     .catch(() => {
-      // Retain optimistic in-memory value on transient IPC error.
     });
 }
 
@@ -205,7 +192,6 @@ export function useBotFollowUpPreference(): {
   };
 }
 
-/** Test-only reset for the module-level sources of truth. */
 export function _resetBotFollowUpPreferenceForTests(): void {
   memoryValue = null;
   loadedOwnerKey = null;

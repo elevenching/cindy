@@ -107,7 +107,6 @@ describe('makerChatStore loadAroundMessageClientId', () => {
     ]);
   });
 
-  // Unit tier: the persisted assistant row used to lose both sources on history hydration.
   it('loads the ordered sources of a published Agent Bot reply', async () => {
     vi.mocked(aroundMessagesByClientIdFor).mockResolvedValueOnce([
       serverMessage({ clientId: 'merged-answer', role: 'assistant', content: 'Both results',

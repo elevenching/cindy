@@ -1,7 +1,3 @@
-/**
- * Unit tier. Verify the pure non-quantitative session reuse and fresh-start policy
- * helpers without mocking the Electron host runtime.
- */
 import { describe, expect, it } from 'vitest';
 import {
   buildAgentBotActivityTurnEnvelope,

@@ -25,7 +25,6 @@ export function readAgentBotDiscussionPost(text: string) {
       return { text: result.text.trim().slice(0, 12_000), agrees: result.agrees === true };
     }
   } catch {
-    // Plain text remains a contribution and does not count toward consensus.
   }
   return { text: source.slice(0, 12_000), agrees: false };
 }

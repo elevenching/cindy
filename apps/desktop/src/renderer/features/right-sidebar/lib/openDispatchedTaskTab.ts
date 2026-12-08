@@ -16,7 +16,6 @@ import { parseDispatchedTaskTabState } from '../dispatchedTaskTabState';
 import { routeSidebarCommand } from './detachedSidebarRouting';
 import { requestRightSidebarVisibility } from './sidebarCommands';
 
-/** Open or focus the original task without replacing the main conversation. */
 export async function openDispatchedTaskTab(sessionId: string, deviceId?: string | null, isCurrent = () => true): Promise<void> {
   const owner = getDataOwnerGeneration();
   const remote = deviceId && deviceId !== 'local' && deviceId !== getCurrentAuthDeviceId() ? deviceId : null;
@@ -44,7 +43,6 @@ interface DispatchTarget {
   deviceId?: string | null;
   task?: Pick<Session, 'createdBySession'>;
   origin?: SessionCreatedBy;
-  /** From a host-verified dispatch notice, roster membership, or Workbench receipt. */
   confirmed?: boolean;
 }
 
@@ -52,8 +50,6 @@ function remoteDevice(deviceId: string | null | undefined, self: string | null):
   return deviceId && deviceId !== 'local' && deviceId !== self ? deviceId : undefined;
 }
 
-/** Chat receipts, glance, and Workbench share the same dispatch check. An
- * existing ordinary task handed a message still uses that entry's old route. */
 export async function openDispatchedTaskIfKnown(
   target: DispatchTarget,
   navigate: (route: string) => void,

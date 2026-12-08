@@ -39,17 +39,11 @@ export interface TurnExecutionProviderInfo {
 }
 
 export interface TurnExecutionContext {
-  /** Current session agentKind ('cc' | 'claude-code' | 'codex' | 'pi' | 'acp'). */
   agentKind?: string | null;
-  /** Current session model id. */
   model?: string | null;
-  /** Current session providerId (including acp-plugin:... for ACP engines). */
   providerId?: string | null;
-  /** Loaded plugin engines for resolving ACP engine names and model display names. */
   pluginEngines?: readonly PluginEngineView[];
-  /** Loaded provider catalog for resolving built-in/custom model display names. */
   providers?: readonly TurnExecutionProviderInfo[];
-  /** Extra model descriptors (e.g. from useAgentCapabilities) when absent from providers. */
   builtinModels?: readonly TurnExecutionModelOption[];
 }
 
@@ -60,18 +54,14 @@ export interface TurnHeaderDescriptor {
   modelLabel: string | null;
   isLatestTurn: boolean;
   isRunning: boolean;
-  /** Wall-clock start epoch ms for this turn's user message or earliest response item. */
   startMs: number | null;
-  /** Authoritative turn wall clock from turnUsageDetails.turnDurationMs when persisted. */
   persistedTurnDurationMs: number | null;
-  /** Timestamp-derived span from turn start to last settled response item (fallback for ACP / legacy turns). */
   computedSpanDurationMs: number | null;
 }
 
 export interface TurnHeaderProjection {
   turnStatusByUserClientId: Map<string, TurnHeaderDescriptor>;
   activeRunningTurn: TurnHeaderDescriptor | null;
-  /** Index in post-insert RenderItem array for the active running turn's user message item. */
   activeUserRenderKey: string | null;
 }
 
@@ -185,7 +175,6 @@ export function resolveTurnExecutionIdentity({
   executionModel?: TurnExecutionModelMeta;
   turnAssistantModel?: string | null;
   inferredAgentKind?: NormalizedTurnAgentKind | null;
-  /** For an active/optimistic latest turn without persisted executionModel, prefer current session route. */
   preferSessionFallback?: boolean;
   sessionExecution?: TurnExecutionContext;
   t: TFunction;
@@ -342,7 +331,6 @@ export function buildTurnHeaderProjection({
     };
   }
 
-  // Track engine switches chronologically so turns preceding a switch keep their older engine fallback.
   const inferredAgentKindAtIndex: Array<NormalizedTurnAgentKind | null> = new Array(items.length).fill(null);
   let runningKind: NormalizedTurnAgentKind | null = null;
   for (let index = 0; index < items.length; index += 1) {

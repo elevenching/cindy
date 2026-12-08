@@ -8,7 +8,6 @@ export const GHOST_WORKSPACE_WEB_PARTITION = 'cindy-workspace-web:';
 export interface GhostWorkspaceWebPage {
   workspaceId: string | null;
   url: string;
-  /** Host-owned isolation key for non-workspace local scopes (e.g. a companion or dialogue Buildr home page). */
   guestKey?: string;
 }
 
@@ -61,7 +60,6 @@ export function resolveGhostWorkspaceWebPage(
 
 export const WORKSPACE_WEB_OPEN_LINK = 'workspace-web:open-link';
 
-/** Browser navigation for an ordinary site, with no credentials in the URL. */
 export function parseWorkspaceWebLink(value: unknown): string | null {
   if (typeof value !== 'string' || value.length > 4096) return null;
   try {

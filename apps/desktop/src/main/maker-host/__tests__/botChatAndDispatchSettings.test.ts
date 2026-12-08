@@ -1,15 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：
- *   1) createBotChatSettingsStore（读/写/重置 bot-chat-settings.json）与 resolveBotFollowUpBehavior；
- *   2) createBotDispatchModelStore（读/写/重置 bot-dispatch-model-settings.json，拒绝远程设备路由）；
- *   3) resolveBuddyDispatchSendParams（把伙伴派发模型配置转成 sendToSessionInternal 路由参数）。
- * - Bug／规则依据：docs/product-rules/cindy-bots-runtime.md「回复对应的消息」「本机伙伴活动（个人 Dev）」与
- *   docs/dev-rules/configuration-and-overrides.md §2（默认值与 override 分离，恢复默认删除覆盖文件）。
- * - 现有覆盖缺口：新增的伙伴运行中发送偏好（1B）与伙伴派发执行任务模型（2B）此前尚无存储与路由单测。
- * - 最小失败输入：1B 写回 follow 未删除覆盖文件导致后续跟随失效；2B 接受远程 agentDeviceId 或 modelGroup 同时透传 agentDeviceId: null 触发 INVALID_ARGS。
- * - tier：unit（纯内存依赖注入 + os.tmpdir 隔离临时目录，不启动 Electron 或数据库）。
- */
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -75,14 +63,12 @@ describe('createBotChatSettingsStore (1B)', () => {
     const saved = JSON.parse(await fs.readFile(path.join(ownerA, 'bot-chat-settings.json'), 'utf8'));
     expect(saved).toEqual({ followUpBehavior: 'queue' });
 
-    // Owner B stays isolated at default.
     expect(store.readBotChatSettingsState({ rootPath: ownerB }).value).toEqual({ followUpBehavior: 'follow' });
 
     const steered = await store.writeBotChatSettings({ followUpBehavior: 'steer' }, { rootPath: ownerA });
     expect(steered.value).toEqual({ followUpBehavior: 'steer' });
     expect(steered.isCustomized).toBe(true);
 
-    // Returning to default removes the override file.
     const restored = await store.writeBotChatSettings({ followUpBehavior: 'follow' }, { rootPath: ownerA });
     expect(restored.value).toEqual({ followUpBehavior: 'follow' });
     expect(restored.isCustomized).toBe(false);

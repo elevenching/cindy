@@ -1,17 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * 测试价值
- * - 生产入口与可观察结果：伙伴聊天头部的近况按钮（BotGlanceButton）。用户看到的电脑行、点待办后输入框收到的
- *   引用、右键删除与撤销、输出内容的打开，以及到期红点何时亮、何时灭。
- * - Bug／规则依据：docs/product-rules/cindy-bots-runtime.md「伙伴近况」；近况取代右侧栏工作台后，待办不再有
- *   行内按钮（点一条只交给对话），切电脑并进这里。
- * - 现有覆盖缺口：这是新入口；头部测试只验证按钮存在，不覆盖浮层内的行为。
- * - 「帮我查查」与「每天帮我查一次」：空待办收起；有待办时紧凑检查动作走普通发送，关闭每天检查经原宿主入口停用。
- * - 最小失败输入：一条今天到期的待办 + 一份带成品文件的委派 + Cindy 在另一台在线、一台离线的电脑上。
- * - tier：unit（jsdom 渲染真实组件，宿主 API 用内存 fake）。
- * - 实测耗时：见 PR（pnpm --dir apps/desktop exec vitest run 本文件）。
- */
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { applyRemoteSessionActivity, clearRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
@@ -196,8 +184,6 @@ describe('BotGlanceButton', () => {
     state, canSupplement: state === 'waiting', projects: [],
   });
 
-  // Production popover with local IPC fakes: the same host snapshot drives the
-  // closed badge, ordering, project rows and supplement action.
   it('pages the whole activity list in groups of five without repeating linked tasks', async () => {
     const linked = { id: 'linked', title: 'Activity project task', status: 'active', updatedAt: '2026-11-01T10:00:00Z' };
     h.sessions = [linked, { ...linked, id: 'ordinary', title: 'Separate recent task' }];
@@ -340,8 +326,6 @@ describe('BotGlanceButton', () => {
     expect(await reopened.findByText('bots.activity.archiveEmpty')).toBeTruthy();
   });
 
-  // Archive history rows must show archived as the primary status while keeping the
-  // historical phase (such as missing-receipt follow-up) inspectable and preserved on restore.
   it('shows archived as primary status in archive history while keeping historical status inspectable', async () => {
     const failedHistory: AgentBotActivityItem = {
       ...activity(1, 'failed'),
@@ -462,8 +446,6 @@ describe('BotGlanceButton', () => {
     expect(h.openExternal).toHaveBeenCalledWith('https://github.com/makecindy/cindy/pull/123');
     fireEvent.click(screen.getByText('bots.historyTitle'));
     fireEvent.click(screen.getByText('Session title B'));
-    // A durable legacy dispatch opens its original archived task without changing the buddy chat.
-    // Project ownership alone follows the ordinary route (minimum distinct attribution inputs, unit).
     await waitFor(() => expect(getGlobalTabs()).toEqual([
       expect.objectContaining({ kind: 'dispatched-task', state: { sessionId: 'task-b', deviceId: 'mini' } }),
     ]));
@@ -475,8 +457,6 @@ describe('BotGlanceButton', () => {
 
   });
 
-  // A durable source can outlive scope entries; an unrelated same-ID bot must stay separate.
-  // The minimum input is two attributed tasks with the same botId but different source devices.
   it('finds a persisted dispatch without a scope row only for its actual creator device', async () => {
     const task = { id: 'dispatched', title: 'Direct dispatch', status: 'active',
       projectDir: '/tmp/owners/owner-a/bots/other/workspace', workspaceKind: 'project',
@@ -491,8 +471,6 @@ describe('BotGlanceButton', () => {
     expect(h.navigate).not.toHaveBeenCalled();
   });
 
-  // Unit: render the actual Recent Tasks and bound-schedule selector. A linked PR must agree
-  // with the binding, and the same bare task ID from another device supplies no evidence.
   it('shows PR follow-up only for an active matching PR on the exact execution device', async () => {
     const task = (id: string, title: string) => ({ id, title, status: 'active', updatedAt: '2026-10-29T12:00:00Z' });
     const remote = { ...task('active', 'Same ID on Mac mini'), deviceLinkDeviceId: 'mini', deviceLinkConnectionStatus: 'connected' };
@@ -536,8 +514,6 @@ describe('BotGlanceButton', () => {
     }
   });
 
-  // Unit: exercise BotGlanceButton with statuses changing while it is open. An old dispatched task
-  // outside the 30-row cap was lost, and working, blocked, and unrelated tasks looked the same.
   it('promotes live dispatched tasks before both caps and restores recency as work stops', async () => {
     const task = (id: string, title: string, updatedAt = '2026-10-29T10:00:00Z') => ({
       id, title, updatedAt, status: 'active',
@@ -609,8 +585,6 @@ describe('BotGlanceButton', () => {
     expect(rows()[29].textContent).toBe('Ordinary 29');
   });
 
-  // Unit: the host covers headless work whose renderer snapshot is absent. A stale
-  // busy projection during a pause/recovery or after archiving must not promote the row.
   it('uses live headless activity without treating paused, recovering or archived tasks as running', async () => {
     const ids = ['headless', 'paused', 'recovering', 'archived'];
     h.sessions = ids.map(id => ({
@@ -677,7 +651,6 @@ describe('BotGlanceButton', () => {
     expect(h.navigate).toHaveBeenCalledWith(expect.stringContaining('mini'));
   });
 
-  // #13982 follow-up: a cloud target lacks project automation, while an old desktop can be updated.
   it.each([
     ['cloud-device-0123456789abcdef01234567', 'bots.cloud.projectUnavailableMeta'],
     ['old-laptop', 'bots.cloud.targetOutdatedMeta'],
@@ -712,7 +685,6 @@ describe('BotGlanceButton', () => {
     await waitFor(() => expect(openPath).toHaveBeenCalledWith('/w/out/report.docx'));
   });
 
-  // PR + file entries share one chronology and one fold; separate lists hid newer files below older PRs.
   it('mixes PRs and files by time with one shared show-more control', async () => {
     h.sessions = [{ id: 'task', title: 'Task', status: 'active' }];
     h.scopes = [{ sessionId: 'task' }];

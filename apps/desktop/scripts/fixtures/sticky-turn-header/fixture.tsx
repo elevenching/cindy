@@ -254,7 +254,6 @@ function Fixture({ caseName }: { caseName: string }) {
     [caseName, isCompleted, turnStartMs],
   );
 
-  // Align horizontal padding with CCAgentSessionView on both desktop and narrow split panes.
   const contentWidth = isNarrow ? 'calc(100% - 24px)' : 'min(880px, calc(100% - 48px))';
   const containerRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {

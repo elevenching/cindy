@@ -15,7 +15,6 @@ export type { ActivityLifecycleStatus, ActivityProjectSummary };
 export type ActivityKind = 'question' | 'project';
 type Input = ParallelBuddyInput;
 
-/** Only the final native turn in an unpublished batch supplies the public reply. */
 export function agentBotMergedReplyInstruction(inputs: readonly (Input & { part?: string })[], lastInputId: string): string {
   if (inputs.length < 2 || inputs.at(-1)?.clientId !== lastInputId) return '';
   const earlier = inputs.slice(0, -1).map(({ text, part, attachmentNames }, index) => ({
@@ -290,7 +289,6 @@ function summaries(activities: ReadonlyMap<string, Activity>, pinned?: string): 
   }));
 }
 
-/** Main-process routing and execution belong to the private chat, not to a renderer. */
 export function createAgentBotDuplex() {
   const chats = new Map<string, Chat>();
 
@@ -341,7 +339,6 @@ export function createAgentBotDuplex() {
 
   async function execute(chat: Chat, activity: Activity) {
     while (activity.inputs.length && !chat.controller.signal.aborted) {
-      // A split or closeout/archive request runs as its own isolated batch.
       const headIntent = activity.inputs[0]?.target?.intent;
       const split = headIntent
         ? 1
@@ -369,16 +366,12 @@ export function createAgentBotDuplex() {
             if (headIntent) activity.sealed = true;
           },
         }, chat.controller.signal);
-        // Inputs already in the timeline get a routing decision before the draft
-        // can seal. Waiting on a snapshot of routing never waits for another model's answer.
         let routing: Promise<void>;
         do {
           routing = chat.routing;
           await routing;
           chat.controller.signal.throwIfAborted();
         } while (routing !== chat.routing);
-        // Append and sealing are synchronous decisions in the same host event loop.
-        // An earlier append invalidates a draft, including an already returned model result.
         if (activity.version !== version) continue;
         activity.sealed = true;
         const published = await ports.publish(activity.id, inputs, text);
@@ -586,7 +579,6 @@ export function createAgentBotDuplex() {
       const chat = chatFor(sessionId);
       return admit(chat, async () => {
         const activity = chat.activities.get(rootId);
-        // An unclassified input can still select this activity.
         if (archive && (chat.routingCount || activity?.running || activity?.inputs.length)) return 'busy';
         const result = await write();
         if (archive && result === 'ok') chat.activities.delete(rootId);

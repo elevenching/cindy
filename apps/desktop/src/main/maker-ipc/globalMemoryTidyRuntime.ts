@@ -1,10 +1,4 @@
 import { INTERNAL_SESSION_WITHOUT_PERSONALIZATION } from '@cindy/maker-core';
-/**
- * Desktop runtime wiring for:
- *  1. One-time retirement of legacy per-teammate `teammate-memory-review` automations,
- *     automated review sessions, and redundant empty teammate `recentWorkdirs` entries.
- *  2. The unified, cadence-controlled Global Memory & Skill Tidy coordinator.
- */
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 
@@ -75,10 +69,6 @@ function readMessageOriginKind(agentMeta: string | null): string | null {
   }
 }
 
-/**
- * One-time startup cleanup of legacy per-teammate `teammate-memory-review` schedules,
- * pure automated review sessions, check scripts, and empty teammate `recentWorkdirs`.
- */
 export async function runLegacyTeammateMemoryReviewCleanup(
   ownerRoot: string,
   assertCurrent: () => void,
@@ -174,14 +164,12 @@ export async function runLegacyTeammateMemoryReviewCleanup(
         .limit(1);
       if (!sessionRow || sessionRow.status !== 'active') return false;
 
-      // Never archive canonical, thread, group, or IM channel sessions.
       const links = await db
         .select({ role: botSessionLinks.role })
         .from(botSessionLinks)
         .where(eq(botSessionLinks.sessionId, sessionId));
       if (links.some((link) => PROTECTED_BOT_LINK_ROLES.has(link.role))) return false;
 
-      // Never archive if any human user message exists in this session.
       const userMsgs = await db
         .select({ agentMeta: messages.agentMeta })
         .from(messages)
@@ -240,7 +228,6 @@ async function listLocalTeammatesForTidy(ownerRoot: string): Promise<TidyTeammat
       const capabilities = profile.capabilities as unknown as { memory?: unknown };
       if (capabilities?.memory === false) memoryEnabled = false;
     } catch {
-      // Fall back to default enabled if profile version lookup fails transiently.
     }
     result.push({
       botId: row.id,
@@ -274,7 +261,6 @@ function isHumanMessageRow(row: { content: string; agentMeta: string | null }): 
   }
   if (meta.sourcePlugin || meta.autoResume === true) return false;
   const origin = meta.origin as { kind?: unknown; scheduleId?: unknown; groupThread?: unknown; groupRequest?: unknown } | undefined;
-  // Host-attested owner group messages retain the hidden dispatch prefix; count actual owner text first.
   if (typeof meta.autoReviewUserText === 'string' && meta.autoReviewUserText.trim()) return true;
   if (origin?.groupThread || origin?.groupRequest) return true;
   if (extractMessageText(row.content).startsWith(UI_ACTION_TRIGGER_PREFIX)) return false;
@@ -292,9 +278,6 @@ async function countHumanMessagesSince(botId: string, sinceMs: number, untilMs: 
   let count = 0;
 
   type UserMessageRow = { id: string; created_at: number; content: string; agent_meta: string | null };
-  // Most messages are not rewound. Disqualify that low-selectivity index so SQLite
-  // can narrow by this teammate's sessions and their message timestamps instead.
-  // Unary + preserves the IS NULL result (and does not require a schema migration).
   while (count < TIDY_MIN_HUMAN_MESSAGES) {
     const rows: UserMessageRow[] = cursorId === null
       ? await getDbClient().query<UserMessageRow>(
@@ -371,7 +354,6 @@ async function resolveTidyRoute(): Promise<{ agentKind: EngineKind; model: strin
   return selectLocalTidyRoute(inspected, getSelectedNewMakerRoute(activeOwnerScopeKey()));
 }
 
-// 一次性整理会话不该出现在侧栏：老版本只归档、没隐藏，会在任务列表留下「未启动」空壳。
 async function hideTidySessionInDb(sessionId: string): Promise<void> {
   await setSessionHidden({ sessionId, hidden: true });
 }
@@ -402,10 +384,6 @@ async function archiveSessionInDb(sessionId: string): Promise<boolean> {
   return false;
 }
 
-/**
- * Executes the unified tidy prompt in a stateless one-shot Maker session (`workspaceKind: 'dialogue'`,
- * auto-archived immediately on exit so it never lingers in the sidebar or attaches to a project).
- */
 async function executeGlobalTidyPrompt(input: {
   prompt: string;
   workingDir: string;
@@ -527,7 +505,6 @@ async function executeGlobalTidyPrompt(input: {
 
 let activeCoordinator: { scope: string; coordinator: GlobalMemoryTidyCoordinator } | null = null;
 
-/** Returns the owner-scoped Global Memory & Skill Tidy coordinator singleton. */
 export function getGlobalMemoryTidyCoordinator(): GlobalMemoryTidyCoordinator {
   const scope = activeOwnerScopeKey();
   if (activeCoordinator && activeCoordinator.scope === scope) {
@@ -559,7 +536,6 @@ export function getGlobalMemoryTidyCoordinator(): GlobalMemoryTidyCoordinator {
   return coordinator;
 }
 
-/** Starts the background periodic check for the current owner (idempotent). */
 export function startGlobalMemoryTidy(): void {
   void hideLegacyTidySessions().catch((error) => {
     log.warn('failed to clean up legacy global tidy sessions', { error: String(error) });
@@ -567,7 +543,6 @@ export function startGlobalMemoryTidy(): void {
   getGlobalMemoryTidyCoordinator().start();
 }
 
-/** Stops any active background tidy timer (called on logout / account switch). */
 export function stopGlobalMemoryTidy(): void {
   activeCoordinator?.coordinator.stop();
   activeCoordinator = null;

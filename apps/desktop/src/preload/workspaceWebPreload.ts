@@ -1,8 +1,6 @@
 import { ipcRenderer } from 'electron';
 import { WORKSPACE_WEB_OPEN_LINK, parseWorkspaceWebLink } from '../shared/ghostWorkspaceWeb';
 
-// This sandboxed preload exposes no APIs to the page. Only the native default
-// action of a real link click may be moved from the guest to the browser.
 document.addEventListener('click', (event) => {
   if (!event.isTrusted || event.defaultPrevented || event.button !== 0) return;
   const link = event.composedPath().find((target): target is HTMLAnchorElement =>

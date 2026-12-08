@@ -41,8 +41,6 @@ function legacyStamp(content: string | null): string | null {
 
 describe('SQLite history outline', () => {
 
-  // Unit, exact SQLite outline: an accepted input can land on a different page
-  // from its result. A pending, failed or previous attempt cannot settle the row.
   it('reads only the successful terminal for the exact checkpoint attempt', () => {
     const db = new DatabaseSync(':memory:');
     try {
@@ -70,8 +68,6 @@ describe('SQLite history outline', () => {
     } finally { db.close(); }
   });
 
-  // Unit using native rollout records, through the production page classifier.
-  // Only the earlier assistant row carries the turn id; publication splits the page.
   it('uses the indexed native terminal and exact exit receipt after early publication', async () => {
     const folder = await mkdtemp(path.join(tmpdir(), 'cindy-buddy-evidence-'));
     try {
@@ -120,10 +116,6 @@ describe('SQLite history outline', () => {
   });
 
 
-  // Unit with in-memory SQLite: the public checkpoint result split the private
-  // publish call from its successful receipt. Reopening then showed an empty
-  // disclosure on either side of the result. Exercise the page contract before
-  // hydration and read back the original calls and receipts afterward.
   it.each([
     { scenario: 'successful archive', quiet: true },
     { scenario: 'missing receipt', quiet: false },
@@ -198,9 +190,6 @@ describe('SQLite history outline', () => {
   });
 
 
-  // Unit, a new checkpoint with no assistant body transitions on the persisted
-  // host terminal. Publishing independently and a typed exit zero alone cannot
-  // hide a running or interrupted tool-only checkpoint.
   it('waits for the exact host terminal after a tool-only checkpoint publishes', async () => {
     const inputId = 'buddy-activity:checkpoint:job:4';
     const privateMeta = { botPrivateReply: true, replyToClientId: inputId, buddyCheckpointRun: 'host:4' };
@@ -244,13 +233,8 @@ describe('SQLite history outline', () => {
     expect((await reader.details('s', failed)).messages.at(-1)?.content).toBe('stdout');
   });
 
-  // Unit, production SQLite outline + page/details: the Dec 2 private
-  // checkpoint mixed raw Codex exec receipts with an explicit activity result.
-  // On Dec 3 the same history entry point exposed a completed ACP command.
   const acpHeader = 'Created At: 2026-12-03T22:08:43+08:00\nCompleted At: 2026-12-03T22:08:48+08:00\n';
   const acpReceipt = (output: string, code = 0) => `${acpHeader}Command exited with code ${code}.\n\nCommand output:\n${output}`;
-  // Codex reopening regression: a private commentary row and two JSON stdout
-  // records in a sealed checkpoint used to leave an empty history disclosure.
   const jsonLines = '{"id":"first","status":"completed"}\n{"id":"second","status":"active"}';
   it.each([
     { scenario: 'Codex JSON lines with private commentary', output: jsonLines, quiet: true },
@@ -347,9 +331,6 @@ describe('SQLite history outline', () => {
     }
   });
 
-  // Production SQLite outline: deferred plugin calls lost ghost_id/namespace, so
-  // cold history could not rebuild the annotation. Existing cases cover bodies,
-  // not plugin identity. Minimal input: one call with a large private arg; unit.
   it.each(['mcp:cindy:ghost_call', 'mcp__cindy_ghosts__ghost_call', 'cindy_mcp_call_tool'])(
     'keeps only the plugin target of %s, preserving missing versus null namespace', (toolName) => {
       for (const namespace of [undefined, null, 'acme']) {
@@ -366,9 +347,6 @@ describe('SQLite history outline', () => {
       }
     },
   );
-  // 2026-10-25: repeated SDK bookkeeping exhausted the 8 MiB scan before
-  // a long child-agent range could reach its header. This is an outline only;
-  // grouping metadata and unknown fields must survive, full hydration is unchanged.
   it('excludes repeated SDK bookkeeping from outlined rows while retaining grouping metadata', () => {
     const agentMeta = { parentUuid: 'agent', model: 'model', delivery: 'steer',
       turnCompleted: true, turnUsageDetails: { totalTokens: 12 }, unknown: 'keep',
@@ -388,9 +366,6 @@ describe('SQLite history outline', () => {
     expect(stamp(full)?.length).toBeLessThan(256);
     expect(stamp(JSON.stringify('结果：完成'))).toBe(stamp(JSON.stringify('结果：完成')));
   });
-  // The byte-length prototype missed the first pair: its character count changes
-  // while its UTF-8 byte count and suffix stay equal. Exercise the production SQL,
-  // including SQLite's embedded-NUL behavior, rather than duplicating it in JS.
   it('does not weaken the character-based invalidation contract across UTF-8 and text boundaries', () => {
     const tail = 'q'.repeat(120);
     const pairs = [
@@ -406,7 +381,6 @@ describe('SQLite history outline', () => {
       expect(legacyStamp(before)).not.toBe(legacyStamp(after));
       expect(stamp(before)).not.toBe(stamp(after));
     }
-    // SQLite's text functions stop at NUL, so these retain the exact legacy path.
     for (const content of [null, '', `prefix\u0000${'😀'.repeat(30)}`]) {
       expect(stamp(content)).toBe(legacyStamp(content));
     }
@@ -427,7 +401,6 @@ describe('SQLite history outline', () => {
     expect(outline('tool_result', `<tool_use_error>${body}`, null, true)).toBe('<tool_use_error>');
     expect(outline('tool_result', 'saved cindy-media://blobs/a.png', null, true)).toBe('saved cindy-media://blobs/a.png');
     expect(outline('tool_result', 'xdt-file:///work/report.pdf', null, true)).toBe('xdt-file:///work/report.pdf');
-    // Incidental mentions in long output must not keep the whole body.
     expect(outline('tool_result', `const xdt_helper = 1;\n${body}`, null, true)).toBe('');
     expect(outline('tool_result', `${body}see xdt-file:///work/report.pdf`, null, true)).toBe('');
   });
@@ -464,16 +437,12 @@ describe('SQLite history outline', () => {
     const content = outline('tool_use', { toolName: 'file_change', input: { changes: [{ path: '/work/no.md', kind: { type: 'add' } }] } });
     expect(withHistoryArtifacts({ id: '1', clientId: '1', role: 'tool_use', content, createdAt: '2026-09-25T00:00:00Z' }).historyArtifacts).toBeUndefined();
   });
-  // The teammate chat lists the tasks a reply started from these receipts (2026-11-10); folded to ''
-  // here they never reached the projection that keeps them visible.
   it('keeps a send_to_session receipt readable', () => {
     const receipt = JSON.stringify({ ok: true, target_session_id: 's-1', wake_kind: 'created', target_title: 'Fix it' });
     expect(outline('tool_result', receipt, null, true)).toEqual(JSON.parse(receipt));
     expect(outline('tool_result', `"target_session_id" "wake_kind" ${'x'.repeat(17_000)}`, null, true)).toBe('');
   });
 
-  // DB tier: a saved accepted dispatch needs its action and original identity
-  // on the first paged read, without carrying the full assignment or workbench URL.
   it('keeps only the native dispatch metadata needed for a private-chat footer', () => {
     const tool = outline('tool_use', {
       toolName: 'mcp:cindy_helper:call_tool', toolUseId: 'dispatch',
@@ -514,22 +483,15 @@ describe('history artifact inference cache (#5503)', () => {
     for (let index = 0; index < 50; index += 1) withHistoryArtifacts(row);
     expect(performance.now() - started).toBeLessThan(500);
     expect(commandArtifactCacheSize()).toBe(1);
-    // Same id with different text is a different entry, never a stale hit.
     const changed = outline('tool_use', { toolName: 'Bash', input: { command: 'echo ok > /work/other.txt' } });
     expect(withHistoryArtifacts({ ...row, content: changed }).historyArtifacts).toMatchObject([{ path: '/work/other.txt' }]);
     expect(commandArtifactCacheSize()).toBe(2);
-    // Returned arrays are copies: callers mutating artifacts cannot poison the cache.
     const again = withHistoryArtifacts(row);
     again.historyArtifacts!.length = 0;
     expect(withHistoryArtifacts(row).historyArtifacts).toHaveLength(1);
     resetCommandArtifactCache();
   });
 
-  // Value: whole-row tool_use outline cache must invalidate immediately on in-place content
-  // rewrites even when row.id, command length, trailing 24 chars, and historyContentStamp stay
-  // identical; caller mutations on truncated content.input must not poison the cached entry.
-  // Gap: prior cache only covered command path extraction, not full tool_use outline reuse.
-  // Minimal input: two equal-length commands sharing id, stamp, and tail; tier: unit.
   it('reuses whole tool_use outline results without serving stale data on equal-length middle rewrites', async () => {
     const { toolUseOutlineCacheSize, resetCommandArtifactCache } = await import('../historyViewOutline');
     resetCommandArtifactCache();
@@ -551,8 +513,6 @@ describe('history artifact inference cache (#5503)', () => {
     expect(first.historyArtifacts).toMatchObject([{ path: '/work/first-out.txt', source: 'command' }]);
     expect(toolUseOutlineCacheSize()).toBe(1);
 
-    // Mutating returned truncated input (both scalar and nested arrays such as SQLite's changes: [])
-    // must not poison the cached outline on the next hit.
     const firstInput = (first.content as { input: Record<string, unknown> }).input;
     firstInput.command = 'poisoned';
     if (Array.isArray(firstInput.changes)) firstInput.changes.push({ path: 'poisoned' });
@@ -562,7 +522,6 @@ describe('history artifact inference cache (#5503)', () => {
     expect(hitInput.changes).toEqual([]);
     expect(toolUseOutlineCacheSize()).toBe(1);
 
-    // Same id, same stamp, same length & tail, different middle path must miss and recompute.
     const rewrittenRow = {
       ...firstRow,
       content: outline('tool_use', { toolName: 'Bash', toolUseId: 'tu-1', input: { command: secondCmd } }),

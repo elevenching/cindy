@@ -5,11 +5,6 @@ import { loadLocalThemesSync } from '../local-themes/loader';
 import { broadcastLocalThemes } from '../local-themes/register';
 import { writeLocalTheme } from '../local-themes/writer';
 
-/**
- * A plugin may ship `bundled-theme/` so installing the plugin also installs its
- * Cindy theme. This is not a separate import. Failures must not roll back the
- * plugin install; the page still opens without the theme.
- */
 export async function installBundledPluginTheme(pluginDir: string): Promise<void> {
   const root = path.join(pluginDir, 'bundled-theme');
   const manifestPath = path.join(root, 'cindy.json');

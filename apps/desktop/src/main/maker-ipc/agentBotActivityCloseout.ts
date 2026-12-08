@@ -25,7 +25,6 @@ interface CloseoutPorts {
   reportFailure?(stage: NonNullable<AgentBotActivityCloseout['failure']>, error: unknown): void;
 }
 
-/** Retry only from a new explicit request. The caller holds the activity input boundary. */
 export async function finishAgentBotActivity(
   activity: Pick<AgentBotActivityCloseout, 'updatedAt' | 'inputRevision'>,
   previous: AgentBotActivityCloseout | undefined, ports: CloseoutPorts,
@@ -52,8 +51,6 @@ export async function finishAgentBotActivity(
   } catch (error) {
     const failure = error instanceof AgentBotCloseoutBlocked ? error.reason : stage;
     ports.reportFailure?.(failure, error);
-    // A ready receipt may already have a published reply. Keep its identity
-    // so retry can verify the original reply before archiving.
     const last = receipt.phase === 'working' && prior?.phase === 'ready' ? prior : receipt;
     await (ports.persistFailure ?? ports.persist)({
       ...last, phase: last.phase === 'ready' ? 'ready' : 'pending', failure,
@@ -142,7 +139,6 @@ export async function keepCloseoutWorktree(
   return (await inspectCloseoutWorktree(meta, deliverables)).keepReason;
 }
 
-/** A journal transition alone cannot prove the live worktree and its branch were removed. */
 export async function verifyCloseoutRecycle(record: WorktreeRecycleRecord): Promise<boolean> {
   if (record.phase !== 'removed') return false;
   const absent = (path: string) => lstat(path).then(() => false,

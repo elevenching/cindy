@@ -36,7 +36,6 @@ function sessionTarget(
   return { deviceId, assertCurrent };
 }
 
-/** Read exactly the requested owner/session pair under the same checks as native navigation. */
 export async function readPluginSession(
   ports: SessionLookupPorts,
   sessionId: string,
@@ -85,7 +84,6 @@ export async function openPluginSession(
   ports.navigate(sessionId, target.deviceId ?? 'local');
 }
 
-/** Workbench opens dispatched work beside the current chat after the usual owner/device checks. */
 export async function openWorkbenchSession(
   ports: SessionLookupPorts & {
     hasLocalDispatchRecord(sessionId: string): Promise<boolean>;
@@ -100,7 +98,6 @@ export async function openWorkbenchSession(
   const dispatched = Boolean(origin?.botId)
     || (target.deviceId === undefined && await ports.hasLocalDispatchRecord(sessionId));
   target.assertCurrent();
-  // The renderer also has the account-scoped responsibility/peer roster projections.
   if (origin?.botId) ports.navigate(sessionId, target.deviceId ?? 'local', 'dispatch', origin);
   else ports.navigate(sessionId, target.deviceId ?? 'local', dispatched ? 'dispatch' : 'if-dispatched');
 }
@@ -116,7 +113,6 @@ export async function workbenchSessionWorkspaceName(
     workspaceKind: typeof row.workspaceKind === 'string' ? row.workspaceKind : null,
     remoteHostId: typeof row.remoteHostId === 'string' ? row.remoteHostId : null,
   };
-  // A legacy working directory is a membership fallback only for a project session.
   if (session.workspaceKind !== 'project' && !session.projectDir) return null;
   const projectDir = sessionTaskProjectIconDirectory(session);
   if (!projectDir) return null;
@@ -128,7 +124,6 @@ export async function workbenchSessionWorkspaceName(
 }
 
 
-// PR details are optional. A slow peer must not use up Buildr's navigation lookup budget.
 async function readOptionalWorkbenchMetadata<T>(
   remote: boolean,
   assertCurrent: () => void,
@@ -151,7 +146,6 @@ async function readOptionalWorkbenchMetadata<T>(
   }
 }
 
-/** Optional enrichment from the original session's host only. A failed read leaves navigation available. */
 export async function workbenchSessionPullRequests(
   target: Awaited<ReturnType<typeof readPluginSession>>,
   readRefs: (deviceId: string | undefined, sessionId: string, assertCurrent: () => void) => Promise<readonly SessionPrRef[] | undefined>,
@@ -207,7 +201,6 @@ function remoteStatusError(error: unknown): Error {
   return new Error('REMOTE_UNAVAILABLE');
 }
 
-/** Read a single physical device. Missing/hidden ids have no entry; transport failures have no statuses. */
 export async function readPluginSessionStatuses(
   ports: StatusPorts, ids: string[], device: string | undefined, assertAuthorized: () => void,
 ): Promise<PluginSessionStatus[]> {

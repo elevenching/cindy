@@ -78,7 +78,7 @@ export function openActivity(scope: ActivityScope, rootId: string, title?: strin
   });
 }
 
-const ACTIVITY_FETCH_LIMIT = 40; // Matches the activity inbox query in the host.
+const ACTIVITY_FETCH_LIMIT = 40;
 
 function isFinishedActivity(item: AgentBotActivityItem) {
   return item.state === 'completed' || item.state === 'failed';

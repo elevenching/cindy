@@ -33,8 +33,6 @@ afterEach(() => {
   setPendingBotReplyQuote(composerKey, null);
 });
 
-// Unit, production preview with a stored quote whose source has scrolled out
-// of history. Detaching must change the send draft while retaining the reply.
 it('detaches an older activity without removing the quoted message', () => {
   setPendingBotReplyQuote(composerKey, quote);
   render(<ComposerPreview />);

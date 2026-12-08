@@ -99,7 +99,6 @@ export function resolveBuddyProjectDispatchPlan(
   isAgentBotActivity: boolean,
 ): { projectDir: string | null | undefined; isolatedWorktree: boolean } {
   return {
-    // Keep non-project queries explicitly null so resolveSessionProject does not inherit a buddy folder.
     projectDir: dispatch.kind === 'query' ? (dispatch.project_path ?? null) : dispatch.project_path,
     isolatedWorktree: isAgentBotActivity && dispatch.kind === 'project',
   };
@@ -209,8 +208,6 @@ export async function listBuddyActivities(db: Db, sessionId: string, pending: (s
   })) };
 }
 
-/** Historical bindings keep ordinary work out of the parent input queue. A delivered
- * activity can also own a visible receipt for a new, independently authorized owner turn. */
 export async function buddyActivityReturnRoute(db: Db, childId: string, targetId: string): Promise<'receipt' | 'report' | null> {
   const activity = await childActivity(db, childId);
   if (!activity) return null;
@@ -224,7 +221,6 @@ export async function buddyActivityReturnRoute(db: Db, childId: string, targetId
   return link?.botId === activity.requestingBotId && (link.role === 'canonical' || link.role === 'history') ? 'report' : null;
 }
 
-/** An independently authorized follow-up has its own publication, outside the old report. */
 export async function publishBuddyFollowUpReceipt(input: {
   childId: string; targetId: string; requestId: string; text: string;
   currentOwnerRequest(): boolean;
@@ -264,7 +260,6 @@ interface Ports {
 
 interface Caller {
   sessionId: string;
-  /** Provided only for accepted owner-authored input (or a recovered retry of that input). */
   requestId?: string;
   inputId?: string;
   parallelReplyToClientId?: string;
@@ -535,7 +530,6 @@ type Terminal = { sessionId: string; inputId: string; outputId?: string;
   senderSessionId?: string; coordination?: BotTaskCoordination;
   outcome: 'completed' | 'failed' | 'cancelled' | 'interrupted'; blocked(): boolean };
 
-/** Uses the existing delegation relationship without creating a second execution queue or replay system. */
 export function createBuddyActivityService() {
   const inFlight = new Map<string, Promise<void>>();
   const replyAttempts = new Map<string, BuddyActivityCurrentReply & { sessionId: string; activityIds: Set<string> }>();
@@ -552,8 +546,6 @@ export function createBuddyActivityService() {
   }
 
   async function reconcileExclusive<T>(id: string, execute: () => Promise<T>) {
-    // A host terminal has no caller to retry ACTIVITY_BUSY. Wait until the
-    // activity is available, then acquire it without yielding to another waiter.
     let current = inFlight.get(id);
     while (current) {
       await current;
@@ -587,8 +579,6 @@ export function createBuddyActivityService() {
       const id = command.activity_id ?? (child && activityKey(child));
       if (!id)
         return fail('NOT_FOUND', 'Activity not found for this session.');
-      // The ordinary queue can start the next turn before its receipt returns.
-      // Give that turn the committed revision even when it starts immediately.
       await inFlight.get(id);
       const row = await byId(id);
       ports.assertCurrent();
@@ -616,7 +606,6 @@ export function createBuddyActivityService() {
           'working', null, Date.now(), ports.assertOwnerCurrent);
         const initialTitle = command.title.trim();
         if (caller.duplex && initialTitle) {
-          // Start after the receipt commits, using the task body before host handoff instructions are appended.
           void refineCreatedTaskTitle(id, command.message, { initialTitle, keepInitialTitle: true });
         }
         return accepted;
@@ -798,7 +787,6 @@ export function createBuddyActivityService() {
           if (state !== 'removed') {
             return acceptFollowUp(ports, { ...row, childSessionId: row.childSessionId }, ctx, ctx.continuation, command.message);
           }
-          // An explicit renewed owner request can replace an input the queue durably removed.
           const intent = { inputId: `buddy-activity:continue:${command.activity_id}:${row.runSequence}`, senderSessionId: caller.sessionId };
           const nextContext = { ...ctx, continuation: intent };
           const reserved = await update(row, { contextRefsJson: JSON.stringify(nextContext) }, false);
@@ -1051,8 +1039,6 @@ export function createBuddyActivityService() {
       return;
     }
     if (ports.hasLiveCheckpoint?.(checkpoint.sessionId, clientId, coordination)) return;
-    // Persisted input proves ownership, not that a native review completed.
-    // Retain the original proof and revision for manual review; never replay this turn.
     const missingReceipt = ctx.missingReceipt;
     const interrupted = state === 'accepted';
     const current = await updateActivity(ports, row, { contextRefsJson: JSON.stringify({
@@ -1063,8 +1049,6 @@ export function createBuddyActivityService() {
   }
 
   async function recoverDelivery(ports: ReceiptPorts, onError: () => void) {
-    // One pass of unfinished deliveries for this owner when its database opens.
-    // Do not interpret historical answers, task data or modified wall-clock time as a terminal.
     let after = '';
     for (;;) {
       const rows = await ports.db.select({ id: botDelegations.id }).from(botDelegations)
@@ -1456,7 +1440,6 @@ function canSubmitVerification(context: ActivityContext, report: Report): boolea
   return context.phase === 'verifying' && Boolean(report.evidence);
 }
 
-/** Called only for native, pending interactions. The existing question keeps its resolver and authority. */
 export async function noteBuddyActivityInteraction(
   ports: Pick<Ports, 'db' | 'assertCurrent' | 'notify' | 'publish'>,
   input: { sessionId: string; requestId?: string; pending: () => boolean; deviceId?: string | null },
@@ -1466,7 +1449,6 @@ export async function noteBuddyActivityInteraction(
   ports.assertCurrent();
   if (!row) return;
   ports.notify(row.requestingBotId);
-  // A later turn can need the owner after the original outcome was delivered.
   const ctx = readContext(row);
   if (!input.requestId) return Boolean(ctx.duplex && (ctx.checkpoint || ctx.heldTerminal));
   if (!input.pending()) return;

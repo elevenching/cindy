@@ -38,7 +38,6 @@ export interface AgentBotActivityQuery {
   sessionId: string;
   botId?: string;
   rootId?: string;
-  /** Archive pages use the archive timestamp for the cursor. */
   olderThan?: { updatedAt: number; rootId: string };
   archived?: boolean;
   transcript?: { before?: AgentBotActivityMessageCursor };

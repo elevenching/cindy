@@ -1,12 +1,9 @@
 import { createHash } from 'node:crypto';
 
-// Transport fallback trigger, not an estimate of the provider's size limit.
 const LARGE_REQUEST_BYTES = 8 * 1024 * 1024;
 const RETRY_WINDOW_MS = 3 * 60_000;
 const MAX_TRACKED_THREADS = 128;
 
-// These frames can arrive before sampling produces any output. Treat every
-// other frame conservatively as progress or a more specific server outcome.
 const PREFLIGHT_EVENTS = new Set([
   'codex.rate_limits',
   'codex.response.metadata',
@@ -45,7 +42,6 @@ export function createCodexWebSocketRetryGuard(
     },
 
     observeConnection(id: string) {
-      // A missing or unrecognized thread cannot affect a later upgrade.
       const threadId = /^[A-Za-z0-9_-]{1,80}$/.test(id) ? id : '';
 
       let request: OutstandingRequest | undefined;
@@ -88,11 +84,9 @@ export function createCodexWebSocketRetryGuard(
           request.firstEventAt ??= receivedAt;
           request.lastEventAt = receivedAt;
           if (request.sawResponseOutcome) return;
-          // Only preflight metadata is eligible for a retry. Large or malformed
-          // messages are also treated as an outcome, without copying their body.
           let type: unknown;
           if (message.length <= 64 * 1024) {
-            try { type = JSON.parse(message.toString('utf8'))?.type; } catch { /* Unknown event. */ }
+            try { type = JSON.parse(message.toString('utf8'))?.type; } catch { }
           }
           if (typeof type === 'string' && PREFLIGHT_EVENTS.has(type)) return;
           request.sawResponseOutcome = true;
@@ -105,8 +99,6 @@ export function createCodexWebSocketRetryGuard(
 
         closed(closeCode: number | undefined) {
           const closedAt = now();
-          // Explicit auth, policy, rate-limit and size failures keep their own
-          // recovery paths. Never switch after output or a typed error frame.
           if (candidate && candidates.get(threadId) === candidate) {
             if (closeCode === 1000 || closeCode === 1011 || closeCode === 1012 || closeCode === undefined) {
               candidate.failures += 1;

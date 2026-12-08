@@ -80,12 +80,6 @@ describe('ready cue completion for system mute', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：调用 prepareVoiceInputCues / playVoiceInputStartCue / playVoiceInputEndCue，验证预热后及所有提示音播完后自动 suspend 闲置 AudioContext，且不额外创建定时器。
-  // - Bug／规则依据：startCue 原先在预热与播音完成后让 AudioContext 长期保持 running，导致主窗与浮窗空闲唤醒音频线程。
-  // - 现有覆盖缺口：现有用例仅测了节点断开与超时兜底，未断言 idle suspend 及双音结束提示音的重叠引用计数。
-  // - 最小失败输入：prepareVoiceInputCues() 或 playVoiceInputEndCue() 播完双音后 context.state 仍为 running。
-  // - tier：unit（与 startCue.test.ts 同文件表驱动扩展，无 DOM/Electron 依赖）。
   it('suspends idle cue context after prewarm and waits for overlapping end-cue notes to settle', async () => {
     const oscillators: Array<ReturnType<typeof audioContext>['oscillator']> = [];
     let ctx!: ReturnType<typeof audioContext>['context'];

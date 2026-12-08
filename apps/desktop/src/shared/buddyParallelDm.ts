@@ -6,11 +6,9 @@ export interface ParallelBuddyInput {
   replyToClientId?: string;
   activityRootId?: string;
   detachActivity?: boolean;
-  /** Persisted attachment names are sufficient for the zero-tool discriminator. */
   attachmentNames?: string[];
 }
 
-/** Local Desktop IPC payload. The discriminator never receives local paths or media bytes. */
 export interface ParallelBuddySend extends ParallelBuddyInput {
   files?: AgentInputSerializedFile[];
 }

@@ -47,9 +47,6 @@ it('requires history approval before reading and rechecks it before navigating',
   expect(ports.navigate).not.toHaveBeenCalled();
 });
 
-// The workbench used to show only the association title. Exercise the scoped
-// reader and projection with the same ID on two devices, explicit membership
-// distinct from workdir, and an unscoped dialogue. Tier: unit.
 it('uses the verified session placement and owning device alias without opening a session', async () => {
   const { ports, session } = fixture();
   ports.readLocal.mockResolvedValueOnce(Object.assign({}, session, {
@@ -78,8 +75,6 @@ it('uses the verified session placement and owning device alias without opening 
   expect(ports.navigate).not.toHaveBeenCalled();
 });
 
-// An alias can arrive after a link closes even when the session read succeeded.
-// Its name must not reach the caller. Tier: unit, one session and one late reply.
 it('does not return a workspace name across a connection change', async () => {
   const { ports, session } = fixture();
   ports.readRemote.mockResolvedValueOnce({ ok: true, result: Object.assign({}, session, {
@@ -109,7 +104,6 @@ it.each([undefined, 'remote'])('rejects hidden active sessions on %s', async (de
   expect(ports.navigate).not.toHaveBeenCalled();
 });
 
-// Local detail reads carry the stored JSON. Device Link projects the same Worker binding as an object.
 it.each([undefined, 'remote'])('keeps an execution-device Worker out of plugin navigation on %s', async device => {
   const { ports, session, request } = fixture();
   const lead = { leadDeviceId: 'desktop', leadSessionId: 'lead', workerLabel: 'reviewer', releasedAt: 1 };
@@ -127,8 +121,6 @@ it('distinguishes a missing remote session from an unavailable connection', asyn
   expect(ports.navigate).not.toHaveBeenCalled();
 });
 
-// Unit: existing plugin navigation tests do not distinguish the Workbench's
-// tab placement for an archived dispatch from a same-ID task on another device.
 it('keeps Workbench dispatch placement scoped to the verified session and device', async () => {
   const { ports, session } = fixture();
   session.status = 'archived';
@@ -148,8 +140,6 @@ it('keeps Workbench dispatch placement scoped to the verified session and device
     { kind: 'session', sessionId: 'buddy', botId: 'bot' });
 });
 
-// Unit: an owner switch during the legacy lookup must prevent navigation of
-// the just-authorized session. The existing tests switch during the first read.
 it('rechecks Workbench owner after looking up older dispatch records', async () => {
   const { ports, session } = fixture();
   let current = true;
@@ -170,9 +160,6 @@ const pr = (number: number, sessionId = 'session', url = prUrl(number)) =>
 const follows = (number: number, status: Schedule['status'], targetSessionId = 'session') =>
   ({ targetSessionId, status, prTrigger: { url: prUrl(number), change: 'any' } }) as Schedule;
 
-// Unit: existing Workbench metadata tests verify origin but do not join PR refs
-// to schedules. A same-ID local schedule or a schedule bound to another task
-// would report a false live status without the verified host and session checks.
 it('describes PRs and their confirmed follow-up states from the target computer only', async () => {
   const { ports } = fixture();
   const target = await readPluginSession(ports, 'session', 'remote', () => {});
@@ -190,8 +177,6 @@ it('describes PRs and their confirmed follow-up states from the target computer 
   expect(schedules).toHaveBeenCalledExactlyOnceWith('remote', expect.any(Function));
 });
 
-// Unit: older peers can read PR refs while the scheduler read is unsupported.
-// Keep the link and expose unknown, then fail closed if owner/transport changed.
 it('preserves an observed link if schedule data is unavailable and rejects stale replies', async () => {
   const { ports } = fixture();
   const target = await readPluginSession(ports, 'session', 'remote', () => {});
@@ -204,8 +189,6 @@ it('preserves an observed link if schedule data is unavailable and rejects stale
   })).rejects.toThrow('REMOTE_UNAVAILABLE');
 });
 
-// Unit coverage for the observe/history contract and engineering-conventions §8.1.
-// Navigation alone cannot show which computer supplied a status or which fields reached the plugin.
 describe('session-status', () => {
   const channel = 'local-db:sessions:get-many';
   const localRow = { id: 'session', status: 'idle' as const };
@@ -326,7 +309,6 @@ describe('session-status', () => {
     [{ code: 'CHANNEL_NOT_ALLOWED', message: `channel '${channel}' not allowed` }, 'PERMISSION_DENIED'],
     [new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] Encrypted transport required'), 'PERMISSION_DENIED'],
     [{ code: 'ACCESS_REVOKED', message: 'access revoked by target device' }, 'PERMISSION_DENIED'],
-    // Device Link forwards the source status reader's account-switch error message in IPC_ERROR.
     [{ code: 'IPC_ERROR', message: 'PERMISSION_DENIED' }, 'PERMISSION_DENIED'],
     [new Error('[UNSUPPORTED_CAPABILITY] remote device does not support background links'), 'UNSUPPORTED_CAPABILITY'],
   ] as const)('maps %s to %s without retrying a preview read', async (error, code) => {

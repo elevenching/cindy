@@ -11,7 +11,6 @@ const isolated = vi.hoisted(() => ({
 }));
 vi.mock('electron', () => ({ app: { getPath: () => isolated.root } }));
 const appearanceApplied = vi.hoisted(() => vi.fn());
-// Appearance saves through its settings section; keep the real store write without window side effects.
 vi.mock('../../appearance-settings-ipc.js', async () => {
   const store = await vi.importActual<typeof import('../../appearance-settings-store.js')>('../../appearance-settings-store.js');
   return {
@@ -27,7 +26,6 @@ vi.mock('../../ownerContext.js', async (importOriginal) => ({
   isOwnerBoundaryPending: () => isolated.pending,
   ownerScopedPath: (...parts: string[]) => path.join(isolated.root, 'owners', isolated.owner, ...parts),
 }));
-// Profile preferences are Host-owned only on a managed cloud instance.
 vi.mock('../../instance-runtime/config.js', () => ({ getInstanceConfig: () => ({}) }));
 vi.mock('../../logger.js', () => ({ createLogger: () => isolated.logger }));
 vi.mock('../../maker-host/logger-adapter.js', () => ({ desktopMakerLogger: { child: () => isolated.logger } }));
@@ -100,9 +98,7 @@ describe('真实 Host 领域保存到脱敏快照的集成', () => {
   it('v2只报告 Host 自己保存的值，窗口里的设置报告不可用，读取不写盘且不交出正文', async () => {
     const before = inspectPreferenceSettingsForSnapshot('darwin');
     expect(before.fields['newTaskDefaults.modelId']).toEqual({ status: 'unavailable' });
-    // The instructions stay in the app window, so the synchronous report cannot see them.
     expect(before.fields['personalization.customized']).toEqual({ status: 'unavailable' });
-    // Desktop preferences stay in the app window.
     expect(before.fields['desktop.theme']).toEqual({ status: 'unavailable' });
     expect(before.fields['databaseWarning.thresholdGiB']).toEqual({ status: 'value', value: 10, source: 'default' });
     expect(fs.readdirSync(isolated.root)).toEqual([]);

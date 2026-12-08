@@ -1,9 +1,3 @@
-/**
- * Production draft reads/writes across a renderer restart. In-memory
- * attachment tests cover switching only. Minimal regressions are a draft
- * read after module reload, a temporary attachment projected to disk, and an
- * accepted send racing a newer edit. Unit tier with an in-memory Storage.
- */
 import { afterEach, expect, it, vi } from 'vitest';
 import type { AttachedFile } from '@/lib/fileTypes';
 

@@ -1,15 +1,11 @@
-/**
- * Tasks a teammate started or handed work to in one reply, shown under that reply in the teammate
- * chat: one light chip per task that opens it (2026-11-10). The teammate's tool steps stay folded, so
- * without this the owner had only the reply text to find the task. The rows
- * come from the turn’s handoff and buddy dispatch receipts.
- */
-import { useId, useSyncExternalStore } from 'react';
+import { useEffect, useId, useRef, useSyncExternalStore } from 'react';
 import { ChevronDown, ChevronRight, CornerDownLeft, CornerDownRight } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
 import type { ChatMessage } from '@/hooks/useCCAgentChat';
 import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { AttentionDot } from '@/components/sidebar/AttentionDot';
 import { useRemoteSessionTitle } from '@/features/device-link/remoteProjectsStore';
 import { useRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
@@ -23,6 +19,7 @@ import { useAgentIslandActivity } from '@/state/agentIslandActivity';
 import type { AgentIslandSessionPhase } from '../../../shared/agentIsland';
 import { cn } from '@/lib/utils';
 import { isSharedTaskPeer } from '@cindy/device-link';
+import { collectOrcaDispatchEvidence, projectOrcaDispatchReceipt, resolveOrcaDispatchTargets, orcaDispatchToolFromCall, ORCA_DISPATCH_NAME_LIMIT, truncateOrcaDispatchName } from '@cindy/maker-shared/orca-team';
 import { buildSessionDeepLink, buildSessionMessageDeepLink, parseSessionDeepLinkHref } from '@/lib/deepLink';
 import { toast } from '@/lib/toast';
 import { useSessionLinkTarget } from './SessionLinkChip';
@@ -36,13 +33,20 @@ import { parseSourceSessionTarget } from '@cindy/maker-shared/message-source';
 import { canonicalBotSessionId, useBotProfiles } from '@/features/bots/botStore';
 
 import { CHAT_COLOR_TRANSITION_CLASS, CHAT_FOCUS_CLASS } from './chatChrome';
+import { standardSessionRoute } from '@/lib/orcaSessionIdentity';
+import { useExpandedBlockMemory } from '@/hooks/useExpandedBlockMemory';
+import { useSessionNavigationMode } from '@/features/cc-agent/embeddedSessionNavigation';
+import { revalidateWorkersProjection, useWorkerProjection } from '@/features/cc-agent/hooks/workerProjectionStore';
+import { switchOrcaWorkerFocus } from '@/features/cc-agent/lib/workerSelectionActions';
 import { isCompletedAssistantMessage, type RenderItem } from './messageWorkGroups';
 
 export interface BotStartedTask {
   sessionId: string;
-  /** Title from the receipt; the live title wins when this computer knows the task. */
   title: string | null;
   created: boolean;
+  orcaDispatch?: true;
+  orcaWorkerRef?: true;
+  orcaWorkerId?: string;
 }
 
 function isSendToSession(message: ChatMessage): boolean {
@@ -82,7 +86,6 @@ const NON_DISPATCH_REPLY_PREFIXES = [
   'bot-opening:',
 ] as const;
 
-/** Host-published notifications, activity receipts, fallbacks, and parallel DM answers never announce a main-turn dispatch. */
 export function isIndependentHostBuddyMessage(message: ChatMessage): boolean {
   if (message.role !== 'assistant') return false;
   if (message.buddyParallel) return true;
@@ -113,15 +116,20 @@ function parseLinkedSessionTarget(sessionId: string | undefined): { sessionId: s
   return parseSourceSessionTarget(sessionId);
 }
 
-/** Collects tasks started in one dispatch sub-turn plus the shared owner input id when unambiguous. */
 export function collectBotStartedTaskBatch(
   turn: readonly ChatMessage[],
   externalResults?: ReadonlyMap<string, string>,
 ): BotStartedTaskBatch {
   const calls = new Map<string, { kind: 'dispatch' | 'handoff'; replyToClientId?: string }>();
+  const orcaCalls = new Map<string, NonNullable<ReturnType<typeof orcaDispatchToolFromCall>>>();
   const callOrder: string[] = [];
   for (const message of turn) {
     if (message.role !== 'tool_use' || !message.toolUseId) continue;
+    const tool = orcaDispatchToolFromCall(message.mcpToolName ?? message.toolName ?? '', message.toolInput);
+    if (tool) {
+      orcaCalls.set(message.toolUseId, tool);
+      continue;
+    }
     const kind = isBuddyDispatchCall(message) ? 'dispatch' : isSendToSession(message) ? 'handoff' : null;
     if (!kind) continue;
     if (!calls.has(message.toolUseId)) callOrder.push(message.toolUseId);
@@ -130,8 +138,15 @@ export function collectBotStartedTaskBatch(
   const tasks = new Map<string, BotStartedTask>();
   const localResults = new Map<string, unknown>();
   const localResultOrder: string[] = [];
+  const workers = new Map<string, BotStartedTask>();
+  const orcaResults = new Map<string, unknown>();
   for (const message of turn) {
-    if (message.role !== 'tool_result' || !message.toolUseId || !calls.has(message.toolUseId)) continue;
+    if (message.role !== 'tool_result' || !message.toolUseId) continue;
+    if (orcaCalls.has(message.toolUseId)) {
+      orcaResults.set(message.toolUseId, message.content);
+      continue;
+    }
+    if (!calls.has(message.toolUseId)) continue;
     localResults.set(message.toolUseId, message.content);
     localResultOrder.push(message.toolUseId);
   }
@@ -184,13 +199,19 @@ export function collectBotStartedTaskBatch(
       if (content !== undefined) consumeResult(toolUseId, content);
     }
   }
+  const pendingBatches = new Set<string>();
+  for (const [id, call] of orcaCalls) {
+    for (const task of collectOrcaDispatchEvidence(projectOrcaDispatchReceipt(call, orcaResults.get(id)), pendingBatches)) {
+      const key = task.orcaWorkerRef ? `ref:${task.sessionId}` : task.sessionId;
+      workers.set(key, { ...task, title: task.title ?? workers.get(key)?.title ?? null });
+    }
+  }
   return {
-    tasks: [...tasks.values()],
+    tasks: [...tasks.values(), ...workers.values()],
     ...(typeof sharedReplyTo === 'string' ? { replyToClientId: sharedReplyTo } : {}),
   };
 }
 
-/** The tasks one turn started or sent work to, in order, once each. */
 export function collectBotStartedTasks(
   turn: readonly ChatMessage[],
   externalResults?: ReadonlyMap<string, string>,
@@ -198,11 +219,6 @@ export function collectBotStartedTasks(
   return collectBotStartedTaskBatch(turn, externalResults).tasks;
 }
 
-/**
- * The buddy behind this session, when that session lives on this computer. A remote
- * session can carry the same bare id as a local buddy's canonical chat, so the
- * device has to agree before a local name may replace the remote title.
- */
 export function currentBuddyName(
   sessionId: string | undefined,
   onThisComputer: boolean,
@@ -217,14 +233,11 @@ export function currentBuddyName(
   return name || null;
 }
 
-/** The live title of a task this chat refers to; reads the target computer's store, never mixing local and remote IDs. */
 export function useLinkedTaskTitle(sessionId: string | undefined, hostSessionId: string | undefined, fallback: string | null): string | null {
   const selfDeviceId = useOptionalAuthDeviceId();
   const target = parseLinkedSessionTarget(sessionId);
   const resolvedId = target?.sessionId ?? sessionId;
   const hostDeviceId = getStickySessionDeviceId(hostSessionId);
-  // An explicit receipt device wins over the computer hosting the chat.
-  // Only a session owned by this computer may read a local buddy's name or local task title.
   const deviceId = target?.deviceId ?? hostDeviceId ?? getStickySessionDeviceId(resolvedId);
   const onThisComputer = !deviceId || deviceId === selfDeviceId || deviceId === 'local';
   const buddyName = currentBuddyName(resolvedId, onThisComputer, useBotProfiles());
@@ -236,7 +249,6 @@ export function useLinkedTaskTitle(sessionId: string | undefined, hostSessionId:
   return buddyName || (onThisComputer ? localTitle : remoteTitle) || fallback;
 }
 
-/** Opens a task this chat refers to, or null where the chat cannot navigate there. */
 export function useOpenLinkedTask(
   sessionId: string | undefined,
   hostSessionId: string | undefined,
@@ -245,7 +257,6 @@ export function useOpenLinkedTask(
 ): (() => void) | null {
   const { t } = useTranslation();
   const target = parseLinkedSessionTarget(sessionId);
-  // An explicit receipt device wins over the computer hosting the teammate chat.
   const deviceId = target?.deviceId ?? getStickySessionDeviceId(hostSessionId);
   const { openTarget, navigationMode } = useSessionLinkTarget(
     target
@@ -264,12 +275,6 @@ export function useOpenLinkedTask(
 
 export type LinkedTaskStatus = 'running' | 'needs-action' | 'error' | 'idle';
 
-/**
- * The state of a started task right now, from the stores the task list already keeps (2026-11-21):
- * the renderer's run state, the host's live activity feed and the attention dot. A local task this
- * computer knows reads as idle once none of them says otherwise; a remote task only shows what that
- * computer's live feed reports, and nothing when the feed is silent. Null means "don't say".
- */
 export function resolveLinkedTaskStatus({ run, livePhase, attention, known }: {
   run: SessionStatusInfo | undefined;
   livePhase: AgentIslandSessionPhase | undefined;
@@ -288,8 +293,6 @@ export function useLinkedTaskStatus(sessionId: string, hostSessionId: string | u
   const selfDeviceId = useOptionalAuthDeviceId();
   const target = parseLinkedSessionTarget(sessionId);
   const id = target?.sessionId ?? sessionId;
-  // Same choice as useOpenLinkedTask: the receipt's device wins over the computer hosting the chat;
-  // only then is this computer's own id read as local.
   const targetDevice = target?.deviceId ?? getStickySessionDeviceId(hostSessionId);
   const deviceId = targetDevice && targetDevice !== selfDeviceId ? targetDevice : undefined;
   const run = useSyncExternalStore(makerChatStore.subscribeAll,
@@ -301,8 +304,6 @@ export function useLinkedTaskStatus(sessionId: string, hostSessionId: string | u
     (onChange) => sessionsStore.subscribe(onChange),
     () => (deviceId ? undefined : sessionsStore.findById(id)?.status),
   );
-  // Archived or deleted tasks keep only the link, even with an error dot still on them: archiving
-  // keeps the attention (only deletion clears it), and an unloaded archive list must not read Idle.
   if (record === 'archived' || record === 'deleted') return null;
   return resolveLinkedTaskStatus({
     run,
@@ -320,10 +321,6 @@ const STATUS_LABEL = {
   idle: 'chat.botStartedTasks.status.idle',
 } as const satisfies Record<LinkedTaskStatus, string>;
 
-/**
- * "· Running" after a started task's title, in the secondary ink of the "Started" label beside it: it is
- * read, not de-emphasized metadata. Colour (a static AttentionDot) only where the owner may need to act.
- */
 function LinkedTaskStatusLabel({ sessionId, hostSessionId }: { sessionId: string; hostSessionId?: string }) {
   return <LinkedTaskStatusText status={useLinkedTaskStatus(sessionId, hostSessionId)} />;
 }
@@ -341,7 +338,6 @@ function LinkedTaskStatusText({ status, id }: { status: LinkedTaskStatus | null;
   );
 }
 
-/** The pill every task reference in a teammate chat uses: a started task, a letter from a task. */
 export const BOT_TASK_PILL_CLASS = 'inline-flex h-7 min-w-0 max-w-full items-center gap-1.5 rounded-full bg-[var(--msg-md-inline-code-bg)] px-2.5 text-13 text-[var(--msg-assistant-text)]';
 
 function TaskChip({ task, hostSessionId }: { task: BotStartedTask; hostSessionId?: string }) {
@@ -365,7 +361,6 @@ function TaskChip({ task, hostSessionId }: { task: BotStartedTask; hostSessionId
       data-split-pane-route-action=""
       title={t('chat.botStartedTasks.open', { title })}
       aria-label={t('chat.botStartedTasks.open', { title })}
-      // The label names the action; the state inside would be hidden behind it, so it describes the button.
       aria-describedby={status ? statusId : undefined}
       onClick={open}
       className={cn(BOT_TASK_PILL_CLASS, 'max-w-[320px]', CHAT_FOCUS_CLASS, CHAT_COLOR_TRANSITION_CLASS, 'hover:bg-[var(--cmd-palette-item-hover)]')}
@@ -396,15 +391,91 @@ function TaskLink({ task, hostSessionId }: { task: BotStartedTask; hostSessionId
   );
 }
 
-/**
- * Foot of the reply bubble that started the tasks: one line per task, "↳ Started <task> ›", read as
- * the reply's last sentence rather than a separate card (owner's pick, 2026-11-10).
- */
-export function BotStartedTasksFooter({ tasks, hostSessionId }: { tasks: readonly BotStartedTask[]; hostSessionId?: string }) {
+function OrcaDispatchLine({ tasks, hostSessionId, messageClientId }: {
+  tasks: readonly BotStartedTask[]; hostSessionId?: string; messageClientId?: string;
+}) {
+  const { t } = useTranslation();
+  const navigate = useNavigate();
+  const navigationMode = useSessionNavigationMode();
+  const { workers } = useWorkerProjection(hostSessionId);
+  const deviceId = getStickySessionDeviceId(hostSessionId);
+  const clickVersion = useRef(0);
+  useEffect(() => () => { clickVersion.current += 1; }, [hostSessionId, deviceId]);
+  const id = useId();
+  const { expanded, setExpanded } = useExpandedBlockMemory(
+    `orca-dispatch:${JSON.stringify([deviceId, hostSessionId, messageClientId ?? id])}`,
+  );
+  const targets = resolveOrcaDispatchTargets(tasks, workers);
+  const named = targets.flatMap(target => target.title ? [{ ...target, title: target.title }] : []);
+  const unnamed = targets.length - named.length;
+  const canExpand = named.length > ORCA_DISPATCH_NAME_LIMIT;
+  const visible = expanded ? named : named.slice(0, ORCA_DISPATCH_NAME_LIMIT);
+  const showUnnamed = unnamed > 0 && (!canExpand || expanded);
+  const buttonLabel = expanded ? t('chat.botStartedTasks.orcaCollapse') : t('chat.botStartedTasks.orcaMore', { count: targets.length });
+  return (
+    <div className="flex min-w-0 items-baseline gap-1.5 text-13 leading-[1.54] text-[var(--text-secondary)]" data-testid="orca-dispatch-line">
+      <CornerDownRight size={14} strokeWidth={1.75} aria-hidden className="relative top-0.5 shrink-0 self-start" />
+      <span className="min-w-0 break-words">
+        {t('chat.botStartedTasks.orcaHandedTo')}{' '}
+        <span id={id}>
+          {visible.map(({ key, title, sessionId }, index) => {
+            const worker = workers.find(item => item.sessionId === sessionId);
+            const canOpen = hostSessionId && worker && navigationMode !== 'sidebar-embedded';
+            const open = () => {
+              if (!hostSessionId || !worker) return;
+              const version = ++clickVersion.current;
+              const owner = getDataOwnerGeneration();
+              const isCurrent = () => clickVersion.current === version && isDataOwnerGenerationCurrent(owner);
+              void switchOrcaWorkerFocus(hostSessionId, worker.workerId, {
+                isDone: worker.status === 'done',
+                refresh: async () => {
+                  const result = await revalidateWorkersProjection(hostSessionId);
+                  if (result.status !== 'applied' || !result.workers.some(item => item.workerId === worker.workerId && item.focused)) {
+                    throw new Error(t('chat.markdownRenderer.openLinkFailed'));
+                  }
+                },
+              }).then(() => {
+                if (isCurrent()) {
+                  navigate(standardSessionRoute(hostSessionId, deviceId), {
+                    state: { orcaWorkersReveal: { leadSessionId: hostSessionId, focusWorkerSessionId: null } },
+                  });
+                }
+              }).catch((err: unknown) => {
+                if (isCurrent()) toast.error(err instanceof Error ? err.message : String(err));
+              });
+            };
+            return <span key={key} className="inline-block whitespace-nowrap">
+              {canOpen ? <button type="button" data-split-pane-route-action=""
+                className={cn('font-medium text-[var(--text-primary)] hover:underline', CHAT_FOCUS_CLASS)}
+                title={title} aria-label={t('chat.botStartedTasks.open', { title })}
+                onClick={open}>
+                {truncateOrcaDispatchName(title)}
+              </button> : <span title={title} className="font-medium text-[var(--text-primary)]">
+                {truncateOrcaDispatchName(title)}
+              </span>}
+              {index < visible.length - 1 && t('chat.botStartedTasks.orcaSeparator')}
+            </span>;
+          })}
+          {showUnnamed && <>{visible.length > 0 && t('chat.botStartedTasks.orcaAnd')}{t('chat.botStartedTasks.orcaUnnamed', { count: unnamed })}</>}
+        </span>
+        {canExpand && <> <button type="button" aria-expanded={expanded} aria-controls={id} aria-label={buttonLabel}
+          onClick={() => setExpanded(value => !value)}
+          className={cn('inline-flex items-center gap-0.5 hover:underline', CHAT_FOCUS_CLASS)}>
+          {buttonLabel}
+          {!expanded && <ChevronRight size={14} aria-hidden />}
+        </button></>}
+      </span>
+    </div>
+  );
+}
+
+export function BotStartedTasksFooter({ tasks, hostSessionId, messageClientId }: { tasks: readonly BotStartedTask[]; hostSessionId?: string; messageClientId?: string }) {
   if (tasks.length === 0 || isSharedTaskPeer(getStickySessionDeviceId(hostSessionId) ?? '')) return null;
+  const workers = tasks.filter(task => task.orcaDispatch);
   return (
     <div className="mt-2 flex flex-col gap-1" data-testid="bot-started-tasks">
-      {tasks.map((task) => <TaskLink key={task.sessionId} task={task} hostSessionId={hostSessionId} />)}
+      {tasks.filter(task => !task.orcaDispatch).map((task) => <TaskLink key={task.sessionId} task={task} hostSessionId={hostSessionId} />)}
+      {workers.length > 0 && <OrcaDispatchLine tasks={workers} hostSessionId={hostSessionId} messageClientId={messageClientId} />}
     </div>
   );
 }
@@ -415,10 +486,14 @@ function mergeBotStartedTasks(
 ): BotStartedTask[] {
   if (!existing?.length) return [...incoming];
   const merged = new Map<string, BotStartedTask>();
-  for (const task of existing) merged.set(task.sessionId, task);
+  const keyOf = (task: BotStartedTask) => task.orcaWorkerRef ? `ref:${task.sessionId}` : task.sessionId;
+  for (const task of existing) merged.set(keyOf(task), task);
   for (const task of incoming) {
-    const previous = merged.get(task.sessionId);
-    merged.set(task.sessionId, {
+    const key = keyOf(task);
+    const previous = merged.get(key);
+    merged.set(key, {
+      ...previous,
+      ...task,
       sessionId: task.sessionId,
       title: task.title ?? previous?.title ?? null,
       created: previous?.created === true || task.created,
@@ -427,11 +502,6 @@ function mergeBotStartedTasks(
   return [...merged.values()];
 }
 
-/**
- * Moves each turn's started tasks into the reply that announced them; a turn without a reply
- * (still working, or only tool steps) keeps the standalone row without stealing unrelated host
- * receipts, fallbacks, or parallel DM replies.
- */
 export function attachBotStartedTasks(items: RenderItem[]): RenderItem[] {
   const result: RenderItem[] = [];
   const deferredByClientId = new Map<string, BotStartedTask[]>();
@@ -484,8 +554,6 @@ export function attachBotStartedTasks(items: RenderItem[]): RenderItem[] {
       continue;
     }
 
-    // Concurrent private DM turns can interleave a parallel user turn between the main
-    // dispatch tool call and its reply. Rebind forward only by exact replyToClientId match.
     if (item.replyToClientId && !isBuddyActivityCheckpoint(item.replyToClientId)) {
       let forwardTargetClientId: string | null = null;
       for (let forward = itemIndex + 1; forward < items.length; forward += 1) {
@@ -508,7 +576,6 @@ export function attachBotStartedTasks(items: RenderItem[]): RenderItem[] {
       }
     }
 
-    // Keep unreplied standalone chips above any trailing independent host/parallel messages.
     let insertAt = result.length;
     while (
       insertAt > 0 &&
@@ -517,12 +584,12 @@ export function attachBotStartedTasks(items: RenderItem[]): RenderItem[] {
     ) {
       insertAt -= 1;
     }
-    result.splice(insertAt, 0, item);
+    const tasks = item.tasks.filter(task => !task.orcaDispatch);
+    if (tasks.length) result.splice(insertAt, 0, tasks.length === item.tasks.length ? item : { ...item, tasks });
   }
   return result;
 }
 
-/** Standalone row for a turn whose tasks have no reply to sit in. */
 export function BotStartedTasks({ tasks, hostSessionId }: { tasks: readonly BotStartedTask[]; hostSessionId?: string }) {
   const { t } = useTranslation();
   if (tasks.length === 0 || isSharedTaskPeer(getStickySessionDeviceId(hostSessionId) ?? '')) return null;
@@ -538,10 +605,6 @@ export function BotStartedTasks({ tasks, hostSessionId }: { tasks: readonly BotS
   );
 }
 
-/**
- * A message another task sent into the teammate chat, folded to one pill in the same shape as the
- * task chips: which task wrote, and its first line. Opens to the full text (UserMessage owns that).
- */
 export function BotTaskLetterPill({ senderSessionId, senderTitle, hostSessionId, preview, expanded, onToggle }: {
   senderSessionId?: string;
   senderTitle: string | null;
@@ -571,7 +634,6 @@ export function BotTaskLetterPill({ senderSessionId, senderTitle, hostSessionId,
   );
 }
 
-/** Opens the task a letter came from, under the expanded text. */
 export function BotTaskLetterOpen({
   senderSessionId,
   senderMessageClientId,

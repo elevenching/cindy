@@ -32,8 +32,6 @@ describe('New Maker draft right sidebar', () => {
     );
   });
 
-  // Unit: a draft can revisit a project whose sidebar was previously open.
-  // Changing its tab bucket must preserve the current draft's visibility.
   it('starts collapsed and preserves visibility while switching local projects', () => {
     const projectA = makeProjectDraftRightSidebarSessionId('/repo/a');
     const projectB = makeProjectDraftRightSidebarSessionId('/repo/b');
@@ -86,8 +84,6 @@ describe('New Maker draft right sidebar', () => {
     });
   });
 
-  // browser-comment-chip:草稿页 bucket 的评论必须路由到可见 composer 的草稿键,
-  // 真实会话原样返回(写错键 = toast 成功但胶囊不出现)。
   it('maps the project-draft bucket to NEW_MAKER_DRAFT_KEY and passes real sessions through', () => {
     expect(
       composerDraftKeyForRightSidebarSession(

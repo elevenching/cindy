@@ -9,10 +9,6 @@ export interface BuddyDispatchSendParams {
   agentDeviceId?: null;
 }
 
-/**
- * 将伙伴派发执行任务模型配置转换为 `sendToSessionInternal` 的创建路由参数。
- * 未配置（route 为 null）时返回空对象，保持沿用伙伴当前模型。
- */
 export function resolveBuddyDispatchSendParams(
   route: BotModelRoute | null,
   options?: { requireLocal?: boolean },

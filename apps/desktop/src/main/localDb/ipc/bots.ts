@@ -4,11 +4,6 @@ import { readBotProfileSource } from '../../../shared/botProfileSources.js';
 import { loadBotReadState, loadAcknowledgedBotReadState, readBotReadPosition } from '../../maker-ipc/botReadStateStore.js';
 import { registerBotReadStateIpc } from '../../maker-ipc/botReadStateIpc.js';
 import { botLinkedProjectAccess } from '../../maker-ipc/botLinkedProjects.js';
-/** Cindy Bots 的 main-side 权威数据边界。
- *
- * Bot profile 与 Session 归属只在这里写入 SQLite；renderer 只读取投影，
- * 不维护第二份资料或决定 canonical Session。
- */
 import { listBotSkillsForBot } from '../../maker-ipc/botSkillService.js';
 import { provisionDefaultBot } from '../../maker-ipc/botDefaultProvisioning.js';
 import { BOT_TEMPLATE_PRESET_AVATARS, CINDY_DEFAULT_IDENTITY } from '../../../shared/botTemplatePreset.js';
@@ -145,7 +140,6 @@ function queueBotInvitation(botId: string, retry = false): void {
   );
 }
 
-/** Bind async profile work to the account that initiated it. */
 function captureBotOperationOwner(intent?: 'create') {
   if (intent === 'create' && isAppSessionBoundaryPending()) {
     throwIpcError('PRECONDITION_FAILED', '账号正在切换，请稍后重试');
@@ -163,10 +157,6 @@ function captureBotOperationOwner(intent?: 'create') {
 }
 
 let botMemoryService: ReturnType<typeof createBotMemoryService> | null = null;
-/**
- * 伙伴记忆页的唯一服务实例。本机设置页 IPC 与设备互联的远程设置共用它,
- * 同一条记忆的保存 / 删除串行与运行时刷新合并才不会分成两份。
- */
 export function getBotMemoryService(): ReturnType<typeof createBotMemoryService> {
   botMemoryService ??= createBotMemoryService({
     async getStore(scopeKey) {
@@ -208,10 +198,8 @@ let createBotCanonicalSessionImpl:
   ((input: CreateBotCanonicalSessionInput, beforeCommit?: () => Promise<void>, hostOptions?: CreateBotCanonicalSessionHostOptions) => Promise<CreateBotCanonicalSessionResult>) | null =
   null;
 
-/** Main-side canonical creator shared by first creation, restore and missing-task repair. */
 export async function createBotCanonicalSession(
   input: CreateBotCanonicalSessionInput,
-  // Host-only guard, never accepted from the IPC payload or serialized to the worker.
   beforeCommit?: () => Promise<void>,
   hostOptions?: CreateBotCanonicalSessionHostOptions,
 ): Promise<CreateBotCanonicalSessionResult> {
@@ -252,13 +240,6 @@ export type EnsureBotDmThreadResult =
   | { ok: true; sessionId: string; created: boolean }
   | { ok: false; errorCode: 'BOT_UNAVAILABLE' | 'NO_MODEL' | 'ROOT_UNAVAILABLE'; message: string };
 
-/**
- * The Bot's hidden lane for one private-chat topic (`role = 'thread'`,
- * docs/product-rules/cindy-bots-runtime.md「私聊话题」). Same Profile, Home workspace,
- * model chain and permission profile as the canonical Chat; never a second canonical
- * Session and never visible in the task list. The root is a message of the current
- * canonical Chat, identified by its Session and clientId.
- */
 export async function ensureBotDmThreadSession(input: {
   botId: string;
   rootSessionId: string;
@@ -304,7 +285,6 @@ export async function ensureBotDmThreadSession(input: {
   const config = parseJson(profileVersion.capabilitiesJson);
   const primaryRoute = await readEffectiveBotPrimaryRoute(config);
   if (!primaryRoute) return { ok: false, errorCode: 'NO_MODEL', message: '伙伴还没有可用模型' };
-  // The canonical Chat's permission profile, not the default of a new Bot session.
   const [canonical] = await db
     .select({ permissionMode: sessions.permissionMode })
     .from(sessions)
@@ -312,8 +292,6 @@ export async function ensureBotDmThreadSession(input: {
     .limit(1);
   const workspace = await privateBotWorkspace(input.botId, readBotProjectMode(config), { ownerUserDataPath: () => owner.userDataDir });
   const now = Date.now();
-  // Both phone and desktop send a display excerpt. Read the original visible text on
-  // the owning device so attachment labels and stale client previews never reach a title model.
   const activityRoot = input.activity ? await readAgentBotActivityRoot(db, input.rootSessionId, input.rootClientId) : undefined;
   if (input.activity && !activityRoot) return { ok: false, errorCode: 'ROOT_UNAVAILABLE', message: 'The original activity is unavailable.' };
   const [root] = activityRoot ? [{ role: 'user', content: activityRoot.content }]
@@ -358,16 +336,8 @@ export async function ensureBotDmThreadSession(input: {
   return { ok: true, sessionId: result.sessionId, created: result.created };
 }
 
-/** Rows a topic summary inspects; a topic longer than this still shows the latest activity. */
 const DM_THREAD_STATS_SCAN = 500;
 
-/**
- * The private-chat topics opened on messages of `rootSessionId` (the Bot's canonical
- * Chat), for the entry rows under their root messages. Counts follow the companion
- * transcript's visibility: user messages and sealed companion replies, no rewound
- * rows, hidden auto-resume prompts or `/clear`ed history. Topics with no visible
- * message yet (opened and left empty) are omitted.
- */
 export async function listBotDmThreads(botId: string, rootSessionId: string): Promise<BotDmThreadSummary[]> {
   const owner = captureBotOperationOwner();
   const db = getDbClient().drizzle;
@@ -433,12 +403,6 @@ export async function listBotDmThreads(botId: string, rootSessionId: string): Pr
   return result;
 }
 
-/**
- * Archive IM channel lanes: one lane (`routeKey`, e.g. `/new` in a group) or a
- * whole connection (`routeKeyPrefix = im:<channel>:<botContextId>:`), optionally
- * keeping one Bot's lanes. Returns the archived Session ids so the caller can
- * release their live runtimes.
- */
 export async function archiveBotChannelLanes(input: {
   botId?: string;
   routeKey?: string;
@@ -457,25 +421,10 @@ export async function archiveBotChannelLanes(input: {
   return result.archivedSessionIds;
 }
 
-/**
- * Canonical identity is owned by bot_session_links(role=canonical). The
- * bot_profiles.canonical_session_id column is retained only as a compatibility
- * mirror while old databases are being brought forward.
- */
 function reconcileCanonicalLink(botId: string, client = getDbClient()) {
   return reconcileBotCanonicalLink(botId, client, (message, fields) => log.warn(message, fields));
 }
 
-/**
- * 把伙伴家里的文件收进数据库 —— 用户拿编辑器改完 SOUL.md、或者伙伴自己用文件
- * 工具改完自己的灵魂之后,由这里派生一个新版本。
- *
- * 派生而不是就地改:运行中的任务认版本号,**进行中的对话仍跑在旧版本上,下一轮
- * 才换过去**。就地改会让一个跑到一半的任务中途换身份。
- *
- * 挂在开新任务之前 —— 那正是「下一轮」的起点。整个过程失败不阻断开任务:最坏是
- * 这一轮还用旧身份,下一轮再收。
- */
 export async function reconcileBotProfileFolder(botId: string) {
   return reconcileBotProfileFolderCore(botId, { ...captureBotOperationOwner(), client: getDbClient() },
     app.getPath('userData'), (message, fields) => log.warn(message, fields));
@@ -484,7 +433,6 @@ export async function reconcileBotProfileFolder(botId: string) {
 async function readProfile(
   client: ReturnType<typeof getDbClient>,
   botId: string,
-  /** Renderer-owned read position for this Bot; omitted ⇒ no unread accounting. */
   lastReadAt: number | null = null,
 ) {
   const owner = captureBotOperationOwner();
@@ -522,12 +470,10 @@ function readCanonicalChatPreview(
     canonicalSessionId !== null && isBotTurnRunning(canonicalSessionId), repliesOnly);
 }
 
-/** Full profile read for the teammate settings pages (the remote Desktop projects it before sending). */
 export async function readBotSettingsProfile(botId: string) {
   return readProfile(getDbClient(), botId);
 }
 
-/** Same service for local settings and authorized same-account remote settings. */
 export async function botProjectRepository(botId: string, retry: boolean, assertExternal: () => void = () => {}) {
   const owner = captureBotOperationOwner();
   const [profile] = await getDbClient().drizzle.select({ id: botProfiles.id })
@@ -549,11 +495,6 @@ export async function botProjectRepository(botId: string, retry: boolean, assert
   return status;
 }
 
-/**
- * Device-link only needs enough Bot metadata to render the Mobile directory and
- * open the canonical task. Keep this projection main-side so profile prompts,
- * channel credentials, project paths and runtime state never cross the wire.
- */
 async function readRemoteBotProfile(client: ReturnType<typeof getDbClient>, botId: string) {
   const owner = captureBotOperationOwner();
   const db = client.drizzle;
@@ -580,8 +521,6 @@ async function readRemoteBotProfile(client: ReturnType<typeof getDbClient>, botI
   if (!isBotVisibleRemotely(profile)) return null;
   const canonicalResolution = await reconcileCanonicalLink(botId, client);
   owner.assertCurrent();
-  // Personal transcript links let search entries open the exact historical task.
-  // Include only the root binding for private topics, never prompts or runtime configuration.
   const personalSessions = await db.select({
     id: sessions.id,
     role: botSessionLinks.role,
@@ -607,12 +546,6 @@ async function readRemoteBotProfile(client: ReturnType<typeof getDbClient>, botI
   };
 }
 
-/**
- * User-facing Bot facts consumed by the module-neutral remote resource provider.
- * This is an in-process connection function, not a wire DTO: the provider turns
- * it into portable display/link/action primitives before anything crosses the
- * device-link boundary.
- */
 export interface BotRemoteResourceSource {
   workMode?: 'agent-duplex';
   invitation?: BotInvitationProgress;
@@ -627,9 +560,7 @@ export interface BotRemoteResourceSource {
   lastMessageAt: number | null;
   lastMessageRole: BotChatRole | null;
   lastReplyAt?: number;
-  /** Host read position of this conversation (botReadStateStore); 0 when none is known. */
   lastReadAt?: number;
-  /** Inbox snooze of the main conversation's Session; absent while there is no conversation. */
   inboxSnooze?: BotInboxSnooze;
   needsAttention: boolean;
   hiddenAt: number | null;
@@ -637,16 +568,11 @@ export interface BotRemoteResourceSource {
   activityAt: number;
   currentVersion: number;
   updatedAt: number;
-  /** Open tasks this Bot looks after, for the follow mark on remote task rows. Absent = none. */
   followingSessionIds?: string[];
 }
 
 const MAX_FOLLOWED_TASK_LINKS = 200;
 
-/**
- * The tasks the desktop sidebar marks as followed by this Bot (`useSessionFollowers`):
- * active, local, ordinary tasks only, so archived history never grows the roster.
- */
 async function readFollowedTaskIds(
   db: ReturnType<typeof getDbClient>['drizzle'],
   userDataDir: string,
@@ -656,7 +582,6 @@ async function readFollowedTaskIds(
   try {
     ids = (await readBotResponsibilityScope(userDataDir, botId)).sessionIds;
   } catch {
-    // A damaged store may hold releases: show no mark rather than guess (collectTaskResponsibilityScopes).
     return [];
   }
   const followed: Array<{ id: string; updatedAt: number }> = [];
@@ -665,13 +590,11 @@ async function readFollowedTaskIds(
       inArray(sessions.id, ids.slice(start, start + 500)),
       eq(sessions.status, 'active'),
       isNull(sessions.remoteHostId),
-      // isWorkbenchTaskSource: ordinary tasks only, never a Bot's own or a channel conversation.
       inArray(sessions.source, ['desktop', 'plugin']),
       or(isNull(sessions.orcaRole), ne(sessions.orcaRole, 'worker')),
     ));
     followed.push(...rows);
   }
-  // Keep the roster row small: the most recently active tasks, in a stable order.
   return followed
     .sort((left, right) => right.updatedAt - left.updatedAt)
     .slice(0, MAX_FOLLOWED_TASK_LINKS)
@@ -703,7 +626,6 @@ async function readBotRemoteResourceSource(
   const config = parseJson(version?.capabilitiesJson ?? '{}');
   const invitation = botInvitationProgress(config.invitation);
   const reply = latest.role === 'assistant' ? latest : await readCanonicalChatPreview(db, canonicalSessionId, canonical?.clearedAt ?? null, true);
-  // Paused or archived companions show no mark, as on the desktop sidebar.
   const followingSessionIds = profile.status === 'active' ? await readFollowedTaskIds(db, owner.userDataDir, botId) : [];
   owner.assertCurrent();
   return {
@@ -740,7 +662,6 @@ function readBotInvitationLocale(value: unknown): SupportedLocale {
     : getResolvedMainLocale();
 }
 
-/** Desktop, device-link and resource discovery share the same owner-bound receipt. */
 async function provisionDefaultBotForList(
   client: ReturnType<typeof getDbClient>,
   owner: ReturnType<typeof captureBotOperationOwner>,
@@ -772,9 +693,6 @@ export async function listBotRemoteResourceSources(): Promise<BotRemoteResourceS
   const profiles = await client.drizzle.select({ id: botProfiles.id }).from(botProfiles)
     .where(isNull(botProfiles.hiddenAt)).orderBy(desc(botProfiles.updatedAt));
   owner.assertCurrent();
-  // The roster reads only identity + canonical preview, never runtime snapshots
-  // or every historical task attached to a long-lived companion.
-  // A large roster must not occupy one DB RPC slot per companion at once.
   const sources = await collectPresentBotRemoteResourceSources(
     profiles.map((profile) => profile.id),
     (id) => readBotRemoteResourceSource(client, id),
@@ -788,7 +706,6 @@ export async function getBotRemoteResourceSource(botId: string): Promise<BotRemo
   return readBotRemoteResourceSource(getDbClient(), botId);
 }
 
-/** In-process settings projection. Never expose full profiles, runtime snapshots or Home paths. */
 export async function getBotRemoteSettingsSource(botId: string) {
   const owner = captureBotOperationOwner();
   const client = getDbClient();
@@ -816,7 +733,6 @@ export async function getBotRemoteSettingsSource(botId: string) {
     skills: strings(config.skills),
     connections: strings(config.mcpServers),
     toolsets: strings(config.toolsets),
-    // V2: every session has everything here, so there is no selection to show.
     ...(readBotProjectMode(config) ? { projectMode: true as const } : {}),
   };
 }
@@ -825,14 +741,13 @@ function hostReadPosition(botId: string): number {
   try { return readBotReadPosition(botId) ?? 0; } catch { return 0; }
 }
 
-/** Positions advanced on the phone or another Mac live only in the host ledger. */
 export function mergeHostReadPositions(fromRenderer: Map<string, number>): Map<string, number> {
   let host: Record<string, number> = {};
   let acknowledged: Record<string, number> = {};
   try {
     host = loadBotReadState();
     acknowledged = loadAcknowledgedBotReadState();
-  } catch { /* a broken ledger costs badges, never the list */ }
+  } catch { }
   return mergeBotReadPositions(fromRenderer, host, acknowledged);
 }
 
@@ -847,7 +762,6 @@ async function fileExists(candidate: string): Promise<boolean> {
 
 type NewTeammateSetup = (botId: string, ownerRoot: string, assertCurrent: () => void) => Promise<unknown>;
 let newTeammateSetup: NewTeammateSetup | null = null;
-/** Registered by botV2Migration.ts: every new teammate is set up as a project (V2) right away. */
 export function setNewTeammateSetup(setup: NewTeammateSetup | null): void {
   newTeammateSetup = setup;
 }
@@ -886,16 +800,11 @@ export function broadcastBotProfileChanged(payload: {
   change: 'created' | 'updated';
 }): void {
   broadcastBotRemoteResourceChanged(payload.botId);
-  // Readers of teammate profiles (Chat Server companion sync) re-read without waiting for their timers.
   signalBotProfilesChanged();
   if (payload.change === 'updated') notifyAgentIslandCompanionChanged(payload.botId);
   sendBotProfileChangedToWindows(payload);
 }
 
-/**
- * Only a teammate's task list changed, no profile field: open windows and remote controllers re-read
- * it, while in-process profile readers (cloud sync) are not woken for nothing.
- */
 export function broadcastBotTaskListChanged(botId: string): void {
   broadcastBotRemoteResourceChanged(botId, { local: false });
   sendBotProfileChangedToWindows({ botId, change: 'updated' });
@@ -927,7 +836,6 @@ function sendBotProfileChangedToWindows(payload: { botId: string; change: 'creat
   }
 }
 
-/** Resume persisted invitations without reinstalling retired template capabilities. */
 export async function recoverActiveTeammateInvitations(): Promise<void> {
   if (isAppSessionBoundaryPending()) return;
   const client = tryGetDbClient();
@@ -948,7 +856,6 @@ export async function recoverActiveTeammateInvitations(): Promise<void> {
 }
 
 
-/** Shared image write; callers supply validated bytes, never a remote filesystem path. */
 export async function setBotProfileAvatar(botId: string, image: { buffer: Buffer; mimeType: string }, expectedVersion?: number, expectedAvatar?: string) {
   const owner = captureBotOperationOwner();
   const client = getDbClient();
@@ -1023,7 +930,6 @@ export async function createBotProfile(...args: Parameters<typeof profileWriter.
   return profileWriter.createBotProfile(...args);
 }
 
-/** Caller holds the original lifecycle lock; only fully saved native imports reach here. */
 export async function prepareImportedBotInvitation(botId: string, requestId: string, locale?: string,
   opening?: BotPackageOpening): Promise<void> {
   const owner = captureBotOperationOwner();
@@ -1037,13 +943,11 @@ export async function prepareImportedBotInvitation(botId: string, requestId: str
   owner.assertCurrent();
   if (!version) throwIpcError('NOT_FOUND', 'Bot 不存在');
   const config = parseJson(version.capabilitiesJson);
-  // The original invitation is the only welcome receipt, including failures and ready.
   if (config.invitation) return;
   await client.tx('bots.updateProfile', { id: botId, expectedCurrentVersion: profile.currentVersion,
     identitySource: version.identitySource,
     capabilitiesJson: JSON.stringify({ ...config, invitation: { id: `import-welcome:${requestId}`,
       stage: 'welcome', locale: readBotInvitationLocale(locale), avatarRequested: false,
-      // The package opening shapes the greeting and its one onboarding turn.
       ...(opening ? { opening } : {}) } }),
     profileContentChanged: true, now: Date.now(),
   });
@@ -1061,7 +965,6 @@ async function findExistingCindy(client: ReturnType<typeof getDbClient>) {
   return row ? readProfile(client, row.id) : null;
 }
 
-/** Teammate history search; the local settings IPC and the remote settings host share it. */
 export async function searchBotHistory(botId: string, query: string, limit: number) {
   const db = getDbClient().drizzle;
   const [profile] = await db
@@ -1070,8 +973,6 @@ export async function searchBotHistory(botId: string, query: string, limit: numb
     .where(eq(botProfiles.id, botId))
     .limit(1);
   if (!profile) throwIpcError('NOT_FOUND', 'Bot 不存在');
-  // All group work, including private catch-up reports, belongs in the owner's
-  // history. IM channel history keeps its existing dedicated entry.
   const links = await db
     .select({ sessionId: botSessionLinks.sessionId })
     .from(botSessionLinks)
@@ -1089,9 +990,6 @@ export async function searchBotHistory(botId: string, query: string, limit: numb
         sessionIds: links.map((row) => row.sessionId),
       },
     },
-    // The Bot-owned Session id set above is authoritative. Passing null here
-    // allows migrated IM history to retain its original source while keeping
-    // the renderer unable to widen the search scope.
     { sessionSources: null },
   );
 }
@@ -1126,7 +1024,6 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
     return { modelChain: state.value.modelChain, isCustomized: state.isCustomized };
   });
 
-  // Global model preferences are desktop-local settings, like get/set above.
   ipcMain.handle('local-db:bots:model-chain-settings-reset', async (event) => {
     assertTrustedAppRendererEvent(event);
     const owner = captureBotOperationOwner();
@@ -1193,7 +1090,6 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
     }
   });
 
-  // 同一份伙伴默认模型，给 AI 的 update_app_settings（分类 teammate-default-model）用。
   registerRuntimeSettingsSection(createTeammateDefaultModelSettingsSection({
     readState: () => readBotModelChainSettingsState(),
     write: (modelChain, options) => writeBotModelChainSettings(modelChain, options),
@@ -1202,7 +1098,6 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
     captureOwner: () => captureBotOperationOwner(),
   }));
 
-  // A local metadata query must not provision teammates, resume invitations or hydrate routes.
   ipcMain.handle('local-db:bots:owns-project', async (event, raw: unknown) => {
     assertTrustedAppRendererEvent(event);
     const workingDir = requireString(raw, 'workingDir');
@@ -1229,14 +1124,11 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
       ? readBotInvitationLocale((raw as Record<string, unknown>).locale) : undefined;
     await provisionDefaultBotForList(client, owner, welcomeContext, locale);
     const db = client.drizzle;
-    // Unread accounting is opt-in: device-link callers keep their own projection and get
-    // zeros. Locally the host ledger and the renderer's copy merge forward (newest wins).
     const lastReadAtByBotId = remote ? new Map<string, number>() : mergeHostReadPositions(readLastReadAtMap(raw));
     const profiles = await db
       .select({ id: botProfiles.id, status: botProfiles.status })
       .from(botProfiles)
       .orderBy(desc(botProfiles.updatedAt));
-    // Resume persisted invitations only; listing existing teammates never seeds Skills.
     if (!remote) {
       for (const { id, status } of profiles) {
         if (status !== 'archived') queueBotInvitation(id);
@@ -1270,8 +1162,6 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
     return botProjectRepository(requireString(rawId, 'botId'), retry);
   });
 
-  // Source preparation is local-only and account-independent, including for a
-  // Bot that has not been created yet. Saving still uses choose-avatar below.
   ipcMain.handle('local-db:bots:choose-avatar-source', async (event) => {
     assertTrustedAppRendererEvent(event);
     const boundary = captureBotOperationOwner();
@@ -1311,8 +1201,6 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
     if (initial.status === 'archived') {
       throwIpcError('PRECONDITION_FAILED', '已停止的 Bot 不能修改头像');
     }
-    // Gallery selections use the same bounded byte validation as creation.
-    // Omitted bytes retain the native file chooser for existing callers.
     let image = decodeBotAvatarImage(body.avatarImageBase64);
     if (!image) {
       const owner = BrowserWindow.fromWebContents(event.sender);
@@ -1409,7 +1297,6 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
   });
 
   const memory = getBotMemoryService();
-  /** Bind each memory operation to the account that started it. */
   const withMemoryOwner = async <T>(run: () => Promise<T>): Promise<T> => {
     const owner = captureBotOperationOwner();
     const result = await run();
@@ -1427,13 +1314,11 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
       return access.set(id, rawLinked);
     });
   }
-  // Exact per-task responsibility IDs from the current owner, without message bodies.
   ipcMain.handle('local-db:bots:workbench:follow-scopes', async (event) => {
     assertTrustedAppRendererEvent(event);
     const owner = captureBotOperationOwner();
     return listBotFollowScopes({ ...owner, client: getDbClient() });
   });
-  // Local settings read; remote clients already use settings:<botId>/skills.
   ipcMain.handle('local-db:bots:skills:list', async (event, rawBotId: unknown) => {
     assertTrustedAppRendererEvent(event);
     const botId = readText(rawBotId, 'botId', 128, true);
@@ -1485,7 +1370,6 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
     );
   });
 
-  // 私聊话题：打开话题时建（或复用）它的隐藏 Session；时间线读本私聊的话题入口。
   ipcMain.handle('local-db:bots:dm-thread:ensure', async (event, raw: unknown) => {
     const remote = isDeviceLinkInvoke();
     if (!remote) assertTrustedAppRendererEvent(event);
@@ -1537,5 +1421,4 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
     }
     return result;
   });
-  // 伙伴自主跟进：工作台「一眼」与「自动跟进所有任务」设置。
 }

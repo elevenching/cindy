@@ -39,7 +39,6 @@ export const BUDDY_ARCHIVE_ROW_SQL = `SELECT candidate.*, s.created_by_session A
   WHERE s.id = ? AND ${DELIVERED}
     AND b.parent_session_id = ? AND b.requesting_bot_id = ? AND (${REPORT_TIME}) = ?`;
 
-/** A published Agent Bot project may own a worktree. Check the same delivery again at commit time. */
 export const BUDDY_ARCHIVE_GUARD_SQL = `SELECT id FROM (${BUDDY_ARCHIVE_ROW_SQL})
   WHERE ${IDLE_ARCHIVE_SAFETY_SQL} AND lastActivityAt <= ?
     AND duplexProject = 1 AND source = 'desktop' AND id <> parentSessionId

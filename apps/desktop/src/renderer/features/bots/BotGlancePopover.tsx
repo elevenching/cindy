@@ -1,6 +1,3 @@
-/** Partner glance: existing computer controls, attributed tasks and outputs.
- * Task attention and PR state are read-only projections of the ordinary task list stores.
- */
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
 import { Archive, ArchiveRestore, Check, ChevronDown, LayoutGrid, ListTree, Monitor, MessageCircle, GitPullRequest } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
@@ -52,7 +49,6 @@ import { cindyDeviceKey, cindyDeviceOptions, isCindyDeviceBot, taskCreatorFilter
 import { useRemoteBots, useRemoteCindyIds } from './useRemoteBots';
 import { useAgentBotActivities } from './useAgentBotActivities';
 
-/** 每块先列几条，其余收进「显示更多」。 */
 const TASK_PREVIEW = 5;
 const TASK_LIMIT = 30;
 const OUTPUT_PREVIEW = 3;
@@ -166,15 +162,12 @@ function FoldRow({ label, open, onClick, indent, disabled, className }: {
   );
 }
 
-// ---------------------------------------------------------------- 电脑
-
 interface ComputerRowModel {
   key: string;
   name: string;
   current: boolean;
   online: boolean;
   unread?: boolean;
-  /** Selectable target where project rules and automations do not apply. */
   outdated?: boolean;
   onSelect?: () => void;
 }
@@ -223,7 +216,6 @@ function ComputerRows({ rows }: { rows: ComputerRowModel[] }) {
   );
 }
 
-/** 云端伙伴：主力电脑 + 可以换去的电脑（打开浮层时才读）。确认框挂在浮层外面，浮层收起也不丢。 */
 function CloudComputers({
   bot,
   open,
@@ -243,7 +235,6 @@ function CloudComputers({
       state.load();
     }
     if (!open) loaded.current = false;
-    // 每次打开只读一次可以换去的电脑。
   }, [open]);
   const targets = state.choices && state.choices.mode !== 'unavailable' ? state.choices.targets : [];
   const rows: ComputerRowModel[] = [
@@ -275,7 +266,6 @@ function CloudComputers({
   );
 }
 
-/** Cindy 在每台电脑上各有一份：列出各台，点另一台就打开那台上的她。 */
 function useCindyComputerRows(bot: BotChatIdentity, enabled: boolean): ComputerRowModel[] | null {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -322,8 +312,6 @@ function Computers({
     : selfName || t('bots.cloud.thisComputer');
   return <ComputerRows rows={[{ key: bot.deviceId ?? 'local', name, current: true, online: true }]} />;
 }
-
-// ---------------------------------------------------------------- 输出内容
 
 interface OutputFile {
   key: string;
@@ -375,7 +363,6 @@ function Outputs({ sessionId, botId, onClose, prs }: { sessionId: string; botId:
   ].sort((a, b) => b.at - a.at || a.key.localeCompare(b.key));
   if (outputs.length === 0) return null;
   const open = async (file: OutputFile) => {
-    // 别的电脑上的伙伴：文件路径属于那台电脑，不在这台打开；改为打开那台上的来源任务。
     const deviceId = remoteProjectsStore.getSessionDeviceId(sessionId);
     if (file.absolutePath && !deviceId) {
       const result = await window.electronAPI.openPath(file.absolutePath);
@@ -385,7 +372,6 @@ function Outputs({ sessionId, botId, onClose, prs }: { sessionId: string; botId:
     const childId = file.childSessionId;
     if (!childId) return;
     if (deviceId) {
-      // 子任务可能还没进远程列表（例如已归档）：先登记它属于伙伴那台电脑，路由与读取才不会落到本机。
       const origin = remoteProjectsStore.getSessionDeviceId(childId);
       if (origin && origin !== deviceId) return;
       remoteProjectsStore.pinSessionOrigin(deviceId, childId);
@@ -421,7 +407,6 @@ function subscribeGlanceTaskActivity(notify: () => void): () => void {
   };
 }
 
-// ---------------------------------------------------------------- 近期任务与 PR。
 function Activity({ bot, onClose, activityProjectIds }: {
   bot: BotChatIdentity; onClose(): void; activityProjectIds?: ReadonlySet<string>;
 }) {
@@ -439,7 +424,6 @@ function Activity({ bot, onClose, activityProjectIds }: {
     taskCreatorFilterKey(cindyIds.has(row.id) ? { ...row, templateId: 'cindy' } : row, cloud) === key)
     .map(row => [row.deviceId, row.deviceName])).entries()]);
   useEffect(() => {
-    // Archived remote tasks are lazily loaded by the sidebar; glance needs both buckets.
     for (const [id, name] of JSON.parse(hostsKey) as Array<[string, string]>) {
       for (const status of ['active', 'archived'] as const)
         void refreshRemoteDeviceSessions(id, name, { status, coalescingMode: 'weak' });
@@ -455,8 +439,6 @@ function Activity({ bot, onClose, activityProjectIds }: {
   const tasks = useMemo(() => attributed.filter(({ task }) => task.status === 'active'), [attributed]);
   const archivedTasks = useMemo(() => attributed.filter(({ task }) => task.status === 'archived').slice(0, TASK_LIMIT), [attributed]);
   const hostActivity = useAgentIslandActivityMap();
-  // Only promote the current execution state. Keep unrelated store updates
-  // (such as streamed details) out of the render and the PR subscription effect.
   const readRunning = () => {
     const localStatus = makerChatStore.getRunningSnapshot();
     return tasks.map(({ task, dispatched }) => {
@@ -471,8 +453,6 @@ function Activity({ bot, onClose, activityProjectIds }: {
       const waiting = phase === 'needs-interaction' || status?.hasPendingAskUser
         || status?.hasPendingPermission || status?.hasPendingPlanReview || status?.hasPendingPluginSetup
         || status?.hasPendingInputHandoff;
-      // The island covers headless dispatches. Queue settlement and recovery can
-      // keep the sidebar busy while the agent is waiting.
       return (status?.isRunning === true || phase === 'running')
         && !waiting
         && !makerChatStore.hasPausedQueue(task.id)
@@ -492,7 +472,6 @@ function Activity({ bot, onClose, activityProjectIds }: {
   const visibleTasks = recentTasks
     .filter(({ task }) => task.deviceLinkDeviceId || !activityProjectIds?.has(task.id))
     .slice(0, TASK_LIMIT);
-  // Visual promotion within the existing set must not re-register PR consumers.
   const prTargetKey = JSON.stringify(recentTasks.slice(0, TASK_LIMIT).map(({ task }) => [task.id, task.deviceLinkDeviceId ?? null]).sort());
   const prTargets = useMemo(() => JSON.parse(prTargetKey) as [string, string | null][], [prTargetKey]);
   const ids = useMemo(() => prTargets.map(([id]) => id), [prTargets]);
@@ -548,7 +527,6 @@ function RecentTask({ task, isRunning, onOpen }: { task: Session; isRunning: boo
   const followKeys = useActiveSessionPrFollowKeys(task.id, task.deviceLinkDeviceId);
   const followingPr = task.status === 'active' && (!task.deviceLinkDeviceId || task.deviceLinkConnectionStatus === 'connected') &&
     prRefs.some(ref => followKeys.includes(prStatusKey(ref)));
-  // Older teammate routine lanes still read as automatic runs.
   const automatic = task.companion?.role === 'routine' || task.source === 'scheduler';
   return <Row testId="bot-glance-task" icon={automatic
     ? <span role="img" aria-label={t('scheduler.page.title')}>
@@ -732,8 +710,6 @@ function AgentBotGlanceActivities({ bot, sessionId, rows, failed, retry, showArc
     <Activity bot={bot} onClose={onClose} activityProjectIds={projectIds} />
   </>;
 }
-
-// ---------------------------------------------------------------- 入口
 
 export function BotGlanceButton({ bot, cloudHome, activitiesUnavailable }: {
   bot: BotChatIdentity; cloudHome: boolean; activitiesUnavailable?: boolean;

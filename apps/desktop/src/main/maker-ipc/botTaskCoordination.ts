@@ -5,7 +5,6 @@ import { botDelegations, botProfiles, botSessionLinks, sessions } from '../local
 import { BUDDY_ACTIVITY_CHECKPOINT_PREFIX, BUDDY_ACTIVITY_ROW_PREFIX } from '../../shared/buddyActivity.js';
 import type { BotTaskCoordination } from '../../shared/botTaskCoordination.js';
 
-/** Same-owner DB joins, not the caller's source labels, prove the delegation. */
 export async function readBotTaskCoordination(
   senderSessionId: string, targetSessionId: string,
 ): Promise<BotTaskCoordination | null> {
@@ -40,7 +39,6 @@ export async function assertBotTaskCoordination(
   }
 }
 
-/** Confirms a checkpoint against the recipient, execution and durable activity. */
 export async function readBuddyActivityCheckpoint(
   db: ReturnType<typeof getDbClient>['drizzle'],
   targetSessionId: string,
@@ -112,8 +110,6 @@ export async function readBuddyActivityCheckpoint(
     && row.recipientSource === 'bot' && row.recipientStatus === 'active'
     && row.recipientRemoteHostId === null && row.recipientAgentDeviceId === null;
   if (!canonical) return;
-  // This synthetic input was queued by an earlier client. The durable review
-  // now belongs to the isolated Agent Bot activity.
   if (context.duplex?.rootId && row.parentSessionId === targetSessionId
     && originalRecipient === targetSessionId) return 'covered';
   if (row.status === 'completed' && row.deliveredAt !== null && context.phase === 'completed'
@@ -121,20 +117,14 @@ export async function readBuddyActivityCheckpoint(
     && context.publication.sourceRevision === row.revision - 1
     && receipt.runSequence <= context.publication.sourceRevision) return 'covered';
 
-  // An owner turn can take over the quiet checkpoint and still end without a
-  // final reply. Settle that exact internal input; the activity remains reviewing.
   if (currentExecution && context.phase === 'reviewing' && context.checkpoint?.settled
     && context.checkpoint.sessionId === targetSessionId && context.currentReply?.sessionId === targetSessionId
     && context.currentReply.sourceRevision === receipt.runSequence) return 'covered';
 
-  // A durable continuation from this recipient supersedes only the checkpoint
-  // whose revision the host embedded in that accepted continuation's ID.
   if (row.revision > receipt.runSequence && row.executionStatus === 'active'
     && ['running', 'waiting', 'failed'].includes(row.status)
     && context.assignmentSenderId === targetSessionId
     && context.assignmentInputId === `buddy-activity:continue:${id}:${receipt.runSequence}`) return 'covered';
-  // Older rows did not pin the recipient in context. Preserve their prior
-  // same-bot canonical check while using the explicit pin on existing new rows.
   if (currentExecution && (!context.checkpoint || (context.checkpoint.sessionId === targetSessionId
     && !context.checkpoint.settled))) return 'ready';
 }

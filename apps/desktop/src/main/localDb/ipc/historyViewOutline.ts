@@ -7,7 +7,6 @@ import { BUDDY_ACTIVITY_CHECKPOINT_PREFIX, buddyActivityToolOutcome, buddyActivi
 import { GHOST_CALL_TOOL_NAMES } from '../../../shared/ghost';
 import { messages } from '../schema';
 
-/** An indexed lookup of the accepted input, even when a history page splits the checkpoint. */
 export function historyCheckpointSettled(clearedAt?: number | null): SQL<number> {
   const meta = sql`CASE WHEN json_valid(${messages.agentMeta}) THEN ${messages.agentMeta} END`;
   const run = sql`json_extract(${meta}, '$.buddyCheckpointRun')`;
@@ -25,15 +24,6 @@ export function historyCheckpointSettled(clearedAt?: number | null): SQL<number>
     ELSE 0 END`;
 }
 
-/** Read-model headers only. Full content is read by ID after visible items are selected.
- * Candidate artifact results are conservative: the shared parser remains authoritative.
- * Invalid legacy JSON stays intact instead of disappearing from the history.
- * Plain-text tool output (Codex stores most results this way) is folded like a
- * JSON result; otherwise one long turn exhausts the scan budget on outlines alone.
- * Media and card payloads require JSON, so plain text can only carry `xdt-file://`
- * links or a bare `cindy-media://` URL. Real deliveries are short; long logs that
- * merely mention those schemes are folded too.
- */
 export function historyOutlineContent(): SQL<string> {
   const body = messages.content;
   const callNames = sql.join(GHOST_CALL_TOOL_NAMES.map(name => sql`${name}`), sql`, `);
@@ -45,8 +35,6 @@ export function historyOutlineContent(): SQL<string> {
   const privateCheckpoint = sql`json_extract(${metadata}, '$.botPrivateReply') = 1
     AND substr(json_extract(${metadata}, '$.replyToClientId'), 1, ${BUDDY_ACTIVITY_CHECKPOINT_PREFIX.length}) = ${BUDDY_ACTIVITY_CHECKPOINT_PREFIX}`;
   const acpCommand = sql`json_extract(${body}, '$.acpKind') = 'execute' AND ${privateCheckpoint}`;
-  // The bounded checkpoint receipt is needed to distinguish quiet success from a
-  // recoverable error before loading the whole work range.
   return sql<string>`CASE
     WHEN ${messages.role} = 'tool_result' AND length(CAST(${body} AS BLOB)) <= 8192
       AND ${privateCheckpoint}
@@ -125,12 +113,6 @@ export function historyOutlineContent(): SQL<string> {
 }
 
 
-/**
- * Command artifact inference is CPU work on the main thread, repeated for every
- * outline page of the same immutable tool_use row (切换伙伴即重算, #5503). Cache the
- * inferred paths per row; the key carries the command length and a content hash so
- * a re-used id with different text never serves stale paths.
- */
 const COMMAND_ARTIFACT_CACHE_LIMIT = 2048;
 const commandArtifactCache = new Map<string, readonly string[]>();
 
@@ -147,7 +129,6 @@ function cachedCommandArtifacts(id: string, command: string): readonly string[] 
   const key = commandArtifactCacheKey(id, command);
   const hit = commandArtifactCache.get(key);
   if (hit) {
-    // Refresh recency so hot sessions stay cached while old pages age out.
     commandArtifactCache.delete(key);
     commandArtifactCache.set(key, hit);
     return hit;
@@ -161,13 +142,6 @@ function cachedCommandArtifacts(id: string, command: string): readonly string[] 
   return paths;
 }
 
-/**
- * Tool-use outline cache: avoids repeating `parseMessageToolUse`, `describeToolUse`,
- * command truncation, and artifact extraction when switching back to or paginating
- * the same immutable rows. Keyed by `(id, toolUseId, historyContentStamp, contentHash)`
- * so an in-place rewrite of the same row id (even equal-length with the same 24-char
- * tail) always misses instead of serving stale artifacts.
- */
 interface CachedToolUseArtifactSpec {
   readonly path: string;
   readonly source: 'command' | 'tool';
@@ -178,7 +152,6 @@ interface CachedToolUseArtifactSpec {
 interface CachedToolUseOutline {
   readonly isCommand: boolean;
   readonly truncatedInput: Readonly<Record<string, unknown>> | null;
-  /** True when `truncatedInput` contains nested objects/arrays (e.g. `changes`, `args`). */
   readonly truncatedInputHasNested: boolean;
   readonly artifacts: readonly CachedToolUseArtifactSpec[];
 }
@@ -204,7 +177,6 @@ function hashToolUseContent(content: unknown): string {
   }
   const record = content as Record<string, unknown>;
   const input = record.input;
-  // Avoid copying huge command strings through JSON.stringify just to key the cache.
   if (input && typeof input === 'object' && !Array.isArray(input)) {
     const inp = input as Record<string, unknown>;
     const keys = Object.keys(inp);
@@ -250,7 +222,6 @@ function setCachedToolUseOutline(key: string, entry: CachedToolUseOutline): void
   toolUseOutlineCache.set(key, entry);
 }
 
-/** Test seam: cache occupancy, and a reset so individual tests start cold. */
 export function commandArtifactCacheSize(): number {
   return commandArtifactCache.size;
 }
@@ -262,17 +233,6 @@ export function resetCommandArtifactCache(): void {
   toolUseOutlineCache.clear();
 }
 
-/**
- * An approximate fact that changes when a hidden body is rewritten in place (a later full
- * tool result, a background completion). The outline already reads every body, so length
- * and tail add CPU but no IO; grouping revisions hash it, and it never reaches the wire.
- * A rewrite with the same length and the same last 24 characters is not detected.
- * Keep that character-length contract: byte length would miss edits whose UTF-8 byte
- * count stays constant while their character count changes. A 96-byte suffix covers
- * the maximum UTF-8 span of the legacy 24-character suffix; hex keeps a truncated
- * leading code point opaque but comparable. Embedded NUL needs the legacy path because
- * SQLite text functions deliberately stop there.
- */
 export function historyOutlineContentStamp(): SQL<string> {
   return sql<string>`CASE
     WHEN typeof(${messages.content}) <> 'text'
@@ -317,11 +277,7 @@ function materializeToolUseOutline<T extends HistoryMessageSource>(
   };
 }
 
-/** File content/patches never cross the outline query; commands yield only paths on the wire. */
 export function withHistoryArtifacts<T extends HistoryMessageSource>(row: T): T & Pick<HistoryMessageSource, 'historyArtifacts'> {
-  // SDK routing/usage bookkeeping is repeated on thousands of hidden child rows.
-  // It has no grouping meaning, but used to exhaust the scan's byte budget before
-  // reaching their Agent header. Full bodies and metadata still come from hydrate.
   const quiet = !!row.agentMeta && isPrivateBuddyActivityProcess(row.agentMeta);
   if (row.agentMeta) {
     const { uuid: _uuid, sdkSessionId: _sdkSessionId, requestId: _requestId,
@@ -340,8 +296,6 @@ export function withHistoryArtifacts<T extends HistoryMessageSource>(row: T): T 
     } };
   }
   if (quiet && row.role === 'tool_result' && !hasVisibleHistoryResult(row.content)) {
-    // Only a verdict enters the outline scan budget. Detail reads still return
-    // the original receipt, and deliverable cards/media retain their own path.
     const outcome = buddyActivityToolOutcome(row.content);
     const execReceipt = row.toolUseId?.startsWith('exec-') ? buddyActivityExecReceiptKind(row.content)
       : row.toolUseId?.startsWith('call_') && isQuietBuddyActivityAcpCommandResult(row.content) ? 'output' : undefined;
@@ -356,8 +310,6 @@ export function withHistoryArtifacts<T extends HistoryMessageSource>(row: T): T 
   const cached = getCachedToolUseOutline(cacheKey);
   if (cached) return materializeToolUseOutline(row, cached);
   const tool = parseMessageToolUse(row);
-  // Outline rows never render human command intent; skipping it eliminates full shell
-  // lexing / shape analysis across hundreds of Bash/exec rows on the main thread.
   const descriptor = describeToolUse(tool.toolName, tool.input, {
     ...(tool.acpKind ? { acpKind: tool.acpKind } : {}),
     ...(tool.acpLocations ? { acpLocations: tool.acpLocations } : {}),
@@ -370,9 +322,6 @@ export function withHistoryArtifacts<T extends HistoryMessageSource>(row: T): T 
     ? [{ path: descriptor.filePath, exclude: 'command' as const }]
     : descriptor.kind === 'fileChange' ? descriptor.changes.filter((change) => change.action !== 'add')
       .map((change) => ({ path: change.path, exclude: change.action === 'delete' || change.action === 'move' ? 'all' as const : 'command' as const })) : [];
-  // Extract from the complete command first: output paths may occur after a
-  // long script/heredoc. Only the bounded outline enters the scan budget/cache;
-  // visible messages and expanded details are hydrated from the original row.
   const isCommand = descriptor.kind === 'command';
   let truncatedInputHasNested = false;
   const truncatedInput = isCommand

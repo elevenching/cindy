@@ -49,12 +49,6 @@ function compileRegister(ports: Record<string, unknown>) {
   };
 }
 
-// Guard-tier integration L341. Execute the exact register declarations, including
-// the installed Session listener, without starting Electron or booting unrelated
-// providers. A provider entering continuation with an old completed timestamp
-// would lose the accepted input from the real restart list in all three cases.
-// A Buddy activity also waits for its own durable settlement: a native done with
-// a pending activity write must still be recoverable until that write finishes.
 it.each([
   'quit', 'logout', 'crash', 'done', 'done with no current connection', 'done while buddy receipt is pending',
   'live idle without terminal', 'live idle overtaken by new turn', 'missing runtime',

@@ -32,7 +32,6 @@ export async function readAgentBotActivityTranscript(
     sql`substr(${messages.clientId}, 1, ${prefix.length}) = ${prefix}`)) : undefined;
   const rowid = sql<number>`${messages}.rowid`;
   const rows = await db.select({ ...getTableColumns(messages), rowid }).from(messages).where(and(visible,
-    // The original request must still be visible, even if a supplement survives it.
     exists(boundRoot),
     or(
       and(eq(messages.role, 'user'), inArray(messages.clientId, boundInputs)),

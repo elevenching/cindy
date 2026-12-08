@@ -31,7 +31,6 @@ const git = (args) =>
 
 const bundlePrefix = (bundle) => `/b/${bundle.bundleDigest.slice(0, 16)}`;
 
-/** HTML shell + in-memory bundle; anything else is not served (and fails the check). */
 export function pageResponse(url, bundle, context) {
   const parsed = new URL(url);
   if (parsed.origin !== origin) return null;
@@ -48,7 +47,6 @@ export function pageResponse(url, bundle, context) {
     };
   }
   if (parsed.pathname === '/favicon.ico') return { status: 204, body: '' };
-  // Entry files are versioned by bundle; content-hashed assets are shared.
   const key = parsed.pathname.startsWith(`${prefix}/`)
     ? parsed.pathname.slice(prefix.length)
     : parsed.pathname.startsWith('/assets/')
@@ -58,7 +56,6 @@ export function pageResponse(url, bundle, context) {
   return file ? { contentType: file.contentType, body: file.body } : null;
 }
 
-/** Electron reads bundle files from disk through its own protocol handler (see electron.cjs). */
 async function writeBundle(dir, bundle) {
   const prefix = bundlePrefix(bundle);
   for (const [key, file] of bundle.files) {
@@ -104,11 +101,6 @@ const MODULE_SUFFIXES = [
   '/index.js',
 ];
 
-/**
- * Product source (apps/desktop/src, packages) as of `ref`, read lazily from git: files that
- * differ from the worktree, including ones the worktree has since moved or deleted. The
- * scenario (fixtures, harness) stays current so before/after render the same data.
- */
 function compareOverlay(ref) {
   const absolute = (list) =>
     new Set(
@@ -118,7 +110,6 @@ function compareOverlay(ref) {
         .map((file) => path.join(root, file)),
     );
   const atRef = absolute(git(['ls-tree', '-r', '--name-only', ref, '--', ...COMPARE_SCOPE]));
-  // Untracked files are new since the ref too.
   const changed = absolute(
     git(['diff', '--no-renames', '--name-only', ref, '--', ...COMPARE_SCOPE]) +
       git(['ls-files', '--others', '--exclude-standard', '--', ...COMPARE_SCOPE]),
@@ -129,7 +120,6 @@ function compareOverlay(ref) {
     changed,
     atRef,
     used: new Set(),
-    // Worktree files the ref side resolved past (e.g. foo.tsx where the ref had foo.ts).
     superseded: new Set(),
     has: (file) => changed.has(file) && atRef.has(file),
     get(file) {
@@ -137,7 +127,6 @@ function compareOverlay(ref) {
       this.used.add(file);
       if (!contents.has(file)) {
         const spec = `${ref}:${path.relative(root, file).split(path.sep).join('/')}`;
-        // Images and fonts stay bytes; source, styles and translations are text.
         contents.set(
           file,
           BINARY.test(file)
@@ -147,7 +136,6 @@ function compareOverlay(ref) {
       }
       return contents.get(file);
     },
-    // Resolves an import the way the ref's tree would; null when that matches the worktree.
     resolve(candidate) {
       const first = (exists) => MODULE_SUFFIXES.map((suffix) => candidate + suffix).find(exists);
       const old = first((file) => atRef.has(file));
@@ -169,10 +157,6 @@ function overviewColumnsFor(row) {
   return { isCompare: false, cols: row.viewportWidth && row.viewportWidth <= 800 ? 3 : 2 };
 }
 
-/**
- * Group variant rows into overview sheets by visual-row budget so multi-stage
- * `--compare` runs never stack dozens of pairs into one unreadable strip.
- */
 export function chunkOverviewRows(rows, maxVisualRows = OVERVIEW_ROWS) {
   const chunks = [];
   let current = [];
@@ -246,11 +230,8 @@ export function overviewHtml(rows) {
 
 const KEEP_RUNS = 20;
 const OVERVIEW_ROWS = 6;
-// Scenario-only buttons (finish, remount…) stay clickable but are not part of the product UI,
-// so captures leave them out without moving the layout.
 const HIDE_CONTROLS = '[data-ui-page-control]{visibility:hidden!important}';
 
-/** The default evidence folder keeps the most recent runs only. */
 async function pruneEvidence(outputRoot, current) {
   const runs = await Promise.all(
     (await readdir(outputRoot, { withFileTypes: true }))
@@ -269,12 +250,6 @@ async function pruneEvidence(outputRoot, current) {
 
 const SCRATCH_PREFIX = 'cindy-ui-check-';
 
-/**
- * On macOS, background runs launch Electron through a worktree-local cached
- * LSUIElement app clone under `node_modules/.cache/cindy-ui-check/` so
- * LaunchServices never bounces the Dock before `app.dock.hide()` executes
- * while keeping macOS bundle validation warm across invocations.
- */
 async function prepareBackgroundElectronExecutable() {
   const realExec = require('electron');
   if (process.platform !== 'darwin') return realExec;
@@ -330,9 +305,6 @@ async function prepareBackgroundElectronExecutable() {
   const resolvedStampPath = path.join(realCacheDir, 'fingerprint.json');
   try {
     await mkdir(stagingDir, { recursive: true });
-    // APFS copy-on-write clone keeps Frameworks/Resources inside the bundle so
-    // Chromium's macOS seatbelt sandbox issues bundle file extensions cleanly
-    // without duplicating disk blocks; non-APFS / cross-volume setups fall back.
     await execFileAsync('cp', ['-cR', realApp, stagedApp]);
     const stagedPlist = path.join(stagedApp, 'Contents', 'Info.plist');
     const patchedPlist = plist.replace(
@@ -369,11 +341,6 @@ const processAlive = (pid) => {
   }
 };
 
-/**
- * A runner that is killed outright cannot remove its scratch folder (profile and bundle).
- * Each folder names its runner's PID; remove those whose runner is gone. A reused PID only
- * keeps a folder for longer. Removal is best effort: a folder still in use stays.
- */
 export async function sweepScratch(tmp = os.tmpdir()) {
   const entries = await readdir(tmp, { withFileTypes: true }).catch(() => []);
   await Promise.all(
@@ -382,7 +349,6 @@ export async function sweepScratch(tmp = os.tmpdir()) {
       .map(async (entry) => {
         const dir = path.join(tmp, entry.name);
         const owner = /^(\d+)-/.exec(entry.name.slice(SCRATCH_PREFIX.length))?.[1];
-        // Legacy previews may remain open indefinitely; without an owner, leave them alone.
         if (owner && !processAlive(Number(owner)))
           await rm(dir, { recursive: true, force: true, maxRetries: 3 });
       })
@@ -390,10 +356,6 @@ export async function sweepScratch(tmp = os.tmpdir()) {
   );
 }
 
-/**
- * Runs every variant with owned, isolated runtime state, then exits.
- * Preview mode keeps the single variant open and rebuilds on source changes.
- */
 export async function runPlan(plan, options, externalSignal) {
   const startedAt = performance.now();
   const outputRoot = options.output ?? path.join(root, 'artifacts/ui-check');
@@ -424,12 +386,9 @@ export async function runPlan(plan, options, externalSignal) {
     summary.commit = git(['rev-parse', 'HEAD']).trim();
     summary.worktreeDirty = git(['status', '--porcelain']).trim().length > 0;
   } catch {
-    // Not a git checkout; evidence still records digests.
   }
   const controller = new AbortController();
   let browser, app, electronPage, stopping, launching;
-  // A relaunch can outlive its variant. Keep ownership until it settles so cleanup
-  // cannot remove a live process's profile or leave a late runtime unclosed.
   const stopRuntime = () =>
     !app && !browser && !launching
       ? Promise.resolve()
@@ -467,7 +426,6 @@ export async function runPlan(plan, options, externalSignal) {
     }
   };
 
-  // The Chromium route handler serves the current variant's in-memory bundle.
   const current = { bundle: null, context: null, blocked: [], overview: '' };
   const routePage = async (context) => {
     await context.route('**/*', (route) => {
@@ -511,8 +469,6 @@ export async function runPlan(plan, options, externalSignal) {
       if (options.compare) {
         const overlay = compareOverlay(options.compare);
         const loaded = [...after.inputs, ...after.styleInputs];
-        // Nothing this page loads differs from the ref: a second render would be identical.
-        // New files count too: one may replace a ref file under another extension.
         if (loaded.some((file) => overlay.changed.has(file)))
           item.bundles.before = await measure('buildMs', () => buildPage(item.definition, overlay));
         const relative = (file) => path.relative(root, file);
@@ -527,7 +483,6 @@ export async function runPlan(plan, options, externalSignal) {
                 !overlay.superseded.has(file),
             )
             .map(relative),
-          // Loaded as a module by Tailwind from disk, so both sides use the current version.
           currentOnBothSides: git(['diff', '--name-only', options.compare, '--', TAILWIND_CONFIG])
             .split('\n')
             .filter(Boolean),
@@ -553,12 +508,9 @@ export async function runPlan(plan, options, externalSignal) {
       }
     };
     const watchElectronPage = (page) => {
-      // Electron serves the test origin itself (electron.cjs) and cancels any other request.
       page.on('requestfailed', (request) => {
         if (new URL(request.url()).origin !== origin) current.blocked.push(request.url());
       });
-      // Context-wide mutations (fake clocks, init scripts, custom routes/permissions) cannot
-      // be wiped by replacing BrowserWindow alone and force a clean Electron relaunch next.
       markDirtyOnCall(page.clock, ['install']);
       const ctx = page.context();
       markDirtyOnCall(ctx, [
@@ -593,8 +545,6 @@ export async function runPlan(plan, options, externalSignal) {
           options.mode === 'preview'
             ? require('electron')
             : await (electronExecutablePromise ??= prepareBackgroundElectronExecutable());
-        // Playwright's Electron launcher always installs signal handlers that exit(130) before
-        // the CLI can write the summary and remove scratch data; the CLI owns interrupts instead.
         const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'];
         const ownListeners = new Map(signals.map((name) => [name, process.listeners(name)]));
         launching = _electron.launch({
@@ -609,7 +559,6 @@ export async function runPlan(plan, options, externalSignal) {
             CINDY_UI_WIDTH: String(size.width),
             CINDY_UI_HEIGHT: String(size.height),
             CINDY_UI_PREVIEW: options.mode === 'preview' ? '1' : '0',
-            // electron.cjs quits on its own if this runner dies without closing it.
             CINDY_UI_OWNER_PID: String(process.pid),
           },
         }).then((runtime) => {
@@ -658,8 +607,6 @@ export async function runPlan(plan, options, externalSignal) {
           !electronPage ||
           electronPage.isClosed();
         if (needsRelaunch) {
-          // Dirty variants (context clock, init scripts, failures) need a fresh process so
-          // context-wide Playwright hooks cannot leak into subsequent variants/iframes.
           await measure('closeMs', stopRuntime);
           app = undefined;
           electronPage = undefined;
@@ -697,9 +644,6 @@ export async function runPlan(plan, options, externalSignal) {
       }
       usedElectronWindow = true;
       if (relaunched) {
-        // Windows may clamp a newly created native window to the display work area.
-        // Size it after creation, as for the first window; the renderer assertion
-        // below remains exact, including tall screenshot fixtures.
         await app.evaluate(({ BrowserWindow }, viewport) => {
           const active = globalThis.__uiCheckActiveWindow ?? BrowserWindow.getAllWindows()[0];
           active.setContentSize(viewport.width, viewport.height);
@@ -708,8 +652,6 @@ export async function runPlan(plan, options, externalSignal) {
       return electronPage;
     };
 
-    // Resources go into `opened` as soon as they exist, so a variant that fails to start is
-    // still screenshotted, its listeners removed and its context closed by the caller.
     const openVariant = async (variant, bundle, definition, opened = {}) => {
       let page, context;
       if (app) {
@@ -717,7 +659,6 @@ export async function runPlan(plan, options, externalSignal) {
       } else {
         context = await browser.newContext({
           viewport: variant.viewport,
-          // Same density as a Retina Mac and as the Electron runner, so crops are comparable.
           deviceScaleFactor: 2,
           serviceWorkers: 'block',
           reducedMotion: options.motion ? 'no-preference' : 'reduce',
@@ -791,7 +732,6 @@ export async function runPlan(plan, options, externalSignal) {
 
     const runVariant = async (item, variant, role) => {
       const definition = item.definition;
-      // Lets an observer (the runner self-test) act once a variant is in progress.
       if (process.env.CINDY_UI_PROGRESS) process.stderr.write(`UI_VARIANT ${variant.id} ${role}\n`);
       const dir = path.join(variant.id, role === 'before' ? 'before' : '');
       await mkdir(path.join(evidence, dir), { recursive: true });
@@ -816,12 +756,9 @@ export async function runPlan(plan, options, externalSignal) {
       let opened;
       let timer;
       let work;
-      // After a timeout or interrupt the scenario may still be running; it must not capture anymore.
       let timedOut = false;
       let interrupted = false;
       const started = performance.now();
-      // Generic checks run at every capture, so states reached in check() (open menus, new
-      // messages) are checked too. Host mutations are checked once after check().
       const audited = { errors: new Set(), warnings: new Set(), hostMissing: new Set() };
       const auditPage = async () => {
         const audit = await opened.page.evaluate(pageAudit);
@@ -850,12 +787,9 @@ export async function runPlan(plan, options, externalSignal) {
         if (options.focus && !captureOptions.locator) await captureFocus(name);
         if (audit) await auditPage();
       };
-      // `--focus`: a 2x crop around one element plus its measured box, so small spacing and
-      // truncation changes are readable without opening the full screenshot.
       const captureFocus = async (name) => {
         const element = opened.page.locator(options.focus).first();
         const box = (await element.count()) ? await element.boundingBox() : null;
-        // Absent at some captures is normal (e.g. before an event shows it).
         if (!box) return;
         const pad = 16;
         const { width, height } = variant.viewport;
@@ -913,18 +847,14 @@ export async function runPlan(plan, options, externalSignal) {
               const all = variantsFor(definition, { ...options, cases: 'all' });
               Object.assign(variant, all[0]);
               Object.assign(result, { id: variant.id, case: variant.case, about: variant.case });
-              // Replace the provisional `default` variants with the declared case matrix.
               item.variants.splice(0, item.variants.length, variant, ...all.slice(1));
             }
           }
           await capture('initial');
-          // The pre-change side replays the same steps so every capture has a counterpart;
-          // its assertions only describe the old code and never fail the run.
           if (options.mode === 'check') {
             const checkStarted = performance.now();
             const ui = {
               ...variant,
-              // `before`/`after`: a check can skip assertions the old code cannot satisfy.
               role,
               data: current.context.data,
               definition,
@@ -961,8 +891,6 @@ export async function runPlan(plan, options, externalSignal) {
               timedOut = true;
               const error = new Error(`variant timed out after ${options.timeout}ms`);
               reject(error);
-              // Unblock pending Playwright calls. Chromium: close this variant's context.
-              // Electron: leave the page; only a hung renderer costs the shared window.
               if (launching || (app && !electronPage)) controller.abort(error);
               else if (opened?.context) void opened.context.close().catch(() => {});
               else if (app)
@@ -1003,8 +931,6 @@ export async function runPlan(plan, options, externalSignal) {
       } finally {
         clearTimeout(timer);
         if (timedOut || interrupted) {
-          // Pending Playwright calls fail within the page default timeout once the page is gone;
-          // an interrupt closes the runtime, so they fail at once.
           const settled = await Promise.race([
             work.then(
               () => true,
@@ -1014,8 +940,6 @@ export async function runPlan(plan, options, externalSignal) {
           ]);
           if (!settled)
             summary.strandedScenarios = [...(summary.strandedScenarios ?? []), variant.id];
-          // A stranded scenario still owns callbacks into shared runner/report state.
-          // Stop rather than allow it to contaminate the following variants.
           if (!settled && (app || launching) && !interrupted) {
             const error = new Error(
               `${variant.id} was still running after its timeout; stopped the run so it cannot affect later variants`,
@@ -1061,7 +985,6 @@ export async function runPlan(plan, options, externalSignal) {
         if (controller.signal.aborted || opened.page.isClosed()) break;
         if (!(await inputsChanged(item.bundles.after.fingerprints))) continue;
         try {
-          // The scenario file may have changed too: reload its data, stubs and viewport.
           definition = item.definition = await reloadPage(definition);
           const scenario = definition.cases[variant.case];
           if (!scenario) throw new Error(`case ${variant.case} no longer exists`);
@@ -1115,7 +1038,6 @@ export async function runPlan(plan, options, externalSignal) {
             warnings: after.warnings.length,
             compare: Boolean(before),
             viewportWidth: variant.viewport.width,
-            // Before/after of the same capture sit side by side as a 2-column pair.
             pairs: (after.focus.length
               ? after.focus.map((item) => item.file)
               : after.screenshots
@@ -1144,8 +1066,6 @@ export async function runPlan(plan, options, externalSignal) {
             });
         if (!app) await routePage(context);
         const page = app ? electronPage : await context.newPage();
-        // Keep each overview sheet within a readable visual-row budget (and safely under
-        // Chromium's max texture height even at 2x DPI).
         summary.overviews = [];
         const chunks = chunkOverviewRows(rows);
         for (let index = 0; index < chunks.length; index++) {

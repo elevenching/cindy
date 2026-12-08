@@ -22,10 +22,6 @@ export interface StickyTurnHeaderProps {
   statusRef: RefObject<HTMLDivElement | null>;
 }
 
-/**
- * Measure the compact prompt before docking. When visible, this layer covers
- * the clipped part of the scroll viewport and shares the task background.
- */
 export function StickyTurnHeader({
   descriptor, contentWidth, phase, headerRef, statusRef,
 }: StickyTurnHeaderProps) {
@@ -66,8 +62,6 @@ export function StickyTurnHeader({
     }
 
     const measure = () => {
-      // The travel phase reveals additional whole lines. Keep the toggle
-      // stable and measure against the two-line docked size throughout.
       if (expanded) return;
       const lineHeight = parseFloat(getComputedStyle(node).lineHeight);
       setIsTruncated(node.scrollHeight > (lineHeight ? lineHeight * 2 : node.clientHeight) + 1);

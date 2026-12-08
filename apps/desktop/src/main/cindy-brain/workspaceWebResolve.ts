@@ -19,14 +19,6 @@ export interface WorkspaceWebResolveDeps {
   resolveViaWorker: (workdir: string | null) => Promise<{ ok: boolean; result?: unknown }>;
 }
 
-/**
- * Resolve a workspace-web entry URL and isolation key for a desktop route/session.
- * Canonical companion main chats open the plugin’s companion page with a per-bot guestKey
- * instead of matching their private workspace directory; other compliant local sessions
- * and local project drafts that do not match a registered Buildr workspace fall back to
- * the workspace home with a per-session guestKey. Disabled directories and remote or
- * unknown sessions fail closed without a guestKey.
- */
 export async function resolveWorkspaceWebForSession(
   instanceId: string,
   origin: string,

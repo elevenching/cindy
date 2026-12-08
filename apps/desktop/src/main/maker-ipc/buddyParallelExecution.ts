@@ -2,13 +2,11 @@ import type { ParallelBuddyInput as ParallelInput } from '../../shared/buddyPara
 import type { HostToolRun, LocalAgentRuntime } from '../local-agent/server.js';
 
 interface PreparedInput {
-  /** The canonical message anchoring the execution, including any later inputs. */
   rootId: string;
   duplicate: boolean;
 }
 
 export interface ParallelExecutionPorts {
-  /** Scoped to the owning account and canonical private chat. */
   sessionId: string;
   assertCurrent(): Promise<void>;
   prepare(input: ParallelInput, canAccept: (rootId: string) => boolean, isActive: (rootId: string) => boolean): Promise<PreparedInput>;
@@ -37,7 +35,6 @@ interface Run {
   };
 }
 
-/** Admission is serialized per chat; a slow model never owns the admission lock. */
 export function createBuddyParallelExecution() {
   const live = new Map<string, Set<Run>>();
   const admission = new Map<string, Promise<unknown>>();
@@ -96,8 +93,6 @@ export function createBuddyParallelExecution() {
         run.turn = turn;
         const interrupted = () => turn.settle('interrupted');
         signal.addEventListener('abort', interrupted, { once: true });
-        // Some providers complete a send before returning, and others return
-        // acceptance immediately. Only the terminal event settles accepted work.
         const parts = [...(first && context ? [{ type: 'text', text: context }] : []), { type: 'text', text: input.text }];
         first = false;
         void runtime.call('send', { parts })

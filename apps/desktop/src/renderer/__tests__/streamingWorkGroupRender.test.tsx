@@ -105,7 +105,6 @@ describe('completed work-group rendering during a text stream', () => {
       for (let frame = 0; frame < 40; frame++) view.rerender(element());
       expect(WorkGroupBlock).toHaveBeenCalledTimes(reuse ? 1 : 41);
       expect(projectWorkActivities).toHaveBeenCalledTimes(reuse ? 1 : 41);
-      // Memoizing the parent must not suppress the block's own expand/collapse state.
       fireEvent.click(screen.getByRole('button'));
       expect(screen.getByTestId('tool-result').textContent).toBe('original result');
     },
@@ -135,10 +134,6 @@ describe('completed work-group rendering during a text stream', () => {
 });
 
 describe('remote running work preview', () => {
-  // Unit regression for #11009's release -> publish -> React #185 stack.
-  // Existing split-range coverage mounts every group. A two-page range with
-  // enough prose/activity splits to exceed the real 80-item window + lookback
-  // unmounts its expansion owner if page one is published before completion.
   it('keeps a partially read running range stable across the render-window boundary', async () => {
     const row = (id: number, role: HistoryChatMessage['role'], content: string): HistoryChatMessage => ({
       id: String(id), clientId: `window-${id}`, role, content,
@@ -185,8 +180,6 @@ describe('remote running work preview', () => {
       view.setActive(false);
     }
   });
-  // Unit regression: one unmarked progress message before a deferred tool could
-  // escape the fold until the tool loaded. The real disclosure then remounted closed.
   it('keeps a completed teammate disclosure in place and open when its tool details arrive', async () => {
     const row = (id: number, role: HistoryChatMessage['role'], content: string): HistoryChatMessage => ({
       id: String(id), clientId: `c${id}`, role, content,
@@ -237,10 +230,6 @@ describe('remote running work preview', () => {
     }
   });
 
-  // Unit regression for the retain/release history contract introduced by #8066.
-  // Existing preview coverage uses ordinary work groups, not the teammate journal.
-  // One completed remote work range must release its Host detail interest on both
-  // manual collapse and unmount; otherwise closed process records keep reading.
   it('releases teammate history details when collapsed or unmounted', async () => {
     const row = (id: number, role: HistoryChatMessage['role'], content: string): HistoryChatMessage => ({
       id: String(id), clientId: `c${id}`, role, content,
@@ -281,8 +270,6 @@ describe('remote running work preview', () => {
     }
   });
 
-  // Regression (React #185): a read preview tail ending in prose seals the regrouped
-  // group, which released the preview, which reopened the running group, repeatedly.
   it('keeps the tail open when the read rows regroup the running block', async () => {
     const row = (id: number, role: HistoryChatMessage['role'], content: string): HistoryChatMessage => ({
       id: String(id), clientId: `c${id}`, role, content,
@@ -320,10 +307,6 @@ describe('remote running work preview', () => {
     }
   });
 
-  // Regression (React #185, 2026-11-12): expanding a running group reads its full
-  // range; prose in the middle splits it, and the still-running tail group asks for
-  // the folded preview. Switching the expanded range to that preview removed the
-  // tail group, which released the preview and brought it back, without end.
   it('keeps an expanded running range when its split tail requests the preview', async () => {
     const row = (id: number, role: HistoryChatMessage['role'], content: string): HistoryChatMessage => ({
       id: String(id), clientId: `c${id}`, role, content,

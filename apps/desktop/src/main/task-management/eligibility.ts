@@ -28,7 +28,6 @@ export interface ArchiveProtection {
   ready: boolean;
   viewed: ReadonlySet<string>;
   drafts: ReadonlySet<string>;
-  /** A controller with unknown draft state cannot prove a task is idle. */
   remoteUnknown: boolean;
 }
 export function taskArchiveKeepReason(
@@ -72,7 +71,6 @@ export function taskArchiveKeepReason(
   return now - row.lastActivityAt < days * DAY_MS ? 'recent' : null;
 }
 
-/** Shared by preview and the final transaction guard; only metadata is read. */
 export const ARCHIVE_CANDIDATE_SELECT = `SELECT s.id, s.status, s.updated_at AS updatedAt,
   COALESCE(s.last_activity_at, s.user_send_at, s.updated_at, s.created_at) AS lastActivityAt,
   s.pinned_at AS pinnedAt, s.hidden_at AS hiddenAt, s.source, s.worktree_path AS worktreePath,
@@ -94,6 +92,5 @@ export const IDLE_ARCHIVE_SAFETY_SQL = `status = 'active'
     AND COALESCE(activeTurnStartedAt, 0) <= COALESCE(lastTurnEndedAt, 0)
     AND automation = 0 AND goal = 0 AND shared = 0 AND queued = 0 AND attached = 0`;
 
-/** Rechecked in the same transaction as the ordinary archive write. */
 export const IDLE_ARCHIVE_GUARD_SQL = `SELECT id FROM (${ARCHIVE_CANDIDATE_SELECT})
   WHERE id = ? AND lastActivityAt <= ? AND worktreePath IS NULL AND ${IDLE_ARCHIVE_SAFETY_SQL}`;

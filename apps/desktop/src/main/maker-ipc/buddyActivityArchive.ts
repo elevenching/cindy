@@ -36,7 +36,6 @@ interface ArchivePorts {
 
 const noWindowProtection = { ready: true, viewed: new Set<string>(), drafts: new Set<string>(), remoteUnknown: false };
 
-/** Only recover published activities. Buildr task status and ordinary past replies are not delivery evidence. */
 export async function recoverDeliveredBuddySessions(
   client: Pick<DbClient, 'query'>,
   assertCurrent: () => void,
@@ -60,7 +59,6 @@ export async function recoverDeliveredBuddySessions(
 
 class ArchiveProtected extends Error {}
 
-/** Retry temporary protections without discarding a newer turn or an explicit restore. */
 export async function archiveDeliveredBuddySession(request: BuddyActivityArchiveRequest, ports: ArchivePorts): Promise<ArchiveOutcome> {
   const { sessionId: id, parentSessionId, botId, finishedReportAt } = request;
   if (id === parentSessionId) return 'ineligible';
@@ -95,8 +93,6 @@ export async function archiveDeliveredBuddySession(request: BuddyActivityArchive
       });
       ports.assertCurrent();
       if (archived.status !== 'archived') return 'deferred';
-      // Input and editor protection can change while the worker commits. Let
-      // those actions keep the task active before the route lock is released.
       if (!stillIdle()) {
         await patchSessionMetaInDb(id, { status: 'active' }, {
           routeLockHeld: true, beforeWrite: ports.assertCurrent,
@@ -114,8 +110,6 @@ export async function archiveDeliveredBuddySession(request: BuddyActivityArchive
 
 const RETRY_DELAYS = [300, 1000, 5000, 30_000, 300_000];
 
-/** At most one check in flight. A protected task is checked at decreasing
- * frequency until its protections clear or it stops being a candidate. */
 export function createBuddyArchiveReconciler(
   check: (request: BuddyActivityArchiveRequest) => Promise<ArchiveOutcome>,
   warn: () => void,

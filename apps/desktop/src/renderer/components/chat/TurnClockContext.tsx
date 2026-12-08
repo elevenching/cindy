@@ -18,7 +18,6 @@ export interface TurnClockConfig {
   turnKey: number | null;
   running: boolean;
   endedAt?: number | null;
-  /** Wall-clock start epoch ms fallback when main turnElapsedMs is unavailable. */
   fallbackStartedAt?: number | null;
 }
 
@@ -125,10 +124,6 @@ interface DriverProps {
   store: TurnClockStore;
 }
 
-/**
- * Isolated driver node so 1s clock ticks never re-render MessageStream or MessageViewport.
- * Only TurnElapsedValue leaf spans subscribe to the external store.
- */
 function ActiveTurnClockDriver({
   config,
   activeTurnClientId,
@@ -138,8 +133,6 @@ function ActiveTurnClockDriver({
 }: DriverProps) {
   const sessionId = config?.sessionId ?? null;
   const hostRunning = Boolean(config?.running);
-  // Key strictly to an active rendered turn boundary so newly queued pending turns
-  // never clear or overwrite the previous settled turn duration.
   const isTurnRunning = activeTurnClientId !== null;
   const enabled = config?.enabled !== false;
   const anchorStartMs = config?.fallbackStartedAt ?? activeTurnStartMs;
@@ -158,7 +151,6 @@ function ActiveTurnClockDriver({
     isTurnRunning && enabled && anchorStartMs !== null ? Math.max(0, Date.now() - anchorStartMs) : null,
   );
 
-  // Run a lightweight local ticker only while active, enabled, and host turnElapsedMs is unavailable.
   useEffect(() => {
     if (!isTurnRunning || !enabled || hostElapsed !== null || anchorStartMs === null) {
       setFallbackElapsedMs(null);

@@ -9,8 +9,6 @@ function workbenchMark(node: JSONContent) {
   return node.type === 'text' ? node.marks?.find(mark => mark.type === 'workbenchTaskLink') : undefined;
 }
 
-// Return the original document for a current link and undefined when it needs appending.
-// Adjacent marked text can be split by the user's inline formatting.
 function refreshLink(node: JSONContent, link: WorkbenchLink): JSONContent | undefined {
   const children = node.content ?? [];
   for (const [index, child] of children.entries()) {
@@ -36,15 +34,12 @@ function refreshLink(node: JSONContent, link: WorkbenchLink): JSONContent | unde
   }
 }
 
-// Apply just the changed range. The editor maps its live selection and undo history
-// through the transaction, even when the workbench has temporarily taken focus.
 function refreshEditorLink(editor: Editor, updated: JSONContent) {
   const { doc, tr } = editor.state;
   const next = editor.schema.nodeFromJSON(updated);
   const start = doc.content.findDiffStart(next.content);
   const end = doc.content.findDiffEnd(next.content);
   if (start === null || !end) return;
-  // Repeated text can leave the unchanged prefix and suffix overlapping.
   const overlap = Math.max(0, start - Math.min(end.a, end.b));
   dispatchComposerEdit(editor, tr.replace(start, end.a + overlap, next.slice(start, end.b + overlap)), true);
 }

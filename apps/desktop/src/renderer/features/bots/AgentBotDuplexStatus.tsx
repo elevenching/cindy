@@ -29,7 +29,6 @@ export function AgentBotDuplexStatus({ sessionId, botId, messages }: {
           setProjects(result.activities.filter(activity => activity.phase !== 'completed' && activity.phase !== 'failed'));
         }
       } catch {
-        // The private timeline is still live when the project-status read is unavailable.
       } finally {
         reading = false;
         if (dirty) {

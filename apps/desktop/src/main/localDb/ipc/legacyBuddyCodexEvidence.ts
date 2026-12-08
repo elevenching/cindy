@@ -6,7 +6,6 @@ export type LegacyBuddyCodexEvidence = ReadonlyMap<string, ReadonlyMap<string, b
 
 const MAX_ROLLOUT_BYTES = 8 * 1024 * 1024;
 
-/** Only native events with matching thread, root turn and explicit exit status count. */
 export async function readLegacyBuddyCodexEvidence(
   path: string, threadId: string,
 ): Promise<LegacyBuddyCodexEvidence> {
@@ -27,7 +26,6 @@ export async function readLegacyBuddyCodexEvidence(
     let verifiedThread = false;
     const text = bytes.toString('utf8');
     for (const line of text.slice(0, text.lastIndexOf('\n') + 1).split('\n')) {
-      // Large tool bodies and model output never enter the evidence map.
       if (!line.includes('"session_meta"') && !line.includes('"event_msg"')) continue;
       let event;
       try { event = JSON.parse(line); } catch { return new Map(); }

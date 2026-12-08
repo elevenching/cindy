@@ -22,11 +22,6 @@ import type { BuddyActivityCommand } from '@cindy/mcps';
 vi.mock('../../i18n.desktop.js', () => ({ t: (key: string) =>
   key === 'bots.activity.decisionMessage' || key === 'bots.activity.missingReceiptAction' ? '[{{title}}]({{taskLink}})' : key }));
 
-// Unit, in-memory SQLite. Existing V1 coordination tests don't dispatch modern activities.
-// Reuse the real delegation schema and async DB proxy to cover persisted membership,
-// duplicate/late calls, ownership after canonical replacement and one final chat result.
-// A bound session with an unresolved queue receipt reproduces the early activity row.
-// The same fixed request after receipt must be identified as replay, not new work.
 let sqlite: Database.Database;
 let db: ReturnType<typeof createDrizzleProxy>;
 
@@ -101,8 +96,6 @@ function mustRead(response: { ok: boolean; activity?: unknown }) {
   return response.activity as { id: string; sessionId: string; phase: string; revision: number; progress: string; evidence?: string };
 }
 
-// The standard activity tests check independent IDs, but not which user
-// message an out-of-order completion references. Reuse real SQLite rows.
 it('keeps the initiating user quote when independent project results arrive in reverse order', async () => {
   const f = fixture();
   const publish = vi.fn(async () => {});
@@ -135,9 +128,6 @@ it('keeps the initiating user quote when independent project results arrive in r
   ]);
 });
 
-// Unit with existing SQLite fixture: the completed activity used to block every
-// handoff for the lifetime of its child. Exercise publication for a newer owner
-// turn, including retry and loss of the active owner request.
 it('publishes a new owner turn once after the original activity is delivered', async () => {
   const f = fixture();
   const row = mustRead(await f.run('lead', { action: 'dispatch', key: 'one', kind: 'query', title: 'A', message: 'Initial' }, 'original'));
@@ -286,8 +276,6 @@ it('reconciles a lost return from the exact durable input without a second dispa
   });
 });
 
-// Unit: the native pending notice must carry the execution device, so the
-// same reminder opened from another computer cannot resolve their local ID.
 it('links a follow-up decision to its execution device after the outcome was delivered', async () => {
   const f = fixture();
   const activity = mustRead(await f.run('lead', {
@@ -308,9 +296,6 @@ it('links a follow-up decision to its execution device after the outcome was del
   ]);
 });
 
-// Unit, same in-memory DB/proxy as dispatch tests. A native done for the exact
-// continuation input used to leave the activity running forever without a report.
-// An ordinary final response is an evidence pointer and cannot finalize on its own.
 it('reconciles an unreported continuation and permits one independently evidenced publication', async () => {
   const f = fixture();
   const request = { action: 'dispatch', key: 'review', kind: 'project', title: 'Project', message: 'Implement' } as const;
@@ -329,8 +314,6 @@ it('reconciles an unreported continuation and permits one independently evidence
   await f.service.onTerminal({ ...completion, senderSessionId: 'other' }, f.ports);
   expect(mustRead(await f.run('lead', { action: 'read', activity_id: a.id })).phase).toBe('retrying');
 
-  // The exact native terminal is already recorded while held. Releasing the
-  // native interaction must recover it without another model or business turn.
   let held = true;
   const releasePorts = { ...f.ports, getHeldTerminalReleaseGuard: async () => held ? undefined : () => !held };
   const restarted = createBuddyActivityService();
@@ -387,8 +370,6 @@ it('reconciles the persisted checkpoint after restart and leaves one actionable 
   expect(f.chat.size).toBe(1);
 });
 
-// Unit, Desktop dispatch-recovery contract. A hidden input persisted before a
-// crash is accepted, but that receipt cannot prove that the Bot reviewed it.
 it('hands off an accepted checkpoint with no live review rather than replaying it after restart', async () => {
   const f = fixture();
   const a = mustRead(await f.run('lead', { action: 'dispatch', key: 'accepted', kind: 'project', title: 'Accepted', message: 'Check' }, 'input-A'));
@@ -436,9 +417,6 @@ it('records the missing receipt as blocked when the original user conversation w
   expect(f.chat.size).toBe(0);
 });
 
-// Unit, buddy_activity with its production SQLite transaction. A direct owner
-// question used to post a reviewed result separately from the normal assistant reply.
-// Existing background cases cannot show two activities sharing one persisted reply.
 it('keeps multiple verified deliveries in the owner reply and reconciles their receipts after reopening', async () => {
   const f = fixture();
   const first = await reviewedResult(f, 'first', 'First result.');
@@ -454,13 +432,10 @@ it('keeps multiple verified deliveries in the owner reply and reconciles their r
   await expect(f.service.run(caller, legacy, f.ports)).resolves.toMatchObject({ errorCode: 'CONFLICT' });
   expect(f.chat.size).toBe(0);
 
-  // A restart before a final answer only has the intent. A retry binds its own generation.
   const restored = createBuddyActivityService();
   await restored.recoverDelivery(f.ports, () => { throw new Error('Unrecovered delivery'); });
   const readFirst = { action: 'read', activity_id: first.activity_id } as const;
   await expect(restored.run(caller, readFirst, f.ports)).resolves.toMatchObject(awaiting);
-  // The previously queued quiet review still drains after a disconnected owner turn.
-  // Its exact stored scope is superseded, while its parallel activity must still review.
   const pendingCheckpoints = [...f.input].flatMap(([key, value]) =>
     value.coordination ? [{ key, coordination: value.coordination }] : []);
   const [stagedCheckpoint, parallelCheckpoint] = pendingCheckpoints;
@@ -499,9 +474,6 @@ it('keeps multiple verified deliveries in the owner reply and reconciles their r
   expect(readReplies()).toHaveLength(1);
 });
 
-// The delivery transaction must reject tool/interaction-only turns and roll
-// back the receipt if the reply update fails. Existing lost-receipt tests cover
-// the separate, legacy insert path only.
 it('keeps a staged delivery pending until an eligible reply and its receipt commit', async () => {
   const f = fixture();
   const publish = await reviewedResult(f, 'retry', 'The task passed.');
@@ -615,10 +587,6 @@ it('records a moved checkpoint against its own activity without sending to eithe
   expect(f.input.size).toBe(1);
 });
 
-// Unit, durable Desktop activity lifecycle. The unique initial child binding
-// used to make the second project report impossible after the first delivery.
-// Hold the second queue receipt across service restart to catch re-enqueue and
-// old terminal/review events that could otherwise settle the new round.
 it('delivers two projects from the same task with separate receipts across a lost dispatch reply', async () => {
   const f = fixture();
   const dispatch = { action: 'dispatch', kind: 'project', key: 'project', title: 'First round',
@@ -683,9 +651,6 @@ it('delivers two projects from the same task with separate receipts across a los
   expect([...f.chat.keys()]).toEqual([`buddy-activity:result:${first.id}`, `buddy-activity:result:${second.id}`]);
 });
 
-// Unit tier, existing SQLite fixture. The old checkpoint route used the main
-// chat and its revision did not include owner supplements. Use a real queued
-// supplement and stale report to exercise the persisted supervision boundary.
 it('supervises the newest complete Agent Bot goal in isolation, including after service recreation', async () => {
   const f = fixture();
   const schedule = vi.fn();
@@ -825,8 +790,6 @@ it('recovers a lost terminal hook from the exact assignment and never replays an
 });
 
 
-// Unit tier, production decision parser. A model approving the old A-only
-// receipt must not cover the appended B goal or an invented tool result ID.
 it('requires observed proof for every goal before accepting a publish decision', () => {
   const goalIds = ['A', 'B'];
   const observed = new Set(['result-A', 'result-B']);
@@ -838,8 +801,6 @@ it('requires observed proof for every goal before accepting a publish decision',
   expect(approve([a, { goalId: 'B', evidenceIds: ['result-B'] }])).toEqual({ action: 'publish', text: 'Verified' });
 });
 
-// Unit tier: drive the real bounded SQLite inbox query against overlapping
-// input IDs on two chats and a project waiting after its handoff was settled.
 it('projects only this chat’s surviving activity, with project decisions and the native lane', async () => {
   const put = sqlite.prepare(`INSERT INTO messages (id, session_id, client_id, role, content, agent_meta, created_at, rewind_at)
     VALUES (?, ?, ?, 'user', ?, ?, ?, ?)`);
@@ -1031,7 +992,6 @@ it.each(['acp', 'codex'])('retries an interrupted historical %s activity and pub
     persist,
     inspect: () => withSendToSessionLock('lane', async () => {
       if (hasExternalCloseoutSend('lane')) throw new AgentBotCloseoutBlocked('busy');
-      // Legacy activity has no project or temporary allocations.
       return [];
     }),
     publish: async (receipt: Parameters<typeof persist>[0]) => {
@@ -1162,13 +1122,11 @@ it('dispatches kind=query with project_path without worktree/workbench and route
       new Map(items.map(item => [item.id, { projectPath: item.projectPath, projectName: item.projectPath === '/repo/cindy' ? 'Cindy Repo' : 'Fallback' }])),
   };
 
-  // Reject workbench_url on kind=query dispatch, even when project_path is present.
   expect(await f.service.run({ sessionId: 'lead', requestId: 'bad-wb' }, {
     action: 'dispatch', kind: 'query', key: 'bad', title: 'Bad query', message: 'Inspect',
     project_path: '/repo/cindy', workbench_url: 'http://127.0.0.1:3000/development-workbench?focus=buildr-workbench://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/5f0ef016-d569-4dbf-b5aa-c4655e512979',
   }, ports)).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
 
-  // Ordinary (non-duplex) kind=query with project_path still finishes directly without verifying or reviewing.
   const directQuery = mustRead(await f.service.run({ sessionId: 'lead', requestId: 'direct-q' }, {
     action: 'dispatch', kind: 'query', key: 'dq', title: 'Direct project query', message: 'Check README',
     project_path: '/repo/cindy', working_dir: '/repo/cindy/docs',
@@ -1180,7 +1138,6 @@ it('dispatches kind=query with project_path without worktree/workbench and route
   }, ports)).toMatchObject({ ok: true, activity: { phase: 'completed' } });
   expect(f.chat.get(`buddy-activity:result:${directQuery.id}`)).toEqual({ sessionId: 'lead', message: 'Direct query answer' });
 
-  // Duplex (Agent Bot activity) kind=query with project_path must NOT bypass the activity unit via direct finish.
   const duplexQuery = mustRead(await f.service.run({
     sessionId: 'lead', requestId: 'Q1', parallelReplyToClientId: 'Q1', duplex: { rootId: 'Q1', inputIds: ['Q1'] },
   }, {
@@ -1189,14 +1146,12 @@ it('dispatches kind=query with project_path without worktree/workbench and route
   }, ports));
   expect(dispatchedMessages.at(-1)).toContain('does not need a verifying phase');
 
-  // Reject workbench_url on query report as well.
   expect(await f.service.run({ sessionId: duplexQuery.sessionId, inputId: `buddy-activity:dispatch:${duplexQuery.id}` }, {
     action: 'report', activity_id: duplexQuery.id, expected_revision: duplexQuery.revision,
     phase: 'working', progress: 'Reading',
     workbench_url: 'http://127.0.0.1:3000/development-workbench?focus=buildr-workbench://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/5f0ef016-d569-4dbf-b5aa-c4655e512979',
   }, ports)).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
 
-  // Report completed directly without prior verifying/evidence -> enters reviewing for activity unit synthesis.
   const reviewing = mustRead(await f.service.run({ sessionId: duplexQuery.sessionId, inputId: `buddy-activity:dispatch:${duplexQuery.id}` }, {
     action: 'report', activity_id: duplexQuery.id, expected_revision: duplexQuery.revision,
     phase: 'completed', progress: 'Inspected code', conclusion: 'Found 4 guard checks',
@@ -1216,7 +1171,6 @@ it('dispatches kind=query with project_path without worktree/workbench and route
     sessionId: 'lead', message: 'Reviewed: 4 guard checks confirmed',
   });
 
-  // Reusing the same query session within the activity via appendDuplexGoals keeps kind='query'.
   expect(await f.service.appendDuplexGoals({
     id: duplexQuery.id, parentSessionId: 'lead', childSessionId: duplexQuery.sessionId, rootId: 'Q1', inputIds: ['Q2'],
   }, 'Also check register.ts lines', ports)).toBe(true);
@@ -1234,7 +1188,6 @@ it('dispatches kind=query with project_path without worktree/workbench and route
   const review2 = (await f.service.readDuplexReview(duplexQuery.id, round2.revision, ports))!;
   expect(await f.service.settleDuplexReview(review2, { action: 'publish', text: 'Round 2 answer' }, ports)).toBe(true);
 
-  // Also dispatch a kind=project in the same activity and confirm listDuplexProjects returns both with resolved metadata.
   const duplexProject = mustRead(await f.service.run({
     sessionId: 'lead', requestId: 'Q3', parallelReplyToClientId: 'Q3', duplex: { rootId: 'Q1', inputIds: ['Q3'] },
   }, {
@@ -1262,7 +1215,6 @@ it('dispatches kind=query with project_path without worktree/workbench and route
   ]));
   expect(await f.service.listDuplexProjects('lead', legacyPorts, { rootId: 'Q3' })).toEqual([]);
 
-  // Query decision parser still validates coverage when tool results exist, and allows publish when none were emitted.
   expect(readAgentBotProjectDecision(
     JSON.stringify({ action: 'publish', text: 'Ok' }), ['Q2'], new Set(['tool-1']), { kind: 'query' },
   ).action).toBe('continue');
@@ -1285,9 +1237,6 @@ it('pins an Agent Bot project assignment to the registered checkout HEAD', async
 });
 
 
-// Unit, real SQLite ledger. An inherited activity's accepted input and
-// final answer must be available verbatim on the first handoff, even after
-// reload without the discriminator. Rewound, cleared and foreign rows are decoys.
 it('replays the 353e8102 Bot card handoff using stable input and answer IDs', async () => {
   const put = sqlite.prepare(`INSERT INTO messages (id, session_id, client_id, role, content, agent_meta, created_at, rewind_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
@@ -1321,7 +1270,6 @@ it('replays the 353e8102 Bot card handoff using stable input and answer IDs', as
   expect(selected.context?.inputs).toEqual([]);
   const binding = { rootId: newId, state: 'running' as const, new: selected.new, context: selected.context };
   const target = JSON.parse(JSON.stringify(binding)) as typeof binding;
-  // A later turn in the source activity must not change the saved handoff.
   put.run('8', 'lead', 'later', 'user', JSON.stringify({ text: 'Later unrelated turn' }), JSON.stringify({ buddyParallel: meta }), 32, null);
   const background = await readAgentBotBackground(ledger, { sessionId: 'lead', botId: 'bot', clearedAt: 10, target });
   const envelope = buildAgentBotActivityTurnEnvelope({
@@ -1391,8 +1339,6 @@ it('preserves quoted and cross-activity text and replaces the oldest originals u
 });
 
 
-// The real host reader sees the same durable rows as the canonical chat. Use
-// overlapping IDs and a single timestamp to exercise owner scope and pagination.
 it('pages bound owner turns and sealed publications without recovering lane drafts', async () => {
   const write = sqlite.prepare(`INSERT INTO messages (id, session_id, client_id, role, content, agent_meta, created_at, rewind_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);

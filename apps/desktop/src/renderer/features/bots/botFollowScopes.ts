@@ -1,6 +1,3 @@
-/** Window-shared exact task responsibility IDs. Only a teammate's own project implies ownership.
- * Older hosts without task IDs produce no marks; changes and owner switches reload the snapshot.
- */
 import { useMemo, useSyncExternalStore } from 'react';
 import { parseSourceSessionTarget } from '@cindy/maker-shared/message-source';
 import { teammateFolderName, teammateFolderOfProjectPath } from '@cindy/maker-shared/teammate-project';
@@ -25,9 +22,7 @@ const log = createLogger('BotFollowScopes');
 
 export interface BotFollowScope {
   botId: string;
-  /** Every task the Bot is responsible for: its own background tasks and the ones it took over. */
   sessionIds?: readonly string[];
-  /** Only the background tasks the Bot started itself; older hosts omit it. */
   delegatedSessionIds?: readonly string[];
 }
 
@@ -45,7 +40,6 @@ function emit(): void {
   for (const listener of listeners) listener();
 }
 
-/** 读取失败(例如刚启动时本机数据还没就绪)时有限次退避重试,不让标记一直缺失。 */
 const RETRY_DELAYS_MS = [2_000, 5_000, 15_000, 30_000];
 let retryTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -62,7 +56,6 @@ function load(attempt = 0): void {
     .then((next) => {
       if (seq !== loadSeq || !isDataOwnerGenerationCurrent(loadOwner)) return;
       scopes = Array.isArray(next) ? next : EMPTY;
-      // 名字与头像来自伙伴列表;侧栏还没打开过伙伴页时顺带读一次。
       if (scopes.length > 0 && !hasLoadedBotProfiles()) {
         void ensureBotProfilesLoaded().catch((error: unknown) => log.warn('Bot profiles load failed', error));
       }
@@ -86,7 +79,6 @@ function load(attempt = 0): void {
   pendingLoad = pending;
 }
 
-/** 换账号时清空并重读;快照读取里只重置,不同步发 IPC。 */
 function ensureOwner(): void {
   if (isDataOwnerGenerationCurrent(owner)) return;
   owner = getDataOwnerGeneration();
@@ -98,7 +90,6 @@ function ensureOwner(): void {
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
   if (!changeSubscribed) {
-    // 窗口级订阅,不随任务行挂载 / 卸载反复增删(侧栏滚动时行会频繁重建)。
     const off = window.electronAPI?.maker?.onBotWorkbenchChanged?.(() => load());
     changeSubscribed = off !== undefined;
   }
@@ -124,7 +115,6 @@ function getSnapshot(): readonly BotFollowScope[] {
   return scopes;
 }
 
-/** Await the catalog's existing first read when a click arrives before hydration. */
 export async function recordedBotDispatchIds(sessionId: string, deviceId?: string): Promise<string[]> {
   ensureOwner();
   if (!requested) {
@@ -141,19 +131,16 @@ export async function recordedBotDispatchIds(sessionId: string, deviceId?: strin
     })).map(scope => scope.botId);
 }
 
-/** 本机普通任务:不是远程任务、伙伴自己的主任务或 Orca worker。 */
 function isLocalPlainSession(session: Session): boolean {
   if (session.remoteHostId || session.deviceLinkDeviceId) return false;
   if (session.source === 'bot' || session.orcaRole === 'worker') return false;
   return isWorkbenchTaskSource(session.source);
 }
 
-/** 能被伙伴跟进的任务:本机、未归档的普通任务。 */
 function isFollowableSession(session: Session): boolean {
   return session.status === 'active' && isLocalPlainSession(session);
 }
 
-/** 伙伴自己开的后台任务:归档后从工作台打开仍要标明归属并能回到该伙伴(cindy-bots-runtime.md 任务入口)。 */
 function isDelegatableSession(session: Session): boolean {
   return (session.status === 'active' || session.status === 'archived') && isLocalPlainSession(session);
 }
@@ -162,14 +149,12 @@ export function useBotFollowScopes(): readonly BotFollowScope[] {
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
-/** Display identity only; a remote identity must never become a local action target. */
 export type TaskBotIdentity = Pick<BotProfile, 'id' | 'name' | 'avatar' | 'avatarColor'> & {
   deviceId?: string;
   deviceName?: string;
   taskRelation?: 'created' | 'owned';
   templateId?: string;
   filterKey?: string;
-  /** Previous per-computer/cloud selection keys, preserving existing filter choices. */
   filterMemberKeys?: readonly string[];
 };
 
@@ -189,12 +174,10 @@ export function useTaskCreatorOptions(): TaskBotIdentity[] {
       if (existing) {
         existing.filterMemberKeys = [...new Set([...(existing.filterMemberKeys ?? []), ...memberKeys])];
       } else {
-        // Keep the original device ID for avatar resolution; the merged choice has no device subtitle.
         grouped.set(key, { ...bot, filterKey: key, deviceName: key === taskBotKey(bot) && 'deviceName' in bot ? bot.deviceName : undefined,
           filterMemberKeys: memberKeys });
       }
     }
-    // Old per-computer choices follow the same cloud companion after it moves home.
     for (const source of [...profiles, ...remote]) {
       const bot = cindyIds.has(source.id) ? { ...source, templateId: 'cindy' } : source;
       const option = grouped.get(taskCreatorFilterKey(bot, cloud));
@@ -205,7 +188,6 @@ export function useTaskCreatorOptions(): TaskBotIdentity[] {
   }, [profiles, remote, cloud, cindyIds]);
 }
 
-/** Indexed once for the sidebar, so selecting multiple creators does not scan every Bot per row. */
 export function useTaskCreatorIndex(): ReadonlyMap<string, ReadonlySet<string>> {
   const scopes = useBotFollowScopes();
   const profiles = useBotProfiles();
@@ -241,7 +223,6 @@ function taskCreatorSessionKey(id: string, deviceId?: string): string {
   return JSON.stringify([deviceId ?? null, id]);
 }
 
-/** Persisted creation metadata or a device-scoped dispatch record. Project ownership and following are independent. */
 export function isBotDispatchedTask(
   session: Pick<Session, 'id' | 'deviceLinkDeviceId' | 'createdBySession'>,
   creatorIndex: ReadonlyMap<string, ReadonlySet<string>>,
@@ -250,7 +231,6 @@ export function isBotDispatchedTask(
     || creatorIndex.get(taskCreatorSessionKey(session.id, session.deviceLinkDeviceId))?.size);
 }
 
-/** Exact dispatch membership also applies when a task runs in another teammate's project. */
 export function matchesBotDispatchCreator(
   session: Pick<Session, 'id' | 'deviceLinkDeviceId' | 'createdBySession'>,
   bot: { id: string; deviceId?: string },
@@ -271,7 +251,6 @@ function taskCreatorProjectKey(folder: string, deviceId?: string | null): string
   return JSON.stringify(['project', deviceId ?? null, folder]);
 }
 
-/** Companion-led collaboration Lead task: owned by its Leader companion (Workers stay hidden). */
 function isCompanionCollabLead(session: Session): boolean {
   return session.companion?.role === 'collab' && session.orcaRole !== 'worker';
 }
@@ -282,7 +261,6 @@ export function matchesTaskCreators(
   index: ReadonlyMap<string, ReadonlySet<string>>,
 ): boolean {
   if (selected === 'all') return true;
-  // A task belongs to a teammate when it runs in the teammate's project, the teammate leads it, or the teammate opened it.
   const folder = teammateFolderOfProjectPath(sessionProjectDirectory(session));
   const creators = (isTeammateTaskSession(session) || isCompanionCollabLead(session)) && session.companion
     ? index.get(`creator:${taskBotKey({ id: session.companion.id, deviceId: session.deviceLinkDeviceId })}`)
@@ -323,7 +301,6 @@ function useScopedBots(
 const responsibleIds = (scope: BotFollowScope) => scope.sessionIds;
 const delegatedIds = (scope: BotFollowScope) => scope.delegatedSessionIds;
 
-/** 创建者归属不随归档消失；额外跟进者只在任务活跃时显示。 */
 export function useSessionFollowers(session: Session): TaskBotIdentity[] {
   const local = useScopedBots(session, isFollowableSession, responsibleIds);
   const localCreators = useScopedBots(session, isDelegatableSession, delegatedIds, false);
@@ -360,10 +337,6 @@ export function useSessionFollowers(session: Session): TaskBotIdentity[] {
   }, [local, localCreators, remote, profiles, session.companion, session.deviceLinkDeviceId, session.status, session.source, session.orcaRole, session.id]);
 }
 
-/**
- * 这件任务是哪位伙伴自己开的后台任务(委派子任务);用户的任务被伙伴接手只算「在跟进」,
- * 不算伙伴的后台任务。已归档的后台任务仍标归属。旧宿主没有这份投影时不猜。
- */
 export function useSessionDelegatingBot(session: Session): BotProfile | null {
   return useScopedBots(session, isDelegatableSession, delegatedIds)[0] ?? null;
 }

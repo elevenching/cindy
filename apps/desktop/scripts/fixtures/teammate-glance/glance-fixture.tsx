@@ -6,9 +6,6 @@ import { BotSessionContentHeaderRegistration } from '../../../src/renderer/featu
 import { AgentBotActivityHeader } from '../../../src/renderer/features/bots/AgentBotActivityHeader';
 import type { AgentBotActivityArchiveRequest, AgentBotActivityItem, AgentBotActivityQuery } from '../../../src/shared/agentBotActivities';
 
-// Roster, device list and delegation hooks are replaced at build time (ui-page.mjs `stubs`); the
-// header, 近况 popover, menus, toast, theme and translations are the production implementations.
-
 function RouteProbe() {
   const location = useLocation();
   return <output hidden data-ui-page-control data-testid="header-route">{location.search}</output>;

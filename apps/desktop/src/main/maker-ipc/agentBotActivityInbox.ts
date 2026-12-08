@@ -254,6 +254,5 @@ function readCloseout(raw: string, updatedAt: number, inputRevision: string): Ag
     if (value?.updatedAt === updatedAt && value.inputRevision === inputRevision &&
       typeof value.id === 'string' && Array.isArray(value.items)) return value;
   } catch {
-    // Older metadata may not contain a closeout receipt.
   }
 }

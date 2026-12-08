@@ -7,13 +7,6 @@ import {
   suspendSharedVoiceInputAudioNow,
 } from '../audioContextPool';
 
-// 测试价值
-// - 生产入口与可观察结果：直接调用真实 audioContextPool 导出的 prewarmVoiceInputAudio / retainSharedVoiceInputAudio / suspendSharedVoiceInputAudioNow / disposeSharedVoiceInputAudio，验证共享 AudioContext 在闲置时立即 suspend、在活跃租约期间保持 running 并在到期或电源取消后立即挂起。
-// - Bug／规则依据：闲置窗口保留 running 状态的 AudioContext 会持续唤醒 macOS Core Audio PRI 97R 实时音频线程造成空闲 CPU 消耗。
-// - 现有覆盖缺口：WebMicAudioEngine.*.test.ts 与 useVoiceInput.*.test.ts 均通过 vi.mock('../audioContextPool') 屏蔽了真实池实现，现有测试从未测过 audioContextPool 本身的生命周期。
-// - 最小失败输入：prewarmVoiceInputAudio('worklet.js') 后若未调用 context.suspend()，即触发闲置实时音频线程空转。
-// - tier：unit（node 环境，内存 fake AudioContext，不依赖 DOM 或 Electron）。
-
 const WORKLET_URL = 'https://app.local/pcm16k-worklet.js';
 
 function installFakeAudioContext() {
@@ -110,7 +103,7 @@ describe('audioContextPool idle suspend lifecycle', () => {
     await prewarmVoiceInputAudio(WORKLET_URL);
 
     releaseOne();
-    releaseOne(); // Idempotent duplicate release must not drop leaseTwo.
+    releaseOne();
     await vi.advanceTimersByTimeAsync(SHARED_AUDIO_IDLE_SUSPEND_MS + 100);
     expect(contexts[0].suspend).not.toHaveBeenCalled();
 
@@ -136,12 +129,10 @@ describe('audioContextPool idle suspend lifecycle', () => {
     expect(contexts[0].suspend).toHaveBeenCalledTimes(1);
     expect(vi.getTimerCount()).toBe(0);
 
-    // Changing worklet URL closes the prior context cleanly.
     await prewarmVoiceInputAudio('https://app.local/pcm16k-worklet-v2.js');
     expect(contexts[0].close).toHaveBeenCalledTimes(1);
     expect(contexts[1].suspend).toHaveBeenCalledTimes(1);
 
-    // Failed addModule closes the broken context and allows retry on the same URL.
     setAddModuleImpl(async () => {
       throw new Error('worklet load failed');
     });

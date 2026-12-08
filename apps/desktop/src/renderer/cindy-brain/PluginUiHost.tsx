@@ -20,7 +20,6 @@ import { workbenchTaskReferenceFromHref } from '../../shared/buildrWorkbenchRefe
 
 import { writeWorkbenchTaskDraft } from './workbenchTaskDraft';
 
-/** Main routes editor/layout commands here, including those from detached Views. */
 export function PluginUiHost() {
   const commands = usePluginUiLaunchers();
   const { t } = useTranslation();

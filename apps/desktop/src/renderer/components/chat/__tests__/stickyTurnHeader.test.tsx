@@ -1,12 +1,3 @@
-/**
- * stickyTurnHeader.test.tsx
- * ---------------------------------------------------------------------------
- * 依据：桌面普通任务长流滚动时需要将当前回合的用户指令与执行状态行联合吸顶，并在流内与完成后保留每回合 HH:MM:SS 总耗时。
- * 覆盖缺口：turnHeaderModel 纯单测无法验证 MessageStream 真实挂载下的 TurnStatusRow、每秒计时隔离更新、StickyTurnHeader 滚动显示/折叠/退场及伙伴会话隔离。
- * 最小失败输入：1) 流式运行时向下滚动但 StickyTurnHeader 未出现或长文案无折叠开关；2) 结束运行后累计耗时归零或丢失；3) simplifiedBotConversation 下误挂载 TurnStatusRow / StickyTurnHeader；4) 切换 sessionId 后串用上一任务耗时。
- * tier: unit
- * 实测耗时：~120ms
- */
 // @vitest-environment jsdom
 
 import type { ReactNode } from 'react';
@@ -302,7 +293,6 @@ describe('MessageStream TurnStatusRow and StickyTurnHeader', () => {
     });
     expect(inlineRow?.querySelector('[data-turn-elapsed]')?.textContent).toBe('00:00:08');
 
-    // Finish turn without persisted turnDurationMs (ACP pattern) and verify elapsed remains fixed.
     view.rerender(
       wrapTestProviders(
         <div className="h-[500px]">
@@ -364,7 +354,6 @@ describe('MessageStream TurnStatusRow and StickyTurnHeader', () => {
       ),
     );
 
-    // Not scrolled above top -> no sticky header yet.
     expect(view.container.querySelector('[data-sticky-turn-header]')).toBeNull();
 
     const scroller = view.container.querySelector('[data-scroll-container]') as HTMLDivElement;
@@ -384,7 +373,6 @@ describe('MessageStream TurnStatusRow and StickyTurnHeader', () => {
     expect(view.container.querySelector('[data-sticky-turn-travel]')).toBeNull();
     expect(inlineStatus?.hasAttribute('inert')).toBe(false);
 
-    // Use the same readable preview while the prompt is approaching the dock.
     await scroll(75);
     expect(view.container.querySelector('[data-sticky-turn-header]')).toBeNull();
     const traveling = view.container.querySelector('[data-sticky-turn-travel]');
@@ -400,7 +388,6 @@ describe('MessageStream TurnStatusRow and StickyTurnHeader', () => {
     expect(inlineStatus?.hasAttribute('inert')).toBe(true);
     expect(inlineMessage?.hasAttribute('inert')).toBe(true);
 
-    // Expand & collapse long prompt inside sticky bubble.
     const toggleBtn = stickyHeader?.querySelector('[data-sticky-turn-toggle]') as HTMLButtonElement;
     expect(toggleBtn).toBeTruthy();
     expect(toggleBtn.getAttribute('aria-expanded')).toBe('false');
@@ -421,7 +408,6 @@ describe('MessageStream TurnStatusRow and StickyTurnHeader', () => {
     });
     expect(toggleBtn.getAttribute('aria-expanded')).toBe('false');
 
-    // Enter share selection mode -> sticky header hides so checkboxes stay clear.
     await act(async () => {
       shareSelectionStore.enter('sess-sticky', 'u-1');
     });
@@ -432,13 +418,11 @@ describe('MessageStream TurnStatusRow and StickyTurnHeader', () => {
     });
     expect(view.container.querySelector('[data-sticky-turn-header]')).toBeTruthy();
 
-    // Scroll back up to top -> sticky header dismisses.
     await scroll(12);
     expect(view.container.querySelector('[data-sticky-turn-header]')).toBeNull();
     expect(inlineStatus?.hasAttribute('inert')).toBe(false);
     expect(inlineMessage?.hasAttribute('inert')).toBe(false);
 
-    // Re-scroll down then complete the turn -> sticky header disappears once finished.
     await scroll(220);
     expect(view.container.querySelector('[data-sticky-turn-header]')).toBeTruthy();
 
@@ -469,8 +453,6 @@ describe('MessageStream TurnStatusRow and StickyTurnHeader', () => {
     expect(view.container.querySelector('[data-sticky-turn-header]')).toBeNull();
   });
 
-  // FindInPageBar tests only dispatch the request. An assistant match 80px
-  // from the unoccluded viewport top would be hidden by a taller sticky layer.
   it('keeps a page-text match below the sticky header when the jump starts and settles', async () => {
     const view = render(wrapTestProviders(
       <div className="h-[500px]">

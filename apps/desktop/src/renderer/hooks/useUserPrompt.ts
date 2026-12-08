@@ -5,7 +5,6 @@ import { getUserPromptSnapshot, hydrateUserPrompt, setUserPrompt, subscribeUserP
 export function useUserPrompt() {
   const snapshot = useSyncExternalStore(subscribeUserPrompt, getUserPromptSnapshot);
   useEffect(() => {
-    // Retry migration if this window first attached while the owner was settling.
     void hydrateUserPrompt().catch(() => {});
   }, []);
   const owner = getDataOwnerGeneration();

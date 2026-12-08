@@ -12,7 +12,6 @@ export function isManagedCloudInstance(): boolean {
   return getInstanceConfig() !== null;
 }
 
-/** 仅观察内存中的 owner，不执行旧 app-session 的读取或修复。 */
 export function currentSettingsOwner(): SettingsOwnerStamp | null {
   const session = peekCommittedAppSession();
   if (!session || !session.dataOwnerId || isAppSessionBoundaryPending()) return null;

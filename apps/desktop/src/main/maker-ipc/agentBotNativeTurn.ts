@@ -5,7 +5,6 @@ interface Waiter {
   finish(value: NativeActivityTerminal): void;
 }
 
-/** A terminal notification only wakes the exact accepted turn's caller. */
 export function createNativeActivityTurnWaiters() {
   const active = new Map<string, Waiter>();
 

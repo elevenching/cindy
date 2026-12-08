@@ -1,9 +1,3 @@
-/**
- * Regression for the local private-chat execution service. Existing coordinator
- * tests only start one native turn per session. Smallest failing case is a
- * never-settled A followed by B, B's explicit supplement, and a duplicate B.
- * Unit tier, fake engine transport, real execution admission and settlement.
- */
 import { expect, it, vi } from 'vitest';
 import { createBuddyParallelExecution, type ParallelExecutionPorts } from '../buddyParallelExecution.js';
 import type { HostToolRun } from '../../local-agent/server.js';

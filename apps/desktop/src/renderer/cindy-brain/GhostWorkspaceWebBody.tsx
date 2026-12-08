@@ -16,7 +16,6 @@ import {
 interface Props {
   instanceId: string;
   sessionId: string | null;
-  /** A stable directory key lets sessions in the same local directory reuse the resolution. */
   directoryKey?: string;
   tabId?: string;
   retainedTabIds?: ReadonlySet<string>;
@@ -127,8 +126,6 @@ export function GhostWorkspaceWebBody({
   const sessionResolved = resolutions.get(sessionKey);
   const dirResolved = dirKey ? dirResolutions.get(dirKey) : undefined;
   const resolved = sessionResolved !== undefined ? sessionResolved : dirResolved;
-  // Registered workspaces share cached resolution across sessions/drafts in the same directory;
-  // non-workspace sessions (e.g. companions or multiple chats in one plain folder) never share dirKey.
   const requestKey = dirKey && dirResolutions.has(dirKey) ? dirKey : sessionKey;
   const retry = () => {
     settledRef.current = null;
@@ -175,8 +172,6 @@ export function GhostWorkspaceWebBody({
 
   useEffect(() => {
     let live = true;
-    // A retained guest can outlive the local service. Check again whenever
-    // the user reveals its tab, without reloading a healthy guest.
     if (!visible || (mode === 'sidebar' && sessionIdRef.current === null)) {
       settledRef.current = null;
       return;

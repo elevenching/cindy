@@ -1,14 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果:resolveWorkspaceWebForSession（`ghosts:workspace-web:resolve` IPC 主体）；
- *   可观察的是传给插件 worker 的 workdir 及返回页中的 guestKey / url。
- * - Bug / 规则依据:protocol-compatibility/plugin-workspace-web；伙伴主对话应优先打开插件的伙伴入口；此前所有无工作空间的
- *   本机对话/项目草稿返回 workspaceId=null 后右栏误报「此对话没有关联的工作区」，且多对话无法保持各自页面。
- * - 现有覆盖缺口:既有测试只校验伙伴主对话，未覆盖无目录对话、非工作空间目录与本机项目草稿及未知会话边界。
- * - 最小失败输入:本机伙伴主对话与无工作空间普通本机对话分别调用 resolveWorkspaceWebForSession。
- * - tier:unit(node，注入内存依赖桩，无真实 DB/子进程)。
- */
-
 import { describe, expect, it, vi } from 'vitest';
 
 import { LOCAL_PROJECT_DRAFT_SIDEBAR_PREFIX } from '../../../shared/ghostWorkspaceWeb';
@@ -46,7 +35,6 @@ describe('resolveWorkspaceWebForSession', () => {
     );
     const deps = makeDeps({
       getSessionFsSnapshot: vi.fn(async () => ({
-        // Even if the companion folder happens to sit near a registered path, canonical chats open home.
         workingDir: '/Users/chenjun/projects/demo',
         remoteHostId: null,
       })),

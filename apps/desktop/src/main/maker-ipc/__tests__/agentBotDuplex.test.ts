@@ -1,9 +1,3 @@
-/**
- * Unit tier. Exercise the host's public receive/route/execute entry and model
- * transport with deferred events. The manual parallel runner cannot test
- * serialized classification, prepublication replacement, or correcting route
- * ownership. A slow A plus B and A's supplement reproduces the attribution gap.
- */
 import { describe, expect, it, vi } from 'vitest';
 import { nextAgentBotDiscussionTurn, readAgentBotDiscussionPost, runAgentBotDiscussion, type AgentBotDiscussionPost } from '../agentBotCollaboration.js';
 import {
@@ -213,8 +207,6 @@ describe('Agent Bot private timeline', () => {
     h.duplex.abortAll();
   });
 
-  // Unit, production routing loop: named supplements must resume the verified
-  // root even when it has been evicted from the classifier's recent list.
   it('binds an explicit supplement to an older activity without asking the classifier', async () => {
     const h = harness(new Map());
     h.port.resolveTarget = async rootId => {
@@ -371,8 +363,6 @@ describe('Agent Bot private timeline', () => {
 });
 
 
-// Production coordinator, no transport replay. Previously a renderer refresh
-// after a host restart had no route back to a durably bound in-flight input.
 it('restores an already-bound goal without rerouting it ahead of a new message', async () => {
   const h = harness(new Map([['B', { kind: 'question', goal: 'New topic' }]]));
   h.port.restorePending = async () => [{ input: { clientId: 'A', text: '', attachmentNames: ['screenshot.png'] }, rootId: 'A-root' }];
@@ -390,8 +380,6 @@ it('restores an already-bound goal without rerouting it ahead of a new message',
   h.duplex.abortAll();
 });
 
-// Unit: a cloud lease may already be complete when the host restarts. The
-// persisted input alone must finish and a redelivered lease must not run it again.
 it('resumes an accepted cloud message without requiring another send', async () => {
   const input = { clientId: 'chat-direct:agent-bot:source', text: 'from phone' };
   const goal = { kind: 'question', goal: 'Cloud question' } as const;
@@ -407,8 +395,6 @@ it('resumes an accepted cloud message without requiring another send', async () 
   expect(h.timeline).toEqual([`assistant:${input.clientId}:${input.clientId}:${input.clientId}`]);
 });
 
-// Unit through the native request builder: previously B inherited the chat,
-// but was only asked to answer B, even though only B would be published.
 it('asks the last turn to cover every earlier unpublished request', () => {
   const inputs = [
     { clientId: 'a', text: 'Which tasks are unfinished?' },

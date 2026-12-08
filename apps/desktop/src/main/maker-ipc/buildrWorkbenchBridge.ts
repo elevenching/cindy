@@ -72,7 +72,6 @@ function draftReference(input: Record<string, unknown>): WorkbenchDraftReference
   return { title, reference, href };
 }
 
-/** Choose only from recorded ownership or a user's explicit fallback selection. */
 export async function appendWorkbenchTaskReference(input: WorkbenchTaskDraft, ports: {
   readRegistrar(target: WorkbenchSessionTarget): Promise<string | null>;
   historicalOwners(reference: string): Promise<string[]>;
@@ -132,7 +131,6 @@ async function applyAction(host: BuildrWorkbenchHost, request: IncomingMessage) 
   throw new Error('INVALID_PARAMS');
 }
 
-/** Opt-in development pairing. The private descriptor stays in this profile's local directory. */
 export function startBuildrWorkbenchBridge(host: BuildrWorkbenchHost) {
   if (app.isPackaged || process.env.XDT_ISOLATED !== '1') return;
   const personalDev = process.platform === 'darwin' && process.env.CINDY_PERSONAL_LAUNCH_SERVICES === '1';
@@ -170,7 +168,7 @@ export function startBuildrWorkbenchBridge(host: BuildrWorkbenchHost) {
       writeFileSync(temporary, JSON.stringify({ version: 1, port: address.port, pid: process.pid, token, taskDraft: true }), { mode: 0o600, flag: 'wx' });
       renameSync(temporary, descriptor);
     } catch {
-      try { unlinkSync(temporary); } catch { /* This launch did not leave a temporary file. */ }
+      try { unlinkSync(temporary); } catch { }
       server.close();
       console.warn('[Buildr Workbench] Could not publish local pairing');
     }
@@ -179,6 +177,6 @@ export function startBuildrWorkbenchBridge(host: BuildrWorkbenchHost) {
     server.close();
     try {
       if (JSON.parse(readFileSync(descriptor, 'utf8')).token === token) unlinkSync(descriptor);
-    } catch { /* A missing or replaced descriptor is not ours to remove. */ }
+    } catch { }
   });
 }

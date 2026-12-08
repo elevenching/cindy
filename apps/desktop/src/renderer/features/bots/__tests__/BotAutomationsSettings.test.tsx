@@ -1,10 +1,4 @@
 // @vitest-environment jsdom
-/**
- * Production entry: the real Bot automations list. Check that an existing
- * binding can be opened without a scheduler run, scope and routing stay
- * correct, and a rebound or unavailable task cannot open (unit, local fakes).
- * The scheduler history and right-sidebar tests alone do not cover this entry.
- */
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { Schedule } from '@cindy/maker-scheduler';

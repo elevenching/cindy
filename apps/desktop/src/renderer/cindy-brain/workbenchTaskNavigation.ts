@@ -19,8 +19,6 @@ interface WorkbenchNavigation {
   url: string;
 }
 
-// One user gesture in this window. Kept until the selected guest can consume it,
-// including when the sidebar was collapsed or the plugin tab has just been created.
 let pending: WorkbenchNavigation | null = null;
 const listeners = new Set<() => void>();
 export function subscribeWorkbenchNavigation(listener: () => void) {

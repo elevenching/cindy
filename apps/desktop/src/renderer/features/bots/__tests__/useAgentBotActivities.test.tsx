@@ -1,6 +1,5 @@
 // @vitest-environment jsdom
 
-// Unit tier. Exercise the activity detail's live session-title subscription, including the initial read race.
 import { act, renderHook } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import type { AgentBotActivityItem } from '../../../../shared/agentBotActivities';

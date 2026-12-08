@@ -7,8 +7,6 @@ export const BUDDY_ACTIVITY_CHECKPOINT_PREFIX = 'buddy-activity:checkpoint:';
 export const BUDDY_ACTIVITY_DECISION_PREFIX = 'buddy-activity:decision:';
 export const BUDDY_ACTIVITY_MISSING_RECEIPT_PREFIX = 'buddy-activity:missing-receipt:';
 
-/** Accept only the native dispatch operation. Other buddy tools can mention the
- * same session without having handed it any work. */
 export function isBuddyDispatchCall(call: { toolName?: string; toolInput?: unknown }): boolean {
   const name = call.toolName?.replace(/^mcp__/, 'mcp:').replace(/__/g, ':');
   let value = call.toolInput;
@@ -49,8 +47,6 @@ export function buddyActivityToolOutcome(output: unknown, toolName?: string): 's
 
 const UNRESOLVED_EXEC_STATUS = /^(?:pending|running|in[_ -]?progress|unknown|interrupted|declined|cancell?ed|failed|timed[_ -]?out|timeout)$/i;
 
-/** Codex may persist stdout in place of the exit-code summary. Ordinary output
- * is only a receipt shape, and does not prove the command's exit status. */
 export function buddyActivityExecReceiptKind(output: unknown): 'output' | 'failure' | 'unresolved' | undefined {
   let body = output;
   if (typeof body === 'string') {
@@ -64,8 +60,6 @@ export function buddyActivityExecReceiptKind(output: unknown): 'output' | 'failu
     try {
       body = JSON.parse(text);
     } catch {
-      // Some CLI batches emit one JSON object per line. Check every record
-      // conservatively before treating the batch as ordinary stdout.
       const lines = text.split(/\r?\n/);
       if (!text.startsWith('{') || lines.length < 2) return;
       let allOutput = true;
@@ -102,7 +96,6 @@ const ACP_SUCCESS_HEADER = new RegExp(
   + String.raw`Command exited with code 0\.\r?\n\r?\nCommand output:(?:\r?\n|$)`,
 );
 
-/** A matching private ACP execute call may have a terminal receipt before stdout. */
 export function isQuietBuddyActivityAcpCommandResult(output: unknown): boolean {
   if (typeof output !== 'string' || output.length > 8192 || output.includes('[tool result truncated:')) return false;
   const header = ACP_SUCCESS_HEADER.exec(output);

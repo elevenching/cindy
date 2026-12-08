@@ -24,8 +24,6 @@ export function persistableAttachment(file: AttachedFile): AttachedFile | null {
 }
 
 function durableDraft(draft: ComposerDraft): ComposerDraft {
-  // One-shot UI flags, browser page evidence, and in-memory attachment bytes
-  // do not belong in the editor's restart snapshot.
   return {
     text: draft.text,
     attachments: draft.attachments.flatMap(file => {
@@ -42,14 +40,11 @@ function durableDraft(draft: ComposerDraft): ComposerDraft {
 }
 
 function mayPersist(ownerKey: string, sessionId: string): boolean {
-  // These temporary editors are owned by existing queue or creation recovery.
   return ownerKey.startsWith('owner:') &&
     !/^(?:queue-edit:|side-chat-pending:|remote-create-draft-)/.test(sessionId);
 }
 
 export function createComposerDraftPersistence(hasContent: (draft: ComposerDraft) => boolean) {
-  // Only compare snapshots written or read by this renderer. Each draft has
-  // its own key so saving one conversation cannot overwrite another window's.
   const persisted = new Map<string, string>();
   const storedDrafts = new Map<string, ComposerDraft>();
   let restoredStorage: Storage | undefined;
@@ -67,7 +62,6 @@ export function createComposerDraftPersistence(hasContent: (draft: ComposerDraft
       storedDrafts.set(key, draft);
       return draft;
     } catch {
-      // One malformed record cannot prevent other conversations loading.
     }
   }
 
@@ -105,7 +99,6 @@ export function createComposerDraftPersistence(hasContent: (draft: ComposerDraft
             || !key?.startsWith(PREFIX) || storage.getItem(key) !== event.newValue) return;
           const ownerKey = key.slice(PREFIX.length);
           beforeExternalChange(ownerKey);
-          // An editor flush may have written a real edit since the event arrived.
           if (storage.getItem(key) !== event.newValue) return;
           if (event.newValue === null) {
             storedDrafts.delete(key);
@@ -135,7 +128,6 @@ export function createComposerDraftPersistence(hasContent: (draft: ComposerDraft
         if (next === undefined) {
           const observed = persisted.get(key);
           persisted.delete(key);
-          // A different window may already have saved a newer version.
           const actual = storage.getItem(key);
           if (actual === observed || actual === null) {
             try {

@@ -134,7 +134,6 @@ export async function routeAgentBotInput(options: {
         offeredTurns: {},
       }), { mode: 0o600 });
     } catch {
-      // Preserve the routing error if resetting the corrupt discriminator fails.
     }
   };
   let sendCheckpointed = false;

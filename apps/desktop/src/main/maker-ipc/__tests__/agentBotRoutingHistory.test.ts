@@ -1,9 +1,3 @@
-/**
- * Unit tier. The production router must resume the same native conversation
- * and send only its new input and changes. The older isolated runner tests
- * cannot catch a sliding prompt or a restarted router accepting a duplicate.
- * Smallest inputs are A and an unrelated B with an unchanged activity A.
- */
 import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';

@@ -1,12 +1,10 @@
 import type { Schedule } from '@cindy/maker-scheduler';
 
-/** 图标与提示需要的绑定信息；远程镜像不保留 prompt 等执行配置。 */
 export type ScheduleBinding = Pick<
   Schedule,
   'id' | 'name' | 'status' | 'targetSessionId' | 'cronExpr' | 'manual' | 'intervalMs'
 > &
   Partial<Pick<Schedule, 'recurring' | 'persistentSession' | 'source' | 'prTrigger' | 'preRunHook' | 'webhookTrigger'>> & {
-    /** Only normalized PR identities from a peer which can report active follow-ups. */
     prFollowKeys?: readonly string[];
     expireAt?: number;
   };
@@ -18,7 +16,6 @@ function isScheduleSource(value: unknown): value is NonNullable<Schedule['source
 let lastInput: readonly ScheduleBinding[] | null = null;
 let lastMap: ReadonlyMap<string, ScheduleBinding[]> = new Map();
 
-/** 只依据当前绑定，不把历史运行记录当作仍然有效的绑定。 */
 export function buildBindingMap(
   schedules: readonly ScheduleBinding[] | null,
 ): ReadonlyMap<string, ScheduleBinding[]> {
@@ -40,7 +37,6 @@ export function __resetBindingMemoForTest(): void {
   lastMap = new Map();
 }
 
-/** maker:schedule:list 的既有 wire，校验并投影出当前绑定。 */
 export function parseScheduleBindings(raw: unknown): ScheduleBinding[] {
   if (!Array.isArray(raw)) throw new Error('Invalid remote schedule list');
   const result: ScheduleBinding[] = [];
@@ -69,9 +65,7 @@ export function parseScheduleBindings(raw: unknown): ScheduleBinding[] {
       manual: s.manual === true,
       recurring: s.recurring as boolean | undefined,
       intervalMs: s.intervalMs as number | undefined,
-      // 保留来源供归档确认区分用户与项目自动化；旧端省略或未知值留空（按不可删处理）。
       ...(isScheduleSource(s.source) ? { source: s.source } : {}),
-      // 保留运行模式；持续与手动绑定的自动任务都会恢复已归档的普通任务。
       ...(s.persistentSession === true ? { persistentSession: true } : {}),
       ...(Array.isArray(s.prFollowKeys) ? {
         prFollowKeys: s.prFollowKeys.slice(0, 16).filter(
