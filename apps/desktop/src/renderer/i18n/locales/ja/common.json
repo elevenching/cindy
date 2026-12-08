@@ -13258,6 +13258,8 @@
         "unverified": "所有者または納品が未確認です",
         "files": "保持すべきファイルまたは変更があります"
       },
+      "temporaryFiles": "一時ファイル",
+      "temporaryFilesRecycled": "一時ファイルを回収済み",
       "closeoutState": {
         "archived": "実行セッションをアーカイブ済み",
         "recycled": "作業ツリーとブランチを回収済み",

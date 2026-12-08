@@ -13258,6 +13258,8 @@
         "unverified": "歸屬或交付未核",
         "files": "有當留之件或改動"
       },
+      "temporaryFiles": "暫存之件",
+      "temporaryFilesRecycled": "暫存之件已收",
       "closeoutState": {
         "archived": "差事已藏",
         "recycled": "Worktree 與分支已收",

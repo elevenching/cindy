@@ -13441,6 +13441,8 @@
         "unverified": "Titularidad o entrega sin verificar",
         "files": "Hay archivos o cambios que conservar"
       },
+      "temporaryFiles": "Archivos temporales",
+      "temporaryFilesRecycled": "Archivos temporales eliminados",
       "closeoutState": {
         "archived": "Sesión archivada",
         "recycled": "Árbol de trabajo y rama recuperados",

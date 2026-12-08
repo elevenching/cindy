@@ -271,8 +271,8 @@ type ReceiptPorts = Pick<Ports, 'db' | 'assertCurrent' | 'notify' | 'pending' | 
   readInputReceipt?(sessionId: string, clientId: string): Promise<string | undefined>;
   scheduleDuplexReview?(id: string, revision: number): void;
   settleDuplexTargets?(parent: string, rootId: string, inputIds: readonly string[]): Promise<void>;
-  sendDuplexContinuation?(input: { parentSessionId: string; childSessionId: string; clientId: string; message: string; files?: AgentInputSerializedFile[] }): Promise<SendResult>;
-  sendStartupContinuation?(input: { parent: string; child: string; clientId: string; message: string }): Promise<boolean>;
+  sendDuplexContinuation?(input: { parentSessionId: string; childSessionId: string; rootId?: string; clientId: string; message: string; files?: AgentInputSerializedFile[] }): Promise<SendResult>;
+  sendStartupContinuation?(input: { parent: string; child: string; rootId?: string; clientId: string; message: string }): Promise<boolean>;
   readDuplexTerminal?(child: string, inputId: string): Promise<'completed' | 'failed' | undefined>;
   restoreDuplexGoals?(parent: string, source: string): Promise<{ rootId: string; inputIds: string[] } | undefined>;
   hasLiveCheckpoint?(sessionId: string, clientId: string, coordination: BotTaskCoordination): boolean;
@@ -1134,6 +1134,7 @@ export function createBuddyActivityService() {
         conclusion: row.completionDeliveredAt ? ctx.publication?.conclusion ?? ctx.publication?.text : undefined,
         delivery: row.completionDeliveredAt ? { clientId: resultClientId(row), finishedAt: ctx.finishedReportAt } : undefined,
         outputArtifacts: row.outputArtifactsJson,
+        evidence: ctx.evidence,
       };
     });
     return projects.reverse();
@@ -1183,6 +1184,7 @@ export function createBuddyActivityService() {
     });
     const sent = await ports.sendDuplexContinuation({
       parentSessionId: intent.senderSessionId, childSessionId: row.childSessionId!, clientId: intent.inputId,
+      ...(ctx.duplex && { rootId: ctx.duplex.rootId }),
       message: assignmentMessage(text, activityKey(row), ctx.kind),
       ...(files?.length && { files }),
     }).catch(() => fail('DELIVERY_UNCONFIRMED', 'Continuation delivery could not be confirmed.'));
@@ -1247,6 +1249,7 @@ export function createBuddyActivityService() {
       const reserved = await updateActivity(ports, row, { contextRefsJson: JSON.stringify(pending) }, false);
       const sent = await ports.sendStartupContinuation({
         parent: project.parent, child: row.childSessionId, clientId: intent.inputId,
+        ...(ctx.duplex && { rootId: ctx.duplex.rootId }),
         message: assignmentMessage(message, project.id, ctx.kind),
       });
       if (!sent) return false;

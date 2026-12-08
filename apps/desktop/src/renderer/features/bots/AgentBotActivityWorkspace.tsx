@@ -52,7 +52,7 @@ export function AgentBotCloseoutProgress({ item, working }: { item: AgentBotActi
   return <div role="status" className="px-2 py-1 text-12 text-[var(--text-secondary)]">
     {working ? t('bots.activity.closing') : t('bots.activity.closeoutPending')}
     {issues.length > 0 && <ul className="mt-1">
-      {issues.map(entry => <li className="break-words" key={entry.sessionId}>
+      {issues.map(entry => <li className="break-words" key={entry.sessionId + (entry.resource ?? '')}>
         {entry.title} · {t(`bots.activity.closeoutReason.${entry.reason ?? 'unverified'}`)}
       </li>)}
     </ul>}

@@ -13324,6 +13324,8 @@
         "unverified": "Ownership or delivery is unverified",
         "files": "Files or changes need to be preserved"
       },
+      "temporaryFiles": "Temporary files",
+      "temporaryFilesRecycled": "Temporary files recycled",
       "closeoutState": {
         "archived": "Execution archived",
         "recycled": "Worktree and branch recycled",

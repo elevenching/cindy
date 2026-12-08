@@ -50,6 +50,7 @@ export type AgentBotCloseoutReason = 'delivery' | 'busy' | 'recycle' | 'protecte
 export interface AgentBotCloseoutItem {
   sessionId: string;
   title: string;
+  resource?: 'temporary';
   state: 'archived' | 'recycled' | 'retained' | 'pending';
   reason?: AgentBotCloseoutReason;
 }

@@ -132,6 +132,7 @@ import { createNativeActivityTurnWaiters } from './agentBotNativeTurn.js';
 import { duplexRootArchivedAt, readAgentBotActivityInbox, writeAgentBotActivityArchive, writeAgentBotActivityCloseout } from './agentBotActivityInbox.js';
 import { isAgentBotActivityInputId, type AgentBotActivityArchiveResult, type AgentBotActivityQuery, type AgentBotCloseoutItem } from '../../shared/agentBotActivities.js';
 import { finishAgentBotActivity, keepCloseoutWorktree, verifyCloseoutRecycle } from './agentBotActivityCloseout.js';
+import { hasAgentBotTemporary, recycleAgentBotTemporary, withAgentBotTemporaryAssignment, type AgentBotTemporaryScope } from './agentBotActivityTemporary.js';
 import { listRecycleRecordsWithHistory, worktreeGeneration } from '../worktree/recycleJournal.js';
 import { controlWorktreeRecycle } from '../worktree/recycleControls.js';
 import { isReferenceWaitReason, recyclePolicy } from '../worktree/recyclePolicy.js';
@@ -388,7 +389,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { promises as fsp } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 import {
   toSessionDispatchOutcome, verifyPiResponsesCompletion, PI_CACHE_RECOVERY_EXPECTATION, AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT,
@@ -17216,6 +17217,21 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   };
 
   type BuddyOwner = ReturnType<typeof buddyActivityOwner>;
+  const agentBotTemporaryOwner = (owner: BuddyOwner) => {
+    owner.assertCurrent();
+    const registryRoot = ownerScopedUserDataPath('agent-bot-temporary');
+    const namespace = createHash('sha256').update(registryRoot).digest('hex');
+    return { root: path.join(os.tmpdir(), 'cindy-agent-bot-' + namespace), registryRoot, assertCurrent: owner.assertCurrent };
+  };
+  const prepareAgentBotAssignment = async (owner: BuddyOwner, scope: AgentBotTemporaryScope, clientId: string, message: string) => {
+    try {
+      return (await withAgentBotTemporaryAssignment(agentBotTemporaryOwner(owner), scope, clientId, message)).message;
+    } catch {
+      owner.assertCurrent();
+      log.warn('Agent Bot temporary assignment directory unavailable');
+      return message;
+    }
+  };
   const visibleDuplexGoals = async (owner: BuddyOwner, sessionId: string, rootId: string) => {
     const rows = await owner.db.select({
       id: messages.clientId, content: messages.content, agentMeta: messages.agentMeta, state: duplexState,
@@ -17274,12 +17290,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const goals = await visibleDuplexGoals(owner, parent, root.rootId);
       if (goals.some(goal => goal.id === source)) return { rootId: root.rootId, inputIds: goals.map(goal => goal.id) };
     },
-    sendStartupContinuation: async ({ parent, child, clientId, message }: {
-      parent: string; child: string; clientId: string; message: string;
+    sendStartupContinuation: async ({ parent, child, rootId, clientId, message }: {
+      parent: string; child: string; rootId?: string; clientId: string; message: string;
     }) => {
       const row = await getSessionRowSnapshot(child);
       owner.assertCurrent();
       if (!row?.workingDir || row.remoteHostId || row.agentDeviceId || isSessionSharedTaskActive(child)) return false;
+      if (rootId) message = await prepareAgentBotAssignment(owner, { parentSessionId: parent, rootId, sessionId: child }, clientId, message);
       const command = buildStartupContinueQueuedItem(row);
       const enqueued = inputCoordinator.enqueueStartupInterruptedContinuation(child, {
         ...command, clientId, text: message, persistedContent: message,
@@ -17292,8 +17309,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return (await readInputDeliveryReceipts(child, [clientId], { readOnly: true }))
         .some(receipt => receipt.state === 'pending' || receipt.state === 'accepted');
     },
-    sendDuplexContinuation: async ({ parentSessionId, childSessionId, clientId, message, files }: {
-      parentSessionId: string; childSessionId: string; clientId: string; message: string; files?: AgentInputQueuedMessage['files'];
+    sendDuplexContinuation: async ({ parentSessionId, childSessionId, rootId, clientId, message, files }: {
+      parentSessionId: string; childSessionId: string; rootId?: string; clientId: string; message: string; files?: AgentInputQueuedMessage['files'];
     }) => {
       const profile = await readLocalBuddy(owner, parentSessionId);
       const [child] = await owner.db.select({ remote: sessions.remoteHostId, device: sessions.agentDeviceId })
@@ -17305,7 +17322,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         return { ok: false as const, errorCode: 'PERMISSION_DENIED', message: 'The original local activity changed or is paused.' };
       }
       return sendToSessionInternal({
-        targetSessionId: childSessionId, dispatcherSessionId: parentSessionId, clientId, message, files,
+        targetSessionId: childSessionId, dispatcherSessionId: parentSessionId, clientId, files,
+        message: rootId ? await prepareAgentBotAssignment(owner, { parentSessionId, rootId, sessionId: childSessionId }, clientId, message) : message,
         forceQueue: true, resumeWithStoredPermissionMode: true, inheritTargetPlanMode: true,
         autoReviewUserText: { kind: 'delegated-continuation' }, reuseBuddyActivityExecution: true,
         assertDispatchCurrent: () => {
@@ -17638,6 +17656,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     bind: (sessionId: string) => Promise<void>,
     isolatedWorktree = false,
     files?: AgentInputQueuedMessage['files'],
+    rootId?: string,
   ) => {
     const dispatchPlan = resolveBuddyProjectDispatchPlan(dispatch, isolatedWorktree);
     const project = await resolveSessionProject({ callerSessionId: id,
@@ -17664,6 +17683,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return { ok: false as const, errorCode: 'WORKTREE_UNAVAILABLE', message: 'Could not resolve HEAD in the registered project.' };
     }
     const dispatchRoute = resolveBuddyDispatchSendParams(readEffectiveBotDispatchRoute(), { requireLocal: true });
+    const clientId = 'buddy-activity:dispatch:' + executionId;
+    const message = rootId ? await prepareAgentBotAssignment(owner, {
+      parentSessionId: id, rootId, sessionId: executionId,
+    }, clientId, request.message) : request.message;
+    assertCaller();
     return sendToSessionInternal({
       dispatcherSessionId: id, activitySessionId: executionId,
       ...(baseRef ? { useWorktree: true, baseRef } : {}),
@@ -17671,8 +17695,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       ...dispatchRoute,
       title: dispatch.title, projectDir: project.projectDir,
       workingDir: dispatch.working_dir ?? project.projectDir ?? undefined,
-      clientId: 'buddy-activity:dispatch:' + executionId,
-      message: request.message, files, autoReviewUserText: request.autoReviewUserText, forceQueue: true,
+      clientId, message, files, autoReviewUserText: request.autoReviewUserText, forceQueue: true,
       assertDispatchCurrent: assertCaller, beforeLocalTaskDispatch: bind,
     });
   };
@@ -17812,7 +17835,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             assertCaller();
             return dispatchBuddyProject(owner, route.rootSessionId, assertCaller, request, dispatch, executionId, bind,
               dispatch.kind === 'project',
-              await projectFiles(goals.filter(goal => inputIds.includes(goal.id))));
+              await projectFiles(goals.filter(goal => inputIds.includes(goal.id))), route.rootClientId);
           },
           dispatchWasAccepted: executionId => buddyDispatchWasAccepted(executionId, assertCaller),
         });
@@ -18645,6 +18668,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               message = CONTINUE_AFTER_APP_EXIT_PROMPT + '\n\n' + message;
             }
           }
+          message = await prepareAgentBotAssignment(owner, { parentSessionId: sessionId, rootId: batch.rootId, sessionId: lane.sessionId },
+            clientId, message);
+          await requireBatch();
           answer = await runNativeActivityTurn({ owner, parent: sessionId, lane: lane.sessionId,
             clientId, message, files, resumeStartupQueue: resume,
             provenance: request.autoReviewUserText, signal, assertCurrent: requireBatch });
@@ -20023,6 +20049,51 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           finalizedProjects.add(id);
           return { ...entry, state: 'archived' };
         };
+        const inspectTemporary = (executionId: string, title: string, lane: boolean) =>
+          withSessionRouteLock(executionId, async (): Promise<AgentBotCloseoutItem[]> => {
+            await assertCloseoutCurrent();
+            const scope = { parentSessionId: sessionId, rootId, sessionId: executionId };
+            const temporaryOwner = agentBotTemporaryOwner(owner);
+            if (!await hasAgentBotTemporary(temporaryOwner, scope)) return [];
+            const entry = { sessionId: executionId, resource: 'temporary' as const,
+              title: title + ' · ' + t('bots.activity.temporaryFiles') };
+            const [execution] = await owner.db.select({ status: sessions.status, remote: sessions.remoteHostId, device: sessions.agentDeviceId })
+              .from(sessions).where(eq(sessions.id, executionId)).limit(1);
+            if (!execution || execution.remote || execution.device || isSessionSharedTaskActive(executionId)) {
+              return [{ ...entry, state: 'retained', reason: 'protected' }];
+            }
+            const initiallyBusy = () => {
+              const live = maker.getSession(executionId);
+              return isSessionSharedTaskActive(executionId) || buddyActivityPending(executionId)
+                || Boolean(live && (live.isTurnRunning() || buddySessionHeld(live)))
+                || isSessionInTurn(executionId) || isSessionTurnPendingCompletion(executionId)
+                || inputCoordinator.getQueueControlSnapshot(executionId).steeringQueueClientIds.length > 0
+                || hasIdleReleaseQueuedWork(inputCoordinator, executionId) || sendToSessionLocks.has(executionId);
+            };
+            await inputCoordinator.ensureQueueRestored(executionId);
+            const live = maker.getSession(executionId);
+            if (execution.status !== (lane ? 'active' : 'archived') || !inputCoordinator.isQueueRestored(executionId)
+              || initiallyBusy() || await sessionTurnLeaseTracker.isTurnActive(executionId)
+              || (live && await buddySessionHasBackgroundWork(live))) return [{ ...entry, state: 'pending', reason: 'busy' }];
+            const receipts = projects.filter(project => project.sessionId === executionId || lane);
+            const publishedIds = receipts.flatMap(project => project.delivery ? [project.delivery.clientId] : []);
+            const published = await owner.db.select({ content: messages.content }).from(messages).where(and(
+              eq(messages.sessionId, sessionId), eq(messages.role, 'assistant'), isNull(messages.rewindAt),
+              original.session.clearedAt === null ? undefined : gt(messages.createdAt, original.session.clearedAt),
+              or(sql`json_extract(${duplexMetaJson}, '$.buddyParallel.rootId') = ${rootId}`,
+                publishedIds.length ? inArray(messages.clientId, publishedIds) : undefined),
+            )).limit(1025);
+            if (published.length > 1024) return [{ ...entry, state: 'retained', reason: 'unverified' }];
+            await assertCloseoutCurrent();
+            const results = await recycleAgentBotTemporary({ ...temporaryOwner, isBusy: initiallyBusy }, scope, [
+              ...published.map(row => row.content),
+              ...receipts.flatMap(project => [project.outputArtifacts, project.evidence ?? '', project.conclusion ?? '', project.view.workbenchUrl ?? '']),
+            ]);
+            if (!lane && results.length) finalizedProjects.add(executionId);
+            return [...new Set(results)].map(result => result === 'removed' ? { ...entry, state: 'recycled' }
+              : result === 'retained' ? { ...entry, state: 'retained', reason: 'files' }
+              : { ...entry, state: 'pending', reason: initiallyBusy() ? 'busy' : 'recycle' });
+          });
         if (!item.inputRevision) return 'changed';
         return finishAgentBotActivity({ updatedAt: item.updatedAt, inputRevision: item.inputRevision }, item.closeout, {
           persist: async receipt => {
@@ -20034,7 +20105,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           inspect: async () => {
             const latestByExecution = new Map(projects.map(project => [project.sessionId, project]));
             const results: AgentBotCloseoutItem[] = [];
-            for (const project of latestByExecution.values()) results.push(await inspectProject(project));
+            for (const project of latestByExecution.values()) {
+              const result = await inspectProject(project);
+              results.push(result);
+              if (result.state === 'pending' || result.reason === 'protected') continue;
+              results.push(...await inspectTemporary(project.sessionId, project.view.title, false));
+            }
+            if (item.sessionId) {
+              results.push(...await inspectTemporary(item.sessionId, item.title || t('bots.activity.title'), true));
+            }
             return results;
           },
           publish: async receipt => {
@@ -20044,7 +20123,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             const lines = receipt.items.map(entry => {
               const title = entry.title.replace(/[\[\]\r\n]/g, ' ').slice(0, 200);
               const link = buildDeepLink('session/' + encodeURIComponent(entry.sessionId) + '?device=local');
-              const state = t(`bots.activity.closeoutState.${entry.state}`);
+              const state = entry.resource === 'temporary' && entry.state === 'recycled'
+                ? t('bots.activity.temporaryFilesRecycled') : t(`bots.activity.closeoutState.${entry.state}`);
               const reason = entry.reason ? ' · ' + t(`bots.activity.closeoutReason.${entry.reason}`) : '';
               return '- [' + title + '](' + link + ') · ' + state + reason;
             });

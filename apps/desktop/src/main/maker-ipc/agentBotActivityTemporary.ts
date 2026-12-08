@@ -1,0 +1,195 @@
+import { createHash } from 'node:crypto';
+import type { BigIntStats } from 'node:fs';
+import { lstat, mkdir, readdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { basename, dirname, join } from 'node:path';
+
+export interface AgentBotTemporaryScope {
+  parentSessionId: string;
+  rootId: string;
+  sessionId: string;
+}
+
+interface TemporaryOwner {
+  root: string;
+  registryRoot: string;
+  assertCurrent(): void;
+  isBusy?(): boolean;
+}
+
+type Result = 'removed' | 'retained' | 'pending';
+const resourceId = /^[a-f0-9]{64}$/;
+const digest = (value: string) => createHash('sha256').update(value).digest('hex');
+
+export async function hasAgentBotTemporary(owner: TemporaryOwner, scope: AgentBotTemporaryScope) {
+  try {
+    return Boolean(await scopeDirectory(owner, scope, owner.root) || await scopeDirectory(owner, scope, owner.registryRoot));
+  } catch {
+    owner.assertCurrent();
+    return true;
+  }
+}
+
+async function readFileStats(path: string): Promise<BigIntStats | undefined> {
+  return lstat(path, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw error;
+    return undefined;
+  });
+}
+
+const identity = (value: BigIntStats) => [value.dev, value.ino, value.birthtimeNs].map(String).join(':');
+
+async function scopeDirectory(owner: TemporaryOwner, scope: AgentBotTemporaryScope, root: string, create = false) {
+  owner.assertCurrent();
+  const parent = await realpath(dirname(root));
+  const base = join(parent, basename(root));
+  const directory = join(base, digest(JSON.stringify([scope.parentSessionId, scope.rootId, scope.sessionId])));
+  for (const path of [base, directory]) {
+    if (create) {
+      owner.assertCurrent();
+      await mkdir(path, { mode: 0o700 }).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== 'EEXIST') throw error;
+      });
+    }
+    const current = await readFileStats(path);
+    if (!current) return undefined;
+    if (!current.isDirectory() || await realpath(path) !== path) throw new Error('Temporary directory identity changed');
+  }
+  return directory;
+}
+
+async function matches(path: string, expected: string) {
+  const current = await readFileStats(path);
+  return Boolean(current?.isDirectory() && identity(current) === expected && await realpath(path) === path);
+}
+
+async function readTemporaryIdentity(manifest: string): Promise<string | undefined> {
+  const record = await readFileStats(manifest);
+  if (!record?.isFile() || record.nlink !== 1n || record.size > 256n) return undefined;
+  try {
+    const data = JSON.parse(await readFile(manifest, 'utf8')) as { version?: number; identity?: unknown } | null;
+    if (data?.version === 1 && typeof data.identity === 'string' && /^\d+:\d+:-?\d+$/.test(data.identity)) return data.identity;
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+  }
+}
+
+/** Only the Host allocates destinations. An input ID with uncertain delivery
+ * reuses the same record, and a retired directory is never recreated for it. */
+export async function withAgentBotTemporaryAssignment(
+  owner: TemporaryOwner, scope: AgentBotTemporaryScope, inputId: string, message: string,
+) {
+  const directory = await scopeDirectory(owner, scope, owner.root, true);
+  const registry = await scopeDirectory(owner, scope, owner.registryRoot, true);
+  if (!directory || !registry) throw new Error('Temporary directory could not be verified');
+  const id = digest(inputId);
+  const path = join(directory, id);
+  const manifest = join(registry, id + '.json');
+  if (!await readFileStats(manifest)) {
+    owner.assertCurrent();
+    // A directory already present without a receipt is deliberately preserved.
+    await mkdir(path, { mode: 0o700 });
+    const current = await readFileStats(path);
+    if (!current?.isDirectory() || await realpath(path) !== path) throw new Error('Temporary directory identity changed');
+    owner.assertCurrent();
+    await writeFile(manifest, JSON.stringify({ version: 1, identity: identity(current) }), { flag: 'wx', mode: 0o600 });
+  }
+  const expected = await readTemporaryIdentity(manifest);
+  if (!expected || !await matches(path, expected)) {
+    throw new Error('The original temporary directory is unavailable');
+  }
+  owner.assertCurrent();
+  return {
+    path,
+    message: message + '\n\n[Activity temporary files]\n'
+      + 'Use this host-registered directory for disposable intermediate files: ' + path + '\n'
+      + 'Activity closeout may remove this directory. Store deliverables and verification evidence in their durable project or delivery location.',
+  };
+}
+
+async function canRemoveTree(path: string, expected: string, references: readonly string[], shownPath = path) {
+  if (!await matches(path, expected)) return false;
+  const related = references.map(text => {
+    try { return decodeURIComponent(text); } catch { return text; }
+  });
+  if (related.some(text => text.includes(shownPath))) return false;
+  const root = await lstat(path, { bigint: true });
+  let count = 0;
+  const dirs = [path];
+  while (dirs.length) {
+    for (const entry of await readdir(dirs.pop()!, { withFileTypes: true })) {
+      const file = join(entry.parentPath, entry.name);
+      const current = await readFileStats(file);
+      if (++count > 10_000 || !current || current.dev !== root.dev || entry.name === '.git') return false;
+      if (current.isDirectory() && await realpath(file) === file) dirs.push(file);
+      else if (!current.isFile() || current.nlink !== 1n) return false;
+      // Some delivery cards save only a basename. Preserve ambiguous matches.
+      if (related.some(text => text.includes(entry.name))) return false;
+    }
+  }
+  return true;
+}
+
+export async function recycleAgentBotTemporary(
+  owner: TemporaryOwner, scope: AgentBotTemporaryScope, references: readonly string[],
+): Promise<Result[]> {
+  let directory: string | undefined;
+  let registry: string | undefined;
+  try {
+    directory = await scopeDirectory(owner, scope, owner.root);
+    registry = await scopeDirectory(owner, scope, owner.registryRoot);
+  } catch {
+    owner.assertCurrent();
+    return ['retained'];
+  }
+  if (!registry) return directory ? ['retained'] : [];
+  if (!directory) return ['removed'];
+  const entries = new Set(await readdir(directory));
+  const results: Result[] = [];
+  for (const manifest of await readdir(registry)) {
+    const id = manifest.endsWith('.json') ? manifest.slice(0, -5) : '';
+    if (!resourceId.test(id)) continue;
+    const live = join(directory, id);
+    const retired = join(directory, id + '.recycling');
+    entries.delete(id);
+    entries.delete(id + '.recycling');
+    try {
+      owner.assertCurrent();
+      const expected = await readTemporaryIdentity(join(registry, manifest));
+      const present = await readFileStats(live);
+      const moved = await readFileStats(retired);
+      if (!expected || (present && moved)) {
+        results.push('retained');
+        continue;
+      }
+      if (present) {
+        if (!await canRemoveTree(live, expected, references)) {
+          results.push('retained');
+          continue;
+        }
+        owner.assertCurrent();
+        if (owner.isBusy?.()) { results.push('pending'); continue; }
+        await rename(live, retired);
+      }
+      if (present || moved) {
+        if (!await canRemoveTree(retired, expected, references, live)) {
+          if (!await readFileStats(live) && await matches(retired, expected) && !owner.isBusy?.()) {
+            owner.assertCurrent();
+            await rename(retired, live);
+          }
+          results.push('retained');
+          continue;
+        }
+        owner.assertCurrent();
+        if (owner.isBusy?.()) { results.push('pending'); continue; }
+        await rm(retired, { recursive: true });
+      }
+      // The durable allocation remains as a tombstone after removal.
+      results.push(await readFileStats(live) || await readFileStats(retired) ? 'pending' : 'removed');
+    } catch {
+      owner.assertCurrent();
+      results.push('pending');
+    }
+  }
+  if (entries.size) results.push('retained');
+  return results;
+}

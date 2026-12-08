@@ -13325,6 +13325,8 @@
         "unverified": "Zuordnung oder Lieferung ist ungeprüft",
         "files": "Dateien oder Änderungen müssen erhalten bleiben"
       },
+      "temporaryFiles": "Temporäre Dateien",
+      "temporaryFilesRecycled": "Temporäre Dateien entfernt",
       "closeoutState": {
         "archived": "Aufgabe archiviert",
         "recycled": "Worktree und Branch bereinigt",

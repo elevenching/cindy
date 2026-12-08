@@ -13338,6 +13338,8 @@
         "unverified": "Kepemilikan atau penyerahan belum terverifikasi",
         "files": "Berkas atau perubahan harus dipertahankan"
       },
+      "temporaryFiles": "Berkas sementara",
+      "temporaryFilesRecycled": "Berkas sementara dibersihkan",
       "closeoutState": {
         "archived": "Sesi diarsipkan",
         "recycled": "Pohon kerja dan cabang dibersihkan",

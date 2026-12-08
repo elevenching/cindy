@@ -943,7 +943,7 @@ it('preserves the project receipt and original activity when selectively continu
   await expect(restarted.decideStartupProject(deferred, false, ports, '')).resolves.toBe(true);
   await expect(restarted.decideStartupProject(picked, true, ports, 'Continue from prior work')).resolves.toBe(true);
   expect(sendStartupContinuation).toHaveBeenCalledExactlyOnceWith({
-    parent: 'lead', child: first.sessionId, clientId: expect.stringMatching(/^buddy-activity:continue:/),
+    parent: 'lead', child: first.sessionId, rootId: 'root', clientId: expect.stringMatching(/^buddy-activity:continue:/),
     message: expect.stringContaining(first.id),
   });
   const [{ clientId }] = sendStartupContinuation.mock.calls[0]!;

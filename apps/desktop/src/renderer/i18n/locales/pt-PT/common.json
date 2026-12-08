@@ -13441,6 +13441,8 @@
         "unverified": "Atribuição ou entrega por confirmar",
         "files": "Há ficheiros ou alterações a preservar"
       },
+      "temporaryFiles": "Ficheiros temporários",
+      "temporaryFilesRecycled": "Ficheiros temporários removidos",
       "closeoutState": {
         "archived": "Sessão arquivada",
         "recycled": "Árvore de trabalho e ramo limpos",

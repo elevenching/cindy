@@ -13258,6 +13258,8 @@
         "unverified": "소유권 또는 전달이 확인되지 않았습니다",
         "files": "보존해야 하는 파일 또는 변경 사항이 있습니다"
       },
+      "temporaryFiles": "임시 파일",
+      "temporaryFilesRecycled": "임시 파일 정리됨",
       "closeoutState": {
         "archived": "실행 세션 보관됨",
         "recycled": "작업 트리 및 브랜치 정리됨",

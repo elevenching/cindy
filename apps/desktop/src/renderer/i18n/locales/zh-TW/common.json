@@ -13258,6 +13258,8 @@
         "unverified": "尚未核實歸屬或交付狀態",
         "files": "有需要保留的檔案或變更"
       },
+      "temporaryFiles": "暫存檔案",
+      "temporaryFilesRecycled": "暫存檔案已回收",
       "closeoutState": {
         "archived": "執行工作階段已封存",
         "recycled": "Worktree 與分支已回收",
