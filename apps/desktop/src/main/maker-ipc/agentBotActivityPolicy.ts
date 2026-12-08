@@ -202,6 +202,61 @@ export function buildAgentBotActivityTurnEnvelope(input: {
   return sections.filter(Boolean).join('\n\n');
 }
 
+const ACTIVITY_CLOSEOUT_POLICY = [
+  'Unified Activity Closeout & Archive Protocol (follow strictly):',
+  '1. Inventory first: Call buddy_activity with action="inspect_closeout" to inspect every bound execution session (type, phase, archive status, delivery visibility, worktree cleanliness, branch merge status into sourceBranch, running/queued occupancy) and host-registered temporary directories.',
+  '2. Reclaim only clearly safe resources:',
+  '   - You may archive completed, idle, cleanly delivered execution sessions (including query sessions, or project sessions whose worktree is clean and already merged into sourceBranch) via buddy_activity action="archive_execution" (pass session_id/session_ids, or omit to process all eligible safe executions).',
+  '   - You may reclaim disposable host-registered temporary files via buddy_activity action="recycle_temporary" (optional session_id). Deliverables, delivery citations, and external/unregistered entries are automatically preserved.',
+  '3. High-risk safety boundary — NEVER force-delete, merge, push, or discard unmerged/dirty code on your own:',
+  '   - If any execution session is still running/queued/awaiting interaction, lacks verified delivery, has uncommitted worktree changes (dirty_files), or has unmerged local commits (unmerged_branch), DO NOT force removal or run git merge/push/reset, and DO NOT call commit_closeout.',
+  '   - Instead, stop and present the exact facts, file/branch details, and concrete choices to the owner (keep worktree and return to engineering session to wrap up, keep the dirty worktree while archiving the session via preserve_dirty_worktree=true after owner approval, or archive-only) and wait for the owner’s decision.',
+  '   - Only if the owner explicitly approves keeping the dirty/unmerged worktree and still archiving the execution session, call archive_execution with preserve_dirty_worktree=true.',
+  '   - If non-destructive follow-up/verification in an existing execution session is warranted or requested by the owner, use buddy_activity action="continue" first, wait for completion, and close out once verified.',
+  '4. Atomic closeout & archive commitment (anti-self-lock):',
+  '   - ONLY after all safe/approved resources are clean and zero blockers remain, call buddy_activity action="commit_closeout" with a concise summary (and retained_note if any protected/approved item was preserved).',
+  '   - Only after commit_closeout returns ok=true and staged=true, write your concise final closeout report for the owner. The host atomically archives this activity once your final report is persisted and confirmed visible in the main chat.',
+  '   - Use the owner’s language in the final report.',
+].join('\n');
+
+export function buildAgentBotActivityCloseoutEnvelope(input: {
+  trigger: 'button' | 'chat';
+  projects: readonly AgentBotBoundProjectSnapshot[];
+  previousCloseout?: unknown;
+  ownerText?: string;
+  part?: string;
+}): string {
+  const boundProjects = input.projects.map(project => ({
+    id: project.id,
+    kind: project.kind ?? 'project',
+    title: project.title,
+    ...(project.projectName !== undefined ? { projectName: project.projectName } : {}),
+    ...(project.projectPath !== undefined ? { projectPath: project.projectPath } : {}),
+    phase: project.phase,
+    sessionId: project.sessionId,
+    workbenchUrl: project.workbenchUrl,
+    revision: project.revision,
+  }));
+  const sections = [
+    INITIAL_ACTIVITY_HEADER,
+    ACTIVITY_CLOSEOUT_POLICY,
+    'Closeout trigger metadata: ' + JSON.stringify({
+      trigger: input.trigger,
+      boundProjects,
+      ...(input.previousCloseout ? { previousCloseout: input.previousCloseout } : {}),
+    }),
+  ];
+  if (input.part) {
+    sections.push('Closeout portion requested in this multi-target owner message: ' + input.part);
+  }
+  sections.push(
+    input.ownerText?.trim()
+      ? 'Owner closeout request:\n' + input.ownerText
+      : 'The owner clicked Finish Activity in the UI. Execute the Unified Activity Closeout & Archive Protocol now.',
+  );
+  return sections.join('\n\n');
+}
+
 export function selectNewDuplexProjectInputIds(input: {
   goals: readonly { id: string; state: string }[];
   sourceId: string;

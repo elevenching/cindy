@@ -29,6 +29,48 @@ export async function hasAgentBotTemporary(owner: TemporaryOwner, scope: AgentBo
   }
 }
 
+export interface AgentBotTemporaryInspection {
+  hasRegistered: boolean;
+  registeredCount: number;
+  hasUnregisteredEntries: boolean;
+  activeIds: string[];
+}
+
+export async function inspectAgentBotTemporary(
+  owner: TemporaryOwner,
+  scope: AgentBotTemporaryScope,
+): Promise<AgentBotTemporaryInspection> {
+  let directory: string | undefined;
+  let registry: string | undefined;
+  try {
+    directory = await scopeDirectory(owner, scope, owner.root);
+    registry = await scopeDirectory(owner, scope, owner.registryRoot);
+  } catch {
+    owner.assertCurrent();
+    return { hasRegistered: true, registeredCount: 0, hasUnregisteredEntries: true, activeIds: [] };
+  }
+  if (!registry) {
+    return { hasRegistered: false, registeredCount: 0, hasUnregisteredEntries: Boolean(directory), activeIds: [] };
+  }
+  const dirEntries = directory ? new Set(await readdir(directory)) : new Set<string>();
+  const activeIds: string[] = [];
+  for (const manifest of await readdir(registry)) {
+    const id = manifest.endsWith('.json') ? manifest.slice(0, -5) : '';
+    if (!resourceId.test(id)) continue;
+    dirEntries.delete(id);
+    dirEntries.delete(id + '.recycling');
+    if (directory && (await readFileStats(join(directory, id)) || await readFileStats(join(directory, id + '.recycling')))) {
+      activeIds.push(id);
+    }
+  }
+  return {
+    hasRegistered: activeIds.length > 0,
+    registeredCount: activeIds.length,
+    hasUnregisteredEntries: dirEntries.size > 0,
+    activeIds,
+  };
+}
+
 async function readFileStats(path: string): Promise<BigIntStats | undefined> {
   return lstat(path, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
     if (error.code !== 'ENOENT') throw error;
@@ -131,6 +173,7 @@ async function canRemoveTree(path: string, expected: string, references: readonl
 
 export async function recycleAgentBotTemporary(
   owner: TemporaryOwner, scope: AgentBotTemporaryScope, references: readonly string[],
+  options?: { excludeInputIds?: readonly string[] },
 ): Promise<Result[]> {
   let directory: string | undefined;
   let registry: string | undefined;
@@ -143,6 +186,7 @@ export async function recycleAgentBotTemporary(
   }
   if (!registry) return directory ? ['retained'] : [];
   if (!directory) return ['removed'];
+  const excluded = new Set((options?.excludeInputIds ?? []).map(digest));
   const entries = new Set(await readdir(directory));
   const results: Result[] = [];
   for (const manifest of await readdir(registry)) {
@@ -152,6 +196,7 @@ export async function recycleAgentBotTemporary(
     const retired = join(directory, id + '.recycling');
     entries.delete(id);
     entries.delete(id + '.recycling');
+    if (excluded.has(id)) continue;
     try {
       owner.assertCurrent();
       const expected = await readTemporaryIdentity(join(registry, manifest));

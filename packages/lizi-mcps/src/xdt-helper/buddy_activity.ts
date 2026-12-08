@@ -9,6 +9,8 @@ const message = z.string().trim().min(1).max(12_000);
 const workKey = z.string().regex(/^[a-zA-Z0-9_-]{1,80}$/);
 const filePath = z.string().trim().min(1).max(2048);
 
+const sessionId = z.string().trim().min(1).max(128);
+
 const commands = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('dispatch'), key: workKey, title: line.max(120),
     kind: z.enum(['query', 'project']), message, project_path: filePath.optional(),
@@ -20,6 +22,12 @@ const commands = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('report'), activity_id: id, expected_revision: revision,
     phase: z.enum(['working', 'verifying', 'retrying', 'failed', 'completed']), progress: line,
     workbench_url: z.string().max(1024).optional(), conclusion: message.optional(), evidence: z.string().trim().min(1).max(3000).optional() }),
+  z.strictObject({ action: z.literal('inspect_closeout') }),
+  z.strictObject({ action: z.literal('archive_execution'), session_id: sessionId.optional(),
+    session_ids: z.array(sessionId).min(1).max(64).optional(), preserve_dirty_worktree: z.boolean().optional() }),
+  z.strictObject({ action: z.literal('recycle_temporary'), session_id: sessionId.optional() }),
+  z.strictObject({ action: z.literal('commit_closeout'), summary: line.optional(),
+    retained_note: z.string().trim().min(1).max(1000).optional() }),
 ]);
 
 export type BuddyActivityCommand = z.infer<typeof commands>;
@@ -30,6 +38,9 @@ export type BuddyActivityCallback = (context: LiziMcpSessionContext, input: Budd
   dispatchReceipt?: 'accepted' | 'duplicate';
   activity?: unknown;
   activities?: unknown[];
+  closeout?: unknown;
+  staged?: boolean;
+  blockers?: unknown[];
 }>;
 
 export function registerBuddyActivityTool(
@@ -50,13 +61,14 @@ export function registerBuddyActivityTool(
       '结果核对与交付：普通伙伴派发的项目结果由伙伴核对证据后用 publish + activity_id + expected_revision + conclusion 交付；Agent Bot 活动派发的 query 与 project 结果均由活动单元统一汇总并回复。当前私聊的所属用户消息直接追问交付时，设 delivery=current_reply，宿主把每项 conclusion 并入同一条最终答复。正常完成答复，保留对其他问题的回答；只有任务结论时可用简短引导语。后台复核通知省略 delivery，走独立发布。',
       'activity.publicationReceipt.state=pending_reply 表示宿主已登记、结论尚未送达。最终答复持久保存后，用 read + activity_id 可查到 delivered 与对应的消息 clientId。',
       '获授权的伙伴可用 continue + activity_id + expected_revision + message 回原执行会话。派发后让用户继续对话，不等待执行会话完成。宿主发现原任务遗漏回报时，可先核对原任务或工作台的可定位证据，然后给 publish 补上 evidence。证据不足时仅补取证据或说明待办与接手人，不重跑业务。接收派发回执只表示已排入执行。',
+      'Agent Bot 活动收尾专属底座动作（仅限活动单元操作本活动资源）：先用 inspect_closeout 盘点关联执行会话、工作树及暂存目录；对明确可安全回收的执行会话调用 archive_execution（传 session_id/session_ids 或省略作用于全部可收执行会话），对活动自身或执行会话调用 recycle_temporary 清理可丢弃暂存（保留成品与外部目录）；全部干净无阻塞后调用 commit_closeout 登记「本轮收尾汇报送达主对话后原子归档本活动」再输出最终收尾汇报。遇执行运行中、工作树有未提交改动或分支未合入源分支等高风险项严禁擅自强删强合，也不要调 commit_closeout，停下向用户说明现状与原因等拍板；仅当用户明确批准保留原工作树继续归档时传 preserve_dirty_worktree=true。',
     ].join('\n'),
     inputShape: commands.options.reduce<Record<string, z.ZodType>>((shape, variant) => {
       for (const [name, schema] of Object.entries(variant.shape)) {
         if (name !== 'action' && !shape[name]) shape[name] = (schema as z.ZodType).optional();
       }
       return shape;
-    }, { action: z.enum(['dispatch', 'read', 'continue', 'publish', 'report']) }),
+    }, { action: z.enum(['dispatch', 'read', 'continue', 'publish', 'report', 'inspect_closeout', 'archive_execution', 'recycle_temporary', 'commit_closeout']) }),
     async handler(args) {
       const parsed = commands.safeParse(args);
       const result = parsed.success ? await execute(getContext(), parsed.data) : {

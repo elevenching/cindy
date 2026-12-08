@@ -29,10 +29,13 @@ export interface AgentBotContextTurnRef {
 
 export type ParallelBuddyState = 'accepted' | 'running' | 'completed' | 'failed' | 'interrupted';
 
+export type AgentBotTargetIntent = 'closeout' | 'archive_only';
+
 export interface AgentBotInputTarget {
   rootId: string;
   new?: { kind: 'question' | 'project'; goal: string };
   part?: string;
+  intent?: AgentBotTargetIntent;
   context?: AgentBotRouteContext;
   state: ParallelBuddyState;
   startupContinuationId?: string;

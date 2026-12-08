@@ -1,6 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import type { HostToolRun, LocalAgentRuntime } from '../local-agent/server.js';
-import type { AgentBotContextTurnRef, AgentBotInputTarget, AgentBotRouteContext, ParallelBuddyInput } from '../../shared/buddyParallelDm.js';
+import type { AgentBotContextTurnRef, AgentBotInputTarget, AgentBotRouteContext, AgentBotTargetIntent, ParallelBuddyInput } from '../../shared/buddyParallelDm.js';
 import type { AgentBotActivityArchiveResult } from '../../shared/agentBotActivities.js';
 
 import {
@@ -41,7 +41,7 @@ export interface AgentBotRoutingTurn extends AgentBotContextTurnRef {
   answerExcerpt?: string;
 }
 
-type RouteTarget = ({ activityId: string } | { new: NonNullable<AgentBotInputTarget['new']> }) & {
+type RouteTarget = ({ activityId: string; intent?: AgentBotTargetIntent } | { new: NonNullable<AgentBotInputTarget['new']> }) & {
   part?: string;
   context?: AgentBotRouteContext;
 };
@@ -49,7 +49,7 @@ type RouteTarget = ({ activityId: string } | { new: NonNullable<AgentBotInputTar
 export type Route =
   | { targets: RouteTarget[]; moveInputIds: string[] }
   | { kind: ActivityKind; goal: string }
-  | { kind: 'append'; activityId: string; moveInputIds: string[] };
+  | { kind: 'append'; activityId: string; intent?: AgentBotTargetIntent; moveInputIds: string[] };
 
 function readGoal(value: Record<string, unknown>): NonNullable<AgentBotInputTarget['new']> {
   if ((value.kind !== 'question' && value.kind !== 'project') ||
@@ -65,6 +65,12 @@ function readMoves(value: unknown): string[] {
     throw new Error('Invalid Agent Bot routing correction.');
   }
   return [...new Set(moves)];
+}
+
+function readIntent(value: unknown): AgentBotTargetIntent | undefined {
+  if (value === undefined) return undefined;
+  if (value === 'closeout' || value === 'archive_only') return value;
+  throw new Error('Invalid Agent Bot target intent.');
 }
 
 function readContext(value: unknown, ownActivity: string | undefined, index: {
@@ -121,7 +127,8 @@ export function readAgentBotRoute(text: string, candidates: readonly ActivitySum
       }
       const part = multiple ? (target.part as string).trim() : undefined;
       if (Object.hasOwn(target, 'new')) {
-        if (++newCount > 1 || Object.hasOwn(target, 'activityId') || !target.new || typeof target.new !== 'object') {
+        if (++newCount > 1 || Object.hasOwn(target, 'activityId') || Object.hasOwn(target, 'intent')
+          || !target.new || typeof target.new !== 'object') {
           throw new Error('Invalid new Agent Bot target.');
         }
         return { new: readGoal(target.new as Record<string, unknown>), part, context: readContext(target.context, undefined, index) };
@@ -131,7 +138,8 @@ export function readAgentBotRoute(text: string, candidates: readonly ActivitySum
         throw new Error('Agent Bot decision did not name a distinct available activity.');
       }
       ids.add(id);
-      return { activityId: id, part, context: readContext(target.context, id, index) };
+      const intent = readIntent(target.intent);
+      return { activityId: id, ...(intent && { intent }), part, context: readContext(target.context, id, index) };
     });
     const moveInputIds = readMoves(route.moveInputIds);
     if (moveInputIds.length && (targets.length !== 1 || !('activityId' in targets[0]!))) {
@@ -139,10 +147,14 @@ export function readAgentBotRoute(text: string, candidates: readonly ActivitySum
     }
     return { targets, moveInputIds };
   }
-  if (route.kind === 'question' || route.kind === 'project') return readGoal(route);
+  if (route.kind === 'question' || route.kind === 'project') {
+    if (Object.hasOwn(route, 'intent')) throw new Error('Invalid new Agent Bot target.');
+    return readGoal(route);
+  }
   if (route.kind === 'append' && typeof route.activityId === 'string' &&
       candidates.some(activity => activity.id === route.activityId)) {
-    return { kind: 'append', activityId: route.activityId, moveInputIds: readMoves(route.moveInputIds) };
+    const intent = readIntent(route.intent);
+    return { kind: 'append', activityId: route.activityId, ...(intent && { intent }), moveInputIds: readMoves(route.moveInputIds) };
   }
   throw new Error('Agent Bot decision did not name an available activity.');
 }
@@ -170,6 +182,7 @@ export interface AgentBotDuplexRun {
   goal: string;
   inputs: (Input & { part?: string })[];
   movedInputIds: string[];
+  closeoutIntent?: AgentBotTargetIntent;
   conclusion?: string;
   project?: { activityId: string; sessionId: string; inputIds: string[] };
   recordProject(project: NonNullable<AgentBotDuplexRun['project']>): void;
@@ -203,6 +216,13 @@ export interface AgentBotDuplexPorts {
   run(batch: AgentBotDuplexRun, signal: AbortSignal): Promise<string>;
   publish(rootId: string, inputs: Input[], text: string): Promise<boolean | void>;
   settle(input: Input, rootId: string, result: 'completed' | 'failed' | 'interrupted', delegated?: boolean): Promise<void>;
+  afterPublishSettle?(
+    rootId: string,
+    inputs: Input[],
+    result: 'completed' | 'failed' | 'interrupted',
+    delegated: boolean,
+    idle: () => boolean,
+  ): Promise<{ archived?: boolean } | void>;
   warn(error?: unknown): void;
 }
 
@@ -296,9 +316,11 @@ export function createAgentBotDuplex() {
 
   async function execute(chat: Chat, activity: Activity) {
     while (activity.inputs.length && !chat.controller.signal.aborted) {
-      // A split request needs its own public reply in each lane. Keep the
-      // ordinary merged-reply behavior on either side of that request.
-      const split = activity.inputs.findIndex(entry => entry.target?.part);
+      // A split or closeout/archive request runs as its own isolated batch.
+      const headIntent = activity.inputs[0]?.target?.intent;
+      const split = headIntent
+        ? 1
+        : activity.inputs.findIndex(entry => Boolean(entry.target?.part) || Boolean(entry.target?.intent));
       const batch = activity.inputs.slice(0, split === -1 ? undefined : Math.max(1, split));
       const { ports } = batch[batch.length - 1]!;
       const inputs = batch.map(({ input, target }) => target?.part ? { ...input, part: target.part } : input);
@@ -312,6 +334,7 @@ export function createAgentBotDuplex() {
         const text = await ports.run({
           rootId: activity.id, kind: activity.kind, goal: activity.goal, inputs,
           movedInputIds: batch.flatMap(entry => entry.movedInputIds ?? []),
+          ...(headIntent ? { closeoutIntent: headIntent } : {}),
           conclusion: activity.conclusion, project: activity.project,
           recordProject: project => { activity.project = project; },
           markToolStarted: () => {
@@ -347,6 +370,16 @@ export function createAgentBotDuplex() {
       const settled = new Set(inputs.map(input => input.clientId));
       activity.inputs = activity.inputs.filter(({ input }) => !settled.has(input.clientId));
       for (const { input, ports: source } of batch) await source.settle(input, activity.id, result, delegated).catch(source.warn);
+      if (ports.afterPublishSettle) {
+        const idle = () => !activity.inputs.length && !chat.routingCount && !chat.controller.signal.aborted;
+        const after = await ports.afterPublishSettle(activity.id, inputs, result, delegated, idle).catch(error => {
+          ports.warn(error);
+          return undefined;
+        });
+        if (after?.archived) {
+          chat.activities.delete(activity.id);
+        }
+      }
       activity.sealed = false;
     }
   }
@@ -423,11 +456,12 @@ export function createAgentBotDuplex() {
         const decision: Route = explicitRoot ? { kind: 'append', activityId: explicitRoot, moveInputIds: [] }
           : await ports.decide(input, summaries(candidates, quoted?.id), signal, quoted?.id);
         const routes: RouteTarget[] = 'targets' in decision ? decision.targets
-          : decision.kind === 'append' ? [{ activityId: decision.activityId }] : [{ new: decision }];
+          : decision.kind === 'append' ? [{ activityId: decision.activityId, ...(decision.intent && { intent: decision.intent }) }] : [{ new: decision }];
         moves = 'moveInputIds' in decision ? decision.moveInputIds : [];
         targets = routes.map(target => ({
           rootId: 'activityId' in target ? target.activityId : input.clientId,
           ...('new' in target && { new: target.new }),
+          ...('intent' in target && target.intent && { intent: target.intent }),
           part: target.part, context: target.context, state: 'running',
         }));
         if (routes.some(target => 'activityId' in target && !candidates.has(target.activityId))) {
@@ -450,7 +484,7 @@ export function createAgentBotDuplex() {
         if (moves.length) {
           for (const activity of chat.activities.values()) {
             if (activity === target || activity.sealed || activity.toolStarted || activity.project) continue;
-            const movable = activity.inputs.filter(entry => !entry.target?.part && moves.includes(entry.input.clientId));
+            const movable = activity.inputs.filter(entry => !entry.target?.part && !entry.target?.intent && moves.includes(entry.input.clientId));
             for (const entry of movable) {
               activity.inputs = activity.inputs.filter(value => value !== entry);
               activity.version++;
@@ -507,6 +541,60 @@ export function createAgentBotDuplex() {
         if (archive && result === 'ok') chat.activities.delete(rootId);
         if (!archive && result === 'ok') chat.restored = false;
         return result;
+      });
+    },
+    dispatchCloseout(
+      sessionId: string,
+      rootId: string,
+      prepare: () => Promise<
+        | { mode: 'done'; result: AgentBotActivityArchiveResult }
+        | { mode: 'agent'; goal?: string; start: (signal: AbortSignal) => Promise<{ archived: boolean }> }
+      >,
+    ): Promise<AgentBotActivityArchiveResult> {
+      const chat = chatFor(sessionId);
+      return admit(chat, async () => {
+        const existing = chat.activities.get(rootId);
+        if (chat.routingCount || existing?.running || existing?.inputs.length) return 'busy';
+        const prepared = await prepare();
+        if (prepared.mode === 'done') {
+          if (prepared.result === 'ok') chat.activities.delete(rootId);
+          return prepared.result;
+        }
+        const activity: Activity = existing ?? {
+          id: rootId,
+          kind: 'project',
+          goal: prepared.goal ?? rootId,
+          pendingInputs: [],
+          inputs: [],
+          running: false,
+          sealed: false,
+          version: 0,
+          toolStarted: false,
+        };
+        activity.running = true;
+        chat.running++;
+        chat.activities.set(rootId, activity);
+        let archived = false;
+        void prepared.start(chat.controller.signal).then(outcome => {
+          archived = outcome.archived;
+        }, () => {
+          archived = false;
+        }).finally(() => {
+          activity.running = false;
+          chat.running--;
+          if (chat.activities.get(rootId) === activity) {
+            if (archived && !activity.inputs.length) {
+              chat.activities.delete(rootId);
+            } else {
+              chat.activities.delete(rootId);
+              chat.activities.set(rootId, activity);
+            }
+          }
+          const idle = [...chat.activities.values()].filter(value => !value.running && !value.inputs.length);
+          for (const value of idle.slice(0, Math.max(0, idle.length - MAX_RECENT))) chat.activities.delete(value.id);
+          pump(chat);
+        });
+        return 'pending';
       });
     },
     abortAll() {

@@ -3,7 +3,8 @@ import type { Message } from '../renderer/lib/ccAgent.types';
 
 export function isAgentBotActivityInputId(clientId: string | null | undefined): boolean {
   return !!clientId && (clientId.startsWith('agent-bot-activity-input:') ||
-    clientId.startsWith('agent-bot-activity-review:'));
+    clientId.startsWith('agent-bot-activity-review:') ||
+    clientId.startsWith('agent-bot-activity-closeout:'));
 }
 
 export interface AgentBotActivityMessageCursor {
@@ -47,7 +48,7 @@ export type AgentBotActivityArchiveRequest = { sessionId: string; rootId: string
   { action: 'archive' | 'closeout'; updatedAt: number } | { action: 'restore' }
 );
 export type AgentBotActivityArchiveResult = 'ok' | 'busy' | 'changed' | 'pending';
-export type AgentBotCloseoutReason = 'delivery' | 'busy' | 'recycle' | 'protected' | 'unverified' | 'files';
+export type AgentBotCloseoutReason = 'delivery' | 'busy' | 'recycle' | 'protected' | 'unverified' | 'files' | 'unmerged';
 export interface AgentBotCloseoutItem {
   sessionId: string;
   title: string;
@@ -59,6 +60,7 @@ export interface AgentBotActivityCloseout {
   id: string;
   updatedAt: number;
   inputRevision: string;
+  mode?: 'fast' | 'agent';
   phase: 'working' | 'pending' | 'ready' | 'completed';
   items: AgentBotCloseoutItem[];
   failure?: 'inspection' | 'publication' | 'archiving' | 'changed' | 'busy';

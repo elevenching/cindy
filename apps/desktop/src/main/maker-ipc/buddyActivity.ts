@@ -528,6 +528,10 @@ export function createBuddyActivityService() {
   }
 
   async function run(caller: Caller, command: BuddyActivityCommand, ports: Ports) {
+    if (command.action === 'inspect_closeout' || command.action === 'archive_execution'
+      || command.action === 'recycle_temporary' || command.action === 'commit_closeout') {
+      return fail('PERMISSION_DENIED', 'An active Agent Bot closeout turn is required.');
+    }
     const db = ports.db;
     ports.assertCurrent();
     const owner = await getCanonical(db, caller.sessionId);
@@ -1308,6 +1312,7 @@ export function createBuddyActivityService() {
   async function appendDuplexGoals(
     target: { id: string; parentSessionId: string; childSessionId: string; rootId: string; inputIds: string[] },
     message: string, ports: ReceiptPorts, files?: AgentInputSerializedFile[],
+    options?: { forceContinue?: boolean },
   ) {
     return reconcileExclusive(target.id, async () => {
       let row = await readById(ports.db, target.id);
@@ -1325,10 +1330,10 @@ export function createBuddyActivityService() {
         ? await ports.restoreDuplexGoals?.(target.parentSessionId, ctx.parallelReplyToClientId) : undefined;
       const duplex = ctx.duplex ?? (restored && { ...restored, repairs: 0, delivery: 0 });
       if (!duplex || duplex.rootId !== target.rootId || ctx.continuation) return false;
-      if (ctx.duplex && target.inputIds.every(id => duplex.inputIds.includes(id))) return true;
-      const nextDelivery = ctx.phase === 'completed';
+      const nextDelivery = ctx.phase === 'completed' || (options?.forceContinue === true && ctx.phase === 'failed');
+      if (!options?.forceContinue && ctx.duplex && target.inputIds.every(id => duplex.inputIds.includes(id))) return true;
       const inputIds = nextDelivery
-        ? [...new Set(target.inputIds)]
+        ? [...new Set(target.inputIds.length ? target.inputIds : duplex.inputIds)]
         : [...new Set([...duplex.inputIds, ...target.inputIds])];
       return continueDuplex(row, {
         ...ctx,
