@@ -5172,8 +5172,9 @@ export const remoteSessionStore = {
       || (!isTurnContinuationBoundaryEvent(event) && isTerminalMakerErrorEvent(event))
     ) {
       let terminalPlanChanged = false;
+      const eventSource = readString(event, 'source');
       const acpPlan = readAcpPlanTerminal(event);
-      if (fullMessageWriteAllowed && (acpPlan || (type === 'done' && readString(event, 'source') === 'codex'))) {
+      if (fullMessageWriteAllowed && (acpPlan || (type === 'done' && eventSource === 'codex'))) {
         const data = isRecord(event.data) ? event.data : null;
         const rawTurn = isRecord(data?.raw) ? data.raw : null;
         const turnId = acpPlan?.turnId ?? readString(rawTurn, 'id');
@@ -5212,7 +5213,7 @@ export const remoteSessionStore = {
             );
           }
         }
-      } else if (fullMessageWriteAllowed && type !== 'done' && (eventSource === 'codex' || isAcpEvent)) {
+      } else if (fullMessageWriteAllowed && type !== 'done' && eventSource === 'codex') {
         const currentMessages = messages.get(sessionId) ?? [];
         const failed = markCodexPlanTurnFailed(currentMessages);
         terminalPlanChanged = failed.changed;
