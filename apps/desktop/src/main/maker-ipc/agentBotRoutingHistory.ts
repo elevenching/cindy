@@ -15,6 +15,9 @@ const routingInstruction = [
   'When the owner explicitly asks only to archive / store an existing candidate activity without cleaning up sessions, worktrees, or temporary files ("仅归档", "只归档", "archive only"), set "intent":"archive_only" on that target.',
   'Never set "intent" on a "new" target, and never set "intent" for ordinary discussion about closeout or follow-up work that does not ask to finish or archive the activity. In multi-target messages, apply "intent" only to the specific target(s) asked to close out or archive.',
   'Priority 1 — Explicit pointer: a requested supplement is delivered directly by the host. A quote identifies background. If the quote supplies context for independent work, open one new activity and select the quoted input or activity as background. Do not assign that work to the quoted activity. A detached quote is only background.',
+  'Status/progress queries vs. work instructions: When the owner asks what an activity or closeout is doing, why it is stuck, or checks its status, NEVER append to the inspected activity (do not use its activityId and do not set intent). Instead open a new "question" activity and list the inspected activity ID in context.activities (and relevant input IDs in context.inputs) so it can inspect status independently without interrupting the inspected activity or its closeout.',
+  'Closing activities in closingActivities (closeoutInProgress: true) are removed from candidates and cannot receive appended instructions. NEVER select an ID from closingActivities or ownerMessage.quotedActivityClosing as activityId; route inquiries about them to a "new" activity with their ID in context.activities as read-only background.',
+  'Only append to a candidate activityId when the owner explicitly gives new work, follow-up instructions, clarification, approval (such as retaining worktrees), or an explicit closeout/archive request for that activity.',
   'Archived activities are excluded from candidates and can never receive new instructions. When ownerMessage has quotedActivityArchived: true, never select its quotedActivityId as activityId; route to a "new" activity (or a matching active candidate) and include relevant quotedInputIds or quotedActivityId in context as read-only background.',
   'Priority 2 — Same work: append when the owner continues the same goal, including a shift from discussion to development, review, release or wrap-up. The activity itself decides when to use a new execution session.',
   'Open a new activity only for independent work or when the owner explicitly asks to separate it. Do not group independent goals by repository or feature name.',
@@ -63,6 +66,7 @@ export async function routeAgentBotInput(options: {
   scope: readonly unknown[];
   input: ParallelBuddyInput;
   quotedActivityId?: string;
+  quotedClosingActivityId?: string;
   quotedArchivedActivityId?: string;
   quotedInputIds?: string[];
   modelIdentity?: string;
@@ -70,6 +74,7 @@ export async function routeAgentBotInput(options: {
   turns?: readonly AgentBotRoutingTurn[];
   warnInvalidContext?: () => void;
   activities: readonly ActivitySummary[];
+  closingActivities?: readonly ActivitySummary[];
   signal: AbortSignal;
   assertCurrent(): Promise<void>;
   open(durable: { key: string; resume?: string }, host: HostToolRun): Promise<LocalAgentRuntime>;
@@ -86,8 +91,16 @@ export async function routeAgentBotInput(options: {
     }
   }
   nativeKey = state.nativeKey ?? key;
+  const candidateIds = new Set(options.activities.map(activity => activity.id));
+  const closingActivities = options.closingActivities ?? [];
+  const backgroundRootIds = new Set([
+    ...candidateIds,
+    ...closingActivities.map(activity => activity.id),
+    ...(options.quotedClosingActivityId ? [options.quotedClosingActivityId] : []),
+    ...(options.quotedArchivedActivityId ? [options.quotedArchivedActivityId] : []),
+  ]);
   const parse = (output: string) => readAgentBotRoute(output, options.activities, {
-    turns: options.turns ?? [], inputId: options.input.clientId, warn: options.warnInvalidContext,
+    turns: options.turns ?? [], inputId: options.input.clientId, backgroundActivityIds: backgroundRootIds, warn: options.warnInvalidContext,
   });
   await options.assertCurrent();
   let resetCorruptSettled = false;
@@ -101,9 +114,6 @@ export async function routeAgentBotInput(options: {
   if (state.pending === options.input.clientId) {
     throw new Error('The prior Agent Bot routing input has an unconfirmed result.');
   }
-  const candidateIds = new Set(options.activities.map(activity => activity.id));
-  const backgroundRootIds = new Set(candidateIds);
-  if (options.quotedArchivedActivityId) backgroundRootIds.add(options.quotedArchivedActivityId);
   const index = (options.turns ?? []).filter(turn => backgroundRootIds.has(turn.rootId) && turn.inputId !== options.input.clientId);
   const indexedTurns = index.map(({ rootId, inputId, ownerText, answerExcerpt }) => ({
     rootId, inputId, ownerText, answerExcerpt,
@@ -144,10 +154,12 @@ export async function routeAgentBotInput(options: {
     const removedTurns = resume ? Object.keys(state.offeredTurns ?? {}).filter(id => !Object.hasOwn(offeredTurns, id))
       .map(id => JSON.parse(id) as [string, string]) : [];
     const payload = JSON.stringify({ updated, removed,
+      ...(closingActivities.length > 0 && { closingActivities }),
       ...(options.turns && { turnUpdates, removedTurns }),
       ownerMessage: { ...options.input, ...(options.input.replyToClientId && {
-        quotedActivityId: options.quotedActivityId ?? options.quotedArchivedActivityId,
+        quotedActivityId: options.quotedActivityId ?? options.quotedClosingActivityId ?? options.quotedArchivedActivityId,
         ...(options.quotedArchivedActivityId ? { quotedActivityArchived: true } : {}),
+        ...(options.quotedClosingActivityId ? { quotedActivityClosing: true } : {}),
         quotedInputIds: options.quotedInputIds,
       }) },
       explicitReplyActivity: options.quotedActivityId, ...(state.pending && { priorInputOutcomeUnknown: state.pending }),

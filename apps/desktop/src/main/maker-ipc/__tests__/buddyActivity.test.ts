@@ -14,6 +14,8 @@ import { readAgentBotRoute } from '../agentBotDuplex.js';
 import { finalizeAgentBotArchiveOnly, readAgentBotActivityInbox, writeAgentBotActivityArchive, writeAgentBotActivityCloseout } from '../agentBotActivityInbox.js';
 import { readAgentBotActivityTranscript } from '../agentBotActivityTranscript.js';
 import { AgentBotCloseoutBlocked, finishAgentBotActivity, hasExternalCloseoutSend } from '../agentBotActivityCloseout.js';
+import { createAgentBotCloseoutRuntime, type CloseoutExecution } from '../agentBotCloseoutRuntime.js';
+import type { AgentBotActivityCloseout } from '../../../shared/agentBotActivities.js';
 import { withSendToSessionLock } from '../sendToSessionLock.js';
 import { agentBotActivityRouteKey } from '../../../shared/botDmThread.js';
 import { BUDDY_ACTIVITY_CHECKPOINT_PREFIX } from '../../../shared/buddyActivity.js';
@@ -1526,4 +1528,181 @@ it('archives a derived root independently and reads its unsolicited posts only w
     .toMatchObject([{ rootId: branch, canSupplement: true }]);
   sqlite.prepare("UPDATE messages SET rewind_at = 13 WHERE id = 'user'").run();
   expect((await read()).rows).toEqual([]);
+});
+
+it('loads read-only source activity snapshots in readAgentBotBackground for same-chat activities and rejects foreign IDs', async () => {
+  const put = sqlite.prepare(`INSERT INTO messages (id, session_id, client_id, role, content, agent_meta, created_at)
+    VALUES (?, ?, ?, 'user', ?, ?, ?)`);
+  const meta = (rootId: string) => JSON.stringify({ buddyParallel: { rootId, state: 'completed', surface: 'agent-duplex' } });
+  put.run('local-row', 'lead', 'local-root', JSON.stringify({ text: 'Run closeout' }), meta('local-root'), 10);
+  put.run('foreign-row', 'other-chat', 'foreign-root', JSON.stringify({ text: 'Foreign chat' }), meta('foreign-root'), 10);
+  sqlite.exec(`INSERT INTO sessions(id,source,status,title) VALUES ('lane-local','bot','active','Local lane');
+    INSERT INTO bot_session_links(session_id,bot_id,role,route_key) VALUES ('lane-local','bot','thread','agent-bot-activity:lead:local-root');`);
+  const ledger = { db, assertCurrent: () => {} };
+  const target = {
+    rootId: 'query-root',
+    state: 'running' as const,
+    new: { kind: 'question' as const, goal: 'Inspect local-root closeout' },
+    context: { activities: ['local-root', 'foreign-root'], inputs: [], turns: [] },
+  };
+  const sourceSnapshots = new Map([[
+    'local-root',
+    {
+      title: 'Run closeout',
+      state: 'running' as const,
+      archived: false,
+      closeoutInProgress: true,
+      closeout: { phase: 'working' as const, mode: 'agent' as const },
+    },
+  ]]);
+  const background = await readAgentBotBackground(ledger, {
+    sessionId: 'lead',
+    botId: 'bot',
+    clearedAt: null,
+    target,
+    sourceSnapshots,
+  });
+  expect(background?.sources).toEqual([{
+    rootId: 'local-root',
+    sessionId: 'lane-local',
+    title: 'Run closeout',
+    state: 'running',
+    archived: false,
+    closeoutInProgress: true,
+    closeout: { phase: 'working', mode: 'agent' },
+  }]);
+});
+
+it('completes closeout lifecycle for a non-project execution session without triggering checkpoint wakeup while archived', async () => {
+  const f = fixture();
+  const put = sqlite.prepare(`INSERT INTO messages (id, session_id, client_id, role, content, agent_meta, created_at)
+    VALUES (?, 'lead', ?, ?, ?, ?, ?)`);
+  const binding = { rootId: 'nonproj-root', state: 'completed', surface: 'agent-duplex' };
+  put.run('root', 'nonproj-root', 'user', JSON.stringify({ text: 'Inspect local notes without project' }),
+    JSON.stringify({ buddyParallel: binding }), 10);
+  const dispatch = mustRead(await f.service.run({
+    sessionId: 'lead',
+    requestId: 'nonproj-root',
+    parallelReplyToClientId: 'nonproj-root',
+    duplex: { rootId: 'nonproj-root', inputIds: ['nonproj-root'], laneSessionId: 'lane-nonproj-root' },
+  }, {
+    action: 'dispatch',
+    key: 'nonproj-1',
+    title: 'Inspect local notes',
+    message: 'Check notes outside registered projects',
+  }, f.ports)) as ReturnType<typeof mustRead> & { title: string; projectPath?: string; workbenchUrl?: string | null };
+  expect(dispatch.projectPath).toBeUndefined();
+  expect(dispatch.workbenchUrl).toBeNull();
+  const completed = mustRead(await f.service.run({
+    sessionId: dispatch.sessionId,
+    inputId: 'buddy-activity:dispatch:' + dispatch.id,
+  }, {
+    action: 'report',
+    activity_id: dispatch.id,
+    expected_revision: dispatch.revision,
+    phase: 'completed',
+    progress: 'Done',
+    conclusion: 'Inspected local notes',
+    evidence: 'Read local scratch file',
+  }, f.ports));
+  await f.service.onTerminal({
+    sessionId: dispatch.sessionId,
+    inputId: 'buddy-activity:dispatch:' + dispatch.id,
+    senderSessionId: 'lead',
+    outcome: 'completed',
+    blocked: () => false,
+  }, f.ports);
+  await reviewResult(f.service, f, 'nonproj-root', dispatch.id, completed.revision, 'Verified non-project inspection', f.ports);
+  const projects = await f.service.listDuplexProjects('lead', f.ports, { rootId: 'nonproj-root', exhaustive: true });
+  expect(projects).toHaveLength(1);
+  expect(projects[0]?.view.projectPath).toBeUndefined();
+  expect(projects[0]?.view.workbenchUrl).toBeNull();
+  expect(projects[0]?.delivery?.clientId).toBeTruthy();
+
+  put.run('delivery-msg', projects[0]!.delivery!.clientId, 'assistant', JSON.stringify('Verified non-project inspection'),
+    JSON.stringify({ turnCompleted: true, buddyParallel: { ...binding, inputIds: ['nonproj-root'] } }), 20);
+  const owner = { client: { drizzle: db } as unknown as DbClient, assertCurrent() {} };
+  const [inbox] = await readAgentBotActivityInbox(db, { sessionId: 'lead', rootId: 'nonproj-root' },
+    { botId: 'bot', clearedAt: null }, [], () => false);
+  const execution: CloseoutExecution = {
+    sessionId: dispatch.sessionId,
+    title: dispatch.title,
+    activities: [{
+      id: dispatch.id,
+      kind: 'project',
+      phase: 'completed',
+      revision: completed.revision,
+      deliveryId: projects[0]!.delivery!.clientId,
+      deliveryVisible: true,
+    }],
+    status: 'active',
+    busy: false,
+    protected: false,
+    worktree: { status: 'none' },
+    result: { sessionId: dispatch.sessionId, title: dispatch.title, state: 'pending', reason: 'recycle' },
+  };
+  const receipts: AgentBotActivityCloseout[] = [];
+  const runtime = createAgentBotCloseoutRuntime({
+    receipt: { id: 'nonproj-closeout', updatedAt: inbox!.updatedAt, inputRevision: inbox!.inputRevision!, mode: 'agent', phase: 'working', items: [] },
+    allowRetain: false,
+    list: async () => ({ executions: [execution], temporary: [] }),
+    archive: async () => {
+      execution.status = 'archived';
+      execution.result = { sessionId: dispatch.sessionId, title: dispatch.title, state: 'archived' };
+      return execution.result;
+    },
+    recycle: async () => [],
+    persist: async value => { receipts.push(value); },
+  });
+  expect(await runtime.invoke({ action: 'inspect_closeout' }, () => {})).toMatchObject({ ok: true });
+  expect(await runtime.invoke({ action: 'archive_execution' }, () => {})).toMatchObject({ ok: true });
+  expect(await runtime.invoke({ action: 'commit_closeout', summary: 'Non-project closeout done' }, () => {}))
+    .toEqual({ ok: true, staged: true });
+  expect(await runtime.canFinalize()).toBe(true);
+  const replyId = 'agent-bot-closeout:nonproj';
+  put.run('closeout-msg', replyId, 'assistant', JSON.stringify('Non-project closeout done'),
+    JSON.stringify({ turnCompleted: true, buddyParallel: { ...binding, messageKind: 'closeout', inputIds: ['nonproj-root'] } }), 30);
+  expect(await writeAgentBotActivityCloseout(owner, 'lead', 'nonproj-root',
+    { ...runtime.receipt(), phase: 'completed' },
+    { clearedAt: null, botId: 'bot', inputRevision: inbox!.inputRevision!, replyId, beforeWrite() {} })).toBe(true);
+
+  put.run('late-root', 'late-root', 'user', JSON.stringify({ text: 'Late checkpoint case' }),
+    JSON.stringify({ buddyParallel: { rootId: 'late-root', state: 'completed', surface: 'agent-duplex' } }), 35);
+  const late = mustRead(await f.service.run({
+    sessionId: 'lead',
+    requestId: 'late-root',
+    parallelReplyToClientId: 'late-root',
+    duplex: { rootId: 'late-root', inputIds: ['late-root'], laneSessionId: 'lane-late-root' },
+  }, {
+    action: 'dispatch',
+    key: 'late-1',
+    title: 'Late execution',
+    message: 'Check late wakeup guard',
+  }, f.ports));
+  const lateDone = mustRead(await f.service.run({
+    sessionId: late.sessionId,
+    inputId: 'buddy-activity:dispatch:' + late.id,
+  }, {
+    action: 'report',
+    activity_id: late.id,
+    expected_revision: late.revision,
+    phase: 'completed',
+    progress: 'Done',
+    conclusion: 'Late result',
+    evidence: 'Late evidence',
+  }, f.ports));
+  await f.service.onTerminal({
+    sessionId: late.sessionId,
+    inputId: 'buddy-activity:dispatch:' + late.id,
+    senderSessionId: 'lead',
+    outcome: 'completed',
+    blocked: () => false,
+  }, f.ports);
+  expect(await writeAgentBotActivityArchive(owner, 'lead', 'late-root', 40)).toBe(true);
+  expect(await readBuddyActivityCheckpoint(db, 'lane-late-root',
+    BUDDY_ACTIVITY_CHECKPOINT_PREFIX + late.id + ':' + lateDone.revision,
+    checkpointFor(f, late.id, lateDone.revision).coordination)).toBe('recipient-changed');
+  expect(await writeAgentBotActivityArchive(owner, 'lead', 'nonproj-root', null)).toBe(true);
+  expect((await readAgentBotActivityInbox(db, { sessionId: 'lead', rootId: 'nonproj-root' },
+    { botId: 'bot', clearedAt: null }, [], () => false))[0]?.canSupplement).toBe(true);
 });

@@ -9,7 +9,7 @@ import type { DbClient } from '../localDb/client/DbClient.js';
 import { drizzleForWrite } from '../localDb/client/drizzleProxy.js';
 import { botSessionLinks, messages, sessions } from '../localDb/schema.js';
 import { readAgentBotInputBody } from './agentBotAttachments.js';
-import type { AgentBotBackground } from './agentBotActivityPolicy.js';
+import type { AgentBotBackground, AgentBotBackgroundSource } from './agentBotActivityPolicy.js';
 import type { AgentBotRoutingTurn } from './agentBotDuplex.js';
 import { extractPlainText } from './agentHandoff.js';
 
@@ -140,10 +140,12 @@ export async function readAgentBotBackground(owner: Ledger, input: {
   clearedAt: number | null;
   target?: AgentBotInputTarget;
   quote?: AgentBotBackground['quote'];
+  sourceSnapshots?: ReadonlyMap<string, Omit<AgentBotBackgroundSource, 'rootId' | 'sessionId'>>;
 }): Promise<AgentBotBackground | undefined> {
   const { sessionId, target, quote } = input;
   const selected = target?.context?.turns ?? [];
-  if (!target?.new && !selected.length && !quote) return;
+  const requestedActivities = target?.context?.activities ?? [];
+  if (!target?.new && !selected.length && !requestedActivities.length && !quote) return;
   const ids = [...new Set(selected.flatMap(turn => turn.answerId ? [turn.inputId, turn.answerId] : [turn.inputId]))];
   const rows = new Map<string, { role: string; content: string; meta: unknown; createdAt: number }>();
   for (let i = 0; i < ids.length; i += 400) {
@@ -165,7 +167,18 @@ export async function readAgentBotBackground(owner: Ledger, input: {
       attachments: readAgentBotInputBody(source.content).duplexAttachments?.map(({ id, name, url }) => ({ id, name, url })),
       ...(final && { answerId: ref.answerId, answer: extractPlainText(final.content), answerCreatedAt: final.createdAt }) }];
   });
-  const rootIds = [...new Set(turns.map(turn => turn.rootId))];
+  const turnRootIds = new Set(turns.map(turn => turn.rootId));
+  const validRequested: string[] = [];
+  for (const rootId of requestedActivities) {
+    if (turnRootIds.has(rootId)) {
+      validRequested.push(rootId);
+      continue;
+    }
+    const existing = await readAgentBotActivityRoot(owner.db, sessionId, rootId);
+    owner.assertCurrent();
+    if (existing) validRequested.push(rootId);
+  }
+  const rootIds = [...new Set([...validRequested, ...turns.map(turn => turn.rootId)])];
   const lanes = new Map<string, string>();
   for (let i = 0; i < rootIds.length; i += 400) {
     const links = await owner.db.select({ id: botSessionLinks.sessionId, route: botSessionLinks.routeKey })
@@ -179,5 +192,9 @@ export async function readAgentBotBackground(owner: Ledger, input: {
     }
   }
   return { sessionId, goal: target?.new?.goal, quote, turns,
-    sources: rootIds.map(rootId => ({ rootId, sessionId: lanes.get(rootId) })) };
+    sources: rootIds.map(rootId => ({
+      rootId,
+      sessionId: lanes.get(rootId),
+      ...input.sourceSnapshots?.get(rootId),
+    })) };
 }

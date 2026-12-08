@@ -85,10 +85,42 @@ export interface AgentBotBackgroundTurn {
   attachments?: readonly { id?: string; name: string; url?: string }[];
 }
 
+export interface AgentBotBackgroundSource {
+  rootId: string;
+  sessionId?: string;
+  title?: string;
+  state?: 'waiting' | 'running' | 'completed' | 'failed';
+  archived?: boolean;
+  closeoutInProgress?: boolean;
+  closeout?: {
+    phase: 'working' | 'pending' | 'ready' | 'completed';
+    mode?: 'fast' | 'agent';
+    failure?: 'inspection' | 'publication' | 'archiving' | 'changed' | 'busy';
+    summary?: string;
+    retainedNote?: string;
+    items?: readonly {
+      sessionId: string;
+      title: string;
+      resource?: 'temporary';
+      state: 'archived' | 'recycled' | 'retained' | 'pending';
+      reason?: string;
+    }[];
+  };
+  executions?: readonly {
+    id: string;
+    title: string;
+    phase: BuddyActivityPhase;
+    progress?: string | null;
+    sessionId: string | null;
+    projectName?: string | null;
+    workbenchUrl?: string | null;
+  }[];
+}
+
 export interface AgentBotBackground {
   sessionId: string;
   goal?: string;
-  sources: readonly { rootId: string; sessionId?: string }[];
+  sources: readonly AgentBotBackgroundSource[];
   turns: readonly AgentBotBackgroundTurn[];
   quote?: { id: string; text: string; createdAt?: number };
 }
@@ -102,6 +134,8 @@ function renderBackground(background: AgentBotBackground): string {
     'Main chat session ID: ' + background.sessionId,
     background.goal && 'Activity goal: ' + background.goal,
     'If more background is needed, get_chat_history with session_ids and a narrow from/to window, then match clientId.',
+    background.sources.length > 0
+      && 'Source activity snapshots are read-only context. To inspect live details of a source activity or its execution sessions, use read-only tools (such as get_task_digest, get_chat_history, list_session_queue) without sending instructions to it.',
   ].filter(Boolean);
   const sourceByRoot = new Map(background.sources.map(source => [source.rootId, source]));
   const seen = new Set<string>();
@@ -119,6 +153,23 @@ function renderBackground(background: AgentBotBackground): string {
     if (turn.answerId) ids.push(messageId(turn.answerId, turn.answerCreatedAt));
     return { text: heading + renderTurn(turn), pointer: heading + pointer(ids.join(', ')), createdAt: turn.createdAt };
   });
+  for (const source of background.sources) {
+    if (seen.has(source.rootId)) continue;
+    seen.add(source.rootId);
+    const snapshot = 'Source activity: ' + JSON.stringify(source);
+    const compact = 'Source activity: ' + JSON.stringify({
+      rootId: source.rootId,
+      sessionId: source.sessionId,
+      state: source.state,
+      archived: source.archived,
+      closeoutInProgress: source.closeoutInProgress,
+    });
+    entries.push({
+      text: snapshot,
+      pointer: compact.length < snapshot.length ? compact : snapshot,
+      createdAt: undefined,
+    });
+  }
   if (background.quote) entries.push({
     text: 'Quoted background: ' + JSON.stringify({ id: background.quote.id, text: background.quote.text }),
     pointer: pointer(messageId(background.quote.id, background.quote.createdAt)), createdAt: background.quote.createdAt,

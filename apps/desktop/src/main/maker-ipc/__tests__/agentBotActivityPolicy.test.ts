@@ -136,4 +136,48 @@ describe('agentBotActivityPolicy', () => {
     expect(classifyActivityLanePublish({ ...waiting, hasUnreviewedExecution: false, hasDelegatedInputs: false }))
       .toEqual({ shouldPublish: true, messageKind: 'delivery', keepDelegated: false });
   });
+
+  it('renders read-only source activity snapshots even when no prior turn is attached', () => {
+    const envelope = buildAgentBotActivityTurnEnvelope({
+      isInitialTurn: true,
+      explicitPointer: null,
+      projects: [],
+      background: {
+        sessionId: 'lead',
+        goal: 'Inspect closing activity status',
+        sources: [{
+          rootId: 'closing-root',
+          sessionId: 'lane-closing',
+          title: 'Multi-agent dispatcher',
+          state: 'running',
+          archived: false,
+          closeoutInProgress: true,
+          closeout: {
+            phase: 'pending',
+            mode: 'agent',
+            failure: 'changed',
+            items: [{ sessionId: 'exec-1', title: 'Research task', state: 'pending', reason: 'busy' }],
+          },
+          executions: [{
+            id: 'exec-act-1',
+            title: 'Research task',
+            phase: 'retrying',
+            progress: 'Inspecting log',
+            sessionId: 'exec-1',
+            projectName: 'cindy',
+            workbenchUrl: null,
+          }],
+        }],
+        turns: [],
+      },
+      ownerText: '查一下，这个收尾到底在收什么？',
+    });
+    expect(envelope).toContain('Source activity snapshots are read-only context.');
+    expect(envelope).toContain('get_task_digest, get_chat_history, list_session_queue');
+    expect(envelope).toContain('Source activity: ');
+    expect(envelope).toContain('"rootId":"closing-root"');
+    expect(envelope).toContain('"closeoutInProgress":true');
+    expect(envelope).toContain('"failure":"changed"');
+    expect(envelope).toContain('"phase":"retrying"');
+  });
 });

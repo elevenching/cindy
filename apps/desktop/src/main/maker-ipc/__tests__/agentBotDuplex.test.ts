@@ -689,3 +689,226 @@ it('forwards persisted round-robin posts in order and resumes the remainder with
   })).toEqual(posts);
   expect(unexpected).not.toHaveBeenCalled();
 });
+
+describe('closeout candidate isolation and concurrent status queries', () => {
+  it('excludes a chat-initiated closing activity from appendable candidates and isolates status inquiries', async () => {
+    const h = harness(new Map());
+    h.port.restoreActivities = async () => [{ id: 'activity-a', goal: 'Fix delivery pipeline' }];
+    h.port.resolveTarget = async () => ({ goal: 'Fix delivery pipeline' });
+    const decideCalls: Array<{
+      inputId: string;
+      candidates: string[];
+      quotedId?: string;
+      quotedContext?: unknown;
+    }> = [];
+    h.port.decide = async (input, candidates, _signal, quotedId, quotedContext) => {
+      decideCalls.push({
+        inputId: input.clientId,
+        candidates: candidates.map(item => item.id),
+        quotedId,
+        quotedContext,
+      });
+      return {
+        targets: [{
+          new: { kind: 'question', goal: 'Inspect activity-a closeout status' },
+          context: { activities: ['activity-a'], inputs: [] },
+        }],
+        moveInputIds: [],
+      };
+    };
+    const closeoutRun = h.stage('closeout-req');
+    const inquiryRun = h.stage('status-inquiry');
+    const archived = deferred<void>();
+    h.port.afterPublishSettle = async (root, inputs, result, delegated, idle) => {
+      if (root === 'activity-a') {
+        expect(inputs.map(input => input.clientId)).toEqual(['closeout-req']);
+        expect(result).toBe('completed');
+        expect(delegated).toBe(false);
+        expect(idle()).toBe(true);
+        archived.resolve();
+        return { archived: true };
+      }
+      return undefined;
+    };
+
+    await h.duplex.submit({ clientId: 'closeout-req', text: '收尾', activityRootId: 'activity-a' }, h.port);
+    expect(await closeoutRun.started).toMatchObject({ rootId: 'activity-a', closeoutIntent: 'closeout' });
+
+    const inquiryPublished = h.expectPublication('status-inquiry');
+    await h.duplex.submit({ clientId: 'status-inquiry', text: '查一下，这个收尾到底在收什么？' }, h.port);
+    expect(await inquiryRun.started).toMatchObject({ rootId: 'status-inquiry' });
+    expect(h.bound.get('status-inquiry')).toBe('status-inquiry');
+    expect(decideCalls).toEqual([{
+      inputId: 'status-inquiry',
+      candidates: [],
+      quotedId: undefined,
+      quotedContext: {
+        closingActivities: [expect.objectContaining({ id: 'activity-a', closeoutInProgress: true })],
+      },
+    }]);
+
+    inquiryRun.finish('activity-a 正在完成资源盘点并准备归档。');
+    expect(await inquiryPublished).toBe('activity-a 正在完成资源盘点并准备归档。');
+
+    closeoutRun.finish('activity-a 已完成收尾并归档。');
+    await archived.promise;
+    expect(h.timeline).toContain('assistant:activity-a:closeout-req:activity-a 已完成收尾并归档。');
+    expect(h.timeline).toContain('assistant:status-inquiry:status-inquiry:activity-a 正在完成资源盘点并准备归档。');
+    h.duplex.abortAll();
+  });
+
+  it('excludes a button-initiated closing activity even when quoted, waits for routing, and rejects appending to it', async () => {
+    const h = harness(new Map());
+    h.port.restoreActivities = async () => [{ id: 'activity-btn', goal: 'Background research' }];
+    h.port.resolveQuotedActivity = async input => input.replyToClientId === 'activity-btn-msg'
+      ? { id: 'activity-btn', goal: 'Background research', status: 'settled' }
+      : undefined;
+    const decideGate = deferred<void>();
+    const decideStarted = deferred<void>();
+    let rejectWithAppend = false;
+    void rejectWithAppend;
+    const decideCalls: Array<{
+      candidates: string[];
+      quotedId?: string;
+      quotedContext?: unknown;
+    }> = [];
+    h.port.decide = async (_input, candidates, _signal, quotedId, quotedContext) => {
+      decideCalls.push({
+        candidates: candidates.map(item => item.id),
+        quotedId,
+        quotedContext,
+      });
+      decideStarted.resolve();
+      await decideGate.promise;
+      if (rejectWithAppend) {
+        return { kind: 'append', activityId: 'activity-btn', moveInputIds: [] };
+      }
+      return {
+        targets: [{
+          new: { kind: 'question', goal: 'Explain activity-btn closeout' },
+          context: { activities: ['activity-btn'], inputs: [] },
+        }],
+        moveInputIds: [],
+      };
+    };
+
+    const closeoutStarted = deferred<void>();
+    const finishCloseout = deferred<boolean>();
+    let waitedForRouting = false;
+    const closeoutPromise = h.duplex.dispatchCloseout(h.port.sessionId, 'activity-btn', async () => ({
+      mode: 'agent',
+      goal: 'Background research',
+      start: async (_signal, waitForRouting) => {
+        closeoutStarted.resolve();
+        const result = await finishCloseout.promise;
+        await waitForRouting();
+        waitedForRouting = true;
+        return { archived: result };
+      },
+    }));
+    expect(await closeoutPromise).toBe('pending');
+    await closeoutStarted.promise;
+
+    const inquiryPub = h.expectPublication('quoted-inquiry');
+    const inquiryStage = h.stage('quoted-inquiry');
+    await h.duplex.submit({
+      clientId: 'quoted-inquiry',
+      text: '这个收尾进展到哪一步了？',
+      replyToClientId: 'activity-btn-msg',
+    }, h.port);
+    await decideStarted.promise;
+    expect(decideCalls[0]).toEqual({
+      candidates: [],
+      quotedId: undefined,
+      quotedContext: {
+        closingActivityId: 'activity-btn',
+        closingActivities: [expect.objectContaining({ id: 'activity-btn', closeoutInProgress: true })],
+      },
+    });
+
+    finishCloseout.resolve(true);
+    await flushMicrotasks();
+    expect(waitedForRouting).toBe(false);
+    decideGate.resolve();
+    await vi.waitFor(() => expect(waitedForRouting).toBe(true));
+
+    await inquiryStage.started;
+    inquiryStage.finish('独立回答：原收尾已正常归档。');
+    await inquiryPub;
+
+    const blockedStart = deferred<void>();
+    const blockedFinish = deferred<boolean>();
+    await h.duplex.dispatchCloseout(h.port.sessionId, 'activity-other', async () => ({
+      mode: 'agent',
+      goal: 'Other work',
+      start: async () => {
+        blockedStart.resolve();
+        return { archived: await blockedFinish.promise };
+      },
+    }));
+    await blockedStart.promise;
+    h.port.decide = async () => ({ kind: 'append', activityId: 'activity-other', moveInputIds: [] });
+    const failedSettlement = h.expectSettlement('bad-append');
+    await h.duplex.submit({ clientId: 'bad-append', text: '误判追加', replyToClientId: 'activity-btn-msg' }, h.port);
+    expect(await failedSettlement).toBe('failed');
+    expect(h.bound.has('bad-append')).toBe(false);
+    blockedFinish.resolve(false);
+    h.duplex.abortAll();
+  });
+
+  it('drains concurrent status-query routing after closeout publication so idle archive succeeds', async () => {
+    const h = harness(new Map());
+    h.port.restoreActivities = async () => [{ id: 'activity-race', goal: 'Concurrent closeout' }];
+    h.port.resolveTarget = async () => ({ goal: 'Concurrent closeout' });
+    const routingStarted = deferred<void>();
+    const routingGate = deferred<void>();
+    h.port.decide = async () => {
+      routingStarted.resolve();
+      await routingGate.promise;
+      return {
+        targets: [{
+          new: { kind: 'question', goal: 'Concurrent status inquiry' },
+          context: { activities: ['activity-race'], inputs: [] },
+        }],
+        moveInputIds: [],
+      };
+    };
+    const closeoutRun = h.stage('closeout-race');
+    const inquiryRun = h.stage('concurrent-inquiry');
+    const publishGate = deferred<void>();
+    const publishOriginal = h.port.publish;
+    h.port.publish = async (root, inputs, text) => {
+      if (root === 'activity-race') await publishGate.promise;
+      return publishOriginal(root, inputs, text);
+    };
+    let settledIdle: boolean | undefined;
+    const closeoutSettled = deferred<void>();
+    h.port.afterPublishSettle = async (root, _inputs, _result, _delegated, idle) => {
+      if (root === 'activity-race') {
+        settledIdle = idle();
+        closeoutSettled.resolve();
+        return { archived: settledIdle };
+      }
+      return undefined;
+    };
+
+    await h.duplex.submit({ clientId: 'closeout-race', text: '收尾并归档', activityRootId: 'activity-race' }, h.port);
+    await closeoutRun.started;
+    closeoutRun.finish('收尾完成');
+    await h.duplex.submit({ clientId: 'concurrent-inquiry', text: '收尾卡在哪？' }, h.port);
+    await routingStarted.promise;
+    publishGate.resolve();
+    await flushMicrotasks();
+    routingGate.resolve();
+    await closeoutSettled.promise;
+    expect(settledIdle).toBe(true);
+    await inquiryRun.started;
+    inquiryRun.finish('独立回复完成');
+    h.duplex.abortAll();
+  });
+});
+
+async function flushMicrotasks() {
+  await Promise.resolve();
+  await Promise.resolve();
+}

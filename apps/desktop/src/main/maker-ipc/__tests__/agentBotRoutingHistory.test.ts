@@ -333,3 +333,79 @@ it('forwards archived quoted turns as read-only background while rejecting appen
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+it('isolates closing activities and status inquiries into new read-only question activities and rejects appends', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-routing-closing-'));
+  const sends: string[] = [];
+  const resumes: Array<string | undefined> = [];
+  let reply = '{"targets":[{"new":{"kind":"question","goal":"Check closeout progress"},"context":{"activities":["closing-root"],"inputs":[]}}],"moveInputIds":[]}';
+  const open = async ({ resume }: { resume?: string }, host: HostToolRun) => {
+    resumes.push(resume);
+    return {
+      id: `disc-closing-${resumes.length}`,
+      resumed: Boolean(resume),
+      close: async () => {},
+      async call(_method: string, input: Record<string, unknown>) {
+        sends.push((input.parts as { text: string }[])[0]!.text);
+        host.emit({ type: 'text', data: reply });
+        host.emit({ type: 'turn_end', data: { status: 'completed' } });
+      },
+    };
+  };
+  try {
+    const closingActivities = [{
+      id: 'closing-root',
+      kind: 'project' as const,
+      goal: 'Verify deployment',
+      status: 'in_progress' as const,
+      pendingInputs: [],
+      closeoutInProgress: true,
+      closeoutPhase: 'working' as const,
+    }];
+    const routed = await routeAgentBotInput({
+      directory,
+      open,
+      scope: ['lead'],
+      signal: new AbortController().signal,
+      assertCurrent: async () => {},
+      activities: [],
+      closingActivities,
+      quotedClosingActivityId: 'closing-root',
+      input: { clientId: 'inq-1', text: '查一下，这个收尾到底在收什么？', replyToClientId: 'msg-1' },
+    });
+    expect(sends[0]).toContain('Status/progress queries vs. work instructions:');
+    expect(sends[0]).toContain('Closing activities in closingActivities (closeoutInProgress: true) are removed from candidates');
+    const payload = JSON.parse(sends[0]!.split('\n').at(-1)!) as {
+      closingActivities?: typeof closingActivities;
+      explicitReplyActivity?: string;
+      ownerMessage: { quotedActivityId?: string; quotedActivityClosing?: boolean };
+    };
+    expect(payload.closingActivities).toEqual(closingActivities);
+    expect(payload.explicitReplyActivity).toBeUndefined();
+    expect(payload.ownerMessage).toMatchObject({
+      quotedActivityId: 'closing-root',
+      quotedActivityClosing: true,
+    });
+    expect(routed).toMatchObject({
+      targets: [{
+        new: { kind: 'question', goal: 'Check closeout progress' },
+        context: { activities: ['closing-root'], turns: [] },
+      }],
+    });
+
+    reply = '{"targets":[{"activityId":"closing-root","context":{"activities":[],"inputs":[]}}]}';
+    await expect(routeAgentBotInput({
+      directory,
+      open,
+      scope: ['lead'],
+      signal: new AbortController().signal,
+      assertCurrent: async () => {},
+      activities: [],
+      closingActivities,
+      quotedClosingActivityId: 'closing-root',
+      input: { clientId: 'inq-2', text: '再试一次追加', replyToClientId: 'msg-1' },
+    })).rejects.toThrow(/available activity/);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
