@@ -13431,6 +13431,14 @@
       "closing": "A concluir atividade…",
       "closeoutPending": "Verifique os pontos pendentes e continue.",
       "closeoutFailed": "Não foi possível concluir a atividade",
+      "closeoutFailure": {
+        "inspection": "Não foi possível verificar os recursos da atividade",
+        "publication": "Não foi possível registar o resultado na atividade",
+        "archiving": "O resultado foi entregue, mas não foi possível arquivar a atividade.",
+        "changed": "A atividade ou uma tarefa relacionada mudou. Verifique antes de continuar.",
+        "busy": "Uma tarefa relacionada está em uso. Continue quando estiver livre.",
+        "interrupted": "A última conclusão foi interrompida. Continue para verificar novamente a atividade."
+      },
       "closeoutResult": "Atividade concluída.",
       "closeoutUnregistered": "Os recursos sem registo foram preservados porque não foi possível verificar a sua atribuição.",
       "closeoutReason": {

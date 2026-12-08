@@ -13248,6 +13248,14 @@
       "closing": "正在收尾…",
       "closeoutPending": "还有事项待处理，可继续收尾。",
       "closeoutFailed": "未能完成活动收尾",
+      "closeoutFailure": {
+        "inspection": "未能核对活动资源，请继续收尾重试。",
+        "publication": "未能将收尾结果写入原活动，请重试。",
+        "archiving": "收尾结果已送达，但活动归档失败，请重试。",
+        "changed": "活动或关联任务已变更，核对最新状态后继续。",
+        "busy": "关联任务仍在使用，空闲后可继续收尾。",
+        "interrupted": "上次收尾中断，继续收尾可重新核对。"
+      },
       "closeoutResult": "活动已收尾。",
       "closeoutUnregistered": "未登记的资源因归属无法核实而保留。",
       "closeoutReason": {

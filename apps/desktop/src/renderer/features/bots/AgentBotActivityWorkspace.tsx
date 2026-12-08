@@ -35,7 +35,10 @@ export function useAgentBotActivityActions(sessionId: string, reload: () => void
       if (result === 'changed') toast.error(t('bots.activity.archiveChanged'));
       if (result !== 'ok') reload();
     } catch {
-      if (isDataOwnerGenerationCurrent(owner)) toast.error(t(action === 'closeout' ? 'bots.activity.closeoutFailed' : 'bots.activity.archiveFailed'));
+      if (isDataOwnerGenerationCurrent(owner)) {
+        toast.error(t(action === 'closeout' ? 'bots.activity.closeoutFailed' : 'bots.activity.archiveFailed'));
+        reload();
+      }
     } finally {
       applying.current = false;
       setPending(undefined);
@@ -47,10 +50,14 @@ export function useAgentBotActivityActions(sessionId: string, reload: () => void
 export function AgentBotCloseoutProgress({ item, working }: { item: AgentBotActivityItem; working?: boolean }) {
   const { t } = useTranslation();
   const receipt = item.closeout;
-  if (!working && (!receipt || receipt.phase === 'completed' || item.archivedAt !== undefined)) return null;
+  const inProgress = working || item.closeoutInProgress;
+  if (!inProgress && (!receipt || receipt.phase === 'completed' || item.archivedAt !== undefined)) return null;
   const issues = receipt?.items.filter(entry => entry.state === 'pending') ?? [];
+  const status = inProgress ? 'closing' : receipt?.failure ? `closeoutFailure.${receipt.failure}`
+    : receipt?.phase === 'working' ? 'closeoutFailure.interrupted'
+    : receipt?.phase === 'ready' ? 'closeoutFailure.publication' : 'closeoutPending';
   return <div role="status" className="px-2 py-1 text-12 text-[var(--text-secondary)]">
-    {working ? t('bots.activity.closing') : t('bots.activity.closeoutPending')}
+    {t(`bots.activity.${status}`)}
     {issues.length > 0 && <ul className="mt-1">
       {issues.map(entry => <li className="break-words" key={entry.sessionId + (entry.resource ?? '')}>
         {entry.title} · {t(`bots.activity.closeoutReason.${entry.reason ?? 'unverified'}`)}

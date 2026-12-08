@@ -13315,6 +13315,14 @@
       "closing": "Aktivität wird abgeschlossen…",
       "closeoutPending": "Offene Punkte prüfen und fortsetzen.",
       "closeoutFailed": "Aktivität konnte nicht abgeschlossen werden",
+      "closeoutFailure": {
+        "inspection": "Ressourcen der Aktivität konnten nicht geprüft werden",
+        "publication": "Ergebnis konnte nicht in der Aktivität gespeichert werden",
+        "archiving": "Das Ergebnis wurde zugestellt, aber die Aktivität konnte nicht archiviert werden.",
+        "changed": "Die Aktivität oder eine zugehörige Aufgabe wurde geändert. Prüfe sie vor dem Fortsetzen.",
+        "busy": "Eine zugehörige Aufgabe ist in Benutzung. Setze danach fort.",
+        "interrupted": "Der letzte Abschluss wurde unterbrochen. Setze ihn fort, um die Aktivität erneut zu prüfen."
+      },
       "closeoutResult": "Aktivität abgeschlossen.",
       "closeoutUnregistered": "Nicht registrierte Ressourcen wurden aufbewahrt, da ihre Zuordnung ungeklärt ist.",
       "closeoutReason": {

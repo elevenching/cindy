@@ -13248,6 +13248,14 @@
       "closing": "正在收尾…",
       "closeoutPending": "還有項目待處理，可繼續收尾。",
       "closeoutFailed": "無法完成活動收尾",
+      "closeoutFailure": {
+        "inspection": "無法核對活動資源，請繼續收尾後重試。",
+        "publication": "無法將收尾結果寫入原活動，請重試。",
+        "archiving": "收尾結果已送達，但活動封存失敗，請重試。",
+        "changed": "活動或關聯任務已變更，請核對最新狀態後繼續。",
+        "busy": "關聯任務仍在使用，閒置後可繼續收尾。",
+        "interrupted": "上次收尾中斷，繼續收尾可重新核對。"
+      },
       "closeoutResult": "活動已收尾。",
       "closeoutUnregistered": "未登記的資源因無法核實歸屬而保留。",
       "closeoutReason": {

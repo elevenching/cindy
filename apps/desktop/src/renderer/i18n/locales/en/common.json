@@ -13314,6 +13314,14 @@
       "closing": "Finishing activity…",
       "closeoutPending": "Finish activity to check the remaining items.",
       "closeoutFailed": "Could not finish the activity",
+      "closeoutFailure": {
+        "inspection": "Could not check activity resources",
+        "publication": "Could not write the closeout result to the activity",
+        "archiving": "The result was delivered, but the activity could not be archived",
+        "changed": "The activity or a related task changed. Review it before continuing.",
+        "busy": "A related task is in use. Continue when it is idle.",
+        "interrupted": "The last closeout stopped before it finished. Continue to check the activity again."
+      },
       "closeoutResult": "Activity finished.",
       "closeoutUnregistered": "Unregistered resources were retained because ownership could not be verified.",
       "closeoutReason": {

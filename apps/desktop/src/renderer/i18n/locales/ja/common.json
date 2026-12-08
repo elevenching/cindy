@@ -13248,6 +13248,14 @@
       "closing": "締めくくり中…",
       "closeoutPending": "残りの項目を確認して再開できます。",
       "closeoutFailed": "活動を締めくくれませんでした",
+      "closeoutFailure": {
+        "inspection": "活動のリソースを確認できませんでした",
+        "publication": "締めくくりの結果を活動に記録できませんでした",
+        "archiving": "結果は届きましたが、活動をアーカイブできませんでした",
+        "changed": "活動または関連タスクが変わりました。続ける前に確認してください。",
+        "busy": "関連タスクは使用中です。終了後に再開できます。",
+        "interrupted": "前回の処理は中断しました。再開すると活動を確認し直します。"
+      },
       "closeoutResult": "活動を締めくくりました。",
       "closeoutUnregistered": "未登録のリソースは所有者を確認できなかったため保持しました。",
       "closeoutReason": {

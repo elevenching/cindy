@@ -38,6 +38,7 @@ export default {
     new: { about: 'Empty teammate: only Computers; no outputs' },
     activity: { about: 'Attributed recent tasks, unread result and true PR title' },
     'agent-duplex': { about: 'Agent Bot activity pages, internal scrolling, and activity archive and restore' },
+    'activity-closeout-header': { about: 'Activity title, actions and closeout status in a narrow detail panel' },
     'header-icons': { about: 'Complete local private-chat action row: colours, pointer and keyboard states' },
     'header-remote': { about: 'Shared remote private-chat header retains its two permitted actions' },
     'header-no-session': { about: 'Private chat without a main session keeps settings and group entry' },
@@ -47,6 +48,26 @@ export default {
     await page.getByTestId('bot-session-content-header').waitFor();
   },
   async check(page, ui) {
+    if (ui.case === 'activity-closeout-header') {
+      const header = page.getByTestId('agent-bot-activity-header');
+      const title = header.getByRole('heading');
+      const closeout = header.getByRole('button', { name: await ui.t('bots.activity.closeoutRetry') });
+      const archive = header.getByRole('button', { name: await ui.t('bots.activity.archive') });
+      const reason = header.getByText(await ui.t('bots.activity.closeoutFailure.inspection'));
+      await reason.waitFor({ state: 'visible' });
+      const [titleBox, closeoutBox, archiveBox, reasonBox, headerBox] = await Promise.all(
+        [title, closeout, archive, reason, header].map(locator => locator.boundingBox()));
+      assert.ok(titleBox.x + titleBox.width <= archiveBox.x && closeoutBox.x + closeoutBox.width <= headerBox.x + headerBox.width);
+      assert.ok(closeoutBox.y < titleBox.y + titleBox.height && reasonBox.y >= closeoutBox.y + closeoutBox.height);
+      assert.ok(await title.evaluate(node => node.scrollWidth > node.clientWidth && getComputedStyle(node).textOverflow === 'ellipsis'));
+      await ui.capture('activity-closeout-header', { locator: header });
+      await closeout.click();
+      const restore = header.getByRole('button', { name: await ui.t('bots.activity.restore') });
+      await restore.waitFor({ state: 'visible' });
+      await restore.click();
+      await archive.waitFor({ state: 'visible' });
+      return;
+    }
     if (ui.case.startsWith('header-')) {
       const header = page.getByTestId(chatActionsInContent(ui) ? 'bot-chat-content-actions' : 'bot-session-content-header');
       // The modal menu aria-hides the surrounding page while open. Measure its
