@@ -636,11 +636,19 @@ function AgentBotGlanceActivities({ bot, sessionId, rows, failed, retry, showArc
     const title = item.title || t('bots.activity.title');
     const executionCount = item.executionSessionCount ?? item.projects.length;
     const isArchived = item.archivedAt !== undefined;
+    const phaseLabel = t(`bots.activity.phase.${agentBotActivityPhase[item.state]}`);
+    const statusLabel = isArchived ? t('bots.activity.archived') : phaseLabel;
+    const statusTitle = isArchived ? t('bots.activity.archivedStatusDetail', { phase: phaseLabel }) : undefined;
     const archiveLabel = t(isArchived ? 'bots.activity.restore' : 'bots.activity.archive');
     const canClose = !isArchived && item.canSupplement
       && (item.state === 'completed' || item.state === 'failed' || executionCount > 0);
     return (
-      <div key={item.rootId} className="col-span-full grid grid-cols-subgrid items-center" data-agent-activity-state={item.state}>
+      <div
+        key={item.rootId}
+        className="col-span-full grid grid-cols-subgrid items-center"
+        data-agent-activity-state={item.state}
+        data-agent-activity-archived={isArchived ? 'true' : undefined}
+      >
         <button
           type="button"
           className={cn('col-span-3 grid min-h-8 min-w-0 grid-cols-subgrid items-center gap-x-1.5 rounded-lg px-2 py-1 text-left', ROW_BUTTON_CLASS)}
@@ -654,9 +662,11 @@ function AgentBotGlanceActivities({ bot, sessionId, rows, failed, retry, showArc
             <span className="flex w-5 shrink-0 justify-center text-[var(--text-secondary)]"><ListTree size={16} aria-hidden /></span>
             <span title={title} className="truncate text-13 leading-5 text-[var(--text-primary)]">{title}</span>
           </span>
-          <span className="justify-self-end whitespace-nowrap text-12 leading-4 text-[var(--text-tertiary)]">
-            {t(`bots.activity.phase.${agentBotActivityPhase[item.state]}`)}
-          </span>
+          <Tip text={statusTitle ?? ''}>
+            <span aria-label={statusTitle} className="justify-self-end whitespace-nowrap text-12 leading-4 text-[var(--text-tertiary)]">
+              {statusLabel}
+            </span>
+          </Tip>
           {executionCount > 0 && (
             <CountBadge
               count={executionCount}
@@ -709,7 +719,7 @@ function AgentBotGlanceActivities({ bot, sessionId, rows, failed, retry, showArc
         : !rows?.length ? <Row title={t(rows ? 'bots.activity.empty' : 'bots.activity.loading')} muted /> : null}
       <FoldRow indent={false} open={showArchive} onClick={toggleArchive} label={t('bots.activity.archiveHistory')} />
       {showArchive && <>
-        <div className="grid grid-cols-[minmax(0,1fr)_auto_auto_auto_auto_auto] content-start">
+        <div data-testid="bot-glance-archived-activity-list" className="grid grid-cols-[minmax(0,1fr)_auto_auto_auto_auto_auto] content-start">
           {history.items.slice(0, historyLimit).map(renderActivity)}
         </div>
         {(history.items.length > historyLimit || history.canLoad) && <FoldRow indent={false} open={false}

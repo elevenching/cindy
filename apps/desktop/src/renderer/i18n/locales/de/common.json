@@ -13304,6 +13304,8 @@
         "completed": "Abgeschlossen"
       },
       "archive": "Nur archivieren",
+      "archived": "Archiviert",
+      "archivedStatusDetail": "Archiviert · Letzter Stand: {{phase}}",
       "restore": "Aktivität wiederherstellen",
       "archiveHistory": "Archivverlauf",
       "archiveEmpty": "Keine archivierten Aktivitäten",

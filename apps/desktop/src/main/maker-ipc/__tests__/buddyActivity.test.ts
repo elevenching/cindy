@@ -981,6 +981,33 @@ it('commits closeout only after the exact main-chat reply and settled input, inc
   expect((await read(secondary))[0]?.closeout).toBeUndefined();
 });
 
+it('keeps archivedAt together with historical failed execution state when reading archive history', async () => {
+  const put = sqlite.prepare(`INSERT INTO messages (id, session_id, client_id, role, content, agent_meta, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?)`);
+  const target = { rootId: 'legacy-failed', state: 'completed' };
+  put.run('1', 'lead', 'legacy-failed', 'user', '{"text":"Activity with legacy missing receipt"}',
+    JSON.stringify({ buddyParallel: { surface: 'agent-duplex', ...target, targets: [target] } }), 10);
+  const owner = { client: { drizzle: db } as unknown as DbClient, assertCurrent() {} };
+  const projects = [
+    { rootId: 'legacy-failed', view: { id: 'p-missing', kind: 'project' as const, title: 'Initial delivery',
+      phase: 'failed' as const, sessionId: 'exec-1', progress: 'bots.activity.missingReceipt', workbenchUrl: null, revision: 17 } },
+    { rootId: 'legacy-failed', view: { id: 'p-done', kind: 'project' as const, title: 'UI polish',
+      phase: 'completed' as const, sessionId: 'exec-2', progress: null, workbenchUrl: null, revision: 9 } },
+  ];
+  expect(await writeAgentBotActivityArchive(owner, 'lead', 'legacy-failed', 42)).toBe(true);
+  expect(await readAgentBotActivityInbox(db, { sessionId: 'lead', archived: true },
+    { botId: 'bot', clearedAt: null }, projects, () => false)).toMatchObject([{
+    rootId: 'legacy-failed',
+    archivedAt: 42,
+    state: 'failed',
+    executionSessionCount: 2,
+    projects: [
+      { id: 'p-missing', phase: 'failed' },
+      { id: 'p-done', phase: 'completed' },
+    ],
+  }]);
+});
+
 it.each(['acp', 'codex'])('retries an interrupted historical %s activity and publishes one result before archiving', async agentKind => {
   sqlite.exec(`INSERT INTO sessions(id,source,status,title) VALUES ('lane','bot','active','Historical lane');
     INSERT INTO bot_session_links(session_id,bot_id,role,route_key) VALUES ('lane','bot','thread','agent-bot-activity:lead:old');`);

@@ -13420,6 +13420,8 @@
         "completed": "Concluída"
       },
       "archive": "Apenas arquivar",
+      "archived": "Arquivada",
+      "archivedStatusDetail": "Arquivada · Status anterior: {{phase}}",
       "restore": "Restaurar atividade",
       "archiveHistory": "Histórico de arquivamento",
       "archiveEmpty": "Nenhuma atividade arquivada",

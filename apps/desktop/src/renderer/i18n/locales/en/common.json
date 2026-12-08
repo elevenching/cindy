@@ -13303,6 +13303,8 @@
         "completed": "Completed"
       },
       "archive": "Archive only",
+      "archived": "Archived",
+      "archivedStatusDetail": "Archived · Last status: {{phase}}",
       "restore": "Restore activity",
       "archiveHistory": "Archive history",
       "archiveEmpty": "No archived activities",

@@ -217,16 +217,22 @@ export default {
       assert.deepEqual(await measureList(), { height: 160, content: 160, top: 0 });
       await ui.capture('activities-collapsed', { locator: popover });
       const historicalTitle = '更新测试说明';
+      const failedTitle = '梳理上周待办';
       const historyToggle = activities.getByRole('button', { name: await ui.t('bots.activity.archiveHistory'), exact: true });
       const archive = await ui.t('bots.activity.archive');
+      const archivedLabel = await ui.t('bots.activity.archived');
+      const failedPhaseLabel = await ui.t('bots.activity.phase.failed');
+      const failedArchivedDetail = await ui.t('bots.activity.archivedStatusDetail', { phase: failedPhaseLabel });
       const restore = await ui.t('bots.activity.restore');
-      assert.equal(await list.locator('[data-agent-activity-state="waiting"]').getByRole('button', { name: archive, exact: true }).count(), 0);
+      assert.equal(await list.locator('[data-agent-activity-state="running"]').getByRole('button', { name: archive, exact: true }).count(), 0);
       await list.locator('[data-agent-activity-state]').filter({ hasText: historicalTitle }).getByRole('button', { name: archive, exact: true }).click();
       await list.getByText(historicalTitle, { exact: true }).waitFor({ state: 'hidden' });
       await historyToggle.click();
-      const archivedRow = activities.locator('[data-agent-activity-state]').filter({ hasText: historicalTitle });
+      const archivedList = activities.getByTestId('bot-glance-archived-activity-list');
+      const archivedRow = archivedList.locator('[data-agent-activity-state]').filter({ hasText: historicalTitle });
       await archivedRow.getByRole('button', { name: restore, exact: true }).waitFor();
-      await ui.capture('archived-activity', { locator: popover });
+      assert.equal(await archivedRow.getAttribute('data-agent-activity-archived'), 'true');
+      await archivedRow.getByText(archivedLabel, { exact: true }).waitFor();
       await archivedRow.getByRole('button', { name: restore, exact: true }).click();
       await list.getByText(historicalTitle, { exact: true }).waitFor();
       await activities.getByText(await ui.t('bots.activity.archiveEmpty'), { exact: true }).waitFor();
@@ -234,7 +240,30 @@ export default {
       await list.locator('[data-agent-activity-state]').filter({ hasText: historicalTitle })
         .getByRole('button', { name: closeout, exact: true }).click();
       await list.getByText(historicalTitle, { exact: true }).waitFor({ state: 'hidden' });
-      await activities.getByText(historicalTitle, { exact: true }).waitFor();
+      await archivedList.getByText(historicalTitle, { exact: true }).waitFor();
+      await showMore.click();
+      await list.locator('[data-agent-activity-state="failed"]').filter({ hasText: failedTitle })
+        .getByRole('button', { name: archive, exact: true }).click();
+      await list.getByText(failedTitle, { exact: true }).waitFor({ state: 'hidden' });
+      const failedArchivedRow = archivedList.locator('[data-agent-activity-state="failed"]').filter({ hasText: failedTitle });
+      await failedArchivedRow.getByRole('button', { name: restore, exact: true }).waitFor();
+      assert.equal(await failedArchivedRow.getAttribute('data-agent-activity-archived'), 'true');
+      const failedStatus = failedArchivedRow.getByText(archivedLabel, { exact: true });
+      await failedStatus.waitFor();
+      assert.equal(await failedStatus.getAttribute('aria-label'), failedArchivedDetail);
+      assert.equal(await failedArchivedRow.getByText(failedPhaseLabel, { exact: true }).count(), 0);
+      const archivedStatusEdges = await Promise.all([
+        archivedRow.getByText(archivedLabel, { exact: true }),
+        failedStatus,
+      ].map(label => label.evaluate(node => {
+        const { x, width } = node.getBoundingClientRect();
+        return { right: x + width, clipped: node.scrollWidth > node.clientWidth };
+      })));
+      assert.ok(archivedStatusEdges.every(({ right, clipped }) => !clipped && Math.abs(right - archivedStatusEdges[0].right) < 1),
+        'archived statuses share their right edge and remain fully visible');
+      await failedStatus.hover();
+      await page.getByRole('tooltip', { name: failedArchivedDetail }).waitFor();
+      await ui.capture('archived-activity', { locator: popover });
       return;
     }
     if (ui.case !== 'new') {

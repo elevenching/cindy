@@ -13237,6 +13237,8 @@
         "completed": "已成"
       },
       "archive": "但藏",
+      "archived": "已藏",
+      "archivedStatusDetail": "已藏 · 原状：{{phase}}",
       "restore": "复此事",
       "archiveHistory": "藏事旧录",
       "archiveEmpty": "未有藏事",

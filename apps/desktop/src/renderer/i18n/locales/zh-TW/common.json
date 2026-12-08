@@ -13237,6 +13237,8 @@
         "completed": "已完成"
       },
       "archive": "僅封存",
+      "archived": "已封存",
+      "archivedStatusDetail": "已封存 · 歷史狀態：{{phase}}",
       "restore": "還原活動",
       "archiveHistory": "封存記錄",
       "archiveEmpty": "目前沒有封存的活動",

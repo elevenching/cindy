@@ -13237,6 +13237,8 @@
         "completed": "已完成"
       },
       "archive": "仅归档",
+      "archived": "已归档",
+      "archivedStatusDetail": "已归档 · 历史状态：{{phase}}",
       "restore": "恢复活动",
       "archiveHistory": "归档历史",
       "archiveEmpty": "暂无归档活动",

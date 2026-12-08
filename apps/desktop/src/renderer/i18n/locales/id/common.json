@@ -13317,6 +13317,8 @@
         "completed": "Selesai"
       },
       "archive": "Arsipkan saja",
+      "archived": "Diarsipkan",
+      "archivedStatusDetail": "Diarsipkan · Status sebelumnya: {{phase}}",
       "restore": "Pulihkan aktivitas",
       "archiveHistory": "Riwayat arsip",
       "archiveEmpty": "Tidak ada aktivitas yang diarsipkan",

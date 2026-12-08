@@ -13237,6 +13237,8 @@
         "completed": "完了"
       },
       "archive": "アーカイブのみ",
+      "archived": "アーカイブ済み",
+      "archivedStatusDetail": "アーカイブ済み・履歴状態：{{phase}}",
       "restore": "アクティビティを復元",
       "archiveHistory": "アーカイブ履歴",
       "archiveEmpty": "アーカイブ済みのアクティビティはありません",

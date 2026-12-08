@@ -59,7 +59,8 @@ const h = vi.hoisted(() => ({
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     t: (key: string, options?: Record<string, unknown> | string) =>
-      options && typeof options === 'object' && 'count' in options ? `${key}:${String(options.count)}` : key,
+      options && typeof options === 'object' && 'count' in options ? `${key}:${String(options.count)}`
+        : options && typeof options === 'object' && 'phase' in options ? `${key}:${String(options.phase)}` : key,
     i18n: { language: 'en' },
   }),
 }));
@@ -320,7 +321,14 @@ describe('BotGlanceButton', () => {
     await waitFor(() => expect(recent().queryByText(old.title)).toBeNull());
     expect(recent().queryByRole('button', { name: 'bots.activity.archive' })).toBeNull();
     fireEvent.click(card.getByRole('button', { name: 'bots.activity.archiveHistory' }));
-    fireEvent.click(await card.findByText(old.title));
+    const archivedList = within(card.getByTestId('bot-glance-archived-activity-list'));
+    const archivedRow = (await archivedList.findByText(old.title)).closest<HTMLElement>('[data-agent-activity-state]')!;
+    expect(archivedRow.getAttribute('data-agent-activity-archived')).toBe('true');
+    expect(archivedRow.getAttribute('data-agent-activity-state')).toBe('completed');
+    expect(within(archivedRow).getByText('bots.activity.archived').getAttribute('aria-label'))
+      .toBe('bots.activity.archivedStatusDetail:bots.activity.phase.completed');
+    expect(within(archivedRow).queryByText('bots.activity.phase.completed')).toBeNull();
+    fireEvent.click(within(archivedRow).getByText(old.title));
     await waitFor(() => expect(getBucket(agentBot.sessionId).tabs).toEqual([
       expect.objectContaining({ kind: 'dm-thread', state: expect.objectContaining({ rootClientId: old.rootId, activity: true }) }),
     ]));
@@ -330,6 +338,79 @@ describe('BotGlanceButton', () => {
     expect(h.changeArchive).toHaveBeenLastCalledWith({ sessionId: agentBot.sessionId, rootId: old.rootId, action: 'restore' });
     expect(await within(reopened.getByTestId('bot-glance-activity-list')).findByText(old.title)).toBeTruthy();
     expect(await reopened.findByText('bots.activity.archiveEmpty')).toBeTruthy();
+  });
+
+  // Archive history rows must show archived as the primary status while keeping the
+  // historical phase (such as missing-receipt follow-up) inspectable and preserved on restore.
+  it('shows archived as primary status in archive history while keeping historical status inspectable', async () => {
+    const failedHistory: AgentBotActivityItem = {
+      ...activity(1, 'failed'),
+      title: 'Activity with missing receipt',
+      canSupplement: true,
+      archivedAt: 300,
+      executionSessionCount: 3,
+      projects: [
+        { id: 'p-ok-1', kind: 'query', title: 'Inspect', phase: 'completed', progress: null, sessionId: 's-1', workbenchUrl: null, revision: 1 },
+        { id: 'p-missing', kind: 'project', title: 'Initial delivery', phase: 'failed', progress: 'bots.activity.missingReceipt', sessionId: 's-2', workbenchUrl: null, revision: 17 },
+        { id: 'p-ok-2', kind: 'project', title: 'UI polish', phase: 'completed', progress: null, sessionId: 's-3', workbenchUrl: null, revision: 9 },
+      ],
+    };
+    const runningArchived: AgentBotActivityItem = {
+      ...activity(2, 'running'),
+      title: 'Manually archived while running',
+      canSupplement: true,
+      archivedAt: 250,
+    };
+    const completedArchived: AgentBotActivityItem = {
+      ...activity(3, 'completed'),
+      title: 'Completed archived activity',
+      canSupplement: true,
+      archivedAt: 200,
+    };
+    let restored = false;
+    h.listActivities.mockImplementation(async () => restored ? [{ ...failedHistory, archivedAt: undefined }] : []);
+    h.listArchived.mockImplementation(async () => restored
+      ? [runningArchived, completedArchived]
+      : [failedHistory, runningArchived, completedArchived]);
+    h.changeArchive.mockImplementation(async request => {
+      if (request.action === 'restore' && request.rootId === failedHistory.rootId) restored = true;
+      for (const listener of [...h.activityListeners]) listener({ botId: agentBot.id, archiveChanged: true });
+      return 'ok';
+    });
+
+    const card = within(await openGlance(agentBot));
+    fireEvent.click(card.getByRole('button', { name: 'bots.activity.archiveHistory' }));
+    const archivedList = within(card.getByTestId('bot-glance-archived-activity-list'));
+
+    const failedRow = (await archivedList.findByText(failedHistory.title)).closest<HTMLElement>('[data-agent-activity-state]')!;
+    expect(failedRow.getAttribute('data-agent-activity-archived')).toBe('true');
+    expect(failedRow.getAttribute('data-agent-activity-state')).toBe('failed');
+    const failedStatus = within(failedRow).getByText('bots.activity.archived');
+    expect(failedStatus.getAttribute('aria-label')).toBe('bots.activity.archivedStatusDetail:bots.activity.phase.failed');
+    expect(within(failedRow).queryByText('bots.activity.phase.failed')).toBeNull();
+    expect(within(failedRow).queryByText('bots.activity.phase.completed')).toBeNull();
+    expect(within(failedRow).getByRole('img', { name: 'bots.activity.executionSessionCount:3' }).textContent).toBe('3');
+    expect(within(failedRow).getByRole('button', { name: 'bots.activity.restore' })).toBeTruthy();
+
+    const runningRow = archivedList.getByText(runningArchived.title).closest<HTMLElement>('[data-agent-activity-state]')!;
+    expect(runningRow.getAttribute('data-agent-activity-archived')).toBe('true');
+    expect(runningRow.getAttribute('data-agent-activity-state')).toBe('running');
+    expect(within(runningRow).getByText('bots.activity.archived').getAttribute('aria-label'))
+      .toBe('bots.activity.archivedStatusDetail:bots.activity.phase.working');
+    expect(within(runningRow).queryByText('bots.activity.phase.working')).toBeNull();
+
+    const completedRow = archivedList.getByText(completedArchived.title).closest<HTMLElement>('[data-agent-activity-state]')!;
+    expect(completedRow.getAttribute('data-agent-activity-archived')).toBe('true');
+    expect(completedRow.getAttribute('data-agent-activity-state')).toBe('completed');
+    expect(within(completedRow).getByText('bots.activity.archived').getAttribute('aria-label'))
+      .toBe('bots.activity.archivedStatusDetail:bots.activity.phase.completed');
+
+    fireEvent.click(within(failedRow).getByRole('button', { name: 'bots.activity.restore' }));
+    const activeList = within(card.getByTestId('bot-glance-activity-list'));
+    const restoredRow = (await activeList.findByText(failedHistory.title)).closest<HTMLElement>('[data-agent-activity-state]')!;
+    expect(restoredRow.getAttribute('data-agent-activity-archived')).toBeNull();
+    expect(restoredRow.getAttribute('data-agent-activity-state')).toBe('failed');
+    expect(within(restoredRow).getByText('bots.activity.phase.failed')).toBeTruthy();
   });
 
   it('skips local activity reads for an Agent Bot on another computer', async () => {
