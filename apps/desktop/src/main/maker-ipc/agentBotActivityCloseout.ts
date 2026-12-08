@@ -142,64 +142,6 @@ export async function keepCloseoutWorktree(
   return (await inspectCloseoutWorktree(meta, deliverables)).keepReason;
 }
 
-export interface CloseoutCommitmentCheckInput {
-  executions: readonly {
-    sessionId: string;
-    title: string;
-    phase: string;
-    sessionStatus: string | null;
-    busy: boolean;
-    protectedExecution: boolean;
-    worktreeStatus?: CloseoutWorktreeInspection['status'] | 'removed' | 'recycling' | 'none';
-    recycleVerified?: boolean;
-  }[];
-  hasActiveLaneInput: boolean;
-  hasPendingInteraction: boolean;
-  items: readonly AgentBotCloseoutItem[];
-}
-
-export function evaluateCloseoutCommitmentReadiness(input: CloseoutCommitmentCheckInput): {
-  allowed: boolean;
-  blockers: string[];
-} {
-  const blockers: string[] = [];
-  if (input.hasActiveLaneInput) {
-    blockers.push('new_owner_input_pending');
-  }
-  if (input.hasPendingInteraction) {
-    blockers.push('pending_owner_interaction');
-  }
-  for (const exec of input.executions) {
-    if (exec.busy) {
-      blockers.push(`execution_busy:${exec.sessionId}`);
-      continue;
-    }
-    if (exec.protectedExecution) continue;
-    if (exec.phase !== 'completed') {
-      blockers.push(`execution_not_completed:${exec.sessionId}:${exec.phase}`);
-    }
-    if (exec.sessionStatus !== 'archived') {
-      blockers.push(`execution_not_archived:${exec.sessionId}`);
-    }
-    if (exec.worktreeStatus && exec.worktreeStatus !== 'none' && exec.worktreeStatus !== 'removed'
-      && exec.worktreeStatus !== 'clean_merged' && exec.recycleVerified === false) {
-      // A retained worktree is only commit-ready when the execution itself was explicitly archived while preserving it.
-      if (exec.sessionStatus !== 'archived') {
-        blockers.push(`worktree_blocked:${exec.sessionId}:${exec.worktreeStatus}`);
-      }
-    }
-    if (exec.worktreeStatus === 'recycling' || (exec.worktreeStatus === 'clean_merged' && exec.recycleVerified === false)) {
-      blockers.push(`worktree_recycle_unverified:${exec.sessionId}`);
-    }
-  }
-  for (const item of input.items) {
-    if (item.state === 'pending') {
-      blockers.push(`item_pending:${item.sessionId}:${item.reason ?? 'unverified'}`);
-    }
-  }
-  return { allowed: blockers.length === 0, blockers: [...new Set(blockers)] };
-}
-
 /** A journal transition alone cannot prove the live worktree and its branch were removed. */
 export async function verifyCloseoutRecycle(record: WorktreeRecycleRecord): Promise<boolean> {
   if (record.phase !== 'removed') return false;

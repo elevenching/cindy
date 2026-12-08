@@ -19,6 +19,7 @@ export interface BotChatQuoteValue {
   /** The message as this chat has it loaded. */
   getMessage: (clientId: string) => ChatMessage | undefined;
   /** Whether `assistantClientId` is the first loaded reply of the turn that answers `replyToClientId`. */
+  isFirstAgentBotReplyFor?: (assistantClientId: string, rootId: string, inputId: string) => boolean;
   isFirstReplyFor: (assistantClientId: string, replyToClientId: string) => boolean;
   /** 「显示回复对应的消息」. */
   showReplyTargets: boolean;

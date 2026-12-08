@@ -13241,6 +13241,7 @@
       "archiveHistory": "封存記錄",
       "archiveEmpty": "目前沒有封存的活動",
       "archiveBusy": "活動正在執行、排隊或等待處理，暫時無法封存。",
+      "archiveConfirmed": "將此活動歸檔，保留執行任務和檔案。",
       "archiveChanged": "活動已更新，請查看最新狀態後再試。",
       "archiveFailed": "無法更新活動封存狀態",
       "closeout": "收尾",

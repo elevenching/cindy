@@ -1,26 +1,42 @@
-import { and, desc, eq, gt, inArray, isNull, lt, ne, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, isNotNull, isNull, lt, ne, or, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/sqlite-core';
 import { agentBotActivityRouteKey, parseAgentBotActivityRouteKey } from '../../shared/botDmThread.js';
 import type { AgentBotActivityCloseout, AgentBotActivityItem, AgentBotActivityQuery } from '../../shared/agentBotActivities.js';
-import type { BuddyActivityView } from '../../shared/buddyActivity.js';
+import { BUDDY_ACTIVITY_ROW_PREFIX, type BuddyActivityView } from '../../shared/buddyActivity.js';
 import { DEFAULT_DRAFT_SESSION_TITLE } from '@cindy/maker-shared/session-title';
 import type { DbClient } from '../localDb/client/DbClient.js';
 import { drizzleForWrite } from '../localDb/client/drizzleProxy.js';
-import { botSessionLinks, messages, sessions } from '../localDb/schema.js';
+import { botDelegations, botSessionLinks, messages, sessions } from '../localDb/schema.js';
 import { agentBotAttachmentSummary } from './agentBotAttachments.js';
-import { duplexMetaJson, duplexPaused, duplexRoot, duplexState, duplexSurface, duplexTargets } from './agentBotLedger.js';
+import { duplexMetaJson, duplexPaused, duplexRoot, duplexRootInput, duplexState, duplexSurface, duplexTargets } from './agentBotLedger.js';
 import { extractPlainText } from './agentHandoff.js';
 
-const archivePath = '$.agentBotArchivedAt';
-const closeoutPath = '$.agentBotCloseout';
 const rootMessage = alias(messages, 'activity_root');
+const legacySource = alias(messages, 'legacy_activity_source');
 const closeoutInput = alias(messages, 'closeout_input');
 const closeoutReply = alias(messages, 'closeout_reply');
 const closeoutSession = alias(sessions, 'closeout_session');
-const archivedAt = sql<number | null>`case when json_valid(${rootMessage.agentMeta})
-  then json_extract(${rootMessage.agentMeta}, ${archivePath}) end`;
 
-export const duplexRootArchivedAt = sql<number | null>`json_extract(${duplexMetaJson}, ${archivePath})`;
+function rootMetadataPath(key: 'agentBotArchivedAt' | 'agentBotCloseout', rootId: string) {
+  return /^activity-[a-f0-9]{40}$/.test(rootId) ? `$.${key}ByRoot."${rootId}"` : '$.' + key;
+}
+
+export function readAgentBotArchiveTime(meta: unknown, rootId: string): number | null {
+  try {
+    const value = typeof meta === 'string' ? JSON.parse(meta) : meta;
+    const time = /^activity-[a-f0-9]{40}$/.test(rootId) ? value?.agentBotArchivedAtByRoot?.[rootId] : value?.agentBotArchivedAt;
+    return typeof time === 'number' ? time : null;
+  } catch {
+    return null;
+  }
+}
+
+const rootJson = sql`case when json_valid(${rootMessage.agentMeta}) then ${rootMessage.agentMeta} end`;
+const archivedAt = sql<number | null>`json_extract(${rootJson},
+  case when ${rootMessage.clientId} = ${duplexRoot} then '$.agentBotArchivedAt'
+    else '$.agentBotArchivedAtByRoot."' || ${duplexRoot} || '"' end)`;
+
+export const duplexRootArchivedAt = sql<number | null>`json_extract(${duplexMetaJson}, '$.agentBotArchivedAt')`;
 
 async function writeActivityRoot(
   owner: { client: DbClient; assertCurrent(): void },
@@ -33,9 +49,9 @@ async function writeActivityRoot(
   owner.assertCurrent();
   const [row] = await drizzleForWrite(owner.client, beforeWrite).update(messages)
     .set({ agentMeta: patch })
-    .where(and(eq(messages.sessionId, sessionId), eq(messages.clientId, rootId), eq(messages.role, 'user'),
+    .where(and(eq(messages.sessionId, sessionId), eq(messages.role, 'user'),
       isNull(messages.rewindAt), duplexSurface, guard,
-      sql`exists (select 1 from ${duplexTargets} where ${duplexRoot} = ${rootId} and ${duplexState} <> 'accepted')`,
+      sql`exists (select 1 from ${duplexTargets} where ${duplexRoot} = ${rootId} and ${duplexRootInput} = ${messages.clientId} and ${duplexState} <> 'accepted')`,
       sql`exists (select 1 from ${sessions} where ${sessions.id} = ${messages.sessionId}
         and ${sessions.status} = 'active'
         and (${sessions.clearedAt} is null or ${messages.createdAt} > ${sessions.clearedAt}))`))
@@ -48,6 +64,8 @@ export function writeAgentBotActivityArchive(
   owner: Parameters<typeof writeActivityRoot>[0], sessionId: string, rootId: string, timestamp: number | null,
   beforeWrite?: () => void,
 ) {
+  const archivePath = rootMetadataPath('agentBotArchivedAt', rootId);
+  const closeoutPath = rootMetadataPath('agentBotCloseout', rootId);
   return writeActivityRoot(owner, sessionId, rootId, timestamp === null
     ? sql`json_remove(${duplexMetaJson}, ${archivePath}, ${closeoutPath})`
     : sql`json_set(${duplexMetaJson}, ${archivePath}, ${timestamp})`, beforeWrite);
@@ -58,10 +76,11 @@ interface CloseoutWriteGuard {
   inputRevision: string;
   replyId: string;
   botId: string;
+  executions?: { activityId: string; sessionId: string; revision: number }[];
   beforeWrite(): void;
 }
 
-function closeoutGuard(sessionId: string, rootId: string, guard: CloseoutWriteGuard) {
+function closeoutGuard(sessionId: string, rootId: string, guard: CloseoutWriteGuard, archiveOnly = false) {
   const meta = sql`case when json_valid(${closeoutInput.agentMeta}) then ${closeoutInput.agentMeta} end`;
   const targets = sql`json_each(coalesce(json_extract(${meta}, '$.buddyParallel.targets'),
     json_array(json_extract(${meta}, '$.buddyParallel'))))`;
@@ -70,8 +89,18 @@ function closeoutGuard(sessionId: string, rootId: string, guard: CloseoutWriteGu
     and json_extract(${meta}, '$.buddyParallel.surface') = 'agent-duplex'
     and (${guard.clearedAt} is null or ${closeoutInput.createdAt} > ${guard.clearedAt})`;
   const replyMeta = sql`case when json_valid(${closeoutReply.agentMeta}) then ${closeoutReply.agentMeta} end`;
+  const expectedExecutions = guard.executions?.length ? sql`
+    and not exists (select 1 from json_each(${JSON.stringify(guard.executions)}) as expected
+      where not exists (select 1 from ${botDelegations} join ${sessions}
+        on ${sessions.id} = ${botDelegations.childSessionId}
+        where ${botDelegations.id} = ${BUDDY_ACTIVITY_ROW_PREFIX} || json_extract(expected.value, '$.activityId')
+          and ${botDelegations.childSessionId} = json_extract(expected.value, '$.sessionId')
+          and ${botDelegations.runSequence} = json_extract(expected.value, '$.revision')
+          and ${botDelegations.parentSessionId} = ${sessionId} and ${botDelegations.requestingBotId} = ${guard.botId}
+          and ${botDelegations.status} = 'completed' and ${botDelegations.completionDeliveredAt} is not null
+          and ${sessions.status} = 'archived'))` : sql``;
   return sql`
-    ${duplexRootArchivedAt} is null
+    json_extract(${duplexMetaJson}, ${rootMetadataPath('agentBotArchivedAt', rootId)}) is null
     and exists (select 1 from ${sessions} as closeout_session join ${botSessionLinks}
       on ${botSessionLinks.sessionId} = ${closeoutSession.id} and ${botSessionLinks.botId} = ${guard.botId}
       and ${botSessionLinks.role} = 'canonical' and ${botSessionLinks.archivedAt} is null
@@ -82,18 +111,22 @@ function closeoutGuard(sessionId: string, rootId: string, guard: CloseoutWriteGu
     and not exists (select 1 ${inputs}
       and (json_extract(${meta}, '$.buddyParallel.state') = 'accepted'
         or exists (select 1 from ${targets} as target where json_extract(target.value, '$.rootId') = ${rootId}
-          and json_extract(target.value, '$.state') in ('accepted', 'running'))))
+          and json_extract(target.value, '$.state') in ('accepted', 'running')
+          and (${archiveOnly ? 1 : 0} = 0 or coalesce(json_extract(target.value, '$.delegated'), 0) = 0))))
     and exists (select 1 from ${messages} as closeout_reply where ${closeoutReply.sessionId} = ${sessionId}
       and ${closeoutReply.clientId} = ${guard.replyId} and ${closeoutReply.role} = 'assistant'
       and ${closeoutReply.rewindAt} is null and (${guard.clearedAt} is null or ${closeoutReply.createdAt} > ${guard.clearedAt})
       and json_extract(${replyMeta}, '$.turnCompleted') = 1
-      and json_extract(${replyMeta}, '$.buddyParallel.rootId') = ${rootId})`;
+      and json_extract(${replyMeta}, '$.buddyParallel.rootId') = ${rootId})
+    ${expectedExecutions}`;
 }
 
 export function writeAgentBotActivityCloseout(
   owner: Parameters<typeof writeActivityRoot>[0], sessionId: string, rootId: string, receipt: AgentBotActivityCloseout,
   final?: CloseoutWriteGuard,
 ) {
+  const archivePath = rootMetadataPath('agentBotArchivedAt', rootId);
+  const closeoutPath = rootMetadataPath('agentBotCloseout', rootId);
   const updated = sql`json_set(${duplexMetaJson}, ${closeoutPath}, json(${JSON.stringify(receipt)}))`;
   return writeActivityRoot(owner, sessionId, rootId, receipt.phase === 'completed'
     ? sql`json_set(${updated}, ${archivePath}, ${Date.now()})` : updated,
@@ -104,7 +137,7 @@ export function finalizeAgentBotArchiveOnly(
   owner: Parameters<typeof writeActivityRoot>[0], sessionId: string, rootId: string, guard: CloseoutWriteGuard,
 ) {
   return writeActivityRoot(owner, sessionId, rootId,
-    sql`json_set(${duplexMetaJson}, ${archivePath}, ${Date.now()})`, guard.beforeWrite, closeoutGuard(sessionId, rootId, guard));
+    sql`json_set(${duplexMetaJson}, ${rootMetadataPath('agentBotArchivedAt', rootId)}, ${Date.now()})`, guard.beforeWrite, closeoutGuard(sessionId, rootId, guard, true));
 }
 
 export async function readAgentBotActivityInbox(
@@ -113,6 +146,7 @@ export async function readAgentBotActivityInbox(
   bot: { botId: string; clearedAt: number | null },
   projectRows: readonly { rootId: string; view: BuddyActivityView }[],
   pending: (sessionId: string) => boolean,
+  activityRunning: (sessionId: string) => boolean = () => false,
   excludeInputId?: string,
 ): Promise<AgentBotActivityItem[]> {
   const projects = new Map<string, BuddyActivityView[]>();
@@ -126,6 +160,18 @@ export async function readAgentBotActivityInbox(
 
   const root = duplexRoot;
   const state = duplexState;
+  const legacyRootInput = sql`case when ${duplexRootInput} = ${root} and ${root} like 'activity-%'
+    and length(${root}) = 49 then (
+      select ${legacySource.clientId} from ${messages} as legacy_activity_source
+      where ${legacySource.sessionId} = ${query.sessionId} and ${legacySource.role} = 'user'
+        and ${legacySource.rewindAt} is null
+        and (${bot.clearedAt} is null or ${legacySource.createdAt} > ${bot.clearedAt})
+        and exists (select 1 from json_each(json_extract(
+          case when json_valid(${legacySource.agentMeta}) then ${legacySource.agentMeta} end, '$.buddyParallel.targets'
+        )) as source_target where json_extract(source_target.value, '$.rootId') = ${root}
+          and json_extract(source_target.value, '$.rootInputId') = ${legacySource.clientId})
+      limit 1
+    ) end`;
   const updatedAt = sql<number>`max(${messages.createdAt})`;
   const archiveTime = sql<number | null>`max(${archivedAt})`;
   const sortTime = query.archived ? archiveTime : updatedAt;
@@ -138,10 +184,10 @@ export async function readAgentBotActivityInbox(
   const inputRevision = sql<string>`max(${messages}.rowid) || ':' || count(*)`;
   const rows = await db.select({ root, updatedAt, running, settled, failed, paused, archivedAt: archiveTime, inputRevision }).from(messages)
     .innerJoin(duplexTargets, sql`true`)
-    .leftJoin(rootMessage, and(eq(rootMessage.sessionId, messages.sessionId), eq(rootMessage.clientId, root),
+    .leftJoin(rootMessage, and(eq(rootMessage.sessionId, messages.sessionId), eq(rootMessage.clientId, sql`coalesce(${legacyRootInput}, ${duplexRootInput})`),
       eq(rootMessage.role, 'user'), isNull(rootMessage.rewindAt),
       bot.clearedAt === null ? undefined : gt(rootMessage.createdAt, bot.clearedAt)))
-    .where(and(visibleInChat, duplexSurface, excludeInputId ? ne(messages.clientId, excludeInputId) : undefined,
+    .where(and(visibleInChat, duplexSurface, isNotNull(rootMessage.id), excludeInputId ? ne(messages.clientId, excludeInputId) : undefined,
       sql`typeof(${root}) = 'text' and length(${root}) between 1 and 256`,
       sql`${state} in ('accepted', 'running', 'completed', 'failed', 'interrupted')`,
       query.rootId ? eq(root, query.rootId) : query.archived ? sql`${archivedAt} is not null` : isNull(archivedAt)))
@@ -159,11 +205,13 @@ export async function readAgentBotActivityInbox(
   if (!rows.length) return [];
   const ids = rows.map(row => row.root);
   const sourceRows = await db.select({ id: messages.clientId, content: messages.content, root,
-    closeout: sql<string | null>`json_extract(${duplexMetaJson}, ${closeoutPath})`,
+    closeout: sql<string | null>`json_extract(${duplexMetaJson},
+      case when ${duplexRootInput} = ${root} then '$.agentBotCloseout'
+        else '$.agentBotCloseoutByRoot."' || ${root} || '"' end)`,
     goal: sql<string | null>`json_extract(duplex_target.value, '$.new.goal')` }).from(messages)
-    .innerJoin(duplexTargets, eq(duplexRoot, messages.clientId))
-    .where(and(visibleInChat, inArray(messages.clientId, ids), duplexSurface));
-  const sources = new Map(sourceRows.map(row => [row.id, row]));
+    .innerJoin(duplexTargets, eq(duplexRootInput, messages.clientId))
+    .where(and(visibleInChat, inArray(root, ids), duplexSurface));
+  const sources = new Map(sourceRows.map(row => [row.root, row]));
   const links = await db.select({ route: botSessionLinks.routeKey, id: sessions.id, title: sessions.title })
     .from(botSessionLinks).innerJoin(sessions, eq(sessions.id, botSessionLinks.sessionId))
     .where(and(eq(botSessionLinks.botId, bot.botId), eq(botSessionLinks.role, 'thread'),
@@ -185,7 +233,7 @@ export async function readAgentBotActivityInbox(
     });
     const state: AgentBotActivityItem['state'] =
       related.some(project => project.phase === 'waiting') || (lane && pending(lane.id)) ? 'waiting'
-        : row.running || related.some(project => project.phase !== 'completed' && project.phase !== 'failed') ? 'running'
+        : row.running || (lane && activityRunning(lane.id)) || related.some(project => project.phase !== 'completed' && project.phase !== 'failed') ? 'running'
         : row.paused > row.settled && row.paused >= row.failed ? 'waiting'
         : row.failed > row.settled || related.some(project => project.phase === 'failed') ? 'failed' : 'completed';
     const fallback = source?.goal || (extractPlainText(source?.content) || agentBotAttachmentSummary(source?.content))

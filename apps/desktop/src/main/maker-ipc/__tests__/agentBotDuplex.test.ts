@@ -5,6 +5,7 @@
  * ownership. A slow A plus B and A's supplement reproduces the attribution gap.
  */
 import { describe, expect, it, vi } from 'vitest';
+import { nextAgentBotDiscussionTurn, readAgentBotDiscussionPost, runAgentBotDiscussion, type AgentBotDiscussionPost } from '../agentBotCollaboration.js';
 import {
   agentBotMergedReplyInstruction, createAgentBotDuplex, readAgentBotRoute, runAgentBotModel,
   type AgentBotDuplexPorts, type AgentBotDuplexRun, type Route,
@@ -57,6 +58,7 @@ function harness(decisions: Map<string, Route>) {
       const ids = inputs.map(input => input.clientId).join('+');
       timeline.push(`assistant:${root}:${ids}:${text}`);
       publications.get(ids)?.resolve(text);
+      return { published: true, delegated: false, delivered: true };
     },
     async settle(input, _root, status) {
       final.get(input.clientId)?.resolve(status);
@@ -92,6 +94,35 @@ const project = { kind: 'project', goal: 'Investigate in the workspace' } as con
 const append = (activityId: string, moveInputIds: string[] = []): Route => ({ kind: 'append', activityId, moveInputIds });
 
 describe('Agent Bot private timeline', () => {
+  it('routes a quoted closeout to the exact activity and runs the archive hook after publication and settlement', async () => {
+    const h = harness(new Map());
+    h.port.restoreActivities = async () => [{ id: 'activity-a', goal: 'A' }, { id: 'activity-b', goal: 'B' }];
+    h.port.resolveQuotedActivity = async () => ({ id: 'activity-b', goal: 'B' });
+    const finished = deferred<void>();
+    h.port.afterPublishSettle = async (root, inputs, result, delegated, idle) => {
+      expect({ root, result, delegated }).toEqual({ root: 'activity-b', result: 'completed', delegated: false });
+      expect(idle()).toBe(true);
+      expect(h.timeline).toContain('assistant:activity-b:finish:report');
+      expect(inputs.map(input => input.clientId)).toEqual(['finish']);
+      finished.resolve();
+      return { archived: true };
+    };
+    const run = h.stage('finish');
+    await h.duplex.submit({ clientId: 'finish', text: '收尾并归档', replyToClientId: 'quoted-result' }, h.port);
+    expect(await run.started).toMatchObject({ rootId: 'activity-b', closeoutIntent: 'closeout' });
+    expect(h.routeLog).toEqual([]);
+    run.finish('report');
+    await finished.promise;
+  });
+
+  it('keeps archive-only separate from complete closeout and rejects cleanup on a new activity', () => {
+    const activity = { id: 'question', goal: 'Question', kind: 'question' as const, pendingInputs: [] };
+    expect(readAgentBotRoute('{"targets":[{"activityId":"question","intent":"archive_only"}]}', [activity]))
+      .toMatchObject({ targets: [{ activityId: 'question', intent: 'archive_only' }] });
+    expect(() => readAgentBotRoute('{"targets":[{"new":{"kind":"question","goal":"test"},"intent":"closeout"}]}', [activity]))
+      .toThrow('Invalid new Agent Bot target');
+  });
+
   it('serializes archive with incoming input and leaves archived roots out of unrelated routing', async () => {
     const h = harness(new Map());
     h.port.restoreActivities = async () => [{ id: 'original', goal: 'Original activity' }];
@@ -365,9 +396,8 @@ it('pins an evicted quoted activity for the classifier and can append to it', as
   let suppressPublish = false;
   const basePublish = h.port.publish;
   h.port.publish = async (root, inputs, text) => {
-    if (suppressPublish) return false;
-    await basePublish(root, inputs, text);
-    return true;
+    if (suppressPublish) return { published: false, delegated: true, delivered: false };
+    return basePublish(root, inputs, text);
   };
 
   for (let i = 1; i <= 13; i++) {
@@ -457,7 +487,8 @@ it('rejects invalid multi-target decisions and removes unavailable or already-kn
     { new: project, part: 'Review B' },
   ], moveInputIds: [] });
   expect(warn).toHaveBeenCalledTimes(3);
-  for (const targets of [[], [a, a], [b, b], [{ activityId: 'foreign' }], [a, { activityId: 'B' }],
+  expect(parse([b, { ...b, part: 'Compare independently' }])).toMatchObject({ targets: [{ new: project }, { new: project }] });
+  for (const targets of [[], [a, a], [{ activityId: 'foreign' }], [a, { activityId: 'B' }],
     [a, a, a, a, b]]) expect(() => parse(targets)).toThrow();
 });
 
@@ -482,6 +513,7 @@ it('binds two targets atomically, runs each part once and independently restores
   h.port.publish = async (root, _, answer) => {
     results.push(root + ': ' + answer);
     if (results.length === 2) published.resolve();
+    return { published: true, delegated: false, delivered: true };
   };
   const input = { clientId: 'combined', text: 'Finish original and review separately', replyToClientId: 'quote' };
   await h.duplex.submit(input, h.port);
@@ -529,11 +561,12 @@ it('anchors replies to a split input even when a target already has an unpublish
   const replies: string[] = [];
   const original = h.port.publish;
   h.port.publish = async (root, inputs, text) => {
-    await original(root, inputs, text);
+    const result = await original(root, inputs, text);
     if (inputs.some(input => input.clientId === 'combined')) {
       replies.push(root + ':' + inputs.map(input => input.clientId).join(','));
       if (replies.length === 2) published.resolve();
     }
+    return result;
   };
   await h.send('A');
   await prior.started;
@@ -543,4 +576,86 @@ it('anchors replies to a split input even when a target already has an unpublish
   await published.promise;
   expect(replies.sort()).toEqual(['A:combined', 'combined:combined']);
   h.duplex.abortAll();
+});
+
+it('allocates distinct persistent roots and grants the reviewer its peers', async () => {
+  const route = readAgentBotRoute(JSON.stringify({
+    collaborationMode: 'compete_and_review',
+    targets: ['One', 'Two', 'Reviewer'].map(speakerLabel => ({
+      new: question, part: speakerLabel, speakerLabel,
+    })),
+  }), []);
+  const h = harness(new Map([['combined', route]]));
+  const bind = vi.fn(h.port.bind);
+  h.port.bind = bind;
+  await h.send('combined');
+  await vi.waitFor(() => expect(bind).toHaveBeenCalledTimes(1));
+  const roots = bind.mock.calls[0]?.[2] ?? [];
+  expect(roots.map(root => root.speakerLabel)).toEqual(['One', 'Two', 'Reviewer']);
+  expect(new Set(roots.map(root => root.rootId)).size).toBe(3);
+  expect(roots[0]?.rootId).toBe('combined');
+  expect(roots[2]).toMatchObject({
+    rootInputId: 'combined',
+    correlationId: 'combined',
+    observedActivityIds: roots.slice(0, 2).map(root => root.rootId),
+  });
+  h.duplex.abortAll();
+});
+
+it('queues follow-ups after tool use and keeps the published update delegated', async () => {
+  const h = harness(new Map([['A', question], ['B', append('A')]]));
+  const first = h.stage('A');
+  const second = h.stage('B');
+  const settle = vi.fn(h.port.settle);
+  h.port.settle = settle;
+  const answer = h.port.publish;
+  h.port.publish = async (root, inputs, text) => {
+    await answer(root, inputs, text);
+    return { published: true, delegated: true, delivered: false };
+  };
+  await h.send('A');
+  (await first.started).markToolStarted();
+  await h.send('B');
+  await vi.waitFor(() => expect(h.bound.get('B')).toBe('A'));
+  first.finish('Checking now');
+  expect(await second.started).toMatchObject({ inputs: [{ clientId: 'B' }], conclusion: undefined });
+  expect(settle).toHaveBeenCalledWith(expect.objectContaining({ clientId: 'A' }), 'A', 'completed', true);
+  second.finish('');
+  h.duplex.abortAll();
+});
+
+it('rotates in cohort order and stops after consensus or the independent hop ceiling', () => {
+  const roots = ['plan-a', 'plan-b', 'reviewer'];
+  const first = nextAgentBotDiscussionTurn(roots, []);
+  expect(first).toEqual({ rootId: 'plan-a', hopCount: 0, maxHops: 6, summarize: false });
+  const posts = roots.map(rootId => ({ rootId, ...readAgentBotDiscussionPost('{"text":"Agreed","agrees":true}') }));
+  expect(nextAgentBotDiscussionTurn(roots, posts.slice(0, 2))).toMatchObject({ rootId: 'reviewer', summarize: false });
+  expect(nextAgentBotDiscussionTurn(roots, posts)).toMatchObject({ rootId: 'plan-a', summarize: true });
+  const disagreement = [...roots, ...roots].map(rootId => ({ rootId, ...readAgentBotDiscussionPost('Still unresolved') }));
+  expect(nextAgentBotDiscussionTurn(roots, disagreement)).toMatchObject({ hopCount: 6, summarize: true });
+});
+
+it('forwards persisted round-robin posts in order and resumes the remainder without repeating a speaker', async () => {
+  const saved = new Map<number, AgentBotDiscussionPost>([[0, { rootId: 'A', text: 'A already spoke' }]]);
+  const calls: Array<{ rootId: string; prior: string[] }> = [];
+  const posts = await runAgentBotDiscussion(['A', 'B', 'C'], {
+    read: async turn => saved.get(turn.hopCount),
+    contribute: async (turn, recent) => {
+      calls.push({ rootId: turn.rootId, prior: recent.map(post => post.rootId) });
+      const post = { rootId: turn.rootId, text: 'Proposal', agrees: true };
+      saved.set(turn.hopCount, post);
+      return post;
+    },
+  });
+  expect(calls).toEqual([
+    { rootId: 'B', prior: ['A'] },
+    { rootId: 'C', prior: ['A', 'B'] },
+    { rootId: 'A', prior: ['A', 'B', 'C'] },
+  ]);
+  expect(posts).toHaveLength(4);
+  const unexpected = vi.fn();
+  expect(await runAgentBotDiscussion(['A', 'B', 'C'], {
+    read: async turn => saved.get(turn.hopCount), contribute: unexpected,
+  })).toEqual(posts);
+  expect(unexpected).not.toHaveBeenCalled();
 });

@@ -1,3 +1,4 @@
+import type { AgentBotMessageKind } from '../../shared/buddyParallelDm.js';
 import type { BuddyActivityKind, BuddyActivityPhase } from '../../shared/buddyActivity.js';
 
 export type ActivityLifecycleStatus = 'in_progress' | 'waiting' | 'settled' | 'failed';
@@ -209,10 +210,10 @@ const ACTIVITY_CLOSEOUT_POLICY = [
   '   - You may archive completed, idle, cleanly delivered execution sessions (including query sessions, or project sessions whose worktree is clean and already merged into sourceBranch) via buddy_activity action="archive_execution" (pass session_id/session_ids, or omit to process all eligible safe executions).',
   '   - You may reclaim disposable host-registered temporary files via buddy_activity action="recycle_temporary" (optional session_id). Deliverables, delivery citations, and external/unregistered entries are automatically preserved.',
   '3. High-risk safety boundary — NEVER force-delete, merge, push, or discard unmerged/dirty code on your own:',
-  '   - If any execution session is still running/queued/awaiting interaction, lacks verified delivery, has uncommitted worktree changes (dirty_files), or has unmerged local commits (unmerged_branch), DO NOT force removal or run git merge/push/reset, and DO NOT call commit_closeout.',
+  '   - If any execution session is still running/queued/awaiting interaction, lacks verified delivery, has uncommitted worktree changes (dirty_files), or has unmerged local commits (unmerged_branch), DO NOT force removal or run git merge/push/reset, and DO NOT call commit_closeout while any such blocker is unresolved.',
   '   - Instead, stop and present the exact facts, file/branch details, and concrete choices to the owner (keep worktree and return to engineering session to wrap up, keep the dirty worktree while archiving the session via preserve_dirty_worktree=true after owner approval, or archive-only) and wait for the owner’s decision.',
-  '   - Only if the owner explicitly approves keeping the dirty/unmerged worktree and still archiving the execution session, call archive_execution with preserve_dirty_worktree=true.',
-  '   - If non-destructive follow-up/verification in an existing execution session is warranted or requested by the owner, use buddy_activity action="continue" first, wait for completion, and close out once verified.',
+  '   - To keep dirty/unmerged worktrees and still archive their execution sessions, ask the owner to reply to this report with exactly “保留工作树并继续收尾” or “Keep the worktrees and finish the activity”. After this exact approval, use archive_execution with preserve_dirty_worktree=true.',
+  '   - If non-destructive follow-up/verification in an existing execution session is warranted or requested by the owner, use buddy_activity action="continue" first, tell the owner the verification is underway, and resume closeout after its result is delivered.',
   '4. Atomic closeout & archive commitment (anti-self-lock):',
   '   - ONLY after all safe/approved resources are clean and zero blockers remain, call buddy_activity action="commit_closeout" with a concise summary (and retained_note if any protected/approved item was preserved).',
   '   - Only after commit_closeout returns ok=true and staged=true, write your concise final closeout report for the owner. The host atomically archives this activity once your final report is persisted and confirmed visible in the main chat.',
@@ -272,33 +273,24 @@ export function selectNewDuplexProjectInputIds(input: {
 
 export function isDuplexProjectReviewStillCurrent(input: {
   reviewGoals: readonly { id: string; text: string }[];
-  currentGoals: readonly { id: string; text: string; state: string }[];
-  otherProjectInputIds: ReadonlySet<string>;
+  currentGoals: readonly { id: string; text: string; state?: string }[];
 }): boolean {
-  const byId = new Map(input.currentGoals.map(goal => [goal.id, goal]));
-  if (!input.reviewGoals.every(goal => byId.get(goal.id)?.text === goal.text)) {
-    return false;
-  }
-  const reviewedIds = new Set(input.reviewGoals.map(goal => goal.id));
-  return !input.currentGoals.some(goal =>
-    !reviewedIds.has(goal.id)
-    && !input.otherProjectInputIds.has(goal.id)
-    && (goal.state === 'accepted' || goal.state === 'running'));
+  const byId = new Map(input.currentGoals.map(goal => [goal.id, goal.text]));
+  return input.reviewGoals.every(goal => byId.get(goal.id) === goal.text);
 }
 
-export function shouldSuppressActivityLanePublish(input: {
-  rootId: string;
-  batchInputIds: readonly string[];
-  projects: readonly {
-    rootId: string;
-    conclusion?: string;
-    phase: BuddyActivityPhase;
-    inputIds: readonly string[];
-  }[];
-}): boolean {
-  return input.projects.some(project =>
-    project.rootId === input.rootId
-    && !project.conclusion
-    && project.phase !== 'failed'
-    && input.batchInputIds.some(id => project.inputIds.includes(id)));
+export function classifyActivityLanePublish(input: {
+  text: string;
+  silent?: boolean;
+  requestedKind?: AgentBotMessageKind;
+  hasUnreviewedExecution: boolean;
+  hasDelegatedInputs: boolean;
+}) {
+  const messageKind = input.requestedKind ?? (input.hasUnreviewedExecution ? 'chat' : 'delivery');
+  const requiresReview = messageKind === 'delivery' || messageKind === 'closeout';
+  return {
+    shouldPublish: Boolean(input.text.trim()) && !input.silent && !(requiresReview && input.hasUnreviewedExecution),
+    messageKind,
+    keepDelegated: input.hasDelegatedInputs,
+  };
 }

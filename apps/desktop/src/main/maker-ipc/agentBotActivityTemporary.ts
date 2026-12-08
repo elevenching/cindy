@@ -173,7 +173,6 @@ async function canRemoveTree(path: string, expected: string, references: readonl
 
 export async function recycleAgentBotTemporary(
   owner: TemporaryOwner, scope: AgentBotTemporaryScope, references: readonly string[],
-  options?: { excludeInputIds?: readonly string[] },
 ): Promise<Result[]> {
   let directory: string | undefined;
   let registry: string | undefined;
@@ -186,7 +185,6 @@ export async function recycleAgentBotTemporary(
   }
   if (!registry) return directory ? ['retained'] : [];
   if (!directory) return ['removed'];
-  const excluded = new Set((options?.excludeInputIds ?? []).map(digest));
   const entries = new Set(await readdir(directory));
   const results: Result[] = [];
   for (const manifest of await readdir(registry)) {
@@ -196,7 +194,6 @@ export async function recycleAgentBotTemporary(
     const retired = join(directory, id + '.recycling');
     entries.delete(id);
     entries.delete(id + '.recycling');
-    if (excluded.has(id)) continue;
     try {
       owner.assertCurrent();
       const expected = await readTemporaryIdentity(join(registry, manifest));

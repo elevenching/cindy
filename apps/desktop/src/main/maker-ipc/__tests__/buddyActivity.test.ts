@@ -11,7 +11,7 @@ import { agentBotAnswerId, readParallelBuddyMeta } from '../../../shared/buddyPa
 import { patchAgentBotTarget, readAgentBotBackground, readAgentBotRoutingTurns, updateAgentBotInput } from '../agentBotLedger.js';
 import { AGENT_BOT_BACKGROUND_BUDGET, buildAgentBotActivityTurnEnvelope } from '../agentBotActivityPolicy.js';
 import { readAgentBotRoute } from '../agentBotDuplex.js';
-import { readAgentBotActivityInbox, writeAgentBotActivityArchive, writeAgentBotActivityCloseout } from '../agentBotActivityInbox.js';
+import { finalizeAgentBotArchiveOnly, readAgentBotActivityInbox, writeAgentBotActivityArchive, writeAgentBotActivityCloseout } from '../agentBotActivityInbox.js';
 import { readAgentBotActivityTranscript } from '../agentBotActivityTranscript.js';
 import { AgentBotCloseoutBlocked, finishAgentBotActivity, hasExternalCloseoutSend } from '../agentBotActivityCloseout.js';
 import { withSendToSessionLock } from '../sendToSessionLock.js';
@@ -933,6 +933,54 @@ it('archives an exact root across inbox reads while keeping old messages, lanes 
   expect((await read({ rootId: 'old' }))[0]?.closeout).toBeUndefined();
 });
 
+it('commits closeout only after the exact main-chat reply and settled input, including a secondary activity', async () => {
+  sqlite.exec(`INSERT INTO sessions(id,source,status,title) VALUES ('closeout-execution','desktop','active','Bound execution');
+    INSERT INTO bot_delegations(id,requesting_bot_id,parent_session_id,child_session_id,objective,status,completion_delivered_at,created_at,updated_at)
+    VALUES ('activity:finished','bot','lead','closeout-execution','Bound execution','completed',10,7,10);`);
+  const secondary = 'activity-' + 'a'.repeat(40);
+  const insert = sqlite.prepare(`INSERT INTO messages(id,session_id,client_id,role,content,agent_meta,created_at)
+    VALUES (?, 'lead', ?, ?, ?, ?, ?)`);
+  const body = (binding: object, terminal = false) => JSON.stringify({
+    buddyParallel: { surface: 'agent-duplex', ...binding }, ...(terminal && { turnCompleted: true }),
+  });
+  const root = { rootId: 'original', state: 'completed' };
+  const target = { rootId: secondary, rootInputId: 'original', state: 'completed' };
+  insert.run('root', 'original', 'user', '"Begin both"', body({ ...root, targets: [root, target] }), 10);
+  insert.run('finish', 'finish', 'user', '"Finish the second activity"',
+    body({ rootId: secondary, state: 'running', targets: [{ rootId: secondary, state: 'running', intent: 'closeout' }] }), 11);
+  const owner = { client: { drizzle: db } as unknown as DbClient, assertCurrent() {} };
+  const read = (rootId: string) => readAgentBotActivityInbox(db,
+    { sessionId: 'lead', rootId }, { botId: 'bot', clearedAt: null }, [], () => false);
+  const [before] = await read(secondary);
+  const receipt = { id: 'closeout', updatedAt: before!.updatedAt, inputRevision: before!.inputRevision!,
+    mode: 'agent' as const, phase: 'ready' as const, items: [] };
+  const guard = { clearedAt: null, botId: 'bot', inputRevision: receipt.inputRevision, replyId: 'answer', beforeWrite() {},
+    executions: [{ activityId: 'finished', sessionId: 'closeout-execution', revision: 1 }] };
+  const finalize = () => writeAgentBotActivityCloseout(owner, 'lead', secondary, { ...receipt, phase: 'completed' }, guard);
+  expect(await writeAgentBotActivityCloseout(owner, 'lead', secondary, receipt)).toBe(true);
+  expect(await finalize()).toBe(false);
+  insert.run('answer', 'answer', 'assistant', '"Closed"', body({ ...target, messageKind: 'closeout' }, true), 12);
+  expect(await finalize()).toBe(false);
+  await updateAgentBotInput({ ...owner, db }, 'lead', 'finish', meta => patchAgentBotTarget(meta, secondary, { state: 'completed' }));
+  insert.run('queued', 'queued', 'user', '"Wait"', body({ rootId: 'queued', state: 'accepted' }), 13);
+  expect(await finalize()).toBe(false);
+  sqlite.prepare("UPDATE messages SET rewind_at = 14 WHERE id = 'queued'").run();
+  expect(await finalize()).toBe(false);
+  sqlite.prepare("UPDATE sessions SET status = 'archived' WHERE id = 'closeout-execution'").run();
+  sqlite.prepare("UPDATE bot_delegations SET run_sequence = 2 WHERE id = 'activity:finished'").run();
+  expect(await finalize()).toBe(false);
+  sqlite.prepare("UPDATE bot_delegations SET run_sequence = 1 WHERE id = 'activity:finished'").run();
+  expect(await finalize()).toBe(true);
+  expect((await read(secondary))[0]).toMatchObject({ closeout: { phase: 'completed' }, archivedAt: expect.any(Number) });
+  expect((await read('original'))[0]?.archivedAt).toBeUndefined();
+  expect(await writeAgentBotActivityArchive(owner, 'lead', secondary, null)).toBe(true);
+  const [restored] = await read(secondary);
+  expect(restored?.closeout).toBeUndefined();
+  expect(restored?.archivedAt).toBeUndefined();
+  expect(await finalizeAgentBotArchiveOnly(owner, 'lead', secondary, guard)).toBe(true);
+  expect((await read(secondary))[0]?.closeout).toBeUndefined();
+});
+
 it.each(['acp', 'codex'])('retries an interrupted historical %s activity and publishes one result before archiving', async agentKind => {
   sqlite.exec(`INSERT INTO sessions(id,source,status,title) VALUES ('lane','bot','active','Historical lane');
     INSERT INTO bot_session_links(session_id,bot_id,role,route_key) VALUES ('lane','bot','thread','agent-bot-activity:lead:old');`);
@@ -1363,4 +1411,68 @@ it('pages bound owner turns and sealed publications without recovering lane draf
   expect((await read('b')).rows).toEqual([]);
   sqlite.prepare("UPDATE messages SET rewind_at = 43 WHERE id = 'lead:a'").run();
   expect((await read('a')).rows).toEqual([]);
+});
+
+it('keeps verifying during a supplement and associates the completion with its exact assignment', async () => {
+  const f = fixture();
+  const signal = vi.fn();
+  const continuation = vi.fn(async ({ childSessionId }: { childSessionId: string; clientId: string }) =>
+    ({ ok: true as const, targetSessionId: childSessionId }));
+  const ports = { ...f.ports, sendDuplexContinuation: continuation, scheduleDuplexSignal: signal };
+  const activity = mustRead(await f.service.run({ sessionId: 'lead', requestId: 'A', parallelReplyToClientId: 'A',
+    duplex: { rootId: 'A', inputIds: ['A'] } },
+  { action: 'dispatch', kind: 'project', key: 'exact', title: 'Project', message: 'Do A' }, ports));
+  const assign = 'buddy-activity:dispatch:' + activity.id;
+  const caller = (inputId: string) => ({ sessionId: activity.sessionId, inputId });
+  const report = { action: 'report' as const, activity_id: activity.id, phase: 'verifying' as const, progress: 'Checking' };
+  const verifying = mustRead(await f.service.run(caller(assign), { ...report, expected_revision: activity.revision }, ports));
+  const destination = { id: activity.id, parentSessionId: 'lead', childSessionId: activity.sessionId, rootId: 'A', inputIds: ['B'] };
+  expect(await f.service.appendDuplexGoals(destination, 'Also check B', ports)).toBe(true);
+  const next = continuation.mock.calls[0]![0].clientId;
+  const read = async () => mustRead(await f.service.run(caller(next), { action: 'read' }, ports));
+  const supplemented = await read();
+  expect(supplemented.phase).toBe('verifying');
+  expect(supplemented.revision).toBeGreaterThan(verifying.revision);
+  const escalated = mustRead(await f.service.run(caller(assign), { ...report,
+    expected_revision: supplemented.revision, escalate: true }, ports));
+  expect(signal).toHaveBeenCalledWith({ parent: 'lead', rootId: 'A', id: activity.id,
+    revision: escalated.revision, progress: 'Checking' });
+  const done = { ...report, phase: 'completed' as const, progress: 'Done', conclusion: 'A and B', evidence: 'Output' };
+  expect(await f.service.run(caller(next), { ...done, expected_revision: escalated.revision }, ports))
+    .toMatchObject({ ok: false, errorCode: 'CONFLICT' });
+  const checked = mustRead(await f.service.run(caller(next), { ...report, expected_revision: escalated.revision }, ports));
+  const completed = mustRead(await f.service.run(caller(next), { ...done, expected_revision: checked.revision }, ports));
+  await f.service.onTerminal({ sessionId: activity.sessionId, inputId: assign, senderSessionId: 'lead',
+    outcome: 'completed', blocked: () => false }, ports);
+  expect(await f.service.readDuplexReview(activity.id, completed.revision, ports)).toBeUndefined();
+  await f.service.onTerminal({ sessionId: activity.sessionId, inputId: next, senderSessionId: 'lead',
+    outcome: 'completed', blocked: () => false }, ports);
+  expect(await f.service.readDuplexReview(activity.id, completed.revision, ports)).toMatchObject({
+    inputIds: ['A', 'B'], evidenceAssignmentIds: [assign, next],
+  });
+});
+
+it('archives a derived root independently and reads its unsolicited posts only while the root is visible', async () => {
+  const branch = 'activity-' + 'a'.repeat(40);
+  const put = sqlite.prepare(`INSERT INTO messages (id, session_id, client_id, role, content, agent_meta, created_at)
+    VALUES (?, 'lead', ?, ?, ?, ?, ?)`);
+  const meta = { rootId: 'origin', state: 'completed', surface: 'agent-duplex' };
+  put.run('user', 'origin', 'user', '{}', JSON.stringify({ buddyParallel: { ...meta, targets: [
+    { rootId: 'origin', state: 'completed' },
+    { rootId: branch, rootInputId: 'origin', state: 'completed', new: { kind: 'question', goal: 'Perspective B' } },
+  ] } }), 10);
+  put.run('post', 'post', 'assistant', 'Raised a question',
+    JSON.stringify({ turnCompleted: true, buddyParallel: { ...meta, rootId: branch, messageKind: 'question', inputIds: [] } }), 11);
+  const owner = { client: { drizzle: db } as unknown as DbClient, assertCurrent() {} };
+  const bot = { botId: 'bot', clearedAt: null };
+  const read = () => readAgentBotActivityTranscript(db, { sessionId: 'lead', rootId: branch, clearedAt: null }, []);
+  expect((await read()).rows.map(row => row.clientId)).toEqual(['origin', 'post']);
+  expect(await writeAgentBotActivityArchive(owner, 'lead', branch, 12)).toBe(true);
+  expect((await readAgentBotActivityInbox(db, { sessionId: 'lead' }, bot, [], () => false)).map(row => row.rootId))
+    .toEqual(['origin']);
+  expect(await readAgentBotActivityInbox(db, { sessionId: 'lead', archived: true }, bot, [], () => false))
+    .toMatchObject([{ rootId: branch, archivedAt: 12, canSupplement: true }]);
+  expect(await writeAgentBotActivityArchive(owner, 'lead', branch, null)).toBe(true);
+  sqlite.prepare("UPDATE messages SET rewind_at = 13 WHERE id = 'user'").run();
+  expect((await read()).rows).toEqual([]);
 });

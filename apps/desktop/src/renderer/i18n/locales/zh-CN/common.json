@@ -13241,6 +13241,7 @@
       "archiveHistory": "归档历史",
       "archiveEmpty": "暂无归档活动",
       "archiveBusy": "活动正在运行、排队或等待处理，暂不能归档。",
+      "archiveConfirmed": "将此活动归档，保留执行任务和文件。",
       "archiveChanged": "活动已更新，查看最新状态后再试。",
       "archiveFailed": "无法更新活动归档状态",
       "closeout": "收尾",

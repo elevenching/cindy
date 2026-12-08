@@ -13241,6 +13241,7 @@
       "archiveHistory": "藏事舊錄",
       "archiveEmpty": "未有藏事",
       "archiveBusy": "此事方行、候辦或待處，未可藏。",
+      "archiveConfirmed": "此事將歸檔，差事與文檔悉留。",
       "archiveChanged": "此事已變，察其近況而後試。",
       "archiveFailed": "未能更易藏事之狀",
       "closeout": "收事",

@@ -1,9 +1,9 @@
-import { and, desc, eq, getTableColumns, gt, inArray, isNull, lt, or, sql } from 'drizzle-orm';
+import { and, desc, eq, exists, getTableColumns, gt, inArray, isNull, lt, notInArray, or, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/sqlite-core';
 import type { AgentBotActivityMessageCursor } from '../../shared/agentBotActivities.js';
 import type { DbClient } from '../localDb/client/DbClient.js';
 import { messages } from '../localDb/schema.js';
-import { duplexMetaJson, duplexRoot, duplexState, duplexSurface, duplexTargets } from './agentBotLedger.js';
+import { duplexMetaJson, duplexRoot, duplexRootInput, duplexState, duplexSurface, duplexTargets } from './agentBotLedger.js';
 
 const PAGE_SIZE = 40;
 
@@ -18,6 +18,10 @@ export async function readAgentBotActivityTranscript(
   const boundInputs = db.select({ clientId: messages.clientId }).from(messages)
     .innerJoin(duplexTargets, sql`true`).where(and(visible, eq(messages.role, 'user'),
       duplexSurface, eq(duplexRoot, rootId), sql`${duplexState} in ('running', 'completed', 'failed', 'interrupted')`));
+  const boundRoot = db.select({ id: messages.id }).from(messages)
+    .innerJoin(duplexTargets, eq(duplexRoot, rootId))
+    .where(and(visible, eq(messages.role, 'user'), duplexSurface,
+      eq(messages.clientId, duplexRootInput), sql`${duplexState} <> 'accepted'`));
   const source = sql`json_extract(${duplexMetaJson}, '$.replyToClientId')`;
   const publicationRoot = sql`json_extract(${duplexMetaJson}, '$.buddyParallel.rootId')`;
   const publicationInputs = sql`json_extract(${duplexMetaJson}, '$.buddyParallel.inputIds')`;
@@ -29,17 +33,17 @@ export async function readAgentBotActivityTranscript(
   const rowid = sql<number>`${messages}.rowid`;
   const rows = await db.select({ ...getTableColumns(messages), rowid }).from(messages).where(and(visible,
     // The original request must still be visible, even if a supplement survives it.
-    sql`${rootId} in (${boundInputs})`,
+    exists(boundRoot),
     or(
       and(eq(messages.role, 'user'), inArray(messages.clientId, boundInputs)),
       and(eq(messages.role, 'assistant'),
         sql`json_extract(${duplexMetaJson}, '$.turnCompleted') = 1`,
         sql`coalesce(json_extract(${duplexMetaJson}, '$.botPrivateReply'), 0) != 1`,
-        sql`${source} in (${boundInputs})`,
         or(and(duplexSurface, eq(publicationRoot, rootId),
+          or(isNull(source), inArray(source, boundInputs)),
           sql`not exists (select 1 from json_each(${publicationInputs}) as activity_source
-            where activity_source.value not in (${boundInputs}))`),
-        legacyPublication && and(isNull(publicationRoot), legacyPublication))),
+            where ${notInArray(sql`activity_source.value`, boundInputs)})`),
+        legacyPublication && and(isNull(publicationRoot), inArray(source, boundInputs), legacyPublication))),
     ),
     before && or(lt(messages.createdAt, before.createdAt),
       and(eq(messages.createdAt, before.createdAt), lt(rowid, before.rowid))),

@@ -637,7 +637,8 @@ function AgentBotGlanceActivities({ bot, sessionId, rows, failed, retry, showArc
     const executionCount = item.executionSessionCount ?? item.projects.length;
     const isArchived = item.archivedAt !== undefined;
     const archiveLabel = t(isArchived ? 'bots.activity.restore' : 'bots.activity.archive');
-    const canClose = !isArchived && item.canSupplement && (item.state === 'failed' || item.state === 'completed');
+    const canClose = !isArchived && item.canSupplement
+      && (item.state === 'completed' || item.state === 'failed' || executionCount > 0);
     return (
       <div key={item.rootId} className="col-span-full grid grid-cols-subgrid items-center" data-agent-activity-state={item.state}>
         <button

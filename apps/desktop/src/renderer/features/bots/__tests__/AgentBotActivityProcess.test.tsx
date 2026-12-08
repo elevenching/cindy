@@ -13,6 +13,10 @@ import type { TabKindBodyProps } from '@/features/right-sidebar/types';
 import type { AgentBotActivityItem } from '../../../../shared/agentBotActivities';
 import type { DmThreadTabState } from '../botGroupSidebarSession';
 import { AgentBotActivityProcess } from '../AgentBotActivityProcess';
+import { AgentBotActivityReplyLink } from '../AgentBotActivityWorkspace';
+import { BotChatReplyTarget } from '../BotChatQuoteViews';
+import type { BotChatQuoteValue } from '../botChatQuoteContext';
+import type { ChatMessage } from '@/lib/makerChatStore';
 
 const h = vi.hoisted(() => ({
   rows: undefined as AgentBotActivityItem[] | undefined,
@@ -248,4 +252,30 @@ describe('AgentBotActivityProcess', () => {
       'http://127.0.0.1:4123/development-workbench?task=5f0ef016-d569-4dbf-b5aa-c4655e512979',
     ));
   });
+});
+
+it('shows the original quote once per activity and keeps its speaker navigation for later replies', () => {
+  const original = { clientId: 'request', role: 'user', content: 'Compare both approaches' } as ChatMessage;
+  const locate = vi.fn();
+  const context: BotChatQuoteValue = {
+    sessionId: 'lead-1',
+    names: { owner: 'Owner', companion: 'Bot' },
+    getMessage: id => id === original.clientId ? original : undefined,
+    showReplyTargets: true,
+    isFirstReplyFor: () => false,
+    isFirstAgentBotReplyFor: id => id !== 'a-2',
+    quote: vi.fn(),
+    locate,
+  };
+  const view = render(<>
+    <BotChatReplyTarget message={{ clientId: 'a-1' }} context={context}
+      agentBotActivityId="a" agentBotReplySourceIds={['request']} />
+    <BotChatReplyTarget message={{ clientId: 'a-2' }} context={context}
+      agentBotActivityId="a" agentBotReplySourceIds={['request']} />
+    <AgentBotActivityReplyLink sessionId="lead-1" botId="bot-1" rootId="a" speakerLabel="Performance" />
+    <BotChatReplyTarget message={{ clientId: 'b-1' }} context={context}
+      agentBotActivityId="b" agentBotReplySourceIds={['request']} />
+  </>);
+  expect(view.container.querySelectorAll('[data-bot-reply-target="request"]')).toHaveLength(2);
+  expect(screen.getByRole('button', { name: /Performance/ })).toBeTruthy();
 });

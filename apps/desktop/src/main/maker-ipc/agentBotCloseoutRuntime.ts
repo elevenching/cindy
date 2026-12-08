@@ -1,5 +1,6 @@
 import type { BuddyActivityCallback, BuddyActivityCommand } from '@cindy/mcps';
 import type { AgentBotActivityCloseout, AgentBotCloseoutItem } from '../../shared/agentBotActivities.js';
+import type { AgentBotTargetIntent } from '../../shared/buddyParallelDm.js';
 import type { CloseoutWorktreeInspection } from './agentBotActivityCloseout.js';
 import type { AgentBotTemporaryInspection } from './agentBotActivityTemporary.js';
 
@@ -14,6 +15,17 @@ export function isCloseoutCommand(command: BuddyActivityCommand): command is Clo
 
 export function ownerApprovedWorktreeRetention(text: string | undefined) {
   return /^(保留工作树并继续收尾|keep the worktrees and finish the activity)[。.!！]?$/iu.test(text?.trim() ?? '');
+}
+
+export function explicitCloseoutIntent(text: string): AgentBotTargetIntent | undefined {
+  const input = text.trim().replace(/[。.!！]$/u, '');
+  if (/^(?:请)?(?:把|将)?(?:这(?:个|项)活动)?(?:仅归档|只归档)$|^(?:please )?archive(?: this activity)? only$/iu.test(input)) {
+    return 'archive_only';
+  }
+  if (ownerApprovedWorktreeRetention(text)
+    || /^(?:请)?(?:给|为|把|将)?(?:这(?:个|项)活动)?(?:继续收尾|收尾(?:并归档)?|结单)$|^(?:please )?(?:finish|close out|wrap up)(?: this activity)?(?: and archive(?: it)?)?$/iu.test(input)) {
+    return 'closeout';
+  }
 }
 
 export interface CloseoutExecution {
@@ -39,6 +51,9 @@ export interface CloseoutInventory {
 function blockersFor(inventory: CloseoutInventory, items: AgentBotCloseoutItem[]) {
   const blockers = inventory.executions.flatMap(({ result, sessionId, busy }) =>
     busy || result.state === 'pending' ? [{ sessionId, reason: busy ? 'busy' : result.reason ?? 'unverified' }] : []);
+  for (const item of items.filter(item => item.resource === 'temporary' && item.state === 'pending')) {
+    blockers.push({ sessionId: item.sessionId, reason: item.reason ?? 'recycle' });
+  }
   for (const temporary of inventory.temporary) {
     if (temporary.hasRegistered && !items.some(item => item.resource === 'temporary'
       && item.sessionId === temporary.sessionId && item.state === 'retained')) {
@@ -52,8 +67,8 @@ export function createAgentBotCloseoutRuntime(input: {
   receipt: AgentBotActivityCloseout;
   allowRetain: boolean;
   list(): Promise<CloseoutInventory>;
-  archive(sessionId: string, retain: boolean): Promise<AgentBotCloseoutItem>;
-  recycle(sessionId: string): Promise<AgentBotCloseoutItem[]>;
+  archive(sessionId: string, retain: boolean, assertCaller: () => void): Promise<AgentBotCloseoutItem>;
+  recycle(sessionId: string, assertCaller: () => void): Promise<AgentBotCloseoutItem[]>;
   persist(receipt: AgentBotActivityCloseout): Promise<void>;
 }) {
   let receipt = input.receipt;
@@ -78,11 +93,15 @@ export function createAgentBotCloseoutRuntime(input: {
       assertCaller();
       const inventory = await input.list();
       assertCaller();
-      if (command.action === 'inspect_closeout') return { ok: true, closeout: inventory };
+      if (command.action === 'inspect_closeout') {
+        if (!staged) await save('working', inventory);
+        return { ok: true, closeout: inventory };
+      }
       if (staged) return { ok: false, errorCode: 'CONFLICT', message: 'The closeout is awaiting the final reply.' };
       if (command.action === 'commit_closeout') {
         const blockers = blockersFor(inventory, receipt.items);
         if (blockers.length) return { ok: false, errorCode: 'CLOSEOUT_BLOCKED', blockers };
+        receipt = { ...receipt, summary: command.summary, retainedNote: command.retained_note };
         await save('ready', inventory);
         assertCaller();
         staged = true;
@@ -98,7 +117,7 @@ export function createAgentBotCloseoutRuntime(input: {
         const results = [];
         for (const id of ids.size ? ids : scope) {
           assertCaller();
-          results.push(await input.archive(id, command.preserve_dirty_worktree === true));
+          results.push(await input.archive(id, command.preserve_dirty_worktree === true, assertCaller));
         }
         await save('working', await input.list());
         return { ok: true, closeout: results };
@@ -110,7 +129,7 @@ export function createAgentBotCloseoutRuntime(input: {
       const results: AgentBotCloseoutItem[] = [];
       for (const id of command.session_id ? [command.session_id] : ids) {
         assertCaller();
-        const next = await input.recycle(id);
+        const next = await input.recycle(id, assertCaller);
         receipt = { ...receipt, items: [...receipt.items.filter(item => item.resource !== 'temporary' || item.sessionId !== id), ...next] };
         results.push(...next);
       }

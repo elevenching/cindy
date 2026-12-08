@@ -31,8 +31,19 @@ export type ParallelBuddyState = 'accepted' | 'running' | 'completed' | 'failed'
 
 export type AgentBotTargetIntent = 'closeout' | 'archive_only';
 
-export interface AgentBotInputTarget {
+export type AgentBotMessageKind = 'chat' | 'progress' | 'question' | 'delivery' | 'attention' | 'closeout';
+export type AgentBotCollaborationMode = 'independent' | 'round_robin' | 'compete_and_review';
+
+export interface AgentBotActivityIdentity {
+  speakerLabel?: string;
+  correlationId?: string;
+  collaborationMode?: AgentBotCollaborationMode;
+  observedActivityIds?: string[];
+}
+
+export interface AgentBotInputTarget extends AgentBotActivityIdentity {
   rootId: string;
+  rootInputId?: string;
   new?: { kind: 'question' | 'project'; goal: string };
   part?: string;
   intent?: AgentBotTargetIntent;
@@ -41,10 +52,18 @@ export interface AgentBotInputTarget {
   startupContinuationId?: string;
   pausedAtStartup?: boolean;
   delegated?: boolean;
+  silent?: boolean;
 }
 
-export interface ParallelBuddyMeta {
+export interface ParallelBuddyMeta extends AgentBotActivityIdentity {
   rootId: string;
+  messageKind?: AgentBotMessageKind;
+  origin?: 'owner_input' | 'execution_signal' | 'activity_post';
+  mentions?: string[];
+  turnId?: string;
+  hopCount?: number;
+  maxHops?: number;
+  agrees?: boolean;
   surface?: 'agent-duplex';
   inputIds?: string[];
   startupContinuationId?: string;

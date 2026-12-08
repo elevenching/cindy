@@ -13424,6 +13424,7 @@
       "archiveHistory": "Histórico de arquivamento",
       "archiveEmpty": "Nenhuma atividade arquivada",
       "archiveBusy": "Esta atividade está em execução, na fila ou aguardando uma resposta.",
+      "archiveConfirmed": "Esta atividade será arquivada. As sessões de execução e os arquivos serão preservados.",
       "archiveChanged": "A atividade mudou. Confira o status atual e tente novamente.",
       "archiveFailed": "Não foi possível atualizar o estado do arquivo",
       "closeout": "Finalizar atividade",

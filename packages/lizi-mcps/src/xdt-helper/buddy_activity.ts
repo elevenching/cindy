@@ -19,8 +19,12 @@ const commands = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('continue'), activity_id: id, expected_revision: revision, message }),
   z.strictObject({ action: z.literal('publish'), activity_id: id, expected_revision: revision, conclusion: message,
     delivery: z.literal('current_reply').optional(), evidence: z.string().trim().min(1).max(3000).optional() }),
+  z.strictObject({ action: z.literal('post'), key: workKey,
+    message_kind: z.enum(['chat', 'progress', 'question', 'attention']), message }),
+  z.strictObject({ action: z.literal('silence') }),
+  z.strictObject({ action: z.literal('observe') }),
   z.strictObject({ action: z.literal('report'), activity_id: id, expected_revision: revision,
-    phase: z.enum(['working', 'verifying', 'retrying', 'failed', 'completed']), progress: line,
+    phase: z.enum(['working', 'verifying', 'retrying', 'failed', 'completed']), progress: line, escalate: z.boolean().optional(),
     workbench_url: z.string().max(1024).optional(), conclusion: message.optional(), evidence: z.string().trim().min(1).max(3000).optional() }),
   z.strictObject({ action: z.literal('inspect_closeout') }),
   z.strictObject({ action: z.literal('archive_execution'), session_id: sessionId.optional(),
@@ -62,13 +66,15 @@ export function registerBuddyActivityTool(
       'activity.publicationReceipt.state=pending_reply 表示宿主已登记、结论尚未送达。最终答复持久保存后，用 read + activity_id 可查到 delivered 与对应的消息 clientId。',
       '获授权的伙伴可用 continue + activity_id + expected_revision + message 回原执行会话。派发后让用户继续对话，不等待执行会话完成。宿主发现原任务遗漏回报时，可先核对原任务或工作台的可定位证据，然后给 publish 补上 evidence。证据不足时仅补取证据或说明待办与接手人，不重跑业务。接收派发回执只表示已排入执行。',
       'Agent Bot 活动收尾专属底座动作（仅限活动单元操作本活动资源）：先用 inspect_closeout 盘点关联执行会话、工作树及暂存目录；对明确可安全回收的执行会话调用 archive_execution（传 session_id/session_ids 或省略作用于全部可收执行会话），对活动自身或执行会话调用 recycle_temporary 清理可丢弃暂存（保留成品与外部目录）；全部干净无阻塞后调用 commit_closeout 登记「本轮收尾汇报送达主对话后原子归档本活动」再输出最终收尾汇报。遇执行运行中、工作树有未提交改动或分支未合入源分支等高风险项严禁擅自强删强合，也不要调 commit_closeout，停下向用户说明现状与原因等拍板；仅当用户明确批准保留原工作树继续归档时传 preserve_dirty_worktree=true。',
+      'Agent Bot 活动可用 post 主动发言。传稳定 key、message_kind=chat|progress|question|attention 和 message。宿主会自动发布正常的回合末正文，重复正文只发一次。用 silence 显式跳过回合末发布。交付仍由宿主核验。',
+      '执行会话遇到需要协调的阻塞时可在 report 中加 escalate=true 唤醒本活动。协作活动用 observe 查看获授权的同组活动结果与证据。',
     ].join('\n'),
     inputShape: commands.options.reduce<Record<string, z.ZodType>>((shape, variant) => {
       for (const [name, schema] of Object.entries(variant.shape)) {
         if (name !== 'action' && !shape[name]) shape[name] = (schema as z.ZodType).optional();
       }
       return shape;
-    }, { action: z.enum(['dispatch', 'read', 'continue', 'publish', 'report', 'inspect_closeout', 'archive_execution', 'recycle_temporary', 'commit_closeout']) }),
+    }, { action: z.enum(['dispatch', 'read', 'continue', 'publish', 'report', 'post', 'silence', 'observe', 'inspect_closeout', 'archive_execution', 'recycle_temporary', 'commit_closeout']) }),
     async handler(args) {
       const parsed = commands.safeParse(args);
       const result = parsed.success ? await execute(getContext(), parsed.data) : {

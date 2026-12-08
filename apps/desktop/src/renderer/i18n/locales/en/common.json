@@ -13307,6 +13307,7 @@
       "archiveHistory": "Archive history",
       "archiveEmpty": "No archived activities",
       "archiveBusy": "This activity is running, queued, or waiting for input.",
+      "archiveConfirmed": "Archiving this activity. Its execution sessions and files will be kept.",
       "archiveChanged": "The activity changed. Check its current state and try again.",
       "archiveFailed": "Could not update the activity archive",
       "closeout": "Finish activity",

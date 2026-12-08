@@ -144,12 +144,14 @@ export function AgentBotActivityReceipt() {
   </span>;
 }
 
-export function AgentBotActivityReplyLink({ botId, sessionId, rootId }: ActivityScope & { rootId: string }) {
+export function AgentBotActivityReplyLink({ botId, sessionId, rootId, speakerLabel }: ActivityScope & { rootId: string; speakerLabel?: string }) {
   const { t } = useTranslation();
   return <button type="button" onClick={() => {
     void openActivity({ botId, sessionId }, rootId).catch(() => toast.error(t('bots.dmThread.openFailed')));
   }} className="mt-2 inline-flex h-7 items-center gap-1.5 rounded-lg px-1 text-12 text-[var(--text-secondary)] hover:text-foreground focus-visible:ring-1 focus-visible:ring-[var(--focus-ring)]">
-    <ListTree size={13} aria-hidden />{t('bots.duplex.viewActivity')}
+    <ListTree size={13} aria-hidden className="shrink-0" />
+    <span className="shrink-0">{t('bots.duplex.viewActivity')}</span>
+    {speakerLabel && <span className="min-w-0 truncate" title={speakerLabel}>{speakerLabel}</span>}
   </button>;
 }
 

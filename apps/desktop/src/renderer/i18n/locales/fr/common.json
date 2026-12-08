@@ -13424,6 +13424,7 @@
       "archiveHistory": "Historique des archives",
       "archiveEmpty": "Aucune activité archivée",
       "archiveBusy": "Cette activité est en cours, en file d’attente ou attend une réponse.",
+      "archiveConfirmed": "Cette activité va être archivée. Ses sessions d’exécution et ses fichiers seront conservés.",
       "archiveChanged": "L’activité a changé. Vérifiez son état actuel, puis réessayez.",
       "archiveFailed": "Impossible de mettre à jour l’état d’archivage",
       "closeout": "Clore l’activité",

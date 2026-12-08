@@ -213,6 +213,7 @@ interface AssistantMessageProps {
   /** The owner message this reply answers; shown above the bubble when the setting is on. */
   replyToClientId?: string;
   agentBotActivityId?: string;
+  agentBotSpeakerLabel?: string;
   agentBotReplySourceIds?: readonly string[];
   /** Owning agent kind — gates Fork icon visibility via capabilities,
    *  same scheme as UserMessage. */
@@ -272,6 +273,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   messageClientId,
   replyToClientId,
   agentBotActivityId,
+  agentBotSpeakerLabel,
   agentBotReplySourceIds,
   agentKind,
   remoteHostId,
@@ -432,7 +434,7 @@ export const AssistantMessage = memo(function AssistantMessage({
         className={botBubble ? cn(CHAT_BUBBLE_COLUMN_CLASS, hasRichAnswer(content) ? 'w-full' : 'w-fit') : undefined}
       >
         {botBubble && botQuote && messageClientId ? (
-          <BotChatReplyTarget message={{ clientId: messageClientId, replyToClientId }} agentBotReplySourceIds={agentBotReplySourceIds} context={botQuote} />
+          <BotChatReplyTarget message={{ clientId: messageClientId, replyToClientId }} agentBotReplySourceIds={agentBotReplySourceIds} agentBotActivityId={agentBotActivityId} context={botQuote} />
         ) : null}
         {failedSamplingAttempt && <FailedSamplingNotice />}
         <div data-selection-quote-body="" className="contents">
@@ -515,7 +517,7 @@ export const AssistantMessage = memo(function AssistantMessage({
         ) : null}
         {modelMismatch && <ModelMismatchNotice mismatch={modelMismatch} />}
         {currentSessionId && botQuote?.agentBotId && agentBotActivityId && (
-          <AgentBotActivityReplyLink botId={botQuote.agentBotId} sessionId={currentSessionId} rootId={agentBotActivityId} />
+          <AgentBotActivityReplyLink botId={botQuote.agentBotId} sessionId={currentSessionId} rootId={agentBotActivityId} speakerLabel={agentBotSpeakerLabel} />
         )}
       </ChatBubble>
       {botBubble && actionBar}

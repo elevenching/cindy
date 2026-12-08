@@ -12,7 +12,8 @@ export function AgentBotActivityHeader({ activity, heading, pending, onAction, e
 }) {
   const { t } = useTranslation();
   const archived = activity.archivedAt !== undefined;
-  const canClose = !archived && activity.canSupplement && (activity.state === 'completed' || activity.state === 'failed');
+  const canClose = !archived && activity.canSupplement
+    && (activity.state === 'completed' || activity.state === 'failed' || (activity.executionSessionCount ?? activity.projects.length) > 0);
   const disabled = Boolean(pending || activity.closeoutInProgress);
   return <header className="shrink-0 border-b border-[var(--border-default)]" data-testid="agent-bot-activity-header">
     <div className="flex h-10 min-w-0 items-center gap-1 px-2">

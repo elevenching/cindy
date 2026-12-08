@@ -13308,6 +13308,7 @@
       "archiveHistory": "Archivverlauf",
       "archiveEmpty": "Keine archivierten Aktivitäten",
       "archiveBusy": "Diese Aktivität läuft, steht in der Warteschlange oder wartet auf eine Eingabe.",
+      "archiveConfirmed": "Die Aktivität wird archiviert. Ausführungssitzungen und Dateien bleiben erhalten.",
       "archiveChanged": "Die Aktivität wurde geändert. Prüfe den aktuellen Stand und versuche es erneut.",
       "archiveFailed": "Der Archivstatus konnte nicht aktualisiert werden",
       "closeout": "Aktivität abschließen",

@@ -105,7 +105,7 @@ it('preserves a deliverable, local changes, and unintegrated commits, and verifi
     expect(await keepCloseoutWorktree(meta, [])).toBe('files');
     await gitExec(['add', 'changes'], path);
     await commit('-m', 'unintegrated');
-    expect(await keepCloseoutWorktree(meta, [])).toBe('unverified');
+    expect(await keepCloseoutWorktree(meta, [])).toBe('unmerged');
     await gitExec(['merge', '--ff-only', meta.branch], baseRepo);
     expect(await keepCloseoutWorktree(meta, [])).toBeUndefined();
     expect(await verifyCloseoutRecycle(record)).toBe(false);

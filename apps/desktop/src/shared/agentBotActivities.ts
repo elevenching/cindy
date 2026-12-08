@@ -3,8 +3,8 @@ import type { Message } from '../renderer/lib/ccAgent.types';
 
 export function isAgentBotActivityInputId(clientId: string | null | undefined): boolean {
   return !!clientId && (clientId.startsWith('agent-bot-activity-input:') ||
-    clientId.startsWith('agent-bot-activity-review:') ||
-    clientId.startsWith('agent-bot-activity-closeout:'));
+    clientId.startsWith('agent-bot-activity-review:') || clientId.startsWith('agent-bot-activity-signal:') ||
+    clientId.startsWith('agent-bot-activity-collaboration:') || clientId.startsWith('agent-bot-activity-closeout:'));
 }
 
 export interface AgentBotActivityMessageCursor {
@@ -61,6 +61,8 @@ export interface AgentBotActivityCloseout {
   updatedAt: number;
   inputRevision: string;
   mode?: 'fast' | 'agent';
+  summary?: string;
+  retainedNote?: string;
   phase: 'working' | 'pending' | 'ready' | 'completed';
   items: AgentBotCloseoutItem[];
   failure?: 'inspection' | 'publication' | 'archiving' | 'changed' | 'busy';

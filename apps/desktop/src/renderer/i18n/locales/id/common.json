@@ -13321,6 +13321,7 @@
       "archiveHistory": "Riwayat arsip",
       "archiveEmpty": "Tidak ada aktivitas yang diarsipkan",
       "archiveBusy": "Aktivitas ini sedang berjalan, dalam antrean, atau menunggu masukan.",
+      "archiveConfirmed": "Aktivitas ini akan diarsipkan. Sesi eksekusi dan file akan tetap disimpan.",
       "archiveChanged": "Aktivitas telah berubah. Periksa status terbarunya lalu coba lagi.",
       "archiveFailed": "Status arsip aktivitas tidak dapat diperbarui",
       "closeout": "Selesaikan aktivitas",
