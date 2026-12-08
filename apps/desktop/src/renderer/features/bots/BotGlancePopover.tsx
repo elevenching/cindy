@@ -667,7 +667,7 @@ function AgentBotGlanceActivities({ bot, sessionId, rows, failed, retry, showArc
         </button>
         {(isArchived || canClose) && (
           <Tip text={archiveLabel}>
-            <button type="button" aria-label={archiveLabel} disabled={Boolean(activityActions.pending)}
+            <button type="button" aria-label={archiveLabel} disabled={Boolean(activityActions.pending || item.closeoutInProgress)}
               className={cn(isArchived ? 'col-start-6 justify-self-end' : 'col-start-4',
                 'grid size-8 place-items-center rounded-lg text-[var(--text-secondary)] enabled:hover:bg-[var(--surface-hover)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)] disabled:text-[var(--text-disabled)]')}
               onClick={() => void activityActions.change(item, isArchived ? 'restore' : 'archive')}>
@@ -675,7 +675,7 @@ function AgentBotGlanceActivities({ bot, sessionId, rows, failed, retry, showArc
             </button>
           </Tip>
         )}
-        {canClose && <button type="button" disabled={Boolean(activityActions.pending)}
+        {canClose && <button type="button" disabled={Boolean(activityActions.pending || item.closeoutInProgress)}
           className="col-start-5 min-h-8 whitespace-nowrap rounded-lg px-2 text-12 font-medium text-foreground enabled:hover:bg-[var(--surface-hover)] disabled:text-[var(--text-disabled)]"
           onClick={() => void activityActions.change(item, 'closeout')}>
           {t(item.closeout ? 'bots.activity.closeoutRetry' : 'bots.activity.closeout')}

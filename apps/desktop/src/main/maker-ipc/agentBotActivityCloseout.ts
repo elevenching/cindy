@@ -5,11 +5,24 @@ import type { AgentBotActivityArchiveResult, AgentBotActivityCloseout, AgentBotC
 import { gitExec, GitExecError } from '../worktree/gitExec.js';
 import type { WorktreeRecycleRecord } from '../worktree/recycleJournal.js';
 import type { WorktreeMeta } from '../worktree/types.js';
+import { hasSendToSessionLock, isSendToSessionLockHeldByCurrentCall } from './sendToSessionLock.js';
+
+export function hasExternalCloseoutSend(sessionId: string): boolean {
+  return hasSendToSessionLock(sessionId) && !isSendToSessionLockHeldByCurrentCall(sessionId);
+}
+
+export class AgentBotCloseoutBlocked extends Error {
+  constructor(readonly reason: 'busy' | 'changed') {
+    super(reason === 'busy' ? 'The activity is in use' : 'The activity or execution changed during closeout');
+  }
+}
 
 interface CloseoutPorts {
   persist(receipt: AgentBotActivityCloseout): Promise<void>;
+  persistFailure?(receipt: AgentBotActivityCloseout): Promise<void>;
   inspect(): Promise<AgentBotCloseoutItem[]>;
   publish(receipt: AgentBotActivityCloseout): Promise<boolean>;
+  reportFailure?(stage: NonNullable<AgentBotActivityCloseout['failure']>, error: unknown): void;
 }
 
 /** Retry only from a new explicit request. The caller holds the activity input boundary. */
@@ -21,13 +34,32 @@ export async function finishAgentBotActivity(
   if (prior?.phase === 'completed') return 'ok';
   let receipt: AgentBotActivityCloseout = { ...activity, id: prior?.id ?? randomUUID(), phase: 'working', items: prior?.items ?? [] };
   if (prior?.phase !== 'ready') await ports.persist(receipt);
-  const items = await ports.inspect();
-  if (prior?.phase === 'ready' && JSON.stringify(prior.items) !== JSON.stringify(items)) receipt.id = randomUUID();
-  receipt = { ...receipt, items, phase: items.some(item => item.state === 'pending') ? 'pending' : 'ready' };
-  await ports.persist(receipt);
-  if (receipt.phase !== 'ready' || !await ports.publish(receipt)) return 'pending';
-  await ports.persist({ ...receipt, phase: 'completed' });
-  return 'ok';
+  let stage: NonNullable<AgentBotActivityCloseout['failure']> = 'inspection';
+  try {
+    const items = await ports.inspect();
+    if (prior?.phase === 'ready' && JSON.stringify(prior.items) !== JSON.stringify(items)) receipt.id = randomUUID();
+    receipt = { ...receipt, items, phase: items.some(item => item.state === 'pending') ? 'pending' : 'ready' };
+    await ports.persist(receipt);
+    if (receipt.phase !== 'ready') return 'pending';
+    stage = 'publication';
+    if (!await ports.publish(receipt)) {
+      await ports.persist({ ...receipt, failure: stage });
+      return 'pending';
+    }
+    stage = 'archiving';
+    await ports.persist({ ...receipt, phase: 'completed' });
+    return 'ok';
+  } catch (error) {
+    const failure = error instanceof AgentBotCloseoutBlocked ? error.reason : stage;
+    ports.reportFailure?.(failure, error);
+    // A ready receipt may already have a published reply. Keep its identity
+    // so retry can verify the original reply before archiving.
+    const last = receipt.phase === 'working' && prior?.phase === 'ready' ? prior : receipt;
+    await (ports.persistFailure ?? ports.persist)({
+      ...last, phase: last.phase === 'ready' ? 'ready' : 'pending', failure,
+    });
+    return 'pending';
+  }
 }
 
 const readGit = { timeoutMs: 8_000, repairSafeDirectory: false, disableAutoMaintenance: true };

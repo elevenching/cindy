@@ -13431,6 +13431,14 @@
       "closing": "Finalizando atividade…",
       "closeoutPending": "Confira os itens pendentes e continue.",
       "closeoutFailed": "Não foi possível finalizar a atividade",
+      "closeoutFailure": {
+        "inspection": "Não foi possível verificar os recursos da atividade",
+        "publication": "Não foi possível gravar o resultado na atividade",
+        "archiving": "O resultado foi entregue, mas a atividade não pôde ser arquivada.",
+        "changed": "A atividade ou uma tarefa relacionada mudou. Confira antes de continuar.",
+        "busy": "Uma tarefa relacionada está em uso. Continue quando estiver livre.",
+        "interrupted": "A última finalização foi interrompida. Continue para verificar a atividade novamente."
+      },
       "closeoutResult": "Atividade finalizada.",
       "closeoutUnregistered": "Recursos sem registro foram preservados porque sua atribuição não pôde ser verificada.",
       "closeoutReason": {

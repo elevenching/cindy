@@ -28,6 +28,7 @@ export interface AgentBotActivityItem {
   executionSessionCount?: number;
   archivedAt?: number;
   closeout?: AgentBotActivityCloseout;
+  closeoutInProgress?: boolean;
   inputRevision?: string;
   transcript?: AgentBotActivityTranscript;
 }
@@ -60,4 +61,5 @@ export interface AgentBotActivityCloseout {
   inputRevision: string;
   phase: 'working' | 'pending' | 'ready' | 'completed';
   items: AgentBotCloseoutItem[];
+  failure?: 'inspection' | 'publication' | 'archiving' | 'changed' | 'busy';
 }

@@ -13248,6 +13248,14 @@
       "closing": "方收此事…",
       "closeoutPending": "尚有待处之事，可续收。",
       "closeoutFailed": "未能收此事",
+      "closeoutFailure": {
+        "inspection": "未能核此事用物，可续收。",
+        "publication": "未能将收事之果记入原事，可再试。",
+        "archiving": "收事之果已达，藏事未成，可再试。",
+        "changed": "此事或所系任务有变，核其近况后续。",
+        "busy": "所系任务尚用，俟其闲而续。",
+        "interrupted": "前次收事中断，可续而复核。"
+      },
       "closeoutResult": "此事已收。",
       "closeoutUnregistered": "未录之物，归属未明，故留之。",
       "closeoutReason": {

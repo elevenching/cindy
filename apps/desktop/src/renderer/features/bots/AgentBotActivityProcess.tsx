@@ -16,7 +16,8 @@ import { openDispatchedTaskTab } from '@/features/right-sidebar/lib/openDispatch
 import { toast } from '@/lib/toast';
 import { workbenchLinkTarget } from '../../../shared/buildrWorkbenchReference';
 import type { BuddyActivityView } from '../../../shared/buddyActivity';
-import { AgentBotCloseoutProgress, useAgentBotActivityActions } from './AgentBotActivityWorkspace';
+import { useAgentBotActivityActions } from './AgentBotActivityWorkspace';
+import { AgentBotActivityHeader } from './AgentBotActivityHeader';
 import { setAgentBotActivityTarget } from './agentBotActivityTarget';
 import { formatTopicTabTitle, type DmThreadTabState } from './botGroupSidebarSession';
 import { useAgentBotActivities } from './useAgentBotActivities';
@@ -127,12 +128,10 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
     );
   };
 
-  const archived = activity.archivedAt !== undefined;
-  const canClose = !archived && activity.canSupplement && (activity.state === 'completed' || activity.state === 'failed');
   return <div className="flex h-full min-h-0 flex-col" data-agent-activity-process={activity.rootId}>
-    <div className="flex h-10 shrink-0 items-center gap-2 border-b border-[var(--border-default)] px-2">
-      <h2 className="min-w-0 flex-1 truncate px-1 text-13 font-medium" title={heading}>{heading}</h2>
-      {activity.projects.length > 0 && <Popover open={sessionsOpenRoot === activity.rootId}
+    <AgentBotActivityHeader activity={activity} heading={heading} pending={activityActions.pending}
+      onAction={action => void activityActions.change(activity, action)}
+      executions={activity.projects.length > 0 && <Popover open={sessionsOpenRoot === activity.rootId}
         onOpenChange={open => setSessionsOpenRoot(open ? activity.rootId : undefined)}>
         <PopoverTrigger asChild>
           <button type="button" aria-label={t('bots.activity.executionSessions')} title={t('bots.activity.executionSessions')}
@@ -146,8 +145,7 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
             {activity.projects.map(renderExecutionRow)}
           </div>
         </PopoverContent>
-      </Popover>}
-    </div>
+      </Popover>} />
     <div className="min-h-0 flex-1">
       {activity.sessionId ? (
         <SessionRouteOriginGate sessionId={activity.sessionId} ownsWindowRoute={false} explicitDeviceId="local">
@@ -166,7 +164,6 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
         </BotChatQuoteProvider>
       )}
     </div>
-    <AgentBotCloseoutProgress item={activity} working={activityActions.pending === activity.rootId} />
     {(activity.canSupplement || failed) && <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-[var(--border-default)] px-2 py-1">
       {activity.canSupplement && <button type="button"
         className="min-h-8 rounded-lg px-2 text-12 text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
@@ -174,16 +171,6 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
         {t('bots.duplex.supplementHere')}
       </button>}
       {failed && <button type="button" className="underline" onClick={retry}>{t('bots.activity.retry')}</button>}
-      {(archived || canClose) && <button type="button" disabled={Boolean(activityActions.pending)}
-        className="ml-auto min-h-8 rounded-lg px-2 text-12 text-[var(--text-secondary)] enabled:hover:bg-[var(--surface-hover)] disabled:text-[var(--text-disabled)]"
-        onClick={() => void activityActions.change(activity, archived ? 'restore' : 'archive')}>
-        {t(archived ? 'bots.activity.restore' : 'bots.activity.archive')}
-      </button>}
-      {canClose && <button type="button" disabled={Boolean(activityActions.pending)}
-        className="min-h-8 rounded-lg bg-[var(--surface-chip)] px-3 text-12 font-medium text-foreground enabled:hover:bg-[var(--surface-hover)] disabled:text-[var(--text-disabled)]"
-        onClick={() => void activityActions.change(activity, 'closeout')}>
-        {t(activity.closeout ? 'bots.activity.closeoutRetry' : 'bots.activity.closeout')}
-      </button>}
     </div>}
   </div>;
 }

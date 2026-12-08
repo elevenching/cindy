@@ -13431,6 +13431,14 @@
       "closing": "Clôture en cours…",
       "closeoutPending": "Vous pouvez vérifier les points restants et poursuivre.",
       "closeoutFailed": "Impossible de clore l’activité",
+      "closeoutFailure": {
+        "inspection": "Impossible de vérifier les ressources de l’activité",
+        "publication": "Impossible d’enregistrer le résultat dans l’activité",
+        "archiving": "Le résultat a été transmis, mais l’activité n’a pas pu être archivée.",
+        "changed": "L’activité ou une tâche liée a changé. Vérifiez-la avant de continuer.",
+        "busy": "Une tâche liée est utilisée. Reprenez lorsqu’elle sera libre.",
+        "interrupted": "La dernière clôture a été interrompue. Reprenez-la pour vérifier de nouveau l’activité."
+      },
       "closeoutResult": "Activité clôturée.",
       "closeoutUnregistered": "Les ressources non enregistrées ont été conservées, faute de pouvoir vérifier leur attribution.",
       "closeoutReason": {

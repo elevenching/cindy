@@ -1,7 +1,9 @@
 import { AppFrame, forbid, mountPage, subscription } from '../../ui-page/harness';
 import type { UiPageRuntime } from '../../ui-page/harness/types';
 import { useLocation } from 'react-router-dom';
+import { useState } from 'react';
 import { BotSessionContentHeaderRegistration } from '../../../src/renderer/features/bots/BotSessionContentHeader';
+import { AgentBotActivityHeader } from '../../../src/renderer/features/bots/AgentBotActivityHeader';
 import type { AgentBotActivityArchiveRequest, AgentBotActivityItem, AgentBotActivityQuery } from '../../../src/shared/agentBotActivities';
 
 // Roster, device list and delegation hooks are replaced at build time (ui-page.mjs `stubs`); the
@@ -10,6 +12,20 @@ import type { AgentBotActivityArchiveRequest, AgentBotActivityItem, AgentBotActi
 function RouteProbe() {
   const location = useLocation();
   return <output hidden data-ui-page-control data-testid="header-route">{location.search}</output>;
+}
+
+function ActivityHeaderFixture() {
+  const [archivedAt, setArchivedAt] = useState<number>();
+  const title = '这是一条很长的历史活动标题，用来验证窄窗口里的收尾和归档按钮不会被标题挤出';
+  const activity: AgentBotActivityItem = {
+    title, rootId: 'original', sessionId: 'lane', updatedAt: 10, archivedAt,
+    state: 'completed', canSupplement: true, projects: [],
+    closeout: { id: 'fixture', updatedAt: 10, inputRevision: '1:1', phase: 'pending', failure: 'inspection', items: [] },
+  };
+  return <div className="w-[320px] max-w-full min-w-0 border border-[var(--border-default)]" data-ui-page-subject>
+    <AgentBotActivityHeader activity={activity} heading={title}
+      onAction={action => setArchivedAt(action === 'restore' ? undefined : 20)} />
+  </div>;
 }
 
 const exampleActivities: AgentBotActivityItem[] = [
@@ -71,7 +87,7 @@ mountPage({
             ...(ctx.case === 'header-remote' ? { deviceId: 'mini', deviceName: 'Mac-mini' } : {}) }}
       />
       <RouteProbe />
-      <div className="min-h-0 flex-1 p-6" data-ui-page-subject />
+      {ctx.case === 'activity-closeout-header' ? <ActivityHeaderFixture /> : <div className="min-h-0 flex-1 p-6" data-ui-page-subject />}
     </AppFrame>
   ),
 });

@@ -88,7 +88,10 @@ describe('AgentBotActivityProcess', () => {
     h.rows = [{ rootId: 'root-1', title: 'Historical calculation', sessionId: null, updatedAt: 20,
       state: 'completed', projects: [], canSupplement: true }];
     const view = render(<AgentBotActivityProcess state={tabState} ctx={tabCtx} />);
-    fireEvent.click(screen.getByRole('button', { name: 'bots.activity.closeout' }));
+    const header = within(screen.getByTestId('agent-bot-activity-header'));
+    expect(header.getByRole('heading', { name: 'Historical calculation' })).toBeTruthy();
+    expect(header.getByRole('button', { name: 'bots.activity.archive' })).toBeTruthy();
+    fireEvent.click(header.getByRole('button', { name: 'bots.activity.closeout' }));
     expect(h.changeArchive).toHaveBeenCalledExactlyOnceWith({
       sessionId: 'lead-1', rootId: 'root-1', updatedAt: 20, action: 'closeout',
     });
@@ -96,8 +99,8 @@ describe('AgentBotActivityProcess', () => {
     h.rows = [{ ...h.rows[0]!, closeout: { id: 'request', updatedAt: 20, inputRevision: '1:1', phase: 'pending',
       items: [{ sessionId: 'execution', title: 'Project in use', state: 'pending', reason: 'busy' }] } }];
     view.rerender(<AgentBotActivityProcess state={tabState} ctx={tabCtx} />);
-    expect(screen.getByText(/Project in use.*closeoutReason.busy/)).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'bots.activity.closeoutRetry' }));
+    expect(header.getByText(/Project in use.*closeoutReason.busy/)).toBeTruthy();
+    fireEvent.click(header.getByRole('button', { name: 'bots.activity.closeoutRetry' }));
     await waitFor(() => expect(h.changeArchive).toHaveBeenCalledTimes(2));
   });
 

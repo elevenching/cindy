@@ -13,6 +13,8 @@ import { AGENT_BOT_BACKGROUND_BUDGET, buildAgentBotActivityTurnEnvelope } from '
 import { readAgentBotRoute } from '../agentBotDuplex.js';
 import { readAgentBotActivityInbox, writeAgentBotActivityArchive, writeAgentBotActivityCloseout } from '../agentBotActivityInbox.js';
 import { readAgentBotActivityTranscript } from '../agentBotActivityTranscript.js';
+import { AgentBotCloseoutBlocked, finishAgentBotActivity, hasExternalCloseoutSend } from '../agentBotActivityCloseout.js';
+import { withSendToSessionLock } from '../sendToSessionLock.js';
 import { readAgentBotProjectDecision } from '../agentBotProjectReview.js';
 import { createBuddyActivityService, buddyActivityReturnRoute, publishBuddyFollowUpReceipt, listBuddyActivities, noteBuddyActivityInteraction, projectDisplayNameFromPath, resolveBuddyProjectDispatchPlan, resolveBuddyProjectWorktreeBase } from '../buddyActivity.js';
 import type { BuddyActivityCommand } from '@cindy/mcps';
@@ -929,6 +931,49 @@ it('archives an exact root across inbox reads while keeping old messages, lanes 
   expect(await read({ archived: true })).toMatchObject([{ rootId: 'old', closeout: completed }, { rootId: 'linked' }]);
   expect(await writeAgentBotActivityArchive(owner, 'lead', 'old', null)).toBe(true);
   expect((await read({ rootId: 'old' }))[0]?.closeout).toBeUndefined();
+});
+
+it.each(['acp', 'codex'])('retries an interrupted historical %s activity and publishes one result before archiving', async agentKind => {
+  sqlite.exec(`INSERT INTO sessions(id,source,status,title) VALUES ('lane','bot','active','Historical lane');
+    INSERT INTO bot_session_links(session_id,bot_id,role,route_key) VALUES ('lane','bot','thread','agent-bot-activity:lead:old');`);
+  const insert = sqlite.prepare(`INSERT INTO messages(id,session_id,client_id,role,content,agent_meta,created_at,agent_kind)
+    VALUES (?, 'lead', ?, ?, ?, ?, ?, ?)`);
+  const binding = { rootId: 'old', state: 'completed', surface: 'agent-duplex' };
+  insert.run('root', 'old', 'user', '"An older request"', JSON.stringify({ buddyParallel: binding }), 10, agentKind);
+  const owner = { client: { drizzle: db } as unknown as DbClient, assertCurrent() {} };
+  const read = (rootId?: string, archived?: boolean) => readAgentBotActivityInbox(db,
+    { sessionId: 'lead', rootId, archived }, { botId: 'bot', clearedAt: null }, [], () => false);
+  const [item] = await read('old');
+  expect(item?.sessionId).toBe('lane');
+  const activity = { updatedAt: item!.updatedAt, inputRevision: item!.inputRevision! };
+  const persist = async (receipt: Parameters<typeof writeAgentBotActivityCloseout>[3]) => {
+    expect(await writeAgentBotActivityCloseout(owner, 'lead', 'old', receipt)).toBe(true);
+  };
+  await persist({ ...activity, id: 'interrupted-request', phase: 'working', items: [] });
+  const prior = (await read('old'))[0]?.closeout;
+  const ports = {
+    persist,
+    inspect: () => withSendToSessionLock('lane', async () => {
+      if (hasExternalCloseoutSend('lane')) throw new AgentBotCloseoutBlocked('busy');
+      // Legacy activity has no project or temporary allocations.
+      return [];
+    }),
+    publish: async (receipt: Parameters<typeof persist>[0]) => {
+      expect(await read(undefined, true)).toEqual([]);
+      const clientId = 'agent-bot-closeout:' + receipt.id;
+      insert.run('answer', clientId, 'assistant', '"Activity closed"', JSON.stringify({
+        turnCompleted: true, replyToClientId: 'old', buddyParallel: { ...binding, inputIds: ['old'] },
+      }), 20, null);
+      return Boolean(sqlite.prepare('SELECT id FROM messages WHERE client_id = ?').get(clientId));
+    },
+  };
+  expect(await finishAgentBotActivity(activity, prior, ports)).toBe('ok');
+  const [archived] = await read(undefined, true);
+  expect(archived).toMatchObject({ rootId: 'old', sessionId: 'lane', closeout: { id: 'interrupted-request', phase: 'completed' } });
+  const transcript = await readAgentBotActivityTranscript(db, { sessionId: 'lead', rootId: 'old', clearedAt: null }, []);
+  expect(transcript.rows.map(row => row.clientId)).toEqual(['old', 'agent-bot-closeout:interrupted-request']);
+  expect(await finishAgentBotActivity(activity, archived?.closeout, ports)).toBe('ok');
+  expect(sqlite.prepare("SELECT count(*) FROM messages WHERE role = 'assistant'").pluck().get()).toBe(1);
 });
 
 it('preserves the project receipt and original activity when selectively continuing after restart', async () => {

@@ -13328,6 +13328,14 @@
       "closing": "Menyelesaikan aktivitas…",
       "closeoutPending": "Periksa hal yang tersisa lalu lanjutkan.",
       "closeoutFailed": "Aktivitas tidak dapat diselesaikan",
+      "closeoutFailure": {
+        "inspection": "Sumber daya aktivitas tidak dapat diperiksa",
+        "publication": "Hasil penyelesaian tidak dapat dicatat dalam aktivitas",
+        "archiving": "Hasil telah disampaikan, tetapi aktivitas tidak dapat diarsipkan.",
+        "changed": "Aktivitas atau tugas terkait berubah. Periksa sebelum melanjutkan.",
+        "busy": "Tugas terkait sedang digunakan. Lanjutkan setelah selesai.",
+        "interrupted": "Penyelesaian terakhir terputus. Lanjutkan untuk memeriksa kembali aktivitas."
+      },
       "closeoutResult": "Aktivitas selesai.",
       "closeoutUnregistered": "Sumber daya yang tidak terdaftar dipertahankan karena kepemilikannya belum terverifikasi.",
       "closeoutReason": {

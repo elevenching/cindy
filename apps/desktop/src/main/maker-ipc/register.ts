@@ -131,7 +131,7 @@ import { routeAgentBotInput } from './agentBotRoutingHistory.js';
 import { createNativeActivityTurnWaiters } from './agentBotNativeTurn.js';
 import { duplexRootArchivedAt, readAgentBotActivityInbox, writeAgentBotActivityArchive, writeAgentBotActivityCloseout } from './agentBotActivityInbox.js';
 import { isAgentBotActivityInputId, type AgentBotActivityArchiveResult, type AgentBotActivityQuery, type AgentBotCloseoutItem } from '../../shared/agentBotActivities.js';
-import { finishAgentBotActivity, keepCloseoutWorktree, verifyCloseoutRecycle } from './agentBotActivityCloseout.js';
+import { AgentBotCloseoutBlocked, finishAgentBotActivity, hasExternalCloseoutSend, keepCloseoutWorktree, verifyCloseoutRecycle } from './agentBotActivityCloseout.js';
 import { hasAgentBotTemporary, recycleAgentBotTemporary, withAgentBotTemporaryAssignment, type AgentBotTemporaryScope } from './agentBotActivityTemporary.js';
 import { listRecycleRecordsWithHistory, worktreeGeneration } from '../worktree/recycleJournal.js';
 import { controlWorktreeRecycle } from '../worktree/recycleControls.js';
@@ -19853,6 +19853,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   });
 
   const validActivityRoot = (id: unknown): id is string => typeof id === 'string' && /^\S{1,256}$/.test(id);
+  const runningCloseouts = new Set<string>();
+  const closeoutKey = (botId: string, sessionId: string, rootId: string) => JSON.stringify([botId, sessionId, rootId]);
   ipcMain.handle(MAKER_INVOKE.AGENT_BOT_ACTIVITIES_LIST, async (event, raw: unknown) => {
     if (isDeviceLinkInvoke()) throwIpcError('PERMISSION_DENIED', 'This activity view is local.');
     assertTrustedAppRendererEvent(event);
@@ -19902,7 +19904,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       };
     }
     const current = await readLocalBuddy(owner, sessionId);
-    return current.duplex && current.botId === original.botId && current.session.clearedAt === original.session.clearedAt ? rows : [];
+    if (!current.duplex || current.botId !== original.botId || current.session.clearedAt !== original.session.clearedAt) return [];
+    return rows.map(row => runningCloseouts.has(closeoutKey(original.botId, sessionId, row.rootId))
+      ? { ...row, closeoutInProgress: true } : row);
   });
 
   ipcMain.handle(MAKER_INVOKE.AGENT_BOT_ACTIVITY_ARCHIVE, async (event, raw: unknown): Promise<AgentBotActivityArchiveResult> => {
@@ -19945,7 +19949,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const current = await readLocalBuddy(owner, sessionId);
       if (!current.duplex || current.botId !== original.botId || current.session.clearedAt !== original.session.clearedAt) return 'changed';
       const busy = () => archive && linkedSessions.some(id => buddyActivityPending(id) || companionTurnActive(id)
-        || sessionTurnActivityTracker.isSessionInTurn(id) || sendToSessionLocks.has(id)
+        || sessionTurnActivityTracker.isSessionInTurn(id) || hasExternalCloseoutSend(id)
         || inputCoordinator.getQueueControlSnapshot(id).steeringQueueClientIds.length > 0);
       if (busy()) return 'busy';
       if (closing) {
@@ -19958,11 +19962,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           owner.assertCurrent();
           return Boolean(reply);
         };
-        const assertCloseoutCurrent = async () => {
+        const assertCloseoutScope = async () => {
           const latest = await readLocalBuddy(owner, sessionId);
-          if (!latest.duplex || latest.botId !== original.botId || latest.session.clearedAt !== original.session.clearedAt || busy()) {
-            throw new Error('The Agent Bot activity changed during closeout.');
+          if (!latest.duplex || latest.botId !== original.botId || latest.session.clearedAt !== original.session.clearedAt) {
+            throw new AgentBotCloseoutBlocked('changed');
           }
+        };
+        const assertCloseoutCurrent = async () => {
+          await assertCloseoutScope();
+          if (busy()) throw new AgentBotCloseoutBlocked('busy');
         };
         const finalizedProjects = new Set<string>();
         const projectsStillCurrent = async () => {
@@ -20068,7 +20076,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 || Boolean(live && (live.isTurnRunning() || buddySessionHeld(live)))
                 || isSessionInTurn(executionId) || isSessionTurnPendingCompletion(executionId)
                 || inputCoordinator.getQueueControlSnapshot(executionId).steeringQueueClientIds.length > 0
-                || hasIdleReleaseQueuedWork(inputCoordinator, executionId) || sendToSessionLocks.has(executionId);
+                || hasIdleReleaseQueuedWork(inputCoordinator, executionId) || hasExternalCloseoutSend(executionId);
             };
             await inputCoordinator.ensureQueueRestored(executionId);
             const live = maker.getSession(executionId);
@@ -20095,45 +20103,59 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               : { ...entry, state: 'pending', reason: initiallyBusy() ? 'busy' : 'recycle' });
           });
         if (!item.inputRevision) return 'changed';
-        return finishAgentBotActivity({ updatedAt: item.updatedAt, inputRevision: item.inputRevision }, item.closeout, {
-          persist: async receipt => {
-            await assertCloseoutCurrent();
-            if (receipt.phase === 'completed' && !await projectsStillCurrent()) throw new Error('An execution changed during activity closeout.');
-            if (!await writeAgentBotActivityCloseout(owner, sessionId, rootId, receipt)) throw new Error('The activity is unavailable.');
-            owner.notify(original.botId, receipt.phase === 'completed' ? true : undefined);
-          },
-          inspect: async () => {
-            const latestByExecution = new Map(projects.map(project => [project.sessionId, project]));
-            const results: AgentBotCloseoutItem[] = [];
-            for (const project of latestByExecution.values()) {
-              const result = await inspectProject(project);
-              results.push(result);
-              if (result.state === 'pending' || result.reason === 'protected') continue;
-              results.push(...await inspectTemporary(project.sessionId, project.view.title, false));
-            }
-            if (item.sessionId) {
-              results.push(...await inspectTemporary(item.sessionId, item.title || t('bots.activity.title'), true));
-            }
-            return results;
-          },
-          publish: async receipt => {
-            if (!await projectsStillCurrent()) return false;
-            const id = 'agent-bot-closeout:' + receipt.id;
-            if (await visibleReply(id)) return true;
-            const lines = receipt.items.map(entry => {
-              const title = entry.title.replace(/[\[\]\r\n]/g, ' ').slice(0, 200);
-              const link = buildDeepLink('session/' + encodeURIComponent(entry.sessionId) + '?device=local');
-              const state = entry.resource === 'temporary' && entry.state === 'recycled'
-                ? t('bots.activity.temporaryFilesRecycled') : t(`bots.activity.closeoutState.${entry.state}`);
-              const reason = entry.reason ? ' · ' + t(`bots.activity.closeoutReason.${entry.reason}`) : '';
-              return '- [' + title + '](' + link + ') · ' + state + reason;
-            });
-            await owner.publish(sessionId, id, [t('bots.activity.closeoutResult'), ...lines,
-              ...(lines.length ? [t('bots.activity.closeoutUnregistered')] : [])].join('\n\n'),
-              async () => { await assertCloseoutCurrent(); return true; }, rootId, { rootId, inputIds: [rootId] });
-            return visibleReply(id);
-          },
-        });
+        const key = closeoutKey(original.botId, sessionId, rootId);
+        runningCloseouts.add(key);
+        try {
+          return await finishAgentBotActivity({ updatedAt: item.updatedAt, inputRevision: item.inputRevision }, item.closeout, {
+            persist: async receipt => {
+              await assertCloseoutCurrent();
+              if (receipt.phase === 'completed' && !await projectsStillCurrent()) throw new AgentBotCloseoutBlocked('changed');
+              if (!await writeAgentBotActivityCloseout(owner, sessionId, rootId, receipt)) throw new Error('The activity is unavailable.');
+              owner.notify(original.botId, receipt.phase === 'completed' ? true : undefined);
+            },
+            persistFailure: async receipt => {
+              await assertCloseoutScope();
+              if (await writeAgentBotActivityCloseout(owner, sessionId, rootId, receipt)) owner.notify(original.botId);
+            },
+            reportFailure: (stage, error) => log.warn('Agent Bot closeout blocked', {
+              stage, error: error instanceof Error ? error.name : 'unknown',
+            }),
+            inspect: async () => {
+              const latestByExecution = new Map(projects.map(project => [project.sessionId, project]));
+              const results: AgentBotCloseoutItem[] = [];
+              for (const project of latestByExecution.values()) {
+                const result = await inspectProject(project);
+                results.push(result);
+                if (result.state === 'pending' || result.reason === 'protected') continue;
+                results.push(...await inspectTemporary(project.sessionId, project.view.title, false));
+              }
+              if (item.sessionId) {
+                results.push(...await inspectTemporary(item.sessionId, item.title || t('bots.activity.title'), true));
+              }
+              return results;
+            },
+            publish: async receipt => {
+              if (!await projectsStillCurrent()) throw new AgentBotCloseoutBlocked('changed');
+              const id = 'agent-bot-closeout:' + receipt.id;
+              if (await visibleReply(id)) return true;
+              const lines = receipt.items.map(entry => {
+                const title = entry.title.replace(/[\[\]\r\n]/g, ' ').slice(0, 200);
+                const link = buildDeepLink('session/' + encodeURIComponent(entry.sessionId) + '?device=local');
+                const state = entry.resource === 'temporary' && entry.state === 'recycled'
+                  ? t('bots.activity.temporaryFilesRecycled') : t(`bots.activity.closeoutState.${entry.state}`);
+                const reason = entry.reason ? ' · ' + t(`bots.activity.closeoutReason.${entry.reason}`) : '';
+                return '- [' + title + '](' + link + ') · ' + state + reason;
+              });
+              await owner.publish(sessionId, id, [t('bots.activity.closeoutResult'), ...lines,
+                ...(lines.length ? [t('bots.activity.closeoutUnregistered')] : [])].join('\n\n'),
+                async () => { await assertCloseoutCurrent(); return true; }, rootId, { rootId, inputIds: [rootId] });
+              return visibleReply(id);
+            },
+          });
+        } finally {
+          runningCloseouts.delete(key);
+          owner.notify(original.botId);
+        }
       }
       const busyError = new Error('The activity became busy.');
       try {
