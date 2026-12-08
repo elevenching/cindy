@@ -8,12 +8,14 @@ import type { ParallelBuddyInput } from '../../shared/buddyParallelDm.js';
 
 const routingInstruction = [
   'You route owner messages to durable Agent Bot activities. Return exactly one JSON object and never answer the owner.',
-  'Return {"targets":[{"activityId":"existing ID","context":{"activities":[],"inputs":[]}}],"moveInputIds":[]}. For a new activity replace activityId with "new":{"kind":"question or project","goal":"short goal"}.',
+  'To append to an existing candidate activity, return {"targets":[{"activityId":"<candidate ID>","context":{"activities":[],"inputs":[]}}],"moveInputIds":[]}.',
+  'To open a new activity, use the "new" key instead of "activityId" (never put an object inside "activityId"): {"targets":[{"new":{"kind":"question","goal":"short goal"},"context":{"activities":[],"inputs":[]}}],"moveInputIds":[]} where "kind" is "question" or "project".',
   'Select up to 24 distinct targets. Create multiple new activities when requested, with a speakerLabel identifying each perspective. For coordinated new activities set collaborationMode to round_robin, or compete_and_review with the independent reviewer last. Otherwise use independent. A reviewer can name existing observedActivityIds. For multiple targets give each a "part" identifying the owner instructions that target alone should carry out. A single target needs no part.',
   'When the owner explicitly asks to close out, wrap up, settle, or finish and archive an existing candidate activity (and did NOT say archive-only / without cleanup), set "intent":"closeout" on that target.',
   'When the owner explicitly asks only to archive / store an existing candidate activity without cleaning up sessions, worktrees, or temporary files ("仅归档", "只归档", "archive only"), set "intent":"archive_only" on that target.',
   'Never set "intent" on a "new" target, and never set "intent" for ordinary discussion about closeout or follow-up work that does not ask to finish or archive the activity. In multi-target messages, apply "intent" only to the specific target(s) asked to close out or archive.',
   'Priority 1 — Explicit pointer: a requested supplement is delivered directly by the host. A quote identifies background. If the quote supplies context for independent work, open one new activity and select the quoted input or activity as background. Do not assign that work to the quoted activity. A detached quote is only background.',
+  'Archived activities are excluded from candidates and can never receive new instructions. When ownerMessage has quotedActivityArchived: true, never select its quotedActivityId as activityId; route to a "new" activity (or a matching active candidate) and include relevant quotedInputIds or quotedActivityId in context as read-only background.',
   'Priority 2 — Same work: append when the owner continues the same goal, including a shift from discussion to development, review, release or wrap-up. The activity itself decides when to use a new execution session.',
   'Open a new activity only for independent work or when the owner explicitly asks to separate it. Do not group independent goals by repository or feature name.',
   'NEVER split or open a new activity merely because of turn or round count.',
@@ -61,6 +63,7 @@ export async function routeAgentBotInput(options: {
   scope: readonly unknown[];
   input: ParallelBuddyInput;
   quotedActivityId?: string;
+  quotedArchivedActivityId?: string;
   quotedInputIds?: string[];
   modelIdentity?: string;
   legacyScope?: readonly unknown[];
@@ -87,21 +90,28 @@ export async function routeAgentBotInput(options: {
     turns: options.turns ?? [], inputId: options.input.clientId, warn: options.warnInvalidContext,
   });
   await options.assertCurrent();
+  let resetCorruptSettled = false;
   if (state.settled?.inputId === options.input.clientId) {
-    return parse(state.settled.output);
+    try {
+      return parse(state.settled.output);
+    } catch {
+      resetCorruptSettled = true;
+    }
   }
   if (state.pending === options.input.clientId) {
     throw new Error('The prior Agent Bot routing input has an unconfirmed result.');
   }
   const candidateIds = new Set(options.activities.map(activity => activity.id));
-  const index = (options.turns ?? []).filter(turn => candidateIds.has(turn.rootId) && turn.inputId !== options.input.clientId);
+  const backgroundRootIds = new Set(candidateIds);
+  if (options.quotedArchivedActivityId) backgroundRootIds.add(options.quotedArchivedActivityId);
+  const index = (options.turns ?? []).filter(turn => backgroundRootIds.has(turn.rootId) && turn.inputId !== options.input.clientId);
   const indexedTurns = index.map(({ rootId, inputId, ownerText, answerExcerpt }) => ({
     rootId, inputId, ownerText, answerExcerpt,
   }));
   const turnKey = (turn: { rootId: string; inputId: string }) => JSON.stringify([turn.rootId, turn.inputId]);
   const offeredTurns = Object.fromEntries(indexedTurns.map(turn => [turnKey(turn), digest(turn)]));
   const offered = Object.fromEntries(options.activities.map(activity => [activity.id, digest(activity)]));
-  let resume = state.modelIdentity === options.modelIdentity ? state.resume : undefined;
+  let resume = !resetCorruptSettled && state.modelIdentity === options.modelIdentity ? state.resume : undefined;
   if (!resume) nativeKey = key;
   const store = async (next: Partial<Checkpoint>) => {
     options.signal.throwIfAborted();
@@ -110,6 +120,22 @@ export async function routeAgentBotInput(options: {
       version: 1, resume, nativeKey, modelIdentity: options.modelIdentity,
       instructionHash: routingInstructionHash, offered, offeredTurns, ...next,
     }), { mode: 0o600 });
+  };
+  const resetCleanCheckpoint = async () => {
+    if (options.signal.aborted) return;
+    try {
+      await options.assertCurrent();
+      await writeAtomicJsonFile(file, JSON.stringify({
+        version: 1,
+        nativeKey: key,
+        modelIdentity: options.modelIdentity,
+        instructionHash: routingInstructionHash,
+        offered: {},
+        offeredTurns: {},
+      }), { mode: 0o600 });
+    } catch {
+      // Preserve the routing error if resetting the corrupt discriminator fails.
+    }
   };
   let sendCheckpointed = false;
   const run = () => {
@@ -120,8 +146,11 @@ export async function routeAgentBotInput(options: {
       .map(id => JSON.parse(id) as [string, string]) : [];
     const payload = JSON.stringify({ updated, removed,
       ...(options.turns && { turnUpdates, removedTurns }),
-      ownerMessage: { ...options.input, ...(options.input.replyToClientId && { quotedActivityId: options.quotedActivityId,
-        quotedInputIds: options.quotedInputIds }) },
+      ownerMessage: { ...options.input, ...(options.input.replyToClientId && {
+        quotedActivityId: options.quotedActivityId ?? options.quotedArchivedActivityId,
+        ...(options.quotedArchivedActivityId ? { quotedActivityArchived: true } : {}),
+        quotedInputIds: options.quotedInputIds,
+      }) },
       explicitReplyActivity: options.quotedActivityId, ...(state.pending && { priorInputOutcomeUnknown: state.pending }),
     });
     const prompt = !resume
@@ -142,18 +171,35 @@ export async function routeAgentBotInput(options: {
       },
     });
   };
-  let output: string;
+  const runWithResumeFallback = async () => {
+    try {
+      return await run();
+    } catch (error) {
+      if (!resume || sendCheckpointed || (!(error instanceof RoutingResumeUnavailable)
+        && (error as { code?: string })?.code !== 'RESUME_UNAVAILABLE')) throw error;
+      resume = undefined;
+      nativeKey = key;
+      return run();
+    }
+  };
+  let output = await runWithResumeFallback();
+  let parsed: Route;
   try {
-    output = await run();
-  } catch (error) {
-    if (!resume || sendCheckpointed || (!(error instanceof RoutingResumeUnavailable)
-      && (error as { code?: string })?.code !== 'RESUME_UNAVAILABLE')) throw error;
+    parsed = parse(output);
+  } catch {
     resume = undefined;
     nativeKey = key;
-    output = await run();
+    sendCheckpointed = false;
+    try {
+      output = await run();
+      parsed = parse(output);
+    } catch (retryError) {
+      await resetCleanCheckpoint();
+      throw retryError;
+    }
   }
   await store({ settled: { inputId: options.input.clientId, output } });
-  return parse(output);
+  return parsed;
 }
 
 class RoutingResumeUnavailable extends Error {}

@@ -73,7 +73,7 @@ import { isCindyMakeCompletionMessage, isCindyMakePreparationMessage } from '@/l
 import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { createPortal, flushSync } from 'react-dom';
 import { GitFork } from 'lucide-react';
-import { AgentBotActivityReceipt } from '@/features/bots/AgentBotActivityWorkspace';
+import { AgentBotActivityInputStatus, AgentBotActivityReceipt } from '@/features/bots/AgentBotActivityWorkspace';
 import { SelectionQuoteButton } from './SelectionQuoteButton';
 import { copyChatSelection } from './chatSelectionClipboard';
 import {
@@ -8234,7 +8234,8 @@ const MessageItem = memo(function MessageItem({
   askUserSourceTarget?: AskQuestionContextTarget | null;
   onJumpToMessage?: (clientId: string) => void;
 }) {
-  const messageSessionId = useBotChatQuote(sessionId)?.messageSessionId;
+  const botQuote = useBotChatQuote(sessionId);
+  const messageSessionId = botQuote?.messageSessionId;
   // silent-stop 自动续跑行(isSyntheticTrigger + systemCardType):渲染成
   // 「已自动继续」分隔线,必须在 synthetic early-return 之前检查,否则分隔线被吞。
   if (message.role === 'user' && message.systemCardType === 'input-handoff') {
@@ -8303,6 +8304,13 @@ const MessageItem = memo(function MessageItem({
               <AgentBotActivityReceipt />}
             replyQuote={message.replyQuote}
           />
+          {message.buddyParallel?.surface === 'agent-duplex' && (
+            <AgentBotActivityInputStatus
+              meta={message.buddyParallel}
+              botId={botQuote?.agentBotId}
+              sessionId={messageSessionId ?? sessionId}
+            />
+          )}
           {message.buddyParallel && message.buddyParallel.surface !== 'agent-duplex' && simplifiedBotConversation && (
             <BuddyParallelStatus meta={message.buddyParallel} createdAt={message.createdAt} />
           )}

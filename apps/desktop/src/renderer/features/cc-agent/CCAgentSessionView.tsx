@@ -8312,7 +8312,9 @@ function CCAgentSessionContent({
                     />
                   ) : (activityTarget && composerAgentBot) || (pendingReplyQuote && sessionDraftKey) ? (
                     <>
-                      {activityTarget && composerAgentBot && <AgentBotActivityComposerTarget sessionId={composerAgentBot.sessionId} />}
+                      {activityTarget && composerAgentBot && (
+                        <AgentBotActivityComposerTarget sessionId={composerAgentBot.sessionId} botId={composerAgentBot.botId} />
+                      )}
                       {pendingReplyQuote && sessionDraftKey && <BotChatQuoteComposerPreview composerKey={sessionDraftKey}
                         quote={pendingReplyQuote} getMessage={getQuoteMessage} names={botQuoteNames}
                         agentBot={composerAgentBot} supplementing={Boolean(activityTarget)} />}

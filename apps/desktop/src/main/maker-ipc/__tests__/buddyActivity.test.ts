@@ -911,9 +911,10 @@ it('archives an exact root across inbox reads while keeping old messages, lanes 
   expect(await read({ archived: true, olderThan: { updatedAt: 21, rootId: 'linked' } })).toMatchObject([
     { rootId: 'old', archivedAt: 20 },
   ]);
-  expect(await read({ rootId: 'old' })).toMatchObject([{ rootId: 'old', sessionId: null, archivedAt: 20 }]);
+  expect(await read({ rootId: 'old' })).toMatchObject([{ rootId: 'old', sessionId: null, archivedAt: 20, canSupplement: false }]);
   expect(await writeAgentBotActivityArchive(owner, 'lead', 'old', null)).toBe(true);
   expect((await read()).map(row => row.rootId)).toEqual(['old']);
+  expect(await read({ rootId: 'old' })).toMatchObject([{ rootId: 'old', canSupplement: true }]);
   const root = sqlite.prepare("SELECT content, agent_meta FROM messages WHERE id = '1'").get();
   expect(root).toEqual({ content: '{"text":"Historical check"}', agent_meta: meta(old) });
   expect(sqlite.prepare("SELECT content FROM messages WHERE id = '4'").pluck().get()).toBe('"Original answer"');
@@ -1498,8 +1499,11 @@ it('archives a derived root independently and reads its unsolicited posts only w
   expect((await readAgentBotActivityInbox(db, { sessionId: 'lead' }, bot, [], () => false)).map(row => row.rootId))
     .toEqual(['origin']);
   expect(await readAgentBotActivityInbox(db, { sessionId: 'lead', archived: true }, bot, [], () => false))
-    .toMatchObject([{ rootId: branch, archivedAt: 12, canSupplement: true }]);
+    .toMatchObject([{ rootId: branch, archivedAt: 12, canSupplement: false }]);
+  expect((await read()).rows.map(row => row.clientId)).toEqual(['origin', 'post']);
   expect(await writeAgentBotActivityArchive(owner, 'lead', branch, null)).toBe(true);
+  expect(await readAgentBotActivityInbox(db, { sessionId: 'lead', rootId: branch }, bot, [], () => false))
+    .toMatchObject([{ rootId: branch, canSupplement: true }]);
   sqlite.prepare("UPDATE messages SET rewind_at = 13 WHERE id = 'user'").run();
   expect((await read()).rows).toEqual([]);
 });

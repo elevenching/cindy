@@ -13,9 +13,9 @@ import type { TabKindBodyProps } from '@/features/right-sidebar/types';
 import type { AgentBotActivityItem } from '../../../../shared/agentBotActivities';
 import type { DmThreadTabState } from '../botGroupSidebarSession';
 import { AgentBotActivityProcess } from '../AgentBotActivityProcess';
-import { AgentBotActivityReplyLink } from '../AgentBotActivityWorkspace';
+import { AgentBotActivityInputStatus, AgentBotActivityReplyLink } from '../AgentBotActivityWorkspace';
+import { BotChatQuoteProvider, useBotChatQuote, type BotChatQuoteValue } from '../botChatQuoteContext';
 import { BotChatReplyTarget } from '../BotChatQuoteViews';
-import type { BotChatQuoteValue } from '../botChatQuoteContext';
 import type { ChatMessage } from '@/lib/makerChatStore';
 
 const h = vi.hoisted(() => ({
@@ -24,12 +24,18 @@ const h = vi.hoisted(() => ({
   retry: vi.fn(),
   loadMore: vi.fn(async () => true),
   openDispatchedTaskTab: vi.fn(async (_sessionId: string) => undefined),
+  openDmThreadTab: vi.fn(async (_state: unknown) => undefined),
   openWorkbenchTab: vi.fn(async () => true),
   openExternal: vi.fn(async () => ({ success: true })),
   setAgentBotActivityTarget: vi.fn(),
+  clearAgentBotActivityTargetForRoot: vi.fn(),
+  clearAgentBotActivityTarget: vi.fn(),
+  useAgentBotActivityTarget: vi.fn(() => null),
   patchState: vi.fn(),
   toastError: vi.fn(),
   changeArchive: vi.fn(async (_request: unknown) => 'pending'),
+  messageStreamProps: [] as Array<Record<string, unknown>>,
+  capturedQuoteContext: undefined as BotChatQuoteValue | null | undefined,
 }));
 
 vi.mock('react-i18next', () => ({
@@ -45,11 +51,17 @@ vi.mock('../useAgentBotActivities', () => ({
 vi.mock('@/features/right-sidebar/lib/openDispatchedTaskTab', () => ({
   openDispatchedTaskTab: h.openDispatchedTaskTab,
 }));
+vi.mock('@/features/right-sidebar/lib/openTopicTab', () => ({
+  openDmThreadTab: h.openDmThreadTab,
+}));
 vi.mock('@/cindy-brain/workbenchTaskNavigation', () => ({
   openWorkbenchTab: h.openWorkbenchTab,
 }));
 vi.mock('../agentBotActivityTarget', () => ({
   setAgentBotActivityTarget: h.setAgentBotActivityTarget,
+  clearAgentBotActivityTargetForRoot: h.clearAgentBotActivityTargetForRoot,
+  clearAgentBotActivityTarget: h.clearAgentBotActivityTarget,
+  useAgentBotActivityTarget: h.useAgentBotActivityTarget,
 }));
 vi.mock('@/features/cc-agent/SessionRouteOriginGate', () => ({
   SessionRouteOriginGate: ({ children }: { children: unknown }) => <div data-testid="origin-gate">{children as never}</div>,
@@ -58,7 +70,13 @@ vi.mock('@/features/cc-agent/CCAgentSessionView', () => ({
   CCAgentSessionView: ({ sessionIdProp }: { sessionIdProp: string }) => <div data-testid={`lane-${sessionIdProp}`} />,
 }));
 
-vi.mock('@/components/chat/MessageStream', () => ({ MessageStream: () => null }));
+vi.mock('@/components/chat/MessageStream', () => ({
+  MessageStream: (props: Record<string, unknown>) => {
+    h.messageStreamProps.push(props);
+    h.capturedQuoteContext = useBotChatQuote(props.sessionId as string | undefined);
+    return <div data-testid="fallback-message-stream" />;
+  },
+}));
 vi.mock('@/lib/makerChatStore', () => ({ mapServerMessages: (messages: unknown[]) => messages }));
 
 const tabState: DmThreadTabState = {
@@ -76,6 +94,8 @@ const tabCtx = {
 beforeEach(() => {
   h.rows = undefined;
   h.failed = false;
+  h.messageStreamProps = [];
+  h.capturedQuoteContext = undefined;
   (window as unknown as { electronAPI: unknown }).electronAPI = {
     openExternal: h.openExternal,
     maker: { changeAgentBotActivityArchive: h.changeArchive },
@@ -92,6 +112,13 @@ describe('AgentBotActivityProcess', () => {
     h.rows = [{ rootId: 'root-1', title: 'Historical calculation', sessionId: null, updatedAt: 20,
       state: 'completed', projects: [], canSupplement: true }];
     const view = render(<AgentBotActivityProcess state={tabState} ctx={tabCtx} />);
+    expect(h.messageStreamProps.at(-1)).toMatchObject({
+      sessionId: 'lead-1',
+      agentBotActivityProcess: true,
+      agentBotTimeline: true,
+      readOnly: true,
+    });
+    expect(typeof h.capturedQuoteContext?.quote).toBe('function');
     const header = within(screen.getByTestId('agent-bot-activity-header'));
     expect(header.getByRole('heading', { name: 'Historical calculation' })).toBeTruthy();
     expect(header.getByRole('button', { name: 'bots.activity.archive' })).toBeTruthy();
@@ -251,6 +278,64 @@ describe('AgentBotActivityProcess', () => {
     await waitFor(() => expect(h.openExternal).toHaveBeenCalledWith(
       'http://127.0.0.1:4123/development-workbench?task=5f0ef016-d569-4dbf-b5aa-c4655e512979',
     ));
+  });
+
+  it('keeps archived activities read-only, disables supplement/quote actions, and clears stale targets', async () => {
+    h.rows = [{
+      rootId: 'root-1',
+      title: 'Archived work',
+      sessionId: null,
+      updatedAt: 50,
+      archivedAt: 100,
+      state: 'completed',
+      projects: [],
+      canSupplement: false,
+    }];
+    render(<AgentBotActivityProcess state={tabState} ctx={tabCtx} />);
+    const header = within(screen.getByTestId('agent-bot-activity-header'));
+    expect(header.getByRole('button', { name: 'bots.activity.restore' })).toBeTruthy();
+    expect(header.queryByRole('button', { name: 'bots.activity.archive' })).toBeNull();
+    expect(header.queryByRole('button', { name: 'bots.activity.closeout' })).toBeNull();
+    expect(screen.queryByText('bots.duplex.supplementHere')).toBeNull();
+    expect(h.messageStreamProps.at(-1)).toMatchObject({ agentBotActivityProcess: true, readOnly: true });
+    expect(h.capturedQuoteContext?.quote).toBeUndefined();
+    await waitFor(() => expect(h.clearAgentBotActivityTargetForRoot).toHaveBeenCalledWith('lead-1', 'root-1'));
+  });
+});
+
+it('renders failed and unconfirmed status under Agent Bot user bubbles with an activity link', () => {
+  const view = render(
+    <>
+      <AgentBotActivityInputStatus
+        meta={{ rootId: 'r-ok', state: 'completed', surface: 'agent-duplex' }}
+        botId="bot-1"
+        sessionId="lead-1"
+      />
+      <AgentBotActivityInputStatus
+        meta={{ rootId: 'r-paused', state: 'interrupted', pausedAtStartup: true, surface: 'agent-duplex' }}
+        botId="bot-1"
+        sessionId="lead-1"
+      />
+      <AgentBotActivityInputStatus
+        meta={{ rootId: 'r-failed', state: 'failed', surface: 'agent-duplex' }}
+        botId="bot-1"
+        sessionId="lead-1"
+      />
+      <AgentBotActivityInputStatus
+        meta={{ rootId: 'r-unconfirmed', state: 'interrupted', surface: 'agent-duplex' }}
+      />
+    </>,
+  );
+  expect(view.container.querySelectorAll('[data-agent-bot-input-status]')).toHaveLength(2);
+  expect(screen.getByText('bots.duplex.failed')).toBeTruthy();
+  expect(screen.getByText('bots.duplex.unconfirmed')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'bots.duplex.viewActivity' }));
+  expect(h.openDmThreadTab).toHaveBeenCalledWith({
+    botId: 'bot-1',
+    rootSessionId: 'lead-1',
+    rootClientId: 'r-failed',
+    title: undefined,
+    activity: true,
   });
 });
 

@@ -1,12 +1,14 @@
-import { useRef, useState } from 'react';
-import { Check, CornerUpRight, ListTree, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { AlertCircle, Check, CornerUpRight, ListTree, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { openDmThreadTab } from '@/features/right-sidebar/lib/openTopicTab';
 import { toast } from '@/lib/toast';
 import type { AgentBotActivityArchiveRequest, AgentBotActivityItem, AgentBotActivityQuery } from '../../../shared/agentBotActivities';
+import type { ParallelBuddyMeta } from '../../../shared/buddyParallelDm';
 import { formatTopicTabTitle } from './botGroupSidebarSession';
-import { clearAgentBotActivityTarget, useAgentBotActivityTarget } from './agentBotActivityTarget';
+import { clearAgentBotActivityTarget, clearAgentBotActivityTargetForRoot, useAgentBotActivityTarget } from './agentBotActivityTarget';
+import { useAgentBotActivities } from './useAgentBotActivities';
 
 export const agentBotActivityPhase = {
   waiting: 'waiting',
@@ -31,6 +33,9 @@ export function useAgentBotActivityActions(sessionId: string, reload: () => void
       const result = await window.electronAPI.maker.changeAgentBotActivityArchive(action === 'restore'
         ? { ...request, action } : { ...request, action, updatedAt: item.updatedAt });
       if (!isDataOwnerGenerationCurrent(owner)) return;
+      if ((action === 'archive' || action === 'closeout') && (result === 'ok' || result === 'pending')) {
+        clearAgentBotActivityTargetForRoot(sessionId, item.rootId);
+      }
       if (result === 'busy') toast.error(t('bots.activity.archiveBusy'));
       if (result === 'changed') toast.error(t('bots.activity.archiveChanged'));
       if (result !== 'ok') reload();
@@ -144,6 +149,43 @@ export function AgentBotActivityReceipt() {
   </span>;
 }
 
+export function AgentBotActivityInputStatus({ meta, botId, sessionId }: {
+  meta: ParallelBuddyMeta;
+  botId?: string;
+  sessionId?: string;
+}) {
+  const { t } = useTranslation();
+  const paused = Boolean(meta.pausedAtStartup || meta.targets?.some(target => target.pausedAtStartup));
+  if ((meta.state !== 'failed' && meta.state !== 'interrupted') || paused) return null;
+  const targetRootId = meta.targets?.find(target => target.state === meta.state)?.rootId ?? meta.rootId;
+  const failed = meta.state === 'failed';
+  return (
+    <div
+      role="status"
+      data-agent-bot-input-status={meta.state}
+      className="mt-1 flex flex-wrap items-center justify-end gap-1.5 text-12 text-[var(--text-secondary)]"
+    >
+      <AlertCircle
+        size={13}
+        aria-hidden
+        className={failed ? 'shrink-0 text-[var(--error-fg)]' : 'shrink-0 text-[var(--text-secondary)]'}
+      />
+      <span>{t(failed ? 'bots.duplex.failed' : 'bots.duplex.unconfirmed')}</span>
+      {botId && sessionId && (
+        <button
+          type="button"
+          className="rounded px-1 py-0.5 text-12 text-[var(--text-secondary)] underline hover:text-foreground focus-visible:ring-1 focus-visible:ring-[var(--focus-ring)]"
+          onClick={() => {
+            void openActivity({ botId, sessionId }, targetRootId).catch(() => toast.error(t('bots.dmThread.openFailed')));
+          }}
+        >
+          {t('bots.duplex.viewActivity')}
+        </button>
+      )}
+    </div>
+  );
+}
+
 export function AgentBotActivityReplyLink({ botId, sessionId, rootId, speakerLabel }: ActivityScope & { rootId: string; speakerLabel?: string }) {
   const { t } = useTranslation();
   return <button type="button" onClick={() => {
@@ -155,9 +197,14 @@ export function AgentBotActivityReplyLink({ botId, sessionId, rootId, speakerLab
   </button>;
 }
 
-export function AgentBotActivityComposerTarget({ sessionId }: { sessionId: string }) {
+export function AgentBotActivityComposerTarget({ sessionId, botId }: { sessionId: string; botId?: string }) {
   const { t } = useTranslation();
   const target = useAgentBotActivityTarget(sessionId);
+  const { rows } = useAgentBotActivities(botId ?? '', sessionId, target?.rootId, Boolean(botId && target));
+  useEffect(() => {
+    if (!botId || !target || !rows) return;
+    if (!rows[0]?.canSupplement) clearAgentBotActivityTarget(target);
+  }, [botId, rows, target]);
   if (!target) return null;
   return <div className="flex min-w-0 items-center gap-2 px-2 text-12 text-[var(--text-secondary)]">
     <CornerUpRight size={14} aria-hidden className="shrink-0" />

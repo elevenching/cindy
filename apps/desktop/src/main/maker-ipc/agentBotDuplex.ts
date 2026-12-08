@@ -228,7 +228,13 @@ export interface AgentBotDuplexPorts {
     status?: ActivityLifecycleStatus;
     projects?: ActivityProjectSummary[];
   } | undefined>;
-  decide(input: Input, activities: readonly ActivitySummary[], signal: AbortSignal, quotedActivityId?: string): Promise<Route>;
+  decide(
+    input: Input,
+    activities: readonly ActivitySummary[],
+    signal: AbortSignal,
+    quotedActivityId?: string,
+    quotedContext?: { archivedActivityId: string },
+  ): Promise<Route>;
   bind(input: Input, rootId: string, targets?: AgentBotInputTarget[]): Promise<void>;
   run(batch: AgentBotDuplexRun, signal: AbortSignal): Promise<string>;
   publish(rootId: string, inputs: Input[], text: string): Promise<{
@@ -450,7 +456,9 @@ export function createAgentBotDuplex() {
       const quoted = !restoredTargets && !explicitRoot && input.replyToClientId
         ? await ports.resolveQuotedActivity?.(input)
         : undefined;
-      if (quoted) {
+      if (quoted?.archived) {
+        candidates.delete(quoted.id);
+      } else if (quoted) {
         const existingQuoted = chat.activities.get(quoted.id);
         if (!existingQuoted) {
           const activity: Activity = {
@@ -463,7 +471,7 @@ export function createAgentBotDuplex() {
             pendingInputs: [], inputs: [], running: false, sealed: false, version: 0, toolStarted: false,
           };
           candidates.set(quoted.id, activity);
-          if (!quoted.archived) chat.activities.set(quoted.id, activity);
+          chat.activities.set(quoted.id, activity);
         } else {
           if (!existingQuoted.conclusion && quoted.conclusion) existingQuoted.conclusion = quoted.conclusion;
           if (!existingQuoted.projects?.length && quoted.projects?.length) existingQuoted.projects = quoted.projects;
@@ -472,10 +480,18 @@ export function createAgentBotDuplex() {
       let targets = restoredTargets;
       let moves: string[] = [];
       if (!targets) {
+        const activeQuoted = quoted && !quoted.archived ? quoted : undefined;
+        const archivedQuotedId = quoted?.archived ? quoted.id : undefined;
         const intent = !alreadyBound && !input.detachActivity ? explicitCloseoutIntent(input.text) : undefined;
-        const pinnedRoot = explicitRoot ?? (intent ? quoted?.id : undefined);
+        const pinnedRoot = explicitRoot ?? (intent ? activeQuoted?.id : undefined);
         const decision: Route = pinnedRoot ? { kind: 'append', activityId: pinnedRoot, intent, moveInputIds: [] }
-          : await ports.decide(input, summaries(candidates, quoted?.id), signal, quoted?.id);
+          : await ports.decide(
+            input,
+            summaries(candidates, activeQuoted?.id),
+            signal,
+            activeQuoted?.id,
+            archivedQuotedId ? { archivedActivityId: archivedQuotedId } : undefined,
+          );
         const routes: RouteTarget[] = 'targets' in decision ? decision.targets
           : decision.kind === 'append' ? [{ activityId: decision.activityId, ...(decision.intent && { intent: decision.intent }) }] : [{ new: decision }];
         moves = 'moveInputIds' in decision ? decision.moveInputIds : [];

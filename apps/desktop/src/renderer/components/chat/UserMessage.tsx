@@ -1148,6 +1148,7 @@ export function UserMessage({
   const botQuote = useBotChatQuote(simplifiedBotConversation ? sessionId : undefined);
   const handleAddToChat = useCallback(() => {
     if (botQuote && messageClientId) {
+      if (!botQuote.quote) return;
       const quote = botReplyQuoteFor({ clientId: messageClientId, role: 'user', content, images, files, automationOrigin, hookSource });
       if (quote) botQuote.quote(quote);
       return;
@@ -1365,7 +1366,7 @@ export function UserMessage({
           : t('bots.groupChat.server.startTopic'),
       } : undefined}
       onFork={!isBlocked && canFork ? handleFork : undefined}
-      onAddToChat={!isBlocked && messageDeepLink ? handleAddToChat : undefined}
+      onAddToChat={!isBlocked && messageDeepLink && (!botQuote || Boolean(botQuote.quote)) ? handleAddToChat : undefined}
       onShareAsImage={handleShareAsImage}
       onDelete={!sharedGuest && !isBlocked && !isPendingPersist && sessionId && messageClientId ? handleDelete : undefined}
       onEdit={canEdit ? handleEdit : undefined}
@@ -1387,7 +1388,7 @@ export function UserMessage({
       copyLinkText={messageDeepLink}
       align="left"
       hovered={hovered}
-      onAddToChat={!isBlocked && messageDeepLink ? handleAddToChat : undefined}
+      onAddToChat={!isBlocked && messageDeepLink && (!botQuote || Boolean(botQuote.quote)) ? handleAddToChat : undefined}
     />
   )) : null;
 

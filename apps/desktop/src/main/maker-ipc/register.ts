@@ -18309,7 +18309,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const root = await readAgentBotActivityRoot(owner.db, sessionId, rootId);
     const correlationKey = root?.target.correlationId && JSON.stringify([sessionId, root.target.correlationId]);
     const item = load.item;
-    if (!root || !item?.canSupplement || !item.inputRevision || (args.updatedAt !== undefined && item.updatedAt !== args.updatedAt)) {
+    if (!root || !item || !item.inputRevision || (args.updatedAt !== undefined && item.updatedAt !== args.updatedAt)) {
       throw new AgentBotCloseoutBlocked('changed');
     }
     const version = { updatedAt: item.updatedAt, inputRevision: item.inputRevision };
@@ -18344,6 +18344,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (item.archivedAt !== undefined) {
       return { text: t('bots.activity.archiveConfirmed'), finalize: async () => true };
     }
+    if (!item.canSupplement) throw new AgentBotCloseoutBlocked('changed');
     await assertCurrent();
 
     if (args.intent === 'archive_only') {
@@ -18942,6 +18943,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (!root) throwIpcError('PRECONDITION_FAILED', 'The selected Agent Bot activity is unavailable.');
       return { ...root, goal: root.target.new?.goal, archivedAt: readAgentBotArchiveTime(root.agentMeta, rootId) };
     };
+    const requireOpenTarget = async (rootId: string) => {
+      const root = await readTarget(rootId);
+      if (root.archivedAt !== null) {
+        throwIpcError('PRECONDITION_FAILED', 'Archived Agent Bot activities cannot receive new instructions.');
+      }
+      return root;
+    };
     const readActivitySummaryState = async (
       rootClientId: string,
       goal: string,
@@ -19074,7 +19082,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         return unfinished.filter(project => visibleRoots.has(project.rootId));
       },
       resolveTarget: async rootId => {
-        const root = await readTarget(rootId);
+        const root = await requireOpenTarget(rootId);
         const projects = await buddyActivities.listDuplexProjects(sessionId, buddyReceiptPorts(owner), { rootId });
         const activeProject = projects.find(item => item.rootId === rootId && !item.conclusion && item.view.phase !== 'failed');
         const goal = root.goal ?? activeProject?.goal ?? projects.at(-1)?.goal ?? (extractPlainText(root.content) || agentBotAttachmentSummary(root.content)).slice(0, 240);
@@ -19129,7 +19137,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           // A delayed cloud delivery from before the local clear must not revive that input.
           return 'duplicate';
         }
-        if (input.activityRootId) await readTarget(input.activityRootId);
+        if (input.activityRootId) await requireOpenTarget(input.activityRootId);
         const quote = input.replyToClientId ? await visibleMessage(input.replyToClientId) : undefined;
         if (input.replyToClientId && (!quote || (quote.role !== 'user' && quote.role !== 'assistant'))) {
           throwIpcError('PRECONDITION_FAILED', 'The quoted message is no longer available.');
@@ -19155,7 +19163,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         }, { broadcastOwnerScope: ownerScope, beforePublish: async () => {
           await assertCurrent();
           assertAdmissionCurrent?.();
-          if (input.activityRootId) await readTarget(input.activityRootId);
+          if (input.activityRootId) await requireOpenTarget(input.activityRootId);
           if (input.replyToClientId && !await visibleMessage(input.replyToClientId)) {
             throwIpcError('PRECONDITION_FAILED', 'The quoted message is no longer available.');
           }
@@ -19178,7 +19186,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         }, signal);
         await assertCurrent();
       },
-      decide: async (input, activities, signal, resolvedQuotedId) => {
+      decide: async (input, activities, signal, resolvedQuotedId, quotedContext) => {
         const quote = input.replyToClientId ? await visibleMessage(input.replyToClientId) : undefined;
         const quotedInputIds = quote?.role === 'user' && input.replyToClientId ? [input.replyToClientId]
           : readParallelBuddyMeta(quote?.agentMeta)?.inputIds ?? (quote?.replyId ? [quote.replyId] : undefined);
@@ -19254,6 +19262,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           warnInvalidContext: () => log.warn('Agent Bot discriminator selected an unavailable context item'),
           input,
           quotedActivityId: resolvedQuotedId && current.has(resolvedQuotedId) ? resolvedQuotedId : undefined,
+          quotedArchivedActivityId: quotedContext?.archivedActivityId,
           quotedInputIds,
           activities: [...current.values()], signal, assertCurrent: assertRouting,
           open: (durableDiscriminator, host) => openCindyHostToolRun({
@@ -19268,15 +19277,18 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         await assertCurrent();
         if (targets) {
           targets = await Promise.all(targets.map(async target => target.new ? target : {
-            ...target, rootInputId: (await readTarget(target.rootId)).target.rootInputId,
+            ...target, rootInputId: (await requireOpenTarget(target.rootId)).target.rootInputId,
           }));
         }
-        const moveRootInputId = targets ? undefined : (await readTarget(rootId)).target.rootInputId;
+        const moveRootInputId = targets ? undefined : (await requireOpenTarget(rootId)).target.rootInputId;
         const rootSources = new Map<string, string>();
         for (const target of targets ?? [{ rootId }]) {
           if (!('new' in target && target.new) && /^activity-[a-f0-9]{40}$/.test(target.rootId)) {
             const existing = await readAgentBotActivityRoot(owner.db, sessionId, target.rootId);
             if (!existing) throw new Error('The selected Agent Bot activity is unavailable.');
+            if (readAgentBotArchiveTime(existing.agentMeta, target.rootId) !== null) {
+              throw new Error('Archived Agent Bot activities cannot receive new instructions.');
+            }
             rootSources.set(target.rootId, existing.clientId);
           }
         }
@@ -19329,10 +19341,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
         const root = await readTarget(batch.rootId);
         if (root.archivedAt !== null) {
-          if (!await writeAgentBotActivityArchive(owner, sessionId, batch.rootId, null)) {
-            throw new Error('The selected Agent Bot activity is unavailable.');
-          }
-          owner.notify(start.botId, true);
+          throw new Error('Archived Agent Bot activities cannot receive new instructions.');
         }
         const lane = await ensureBotDmThreadSession({ botId: start.botId, rootSessionId: sessionId,
           rootClientId: batch.rootId, activity: true },
@@ -20684,8 +20693,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (action === 'closeout') {
       return agentBotDuplex.dispatchCloseout(sessionId, rootId, async signal => {
         const { item, projects } = await loadActivityCloseout(owner, sessionId, rootId, original);
-        if (!item?.canSupplement || item.updatedAt !== updatedAt) return { mode: 'done', result: 'changed' };
+        const activityRoot = await readAgentBotActivityRoot(owner.db, sessionId, rootId);
+        if (!item || !activityRoot || item.updatedAt !== updatedAt) return { mode: 'done', result: 'changed' };
         if (item.archivedAt !== undefined) return { mode: 'done', result: 'ok' };
+        if (!item.canSupplement) return { mode: 'done', result: 'changed' };
         if (item.sessionId && closeoutSessionBusy(item.sessionId)) return { mode: 'done', result: 'busy' };
         const execute = async (signal: AbortSignal) => {
           try {
@@ -20723,9 +20734,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const archive = action === 'archive';
     return agentBotDuplex.changeArchive(sessionId, rootId, archive, async () => {
       const { item } = await loadActivityCloseout(owner, sessionId, rootId, original);
-      if (!item?.canSupplement) return 'changed';
+      const existingRoot = await readAgentBotActivityRoot(owner.db, sessionId, rootId);
+      if (!item || !existingRoot) return 'changed';
       if ((item.archivedAt !== undefined) === archive) return 'ok';
-      if (archive && item.updatedAt !== updatedAt) return 'changed';
+      if (archive && (!item.canSupplement || item.updatedAt !== updatedAt)) return 'changed';
       if (archive && item.sessionId) {
         await inputCoordinator.ensureQueueRestored(item.sessionId);
         if (!inputCoordinator.isQueueRestored(item.sessionId)) return 'busy';

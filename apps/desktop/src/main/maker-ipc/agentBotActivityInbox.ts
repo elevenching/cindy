@@ -241,7 +241,7 @@ export async function readAgentBotActivityInbox(
     const title = lane?.title && lane.title !== DEFAULT_DRAFT_SESSION_TITLE ? lane.title : fallback;
     return { rootId: row.root, title,
       sessionId: lane?.id ?? null, updatedAt: row.updatedAt, state,
-      canSupplement: source?.root === row.root, projects: related, executionSessionCount: related.length,
+      canSupplement: row.archivedAt === null && source?.root === row.root, projects: related, executionSessionCount: related.length,
       ...(row.archivedAt === null ? {} : { archivedAt: row.archivedAt }),
       ...(query.rootId && { inputRevision: row.inputRevision }),
       ...(source?.closeout && { closeout: readCloseout(source.closeout, row.updatedAt, row.inputRevision) }) };

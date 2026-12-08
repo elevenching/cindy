@@ -162,11 +162,55 @@ describe('Agent Bot private timeline', () => {
     await newInput;
     expect(await unrelated).toBe('completed');
     expect(seen.get('new')).not.toContain('original');
-    h.port.resolveTarget = async () => ({ goal: 'Original activity' });
+    let archived = true;
+    h.port.resolveTarget = async rootId => {
+      if (archived) throw new Error('Archived Agent Bot activities cannot receive new instructions.');
+      return { goal: `Goal ${rootId}` };
+    };
+    const rejectedSupplement = h.expectSettlement('archived-follow-up');
+    await h.duplex.submit({ clientId: 'archived-follow-up', text: 'Continue archived', activityRootId: 'original' }, h.port);
+    expect(await rejectedSupplement).toBe('failed');
+    expect(h.bound.has('archived-follow-up')).toBe(false);
+
+    archived = false;
+    await h.duplex.changeArchive(h.port.sessionId, 'original', false, async () => 'ok');
     const supplement = h.expectPublication('follow-up');
     await h.duplex.submit({ clientId: 'follow-up', text: 'Continue this', activityRootId: 'original' }, h.port);
     await supplement;
     expect(h.bound.get('follow-up')).toBe('original');
+  });
+
+  it('treats a quoted archived activity as read-only background instead of a candidate or closeout target', async () => {
+    const h = harness(new Map());
+    const decide = vi.fn<AgentBotDuplexPorts['decide']>(async (input, candidates, _signal, quotedId, quotedContext) => {
+      expect(candidates.some(candidate => candidate.id === 'archived-root')).toBe(false);
+      expect(quotedId).toBeUndefined();
+      expect(quotedContext).toEqual({ archivedActivityId: 'archived-root' });
+      return { kind: 'question', goal: `New from ${input.clientId}` };
+    });
+    h.port.decide = decide;
+    h.port.resolveQuotedActivity = async input => input.replyToClientId === 'archived-reply'
+      ? { id: 'archived-root', goal: 'Archived goal', archived: true, conclusion: 'Old answer', status: 'settled' }
+      : undefined;
+
+    const first = h.stage('from-quote');
+    const pubFirst = h.expectPublication('from-quote');
+    await h.duplex.submit({ clientId: 'from-quote', text: 'Ask based on old output', replyToClientId: 'archived-reply' }, h.port);
+    expect(await first.started).toMatchObject({ rootId: 'from-quote' });
+    first.finish('New answer');
+    await pubFirst;
+
+    const closeoutText = h.stage('quote-closeout-words');
+    const pubCloseoutText = h.expectPublication('quote-closeout-words');
+    await h.duplex.submit({ clientId: 'quote-closeout-words', text: '收尾并归档', replyToClientId: 'archived-reply' }, h.port);
+    expect(await closeoutText.started).toMatchObject({ rootId: 'quote-closeout-words' });
+    closeoutText.finish('Handled separately');
+    await pubCloseoutText;
+
+    expect(decide).toHaveBeenCalledTimes(2);
+    expect(h.bound.get('from-quote')).toBe('from-quote');
+    expect(h.bound.get('quote-closeout-words')).toBe('quote-closeout-words');
+    h.duplex.abortAll();
   });
 
   // Unit, production routing loop: named supplements must resume the verified

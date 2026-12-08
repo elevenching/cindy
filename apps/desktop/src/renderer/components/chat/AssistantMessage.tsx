@@ -360,6 +360,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   const botQuote = useBotChatQuote(simplifiedBotConversation ? currentSessionId : undefined);
   const handleAddToChat = useCallback(() => {
     if (botQuote && messageClientId) {
+      if (!botQuote.quote) return;
       const quote = botReplyQuoteFor({ clientId: messageClientId, role: 'assistant', content });
       if (quote) botQuote.quote(quote);
       return;
@@ -405,7 +406,7 @@ export const AssistantMessage = memo(function AssistantMessage({
           : t('bots.groupChat.server.startTopic'),
       } : undefined}
       onFork={!sharedGuest && canFork ? handleFork : undefined}
-      onAddToChat={messageDeepLink ? handleAddToChat : undefined}
+      onAddToChat={messageDeepLink && (!botQuote || Boolean(botQuote.quote)) ? handleAddToChat : undefined}
       onShareAsImage={handleShareAsImage}
       onDelete={!sharedGuest && currentSessionId && messageClientId ? handleDelete : undefined}
       turnMoney={turnMoney}

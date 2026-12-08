@@ -18,7 +18,7 @@ import { workbenchLinkTarget } from '../../../shared/buildrWorkbenchReference';
 import type { BuddyActivityView } from '../../../shared/buddyActivity';
 import { useAgentBotActivityActions } from './AgentBotActivityWorkspace';
 import { AgentBotActivityHeader } from './AgentBotActivityHeader';
-import { setAgentBotActivityTarget } from './agentBotActivityTarget';
+import { clearAgentBotActivityTargetForRoot, setAgentBotActivityTarget } from './agentBotActivityTarget';
 import { formatTopicTabTitle, type DmThreadTabState } from './botGroupSidebarSession';
 import { useAgentBotActivities } from './useAgentBotActivities';
 
@@ -54,18 +54,22 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
         row.role === 'assistant' && row.buddyParallel?.rootId === rootId
         && (row.buddyParallel.inputIds?.includes(inputId) ?? row.replyToClientId === inputId))?.clientId === id,
       isFirstReplyFor: (id, target) => conversation.findLast(row => row.replyToClientId === target)?.clientId === id,
-      quote: quote => {
-        if (!activity?.canSupplement) return;
+      quote: activity?.canSupplement ? quote => {
         setPendingBotReplyQuote(sessionComposerDraftKey(state.rootSessionId, null),
           { ...quote, activityRootId: activity.rootId });
         setAgentBotActivityTarget(state.rootSessionId, activity.rootId, activity.title || t('bots.activity.title'));
-      },
+      } : undefined,
       locate: id => requestChatTaskFocus(state.rootSessionId, id),
     };
   }, [activity, conversation, state.rootSessionId, t]);
   useEffect(() => {
     if (visible && title && title !== state.title) ctx.patchState({ title });
   }, [ctx, state.title, title, visible]);
+  useEffect(() => {
+    if (activity && !activity.canSupplement) {
+      clearAgentBotActivityTargetForRoot(state.rootSessionId, activity.rootId);
+    }
+  }, [activity, state.rootSessionId]);
   useEffect(() => {
     setSessionsOpenRoot(undefined);
   }, [state.rootClientId, state.rootSessionId, visible]);
@@ -162,7 +166,7 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
         <BotChatQuoteProvider value={quoteContext}>
           <MessageStream key={activity.rootId} sessionId={state.rootSessionId}
             ownerDeviceId={null} workingDir="" messages={conversation} historyLoaded
-            readOnly agentBotTimeline showLiveWorkPreview={false} hasMoreMessages={Boolean(activity.transcript?.next)}
+            readOnly agentBotTimeline agentBotActivityProcess showLiveWorkPreview={false} hasMoreMessages={Boolean(activity.transcript?.next)}
             isLoadingMore={loadingMore} onLoadMore={loadMore} />
         </BotChatQuoteProvider>
       )}

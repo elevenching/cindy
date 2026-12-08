@@ -35,6 +35,12 @@ export function clearAgentBotActivityTarget(expected: ActivityTarget) {
   listeners.forEach(listener => listener());
 }
 
+export function clearAgentBotActivityTargetForRoot(sessionId: string, rootId: string) {
+  if (!target || target.sessionId !== sessionId || target.rootId !== rootId) return;
+  target = null;
+  listeners.forEach(listener => listener());
+}
+
 export function useAgentBotActivityTarget(sessionId: string | undefined) {
   return useSyncExternalStore(subscribe, () => readAgentBotActivityTarget(sessionId));
 }

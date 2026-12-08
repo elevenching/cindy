@@ -24,7 +24,7 @@ export interface BotChatQuoteValue {
   /** 「显示回复对应的消息」. */
   showReplyTargets: boolean;
   /** Put a quote of this message above the composer. */
-  quote: (quote: ChatReplyQuote) => void;
+  quote?: (quote: ChatReplyQuote) => void;
   /** Scroll to and highlight a message of this chat, loading it first when needed. */
   locate: (clientId: string) => void;
 }

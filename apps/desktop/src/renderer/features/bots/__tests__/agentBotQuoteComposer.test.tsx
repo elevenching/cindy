@@ -10,7 +10,10 @@ vi.mock('react-i18next', () => ({
 }));
 vi.mock('../useAgentBotActivities', () => ({
   useAgentBotActivities: (_bot: string, _session: string, rootId: string | undefined, enabled: boolean) => ({
-    rows: enabled && rootId === 'older-root' ? [{ rootId, title: 'Earlier investigation', canSupplement: true }] : [],
+    rows: !enabled ? []
+      : rootId === 'older-root' ? [{ rootId, title: 'Earlier investigation', canSupplement: true }]
+      : rootId === 'archived-root' ? [{ rootId, title: 'Archived investigation', canSupplement: false, archivedAt: 100 }]
+      : [],
   }),
 }));
 
@@ -48,4 +51,13 @@ it('keeps the quote visible when an explicit supplement takes precedence', () =>
   expect(screen.getByText(quote.excerpt)).toBeTruthy();
   expect(screen.queryByText('bots.duplex.quoteSource Earlier investigation')).toBeNull();
   expect(getPendingBotReplyQuote(composerKey)).toEqual(quote);
+});
+
+it('hides activity attachment banner when quoting an archived activity', () => {
+  const archivedQuote = { clientId: 'archived-reply', role: 'assistant', excerpt: 'Archived reply', activityRootId: 'archived-root' } as const;
+  setPendingBotReplyQuote(composerKey, archivedQuote);
+  render(<ComposerPreview />);
+  expect(screen.getByText('Archived reply')).toBeTruthy();
+  expect(screen.queryByText(/bots\.duplex\.quoteSource/)).toBeNull();
+  expect(screen.queryByRole('button', { name: 'bots.duplex.detachActivity' })).toBeNull();
 });
