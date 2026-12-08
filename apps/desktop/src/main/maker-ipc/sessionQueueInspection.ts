@@ -14,8 +14,9 @@ export async function readVisibleSessionQueueBlock(
   return latest?.queuedMessageId === initial.queuedMessageId ? latest : undefined;
 }
 
-export function isUnrestorableLegacyBotQueueClientId(clientId: string): boolean {
-  return clientId.startsWith('bot-dm:') || /^bot-delegation-(?:start|resume|unpause|interject):/.test(clientId);
+export function isUnrestorableLegacyBotQueueClientId(clientId: string, retrySourceClientId?: string): boolean {
+  return clientId.startsWith('bot-dm:') || /^bot-delegation-(?:start|resume|unpause|interject):/.test(clientId)
+    || (retrySourceClientId ?? clientId).startsWith('agent-bot-activity-review:');
 }
 
 export interface SessionQueueInspectionEntry {

@@ -23,7 +23,7 @@
    - 备选方案：保留独立 `reviewDuplexProject` 仅放宽 `query` JSON 校验；缺点是继续维持双轨代码与机械审单体感，违背「活动单元与执行会话复用 Cindy Bot 成熟机制」的目标。
 2. **`botTaskCoordination.ts` 与 `resolveDuplexLane` 双重归档防唤醒守卫**
    - `readBuddyActivityCheckpoint` 为 `context.duplex` 分支校验 `bot_session_links` 的 `role='thread'` + 精确 `route_key`，并核对活动根消息未归档（`readAgentBotArchiveTime === null`）；已归档或失配时返回 `'recipient-changed'`，防止后台执行完成时意外唤醒已归档活动。
-   - 升级兼容：对于旧版本遗留在主聊 `canonical` 会话队列中的 duplex 检查点，`readBuddyActivityCheckpoint` 继续返回 `'covered'` 将其安全清理，而 `recoverCheckpoint` 检测到 `checkpoint.sessionId === parentSessionId` 时自动迁移至 `resolveDuplexLane` 后重新投递。
+   - 升级兼容：对于旧版本遗留在主聊 `canonical` 会话队列中的 duplex 检查点，`readBuddyActivityCheckpoint` 继续返回 `'covered'` 将其安全清理，而 `recoverCheckpoint` 检测到 `checkpoint.sessionId === parentSessionId` 时自动迁移至 `resolveDuplexLane` 后重新投递。恢复输入队列时安全结算旧独立审单输入，由持久执行回执重新建立检查点。
 3. **检查点轮次的漏动作兜底**
    - 在成熟独立 Cindy Bot 里，模型收到检查点后可能忘记调用 `publish`/`continue` 而是直接回复文本；在 Agent Bot 活动单元中，因为活动过程隐藏内部私有回复（`botPrivateReply`），若检查点轮次结束时仍无交付、续办或提请处理的主动发言，`onTerminal` 会向主对话发出带任务链接的 `attention` 提醒且结算目标状态，避免活动永久挂起在 `reviewing`。
 4. **消除活动单元内 `query`/`project` 执行区分与允许无项目执行下沉**

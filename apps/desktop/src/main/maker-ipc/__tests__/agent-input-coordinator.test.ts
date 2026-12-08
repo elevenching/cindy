@@ -524,13 +524,14 @@ describe('trusted owner queue edits', () => {
   });
 });
 
-describe('retired V1 teammate queue restoration (#10239)', () => {
+describe('retired teammate queue restoration', () => {
   const retiredIds = [
     'bot-dm:old:message',
     'bot-delegation-start:old',
     'bot-delegation-resume:old',
     'bot-delegation-unpause:old',
     'bot-delegation-interject:old',
+    'agent-bot-activity-review:10000000-0000-4000-a000-000000000001:2',
   ];
 
   it.each(retiredIds)('discards %s before accepting the following owner input', async clientId => {
