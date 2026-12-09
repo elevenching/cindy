@@ -953,6 +953,9 @@ function botsCreateThreadLane(db: Database.Database, args: BotsCreateThreadLaneA
   const rootSessionId = expectString(p.rootSessionId, 'rootSessionId');
   const rootClientId = expectString(p.rootClientId, 'rootClientId');
   const activity = p.activity === true;
+  const rootInputId = activity && /^activity-[a-f0-9]{40}$/.test(rootClientId) && p.rootInputId !== undefined
+    ? expectString(p.rootInputId, 'rootInputId')
+    : rootClientId;
   if (routeKey !== `${activity ? 'agent-bot-activity' : 'dm-thread'}:${rootSessionId}:${rootClientId}`) {
     throw new Error('Thread lane route key does not match its root');
   }
@@ -972,7 +975,7 @@ function botsCreateThreadLane(db: Database.Database, args: BotsCreateThreadLaneA
       WHERE m.session_id = ? AND m.client_id = ? AND m.role IN ('user', 'assistant') AND m.rewind_at IS NULL
         AND l.bot_id = ? AND l.role = 'canonical' AND l.archived_at IS NULL
         AND s.source = 'bot' AND s.status = 'active'
-      LIMIT 1`).get(rootSessionId, rootClientId, botId);
+      LIMIT 1`).get(rootSessionId, rootInputId, botId);
     if (!root) throw Object.assign(new Error('原消息已不在私聊里'), { code: 'ROOT_UNAVAILABLE' });
     if (activity && !db.prepare(`SELECT 1 FROM bot_profiles p
       JOIN bot_profile_versions v ON v.bot_id = p.id AND v.version = p.current_version
@@ -985,10 +988,11 @@ function botsCreateThreadLane(db: Database.Database, args: BotsCreateThreadLaneA
         AND json_valid(m.agent_meta) AND json_extract(m.agent_meta, '$.buddyParallel.surface') = 'agent-duplex'
         AND EXISTS (SELECT 1 FROM json_each(coalesce(json_extract(m.agent_meta, '$.buddyParallel.targets'),
           json_array(json_extract(m.agent_meta, '$.buddyParallel')))) target
-          WHERE json_extract(target.value, '$.rootId') = m.client_id
+          WHERE json_extract(target.value, '$.rootId') = ?
+            AND coalesce(json_extract(target.value, '$.rootInputId'), json_extract(target.value, '$.rootId')) = m.client_id
             AND json_extract(target.value, '$.state') <> 'accepted')
         AND json_valid(v.capabilities_json) AND json_extract(v.capabilities_json, '$.workMode') = 'agent-duplex'
-      LIMIT 1`).get(botId, rootSessionId, rootClientId)) {
+      LIMIT 1`).get(botId, rootSessionId, rootInputId, rootClientId)) {
       throw Object.assign(new Error('The Agent Bot activity root is unavailable.'), { code: 'ROOT_UNAVAILABLE' });
     }
     const existing = db.prepare(`SELECT l.session_id AS sessionId FROM bot_session_links l

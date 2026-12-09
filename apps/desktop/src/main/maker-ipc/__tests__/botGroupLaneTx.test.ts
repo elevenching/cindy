@@ -111,6 +111,46 @@ describe('Bot group lane transactions', () => {
     await rm(ownerRoot, { recursive: true, force: true });
   });
 
+  it('creates distinct threads for every activity bound to one owner message', () => {
+    db.exec(`
+      ALTER TABLE bot_profiles ADD COLUMN canonical_session_id TEXT;
+      ALTER TABLE messages ADD COLUMN created_at INTEGER;
+      ALTER TABLE messages ADD COLUMN rewind_at INTEGER;
+      UPDATE bot_profiles SET canonical_session_id = 'mimi-main' WHERE id = 'mimi';
+      UPDATE bot_profile_versions SET capabilities_json = '{"workMode":"agent-duplex"}' WHERE bot_id = 'mimi';
+    `);
+    const source = 'owner-input';
+    const secondary = 'activity-' + 'a'.repeat(40);
+    const tertiary = 'activity-' + 'b'.repeat(40);
+    const targets = [source, secondary, tertiary].map(rootId => ({ rootId, rootInputId: source, state: 'running' }));
+    const insert = db.prepare(`INSERT INTO messages (id, session_id, client_id, role, agent_meta, created_at)
+      VALUES (?, 'mimi-main', ?, 'user', ?, 8)`);
+    const meta = (entries: typeof targets) => JSON.stringify({ buddyParallel: {
+      rootId: source, state: 'running', surface: 'agent-duplex', targets: entries,
+    } });
+    insert.run('origin', source, meta(targets));
+    insert.run('later', 'later-input', meta([targets[1]!]));
+    const open = (rootClientId: string, id: string, rootInputId?: string) => tx(db, {
+      name: 'bots.createThreadLane', args: {
+        botId: 'mimi', activity: true, rootSessionId: 'mimi-main', rootClientId, rootInputId,
+        routeKey: 'agent-bot-activity:mimi-main:' + rootClientId, session: laneSession(id),
+      },
+    });
+
+    expect(open(source, 'first')).toMatchObject({ sessionId: 'first', created: true });
+    expect(open(secondary, 'second', source)).toMatchObject({ sessionId: 'second', created: true });
+    expect(() => open(secondary, 'invalid', 'later-input')).toThrow(/unavailable/);
+    const metadata = db.prepare("UPDATE messages SET agent_meta = ? WHERE id = 'origin'");
+    metadata.run(meta(targets.map(t => t.rootId === tertiary ? { ...t, state: 'accepted' } : t)));
+    expect(() => open(tertiary, 'pending', source)).toThrow(/unavailable/);
+    metadata.run(meta(targets));
+    expect(open(tertiary, 'third', source)).toMatchObject({ sessionId: 'third', created: true });
+    expect(open(secondary, 'duplicate', source)).toMatchObject({ sessionId: 'second', created: false });
+    db.prepare("UPDATE messages SET rewind_at = 11 WHERE id = 'origin'").run();
+    expect(() => open(tertiary, 'rewound', source)).toThrow();
+    expect(db.prepare("SELECT count(*) FROM bot_session_links WHERE role = 'thread'").pluck().get()).toBe(3);
+  });
+
   it('creates one hidden group lane per member and reuses it', () => {
     const args = { botId: 'mimi', groupId: 'g1', routeKey: 'group:g1', session: laneSession('lane-1') };
     expect(tx(db, { name: 'bots.createGroupLane', args })).toEqual({ sessionId: 'lane-1', created: true });

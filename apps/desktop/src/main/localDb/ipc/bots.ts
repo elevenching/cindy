@@ -313,7 +313,7 @@ export async function ensureBotDmThreadSession(input: {
       routeKey,
       rootSessionId: input.rootSessionId,
       rootClientId: input.rootClientId,
-      ...(input.activity && { activity: true }),
+      ...(activityRoot && { activity: true, rootInputId: activityRoot.clientId }),
       session: { ...botSessionPayload(row), permissionMode: canonical?.permissionMode ?? row.permissionMode },
     })));
   } catch (cause) {
