@@ -754,10 +754,9 @@ test("unit workspace concurrency reserves the full worker budget for heavy works
 		desktopUnitWorkerCount(16, { CINDY_VITEST_MAX_WORKERS: "3" }),
 		3,
 	);
-	assert.equal(
-		desktopUnitWorkerCount(16, { CI: "true", CINDY_VITEST_MAX_WORKERS: "3" }),
-		8,
-	);
+	const ciEnv = { CI: "true", CINDY_VITEST_MAX_WORKERS: "3" };
+	assert.equal(desktopUnitWorkerCount(16, ciEnv, "linux"), 8);
+	assert.equal(desktopUnitWorkerCount(16, ciEnv, "darwin"), 6);
 	assert.equal(mobile.tiers.unit.execution, "exclusive");
 	assert.deepEqual(mobile.tiers.unit.command.args, [
 		"run",

@@ -105,7 +105,9 @@ export function useSessionLinkTarget(href: string, dispatchNoticeSessionId?: str
         }
       }
       if (canOpenDispatchedTab) {
-        if (await openDispatchedTaskIfKnown({ sessionId, deviceId, confirmed: Boolean(dispatchNoticeSessionId) }, navigate, active)) return null;
+        if (await openDispatchedTaskIfKnown({
+          sessionId, deviceId, task: localSession ?? undefined, confirmed: Boolean(dispatchNoticeSessionId),
+        }, navigate, active)) return null;
         if (!active()) return null;
       }
       let remoteSession = null;
