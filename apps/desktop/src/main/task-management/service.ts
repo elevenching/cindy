@@ -53,6 +53,11 @@ let reconsiderBuddyArchives: (() => void) | undefined;
 export function setBuddyArchiveProtectionObserver(observer: () => void): void {
   reconsiderBuddyArchives = observer;
 }
+export async function isTaskWaitingOrPendingForArchive(id: string): Promise<boolean> {
+  if (!runtime) return true;
+  if (runtime.waiting(id)) return true;
+  return runtime.pending(id);
+}
 export const taskArchiveEngine = createTaskArchiveEngine({
   scope: () => {
     const scope = taskManagementScope();

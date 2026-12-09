@@ -3,6 +3,7 @@ import { createVoiceInputDataSnapshot } from './voiceInputDataSnapshot';
 import type { VoiceInputDataSnapshot } from '../shared/voiceInputData';
 import { VOICE_INPUT_POWER_STATE_CHANNEL } from '../shared/voiceInputPowerIpc';
 import { createAccessibilitySupportBridge } from './accessibilitySupport';
+import { HOST_CLIENT_MODE_ARGUMENT } from '../shared/windowSlashCommands';
 import { invokeOpenPath } from './openPath';
 import {
   MAIN_CONFIRMATION_ANSWER_CHANNEL,
@@ -134,6 +135,7 @@ const fanOutFullscreenChange = (cb: (isFullscreen: boolean) => void): (() => voi
   onPayload('fullscreen-change', cb);
 
 contextBridge.exposeInMainWorld('electronAPI', {
+  hostClientMode: process.argv.includes(HOST_CLIENT_MODE_ARGUMENT),
   platform: process.platform,
   mainConfirmation: {
     onRequest: (listener: (request: MainConfirmationRequest) => void): (() => void) =>
@@ -845,6 +847,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.invoke('maker:collaboration-settings:get'),
       listExecutionDevices: (): Promise<unknown> =>
         ipcRenderer.invoke('maker:orca:execution-devices'),
+      ...(process.argv.includes(HOST_CLIENT_MODE_ARGUMENT) && {
+        onHostMembersChanged: (cb: (leads: string[] | null, stamp?: unknown) => void) =>
+          onPayloadWithMetadata('host-client:orca-members-changed', cb),
+      }),
       onOrcaWorkerChanged: (cb: (payload: unknown) => void): (() => void) => onPayload('maker:orca:worker-changed', cb),
     },
   },
@@ -1114,8 +1120,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.invoke('maker:input:update-text', sessionId, clientId, newText, sessionRefs, trustedContexts, opts),
       updateContent: (sessionId: string, clientId: string, item: unknown, opts?: unknown): Promise<unknown> =>
         ipcRenderer.invoke('maker:input:update-content', sessionId, clientId, item, opts),
-      move: (sessionId: string, clientId: string, targetIndex: number, opts?: unknown): Promise<unknown> =>
-        ipcRenderer.invoke('maker:input:move', sessionId, clientId, targetIndex, opts),
+      move: (sessionId: string, clientId: string, targetIndex: number, opts?: unknown, windowOwner?: import('../shared/dataOwnerPush').DataOwnerPushStamp): Promise<unknown> =>
+        ipcRenderer.invoke('maker:input:move', sessionId, clientId, targetIndex, opts, ...(windowOwner ? [windowOwner] : [])),
       setExpanded: (sessionId: string, expanded: boolean, opts?: unknown): Promise<unknown> =>
         ipcRenderer.invoke('maker:input:set-expanded', sessionId, expanded, opts),
       setHold: (sessionId: string, clientId: string | null, opts?: unknown): Promise<unknown> =>

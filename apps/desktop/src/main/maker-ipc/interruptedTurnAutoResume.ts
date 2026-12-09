@@ -14,6 +14,7 @@ import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import { isProviderSafetyRefusalError } from '@cindy/maker-shared/error-redaction';
 
 export interface InterruptedTurnErrorSignals {
+  errorInstanceId?: string;
   message?: string;
   sdkError?: string;
   reason?: string;

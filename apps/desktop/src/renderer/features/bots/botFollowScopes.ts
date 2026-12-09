@@ -17,6 +17,7 @@ import { taskCreatorFilterKey } from './cindyDeviceRoster';
 import { taskBotKey, type RemoteBot } from './remoteBotRoster';
 export { taskBotKey } from './remoteBotRoster';
 import { ensureBotProfilesLoaded, hasLoadedBotProfiles, useBotProfiles, type BotProfile } from './botStore';
+import { useBotGroupList } from './botGroupStore';
 
 const log = createLogger('BotFollowScopes');
 
@@ -208,6 +209,7 @@ export function useTaskCreatorIndex(): ReadonlyMap<string, ReadonlySet<string>> 
   const remote = useRemoteBots();
   const cloud = useCompanionCloud();
   const cindyIds = useRemoteCindyIds();
+  const { groups } = useBotGroupList();
   return useMemo(() => {
     const index = new Map<string, Set<string>>();
     const filterKey = (bot: Pick<TaskBotIdentity, 'id' | 'deviceId' | 'templateId'>) =>
@@ -245,8 +247,17 @@ export function useTaskCreatorIndex(): ReadonlyMap<string, ReadonlySet<string>> 
       add(bot, bot.delegatedSessionIds);
       add(bot, bot.followingSessionIds);
     }
+    for (const group of groups) {
+      for (const rawId of group.assistantSessionIds ?? []) {
+        const parsed = parseQualifiedSessionRef(rawId);
+        const key = groupAssistantSessionIndexKey(parsed.sessionId, parsed.deviceId);
+        const owners = index.get(key) ?? new Set<string>();
+        owners.add(group.id);
+        index.set(key, owners);
+      }
+    }
     return index;
-  }, [scopes, profiles, remote, cloud, cindyIds]);
+  }, [scopes, profiles, remote, cloud, cindyIds, groups]);
 }
 
 function taskCreatorSessionKey(id: string, deviceId?: string): string {
@@ -279,6 +290,34 @@ export function matchesBotDispatchCreator(
 
 function taskCreatorProjectKey(folder: string, deviceId?: string | null): string {
   return JSON.stringify(['project', deviceId ?? null, folder]);
+}
+
+export function groupAssistantSessionIndexKey(id: string, deviceId?: string | null): string {
+  return JSON.stringify(['group-assistant', deviceId ?? null, id]);
+}
+
+export function withGroupAssistantSessions(
+  base: ReadonlyMap<string, ReadonlySet<string>>,
+  sessionsByGroup: ReadonlyMap<string, readonly Pick<Session, 'id' | 'deviceLinkDeviceId'>[]>,
+): ReadonlyMap<string, ReadonlySet<string>> {
+  if (sessionsByGroup.size === 0) return base;
+  const next = new Map<string, ReadonlySet<string>>(base);
+  for (const [groupId, list] of sessionsByGroup) {
+    for (const session of list) {
+      const key = groupAssistantSessionIndexKey(session.id, session.deviceLinkDeviceId);
+      const existing = next.get(key);
+      if (existing) {
+        if (!existing.has(groupId)) {
+          const merged = new Set(existing);
+          merged.add(groupId);
+          next.set(key, merged);
+        }
+      } else {
+        next.set(key, new Set([groupId]));
+      }
+    }
+  }
+  return next;
 }
 
 function isCompanionCollabLead(session: Session): boolean {
@@ -329,7 +368,10 @@ export function isSessionOwnedByAnyPartner(
   index: ReadonlyMap<string, ReadonlySet<string>>,
 ): boolean {
   if (isSessionOwnedByExplicitPartner(session, index)) return true;
+  if (session.createdBySession?.groupId) return true;
   if (teammateFolderOfProjectPath(sessionProjectDirectory(session)) !== null) return true;
+  const groupAssistant = index.get(groupAssistantSessionIndexKey(session.id, session.deviceLinkDeviceId));
+  if (groupAssistant && groupAssistant.size > 0) return true;
   const creators = resolveSessionCreatorKeys(session, index);
   return Boolean(creators && creators.size > 0);
 }

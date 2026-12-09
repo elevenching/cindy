@@ -28,6 +28,21 @@ vi.mock('electron', () => ({
   webUtils: { getPathForFile: bridge.getPathForFile },
 }));
 
+it('delivers the original member notification generation to the detached sidebar', async () => {
+  const previous = process.argv;
+  process.argv = [...previous, '--cindy-host-client-mode'];
+  try { await import('../../../preload/sidebarWindowPreload'); } finally { process.argv = previous; }
+  const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];
+  const receive = vi.fn();
+  const release = api.localDb.orcaWorkflows.onHostMembersChanged(receive);
+  const [channel, deliver] = bridge.on.mock.calls.findLast(([channel]) => channel === 'host-client:orca-members-changed')!;
+  const owner = { dataOwnerId: 'account', ownerGeneration: 3 };
+  deliver({}, ['lead'], owner);
+  expect(receive).toHaveBeenCalledExactlyOnceWith(['lead'], owner);
+  release();
+  expect(bridge.removeListener).toHaveBeenCalledWith(channel, deliver);
+});
+
 it('routes detached file previews and thumbnails through their dedicated IPCs', async () => {
   await import('../../../preload/sidebarWindowPreload');
   const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];

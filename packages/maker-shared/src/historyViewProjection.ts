@@ -5,6 +5,7 @@ import { isAgentPlanToolName, isDeliveryProseText, isSteerUserRow } from './mess
 import { isAgentTaskToolName } from './agentTask.js';
 import { extractPayloadToolResultMedia, extractPayloadToolResultFiles, extractPayloadToolCardIds } from './payloadSummary.js';
 import { isOrcaCommunicationTool, messageContentToPreview, parseMessageToolUse } from './messageNormalize.js';
+import { GENERATE_IMAGE_TOOL_NAME, generatedImageStepImages } from './toolProcessMedia.js';
 import type { HistoryMessageSource, HistoryPluginCall, HistoryViewItem, HistoryWorkSummary } from './historyView.js';
 
 type SourceItem<T extends HistoryMessageSource> = {
@@ -174,6 +175,27 @@ function factsFor(row: HistoryMessageSource): RowFacts {
   return facts;
 }
 
+const GENERATED_IMAGE_FACTS: RowFacts = { fileDelivery: false, visibleResult: true };
+
+function generatedImageStepIds(rows: readonly HistoryMessageSource[]): Set<string> {
+  const ids = new Set<string>();
+  if (!rows.some((row) => row.role === 'tool_result' && messageContentToPreview(row.content).includes('cindy_process_media'))) return ids;
+  for (const row of rows) {
+    if (row.role !== 'tool_use') continue;
+    const tool = parseMessageToolUse(row);
+    if (tool.toolUseId && tool.toolName === GENERATE_IMAGE_TOOL_NAME) ids.add(tool.toolUseId);
+  }
+  return ids;
+}
+
+function withGeneratedImageFacts(rows: readonly HistoryMessageSource[]): (row: HistoryMessageSource) => RowFacts {
+  const generated = generatedImageStepIds(rows);
+  if (generated.size === 0) return factsFor;
+  return (row) => row.role === 'tool_result' && !!row.toolUseId && generated.has(row.toolUseId)
+    && generatedImageStepImages(GENERATE_IMAGE_TOOL_NAME, messageContentToPreview(row.content)).length > 0
+    ? GENERATED_IMAGE_FACTS : factsFor(row);
+}
+
 export function projectHistoryView<T extends HistoryMessageSource>(
   rows: readonly T[],
   streaming: boolean,
@@ -181,13 +203,14 @@ export function projectHistoryView<T extends HistoryMessageSource>(
   isQuietBuddyActivity?: (rows: readonly T[], streaming: boolean) => boolean,
   showToolResult?: (row: T) => boolean,
 ): HistoryViewItem<T>[] {
+  const rowFactsFor = withGeneratedImageFacts(rows);
   if (lazyDetails) {
     const facts = new Map<HistoryMessageSource, RowFacts>();
     const readFacts = (row: HistoryMessageSource): RowFacts => {
       if (row.role !== 'tool_use' && row.role !== 'tool_result') return NO_FACTS;
       let value = facts.get(row);
       if (!value) {
-        value = factsFor(row);
+        value = rowFactsFor(row);
         facts.set(row, value);
       }
       return value;
@@ -240,7 +263,7 @@ export function projectHistoryView<T extends HistoryMessageSource>(
     });
     return attach(projected);
   }
-  return projectHistorySourceView(rows, streaming, true, factsFor);
+  return projectHistorySourceView(rows, streaming, true, rowFactsFor);
 }
 
 function projectHistorySourceView<T extends HistoryMessageSource>(

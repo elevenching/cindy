@@ -47,6 +47,7 @@ export function sharedAccountSendTransaction(ports: Pick<MakerSendTransactionDep
     | 'onSharedReconnectFailed' | 'onSharedReconnectFinished' | 'prepareUnhealthySession' | 'applyPendingAgentSwitch'>>) {
   const noop = () => {};
   return createMakerSendTransaction({
+    planOrcaRosterNote: async () => null,
     getResolvedMainLocale: () => null,
     getMainClassicalStyle: () => 'plain',
     readMcpAppModelContext: async () => ({ text: '', assertCurrent: async () => {}, consume: noop }),
@@ -153,10 +154,11 @@ export function sharedAccountSessionTool(dispatcherSessionId: string, ports: Rec
     ${directSend}
     ${compiledEnqueueSessionMessage}
     ${compiledCollabSendToSession}`)(...Object.values(bindings));
-  const sendToSession: SendToSessionCallback = new Function('tryGetOrcaCollabService', 'movedTaskRejection', 'TaskActionAuthorizationError', compiledToolAdapter)(
+  const sendToSession: SendToSessionCallback = new Function('tryGetOrcaCollabService', 'movedTaskRejection', 'TaskActionAuthorizationError', 'reportGroupTaskResumed', compiledToolAdapter)(
     () => collab,
     () => null,
     TaskActionAuthorizationError,
+    none,
   );
   const registry = new XdtHelperToolRegistry();
   registerSendToSessionTool(registry, {

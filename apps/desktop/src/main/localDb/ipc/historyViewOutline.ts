@@ -107,6 +107,7 @@ export function historyOutlineContent(): SQL<string> {
       -- Handoff and dispatch receipts reach the turn footer during paged reads.
       AND NOT (length(CAST(${body} AS BLOB)) <= 8192 AND instr(${body}, 'dispatchReceipt') > 0 AND instr(${body}, 'sessionId') > 0)
       AND NOT (length(${body}) <= 16384 AND instr(${body}, '"target_session_id"') > 0 AND instr(${body}, '"wake_kind"') > 0)
+      AND NOT (length(${body}) <= 16384 AND instr(${body}, 'cindy_process_media') > 0)
       THEN json_quote(CASE WHEN instr(${body}, '<tool_use_error>') > 0 OR CASE
         WHEN json_valid(json_extract(${body}, '$')) THEN
           json_extract(json_extract(${body}, '$'), '$.ok') IS 0

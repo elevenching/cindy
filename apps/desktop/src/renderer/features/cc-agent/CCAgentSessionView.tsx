@@ -88,6 +88,8 @@ import {
 } from '@/components/new-chat/PluginEnginesSection';
 import { useTranslation } from 'react-i18next';
 import { buildSessionDeepLink } from '@/lib/deepLink';
+import { makeEntryNewMakerRouteState } from './lib/newMakerRouteState';
+import { NEW_TASK_ROUTE } from './lib/newTaskEntry';
 import {
   buildErrorDiagnosisPrompt,
   prefillErrorDiagnosisDraft,
@@ -253,7 +255,7 @@ import {
   CONTINUE_AFTER_ERROR_PROMPT,
 } from '../../../shared/interruptedTurn';
 import { CLAUDE_SUBSCRIPTION_OPUS_PLAN_MISMATCH_REASON } from '../../../shared/claudeGatewayError';
-import { refreshPendingAlerts } from '@/hooks/usePendingAlertAttention';
+import { refreshPendingAlerts, useInterruptedAskClientId } from '@/hooks/usePendingAlertAttention';
 import { CredentialSwitchWaitBanner } from '@/components/chat/CredentialSwitchWaitBanner';
 import { UpgradeBanner } from '@/components/chat/UpgradeBanner';
 import { WorktreeRestoreBanner } from '@/components/chat/WorktreeRestoreBanner';
@@ -265,6 +267,9 @@ import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { useSilentEncryptedRetry } from '@/hooks/useSilentEncryptedRetry';
 import { PluginEngineUsageChip } from '@/components/status/PluginEngineUsageChip';
 import { TodaySpendChip } from '@/components/status/TodaySpendChip';
+import { WorktreeStorageChip } from '@/components/status/WorktreeStorageChip';
+import { useWorktreeForSession } from '@/contexts/WorktreeContext';
+import { groupingWorktreeBaseRepo } from '@cindy/maker-shared/worktree-paths';
 import type { SessionQuotaRoutingContext } from '@/components/status/useSessionQuotaInsights';
 import { ContextCapacityRing, formatTokenCount, getModelContextWindow } from '@/components/status/ContextCapacityRing';
 import { TopRightChipStack, TopRightChipStackProvider } from '@/components/chat/TopRightChipStack';
@@ -303,6 +308,7 @@ import {
 } from '@/lib/controlledTaskAgentLocation';
 import { resolveUsageAccountLocation } from '@/lib/usageAccountLocation';
 import { useProviderShareAgentDevices } from '@/features/provider-share/useProviderShareAgentDevices';
+import { pluginGroupContinueErrorId, usePluginGroupContinueOffer } from '@/features/provider-group/PluginGroupContinueOffer';
 import { offerSessionRebalance, useSessionRebalancePrefetch } from '@/features/provider-group/sessionRebalancePrompt';
 import {
   canExposeWritableDirsChange,
@@ -331,6 +337,7 @@ import { RemoteSessionBanner } from './RemoteSessionBanner';
 import { AuxiliaryModelHealthBanner } from './AuxiliaryModelHealthBanner';
 import { WorkingDirectoryTip } from './WorkingDirectoryTip';
 import { useRemoteSessionExit } from './hooks/useRemoteSessionExit';
+import { useClearSessionRouteIntent, useDeletedSessionExit } from './lib/sessionRemovalNavigation';
 import { RemoteSessionLoading } from './RemoteSessionLoading';
 import { SessionComposerRegion } from './SessionComposerRegion';
 import {
@@ -465,13 +472,13 @@ import {
   getDraftPresence as getComposerDraftPresence,
   plainTextToTiptapDoc,
   restoreRemoteOptimisticDraft,
-  syncRemoteComposerDraft,
+  watchRemoteComposerDraft,
   type BuiltInSkillDraftIntent,
   clearComposerVoiceDictation,
   hasComposerVoiceDictation,
 } from '@/lib/composerDraftStore';
 import { hasPendingRemoteCreation } from '@/lib/desktopRemoteOutbox';
-import { setLastWorkingDir } from '@/state/lastWorkingDir';
+import { useLastLocalWorkingDir } from '@/state/lastWorkingDir';
 import { sessionComposerDraftKey } from '@/lib/sessionComposerDraftKey';
 import { consumeComposerMentionDrop, isComposerAttachmentDrag } from '@/lib/composerDrop';
 import { hasSplitGroupSessionType } from './splitGroupDnd';
@@ -965,7 +972,7 @@ export function CCAgentSessionView(props: CCAgentSessionViewProps) {
   const location = useLocation();
   const jump = props.searchJumpProp !== undefined ? props.searchJumpProp : parseSearchJumpState(location.state);
   if (!props.sessionIdProp && sessionId && sessionId === provisionalDraftId && !hasLocalCreationPreview) {
-    return <Navigate to="/cc-agent/new" replace />;
+    return <Navigate to={NEW_TASK_ROUTE} state={makeEntryNewMakerRouteState()} replace />;
   }
   return (
     <SessionRouteOriginGate sessionId={props.sessionIdProp ?? sessionId}
@@ -1129,26 +1136,14 @@ function CCAgentSessionContent({
       requestId: (current?.requestId ?? 0) + 1,
     }));
   }, []);
+  const clearRouteIntent = useClearSessionRouteIntent();
   const clearSearchJumpState = useCallback(() => {
     if (searchJumpProp !== undefined) {
       onSearchJumpConsumed?.();
       return;
     }
-    navigate(`${location.pathname}${location.search}`, {
-      replace: true,
-      state: {
-        ...((location.state as Record<string, unknown> | null) ?? {}),
-        searchJump: undefined,
-      },
-    });
-  }, [
-    location.pathname,
-    location.search,
-    location.state,
-    navigate,
-    onSearchJumpConsumed,
-    searchJumpProp,
-  ]);
+    clearRouteIntent(location.search, { searchJump: undefined });
+  }, [clearRouteIntent, location.search, onSearchJumpConsumed, searchJumpProp]);
   const [handoffPillDismissed, setHandoffPillDismissed] = useState(false);
   useEffect(() => {
     setHandoffPillDismissed(false);
@@ -1244,6 +1239,7 @@ function CCAgentSessionContent({
   );
 
   const worktreeCreation = useWorktreeCreation(sessionId);
+  const officialWorktree = useWorktreeForSession(sessionId);
   const liveWorktree = useTaskInfoWorktree(
     session ?? {
       id: sessionId ?? '',
@@ -1429,6 +1425,7 @@ function CCAgentSessionContent({
     });
   }, [remoteDeviceId, remoteModelMemoryScopeKey]);
 
+  const exitDeletedSession = useDeletedSessionExit();
   useRemoteSessionExit({
     sessionId,
     storeRemoteDeviceId,
@@ -1436,6 +1433,7 @@ function CCAgentSessionContent({
     mirroredSession: sessionFromList,
     remoteConn,
     ownsWindowRoute,
+    onDeleted: exitDeletedSession,
     onToastEnded: () => {
       toast.warning(t('settings.devices.toast.remoteSessionEnded'));
     },
@@ -1479,13 +1477,12 @@ function CCAgentSessionContent({
     if (session?.status === 'deleted') {
       makerChatStore.purgeSession(sessionId);
       splitGroupStore.removeSession(sessionId);
+      exitDeletedSession({ sessionId, ownsWindowRoute });
       if (!ownsWindowRoute) {
         log.info('deleted session navigation ignored by embedded sidebar view', { sessionId });
-        return;
       }
-      navigate('/cc-agent', { replace: true });
     }
-  }, [session?.status, sessionId, navigate, ownsWindowRoute]);
+  }, [session?.status, sessionId, exitDeletedSession, ownsWindowRoute]);
   const vendorAuthGate = useVendorAuthGate();
   const { confirm: confirmRebalance } = useConfirmDialog();
   const [workerRouteChecked, setWorkerRouteChecked] = useState<string | null>(null);
@@ -1643,10 +1640,11 @@ function CCAgentSessionContent({
     : undefined;
   const composerDraftKey = activeQueueComposerEdit?.draftKey ?? draftKeyProp ?? sessionDraftKey;
   const quoteDraftKey = activityProcess ? composerDraftKey : sessionDraftKey;
+  const { mode: authMode, user: authUser, dataOwnerId, dataOwnerGeneration, deviceId: selfDeviceId } = useAuth();
   useEffect(() => {
-    if (!remoteDeviceId || !sessionId || activeQueueComposerEdit || draftKeyProp) return;
-    void syncRemoteComposerDraft(remoteDeviceId, sessionId);
-  }, [remoteDeviceId, sessionId, activeQueueComposerEdit, draftKeyProp]);
+    if (!viewVisible || !remoteDeviceId || !sessionId || activeQueueComposerEdit || draftKeyProp) return;
+    return watchRemoteComposerDraft(remoteDeviceId, sessionId);
+  }, [remoteDeviceId, sessionId, activeQueueComposerEdit, draftKeyProp, viewVisible, dataOwnerGeneration]);
   const attachmentState = useAttachments(confirmedSessionId ?? sidebarTargetSessionId ?? sessionId, composerDraftKey);
   const queueComposerEditAttachmentsRef = useRef<readonly AttachedFile[]>([]);
   queueComposerEditAttachmentsRef.current = attachmentState.attachments;
@@ -1708,6 +1706,15 @@ function CCAgentSessionContent({
       toast.error(t('ccAgent.common.openFolderFailed'));
     }
   }, [session?.workingDir, isRemoteWorktreeSession, liveWorktree, t]);
+
+  const handleNavigateWorktreeSession = useCallback(
+    async (targetSession: Session) => {
+      if (!ownsWindowRoute || targetSession.id === sessionId) return;
+      const target = await resolveSessionRoute(targetSession.id, targetSession);
+      navigate(target);
+    },
+    [navigate, ownsWindowRoute, sessionId],
+  );
 
   const handleReturnToDispatcher = useCallback(() => {
     if (!ownsWindowRoute) {
@@ -1817,14 +1824,7 @@ function CCAgentSessionContent({
     };
   }, [awaitingCreation, session?.id, session?.agentKind, session?.agentDeviceId, session?.workingDir, isRemoteSession, remoteDeviceId]);
 
-  useEffect(() => {
-    if (!ownsRoute) return;
-    if (session?.workspaceKind === 'project' && session.workingDir && !isRemoteSession) {
-      setLastWorkingDir(session.workingDir);
-      return;
-    }
-    setLastWorkingDir(null);
-  }, [ownsRoute, session?.workingDir, session?.workspaceKind, isRemoteSession]);
+  useLastLocalWorkingDir(ownsRoute, session, remoteDeviceId);
 
   const pendingSendRef = useRef<{
     deliveryMode: MessageDeliveryMode;
@@ -2232,9 +2232,8 @@ function CCAgentSessionContent({
   sessionRef.current = session;
   const isRunningRef = useRef(agentStatus.isRunning);
   isRunningRef.current = agentStatus.isRunning;
-  useSessionRebalancePrefetch(sessionId, remoteDeviceId, !awaitingCreation && !agentStatus.isRunning && !readOnly);
+  useSessionRebalancePrefetch(sessionId, remoteDeviceId, !pluginEngineTask && !awaitingCreation && !agentStatus.isRunning && !readOnly);
   const { providers: localProviders, loading: localProvidersLoading, error: localProvidersError } = useProviders();
-  const { mode: authMode, user: authUser, dataOwnerId, dataOwnerGeneration, deviceId: selfDeviceId } = useAuth();
   const {
     begin: beginHistoryRecovery,
     invalidate: invalidateHistoryRecoveryNavigation,
@@ -2582,10 +2581,13 @@ function CCAgentSessionContent({
       const sessionUrl = buildSessionDeepLink(sessionId, {
         deviceId: rightSidebarDeviceLinkDeviceId,
       });
-      prefillErrorDiagnosisDraft(buildErrorDiagnosisPrompt(t, sessionUrl, source));
-      navigate('/cc-agent/new');
+      const state = prefillErrorDiagnosisDraft(buildErrorDiagnosisPrompt(t, sessionUrl, source), {
+        deviceId: rightSidebarDeviceLinkDeviceId ?? null,
+        deviceName: rightSidebarDeviceLinkDeviceId ? (session?.deviceLinkDeviceName ?? null) : null,
+      });
+      navigate(NEW_TASK_ROUTE, { state });
     },
-    [navigate, rightSidebarDeviceLinkDeviceId, sessionId, t],
+    [navigate, rightSidebarDeviceLinkDeviceId, session?.deviceLinkDeviceName, sessionId, t],
   );
   const liveErrorSourceProviderId = useLiveErrorSourceProvider(
     error,
@@ -2719,7 +2721,7 @@ function CCAgentSessionContent({
 
   const unreadFailedScheduleRunIds =
     scheduleSessionInfo?.unreadFailedRunIds ?? EMPTY_UNREAD_FAILED_RUN_IDS;
-  useReadFailedScheduleRuns(unreadFailedScheduleRunIds, viewVisible && historyLoaded, remoteDeviceId ?? undefined);
+  useReadFailedScheduleRuns(unreadFailedScheduleRunIds, viewVisible && historyLoaded, remoteDeviceId ?? undefined, sessionId);
   const currentUnreadFailedRunId =
     scheduleSessionInfo?.latestUnreadFailedRunId ?? unreadFailedScheduleRunIds[0];
   const markCurrentUnreadFailedScheduleRun = useCallback(async (): Promise<boolean> => {
@@ -3139,6 +3141,9 @@ function CCAgentSessionContent({
       mainTurnActiveForSession,
     ],
   );
+  const interruptedAwaitingAskClientId = useInterruptedAskClientId(
+    interruptedFromSession && !turnActiveDeviceId ? sessionId : undefined,
+  );
   useEffect(() => {
     if (sessionId && session && !interruptedFromSession) refreshPendingAlerts();
   }, [sessionId, session, interruptedFromSession]);
@@ -3446,14 +3451,9 @@ function CCAgentSessionContent({
       const params = new URLSearchParams(location.search);
       params.delete('worker');
       params.delete('workerAgent');
-      const nextSearch = params.toString();
-      navigate(`${location.pathname}${nextSearch ? `?${nextSearch}` : ''}`, {
-        replace: true,
-        state: {
-          ...((location.state as Record<string, unknown> | null) ?? {}),
-          orcaWorkersReveal: undefined,
-          ...(workerSearchJump ? { searchJump: undefined } : {}),
-        },
+      clearRouteIntent(params.toString(), {
+        orcaWorkersReveal: undefined,
+        ...(workerSearchJump ? { searchJump: undefined } : {}),
       });
     };
     const runAction = async (attempt = 0): Promise<void> => {
@@ -3489,14 +3489,12 @@ function CCAgentSessionContent({
       if (retryTimer !== null) window.clearTimeout(retryTimer);
     };
   }, [
+    clearRouteIntent,
     collabEnabled,
     hasExplicitOrcaWorkersReveal,
     hasWorkerSearchJump,
     isCompactRail,
-    location.pathname,
     location.search,
-    location.state,
-    navigate,
     orcaWorkersReveal,
     ownsRoute,
     rightSidebarCollapsedRecord,
@@ -6039,6 +6037,32 @@ function CCAgentSessionContent({
     pendingGoalConsumedRef.current = false;
   }, [sessionId]);
 
+  const recoveryPending = syntheticContinuationPending || !!activeReconnect?.recoveryAction;
+  const showErrorTailBanner = !readOnly && !!errorTailMsg && !errorTailBannerHidden
+    && !recoveryPending && !error && !credentialSwitchWait
+    && !isStreaming && !agentStatus.isRunning && !!sessionId;
+  const showLiveErrorBanner = !readOnly && !!error && !hasInlineOverloadRetry({
+    error, errorReason, isRecoverable: errorIsRecoverable, messages, continuationTurnClientId,
+  });
+  const liveBannerErrorClientId = showLiveErrorBanner
+    ? getLiveErrorMessageClientId({ error, errorPersistId, historyLoaded, messages, disposedErrorPersistId }, sessionId)
+    : null;
+  const providerGroupSwitch = usePluginGroupContinueOffer({
+    sessionId,
+    hostDeviceId: remoteDeviceId,
+    errorId: pluginGroupContinueErrorId({
+      pluginEngineTask,
+      tailErrorId: errorTailMsg?.clientId,
+      tailInterrupted: errorTailKind === 'interrupted',
+      showTail: showErrorTailBanner,
+      liveErrorId: liveBannerErrorClientId,
+      liveStopped: showLiveErrorBanner && !errorIsRecoverable && !errorTailBannerHidden
+        && !recoveryPending && !credentialSwitchWait && !networkRecoveryWait
+        && !isStreaming && !agentStatus.isRunning,
+    }),
+    onContinue: handleErrorTailContinue,
+  });
+
   if (!CINDY_MAKE_ENABLED && isCindyMakeSource(session?.source)) {
     return <Navigate to="/cc-agent" replace />;
   }
@@ -6055,6 +6079,38 @@ function CCAgentSessionContent({
       : liveWorktree
         ? formatWorktreeChipText(liveWorktree)
         : basename(composerDir ?? session.workingDir);
+  const worktreeStorageBaseRepo =
+    !isRemoteWorktreeSession &&
+    !remoteDeviceId &&
+    !session?.remoteHostId &&
+    session?.workspaceKind !== 'dialogue'
+      ? (officialWorktree?.baseRepo ??
+          (liveWorktree ? (groupingWorktreeBaseRepo(liveWorktree.path) ?? liveWorktree.path) : composerDir))
+      : null;
+  const worktreeStorageRunning = Boolean(
+    isAgentBusy ||
+    waitingRemoteStart ||
+    activeReconnect !== null ||
+    backgroundTasksActive ||
+    runningWorkflow !== null ||
+    remoteTurnActive ||
+    syntheticContinuationPending ||
+    mainTurnActiveForSession === true ||
+    credentialSwitchWait ||
+    usageLimitWait ||
+    networkRecoveryWait,
+  );
+  const worktreeSessionClearedAtMs = session?.clearedAt ? Date.parse(session.clearedAt) : 0;
+  const worktreeSessionHasUnclosedTurn = Boolean(
+    activeTurnStartedAt &&
+    activeTurnStartedAt > (session?.lastTurnEndedAt ?? 0) &&
+    activeTurnStartedAt > (Number.isFinite(worktreeSessionClearedAtMs) ? worktreeSessionClearedAtMs : 0),
+  );
+  const worktreeArchiveStatusPending = Boolean(
+    (worktreeSessionHasUnclosedTurn && mainTurnActiveForSession === null) ||
+    (session?.worktreePath && !liveWorktree),
+  );
+
   const workingDirChipContent = (
     <>
       <Monitor size={12} className="shrink-0 text-[var(--workingdir-icon)]" />
@@ -6179,6 +6235,10 @@ function CCAgentSessionContent({
   ], [pendingQueue, unsentInputs]);
   const queueStopIndex = findStopIndex(visiblePendingQueue);
   const pendingQueueClientIds = useMemo(() => pendingQueue.map((entry) => entry.clientId), [pendingQueue]);
+  const pendingAskUserRequestIds = useMemo(() => {
+    if (!pendingAskUserQueue || pendingAskUserQueue.length === 0) return undefined;
+    return new Set(pendingAskUserQueue.map((question) => question.requestId));
+  }, [pendingAskUserQueue]);
   const pendingAskSourceTarget = useMemo(() => {
     if (!pendingAskUser) return null;
     return findAskQuestionContextTarget(toAskQuestionContextMessages(timelineMessages), {
@@ -6226,15 +6286,8 @@ function CCAgentSessionContent({
       }}
     /> : null;
   };
-  const recoveryPending = syntheticContinuationPending || !!activeReconnect?.recoveryAction;
-  const showErrorTailBanner = !readOnly && !!errorTailMsg && !errorTailBannerHidden
-    && !recoveryPending && !error && !credentialSwitchWait
-    && !isStreaming && !agentStatus.isRunning && !!sessionId;
-  const showLiveErrorBanner = !readOnly && !!error && !hasInlineOverloadRetry({
-    error, errorReason, isRecoverable: errorIsRecoverable, messages, continuationTurnClientId,
-  });
   const bannerErrorClientId = showLiveErrorBanner
-    ? getLiveErrorMessageClientId({ error, errorPersistId, historyLoaded, messages, disposedErrorPersistId })
+    ? liveBannerErrorClientId
     : showErrorTailBanner ? errorTailMsg!.clientId : null;
   const retryErrorClientId = !readOnly && !!sessionId && !!dismissedErrorTailMsg
     && dismissedErrorTailMsg.errorReason !== APP_EXIT_INTERRUPTED_REASON
@@ -6271,6 +6324,7 @@ function CCAgentSessionContent({
                 <ErrorTailErrorBanner
                   onReselectFailedModel={reselectFailedModel}
                   onChooseComputer={sharedTaskRecovery.askAgain}
+                  providerGroupSwitch={providerGroupSwitch}
                   errorText={errorTailText}
                   dismissOnEscape={viewVisible && ownsHardwareTaskActions}
                   errorReason={errorTailMsg?.errorReason}
@@ -6308,6 +6362,7 @@ function CCAgentSessionContent({
               interruptedFromSession &&
               (!window.electronAPI.localDb?.sessions?.startupWorkRecovery || window.electronAPI.hostClientMode || !!remoteDeviceId) &&
               !recoveryPending &&
+              !interruptedAwaitingAskClientId &&
               !error &&
               !credentialSwitchWait &&
               !isStreaming &&
@@ -6369,6 +6424,7 @@ function CCAgentSessionContent({
                 onCancelUsageLimitWait={cancelUsageLimitWait}
                 usageLimitRecovery={usageLimitRecovery}
                 modelGroupSwitch={modelGroupSwitch}
+                providerGroupSwitch={providerGroupSwitch}
                 onCancel={handleDismissError}
                 agentKind={session?.agentKind}
                 remoteHostId={session?.remoteHostId ?? undefined}
@@ -6585,7 +6641,9 @@ function CCAgentSessionContent({
       focusMessageClientId={focusedMessageTarget?.clientId ?? null}
       focusMessageRequestId={focusedMessageTarget?.requestId ?? 0}
       onJumpToMessage={requestFocusMessage}
+      reopenAskClientId={interruptedAwaitingAskClientId}
       pendingQueueClientIds={pendingQueueClientIds}
+      pendingAskUserRequestIds={pendingAskUserRequestIds}
       forkOrigin={sideChatCreatedAt ? undefined : forkOrigin}
       onOpenForkOrigin={handleOpenForkOrigin}
       isLocalUserSend={isLocalUserSend}
@@ -7419,33 +7477,50 @@ function CCAgentSessionContent({
                         )}
                       </div>
                     </Tip>
-                  ) : hasWorkdirMenu && sessionId && composerDir && !isRemoteWorktreeSession && !remoteDeviceId ? (
-                    <PluginUiWorkdirButton key={JSON.stringify([sessionId, composerDir])}
-                      sessionId={sessionId} path={composerDir} onOpenDirectory={handleOpenWorkingDir}>
-                      {workingDirChipContent}
-                    </PluginUiWorkdirButton>
                   ) : (
-                    <WorkingDirectoryTip
-                      path={composerDir}
-                      deviceId={remoteDeviceId ?? session?.deviceLinkDeviceId}
-                      deviceName={session?.deviceLinkDeviceName}
-                      remoteHostId={session?.remoteHostId}
-                    >
-                      {isRemoteWorktreeSession ? (
-                        <div className="flex min-w-0 items-center gap-1.5">
+                    <div className="flex min-w-0 items-center gap-2">
+                      {hasWorkdirMenu && sessionId && composerDir && !isRemoteWorktreeSession && !remoteDeviceId ? (
+                        <PluginUiWorkdirButton key={JSON.stringify([sessionId, composerDir])}
+                          sessionId={sessionId} path={composerDir} onOpenDirectory={handleOpenWorkingDir}>
                           {workingDirChipContent}
-                        </div>
+                        </PluginUiWorkdirButton>
                       ) : (
-                        <button
-                          type="button"
-                          className="flex min-w-0 cursor-pointer items-center gap-1.5 text-left transition-opacity active:opacity-60"
-                          onClick={handleOpenWorkingDir}
-                          aria-label={t('ccAgent.layout.openWorkingDirAria')}
+                        <WorkingDirectoryTip
+                          path={composerDir}
+                          deviceId={remoteDeviceId ?? session?.deviceLinkDeviceId}
+                          deviceName={session?.deviceLinkDeviceName}
+                          remoteHostId={session?.remoteHostId}
                         >
-                          {workingDirChipContent}
-                        </button>
+                          {isRemoteWorktreeSession ? (
+                            <div className="flex min-w-0 items-center gap-1.5">
+                              {workingDirChipContent}
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              className="flex min-w-0 cursor-pointer items-center gap-1.5 text-left transition-opacity active:opacity-60"
+                              onClick={handleOpenWorkingDir}
+                              aria-label={t('ccAgent.layout.openWorkingDirAria')}
+                            >
+                              {workingDirChipContent}
+                            </button>
+                          )}
+                        </WorkingDirectoryTip>
                       )}
-                    </WorkingDirectoryTip>
+                      {worktreeStorageBaseRepo && (
+                        <WorktreeStorageChip
+                          baseRepo={worktreeStorageBaseRepo}
+                          isWorktreeSession={Boolean(liveWorktree)}
+                          currentWorktreePath={liveWorktree?.path ?? null}
+                          currentSessionId={sessionId ?? null}
+                          isRunning={worktreeStorageRunning}
+                          archiveStatusPending={worktreeArchiveStatusPending}
+                          enabled={viewVisible && !awaitingCreation}
+                          onOpenCurrentDir={handleOpenWorkingDir}
+                          onNavigateSession={ownsWindowRoute ? handleNavigateWorktreeSession : undefined}
+                        />
+                      )}
+                    </div>
                   )}
 
                   {hasPluginStatusbar && (

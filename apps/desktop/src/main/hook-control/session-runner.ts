@@ -112,6 +112,7 @@ import {
   isChannelOverloadError,
   isPreDispatchAccountSwitchError,
   isPreDispatchFallbackCandidateError,
+  requiresAcpTransientRuntimeRebuild,
 } from '../im/shared/overloadAutoRetry.js';
 import type { ModelGroupSwitchCause } from '../maker-ipc/botCandidateRecovery.js';
 import { resolveSessionErrorContext } from '../im/shared/sessionProviderLabel.js';
@@ -869,7 +870,7 @@ export function createMakerHookSessionRunner(
   const runner = {
     isBusy: (sessionId) => readImRuntimePorts().sessionControl.isSessionInTurn(sessionId),
 
-    async inspect(sessionId, checkArchivedDir) {
+    async inspect(sessionId) {
       const [meta, row] = await Promise.all([
         readImRuntimePorts().maker().getSessionMeta(sessionId),
         getSessionRowSnapshotStrict(sessionId),
@@ -878,15 +879,6 @@ export function createMakerHookSessionRunner(
       const localTask = !!row && row.remoteHostId == null && row.orcaRole !== 'worker';
       const usable = localTask && row.status !== 'archived' && row.status !== 'deleted';
       const workingDir = meta?.workDir ?? row?.workingDir ?? null;
-      if (localTask && row.status === 'archived' && !row.orcaRemoteLead && row.source !== 'bot'
-        && workingDir && checkArchivedDir?.(workingDir)) {
-        try {
-          return { workingDir, usable, resumableArchive: (await fs.stat(workingDir)).isDirectory() };
-        } catch (error) {
-          const code = (error as NodeJS.ErrnoException).code;
-          if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error;
-        }
-      }
       return { workingDir, usable, companionOwned: row?.source === 'bot' };
     },
 
@@ -904,12 +896,15 @@ export function createMakerHookSessionRunner(
       const captured = req.isNew || req.companionBotId || ports.assertCurrent ? captureChannelAccount() : undefined;
       const assertAccount = captured ? () => { ports.assertCurrent?.(); captured(); } : undefined;
       assertAccount?.();
+      let initialSessionCreated = !req.isNew;
       const startSession: ImRuntimePorts['createSession'] = async options => {
-        if (req.isNew && ports.prepareNewSession) {
+        if (!initialSessionCreated && ports.prepareNewSession) {
           await ports.prepareNewSession(options);
           assertAccount?.();
         }
-        return runtime.createSession(options);
+        const created = await runtime.createSession(options);
+        initialSessionCreated = true;
+        return created;
       };
       const accountStillCurrent = (): boolean => {
         try {
@@ -1095,13 +1090,10 @@ export function createMakerHookSessionRunner(
             : remoteReason ?? normalizedExplicit;
         return fail(message, '', reason);
       };
-      const refreshCreateOptsFromRecoveredRow = async (forModelGroupSwitch: boolean): Promise<void> => {
-        createOpts.resumeSessionId = undefined;
-        const recovered = await getSessionRowSnapshotStrict(req.sessionId);
-        assertAccount?.();
-        if (!recovered || recovered.status === 'deleted' || recovered.status === 'archived') {
-          throw new Error('The task route changed');
-        }
+      const applyRecoveredRowToCreateOpts = (
+        recovered: NonNullable<Awaited<ReturnType<typeof getSessionRowSnapshot>>>,
+        options: { forModelGroupSwitch: boolean; updateProviderStore: boolean },
+      ): void => {
         const recoveredAgentKind = recovered.agentKind
           ? dbToMakerEngineKind(recovered.agentKind)
           : effectiveAgentKind;
@@ -1109,21 +1101,25 @@ export function createMakerHookSessionRunner(
         createOpts.agentKind = recoveredAgentKind;
         if (recovered.model) createOpts.model = recovered.model;
         if (recovered.agentDeviceId) createOpts.agentDeviceId = recovered.agentDeviceId;
-        else if (recovered.agentDeviceId === null || forModelGroupSwitch) {
+        else if (recovered.agentDeviceId === null || options.forModelGroupSwitch) {
           delete createOpts.agentDeviceId;
         }
         agentDeviceId = createOpts.agentDeviceId ?? null;
         if (recovered.permissionMode) createOpts.permissionMode = recovered.permissionMode as PermissionMode;
-        createOpts.resumeSessionId = recovered.sdkSessionId ?? undefined;
+        if (recovered.sdkSessionId !== undefined || options.forModelGroupSwitch) {
+          createOpts.resumeSessionId = recovered.sdkSessionId ?? undefined;
+        }
         if (recoveredAgentKind === 'acp') {
-          createOpts.providerId = recovered.providerId ?? null;
+          if (recovered.providerId !== undefined || options.forModelGroupSwitch) {
+            createOpts.providerId = recovered.providerId ?? null;
+          }
           if (recovered.effort) createOpts.effort = recovered.effort as Effort;
-          else delete createOpts.effort;
+          else if (recovered.effort !== undefined || options.forModelGroupSwitch) delete createOpts.effort;
           delete createOpts.fastMode;
         } else {
           const runtimeOverride = getSessionRuntimeStartOverride(req.sessionId, recoveredAgentKind, createOpts.agentDeviceId);
           const nextProviderId = runtimeOverride.providerId === undefined
-            ? (recovered.providerId ?? null)
+            ? (recovered.providerId !== undefined ? recovered.providerId : (createOpts.providerId ?? null))
             : runtimeOverride.providerId;
           createOpts.providerId = nextProviderId;
           if (runtimeOverride.model) createOpts.model = runtimeOverride.model;
@@ -1140,10 +1136,46 @@ export function createMakerHookSessionRunner(
           if (runtimeOverride.model || recovered.effort !== undefined) {
             setSessionEffort(req.sessionId, nextEffort);
           }
-          setSessionProvider(req.sessionId, nextProviderId);
+          if (options.updateProviderStore) {
+            setSessionProvider(req.sessionId, nextProviderId);
+          }
         }
         rowProviderId = createOpts.providerId ?? null;
         sessionProviderId = rowProviderId;
+      };
+      const refreshCreateOptsFromRecoveredRow = async (forModelGroupSwitch: boolean): Promise<void> => {
+        createOpts.resumeSessionId = undefined;
+        const recovered = await getSessionRowSnapshotStrict(req.sessionId);
+        assertAccount?.();
+        if (!recovered || recovered.status === 'deleted' || recovered.status === 'archived') {
+          throw new Error('The task route changed');
+        }
+        applyRecoveredRowToCreateOpts(recovered, { forModelGroupSwitch, updateProviderStore: true });
+      };
+      const syncCreateOptsForSameSourceRetry = async (): Promise<{ routeChanged: boolean }> => {
+        const recovered = await getSessionRowSnapshot(req.sessionId);
+        assertAccount?.();
+        if (recovered) {
+          if (recovered.status === 'deleted' || recovered.status === 'archived') {
+            throw new Error('The task route changed');
+          }
+          const prevAgentKind = effectiveAgentKind;
+          const prevProviderId = createOpts.providerId ?? null;
+          applyRecoveredRowToCreateOpts(recovered, { forModelGroupSwitch: false, updateProviderStore: false });
+          const routeChanged =
+            effectiveAgentKind !== prevAgentKind || (createOpts.providerId ?? null) !== prevProviderId;
+          if (routeChanged && effectiveAgentKind !== 'acp') {
+            setSessionProvider(req.sessionId, createOpts.providerId ?? null);
+          }
+          return { routeChanged };
+        }
+        const meta = await maker.getSessionMeta(req.sessionId).catch(() => null);
+        assertAccount?.();
+        if (!meta) {
+          throw new Error('The task route changed');
+        }
+        createOpts.resumeSessionId = meta.sdkSessionId || undefined;
+        return { routeChanged: false };
       };
       const hookReqHasImages = Boolean(req.attachments?.some((a) => a.mimeType?.startsWith('image/')));
       let startupFallbackAttempts = 0;
@@ -2127,6 +2159,11 @@ export function createMakerHookSessionRunner(
                 sameSourceAttempt: sameSourceRetryAttempt,
                 totalAttempt: totalOverloadAttempts,
                 hasOutput: hadAnyOutput,
+                hasRecoverableSessionContext:
+                  hadAnyOutput ||
+                  session.resumedFromNativeSession === true ||
+                  Boolean(createOpts.resumeSessionId),
+                providerId: createOpts.providerId ?? sessionProviderId,
                 hadInTurnOverloadRetry: observer.hadOverloadRetryNotice,
                 canSwitchAccount: canSwitch,
                 modelGroupAutoSwitch,
@@ -2267,9 +2304,31 @@ export function createMakerHookSessionRunner(
                 releaseRetryLock = (): void => {};
                 return await failTerminally();
               }
+              const failingSession = session;
+              const needsAcpTransientRebuild =
+                recovery.action === 'retry-same-source' &&
+                !preparedUnhealthy &&
+                requiresAcpTransientRuntimeRebuild(errData, errReason, createOpts.providerId ?? sessionProviderId);
+              if (
+                needsAcpTransientRebuild &&
+                maker.getSession(req.sessionId) === failingSession &&
+                failingSession.getStatus() === 'active' &&
+                failingSession.hasStartedClosing?.() !== true
+              ) {
+                if (typeof maker.closeSessionIfCurrent === 'function') {
+                  await maker.closeSessionIfCurrent(failingSession, 'runtime-refresh');
+                } else {
+                  await maker.closeSession(req.sessionId, 'runtime-refresh');
+                }
+                assertAccount?.();
+              }
               const needsRouteRefresh = recovery.action === 'switch-model-group' || preparedUnhealthy;
+              let syncedRouteChanged = false;
               if (needsRouteRefresh) {
                 await refreshCreateOptsFromRecoveredRow(recovery.action === 'switch-model-group');
+              } else {
+                const synced = await syncCreateOptsForSameSourceRetry();
+                syncedRouteChanged = synced.routeChanged;
               }
               if (req.isCancelRequested?.()) {
                 notifyTurnTerminalOnce();
@@ -2277,7 +2336,7 @@ export function createMakerHookSessionRunner(
               }
               session = await startSession(createOpts);
               if (session.agentKind !== 'acp') {
-                if (recovery.action === 'switch-model-group' || preparedUnhealthy) {
+                if (needsRouteRefresh || syncedRouteChanged) {
                   setSessionProvider(session.id, sessionProviderId);
                 } else {
                   hydrateSessionProvider(session.id, sessionProviderId);
@@ -2392,7 +2451,7 @@ export function createMakerHookSessionRunner(
                 const retryStartupErrData = buildHookStartupRejectionData(retryOutcome);
                 if (
                   readImRuntimePorts().sessionControl.tryChannelModelGroupOverloadFallback &&
-                  isChannelFallbackCandidateError(retryStartupErrData, retryOutcome.reason)
+                  isChannelFallbackCandidateError(retryStartupErrData, retryOutcome.reason, createOpts.providerId ?? sessionProviderId)
                 ) {
                   pendingStartupFailure = {
                     errorData: retryStartupErrData,
@@ -2421,7 +2480,7 @@ export function createMakerHookSessionRunner(
               const retryErrMsg = retryErr instanceof Error ? retryErr.message : String(retryErr);
               if (
                 readImRuntimePorts().sessionControl.tryChannelModelGroupOverloadFallback &&
-                isChannelFallbackCandidateError(retryErr)
+                isChannelFallbackCandidateError(retryErr, undefined, createOpts.providerId ?? sessionProviderId)
               ) {
                 pendingStartupFailure = { errorData: retryErr, errorMessage: retryErrMsg };
                 continue;

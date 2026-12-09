@@ -141,6 +141,7 @@ import {
   type BuiltInSkillDraftIntent,
   saveDraft as saveComposerDraft,
   saveComposerTextAfterAsyncTransition,
+  moveDraftToSession,
   clearDraft as clearComposerDraft,
   clearComposerVoiceDictation,
   hasComposerVoiceDictation,
@@ -717,6 +718,7 @@ interface ChatInputProps {
   draftKey?: string;
   disableAutofocus?: boolean;
   focusOnStorageKeyChange?: boolean;
+  moveDraftOnStorageKeyChange?: boolean;
   focusRequest?: unknown;
   shortcutFocusKey?: string;
   ownsHardwareComposerActions?: boolean;
@@ -1011,6 +1013,7 @@ export function ChatInput({
   draftKey,
   disableAutofocus = false,
   focusOnStorageKeyChange = false,
+  moveDraftOnStorageKeyChange = false,
   focusRequest,
   shortcutFocusKey,
   ownsHardwareComposerActions = true,
@@ -1988,7 +1991,7 @@ export function ChatInput({
           return false;
         },
         compositionstart: () => {
-          setComposerDraftImeComposing(true);
+          setComposerDraftImeComposing(true, storageKeyForDraftRef.current);
           return false;
         },
         compositionend: (view) => {
@@ -2983,6 +2986,8 @@ export function ChatInput({
   const disabledRef = useRef(composerEditorLocked);
   const disableAutofocusRef = useRef(disableAutofocus);
   const focusOnStorageKeyChangeRef = useRef(focusOnStorageKeyChange);
+  const moveDraftOnStorageKeyChangeRef = useRef(moveDraftOnStorageKeyChange);
+  moveDraftOnStorageKeyChangeRef.current = moveDraftOnStorageKeyChange;
   const latestStorageKeyRef = useRef<string | undefined>(storageKey);
   const currentStorageKeyRef = useRef<string | undefined>(storageKey);
   currentStorageKeyRef.current = storageKey;
@@ -3716,7 +3721,17 @@ export function ChatInput({
       }
     }
 
-    saveCurrentEditorDraft();
+    const movedToNextDraft =
+      moveDraftOnStorageKeyChangeRef.current &&
+      !pendingStopAndSend &&
+      !voiceInputBusyRef.current &&
+      prevEditorKey !== undefined &&
+      storageKey !== undefined &&
+      !dispatchSendInFlightKeysRef.current.has(prevEditorKey) &&
+      hasHydratedRef.current &&
+      isDataOwnerIdCurrent(editorDataOwnerRef.current) &&
+      moveDraftToSession(prevEditorKey, storageKey, isEditorEmpty(editor) ? null : editor.getJSON());
+    if (!movedToNextDraft) saveCurrentEditorDraft();
     restoreNextDraft();
     const nextSendKey = storageKey ?? sessionId ?? '__draft__';
     const nextSendInFlight = dispatchSendInFlightKeysRef.current.has(nextSendKey);
@@ -3785,7 +3800,7 @@ export function ChatInput({
   useEffect(() => {
     if (!editor || !storageKey) return;
     const dataOwnerAtSubscription = editorDataOwnerRef.current;
-    return subscribeComposerDraft(storageKey, () => {
+    return subscribeComposerDraft(storageKey, (source) => {
       if (!isDataOwnerIdCurrent(dataOwnerAtSubscription)) return;
       const draft = getComposerDraft(storageKey);
       if (!draft) return;
@@ -3799,14 +3814,14 @@ export function ChatInput({
         JSON.stringify(normalizedDraftText) ===
         JSON.stringify(composerDocIsEmpty(editor.state.doc) ? null : editor.getJSON());
       if (textUnchanged) {
-        if (!editor.isFocused) editor.commands.focus();
+        if (source !== 'host-sync' && !editor.isFocused) editor.commands.focus();
         return;
       }
       isRestoringRef.current = true;
       try {
         if (normalizedDraftText) {
           editor.commands.setContent(normalizedDraftText);
-          editor.commands.focus('end');
+          if (source !== 'host-sync') editor.commands.focus('end');
         } else {
           editor.commands.clearContent();
         }

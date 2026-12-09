@@ -37,6 +37,35 @@ function harness(rows: RemoteMessage[], streaming = false, lazyDetails = false,
   return { view, details, expanded, render };
 }
 
+it('keeps a hidden wake-up as a timing boundary in live and reloaded companion history', async () => {
+  const commentary = { assistantPhase: 'commentary' as const };
+  const rows = [
+    row(0, 'user', 'Start check'),
+    { ...row(5, 'assistant', 'Checking'), agentMeta: commentary },
+    row(300, 'user', '[UI_ACTION_TRIGGER] Wake up'),
+    { ...row(305, 'assistant', 'Checking again'), agentMeta: commentary },
+    { ...row(310, 'assistant', 'Done'), agentMeta: { turnCompleted: true } },
+  ];
+  const { view } = harness(rows);
+  const render = (messages: RemoteMessage[]) => {
+    const window = buildMobileSessionRenderWindow({
+      history: { view, snapshot: view.getSnapshot(), messages, streaming: false, sessionId: 'session' },
+      raw: { cacheKey: 'test', messages, options: { sessionId: 'session', keepHiddenTurnBoundaries: true } },
+    });
+    return companionProcessItems(window.items, false).map(item => item.type === 'work_group'
+      ? [item.startedAtMs, item.durationMs] : item.key);
+  };
+  const expected = ['message-client-0', [Date.parse(rows[0]!.createdAt), 5_000],
+    [Date.parse(rows[2]!.createdAt), 10_000], 'message-client-310'];
+  try {
+    expect(render(rows)).toEqual(expected);
+    await view.refresh();
+    expect(render([])).toEqual(expected);
+  } finally {
+    view.setActive(false);
+  }
+});
+
 describe('remote history preserves original folding', () => {
 
   it('uses the host checkpoint verdict after reloading buddy history', async () => {
