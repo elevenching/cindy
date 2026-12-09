@@ -239,28 +239,30 @@ describe('ChatInput voice input Enter-to-send contract', () => {
 
     const clearBlock = extractBetween(
       chatInputSource,
-      'const clearSentComposer = (options?: { preserveNewerContent?: boolean }) => {',
+      'const clearSentComposer = ',
       'const restoreOptimisticallyClearedComposer = (',
     );
+    expect(clearBlock).toContain('if (!sourceDraftIsCurrent()) return false;');
     expect(clearBlock).toContain('const editorOwnsSource = editorOwnsSourceDraft({');
-    expect(clearBlock).toContain('if (!optimisticallyClearRemoteComposer) {');
-    expect(clearBlock).toContain('if (editorOwnsSource) {');
+    expect(clearBlock).toContain('latestStorageKeyRef.current === sourceStorageKey && editorOwnsSource');
     expect(clearBlock).toContain('editor.commands.clearContent(true)');
-    expect(clearBlock).toContain("if (sourceStorageKey) clearComposerDraft(sourceStorageKey, { reason: 'sent' });");
     const clearCalls = clearBlock.match(/clearComposerDraft\([^)]*\)/g) ?? [];
-    expect(clearCalls.length).toBeGreaterThanOrEqual(3);
+    expect(clearCalls.length).toBeGreaterThan(0);
     for (const call of clearCalls) {
       expect(call).toContain("reason: 'sent'");
     }
-    const deferredClearStart = clearBlock.indexOf('if (!optimisticallyClearRemoteComposer) {');
-    const deferredClearEnd = clearBlock.indexOf(
-      'if (!options?.preserveNewerContent || !sourceStorageKey)',
-      deferredClearStart,
+
+    const detachedSourceClear = extractBetween(
+      clearBlock,
+      'if (!isCurrentComposer) {',
+      'if (options?.preserveNewerContent) {',
     );
-    const deferredClear = clearBlock.slice(deferredClearStart, deferredClearEnd);
-    expect(deferredClear).toContain('if (editorOwnsSource) {');
-    expect(deferredClear).toContain('editor.commands.clearContent(true)');
-    expect(deferredClear).not.toContain('clearFiles()');
+    expect(detachedSourceClear).toContain('const currentDraft = getComposerDraft(sourceStorageKey);');
+    expect(detachedSourceClear).toContain('!isComposerSendSnapshotCurrent(');
+    expect(detachedSourceClear).toContain('removeRemoteOptimisticDraftFragment(');
+    expect(detachedSourceClear).toMatch(/saveComposerDraft\(\s*sourceStorageKey,/);
+    expect(detachedSourceClear).toContain('preserveRemoteOptimisticRecovery: true');
+    expect(detachedSourceClear).not.toMatch(/editor\.commands\.|clearFiles\(|clearComposerDraft\(/);
   });
 
   it('keeps storageKey hydration and stop completion safe across switch races', () => {

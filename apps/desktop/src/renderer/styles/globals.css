@@ -3500,8 +3500,7 @@ html[data-wallpaper-active='true'] :is(.wallpaper-composer-zone, .wallpaper-comp
   isolation: isolate;
 }
 html[data-wallpaper-active='true'] :is(.wallpaper-composer-zone, .wallpaper-composer-fade),
-html[data-wallpaper-active='true']:where(:not([data-wallpaper-motion='dynamic']):not([data-wallpaper-blur='true'])) .plugin-wallpaper-header {
-html[data-wallpaper-active='true']:where(:not([data-wallpaper-motion='dynamic']):not([data-wallpaper-blur='true'])) .plugin-detail-top-bar {
+html[data-wallpaper-active='true']:where(:not([data-wallpaper-motion='dynamic']):not([data-wallpaper-blur='true'])) :is(.plugin-wallpaper-header, .plugin-detail-top-bar) {
   background-color: var(--surface);
   background-image: linear-gradient(
     color-mix(in srgb, var(--surface) var(--app-wallpaper-veil), transparent),
@@ -3584,9 +3583,8 @@ html.dark:is([data-wallpaper-active='true'], [data-desktop-background='true']) {
 }
 
 html[data-wallpaper-transition='true'] body::after,
-html[data-wallpaper-transition='true']:where([data-wallpaper-active='true']:not([data-wallpaper-motion='dynamic']):not([data-wallpaper-blur='true'])) .plugin-detail-top-bar::before {
 html[data-wallpaper-transition='true']:where(:not([data-wallpaper-motion='dynamic']):not([data-wallpaper-blur='true'])) :is(.wallpaper-composer-zone, .wallpaper-composer-fade)::before,
-html[data-wallpaper-transition='true']:where([data-wallpaper-active='true']:not([data-wallpaper-motion='dynamic']):not([data-wallpaper-blur='true'])) .plugin-wallpaper-header::before {
+html[data-wallpaper-transition='true']:where([data-wallpaper-active='true']:not([data-wallpaper-motion='dynamic']):not([data-wallpaper-blur='true'])) :is(.plugin-wallpaper-header, .plugin-detail-top-bar)::before {
   content: '';
   position: fixed;
   inset: 0;
@@ -3602,7 +3600,7 @@ html[data-wallpaper-transition='true']:where([data-wallpaper-active='true']:not(
   background-repeat: no-repeat;
   animation: app-wallpaper-image-out var(--motion-fast) var(--motion-ease-move) both;
 }
-html[data-wallpaper-transition='true'] :is(.wallpaper-composer-zone, .wallpaper-composer-fade, .plugin-wallpaper-header)::before {
+html[data-wallpaper-transition='true'] :is(.wallpaper-composer-zone, .wallpaper-composer-fade, .plugin-wallpaper-header, .plugin-detail-top-bar)::before {
   position: absolute;
   z-index: -1;
   background-attachment: fixed;
@@ -3613,7 +3611,7 @@ html[data-wallpaper-transition='true'] :is(.wallpaper-composer-zone, .wallpaper-
 }
 @media (prefers-reduced-motion: reduce) {
   html[data-wallpaper-transition='true'] body::after,
-  html[data-wallpaper-transition='true'] :is(.wallpaper-composer-zone, .wallpaper-composer-fade, .plugin-wallpaper-header)::before {
+  html[data-wallpaper-transition='true'] :is(.wallpaper-composer-zone, .wallpaper-composer-fade, .plugin-wallpaper-header, .plugin-detail-top-bar)::before {
     animation: none;
     opacity: 0;
   }
