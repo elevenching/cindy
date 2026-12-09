@@ -11,7 +11,10 @@ const routingInstruction = [
   'Return {"targets":[]} when the message requires no action. Do not open an activity for acknowledgments that do not request anything.',
   'To append to an existing candidate activity, return {"targets":[{"activityId":"<candidate ID>","context":{"activities":[],"inputs":[]}}],"moveInputIds":[]}.',
   'To open a new activity, use the "new" key instead of "activityId" (never put an object inside "activityId"): {"targets":[{"new":{"kind":"question","goal":"short goal"},"context":{"activities":[],"inputs":[]}}],"moveInputIds":[]} where "kind" is "question" or "project".',
-  'Select up to 24 distinct targets. Create multiple new activities when requested, with a speakerLabel identifying each perspective. For coordinated new activities set collaborationMode to round_robin, or compete_and_review with the independent reviewer last. Otherwise use independent. A reviewer can name existing observedActivityIds. For multiple targets give each a "part" identifying the owner instructions that target alone should carry out. A single target needs no part.',
+  'For two or more new activities, put collaborationMode at the top level beside targets. Set it to round_robin when the owner wants a group to discuss, respond to one another, or reach a joint summary. Use compete_and_review when the owner asks for independent proposals with a separate reviewer; put the reviewer last. Use independent only for unrelated work or separate answers.',
+  'Example for a three-person discussion: {"collaborationMode":"round_robin","targets":[{"new":{"kind":"question","goal":"Discuss cost"},"speakerLabel":"Cost","part":"Consider cost"},{"new":{"kind":"question","goal":"Discuss access"},"speakerLabel":"Access","part":"Consider access"},{"new":{"kind":"question","goal":"Discuss safety"},"speakerLabel":"Safety","part":"Consider safety"}],"moveInputIds":[]}.',
+  'Create exactly the requested number of participants. For round_robin the host waits for the group and chooses a participant to summarize. A request to summarize or have a moderator summarize is not a request to create an extra activity.',
+  'Select up to 24 distinct targets. Give each perspective a speakerLabel. A reviewer can name existing observedActivityIds. For multiple targets give each a "part" identifying the owner instructions that target alone should carry out. A single target needs no part.',
   'When the owner explicitly asks to close out, wrap up, settle, or finish and archive an existing candidate activity (and did NOT say archive-only / without cleanup), set "intent":"closeout" on that target.',
   'When the owner explicitly asks only to archive / store an existing candidate activity without cleaning up sessions, worktrees, or temporary files ("仅归档", "只归档", "archive only"), set "intent":"archive_only" on that target.',
   'Never set "intent" on a "new" target, and never set "intent" for ordinary discussion about closeout or follow-up work that does not ask to finish or archive the activity. In multi-target messages, apply "intent" only to the specific target(s) asked to close out or archive.',
@@ -111,7 +114,13 @@ export async function routeAgentBotInput(options: {
       turns: options.turns ?? [], messages: options.messages, watermarks: options.watermarks,
       inputId: options.input.clientId, backgroundActivityIds: backgroundRootIds, warn: options.warnInvalidContext,
     });
-    if (!options.receipt) return decision;
+    if (!options.receipt) {
+      const newTargets = 'targets' in decision ? decision.targets.filter(target => 'new' in target) : [];
+      if (newTargets.length > 1 && newTargets.some(target => target.collaborationMode === undefined)) {
+        throw new Error('An Agent Bot decision that opens multiple activities must specify the collaboration mode.');
+      }
+      return decision;
+    }
     if (!('targets' in decision) || decision.moveInputIds.length || decision.targets.some(target =>
       ('intent' in target && target.intent) || ('new' in target && (target.new.kind !== 'question' || target.collaborationMode === 'round_robin' || target.collaborationMode === 'compete_and_review')))) return { targets: [], moveInputIds: [] };
     return decision;

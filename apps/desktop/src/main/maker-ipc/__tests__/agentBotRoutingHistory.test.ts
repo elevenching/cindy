@@ -39,6 +39,38 @@ it('resumes one discriminator and appends only a new input and changed activity 
   }
 });
 
+it('retries an omitted group mode, preserves the decision on replay, and never starts a group from a receipt', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-routing-group-'));
+  const sends: string[] = [];
+  const targets = ['Cost', 'Access', 'Safety'].map(speakerLabel => ({
+    new: { kind: 'question', goal: 'Discuss ' + speakerLabel }, part: speakerLabel, speakerLabel,
+  }));
+  const open = async (_route: { resume?: string }, host: HostToolRun) => ({
+    id: 'group-discriminator', resumed: Boolean(_route.resume), close: async () => {},
+    async call(_method: string, input: Record<string, unknown>) {
+      sends.push((input.parts as { text: string }[])[0]!.text);
+      const result = sends.length === 1 ? targets : targets.map(target => ({ ...target, collaborationMode: 'round_robin' }));
+      host.emit({ type: 'text', data: JSON.stringify({ targets: result }) });
+      host.emit({ type: 'turn_end', data: { status: 'completed' } });
+    },
+  });
+  try {
+    const options = { directory, open, scope: ['lead', 'discussion-bot'], signal: new AbortController().signal,
+      assertCurrent: async () => {}, activities: [], input: { clientId: 'cohort', text: 'Have three people discuss and summarize.' } };
+    const parsed = await routeAgentBotInput(options);
+    expect(parsed).toMatchObject({ targets: targets.map(target => ({ ...target, collaborationMode: 'round_robin' })) });
+    expect(await routeAgentBotInput(options)).toEqual(parsed);
+    expect(sends).toHaveLength(2);
+    expect(sends[1]).toContain('"collaborationMode":"round_robin","targets"');
+    expect(sends[1]).toContain('chooses a participant to summarize');
+    const fromReceipt = await routeAgentBotInput({ ...options, input: { clientId: 'receipt', text: 'A result' },
+      receipt: { ownerInputId: 'cohort', rootId: 'source', messageId: 'publication', depth: 1 } });
+    expect(fromReceipt).toEqual({ targets: [], moveInputIds: [] });
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 it('completes the native wait only for the accepted activity and input', async () => {
   const turns = createNativeActivityTurnWaiters();
   const signal = new AbortController().signal;

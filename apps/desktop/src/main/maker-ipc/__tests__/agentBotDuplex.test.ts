@@ -608,6 +608,30 @@ it('anchors replies to a split input even when a target already has an unpublish
   h.duplex.abortAll();
 });
 
+it('binds agreed per-target modes from the model as one persisted discussion group', async () => {
+  const targets = ['Cost', 'Access', 'Safety'].map(speakerLabel => ({
+    new: question, part: speakerLabel, speakerLabel, collaborationMode: 'round_robin',
+  }));
+  const route = readAgentBotRoute(JSON.stringify({ targets }), []);
+  const h = harness(new Map([['discussion', route]]));
+  const bind = vi.fn(h.port.bind);
+  h.port.bind = bind;
+  await h.send('discussion');
+  await vi.waitFor(() => expect(bind).toHaveBeenCalledOnce());
+  expect(bind.mock.calls[0]?.[2]).toMatchObject(targets.map(({ speakerLabel }) => ({
+    speakerLabel, collaborationMode: 'round_robin', correlationId: 'discussion',
+  })));
+  expect(new Set(bind.mock.calls[0]?.[2]?.map(target => target.rootId)).size).toBe(3);
+  expect(() => readAgentBotRoute(JSON.stringify({ collaborationMode: 'independent', targets }), [])).toThrow(/agree/);
+  expect(() => readAgentBotRoute(JSON.stringify({ targets: [
+    targets[0], { ...targets[1], collaborationMode: 'independent' }, targets[2],
+  ] }), [])).toThrow(/agree/);
+  expect(() => readAgentBotRoute(JSON.stringify({ targets: [
+    targets[0], { ...targets[1], collaborationMode: undefined }, targets[2],
+  ] }), [])).toThrow(/agree/);
+  h.duplex.abortAll();
+});
+
 it('allocates distinct persistent roots and grants the reviewer its peers', async () => {
   const route = readAgentBotRoute(JSON.stringify({
     collaborationMode: 'compete_and_review',
