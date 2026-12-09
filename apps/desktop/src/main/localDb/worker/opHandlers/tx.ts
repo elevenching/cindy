@@ -1,4 +1,5 @@
-import { BUDDY_ARCHIVE_GUARD_SQL, type BuddyArchiveGuard } from '../../../task-management/buddyArchiveGuard.js';
+import { archiveIdleAgentBotActivity, type AgentBotIdleArchiveArgs } from './agentBotIdleArchiveTx.js';
+import { BUDDY_ARCHIVE_GUARD_SQL, EXECUTION_ID, type BuddyArchiveGuard } from '../../../task-management/buddyArchiveGuard.js';
 import { PROJECT_ARCHIVE_GUARD_SQL, type ProjectArchiveGuard } from '../../projectArchiveGuard.js';
 import { ACTIVE_REMOTE_WORKER_PROXY_SQL, activeRemoteWorkerArchiveError } from '../../orcaRemoteWorkerArchiveGuard.js';
 import { deleteDeletedSessionViewStates, saveMcpAppViewState } from './mcpAppViewState.js';
@@ -129,6 +130,7 @@ function dispatchTransaction(db: Database.Database, args: unknown): unknown {
       return sessionsRenameTitles(db, txArgs);
     case 'sessions.setStatus':
       return sessionsSetStatus(db, txArgs);
+    case 'agentBot.archiveIdle': return archiveIdleAgentBotActivity(db, txArgs as AgentBotIdleArchiveArgs, BUDDY_ARCHIVE_GUARD_SQL, EXECUTION_ID);
     case 'sessions.setTerminalStatus':
       return sessionsSetTerminalStatus(db, txArgs);
     case 'recentWorkdirs.mergeWindowsIdentity':

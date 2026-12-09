@@ -13321,6 +13321,7 @@
       "activityNameJoinerPair": " et ",
       "activityNameJoinerLast": " et ",
       "activity": {
+        "discussionLimit": "La discussion automatique est en pause. Donnez une indication pour continuer.",
         "companion": "la réponse d'un ami",
         "companionOne": "la réponse de {{names}}",
         "companionOther": "les réponses de {{names}}",

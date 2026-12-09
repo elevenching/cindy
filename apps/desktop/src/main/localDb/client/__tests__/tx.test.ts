@@ -411,6 +411,56 @@ describe('db worker tx handlers', () => {
     }, { useInlineWorker });
   });
 
+  it.each([false, true])('atomically archives an idle Agent Bot activity and its exclusive execution (inline=%s)', async useInlineWorker => {
+    await withClient(async client => {
+      await client.exec('ALTER TABLE sessions ADD COLUMN last_activity_at INTEGER');
+      await client.exec('ALTER TABLE sessions ADD COLUMN hidden_at INTEGER');
+      await client.exec('ALTER TABLE sessions ADD COLUMN worktree_path TEXT');
+      await client.exec('ALTER TABLE sessions ADD COLUMN orca_remote_lead TEXT');
+      await client.exec('ALTER TABLE sessions ADD COLUMN created_by_session TEXT');
+      await client.exec('CREATE TABLE schedules (target_session_id TEXT, status TEXT)');
+      await client.exec('CREATE TABLE session_goals (session_id TEXT, status TEXT)');
+      await client.exec('CREATE TABLE agent_input_queue_snapshots (session_id TEXT, payload TEXT)');
+      await client.exec('CREATE TABLE bot_session_links (session_id TEXT, bot_id TEXT, role TEXT, archived_at INTEGER, profile_version INTEGER, route_key TEXT)');
+      await client.exec('CREATE TABLE bot_profiles (id TEXT, canonical_session_id TEXT, status TEXT)');
+      await client.exec('CREATE TABLE bot_profile_versions (bot_id TEXT, version INTEGER, capabilities_json TEXT)');
+      await client.exec(`CREATE TABLE bot_delegations (id TEXT PRIMARY KEY, child_session_id TEXT, parent_session_id TEXT,
+        requesting_bot_id TEXT, created_at INTEGER, status TEXT, completion_delivered_at INTEGER, context_refs_json TEXT)`);
+      await seedSession(client, 'lead', { status: 'active' });
+      await seedSession(client, 'execution', { status: 'active' });
+      await client.exec("INSERT INTO bot_profiles VALUES ('bot', 'lead', 'active')");
+      await client.exec("INSERT INTO bot_session_links VALUES ('lead', 'bot', 'canonical', NULL, 1, NULL)");
+      await client.exec("INSERT INTO bot_profile_versions VALUES ('bot', 1, ?)", ['{"workMode":"agent-duplex"}']);
+      const rootMeta = '{"buddyParallel":{"rootId":"root","state":"completed","surface":"agent-duplex"}}';
+      await client.exec("INSERT INTO messages (id, session_id, client_id, role, content, created_at, agent_meta) VALUES ('input', 'lead', 'root', 'user', 'request', 50, ?)", [rootMeta]);
+      await client.exec(`UPDATE sessions SET workspace_kind = 'dialogue', project_dir = NULL, last_activity_at = 200,
+        active_turn_started_at = 60, last_turn_ended_at = 120, created_by_session = '{"kind":"session","sessionId":"lead"}'
+        WHERE id = 'execution'`);
+      const report = '{"version":1,"kind":"project","phase":"completed","finishedReportAt":100,"duplex":{"rootId":"root"}}';
+      await client.exec("INSERT INTO bot_delegations VALUES ('activity:test', 'execution', 'lead', 'bot', 1, 'completed', 105, ?)", [report]);
+      const archive = (cutoff: number) => client.tx('agentBot.archiveIdle', {
+        parent: 'lead', rootId: 'root', rootInputId: 'root', rootMeta, botId: 'bot', clearedAt: null,
+        lane: null, cutoff, executions: [{ sessionId: 'execution', finishedReportAt: 100 }],
+      });
+      await client.exec(`INSERT INTO messages (id, session_id, client_id, role, content, created_at, agent_meta)
+        VALUES ('late-output', 'lead', 'late-output', 'assistant', 'Late receipt', 205, ?)`, [rootMeta]);
+      await expect(archive(200)).resolves.toMatchObject({ archived: false });
+      await client.exec("UPDATE messages SET rewind_at = 300 WHERE id = 'late-output'");
+      await expect(archive(199)).resolves.toMatchObject({ archived: false });
+      await client.exec("UPDATE sessions SET pinned_at = 125 WHERE id = 'execution'");
+      await expect(archive(200)).resolves.toMatchObject({ archived: false });
+      await client.exec("UPDATE sessions SET pinned_at = NULL WHERE id = 'execution'");
+      await client.exec("INSERT INTO bot_delegations VALUES ('shared', 'execution', 'other', 'bot', 2, 'completed', 105, ?)", [report]);
+      await expect(archive(200)).resolves.toMatchObject({ archived: false });
+      await client.exec("DELETE FROM bot_delegations WHERE id = 'shared'");
+      await expect(archive(200)).resolves.toMatchObject({ archived: true, sessions: ['execution'] });
+      expect(await client.queryOne("SELECT status FROM sessions WHERE id = 'execution'")).toEqual({ status: 'archived' });
+      expect(await client.queryOne("SELECT json_extract(agent_meta, '$.agentBotArchivedAt') AS archived FROM messages WHERE id = 'input'"))
+        .toEqual({ archived: expect.any(Number) });
+      await expect(archive(200)).resolves.toMatchObject({ archived: false });
+    }, { useInlineWorker });
+  });
+
   it.each([false, true])('rechecks ordinary and delivered project eligibility in the archive transaction (inline=%s)', async useInlineWorker => {
     await withClient(async client => {
       await client.exec('ALTER TABLE sessions ADD COLUMN last_activity_at INTEGER');
@@ -421,6 +471,8 @@ describe('db worker tx handlers', () => {
       await client.exec('CREATE TABLE schedules (target_session_id TEXT, status TEXT)');
       await client.exec('CREATE TABLE session_goals (session_id TEXT, status TEXT)');
       await client.exec('CREATE TABLE agent_input_queue_snapshots (session_id TEXT, payload TEXT)');
+      await client.exec(`CREATE TABLE bot_delegations (id TEXT PRIMARY KEY, child_session_id TEXT, parent_session_id TEXT,
+        requesting_bot_id TEXT, created_at INTEGER, status TEXT, completion_delivered_at INTEGER, context_refs_json TEXT)`);
       await seedSession(client, 'idle', { status: 'active' });
       await client.exec("UPDATE sessions SET updated_at = 123, snoozed_until = 1000, snoozed_at = 90 WHERE id = 'idle'");
       await client.exec("UPDATE sessions SET last_activity_at = 100 WHERE id = 'idle'");
@@ -439,8 +491,7 @@ describe('db worker tx handlers', () => {
       expect(await client.queryOne("SELECT updated_at AS updatedAt, archived_at AS archivedAt, snoozed_until AS snoozedUntil, snoozed_at AS snoozedAt FROM sessions WHERE id = 'idle'"))
         .toEqual({ updatedAt: 123, archivedAt: null, snoozedUntil: null, snoozedAt: null });
       await client.exec('CREATE TABLE bot_session_links (session_id TEXT)');
-      await client.exec(`CREATE TABLE bot_delegations (id TEXT PRIMARY KEY, child_session_id TEXT, parent_session_id TEXT,
-        requesting_bot_id TEXT, created_at INTEGER, status TEXT, completion_delivered_at INTEGER, context_refs_json TEXT)`);
+
       await seedSession(client, 'project-execution', { status: 'active' });
       const report = '{"version":1,"kind":"project","phase":"completed","finishedReportAt":100,"duplex":{}}';
       await client.exec(`UPDATE sessions SET worktree_path = '/repo/.cindy-worktrees/execution',

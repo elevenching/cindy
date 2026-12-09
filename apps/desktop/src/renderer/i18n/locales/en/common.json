@@ -13204,6 +13204,7 @@
       "activityNameJoinerPair": " and ",
       "activityNameJoinerLast": ", and ",
       "activity": {
+        "discussionLimit": "Automatic discussion paused. Add direction to continue.",
         "companion": "a buddy's reply",
         "companionOne": "{{names}}'s reply",
         "companionOther": "{{names}}'s replies",

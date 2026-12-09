@@ -17,7 +17,7 @@ const closeoutInput = alias(messages, 'closeout_input');
 const closeoutReply = alias(messages, 'closeout_reply');
 const closeoutSession = alias(sessions, 'closeout_session');
 
-function rootMetadataPath(key: 'agentBotArchivedAt' | 'agentBotCloseout', rootId: string) {
+function rootMetadataPath(key: 'agentBotArchivedAt' | 'agentBotCloseout' | 'agentBotRestoredAt', rootId: string) {
   return /^activity-[a-f0-9]{40}$/.test(rootId) ? `$.${key}ByRoot."${rootId}"` : '$.' + key;
 }
 
@@ -67,7 +67,8 @@ export function writeAgentBotActivityArchive(
   const archivePath = rootMetadataPath('agentBotArchivedAt', rootId);
   const closeoutPath = rootMetadataPath('agentBotCloseout', rootId);
   return writeActivityRoot(owner, sessionId, rootId, timestamp === null
-    ? sql`json_remove(${duplexMetaJson}, ${archivePath}, ${closeoutPath})`
+    ? sql`json_set(json_remove(${duplexMetaJson}, ${archivePath}, ${closeoutPath}),
+      ${rootMetadataPath('agentBotRestoredAt', rootId)}, ${Date.now()})`
     : sql`json_set(${duplexMetaJson}, ${archivePath}, ${timestamp})`, beforeWrite);
 }
 

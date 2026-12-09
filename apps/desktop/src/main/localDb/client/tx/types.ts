@@ -1,3 +1,4 @@
+import type { AgentBotIdleArchiveArgs } from '../../worker/opHandlers/agentBotIdleArchiveTx.js';
 import type { BuddyArchiveGuard } from '../../../task-management/buddyArchiveGuard.js';
 import type { ProjectArchiveGuard } from '../../projectArchiveGuard.js';
 import type { PluginUsageTransaction, PluginUsageHandle } from '../../../../shared/pluginUsage.js';
@@ -35,6 +36,7 @@ export type DbTxName =
   | 'sessions.renameTitles'
   | 'sessions.setStatus'
   | 'sessions.setTerminalStatus'
+  | 'agentBot.archiveIdle'
   | 'recentWorkdirs.mergeWindowsIdentity'
   | 'recentWorkdirs.removeWindowsIdentity'
   | 'projectAliases.replaceIdentity'
@@ -1283,6 +1285,7 @@ export type DbTxArgsByName = {
   'sessions.renameTitles': SessionsRenameTitlesArgs;
   'sessions.setStatus': SessionsSetStatusArgs;
   'sessions.setTerminalStatus': SessionsSetTerminalStatusArgs;
+  'agentBot.archiveIdle': AgentBotIdleArchiveArgs;
   'recentWorkdirs.mergeWindowsIdentity': RecentWorkdirsMergeWindowsIdentityArgs;
   'recentWorkdirs.removeWindowsIdentity': RecentWorkdirsRemoveWindowsIdentityArgs;
   'pluginUsage.execute': PluginUsageTransaction;
@@ -1399,6 +1402,7 @@ export type DbTxResultByName = {
   'sessions.renameTitles': SessionsRenameTitleResult[];
   'sessions.setStatus': SessionsSetStatusResultItem[];
   'sessions.setTerminalStatus': SessionsSetTerminalStatusResult;
+  'agentBot.archiveIdle': { archived: boolean; sessions: string[]; timestamp?: number };
   'recentWorkdirs.mergeWindowsIdentity': undefined;
   'recentWorkdirs.removeWindowsIdentity': { changes: number };
   'pluginUsage.execute': PluginUsageHandle | null;

@@ -71,6 +71,24 @@ export async function inspectAgentBotTemporary(
   };
 }
 
+export async function hasAgentBotTemporaryContents(owner: TemporaryOwner, scope: AgentBotTemporaryScope) {
+  try {
+    const directory = await scopeDirectory(owner, scope, owner.root);
+    if (!directory) return false;
+    const registry = await scopeDirectory(owner, scope, owner.registryRoot);
+    for (const id of await readdir(directory)) {
+      if (!registry || !resourceId.test(id)) return true;
+      const manifest = await readTemporaryIdentity(join(registry, id + '.json'));
+      const entry = join(directory, id);
+      if (!manifest || !await matches(entry, manifest) || (await readdir(entry)).length) return true;
+    }
+    return false;
+  } catch {
+    owner.assertCurrent();
+    return true;
+  }
+}
+
 async function readFileStats(path: string): Promise<BigIntStats | undefined> {
   return lstat(path, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
     if (error.code !== 'ENOENT') throw error;

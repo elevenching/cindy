@@ -13138,6 +13138,7 @@
       "activityNameJoinerPair": "、",
       "activityNameJoinerLast": "、",
       "activity": {
+        "discussionLimit": "自動討論を一時停止しました。続けるには方向性を示してください。",
         "companion": "仲間の返信",
         "companionOne": "仲間 {{names}}の返信",
         "companionOther": "仲間 {{names}}の返信",

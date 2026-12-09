@@ -13138,6 +13138,7 @@
       "activityNameJoinerPair": "、",
       "activityNameJoinerLast": "、",
       "activity": {
+        "discussionLimit": "自議已止，可示其所向而續。",
         "companion": "同伴之回覆",
         "companionOne": "同伴 {{names}} 之回覆",
         "companionOther": "同伴 {{names}} 之回覆",

@@ -123,6 +123,10 @@ export interface AgentBotBackground {
   sources: readonly AgentBotBackgroundSource[];
   turns: readonly AgentBotBackgroundTurn[];
   quote?: { id: string; text: string; createdAt?: number };
+  messages?: readonly {
+    id: string; role: 'user' | 'assistant'; rootId?: string; text: string; createdAt: number;
+    attachments?: AgentBotBackgroundTurn['attachments'];
+  }[];
 }
 
 function renderBackground(background: AgentBotBackground): string {
@@ -153,6 +157,13 @@ function renderBackground(background: AgentBotBackground): string {
     if (turn.answerId) ids.push(messageId(turn.answerId, turn.answerCreatedAt));
     return { text: heading + renderTurn(turn), pointer: heading + pointer(ids.join(', ')), createdAt: turn.createdAt };
   });
+  for (const message of background.messages ?? []) {
+    entries.push({
+      text: JSON.stringify({ id: message.id, role: message.role, activityId: message.rootId, text: message.text,
+        attachments: message.attachments }),
+      pointer: pointer(messageId(message.id, message.createdAt)), createdAt: message.createdAt,
+    });
+  }
   for (const source of background.sources) {
     if (seen.has(source.rootId)) continue;
     seen.add(source.rootId);

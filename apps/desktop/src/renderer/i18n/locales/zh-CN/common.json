@@ -13138,6 +13138,7 @@
       "activityNameJoinerPair": "、",
       "activityNameJoinerLast": "、",
       "activity": {
+        "discussionLimit": "自动讨论已暂停。你可以补充方向后继续。",
         "companion": "伙伴的回复",
         "companionOne": "伙伴 {{names}} 的回复",
         "companionOther": "伙伴 {{names}} 的回复",

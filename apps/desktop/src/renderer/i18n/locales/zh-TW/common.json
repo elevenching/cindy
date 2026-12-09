@@ -13138,6 +13138,7 @@
       "activityNameJoinerPair": "、",
       "activityNameJoinerLast": "、",
       "activity": {
+        "discussionLimit": "自動討論已暫停。你可以補充方向後繼續。",
         "companion": "夥伴的回覆",
         "companionOne": "夥伴 {{names}} 的回覆",
         "companionOther": "夥伴 {{names}} 的回覆",

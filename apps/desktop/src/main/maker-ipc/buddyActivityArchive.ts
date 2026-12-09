@@ -82,7 +82,7 @@ export async function inspectDeliveredBuddyArchive(
     || parseSessionCreatedBy(row.createdBySession)?.sessionId !== parentSessionId) return { state: 'ineligible' };
 
   const guard = row.duplexProject ? { parentSessionId, botId, finishedReportAt } : undefined;
-  const candidate = guard ? { ...row, worktreePath: null } : row;
+  const candidate = guard ? { ...row, worktreePath: null, agentBotExecution: 0 } : row;
   const reason = taskArchiveKeepReason(candidate, { now: Date.now(), days: 0, busy: false, protection: noWindowProtection });
   if (reason === 'managed' || reason === 'unknown' && !row.attached
     || ports.protection(id, finishedReportAt) === 'restored') return { state: 'ineligible' };

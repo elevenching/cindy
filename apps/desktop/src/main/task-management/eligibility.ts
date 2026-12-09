@@ -23,6 +23,7 @@ export interface ArchiveCandidateRow {
   shared: number;
   queued: number;
   attached: number;
+  agentBotExecution?: number;
 }
 export interface ArchiveProtection {
   ready: boolean;
@@ -57,6 +58,7 @@ export function taskArchiveKeepReason(
     !['desktop', 'scheduler', 'plugin', 'shared'].includes(row.source)
   )
     return 'managed';
+  if (row.agentBotExecution) return 'managed';
   if (row.shared) return 'shared';
   if (row.worktreePath) return 'worktree';
   if (
@@ -83,7 +85,9 @@ export const ARCHIVE_CANDIDATE_SELECT = `SELECT s.id, s.status, s.updated_at AS 
     AND NOT EXISTS(SELECT 1 FROM shared_task_events newer WHERE newer.shared_task_id = t.shared_task_id
       AND ((newer.kind = 'authority' AND newer.revision > t.revision) OR (newer.kind = 'local-close' AND newer.terminal = 1)))) AS shared,
   EXISTS(SELECT 1 FROM agent_input_queue_snapshots q WHERE q.session_id = s.id AND q.payload != '[]') AS queued,
-  EXISTS(SELECT 1 FROM im_bindings b WHERE b.target_session_id = s.id) AS attached
+  EXISTS(SELECT 1 FROM im_bindings b WHERE b.target_session_id = s.id) AS attached,
+  EXISTS(SELECT 1 FROM bot_delegations b WHERE b.child_session_id = s.id AND
+    json_type(case when json_valid(b.context_refs_json) then b.context_refs_json end, '$.duplex') = 'object') AS agentBotExecution
   FROM sessions s`;
 
 export const IDLE_ARCHIVE_SAFETY_SQL = `status = 'active'
@@ -93,4 +97,4 @@ export const IDLE_ARCHIVE_SAFETY_SQL = `status = 'active'
     AND automation = 0 AND goal = 0 AND shared = 0 AND queued = 0 AND attached = 0`;
 
 export const IDLE_ARCHIVE_GUARD_SQL = `SELECT id FROM (${ARCHIVE_CANDIDATE_SELECT})
-  WHERE id = ? AND lastActivityAt <= ? AND worktreePath IS NULL AND ${IDLE_ARCHIVE_SAFETY_SQL}`;
+  WHERE id = ? AND lastActivityAt <= ? AND worktreePath IS NULL AND agentBotExecution = 0 AND ${IDLE_ARCHIVE_SAFETY_SQL}`;

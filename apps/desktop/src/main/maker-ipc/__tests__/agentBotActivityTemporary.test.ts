@@ -2,7 +2,7 @@ import { lstat, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { expect, it } from 'vitest';
-import { hasAgentBotTemporary, recycleAgentBotTemporary, withAgentBotTemporaryAssignment } from '../agentBotActivityTemporary.js';
+import { hasAgentBotTemporary, hasAgentBotTemporaryContents, recycleAgentBotTemporary, withAgentBotTemporaryAssignment } from '../agentBotActivityTemporary.js';
 import { finishAgentBotActivity } from '../agentBotActivityCloseout.js';
 import type { AgentBotActivityCloseout, AgentBotCloseoutItem } from '../../../shared/agentBotActivities.js';
 
@@ -17,8 +17,10 @@ it('registers normal and continued assignments, reclaims only disposable output,
     await writeFile(deliverable, 'published report');
     const first = await withAgentBotTemporaryAssignment(owner, scope, 'dispatch-1', 'Run checks');
     expect(first.message).toContain(first.path);
+    expect(await hasAgentBotTemporaryContents(owner, scope)).toBe(false);
     await mkdir(join(first.path, 'generated'));
     await writeFile(join(first.path, 'generated', 'intermediate.bin'), 'unused build data');
+    expect(await hasAgentBotTemporaryContents(owner, scope)).toBe(true);
     const replay = await withAgentBotTemporaryAssignment(owner, scope, 'dispatch-1', 'Run checks');
     expect(replay).toEqual(first);
 

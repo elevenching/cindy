@@ -13138,6 +13138,7 @@
       "activityNameJoinerPair": ", ",
       "activityNameJoinerLast": ", ",
       "activity": {
+        "discussionLimit": "자동 토론이 일시 중지되었습니다. 계속하려면 방향을 알려 주세요.",
         "companion": "동반자의 답장이",
         "companionOne": "동반자 {{names}}의 답장이",
         "companionOther": "동반자 {{names}}의 답장이",

@@ -17,6 +17,7 @@ export interface AgentBotRouteContext {
   activities: string[];
   inputs: string[];
   turns?: AgentBotContextTurnRef[];
+  messages?: string[];
 }
 
 export interface AgentBotContextTurnRef {
@@ -50,18 +51,28 @@ export interface AgentBotInputTarget extends AgentBotActivityIdentity {
   startupContinuationId?: string;
   pausedAtStartup?: boolean;
   delegated?: boolean;
+  deliveredToActivity?: true;
   silent?: boolean;
+}
+
+export interface AgentBotReceiptSource {
+  messageId: string;
+  rootId: string;
+  depth: number;
+  ownerInputId: string;
 }
 
 export interface ParallelBuddyMeta extends AgentBotActivityIdentity {
   rootId: string;
   messageKind?: AgentBotMessageKind;
   origin?: 'owner_input' | 'execution_signal' | 'activity_post';
+  receipt?: AgentBotReceiptSource;
   mentions?: string[];
   turnId?: string;
   hopCount?: number;
   maxHops?: number;
   agrees?: boolean;
+  hasNewInformation?: boolean;
   surface?: 'agent-duplex';
   inputIds?: string[];
   startupContinuationId?: string;

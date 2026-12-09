@@ -13184,6 +13184,7 @@
       "activityNameJoinerPair": " dan ",
       "activityNameJoinerLast": ", dan ",
       "activity": {
+        "discussionLimit": "Diskusi otomatis dijeda. Beri arahan untuk melanjutkan.",
         "companion": "balasan Rekan",
         "companionOne": "balasan {{names}}",
         "companionOther": "balasan {{names}}",

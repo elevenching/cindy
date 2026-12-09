@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { nextAgentBotDiscussionTurn, readAgentBotDiscussionPost, runAgentBotDiscussion, type AgentBotDiscussionPost } from '../agentBotCollaboration.js';
+import { readAgentBotDiscussionPost, runAgentBotDiscussion, type AgentBotDiscussionPost } from '../agentBotCollaboration.js';
 import {
   agentBotMergedReplyInstruction, createAgentBotDuplex, readAgentBotRoute, runAgentBotModel,
   type AgentBotDuplexPorts, type AgentBotDuplexRun, type Route,
@@ -518,7 +518,7 @@ it('rejects invalid multi-target decisions and removes unavailable or already-kn
   ], moveInputIds: [] });
   expect(warn).toHaveBeenCalledTimes(3);
   expect(parse([b, { ...b, part: 'Compare independently' }])).toMatchObject({ targets: [{ new: project }, { new: project }] });
-  for (const targets of [[], [a, a], [{ activityId: 'foreign' }], [a, { activityId: 'B' }],
+  for (const targets of [[a, a], [{ activityId: 'foreign' }], [a, { activityId: 'B' }],
     [a, a, a, a, b]]) expect(() => parse(targets)).toThrow();
 });
 
@@ -654,40 +654,70 @@ it('queues follow-ups after tool use and keeps the published update delegated', 
   h.duplex.abortAll();
 });
 
-it('rotates in cohort order and stops after consensus or the independent hop ceiling', () => {
-  const roots = ['plan-a', 'plan-b', 'reviewer'];
-  const first = nextAgentBotDiscussionTurn(roots, []);
-  expect(first).toEqual({ rootId: 'plan-a', hopCount: 0, maxHops: 6, summarize: false });
-  const posts = roots.map(rootId => ({ rootId, ...readAgentBotDiscussionPost('{"text":"Agreed","agrees":true}') }));
-  expect(nextAgentBotDiscussionTurn(roots, posts.slice(0, 2))).toMatchObject({ rootId: 'reviewer', summarize: false });
-  expect(nextAgentBotDiscussionTurn(roots, posts)).toMatchObject({ rootId: 'plan-a', summarize: true });
-  const disagreement = [...roots, ...roots].map(rootId => ({ rootId, ...readAgentBotDiscussionPost('Still unresolved') }));
-  expect(nextAgentBotDiscussionTurn(roots, disagreement)).toMatchObject({ hopCount: 6, summarize: true });
+it('accepts empty routing decisions and rejects corrections without a destination', async () => {
+  const decision = readAgentBotRoute('{"targets":[]}', []);
+  expect(decision).toEqual({ targets: [], moveInputIds: [] });
+  expect(() => readAgentBotRoute('{"targets":[],"moveInputIds":["prior"]}', [])).toThrow(/corrections/);
+  const h = harness(new Map([['quiet', decision]]));
+  h.port.skip = vi.fn(async () => undefined);
+  await h.send('quiet');
+  await vi.waitFor(() => expect(h.port.skip).toHaveBeenCalledOnce());
+  expect(h.bound.size).toBe(0);
+  h.duplex.abortAll();
 });
 
-it('forwards persisted round-robin posts in order and resumes the remainder without repeating a speaker', async () => {
-  const saved = new Map<number, AgentBotDiscussionPost>([[0, { rootId: 'A', text: 'A already spoke' }]]);
-  const calls: Array<{ rootId: string; prior: string[] }> = [];
-  const posts = await runAgentBotDiscussion(['A', 'B', 'C'], {
-    read: async turn => saved.get(turn.hopCount),
-    contribute: async (turn, recent) => {
-      calls.push({ rootId: turn.rootId, prior: recent.map(post => post.rootId) });
-      const post = { rootId: turn.rootId, text: 'Proposal', agrees: true };
-      saved.set(turn.hopCount, post);
-      return post;
+it('cannot route an activity receipt back to its source', async () => {
+  const h = harness(new Map());
+  const receipt = { messageId: 'receipt', rootId: 'source', depth: 1, ownerInputId: 'input' };
+  h.port.restoreActivities = async () => ['source', 'other'].map(id => ({ id, goal: id }));
+  h.port.decide = vi.fn(async () => ({ targets: [{ activityId: 'source' }], moveInputIds: [] }));
+  h.port.warn = vi.fn();
+  await h.duplex.submit({ clientId: 'automatic', text: 'Receipt', receipt }, h.port);
+  await vi.waitFor(() => expect(h.port.warn).toHaveBeenCalled());
+  expect(h.port.decide).toHaveBeenCalledWith(expect.objectContaining({ receipt }),
+    [expect.objectContaining({ id: 'other' })], expect.any(AbortSignal), undefined, undefined);
+  expect(h.bound.size).toBe(0);
+  h.duplex.abortAll();
+});
+
+it('selects new background messages after each target watermark', () => {
+  const ids = ['old', 'other-user', 'receipt', 'current'];
+  const decision = readAgentBotRoute(JSON.stringify({ targets: [{ activityId: 'existing',
+    context: { messages: ids } }] }), [{ id: 'existing', pendingInputs: [], kind: 'question', goal: 'Test' }], {
+    turns: [], watermarks: new Map([['existing', 1]]), inputId: 'current',
+    messages: ids.map((id, index) => ({ id, position: index + 1, role: id === 'receipt' ? 'assistant' : 'user', text: id, rootIds: ['other'] })),
+  });
+  expect(decision).toMatchObject({ targets: [{ context: { messages: ['other-user', 'receipt'] } }] });
+});
+
+it('waits for the whole wave and starts each speaker with the same earlier posts', async () => {
+  const lastSpeaker = deferred<AgentBotDiscussionPost>();
+  const calls: Array<[number, string[]]> = [];
+  const posts = runAgentBotDiscussion(['A', 'B', 'C'], {
+    read: async turn => turn.hopCount === 0 ? { rootId: 'A', text: 'A already spoke' } : undefined,
+    contribute: async (turn, prior) => {
+      calls.push([turn.hopCount, prior.map(post => post.rootId)]);
+      if (turn.hopCount === 2) return lastSpeaker.promise;
+      return { rootId: turn.rootId, text: 'Proposal', agrees: turn.hopCount >= 3 };
     },
   });
-  expect(calls).toEqual([
-    { rootId: 'B', prior: ['A'] },
-    { rootId: 'C', prior: ['A', 'B'] },
-    { rootId: 'A', prior: ['A', 'B', 'C'] },
-  ]);
-  expect(posts).toHaveLength(4);
-  const unexpected = vi.fn();
-  expect(await runAgentBotDiscussion(['A', 'B', 'C'], {
-    read: async turn => saved.get(turn.hopCount), contribute: unexpected,
-  })).toEqual(posts);
-  expect(unexpected).not.toHaveBeenCalled();
+  await vi.waitFor(() => expect(calls).toEqual([[1, []], [2, []]]));
+  lastSpeaker.resolve({ rootId: 'C', text: 'Last proposal', agrees: false });
+  expect(await posts).toHaveLength(6);
+  expect(calls.slice(2)).toEqual([[3, ['A', 'B', 'C']], [4, ['A', 'B', 'C']], [5, ['A', 'B', 'C']]]);
+  expect(readAgentBotDiscussionPost('{"text":"Nothing to add","hasNewInformation":false}')).toMatchObject({ hasNewInformation: false });
+});
+
+it('never starts a partial wave after exhausting the automatic budget', async () => {
+  const contribute = vi.fn(async turn => ({ rootId: turn.rootId, text: 'Disagreement' }));
+  const onLimit = vi.fn();
+  const posts = await runAgentBotDiscussion(['A', 'B', 'C'], {
+    read: async () => undefined, contribute, onLimit,
+    reserve: async (_wave, round) => round <= 1,
+  });
+  expect(posts).toHaveLength(3);
+  expect(contribute).toHaveBeenCalledTimes(3);
+  expect(onLimit).toHaveBeenCalledOnce();
 });
 
 describe('closeout candidate isolation and concurrent status queries', () => {

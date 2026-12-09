@@ -1,4 +1,5 @@
-import { BUDDY_ARCHIVE_GUARD_SQL } from '../../task-management/buddyArchiveGuard.js';
+import { archiveIdleAgentBotActivity } from '../worker/opHandlers/agentBotIdleArchiveTx.js';
+import { BUDDY_ARCHIVE_GUARD_SQL, EXECUTION_ID } from '../../task-management/buddyArchiveGuard.js';
 import { scanWorktreeReferenceFiles } from '../worker/worktreeReferences.js';
 import { installDeletedTaskVectorCleanup } from '../deletedTaskVectors.js';
 import { installHistorySessionWriteCounters } from '../historySessionWrites.js';
@@ -68,6 +69,8 @@ const batchAutoReviewProjection = ${batchAutoReviewProjection.toString()};
 const CLOSE_SHARED_TASKS_FOR_SESSION_SQL = ${JSON.stringify(CLOSE_SHARED_TASKS_FOR_SESSION_SQL)};
 const PROJECT_ARCHIVE_GUARD_SQL = ${JSON.stringify(PROJECT_ARCHIVE_GUARD_SQL)};
 const IDLE_ARCHIVE_GUARD_SQL = ${JSON.stringify(IDLE_ARCHIVE_GUARD_SQL)};
+const EXECUTION_ID = ${JSON.stringify(EXECUTION_ID)};
+const archiveIdleAgentBotActivity = ${archiveIdleAgentBotActivity.toString()};
 const BUDDY_ARCHIVE_GUARD_SQL = ${JSON.stringify(BUDDY_ARCHIVE_GUARD_SQL)};
 const COMMITTED_SIDE_CHAT_WORKER_SQL = ${JSON.stringify(COMMITTED_SIDE_CHAT_WORKER_SQL)};
 const ORCA_WORKER_LINK_TEAM_SQL = ${JSON.stringify(ORCA_WORKER_LINK_TEAM_SQL)};
@@ -549,6 +552,7 @@ function dispatchTransaction(readyDb, payload) {
       return sessionsRenameTitles(readyDb, request.args);
     case 'sessions.setStatus':
       return sessionsSetStatus(readyDb, request.args);
+    case 'agentBot.archiveIdle': return archiveIdleAgentBotActivity(readyDb, request.args, BUDDY_ARCHIVE_GUARD_SQL, EXECUTION_ID);
     case 'sessions.setTerminalStatus':
       return sessionsSetTerminalStatus(readyDb, request.args);
     case 'recentWorkdirs.mergeWindowsIdentity':

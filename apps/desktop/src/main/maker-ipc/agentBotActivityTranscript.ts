@@ -34,7 +34,8 @@ export async function readAgentBotActivityTranscript(
   const rows = await db.select({ ...getTableColumns(messages), rowid }).from(messages).where(and(visible,
     exists(boundRoot),
     or(
-      and(eq(messages.role, 'user'), inArray(messages.clientId, boundInputs)),
+      and(eq(messages.role, 'user'), inArray(messages.clientId, boundInputs),
+        sql`json_extract(${duplexMetaJson}, '$.buddyParallel.receipt') is null`),
       and(eq(messages.role, 'assistant'),
         sql`json_extract(${duplexMetaJson}, '$.turnCompleted') = 1`,
         sql`coalesce(json_extract(${duplexMetaJson}, '$.botPrivateReply'), 0) != 1`,

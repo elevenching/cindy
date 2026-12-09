@@ -8,7 +8,7 @@ import { settleBuddyActivityCurrentReply } from '../../localDb/worker/opHandlers
 import type { DbTransport } from '../../localDb/client/DbTransport.js';
 import { canUseCanonicalBuddyCheckpoint, readBuddyActivityCheckpoint } from '../botTaskCoordination.js';
 import { agentBotAnswerId, readParallelBuddyMeta } from '../../../shared/buddyParallelDm.js';
-import { patchAgentBotTarget, readAgentBotBackground, readAgentBotRoutingTurns, updateAgentBotInput } from '../agentBotLedger.js';
+import { patchAgentBotTarget, readAgentBotBackground, readAgentBotEventIndex, readAgentBotRoutingTurns, reserveAgentBotAutomaticTurns, updateAgentBotInput } from '../agentBotLedger.js';
 import { AGENT_BOT_BACKGROUND_BUDGET, buildAgentBotActivityTurnEnvelope } from '../agentBotActivityPolicy.js';
 import { readAgentBotRoute } from '../agentBotDuplex.js';
 import { finalizeAgentBotArchiveOnly, readAgentBotActivityInbox, writeAgentBotActivityArchive, writeAgentBotActivityCloseout } from '../agentBotActivityInbox.js';
@@ -65,6 +65,32 @@ beforeEach(() => {
   `);
 });
 afterAll(() => sqlite.close());
+
+it('persists automatic turn reservations and resets only for a new owner input', async () => {
+  const client = { drizzle: db } as unknown as DbClient;
+  const owner = { db, client, assertCurrent() {} };
+  const add = (id: string, role: string, state: string, rootId: string, receipt?: object) => sqlite.prepare(
+    "INSERT INTO messages(id,session_id,client_id,role,content,agent_meta,created_at) VALUES (?,'lead',?,?,'Context',?,100)",
+  ).run(id, id, role, JSON.stringify({ turnCompleted: role === 'assistant',
+    buddyParallel: { rootId, state, surface: 'agent-duplex', ...(receipt && { receipt }) } }));
+  add('first', 'user', 'completed', 'existing');
+  add('other', 'user', 'completed', 'another');
+  add('receipt', 'assistant', 'completed', 'another');
+  add('current', 'user', 'accepted', 'current');
+  const index = await readAgentBotEventIndex(owner, 'lead', null, 'current');
+  expect(index.messages.map(message => message.id)).toEqual(['first', 'other', 'receipt', 'current']);
+  expect(index.watermarks.get('existing')).toBe(index.messages[0]?.position);
+  const turns = Array.from({ length: 18 }, (_, index) => 'turn:' + index);
+  expect(await reserveAgentBotAutomaticTurns(owner, 'lead', 'current', turns, 6)).toBe(true);
+  expect(await reserveAgentBotAutomaticTurns(owner, 'lead', 'current', turns, 6)).toBe(true);
+  expect(await reserveAgentBotAutomaticTurns(owner, 'lead', 'current', ['another-turn'], 6)).toBe(false);
+  expect(await reserveAgentBotAutomaticTurns(owner, 'lead', 'current', turns, 7)).toBe(false);
+  add('internal', 'user', 'accepted', 'internal', { messageId: 'receipt' });
+  expect(await reserveAgentBotAutomaticTurns(owner, 'lead', 'internal', ['reset'], 1)).toBe(false);
+  add('next-owner', 'user', 'accepted', 'next-owner');
+  expect(await reserveAgentBotAutomaticTurns(owner, 'lead', 'current', ['old'], 1)).toBe(false);
+  expect(await reserveAgentBotAutomaticTurns(owner, 'lead', 'next-owner', ['reset'], 1)).toBe(true);
+});
 
 function fixture() {
   const service = createBuddyActivityService();
@@ -948,8 +974,9 @@ it('archives an exact root across inbox reads while keeping old messages, lanes 
   expect(await writeAgentBotActivityArchive(owner, 'lead', 'old', null)).toBe(true);
   expect((await read()).map(row => row.rootId)).toEqual(['old']);
   expect(await read({ rootId: 'old' })).toMatchObject([{ rootId: 'old', canSupplement: true }]);
-  const root = sqlite.prepare("SELECT content, agent_meta FROM messages WHERE id = '1'").get();
-  expect(root).toEqual({ content: '{"text":"Historical check"}', agent_meta: meta(old) });
+  const root = sqlite.prepare("SELECT content, agent_meta FROM messages WHERE id = '1'").get() as { content: string; agent_meta: string };
+  expect(root.content).toBe('{"text":"Historical check"}');
+  expect(JSON.parse(root.agent_meta)).toEqual({ ...JSON.parse(meta(old)), agentBotRestoredAt: expect.any(Number) });
   expect(sqlite.prepare("SELECT content FROM messages WHERE id = '4'").pluck().get()).toBe('"Original answer"');
 
   const [original] = await read({ rootId: 'old' });
@@ -1494,6 +1521,10 @@ it('pages bound owner turns and sealed publications without recovering lane draf
   put('first-answer', 'assistant', structured, reply('a', 'a'));
   put('answer-a', 'assistant', '```cindy-ui\n{"version":1,"seq":1}\n```', reply('a', 'multi'));
   put('answer-b', 'assistant', 'Reply for B', reply('b', 'multi'));
+  put('receipt-source', 'user', { text: '[UI_ACTION_TRIGGER]Internal receipt' }, {
+    buddyParallel: binding('a', { receipt: { messageId: 'answer-b', rootId: 'b' } }),
+  });
+  put('receipt-reply', 'assistant', 'Public follow-up', reply('a', 'receipt-source'));
   put('buddy-parallel-progress:p:1', 'assistant', 'Approved public status', { turnCompleted: true, replyToClientId: 'multi' });
   put('bad-batch', 'assistant', 'Wrong source in batch', reply('a', 'a', ['a', 'b']));
   put('private', 'assistant', structured, { ...reply('a', 'a'), botPrivateReply: true });
@@ -1507,7 +1538,7 @@ it('pages bound owner turns and sealed publications without recovering lane draf
   const newest = await read('a');
   expect(newest.rows.map(row => row.clientId)).toEqual(Array.from({ length: 40 }, (_, index) => 'older-order-' + index));
   const earlier = await read('a', newest.next!);
-  expect(earlier.rows.map(row => row.clientId)).toEqual(['a', 'multi', 'first-answer', 'answer-a', 'buddy-parallel-progress:p:1']);
+  expect(earlier.rows.map(row => row.clientId)).toEqual(['a', 'multi', 'first-answer', 'answer-a', 'receipt-reply', 'buddy-parallel-progress:p:1']);
   expect(JSON.parse(earlier.rows[0]!.content)).toEqual(files);
   expect(JSON.parse(earlier.rows[2]!.content)).toBe(structured);
   expect(earlier.unavailableQuotes.size).toBe(0);
