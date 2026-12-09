@@ -273,6 +273,7 @@ describe('SQLite history outline', () => {
 
   const acpHeader = 'Created At: 2026-12-03T22:08:43+08:00\nCompleted At: 2026-12-03T22:08:48+08:00\n';
   const acpReceipt = (output: string, code = 0) => `${acpHeader}Command exited with code ${code}.\n\nCommand output:\n${output}`;
+  const bareAcpReceipt = (output: string, code = 0) => `Command exited with code ${code}.\n\nCommand output:\n${output}`;
   const jsonLines = '{"id":"first","status":"completed"}\n{"id":"second","status":"active"}';
   it.each([
     { scenario: 'Codex JSON lines with private commentary', output: jsonLines, quiet: true },
@@ -292,11 +293,21 @@ describe('SQLite history outline', () => {
     { scenario: 'MCP result with no disposition', output: { id: 'work', status: 'active' }, quiet: false },
     { scenario: 'visible command result', output: 'cindy-media://blobs/evidence.png', quiet: false },
     { scenario: 'ACP successful update', output: acpReceipt('{"id":"work","status":"active","revision":5}\r\n'), quiet: true },
+    { scenario: 'ACP bare exit-0 update', output: bareAcpReceipt('{"id":"work","status":"active","revision":4}\r\n'), quiet: true },
+    { scenario: 'ACP duration-prefixed exit-0 update', output: 'Duration: 7s\nCommand exited with code 0.\n\nCommand output:\nrev: 53\r\n', quiet: true },
+    { scenario: 'ACP no-output exit-0 command', output: 'Command exited with code 0.\n\nNo output from the command.', quiet: true },
+    { scenario: 'ACP vertex toolUseId exit-0 update', output: bareAcpReceipt('{"id":"work","status":"active","revision":4}\r\n'), quiet: true },
+    { scenario: 'ACP uuid toolUseId exit-0 update', output: bareAcpReceipt('{"id":"work","status":"active","revision":4}\r\n'), quiet: true },
     { scenario: 'ACP failed update', output: acpReceipt('update failed', 1), quiet: false },
+    { scenario: 'ACP bare failed update', output: bareAcpReceipt('update failed', 1), quiet: false },
+    { scenario: 'ACP duration-prefixed failed update', output: 'Duration: 3s\nCommand exited with code 1.\n\nCommand output:\nfailed', quiet: false },
+    { scenario: 'ACP bare exit-0 with embedded failure JSON', output: bareAcpReceipt('{"ok":false,"errorCode":"CONFLICT"}'), quiet: false },
     { scenario: 'ACP unfinished command', output: 'Created At: 2026-12-03T22:08:43+08:00\nCommand is still running.\n', quiet: false },
     { scenario: 'ACP unsealed checkpoint', output: acpReceipt('updated'), quiet: false },
     { scenario: 'ACP status quoted by output', output: `text from a file\n${acpReceipt('example')}`, quiet: false },
+    { scenario: 'ACP bare status quoted by output', output: `text from a file\n${bareAcpReceipt('example')}`, quiet: false },
     { scenario: 'ACP non-command tool with the same body', output: acpReceipt('example'), quiet: false },
+    { scenario: 'ACP bare non-command tool with the same body', output: bareAcpReceipt('example'), quiet: false },
     { scenario: 'ACP delivered media', output: acpReceipt('{"xdt_image_url":"cindy-media://blobs/evidence.png"}'), quiet: false },
     { scenario: 'ACP command created a file', output: acpReceipt('written'), quiet: false },
   ])('preserves the cold history boundary for $scenario', async ({ scenario, output, quiet }) => {
@@ -306,7 +317,13 @@ describe('SQLite history outline', () => {
       id, clientId: id, role, content, createdAt: new Date(Date.UTC(2026, 11, 2, 7, 20, second)).toISOString(),
     });
     const acp = scenario.startsWith('ACP');
-    const command = acp ? 'call_123456789' : 'exec-11111111-1111-4111-8111-111111111111';
+    const command = scenario.startsWith('ACP vertex')
+      ? 'toolu_vrtx_01P8RW8TCuUvwYVeSzKvYYfH'
+      : scenario.startsWith('ACP uuid')
+        ? '1db23192-8888-4111-8111-111111111111'
+        : acp
+          ? 'call_123456789'
+          : 'exec-11111111-1111-4111-8111-111111111111';
     const toolUse = (id: string, content: unknown, second: number) => ({
       ...row(id + '-call', 'tool_use', content, second), toolUseId: id, agentMeta: checkpoint,
     });
@@ -319,7 +336,7 @@ describe('SQLite history outline', () => {
       : 'buildr development-workbench update work --json';
     const call = acp ? {
       toolName: commandLine,
-      acpKind: scenario === 'ACP non-command tool with the same body' ? 'read' : 'execute',
+      acpKind: scenario.includes('non-command tool') ? 'read' : 'execute',
       input: { CommandLine: commandLine },
     } : scenario.startsWith('MCP') ? { toolName: 'mcp:example:check', input: {} }
       : { toolName: 'exec', input: { command: 'git status --short --branch' } };
@@ -367,6 +384,128 @@ describe('SQLite history outline', () => {
     if (scenario === 'ACP command created a file') {
       expect(ranges.flatMap(range => range.artifacts ?? [])).toMatchObject([{ path: '/work/report.txt', source: 'command' }]);
     }
+  });
+
+  it('silences bare ACP workbench commands around a published checkpoint conclusion only when settled with exit 0', async () => {
+    const checkpointId = 'buddy-activity:checkpoint:f0f35835-dc4b-57fb-ae22-986f8065c812:7';
+    const run = 'eb49521c-a627-4100-b300-381d0b705d9d:14';
+    const privateMeta = { botPrivateReply: true, botTaskCoordination: true, replyToClientId: checkpointId, buddyCheckpointRun: run };
+    const receipt = (result: Record<string, unknown>) => JSON.stringify(result);
+    const start = Date.parse('2026-12-09T08:43:28.265Z');
+    const row = (id: string, role: string, content: unknown, offset: number, agentMeta: Record<string, unknown> | null, toolUseId?: string): HistoryMessageSource => ({
+      id, clientId: id, role, content, createdAt: new Date(start + offset).toISOString(), agentMeta, ...(toolUseId ? { toolUseId } : {}),
+    });
+    const buildRows = (postExitCode: number, terminalOutcome: 'completed' | 'interrupted'): HistoryMessageSource[] => [
+      row(checkpointId, 'user', '[UI_ACTION_TRIGGER]Buddy activity f0f35835-dc4b-57fb-ae22-986f8065c812 is ready for verification.', 0, {
+        autoReviewUserText: { kind: 'agent-request' },
+        buddyCheckpointTerminal: { run, outcome: terminalOutcome },
+      }),
+      row('pre-prose', 'assistant', '已回报，我先核对。', 8455, privateMeta),
+      row('wb-read-call', 'tool_use', {
+        toolUseId: 'call_18329736774648409094',
+        toolName: 'buildr development-workbench read eaf2cb8e-1c4c-850a-8458-ca9aa8fa04d6 --json',
+        input: { CommandLine: 'buildr development-workbench read eaf2cb8e-1c4c-850a-8458-ca9aa8fa04d6 --json', toolSummary: 'Read UI workbench status' },
+        acpKind: 'execute',
+      }, 10801, privateMeta, 'call_18329736774648409094'),
+      row('wb-read-result', 'tool_result', 'Command exited with code 0.\n\nCommand output:\n{\r\n  "id": "eaf2cb8e-1c4c-850a-8458-ca9aa8fa04d6",\r\n  "revision": 3\r\n}\r\n', 11910, privateMeta, 'call_18329736774648409094'),
+      row('publish-call', 'tool_use', {
+        toolUseId: 'call_6123153771085239394',
+        toolName: 'mcp__cindy_helper__run_tool',
+        input: { name: 'call_tool', arguments: { name: 'buddy_activity', args: { action: 'publish', activity_id: 'f0f35835-dc4b-57fb-ae22-986f8065c812', expected_revision: 7 } } },
+        acpKind: 'other',
+      }, 31958, privateMeta, 'call_6123153771085239394'),
+      row('buddy-activity:result:f0f35835-dc4b-57fb-ae22-986f8065c812', 'assistant', '改造已完成并准备好重启前构建。', 31986, {
+        turnCompleted: true,
+        assistantPhase: 'final_answer',
+      }),
+      row('publish-result', 'tool_result', receipt({
+        ok: true,
+        activity: { id: 'f0f35835-dc4b-57fb-ae22-986f8065c812', phase: 'completed' },
+      }), 32008, privateMeta, 'call_6123153771085239394'),
+      row('wb-update-call', 'tool_use', {
+        toolUseId: 'call_6123153771085239591',
+        toolName: 'buildr development-workbench update eaf2cb8e-1c4c-850a-8458-ca9aa8fa04d6 --json',
+        input: { CommandLine: 'buildr development-workbench update eaf2cb8e-1c4c-850a-8458-ca9aa8fa04d6 --json', toolSummary: 'Update UI workbench snapshot' },
+        acpKind: 'execute',
+      }, 32019, privateMeta, 'call_6123153771085239591'),
+      row('wb-update-result', 'tool_result', `Command exited with code ${postExitCode}.\n\nCommand output:\n{\r\n  "id": "eaf2cb8e-1c4c-850a-8458-ca9aa8fa04d6",\r\n  "revision": 4\r\n}\r\n`, 33166, privateMeta, 'call_6123153771085239591'),
+      row('private-close', 'assistant', '结果已发布、工作台已更新。', 59138, { ...privateMeta, turnCompleted: true }),
+    ];
+
+    const projectOutline = async (source: HistoryMessageSource[]) => {
+      const db = new DatabaseSync(':memory:');
+      try {
+        db.exec('CREATE TABLE messages (id TEXT, client_id TEXT, session_id TEXT, role TEXT, content TEXT, tool_use_id TEXT, created_at INTEGER, agent_meta TEXT, rewind_at INTEGER)');
+        const insert = db.prepare('INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)');
+        for (const item of source) {
+          insert.run(
+            item.id,
+            item.clientId,
+            's',
+            item.role,
+            typeof item.content === 'string' ? item.content : JSON.stringify(item.content),
+            item.toolUseId ?? null,
+            Date.parse(item.createdAt),
+            item.agentMeta ? JSON.stringify(item.agentMeta) : null,
+          );
+        }
+        const outlineSql = new SQLiteSyncDialect().sqlToQuery(historyOutlineContent());
+        const settledSql = new SQLiteSyncDialect().sqlToQuery(historyCheckpointSettled());
+        const outlinedRows = db.prepare(
+          `SELECT id, client_id AS clientId, role, ${outlineSql.sql} AS content, tool_use_id AS toolUseId, created_at AS createdAt, agent_meta AS agentMeta, ${settledSql.sql} AS settled FROM messages ORDER BY created_at ASC, rowid ASC`,
+        ).all(...outlineSql.params as string[], ...settledSql.params as string[]) as Array<{
+          id: string; clientId: string; role: string; content: string; toolUseId: string | null; createdAt: number; agentMeta: string | null; settled: number;
+        }>;
+        const projected = outlinedRows.map((entry) => {
+          let parsedContent: unknown = entry.content;
+          try { parsedContent = JSON.parse(entry.content); } catch {}
+          return withHistoryArtifacts({
+            id: entry.id,
+            clientId: entry.clientId,
+            role: entry.role,
+            content: parsedContent,
+            toolUseId: entry.toolUseId,
+            createdAt: new Date(entry.createdAt).toISOString(),
+            agentMeta: entry.agentMeta ? JSON.parse(entry.agentMeta) : null,
+            ...(entry.settled === 1 ? { historyBuddyCheckpointSettled: true as const } : {}),
+          });
+        });
+        const list = async (_sessionId: string, options: { after?: string }) => {
+          const first = options.after ? source.findIndex((item) => item.id === options.after) + 1 : 0;
+          return source.slice(first).reverse();
+        };
+        const outlineList = async (_sessionId: string, options: { after?: string }) => {
+          const first = options.after ? projected.findIndex((item) => item.id === options.after) + 1 : 0;
+          return projected.slice(first).reverse();
+        };
+        const reader = createHistoryViewReader({
+          list,
+          outline: outlineList,
+          hydrate: async (_sessionId, ids) => source.filter((item) => ids.includes(item.id)),
+          anchor: async (_sessionId, id) => source.find((item) => item.id === id)!,
+          running: () => false,
+        });
+        return historyViewLeaves((await reader.page('s', undefined, true)).items);
+      } finally {
+        db.close();
+      }
+    };
+
+    const quietItems = await projectOutline(buildRows(0, 'completed'));
+    const quietWorkRanges = quietItems.flatMap((item) => item.type === 'work' ? [item.summary] : []);
+    expect(quietWorkRanges.map((summary) => summary.lastMessageId)).toEqual(['publish-call', 'wb-update-result']);
+    expect(quietWorkRanges.every((summary) => summary.quietBuddyActivity === true)).toBe(true);
+    expect(quietItems.some((item) => item.type === 'messages' && item.messages.some((rowItem) => rowItem.id === 'buddy-activity:result:f0f35835-dc4b-57fb-ae22-986f8065c812'))).toBe(true);
+
+    const failedItems = await projectOutline(buildRows(1, 'completed'));
+    const failedPostRange = failedItems.find((item) => item.type === 'work' && item.summary.lastMessageId === 'wb-update-result');
+    expect(failedPostRange?.type).toBe('work');
+    expect(failedPostRange?.type === 'work' ? failedPostRange.summary.quietBuddyActivity : 'missing').toBeUndefined();
+
+    const interruptedItems = await projectOutline(buildRows(0, 'interrupted'));
+    const interruptedRanges = interruptedItems.flatMap((item) => item.type === 'work' ? [item.summary] : []);
+    expect(interruptedRanges).toHaveLength(2);
+    expect(interruptedRanges.every((summary) => summary.quietBuddyActivity === undefined)).toBe(true);
   });
 
   it.each(['mcp:cindy:ghost_call', 'mcp__cindy_ghosts__ghost_call', 'cindy_mcp_call_tool'])(

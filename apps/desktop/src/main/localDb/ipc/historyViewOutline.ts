@@ -304,7 +304,7 @@ export function withHistoryArtifacts<T extends HistoryMessageSource>(row: T): T 
   if (quiet && row.role === 'tool_result' && !hasVisibleHistoryResult(row.content)) {
     const outcome = buddyActivityToolOutcome(row.content);
     const execReceipt = row.toolUseId?.startsWith('exec-') ? buddyActivityExecReceiptKind(row.content)
-      : row.toolUseId?.startsWith('call_') && isQuietBuddyActivityAcpCommandResult(row.content) ? 'output' : undefined;
+      : row.toolUseId && isQuietBuddyActivityAcpCommandResult(row.content) ? 'output' : undefined;
     return {
       ...row,
       content: outcome === 'success' ? { ok: true } : outcome === 'failure' ? '<tool_use_error>' : '',

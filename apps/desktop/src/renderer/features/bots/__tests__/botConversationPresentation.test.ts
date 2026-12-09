@@ -481,17 +481,87 @@ describe('teammate final-result presentation', () => {
   const completedAcpCommand = 'Created At: 2026-12-03T22:08:43+08:00\nCompleted At: 2026-12-03T22:08:48+08:00\n';
   it.each([
     { label: 'success', output: `${completedAcpCommand}Command exited with code 0.\n\nCommand output:\n{"revision":5}`, visible: false },
+    { label: 'bare exit 0', output: 'Command exited with code 0.\n\nCommand output:\n{"revision":4}', visible: false },
+    { label: 'duration exit 0', output: 'Duration: 7s\nCommand exited with code 0.\n\nCommand output:\nrev: 53', visible: false },
+    { label: 'no output exit 0', output: 'Command exited with code 0.\n\nNo output from the command.', visible: false },
+    { label: 'non-call_ toolUseId exit 0', output: 'Command exited with code 0.\n\nCommand output:\n{"revision":4}', toolUseId: 'toolu_vrtx_01P8RW8TCuUvwYVeSzKvYYfH', visible: false },
     { label: 'nonzero exit', output: `${completedAcpCommand}Command exited with code 3.\n\nCommand output:\nupdate failed`, visible: true },
+    { label: 'bare exit 1', output: 'Command exited with code 1.\n\nCommand output:\nupdate failed', visible: true },
+    { label: 'bare exit 0 with embedded failure JSON', output: 'Command exited with code 0.\n\nCommand output:\n{"ok":false,"errorCode":"CONFLICT"}', visible: true },
     { label: 'still running', output: undefined, visible: true },
     { label: 'file receipt', output: `${completedAcpCommand}Command exited with code 0.\n\nCommand output:\nxdt-file:///work/report.txt`, visible: true },
-  ])('projects a hydrated ACP command with $label', ({ output, visible }) => {
+  ])('projects a hydrated ACP command with $label', ({ output, toolUseId, visible }) => {
     const exec = tool('acp-exec');
     Object.assign(exec.toolCalls[0]!, {
-      toolName: 'buildr development-workbench update work --json', toolUseId: 'call_123456789', acpKind: 'execute',
+      toolName: 'buildr development-workbench update work --json', toolUseId: toolUseId ?? 'call_123456789', acpKind: 'execute',
       botPrivateReply: true, replyToClientId: 'buddy-activity:checkpoint:activity:10',
     });
     if (output !== undefined) exec.resultMap.set('acp-exec', output);
     expect(allKeys(botProcessItems(groupWorkRuns([exec], false), false))).toEqual(visible ? ['tools-acp-exec'] : []);
+  });
+
+  it('hides bare ACP workbench commands around a published checkpoint conclusion while retaining failures', () => {
+    const checkpointId = 'buddy-activity:checkpoint:activity-1:7';
+    const quiet = { botPrivateReply: true, replyToClientId: checkpointId };
+    const preRead = tool('wb-read');
+    Object.assign(preRead.toolCalls[0]!, {
+      toolName: 'buildr development-workbench read wb-1 --json',
+      toolUseId: 'call_read_1',
+      acpKind: 'execute',
+      createdAt: '2026-12-09T08:43:39.066Z',
+      ...quiet,
+    });
+    preRead.resultMap.set('wb-read', 'Command exited with code 0.\n\nCommand output:\n{"id":"wb-1","revision":3}');
+    const published = message('buddy-activity:result:activity-1', 'assistant', '改造已完成。', {
+      createdAt: '2026-12-09T08:44:00.251Z',
+      assistantPhase: 'final_answer',
+      turnCompleted: true,
+    });
+    const postUpdate = (output: string): ToolSegmentRenderItem => {
+      const seg = tool('wb-update');
+      Object.assign(seg.toolCalls[0]!, {
+        toolName: 'buildr development-workbench update wb-1 --json',
+        toolUseId: 'call_update_1',
+        acpKind: 'execute',
+        createdAt: '2026-12-09T08:44:00.284Z',
+        ...quiet,
+      });
+      seg.resultMap.set('wb-update', output);
+      seg.resultTsMap.set('wb-update', Date.parse('2026-12-09T08:44:01.431Z'));
+      return seg;
+    };
+    const buildFlow = (postOutput: string): RenderItem[] => [
+      message('checkpoint-trigger', 'user', '[UI_ACTION_TRIGGER]Verify', {
+        isSyntheticTrigger: true,
+        createdAt: '2026-12-09T08:43:28.265Z',
+      }),
+      message('private-intro', 'assistant', '我先核对。', {
+        createdAt: '2026-12-09T08:43:36.720Z',
+        ...quiet,
+      }),
+      preRead,
+      message('private-thinking', 'thinking', 'Checking workbench.', {
+        createdAt: '2026-12-09T08:43:52.043Z',
+        ...quiet,
+      }),
+      published,
+      postUpdate(postOutput),
+      message('private-close', 'assistant', '工作台已更新。', {
+        createdAt: '2026-12-09T08:44:27.403Z',
+        turnCompleted: true,
+        ...quiet,
+      }),
+    ];
+
+    const hiddenItems = botProcessItems(groupWorkRuns(buildFlow('Command exited with code 0.\n\nCommand output:\n{"id":"wb-1","revision":4}'), false), false);
+    expect(proseIds(hiddenItems)).toEqual(['buddy-activity:result:activity-1']);
+    expect(hiddenItems.some((item) => item.type === 'work_group')).toBe(false);
+
+    const failedItems = botProcessItems(groupWorkRuns(buildFlow('Command exited with code 1.\n\nCommand output:\nupdate failed'), false), false);
+    expect(proseIds(failedItems)).toEqual(['buddy-activity:result:activity-1']);
+    const groups = failedItems.filter((item) => item.type === 'work_group');
+    expect(groups).toHaveLength(1);
+    expect(allKeys(groups)).toEqual(['tools-wb-update']);
   });
 
   it.each(['retrying', 'completed', 'exhausted', 'stopped'] as const)(

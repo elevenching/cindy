@@ -152,17 +152,24 @@ function buddyActivityExecRecordKind(body: unknown): 'output' | 'unresolved' | u
 }
 
 export function isBuddyActivityAcpCommand(tool: { toolUseId?: string; acpKind?: string }): boolean {
-  return tool.acpKind === 'execute' && tool.toolUseId?.startsWith('call_') === true;
+  return tool.acpKind === 'execute' && typeof tool.toolUseId === 'string' && tool.toolUseId.length > 0;
 }
 
 const ACP_COMMAND_TIMESTAMP = String.raw`\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})`;
+const ACP_COMMAND_DURATION = String.raw`\d+(?:\.\d+)?(?:ms|h|m|s)(?:[ ]*\d+(?:\.\d+)?(?:ms|h|m|s))*`;
+const ACP_COMMAND_PREFIX =
+  String.raw`(?:Created At: ${ACP_COMMAND_TIMESTAMP}\r?\nCompleted At: ${ACP_COMMAND_TIMESTAMP}\r?\n)?`
+  + String.raw`(?:Duration: ${ACP_COMMAND_DURATION}\r?\n)?`;
 const ACP_SUCCESS_HEADER = new RegExp(
-  String.raw`^Created At: ${ACP_COMMAND_TIMESTAMP}\r?\nCompleted At: ${ACP_COMMAND_TIMESTAMP}\r?\n`
-  + String.raw`Command exited with code 0\.\r?\n\r?\nCommand output:(?:\r?\n|$)`,
+  String.raw`^${ACP_COMMAND_PREFIX}Command exited with code 0\.\r?\n\r?\nCommand output:(?:\r?\n|$)`,
+);
+const ACP_SUCCESS_NO_OUTPUT = new RegExp(
+  String.raw`^${ACP_COMMAND_PREFIX}Command exited with code 0\.(?:\r?\n\r?\nNo output from the command\.)?\s*$`,
 );
 
 export function isQuietBuddyActivityAcpCommandResult(output: unknown): boolean {
   if (typeof output !== 'string' || output.length > 8192 || output.includes('[tool result truncated:')) return false;
+  if (ACP_SUCCESS_NO_OUTPUT.test(output)) return true;
   const header = ACP_SUCCESS_HEADER.exec(output);
   if (!header || buddyActivityToolOutcome(output) === 'failure') return false;
   const stdout = output.slice(header[0].length);
