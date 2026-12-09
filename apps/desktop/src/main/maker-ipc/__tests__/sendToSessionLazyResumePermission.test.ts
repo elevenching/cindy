@@ -52,6 +52,7 @@ import { providerGroupSwitchCause } from '../../provider-group/failurePolicy.js'
 import { sanitizeSourceName, buildMessageSourceNote, messageSourceSenderFromMeta } from '@cindy/maker-shared/message-source';
 import { buildSessionCreatedBy, serializeSessionCreatedBy } from '../../../shared/sessionOrigin.js';
 import { toGroupTaskFile } from '../groupTaskFiles.js';
+import { resolveBuddyDispatchSendParams } from '../buddyDispatchModelRoute.js';
 
 const registerSource = readFileSync(resolve(__dirname, '..', 'register.ts'), 'utf8').replace(
   /\r\n?/g,
@@ -124,8 +125,8 @@ function botTaskDispatchSlice(): string {
   const sendWithBaseline = slice('async function sendUserMessageWithAwaitedGitBaseline(', '\n  async function readSenderIdentity(');
   const dispatchBotSessionMessage = slice(
     'const dispatchBotSessionMessage = async (params: {',
-    '\n  setVoiceTaskDispatch(',
-  );
+    '\n  };',
+  ) + '\n};';
   const groupDispatch = slice(
     'dispatch: (',
     ',\n    prepareAttachments:',
@@ -293,9 +294,11 @@ function botTaskDispatchHarness(
     botSessionLinks: {},
     isShadowedCompanionSession: () => false,
     isCompanionShadowed: () => false,
+    isAgentBotCanonical: async () => false,
     SHADOWED_COMPANION_INPUT_MESSAGE: 'shadowed',
     and: noop,
     eq: noop,
+    isNull: noop,
     log: { info: noop, warn: noop, debug: noop, error: noop },
     createId: () => 'generated-client-id',
     permissionModeOrAsk,
@@ -319,6 +322,7 @@ function botTaskDispatchHarness(
     inputCoordinator: {
       ensureQueueRestored: asyncNoop,
       shouldQueueNewTurn: () => false,
+      hasKnownClientId: () => false,
       getInputAbortSignal: () => new AbortController().signal,
       rememberDirectSessionInput: () => noop,
     },
@@ -351,6 +355,9 @@ function botTaskDispatchHarness(
     GroupToolAuthorizationError: class extends Error {},
     AcceptedCallbackDispatchCancelled: class extends Error {},
     resolveSendToSessionCreateRoute,
+    resolveBuddyDispatchSendParams,
+    readEffectiveBotDispatchRoute: () => null,
+    readModelSilenceTimeout: async () => 0,
     listPluginEngineViews: () => [],
     readModelDisableOverrides: () => ({}),
     readOfferedRemotePluginEngines: async () => [],
@@ -1589,6 +1596,47 @@ describe('idle forwarded request authorization', () => {
     expect(broadcast).toHaveBeenCalledWith('new-child');
     expect(broadcast).toHaveBeenCalledTimes(1);
   });
+
+  it('queues Agent Bot project attachments on the first assignment and a continuation', async () => {
+    const row = { id: 'project-child', status: 'active', permissionMode: 'auto', planModeEnabled: false };
+    const enqueue = vi.fn(async (_input: { files?: AgentInputQueuedMessage['files'] }) => undefined);
+    const h = botTaskDispatchHarness({ 'project-child': row }, {}, {
+      openSession: async (_input: unknown, create: (row: object, guard: () => Promise<void>) => Promise<unknown>) =>
+        ({ row, value: await create(row, async () => {}) }),
+      enqueueSendToSessionMessage: enqueue,
+      broadcastSessionCreated: vi.fn(),
+      getPersistedInputClientIds: async () => new Set(),
+      awaitAgentInputQueueSnapshotPersistence: async () => undefined,
+    });
+    const first: AgentInputQueuedMessage['files'] = [
+      { id: 'image', name: 'sample.png', path: '', url: 'cindy-media://blobs/sample.png', ext: '.png',
+        size: 10, category: 'image', mimeType: 'image/png', pathOrigin: 'desktop-host' },
+      { id: 'file', name: 'assignment.txt', path: '/fixture/assignment.txt', ext: '.txt',
+        size: 15, category: 'text', mimeType: 'text/plain' },
+    ];
+    const additional: AgentInputQueuedMessage['files'] = [
+      { id: 'supplement', name: 'additional.txt', path: '/fixture/additional.txt', ext: '.txt',
+        size: 15, category: 'text', mimeType: 'text/plain' },
+    ];
+
+    const assigned = await h.sendToSessionInternal({
+      activitySessionId: row.id, clientId: 'buddy-activity:dispatch:one', message: 'Inspect the attachments',
+      files: first, forceQueue: true,
+      createDefaults: { agentKind: 'codex', model: 'fixture', workingDir: '/fixture', permissionMode: 'auto' },
+    });
+    expect(assigned, JSON.stringify(assigned)).toMatchObject({ ok: true, targetSessionId: row.id, wakeKind: 'created' });
+    const continued = await h.sendToSessionInternal({
+      targetSessionId: row.id, clientId: 'buddy-activity:continue:one', message: 'Inspect the additional file',
+      files: additional, forceQueue: true,
+    });
+    expect(continued, JSON.stringify(continued)).toMatchObject({ ok: true, targetSessionId: row.id, wakeKind: 'queued' });
+    expect(enqueue.mock.calls.map(([input]) => input)).toEqual([
+      expect.objectContaining({ targetSessionId: row.id, clientId: 'buddy-activity:dispatch:one', durable: true, files: first }),
+      expect.objectContaining({ targetSessionId: row.id, clientId: 'buddy-activity:continue:one', durable: true, files: additional }),
+    ]);
+    expect(h.sendOptions).toHaveLength(0);
+  });
+
   it.each([
     ['live', 'agent-request'], ['resumed', 'agent-request'],
     ['live', 'delegated-continuation'], ['resumed', 'delegated-continuation'],
@@ -2209,7 +2257,11 @@ describe('sendToSessionInternal two-phase worktree provisioning wiring', () => {
     const dbRows = new Map<string, Record<string, unknown>>();
     const deletedRows: string[] = [];
     const broadcasted: string[] = [];
-    const enqueue = vi.fn(async () => undefined);
+    const enqueue = vi.fn(async (_input: { files?: AgentInputQueuedMessage['files'] }) => undefined);
+    const files: AgentInputQueuedMessage['files'] = [
+      { id: 'fixture', name: 'brief.txt', path: '/fixture/brief.txt', ext: '.txt',
+        size: 15, category: 'text', mimeType: 'text/plain' },
+    ];
     let uuidSeq = 0;
 
     const makeHarness = (overrides: Record<string, unknown>) =>
@@ -2297,7 +2349,7 @@ describe('sendToSessionInternal two-phase worktree provisioning wiring', () => {
         isBlocked: () => false,
       };
       const h = makeHarness({ handoffProvisioningHolder: holder });
-      const res = await h.sendToSessionInternal({ dispatcherSessionId: 'source', message: 'Fast work', useWorktree: true });
+      const res = await h.sendToSessionInternal({ dispatcherSessionId: 'source', message: 'Fast work', useWorktree: true, files });
       expect(res).toMatchObject({
         ok: true,
         wakeKind: 'created',
@@ -2306,6 +2358,7 @@ describe('sendToSessionInternal two-phase worktree provisioning wiring', () => {
         workingDir: '/repo/.cindy-worktrees/fast-wt',
       });
       expect(enqueue).toHaveBeenCalledTimes(1);
+      expect(enqueue).toHaveBeenNthCalledWith(1, expect.objectContaining({ files }));
       expect(broadcasted).toHaveLength(1);
     }
 
@@ -2325,7 +2378,7 @@ describe('sendToSessionInternal two-phase worktree provisioning wiring', () => {
         handoffProvisioningHolder: holder,
         resolveHandoffBaseRepo: vi.fn(async () => ({ baseRepo: tmpdir() })),
       });
-      const res = await h.sendToSessionInternal({ dispatcherSessionId: 'source', message: 'Slow repo work', useWorktree: true });
+      const res = await h.sendToSessionInternal({ dispatcherSessionId: 'source', message: 'Slow repo work', useWorktree: true, files });
       expect(res).toMatchObject({
         ok: true,
         wakeKind: 'provisioning',
@@ -2335,6 +2388,7 @@ describe('sendToSessionInternal two-phase worktree provisioning wiring', () => {
       });
       const createdId = (res as { targetSessionId: string }).targetSessionId;
       expect(enqueue).toHaveBeenCalledTimes(2);
+      expect(enqueue).toHaveBeenNthCalledWith(2, expect.objectContaining({ files }));
 
       const followUp = await h.sendToSessionInternal({ targetSessionId: createdId, message: 'Extra context' });
       expect(followUp).toMatchObject({ ok: true, wakeKind: 'queued' });
