@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { clearAll, LEGACY_TOPIC, subscribe } from '../../device-link/subscriptions.js';
 import { createTaskArchiveScheduler } from '../scheduler.js';
 import { TASK_MANAGEMENT_CHANNEL } from '../../../shared/taskManagement.js';
 import type { ArchiveProtection } from '../eligibility.js';
@@ -18,7 +19,6 @@ const h = vi.hoisted(() => ({
   powerOn: vi.fn(),
   owner: 'a',
   generation: 1,
-  remote: [] as string[],
   windows: [] as Array<{
     webContents: {
       id: number;
@@ -43,7 +43,6 @@ vi.mock('../../security/trustedAppRenderer.js', () => ({
   assertTrustedAppRendererEvent: vi.fn(),
   isTrustedAppRendererWindow: () => true,
 }));
-vi.mock('../../device-link/subscriptions.js', () => ({ getKnownControllerIds: () => h.remote }));
 vi.mock('../service.js', () => ({
   configureTaskArchivePlatform: h.configure,
   refreshTaskArchiveReadiness: h.refresh,
@@ -63,7 +62,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   h.owner = 'a';
   h.generation = 1;
-  h.remote = [];
+  clearAll();
   h.windows = [1, 2].map((id) => ({
     webContents: { id, once: vi.fn(), on: vi.fn(), send: vi.fn() },
   }));
@@ -98,7 +97,7 @@ function report(viewed: string[], drafts: string[], window = 0) {
     window,
   );
 }
-const protection = (): ArchiveProtection => h.configure.mock.calls[0][0].protection();
+const protection = (sessionId?: string): ArchiveProtection => h.configure.mock.calls[0][0].protection(sessionId);
 
 it('waits for all windows, retains both kinds of protection and invalidates them on account changes', async () => {
   expect(protection().ready).toBe(false);
@@ -158,10 +157,23 @@ it('validates day limits before writing and shares the normal settings operation
 it('treats unreported remote drafts and a reloading window as unknown', async () => {
   await report([], []);
   await report([], [], 1);
-  h.remote = ['controller'];
+  subscribe('controller', ['session:other']);
   expect(protection().remoteUnknown).toBe(true);
   h.windows[0].webContents.on.mock.calls.find(([name]) => name === 'did-start-loading')![1]();
   expect(protection().ready).toBe(false);
+});
+
+it('scopes explicit closeout protection to the target session while keeping global automatic protection', async () => {
+  await report(['viewed'], ['draft']);
+  await report([], [], 1);
+  subscribe('phone', ['session:other']);
+  expect(protection().remoteUnknown).toBe(true);
+  expect(protection('child').remoteUnknown).toBe(false);
+  expect(protection('other').remoteUnknown).toBe(true);
+  expect(protection('child').viewed.has('viewed')).toBe(true);
+  expect(protection('child').drafts.has('draft')).toBe(true);
+  subscribe('legacy', [LEGACY_TOPIC]);
+  expect(protection('child').remoteUnknown).toBe(true);
 });
 
 it('starts the grace period only after all main views mount; reports and wake cannot bypass it', async () => {

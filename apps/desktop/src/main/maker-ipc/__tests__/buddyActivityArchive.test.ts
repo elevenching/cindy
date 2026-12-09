@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { archiveDeliveredBuddySession, createBuddyArchiveReconciler, type BuddyArchiveProtection } from '../buddyActivityArchive.js';
+import { archiveDeliveredBuddySession, createBuddyArchiveReconciler, inspectDeliveredBuddyArchive, type BuddyArchiveProtection } from '../buddyActivityArchive.js';
 
 const native = vi.hoisted(() => ({ patch: vi.fn() }));
 vi.mock('../../localDb/ipc/sessions.js', () => ({ patchSessionMetaInDb: native.patch }));
@@ -18,6 +18,11 @@ function fixture() {
   };
   let busy = false;
   let protection: BuddyArchiveProtection = 'clear';
+  const runtime = {
+    restoreQueue: vi.fn(async () => true),
+    isTurnLeaseActive: vi.fn(async () => false),
+    hasBackgroundWork: vi.fn(async () => false),
+  };
   native.patch.mockReset().mockImplementation(async (_id, patch, options) => {
     options.beforeWrite();
     row.status = patch.status;
@@ -25,12 +30,12 @@ function fixture() {
   });
   const read = vi.fn(async () => row);
   return {
-    row, read, markPending: () => { busy = true; },
+    row, read, runtime, markPending: () => { busy = true; },
     setProtection: (value: BuddyArchiveProtection) => { protection = value; },
     ports: {
       client: { queryOne: read as Parameters<typeof archiveDeliveredBuddySession>[1]['client']['queryOne'] },
       assertCurrent: () => undefined, busy: () => busy, protection: () => protection,
-      restoreQueue: async () => true, isTurnLeaseActive: async () => false, hasBackgroundWork: async () => false,
+      ...runtime,
     },
   };
 }
@@ -80,6 +85,33 @@ it.each([
   Object.assign(f.row, { duplexProject: 1, worktreePath: '/repo/.cindy-worktrees/child' }, fields);
   expect(await archiveDeliveredBuddySession(request, f.ports)).toBe(expected);
   expect(f.row.status).toBe('active');
+  expect(native.patch).not.toHaveBeenCalled();
+});
+
+it('uses the same readiness for a delivered no-project execution in the inventory and archive', async () => {
+  const f = fixture();
+  f.row.duplexProject = 1;
+  f.setProtection('temporary');
+  expect(await inspectDeliveredBuddyArchive(request, f.ports)).toEqual({ state: 'deferred' });
+  expect(await archiveDeliveredBuddySession(request, f.ports)).toBe('deferred');
+  expect(native.patch).not.toHaveBeenCalled();
+
+  f.setProtection('clear');
+  expect(await inspectDeliveredBuddyArchive(request, f.ports)).toMatchObject({ state: 'ready' });
+  expect(await archiveDeliveredBuddySession(request, f.ports)).toBe('archived');
+  expect(f.row.status).toBe('archived');
+});
+
+it.each([
+  ['restoreQueue', false],
+  ['isTurnLeaseActive', true],
+  ['hasBackgroundWork', true],
+] as const)('preserves a genuinely occupied execution when %s returns %s', async (probe, value) => {
+  const f = fixture();
+  f.row.duplexProject = 1;
+  f.runtime[probe].mockResolvedValue(value);
+  expect(await inspectDeliveredBuddyArchive(request, f.ports)).toEqual({ state: 'deferred' });
+  expect(await archiveDeliveredBuddySession(request, f.ports)).toBe('deferred');
   expect(native.patch).not.toHaveBeenCalled();
 });
 

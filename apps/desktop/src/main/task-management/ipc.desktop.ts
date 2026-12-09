@@ -7,7 +7,7 @@ import {
   assertTrustedAppRendererEvent,
   isTrustedAppRendererWindow,
 } from '../security/trustedAppRenderer.js';
-import { getKnownControllerIds } from '../device-link/subscriptions.js';
+import { getKnownControllerIds, getKnownControllersForTopic } from '../device-link/subscriptions.js';
 import { isResourceUsageWebContentsId } from '../resource-usage-window/registry.js';
 import { isRemoteDesktopViewer } from '../remote-desktop-viewer/registry.js';
 import { isDeviceTerminalWindow } from '../device-terminal-window/registry.js';
@@ -63,7 +63,7 @@ export function registerTaskManagementIpc(): void {
   };
   configureTaskArchivePlatform({
     canRun: () => app.isPackaged || process.env.XDT_SCHEDULER_PASSIVE !== '1',
-    protection() {
+    protection(sessionId) {
       const scope = taskManagementScope();
       const viewed = new Set<string>();
       const drafts = new Set<string>();
@@ -86,7 +86,8 @@ export function registerTaskManagementIpc(): void {
         report.value.viewed.forEach((id) => viewed.add(id));
         report.value.drafts.forEach((id) => drafts.add(id));
       }
-      return { ready, viewed, drafts, remoteUnknown: getKnownControllerIds().length > 0 };
+      const remote = sessionId ? getKnownControllersForTopic(`session:${sessionId}`) : getKnownControllerIds();
+      return { ready, viewed, drafts, remoteUnknown: remote.length > 0 };
     },
     notice: (value) => broadcast(TASK_ARCHIVE_NOTICE, value),
     settingsChanged: () => broadcast(TASK_MANAGEMENT_CHANGED, { ownerId: activeDataOwnerId() }),

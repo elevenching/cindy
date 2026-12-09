@@ -121,7 +121,7 @@ import { onBotRemoteResourceChanged, scheduleBotRemoteResourceChangedForFollowed
 import { onBotReadStateChanged, loadAcknowledgedBotReadState } from './botReadStateStore.js';
 import { GROUP_FAILURE_READ_PREFIX } from '@cindy/maker-shared/teammate-status';
 import { createBuddyActivityService, isAgentBotExecutionAssignment, buddyActivityReturnRoute, publishBuddyFollowUpReceipt, listBuddyActivities, noteBuddyActivityInteraction, projectDisplayNameFromPath, resolveBuddyProjectDispatchPlan, resolveBuddyProjectWorktreeBase } from './buddyActivity.js';
-import { archiveDeliveredBuddySession, createBuddyArchiveReconciler, recoverDeliveredBuddySessions } from './buddyActivityArchive.js';
+import { archiveDeliveredBuddySession, createBuddyArchiveReconciler, inspectDeliveredBuddyArchive, recoverDeliveredBuddySessions, type BuddyArchivePorts } from './buddyActivityArchive.js';
 import type { BuddyActivityCallback } from '@cindy/mcps';
 import { buildBotProfilePrompt } from './botProfileRuntime.js';
 import { buildDeepLink } from '../../shared/deepLinkSchemes.js';
@@ -15367,32 +15367,35 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     || session.getTurnControlSnapshot().pendingInteractionCount > 0 || buddyActivityPending(session.id);
   const buddySessionHasBackgroundWork = async (session: Session) => Boolean(session.listBackgroundTasks().length
     || getClaudeSessionBackgroundActivity(session.id) || await session.hasLiveBackgroundWork());
+  const buddyArchivePorts = (owner: BuddyOwner, mode: 'automatic' | 'closeout'): BuddyArchivePorts => ({
+    client: owner.client,
+    assertCurrent: owner.assertCurrent,
+    restoreQueue: async sessionId => {
+      await inputCoordinator.ensureQueueRestored(sessionId);
+      return inputCoordinator.isQueueRestored(sessionId);
+    },
+    busy: sessionId => {
+      const execution = maker.getSession(sessionId);
+      return (mode === 'closeout' && closeoutSessionBusy(sessionId)) || isSessionSharedTaskActive(sessionId)
+        || getPendingInteractionsForSession(sessionId).length > 0
+        || (execution?.getTurnControlSnapshot().pendingInteractionCount ?? 0) > 0
+        || inputCoordinator.isExecutionPaused(sessionId)
+        || inputCoordinator.getQueueControlSnapshot(sessionId).steeringQueueClientIds.length > 0
+        || !!execution?.isTurnRunning() || isSessionInTurn(sessionId) || isSessionTurnPendingCompletion(sessionId)
+        || hasIdleReleaseQueuedWork(inputCoordinator, sessionId) || pendingCredentialSwitchHolder?.has(sessionId) === true;
+    },
+    isTurnLeaseActive: sessionId => sessionTurnLeaseTracker.isTurnActive(sessionId),
+    hasBackgroundWork: async sessionId => {
+      const execution = maker.getSession(sessionId);
+      return Boolean(execution?.listBackgroundTasks().length || getClaudeSessionBackgroundActivity(sessionId)
+        || await execution?.hasLiveBackgroundWork());
+    },
+    protection: (sessionId, finishedReportAt) => taskProtectionForBuddyArchive(sessionId, finishedReportAt, mode),
+  });
   const archiveBuddyExecution = async (request: Parameters<typeof archiveDeliveredBuddySession>[0],
-    owner = buddyActivityOwner(), preserveFiles?: () => Promise<boolean>) => {
+    owner = buddyActivityOwner(), closeout?: { preserveFiles(): Promise<boolean> }) => {
     const archived = await archiveDeliveredBuddySession(request, {
-      client: owner.client,
-      assertCurrent: owner.assertCurrent,
-      restoreQueue: async sessionId => {
-        await inputCoordinator.ensureQueueRestored(sessionId);
-        return inputCoordinator.isQueueRestored(sessionId);
-      },
-      busy: sessionId => {
-        const execution = maker.getSession(sessionId);
-        return isSessionSharedTaskActive(sessionId) || getPendingInteractionsForSession(sessionId).length > 0
-          || (execution?.getTurnControlSnapshot().pendingInteractionCount ?? 0) > 0
-          || inputCoordinator.isExecutionPaused(sessionId)
-          || inputCoordinator.getQueueControlSnapshot(sessionId).steeringQueueClientIds.length > 0
-          || !!execution?.isTurnRunning() || isSessionInTurn(sessionId) || isSessionTurnPendingCompletion(sessionId)
-          || hasIdleReleaseQueuedWork(inputCoordinator, sessionId) || pendingCredentialSwitchHolder?.has(sessionId) === true;
-      },
-      isTurnLeaseActive: sessionId => sessionTurnLeaseTracker.isTurnActive(sessionId),
-      hasBackgroundWork: async sessionId => {
-        const execution = maker.getSession(sessionId);
-        return Boolean(execution?.listBackgroundTasks().length || getClaudeSessionBackgroundActivity(sessionId)
-          || await execution?.hasLiveBackgroundWork());
-      },
-      protection: taskProtectionForBuddyArchive,
-      preserveFiles,
+      ...buddyArchivePorts(owner, closeout ? 'closeout' : 'automatic'), ...closeout,
     });
     owner.assertCurrent();
     if (archived === 'archived') owner.notify(request.botId);
@@ -15968,12 +15971,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       }
       return sessions;
     };
+    const archivePorts = buddyArchivePorts(owner, 'closeout');
     const inspect = async (id: string, projects: CloseoutProject[]) => {
       const entry = { sessionId: id, title: projects.at(-1)!.view.title };
       const row = await executionRow(id);
       const protectedExecution = !row || row.source !== 'desktop' || Boolean(row.remote || row.device)
         || isSessionSharedTaskActive(id) || (row.status !== 'active' && row.status !== 'archived');
-      const occupied = row && !row.remote && !row.device ? await busy(id) : false;
       const activities = await Promise.all(projects.map(async project => ({
         id: project.activityId, kind: project.kind, phase: project.view.phase, revision: project.view.revision,
         deliveryId: project.delivery?.clientId,
@@ -15983,6 +15986,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         .filter(file => file.status !== 'deleted' && path.isAbsolute(file.absolutePath)).map(file => file.absolutePath)))];
       const delivered = activities.every(activity => activity.phase === 'completed' && activity.deliveryVisible)
         && (await Promise.all(files.map(file => fsp.access(file).then(() => true, () => false)))).every(Boolean);
+      const finishedReportAt = Math.max(...projects.map(project => project.delivery?.finishedAt ?? 0));
+      const readiness = !protectedExecution && delivered && row.status === 'active'
+        ? await inspectDeliveredBuddyArchive({ sessionId: id, parentSessionId: sessionId, botId, finishedReportAt }, archivePorts)
+        : undefined;
+      const occupied = readiness
+        ? readiness.state === 'deferred'
+        : Boolean(row && !row.remote && !row.device && await busy(id));
+      const protectedFromArchive = protectedExecution || readiness?.state === 'ineligible';
       const meta = protectedExecution ? undefined : worktreeStore.get(id);
       const journal = protectedExecution ? undefined : await listRecycleRecordsWithHistory();
       const record = journal?.filter(record => record.meta.sessionId === id
@@ -15997,14 +16008,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         worktree.status === 'deliverable_inside' || (allowRetain &&
           (worktree.status === 'dirty_files' || worktree.status === 'unmerged_branch')));
       const reason: AgentBotCloseoutItem['reason'] = occupied ? 'busy' : !delivered ? 'delivery'
-        : protectedExecution ? 'protected' : worktree.status === 'recycling' || worktree.status === 'clean_merged' ? 'recycle'
+        : protectedFromArchive ? 'protected' : worktree.status === 'recycling' || worktree.status === 'clean_merged' ? 'recycle'
           : 'keepReason' in worktree ? worktree.keepReason : worktree.status === 'unverified' ? 'unverified' : undefined;
       const result: AgentBotCloseoutItem = !occupied && delivered && preserved
         ? { ...entry, state: 'retained', reason }
           : reason || row?.status !== 'archived' ? { ...entry, state: 'pending', reason: reason ?? 'recycle' }
             : { ...entry, state: removed ? 'recycled' : 'archived' };
       return {
-        execution: { ...entry, activities, busy: occupied, protected: protectedExecution, status: row?.status ?? null,
+        execution: { ...entry, activities, busy: occupied, protected: protectedFromArchive, status: row?.status ?? null,
           worktree, result } satisfies CloseoutExecution,
         files, meta, record, delivered,
       };
@@ -16047,7 +16058,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const finishedReportAt = Math.max(...projects.map(project => project.delivery?.finishedAt ?? 0));
         if (!finishedReportAt) return { ...result, reason: 'unverified' };
         const archived = await archiveBuddyExecution({ sessionId: id, parentSessionId: sessionId, botId, finishedReportAt }, owner,
-          async () => {
+          { async preserveFiles() {
             await currentProjects();
             const current = worktreeStore.get(id);
             if (!current && (await executionRow(id))?.worktreePath && worktree.status === 'none') throw new AgentBotCloseoutBlocked('changed');
@@ -16058,7 +16069,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             await assertCurrent();
             assertCaller();
             return preserve;
-          });
+          } });
         if (archived !== 'archived') return { ...result, reason: archived === 'deferred' ? 'busy' : 'protected' };
         if (meta && !preserve) {
           await assertCurrent();

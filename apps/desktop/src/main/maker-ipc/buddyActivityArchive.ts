@@ -23,7 +23,7 @@ interface ArchiveRow extends ArchiveCandidateRow {
 
 type ArchiveOutcome = 'archived' | 'deferred' | 'ineligible';
 export type BuddyArchiveProtection = 'clear' | 'temporary' | 'restored';
-interface ArchivePorts {
+export interface BuddyArchivePorts {
   client: Pick<DbClient, 'queryOne'>;
   assertCurrent(): void;
   restoreQueue(id: string): Promise<boolean>;
@@ -59,41 +59,61 @@ export async function recoverDeliveredBuddySessions(
 
 class ArchiveProtected extends Error {}
 
-export async function archiveDeliveredBuddySession(request: BuddyActivityArchiveRequest, ports: ArchivePorts): Promise<ArchiveOutcome> {
-  const { sessionId: id, parentSessionId, botId, finishedReportAt } = request;
-  if (id === parentSessionId) return 'ineligible';
-  return withSessionRouteLock(id, async () => {
-    ports.assertCurrent();
-    const row = await ports.client.queryOne<ArchiveRow>(BUDDY_ARCHIVE_ROW_SQL, [id, parentSessionId, botId, finishedReportAt]);
-    ports.assertCurrent();
-    if (!row || row.status !== 'active' || row.source !== 'desktop' || row.botLinked
-      || (row.userSendAt ?? 0) > finishedReportAt || (row.clearedAt ?? 0) > finishedReportAt
-      || !row.activeTurnStartedAt || row.activeTurnStartedAt > finishedReportAt
-      || parseSessionCreatedBy(row.createdBySession)?.sessionId !== parentSessionId) return 'ineligible';
+type ArchiveReadiness =
+  | { state: 'ready'; lastActivityAt: number; guard?: BuddyArchiveGuard }
+  | { state: 'deferred' | 'ineligible' };
 
-    const buddyArchiveGuard = row.duplexProject ? { parentSessionId, botId, finishedReportAt } : undefined;
-    const candidate = buddyArchiveGuard ? { ...row, worktreePath: null } : row;
-    const reason = taskArchiveKeepReason(candidate, { now: Date.now(), days: 0, busy: false, protection: noWindowProtection });
-    if (reason === 'managed' || reason === 'unknown' && !row.attached) return 'ineligible';
-    const protection = () => ports.protection(id, finishedReportAt);
-    if (protection() === 'restored') return 'ineligible';
-    const stillIdle = () => protection() === 'clear' && !ports.busy(id);
-    if (reason || row.activeTeam || row.pendingDecision || (row.snoozedUntil ?? 0) > Date.now() || !stillIdle()
-      || !await ports.restoreQueue(id) || await ports.isTurnLeaseActive(id) || await ports.hasBackgroundWork(id)) return 'deferred';
+function canArchiveNow({ sessionId, finishedReportAt }: BuddyActivityArchiveRequest, ports: BuddyArchivePorts) {
+  return ports.protection(sessionId, finishedReportAt) === 'clear' && !ports.busy(sessionId);
+}
+
+export async function inspectDeliveredBuddyArchive(
+  request: BuddyActivityArchiveRequest,
+  ports: BuddyArchivePorts,
+): Promise<ArchiveReadiness> {
+  const { sessionId: id, parentSessionId, botId, finishedReportAt } = request;
+  if (id === parentSessionId) return { state: 'ineligible' };
+  ports.assertCurrent();
+  const row = await ports.client.queryOne<ArchiveRow>(BUDDY_ARCHIVE_ROW_SQL, [id, parentSessionId, botId, finishedReportAt]);
+  ports.assertCurrent();
+  if (!row || row.status !== 'active' || row.source !== 'desktop' || row.botLinked
+    || (row.userSendAt ?? 0) > finishedReportAt || (row.clearedAt ?? 0) > finishedReportAt
+    || !row.activeTurnStartedAt || row.activeTurnStartedAt > finishedReportAt
+    || parseSessionCreatedBy(row.createdBySession)?.sessionId !== parentSessionId) return { state: 'ineligible' };
+
+  const guard = row.duplexProject ? { parentSessionId, botId, finishedReportAt } : undefined;
+  const candidate = guard ? { ...row, worktreePath: null } : row;
+  const reason = taskArchiveKeepReason(candidate, { now: Date.now(), days: 0, busy: false, protection: noWindowProtection });
+  if (reason === 'managed' || reason === 'unknown' && !row.attached
+    || ports.protection(id, finishedReportAt) === 'restored') return { state: 'ineligible' };
+  if (reason || row.activeTeam || row.pendingDecision || (row.snoozedUntil ?? 0) > Date.now()
+    || !await ports.restoreQueue(id) || !canArchiveNow(request, ports)
+    || await ports.isTurnLeaseActive(id) || await ports.hasBackgroundWork(id) || !canArchiveNow(request, ports)) {
+    return { state: 'deferred' };
+  }
+  ports.assertCurrent();
+  return { state: 'ready', lastActivityAt: row.lastActivityAt, guard };
+}
+
+export async function archiveDeliveredBuddySession(request: BuddyActivityArchiveRequest, ports: BuddyArchivePorts): Promise<ArchiveOutcome> {
+  const id = request.sessionId;
+  return withSessionRouteLock(id, async () => {
+    const readiness = await inspectDeliveredBuddyArchive(request, ports);
+    if (readiness.state !== 'ready') return readiness.state;
 
     const beforeWrite = () => {
       ports.assertCurrent();
-      if (!stillIdle()) throw new ArchiveProtected();
+      if (!canArchiveNow(request, ports)) throw new ArchiveProtected();
     };
     try {
       const preserveFiles = await ports.preserveFiles?.();
       const archived = await patchSessionMetaInDb(id, { status: 'archived' }, {
-        routeLockHeld: true, beforeWrite, idleArchiveCutoff: row.lastActivityAt, buddyArchiveGuard,
+        routeLockHeld: true, beforeWrite, idleArchiveCutoff: readiness.lastActivityAt, buddyArchiveGuard: readiness.guard,
         ...(ports.preserveFiles && { preserveFiles, ownWorktreeOnly: true }),
       });
       ports.assertCurrent();
       if (archived.status !== 'archived') return 'deferred';
-      if (!stillIdle()) {
+      if (!canArchiveNow(request, ports)) {
         await patchSessionMetaInDb(id, { status: 'active' }, {
           routeLockHeld: true, beforeWrite: ports.assertCurrent,
         });

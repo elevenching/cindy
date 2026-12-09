@@ -24,7 +24,7 @@ let runtime: {
 } | null = null;
 let platform: {
   canRun(): boolean;
-  protection(): ArchiveProtection;
+  protection(sessionId?: string): ArchiveProtection;
   notice(value: TaskArchiveNotice): void;
   settingsChanged(): void;
 } | null = null;
@@ -37,10 +37,15 @@ const unavailable: ArchiveProtection = {
 export function isTaskBusyForArchive(id: string): boolean {
   return !runtime || runtime.busy(id) || isProvisionalSession(id);
 }
-export function taskProtectionForBuddyArchive(id: string, finishedReportAt: number): 'clear' | 'temporary' | 'restored' {
+export function taskProtectionForBuddyArchive(
+  id: string,
+  finishedReportAt: number,
+  mode: 'automatic' | 'closeout' = 'automatic',
+): 'clear' | 'temporary' | 'restored' {
   if ((taskManagementStore.restoredAt()[id] ?? 0) >= finishedReportAt) return 'restored';
-  const protection = platform?.protection() ?? unavailable;
-  return !platform?.canRun() || !protection.ready || protection.remoteUnknown || protection.viewed.has(id) || protection.drafts.has(id)
+  const protection = platform?.protection(mode === 'closeout' ? id : undefined) ?? unavailable;
+  return (mode === 'automatic' && !platform?.canRun()) || !protection.ready || protection.remoteUnknown
+    || protection.viewed.has(id) || protection.drafts.has(id)
     ? 'temporary' : 'clear';
 }
 
