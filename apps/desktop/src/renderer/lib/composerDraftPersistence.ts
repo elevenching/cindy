@@ -1,150 +1,352 @@
-import type { ComposerDraft } from './composerDraftStore';
-import type { AttachedFile } from './fileTypes';
-import { createLogger } from './logger';
+import type { JSONContent } from '@tiptap/core';
+import type { ComposerDraftClearReason } from '@cindy/device-link';
+import {
+  NEW_MAKER_DRAFT_KEY,
+  parseRemoteNewMakerDraftKey,
+} from '@/features/cc-agent/newMakerDraftKeys';
 
-const PREFIX = 'cindy:composerDraft:v1:';
-const log = createLogger('ComposerDraftStore');
+const STORAGE_PREFIX = 'cindy.composerDraft.v1:';
+const REMOTE_STORAGE_PREFIX = 'cindy.remoteComposerDraft.v1:';
+export const COMPOSER_DRAFT_PERSIST_DEBOUNCE_MS = 400;
+export const COMPOSER_DRAFT_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+export const COMPOSER_DRAFT_MAX_ENTRIES = 200;
+export const COMPOSER_DRAFT_MAX_BYTES = 512 * 1024;
 const CLEARED_MARKER = JSON.stringify({ v: 1, cleared: true });
 
-function isCacheUrl(url: string | undefined): boolean {
-  return url !== undefined && /^(?:cindy-media|xdt-image):\/\//.test(url);
+interface StoredComposerDraft {
+  v: 1;
+  text: JSONContent;
+  updatedAt: number;
 }
 
-export function persistableAttachment(file: AttachedFile): AttachedFile | null {
-  if (file.mcpAppResourceKey) return null;
-  if (file.category === 'image' ? !isCacheUrl(file.url)
-    : !/^(?:\/|[a-z]:[\\/]|\\\\)/i.test(file.path) || (file.url && !isCacheUrl(file.url))) {
+export interface PersistedComposerDraft {
+  sessionId: string;
+  text: JSONContent;
+  updatedAt: number;
+}
+
+function storage(): Storage | null {
+  try {
+    return globalThis.localStorage ?? null;
+  } catch {
     return null;
   }
-  const { base64, textContent, truncated, thumbnailUrl, annotationSourceUrl, ...reference } = file;
-  return {
-    ...reference,
-    ...(isCacheUrl(annotationSourceUrl) ? { annotationSourceUrl } : {}),
-  };
 }
 
-function durableDraft(draft: ComposerDraft): ComposerDraft {
-  return {
-    text: draft.text,
-    attachments: draft.attachments.flatMap(file => {
-      const reference = persistableAttachment(file);
-      return reference ? [reference] : [];
-    }),
-    ...(draft.builtInSkillIntent ? { builtInSkillIntent: draft.builtInSkillIntent } : {}),
-    ...(draft.botGroupQuote ? { botGroupQuote: draft.botGroupQuote } : {}),
-    ...(draft.botReplyQuote ? { botReplyQuote: draft.botReplyQuote } : {}),
-    ...(draft.botGroupMentions?.length ? { botGroupMentions: draft.botGroupMentions } : {}),
-    ...(draft.botGroupEdit ? { botGroupEdit: draft.botGroupEdit } : {}),
-    ...(draft.botGroupSendAttempt ? { botGroupSendAttempt: draft.botGroupSendAttempt } : {}),
-  };
+export function isPersistableComposerDraftSessionId(sessionId: string): boolean {
+  if (sessionId === NEW_MAKER_DRAFT_KEY) return true;
+  return sessionId.length > 0 && !sessionId.includes(':') && !sessionId.startsWith('__');
 }
 
-function mayPersist(ownerKey: string, sessionId: string): boolean {
-  return ownerKey.startsWith('owner:') &&
-    !/^(?:queue-edit:|side-chat-pending:|remote-create-draft-)/.test(sessionId);
+function storageKeyFor(ownerScopedKey: string): string {
+  return `${STORAGE_PREFIX}${ownerScopedKey}`;
 }
 
-export function createComposerDraftPersistence(hasContent: (draft: ComposerDraft) => boolean) {
-  const persisted = new Map<string, string>();
-  const storedDrafts = new Map<string, ComposerDraft>();
-  let restoredStorage: Storage | undefined;
-
-  function read(key: string, raw: string | null): ComposerDraft | undefined {
-    if (!raw) {
-      storedDrafts.delete(key);
-      return undefined;
+function parseStored(raw: string): StoredComposerDraft | null {
+  try {
+    const parsed = JSON.parse(raw) as Partial<StoredComposerDraft> | null;
+    if (
+      !parsed ||
+      parsed.v !== 1 ||
+      typeof parsed.updatedAt !== 'number' ||
+      !Number.isFinite(parsed.updatedAt) ||
+      !parsed.text ||
+      typeof parsed.text !== 'object' ||
+      parsed.text.type !== 'doc'
+    ) {
+      return null;
     }
+    return parsed as StoredComposerDraft;
+  } catch {
+    return null;
+  }
+}
+
+export function writePersistedComposerDraft(
+  ownerScopedKey: string,
+  text: JSONContent,
+  now = Date.now(),
+): boolean {
+  const store = storage();
+  if (!store) return false;
+  const key = storageKeyFor(ownerScopedKey);
+  try {
+    const value = JSON.stringify({ v: 1, text, updatedAt: now } satisfies StoredComposerDraft);
+    if (value.length * 2 > COMPOSER_DRAFT_MAX_BYTES) {
+      store.removeItem(key);
+      return false;
+    }
+    store.setItem(key, value);
+    return true;
+  } catch {
     try {
-      const value: ComposerDraft = JSON.parse(raw);
-      if (!Array.isArray(value?.attachments) || (value.text !== null && value.text?.type !== 'doc')) return;
-      const draft = durableDraft(value);
-      if (!hasContent(draft)) return;
-      storedDrafts.set(key, draft);
-      return draft;
+      store.removeItem(key);
+    } catch {
+    }
+    return false;
+  }
+}
+
+export function readPersistedComposerDraftChange(
+  storageKey: string,
+  newValue: string | null,
+  oldValue: string | null,
+  ownerPrefix: string,
+): { sessionId: string; text: JSONContent | null } | null {
+  const prefix = storageKeyFor(ownerPrefix);
+  if (!storageKey.startsWith(prefix)) return null;
+  const sessionId = storageKey.slice(prefix.length);
+  if (!isPersistableComposerDraftSessionId(sessionId)) return null;
+  try {
+    if (storage()?.getItem(storageKey) !== newValue) return null;
+  } catch {
+    return null;
+  }
+  if (newValue === null && oldValue !== CLEARED_MARKER) return null;
+  return { sessionId, text: newValue ? parseStored(newValue)?.text ?? null : null };
+}
+
+export function removePersistedComposerDraft(ownerScopedKey: string): void {
+  const store = storage();
+  if (!store) return;
+  const key = storageKeyFor(ownerScopedKey);
+  try {
+    store.setItem(key, CLEARED_MARKER);
+  } catch {
+  }
+  try {
+    store.removeItem(key);
+  } catch {
+  }
+}
+
+export function readPersistedComposerDrafts(
+  ownerPrefix: string,
+  now = Date.now(),
+): PersistedComposerDraft[] {
+  const store = storage();
+  if (!store) return [];
+  const prefix = storageKeyFor(ownerPrefix);
+  const live: Array<{ key: string; sessionId: string; draft: StoredComposerDraft }> = [];
+  const stale: string[] = [];
+  try {
+    for (let index = 0; index < store.length; index += 1) {
+      const key = store.key(index);
+      if (!key?.startsWith(prefix)) continue;
+      const sessionId = key.slice(prefix.length);
+      const raw = store.getItem(key);
+      const draft = raw ? parseStored(raw) : null;
+      if (
+        !draft ||
+        !isPersistableComposerDraftSessionId(sessionId) ||
+        now - draft.updatedAt > COMPOSER_DRAFT_TTL_MS
+      ) {
+        stale.push(key);
+        continue;
+      }
+      live.push({ key, sessionId, draft });
+    }
+  } catch {
+    return [];
+  }
+  live.sort((left, right) => right.draft.updatedAt - left.draft.updatedAt);
+  for (const extra of live.splice(COMPOSER_DRAFT_MAX_ENTRIES)) stale.push(extra.key);
+  for (const key of stale) {
+    try {
+      store.removeItem(key);
     } catch {
     }
   }
+  return live.map(({ sessionId, draft }) => ({
+    sessionId,
+    text: draft.text,
+    updatedAt: draft.updatedAt,
+  }));
+}
 
-  return {
-    storedDrafts: () => storedDrafts.values(),
-    restore(
-      apply: (ownerKey: string, draft: ComposerDraft) => void,
-      beforeExternalChange: (ownerKey: string) => void,
-      onExternalChange: (ownerKey: string, draft: ComposerDraft | undefined) => void,
-    ): void {
-      try {
-        const storage = globalThis.localStorage;
-        if (!storage || restoredStorage === storage) return;
-        if (restoredStorage) {
-          persisted.clear();
-          storedDrafts.clear();
-        }
-        for (let i = 0; i < storage.length; i += 1) {
-          const key = storage.key(i);
-          if (!key?.startsWith(PREFIX)) continue;
-          const ownerKey = key.slice(PREFIX.length);
-          const sessionId = ownerKey.match(/^owner:[^:]+:(.+)$/s)?.[1];
-          if (!sessionId || !mayPersist(ownerKey, sessionId)) continue;
-          const raw = storage.getItem(key);
-          const draft = read(key, raw);
-          if (raw && draft) {
-            persisted.set(key, raw);
-            apply(ownerKey, draft);
+export function clearMigratedPersistedComposerDrafts(
+  ownerPrefix: string,
+  sessionIds: readonly string[],
+): void {
+  const store = storage();
+  if (!store) return;
+  for (const sessionId of sessionIds) {
+    try {
+      store.removeItem(storageKeyFor(`${ownerPrefix}${sessionId}`));
+    } catch {
+    }
+  }
+}
+
+export interface PersistedRemoteComposerDraftPendingClear {
+  reason: ComposerDraftClearReason;
+  baseRevision?: number;
+  clearedAt: number;
+}
+
+export interface PersistedRemoteComposerDraftSnapshot {
+  v: 1;
+  deviceId: string;
+  sessionKey: string;
+  text: JSONContent | null;
+  updatedAt: number;
+  revision: number;
+  dirtyText?: boolean;
+  pendingClear?: PersistedRemoteComposerDraftPendingClear;
+  pendingRemovedAttachmentIds?: string[];
+}
+
+export interface PersistedRemoteComposerDraftEntry {
+  localKey: string;
+  snapshot: PersistedRemoteComposerDraftSnapshot;
+}
+
+function remoteStorageKeyFor(ownerScopedKey: string): string {
+  return `${REMOTE_STORAGE_PREFIX}${ownerScopedKey}`;
+}
+
+function isPersistableRemoteLocalKey(localKey: string): boolean {
+  if (parseRemoteNewMakerDraftKey(localKey)) return true;
+  return isPersistableComposerDraftSessionId(localKey);
+}
+
+function parseStoredRemoteSnapshot(raw: string): PersistedRemoteComposerDraftSnapshot | null {
+  try {
+    const parsed = JSON.parse(raw) as Partial<PersistedRemoteComposerDraftSnapshot> | null;
+    if (
+      !parsed ||
+      parsed.v !== 1 ||
+      typeof parsed.deviceId !== 'string' ||
+      !parsed.deviceId ||
+      typeof parsed.sessionKey !== 'string' ||
+      !parsed.sessionKey ||
+      typeof parsed.updatedAt !== 'number' ||
+      !Number.isFinite(parsed.updatedAt)
+    ) {
+      return null;
+    }
+    const text =
+      parsed.text && typeof parsed.text === 'object' && parsed.text.type === 'doc'
+        ? parsed.text
+        : null;
+    const revision =
+      typeof parsed.revision === 'number' && Number.isFinite(parsed.revision) && parsed.revision >= 0
+        ? Math.floor(parsed.revision)
+        : 0;
+    const rawClear = parsed.pendingClear;
+    const pendingClear: PersistedRemoteComposerDraftPendingClear | undefined =
+      rawClear &&
+      typeof rawClear === 'object' &&
+      typeof rawClear.clearedAt === 'number' &&
+      Number.isFinite(rawClear.clearedAt)
+        ? {
+            reason:
+              rawClear.reason === 'sent' || rawClear.reason === 'deleted' || rawClear.reason === 'manual'
+                ? rawClear.reason
+                : 'manual',
+            ...(typeof rawClear.baseRevision === 'number' && Number.isFinite(rawClear.baseRevision)
+              ? { baseRevision: Math.floor(rawClear.baseRevision) }
+              : {}),
+            clearedAt: rawClear.clearedAt,
           }
-        }
-        restoredStorage = storage;
-        globalThis.addEventListener?.('storage', event => {
-          const key = event.key;
-          if (storage !== globalThis.localStorage || (event.storageArea && event.storageArea !== storage)
-            || !key?.startsWith(PREFIX) || storage.getItem(key) !== event.newValue) return;
-          const ownerKey = key.slice(PREFIX.length);
-          beforeExternalChange(ownerKey);
-          if (storage.getItem(key) !== event.newValue) return;
-          if (event.newValue === null) {
-            storedDrafts.delete(key);
-            if (event.oldValue !== CLEARED_MARKER) return;
-            persisted.delete(key);
-            onExternalChange(ownerKey, undefined);
-            return;
-          }
-          const draft = read(key, event.newValue);
-          if (!draft || persisted.get(key) === event.newValue) return;
-          persisted.set(key, event.newValue);
-          onExternalChange(ownerKey, draft);
-        });
-      } catch {
-        log.warn('Could not read saved composer drafts');
+        : undefined;
+    const pendingRemovedAttachmentIds = Array.isArray(parsed.pendingRemovedAttachmentIds)
+      ? [
+          ...new Set(
+            parsed.pendingRemovedAttachmentIds.filter(
+              (item): item is string => typeof item === 'string' && item.length > 0,
+            ),
+          ),
+        ]
+      : undefined;
+    return {
+      v: 1,
+      deviceId: parsed.deviceId,
+      sessionKey: parsed.sessionKey,
+      text,
+      updatedAt: parsed.updatedAt,
+      revision,
+      ...(parsed.dirtyText === true ? { dirtyText: true } : {}),
+      ...(pendingClear ? { pendingClear } : {}),
+      ...(pendingRemovedAttachmentIds && pendingRemovedAttachmentIds.length > 0
+        ? { pendingRemovedAttachmentIds }
+        : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function writePersistedRemoteComposerDraft(
+  ownerScopedKey: string,
+  snapshot: PersistedRemoteComposerDraftSnapshot,
+): boolean {
+  const store = storage();
+  if (!store) return false;
+  const key = remoteStorageKeyFor(ownerScopedKey);
+  try {
+    const value = JSON.stringify(snapshot);
+    if (value.length * 2 > COMPOSER_DRAFT_MAX_BYTES) {
+      store.removeItem(key);
+      return false;
+    }
+    store.setItem(key, value);
+    return true;
+  } catch {
+    try {
+      store.removeItem(key);
+    } catch {
+    }
+    return false;
+  }
+}
+
+export function removePersistedRemoteComposerDraft(ownerScopedKey: string): void {
+  const store = storage();
+  if (!store) return;
+  try {
+    store.removeItem(remoteStorageKeyFor(ownerScopedKey));
+  } catch {
+  }
+}
+
+export function readPersistedRemoteComposerDrafts(
+  ownerPrefix: string,
+  now = Date.now(),
+): PersistedRemoteComposerDraftEntry[] {
+  const store = storage();
+  if (!store) return [];
+  const prefix = remoteStorageKeyFor(ownerPrefix);
+  const live: Array<{ key: string; localKey: string; snapshot: PersistedRemoteComposerDraftSnapshot }> =
+    [];
+  const stale: string[] = [];
+  try {
+    for (let index = 0; index < store.length; index += 1) {
+      const key = store.key(index);
+      if (!key?.startsWith(prefix)) continue;
+      const localKey = key.slice(prefix.length);
+      const raw = store.getItem(key);
+      const snapshot = raw ? parseStoredRemoteSnapshot(raw) : null;
+      if (
+        !snapshot ||
+        !isPersistableRemoteLocalKey(localKey) ||
+        now - snapshot.updatedAt > COMPOSER_DRAFT_TTL_MS
+      ) {
+        stale.push(key);
+        continue;
       }
-    },
-    save(ownerKey: string, sessionId: string, draft: ComposerDraft | undefined): void {
-      if (!mayPersist(ownerKey, sessionId)) return;
-      try {
-        const storage = globalThis.localStorage;
-        if (!storage) return;
-        const key = PREFIX + ownerKey;
-        const snapshot = draft && durableDraft(draft);
-        const next = snapshot && hasContent(snapshot) ? JSON.stringify(snapshot) : undefined;
-        if (next === persisted.get(key)) return;
-        if (next === undefined) {
-          const observed = persisted.get(key);
-          persisted.delete(key);
-          const actual = storage.getItem(key);
-          if (actual === observed || actual === null) {
-            try {
-              storage.setItem(key, CLEARED_MARKER);
-            } finally {
-              storage.removeItem(key);
-            }
-            storedDrafts.delete(key);
-          }
-        } else {
-          storage.setItem(key, next);
-          persisted.set(key, next);
-          storedDrafts.set(key, snapshot!);
-        }
-      } catch {
-        log.warn('Could not save composer draft');
-      }
-    },
-  };
+      live.push({ key, localKey, snapshot });
+    }
+  } catch {
+    return [];
+  }
+  live.sort((left, right) => right.snapshot.updatedAt - left.snapshot.updatedAt);
+  for (const extra of live.splice(COMPOSER_DRAFT_MAX_ENTRIES)) stale.push(extra.key);
+  for (const key of stale) {
+    try {
+      store.removeItem(key);
+    } catch {
+    }
+  }
+  return live.map(({ localKey, snapshot }) => ({ localKey, snapshot }));
 }

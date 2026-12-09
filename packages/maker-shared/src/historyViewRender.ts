@@ -195,6 +195,7 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
     return structure.rebuild(item, next, {
       owner: view, key: summaries.map((summary) => summary.key).join('|'), expanded,
       revision: summaries.map((summary) => summary.revision).join('|'),
+      timelineBoundaries: summaries,
       previewComplete: summaries.every((summary) => summary.preview?.firstMessageId === summary.firstMessageId),
       ...(summaries.every((summary) => summary.quietBuddyActivity === true) ? { quietBuddyActivity: true } : {}),
       ...(lines ? { lines } : {}),

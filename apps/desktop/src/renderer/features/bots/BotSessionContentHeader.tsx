@@ -5,6 +5,10 @@ import { useTranslation } from 'react-i18next';
 
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { ChromeIconButton } from '@/components/title-bar/ChromeIconButton';
+import {
+  useRightSidebarHost,
+  type RightSidebarHostBridge,
+} from '@/features/right-sidebar/lib/rightSidebarHostContext';
 import { useRegisterContentHeader } from '../feature-context';
 import { BotAddToGroupMenu } from './BotAddToGroupMenu';
 import { BotAvatar } from './BotAvatar';
@@ -36,7 +40,15 @@ function useOpenBotSettings() {
   };
 }
 
-function BotSessionActions({ bot, activitiesUnavailable }: { bot: BotChatIdentity; activitiesUnavailable?: boolean }) {
+function BotSessionActions({
+  bot,
+  rightSidebarHost,
+  activitiesUnavailable,
+}: {
+  bot: BotChatIdentity;
+  rightSidebarHost?: RightSidebarHostBridge | null;
+  activitiesUnavailable?: boolean;
+}) {
   const { t } = useTranslation();
   const openSettings = useOpenBotSettings();
   const cloud = useCompanionCloud();
@@ -46,7 +58,9 @@ function BotSessionActions({ bot, activitiesUnavailable }: { bot: BotChatIdentit
   return (
     <div className="ml-auto flex shrink-0 items-center gap-1 text-[hsl(var(--titlebar-icon))]">
       {bot.canonicalChat && !bot.deviceId ? <BotAddToGroupMenu botId={bot.id} /> : null}
-      {bot.sessionId ? <BotGlanceButton bot={bot} cloudHome={homeKnown} activitiesUnavailable={activitiesUnavailable} /> : null}
+      {bot.sessionId ? (
+        <BotGlanceButton bot={bot} cloudHome={homeKnown} rightSidebarHost={rightSidebarHost} activitiesUnavailable={activitiesUnavailable} />
+      ) : null}
       <ChromeIconButton
         tooltip={t('bots.settings')}
         onClick={openSettings}
@@ -62,8 +76,16 @@ function BotSessionActions({ bot, activitiesUnavailable }: { bot: BotChatIdentit
   );
 }
 
-export function BotSessionContentHeader({ bot, showActions = true, activitiesUnavailable }: {
-  bot: BotChatIdentity; showActions?: boolean; activitiesUnavailable?: boolean;
+export function BotSessionContentHeader({
+  bot,
+  showActions = true,
+  rightSidebarHost,
+  activitiesUnavailable,
+}: {
+  bot: BotChatIdentity;
+  showActions?: boolean;
+  rightSidebarHost?: RightSidebarHostBridge | null;
+  activitiesUnavailable?: boolean;
 }) {
   const { t } = useTranslation();
   const openSettings = useOpenBotSettings();
@@ -84,20 +106,29 @@ export function BotSessionContentHeader({ bot, showActions = true, activitiesUna
         <BotAvatar bot={bot} size="xs" />
         <span className="min-w-0 truncate">{bot.name}</span>
       </button>
-      {showActions && <BotSessionActions bot={bot} activitiesUnavailable={activitiesUnavailable} />}
+      {showActions && <BotSessionActions bot={bot} rightSidebarHost={rightSidebarHost} activitiesUnavailable={activitiesUnavailable} />}
     </div>
   );
 }
 
-export function BotSessionContentHeaderRegistration({ bot, activitiesUnavailable }: {
-  bot: BotChatIdentity; activitiesUnavailable?: boolean;
-}) {
+export function BotSessionContentHeaderRegistration(props: { bot: BotChatIdentity; activitiesUnavailable?: boolean }) {
+  const { bot, activitiesUnavailable } = props;
+  const rightSidebarHost = useRightSidebarHost();
   const actionsInContent = window.electronAPI?.platform === 'win32';
   useRegisterContentHeader(useMemo(
-    () => <BotSessionContentHeader bot={bot} showActions={!actionsInContent} activitiesUnavailable={activitiesUnavailable} />,
-    [bot, actionsInContent, activitiesUnavailable],
+    () => (
+      <BotSessionContentHeader
+        bot={bot}
+        showActions={!actionsInContent}
+        rightSidebarHost={rightSidebarHost}
+        activitiesUnavailable={activitiesUnavailable}
+      />
+    ),
+    [bot, actionsInContent, rightSidebarHost, activitiesUnavailable],
   ));
-  return actionsInContent ? <BotChatContentActions>
-    <BotSessionActions bot={bot} activitiesUnavailable={activitiesUnavailable} />
-  </BotChatContentActions> : null;
+  return actionsInContent ? (
+    <BotChatContentActions>
+      <BotSessionActions bot={bot} rightSidebarHost={rightSidebarHost} activitiesUnavailable={activitiesUnavailable} />
+    </BotChatContentActions>
+  ) : null;
 }

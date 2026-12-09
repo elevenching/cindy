@@ -20,6 +20,10 @@ Cindy 在 ACP v1 握手时通过 `clientCapabilities.elicitation.form` 声明会
 旧版 Cindy 未声明该能力，Antigravity 继续使用聊天文字提问。此能力沿用既有提问交互，
 无需调整插件清单、安装、批准状态或设备连接协议。
 
+## Cindy 会话上下文快照
+
+普通插件任务可按 [ACP 扩展](protocol-compatibility.md#cindy-会话上下文快照)协商系统附录。只移动经既有作用域与 MCP 筛选的个性化、插件/技能索引、记忆索引与规则、通用工具说明；不借系统附录授予权限。审查、应用工具限制模式和伙伴任务不启用。Cindy 只在当前运行中保留最近使用的快照，缓存命中时子进程接回用原字节，淘汰后再打开或冷恢复时重新生成；远端沿用启动选项已有的快照输入，不加跨设备传输。未匹配的宿主/插件继续旧路径，已接回快照的会话在同一运行中降级时只在下一条普通消息补一次允许的上下文。系统附录和动态说明分开：插件用 `usage_update._meta.cindy.compacted` 报压缩；新版会话只在消息里补动态说明，旧路径继续按既有规则恢复上下文。作者约定见 [内置作者手册](../../apps/desktop/resources/system-skills/cindy-plugin-creator/references/plugin-harnesses.md#4644-cindy-会话上下文快照)。
+
 ## 本机企业 BYOK 模型转发
 
 `byokModelRelay` 仅申请 BYOK 安装授权；引擎须经 `PUT /harnesses` 上报 `available: true`，且生效的 `hostModelRouting.protocols` 包含 `anthropic-messages`。运行时路由整份覆盖静态声明，省略路由时使用静态声明，与普通宿主路由一致。插件拿不到密钥。首版仅支持来源为企业、由企业统一管理且使用 Anthropic Messages 格式的 BYOK 连接；个人自行配置的 BYOK 不在范围内。个人和企业使用的 Cindy AI 模型都不需要这项授权，也不受它控制。以后若扩大适用范围，必须用新的授权说明 key 让用户重新确认，不能沿用现有批准。要显示企业 BYOK 模型行，生效的路由须省略 `providers` 或在名单中包含 `byok`。`["byok"]` 只配企业 BYOK，不含个人自定义供应商或 xAI；和其他条目按并集匹配。不能逐个列企业 BYOK ID，显式空数组仍会被拒绝。

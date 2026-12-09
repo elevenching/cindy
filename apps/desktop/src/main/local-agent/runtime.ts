@@ -16,6 +16,7 @@ import { LOCAL_AGENT_ROUTE } from './catalog.js';
 import { localAgentResumeId, readLocalAgentResumeId, type LocalAgentExecutionRoute, type LocalAgentRouteResolver } from './groupRoute.js';
 import type { LocalAgentLoadTracker } from './load.js';
 import {
+  localAgentPermissionMode,
   localAgentVisibleSessionHost,
   registerLocalAgentVisibleRuntime,
 } from './visibleSessions.js';
@@ -336,7 +337,7 @@ export async function openLocalAgentRuntime(
       effort: effort as StartSessionOptions['effort'],
       userPrompt: instructions,
       makerMemoryEnabled: false,
-      permissionMode: engine === 'acp' ? 'ask' : 'bypassPermissions',
+      permissionMode: engine === 'acp' ? 'ask' : localAgentPermissionMode,
       resumeSessionId: resume,
       [LOCAL_AGENT_CLIENT]: {
         ...(route.agentDeviceId ? { agentDeviceId: route.agentDeviceId } : {}),
@@ -451,7 +452,11 @@ export async function openLocalAgentRuntime(
     return next;
   };
   const start = (resume?: string, expected = epoch) => locked(() => startUnlocked(resume, expected));
-  if (visibleHost) unregisterVisibleRuntime = registerLocalAgentVisibleRuntime(sessionId, close);
+  if (visibleHost) {
+    unregisterVisibleRuntime = registerLocalAgentVisibleRuntime(
+      sessionId, input.access === 'full' ? 'native' : 'client-only', close, visibleHost.released,
+    );
+  }
   try {
     handle = await start(resumeBinding.native);
   } catch (error) {

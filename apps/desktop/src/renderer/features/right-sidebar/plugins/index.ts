@@ -11,6 +11,7 @@ import './group-thread';
 import './group-thread-list';
 import './dm-thread';
 import './dispatched-task';
+import './bot-glance';
 import './background-tasks';
 import './resource-usage';
 import './plugin-view';

@@ -3,7 +3,7 @@ import { readInstalledGhostsSnapshot } from '@/cindy-brain/useInstalledGhosts';
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Activity, MessageCircle, MessagesSquare, Bot, FolderTree, Globe, Terminal, GitPullRequestArrow, UsersRound, ListTodo, Pin, Plus, Puzzle, X, Maximize2, Minimize2, PictureInPicture2, Wrench } from 'lucide-react';
+import { Activity, MessageCircle, MessagesSquare, Bot, FolderTree, Globe, Terminal, GitPullRequestArrow, UsersRound, LayoutGrid, ListTodo, Pin, Plus, Puzzle, X, Maximize2, Minimize2, PictureInPicture2, Wrench } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
@@ -26,7 +26,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { AddTabDropdown } from './AddTabDropdown';
 import type { TabCreationMenu } from './lib/useTabCreationMenu';
-import { getTabKind, hydrateTabState } from './registry';
+import { getTabKind, hydrateTabState, isTabKindDetachable } from './registry';
 import { TAB_GROUP_IDS, tabGroupLabelKey, type TabGroupId } from './tabGroups';
 import type { BuiltinTabKindId, TabKindId, TabState } from './types';
 
@@ -101,6 +101,7 @@ const KIND_ICON: Record<BuiltinTabKindId, LucideIcon> = {
   'group-thread-list': MessagesSquare,
   'dm-thread': MessagesSquare,
   'dispatched-task': MessageCircle,
+  'bot-glance': LayoutGrid,
   'background-tasks': ListTodo,
   'resource-usage': Activity,
   'cindy-make': Wrench,
@@ -122,6 +123,7 @@ const KIND_LABEL_KEY: Record<BuiltinTabKindId, string> = {
   'group-thread-list': 'bots.groupChat.server.thread.indexTitle',
   'dm-thread': 'bots.groupChat.server.topic',
   'dispatched-task': 'chat.botStartedTasks.untitled',
+  'bot-glance': 'bots.glance.tabTitle',
   'background-tasks': 'rightSidebar.tabs.kinds.backgroundTasks',
   'resource-usage': 'rightSidebar.tabs.kinds.resourceUsage',
   'cindy-make': 'settings.cindyMake.title',
@@ -315,6 +317,14 @@ export function TabStrip({
       toast.warning(t('ccAgent.sidebar.deepLink.copyFailed'));
     }
   }
+  const contextTab = contextMenu
+    ? (tabs.find((tab) => tab.id === contextMenu.tabId) ??
+        pinnedTabs.find((tab) => tab.id === contextMenu.tabId) ??
+        null)
+    : null;
+  const canDetachContextTab = Boolean(
+    onDetachTab && contextTab && isTabKindDetachable(contextTab.kind),
+  );
 
   const [edgeFade, setEdgeFade] = useState({ left: false, right: false });
   const updateEdgeFade = useCallback(() => {
@@ -556,7 +566,7 @@ export function TabStrip({
                     })}
                   </DropdownMenuItem>
                 ))}
-              {onDetachTab && (
+              {canDetachContextTab && onDetachTab && (
                 <DropdownMenuItem
                   onClick={() => {
                     const id = contextMenu.tabId;
@@ -567,7 +577,8 @@ export function TabStrip({
                   {t('rightSidebar.tabs.contextMenu.openInWindow')}
                 </DropdownMenuItem>
               )}
-              {onDetachTab &&
+              {canDetachContextTab &&
+                onDetachTab &&
                 popoutWindows?.map((option) => (
                   <DropdownMenuItem
                     key={option.windowId}

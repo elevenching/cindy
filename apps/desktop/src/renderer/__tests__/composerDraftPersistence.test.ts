@@ -113,3 +113,32 @@ it('flushes a new edit before comparing the accepted version and clears a blank 
   store.saveDraft('clear-test', { text: store.plainTextToTiptapDoc(' '), attachments: [] });
   expect(storage.size).toBe(0);
 });
+
+it('keeps an existing Dev draft local until it is cleared, then synchronizes a new draft in that slot', async () => {
+  const storage = installStorage();
+  const sessionId = 'existing-task';
+  const key = 'cindy:composerDraft:v1:owner:legacy-drafts-test:' + sessionId;
+  const mutate = vi.fn(async () => ({ applied: true, revision: 1, draft: null }));
+  const list = vi.fn(async () => ({ drafts: [], revision: 0, clearedBySessionKey: {} }));
+  Object.assign(window, { electronAPI: { composerDraft: { mutate, list } } });
+  const store = await import('@/lib/composerDraftStore');
+  const legacy = { text: store.plainTextToTiptapDoc('local draft'), attachments: [] };
+  storage.set(key, JSON.stringify(legacy));
+  store.setComposerDraftOwner('legacy-drafts-test');
+  expect(store.getDraft(sessionId)).toMatchObject(legacy);
+  await vi.waitFor(() => expect(list).toHaveBeenCalledOnce());
+  store.saveDraft(sessionId, { ...legacy, text: store.plainTextToTiptapDoc('local edits') });
+  store.flushComposerDraftPersistence();
+  expect(storage.get(key)).toContain('local edits');
+  expect(mutate).not.toHaveBeenCalled();
+
+  store.clearDraft(sessionId);
+  expect(storage.has(key)).toBe(false);
+  expect(mutate).not.toHaveBeenCalled();
+  store.saveDraft(sessionId, { ...legacy, text: store.plainTextToTiptapDoc('new synced draft') });
+  store.flushComposerDraftPersistence();
+  await vi.waitFor(() => expect(mutate).toHaveBeenCalledWith(expect.objectContaining({
+    op: 'setText', sessionKey: sessionId, text: 'new synced draft',
+  })));
+  expect(storage.has(key)).toBe(false);
+});

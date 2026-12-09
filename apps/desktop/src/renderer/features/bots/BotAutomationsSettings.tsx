@@ -29,6 +29,40 @@ export function teammateProjectSchedules(schedules: readonly Schedule[], botId: 
     && teammateFolderOfProjectPath(schedule.workingDir) === folder);
 }
 
+export function useTeammateAutomationToggle() {
+  const { t: tr } = useTranslation();
+  const { confirm } = useConfirmDialog();
+  const [pending, setPending] = useState<string | null>(null);
+  const inFlight = useRef(false);
+  const toggle = async (schedule: Schedule, on: boolean) => {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    const owner = getDataOwnerGeneration();
+    setPending(schedule.id);
+    try {
+      if (on) {
+        await window.electronAPI.maker.schedule.resume(schedule.id);
+      } else {
+        const inflight = await window.electronAPI.maker.schedule.getInflightCount(schedule.id);
+        if (inflight > 0 && !(await confirm({
+          title: tr('scheduler.confirm.pause.title', { name: schedule.name }),
+          description: tr('scheduler.confirm.pause.withInflight', { count: inflight }),
+          confirmText: tr('scheduler.confirm.pause.confirm'),
+          cancelText: tr('scheduler.confirm.pause.cancel'),
+        }))) return;
+        if (!isDataOwnerGenerationCurrent(owner)) return;
+        await window.electronAPI.maker.schedule.pause(schedule.id);
+      }
+    } catch (e) {
+      toast.error(tr('scheduler.toast.actionFailed', { error: e instanceof Error ? e.message : String(e) }));
+    } finally {
+      inFlight.current = false;
+      setPending(null);
+    }
+  };
+  return { pending, toggle };
+}
+
 export function BotAutomationsSettings({ bot, beforeLeave, allowSessionOpen }: {
   bot: BotProfile;
   allowSessionOpen?: boolean;
@@ -37,9 +71,8 @@ export function BotAutomationsSettings({ bot, beforeLeave, allowSessionOpen }: {
   const { t } = useBotTranslation();
   const { t: tr, i18n } = useTranslation();
   const navigate = useNavigate();
-  const { confirm } = useConfirmDialog();
+  const { pending, toggle } = useTeammateAutomationToggle();
   const { schedules, loading, error, refresh } = useSchedules();
-  const [pending, setPending] = useState<string | null>(null);
   const [openingSession, setOpeningSession] = useState<string | null>(null);
   const openingRef = useRef<string | null>(null);
   useEffect(() => () => { openingRef.current = null; }, []);
@@ -92,28 +125,6 @@ export function BotAutomationsSettings({ bot, beforeLeave, allowSessionOpen }: {
       }
     }
   }
-  const toggle = async (schedule: Schedule, on: boolean) => {
-    if (pending) return;
-    setPending(schedule.id);
-    try {
-      if (on) {
-        await window.electronAPI.maker.schedule.resume(schedule.id);
-      } else {
-        const inflight = await window.electronAPI.maker.schedule.getInflightCount(schedule.id).catch(() => 0);
-        if (inflight > 0 && !(await confirm({
-          title: tr('scheduler.confirm.pause.title', { name: schedule.name }),
-          description: tr('scheduler.confirm.pause.withInflight', { count: inflight }),
-          confirmText: tr('scheduler.confirm.pause.confirm'),
-          cancelText: tr('scheduler.confirm.pause.cancel'),
-        }))) return;
-        await window.electronAPI.maker.schedule.pause(schedule.id);
-      }
-    } catch (e) {
-      toast.error(tr('scheduler.toast.actionFailed', { error: e instanceof Error ? e.message : String(e) }));
-    } finally {
-      setPending(null);
-    }
-  };
   const timing = (schedule: Schedule) => {
     const frequency = schedule.manual
       ? tr(schedule.webhookTrigger

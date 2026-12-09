@@ -3,6 +3,15 @@ import { Archive, ArchiveRestore, Check, ChevronDown, LayoutGrid, ListTree, Moni
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { isCloudDeviceId } from '@cindy/device-link';
+import {
+  useRightSidebarCollapsed,
+  useRightSidebarDetached,
+  useRightSidebarHost,
+  useRightSidebarVisibleTabId,
+  type RightSidebarHostBridge,
+} from '@/features/right-sidebar/lib/rightSidebarHostContext';
+import { toggleBotGlanceTab } from '@/features/right-sidebar/lib/openBotGlanceTab';
+import { getBucket as getSidebarTabBucket, subscribe as subscribeSidebarTabs } from '@/features/right-sidebar/store';
 
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { CountBadge } from '@/components/ui/badge';
@@ -288,7 +297,7 @@ function useCindyComputerRows(bot: BotChatIdentity, enabled: boolean): ComputerR
   }));
 }
 
-function Computers({
+export function BotGlanceComputers({
   bot,
   open,
   cloudHome,
@@ -312,6 +321,8 @@ function Computers({
     : selfName || t('bots.cloud.thisComputer');
   return <ComputerRows rows={[{ key: bot.deviceId ?? 'local', name, current: true, online: true }]} />;
 }
+
+const Computers = BotGlanceComputers;
 
 interface OutputFile {
   key: string;
@@ -711,12 +722,24 @@ function AgentBotGlanceActivities({ bot, sessionId, rows, failed, retry, showArc
   </>;
 }
 
-export function BotGlanceButton({ bot, cloudHome, activitiesUnavailable }: {
-  bot: BotChatIdentity; cloudHome: boolean; activitiesUnavailable?: boolean;
+export function BotGlanceButton({
+  bot,
+  cloudHome,
+  rightSidebarHost: hostProp,
+  activitiesUnavailable,
+}: {
+  bot: BotChatIdentity;
+  cloudHome: boolean;
+  rightSidebarHost?: RightSidebarHostBridge | null;
+  activitiesUnavailable?: boolean;
 }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const homeSwitch = useCompanionHomeSwitch({ id: bot.id, name: bot.name }, 'toast');
+  const contextHost = useRightSidebarHost();
+  const rightSidebarHost = hostProp ?? contextHost;
+  const rightSidebarCollapsed = useRightSidebarCollapsed(rightSidebarHost);
+  const rightSidebarDetached = useRightSidebarDetached(rightSidebarHost);
   const sessionId = bot.sessionId ?? '';
   const showActivities = Boolean(sessionId && bot.canonicalChat && bot.workMode === 'agent-duplex' && !bot.deviceId && !activitiesUnavailable);
   const activities = useAgentBotActivities(bot.id, sessionId, undefined, showActivities);
@@ -724,10 +747,55 @@ export function BotGlanceButton({ bot, cloudHome, activitiesUnavailable }: {
   const waiting = activities.rows?.filter(row => row.state === 'waiting').length ?? 0;
   const activeCount = waiting + (activities.rows?.filter(row => row.state === 'running').length ?? 0);
   const focusComposerOnClose = useRef(false);
+  const visibleTabId = useRightSidebarVisibleTabId(rightSidebarHost, sessionId);
+  const sidebarBucket = useSyncExternalStore(
+    (listener) =>
+      rightSidebarHost && sessionId
+        ? subscribeSidebarTabs((changedId) => {
+            if (changedId === sessionId) listener();
+          })
+        : () => {},
+    () => (rightSidebarHost && sessionId ? getSidebarTabBucket(sessionId) : null),
+    () => null,
+  );
   if (!sessionId) return null;
 
   const label = t('bots.glance.open', { name: bot.name });
+
   const close = () => setOpen(false);
+
+  if (bot.workMode !== 'agent-duplex' && rightSidebarHost && !rightSidebarDetached) {
+    const activeTabId = visibleTabId === undefined ? sidebarBucket?.activeTabId : visibleTabId;
+    const activeTab = sidebarBucket?.tabs.find((tab) => tab.id === activeTabId);
+    const panelActive = !rightSidebarCollapsed && activeTab?.kind === 'bot-glance';
+    return (
+      <Tip text={label}>
+        <button
+          type="button"
+          data-testid="bot-glance-button"
+          aria-label={label}
+          aria-pressed={panelActive}
+          onClick={() => {
+            void toggleBotGlanceTab({
+              sessionId,
+              bot,
+              cloudHome,
+              rightSidebarCollapsed,
+              visibleTabId,
+            });
+          }}
+          className={cn(
+            'cindy-button-frame relative flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition-colors enabled:[&:not([aria-disabled=true])]:hover:[--button-face-bg:var(--surface-hover)] enabled:[&:not([aria-disabled=true])]:active:[--button-face-bg:var(--surface-hover)] enabled:hover:text-[var(--text-primary)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
+            panelActive && '[--button-face-bg:var(--surface-hover)] text-[var(--text-primary)]',
+          )}
+          style={WINDOW_NO_DRAG_STYLE}
+        >
+          <LayoutGrid size={15} aria-hidden />
+        </button>
+      </Tip>
+    );
+  }
+
   return (
     <>
     <Popover open={open} onOpenChange={setOpen}>

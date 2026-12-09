@@ -38,7 +38,7 @@ import { resolveLocalPath, resolveLocalPathSmart, toLocalFileUrl } from '@/lib/l
 import { isBrowserOpenablePath } from '../../../shared/browserOpenableExts';
 import { toast } from '@/lib/toast';
 import { shouldOpenTextLightboxForOrigin } from '@/lib/filePreview';
-import { saveDraft as saveComposerDraft } from '@/lib/composerDraftStore';
+import { clearComposerVoiceDictation, saveDraft as saveComposerDraft } from '@/lib/composerDraftStore';
 import { sessionComposerDraftKey } from '@/lib/sessionComposerDraftKey';
 import { emitPatch as emitSessionPatch } from '@/lib/sessionsBus';
 import { makerChatStore } from '@/lib/makerChatStore';
@@ -948,6 +948,7 @@ export function UserMessage({
       const draftImages = probe && probe.images === images ? probe.imagesForDraft() : images;
       const draftAttachments = buildRewindDraftAttachments({ images: draftImages, files });
       if (draftText || draftAttachments.length > 0) {
+        clearComposerVoiceDictation(sessionComposerDraftKey(sessionId, remoteDeviceId));
         saveComposerDraft(sessionComposerDraftKey(sessionId, remoteDeviceId), {
           text: draftText,
           attachments: draftAttachments,
