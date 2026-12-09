@@ -14342,6 +14342,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                   clientId,
                   meta: targetMeta,
                   dbRow: targetRow,
+                  files: params.files,
                   origin: queuedOrigin,
                   sourcePlugin,
                   autoReviewUserText: params.autoReviewUserText,
@@ -14405,6 +14406,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 clientId,
                 meta: targetMeta,
                 dbRow: targetRow,
+                files: params.files,
                 origin: queuedOrigin,
                 sourcePlugin,
                 autoReviewUserText: params.autoReviewUserText,
@@ -14597,6 +14599,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           if (!meta || !dbRow) throw new Error('Created session metadata unavailable');
           await enqueueSendToSessionMessage({ targetSessionId: session.id, message,
             persistedContent: persistedContent ?? message, clientId, meta, dbRow,
+            files: params.files,
             origin: queuedOrigin, sourcePlugin, autoReviewUserText: params.autoReviewUserText,
             ...(params.silent === true
               ? { silent: true, quietArchiveOnSilentComplete: silentCreateArchive }

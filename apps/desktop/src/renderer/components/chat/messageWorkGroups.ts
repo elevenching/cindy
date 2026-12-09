@@ -86,6 +86,7 @@ interface WorkGroupRenderItem {
   type: 'work_group';
   teammateJournal?: boolean;
   buddyDispatch?: 'quiet' | 'failed';
+  buddyCheckpointPublished?: true;
   key: string;
   children: WorkGroupChildItem[];
   deferred?: import('@cindy/maker-shared/message-window').DeferredHistoryWork;

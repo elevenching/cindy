@@ -27,6 +27,7 @@ import { useSessionLinkTarget } from './SessionLinkChip';
 import { readBuddyDispatchReceipt } from '@cindy/maker-shared/message-window';
 import {
   BUDDY_ACTIVITY_MISSING_RECEIPT_PREFIX,
+  BUDDY_ACTIVITY_RESULT_PREFIX,
   isBuddyActivityCheckpoint,
   isBuddyDispatchCall,
   isPrivateBuddyActivityProcess,
@@ -60,7 +61,7 @@ export interface BotStartedTask {
 }
 
 const NON_DISPATCH_REPLY_PREFIXES = [
-  'buddy-activity:result:',
+  BUDDY_ACTIVITY_RESULT_PREFIX,
   BUDDY_ACTIVITY_MISSING_RECEIPT_PREFIX,
   'buddy-parallel-progress:',
   'buddy-parallel-dispatch:',
