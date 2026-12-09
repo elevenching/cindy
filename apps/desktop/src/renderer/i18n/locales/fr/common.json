@@ -19739,6 +19739,11 @@
       "closeFailed": "Impossible de fermer la conversation annexe. Veuillez réessayer."
     },
     "teammateProcess": {
+      "checkpointActivity": "Tâche en arrière-plan",
+      "checkpointPublished": "Résultat transmis",
+      "checkpointContinued": "Tâche reprise",
+      "checkpointPending": "En attente de confirmation de réception",
+      "checkpointBlocked": "Résultat à vérifier",
       "empty": "Aucun détail du traitement à afficher pour cette réponse",
       "unavailable": "Impossible de charger les détails du traitement",
       "record": "Activité",

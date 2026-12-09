@@ -6,7 +6,7 @@ import { botTaskResultKey, readBotCollaborationMeta } from '@cindy/maker-shared/
 import { HISTORY_GAP_SPLIT_MS } from '@/lib/historyGap';
 import { collectBotTurnContinuations } from '@cindy/maker-shared/botTimeline';
 import { hasVisibleHistoryResult, readBuddyDispatchReceipt } from '@cindy/maker-shared/message-window';
-import { buddyActivityExecReceiptKind, buddyActivityToolOutcome, isBuddyActivityAcpCommand, isBuddyDispatchCall, isPrivateBuddyActivityProcess, isQuietBuddyActivityAcpCommandResult } from '../../../shared/buddyActivity';
+import { buddyActivityExecReceiptKind, buddyActivityToolOutcome, isBuddyActivityAcpCommand, isBuddyDispatchCall, isPrivateBuddyActivityProcess, isSendToSession, readBuddyActivityCall, readBuddyCheckpointContinuation, readSessionHandoffReceipt, isQuietBuddyActivityAcpCommandResult } from '../../../shared/buddyActivity';
 import type { ChatMessage } from '@/lib/makerChatStore';
 import {
   isCompletedAssistantMessage,
@@ -107,6 +107,9 @@ function visibleBotWorkItems<T extends RenderItem>(items: readonly T[], inspectU
           return !isQuietBuddyActivityAcpCommandResult(output);
         }
         return outcome === 'failure' || hasVisibleHistoryResult(output) || (inspectUnknown && outcome !== 'success')
+          || (isSendToSession(message) && readSessionHandoffReceipt(output) !== null)
+          || (readBuddyActivityCall(message)?.action === 'continue'
+            && !!readBuddyCheckpointContinuation(message.replyToClientId, output))
           || (message.toolName === 'exec' && buddyActivityExecReceiptKind(output) === 'unresolved');
       });
       if (toolCalls.length > 0) visible.push(toolCalls.length === item.toolCalls.length ? item : { ...item, toolCalls });
@@ -181,13 +184,49 @@ export function simplifyBotRenderItems(
   return [...visible, ...fallbackReceipts];
 }
 
+function checkpointWorkSource(item: RenderItem): string | undefined {
+  if (item.type === 'tool_segment') {
+    const first = item.toolCalls[0];
+    return first && isPrivateBuddyActivityProcess(first) ? first.replyToClientId : undefined;
+  }
+  if (item.type === 'work_group') return item.children.map(checkpointWorkSource).find(Boolean);
+  if (item.type === 'agent_task' && item.toolCall && isPrivateBuddyActivityProcess(item.toolCall)) {
+    return item.toolCall.replyToClientId;
+  }
+}
+
+function splitCheckpointWork(item: RenderItem): RenderItem[] {
+  if (item.type === 'work_group' && !item.deferred && checkpointWorkSource(item)) {
+    return item.children.flatMap(splitCheckpointWork);
+  }
+  if (item.type !== 'tool_segment' || item.toolCalls.length < 2
+    || !item.toolCalls.some(isPrivateBuddyActivityProcess)) return [item];
+  const segments: RenderItem[] = [];
+  let start = 0;
+  while (start < item.toolCalls.length) {
+    const first = item.toolCalls[start]!;
+    const source = isPrivateBuddyActivityProcess(first) ? first.replyToClientId : undefined;
+    let end = start + 1;
+    while (end < item.toolCalls.length) {
+      const call = item.toolCalls[end]!;
+      if ((isPrivateBuddyActivityProcess(call) ? call.replyToClientId : undefined) !== source) break;
+      end++;
+    }
+    if (end === item.toolCalls.length && start === 0) return [item];
+    segments.push({ ...item, key: start === 0 ? item.key : `tools-${first.clientId}`,
+      toolCalls: item.toolCalls.slice(start, end) });
+    start = end;
+  }
+  return segments;
+}
+
 export function botProcessItems(
   items: readonly RenderItem[],
   isStreaming: boolean,
   tailReplyIds?: ReadonlySet<string>,
   showBuddyDispatch = false,
 ): RenderItem[] {
-  const projected = simplifyBotRenderItems(items, isStreaming, undefined, tailReplyIds);
+  const projected = simplifyBotRenderItems(items, isStreaming, undefined, tailReplyIds).flatMap(splitCheckpointWork);
   const addressed = new Set<RenderItem>();
   let sealed = false;
   for (let i = projected.length - 1; i >= 0; i--) {
@@ -201,6 +240,7 @@ export function botProcessItems(
   const lastCompleted = projected.findLastIndex(item => isProse(item) && isCompletedAssistantMessage(item.message));
   const liveItems = new Set(isStreaming ? projected.slice(Math.max(lastUser, lastCompleted) + 1) : []);
   return groupTeammateProcess(projected, {
+    partition: checkpointWorkSource,
     children: item => item.type === 'work_group' ? item.children : undefined,
     isProgress: item => !addressed.has(item) && isProse(item) && !isCompletedAssistantMessage(item.message)
       && item.message.assistantPhase !== 'final_answer' && !item.message.explicitDelivery

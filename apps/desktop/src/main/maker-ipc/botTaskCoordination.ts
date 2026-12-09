@@ -1,4 +1,5 @@
 import { and, eq, isNotNull, isNull, like, or, sql } from 'drizzle-orm';
+import type { BuddyActivityCommand } from '@cindy/mcps';
 import { alias } from 'drizzle-orm/sqlite-core';
 import { getDbClient } from '../localDb/client/current.js';
 import { botDelegations, botProfiles, botSessionLinks, sessions } from '../localDb/schema.js';
@@ -144,4 +145,16 @@ export async function readBuddyActivityCheckpoint(
     && context.assignmentInputId === `buddy-activity:continue:${id}:${receipt.runSequence}`) return 'covered';
   if (currentExecution && (!context.checkpoint || (context.checkpoint.sessionId === targetSessionId
     && !context.checkpoint.settled))) return 'ready';
+}
+
+export async function canUseCanonicalBuddyCheckpoint(
+  db: ReturnType<typeof getDbClient>['drizzle'],
+  sessionId: string,
+  inputId: string,
+  coordination: BotTaskCoordination,
+  command: BuddyActivityCommand,
+): Promise<boolean> {
+  return (command.action === 'read' || command.action === 'continue' || command.action === 'publish')
+    && coordination.delegationId === BUDDY_ACTIVITY_ROW_PREFIX + command.activity_id
+    && await readBuddyActivityCheckpoint(db, sessionId, inputId, coordination) === 'ready';
 }

@@ -17993,6 +17993,11 @@
       }
     },
     "teammateProcess": {
+      "checkpointActivity": "后台任务",
+      "checkpointPublished": "结果已送达",
+      "checkpointContinued": "已接续",
+      "checkpointPending": "接续待确认",
+      "checkpointBlocked": "结果待核对",
       "empty": "此回复没有可显示的过程记录",
       "unavailable": "未能读取过程记录",
       "record": "处理记录",

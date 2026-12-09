@@ -1,6 +1,6 @@
 import type { LegacyBuddyCodexEvidence } from './legacyBuddyCodexEvidence';
 import { createHash, randomUUID } from 'node:crypto';
-import { buddyActivityToolOutcome, buddyActivityExecReceiptKind, isBuddyActivityAcpCommand, isPrivateBuddyActivityProcess, isQuietBuddyActivityAcpCommandResult } from '../../../shared/buddyActivity';
+import { buddyActivityToolOutcome, buddyActivityExecReceiptKind, isBuddyActivityAcpCommand, isPrivateBuddyActivityProcess, isQuietBuddyActivityAcpCommandResult, isSendToSession, readBuddyActivityCall, readBuddyCheckpointContinuation, readSessionHandoffReceipt } from '../../../shared/buddyActivity';
 import { throwIpcError } from '../../utils/ipcValidate';
 import { isDeliveryProseText } from '@cindy/maker-shared/message-render';
 import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
@@ -285,8 +285,27 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
         const context = beforeAnchor?.role === 'assistant' && completesHistoryTurn(beforeAnchor)
           ? beforeAnchor : undefined;
         const rows = [...raw.slice(boundary), ...live, ...(context ? [context] : [])];
+        const checkpointCalls = lazyDetails && new Map(rows.flatMap(row => {
+          const meta = buddyHistoryMeta(row);
+          if (row.role !== 'tool_use' || !meta || !isPrivateBuddyActivityProcess(meta)) return [];
+          const tool = parseMessageToolUse(row);
+          const call = { ...tool, toolInput: tool.input };
+          const action = readBuddyActivityCall(call)?.action;
+          const sendsHandoff = isSendToSession(call);
+          return tool.toolUseId && (action || sendsHandoff)
+            ? [[tool.toolUseId, { meta, action, sendsHandoff }] as const] : [];
+        }));
         const projected = projectHistoryView(rows, !before && deps.running(sessionId), lazyDetails,
-          lazyDetails ? quietBuddyHistoryClassifier([...raw, ...live], legacyEvidence) : undefined);
+          lazyDetails ? quietBuddyHistoryClassifier([...raw, ...live], legacyEvidence) : undefined,
+          row => {
+            const source = row.toolUseId && checkpointCalls && checkpointCalls.get(row.toolUseId);
+            const meta = buddyHistoryMeta(row);
+            return !!source && !!meta && isPrivateBuddyActivityProcess(meta)
+              && meta.replyToClientId === source.meta.replyToClientId && meta.buddyCheckpointRun === source.meta.buddyCheckpointRun
+              && (buddyActivityToolOutcome(row.content) === 'failure'
+                || (source.sendsHandoff && readSessionHandoffReceipt(row.content) !== null)
+                || (source.action === 'continue' && !!readBuddyCheckpointContinuation(meta.replyToClientId, row.content)));
+          });
         return context ? projected.filter((item) => firstId(item) !== context.id) : projected;
       };
       const unavailable = () => throwIpcError('UNSUPPORTED_CAPABILITY', 'History view scan budget exceeded');

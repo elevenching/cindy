@@ -19536,6 +19536,11 @@
       "closeFailed": "Der Nebenchat konnte nicht geschlossen werden. Versuch es erneut."
     },
     "teammateProcess": {
+      "checkpointActivity": "Hintergrundaufgabe",
+      "checkpointPublished": "Ergebnis übermittelt",
+      "checkpointContinued": "Aufgabe fortgesetzt",
+      "checkpointPending": "Zustellbestätigung steht aus",
+      "checkpointBlocked": "Ergebnis noch zu prüfen",
       "empty": "Für diese Antwort sind keine Prozessdetails vorhanden",
       "unavailable": "Prozessdetails konnten nicht geladen werden",
       "record": "Aktivität",

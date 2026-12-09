@@ -178,6 +178,7 @@ export function projectHistoryView<T extends HistoryMessageSource>(
   streaming: boolean,
   lazyDetails = false,
   isQuietBuddyActivity?: (rows: readonly T[], streaming: boolean) => boolean,
+  showToolResult?: (row: T) => boolean,
 ): HistoryViewItem<T>[] {
   if (lazyDetails) {
     const facts = new Map<HistoryMessageSource, RowFacts>();
@@ -191,7 +192,8 @@ export function projectHistoryView<T extends HistoryMessageSource>(
       return value;
     };
     const scopes = historySubagentScopes(rows);
-    const visibleTools = new Set(rows.filter((row) => row.role === 'tool_result' && readFacts(row).visibleResult).map((row) => row.toolUseId));
+    const visibleTools = new Set(rows.filter((row) =>
+      row.role === 'tool_result' && (readFacts(row).visibleResult || showToolResult?.(row))).map((row) => row.toolUseId));
     for (const row of rows) if (readFacts(row).fileDelivery) visibleTools.add(parseMessageToolUse(row).toolUseId);
     const children = new Map<string, T[]>();
     const visible = rows.filter((row) => {
@@ -209,7 +211,7 @@ export function projectHistoryView<T extends HistoryMessageSource>(
         const result = file.toolUseId && results.get(file.toolUseId);
         return !result || !messageContentToPreview(result.content).includes('<tool_use_error>');
       }).map((file) => ({ ...file, ready: !file.toolUseId || results.has(file.toolUseId) })) } : row;
-    const projected = projectHistorySourceView(visible.map(withArtifacts), streaming, false, readFacts, isQuietBuddyActivity);
+    const projected = projectHistorySourceView(visible.map(withArtifacts), streaming, false, readFacts, isQuietBuddyActivity, visibleTools);
     const attach = (items: HistoryViewItem<T>[]): HistoryViewItem<T>[] => items.map((item) => {
       if (item.type === 'work') return { ...item, ...(item.children ? { children: attach(item.children) } : {}) };
       const header = item.messages.find((row) => row.role === 'tool_use');
@@ -244,9 +246,10 @@ function projectHistorySourceView<T extends HistoryMessageSource>(
   rows: readonly T[], streaming: boolean, preserveMixedSegments: boolean,
   readFacts: (row: HistoryMessageSource) => RowFacts,
   isQuietBuddyActivity?: (rows: readonly T[], streaming: boolean) => boolean,
+  visibleTools?: ReadonlySet<string | null | undefined>,
 ): HistoryViewItem<T>[] {
   const names = new Map<string, string>();
-  const visibleResults = new Set<string>();
+  const visibleResults = new Set(visibleTools);
   const settledTools = new Set<string>();
   const nestedCalls = new Set<string>();
   for (const row of rows) {

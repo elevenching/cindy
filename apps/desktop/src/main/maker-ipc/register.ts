@@ -157,7 +157,7 @@ import {
   parallelBuddyTargets, readParallelBuddyMeta, renderParallelBuddyContext,
   type ParallelBuddyContextRow, type ParallelBuddyInput, type ParallelBuddyMeta,
 } from '../../shared/buddyParallelDm.js';
-import { assertBotTaskCoordination, BotTaskCoordinationChangedError, readBuddyActivityCheckpoint } from './botTaskCoordination.js';
+import { assertBotTaskCoordination, BotTaskCoordinationChangedError, canUseCanonicalBuddyCheckpoint, readBuddyActivityCheckpoint } from './botTaskCoordination.js';
 import { isBuddyActivityCheckpoint } from '../../shared/buddyActivity.js';
 import type { BotTaskCoordination } from '../../shared/botTaskCoordination.js';
 import { openSession, setSessionOpeningModelAdmission } from '../localDb/sessionOpening.js';
@@ -16108,11 +16108,20 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const nativeInput = active?.retrySourceClientId ?? active?.clientId;
     const event = nativeInput ? internalActivityTurns.get(JSON.stringify([id, nativeInput])) : undefined;
     const checkpoint = nativeInput && isBuddyActivityCheckpoint(nativeInput) ? active?.botTaskCoordination : undefined;
-    if (nativeInput && (nativeInput.startsWith(prefix) || event || checkpoint)) {
-      const [link] = await owner.db.select({ route: botSessionLinks.routeKey, botId: botSessionLinks.botId })
-        .from(botSessionLinks).where(and(eq(botSessionLinks.sessionId, id), eq(botSessionLinks.role, 'thread'),
-          isNull(botSessionLinks.archivedAt))).limit(1);
-      const route = parseAgentBotActivityRouteKey(link?.route);
+    const activityInput = nativeInput && (nativeInput.startsWith(prefix) || event || checkpoint);
+    const [link] = activityInput ? await owner.db.select({
+      route: botSessionLinks.routeKey, botId: botSessionLinks.botId, role: botSessionLinks.role,
+    }).from(botSessionLinks).where(and(eq(botSessionLinks.sessionId, id), isNull(botSessionLinks.archivedAt),
+      or(eq(botSessionLinks.role, 'thread'), eq(botSessionLinks.role, 'canonical')))).limit(1) : [];
+    const canonicalCheckpoint = nativeInput && checkpoint && link?.role === 'canonical'
+      && !nativeInput.startsWith(prefix) && !event;
+    if (canonicalCheckpoint) {
+      if (!await canUseCanonicalBuddyCheckpoint(owner.db, id, nativeInput, checkpoint, command)) {
+        return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'Activity ownership could not be verified.' };
+      }
+      assertCaller();
+    } else if (nativeInput && activityInput) {
+      const route = link?.role === 'thread' ? parseAgentBotActivityRouteKey(link.route) : undefined;
       if (!route || !link) return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'Activity ownership could not be verified.' };
       const parent = await readLocalBuddy(owner, route.rootSessionId);
       const goals = await visibleDuplexGoals(owner, route.rootSessionId, route.rootClientId);
@@ -16259,8 +16268,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (command.action === 'post' || command.action === 'silence' || command.action === 'observe') {
       return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'An active Agent Bot activity turn is required.' };
     }
-    return buddyActivities.run({ sessionId: id, requestId, currentReply, coordination: active?.botTaskCoordination,
-      inputId: active?.retrySourceClientId ?? active?.clientId }, command, {
+    return buddyActivities.run({ sessionId: id, requestId: canonicalCheckpoint ? undefined : requestId,
+      currentReply, coordination: active?.botTaskCoordination, inputId: active?.retrySourceClientId ?? active?.clientId }, command, {
       ...buddyReceiptPorts(owner),
       deviceId: getSelfDeviceId(),
       assertCurrent: assertCaller,

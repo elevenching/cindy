@@ -2891,6 +2891,7 @@ export const WorkGroupRenderItemView = memo(function WorkGroupRenderItemView({
       onJumpToMessage={summary ? onJumpToMessage : undefined}
       highlightClientId={highlightClientId}
       journal={item.teammateJournal}
+      hostSessionId={context.sessionId}
       buddyDispatch={item.buddyDispatch}
       journalTitle={item.isStreaming ? (elapsed) => (
               <TeammateProcessStatus sessionId={context.sessionId}>{elapsed}</TeammateProcessStatus>

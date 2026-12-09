@@ -19739,6 +19739,11 @@
       "closeFailed": "Não foi possível fechar a conversa paralela. Tente novamente."
     },
     "teammateProcess": {
+      "checkpointActivity": "Tarefa em segundo plano",
+      "checkpointPublished": "Resultado entregue",
+      "checkpointContinued": "Tarefa retomada",
+      "checkpointPending": "Aguardando confirmação de entrega",
+      "checkpointBlocked": "Resultado pendente de revisão",
       "empty": "Não há detalhes do processo para esta resposta",
       "unavailable": "Não foi possível carregar os detalhes do processo",
       "record": "Atividade",

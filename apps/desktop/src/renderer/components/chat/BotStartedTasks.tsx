@@ -28,6 +28,9 @@ import {
   BUDDY_ACTIVITY_MISSING_RECEIPT_PREFIX,
   isBuddyActivityCheckpoint,
   isBuddyDispatchCall,
+  isPrivateBuddyActivityProcess,
+  isSendToSession,
+  readSessionHandoffReceipt,
 } from '../../../shared/buddyActivity';
 import { parseSourceSessionTarget } from '@cindy/maker-shared/message-source';
 import { canonicalBotSessionId, useBotProfiles } from '@/features/bots/botStore';
@@ -47,33 +50,6 @@ export interface BotStartedTask {
   orcaDispatch?: true;
   orcaWorkerRef?: true;
   orcaWorkerId?: string;
-}
-
-function isSendToSession(message: ChatMessage): boolean {
-  const name = message.toolName ?? '';
-  if (/send_to_session$/.test(name)) return true;
-  if (!/call_tool$/.test(name)) return false;
-  let input = message.toolInput as { name?: unknown } | string | null | undefined;
-  if (typeof input === 'string') { try { input = JSON.parse(input) as { name?: unknown }; } catch { return false; } }
-  return typeof input === 'object' && input?.name === 'send_to_session';
-}
-
-function receiptOf(content: unknown): Record<string, unknown> | null {
-  const read = (value: unknown): Record<string, unknown> | null => {
-    if (typeof value === 'string') {
-      try { return read(JSON.parse(value)); } catch { return null; }
-    }
-    if (Array.isArray(value)) {
-      for (const part of value) {
-        const found = read((part as { text?: unknown } | null)?.text ?? part);
-        if (found) return found;
-      }
-      return null;
-    }
-    return value && typeof value === 'object' ? value as Record<string, unknown> : null;
-  };
-  const receipt = read(content);
-  return receipt?.ok === true && typeof receipt.target_session_id === 'string' ? receipt : null;
 }
 
 const NON_DISPATCH_REPLY_PREFIXES = [
@@ -131,7 +107,7 @@ export function collectBotStartedTaskBatch(
       continue;
     }
     const kind = isBuddyDispatchCall(message) ? 'dispatch' : isSendToSession(message) ? 'handoff' : null;
-    if (!kind) continue;
+    if (!kind || (kind === 'handoff' && isPrivateBuddyActivityProcess(message))) continue;
     if (!calls.has(message.toolUseId)) callOrder.push(message.toolUseId);
     calls.set(message.toolUseId, { kind, replyToClientId: message.replyToClientId });
   }
@@ -173,7 +149,7 @@ export function collectBotStartedTaskBatch(
         created: previous?.created ?? false,
       });
     } else {
-      const receipt = receiptOf(content);
+      const receipt = readSessionHandoffReceipt(content);
       if (!receipt) return;
       noteReplyTo(call.replyToClientId);
       const taskLink = typeof receipt.task_link === 'string' && parseSessionDeepLinkHref(receipt.task_link.trim())

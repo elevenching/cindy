@@ -18081,6 +18081,11 @@
       }
     },
     "teammateProcess": {
+      "checkpointActivity": "Background task",
+      "checkpointPublished": "Result delivered",
+      "checkpointContinued": "Continued in the task",
+      "checkpointPending": "Waiting for delivery confirmation",
+      "checkpointBlocked": "Result still needs review",
       "empty": "No process details to show for this reply",
       "unavailable": "Could not load process details",
       "record": "Activity",

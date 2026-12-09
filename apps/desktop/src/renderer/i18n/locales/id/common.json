@@ -18060,6 +18060,11 @@
       }
     },
     "teammateProcess": {
+      "checkpointActivity": "Tugas latar belakang",
+      "checkpointPublished": "Hasil telah dikirim",
+      "checkpointContinued": "Tugas dilanjutkan",
+      "checkpointPending": "Menunggu konfirmasi penerimaan",
+      "checkpointBlocked": "Hasil masih perlu diperiksa",
       "empty": "Tidak ada detail proses untuk balasan ini",
       "unavailable": "Gagal memuat detail proses",
       "record": "Aktivitas",

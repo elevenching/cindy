@@ -209,6 +209,27 @@ describe('teammate final-result presentation', () => {
     const segment = visible.find(item => item.type === 'tool_segment');
     expect(segment?.toolCalls.map(toolUse => toolUse.clientId)).toEqual(['ordinary']);
   });
+  it('separates adjacent checkpoint diagnostics and keeps the fallback handoff receipt with its own activity', () => {
+    const segment = tool('first-read');
+    const source = (activity: string) => ({
+      botPrivateReply: true, replyToClientId: `buddy-activity:checkpoint:${activity}:4`,
+    });
+    segment.toolCalls = [
+      ...['first-read', 'first-publish', 'second-read', 'second-continue'].map((id, index) => ({
+        ...tool(id).toolCalls[0]!, ...source(index < 2 ? 'first' : 'second'), toolName: 'mcp:cindy_helper:buddy_activity',
+      })),
+      { ...tool('handoff').toolCalls[0]!, ...source('second'), toolName: 'mcp:cindy_helper:call_tool',
+        toolInput: { name: 'send_to_session' } },
+    ];
+    segment.resultMap = new Map(segment.toolCalls.map(call => [call.clientId, call.clientId === 'handoff'
+      ? JSON.stringify({ ok: true, target_session_id: 'execution', wake_kind: 'queued', queued_message_id: 'input' })
+      : JSON.stringify({ ok: false, errorCode: 'PERMISSION_DENIED' })]));
+    const groups = botProcessItems(groupWorkRuns([segment], false), false);
+    const callIds = (item: RenderItem): string[] => item.type === 'work_group' ? item.children.flatMap(callIds)
+      : item.type === 'tool_segment' ? item.toolCalls.map(call => call.clientId) : [];
+    expect(groups.map(callIds)).toEqual([['first-read', 'first-publish'], ['second-read', 'second-continue', 'handoff']]);
+  });
+
   it('omits completed quiet history while leaving unclassified history expandable', () => {
     const published = message('published', 'assistant', 'Verified [evidence](cindy://session/evidence)', {
       assistantPhase: 'final_answer', turnCompleted: true,

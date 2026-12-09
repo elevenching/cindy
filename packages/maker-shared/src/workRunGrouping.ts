@@ -394,6 +394,7 @@ export function groupTeammateProcess<T extends { key: string }>(
   adapter: {
     isProgress(item: T): boolean;
     isRecovery(item: T): boolean;
+    partition?(item: T): string | undefined;
     children(item: T): readonly T[] | undefined;
     start(item: T): number | null;
     end(item: T): number | null;
@@ -405,19 +406,26 @@ export function groupTeammateProcess<T extends { key: string }>(
   let pending: T[] = [];
   let previousEnd: number | null = null;
   let anchor: string | undefined;
+  let partition: string | undefined;
   const firstKey = (item: T): string => item.key.replace(/^work-(?:summary-)?/, '').replace(/^(?:msg|thinking|tools)-/, '');
   const flush = () => {
     if (!pending.length) return;
     const starts = pending.map(adapter.start).filter((v): v is number => v !== null);
     const ends = pending.map(adapter.end).filter((v): v is number => v !== null);
-    result.push(adapter.create(pending, `work-journal-${anchor ?? firstKey(pending[0]!)}`,
+    result.push(adapter.create(pending, `work-journal-${(partition ? undefined : anchor) ?? firstKey(pending[0]!)}`,
       pending.some(adapter.streaming), starts.length ? Math.min(...starts) : null, ends.length ? Math.max(...ends) : null));
     pending = [];
   };
   for (const item of items) {
+    const itemPartition = adapter.partition?.(item);
+    if (partition !== itemPartition) {
+      flush();
+      anchor = undefined;
+      partition = itemPartition;
+    }
     const start = adapter.start(item);
     if (previousEnd !== null && start !== null && start - previousEnd > HISTORY_GAP_SPLIT_MS) { flush(); anchor = undefined; }
-    if (adapter.children(item) || adapter.isProgress(item) || adapter.isRecovery(item)) pending.push(item);
+    if (itemPartition || adapter.children(item) || adapter.isProgress(item) || adapter.isRecovery(item)) pending.push(item);
     else { flush(); result.push(item); anchor = item.key; }
     const end = adapter.end(item);
     if (end !== null) previousEnd = previousEnd === null ? end : Math.max(previousEnd, end);

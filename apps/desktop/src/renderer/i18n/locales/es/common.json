@@ -19739,6 +19739,11 @@
       "closeFailed": "No se pudo cerrar el chat secundario. Inténtalo de nuevo."
     },
     "teammateProcess": {
+      "checkpointActivity": "Tarea en segundo plano",
+      "checkpointPublished": "Resultado entregado",
+      "checkpointContinued": "Tarea reanudada",
+      "checkpointPending": "Pendiente de confirmar la entrega",
+      "checkpointBlocked": "Resultado pendiente de revisión",
       "empty": "No hay detalles del proceso para esta respuesta",
       "unavailable": "No se pudieron cargar los detalles del proceso",
       "record": "Actividad",

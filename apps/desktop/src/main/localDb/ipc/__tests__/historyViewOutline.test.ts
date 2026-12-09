@@ -190,6 +190,37 @@ describe('SQLite history outline', () => {
   });
 
 
+  it('makes a rejected checkpoint and its queued fallback readable on the initial history page', async () => {
+    const meta = { botPrivateReply: true, replyToClientId: 'buddy-activity:checkpoint:existing:6' };
+    const source: HistoryMessageSource[] = [
+      { role: 'tool_use', toolUseId: 'review', content: {
+        toolName: 'mcp__cindy_helper__call_tool', input: { name: 'buddy_activity', args: { action: 'continue' } },
+      } },
+      { role: 'tool_result', toolUseId: 'review', content: JSON.stringify({
+        ok: false, errorCode: 'PERMISSION_DENIED', message: 'Activity ownership could not be verified.',
+      }) },
+      { role: 'tool_use', toolUseId: 'fallback', content: {
+        toolName: 'cindy_mcp_call_tool', input: { server: 'cindy_helper', tool: 'call_tool', args: { name: 'send_to_session' } },
+      } },
+      { role: 'tool_result', toolUseId: 'fallback', content: JSON.stringify({
+        ok: true, wake_kind: 'queued', target_session_id: 'execution', queued_message_id: 'exact-input',
+      }) },
+    ].map((row, index) => ({ ...row, id: String(index), clientId: String(index),
+      createdAt: new Date(index * 1000).toISOString(), agentMeta: meta }));
+    const list = async () => source.slice().reverse();
+    const reader = createHistoryViewReader({
+      list,
+      outline: async () => (await list()).map(row => withHistoryArtifacts({
+        ...row, content: outline(row.role, row.content, row.agentMeta),
+      })),
+      hydrate: async (_session, ids) => source.filter(row => ids.includes(row.id)),
+      anchor: async (_session, id) => source.find(row => row.id === id)!,
+      running: () => false,
+    });
+    const items = historyViewLeaves((await reader.page('s', undefined, true)).items);
+    expect(items.flatMap(item => item.type === 'messages' ? item.messages : [])).toEqual(source);
+  });
+
   it('waits for the exact host terminal after a tool-only checkpoint publishes', async () => {
     const inputId = 'buddy-activity:checkpoint:job:4';
     const privateMeta = { botPrivateReply: true, replyToClientId: inputId, buddyCheckpointRun: 'host:4' };

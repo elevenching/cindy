@@ -7,18 +7,19 @@ export const BUDDY_ACTIVITY_CHECKPOINT_PREFIX = 'buddy-activity:checkpoint:';
 export const BUDDY_ACTIVITY_DECISION_PREFIX = 'buddy-activity:decision:';
 export const BUDDY_ACTIVITY_MISSING_RECEIPT_PREFIX = 'buddy-activity:missing-receipt:';
 
-export function isBuddyDispatchCall(call: { toolName?: string; toolInput?: unknown }): boolean {
-  const name = call.toolName?.replace(/^mcp__/, 'mcp:').replace(/__/g, ':');
-  let value = call.toolInput;
-  if (typeof value === 'string') {
-    try { value = JSON.parse(value); } catch { return false; }
+export function readBuddyActivityCall(call: { toolName?: string; mcpToolName?: string; toolInput?: unknown }) {
+  const name = (call.mcpToolName ?? call.toolName)?.replace(/^mcp__/, 'mcp:').replace(/__/g, ':');
+  const input = readToolPayload(call.toolInput);
+  if (name === 'mcp:cindy_helper:buddy_activity') return input;
+  if (name === 'mcp:cindy_helper:call_tool' && input?.name === 'buddy_activity') return readToolPayload(input.args);
+  if (name === 'cindy_mcp_call_tool' && input?.server === 'cindy_helper' && input.tool === 'call_tool') {
+    const args = readToolPayload(input.args);
+    if (args?.name === 'buddy_activity') return readToolPayload(args.args);
   }
-  const input = value as { name?: unknown; action?: unknown; server?: unknown; tool?: unknown;
-    args?: { action?: unknown; name?: unknown; args?: { action?: unknown } } } | undefined;
-  return (name === 'mcp:cindy_helper:buddy_activity' && input?.action === 'dispatch')
-    || (name === 'mcp:cindy_helper:call_tool' && input?.name === 'buddy_activity' && input.args?.action === 'dispatch')
-    || (name === 'cindy_mcp_call_tool' && input?.server === 'cindy_helper' && input.tool === 'call_tool'
-      && input.args?.name === 'buddy_activity' && input.args.args?.action === 'dispatch');
+}
+
+export function isBuddyDispatchCall(call: { toolName?: string; mcpToolName?: string; toolInput?: unknown }): boolean {
+  return readBuddyActivityCall(call)?.action === 'dispatch';
 }
 
 export function isBuddyActivityCheckpoint(inputId: string | null | undefined): boolean {
@@ -31,6 +32,57 @@ export function isPrivateBuddyActivityProcess(meta: {
 }): boolean {
   return meta.botPrivateReply === true && typeof meta.replyToClientId === 'string'
     && isBuddyActivityCheckpoint(meta.replyToClientId);
+}
+
+export function isSendToSession(message: { toolName?: string; mcpToolName?: string; toolInput?: unknown }): boolean {
+  const name = message.mcpToolName ?? message.toolName ?? '';
+  if (/(?:^|:|__)send_to_session$/.test(name)) return true;
+  if (!/call_tool$/.test(name)) return false;
+  const input = readToolPayload(message.toolInput);
+  return input?.name === 'send_to_session'
+    || (input?.server === 'cindy_helper' && input.tool === 'call_tool'
+      && readToolPayload(input.args)?.name === 'send_to_session');
+}
+
+export function readToolPayload(value: unknown, depth = 0): Record<string, unknown> | undefined {
+  if (depth > 5) return;
+  if (typeof value === 'string') {
+    try { return readToolPayload(JSON.parse(value), depth + 1); } catch { return; }
+  }
+  if (Array.isArray(value)) {
+    for (const part of value) {
+      const found = readToolPayload(part?.text ?? part, depth + 1);
+      if (found) return found;
+    }
+    return;
+  }
+  if (!value || typeof value !== 'object') return;
+  const record = value as Record<string, unknown>;
+  if (Array.isArray(record.content) && record.ok === undefined) {
+    return record.isError === true ? undefined : readToolPayload(record.content, depth + 1);
+  }
+  return record;
+}
+
+export function readSessionHandoffReceipt(content: unknown): Record<string, unknown> | null {
+  const receipt = readToolPayload(content);
+  return receipt?.ok === true && receipt.isError !== true && typeof receipt.target_session_id === 'string' && receipt.target_session_id.trim()
+    ? receipt : null;
+}
+
+export function readBuddyCheckpointIdentity(clientId: string | undefined) {
+  if (!clientId?.startsWith(BUDDY_ACTIVITY_CHECKPOINT_PREFIX)) return;
+  const match = /^([^:]+):([1-9]\d*)$/.exec(clientId.slice(BUDDY_ACTIVITY_CHECKPOINT_PREFIX.length));
+  if (match) return { activityId: match[1]!, revision: Number(match[2]) };
+}
+
+export function readBuddyCheckpointContinuation(replyToClientId: string | undefined, result: unknown) {
+  const checkpoint = readBuddyCheckpointIdentity(replyToClientId);
+  const payload = readToolPayload(result);
+  const activity = payload?.ok === true ? readToolPayload(payload.activity) : undefined;
+  if (checkpoint && activity?.id === checkpoint.activityId && typeof activity.sessionId === 'string') {
+    return { sessionId: activity.sessionId, clientId: `buddy-activity:continue:${checkpoint.activityId}:${checkpoint.revision}` };
+  }
 }
 
 export function buddyActivityToolOutcome(output: unknown, toolName?: string): 'success' | 'failure' | undefined {

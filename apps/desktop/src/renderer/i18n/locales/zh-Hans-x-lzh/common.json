@@ -17985,6 +17985,11 @@
       "retryFailed": "自试未成"
     },
     "teammateProcess": {
+      "checkpointActivity": "幕后之事",
+      "checkpointPublished": "结果已达",
+      "checkpointContinued": "已续办",
+      "checkpointPending": "续办待验",
+      "checkpointBlocked": "结果待核",
       "empty": "此番无可示之处理记录",
       "unavailable": "未能读取处理记录",
       "record": "理事录",

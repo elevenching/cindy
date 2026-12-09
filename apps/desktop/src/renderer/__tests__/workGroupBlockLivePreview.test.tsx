@@ -16,6 +16,13 @@ vi.mock('react-i18next', () => ({
   }),
 }));
 
+vi.mock('@/components/chat/BotStartedTasks', () => ({
+  useLinkedTaskTitle: (_sessionId: string, _hostSessionId: string, title: string | null) => title,
+  useOpenLinkedTask: () => undefined,
+}));
+
+vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuthDeviceId: () => 'self' }));
+
 vi.mock('@/components/chat/AgentActionRow', () => ({
   AgentActionRow: (props: {
     message: ChatMessage;
@@ -1066,4 +1073,37 @@ describe('WorkGroupBlock — Host-projected running lines', () => {
     expect(deferredOnly).toContain('chat.workGroup.worked:20s');
     expect(deferredOnly).toContain('Chat.agentActions.part.used:7');
   });
+});
+
+
+it('keeps a queued checkpoint handoff pending until the exact input is in the target history', async () => {
+  const event = new Event('focus');
+  const lookup = vi.fn().mockResolvedValue([]);
+  vi.stubGlobal('electronAPI', {
+    maker: { onInputProjection: () => () => undefined },
+    localDb: { messages: { aroundClientId: lookup } },
+  });
+  const cp = { botPrivateReply: true, replyToClientId: 'buddy-activity:checkpoint:activity:6' };
+  const denied = { ...mkTool('denied'), ...cp, toolName: 'mcp:cindy_helper:buddy_activity' };
+  const handoff = { ...mkTool('handoff'), ...cp, toolName: 'mcp:cindy_helper:send_to_session' };
+  const rejection = JSON.stringify({ ok: false, errorCode: 'PERMISSION_DENIED' });
+  const receipt = JSON.stringify({ ok: true, target_session_id: 'existing-task', wake_kind: 'queued',
+    target_title: 'Existing task', queued_message_id: 'exact-input' });
+  render(<WorkGroupBlock blockId="checkpoint" journal hostSessionId="buddy"
+    pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} childItems={[
+      tools('checkpoint-tools', [denied, handoff], new Map([['denied', rejection], ['handoff', receipt]])),
+    ]} />);
+  expect(screen.getByRole('button', { name: /Existing task.*checkpointPending/ })).toBeTruthy();
+  await waitFor(() => expect(lookup).toHaveBeenCalledWith('existing-task', 'exact-input', { radius: 0 }));
+  lookup.mockResolvedValueOnce([{ role: 'assistant', sessionId: 'existing-task', clientId: 'exact-input' }]);
+  window.dispatchEvent(event);
+  await waitFor(() => expect(lookup).toHaveBeenCalledTimes(2));
+  expect(screen.getByRole('button', { name: /checkpointPending/ })).toBeTruthy();
+  lookup.mockResolvedValue([{ role: 'user', sessionId: 'existing-task', clientId: 'exact-input' }]);
+  window.dispatchEvent(event);
+  const header = await screen.findByRole('button', { name: /Existing task.*checkpointContinued/ });
+  fireEvent.click(header);
+  expect(screen.getByRole('button', { name: /checkpointContinued/ }).getAttribute('aria-expanded')).toBe('true');
+  fireEvent.click(await screen.findByRole('button', { name: /send to session/ }));
+  await waitFor(() => expect(screen.getAllByTestId('direct-tool').some(node => node.getAttribute('data-result') === rejection)).toBe(true));
 });

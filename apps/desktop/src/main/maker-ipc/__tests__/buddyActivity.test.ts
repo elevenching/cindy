@@ -6,7 +6,7 @@ import { createDrizzleProxy } from '../../localDb/client/drizzleProxy.js';
 import type { DbClient } from '../../localDb/client/DbClient.js';
 import { settleBuddyActivityCurrentReply } from '../../localDb/worker/opHandlers/buddyActivityReplyTx.js';
 import type { DbTransport } from '../../localDb/client/DbTransport.js';
-import { readBuddyActivityCheckpoint } from '../botTaskCoordination.js';
+import { canUseCanonicalBuddyCheckpoint, readBuddyActivityCheckpoint } from '../botTaskCoordination.js';
 import { agentBotAnswerId, readParallelBuddyMeta } from '../../../shared/buddyParallelDm.js';
 import { patchAgentBotTarget, readAgentBotBackground, readAgentBotRoutingTurns, updateAgentBotInput } from '../agentBotLedger.js';
 import { AGENT_BOT_BACKGROUND_BUDGET, buildAgentBotActivityTurnEnvelope } from '../agentBotActivityPolicy.js';
@@ -162,6 +162,40 @@ it('keeps the initiating user quote when independent project results arrive in r
     ['lead', 'buddy-parallel-progress:' + a!.id + ':4', expect.stringContaining(a!.sessionId), expect.any(Function), 'A'],
     ['lead', 'buddy-activity:result:' + a!.id, 'Verified ' + a!.id, expect.any(Function), 'A'],
   ]);
+});
+
+it('authorizes an ordinary project checkpoint to read, continue or publish only its matching activity', async () => {
+  const f = fixture();
+  const activity = mustRead(await f.run('lead', {
+    action: 'dispatch', kind: 'project', key: 'project', title: 'Project', message: 'Run checks',
+  }, 'owner-request'));
+  const verifying = mustRead(await f.run(activity.sessionId, {
+    action: 'report', activity_id: activity.id, expected_revision: activity.revision,
+    phase: 'verifying', progress: 'Checking',
+  }));
+  const report = mustRead(await f.run(activity.sessionId, {
+    action: 'report', activity_id: activity.id, expected_revision: verifying.revision,
+    phase: 'completed', progress: 'Passed', conclusion: 'Verified', evidence: 'Test results',
+  }));
+  const { sessionId, clientId, coordination } = checkpointFor(f, activity.id, report.revision);
+  const read = { action: 'read', activity_id: activity.id } as const;
+  const publish = { action: 'publish', activity_id: activity.id, expected_revision: report.revision,
+    conclusion: 'Verified' } as const;
+  const check = (command: BuddyActivityCommand) => canUseCanonicalBuddyCheckpoint(db, sessionId, clientId, coordination, command);
+  await expect(check(read)).resolves.toBe(true);
+  await expect(check({ ...read, activity_id: 'another-activity' })).resolves.toBe(false);
+  await expect(canUseCanonicalBuddyCheckpoint(db, 'other', clientId, coordination, read)).resolves.toBe(false);
+  await expect(canUseCanonicalBuddyCheckpoint(db, sessionId, clientId,
+    { ...coordination, senderSessionId: 'other' }, read)).resolves.toBe(false);
+  await expect(check({ action: 'continue', activity_id: activity.id, expected_revision: report.revision,
+    message: 'Check follow-up evidence' })).resolves.toBe(true);
+  await expect(f.run(sessionId, read, undefined, coordination)).resolves.toMatchObject({ ok: true });
+  await expect(check(publish)).resolves.toBe(true);
+  await expect(f.run(sessionId, publish, undefined, coordination)).resolves.toMatchObject({
+    ok: true, activity: { publicationReceipt: { state: 'delivered' } },
+  });
+  expect(f.chat.get('buddy-activity:result:' + activity.id)).toEqual({ sessionId, message: 'Verified' });
+  await expect(check(publish)).resolves.toBe(false);
 });
 
 it('publishes a new owner turn once after the original activity is delivered', async () => {

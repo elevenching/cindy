@@ -32,7 +32,7 @@ import {
   type ReactNode,
 } from 'react';
 import { ChevronRight, Layers, Sparkles, Terminal } from 'lucide-react';
-import { buddyActivityToolOutcome, isPrivateBuddyActivityProcess } from '../../../shared/buddyActivity';
+import { describeBuddyCheckpoint, BuddyCheckpointTaskLink, BuddyCheckpointTitle } from './BuddyCheckpointTitle';
 import { TOOL_ROW_VERB_I18N_KEY, INTENT_ROW_VERB_KEY, UPDATED_VERB_I18N_KEY, FILE_CHANGE_FILES_I18N_KEY } from '../../../shared/agentActionVerbKeys';
 import { formatCollabRowLabel } from '@/lib/agent-actions/verbAggregator';
 import { useStableTranslation as useTranslation } from '@/hooks/useStableTranslation';
@@ -147,6 +147,7 @@ export interface WorkGroupBlockProps {
   fitHeader?: boolean;
   showLivePreview?: boolean;
   journal?: boolean;
+  hostSessionId?: string;
   buddyDispatch?: 'quiet' | 'failed';
   journalTitle?: ReactNode | ((elapsed: ReactNode) => ReactNode);
   autoExpand?: boolean;
@@ -478,7 +479,7 @@ const InspectTeammateProcess = createContext<(() => void) | null>(null);
 
 function TeammateProcessBlock({
   blockId, childItems, isStreaming = false, journalTitle, deferred, durationMs, startedAtMs,
-  pluginUi, autoExpand = true, expandable = true, buddyDispatch,
+  pluginUi, autoExpand = true, expandable = true, buddyDispatch, hostSessionId,
 }: WorkGroupBlockProps) {
   const { t } = useTranslation();
   const memory = useExpandedBlockMemory(blockId);
@@ -515,15 +516,14 @@ function TeammateProcessBlock({
   const segments = useMemo(() => segmentTeammateWork(flattened.leaves, child => child.kind === 'tools' || child.kind === 'thinking'), [flattened.leaves]);
   const loadingDetails = flattened.loaders.some(loader => loader.loading);
   const failedDetails = flattened.loaders.filter(loader => loader.failed);
-  const failedCheckpointCalls = useMemo(() => flattened.leaves.reduce((count, child) =>
-    child.kind === 'tools' ? count + child.toolCalls.filter(call => isPrivateBuddyActivityProcess(call)
-      && buddyActivityToolOutcome(child.resultMap.get(call.clientId), call.toolName) === 'failure').length : count,
-  0), [flattened.leaves]);
+  const review = useMemo(() => describeBuddyCheckpoint(flattened.leaves.flatMap(child =>
+    child.kind === 'tools' ? child.toolCalls.map(call => ({ call, result: child.resultMap.get(call.clientId) })) : [])),
+  [flattened.leaves]);
   const inspect = () => { memory.setExpanded(true); manual.setExpanded(true); };
   const elapsed = <TeammateElapsedTitle running={isStreaming} durationMs={durationMs} startedAtMs={startedAtMs} />;
   const title = buddyDispatch === 'failed' ? t('bots.activity.dispatchFailed')
     : !flattened.leaves.length && failedDetails.length ? t('chat.teammateProcess.unavailable')
-    : failedCheckpointCalls ? t('chat.teammateProcess.failed', { count: failedCheckpointCalls })
+    : review ? <BuddyCheckpointTitle review={review} hostSessionId={hostSessionId} />
     : typeof journalTitle === 'function' ? journalTitle(elapsed) : journalTitle || elapsed;
   const heading = <>
     <span className="inline-flex w-4 shrink-0 items-center justify-center" aria-hidden>{isStreaming || loadingDetails ? <Spinner size={14} /> : <Layers size={14} />}</span>
@@ -546,6 +546,7 @@ function TeammateProcessBlock({
       <div className="relative ml-2 mb-2 mt-1 min-w-0 pl-4 py-0.5">
         <span aria-hidden data-process-guide="" className="pointer-events-none absolute -left-[0.5px] top-0.5 bottom-0.5 w-px bg-[var(--agent-actions-rail)]" />
         <InspectTeammateProcess.Provider value={inspect}><div className="flex min-w-0 flex-col gap-3 text-[var(--text-primary)]">
+          {review && <BuddyCheckpointTaskLink review={review} hostSessionId={hostSessionId} />}
           {segments.map((segment, index) => segment.kind === 'content'
             ? <Fragment key={segment.key}>{segment.item.kind === 'rendered' && segment.item.renderNode()}</Fragment>
             : <TeammateWorkSegment key={segment.key} blockId={`${blockId}:${segment.key}`} childItems={segment.items}

@@ -17993,6 +17993,11 @@
       }
     },
     "teammateProcess": {
+      "checkpointActivity": "バックグラウンドタスク",
+      "checkpointPublished": "結果を送信済み",
+      "checkpointContinued": "タスクを再開済み",
+      "checkpointPending": "タスクへの送信を確認中",
+      "checkpointBlocked": "結果の確認が必要",
       "empty": "この返信には表示できる処理記録がありません",
       "unavailable": "処理記録を読み込めませんでした",
       "record": "作業履歴",
