@@ -40,3 +40,10 @@ export function buildSessionSourceLabelMap(
   }
   return map;
 }
+
+const OPAQUE_DIALOGUE_DIR_RE = /^(?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[0-9a-f]{16,})$/i;
+
+export function formatDialogueWorkingDirLabel(dialogueLabel: string, dirName: string): string {
+  const shortDir = OPAQUE_DIALOGUE_DIR_RE.test(dirName) ? dirName.slice(0, 8) : dirName;
+  return `${dialogueLabel} ${shortDir}`;
+}

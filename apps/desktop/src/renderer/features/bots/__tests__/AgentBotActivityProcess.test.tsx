@@ -11,6 +11,10 @@ import { BUDDY_ACTIVITY_CHECKPOINT_PREFIX } from '../../../../shared/buddyActivi
 import { AgentBotActivityInputStatus, AgentBotActivityReplyLink } from '../AgentBotActivityWorkspace';
 import { BotChatQuoteProvider, useBotChatQuote, type BotChatQuoteValue } from '../botChatQuoteContext';
 import { BotChatReplyTarget } from '../BotChatQuoteViews';
+import { getPendingBotReplyQuote, setPendingBotReplyQuote } from '../botDmQuote';
+import { sessionComposerDraftKey } from '@/lib/sessionComposerDraftKey';
+import { clearDraft } from '@/lib/composerDraftStore';
+import { DmThreadTabBody } from '@/features/right-sidebar/plugins/dm-thread/DmThreadTabBody';
 import type { ChatMessage } from '@/lib/makerChatStore';
 
 const h = vi.hoisted(() => ({
@@ -30,7 +34,13 @@ const h = vi.hoisted(() => ({
   toastError: vi.fn(),
   changeArchive: vi.fn(async (_request: unknown) => 'pending'),
   messageStreamProps: [] as Array<Record<string, unknown>>,
+  sessionViewProps: [] as Array<Record<string, unknown>>,
   capturedQuoteContext: undefined as BotChatQuoteValue | null | undefined,
+  profiles: [{ id: 'bot-1', name: 'Cindy', avatar: 'sparkles', avatarColor: '#3366ff' }] as Array<{
+    id: string; name: string; templateId?: string; avatar?: string | null; avatarColor?: string | null;
+  }>,
+  sidebarWindow: false,
+  locationPathname: '/mock',
 }));
 
 vi.mock('react-i18next', () => ({
@@ -52,18 +62,67 @@ vi.mock('@/features/right-sidebar/lib/openTopicTab', () => ({
 vi.mock('@/cindy-brain/workbenchTaskNavigation', () => ({
   openWorkbenchTab: h.openWorkbenchTab,
 }));
-vi.mock('../agentBotActivityTarget', () => ({
-  setAgentBotActivityTarget: h.setAgentBotActivityTarget,
-  clearAgentBotActivityTargetForRoot: h.clearAgentBotActivityTargetForRoot,
-  clearAgentBotActivityTarget: h.clearAgentBotActivityTarget,
-  useAgentBotActivityTarget: h.useAgentBotActivityTarget,
+vi.mock('@/lib/sidebarWindow', () => ({
+  isSidebarWindow: () => h.sidebarWindow,
 }));
+vi.mock('../botStore', () => ({
+  useBotProfiles: () => h.profiles,
+  ensureBotProfilesLoaded: vi.fn(async () => h.profiles),
+  hasLoadedBotProfiles: () => true,
+}));
+vi.mock('../BotAvatar', () => ({
+  BotAvatar: ({ bot }: { bot: { name: string } }) => (
+    <span data-testid="mock-bot-avatar" data-bot-name={bot.name} />
+  ),
+}));
+vi.mock('../agentBotActivityTarget', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../agentBotActivityTarget')>();
+  return {
+    ...actual,
+    setAgentBotActivityTarget: h.setAgentBotActivityTarget,
+    clearAgentBotActivityTargetForRoot: h.clearAgentBotActivityTargetForRoot,
+    clearAgentBotActivityTarget: h.clearAgentBotActivityTarget,
+    useAgentBotActivityTarget: h.useAgentBotActivityTarget,
+  };
+});
 vi.mock('@/features/cc-agent/SessionRouteOriginGate', () => ({
   SessionRouteOriginGate: ({ children }: { children: unknown }) => <div data-testid="origin-gate">{children as never}</div>,
 }));
-vi.mock('@/features/cc-agent/CCAgentSessionView', () => ({
-  CCAgentSessionView: ({ sessionIdProp }: { sessionIdProp: string }) => <div data-testid={`lane-${sessionIdProp}`} />,
-}));
+vi.mock('@/hooks/useWindowVisible', () => ({ useWindowShown: () => true }));
+vi.mock('../companionCloudStore', () => ({ useCompanionCloud: () => null }));
+vi.mock('../botDmThreads', () => ({ useBotDmThreadList: () => ({ threads: new Map(), reload: vi.fn() }) }));
+vi.mock('../BotDmThreadViews', () => ({ BotDmThreadPanel: () => null }));
+vi.mock('@/features/right-sidebar/store', () => ({ closeTab: vi.fn(async () => undefined) }));
+vi.mock('@/features/cc-agent/CCAgentSessionView', async () => {
+  const { useLocation } = await import('react-router-dom');
+  const { useWorktrees } = await import('@/contexts/WorktreeContext');
+  return {
+    CCAgentSessionView: (props: Record<string, unknown>) => {
+      let pathname = 'no-router';
+      try {
+        pathname = useLocation().pathname;
+      } catch {
+        pathname = 'no-router';
+      }
+      let worktreeOk = false;
+      try {
+        useWorktrees();
+        worktreeOk = true;
+      } catch {
+        worktreeOk = false;
+      }
+      h.locationPathname = pathname;
+      h.sessionViewProps.push(props);
+      return (
+        <div
+          data-testid={`lane-${String(props.sessionIdProp)}`}
+          data-router-path={pathname}
+          data-worktree-ok={String(worktreeOk)}
+        />
+      );
+    },
+  };
+});
 
 vi.mock('@/components/chat/MessageStream', () => ({
   MessageStream: (props: Record<string, unknown>) => {
@@ -90,7 +149,13 @@ beforeEach(() => {
   h.rows = undefined;
   h.failed = false;
   h.messageStreamProps = [];
+  h.sessionViewProps = [];
   h.capturedQuoteContext = undefined;
+  h.sidebarWindow = false;
+  h.locationPathname = '/mock';
+  h.profiles = [{ id: 'bot-1', name: 'Cindy', avatar: 'sparkles', avatarColor: '#3366ff' }];
+  clearDraft(`${sessionComposerDraftKey('lane-session', null)}:bot-reply-quote`);
+  clearDraft(`${sessionComposerDraftKey('lead-1', null)}:bot-reply-quote`);
   (window as unknown as { electronAPI: unknown }).electronAPI = {
     openExternal: h.openExternal,
     maker: { changeAgentBotActivityArchive: h.changeArchive },
@@ -118,6 +183,59 @@ describe('AgentBotActivityProcess', () => {
     ]).map(message => message.clientId)).toEqual(['owner-plan', 'decision']);
   });
 
+  it('merges lane process steps and system cards with conversation replies while deduping plain lane prose', () => {
+    const convUser: ChatMessage = {
+      clientId: 'conv-u1', role: 'user', content: 'Check logs', createdAt: '2026-12-08T10:00:00.000Z',
+    };
+    const convAssistant: ChatMessage = {
+      clientId: 'conv-a1', role: 'assistant', content: 'Final answer', createdAt: '2026-12-08T10:00:00.000Z',
+    };
+    const laneUser: ChatMessage = {
+      clientId: 'lane-u1', role: 'user', content: 'Wrapped envelope', createdAt: '2026-12-08T10:00:00.000Z',
+    };
+    const thinking: ChatMessage = {
+      clientId: 'think-1', role: 'thinking', content: 'Inspecting log lines', createdAt: '2026-12-08T10:00:00.000Z',
+    };
+    const toolUse: ChatMessage = {
+      clientId: 'tool-1', role: 'tool_use', content: '', toolUseId: 't1', toolName: 'read_file',
+      createdAt: '2026-12-08T10:00:00.000Z',
+    };
+    const toolResult: ChatMessage = {
+      clientId: 'result-1', role: 'tool_result', content: 'ok', toolUseId: 't1',
+      createdAt: '2026-12-08T10:00:00.000Z',
+    };
+    const handoff: ChatMessage = {
+      clientId: 'handoff-1', role: 'user', systemCardType: 'input-handoff', content: 'handoff', createdAt: '2026-12-08T10:00:00.000Z',
+    };
+    const sysCard: ChatMessage = {
+      clientId: 'sys-1', role: 'assistant', content: 'rebuilt', systemCardType: 'context-rebuild',
+      createdAt: '2026-12-08T10:00:00.000Z',
+    };
+    const lanePlainProse: ChatMessage = {
+      clientId: 'lane-prose', role: 'assistant', content: 'Duplicate prose', botPrivateReply: true,
+      createdAt: '2026-12-08T10:00:00.000Z',
+    };
+    const errMsg: ChatMessage = {
+      clientId: 'err-1', role: 'error', content: 'Timed out', createdAt: '2026-12-08T10:00:00.000Z',
+    };
+
+    const merged = mergeAgentBotActivityMessages(
+      [convAssistant, convUser],
+      [laneUser, thinking, toolUse, toolResult, handoff, sysCard, lanePlainProse, errMsg, { ...convUser }],
+    );
+
+    expect(merged.map(m => m.clientId)).toEqual([
+      'conv-u1',
+      'think-1',
+      'tool-1',
+      'result-1',
+      'handoff-1',
+      'conv-a1',
+      'sys-1',
+      'err-1',
+    ]);
+  });
+
   it('sends closeout for the exact activity behind a historical conversation without a lane', async () => {
     h.rows = [{ rootId: 'root-1', title: 'Historical calculation', sessionId: null, updatedAt: 20,
       state: 'completed', projects: [], canSupplement: true }];
@@ -125,10 +243,14 @@ describe('AgentBotActivityProcess', () => {
     expect(h.messageStreamProps.at(-1)).toMatchObject({
       sessionId: 'lead-1',
       agentBotActivityProcess: true,
-      agentBotTimeline: true,
+      simplifiedBotConversation: true,
       readOnly: true,
     });
+    expect(h.messageStreamProps.at(-1)?.agentBotTimeline).toBeUndefined();
+    expect(h.messageStreamProps.at(-1)?.assistantAvatar).toBeTruthy();
     expect(typeof h.capturedQuoteContext?.quote).toBe('function');
+    fireEvent.click(screen.getByRole('button', { name: 'bots.duplex.supplementHere' }));
+    expect(h.setAgentBotActivityTarget).toHaveBeenCalledWith('lead-1', 'root-1', 'Historical calculation');
     const header = within(screen.getByTestId('agent-bot-activity-header'));
     expect(header.getByRole('heading', { name: 'Historical calculation' })).toBeTruthy();
     expect(header.getByRole('button', { name: 'bots.activity.archive' })).toBeTruthy();
@@ -227,8 +349,22 @@ describe('AgentBotActivityProcess', () => {
 
     expect(within(section).queryByRole('button', { name: /stop|archive|停止|归档/i })).toBeNull();
 
-    fireEvent.click(screen.getByText('bots.duplex.supplementHere'));
-    expect(h.setAgentBotActivityTarget).toHaveBeenCalledWith('lead-1', 'root-1', 'Fix query routing');
+    expect(screen.queryByRole('button', { name: 'bots.duplex.supplementHere' })).toBeNull();
+    const viewProps = h.sessionViewProps.at(-1);
+    expect(viewProps).toMatchObject({
+      sessionIdProp: 'lane-session',
+      activityProcess: true,
+      readOnly: false,
+      draftKeyProp: sessionComposerDraftKey('lane-session', null),
+      botIdentity: { id: 'bot-1', name: 'Cindy', sessionId: 'lane-session' },
+    });
+    expect((viewProps?.botIdentity as Record<string, unknown> | undefined)?.canonicalChat).toBeUndefined();
+    expect((viewProps?.botIdentity as Record<string, unknown> | undefined)?.workMode).toBeUndefined();
+    expect((viewProps?.activityTranscript as { supplement?: unknown } | undefined)?.supplement).toEqual({
+      rootSessionId: 'lead-1',
+      rootId: 'root-1',
+      canSupplement: true,
+    });
 
     fireEvent.click(within(section).getByText('Implement backend handler'));
     expect(h.openDispatchedTaskTab).toHaveBeenCalledExactlyOnceWith('sess-run-proj');
@@ -299,13 +435,76 @@ describe('AgentBotActivityProcess', () => {
     }];
     render(<AgentBotActivityProcess state={tabState} ctx={tabCtx} />);
     const header = within(screen.getByTestId('agent-bot-activity-header'));
-    expect(header.getByRole('button', { name: 'bots.activity.restore' })).toBeTruthy();
+    const restore = header.getByRole('button', { name: 'bots.activity.restore' });
     expect(header.queryByRole('button', { name: 'bots.activity.archive' })).toBeNull();
     expect(header.queryByRole('button', { name: 'bots.activity.closeout' })).toBeNull();
     expect(screen.queryByText('bots.duplex.supplementHere')).toBeNull();
     expect(h.messageStreamProps.at(-1)).toMatchObject({ agentBotActivityProcess: true, readOnly: true });
     expect(h.capturedQuoteContext?.quote).toBeUndefined();
     await waitFor(() => expect(h.clearAgentBotActivityTargetForRoot).toHaveBeenCalledWith('lead-1', 'root-1'));
+    fireEvent.click(restore);
+    expect(h.changeArchive).toHaveBeenCalledExactlyOnceWith({
+      sessionId: 'lead-1', rootId: 'root-1', action: 'restore',
+    });
+    await waitFor(() => expect(h.retry).toHaveBeenCalled());
+  });
+
+  it('routes active-activity quotes to the lane composer draft key and clears stale quotes on archive', async () => {
+    const laneDraftKey = sessionComposerDraftKey('lane-session', null);
+    h.rows = [{
+      rootId: 'root-1',
+      title: 'Live fix',
+      sessionId: 'lane-session',
+      updatedAt: 300,
+      state: 'running',
+      projects: [],
+      canSupplement: true,
+      transcript: {
+        companionName: 'Cindy',
+        next: null,
+        messages: [{ clientId: 'm-1', role: 'assistant', content: 'Step ready', createdAt: '2026-12-08T10:00:00.000Z' }] as never,
+      },
+    }];
+
+    const view = render(<AgentBotActivityProcess state={tabState} ctx={tabCtx} />);
+    const transcript = h.sessionViewProps.at(-1)?.activityTranscript as {
+      quoteContext: BotChatQuoteValue;
+      supplement: { rootSessionId: string; rootId: string; canSupplement: boolean };
+    };
+    transcript.quoteContext.quote?.({ clientId: 'm-1', role: 'assistant', excerpt: 'Step ready' });
+    expect(getPendingBotReplyQuote(laneDraftKey)).toMatchObject({ clientId: 'm-1', activityRootId: 'root-1' });
+    expect(h.setAgentBotActivityTarget).not.toHaveBeenCalled();
+
+    h.rows = [{ ...h.rows[0]!, canSupplement: false, archivedAt: 400 }];
+    view.rerender(<AgentBotActivityProcess state={tabState} ctx={tabCtx} />);
+    expect(h.sessionViewProps.at(-1)).toMatchObject({ readOnly: true });
+    expect((h.sessionViewProps.at(-1)?.activityTranscript as {
+      quoteContext: BotChatQuoteValue;
+      supplement: { canSupplement: boolean };
+    }).supplement.canSupplement).toBe(false);
+    expect((h.sessionViewProps.at(-1)?.activityTranscript as {
+      quoteContext: BotChatQuoteValue;
+    }).quoteContext.quote).toBeUndefined();
+    await waitFor(() => expect(getPendingBotReplyQuote(laneDraftKey)).toBeNull());
+    await waitFor(() => expect(h.clearAgentBotActivityTargetForRoot).toHaveBeenCalledWith('lead-1', 'root-1'));
+  });
+
+  it('wraps AgentBotActivityProcess with MemoryRouter and UnavailableWorktreeProvider in detached sidebar window', () => {
+    h.sidebarWindow = true;
+    h.rows = [{
+      rootId: 'root-1',
+      title: 'Detached view',
+      sessionId: 'lane-session',
+      updatedAt: 310,
+      state: 'running',
+      projects: [],
+      canSupplement: true,
+    }];
+    render(<DmThreadTabBody state={tabState} ctx={tabCtx} />);
+    const lane = screen.getByTestId('lane-lane-session');
+    expect(lane.getAttribute('data-router-path')).toBe('/bots/bot-1/session/lead-1');
+    expect(lane.getAttribute('data-worktree-ok')).toBe('true');
+    expect(h.sessionViewProps.at(-1)).toMatchObject({ activityProcess: true, readOnly: false });
   });
 });
 

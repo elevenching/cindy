@@ -1,12 +1,16 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { ExternalLink, ListTree } from 'lucide-react';
 import { MessageStream } from '@/components/chat/MessageStream';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { sessionComposerDraftKey } from '@/lib/sessionComposerDraftKey';
-import { setPendingBotReplyQuote } from './botDmQuote';
+import { getPendingBotReplyQuote, setPendingBotReplyQuote } from './botDmQuote';
 import { mapServerMessages } from '@/lib/makerChatStore';
 import { requestChatTaskFocus } from '@/features/right-sidebar/plugins/background-tasks/chatTaskFocusIntent';
 import { BotChatQuoteProvider, type BotChatQuoteValue } from './botChatQuoteContext';
+import { BotAvatar } from './BotAvatar';
+import type { BotChatBinding } from './botChatPresentation';
+import { ensureBotProfilesLoaded, hasLoadedBotProfiles, useBotProfiles } from './botStore';
+import { getDataOwnerGeneration, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { useTranslation } from 'react-i18next';
 import { openWorkbenchTab } from '@/cindy-brain/workbenchTaskNavigation';
 import { CCAgentSessionView } from '@/features/cc-agent/CCAgentSessionView';
@@ -34,6 +38,12 @@ function executionProjectLabel(project: BuddyActivityView): string | null {
 export function AgentBotActivityProcess({ state, ctx, active = true, shellVisible = true }: TabKindBodyProps<DmThreadTabState>) {
   const { t } = useTranslation();
   const visible = active && shellVisible;
+  const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
+  const ownerKey = `${owner.dataOwnerId ?? ''}:${owner.generation}`;
+  const profiles = useBotProfiles();
+  useEffect(() => {
+    if (!hasLoadedBotProfiles()) void ensureBotProfilesLoaded().catch(() => undefined);
+  }, [ownerKey]);
   const { rows, failed, retry, loadMore, loadingMore } = useAgentBotActivities(
     state.botId, state.rootSessionId, state.rootClientId, visible, true,
   );
@@ -41,13 +51,32 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
   const activity = rows?.[0];
   const activityActions = useAgentBotActivityActions(state.rootSessionId, retry);
   const title = formatTopicTabTitle(activity?.title);
+  const profile = useMemo(() => profiles.find(candidate => candidate.id === state.botId), [profiles, state.botId]);
+  const companionName = profile?.name || activity?.transcript?.companionName || '';
+  const fallbackAvatar = useMemo(
+    () => state.botId ? <BotAvatar bot={{
+      name: companionName,
+      avatar: profile?.avatar ?? null,
+      avatarColor: profile?.avatarColor ?? null,
+    }} size="sm" /> : null,
+    [companionName, profile?.avatar, profile?.avatarColor, state.botId],
+  );
+  const botIdentity = useMemo<BotChatBinding | undefined>(() => state.botId && activity?.sessionId ? {
+    id: state.botId,
+    templateId: profile?.templateId,
+    name: companionName,
+    avatar: profile?.avatar ?? null,
+    avatarColor: profile?.avatarColor ?? null,
+    sessionId: activity.sessionId,
+  } : undefined, [activity?.sessionId, companionName, profile?.avatar, profile?.avatarColor, profile?.templateId, state.botId]);
+  const activityDraftKey = activity?.sessionId ? sessionComposerDraftKey(activity.sessionId, null) : undefined;
   const conversation = useMemo(() => mapServerMessages(activity?.transcript?.messages ?? []), [activity?.transcript?.messages]);
   const quoteContext = useMemo<BotChatQuoteValue>(() => {
     const messages = new Map(conversation.map(message => [message.clientId, message]));
     return {
       sessionId: activity?.sessionId ?? state.rootSessionId,
       messageSessionId: state.rootSessionId,
-      names: { owner: t('bots.dmThread.you'), companion: activity?.transcript?.companionName ?? '' },
+      names: { owner: t('bots.dmThread.you'), companion: companionName },
       getMessage: id => messages.get(id),
       showReplyTargets: true,
       isFirstAgentBotReplyFor: (id, rootId, inputId) => conversation.find(row =>
@@ -55,19 +84,23 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
         && (row.buddyParallel.inputIds?.includes(inputId) ?? row.replyToClientId === inputId))?.clientId === id,
       isFirstReplyFor: (id, target) => conversation.findLast(row => row.replyToClientId === target)?.clientId === id,
       quote: activity?.canSupplement ? quote => {
-        setPendingBotReplyQuote(sessionComposerDraftKey(state.rootSessionId, null),
+        setPendingBotReplyQuote(activityDraftKey ?? sessionComposerDraftKey(state.rootSessionId, null),
           { ...quote, activityRootId: activity.rootId });
-        setAgentBotActivityTarget(state.rootSessionId, activity.rootId, activity.title || t('bots.activity.title'));
+        if (!activityDraftKey) setAgentBotActivityTarget(state.rootSessionId, activity.rootId, activity.title || t('bots.activity.title'));
       } : undefined,
-      locate: id => requestChatTaskFocus(state.rootSessionId, id),
+      locate: id => requestChatTaskFocus(activity?.sessionId && messages.has(id) ? activity.sessionId : state.rootSessionId, id),
     };
-  }, [activity, conversation, state.rootSessionId, t]);
+  }, [activity, activityDraftKey, companionName, conversation, state.rootSessionId, t]);
   useEffect(() => {
     if (visible && title && title !== state.title) ctx.patchState({ title });
   }, [ctx, state.title, title, visible]);
   useEffect(() => {
-    if (activity && !activity.canSupplement) {
-      clearAgentBotActivityTargetForRoot(state.rootSessionId, activity.rootId);
+    if (!activity || activity.canSupplement) return;
+    clearAgentBotActivityTargetForRoot(state.rootSessionId, activity.rootId);
+    if (activity.sessionId) setPendingBotReplyQuote(sessionComposerDraftKey(activity.sessionId, null), null);
+    const rootDraftKey = sessionComposerDraftKey(state.rootSessionId, null);
+    if (getPendingBotReplyQuote(rootDraftKey)?.activityRootId === activity.rootId) {
+      setPendingBotReplyQuote(rootDraftKey, null);
     }
   }, [activity, state.rootSessionId]);
   useEffect(() => {
@@ -157,22 +190,32 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
       {activity.sessionId ? (
         <SessionRouteOriginGate sessionId={activity.sessionId} ownsWindowRoute={false} explicitDeviceId="local">
           <CCAgentSessionView key={activity.sessionId} sessionIdProp={activity.sessionId} compact compactToolbar
-            activityProcess hideRuntimeControls disableAutofocus navigationMode="sidebar-embedded"
-            activityTranscript={{ messages: conversation, quoteContext, hasMore: Boolean(activity.transcript?.next),
-              loadingMore, loadMore }}
+            activityProcess disableAutofocus navigationMode="sidebar-embedded"
+            readOnly={!activity.canSupplement}
+            botIdentity={botIdentity}
+            draftKeyProp={activityDraftKey}
+            activityTranscript={{
+              messages: conversation,
+              quoteContext,
+              hasMore: Boolean(activity.transcript?.next),
+              loadingMore,
+              loadMore,
+              supplement: { rootSessionId: state.rootSessionId, rootId: activity.rootId, canSupplement: activity.canSupplement },
+            }}
             sidebarTargetSessionId={state.rootSessionId} searchJumpProp={null} />
         </SessionRouteOriginGate>
       ) : (
         <BotChatQuoteProvider value={quoteContext}>
           <MessageStream key={activity.rootId} sessionId={state.rootSessionId}
             ownerDeviceId={null} workingDir="" messages={conversation} historyLoaded
-            readOnly agentBotTimeline agentBotActivityProcess showLiveWorkPreview={false} hasMoreMessages={Boolean(activity.transcript?.next)}
+            readOnly simplifiedBotConversation assistantAvatar={fallbackAvatar}
+            agentBotActivityProcess showLiveWorkPreview hasMoreMessages={Boolean(activity.transcript?.next)}
             isLoadingMore={loadingMore} onLoadMore={loadMore} />
         </BotChatQuoteProvider>
       )}
     </div>
-    {(activity.canSupplement || failed) && <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-[var(--border-default)] px-2 py-1">
-      {activity.canSupplement && <button type="button"
+    {((!activity.sessionId && activity.canSupplement) || failed) && <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-[var(--border-default)] px-2 py-1">
+      {!activity.sessionId && activity.canSupplement && <button type="button"
         className="min-h-8 rounded-lg px-2 text-12 text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
         onClick={() => setAgentBotActivityTarget(state.rootSessionId, activity.rootId, activity.title || t('bots.activity.title'))}>
         {t('bots.duplex.supplementHere')}

@@ -49,6 +49,7 @@ import {
   getProvisionalDraftTaskId,
   subscribeProvisionalDraftTaskId,
 } from './lib/provisionalDraftTaskId';
+import { formatDialogueWorkingDirLabel } from './lib/sessionSourceLabel';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
 import { CindyMakeSessionGate } from './CindyMakeSessionGate';
 import { PluginSessionContent } from './PluginSessionContent';
@@ -387,7 +388,7 @@ import { BotChatQuoteProvider, type BotChatQuoteValue } from '@/features/bots/bo
 import { BotChatQuoteComposerPreview } from '@/features/bots/BotChatQuoteViews';
 import { mergeAgentBotActivityMessages } from '@/features/bots/agentBotActivityMessages';
 import { AgentBotActivityComposerTarget } from '@/features/bots/AgentBotActivityWorkspace';
-import { clearAgentBotActivityTarget, readAgentBotActivityTarget, useAgentBotActivityTarget } from '@/features/bots/agentBotActivityTarget';
+import { clearAgentBotActivityTarget, clearAgentBotActivityTargetForRoot, readAgentBotActivityTarget, useAgentBotActivityTarget } from '@/features/bots/agentBotActivityTarget';
 import { clearSentBotReplyQuote, getPendingBotReplyQuote, quotedBotActivityRoot, setPendingBotReplyQuote, usePendingBotReplyQuote } from '@/features/bots/botDmQuote';
 import { useBotReplyTargetPreference } from '@/features/bots/useBotReplyTargetPreference';
 import { canFocusWithoutJumpLoad } from '@/lib/searchJumpTargeting';
@@ -653,6 +654,11 @@ interface CCAgentSessionViewProps {
     hasMore: boolean;
     loadingMore: boolean;
     loadMore(): Promise<boolean>;
+    supplement?: {
+      rootSessionId: string;
+      rootId: string;
+      canSupplement: boolean;
+    };
   };
   showRsbToggle?: boolean;
   viewVisible?: boolean;
@@ -1028,6 +1034,7 @@ function CCAgentSessionContent({
   const sessionId = sessionIdProp ?? paramSessionId;
   const botChatIdentity = resolveBotChatIdentity(botIdentity, sessionId);
   const duplexBot = botChatIdentity?.canonicalChat && botChatIdentity.workMode === 'agent-duplex';
+  const activitySupplement = activityTranscript?.supplement;
   const activityTarget = useAgentBotActivityTarget(duplexBot ? sessionId : undefined);
   const localCreationPreview = useSyncExternalStore(sessionsStore.subscribe, () => sessionsStore.getCreationPreview(sessionId));
   const remoteCreationPreview = useSyncExternalStore(remoteProjectsStore.subscribe, () =>
@@ -1203,6 +1210,7 @@ function CCAgentSessionContent({
       ? sessionSnapshotPatchBufferRef.current.merge(sessionId, sessionBase)
       : null;
   const readOnly = readOnlyProp || !!session?.taskMove || !!session && isArchivedOrcaWorkerSession(session);
+  const activitySupplementActive = Boolean(activityProcess && activitySupplement?.canSupplement && !readOnly);
   const isOrcaLeadSessionView = session?.orcaRole === 'lead';
   useEffect(() => {
     if (!sessionId || !session || !canNavigateSession || readOnly
@@ -1634,6 +1642,7 @@ function CCAgentSessionContent({
           : composerRouteDeviceId ?? sessionSnapshotProp?.deviceLinkDeviceId ?? rightSidebarDeviceLinkDeviceId)
     : undefined;
   const composerDraftKey = activeQueueComposerEdit?.draftKey ?? draftKeyProp ?? sessionDraftKey;
+  const quoteDraftKey = activityProcess ? composerDraftKey : sessionDraftKey;
   useEffect(() => {
     if (!remoteDeviceId || !sessionId || activeQueueComposerEdit || draftKeyProp) return;
     void syncRemoteComposerDraft(remoteDeviceId, sessionId);
@@ -4676,42 +4685,55 @@ function CCAgentSessionContent({
         firstMessageIdentity?: { clientId: string; createdAt: string };
       },
     ) => {
-      if (readOnly || activityProcess) return false;
+      if (readOnly || (activityProcess && !activitySupplementActive)) return false;
       if (sessionHandoffPreparing) return false;
       if (cindyMakeInputLocked) return false;
       if (creationFailed) return false;
-      if ((duplexBot && !remoteDeviceId) || opts?.parallelBuddy) {
-        if (!sessionId || !botChatIdentity?.canonicalChat || remoteDeviceId || session?.remoteHostId ||
-          session?.agentDeviceId || (!duplexBot && files?.length) || mentions?.length || opts?.slashCommandRanges?.length) {
-          toast.error(t(duplexBot ? 'bots.duplex.sendFailed' : 'newChat.sendButton.parallelInputUnsupported'));
+      if ((duplexBot && !remoteDeviceId) || activitySupplementActive || opts?.parallelBuddy) {
+        const targetSessionId = activitySupplementActive ? activitySupplement?.rootSessionId : sessionId;
+        const canDirectBotSend = activitySupplementActive
+          ? Boolean(targetSessionId)
+          : Boolean(botChatIdentity?.canonicalChat && targetSessionId && (!duplexBot ? !files?.length : true));
+        if (!targetSessionId || !canDirectBotSend || remoteDeviceId || session?.remoteHostId ||
+          session?.agentDeviceId || mentions?.length || opts?.slashCommandRanges?.length) {
+          toast.error(t(duplexBot || activitySupplementActive ? 'bots.duplex.sendFailed' : 'newChat.sendButton.parallelInputUnsupported'));
           return false;
         }
-        const quote = getPendingBotReplyQuote(sessionDraftKey);
-        const target = duplexBot ? readAgentBotActivityTarget(sessionId) : null;
+        const quote = getPendingBotReplyQuote(quoteDraftKey);
+        const target = duplexBot ? readAgentBotActivityTarget(targetSessionId) : null;
+        const activityRootId = activitySupplementActive ? activitySupplement!.rootId : target?.rootId;
         const detachActivity = Boolean(duplexBot && quote?.detachActivity);
-        const key = JSON.stringify([sessionId, quote?.clientId, target?.rootId, detachActivity, message,
+        const key = JSON.stringify([targetSessionId, quote?.clientId, activityRootId, detachActivity, message,
           files?.map(file => [file.id, file.name, file.path, file.url, file.annotationStrokes])]);
         const clientId = parallelInputAttempt.current?.key === key
           ? parallelInputAttempt.current.clientId : 'buddy-parallel:' + crypto.randomUUID();
         parallelInputAttempt.current = { key, clientId };
         try {
-          const followGeneration = readSendFollowCancelGeneration(sessionId);
+          const followGeneration = readSendFollowCancelGeneration(targetSessionId);
+          const activityFollowGeneration = sessionId && sessionId !== targetSessionId
+            ? readSendFollowCancelGeneration(sessionId) : undefined;
           const prepared = files?.length
-            ? await materializeAnnotatedAttachmentsForSend(files, sessionId, { burnFailure: 'abort' })
+            ? await materializeAnnotatedAttachmentsForSend(files, sessionId ?? targetSessionId, { burnFailure: 'abort' })
             : undefined;
-          await window.electronAPI.maker.input.sendParallelBuddy(sessionId, {
+          await window.electronAPI.maker.input.sendParallelBuddy(targetSessionId, {
             clientId, text: message, ...(quote ? { replyToClientId: quote.clientId } : {}),
-            ...(target && { activityRootId: target.rootId }),
+            ...(activityRootId && { activityRootId }),
             ...(detachActivity && { detachActivity }),
             ...(prepared && { files: serializeAttachedFiles(prepared) }),
           });
-          requestFollowLatest(sessionId, followGeneration);
+          requestFollowLatest(targetSessionId, followGeneration);
+          if (sessionId && activityFollowGeneration !== undefined) {
+            requestFollowLatest(sessionId, activityFollowGeneration);
+          }
           if (parallelInputAttempt.current?.clientId === clientId) parallelInputAttempt.current = undefined;
-          if (sessionDraftKey && quote) clearSentBotReplyQuote(sessionDraftKey, quote);
+          if (quoteDraftKey && quote) clearSentBotReplyQuote(quoteDraftKey, quote);
           if (target) clearAgentBotActivityTarget(target);
+          else if (activitySupplementActive && activityRootId) {
+            clearAgentBotActivityTargetForRoot(targetSessionId, activityRootId);
+          }
           return true;
         } catch {
-          toast.error(t(duplexBot ? 'bots.duplex.sendFailed' : 'newChat.sendButton.parallelSendFailed'));
+          toast.error(t(duplexBot || activitySupplementActive ? 'bots.duplex.sendFailed' : 'newChat.sendButton.parallelSendFailed'));
           return false;
         }
       }
@@ -5204,8 +5226,11 @@ function CCAgentSessionContent({
       botChatIdentity,
       duplexBot,
       activityProcess,
+      activitySupplement,
+      activitySupplementActive,
       awaitingSessionCreation,
       composerDraftKey,
+      quoteDraftKey,
       sessionDraftKey,
       creationFailed,
       onPendingSendStateChange,
@@ -6026,7 +6051,7 @@ function CCAgentSessionContent({
   const workingDirLabel = !session?.workingDir
     ? '\u00A0'
     : session.workspaceKind === 'dialogue'
-      ? `${t('ccAgent.layout.dialogueLabel')} ${basename(session.workingDir).slice(0, 8)}`
+      ? formatDialogueWorkingDirLabel(t('ccAgent.layout.dialogueLabel'), basename(session.workingDir))
       : liveWorktree
         ? formatWorktreeChipText(liveWorktree)
         : basename(composerDir ?? session.workingDir);
@@ -6115,7 +6140,7 @@ function CCAgentSessionContent({
     () => ({ owner: botQuoteOwnerName, companion: botQuoteCompanionName }),
     [botQuoteOwnerName, botQuoteCompanionName],
   );
-  const pendingReplyQuote = usePendingBotReplyQuote(botChatIdentity && !readOnly ? sessionDraftKey : null);
+  const pendingReplyQuote = usePendingBotReplyQuote(botChatIdentity && !readOnly ? quoteDraftKey : null);
   const composerAgentBot = duplexBot && sessionId && !remoteDeviceId && !session?.remoteHostId && !session?.agentDeviceId
     ? { botId: botChatIdentity.id, sessionId } : undefined;
   const botChatQuote = useMemo<BotChatQuoteValue | null>(() => botChatIdentity && sessionId ? {
@@ -6136,12 +6161,12 @@ function CCAgentSessionContent({
     },
     showReplyTargets: showBotReplyTargets,
     quote: (quote) => {
-      if (readOnly || !sessionDraftKey) return;
+      if (readOnly || !quoteDraftKey) return;
       const activityRootId = duplexBot ? quotedBotActivityRoot(quote, getQuoteMessage) : undefined;
-      setPendingBotReplyQuote(sessionDraftKey, activityRootId ? { ...quote, activityRootId } : quote);
+      setPendingBotReplyQuote(quoteDraftKey, activityRootId ? { ...quote, activityRootId } : quote);
     },
     locate: (clientId) => requestChatTaskFocus(sessionId, clientId),
-  } : null, [botChatIdentity, botQuoteNames, duplexBot, getQuoteMessage, readOnly, remoteDeviceId, sessionDraftKey, sessionId, showBotReplyTargets]);
+  } : null, [botChatIdentity, botQuoteNames, duplexBot, getQuoteMessage, quoteDraftKey, readOnly, remoteDeviceId, sessionId, showBotReplyTargets]);
   const openVoiceTask = useCallback((clientId: string) => {
     if (sessionId) requestChatTaskFocus(sessionId, clientId);
   }, [sessionId]);
@@ -6526,7 +6551,7 @@ function CCAgentSessionContent({
       showBuddyDispatch={!duplexBot && Boolean(botChatIdentity?.canonicalChat && !remoteDeviceId && !session?.remoteHostId && !session?.agentDeviceId)}
       agentBotTimeline={Boolean(duplexBot)}
       agentBotActivityProcess={activityProcess}
-      showLiveWorkPreview={!activityProcess && !duplexBot && Boolean(botChatIdentity || sideChatCreatedAt || session?.source === 'cindy-make')}
+      showLiveWorkPreview={!duplexBot && Boolean(botChatIdentity || (!activityProcess && (sideChatCreatedAt || session?.source === 'cindy-make')))}
       botUnreadBoundaryAt={botChatIdentity ? botUnreadBoundaryAt : null}
       onBotReadThrough={viewVisible ? onBotReadThrough : undefined}
       messages={timelineMessages}
@@ -6591,7 +6616,7 @@ function CCAgentSessionContent({
     },
   }), [handleSend, session, remoteDeviceId, t]);
   const messageStreamWithQuickSend = (
-    <SessionQuickSendProvider value={readOnly || activityProcess || cindyMakeInputLocked ? null : quickSend}>{messageStreamEl}</SessionQuickSendProvider>
+    <SessionQuickSendProvider value={readOnly || (activityProcess && !activitySupplementActive) || cindyMakeInputLocked ? null : quickSend}>{messageStreamEl}</SessionQuickSendProvider>
   );
 
   const originDeviceId = rightSidebarDeviceLinkDeviceId ?? null;
@@ -6877,7 +6902,7 @@ function CCAgentSessionContent({
                     backgroundBash.stopping ||
                     remoteBackground.stopping
                   }
-                  suppressContent={activityProcess || Boolean(pendingPlanReview) || errorReason === 'unexecuted-tool-markup'}
+                  suppressContent={(activityProcess && !activitySupplementActive) || Boolean(pendingPlanReview) || errorReason === 'unexecuted-tool-markup'}
                   viewVisible={viewVisible}
                   backgroundCommands={
                     sessionId && !backgroundModelActive && backgroundBashTasks.length > 0
@@ -7098,7 +7123,7 @@ function CCAgentSessionContent({
                     cindyMakeEditing.continueEditing(cindyMakePendingTest.completionId)
                   }
                 />
-              ) : activityProcess ? null : shareSelectionActive && sessionId ? (
+              ) : (activityProcess && !activitySupplementActive) ? null : shareSelectionActive && sessionId ? (
                 <ShareSelectionBar
                   sessionId={sessionId}
                   barWidth={inputWidth}
@@ -7115,7 +7140,7 @@ function CCAgentSessionContent({
                     !isSharedTaskPeer(session.deviceLinkDeviceId ?? '')
                     ? () => setProjectSettingsOpen(true) : undefined}
                   sessionModelPickRef={sessionModelPickRef}
-                  duplexInbox={Boolean(duplexBot)}
+                  duplexInbox={Boolean(duplexBot || activitySupplementActive)}
                   modelControl={duplexBot && !remoteDeviceId && botChatIdentity
                     ? <AgentBotModelControl botId={botChatIdentity.id} disabled={readOnly || sessionHandoffPreparing}
                         composer={{
@@ -7139,13 +7164,15 @@ function CCAgentSessionContent({
                       sessionId={session.id}
                       messageId={cindyMakeRecoveryId}
                     />
-                  ) : (activityTarget && composerAgentBot) || (pendingReplyQuote && sessionDraftKey) ? (
+                  ) : (activityTarget && composerAgentBot) || (pendingReplyQuote && quoteDraftKey) ? (
                     <>
                       {activityTarget && composerAgentBot && (
                         <AgentBotActivityComposerTarget sessionId={composerAgentBot.sessionId} botId={composerAgentBot.botId} />
                       )}
-                      {pendingReplyQuote && sessionDraftKey && <BotChatQuoteComposerPreview composerKey={sessionDraftKey}
-                        quote={pendingReplyQuote} getMessage={getQuoteMessage} names={botQuoteNames}
+                      {pendingReplyQuote && quoteDraftKey && <BotChatQuoteComposerPreview composerKey={quoteDraftKey}
+                        quote={pendingReplyQuote}
+                        getMessage={id => activityTranscript?.quoteContext.getMessage(id) ?? getQuoteMessage(id)}
+                        names={botQuoteNames}
                         agentBot={composerAgentBot} supplementing={Boolean(activityTarget)} />}
                     </>
                   ) : remoteMakeCards.handlesSession ? <SessionResourceCards state={remoteMakeCards} /> : undefined}
@@ -7229,12 +7256,14 @@ function CCAgentSessionContent({
                     ? session.lastTurnEndedAt : null}
                   messages={sideChatMessages}
                   placeholder={
-                    botChatIdentity
-                      ? t(botChatIdentity.deviceId ? 'bots.devicePicker.remotePlaceholder' : botComposerPlaceholderKey(botChatIdentity.name), {
-                          name: botChatIdentity.name,
-                          device: deviceDisplayName(botChatIdentity.deviceId ?? '', botChatIdentity.deviceName),
-                        })
-                      : t('ccAgent.layout.chatPlaceholder')
+                    activitySupplementActive
+                      ? t('bots.duplex.supplementHere')
+                      : botChatIdentity
+                        ? t(botChatIdentity.deviceId ? 'bots.devicePicker.remotePlaceholder' : botComposerPlaceholderKey(botChatIdentity.name), {
+                            name: botChatIdentity.name,
+                            device: deviceDisplayName(botChatIdentity.deviceId ?? '', botChatIdentity.deviceName),
+                          })
+                        : t('ccAgent.layout.chatPlaceholder')
                   }
                   folderPickerOpen={folderPickerOpen}
                   onFolderPickerOpenChange={handleFolderPickerOpenChange}
@@ -7310,7 +7339,7 @@ function CCAgentSessionContent({
                         }
                       : undefined
                   }
-                  botMentions={composerBotMentions}
+                  botMentions={activitySupplementActive ? undefined : composerBotMentions}
                   hideRuntimeControls={hideRuntimeControls}
                 />
                 </>

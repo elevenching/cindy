@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { buildSessionSourceLabelMap } from '@/features/cc-agent/lib/sessionSourceLabel';
+import { buildSessionSourceLabelMap, formatDialogueWorkingDirLabel } from '@/features/cc-agent/lib/sessionSourceLabel';
 import { projectIdentityKeyForSession, type ProjectNode } from '@/features/cc-agent/lib/projectGrouping';
 import type { Session } from '@/lib/ccAgent.types';
 
@@ -113,5 +113,17 @@ describe('buildSessionSourceLabelMap', () => {
     expect(map.get('m-fb')).toBe('fallback-proj');
     expect(map.has('m-empty')).toBe(false);
     expect(map.size).toBe(2);
+  });
+});
+
+describe('formatDialogueWorkingDirLabel', () => {
+  it('truncates only opaque UUID or long hex dialogue folder names to 8 chars', () => {
+    expect(formatDialogueWorkingDirLabel('对话', '4f6c2441-b4cc-44b4-be02-e958ce87ed3f')).toBe('对话 4f6c2441');
+    expect(formatDialogueWorkingDirLabel('对话', 'abcdef0123456789abcd')).toBe('对话 abcdef01');
+  });
+
+  it('keeps human-readable dialogue folder names intact without mid-word truncation', () => {
+    expect(formatDialogueWorkingDirLabel('对话', 'workspace')).toBe('对话 workspace');
+    expect(formatDialogueWorkingDirLabel('Dialogue', 'project-alpha')).toBe('Dialogue project-alpha');
   });
 });

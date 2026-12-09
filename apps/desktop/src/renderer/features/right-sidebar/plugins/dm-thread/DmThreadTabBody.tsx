@@ -42,7 +42,19 @@ function dmEnsureTitle(text: string | undefined): string {
 }
 
 export function DmThreadTabBody(props: TabKindBodyProps<DmThreadTabState>) {
-  return props.state.activity ? <AgentBotActivityProcess {...props} /> : <PrivateTopicBody {...props} />;
+  if (!props.state.activity) return <PrivateTopicBody {...props} />;
+  const activity = <AgentBotActivityProcess {...props} />;
+  if (!isSidebarWindow()) return activity;
+  const rootSessionId = props.state.rootSessionId || props.ctx.sessionId;
+  return (
+    <MemoryRouter
+      initialEntries={[
+        `/bots/${encodeURIComponent(props.state.botId)}/session/${encodeURIComponent(rootSessionId)}`,
+      ]}
+    >
+      <UnavailableWorktreeProvider>{activity}</UnavailableWorktreeProvider>
+    </MemoryRouter>
+  );
 }
 
 function PrivateTopicBody({
