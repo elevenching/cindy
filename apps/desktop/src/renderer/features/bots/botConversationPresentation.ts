@@ -6,7 +6,7 @@ import { botTaskResultKey, readBotCollaborationMeta } from '@cindy/maker-shared/
 import { HISTORY_GAP_SPLIT_MS } from '@/lib/historyGap';
 import { collectBotTurnContinuations } from '@cindy/maker-shared/botTimeline';
 import { hasVisibleHistoryResult, readBuddyDispatchReceipt } from '@cindy/maker-shared/message-window';
-import { buddyActivityExecReceiptKind, buddyActivityToolOutcome, isBuddyActivityAcpCommand, isBuddyDispatchCall, isPrivateBuddyActivityProcess, isSendToSession, readBuddyActivityCall, readBuddyCheckpointContinuation, readSessionHandoffReceipt, isQuietBuddyActivityAcpCommandResult } from '../../../shared/buddyActivity';
+import { BUDDY_ACTIVITY_RESULT_PREFIX, readBuddyCheckpointIdentity, buddyActivityExecReceiptKind, buddyActivityToolOutcome, isBuddyActivityAcpCommand, isBuddyDispatchCall, isPrivateBuddyActivityProcess, isSendToSession, readBuddyActivityCall, readBuddyCheckpointContinuation, readSessionHandoffReceipt, isQuietBuddyActivityAcpCommandResult } from '../../../shared/buddyActivity';
 import type { ChatMessage } from '@/lib/makerChatStore';
 import {
   isCompletedAssistantMessage,
@@ -227,6 +227,10 @@ export function botProcessItems(
   showBuddyDispatch = false,
 ): RenderItem[] {
   const projected = simplifyBotRenderItems(items, isStreaming, undefined, tailReplyIds).flatMap(splitCheckpointWork);
+  const publishedActivities = new Set(projected.flatMap(item =>
+    isProse(item) && !item.message.isStreaming && item.message.content.trim()
+      && item.message.clientId.startsWith(BUDDY_ACTIVITY_RESULT_PREFIX)
+      ? [item.message.clientId.slice(BUDDY_ACTIVITY_RESULT_PREFIX.length).split(':')[0]] : []));
   const addressed = new Set<RenderItem>();
   let sealed = false;
   for (let i = projected.length - 1; i >= 0; i--) {
@@ -250,12 +254,16 @@ export function botProcessItems(
     start: renderItemStartMs, end: renderItemEndMs,
     streaming: item => item.type === 'work_group' ? item.isStreaming === true
       : liveItems.has(item),
-    create: (children, key, streaming, start, end) => ({ type: 'work_group', teammateJournal: true, key,
-      ...(showBuddyDispatch && { buddyDispatch: buddyDispatchDisclosure(children) }),
-      children: collapseLegacyIdleGapCards(children as WorkGroupChildItem[],
-        child => child.type === 'message' ? child.message : undefined), isStreaming: streaming,
-      ...(start !== null ? { startedAtMs: start } : {}),
-      ...(start !== null && end !== null ? { durationMs: Math.max(0, end - start) } : {}) }),
+    create: (children, key, streaming, start, end) => {
+      const checkpoint = readBuddyCheckpointIdentity(checkpointWorkSource(children[0]!));
+      return { type: 'work_group', teammateJournal: true, key,
+        ...(checkpoint && publishedActivities.has(checkpoint.activityId) && { buddyCheckpointPublished: true }),
+        ...(showBuddyDispatch && { buddyDispatch: buddyDispatchDisclosure(children) }),
+        children: collapseLegacyIdleGapCards(children as WorkGroupChildItem[],
+          child => child.type === 'message' ? child.message : undefined), isStreaming: streaming,
+        ...(start !== null ? { startedAtMs: start } : {}),
+        ...(start !== null && end !== null ? { durationMs: Math.max(0, end - start) } : {}) };
+    },
   });
 }
 

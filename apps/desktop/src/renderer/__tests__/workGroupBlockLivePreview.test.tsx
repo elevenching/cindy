@@ -1076,7 +1076,26 @@ describe('WorkGroupBlock — Host-projected running lines', () => {
 });
 
 
-it('keeps a queued checkpoint handoff pending until the exact input is in the target history', async () => {
+it('shows the stored publication above a checkpoint rejection and keeps access to the failed attempt', async () => {
+  const denied = {
+    ...mkTool('denied'), toolName: 'mcp:cindy_helper:buddy_activity',
+    botPrivateReply: true, replyToClientId: 'buddy-activity:checkpoint:activity:4',
+  };
+  const rejection = '<tool_use_error>{"ok":false,"errorCode":"PERMISSION_DENIED"}</tool_use_error>';
+  render(<WorkGroupBlock blockId="published-checkpoint" journal buddyCheckpointPublished
+    pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} childItems={[
+      tools('checkpoint-denial', [denied], new Map([['denied', rejection]])),
+    ]} />);
+  fireEvent.click(screen.getByRole('button', { name: /checkpointPublished/ }));
+  fireEvent.click(await screen.findByRole('button', { name: /buddy activity/ }));
+  await waitFor(() => expect(screen.getAllByTestId('direct-tool').some(node => node.getAttribute('data-result') === rejection)).toBe(true));
+});
+
+it.each([
+  { toolName: 'mcp:cindy_helper:send_to_session', toolInput: {} },
+  { toolName: 'mcp__cindy_helper__run_tool',
+    toolInput: { name: 'call_tool', arguments: { name: 'send_to_session', args: { target_session_id: 'existing-task' } } } },
+])('keeps a queued $toolName checkpoint handoff pending until the exact input is in the target history', async handoffTool => {
   const event = new Event('focus');
   const lookup = vi.fn().mockResolvedValue([]);
   vi.stubGlobal('electronAPI', {
@@ -1085,7 +1104,7 @@ it('keeps a queued checkpoint handoff pending until the exact input is in the ta
   });
   const cp = { botPrivateReply: true, replyToClientId: 'buddy-activity:checkpoint:activity:6' };
   const denied = { ...mkTool('denied'), ...cp, toolName: 'mcp:cindy_helper:buddy_activity' };
-  const handoff = { ...mkTool('handoff'), ...cp, toolName: 'mcp:cindy_helper:send_to_session' };
+  const handoff = { ...mkTool('handoff'), ...cp, ...handoffTool };
   const rejection = JSON.stringify({ ok: false, errorCode: 'PERMISSION_DENIED' });
   const receipt = JSON.stringify({ ok: true, target_session_id: 'existing-task', wake_kind: 'queued',
     target_title: 'Existing task', queued_message_id: 'exact-input' });
@@ -1104,6 +1123,6 @@ it('keeps a queued checkpoint handoff pending until the exact input is in the ta
   const header = await screen.findByRole('button', { name: /Existing task.*checkpointContinued/ });
   fireEvent.click(header);
   expect(screen.getByRole('button', { name: /checkpointContinued/ }).getAttribute('aria-expanded')).toBe('true');
-  fireEvent.click(await screen.findByRole('button', { name: /send to session/ }));
+  fireEvent.click(await screen.findByRole('button', { name: /send to session|run tool/ }));
   await waitFor(() => expect(screen.getAllByTestId('direct-tool').some(node => node.getAttribute('data-result') === rejection)).toBe(true));
 });

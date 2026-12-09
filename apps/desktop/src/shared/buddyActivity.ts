@@ -3,22 +3,36 @@ import { isContentToolFailureLike } from '@cindy/maker-shared/message-presentati
 import { hasVisibleHistoryResult } from '@cindy/maker-shared/message-window';
 
 export const BUDDY_ACTIVITY_ROW_PREFIX = 'activity:';
+export const BUDDY_ACTIVITY_RESULT_PREFIX = 'buddy-activity:result:';
 export const BUDDY_ACTIVITY_CHECKPOINT_PREFIX = 'buddy-activity:checkpoint:';
 export const BUDDY_ACTIVITY_DECISION_PREFIX = 'buddy-activity:decision:';
 export const BUDDY_ACTIVITY_MISSING_RECEIPT_PREFIX = 'buddy-activity:missing-receipt:';
 
-export function readBuddyActivityCall(call: { toolName?: string; mcpToolName?: string; toolInput?: unknown }) {
-  const name = (call.mcpToolName ?? call.toolName)?.replace(/^mcp__/, 'mcp:').replace(/__/g, ':');
-  const input = readToolPayload(call.toolInput);
-  if (name === 'mcp:cindy_helper:buddy_activity') return input;
-  if (name === 'mcp:cindy_helper:call_tool' && input?.name === 'buddy_activity') return readToolPayload(input.args);
-  if (name === 'cindy_mcp_call_tool' && input?.server === 'cindy_helper' && input.tool === 'call_tool') {
-    const args = readToolPayload(input.args);
-    if (args?.name === 'buddy_activity') return readToolPayload(args.args);
+type HelperToolCall = { toolName?: string; mcpToolName?: string; toolInput?: unknown };
+
+function readHelperToolInvocation(name: string, input: Record<string, unknown> | undefined) {
+  if (name === 'mcp:cindy_helper:run_tool' && input?.name === 'call_tool') {
+    return readToolPayload(input.arguments);
   }
+  if (name === 'cindy_mcp_call_tool' && input?.server === 'cindy_helper' && input.tool === 'call_tool') {
+    return readToolPayload(input.args);
+  }
+  if (name === 'mcp:cindy_helper:call_tool') return input;
 }
 
-export function isBuddyDispatchCall(call: { toolName?: string; mcpToolName?: string; toolInput?: unknown }): boolean {
+function helperToolName(call: HelperToolCall): string {
+  return (call.mcpToolName ?? call.toolName ?? '').replace(/^mcp__/, 'mcp:').replace(/__/g, ':');
+}
+
+export function readBuddyActivityCall(call: HelperToolCall) {
+  const name = helperToolName(call);
+  const input = readToolPayload(call.toolInput);
+  if (name === 'mcp:cindy_helper:buddy_activity') return input;
+  const invocation = readHelperToolInvocation(name, input);
+  if (invocation?.name === 'buddy_activity') return readToolPayload(invocation.args);
+}
+
+export function isBuddyDispatchCall(call: HelperToolCall): boolean {
   return readBuddyActivityCall(call)?.action === 'dispatch';
 }
 
@@ -34,14 +48,13 @@ export function isPrivateBuddyActivityProcess(meta: {
     && isBuddyActivityCheckpoint(meta.replyToClientId);
 }
 
-export function isSendToSession(message: { toolName?: string; mcpToolName?: string; toolInput?: unknown }): boolean {
-  const name = message.mcpToolName ?? message.toolName ?? '';
-  if (/(?:^|:|__)send_to_session$/.test(name)) return true;
-  if (!/call_tool$/.test(name)) return false;
-  const input = readToolPayload(message.toolInput);
-  return input?.name === 'send_to_session'
-    || (input?.server === 'cindy_helper' && input.tool === 'call_tool'
-      && readToolPayload(input.args)?.name === 'send_to_session');
+export function isSendToSession(call: HelperToolCall): boolean {
+  const name = helperToolName(call);
+  if (/(?:^|:)send_to_session$/.test(name)) return true;
+  if (!/(?:call_tool|run_tool)$/.test(name)) return false;
+  const input = readToolPayload(call.toolInput);
+  return readHelperToolInvocation(name, input)?.name === 'send_to_session'
+    || (name.endsWith('call_tool') && input?.name === 'send_to_session');
 }
 
 export function readToolPayload(value: unknown, depth = 0): Record<string, unknown> | undefined {

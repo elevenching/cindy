@@ -101,15 +101,17 @@ function useHandoffDelivery(handoff: CheckpointReview['handoff'], hostSessionId:
   return confirmed === key;
 }
 
-export function BuddyCheckpointTitle({ review, hostSessionId }: {
+export function BuddyCheckpointTitle({ review, published, hostSessionId }: {
   review: CheckpointReview;
+  published?: true;
   hostSessionId?: string;
 }) {
   const { t } = useTranslation();
   const title = useLinkedTaskTitle(review.handoff?.sessionId ?? review.sessionId ?? review.activityId,
     hostSessionId, review.title ?? null);
-  const delivered = useHandoffDelivery(review.handoff, hostSessionId);
-  const status = review.published ? t('chat.teammateProcess.checkpointPublished')
+  const isPublished = published || review.published;
+  const delivered = useHandoffDelivery(isPublished ? undefined : review.handoff, hostSessionId);
+  const status = isPublished ? t('chat.teammateProcess.checkpointPublished')
     : delivered ? t('chat.teammateProcess.checkpointContinued')
       : review.handoff ? t('chat.teammateProcess.checkpointPending')
         : t('chat.teammateProcess.checkpointBlocked');

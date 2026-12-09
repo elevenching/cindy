@@ -149,6 +149,7 @@ export interface WorkGroupBlockProps {
   journal?: boolean;
   hostSessionId?: string;
   buddyDispatch?: 'quiet' | 'failed';
+  buddyCheckpointPublished?: true;
   journalTitle?: ReactNode | ((elapsed: ReactNode) => ReactNode);
   autoExpand?: boolean;
   expandable?: boolean;
@@ -479,7 +480,7 @@ const InspectTeammateProcess = createContext<(() => void) | null>(null);
 
 function TeammateProcessBlock({
   blockId, childItems, isStreaming = false, journalTitle, deferred, durationMs, startedAtMs,
-  pluginUi, autoExpand = true, expandable = true, buddyDispatch, hostSessionId,
+  pluginUi, autoExpand = true, expandable = true, buddyDispatch, buddyCheckpointPublished, hostSessionId,
 }: WorkGroupBlockProps) {
   const { t } = useTranslation();
   const memory = useExpandedBlockMemory(blockId);
@@ -523,7 +524,7 @@ function TeammateProcessBlock({
   const elapsed = <TeammateElapsedTitle running={isStreaming} durationMs={durationMs} startedAtMs={startedAtMs} />;
   const title = buddyDispatch === 'failed' ? t('bots.activity.dispatchFailed')
     : !flattened.leaves.length && failedDetails.length ? t('chat.teammateProcess.unavailable')
-    : review ? <BuddyCheckpointTitle review={review} hostSessionId={hostSessionId} />
+    : review ? <BuddyCheckpointTitle review={review} published={buddyCheckpointPublished} hostSessionId={hostSessionId} />
     : typeof journalTitle === 'function' ? journalTitle(elapsed) : journalTitle || elapsed;
   const heading = <>
     <span className="inline-flex w-4 shrink-0 items-center justify-center" aria-hidden>{isStreaming || loadingDetails ? <Spinner size={14} /> : <Layers size={14} />}</span>

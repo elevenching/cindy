@@ -209,6 +209,26 @@ describe('teammate final-result presentation', () => {
     const segment = visible.find(item => item.type === 'tool_segment');
     expect(segment?.toolCalls.map(toolUse => toolUse.clientId)).toEqual(['ordinary']);
   });
+  it.each([
+    { id: 'buddy-activity:result:activity', delivered: true },
+    { id: 'buddy-activity:result:another-activity', delivered: false },
+    { id: 'assistant-ordinary-answer', delivered: false },
+  ])('uses a stored result only for the matching checkpoint disclosure ($id)', ({ id, delivered }) => {
+    const rejected = tool('checkpoint-denial');
+    Object.assign(rejected.toolCalls[0]!, {
+      toolName: 'mcp__cindy_helper__run_tool', botPrivateReply: true,
+      replyToClientId: 'buddy-activity:checkpoint:activity:4',
+      toolInput: { name: 'call_tool', arguments: { name: 'buddy_activity', args: { action: 'read' } } },
+    });
+    rejected.resultMap.set('checkpoint-denial', '<tool_use_error>{"ok":false,"errorCode":"PERMISSION_DENIED"}</tool_use_error>');
+    const result = message(id, 'assistant', 'Verified result', { turnCompleted: true });
+    const items = botProcessItems(groupWorkRuns([rejected, result], false), false);
+    const process = items.find(item => item.type === 'work_group');
+    expect(process?.buddyCheckpointPublished === true).toBe(delivered);
+    expect(process && allKeys(process.children)).toContain('tools-checkpoint-denial');
+    expect(proseIds(items)).toEqual([id]);
+  });
+
   it('separates adjacent checkpoint diagnostics and keeps the fallback handoff receipt with its own activity', () => {
     const segment = tool('first-read');
     const source = (activity: string) => ({

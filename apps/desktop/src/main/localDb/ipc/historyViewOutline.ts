@@ -74,6 +74,12 @@ export function historyOutlineContent(): SQL<string> {
           AND json_extract(${body}, '$.input.name') IN ('buddy_activity', 'send_to_session')
           THEN json_object('name', json_extract(${body}, '$.input.name'),
             'args', json_object('action', json_extract(${body}, '$.input.args.action')))
+        WHEN json_extract(${body}, '$.toolName') IN ('mcp:cindy_helper:run_tool', 'mcp__cindy_helper__run_tool')
+          AND json_extract(${body}, '$.input.name') = 'call_tool'
+          AND json_extract(${body}, '$.input.arguments.name') IN ('buddy_activity', 'send_to_session')
+          THEN json_object('name', 'call_tool',
+            'arguments', json_object('name', json_extract(${body}, '$.input.arguments.name'),
+              'args', json_object('action', json_extract(${body}, '$.input.arguments.args.action'))))
         WHEN json_extract(${body}, '$.toolName') IN ('mcp:cindy_helper:buddy_activity', 'mcp__cindy_helper__buddy_activity')
           THEN json_object('action', json_extract(${body}, '$.input.action'))
         WHEN json_extract(${body}, '$.toolName') = 'cindy_mcp_call_tool'
