@@ -251,6 +251,81 @@ describe('history reading projection', () => {
     expect(edited).not.toBe(base);
     expect(reordered).not.toBe(base);
   });
+
+  it('keeps buddy dispatch receipts and adjacent failed attempts outside deferred history work', () => {
+    const accepted = {
+      ok: true,
+      dispatchReceipt: 'accepted',
+      activity: {
+        id: '381f293b-a2ae-50d1-afcd-649210234cfe',
+        sessionId: '381f293b-a2ae-50d1-afcd-649210234cfe',
+        title: '核查新希望按猪场编号判重与历史清理可行性',
+      },
+    };
+    const duplicate = {
+      ok: false,
+      dispatchReceipt: 'duplicate',
+      errorCode: 'ALREADY_DISPATCHED',
+      activity: {
+        id: '381f293b-a2ae-50d1-afcd-649210234cfe',
+        sessionId: '381f293b-a2ae-50d1-afcd-649210234cfe',
+        title: '核查新希望按猪场编号判重与历史清理可行性',
+      },
+    };
+    const rejected = '<tool_use_error>{"ok":false,"errorCode":"INVALID_ARGS","message":"A follow-up project uses the original execution, directory and workbench."}</tool_use_error>';
+    expect(hasVisibleHistoryResult(JSON.stringify(accepted))).toBe(true);
+    expect(hasVisibleHistoryResult(accepted)).toBe(true);
+    expect(hasVisibleHistoryResult(JSON.stringify(duplicate))).toBe(true);
+    expect(hasVisibleHistoryResult(duplicate)).toBe(true);
+    expect(hasVisibleHistoryResult(rejected)).toBe(false);
+    expect(hasVisibleHistoryResult(JSON.stringify({ ok: false, errorCode: 'INVALID_ARGS' }))).toBe(false);
+
+    const rows: HistoryMessageSource[] = [
+      row(0, 'user', '需求变动，查一下'),
+      { ...row(1, 'assistant', '收到，先核查一下。'), agentMeta: { assistantPhase: 'commentary' } },
+      row(2, 'tool_use', {
+        toolName: 'mcp__cindy_helper__run_tool',
+        toolUseId: 'call-fail',
+        input: {
+          name: 'call_tool',
+          arguments: {
+            name: 'buddy_activity',
+            args: {
+              action: 'dispatch',
+              key: 'jixian-newhope-farmcode-match-check-20261209',
+              kind: 'query',
+              previous_activity_id: 'b1802c9a-3f41-5758-a1b0-457efad065f2',
+              title: '核查新希望按猪场编号判重与历史清理可行性',
+            },
+          },
+        },
+      }),
+      { ...row(3, 'tool_result', rejected), toolUseId: 'call-fail' },
+      row(4, 'tool_use', {
+        toolName: 'mcp__cindy_helper__run_tool',
+        toolUseId: 'call-ok',
+        input: {
+          name: 'call_tool',
+          arguments: {
+            name: 'buddy_activity',
+            args: {
+              action: 'dispatch',
+              key: 'jixian-newhope-farmcode-match-check-20261209',
+              kind: 'query',
+              project_path: '/Users/chenjun/workspaces/jixian',
+              title: '核查新希望按猪场编号判重与历史清理可行性',
+            },
+          },
+        },
+      }),
+      { ...row(5, 'tool_result', accepted), toolUseId: 'call-ok' },
+      { ...row(6, 'assistant', '已交给集鲜项目启动纯只读核查。'), agentMeta: { turnCompleted: true } },
+    ];
+    const projected = projectHistoryView(rows, false, true);
+    const visibleIds = projected.flatMap((item) => item.type === 'messages' ? item.messages.map((itemRow) => itemRow.id) : []);
+    expect(visibleIds).toEqual(expect.arrayContaining(['0', '2', '3', '4', '5', '6']));
+    expect(historyWorkSummaries(projected)).toEqual([]);
+  });
 });
 
 describe('automatic process detail reading', () => {

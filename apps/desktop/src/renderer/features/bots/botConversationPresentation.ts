@@ -6,7 +6,7 @@ import { botTaskResultKey, readBotCollaborationMeta } from '@cindy/maker-shared/
 import { HISTORY_GAP_SPLIT_MS } from '@/lib/historyGap';
 import { collectBotTurnContinuations } from '@cindy/maker-shared/botTimeline';
 import { hasVisibleHistoryResult, readBuddyDispatchReceipt } from '@cindy/maker-shared/message-window';
-import { BUDDY_ACTIVITY_RESULT_PREFIX, readBuddyCheckpointIdentity, buddyActivityExecReceiptKind, buddyActivityToolOutcome, isBuddyActivityAcpCommand, isBuddyDispatchCall, isPrivateBuddyActivityProcess, isSendToSession, readBuddyActivityCall, readBuddyCheckpointContinuation, readSessionHandoffReceipt, isQuietBuddyActivityAcpCommandResult } from '../../../shared/buddyActivity';
+import { BUDDY_ACTIVITY_RESULT_PREFIX, readBuddyCheckpointIdentity, buddyActivityExecReceiptKind, buddyActivityToolOutcome, isBuddyActivityAcpCommand, isPrivateBuddyActivityProcess, isSendToSession, readBuddyActivityCall, readBuddyCheckpointContinuation, readSessionHandoffReceipt, readToolPayload, isQuietBuddyActivityAcpCommandResult } from '../../../shared/buddyActivity';
 import type { ChatMessage } from '@/lib/makerChatStore';
 import {
   isCompletedAssistantMessage,
@@ -280,10 +280,56 @@ function isDispatchToolLookup(call: ChatMessage, output: string | undefined): bo
     && extractToolResultDiagnostics(output)?.ok === true;
 }
 
+interface BuddyDispatchAttempt {
+  key?: string;
+  title?: string;
+  outcome: 'accepted' | 'pending' | 'rejected' | 'ambiguous';
+  errorCode?: string;
+}
+
+function normalizedDispatchField(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const normalized = value.replace(/\s+/g, ' ').trim();
+  return normalized || undefined;
+}
+
+function isDispatchRejectionResolved(
+  attempts: readonly BuddyDispatchAttempt[],
+  failedIndex: number,
+): boolean {
+  const failed = attempts[failedIndex]!;
+  return attempts.some((candidate, index) => {
+    if (candidate.outcome !== 'accepted' && candidate.outcome !== 'pending') return false;
+    if (index < failedIndex) {
+      return failed.errorCode === 'ACTIVITY_BUSY'
+        && failed.key !== undefined
+        && candidate.key === failed.key;
+    }
+    if (index === failedIndex) return false;
+    if (failed.key !== undefined && candidate.key === failed.key) return true;
+    if (failed.title !== undefined && candidate.title === failed.title) return true;
+    return failed.key === undefined && failed.title === undefined;
+  });
+}
+
+function dispatchErrorCode(output: unknown, fallback?: string): string | undefined {
+  const raw = asObject(output)?.content ?? output;
+  const payload = readToolPayload(raw);
+  if (typeof payload?.errorCode === 'string') return payload.errorCode;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (trimmed.startsWith('<tool_use_error>') && trimmed.endsWith('</tool_use_error>')) {
+      const inner = readToolPayload(trimmed.slice(16, -17).trim());
+      if (typeof inner?.errorCode === 'string') return inner.errorCode;
+    }
+  }
+  return fallback;
+}
+
 function buddyDispatchDisclosure(children: readonly RenderItem[]): WorkGroupItem['buddyDispatch'] {
   let hasDispatch = false;
   let hasOtherWork = false;
-  let rejected = false;
+  const attempts: BuddyDispatchAttempt[] = [];
   const visit = (item: RenderItem) => {
     if (item.type === 'work_group') {
       hasOtherWork ||= Boolean(item.deferred && (!item.deferred.previewComplete
@@ -292,15 +338,29 @@ function buddyDispatchDisclosure(children: readonly RenderItem[]): WorkGroupItem
     } else if (item.type === 'tool_segment') {
       for (const call of item.toolCalls) {
         const output = item.resultMap.get(call.clientId);
-        if (!isBuddyDispatchCall(call)) {
+        const dispatch = readBuddyActivityCall(call);
+        if (dispatch?.action !== 'dispatch') {
           hasOtherWork ||= !isDispatchToolLookup(call, output);
           continue;
         }
         const receipt = readBuddyDispatchReceipt(output);
-        hasDispatch ||= receipt !== undefined || !item.settledIds.has(call.clientId);
-        if (receipt === undefined && item.settledIds.has(call.clientId)) {
+        const settled = item.settledIds.has(call.clientId);
+        const key = normalizedDispatchField(dispatch.key);
+        const title = normalizedDispatchField(receipt?.title) ?? normalizedDispatchField(dispatch.title);
+        hasDispatch ||= receipt !== undefined || !settled;
+        if (receipt !== undefined) {
+          attempts.push({ key, title, outcome: 'accepted' });
+        } else if (!settled) {
+          attempts.push({ key, title, outcome: 'pending' });
+        } else {
           const diagnostics = extractToolResultDiagnostics(output);
-          rejected ||= diagnostics?.ok === false || diagnostics?.isError === true;
+          const rejected = diagnostics?.ok === false || diagnostics?.isError === true;
+          attempts.push({
+            key,
+            title,
+            outcome: rejected ? 'rejected' : 'ambiguous',
+            errorCode: dispatchErrorCode(output, diagnostics?.errorCode),
+          });
           hasOtherWork = true;
         }
       }
@@ -309,7 +369,9 @@ function buddyDispatchDisclosure(children: readonly RenderItem[]): WorkGroupItem
     }
   };
   children.forEach(visit);
-  if (rejected) return 'failed';
+  if (attempts.some((attempt, index) => attempt.outcome === 'rejected' && !isDispatchRejectionResolved(attempts, index))) {
+    return 'failed';
+  }
   return hasDispatch && !hasOtherWork ? 'quiet' : undefined;
 }
 

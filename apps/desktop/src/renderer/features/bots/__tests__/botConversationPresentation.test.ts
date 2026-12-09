@@ -84,6 +84,172 @@ it.each([
   }
 });
 
+describe('buddy dispatch retry reconciliation', () => {
+  const dispatchSegment = (attempts: Array<{
+    id: string;
+    key?: string;
+    title?: string;
+    output?: string;
+    settled?: boolean;
+    envelope?: 'call_tool' | 'run_tool';
+  }>): ToolSegmentRenderItem => {
+    const resultMap = new Map<string, string>();
+    const settledIds = new Set<string>();
+    const toolCalls = attempts.map((attempt) => {
+      const args: Record<string, unknown> = { action: 'dispatch' };
+      if (attempt.key !== undefined) args.key = attempt.key;
+      if (attempt.title !== undefined) args.title = attempt.title;
+      const isRunTool = attempt.envelope === 'run_tool';
+      if (attempt.output !== undefined) resultMap.set(attempt.id, attempt.output);
+      if (attempt.settled !== false) settledIds.add(attempt.id);
+      return {
+        clientId: attempt.id,
+        role: 'tool_use' as const,
+        toolUseId: attempt.id,
+        toolName: isRunTool ? 'mcp__cindy_helper__run_tool' : 'mcp:cindy_helper:call_tool',
+        toolInput: isRunTool
+          ? { name: 'call_tool', arguments: { name: 'buddy_activity', args } }
+          : { name: 'buddy_activity', args },
+        content: '',
+      };
+    });
+    return { type: 'tool_segment', key: `tools-${attempts[0]!.id}`, toolCalls, resultMap, settledIds, resultTsMap: new Map() };
+  };
+
+  const acceptedJson = (id = 'act-1', sessionId = 'sess-1', title = '核查任务') =>
+    JSON.stringify({ ok: true, dispatchReceipt: 'accepted', activity: { id, sessionId, title } });
+  const duplicateJson = (id = 'act-1', sessionId = 'sess-1', title = '核查任务') =>
+    JSON.stringify({ ok: false, dispatchReceipt: 'duplicate', errorCode: 'ALREADY_DISPATCHED', activity: { id, sessionId, title } });
+  const invalidArgsError =
+    '<tool_use_error>{"ok":false,"errorCode":"INVALID_ARGS","message":"A follow-up project uses the original execution, directory and workbench."}</tool_use_error>';
+
+  const projectDispatch = (items: RenderItem[], streaming = false) =>
+    botProcessItems(groupWorkRuns([message('u', 'user'), ...items], streaming), streaming, undefined, true)
+      .find((item) => item.type === 'work_group');
+
+  it.each([
+    ['accepted', acceptedJson('381f293b-a2ae-50d1-afcd-649210234cfe', '381f293b-a2ae-50d1-afcd-649210234cfe', '核查新希望按猪场编号判重与历史清理可行性')],
+    ['duplicate', duplicateJson('381f293b-a2ae-50d1-afcd-649210234cfe', '381f293b-a2ae-50d1-afcd-649210234cfe', '核查新希望按猪场编号判重与历史清理可行性')],
+  ])('clears failed disclosure when a same-key retry returns %s', (_kind, retryOutput) => {
+    const seg = dispatchSegment([
+      {
+        id: 'fail-1',
+        key: 'jixian-newhope-farmcode-match-check-20261209',
+        title: '核查新希望按猪场编号判重与历史清理可行性',
+        output: invalidArgsError,
+        envelope: 'run_tool',
+      },
+      {
+        id: 'ok-2',
+        key: 'jixian-newhope-farmcode-match-check-20261209',
+        title: '核查新希望按猪场编号判重与历史清理可行性',
+        output: retryOutput,
+        envelope: 'run_tool',
+      },
+    ]);
+    const group = projectDispatch([seg]);
+    expect(group?.buddyDispatch).toBeUndefined();
+    const callIds = (item: RenderItem): string[] => item.type === 'work_group'
+      ? item.children.flatMap(callIds)
+      : item.type === 'tool_segment' ? item.toolCalls.map((call) => call.clientId) : [];
+    expect(group ? callIds(group) : []).toEqual(['fail-1', 'ok-2']);
+  });
+
+  it('clears failed disclosure when retried with the same normalized title or after malformed parameters', () => {
+    const sameTitle = dispatchSegment([
+      { id: 'f1', key: 'bad key', title: ' 核查  任务 ', output: invalidArgsError },
+      { id: 'ok', key: 'good-key', title: '核查 任务', output: acceptedJson('a1', 's1', '核查 任务') },
+    ]);
+    expect(projectDispatch([sameTitle])?.buddyDispatch).toBeUndefined();
+
+    const malformed = dispatchSegment([
+      { id: 'f-malformed', output: invalidArgsError },
+      { id: 'ok-valid', key: 'valid-key', title: '新任务', output: acceptedJson('a2', 's2', '新任务') },
+    ]);
+    expect(projectDispatch([malformed])?.buddyDispatch).toBeUndefined();
+
+    const multiFail = dispatchSegment([
+      { id: 'f1', key: 'k1', title: 'T1', output: invalidArgsError },
+      { id: 'f2', key: 'k1', title: 'T1', output: JSON.stringify({ ok: false, errorCode: 'CONFLICT' }) },
+      { id: 'ok', key: 'k1', title: 'T1', output: acceptedJson('a1', 's1', 'T1') },
+    ]);
+    expect(projectDispatch([multiFail])?.buddyDispatch).toBeUndefined();
+  });
+
+  it('treats an in-flight same-key retry as non-failed while streaming and failed if it settles with error', () => {
+    const retrying = dispatchSegment([
+      { id: 'f1', key: 'k1', title: 'T1', output: invalidArgsError, settled: true },
+      { id: 'p2', key: 'k1', title: 'T1', settled: false },
+    ]);
+    expect(projectDispatch([retrying], true)?.buddyDispatch).toBeUndefined();
+
+    const failedAgain = dispatchSegment([
+      { id: 'f1', key: 'k1', title: 'T1', output: invalidArgsError, settled: true },
+      { id: 'f2', key: 'k1', title: 'T1', output: JSON.stringify({ ok: false, errorCode: 'PERMISSION_DENIED' }), settled: true },
+    ]);
+    expect(projectDispatch([failedAgain], false)?.buddyDispatch).toBe('failed');
+  });
+
+  it('preserves failed disclosure when a distinct parallel task fails regardless of order', () => {
+    const aFailBSucceed = dispatchSegment([
+      { id: 'a-fail', key: 'task-a', title: '任务 A', output: invalidArgsError },
+      { id: 'b-ok', key: 'task-b', title: '任务 B', output: acceptedJson('b', 'sb', '任务 B') },
+    ]);
+    expect(projectDispatch([aFailBSucceed])?.buddyDispatch).toBe('failed');
+
+    const bSucceedAFail = dispatchSegment([
+      { id: 'b-ok', key: 'task-b', title: '任务 B', output: acceptedJson('b', 'sb', '任务 B') },
+      { id: 'a-fail', key: 'task-a', title: '任务 A', output: invalidArgsError },
+    ]);
+    expect(projectDispatch([bSucceedAFail])?.buddyDispatch).toBe('failed');
+
+    const aRetriedOk = dispatchSegment([
+      { id: 'a-fail', key: 'task-a', title: '任务 A', output: invalidArgsError },
+      { id: 'b-ok', key: 'task-b', title: '任务 B', output: acceptedJson('b', 'sb', '任务 B') },
+      { id: 'a-ok', key: 'task-a', title: '任务 A', output: acceptedJson('a', 'sa', '任务 A') },
+    ]);
+    expect(projectDispatch([aRetriedOk])?.buddyDispatch).toBeUndefined();
+  });
+
+  it('distinguishes post-accept CONFLICT failure from concurrent ACTIVITY_BUSY', () => {
+    const conflictAfterAccept = dispatchSegment([
+      { id: 'ok-1', key: 'k1', title: 'T1', output: acceptedJson('a1', 's1', 'T1') },
+      { id: 'conflict-2', key: 'k1', title: 'T1', output: JSON.stringify({ ok: false, errorCode: 'CONFLICT' }) },
+    ]);
+    expect(projectDispatch([conflictAfterAccept])?.buddyDispatch).toBe('failed');
+
+    const busyAfterAccept = dispatchSegment([
+      { id: 'ok-1', key: 'k1', title: 'T1', output: acceptedJson('a1', 's1', 'T1') },
+      { id: 'busy-2', key: 'k1', title: 'T1', output: JSON.stringify({ ok: false, errorCode: 'ACTIVITY_BUSY' }) },
+    ]);
+    expect(projectDispatch([busyAfterAccept])?.buddyDispatch).toBeUndefined();
+  });
+
+  it('reconciles a non-contiguous retry across a nested hydrated work group', () => {
+    const nestedFail: RenderItem = {
+      type: 'work_group',
+      key: 'work-nested-fail',
+      isStreaming: false,
+      children: [
+        dispatchSegment([
+          { id: 'fail-nested', key: 'k-nested', title: '嵌套任务', output: invalidArgsError },
+        ]),
+      ],
+    };
+    const retryOk = dispatchSegment([
+      { id: 'ok-after', key: 'k-nested', title: '嵌套任务', output: acceptedJson('a-nested', 's-nested', '嵌套任务') },
+    ]);
+    const group = projectDispatch([
+      nestedFail,
+      message('interim', 'assistant', '正在重新派发', { assistantPhase: 'commentary' }),
+      retryOk,
+      message('done', 'assistant', '已派发', { assistantPhase: 'final_answer', turnCompleted: true }),
+    ]);
+    expect(group?.buddyDispatch).toBeUndefined();
+    expect(allKeys(group?.children ?? [])).toEqual(expect.arrayContaining(['tools-fail-nested', 'tools-ok-after']));
+  });
+});
+
 describe('teammate final-result presentation', () => {
   const unreadKey = (rows: RenderItem[], boundary = 5_000, streaming = false) => {
     const items = botProcessItems(groupWorkRuns(rows, streaming), streaming);

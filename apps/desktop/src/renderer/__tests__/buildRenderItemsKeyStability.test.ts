@@ -1114,6 +1114,115 @@ describe('buildRenderItems — key stability', () => {
       const resumedItems = projectBot(resumedTurn);
       expect(tasksOn(resumedItems, 'a1')).toEqual([{ sessionId: 's1', title: '任务一', created: false }]);
     });
+
+    it('replays the 15:41 same-turn retry dispatch without stale failed header while keeping started task and failed trace', () => {
+      const incidentKey = 'jixian-newhope-farmcode-match-check-20261209';
+      const incidentTitle = '核查新希望按猪场编号判重与历史清理可行性';
+      const incidentSessionId = '381f293b-a2ae-50d1-afcd-649210234cfe';
+      const failedCall: ChatMessage = {
+        ...mkTool('dispatch-fail', 'mcp__cindy_helper__run_tool', {
+          name: 'call_tool',
+          arguments: {
+            name: 'buddy_activity',
+            args: {
+              action: 'dispatch',
+              key: incidentKey,
+              kind: 'query',
+              previous_activity_id: 'b1802c9a-3f41-5758-a1b0-457efad065f2',
+              title: incidentTitle,
+            },
+          },
+        }),
+        replyToClientId: 'u-1541',
+        createdAt: '2026-12-09T07:41:17.720Z',
+      };
+      const failedResult: ChatMessage = {
+        ...mkResult(
+          'dispatch-fail-result',
+          'tu-dispatch-fail',
+          '<tool_use_error>{"ok":false,"errorCode":"INVALID_ARGS","message":"A follow-up project uses the original execution, directory and workbench."}</tool_use_error>',
+        ),
+        createdAt: '2026-12-09T07:41:17.757Z',
+      };
+      const retryCall: ChatMessage = {
+        ...mkTool('dispatch-retry', 'mcp__cindy_helper__run_tool', {
+          name: 'call_tool',
+          arguments: {
+            name: 'buddy_activity',
+            args: {
+              action: 'dispatch',
+              key: incidentKey,
+              kind: 'query',
+              project_path: '/Users/chenjun/workspaces/jixian',
+              title: incidentTitle,
+            },
+          },
+        }),
+        replyToClientId: 'u-1541',
+        createdAt: '2026-12-09T07:41:28.533Z',
+      };
+      const retryResult: ChatMessage = {
+        ...mkResult(
+          'dispatch-retry-result',
+          'tu-dispatch-retry',
+          JSON.stringify({
+            ok: true,
+            dispatchReceipt: 'accepted',
+            activity: {
+              id: incidentSessionId,
+              kind: 'query',
+              title: incidentTitle,
+              projectPath: '/Users/chenjun/workspaces/jixian',
+              projectName: 'jixian',
+              phase: 'working',
+              progress: null,
+              sessionId: incidentSessionId,
+              workbenchUrl: null,
+              revision: 2,
+            },
+          }),
+        ),
+        createdAt: '2026-12-09T07:41:34.278Z',
+      };
+      const interimAssistant: ChatMessage = {
+        ...mkAssistant('a-interim', '收到，这属于明确的需求方向变更，我先交给刚刚落地改造的集鲜原会话做纯只读核查。'),
+        replyToClientId: 'u-1541',
+        createdAt: '2026-12-09T07:41:10.370Z',
+      };
+      const finalAssistant: ChatMessage = {
+        ...mkAssistant('a-final', '已交给集鲜项目启动纯只读核查。'),
+        replyToClientId: 'u-1541',
+        assistantPhase: 'final_answer',
+        turnCompleted: true,
+        createdAt: '2026-12-09T07:41:40.960Z',
+      };
+      const baseTurn = [
+        { ...mkUser('u-1541', '需求变动，查一下'), createdAt: '2026-12-09T07:40:44.339Z' },
+        interimAssistant,
+        failedCall,
+        failedResult,
+      ];
+
+      const resolvedItems = projectBot([...baseTurn, retryCall, retryResult, finalAssistant], false);
+      const resolvedWork = resolvedItems.find((item) => item.type === 'work_group');
+      expect(resolvedWork).toBeDefined();
+      expect(resolvedWork?.type === 'work_group' ? resolvedWork.buddyDispatch : null).toBeUndefined();
+      const collectCallIds = (item: RenderItem): string[] =>
+        item.type === 'work_group'
+          ? item.children.flatMap(collectCallIds)
+          : item.type === 'tool_segment'
+            ? item.toolCalls.map((call) => call.clientId)
+            : [];
+      expect(resolvedWork ? collectCallIds(resolvedWork) : []).toEqual(['dispatch-fail', 'dispatch-retry']);
+      expect(tasksOn(resolvedItems, 'a-final')).toEqual([
+        { sessionId: incidentSessionId, title: incidentTitle, created: false },
+      ]);
+
+      const failedOnlyItems = projectBot([...baseTurn, finalAssistant], false);
+      const failedWork = failedOnlyItems.find((item) => item.type === 'work_group');
+      expect(failedWork?.type === 'work_group' ? failedWork.buddyDispatch : null).toBe('failed');
+      expect(tasksOn(failedOnlyItems, 'a-final')).toBeUndefined();
+    });
   });
 
   it('attaches only proven Orca dispatches to the reply for their own turn', () => {

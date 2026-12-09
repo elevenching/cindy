@@ -87,6 +87,7 @@ export function hasVisibleHistoryResult(content: unknown): boolean {
       !text.includes('xdt-file:') &&
       !text.includes('cindy-media:') &&
       !text.includes('target_session_id') &&
+      !text.includes('dispatchReceipt') &&
       !text.includes('\\u'))
   ) {
     return false;

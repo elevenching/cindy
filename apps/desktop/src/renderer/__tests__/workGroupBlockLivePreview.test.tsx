@@ -1126,3 +1126,57 @@ it.each([
   fireEvent.click(await screen.findByRole('button', { name: /send to session|run tool/ }));
   await waitFor(() => expect(screen.getAllByTestId('direct-tool').some(node => node.getAttribute('data-result') === rejection)).toBe(true));
 });
+
+it('renders normal elapsed title and inspectable failed trace after same-turn retry succeeds, while failing unresolved dispatch', async () => {
+  const invalidArgs = '<tool_use_error>{"ok":false,"errorCode":"INVALID_ARGS"}</tool_use_error>';
+  const accepted = JSON.stringify({ ok: true, dispatchReceipt: 'accepted', activity: { id: 'act-1', sessionId: 'sess-1', title: '核查任务' } });
+  const failedCall: ChatMessage = {
+    ...mkTool('dispatch-fail'),
+    toolName: 'mcp__cindy_helper__run_tool',
+    toolInput: { name: 'call_tool', arguments: { name: 'buddy_activity', args: { action: 'dispatch', key: 'k1' } } },
+  };
+  const retryCall: ChatMessage = {
+    ...mkTool('dispatch-ok'),
+    toolName: 'mcp__cindy_helper__run_tool',
+    toolInput: { name: 'call_tool', arguments: { name: 'buddy_activity', args: { action: 'dispatch', key: 'k1' } } },
+  };
+  const { rerender } = render(
+    <WorkGroupBlock
+      blockId="retried-dispatch"
+      journal
+      durationMs={30_000}
+      isStreaming={false}
+      pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
+      childItems={[
+        tools('dispatch-tools', [failedCall, retryCall], new Map([
+          ['dispatch-fail', invalidArgs],
+          ['dispatch-ok', accepted],
+        ]), new Set(['dispatch-fail', 'dispatch-ok'])),
+      ]}
+    />,
+  );
+
+  const resolvedHeader = screen.getByRole('button', { name: /chat\.teammateProcess\.took:30s/ });
+  expect(resolvedHeader.textContent).not.toContain('bots.activity.dispatchFailed');
+  expect(resolvedHeader.getAttribute('aria-expanded')).toBe('false');
+  fireEvent.click(resolvedHeader);
+  expect(resolvedHeader.getAttribute('aria-expanded')).toBe('true');
+  fireEvent.click(await screen.findByRole('button', { name: /run tool/ }));
+  await waitFor(() => expect(screen.getAllByTestId('direct-tool').some(node => node.getAttribute('data-result') === invalidArgs)).toBe(true));
+
+  rerender(
+    <WorkGroupBlock
+      blockId="unresolved-failed-dispatch"
+      journal
+      buddyDispatch="failed"
+      durationMs={5_000}
+      isStreaming={false}
+      pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
+      childItems={[
+        tools('dispatch-failed-only', [failedCall], new Map([['dispatch-fail', invalidArgs]]), new Set(['dispatch-fail'])),
+      ]}
+    />,
+  );
+  const failedHeader = screen.getByRole('button', { name: /bots\.activity\.dispatchFailed/ });
+  expect(failedHeader.getAttribute('aria-expanded')).toBe('true');
+});
