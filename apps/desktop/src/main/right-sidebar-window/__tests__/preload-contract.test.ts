@@ -16,11 +16,16 @@ const PRELOAD_PATH = path.resolve(
   'src/preload/sidebarWindowPreload.ts',
 );
 
-const bridge = vi.hoisted(() => ({ expose: vi.fn(), invoke: vi.fn(), sendSync: vi.fn() }));
+const bridge = vi.hoisted(() => ({
+  expose: vi.fn(), invoke: vi.fn(), on: vi.fn(), removeListener: vi.fn(),
+  send: vi.fn(), sendSync: vi.fn(), getPathForFile: vi.fn(),
+}));
 vi.mock('electron', () => ({
   contextBridge: { exposeInMainWorld: bridge.expose },
-  ipcRenderer: { invoke: bridge.invoke, on: vi.fn(), sendSync: bridge.sendSync },
-  webUtils: { getPathForFile: vi.fn() },
+  ipcRenderer: {
+    invoke: bridge.invoke, on: bridge.on, removeListener: bridge.removeListener, send: bridge.send, sendSync: bridge.sendSync,
+  },
+  webUtils: { getPathForFile: bridge.getPathForFile },
 }));
 
 it('routes detached file previews and thumbnails through their dedicated IPCs', async () => {
@@ -54,6 +59,100 @@ it('lets the sidebar retry a shared model catalog without exposing share mutatio
   await expect(api.providerShare.command(retry)).resolves.toEqual({ ok: true });
   await expect(api.providerShare.command({ action: 'leave', memberId: 'm1' })).rejects.toThrow('Unsupported model catalog operation');
   expect(bridge.invoke).toHaveBeenCalledExactlyOnceWith('provider-share:command', retry);
+});
+
+it('delivers a detached activity supplement with its original activity, quote and attachment', async () => {
+  await import('../../../preload/sidebarWindowPreload');
+  const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];
+  const payload = {
+    clientId: 'buddy-parallel:12345678-1234-1234-1234-123456789abc',
+    text: 'Supplement', activityRootId: 'activity-1', replyToClientId: 'reply-1',
+    files: [{ id: 'file-1', name: 'notes.txt', category: 'file', mimeType: 'text/plain', path: '/attachments/notes.txt' }],
+  };
+  bridge.invoke.mockClear().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('archived'));
+  await expect(api.maker.input.sendParallelBuddy('main-chat', payload)).resolves.toBeUndefined();
+  await expect(api.maker.input.sendParallelBuddy('main-chat', payload)).rejects.toThrow('archived');
+  expect(bridge.invoke.mock.calls).toEqual([
+    ['maker:buddy-parallel:send', 'main-chat', payload],
+    ['maker:buddy-parallel:send', 'main-chat', payload],
+  ]);
+});
+
+it('prepares picked attachments without exposing arbitrary local path reads to the sidebar', async () => {
+  await import('../../../preload/sidebarWindowPreload');
+  const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];
+  bridge.invoke.mockClear();
+  await expect(api.peekFileHeader({ filePath: '/unselected' })).rejects.toThrow('Choose this attachment');
+  expect(bridge.invoke).not.toHaveBeenCalled();
+  const picked = '/uploads/example.image';
+  const staged = '/attachments/example.image';
+  bridge.getPathForFile.mockReturnValueOnce(picked);
+  const file = { name: 'example.image' };
+  expect(api.getFilePath(file)).toBe(picked);
+  bridge.invoke.mockResolvedValueOnce({ success: true, data: 'AA==' });
+  await expect(api.peekFileHeader({ filePath: picked, bytes: 8 })).resolves.toMatchObject({ success: true });
+  bridge.invoke.mockResolvedValueOnce({ success: true, path: staged });
+  await api.stageChatAttachment({ sourcePath: picked, suggestedName: 'example.image' });
+  const image = { sessionId: 'activity-thread', sourcePath: staged, originalName: 'example.image' };
+  await api.cacheImageFromPath(image);
+  await api.readFileForAttachment({ filePath: staged, encoding: 'base64' });
+  await api.cleanupStagedChatAttachments([staged]);
+  expect(bridge.invoke.mock.calls).toEqual([
+    ['peek-file-header', { filePath: picked, bytes: 8 }],
+    ['chat-attachment:stage', { sourcePath: picked, suggestedName: 'example.image' }],
+    ['image-cache:from-path', image],
+    ['read-file-for-attachment', { filePath: staged, encoding: 'base64' }],
+    ['chat-attachment:cleanup', [staged]],
+  ]);
+});
+
+it('keeps the activity thread id when forwarding model and effort choices', async () => {
+  await import('../../../preload/sidebarWindowPreload');
+  const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];
+  const selection = { effort: 'high', fastMode: false, taskChoice: true };
+  bridge.invoke.mockClear().mockResolvedValueOnce({ deferred: true });
+  await expect(api.maker.setModel('activity-thread', 'model-a', 'provider-a', 4, selection)).resolves.toEqual({ deferred: true });
+  await api.maker.setEffort('activity-thread', 'medium', { taskChoice: true });
+  await api.maker.switchSessionAgent('activity-thread', 'codex', 'model-b', null, 'medium', false);
+  const binding = { sessionId: 'activity-thread', selection: { id: 'group-a' } };
+  await api.modelGroups.bindSession(binding);
+  expect(bridge.invoke.mock.calls).toEqual([
+    ['maker:set-model', 'activity-thread', 'model-a', 'provider-a', 4, selection],
+    ['maker:set-effort', 'activity-thread', 'medium', { taskChoice: true }],
+    ['maker:switch-session-agent', 'activity-thread', 'codex', 'model-b', null, 'medium', false],
+    ['model-groups:bind-session', binding],
+  ]);
+  expect(api.modelGroups.set).toBeUndefined();
+});
+
+it('streams inline dictation through the detached window without granting global voice controls', async () => {
+  await import('../../../preload/sidebarWindowPreload');
+  const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];
+  const voice = api.voiceInput;
+  const start = { recordingId: 'recording-1', sourceLanguage: 'zh' };
+  const chunk = { pcm16k: new ArrayBuffer(4) };
+  bridge.invoke.mockClear().mockResolvedValueOnce({ ok: true, runId: 'voice-1' });
+  bridge.send.mockClear();
+  await expect(voice.start(start)).resolves.toEqual({ ok: true, runId: 'voice-1' });
+  const onEvent = vi.fn();
+  const unsubscribe = voice.onEvent(onEvent);
+  const listener = bridge.on.mock.calls.findLast(([channel]) => channel === 'voice-input:event')![1];
+  const event = { type: 'final', runId: 'voice-1', text: '补充测试' };
+  listener({}, event);
+  expect(onEvent).toHaveBeenCalledExactlyOnceWith(event);
+  unsubscribe();
+  expect(bridge.removeListener).toHaveBeenCalledWith('voice-input:event', listener);
+  voice.appendAudio(chunk);
+  await voice.drainAudioQueue();
+  await voice.stop();
+  await voice.cancel({ runId: 'voice-1' });
+  expect(bridge.send).toHaveBeenCalledExactlyOnceWith('voice-input:audio', chunk);
+  expect(bridge.invoke.mock.calls).toEqual([
+    ['voice-input:start', start], ['voice-input:audio-drain'], ['voice-input:stop'], ['voice-input:cancel', { runId: 'voice-1' }],
+  ]);
+  for (const key of ['setGlobalShortcut', 'pasteIntoFocusedTarget', 'setModelSelection', 'getHistory', 'migrateLegacyRendererData']) {
+    expect(voice).not.toHaveProperty(key);
+  }
 });
 
 let source = '';
@@ -267,7 +366,7 @@ describe('sidebarWindowPreload 椤跺眰濂戠害', () => {
 
   it('涓嶆毚闇?maker / agent / voice / login 鑷不鑳藉姏', () => {
     const forbidden = [
-      'agent', 'voiceInput', 'login', 'settings',
+      'agent', 'login', 'settings',
       'updater', 'chat', 'session',
       'resourceUsageWindow', 'ghostPanelWindow',
       'pluginMarket', 'deepLink', 'gitContext',

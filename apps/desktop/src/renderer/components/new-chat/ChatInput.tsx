@@ -3438,7 +3438,7 @@ export function ChatInput({
   }, []);
 
   useEffect(() => {
-    return window.electronAPI.voiceInput.onGlobalShortcutTrigger((payload) => {
+    return window.electronAPI.voiceInput?.onGlobalShortcutTrigger?.((payload) => {
       if (disabledRef.current || !editorRef.current || editorRef.current.isDestroyed) return;
 
       const currentState = voiceInputStateRef.current;

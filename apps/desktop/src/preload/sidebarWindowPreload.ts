@@ -1,3 +1,7 @@
+import { createMicrophonePermissionSnapshot } from './microphonePermissionSnapshot';
+import { createVoiceInputDataSnapshot } from './voiceInputDataSnapshot';
+import type { VoiceInputDataSnapshot } from '../shared/voiceInputData';
+import { VOICE_INPUT_POWER_STATE_CHANNEL } from '../shared/voiceInputPowerIpc';
 import { createAccessibilitySupportBridge } from './accessibilitySupport';
 import { invokeOpenPath } from './openPath';
 import {
@@ -106,6 +110,24 @@ function readPreferredSystemLocale(): ApplicationMenuLocale {
   }
 }
 
+const readMicrophonePermissionSnapshot = createMicrophonePermissionSnapshot();
+const voiceInputDataSnapshot = createVoiceInputDataSnapshot();
+
+const attachmentSourcePaths = new Set<string>();
+function rememberAttachmentSource(path: string): void {
+  if (!path) return;
+  attachmentSourcePaths.delete(path);
+  attachmentSourcePaths.add(path);
+  if (attachmentSourcePaths.size > 256) {
+    const oldest = attachmentSourcePaths.values().next().value;
+    if (oldest !== undefined) attachmentSourcePaths.delete(oldest);
+  }
+}
+
+function requireAttachmentSource(path: string): void {
+  if (!attachmentSourcePaths.has(path)) throw new Error('Choose this attachment in the sidebar first.');
+}
+
 const appearanceSnapshot = createAppearanceSnapshotBridge({ wallpaperAssets: true });
 
 const fanOutFullscreenChange = (cb: (isFullscreen: boolean) => void): (() => void) =>
@@ -166,6 +188,63 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.sendSync('app-shortcuts:get'),
     onChanged: (cb: (payload: { overrides?: Record<string, unknown> }) => void): (() => void) =>
       onPayload('app-shortcuts:changed', cb),
+  },
+  voiceInput: {
+    prewarm: (payload?: {
+      sourceLanguage?: string;
+      refinementEnabled?: boolean;
+    }): Promise<{ ok: true }> => ipcRenderer.invoke('voice-input:prewarm', payload),
+    getMicrophonePermissionCached: readMicrophonePermissionSnapshot,
+    requestMicrophonePermission: (): Promise<{ ok: true } | { ok: false; error: string }> =>
+      ipcRenderer.invoke('voice-input:request-microphone-permission'),
+    setRendererMicrophonePermissionVerified: (verified: boolean): Promise<{ ok: true }> =>
+      ipcRenderer.invoke('voice-input:set-renderer-microphone-permission-verified', verified),
+    getSystemPermissions: (): Promise<{
+      microphone: { ok: true; status: string } | { ok: false; status: string; error: string };
+      inputMonitoring: { ok: true; status: string } | { ok: false; status: string; error: string };
+      accessibility: { ok: true; status: string } | { ok: false; status: string; error: string };
+    }> => ipcRenderer.invoke('voice-input:get-system-permissions'),
+    openMicrophoneSettings: (): Promise<{ ok: true } | { ok: false; error: string }> =>
+      ipcRenderer.invoke('voice-input:open-microphone-settings'),
+    muteSystemAudio: (payload?: { recordingId?: string }): Promise<{ ok: true } | { ok: false; error: string }> =>
+      payload === undefined ? ipcRenderer.invoke('voice-input:mute-system-audio')
+        : ipcRenderer.invoke('voice-input:mute-system-audio', payload),
+    restoreSystemAudio: (payload?: { recordingId?: string }): Promise<{ ok: true } | { ok: false; error: string }> =>
+      payload === undefined ? ipcRenderer.invoke('voice-input:restore-system-audio')
+        : ipcRenderer.invoke('voice-input:restore-system-audio', payload),
+    getReadiness: (): Promise<unknown> =>
+      ipcRenderer.invoke('voice-input:get-readiness'),
+    start: (params?: {
+      recordingId?: string;
+      sourceLanguage?: string;
+      refinementEnabled?: boolean;
+      refinementCacheScope?: string;
+      refinementContext?: {
+        uiLanguage?: string;
+        sourceLanguage?: string;
+        userRefinementInstructions?: string;
+        userDictionary?: string;
+        voiceInputHistory?: string;
+        selectionBefore?: string;
+        selectedText?: string;
+        selectionAfter?: string;
+        replyToMessage?: string;
+      };
+    }): Promise<
+      { ok: true; runId: string } | { ok: false; error: string; authErrorReason?: string }
+    > => ipcRenderer.invoke('voice-input:start', params),
+    appendAudio: (chunk: { pcm16k: ArrayBuffer; trace?: unknown }): void =>
+      ipcRenderer.send('voice-input:audio', chunk),
+    drainAudioQueue: (): Promise<{ ok: true }> => ipcRenderer.invoke('voice-input:audio-drain'),
+    stop: (): Promise<{ ok: true } | { ok: false; error: string }> =>
+      ipcRenderer.invoke('voice-input:stop'),
+    cancel: (params?: { runId?: string }): Promise<{ ok: true }> =>
+      ipcRenderer.invoke('voice-input:cancel', params),
+    getDataSnapshot: () => ({ settings: voiceInputDataSnapshot.read().settings }),
+    onDataChanged: (cb: (snapshot: Pick<VoiceInputDataSnapshot, 'settings'>) => void): (() => void) =>
+      onPayload<VoiceInputDataSnapshot>('voice-input:data-changed', snapshot => cb({ settings: snapshot.settings })),
+    onEvent: (cb: (event: unknown) => void): (() => void) => onPayload('voice-input:event', cb),
+    onPowerStateChange: (cb: (event: unknown) => void): (() => void) => onPayload(VOICE_INPUT_POWER_STATE_CHANNEL, cb),
   },
   theme: {
     applyVibrancy: (familyId: string, isDark: boolean): void => {
@@ -349,11 +428,73 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('image-cache:read-base64', params),
   getFilePath: (file: File): string => {
     try {
-      return webUtils.getPathForFile(file);
+      const path = webUtils.getPathForFile(file);
+      rememberAttachmentSource(path);
+      return path;
     } catch {
       return '';
     }
   },
+  stageChatAttachment: async (params: {
+    sourcePath: string;
+    suggestedName: string;
+  }): Promise<
+    | { success: true; path: string }
+    | {
+        success: false;
+        code:
+          | 'invalid_source'
+          | 'forbidden'
+          | 'not_found'
+          | 'not_file'
+          | 'unsupported_type'
+          | 'copy_failed';
+      }
+  > => {
+    requireAttachmentSource(params.sourcePath);
+    const result = await ipcRenderer.invoke('chat-attachment:stage', params);
+    if (result.success) rememberAttachmentSource(result.path);
+    return result;
+  },
+  cleanupStagedChatAttachments: (filePaths: readonly string[]): Promise<void> =>
+    ipcRenderer.invoke('chat-attachment:cleanup', filePaths),
+  readFileForAttachment: async (params: {
+    filePath: string;
+    encoding: 'base64' | 'utf8';
+    maxSize?: number;
+  }): Promise<{
+    success: boolean;
+    error?: string;
+    data?: string;
+    size: number;
+    truncated?: boolean;
+  }> => {
+    requireAttachmentSource(params.filePath);
+    return ipcRenderer.invoke('read-file-for-attachment', params);
+  },
+  peekFileHeader: async (params: {
+    filePath: string;
+    bytes?: number;
+  }): Promise<{
+    success: boolean;
+    error?: string;
+    data?: string;
+    actualBytes: number;
+    totalSize: number;
+  }> => {
+    requireAttachmentSource(params.filePath);
+    return ipcRenderer.invoke('peek-file-header', params);
+  },
+  cacheImageFromPath: async (params: {
+    sessionId: string;
+    sourcePath: string;
+    originalName: string;
+  }): Promise<{ url: string; filename: string }> => {
+    requireAttachmentSource(params.sourcePath);
+    return ipcRenderer.invoke('image-cache:from-path', params);
+  },
+  cleanupCachedImages: (urls: string[]): Promise<void> =>
+    ipcRenderer.invoke('image-cache:cleanup-files', urls),
   cacheImageFromBuffer: (params: unknown): Promise<unknown> => ipcRenderer.invoke('image-cache:from-buffer', params),
   onRsbBrowserFocusUrlBar: (cb: () => void): (() => void) => onPayload('rsb:browser-focus-url-bar', cb),
 
@@ -731,6 +872,81 @@ contextBridge.exposeInMainWorld('electronAPI', {
     push: (params: unknown): Promise<unknown> => ipcRenderer.invoke('git-review:push', params),
   },
   maker: {
+    setModel: (
+      sessionId: string,
+      model: string,
+      providerId?: string | null,
+      expectedAgentSwitchRevision?: number,
+      selection?: { effort: string | null; fastMode: boolean | 'ultrafast'; thinking?: boolean; taskChoice?: true },
+    ): Promise<{ deferred: boolean; superseded?: boolean } | undefined> =>
+      ipcRenderer.invoke(
+        'maker:set-model',
+        sessionId,
+        model,
+        providerId,
+        expectedAgentSwitchRevision,
+        selection,
+      ),
+    switchSessionAgent: (
+      sessionId: string,
+      targetAgentKind: 'claude-code' | 'codex' | 'pi' | 'acp',
+      model: string,
+      providerId?: string | null,
+      effort?: string,
+      fastMode?: boolean | 'ultrafast',
+      options?: { agentDeviceId?: string | null; confirmedContextWindow?: number },
+      thinking?: boolean,
+    ): Promise<{
+      switched: boolean;
+      agentKind: 'claude-code' | 'codex' | 'pi' | 'acp';
+      model: string;
+      engineReady: boolean;
+      deferred?: boolean;
+      sameEngineRevision?: number;
+      pendingSwitchRevision?: number;
+      sameEngineSuperseded?: boolean;
+    }> =>
+      options || thinking !== undefined
+        ? ipcRenderer.invoke(
+            'maker:switch-session-agent',
+            sessionId,
+            targetAgentKind,
+            model,
+            providerId,
+            effort,
+            fastMode,
+            options,
+            thinking,
+          )
+        : ipcRenderer.invoke(
+            'maker:switch-session-agent',
+            sessionId,
+            targetAgentKind,
+            model,
+            providerId,
+            effort,
+            fastMode,
+          ),
+    getSessionAgentSwitchIntent: (
+      sessionId: string,
+    ): Promise<{
+      targetAgentKind: 'claude-code' | 'codex' | 'pi';
+      model: string;
+      providerId: string | null;
+      effort?: string;
+      fastMode?: boolean | 'ultrafast';
+    } | null> => ipcRenderer.invoke('maker:get-session-agent-switch-intent', sessionId),
+    setEffort: (sessionId: string, effort: string, options?: { taskChoice?: true }): Promise<void> =>
+      options ? ipcRenderer.invoke('maker:set-effort', sessionId, effort, options) : ipcRenderer.invoke('maker:set-effort', sessionId, effort),
+    setFastMode: (sessionId: string, enabled: boolean | 'ultrafast'): Promise<void> =>
+      ipcRenderer.invoke('maker:set-fast-mode', sessionId, enabled),
+    setThinkingEnabled: (sessionId: string, enabled: boolean): Promise<void> =>
+      ipcRenderer.invoke('maker:set-thinking-enabled', sessionId, enabled),
+    getSessionContextWindowBounds: (
+      sessionId: string,
+      route?: import('../shared/sessionContextWindowBounds').SessionContextWindowBoundsRoute,
+    ): Promise<import('../shared/sessionContextWindowBounds').SessionContextWindowBounds | null> =>
+      ipcRenderer.invoke('maker:get-context-window-bounds', sessionId, route),
     listAgentBotActivities: (query: import('../shared/agentBotActivities').AgentBotActivityQuery): Promise<import('../shared/agentBotActivities').AgentBotActivityItem[]> =>
       ipcRenderer.invoke('maker:agent-bot-activities:list', query),
     changeAgentBotActivityArchive: (request: import('../shared/agentBotActivities').AgentBotActivityArchiveRequest): Promise<import('../shared/agentBotActivities').AgentBotActivityArchiveResult> =>
@@ -861,6 +1077,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     onTurnChangeSetUpdated: (cb: (payload: unknown, ownerStamp?: unknown) => void): (() => void) =>
       onPayloadWithMetadata('maker:turn-change-set:updated', cb),
     input: {
+      sendParallelBuddy: (sessionId: string, payload: import('../shared/buddyParallelDm').ParallelBuddySend): Promise<void> =>
+        ipcRenderer.invoke('maker:buddy-parallel:send', sessionId, payload),
       getProjection: (sessionId: string): Promise<unknown> =>
         ipcRenderer.invoke('maker:input:get-projection', sessionId),
       enqueue: (sessionId: string, item: unknown, opts?: unknown): Promise<unknown> =>
@@ -926,6 +1144,26 @@ contextBridge.exposeInMainWorld('electronAPI', {
       return ipcRenderer.invoke(PROVIDER_SHARE_IPC.COMMAND, command);
     },
     onReceivedChanged: (cb: (payload: unknown) => void) => onPayload(PROVIDER_SHARE_IPC.RECEIVED_CHANGED, cb),
+  },
+  modelGroups: {
+    get: (options?: import('../shared/modelGroups').ModelGroupGetOptions): Promise<import('../shared/modelGroups').ModelGroupsConfig> =>
+      options ? ipcRenderer.invoke('model-groups:get', options) : ipcRenderer.invoke('model-groups:get'),
+    resolve: (request: import('../shared/modelGroups').ModelGroupResolveRequest): Promise<import('../shared/modelGroups').ModelGroupResolveResult> =>
+      ipcRenderer.invoke('model-groups:resolve', request),
+    commit: (decisionId: string): Promise<boolean> => ipcRenderer.invoke('model-groups:commit', decisionId),
+    bindSession: (request: import('../shared/modelGroups').ModelGroupBindSessionRequest): Promise<import('../shared/modelGroups').ModelGroupBindSessionResult> => ipcRenderer.invoke('model-groups:bind-session', request),
+    unbindSession: (request: { sessionId: string }): Promise<{ ok: boolean; unbound: boolean }> =>
+      ipcRenderer.invoke('model-groups:unbind-session', request),
+    getSessionBinding: (request: { sessionId: string }): Promise<import('../shared/modelGroups').ModelGroupSessionBindingView | null> =>
+      ipcRenderer.invoke('model-groups:get-session-binding', request),
+    switchOffer: (request: { sessionId: string; providerGroupExhausted?: boolean }): Promise<import('../shared/modelGroups').ModelGroupSwitchOffer | null> =>
+      ipcRenderer.invoke('model-groups:switch-offer', request),
+    applySwitchOffer: (request: {
+      sessionId: string;
+      offer: import('../shared/modelGroups').ModelGroupSwitchOffer;
+      providerGroupExhausted?: boolean;
+    }): Promise<import('../shared/modelGroups').ModelGroupApplySwitchOfferResult> =>
+      ipcRenderer.invoke('model-groups:apply-switch-offer', request),
   },
   providerGroup: {
     command: (command: { action: 'list' }) => command?.action === 'list'

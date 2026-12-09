@@ -79,7 +79,7 @@ export async function resolveVoiceInputStartGuards(
   const overlayChecks = options.requireAccessibility
     ? await voiceInput.getOverlayStartChecks?.()
     : undefined;
-  const cachedReadiness = overlayChecks ? overlayChecks.readiness : voiceInput.getReadinessCached();
+  const cachedReadiness = overlayChecks ? overlayChecks.readiness : voiceInput.getReadinessCached?.();
   const permissionSource = cachedPermission.ok && cachedPermission.status === 'granted'
     ? 'cache' : 'capture';
   const accessibilitySource = options.requireAccessibility ? 'async' : 'not-required';
