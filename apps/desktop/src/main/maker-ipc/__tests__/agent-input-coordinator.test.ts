@@ -23,7 +23,7 @@ import { createInputEnqueueHarness, createInputResumeHarness, createInputRetryHa
 import { applySessionExecutionPause, runSessionExecutionAction } from '../sessionExecutionActions.js';
 import { createSharedPermission } from '../sharedPermission.js';
 import type { AgentSessionHandle, InteractionDecision, SessionSendOptions } from '@cindy/maker-core';
-import { ACP_IMAGE_PROMPT_TOO_LARGE, TurnDispatchRejectedError } from '@cindy/maker-core';
+import { AGENT_BOT_IDLE_TIMEOUT_REASON, ACP_IMAGE_PROMPT_TOO_LARGE, TurnDispatchRejectedError } from '@cindy/maker-core';
 import { IpcHarness } from './helpers/ipcHarness';
 import { MAKER_INVOKE } from '../channels';
 import { registerMakerSessionSendHandler } from '../sessionSendHandler';
@@ -24059,6 +24059,48 @@ describe('queue message hold (stop point)', () => {
     expect(rowsAfter[2]).toBe(rowsBefore[2]);
     expect(rowsAfter[1]).toBe(rowsBefore[1]);
   });
+
+  it.each(['same activity', 'different head', 'unrelated error', 'stale terminal', 'held head', 'head changed'] as const)(
+    'releases only the verified supplement after Agent Bot idle timeout: %s',
+    async scenario => {
+      const h = createHarness();
+      const sid = 'agent-bot-idle-supplement';
+      const runtime = { instanceId: 'idle-test' };
+      h.setTurnSessionIdentity(runtime);
+      h.setTurnGeneration(3);
+      await h.coordinator.ensureQueueRestored(sid);
+      h.coordinator.enqueue(sid, makeItem('first-assignment', 'Existing work'));
+      await flush();
+      h.coordinator.enqueue(sid, makeItem('next-assignment', 'Accepted supplement'));
+      if (scenario === 'head changed') h.coordinator.enqueue(sid, makeItem('other-input', 'Different input'));
+      await flush();
+      if (scenario === 'held head') h.coordinator.hold(sid, 'next-assignment');
+      const meta = { sessionInstanceId: runtime.instanceId, sessionTurnGeneration: 3 };
+      h.coordinator.onTurnEvent(sid, 'error', 'idle timeout', { reason: scenario === 'unrelated error' ? 'turn_no_event_timeout' : AGENT_BOT_IDLE_TIMEOUT_REASON }, meta);
+      expect(h.coordinator.getProjection(sid).recovery?.kind).toBe('active-turn');
+      const released = await h.coordinator.releaseIdleAgentBotRecovery(sid, 'first-assignment',
+        { instanceId: runtime.instanceId, generation: scenario === 'stale terminal' ? 2 : 3 },
+        async head => {
+          expect(head.clientId).toBe('next-assignment');
+          if (scenario === 'head changed') h.coordinator.remove(sid, head.clientId);
+          return scenario !== 'different head';
+        });
+      expect(released).toBe(scenario === 'same activity');
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(sid, 'done', undefined, undefined, meta);
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(released ? 2 : 1);
+      if (released) {
+        expect(h.sendToAgent.mock.calls.map(([, , , opts]) => opts.persistUserMessage?.clientId))
+          .toEqual(['first-assignment', 'next-assignment']);
+        expect(h.coordinator.getProjection(sid).recovery ?? null).toBeNull();
+      } else {
+        expect(h.coordinator.getProjection(sid).recovery?.kind).toBe('active-turn');
+      }
+    },
+  );
 
   it('moves the stop point without recreating the adopting row', async () => {
     const { h, sid } = await withQueued(['a', 'b', 'c']);

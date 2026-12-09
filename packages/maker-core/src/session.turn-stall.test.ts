@@ -1089,6 +1089,28 @@ describe('Agent Bot idle turns', () => {
     }
   });
 
+  it('does not count a slice that started while the provider was still busy', async () => {
+    vi.useFakeTimers();
+    const stub = createStubHandle();
+    const session = createSession(stub, { turnStallMs: 45 * 60_000 });
+    let providerBusy = true;
+    stub.handle.isModelWaitPaused = () => providerBusy;
+    try {
+      await session.send('wait for tool output', { agentBotIdleTurn: { timeoutMs: 90_000 } });
+      await vi.advanceTimersByTimeAsync(89_999);
+      providerBusy = false;
+      await vi.advanceTimersByTimeAsync(1);
+      expect(stub.abort).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(89_999);
+      expect(stub.abort).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(stub.abort).toHaveBeenCalledOnce();
+    } finally {
+      await session.close();
+      vi.useRealTimers();
+    }
+  });
+
   it('allows a long tool to finish before measuring the idle interval', async () => {
     vi.useFakeTimers();
     const stub = createStubHandle();

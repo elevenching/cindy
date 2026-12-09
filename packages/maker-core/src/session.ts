@@ -92,6 +92,7 @@ export type InteractionRequestListener = (req: InteractionRequest, signal?: Abor
 
 const DEFAULT_TURN_STALL_MS = 45 * 60_000;
 
+export const AGENT_BOT_IDLE_TIMEOUT_REASON = 'agent_bot_turn_idle_timeout';
 export const MODEL_SILENCE_FAILOVER_TIMEOUT_REASON = 'model_silence_failover_timeout';
 
 export const DEFAULT_MODEL_SILENCE_FAILOVER_MS = 5 * 60_000;
@@ -3210,7 +3211,8 @@ export class Session {
 
   private armTurnStallSlice(): void {
     const policy = this.agentBotIdleTurn?.generation === this.turnGeneration ? this.agentBotIdleTurn : undefined;
-    const slice = Math.min(this.turnStallRemainingMs, policy?.hasWaitingInput ? 5_000 : TURN_STALL_SLICE_MS);
+    const slice = Math.min(this.turnStallRemainingMs, policy ? 5_000 : TURN_STALL_SLICE_MS);
+    const pausedAtStart = policy && this.isModelSilencePaused();
     this.turnStallSliceStartedAt = Date.now();
     const epoch = this.turnStallEpoch;
     this.turnStallTimer = setTimeout(() => {
@@ -3221,6 +3223,10 @@ export class Session {
           sliceMs: slice,
           elapsedMs: elapsed,
         });
+        this.armTurnStallWatchdog();
+        return;
+      }
+      if (policy && (pausedAtStart || this.isModelSilencePaused())) {
         this.armTurnStallWatchdog();
         return;
       }
@@ -3269,7 +3275,7 @@ export class Session {
         data: {
           message: 'This Agent Bot turn stopped after receiving no new output while idle. The accepted work was not repeated.',
           isTerminal: true,
-          reason: 'agent_bot_turn_idle_timeout',
+          reason: AGENT_BOT_IDLE_TIMEOUT_REASON,
         },
         source: this.eventSource,
       } as AgentEvent);

@@ -120,7 +120,7 @@ import { broadcastBotLinkedProjectsChanged } from './botLinkedProjectStore.js';
 import { onBotRemoteResourceChanged, scheduleBotRemoteResourceChangedForFollowedSession, scheduleBotRemoteResourceChangedForSession } from './botRemoteResourceInvalidation.js';
 import { onBotReadStateChanged, loadAcknowledgedBotReadState } from './botReadStateStore.js';
 import { GROUP_FAILURE_READ_PREFIX } from '@cindy/maker-shared/teammate-status';
-import { createBuddyActivityService, isAgentBotExecutionAssignment, buddyActivityReturnRoute, publishBuddyFollowUpReceipt, listBuddyActivities, noteBuddyActivityInteraction, projectDisplayNameFromPath, resolveBuddyProjectDispatchPlan, resolveBuddyProjectWorktreeBase } from './buddyActivity.js';
+import { createBuddyActivityService, isAgentBotExecutionAssignment, isQueuedAgentBotSupplement, buddyActivityReturnRoute, publishBuddyFollowUpReceipt, listBuddyActivities, noteBuddyActivityInteraction, projectDisplayNameFromPath, resolveBuddyProjectDispatchPlan, resolveBuddyProjectWorktreeBase } from './buddyActivity.js';
 import { archiveDeliveredBuddySession, createBuddyArchiveReconciler, inspectDeliveredBuddyArchive, recoverDeliveredBuddySessions, type BuddyArchivePorts } from './buddyActivityArchive.js';
 import type { BuddyActivityCallback } from '@cindy/mcps';
 import { buildBotProfilePrompt } from './botProfileRuntime.js';
@@ -15763,6 +15763,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         }
       }
       await buddyActivities.onTerminal({ sessionId: session.id, ...receipt, outcome, outputId, blocked }, buddyReceiptPorts(owner));
+      if (receipt.idleTimeoutRun && receipt.senderSessionId && outcome === 'failed' && !blocked() && !hasFailedWrites(session.id)) {
+        const senderSessionId = receipt.senderSessionId;
+        await inputCoordinator.releaseIdleAgentBotRecovery(session.id, receipt.inputId, receipt.idleTimeoutRun, async next => {
+          if (next.origin?.kind !== 'session' || next.origin.senderSessionId !== senderSessionId) return false;
+          const allowed = await isQueuedAgentBotSupplement(owner.db, session.id, senderSessionId, receipt.inputId, next.clientId);
+          owner.assertCurrent();
+          return allowed && !blocked() && !isSessionSharedTaskActive(session.id);
+        });
+      }
       if (!receipt.coordination && (outcome === 'completed' || outcome === 'failed') && blocked()) {
         owner.assertCurrent();
         heldBuddyOwners.set(session.id, getCurrentDbClientSnapshot());

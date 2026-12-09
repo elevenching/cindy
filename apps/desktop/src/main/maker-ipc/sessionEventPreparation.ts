@@ -1,6 +1,6 @@
 import { redactActivityDraftForRenderer } from './rendererEventRedaction.js';
 import { isAgentBotActivityInputId } from '../../shared/agentBotActivities.js';
-import { acpHostProviderIdFromProviderId } from '@cindy/maker-core';
+import { acpHostProviderIdFromProviderId, AGENT_BOT_IDLE_TIMEOUT_REASON } from '@cindy/maker-core';
 import { beginCompanyTurn } from '../usage/companyTokenFacts.js';
 import { NATIVE_HISTORY_CHECKPOINT } from '../remote-agent/nativeHistoryTransfer.js';
 import { NATIVE_SUBSCRIPTION_ACCOUNT } from '@cindy/maker-core';
@@ -215,6 +215,9 @@ export function prepareSessionEvent(
       || reportInputId.startsWith('buddy-activity:follow-up:')
       || isAgentBotActivityInputId(reportInputId)))
   ) ? { inputId: reportInputId, senderSessionId: provenance?.senderSessionId, coordination: provenance?.botTaskCoordination,
+    ...(event.type === 'error' && (event.data as { reason?: unknown } | null)?.reason === AGENT_BOT_IDLE_TIMEOUT_REASON
+      && reportInputId === activeInputId && event.sessionTurnGeneration !== undefined && event.sessionInstanceId === session.instanceId
+      ? { idleTimeoutRun: { instanceId: session.instanceId, generation: event.sessionTurnGeneration } } : {}),
     ...(provenance?.botTaskCoordination && reportInputId === activeInputId && event.sessionTurnGeneration !== undefined
       ? { checkpointRun: `${session.instanceId}:${event.sessionTurnGeneration}` } : {}) } : undefined;
   const groupLaneInputClientId = activeInputId && provenance?.clientId === activeInputId && provenance.autoResume

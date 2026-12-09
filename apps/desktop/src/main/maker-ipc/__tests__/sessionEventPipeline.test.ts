@@ -324,6 +324,7 @@ function harness(remoteHandle?: AgentSessionHandle, agentKind: Session['agentKin
   const deps = {
     onPluginTaskTerminal: vi.fn(),
     onBuddyCurrentReply: vi.fn<NonNullable<SessionEventDependencies['onBuddyCurrentReply']>>(),
+    onBuddyReceiptTerminal: vi.fn<NonNullable<SessionEventDependencies['onBuddyReceiptTerminal']>>(),
     onSuccessfulProductTurn: vi.fn(async () => {}),
     onUnsuccessfulProductTurn: vi.fn(createProductTurnFailureFinalizer({
       gate: failureGate,
@@ -4638,6 +4639,27 @@ describe('usage through the production event pipeline', () => {
 
 
 describe('Bot adapters in the shared event pipeline', () => {
+  it.each(['agent_bot_turn_idle_timeout', 'turn_no_event_timeout'])(
+    'passes the exact Agent Bot idle recovery owner only for a scoped timeout (%s)', async reason => {
+      const h = harness();
+      const coordinator = h.deps.agentInputCoordinatorHolder;
+      const inputId = 'buddy-activity:dispatch:' + h.session.id;
+      const accepted = { clientId: inputId, senderSessionId: 'lead' };
+      coordinator.getActiveInputClientId.mockReturnValue(inputId);
+      coordinator.getAcceptedInputProvenance.mockReturnValue(accepted);
+      coordinator.onTurnEvent.mockImplementationOnce(() => coordinator.getAcceptedInputProvenance.mockReturnValue(null));
+      try {
+        h.emit(event('error', { message: 'No progress', reason, isTerminal: true }, {
+          sessionTurnGeneration: 4, sessionInstanceId: h.session.instanceId,
+        }));
+        const received = h.deps.onBuddyReceiptTerminal.mock.calls[0]?.[1];
+        expect(received).toMatchObject({ inputId, senderSessionId: 'lead' });
+        expect(received?.idleTimeoutRun).toEqual(reason === 'agent_bot_turn_idle_timeout'
+          ? { instanceId: h.session.instanceId, generation: 4 } : undefined);
+      } finally { await h.dispose(); }
+    },
+  );
+
   it('keeps peer replies private in persistence and broadcast before done clears the input', () => {
     const h = harness();
     h.deps.agentInputCoordinatorHolder.getActiveInputClientId.mockReturnValue('bot-dm:thread:delivery');

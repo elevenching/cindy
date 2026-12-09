@@ -4,7 +4,7 @@ import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-s
 import { FORWARDED_REQUEST_RECEIPT, verifiedOwnerRequestText, type ForwardedRequestSource } from '../../shared/forwardedRequest.js';
 import { TELEGRAM_QUESTION_ORIGIN, telegramQuestionAnswerOrigin, inheritTelegramQuestionRetry } from './telegramQuestionReply.js';
 import { HOST_WAKE_ROUTE, hostWakeRouteOf, inheritHostWakeRetry, stampHostWakeInput, type HostWakeRoute } from './channelTurnSignal.js';
-import { MODEL_SILENCE_FAILOVER_TIMEOUT_REASON, type Session } from '@cindy/maker-core';
+import { AGENT_BOT_IDLE_TIMEOUT_REASON, MODEL_SILENCE_FAILOVER_TIMEOUT_REASON, type Session } from '@cindy/maker-core';
 import { ACP_IMAGE_PROMPT_TOO_LARGE, TurnDispatchRejectedError, UPSTREAM_OVERLOAD_REASON } from '@cindy/maker-core';
 import { ASYNC_QUESTION_ANSWER, SUPERSEDE_ASYNC_QUESTIONS, AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT } from '@cindy/maker-core';
 import { getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
@@ -3960,6 +3960,32 @@ export class AgentInputCoordinator {
       !item.originalSyntheticTrigger && !isAutomaticOriginItem(item) && !item.botTaskCoordination && !item.sourcePlugin)) {
       return claim.inputClientId;
     }
+  }
+
+  async releaseIdleAgentBotRecovery(
+    sessionId: string,
+    inputId: string,
+    run: { instanceId: string; generation: number },
+    verifyNext: (item: AgentInputQueuedMessage) => Promise<boolean>,
+  ): Promise<boolean> {
+    const state = this.states.get(sessionId);
+    const recovery = state?.recovery;
+    const head = state?.pendingQueue[0];
+    if (!state || recovery?.kind !== 'active-turn' || !head || recovery.item.clientId !== inputId
+      || head.clientId === inputId || head.autoResume || head.retrySourceClientId || this.acceptedHistoryReplays.has(head)) return false;
+    const owner = this.terminalRecoveryOwners.get(recovery);
+    const generation = state.generation;
+    const current = () => this.states.get(sessionId) === state && state.generation === generation
+      && state.recovery === recovery && state.errorReason === AGENT_BOT_IDLE_TIMEOUT_REASON
+      && owner?.instanceId === run.instanceId && owner.generation === run.generation
+      && state.pendingQueue[0] === head && !state.activeTurn && !state.queuePaused && !state.queuePausedByRestore
+      && !state.queueAbortPending && !head.held && !state.queueInteractionLocks.length && !state.steeringQueueClientIds.length
+      && !state.autoResumePending && !state.providerGroupSwitchHold;
+    if (!current() || !await verifyNext(head) || !current()) return false;
+    this.markPendingExternalTerminalDone(sessionId, state);
+    this.clearError(sessionId);
+    this.scheduleDrainAfterExternalTurnSettles(sessionId, 'agent-bot-idle-supplement');
+    return true;
   }
 
   clearError(sessionId: string): AgentInputProjection {

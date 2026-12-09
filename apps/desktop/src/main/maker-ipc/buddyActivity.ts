@@ -318,6 +318,20 @@ export async function isAgentBotExecutionAssignment(db: Db, sessionId: string, c
     || (!context.assignmentInputId && clientId === 'buddy-activity:dispatch:' + activityKey(row))));
 }
 
+export async function isQueuedAgentBotSupplement(
+  db: Db, sessionId: string, senderSessionId: string, interruptedInputId: string, queuedInputId: string,
+): Promise<boolean> {
+  const row = await childActivity(db, sessionId);
+  if (!row || row.parentSessionId !== senderSessionId || row.status !== 'running'
+    || !queuedInputId.startsWith(`buddy-activity:continue:${activityKey(row)}:`)) return false;
+  const context = readContext(row);
+  if (!context.duplex) return false;
+  const assignments = activeDuplexAssignments(context);
+  const index = assignments.indexOf(interruptedInputId);
+  return index >= 0 && (assignments.indexOf(queuedInputId) > index
+    || (context.continuation?.inputId === queuedInputId && context.continuation.supplementInputIds !== undefined));
+}
+
 function activityResult(row: Row, pending: Ports['pending']) {
   const { kind, phase, conclusion, evidence, missingReceipt, currentReply, publication, followUp } = readContext(row);
   const publicationReceipt = row.completionDeliveredAt && publication
@@ -1256,7 +1270,7 @@ export function createBuddyActivityService() {
     const sent = await ports.sendDuplexContinuation({
       parentSessionId: intent.senderSessionId, childSessionId: row.childSessionId!,
       clientId: intent.inputId, rootId: ctx.duplex?.rootId, sourceClientId: sourceClientId ?? inputIds[0] ?? ctx.parallelReplyToClientId,
-      message: assignmentMessage(text, activityKey(row), ctx.kind, true),
+      message: assignmentMessage(text + '\n\nContinue from the existing execution record. Check the effects of earlier work before acting, and do not repeat earlier writes or external actions with unknown results.', activityKey(row), ctx.kind, true),
       ...(files?.length && { files }),
     }).catch(() => fail('DELIVERY_UNCONFIRMED', 'Supplement delivery could not be confirmed.'));
     if (!sent.ok || sent.targetSessionId !== row.childSessionId) {

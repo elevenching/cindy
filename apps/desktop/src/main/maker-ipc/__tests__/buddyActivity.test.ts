@@ -19,7 +19,7 @@ import type { AgentBotActivityCloseout } from '../../../shared/agentBotActivitie
 import { withSendToSessionLock } from '../sendToSessionLock.js';
 import { agentBotActivityRouteKey } from '../../../shared/botDmThread.js';
 import { BUDDY_ACTIVITY_CHECKPOINT_PREFIX } from '../../../shared/buddyActivity.js';
-import { createBuddyActivityService, isAgentBotExecutionAssignment, buddyActivityReturnRoute, publishBuddyFollowUpReceipt, listBuddyActivities, noteBuddyActivityInteraction, projectDisplayNameFromPath, resolveBuddyProjectDispatchPlan, resolveBuddyProjectWorktreeBase } from '../buddyActivity.js';
+import { createBuddyActivityService, isAgentBotExecutionAssignment, isQueuedAgentBotSupplement, buddyActivityReturnRoute, publishBuddyFollowUpReceipt, listBuddyActivities, noteBuddyActivityInteraction, projectDisplayNameFromPath, resolveBuddyProjectDispatchPlan, resolveBuddyProjectWorktreeBase } from '../buddyActivity.js';
 import type { BuddyActivityCommand } from '@cindy/mcps';
 
 vi.mock('../../i18n.desktop.js', () => ({ t: (key: string) =>
@@ -719,6 +719,24 @@ it('delivers two projects from the same task with separate receipts across a los
   expect(await restarted.run({ sessionId: 'lead', requestId: 'review-second' }, publishSecond, f.ports)).toEqual(secondDelivery);
   expect(await restarted.run({ sessionId: first.sessionId }, { action: 'read', activity_id: first.id }, f.ports)).toEqual(firstDelivered);
   expect([...f.chat.keys()]).toEqual([`buddy-activity:result:${first.id}`, `buddy-activity:result:${second.id}`]);
+});
+
+it('authorizes the already queued successor of an in-flight Agent Bot execution', async () => {
+  const f = fixture();
+  const ports = { ...f.ports, sendDuplexContinuation: vi.fn(async ({ childSessionId }: { childSessionId: string }) =>
+    ({ ok: true as const, targetSessionId: childSessionId })) };
+  const activity = mustRead(await f.service.run({ sessionId: 'lead', requestId: 'A', parallelReplyToClientId: 'A',
+    duplex: { rootId: 'A', inputIds: ['A'] } },
+  { action: 'dispatch', key: 'work', title: 'Work', message: 'Do A' }, ports));
+  const first = 'buddy-activity:dispatch:' + activity.id;
+  const next = `buddy-activity:continue:${activity.id}:${activity.revision}`;
+  expect(await isQueuedAgentBotSupplement(db, activity.sessionId, 'lead', first, next)).toBe(false);
+  expect(await f.service.appendDuplexGoals({ id: activity.id, parentSessionId: 'lead', childSessionId: activity.sessionId,
+    rootId: 'A', inputIds: ['B'] }, 'Do B', ports)).toBe(true);
+  expect(await isQueuedAgentBotSupplement(db, activity.sessionId, 'lead', first, next)).toBe(true);
+  expect(await isQueuedAgentBotSupplement(db, activity.sessionId, 'other', first, next)).toBe(false);
+  expect(await isQueuedAgentBotSupplement(db, activity.sessionId, 'lead', next, first)).toBe(false);
+  expect(await isQueuedAgentBotSupplement(db, activity.sessionId, 'lead', first, first)).toBe(false);
 });
 
 it('supervises the newest complete Agent Bot goal in isolation, including after service recreation', async () => {
