@@ -204,6 +204,16 @@ export const personalizationDetailsSettings = defineSettings({
     descriptionKey: 'settings.personalization.description',
     sectionKey: 'settings.personalization.title',
   },
+  buddyHandoffRulesInput: {
+    id: 'personalization.buddyHandoffRulesInput',
+    tab: 'personalization',
+    targetId: 'settings-buddy-handoff-rules',
+    fallbackTargetId: 'settings-search-target-personalization-buddy-handoff-rules',
+    titleKey: 'settings.buddyHandoffRules.title',
+    descriptionKey: 'settings.buddyHandoffRules.description',
+    sectionKey: 'settings.sections.buddyHandoffRules',
+    aliases: ['handoff rules', 'hand-off rules', 'workstation snapshot', 'verbatim handoff', '交接约定', '薄交接', '原话传递'],
+  },
 });
 
 export default {

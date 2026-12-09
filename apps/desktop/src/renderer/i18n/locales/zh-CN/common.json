@@ -2133,6 +2133,7 @@
       "experimental": "实验性功能",
       "logout": "退出登录",
       "personalization": "个性化",
+      "buddyHandoffRules": "伙伴交接规则",
       "chipMetrics": "用量指示器",
       "memory": "记忆",
       "subagentModels": "Subagent",
@@ -6320,6 +6321,21 @@
       "overLimit": " — 已超出长度限制",
       "toast": {
         "saved": "自定义指令已保存"
+      }
+    },
+    "buddyHandoffRules": {
+      "title": "伙伴交接规则",
+      "description": "当前账号下由 Cindy、工作中的 Agent Bot 活动单元和新建伙伴共用的交接约定。下一轮交接时生效，正在运行的回合保留原规则。",
+      "placeholder": "在这里维护这个账号的交接约定（例如交接保留你的原话、Buildr 工作台只写当前状态快照等）。\n\n· Cindy 内置默认已包含：已登记项目事项（含只读排查）和耗时无项目事项交给独立执行任务、按目标连续性与阶段边界决定续旧或新开、按原目标核验回执并在已有授权内继续推进。\n· 各目标项目自己的流程与某个伙伴专属的规则仍保留在各自原处。",
+      "ariaLabel": "伙伴交接规则",
+      "save": "保存",
+      "reset": "清空",
+      "overLimit": " — 已超出长度限制",
+      "scopeCloudSynced": "已通过当前 Cindy 账号跨设备同步。",
+      "scopeCloudPending": "已保存到本机账号目录，等待同步至当前账号云端。",
+      "scopeLocalOnly": "当前为本机或离线账号模式，仅对本机该账号生效。",
+      "toast": {
+        "saved": "伙伴交接规则已保存"
       }
     },
     "chipMetrics": {

@@ -124,6 +124,7 @@ import {
   type BotProfileRuntimeDeps,
   type BotProfileRuntimeSnapshot,
 } from '../maker-ipc/botProfileRuntime.js';
+import { readBuddyHandoffRules } from '../host-settings/buddyHandoffRulesStore.js';
 import { collectBotOwnSkillMounts } from '../maker-ipc/botSkillService.js';
 import { collectGroupCollaborationSkillMount, isGroupCindyTask } from '../maker-ipc/groupCollaborationSkill.js';
 import { buildBotMcpCatalog } from './botMcpCatalog.js';
@@ -2091,6 +2092,7 @@ export function getMaker(): Maker {
 
     const buildBotRuntimeDeps = (): BotProfileRuntimeDeps => ({
       getUserName: () => getAuthState().user?.name,
+      readAccountHandoffRules: () => readBuddyHandoffRules(),
       prepareSharedSkills: () => desktopClaudeAuthAdapter.ensureSharedGlobalSkills(),
       listSkills: async ({ agentKind: engineKind, workingDir, remoteHostId }) => {
         if (!_maker) throw new Error('Maker is not ready while hydrating Bot runtime');

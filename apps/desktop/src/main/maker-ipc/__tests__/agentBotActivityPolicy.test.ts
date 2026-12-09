@@ -48,7 +48,7 @@ describe('agentBotActivityPolicy', () => {
     expect(initial).toContain('Explicit pointer priority');
     expect(initial).toContain('Never split by turn count');
     expect(initial).toContain('Use project_path for a registered project. For work outside registered projects, omit project_path.');
-    expect(initial).toContain('reply and yield so the owner can keep talking');
+    expect(initial).toContain('reply and yield so the user can keep talking');
     expect(initial).toContain('On an execution checkpoint');
     expect(initial).toContain('Investigate retry logs');
     expect(initial).not.toContain('Bound execution sessions');

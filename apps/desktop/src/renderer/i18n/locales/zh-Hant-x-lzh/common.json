@@ -2133,6 +2133,7 @@
       "experimental": "試行之功",
       "logout": "辭出",
       "personalization": "個性",
+      "buddyHandoffRules": "同伴交接之規",
       "chipMetrics": "耗用之標",
       "memory": "記憶",
       "subagentModels": "Subagent",
@@ -6320,6 +6321,21 @@
       "overLimit": " — 已逾長度之限",
       "toast": {
         "saved": "自訂指令已存"
+      }
+    },
+    "buddyHandoffRules": {
+      "title": "同伴交接之規",
+      "description": "本帳號下 Cindy、Agent Bot 活動單元與新立同伴共用之交接約定。次輪方施，方行之輪仍守舊規。",
+      "placeholder": "於此修撰本帳號交接之規（如交接須存原言、Buildr 工作台唯書今態等）。\n\n· Cindy 內建常例已含：已錄專案之事（含唯讀查勘）及耗時無專案之事皆下沉執行，依目標連貫與階段界線定續舊或新開，依原目標驗復。\n· 各專案自有之法與單一同伴專規仍守其舊處。",
+      "ariaLabel": "同伴交接之規",
+      "save": "存之",
+      "reset": "清空",
+      "overLimit": " — 已逾長度之限",
+      "scopeCloudSynced": "已隨今之 Cindy 帳號跨裝置同步。",
+      "scopeCloudPending": "已存於本機帳號目錄，待同步至雲端。",
+      "scopeLocalOnly": "今為本機或離線帳號，唯施於本機此帳號。",
+      "toast": {
+        "saved": "同伴交接之規已存"
       }
     },
     "chipMetrics": {

@@ -535,6 +535,11 @@ import {
 import { captureOrcaCatalogAuthority, getDeviceLinkStatus, getMobileNotifyGeneration, getPeerAccessRevision, isAccessRevokedByPeer, isDeviceLinkPeerOnline, sendMobileBotGroupNotify, sendMobileSessionNotify } from '../device-link/index.js';
 import { notifyRelayAccountPreferenceChanged } from '../device-link/selfHostedRelayRuntime.js';
 import { desktopAccountPreferenceChanges } from '../account-preferences/accountPreferences.desktop.js';
+import {
+  notifyBuddyHandoffRulesPreferenceChanged,
+  notifyBuddyHandoffRulesResumed,
+  startDesktopBuddyHandoffRulesSync,
+} from '../host-settings/buddyHandoffRulesStore.js';
 import { notifyLocalProvidersChanged } from '../provider-sync/localProviderChanges.js';
 import { desktopProviderSync } from '../provider-sync/providerSync.desktop.js';
 import { desktopProviderUseResumed, startDesktopProviderUse } from '../provider-sync/providerUseRecorder.desktop.js';
@@ -18472,7 +18477,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     || inputCoordinator.getQueueControlSnapshot(sessionId).pendingQueue.length > 0;
   desktopAccountPreferenceChanges.subscribe(notifyRelayAccountPreferenceChanged);
   desktopAccountPreferenceChanges.subscribe((key) => desktopProviderSync.notifyPreferenceChanged(key));
+  desktopAccountPreferenceChanges.subscribe(notifyBuddyHandoffRulesPreferenceChanged);
   startDesktopProviderUse();
+  startDesktopBuddyHandoffRulesSync();
   const botGroupChatDeps: BotGroupChatServiceDeps = {
     refineTopicTitle: refineGroupTopic,
     chatHistoryStore: (endpoint, human, reader, current) => createSqliteChatHistoryStore(getDbClient(), endpoint, human, reader, current),
@@ -18782,7 +18789,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (current()) getAgentIslandService()?.setGroupChat(groupId, input);
     },
     onAccountPreferenceChanged: (key) => desktopAccountPreferenceChanges.notify(key),
-    onAccountChangesResumed: (missed) => desktopProviderUseResumed(missed),
+    onAccountChangesResumed: (missed) => {
+      desktopProviderUseResumed(missed);
+      notifyBuddyHandoffRulesResumed();
+    },
     readGroupFailureAcknowledgements: () => {
       try { return loadAcknowledgedBotReadState(); } catch { return {}; }
     },

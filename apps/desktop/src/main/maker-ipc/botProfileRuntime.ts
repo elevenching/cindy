@@ -7,6 +7,7 @@ import {
 } from '../../shared/botGroupChat.js';
 import type { GroupBotSettings } from '../../shared/groupBotSettings.js';
 import { buildTeammateGuide as buildBotCapabilityContextPrompt } from './teammateGuide.js';
+import { buildSharedBuddyHandoffPrompt, isAgentBotActivityLane } from './buddyHandoffPolicy.js';
 import { and, desc, eq, inArray, or } from 'drizzle-orm';
 import { buildBotMemoryScopeKey, resolveMemoryScopeKey } from '@cindy/maker-core';
 import { createHash, randomUUID } from 'node:crypto';
@@ -115,6 +116,7 @@ export type BotRuntimeFailureStage = 'prepare' | 'agent-start' | 'storage';
 
 export interface BotProfileRuntimeDeps {
   getUserName?: () => string | null | undefined;
+  readAccountHandoffRules?: () => string | null | undefined;
   prepareSharedSkills?: () => Promise<void>;
   listSkills?: (input: {
     agentKind: MakerSessionCreateOpts['agentKind'];
@@ -928,6 +930,14 @@ export async function hydrateBotProfileRuntime(
   });
   const helperAvailable = !restrictedGuest && (!opts.remoteHostId || opts.agentKind === 'pi'
     || toolsetCatalog.some((item) => item.id === 'xdt_helper' && item.available !== false));
+  const sharedHandoffEligible = (privateChat || row.role === 'channel' || isOwnerGroupLane)
+    && !restrictedGuest
+    && helperAvailable
+    && !(isCollabLane && collabOrcaRole === 'worker');
+  const accountHandoffRules = sharedHandoffEligible && !isGuestGroupLane
+    ? deps.readAccountHandoffRules?.()
+    : undefined;
+  const isAgentBotActivity = isAgentBotActivityLane(row.role, row.routeKey);
   const cindyAvailable = !opts.remoteHostId || opts.agentKind === 'pi';
   const promptCapabilities: BotPromptCapabilitySignals = {
     toolsets: resolvedToolsets,
@@ -1030,6 +1040,9 @@ export async function hydrateBotProfileRuntime(
         ? [buildBotCapabilityContextPrompt({ helperAvailable, cindyAvailable,
           ownSkillsEnabled: promptCapabilities.ownSkillsEnabled,
           pluginAuthorizationCardsEnabled: opts.remoteHostId == null })]
+        : []),
+      ...(sharedHandoffEligible
+        ? [buildSharedBuddyHandoffPrompt({ accountRules: accountHandoffRules, isAgentBotActivity })]
         : []),
       ...(privateChat ? [
         helperAvailable

@@ -2171,6 +2171,7 @@
       "experimental": "Experimental",
       "logout": "Logout",
       "personalization": "Personalization",
+      "buddyHandoffRules": "Buddy handoff rules",
       "chipMetrics": "Usage indicator",
       "memory": "Memory",
       "subagentModels": "Subagents",
@@ -6261,6 +6262,21 @@
       "overLimit": " — over limit",
       "toast": {
         "saved": "Custom instructions saved"
+      }
+    },
+    "buddyHandoffRules": {
+      "title": "Buddy handoff rules",
+      "description": "Account-wide conventions shared by Cindy, Agent Bot activity units, and newly created buddies. Applied on the next turn; running turns keep their prior rules.",
+      "placeholder": "Enter account-wide handoff conventions here (such as keeping your original wording verbatim, or writing current-state snapshots only to Buildr workbenches).\n\n· Cindy built-in defaults already delegate registered-project work (including read-only checks) and heavy non-project work to execution sessions, decide reuse vs. new sessions by goal continuity, and verify results against your goal.\n· Target project workflows and individual buddy rules remain in their own files.",
+      "ariaLabel": "Buddy handoff rules",
+      "save": "Save",
+      "reset": "Clear",
+      "overLimit": " — over limit",
+      "scopeCloudSynced": "Synced across devices signed in to this Cindy account.",
+      "scopeCloudPending": "Saved to this device for this account; cloud sync is pending.",
+      "scopeLocalOnly": "Stored on this device only for this local account.",
+      "toast": {
+        "saved": "Buddy handoff rules saved"
       }
     },
     "chipMetrics": {

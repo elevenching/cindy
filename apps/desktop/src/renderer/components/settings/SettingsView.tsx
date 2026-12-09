@@ -95,6 +95,7 @@ const AboutSection = lazy(() => import('./AboutSection').then(module => ({ defau
 const WorktreeRecycleCard = lazy(() => import('./WorktreeRecycleCard').then(module => ({ default: module.WorktreeRecycleCard })));
 const StorageManagementCard = lazy(() => import('./StorageManagementCard').then(module => ({ default: module.StorageManagementCard })));
 const UserPromptSection = lazy(() => import('./UserPromptSection').then(module => ({ default: module.UserPromptSection })));
+const BuddyHandoffRulesSection = lazy(() => import('./BuddyHandoffRulesSection').then(module => ({ default: module.BuddyHandoffRulesSection })));
 const MemorySection = lazy(() => import('./MemorySection').then(module => ({ default: module.MemorySection })));
 const CompactionSection = lazy(() => import('./CompactionSection').then(module => ({ default: module.CompactionSection })));
 const MemoryEntriesPanel = lazy(() => import('./MemoryEntriesPanel').then(module => ({ default: module.MemoryEntriesPanel })));
@@ -662,6 +663,9 @@ function SettingsViewContent() {
                 <SettingsSection variant="page" title={t('settings.personalization.title')}>
                   <section id={personalizationSettings.userPrompt.targetId} aria-label={t(personalizationSettings.userPrompt.titleKey)}>
                     <UserPromptSection />
+                  </section>
+                  <section id={personalizationSettings.buddyHandoffRules.targetId} aria-label={t(personalizationSettings.buddyHandoffRules.titleKey)}>
+                    <BuddyHandoffRulesSection />
                   </section>
                   <section id={personalizationDetailsSettings.memoryMakerLabel.targetId} aria-label={t(personalizationSettings.memory.titleKey)}>
                     <MemorySection />

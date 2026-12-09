@@ -2219,6 +2219,7 @@
       "experimental": "Expérimental",
       "logout": "Déconnexion",
       "personalization": "Personnalisation",
+      "buddyHandoffRules": "Règles de relais d’Ami",
       "chipMetrics": "Indicateur de consommation",
       "memory": "Mémoire",
       "subagentModels": "Sous-Agents",
@@ -6341,6 +6342,21 @@
       "overLimit": " (limite dépassée)",
       "toast": {
         "saved": "Instructions personnalisées enregistrées"
+      }
+    },
+    "buddyHandoffRules": {
+      "title": "Règles de relais d’Ami",
+      "description": "Conventions du compte partagées par Cindy, les unités d’activité Agent Bot et les nouveaux Amis. Appliquées au prochain tour ; les tours en cours conservent leurs règles précédentes.",
+      "placeholder": "Saisissez ici les conventions de relais du compte (par exemple transmettre vos demandes mot pour mot ou n’écrire que l’état actuel dans les établis Buildr).\n\n· Les règles intégrées de Cindy délèguent déjà les tâches liées aux projets enregistrés (y compris en lecture seule) et les travaux longs, décident de reprendre ou d’ouvrir une nouvelle session selon la continuité de l’objectif et vérifient le résultat.\n· Les processus propres à chaque projet et les règles spécifiques d’un Ami restent inchangés.",
+      "ariaLabel": "Règles de relais d’Ami",
+      "save": "Enregistrer",
+      "reset": "Effacer",
+      "overLimit": " (limite dépassée)",
+      "scopeCloudSynced": "Synchronisé sur les appareils connectés à ce compte Cindy.",
+      "scopeCloudPending": "Enregistré sur cet appareil pour ce compte ; synchronisation cloud en attente.",
+      "scopeLocalOnly": "Stocké uniquement sur cet appareil pour ce compte local.",
+      "toast": {
+        "saved": "Règles de relais d’Ami enregistrées"
       }
     },
     "chipMetrics": {

@@ -4,6 +4,8 @@ import type { DataOwnerPushStamp } from './dataOwnerPush.js';
 
 export const USER_PROMPT_MAX_LENGTH = 8000;
 export const USER_PROMPT_SETTING = 'app-preferences:user-prompt';
+export const BUDDY_HANDOFF_RULES_MAX_LENGTH = 8000;
+export const BUDDY_HANDOFF_RULES_SETTING = 'app-preferences:buddy-handoff-rules';
 export const userPromptRequestSchema = z.discriminatedUnion('operation', [
   z.strictObject({ operation: z.literal('read') }),
   z.strictObject({ operation: z.literal('migrate'), value: z.string().max(USER_PROMPT_MAX_LENGTH) }),
@@ -13,6 +15,19 @@ export type UserPromptRequest = z.infer<typeof userPromptRequestSchema>;
 export interface UserPromptSnapshot {
   value: string | null;
   revision: string;
+}
+export const buddyHandoffRulesRequestSchema = z.discriminatedUnion('operation', [
+  z.strictObject({ operation: z.literal('read') }),
+  z.strictObject({ operation: z.literal('save'), value: z.string().max(BUDDY_HANDOFF_RULES_MAX_LENGTH), revision: z.string().min(1).max(100) }),
+  z.strictObject({ operation: z.literal('reset'), revision: z.string().min(1).max(100) }),
+]);
+export type BuddyHandoffRulesRequest = z.infer<typeof buddyHandoffRulesRequestSchema>;
+export type BuddyHandoffRulesSyncScope = 'account-cloud' | 'account-local';
+export interface BuddyHandoffRulesSnapshot {
+  value: string | null;
+  revision: string;
+  syncScope: BuddyHandoffRulesSyncScope;
+  synced: boolean;
 }
 
 export const APP_PREFERENCE_REQUEST = 'app-preferences:request';
@@ -65,6 +80,7 @@ export interface AppPreferenceReply {
 }
 export interface AppPreferenceControlBridge {
   userPrompt(owner: DataOwnerPushStamp, request: UserPromptRequest): Promise<UserPromptSnapshot>;
+  buddyHandoffRules(owner: DataOwnerPushStamp, request: BuddyHandoffRulesRequest): Promise<BuddyHandoffRulesSnapshot>;
   onSettingsChanged(listener: (event: { section: string; ownerStamp: DataOwnerPushStamp }) => void): () => void;
   onRequest(listener: (request: AppPreferenceRequest) => void): () => void;
   reply(reply: AppPreferenceReply): void;

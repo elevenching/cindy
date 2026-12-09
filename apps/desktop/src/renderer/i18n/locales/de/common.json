@@ -2171,6 +2171,7 @@
       "experimental": "Experimentell",
       "logout": "Abmelden",
       "personalization": "Personalisierung",
+      "buddyHandoffRules": "Freund-Übergaberegeln",
       "chipMetrics": "Nutzungsanzeige",
       "memory": "Gedächtnis",
       "subagentModels": "Subagents",
@@ -6262,6 +6263,21 @@
       "overLimit": " — Limit überschritten",
       "toast": {
         "saved": "Eigene Anweisungen gespeichert"
+      }
+    },
+    "buddyHandoffRules": {
+      "title": "Freund-Übergaberegeln",
+      "description": "Kontoübergreifende Vorgaben für Cindy, Agent-Bot-Aktivitätseinheiten und neu erstellte Freunde. Gilt ab dem nächsten Durchlauf; laufende Durchläufe behalten ihre bisherigen Regeln.",
+      "placeholder": "Kontoübergreifende Übergaberegeln hier eingeben (etwa Originalanfragen wörtlich weitergeben oder auf Buildr-Workbenches nur den aktuellen Stand notieren).\n\n· Cindy-Standardregeln delegieren bereits Projektarbeit (inkl. Leseprüfungen) und längere projektfreie Aufgaben an Ausführungssitzungen, entscheiden nach Zielkontinuität über Fortsetzung oder Neustart und prüfen Ergebnisse am Ziel.\n· Projektspezifische Abläufe und eigene Regeln einzelner Freunde bleiben an ihrem Ort.",
+      "ariaLabel": "Freund-Übergaberegeln",
+      "save": "Speichern",
+      "reset": "Leeren",
+      "overLimit": " — Limit überschritten",
+      "scopeCloudSynced": "Über Geräte hinweg synchronisiert, die bei diesem Cindy-Konto angemeldet sind.",
+      "scopeCloudPending": "Für dieses Konto lokal gespeichert; Cloud-Synchronisierung steht aus.",
+      "scopeLocalOnly": "Nur auf diesem Gerät für dieses lokale Konto gespeichert.",
+      "toast": {
+        "saved": "Freund-Übergaberegeln gespeichert"
       }
     },
     "chipMetrics": {

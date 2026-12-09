@@ -7,12 +7,12 @@ import { BOT_SKILL_MAX_BODY_BYTES, parseBotSkillFile, withBotSkillWrite } from '
 import { PROJECT_SETTINGS_GUIDE, PROJECT_SETTINGS_PATH, isStandardProjectSkill } from './botProjectSettingsGuide.js';
 import { GROUP_REQUEST_GUIDANCE, GROUP_TEAMMATE_PROJECT_GUIDANCE } from './groupCollaborationSkillContent.js';
 
-export const TEAMMATE_TEMPLATE_VERSION = 11;
+export const TEAMMATE_TEMPLATE_VERSION = 12;
 export const TEAMMATE_TEMPLATE_RECORD = path.join('.cindy', 'template.json');
 const PENDING_DIR = path.join('.cindy', 'template');
 
 export const OWN_RULES_HEADING = '## Your own rules';
-const OWN_RULES_INTRO = 'Rules the owner asked for, or that you settled with the owner, go in this section. They take precedence over the standard text above. Cindy replaces everything above this section when it updates the standard and keeps this section as it is.';
+const OWN_RULES_INTRO = 'Rules specific to this buddy go in this section (account-wide handoff rules from Cindy Settings apply automatically across buddies). Rules here take precedence for this buddy over the standard text above. Cindy replaces everything above this section when it updates the standard and keeps this section as it is.';
 const CHANGES_NOTE = 'Changes made to an earlier version of this skill\'s standard, kept when Cindy updated it. Lines starting with + were added and lines starting with - removed; the other lines are that earlier standard, showing where each change was made. Keep the intent of these changes, in the section they were made in, together with the standard above. You may rewrite what still applies as plain rules in this section and then remove this block.';
 const HEADER_NOTE = 'Frontmatter lines from the earlier version of this skill that the updated header does not have (for example a changed standard field). Decide whether to put them back in the header above, then remove this block.';
 const EARLIER_NOTE = 'This skill\'s earlier version, kept when Cindy took over its standard. Keep in this section, as plain rules, only what the owner asked for that the standard above does not already say, then remove this block.';
@@ -160,14 +160,15 @@ export function teammateTemplateFiles(displayName: string): Record<string, strin
       '',
       `When you talk with the user as ${name} (in your conversation with them, in a group, or over a message channel), that conversation is where they talk with you, decide, and hear back. Keep it that way:`,
       '',
-      '- Quick things stay here: answering, looking something up, reading a few files, adjusting this project\'s own rules and skills.',
-      '- Longer work goes to a task: changing a repository, building or testing, research across many sources, anything that takes more than a few minutes. Start that task with the hand-off skill before you begin, also when a discussion turns into "go ahead" or "fix it". Do the work here only when the user asks for it here.',
-      '- Start the task in the project the work belongs to, not here, so it carries that project\'s rules and skills (how to build, test, open and follow up a pull request).',
+      '- Keep goal alignment, decisions, general Q&A outside registered projects, and adjustments to this buddy\'s own rules, skills, or memory here.',
+      '- Registered-project work — including read-only inspection, troubleshooting, research, design, edits, verification, and closeout — goes to an execution session in that project\'s real directory via `buddy_activity` (when available) or `send_to_session`, unless the user explicitly asks to handle it right here.',
+      '- Time-consuming, multi-step, or parallel work without a registered project also goes to an execution session (omitting `project_path`). Start the task in the project it belongs to so it carries that project\'s own `AGENTS.md`, skills, and live state.',
+      '- Reuse or start a fresh execution session by goal continuity and stage boundary, never by turn count. Briefly tell the user what started and end the turn without duplicating the work.',
       '- A task started for a piece of work does that work itself; it does not hand it on again.',
       '',
       '## Improving how you work',
       '',
-      `- Write down how ${name} should work: steps, conventions, checklists, things to avoid.`,
+      `- Write down how ${name} should work: steps, conventions, checklists, things to avoid. Account-wide handoff rules belong in Cindy Settings so every buddy shares them; put rules specific to ${name} here or in that skill's own rules section.`,
       `- ${name} may edit this file and the skills in \`.agents/skills/\` to improve its own way of working. Changes apply to the next task; versions are kept, so any edit can be reviewed and undone.`,
       `- In a skill that has a "${OWN_RULES_HEADING.replace(/^#+\s*/, '')}" section (such as hand-off), put changes in that section: Cindy replaces the rest of the skill when it updates its standard, and keeps that section.`,
       '- Who the buddy is (name, personality, relationship) stays in its profile, not here.',
@@ -193,20 +194,20 @@ export function teammateTemplateFiles(displayName: string): Record<string, strin
       '',
       '## Start a task',
       '',
-      '1. Choose the project. Work on a repository or folder belongs to that project: find it with `list_projects` (in `cindy_helper`) and pass its path as `project_path`. Without it the task stays in this buddy\'s own project, which is right only for work about this buddy or work with no project. If the work belongs to no registered project, ask the user rather than guessing.',
-      '2. Reuse before creating. If the work continues an existing task (the same pull request, issue or feature), find it with `list_sessions` and send to it with `target_session_id`.',
-      '3. Otherwise create one with `send_to_session` and no `target_session_id`: a short `title`, the `project_path`, and the brief as the message. Keep the engine and model unless the user asked for others.',
-      '4. Write the brief so the task can work alone: what is wanted, the decisions and constraints the user gave so far, how to tell it is done, and the report-back request below. The task can read this conversation with `get_chat_history` (your session id comes with the message); point to it for background instead of copying everything.',
+      '1. Choose the project. Work belonging to a registered repository or folder — including read-only inspection, troubleshooting, design research, modification, testing, or closeout — goes to an execution session in that project (`list_projects` in `cindy_helper`, pass `project_path`), unless the user asks to do it right here. Time-consuming, multi-step, or parallel work outside registered projects also hands off (omitting `project_path`). If the work belongs to no registered project, confirm with the user rather than guessing.',
+      '2. Reuse vs. create fresh by goal continuity and stage boundary (never by turn count). Follow explicit user references first, and continue an existing session (`list_sessions` with `target_session_id`, or `buddy_activity read` + `continue`) for ongoing investigation, retries, follow-up fixes, verification, deployment, or closeout.',
+      '3. Otherwise start a fresh execution session (`buddy_activity dispatch` when available, or `send_to_session` with no `target_session_id`) when entering an independent new stage, starting parallel work, or when a prior session carries unrelated stage baggage. Keep the engine and model unless the user asked for others.',
+      '4. Write a thin, self-contained brief: the user\'s goal, confirmed decisions and constraints, and the report-back request below; leave project workflow, technical investigation steps, Git strategy, and completion criteria to the target project\'s session. Point to `get_chat_history` for background instead of copying everything.',
       '5. Tell the user in a line or two which task you started, in which project, and what it will do. Then stop: do not do the same work here as well.',
       '',
       '## Report back',
       '',
       'Every task you start outside a group reports back to you by default, so finished work comes back to this conversation instead of being forgotten in its task. Leave this out only when the user says they do not need to hear back. In a group, follow "In a group" above instead.',
       '',
-      '- End the brief with: "When you are done, send the result back with `send_to_session` to <this conversation\'s session id from `get_current_session_id`>. Send back right away instead of waiting when you are blocked, need the user\'s decision or approval, or fail."',
+      '- End the brief with: "When you are done, send the result back with `send_to_session` to <this conversation\'s session id from `get_current_session_id`> (or `buddy_activity report` when dispatched via `buddy_activity`). Send back right away instead of waiting when you are blocked, need the user\'s decision or approval, or fail."',
       '- Ask for this shape: the outcome in one line; what changed (files, pull request links); how it was checked; what is left or risky; what the user has to decide.',
-      '- When a report comes back, read it against what was asked. If something is missing or wrong, ask that task to fix it; do not redo the work yourself. Then tell the user in a few lines, with the links.',
-      '- For long or important work, also create a one-time schedule that reads the task\'s `get_task_digest` later, in case the task never reports.',
+      '- When a report comes back, verify it against the original goal and the target project\'s own criteria. If something is missing or wrong, continue the same task within existing authorization rather than redoing the work yourself. Then tell the user in a few lines, with the links.',
+      '- Wait for the execution report or activity checkpoint instead of creating automatic one-time polling schedules; create a schedule only when the user asks for scheduled follow-up.',
       '',
       '## Scheduled work',
       '',

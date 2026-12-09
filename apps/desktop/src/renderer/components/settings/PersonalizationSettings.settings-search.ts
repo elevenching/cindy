@@ -17,6 +17,14 @@ export const personalizationSettings = defineSettings({
     sectionKey: 'settings.sections.personalization',
     aliases: ['prompt', 'instructions', '提示词', '指令'],
   },
+  buddyHandoffRules: {
+    id: 'personalization.buddyHandoffRules',
+    tab: 'personalization',
+    targetId: 'settings-search-target-personalization-buddy-handoff-rules',
+    titleKey: 'settings.sections.buddyHandoffRules',
+    sectionKey: 'settings.sections.buddyHandoffRules',
+    aliases: ['handoff', 'hand-off', 'buddy handoff', '交接规则', '伙伴交接', '任务交接', '派单规则'],
+  },
   memory: {
     id: 'personalization.memory',
     tab: 'personalization',

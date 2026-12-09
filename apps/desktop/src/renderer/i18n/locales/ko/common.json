@@ -2133,6 +2133,7 @@
       "experimental": "실험적 기능",
       "logout": "로그아웃",
       "personalization": "개인화",
+      "buddyHandoffRules": "동반자 인수인계 규칙",
       "chipMetrics": "사용량 표시기",
       "memory": "메모리",
       "subagentModels": "하위 에이전트",
@@ -6200,6 +6201,21 @@
       "overLimit": " — 길이 제한 초과",
       "toast": {
         "saved": "사용자 정의 지침이 저장되었습니다"
+      }
+    },
+    "buddyHandoffRules": {
+      "title": "동반자 인수인계 규칙",
+      "description": "현재 계정의 Cindy, Agent Bot 활동 단위 및 새로 생성되는 동반자가 함께 사용하는 인수인계 규칙입니다. 다음 턴부터 적용되며 진행 중인 턴은 기존 규칙을 유지합니다.",
+      "placeholder": "이 계정의 인수인계 규칙을 입력하세요(원문 요청을 그대로 전달, Buildr 워크벤치에는 현재 상태 스냅샷만 기록 등).\n\n· Cindy 기본 내장 규칙에는 등록된 프로젝트 작업(읽기 전용 점검 포함)과 오래 걸리는 비프로젝트 작업의 실행 세션 위임, 목표 연속성과 단계 경계에 따른 이어받기·새로 시작 판단, 원래 목표 기준 결과 검증이 포함됩니다.\n· 각 대상 프로젝트의 절차와 개별 동반자 전용 규칙은 기존 위치에 그대로 유지됩니다.",
+      "ariaLabel": "동반자 인수인계 규칙",
+      "save": "저장",
+      "reset": "비우기",
+      "overLimit": " — 길이 제한 초과",
+      "scopeCloudSynced": "이 Cindy 계정에 로그인된 기기 간에 동기화되었습니다.",
+      "scopeCloudPending": "이 기기의 계정에 저장되었으며 클라우드 동기화 대기 중입니다.",
+      "scopeLocalOnly": "로컬 또는 오프라인 계정 모드이므로 이 기기에서만 적용됩니다.",
+      "toast": {
+        "saved": "동반자 인수인계 규칙이 저장되었습니다"
       }
     },
     "chipMetrics": {

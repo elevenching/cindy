@@ -2219,6 +2219,7 @@
       "experimental": "Experimental",
       "logout": "Cerrar sesión",
       "personalization": "Personalización",
+      "buddyHandoffRules": "Reglas de entrega de Amigo",
       "chipMetrics": "Indicador de uso",
       "memory": "Memoria",
       "subagentModels": "Subagents",
@@ -6341,6 +6342,21 @@
       "overLimit": " — por encima del límite",
       "toast": {
         "saved": "Instrucciones personalizadas guardadas"
+      }
+    },
+    "buddyHandoffRules": {
+      "title": "Reglas de entrega de Amigo",
+      "description": "Convenciones de la cuenta compartidas por Cindy, las unidades de actividad de Agent Bot y los nuevos Amigos. Se aplican en el próximo turno; los turnos en curso conservan sus reglas previas.",
+      "placeholder": "Escribe aquí las convenciones de entrega de la cuenta (por ejemplo conservar tu petición literal o anotar solo el estado actual en los bancos Buildr).\n\n· Los valores integrados de Cindy ya delegan tareas de proyectos registrados (incluidas consultas de solo lectura) y trabajos largos, deciden reutilizar o abrir sesión según la continuidad del objetivo y verifican los resultados.\n· Los flujos propios de cada proyecto y las reglas específicas de un Amigo permanecen en su sitio.",
+      "ariaLabel": "Reglas de entrega de Amigo",
+      "save": "Guardar",
+      "reset": "Limpiar",
+      "overLimit": " — por encima del límite",
+      "scopeCloudSynced": "Sincronizado entre dispositivos que iniciaron sesión con esta cuenta de Cindy.",
+      "scopeCloudPending": "Guardado en este dispositivo para esta cuenta; sincronización en la nube pendiente.",
+      "scopeLocalOnly": "Guardado solo en este dispositivo para esta cuenta local.",
+      "toast": {
+        "saved": "Reglas de entrega de Amigo guardadas"
       }
     },
     "chipMetrics": {

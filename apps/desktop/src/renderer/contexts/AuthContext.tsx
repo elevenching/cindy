@@ -43,6 +43,7 @@ import {
 } from '@/lib/makerChatStore';
 import { isSecondaryWindow } from '@/lib/secondaryWindow';
 import { setUserPromptOwner } from '@/lib/userPromptStore';
+import { setBuddyHandoffRulesOwner } from '@/lib/buddyHandoffRulesStore';
 import { bootstrapMemorySettingsFromMain, setMemorySettingsOwner } from '@/lib/memorySettingsStore';
 import {
   refreshChatEmbeddingFromMain,
@@ -323,6 +324,7 @@ export function AuthProvider({
       setPendingHandoffOwner(state.dataOwnerId);
       setDeferredUiAssignmentOwner(state.dataOwnerId);
       setUserPromptOwner(state.dataOwnerId, state.ownerGeneration);
+      setBuddyHandoffRulesOwner(state.dataOwnerId, state.ownerGeneration);
       void setModelVisibilityOwner(state.dataOwnerId, state.ownerGeneration, state.mode);
       const chatEmbeddingOwnerChanged = setChatEmbeddingSettingsOwner(
         state.dataOwnerId,
