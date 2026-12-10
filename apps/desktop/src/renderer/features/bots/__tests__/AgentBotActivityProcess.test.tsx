@@ -23,6 +23,7 @@ const h = vi.hoisted(() => ({
   retry: vi.fn(),
   loadMore: vi.fn(async () => true),
   openDispatchedTaskTab: vi.fn(async (_sessionId: string) => undefined),
+  openBotGlanceTab: vi.fn(async (_options: unknown) => 'bot-glance'),
   openDmThreadTab: vi.fn(async (_state: unknown) => undefined),
   openWorkbenchTab: vi.fn(async () => true),
   openExternal: vi.fn(async () => ({ success: true })),
@@ -55,6 +56,9 @@ vi.mock('../useAgentBotActivities', () => ({
 }));
 vi.mock('@/features/right-sidebar/lib/openDispatchedTaskTab', () => ({
   openDispatchedTaskTab: h.openDispatchedTaskTab,
+}));
+vi.mock('@/features/right-sidebar/lib/openBotGlanceTab', () => ({
+  openBotGlanceTab: h.openBotGlanceTab,
 }));
 vi.mock('@/features/right-sidebar/lib/openTopicTab', () => ({
   openDmThreadTab: h.openDmThreadTab,
@@ -367,16 +371,36 @@ describe('AgentBotActivityProcess', () => {
     });
 
     fireEvent.click(within(section).getByText('Implement backend handler'));
-    expect(h.openDispatchedTaskTab).toHaveBeenCalledExactlyOnceWith('sess-run-proj');
+    expect(h.openBotGlanceTab).toHaveBeenCalledExactlyOnceWith({
+      sessionId: 'lead-1',
+      bot: expect.objectContaining({ id: 'bot-1', name: 'Cindy' }),
+      selectedTaskId: 'sess-run-proj',
+    });
+    expect(h.openDispatchedTaskTab).not.toHaveBeenCalled();
 
-    h.openDispatchedTaskTab.mockClear();
+    h.openBotGlanceTab.mockClear();
     fireEvent.click(within(section).getByRole('button', { name: 'bots.activity.openWorkbench' }));
     await waitFor(() => expect(h.openWorkbenchTab).toHaveBeenCalledWith('lead-1', {
       origin: 'http://127.0.0.1:4123',
       path: '/development-workbench?focus=buildr-workbench%3A%2F%2Faaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa%2F5f0ef016-d569-4dbf-b5aa-c4655e512979&embed=cindy',
     }));
-    expect(h.openDispatchedTaskTab).not.toHaveBeenCalled();
+    expect(h.openBotGlanceTab).not.toHaveBeenCalled();
+  });
 
+  it('keeps execution navigation available in a detached activity sidebar', () => {
+    h.sidebarWindow = true;
+    h.rows = [{
+      rootId: 'root-1', title: 'Detached activity', updatedAt: 1, sessionId: null,
+      state: 'completed', canSupplement: true, projects: [{
+        id: 'execution-1', title: 'Detached execution', sessionId: 'execution-session', phase: 'completed',
+        progress: null, workbenchUrl: null, revision: 1,
+      }],
+    }];
+    render(<AgentBotActivityProcess state={tabState} ctx={tabCtx} />);
+    fireEvent.click(screen.getByRole('button', { name: 'bots.activity.executionSessions' }));
+    fireEvent.click(screen.getByText('Detached execution'));
+    expect(h.openDispatchedTaskTab).toHaveBeenCalledExactlyOnceWith('execution-session');
+    expect(h.openBotGlanceTab).not.toHaveBeenCalled();
   });
 
   it('keeps completed sessions visible, updates full titles and falls back to openExternal', async () => {

@@ -17,6 +17,9 @@ import { CCAgentSessionView } from '@/features/cc-agent/CCAgentSessionView';
 import { SessionRouteOriginGate } from '@/features/cc-agent/SessionRouteOriginGate';
 import type { TabKindBodyProps } from '@/features/right-sidebar/types';
 import { openDispatchedTaskTab } from '@/features/right-sidebar/lib/openDispatchedTaskTab';
+import { openBotGlanceTab } from '@/features/right-sidebar/lib/openBotGlanceTab';
+import { useRightSidebarHost } from '@/features/right-sidebar/lib/rightSidebarHostContext';
+import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { toast } from '@/lib/toast';
 import { workbenchLinkTarget } from '../../../shared/buildrWorkbenchReference';
 import type { BuddyActivityView } from '../../../shared/buddyActivity';
@@ -38,6 +41,7 @@ function executionProjectLabel(project: BuddyActivityView): string | null {
 export function AgentBotActivityProcess({ state, ctx, active = true, shellVisible = true }: TabKindBodyProps<DmThreadTabState>) {
   const { t } = useTranslation();
   const visible = active && shellVisible;
+  const rightSidebarHost = useRightSidebarHost();
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
   const ownerKey = `${owner.dataOwnerId ?? ''}:${owner.generation}`;
   const profiles = useBotProfiles();
@@ -53,22 +57,17 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
   const title = formatTopicTabTitle(activity?.title);
   const profile = useMemo(() => profiles.find(candidate => candidate.id === state.botId), [profiles, state.botId]);
   const companionName = profile?.name || activity?.transcript?.companionName || '';
-  const fallbackAvatar = useMemo(
-    () => state.botId ? <BotAvatar bot={{
-      name: companionName,
-      avatar: profile?.avatar ?? null,
-      avatarColor: profile?.avatarColor ?? null,
-    }} size="sm" /> : null,
-    [companionName, profile?.avatar, profile?.avatarColor, state.botId],
-  );
-  const botIdentity = useMemo<BotChatBinding | undefined>(() => state.botId && activity?.sessionId ? {
+  const bot = useMemo(() => ({
     id: state.botId,
     templateId: profile?.templateId,
     name: companionName,
     avatar: profile?.avatar ?? null,
     avatarColor: profile?.avatarColor ?? null,
-    sessionId: activity.sessionId,
-  } : undefined, [activity?.sessionId, companionName, profile?.avatar, profile?.avatarColor, profile?.templateId, state.botId]);
+  }), [companionName, profile?.avatar, profile?.avatarColor, profile?.templateId, state.botId]);
+  const fallbackAvatar = useMemo(() => bot.id ? <BotAvatar bot={bot} size="sm" /> : null, [bot]);
+  const botIdentity = useMemo<BotChatBinding | undefined>(() => bot.id && activity?.sessionId
+    ? { ...bot, sessionId: activity.sessionId }
+    : undefined, [activity?.sessionId, bot]);
   const activityDraftKey = activity?.sessionId ? sessionComposerDraftKey(activity.sessionId, null) : undefined;
   const conversation = useMemo(() => mapServerMessages(activity?.transcript?.messages ?? []), [activity?.transcript?.messages]);
   const quoteContext = useMemo<BotChatQuoteValue>(() => {
@@ -139,8 +138,11 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
           disabled={!project.sessionId}
           className="min-w-0 flex-1 rounded-lg px-1.5 py-0.5 text-left hover:bg-[var(--surface-hover)] disabled:text-[var(--text-disabled)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
           onClick={() => {
-            if (project.sessionId) void openDispatchedTaskTab(project.sessionId)
-              .catch(() => toast.error(t('bots.dmThread.openFailed')));
+            if (!project.sessionId) return;
+            const operation = isSidebarWindow() || rightSidebarHost?.isDetached?.()
+              ? openDispatchedTaskTab(project.sessionId)
+              : openBotGlanceTab({ sessionId: state.rootSessionId, bot, selectedTaskId: project.sessionId });
+            void operation.catch(() => toast.error(t('bots.dmThread.openFailed')));
           }}
         >
           <span className="block truncate text-12 font-medium text-[var(--text-primary)]" title={executionTitle}>
