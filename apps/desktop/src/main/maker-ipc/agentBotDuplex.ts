@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { explicitCloseoutIntent } from './agentBotCloseoutRuntime.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { HostToolRun, LocalAgentRuntime } from '../local-agent/server.js';
-import type { AgentBotActivityIdentity, AgentBotReceiptSource, AgentBotContextTurnRef, AgentBotInputTarget, AgentBotRouteContext, AgentBotTargetIntent, ParallelBuddyInput } from '../../shared/buddyParallelDm.js';
+import type { AgentBotActivityIdentity, AgentBotCollaborationMode, AgentBotReceiptSource, AgentBotContextTurnRef, AgentBotInputTarget, AgentBotRouteContext, AgentBotTargetIntent, ParallelBuddyInput } from '../../shared/buddyParallelDm.js';
 import type { AgentBotActivityArchiveResult } from '../../shared/agentBotActivities.js';
 
 import {
@@ -135,6 +135,11 @@ function readContext(value: unknown, ownActivity: string | undefined, index: Rou
   return { activities, inputs, turns: selected.map(({ rootId, inputId, answerId }) => ({ rootId, inputId, answerId })) };
 }
 
+function readCollaborationMode(value: unknown): AgentBotCollaborationMode | undefined {
+  if (value === undefined || value === 'independent' || value === 'round_robin' || value === 'compete_and_review') return value;
+  throw new Error('Invalid Agent Bot collaboration mode.');
+}
+
 export function readAgentBotRoute(text: string, candidates: readonly ActivitySummary[], index?: RoutingContextIndex): Route {
   const source = text.trim();
   const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(source);
@@ -146,11 +151,7 @@ export function readAgentBotRoute(text: string, candidates: readonly ActivitySum
       throw new Error('Invalid Agent Bot target count.');
     }
     const ids = new Set<string>();
-    const collaborationMode = route.collaborationMode;
-    if (collaborationMode !== undefined && collaborationMode !== 'independent'
-      && collaborationMode !== 'round_robin' && collaborationMode !== 'compete_and_review') {
-      throw new Error('Invalid Agent Bot collaboration mode.');
-    }
+    const groupMode = readCollaborationMode(route.collaborationMode);
     const targets = route.targets.map((target: Record<string, unknown>): RouteTarget => {
       if (!target || typeof target !== 'object' || Array.isArray(target)) throw new Error('Invalid Agent Bot target.');
       const multiple = (route.targets as unknown[]).length > 1;
@@ -172,7 +173,7 @@ export function readAgentBotRoute(text: string, candidates: readonly ActivitySum
           throw new Error('Invalid observed Agent Bot activity.');
         }
         return { new: readGoal(target.new as Record<string, unknown>), part,
-          speakerLabel: speakerLabel?.trim(), collaborationMode,
+          speakerLabel: speakerLabel?.trim(), collaborationMode: readCollaborationMode(target.collaborationMode),
           observedActivityIds: observedActivityIds && [...new Set(observedActivityIds)],
           context: readContext(target.context, undefined, index) };
       }
@@ -188,7 +189,18 @@ export function readAgentBotRoute(text: string, candidates: readonly ActivitySum
     if (moveInputIds.length && (targets.length !== 1 || !('activityId' in targets[0]!))) {
       throw new Error('Agent Bot routing corrections need one existing target.');
     }
-    return { targets, moveInputIds };
+    const newTargets = targets.filter(target => 'new' in target);
+    const firstTargetMode = newTargets.find(target => target.collaborationMode !== undefined)?.collaborationMode;
+    const collaborationMode = groupMode ?? firstTargetMode;
+    if (newTargets.some(target => target.collaborationMode !== undefined && target.collaborationMode !== collaborationMode)
+      || (groupMode === undefined && collaborationMode !== undefined && collaborationMode !== 'independent'
+        && newTargets.some(target => target.collaborationMode === undefined))) {
+      throw new Error('Agent Bot collaboration mode must agree across the group.');
+    }
+    return {
+      targets: targets.map(target => 'new' in target ? { ...target, collaborationMode } : target),
+      moveInputIds,
+    };
   }
   if (route.kind === 'question' || route.kind === 'project') {
     if (Object.hasOwn(route, 'intent')) throw new Error('Invalid new Agent Bot target.');
