@@ -121,6 +121,30 @@ it('prepares picked attachments without exposing arbitrary local path reads to t
   ]);
 });
 
+it('reads and refreshes plugin engine model and effort choices in activity popouts', async () => {
+  await import('../../../preload/sidebarWindowPreload');
+  const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];
+  const engines = [{
+    providerId: 'acp-plugin:demo:local', name: 'Demo ACP',
+    models: [{ id: 'neon', efforts: ['medium', 'high'] }],
+  }];
+  bridge.invoke.mockClear().mockResolvedValueOnce(engines);
+  await expect(api.maker.listPluginEngines()).resolves.toEqual(engines);
+  await api.maker.refreshPluginEngines('demo');
+  expect(bridge.invoke.mock.calls).toEqual([
+    ['maker:list-plugin-engines'],
+    ['maker:refresh-plugin-engines', 'demo'],
+  ]);
+  const receive = vi.fn();
+  const unsubscribe = api.maker.onPluginEnginesChanged(receive);
+  const listener = bridge.on.mock.calls.findLast(([channel]) => channel === 'maker:plugin-engines-changed')![1];
+  listener({}, engines);
+  expect(receive).toHaveBeenCalledExactlyOnceWith(engines);
+  unsubscribe();
+  expect(bridge.removeListener).toHaveBeenCalledWith('maker:plugin-engines-changed', listener);
+  expect(api.maker.setPluginEnginePrefs).toBeUndefined();
+});
+
 it('keeps the activity thread id when forwarding model and effort choices', async () => {
   await import('../../../preload/sidebarWindowPreload');
   const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];

@@ -16,6 +16,7 @@ export default {
     narrow: { about: 'Narrowest window (348px): both menus stay inside the window', viewport: { width: 348, height: 620 } },
     'fast-only': { about: 'A model with plain Fast: two speeds', data: { providerId: 'openai', modelId: 'gpt-5.5', effort: 'high' } },
     'max-tier': { about: 'Opus 5 at max: the purple top tier, no speed row', data: { providerId: 'anthropic', modelId: 'claude-opus-5', engine: 'cc', effort: 'max' } },
+    pi: { about: 'Pi model selection and reasoning controls', data: { providerId: 'pi-test', modelId: 'pi-test-main', engine: 'pi', effort: 'medium' } },
     remote: { about: 'Remote control: the computer name replaces 配置模型 in the footer', data: { device: 'Mac Studio', devices: [{ deviceId: 'studio', name: 'Mac Studio', online: true }] } },
   },
   async check(page, ui) {
@@ -51,7 +52,7 @@ export default {
           document.querySelector('[data-effort-quick-menu] [role="radio"]:last-of-type')?.getAttribute('aria-checked') === 'true');
         assert.ok(await menu.isVisible(), 'changing the speed keeps the menu open');
         await ui.capture('speed');
-      } else if (ui.case === 'max-tier') {
+      } else if (ui.case === 'max-tier' || ui.case === 'pi') {
         assert.equal(await menu.getByRole('radio').count(), 0, 'no speed row for a model without Fast');
       }
       await page.keyboard.press('Escape');
@@ -66,6 +67,13 @@ export default {
     if (ui.data.device) {
       assert.ok((await footer.locator('[data-quick-config-device]').innerText()).length > 0);
       await ui.capture('remote');
+      return;
+    }
+    if (ui.case === 'pi') {
+      const alternative = panel.locator('[data-unified-anchor="model::pi-test::pi-test-alt"]');
+      await alternative.click();
+      await panel.waitFor({ state: 'detached' });
+      assert.match(await modelTrigger.innerText(), /Pi Test Alternative/);
       return;
     }
     const row = page.locator('[data-unified-anchor="model::relay::gpt-5.6"]');

@@ -7,7 +7,7 @@ type Engine = 'cc' | 'codex' | 'pi';
 const model = (id: string, name: string, efforts: Effort[], defaultEffort: Effort, extra: Record<string, unknown> = {}) => ({
   id, name, group: 'gpt', sortOrder: 1, contextWindow: 272000, efforts, defaultEffort, ...extra,
 });
-function providers(long: boolean): ProviderView[] {
+function providers(long: boolean, withPi = false): ProviderView[] {
   return [
     {
       id: 'openai', name: 'OpenAI', source: 'builtin', agents: ['codex'], auth: { method: 'oauth' },
@@ -25,6 +25,14 @@ function providers(long: boolean): ProviderView[] {
         { ...model('claude-opus-5', 'Opus 5', ['low', 'medium', 'high', 'max'], 'high'), group: 'anthropic' },
       ] },
     },
+    ...(withPi ? [{
+      id: 'pi-test', name: 'Pi Test Source', source: 'builtin', agents: ['pi'], auth: { method: 'api-key' },
+      connected: true, routing: { pi: {} },
+      models: { pi: [
+        model('pi-test-main', 'Pi Test Main', ['low', 'medium', 'high'], 'medium'),
+        model('pi-test-alt', 'Pi Test Alternative', ['low', 'medium', 'high'], 'medium'),
+      ] },
+    }] : []),
     {
       id: 'relay', name: 'Relay', source: 'builtin', agents: ['claude-code', 'codex'], auth: { method: 'api-key' },
       connected: true, routing: { 'claude-code': {}, codex: {} },
@@ -78,7 +86,7 @@ function Fixture({ data }: { data: Record<string, unknown> }) {
           modelMemory={modelMemory}
           {...(remote ? { deviceId: 'studio' } : {})}
           quickConfig={{ device: remote ? { deviceId: 'studio', name: String(data.device) } : null }}
-          providersOverride={providers(data.long === true)} providersOverrideState={ready}
+          providersOverride={providers(data.long === true, data.engine === 'pi')} providersOverrideState={ready}
         />
       </div>
     </main>

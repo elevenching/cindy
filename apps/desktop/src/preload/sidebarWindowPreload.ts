@@ -1,3 +1,4 @@
+import { PLUGIN_ENGINES_INVOKE, PLUGIN_ENGINES_PUSH, type PluginEngineView } from '../shared/pluginEngines';
 import { createMicrophonePermissionSnapshot } from './microphonePermissionSnapshot';
 import { createVoiceInputDataSnapshot } from './voiceInputDataSnapshot';
 import type { VoiceInputDataSnapshot } from '../shared/voiceInputData';
@@ -973,6 +974,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
     syncModelVisibility: (dataOwnerId: string | null, ownerGeneration: number, map: Record<string, boolean>,
       policy?: import('../shared/modelVisibility').ModelVisibilityPolicy): Promise<void> =>
       ipcRenderer.invoke('maker:model-visibility:sync', dataOwnerId, ownerGeneration, map, policy),
+    listPluginEngines: (): Promise<PluginEngineView[]> =>
+      ipcRenderer.invoke(PLUGIN_ENGINES_INVOKE.LIST),
+    refreshPluginEngines: (targetGhostId?: string): Promise<void> =>
+      ipcRenderer.invoke(PLUGIN_ENGINES_INVOKE.REFRESH, targetGhostId),
+    onPluginEnginesChanged: (cb: (engines: PluginEngineView[]) => void): (() => void) =>
+      onPayload(PLUGIN_ENGINES_PUSH.CHANGED, cb),
     listAvailableAgents: () => ipcRenderer.invoke('maker:list-available-agents'),
     onAgentsChanged: (cb: (payload: unknown) => void) => onPayload('maker:agents:changed', cb),
     onProvidersChanged: (cb: (payload: unknown, metadata?: unknown) => void) =>
