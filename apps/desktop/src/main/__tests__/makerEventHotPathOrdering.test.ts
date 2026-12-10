@@ -25,7 +25,7 @@ const goalStorageSource = readFileSync(goalStorageSourcePath, 'utf8').replace(/\
 describe('maker:event hot path ordering', () => {
   it('finishes mandatory runtime cleanup when optional remote refresh throws at an owner boundary', () => {
     const start = source.indexOf('function cleanupClosedSessionRuntime(');
-    const end = source.indexOf('\nconst settlePluginTaskTerminal', start);
+    const end = source.indexOf('\n}', start) + '\n}'.length;
     expect(start).toBeGreaterThanOrEqual(0);
     expect(end).toBeGreaterThan(start);
     const code = source.slice(start, end);

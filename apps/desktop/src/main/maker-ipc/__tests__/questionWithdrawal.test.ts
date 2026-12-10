@@ -1,3 +1,4 @@
+import { isAgentBotActivityInputId } from '../../../shared/agentBotActivities';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
@@ -18,8 +19,8 @@ const code = ts.transpileModule([
   declaration('../sessionEventPreparationSteps.ts', 'defaultDecisionForPending'),
   'return { prepareSessionEvent, defaultDecisionForPending };',
 ].join('\n'), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-const runtime = new Function('readChannelToolScope', 'MAKER_PUSH', 'onStandaloneTextEvent', 't', code)(() => null,
-  { INTERACTION_DISMISSED: 'maker:interaction-dismissed' }, () => undefined, (key: string) => key);
+const runtime = new Function('readChannelToolScope', 'MAKER_PUSH', 'onStandaloneTextEvent', 't', 'isAgentBotActivityInputId', code)(() => null,
+  { INTERACTION_DISMISSED: 'maker:interaction-dismissed' }, () => undefined, (key: string) => key, isAgentBotActivityInputId);
 
 it('persists and broadcasts withdrawal without turning it into a user answer', () => {
   const request = { kind: 'ask_user_question', requestId: 'q1', delivery: 'async', questions: [{ question: 'Logged in?' }] };

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { useNativeFetchAbort } from '../../../../../test/vitest/nativeFetchAbort';
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createMemoryRouter, Outlet, RouterProvider } from 'react-router-dom';
@@ -192,3 +193,5 @@ it.each(['loading', 'open', 'loading during jump cleanup'] as const)(
     }
   },
 );
+
+useNativeFetchAbort();

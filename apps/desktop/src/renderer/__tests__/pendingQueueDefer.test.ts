@@ -359,6 +359,7 @@ describe('renderer input queue facade', () => {
     ];
     expect(sessionId).toBe(sid);
     expect(opts.sendAtMs).toEqual(expect.any(Number));
+    expect(item.createOpts).not.toHaveProperty('userPrompt');
     expect(item).toMatchObject({
       text: 'hello',
       model: MODEL,
@@ -374,7 +375,6 @@ describe('renderer input queue facade', () => {
         model: MODEL,
         effort: EFFORT,
         permissionMode: PERM,
-        userPrompt: 'test user prompt',
         makerMemoryEnabled: true,
         displayReasoning: 'summarized',
         vendorOptions: { temperature: 0.2 },

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { sessionComposerDraftKey } from '@/lib/sessionComposerDraftKey';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useState, type ComponentProps, type ReactNode } from 'react';
@@ -207,7 +208,7 @@ it.each(['new', 'existing'] as const)('keeps the model picker open when the %s r
   const deviceId = 'draft-focus-mac';
   const sessionId = task === 'existing' ? 'draft-focus-session' : undefined;
   const sessionKey = sessionId ?? COMPOSER_DRAFT_NEW_SESSION_KEY;
-  const draftKey = sessionId ?? remoteNewMakerDraftKey(deviceId);
+  const draftKey = sessionId ? sessionComposerDraftKey(sessionId, deviceId) : remoteNewMakerDraftKey(deviceId);
   const originalOwner = getDataOwnerGeneration();
   type RemoteListener = Parameters<typeof api.deviceLink.onRemotePush>[0];
   const listeners = new Set<RemoteListener>();

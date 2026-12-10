@@ -21,7 +21,7 @@ const sessionViewSource = readFileSync(
 describe('NewMakerDraftRoute local first-message send', () => {
   const localFence = source.indexOf(
     'if (!sendWorkingDir) {',
-    source.indexOf('const handOffDraftToSession = () => {'),
+    source.lastIndexOf('const preNavDraft = sourceDraft;', source.lastIndexOf('if (!sendWorkingDir) {')),
   );
 
   it('sends the local first message from the draft route before navigating', () => {
@@ -37,10 +37,7 @@ describe('NewMakerDraftRoute local first-message send', () => {
   });
 
   it('seeds remoteHostId into chat store before the draft-route first send', () => {
-    const seed = source.indexOf(
-      'makerChatStore.setSessionRuntime(newSession.id, {',
-      source.indexOf("workspaceKind: workingDir ? 'project' : 'dialogue'"),
-    );
+    const seed = source.lastIndexOf('makerChatStore.setSessionRuntime(newSession.id, {', localFence);
     const seedBlock = source.slice(seed, source.indexOf('});', seed) + 3);
 
     expect(seed).toBeGreaterThan(-1);
@@ -63,13 +60,13 @@ describe('NewMakerDraftRoute local first-message send', () => {
   });
 
   it('restores a rejected or thrown first send onto the created task without clobbering newer input', () => {
-    const localSend = source.indexOf('const sendWorkingDir = workingDir ?? newSession.workingDir;');
+    const localSend = source.lastIndexOf('const sendWorkingDir = workingDir ?? newSession.workingDir;', localFence);
     const restore = source.indexOf('const restoreFirstMessageDraft = () => {', localSend);
     const fifoRestore = source.indexOf('restoreRemoteOptimisticDraft(newSession.id, {', restore);
     const saveDraft = source.indexOf('saveComposerDraft(newSession.id, {', restore);
     const catchRestore = source.indexOf(
       'restoreFirstMessageDraft();',
-      source.indexOf("log.error('[draft send]', err);", localFence),
+      source.indexOf("log.error('[draft send]', err);", source.indexOf('const sendPromise = makerChatStore.sendMessage(', localFence)),
     );
     const falseRestore = source.indexOf(
       'restoreFirstMessageDraft();',

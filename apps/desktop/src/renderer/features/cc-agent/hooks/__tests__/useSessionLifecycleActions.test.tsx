@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { useNativeFetchAbort } from '../../../../../test/vitest/nativeFetchAbort';
 import { act, fireEvent, render, renderHook, screen } from '@testing-library/react';
 import { createHashRouter, RouterProvider } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -1224,3 +1225,5 @@ it('resets saved scroll bookmark on archive and clears it on delete', async () =
   });
   expect(readSessionScroll(sessionId)).toBeUndefined();
 });
+
+useNativeFetchAbort();

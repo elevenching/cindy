@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { useNativeFetchAbort } from '../../../../test/vitest/nativeFetchAbort';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { createMemoryRouter, Outlet, RouterProvider, useLocation } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -153,3 +154,5 @@ it('retries an intent import that already failed when Plugins is clicked', async
   expect(screen.getByText('Plugin page')).toBeTruthy();
   expect(screen.queryByText('appError.title')).toBeNull();
 });
+
+useNativeFetchAbort();

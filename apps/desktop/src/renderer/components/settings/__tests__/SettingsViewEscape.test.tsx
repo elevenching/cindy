@@ -3,6 +3,7 @@
  * 再按一次才退出设置。各分区内容与本测试无关，统一替换为空壳。
  * @vitest-environment jsdom
  */
+import { useNativeFetchAbort } from '../../../../test/vitest/nativeFetchAbort';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -229,6 +230,7 @@ beforeEach(() => {
     agentIsland: { setEnabled: vi.fn(async () => ({ ok: true })), setSoundSettings: vi.fn(async () => ({ ok: true })) }, voiceInput: {
     getModelSelection: vi.fn(async () => ({ selection: { serviceMode: 'cindy', asrProvider: 'openai' } })),
     onDataChanged: () => () => {},
+    onEvent: () => () => {},
   } });
   Element.prototype.scrollTo = function (options?: ScrollToOptions | number, y?: number) {
     this.scrollTop = typeof options === 'number' ? y ?? 0 : options?.top ?? 0;
@@ -625,3 +627,5 @@ it('passes the account nickname into the billing section', async () => {
   await act(async () => { renderSettings('/settings?tab=billing'); });
   expect((await screen.findByTestId('billing-account-name')).textContent).toBe('小鱼');
 });
+
+useNativeFetchAbort();

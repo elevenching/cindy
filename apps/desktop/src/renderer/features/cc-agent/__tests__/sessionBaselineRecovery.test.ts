@@ -76,7 +76,7 @@ const catalogCode = callbackCode('getHelpCommandsSnapshot');
 function bindSend(env: Record<string, unknown>) {
   return runInNewContext(code, {
     window,
-    activityProcess: null, duplexBot: false, sessionHandoffPreparing: false,
+    activityProcess: null, activitySupplementActive: false, duplexBot: false, sessionHandoffPreparing: false,
     sessionDraftKey: typeof env.sessionId === 'string'
       ? sessionComposerDraftKey(env.sessionId, typeof env.remoteDeviceId === 'string' ? env.remoteDeviceId : null)
       : undefined,

@@ -5,6 +5,7 @@
  * @vitest-environment jsdom
  */
 
+import { useNativeFetchAbort } from '../../../../test/vitest/nativeFetchAbort';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { createMemoryRouter, MemoryRouter, RouterProvider } from 'react-router-dom';
@@ -931,3 +932,5 @@ describe('MarketPluginDetailView', () => {
     expect(installedButton.hasAttribute('disabled')).toBe(true);
   });
 });
+
+useNativeFetchAbort();

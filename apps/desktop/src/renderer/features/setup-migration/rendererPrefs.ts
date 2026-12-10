@@ -39,7 +39,7 @@ export async function applyPortableRendererPrefs(
   let language: string | undefined;
   for (const [key, value] of Object.entries(values)) {
     if (!isMovablePrefKey(key, ownerId) || typeof value !== 'string' || value.length > MAX_VALUE_LENGTH) continue;
-    if (key.startsWith(USER_PROMPT_KEY_PREFIX) && window.electronAPI?.appPreferenceControl?.userPrompt) {
+    if (key.startsWith(USER_PROMPT_KEY_PREFIX) && globalThis.window?.electronAPI?.appPreferenceControl?.userPrompt) {
       if (await importUserPrompt(value)) changed += 1;
       continue;
     }

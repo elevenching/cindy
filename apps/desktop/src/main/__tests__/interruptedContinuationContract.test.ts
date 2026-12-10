@@ -280,7 +280,7 @@ describe('interrupted continuation enqueue contract', () => {
     expect(sessionViewSource).toMatch(/recoveryPending\s*=\s*syntheticContinuationPending\s*\|\|\s*!!activeReconnect\?\.recoveryAction/);
     expect(sessionViewSource).toMatch(/const showErrorTailBanner = [^;]*!recoveryPending/);
     expect(sessionViewSource).toMatch(/const retryErrorClientId = [^;]*!recoveryPending/);
-    expect(sessionViewSource).toMatch(/interruptedFromSession\s*&&\s*!recoveryPending/);
+    expect(sessionViewSource).toMatch(/interruptedFromSession\s*&&\s*\([^\n]+startupWorkRecovery[^\n]+\)\s*&&\s*!recoveryPending/);
     expect(sessionViewSource).toContain('continuationPending: recoveryPending');
     expect(sessionViewSource).toContain('!syntheticContinuationPending && !usageLimitWait && !networkRecoveryWait && !activeReconnect');
   });

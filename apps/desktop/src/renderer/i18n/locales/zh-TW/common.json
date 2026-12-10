@@ -13418,7 +13418,7 @@
       "supplementTo": "補充給：{{title}}",
       "supplementHere": "補充至此活動",
       "quoteSource": "引用自活動「{{title}}」",
-      "detachActivity": "解除活動綁定",
+      "detachActivity": "解除活動連結",
       "cancelSupplement": "取消指定活動",
       "viewActivity": "查看活動",
       "received": "已接收",

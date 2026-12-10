@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { useNativeFetchAbort } from '../../../../test/vitest/nativeFetchAbort';
 import { createContext, useContext, useState, type ReactNode } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createMemoryRouter, Outlet, RouterProvider, useLocation, useNavigate } from 'react-router-dom';
@@ -993,3 +994,5 @@ it('does not re-run first-run migration or re-pin a plugin when the user uncheck
   expect(JSON.parse(localStorage.getItem(`sidebar-navigation:v2.owner.${OWNER}`)!)).toEqual({});
   expect(localStorage.getItem('sidebar-navigation:apps:v1')).toBeNull();
 });
+
+useNativeFetchAbort();

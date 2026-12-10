@@ -85,7 +85,7 @@ describe('plugin Host tool reach', () => {
         const schema = probe.data?.schema;
         expect(probe.errorCode, name).toBe('INVALID_ARGS');
         expect(schema, name).toMatchObject({ type: 'object' });
-        const args = sampleToolArgs(schema!, INPUTS[name]);
+        const args = name === 'buddy_activity' ? INPUTS[name] : sampleToolArgs(schema!, INPUTS[name]);
         const taskOnly = TASK_ONLY_SETTINGS.has(name) || CURRENT_TASK_ONLY.has(name);
         try {
           let result = await call(args);

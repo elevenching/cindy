@@ -330,6 +330,7 @@ export function TaskInbox({
               <div className="w-full">
                 <div className="min-w-0 flex-1">
                   <InboxSessionRow {...rows} session={session}
+                    onOpenDispatchedTask={isDispatchedTask?.(session) ? openDispatchedTask : undefined}
                     hideInboxActions={rows.hideInboxActions || section === 'working'}
                     remoteRank={inboxContext.remotePriorityByRow?.get(sessionRowKey(session))}
                     onSessionAction={handleAction} />

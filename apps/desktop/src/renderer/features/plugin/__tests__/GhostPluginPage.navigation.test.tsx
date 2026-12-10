@@ -1,5 +1,6 @@
 /** @vitest-environment jsdom */
 
+import { useNativeFetchAbort } from '../../../../test/vitest/nativeFetchAbort';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createHashRouter, MemoryRouter, RouterProvider, useLocation, useNavigate } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -2991,3 +2992,5 @@ it.each(['market', 'installed'] as const)('allows history forward out of %s deta
   expect(router.state.location.pathname).toBe('/origin');
   router.dispose();
 });
+
+useNativeFetchAbort();

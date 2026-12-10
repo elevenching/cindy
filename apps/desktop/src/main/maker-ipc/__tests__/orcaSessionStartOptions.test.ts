@@ -463,7 +463,7 @@ describe('ordinary Orca discovery at session startup', () => {
         }, { wasFirst: true, sendAtMs: 1234 });
         await completion;
         expect(mcpNames).toContain('cindy_orca');
-        expect(prompts).toEqual([[{ type: 'text', text: sharedText }, { type: 'text', text }]]);
+        expect(prompts).toEqual([[{ type: 'text', text: 'My preferences\n\n' + sharedText }, { type: 'text', text }]]);
       } finally {
         coordinator.onSessionClosed(sessionId);
         await handle?.close();
@@ -492,7 +492,7 @@ describe('ordinary Orca discovery at session startup', () => {
       if (scenario.startsWith('rebuild ')) {
         if (scenario === 'rebuild after success') {
           await session.send({ type: 'user', content: 'before close' });
-          expect(prompts[0]?.[0]?.text).toBe(sharedText);
+          expect(prompts[0]?.[0]?.text).toBe('My preferences\n\n' + sharedText);
         } else if (scenario === 'rebuild after write failure') {
           failNextWrite = true;
           await session.send({ type: 'user', content: 'failed write' });
@@ -513,7 +513,9 @@ describe('ordinary Orca discovery at session startup', () => {
         expect(mcpNames.includes('cindy_orca')).toBe(canUseHttp);
         if (scenario === 'rebuild with failed row lookup') {
           await session.send({ type: 'user', content: 'first write while row unavailable' });
-          expect(prompts[0]).toEqual([{ type: 'text', text: 'first write while row unavailable' }]);
+          expect(prompts[0]).toEqual([
+            { type: 'text', text: 'My preferences' }, { type: 'text', text: 'first write while row unavailable' },
+          ]);
           await session.close();
           appendOrcaDiscoveryPrompt(next, { ...row, sdkSessionId: nativeId }, isEnabled, managed, next.id, discoveryHandoff);
           session = await engine.startSession(next);
@@ -530,9 +532,14 @@ describe('ordinary Orca discovery at session startup', () => {
       const ordinary = prompts[ordinaryIndex];
       if (scenario === 'review') expect(ordinary).toEqual([{ type: 'text', text: 'ordinary request' }]);
       if (wantsDiscovery) expect(ordinary).toEqual([
-        { type: 'text', text: sharedText }, { type: 'text', text: 'ordinary request' },
+        { type: 'text', text: 'My preferences\n\n' + sharedText }, { type: 'text', text: 'ordinary request' },
       ]);
-      if (roleText) expect(ordinary?.[0]?.text).toBe(roleText);
+      if (roleText) {
+        const briefing = scenario === 'promoted before first prompt'
+          ? 'My preferences\n\n' + roleText
+          : roleText + '\n\nMy preferences';
+        expect(ordinary?.[0]?.text).toBe(briefing);
+      }
       expect(prompts.at(-1)).toEqual([{ type: 'text', text: 'next request' }]);
     } finally {
       await session.close();

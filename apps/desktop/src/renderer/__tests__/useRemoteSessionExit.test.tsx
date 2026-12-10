@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { useNativeFetchAbort } from '../../test/vitest/nativeFetchAbort';
 import { act, cleanup, render, renderHook, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createMemoryRouter, RouterProvider, useNavigate } from 'react-router-dom';
@@ -478,3 +479,5 @@ describe('useRemoteSessionExit (real remoteProjectsStore)', () => {
     expect(onExit).toHaveBeenCalledTimes(1);
   });
 });
+
+useNativeFetchAbort();

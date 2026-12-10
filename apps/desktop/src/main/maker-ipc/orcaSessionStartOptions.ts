@@ -371,7 +371,9 @@ export async function applyOrcaInstructions(
     o.vendorOptions = { ...vendor, initialWorker: route };
     prompt = renderOrcaRoleInstructions(o) ?? prompt;
   }
-  o.userPrompt = o.userPrompt ? `${o.userPrompt}\n\n${prompt}` : prompt;
+  if (o.agentKind !== 'acp') {
+    o.userPrompt = o.userPrompt ? `${o.userPrompt}\n\n${prompt}` : prompt;
+  }
   return true;
 }
 

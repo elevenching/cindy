@@ -14,15 +14,15 @@ const handoffSource = readFileSync(
 ).replace(/\r\n/g, '\n');
 
 describe('NewMakerDraftRoute remote first-message send', () => {
-  const remoteFence = source.indexOf(
+  const remoteFence = source.lastIndexOf(
     'const remoteSendWorkingDir = created.workDir ?? remoteWorkingDir;',
   );
   const remoteSend = source.indexOf(
-    'const accepted = await makerChatStore.sendMessage(\n                remoteSessionId,',
+    'const accepted = await deliverRecoverableHandoff(remoteSessionId, () => makerChatStore.sendMessage(',
     remoteFence,
   );
   const remotePending = source.indexOf('setPending(remoteSessionId, {', remoteFence);
-  const remoteNavigate = source.indexOf('navigate(`/cc-agent/${presetSessionId}`');
+  const remoteNavigate = source.lastIndexOf('navigate(`/cc-agent/${presetSessionId}`', remoteFence);
 
   it('hands ordinary remote text to the store outbox even when the preview route has already been left', () => {
     expect(remoteFence).toBeGreaterThan(-1);

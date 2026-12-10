@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { useNativeFetchAbort } from '../../../../test/vitest/nativeFetchAbort';
 import { createElement as h } from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
@@ -315,3 +316,5 @@ it('resumes the same window and snapshot after a 3.2s attachment gap', async () 
   expect(await snapshot).toMatchObject({ progress: 72 });
   expect(binds).toBe(3);
 }, 15000);
+
+useNativeFetchAbort();

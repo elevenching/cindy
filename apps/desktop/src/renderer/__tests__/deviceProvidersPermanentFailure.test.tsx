@@ -35,13 +35,14 @@ import type { ProviderShareReceivedSnapshot, ProviderShareRegionBudget } from '.
 vi.mock('@cindy/model-providers', () => ({ defaultEffortForCapabilities: () => null }));
 
 vi.mock('@cindy/device-link', async () => {
-  const [metadata, protocol, favorites, topics] = await Promise.all([
+  const [metadata, protocol, favorites, topics, composerDraft] = await Promise.all([
     import('../../../../../packages/device-link/src/metadataContinuity'),
     import('../../../../../packages/device-link/src/protocol'),
     import('../../../../../packages/device-link/src/modelFavorites'),
     import('../../../../../packages/device-link/src/topics'),
+    import('../../../../../packages/device-link/src/composerDraft'),
   ]);
-  return { ...metadata, ...protocol, ...favorites, ...topics, isSharedTaskPeer: () => false };
+  return { ...metadata, ...protocol, ...favorites, ...topics, ...composerDraft, isSharedTaskPeer: () => false };
 });
 
 const provider = (id: string): ProviderView => ({

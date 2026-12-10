@@ -1,7 +1,6 @@
 import { access, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { create as tarCreate, Header, list as tarList } from 'tar';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -608,11 +607,16 @@ describe('prepareCindyMakeWorkspace', () => {
   it('installs unverified content whose lockfile and archive metadata are benign', async () => {
     const pnpm = vi.fn(async () => undefined);
     const worktreePath = await withManifest('run-25');
-    const lockfile = await readFile(
-      fileURLToPath(new URL('../../../../../../pnpm-lock.yaml', import.meta.url)),
-      'utf8',
-    ).catch(() => undefined);
-    if (lockfile) await writeFile(path.join(worktreePath, 'pnpm-lock.yaml'), lockfile);
+    await writeFile(path.join(worktreePath, 'pnpm-lock.yaml'), [
+      "lockfileVersion: '9.0'",
+      'importers:',
+      '  .:',
+      '    dependencies:',
+      '      good:',
+      '        specifier: file:./good.tgz',
+      '        version: file:good.tgz',
+      '',
+    ].join('\n'));
     const stage = await mkdtemp(path.join(os.tmpdir(), 'cindy-make-archive-'));
     try {
       await mkdir(path.join(stage, 'package'), { recursive: true });
