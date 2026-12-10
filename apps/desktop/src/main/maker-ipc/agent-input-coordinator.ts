@@ -1369,13 +1369,14 @@ export class AgentInputCoordinator {
   }
 
   getAcceptedInputProvenance(sessionId: string): {
-    clientId: string; autoResume?: boolean; retrySourceClientId?: string; authoredText?: string; originKind?: string; senderSessionId?: string; orcaSenderSessionId?: string; delegatedRequest?: ForwardedRequestSource;
+    clientId: string; autoResume?: boolean; manualHistoryReplay?: true; retrySourceClientId?: string; authoredText?: string; originKind?: string; senderSessionId?: string; orcaSenderSessionId?: string; delegatedRequest?: ForwardedRequestSource;
     botTaskCoordination?: AgentInputQueuedMessage['botTaskCoordination'];
   } | null {
     const active = this.states.get(sessionId)?.activeTurn;
     const item = active?.item;
     if (!item || item.directSessionRecovery) return null;
     return { clientId: item.clientId, autoResume: item.autoResume,
+      ...(!item.autoResume && this.acceptedHistoryReplays.has(item) && { manualHistoryReplay: true as const }),
       authoredText: typeof item.autoReviewUserText === 'string' ? item.autoReviewUserText : undefined,
       delegatedRequest: typeof item.autoReviewUserText === 'object' ? item.autoReviewUserText.request : undefined,
       originKind: item.origin?.kind,

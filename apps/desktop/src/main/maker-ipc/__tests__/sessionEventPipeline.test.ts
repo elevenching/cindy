@@ -4660,6 +4660,25 @@ describe('Bot adapters in the shared event pipeline', () => {
     },
   );
 
+  it.each([false, true])('reports a trusted manual retry with its original input and exact output turn (%s)', async trusted => {
+    const h = harness();
+    const coordinator = h.deps.agentInputCoordinatorHolder;
+    const inputId = 'agent-bot-activity-input:owner-message';
+    const activeInputId = 'manual-retry';
+    const provenance = { clientId: activeInputId, retrySourceClientId: inputId, senderSessionId: 'lead',
+      ...(trusted && { manualHistoryReplay: true as const }) };
+    coordinator.getActiveInputClientId.mockReturnValue(activeInputId);
+    coordinator.getAcceptedInputProvenance.mockReturnValue(provenance);
+    try {
+      h.emit(event('done', { result: 'Recovered answer' }, {
+        sessionTurnGeneration: 4, sessionInstanceId: h.session.instanceId,
+      }));
+      const received = h.deps.onBuddyReceiptTerminal.mock.calls[0]?.[1];
+      expect(received).toMatchObject({ inputId, senderSessionId: 'lead' });
+      expect(received?.manualActivityRetry).toBe(trusted ? activeInputId : undefined);
+    } finally { await h.dispose(); }
+  });
+
   it('carries the native input and original activity assignment on a recovered owner turn', async () => {
     const h = harness();
     const inputId = 'buddy-activity:continue:' + h.session.id + ':7';

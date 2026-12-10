@@ -2,9 +2,9 @@ import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { routeAgentBotInput } from '../agentBotRoutingHistory.js';
-import { createNativeActivityTurnWaiters } from '../agentBotNativeTurn.js';
+import { createNativeActivityTurnWaiters, publishRetriedNativeActivityReply } from '../agentBotNativeTurn.js';
 import type { HostToolRun } from '../../local-agent/server.js';
 
 it('resumes one discriminator and appends only a new input and changed activity data', async () => {
@@ -88,6 +88,38 @@ it('completes the native wait only for the accepted activity and input', async (
     turns.settle('lane-A', ['input-2'], { outcome: 'completed', outputId: 'final-answer' });
   });
   await expect(waiting).resolves.toEqual({ outcome: 'completed', outputId: 'final-answer' });
+});
+
+it('publishes and settles an exact manual retry after the original waiter has failed', async () => {
+  const turns = createNativeActivityTurnWaiters();
+  const signal = new AbortController().signal;
+  const waiting = turns.wait('lane', 'source', signal, async () => {
+    expect(turns.settle('lane', ['source'], { outcome: 'failed' })).toBe(true);
+  });
+  await expect(waiting).resolves.toEqual({ outcome: 'failed' });
+  expect(turns.settle('lane', ['source'], { outcome: 'completed', outputId: 'retry-output' })).toBe(false);
+  const assertCurrent = vi.fn(async () => {});
+  const readReply = vi.fn(async () => 'Recovered result');
+  const publish = vi.fn(async (_text: string) => ({ delegated: false }));
+  const settle = vi.fn(async (_delegated: boolean) => {});
+  await publishRetriedNativeActivityReply({ assertCurrent, readReply, publish, settle }, false);
+  expect(publish).toHaveBeenCalledExactlyOnceWith('Recovered result');
+  expect(settle).toHaveBeenCalledExactlyOnceWith(false);
+  expect(publish).toHaveBeenCalledBefore(settle);
+});
+
+it('leaves an empty or unconfirmed manual retry unsettled', async () => {
+  const assertCurrent = vi.fn(async () => {});
+  const readReply = vi.fn(async () => '');
+  const publish = vi.fn(async (_text: string) => ({ delegated: false }));
+  const settle = vi.fn(async (_delegated: boolean) => {});
+  const ports = { assertCurrent, readReply, publish, settle };
+  await publishRetriedNativeActivityReply(ports, false);
+  expect(publish).not.toHaveBeenCalled();
+  readReply.mockResolvedValueOnce('Already persisted');
+  publish.mockRejectedValueOnce(new Error('Reply delivery unconfirmed'));
+  await expect(publishRetriedNativeActivityReply(ports, false)).rejects.toThrow('Reply delivery unconfirmed');
+  expect(settle).not.toHaveBeenCalled();
 });
 
 it('rebuilds a legacy discriminator once to move the routing rules into the system slot and forwards non-quantitative summaries', async () => {

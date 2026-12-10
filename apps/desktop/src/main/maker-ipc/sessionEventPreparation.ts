@@ -210,6 +210,9 @@ export function prepareSessionEvent(
     : undefined;
   const recoveredBuddyInput = activeInputId && reportInputId !== activeInputId
     && isBuddyActivityDuplexAssignmentInput(provenance?.retrySourceClientId) ? activeInputId : undefined;
+  const manualActivityRetry = event.type === 'done' && activeInputId && activeInputId !== reportInputId
+    && provenance?.manualHistoryReplay && !provenance.botTaskCoordination
+    && reportInputId?.startsWith('agent-bot-activity-input:') ? activeInputId : undefined;
   const buddyReceiptInput = reportInputId && (
     recoveredBuddyInput
     ||
@@ -219,6 +222,7 @@ export function prepareSessionEvent(
       || reportInputId.startsWith('buddy-activity:follow-up:')
       || isAgentBotActivityInputId(reportInputId)))
   ) ? { inputId: reportInputId, ...(recoveredBuddyInput && { activeInputId: recoveredBuddyInput }), senderSessionId: provenance?.senderSessionId, coordination: provenance?.botTaskCoordination,
+    ...(manualActivityRetry && { manualActivityRetry }),
     ...(event.type === 'error' && (event.data as { reason?: unknown } | null)?.reason === AGENT_BOT_IDLE_TIMEOUT_REASON
       && reportInputId === activeInputId && event.sessionTurnGeneration !== undefined && event.sessionInstanceId === session.instanceId
       ? { idleTimeoutRun: { instanceId: session.instanceId, generation: event.sessionTurnGeneration } } : {}),

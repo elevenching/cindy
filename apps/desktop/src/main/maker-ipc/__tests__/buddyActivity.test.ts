@@ -1643,6 +1643,12 @@ it('keeps activity counts and receipts independent when one input has two target
   expect(await updateAgentBotInput(owner, 'lead', 'B', value => patchAgentBotTarget(value, 'B', { state: 'completed' }))).toBe(false);
   expect(agentBotAnswerId('B', 'A', 'A')).toBe('buddy-parallel-answer:B');
   expect(agentBotAnswerId('B', 'B', 'A')).toBe('buddy-parallel-answer:B:B');
+  const completeRetry = (rootId: string) =>
+    updateAgentBotInput(owner, 'lead', 'B', value => patchAgentBotTarget(value, rootId, { state: 'completed' }, 'failed'));
+  expect(await completeRetry('A')).toBe(false);
+  expect(await completeRetry('B')).toBe(true);
+  expect(await completeRetry('B')).toBe(false);
+  expect((await list()).map(row => [row.rootId, row.state])).toEqual([['B', 'completed'], ['A', 'completed']]);
 });
 
 it('preserves quoted and cross-activity text and replaces the oldest originals under pressure', () => {

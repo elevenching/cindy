@@ -143,7 +143,7 @@ import {
 } from './agentBotLedger.js';
 import { readAgentBotDiscussionPost, runAgentBotDiscussion } from './agentBotCollaboration.js';
 import { routeAgentBotInput } from './agentBotRoutingHistory.js';
-import { createNativeActivityTurnWaiters } from './agentBotNativeTurn.js';
+import { createNativeActivityTurnWaiters, publishRetriedNativeActivityReply } from './agentBotNativeTurn.js';
 import { createAgentBotIdleArchiveScheduler } from './agentBotIdleArchive.js';
 import { cleanupSessionRuntimeForTerminalStatus } from '../localDb/sessionRuntimeCleanup.js';
 import { readAgentBotArchiveTime, finalizeAgentBotArchiveOnly, readAgentBotActivityInbox, writeAgentBotActivityArchive, writeAgentBotActivityCloseout } from './agentBotActivityInbox.js';
@@ -15949,9 +15949,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       || !getCurrentDbClientSnapshot() || isAppSessionBoundaryPending()) return;
     const owner = buddyActivityOwner();
     if (isAgentBotActivityInputId(receipt.inputId)) {
-      return persisted.then(() => {
+      return persisted.then(async () => {
         owner.assertCurrent();
-        nativeActivityTurns.settle(session.id, [receipt.inputId], { outcome, outputId });
+        if (nativeActivityTurns.settle(session.id, [receipt.inputId], { outcome, outputId })) return;
+        if (outcome === 'completed' && receipt.manualActivityRetry && receipt.senderSessionId) {
+          await finishRetriedAgentBotReply(owner, receipt.senderSessionId, session.id, receipt.inputId, receipt.manualActivityRetry);
+        }
+      }).catch(error => {
+        log.warn('Agent Bot native turn settlement failed', { error: error instanceof Error ? error.name : 'unknown' });
       });
     }
     const ownerScope = captureDataOwnerBroadcastScope();
@@ -16484,8 +16489,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           if (checkpoint) return { ok: true };
           if (!source) return { ok: false, errorCode: 'NOT_FOUND', message: 'Activity input unavailable.' };
           const ownerScope = captureDataOwnerBroadcastScope();
+          const retryFrom = active?.manualHistoryReplay && nativeInput !== active.clientId
+            && nativeInput.startsWith(prefix) && (source.state === 'failed' || source.state === 'interrupted') ? source.state : undefined;
           const written = await updateAgentBotInput({ ...owner, assertCurrent: assertCaller }, route.rootSessionId,
-            source.id, meta => patchAgentBotTarget(meta, route.rootClientId, { silent: true }));
+            source.id, meta => patchAgentBotTarget(meta, route.rootClientId, { silent: true }, retryFrom));
           if (written) await broadcastMessageAgentMetaUpdate(route.rootSessionId, source.id, ownerScope);
           return written ? { ok: true } : { ok: false, errorCode: 'CONFLICT', message: 'The activity input is no longer running.' };
         }
@@ -17334,13 +17341,28 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   const startupTargetKey = (inputId: string, rootId: string) => JSON.stringify([inputId, rootId]);
 
+  async function finishRetriedAgentBotReply(owner: BuddyOwner, parent: string, lane: string, source: string, retryInput: string) {
+    owner.assertCurrent();
+    const [link] = await owner.db.select({ route: botSessionLinks.routeKey, botId: botSessionLinks.botId })
+      .from(botSessionLinks).where(and(eq(botSessionLinks.sessionId, lane), eq(botSessionLinks.role, 'thread'),
+        isNull(botSessionLinks.archivedAt))).limit(1);
+    owner.assertCurrent();
+    const route = parseAgentBotActivityRouteKey(link?.route);
+    if (!link || route?.rootSessionId !== parent) return;
+    await submitBuddyParallelInput(parent, undefined, owner.assertCurrent, true, undefined, undefined, [], undefined, {
+      lane, source, retryInput, rootId: route.rootClientId, botId: link.botId,
+    });
+  }
+
   const submitBuddyParallelInput = async (
     sessionId: string, send: ParallelBuddyInput | undefined,
     assertAdmissionCurrent?: () => void, duplexOnly = false, sourceCreatedAt?: number,
     startupInputs?: ReadonlyMap<string, { inputId: string; resume: boolean }>,
     sendFiles: NonNullable<AgentInputQueuedMessage['files']> = [],
     activityReceipt?: ParallelBuddyMeta['receipt'],
+    manualReply?: { lane: string; source: string; retryInput: string; rootId: string; botId: string },
   ) => {
+    if (manualReply) assertAdmissionCurrent?.();
     const owner = buddyActivityOwner();
     const ownerScope = captureDataOwnerBroadcastScope();
     const currentLink = () => readLocalBuddy(owner, sessionId);
@@ -17354,6 +17376,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (start.session.planModeEnabled || start.session.permissionMode === 'plan') return;
     }
     const assertCurrent = async () => {
+      if (manualReply) assertAdmissionCurrent?.();
       const row = await currentLink();
       if (row.botId !== start.botId || row.session.clearedAt !== start.session.clearedAt ||
         Boolean(row.duplex) !== Boolean(start.duplex) ||
@@ -17619,6 +17642,71 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const admittedSend = send && { ...send,
       ...(sendFiles.length && { attachmentNames: sendFiles.map(file => file.name) }),
       ...(activityReceipt && { receipt: activityReceipt }),
+    };
+    const settleDuplexInput = async (input: ParallelBuddyInput, rootId: string,
+      outcome: 'completed' | 'failed' | 'interrupted', delegated?: boolean, retryFrom?: 'failed' | 'interrupted') => {
+      const covered = delegated && (await buddyActivities.listDuplexProjects(sessionId, buddyReceiptPorts(owner), { rootId }))
+        .some(project => project.inputIds.includes(input.clientId));
+      if (await updateAgentBotInput(owner, sessionId, input.clientId, meta =>
+        patchAgentBotTarget(meta, rootId, covered && meta.targets
+          ? { delegated: true, ...(retryFrom && { state: 'running' as const }) } : { state: outcome }, retryFrom))) {
+        await broadcastMessageAgentMetaUpdate(sessionId, input.clientId, ownerScope);
+      }
+      if (covered) await reconcileDuplexProjectTargets(owner, sessionId, rootId, [input.clientId]);
+      const binding = readParallelBuddyMeta((await visibleMessage(input.clientId))?.agentMeta);
+      if (!parallelBuddyTarget(binding, rootId)?.intent) {
+        scheduleAgentBotEvent(owner, { origin: 'owner_input', parent: sessionId, rootId });
+      } else if (outcome !== 'completed' || delegated) {
+        const closeoutKeyId = JSON.stringify([input.clientId, rootId]);
+        const staged = stagedCloseout.get(closeoutKeyId);
+        stagedCloseout.delete(closeoutKeyId);
+        staged?.release();
+      }
+    };
+    const publishDuplexReply = async (rootId: string, inputs: Array<ParallelBuddyInput & { receipt?: ParallelBuddyMeta['receipt'] }>,
+      text: string, assertDeliveryCurrent = assertCurrent) => {
+      const inputIds = inputs.map(input => input.clientId);
+      const primary = inputs[0]!;
+      await assertDeliveryCurrent();
+      const root = await readTarget(rootId);
+      const projects = await buddyActivities.listDuplexProjects(sessionId, buddyReceiptPorts(owner), { rootId });
+      const primaryBinding = readParallelBuddyMeta((await visibleMessage(primary.clientId))?.agentMeta);
+      const closing = Boolean(parallelBuddyTarget(primaryBinding, rootId)?.intent);
+      if (closing && !text.trim()) throw new Error('The Agent Bot activity returned no closeout report.');
+      const policy = closing ? { shouldPublish: true, keepDelegated: false, messageKind: 'closeout' as const } : classifyActivityLanePublish({
+        text,
+        requestedKind: root.target.correlationId && (root.target.collaborationMode === 'round_robin'
+          || root.target.collaborationMode === 'compete_and_review') ? 'chat' : undefined,
+        hasUnreviewedExecution: projects.some(project => !project.conclusion && project.view.phase !== 'failed'),
+        hasDelegatedInputs: projects.some(project => !project.conclusion && project.view.phase !== 'failed'
+          && inputIds.some(id => project.inputIds.includes(id))),
+      });
+      const silent = { published: false, delegated: policy.keepDelegated, delivered: false };
+      if (!policy.shouldPublish) return silent;
+      for (const input of inputs) {
+        const target = parallelBuddyTarget(readParallelBuddyMeta((await visibleMessage(input.clientId))?.agentMeta), rootId);
+        const posts = await readActivityTurnPosts(owner, sessionId, rootId, input.clientId);
+        if (!closing && (target?.silent || posts.some(post => post.content === text))) return silent;
+      }
+      const primaryMeta = readParallelBuddyMeta((await visibleMessage(primary.clientId))?.agentMeta);
+      if (!primaryMeta) throw new Error('Agent Bot output has no primary input binding.');
+      const previous = await visibleMessage(agentBotAnswerId(primary.clientId, rootId, primaryMeta.rootId));
+      const previousBinding = readParallelBuddyMeta(previous?.agentMeta);
+      if (previous?.role === 'assistant' && previousBinding?.rootId === rootId
+        && previousBinding.inputIds?.length === inputIds.length
+        && inputIds.every((id, index) => previousBinding.inputIds?.[index] === id)) {
+        return { published: true, delegated: false, delivered: true };
+      }
+      await owner.publish(sessionId, agentBotPublicationId(rootId, primary.clientId, 'final'), text,
+        async () => {
+          await assertDeliveryCurrent();
+          return true;
+        }, primary.receipt ? undefined : primary.clientId, {
+          rootId, inputIds, messageKind: policy.messageKind, origin: primary.receipt ? 'activity_post' : 'owner_input',
+          ...(primary.receipt && { receiptDepth: primary.receipt.depth, receiptOwnerInputId: primary.receipt.ownerInputId }),
+          speakerLabel: root.target.speakerLabel, correlationId: root.target.correlationId,
+        });
+      return { published: true, delegated: policy.keepDelegated, delivered: policy.messageKind === 'delivery' || policy.messageKind === 'closeout' };
     };
     const duplexPorts: Parameters<typeof agentBotDuplex.submit>[1] = {
       sessionId,
@@ -18224,68 +18312,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         }
         return answer;
       },
-      publish: async (rootId, inputs, text) => {
-        const inputIds = inputs.map(input => input.clientId);
-        const primary = inputs[0]!;
-        await assertCurrent();
-        const root = await readTarget(rootId);
-        const projects = await buddyActivities.listDuplexProjects(sessionId, buddyReceiptPorts(owner), { rootId });
-        const primaryBinding = readParallelBuddyMeta((await visibleMessage(primary.clientId))?.agentMeta);
-        const closing = Boolean(parallelBuddyTarget(primaryBinding, rootId)?.intent);
-        if (closing && !text.trim()) throw new Error('The Agent Bot activity returned no closeout report.');
-        const policy = closing ? { shouldPublish: true, keepDelegated: false, messageKind: 'closeout' as const } : classifyActivityLanePublish({
-          text,
-          requestedKind: root.target.correlationId && (root.target.collaborationMode === 'round_robin'
-            || root.target.collaborationMode === 'compete_and_review') ? 'chat' : undefined,
-          hasUnreviewedExecution: projects.some(project => !project.conclusion && project.view.phase !== 'failed'),
-          hasDelegatedInputs: projects.some(project => !project.conclusion && project.view.phase !== 'failed'
-            && inputIds.some(id => project.inputIds.includes(id))),
-        });
-        const silent = { published: false, delegated: policy.keepDelegated, delivered: false };
-        if (!policy.shouldPublish) return silent;
-        for (const input of inputs) {
-          const target = parallelBuddyTarget(readParallelBuddyMeta((await visibleMessage(input.clientId))?.agentMeta), rootId);
-          const posts = await readActivityTurnPosts(owner, sessionId, rootId, input.clientId);
-          if (!closing && (target?.silent || posts.some(post => post.content === text))) return silent;
-        }
-        const primaryMeta = readParallelBuddyMeta((await visibleMessage(primary.clientId))?.agentMeta);
-        if (!primaryMeta) throw new Error('Agent Bot output has no primary input binding.');
-        const previous = await visibleMessage(agentBotAnswerId(primary.clientId, rootId, primaryMeta.rootId));
-        const previousBinding = readParallelBuddyMeta(previous?.agentMeta);
-        if (previous?.role === 'assistant' && previousBinding?.rootId === rootId
-          && previousBinding.inputIds?.length === inputIds.length
-          && inputIds.every((id, index) => previousBinding.inputIds?.[index] === id)) {
-          return { published: true, delegated: false, delivered: true };
-        }
-        await owner.publish(sessionId, agentBotPublicationId(rootId, primary.clientId, 'final'), text,
-          async () => {
-            await assertCurrent();
-            return true;
-          }, primary.receipt ? undefined : primary.clientId, {
-            rootId, inputIds, messageKind: policy.messageKind, origin: primary.receipt ? 'activity_post' : 'owner_input',
-            ...(primary.receipt && { receiptDepth: primary.receipt.depth, receiptOwnerInputId: primary.receipt.ownerInputId }),
-            speakerLabel: root.target.speakerLabel, correlationId: root.target.correlationId,
-          });
-        return { published: true, delegated: policy.keepDelegated, delivered: policy.messageKind === 'delivery' || policy.messageKind === 'closeout' };
-      },
-      settle: async (input, rootId, outcome, delegated) => {
-        const covered = delegated && (await buddyActivities.listDuplexProjects(sessionId, buddyReceiptPorts(owner), { rootId }))
-          .some(project => project.inputIds.includes(input.clientId));
-        if (await updateAgentBotInput(owner, sessionId, input.clientId, meta =>
-          patchAgentBotTarget(meta, rootId, covered && meta.targets ? { delegated: true } : { state: outcome }))) {
-          await broadcastMessageAgentMetaUpdate(sessionId, input.clientId, ownerScope);
-        }
-        if (covered) await reconcileDuplexProjectTargets(owner, sessionId, rootId, [input.clientId]);
-        const binding = readParallelBuddyMeta((await visibleMessage(input.clientId))?.agentMeta);
-        if (!parallelBuddyTarget(binding, rootId)?.intent) {
-          scheduleAgentBotEvent(owner, { origin: 'owner_input', parent: sessionId, rootId });
-        } else if (outcome !== 'completed' || delegated) {
-          const closeoutKeyId = JSON.stringify([input.clientId, rootId]);
-          const staged = stagedCloseout.get(closeoutKeyId);
-          stagedCloseout.delete(closeoutKeyId);
-          staged?.release();
-        }
-      },
+      publish: publishDuplexReply,
+      settle: settleDuplexInput,
       afterPublishSettle: async (rootId, inputs, outcome, delegated, idle) => {
         const source = inputs[0];
         if (!source) return;
@@ -18305,6 +18333,39 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         stage: (error as { code?: unknown } | undefined)?.code === 'AGENT_BOT_AUXILIARY_UNAVAILABLE' ? 'auxiliary-model' : 'activity',
       }),
     };
+    if (manualReply) {
+      const { botId, lane, rootId, source, retryInput } = manualReply;
+      if (start.botId !== botId) return;
+      const goals = await visibleDuplexGoals(owner, sessionId, rootId);
+      const goal = goals.find(goal => source === 'agent-bot-activity-input:' + goal.id || source === goal.startupContinuationId);
+      if (!goal) return;
+      const input = { clientId: goal.id, text: goal.ownerText };
+      const readTargetBinding = async () =>
+        parallelBuddyTarget(readParallelBuddyMeta((await visibleMessage(input.clientId))?.agentMeta), rootId);
+      const binding = await readTargetBinding();
+      if (binding?.intent || (binding?.state !== 'failed' && binding?.state !== 'interrupted')) return;
+      const retryFrom = binding.state;
+      const verifyRetryTarget = async () => {
+        await assertCurrent();
+        await requireOpenTarget(rootId);
+        const [link] = await owner.db.select({ sessionId: botSessionLinks.sessionId }).from(botSessionLinks)
+          .innerJoin(sessions, eq(sessions.id, botSessionLinks.sessionId))
+          .where(and(eq(botSessionLinks.sessionId, lane), eq(botSessionLinks.botId, botId), eq(botSessionLinks.role, 'thread'),
+            eq(botSessionLinks.routeKey, agentBotActivityRouteKey(sessionId, rootId)), isNull(botSessionLinks.archivedAt),
+            eq(sessions.status, 'active'), isNull(sessions.remoteHostId), isNull(sessions.agentDeviceId))).limit(1);
+        const current = await readTargetBinding();
+        if (!link || current?.state !== retryFrom || current.intent || isSessionSharedTaskActive(lane)) {
+          throw new Error('The retried Agent Bot activity changed.');
+        }
+      };
+      await publishRetriedNativeActivityReply({
+        assertCurrent: verifyRetryTarget,
+        readReply: () => readNativeActivityAnswer(owner, lane, retryInput),
+        publish: text => publishDuplexReply(rootId, [input], text, verifyRetryTarget),
+        settle: delegated => settleDuplexInput(input, rootId, 'completed', delegated, retryFrom),
+      }, binding.silent === true);
+      return;
+    }
     await agentBotDuplex.submit(admittedSend, duplexPorts, startupInputs !== undefined);
   };
 

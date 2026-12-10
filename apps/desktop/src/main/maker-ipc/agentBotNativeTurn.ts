@@ -11,7 +11,9 @@ export function createNativeActivityTurnWaiters() {
   return {
     settle(sessionId: string, inputIds: readonly string[] | undefined, terminal: NativeActivityTerminal) {
       const waiter = active.get(sessionId);
-      if (waiter && inputIds?.includes(waiter.inputId)) waiter.finish(terminal);
+      if (!waiter || !inputIds?.includes(waiter.inputId)) return false;
+      waiter.finish(terminal);
+      return true;
     },
     async wait(sessionId: string, inputId: string, signal: AbortSignal, deliver: () => Promise<void>) {
       if (active.has(sessionId)) throw new Error('The Agent Bot activity already has an active turn.');
@@ -32,4 +34,18 @@ export function createNativeActivityTurnWaiters() {
       }
     },
   };
+}
+
+export async function publishRetriedNativeActivityReply(ports: {
+  assertCurrent(): Promise<void>;
+  readReply(): Promise<string>;
+  publish(text: string): Promise<{ delegated: boolean }>;
+  settle(delegated: boolean): Promise<void>;
+}, silent: boolean) {
+  await ports.assertCurrent();
+  const text = await ports.readReply();
+  if (!text && !silent) return;
+  const { delegated } = await ports.publish(text);
+  await ports.assertCurrent();
+  await ports.settle(delegated);
 }

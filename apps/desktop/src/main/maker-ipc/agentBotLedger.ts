@@ -89,9 +89,10 @@ export async function updateAgentBotInput(
 
 export function patchAgentBotTarget(meta: ParallelBuddyMeta, rootId: string,
   patch: Partial<Pick<AgentBotInputTarget, 'state' | 'pausedAtStartup' | 'startupContinuationId' | 'delegated' | 'executionAction' | 'silent' | 'deliveredToActivity'>>,
+  retryFrom?: 'failed' | 'interrupted',
 ): ParallelBuddyMeta | undefined {
   const target = parallelBuddyTarget(meta, rootId);
-  if (!target || (target.state !== 'accepted' && target.state !== 'running')) return;
+  if (!target || (retryFrom ? target.state !== retryFrom : target.state !== 'accepted' && target.state !== 'running')) return;
   if (!meta.targets) {
     return { ...meta, ...patch };
   }
