@@ -1,3 +1,4 @@
+import { PluginNavIcon } from '@/cindy-brain/PluginNavIcon';
 import { useState } from 'react';
 import {
   AppWindow,
@@ -64,7 +65,19 @@ export function GhostMainViewNavEntry({
   const active = activeMatch?.params.ghostId === item.instanceId;
   const Icon = workspaceWeb && item.ghostId === 'buildr-workspace'
     ? BuildrNavigationIcon : MAIN_VIEW_ICONS[item.icon];
-  const icon = <Icon aria-hidden="true" data-ink-icon={Icon === BuildrNavigationIcon ? "" : undefined} size={variant === 'row' ? 15 : 18} strokeWidth={1.8} className="shrink-0" />;
+  const icon = Icon === BuildrNavigationIcon
+    ? <Icon aria-hidden="true" data-ink-icon="" size={variant === 'row' ? 15 : 18} strokeWidth={1.8} className="shrink-0" />
+    : (
+    <PluginNavIcon
+      fallback={Icon}
+      src={item.navIconDataUrl}
+      staticSrc={item.navIconStaticDataUrl}
+      selected={active}
+      size={variant === 'row' ? 15 : 18}
+      strokeWidth={1.8}
+      className="shrink-0"
+    />
+  );
   const openPage = () => navigate(`/apps/${encodeURIComponent(item.instanceId)}`, {
     state: pluginViewNavigationState(item.instanceId, 'main-view'),
   });

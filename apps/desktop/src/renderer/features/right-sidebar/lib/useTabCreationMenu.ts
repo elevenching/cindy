@@ -44,7 +44,7 @@ export interface TabCreationSelectionOptions {
 
 export interface TabCreationMenu {
   items: Array<TabKindMenuMeta & {
-    disabled: boolean; busy: boolean; group?: 'plugins' | 'workspace'; alreadyOpen?: boolean; shortcut?: string;
+    navIconDataUrl?: string; navIconStaticDataUrl?: string; disabled: boolean; busy: boolean; group?: 'plugins' | 'workspace'; alreadyOpen?: boolean; shortcut?: string;
   }>;
   select: (kind: TabKindId, options?: TabCreationSelectionOptions) => void;
 }
@@ -192,7 +192,8 @@ export function useTabCreationMenu({
 
   const pluginItems = pluginEntries.map(entry => ({
       kind: entry.kind, labelKey: 'rightSidebar.tabs.menu.pluginsLabel', labelText: entry.title,
-      descriptionKey: 'rightSidebar.tabs.menu.pluginsLabel', icon: entry.icon, order: 0,
+      descriptionKey: 'rightSidebar.tabs.menu.pluginsLabel', icon: entry.icon, navIconDataUrl: entry.conversationScoped ? undefined : entry.ghost.navIconDataUrl,
+      navIconStaticDataUrl: entry.conversationScoped ? undefined : entry.ghost.navIconStaticDataUrl, order: 0,
       enabled: true, disabled: entry.conversationScoped && (!sessionId || !workspaceWebAvailable), busy: false, group: entry.workspace ? 'workspace' as const : 'plugins' as const, alreadyOpen: entry.open,
   }));
   return { items: [

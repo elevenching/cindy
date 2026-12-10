@@ -114,6 +114,7 @@ export interface GhostMainViewDecl {
   title?: string;
   icon?: GhostMainViewIcon;
   preferredIcon?: string;
+  navIcon?: string;
   html: string;
   open?: GhostMainViewOpenMode;
   side?: GhostTabSide;
@@ -579,6 +580,14 @@ export function ghostIconMimeType(p: string): string | null {
 }
 
 export { isSafeGhostRelativePath } from './internal/ghostPath.js';
+
+export function isGhostNavIconPath(value: unknown): value is string {
+  return isSafeGhostRelativePath(value) && /\.svg$/i.test(value);
+}
+
+export function hasInvalidGhostNavIcon(raw: unknown): boolean {
+  return isPlainObject(raw) && isPlainObject(raw.mainView) && 'navIcon' in raw.mainView && !isGhostNavIconPath(raw.mainView.navIcon);
+}
 
 export type ManifestValidation =
   { ok: true; manifest: GhostManifest & { mcpApps?: GhostMcpApps } } | { ok: false; reason: string };
@@ -1226,8 +1235,9 @@ function validateGhostManifestInput(value: unknown, preserveHistoricalParameterS
       return { ok: false, reason: 'mainView.workspaceWeb 需要明确的 127.0.0.1 回环端口、node、sessionContext、preview.hosts 和可同时打开的整页主视图' };
     }
     mainView = {
-      ...unknownDeclarationFields(raw.mainView, ['html', 'title', 'icon', 'preferredIcon', 'open', 'side', 'multiple', 'workspaceWeb']),
+      ...unknownDeclarationFields(raw.mainView, ['html', 'title', 'icon', 'preferredIcon', 'navIcon', 'open', 'side', 'multiple', 'workspaceWeb']),
       ...(typeof workspaceWeb === 'string' ? { workspaceWeb } : {}),
+      ...(isGhostNavIconPath(raw.mainView.navIcon) ? { navIcon: raw.mainView.navIcon } : {}),
       ...(typeof raw.mainView.preferredIcon === 'string' ? { preferredIcon: raw.mainView.preferredIcon } : {}),
       ...(raw.mainView.title !== undefined ? { title: raw.mainView.title } : {}),
       ...(raw.mainView.icon !== undefined ? { icon: raw.mainView.icon as GhostMainViewIcon } : {}),

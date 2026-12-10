@@ -1,5 +1,6 @@
 import { approvedGhostWorkspaceWebOrigin } from '../../../shared/ghostWorkspaceWeb';
 
+import { PluginNavIcon } from '@/cindy-brain/PluginNavIcon';
 import {
   Fragment,
   useCallback,
@@ -251,7 +252,7 @@ function SidebarNavigationMoreMenu({
                 }}
                 className="group/more-app gap-2.5"
               >
-                <AppIcon size={16} strokeWidth={1.8} />
+                <PluginNavIcon fallback={AppIcon} src={app.navIconDataUrl} staticSrc={app.navIconStaticDataUrl} size={16} strokeWidth={1.8} />
                 <span className="min-w-0 flex-1 truncate">{app.title}</span>
                 {unseen.has(id) && <NewTag />}
                 <Tip text={manageLabel} side="right">

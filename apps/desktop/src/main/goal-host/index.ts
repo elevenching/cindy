@@ -23,7 +23,7 @@ import {
   tryGoalModelGroupRecovery,
 } from '../maker-ipc/register.js';
 import { isSessionSharedTaskActive } from '../device-link/sharedTaskDispatch.js';
-import { createMessage } from '../localDb/ipc/messages.js';
+import { commitDesktopGoalEdit, createMessage } from '../localDb/ipc/messages.js';
 import { readGoalSettings, writeGoalSettings } from '../maker-host/goal-settings-store.js';
 import { getSessionRowSnapshot, touchSessionActivityInDb } from '../localDb/ipc/sessions.js';
 import {
@@ -66,6 +66,7 @@ export function startGoalController(deps: StartGoalControllerDeps): GoalControll
   const controller = new GoalController({
     storage,
     canRestoreGoal: state => mayRestoreDesktopStartupWork(state.sessionId, state.updatedAt),
+    commitEdit: commitDesktopGoalEdit,
     pendingHandoff: agentHandoffPending,
     onIntervention: onUiSessionIntervention,
     getSession: (id): SessionLike | undefined => deps.maker.getSession(id),
