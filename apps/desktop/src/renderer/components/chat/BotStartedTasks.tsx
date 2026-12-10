@@ -305,6 +305,7 @@ export function useOpenLinkedTask(
       : '',
     undefined,
     checkDispatch,
+    hostSessionId,
   );
   if (!target || navigationMode === 'sidebar-embedded') return null;
 

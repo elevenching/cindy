@@ -22,7 +22,7 @@ const h = vi.hoisted(() => ({
   failed: false,
   retry: vi.fn(),
   loadMore: vi.fn(async () => true),
-  openDispatchedTaskTab: vi.fn(async (_sessionId: string) => undefined),
+  openDispatchedTaskTab: vi.fn(async (_sessionId: string, ..._rest: unknown[]) => undefined),
   openBotGlanceTab: vi.fn(async (_options: unknown) => 'bot-glance'),
   openDmThreadTab: vi.fn(async (_state: unknown) => undefined),
   openWorkbenchTab: vi.fn(async () => true),
@@ -399,7 +399,12 @@ describe('AgentBotActivityProcess', () => {
     render(<AgentBotActivityProcess state={tabState} ctx={tabCtx} />);
     fireEvent.click(screen.getByRole('button', { name: 'bots.activity.executionSessions' }));
     fireEvent.click(screen.getByText('Detached execution'));
-    expect(h.openDispatchedTaskTab).toHaveBeenCalledExactlyOnceWith('execution-session');
+    expect(h.openDispatchedTaskTab).toHaveBeenCalledExactlyOnceWith(
+      'execution-session',
+      null,
+      undefined,
+      { hostSessionId: 'lead-1' },
+    );
     expect(h.openBotGlanceTab).not.toHaveBeenCalled();
   });
 

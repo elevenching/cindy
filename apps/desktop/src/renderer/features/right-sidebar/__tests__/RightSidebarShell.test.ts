@@ -95,11 +95,17 @@ import {
 import {
   __resetGlobalTabsForTest,
   addGlobalPluginTab,
-  getActiveGlobalTabId,
   getGlobalTabs,
   requestRevealSessionTab,
+  revealSessionTab,
 } from '../globalTabs';
-import { __resetTabGroupsForTest, getTabGroup, setTabGroup } from '../tabGroups';
+import {
+  __resetTabGroupsForTest,
+  getGroupActiveTabId,
+  getTabGroup,
+  setCurrentRightSidebarSessionId,
+  setTabGroup,
+} from '../tabGroups';
 import { toast } from '@/lib/toast';
 import { writePanelCollapsed } from '@/layout/collapsePrefs';
 import { CHROME_ACTIONS_GEOMETRY } from '@/components/layout/chromeActionsGeometry';
@@ -405,7 +411,7 @@ describe('RightSidebarShell empty state', () => {
       const subagentsId = getBucket('s1').tabs[0]?.id;
       expect(displayed).toHaveBeenLastCalledWith(plugin?.id ?? subagentsId);
       expect(getBucket('s1').activeTabId).toBe(plugin ? null : subagentsId);
-      expect(getActiveGlobalTabId()).toBe(initial === 'selected' ? plugin?.id : null);
+      expect(getGroupActiveTabId('right', 's1')).toBe(initial === 'selected' ? plugin?.id ?? null : null);
       await act(() => openSubagentsTab('s1', { focusRunId: 'child', focusProvider: 'pi' }));
       expect(displayed).toHaveBeenLastCalledWith(getBucket('s1').tabs[0]?.id);
     } finally {
@@ -459,7 +465,7 @@ describe('RightSidebarShell empty state', () => {
 
     tabsIpc.setActive.mockClear();
     fireEvent.click(screen.getByText('rightSidebar.tabs.kinds.pluginView'));
-    expect(getActiveGlobalTabId()).toBe(globalTab.id);
+    expect(getGroupActiveTabId('right', 's1')).toBe(globalTab.id);
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(tabsIpc.setActive).not.toHaveBeenCalled();
 
@@ -476,6 +482,8 @@ describe('RightSidebarShell empty state', () => {
       }),
     );
     await waitFor(() => expect(getBucket('s2').hydrated).toBe(true));
+    expect(getGroupActiveTabId('right', 's2')).toBeNull();
+    expect(getGroupActiveTabId('right', 's1')).toBe(globalTab.id);
     expect(screen.getByTestId('right-sidebar-pinned-tabs').textContent).toContain(
       'rightSidebar.tabs.kinds.pluginView',
     );
@@ -501,7 +509,7 @@ describe('RightSidebarShell empty state', () => {
     await waitFor(() => expect(onAllTabsClosed).toHaveBeenCalledOnce());
   });
 
-  it('appends an unpinned dispatched view after existing tabs and reopens the same execution', async () => {
+  it('appends an unpinned dispatched view per session after existing tabs and reopens the same execution', async () => {
     installedGhostsMock.list = [
       { manifest: { id: 'alpha', name: 'Alpha', panel: { html: 'p.html' } }, enabled: true },
     ];
@@ -520,45 +528,50 @@ describe('RightSidebarShell empty state', () => {
       sessionId: 's1', workdir: '/tmp/repo', remoteHostId: null,
       isMac: true, unifiedTopbar: true, onActiveTabChange: active,
     }));
-    await act(() => openDispatchedTaskTab('execution', 'worker'));
-    const task = getGlobalTabs().at(-1)!;
+    const openPromise = openDispatchedTaskTab('execution', 'worker', undefined, { hostSessionId: 's1' });
+    expect(getGlobalTabs()).toEqual([plugin]);
+    await act(async () => {
+      finishRestore();
+      await openPromise;
+    });
+    const task = getBucket('s1').tabs.at(-1)!;
     const pills = () => [...container.querySelectorAll('[data-tab-pill]')];
     const ids = () => pills().map((pill) => pill.getAttribute('data-tab-pill'));
-    expect(ids()).toEqual([plugin.id, task.id]);
-    await act(async () => finishRestore());
     expect(ids()).toEqual([plugin.id, 'tab-files', task.id]);
     expect(pills()[0].querySelector('[aria-label="rightSidebar.tabs.pinnedAria"]')).not.toBeNull();
     expect(pills().at(-1)?.querySelector('[aria-label="rightSidebar.tabs.pinnedAria"]')).toBeNull();
     expect(active).toHaveBeenLastCalledWith(task.id);
 
-    await act(() => openDispatchedTaskTab('second-execution'));
-    const second = getGlobalTabs().at(-1)!;
-    await act(() => openDispatchedTaskTab('execution', 'worker'));
+    await act(() => openDispatchedTaskTab('second-execution', null, undefined, { hostSessionId: 's1' }));
+    const second = getBucket('s1').tabs.at(-1)!;
+    await act(() => openDispatchedTaskTab('execution', 'worker', undefined, { hostSessionId: 's1' }));
     expect(ids()).toEqual([plugin.id, 'tab-files', task.id, second.id]);
     expect(active).toHaveBeenLastCalledWith(task.id);
 
     fireEvent.click(pills()[2].querySelector('button[aria-label="rightSidebar.tabs.tabCloseAria"]')!);
-    expect(ids()).toEqual([plugin.id, 'tab-files', second.id]);
-    expect(tabsIpc.close).not.toHaveBeenCalled();
-    await act(() => openDispatchedTaskTab('execution', 'worker'));
-    expect(getGlobalTabs().at(-1)).toEqual(task);
-    expect(ids()).toEqual([plugin.id, 'tab-files', second.id, task.id]);
-    expect(active).toHaveBeenLastCalledWith(task.id);
+    await waitFor(() => expect(ids()).toEqual([plugin.id, 'tab-files', second.id]));
+    await waitFor(() => expect(tabsIpc.close).toHaveBeenCalledWith({ id: task.id }));
+    await act(() => openDispatchedTaskTab('execution', 'worker', undefined, { hostSessionId: 's1' }));
+    const reopened = getBucket('s1').tabs.at(-1)!;
+    expect(reopened.state).toEqual(task.state);
+    expect(ids()).toEqual([plugin.id, 'tab-files', second.id, reopened.id]);
+    expect(active).toHaveBeenLastCalledWith(reopened.id);
   });
 
-  it('keeps a restored dispatched view reachable without changing its saved group', async () => {
-    await openDispatchedTaskTab('old-execution');
-    const task = getGlobalTabs()[0];
+  it('keeps a restored session dispatched view reachable in detached sidebar without changing its saved group', async () => {
+    setCurrentRightSidebarSessionId('partner-a');
+    await openDispatchedTaskTab('old-execution', null, undefined, { hostSessionId: 'partner-a' });
+    const task = getBucket('partner-a').tabs[0];
     setTabGroup(task.id, 'left');
     __resetGlobalTabsForTest();
     __resetTabGroupsForTest();
 
     const active = vi.fn();
-    const shellProps = { sessionId: null, workdir: '', remoteHostId: null, isMac: true, onActiveTabChange: active };
+    const shellProps = { sessionId: 'partner-a', workdir: '', remoteHostId: null, isMac: true, onActiveTabChange: active };
     const { container, rerender } = render(createElement(RightSidebarShell, { ...shellProps, groupId: 'left' }));
+    await waitFor(() => expect(getBucket('partner-a').hydrated).toBe(true));
     const pill = () => [...container.querySelectorAll('[data-tab-pill]')]
       .find((element) => element.getAttribute('data-tab-pill') === task.id);
-    await act(() => openDispatchedTaskTab('old-execution'));
     expect(pill()).toBeDefined();
     expect(pill()?.querySelector('[aria-label="rightSidebar.tabs.pinnedAria"]')).toBeNull();
     expect(active).toHaveBeenLastCalledWith(task.id);
@@ -568,11 +581,9 @@ describe('RightSidebarShell empty state', () => {
     expect(active).toHaveBeenLastCalledWith(task.id);
     expect(getTabGroup(task.id)).toBe('left');
 
-    fireEvent.click(pill()!.querySelector('button[aria-label="rightSidebar.tabs.tabCloseAria"]')!);
+    rerender(createElement(RightSidebarShell, { ...shellProps, sessionId: 'partner-b', groupId: 'right', detachedSidebar: true }));
+    await waitFor(() => expect(getBucket('partner-b').hydrated).toBe(true));
     expect(pill()).toBeUndefined();
-    await act(() => openDispatchedTaskTab('old-execution'));
-    expect(pill()).toBeDefined();
-    expect(getTabGroup(task.id)).toBe('left');
   });
 
   it('moves a task tab between groups; each group projects only its own tabs', async () => {
@@ -1905,13 +1916,13 @@ describe('RightSidebarShell empty state', () => {
     }));
     await waitFor(() => expect(getBucket('s1').hydrated).toBe(true));
     fireEvent.click(screen.getByText('rightSidebar.tabs.kinds.pluginView'));
-    expect(getActiveGlobalTabId()).toBe(globalTab.id);
-    act(() => requestRevealSessionTab('s1', 'tab-web'));
-    expect(getActiveGlobalTabId()).toBe(globalTab.id);
+    expect(getGroupActiveTabId('right', 's1')).toBe(globalTab.id);
+    act(() => revealSessionTab('s1', 'tab-web'));
+    expect(getGroupActiveTabId('right', 's1')).toBe(globalTab.id);
     act(() => __setSidebarTabWindowsStateForTest({}));
     await waitFor(() => expect(document.querySelector('[data-sortable-id="tab-web"]')).toBeTruthy());
-    act(() => requestRevealSessionTab('s1', 'tab-web'));
-    expect(getActiveGlobalTabId()).toBeNull();
+    act(() => revealSessionTab('s1', 'tab-web'));
+    expect(getGroupActiveTabId('right', 's1')).toBe('tab-web');
   });
 
   it('selects only hosted tabs when a popped-out window receives a reveal request', async () => {
@@ -2661,5 +2672,131 @@ describe('RightSidebarShell 全局页签跨任务存活', () => {
       Node.prototype.appendChild = realAppendChild;
       browserWebviewPool.releaseAll();
     }
+  });
+});
+
+describe('partner isolation, Buildr preservation, and per-session active tabs', () => {
+  let tabsIpc: RightSidebarTabsIpcStub;
+
+  beforeEach(() => {
+    Object.defineProperty(HTMLElement.prototype, 'scrollTo', {
+      configurable: true,
+      value: vi.fn(),
+    });
+    _resetStore();
+    _resetRsbBrowserBridgeForTests();
+    _resetPopupRouterForTests();
+    _resetNativePopupTabsForTests();
+    tabsIpc = makeRightSidebarTabsIpc();
+    installElectronApi(tabsIpc);
+  });
+
+  afterEach(() => {
+    _resetStore();
+    _resetRsbBrowserBridgeForTests();
+    _resetPopupRouterForTests();
+    _resetNativePopupTabsForTests();
+    __resetSidebarTabWindowsStateForTest();
+    __resetGlobalTabsForTest();
+    __resetTabGroupsForTest();
+    window.localStorage.clear();
+    installedGhostsMock.list = [];
+    delete (window as unknown as { electronAPI?: unknown }).electronAPI;
+  });
+
+  it('isolates dispatched-task tabs and Buildr per partner while preserving independent active selection for ordinary global plugins across partner switches', async () => {
+    installedGhostsMock.list = [
+      { manifest: { id: 'alpha', name: 'Alpha', panel: { html: 'p.html' } }, enabled: true },
+      {
+        enabled: true,
+        approval: { state: 'approved', revision: 'r1' },
+        manifest: {
+          id: 'buildr-workspace',
+          name: 'Buildr',
+          sessionContext: true,
+          preview: { hosts: ['127.0.0.1'] },
+          node: { entry: 'worker.cjs' },
+          mainView: { html: 'page.html', workspaceWeb: 'http://127.0.0.1:4458' },
+        },
+      },
+    ];
+    const globalPlugin = addGlobalPluginTab('alpha')!;
+
+    tabsIpc.list.mockImplementation(async ({ sessionId }: { sessionId: string }) => {
+      if (sessionId === 'partner-work') {
+        return {
+          tabs: [
+            { id: 'buildr-work', kind: 'plugin-view', state: { instanceId: 'buildr-workspace', view: 'main' } },
+            { id: 'work-disp-1', kind: 'dispatched-task', state: { sessionId: 'exec-work-1', deviceId: null } },
+            { id: 'work-disp-2', kind: 'dispatched-task', state: { sessionId: 'exec-work-2', deviceId: null } },
+          ],
+          activeTabId: 'work-disp-1',
+        };
+      }
+      if (sessionId === 'partner-cindy') {
+        return {
+          tabs: [
+            { id: 'cindy-files', kind: 'file-browser', state: null },
+            { id: 'cindy-disp-1', kind: 'dispatched-task', state: { sessionId: 'exec-cindy-1', deviceId: null } },
+          ],
+          activeTabId: 'cindy-files',
+        };
+      }
+      return { tabs: [], activeTabId: null };
+    });
+
+    const active = vi.fn();
+    const { container, rerender } = render(
+      createElement(RightSidebarShell, {
+        sessionId: 'partner-work',
+        workdir: '/tmp/work',
+        remoteHostId: null,
+        deviceLinkDeviceId: null,
+        isMac: true,
+        unifiedTopbar: true,
+        onActiveTabChange: active,
+      }),
+    );
+
+    await waitFor(() => expect(getBucket('partner-work').hydrated).toBe(true));
+    const pillIds = () =>
+      [...container.querySelectorAll('[data-tab-pill]')].map((el) =>
+        el.getAttribute('data-tab-pill'),
+      );
+    expect(pillIds()).toEqual([globalPlugin.id, 'buildr-work', 'work-disp-1', 'work-disp-2']);
+    expect(active).toHaveBeenLastCalledWith('work-disp-1');
+
+    fireEvent.click(container.querySelector(`[data-tab-pill="${globalPlugin.id}"] button`)!);
+    expect(active).toHaveBeenLastCalledWith(globalPlugin.id);
+
+    rerender(
+      createElement(RightSidebarShell, {
+        sessionId: 'partner-cindy',
+        workdir: '/tmp/cindy',
+        remoteHostId: null,
+        deviceLinkDeviceId: null,
+        isMac: true,
+        unifiedTopbar: true,
+        onActiveTabChange: active,
+      }),
+    );
+    await waitFor(() => expect(getBucket('partner-cindy').hydrated).toBe(true));
+    expect(pillIds()).toEqual([globalPlugin.id, 'cindy-files', 'cindy-disp-1']);
+    expect(active).toHaveBeenLastCalledWith('cindy-files');
+    expect(getGlobalTabs().map((tab) => tab.id)).toEqual([globalPlugin.id]);
+
+    rerender(
+      createElement(RightSidebarShell, {
+        sessionId: 'partner-work',
+        workdir: '/tmp/work',
+        remoteHostId: null,
+        deviceLinkDeviceId: null,
+        isMac: true,
+        unifiedTopbar: true,
+        onActiveTabChange: active,
+      }),
+    );
+    await waitFor(() => expect(pillIds()).toEqual([globalPlugin.id, 'buildr-work', 'work-disp-1', 'work-disp-2']));
+    expect(active).toHaveBeenLastCalledWith(globalPlugin.id);
   });
 });

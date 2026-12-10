@@ -1,8 +1,6 @@
-import { getActiveGlobalTabId, requestRevealSessionTab, setActiveGlobalTabId } from '../globalTabs';
+import { requestRevealSessionTab, revealSessionTab } from '../globalTabs';
 import { addTab, ensureHydrated, getBucket, patchTabState, setActiveTab } from '../store';
 import type { PluginTaskTabState } from '../plugins/plugin-task';
-import { getTabGroup, setGroupActiveTabId } from '../tabGroups';
-import { isTabPoppedOut } from '@/lib/sidebarTabWindowState';
 import { isDataOwnerPushStampCurrent } from '@/contexts/dataOwnerGeneration';
 import type { PluginViewUsageActivation } from '../../../../shared/pluginUsage';
 import { routeSidebarCommand } from './detachedSidebarRouting';
@@ -64,15 +62,11 @@ export async function openPluginTaskTab(
         .id;
     }
     if (tabId) {
-      if (userInitiated && !isTabPoppedOut(tabId)) {
-        const groupId = getTabGroup(tabId);
-        setGroupActiveTabId(groupId, hostSessionId, tabId);
-        const globalTabId = getActiveGlobalTabId();
-        if (globalTabId && getTabGroup(globalTabId) === groupId && !isTabPoppedOut(globalTabId)) {
-          setActiveGlobalTabId(null);
-        }
+      if (userInitiated) {
+        revealSessionTab(hostSessionId, tabId);
+      } else {
+        requestRevealSessionTab(hostSessionId, tabId);
       }
-      requestRevealSessionTab(hostSessionId, tabId);
       if (usageActivation?.kind === 'task-view' && usageActivation.instanceId === instanceId &&
           isDataOwnerPushStampCurrent(usageActivation.owner) && getBucket(hostSessionId).tabs.some(tab => tab.id === tabId)) {
         void window.electronAPI?.ghosts?.recordViewActivation?.(usageActivation).catch(() => undefined);

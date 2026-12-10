@@ -507,7 +507,11 @@ function Activity({ bot, onClose, activityProjectIds }: {
     onClose();
     try {
       if (isBotDispatchedTask(task, creators) && await openDispatchedTaskIfKnown({
-        task, sessionId: task.id, deviceId: task.deviceLinkDeviceId, confirmed: true,
+        task,
+        sessionId: task.id,
+        deviceId: task.deviceLinkDeviceId,
+        confirmed: true,
+        fallbackHostSessionId: bot.sessionId ?? undefined,
       }, navigate, current)) return;
       if (task.deviceLinkDeviceId) remoteProjectsStore.pinSessionOrigin(task.deviceLinkDeviceId, task.id);
       const route = await resolveSessionRoute(task.id);

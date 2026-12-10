@@ -11,7 +11,7 @@ import { closeNativePopupForTab } from './lib/nativePopupTabs';
 import { isTabHostedHere } from './lib/tabHosting';
 import { isSidebarTabWindow } from '@/lib/sidebarTabWindow';
 import { isTabPoppedOut } from '@/lib/sidebarTabWindowState';
-import { clearTabGroup, setTabGroup, type TabGroupId } from './tabGroups';
+import { clearGroupActiveTabId, clearTabGroup, setTabGroup, type TabGroupId } from './tabGroups';
 import type { TabKindId, TabState } from './types';
 import type { RsbWindowTabSnapshot } from '../../../shared/rightSidebarWindow';
 import type { SidebarTabReturnSnapshot } from '../../../shared/sidebarTabWindow';
@@ -443,7 +443,21 @@ export function getSingleTabSnapshot(
 
 export function importReturnedTabState(snapshot: SidebarTabReturnSnapshot): void {
   const bucket = cache.get(snapshot.sessionId);
+  const restored: TabState = {
+    id: snapshot.tab.id,
+    kind: snapshot.tab.kind as TabKindId,
+    state: snapshot.tab.state,
+  };
   if (!bucket?.hydrated) {
+    if (memoryOnlySessions.has(snapshot.sessionId) || Boolean(getSessionDeviceId(snapshot.sessionId))) {
+      memoryOnlySessions.add(snapshot.sessionId);
+      setBucket(snapshot.sessionId, {
+        hydrated: true,
+        tabs: [restored],
+        activeTabId: restored.id,
+      });
+      return;
+    }
     log.warn('returned tab state dropped: session bucket not hydrated here', {
       sessionId: snapshot.sessionId,
       tabId: snapshot.tab.id,
@@ -451,11 +465,6 @@ export function importReturnedTabState(snapshot: SidebarTabReturnSnapshot): void
     return;
   }
   const idx = bucket.tabs.findIndex((t) => t.id === snapshot.tab.id);
-  const restored: TabState = {
-    id: snapshot.tab.id,
-    kind: snapshot.tab.kind as TabKindId,
-    state: snapshot.tab.state,
-  };
   if (idx < 0) {
     setBucket(snapshot.sessionId, { tabs: [...bucket.tabs, restored] });
     return;
@@ -831,6 +840,7 @@ function forgetClosedTab(sessionId: string, tabId: string, kind: TabKindId): voi
   patchRevisions.delete(key);
   persistedStateBaselines.delete(key);
   clearTabGroup(tabId);
+  clearGroupActiveTabId(tabId);
   if (kind === 'web-browser' || kind === 'file-browser') browserWebviewPool.release(tabId);
   unmarkPopupSpawnedTab(tabId);
   closeNativePopupForTab(tabId);

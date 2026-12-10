@@ -1,3 +1,4 @@
+import { revealSessionTab } from '../../globalTabs';
 import {
   addTab,
   closeTab,
@@ -110,13 +111,17 @@ async function ensureOrcaWorkersTabLocal(
     if (opts.focusWorkerSessionId !== undefined || opts.searchJump !== undefined) {
       await patchTabState(leadSessionId, existing.id, (state) => withWorkerOpenIntent(state, opts));
     }
-    if (opts.focusTab && bucket.activeTabId !== existing.id) {
-      await setActiveTab(leadSessionId, existing.id);
+    if (opts.focusTab) {
+      if (bucket.activeTabId !== existing.id) {
+        await setActiveTab(leadSessionId, existing.id);
+      }
+      revealSessionTab(leadSessionId, existing.id);
     }
     return;
   }
 
-  await addTab(leadSessionId, 'orca-workers', withWorkerOpenIntent({}, opts));
+  const created = await addTab(leadSessionId, 'orca-workers', withWorkerOpenIntent({}, opts));
+  if (opts.focusTab && created?.id) revealSessionTab(leadSessionId, created.id);
 }
 
 export async function ensureOrcaWorkersTab(

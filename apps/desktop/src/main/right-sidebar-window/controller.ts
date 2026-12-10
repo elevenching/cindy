@@ -76,7 +76,8 @@ const ADOPT_RESOLVE_SLOW_RETRY_MS = 2_000;
 const MAX_DEFERRED_COMMANDS_PER_SESSION = 32;
 
 function commandHostSessionId(cmd: RsbWindowCommand): string {
-  if (cmd.type === 'open-plugin-view' || cmd.type === 'open-dispatched-task') return '';
+  if (cmd.type === 'open-plugin-view') return '';
+  if (cmd.type === 'open-dispatched-task') return cmd.hostSessionId;
   return cmd.type === 'open-turn-review' ? (cmd.hostSessionId ?? cmd.sessionId) : cmd.sessionId;
 }
 
@@ -375,7 +376,7 @@ export class RsbWindowController {
       : request.command;
     const userInitiated = request.userInitiated !== false;
     if (!this.deps.settings.read().detached) return 'attached';
-    if (command.type === 'open-plugin-view' || command.type === 'open-dispatched-task') {
+    if (command.type === 'open-plugin-view') {
       if (allowOpen) await this.ensureOpenForAutomation({ userInitiated });
       if (isCurrent && !isCurrent()) return 'stale-context';
       if (!this.deps.settings.read().detached) return 'attached';
@@ -386,6 +387,7 @@ export class RsbWindowController {
     }
     const hostSessionId = commandHostSessionId(command);
     if (!allowOpen) {
+      if (isCurrent && !isCurrent()) return 'stale-context';
       const windowReady =
         this.winRef &&
         !this.winRef.isDestroyed() &&
@@ -400,6 +402,7 @@ export class RsbWindowController {
     }
     const adopted = this.adoptHostSession(hostSessionId);
     if (adopted) await adopted;
+    if (isCurrent && !isCurrent()) return 'stale-context';
     if (!this.stillOwnsHost(hostSessionId)) {
       this.enqueueDeferredCommand(command);
       return 'queued';
@@ -436,6 +439,7 @@ export class RsbWindowController {
         throw err;
       }
       if (holdPin && this.pinnedSessionId === hostSessionId) this.clearPinnedSession();
+      if (isCurrent && !isCurrent()) return 'stale-context';
     }
 
     if (!this.deps.settings.read().detached) return 'attached';

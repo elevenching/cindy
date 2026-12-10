@@ -94,10 +94,10 @@ import '../plugins';
 import { _resetStore, getBucket } from '../store';
 import {
   __resetGlobalTabsForTest,
+  activateGlobalTab,
   addGlobalPluginTab,
-  getActiveGlobalTabId,
-  setActiveGlobalTabId,
 } from '../globalTabs';
+import { __resetTabGroupsForTest, getGroupActiveTabId } from '../tabGroups';
 import { onRequestRightSidebarVisibility } from '../lib/sidebarCommands';
 import {
   openDmThreadTab,
@@ -129,6 +129,7 @@ let offVisibility: (() => void) | null = null;
 beforeEach(() => {
   _resetStore();
   __resetGlobalTabsForTest();
+  __resetTabGroupsForTest();
   __resetTabHostingForTest();
   dataOwnerTesting.reset();
   mocks.poppedOutIds.clear();
@@ -486,19 +487,21 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
 
   it('clears active global tab when opening a topic tab so the topic tab becomes visible immediately', async () => {
     const globalTab = addGlobalPluginTab('demo')!;
-    setActiveGlobalTabId(globalTab.id);
-    expect(getActiveGlobalTabId()).toBe(globalTab.id);
+    const groupSessionId = botGroupSidebarSessionId('g-focus');
+    activateGlobalTab(globalTab.id, groupSessionId);
+    expect(getGroupActiveTabId('right', groupSessionId)).toBe(globalTab.id);
 
-    await openGroupThreadTab({ groupId: 'g-focus', rootId: 'root-focus', title: 'Focus topic' });
-    expect(getActiveGlobalTabId()).toBeNull();
+    const groupTabId = await openGroupThreadTab({ groupId: 'g-focus', rootId: 'root-focus', title: 'Focus topic' });
+    expect(getGroupActiveTabId('right', groupSessionId)).toBe(groupTabId);
 
-    setActiveGlobalTabId(globalTab.id);
-    await openDmThreadTab({
+    activateGlobalTab(globalTab.id, 'dm-focus');
+    expect(getGroupActiveTabId('right', 'dm-focus')).toBe(globalTab.id);
+    const dmTabId = await openDmThreadTab({
       botId: 'bot-focus',
       rootSessionId: 'dm-focus',
       rootClientId: 'client-1',
     });
-    expect(getActiveGlobalTabId()).toBeNull();
+    expect(getGroupActiveTabId('right', 'dm-focus')).toBe(dmTabId);
   });
 
   it('reloads GroupThreadTabBody when dataOwnerGeneration advances during pop-out window auth bootstrap and supplies a Router for useNavigate()', async () => {
@@ -616,10 +619,10 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
     expect(getBucket(sid).activeTabId).toBe(listId);
 
     const globalTab = addGlobalPluginTab('demo')!;
-    setActiveGlobalTabId(globalTab.id);
+    activateGlobalTab(globalTab.id, sid);
     await toggleGroupThreadListTab(groupId, false);
     expect(getBucket(sid).tabs.some((tab) => tab.id === listId)).toBe(true);
-    expect(getActiveGlobalTabId()).toBeNull();
+    expect(getGroupActiveTabId('right', sid)).toBe(listId);
 
     mocks.inSidebarTabWindow = true;
     const adoptedId = await openGroupThreadTab({ groupId, rootId: 'root-main' });

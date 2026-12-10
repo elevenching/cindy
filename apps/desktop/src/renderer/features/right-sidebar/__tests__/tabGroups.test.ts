@@ -5,10 +5,12 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import {
   __resetTabGroupsForTest,
+  clearGroupActiveTabId,
   clearTabGroup,
   getGroupActiveTabId,
   getTabGroup,
   getTabGroupAssignments,
+  prepareTabGroupReset,
   sanitizeTabGroupAssignments,
   setGroupActiveTabId,
   setTabGroup,
@@ -16,6 +18,7 @@ import {
 } from '../tabGroups';
 
 const KEY = 'xdt:sidebarTabGroups:v1:owner-a';
+const ACTIVE_KEY = 'xdt:sidebarGroupActive:v1:owner-a';
 
 beforeEach(() => {
   window.localStorage.clear();
@@ -74,5 +77,48 @@ describe('tabGroups', () => {
       sanitizeTabGroupAssignments({ a: 'left', b: 'right', c: 'nowhere', '': 'top', d: 3 }),
     ).toEqual({ a: 'left' });
     expect(sanitizeTabGroupAssignments(['left'])).toEqual({});
+  });
+
+  it('persists groupActive per data owner, syncs across storage events, evicts LRU beyond 200, and clears by tabId', () => {
+    setGroupActiveTabId('right', 'partner-a', 'g_plugin');
+    expect(getGroupActiveTabId('right', 'partner-a')).toBe('g_plugin');
+    expect(getGroupActiveTabId('right', 'partner-b')).toBeNull();
+    expect(JSON.parse(window.localStorage.getItem(ACTIVE_KEY)!)).toEqual({
+      'right|partner-a': 'g_plugin',
+    });
+
+    setDataOwnerGeneration('owner-b', 1);
+    expect(getGroupActiveTabId('right', 'partner-a')).toBeNull();
+    setDataOwnerGeneration('owner-a', 1);
+    expect(getGroupActiveTabId('right', 'partner-a')).toBe('g_plugin');
+
+    window.localStorage.setItem(ACTIVE_KEY, JSON.stringify({ 'right|partner-a': 'tab-2', 'bad|s': 'x' }));
+    window.dispatchEvent(new StorageEvent('storage', { key: ACTIVE_KEY }));
+    expect(getGroupActiveTabId('right', 'partner-a')).toBe('tab-2');
+    expect(getGroupActiveTabId('bad' as never, 's')).toBeNull();
+
+    clearGroupActiveTabId('tab-2');
+    expect(getGroupActiveTabId('right', 'partner-a')).toBeNull();
+    expect(window.localStorage.getItem(ACTIVE_KEY)).toBeNull();
+
+    for (let i = 0; i < 205; i++) {
+      setGroupActiveTabId('right', `s-${i}`, `tab-${i}`);
+    }
+    expect(getGroupActiveTabId('right', 's-0')).toBeNull();
+    expect(getGroupActiveTabId('right', 's-204')).toBe('tab-204');
+
+    setTabGroup('tab-x', 'left');
+    const reset = prepareTabGroupReset();
+    expect(reset?.finish(true)).toBe(true);
+    expect(getGroupActiveTabId('right', 's-204')).toBeNull();
+    expect(getTabGroup('tab-x')).toBe('right');
+  });
+
+  it('keeps persisted tab group assignments across __resetTabGroupsForTest while clearing active memory', () => {
+    setTabGroup('persisted-tab', 'left');
+    setGroupActiveTabId('right', 's1', 'active-tab');
+    __resetTabGroupsForTest();
+    expect(getTabGroup('persisted-tab')).toBe('left');
+    expect(getGroupActiveTabId('right', 's1')).toBeNull();
   });
 });

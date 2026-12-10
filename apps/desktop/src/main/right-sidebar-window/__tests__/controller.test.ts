@@ -177,11 +177,16 @@ it('routes a global plugin view to the detached host without changing its task',
   expect(h.controller.getContext()?.sessionId).toBe('s1');
 });
 
-it.each([true, false])('delivers the dispatch without adopting its task only if the original account is current: %s', async valid => {
-  const h = makeHarness({ detached: true });
+it.each([true, false])('routes and queues open-dispatched-task under hostSessionId only when owner stamp stays current: %s', async valid => {
+  const h = makeHarness({ detached: true }, { resolveHostContext: () => null });
   h.controller.setContext(ctx);
-  const command = { type: 'open-dispatched-task' as const, sessionId: 'execution', deviceId: 'different-device',
-    ownerStamp: { dataOwnerId: 'owner', ownerGeneration: 1 } };
+  const command = {
+    type: 'open-dispatched-task' as const,
+    hostSessionId: 's1',
+    sessionId: 'execution',
+    deviceId: 'different-device',
+    ownerStamp: { dataOwnerId: 'owner', ownerGeneration: 1 },
+  };
   let current = true;
   const pending = h.controller.routeCommand({ command, allowOpen: true }, () => current);
   current = valid;
@@ -189,6 +194,23 @@ it.each([true, false])('delivers the dispatch without adopting its task only if 
   await expect(pending).resolves.toBe(valid ? 'routed' : 'stale-context');
   expect(h.sends.filter(entry => entry.channel === 'cmd-channel')).toEqual(valid ? [{ channel: 'cmd-channel', payload: command }] : []);
   expect(h.controller.getContext()?.sessionId).toBe('s1');
+
+  if (valid) {
+    h.sends.length = 0;
+    const otherPartnerCtx = { ...ctx, sessionId: 'partner-b' };
+    const crossPartnerCommand = {
+      type: 'open-dispatched-task' as const,
+      hostSessionId: 'partner-a',
+      sessionId: 'execution-a',
+      deviceId: null,
+      ownerStamp: { dataOwnerId: 'owner', ownerGeneration: 1 },
+    };
+    h.controller.setContext(otherPartnerCtx);
+    await expect(h.controller.routeCommand({ command: crossPartnerCommand, allowOpen: true }, () => true)).resolves.toBe('queued');
+    expect(h.sends.filter(entry => entry.channel === 'cmd-channel')).toEqual([]);
+    h.controller.setContext({ ...ctx, sessionId: 'partner-a' });
+    expect(h.sends.filter(entry => entry.channel === 'cmd-channel')).toEqual([{ channel: 'cmd-channel', payload: crossPartnerCommand }]);
+  }
 });
 
 beforeEach(() => { vi.useFakeTimers(); });

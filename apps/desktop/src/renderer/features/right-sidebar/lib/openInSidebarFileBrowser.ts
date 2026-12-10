@@ -1,3 +1,4 @@
+import { revealSessionTab } from '../globalTabs';
 import { addTab, ensureHydrated, getBucket, patchTabState, setActiveTab } from '../store';
 import { requestRightSidebarVisibility } from './sidebarCommands';
 import { routeSidebarCommand } from './detachedSidebarRouting';
@@ -20,6 +21,7 @@ export async function openDirInSidebarFileBrowser(
   await ensureHydrated(sessionId);
   const bucket = getBucket(sessionId);
   const existing = bucket.tabs.find((t) => t.kind === 'file-browser');
+  let tabId = existing?.id;
   if (existing) {
     if (bucket.activeTabId !== existing.id) {
       await setActiveTab(sessionId, existing.id);
@@ -31,12 +33,14 @@ export async function openDirInSidebarFileBrowser(
       return { ...base, revealDirPath: relDirPath, revealDirNonce: nonce + 1 };
     });
   } else {
-    await addTab(sessionId, 'file-browser', {
+    const created = await addTab(sessionId, 'file-browser', {
       selectedFilePath: null,
       revealDirPath: relDirPath,
       revealDirNonce: 1,
     });
+    tabId = created?.id;
   }
+  if (tabId) revealSessionTab(sessionId, tabId);
   requestRightSidebarVisibility('open', { sessionId });
 }
 
@@ -58,6 +62,7 @@ export async function openFileInSidebarFileBrowser(
   await ensureHydrated(sessionId);
   const bucket = getBucket(sessionId);
   const existing = bucket.tabs.find((t) => t.kind === 'file-browser');
+  let tabId = existing?.id;
   if (existing) {
     if (bucket.activeTabId !== existing.id) {
       await setActiveTab(sessionId, existing.id);
@@ -73,12 +78,14 @@ export async function openFileInSidebarFileBrowser(
       };
     });
   } else {
-    await addTab(sessionId, 'file-browser', {
+    const created = await addTab(sessionId, 'file-browser', {
       selectedFilePath: relFilePath,
       revealFilePath: relFilePath,
       revealFileNonce: 1,
     });
+    tabId = created?.id;
   }
+  if (tabId) revealSessionTab(sessionId, tabId);
   requestRightSidebarVisibility('open', { sessionId });
 }
 
@@ -100,6 +107,7 @@ export async function openExternalFileInSidebarFileBrowser(
   await ensureHydrated(sessionId);
   const bucket = getBucket(sessionId);
   const existing = bucket.tabs.find((t) => t.kind === 'file-browser');
+  let tabId = existing?.id;
   if (existing) {
     if (bucket.activeTabId !== existing.id) {
       await setActiveTab(sessionId, existing.id);
@@ -115,11 +123,13 @@ export async function openExternalFileInSidebarFileBrowser(
       };
     });
   } else {
-    await addTab(sessionId, 'file-browser', {
+    const created = await addTab(sessionId, 'file-browser', {
       selectedFilePath: null,
       externalFilePath: absFilePath,
       externalFileNonce: 1,
     });
+    tabId = created?.id;
   }
+  if (tabId) revealSessionTab(sessionId, tabId);
   requestRightSidebarVisibility('open', { sessionId });
 }

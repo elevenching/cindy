@@ -140,7 +140,7 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
           onClick={() => {
             if (!project.sessionId) return;
             const operation = isSidebarWindow() || rightSidebarHost?.isDetached?.()
-              ? openDispatchedTaskTab(project.sessionId)
+              ? openDispatchedTaskTab(project.sessionId, null, undefined, { hostSessionId: state.rootSessionId })
               : openBotGlanceTab({ sessionId: state.rootSessionId, bot, selectedTaskId: project.sessionId });
             void operation.catch(() => toast.error(t('bots.dmThread.openFailed')));
           }}

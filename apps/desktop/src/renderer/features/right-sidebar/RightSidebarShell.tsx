@@ -56,11 +56,10 @@ import {
 } from '@/lib/sidebarTabWindowState';
 import { getHostedTabIds } from './lib/tabHosting';
 import {
+  activateGlobalTab,
   isGlobalTabId,
   removeGlobalTab,
-  setActiveGlobalTabId,
   subscribeRevealSessionTab,
-  useActiveGlobalTabId,
   useGlobalTabs,
 } from './globalTabs';
 import {
@@ -185,7 +184,6 @@ export const RightSidebarShell = memo(function RightSidebarShell({
   const getBucketSnapshot = useCallback(() => getBucket(sessionId), [sessionId]);
   const bucket = useSyncExternalStore(subscribeBucket, getBucketSnapshot);
   const globalTabs = useGlobalTabs();
-  const activeGlobalTabId = useActiveGlobalTabId();
   const groupAssignments = useTabGroupAssignments();
   const groupActiveVersion = useSyncExternalStore(
     subscribeGroupActive,
@@ -248,23 +246,15 @@ export const RightSidebarShell = memo(function RightSidebarShell({
     [groupAssignments, groupId, soloMode],
   );
   const globalTabsInGroup = useMemo(
-    () => availableGlobalTabs.filter(
-      (tab) => inGroup(tab.id) || (detachedSidebar && tab.kind === 'dispatched-task'),
-    ),
-    [availableGlobalTabs, detachedSidebar, inGroup],
+    () => availableGlobalTabs.filter((tab) => inGroup(tab.id)),
+    [availableGlobalTabs, inGroup],
   );
-  const { pinnedTabs, dispatchedTabs } = useMemo(() => {
-    const pinnedTabs: TabState[] = [];
-    const dispatchedTabs: TabState[] = [];
-    for (const tab of globalTabsInGroup) {
-      if (tab.kind === 'dispatched-task') dispatchedTabs.push(tab);
-      else pinnedTabs.push(tab);
-    }
-    return { pinnedTabs, dispatchedTabs };
-  }, [globalTabsInGroup]);
   const sessionTabs = useMemo(
-    () => projectedTabs.tabs.filter((tab) => inGroup(tab.id)),
-    [inGroup, projectedTabs.tabs],
+    () =>
+      projectedTabs.tabs.filter(
+        (tab) => inGroup(tab.id) || (detachedSidebar && tab.kind === 'dispatched-task'),
+      ),
+    [detachedSidebar, inGroup, projectedTabs.tabs],
   );
   const firstTaskTab = projectedTabs.tabs[0];
   const passiveGroup = bucket.activeTabId === null && firstTaskTab?.kind === 'subagents'
@@ -274,8 +264,8 @@ export const RightSidebarShell = memo(function RightSidebarShell({
     availableGlobalTabs.some((tab) => tabGroupOf(groupAssignments, tab.id) === passiveGroup);
   const sessionActiveTabId = keepGlobalPage ? null : projectedTabs.activeTabId;
   const tabs = useMemo(
-    () => [...pinnedTabs, ...sessionTabs, ...dispatchedTabs],
-    [pinnedTabs, sessionTabs, dispatchedTabs],
+    () => [...globalTabsInGroup, ...sessionTabs],
+    [globalTabsInGroup, sessionTabs],
   );
   const groupRememberedActiveId = groupActiveVersion;
   const defaultTab = keepGlobalPage && passiveGroup === groupId
@@ -286,11 +276,11 @@ export const RightSidebarShell = memo(function RightSidebarShell({
     ? hostedActiveTabId && tabs.some((tab) => tab.id === hostedActiveTabId)
       ? hostedActiveTabId
       : (tabs.at(-1)?.id ?? null)
-    : activeGlobalTabId && globalTabsInGroup.some((tab) => tab.id === activeGlobalTabId)
-      ? activeGlobalTabId
+    : groupRememberedActiveId && globalTabsInGroup.some((tab) => tab.id === groupRememberedActiveId)
+      ? groupRememberedActiveId
       : sessionActiveTabId && sessionTabs.some((tab) => tab.id === sessionActiveTabId)
         ? sessionActiveTabId
-        : groupRememberedActiveId && tabs.some((tab) => tab.id === groupRememberedActiveId)
+        : groupRememberedActiveId && sessionTabs.some((tab) => tab.id === groupRememberedActiveId)
           ? groupRememberedActiveId
           : (defaultTab?.id ?? null);
 
@@ -484,22 +474,29 @@ export const RightSidebarShell = memo(function RightSidebarShell({
               onTabCreated?.(tabId);
             },
           }
-        : isPrimaryGroup
-          ? undefined
-          : { groupId };
+        : {
+            ...(isPrimaryGroup ? {} : { groupId }),
+            onOptimisticAdd: (tabId: string) => {
+              setGroupActiveTabId(groupId, sessionId, tabId);
+            },
+          };
       const action = isSingleton
         ? addOrFocusSingletonTab(sessionId, kind, initialState, addOpts)
         : addTab(sessionId, kind, initialState, addOpts);
-      void action.catch((err) => {
-        toast.error(
-          t(
-            mapIpcErrorToI18nKey(err, {
-              fallback: 'rightSidebar.tabs.addFailed',
-            }),
-          ),
-        );
-        log.error('handleAdd failed', { sessionId, kind, err });
-      });
+      void action
+        .then((tab) => {
+          if (!soloMode && tab?.id) setGroupActiveTabId(groupId, sessionId, tab.id);
+        })
+        .catch((err) => {
+          toast.error(
+            t(
+              mapIpcErrorToI18nKey(err, {
+                fallback: 'rightSidebar.tabs.addFailed',
+              }),
+            ),
+          );
+          log.error('handleAdd failed', { sessionId, kind, err });
+        });
     },
     [groupId, isPrimaryGroup, onTabCreated, sessionId, soloMode, subagentsEnabled, t, tabs],
   );
@@ -561,45 +558,32 @@ export const RightSidebarShell = memo(function RightSidebarShell({
         noteActivation();
         return;
       }
-      setGroupActiveTabId(groupId, sessionId, tabId);
       if (isGlobalTabId(tabId)) {
-        setActiveGlobalTabId(tabId);
+        activateGlobalTab(tabId, sessionId, groupId);
         noteActivation();
         return;
       }
-      const activeGlobal = activeGlobalTabId;
-      if (activeGlobal && globalTabsInGroup.some((tab) => tab.id === activeGlobal)) {
-        setActiveGlobalTabId(null);
-      }
+      setGroupActiveTabId(groupId, sessionId, tabId);
       if (!sessionId) return;
       void setActiveTab(sessionId, tabId).then(noteActivation).catch((err) => {
         log.error('handleActivate failed', { sessionId, tabId, err });
       });
     },
-    [activeGlobalTabId, activeTabId, deviceLinkDeviceId, globalTabsInGroup, groupId, installedGhosts, remoteHostId, sessionId, soloMode, tabs],
+    [activeTabId, deviceLinkDeviceId, groupId, installedGhosts, remoteHostId, sessionId, soloMode, tabs],
   );
 
-  const revealContextRef = useRef({ activeGlobalTabId, inGroup, globalTabsInGroup, hostedTabIds });
-  revealContextRef.current = { activeGlobalTabId, inGroup, globalTabsInGroup, hostedTabIds };
+  const revealContextRef = useRef({ hostedTabIds });
+  revealContextRef.current = { hostedTabIds };
   useEffect(() => {
-    if (!sessionId) return undefined;
+    if (!soloMode || !sessionId) return undefined;
     return subscribeRevealSessionTab((targetSessionId, tabId) => {
       if (targetSessionId !== sessionId) return;
       const context = revealContextRef.current;
-      if (soloMode) {
-        if (context.hostedTabIds?.has(tabId) || getHostedTabIds().has(tabId)) {
-          setHostedActiveTabId(tabId);
-        }
-        return;
-      }
-      if (!context.inGroup(tabId) || isTabPoppedOut(tabId)) return;
-      setGroupActiveTabId(groupId, sessionId, tabId);
-      const activeGlobal = context.activeGlobalTabId;
-      if (activeGlobal && context.globalTabsInGroup.some((tab) => tab.id === activeGlobal)) {
-        setActiveGlobalTabId(null);
+      if (context.hostedTabIds?.has(tabId) || getHostedTabIds().has(tabId)) {
+        setHostedActiveTabId(tabId);
       }
     });
-  }, [groupId, sessionId, soloMode]);
+  }, [sessionId, soloMode]);
 
   const popoutWindows = useMemo<PopoutWindowOption[] | undefined>(() => {
     if (soloMode || !onDetachTab) return undefined;
@@ -797,8 +781,7 @@ export const RightSidebarShell = memo(function RightSidebarShell({
           )}
           <TabStrip
             tabs={sessionTabs}
-            pinnedTabs={pinnedTabs}
-            trailingGlobalTabs={dispatchedTabs}
+            pinnedTabs={globalTabsInGroup}
             activeTabId={activeTabId}
             sessionId={sessionId}
             onActivate={handleActivate}
@@ -853,8 +836,7 @@ export const RightSidebarShell = memo(function RightSidebarShell({
       ) : (
         <TabBar
           tabs={sessionTabs}
-          pinnedTabs={pinnedTabs}
-          trailingGlobalTabs={dispatchedTabs}
+          pinnedTabs={globalTabsInGroup}
           activeTabId={activeTabId}
           sessionId={sessionId}
           onActivate={handleActivate}

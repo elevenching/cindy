@@ -1,3 +1,4 @@
+import { revealSessionTab } from '../globalTabs';
 import { addOrFocusSingletonTab, ensureHydrated, patchTabState } from '../store';
 import { routeSidebarCommand } from './detachedSidebarRouting';
 import { requestRightSidebarVisibility } from './sidebarCommands';
@@ -27,8 +28,9 @@ export async function openTurnReview(
   };
   const routeResult = await routeSidebarCommand(command);
   if (routeResult !== 'attached') {
-    if (routeResult === 'routed')
+    if (routeResult === 'routed') {
       requestRightSidebarVisibility('open', { sessionId: hostSessionId });
+    }
     return;
   }
 
@@ -54,5 +56,6 @@ export async function openTurnReview(
       },
     };
   });
+  if (tab?.id) revealSessionTab(hostSessionId, tab.id);
   requestRightSidebarVisibility('open', { sessionId: hostSessionId });
 }

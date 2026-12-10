@@ -114,7 +114,10 @@ export function BotAutomationsSettings({ bot, beforeLeave, allowSessionOpen }: {
         navigate(botRouteForOwnedSession([bot], sessionId)?.route ?? `/cc-agent/${encodeURIComponent(sessionId)}`);
         return;
       }
-      await openDispatchedTaskTab(sessionId, null, isCurrent);
+      await openDispatchedTaskTab(sessionId, null, isCurrent, {
+        hostSessionId: canonical?.id,
+        skipAutoNavigate: Boolean(botRoute),
+      });
       if (isCurrent() && botRoute) navigate(botRoute);
     } catch {
       if (isCurrent()) toast.error(tr('scheduler.runs.sessionUnavailable'));

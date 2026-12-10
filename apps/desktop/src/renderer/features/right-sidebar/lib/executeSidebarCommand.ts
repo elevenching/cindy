@@ -5,7 +5,9 @@ import { openPluginUiView } from './openPluginUiView';
 import { openMailPreview, openMailCard } from './mailPreview';
 
 import type { RsbWindowCommand, RsbWindowContext } from '../../../../shared/rightSidebarWindow';
+import { isGlobalTabId, revealSessionTab } from '../globalTabs';
 import { addOrFocusSingletonTab, closeTab, ensureHydrated, getBucket } from '../store';
+import { getGroupActiveTabId, getTabGroup } from '../tabGroups';
 import {
   closeOrcaWorkersTabAfterTeamEnd,
   ensureOrcaWorkersTab,
@@ -26,7 +28,9 @@ export async function executeSidebarCommand(
 ): Promise<void> {
   if (command.type === 'open-dispatched-task') {
     if (isDataOwnerPushStampCurrent(command.ownerStamp)) {
-      await openDispatchedTaskTab(command.sessionId, command.deviceId);
+      await openDispatchedTaskTab(command.sessionId, command.deviceId, undefined, {
+        hostSessionId: command.hostSessionId,
+      });
     }
     return;
   }
@@ -120,13 +124,19 @@ export async function executeSidebarCommand(
     const bucket = getBucket(command.sessionId);
     const reviewTab = bucket.tabs.find((tab) => tab.kind === 'review');
     const hostAlreadyVisible = typeof document === 'undefined' || document.visibilityState === 'visible';
-    if (reviewTab && bucket.activeTabId === reviewTab.id && hostAlreadyVisible) {
+    const groupActive = reviewTab ? getGroupActiveTabId(getTabGroup(reviewTab.id), command.sessionId) : null;
+    const reviewVisible = reviewTab
+      ? (groupActive && isGlobalTabId(groupActive) ? false : bucket.activeTabId === reviewTab.id)
+      : false;
+    if (reviewTab && reviewVisible && hostAlreadyVisible) {
       await closeTab(command.sessionId, reviewTab.id);
       return;
     }
-    await addOrFocusSingletonTab(command.sessionId, 'review', null);
+    const review = await addOrFocusSingletonTab(command.sessionId, 'review', null);
+    if (review?.id) revealSessionTab(command.sessionId, review.id);
     return;
   }
   await ensureHydrated(command.sessionId);
-  await addOrFocusSingletonTab(command.sessionId, 'terminal');
+  const terminal = await addOrFocusSingletonTab(command.sessionId, 'terminal');
+  if (terminal?.id) revealSessionTab(command.sessionId, terminal.id);
 }

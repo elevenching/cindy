@@ -1770,6 +1770,7 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
           return (
             <SessionLinkChip
               href={href}
+              hostSessionId={currentSessionId}
               dispatchNoticeSessionId={dispatchDecisionNotice ? currentSessionId : undefined}
               label={childrenText && childrenText !== href ? childrenText : undefined}
             />

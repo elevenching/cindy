@@ -1,5 +1,6 @@
 import { isDataOwnerPushStampCurrent } from '@/contexts/dataOwnerGeneration';
 import type { RsbPluginPreview } from '../../../../shared/rightSidebarWindow';
+import { revealSessionTab } from '../globalTabs';
 import { addTab, ensureHydrated, getBucket, setActiveTab } from '../store';
 import { requestRightSidebarVisibility } from './sidebarCommands';
 import { routeSidebarCommand } from './detachedSidebarRouting';
@@ -99,16 +100,22 @@ export async function openUrlInSidebarBrowser(
     });
     if (match) {
       await setActiveTab(hostSessionId, match.id, { userInitiated: false });
-      if (isCurrent()) requestRightSidebarVisibility('open', { sessionId: hostSessionId, userInitiated });
+      if (isCurrent()) {
+        if (userInitiated) revealSessionTab(hostSessionId, match.id);
+        requestRightSidebarVisibility('open', { sessionId: hostSessionId, userInitiated });
+      }
       return;
     }
   }
-  await addTab(hostSessionId, 'web-browser', {
+  const tab = await addTab(hostSessionId, 'web-browser', {
     url,
     title: '',
     favicon: null,
     isAudible: false,
     ...(pluginIdentity ? { pluginPreview: pluginIdentity } : {}),
   });
-  if (isCurrent()) requestRightSidebarVisibility('open', { sessionId: hostSessionId, userInitiated });
+  if (isCurrent()) {
+    if (userInitiated && tab?.id) revealSessionTab(hostSessionId, tab.id);
+    requestRightSidebarVisibility('open', { sessionId: hostSessionId, userInitiated });
+  }
 }

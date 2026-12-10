@@ -12,7 +12,8 @@ import { mergeSidebarWindowBack } from '@/features/right-sidebar/lib/mergeSideba
 import { closeTab, getBucket, getTabSnapshot, importTabSnapshot } from '@/features/right-sidebar/store';
 import { browserWebviewPool } from '@/features/right-sidebar/lib/browserWebviewPool';
 import { markPtyDetached } from '@/features/right-sidebar/plugins/terminal/lib/xtermEntries';
-import { getGlobalTabs, removeGlobalTab, type PluginViewTabState } from '@/features/right-sidebar/globalTabs';
+import { getGlobalTabs, type PluginViewTabState } from '@/features/right-sidebar/globalTabs';
+import { setCurrentRightSidebarSessionId } from '@/features/right-sidebar/tabGroups';
 import { WindowControls } from '@/components/title-bar/WindowControls';
 import { ChromeIconButton } from '@/components/title-bar/ChromeIconButton';
 import { readPluginUiEntries, PluginUiSlotControls } from '@/cindy-brain/PluginUiContributions';
@@ -53,8 +54,8 @@ export function SidebarWindowLayout() {
   const [ctx, setCtx] = useState<SidebarWindowContext | null>(null);
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
   const activeGlobalTab = activeTabId ? getGlobalTabs().find(tab => tab.id === activeTabId) : undefined;
-  const activeStandaloneView = activeGlobalTab?.kind === 'dispatched-task'
-    || (activeGlobalTab?.kind === 'plugin-view' && Boolean((activeGlobalTab.state as PluginViewTabState).resourceViewId));
+  const activeStandaloneView =
+    activeGlobalTab?.kind === 'plugin-view' && Boolean((activeGlobalTab.state as PluginViewTabState).resourceViewId);
   const [windowVisible, setWindowVisible] = useState(false);
   useDeviceLinkRemoteProjects(windowVisible, 'sidebar');
   const visibilityRevisionRef = useRef(0);
@@ -176,6 +177,11 @@ export function SidebarWindowLayout() {
   const interactiveSessionId = windowVisible ? sessionId : null;
 
   useEffect(() => {
+    setCurrentRightSidebarSessionId(sessionId);
+    return () => setCurrentRightSidebarSessionId(null);
+  }, [sessionId]);
+
+  useEffect(() => {
     return onRequestRightSidebarVisibility((visibility, opts) => {
       const target = opts.sessionId ?? interactiveSessionId;
       if (!target || target !== interactiveSessionId) return;
@@ -195,14 +201,10 @@ export function SidebarWindowLayout() {
 
   useCloseShortcutShellOwner();
   useAppShortcut('close-tab-or-window', () => {
-    if (windowVisible && activeGlobalTab?.kind === 'dispatched-task') {
-      removeGlobalTab(activeGlobalTab.id);
-      return true;
-    }
-    if (interactiveSessionId) {
+    if (windowVisible && interactiveSessionId && activeTabId) {
       const bucket = getBucket(interactiveSessionId);
-      if (bucket.activeTabId) {
-        void closeTab(interactiveSessionId, bucket.activeTabId).catch((err) => {
+      if (bucket.tabs.some((tab) => tab.id === activeTabId)) {
+        void closeTab(interactiveSessionId, activeTabId).catch((err) => {
           log.warn('close tab via shortcut failed', err);
         });
         return true;

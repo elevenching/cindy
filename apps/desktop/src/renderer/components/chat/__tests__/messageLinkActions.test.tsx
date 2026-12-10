@@ -26,21 +26,23 @@ vi.mock('../useForkAtMessage', () => ({
 vi.mock('../useDeleteMessage', () => ({ useDeleteMessage: () => async () => {} }));
 
 import { Tooltip } from '@/components/ui/tooltip';
-import { getBucket } from '@/features/right-sidebar/store';
+import { _resetStore, getBucket } from '@/features/right-sidebar/store';
 import { __resetInstalledGhostsStoreForTest } from '@/cindy-brain/useInstalledGhosts';
 import { takeWorkbenchNavigation } from '@/cindy-brain/workbenchTaskNavigation';
 import { MarkdownRenderer } from '../MarkdownRenderer';
 import { AssistantMessage } from '../AssistantMessage';
+import { BotStartedTasksFooter } from '../BotStartedTasks';
+import { RightSidebarHostProvider, type RightSidebarHostBridge } from '@/features/right-sidebar/lib/rightSidebarHostContext';
 import { UserMessageImageLink } from '../UserMessageImageLink';
 import { UserMessage } from '../UserMessage';
 import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContributions';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 import {
   __resetGlobalTabsForTest,
-  getActiveGlobalTabId,
   getGlobalTabs,
-  removeGlobalTab,
 } from '@/features/right-sidebar/globalTabs';
+import { __resetTabGroupsForTest, getGroupActiveTabId } from '@/features/right-sidebar/tabGroups';
+import { _resetSidebarCommandsForTests, onRequestRightSidebarVisibility } from '@/features/right-sidebar/lib/sidebarCommands';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { __resetStickySessionOriginForTest } from '@/features/device-link/stickySessionOrigin';
 import { toMessageAutomationOrigin } from '@/lib/messageAutomationOrigin';
@@ -155,12 +157,14 @@ describe('message link entry points', () => {
           content={`[Open pending task](cindy://session/${target}?device=local)`} />
       </MemoryRouter>, { wrapper: Tooltip.Provider });
       fireEvent.click(screen.getByRole('button', { name: 'Open pending task' }));
-      await waitFor(() => expect(getGlobalTabs()).toContainEqual(expect.objectContaining({
+      await waitFor(() => expect(getBucket(host).tabs).toContainEqual(expect.objectContaining({
         kind: 'dispatched-task', state: { sessionId: target, deviceId: device },
       })));
+      expect(getGlobalTabs()).toEqual([]);
       expect(screen.getByText('/bots/buddy')).toBeTruthy();
     } finally {
-      for (const tab of getGlobalTabs()) if (tab.kind === 'dispatched-task') removeGlobalTab(tab.id);
+      _resetStore();
+      __resetTabGroupsForTest();
       remoteProjectsStore.clear();
       __resetStickySessionOriginForTest();
     }
@@ -304,6 +308,18 @@ describe('session deep link dispatch routing', () => {
     });
     followScopesRows = [{ botId: 'cindy-default', delegatedSessionIds: ['dispatched-scope'] }];
 
+    const makeBridge = (detached = false): RightSidebarHostBridge => ({
+      isCollapsed: () => false,
+      isDetached: () => detached,
+      subscribeCollapsed: () => () => {},
+      getVisibleTabId: () => null,
+      subscribeVisibleTab: () => () => {},
+      setAvailable: () => {},
+      setSessionId: () => {},
+      setWorkdir: () => {},
+    });
+    void makeBridge;
+
     Object.defineProperty(window, 'electronAPI', {
       configurable: true,
       value: {
@@ -311,14 +327,10 @@ describe('session deep link dispatch routing', () => {
         openPath: mocks.openPath,
         getDeviceId: vi.fn(async () => 'this-mac'),
         maker: { openSessionInNewWindow: mocks.openSessionInNewWindow },
-        deviceLink: {
-          invoke: vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
-            if (channel === 'local-db:sessions:get') {
-              const id = String(args?.[0] ?? '');
-              return remoteSessionRecords.get(id) ?? null;
-            }
-            return null;
-          }),
+        rightSidebarWindow: {
+          getState: vi.fn(async () => ({ detached: false, lastOpen: false, open: false })),
+          sendCommand: vi.fn(async () => 'attached'),
+          onStateChanged: vi.fn(() => () => {}),
         },
         localDb: {
           sessions: {
@@ -336,11 +348,28 @@ describe('session deep link dispatch routing', () => {
                 canonicalSessionId: 'bot-chat',
                 sessions: [{ id: 'bot-chat', role: 'canonical' }],
               },
+              {
+                id: 'work-bot',
+                name: '工作',
+                status: 'active',
+                enabled: true,
+                canonicalSessionId: 'work-chat',
+                sessions: [{ id: 'work-chat', role: 'canonical' }],
+              },
             ]),
             workbench: {
               followScopes: vi.fn(async () => followScopesRows),
             },
           },
+        },
+        deviceLink: {
+          invoke: vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
+            if (channel === 'local-db:sessions:get') {
+              const id = String(args?.[0] ?? '');
+              return remoteSessionRecords.get(id) ?? null;
+            }
+            return null;
+          }),
         },
       },
     });
@@ -352,7 +381,10 @@ describe('session deep link dispatch routing', () => {
   afterEach(() => {
     cleanup();
     window.location.hash = '';
+    _resetStore();
     __resetGlobalTabsForTest();
+    __resetTabGroupsForTest();
+    _resetSidebarCommandsForTests();
     sessionsStore.reset();
     botFollowScopesTesting.reset();
     remoteProjectsStore.clear();
@@ -368,6 +400,7 @@ describe('session deep link dispatch routing', () => {
       href: 'cindy://session/dispatched-1',
       initialPath: '/bots/cindy-default/session/bot-chat',
       expectedRoute: '/bots/cindy-default/session/bot-chat',
+      expectedTaskId: 'dispatched-1',
       clearAuthDeviceSnapshot: false,
     },
     {
@@ -375,9 +408,10 @@ describe('session deep link dispatch routing', () => {
       href: 'cindy://session/dispatched-scope?device=this-mac',
       initialPath: '/cc-agent/other-task',
       expectedRoute: '/bots/cindy-default/session/bot-chat',
+      expectedTaskId: 'dispatched-scope',
       clearAuthDeviceSnapshot: true,
     },
-  ])('opens dispatched task in Bot right sidebar for $name', async ({ href, initialPath, expectedRoute, clearAuthDeviceSnapshot }) => {
+  ])('opens partner bot-glance tab in Bot right sidebar for $name', async ({ href, initialPath, expectedRoute, expectedTaskId, clearAuthDeviceSnapshot }) => {
     if (clearAuthDeviceSnapshot) setCurrentAuthDeviceId(null);
     window.location.hash = `#${initialPath}`;
     render(
@@ -394,16 +428,167 @@ describe('session deep link dispatch routing', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '查看任务' }));
     await waitFor(() =>
-      expect(getGlobalTabs()).toContainEqual(
+      expect(getBucket('bot-chat').tabs).toContainEqual(
         expect.objectContaining({
-          kind: 'dispatched-task',
-          state: { sessionId: expect.stringMatching(/^dispatched-/), deviceId: null },
+          kind: 'bot-glance',
+          state: expect.objectContaining({
+            botId: 'cindy-default',
+            botName: 'Cindy',
+            activeSubTab: 'overview',
+            selectedTaskId: expectedTaskId,
+            selectedTaskDeviceId: null,
+          }),
         }),
       ),
     );
-    expect(getActiveGlobalTabId()).toBe(getGlobalTabs()[0]!.id);
+    const glanceTab = getBucket('bot-chat').tabs.find((tab) => tab.kind === 'bot-glance')!;
+    expect(getBucket('bot-chat').tabs.filter((tab) => tab.kind === 'dispatched-task')).toEqual([]);
+    expect(getGlobalTabs()).toEqual([]);
+    expect(getGroupActiveTabId('right', 'bot-chat')).toBe(glanceTab.id);
     await waitFor(() => expect(screen.getByTestId('route-path').textContent).toBe(expectedRoute));
     expect(mocks.openSessionInNewWindow).not.toHaveBeenCalled();
+  });
+
+  it('unifies reply-body execution links and message-footer entries into the partner bot-glance tab without duplicate tabs, preserves partner isolation, and falls back in detached mode', async () => {
+    const execCindyId = '28b12f79-b799-58c8-a97c-e5e5b42c132b';
+    const execWorkId = 'work-exec-99';
+    sessionRecords.set(execCindyId, {
+      id: execCindyId,
+      title: '对照官方 Cindy 与本机的执行会话交接内容',
+      status: 'active',
+      source: 'desktop',
+      createdAt: '2026-12-10T00:00:00Z',
+      updatedAt: '2026-12-10T00:00:00Z',
+      createdBySession: { kind: 'session', sessionId: 'bot-chat', botId: 'cindy-default' },
+    });
+    sessionRecords.set(execWorkId, {
+      id: execWorkId,
+      title: '工作伙伴执行任务',
+      status: 'active',
+      source: 'desktop',
+      createdAt: '2026-12-10T00:00:00Z',
+      updatedAt: '2026-12-10T00:00:00Z',
+      createdBySession: { kind: 'session', sessionId: 'work-chat', botId: 'work-bot' },
+    });
+
+    const visibilityCalls: Array<{ sessionId?: string }> = [];
+    const offVisibility = onRequestRightSidebarVisibility((_vis, opts) => {
+      visibilityCalls.push({ sessionId: opts.sessionId });
+    });
+    const makeAttachedBridge = (detached = false): RightSidebarHostBridge => ({
+      isCollapsed: () => false,
+      isDetached: () => detached,
+      subscribeCollapsed: () => () => {},
+      getVisibleTabId: () => null,
+      subscribeVisibleTab: () => () => {},
+      setAvailable: () => {},
+      setSessionId: () => {},
+      setWorkdir: () => {},
+    });
+
+    try {
+      window.location.hash = '#/bots/cindy-default/session/bot-chat';
+      const { rerender } = render(
+        <MemoryRouter initialEntries={['/bots/cindy-default/session/bot-chat']}>
+          <RightSidebarHostProvider value={makeAttachedBridge(false)}>
+            <RouteProbe />
+            <MarkdownRenderer
+              currentSessionId="bot-chat"
+              workingDir="/workspace"
+              content={`参见 [对照官方 Cindy 与本机的执行会话交接内容](cindy://session/${execCindyId})`}
+            />
+            <BotStartedTasksFooter
+              hostSessionId="bot-chat"
+              tasks={[{ sessionId: execCindyId, title: '对照官方 Cindy 与本机的执行会话交接内容', created: true }]}
+            />
+            <MarkdownRenderer
+              currentSessionId="work-chat"
+              workingDir="/workspace"
+              content={`工作任务 [工作伙伴执行任务](cindy://session/${execWorkId})`}
+            />
+          </RightSidebarHostProvider>
+        </MemoryRouter>,
+        { wrapper: Tooltip.Provider },
+      );
+
+      const chips = screen.getAllByRole('button', { name: '对照官方 Cindy 与本机的执行会话交接内容' });
+      expect(chips).toHaveLength(2);
+      const [bodyLinkButton, footerTaskButton] = chips;
+
+      fireEvent.click(bodyLinkButton);
+      await waitFor(() => expect(getBucket('bot-chat').tabs).toHaveLength(1));
+      const firstTabId = getBucket('bot-chat').tabs[0].id;
+      expect(getBucket('bot-chat').tabs[0]).toMatchObject({
+        id: firstTabId,
+        kind: 'bot-glance',
+        state: expect.objectContaining({
+          botId: 'cindy-default',
+          botName: 'Cindy',
+          activeSubTab: 'overview',
+          selectedTaskId: execCindyId,
+          selectedTaskDeviceId: null,
+        }),
+      });
+      expect(getGroupActiveTabId('right', 'bot-chat')).toBe(firstTabId);
+      expect(getGlobalTabs()).toEqual([]);
+
+      fireEvent.click(footerTaskButton);
+      await waitFor(() => expect(visibilityCalls.length).toBeGreaterThanOrEqual(2));
+      expect(getBucket('bot-chat').tabs).toHaveLength(1);
+      expect(getBucket('bot-chat').tabs[0].id).toBe(firstTabId);
+      expect(getBucket('bot-chat').tabs[0].state).toMatchObject({
+        botName: 'Cindy',
+        selectedTaskId: execCindyId,
+      });
+
+      const visibilityCallsBeforeThirdClick = visibilityCalls.length;
+      fireEvent.click(bodyLinkButton);
+      await waitFor(() =>
+        expect(visibilityCalls.length).toBeGreaterThan(visibilityCallsBeforeThirdClick),
+      );
+      expect(getBucket('bot-chat').tabs).toHaveLength(1);
+      expect(getBucket('work-chat').tabs).toEqual([]);
+
+      fireEvent.click(screen.getByRole('button', { name: '工作伙伴执行任务' }));
+      await waitFor(() => expect(getBucket('work-chat').tabs).toHaveLength(1));
+      expect(getBucket('work-chat').tabs[0]).toMatchObject({
+        kind: 'bot-glance',
+        state: expect.objectContaining({
+          botId: 'work-bot',
+          botName: '工作',
+          selectedTaskId: execWorkId,
+        }),
+      });
+      expect(getBucket('bot-chat').tabs).toHaveLength(1);
+
+      window.location.hash = '#/bots/cindy-default/session/bot-chat';
+      rerender(
+        <MemoryRouter initialEntries={['/bots/cindy-default/session/bot-chat']}>
+          <RightSidebarHostProvider value={makeAttachedBridge(true)}>
+            <RouteProbe />
+            <MarkdownRenderer
+              currentSessionId="bot-chat"
+              workingDir="/workspace"
+              content={`参见 [对照官方 Cindy 与本机的执行会话交接内容](cindy://session/${execCindyId})`}
+            />
+          </RightSidebarHostProvider>
+        </MemoryRouter>,
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: '对照官方 Cindy 与本机的执行会话交接内容' }));
+      await waitFor(() =>
+        expect(getBucket('bot-chat').tabs).toContainEqual(
+          expect.objectContaining({
+            kind: 'dispatched-task',
+            state: { sessionId: execCindyId, deviceId: null },
+          }),
+        ),
+      );
+      expect(getBucket('work-chat').tabs.filter((tab) => tab.kind === 'dispatched-task')).toEqual([]);
+      expect(getGlobalTabs()).toEqual([]);
+    } finally {
+      offVisibility();
+    }
   });
 
   it('opens an unmirrored remote dispatched task in Bot right sidebar after confirming remote origin', async () => {
@@ -428,13 +613,14 @@ describe('session deep link dispatch routing', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '远程派发' }));
     await waitFor(() =>
-      expect(getGlobalTabs()).toContainEqual(
+      expect(getBucket('bot-chat').tabs).toContainEqual(
         expect.objectContaining({
           kind: 'dispatched-task',
           state: { sessionId: 'remote-unmirrored', deviceId: 'remote-mac' },
         }),
       ),
     );
+    expect(getGlobalTabs()).toEqual([]);
     expect(screen.getByTestId('route-path').textContent).toBe('/bots/cindy-default/session/bot-chat');
   });
 
@@ -543,13 +729,14 @@ describe('session deep link dispatch routing', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '打开任务' }));
     await waitFor(() =>
-      expect(getGlobalTabs()).toContainEqual(
+      expect(getBucket(host).tabs).toContainEqual(
         expect.objectContaining({
           kind: 'dispatched-task',
           state: { sessionId: target, deviceId: device },
         }),
       ),
     );
+    expect(getGlobalTabs()).toEqual([]);
     expect(screen.getByTestId('route-path').textContent).toBe(`/bots/remote/${device}/cindy/session/${host}`);
   });
 

@@ -5,8 +5,7 @@ import { type DataOwnerGeneration, getDataOwnerGeneration, isDataOwnerGeneration
 import { readInstalledGhostsSnapshot } from './useInstalledGhosts';
 import { getSessionDeviceId } from '@/features/device-link/remoteProjectsStore';
 import { addTab, ensureHydrated, getBucket, setActiveTab } from '@/features/right-sidebar/store';
-import { effectivePluginView, getActiveGlobalTabId, requestRevealSessionTab, setActiveGlobalTabId, type PluginViewTabState } from '@/features/right-sidebar/globalTabs';
-import { getTabGroup, setGroupActiveTabId } from '@/features/right-sidebar/tabGroups';
+import { effectivePluginView, revealSessionTab, type PluginViewTabState } from '@/features/right-sidebar/globalTabs';
 import { requestRightSidebarVisibility } from '@/features/right-sidebar/lib/sidebarCommands';
 
 interface WorkbenchNavigation {
@@ -77,11 +76,7 @@ export async function openWorkbenchTab(sessionId: string, target: { origin: stri
   if (existing) await setActiveTab(sessionId, tab.id);
   if (!isDataOwnerGenerationCurrent(owner) || gesture !== lastGesture) return true;
   pending = { instanceId, sessionId, tabId: tab.id, owner, approval, guestKey, url: target.origin + target.path };
-  const group = getTabGroup(tab.id);
-  setGroupActiveTabId(group, sessionId, tab.id);
-  const globalTab = getActiveGlobalTabId();
-  if (globalTab && getTabGroup(globalTab) === group) setActiveGlobalTabId(null);
-  requestRevealSessionTab(sessionId, tab.id);
+  revealSessionTab(sessionId, tab.id);
   requestRightSidebarVisibility('open', { sessionId, userInitiated: true });
   for (const notify of listeners) notify();
   return true;

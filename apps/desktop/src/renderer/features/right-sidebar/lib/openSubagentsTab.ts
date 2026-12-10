@@ -1,6 +1,6 @@
 import type { SubagentProvider } from '@cindy/maker-shared/subagent-workspace';
 
-import { requestRevealSessionTab } from '../globalTabs';
+import { revealSessionTab } from '../globalTabs';
 import { ensureSingletonTab, getBucket, patchTabState, setActiveTab } from '../store';
 import { routeSidebarCommand } from './detachedSidebarRouting';
 import { requestRightSidebarVisibility } from './sidebarCommands';
@@ -77,7 +77,7 @@ export async function openSubagentsTab(
     await setActiveTab(sessionId, tab.id);
     if (await rerouteIfOwnershipMoved()) return;
   }
-  if (focusTab) requestRevealSessionTab(sessionId, tab.id);
+  if (focusTab && tab?.id) revealSessionTab(sessionId, tab.id);
   if (revealSidebar) {
     requestRightSidebarVisibility('open', {
       sessionId,

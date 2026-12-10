@@ -18,6 +18,9 @@ vi.mock('../openPluginTaskTab', () => ({
   openPluginTaskTab: vi.fn(async () => undefined),
 }));
 vi.mock('../openPluginUiView', () => ({ openPluginUiView: vi.fn(async () => undefined) }));
+vi.mock('../openDispatchedTaskTab', () => ({
+  openDispatchedTaskTab: vi.fn(async () => undefined),
+}));
 vi.mock('../openInSidebarFileBrowser', () => ({
   openDirInSidebarFileBrowser: vi.fn(async () => undefined),
   openExternalFileInSidebarFileBrowser: vi.fn(async () => undefined),
@@ -33,10 +36,15 @@ vi.mock('../../plugins/orca-workers/actions', () => ({
 
 import { addOrFocusSingletonTab, closeTab, ensureHydrated, getBucket } from '../../store';
 import {
+  __testing as dataOwnerTesting,
+  setDataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
+import {
   closeOrcaWorkersTabAfterTeamEnd,
   ensureOrcaWorkersTab,
 } from '../../plugins/orca-workers/actions';
 import { executeSidebarCommand } from '../executeSidebarCommand';
+import { openDispatchedTaskTab } from '../openDispatchedTaskTab';
 import { openPluginTaskTab } from '../openPluginTaskTab';
 import { openPluginUiView } from '../openPluginUiView';
 import {
@@ -51,6 +59,8 @@ describe('executeSidebarCommand', () => {
   const getContext = vi.fn();
   beforeEach(() => {
     vi.clearAllMocks();
+    dataOwnerTesting.reset();
+    setDataOwnerGeneration('owner', 0);
     getContext.mockResolvedValue({ available: true, sessionId: 's1', deviceLinkDeviceId: null });
     Object.defineProperty(window, 'electronAPI', { configurable: true, value: { rightSidebarWindow: { getContext } } });
   });
@@ -148,6 +158,32 @@ describe('executeSidebarCommand', () => {
       revealSidebar: true,
       userInitiated: false,
     });
+  });
+
+  it('forwards hostSessionId when executing open-dispatched-task', async () => {
+    await executeSidebarCommand({
+      type: 'open-dispatched-task',
+      hostSessionId: 'partner-a',
+      sessionId: 'execution-1',
+      deviceId: 'mac-mini',
+      ownerStamp: { dataOwnerId: 'owner', ownerGeneration: 0 },
+    });
+    expect(openDispatchedTaskTab).toHaveBeenCalledExactlyOnceWith(
+      'execution-1',
+      'mac-mini',
+      undefined,
+      { hostSessionId: 'partner-a' },
+    );
+
+    vi.mocked(openDispatchedTaskTab).mockClear();
+    await executeSidebarCommand({
+      type: 'open-dispatched-task',
+      hostSessionId: 'partner-a',
+      sessionId: 'execution-stale',
+      deviceId: null,
+      ownerStamp: { dataOwnerId: 'other-owner', ownerGeneration: 0 },
+    });
+    expect(openDispatchedTaskTab).not.toHaveBeenCalled();
   });
 
   it('keeps Review when the detached host is still hidden', async () => {

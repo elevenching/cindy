@@ -10,11 +10,10 @@ vi.mock('@/lib/sidebarTabWindow', () => ({ isSidebarTabWindow: () => tabWindow.s
 
 import {
   __resetGlobalTabsForTest,
-  getActiveGlobalTabId,
   addGlobalPluginTab,
   isPluginWindowPlacement,
 } from '../globalTabs';
-import { __resetTabGroupsForTest } from '../tabGroups';
+import { __resetTabGroupsForTest, getGroupActiveTabId } from '../tabGroups';
 import { __setSidebarTabWindowsStateForTest, __resetSidebarTabWindowsStateForTest } from '@/lib/sidebarTabWindowState';
 import { focusExistingPluginTab, openPluginInWindow } from '../pluginPlacement';
 
@@ -50,7 +49,7 @@ describe('openPluginInWindow', () => {
     openPluginInWindow(ghost);
     expect(open).not.toHaveBeenCalled();
     expect(isPluginWindowPlacement('alpha')).toBe(false);
-    expect(getActiveGlobalTabId()).toBe('g_alpha');
+    expect(getGroupActiveTabId('right', null)).toBe('g_alpha');
 
     tabWindow.solo = false;
     openPluginInWindow(ghost);

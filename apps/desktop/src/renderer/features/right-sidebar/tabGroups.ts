@@ -11,21 +11,31 @@ const log = createLogger('rightSidebar.tabGroups');
 
 const STORAGE_KEY_PREFIX = 'xdt:sidebarTabGroups:v1:';
 const RESET_KEY_PREFIX = 'xdt:sidebarTabGroupReset:v1:';
+const ACTIVE_STORAGE_KEY_PREFIX = 'xdt:sidebarGroupActive:v1:';
 const MAX_ENTRIES = 1000;
+const MAX_ACTIVE_ENTRIES = 200;
 export const DEFAULT_TAB_GROUP: TabGroupId = 'right';
 
 export type TabGroupAssignments = Readonly<Record<string, TabGroupId>>;
+type GroupActiveMap = Record<string, string>;
 
 const EMPTY: TabGroupAssignments = Object.freeze({}) as TabGroupAssignments;
+const EMPTY_ACTIVE: Readonly<GroupActiveMap> = Object.freeze({}) as Readonly<GroupActiveMap>;
 
 let cache: TabGroupAssignments | null = null;
 let cacheOwnerKey: string | null = null;
+let activeCache: Readonly<GroupActiveMap> | null = null;
+let activeCacheOwnerKey: string | null = null;
+let currentRightSidebarSessionId: string | null = null;
 const subscribers = new Set<() => void>();
 let storageListenerWired = false;
-const groupActive = new Map<string, string>();
 
 function ownerKey(): string {
   return STORAGE_KEY_PREFIX + (getDataOwnerGeneration().dataOwnerId ?? 'none');
+}
+
+function activeOwnerKey(): string {
+  return ACTIVE_STORAGE_KEY_PREFIX + (getDataOwnerGeneration().dataOwnerId ?? 'none');
 }
 
 function resetKey(key: string): string {
@@ -52,6 +62,9 @@ export function prepareTabGroupReset(): { token: string; finish: (persisted: boo
         if (persisted) {
           window.localStorage.removeItem(key);
           if (cacheOwnerKey === key) cache = EMPTY;
+          const activeKeyName = activeOwnerKey();
+          window.localStorage.removeItem(activeKeyName);
+          if (activeCacheOwnerKey === activeKeyName) activeCache = EMPTY_ACTIVE;
           cleared = true;
         }
       } catch (err) {
@@ -108,6 +121,36 @@ function load(): TabGroupAssignments {
   }
 }
 
+function isValidActiveKey(key: string): boolean {
+  const sep = key.indexOf('|');
+  if (sep <= 0) return false;
+  return isTabGroupId(key.slice(0, sep));
+}
+
+function sanitizeGroupActive(raw: unknown): Readonly<GroupActiveMap> {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return EMPTY_ACTIVE;
+  const entries: Array<[string, string]> = [];
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (!isValidActiveKey(key) || typeof value !== 'string' || !value) continue;
+    entries.push([key, value]);
+  }
+  const sliced = entries.length > MAX_ACTIVE_ENTRIES ? entries.slice(-MAX_ACTIVE_ENTRIES) : entries;
+  if (sliced.length === 0) return EMPTY_ACTIVE;
+  const out: GroupActiveMap = {};
+  for (const [key, value] of sliced) out[key] = value;
+  return out;
+}
+
+function loadGroupActive(): Readonly<GroupActiveMap> {
+  try {
+    const raw = window.localStorage.getItem(activeOwnerKey());
+    if (!raw) return EMPTY_ACTIVE;
+    return sanitizeGroupActive(JSON.parse(raw));
+  } catch {
+    return EMPTY_ACTIVE;
+  }
+}
+
 function notify(): void {
   for (const cb of [...subscribers]) cb();
 }
@@ -116,8 +159,13 @@ function ensureStorageListener(): void {
   if (storageListenerWired || typeof window === 'undefined') return;
   storageListenerWired = true;
   window.addEventListener('storage', (event) => {
-    if (event.key !== null && event.key !== cacheOwnerKey && event.key !== resetKey(ownerKey())) return;
-    cache = null;
+    const assignmentsChanged =
+      event.key === null || event.key === cacheOwnerKey || event.key === resetKey(ownerKey());
+    const activeChanged =
+      event.key === null || event.key === activeCacheOwnerKey || event.key === activeOwnerKey();
+    if (!assignmentsChanged && !activeChanged) return;
+    if (assignmentsChanged) cache = null;
+    if (activeChanged) activeCache = null;
     notify();
   });
 }
@@ -125,6 +173,35 @@ function ensureStorageListener(): void {
 function freshAssignments(): TabGroupAssignments {
   cache = null;
   return getTabGroupAssignments();
+}
+
+function getGroupActiveMap(): Readonly<GroupActiveMap> {
+  const key = activeOwnerKey();
+  if (activeCache === null || activeCacheOwnerKey !== key) {
+    activeCache = loadGroupActive();
+    activeCacheOwnerKey = key;
+    ensureStorageListener();
+  }
+  return activeCache;
+}
+
+function freshGroupActiveMap(): Readonly<GroupActiveMap> {
+  activeCache = null;
+  return getGroupActiveMap();
+}
+
+function persistGroupActive(next: GroupActiveMap): void {
+  const key = activeOwnerKey();
+  const isEmpty = Object.keys(next).length === 0;
+  activeCache = isEmpty ? EMPTY_ACTIVE : next;
+  activeCacheOwnerKey = key;
+  try {
+    if (isEmpty) window.localStorage.removeItem(key);
+    else window.localStorage.setItem(key, JSON.stringify(next));
+  } catch (err) {
+    log.warn('persist group active tabs failed', { err });
+  }
+  notify();
 }
 
 export function getTabGroupAssignments(): TabGroupAssignments {
@@ -186,7 +263,7 @@ function activeKey(groupId: TabGroupId, sessionId: string | null): string {
 }
 
 export function getGroupActiveTabId(groupId: TabGroupId, sessionId: string | null): string | null {
-  return groupActive.get(activeKey(groupId, sessionId)) ?? null;
+  return getGroupActiveMap()[activeKey(groupId, sessionId)] ?? null;
 }
 
 export function setGroupActiveTabId(
@@ -195,11 +272,40 @@ export function setGroupActiveTabId(
   tabId: string | null,
 ): void {
   const key = activeKey(groupId, sessionId);
-  const prev = groupActive.get(key) ?? null;
+  const current = freshGroupActiveMap();
+  const prev = current[key] ?? null;
   if (prev === tabId) return;
-  if (tabId === null) groupActive.delete(key);
-  else groupActive.set(key, tabId);
-  notify();
+  const next: GroupActiveMap = { ...current };
+  delete next[key];
+  if (tabId !== null) {
+    next[key] = tabId;
+    const keys = Object.keys(next);
+    for (let i = 0; keys.length - i > MAX_ACTIVE_ENTRIES; i++) delete next[keys[i]];
+  }
+  persistGroupActive(next);
+}
+
+export function clearGroupActiveTabId(tabId: string): void {
+  if (!tabId) return;
+  const current = freshGroupActiveMap();
+  let changed = false;
+  const next: GroupActiveMap = {};
+  for (const [key, value] of Object.entries(current)) {
+    if (value === tabId) {
+      changed = true;
+      continue;
+    }
+    next[key] = value;
+  }
+  if (changed) persistGroupActive(next);
+}
+
+export function getCurrentRightSidebarSessionId(): string | null {
+  return currentRightSidebarSessionId;
+}
+
+export function setCurrentRightSidebarSessionId(sessionId: string | null): void {
+  currentRightSidebarSessionId = sessionId;
 }
 
 export function subscribeTabGroups(cb: () => void): () => void {
@@ -227,6 +333,12 @@ export function tabGroupLabelKey(groupId: TabGroupId): string {
 export function __resetTabGroupsForTest(): void {
   cache = null;
   cacheOwnerKey = null;
+  activeCache = null;
+  activeCacheOwnerKey = null;
+  currentRightSidebarSessionId = null;
   subscribers.clear();
-  groupActive.clear();
+  try {
+    window.localStorage.removeItem(activeOwnerKey());
+  } catch {
+  }
 }

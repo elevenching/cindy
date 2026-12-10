@@ -1,6 +1,7 @@
 import { useCallback, useSyncExternalStore } from 'react';
 import type { BotChatIdentity } from '@/features/bots/BotSessionContentHeader';
-import { setActiveGlobalTabId } from '../globalTabs';
+import { revealSessionTab } from '../globalTabs';
+import { getGroupActiveTabId, getTabGroup, subscribeTabGroups } from '../tabGroups';
 import { requestRightSidebarVisibility } from './sidebarCommands';
 import {
   addOrFocusSingletonTab,
@@ -69,11 +70,19 @@ export interface OpenBotGlanceTabOptions {
   selectedTaskId?: string | null;
   selectedTaskDeviceId?: string | null;
   userInitiated?: boolean;
+  skipAutoNavigate?: boolean;
 }
 
 export async function openBotGlanceTab(opts: OpenBotGlanceTabOptions): Promise<string> {
-  const { sessionId, bot, cloudHome, selectedTaskId, selectedTaskDeviceId, userInitiated = true } =
-    opts;
+  const {
+    sessionId,
+    bot,
+    cloudHome,
+    selectedTaskId,
+    selectedTaskDeviceId,
+    userInitiated = true,
+    skipAutoNavigate = false,
+  } = opts;
   const bucketBefore = getBucket(sessionId);
   if (!bucketBefore.hydrated) {
     await ensureHydrated(sessionId);
@@ -121,8 +130,14 @@ export async function openBotGlanceTab(opts: OpenBotGlanceTabOptions): Promise<s
     await patchTabState(sessionId, tabId, nextState);
     await setActiveTab(sessionId, tabId);
   }
-  setActiveGlobalTabId(null);
-  requestRightSidebarVisibility('open', { sessionId, userInitiated });
+  if (userInitiated) {
+    revealSessionTab(sessionId, tabId);
+  }
+  requestRightSidebarVisibility('open', {
+    sessionId,
+    userInitiated,
+    ...(skipAutoNavigate ? { skipNavigate: true } : {}),
+  });
   return tabId;
 }
 
@@ -167,12 +182,17 @@ export async function toggleBotGlanceTab(opts: {
 
 export function useActiveBotGlanceTaskId(partnerSessionId: string | null | undefined): string | null {
   const subscribe = useCallback(
-    (listener: () => void) =>
-      partnerSessionId
-        ? subscribeSidebarTabs((changedId) => {
-            if (changedId === partnerSessionId) listener();
-          })
-        : () => {},
+    (listener: () => void) => {
+      if (!partnerSessionId) return () => {};
+      const offTabs = subscribeSidebarTabs((changedId) => {
+        if (changedId === partnerSessionId) listener();
+      });
+      const offGroups = subscribeTabGroups(listener);
+      return () => {
+        offTabs();
+        offGroups();
+      };
+    },
     [partnerSessionId],
   );
   return useSyncExternalStore(
@@ -180,6 +200,13 @@ export function useActiveBotGlanceTaskId(partnerSessionId: string | null | undef
     () => {
       if (!partnerSessionId) return null;
       const bucket = getBucket(partnerSessionId);
+      const glanceTab = bucket.tabs.find((tab) => tab.kind === 'bot-glance');
+      if (!glanceTab) return null;
+      const groupActive = getGroupActiveTabId(getTabGroup(glanceTab.id), partnerSessionId);
+      if (groupActive) {
+        if (groupActive !== glanceTab.id) return null;
+        return hydrateBotGlanceTabState(glanceTab.state).selectedTaskId ?? null;
+      }
       const active = bucket.tabs.find((tab) => tab.id === bucket.activeTabId);
       if (active?.kind !== 'bot-glance') return null;
       return hydrateBotGlanceTabState(active.state).selectedTaskId ?? null;

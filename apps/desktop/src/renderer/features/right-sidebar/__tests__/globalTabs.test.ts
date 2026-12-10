@@ -3,29 +3,33 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
-import { openDispatchedTaskTab } from '../lib/openDispatchedTaskTab';
 import {
   __resetGlobalTabsForTest,
+  activateGlobalTab,
   addGlobalPluginTab,
+  consumeLegacyGlobalDispatchedTaskTab,
   defaultGroupForGhost,
   effectivePluginView,
-  getActiveGlobalTabId,
   getGlobalTabs,
   getGlobalTabsSnapshot,
+  hasLegacyGlobalDispatchedTabs,
   hasPluginPlacementMemory,
   isPluginWindowPlacement,
   isPluginMaximizedPlacement,
+  readLegacyGlobalDispatchedTaskTabs,
   rememberPluginMaximized,
   rememberPluginWindowPlacement,
   removeGlobalTab,
   reconcileGlobalPluginTabs,
   reorderGlobalTabs,
   resetPluginPlacement,
+  revealSessionTab,
   sanitizeGlobalTabsSnapshot,
-  setActiveGlobalTabId,
   tabShowsPluginView,
 } from '../globalTabs';
-import { __resetTabGroupsForTest, getTabGroup, setTabGroup } from '../tabGroups';
+import { __resetTabGroupsForTest, getGroupActiveTabId, getTabGroup, setGroupActiveTabId, setTabGroup } from '../tabGroups';
+import { dispatchedTaskTabId } from '../dispatchedTaskTabState';
+import { __setSidebarTabWindowsStateForTest, __resetSidebarTabWindowsStateForTest } from '@/lib/sidebarTabWindowState';
 
 it('keeps named resource input across reopening and persisted projection', () => {
   const first = addGlobalPluginTab('planner', { resourceViewId: 'board', resourceInput: { filter: 'one' } })!;
@@ -53,30 +57,42 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  __resetSidebarTabWindowsStateForTest();
   __resetGlobalTabsForTest();
   __resetTabGroupsForTest();
   window.localStorage.clear();
 });
 
 describe('globalTabs', () => {
-  it('opens one view per original device/session and closes it without dismissing a plugin', async () => {
-    const plugin = addGlobalPluginTab('planner', { resourceViewId: 'board' });
-    await Promise.all([openDispatchedTaskTab('same', 'mac-mini'), openDispatchedTaskTab('same', 'mac-mini')]);
-    const opened = getGlobalTabs().slice(1);
-    expect(opened).toHaveLength(1);
-    const [task] = opened;
-    expect(getActiveGlobalTabId()).toBe(task.id);
-    await openDispatchedTaskTab('same', 'another-device');
-    expect(getGlobalTabs().map(tab => tab.state)).toEqual([
-      plugin?.state,
-      { sessionId: 'same', deviceId: 'mac-mini' },
-      { sessionId: 'same', deviceId: 'another-device' },
+  it('separates legacy dispatched-task entries from global tabs and preserves unconsumed entries across persists', () => {
+    const legacyState = { sessionId: 'same', deviceId: 'mac-mini' };
+    const legacyId = dispatchedTaskTabId(legacyState);
+    const key = 'xdt:rightSidebarGlobalTabs:v1:owner-a';
+    window.localStorage.setItem(
+      key,
+      JSON.stringify({
+        tabs: [
+          { id: 'g_planner', kind: 'plugin-view', state: { instanceId: 'planner' } },
+          { id: legacyId, kind: 'dispatched-task', state: legacyState },
+        ],
+      }),
+    );
+
+    expect(getGlobalTabs().map((tab) => tab.id)).toEqual(['g_planner']);
+    expect(hasLegacyGlobalDispatchedTabs()).toBe(true);
+    expect(readLegacyGlobalDispatchedTaskTabs()).toEqual([
+      { id: legacyId, kind: 'dispatched-task', state: legacyState },
     ]);
-    removeGlobalTab(task.id);
-    expect(getGlobalTabsSnapshot().dismissedInstanceIds).toEqual([]);
-    await openDispatchedTaskTab('same', 'mac-mini');
-    expect(getGlobalTabs().at(-1)).toEqual(task);
-    expect(getGlobalTabs()[0]).toEqual(plugin);
+
+    const beta = addGlobalPluginTab('beta')!;
+    expect(getGlobalTabs().map((tab) => tab.id)).toEqual(['g_planner', beta.id]);
+    expect(hasLegacyGlobalDispatchedTabs()).toBe(true);
+    expect(window.localStorage.getItem(key)).toContain(legacyId);
+
+    expect(consumeLegacyGlobalDispatchedTaskTab(legacyId)).toBe(true);
+    expect(consumeLegacyGlobalDispatchedTaskTab(legacyId)).toBe(false);
+    expect(hasLegacyGlobalDispatchedTabs()).toBe(false);
+    expect(window.localStorage.getItem(key)).not.toContain(legacyId);
   });
 
   it('adds one tab per plugin instance, persists per data owner and remembers dismissals', () => {
@@ -90,14 +106,31 @@ describe('globalTabs', () => {
     setDataOwnerGeneration('owner-a', 1);
     expect(getGlobalTabs()).toHaveLength(1);
 
-    setActiveGlobalTabId(tab.id);
-    expect(getActiveGlobalTabId()).toBe(tab.id);
+    expect(activateGlobalTab(tab.id, 'session-a')).toBe(true);
+    expect(getGroupActiveTabId('right', 'session-a')).toBe(tab.id);
+    expect(getGroupActiveTabId('right', 'session-b')).toBeNull();
     removeGlobalTab(tab.id);
     expect(getGlobalTabs()).toEqual([]);
     expect(getGlobalTabsSnapshot().dismissedInstanceIds).toEqual(['alpha']);
-    expect(getActiveGlobalTabId()).toBeNull();
+    expect(getGroupActiveTabId('right', 'session-a')).toBeNull();
     addGlobalPluginTab('alpha');
     expect(getGlobalTabsSnapshot().dismissedInstanceIds).toEqual([]);
+  });
+
+  it('activates session tabs only for non-popped-out tabs when revealing session tabs', () => {
+    const plugin = addGlobalPluginTab('alpha')!;
+    activateGlobalTab(plugin.id, 'session-1');
+    setGroupActiveTabId('right', 'session-1', plugin.id);
+
+    __setSidebarTabWindowsStateForTest({
+      'popped-tab': { windowId: 'w1', sessionId: 'session-1', open: true },
+    });
+    revealSessionTab('session-1', 'popped-tab');
+    expect(getGroupActiveTabId('right', 'session-1')).toBe(plugin.id);
+
+    __setSidebarTabWindowsStateForTest({});
+    revealSessionTab('session-1', 'popped-tab');
+    expect(getGroupActiveTabId('right', 'session-1')).toBe('popped-tab');
   });
 
   it('removes only the legacy global workspace page when reconciling installed plugins', () => {
@@ -105,11 +138,11 @@ describe('globalTabs', () => {
     const ordinary = { manifest: { id: 'ordinary' } };
     const prior = addGlobalPluginTab('buildr-workspace', { view: 'main' })!;
     const other = addGlobalPluginTab('ordinary')!;
-    setActiveGlobalTabId(prior.id);
+    activateGlobalTab(prior.id, 'session-1');
 
     reconcileGlobalPluginTabs([workspace, ordinary] as unknown as Parameters<typeof reconcileGlobalPluginTabs>[0]);
     expect(getGlobalTabs()).toEqual([other]);
-    expect(getActiveGlobalTabId()).toBeNull();
+    expect(getGroupActiveTabId('right', 'session-1')).toBeNull();
     __resetGlobalTabsForTest();
     expect(getGlobalTabs()).toEqual([other]);
   });
@@ -148,6 +181,7 @@ describe('globalTabs', () => {
       }),
     ).toEqual({
       tabs: [{ id: 'ok', kind: 'plugin-view', state: { instanceId: 'alpha' } }],
+      legacyDispatchedTabs: [],
       dismissedInstanceIds: ['x'],
       placedInstanceIds: [],
       windowInstanceIds: [],
@@ -155,6 +189,7 @@ describe('globalTabs', () => {
     });
     expect(sanitizeGlobalTabsSnapshot('nope')).toEqual({
       tabs: [],
+      legacyDispatchedTabs: [],
       dismissedInstanceIds: [],
       placedInstanceIds: [],
       windowInstanceIds: [],

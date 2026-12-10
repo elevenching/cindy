@@ -17,7 +17,8 @@ import type { TabKindId, TabKindMenuMeta } from '../types';
 import { canOpenSideChat, openSideChatTab, type SideChatTabPlacement } from './openSideChatTab';
 import {
   addGlobalPluginTab, globalTabTitleForGhost, isGlobalTabCapableGhost,
-  requestRevealSessionTab, setActiveGlobalTabId, useGlobalTabs, type PluginViewTabState,
+  activateGlobalTab,
+  revealSessionTab, useGlobalTabs, type PluginViewTabState,
 } from '../globalTabs';
 import { setTabGroup, type TabGroupId } from '../tabGroups';
 import { addTab, ensureHydrated, getBucket, setActiveTab, subscribe } from '../store';
@@ -147,14 +148,14 @@ export function useTabCreationMenu({
           if (!options?.onGlobalTabSelected) setTabGroup(existing.id, groupId);
           options?.onGlobalTabSelected?.(existing.id, true);
           await setActiveTab(sessionId, existing.id);
-          requestRevealSessionTab(sessionId, existing.id);
+          revealSessionTab(sessionId, existing.id);
           return;
         }
         await addTab(sessionId, 'plugin-view', { instanceId: plugin.instanceId, view: 'main' }, {
           groupId,
           onOptimisticAdd: tabId => {
             options?.onGlobalTabSelected?.(tabId, false);
-            requestRevealSessionTab(sessionId, tabId);
+            revealSessionTab(sessionId, tabId);
           },
         });
       })().catch(() => toast.error(t('rightSidebar.tabs.addFailed')));
@@ -168,7 +169,7 @@ export function useTabCreationMenu({
       });
       if (tab) {
         options?.onGlobalTabSelected?.(tab.id, plugin.open);
-        setActiveGlobalTabId(tab.id);
+        activateGlobalTab(tab.id, sessionId ?? null, options?.groupId);
         acceptPluginViewIntent(capturePluginViewIntent(plugin.instanceId, 'panel'), plugin.ghost);
       }
       return;

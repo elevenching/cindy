@@ -1,3 +1,4 @@
+import { revealSessionTab } from '../globalTabs';
 import { addOrFocusSingletonTab, ensureHydrated, getBucket, patchTabState } from '../store';
 import { requestRightSidebarVisibility } from './sidebarCommands';
 import { routeSidebarCommand } from './detachedSidebarRouting';
@@ -30,5 +31,6 @@ export async function openBackgroundTasksTab(
       return { ...base, focusTaskId: opts.focusTaskId };
     });
   }
+  if (tab?.id) revealSessionTab(sessionId, tab.id);
   requestRightSidebarVisibility('open', { sessionId });
 }

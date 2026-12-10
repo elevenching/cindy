@@ -15,7 +15,7 @@ import { installedGhostStoragePart, resolvePluginInstanceQuery } from '../../../
 import { pluginEngineSettingsPath } from '../../../shared/pluginEngines';
 import { drainPendingDeepLinks } from '@/lib/pendingDeepLinks';
 import { ChatInviteHost, reportMalformedChatInvite, requestChatInvite, requestPublicGroup } from '@/features/bots/ChatInviteHost';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useStableCallback } from '@/hooks/useStableCallback';
 import { buildSharedTaskInvitationLink, isSharedTaskPeer } from '@cindy/device-link';
 import { JoinSharedTaskDialog } from '@/features/device-link/JoinSharedTaskDialog';
@@ -110,18 +110,27 @@ import {
   refreshSessionFromDb,
   resetCachesForHostTransition,
   setActiveTab,
+  subscribe as subscribeSidebarTabs,
 } from '@/features/right-sidebar/store';
 import { isTabKindDetachable } from '@/features/right-sidebar/registry';
 import { browserWebviewPool } from '@/features/right-sidebar/lib/browserWebviewPool';
 import {
+  activateGlobalTab,
   findGlobalTab,
-  getActiveGlobalTabId,
+  isGlobalTabId,
   rememberPluginWindowPlacement,
-  removeGlobalTab,
-  setActiveGlobalTabId,
-  useActiveGlobalTabId,
+  requestRevealSessionTab,
   type PluginViewTabState,
 } from '@/features/right-sidebar/globalTabs';
+import {
+  getGroupActiveTabId,
+  getTabGroup,
+  setCurrentRightSidebarSessionId,
+  setGroupActiveTabId,
+  subscribeTabGroups,
+} from '@/features/right-sidebar/tabGroups';
+import { useMigrateLegacyDispatchedTaskTabs } from '@/features/right-sidebar/lib/migrateLegacyDispatchedTaskTabs';
+import { hydrateBotGlanceTabState } from '@/features/right-sidebar/lib/openBotGlanceTab';
 import { parseDispatchedTaskTabState } from '@/features/right-sidebar/dispatchedTaskTabState';
 import { TabGroupHostProvider, type TabGroupHostValue } from '@/features/right-sidebar/tabGroupHost';
 import { useTabGroupPanes } from '@/features/right-sidebar/tabGroupPanes';
@@ -619,15 +628,67 @@ export function MainLayout() {
     [location.pathname, splitGroup.root],
   );
 
-  const activeSidebarTabId = useActiveGlobalTabId();
-  const activeSidebarTab = activeSidebarTabId ? findGlobalTab(activeSidebarTabId) : null;
-  const viewedDispatch = !isSettingsRoute && (rsbDetached ? rsbWindow.open : !isRightSidebarCollapsed)
-    && activeSidebarTab?.kind === 'dispatched-task'
-    ? parseDispatchedTaskTabState(activeSidebarTab.state) : null;
-  const viewedDispatchId = viewedDispatch && viewedDispatch.deviceId === null ? viewedDispatch.sessionId : null;
+  const [activeRightSidebarTabState, setActiveRightSidebarTabState] = useState<{
+    sessionId: string | null;
+    tabId: string | null;
+  } | null>(null);
+  const subscribeRightSidebarBucket = useCallback(
+    (onChange: () => void) =>
+      subscribeSidebarTabs((changedSessionId) => {
+        if (changedSessionId === rightSidebarSessionId) onChange();
+      }),
+    [rightSidebarSessionId],
+  );
+  const getRightSidebarBucketSnapshot = useCallback(
+    () => getBucket(rightSidebarSessionId),
+    [rightSidebarSessionId],
+  );
+  const rightSidebarBucket = useSyncExternalStore(
+    subscribeRightSidebarBucket,
+    getRightSidebarBucketSnapshot,
+  );
+  const rightSidebarGroupActiveId = useSyncExternalStore(
+    subscribeTabGroups,
+    () => getGroupActiveTabId('right', rightSidebarSessionId),
+  );
+  const attachedRightSidebarTabId =
+    !rsbDetached && activeRightSidebarTabState?.sessionId === rightSidebarSessionId
+      ? activeRightSidebarTabState.tabId
+      : null;
+  const resolvedRightSidebarTabId =
+    attachedRightSidebarTabId ?? rightSidebarGroupActiveId ?? rightSidebarBucket.activeTabId;
+  const activeSidebarTab =
+    resolvedRightSidebarTabId && !isGlobalTabId(resolvedRightSidebarTabId)
+      ? rightSidebarBucket.tabs.find((tab) => tab.id === resolvedRightSidebarTabId) ?? null
+      : null;
+  const viewedDispatchId = useMemo(() => {
+    if (isSettingsRoute || !(rsbDetached ? rsbWindow.open : !isRightSidebarCollapsed) || !activeSidebarTab) {
+      return null;
+    }
+    if (activeSidebarTab.kind === 'dispatched-task') {
+      const parsed = parseDispatchedTaskTabState(activeSidebarTab.state);
+      return parsed && parsed.deviceId === null ? parsed.sessionId : null;
+    }
+    if (activeSidebarTab.kind === 'bot-glance') {
+      const glance = hydrateBotGlanceTabState(activeSidebarTab.state);
+      return glance.activeSubTab === 'overview' && glance.selectedTaskId && !glance.selectedTaskDeviceId
+        ? glance.selectedTaskId
+        : null;
+    }
+    return null;
+  }, [activeSidebarTab, isRightSidebarCollapsed, isSettingsRoute, rsbDetached, rsbWindow.open]);
   const archiveViewedSessions = useMemo(() => viewedDispatchId
     ? [...new Set([...(typeof visibleSessions === 'string' ? [visibleSessions] : (visibleSessions ?? [])), viewedDispatchId])] : visibleSessions, [visibleSessions, viewedDispatchId]);
   useTaskArchiveProtection(dataOwnerId, dataOwnerGeneration, archiveViewedSessions);
+  useEffect(() => {
+    setCurrentRightSidebarSessionId(rightSidebarSessionId);
+  }, [rightSidebarSessionId]);
+  useEffect(() => () => setCurrentRightSidebarSessionId(null), []);
+  useMigrateLegacyDispatchedTaskTabs(
+    dataOwnerId,
+    dataOwnerGeneration,
+    isSecondaryWindow() ? null : rightSidebarSessionId,
+  );
   const syncAgentIslandVisibleSession = useStableCallback(() => {
     if (!isAgentIslandSupported()) return;
     if (!document.hasFocus()) return;
@@ -908,6 +969,7 @@ export function MainLayout() {
           const opened = await openDispatchedTaskIfKnown({
             sessionId: payload.id, deviceId: payload.deviceId,
             origin: payload.dispatchOrigin, confirmed: payload.taskTab === 'dispatch',
+            fallbackHostSessionId: rightSidebarSessionIdRef.current ?? undefined,
           }, navigate, current);
           if (!opened && current()) openMainTask();
         })().catch(() => {
@@ -1125,6 +1187,9 @@ export function MainLayout() {
               sessionId: targetSessionId,
             })
             .catch(() => undefined);
+          if (targetSessionId !== currentSessionId && opts.userInitiated !== false && opts.skipNavigate !== true) {
+            navigateToSessionRef.current?.(targetSessionId);
+          }
         } else if (targetSessionId === currentSessionId) {
           void window.electronAPI.rightSidebarWindow.close().catch(() => undefined);
         }
@@ -1141,7 +1206,7 @@ export function MainLayout() {
         });
       } else if (targetSessionId) {
         writeCollapsedFor(targetSessionId, targetCollapsed);
-        if (visibility === 'open' && opts.userInitiated !== false) {
+        if (visibility === 'open' && opts.userInitiated !== false && opts.skipNavigate !== true) {
           navigateToSessionRef.current?.(targetSessionId);
         }
       }
@@ -1274,8 +1339,15 @@ export function MainLayout() {
   useEffect(() => {
     if (isSecondaryWindow()) return;
     return window.electronAPI.rightSidebarWindow.onCommand((command) => {
-      if (command.type !== 'open-plugin-view' && command.type !== 'open-dispatched-task'
-        && command.sessionId !== rightSidebarSessionIdRef.current) return;
+      const commandHost =
+        command.type === 'open-plugin-view'
+          ? null
+          : command.type === 'open-dispatched-task'
+            ? command.hostSessionId
+            : command.type === 'open-turn-review'
+              ? (command.hostSessionId ?? command.sessionId)
+              : command.sessionId;
+      if (commandHost !== null && commandHost !== rightSidebarSessionIdRef.current) return;
       void executeSidebarCommand(command, {
         sessionId: rightSidebarSessionIdRef.current,
         deviceLinkDeviceId: rightSidebarWorkdirInfoRef.current.deviceLinkDeviceId,
@@ -1411,7 +1483,7 @@ export function MainLayout() {
       if (sessionId === null) {
         const globalTab = findGlobalTab(tabId);
         if (globalTab) {
-          setActiveGlobalTabId(tabId);
+          activateGlobalTab(tabId, rightSidebarSessionIdRef.current);
           const instanceId = (globalTab.state as PluginViewTabState | null)?.instanceId;
           if (instanceId && reason === 'merge') rememberPluginWindowPlacement(instanceId, false);
         }
@@ -1424,13 +1496,12 @@ export function MainLayout() {
       markPtyDetached(tabId);
       const refreshed = snapshot
         ? Promise.resolve(importReturnedTabState(snapshot))
-        : refreshSessionFromDb(sessionId, { forceTabIds: [tabId] });
+        : ensureHydrated(sessionId).then(() => refreshSessionFromDb(sessionId, { forceTabIds: [tabId] }));
       void refreshed
         .catch((err) => {
           applicationMenuLog.warn('refresh returned sidebar tab failed', { sessionId, tabId, err });
         })
         .then(() => {
-          if (rightSidebarSessionIdRef.current !== sessionId) return;
           void setActiveTab(sessionId, tabId).catch((err) => {
             applicationMenuLog.warn('activate returned sidebar tab failed', {
               sessionId,
@@ -1438,6 +1509,9 @@ export function MainLayout() {
               err,
             });
           });
+          setGroupActiveTabId(getTabGroup(tabId), sessionId, tabId);
+          if (rightSidebarSessionIdRef.current !== sessionId) return;
+          requestRevealSessionTab(sessionId, tabId);
           if (isRightSidebarCollapsedRef.current && !rsbDetachedRef.current) {
             writeCollapsedFor(sessionId, false);
             setIsRightSidebarCollapsed(false);
@@ -1951,14 +2025,12 @@ export function MainLayout() {
         ? Boolean(activeEl.closest(RSB_TERRITORY_SELECTOR))
         : lastInteractionInRsbRef.current;
     if (!rsbDetached && !isRightSidebarCollapsed && userInRsb) {
-      const activeGlobalId = getActiveGlobalTabId();
-      if (activeGlobalId && findGlobalTab(activeGlobalId)?.kind === 'dispatched-task') {
-        removeGlobalTab(activeGlobalId);
-        return true;
-      }
+      const activeTabId = rightSidebarActiveTabRef.current?.sessionId === sessionId
+        ? rightSidebarActiveTabRef.current.tabId
+        : null;
       const bucket = sessionId ? getBucket(sessionId) : null;
-      if (sessionId && bucket?.activeTabId) {
-        void closeTab(sessionId, bucket.activeTabId).catch((err) => {
+      if (sessionId && activeTabId && bucket?.tabs.some((tab) => tab.id === activeTabId)) {
+        void closeTab(sessionId, activeTabId).catch((err) => {
           applicationMenuLog.warn('close sidebar tab via shortcut failed', err);
         });
         return true;
@@ -2008,6 +2080,7 @@ export function MainLayout() {
     const previous = rightSidebarActiveTabRef.current;
     if (previous?.sessionId !== sessionId || previous.tabId !== tabId) {
       rightSidebarActiveTabRef.current = { sessionId, tabId };
+      setActiveRightSidebarTabState(rightSidebarActiveTabRef.current);
       for (const listener of rightSidebarActiveTabListeners.current) listener();
     }
     rememberRightSidebarActiveTab(tabId);

@@ -2,6 +2,7 @@ import { REMOTE_RESOURCE_GET_CHANNEL, REMOTE_RESOURCE_PROTOCOL_VERSION } from '@
 import { parseMailMessage, parseMailReaderChoices, parseMailDraftCallId } from '@cindy/maker-shared/mail-message';
 import { pendingGhostCardFormDelivery } from '@cindy/maker-shared/ghost-card-form';
 import { getSessionDeviceId } from '@/features/device-link/remoteProjectsStore';
+import { revealSessionTab } from '../globalTabs';
 import { addOrFocusSingletonTab, ensureHydrated, patchTabState } from '../store';
 import { routeSidebarCommand } from './detachedSidebarRouting';
 import { requestRightSidebarVisibility } from './sidebarCommands';
@@ -36,6 +37,7 @@ export async function openMailPreview(sessionId: string, url: string): Promise<v
   await ensureHydrated(sessionId);
   const tab = await addOrFocusSingletonTab(sessionId, 'mail-preview', { url });
   await patchTabState(sessionId, tab.id, () => ({ url }));
+  if (tab?.id) revealSessionTab(sessionId, tab.id);
   requestRightSidebarVisibility('open', { sessionId });
 }
 
@@ -50,5 +52,6 @@ export async function openMailCard(sessionId: string, callId: string): Promise<v
   const state = { url: '', callId };
   const tab = await addOrFocusSingletonTab(sessionId, 'mail-preview', state);
   await patchTabState(sessionId, tab.id, () => state);
+  if (tab?.id) revealSessionTab(sessionId, tab.id);
   requestRightSidebarVisibility('open', { sessionId });
 }

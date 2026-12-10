@@ -104,11 +104,12 @@ function parsePluginResource(r: Record<string, unknown>) {
 function parseCommand(raw: unknown): RsbWindowCommand {
   const r = requireObject(raw, 'command');
   if (r.type === 'open-dispatched-task') {
-    const { sessionId, deviceId, ownerStamp } = r;
-    if (typeof sessionId !== 'string' || !sessionId || sessionId.length > 256 ||
+    const { hostSessionId, sessionId, deviceId, ownerStamp } = r;
+    if (typeof hostSessionId !== 'string' || !hostSessionId || hostSessionId.length > 128 ||
+       typeof sessionId !== 'string' || !sessionId || sessionId.length > 256 ||
        (deviceId !== null && (typeof deviceId !== 'string' || !deviceId || deviceId.length > 256)) ||
        !isDataOwnerPushStamp(ownerStamp)) throwIpcError('INVALID_PARAMS', 'Invalid dispatched task target');
-    return { type: r.type, sessionId, deviceId, ownerStamp };
+    return { type: r.type, hostSessionId, sessionId, deviceId, ownerStamp };
   }
   if (r.type === 'open-plugin-view') {
     if (r.sessionId !== undefined || r.resourceViewId === undefined)

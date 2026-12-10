@@ -1,4 +1,4 @@
-import { addGlobalPluginTab, setActiveGlobalTabId } from '../globalTabs';
+import { activateGlobalTab, addGlobalPluginTab } from '../globalTabs';
 import { openPluginTaskTab } from './openPluginTaskTab';
 import { requestRightSidebarVisibility } from './sidebarCommands';
 import { routeSidebarCommand } from './detachedSidebarRouting';
@@ -17,7 +17,7 @@ export async function openPluginUiView(instanceId: string, viewId: string, sessi
     if (route === 'attached') {
       const tab = addGlobalPluginTab(instanceId, { ghost, resourceViewId: viewId, resourceInput: input });
       if (!tab) throw new Error('MCP_APP_VIEW_LIMIT');
-      setActiveGlobalTabId(tab.id);
+      activateGlobalTab(tab.id);
     }
     requestRightSidebarVisibility('open');
     return;

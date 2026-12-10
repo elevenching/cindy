@@ -8,6 +8,7 @@ import { createLogger } from '@/lib/logger';
 import { isSidebarTabWindow } from '@/lib/sidebarTabWindow';
 import { isTabPoppedOut } from '@/lib/sidebarTabWindowState';
 import {
+  activateGlobalTab,
   addGlobalPluginTab,
   findGlobalTabByInstance,
   resetPluginPlacement,
@@ -17,7 +18,6 @@ import {
   isPluginWindowPlacement,
   rememberPluginWindowPlacement,
   removeGlobalTab,
-  setActiveGlobalTabId,
   useGlobalTabs,
 } from './globalTabs';
 import { requestRightSidebarVisibility } from './lib/sidebarCommands';
@@ -62,7 +62,7 @@ export async function openPluginInSidebar(
   const activation = capturePluginViewIntent(instanceId, 'panel');
   await returnPluginTabFromWindow(tab.id);
   rememberPluginWindowPlacement(instanceId, false);
-  setActiveGlobalTabId(tab.id);
+  activateGlobalTab(tab.id);
   if (getTabGroup(tab.id) === 'right') requestRightSidebarVisibility('open');
   acceptPluginViewIntent(activation, ghost);
 }
@@ -74,7 +74,7 @@ export function openPluginInWindow(ghost: InstalledGhost): void {
   if (!tab || !api) return;
   const activation = capturePluginViewIntent(instanceId, 'panel');
   if (isSidebarTabWindow() || !api.open) {
-    setActiveGlobalTabId(tab.id);
+    activateGlobalTab(tab.id);
     acceptPluginViewIntent(activation, ghost);
     return;
   }
@@ -95,7 +95,7 @@ export function openPluginInWindow(ghost: InstalledGhost): void {
     .catch((err) => {
       log.warn('pop out plugin view failed', { instanceId, err });
       rememberPluginWindowPlacement(instanceId, false);
-      setActiveGlobalTabId(tab.id);
+      activateGlobalTab(tab.id);
       acceptPluginViewIntent(activation, ghost);
     });
 }
@@ -116,7 +116,7 @@ export function focusExistingPluginTab(ghost: InstalledGhost, view: PluginViewKi
       .then(() => acceptPluginViewIntent(activation, ghost)).catch(() => undefined);
     return true;
   }
-  setActiveGlobalTabId(existing.id);
+  activateGlobalTab(existing.id);
   if (getTabGroup(existing.id) === 'right') requestRightSidebarVisibility('open');
   acceptPluginViewIntent(activation, ghost);
   return true;

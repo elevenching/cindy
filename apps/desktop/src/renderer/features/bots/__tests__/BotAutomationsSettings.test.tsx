@@ -44,7 +44,12 @@ it.each([undefined, 1700000000000])('opens the exact bound task with or without 
   f.schedules = [schedule({ lastFiredAt })];
   renderSettings();
   fireEvent.click(sessionButton());
-  await waitFor(() => expect(f.openTab).toHaveBeenCalledWith('target', null, expect.any(Function)));
+  await waitFor(() => expect(f.openTab).toHaveBeenCalledWith(
+    'target',
+    null,
+    expect.any(Function),
+    { hostSessionId: 'canonical', skipAutoNavigate: true },
+  ));
   expect(f.navigate).toHaveBeenCalledWith('/bots/cindy-default/session/canonical');
   expect(f.read).toHaveBeenCalledExactlyOnceWith('target');
 });

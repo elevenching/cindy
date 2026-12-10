@@ -23,6 +23,10 @@ import {
 import { InlineReferenceChip } from './InlineReferenceChip';
 import { QuoteChip } from './QuoteChip';
 import { toast } from '@/lib/toast';
+import { isSidebarWindow } from '@/lib/sidebarWindow';
+import { isSidebarTabWindow } from '@/lib/sidebarTabWindow';
+import { getRsbWindowUiState } from '@/lib/rightSidebarWindowState';
+import { useRightSidebarHost } from '@/features/right-sidebar/lib/rightSidebarHostContext';
 import { openDispatchedTaskIfKnown } from '@/features/right-sidebar/lib/openDispatchedTaskTab';
 import { useLinkContextMenu } from './useLinkContextMenu';
 import { activateInlineLinkFromKeyboard, isSeparateLinkActivation } from './linkInteraction';
@@ -33,6 +37,7 @@ export interface SessionLinkChipProps {
   href: string;
   label?: string;
   dispatchNoticeSessionId?: string;
+  hostSessionId?: string;
 }
 
 function compactMessageLinkLabel(text: string): string {
@@ -46,11 +51,17 @@ function isSessionNotFoundError(err: unknown): boolean {
   return err instanceof Error && err.message.includes('[NOT_FOUND]');
 }
 
-export function useSessionLinkTarget(href: string, dispatchNoticeSessionId?: string, checkDispatch = false) {
+export function useSessionLinkTarget(
+  href: string,
+  dispatchNoticeSessionId?: string,
+  checkDispatch = false,
+  hostSessionId?: string,
+) {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const localDeviceId = useOptionalAuthDeviceId();
   const navigationMode = useSessionNavigationMode();
+  const rightSidebarHost = useRightSidebarHost();
   const reportSessionNavigation = useSessionNavigationIntent();
   const target = useMemo(() => parseSessionDeepLinkHref(href), [href]);
   const navigationRequestVersionRef = useRef(0);
@@ -74,6 +85,9 @@ export function useSessionLinkTarget(href: string, dispatchNoticeSessionId?: str
       && isDataOwnerGenerationCurrent(owner) && window.location.hash === path;
     const canOpenDispatchedTab = !separate && !messageClientId && navigationMode !== 'sidebar-embedded'
       && Boolean(dispatchNoticeSessionId || checkDispatch);
+    const isDetached = rightSidebarHost?.isDetached?.() ?? getRsbWindowUiState().detached;
+    const preferBotGlance = !isDetached && !isSidebarWindow() && !isSidebarTabWindow();
+    const fallbackHostSessionId = hostSessionId ?? dispatchNoticeSessionId;
     let deviceId = targetDeviceId ?? getStickySessionDeviceId(sessionId);
     if (targetDeviceId) {
       const selfDeviceId = localDeviceId ?? (await window.electronAPI?.getDeviceId?.()) ?? null;
@@ -106,7 +120,12 @@ export function useSessionLinkTarget(href: string, dispatchNoticeSessionId?: str
       }
       if (canOpenDispatchedTab) {
         if (await openDispatchedTaskIfKnown({
-          sessionId, deviceId, task: localSession ?? undefined, confirmed: Boolean(dispatchNoticeSessionId),
+          sessionId,
+          deviceId,
+          task: localSession ?? undefined,
+          confirmed: Boolean(dispatchNoticeSessionId),
+          preferBotGlance,
+          fallbackHostSessionId,
         }, navigate, active)) return null;
         if (!active()) return null;
       }
@@ -120,7 +139,13 @@ export function useSessionLinkTarget(href: string, dispatchNoticeSessionId?: str
       }
       if (!active()) return null;
       if (canOpenDispatchedTab && remoteSession?.createdBySession?.botId) {
-        if (await openDispatchedTaskIfKnown({ sessionId, deviceId, task: remoteSession }, navigate, active)) return null;
+        if (await openDispatchedTaskIfKnown({
+          sessionId,
+          deviceId,
+          task: remoteSession,
+          preferBotGlance,
+          fallbackHostSessionId,
+        }, navigate, active)) return null;
         if (!active()) return null;
       }
       if (separate) {
@@ -153,8 +178,8 @@ export function useSessionLinkTarget(href: string, dispatchNoticeSessionId?: str
   return { openTarget, navigationMode };
 }
 
-export function SessionLinkChip({ href, label, dispatchNoticeSessionId }: SessionLinkChipProps) {
-  const { openTarget, navigationMode } = useSessionLinkTarget(href, dispatchNoticeSessionId, true);
+export function SessionLinkChip({ href, label, dispatchNoticeSessionId, hostSessionId }: SessionLinkChipProps) {
+  const { openTarget, navigationMode } = useSessionLinkTarget(href, dispatchNoticeSessionId, true, hostSessionId);
   const { t } = useTranslation();
   const localDeviceId = useOptionalAuthDeviceId();
   const target = useMemo(() => parseSessionDeepLinkHref(href), [href]);

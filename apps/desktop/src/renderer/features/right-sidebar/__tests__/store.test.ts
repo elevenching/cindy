@@ -3,6 +3,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { _resetTabKindRegistry, registerTabKind } from '../registry';
 import {
+  __resetTabGroupsForTest,
+  getGroupActiveTabId,
+  setGroupActiveTabId,
+} from '../tabGroups';
+import {
   _resetPopupTabsForTests,
   isPopupSpawnedTab,
   markPopupSpawnedTab,
@@ -74,12 +79,14 @@ describe('RSB store', () => {
     ipc = makeIpcStub();
     installIpc(ipc);
     _resetPopupTabsForTests();
+    __resetTabGroupsForTest();
   });
 
   afterEach(() => {
     store._resetStore();
     _resetTabKindRegistry();
     _resetPopupTabsForTests();
+    __resetTabGroupsForTest();
     vi.restoreAllMocks();
   });
 
@@ -1523,5 +1530,71 @@ describe('multi-tab window handoff merge (memory-only sessions)', () => {
     expect(store.getBucket('remote-m2').activeTabId).toBe('tab-b');
     expect(stub.close).not.toHaveBeenCalled();
     expect(store.isTabClosing('tab-b')).toBe(false);
+  });
+
+  it('importReturnedTabState hydrates an unhydrated remote session with its returned dispatched-task tab', async () => {
+    store = await import('../store');
+    store._resetStore();
+    const stub = makeIpcStub();
+    installIpc(stub);
+    store.importReturnedTabState({
+      sessionId: 'remote-returned',
+      tab: {
+        id: 'disp-ret',
+        kind: 'dispatched-task',
+        state: { sessionId: 'exec-1', deviceId: 'dev-1' },
+      },
+    });
+    const bucket = store.getBucket('remote-returned');
+    expect(bucket.hydrated).toBe(true);
+    expect(bucket.activeTabId).toBe('disp-ret');
+    expect(bucket.tabs).toEqual([
+      {
+        id: 'disp-ret',
+        kind: 'dispatched-task',
+        state: { sessionId: 'exec-1', deviceId: 'dev-1' },
+      },
+    ]);
+    expect(stub.upsert).not.toHaveBeenCalled();
+  });
+
+  it('closeTab and removeTabLocally clear groupActive entries only for the closed tab', async () => {
+    store = await import('../store');
+    store._resetStore();
+    const stub = makeIpcStub();
+    stub.list.mockImplementation(async ({ sessionId }: { sessionId: string }) => {
+      if (sessionId === 'session-a') {
+        return {
+          tabs: [
+            { id: 'tab-a1', kind: 'file-browser', state: null },
+            { id: 'tab-a2', kind: 'file-browser', state: null },
+          ],
+          activeTabId: 'tab-a1',
+        };
+      }
+      if (sessionId === 'session-b') {
+        return {
+          tabs: [{ id: 'tab-b1', kind: 'file-browser', state: null }],
+          activeTabId: 'tab-b1',
+        };
+      }
+      return { tabs: [], activeTabId: null };
+    });
+    installIpc(stub);
+    await store.ensureHydrated('session-a');
+    await store.ensureHydrated('session-b');
+    setGroupActiveTabId('right', 'session-a', 'tab-a1');
+    setGroupActiveTabId('left', 'session-a', 'tab-a2');
+    setGroupActiveTabId('right', 'session-b', 'tab-b1');
+
+    await store.closeTab('session-a', 'tab-a1', { skipBeforeClose: true });
+    expect(getGroupActiveTabId('right', 'session-a')).toBeNull();
+    expect(getGroupActiveTabId('left', 'session-a')).toBe('tab-a2');
+    expect(getGroupActiveTabId('right', 'session-b')).toBe('tab-b1');
+    expect(store.getBucket('session-b').tabs.map((tab) => tab.id)).toEqual(['tab-b1']);
+
+    store.removeTabLocally('session-a', 'tab-a2');
+    expect(getGroupActiveTabId('left', 'session-a')).toBeNull();
+    expect(getGroupActiveTabId('right', 'session-b')).toBe('tab-b1');
   });
 });

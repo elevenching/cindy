@@ -28,7 +28,7 @@ export interface RsbWindowContext {
 }
 
 export type RsbWindowCommand =
-  | { type: 'open-dispatched-task'; sessionId: string; deviceId: string | null; ownerStamp: DataOwnerPushStamp }
+  | { type: 'open-dispatched-task'; hostSessionId: string; sessionId: string; deviceId: string | null; ownerStamp: DataOwnerPushStamp }
   | { type: 'open-plugin-view'; instanceId: string; resourceViewId: string; resourceInput?: Record<string, unknown> }
   | {
       type: 'open-plugin-task';

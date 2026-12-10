@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { _resetStore, addTab, ensureHydrated, getBucket } from '../../store';
 import { registerEmbeddedSidebarHost } from '../embeddedSidebarHost';
 import { routeSidebarCommand } from '../detachedSidebarRouting';
-import { __resetGlobalTabsForTest, addGlobalPluginTab, getActiveGlobalTabId, getGlobalTabs, setActiveGlobalTabId, subscribeRevealSessionTab } from '../../globalTabs';
+import { __resetGlobalTabsForTest, activateGlobalTab, addGlobalPluginTab, getGlobalTabs, subscribeRevealSessionTab } from '../../globalTabs';
 import { __resetTabGroupsForTest, getGroupActiveTabId, setTabGroup } from '../../tabGroups';
 import { openPluginTaskTab } from '../openPluginTaskTab';
 import { _resetSidebarCommandsForTests, onRequestRightSidebarVisibility } from '../sidebarCommands';
@@ -99,7 +99,7 @@ describe('openPluginTaskTab', () => {
         mcpApps: { ui: { resources: [{ uri: 'ui://board', file: 'board.html' }], tools: {} },
           host: { views: [{ id: 'board', title: 'Board', resourceUri: 'ui://board' }] } } } };
     installed.ghosts = [ghost];
-    const previous = addGlobalPluginTab('previous')!; setActiveGlobalTabId(previous.id);
+    const previous = addGlobalPluginTab('previous')!; activateGlobalTab(previous.id, null);
     vi.mocked(routeSidebarCommand).mockResolvedValue(route);
     const opening = openPluginUiView('sim', 'board', null, { selected: 'one' });
     if (route === 'stale-context') await expect(opening).rejects.toThrow('MCP_APP_HOST_NOT_READY');
@@ -107,7 +107,7 @@ describe('openPluginTaskTab', () => {
     expect(routeSidebarCommand).toHaveBeenCalledWith({ type: 'open-plugin-view', instanceId: 'sim',
       resourceViewId: 'board', resourceInput: { selected: 'one' } });
     const target = getGlobalTabs().find(tab => (tab.state as { resourceViewId?: string } | null)?.resourceViewId === 'board');
-    expect(getActiveGlobalTabId()).toBe(route === 'attached' ? target!.id : previous.id);
+    expect(getGroupActiveTabId('right', null)).toBe(route === 'attached' ? target!.id : previous.id);
     if (route !== 'attached') expect(target).toBeUndefined();
   });
   it.each([true, false])('opens the selected worktree only with task context permission (%s)', async allowed => {
@@ -165,20 +165,23 @@ describe('openPluginTaskTab', () => {
     'selects the target before its shell mounts without disturbing unrelated views: %s',
     async (state) => {
       const global = addGlobalPluginTab('manager')!;
-      setActiveGlobalTabId(global.id);
+      activateGlobalTab(global.id, 'task-2');
       await openPluginTaskTab('task-2', 'sim', { userInitiated: false });
       const tab = getBucket('task-2').tabs[0];
       setTabGroup(tab.id, 'left');
       setTabGroup(global.id, state === 'other-group' ? 'right' : 'left');
+      activateGlobalTab(global.id, 'task-2');
       if (state === 'popped-out') {
         __setSidebarTabWindowsStateForTest({ [tab.id]: { windowId: 'window-1', sessionId: 'task-2', open: true } });
         window.electronAPI.sidebarTabWindow = { focus: vi.fn(async () => {}) } as unknown as Window['electronAPI']['sidebarTabWindow'];
       }
       await openPluginTaskTab('task-2', 'sim', { userInitiated: state !== 'passive' });
       expect(getBucket('task-2').activeTabId).toBe(tab.id);
-      expect(getActiveGlobalTabId()).toBe(state === 'same-group' ? null : global.id);
+      expect(getGroupActiveTabId(state === 'other-group' ? 'right' : 'left', 'task-2')).toBe(
+        state === 'same-group' ? tab.id : global.id,
+      );
       expect(getGroupActiveTabId('left', 'task-2')).toBe(
-        state === 'same-group' || state === 'other-group' ? tab.id : null,
+        state === 'same-group' || state === 'other-group' ? tab.id : global.id,
       );
     },
   );

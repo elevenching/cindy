@@ -25,7 +25,8 @@ import {
   patchTabState,
   setActiveTab,
 } from '../store';
-import { getActiveGlobalTabId, requestRevealSessionTab, setActiveGlobalTabId } from '../globalTabs';
+import { requestRevealSessionTab, revealSessionTab } from '../globalTabs';
+import { getGroupActiveTabId, getTabGroup } from '../tabGroups';
 
 let focusCounter = 0;
 function nextFocusNonce(): number {
@@ -135,7 +136,7 @@ export async function openGroupThreadTab(opts: {
       return existing.id;
     }
     await setActiveTab(sessionId, existing.id);
-    setActiveGlobalTabId(null);
+    revealSessionTab(sessionId, existing.id);
     requestRightSidebarVisibility('open', { sessionId, userInitiated: true });
     return existing.id;
   }
@@ -160,7 +161,7 @@ export async function openGroupThreadTab(opts: {
   }
 
   const tab = await addTab(sessionId, 'group-thread', initialState, { memoryOnlyTabId: topicKey });
-  setActiveGlobalTabId(null);
+  revealSessionTab(sessionId, tab.id);
   requestRightSidebarVisibility('open', { sessionId, userInitiated: true });
   return tab.id;
 }
@@ -224,7 +225,7 @@ export async function openGroupThreadListTab(opts: {
       return existing.id;
     }
     await setActiveTab(sessionId, existing.id);
-    setActiveGlobalTabId(null);
+    revealSessionTab(sessionId, existing.id);
     requestRightSidebarVisibility('open', { sessionId, userInitiated: true });
     return existing.id;
   }
@@ -247,7 +248,7 @@ export async function openGroupThreadListTab(opts: {
   }
 
   const tab = await addTab(sessionId, 'group-thread-list', initialState, { memoryOnlyTabId: topicKey });
-  setActiveGlobalTabId(null);
+  revealSessionTab(sessionId, tab.id);
   requestRightSidebarVisibility('open', { sessionId, userInitiated: true });
   return tab.id;
 }
@@ -272,15 +273,13 @@ export async function toggleGroupThreadListTab(
     return !state.groupId || state.groupId === groupId;
   });
 
-  if (
-    existing &&
-    !sidebarCollapsed &&
-    !isTabPoppedOut(existing.id) &&
-    getActiveGlobalTabId() === null &&
-    bucket.activeTabId === existing.id
-  ) {
-    await closeTab(sessionId, existing.id);
-    return;
+  if (existing && !sidebarCollapsed && !isTabPoppedOut(existing.id)) {
+    const groupActive = getGroupActiveTabId(getTabGroup(existing.id), sessionId);
+    const isVisible = groupActive ? groupActive === existing.id : bucket.activeTabId === existing.id;
+    if (isVisible) {
+      await closeTab(sessionId, existing.id);
+      return;
+    }
   }
   await openGroupThreadListTab({ groupId });
 }
@@ -345,7 +344,7 @@ export async function openDmThreadTab(opts: {
       return existing.id;
     }
     await setActiveTab(sessionId, existing.id);
-    setActiveGlobalTabId(null);
+    revealSessionTab(sessionId, existing.id);
     requestRightSidebarVisibility('open', { sessionId, userInitiated: true });
     return existing.id;
   }
@@ -371,7 +370,7 @@ export async function openDmThreadTab(opts: {
   }
 
   const tab = await addTab(sessionId, 'dm-thread', initialState);
-  setActiveGlobalTabId(null);
+  revealSessionTab(sessionId, tab.id);
   requestRightSidebarVisibility('open', { sessionId, userInitiated: true });
   return tab.id;
 }

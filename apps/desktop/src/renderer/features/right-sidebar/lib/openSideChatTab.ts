@@ -32,6 +32,7 @@ import type { Session } from '@/lib/ccAgent.types';
 import { readSessionBatch } from '@/lib/sessionBatchRead';
 import { standardSessionRoute } from '@/lib/orcaSessionIdentity';
 import type { NavigateFunction } from 'react-router-dom';
+import { revealSessionTab } from '../globalTabs';
 import { addTab, closeTab, ensureHydrated, getBucket, patchTabState, setActiveTab, subscribe } from '../store';
 import { mergeSidebarWindowBack } from './mergeSidebarWindowBack';
 import { requestRightSidebarVisibility } from './sidebarCommands';
@@ -364,9 +365,10 @@ export async function reopenLinkedSideChat(
   await ensureHydrated(parentId);
   if (!isDataOwnerGenerationCurrent(owner)) return;
   const existing = findLinkedSideChatTab(parentId, childId, deviceId);
+  const tab = existing ?? await addTab(parentId, 'side-chat', { sessionId: childId, deviceId });
   if (existing) await setActiveTab(parentId, existing.id);
-  else await addTab(parentId, 'side-chat', { sessionId: childId, deviceId });
   if (!isDataOwnerGenerationCurrent(owner)) return;
+  if (tab?.id) revealSessionTab(parentId, tab.id);
   requestRightSidebarVisibility('open', { sessionId: parentId, userInitiated: false });
   navigate(standardSessionRoute(parentId, deviceId));
 }
@@ -438,6 +440,7 @@ export async function openSideChatTab(
       },
     });
     if (!registeredTabId) registerForTab(tab.id);
+    if (tab?.id) revealSessionTab(sessionId, tab.id);
     if (!options.placement?.onOptimisticAdd && (!options.placement?.groupId || options.placement.groupId === 'right')) {
       requestRightSidebarVisibility('open', { sessionId, userInitiated: true });
     }

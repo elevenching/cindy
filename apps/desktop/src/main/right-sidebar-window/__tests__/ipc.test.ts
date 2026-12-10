@@ -12,7 +12,10 @@ vi.mock('electron', () => {
     },
   };
 });
-vi.mock('../../security/trustedAppRenderer.js', () => ({ assertTrustedAppRendererEvent: vi.fn() }));
+vi.mock('../../security/trustedAppRenderer.js', () => ({
+  assertTrustedAppRendererEvent: vi.fn(),
+  isTrustedTopLevelCindyRendererEvent: vi.fn(() => true),
+}));
 
 import { ipcMain, type BrowserWindow } from 'electron';
 
@@ -132,6 +135,30 @@ describe('right-sidebar-window IPC', () => {
     await handler({ sender: mainWebContents }, { command, allowOpen: true });
     expect(controller.routeCommand).toHaveBeenCalledWith({ command, allowOpen: true });
     await expect(handler({ sender: mainWebContents }, { command: { ...command, callId: '' }, allowOpen: true })).rejects.toThrow(/callId/);
+  });
+
+  it('requires a valid hostSessionId on open-dispatched-task commands', async () => {
+    const controller = makeController();
+    const { handler, mainWebContents } = registerController(controller);
+    const ownerStamp = getActiveDataOwnerPushStamp();
+    const command = {
+      type: 'open-dispatched-task',
+      hostSessionId: 'partner-a',
+      sessionId: 'execution-1',
+      deviceId: null,
+      ownerStamp,
+    };
+    await expect(handler({ sender: mainWebContents }, { command, allowOpen: true })).resolves.toBe('routed');
+    expect(controller.routeCommand).toHaveBeenLastCalledWith({ command, allowOpen: true }, expect.any(Function));
+
+    for (const badHost of [undefined, '', 'x'.repeat(129)]) {
+      await expect(
+        handler(
+          { sender: mainWebContents },
+          { command: { ...command, hostSessionId: badHost }, allowOpen: true },
+        ),
+      ).rejects.toThrow(/Invalid dispatched task target/);
+    }
   });
   it('forwards the optional device-link origin, Subagents eligibility and Bot identity', () => {
     const controller = makeController();

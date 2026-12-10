@@ -3,7 +3,6 @@ import {
   findGlobalTab,
   isGlobalTabId,
   rememberPluginWindowPlacement,
-  setActiveGlobalTabId,
   type PluginViewTabState,
 } from './globalTabs';
 import { requestRightSidebarVisibility } from './lib/sidebarCommands';
@@ -21,7 +20,6 @@ export function moveTabToGroup(
   setTabGroup(tabId, target);
   setGroupActiveTabId(target, sessionId, tabId);
   if (isGlobalTabId(tabId)) {
-    setActiveGlobalTabId(tabId);
     const instanceId = (findGlobalTab(tabId)?.state as PluginViewTabState | null)?.instanceId;
     if (instanceId) rememberPluginWindowPlacement(instanceId, false);
   } else if (sessionId) {

@@ -7,9 +7,18 @@ import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { createLogger } from '@/lib/logger';
 import { isSidebarTabWindow } from '@/lib/sidebarTabWindow';
 import { isTabPoppedOut } from '@/lib/sidebarTabWindowState';
-import { clearTabGroup, getTabGroupAssignments, setTabGroup, type TabGroupId } from './tabGroups';
+import {
+  clearGroupActiveTabId,
+  clearTabGroup,
+  getCurrentRightSidebarSessionId,
+  getTabGroup,
+  getTabGroupAssignments,
+  setGroupActiveTabId,
+  setTabGroup,
+  type TabGroupId,
+} from './tabGroups';
 import type { TabState } from './types';
-import { dispatchedTaskTabId, parseDispatchedTaskTabState, type DispatchedTaskTabState } from './dispatchedTaskTabState';
+import { dispatchedTaskTabId, parseDispatchedTaskTabState } from './dispatchedTaskTabState';
 
 const log = createLogger('rightSidebar.globalTabs');
 
@@ -51,6 +60,7 @@ export function tabShowsPluginView(
 
 export interface GlobalTabsSnapshot {
   tabs: TabState[];
+  legacyDispatchedTabs?: TabState[];
   dismissedInstanceIds: string[];
   placedInstanceIds: string[];
   windowInstanceIds: string[];
@@ -59,6 +69,7 @@ export interface GlobalTabsSnapshot {
 
 const EMPTY: GlobalTabsSnapshot = Object.freeze({
   tabs: [],
+  legacyDispatchedTabs: [],
   dismissedInstanceIds: [],
   placedInstanceIds: [],
   windowInstanceIds: [],
@@ -71,7 +82,6 @@ function stringList(raw: unknown): string[] {
 
 let cache: GlobalTabsSnapshot | null = null;
 let cacheOwnerKey: string | null = null;
-let activeGlobalTabId: string | null = null;
 const subscribers = new Set<() => void>();
 let storageListenerWired = false;
 
@@ -86,6 +96,7 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
 export function sanitizeGlobalTabsSnapshot(raw: unknown): GlobalTabsSnapshot {
   if (!isPlainObject(raw)) return EMPTY;
   const tabs: TabState[] = [];
+  const legacyDispatchedTabs: TabState[] = [];
   const seen = new Set<string>();
   if (Array.isArray(raw.tabs)) {
     for (const entry of raw.tabs) {
@@ -95,9 +106,8 @@ export function sanitizeGlobalTabsSnapshot(raw: unknown): GlobalTabsSnapshot {
         const state = parseDispatchedTaskTabState(entry.state);
         if (state && entry.id === dispatchedTaskTabId(state)) {
           seen.add(entry.id);
-          tabs.push({ id: entry.id, kind: entry.kind, state });
+          legacyDispatchedTabs.push({ id: entry.id, kind: entry.kind, state });
         }
-        if (tabs.length >= MAX_GLOBAL_TABS) break;
         continue;
       }
       if (entry.kind !== 'plugin-view') continue;
@@ -120,6 +130,7 @@ export function sanitizeGlobalTabsSnapshot(raw: unknown): GlobalTabsSnapshot {
   }
   return {
     tabs,
+    legacyDispatchedTabs,
     dismissedInstanceIds: stringList(raw.dismissedInstanceIds),
     placedInstanceIds: stringList(raw.placedInstanceIds),
     windowInstanceIds: stringList(raw.windowInstanceIds),
@@ -180,19 +191,38 @@ export function findGlobalTab(tabId: string): TabState | null {
 
 function persist(next: GlobalTabsSnapshot): void {
   const key = ownerKey();
-  cache = next;
+  const legacyDispatchedTabs = next.legacyDispatchedTabs ?? [];
+  const normalized: GlobalTabsSnapshot = {
+    tabs: next.tabs,
+    legacyDispatchedTabs,
+    dismissedInstanceIds: next.dismissedInstanceIds,
+    placedInstanceIds: next.placedInstanceIds,
+    windowInstanceIds: next.windowInstanceIds,
+    maximizedInstanceIds: next.maximizedInstanceIds,
+  };
+  cache = normalized;
   cacheOwnerKey = key;
   try {
     if (
-      next.tabs.length === 0 &&
-      next.dismissedInstanceIds.length === 0 &&
-      next.placedInstanceIds.length === 0 &&
-      next.windowInstanceIds.length === 0 &&
-      next.maximizedInstanceIds.length === 0
+      normalized.tabs.length === 0 &&
+      legacyDispatchedTabs.length === 0 &&
+      normalized.dismissedInstanceIds.length === 0 &&
+      normalized.placedInstanceIds.length === 0 &&
+      normalized.windowInstanceIds.length === 0 &&
+      normalized.maximizedInstanceIds.length === 0
     ) {
       window.localStorage.removeItem(key);
     } else {
-      window.localStorage.setItem(key, JSON.stringify(next));
+      window.localStorage.setItem(
+        key,
+        JSON.stringify({
+          tabs: [...normalized.tabs, ...legacyDispatchedTabs],
+          dismissedInstanceIds: normalized.dismissedInstanceIds,
+          placedInstanceIds: normalized.placedInstanceIds,
+          windowInstanceIds: normalized.windowInstanceIds,
+          maximizedInstanceIds: normalized.maximizedInstanceIds,
+        }),
+      );
     }
   } catch (err) {
     log.warn('persist global tabs failed', { err });
@@ -272,15 +302,23 @@ export function addGlobalPluginTab(
   return tab;
 }
 
-export function addGlobalDispatchedTaskTab(state: DispatchedTaskTabState): TabState | null {
+export function hasLegacyGlobalDispatchedTabs(): boolean {
+  return (getGlobalTabsSnapshot().legacyDispatchedTabs?.length ?? 0) > 0;
+}
+
+export function readLegacyGlobalDispatchedTaskTabs(): TabState[] {
+  return [...(freshSnapshot().legacyDispatchedTabs ?? [])];
+}
+
+export function consumeLegacyGlobalDispatchedTaskTab(tabId: string): boolean {
   const current = freshSnapshot();
-  const id = dispatchedTaskTabId(state);
-  const existing = current.tabs.find(tab => tab.id === id);
-  if (existing) return existing;
-  if (current.tabs.length >= MAX_GLOBAL_TABS) return null;
-  const tab = { id, kind: 'dispatched-task', state } satisfies TabState;
-  persist({ ...current, tabs: [...current.tabs, tab] });
-  return tab;
+  const legacy = current.legacyDispatchedTabs ?? [];
+  if (!legacy.some((tab) => tab.id === tabId)) return false;
+  persist({
+    ...current,
+    legacyDispatchedTabs: legacy.filter((tab) => tab.id !== tabId),
+  });
+  return true;
 }
 
 export function removeGlobalTab(tabId: string): void {
@@ -291,7 +329,7 @@ export function removeGlobalTab(tabId: string): void {
   const dismissed = instanceId && !current.dismissedInstanceIds.includes(instanceId)
     ? [...current.dismissedInstanceIds, instanceId]
     : current.dismissedInstanceIds;
-  if (activeGlobalTabId === tabId) activeGlobalTabId = null;
+  clearGroupActiveTabId(tabId);
   persist({
     ...current,
     tabs: current.tabs.filter((candidate) => candidate.id !== tabId),
@@ -490,15 +528,18 @@ export function reconcileGlobalPluginTabs(ghosts: readonly InstalledGhost[]): vo
   ) {
     return;
   }
-  if (activeGlobalTabId && !tabs.some((tab) => tab.id === activeGlobalTabId)) {
-    activeGlobalTabId = null;
-  }
   for (const id of current.placedInstanceIds) {
     if (!installed.has(id)) clearTabGroup(globalTabIdForInstance(id));
   }
-  for (const tab of current.tabs) if (!tabs.includes(tab)) clearTabGroup(tab.id);
+  for (const tab of current.tabs) {
+    if (!tabs.includes(tab)) {
+      clearTabGroup(tab.id);
+      clearGroupActiveTabId(tab.id);
+    }
+  }
   persist({
     tabs,
+    legacyDispatchedTabs: current.legacyDispatchedTabs,
     dismissedInstanceIds: dismissed,
     placedInstanceIds: placed,
     windowInstanceIds: windowed,
@@ -506,16 +547,21 @@ export function reconcileGlobalPluginTabs(ghosts: readonly InstalledGhost[]): vo
   });
 }
 
-export function getActiveGlobalTabId(): string | null {
-  if (activeGlobalTabId && !isGlobalTabId(activeGlobalTabId)) activeGlobalTabId = null;
-  return activeGlobalTabId;
+export function activateGlobalTab(
+  tabId: string,
+  sessionId: string | null = getCurrentRightSidebarSessionId(),
+  groupId?: TabGroupId,
+): boolean {
+  if (!isGlobalTabId(tabId)) return false;
+  setGroupActiveTabId(groupId ?? getTabGroup(tabId), sessionId, tabId);
+  return true;
 }
 
-export function setActiveGlobalTabId(tabId: string | null): void {
-  const next = tabId && isGlobalTabId(tabId) ? tabId : null;
-  if (next === activeGlobalTabId) return;
-  activeGlobalTabId = next;
-  notify();
+export function revealSessionTab(sessionId: string, tabId: string): void {
+  if (!isTabPoppedOut(tabId)) {
+    setGroupActiveTabId(getTabGroup(tabId), sessionId, tabId);
+  }
+  requestRevealSessionTab(sessionId, tabId);
 }
 
 type RevealSessionTabListener = (sessionId: string, tabId: string) => void;
@@ -544,13 +590,8 @@ export function useGlobalTabs(): TabState[] {
   return useSyncExternalStore(subscribeGlobalTabs, getGlobalTabs);
 }
 
-export function useActiveGlobalTabId(): string | null {
-  return useSyncExternalStore(subscribeGlobalTabs, getActiveGlobalTabId);
-}
-
 export function __resetGlobalTabsForTest(): void {
   cache = null;
   cacheOwnerKey = null;
-  activeGlobalTabId = null;
   subscribers.clear();
 }

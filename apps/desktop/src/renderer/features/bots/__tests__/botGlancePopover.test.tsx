@@ -9,8 +9,9 @@ import type { AgentIslandSessionActivity } from '../../../../shared/agentIsland'
 import type { AgentBotActivityArchiveRequest, AgentBotActivityArchiveResult, AgentBotActivityItem, AgentBotActivityQuery } from '../../../../shared/agentBotActivities';
 import type { BotChatIdentity } from '../BotSessionContentHeader';
 import { clearAgentBotActivityTarget, readAgentBotActivityTarget } from '../agentBotActivityTarget';
-import { getBucket } from '@/features/right-sidebar/store';
-import { __resetGlobalTabsForTest, getActiveGlobalTabId, getGlobalTabs } from '@/features/right-sidebar/globalTabs';
+import { _resetStore, getBucket } from '@/features/right-sidebar/store';
+import { __resetGlobalTabsForTest, getGlobalTabs } from '@/features/right-sidebar/globalTabs';
+import { __resetTabGroupsForTest, getGroupActiveTabId } from '@/features/right-sidebar/tabGroups';
 
 const h = vi.hoisted(() => ({
   navigate: vi.fn(),
@@ -136,7 +137,9 @@ beforeEach(() => {
   h.changeArchive.mockReset();
   h.activityListeners.clear();
   window.localStorage.clear();
+  _resetStore();
   __resetGlobalTabsForTest();
+  __resetTabGroupsForTest();
   (window as unknown as { electronAPI: unknown }).electronAPI = {
     localDb: {
       bots: { workbench: { followScopes: async () => h.scopes } },
@@ -446,10 +449,13 @@ describe('BotGlanceButton', () => {
     expect(h.openExternal).toHaveBeenCalledWith('https://github.com/makecindy/cindy/pull/123');
     fireEvent.click(screen.getByText('bots.historyTitle'));
     fireEvent.click(screen.getByText('Session title B'));
-    await waitFor(() => expect(getGlobalTabs()).toEqual([
+    await waitFor(() => expect(getBucket(bot.sessionId).tabs).toEqual([
       expect.objectContaining({ kind: 'dispatched-task', state: { sessionId: 'task-b', deviceId: 'mini' } }),
     ]));
-    expect(getActiveGlobalTabId()).toBe(getGlobalTabs()[0].id);
+    expect(getGlobalTabs()).toEqual([]);
+    const tabB = getBucket(bot.sessionId).tabs[0];
+    expect(getBucket(bot.sessionId).activeTabId).toBe(tabB.id);
+    expect(getGroupActiveTabId('right', bot.sessionId)).toBe(tabB.id);
     expect(h.navigate).not.toHaveBeenCalled();
     fireEvent.click(screen.getByTestId('bot-glance-button'));
     fireEvent.click(await screen.findByText('Session title A'));
@@ -457,18 +463,32 @@ describe('BotGlanceButton', () => {
 
   });
 
-  it('finds a persisted dispatch without a scope row only for its actual creator device', async () => {
+  it('finds a persisted dispatch without a scope row only for its actual creator device and supports multiple dispatched tabs per partner', async () => {
     const task = { id: 'dispatched', title: 'Direct dispatch', status: 'active',
       projectDir: '/tmp/owners/owner-a/bots/other/workspace', workspaceKind: 'project',
       createdBySession: { kind: 'session', sessionId: 'start', botId: 'bot-1' } };
-    h.sessions = [task, { ...task, id: 'remote-dispatch', title: 'Different bot', createdBySession: {
+    const second = { id: 'dispatched-2', title: 'Second dispatch', status: 'active',
+      projectDir: '/tmp/owners/owner-a/bots/other/workspace', workspaceKind: 'project',
+      createdBySession: { kind: 'session', sessionId: 'start', botId: 'bot-1' } };
+    h.sessions = [task, second, { ...task, id: 'remote-dispatch', title: 'Different bot', createdBySession: {
       ...task.createdBySession, sessionId: 'different-peer::start', deviceId: 'different-peer',
     } }];
     await openGlance();
     expect(screen.queryByText('Different bot')).toBeNull();
     fireEvent.click(screen.getByText('Direct dispatch'));
-    await waitFor(() => expect(getGlobalTabs()[0]?.state).toEqual({ sessionId: 'dispatched', deviceId: null }));
+    await waitFor(() => expect(getBucket(bot.sessionId).tabs.map(tab => tab.state)).toEqual([
+      { sessionId: 'dispatched', deviceId: null },
+    ]));
+    expect(getGlobalTabs()).toEqual([]);
     expect(h.navigate).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId('bot-glance-button'));
+    fireEvent.click(await screen.findByText('Second dispatch'));
+    await waitFor(() => expect(getBucket(bot.sessionId).tabs.map(tab => tab.state)).toEqual([
+      { sessionId: 'dispatched', deviceId: null },
+      { sessionId: 'dispatched-2', deviceId: null },
+    ]));
+    expect(getBucket('other-partner-session').tabs).toEqual([]);
   });
 
   it('shows PR follow-up only for an active matching PR on the exact execution device', async () => {
