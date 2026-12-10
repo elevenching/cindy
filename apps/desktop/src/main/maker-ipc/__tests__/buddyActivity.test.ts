@@ -797,6 +797,88 @@ it('delivers two projects from the same task with separate receipts across a los
   expect([...f.chat.keys()]).toEqual([`buddy-activity:result:${first.id}`, `buddy-activity:result:${second.id}`]);
 });
 
+it.each([false, true])('continues the original execution once after restart, previously delivered=%s', async delivered => {
+  const f = fixture();
+  f.ports.send = vi.fn(f.ports.send);
+  const first = mustRead(await f.run('lead', {
+    action: 'dispatch', key: 'restart-project', kind: 'project', title: 'Project', message: 'Original work',
+  }, 'initial'));
+  f.ports.canResumeRestartExecution = async sessionId => sessionId === first.sessionId;
+  const report = (service: typeof f.service, activity: ReturnType<typeof mustRead>, phase: 'verifying' | 'completed', inputId?: string) =>
+    service.run({ sessionId: first.sessionId, inputId }, {
+      action: 'report', activity_id: activity.id, expected_revision: activity.revision, phase, progress: 'Checked',
+      ...(phase === 'completed' && { conclusion: 'Checked result', evidence: 'Recorded check' }),
+    }, f.ports);
+  const review = (activity: ReturnType<typeof mustRead>) => ({
+    action: 'publish', activity_id: activity.id, expected_revision: activity.revision, conclusion: 'Verified result',
+  } as const);
+  const verifying = mustRead(await report(f.service, first, 'verifying'));
+  const reviewed = mustRead(await report(f.service, verifying, 'completed'));
+  const original = delivered ? mustRead(await f.run('lead', review(reviewed), 'initial')) : reviewed;
+  const ticket = '2bca39cd-e3ce-4bc1-9dba-b1d3abd86f5e';
+  const prepare = { action: 'prepare_restart_continuation', activity_id: first.id, expected_revision: original.revision,
+    restart_ticket: ticket, message: 'Only verify the new running version' } as const;
+  const resume = { action: 'resume_restart_continuation', activity_id: first.id, restart_ticket: ticket } as const;
+  const sameBoot = { sessionId: 'lead', scheduledRestartBootAt: Date.now() - 1_000 };
+  expect(await f.service.run(sameBoot, prepare, f.ports)).toMatchObject({ errorCode: 'PERMISSION_DENIED' });
+  expect(await f.run('lead', prepare, 'restart-request')).toMatchObject({ ok: true });
+  expect(await f.run('lead', prepare, 'restart-request')).toMatchObject({ ok: true });
+  expect(await f.run('lead', { ...prepare, message: 'Do the work again' }, 'restart-request')).toMatchObject({ errorCode: 'CONFLICT' });
+  expect(await f.service.run(sameBoot, resume, f.ports)).toMatchObject({ errorCode: 'CONFLICT' });
+  expect(await f.run('lead', resume, 'restart-request')).toMatchObject({ errorCode: 'PERMISSION_DENIED' });
+  const restarted = createBuddyActivityService();
+  const scheduled = { sessionId: 'lead', scheduledRestartBootAt: Date.now() + 1_000 };
+  expect(await restarted.run({ ...scheduled, sessionId: 'other' }, resume, f.ports)).toMatchObject({ errorCode: 'NOT_FOUND' });
+  expect(await restarted.run(scheduled, { ...resume, restart_ticket: 'wrong-ticket' }, f.ports)).toMatchObject({ errorCode: 'NOT_FOUND' });
+  expect(await restarted.run(scheduled, resume, { ...f.ports, pending: id => id === first.sessionId }))
+    .toMatchObject({ errorCode: 'CONFLICT' });
+  const continued = mustRead(await restarted.run(scheduled, resume, f.ports));
+  expect(continued.sessionId).toBe(first.sessionId);
+  expect(continued.id === first.id).toBe(!delivered);
+  const assignment = delivered ? `buddy-activity:follow-up:${continued.id}` : `buddy-activity:continue:${first.id}:${original.revision}`;
+  expect(f.ports.send).toHaveBeenCalledWith(expect.objectContaining({
+    sessionId: first.sessionId, clientId: assignment, message: prepare.message, reuseExecution: true,
+    buddyActivity: expect.objectContaining({ activityId: continued.id }),
+  }));
+  expect(await report(restarted, continued, 'verifying', 'ordinary-message')).toMatchObject({ errorCode: 'CONFLICT' });
+  const checking = mustRead(await report(restarted, continued, 'verifying', assignment));
+  const result = mustRead(await report(restarted, checking, 'completed', assignment));
+  const checkpoint = checkpointFor(f, result.id, result.revision);
+  expect(checkpoint.sessionId).toBe('lead');
+  const publication = await restarted.run({ sessionId: 'lead', coordination: checkpoint.coordination }, review(result), f.ports);
+  expect(publication).toMatchObject({ ok: true, activity: { publicationReceipt: { state: 'delivered' } } });
+  expect(await restarted.run({ sessionId: 'lead', coordination: checkpoint.coordination }, review(result), f.ports)).toEqual(publication);
+  expect(await createBuddyActivityService().run(scheduled, resume, f.ports))
+    .toMatchObject({ dispatchReceipt: 'duplicate', activity: { id: continued.id } });
+  expect(f.starts).toEqual([first.sessionId]);
+  expect(f.ports.send).toHaveBeenCalledTimes(3);
+  expect(f.chat.size).toBe(delivered ? 2 : 1);
+});
+
+it('reconciles uncertain restart delivery using its existing input receipt without sending again', async () => {
+  const f = fixture();
+  const first = mustRead(await f.run('lead', {
+    action: 'dispatch', key: 'restart-uncertain', kind: 'project', title: 'Project', message: 'Original work',
+  }, 'initial'));
+  const failed = mustRead(await f.run(first.sessionId, {
+    action: 'report', activity_id: first.id, expected_revision: first.revision, phase: 'failed', progress: 'Restart required',
+  }));
+  const ticket = '2bca39cd-e3ce-4bc1-9dba-b1d3abd86f5e';
+  expect(await f.run('lead', { action: 'prepare_restart_continuation', activity_id: first.id,
+    expected_revision: failed.revision, restart_ticket: ticket, message: 'Verify the running version',
+  }, 'restart-request')).toMatchObject({ ok: true });
+  const resume = { action: 'resume_restart_continuation', activity_id: first.id, restart_ticket: ticket } as const;
+  const scheduled = { sessionId: 'lead', scheduledRestartBootAt: Date.now() + 1_000 };
+  f.ports.canResumeRestartExecution = async () => true;
+  f.ports.send = vi.fn(async () => ({ ok: false as const, errorCode: 'DELIVERY_UNCONFIRMED', message: 'Interrupted' }));
+  expect(await f.service.run(scheduled, resume, f.ports)).toMatchObject({ errorCode: 'DELIVERY_UNCONFIRMED' });
+  const restarted = createBuddyActivityService();
+  expect(await restarted.run(scheduled, resume, f.ports)).toMatchObject({ errorCode: 'DELIVERY_UNCONFIRMED' });
+  f.ports.readInputReceipt = async (_, clientId) => clientId === `buddy-activity:continue:${first.id}:${failed.revision}` ? 'pending' : undefined;
+  expect(await restarted.run(scheduled, resume, f.ports)).toMatchObject({ dispatchReceipt: 'duplicate', activity: { id: first.id } });
+  expect(f.ports.send).toHaveBeenCalledTimes(1);
+});
+
 it('authorizes the already queued successor of an in-flight Agent Bot execution', async () => {
   const f = fixture();
   const ports = { ...f.ports, sendDuplexContinuation: vi.fn(async ({ childSessionId }: { childSessionId: string }) =>

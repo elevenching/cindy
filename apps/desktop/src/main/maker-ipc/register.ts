@@ -16636,7 +16636,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (command.action === 'post' || command.action === 'silence' || command.action === 'observe') {
       return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'An active Agent Bot activity turn is required.' };
     }
-    return buddyActivities.run({ sessionId: id, requestId: canonicalCheckpoint ? undefined : requestId,
+    const isRestartContinuation = command.action === 'prepare_restart_continuation' || command.action === 'resume_restart_continuation';
+    if (isRestartContinuation) {
+      const profile = await readLocalBuddy(owner, id);
+      assertCaller();
+      if (profile.duplex)
+        return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'This restart continuation requires the original Cindy private chat.' };
+    }
+    const scheduledRestartBootAt = active?.originKind === 'scheduler' && !active.autoResume && !active.retrySourceClientId
+      && inputCoordinator.isActiveInputAccountScoped(id) ? getSessionInterruptionBootAt() : undefined;
+    return buddyActivities.run({ sessionId: id, requestId: canonicalCheckpoint ? undefined : requestId, scheduledRestartBootAt,
       currentReply, coordination: active?.botTaskCoordination, inputId: nativeInput, activeInputId: active?.clientId }, command, {
       ...buddyReceiptPorts(owner),
       deviceId: getSelfDeviceId(),
@@ -16662,7 +16671,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (isSessionSharedTaskActive(sessionId)) {
           return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'This execution session is shared.' };
         }
-        return sendToSessionInternal({
+        const sent = await sendToSessionInternal({
           targetSessionId: sessionId, dispatcherSessionId: id, clientId, message: request?.message ?? message,
           ...(files?.length ? { files } : {}),
           ...(buddyActivity ? { buddyActivity } : {}),
@@ -16675,6 +16684,23 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             if (reuseExecution && isSessionSharedTaskActive(sessionId)) throw new Error('This execution session is shared.');
           },
         });
+        if (command.action !== 'resume_restart_continuation' || !sent.ok) return sent;
+        await awaitAgentInputQueueSnapshotPersistence(sessionId);
+        const [receipt] = await readInputDeliveryReceipts(sessionId, [clientId], { readOnly: true });
+        assertCaller();
+        return receipt?.state === 'accepted' || receipt?.state === 'pending' ? sent
+          : { ok: false as const, errorCode: 'DELIVERY_UNCONFIRMED', message: 'Read the original activity before any further action.' };
+      },
+      canResumeRestartExecution: async sessionId => {
+        const target = await getSessionRowSnapshot(sessionId);
+        assertCaller();
+        if (!target?.workingDir || target.status !== 'active' || target.remoteHostId || target.agentDeviceId
+          || closeoutSessionBusy(sessionId) || inputCoordinator.isQueuePaused(sessionId)) return false;
+        const snapshot = await loadAgentInputQueueSnapshotState(sessionId, { repair: false });
+        const liveExecution = maker.getSession(sessionId);
+        const background = liveExecution && await buddySessionHasBackgroundWork(liveExecution);
+        assertCaller();
+        return !background && !snapshot.items.length && !closeoutSessionBusy(sessionId) && !inputCoordinator.isQueuePaused(sessionId);
       },
       closeout: buddyActivityCloseout(owner),
     });
@@ -24893,7 +24919,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const owner = buddyActivityOwner();
         const active = inputCoordinator.getAcceptedInputProvenance(child);
         const route = await buddyActivityReturnRoute(owner.db, child, target);
+        const scheduledActivity = active?.originKind === 'scheduler'
+          && await buddyActivityReturnRoute(owner.db, target, child);
         owner.assertCurrent();
+        if (scheduledActivity) {
+          return { ok: false as const, errorCode: 'UNSUPPORTED_CAPABILITY',
+            message: 'Use buddy_activity resume_restart_continuation for the prepared restart ticket. If none was prepared, ask the original owner to continue the activity.' };
+        }
         if (route) {
           const ownerRequestIsCurrent = () => {
             const now = inputCoordinator.getAcceptedInputProvenance(child);

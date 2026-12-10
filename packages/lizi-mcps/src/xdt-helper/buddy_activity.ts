@@ -17,6 +17,9 @@ const commands = z.discriminatedUnion('action', [
     working_dir: filePath.optional(), previous_activity_id: id.optional(), workbench_url: z.string().max(1024).optional() }),
   z.strictObject({ action: z.literal('read'), activity_id: id.optional() }),
   z.strictObject({ action: z.literal('continue'), activity_id: id, expected_revision: revision, message }),
+  z.strictObject({ action: z.literal('prepare_restart_continuation'), activity_id: id, expected_revision: revision,
+    restart_ticket: id, message }),
+  z.strictObject({ action: z.literal('resume_restart_continuation'), activity_id: id, restart_ticket: id }),
   z.strictObject({ action: z.literal('publish'), activity_id: id, expected_revision: revision, conclusion: message,
     delivery: z.literal('current_reply').optional(), evidence: z.string().trim().min(1).max(3000).optional() }),
   z.strictObject({ action: z.literal('post'), key: workKey,
@@ -64,6 +67,7 @@ export function registerBuddyActivityTool(
       '执行会话使用 report，输入 activity_id、expected_revision、phase、progress。常规工作 working，验证 verifying，验证失败后在同一会话返修用 retrying，无法继续用 failed；这些回报留在活动。确需用户处理时用原生提问或审批。已登记项目的执行可补上此前未附的 workbench_url，独立 Cindy Bot 的 query 和 Agent Bot 无项目执行不得附带。独立 Cindy Bot 工程工作通过复验后用 completed + conclusion + evidence，kind=query 不需要工程 verifying 阶段（项目调研可附具体 evidence）；无论独立 Cindy Bot（query 或 project）还是 Agent Bot 活动，执行会话回报 completed 后都通过检查点回到派发伙伴（普通伙伴或对应活动单元）核验或继续，不绕过派发伙伴直接对外发布。重复 report 使用原参数；版本过旧先读回，不用新版 revision 重放旧进展。不要用 send_to_session 另回原始报告。',
       '结果核对与交付：普通伙伴派发的执行结果（含查询与工程工作）与 Agent Bot 活动派发的结果一样，均在派发伙伴（普通伙伴或对应活动单元）收到执行检查点后核对，再决定用 continue 追问返修或用 publish + activity_id + expected_revision + conclusion 交付一次结论（Agent Bot 活动另需提问或提醒时用 post）。当前私聊的所属用户消息直接追问交付时，设 delivery=current_reply，宿主把每项 conclusion 并入同一条最终答复。正常完成答复，保留对其他问题的回答；只有任务结论时可用简短引导语。后台复核通知省略 delivery，走独立发布。',
       'activity.publicationReceipt.state=pending_reply 表示宿主已登记、结论尚未送达。最终答复持久保存后，用 read + activity_id 可查到 delivered 与对应的消息 clientId。',
+      'Cindy 私聊接到用户明确要求重启后复验时，在退出前读原活动的 revision，用 prepare_restart_continuation 逐项登记 activity_id、expected_revision、restart_ticket 和本次复验正文。只对尚待核验、需返修或已交付的原项目使用。后台在同一 Cindy 私聊回读同一票据并确认重启就绪后，用 resume_restart_continuation 传原 activity_id 和 restart_ticket，正文由宿主沿用。逐项按原票据对账，送达不明时先读活动，禁止改用普通消息、重派或重复发布。执行者照常 report，原派发伙伴从检查点核验发布。没有事先登记的授权时，在所属用户当前请求中走原生活动接续。',
       '获授权的伙伴可用 continue + activity_id + expected_revision + message 回原执行会话。派发后让用户继续对话，不等待执行会话完成。宿主发现原任务遗漏回报时，可先核对原任务或工作台的可定位证据，然后给 publish 补上 evidence。证据不足时仅补取证据或说明待办与接手人，不重跑业务。接收派发回执只表示已排入执行。',
       'Agent Bot 活动收尾专属底座动作（仅限活动单元操作本活动资源）：先用 inspect_closeout 盘点关联执行会话、工作树及暂存目录；对明确可安全回收的执行会话调用 archive_execution（传 session_id/session_ids 或省略作用于全部可收执行会话），对活动自身或执行会话调用 recycle_temporary 清理可丢弃暂存（保留成品与外部目录）；全部干净无阻塞后调用 commit_closeout 登记「本轮收尾汇报送达主对话后原子归档本活动」再输出最终收尾汇报。遇执行运行中、工作树有未提交改动或分支未合入源分支等高风险项严禁擅自强删强合，也不要调 commit_closeout，停下向用户说明现状与原因等拍板；仅当用户明确批准保留原工作树继续归档时传 preserve_dirty_worktree=true。',
       'Agent Bot 活动可用 post 主动发言。传稳定 key、message_kind=chat|progress|question|attention 和 message。宿主会自动发布正常的回合末正文，重复正文只发一次。当 dispatch 或 continue 已成功且唯一要说的是纯受理确认（无提问、无异常或阻塞、无拆分说明、无实质阶段进展或正式交付）时，应主动调用 silence 跳过回合末主聊气泡发布；其余有提问、异常、拆分说明、实质进展或正式交付时照常发布。交付仍由宿主核验。',
@@ -74,7 +78,7 @@ export function registerBuddyActivityTool(
         if (name !== 'action' && !shape[name]) shape[name] = (schema as z.ZodType).optional();
       }
       return shape;
-    }, { action: z.enum(['dispatch', 'read', 'continue', 'publish', 'report', 'post', 'silence', 'observe', 'inspect_closeout', 'archive_execution', 'recycle_temporary', 'commit_closeout']) }),
+    }, { action: z.enum(['dispatch', 'read', 'continue', 'prepare_restart_continuation', 'resume_restart_continuation', 'publish', 'report', 'post', 'silence', 'observe', 'inspect_closeout', 'archive_execution', 'recycle_temporary', 'commit_closeout']) }),
     async handler(args) {
       const parsed = commands.safeParse(args);
       const result = parsed.success ? await execute(getContext(), parsed.data) : {
