@@ -1,6 +1,7 @@
 import { PLUGIN_ENGINES_INVOKE, PLUGIN_ENGINES_PUSH, type PluginEngineView } from '../shared/pluginEngines';
 import { createMicrophonePermissionSnapshot } from './microphonePermissionSnapshot';
 import { createVoiceInputDataSnapshot } from './voiceInputDataSnapshot';
+import type { BotModelRoute } from '../shared/botModelChain';
 import type { VoiceInputDataSnapshot } from '../shared/voiceInputData';
 import { VOICE_INPUT_POWER_STATE_CHANNEL } from '../shared/voiceInputPowerIpc';
 import { createAccessibilitySupportBridge } from './accessibilitySupport';
@@ -71,6 +72,10 @@ import type {
 } from '../shared/sidebarTabWindow';
 
 type ApplicationMenuLocale = SupportedLocale;
+
+const buddyModelCapabilityFields = new Set([
+  'modelChain', 'modelChainOverride', 'modelOverride', 'harness', 'model', 'providerId', 'effort', 'fastMode', 'agentDeviceId',
+]);
 
 function onPayload<T>(channel: string, cb: (payload: T) => void): () => void {
   const listener = (_event: Electron.IpcRendererEvent, payload: T): void => cb(payload);
@@ -771,6 +776,19 @@ contextBridge.exposeInMainWorld('electronAPI', {
     bots: {
       list: (body?: unknown): Promise<unknown[]> => ipcRenderer.invoke('local-db:bots:list', body),
       get: (botId: string): Promise<unknown> => ipcRenderer.invoke('local-db:bots:get', botId),
+      getModelChainSettings: (): Promise<{ modelChain: BotModelRoute[]; isCustomized: boolean }> =>
+        ipcRenderer.invoke('local-db:bots:model-chain-settings-get'),
+      update: async (body: { id: string; capabilities?: Record<string, unknown>; acceptSavedModelSelectionVersion?: number }): Promise<unknown> => {
+        if (!Number.isSafeInteger(body?.acceptSavedModelSelectionVersion) || !body.capabilities) {
+          throw new Error('A versioned buddy model selection is required');
+        }
+        const capabilities = Object.fromEntries(Object.entries(body.capabilities)
+          .filter(([key]) => buddyModelCapabilityFields.has(key)));
+        if (Object.keys(capabilities).length === 0) throw new Error('A buddy model selection is required');
+        return ipcRenderer.invoke('local-db:bots:update', {
+          id: body.id, capabilities, acceptSavedModelSelectionVersion: body.acceptSavedModelSelectionVersion,
+        });
+      },
       readState: {
         get: (): Promise<{ ownerId: string | null; positions: Record<string, number>; acknowledgedPositions?: Record<string, number> }> =>
           ipcRenderer.invoke('local-db:bots:read-state:get'),

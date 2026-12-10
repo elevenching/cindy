@@ -1,5 +1,8 @@
 import { useEffect, useMemo, useSyncExternalStore, type ComponentProps } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useOptionalDataOwnerGeneration } from '@/contexts/AuthContext';
+import { preloadLocalCatalogSnapshot, refreshLocalCatalogSnapshot, startLocalCatalogRecovery } from '@/lib/localCatalogSnapshot';
+import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { toast } from '@/lib/toast';
 import { BotModelChainEditor } from './BotModelChainEditor';
 import { getBotProfiles, getEffectiveBotModelChain, subscribeBotGlobalModel, updateBotProfile, useBotProfiles } from './botStore';
@@ -18,6 +21,21 @@ export function AgentBotModelControl({ botId, disabled, composer }: {
 }) {
   const { t } = useTranslation();
   const bot = useBotProfiles().find(profile => profile.id === botId);
+  const ownerGeneration = useOptionalDataOwnerGeneration();
+  useEffect(() => {
+    if (!isSidebarWindow()) return;
+    const maker = window.electronAPI.maker;
+    const refresh = () => { void refreshLocalCatalogSnapshot(); };
+    const stopRecovery = startLocalCatalogRecovery();
+    const stopProviders = maker.onProvidersChanged(refresh);
+    const stopAgents = maker.onAgentsChanged(refresh);
+    void preloadLocalCatalogSnapshot();
+    return () => {
+      stopRecovery();
+      stopProviders();
+      stopAgents();
+    };
+  }, [ownerGeneration]);
   useSyncExternalStore(subscribeBotGlobalModel, () => JSON.stringify(getEffectiveBotModelChain()));
   const queue = useMemo(() => createBuddyModelSaveQueue({
     async save(id, chain) {

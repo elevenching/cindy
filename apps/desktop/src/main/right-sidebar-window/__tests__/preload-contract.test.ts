@@ -145,6 +145,29 @@ it('reads and refreshes plugin engine model and effort choices in activity popou
   expect(api.maker.setPluginEnginePrefs).toBeUndefined();
 });
 
+it('saves only versioned buddy model settings from the detached composer', async () => {
+  await import('../../../preload/sidebarWindowPreload');
+  const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];
+  const bots = api.localDb.bots;
+  const route = { harness: 'acp', model: 'new-model', providerId: 'acp-plugin:demo:local', effort: 'high', fastMode: false };
+  const selection = { ...route, modelChain: [route], modelChainOverride: [route], agentDeviceId: null };
+  bridge.invoke.mockClear();
+  await bots.getModelChainSettings();
+  await bots.update({
+    id: 'buddy', acceptSavedModelSelectionVersion: 3, name: 'ignored', enabled: false,
+    capabilities: { ...selection, permissions: 'auto', memory: false },
+  });
+  await bots.update({ id: 'buddy', acceptSavedModelSelectionVersion: 4, capabilities: { modelChainOverride: null } });
+  await expect(bots.update({ id: 'buddy', capabilities: selection })).rejects.toThrow('versioned');
+  await expect(bots.update({ id: 'buddy', acceptSavedModelSelectionVersion: 4, capabilities: { permissions: 'auto' } })).rejects.toThrow('model selection');
+  expect(bridge.invoke.mock.calls).toEqual([
+    ['local-db:bots:model-chain-settings-get'],
+    ['local-db:bots:update', { id: 'buddy', acceptSavedModelSelectionVersion: 3, capabilities: selection }],
+    ['local-db:bots:update', { id: 'buddy', acceptSavedModelSelectionVersion: 4, capabilities: { modelChainOverride: null } }],
+  ]);
+  expect(bots.setModelChainSettings).toBeUndefined();
+});
+
 it('keeps the activity thread id when forwarding model and effort choices', async () => {
   await import('../../../preload/sidebarWindowPreload');
   const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];

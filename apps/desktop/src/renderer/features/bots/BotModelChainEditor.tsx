@@ -332,6 +332,7 @@ export function BotModelChainEditor({
           agentIdentity={shown.model ? { vendorKey: vendorFor(shown.harness), state: 'current' } : undefined}
           triggerVariant={composer ? 'toolbar' : 'field'}
           useMorphPopover={!!composer}
+          showEffortShortcut={!!composer}
           actualRoute={!!composer}
           dense={composer?.dense}
           pluginEngineSession={composer && engine && shown.providerId ? {

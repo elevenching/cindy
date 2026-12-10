@@ -7196,7 +7196,7 @@ function CCAgentSessionContent({
                     ? () => setProjectSettingsOpen(true) : undefined}
                   sessionModelPickRef={sessionModelPickRef}
                   duplexInbox={Boolean(duplexBot || activitySupplementActive)}
-                  modelControl={duplexBot && !remoteDeviceId && botChatIdentity
+                  modelControl={(duplexBot || activitySupplementActive) && !remoteDeviceId && botChatIdentity
                     ? <AgentBotModelControl botId={botChatIdentity.id} disabled={readOnly || sessionHandoffPreparing}
                         composer={{
                           appliedGroupId: effectiveManagedBinding?.pendingSwitch ? undefined : effectiveManagedBinding?.selection.id,
