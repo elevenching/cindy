@@ -13487,7 +13487,12 @@
         "recycle": "Worktree 回收未核",
         "protected": "任务或用物受护",
         "unverified": "归属或交付未核",
-        "files": "有当留之件或改动"
+        "files": "有当留之件或改动",
+        "viewed": "此务方于本机窗格阅览",
+        "draft": "此务尚有未发之草稿",
+        "remote_viewed": "此务方为他器在线阅览",
+        "window_unready": "窗态未备，请少顷再试",
+        "unarchived": "关联执行尚未归档，暂不可收其暂存"
       },
       "temporaryFiles": "暂存之件",
       "temporaryFilesRecycled": "暂存之件已收",

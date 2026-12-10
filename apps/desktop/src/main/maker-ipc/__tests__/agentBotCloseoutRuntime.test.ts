@@ -50,3 +50,57 @@ it('closes a query and a project through bounded tools, then rechecks blockers b
   project.busy = true;
   expect(await runtime.canFinalize()).toBe(false);
 });
+
+it('preserves explicit viewed, remote_viewed, and unarchived closeout blocker reasons', async () => {
+  const viewedExecution: CloseoutExecution = {
+    sessionId: 'exec-viewed', title: 'Viewed execution',
+    activities: [{ id: 'exec-viewed', kind: 'project', phase: 'completed', revision: 2, deliveryVisible: true }],
+    status: 'active', busy: false, protected: false, worktree: { status: 'none' },
+    result: { sessionId: 'exec-viewed', title: 'Viewed execution', state: 'pending', reason: 'viewed' },
+  };
+  const runtime = createAgentBotCloseoutRuntime({
+    receipt: { id: 'closeout-2', updatedAt: 13, inputRevision: '3:1', phase: 'working', items: [] }, allowRetain: false,
+    list: async () => ({
+      executions: [viewedExecution],
+      temporary: [{ sessionId: 'exec-viewed', hasRegistered: true, registeredCount: 1, hasUnregisteredEntries: false, activeIds: ['a'] }],
+    }),
+    archive: async () => viewedExecution.result,
+    recycle: async () => [{ sessionId: 'exec-viewed', title: 'Viewed execution · Temp', resource: 'temporary', state: 'pending', reason: 'unarchived' }],
+    persist: async () => undefined,
+  });
+  const assertCurrent = () => undefined;
+  expect(await runtime.invoke({ action: 'recycle_temporary', session_id: 'exec-viewed' }, assertCurrent)).toEqual({
+    ok: true,
+    closeout: [{ sessionId: 'exec-viewed', title: 'Viewed execution · Temp', resource: 'temporary', state: 'pending', reason: 'unarchived' }],
+  });
+  expect(await runtime.invoke({ action: 'commit_closeout', summary: 'Blocked' }, assertCurrent)).toEqual({
+    ok: false,
+    errorCode: 'CLOSEOUT_BLOCKED',
+    blockers: [
+      { sessionId: 'exec-viewed', reason: 'viewed' },
+      { sessionId: 'exec-viewed', reason: 'unarchived' },
+      { sessionId: 'exec-viewed', reason: 'recycle' },
+    ],
+  });
+});
+
+it('reports busy when a retained execution becomes busy before finalization', async () => {
+  const retainedExecution: CloseoutExecution = {
+    sessionId: 'exec-retained', title: 'Retained execution',
+    activities: [{ id: 'exec-retained', kind: 'project', phase: 'completed', revision: 2, deliveryVisible: true }],
+    status: 'archived', busy: true, protected: false, worktree: { status: 'dirty_files', branch: 'activity', sourceBranch: 'dev' },
+    result: { sessionId: 'exec-retained', title: 'Retained execution', state: 'retained', reason: 'files' },
+  };
+  const runtime = createAgentBotCloseoutRuntime({
+    receipt: { id: 'closeout-3', updatedAt: 14, inputRevision: '4:1', phase: 'working', items: [] }, allowRetain: true,
+    list: async () => ({ executions: [retainedExecution], temporary: [] }),
+    archive: async () => retainedExecution.result,
+    recycle: async () => [],
+    persist: async () => undefined,
+  });
+  expect(await runtime.invoke({ action: 'commit_closeout', summary: 'Blocked by busy' }, () => undefined)).toEqual({
+    ok: false,
+    errorCode: 'CLOSEOUT_BLOCKED',
+    blockers: [{ sessionId: 'exec-retained', reason: 'busy' }],
+  });
+});

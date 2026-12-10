@@ -13554,7 +13554,12 @@
         "recycle": "Worktree-Bereinigung noch ungeprüft",
         "protected": "Geschützte Aufgabe oder Ressourcen",
         "unverified": "Zuordnung oder Lieferung ist ungeprüft",
-        "files": "Dateien oder Änderungen müssen erhalten bleiben"
+        "files": "Dateien oder Änderungen müssen erhalten bleiben",
+        "viewed": "Die Aufgabe ist in einem lokalen Fenster oder der Seitenleiste geöffnet",
+        "draft": "Die Aufgabe enthält einen nicht gesendeten Entwurf",
+        "remote_viewed": "Die Aufgabe wird auf einem anderen verbundenen Gerät angezeigt",
+        "window_unready": "Der Fensterstatus wird noch initialisiert; bitte kurz später erneut versuchen",
+        "unarchived": "Die zugehörige Ausführungsaufgabe muss erst archiviert werden, bevor temporäre Dateien bereinigt werden"
       },
       "temporaryFiles": "Temporäre Dateien",
       "temporaryFilesRecycled": "Temporäre Dateien entfernt",

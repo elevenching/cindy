@@ -122,7 +122,13 @@ import { onBotRemoteResourceChanged, scheduleBotRemoteResourceChangedForFollowed
 import { onBotReadStateChanged, loadAcknowledgedBotReadState } from './botReadStateStore.js';
 import { GROUP_FAILURE_READ_PREFIX } from '@cindy/maker-shared/teammate-status';
 import { createBuddyActivityService, isAgentBotExecutionAssignment, isQueuedAgentBotSupplement, buddyActivityReturnRoute, publishBuddyFollowUpReceipt, listBuddyActivities, noteBuddyActivityInteraction, projectDisplayNameFromPath, resolveBuddyProjectDispatchPlan, resolveBuddyProjectWorktreeBase } from './buddyActivity.js';
-import { archiveDeliveredBuddySession, createBuddyArchiveReconciler, inspectDeliveredBuddyArchive, recoverDeliveredBuddySessions, type BuddyArchivePorts } from './buddyActivityArchive.js';
+import {
+  archiveDeliveredBuddySessionDetail,
+  createBuddyArchiveReconciler,
+  inspectDeliveredBuddyArchiveDetail,
+  recoverDeliveredBuddySessions,
+  type BuddyArchivePorts,
+} from './buddyActivityArchive.js';
 import type { BuddyActivityCallback } from '@cindy/mcps';
 import { buildBotProfilePrompt } from './botProfileRuntime.js';
 import { buildDeepLink } from '../../shared/deepLinkSchemes.js';
@@ -1157,7 +1163,12 @@ import {
 import { createOrcaWorkerResumeScheduler } from './orcaWorkerResumeScheduler.js';
 import { readClaudeIdleMinutes } from '../maker-host/claude-idle-release-settings.js';
 import { createClaudeIdleReleaseWatcher, createIdleReleaseRuntimeClose, createOrdinaryIdleReleaseTaskCheck, ORDINARY_CLAUDE_TASK_SQL, ORDINARY_CODEX_TASK_SQL, ORDINARY_PLUGIN_ENGINE_TASK_SQL, DEFAULT_CODEX_IDLE_RELEASE_MINUTES, DEFAULT_PLUGIN_ENGINE_IDLE_RELEASE_MINUTES } from './claudeIdleReleaseWatcher.js';
-import { configureTaskArchiveRuntime, setBuddyArchiveProtectionObserver, taskProtectionForBuddyArchive } from '../task-management/service.js';
+import {
+  configureTaskArchiveRuntime,
+  setBuddyArchiveProtectionObserver,
+  taskProtectionDetailForBuddyArchive,
+  taskProtectionForBuddyArchive,
+} from '../task-management/service.js';
 import { hasCloseoutExternalQueuedWork, hasIdleReleaseQueuedWork, hasPendingIdleReleaseInput as hasPendingIdleReleaseInputFor, hasScheduledIdleReleaseAutoResume } from './idleReleaseInputGates.js';
 import {
   createPiIdleReleaseWatcher,
@@ -15596,21 +15607,25 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         || await execution?.hasLiveBackgroundWork());
     },
     protection: (sessionId, finishedReportAt) => taskProtectionForBuddyArchive(sessionId, finishedReportAt, mode),
+    protectionDetail: (sessionId, finishedReportAt) => taskProtectionDetailForBuddyArchive(sessionId, finishedReportAt, mode),
   });
-  const archiveBuddyExecution = async (request: Parameters<typeof archiveDeliveredBuddySession>[0],
+  const archiveBuddyExecutionDetail = async (request: Parameters<typeof archiveDeliveredBuddySessionDetail>[0],
     owner = buddyActivityOwner(), closeout?: { preserveFiles(): Promise<boolean> }) => {
-    if (!closeout && await isAgentBotCanonical(request.parentSessionId)) return 'ineligible' as const;
-    const archived = await archiveDeliveredBuddySession(request, {
+    if (!closeout && await isAgentBotCanonical(request.parentSessionId)) return { outcome: 'ineligible' as const };
+    const archived = await archiveDeliveredBuddySessionDetail(request, {
       ...buddyArchivePorts(owner, closeout ? 'closeout' : 'automatic'), ...closeout,
     });
     owner.assertCurrent();
-    if (archived === 'archived') owner.notify(request.botId);
+    if (archived.outcome === 'archived') owner.notify(request.botId);
     return archived;
   };
+  const archiveBuddyExecution = async (request: Parameters<typeof archiveDeliveredBuddySessionDetail>[0],
+    owner = buddyActivityOwner(), closeout?: { preserveFiles(): Promise<boolean> }) =>
+    (await archiveBuddyExecutionDetail(request, owner, closeout)).outcome;
   const buddyArchives = createBuddyArchiveReconciler(archiveBuddyExecution,
     () => log.warn('Buddy activity execution archive could not finish'));
   const buddyActivityCloseout = (owner: ReturnType<typeof buddyActivityOwner>) =>
-    (request: Parameters<typeof archiveDeliveredBuddySession>[0]) => {
+    (request: Parameters<typeof archiveDeliveredBuddySessionDetail>[0]) => {
       owner.assertCurrent();
       buddyArchives.track(request);
     };
@@ -16206,12 +16221,24 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         && (await Promise.all(files.map(file => fsp.access(file).then(() => true, () => false)))).every(Boolean);
       const finishedReportAt = Math.max(...projects.map(project => project.delivery?.finishedAt ?? 0));
       const readiness = !protectedExecution && delivered && row.status === 'active'
-        ? await inspectDeliveredBuddyArchive({ sessionId: id, parentSessionId: sessionId, botId, finishedReportAt }, archivePorts)
+        ? await inspectDeliveredBuddyArchiveDetail({ sessionId: id, parentSessionId: sessionId, botId, finishedReportAt }, archivePorts)
         : undefined;
-      const occupied = readiness
-        ? readiness.state === 'deferred'
+      const deferredReason = readiness?.state === 'deferred' ? readiness.reason : undefined;
+      const fallbackBusy = readiness
+        ? false
         : Boolean(row && !row.remote && !row.device && await busy(id));
+      const archiveDeferred = deferredReason !== undefined || fallbackBusy;
+      const executionBusy = deferredReason === 'busy' || fallbackBusy;
       const protectedFromArchive = protectedExecution || readiness?.state === 'ineligible';
+      if (readiness?.state === 'deferred') {
+        log.info('agent-bot closeout execution blocked', {
+          stage: 'inspect', rootId, sessionId: id, reason: readiness.reason, detail: readiness.detail, status: row.status,
+        });
+      } else if (fallbackBusy) {
+        log.info('agent-bot closeout execution blocked', {
+          stage: 'inspect', rootId, sessionId: id, reason: 'busy', detail: 'fallback_busy', status: row?.status ?? null,
+        });
+      }
       const meta = protectedExecution ? undefined : worktreeStore.get(id);
       const journal = protectedExecution ? undefined : await listRecycleRecordsWithHistory();
       const record = journal?.filter(record => record.meta.sessionId === id
@@ -16225,17 +16252,17 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const preserved = !protectedExecution && row?.status === 'archived' && (
         worktree.status === 'deliverable_inside' || (allowRetain &&
           (worktree.status === 'dirty_files' || worktree.status === 'unmerged_branch')));
-      const reason: AgentBotCloseoutItem['reason'] = occupied ? 'busy' : !delivered ? 'delivery'
+      const reason: AgentBotCloseoutItem['reason'] = deferredReason ?? (fallbackBusy ? 'busy' : !delivered ? 'delivery'
         : protectedFromArchive ? 'protected' : worktree.status === 'recycling' || worktree.status === 'clean_merged' ? 'recycle'
-          : 'keepReason' in worktree ? worktree.keepReason : worktree.status === 'unverified' ? 'unverified' : undefined;
-      const result: AgentBotCloseoutItem = !occupied && delivered && preserved
+          : 'keepReason' in worktree ? worktree.keepReason : worktree.status === 'unverified' ? 'unverified' : undefined);
+      const result: AgentBotCloseoutItem = !archiveDeferred && delivered && preserved
         ? { ...entry, state: 'retained', reason }
           : reason || row?.status !== 'archived' ? { ...entry, state: 'pending', reason: reason ?? 'recycle' }
             : { ...entry, state: removed ? 'recycled' : 'archived' };
       return {
-        execution: { ...entry, activities, busy: occupied, protected: protectedFromArchive, status: row?.status ?? null,
+        execution: { ...entry, activities, busy: executionBusy, protected: protectedFromArchive, status: row?.status ?? null,
           worktree, result } satisfies CloseoutExecution,
-        files, meta, record, delivered,
+        archiveDeferred, files, meta, record, delivered,
       };
     };
     const temporaryScope = (id: string) => ({ parentSessionId: sessionId, rootId, sessionId: id });
@@ -16256,9 +16283,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       async archive(id: string, retain: boolean, assertCaller: () => void): Promise<AgentBotCloseoutItem> {
         const projects = group(await currentProjects()).get(id);
         if (!projects) throw new AgentBotCloseoutBlocked('changed');
-        const { execution, files, meta, record, delivered } = await inspect(id, projects);
+        const { execution, archiveDeferred, files, meta, record, delivered } = await inspect(id, projects);
         const { worktree, result } = execution;
-        if (result.state !== 'pending' || execution.busy || execution.protected || !delivered) return result;
+        if (result.state !== 'pending' || archiveDeferred || execution.protected || !delivered) return result;
         const preserve = worktree.status === 'deliverable_inside' || (retain && allowRetain
           && (worktree.status === 'dirty_files' || worktree.status === 'unmerged_branch'));
         const safe = worktree.status === 'clean_merged' || worktree.status === 'none' || worktree.status === 'removed';
@@ -16275,7 +16302,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (execution.status !== 'active' || (!preserve && !safe)) return result;
         const finishedReportAt = Math.max(...projects.map(project => project.delivery?.finishedAt ?? 0));
         if (!finishedReportAt) return { ...result, reason: 'unverified' };
-        const archived = await archiveBuddyExecution({ sessionId: id, parentSessionId: sessionId, botId, finishedReportAt }, owner,
+        const archived = await archiveBuddyExecutionDetail({ sessionId: id, parentSessionId: sessionId, botId, finishedReportAt }, owner,
           { async preserveFiles() {
             await currentProjects();
             const current = worktreeStore.get(id);
@@ -16288,7 +16315,18 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             assertCaller();
             return preserve;
           } });
-        if (archived !== 'archived') return { ...result, reason: archived === 'deferred' ? 'busy' : 'protected' };
+        if (archived.outcome !== 'archived') {
+          if (archived.outcome === 'deferred') {
+            log.info('agent-bot closeout execution blocked', {
+              stage: 'archive', rootId, sessionId: id, reason: archived.reason, detail: archived.detail, status: execution.status,
+            });
+            return { ...result, reason: archived.reason };
+          }
+          log.info('agent-bot closeout execution blocked', {
+            stage: 'archive', rootId, sessionId: id, reason: 'protected', detail: 'ineligible', status: execution.status,
+          });
+          return { ...result, reason: 'protected' };
+        }
         if (meta && !preserve) {
           await assertCurrent();
           await recycleSessionWorktreeForStatusChange(id, 'archived', captureSessionRecycleScope(), true);
@@ -16309,7 +16347,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           const row = await executionRow(id);
           if (!row || row.remote || row.device || isSessionSharedTaskActive(id)) return [{ ...entry, state: 'retained', reason: 'protected' }];
           const input = isLane ? ownInput : undefined;
-          if (row.status !== (isLane ? 'active' : 'archived') || await busy(id, input)) {
+          if (!isLane && row.status !== 'archived') {
+            log.info('agent-bot closeout temporary blocked', { rootId, sessionId: id, reason: 'unarchived', status: row.status });
+            return [{ ...entry, state: 'pending', reason: 'unarchived' }];
+          }
+          if ((isLane && row.status !== 'active') || await busy(id, input)) {
+            log.info('agent-bot closeout temporary blocked', { rootId, sessionId: id, reason: 'busy', status: row.status, isLane });
             return [{ ...entry, state: 'pending', reason: 'busy' }];
           }
           const receipts = isLane ? projects : linked;

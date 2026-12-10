@@ -37,16 +37,35 @@ const unavailable: ArchiveProtection = {
 export function isTaskBusyForArchive(id: string): boolean {
   return !runtime || runtime.busy(id) || isProvisionalSession(id);
 }
+export type BuddyArchiveProtectionDetail =
+  | 'clear'
+  | 'restored'
+  | 'disabled'
+  | 'window_unready'
+  | 'viewed'
+  | 'draft'
+  | 'remote_viewed';
+export function taskProtectionDetailForBuddyArchive(
+  id: string,
+  finishedReportAt: number,
+  mode: 'automatic' | 'closeout' = 'automatic',
+): BuddyArchiveProtectionDetail {
+  if ((taskManagementStore.restoredAt()[id] ?? 0) >= finishedReportAt) return 'restored';
+  if (mode === 'automatic' && !platform?.canRun()) return 'disabled';
+  const protection = platform?.protection(mode === 'closeout' ? id : undefined) ?? unavailable;
+  if (!protection.ready) return 'window_unready';
+  if (protection.viewed.has(id)) return 'viewed';
+  if (protection.drafts.has(id)) return 'draft';
+  if (protection.remoteUnknown) return 'remote_viewed';
+  return 'clear';
+}
 export function taskProtectionForBuddyArchive(
   id: string,
   finishedReportAt: number,
   mode: 'automatic' | 'closeout' = 'automatic',
 ): 'clear' | 'temporary' | 'restored' {
-  if ((taskManagementStore.restoredAt()[id] ?? 0) >= finishedReportAt) return 'restored';
-  const protection = platform?.protection(mode === 'closeout' ? id : undefined) ?? unavailable;
-  return (mode === 'automatic' && !platform?.canRun()) || !protection.ready || protection.remoteUnknown
-    || protection.viewed.has(id) || protection.drafts.has(id)
-    ? 'temporary' : 'clear';
+  const detail = taskProtectionDetailForBuddyArchive(id, finishedReportAt, mode);
+  return detail === 'clear' || detail === 'restored' ? detail : 'temporary';
 }
 
 let reconsiderBuddyArchives: (() => void) | undefined;

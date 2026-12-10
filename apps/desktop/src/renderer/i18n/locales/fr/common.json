@@ -13670,7 +13670,12 @@
         "recycle": "Nettoyage de l’arbre de travail non vérifié",
         "protected": "Session ou ressources protégées",
         "unverified": "Attribution ou livraison non vérifiée",
-        "files": "Des fichiers ou changements doivent être conservés"
+        "files": "Des fichiers ou changements doivent être conservés",
+        "viewed": "La tâche est ouverte dans une fenêtre locale ou la barre latérale",
+        "draft": "La tâche contient un brouillon non envoyé",
+        "remote_viewed": "La tâche est consultée sur un autre appareil connecté",
+        "window_unready": "L’état de la fenêtre est encore en cours d’initialisation ; réessayez bientôt",
+        "unarchived": "Archivez la tâche d’exécution avant de recycler ses fichiers temporaires"
       },
       "temporaryFiles": "Fichiers temporaires",
       "temporaryFilesRecycled": "Fichiers temporaires supprimés",

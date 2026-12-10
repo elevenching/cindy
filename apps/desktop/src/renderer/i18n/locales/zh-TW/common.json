@@ -13487,7 +13487,12 @@
         "recycle": "Worktree 回收尚未確認",
         "protected": "受保護的工作階段或資源",
         "unverified": "尚未核實歸屬或交付狀態",
-        "files": "有需要保留的檔案或變更"
+        "files": "有需要保留的檔案或變更",
+        "viewed": "該任務正在本機視窗或側邊欄檢視中",
+        "draft": "該任務輸入框有未送出的草稿",
+        "remote_viewed": "該任務正被同帳號其他線上裝置檢視",
+        "window_unready": "視窗狀態仍在初始化，請稍後重試",
+        "unarchived": "關聯執行任務尚未封存，暫不能回收其暫存檔"
       },
       "temporaryFiles": "暫存檔案",
       "temporaryFilesRecycled": "暫存檔案已回收",

@@ -47,7 +47,19 @@ export type AgentBotActivityArchiveRequest = { sessionId: string; rootId: string
   { action: 'archive' | 'closeout'; updatedAt: number } | { action: 'restore' }
 );
 export type AgentBotActivityArchiveResult = 'ok' | 'busy' | 'changed' | 'pending';
-export type AgentBotCloseoutReason = 'delivery' | 'busy' | 'recycle' | 'protected' | 'unverified' | 'files' | 'unmerged';
+export type AgentBotCloseoutReason =
+  | 'delivery'
+  | 'busy'
+  | 'viewed'
+  | 'draft'
+  | 'remote_viewed'
+  | 'window_unready'
+  | 'unarchived'
+  | 'recycle'
+  | 'protected'
+  | 'unverified'
+  | 'files'
+  | 'unmerged';
 export interface AgentBotCloseoutItem {
   sessionId: string;
   title: string;

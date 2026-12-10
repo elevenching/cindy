@@ -113,6 +113,28 @@ describe('subscriptions topic lifecycle listeners', () => {
     expect(subscriptions.getKnownControllersForTopic('session:s1')).toEqual([]);
   });
 
+  it('notifies remote protection listeners on unsubscribe, disconnect, and clearAll while keeping remembered routing', () => {
+    const onReleased = vi.fn();
+    const dispose = subscriptions.addRemoteProtectionReleasedListener(onReleased);
+    try {
+      subscriptions.subscribe('c1', ['session:s1']);
+      subscriptions.unsubscribe('c1', ['session:s1']);
+      expect(onReleased).toHaveBeenCalledTimes(1);
+
+      subscriptions.subscribe('c2', [subscriptions.LEGACY_TOPIC]);
+      subscriptions.clearController('c2');
+      expect(onReleased).toHaveBeenCalledTimes(2);
+      expect(subscriptions.getControllersForTopic('session:s1')).toEqual([]);
+      expect(subscriptions.getKnownControllersForTopic('session:s1')).toEqual(['c2']);
+
+      subscriptions.subscribe('c3', ['session:s2']);
+      subscriptions.clearAll();
+      expect(onReleased).toHaveBeenCalledTimes(3);
+    } finally {
+      dispose();
+    }
+  });
+
   it('listener exceptions never break subscription bookkeeping', () => {
     subscriptions.setTopicsReleasedListener(() => {
       throw new Error('boom');

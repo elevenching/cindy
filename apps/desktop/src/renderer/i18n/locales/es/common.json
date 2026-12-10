@@ -13670,7 +13670,12 @@
         "recycle": "La recuperación del árbol de trabajo no está verificada",
         "protected": "Sesión o recursos protegidos",
         "unverified": "Titularidad o entrega sin verificar",
-        "files": "Hay archivos o cambios que conservar"
+        "files": "Hay archivos o cambios que conservar",
+        "viewed": "La tarea está abierta en una ventana local o barra lateral",
+        "draft": "La tarea tiene un borrador sin enviar",
+        "remote_viewed": "La tarea se está viendo en otro dispositivo conectado",
+        "window_unready": "El estado de la ventana aún se está inicializando; inténtalo de nuevo en un momento",
+        "unarchived": "Archiva la tarea de ejecución antes de reciclar sus archivos temporales"
       },
       "temporaryFiles": "Archivos temporales",
       "temporaryFilesRecycled": "Archivos temporales eliminados",

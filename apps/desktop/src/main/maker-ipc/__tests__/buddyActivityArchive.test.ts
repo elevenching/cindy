@@ -1,5 +1,13 @@
 import { expect, it, vi } from 'vitest';
-import { archiveDeliveredBuddySession, createBuddyArchiveReconciler, inspectDeliveredBuddyArchive, type BuddyArchiveProtection } from '../buddyActivityArchive.js';
+import {
+  archiveDeliveredBuddySession,
+  archiveDeliveredBuddySessionDetail,
+  createBuddyArchiveReconciler,
+  inspectDeliveredBuddyArchive,
+  inspectDeliveredBuddyArchiveDetail,
+  type BuddyArchiveProtection,
+} from '../buddyActivityArchive.js';
+import type { BuddyArchiveProtectionDetail } from '../../task-management/service.js';
 
 const native = vi.hoisted(() => ({ patch: vi.fn() }));
 vi.mock('../../localDb/ipc/sessions.js', () => ({ patchSessionMetaInDb: native.patch }));
@@ -155,4 +163,49 @@ it('retries a published execution after its draft protection clears and respects
   } finally {
     vi.useRealTimers();
   }
+});
+
+it.each([
+  ['viewed', 'viewed'],
+  ['draft', 'draft'],
+  ['remote_viewed', 'remote_viewed'],
+  ['window_unready', 'window_unready'],
+] as const)('reports explicit closeout deferral reason for protection detail %s', async (protectionDetail, expectedReason) => {
+  const f = fixture();
+  f.row.duplexProject = 1;
+  const ports = {
+    ...f.ports,
+    protectionDetail: () => protectionDetail as BuddyArchiveProtectionDetail,
+  };
+  expect(await inspectDeliveredBuddyArchiveDetail(request, ports)).toEqual({
+    state: 'deferred',
+    reason: expectedReason,
+    detail: protectionDetail,
+  });
+  expect(await archiveDeliveredBuddySessionDetail(request, ports)).toEqual({
+    outcome: 'deferred',
+    reason: expectedReason,
+    detail: protectionDetail,
+  });
+  expect(native.patch).not.toHaveBeenCalled();
+});
+
+it('preserves the exact protection reason if protection engages right before commit', async () => {
+  const f = fixture();
+  f.row.duplexProject = 1;
+  let detail: BuddyArchiveProtectionDetail = 'clear';
+  const ports = {
+    ...f.ports,
+    protectionDetail: () => detail,
+    preserveFiles: vi.fn(async () => {
+      detail = 'remote_viewed';
+      return false;
+    }),
+  };
+  expect(await archiveDeliveredBuddySessionDetail(request, ports)).toEqual({
+    outcome: 'deferred',
+    reason: 'remote_viewed',
+    detail: 'remote_viewed',
+  });
+  expect(f.row.status).toBe('active');
 });

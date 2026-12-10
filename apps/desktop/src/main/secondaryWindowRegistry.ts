@@ -86,7 +86,7 @@ export function unmarkPrewarmedSecondaryWindow(win: BrowserWindow): void {
 }
 
 export function isPrewarmedSecondaryWindow(win: BrowserWindow | null | undefined): boolean {
-  return Boolean(win && !win.isDestroyed() && prewarmedSecondaryWindows.has(win));
+  return Boolean(win && prewarmedSecondaryWindows.has(win) && !win.isDestroyed?.());
 }
 
 function safeDecodeSegment(segment: string): string {

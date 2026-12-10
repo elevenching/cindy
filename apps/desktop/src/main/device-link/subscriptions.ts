@@ -123,8 +123,10 @@ export function projectsHistoryDetails(deviceId: string, sessionId: string): boo
 }
 
 type TopicsListener = (topics: readonly string[]) => void;
+type RemoteProtectionListener = () => void;
 let topicsSubscribedListener: TopicsListener | null = null;
 let topicsReleasedListener: TopicsListener | null = null;
+const remoteProtectionReleasedListeners = new Set<RemoteProtectionListener>();
 
 export function setTopicsSubscribedListener(cb: TopicsListener | null): void {
   topicsSubscribedListener = cb;
@@ -132,6 +134,22 @@ export function setTopicsSubscribedListener(cb: TopicsListener | null): void {
 
 export function setTopicsReleasedListener(cb: TopicsListener | null): void {
   topicsReleasedListener = cb;
+}
+
+export function addRemoteProtectionReleasedListener(cb: RemoteProtectionListener): () => void {
+  remoteProtectionReleasedListeners.add(cb);
+  return () => {
+    remoteProtectionReleasedListeners.delete(cb);
+  };
+}
+
+function notifyRemoteProtectionReleased(): void {
+  for (const listener of [...remoteProtectionReleasedListeners]) {
+    try {
+      listener();
+    } catch {
+    }
+  }
 }
 
 function notifySubscribed(topics: readonly string[]): void {
@@ -233,8 +251,11 @@ export function unsubscribe(deviceId: string, topics: readonly string[]): void {
   const e = registry.get(deviceId);
   const remembered = rememberedTopicsByController.get(deviceId);
   if (!e && !remembered) return;
+  let removedActiveTopic = false;
   if (e) {
-    for (const t of topics) e.topics.delete(t as StoredTopic);
+    for (const t of topics) {
+      if (e.topics.delete(t as StoredTopic)) removedActiveTopic = true;
+    }
   }
   if (remembered) {
     for (const t of topics) remembered.delete(t as StoredTopic);
@@ -245,6 +266,7 @@ export function unsubscribe(deviceId: string, topics: readonly string[]): void {
   }
   if (e?.topics.size === 0) registry.delete(deviceId);
   notifyReleased(topics.filter((t) => !topicStillHeld(t as StoredTopic)));
+  if (removedActiveTopic) notifyRemoteProtectionReleased();
 }
 
 export function clearController(deviceId: string): boolean {
@@ -254,6 +276,7 @@ export function clearController(deviceId: string): boolean {
   const held = [...e.topics];
   registry.delete(deviceId);
   notifyReleased(held.filter((t) => t !== LEGACY_TOPIC && !topicStillHeld(t)));
+  if (held.length > 0) notifyRemoteProtectionReleased();
   return true;
 }
 
@@ -274,8 +297,10 @@ export function clearAll(): void {
   knownControllerIds.clear();
   rememberedTopicsByController.clear();
   rememberedCapabilitiesByController.clear();
+  const hadActiveTopics = held.size > 0;
   held.delete(LEGACY_TOPIC);
   notifyReleased([...held]);
+  if (hadActiveTopics) notifyRemoteProtectionReleased();
 }
 
 export function isEmpty(): boolean {

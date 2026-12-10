@@ -13568,7 +13568,12 @@
         "recycle": "Pembersihan pohon kerja belum terverifikasi",
         "protected": "Sesi atau sumber daya terlindungi",
         "unverified": "Kepemilikan atau penyerahan belum terverifikasi",
-        "files": "Berkas atau perubahan harus dipertahankan"
+        "files": "Berkas atau perubahan harus dipertahankan",
+        "viewed": "Tugas sedang dibuka di jendela lokal atau bilah samping",
+        "draft": "Tugas memiliki draf yang belum dikirim",
+        "remote_viewed": "Tugas sedang dilihat di perangkat terhubung lainnya",
+        "window_unready": "Status jendela masih diinisialisasi; coba lagi sebentar lagi",
+        "unarchived": "Arsipkan tugas eksekusi terlebih dahulu sebelum mendaur ulang berkas sementaranya"
       },
       "temporaryFiles": "Berkas sementara",
       "temporaryFilesRecycled": "Berkas sementara dibersihkan",

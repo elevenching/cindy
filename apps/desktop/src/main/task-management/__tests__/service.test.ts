@@ -1,0 +1,139 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { ArchiveProtection } from '../eligibility.js';
+
+const h = vi.hoisted(() => ({
+  restoredAt: {} as Record<string, number>,
+  canRun: true,
+  protection: vi.fn((_sessionId?: string): ArchiveProtection => ({
+    ready: true,
+    viewed: new Set(),
+    drafts: new Set(),
+    remoteUnknown: false,
+  })),
+}));
+
+vi.mock('../../ownerContext.js', () => ({
+  activeDataOwnerId: () => 'owner-1',
+}));
+vi.mock('../../localDb/client/current.js', () => ({
+  getDbClient: vi.fn(),
+  getCurrentDbClientSnapshot: () => null,
+}));
+vi.mock('../../localDb/sessionRouteLock.js', () => ({
+  withSessionRouteLock: vi.fn(),
+}));
+vi.mock('../../localDb/sessionRestoreRetention.js', () => ({
+  setSessionRestoreObserver: vi.fn(),
+}));
+vi.mock('../restoreObserver.js', () => ({
+  recordTaskArchiveRestores: vi.fn(),
+}));
+vi.mock('../../localDb/ipc/sessions.js', () => ({
+  patchSessionMetaInDb: vi.fn(),
+}));
+vi.mock('../../localDb/provisionalSessions.js', () => ({
+  isProvisionalSession: () => false,
+}));
+vi.mock('../../logger.js', () => ({
+  createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
+}));
+vi.mock('../store.js', () => ({
+  taskManagementScope: () => 'owner-1:1',
+  taskManagementStore: {
+    read: () => ({ enabled: true, days: 7 }),
+    restoredAt: () => h.restoredAt,
+    update: vi.fn(),
+    reset: vi.fn(),
+  },
+}));
+
+import {
+  configureTaskArchivePlatform,
+  taskProtectionDetailForBuddyArchive,
+  taskProtectionForBuddyArchive,
+} from '../service.js';
+
+beforeEach(() => {
+  h.restoredAt = {};
+  h.canRun = true;
+  h.protection.mockReset();
+  h.protection.mockReturnValue({
+    ready: true,
+    viewed: new Set(),
+    drafts: new Set(),
+    remoteUnknown: false,
+  });
+  configureTaskArchivePlatform({
+    canRun: () => h.canRun,
+    protection: (sessionId) => h.protection(sessionId),
+    notice: vi.fn(),
+    settingsChanged: vi.fn(),
+  });
+});
+
+afterEach(() => {
+  configureTaskArchivePlatform(null);
+});
+
+it('prioritizes restored, disabled, window_unready, viewed, draft, remote_viewed, and clear accurately', () => {
+  h.restoredAt = { s1: 200 };
+  expect(taskProtectionDetailForBuddyArchive('s1', 200)).toBe('restored');
+  expect(taskProtectionForBuddyArchive('s1', 200)).toBe('restored');
+
+  h.restoredAt = { s1: 199 };
+  h.canRun = false;
+  expect(taskProtectionDetailForBuddyArchive('s1', 200, 'automatic')).toBe('disabled');
+  expect(taskProtectionForBuddyArchive('s1', 200, 'automatic')).toBe('temporary');
+  expect(taskProtectionDetailForBuddyArchive('s1', 200, 'closeout')).toBe('clear');
+  expect(h.protection).toHaveBeenLastCalledWith('s1');
+
+  h.canRun = true;
+  h.protection.mockReturnValue({
+    ready: false,
+    viewed: new Set(['s1']),
+    drafts: new Set(['s1']),
+    remoteUnknown: true,
+  });
+  expect(taskProtectionDetailForBuddyArchive('s1', 200, 'closeout')).toBe('window_unready');
+
+  h.protection.mockReturnValue({
+    ready: true,
+    viewed: new Set(['s1']),
+    drafts: new Set(['s1']),
+    remoteUnknown: true,
+  });
+  expect(taskProtectionDetailForBuddyArchive('s1', 200, 'closeout')).toBe('viewed');
+
+  h.protection.mockReturnValue({
+    ready: true,
+    viewed: new Set(),
+    drafts: new Set(['s1']),
+    remoteUnknown: true,
+  });
+  expect(taskProtectionDetailForBuddyArchive('s1', 200, 'closeout')).toBe('draft');
+
+  h.protection.mockReturnValue({
+    ready: true,
+    viewed: new Set(),
+    drafts: new Set(),
+    remoteUnknown: true,
+  });
+  expect(taskProtectionDetailForBuddyArchive('s1', 200, 'closeout')).toBe('remote_viewed');
+  expect(taskProtectionForBuddyArchive('s1', 200, 'closeout')).toBe('temporary');
+
+  h.protection.mockReturnValue({
+    ready: true,
+    viewed: new Set(),
+    drafts: new Set(),
+    remoteUnknown: false,
+  });
+  expect(taskProtectionDetailForBuddyArchive('s1', 200, 'automatic')).toBe('clear');
+  expect(h.protection).toHaveBeenLastCalledWith(undefined);
+  expect(taskProtectionForBuddyArchive('s1', 200, 'automatic')).toBe('clear');
+});
+
+it('returns window_unready when platform is unconfigured in closeout mode', () => {
+  configureTaskArchivePlatform(null);
+  expect(taskProtectionDetailForBuddyArchive('s1', 200, 'closeout')).toBe('window_unready');
+  expect(taskProtectionDetailForBuddyArchive('s1', 200, 'automatic')).toBe('disabled');
+});

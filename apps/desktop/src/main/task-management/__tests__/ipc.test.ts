@@ -1,11 +1,15 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { clearAll, LEGACY_TOPIC, subscribe } from '../../device-link/subscriptions.js';
+import { clearAll, clearController, LEGACY_TOPIC, subscribe, unsubscribe } from '../../device-link/subscriptions.js';
 import { createTaskArchiveScheduler } from '../scheduler.js';
 import { TASK_MANAGEMENT_CHANNEL } from '../../../shared/taskManagement.js';
 import type { ArchiveProtection } from '../eligibility.js';
 import { markResourceUsageWebContentsId } from '../../resource-usage-window/registry.js';
 import { markRemoteDesktopViewer } from '../../remote-desktop-viewer/registry.js';
 import { markRsbWindowWebContentsId } from '../../right-sidebar-window/registry.js';
+import {
+  markPrewarmedSecondaryWindow,
+  unmarkPrewarmedSecondaryWindow,
+} from '../../secondaryWindowRegistry.js';
 
 const h = vi.hoisted(() => ({
   handle: vi.fn(),
@@ -59,10 +63,10 @@ import { registerTaskManagementIpc } from '../ipc.desktop.js';
 let scheduler: ReturnType<typeof createTaskArchiveScheduler>;
 beforeEach(() => {
   vi.useFakeTimers();
+  clearAll();
   vi.clearAllMocks();
   h.owner = 'a';
   h.generation = 1;
-  clearAll();
   h.windows = [1, 2].map((id) => ({
     webContents: { id, once: vi.fn(), on: vi.fn(), send: vi.fn() },
   }));
@@ -80,6 +84,7 @@ beforeEach(() => {
   registerTaskManagementIpc();
 });
 afterEach(() => {
+  clearAll();
   scheduler.setReady(false);
   vi.clearAllTimers();
   vi.useRealTimers();
@@ -174,6 +179,45 @@ it('scopes explicit closeout protection to the target session while keeping glob
   expect(protection('child').drafts.has('draft')).toBe(true);
   subscribe('legacy', [LEGACY_TOPIC]);
   expect(protection('child').remoteUnknown).toBe(true);
+});
+
+it('releases remote protection and nudges archive readiness when a remote controller unsubscribes or disconnects', async () => {
+  await report([], []);
+  await report([], [], 1);
+  subscribe('phone', ['session:child']);
+  expect(protection().remoteUnknown).toBe(true);
+  expect(protection('child').remoteUnknown).toBe(true);
+
+  h.refresh.mockClear();
+  unsubscribe('phone', ['session:child']);
+  expect(protection('child').remoteUnknown).toBe(false);
+  expect(protection().remoteUnknown).toBe(false);
+  expect(h.refresh).toHaveBeenCalledTimes(1);
+
+  subscribe('phone', ['session:child']);
+  expect(protection('child').remoteUnknown).toBe(true);
+  h.refresh.mockClear();
+  clearController('phone');
+  expect(protection('child').remoteUnknown).toBe(false);
+  expect(protection().remoteUnknown).toBe(false);
+  expect(h.refresh).toHaveBeenCalledTimes(1);
+});
+
+it('ignores unassigned prewarmed secondary windows until they are assigned to a real session', async () => {
+  const spare = {
+    webContents: { id: 104, once: vi.fn(), on: vi.fn(), send: vi.fn() },
+  };
+  markPrewarmedSecondaryWindow(spare as never);
+  h.windows.push(spare);
+  await report([], []);
+  await report([], [], 1);
+  expect(protection().ready).toBe(true);
+
+  unmarkPrewarmedSecondaryWindow(spare as never);
+  expect(protection().ready).toBe(false);
+  await report(['assigned-session'], [], 2);
+  expect(protection().ready).toBe(true);
+  expect(protection().viewed.has('assigned-session')).toBe(true);
 });
 
 it('starts the grace period only after all main views mount; reports and wake cannot bypass it', async () => {

@@ -13487,7 +13487,12 @@
         "recycle": "Worktree 回收尚未确认",
         "protected": "受保护的任务或资源",
         "unverified": "归属或交付状态未核实",
-        "files": "有需要保留的文件或改动"
+        "files": "有需要保留的文件或改动",
+        "viewed": "该任务正在本机窗口或侧边栏查看中",
+        "draft": "该任务输入框有未发送的草稿",
+        "remote_viewed": "该任务正被同账号其他在线设备查看",
+        "window_unready": "窗口状态仍在初始化，请稍后重试",
+        "unarchived": "关联执行任务尚未归档，暂不能回收其临时文件"
       },
       "temporaryFiles": "临时文件",
       "temporaryFilesRecycled": "临时文件已回收",

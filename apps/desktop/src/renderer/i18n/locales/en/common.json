@@ -13553,7 +13553,12 @@
         "recycle": "Worktree recycling has not been verified",
         "protected": "Protected session or resources",
         "unverified": "Ownership or delivery is unverified",
-        "files": "Files or changes need to be preserved"
+        "files": "Files or changes need to be preserved",
+        "viewed": "Execution is open in a local window or sidebar",
+        "draft": "Execution has an unsent draft",
+        "remote_viewed": "Execution is being viewed on another connected device",
+        "window_unready": "Window state is still initializing; retry shortly",
+        "unarchived": "Archive the execution task before recycling its temporary files"
       },
       "temporaryFiles": "Temporary files",
       "temporaryFilesRecycled": "Temporary files recycled",

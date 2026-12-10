@@ -7,7 +7,12 @@ import {
   assertTrustedAppRendererEvent,
   isTrustedAppRendererWindow,
 } from '../security/trustedAppRenderer.js';
-import { getKnownControllerIds, getKnownControllersForTopic } from '../device-link/subscriptions.js';
+import {
+  addRemoteProtectionReleasedListener,
+  getControllerIds,
+  getControllersForTopic,
+} from '../device-link/subscriptions.js';
+import { isPrewarmedSecondaryWindow } from '../secondaryWindowRegistry.js';
 import { isResourceUsageWebContentsId } from '../resource-usage-window/registry.js';
 import { isRemoteDesktopViewer } from '../remote-desktop-viewer/registry.js';
 import { isDeviceTerminalWindow } from '../device-terminal-window/registry.js';
@@ -53,6 +58,7 @@ const requestSchema = z.discriminatedUnion('operation', [
 ]);
 
 let disposeResumeListener: (() => void) | null = null;
+let disposeRemoteProtectionListener: (() => void) | null = null;
 
 export function registerTaskManagementIpc(): void {
   const reports = new Map<number, { scope: string; value: TaskArchiveProtection }>();
@@ -73,7 +79,8 @@ export function registerTaskManagementIpc(): void {
           !isResourceUsageWebContentsId(id) &&
           !isRemoteDesktopViewer(id) &&
           !isDeviceTerminalWindow(id) &&
-          !isRsbWindowWebContentsId(id)
+          !isRsbWindowWebContentsId(id) &&
+          !isPrewarmedSecondaryWindow(window)
         );
       });
       let ready = appWindows.length > 0;
@@ -86,7 +93,7 @@ export function registerTaskManagementIpc(): void {
         report.value.viewed.forEach((id) => viewed.add(id));
         report.value.drafts.forEach((id) => drafts.add(id));
       }
-      const remote = sessionId ? getKnownControllersForTopic(`session:${sessionId}`) : getKnownControllerIds();
+      const remote = sessionId ? getControllersForTopic(`session:${sessionId}`) : getControllerIds();
       return { ready, viewed, drafts, remoteUnknown: remote.length > 0 };
     },
     notice: (value) => broadcast(TASK_ARCHIVE_NOTICE, value),
@@ -100,6 +107,10 @@ export function registerTaskManagementIpc(): void {
   disposeResumeListener?.();
   disposeResumeListener = onPowerMonitorEvent('resume', () => {
     requestTaskArchiveCheck();
+  });
+  disposeRemoteProtectionListener?.();
+  disposeRemoteProtectionListener = addRemoteProtectionReleasedListener(() => {
+    refreshTaskArchiveReadiness();
   });
   ipcMain.handle(TASK_MANAGEMENT_CHANNEL, async (event, raw: unknown) => {
     assertTrustedAppRendererEvent(event);

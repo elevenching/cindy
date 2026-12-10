@@ -13670,7 +13670,12 @@
         "recycle": "Limpeza da árvore de trabalho não verificada",
         "protected": "Sessão ou recursos protegidos",
         "unverified": "Atribuição ou entrega não verificada",
-        "files": "Há arquivos ou alterações a preservar"
+        "files": "Há arquivos ou alterações a preservar",
+        "viewed": "A tarefa está aberta em uma janela local ou barra lateral",
+        "draft": "A tarefa tem um rascunho não enviado",
+        "remote_viewed": "A tarefa está sendo visualizada em outro dispositivo conectado",
+        "window_unready": "O estado da janela ainda está inicializando; tente novamente em instantes",
+        "unarchived": "Arquive a tarefa de execução antes de reciclar os arquivos temporários"
       },
       "temporaryFiles": "Arquivos temporários",
       "temporaryFilesRecycled": "Arquivos temporários removidos",
