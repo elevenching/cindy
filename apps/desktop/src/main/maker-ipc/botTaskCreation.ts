@@ -90,12 +90,12 @@ async function resolveBotTaskCreator(callerSessionId: string): Promise<string | 
 }
 
 export async function captureBotCreatedTaskResponsibility(callerSessionId?: string,
-  options?: { remoteDeviceId: string },
+  options?: { remoteDeviceId?: string; botId?: string },
 ) {
-  if (!callerSessionId || isAppSessionBoundaryPending()) return null;
+  if (isAppSessionBoundaryPending()) return null;
   const scope = activeOwnerScopeKey();
   const root = ownerScopedUserDataPath();
-  const botId = await resolveBotTaskCreator(callerSessionId);
+  const botId = options?.botId?.trim() || (callerSessionId ? await resolveBotTaskCreator(callerSessionId) : null);
   if (!botId) return null;
   const assertCurrent = () => {
     if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== scope) throw new Error('OWNER_SCOPE_CHANGED');

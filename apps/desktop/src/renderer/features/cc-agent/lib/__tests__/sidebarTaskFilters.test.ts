@@ -596,4 +596,67 @@ describe('isSessionHiddenBySidebarRules', () => {
     expect(isSessionHiddenBySidebarRules(session, ctx)).toBe(false);
   });
 
+  it('excludes bot-owned scheduler sessions (active, snoozed, archived) from All Tasks while keeping unowned and pinned ones', () => {
+    const botOrigin = {
+      kind: 'session',
+      sessionId: '4520b633-4ea0-4880-86e6-80e761e20486',
+      title: 'Cindy',
+      botId: 'cindy-default',
+      botName: 'Cindy',
+    } as const;
+    const creatorIndex = new Map<string, ReadonlySet<string>>([
+      [JSON.stringify([null, 'legacy-bot-sched']), new Set(['cindy'])],
+    ]);
+
+    const botActiveScheduler = makeSession({
+      id: 'b2666de0-b2ba-4b61-a334-f44bfad647c1',
+      source: 'scheduler',
+      status: 'active',
+      createdBySession: botOrigin,
+    });
+    const botSnoozedScheduler = makeSession({
+      id: 'bot-sched-snoozed',
+      source: 'scheduler',
+      status: 'active',
+      snoozedUntil: '2099-12-30T00:00:00.000Z',
+      createdBySession: botOrigin,
+    });
+    const botArchivedScheduler = makeSession({
+      id: 'bot-sched-archived',
+      source: 'scheduler',
+      status: 'archived',
+      createdBySession: botOrigin,
+    });
+    const legacyIndexedScheduler = makeSession({
+      id: 'legacy-bot-sched',
+      source: 'scheduler',
+      status: 'active',
+    });
+    const pinnedBotScheduler = makeSession({
+      id: 'pinned-bot-sched',
+      source: 'scheduler',
+      status: 'active',
+      createdBySession: botOrigin,
+      pinnedAt: '2026-12-10T09:00:00.000Z',
+    });
+    const unownedScheduler = makeSession({
+      id: 'unowned-sched',
+      source: 'scheduler',
+      status: 'active',
+    });
+
+    const visible = filterBotDispatchedSidebarTasks(
+      [
+        botActiveScheduler,
+        botSnoozedScheduler,
+        botArchivedScheduler,
+        legacyIndexedScheduler,
+        pinnedBotScheduler,
+        unownedScheduler,
+      ],
+      creatorIndex,
+    );
+    expect(visible.map((s) => s.id)).toEqual(['pinned-bot-sched', 'unowned-sched']);
+  });
+
 });

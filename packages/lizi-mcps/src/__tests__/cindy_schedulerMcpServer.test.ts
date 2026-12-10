@@ -145,6 +145,11 @@ async function makeHarness(opts?: {
   listModels?: SchedulerMcpDeps['listModels'];
   captureCindyGroupDeliveryOwner?: SchedulerMcpDeps['captureCindyGroupDeliveryOwner'];
   resolveCallerCompanionBotId?: SchedulerMcpDeps['resolveCallerCompanionBotId'];
+  captureScheduleBotOwner?: SchedulerMcpDeps['captureScheduleBotOwner'];
+  validateScheduleBotOwner?: SchedulerMcpDeps['validateScheduleBotOwner'];
+  readScheduleBotOwner?: SchedulerMcpDeps['readScheduleBotOwner'];
+  setScheduleBotOwner?: SchedulerMcpDeps['setScheduleBotOwner'];
+  getApprovedScheduleGuard?: SchedulerMcpDeps['getApprovedScheduleGuard'];
   context?: Parameters<typeof createSchedulerMcpServer>[1];
 }): Promise<Harness> {
   const storage = new InMemoryStorage();
@@ -165,6 +170,11 @@ async function makeHarness(opts?: {
     listModels: opts?.listModels,
     captureCindyGroupDeliveryOwner: opts?.captureCindyGroupDeliveryOwner,
     resolveCallerCompanionBotId: opts?.resolveCallerCompanionBotId,
+    captureScheduleBotOwner: opts?.captureScheduleBotOwner,
+    validateScheduleBotOwner: opts?.validateScheduleBotOwner,
+    readScheduleBotOwner: opts?.readScheduleBotOwner,
+    setScheduleBotOwner: opts?.setScheduleBotOwner,
+    getApprovedScheduleGuard: opts?.getApprovedScheduleGuard,
     getScheduler: () => {
       if (opts?.schedulerNotReady) {
         throw new Error('scheduler not started');
@@ -3124,6 +3134,171 @@ describe('schedule_create dedicatedSession atomic provisioning', () => {
     expect(invoke).toHaveBeenLastCalledWith(device, 'update', ['remote-plan', { groupDelivery }]);
     await registry.call('schedule_update', { id: 'remote-plan', device, groupDelivery: null });
     expect(invoke).toHaveBeenLastCalledWith(device, 'update', ['remote-plan', { groupDelivery: null }]);
+  });
+
+  it('captures, explicitly sets, queries, reconciles, and clears local schedule bot ownership with validation and concurrency guards', async () => {
+    const owners = new Map<string, string>();
+    const context = { sessionId: 'bot-dispatched-session', agentKind: 'claude-code', workingDir: '/repo' } as const;
+    const validateScheduleBotOwner = vi.fn(async (botId: string) => {
+      if (botId !== 'cindy-default' && botId !== 'bot-other') {
+        throw new Error(`[INVALID_PARAMS] Bot "${botId}" not found or deleting`);
+      }
+    });
+    const captureScheduleBotOwner = vi.fn(() => async (schedule: Schedule) => {
+      owners.set(schedule.id, 'cindy-default');
+      return 'cindy-default';
+    });
+    const readScheduleBotOwner = vi.fn(async (schedule: Schedule) => owners.get(schedule.id) ?? null);
+    const setScheduleBotOwner = vi.fn(async (scheduleId: string, botId: string | null) => {
+      if (botId === null) {
+        owners.delete(scheduleId);
+        return { ownerBotId: null, reconciledSessionIds: [] };
+      }
+      owners.set(scheduleId, botId);
+      return { ownerBotId: botId, reconciledSessionIds: ['b2666de0'] };
+    });
+    const provisionDedicatedSession = vi.fn(async () => ({
+      sessionId: 'dedicated-1',
+      title: 'Dedicated',
+      rollback: vi.fn(async () => undefined),
+    }));
+    let guardSchedule: Schedule | undefined;
+
+    const h = await makeHarness({
+      context,
+      captureScheduleBotOwner,
+      validateScheduleBotOwner,
+      readScheduleBotOwner,
+      setScheduleBotOwner,
+      provisionDedicatedSession,
+      getApprovedScheduleGuard: () => guardSchedule,
+    });
+    try {
+      const autoCreated = parseToolResult(
+        await h.hostTools.call('schedule_create', {
+          ...baseCreate,
+          name: 'Auto owned',
+        }),
+      );
+      expect(autoCreated.isError).toBe(false);
+      const autoSchedule = (autoCreated.envelope as { ok: true; data: Schedule & { ownerBotId?: string } }).data;
+      expect(autoSchedule.ownerBotId).toBe('cindy-default');
+      expect(captureScheduleBotOwner).toHaveBeenCalledWith(context);
+
+      const badRes = parseToolResult(
+        await h.hostTools.call('schedule_create', {
+          ...baseCreate,
+          name: 'Bad owner with dedicated session',
+          ownerBotId: 'nonexistent-bot',
+          dedicatedSession: { useWorktree: false },
+        }),
+      );
+      expect(badRes.isError).toBe(true);
+      expect(provisionDedicatedSession).not.toHaveBeenCalled();
+
+      const explicitRes = parseToolResult(
+        await h.hostTools.call('schedule_create', {
+          ...baseCreate,
+          name: 'Explicit owner',
+          ownerBotId: 'bot-other',
+          dedicatedSession: { title: 'Explicit dedicated', useWorktree: false },
+        }),
+      );
+      expect(explicitRes.isError).toBe(false);
+      expect(provisionDedicatedSession).toHaveBeenCalledWith(
+        expect.objectContaining({
+          ownerBotId: 'bot-other',
+          title: 'Explicit dedicated',
+          useWorktree: false,
+        }),
+      );
+      expect((explicitRes.envelope as { ok: true; data: { ownerBotId?: string } }).data.ownerBotId).toBe('bot-other');
+
+      const remoteCreate = parseToolResult(
+        await h.hostTools.call('schedule_create', {
+          ...baseCreate,
+          device: 'mac-peer',
+          ownerBotId: 'cindy-default',
+        }),
+      );
+      expect(remoteCreate.isError).toBe(true);
+
+      const getOwned = parseToolResult(
+        await h.hostTools.call('schedule_get', { id: autoSchedule.id }),
+      );
+      expect((getOwned.envelope as { ok: true; data: { ownerBotId?: string } }).data.ownerBotId).toBe('cindy-default');
+
+      const { ownerBotId: _ignoredOwner, ...plainBase } = autoSchedule;
+      const unowned = await h.storage.insert({ ...plainBase, id: 'plain-id', name: 'Unowned' });
+      const getUnowned = parseToolResult(
+        await h.hostTools.call('schedule_get', { id: unowned.id }),
+      );
+      expect('ownerBotId' in ((getUnowned.envelope as { ok: true; data: Record<string, unknown> }).data)).toBe(false);
+
+      const updateSpy = vi.spyOn(h.scheduler, 'updateFromCurrent');
+      const backfillRes = parseToolResult(
+        await h.hostTools.call('schedule_update', {
+          id: unowned.id,
+          ownerBotId: 'cindy-default',
+        }),
+      );
+      expect(backfillRes.isError).toBe(false);
+      expect(updateSpy).not.toHaveBeenCalled();
+      expect(backfillRes.envelope).toMatchObject({
+        ok: true,
+        data: {
+          id: unowned.id,
+          ownerBotId: 'cindy-default',
+          reconciledSessionIds: ['b2666de0'],
+        },
+      });
+
+      const currentUnowned = (await h.scheduler.get(unowned.id))!;
+      guardSchedule = { ...currentUnowned, ownerBotId: 'cindy-default', deferral: { count: 1, firstAt: 1 } } as Schedule;
+      const projectedGuardRes = parseToolResult(
+        await h.hostTools.call('schedule_update', {
+          id: unowned.id,
+          ownerBotId: 'bot-other',
+        }),
+      );
+      expect(projectedGuardRes.isError).toBe(false);
+
+      guardSchedule = { ...currentUnowned, name: 'Stale Name' };
+      const staleRes = parseToolResult(
+        await h.hostTools.call('schedule_update', {
+          id: unowned.id,
+          ownerBotId: 'bot-other',
+        }),
+      );
+      expect(staleRes.isError).toBe(true);
+      guardSchedule = undefined;
+
+      const clearRes = parseToolResult(
+        await h.hostTools.call('schedule_update', {
+          id: unowned.id,
+          ownerBotId: null,
+        }),
+      );
+      expect(clearRes.isError).toBe(false);
+      expect(clearRes.envelope).toMatchObject({
+        ok: true,
+        data: {
+          ownerBotId: null,
+          reconciledSessionIds: [],
+        },
+      });
+
+      const remoteUpdate = parseToolResult(
+        await h.hostTools.call('schedule_update', {
+          id: unowned.id,
+          device: 'mac-peer',
+          ownerBotId: 'cindy-default',
+        }),
+      );
+      expect(remoteUpdate.isError).toBe(true);
+    } finally {
+      await h.cleanup();
+    }
   });
 
 });

@@ -132,18 +132,26 @@ export async function recordedBotDispatchIds(sessionId: string, deviceId?: strin
     })).map(scope => scope.botId);
 }
 
-function isLocalPlainSession(session: Session): boolean {
+function isDelegatedTaskSource(source: Session['source']): boolean {
+  return isWorkbenchTaskSource(source) || source === 'scheduler';
+}
+
+function isLocalTaskSourceMatch(
+  session: Session,
+  matchesSource: (source: Session['source']) => boolean,
+): boolean {
   if (session.remoteHostId || session.deviceLinkDeviceId) return false;
   if (session.source === 'bot' || session.orcaRole === 'worker') return false;
-  return isWorkbenchTaskSource(session.source);
+  return matchesSource(session.source);
 }
 
 function isFollowableSession(session: Session): boolean {
-  return session.status === 'active' && isLocalPlainSession(session);
+  return session.status === 'active' && isLocalTaskSourceMatch(session, isWorkbenchTaskSource);
 }
 
 function isDelegatableSession(session: Session): boolean {
-  return (session.status === 'active' || session.status === 'archived') && isLocalPlainSession(session);
+  return (session.status === 'active' || session.status === 'archived')
+    && isLocalTaskSourceMatch(session, isDelegatedTaskSource);
 }
 
 export function useBotFollowScopes(): readonly BotFollowScope[] {
@@ -442,19 +450,52 @@ export function useSessionFollowers(session: Session): TaskBotIdentity[] {
     if (!session.deviceLinkDeviceId) {
       const identities = new Map<string, TaskBotIdentity>(local.map(bot => [bot.id, bot]));
       for (const bot of localCreators) identities.set(bot.id, { ...bot, taskRelation: 'created' });
+      const createdByBotId = session.createdBySession?.botId;
+      if (isDelegatableSession(session) && createdByBotId && !identities.has(createdByBotId)) {
+        const creatorProfile = profiles.find(
+          (bot) => bot.id === createdByBotId && !bot.hiddenAt && bot.status !== 'deleting',
+        );
+        if (creatorProfile) {
+          identities.set(creatorProfile.id, { ...creatorProfile, taskRelation: 'created' });
+        }
+      }
       return [...identities.values()].sort(order);
     }
     if ((session.status !== 'active' && session.status !== 'archived') || session.source === 'bot' || session.orcaRole === 'worker'
-      || !isWorkbenchTaskSource(session.source)) return [];
+      || !isDelegatedTaskSource(session.source)) return [];
     return remote.filter((bot: RemoteBot) => bot.deviceId === session.deviceLinkDeviceId
-      && ((session.status === 'active' && bot.followingSessionIds?.includes(session.id)) || bot.delegatedSessionIds?.includes(session.id)))
-      .map((bot): TaskBotIdentity => ({ ...bot, taskRelation: bot.delegatedSessionIds?.includes(session.id) ? 'created' : undefined }))
+      && ((session.status === 'active' && bot.followingSessionIds?.includes(session.id))
+        || bot.delegatedSessionIds?.includes(session.id)
+        || session.createdBySession?.botId === bot.id))
+      .map((bot): TaskBotIdentity => ({
+        ...bot,
+        taskRelation: (bot.delegatedSessionIds?.includes(session.id) || session.createdBySession?.botId === bot.id)
+          ? 'created'
+          : undefined,
+      }))
       .sort(order);
-  }, [local, localCreators, remote, profiles, session.companion, session.deviceLinkDeviceId, session.status, session.source, session.orcaRole, session.id]);
+  }, [local, localCreators, remote, profiles, session.companion, session.deviceLinkDeviceId, session.status, session.source, session.orcaRole, session.id, session.createdBySession?.botId]);
 }
 
 export function useSessionDelegatingBot(session: Session): BotProfile | null {
-  return useScopedBots(session, isDelegatableSession, delegatedIds)[0] ?? null;
+  const scoped = useScopedBots(session, isDelegatableSession, delegatedIds);
+  const profiles = useBotProfiles();
+  const createdByBotId = session.createdBySession?.botId;
+  const delegatable = isDelegatableSession(session);
+  return useMemo(() => {
+    if (scoped[0]) return scoped[0];
+    if (!delegatable || !createdByBotId) return null;
+    return (
+      profiles.find(
+        (bot) =>
+          bot.id === createdByBotId &&
+          !bot.hiddenAt &&
+          bot.status !== 'deleting' &&
+          bot.enabled &&
+          (bot.status === undefined || bot.status === 'active'),
+      ) ?? null
+    );
+  }, [scoped, delegatable, createdByBotId, profiles]);
 }
 
 export const __testing = {

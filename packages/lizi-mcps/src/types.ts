@@ -222,6 +222,7 @@ export interface DedicatedScheduleSessionRequest {
   sourceSessionId: string;
   title?: string;
   useWorktree?: boolean | 'auto';
+  ownerBotId?: string;
   workingDir?: string;
   baseRef?: string;
   modelGroup?: string;
@@ -255,6 +256,14 @@ export interface SchedulerMcpDeps {
   authorizeCall?: import('./tool-call-authority.js').ToolCallAuthorizer;
   captureFeishuDeliveryOwner?(context: LiziMcpSessionContext): ((plan: import('@cindy/maker-scheduler').Schedule) => Promise<void>) | undefined;
   captureCindyGroupDeliveryOwner?(context: LiziMcpSessionContext): ((plan: import('@cindy/maker-scheduler').Schedule) => Promise<void>) | undefined;
+  captureScheduleBotOwner?(context: LiziMcpSessionContext): ((schedule: import('@cindy/maker-scheduler').Schedule) => Promise<string | undefined>) | undefined;
+  validateScheduleBotOwner?(botId: string): Promise<void>;
+  readScheduleBotOwner?(schedule: import('@cindy/maker-scheduler').Schedule): Promise<string | null>;
+  setScheduleBotOwner?(
+    scheduleId: string,
+    botId: string | null,
+    context?: LiziMcpSessionContext,
+  ): Promise<{ ownerBotId: string | null; reconciledSessionIds: string[] }>;
   resolveCallerCompanionBotId?(sessionId: string): Promise<string | undefined>;
   getScheduler(): import('@cindy/maker-scheduler').Scheduler;
   getLocalDeviceId?: () => string | null;

@@ -1,13 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
-import { eq } from 'drizzle-orm';
+import { and, eq, isNull, ne } from 'drizzle-orm';
 import type {
   DedicatedScheduleSessionRequest,
   ProvisionedDedicatedScheduleSession,
 } from '@cindy/mcps';
 import { permissionModeOrAsk } from '@cindy/maker-shared/permission-mode';
 import { getDbClient } from '../localDb/client/current.js';
-import { botProfiles, botSessionLinks, sessions } from '../localDb/schema.js';
+import { botDelegations, botProfiles, botSessionLinks, sessions } from '../localDb/schema.js';
 import { openSession, type OpenedSessionRow, type SessionOpenBody } from '../localDb/sessionOpening.js';
 import { deleteUnsentSessionRow, removeEmptyDialogueDir } from '../localDb/provisionalSessions.js';
 import { resolveSessionProject } from '../mcp-integrations/projectManagementCore.js';
@@ -100,9 +100,31 @@ export function createDedicatedScheduleSessionProvisioner(
       throw new Error(`[NOT_FOUND] source session ${request.sourceSessionId} not found`);
     }
     const { row: sourceRow, botRole } = found;
+    const inheritedOrigin = parseSessionCreatedBy(sourceRow.createdBySession ?? null);
+    if (request.ownerBotId !== undefined && !request.ownerBotId.trim()) {
+      throw new Error('[INVALID_PARAMS] ownerBotId 不能为空');
+    }
+    const explicitOwnerBotId = request.ownerBotId?.trim() || undefined;
     let sourceBotId: string | undefined;
     let sourceBotName: string | undefined;
-    if (
+    if (explicitOwnerBotId) {
+      const [profile] = await db
+        .select({
+          id: botProfiles.id,
+          displayName: botProfiles.displayName,
+          status: botProfiles.status,
+          hiddenAt: botProfiles.hiddenAt,
+        })
+        .from(botProfiles)
+        .where(eq(botProfiles.id, explicitOwnerBotId))
+        .limit(1);
+      await checkCurrent();
+      if (!profile || profile.status === 'deleting' || profile.hiddenAt != null) {
+        throw new Error(`[INVALID_PARAMS] Bot "${explicitOwnerBotId}" not found, hidden, or deleting`);
+      }
+      sourceBotId = profile.id;
+      sourceBotName = profile.displayName || profile.id;
+    } else if (
       found.botId &&
       found.botLinkArchivedAt == null &&
       (botRole === 'canonical' ||
@@ -112,19 +134,66 @@ export function createDedicatedScheduleSessionProvisioner(
         botRole === 'routine' ||
         botRole === 'collab')
     ) {
-      let profile: { displayName: string; status: string } | undefined;
+      let profile: { displayName: string; status: string; hiddenAt: number | null } | undefined;
       try {
         [profile] = await db
-          .select({ displayName: botProfiles.displayName, status: botProfiles.status })
+          .select({
+            displayName: botProfiles.displayName,
+            status: botProfiles.status,
+            hiddenAt: botProfiles.hiddenAt,
+          })
           .from(botProfiles)
           .where(eq(botProfiles.id, found.botId))
           .limit(1);
       } catch {
         profile = undefined;
       }
-      if (!profile || profile.status !== 'deleting') {
+      if (!profile || (profile.status !== 'deleting' && profile.hiddenAt == null)) {
         sourceBotId = found.botId;
         sourceBotName = profile?.displayName || found.botId;
+      }
+    } else if (inheritedOrigin?.botId) {
+      let profile: { displayName: string; status: string; hiddenAt: number | null } | undefined;
+      try {
+        [profile] = await db
+          .select({
+            displayName: botProfiles.displayName,
+            status: botProfiles.status,
+            hiddenAt: botProfiles.hiddenAt,
+          })
+          .from(botProfiles)
+          .where(eq(botProfiles.id, inheritedOrigin.botId))
+          .limit(1);
+      } catch {
+        profile = undefined;
+      }
+      if (!profile || (profile.status !== 'deleting' && profile.hiddenAt == null)) {
+        sourceBotId = inheritedOrigin.botId;
+        sourceBotName = profile?.displayName || inheritedOrigin.botName || inheritedOrigin.botId;
+      }
+    } else if (!inheritedOrigin?.groupId) {
+      try {
+        const delegations = await db
+          .select({
+            botId: botDelegations.requestingBotId,
+            displayName: botProfiles.displayName,
+          })
+          .from(botDelegations)
+          .innerJoin(botProfiles, eq(botProfiles.id, botDelegations.requestingBotId))
+          .where(
+            and(
+              eq(botDelegations.childSessionId, sourceRow.id),
+              ne(botProfiles.status, 'deleting'),
+              isNull(botProfiles.hiddenAt),
+            ),
+          );
+        const uniqueBots = new Map(delegations.map((item) => [item.botId, item.displayName || item.botId]));
+        if (uniqueBots.size === 1) {
+          const [botId, botName] = [...uniqueBots.entries()][0]!;
+          sourceBotId = botId;
+          sourceBotName = botName;
+        }
+      } catch {
       }
     }
     if (sourceRow.remoteHostId) {
@@ -196,7 +265,6 @@ export function createDedicatedScheduleSessionProvisioner(
     const normalizedAgentKind: NonNullable<SessionOpenBody['agentKind']> = rawAgentKind;
     const inheritedPermissionMode = permissionModeOrAsk(sourceRow.permissionMode);
     const sourceMessageClientId = await readSessionSenderMessageAnchor(db, sourceRow.id);
-    const inheritedOrigin = parseSessionCreatedBy(sourceRow.createdBySession ?? null);
     const createdBySession =
       buildSessionCreatedBy({
         sessionId: sourceRow.id,

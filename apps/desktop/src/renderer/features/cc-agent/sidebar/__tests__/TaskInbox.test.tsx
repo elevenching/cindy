@@ -1121,3 +1121,54 @@ it('keeps muted-project tasks out of Pending unless they need user attention or 
   expect(rowIds('inbox')).toEqual(['quiet-waiting', 'active-task']);
   expect(rowIds('working')).toEqual(['quiet-running']);
 });
+
+it('omits active running and archived bot-owned scheduler sessions from TaskInbox while keeping unowned scheduler sessions', () => {
+  const botOrigin = {
+    kind: 'session',
+    sessionId: '4520b633-4ea0-4880-86e6-80e761e20486',
+    title: 'Cindy',
+    botId: 'cindy-default',
+    botName: 'Cindy',
+  } as const;
+  const botRunningScheduler = {
+    id: 'b2666de0-b2ba-4b61-a334-f44bfad647c1',
+    title: '每天同步 Cindy 官方更新',
+    status: 'active',
+    source: 'scheduler',
+    createdBySession: botOrigin,
+  } as Session;
+  const botArchivedScheduler = {
+    id: 'bot-sched-archived',
+    title: '历史官方同步',
+    status: 'archived',
+    source: 'scheduler',
+    createdBySession: botOrigin,
+  } as Session;
+  const plainRunningScheduler = {
+    id: 'plain-sched-running',
+    title: '普通用户定时任务',
+    status: 'active',
+    source: 'scheduler',
+  } as Session;
+  const emptyCreatorIndex = new Map<string, ReadonlySet<string>>();
+  const running = new Set([botRunningScheduler.id, plainRunningScheduler.id]);
+
+  const view = render(
+    <TaskInbox
+      sessions={[botRunningScheduler, botArchivedScheduler, plainRunningScheduler]}
+      priorityContext={{ runningSessionIds: running, attentionSessionIds: new Set() }}
+      runningSessionIds={running}
+      attachedSessionIds={new Set()}
+      notifications={new Set()}
+      isDispatchedTask={(session) => isBotDispatchedTask(session, emptyCreatorIndex)}
+      onSessionClick={() => {}}
+      onAction={() => {}}
+      onRename={() => {}}
+      onTogglePin={() => {}}
+      onScheduleAction={() => {}}
+    />,
+  );
+
+  const allRenderedIds = Array.from(view.container.querySelectorAll('[data-testid="row"]')).map((node) => node.textContent);
+  expect(allRenderedIds).toEqual([expect.stringMatching(/^plain-sched-running/)]);
+});

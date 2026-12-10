@@ -308,6 +308,8 @@ export interface Schedule {
 
 export type ScheduleMutationGuard = Readonly<Schedule> & {
   effectiveWorkingDir?: string;
+  ownerBotId?: string;
+  deferral?: unknown;
 };
 
 export interface ScheduleRunTrigger {

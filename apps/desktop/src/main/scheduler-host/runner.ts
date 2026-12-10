@@ -117,6 +117,10 @@ import {
 
 import type { SchedulerDrizzleDb } from './storage.desktop';
 import { backfillSessionMeta } from './runners/_shared';
+import {
+  buildBotScheduledSessionOrigin,
+  type ResolvedScheduledBotOwner,
+} from './botOwner.js';
 import { canDeferScheduledFire, skippedInvalidatedProjectFire } from './fireAdmissionCore';
 import { buildSkipResultText, executePreRunHook, formatPreRunHookFailure } from './pre-run-hook';
 import {
@@ -336,6 +340,8 @@ export interface MakerScheduleRunnerDeps {
     options?: { refreshPiConfiguration?: boolean; source?: 'user' | 'agent'; applyingUnattendedSelection?: boolean },
   ) => Promise<{ status: 'applied' | 'deferred' }>;
   onSessionCreated?: (sessionId: string) => void;
+  resolveScheduledBotOwner?: (schedule: Schedule) => Promise<ResolvedScheduledBotOwner | null>;
+  onBotScheduledSessionCreated?: (botId: string, sessionId: string) => Promise<void>;
   schedulerQueue?: SchedulerQueueDeps;
   isAgentOnOtherDevice?: (sessionId: string) => Promise<boolean>;
   checkModelRoute?: (
@@ -2422,6 +2428,12 @@ export class MakerScheduleRunner implements ScheduleRunner {
 
     this.runtime.wireSessionToIpc(session);
 
+    const botOwner =
+      !isHeartbeat && schedule.source !== 'bot'
+        ? await this.deps.resolveScheduledBotOwner?.(schedule).catch(() => null) ?? null
+        : null;
+    const scheduledCreatedBy = botOwner ? buildBotScheduledSessionOrigin(botOwner) : undefined;
+
     await backfillSessionMeta(
       this.deps.getDb(),
       session.id,
@@ -2440,9 +2452,18 @@ export class MakerScheduleRunner implements ScheduleRunner {
                 : null) ??
               undefined,
         source: !isHeartbeat ? 'scheduler' : undefined,
+        ...(scheduledCreatedBy ? { createdBySession: scheduledCreatedBy } : {}),
       },
       this.deps.logger,
     );
+
+    if (botOwner) {
+      try {
+        await this.deps.onBotScheduledSessionCreated?.(botOwner.botId, session.id);
+      } catch (err) {
+        this.deps.logger.warn?.('[runner] record bot scheduled session ownership failed (non-fatal)', err);
+      }
+    }
 
     try {
       await ctx.onSessionBound?.(session.id);

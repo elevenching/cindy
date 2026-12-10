@@ -223,5 +223,19 @@ describe('SessionOriginChip', () => {
     });
     rerender(<SessionOriginChip session={canonicalChild} />);
     expect(screen.queryByTestId('session-header-origin-canonical-child')).toBeNull();
+
+    const scheduledCanonicalChild = makeSession({
+      id: 'sched-canonical-child',
+      source: 'scheduler',
+      createdBySession: {
+        kind: 'session',
+        sessionId: 'bot-canonical',
+        title: 'Alex',
+        botId: 'bot-1',
+        botName: 'Alex',
+      },
+    });
+    rerender(<SessionOriginChip session={scheduledCanonicalChild} />);
+    expect(screen.queryByTestId('session-header-origin-sched-canonical-child')).toBeNull();
   });
 });

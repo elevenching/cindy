@@ -253,6 +253,12 @@ export function registerScheduleCreateTool(
         .int()
         .optional()
         .describe('Unix ms 截止时间戳（可选）；到期后不再自动触发，已开始的运行继续完成'),
+      ownerBotId: z
+        .string()
+        .min(1)
+        .max(128)
+        .optional()
+        .describe('可选：将该定时任务显式归属到指定本机伙伴 ID（如 "cindy-default"）。从伙伴对话或其派发会话调用时省略也会自动捕获归属；仅本机支持'),
       device: z
         .string()
         .min(1)
@@ -260,12 +266,13 @@ export function registerScheduleCreateTool(
         .describe('local（默认，本机）或要存放这条自动化的电脑 deviceId。闹钟保存在那台电脑上，对方关机则不会触发。workingDir 必须是那台电脑上已存在的目录，或省略。'),
     },
     handler: async (args) => {
-      const { bindToCurrentSession, dedicatedSession, device, ...rest } = args as Omit<CreateScheduleInput, 'notify'> & {
+      const { bindToCurrentSession, dedicatedSession, device, ownerBotId, ...rest } = args as Omit<CreateScheduleInput, 'notify'> & {
         notify?: Partial<CreateScheduleInput['notify']>;
         bindToCurrentSession?: boolean;
         dedicatedSession?: Pick<DedicatedScheduleSessionRequest, 'title' | 'useWorktree' | 'workingDir' | 'baseRef'> & {
           sourceSessionId?: string;
         };
+        ownerBotId?: string;
         device?: string;
       };
       if (rest.groupDelivery) {
@@ -282,6 +289,9 @@ export function registerScheduleCreateTool(
         }
         if (dedicatedSession) {
           throw new Error('invalid request: 在其它电脑上创建暂不支持 dedicatedSession');
+        }
+        if (ownerBotId !== undefined) {
+          throw new Error('invalid request: 在其它电脑上创建暂不支持设置伙伴归属 ownerBotId');
         }
         let input = rest;
         if (input.agentDeviceId === LOCAL_SCHEDULE_AGENT_DEVICE) {
@@ -387,6 +397,16 @@ export function registerScheduleCreateTool(
           }
           input = { ...input, targetSessionId: sessionId };
         }
+        const explicitOwnerBotId = ownerBotId !== undefined ? ownerBotId.trim() : undefined;
+        if (ownerBotId !== undefined && !explicitOwnerBotId) {
+          throw new Error('[INVALID_PARAMS] ownerBotId 不能为空');
+        }
+        if (explicitOwnerBotId !== undefined) {
+          if (!deps.setScheduleBotOwner) {
+            throw new Error('[UNSUPPORTED_CAPABILITY] 当前运行环境不支持设置定时任务伙伴归属');
+          }
+          await deps.validateScheduleBotOwner?.(explicitOwnerBotId);
+        }
         let provisioned: ProvisionedDedicatedScheduleSession | undefined;
         if (dedicatedSession) {
           const callerSessionId = getSessionContext?.().sessionId;
@@ -432,6 +452,7 @@ export function registerScheduleCreateTool(
             sourceSessionId,
             title: dedicatedSession.title?.trim() || input.name,
             useWorktree: dedicatedSession.useWorktree ?? 'auto',
+            ...(explicitOwnerBotId ? { ownerBotId: explicitOwnerBotId } : {}),
             ...(dedicatedSession.workingDir ? { workingDir: dedicatedSession.workingDir } : {}),
             ...(dedicatedSession.baseRef ? { baseRef: dedicatedSession.baseRef } : {}),
             ...(scheduleModelGroup ? { modelGroup: scheduleModelGroup, modelRoute: scheduleModelRoute } : {}),
@@ -443,6 +464,10 @@ export function registerScheduleCreateTool(
         const authorizeGroupDelivery = getSessionContext
           ? deps.captureCindyGroupDeliveryOwner?.(getSessionContext())
           : undefined;
+        const saveBotOwner =
+          explicitOwnerBotId === undefined && getSessionContext
+            ? deps.captureScheduleBotOwner?.(getSessionContext())
+            : undefined;
         let created;
         try {
           if (input.preRunHook?.command?.trim()) {
@@ -471,10 +496,19 @@ export function registerScheduleCreateTool(
         }
         await authorizeDelivery?.(created);
         await authorizeGroupDelivery?.(created);
+        let resolvedOwnerBotId: string | null | undefined;
+        if (explicitOwnerBotId !== undefined) {
+          const ownership = await deps.setScheduleBotOwner!(created.id, explicitOwnerBotId, getSessionContext?.());
+          resolvedOwnerBotId = ownership.ownerBotId;
+        } else if (saveBotOwner) {
+          resolvedOwnerBotId = await saveBotOwner(created);
+        }
         const withWarning = await attachPrWarnings(scheduler, created);
-        if (!provisioned) return withWarning;
+        const ownerField = resolvedOwnerBotId ? { ownerBotId: resolvedOwnerBotId } : {};
+        if (!provisioned) return { ...withWarning, ...ownerField };
         return {
           ...withWarning,
+          ...ownerField,
           dedicatedSession: {
             sessionId: provisioned.sessionId,
             title: provisioned.title,

@@ -4465,6 +4465,20 @@ describe('Scheduler', () => {
     expect(resumed.status).toBe('active');
   });
 
+  it('ignores non-persisted ownerBotId and deferral response projections in approval snapshots', async () => {
+    const sch = await h.scheduler.create({ ...baseInput });
+    await h.scheduler.pause(sch.id);
+    const approved = await h.storage.get(sch.id);
+    if (!approved) throw new Error('missing schedule');
+    const projected = {
+      ...approved,
+      ownerBotId: 'cindy-default',
+      deferral: { count: 2, firstAt: 100 },
+    };
+    const resumed = await h.scheduler.resume(sch.id, projected);
+    expect(resumed.status).toBe('active');
+  });
+
   it('runner exception marks run failed but schedule stays active', async () => {
     const local = makeHarness({
       runnerImpl: async () => {

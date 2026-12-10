@@ -1722,3 +1722,44 @@ it('rechecks snooze deadlines when the window regains focus after sleep', () => 
     vi.useRealTimers();
   }
 });
+
+it('classifies bot-owned active running and archived scheduler sessions inside partner workspace buckets as automatic', () => {
+  const botOrigin = {
+    kind: 'session',
+    sessionId: '4520b633-4ea0-4880-86e6-80e761e20486',
+    title: 'Cindy',
+    botId: 'cindy-default',
+    botName: 'Cindy',
+  } as const;
+  const runningScheduler = makeSession({
+    id: 'b2666de0-b2ba-4b61-a334-f44bfad647c1',
+    title: '每天同步 Cindy 官方更新',
+    source: 'scheduler',
+    status: 'active',
+    createdBySession: botOrigin,
+    userSendAt: '2026-12-10T09:00:00Z',
+    updatedAt: '2026-12-10T09:05:00Z',
+  });
+  const archivedScheduler = makeSession({
+    id: 'bot-sched-archived',
+    title: '历史同步记录',
+    source: 'scheduler',
+    status: 'archived',
+    createdBySession: botOrigin,
+    userSendAt: '2026-12-09T09:00:00Z',
+    updatedAt: '2026-12-09T09:05:00Z',
+  });
+
+  const summary = classifyBotWorkspaceTasks(
+    [archivedScheduler, runningScheduler],
+    new Set([runningScheduler.id]),
+    new Map(),
+    new Map(),
+    () => null,
+  );
+
+  expect(summary.working.map((item) => item.session.id)).toEqual([runningScheduler.id]);
+  expect(summary.working[0]?.automatic).toBe(true);
+  expect(summary.archived.map((item) => item.session.id)).toEqual([archivedScheduler.id]);
+  expect(summary.archived[0]?.automatic).toBe(true);
+});

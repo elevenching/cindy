@@ -109,6 +109,8 @@ function assertScheduleMutationGuard(expected: ScheduleMutationGuard | undefined
   if (!expected) return;
   const expectedSchedule = { ...expected };
   delete expectedSchedule.effectiveWorkingDir;
+  delete expectedSchedule.ownerBotId;
+  delete expectedSchedule.deferral;
   if (stableJson(expectedSchedule) !== stableJson(current)) {
     throw new Error('Schedule changed; refresh before executing the approved action');
   }

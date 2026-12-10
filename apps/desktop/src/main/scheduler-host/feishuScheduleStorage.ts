@@ -8,6 +8,7 @@ import {
   writeGroupScheduleGrant,
 } from './cindyGroupDeliveryStore.js';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
+import { deleteScheduledBotOwner } from './botOwnerStore.js';
 import { DrizzleScheduleStorage as SharedScheduleStorage } from './storage.js';
 
 const ORPHAN_SWEEP_LIMIT = 16;
@@ -124,6 +125,11 @@ export class FeishuScheduleStorage extends SharedScheduleStorage {
       } catch {
         markSweepPending(this);
       }
+    }
+    try {
+      check();
+      await deleteScheduledBotOwner(id, check);
+    } catch {
     }
   }
 

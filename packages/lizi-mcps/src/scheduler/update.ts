@@ -9,7 +9,26 @@ import { LOCAL_SCHEDULE_AGENT_DEVICE } from './listModels.js';
 import { attachPrWarnings, attachRemotePrWarnings } from './_prSessionGuard.js';
 import type { LiziMcpSessionContext, SchedulerMcpDeps } from '../types.js';
 import type { SchedulerToolRegistry } from '../cindy_schedulerToolRegistry.js';
-import { stabilizePreRunHookForUpdate, type UpdateScheduleInput } from '@cindy/maker-scheduler';
+import { stabilizePreRunHookForUpdate, type Schedule, type ScheduleMutationGuard, type UpdateScheduleInput } from '@cindy/maker-scheduler';
+
+function stableScheduleGuardJson(value: unknown): string {
+  if (value === undefined) return 'null';
+  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(stableScheduleGuardJson).join(',')}]`;
+  const record = value as Record<string, unknown>;
+  return `{${Object.keys(record).filter((key) => record[key] !== undefined).sort().map((key) => `${JSON.stringify(key)}:${stableScheduleGuardJson(record[key])}`).join(',')}}`;
+}
+
+function assertScheduleMutationGuardMatches(expected: ScheduleMutationGuard | undefined, current: Schedule): void {
+  if (!expected) return;
+  const expectedSchedule = { ...expected };
+  delete expectedSchedule.effectiveWorkingDir;
+  delete expectedSchedule.ownerBotId;
+  delete expectedSchedule.deferral;
+  if (stableScheduleGuardJson(expectedSchedule) !== stableScheduleGuardJson(current)) {
+    throw new Error('Schedule changed; refresh before executing the approved action');
+  }
+}
 
 export function registerScheduleUpdateTool(
   registry: SchedulerToolRegistry,
@@ -172,9 +191,16 @@ export function registerScheduleUpdateTool(
         .optional()
         .describe('Cindy 群聊投递目标，语义见 schedule_create 同名字段。传 null = 清除显式群投递；省略 = 不修改。'),
       expireAt: z.number().int().nullable().optional().describe('Unix ms 截止时间戳；省略保留，null 清除。到期后不再自动触发，已开始的运行继续完成。'),
+      ownerBotId: z
+        .string()
+        .min(1)
+        .max(128)
+        .nullable()
+        .optional()
+        .describe('可选：将该定时任务归属到指定本机伙伴 ID（如 "cindy-default"），并立即补全存量派生会话的伙伴归属；传 null 清除显式归属；省略不修改。仅本机支持'),
       ...writeDeviceShape,
     },
-    handler: async ({ id, bindToCurrentSession, device, ...patch }) => {
+    handler: async ({ id, bindToCurrentSession, device, ownerBotId, ...patch }) => {
       const expected = deps.getApprovedScheduleGuard?.();
       if (patch.groupDelivery) {
         try {
@@ -201,6 +227,8 @@ export function registerScheduleUpdateTool(
         }
         const unsupported = bindToCurrentSession
           ? 'bindToCurrentSession 只能绑定本机的当前任务'
+          : ownerBotId !== undefined
+            ? '其它电脑上的定时任务暂不支持设置伙伴归属 ownerBotId'
           : targetInvalid
             ? 'targetSessionId 必须是目标定时任务所在电脑上的任务（deviceId::sessionId 或该电脑的任务 id）'
           : patch.preRunHook
@@ -240,86 +268,123 @@ export function registerScheduleUpdateTool(
         });
       }
       return withScheduler(deps, async (scheduler) => {
-        let input = patch as UpdateScheduleInput;
-        if (input.webhookTrigger) assertWebhookReceiverAvailable(deps, input.webhookTrigger);
-        if ((patch as { targetSessionId?: string | null }).targetSessionId === null) {
-          input = { ...input, targetSessionId: undefined };
-        }
-        if ((patch as { intervalMs?: number | null }).intervalMs === null) {
-          input = { ...input, intervalMs: undefined };
-        }
-        const agentDeviceId = (patch as { agentDeviceId?: string | null }).agentDeviceId;
-        if (agentDeviceId === null || agentDeviceId === LOCAL_SCHEDULE_AGENT_DEVICE) {
-          input = { ...input, agentDeviceId: undefined };
-        }
-        for (const key of ['model', 'providerId', 'effort', 'workingDir', 'modelAgentKind', 'modelAgentDeviceId', 'modelGroup'] as const) {
-          if ((patch as Record<string, unknown>)[key] === null) {
-            input = { ...input, [key]: undefined };
+        if (ownerBotId !== undefined) {
+          if (ownerBotId !== null && !ownerBotId.trim()) {
+            throw new Error('[INVALID_PARAMS] ownerBotId 不能为空');
+          }
+          if (!deps.setScheduleBotOwner) {
+            throw new Error('[UNSUPPORTED_CAPABILITY] 当前运行环境不支持设置定时任务伙伴归属');
+          }
+          if (ownerBotId !== null) {
+            await deps.validateScheduleBotOwner?.(ownerBotId.trim());
           }
         }
-        const clearsWorkingDir = (patch as { workingDir?: string | null }).workingDir === null;
-        if (clearsWorkingDir) {
-          input = { ...input, workspaceKind: 'dialogue' };
-        }
-        assertCronAndTimezoneValid(input.cronExpr, input.timezone);
-        if (bindToCurrentSession) {
-          const sessionId = getSessionContext?.().sessionId;
-          if (!sessionId) {
-            throw new Error(
-              'invalid request: bindToCurrentSession 无法解析当前会话(没有可用的 session 上下文);如确需绑定,请改用显式 targetSessionId',
-            );
+        const hasScheduleFields = Boolean(bindToCurrentSession) || Object.keys(patch).length > 0;
+        let updated;
+        if (!hasScheduleFields && ownerBotId !== undefined) {
+          const existing = await scheduler.get(id);
+          if (!existing) throw new Error(`Schedule not found: ${id}`);
+          assertScheduleMutationGuardMatches(expected, existing);
+          updated = existing;
+        } else {
+          let input = patch as UpdateScheduleInput;
+          if (input.webhookTrigger) assertWebhookReceiverAvailable(deps, input.webhookTrigger);
+          if ((patch as { targetSessionId?: string | null }).targetSessionId === null) {
+            input = { ...input, targetSessionId: undefined };
           }
-          input = { ...input, targetSessionId: sessionId };
-        }
-        const authorizeDelivery = getSessionContext ? deps.captureFeishuDeliveryOwner?.(getSessionContext()) : undefined;
-        const authorizeGroupDelivery = getSessionContext && patch.groupDelivery
-          ? deps.captureCindyGroupDeliveryOwner?.(getSessionContext())
-          : undefined;
-        const update = () => scheduler.updateFromCurrent(id, async (existing) => {
-          const nextUseWorktree = Object.prototype.hasOwnProperty.call(input, 'useWorktree')
-            ? input.useWorktree
-            : existing.useWorktree;
-          if (clearsWorkingDir && nextUseWorktree) {
-            throw new Error(
-              'invalid request: workingDir 传 null 清空时任务仍开启 useWorktree(worktree 需要 workingDir 作为基仓);请同时传 useWorktree:false,或改传新的 workingDir',
-            );
+          if ((patch as { intervalMs?: number | null }).intervalMs === null) {
+            input = { ...input, intervalMs: undefined };
           }
-          const rawHook = (patch as { preRunHook?: { command: string; timeoutMs?: number | null } | null })
-            .preRunHook;
-          if (rawHook && typeof rawHook === 'object') {
-            if (rawHook.timeoutMs === null) {
-              input = { ...input, preRunHook: { command: rawHook.command } };
-            } else if (
-              rawHook.timeoutMs === undefined &&
-              existing.preRunHook?.timeoutMs !== undefined
-            ) {
-              input = {
-                ...input,
-                preRunHook: { command: rawHook.command, timeoutMs: existing.preRunHook.timeoutMs },
-              };
+          const agentDeviceId = (patch as { agentDeviceId?: string | null }).agentDeviceId;
+          if (agentDeviceId === null || agentDeviceId === LOCAL_SCHEDULE_AGENT_DEVICE) {
+            input = { ...input, agentDeviceId: undefined };
+          }
+          for (const key of ['model', 'providerId', 'effort', 'workingDir', 'modelAgentKind', 'modelAgentDeviceId', 'modelGroup'] as const) {
+            if ((patch as Record<string, unknown>)[key] === null) {
+              input = { ...input, [key]: undefined };
             }
           }
-          const nextHook = Object.prototype.hasOwnProperty.call(input, 'preRunHook')
-            ? input.preRunHook
-            : existing.preRunHook;
-          if (!nextHook?.command?.trim()) return input;
-          if (!deps.hookScript?.stabilizeCommand) {
-            throw new Error(
-              'invalid request: 当前 host 未提供 pre-run hook 路径稳定化服务，拒绝更新带 hook 的任务',
-            );
+          const clearsWorkingDir = (patch as { workingDir?: string | null }).workingDir === null;
+          if (clearsWorkingDir) {
+            input = { ...input, workspaceKind: 'dialogue' };
           }
-          return stabilizePreRunHookForUpdate(existing, input, {
-            resolveSessionWorkDir:
-              deps.hookScript.resolveSessionWorkDir ?? (async () => undefined),
-            stabilizeCommand: deps.hookScript.stabilizeCommand,
-          });
-        }, expected);
-        const caller = getSessionContext?.().sessionId;
-        const updated = await (bindToCurrentSession && caller && deps.withReplyOrigin
-          ? deps.withReplyOrigin(caller, update) : update());
-        await authorizeDelivery?.(updated);
-        await authorizeGroupDelivery?.(updated);
-        return attachPrWarnings(scheduler, updated);
+          assertCronAndTimezoneValid(input.cronExpr, input.timezone);
+          if (bindToCurrentSession) {
+            const sessionId = getSessionContext?.().sessionId;
+            if (!sessionId) {
+              throw new Error(
+                'invalid request: bindToCurrentSession 无法解析当前会话(没有可用的 session 上下文);如确需绑定,请改用显式 targetSessionId',
+              );
+            }
+            input = { ...input, targetSessionId: sessionId };
+          }
+          const authorizeDelivery = getSessionContext ? deps.captureFeishuDeliveryOwner?.(getSessionContext()) : undefined;
+          const authorizeGroupDelivery = getSessionContext && patch.groupDelivery
+            ? deps.captureCindyGroupDeliveryOwner?.(getSessionContext())
+            : undefined;
+          const update = () => scheduler.updateFromCurrent(id, async (existing) => {
+            const nextUseWorktree = Object.prototype.hasOwnProperty.call(input, 'useWorktree')
+              ? input.useWorktree
+              : existing.useWorktree;
+            if (clearsWorkingDir && nextUseWorktree) {
+              throw new Error(
+                'invalid request: workingDir 传 null 清空时任务仍开启 useWorktree(worktree 需要 workingDir 作为基仓);请同时传 useWorktree:false,或改传新的 workingDir',
+              );
+            }
+            const rawHook = (patch as { preRunHook?: { command: string; timeoutMs?: number | null } | null })
+              .preRunHook;
+            if (rawHook && typeof rawHook === 'object') {
+              if (rawHook.timeoutMs === null) {
+                input = { ...input, preRunHook: { command: rawHook.command } };
+              } else if (
+                rawHook.timeoutMs === undefined &&
+                existing.preRunHook?.timeoutMs !== undefined
+              ) {
+                input = {
+                  ...input,
+                  preRunHook: { command: rawHook.command, timeoutMs: existing.preRunHook.timeoutMs },
+                };
+              }
+            }
+            const nextHook = Object.prototype.hasOwnProperty.call(input, 'preRunHook')
+              ? input.preRunHook
+              : existing.preRunHook;
+            if (!nextHook?.command?.trim()) return input;
+            if (!deps.hookScript?.stabilizeCommand) {
+              throw new Error(
+                'invalid request: 当前 host 未提供 pre-run hook 路径稳定化服务，拒绝更新带 hook 的任务',
+              );
+            }
+            return stabilizePreRunHookForUpdate(existing, input, {
+              resolveSessionWorkDir:
+                deps.hookScript.resolveSessionWorkDir ?? (async () => undefined),
+              stabilizeCommand: deps.hookScript.stabilizeCommand,
+            });
+          }, expected);
+          const caller = getSessionContext?.().sessionId;
+          updated = await (bindToCurrentSession && caller && deps.withReplyOrigin
+            ? deps.withReplyOrigin(caller, update) : update());
+          await authorizeDelivery?.(updated);
+          await authorizeGroupDelivery?.(updated);
+        }
+        const ownership =
+          ownerBotId !== undefined
+            ? await deps.setScheduleBotOwner!(
+                updated.id,
+                ownerBotId === null ? null : ownerBotId.trim(),
+                getSessionContext?.(),
+              )
+            : undefined;
+        const withWarning = await attachPrWarnings(scheduler, updated);
+        if (ownership !== undefined) {
+          return {
+            ...withWarning,
+            ownerBotId: ownership.ownerBotId,
+            reconciledSessionIds: ownership.reconciledSessionIds,
+          };
+        }
+        const resolvedOwnerBotId = await deps.readScheduleBotOwner?.(updated);
+        return resolvedOwnerBotId ? { ...withWarning, ownerBotId: resolvedOwnerBotId } : withWarning;
       });
     },
   });

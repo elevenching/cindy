@@ -454,3 +454,89 @@ it('hides group assistant tasks and group-spawned children under creators=none w
   expect(visibility.knownSessionIds).toContain(ownTask.id);
   expect(visibility.hiddenSessionIds).toEqual([groupMain.id, groupGrandchild.id]);
 });
+
+it('resolves delegating bot, creator follow marks, and creator filters for bot-owned scheduler sessions (active, archived, local, and remote)', async () => {
+  h.profiles = [bot('cindy-default', 'Cindy'), bot('bot-2', 'Lizi')];
+  h.remote = [{ ...bot('remote-cindy', 'Cindy', { templateId: 'cindy' }), deviceId: 'mac-2', followingSessionIds: [] }];
+  followScopes.mockResolvedValueOnce([]);
+
+  const botOrigin = {
+    kind: 'session',
+    sessionId: '4520b633-4ea0-4880-86e6-80e761e20486',
+    title: 'Cindy',
+    botId: 'cindy-default',
+    botName: 'Cindy',
+  } as const;
+  const activeSchedulerTask = session({
+    id: 'b2666de0-b2ba-4b61-a334-f44bfad647c1',
+    source: 'scheduler',
+    status: 'active',
+    createdBySession: botOrigin,
+  });
+  const archivedSchedulerTask = session({
+    id: 'sched-arch-1',
+    source: 'scheduler',
+    status: 'archived',
+    createdBySession: botOrigin,
+  });
+  const plainSchedulerTask = session({
+    id: 'sched-plain-1',
+    source: 'scheduler',
+    status: 'active',
+  });
+  const remoteSchedulerTask = session({
+    id: 'remote-sched-1',
+    source: 'scheduler',
+    status: 'archived',
+    deviceLinkDeviceId: 'mac-2',
+    createdBySession: {
+      kind: 'session',
+      sessionId: 'remote-canonical',
+      deviceId: 'mac-2',
+      botId: 'remote-cindy',
+      botName: 'Cindy',
+    },
+  });
+
+  function OwnerProbe({ value }: { value: Session }) {
+    const owner = useSessionDelegatingBot(value);
+    return <span data-testid={`owner-${value.id}`}>{owner ? owner.name : 'none'}</span>;
+  }
+
+  await act(async () => {
+    render(
+      <>
+        <OwnerProbe value={activeSchedulerTask} />
+        <OwnerProbe value={archivedSchedulerTask} />
+        <OwnerProbe value={plainSchedulerTask} />
+        <Row session={activeSchedulerTask} />
+        <Row session={archivedSchedulerTask} />
+        <Row session={remoteSchedulerTask} />
+        <Row session={plainSchedulerTask} />
+      </>,
+    );
+  });
+
+  expect(screen.getByTestId('owner-b2666de0-b2ba-4b61-a334-f44bfad647c1').textContent).toBe('Cindy');
+  expect(screen.getByTestId('owner-sched-arch-1').textContent).toBe('Cindy');
+  expect(screen.getByTestId('owner-sched-plain-1').textContent).toBe('none');
+  const marks = screen.getAllByTestId('bot-follow-mark');
+  expect(marks).toHaveLength(3);
+  expect(marks.map((mark) => mark.getAttribute('aria-label'))).toEqual([
+    'bots.workbench.createdMark:Cindy',
+    'bots.workbench.createdMark:Cindy',
+    'bots.workbench.createdMark:Cindy',
+  ]);
+
+  const { taskCreatorFilterKey } = await import('../cindyDeviceRoster');
+  const { result } = renderHook(useTaskCreatorIndex);
+  await act(async () => {});
+  const cindyKey = taskCreatorFilterKey({ id: 'cindy-default' });
+  expect(isBotDispatchedTask(activeSchedulerTask, result.current)).toBe(true);
+  expect(isBotDispatchedTask(archivedSchedulerTask, result.current)).toBe(true);
+  expect(isBotDispatchedTask(plainSchedulerTask, result.current)).toBe(false);
+  expect(matchesTaskCreators(activeSchedulerTask, [cindyKey], result.current)).toBe(true);
+  expect(matchesTaskCreators(archivedSchedulerTask, [cindyKey], result.current)).toBe(true);
+  expect(matchesTaskCreators(activeSchedulerTask, 'none', result.current)).toBe(false);
+  expect(matchesTaskCreators(plainSchedulerTask, 'none', result.current)).toBe(true);
+});

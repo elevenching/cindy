@@ -67,6 +67,18 @@ import { acquireSendToSessionLock } from '../../../desktop/src/main/maker-ipc/se
 import { buildHostScheduleHookEnv } from './scheduler-environment.js';
 import { resolveScheduledWorkingDir, releaseCancelledScheduledWorktree } from './scheduler-worktree.js';
 import type { HostWorkingDirectoryRecoveryPorts } from './working-directory.js';
+import {
+  reconcileAllBotScheduledSessions,
+  reconcileBotScheduledSessionsForSchedule,
+  recordBotScheduledSessionResponsibility,
+  resolveBotProfileForScheduleOwner,
+  resolveCallerBotOwnerForSchedule,
+  resolveScheduledBotOwner,
+} from '../../../desktop/src/main/scheduler-host/botOwner.js';
+import {
+  deleteScheduledBotOwner,
+  writeScheduledBotOwner,
+} from '../../../desktop/src/main/scheduler-host/botOwnerStore.js';
 
 import type { createHostScheduleAgentLocation } from './scheduler-agent-location.js';
 
@@ -380,6 +392,13 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
             return views && readScheduleRouteCopyCapabilities(views, agent, provider, model);
           },
           onSessionCreated: ports.onSessionCreated,
+          resolveScheduledBotOwner: (schedule) => resolveScheduledBotOwner(schedule),
+          onBotScheduledSessionCreated: async (botId, sessionId) => {
+            assertFireWritable();
+            await recordBotScheduledSessionResponsibility(botId, sessionId, {
+              assertCurrent: assertFireWritable,
+            });
+          },
         }, {
           scheduledFeishuTarget, feishuDeliveryUnavailable: () => i18n.t('scheduler.feishuDelivery.CONNECTION'),
           async beginFeishuDelivery(plan, id, signal, load, kind) {
@@ -563,6 +582,26 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
         if (!stopping) ports.publish(event);
       });
       ports.publish({ type: 'ready' });
+      if (ports.profileHold()) return;
+      void scheduler.list()
+        .then((all) =>
+          reconcileAllBotScheduledSessions(all, {
+            assertCurrent: () => {
+              assertOwner();
+              if (stopping || ports.profileHold()) throw new Error('Host scheduler unavailable');
+            },
+            broadcastSessionPatched: (sessionId, patch) => {
+              try { assertOwner(); } catch { return; }
+              if (!stopping) ports.broadcastSessionPatched(sessionId, patch);
+            },
+            logger: ports.logger,
+          }),
+        )
+        .catch((error) => {
+          ports.logger.warn?.('[scheduler-host] bot scheduled session reconcile failed (non-fatal)', {
+            error: error instanceof Error ? error.message : String(error),
+          });
+        });
     },
     async beforeReset() {},
   });
@@ -758,9 +797,91 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
     },
     mcp: {
       getScheduler, listModels, supportsScheduleDesktopNotification, hookScript,
+      captureScheduleBotOwner: (context) => {
+        const assertOwner = captureScheduledOwnerGuard();
+        const callerSessionId = context.sessionId?.trim();
+        const assertCurrent = () => {
+          assertOwner();
+          assertActive();
+        };
+        return async (schedule) => {
+          if (!callerSessionId) return undefined;
+          assertCurrent();
+          const owner = await resolveCallerBotOwnerForSchedule(callerSessionId);
+          assertCurrent();
+          if (!owner) return undefined;
+          await writeScheduledBotOwner(schedule.id, owner, assertCurrent);
+          return owner.botId;
+        };
+      },
+      validateScheduleBotOwner: async (botId) => {
+        const assertOwner = captureScheduledOwnerGuard();
+        assertOwner();
+        assertActive();
+        const profile = await resolveBotProfileForScheduleOwner(botId);
+        assertOwner();
+        assertActive();
+        if (!profile) {
+          throwIpcError('INVALID_PARAMS', `Bot "${botId}" not found or deleting`);
+        }
+      },
+      readScheduleBotOwner: async (schedule) => {
+        return (await resolveScheduledBotOwner(schedule))?.botId ?? null;
+      },
+      setScheduleBotOwner: async (scheduleId, botId, context) => {
+        const assertOwner = captureScheduledOwnerGuard();
+        const assertCurrent = () => {
+          assertOwner();
+          assertActive();
+        };
+        assertCurrent();
+        if (botId === null) {
+          await deleteScheduledBotOwner(scheduleId, assertCurrent);
+          return { ownerBotId: null, reconciledSessionIds: [] };
+        }
+        const profile = await resolveBotProfileForScheduleOwner(botId);
+        assertCurrent();
+        if (!profile) {
+          throwIpcError('INVALID_PARAMS', `Bot "${botId}" not found or deleting`);
+        }
+        const callerSessionId = context?.sessionId?.trim();
+        await writeScheduledBotOwner(
+          scheduleId,
+          {
+            botId: profile.botId,
+            ...(callerSessionId ? { sourceSessionId: callerSessionId } : {}),
+          },
+          assertCurrent,
+        );
+        const schedule = await getScheduler().get(scheduleId);
+        assertCurrent();
+        if (!schedule) {
+          throwIpcError('NOT_FOUND', `Schedule not found: ${scheduleId}`);
+        }
+        const reconciledSessionIds = await reconcileBotScheduledSessionsForSchedule(schedule, {
+          assertCurrent,
+          broadcastSessionPatched: (sessionId, patch) => {
+            try { assertOwner(); } catch { return; }
+            if (!stopping) ports.broadcastSessionPatched(sessionId, patch);
+          },
+          logger: ports.logger,
+        });
+        return { ownerBotId: profile.botId, reconciledSessionIds };
+      },
       ...(ports.provisionDedicatedSession ? { provisionDedicatedSession: ports.provisionDedicatedSession } : {}),
     } satisfies
-      Pick<SchedulerMcpDeps, 'getScheduler' | 'listModels' | 'supportsScheduleDesktopNotification' | 'hookScript' | 'provisionDedicatedSession'>,
+      Pick<
+        SchedulerMcpDeps,
+        | 'getScheduler'
+        | 'listModels'
+        | 'supportsScheduleDesktopNotification'
+        | 'hookScript'
+        | 'provisionDedicatedSession'
+        | 'captureScheduleBotOwner'
+        | 'validateScheduleBotOwner'
+        | 'readScheduleBotOwner'
+        | 'setScheduleBotOwner'
+      >,
     resumeInterruptedScheduleRun(sessionId: string, enqueuePrompt: Parameters<typeof host.resumeInterruptedScheduleRun>[1]) {
       if (stopping || !host.getSchedulerIfInitialized()) return null;
       assertActive();

@@ -5,6 +5,7 @@ import type { Session, AgentEvent } from '@cindy/maker-core';
 import type { Logger } from '@cindy/maker-scheduler';
 
 import { sessions as sessionsTable } from '../../localDb/schema';
+import { serializeSessionCreatedBy, type SessionCreatedBy } from '../../../shared/sessionOrigin.js';
 import type { SchedulerDrizzleDb } from '../storage.desktop';
 
 export interface BackfillSessionMetaPatch {
@@ -15,6 +16,7 @@ export interface BackfillSessionMetaPatch {
   workspaceKind?: 'project' | 'dialogue';
   source?: 'scheduler' | 'learn';
   permissionMode?: string | null;
+  createdBySession?: SessionCreatedBy;
 }
 
 export async function backfillSessionMeta(
@@ -34,6 +36,7 @@ export async function backfillSessionMeta(
     if (meta.providerId) patch.providerId = meta.providerId;
     if (meta.workspaceKind) patch.workspaceKind = meta.workspaceKind;
     if (meta.source) patch.source = meta.source;
+    if (meta.createdBySession) patch.createdBySession = serializeSessionCreatedBy(meta.createdBySession);
     await db.update(sessionsTable).set(patch).where(eq(sessionsTable.id, sessionId));
   } catch (err) {
     logger.warn?.(

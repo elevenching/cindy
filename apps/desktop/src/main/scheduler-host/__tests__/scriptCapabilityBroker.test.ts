@@ -1477,3 +1477,57 @@ it('keeps dispatch retry keys stable and separates different schedules', async (
   expect(b).toEqual(a); expect(c).not.toEqual(a);
   expect(sendToSessionMock.mock.calls.at(-1)?.[0]).toMatchObject({ targetSessionId: 'owner', deliveryClientId: (c as { delivery_id: string }).delivery_id });
 });
+
+it('attaches bot createdBySession and records task responsibility when script sessions.dispatch creates a new session for a bot-owned schedule', async () => {
+  sendToSessionMock.mockResolvedValueOnce({
+    ok: true,
+    targetSessionId: 'script-created-session',
+    agentKind: 'codex',
+    wakeKind: 'created',
+  });
+  const onBotScheduledSessionCreated = vi.fn(async () => undefined);
+  const broker = new SharedBroker(
+    {
+      resolveDefaultModelRoute: async () => ({ model: 'gpt-5.5', providerId: 'provider-1' }),
+      resolveScheduledBotOwner: async () => ({
+        botId: 'cindy-default',
+        botName: 'Cindy',
+        sourceSessionId: '4520b633-4ea0-4880-86e6-80e761e20486',
+        sourceTitle: 'Cindy',
+      }),
+      onBotScheduledSessionCreated,
+    },
+    {
+      findTrustedXdGhostForScript: findTrustedXdGhostMock,
+      findTrustedPublicFeishuGhostForScript: vi.fn(),
+      isScriptGhostAccountConnected: vi.fn(),
+      getGhostCardService: () => ({ registerCall: registerCallMock, finalizeCall: finalizeCallMock }) as never,
+      getGhostPipeDispatcher: () => ({ callGhostTool: callGhostToolMock }) as never,
+      tryGetOrcaCollabService: () => ({ sendToSession: sendToSessionMock }),
+      getSessionRowSnapshotStrict,
+      restoreArchivedSessionForSend,
+    },
+  );
+
+  const result = await broker.call(
+    { method: 'sessions.dispatch', params: { message: 'run bot report', title: 'Bot report' } },
+    new Set(['sessions.dispatch']),
+    { schedule: schedule({ id: 'bot-script-sched', workingDir: '/repo' }) },
+  );
+
+  expect(result).toMatchObject({ target_session_id: 'script-created-session' });
+  expect(sendToSessionMock).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      createDefaults: expect.objectContaining({
+        createdBySession: {
+          kind: 'session',
+          sessionId: '4520b633-4ea0-4880-86e6-80e761e20486',
+          title: 'Cindy',
+          botId: 'cindy-default',
+          botName: 'Cindy',
+        },
+      }),
+    }),
+  );
+  expect(onBotScheduledSessionCreated).toHaveBeenCalledExactlyOnceWith('cindy-default', 'script-created-session');
+});

@@ -3815,6 +3815,7 @@ type SendToSessionCreateDefaults = {
   projectDir?: string | null;
   permissionMode?: 'ask' | 'default' | 'acceptEdits' | 'plan' | 'auto' | 'bypassPermissions';
   modelGroupLocalOnly?: boolean;
+  createdBySession?: SessionCreatedBy;
 };
 
 type SendToSessionInternalResult =
@@ -14594,6 +14595,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             };
           }
           inherited = createDefaults!;
+          if (!createdBySession && inherited.createdBySession) {
+            createdBySession = inherited.createdBySession;
+          }
           const explicitModelGroup = requestedModelGroup?.trim() || undefined;
           if (explicitModelGroup && typeof modelGroupSessionStart === 'object' && modelGroupSessionStart) {
             const prepared = await modelGroupSessionStart.prepare(explicitModelGroup, {

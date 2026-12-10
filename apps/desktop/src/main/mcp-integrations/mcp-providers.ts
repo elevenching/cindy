@@ -190,6 +190,8 @@ import {
 } from '../maker-ipc/botSkillService.js';
 import { beginTeammateTaskCreation } from '../maker-ipc/teammateRefusalReceipt.js';
 import { captureBotCreatedTaskResponsibility } from '../maker-ipc/botTaskCreation.js';
+import { broadcastBotLinkedProjectsChanged } from '../maker-ipc/botLinkedProjectStore.js';
+import { broadcastBotRemoteResourceChanged } from '../maker-ipc/botRemoteResourceInvalidation.js';
 import { runBotProjectsTool } from '../maker-ipc/botLinkedProjects.js';
 import { createTaskDigestReader } from './taskDigest.js';
 import { createDesktopTaskDigestDeps } from './taskDigestHost.js';
@@ -220,6 +222,7 @@ import {
   getSessionRowSnapshot,
   getSessionRowSnapshotStrict,
   autoRenameSessionTitleInDb,
+  broadcastSessionPatched,
   patchSessionMetaInDb,
   renameSessionTitlesInDb,
   setSessionsStatusInDb,
@@ -261,6 +264,28 @@ import { startGrokDeviceLogin, grokDeviceLoginStatus, cancelGrokDeviceLogin } fr
 import { resolveSessionTeammate } from '../maker-ipc/sessionTeammate.js';
 import { refreshAutoModelGroupRoutes } from '../model-groups/desktopResolver.js';
 import { getModelGroupStartBridge } from '../model-groups/startBridge.js';
+import {
+  reconcileBotScheduledSessionsForSchedule,
+  resolveBotProfileForScheduleOwner,
+  resolveCallerBotOwnerForSchedule,
+  resolveScheduledBotOwner,
+} from '../scheduler-host/botOwner.js';
+import { deleteScheduledBotOwner, writeScheduledBotOwner } from '../scheduler-host/botOwnerStore.js';
+
+function captureSchedulerOwnerGuard(): () => void {
+  const owner = getCurrentDbClientSnapshot();
+  const ownerScope = activeOwnerScopeKey();
+  return () => {
+    if (
+      !owner ||
+      getCurrentDbClientSnapshot() !== owner ||
+      activeOwnerScopeKey() !== ownerScope ||
+      isAppSessionBoundaryPending()
+    ) {
+      throw new Error('Active account changed');
+    }
+  };
+}
 
 export interface DesktopMcpProvidersDeps {
   getWorkerBatchStore?: OrcaMcpDeps['getWorkerBatchStore'];
@@ -902,21 +927,8 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       },
       getSessionProject: readCurrentSessionProject,
       provisionDedicatedSession: createDedicatedScheduleSessionProvisioner({
-        captureBotCreation: (sourceSessionId) => captureBotCreatedTaskResponsibility(sourceSessionId),
-        captureOwner: () => {
-          const owner = getCurrentDbClientSnapshot();
-          const ownerScope = activeOwnerScopeKey();
-          return () => {
-            if (
-              !owner ||
-              getCurrentDbClientSnapshot() !== owner ||
-              activeOwnerScopeKey() !== ownerScope ||
-              isAppSessionBoundaryPending()
-            ) {
-              throw new Error('Active account changed');
-            }
-          };
-        },
+        captureBotCreation: (sourceSessionId, botId) => captureBotCreatedTaskResponsibility(sourceSessionId, { botId }),
+        captureOwner: captureSchedulerOwnerGuard,
         assertActionCurrent: () => assertTaskActionCurrent(),
         worktree: {
           getForSession: WorktreeManager.getForSession,
@@ -951,6 +963,77 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           getSessionInstanceId: sessionId => getTaskActionSession(sessionId)?.instanceId,
         }),
       resolveCallerCompanionBotId: resolveActiveCompanionBotIdForSession,
+      captureScheduleBotOwner: (context) => {
+        const assertCurrent = captureSchedulerOwnerGuard();
+        const callerSessionId = context.sessionId?.trim();
+        return async (schedule) => {
+          if (!callerSessionId) return undefined;
+          assertCurrent();
+          const owner = await resolveCallerBotOwnerForSchedule(callerSessionId);
+          assertCurrent();
+          if (!owner) return undefined;
+          await writeScheduledBotOwner(schedule.id, owner, assertCurrent);
+          return owner.botId;
+        };
+      },
+      validateScheduleBotOwner: async (botId) => {
+        const profile = await resolveBotProfileForScheduleOwner(botId);
+        if (!profile) {
+          throw new Error(`[INVALID_PARAMS] Bot "${botId}" not found or deleting`);
+        }
+      },
+      readScheduleBotOwner: async (schedule) => {
+        return (await resolveScheduledBotOwner(schedule))?.botId ?? null;
+      },
+      setScheduleBotOwner: async (scheduleId, botId, context) => {
+        const assertCurrent = captureSchedulerOwnerGuard();
+        assertCurrent();
+        if (botId === null) {
+          await deleteScheduledBotOwner(scheduleId, assertCurrent);
+          return { ownerBotId: null, reconciledSessionIds: [] };
+        }
+        const profile = await resolveBotProfileForScheduleOwner(botId);
+        assertCurrent();
+        if (!profile) {
+          throw new Error(`[INVALID_PARAMS] Bot "${botId}" not found or deleting`);
+        }
+        const callerSessionId = context?.sessionId?.trim();
+        await writeScheduledBotOwner(
+          scheduleId,
+          {
+            botId: profile.botId,
+            ...(callerSessionId ? { sourceSessionId: callerSessionId } : {}),
+          },
+          assertCurrent,
+        );
+        const schedule = await getScheduler().get(scheduleId);
+        assertCurrent();
+        if (!schedule) {
+          throw new Error(`Schedule not found: ${scheduleId}`);
+        }
+        const reconciledSessionIds = await reconcileBotScheduledSessionsForSchedule(schedule, {
+          assertCurrent,
+          broadcastSessionPatched: (sessionId, patch) => {
+            try {
+              assertCurrent();
+            } catch {
+              return;
+            }
+            broadcastSessionPatched(sessionId, patch);
+          },
+          onBotResponsibilityChanged: (changedBotId) => {
+            try {
+              assertCurrent();
+            } catch {
+              return;
+            }
+            broadcastBotLinkedProjectsChanged(changedBotId);
+            broadcastBotRemoteResourceChanged(changedBotId);
+          },
+          logger: createLogger('mcp/cindy_scheduler'),
+        });
+        return { ownerBotId: profile.botId, reconciledSessionIds };
+      },
       authorizeCall: authorizeTaskToolCall,
       getScheduler: () => getScheduler(),
       getLocalDeviceId: deps.getLocalDeviceId,

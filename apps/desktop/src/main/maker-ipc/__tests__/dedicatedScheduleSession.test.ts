@@ -19,8 +19,9 @@ import { setSessionOpeningModelAdmission } from '../../localDb/sessionOpening.js
 import { sessionCreateToRow } from '../../localDb/mapper.js';
 import type { CreateWorktreeResp, DetectCwdResp, WorktreeMeta } from '../../worktree/types.js';
 import { createDedicatedScheduleSessionProvisioner } from '../dedicatedScheduleSession.js';
+import { parseSessionCreatedBy } from '../../../shared/sessionOrigin.js';
 
-const { botSessionLinks, messages, sessions } = schema;
+const { botDelegations, botProfiles, botSessionLinks, messages, sessions } = schema;
 
 function createSqliteTableFromDrizzle(db: Database.Database, table: AnySQLiteTable): void {
   const config = getTableConfig(table);
@@ -41,6 +42,8 @@ describe('createDedicatedScheduleSessionProvisioner', () => {
     sqlite = new Database(':memory:');
     createSqliteTableFromDrizzle(sqlite, sessions);
     createSqliteTableFromDrizzle(sqlite, botSessionLinks);
+    createSqliteTableFromDrizzle(sqlite, botProfiles);
+    createSqliteTableFromDrizzle(sqlite, botDelegations);
     createSqliteTableFromDrizzle(sqlite, messages);
     const client = createDbClientForHandle({
       db: sqlite,
@@ -102,6 +105,7 @@ describe('createDedicatedScheduleSessionProvisioner', () => {
     projectDir?: string | null;
     createWorktree?: () => Promise<CreateWorktreeResp>;
     modelGroupStart?: NonNullable<Parameters<typeof createDedicatedScheduleSessionProvisioner>[0]['modelGroupStart']>;
+    captureBotCreation?: Parameters<typeof createDedicatedScheduleSessionProvisioner>[0]['captureBotCreation'];
   } = {}) {
     const broadcastCreated = vi.fn();
     const discardedWorktrees = new Set<string>();
@@ -115,7 +119,7 @@ describe('createDedicatedScheduleSessionProvisioner', () => {
 
     const provision = createDedicatedScheduleSessionProvisioner({
       captureOwner: () => () => {},
-      captureBotCreation: async () => null,
+      captureBotCreation: opts.captureBotCreation ?? (async () => null),
       resolveSessionProject: async () => {
         const dir = opts.projectDir === undefined ? '/repo' : opts.projectDir;
         return dir === null ? { ok: true as const, projectDir: null } : { ok: true as const, projectDir: dir };
@@ -494,5 +498,253 @@ describe('createDedicatedScheduleSessionProvisioner', () => {
     expect(attach).not.toHaveBeenCalled();
     const [after] = await db.select().from(sessions).where(eq(sessions.id, res.sessionId)).limit(1);
     expect(after).toBeUndefined();
+  });
+
+  it('inherits botId and botName onto dedicated sessions from bot-dispatched and single-delegation source sessions', async () => {
+    const db = drizzle(sqlite!, { schema });
+    const now = Date.now();
+    await db.insert(botProfiles).values({
+      id: 'cindy-default',
+      displayName: 'Cindy',
+      description: '',
+      avatar: '🤖',
+      avatarColor: 'violet',
+      status: 'active',
+      currentVersion: 1,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await seedSourceSession('src-dispatched', {
+      title: 'Bot Child Task',
+      createdBySession: JSON.stringify({
+        kind: 'session',
+        sessionId: 'canonical-cindy',
+        title: 'Cindy',
+        botId: 'cindy-default',
+        botName: 'Cindy',
+      }),
+    });
+    await seedSourceSession('src-delegated', { title: 'Delegated Child Task' });
+    await db.insert(botDelegations).values({
+      id: 'del-src',
+      requestingBotId: 'cindy-default',
+      childSessionId: 'src-delegated',
+      objective: 'follow',
+      status: 'running',
+      runSequence: 1,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const recorded: Array<{ sessionId: string; botId?: string }> = [];
+    const h = makeHarness({
+      captureBotCreation: async (sourceSessionId, botId) => async (createdSessionId) => {
+        recorded.push({ sessionId: createdSessionId, botId });
+        void sourceSessionId;
+      },
+    });
+
+    const fromDispatched = await h.provision({
+      sourceSessionId: 'src-dispatched',
+      title: 'Sync Follow',
+      useWorktree: false,
+    });
+    await fromDispatched.commit?.();
+
+    const fromDelegated = await h.provision({
+      sourceSessionId: 'src-delegated',
+      title: 'Delegated Follow',
+      useWorktree: false,
+    });
+    await fromDelegated.commit?.();
+
+    const [rowDispatched] = await db.select().from(sessions).where(eq(sessions.id, fromDispatched.sessionId)).limit(1);
+    expect(parseSessionCreatedBy(rowDispatched?.createdBySession ?? null)).toMatchObject({
+      sessionId: 'src-dispatched',
+      botId: 'cindy-default',
+      botName: 'Cindy',
+    });
+
+    const [rowDelegated] = await db.select().from(sessions).where(eq(sessions.id, fromDelegated.sessionId)).limit(1);
+    expect(parseSessionCreatedBy(rowDelegated?.createdBySession ?? null)).toMatchObject({
+      sessionId: 'src-delegated',
+      botId: 'cindy-default',
+      botName: 'Cindy',
+    });
+
+    expect(recorded).toEqual([
+      { sessionId: fromDispatched.sessionId, botId: 'cindy-default' },
+      { sessionId: fromDelegated.sessionId, botId: 'cindy-default' },
+    ]);
+  });
+
+  it('applies explicit ownerBotId onto dedicated sessions and ignores hidden or deleting bots', async () => {
+    const db = drizzle(sqlite!, { schema });
+    const now = Date.now();
+    await db.insert(botProfiles).values([
+      {
+        id: 'bot-a',
+        displayName: 'Bot A',
+        description: '',
+        avatar: '🤖',
+        avatarColor: 'violet',
+        status: 'active',
+        currentVersion: 1,
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        id: 'bot-b',
+        displayName: 'Bot B',
+        description: '',
+        avatar: '🤖',
+        avatarColor: 'blue',
+        status: 'active',
+        currentVersion: 1,
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        id: 'bot-hidden',
+        displayName: 'Hidden Bot',
+        description: '',
+        avatar: '🤖',
+        avatarColor: 'gray',
+        status: 'active',
+        hiddenAt: now,
+        currentVersion: 1,
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        id: 'bot-deleting',
+        displayName: 'Deleting Bot',
+        description: '',
+        avatar: '🤖',
+        avatarColor: 'red',
+        status: 'deleting',
+        currentVersion: 1,
+        createdAt: now,
+        updatedAt: now,
+      },
+    ]);
+
+    await seedSourceSession('src-ordinary', { title: 'Ordinary Chat' });
+    await seedSourceSession('src-bot-a', {
+      title: 'Bot A Dispatched',
+      createdBySession: JSON.stringify({
+        kind: 'session',
+        sessionId: 'canonical-a',
+        title: 'Bot A',
+        botId: 'bot-a',
+        botName: 'Bot A',
+      }),
+    });
+    await seedSourceSession('src-hidden-link', { title: 'Hidden Linked Thread' });
+    await db.insert(botSessionLinks).values({
+      id: 'link-hidden',
+      botId: 'bot-hidden',
+      sessionId: 'src-hidden-link',
+      profileVersion: 1,
+      role: 'thread',
+      createdAt: now,
+    });
+    await seedSourceSession('src-hidden-origin', {
+      title: 'Hidden Origin Child',
+      createdBySession: JSON.stringify({
+        kind: 'session',
+        sessionId: 'canonical-hidden',
+        title: 'Hidden Bot',
+        botId: 'bot-hidden',
+        botName: 'Hidden Bot',
+      }),
+    });
+    await seedSourceSession('src-hidden-delegation', { title: 'Hidden Delegation Child' });
+    await db.insert(botDelegations).values({
+      id: 'del-hidden',
+      requestingBotId: 'bot-hidden',
+      childSessionId: 'src-hidden-delegation',
+      objective: 'hidden',
+      status: 'running',
+      runSequence: 1,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const recorded: Array<{ sessionId: string; botId?: string }> = [];
+    const h = makeHarness({
+      captureBotCreation: async (_sourceSessionId, botId) => async (createdSessionId) => {
+        recorded.push({ sessionId: createdSessionId, botId });
+      },
+    });
+
+    const ordinaryOwned = await h.provision({
+      sourceSessionId: 'src-ordinary',
+      title: 'Ordinary -> Bot B',
+      useWorktree: false,
+      ownerBotId: 'bot-b',
+    });
+    await ordinaryOwned.commit?.();
+    const [ordinaryRow] = await db.select().from(sessions).where(eq(sessions.id, ordinaryOwned.sessionId)).limit(1);
+    expect(parseSessionCreatedBy(ordinaryRow?.createdBySession ?? null)).toMatchObject({
+      sessionId: 'src-ordinary',
+      botId: 'bot-b',
+      botName: 'Bot B',
+    });
+
+    const crossBot = await h.provision({
+      sourceSessionId: 'src-bot-a',
+      title: 'Bot A -> Bot B',
+      useWorktree: false,
+      ownerBotId: 'bot-b',
+    });
+    await crossBot.commit?.();
+    const [crossRow] = await db.select().from(sessions).where(eq(sessions.id, crossBot.sessionId)).limit(1);
+    expect(parseSessionCreatedBy(crossRow?.createdBySession ?? null)).toMatchObject({
+      sessionId: 'src-bot-a',
+      botId: 'bot-b',
+      botName: 'Bot B',
+    });
+
+    await expect(
+      h.provision({
+        sourceSessionId: 'src-ordinary',
+        title: 'Bad hidden owner',
+        useWorktree: false,
+        ownerBotId: 'bot-hidden',
+      }),
+    ).rejects.toThrow('[INVALID_PARAMS]');
+    await expect(
+      h.provision({
+        sourceSessionId: 'src-ordinary',
+        title: 'Bad deleting owner',
+        useWorktree: false,
+        ownerBotId: 'bot-deleting',
+      }),
+    ).rejects.toThrow('[INVALID_PARAMS]');
+    await expect(
+      h.provision({
+        sourceSessionId: 'src-ordinary',
+        title: 'Blank owner',
+        useWorktree: false,
+        ownerBotId: '   ',
+      }),
+    ).rejects.toThrow('[INVALID_PARAMS]');
+
+    for (const hiddenSource of ['src-hidden-link', 'src-hidden-origin', 'src-hidden-delegation']) {
+      const hiddenRes = await h.provision({
+        sourceSessionId: hiddenSource,
+        title: `Plain from ${hiddenSource}`,
+        useWorktree: false,
+      });
+      await hiddenRes.commit?.();
+      const [row] = await db.select().from(sessions).where(eq(sessions.id, hiddenRes.sessionId)).limit(1);
+      expect(parseSessionCreatedBy(row?.createdBySession ?? null)?.botId).toBeUndefined();
+    }
+
+    expect(recorded).toEqual([
+      { sessionId: ordinaryOwned.sessionId, botId: 'bot-b' },
+      { sessionId: crossBot.sessionId, botId: 'bot-b' },
+    ]);
   });
 });

@@ -57,7 +57,14 @@ import { readModelDisableOverrides } from '../maker-host/model-disable-store.js'
 import { MakerScheduleRunner } from './runner.desktop';
 import { captureScheduledOwnerGuard } from '../maker-ipc/scheduledSessionBootstrap.js';
 import { readAutoReviewHistoryPage } from '../localDb/ipc/messages.js';
-import { touchUserSendInDb } from '../localDb/ipc/sessions.js';
+import { broadcastSessionPatched, touchUserSendInDb } from '../localDb/ipc/sessions.js';
+import { broadcastBotLinkedProjectsChanged } from '../maker-ipc/botLinkedProjectStore.js';
+import { broadcastBotRemoteResourceChanged } from '../maker-ipc/botRemoteResourceInvalidation.js';
+import {
+  reconcileAllBotScheduledSessions,
+  recordBotScheduledSessionResponsibility,
+  resolveScheduledBotOwner,
+} from './botOwner.js';
 import { drainPersistQueue } from '../messagePersistBroadcaster.desktop.js';
 import { ScriptScheduleRunner } from './script-runner.desktop';
 import { SchedulerScriptCapabilityBroker } from './script-capability-broker.desktop';
@@ -123,6 +130,16 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
         getAgentIslandService()?.ownsTaskAlert(run.status === 'failed' ? 'error' : 'done') === true,
       wecomGroupPublisher: wecomGroupNotificationService,
     });
+    const onBotScheduledSessionCreated = async (botId: string, sessionId: string) => {
+      const assertOwner = captureScheduledOwnerGuard();
+      await recordBotScheduledSessionResponsibility(botId, sessionId, {
+        assertCurrent: assertOwner,
+        onChanged: (changedBotId) => {
+          broadcastBotLinkedProjectsChanged(changedBotId);
+          broadcastBotRemoteResourceChanged(changedBotId);
+        },
+      });
+    };
     const promptRunner = new MakerScheduleRunner({
       replyRequest: scheduledReplyRequest,
       projectForNewTask,
@@ -166,6 +183,8 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
         ]);
       },
       onSessionCreated: broadcastSessionCreated,
+      resolveScheduledBotOwner: (schedule) => resolveScheduledBotOwner(schedule),
+      onBotScheduledSessionCreated,
       checkModelRoute: verdictForModelRoute,
       isAgentOnOtherDevice: async (sessionId) => {
         const [row] = await getDbClient()
@@ -205,6 +224,8 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
       broker: new SchedulerScriptCapabilityBroker({
         projectForNewTask,
         resolveDefaultModelRoute: resolveDefaultScheduleRoute,
+        resolveScheduledBotOwner: (schedule) => resolveScheduledBotOwner(schedule),
+        onBotScheduledSessionCreated,
       }),
       logger: deps.logger,
       notifier,
@@ -243,6 +264,35 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
     startRewoundSchedulerPromptCleanup({ logger: deps.logger });
     if (!passive) void runDesktopSchedulerInBackground(() => startScheduleWebhooks(scheduler, deps.logger)).catch(error =>
       deps.logger.warn?.(`[scheduler-host] schedule webhooks failed to start (non-fatal): ${String(error)}`));
+    const assertOwner = captureScheduledOwnerGuard();
+    void scheduler
+      .list()
+      .then((all) =>
+        reconcileAllBotScheduledSessions(all, {
+          assertCurrent: assertOwner,
+          broadcastSessionPatched: (sessionId, patch) => {
+            try {
+              assertOwner();
+            } catch {
+              return;
+            }
+            broadcastSessionPatched(sessionId, patch);
+          },
+          onBotResponsibilityChanged: (botId) => {
+            try {
+              assertOwner();
+            } catch {
+              return;
+            }
+            broadcastBotLinkedProjectsChanged(botId);
+            broadcastBotRemoteResourceChanged(botId);
+          },
+          logger: deps.logger,
+        }),
+      )
+      .catch((error) => {
+        deps.logger.warn?.(`[scheduler-host] bot scheduled session reconcile failed (non-fatal): ${String(error)}`);
+      });
   },
   async beforeReset() {
     stopRewoundSchedulerPromptCleanup();

@@ -18,6 +18,11 @@ import { runProviderSharingRequest, type ProviderSharingPorts } from '../mcp-int
 import { runProviderReadRequest, type ProviderReadPorts } from '../mcp-integrations/providerReadTools.js';
 import { runSubscriptionUsageRequest, type SubscriptionUsageRemotePorts } from '../mcp-integrations/subscriptionUsageRemote.js';
 import type { ProviderGroupLocalCommand } from '../../shared/providerGroup.js';
+import type { SessionCreatedBy } from '../../shared/sessionOrigin.js';
+import {
+  buildBotScheduledSessionOrigin,
+  type ResolvedScheduledBotOwner,
+} from './botOwner.js';
 import type { ScriptCapabilityBroker, ScriptCapabilityCall } from './script-runner.desktop';
 import {
   FEISHU_SCRIPT_GHOST_IDS, JIRA_SCRIPT_GHOST_IDS, resolveScriptGhost, scriptGhostUnavailableMessage,
@@ -205,9 +210,11 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
       agent: AgentKind,
       preferredProviderId?: string | null,
     ) => Promise<{ model: string; providerId: string | null; catalogKnown?: boolean } | null>;
+    resolveScheduledBotOwner?: (schedule: Schedule) => Promise<ResolvedScheduledBotOwner | null>;
+    onBotScheduledSessionCreated?: (botId: string, sessionId: string) => Promise<void>;
   }, private readonly runtime: SchedulerScriptRuntime) {}
 
-  private async createDefaultsFor(schedule: Schedule) {
+  private async createDefaultsFor(schedule: Schedule, createdBySession?: SessionCreatedBy) {
     const modelGroup = schedule.modelGroup?.trim() || undefined;
     const hasRemoteFallback = Boolean(schedule.modelAgentDeviceId ?? schedule.agentDeviceId);
     if (!modelGroup && hasRemoteFallback) {
@@ -233,6 +240,7 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
       workingDir: schedule.workingDir ?? '',
       ...await projectForScheduledTask(schedule, this.deps.projectForNewTask),
       permissionMode: 'bypassPermissions' as const,
+      ...(createdBySession ? { createdBySession } : {}),
       ...(modelGroup && schedule.primaryHostKey?.trim() ? { modelGroupLocalOnly: true as const } : {}),
     };
   }
@@ -476,6 +484,10 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
           }
         }
         const modelGroup = !targetSessionId ? schedule.modelGroup?.trim() || undefined : undefined;
+        const botOwner = !targetSessionId && schedule.source !== 'bot'
+          ? await this.deps.resolveScheduledBotOwner?.(schedule).catch(() => null) ?? null
+          : null;
+        const scheduledCreatedBy = botOwner ? buildBotScheduledSessionOrigin(botOwner) : undefined;
         const origin = {
           kind: 'scheduler' as const,
           scheduleId: schedule.id,
@@ -501,9 +513,12 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
           ...(modelGroup ? { modelGroup } : {}),
           ...(targetSessionId
             ? { [AUTO_REVIEW_DELEGATED_CONTINUATION]: true as const }
-            : { createDefaults: await this.createDefaultsFor(schedule) }),
+            : { createDefaults: await this.createDefaultsFor(schedule, scheduledCreatedBy) }),
         });
         if (!result.ok) fail(result.errorCode, result.message);
+        if (botOwner) {
+          await this.deps.onBotScheduledSessionCreated?.(botOwner.botId, result.targetSessionId).catch(() => undefined);
+        }
         return {
           target_session_id: result.targetSessionId,
           ...(deliveryClientId ? { delivery_id: deliveryClientId } : {}),

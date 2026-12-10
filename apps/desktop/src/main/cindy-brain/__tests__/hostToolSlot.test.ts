@@ -689,6 +689,7 @@ describe('plugin scheduler command boundary', () => {
     let actualScheduler: Scheduler | undefined;
     let remote: SchedulerMcpDeps['remote'];
     let getPluginPendingCallSessionIds: SchedulerMcpDeps['getPluginPendingCallSessionIds'];
+    let readScheduleBotOwner: SchedulerMcpDeps['readScheduleBotOwner'];
     const install = vi.fn(async () => {
       const prepared = { command: 'node /fixture/project/precheck.mjs', filePath: '/fixture/project/precheck.mjs', content: 'process.exit(0)' };
       installed();
@@ -704,6 +705,7 @@ describe('plugin scheduler command boundary', () => {
           authorizeCall: authorizePluginHostToolCall,
           getApprovedScheduleGuard: () => getPluginHostToolCaller()?.scheduleGuard,
           getPluginPendingCallSessionIds,
+          readScheduleBotOwner,
           remote,
           hookScript: { install } },
         { agentKind: 'codex', workingDir: '', hostCaller: caller }).hostTools,
@@ -718,6 +720,9 @@ describe('plugin scheduler command boundary', () => {
       useRemote: (value: NonNullable<SchedulerMcpDeps['remote']>) => { remote = value; },
       usePendingCallSessionIds: (fn: NonNullable<SchedulerMcpDeps['getPluginPendingCallSessionIds']>) => {
         getPluginPendingCallSessionIds = fn;
+      },
+      useReadScheduleBotOwner: (fn: NonNullable<SchedulerMcpDeps['readScheduleBotOwner']>) => {
+        readScheduleBotOwner = fn;
       },
       setHook: () => { Object.assign(schedule, { preRunHook: { command } }); } };
   }
@@ -804,7 +809,9 @@ describe('plugin scheduler command boundary', () => {
     const f = schedulerFixture(false, true, false);
     const definition = { id: 'automation', name: 'Automation', executionMode: 'agent', targetSessionId: 'task', sessionId: 'bound' };
     const invoke = vi.fn(async (_device: string, op: string, _args: unknown[]) => ({ ok: true as const,
-      data: op === 'get' ? { ...definition, webhookStatus: { configured: true } } : { id: 'automation' } }));
+      data: op === 'get'
+        ? { ...definition, webhookStatus: { configured: true }, ownerBotId: 'cindy-default', deferral: { count: 1, firstAt: 10 } }
+        : { id: 'automation' } }));
     f.useRemote({ listDevices: async () => [{ deviceId: 'computer', deviceName: 'Computer', local: false, available: true }], invoke });
     const result = await f.call(tool, { id: 'automation', device: 'computer', ...(tool === 'schedule_update' ? { recurring: true } : {}) }) as { isError?: boolean };
     expect(result.isError).not.toBe(true);
@@ -812,6 +819,22 @@ describe('plugin scheduler command boundary', () => {
     const expected = tool === 'schedule_update' ? args[2] : tool === 'schedule_resume' ? args[1]
       : (args[1] as { expectedSchedule: unknown }).expectedSchedule;
     expect(expected).toEqual(definition);
+  });
+
+  it.each(['schedule_update', 'schedule_run_now', 'schedule_resume'] as const)('allows non-node plugin %s on bot-owned schedules without guard mismatch', async tool => {
+    const f = schedulerFixture(false, true, false);
+    let stored: Schedule = { id: 'automation', name: 'Automation', prompt: 'run', kind: 'cron',
+      cronExpr: '0 9 * * *', timezone: 'UTC', recurring: true, manual: false, agentKind: 'codex',
+      workingDir: '/fixture/project', workspaceKind: 'project', useWorktree: false, executionMode: 'agent',
+      notify: { desktop: false, feishu: false }, status: 'paused', createdAt: 1, updatedAt: 1 };
+    const get = vi.fn(async () => stored);
+    const update = vi.fn(async (_id: string, patch: Partial<Schedule>) => stored = { ...stored, ...patch });
+    const insertRun = vi.fn(), fire = vi.fn(async () => ({ sessionId: 'result' }));
+    f.useReadScheduleBotOwner(async () => 'cindy-default');
+    f.useScheduler(new Scheduler({ storage: { get, update, insertRun, updateRun: vi.fn() } as never, runner: { fire } }));
+    const result = await f.call(tool, { id: 'automation', ...(tool === 'schedule_update' ? { name: 'Updated' } : {}) }) as { isError?: boolean };
+    expect(result.isError).not.toBe(true);
+    expect(f.dialog.showMessageBox).not.toHaveBeenCalled();
   });
 
   it('rejects a recurring update that reactivates a stored script even without a command in the input', async () => {

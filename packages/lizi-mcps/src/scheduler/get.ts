@@ -32,9 +32,11 @@ export function registerScheduleGetTool(
               ...(deferred.lastReason ? { lastReason: deferred.lastReason } : {}),
             }
           : undefined;
-        if (!webhookStatus && !deferral) return schedule;
+        const ownerBotId = await deps.readScheduleBotOwner?.(schedule);
+        if (!webhookStatus && !deferral && !ownerBotId) return schedule;
         return {
           ...schedule,
+          ...(ownerBotId ? { ownerBotId } : {}),
           ...(webhookStatus ? { webhookStatus } : {}),
           ...(deferral ? { deferral } : {}),
         };
