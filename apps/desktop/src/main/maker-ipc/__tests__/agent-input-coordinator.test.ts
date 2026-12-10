@@ -1,3 +1,4 @@
+import { isBuddyActivityDuplexAssignmentInput } from '../../../shared/buddyActivity.js';
 import { QUEUED_TURN_BATCH, queuedSendClientIds, retainQueuedBatchCallbacks } from '../queuedTurnBatch.js';
 import { HostTurnErrorReceipts } from '../../../../../host/src/agent/turn-error-receipts.js';
 import { recordUserSessionRuntimeMutation } from '../sessionRuntimeControl.js';
@@ -825,6 +826,29 @@ it('receives remote ACP Agent Bot text without queueing a native turn', async ()
   expect(receive).toHaveBeenCalledOnce();
   expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
   expect(h.sendToAgent).not.toHaveBeenCalled();
+});
+
+it.each([
+  { text: '继续', remote: false, switchRevision: 7, linked: true },
+  { text: 'continue', remote: false, switchRevision: 7, linked: true },
+  { text: '继续', remote: true, switchRevision: 7, linked: false },
+  { text: '继续', remote: false, switchRevision: undefined, linked: false },
+  { text: 'Tell me what happened', remote: false, switchRevision: 7, linked: false },
+])('attaches the interrupted assignment only to a local switch continuation ($text, $remote, $switchRevision)', async ({
+  text, remote, switchRevision, linked,
+}) => {
+  const h = createHarness();
+  const source = 'buddy-activity:continue:original:7';
+  const readInterruptedBuddyAssignment = vi.fn(async () => source);
+  const { enqueue } = createInputEnqueueHarness(h.coordinator, {
+    remote, pendingEngineSwitch: () => switchRevision, readInterruptedBuddyAssignment,
+  });
+  await enqueue({}, 'execution', makeItem('next', text));
+  await flush();
+  expect(h.coordinator.getAcceptedInputProvenance('execution')).toMatchObject({
+    clientId: 'next', retrySourceClientId: linked ? source : undefined,
+  });
+  expect(readInterruptedBuddyAssignment).toHaveBeenCalledTimes(linked ? 1 : 0);
 });
 
 describe('INPUT_ENQUEUE crash-restored remote Worker pause', () => {
@@ -19211,17 +19235,22 @@ describe('Orca report durable recovery', () => {
     expect(restarted.coordinator.getProjection('lead').pendingQueue[0].text).toBe('Owner-edited input');
   });
 
-  it('rejects a controller-supplied automatic report marker', async () => {
+  it('rejects controller-supplied automatic report and Buddy assignment markers', async () => {
     const source = readFileSync(resolve(__dirname, '..', 'register.ts'), 'utf8');
     const start = source.indexOf('  const requireQueuedMessage = (');
     const end = source.indexOf('  ipcMain.handle(DL_SESSION_REFERENCE_CAPABILITY_CHANNEL', start);
-    const parse = new Function('throwIpcError', 'requireSessionRefs', 'sanitizeSessionRefDevices', 'isDeviceLinkInvoke', 'sanitizeSourceMessageClientId', transpileModule(
+    const parse = new Function('throwIpcError', 'requireSessionRefs', 'sanitizeSessionRefDevices', 'isDeviceLinkInvoke', 'sanitizeSourceMessageClientId', 'isBuddyActivityDuplexAssignmentInput', transpileModule(
       `${source.slice(start, end)}\nreturn requireQueuedMessage;`,
       { compilerOptions: { target: ScriptTarget.ES2022 } },
-    ).outputText)((code: string) => { throw new Error(code); }, () => [], sanitizeSessionRefDevices, () => false, sanitizeSourceMessageClientId);
+    ).outputText)((code: string) => { throw new Error(code); }, () => [], sanitizeSessionRefDevices, () => false, sanitizeSourceMessageClientId, isBuddyActivityDuplexAssignmentInput);
     const h = createHarness({ canRestoreOrcaReport: async () => true });
-    const parsed = parse(Object.assign(report(), { orcaReportDeliveryFence: true }));
+    const assignment = 'buddy-activity:continue:original:7';
+    expect(() => parse({ ...report(), clientId: assignment })).toThrow('INVALID_PARAMS');
+    const parsed = parse({ ...report(), orcaReportDeliveryFence: true,
+      retrySourceClientId: assignment, supersedesUserClientId: assignment });
     expect(parsed).not.toHaveProperty('orcaReportDeliveryFence');
+    expect(parsed).not.toHaveProperty('retrySourceClientId');
+    expect(parsed).not.toHaveProperty('supersedesUserClientId');
     h.setLoadQueueSnapshot(async () => [parsed]);
     await h.coordinator.ensureQueueRestored('lead');
     await flush();

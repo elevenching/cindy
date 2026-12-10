@@ -26,7 +26,7 @@ import { noteSubagentObservationTurnStarted } from '../subagentObservationRewind
 
 import { createLogger } from '../logger.js';
 import { t } from '../i18n.desktop.js';
-import { isBuddyActivityCheckpoint } from '../../shared/buddyActivity.js';
+import { isBuddyActivityCheckpoint, isBuddyActivityDuplexAssignmentInput } from '../../shared/buddyActivity.js';
 import type { GitSnapshotCoordinator } from '../git-snapshot/gitSnapshotCoordinator.js';
 import { markSessionTurnStarted } from '../localDb/sessionActiveTurn.js';
 import { isSuccessfulAssistantReplyDoneData } from '../cindy-brain/assistantReplyHook.js';
@@ -208,13 +208,17 @@ export function prepareSessionEvent(
         generation: event.sessionTurnGeneration,
       }
     : undefined;
+  const recoveredBuddyInput = activeInputId && reportInputId !== activeInputId
+    && isBuddyActivityDuplexAssignmentInput(provenance?.retrySourceClientId) ? activeInputId : undefined;
   const buddyReceiptInput = reportInputId && (
+    recoveredBuddyInput
+    ||
     (provenance?.botTaskCoordination && isBuddyActivityCheckpoint(reportInputId))
     || (provenance?.senderSessionId && (reportInputId === 'buddy-activity:dispatch:' + session.id
       || reportInputId.startsWith('buddy-activity:continue:')
       || reportInputId.startsWith('buddy-activity:follow-up:')
       || isAgentBotActivityInputId(reportInputId)))
-  ) ? { inputId: reportInputId, senderSessionId: provenance?.senderSessionId, coordination: provenance?.botTaskCoordination,
+  ) ? { inputId: reportInputId, ...(recoveredBuddyInput && { activeInputId: recoveredBuddyInput }), senderSessionId: provenance?.senderSessionId, coordination: provenance?.botTaskCoordination,
     ...(event.type === 'error' && (event.data as { reason?: unknown } | null)?.reason === AGENT_BOT_IDLE_TIMEOUT_REASON
       && reportInputId === activeInputId && event.sessionTurnGeneration !== undefined && event.sessionInstanceId === session.instanceId
       ? { idleTimeoutRun: { instanceId: session.instanceId, generation: event.sessionTurnGeneration } } : {}),

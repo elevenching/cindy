@@ -4660,6 +4660,20 @@ describe('Bot adapters in the shared event pipeline', () => {
     },
   );
 
+  it('carries the native input and original activity assignment on a recovered owner turn', async () => {
+    const h = harness();
+    const inputId = 'buddy-activity:continue:' + h.session.id + ':7';
+    const coordinator = h.deps.agentInputCoordinatorHolder;
+    coordinator.getActiveInputClientId.mockReturnValue('new-native-input');
+    coordinator.getAcceptedInputProvenance.mockReturnValue({ clientId: 'new-native-input', retrySourceClientId: inputId });
+    try {
+      h.emit(event('error', { reason: 'agent_bot_turn_idle_timeout', message: 'No progress', isTerminal: true }, {
+        sessionTurnGeneration: 4, sessionInstanceId: h.session.instanceId,
+      }));
+      expect(h.deps.onBuddyReceiptTerminal.mock.calls[0]?.[1]).toMatchObject({ inputId, activeInputId: 'new-native-input' });
+    } finally { await h.dispose(); }
+  });
+
   it('keeps peer replies private in persistence and broadcast before done clears the input', () => {
     const h = harness();
     h.deps.agentInputCoordinatorHolder.getActiveInputClientId.mockReturnValue('bot-dm:thread:delivery');

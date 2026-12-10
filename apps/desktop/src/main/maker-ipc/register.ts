@@ -168,7 +168,7 @@ import {
   type ParallelBuddyContextRow, type ParallelBuddyInput, type ParallelBuddyMeta,
 } from '../../shared/buddyParallelDm.js';
 import { assertBotTaskCoordination, BotTaskCoordinationChangedError, canUseCanonicalBuddyCheckpoint, readBuddyActivityCheckpoint } from './botTaskCoordination.js';
-import { isBuddyActivityCheckpoint } from '../../shared/buddyActivity.js';
+import { isBuddyActivityCheckpoint, isBuddyActivityDuplexAssignmentInput } from '../../shared/buddyActivity.js';
 import type { BotTaskCoordination } from '../../shared/botTaskCoordination.js';
 import { openSession, setSessionOpeningModelAdmission } from '../localDb/sessionOpening.js';
 import type { OrcaMcpDeps } from '@cindy/mcps';
@@ -16382,6 +16382,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       owner.assertCurrent();
       if (maker.getSession(id) !== live || isSessionSharedTaskActive(id)
         || inputCoordinator.getAcceptedInputProvenance(id)?.clientId !== active?.clientId
+        || (command.action === 'report' && (live.getTurnGeneration() !== generation || !live.isTurnRunning()))
         || (command.action === 'publish' && command.delivery === 'current_reply' && currentReply
           && (live.getTurnGeneration() !== generation
             || inputCoordinator.getActiveInputClientId(id, generation) !== currentReply.activeInputId))) {
@@ -16568,7 +16569,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'An active Agent Bot activity turn is required.' };
     }
     return buddyActivities.run({ sessionId: id, requestId: canonicalCheckpoint ? undefined : requestId,
-      currentReply, coordination: active?.botTaskCoordination, inputId: active?.retrySourceClientId ?? active?.clientId }, command, {
+      currentReply, coordination: active?.botTaskCoordination, inputId: nativeInput, activeInputId: active?.clientId }, command, {
       ...buddyReceiptPorts(owner),
       deviceId: getSelfDeviceId(),
       assertCurrent: assertCaller,
@@ -28081,7 +28082,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     ) {
       throwIpcError('INVALID_PARAMS', 'queued.createOpts.agentKind invalid');
     }
+    if (isBuddyActivityDuplexAssignmentInput(msg.clientId)) {
+      throwIpcError('INVALID_PARAMS', 'Buddy assignments require host dispatch.');
+    }
     const normalized: AgentInputQueuedMessage = { ...msg };
+    if (typeof normalized.retrySourceClientId !== 'string'
+      || isBuddyActivityDuplexAssignmentInput(normalized.retrySourceClientId)) delete normalized.retrySourceClientId;
+    if (typeof normalized.supersedesUserClientId !== 'string'
+      || isBuddyActivityDuplexAssignmentInput(normalized.supersedesUserClientId)) delete normalized.supersedesUserClientId;
     if (normalized.origin?.kind === 'orca') {
       const origin = { ...normalized.origin };
       delete origin.autoBridge;
@@ -28660,6 +28668,22 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             });
           });
         } else {
+          if (!projection && !deviceLinkInvoke && /^(继续|continue)$/i.test(queuedForCoordinator.text.trim())
+            && !parsed.origin
+            && !parsed.autoResume && !parsed.originalSyntheticTrigger
+            && !queuedForCoordinator.files?.length && !queuedForCoordinator.sessionRefs?.length
+            && !queuedForCoordinator.mentions?.length && !queuedForCoordinator.agentReferences?.length
+            && !isSessionSharedTaskActive(sid)
+            && !queuedForCoordinator.retrySourceClientId && !queuedForCoordinator.supersedesUserClientId
+            && agentSwitchPending.get(sid)) {
+            const revision = agentSwitchPending.revision?.(sid);
+            const owner = buddyActivityOwner();
+            const assignment = await buddyActivities.readInterruptedAssignment(sid, buddyReceiptPorts(owner));
+            owner.assertCurrent();
+            if (assignment && agentSwitchPending.get(sid) && agentSwitchPending.revision?.(sid) === revision) {
+              projection = enqueueInput({ ...queuedForCoordinator, retrySourceClientId: assignment });
+            }
+          }
           projection ??= enqueueInput(queuedForCoordinator);
         }
         if (duplicate) {

@@ -220,6 +220,8 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
   getInputSessionRow?: () => Promise<{ clearedAt: number | null; agentKind?: string; orcaRemoteLead?: string; providerId?: string }>;
   resumeInterruptedScheduleRun?: typeof import('../../scheduler-host/index.desktop.js').resumeInterruptedScheduleRun;
   getSessionFsSnapshot?: () => Promise<{ planModeEnabled?: boolean } | null>;
+  pendingEngineSwitch?: () => number | undefined;
+  readInterruptedBuddyAssignment?: (sessionId: string) => Promise<string | undefined>;
   receiveAgentBotOwnerInput?: (sessionId: string, item: AgentInputQueuedMessage, assertCurrent: () => void) => Promise<boolean>;
 } = {}) {
   const { remote = true, mobile = false, resumeInterruptedScheduleRun = async () => null } = options;
@@ -252,6 +254,11 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
     log: { warn: noop },
     requireSessionId: (id: string) => id,
     requireQueuedMessage: sameItem,
+    isSessionSharedTaskActive: () => Boolean(options.sharedTask),
+    agentSwitchPending: { get: options.pendingEngineSwitch ?? noop, revision: options.pendingEngineSwitch ?? noop },
+    buddyActivityOwner: () => ({ assertCurrent: noop }),
+    buddyReceiptPorts: noop,
+    buddyActivities: { readInterruptedAssignment: options.readInterruptedBuddyAssignment ?? noop },
     receiveAgentBotOwnerInput: options.receiveAgentBotOwnerInput ?? (async () => false),
     prepareSharedTaskInput: (_sid: string, item: AgentInputQueuedMessage) =>
       options.sharedTask

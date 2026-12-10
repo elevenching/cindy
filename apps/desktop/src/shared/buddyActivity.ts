@@ -43,6 +43,10 @@ export function isBuddyDispatchCall(call: HelperToolCall): boolean {
   return readBuddyActivityCall(call)?.action === 'dispatch';
 }
 
+export function isBuddyActivityDuplexAssignmentInput(inputId: string | null | undefined): boolean {
+  return Boolean(inputId?.startsWith('buddy-activity:dispatch:') || inputId?.startsWith('buddy-activity:continue:'));
+}
+
 export function isBuddyActivityCheckpoint(inputId: string | null | undefined): boolean {
   return inputId?.startsWith(BUDDY_ACTIVITY_CHECKPOINT_PREFIX) === true;
 }

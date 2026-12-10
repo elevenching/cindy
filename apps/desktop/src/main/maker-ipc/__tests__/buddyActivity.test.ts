@@ -898,6 +898,56 @@ it('supervises the newest complete Agent Bot goal in isolation, including after 
     'D verified', expect.any(Function), 'D', { rootId: 'A', inputIds: ['D'] });
 });
 
+it('accepts a recovered result only for the interrupted assignment and settles it from the recovered turn', async () => {
+  const f = fixture();
+  const ports = { ...f.ports, readInputReceipt: async (_session: string, inputId: string) =>
+    f.input.has(inputId) ? 'accepted' : undefined };
+  const initial = mustRead(await f.service.run({ sessionId: 'lead', requestId: 'A', parallelReplyToClientId: 'A',
+    duplex: { rootId: 'A', inputIds: ['A'] } },
+  { action: 'dispatch', key: 'recover', title: 'Goal', message: 'Read A' }, ports));
+  const inputId = 'buddy-activity:dispatch:' + initial.id;
+  const terminal = { sessionId: initial.sessionId, inputId, senderSessionId: 'lead', blocked: () => false };
+  await f.service.onTerminal({ ...terminal, outcome: 'failed' }, ports);
+  const oldCheckpoint = checkpointFor(f, initial.id);
+  await f.service.onTerminal({ sessionId: oldCheckpoint.sessionId, inputId: oldCheckpoint.clientId,
+    coordination: oldCheckpoint.coordination, outcome: 'completed', blocked: () => false }, ports);
+
+  const restarted = createBuddyActivityService();
+  const execution = { sessionId: initial.sessionId, inputId, activeInputId: 'resumed-native-input' };
+  const read = { action: 'read', activity_id: initial.id } as const;
+  const failed = mustRead(await restarted.run(execution, read, ports));
+  expect(failed.phase).toBe('failed');
+  expect(await restarted.readInterruptedAssignment(initial.sessionId, ports)).toBe(inputId);
+  const verifying = { action: 'report', activity_id: initial.id, expected_revision: failed.revision,
+    phase: 'verifying', progress: 'Check existing evidence' } as const;
+  await expect(restarted.run({ ...execution, inputId: 'ordinary-input' }, verifying, ports))
+    .resolves.toMatchObject({ ok: false, errorCode: 'CONFLICT' });
+  await expect(restarted.run({ ...execution, sessionId: 'other' }, verifying, ports)).resolves.toMatchObject({ ok: false });
+  await expect(restarted.run(execution, verifying, { ...ports, resolveDuplexLane: async () => undefined }))
+    .resolves.toMatchObject({ ok: false, errorCode: 'CONFLICT' });
+  await expect(restarted.run(execution, { ...verifying, expected_revision: failed.revision - 1 }, ports))
+    .resolves.toMatchObject({ ok: false, errorCode: 'STALE_ACTIVITY' });
+
+  const checking = mustRead(await restarted.run(execution, verifying, ports));
+  const completed = { ...verifying, expected_revision: checking.revision, phase: 'completed',
+    progress: 'Verified', conclusion: 'Existing result', evidence: 'Passing check' } as const;
+  await expect(restarted.run({ sessionId: execution.sessionId, inputId }, completed, ports))
+    .resolves.toMatchObject({ ok: false });
+  const report = mustRead(await restarted.run(execution, completed, ports));
+  expect(mustRead(await restarted.run(execution, completed, ports)).revision).toBe(report.revision);
+  const checkpointId = BUDDY_ACTIVITY_CHECKPOINT_PREFIX + initial.id + ':' + report.revision;
+  await restarted.onTerminal({ ...terminal, outcome: 'failed' }, ports);
+  expect(f.input.has(checkpointId)).toBe(false);
+  await restarted.onTerminal({ ...terminal, activeInputId: execution.activeInputId, senderSessionId: undefined, outcome: 'completed' }, ports);
+  expect(checkpointFor(f, initial.id, report.revision).sessionId).toBe('lane-A');
+
+  await expect(reviewResult(restarted, f, 'A', initial.id, report.revision, 'Existing result', ports)).resolves.toMatchObject({ ok: true });
+  await expect(reviewResult(restarted, f, 'A', initial.id, report.revision, 'Existing result', ports)).resolves.toMatchObject({ ok: true });
+  expect(await restarted.readInterruptedAssignment(initial.sessionId, ports)).toBeUndefined();
+  expect([...f.chat.entries()].filter(([id]) => id.startsWith('buddy-activity:result:')))
+    .toEqual([['buddy-activity:result:' + initial.id, { sessionId: 'lead', message: 'Existing result' }]]);
+});
+
 it('keeps a missing receipt in its own activity and stops automatic continuation at the native decision', async () => {
   const f = fixture();
   let pending = false;
