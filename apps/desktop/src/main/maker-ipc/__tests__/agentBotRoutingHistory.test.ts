@@ -525,3 +525,40 @@ it('retries a rewritten split and preserves the exact user slices', async () => 
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+it('keeps an explicit direct-answer request when the discriminator returns zero targets', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-routing-direct-answer-'));
+  const text = '临时验收，直接回答：2 加 2 等于几？答案含验收词 SEED6B28。无需查询、派发或修改。';
+  let output = '{"targets":[]}';
+  let modelCalls = 0;
+  const options = {
+    directory, scope: ['direct-answer'], signal: new AbortController().signal, assertCurrent: async () => {},
+    activities: [{ id: 'existing', kind: 'question' as const, goal: 'Earlier question', pendingInputs: [] }],
+    open: async ({ resume }: { resume?: string }, host: HostToolRun) => ({
+      id: 'native', resumed: Boolean(resume), close: async () => {},
+      async call() {
+        modelCalls++;
+        host.emit({ type: 'text', data: output });
+        host.emit({ type: 'turn_end', data: { status: 'completed' } });
+      },
+    }),
+  };
+  try {
+    const route = (clientId: string, inputText = text) =>
+      routeAgentBotInput({ ...options, input: { clientId, text: inputText } });
+    expect(await route('explicit')).toMatchObject({ kind: 'question', goal: text });
+    expect(await route('explicit')).toMatchObject({ kind: 'question', goal: text });
+    expect(modelCalls).toBe(1);
+    expect(await route('ack', '收到，不用直接回答：这里仅作记录。')).toMatchObject({ targets: [] });
+    expect(await routeAgentBotInput({ ...options, input: { clientId: 'receipt', text },
+      receipt: { ownerInputId: 'explicit', rootId: 'existing', messageId: 'publication', depth: 1 },
+    })).toMatchObject({ targets: [] });
+    expect(await routeAgentBotInput({ ...options, input: { clientId: 'quote', text: '收到', replyToClientId: 'previous' },
+      quotedMessage: { id: 'previous', text },
+    })).toMatchObject({ targets: [] });
+    output = '{"targets":[{"activityId":"existing"}]}';
+    expect(await route('resolved')).toMatchObject({ targets: [{ activityId: 'existing' }] });
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});

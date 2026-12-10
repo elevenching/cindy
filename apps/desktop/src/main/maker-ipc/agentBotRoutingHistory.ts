@@ -151,6 +151,11 @@ export async function routeAgentBotInput(options: {
     ...(options.quotedArchivedActivityId ? [options.quotedArchivedActivityId] : []),
     ...(options.quotedMessage?.sourceActivityId ? [options.quotedMessage.sourceActivityId] : []),
   ]);
+  const explicitlyAsksForAnswer = /(?:^|[，,。；;\n])\s*(?:请\s*(?:直接\s*)?回答(?:一下)?|直接\s*回答|please\s+(?:directly\s+)?answer)\s*[:：]\s*\S/iu
+    .test(options.input.text);
+  const directAnswerFallback: Route | undefined = explicitlyAsksForAnswer && !options.receipt && !options.pinnedActivityId
+    ? { kind: 'question', goal: options.input.text.trim().slice(0, 240) }
+    : undefined;
   const parse = (output: string): Route => {
     const decision = readAgentBotRoute(output, allOpenActivities, {
       turns: options.turns ?? [], messages: options.messages, watermarks: options.watermarks,
@@ -158,6 +163,7 @@ export async function routeAgentBotInput(options: {
       appendableActivityIds: appendableIds, warn: options.warnInvalidContext,
     });
     if (!options.receipt) {
+      if (directAnswerFallback && 'targets' in decision && !decision.targets.length) return directAnswerFallback;
       const newTargets = 'targets' in decision ? decision.targets.filter(target => 'new' in target) : [];
       if (newTargets.length > 1 && newTargets.some(target => target.collaborationMode === undefined)) {
         throw new Error('An Agent Bot decision that opens multiple activities must specify the collaboration mode.');
@@ -345,7 +351,8 @@ export async function routeAgentBotInput(options: {
       throw retryError;
     }
   }
-  await store({ settled: { inputId: options.input.clientId, output }, ...(nextReanchor ? { reanchorNextTurn: true } : {}) });
+  const settledOutput = parsed === directAnswerFallback ? JSON.stringify(directAnswerFallback) : output;
+  await store({ settled: { inputId: options.input.clientId, output: settledOutput }, ...(nextReanchor ? { reanchorNextTurn: true } : {}) });
   return parsed;
 }
 

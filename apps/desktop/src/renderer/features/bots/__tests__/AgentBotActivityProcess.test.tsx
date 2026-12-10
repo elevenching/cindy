@@ -573,6 +573,23 @@ it('renders failed and unconfirmed status under Agent Bot user bubbles with an a
   });
 });
 
+it('opens the corresponding activity from both silent dispatch and continuation labels', () => {
+  render(<AgentBotActivityInputStatus meta={{
+    rootId: 'first', state: 'completed', surface: 'agent-duplex',
+    targets: [
+      { rootId: 'first', state: 'completed', executionAction: 'dispatched', silent: true },
+      { rootId: 'second', state: 'completed', executionAction: 'continued', silent: true },
+    ],
+  }} botId="bot-1" sessionId="lead-1" />);
+  for (const [label, rootClientId] of [['dispatched', 'first'], ['continued', 'second']]) {
+    const status = screen.getByText('bots.duplex.' + label).closest('[role=status]') as HTMLElement;
+    fireEvent.click(within(status).getByRole('button', { name: 'bots.duplex.viewActivity' }));
+    expect(h.openDmThreadTab).toHaveBeenLastCalledWith({
+      botId: 'bot-1', rootSessionId: 'lead-1', rootClientId, title: undefined, activity: true,
+    });
+  }
+});
+
 it('shows the original quote once per activity and keeps its speaker navigation for later replies', () => {
   const original = { clientId: 'request', role: 'user', content: 'Compare both approaches' } as ChatMessage;
   const locate = vi.fn();

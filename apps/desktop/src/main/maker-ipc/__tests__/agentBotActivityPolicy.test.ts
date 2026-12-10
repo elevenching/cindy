@@ -134,7 +134,10 @@ describe('agentBotActivityPolicy', () => {
     });
     expect(classifyActivityLanePublish({ ...waiting, requestedKind: 'delivery' })).toMatchObject({ shouldPublish: false });
     expect(classifyActivityLanePublish({ ...waiting, requestedKind: 'closeout' })).toMatchObject({ shouldPublish: false });
-    expect(classifyActivityLanePublish({ ...waiting, requestedKind: 'question' })).toMatchObject({ shouldPublish: true });
+    expect(classifyActivityLanePublish({ ...waiting, requestedKind: 'question' }))
+      .toMatchObject({ shouldPublish: true, messageKind: 'question' });
+    expect(classifyActivityLanePublish({ ...waiting, requestedKind: 'attention' }))
+      .toMatchObject({ shouldPublish: true, messageKind: 'attention' });
     expect(classifyActivityLanePublish({ ...waiting, silent: true })).toMatchObject({ shouldPublish: false });
     expect(classifyActivityLanePublish({ ...waiting, text: ' ' })).toMatchObject({ shouldPublish: false });
     expect(classifyActivityLanePublish({ ...waiting, hasUnreviewedExecution: false, hasDelegatedInputs: false }))
