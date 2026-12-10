@@ -4105,7 +4105,7 @@ export function ChatInput({
 
   useEffect(
     () =>
-      window.electronAPI.maker.onPiPackagesChanged(() => {
+      window.electronAPI.maker.onPiPackagesChanged?.(() => {
         reloadSlashCommands({ forceReload: true });
       }),
     [reloadSlashCommands],

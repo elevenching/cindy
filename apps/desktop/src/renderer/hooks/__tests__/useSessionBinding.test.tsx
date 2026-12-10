@@ -2,6 +2,8 @@
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { useSessionBinding } from '../useSessionBinding';
+import { useSessionBackgroundActivity } from '../useSessionBackgroundActivity';
+import { useAttachedSessionIds } from '../useAttachedSessionIds';
 
 afterEach(() => {
   cleanup();
@@ -24,6 +26,24 @@ function fixture(hostClientMode: boolean) {
   });
   return { resolveSession, unsubscribe, invalidate: (...args: Parameters<OnChanged>) => invalidate!(...args) };
 }
+
+it('mounts activity hooks with the limited popout interface', async () => {
+  vi.stubGlobal('electronAPI', {
+    maker: { getSessionBackgroundActivity: vi.fn().mockResolvedValue({ active: true }) },
+  });
+  const { result, unmount } = renderHook(() => ({
+    binding: useSessionBinding('activity-thread'),
+    attached: useAttachedSessionIds(),
+    background: useSessionBackgroundActivity('activity-thread'),
+  }));
+  await act(async () => {});
+  expect(result.current.binding).toMatchObject({ attached: false, identity: null, displayName: null });
+  expect(result.current.binding.unavailable).toBeUndefined();
+  expect(result.current.attached.size).toBe(0);
+  expect(result.current.background.active).toBe(true);
+  act(() => result.current.binding.refresh());
+  unmount();
+});
 
 it('refreshes once per binding invalidation, keeping the newer state and treating errors as unavailable', async () => {
   const f = fixture(true);

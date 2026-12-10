@@ -36,6 +36,15 @@ describe('gitReviewApiFor', () => {
       ['device-1', 'git-review:remote-op', [{ op: 'turn-get', payload: { sessionId: 's1', ids: ['set-1'] } }]],
     ]);
   });
+  it('allows a popout to read turn-change patches without the summary bridge', async () => {
+    const getTurnChangeSets = vi.fn().mockResolvedValue([{ id: 'set-1' }]);
+    Object.assign(window.electronAPI, { maker: { getTurnChangeSets } });
+    const api = transport.turnChangeReadApiFor(null);
+    await expect(api.listTurnChangeSets('activity')).resolves.toEqual([]);
+    await expect(api.getTurnChangeSets('activity', ['set-1'])).resolves.toEqual([{ id: 'set-1' }]);
+    expect(getTurnChangeSets).toHaveBeenCalledWith('activity', ['set-1']);
+  });
+
   it('returns the local API untouched when deviceId is empty', () => {
     expect(transport.gitReviewApiFor(null)).toBe(localGitReview);
     expect(transport.gitReviewApiFor(undefined)).toBe(localGitReview);

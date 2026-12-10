@@ -6,13 +6,15 @@ export function useAttachedSessionIds(): ReadonlySet<string> {
   const [ids, setIds] = useState<ReadonlySet<string>>(EMPTY);
 
   useEffect(() => {
+    const binding = window.electronAPI?.binding;
+    if (!binding?.listAttached) return;
     let cancelled = false;
     let revision = 0;
 
     const refresh = async () => {
       const request = ++revision;
       try {
-        const r = await window.electronAPI.binding.listAttached();
+        const r = await binding.listAttached();
         if (cancelled || request !== revision) return;
         setIds(new Set(r.sessionIds));
       } catch {
@@ -21,7 +23,7 @@ export function useAttachedSessionIds(): ReadonlySet<string> {
       }
     };
 
-    const unsubscribe = window.electronAPI.binding.onChanged((payload) => {
+    const unsubscribe = binding.onChanged?.((payload) => {
       if (payload && 'unavailable' in payload) {
         revision++;
         setIds(EMPTY);
@@ -33,7 +35,7 @@ export function useAttachedSessionIds(): ReadonlySet<string> {
 
     return () => {
       cancelled = true;
-      unsubscribe();
+      unsubscribe?.();
     };
   }, []);
 

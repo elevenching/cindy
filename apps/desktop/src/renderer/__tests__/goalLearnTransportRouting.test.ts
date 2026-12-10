@@ -176,6 +176,19 @@ describe('learnApiFor 路由', () => {
     expect(cb).toHaveBeenCalledWith(evt);
   });
 
+  it('mounts learning consumers without a local learning bridge in the popout', async () => {
+    const { invoke } = stubElectron();
+    Reflect.deleteProperty(window.electronAPI, 'learn');
+    const { learnApiFor, subscribeLearnEvents } = await import('@/features/learn/learnTransport');
+    const onEvent = vi.fn();
+    const unsubscribe = subscribeLearnEvents('local-activity', onEvent);
+    await expect(learnApiFor('local-activity').listRuns()).resolves.toEqual({ ready: false, runs: [] });
+    await expect(learnApiFor('local-activity').apply({ runId: 'run' })).rejects.toThrow('UNSUPPORTED_CAPABILITY');
+    unsubscribe();
+    expect(invoke).not.toHaveBeenCalled();
+    expect(onEvent).not.toHaveBeenCalled();
+  });
+
   it('subscribeLearnEvents:本机上下文走本机 learn:event fan-out', async () => {
     const { onRemotePush, learnSpies } = stubElectron();
     const { subscribeLearnEvents } = await import('@/features/learn/learnTransport');

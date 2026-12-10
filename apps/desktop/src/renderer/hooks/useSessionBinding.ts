@@ -26,7 +26,8 @@ export function useSessionBinding(sessionId: string | undefined): SessionBinding
   }, [sessionId]);
 
   useEffect(() => {
-    if (!sessionId) {
+    const binding = window.electronAPI?.binding;
+    if (!sessionId || !binding?.resolveSession) {
       setSnapshot(null);
       return;
     }
@@ -39,7 +40,7 @@ export function useSessionBinding(sessionId: string | undefined): SessionBinding
       const request = ++revision;
       if (clientMode) setSnapshot({ sessionId, state: UNAVAILABLE });
       try {
-        const r = await window.electronAPI.binding.resolveSession(sessionId);
+        const r = await binding.resolveSession(sessionId);
         if (cancelled || request !== revision) return;
         setSnapshot({ sessionId, state: { attached: r.attached, identity: r.identity ?? null, displayName: r.displayName ?? null } });
       } catch {
@@ -49,7 +50,7 @@ export function useSessionBinding(sessionId: string | undefined): SessionBinding
     };
 
     currentRead.current = { sessionId, run: read };
-    const unsubscribe = window.electronAPI.binding.onChanged((payload) => {
+    const unsubscribe = binding.onChanged?.((payload) => {
       if (payload && 'unavailable' in payload) {
         revision++;
         connected = false;
@@ -64,7 +65,7 @@ export function useSessionBinding(sessionId: string | undefined): SessionBinding
     return () => {
       cancelled = true;
       currentRead.current = null;
-      unsubscribe();
+      unsubscribe?.();
     };
   }, [sessionId, clientMode]);
 

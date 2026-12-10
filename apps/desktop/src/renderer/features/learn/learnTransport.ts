@@ -25,22 +25,26 @@ export function learnApiFor(contextSessionId: string | null | undefined, options
     deviceId: resolveDeviceId(contextSessionId), owner: getDataOwnerGeneration(),
   } : undefined;
   const t =
-    (channel: string, local: (...args: never[]) => unknown) =>
+    (channel: string, local: ((...args: never[]) => unknown) | undefined) =>
     (...args: unknown[]): Promise<unknown> => {
       if (pinned && !isDataOwnerGenerationCurrent(pinned.owner)) {
         return Promise.reject(new Error('[OWNER_CHANGED] Active account changed'));
       }
       const deviceId = pinned ? pinned.deviceId : resolveDeviceId(contextSessionId);
-      if (!deviceId) return Promise.resolve(local(...(args as never[])));
+      if (!deviceId) {
+        return local
+          ? Promise.resolve(local(...(args as never[])))
+          : Promise.reject(new Error('[UNSUPPORTED_CAPABILITY] Learning is unavailable in this window'));
+      }
       return window.electronAPI.deviceLink.invoke(deviceId, channel, args);
     };
-  const localApi = window.electronAPI.learn;
+  const localApi = window.electronAPI?.learn;
   return {
-    listRuns: t('learn:list-runs', localApi.listRuns) as FullLearn['listRuns'],
-    getProposalDiff: t('learn:get-proposal-diff', localApi.getProposalDiff) as FullLearn['getProposalDiff'],
-    apply: t('learn:apply', localApi.apply) as FullLearn['apply'],
-    discard: t('learn:discard', localApi.discard) as FullLearn['discard'],
-    cancel: t('learn:cancel', localApi.cancel) as FullLearn['cancel'],
+    listRuns: t('learn:list-runs', localApi?.listRuns ?? (() => ({ ready: false, runs: [] }))) as FullLearn['listRuns'],
+    getProposalDiff: t('learn:get-proposal-diff', localApi?.getProposalDiff) as FullLearn['getProposalDiff'],
+    apply: t('learn:apply', localApi?.apply) as FullLearn['apply'],
+    discard: t('learn:discard', localApi?.discard) as FullLearn['discard'],
+    cancel: t('learn:cancel', localApi?.cancel) as FullLearn['cancel'],
   };
 }
 
@@ -63,7 +67,7 @@ export function subscribeLearnEvents(
 ): () => void {
   const bind = (deviceId: string | undefined): (() => void) => {
     if (!deviceId) {
-      return window.electronAPI.learn.onEvent(cb);
+      return window.electronAPI?.learn?.onEvent?.(cb) ?? (() => {});
     }
     return (
       window.electronAPI.deviceLink?.onRemotePush?.((push, localOwnerStamp) => {
