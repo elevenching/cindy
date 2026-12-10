@@ -17026,6 +17026,9 @@ describe('Bot subscription startup admission', () => {
       if (!routed && !backup) throw opaque ? failure : new AgentStartupStoppedError(failure);
       return { session, didInjectOrcaInstructions: false, didInjectProjectContext: false };
     });
+    const createDbMessage = vi.fn(async (...args: unknown[]) => {
+      await mocks.createMessage(...args);
+    });
     const transaction = createMakerSendTransaction({
       planOrcaRosterNote: async () => null,
       getMainClassicalStyle, getResolvedMainLocale, readMcpAppModelContext: id => mcpAppModelContext(id),
@@ -17043,7 +17046,7 @@ describe('Bot subscription startup admission', () => {
       beforeProviderStart: routed?.beforeProviderStart,
       markOrcaRoleIfNeeded: async () => {}, broadcastSessionCreated: () => {},
       prepareSendUserMessage: async (_id, message) => message as string,
-      createDbMessage: async (id, row) => { await mocks.createMessage(id, row); },
+      createDbMessage,
       isSessionRunningError: () => false, log: mocks.logger,
     });
     h.sendToAgent.mockImplementation(async (...args) => (await transaction.sendToAgentAccepted(...args)).outcome);
@@ -17090,7 +17093,7 @@ describe('Bot subscription startup admission', () => {
       item.origin = { kind: 'scheduler', scheduleId: 'daily', scheduleName: 'Daily', runId: 'daily-run' };
       scheduledQuotaInputs.add(item.createOpts);
     }
-    return { ...h, sid, item, bootstrap, session, fallback, book, failure, attemptCurrent, networkRecovery, transaction,
+    return { ...h, sid, item, bootstrap, session, fallback, book, failure, attemptCurrent, networkRecovery, transaction, createDbMessage,
       setAvailable: () => { backup = true; } };
   }
 
@@ -17160,7 +17163,10 @@ describe('Bot subscription startup admission', () => {
         }
         expect(h.session.send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ content: h.item.text }), expect.anything());
         expect(h.onAcceptedQueuedMessage.mock.calls.map(([, item]) => item.clientId)).toEqual([h.item.clientId]);
-        expect(mocks.createMessage).toHaveBeenCalledTimes(1);
+        expect(h.createDbMessage).toHaveBeenCalledExactlyOnceWith(
+          h.sid, expect.objectContaining({ clientId: h.item.clientId, role: 'user' }),
+          expect.objectContaining({ expectedClearBoundaryMs: null }),
+        );
         expect(h.coordinator.getProjection(h.sid).pendingQueue.map(i => i.clientId)).toEqual(mode === 'recover' ? ['next'] : []);
       } finally {
         vi.useRealTimers();
