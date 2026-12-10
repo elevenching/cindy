@@ -96,6 +96,7 @@ export interface TaskMoveDividerMeta {
 }
 
 export interface CcMeta {
+  buddyActivityQuestionSource?: import('../../shared/buddyActivity').BuddyActivityQuestionSource;
   executionModel?: TurnExecutionModelMeta;
   imDelivery?: { state: 'unconfirmed'; channel: 'feishu' };
   inputNotice?: 'oversized-input-skipped';

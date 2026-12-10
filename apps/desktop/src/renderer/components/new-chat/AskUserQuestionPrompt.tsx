@@ -140,6 +140,7 @@ interface AskUserQuestionPromptProps {
   voiceShortcutPreferred?: boolean;
   hostVisible?: boolean;
   allowImageAttachments?: boolean;
+  captureWindowPaste?: boolean;
   sessionId?: string;
   workingDir?: string;
   remoteHostId?: string | null;
@@ -187,6 +188,7 @@ function AskUserQuestionForm({
   keyboardShortcutsEnabled: keyboardShortcutsRequested = true,
   sessionId,
   allowImageAttachments = false,
+  captureWindowPaste = true,
   pending,
   pendingQuestions,
   onSelectQuestion,
@@ -949,7 +951,7 @@ function AskUserQuestionForm({
   );
 
   useEffect(() => {
-    if (!imageAttachmentsEnabled || viewerState === 'minimized' || !hostVisible) return;
+    if (!captureWindowPaste || !imageAttachmentsEnabled || viewerState === 'minimized' || !hostVisible) return;
     const onWindowPaste = (event: ClipboardEvent) => {
       if (event.defaultPrevented || referencePreviewOpen || hasOpenLightboxLayer()) return;
       const target = event.target;
@@ -970,7 +972,7 @@ function AskUserQuestionForm({
     };
     window.addEventListener('paste', onWindowPaste);
     return () => window.removeEventListener('paste', onWindowPaste);
-  }, [handlePasteImages, hostVisible, imageAttachmentsEnabled, referencePreviewOpen, viewerState]);
+  }, [captureWindowPaste, handlePasteImages, hostVisible, imageAttachmentsEnabled, referencePreviewOpen, viewerState]);
 
   const openImagePicker = useCallback(() => {
     if (!imageAttachmentsEnabled || voiceLocked) return;
@@ -1880,7 +1882,7 @@ function AskUserQuestionForm({
                   }
                 }}
                 placeholder={t('chat.askUserQuestion.answerPlaceholder')}
-                autoFocus
+                autoFocus={keyboardShortcutsRequested}
                 className={cn(
                   'min-h-[22px] min-w-0 bg-transparent text-14 leading-[1.571] outline-none',
                   stackComposer ? 'w-full' : 'my-[3px] flex-1',

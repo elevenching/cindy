@@ -4522,6 +4522,7 @@ function buddyActivityOwner() {
       stillNeeded?: () => boolean | Promise<boolean>, replyToClientId?: string,
       duplexSources?: { rootId: string; inputIds: string[]; messageKind?: AgentBotMessageKind;
         speakerLabel?: string; correlationId?: string; origin?: ParallelBuddyMeta['origin']; mentions?: string[]; turnId?: string; hopCount?: number; maxHops?: number; agrees?: boolean; hasNewInformation?: boolean; receiptDepth?: number; receiptOwnerInputId?: string },
+      questionSource?: AgentMeta['buddyActivityQuestionSource'],
     ) => {
       const quoteRemainsVisible = async () => {
         const sourceIds = duplexSources?.inputIds ?? (replyToClientId ? [replyToClientId] : []);
@@ -4557,6 +4558,7 @@ function buddyActivityOwner() {
       const receipt = await createDbMessage(sessionId, {
         clientId, role: 'assistant', content: message, agentMeta: {
           turnCompleted: true, assistantPhase: 'final_answer',
+          ...(questionSource ? { buddyActivityQuestionSource: questionSource } : {}),
           ...(replyToClientId ? { replyToClientId } : {}),
           ...(duplexSources ? { buddyParallel: { speakerLabel: root?.target.speakerLabel, correlationId: root?.target.correlationId,
             ...duplexSources, messageKind: duplexSources.messageKind ?? 'delivery', surface: 'agent-duplex' as const, state: 'completed' as const } } : {}),
@@ -4581,6 +4583,8 @@ function buddyActivityInteractionChanged(entry: PendingInteractionEntry, request
     const owner = buddyActivityOwner();
     void noteBuddyActivityInteraction(owner, {
       sessionId: entry.sessionId, requestId, pending, deviceId: getSelfDeviceId(),
+      questionMessageId: entry.kind === 'ask_user_question' && !isSessionSharedTaskActive(entry.sessionId)
+        ? entry.persistId : undefined,
     }).then(needsDuplexRecovery => {
       if (needsDuplexRecovery) recoverBuddyActivityDeliveryForCurrentOwner();
     }).catch(() => { if (!requestId || pending()) log.warn('Buddy activity interaction could not be recorded'); });

@@ -8,6 +8,13 @@ export const BUDDY_ACTIVITY_CHECKPOINT_PREFIX = 'buddy-activity:checkpoint:';
 export const BUDDY_ACTIVITY_DECISION_PREFIX = 'buddy-activity:decision:';
 export const BUDDY_ACTIVITY_MISSING_RECEIPT_PREFIX = 'buddy-activity:missing-receipt:';
 
+export interface BuddyActivityQuestionSource {
+  sessionId: string;
+  requestId: string;
+  messageClientId: string;
+  taskLink: string;
+}
+
 type HelperToolCall = { toolName?: string; mcpToolName?: string; toolInput?: unknown };
 
 function readHelperToolInvocation(name: string, input: Record<string, unknown> | undefined) {

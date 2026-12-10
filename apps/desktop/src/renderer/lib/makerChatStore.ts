@@ -531,6 +531,7 @@ export interface ChatMessage {
   queuedBatchHeadClientId?: string;
   hookSource?: ImMessageSource;
   goalBadge?: { updated: boolean };
+  buddyActivityQuestionSource?: AgentMeta['buddyActivityQuestionSource'];
   askUserStatus?: 'pending' | 'answered' | 'expired';
   askUserWithdrawalReason?: string;
   askUserRequestId?: string;
@@ -16979,15 +16980,20 @@ function setPluginSetupViewerState(sessionId: string, next: PluginSetupViewerSta
 
 const snoozingQuestions = new WeakSet<PendingAskUser>();
 
+function snoozeAskUserQuestion(sessionId: string, question: PendingAskUser): void {
+  if (question.isBlocking !== false || snoozingQuestions.has(question)) return;
+  const state = getOrCreateState(sessionId);
+  if (!allPendingQuestions(state).includes(question)) return;
+  snoozingQuestions.add(question);
+  void makerApiFor(sessionId).resolveInteraction(question.requestId, { kind: 'ask_user_question', answers: {}, inProgress: true })
+    .catch(() => { snoozingQuestions.delete(question); });
+}
+
 function setAskUserDraft(sessionId: string, next: AskUserDraft | null): void {
   if (!sessionId) return;
   const current = getOrCreateState(sessionId);
   const question = current.protectedAskUser?.pending ?? current.pendingAskUser;
-  if (next?.started && question?.requestId === next.requestId && question.isBlocking === false && !snoozingQuestions.has(question)) {
-    snoozingQuestions.add(question);
-    void makerApiFor(sessionId).resolveInteraction(next.requestId, { kind: 'ask_user_question', answers: {}, inProgress: true })
-      .catch(() => { snoozingQuestions.delete(question); });
-  }
+  if (next?.started && question?.requestId === next.requestId) snoozeAskUserQuestion(sessionId, question);
   setState(sessionId, (s) => {
     const prev = s.protectedAskUser?.draft ?? s.askUserDraft;
     if (prev === next) return s;
@@ -17507,6 +17513,7 @@ export const makerChatStore = {
   setAskUserViewerState,
   setPluginSetupViewerState,
   setAskUserDraft,
+  snoozeAskUserQuestion,
   selectAskUserQuestion,
   setTitleUpdateCallback,
   syncActiveTurnsFromMain,
@@ -18603,6 +18610,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
       content: typeof m.content === 'string' ? m.content : JSON.stringify(m.content),
       ...(m.role === 'assistant' ? {
         sourceGroup: readMessageSourceGroup(m.agentMeta),
+        buddyActivityQuestionSource: m.agentMeta?.buddyActivityQuestionSource,
         buddyParallel: readParallelBuddyMeta(m.agentMeta),
       } : {}),
       ...(m.role === 'assistant' && typeof m.agentMeta?.assistantPhase === 'string' ? { assistantPhase: m.agentMeta.assistantPhase } : {}),

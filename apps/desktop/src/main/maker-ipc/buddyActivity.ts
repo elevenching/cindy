@@ -13,6 +13,7 @@ import {
   BUDDY_ACTIVITY_MISSING_RECEIPT_PREFIX,
   BUDDY_ACTIVITY_ROW_PREFIX,
   type BuddyActivityKind,
+  type BuddyActivityQuestionSource,
   type BuddyActivityPhase,
   type BuddyActivityView,
 } from '../../shared/buddyActivity.js';
@@ -261,7 +262,8 @@ interface Ports {
   send(input: { sessionId: string; message: string; clientId: string; coordination?: BotTaskCoordination; reuseExecution?: boolean; silent?: true; buddyActivity?: MessageSourceBuddyActivityReply }): Promise<SendResult>;
   publish(sessionId: string, clientId: string, message: string,
     stillNeeded?: () => boolean | Promise<boolean>, replyToClientId?: string,
-    duplexSources?: { rootId: string; inputIds: string[]; messageKind?: AgentBotMessageKind }): Promise<void>;
+    duplexSources?: { rootId: string; inputIds: string[]; messageKind?: AgentBotMessageKind },
+    questionSource?: BuddyActivityQuestionSource): Promise<void>;
   closeout?(input: { sessionId: string; parentSessionId: string; finishedReportAt: number; botId: string }): void;
 }
 
@@ -1458,7 +1460,7 @@ function canSubmitVerification(context: ActivityContext, report: Report): boolea
 
 export async function noteBuddyActivityInteraction(
   ports: Pick<Ports, 'db' | 'assertCurrent' | 'notify' | 'publish'>,
-  input: { sessionId: string; requestId?: string; pending: () => boolean; deviceId?: string | null },
+  input: { sessionId: string; requestId?: string; questionMessageId?: string; pending: () => boolean; deviceId?: string | null },
 ) {
   ports.assertCurrent();
   const row = await childActivity(ports.db, input.sessionId);
@@ -1473,7 +1475,13 @@ export async function noteBuddyActivityInteraction(
   const title = row.objective.replace(/[\\`*_{}\[\]<>!]/g, '\\$&');
   const taskLink = buildDeepLink('session/' + encodeURIComponent(input.sessionId)
     + '?device=' + encodeURIComponent(input.deviceId ?? 'local'));
+  const questionSource = input.questionMessageId && row.parentSessionId === target && target !== input.sessionId
+    ? { sessionId: input.sessionId, requestId: input.requestId, messageClientId: input.questionMessageId, taskLink }
+    : undefined;
   await ports.publish(target, BUDDY_ACTIVITY_DECISION_PREFIX + hash([row.id, input.requestId]),
     t('bots.activity.decisionMessage').replace(/{{title}}|{{taskLink}}/g, key => key === '{{title}}' ? title : taskLink),
-    ctx.duplex ? async () => input.pending() && await canonicalMatches(ports, row, target) : input.pending);
+    ctx.duplex || questionSource
+      ? async () => input.pending() && await canonicalMatches(ports, row, target) && input.pending()
+      : input.pending,
+    undefined, undefined, questionSource);
 }

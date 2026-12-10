@@ -312,6 +312,9 @@ import {
 } from './BotStartedTasks';
 import { BotMessageTimelineHeader } from './BotMessageTimelineHeader';
 import { AskUserQuestionBubble, toAskQuestionContextMessages } from './AskUserQuestionBubble';
+import { BuddyActivityQuestionCard } from './BuddyActivityQuestionCard';
+import { isRemoteSessionSticky } from '@/lib/makerTransport';
+import { BUDDY_ACTIVITY_DECISION_PREFIX } from '../../../shared/buddyActivity';
 import {
   buildAskUserFollowUpIndex,
   findAskQuestionContextTarget,
@@ -7122,7 +7125,15 @@ const MessageItem = memo(function MessageItem({
           )}
         </>
       );
-    case 'assistant':
+    case 'assistant': {
+      const questionSource = message.buddyActivityQuestionSource;
+      if (simplifiedBotConversation && sessionId && !readOnly && !isRemoteSessionSticky(sessionId)
+        && questionSource && !isRemoteSessionSticky(questionSource.sessionId)
+        && message.clientId.startsWith(BUDDY_ACTIVITY_DECISION_PREFIX)) {
+        return withAssistantAvatar(assistantAvatar,
+          <BuddyActivityQuestionCard key={message.clientId} source={questionSource}
+            hostSessionId={sessionId} reminder={message.content} />);
+      }
       if (message.systemCardType === 'mcp-app') {
         return sessionId ? (
           <McpAppCard sessionId={sessionId} clientId={message.clientId}
@@ -7200,6 +7211,7 @@ const MessageItem = memo(function MessageItem({
           />
         </>,
       );
+    }
     case 'tool_use':
       return (
         <ToolCallCard

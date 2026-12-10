@@ -409,6 +409,35 @@ it('links a follow-up decision to its execution device after the outcome was del
   ]);
 });
 
+it('references only the original question in the dispatching buddy chat', async () => {
+  const f = fixture();
+  const activity = mustRead(await f.run('lead', {
+    action: 'dispatch', key: 'native-question', kind: 'project', title: 'Test question', message: 'Ask',
+  }, 'owner-input'));
+  const publish = vi.fn<Parameters<typeof f.service.run>[2]['publish']>(async () => {});
+  const ports = { ...f.ports, publish };
+  const input = { sessionId: activity.sessionId, requestId: 'native-request', questionMessageId: 'question-row', pending: () => true };
+  await noteBuddyActivityInteraction(ports, input);
+  const [target, , , stillNeeded, , , source] = publish.mock.calls[0];
+  expect(target).toBe('lead');
+  expect(source).toEqual({
+    sessionId: activity.sessionId, requestId: 'native-request', messageClientId: 'question-row',
+    taskLink: `cindy://session/${activity.sessionId}?device=local`,
+  });
+  expect(await stillNeeded?.()).toBe(true);
+
+  sqlite.exec(`
+    UPDATE bot_profiles SET canonical_session_id = 'new-lead' WHERE id = 'bot';
+    UPDATE bot_session_links SET role = 'canonical', archived_at = NULL WHERE session_id = 'new-lead';
+  `);
+  expect(await stillNeeded?.()).toBe(false);
+  await noteBuddyActivityInteraction(ports, input);
+  expect(publish.mock.calls[1][6]).toBeUndefined();
+  await noteBuddyActivityInteraction(ports, { ...input, pending: () => false });
+  await noteBuddyActivityInteraction(ports, { ...input, sessionId: 'other' });
+  expect(publish).toHaveBeenCalledTimes(2);
+});
+
 it('reconciles an unreported continuation and permits one independently evidenced publication', async () => {
   const f = fixture();
   const request = { action: 'dispatch', key: 'review', kind: 'project', title: 'Project', message: 'Implement' } as const;
