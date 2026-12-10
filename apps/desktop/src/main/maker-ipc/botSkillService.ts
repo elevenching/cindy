@@ -1,5 +1,7 @@
+import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { getUserDataDir } from '../userDataPath.js';
+import { collectOfficialHandoffSkillMount } from './officialHandoffSkillMount.js';
 import { collectTeammateGuideMount } from './teammateGuideStore.js';
 import { botSkillRuntimeSummary, projectBotSkillMounts } from './botSkillRuntimeProjection.js';
 import { isStandardProjectSkill } from './botProjectSettingsGuide.js';
@@ -330,12 +332,34 @@ export async function deleteBotSkillForBot(
   return deleted;
 }
 
+async function hasHandoffManifest(dir: string): Promise<boolean> {
+  for (const fileName of ['SKILL.md', 'skill.md']) {
+    try {
+      if ((await fs.stat(path.join(dir, fileName))).isFile()) return true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+  }
+  return false;
+}
+
+async function isHandoffExplicitlyDisabled(root: string): Promise<boolean> {
+  try {
+    await fs.lstat(path.join(root, 'disabled-skills', 'hand-off'));
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
 export async function collectBotOwnSkillMounts(
   botId: string,
   deps: BotSkillServiceDeps = {},
 ): Promise<{
   pluginRoot: string;
   baseline: Awaited<ReturnType<typeof collectTeammateGuideMount>>;
+  officialHandoff?: Awaited<ReturnType<typeof collectOfficialHandoffSkillMount>>;
   skills: { name: string; description: string; path: string; filePath: string; updatedAt?: string }[];
 }> {
   const boundary = captureOwnerBoundary(deps);
@@ -346,6 +370,11 @@ export async function collectBotOwnSkillMounts(
   const native = skillsDir === path.join(root, 'skills');
   const projected = await cachedBotSkillRuntime(native ? root : path.dirname(skillsDir), async () =>
     projectBotSkillMounts(root, iterateBotSkillRuntimeSummaries(userDataDir, botId), { native }));
+  const hasActiveHandoff = await hasHandoffManifest(path.join(skillsDir, 'hand-off'));
+  const disabledHandoff = await isHandoffExplicitlyDisabled(root);
+  const officialHandoff = !hasActiveHandoff && !disabledHandoff
+    ? await collectOfficialHandoffSkillMount(userDataDir)
+    : undefined;
   assertOwnerBoundary(deps, boundary);
-  return { ...projected, baseline };
+  return { ...projected, baseline, ...(officialHandoff ? { officialHandoff } : {}) };
 }

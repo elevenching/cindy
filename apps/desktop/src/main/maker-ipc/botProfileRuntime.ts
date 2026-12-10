@@ -142,6 +142,7 @@ export interface BotProfileRuntimeDeps {
   listOwnSkills?: (input: { botId: string }) => Promise<{
     pluginRoot: string;
     baseline?: { pluginRoot: string; skill: { name: string; description: string; path: string; filePath: string } };
+    officialHandoff?: { pluginRoot: string; skill: { name: string; description: string; path: string; filePath: string } };
     skills: { name: string; description: string; path: string; filePath?: string; updatedAt?: string }[];
   }>;
   readSkillSource?: (input: {
@@ -765,11 +766,13 @@ export async function hydrateBotProfileRuntime(
   }
   let ownSkills: { name: string; description: string; path: string; filePath?: string; updatedAt?: string }[] = [];
   let ownSkillPluginRoots: string[] = [];
+  let officialHandoffMount: { pluginRoot: string; skill: { name: string; description: string; path: string; filePath: string } } | null = null;
   if (!restrictedGuest && deps.listOwnSkills && !opts.remoteHostId) {
     try {
       const own = await deps.listOwnSkills({ botId: row.botId });
       const learned = nativeTeammateProject ? [] : own.skills;
       const core = own.baseline && fullLane && !projectContext ? own.baseline : null;
+      officialHandoffMount = own.officialHandoff ?? null;
       ownSkills = [...(core ? [core.skill] : []), ...learned];
       ownSkillPluginRoots = [
         ...(core ? [core.pluginRoot] : []),
@@ -934,6 +937,14 @@ export async function hydrateBotProfileRuntime(
     && !restrictedGuest
     && helperAvailable
     && !(isCollabLane && collabOrcaRole === 'worker');
+  if (sharedHandoffEligible && officialHandoffMount) {
+    if (!ownSkills.some((item) => item.name === officialHandoffMount.skill.name)) {
+      ownSkills.push(officialHandoffMount.skill);
+    }
+    if (!ownSkillPluginRoots.includes(officialHandoffMount.pluginRoot)) {
+      ownSkillPluginRoots.push(officialHandoffMount.pluginRoot);
+    }
+  }
   const accountHandoffRules = sharedHandoffEligible && !isGuestGroupLane
     ? deps.readAccountHandoffRules?.()
     : undefined;

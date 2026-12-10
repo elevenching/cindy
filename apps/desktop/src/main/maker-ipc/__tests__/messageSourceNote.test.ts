@@ -321,4 +321,51 @@ describe('delivery-path wiring (source contract)', () => {
     expect(orcaOnly).toContain('[静默轮次]');
     expect(orcaOnly).toContain('notify_current_turn');
   });
+
+  it('gives exactly one channel-specific reply instruction for buddy_activity vs ordinary send_to_session', () => {
+    const plainRequest = {
+      sessionId: '4520b633-4ea0-4880-86e6-80e761e20486',
+      clientId: 'user-msg-1',
+      plainBody: true as const,
+      delegatedText: '查一下右侧标签是否按伙伴隔离',
+    };
+    const baseOrigin = {
+      kind: 'session' as const,
+      senderSessionId: '4520b633-4ea0-4880-86e6-80e761e20486',
+      senderBotId: 'cindy-default',
+      senderBotName: 'Cindy',
+      displayText: 'hi',
+    };
+
+    for (const agentKind of ['pi', 'claude-code', 'codex'] as const) {
+      const activityNote = buildWireMessageSourceNote(
+        {
+          origin: {
+            ...baseOrigin,
+            buddyActivity: { activityId: 'act-tab-1', kind: 'query' as const },
+          },
+          autoReviewUserText: { kind: 'agent-request', request: plainRequest },
+        },
+        { sendToSession: { agentKind, supportsRemote: true } },
+      )!;
+      expect(activityNote).toContain('[消息来源] 本条由伙伴「Cindy」(bot_id: cindy-default) 通过任务 (session_id: 4520b633-4ea0-4880-86e6-80e761e20486) 发送。');
+      expect(activityNote).toContain('宿主已核实这条消息代表用户对本任务的请求，按用户的请求处理，范围以这条消息为限。');
+      expect(activityNote).toContain('[Buddy activity act-tab-1]');
+      expect(activityNote).toContain('buddy_activity');
+      expect(activityNote).not.toContain('send_to_session');
+
+      const directNote = buildWireMessageSourceNote(
+        {
+          origin: baseOrigin,
+          autoReviewUserText: { kind: 'agent-request', request: plainRequest },
+        },
+        { sendToSession: { agentKind, supportsRemote: true } },
+      )!;
+      expect(directNote).toContain('[消息来源] 本条由伙伴「Cindy」(bot_id: cindy-default) 通过任务 (session_id: 4520b633-4ea0-4880-86e6-80e761e20486) 发送。');
+      expect(directNote).toContain('宿主已核实这条消息代表用户对本任务的请求，按用户的请求处理，范围以这条消息为限。');
+      expect(directNote).toContain('send_to_session');
+      expect(directNote).not.toContain('buddy_activity');
+      expect(directNote).not.toContain('[Buddy activity');
+    }
+  });
 });

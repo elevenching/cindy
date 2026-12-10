@@ -1436,6 +1436,7 @@ test('Host companion startup confines read-only guest attachments to the current
   }).run();
   const companion = createHostCompanionStart({
     getMaker: () => f.maker(), memoryIndex: async () => '', getUserName: () => 'Fixture',
+    readAccountHandoffRules: () => null,
     providers: () => [], managedSkills: async () => [], builtinNames: () => new Set(),
     customServers: async () => [], authority: () => true, groupLaneAdmission: () => () => {},
     reconcile: async () => assert.fail('Group startup must use its own admission'),

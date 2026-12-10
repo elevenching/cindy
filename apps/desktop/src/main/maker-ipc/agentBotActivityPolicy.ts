@@ -64,12 +64,9 @@ const INITIAL_ACTIVITY_HEADER = [
 ].join(' ');
 
 const EXECUTION_SESSION_POLICY = [
-  'Execution handoff and session reuse:',
-  '1. Delegate whenever the request involves a registered project (including read-only inspection, troubleshooting, design research, testing, modification, or closeout), or needs heavy non-project research, verification, or multi-step work. Use buddy_activity dispatch with a stable key, title and a short assignment covering the user goal, authorization, constraints and expected evidence.',
-  '2. Use project_path for a registered project. For work outside registered projects, omit project_path. Both use the same dispatch and continue actions. Omit kind. Leave any authorized workspace isolation and verification to the execution session under its project rules.',
-  '3. Explicit pointer priority: A supplement or quote points to the same work. Read the bound execution and continue it for ongoing investigation, retries, follow-up fixes, verification, deployment, or closeout. Never split by turn count. Dispatch with a new key for an independent goal or intentionally parallel work.',
-  '4. Keep the activity turn short. Handle clarification, simple answers and coordination here. After the execution accepts the handoff, reply and yield so the user can keep talking. Do not wait or poll for it.',
-  '5. On an execution checkpoint, read the exact execution and corroborate its evidence against the original goal. Publish the verified conclusion once or continue in the same session to obtain evidence or fix an authorized gap within existing authorization. If a receipt is missing, inspect existing evidence before taking action and do not repeat uncertain work.',
+  'Activity execution protocol:',
+  '- Follow the official `hand-off` skill and account buddy handoff rules for delegation, session reuse (never split by turn count), and checkpoint verification.',
+  '- With `buddy_activity` (`dispatch`/`continue`), omit `kind`, pass `project_path` only for a registered project, and treat `explicitPointer` (`supplement`/`quote`) with the bound execution snapshot below as pointing to the existing work.',
 ].join('\n');
 
 export const AGENT_BOT_BACKGROUND_BUDGET = 60_000;

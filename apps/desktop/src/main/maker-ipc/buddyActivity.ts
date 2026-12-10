@@ -1,4 +1,5 @@
 import type { AgentBotMessageKind } from '../../shared/buddyParallelDm.js';
+import type { MessageSourceBuddyActivityReply } from '@cindy/maker-shared/message-source';
 import { createHash } from 'node:crypto';
 import { and, desc, eq, inArray, isNotNull, isNull, like, ne, or, sql } from 'drizzle-orm';
 import type { BuddyActivityCommand } from '@cindy/mcps';
@@ -113,17 +114,17 @@ export async function resolveBuddyProjectWorktreeBase(
   return plan.isolatedWorktree && projectDir ? resolveCommit(projectDir, 'HEAD') : null;
 }
 
-function assignmentMessage(message: string, id: string, kind: Dispatch['kind'], activityExecution = false) {
-  return message + '\n\n'
-    + `[Buddy activity ${id}] Use cindy_helper buddy_activity read and report for this assignment. `
-    + 'Keep routine progress and verification here. Fix recoverable failures within the owner’s authorization. '
-    + 'If the buddy must decide the next technical step, report failed with the concrete evidence and wait. '
-    + 'Use a native question or permission request only for an actual owner decision. Do not send raw reports back to the chat. '
-    + (activityExecution
-      ? 'For changes, report verifying before running checks and include the passing evidence in completed. For research, report the answer and its sources. Follow the current owner authorization and the project rules. Keep follow-up work in this execution session.'
-      : kind === 'project'
-      ? 'Report verifying before the check. After it passes, report completed with a conclusion and the evidence for buddy review.'
-      : 'Report completed with the answer (include concrete evidence when inspecting a project). This query does not need a verifying phase and must not create or update a Buildr workbench task.');
+function assignmentReplyMeta(
+  activityId: string,
+  kind: BuddyActivityKind,
+  options: { activityExecution?: boolean; resumeFromExisting?: boolean } = {},
+): MessageSourceBuddyActivityReply {
+  return {
+    activityId,
+    kind,
+    ...(options.activityExecution ? { activityExecution: true as const } : {}),
+    ...(options.resumeFromExisting ? { resumeFromExisting: true as const } : {}),
+  };
 }
 
 function toView(
@@ -254,10 +255,10 @@ interface Ports {
   notifyBinding?(botId: string): void;
   pending(sessionId: string): boolean;
   deviceId?: string | null;
-  dispatch(input: Dispatch, executionId: string, message: string, bind: (sessionId: string) => Promise<void>): Promise<SendResult>;
+  dispatch(input: Dispatch, executionId: string, message: string, bind: (sessionId: string) => Promise<void>, replyMeta?: MessageSourceBuddyActivityReply): Promise<SendResult>;
   dispatchWasAccepted?(sessionId: string): Promise<boolean>;
   readInputReceipt?(sessionId: string, clientId: string): Promise<string | undefined>;
-  send(input: { sessionId: string; message: string; clientId: string; coordination?: BotTaskCoordination; reuseExecution?: boolean; silent?: true }): Promise<SendResult>;
+  send(input: { sessionId: string; message: string; clientId: string; coordination?: BotTaskCoordination; reuseExecution?: boolean; silent?: true; buddyActivity?: MessageSourceBuddyActivityReply }): Promise<SendResult>;
   publish(sessionId: string, clientId: string, message: string,
     stillNeeded?: () => boolean | Promise<boolean>, replyToClientId?: string,
     duplexSources?: { rootId: string; inputIds: string[]; messageKind?: AgentBotMessageKind }): Promise<void>;
@@ -285,8 +286,8 @@ interface DuplexExecutionSignal {
 type ReceiptPorts = Pick<Ports, 'db' | 'assertCurrent' | 'notify' | 'pending' | 'send' | 'publish' | 'closeout' | 'deviceId' | 'resolveDuplexLane' | 'hasDuplexAttention' | 'settleDuplexTargets'> & {
   readInputReceipt?(sessionId: string, clientId: string): Promise<string | undefined>;
   scheduleDuplexSignal?(signal: DuplexExecutionSignal): void;
-  sendDuplexContinuation?(input: { parentSessionId: string; childSessionId: string; rootId?: string; sourceClientId?: string; clientId: string; message: string; files?: AgentInputSerializedFile[] }): Promise<SendResult>;
-  sendStartupContinuation?(input: { parent: string; child: string; rootId?: string; clientId: string; message: string }): Promise<boolean>;
+  sendDuplexContinuation?(input: { parentSessionId: string; childSessionId: string; rootId?: string; sourceClientId?: string; clientId: string; message: string; files?: AgentInputSerializedFile[]; buddyActivity?: MessageSourceBuddyActivityReply }): Promise<SendResult>;
+  sendStartupContinuation?(input: { parent: string; child: string; rootId?: string; clientId: string; message: string; buddyActivity?: MessageSourceBuddyActivityReply }): Promise<boolean>;
   readDuplexTerminal?(child: string, inputId: string): Promise<'completed' | 'failed' | undefined>;
   restoreDuplexGoals?(parent: string, source: string): Promise<{ rootId: string; inputIds: string[] } | undefined>;
   hasLiveCheckpoint?(sessionId: string, clientId: string, coordination: BotTaskCoordination): boolean;
@@ -406,8 +407,8 @@ async function acceptFollowUp(ports: Ports, row: Row & { childSessionId: string 
   if (existing !== 'pending' && existing !== 'accepted') {
     const sent = existing === 'removed'
       ? fail('DELIVERY_REMOVED', 'The owner removed this assignment from the execution queue.')
-      : await ports.send({ sessionId, clientId: intent.inputId, reuseExecution: true,
-        message: assignmentMessage(message, activityKey(row), ctx.kind) }).catch(() =>
+      : await ports.send({ sessionId, clientId: intent.inputId, reuseExecution: true, message,
+        buddyActivity: assignmentReplyMeta(activityKey(row), ctx.kind) }).catch(() =>
         fail('DELIVERY_UNCONFIRMED', 'The host could not confirm the follow-up input. Read the activity before retrying.'));
     if (!sent.ok) {
       const state = await ports.readInputReceipt?.(sessionId, intent.inputId);
@@ -740,7 +741,10 @@ export function createBuddyActivityService() {
           if (executionId !== id) throw new Error('Unexpected activity execution session');
           await update(dispatchRow, { childSessionId: executionId }, false);
         };
-        const sent = await ports.dispatch(command, id, assignmentMessage(command.message, id, command.kind, Boolean(caller.duplex)), bind).catch(() => {
+        const replyMeta = assignmentReplyMeta(id, caller.duplex ? 'project' : command.kind!, {
+          activityExecution: Boolean(caller.duplex),
+        });
+        const sent = await ports.dispatch(command, id, command.message, bind, replyMeta).catch(() => {
           ports.assertCurrent();
           return fail('DELIVERY_UNCONFIRMED', 'The host could not confirm the dispatch. Read the activity before retrying.');
         });
@@ -849,8 +853,8 @@ export function createBuddyActivityService() {
           return fail('CONFLICT', 'The recorded continuation has a different owner.');
         const pending = { ...ctx, continuation: intent };
         const reserved = ctx.continuation ? row : await update(row, { contextRefsJson: JSON.stringify(pending) }, false);
-        const sent = await ports.send({ sessionId: row.childSessionId,
-          message: ctx.followUp ? assignmentMessage(message, command.activity_id, ctx.kind) : message,
+        const sent = await ports.send({ sessionId: row.childSessionId, message,
+          buddyActivity: assignmentReplyMeta(command.activity_id, ctx.kind),
           clientId, reuseExecution: Boolean(ctx.followUp) });
         return sent.ok ? result(await commitContinuation(ports, reserved, pending, intent)) : sent;
       }
@@ -1270,7 +1274,11 @@ export function createBuddyActivityService() {
     const sent = await ports.sendDuplexContinuation({
       parentSessionId: intent.senderSessionId, childSessionId: row.childSessionId!,
       clientId: intent.inputId, rootId: ctx.duplex?.rootId, sourceClientId: sourceClientId ?? inputIds[0] ?? ctx.parallelReplyToClientId,
-      message: assignmentMessage(text + '\n\nContinue from the existing execution record. Check the effects of earlier work before acting, and do not repeat earlier writes or external actions with unknown results.', activityKey(row), ctx.kind, true),
+      message: text,
+      buddyActivity: assignmentReplyMeta(activityKey(row), ctx.kind, {
+        activityExecution: true,
+        resumeFromExisting: true,
+      }),
       ...(files?.length && { files }),
     }).catch(() => fail('DELIVERY_UNCONFIRMED', 'Supplement delivery could not be confirmed.'));
     if (!sent.ok || sent.targetSessionId !== row.childSessionId) {
@@ -1302,7 +1310,8 @@ export function createBuddyActivityService() {
     const sent = await ports.sendDuplexContinuation({
       parentSessionId: intent.senderSessionId, childSessionId: row.childSessionId!, clientId: intent.inputId,
       ...(ctx.duplex && { rootId: ctx.duplex.rootId, sourceClientId: sourceClientId ?? ctx.parallelReplyToClientId }),
-      message: assignmentMessage(text, activityKey(row), ctx.kind, true),
+      message: text,
+      buddyActivity: assignmentReplyMeta(activityKey(row), ctx.kind, { activityExecution: true }),
       ...(files?.length && { files }),
     }).catch(() => fail('DELIVERY_UNCONFIRMED', 'Continuation delivery could not be confirmed.'));
     const state = sent.ok && sent.targetSessionId === row.childSessionId
@@ -1367,7 +1376,8 @@ export function createBuddyActivityService() {
       const sent = await ports.sendStartupContinuation({
         parent: project.parent, child: row.childSessionId, clientId: intent.inputId,
         ...(ctx.duplex && { rootId: ctx.duplex.rootId }),
-        message: assignmentMessage(message, project.id, ctx.kind, Boolean(ctx.duplex)),
+        message,
+        buddyActivity: assignmentReplyMeta(project.id, ctx.kind, { activityExecution: Boolean(ctx.duplex) }),
       });
       if (!sent) return false;
       await commitContinuation(ports, reserved, pending, intent);

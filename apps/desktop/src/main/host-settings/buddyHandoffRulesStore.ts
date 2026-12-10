@@ -9,12 +9,12 @@ import { activeDataOwnerId, isOwnerBoundaryPending, ownerGeneration, ownerScoped
 import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile.js';
 import { BUDDY_HANDOFF_RULES_MAX_LENGTH, type BuddyHandoffRulesSnapshot } from '../../shared/appPreferenceControl.js';
 import {
+  BUDDY_HANDOFF_RULES_FILE_NAME,
   BUDDY_HANDOFF_RULES_PREFERENCE_KEY,
   createBuddyHandoffRulesController,
   type BuddyHandoffSyncTrigger,
 } from './buddyHandoffRulesCore.js';
 
-const FILE_NAME = 'buddy-handoff-rules.v1.json';
 const log = createLogger('buddy-handoff-rules');
 
 function readEndpoint(): string | null {
@@ -36,7 +36,7 @@ const controller = createBuddyHandoffRulesController({
       ownerId,
       generation: ownerGeneration(),
       boundaryPending,
-      filePath: ownerScopedPath(FILE_NAME),
+      filePath: ownerScopedPath(BUDDY_HANDOFF_RULES_FILE_NAME),
       cloudEligible,
       endpoint,
     };

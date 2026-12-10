@@ -6305,7 +6305,7 @@
     "buddyHandoffRules": {
       "title": "Freund-Übergaberegeln",
       "description": "Kontoübergreifende Vorgaben für Cindy, Agent-Bot-Aktivitätseinheiten und neu erstellte Freunde. Gilt ab dem nächsten Durchlauf; laufende Durchläufe behalten ihre bisherigen Regeln.",
-      "placeholder": "Kontoübergreifende Übergaberegeln hier eingeben (etwa Originalanfragen wörtlich weitergeben oder auf Buildr-Workbenches nur den aktuellen Stand notieren).\n\n· Cindy-Standardregeln delegieren bereits Projektarbeit (inkl. Leseprüfungen) und längere projektfreie Aufgaben an Ausführungssitzungen, entscheiden nach Zielkontinuität über Fortsetzung oder Neustart und prüfen Ergebnisse am Ziel.\n· Projektspezifische Abläufe und eigene Regeln einzelner Freunde bleiben an ihrem Ort.",
+      "placeholder": "Kontoübergreifende Übergabeergänzungen hier eingeben (etwa Originalanfragen wörtlich weitergeben oder auf Buildr-Workbenches nur den aktuellen Stand notieren).\n\n· Der offizielle hand-off-Skill liefert den Standardablauf; hier nur freundübergreifende Ergänzungen eintragen.\n· Projektspezifische Abläufe und eigene Regeln einzelner Freunde bleiben an ihrem Ort.",
       "ariaLabel": "Freund-Übergaberegeln",
       "save": "Speichern",
       "reset": "Leeren",

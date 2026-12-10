@@ -31,6 +31,7 @@ export function createHostCompanionStart(ports: {
   getMaker(): Pick<Maker, 'listAgentSkills'>;
   memoryIndex: NonNullable<BotProfileRuntimeDeps['readMemoryIndex']>;
   getUserName: NonNullable<BotProfileRuntimeDeps['getUserName']>;
+  readAccountHandoffRules: NonNullable<BotProfileRuntimeDeps['readAccountHandoffRules']>;
   prepareSharedSkills?: BotProfileRuntimeDeps['prepareSharedSkills'];
   providers(agent: AgentKind): readonly McpProvider[];
   managedSkills(): Promise<Array<{ cindyOfficial?: boolean; path?: string }>>;
@@ -44,6 +45,7 @@ export function createHostCompanionStart(ports: {
   const agent = (kind: CreateSessionOptions['agentKind']): AgentKind => kind === 'acp' ? 'pi' : kind;
   const configured: BotProfileRuntimeDeps = {
     getUserName: ports.getUserName,
+    readAccountHandoffRules: ports.readAccountHandoffRules,
     prepareSharedSkills: ports.prepareSharedSkills,
     async listSkills({ agentKind, workingDir }) {
       const { skills } = await ports.getMaker().listAgentSkills(agent(agentKind), { workingDir });

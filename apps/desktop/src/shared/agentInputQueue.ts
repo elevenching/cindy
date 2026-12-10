@@ -7,7 +7,7 @@ import { isSharedTaskPeer, type InputDeliveryProjection, type UnsentInput } from
 
 import { stripChatQuoteMarkerLines } from '@cindy/maker-shared/chat-quotes';
 import type { SharedTaskAuthor } from '@cindy/maker-shared';
-import type { MessageSourceDevice, MessageSourceGroupRequest, MessageSourceGroupThread, MessageSourcePlugin, MessageSourcePluginReply } from '@cindy/maker-shared/message-source';
+import type { MessageSourceBuddyActivityReply, MessageSourceDevice, MessageSourceGroupRequest, MessageSourceGroupThread, MessageSourcePlugin, MessageSourcePluginReply } from '@cindy/maker-shared/message-source';
 import { UI_ACTION_TRIGGER_PREFIX } from '@cindy/maker-shared/synthetic-trigger';
 import { isHiddenPendingQueueClientId } from '@cindy/maker-shared/queue';
 import { MENTION_TOKEN_SPLIT, parseMentionToken } from '@cindy/maker-shared/mention-ref';
@@ -316,6 +316,7 @@ export interface AgentInputQueuedMessage {
         groupThread?: MessageSourceGroupThread;
         groupRequest?: MessageSourceGroupRequest;
         pluginReply?: MessageSourcePluginReply;
+        buddyActivity?: MessageSourceBuddyActivityReply;
       };
   fromMobileClient?: boolean;
   uiLanguage?: string;

@@ -114,7 +114,12 @@ describe('稳定层:能力必须写进提示词', () => {
     expect(all).toContain('不启动任务');
     expect(all).toContain('优先在当前对话完成能清楚收口的工作');
     expect(all).toContain('用户明确要求独立任务');
-    expect(all).toContain('隔离工作区或并行交付');
+    expect(all).toContain('隔离工作区');
+    expect(all).toContain('并行交付');
+    expect(all).toContain('官方 `hand-off` 技能');
+    expect(all).toContain('账号「伙伴交接规则」');
+    expect(all).not.toContain('不设轮数门槛');
+    expect(all).not.toContain('不要定时轮询');
     expect(all).not.toContain('编码实施和中大型工作');
     expect(all).toContain('不要只为“收到”“好的”互相确认');
     expect(all).not.toContain('collaborate_with_bot');

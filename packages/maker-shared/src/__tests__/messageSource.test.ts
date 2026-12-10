@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildClientDeviceNote,
   buildMessageSourceNote,
+  buildMessageSourceReplyHint,
   describeMessageSourceSender,
   isCrossDeviceSourceSessionId,
   parseSourceSessionTarget,
@@ -9,6 +10,7 @@ import {
   formatSourceRef,
   promptSafeSourceName,
   messageSourceSenderFromMeta,
+  readMessageSourceBuddyActivity,
   readMessageSourceDevice,
   readMessageSourceGroup,
   readMessageSourceGroupRequest,
@@ -452,5 +454,88 @@ describe('message source conversation anchors', () => {
     expect(readMessageSourceGroupThread({
       groupThread: { groupId: 'g-1', speakerId: 'm-1', messageId, threadRootId },
     })).toEqual({ groupId: 'g-1', speakerId: 'm-1', messageId, threadRootId });
+  });
+});
+
+describe('buddyActivity reply hint routing', () => {
+  it('parses buddyActivity origin metadata and strips bracket characters from malformed ids', () => {
+    expect(readMessageSourceBuddyActivity({
+      buddyActivity: {
+        activityId: '2d186412-236d-5252-a447-fe53d4214a68',
+        kind: 'project',
+        activityExecution: true,
+        resumeFromExisting: true,
+      },
+    })).toEqual({
+      activityId: '2d186412-236d-5252-a447-fe53d4214a68',
+      kind: 'project',
+      activityExecution: true,
+      resumeFromExisting: true,
+    });
+    expect(readMessageSourceBuddyActivity({ buddyActivity: { activityId: 'act-1', kind: 'invalid' } })).toBeUndefined();
+    expect(readMessageSourceBuddyActivity({ buddyActivity: { activityId: '  ', kind: 'query' } })).toBeUndefined();
+  });
+
+  it('emits only a single buddy_activity reply hint for buddy_activity dispatches and never send_to_session', () => {
+    const projectSender = messageSourceSenderFromMeta({
+      origin: {
+        kind: 'session',
+        senderSessionId: '4520b633-4ea0-4880-86e6-80e761e20486',
+        senderBotId: 'cindy-default',
+        senderBotName: 'Cindy',
+        buddyActivity: { activityId: 'act-project-1', kind: 'project' },
+      },
+    })!;
+    const querySender = messageSourceSenderFromMeta({
+      origin: {
+        kind: 'session',
+        senderSessionId: '4520b633-4ea0-4880-86e6-80e761e20486',
+        senderBotId: 'cindy-default',
+        senderBotName: 'Cindy',
+        buddyActivity: { activityId: 'act-query-1', kind: 'query' },
+      },
+    })!;
+    const duplexSender = messageSourceSenderFromMeta({
+      origin: {
+        kind: 'session',
+        senderSessionId: '4520b633-4ea0-4880-86e6-80e761e20486',
+        senderBotId: 'cindy-default',
+        senderBotName: 'Cindy',
+        buddyActivity: { activityId: 'act-duplex-1', kind: 'project', activityExecution: true, resumeFromExisting: true },
+      },
+    })!;
+
+    const piProject = buildMessageSourceReplyHint(projectSender, { agentKind: 'pi', supportsRemote: true })!;
+    expect(piProject).toContain('[Buddy activity act-project-1]');
+    expect(piProject).toContain('cindy_mcp_call_tool');
+    expect(piProject).toContain('"name":"buddy_activity"');
+    expect(piProject).toContain('运行验证前先 report verifying');
+    expect(piProject).not.toContain('send_to_session');
+
+    const codexQuery = buildMessageSourceReplyHint(querySender, { agentKind: 'codex', supportsRemote: true })!;
+    expect(codexQuery).toContain('[Buddy activity act-query-1]');
+    expect(codexQuery).toContain('name="buddy_activity"');
+    expect(codexQuery).toContain('不得新建或更新 Buildr 工作台任务');
+    expect(codexQuery).not.toContain('send_to_session');
+
+    const duplexHint = buildMessageSourceReplyHint(duplexSender, { agentKind: 'claude-code', supportsRemote: true })!;
+    expect(duplexHint).toContain('涉及改动时先 report verifying');
+    expect(duplexHint).toContain('继续沿用既有执行记录');
+    expect(duplexHint).not.toContain('send_to_session');
+  });
+
+  it('keeps the official send_to_session reply hint without buddy_activity when dispatched normally', () => {
+    const plainSender = messageSourceSenderFromMeta({
+      origin: {
+        kind: 'session',
+        senderSessionId: '4520b633-4ea0-4880-86e6-80e761e20486',
+        senderBotId: 'cindy-default',
+        senderBotName: 'Cindy',
+      },
+    })!;
+    const hint = buildMessageSourceReplyHint(plainSender, { agentKind: 'claude-code', supportsRemote: true })!;
+    expect(hint).toContain('name="send_to_session"');
+    expect(hint).not.toContain('buddy_activity');
+    expect(hint).not.toContain('[Buddy activity');
   });
 });

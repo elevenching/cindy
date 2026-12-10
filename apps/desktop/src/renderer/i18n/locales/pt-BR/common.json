@@ -6384,7 +6384,7 @@
     "buddyHandoffRules": {
       "title": "Regras de repasse de Amigo",
       "description": "Convenções da conta compartilhadas por Cindy, unidades de atividade do Agent Bot e novos Amigos. Aplicadas no próximo turno; turnos em andamento mantêm as regras anteriores.",
-      "placeholder": "Insira aqui as convenções de repasse da conta (como manter sua solicitação literal ou registrar apenas o estado atual nas bancadas do Buildr).\n\n· Os padrões integrados da Cindy já delegam trabalho de projetos registrados (incluindo inspeções somente leitura) e tarefas longas, decidem reutilizar ou criar sessão pela continuidade do objetivo e verificam os resultados.\n· Fluxos próprios de cada projeto e regras exclusivas de um Amigo permanecem em seus respectivos locais.",
+      "placeholder": "Insira aqui os complementos de repasse da conta (como manter sua solicitação literal ou registrar apenas o estado atual nas bancadas do Buildr).\n\n· A Skill oficial hand-off fornece o fluxo padrão; adicione aqui apenas complementos compartilhados entre Amigos.\n· Fluxos próprios de cada projeto e regras exclusivas de um Amigo permanecem em seus respectivos locais.",
       "ariaLabel": "Regras de repasse de Amigo",
       "save": "Salvar",
       "reset": "Limpar",

@@ -244,6 +244,8 @@ describe('prepareBotProjectWorkspace', () => {
     await fs.writeFile(path.join(legacy, 'checklist.md'), 'company checklist');
 
     const { workingDir } = await prepareBotProjectWorkspace({ botId: 'bot_mia', displayName: 'Mia', ownerRoot: root });
+    expect(await fs.readFile(path.join(workingDir, 'AGENTS.md'), 'utf8')).toContain('Follow the `hand-off` skill');
+    expect(await fs.readFile(path.join(workingDir, '.agents/skills/hand-off/SKILL.md'), 'utf8')).toContain('## In an Agent Bot activity');
     const skill = path.join(workingDir, '.agents', 'skills', 'hand-off');
     const text = await fs.readFile(path.join(skill, 'SKILL.md'), 'utf8');
     expect(text.slice(text.indexOf(OWN_RULES_HEADING))).toContain('Owner-specific handover');

@@ -328,6 +328,9 @@ import { listInstalledPlugins } from './plugins.mjs';
 import { createHostGhostManager } from './plugins-installed.ts';
 import { initializeHostPluginRemoteAuthorization } from './plugins/remote-authorization.js';
 import { ownerScopedPath } from '../../desktop/src/main/dataOwnerPath.js';
+import { activeDataOwnerId } from '../../desktop/src/main/ownerContext.js';
+import { readAtomicFileSync } from '../../desktop/src/main/utils/atomicWriteFile.js';
+import { BUDDY_HANDOFF_RULES_FILE_NAME, parseStoredBuddyHandoffRules } from '../../desktop/src/main/host-settings/buddyHandoffRulesCore.js';
 import { hostAppContext } from './plugins/app-context.js';
 import { createHostPluginRuntime } from './plugins/runtime.js';
 import { createHostChromiumProbe, resolveHostChromiumExecutable, type HostChromiumReadiness } from './plugins/chromium-readiness.js';
@@ -1881,6 +1884,11 @@ async function ensureRuntime(ownerId: string): Promise<void> {
           return agentGraph.maker;
         },
         getUserName: () => accountUser?.name,
+        readAccountHandoffRules: () => (
+          isAppSessionBoundaryPending() || !activeDataOwnerId()
+            ? null
+            : parseStoredBuddyHandoffRules(readAtomicFileSync(ownerScopedUserDataPath(BUDDY_HANDOFF_RULES_FILE_NAME)))
+        ),
         prepareSharedSkills: () => sharedGlobalSkills.ensureSharedGlobalSkills(),
         memoryIndex: async scope => (await memory.manager.getStore(scope)).getIndex(),
         providers: () => mcpProviders,

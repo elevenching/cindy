@@ -6285,7 +6285,7 @@
     "buddyHandoffRules": {
       "title": "Aturan serah terima Rekan",
       "description": "Konvensi akun yang dipakai bersama oleh Cindy, unit aktivitas Agent Bot, dan Rekan yang baru dibuat. Berlaku pada giliran berikutnya; giliran yang sedang berjalan tetap memakai aturan sebelumnya.",
-      "placeholder": "Masukkan konvensi serah terima akun di sini (misalnya meneruskan ucapan aslimu apa adanya atau hanya menulis status terkini ke meja kerja Buildr).\n\n· Bawaan Cindy sudah mendelegasikan pekerjaan proyek terdaftar (termasuk pemeriksaan baca-saja) serta tugas panjang ke sesi eksekusi, memutuskan lanjut atau buka baru berdasarkan kesinambungan tujuan, dan memverifikasi hasil.\n· Alur proyek tujuan serta aturan khusus masing-masing Rekan tetap berada di tempatnya sendiri.",
+      "placeholder": "Masukkan aturan pelengkap serah terima akun di sini (misalnya meneruskan ucapan aslimu apa adanya atau hanya menulis status terkini ke meja kerja Buildr).\n\n· Skill hand-off resmi menyediakan alur bawaan; tulis di sini hanya pelengkap yang berlaku lintas Rekan.\n· Alur proyek tujuan serta aturan khusus masing-masing Rekan tetap berada di tempatnya sendiri.",
       "ariaLabel": "Aturan serah terima Rekan",
       "save": "Simpan",
       "reset": "Kosongkan",

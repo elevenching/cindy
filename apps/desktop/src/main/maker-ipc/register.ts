@@ -603,7 +603,7 @@ import { classifyGhostTargetVisibility } from '../cindy-brain/ghostVisibility.de
 import { resolveSafe as resolveCindyMediaUrl, supportedMime as isCindyMediaMime } from '../cindy-media/blobStore.desktop.js';
 import { companionAvatarCache } from '../companion-cloud/avatarCacheHost.js';
 import { ingestMedia } from '../cindy-media/ingest.js';
-import { removeRefs as removeMediaRefs } from '../cindy-media/ledger.js';
+import { removeRefs as removeMediaRefs, sessionCanRead } from '../cindy-media/ledger.js';
 import { sniffMediaMime } from '../cindy-media/sniffMediaMime.js';
 import { toolNotFoundMessage } from '../cindy-brain/pipeDispatcher.js';
 import { getGhostSetupChangeBus } from '../cindy-brain/ghostSetupChangeBus.js';
@@ -1589,7 +1589,8 @@ import {
   prependHandoffToUserMessage,
   type HandoffWireMessage,
 } from './agentHandoff.js';
-import { captureMessageDispatchRoute, messageSourceSenderFromMeta, readMessageSourcePluginRelay, sanitizeSourceMessageClientId, sanitizeSourceName, type MessageSourcePluginReply } from '@cindy/maker-shared/message-source';
+import { captureMessageDispatchRoute, messageSourceSenderFromMeta, readMessageSourcePluginRelay, sanitizeSourceMessageClientId, sanitizeSourceName, type MessageSourceBuddyActivityReply, type MessageSourcePluginReply } from '@cindy/maker-shared/message-source';
+import { extractHandoffSourceAttachments } from './handoffSourceAttachments.js';
 import { readSessionSenderMessageAnchor, setSessionSenderAnchorCandidateReader } from './senderMessageAnchor.js';
 import { canRecoverDirectSessionOrigin, isIndependentSchedulerOrigin } from './queuedInputOrigin.js';
 import { deliverRemotePluginTaskReturn } from './remotePluginTaskReturn.js';
@@ -6192,6 +6193,50 @@ export async function captureSessionAgentRequest(sessionId: string, supplement: 
   }
   if (!isDataOwnerBroadcastScopeCurrent(scope)) throw new Error('Data owner changed before request capture');
   return request;
+}
+
+export async function collectHandoffFilesForOwnerInput(
+  sessionId: string,
+  requestClientId?: string,
+): Promise<AgentInputQueuedMessage['files']> {
+  if (!sessionId) return [];
+  const scope = captureDataOwnerBroadcastScope();
+  const db = getDbClient().drizzle;
+  const [sessionRow] = await db.select({ clearedAt: sessions.clearedAt })
+    .from(sessions).where(eq(sessions.id, sessionId)).limit(1);
+  if (!isDataOwnerBroadcastScopeCurrent(scope)) return [];
+  const clearedAt = sessionRow?.clearedAt ?? null;
+  const activeFiles = agentInputCoordinatorHolder?.getAcceptedInputFiles(sessionId);
+  const files = await extractHandoffSourceAttachments({
+    sessionId,
+    requestClientId,
+    activeFiles,
+    readMessageRow: async (clientId) => {
+      const [row] = await db.select({ content: messages.content, role: messages.role })
+        .from(messages).where(and(
+          eq(messages.sessionId, sessionId),
+          eq(messages.clientId, clientId),
+          isNull(messages.rewindAt),
+          clearedAt === null ? undefined : gt(messages.createdAt, clearedAt),
+        )).limit(1);
+      return row ?? null;
+    },
+    sessionCanReadBlob: (hash, sid) => sessionCanRead(hash, sid, getDbClient().drizzle),
+    resolveMediaPath: (url) => {
+      try {
+        if (url.startsWith('cindy-media://')) return resolveCindyMediaUrl(url).absPath;
+        if (url.startsWith('xdt-image://')) return imageCacheStore.resolveSafe(url).absPath;
+      } catch {
+        return null;
+      }
+      return null;
+    },
+    statFile: (filePath) => fsp.stat(filePath).then(
+      (stat) => ({ isFile: stat.isFile(), size: stat.size }),
+      () => null,
+    ),
+  });
+  return isDataOwnerBroadcastScopeCurrent(scope) ? files : [];
 }
 
 export function getTaskActionInputState(sessionId: string, forSelfRewind = false) {
@@ -13920,6 +13965,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     sourcePlugin?: AgentInputQueuedMessage['sourcePlugin'];
     resumeWithStoredPermissionMode?: boolean;
     pluginReply?: MessageSourcePluginReply;
+    buddyActivity?: MessageSourceBuddyActivityReply;
     beforeLocalTaskDispatch?: (taskId: string) => Promise<void>;
     activitySessionId?: string;
     reuseBuddyActivityExecution?: boolean;
@@ -13955,6 +14001,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       message,
       explicitOrigin: origin,
       ...(params.pluginReply ? { pluginReply: params.pluginReply } : {}),
+      ...(params.buddyActivity ? { buddyActivity: params.buddyActivity } : {}),
     });
     const inputAgentMeta: AgentMeta | undefined = queuedOrigin || params.sourcePlugin || params.autoReviewUserText !== undefined
       ? {
@@ -14740,7 +14787,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (!inheritedAgentDeviceId && !session.remoteHostId && params.beforeLocalTaskDispatch) {
           await params.beforeLocalTaskDispatch(session.id);
         }
-        if (params.activitySessionId || verifiedOwnerRequestText(params.autoReviewUserText) !== undefined || params.silent === true) {
+        if (params.activitySessionId || verifiedOwnerRequestText(params.autoReviewUserText) !== undefined || params.silent === true || Boolean(params.files?.length)) {
           const meta = await maker.getSessionMeta(session.id);
           const dbRow = await getSessionRowSnapshot(session.id);
           if (!meta || !dbRow) throw new Error('Created session metadata unavailable');
@@ -15739,8 +15786,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const goals = await visibleDuplexGoals(owner, parent, root.rootId);
       if (goals.some(goal => goal.id === source)) return { rootId: root.rootId, inputIds: goals.map(goal => goal.id) };
     },
-    sendStartupContinuation: async ({ parent, child, rootId, clientId, message }: {
-      parent: string; child: string; rootId?: string; clientId: string; message: string;
+    sendStartupContinuation: async ({ parent, child, rootId, clientId, message, buddyActivity }: {
+      parent: string; child: string; rootId?: string; clientId: string; message: string; buddyActivity?: MessageSourceBuddyActivityReply;
     }) => {
       const row = await getSessionRowSnapshot(child);
       owner.assertCurrent();
@@ -15750,7 +15797,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const enqueued = inputCoordinator.enqueueStartupInterruptedContinuation(child, {
         ...command, clientId, text: message, persistedContent: message,
         chatMessage: { ...command.chatMessage, clientId, content: message },
-        origin: { kind: 'session', senderSessionId: parent, displayText: '' },
+        origin: { kind: 'session', senderSessionId: parent, displayText: '', ...(buddyActivity ? { buddyActivity } : {}) },
       });
       if (!enqueued) return false;
       await awaitAgentInputQueueSnapshotPersistence(child);
@@ -15758,8 +15805,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return (await readInputDeliveryReceipts(child, [clientId], { readOnly: true }))
         .some(receipt => receipt.state === 'pending' || receipt.state === 'accepted');
     },
-    sendDuplexContinuation: async ({ parentSessionId, childSessionId, rootId, sourceClientId, clientId, message, files }: {
-      parentSessionId: string; childSessionId: string; rootId?: string; sourceClientId?: string; clientId: string; message: string; files?: AgentInputQueuedMessage['files'];
+    sendDuplexContinuation: async ({ parentSessionId, childSessionId, rootId, sourceClientId, clientId, message, files, buddyActivity }: {
+      parentSessionId: string; childSessionId: string; rootId?: string; sourceClientId?: string; clientId: string; message: string; files?: AgentInputQueuedMessage['files']; buddyActivity?: MessageSourceBuddyActivityReply;
     }) => {
       const profile = await readLocalBuddy(owner, parentSessionId);
       const [child] = await owner.db.select({ remote: sessions.remoteHostId, device: sessions.agentDeviceId })
@@ -15772,6 +15819,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       }
       return sendToSessionInternal({
         targetSessionId: childSessionId, dispatcherSessionId: parentSessionId, dispatcherMessageClientId: sourceClientId ?? null, clientId, files,
+        ...(buddyActivity ? { buddyActivity } : {}),
         message: rootId ? await prepareAgentBotAssignment(owner, { parentSessionId, rootId, sessionId: childSessionId }, clientId, message) : message,
         forceQueue: true, resumeWithStoredPermissionMode: true, inheritTargetPlanMode: true,
         autoReviewUserText: { kind: 'delegated-continuation' }, reuseBuddyActivityExecution: true,
@@ -15990,6 +16038,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     isolatedWorktree = false,
     files?: AgentInputQueuedMessage['files'],
     activity?: { rootId: string; sourceClientId: string },
+    buddyActivity?: MessageSourceBuddyActivityReply,
   ) => {
     const rootId = activity?.rootId;
     const dispatchPlan = resolveBuddyProjectDispatchPlan(dispatch, rootId ? 'agent-activity' : isolatedWorktree ? 'parallel' : 'buddy');
@@ -16027,6 +16076,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       title: dispatch.title, projectDir: project.projectDir,
       workingDir: dispatch.working_dir ?? project.projectDir ?? undefined,
       clientId, message, files, autoReviewUserText: request.autoReviewUserText, forceQueue: true,
+      ...(buddyActivity ? { buddyActivity } : {}),
       assertDispatchCurrent: assertCaller, beforeLocalTaskDispatch: bind,
     });
   };
@@ -16445,7 +16495,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           const guidance = command.message.trim();
           const selectedGoals = goals.filter(goal => inputIds.includes(goal.id));
           const baseText = selectedGoals.map(goal => goal.text).filter(Boolean).join('\n\n') || source?.text || '';
-          const forwardMessage = baseText && guidance !== source?.text.trim()
+          const normalizedBase = baseText.trim();
+          const forwardMessage = normalizedBase && guidance && !guidance.includes(normalizedBase)
             ? `${baseText}\n\n[Activity guidance]\n${guidance}`
             : guidance || baseText;
           const result = await buddyActivities.appendDuplexGoals({
@@ -16478,15 +16529,21 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           duplex: { rootId: route.rootClientId, inputIds, laneSessionId: id },
         }, command, {
           ...buddyReceiptPorts(owner), assertCurrent: assertCaller, assertOwnerCurrent: owner.assertCurrent,
-          dispatch: async (dispatch, executionId, assignment, bind) => {
+          dispatch: async (dispatch, executionId, assignment, bind, replyMeta) => {
             await readLocalBuddy(owner, route.rootSessionId);
             const request = await captureRequest(route.rootSessionId, assignment,
               source ? { clientId: source.id, authoredText: source.ownerText } : null, async () => [], true, true);
             assertCaller();
+            const duplexFiles = await projectFiles(goals.filter(goal => inputIds.includes(goal.id)));
+            const attachedFiles = duplexFiles.length || !source?.id || event || checkpoint
+              ? duplexFiles
+              : (await collectHandoffFilesForOwnerInput(route.rootSessionId, source.id)) ?? [];
+            assertCaller();
             return dispatchBuddyProject(owner, route.rootSessionId, assertCaller, request, dispatch, executionId, bind,
               false,
-              await projectFiles(goals.filter(goal => inputIds.includes(goal.id))),
-              { rootId: route.rootClientId, sourceClientId: source?.id ?? root.clientId });
+              attachedFiles,
+              { rootId: route.rootClientId, sourceClientId: source?.id ?? root.clientId },
+              replyMeta);
           },
           dispatchWasAccepted: executionId => buddyDispatchWasAccepted(executionId, assertCaller),
         });
@@ -16511,18 +16568,30 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       deviceId: getSelfDeviceId(),
       assertCurrent: assertCaller,
       assertOwnerCurrent: owner.assertCurrent,
-      dispatch: async (dispatch, executionId, message, bind) =>
-        dispatchBuddyProject(owner, id, assertCaller, await captureSessionAgentRequest(id, message), dispatch, executionId, bind),
+      dispatch: async (dispatch, executionId, message, bind, replyMeta) => {
+        assertCaller();
+        const files = requestId && !canonicalCheckpoint
+          ? await collectHandoffFilesForOwnerInput(id, requestId)
+          : [];
+        assertCaller();
+        const request = await captureSessionAgentRequest(id, message);
+        assertCaller();
+        return dispatchBuddyProject(owner, id, assertCaller, request, dispatch, executionId, bind,
+          false, files?.length ? files : undefined, undefined, replyMeta);
+      },
       dispatchWasAccepted: sessionId => buddyDispatchWasAccepted(sessionId, assertCaller),
-      send: async ({ sessionId, message, clientId, coordination, reuseExecution }) => {
+      send: async ({ sessionId, message, clientId, coordination, reuseExecution, buddyActivity }) => {
         assertCaller();
         const request = reuseExecution && requestId ? await captureSessionAgentRequest(id, message, { sessionId }) : undefined;
+        const files = !coordination && requestId ? await collectHandoffFilesForOwnerInput(id, requestId) : [];
         assertCaller();
         if (isSessionSharedTaskActive(sessionId)) {
           return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'This execution session is shared.' };
         }
         return sendToSessionInternal({
           targetSessionId: sessionId, dispatcherSessionId: id, clientId, message: request?.message ?? message,
+          ...(files?.length ? { files } : {}),
+          ...(buddyActivity ? { buddyActivity } : {}),
           ...(coordination ? { botTaskCoordination: coordination, persistedContent: UI_ACTION_TRIGGER_PREFIX + message } : {}),
           forceQueue: true, resumeWithStoredPermissionMode: true, inheritTargetPlanMode: true,
           autoReviewUserText: { ...request?.autoReviewUserText, kind: coordination ? 'agent-request' : 'delegated-continuation' },
@@ -24728,6 +24797,31 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (!isDataOwnerBroadcastScopeCurrent(ownerScope)) {
         return { ok: false, errorCode: 'AGENT_NOT_READY', message: 'Data owner changed before delivery.' };
       }
+      let forwardedFiles: AgentInputQueuedMessage['files'];
+      if (fromSessionTool && !pluginSource && !params[AUTO_REVIEW_DELEGATED_CONTINUATION] && !params.sourceFiles?.length
+        && params.dispatcherSessionId && !params.agentDeviceId
+        && verifiedOwnerRequestText(request.autoReviewUserText) !== undefined
+        && (!params.targetSessionId || !params.targetSessionId.includes('::'))) {
+        let localTargetEligible = !params.targetSessionId;
+        if (params.targetSessionId) {
+          const db = getDbClient().drizzle;
+          const [targetRow] = await db.select({ remoteHostId: sessions.remoteHostId, agentDeviceId: sessions.agentDeviceId })
+            .from(sessions).where(eq(sessions.id, params.targetSessionId)).limit(1);
+          const [targetLink] = await db.select({ role: botSessionLinks.role })
+            .from(botSessionLinks).where(eq(botSessionLinks.sessionId, params.targetSessionId)).limit(1);
+          localTargetEligible = Boolean(targetRow && !targetRow.remoteHostId && !targetRow.agentDeviceId
+            && targetLink?.role !== 'canonical');
+        }
+        if (localTargetEligible) {
+          forwardedFiles = await collectHandoffFilesForOwnerInput(
+            params.dispatcherSessionId,
+            request.autoReviewUserText.request?.clientId,
+          );
+          if (!isDataOwnerBroadcastScopeCurrent(ownerScope)) {
+            return { ok: false, errorCode: 'AGENT_NOT_READY', message: 'Data owner changed before delivery.' };
+          }
+        }
+      }
       const followUp = localSessionTool && params.targetSessionId && params.dispatcherSessionId && !params.deliveryClientId
         ? await withPluginTaskService(service => service.openFollowUp(params.dispatcherSessionId!, params.targetSessionId!))
         : undefined;
@@ -24736,6 +24830,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       try {
         sent = await sendToSessionInternal({
           ...params,
+          ...(forwardedFiles?.length ? { files: forwardedFiles } : {}),
           ...(pluginSource ? { sourcePlugin: pluginSource, inheritTargetPlanMode: true, resumeWithStoredPermissionMode: true } : {}),
           ...(params.deliveryClientId ? { clientId: params.deliveryClientId } : {}),
           autoReviewUserText: pluginSource ? params.message : request.autoReviewUserText,

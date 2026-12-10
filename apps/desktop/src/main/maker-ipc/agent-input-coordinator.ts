@@ -88,6 +88,7 @@ import type {
   AgentInputProjection,
   AgentInputQueuedMessage,
   AgentInputRecovery,
+  AgentInputSerializedFile,
   AgentInputSessionReferenceContext,
   AgentInputToolLoopDetails,
   AutoResumeAgentSwitchCause,
@@ -1373,6 +1374,12 @@ export class AgentInputCoordinator {
       botTaskCoordination: item.botTaskCoordination,
       orcaSenderSessionId: item.origin?.kind === 'orca' ? item.origin.senderSessionId : undefined,
       retrySourceClientId: item.retrySourceClientId ?? item.supersedesUserClientId };
+  }
+
+  getAcceptedInputFiles(sessionId: string): readonly AgentInputSerializedFile[] | undefined {
+    const item = this.states.get(sessionId)?.activeTurn?.item;
+    if (!item || item.directSessionRecovery || !item.files?.length) return undefined;
+    return item.files;
   }
 
   getPhoneDiagnosticInputSource(sessionId: string) {

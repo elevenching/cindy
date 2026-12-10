@@ -45,12 +45,16 @@ describe('agentBotActivityPolicy', () => {
       projects: [],
       ownerText: 'Investigate retry logs',
     });
-    expect(initial).toContain('Explicit pointer priority');
-    expect(initial).toContain('Never split by turn count');
-    expect(initial).toContain('Use project_path for a registered project. For work outside registered projects, omit project_path.');
-    expect(initial).toContain('reply and yield so the user can keep talking');
-    expect(initial).toContain('On an execution checkpoint');
+    expect(initial).toContain('Activity execution protocol:');
+    expect(initial).toContain('official `hand-off` skill');
+    expect(initial).toContain('account buddy handoff rules');
+    expect(initial).toContain('never split by turn count');
+    expect(initial).toContain('omit `kind`');
+    expect(initial).toContain('pass `project_path` only for a registered project');
+    expect(initial).toContain('explicitPointer');
     expect(initial).toContain('Investigate retry logs');
+    expect(initial).not.toContain('Execution handoff and session reuse:');
+    expect(initial).not.toContain('On an execution checkpoint');
     expect(initial).not.toContain('Bound execution sessions');
     expect(initial).not.toMatch(/turnCount|roundCount/i);
 
@@ -72,7 +76,7 @@ describe('agentBotActivityPolicy', () => {
       mergedReplyInstruction: 'Merged note',
       ownerText: 'Start an independent phase',
     });
-    expect(followUp).toContain('Execution handoff and session reuse:');
+    expect(followUp).toContain('Activity execution protocol:');
     expect(followUp).toContain('"explicitPointer":"quote"');
     expect(followUp).toContain('"id":"proj-1"');
     expect(followUp).not.toContain('"kind"');

@@ -1113,7 +1113,7 @@ it.each(['acp', 'codex'])('retries an interrupted historical %s activity and pub
 
 it('preserves the project receipt and original activity when selectively continuing after restart', async () => {
   const f = fixture();
-  const sendStartupContinuation = vi.fn(async (_input: { parent: string; child: string; clientId: string; message: string }) => true);
+  const sendStartupContinuation = vi.fn(async (_input: { parent: string; child: string; clientId: string; message: string; buddyActivity?: unknown }) => true);
   const ports = { ...f.ports, sendStartupContinuation };
   const dispatch = async (title: string) => mustRead(await f.service.run({
     sessionId: 'lead', requestId: 'source-' + title, parallelReplyToClientId: 'root',
@@ -1130,7 +1130,8 @@ it('preserves the project receipt and original activity when selectively continu
   await expect(restarted.decideStartupProject(picked, true, ports, 'Continue from prior work')).resolves.toBe(true);
   expect(sendStartupContinuation).toHaveBeenCalledExactlyOnceWith({
     parent: 'lead', child: first.sessionId, rootId: 'root', clientId: expect.stringMatching(/^buddy-activity:continue:/),
-    message: expect.stringContaining(first.id),
+    message: 'Continue from prior work',
+    buddyActivity: { activityId: first.id, kind: 'project', activityExecution: true },
   });
   const [{ clientId }] = sendStartupContinuation.mock.calls[0]!;
   const execution = { sessionId: first.sessionId, inputId: clientId };
@@ -1196,15 +1197,25 @@ it('reuses one activity execution for registered research and changes while pres
 
   const f = fixture();
   const dispatchedMessages: string[] = [];
+  const dispatchedReplyMeta: unknown[] = [];
   const continuedMessages: string[] = [];
+  const continuedReplyMeta: unknown[] = [];
   const ports = {
     ...f.ports,
-    dispatch: async (input: Extract<BuddyActivityCommand, { action: 'dispatch' }>, sessionId: string, message: string, bind: (id: string) => Promise<void>) => {
+    dispatch: async (
+      input: Extract<BuddyActivityCommand, { action: 'dispatch' }>,
+      sessionId: string,
+      message: string,
+      bind: (id: string) => Promise<void>,
+      replyMeta?: Parameters<Parameters<typeof f.service.run>[2]['dispatch']>[4],
+    ) => {
       dispatchedMessages.push(message);
-      return f.ports.dispatch(input, sessionId, message, bind);
+      dispatchedReplyMeta.push(replyMeta);
+      return f.ports.dispatch(input, sessionId, message, bind, replyMeta);
     },
-    sendDuplexContinuation: async ({ childSessionId, message }: { childSessionId: string; clientId: string; message: string }) => {
+    sendDuplexContinuation: async ({ childSessionId, message, buddyActivity }: { childSessionId: string; clientId: string; message: string; buddyActivity?: unknown }) => {
       continuedMessages.push(message);
+      continuedReplyMeta.push(buddyActivity);
       return { ok: true as const, targetSessionId: childSessionId };
     },
     resolveProjectMeta: async (items: readonly { id: string; sessionId: string | null; projectPath?: string | null }[]) =>
@@ -1233,7 +1244,8 @@ it('reuses one activity execution for registered research and changes while pres
     action: 'dispatch', key: 'q-proj', title: 'Inspect activity routing', message: 'Check buddyActivity.ts',
     project_path: '/repo/cindy', working_dir: '/repo/cindy/apps/desktop',
   }, ports));
-  expect(dispatchedMessages.at(-1)).toContain('For research, report the answer and its sources.');
+  expect(dispatchedMessages.at(-1)).toBe('Check buddyActivity.ts');
+  expect(dispatchedReplyMeta.at(-1)).toEqual({ activityId: duplexQuery.id, kind: 'project', activityExecution: true });
   const reviewing = mustRead(await f.service.run({ sessionId: duplexQuery.sessionId, inputId: `buddy-activity:dispatch:${duplexQuery.id}` }, {
     action: 'report', activity_id: duplexQuery.id, expected_revision: duplexQuery.revision,
     phase: 'completed', progress: 'Inspected code', conclusion: 'Found 4 guard checks',
@@ -1253,7 +1265,8 @@ it('reuses one activity execution for registered research and changes while pres
   expect(await f.service.appendDuplexGoals({
     id: duplexQuery.id, parentSessionId: 'lead', childSessionId: duplexQuery.sessionId, rootId: 'Q1', inputIds: ['Q2'],
   }, 'Apply the authorized change to register.ts', ports)).toBe(true);
-  expect(continuedMessages.at(-1)).toContain('For changes, report verifying');
+  expect(continuedMessages.at(-1)).toBe('Apply the authorized change to register.ts');
+  expect(continuedReplyMeta.at(-1)).toEqual({ activityId: duplexQuery.id, kind: 'project', activityExecution: true });
   const nextRevision = mustRead(await f.service.run({ sessionId: duplexQuery.sessionId }, { action: 'read' }, ports)).revision;
   const secondInputId = `buddy-activity:continue:${duplexQuery.id}:${reviewing.revision + 1}`;
   const verifying = mustRead(await f.service.run({ sessionId: duplexQuery.sessionId, inputId: secondInputId }, {
@@ -1794,4 +1807,172 @@ it('completes closeout lifecycle for a non-project execution session without tri
   expect(await writeAgentBotActivityArchive(owner, 'lead', 'nonproj-root', null)).toBe(true);
   expect((await readAgentBotActivityInbox(db, { sessionId: 'lead', rootId: 'nonproj-root' },
     { botId: 'bot', clearedAt: null }, [], () => false))[0]?.canSupplement).toBe(true);
+});
+
+it('keeps visible buddy_activity messages clean and emits structured channel reply metadata across dispatch, follow-up, and continuations', async () => {
+  const dispatched: Array<{ message: string; replyMeta: unknown }> = [];
+  const sent: Array<{ sessionId: string; message: string; buddyActivity: unknown }> = [];
+  const duplexContinuations: Array<{ message: string; buddyActivity: unknown }> = [];
+  const service = createBuddyActivityService();
+  const ports: Parameters<typeof service.run>[2] & {
+    sendDuplexContinuation: NonNullable<Parameters<typeof service.onTerminal>[1]['sendDuplexContinuation']>;
+  } = {
+    db,
+    assertCurrent: () => undefined,
+    notify: () => undefined,
+    pending: () => false,
+    dispatch: async (_command, sessionId, message, bind, replyMeta) => {
+      dispatched.push({ message, replyMeta });
+      sqlite.prepare("INSERT INTO sessions(id,source,status) VALUES (?,'desktop','active')").run(sessionId);
+      await bind(sessionId);
+      return { ok: true, targetSessionId: sessionId };
+    },
+    send: async (input) => {
+      sent.push({ sessionId: input.sessionId, message: input.message, buddyActivity: input.buddyActivity });
+      return { ok: true, targetSessionId: input.sessionId };
+    },
+    publish: async () => undefined,
+    sendDuplexContinuation: async (input) => {
+      duplexContinuations.push({ message: input.message, buddyActivity: input.buddyActivity });
+      return { ok: true, targetSessionId: input.childSessionId };
+    },
+  };
+
+  const queryBody = '查一下右侧标签是否按伙伴隔离\n\n截图见本轮附件。';
+  const queryActivity = mustRead(await service.run({ sessionId: 'lead', requestId: 'req-q1' }, {
+    action: 'dispatch',
+    key: 'tab-query',
+    kind: 'query',
+    title: 'Check right sidebar',
+    message: queryBody,
+    project_path: '/repo/cindy',
+  }, ports));
+  expect(dispatched[0]).toEqual({
+    message: queryBody,
+    replyMeta: { activityId: queryActivity.id, kind: 'query' },
+  });
+
+  const completedQuery = mustRead(await service.run({
+    sessionId: queryActivity.sessionId,
+    inputId: `buddy-activity:dispatch:${queryActivity.id}`,
+  }, {
+    action: 'report',
+    activity_id: queryActivity.id,
+    expected_revision: queryActivity.revision,
+    phase: 'completed',
+    progress: 'Done',
+    conclusion: 'Verified',
+  }, ports));
+  expect(completedQuery.phase).toBe('completed');
+
+  const projectBody = '按方案改并交付';
+  const projectActivity = mustRead(await service.run({ sessionId: 'lead', requestId: 'req-p1' }, {
+    action: 'dispatch',
+    key: 'proj-1',
+    kind: 'project',
+    title: 'Implement change',
+    message: projectBody,
+    project_path: '/repo/cindy',
+  }, ports));
+  expect(dispatched[1]).toEqual({
+    message: projectBody,
+    replyMeta: { activityId: projectActivity.id, kind: 'project' },
+  });
+
+  const failedProject = mustRead(await service.run({
+    sessionId: projectActivity.sessionId,
+    inputId: `buddy-activity:dispatch:${projectActivity.id}`,
+  }, {
+    action: 'report',
+    activity_id: projectActivity.id,
+    expected_revision: projectActivity.revision,
+    phase: 'failed',
+    progress: 'Need direction',
+    evidence: 'Log details',
+  }, ports));
+  await service.run({ sessionId: 'lead', requestId: 'req-p2' }, {
+    action: 'continue',
+    activity_id: projectActivity.id,
+    expected_revision: failedProject.revision,
+    message: '继续处理缺失边界',
+  }, ports);
+  expect(sent.at(-1)).toMatchObject({
+    sessionId: projectActivity.sessionId,
+    message: '继续处理缺失边界',
+    buddyActivity: { activityId: projectActivity.id, kind: 'project' },
+  });
+
+  await service.run({
+    sessionId: projectActivity.sessionId,
+    inputId: `buddy-activity:continue:${projectActivity.id}:${failedProject.revision}`,
+  }, {
+    action: 'report',
+    activity_id: projectActivity.id,
+    expected_revision: failedProject.revision + 1,
+    phase: 'verifying',
+    progress: 'Running tests',
+  }, ports);
+  const doneProject = mustRead(await service.run({
+    sessionId: projectActivity.sessionId,
+    inputId: `buddy-activity:continue:${projectActivity.id}:${failedProject.revision}`,
+  }, {
+    action: 'report',
+    activity_id: projectActivity.id,
+    expected_revision: failedProject.revision + 2,
+    phase: 'completed',
+    progress: 'Passed',
+    conclusion: 'Implemented cleanly',
+    evidence: 'Tests passed',
+  }, ports));
+  await service.run({ sessionId: 'lead', requestId: 'req-p2' }, {
+    action: 'publish',
+    activity_id: projectActivity.id,
+    expected_revision: doneProject.revision,
+    conclusion: 'Implemented cleanly',
+  }, ports);
+
+  await service.run({ sessionId: 'lead', requestId: 'req-p3' }, {
+    action: 'dispatch',
+    key: 'proj-follow',
+    kind: 'project',
+    title: 'Follow up',
+    message: '补充测试',
+    previous_activity_id: projectActivity.id,
+  }, ports);
+  expect(sent.at(-1)?.message).toBe('补充测试');
+  expect(sent.at(-1)?.message).not.toContain('[Buddy activity');
+  expect(sent.at(-1)?.buddyActivity).toEqual({ activityId: expect.any(String), kind: 'project' });
+
+  sqlite.prepare("INSERT INTO messages(id,session_id,client_id,role,content,agent_meta,created_at) VALUES ('dup-root','lead','dup-root','user','{}',?,1)")
+    .run(JSON.stringify({ buddyParallel: { surface: 'agent-duplex', rootId: 'dup-root', state: 'running' } }));
+  const dup = mustRead(await service.run({
+    sessionId: 'lead',
+    requestId: 'dup-root',
+    parallelReplyToClientId: 'dup-root',
+    duplex: { rootId: 'dup-root', inputIds: ['dup-root'], laneSessionId: 'lane-dup-root' },
+  }, {
+    action: 'dispatch',
+    key: 'dup-work',
+    title: 'Duplex task',
+    message: '活动内首条原话',
+    project_path: '/repo/cindy',
+  }, ports));
+  expect(dispatched[2]).toEqual({
+    message: '活动内首条原话',
+    replyMeta: { activityId: dup.id, kind: 'project', activityExecution: true },
+  });
+
+  await service.appendDuplexGoals({
+    id: dup.id,
+    parentSessionId: 'lead',
+    childSessionId: dup.sessionId,
+    rootId: 'dup-root',
+    inputIds: ['dup-sup-1'],
+  }, '追加原话补充', ports);
+  expect(duplexContinuations[0]).toEqual({
+    message: '追加原话补充',
+    buddyActivity: { activityId: dup.id, kind: 'project', activityExecution: true, resumeFromExisting: true },
+  });
+  expect(duplexContinuations[0]?.message).not.toContain('Continue from the existing execution record');
+  expect(duplexContinuations[0]?.message).not.toContain('[Buddy activity');
 });

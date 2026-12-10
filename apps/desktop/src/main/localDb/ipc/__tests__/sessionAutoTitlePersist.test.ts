@@ -276,9 +276,11 @@ describe('Agent Bot execution titles after dispatch acceptance', () => {
         .toEqual({ accepted_at: expect.any(Number) });
       return model.promise;
     });
-    const dispatch = vi.fn<Parameters<typeof service.run>[2]['dispatch']>(async (command, id, assignment, bind) => {
+    const dispatch = vi.fn<Parameters<typeof service.run>[2]['dispatch']>(async (command, id, assignment, bind, replyMeta) => {
       expect(h.generateTitle).not.toHaveBeenCalled();
-      expect(assignment).toContain('[Buddy activity ');
+      expect(assignment).toBe(taskBody);
+      expect(assignment).not.toContain('[Buddy activity ');
+      expect(replyMeta).toEqual({ activityId: id, kind: 'project', activityExecution: true });
       h.sqlite!.prepare(`INSERT INTO sessions (id, title, title_source, created_at, updated_at)
         VALUES (?, ?, 'default', 1, 1)`).run(id, command.title);
       executionId = id;

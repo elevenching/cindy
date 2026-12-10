@@ -12,6 +12,7 @@ import {
 } from '../account-preferences/accountPreferencesCore.js';
 import { HostSettingsError } from './operations.js';
 
+export const BUDDY_HANDOFF_RULES_FILE_NAME = 'buddy-handoff-rules.v1.json';
 export const BUDDY_HANDOFF_RULES_PREFERENCE_KEY = 'buddy.handoff-rules.v1';
 const MAX_PUSH_CONFLICT_ATTEMPTS = 4;
 
@@ -88,6 +89,10 @@ function parseStored(raw: string | null): StoredBuddyHandoffRules | null {
   } catch {
     return null;
   }
+}
+
+export function parseStoredBuddyHandoffRules(raw: string | null): string | null {
+  return parseStored(raw)?.rules ?? null;
 }
 
 function parseCloudValue(value: unknown): CloudBuddyHandoffRulesValue | null {

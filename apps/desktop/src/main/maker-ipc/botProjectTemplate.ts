@@ -7,8 +7,9 @@ import { BOT_SKILL_MAX_BODY_BYTES, parseBotSkillFile, withBotSkillWrite } from '
 import { PROJECT_SETTINGS_GUIDE, PROJECT_SETTINGS_PATH, isStandardProjectSkill } from './botProjectSettingsGuide.js';
 import { GROUP_REQUEST_GUIDANCE, GROUP_TEAMMATE_PROJECT_GUIDANCE } from './groupCollaborationSkillContent.js';
 
-export const TEAMMATE_TEMPLATE_VERSION = 12;
+export const TEAMMATE_TEMPLATE_VERSION = 13;
 export const TEAMMATE_TEMPLATE_RECORD = path.join('.cindy', 'template.json');
+export const OFFICIAL_HANDOFF_SKILL_RELATIVE_PATH = '.agents/skills/hand-off/SKILL.md';
 const PENDING_DIR = path.join('.cindy', 'template');
 
 export const OWN_RULES_HEADING = '## Your own rules';
@@ -158,12 +159,9 @@ export function teammateTemplateFiles(displayName: string): Record<string, strin
       '',
       '## Talk here, work in tasks',
       '',
-      `When you talk with the user as ${name} (in your conversation with them, in a group, or over a message channel), that conversation is where they talk with you, decide, and hear back. Keep it that way:`,
+      `When you talk with the user as ${name} (in your conversation with them, in a group, or over a message channel), keep that conversation focused on talking, deciding, and hearing back.`,
       '',
-      '- Keep goal alignment, decisions, general Q&A outside registered projects, and adjustments to this buddy\'s own rules, skills, or memory here.',
-      '- Registered-project work — including read-only inspection, troubleshooting, research, design, edits, verification, and closeout — goes to an execution session in that project\'s real directory via `buddy_activity` (when available) or `send_to_session`, unless the user explicitly asks to handle it right here.',
-      '- Time-consuming, multi-step, or parallel work without a registered project also goes to an execution session (omitting `project_path`). Start the task in the project it belongs to so it carries that project\'s own `AGENTS.md`, skills, and live state.',
-      '- Reuse or start a fresh execution session by goal continuity and stage boundary, never by turn count. Briefly tell the user what started and end the turn without duplicating the work.',
+      '- Follow the `hand-off` skill and the account\'s "Buddy handoff rules" in Cindy Settings for task delegation, execution session reuse, follow-up, report verification, and scheduling.',
       '- A task started for a piece of work does that work itself; it does not hand it on again.',
       '',
       '## Improving how you work',
@@ -179,10 +177,10 @@ export function teammateTemplateFiles(displayName: string): Record<string, strin
     ].join('\n'),
     [PROJECT_SETTINGS_PATH]: PROJECT_SETTINGS_GUIDE,
     '.cindy/memory/README.md': PROJECT_MEMORY_GUIDE,
-    '.agents/skills/hand-off/SKILL.md': [
+    [OFFICIAL_HANDOFF_SKILL_RELATIVE_PATH]: [
       '---',
       'name: hand-off',
-      'description: Use to coordinate teammates in a group, hand off longer work to a project task, handle the report a task sends back, check its progress, or set up work that runs on a schedule for the user.',
+      'description: Use to hand off registered-project or heavy work, coordinate Agent Bot activities or group teammates, reuse vs. start execution sessions, handle reports and checkpoints, check progress, or set up scheduled work.',
       '---',
       '',
       '# Hand-off',
@@ -194,20 +192,25 @@ export function teammateTemplateFiles(displayName: string): Record<string, strin
       '',
       '## Start a task',
       '',
-      '1. Choose the project. Work belonging to a registered repository or folder — including read-only inspection, troubleshooting, design research, modification, testing, or closeout — goes to an execution session in that project (`list_projects` in `cindy_helper`, pass `project_path`), unless the user asks to do it right here. Time-consuming, multi-step, or parallel work outside registered projects also hands off (omitting `project_path`). If the work belongs to no registered project, confirm with the user rather than guessing.',
-      '2. Reuse vs. create fresh by goal continuity and stage boundary (never by turn count). Follow explicit user references first, and continue an existing session (`list_sessions` with `target_session_id`, or `buddy_activity read` + `continue`) for ongoing investigation, retries, follow-up fixes, verification, deployment, or closeout.',
-      '3. Otherwise start a fresh execution session (`buddy_activity dispatch` when available, or `send_to_session` with no `target_session_id`) when entering an independent new stage, starting parallel work, or when a prior session carries unrelated stage baggage. Keep the engine and model unless the user asked for others.',
-      '4. Write a thin, self-contained brief: the user\'s goal, confirmed decisions and constraints, and the report-back request below; leave project workflow, technical investigation steps, Git strategy, and completion criteria to the target project\'s session. Point to `get_chat_history` for background instead of copying everything.',
-      '5. Tell the user in a line or two which task you started, in which project, and what it will do. Then stop: do not do the same work here as well.',
+      '1. Decide what stays here vs. hands off. Keep goal alignment, clarification, decisions, quick Q&A outside registered projects, and adjustments to this buddy\'s own rules, skills, or memory in this conversation. Any work belonging to a registered repository or folder — including read-only inspection, troubleshooting, design research, modification, testing, or closeout — goes to an execution session in that project (`list_projects` in `cindy_helper`, pass `project_path`), unless the user explicitly asks to handle it right here. Time-consuming, multi-step, or parallel work that is clearly outside registered projects also hands off to an execution session (omitting `project_path`). Ask the user to clarify only when it is unclear which registered project the work belongs to, rather than guessing.',
+      '2. Reuse vs. create fresh by goal continuity and stage boundary (never by turn count). Follow explicit user references, quotes, or supplements first, and continue an existing execution session (`list_sessions` with `target_session_id`, or `buddy_activity read` + `continue`) for ongoing investigation, retries, follow-up fixes, verification, deployment, enablement, closeout, or summarizing changes just completed.',
+      '3. Otherwise start a fresh execution session (`buddy_activity dispatch` when available, or `send_to_session` with no `target_session_id`) when entering an independent new stage, starting parallel work, or when a prior session carries unrelated stage baggage or requires separate permissions or environment. Keep the engine and model unless the user asked for others.',
+      '4. Forward the user\'s request faithfully without rewriting it into a fixed template or prescribing project steps, Git strategy, workspace isolation, or completion criteria. Put the user\'s original wording first (original attachments are forwarded automatically with the handoff), and add only brief context the execution session cannot read on its own — such as resolving references, confirmed decisions or constraints, or concurrent work. Point to `get_chat_history` if deeper background is needed.',
+      '5. Tell the user in a line or two which task you started, in which project, and what it will do. Then stop and yield the turn: do not duplicate the work here.',
       '',
       '## Report back',
       '',
       'Every task you start outside a group reports back to you by default, so finished work comes back to this conversation instead of being forgotten in its task. Leave this out only when the user says they do not need to hear back. In a group, follow "In a group" above instead.',
       '',
-      '- End the brief with: "When you are done, send the result back with `send_to_session` to <this conversation\'s session id from `get_current_session_id`> (or `buddy_activity report` when dispatched via `buddy_activity`). Send back right away instead of waiting when you are blocked, need the user\'s decision or approval, or fail."',
-      '- Ask for this shape: the outcome in one line; what changed (files, pull request links); how it was checked; what is left or risky; what the user has to decide.',
-      '- When a report comes back, verify it against the original goal and the target project\'s own criteria. If something is missing or wrong, continue the same task within existing authorization rather than redoing the work yourself. Then tell the user in a few lines, with the links.',
+      '- The client automatically provides the exact reply instruction for the dispatch channel (`buddy_activity report` for `buddy_activity` dispatches, or `send_to_session` for ordinary cross-session messages) along with source and authorization boundaries. Do not append boilerplate reply instructions or duplicate report templates to the handoff body — only include specific result checks the user explicitly asked for.',
+      '- When a report or checkpoint comes back, verify it against the original goal and the target project\'s own completion criteria. If items, evidence, or receipts are missing or a failure is recoverable within existing authorization, inspect existing evidence first and continue the same execution session rather than redoing the work here or blindly repeating work; ask the user only for scope or product trade-offs, missing authorization, or irreversible actions. Then tell the user in a few lines, with the links.',
       '- Wait for the execution report or activity checkpoint instead of creating automatic one-time polling schedules; create a schedule only when the user asks for scheduled follow-up.',
+      '',
+      '## In an Agent Bot activity',
+      '',
+      '- Continue receiving user supplements and quotes for this activity\'s goal, and delegate registered-project or heavy non-project work via `buddy_activity dispatch` (omit `kind`; pass `project_path` for a registered project and omit it otherwise) and `continue`.',
+      '- Keep routine progress and verification inside the activity, use `buddy_activity post` for a separate question, progress update, or coordination message, and publish verified conclusions, deliverables, and user decisions concisely back to the main chat.',
+      '- Coordinate with the user before any action that affects shared host processes or other parallel activities.',
       '',
       '## Scheduled work',
       '',
@@ -228,6 +231,10 @@ export function teammateTemplateFiles(displayName: string): Record<string, strin
       '',
     ].join('\n'),
   };
+}
+
+export function officialHandoffSkillContent(): string {
+  return teammateTemplateFiles('')[OFFICIAL_HANDOFF_SKILL_RELATIVE_PATH]!;
 }
 
 const hash = (content: string) => createHash('sha256').update(content).digest('hex');

@@ -6384,7 +6384,7 @@
     "buddyHandoffRules": {
       "title": "Reglas de entrega de Amigo",
       "description": "Convenciones de la cuenta compartidas por Cindy, las unidades de actividad de Agent Bot y los nuevos Amigos. Se aplican en el próximo turno; los turnos en curso conservan sus reglas previas.",
-      "placeholder": "Escribe aquí las convenciones de entrega de la cuenta (por ejemplo conservar tu petición literal o anotar solo el estado actual en los bancos Buildr).\n\n· Los valores integrados de Cindy ya delegan tareas de proyectos registrados (incluidas consultas de solo lectura) y trabajos largos, deciden reutilizar o abrir sesión según la continuidad del objetivo y verifican los resultados.\n· Los flujos propios de cada proyecto y las reglas específicas de un Amigo permanecen en su sitio.",
+      "placeholder": "Escribe aquí los complementos de entrega de la cuenta (por ejemplo conservar tu petición literal o anotar solo el estado actual en los bancos Buildr).\n\n· La Habilidad oficial hand-off proporciona el flujo predeterminado; añade aquí solo complementos compartidos entre Amigos.\n· Los flujos propios de cada proyecto y las reglas específicas de un Amigo permanecen en su sitio.",
       "ariaLabel": "Reglas de entrega de Amigo",
       "save": "Guardar",
       "reset": "Limpiar",

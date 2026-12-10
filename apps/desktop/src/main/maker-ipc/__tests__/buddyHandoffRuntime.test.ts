@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -21,6 +22,8 @@ vi.mock('../../localDb/client/current.js', () => ({
 }));
 
 import { agentBotActivityRouteKey } from '../../../shared/botDmThread.js';
+import { buildMakerUserMessage, type AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
+import { prepareSharedProjectSkillLinks } from '../../maker-host/shared-global-skills.js';
 import {
   BotCapabilityRefreshDeferredError,
   createBotCompactRuntimeRefreshCoordinator,
@@ -28,7 +31,19 @@ import {
   type BotCompactRuntimeSession,
 } from '../botCompactRuntimeRefresh.js';
 import { hydrateBotProfileRuntime } from '../botProfileRuntime.js';
-import { applyTeammateTemplate, teammateTemplateFiles } from '../botProjectTemplate.js';
+import {
+  OWN_RULES_HEADING,
+  TEAMMATE_TEMPLATE_RECORD,
+  TEAMMATE_TEMPLATE_VERSION,
+  applyTeammateTemplate,
+  officialHandoffSkillContent,
+  teammateTemplateFiles,
+} from '../botProjectTemplate.js';
+import { botSkillRootDir } from '../botSkillStore.js';
+import { collectBotOwnSkillMounts } from '../botSkillService.js';
+import { buildWireMessageSourceNote } from '../messageSourceNote.js';
+import { queuedTurnBatchSource } from '../queuedTurnBatch.js';
+import { sessionQueueOriginForDispatcher } from '../sessionControlService.js';
 import type { MakerSessionCreateOpts } from '../sessionRequest.js';
 
 function seedBot(input: {
@@ -49,14 +64,16 @@ function seedBot(input: {
   ];
 }
 
-describe('shared buddy handoff defaults and account rules across all entry points', () => {
+const sha = (text: string) => createHash('sha256').update(text).digest('hex');
+
+describe('converged buddy handoff skill and account rules across all entry points', () => {
   let tempDir = '';
   afterEach(async () => {
     if (tempDir) await fs.rm(tempDir, { recursive: true, force: true });
     tempDir = '';
   });
 
-  it('injects built-in defaults when account rules are empty across Cindy Bot, Agent Bot activity, and new buddy', async () => {
+  it('points all three entry points to the official hand-off skill without repeating default workflow prose', async () => {
     for (const target of [
       { botId: 'cindy-default', displayName: 'Cindy', role: 'canonical', routeKey: null },
       { botId: 'bot-work', displayName: '工作', role: 'thread', routeKey: agentBotActivityRouteKey('main-1', 'msg-1') },
@@ -65,11 +82,14 @@ describe('shared buddy handoff defaults and account rules across all entry point
       seedBot(target);
       const opts: MakerSessionCreateOpts = { id: `sess-${target.botId}`, agentKind: 'claude-code', workingDir: `/bots/${target.botId}/workspace`, model: 'm' };
       await hydrateBotProfileRuntime(opts, { readAccountHandoffRules: () => null }, { persistSnapshot: false });
-      expect(opts.botProfileContextPrompt).toContain('## Task handoff and execution policy');
-      expect(opts.botProfileContextPrompt).toContain('including read-only code/config checks');
-      expect(opts.botProfileContextPrompt).toContain('never by turn count');
+      expect(opts.botProfileContextPrompt).toContain('## Task handoff');
+      expect(opts.botProfileContextPrompt).toContain('official `hand-off` skill');
+      expect(opts.botProfileContextPrompt).not.toContain('## Task handoff and execution policy');
+      expect(opts.botProfileContextPrompt).not.toContain('including read-only code/config checks');
+      expect(opts.botProfileContextPrompt).not.toContain('never by turn count');
+      expect(opts.botProfileContextPrompt).not.toContain('Agent Bot activity unit coordination');
       expect(opts.botProfileContextPrompt).not.toContain('### Account handoff rules');
-      expect(opts.botProfileContextPrompt?.includes('Agent Bot activity unit coordination')).toBe(target.role === 'thread');
+      expect(opts.botProfileContextPrompt?.includes('including its Agent Bot activity section')).toBe(target.role === 'thread');
     }
   });
 
@@ -161,31 +181,243 @@ describe('shared buddy handoff defaults and account rules across all entry point
     const guestOpts: MakerSessionCreateOpts = { id: 'sess-guest', agentKind: 'codex', workingDir: '/tmp/chat', model: 'm' };
     await hydrateBotProfileRuntime(guestOpts, { readAccountHandoffRules: () => secretRule }, { persistSnapshot: false });
     expect(guestOpts.botProfileContextPrompt).not.toContain(secretRule);
-    expect(guestOpts.botProfileContextPrompt).not.toContain('Task handoff and execution policy');
+    expect(guestOpts.botProfileContextPrompt).not.toContain('## Task handoff');
 
     seedBot({ botId: 'bot-a', displayName: 'Cindy', role: 'delegation', routeKey: null });
     const execOpts: MakerSessionCreateOpts = { id: 'sess-exec', agentKind: 'codex', workingDir: '/repo/cindy', model: 'm' };
     await hydrateBotProfileRuntime(execOpts, { readAccountHandoffRules: () => secretRule }, { persistSnapshot: false });
     expect(execOpts.botProfileContextPrompt).not.toContain(secretRule);
-    expect(execOpts.botProfileContextPrompt).not.toContain('Task handoff and execution policy');
+    expect(execOpts.botProfileContextPrompt).not.toContain('## Task handoff');
 
     seedBot({ botId: 'bot-a', displayName: 'Cindy', role: 'collab', routeKey: null });
     const workerOpts: MakerSessionCreateOpts = { id: 'sess-worker', agentKind: 'codex', workingDir: '/bots/bot-a/workspace', model: 'm', orcaRole: 'worker' };
     await hydrateBotProfileRuntime(workerOpts, { readAccountHandoffRules: () => secretRule }, { persistSnapshot: false });
     expect(workerOpts.botProfileContextPrompt).not.toContain(secretRule);
-    expect(workerOpts.botProfileContextPrompt).not.toContain('Task handoff and execution policy');
+    expect(workerOpts.botProfileContextPrompt).not.toContain('## Task handoff');
   });
 
-  it('provisions newly created buddies with aligned v12 handoff template defaults', async () => {
-    tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'buddy-v12-'));
+  it('provisions newly created buddies with v13 deduplicated AGENTS.md pointer and complete official hand-off skill', async () => {
+    expect(TEAMMATE_TEMPLATE_VERSION).toBe(13);
+    tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'buddy-v13-'));
     await applyTeammateTemplate(tempDir, 'NewBuddy');
     const agents = await fs.readFile(path.join(tempDir, 'AGENTS.md'), 'utf8');
     const handoff = await fs.readFile(path.join(tempDir, '.agents/skills/hand-off/SKILL.md'), 'utf8');
-    expect(agents).toContain('including read-only inspection');
-    expect(agents).toContain('never by turn count');
+
+    expect(agents).toContain('Follow the `hand-off` skill and the account\'s "Buddy handoff rules" in Cindy Settings');
+    expect(agents).not.toContain('including read-only inspection');
+    expect(agents).not.toContain('never by turn count');
+
+    expect(handoff).toContain('Decide what stays here vs. hands off');
     expect(handoff).toContain('including read-only inspection');
     expect(handoff).toContain('never by turn count');
+    expect(handoff).toContain('Time-consuming, multi-step, or parallel work that is clearly outside registered projects also hands off');
+    expect(handoff).toContain('Put the user\'s original wording first (original attachments are forwarded automatically with the handoff)');
+    expect(handoff).toContain('The client automatically provides the exact reply instruction for the dispatch channel');
+    expect(handoff).toContain('## In an Agent Bot activity');
+    expect(handoff).not.toContain('When you are done, send the result back with');
+    expect(handoff).not.toContain('Ask for this shape:');
+    expect(handoff).not.toContain('If the work belongs to no registered project, confirm with the user rather than guessing');
     expect(handoff).not.toContain('create a one-time schedule that reads the task\'s `get_task_digest` later');
     expect(teammateTemplateFiles('NewBuddy')['.agents/skills/hand-off/SKILL.md']).toBe(handoff);
+    expect(officialHandoffSkillContent()).toBe(handoff);
+
+    const linked = await prepareSharedProjectSkillLinks({ workingDir: tempDir });
+    expect(linked.warnings).toEqual([]);
+    expect(await fs.readFile(path.join(tempDir, '.claude/skills/hand-off/SKILL.md'), 'utf8')).toBe(handoff);
+  });
+
+  it('assembles verbatim text, forwarded attachments, and a single channel reply instruction for buddy_activity vs send_to_session', () => {
+    const body = '那就按这个方案改吧，消息原样转发，再带上附件。\n\n必要背景：原会话 675ae745；不要重启共享 Cindy Dev。';
+    const imageUrl = `cindy-media://blobs/${'e'.repeat(64)}.png`;
+    const attachedFiles: NonNullable<AgentInputQueuedMessage['files']> = [
+      {
+        id: 'img-1',
+        name: 'right-tab.png',
+        originalName: 'right-tab.png',
+        path: '',
+        pathOrigin: 'desktop-host',
+        url: imageUrl,
+        ext: '.png',
+        size: 1200,
+        category: 'image',
+        mimeType: 'image/png',
+      },
+      {
+        id: 'file-1',
+        name: 'notes.md',
+        path: '/tmp/notes.md',
+        ext: '.md',
+        size: 64,
+        category: 'text',
+        mimeType: 'text/plain',
+      },
+    ];
+    const requestReceipt = {
+      kind: 'agent-request' as const,
+      request: {
+        sessionId: '4520b633-4ea0-4880-86e6-80e761e20486',
+        clientId: 'user-msg-1',
+        plainBody: true as const,
+        delegatedText: body,
+      },
+    };
+    const buildItem = (isBuddyActivity: boolean): AgentInputQueuedMessage => ({
+      clientId: isBuddyActivity ? 'buddy-activity:dispatch:act-1' : 'normal-1',
+      text: body,
+      persistedContent: JSON.stringify({
+        text: body,
+        images: [{ url: imageUrl, mimeType: 'image/png', originalName: 'right-tab.png' }],
+        files: [{ name: 'notes.md', path: '/tmp/notes.md' }],
+      }),
+      files: attachedFiles,
+      autoReviewUserText: requestReceipt,
+      origin: sessionQueueOriginForDispatcher({
+        dispatcherSessionId: '4520b633-4ea0-4880-86e6-80e761e20486',
+        dispatcherBot: { id: 'cindy-default', name: 'Cindy' },
+        dispatcherMessageClientId: 'user-msg-1',
+        message: body,
+        ...(isBuddyActivity ? { buddyActivity: { activityId: 'act-1', kind: 'project' } } : {}),
+      }),
+      model: 'm',
+      effort: '',
+      permissionMode: 'bypassPermissions',
+      workingDir: '/repo/cindy',
+      chatMessage: {
+        clientId: 'm1',
+        role: 'user',
+        content: body,
+        images: [{ url: imageUrl, mimeType: 'image/png', originalName: 'right-tab.png' }],
+        files: [{ name: 'notes.md', path: '/tmp/notes.md' }],
+      },
+      createOpts: { agentKind: 'codex', model: 'm', workingDir: '/repo/cindy' },
+    });
+
+    const activityItem = buildItem(true);
+    expect(activityItem.persistedContent).not.toContain('[Buddy activity');
+    expect(activityItem.persistedContent).not.toContain('send_to_session');
+    expect(queuedTurnBatchSource(activityItem)).toBeNull();
+
+    const wire = buildMakerUserMessage(activityItem) as { type: 'user'; content: Array<Record<string, unknown>> };
+    expect(wire.content).toEqual([
+      { type: 'text', text: body },
+      { type: 'image', path: imageUrl, mimeType: 'image/png', pathOrigin: 'desktop-host' },
+      { type: 'file', path: '/tmp/notes.md', mimeType: 'text/plain' },
+    ]);
+
+    const activityNote = buildWireMessageSourceNote(
+      { origin: activityItem.origin, autoReviewUserText: activityItem.autoReviewUserText },
+      { visibleText: body, sendToSession: { agentKind: 'codex', supportsRemote: true } },
+    )!;
+    expect(activityNote).toContain('由伙伴「Cindy」(bot_id: cindy-default)');
+    expect(activityNote).toContain('宿主已核实这条消息代表用户对本任务的请求');
+    expect(activityNote).toContain('name="buddy_activity"');
+    expect(activityNote).not.toContain('send_to_session');
+
+    const directItem = buildItem(false);
+    const directNote = buildWireMessageSourceNote(
+      { origin: directItem.origin, autoReviewUserText: directItem.autoReviewUserText },
+      { visibleText: body, sendToSession: { agentKind: 'codex', supportsRemote: true } },
+    )!;
+    expect(directNote).toContain('由伙伴「Cindy」(bot_id: cindy-default)');
+    expect(directNote).toContain('宿主已核实这条消息代表用户对本任务的请求');
+    expect(directNote).toContain('name="send_to_session"');
+    expect(directNote).not.toContain('buddy_activity');
+    expect(directNote).not.toContain('[Buddy activity');
+  });
+
+  it('upgrades unmodified v12 AGENTS.md cleanly and preserves edited AGENTS.md plus buddy own rules on v13 upgrade', async () => {
+    tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'buddy-v12-upgrade-'));
+    const unmodifiedDir = path.join(tempDir, 'unmodified');
+    const customizedDir = path.join(tempDir, 'customized');
+    const oldAgents = '# Cindy · project rules\n\n## Talk here, work in tasks\n\nOld duplicated rules.\n';
+    const oldSkill = '---\nname: hand-off\ndescription: Old\n---\n\n# Hand-off\n\nOld standard.\n\n## Your own rules\n\nKeep per-buddy note.\n';
+    const oldStandard = '---\nname: hand-off\ndescription: Old\n---\n\n# Hand-off\n\nOld standard.\n';
+
+    for (const dir of [unmodifiedDir, customizedDir]) {
+      await fs.mkdir(path.join(dir, '.agents/skills/hand-off'), { recursive: true });
+      await fs.mkdir(path.join(dir, '.cindy'), { recursive: true });
+      await fs.writeFile(path.join(dir, '.agents/skills/hand-off/SKILL.md'), oldSkill);
+      await fs.writeFile(path.join(dir, TEAMMATE_TEMPLATE_RECORD), JSON.stringify({
+        version: 12,
+        files: {
+          'AGENTS.md': sha(oldAgents),
+          '.agents/skills/hand-off/SKILL.md': sha(oldStandard),
+        },
+      }));
+    }
+    await fs.writeFile(path.join(unmodifiedDir, 'AGENTS.md'), oldAgents);
+    await fs.writeFile(path.join(customizedDir, 'AGENTS.md'), `${oldAgents}\nCustom user section.\n`);
+
+    const readPrev = async (relative: string, expectedSha?: string) => (
+      relative === '.agents/skills/hand-off/SKILL.md' && expectedSha === sha(oldStandard) ? oldStandard : null
+    );
+    await applyTeammateTemplate(unmodifiedDir, 'Cindy', undefined, undefined, readPrev);
+    await applyTeammateTemplate(customizedDir, '工作', undefined, undefined, readPrev);
+
+    const upgradedAgents = await fs.readFile(path.join(unmodifiedDir, 'AGENTS.md'), 'utf8');
+    expect(upgradedAgents).toContain('Follow the `hand-off` skill');
+    expect(upgradedAgents).not.toContain('Old duplicated rules.');
+    expect(JSON.parse(await fs.readFile(path.join(unmodifiedDir, TEAMMATE_TEMPLATE_RECORD), 'utf8')).pending).toBeUndefined();
+
+    const customAgents = await fs.readFile(path.join(customizedDir, 'AGENTS.md'), 'utf8');
+    expect(customAgents).toContain('Custom user section.');
+    expect(await fs.readFile(path.join(customizedDir, '.cindy/template/AGENTS.md'), 'utf8')).toContain('Follow the `hand-off` skill');
+    expect(JSON.parse(await fs.readFile(path.join(customizedDir, TEAMMATE_TEMPLATE_RECORD), 'utf8')).pending).toEqual(['AGENTS.md']);
+
+    const upgradedSkill = await fs.readFile(path.join(customizedDir, '.agents/skills/hand-off/SKILL.md'), 'utf8');
+    expect(upgradedSkill).toContain('## In an Agent Bot activity');
+    expect(upgradedSkill).toContain(OWN_RULES_HEADING);
+    expect(upgradedSkill).toContain('Keep per-buddy note.');
+  });
+
+  it('mounts official hand-off fallback only when missing and not disabled, without duplicating workspace skills', async () => {
+    tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'buddy-handoff-mount-'));
+
+    const botWithWorkspace = 'bot-workspace';
+    const ws = path.join(botSkillRootDir(tempDir, botWithWorkspace), 'workspace');
+    await applyTeammateTemplate(ws, 'Cindy');
+    const wsMounts = await collectBotOwnSkillMounts(botWithWorkspace, {
+      userDataDir: tempDir,
+      readProjectMode: async () => true,
+    });
+    expect(wsMounts.officialHandoff).toBeUndefined();
+
+    const botClassic = 'bot-classic';
+    const classicMounts = await collectBotOwnSkillMounts(botClassic, {
+      userDataDir: tempDir,
+      readProjectMode: async () => false,
+    });
+    expect(classicMounts.officialHandoff).toBeDefined();
+    expect(await fs.readFile(classicMounts.officialHandoff!.skill.filePath, 'utf8')).toBe(officialHandoffSkillContent());
+
+    for (const target of [
+      { botId: botClassic, displayName: 'Classic', role: 'canonical', routeKey: null, projectMode: false },
+      { botId: botClassic, displayName: '工作', role: 'thread', routeKey: agentBotActivityRouteKey('m1', 'c1'), projectMode: true },
+    ]) {
+      seedBot(target);
+      const opts: MakerSessionCreateOpts = { id: `sess-mount-${target.role}`, agentKind: 'codex', workingDir: ws, model: 'm' };
+      await hydrateBotProfileRuntime(opts, {
+        listOwnSkills: async () => classicMounts,
+      }, { persistSnapshot: false });
+      expect(opts.botRuntimeProfile?.skillPolicy.ownSkills?.some((item) => item.name === 'hand-off')).toBe(true);
+      expect(opts.botRuntimeProfile?.skillPolicy.ownSkillPluginRoots).toContain(classicMounts.officialHandoff!.pluginRoot);
+    }
+
+    seedBot({ botId: botClassic, displayName: 'Guest', role: 'group', routeKey: 'group:g1:access:chat:1', projectMode: false });
+    const guestOpts: MakerSessionCreateOpts = { id: 'sess-guest-mount', agentKind: 'codex', workingDir: '/tmp/chat', model: 'm' };
+    await hydrateBotProfileRuntime(guestOpts, { listOwnSkills: async () => classicMounts }, { persistSnapshot: false });
+    expect(guestOpts.botRuntimeProfile?.skillPolicy.ownSkills ?? []).toEqual([]);
+
+    const botDisabled = 'bot-disabled';
+    await fs.mkdir(path.join(botSkillRootDir(tempDir, botDisabled), 'disabled-skills', 'hand-off'), { recursive: true });
+    await fs.writeFile(
+      path.join(botSkillRootDir(tempDir, botDisabled), 'disabled-skills', 'hand-off', 'SKILL.md'),
+      officialHandoffSkillContent(),
+    );
+    const disabledMounts = await collectBotOwnSkillMounts(botDisabled, {
+      userDataDir: tempDir,
+      readProjectMode: async () => true,
+    });
+    expect(disabledMounts.officialHandoff).toBeUndefined();
   });
 });

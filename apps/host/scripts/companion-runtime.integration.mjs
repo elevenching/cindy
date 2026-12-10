@@ -286,7 +286,9 @@ export async function exerciseHostCompanion(t, ready, harness = 'pi') {
   let assembly, orca;
   const readSession = createHostSessionReader(botId => assembly?.runtime()?.canRun(botId) === true);
   const companionStart = createHostCompanionStart({
-    getMaker: () => maker, getUserName: () => 'Fixture', memoryIndex: async () => '',
+    getMaker: () => maker, getUserName: () => 'Fixture',
+    readAccountHandoffRules: () => 'Host fixture handoff convention.',
+    memoryIndex: async () => '',
     providers: () => [], managedSkills: async () => [], builtinNames: () => new Set(), customServers: async () => [],
     authority: botId => assembly?.runtime()?.canRun(botId) === true,
     reconcile: (id, check) => assembly.local().reconcile(id, check),
@@ -629,6 +631,9 @@ export async function exerciseHostCompanion(t, ready, harness = 'pi') {
   assert.equal((await readSession(canonical)).agentKind, 'pi');
   const live = maker.getSession(canonical);
   assert.match(live.options.botProfilePrompt, /Fixture companion identity/);
+  assert.match(live.options.botProfileContextPrompt, /## Task handoff/);
+  assert.match(live.options.botProfileContextPrompt, /official `hand-off` skill/);
+  assert.match(live.options.botProfileContextPrompt, /Host fixture handoff convention\./);
   const finishTurn = () => live.emit({ type: 'done', data: {},
     sessionInstanceId: live.instanceId, sessionTurnGeneration: live.generation });
 

@@ -172,6 +172,26 @@ export interface MessageSourcePluginReply {
   relay?: MessageSourcePluginRelay;
 }
 
+export interface MessageSourceBuddyActivityReply {
+  activityId: string;
+  kind: 'query' | 'project';
+  activityExecution?: true;
+  resumeFromExisting?: true;
+}
+
+export function readMessageSourceBuddyActivity(origin: unknown): MessageSourceBuddyActivityReply | undefined {
+  const raw = asRecord(asRecord(origin)?.buddyActivity);
+  const rawId = typeof raw?.activityId === 'string' ? raw.activityId : undefined;
+  const activityId = rawId && sanitizeSourceMessageClientId(rawId)?.replace(/[[\]()「」]+/g, '').slice(0, 128);
+  if (!raw || !activityId || (raw.kind !== 'query' && raw.kind !== 'project')) return undefined;
+  return {
+    activityId,
+    kind: raw.kind,
+    ...(raw.activityExecution === true ? { activityExecution: true as const } : {}),
+    ...(raw.resumeFromExisting === true ? { resumeFromExisting: true as const } : {}),
+  };
+}
+
 export function readMessageSourcePluginReply(origin: unknown): MessageSourcePluginReply | undefined {
   const raw = asRecord(asRecord(origin)?.pluginReply);
   const pluginId = raw && readString(raw, 'pluginId');
@@ -194,6 +214,7 @@ export type MessageSourceSender =
       groupThread?: MessageSourceGroupThread;
       groupRequest?: MessageSourceGroupRequest;
       pluginReply?: MessageSourcePluginReply;
+      buddyActivity?: MessageSourceBuddyActivityReply;
       replyUnavailable?: true;
     }
   | { kind: 'plugin'; pluginId: string; name?: string; relay?: MessageSourcePluginRelay }
@@ -403,12 +424,14 @@ export function messageSourceSenderFromMeta(meta: unknown): MessageSourceSender 
     const groupThread = readMessageSourceGroupThread(origin);
     const groupRequest = readMessageSourceGroupRequest(origin);
     const pluginReply = readMessageSourcePluginReply(origin);
+    const buddyActivity = readMessageSourceBuddyActivity(origin);
     return {
       kind: 'session',
       ...(group ? { group } : {}),
       ...(groupThread ? { groupThread } : {}),
       ...(groupRequest ? { groupRequest } : {}),
       ...(pluginReply ? { pluginReply } : {}),
+      ...(buddyActivity ? { buddyActivity } : {}),
       ...(sessionId ? { sessionId } : {}),
       ...(title ? { title } : {}),
       ...(botId ? { botId, ...(botName ? { botName } : {}) } : {}),
@@ -559,12 +582,35 @@ function describePluginReply(reply: MessageSourcePluginReply): string {
   return `这个任务是你回答${request}时开的；这一轮最后的回答会由该插件发回那里${audience}。不需要让那边知道时，整条回答只写 ${PLUGIN_REPLY_NO_REPLY}。`;
 }
 
+function buildBuddyActivityReplyHint(
+  activity: MessageSourceBuddyActivityReply,
+  hint: MessageSourceSendToSessionHint | undefined,
+): string {
+  const idLiteral = JSON.stringify(activity.activityId);
+  const lead = hint?.agentKind === 'pi'
+    ? `[Buddy activity ${activity.activityId}] 本任务经 buddy_activity 派发，回报进展与结果请调用 cindy_mcp_call_tool，server="cindy_helper"，tool="call_tool"，args={"name":"buddy_activity","args":{"action":"read"|"report","activity_id":${idLiteral},...}}。`
+    : `[Buddy activity ${activity.activityId}] 本任务经 buddy_activity 派发，回报进展与结果请调用 cindy_helper 的 call_tool，name="buddy_activity"，action="read"/"report"，activity_id=${idLiteral}。`;
+  const boundary = '常规进展与验证留在本活动，不要另行向来源对话发送原始报告；已有授权内可恢复的失败直接在本会话返修；需要伙伴决定下一步技术方案时带具体证据 report failed 等待；仅确需用户本人拍板或授权时使用原生提问或审批。';
+  const mode = activity.activityExecution === true
+    ? '涉及改动时先 report verifying 再运行检查，并在 completed 附通过证据；调研或查询类完成后直接 report completed 附结论与依据。遵循当前用户授权与项目规则，后续跟进留在同一执行会话。'
+    : activity.kind === 'project'
+    ? '运行验证前先 report verifying；验证通过后 report completed，附结论与具体证据供伙伴核验。'
+    : '完成后直接 report completed 附结论（核查已登记项目时附具体证据）。本查询无需 verifying 阶段，不得新建或更新 Buildr 工作台任务。';
+  const resume = activity.resumeFromExisting === true
+    ? '继续沿用既有执行记录；动手前先核实此前改动或外部动作的实际结果，不要重复结果不明的写入或外部操作。'
+    : '';
+  return [lead, boundary, mode, resume].filter(Boolean).join('');
+}
+
 export function buildMessageSourceReplyHint(
   sender: MessageSourceSender | undefined,
   hint: MessageSourceSendToSessionHint | undefined,
 ): string | null {
-  if (!sender || sender.kind !== 'session' || !sender.sessionId || !hint
-    || sender.groupThread || sender.groupRequest) return null;
+  if (!sender || sender.kind !== 'session' || sender.groupThread || sender.groupRequest) return null;
+  if (sender.buddyActivity) {
+    return buildBuddyActivityReplyHint(sender.buddyActivity, hint);
+  }
+  if (!sender.sessionId || !hint) return null;
   const remote = isCrossDeviceSourceSessionId(sender.sessionId);
   if (remote && sender.replyUnavailable) {
     return '发来这条消息的电脑没有允许其他电脑控制它，回复发不过去；把结果留在当前任务里，对方会来读取。';
