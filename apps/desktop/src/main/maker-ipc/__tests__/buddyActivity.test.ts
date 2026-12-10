@@ -230,8 +230,13 @@ it('publishes a new owner turn once after the original activity is delivered', a
   const input = { childId: row.sessionId, targetId: 'lead', requestId: 'new-owner-request', text: 'Updated answer',
     currentOwnerRequest: () => true };
   expect(await publishBuddyFollowUpReceipt(input, f.ports)).toBe(false);
-  mustRead(await f.run(row.sessionId, { action: 'report', phase: 'completed', progress: 'Done', conclusion: 'Original answer',
+  const reviewing = mustRead(await f.run(row.sessionId, { action: 'report', phase: 'completed', progress: 'Done', conclusion: 'Original answer',
     activity_id: row.id, expected_revision: row.revision }));
+  expect(reviewing.phase).toBe('reviewing');
+  const checkpoint = checkpointFor(f, row.id, reviewing.revision);
+  expect(mustRead(await f.run('lead', { action: 'publish', activity_id: row.id, expected_revision: reviewing.revision,
+    conclusion: 'Original answer' }, undefined, checkpoint.coordination)).phase).toBe('completed');
+  const inputCount = f.input.size;
   const ports = { ...f.ports, publish: async (sessionId: string, clientId: string, message: string, verify?: () => boolean | Promise<boolean>) => {
     expect(await verify?.()).toBe(true);
     if (!f.chat.has(clientId)) f.chat.set(clientId, { sessionId, message });
@@ -244,7 +249,7 @@ it('publishes a new owner turn once after the original activity is delivered', a
     { sessionId: 'lead', message: 'Original answer' }, { sessionId: 'lead', message: 'Updated answer' },
   ]);
   expect(mustRead(await f.run(row.sessionId, { action: 'read' })).phase).toBe('completed');
-  expect(f.input.size).toBe(0);
+  expect(f.input.size).toBe(inputCount);
 });
 
 it('compares exact revisions, keeps A and B distinct and only delivers their authorized results', async () => {
@@ -266,15 +271,22 @@ it('compares exact revisions, keeps A and B distinct and only delivers their aut
 
   const answer = { action: 'report', activity_id: B.id, expected_revision: B.revision, phase: 'completed',
     progress: 'Answered', conclusion: 'B answer' } as const;
-  expect(mustRead(await f.run(B.sessionId, answer)).phase).toBe('completed');
-  expect(mustRead(await f.run(B.sessionId, answer)).phase).toBe('completed');
+  const reviewB = mustRead(await f.run(B.sessionId, answer));
+  expect(reviewB.phase).toBe('reviewing');
+  expect(mustRead(await f.run(B.sessionId, answer)).phase).toBe('reviewing');
+  expect(f.chat.size).toBe(0);
+  const checkpointB = checkpointFor(f, B.id, reviewB.revision);
+  expect(checkpointB.sessionId).toBe('lead');
+  const publishB = { action: 'publish', activity_id: B.id, expected_revision: reviewB.revision, conclusion: 'B answer' } as const;
+  expect(mustRead(await f.run('lead', publishB, undefined, checkpointB.coordination)).phase).toBe('completed');
+  expect(mustRead(await f.run('lead', publishB, undefined, checkpointB.coordination)).phase).toBe('completed');
   expect([...f.chat.values()]).toEqual([{ sessionId: 'lead', message: 'B answer' }]);
   expect(await f.run(A.sessionId, { ...first, progress: 'Old check' })).toMatchObject({ errorCode: 'STALE_ACTIVITY' });
 
   const failed = mustRead(await f.run(A.sessionId, { ...first, expected_revision: verifying.revision, phase: 'failed',
     progress: 'Check exited 1', evidence: 'Observed actual failing check' }));
   expect(failed.phase).toBe('failed');
-  const [failureCheckpoint] = f.input.values();
+  const failureCheckpoint = checkpointFor(f, A.id, failed.revision);
   expect(failureCheckpoint.sessionId).toBe('lead');
   const continuation = { action: 'continue', activity_id: A.id, expected_revision: failed.revision, message: 'Fix and rerun' } as const;
   expect(await f.run('other', continuation, 'own-request')).toMatchObject({ errorCode: 'PERMISSION_DENIED' });
@@ -377,10 +389,15 @@ it('links a follow-up decision to its execution device after the outcome was del
   const activity = mustRead(await f.run('lead', {
     action: 'dispatch', key: 'needs-input', kind: 'query', title: 'Test question', message: 'Ask',
   }, 'owner-input'));
-  expect(mustRead(await f.run(activity.sessionId, {
+  const review = mustRead(await f.run(activity.sessionId, {
     action: 'report', activity_id: activity.id, expected_revision: activity.revision,
     phase: 'completed', progress: 'Delivered', conclusion: 'PR follow-up is enabled',
-  })).phase).toBe('completed');
+  }));
+  expect(review.phase).toBe('reviewing');
+  const checkpoint = checkpointFor(f, activity.id, review.revision);
+  expect(mustRead(await f.run('lead', {
+    action: 'publish', activity_id: activity.id, expected_revision: review.revision, conclusion: 'PR follow-up is enabled',
+  }, undefined, checkpoint.coordination)).phase).toBe('completed');
   expect(f.closeouts).toEqual([activity.sessionId]);
 
   await noteBuddyActivityInteraction(f.ports, {
@@ -632,13 +649,17 @@ function readReplies() {
 it('reconciles a result appended before the durable delivery receipt was lost', async () => {
   const f = fixture();
   const a = mustRead(await f.run('lead', { action: 'dispatch', key: 'publication', kind: 'query', title: 'Question', message: 'Find the answer' }, 'input-A'));
+  const review = mustRead(await f.run(a.sessionId, { action: 'report', activity_id: a.id, expected_revision: a.revision,
+    phase: 'completed', progress: 'Answer found', conclusion: 'The answer' }));
+  expect(review.phase).toBe('reviewing');
+  const checkpoint = checkpointFor(f, a.id, review.revision);
   const publish = f.ports.publish;
   f.ports.publish = async (...args) => {
     await publish(...args);
     throw new Error('Database disconnected before result receipt');
   };
-  await expect(f.run(a.sessionId, { action: 'report', activity_id: a.id, expected_revision: a.revision,
-    phase: 'completed', progress: 'Answer found', conclusion: 'The answer' })).rejects.toThrow('before result receipt');
+  await expect(f.run('lead', { action: 'publish', activity_id: a.id, expected_revision: review.revision,
+    conclusion: 'The answer' }, undefined, checkpoint.coordination)).rejects.toThrow('before result receipt');
   expect(mustRead(await f.run('lead', { action: 'read', activity_id: a.id })).phase).toBe('reviewing');
   f.ports.publish = async (sessionId, clientId, message, stillNeeded) => {
     expect(await stillNeeded?.()).toBe(true);
@@ -1232,11 +1253,22 @@ it('reuses one activity execution for registered research and changes while pres
     project_path: '/repo/cindy', working_dir: '/repo/cindy/docs',
   }, ports));
   expect(directQuery).toMatchObject({ kind: 'query', projectPath: '/repo/cindy', projectName: 'cindy' });
-  expect(await f.service.run({ sessionId: directQuery.sessionId }, {
+  const directReview = mustRead(await f.service.run({ sessionId: directQuery.sessionId }, {
     action: 'report', activity_id: directQuery.id, expected_revision: directQuery.revision,
     phase: 'completed', progress: 'Read README', conclusion: 'Direct query answer',
-  }, ports)).toMatchObject({ ok: true, activity: { phase: 'completed' } });
-  expect(f.chat.get(`buddy-activity:result:${directQuery.id}`)).toEqual({ sessionId: 'lead', message: 'Direct query answer' });
+  }, ports));
+  expect(directReview.phase).toBe('reviewing');
+  expect(f.chat.has(`buddy-activity:result:${directQuery.id}`)).toBe(false);
+  const directCheckpoint = checkpointFor(f, directQuery.id, directReview.revision);
+  expect(directCheckpoint.message).toContain('Read its conclusion and any evidence with buddy_activity read');
+  expect(directCheckpoint.message).not.toContain('Buildr');
+  expect(mustRead(await f.service.run({ sessionId: 'lead', coordination: directCheckpoint.coordination }, {
+    action: 'publish', activity_id: directQuery.id, expected_revision: directReview.revision,
+    conclusion: 'Published direct query answer',
+  }, ports)).phase).toBe('completed');
+  expect(f.chat.get(`buddy-activity:result:${directQuery.id}`)).toEqual({
+    sessionId: 'lead', message: 'Published direct query answer',
+  });
 
   const duplexQuery = mustRead(await f.service.run({
     sessionId: 'lead', requestId: 'Q1', parallelReplyToClientId: 'Q1', duplex: { rootId: 'Q1', inputIds: ['Q1'] },
@@ -1852,7 +1884,7 @@ it('keeps visible buddy_activity messages clean and emits structured channel rep
     replyMeta: { activityId: queryActivity.id, kind: 'query' },
   });
 
-  const completedQuery = mustRead(await service.run({
+  const reviewingQuery = mustRead(await service.run({
     sessionId: queryActivity.sessionId,
     inputId: `buddy-activity:dispatch:${queryActivity.id}`,
   }, {
@@ -1863,7 +1895,17 @@ it('keeps visible buddy_activity messages clean and emits structured channel rep
     progress: 'Done',
     conclusion: 'Verified',
   }, ports));
-  expect(completedQuery.phase).toBe('completed');
+  expect(reviewingQuery.phase).toBe('reviewing');
+  await service.run({ sessionId: 'lead', requestId: 'req-q1' }, {
+    action: 'publish',
+    activity_id: queryActivity.id,
+    expected_revision: reviewingQuery.revision,
+    conclusion: 'Verified',
+  }, ports);
+  expect(mustRead(await service.run({ sessionId: 'lead', requestId: 'req-q1' }, {
+    action: 'read',
+    activity_id: queryActivity.id,
+  }, ports)).phase).toBe('completed');
 
   const projectBody = '按方案改并交付';
   const projectActivity = mustRead(await service.run({ sessionId: 'lead', requestId: 'req-p1' }, {
@@ -1975,4 +2017,136 @@ it('keeps visible buddy_activity messages clean and emits structured channel rep
   });
   expect(duplexContinuations[0]?.message).not.toContain('Continue from the existing execution record');
   expect(duplexContinuations[0]?.message).not.toContain('[Buddy activity');
+});
+
+it('routes ordinary buddy queries through checkpoint review, supports continue and current_reply, and matches Agent Bot flow without bypassing the partner', async () => {
+  const f = fixture();
+  const query = mustRead(await f.run('lead', {
+    action: 'dispatch', kind: 'query', key: 'query-review', title: 'Inspect timeout', message: 'Check automatic resume',
+    project_path: '/repo/cindy',
+  }, 'req-query'));
+
+  const longRawConclusion = 'A'.repeat(2400) + ' raw internal analysis';
+  const reviewing = mustRead(await f.run(query.sessionId, {
+    action: 'report', activity_id: query.id, expected_revision: query.revision,
+    phase: 'completed', progress: 'Read source', conclusion: longRawConclusion,
+  }));
+  expect(reviewing.phase).toBe('reviewing');
+  expect(f.chat.size).toBe(0);
+  expect(f.closeouts).toEqual([]);
+
+  const readBack = await f.run('lead', { action: 'read', activity_id: query.id }, 'req-query');
+  expect(readBack).toMatchObject({ ok: true, activity: { phase: 'reviewing', conclusion: longRawConclusion } });
+
+  const checkpoint = checkpointFor(f, query.id, reviewing.revision);
+  expect(checkpoint.sessionId).toBe('lead');
+  expect(checkpoint.message).toContain('Read its conclusion and any evidence with buddy_activity read');
+  expect(checkpoint.message).not.toContain('Buildr');
+  await expect(canUseCanonicalBuddyCheckpoint(db, 'lead', checkpoint.clientId, checkpoint.coordination,
+    { action: 'read', activity_id: query.id })).resolves.toBe(true);
+  await expect(canUseCanonicalBuddyCheckpoint(db, 'lead', checkpoint.clientId, checkpoint.coordination,
+    { action: 'continue', activity_id: query.id, expected_revision: reviewing.revision, message: 'Check missing detail' })).resolves.toBe(true);
+  await expect(canUseCanonicalBuddyCheckpoint(db, 'lead', checkpoint.clientId, checkpoint.coordination,
+    { action: 'publish', activity_id: query.id, expected_revision: reviewing.revision, conclusion: 'Short summary' })).resolves.toBe(true);
+
+  const retrying = mustRead(await f.run('lead', {
+    action: 'continue', activity_id: query.id, expected_revision: reviewing.revision, message: 'Check one more file',
+  }, undefined, checkpoint.coordination));
+  expect(retrying.phase).toBe('retrying');
+
+  const secondReview = mustRead(await f.run(query.sessionId, {
+    action: 'report', activity_id: query.id, expected_revision: retrying.revision,
+    phase: 'completed', progress: 'Checked extra file', conclusion: 'Detailed findings with evidence', evidence: 'file.ts#L10',
+  }));
+  expect(secondReview.phase).toBe('reviewing');
+  expect(f.chat.size).toBe(0);
+
+  const original = { requestId: 'follow-up', activeInputId: 'follow-up', sessionInstanceId: 'inst', generation: 1 };
+  const ports = settlementPorts(f);
+  putMessage('follow-up', 'user', 'Any update on timeout?', 1);
+  putMessage('reply', 'assistant', 'Checked the findings:', 2, { replyToClientId: 'follow-up' });
+  const staged = await f.service.run({ sessionId: 'lead', requestId: 'follow-up', currentReply: original }, {
+    action: 'publish', activity_id: query.id, expected_revision: secondReview.revision,
+    conclusion: 'Automatic resume needs backup model enabled.', delivery: 'current_reply',
+  }, ports);
+  expect(staged).toMatchObject({ ok: true, activity: { phase: 'reviewing', publicationReceipt: { state: 'pending_reply' } } });
+  const settle = f.service.takeCurrentReply({ sessionId: 'lead', outputId: 'reply', ...original })!;
+  await expect(settle(ports)).resolves.toBe(true);
+  expect(readReplies().at(-1)).toMatchObject({ content: 'Checked the findings:\n\nAutomatic resume needs backup model enabled.' });
+  expect(f.closeouts).toEqual([query.sessionId]);
+  expect(f.chat.size).toBe(0);
+
+  const duplexQuery = mustRead(await f.service.run({
+    sessionId: 'lead', requestId: 'D1', parallelReplyToClientId: 'D1', duplex: { rootId: 'D1', inputIds: ['D1'] },
+  }, {
+    action: 'dispatch', key: 'duplex-q', title: 'Duplex query', message: 'Check automatic resume', project_path: '/repo/cindy',
+  }, f.ports));
+  const duplexReview = mustRead(await f.service.run({ sessionId: duplexQuery.sessionId, inputId: `buddy-activity:dispatch:${duplexQuery.id}` }, {
+    action: 'report', activity_id: duplexQuery.id, expected_revision: duplexQuery.revision,
+    phase: 'completed', progress: 'Read source', conclusion: longRawConclusion,
+  }, f.ports));
+  expect(duplexReview.phase).toBe('reviewing');
+  expect(f.chat.has(`buddy-activity:result:${duplexQuery.id}`)).toBe(false);
+  await f.service.onTerminal({
+    sessionId: duplexQuery.sessionId, inputId: `buddy-activity:dispatch:${duplexQuery.id}`,
+    senderSessionId: 'lead', outcome: 'completed', blocked: () => false,
+  }, f.ports);
+  expect(await reviewResult(f.service, f, 'D1', duplexQuery.id, duplexReview.revision, 'Buddy-reviewed duplex answer', f.ports)).toMatchObject({ ok: true });
+  expect(f.chat.get(`buddy-activity:result:${duplexQuery.id}`)).toEqual({ sessionId: 'lead', message: 'Buddy-reviewed duplex answer' });
+});
+
+it('preserves parallel quotes and verification/missing-receipt guards for ordinary buddy queries', async () => {
+  const f = fixture();
+  const publish = vi.fn(async () => {});
+  const ports = { ...f.ports, publish };
+  const parallel = mustRead(await f.service.run({
+    sessionId: 'lead', requestId: 'P1', parallelReplyToClientId: 'P1',
+  }, {
+    action: 'dispatch', kind: 'query', key: 'pq', title: 'Parallel query', message: 'Check state',
+  }, ports));
+  const parallelReview = mustRead(await f.service.run({ sessionId: parallel.sessionId }, {
+    action: 'report', activity_id: parallel.id, expected_revision: parallel.revision,
+    phase: 'completed', progress: 'Checked state', conclusion: 'Raw query conclusion',
+  }, ports));
+  expect(parallelReview.phase).toBe('reviewing');
+  const parallelCheckpoint = checkpointFor(f, parallel.id, parallelReview.revision);
+  expect(await f.service.run({ sessionId: 'lead', coordination: parallelCheckpoint.coordination }, {
+    action: 'publish', activity_id: parallel.id, expected_revision: parallelReview.revision,
+    conclusion: 'Buddy reply for parallel query', evidence: 'Checked logs',
+  }, ports)).toMatchObject({ ok: true, activity: { phase: 'completed' } });
+  expect(publish.mock.calls).toEqual([
+    ['lead', `buddy-parallel-progress:${parallel.id}:${parallelReview.revision}`, expect.stringContaining(parallel.sessionId), expect.any(Function), 'P1'],
+    ['lead', `buddy-activity:result:${parallel.id}`, 'Buddy reply for parallel query', expect.any(Function), 'P1'],
+  ]);
+
+  const verifyingQuery = mustRead(await f.run('lead', {
+    action: 'dispatch', kind: 'query', key: 'vq', title: 'Query with verifying', message: 'Check',
+  }, 'req-vq'));
+  const vStep = mustRead(await f.run(verifyingQuery.sessionId, {
+    action: 'report', activity_id: verifyingQuery.id, expected_revision: verifyingQuery.revision,
+    phase: 'verifying', progress: 'Running check',
+  }));
+  expect(await f.run(verifyingQuery.sessionId, {
+    action: 'report', activity_id: verifyingQuery.id, expected_revision: vStep.revision,
+    phase: 'completed', progress: 'Passed', conclusion: 'Verified answer',
+  })).toMatchObject({ ok: false, errorCode: 'CONFLICT' });
+
+  const missing = mustRead(await f.run('lead', {
+    action: 'dispatch', kind: 'query', key: 'mq', title: 'Unreported query', message: 'Check',
+  }, 'req-mq'));
+  await f.service.onTerminal({
+    sessionId: missing.sessionId, inputId: `buddy-activity:dispatch:${missing.id}`,
+    senderSessionId: 'lead', outcome: 'completed', blocked: () => false,
+  }, f.ports);
+  const missingReview = mustRead(await f.run('lead', { action: 'read', activity_id: missing.id }, 'req-mq'));
+  expect(missingReview.phase).toBe('reviewing');
+  const missingCheckpoint = checkpointFor(f, missing.id, missingReview.revision);
+  expect(await f.run('lead', {
+    action: 'publish', activity_id: missing.id, expected_revision: missingReview.revision,
+    conclusion: 'Unverified answer',
+  }, undefined, missingCheckpoint.coordination)).toMatchObject({ ok: false, errorCode: 'CONFLICT' });
+  expect(await f.run('lead', {
+    action: 'publish', activity_id: missing.id, expected_revision: missingReview.revision,
+    conclusion: 'Corroborated answer', evidence: 'Read original session output',
+  }, undefined, missingCheckpoint.coordination)).toMatchObject({ ok: true, activity: { phase: 'completed' } });
 });

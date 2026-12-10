@@ -515,6 +515,7 @@ describe('buddyActivity reply hint routing', () => {
     const codexQuery = buildMessageSourceReplyHint(querySender, { agentKind: 'codex', supportsRemote: true })!;
     expect(codexQuery).toContain('[Buddy activity act-query-1]');
     expect(codexQuery).toContain('name="buddy_activity"');
+    expect(codexQuery).toContain('附结论供伙伴核验');
     expect(codexQuery).toContain('不得新建或更新 Buildr 工作台任务');
     expect(codexQuery).not.toContain('send_to_session');
 

@@ -595,7 +595,7 @@ function buildBuddyActivityReplyHint(
     ? '涉及改动时先 report verifying 再运行检查，并在 completed 附通过证据；调研或查询类完成后直接 report completed 附结论与依据。遵循当前用户授权与项目规则，后续跟进留在同一执行会话。'
     : activity.kind === 'project'
     ? '运行验证前先 report verifying；验证通过后 report completed，附结论与具体证据供伙伴核验。'
-    : '完成后直接 report completed 附结论（核查已登记项目时附具体证据）。本查询无需 verifying 阶段，不得新建或更新 Buildr 工作台任务。';
+    : '完成后直接 report completed 附结论供伙伴核验（核查已登记项目时附具体证据）。本查询无需 verifying 阶段，不得新建或更新 Buildr 工作台任务。';
   const resume = activity.resumeFromExisting === true
     ? '继续沿用既有执行记录；动手前先核实此前改动或外部动作的实际结果，不要重复结果不明的写入或外部操作。'
     : '';

@@ -488,7 +488,9 @@ async function sendCheckpoint(ports: ReceiptPorts, row: Row): Promise<SendResult
       ? `Buddy activity ${activityId}'s original execution ended without a final receipt. Use buddy_activity read for the current revision and original session. Check the execution history or linked Buildr evidence independently. A plain final answer or completed workbench label is not proof. Use publish with the exact revision and corroborated evidence if verified. Otherwise use continue once to collect existing evidence and the missing receipt in the same task, without repeating its work, or leave an actionable handoff. The owner only needs the outcome or the next action and who owns it, with a local evidence link.`
       : context.phase === 'failed'
         ? `Buddy activity ${activityId} needs a technical decision. Read it for evidence. If the original scope permits a fix, use buddy_activity continue at this revision in the original execution session. Otherwise use the native question tool if the owner must decide.`
-        : `Buddy activity ${activityId} is ready for verification. Read its evidence and corroborate it with the execution session or Buildr. If sufficient, call buddy_activity publish with the exact revision and the one conclusion for the owner; otherwise continue the same execution session to obtain the missing proof.`;
+        : context.kind === 'query' && !context.duplex
+          ? `Buddy activity ${activityId} reported its result. Read its conclusion and any evidence with buddy_activity read, and check the execution session if needed. If sufficient, call buddy_activity publish with the exact revision and the reply for the owner; otherwise continue the same execution session to collect what is missing.`
+          : `Buddy activity ${activityId} is ready for verification. Read its evidence and corroborate it with the execution session or Buildr. If sufficient, call buddy_activity publish with the exact revision and the one conclusion for the owner; otherwise continue the same execution session to obtain the missing proof.`;
   return ports.send({ sessionId: target, ...(context.duplex && { silent: true as const }), message: context.duplex
       ? message + ' This is an internal checkpoint for your own Agent Bot activity. Use publish to deliver the verified conclusion to the main chat once. Use post for a separate question or attention message when needed.'
       : message, clientId: `${BUDDY_ACTIVITY_CHECKPOINT_PREFIX}${activityId}:${row.runSequence}`,
@@ -873,10 +875,11 @@ export function createBuddyActivityService() {
         if (row.runSequence !== command.expected_revision) return fail('STALE_ACTIVITY', 'Read the current activity before publishing.');
         if (ports.pending(row.childSessionId)) return fail('PENDING_INTERACTION', 'The execution needs a native response first.');
         const missingReceipt = ctx.missingReceipt && ctx.missingReceipt.inputId === ctx.assignmentInputId && !ctx.reportHash;
-        const evidence = missingReceipt ? command.evidence?.trim() : ctx.evidence || (ctx.duplex && command.evidence?.trim()) || undefined;
+        const evidence = missingReceipt ? command.evidence?.trim()
+          : ctx.evidence || ((ctx.duplex || ctx.kind === 'query') && command.evidence?.trim()) || undefined;
         const reviewable = ctx.duplex
           ? ctx.checkpoint?.ready && !ctx.checkpoint.nativeFailure && Boolean(evidence || (!missingReceipt && ctx.conclusion))
-          : Boolean(evidence);
+          : Boolean(evidence || (ctx.kind === 'query' && !missingReceipt && ctx.conclusion));
         if (ctx.phase !== 'reviewing' || !reviewable || ctx.continuation) return fail('CONFLICT', 'The activity has no reviewable verification evidence.');
         return finish(row, { ...ctx, evidence }, command.conclusion, undefined, currentReply);
       }
@@ -914,8 +917,8 @@ export function createBuddyActivityService() {
       if (command.phase === 'completed') {
         if (!command.conclusion) return fail('INVALID_ARGS', 'Include the conclusion.');
         nextContext.finishedReportAt = Date.now();
-        if (ctx.kind === 'query' && !ctx.duplex) return finish(row, nextContext, command.conclusion, progress);
-        if ((!ctx.duplex && !canSubmitVerification(ctx, command))
+        if ((!ctx.duplex && ctx.kind === 'project' && !canSubmitVerification(ctx, command))
+          || (!ctx.duplex && ctx.kind === 'query' && ctx.phase === 'verifying' && !command.evidence)
           || (ctx.duplex && ctx.phase === 'verifying' && (!command.evidence || ctx.verificationAssignmentId !== caller.inputId))) {
           return fail('CONFLICT', 'Report verifying and provide evidence of the passing check.');
         }
