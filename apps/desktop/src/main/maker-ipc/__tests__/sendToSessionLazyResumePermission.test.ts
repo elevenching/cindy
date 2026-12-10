@@ -326,7 +326,11 @@ function botTaskDispatchHarness(
     assertSessionNotRestarting: noop,
     withSendToSessionLock: (_id: string, run: () => Promise<unknown>) => run(),
     handoffProvisioningHolder: null,
+    isSessionSharedTaskActive: () => false,
+    buddyActivityOwner: () => ({ db: {}, assertCurrent: noop }),
+    buddyActivityReturnRoute: async () => null,
     inputCoordinator: {
+      getAcceptedInputProvenance: () => null,
       ensureQueueRestored: asyncNoop,
       shouldQueueNewTurn: () => false,
       hasKnownClientId: () => false,

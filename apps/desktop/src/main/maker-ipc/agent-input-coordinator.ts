@@ -412,6 +412,7 @@ export interface AgentInputCoordinatorDeps {
     item: AgentInputQueuedMessage,
     candidateToken: number,
   ) => void;
+  inheritSameTurnRecovery?: (previous: AgentInputQueuedMessage, steer: AgentInputQueuedMessage) => void;
   isScheduledQuotaInput?: (item: AgentInputQueuedMessage) => boolean;
   providerGroupSwitchCandidate?: (
     sessionId: string,
@@ -2715,6 +2716,13 @@ export class AgentInputCoordinator {
     const steerContinuationOwnerClientId = state.activeTurn?.continuationOwnerClientId ?? null;
     const steerVendorTurnGeneration = this.deps.getTurnGeneration?.(sessionId) ?? null;
     const steerRuntime = this.deps.getTurnSessionIdentity?.(sessionId);
+    const directSteerOwner = steerRuntime ? this.directInputReceipts.get(steerRuntime) : undefined;
+    const recoverySteerOwner = steerOwnerTurn
+      ? steerOwnerTurn.vendorTurnGeneration === steerVendorTurnGeneration && !steerOwnerTurn.stopped
+        ? steerOwnerTurn.item : undefined
+      : directSteerOwner?.generation === steerVendorTurnGeneration && !directSteerOwner.signal.aborted &&
+          !this.providerGroupOnlyDirectInputs.has(directSteerOwner.item)
+        ? directSteerOwner.item : undefined;
     this.clearErrorUnlessQueueHeadBlocked(state, item.clientId);
     if (!opts?.controlInput && (opts?.removeFromQueue === true || state.pendingQueue.length === 0)) {
       state.queuePaused = false;
@@ -3227,6 +3235,10 @@ export class AgentInputCoordinator {
     const sameVendorTurn =
       steerVendorTurnGeneration !== null &&
       this.deps.getTurnGeneration?.(sessionId) === steerVendorTurnGeneration;
+    if (sameVendorTurn && steerRuntime && recoverySteerOwner && !inputBoundarySignal.aborted &&
+        this.deps.getTurnSessionIdentity?.(sessionId) === steerRuntime) {
+      this.deps.inheritSameTurnRecovery?.(recoverySteerOwner, item);
+    }
     if (sameVendorTurn && workerRecoverySource && !workerRecoverySource.signal.aborted &&
         this.deps.getTurnSessionIdentity?.(sessionId) === workerRecoverySource.runtime) {
       this.deps.workerInputs?.add(item.createOpts);

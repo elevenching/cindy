@@ -6,6 +6,7 @@ import { sessions } from '../localDb/schema.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
 import { withRehydrateCloseSuppressed } from '../maker-host/rehydrateCloseSuppression.js';
 import type { getDesktopProviderService as getProviderServiceType } from '../maker-host/createDesktopProviderService.js';
+import type { ModelSilenceRecovery } from './interruptedTurnAutoResumeHooks.js';
 import type { ModelGroupRecovery, RuntimeFallbackResult } from './botCandidateRecovery.js';
 
 export type { ModelGroupRecovery } from './botCandidateRecovery.js';
@@ -29,7 +30,7 @@ import {
 type FallbackRuntimeSession = {
   agentKind: string;
   remoteHostId?: string | null;
-  retireModelSilenceInterruptedTurn?(): Promise<void>;
+  retireModelSilenceInterruptedTurn?(forceRebuild?: boolean): Promise<boolean>;
 };
 
 type FallbackPick = Parameters<typeof pickSessionRuntimeFallback>[0];
@@ -122,8 +123,10 @@ export function createSessionRuntimeFallback<RuntimeSession extends FallbackRunt
     fallbackReason?: string,
     retryClientId?: string,
     modelSilence = false,
+    silenceRecovery?: ModelSilenceRecovery,
   ): Promise<RuntimeFallbackResult<RuntimeSession>> => {
     const runtimeOwnerEpoch = captureSessionRuntimeControlOwnerEpoch();
+    const silentRuntime = silenceRecovery ? maker.getSession(sessionId) : undefined;
     let runtimeSession: RuntimeSession | null = null;
     let blockAutoResumeForModelWindowConfirmation = false;
     try {
@@ -160,9 +163,31 @@ export function createSessionRuntimeFallback<RuntimeSession extends FallbackRunt
       if (!profiles || !isCurrent()) return { session: null, outcome: 'superseded' };
       if (profiles.control.pending ||
           !canApplyAutomaticRuntimeSelection(sessionId, profiles.control.generation)) return { session: null, outcome: 'superseded' };
+      const silenceGeneration = profiles.control.generation;
+      const recoverWithoutBackup = async (outcome: 'exhausted' | 'unchanged'): Promise<RuntimeFallbackResult<RuntimeSession>> => {
+        if (!silenceRecovery?.allowSameSource()) return { session: null, outcome };
+        return await withSendToSessionLock(sessionId, async () => {
+          const current = maker.getSession(sessionId);
+          if (!isCurrent() || !sessionRuntimeControlOwnerEpochMatches(runtimeOwnerEpoch) ||
+              !canApplyAutomaticRuntimeSelection(sessionId, silenceGeneration) || (current && current !== silentRuntime)) {
+            return { session: null, outcome: 'superseded' };
+          }
+          if (!silenceRecovery.allowSameSource()) return { session: null, outcome };
+          if (current) {
+            runtimeSession = current;
+            pendingSessionRuntimeFallbackRebuilds.set(current, attemptToken);
+            if (!await current.retireModelSilenceInterruptedTurn?.(true)) {
+              return { session: current, outcome: 'superseded' };
+            }
+          }
+          return { session: runtimeSession, outcome: 'unchanged', silentSourceRetired: true };
+        });
+      };
       const explicitTaskModel = await hasExplicitSessionTaskModel(sessionId);
       if (!isCurrent()) return { session: null, outcome: 'superseded' };
-      if (explicitTaskModel) return { session: null, outcome: requireRouteChange ? 'exhausted' : 'unchanged' };
+      if (explicitTaskModel || silenceRecovery?.switchSource === false) {
+        return await recoverWithoutBackup(requireRouteChange ? 'exhausted' : 'unchanged');
+      }
       if (groupRecovery?.retrySameSource) return { session: null, outcome: 'unchanged' };
       const unavailableDeviceId = groupRecovery?.locationUnavailable ? profiles.effective.agentDeviceId || undefined : undefined;
       const botFallback = await readBotFallbackCandidate(sessionId, profiles.effective, unavailableDeviceId);
@@ -196,7 +221,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends FallbackRunt
       if (group?.candidate) {
         candidate = group.candidate;
       } else if (groupRecovery && !botFallback.isBot) {
-        if (!group) return { session: null, outcome: 'exhausted' };
+        if (!group) return await recoverWithoutBackup('exhausted');
         candidate = null;
       }
       let groupLabels = usingGroup ? group?.labels : undefined;
@@ -208,6 +233,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends FallbackRunt
         return { session, outcome: 'switched', sourceSwitch };
       };
       if (!botFallback.isBot && !group) {
+        if (modelSilence) return await recoverWithoutBackup('exhausted');
         if (profiles.effective.agentKind === 'acp') return { session: null, outcome: requireRouteChange ? 'exhausted' : 'unchanged' };
         if (await readSessionAgentDeviceId(sessionId)) return { session: null, outcome: requireRouteChange ? 'exhausted' : 'unchanged' };
         if (requireRouteChange) return { session: null, outcome: 'exhausted' };
@@ -237,7 +263,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends FallbackRunt
             maxHops: 2,
           });
       }
-      if (!candidate) return { session: null, outcome: botFallback.routeLocked ? 'unchanged' : 'exhausted' };
+      if (!candidate) return await recoverWithoutBackup(botFallback.routeLocked ? 'unchanged' : 'exhausted');
       runtimeSession = maker.getSession(sessionId) ?? null;
       if (runtimeSession) {
         pendingSessionRuntimeFallbackRebuilds.set(runtimeSession, attemptToken);

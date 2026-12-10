@@ -3094,10 +3094,11 @@ export class Session {
     this.modelSilenceTimer.unref?.();
   }
 
-  async retireModelSilenceInterruptedTurn(): Promise<void> {
-    if (this.modelSilenceInterruptedGeneration !== this.turnGeneration) return;
-    if (this.status !== 'aborting' && !this.isTurnRunning() && !this.hasUnsettledTurn()) return;
+  async retireModelSilenceInterruptedTurn(forceRebuild = false): Promise<boolean> {
+    if (this.modelSilenceInterruptedGeneration !== this.turnGeneration) return false;
+    if (!forceRebuild && this.status !== 'aborting' && !this.isTurnRunning() && !this.hasUnsettledTurn()) return false;
     await this.closeFromRuntime();
+    return true;
   }
 
   private async onModelSilenceTimeout(): Promise<void> {

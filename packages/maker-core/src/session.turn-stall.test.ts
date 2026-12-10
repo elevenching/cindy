@@ -1139,6 +1139,25 @@ describe('Session model silence failover', () => {
     expect(parseModelSilenceFailoverTimeoutMs('')).toBe(5 * 60_000);
   });
 
+  it('rebuilds the timed-out connection even after the interrupted turn has settled', async () => {
+    vi.useFakeTimers();
+    const stub = createStubHandle();
+    const session = createSession(stub);
+    try {
+      await session.send('work', { modelSilenceTimeoutMs: 1_000 });
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(stub.abort).toHaveBeenCalledOnce();
+      stub.pushEvent({ type: 'done', source: 'claude-code', data: { status: 'cancelled' } });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(await session.retireModelSilenceInterruptedTurn()).toBe(false);
+      expect(await session.retireModelSilenceInterruptedTurn(true)).toBe(true);
+      expect(stub.handle.close).toHaveBeenCalledOnce();
+    } finally {
+      await session.close();
+      vi.useRealTimers();
+    }
+  });
+
   it.each(['silence', 'progress', 'tool', 'provider-wait', 'disabled', 'fallback-removed'] as const)(
     'starts a fresh silence window after %s',
     async (scenario) => {

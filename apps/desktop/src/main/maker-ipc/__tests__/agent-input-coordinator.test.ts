@@ -2865,6 +2865,7 @@ function createHarness(opts?: {
   awaitQueuePersistence?: AgentInputCoordinatorDeps['awaitQueuePersistence'];
   getRecoveryContextSnapshot?: (sessionId: string, userClientId: string) => Promise<RecoveryContextSnapshot>;
   providerGroupSwitchCandidate?: AgentInputCoordinatorDeps['providerGroupSwitchCandidate'];
+  inheritSameTurnRecovery?: AgentInputCoordinatorDeps['inheritSameTurnRecovery'];
   claimExternalAutomaticRecovery?: AgentInputCoordinatorDeps['claimExternalAutomaticRecovery'];
   sendToSessionHint?: AgentInputCoordinatorDeps['sendToSessionHint'];
   supportsSameTurnSteer?: AgentInputCoordinatorDeps['supportsSameTurnSteer'];
@@ -3050,6 +3051,7 @@ function createHarness(opts?: {
       if (liveRunningOverride === 'unknown') return undefined;
       return true;
     },
+    inheritSameTurnRecovery: opts?.inheritSameTurnRecovery,
     getTurnGeneration: () => turnGeneration,
     getObservedCurrentTurnTerminal: () => {
       if (observedCurrentTurnTerminalThrows) throw new Error('registry switched');
@@ -20235,6 +20237,50 @@ describe('AgentInputCoordinator 中断自动续跑', () => {
     expect(h.supersedeRetriedUserTurn).not.toHaveBeenCalled();
     expect(mocks.touchUserSendInDb).toHaveBeenCalledTimes(1);
   });
+
+  it.each(['same turn', 'new generation', 'new runtime'] as const)(
+    'uses the original recovery policy after two accepted steers only within the same vendor turn (%s)',
+    async boundary => {
+      const routeInputs = new WeakSet<object>();
+      const inheritSameTurnRecovery = vi.fn<NonNullable<AgentInputCoordinatorDeps['inheritSameTurnRecovery']>>(
+        (previous, steer) => {
+          if (routeInputs.has(previous.createOpts)) routeInputs.add(steer.createOpts);
+        },
+      );
+      const h = createHarness({ inheritSameTurnRecovery });
+      const sid = 'model-silence-after-steer';
+      const reason = 'model_silence_failover_timeout';
+      const initial = makeItem('original', 'Inspect the results');
+      const takeover = { ...TAKEOVER_INFO, reason };
+      routeInputs.add(initial.createOpts);
+      h.onResumableTurnError.mockImplementation((_sessionId, signals, item) =>
+        signals.reason === reason && routeInputs.has(item.createOpts) ? takeover : null,
+      );
+      h.coordinator.enqueue(sid, initial);
+      await flush();
+      await expect(h.coordinator.steer(sid, makeItem('first-steer', 'Include every region'))).resolves.toBe(true);
+      h.steerToAgent.mockImplementationOnce(async () => {
+        if (boundary === 'new generation') h.setTurnGeneration(1);
+        if (boundary === 'new runtime') h.setTurnSessionIdentity({ instanceId: 'replacement' });
+      });
+      await expect(h.coordinator.steer(sid, makeItem('latest-steer', 'Check yesterday too'))).resolves.toBe(true);
+      expect(inheritSameTurnRecovery).toHaveBeenCalledTimes(boundary === 'same turn' ? 2 : 1);
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(sid, 'error', 'Model went quiet', { reason });
+      expect(h.coordinator.isAutoResumePending(sid)).toBe(boundary === 'same turn');
+      if (boundary === 'same turn') {
+        expect(h.coordinator.getProjection(sid).recovery).toMatchObject({
+          kind: 'active-turn', item: { clientId: 'latest-steer' },
+        });
+        await expect(h.coordinator.autoRetryLastError(sid, takeover.sessionTotal)).resolves.toBe('resumed');
+        await flush();
+        expect(h.sendToAgent.mock.lastCall?.[1]).toMatchObject({
+          content: expect.stringContaining('verify its actual effect'),
+        });
+        expect(h.onDispatchedUserTurn.mock.lastCall?.[1]).toMatchObject({ retrySourceClientId: 'latest-steer' });
+      }
+    },
+  );
 
   it('continues a reconnect-stalled turn manually after automatic recovery is declined', async () => {
     const h = createHarness();

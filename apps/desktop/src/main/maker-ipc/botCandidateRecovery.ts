@@ -308,6 +308,7 @@ export interface RuntimeFallbackResult<T> {
   session: T | null;
   outcome: 'unchanged' | 'switched' | 'exhausted' | 'failed' | 'superseded';
   sourceSwitch?: { from: string; to: string };
+  silentSourceRetired?: true;
 }
 
 export function canResumeAfterRuntimeFallback(

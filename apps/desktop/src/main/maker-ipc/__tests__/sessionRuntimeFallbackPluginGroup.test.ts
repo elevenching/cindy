@@ -62,6 +62,67 @@ describe('createSessionRuntimeFallback with plugin engine model groups', () => {
     sqlite.close();
   });
 
+  it.each(['backup', 'no backup', 'disabled', 'user switch', 'new runtime'] as const)(
+    'recovers from silence only when the selected source and runtime are still current (%s)',
+    async scenario => {
+      const id = 'silence-' + scenario;
+      const route: SessionRuntimeProfile = {
+        agentKind: 'codex', agentDeviceId: null, model: 'gpt-a', providerId: 'acct-a', effort: null, fastMode: false,
+      };
+      const runtime = { agentKind: 'codex', retireModelSilenceInterruptedTurn: vi.fn(async (_force?: boolean) => true) };
+      const replacement = { ...runtime, retireModelSilenceInterruptedTurn: vi.fn(async () => true) };
+      let current = runtime;
+      let userIsCurrent = true;
+      const readBackup = vi.fn(async () => {
+        if (scenario === 'user switch') userIsCurrent = false;
+        if (scenario === 'new runtime') current = replacement;
+        return { candidate: scenario === 'backup' ? { ...route, model: 'gpt-b', providerId: 'acct-b' } : null };
+      });
+      const applySelection = vi.fn(async () => ({ deferred: false, superseded: false }));
+      const rebuildLeases = new WeakMap();
+      const fallback = createSessionRuntimeFallback({
+        maker: { getSession: () => current, closeSession: vi.fn() },
+        readSessionRuntimeProfiles: async () => ({ effective: route, control: getSessionRuntimeControlSnapshot(id) }),
+        canApplyAutomaticRuntimeSelection: () => userIsCurrent,
+        readBotFallbackCandidate: async () => ({ isBot: false, candidate: null }),
+        readModelGroupFallbackCandidate: readBackup,
+        readSessionAgentDeviceId: async () => null,
+        readSessionRuntimeFallbackSettings: () => ({ enabled: false }),
+        getDesktopProviderService: vi.fn() as never,
+        pendingSessionRuntimeFallbackRebuilds: rebuildLeases,
+        applySessionRuntimeSelection: applySelection,
+        getPendingCredentialSwitchTarget: () => null,
+        clearPendingCredentialSwitchForSession: vi.fn(),
+        broadcastSessionRuntimeProjection: vi.fn(),
+        agentSwitchDeps: {} as never,
+        performSessionAgentSwitch: vi.fn() as never,
+        runtimeSelectionRequiresModelWindowConfirmation: () => false,
+        log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
+      });
+      const result = await fallback(id, 1, 9, true, () => userIsCurrent, {
+        accountUnavailable: false, hasImages: false,
+      }, 'timeout', undefined, true, {
+        switchSource: true,
+        allowSameSource: () => scenario !== 'disabled',
+      });
+      if (scenario === 'backup') {
+        expect(result).toMatchObject({ outcome: 'switched' });
+        expect(runtime.retireModelSilenceInterruptedTurn).toHaveBeenCalledWith();
+        expect(applySelection).toHaveBeenCalledWith(id, 'gpt-b', 'acct-b', expect.anything(), expect.anything());
+      } else if (scenario === 'no backup') {
+        expect(result).toEqual({ session: runtime, outcome: 'unchanged', silentSourceRetired: true });
+        expect(runtime.retireModelSilenceInterruptedTurn).toHaveBeenCalledExactlyOnceWith(true);
+        expect(rebuildLeases.get(runtime)).toBe(9);
+        expect(applySelection).not.toHaveBeenCalled();
+      } else {
+        expect(result.outcome).toBe(scenario === 'disabled' ? 'exhausted' : 'superseded');
+        expect(runtime.retireModelSilenceInterruptedTurn).not.toHaveBeenCalled();
+        expect(replacement.retireModelSilenceInterruptedTurn).not.toHaveBeenCalled();
+        expect(applySelection).not.toHaveBeenCalled();
+      }
+    },
+  );
+
   it('applies the verified manual banner source despite visitedRoutes and never advances on failure', async () => {
     sqlite.prepare(
       `INSERT INTO sessions (id, source, status, agent_kind, model, provider_id, effort)

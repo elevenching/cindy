@@ -34,6 +34,11 @@ type Hook<K extends keyof AgentInputCoordinatorDeps> = NonNullable<AgentInputCoo
 
 export const ACCOUNT_SWITCH_RESUME_DELAY_MS = 500;
 
+export interface ModelSilenceRecovery {
+  switchSource: boolean;
+  allowSameSource: () => boolean;
+}
+
 export interface InterruptedTurnAutoResumeHookPorts<RuntimeSession extends object> {
   inputCoordinator: {
     isExecutionPaused(sessionId: string): boolean;
@@ -56,6 +61,7 @@ export interface InterruptedTurnAutoResumeHookPorts<RuntimeSession extends objec
     get(createOpts: object): 'enabled' | 'disabled' | undefined;
     isInterruptedTurnAutoResumeEnabled(): boolean;
   };
+  isModelSilenceSameSourceEnabled?(): boolean;
   workerInputs?: { has(createOpts: object): boolean };
   scheduledQuotaInputs?: { has(createOpts: object): boolean };
   observeSleepDecision?: ObserveSleepDecision;
@@ -76,6 +82,7 @@ export interface InterruptedTurnAutoResumeHookPorts<RuntimeSession extends objec
     fallbackReason?: string,
     retryClientId?: string,
     modelSilence?: boolean,
+    silenceRecovery?: ModelSilenceRecovery,
   ): Promise<RuntimeFallbackResult<RuntimeSession>>;
   pendingSessionRuntimeFallbackRebuilds: {
     set?(session: RuntimeSession, attemptToken: number): unknown;
@@ -103,7 +110,7 @@ export interface InterruptedTurnAutoResumeHookPorts<RuntimeSession extends objec
 
 export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends object>({
   inputCoordinator, interruptedTurnAutoResumeGuard, autoResumeBookkeeping, resumeQuotaWait, resumeNetworkWait, botFallbackInputs, modelGroupInputs, scheduledQuotaInputs, workerInputs,
-  canSwitchAccountNow, observeSleepDecision,
+  canSwitchAccountNow, observeSleepDecision, isModelSilenceSameSourceEnabled,
   settlePausedResumeIntoHistory,
   saveTurnStartedAtForDeferred, beginSchedulerAutoResume, getStableSessionForTurnBoundary,
   pendingContinuationOnlyAutoResumeRebuilds, pendingRuntimeRebuildAutoResumes, closeSessionForRebuild,
@@ -133,13 +140,21 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
       ...(hasRecoverableSessionContext !== undefined ? { hasRecoverableSessionContext } : {}),
     };
   };
+  const sameSourceSilenceSteers = new WeakSet<AgentInputQueuedMessage>();
+  const hasRetriedSilentSource = (item: AgentInputQueuedMessage) =>
+    sameSourceSilenceSteers.has(item) || (item.autoResume === true &&
+      item.autoResumeInfo?.reason === MODEL_SILENCE_FAILOVER_TIMEOUT_REASON && !item.autoResumeInfo.agentSwitch);
+  const canSwitchSilentSource = (item: AgentInputQueuedMessage) => {
+    const policy = modelGroupInputs?.get(item.createOpts);
+    return policy === 'enabled' || (policy !== 'disabled' && botFallbackInputs.has(item.createOpts));
+  };
   const canRecoverTurn = (rawSignals: InterruptedTurnErrorSignals, item?: AgentInputQueuedMessage | null) => {
     const signals = enrichTurnErrorSignals(rawSignals, item);
     return item && scheduledQuotaInputs?.has(item.createOpts) && isAccountUsageLimitError(signals)
       ? false
       : signals.reason === MODEL_SILENCE_FAILOVER_TIMEOUT_REASON
-      ? !!item && (modelGroupInputs?.get(item.createOpts) === 'enabled' ||
-          (modelGroupInputs?.get(item.createOpts) !== 'disabled' && botFallbackInputs.has(item.createOpts)))
+      ? !!item && !hasRetriedSilentSource(item) &&
+          (canSwitchSilentSource(item) || isModelSilenceSameSourceEnabled?.() === true)
       : signals.reason === 'scheduler-snapshot-preparation'
       ? item?.origin?.kind === 'scheduler' && !!item.origin.runId
       : signals.reason === 'orca-report-preparation'
@@ -186,7 +201,18 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
       item: AgentInputQueuedMessage,
     ) => {
       const signals = enrichTurnErrorSignals(rawSignals, item);
-      if (!canRecoverTurn(signals, item) || inputCoordinator.isExecutionPaused(sessionId)) return null;
+      if (!canRecoverTurn(signals, item) || inputCoordinator.isExecutionPaused(sessionId)) {
+        if (signals.reason === MODEL_SILENCE_FAILOVER_TIMEOUT_REASON) {
+          log.debug('model silence recovery declined', {
+            sessionId,
+            paused: inputCoordinator.isExecutionPaused(sessionId),
+            sameSourceRetried: hasRetriedSilentSource(item),
+            switchSource: canSwitchSilentSource(item),
+            sameSourceEnabled: isModelSilenceSameSourceEnabled?.() === true,
+          });
+        }
+        return null;
+      }
       const modelGroupPolicy = modelGroupInputs?.get(item.createOpts);
       const groupScope = modelGroupPolicy === 'enabled' ? modelGroupFailureScope(signals) : null;
       const modelSilence = signals.reason === MODEL_SILENCE_FAILOVER_TIMEOUT_REASON;
@@ -235,9 +261,9 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
       saveTurnStartedAtForDeferred(sessionId);
       const groupSwitch = groupSwitchesNow
         || ((groupScope === 'transient' || groupScope === 'overload') && decision.attempt > MODEL_GROUP_SAME_SOURCE_RETRIES);
-      const requireRouteChange = modelGroupPolicy !== undefined
-        ? groupSwitch
-        : botFallbackInputs.has(item.createOpts) && isBotCandidateUnavailable(signals);
+      const requireRouteChange = modelSilence ? canSwitchSilentSource(item)
+        : modelGroupPolicy !== undefined ? groupSwitch
+          : botFallbackInputs.has(item.createOpts) && isBotCandidateUnavailable(signals);
       if (groupSwitch) observeSleepDecision?.('would-not-switch', { sessionId, attempt: decision.attempt });
       const scheduledDelayMs = modelSilence ? ACCOUNT_SWITCH_RESUME_DELAY_MS : groupSwitch ? 0 : decision.delayMs;
       log.info('interrupted-turn auto-resume scheduled', {
@@ -310,14 +336,25 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
                   } : undefined,
                   fallbackReason,
               ];
-              if (modelSilence) fallbackArgs[8] = true;
+              if (modelSilence) {
+                fallbackArgs[8] = true;
+                if (isModelSilenceSameSourceEnabled) {
+                  fallbackArgs[9] = {
+                    switchSource: requireRouteChange,
+                    allowSameSource: isModelSilenceSameSourceEnabled,
+                  };
+                }
+              }
               const fallback: RuntimeFallbackResult<RuntimeSession> = reportPreparation || localPreparation
                 ? { session: null, outcome: 'unchanged' }
                 : await maybeApplySessionRuntimeFallback(...fallbackArgs);
               fallbackRebuildSession = fallback.session;
               fallbackSwitched = fallback.outcome === 'switched';
               if (!mayContinue()) return;
-              if (!canResumeAfterRuntimeFallback(requireRouteChange, fallback, sameRouteRetryable && !groupSwitch)) {
+              const canResume = modelSilence
+                ? fallback.outcome === 'switched' || (fallback.outcome === 'unchanged' && fallback.silentSourceRetired === true)
+                : canResumeAfterRuntimeFallback(requireRouteChange, fallback, sameRouteRetryable && !groupSwitch);
+              if (!canResume) {
                 interruptedTurnAutoResumeGuard.noteResumeSendFailed(sessionId, decision.attemptToken);
                 const released = autoResumeBookkeeping.finalizeSuppressedError(sessionId, decision.attemptToken, {
                   surfaceBanner: true,
@@ -464,6 +501,10 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
   };
   return {
     canRecoverTurn,
+    hasRetriedSilentSource,
+    inheritSameTurnRecovery: (previous: AgentInputQueuedMessage, steer: AgentInputQueuedMessage) => {
+      if (hasRetriedSilentSource(previous)) sameSourceSilenceSteers.add(steer);
+    },
     ...hooks,
     onRejectedUserTurn: (sessionId: string, item: AgentInputQueuedMessage) => {
       if (item.autoResume) return;

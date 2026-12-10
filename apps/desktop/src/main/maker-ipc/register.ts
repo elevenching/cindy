@@ -108,7 +108,7 @@ import {
   type VoiceVisibleSessionRow,
 } from './voiceSessionController.js';
 import { getAuthState, getDeviceId } from '../authManager.js';
-import { buildBotMemoryScopeKey, parseModelSilenceFailoverTimeoutMs, resolveMemoryScopeKey, SessionCreationCleanupPendingError, LOCAL_AGENT_CLIENT, USER_MEMORY_SCOPE_KEY } from '@cindy/maker-core';
+import { buildBotMemoryScopeKey, MODEL_SILENCE_FAILOVER_TIMEOUT_REASON, parseModelSilenceFailoverTimeoutMs, resolveMemoryScopeKey, SessionCreationCleanupPendingError, LOCAL_AGENT_CLIENT, USER_MEMORY_SCOPE_KEY } from '@cindy/maker-core';
 import { createOrcaWorkerProjectHandlers } from './orcaWorkerProjectHandlers';
 import { getTeamByWorkerSession, orcaTeamRosterNotes } from '../localDb/orcaTeamStore';
 import { readWorkerProjectContext, createWorkerWorktree, rememberWorkerProject, probeWorkerProject, resolveWorkerWorktreeSourceSelection, getWorkerOwnedWorktree } from './orcaWorkerProject';
@@ -5813,9 +5813,9 @@ export async function tryGoalModelGroupRecovery(
 
 export { startSessionRuntimeFallbackTurn };
 
-let readModelSilenceTimeoutHolder: ((sessionId: string, hasImages: boolean) => Promise<number>) | null = null;
-export async function readModelSilenceTimeout(sessionId: string, hasImages: boolean): Promise<number> {
-  return await readModelSilenceTimeoutHolder?.(sessionId, hasImages) ?? 0;
+let readModelSilenceTimeoutHolder: ((sessionId: string, hasImages: boolean, allowSameSource: boolean) => Promise<number>) | null = null;
+export async function readModelSilenceTimeout(sessionId: string, hasImages: boolean, allowSameSource = false): Promise<number> {
+  return await readModelSilenceTimeoutHolder?.(sessionId, hasImages, allowSameSource) ?? 0;
 }
 
 let canUseModelGroupOverloadFallbackHolder: ((sessionId: string) => Promise<boolean>) | null = null;
@@ -13783,13 +13783,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const turnIntent = hostWakeRouteFor(session.id, anchorClientId) ?? channelTurnSourceFor(source?.origin, false);
       try {
         const interruptedAckAt = Math.max(0, Date.now() - 1);
+        const readSilenceTimeout = () => readModelSilenceTimeout(session.id, false, source?.trustedDirectRecovery === true);
         const modelSilenceTimeoutMs = recoveryItem && recoverySignal
-          ? await readModelSilenceTimeout(session.id, false).catch(() => 0) : 0;
+          ? await readSilenceTimeout().catch(() => 0) : 0;
         const sendResult = await session.send(outgoingMessage, {
           ...opts,
           ...(modelSilenceTimeoutMs ? {
             modelSilenceTimeoutMs,
-            canFailoverOnModelSilence: async () => (await readModelSilenceTimeout(session.id, false)) > 0,
+            canFailoverOnModelSilence: async () => (await readSilenceTimeout()) > 0,
           } : {}),
           onTurnReserved: channelTurnReservation(session, turnIntent, opts.onTurnReserved, channelReplyRequestFor(source?.autoReviewUserText)),
           onAccepted: async (signal) => {
@@ -23827,19 +23828,20 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     };
   };
 
-  readModelSilenceTimeoutHolder = async (sessionId, hasImages) => {
+  readModelSilenceTimeoutHolder = async (sessionId, hasImages, allowSameSource) => {
     const timeoutMs = parseModelSilenceFailoverTimeoutMs();
     if (!timeoutMs) return 0;
     const row = await getSessionRowSnapshot(sessionId);
     if (!row || row.status !== 'active' || row.scheduledModelBaseline || !isModelGroupRecoverySource(row.source)) return 0;
-    const binding = await activeModelGroupBinding(sessionId, row, true);
-    if (binding && !modelGroupAutoSwitchFor(readModelGroupsConfigForSelected(), binding.selection)) return 0;
-    if (!binding && row.source !== 'bot') return 0;
-    if (await hasExplicitSessionTaskModel(sessionId)) return 0;
     const profiles = await readSessionRuntimeProfiles(sessionId);
     const control = profiles?.control ?? getSessionRuntimeControlSnapshot(sessionId);
     if (control.pending || !canApplyAutomaticRuntimeSelection(sessionId, control.generation)) return 0;
     if (!profiles && (!row.model || row.agentKind !== 'acp')) return 0;
+    if (allowSameSource && readInterruptedTurnAutoResumeSettings().enabled) return timeoutMs;
+    const binding = await activeModelGroupBinding(sessionId, row, true);
+    if (binding && !modelGroupAutoSwitchFor(readModelGroupsConfigForSelected(), binding.selection)) return 0;
+    if (!binding && row.source !== 'bot') return 0;
+    if (await hasExplicitSessionTaskModel(sessionId)) return 0;
     const current: FallbackRouteProfile = profiles?.effective ?? getSessionRuntimeControlSnapshot(sessionId).effectiveOverride ?? {
       agentKind: 'acp',
       model: row.model!,
@@ -25909,7 +25911,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       });
     },
     prepareUnhealthySession: prepareUnhealthySessionForSend,
-    readModelSilenceTimeout,
+    readModelSilenceTimeout: (sessionId, hasImages) => readModelSilenceTimeout(sessionId, hasImages, true),
     readAgentBotIdleTurn: async (sessionId, clientId, coordination) => {
       const checkpoint = Boolean(coordination && isBuddyActivityCheckpoint(clientId));
       const activityInput = clientId.startsWith('agent-bot-activity-input:');
@@ -26034,6 +26036,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       get: (createOpts) => modelGroupInputs.get(createOpts),
       isInterruptedTurnAutoResumeEnabled: () => readInterruptedTurnAutoResumeSettings().enabled,
     },
+    isModelSilenceSameSourceEnabled: () => readInterruptedTurnAutoResumeSettings().enabled,
     interruptedTurnAutoResumeGuard, autoResumeBookkeeping, botFallbackInputs, scheduledQuotaInputs, workerInputs,
     canSwitchAccountNow: canSwitchTaskAccount,
     saveTurnStartedAtForDeferred,
@@ -27182,9 +27185,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         throw err;
       }
     },
+    inheritSameTurnRecovery: (previous, steer) => {
+      const policy = modelGroupInputs.get(previous.createOpts);
+      if (policy !== undefined) modelGroupInputs.set(steer.createOpts, policy);
+      if (botFallbackInputs.has(previous.createOpts)) botFallbackInputs.add(steer.createOpts);
+      interruptedTurnAutoResumeHooks.inheritSameTurnRecovery(previous, steer);
+    },
     isResumableTurnErrorCandidate: canRecoverTurn,
     isScheduledQuotaInput: item => scheduledQuotaInputs.has(item.createOpts),
     providerGroupSwitchCandidate: (sessionId, signals, item) =>
+      (signals.reason !== MODEL_SILENCE_FAILOVER_TIMEOUT_REASON || !interruptedTurnAutoResumeHooks.hasRetriedSilentSource(item)) &&
       mixedProviderCanRetryTurn(sessionId, signals, workerInputs.has(item.createOpts)) && providerGroupService?.mayHandleTurnError(sessionId, signals)
         ? providerGroupSwitchCause(signals, 'run')
         : null,

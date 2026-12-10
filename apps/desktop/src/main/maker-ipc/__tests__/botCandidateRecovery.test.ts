@@ -545,7 +545,9 @@ describe('model group failure handling', () => {
     expect(modelGroupFailureScope(signals as never)).toBe(scope);
   });
 
-  function groupHarness(policy: 'enabled' | 'disabled' | null = 'enabled', interruptedResumeEnabled = true, isBot = false) {
+  function groupHarness(policy: 'enabled' | 'disabled' | null = 'enabled', interruptedResumeEnabled = true, isBot = false,
+    silenceSameSourceEnabled?: () => boolean,
+  ) {
     const observeSleepDecision = vi.fn();
     const item = { clientId: 'input', createOpts: {} };
     const botFallbackInputs = new WeakSet<object>();
@@ -585,6 +587,7 @@ describe('model group failure handling', () => {
       pendingContinuationOnlyAutoResumeRebuilds: new WeakMap(),
       log,
       botFallbackInputs,
+      isModelSilenceSameSourceEnabled: silenceSameSourceEnabled,
       modelGroupInputs: {
         get: (opts: object) => opts === item.createOpts ? policy ?? undefined : undefined,
         isInterruptedTurnAutoResumeEnabled: () => interruptedResumeEnabled,
@@ -594,8 +597,13 @@ describe('model group failure handling', () => {
       autoResumeAttemptToken: () => null,
     } as never);
     let lastResume: unknown;
-    const fail = async (signals: Record<string, unknown>, onContinuedInput = false) => {
-      const failedItem = onContinuedInput ? { ...item, autoResume: true, autoResumeInfo: lastResume } : item;
+    const fail = async (signals: Record<string, unknown>, onContinuedInput: boolean | 'steer' = false) => {
+      let failedItem = onContinuedInput ? { ...item, autoResume: true, autoResumeInfo: lastResume } : item;
+      if (onContinuedInput === 'steer') {
+        const steer = { ...item, clientId: 'steering' };
+        hooks.inheritSameTurnRecovery(failedItem as never, steer as never);
+        failedItem = steer;
+      }
       const progress = (hooks.onResumableTurnError as (...args: unknown[]) => unknown)('s', signals, failedItem);
       lastResume = progress;
       if (!progress) return null;
@@ -791,6 +799,29 @@ describe('model group failure handling', () => {
     } else {
       expect(h.resume).toHaveBeenCalledOnce();
     }
+  });
+
+  it.each([true, 'steer'] as const)('stops after one same-source silence retry (%s)', async followUp => {
+    const h = groupHarness(null, true, false, () => true);
+    const signals = { reason: 'model_silence_failover_timeout' };
+    h.fallback.mockResolvedValueOnce({ session: null, outcome: 'unchanged', silentSourceRetired: true });
+    expect(await h.fail(signals)).toMatchObject({ requireRouteChange: false });
+    expect(h.resume).toHaveBeenCalledOnce();
+    expect(await h.fail(signals, followUp)).toBeNull();
+    expect(h.resume).toHaveBeenCalledOnce();
+    expect(h.log.debug).toHaveBeenCalledWith('model silence recovery declined',
+      expect.objectContaining({ sameSourceRetried: true }));
+  });
+
+  it('continues after a source switch with same-source retry enabled', async () => {
+    const h = groupHarness('enabled', true, false, () => true);
+    h.fallback.mockResolvedValueOnce({
+      session: null, outcome: 'switched', sourceSwitch: { from: 'Original', to: 'Backup' },
+    });
+    expect(await h.fail({ reason: 'model_silence_failover_timeout' })).toMatchObject({ requireRouteChange: true });
+    expect(h.resume).toHaveBeenCalledWith('s', 1, {
+      agentSwitch: { from: 'Original', to: 'Backup', cause: 'timeout' },
+    });
   });
 
   it('records cause=timeout for model_silence_failover_timeout switches', async () => {
