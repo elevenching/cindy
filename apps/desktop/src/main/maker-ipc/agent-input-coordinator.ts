@@ -14,6 +14,7 @@ import { getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
 import { assertSharedTaskQueueMutation } from './sharedTaskInput.js';
 import { acceptTaskActionRecoveryCopy, assertTaskActionCurrent, bindTaskActionInput, combineInputGuards, hasTaskActionAuthorization, taskActionRevocationCode, taskActionInputGuard, TASK_ACTION_INPUT_GUARD } from './taskActionAuthorization.js';
 import { isBotGroupClientId } from '../../shared/botGroupChat.js';
+import { BUDDY_ACTIVITY_ROW_PREFIX, isBuddyActivityCheckpoint } from '../../shared/buddyActivity.js';
 import { BOT_SUBSCRIPTION_STARTUP_ADMISSION_REASON, REMOTE_STARTUP_RESTART_RECOVERY_REASON, isStartupTakeoverReason } from './botCandidateRecovery.js';
 import {
   attachStartupRecoveryRemainingMs,
@@ -1015,6 +1016,13 @@ function recordPendingTerminalEvent(active: ActiveTurn, event: ActiveTurnTermina
 
 function tailRecoveryKey(tail: AgentInputTailRecovery | undefined): string {
   return tail ? `${tail.id}:${tail.action}` : '';
+}
+
+function isAcceptedBuddyCheckpointRecovery(recovery: AgentInputRecovery): boolean {
+  if (recovery?.kind !== 'active-turn') return false;
+  const { item } = recovery;
+  return isBuddyActivityCheckpoint(item.clientId)
+    || item.botTaskCoordination?.delegationId.startsWith(BUDDY_ACTIVITY_ROW_PREFIX) === true;
 }
 
 function requiresTailRecoveryChange(error: string): boolean {
@@ -3679,7 +3687,9 @@ export class AgentInputCoordinator {
   ): Promise<{ projection: AgentInputProjection; outcome: AutoRetryOutcome }> {
     const state = this.getState(sessionId);
     const recovery = state.recovery;
-    if (!recovery) return { projection: this.getProjection(sessionId), outcome: 'superseded' };
+    if (!recovery || isAcceptedBuddyCheckpointRecovery(recovery)) {
+      return { projection: this.getProjection(sessionId), outcome: 'superseded' };
+    }
     const expectedHead = opts?.expectedQueueHeadClientId;
     if (expectedHead !== undefined && (recovery.kind !== 'queue-head'
       || recovery.clientId !== expectedHead || state.pendingQueue[0]?.clientId !== expectedHead)) {
@@ -5601,7 +5611,8 @@ export class AgentInputCoordinator {
             reason: state.networkRecoveryWait!.reason!,
           }
         : null,
-      errorRetryText: projectionRetryText(state.pendingQueue, state.recovery),
+      errorRetryText: isAcceptedBuddyCheckpointRecovery(state.recovery)
+        ? null : projectionRetryText(state.pendingQueue, state.recovery),
       credentialSwitchWait: state.credentialSwitchWait
         ? {
             clientId: state.credentialSwitchWait.clientId,
@@ -5634,7 +5645,7 @@ export class AgentInputCoordinator {
     const id = known && known.epoch === epoch && known.queueHead === queueHead && known.detached === detached
       && known.error === error ? known.id : crypto.randomUUID();
     if (id !== known?.id) this.tailRecoveryIds.set(state, { epoch, queueHead, detached, error, id });
-    if (!turnError) return { id, action: 'dismiss' };
+    if (!turnError || isAcceptedBuddyCheckpointRecovery(recovery)) return { id, action: 'dismiss' };
     if (recovery && projectionRetryText(state.pendingQueue, recovery) !== null) {
       return requiresTailRecoveryChange(turnError)
         ? { id, action: 'dismiss' }
@@ -8894,7 +8905,8 @@ export class AgentInputCoordinator {
     signals?: Omit<InterruptedTurnErrorSignals, 'message'>,
     preferProviderGroup = true,
   ): AutoResumeInfo | null {
-    if (this.providerGroupOnlyDirectInputs.has(item)) return null;
+    if (this.providerGroupOnlyDirectInputs.has(item)
+      || isAcceptedBuddyCheckpointRecovery(this.getState(sessionId).recovery)) return null;
     if (signals?.reason === 'codex_reconnect_stalled') {
       const recovery = this.states.get(sessionId)?.recovery;
       if (recovery?.kind === 'active-turn' && recovery.item === item) {
@@ -9075,6 +9087,7 @@ export class AgentInputCoordinator {
   ): boolean {
     return Boolean(
       this.deps.onUsageLimitedTurnError &&
+        !isAcceptedBuddyCheckpointRecovery(state.recovery) &&
         (!isSchedulerManagedInput(item) || Boolean(item.origin?.kind === 'scheduler' && item.origin.runId)) &&
         (state.recovery?.kind === 'active-turn' || (beforeDispatch && state.recovery?.kind === 'queue-head')) &&
         state.error !== null,
@@ -9128,6 +9141,7 @@ export class AgentInputCoordinator {
   ): boolean {
     return Boolean(
       this.deps.onNetworkRecoverableError &&
+        !isAcceptedBuddyCheckpointRecovery(state.recovery) &&
         !item.sharedTaskAuthor &&
         !state.autoResumePending &&
         !isUsageLimitCandidateCurrent(state) &&

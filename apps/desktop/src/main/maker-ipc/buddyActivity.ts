@@ -556,8 +556,13 @@ async function settleUnresolvedDuplexCheckpoint(ports: ReceiptPorts, row: Row, c
       () => checkpointRecipientMatches(ports, row, checkpoint.sessionId), ctx.parallelReplyToClientId,
       { rootId: duplex.rootId, inputIds: duplex.inputIds, messageKind: 'attention' });
   }
-  await moveActivity(ports, row, { ...ctx, checkpoint: undefined,
-    missingReceipt: ctx.missingReceipt && { ...ctx.missingReceipt, needsAction: false, actionDelivered: true } }, 'failed', text);
+  const retainReview = ctx.phase === 'reviewing' && checkpoint.ready && !checkpoint.nativeFailure
+    && ctx.finishedReportAt !== undefined && Boolean(ctx.reportHash && ctx.conclusion);
+  await moveActivity(ports, row, {
+    ...ctx,
+    checkpoint: retainReview ? { ...checkpoint, settled: true } : undefined,
+    missingReceipt: ctx.missingReceipt && { ...ctx.missingReceipt, needsAction: false, actionDelivered: true },
+  }, retainReview ? 'reviewing' : 'failed', text);
   await ports.settleDuplexTargets?.(parent, duplex.rootId, duplex.inputIds);
 }
 

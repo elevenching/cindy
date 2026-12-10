@@ -1490,6 +1490,50 @@ it('migrates a pending canonical checkpoint to the owning activity and refuses d
   expect((await f.service.listDuplexProjects('lead', ports, { rootId: 'A' }))[0]?.view.phase).toBe('failed');
 });
 
+it.each(['terminal error', 'restart'])('keeps a successful execution reviewable after a checkpoint %s', async (interruption) => {
+  const f = fixture();
+  const send = vi.fn(f.ports.send);
+  const ports = { ...f.ports, send };
+  const activity = mustRead(await f.service.run({ sessionId: 'lead', requestId: 'A', parallelReplyToClientId: 'A',
+    duplex: { rootId: 'A', inputIds: ['A'] },
+  }, { action: 'dispatch', key: 'retain-result', title: 'Previous work', message: 'Read A' }, ports));
+  const execution = { sessionId: activity.sessionId, inputId: 'buddy-activity:dispatch:' + activity.id };
+  const reported = mustRead(await f.service.run(execution, {
+    action: 'report', activity_id: activity.id, expected_revision: activity.revision, phase: 'completed',
+    progress: 'Work complete', conclusion: 'Changes complete', evidence: 'Verified saved output',
+  }, ports));
+  await f.service.onTerminal({ ...execution, senderSessionId: 'lead', outcome: 'completed', blocked: () => false }, ports);
+  const checkpoint = checkpointFor(f, activity.id, reported.revision);
+  const recover = () => f.service.recoverDelivery({
+    ...ports, readInputReceipt: async () => 'accepted',
+  }, () => { throw new Error('Checkpoint recovery failed'); });
+  if (interruption === 'restart') await recover();
+  else await f.service.onTerminal({ ...checkpoint, inputId: checkpoint.clientId, outcome: 'failed', blocked: () => false }, ports);
+  await recover();
+
+  expect(send).toHaveBeenCalledOnce();
+  expect(f.chat.size).toBe(1);
+  expect(await readBuddyActivityCheckpoint(db, checkpoint.sessionId, checkpoint.clientId, checkpoint.coordination)).toBe('covered');
+  expect(await reviewResult(f.service, f, 'A', activity.id, reported.revision, 'Stale review', ports))
+    .toMatchObject({ ok: false });
+  const followUp = { sessionId: 'lead', requestId: 'check-saved-result',
+    duplex: { rootId: 'A', inputIds: ['check-saved-result'], laneSessionId: checkpoint.sessionId } };
+  const current = await f.service.run(followUp, { action: 'read', activity_id: activity.id }, ports);
+  expect(current).toMatchObject({ ok: true, activity: {
+    phase: 'reviewing', sessionId: activity.sessionId, conclusion: 'Changes complete', evidence: 'Verified saved output',
+  } });
+  const publish = { action: 'publish' as const, activity_id: activity.id,
+    expected_revision: mustRead(current).revision, conclusion: 'Reviewed the saved output' };
+  expect(await f.service.run({ ...followUp, duplex: { ...followUp.duplex, rootId: 'B' } }, publish, ports))
+    .toMatchObject({ ok: false });
+  expect(await f.service.run(followUp, publish, ports)).toMatchObject({ ok: true, activity: { phase: 'completed' } });
+  expect(await f.service.run(followUp, publish, ports)).toMatchObject({ ok: true });
+  expect([...f.chat.values()].map(({ message }) => message).filter(message => message === publish.conclusion))
+    .toEqual([publish.conclusion]);
+  expect(f.starts).toEqual([activity.sessionId]);
+  expect(send).toHaveBeenCalledOnce();
+});
+
 it('surfaces an actionable reminder when receipt collection also ends without a receipt', async () => {
   const f = fixture();
   const sendDuplexContinuation = vi.fn(async ({ childSessionId }: { childSessionId: string; clientId: string }) =>

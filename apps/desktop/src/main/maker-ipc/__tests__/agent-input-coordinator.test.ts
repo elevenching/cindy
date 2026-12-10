@@ -23929,6 +23929,60 @@ describe('buddy checkpoint queue settlement', () => {
     botTaskCoordination: { delegationId: 'activity:work', senderSessionId: 'child', runSequence: 15 },
   });
 
+  it.each(['original checkpoint', 'legacy retry'])('dismisses a failed %s without replaying it', async (source) => {
+    const h = createHarness();
+    await h.coordinator.ensureQueueRestored(sid);
+    const input = source === 'original checkpoint' ? checkpoint : makeItem('previous-retry-uuid', checkpoint.text, {
+      botTaskCoordination: checkpoint.botTaskCoordination,
+    });
+    h.coordinator.enqueue(sid, input);
+    await vi.waitFor(() => expect(h.sendToAgent).toHaveBeenCalledOnce());
+    await flush();
+    h.coordinator.onTurnEvent(sid, 'error', 'verification timed out');
+    await flush();
+
+    expect(h.coordinator.getProjection(sid)).toMatchObject({
+      error: 'verification timed out', errorRetryText: null, tailRecovery: { action: 'dismiss' },
+      recovery: { kind: 'active-turn', item: { clientId: input.clientId } },
+    });
+    await expect(h.coordinator.retryLastErrorWithOutcome(sid)).resolves.toMatchObject({ outcome: 'superseded' });
+    await expect(h.coordinator.retryLastErrorWithOutcome(sid)).resolves.toMatchObject({ outcome: 'superseded' });
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+
+    finishTurn(h, sid);
+    h.coordinator.clearError(sid);
+    h.coordinator.enqueue(sid, makeItem('owner-followup', 'Verify the saved result'));
+    await vi.waitFor(() => expect(h.sendToAgent).toHaveBeenCalledTimes(2));
+    await flush();
+    h.coordinator.onTurnEvent(sid, 'error', 'ordinary reply failed');
+    await flush();
+    expect(h.coordinator.getProjection(sid)).toMatchObject({
+      tailRecovery: { action: 'retry', targetClientId: 'owner-followup' },
+    });
+    finishTurn(h, sid);
+    await expect(h.coordinator.retryLastErrorWithOutcome(sid)).resolves.toMatchObject({ outcome: 'resumed' });
+    await vi.waitFor(() => expect(h.sendToAgent).toHaveBeenCalledTimes(3));
+    expect(h.sendToAgent.mock.lastCall?.[1]).toEqual({ type: 'user', content: 'Verify the saved result' });
+  });
+
+  it('retries a queued checkpoint under its original identity after a pre-dispatch failure', async () => {
+    const reconcileBuddyCheckpoint = vi.fn(async () => 'ready' as const);
+    const h = createHarness({ reconcileBuddyCheckpoint });
+    await h.coordinator.ensureQueueRestored(sid);
+    h.sendToAgent.mockResolvedValueOnce(hostSendFailure('REHYDRATE_FAILED', 'Provider is unavailable'));
+    h.coordinator.enqueue(sid, checkpoint);
+    await flush();
+    expect(h.coordinator.getProjection(sid)).toMatchObject({
+      tailRecovery: { action: 'retry', targetClientId: checkpoint.clientId },
+    });
+    await h.coordinator.retryLastError(sid);
+    await vi.waitFor(() => expect(h.sendToAgent).toHaveBeenCalledTimes(2));
+    expect(h.sendToAgent.mock.lastCall?.[3].persistUserMessage?.clientId).toBe(checkpoint.clientId);
+    expect(reconcileBuddyCheckpoint).toHaveBeenLastCalledWith(sid, expect.objectContaining({
+      clientId: checkpoint.clientId, botTaskCoordination: checkpoint.botTaskCoordination,
+    }));
+  });
+
   it('waits for the terminal receipt before dropping the checkpoint and sending the next owner message', async () => {
     const receipt = deferred<'settled'>();
     const reconcileBuddyCheckpoint = vi.fn(() => receipt.promise);
