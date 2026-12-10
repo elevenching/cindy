@@ -69,7 +69,6 @@ export function readAgentBotInputBody(content?: string): {
   duplexAttachments?: AgentInputSerializedFile[];
   duplexAttachmentIdentity?: string;
   activityRootId?: string;
-  detachActivity?: boolean;
   replyQuote?: { clientId?: string };
 } {
   try {

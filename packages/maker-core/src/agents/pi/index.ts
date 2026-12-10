@@ -3196,7 +3196,8 @@ export class PiAgent extends BaseAgent {
       opts.remoteHostId && this.deps.remotePiSkipMcpBridge?.(opts.remoteHostId));
     const mcpReadyStartedAt = Date.now();
     let mcpReadyStatus: 'ok' | 'degraded' | 'skipped' = 'skipped';
-    if (opts[LOCAL_AGENT_CLIENT]) {
+    const pureSystemPrompt = opts[LOCAL_AGENT_CLIENT]?.pureSystemPrompt === true;
+    if (opts[LOCAL_AGENT_CLIENT] && !pureSystemPrompt) {
       const client = opts[LOCAL_AGENT_CLIENT]!;
       mcpBridge = { token: client.token, servers: [{ name: client.mcpName ?? 'client', url: client.url }] };
       registeredMcpServerNames.add(client.mcpName ?? 'client');
@@ -3252,7 +3253,7 @@ export class PiAgent extends BaseAgent {
 
     let makerMemoryIndex = '';
     let makerMemoryRules = '';
-    if (makerMemoryPromptEnabled) {
+    if (makerMemoryPromptEnabled && !pureSystemPrompt) {
       try {
         const memoryContext = await loadMemoryContext({
           manager: this.deps.makerMemory, scopeKey: memoryScopeKey, hosted: !!opts.deviceHosted,
@@ -3267,22 +3268,22 @@ export class PiAgent extends BaseAgent {
       }
     }
     const localGhostRoster = () => this.deps.getGhostRosterPrompt?.({ workingDir: opts.workingDir }) ?? '';
-    const ghostRosterPrompt = reviewMode || isolatedBotProfile(opts.botRuntimeProfile)
+    const ghostRosterPrompt = reviewMode || isolatedBotProfile(opts.botRuntimeProfile) || pureSystemPrompt
       ? ''
       : hosted
         ? deviceHostedGhostRoster(hosted, opts.ghostRosterSnapshot, localGhostRoster)
         : localGhostRoster();
     const promptSourceEntries: Array<[string, string | undefined]> = [
-      ['delivery', reviewMode ? undefined : this.deps.runtimeConfig.answerDeliveryPrompt?.trim()],
-      ['profile', reviewMode ? undefined : opts.botProfilePrompt?.trim()],
-      ['host', isolatedBotProfile(opts.botRuntimeProfile) ? undefined : this.deps.runtimeConfig.systemPrompt?.trim()],
+      ['delivery', reviewMode || pureSystemPrompt ? undefined : this.deps.runtimeConfig.answerDeliveryPrompt?.trim()],
+      ['profile', reviewMode || pureSystemPrompt ? undefined : opts.botProfilePrompt?.trim()],
+      ['host', isolatedBotProfile(opts.botRuntimeProfile) || pureSystemPrompt ? undefined : this.deps.runtimeConfig.systemPrompt?.trim()],
       ['plugins', ghostRosterPrompt.trim()],
-      ['profile', reviewMode ? undefined : opts.botProfileContextPrompt?.trim()],
-      ['memoryRules', makerMemoryRules],
-      ['memoryIndex', makerMemoryIndex.trim()],
-      ['user', reviewMode ? undefined : opts.botUserProfilePrompt?.trim()],
-      ['user', reviewMode ? undefined : (opts.readUserPromptForNativeStart ? opts.readUserPromptForNativeStart() : opts.userPrompt)?.trim()],
-      ['directories', piExtraDirsPrompt(mutableExtraDirs, mutableWritableDirs, mutableLibraryRoot)],
+      ['profile', reviewMode || pureSystemPrompt ? undefined : opts.botProfileContextPrompt?.trim()],
+      ['memoryRules', pureSystemPrompt ? undefined : makerMemoryRules],
+      ['memoryIndex', pureSystemPrompt ? undefined : makerMemoryIndex.trim()],
+      ['user', reviewMode || pureSystemPrompt ? undefined : opts.botUserProfilePrompt?.trim()],
+      ['user', reviewMode && !pureSystemPrompt ? undefined : (opts.readUserPromptForNativeStart ? opts.readUserPromptForNativeStart() : opts.userPrompt)?.trim()],
+      ['directories', pureSystemPrompt ? undefined : piExtraDirsPrompt(mutableExtraDirs, mutableWritableDirs, mutableLibraryRoot)],
     ];
     const promptSources: PiPromptSource[] = promptSourceEntries.flatMap(([source, text]) =>
       text ? [{ source, text }] : []);
@@ -3487,7 +3488,7 @@ export class PiAgent extends BaseAgent {
         initialProvider,
         '--model',
         initialWireModel,
-        ...(hardReadOnly ? ['--tools', 'read,grep,find,ls'] : []),
+        ...(hardReadOnly ? ['--tools', 'read,grep,find,ls'] : pureSystemPrompt ? ['--no-tools'] : []),
         ...(opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly ? ['--no-skills', '--no-context-files', '--no-prompt-templates'] : []),
         ...(isolatedBotProfile(opts.botRuntimeProfile) ? ['--no-context-files'] : []),
         ...(botSkillSelection.disableImplicitSkills ? ['--no-skills'] : []),
@@ -3500,7 +3501,9 @@ export class PiAgent extends BaseAgent {
           .some((existing) => canonicalSkillPath(existing) === canonicalSkillPath(skillPath)))
           .flatMap((skillPath) => ['--skill', skillPath]),
         ...(managedSkillRoot ? ['--skill', managedSkillRoot] : []),
-        ...(appendSystemPromptPath ? ['--append-system-prompt', appendSystemPromptPath] : []),
+        ...(pureSystemPrompt
+          ? ['--system-prompt', appendSystemPromptPath ?? '']
+          : appendSystemPromptPath ? ['--append-system-prompt', appendSystemPromptPath] : []),
         ...(guestContextExtensionPath ? ['--extension', guestContextExtensionPath] : []),
         '--extension',
         bridgeExtensionPath,
@@ -4927,6 +4930,7 @@ export class PiAgent extends BaseAgent {
         PI_CACHE_RETENTION: 'long',
         ...(mcpBridge && mcpBridge.servers.length > 0 ? { [PI_MCP_BRIDGE_ENV]: JSON.stringify(mcpBridge) } : {}),
         CINDY_LOCAL_HOST_TOOLS_ONLY: opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly ? '1' : '',
+        CINDY_PI_PURE_SYSTEM_PROMPT: pureSystemPrompt ? '1' : '',
       };
       for (const key of Object.keys(spawnEnv)) {
         const normalizedKey = key.toLowerCase();

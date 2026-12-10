@@ -104,7 +104,20 @@ export function createEventProjection(
     },
     accept(event: AgentEvent, terminal = true) {
       const d = object(event.data);
-      if (event.turnScope === 'background' || event.agentMeta?.parentUuid) return;
+      if (event.agentMeta?.parentUuid) return;
+      if (event.type === 'compact_boundary') {
+        emit({
+          type: 'compacted',
+          data: {
+            trigger: string(d.trigger) || 'auto',
+            ...(typeof d.preTokens === 'number' ? { preTokens: d.preTokens } : {}),
+            ...(typeof d.postTokens === 'number' ? { postTokens: d.postTokens } : {}),
+            ...(typeof d.boundaryId === 'string' && d.boundaryId ? { boundaryId: d.boundaryId } : {}),
+          },
+        });
+        return;
+      }
+      if (event.turnScope === 'background') return;
       if (ended) {
         if (event.type === 'done' && !usageReported && d.usage) {
           addEventUsage(d);
@@ -345,6 +358,7 @@ export async function openLocalAgentRuntime(
         url: bridge.url,
         token: bridge.token,
         hostToolsOnly: input.access === 'none',
+        ...(durable ? { pureSystemPrompt: true } : {}),
         ...(input.hostOwned && engine === 'acp' ? {
           isolatedPluginEngine: { toolNames: input.tools.map(tool => tool.name), emptyUrl: bridge.url + '/empty' },
         } : {}),
@@ -526,6 +540,8 @@ export async function openLocalAgentRuntime(
       } else throw new LocalAgentError('INVALID_INPUT', '所选 Cindy 模型不支持这类输入。');
     }
   };
+  const waitForCompaction = (signal?: AbortSignal): Promise<boolean> =>
+    closed || !handle ? Promise.resolve(false) : handle.flushPendingAutoCompact(45_000, signal).catch(() => false);
   return {
     ...(visibleHost ? { visibleSessionId: sessionId } : {}),
     get id() {
@@ -671,6 +687,7 @@ export async function openLocalAgentRuntime(
         throw error;
       }
     },
+    waitForCompaction,
     close: () => close(),
   };
 }

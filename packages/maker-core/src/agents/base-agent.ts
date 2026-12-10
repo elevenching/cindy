@@ -1209,6 +1209,7 @@ export interface LocalAgentClient {
   url: string;
   token: string;
   hostToolsOnly: boolean;
+  pureSystemPrompt?: boolean;
   isolatedPluginEngine?: { toolNames: readonly string[]; emptyUrl: string };
   mcpName?: string;
   storageDirectory?: string;
@@ -1605,6 +1606,8 @@ export interface AgentSessionHandle {
   exportSessionHtml?(outputPath?: string): Promise<string>;
 
   compactSession?(instructions?: string, beforeDispatch?: () => Promise<void>): Promise<ManualCompactResult>;
+
+  flushPendingAutoCompact?(timeoutMs?: number, signal?: AbortSignal): Promise<boolean>;
 
   getSessionTree?(): Promise<SessionTreeSnapshot>;
   navigateSessionTree?(

@@ -1497,11 +1497,12 @@ export class ClaudeCodeAgent extends BaseAgent {
         ),
       });
     }
-    const hostSystemPrompt = isolatedBotProfile(opts.botRuntimeProfile)
+    const pureSystemPrompt = opts[LOCAL_AGENT_CLIENT]?.pureSystemPrompt === true;
+    const hostSystemPrompt = isolatedBotProfile(opts.botRuntimeProfile) || pureSystemPrompt
       ? undefined
       : this.deps.runtimeConfig.systemPrompt;
     const localGhostRoster = () => this.deps.getGhostRosterPrompt?.({ workingDir: opts.workingDir }) ?? '';
-    const ghostRosterPrompt = opts.remoteHostId || reviewMode || isolatedBotProfile(opts.botRuntimeProfile)
+    const ghostRosterPrompt = opts.remoteHostId || reviewMode || isolatedBotProfile(opts.botRuntimeProfile) || pureSystemPrompt
       ? ''
       : hosted
         ? deviceHostedGhostRoster(hosted, opts.ghostRosterSnapshot, localGhostRoster)
@@ -1565,9 +1566,9 @@ export class ClaudeCodeAgent extends BaseAgent {
             workdir: opts.workingDir,
             agentKind: 'claude-code',
             getThresholdPct: getAutoCompactThresholdPct,
-            compactWhenFull: Boolean(opts.remoteHostId),
+            compactWhenFull: Boolean(opts.remoteHostId || pureSystemPrompt),
           });
-    const makerMemoryFlag = reviewMode
+    const makerMemoryFlag = reviewMode || pureSystemPrompt
       ? false
       : opts.makerMemoryEnabled ?? this.deps.runtimeConfig.makerMemoryEnabled ?? false;
     const makerMemory = this.deps.makerMemory;
@@ -1671,6 +1672,12 @@ export class ClaudeCodeAgent extends BaseAgent {
     const buildMcpServers = (): Record<string, McpServerConfig> | undefined => {
       const client = opts[LOCAL_AGENT_CLIENT];
       if (client && (!hosted || client.hostToolsOnly)) {
+        if (client.pureSystemPrompt) {
+          hostMcpServerNames = new Set();
+          registeredMcpServerNames = hostMcpServerNames;
+          nonHarnessMcpServerNames = hostMcpServerNames;
+          return undefined;
+        }
         hostMcpServerNames = new Set([client.mcpName ?? 'client']);
         registeredMcpServerNames = hostMcpServerNames;
         nonHarnessMcpServerNames = hostMcpServerNames;
@@ -2837,6 +2844,17 @@ export class ClaudeCodeAgent extends BaseAgent {
     let sendInAcceptPhase = false;
     let queuedBridgeTurns = 0;
     let hostAutoCompactInFlight = false;
+    let idleAutoCompactActive = false;
+    let idleAutoCompactBoundarySeen = false;
+    const idleAutoCompactWaiters = new Set<(compacted: boolean) => void>();
+    const settleIdleAutoCompactWaiters = (compacted: boolean): void => {
+      idleAutoCompactActive = false;
+      idleAutoCompactBoundarySeen = false;
+      if (idleAutoCompactWaiters.size === 0) return;
+      const waiters = [...idleAutoCompactWaiters];
+      idleAutoCompactWaiters.clear();
+      for (const resolve of waiters) resolve(compacted);
+    };
     type ActiveBridgeKind = 'rewind' | 'cancellation';
     let activeBridgeKind: ActiveBridgeKind | null = null;
     let activeBridgeRewindResumeAt: string | undefined;
@@ -3037,7 +3055,11 @@ export class ClaudeCodeAgent extends BaseAgent {
       beginNewTurn(mutableFastMode ? 'priority' : 'standard');
       resetToolLoopGuards();
       turnInFlight = true;
-      if (origin === 'idle') hostAutoCompactInFlight = true;
+      if (origin === 'idle') {
+        hostAutoCompactInFlight = true;
+        idleAutoCompactActive = true;
+        idleAutoCompactBoundarySeen = false;
+      }
       inputQueue.push({
         type: 'user',
         message: { role: 'user', content: '/compact' },
@@ -3048,17 +3070,19 @@ export class ClaudeCodeAgent extends BaseAgent {
     }
 
     function noteHostAutoCompactTerminalFailure(message: string): void {
-      if (!hostAutoCompactInFlight) return;
+      if (!hostAutoCompactInFlight && !idleAutoCompactActive) return;
       if (!opts.remoteHostId && isDeterministicHostCompactFailure(message)) {
         autoCompactController?.markNeedsRollover('host_auto_compact_failed');
       } else {
         autoCompactController?.onCompactCanceled('host_auto_compact_failed');
       }
+      settleIdleAutoCompactWaiters(idleAutoCompactBoundarySeen);
     }
 
     function cancelIdleHostAutoCompact(reason: string): boolean {
-      if (!hostAutoCompactInFlight) return false;
+      if (!hostAutoCompactInFlight && !idleAutoCompactActive) return false;
       autoCompactController?.onCompactCanceled(reason);
+      settleIdleAutoCompactWaiters(idleAutoCompactBoundarySeen);
       return true;
     }
 
@@ -3232,20 +3256,23 @@ export class ClaudeCodeAgent extends BaseAgent {
             ? { toolGuards: remoteToolGuards }
             : {}),
           systemPrompt: (() => {
+            const pureInstructions = pureSystemPrompt
+              ? (opts.readUserPromptForNativeStart ? opts.readUserPromptForNativeStart() : opts.userPrompt)?.trim() ?? ''
+              : undefined;
             const appendParts = {
-              answerDeliveryPrompt: reviewMode ? undefined : this.deps.runtimeConfig.answerDeliveryPrompt,
+              answerDeliveryPrompt: reviewMode || pureSystemPrompt ? undefined : this.deps.runtimeConfig.answerDeliveryPrompt,
               makerMemoryRules,
               ghostRosterPrompt,
               hostSystemPrompt,
               makerMemoryIndex,
-              botProfilePrompt: reviewMode ? undefined : opts.botProfilePrompt,
+              botProfilePrompt: reviewMode || pureSystemPrompt ? undefined : opts.botProfilePrompt,
               botProfileContextPrompt:
-                reviewMode ? undefined : opts.botProfileContextPrompt,
-              botUserProfilePrompt: reviewMode ? undefined : opts.botUserProfilePrompt,
-              userPrompt: reviewMode ? undefined : opts.readUserPromptForNativeStart ? opts.readUserPromptForNativeStart() : opts.userPrompt,
-              ...(hosted ? { deviceHostedNote: deviceHostedClaudeNote(hosted, opts.workingDir) } : {}),
+                reviewMode || pureSystemPrompt ? undefined : opts.botProfileContextPrompt,
+              botUserProfilePrompt: reviewMode || pureSystemPrompt ? undefined : opts.botUserProfilePrompt,
+              userPrompt: reviewMode || pureSystemPrompt ? undefined : opts.readUserPromptForNativeStart ? opts.readUserPromptForNativeStart() : opts.userPrompt,
+              ...(hosted && !pureSystemPrompt ? { deviceHostedNote: deviceHostedClaudeNote(hosted, opts.workingDir) } : {}),
             };
-            const appendText = buildClaudeSystemPromptAppend(appendParts);
+            const appendText = pureSystemPrompt ? pureInstructions ?? '' : buildClaudeSystemPromptAppend(appendParts);
             this.deps.logger.info('session startup context footprint', {
               ...buildStartupContextFootprint({
                 engine: 'claude-code',
@@ -3265,11 +3292,12 @@ export class ClaudeCodeAgent extends BaseAgent {
                   hostSystem: appendParts.hostSystemPrompt,
                   makerMemoryIndex: appendParts.makerMemoryIndex,
                   makerMemoryRules: appendParts.makerMemoryRules,
-                  userPrompt: appendParts.userPrompt,
+                  userPrompt: pureSystemPrompt ? pureInstructions : appendParts.userPrompt,
                 },
                 mcpServerNames: Object.keys(remoteMcpServers ?? {}),
               }),
             });
+            if (pureSystemPrompt) return pureInstructions ?? '';
             return {
               type: 'preset' as const,
               preset: 'claude_code' as const,
@@ -3750,20 +3778,23 @@ export class ClaudeCodeAgent extends BaseAgent {
           ...thinkingOpts,
           pathToClaudeCodeExecutable: binaryPath,
           systemPrompt: (() => {
+            const pureInstructions = pureSystemPrompt
+              ? (opts.readUserPromptForNativeStart ? opts.readUserPromptForNativeStart() : opts.userPrompt)?.trim() ?? ''
+              : undefined;
             const appendParts = {
-              answerDeliveryPrompt: reviewMode ? undefined : this.deps.runtimeConfig.answerDeliveryPrompt,
+              answerDeliveryPrompt: reviewMode || pureSystemPrompt ? undefined : this.deps.runtimeConfig.answerDeliveryPrompt,
               makerMemoryRules,
               ghostRosterPrompt,
               hostSystemPrompt,
               makerMemoryIndex,
-              botProfilePrompt: reviewMode ? undefined : opts.botProfilePrompt,
+              botProfilePrompt: reviewMode || pureSystemPrompt ? undefined : opts.botProfilePrompt,
               botProfileContextPrompt:
-                reviewMode ? undefined : opts.botProfileContextPrompt,
-              botUserProfilePrompt: reviewMode ? undefined : opts.botUserProfilePrompt,
-              userPrompt: reviewMode ? undefined : opts.readUserPromptForNativeStart ? opts.readUserPromptForNativeStart() : opts.userPrompt,
-              ...(hosted ? { deviceHostedNote: deviceHostedClaudeNote(hosted, opts.workingDir) } : {}),
+                reviewMode || pureSystemPrompt ? undefined : opts.botProfileContextPrompt,
+              botUserProfilePrompt: reviewMode || pureSystemPrompt ? undefined : opts.botUserProfilePrompt,
+              userPrompt: reviewMode || pureSystemPrompt ? undefined : opts.readUserPromptForNativeStart ? opts.readUserPromptForNativeStart() : opts.userPrompt,
+              ...(hosted && !pureSystemPrompt ? { deviceHostedNote: deviceHostedClaudeNote(hosted, opts.workingDir) } : {}),
             };
-            const appendText = buildClaudeSystemPromptAppend(appendParts);
+            const appendText = pureSystemPrompt ? pureInstructions ?? '' : buildClaudeSystemPromptAppend(appendParts);
             this.deps.logger.info('session startup context footprint', {
               ...buildStartupContextFootprint({
                 engine: 'claude-code',
@@ -3783,11 +3814,12 @@ export class ClaudeCodeAgent extends BaseAgent {
                   hostSystem: appendParts.hostSystemPrompt,
                   makerMemoryIndex: appendParts.makerMemoryIndex,
                   makerMemoryRules: appendParts.makerMemoryRules,
-                  userPrompt: appendParts.userPrompt,
+                  userPrompt: pureSystemPrompt ? pureInstructions : appendParts.userPrompt,
                 },
                 mcpServerNames: Object.keys(mcpServers ?? {}),
               }),
             });
+            if (pureSystemPrompt) return pureInstructions ?? '';
             return {
               type: 'preset' as const,
               preset: 'claude_code' as const,
@@ -4007,6 +4039,7 @@ export class ClaudeCodeAgent extends BaseAgent {
     function clearBridgeState(): void {
       queuedBridgeTurns = 0;
       hostAutoCompactInFlight = false;
+      settleIdleAutoCompactWaiters(false);
       activeBridgeKind = null;
       activeBridgeRewindResumeAt = undefined;
       bridgeCompactUsageSnapshot = null;
@@ -4818,7 +4851,10 @@ export class ClaudeCodeAgent extends BaseAgent {
     function completeTranslatedTurnEnd(): void {
       pendingToolIds.clear();
       const endingHostAutoCompact = hostAutoCompactInFlight;
+      const endingIdleAutoCompact = idleAutoCompactActive;
+      const idleCompacted = idleAutoCompactBoundarySeen;
       hostAutoCompactInFlight = false;
+      if (endingIdleAutoCompact) settleIdleAutoCompactWaiters(idleCompacted);
       if (queuedBridgeTurns > 0) {
         queuedBridgeTurns -= 1;
         log.debug('onTurnEnd: consumed one bridge turn, keeping turnInFlight + plan state', {
@@ -4844,7 +4880,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       turnInFlight = false;
       startPendingBashContinuationGrace();
       clearUpstreamResponseIdle();
-      if (!endingHostAutoCompact) triggerAutoCompactIfNeeded();
+      if (!endingHostAutoCompact && !endingIdleAutoCompact) triggerAutoCompactIfNeeded();
     }
     function interruptForToolLoop(verdict: HardToolLoopVerdict, parentToolUseId?: string): void {
       const loopHint = verdict.reason === 'consecutive'
@@ -5198,6 +5234,7 @@ export class ClaudeCodeAgent extends BaseAgent {
                     },
                     onCompactBoundary: () => {
                       hostAutoCompactInFlight = false;
+                      if (idleAutoCompactActive) idleAutoCompactBoundarySeen = true;
                       autoCompactController.onCompactBoundary();
                     },
                   }
@@ -6505,6 +6542,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         pendingToolIds.clear();
         turnInFlight = false;
         clearBridgeState();
+        settleIdleAutoCompactWaiters(false);
         closed = true;
         try {
           dismissAllPending('session_closed', 'deny');
@@ -6560,6 +6598,29 @@ export class ClaudeCodeAgent extends BaseAgent {
 
       events(): AsyncIterable<AgentEvent> {
         return consumedEventStream();
+      },
+
+      flushPendingAutoCompact(timeoutMs = 45_000, signal?: AbortSignal): Promise<boolean> {
+        if (closed || !idleAutoCompactActive || signal?.aborted) return Promise.resolve(false);
+        return new Promise<boolean>((resolve) => {
+          let done = false;
+          let timer: NodeJS.Timeout | undefined;
+          const finish = (compacted: boolean) => {
+            if (done) return;
+            done = true;
+            if (timer) clearTimeout(timer);
+            signal?.removeEventListener('abort', onAbort);
+            idleAutoCompactWaiters.delete(finish);
+            resolve(compacted);
+          };
+          const onAbort = () => finish(idleAutoCompactBoundarySeen);
+          idleAutoCompactWaiters.add(finish);
+          if (timeoutMs > 0) {
+            timer = setTimeout(() => finish(idleAutoCompactBoundarySeen), timeoutMs);
+            (timer as unknown as { unref?: () => void }).unref?.();
+          }
+          signal?.addEventListener('abort', onAbort, { once: true });
+        });
       },
 
       getUsageSnapshot(): UsageSnapshot {

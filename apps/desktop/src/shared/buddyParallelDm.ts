@@ -5,7 +5,6 @@ export interface ParallelBuddyInput {
   text: string;
   replyToClientId?: string;
   activityRootId?: string;
-  detachActivity?: boolean;
   attachmentNames?: string[];
 }
 
@@ -51,6 +50,7 @@ export interface AgentBotInputTarget extends AgentBotActivityIdentity {
   startupContinuationId?: string;
   pausedAtStartup?: boolean;
   delegated?: boolean;
+  executionAction?: 'dispatched' | 'continued';
   deliveredToActivity?: true;
   silent?: boolean;
 }
@@ -78,6 +78,9 @@ export interface ParallelBuddyMeta extends AgentBotActivityIdentity {
   startupContinuationId?: string;
   pausedAtStartup?: boolean | 1;
   state: ParallelBuddyState;
+  delegated?: boolean;
+  executionAction?: 'dispatched' | 'continued';
+  silent?: boolean;
   targets?: AgentBotInputTarget[];
 }
 
@@ -92,8 +95,15 @@ export function readParallelBuddyMeta(value: unknown): ParallelBuddyMeta | undef
 }
 
 export function parallelBuddyTargets(meta: ParallelBuddyMeta): readonly AgentBotInputTarget[] {
-  return meta.targets ?? [{ rootId: meta.rootId, state: meta.state, startupContinuationId: meta.startupContinuationId,
-    pausedAtStartup: Boolean(meta.pausedAtStartup) }];
+  return meta.targets ?? [{
+    rootId: meta.rootId,
+    state: meta.state,
+    startupContinuationId: meta.startupContinuationId,
+    pausedAtStartup: Boolean(meta.pausedAtStartup),
+    ...(meta.delegated ? { delegated: true } : {}),
+    ...(meta.executionAction ? { executionAction: meta.executionAction } : {}),
+    ...(meta.silent ? { silent: true } : {}),
+  }];
 }
 
 export function parallelBuddyTarget(meta: ParallelBuddyMeta | undefined, rootId: string): AgentBotInputTarget | undefined {

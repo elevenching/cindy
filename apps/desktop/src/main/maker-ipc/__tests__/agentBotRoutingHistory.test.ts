@@ -10,9 +10,11 @@ import type { HostToolRun } from '../../local-agent/server.js';
 it('resumes one discriminator and appends only a new input and changed activity data', async () => {
   const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-routing-'));
   const sends: string[] = [];
+  const rules: Array<string | undefined> = [];
   const resumes: Array<string | undefined> = [];
-  const open = async ({ resume }: { resume?: string }, host: HostToolRun) => {
+  const open = async ({ resume, instructions }: { resume?: string; instructions?: string }, host: HostToolRun) => {
     resumes.push(resume);
+    rules.push(instructions);
     return {
       id: 'native-discriminator', resumed: Boolean(resume), close: async () => {},
       async call(_method: string, input: Record<string, unknown>) {
@@ -24,12 +26,14 @@ it('resumes one discriminator and appends only a new input and changed activity 
   };
   try {
     const first = { directory, open, scope: ['lead', 'bot'], signal: new AbortController().signal,
-      assertCurrent: async () => {}, activities: [{ id: 'existing', kind: 'question' as const, goal: 'Previously tracked', pendingInputs: [] }] };
+      assertCurrent: async () => {}, compactionObservable: true, activities: [{ id: 'existing', kind: 'question' as const, goal: 'Previously tracked', pendingInputs: [] }] };
     await routeAgentBotInput({ ...first, input: { clientId: 'A', text: 'first input' } });
     await routeAgentBotInput({ ...first, input: { clientId: 'B', text: 'new input' } });
     await routeAgentBotInput({ ...first, input: { clientId: 'B', text: 'new input' } });
     expect(resumes).toEqual([undefined, 'native-discriminator']);
-    expect(sends[0]).toContain('first input');
+    expect(rules[0]).toContain('Return exactly one JSON object');
+    expect(rules[1]).toBe(rules[0]);
+    expect(JSON.parse(sends[0]!).ownerMessage.text).toBe('first input');
     expect(sends[0]).toContain('Previously tracked');
     expect(JSON.parse(sends[1]!)).toEqual({
       updated: [], removed: [], ownerMessage: { clientId: 'B', text: 'new input' },
@@ -42,18 +46,22 @@ it('resumes one discriminator and appends only a new input and changed activity 
 it('retries an omitted group mode, preserves the decision on replay, and never starts a group from a receipt', async () => {
   const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-routing-group-'));
   const sends: string[] = [];
+  const rules: Array<string | undefined> = [];
   const targets = ['Cost', 'Access', 'Safety'].map(speakerLabel => ({
     new: { kind: 'question', goal: 'Discuss ' + speakerLabel }, part: speakerLabel, speakerLabel,
   }));
-  const open = async (_route: { resume?: string }, host: HostToolRun) => ({
-    id: 'group-discriminator', resumed: Boolean(_route.resume), close: async () => {},
-    async call(_method: string, input: Record<string, unknown>) {
-      sends.push((input.parts as { text: string }[])[0]!.text);
-      const result = sends.length === 1 ? targets : targets.map(target => ({ ...target, collaborationMode: 'round_robin' }));
-      host.emit({ type: 'text', data: JSON.stringify({ targets: result }) });
-      host.emit({ type: 'turn_end', data: { status: 'completed' } });
-    },
-  });
+  const open = async (_route: { resume?: string; instructions?: string }, host: HostToolRun) => {
+    rules.push(_route.instructions);
+    return {
+      id: 'group-discriminator', resumed: Boolean(_route.resume), close: async () => {},
+      async call(_method: string, input: Record<string, unknown>) {
+        sends.push((input.parts as { text: string }[])[0]!.text);
+        const result = sends.length === 1 ? targets : targets.map(target => ({ ...target, collaborationMode: 'round_robin' }));
+        host.emit({ type: 'text', data: JSON.stringify({ targets: result }) });
+        host.emit({ type: 'turn_end', data: { status: 'completed' } });
+      },
+    };
+  };
   try {
     const options = { directory, open, scope: ['lead', 'discussion-bot'], signal: new AbortController().signal,
       assertCurrent: async () => {}, activities: [], input: { clientId: 'cohort', text: 'Have three people discuss and summarize.' } };
@@ -61,8 +69,8 @@ it('retries an omitted group mode, preserves the decision on replay, and never s
     expect(parsed).toMatchObject({ targets: targets.map(target => ({ ...target, collaborationMode: 'round_robin' })) });
     expect(await routeAgentBotInput(options)).toEqual(parsed);
     expect(sends).toHaveLength(2);
-    expect(sends[1]).toContain('"collaborationMode":"round_robin","targets"');
-    expect(sends[1]).toContain('chooses a participant to summarize');
+    expect(rules[1]).toContain('"collaborationMode":"round_robin","targets"');
+    expect(rules[1]).toContain('chooses a participant to summarize');
     const fromReceipt = await routeAgentBotInput({ ...options, input: { clientId: 'receipt', text: 'A result' },
       receipt: { ownerInputId: 'cohort', rootId: 'source', messageId: 'publication', depth: 1 } });
     expect(fromReceipt).toEqual({ targets: [], moveInputIds: [] });
@@ -82,12 +90,14 @@ it('completes the native wait only for the accepted activity and input', async (
   await expect(waiting).resolves.toEqual({ outcome: 'completed', outputId: 'final-answer' });
 });
 
-it('upgrades legacy resumed discriminator checkpoints once without resetting history and forwards non-quantitative summaries', async () => {
+it('rebuilds a legacy discriminator once to move the routing rules into the system slot and forwards non-quantitative summaries', async () => {
   const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-routing-upgrade-'));
   const sends: string[] = [];
+  const rules: Array<string | undefined> = [];
   const resumes: Array<string | undefined> = [];
-  const open = async ({ resume }: { resume?: string }, host: HostToolRun) => {
+  const open = async ({ resume, instructions }: { resume?: string; instructions?: string }, host: HostToolRun) => {
     resumes.push(resume);
+    rules.push(instructions);
     return {
       id: 'native-discriminator', resumed: Boolean(resume), close: async () => {},
       async call(_method: string, input: Record<string, unknown>) {
@@ -129,11 +139,9 @@ it('upgrades legacy resumed discriminator checkpoints once without resetting his
     await routeAgentBotInput({ ...common, input: { clientId: 'C1', text: 'Follow up on that fix' } });
     await routeAgentBotInput({ ...common, input: { clientId: 'C2', text: 'Another follow-up' } });
 
-    expect(resumes).toEqual(['native-discriminator', 'native-discriminator']);
-    expect(sends[0]).toContain('Updated routing rules (supersede earlier routing instructions):');
-    expect(sends[0]).toContain('Priority 1 — Explicit pointer:');
-    expect(sends[0]).toContain('NEVER split or open a new activity merely because of turn or round count');
-    expect(sends[0]).toContain('"explicitReplyActivity":"old-root"');
+    expect(resumes).toEqual([undefined, 'native-discriminator']);
+    expect(rules[0]).toContain('Explicit binding vs. pure-context quotes:');
+    expect(rules[0]).toContain('NEVER split or open a new activity merely because of turn or round count');
     expect(sends[0]).toContain('"status":"settled"');
     expect(sends[0]).toContain('"projects":[{"id":"p-1","title":"Retry fix","state":"completed"}]');
     expect(sends[0]).not.toMatch(/turnCount|roundCount/i);
@@ -142,7 +150,7 @@ it('upgrades legacy resumed discriminator checkpoints once without resetting his
       updated: [],
       removed: [],
       ownerMessage: { clientId: 'C2', text: 'Another follow-up' },
-      explicitReplyActivity: 'old-root',
+      activeActivities: [{ id: 'old-root', goal: 'Fix retry loop', status: 'settled' }],
     });
 
     const persisted = JSON.parse(await readFile(file, 'utf8')) as { instructionHash?: string };
@@ -196,9 +204,9 @@ it('offers changed turns once, rebuilding the full index when the model changes 
 
 it('retries once on a clean session when malformed output puts an object in activityId and never persists bad output', async () => {
   const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-routing-recover-'));
-  const calls: Array<{ resume?: string; text: string }> = [];
+  const calls: Array<{ resume?: string; instructions?: string; text: string }> = [];
   let seq = 0;
-  const open = async ({ resume }: { resume?: string }, host: HostToolRun) => {
+  const open = async ({ resume, instructions }: { resume?: string; instructions?: string }, host: HostToolRun) => {
     seq += 1;
     const id = `discriminator-${seq}`;
     return {
@@ -207,7 +215,7 @@ it('retries once on a clean session when malformed output puts an object in acti
       close: async () => {},
       async call(_method: string, input: Record<string, unknown>) {
         const text = (input.parts as { text: string }[])[0]!.text;
-        calls.push({ resume, text });
+        calls.push({ resume, instructions, text });
         const payload = resume
           ? '{"targets":[{"activityId":{"kind":"question","goal":"Check tasks"}}]}'
           : calls.length === 1
@@ -228,7 +236,8 @@ it('retries once on a clean session when malformed output puts an object in acti
     const recovered = await routeAgentBotInput({ ...common, input: { clientId: 'in-2', text: 'Check tasks' } });
 
     expect(calls.map(c => c.resume)).toEqual([undefined, 'discriminator-1', undefined]);
-    expect(calls[2]!.text).toContain('"new":{"kind":"question","goal":"short goal"}');
+    expect(calls[2]!.instructions).toContain('Never place an object inside "activityId"');
+    expect(JSON.parse(calls[2]!.text).ownerMessage.text).toBe('Check tasks');
     expect(recovered).toMatchObject({ targets: [{ new: { kind: 'question', goal: 'Check tasks' } }] });
 
     const key = createHash('sha256').update(JSON.stringify(scope)).digest('hex');
@@ -334,6 +343,7 @@ it('forwards archived quoted turns as read-only background while rejecting appen
       turns,
       quotedArchivedActivityId: 'archived-root',
       quotedInputIds: ['old-1'],
+      quotedMessage: { id: 'ans-1', text: 'Old answer', sourceActivityId: 'archived-root', sourceActivityState: 'archived' },
       input: { clientId: 'new-1', text: 'Use that old result', replyToClientId: 'ans-1' },
     });
     const payload = JSON.parse(sends[0]!.split('\n').at(-1)!) as {
@@ -343,9 +353,8 @@ it('forwards archived quoted turns as read-only background while rejecting appen
     };
     expect(payload.explicitReplyActivity).toBeUndefined();
     expect(payload.ownerMessage).toMatchObject({
-      quotedActivityId: 'archived-root',
-      quotedActivityArchived: true,
-      quotedInputIds: ['old-1'],
+      quotedReference: { id: 'ans-1', text: 'Old answer', sourceActivityId: 'archived-root',
+        sourceActivityState: 'archived', quotedInputIds: ['old-1'] },
     });
     expect(payload.turnUpdates).toEqual([expect.objectContaining({ rootId: 'archived-root', inputId: 'old-1' })]);
     expect(routed).toMatchObject({
@@ -369,10 +378,12 @@ it('forwards archived quoted turns as read-only background while rejecting appen
 it('isolates closing activities and status inquiries into new read-only question activities and rejects appends', async () => {
   const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-routing-closing-'));
   const sends: string[] = [];
+  const rules: Array<string | undefined> = [];
   const resumes: Array<string | undefined> = [];
   let reply = '{"targets":[{"new":{"kind":"question","goal":"Check closeout progress"},"context":{"activities":["closing-root"],"inputs":[]}}],"moveInputIds":[]}';
-  const open = async ({ resume }: { resume?: string }, host: HostToolRun) => {
+  const open = async ({ resume, instructions }: { resume?: string; instructions?: string }, host: HostToolRun) => {
     resumes.push(resume);
+    rules.push(instructions);
     return {
       id: `disc-closing-${resumes.length}`,
       resumed: Boolean(resume),
@@ -405,18 +416,17 @@ it('isolates closing activities and status inquiries into new read-only question
       quotedClosingActivityId: 'closing-root',
       input: { clientId: 'inq-1', text: '查一下，这个收尾到底在收什么？', replyToClientId: 'msg-1' },
     });
-    expect(sends[0]).toContain('Status/progress queries vs. work instructions:');
-    expect(sends[0]).toContain('Closing activities in closingActivities (closeoutInProgress: true) are removed from candidates');
+    expect(rules[0]).toContain('Status/progress queries vs. work instructions:');
+    expect(rules[0]).toContain('CANNOT receive appended instructions');
     const payload = JSON.parse(sends[0]!.split('\n').at(-1)!) as {
       closingActivities?: typeof closingActivities;
       explicitReplyActivity?: string;
       ownerMessage: { quotedActivityId?: string; quotedActivityClosing?: boolean };
     };
-    expect(payload.closingActivities).toEqual(closingActivities);
+    expect(payload.closingActivities).toEqual(['closing-root']);
     expect(payload.explicitReplyActivity).toBeUndefined();
     expect(payload.ownerMessage).toMatchObject({
-      quotedActivityId: 'closing-root',
-      quotedActivityClosing: true,
+      quotedReference: { id: 'msg-1', sourceActivityId: 'closing-root', sourceActivityState: 'closing' },
     });
     expect(routed).toMatchObject({
       targets: [{
@@ -437,6 +447,80 @@ it('isolates closing activities and status inquiries into new read-only question
       quotedClosingActivityId: 'closing-root',
       input: { clientId: 'inq-2', text: '再试一次追加', replyToClientId: 'msg-1' },
     })).rejects.toThrow(/available activity/);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it('retains the open ledger across pinned and receipt turns, then reanchors after compaction', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-routing-reanchor-'));
+  const payloads: Array<Record<string, unknown>> = [];
+  const roots = ['a', 'b'].map(id => ({ id, kind: 'question' as const, goal: id, pendingInputs: [] }));
+  const longAnswer = '完整答复'.repeat(500);
+  try {
+    const options = {
+      directory, scope: ['compaction'], signal: new AbortController().signal,
+      assertCurrent: async () => {}, activities: roots, compactionObservable: true,
+      messages: [{ id: 'earlier-answer', role: 'assistant' as const, rootIds: ['a'], position: 1, text: longAnswer }],
+      open: async ({ resume }: { resume?: string }, host: HostToolRun) => ({
+        id: 'persistent', resumed: Boolean(resume), close: async () => {},
+        async call(_method: string, input: Record<string, unknown>) {
+          payloads.push(JSON.parse((input.parts as { text: string }[])[0]!.text));
+          host.emit({ type: 'text', data: '{"targets":[]}' });
+          host.emit({ type: 'turn_end', data: { status: 'completed' } });
+        },
+        async waitForCompaction() {
+          if (payloads.length !== 3) return false;
+          host.emit({ type: 'compacted' });
+          return true;
+        },
+      }),
+    };
+    await routeAgentBotInput({ ...options, input: { clientId: '1', text: 'First' } });
+    await routeAgentBotInput({ ...options, input: { clientId: '2', text: 'Pinned' }, pinnedActivityId: 'a' });
+    await routeAgentBotInput({ ...options, input: { clientId: '3', text: 'Receipt' },
+      receipt: { ownerInputId: '2', rootId: 'a', messageId: 'receipt', depth: 1 },
+      appendableActivityIds: new Set(['b']) });
+    await routeAgentBotInput({ ...options, input: { clientId: '4', text: 'Next' }, activities: [roots[1]!] });
+    await routeAgentBotInput({ ...options, input: { clientId: '5', text: 'Following' }, activities: [roots[1]!] });
+    expect(payloads[0]).toMatchObject({
+      updated: [{ id: 'a' }, { id: 'b' }], messageUpdates: [{ id: 'earlier-answer', text: longAnswer }],
+    });
+    expect(payloads[1]).toMatchObject({ updated: [], removed: [], ineligibleActivityIds: ['b'] });
+    expect(payloads[2]).toMatchObject({ updated: [], removed: [], ineligibleActivityIds: ['a'] });
+    expect(payloads[3]).toMatchObject({ updated: [{ id: 'b' }], removed: ['a'],
+      reanchoredAfterCompaction: true, messageUpdates: [] });
+    expect(payloads[4]).toMatchObject({ updated: [], removed: [] });
+    expect(payloads[4]).not.toHaveProperty('reanchoredAfterCompaction');
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it('retries a rewritten split and preserves the exact user slices', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-routing-slices-'));
+  let attempts = 0;
+  try {
+    const decision = await routeAgentBotInput({
+      directory, scope: ['slices'], signal: new AbortController().signal, assertCurrent: async () => {},
+      activities: [], input: { clientId: 'split', text: '核查原答复；实施 P0 和 P1' },
+      open: async (_route, host) => ({
+        id: 'slices', resumed: false, close: async () => {},
+        async call() {
+          attempts++;
+          host.emit({ type: 'text', data: JSON.stringify({
+            collaborationMode: 'independent',
+            targets: [
+              { new: { kind: 'question', goal: '核查' }, part: attempts === 1 ? '复核上一条回答' : '核查原答复' },
+              { new: { kind: 'project', goal: '实施' }, part: '实施 P0 和 P1' },
+            ],
+          }) });
+          host.emit({ type: 'turn_end', data: { status: 'completed' } });
+        },
+      }),
+    });
+    expect(attempts).toBe(2);
+    expect(decision).toMatchObject({ targets: [{ part: '核查原答复' }, { part: '实施 P0 和 P1' }] });
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

@@ -88,10 +88,10 @@ const project = { kind: 'project', goal: 'Investigate in the workspace' } as con
 const append = (activityId: string, moveInputIds: string[] = []): Route => ({ kind: 'append', activityId, moveInputIds });
 
 describe('Agent Bot private timeline', () => {
-  it('routes a quoted closeout to the exact activity and runs the archive hook after publication and settlement', async () => {
+  it('routes an explicit closeout to the exact activity and runs the archive hook after publication and settlement', async () => {
     const h = harness(new Map());
     h.port.restoreActivities = async () => [{ id: 'activity-a', goal: 'A' }, { id: 'activity-b', goal: 'B' }];
-    h.port.resolveQuotedActivity = async () => ({ id: 'activity-b', goal: 'B' });
+    h.port.resolveTarget = async () => ({ goal: 'B' });
     const finished = deferred<void>();
     h.port.afterPublishSettle = async (root, inputs, result, delegated, idle) => {
       expect({ root, result, delegated }).toEqual({ root: 'activity-b', result: 'completed', delegated: false });
@@ -102,7 +102,7 @@ describe('Agent Bot private timeline', () => {
       return { archived: true };
     };
     const run = h.stage('finish');
-    await h.duplex.submit({ clientId: 'finish', text: '收尾并归档', replyToClientId: 'quoted-result' }, h.port);
+    await h.duplex.submit({ clientId: 'finish', text: '收尾并归档', replyToClientId: 'quoted-result', activityRootId: 'activity-b' }, h.port);
     expect(await run.started).toMatchObject({ rootId: 'activity-b', closeoutIntent: 'closeout' });
     expect(h.routeLog).toEqual([]);
     run.finish('report');
@@ -179,7 +179,7 @@ describe('Agent Bot private timeline', () => {
     const decide = vi.fn<AgentBotDuplexPorts['decide']>(async (input, candidates, _signal, quotedId, quotedContext) => {
       expect(candidates.some(candidate => candidate.id === 'archived-root')).toBe(false);
       expect(quotedId).toBeUndefined();
-      expect(quotedContext).toEqual({ archivedActivityId: 'archived-root' });
+      expect(quotedContext).toMatchObject({ archivedActivityId: 'archived-root', quotedActivityState: 'archived' });
       return { kind: 'question', goal: `New from ${input.clientId}` };
     });
     h.port.decide = decide;
@@ -218,7 +218,7 @@ describe('Agent Bot private timeline', () => {
     const first = h.stage('follow-up');
     const publication = h.expectPublication('follow-up');
     await h.duplex.submit({ clientId: 'follow-up', text: 'New requirement', activityRootId: 'older-root',
-      replyToClientId: 'quoted-reply', detachActivity: true }, h.port);
+      replyToClientId: 'quoted-reply' }, h.port);
     expect(await first.started).toMatchObject({
       rootId: 'older-root', inputs: [{ replyToClientId: 'quoted-reply' }],
     });
@@ -477,14 +477,14 @@ it('pins an evicted quoted activity for the classifier and can append to it', as
   h.duplex.abortAll();
 });
 
-it.each([true, undefined])('uses automatic routing for detached or unbound quotes (detachActivity=%s)', async detachActivity => {
+it.each([true, false])('uses automatic routing for quotes whether or not the source belongs to an activity (%s)', async linked => {
   const h = harness(new Map([['follow-up', question]]));
-  const resolveQuote = vi.fn(async () => detachActivity ? { id: 'original-root', goal: 'Previous goal' } : undefined);
+  const resolveQuote = vi.fn(async () => linked ? { id: 'original-root', goal: 'Previous goal' } : undefined);
   h.port.resolveQuotedActivity = resolveQuote;
   const turn = h.stage('follow-up');
   const publication = h.expectPublication('follow-up');
-  const replyToClientId = detachActivity ? 'duplex-reply' : 'legacy-reply';
-  await h.duplex.submit({ clientId: 'follow-up', text: 'A different question', replyToClientId, detachActivity }, h.port);
+  const replyToClientId = linked ? 'duplex-reply' : 'legacy-reply';
+  await h.duplex.submit({ clientId: 'follow-up', text: 'A different question', replyToClientId }, h.port);
   expect(await turn.started).toMatchObject({ rootId: 'follow-up', inputs: [{ replyToClientId }] });
   expect(h.routeLog).toEqual(['follow-up']);
   expect(resolveQuote).toHaveBeenCalledTimes(1);
@@ -699,7 +699,8 @@ it('cannot route an activity receipt back to its source', async () => {
   await h.duplex.submit({ clientId: 'automatic', text: 'Receipt', receipt }, h.port);
   await vi.waitFor(() => expect(h.port.warn).toHaveBeenCalled());
   expect(h.port.decide).toHaveBeenCalledWith(expect.objectContaining({ receipt }),
-    [expect.objectContaining({ id: 'other' })], expect.any(AbortSignal), undefined, undefined);
+    [expect.objectContaining({ id: 'source' }), expect.objectContaining({ id: 'other' })],
+    expect.any(AbortSignal), undefined, { appendableActivityIds: new Set(['other']) });
   expect(h.bound.size).toBe(0);
   h.duplex.abortAll();
 });
@@ -794,9 +795,10 @@ describe('closeout candidate isolation and concurrent status queries', () => {
     expect(h.bound.get('status-inquiry')).toBe('status-inquiry');
     expect(decideCalls).toEqual([{
       inputId: 'status-inquiry',
-      candidates: [],
+      candidates: ['activity-a'],
       quotedId: undefined,
       quotedContext: {
+        appendableActivityIds: new Set(),
         closingActivities: [expect.objectContaining({ id: 'activity-a', closeoutInProgress: true })],
       },
     }]);
@@ -872,9 +874,12 @@ describe('closeout candidate isolation and concurrent status queries', () => {
     }, h.port);
     await decideStarted.promise;
     expect(decideCalls[0]).toEqual({
-      candidates: [],
+      candidates: ['activity-btn'],
       quotedId: undefined,
       quotedContext: {
+        appendableActivityIds: new Set(),
+        quotedActivityId: 'activity-btn',
+        quotedActivityState: 'closing',
         closingActivityId: 'activity-btn',
         closingActivities: [expect.objectContaining({ id: 'activity-btn', closeoutInProgress: true })],
       },

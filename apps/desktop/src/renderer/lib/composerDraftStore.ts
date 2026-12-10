@@ -54,7 +54,7 @@ export interface ComposerDraft {
   focusAtEnd?: boolean;
   quotes?: ChatQuote[];
   botGroupQuote?: BotGroupQuoteView;
-  botReplyQuote?: ChatReplyQuote & { activityRootId?: string; detachActivity?: boolean };
+  botReplyQuote?: ChatReplyQuote & { activityRootId?: string };
   botGroupTopicTitle?: string;
   botGroupMentions?: BotGroupTrackedMention[];
   browserComments?: BrowserCommentDraftItem[];

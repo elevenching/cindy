@@ -1,10 +1,8 @@
-import { useTranslation } from 'react-i18next';
 import type { ChatMessage } from '@/lib/makerChatStore';
 import type { ChatReplyQuote } from '../../../shared/chatReplyQuote';
 import { BotGroupQuoteBlock, BotGroupQuotePreview } from './BotGroupQuote';
 import type { BotChatQuoteValue } from './botChatQuoteContext';
-import { botReplyQuoteDisplay, botReplyQuoteFor, quotedBotActivityRoot, setPendingBotReplyQuote, type PendingBotReplyQuote } from './botDmQuote';
-import { useAgentBotActivities } from './useAgentBotActivities';
+import { botReplyQuoteDisplay, botReplyQuoteFor, setPendingBotReplyQuote, type PendingBotReplyQuote } from './botDmQuote';
 
 export function BotChatQuoteInBubble({ quote, context, align = 'right' }: {
   quote: ChatReplyQuote;
@@ -59,31 +57,14 @@ export function BotChatReplyTarget({ message, context, agentBotReplySourceIds, a
   );
 }
 
-export function BotChatQuoteComposerPreview({ composerKey, quote, getMessage, names, agentBot, supplementing }: {
+export function BotChatQuoteComposerPreview({ composerKey, quote, getMessage, names }: {
   composerKey: string;
   quote: PendingBotReplyQuote;
   getMessage: (clientId: string) => ChatMessage | undefined;
   names: BotChatQuoteValue['names'];
-  agentBot?: { botId: string; sessionId: string };
-  supplementing?: boolean;
 }) {
-  const { t } = useTranslation();
-  const rootId = agentBot && !quote.detachActivity && !supplementing ? quotedBotActivityRoot(quote, getMessage) : undefined;
-  const { rows } = useAgentBotActivities(agentBot?.botId ?? '', agentBot?.sessionId ?? '', rootId, Boolean(rootId));
-  const activity = rootId ? rows?.find(row => row.rootId === rootId && row.canSupplement) : undefined;
   return (
     <div className="px-3 py-2">
-      {activity && (
-        <div className="mb-1 flex min-w-0 flex-wrap items-center gap-x-2 text-12 text-[var(--text-secondary)]">
-          <span className="min-w-0 truncate" title={activity.title}>
-            {t('bots.duplex.quoteSource', { title: activity.title || t('bots.activity.title') })}
-          </span>
-          <button type="button" className="shrink-0 rounded px-1.5 py-0.5 underline hover:bg-[var(--surface-hover)]"
-            onClick={() => setPendingBotReplyQuote(composerKey, { ...quote, detachActivity: true })}>
-            {t('bots.duplex.detachActivity')}
-          </button>
-        </div>
-      )}
       <BotGroupQuotePreview display={botReplyQuoteDisplay(quote, getMessage(quote.clientId), names)}
         onRemove={() => setPendingBotReplyQuote(composerKey, null)} />
     </div>

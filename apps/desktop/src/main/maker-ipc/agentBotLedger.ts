@@ -11,7 +11,7 @@ import { alias } from 'drizzle-orm/sqlite-core';
 import { AGENT_BOT_AUTOMATIC_ROUNDS, AGENT_BOT_AUTOMATIC_TURNS } from './agentBotCollaboration.js';
 import { botSessionLinks, messages, sessions } from '../localDb/schema.js';
 import { readAgentBotInputBody } from './agentBotAttachments.js';
-import type { AgentBotBackground, AgentBotBackgroundSource } from './agentBotActivityPolicy.js';
+import { capExtremeRoutingText, type AgentBotBackground, type AgentBotBackgroundSource } from './agentBotActivityPolicy.js';
 import type { AgentBotRoutingMessage, AgentBotRoutingTurn } from './agentBotDuplex.js';
 import { extractPlainText } from './agentHandoff.js';
 
@@ -88,7 +88,7 @@ export async function updateAgentBotInput(
 }
 
 export function patchAgentBotTarget(meta: ParallelBuddyMeta, rootId: string,
-  patch: Partial<Pick<AgentBotInputTarget, 'state' | 'pausedAtStartup' | 'startupContinuationId' | 'delegated' | 'silent' | 'deliveredToActivity'>>,
+  patch: Partial<Pick<AgentBotInputTarget, 'state' | 'pausedAtStartup' | 'startupContinuationId' | 'delegated' | 'executionAction' | 'silent' | 'deliveredToActivity'>>,
 ): ParallelBuddyMeta | undefined {
   const target = parallelBuddyTarget(meta, rootId);
   if (!target || (target.state !== 'accepted' && target.state !== 'running')) return;
@@ -155,8 +155,8 @@ export async function readAgentBotEventIndex(owner: Ledger, sessionId: string, c
     if (row.role === 'user' && meta.receipt && row.id !== inputId) return [];
     return [{
       id: row.id, role: row.role, position: row.position, rootIds: targets.map(target => target.rootId),
-      text: (extractPlainText(row.content) ||
-        readAgentBotInputBody(row.content).duplexAttachments?.map(file => file.name).join(', ') || '').slice(0, 640),
+      text: capExtremeRoutingText(extractPlainText(row.content) ||
+        readAgentBotInputBody(row.content).duplexAttachments?.map(file => file.name).join(', ') || ''),
     }] satisfies AgentBotRoutingMessage[];
   });
   return { messages: indexed, watermarks };
@@ -176,15 +176,15 @@ export function indexAgentBotTurns(rows: readonly {
   for (const row of rows) {
     const meta = readParallelBuddyMeta(row.meta);
     if (row.role !== 'assistant' || !meta || !row.id) continue;
-    const answer = { answerId: row.id, answerExcerpt: extractPlainText(row.content).slice(0, 640) };
+    const answer = { answerId: row.id, answerExcerpt: capExtremeRoutingText(extractPlainText(row.content)) };
     for (const inputId of meta.inputIds ?? []) answers.set(key(meta.rootId, inputId), answer);
   }
   return rows.flatMap(row => {
     const meta = readParallelBuddyMeta(row.meta);
     if (row.role !== 'user' || !meta || meta.receipt || !row.id) return [];
     const inputId = row.id;
-    const ownerText = (extractPlainText(row.content) ||
-      readAgentBotInputBody(row.content).duplexAttachments?.map(file => file.name).join(', ') || '').slice(0, 800);
+    const ownerText = capExtremeRoutingText(extractPlainText(row.content) ||
+      readAgentBotInputBody(row.content).duplexAttachments?.map(file => file.name).join(', ') || '');
     return parallelBuddyTargets(meta).filter(target => target.state !== 'accepted' && known.has(target.rootId))
       .map(target => ({ rootId: target.rootId, inputId, ownerText, ...answers.get(key(target.rootId, inputId)) }));
   });

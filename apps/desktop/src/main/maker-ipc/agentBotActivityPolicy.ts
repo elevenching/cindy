@@ -67,9 +67,23 @@ const EXECUTION_SESSION_POLICY = [
   'Activity execution protocol:',
   '- Follow the official `hand-off` skill and account buddy handoff rules for delegation, session reuse (never split by turn count), and checkpoint verification.',
   '- With `buddy_activity` (`dispatch`/`continue`), omit `kind`, pass `project_path` only for a registered project, and treat `explicitPointer` (`supplement`/`quote`) with the bound execution snapshot below as pointing to the existing work.',
+  '- When `buddy_activity` `dispatch` or `continue` succeeds and the only reply would be a pure acceptance acknowledgment (no question, error/blocker, split explanation, substantive progress, or deliverable), call `buddy_activity` with `action="silence"` instead of publishing a main-chat bubble.',
 ].join('\n');
 
 export const AGENT_BOT_BACKGROUND_BUDGET = 60_000;
+export const AGENT_BOT_EXTREME_TEXT_CAP = 48_000;
+
+export function capExtremeRoutingText(text: string): string {
+  if (text.length <= AGENT_BOT_EXTREME_TEXT_CAP) return text;
+  return text.slice(0, AGENT_BOT_EXTREME_TEXT_CAP) + '\n[... truncated beyond 48000 chars]';
+}
+
+export function summarizeActivityNote(text: string | undefined): string | undefined {
+  if (!text) return undefined;
+  const normalized = text.replace(/\s+/g, ' ').trim();
+  if (!normalized) return undefined;
+  return normalized.length <= 240 ? normalized : normalized.slice(0, 237) + '...';
+}
 
 export interface AgentBotBackgroundTurn {
   rootId: string;
@@ -234,13 +248,14 @@ export function buildAgentBotActivityTurnEnvelope(input: {
   }
 
   if (input.background) sections.push(renderBackground(input.background));
-  if (input.part) {
-    sections.push('This message addresses multiple activities. The full owner message below is for reference. Only carry out this part: ' + input.part);
-  }
   if (input.mergedReplyInstruction) {
     sections.push(input.mergedReplyInstruction);
   }
-  sections.push(input.part ? 'Full owner message:\n' + input.ownerText : input.ownerText);
+  sections.push(
+    input.part
+      ? 'Assigned request slice (from a multi-intent user message; carry out only this slice):\n' + input.part
+      : input.ownerText,
+  );
   return sections.filter(Boolean).join('\n\n');
 }
 
@@ -287,13 +302,11 @@ export function buildAgentBotActivityCloseoutEnvelope(input: {
       ...(input.previousCloseout ? { previousCloseout: input.previousCloseout } : {}),
     }),
   ];
-  if (input.part) {
-    sections.push('Closeout portion requested in this multi-target owner message: ' + input.part);
-  }
+  const requestText = input.part?.trim() || input.ownerText?.trim();
   sections.push(
-    input.ownerText?.trim()
-      ? 'Owner closeout request:\n' + input.ownerText
-      : 'The owner clicked Finish Activity in the UI. Execute the Unified Activity Closeout & Archive Protocol now.',
+    requestText
+      ? 'User closeout request:\n' + requestText
+      : 'The user clicked Finish Activity in the UI. Execute the Unified Activity Closeout & Archive Protocol now.',
   );
   return sections.join('\n\n');
 }

@@ -7,7 +7,7 @@ import { BOT_SKILL_MAX_BODY_BYTES, parseBotSkillFile, withBotSkillWrite } from '
 import { PROJECT_SETTINGS_GUIDE, PROJECT_SETTINGS_PATH, isStandardProjectSkill } from './botProjectSettingsGuide.js';
 import { GROUP_REQUEST_GUIDANCE, GROUP_TEAMMATE_PROJECT_GUIDANCE } from './groupCollaborationSkillContent.js';
 
-export const TEAMMATE_TEMPLATE_VERSION = 13;
+export const TEAMMATE_TEMPLATE_VERSION = 14;
 export const TEAMMATE_TEMPLATE_RECORD = path.join('.cindy', 'template.json');
 export const OFFICIAL_HANDOFF_SKILL_RELATIVE_PATH = '.agents/skills/hand-off/SKILL.md';
 const PENDING_DIR = path.join('.cindy', 'template');
@@ -196,7 +196,7 @@ export function teammateTemplateFiles(displayName: string): Record<string, strin
       '2. Reuse vs. create fresh by goal continuity and stage boundary (never by turn count). Follow explicit user references, quotes, or supplements first, and continue an existing execution session (`list_sessions` with `target_session_id`, or `buddy_activity read` + `continue`) for ongoing investigation, retries, follow-up fixes, verification, deployment, enablement, closeout, or summarizing changes just completed.',
       '3. Otherwise start a fresh execution session (`buddy_activity dispatch` when available, or `send_to_session` with no `target_session_id`) when entering an independent new stage, starting parallel work, or when a prior session carries unrelated stage baggage or requires separate permissions or environment. Keep the engine and model unless the user asked for others.',
       '4. Forward the user\'s request faithfully without rewriting it into a fixed template or prescribing project steps, Git strategy, workspace isolation, or completion criteria. Put the user\'s original wording first (original attachments are forwarded automatically with the handoff), and add only brief context the execution session cannot read on its own — such as resolving references, confirmed decisions or constraints, or concurrent work. Point to `get_chat_history` if deeper background is needed.',
-      '5. Tell the user in a line or two which task you started, in which project, and what it will do. Then stop and yield the turn: do not duplicate the work here.',
+      '5. Tell the user in a line or two which task you started, in which project, and what it will do, then stop and yield the turn without duplicating work here — UNLESS you are in an Agent Bot activity and `dispatch` or `continue` succeeded with only a pure acceptance acknowledgment to say (no question, error/blocker, split note, substantive progress, or deliverable), in which case follow "In an Agent Bot activity" below and call `buddy_activity` `silence`.',
       '',
       '## Report back',
       '',
@@ -210,6 +210,7 @@ export function teammateTemplateFiles(displayName: string): Record<string, strin
       '',
       '- Continue receiving user supplements and quotes for this activity\'s goal, and delegate registered-project or heavy non-project work via `buddy_activity dispatch` (omit `kind`; pass `project_path` for a registered project and omit it otherwise) and `continue`.',
       '- Keep routine progress and verification inside the activity, use `buddy_activity post` for a separate question, progress update, or coordination message, and publish verified conclusions, deliverables, and user decisions concisely back to the main chat.',
+      '- When `buddy_activity dispatch` or `continue` succeeds and the only thing to say is pure acceptance acknowledgment (no question, blocker/exception, split explanation, substantive progress, or deliverable), call `buddy_activity` with `action="silence"` instead of publishing a main-chat bubble.',
       '- Coordinate with the user before any action that affects shared host processes or other parallel activities.',
       '',
       '## Scheduled work',

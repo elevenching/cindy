@@ -5,7 +5,7 @@ import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts
 import { openDmThreadTab } from '@/features/right-sidebar/lib/openTopicTab';
 import { toast } from '@/lib/toast';
 import type { AgentBotActivityArchiveRequest, AgentBotActivityItem, AgentBotActivityQuery } from '../../../shared/agentBotActivities';
-import type { ParallelBuddyMeta } from '../../../shared/buddyParallelDm';
+import { parallelBuddyTargets, type AgentBotInputTarget, type ParallelBuddyMeta } from '../../../shared/buddyParallelDm';
 import { formatTopicTabTitle } from './botGroupSidebarSession';
 import { clearAgentBotActivityTarget, clearAgentBotActivityTargetForRoot, useAgentBotActivityTarget } from './agentBotActivityTarget';
 import { useAgentBotActivities } from './useAgentBotActivities';
@@ -155,33 +155,78 @@ export function AgentBotActivityInputStatus({ meta, botId, sessionId }: {
   sessionId?: string;
 }) {
   const { t } = useTranslation();
-  const paused = Boolean(meta.pausedAtStartup || meta.targets?.some(target => target.pausedAtStartup));
-  if ((meta.state !== 'failed' && meta.state !== 'interrupted') || paused) return null;
-  const targetRootId = meta.targets?.find(target => target.state === meta.state)?.rootId ?? meta.rootId;
-  const failed = meta.state === 'failed';
+  if (meta.targets && meta.targets.length === 0) return null;
+  const targets = parallelBuddyTargets(meta);
+  const multi = Boolean(meta.targets && meta.targets.length > 1);
+  const entries: Array<{
+    key: string;
+    rootId: string;
+    state: AgentBotInputTarget['state'];
+    labelKey: string;
+    failed?: boolean;
+    targetLabel?: string;
+  }> = [];
+  for (const target of targets) {
+    if (meta.pausedAtStartup || target.pausedAtStartup) continue;
+    const targetLabel = multi ? (target.speakerLabel || target.new?.goal) : undefined;
+    if (target.state === 'failed') {
+      entries.push({ key: target.rootId, rootId: target.rootId, state: target.state, labelKey: 'bots.duplex.failed', failed: true, targetLabel });
+    } else if (target.state === 'interrupted') {
+      entries.push({ key: target.rootId, rootId: target.rootId, state: target.state, labelKey: 'bots.duplex.unconfirmed', targetLabel });
+    } else if (target.state === 'running') {
+      const labelKey = target.executionAction === 'continued'
+        ? 'bots.duplex.continued'
+        : target.executionAction === 'dispatched' || target.delegated
+          ? 'bots.duplex.dispatched'
+          : 'bots.duplex.processing';
+      entries.push({ key: target.rootId, rootId: target.rootId, state: target.state, labelKey, targetLabel });
+    } else if (target.state === 'completed' && target.silent) {
+      const labelKey = target.executionAction === 'continued'
+        ? 'bots.duplex.continued'
+        : target.executionAction === 'dispatched' || target.delegated
+          ? 'bots.duplex.dispatched'
+          : 'bots.duplex.handledSilently';
+      entries.push({ key: target.rootId, rootId: target.rootId, state: target.state, labelKey, targetLabel });
+    }
+  }
+  if (!entries.length) return null;
   return (
-    <div
-      role="status"
-      data-agent-bot-input-status={meta.state}
-      className="mt-1 flex flex-wrap items-center justify-end gap-1.5 text-12 text-[var(--text-secondary)]"
-    >
-      <AlertCircle
-        size={13}
-        aria-hidden
-        className={failed ? 'shrink-0 text-[var(--error-fg)]' : 'shrink-0 text-[var(--text-secondary)]'}
-      />
-      <span>{t(failed ? 'bots.duplex.failed' : 'bots.duplex.unconfirmed')}</span>
-      {botId && sessionId && (
-        <button
-          type="button"
-          className="rounded px-1 py-0.5 text-12 text-[var(--text-secondary)] underline hover:text-foreground focus-visible:ring-1 focus-visible:ring-[var(--focus-ring)]"
-          onClick={() => {
-            void openActivity({ botId, sessionId }, targetRootId).catch(() => toast.error(t('bots.dmThread.openFailed')));
-          }}
+    <div className="mt-1 flex flex-col items-end gap-0.5 text-12 text-[var(--text-secondary)]">
+      {entries.map(entry => (
+        <div
+          key={entry.key}
+          role="status"
+          data-agent-bot-input-status={entry.state}
+          className="flex max-w-full flex-wrap items-center justify-end gap-1.5"
         >
-          {t('bots.duplex.viewActivity')}
-        </button>
-      )}
+          {entry.state === 'failed' || entry.state === 'interrupted' ? (
+            <AlertCircle
+              size={13}
+              aria-hidden
+              className={entry.failed ? 'shrink-0 text-[var(--error-fg)]' : 'shrink-0 text-[var(--text-secondary)]'}
+            />
+          ) : (
+            <Check size={13} aria-hidden className="shrink-0 text-[var(--text-secondary)]" />
+          )}
+          {entry.targetLabel && (
+            <span className="max-w-44 truncate text-[var(--text-secondary)]" title={entry.targetLabel}>
+              {entry.targetLabel}
+            </span>
+          )}
+          <span>{t(entry.labelKey)}</span>
+          {botId && sessionId && (
+            <button
+              type="button"
+              className="rounded px-1 py-0.5 text-12 text-[var(--text-secondary)] underline hover:text-foreground focus-visible:ring-1 focus-visible:ring-[var(--focus-ring)]"
+              onClick={() => {
+                void openActivity({ botId, sessionId }, entry.rootId).catch(() => toast.error(t('bots.dmThread.openFailed')));
+              }}
+            >
+              {t('bots.duplex.viewActivity')}
+            </button>
+          )}
+        </div>
+      ))}
     </div>
   );
 }

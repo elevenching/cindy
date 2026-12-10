@@ -396,7 +396,7 @@ import { BotChatQuoteComposerPreview } from '@/features/bots/BotChatQuoteViews';
 import { mergeAgentBotActivityMessages } from '@/features/bots/agentBotActivityMessages';
 import { AgentBotActivityComposerTarget } from '@/features/bots/AgentBotActivityWorkspace';
 import { clearAgentBotActivityTarget, clearAgentBotActivityTargetForRoot, readAgentBotActivityTarget, useAgentBotActivityTarget } from '@/features/bots/agentBotActivityTarget';
-import { clearSentBotReplyQuote, getPendingBotReplyQuote, quotedBotActivityRoot, setPendingBotReplyQuote, usePendingBotReplyQuote } from '@/features/bots/botDmQuote';
+import { clearSentBotReplyQuote, getPendingBotReplyQuote, setPendingBotReplyQuote, usePendingBotReplyQuote } from '@/features/bots/botDmQuote';
 import { useBotReplyTargetPreference } from '@/features/bots/useBotReplyTargetPreference';
 import { canFocusWithoutJumpLoad } from '@/lib/searchJumpTargeting';
 import { getMakerMemoryEnabled } from '@/lib/memorySettingsStore';
@@ -4700,8 +4700,7 @@ function CCAgentSessionContent({
         const quote = getPendingBotReplyQuote(quoteDraftKey);
         const target = duplexBot ? readAgentBotActivityTarget(targetSessionId) : null;
         const activityRootId = activitySupplementActive ? activitySupplement!.rootId : target?.rootId;
-        const detachActivity = Boolean(duplexBot && quote?.detachActivity);
-        const key = JSON.stringify([targetSessionId, quote?.clientId, activityRootId, detachActivity, message,
+        const key = JSON.stringify([targetSessionId, quote?.clientId, activityRootId, message,
           files?.map(file => [file.id, file.name, file.path, file.url, file.annotationStrokes])]);
         const clientId = parallelInputAttempt.current?.key === key
           ? parallelInputAttempt.current.clientId : 'buddy-parallel:' + crypto.randomUUID();
@@ -4716,7 +4715,6 @@ function CCAgentSessionContent({
           await window.electronAPI.maker.input.sendParallelBuddy(targetSessionId, {
             clientId, text: message, ...(quote ? { replyToClientId: quote.clientId } : {}),
             ...(activityRootId && { activityRootId }),
-            ...(detachActivity && { detachActivity }),
             ...(prepared && { files: serializeAttachedFiles(prepared) }),
           });
           requestFollowLatest(targetSessionId, followGeneration);
@@ -6218,8 +6216,7 @@ function CCAgentSessionContent({
     showReplyTargets: showBotReplyTargets,
     quote: (quote) => {
       if (readOnly || !quoteDraftKey) return;
-      const activityRootId = duplexBot ? quotedBotActivityRoot(quote, getQuoteMessage) : undefined;
-      setPendingBotReplyQuote(quoteDraftKey, activityRootId ? { ...quote, activityRootId } : quote);
+      setPendingBotReplyQuote(quoteDraftKey, quote);
     },
     locate: (clientId) => requestChatTaskFocus(sessionId, clientId),
   } : null, [botChatIdentity, botQuoteNames, duplexBot, getQuoteMessage, quoteDraftKey, readOnly, remoteDeviceId, sessionId, showBotReplyTargets]);
@@ -7230,8 +7227,7 @@ function CCAgentSessionContent({
                       {pendingReplyQuote && quoteDraftKey && <BotChatQuoteComposerPreview composerKey={quoteDraftKey}
                         quote={pendingReplyQuote}
                         getMessage={id => activityTranscript?.quoteContext.getMessage(id) ?? getQuoteMessage(id)}
-                        names={botQuoteNames}
-                        agentBot={composerAgentBot} supplementing={Boolean(activityTarget)} />}
+                        names={botQuoteNames} />}
                     </>
                   ) : remoteMakeCards.handlesSession ? <SessionResourceCards state={remoteMakeCards} /> : undefined}
                   shortcutFocusKey={viewVisible ? activityTarget?.focusKey ?? (paneFocused ? shortcutFocusKey : undefined) : undefined}

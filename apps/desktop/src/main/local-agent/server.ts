@@ -49,6 +49,7 @@ export interface LocalAgentRuntime {
   resumed: boolean;
   visibleSessionId?: string;
   call(method: string, params: Record<string, unknown>): Promise<unknown>;
+  waitForCompaction?(signal?: AbortSignal): Promise<boolean>;
   close(): Promise<void>;
 }
 export interface LocalAgentClientIdentity {
@@ -733,6 +734,7 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
           run.touched = Date.now();
           return runtime.call(method, params);
         },
+        waitForCompaction: (signal) => runtime.waitForCompaction?.(signal) ?? Promise.resolve(false),
         close: async () => {
           host.signal.removeEventListener('abort', abort);
           await close();

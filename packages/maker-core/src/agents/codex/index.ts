@@ -5247,7 +5247,7 @@ assertRouteCurrent();
     };
     const readSessionMcpConfig = (): Record<string, unknown> => {
       const client = opts[LOCAL_AGENT_CLIENT];
-      if (client) return {
+      if (client) return client.pureSystemPrompt ? {} : {
         [`mcp_servers.${client.mcpName ?? 'client'}.url`]: client.url,
         [`mcp_servers.${client.mcpName ?? 'client'}.http_headers`]: { Authorization: `Bearer ${client.token}` },
         [`mcp_servers.${client.mcpName ?? 'client'}.enabled`]: true,
@@ -6644,8 +6644,9 @@ assertRouteCurrent();
         resumeSessionId: opts.resumeSessionId,
       });
     }
+    const pureSystemPrompt = opts[LOCAL_AGENT_CLIENT]?.pureSystemPrompt === true;
     const localGhostRoster = () => this.deps.getGhostRosterPrompt?.({ workingDir: opts.workingDir }) ?? '';
-    const ghostRosterPrompt = opts.remoteHostId || reviewMode || isolatedBotProfile(opts.botRuntimeProfile)
+    const ghostRosterPrompt = opts.remoteHostId || reviewMode || isolatedBotProfile(opts.botRuntimeProfile) || pureSystemPrompt
       ? ''
       : hosted
         ? deviceHostedGhostRoster(hosted, opts.ghostRosterSnapshot, localGhostRoster)
@@ -6663,26 +6664,29 @@ assertRouteCurrent();
       }
     }
     const developerInstructionParts = {
-      answerDeliveryPrompt: reviewMode ? undefined : this.deps.runtimeConfig.answerDeliveryPrompt,
+      answerDeliveryPrompt: reviewMode || pureSystemPrompt ? undefined : this.deps.runtimeConfig.answerDeliveryPrompt,
       makerMemoryRules,
       ghostRosterPrompt,
       runtimeSystemPrompt: hosted
         ? [
-            isolatedBotProfile(opts.botRuntimeProfile) ? undefined : this.deps.runtimeConfig.systemPrompt,
+            isolatedBotProfile(opts.botRuntimeProfile) || pureSystemPrompt ? undefined : this.deps.runtimeConfig.systemPrompt,
             deviceHostedEnvironmentNote(hosted, opts.workingDir),
           ].filter((part): part is string => !!part && part.trim().length > 0).join('\n\n')
-        : isolatedBotProfile(opts.botRuntimeProfile)
+        : isolatedBotProfile(opts.botRuntimeProfile) || pureSystemPrompt
           ? undefined
           : this.deps.runtimeConfig.systemPrompt,
       makerMemoryIndex,
-      botProfilePrompt: reviewMode ? undefined : opts.botProfilePrompt,
-      botProfileContextPrompt: reviewMode ? undefined : opts.botProfileContextPrompt,
-      botUserProfilePrompt: reviewMode ? undefined : opts.botUserProfilePrompt,
+      botProfilePrompt: reviewMode || pureSystemPrompt ? undefined : opts.botProfilePrompt,
+      botProfileContextPrompt: reviewMode || pureSystemPrompt ? undefined : opts.botProfileContextPrompt,
+      botUserProfilePrompt: reviewMode || pureSystemPrompt ? undefined : opts.botUserProfilePrompt,
       userPrompt: reviewMode ? undefined : opts.userPrompt,
     };
     const readDeveloperInstructionsForNativeStart = () => {
       if (!reviewMode && opts.readUserPromptForNativeStart) {
         developerInstructionParts.userPrompt = opts.readUserPromptForNativeStart();
+      }
+      if (pureSystemPrompt) {
+        return developerInstructionParts.userPrompt?.trim() ?? '';
       }
       return buildCodexDeveloperInstructions(developerInstructionParts);
     };

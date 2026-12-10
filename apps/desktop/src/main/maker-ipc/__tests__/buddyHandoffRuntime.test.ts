@@ -196,9 +196,9 @@ describe('converged buddy handoff skill and account rules across all entry point
     expect(workerOpts.botProfileContextPrompt).not.toContain('## Task handoff');
   });
 
-  it('provisions newly created buddies with v13 deduplicated AGENTS.md pointer and complete official hand-off skill', async () => {
-    expect(TEAMMATE_TEMPLATE_VERSION).toBe(13);
-    tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'buddy-v13-'));
+  it('provisions newly created buddies with v14 deduplicated AGENTS.md pointer and complete official hand-off skill', async () => {
+    expect(TEAMMATE_TEMPLATE_VERSION).toBe(14);
+    tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'buddy-v14-'));
     await applyTeammateTemplate(tempDir, 'NewBuddy');
     const agents = await fs.readFile(path.join(tempDir, 'AGENTS.md'), 'utf8');
     const handoff = await fs.readFile(path.join(tempDir, '.agents/skills/hand-off/SKILL.md'), 'utf8');

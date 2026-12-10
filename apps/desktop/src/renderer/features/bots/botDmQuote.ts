@@ -33,13 +33,6 @@ export function usePendingBotReplyQuote(composerKey: string | null | undefined):
   return useSyncExternalStore(subscribe, () => getPendingBotReplyQuote(composerKey), () => null);
 }
 
-export function quotedBotActivityRoot(quote: PendingBotReplyQuote, getMessage: (id: string) => ChatMessage | undefined) {
-  const message = getMessage(quote.clientId);
-  const binding = message?.buddyParallel
-    ?? (message?.replyToClientId ? getMessage(message.replyToClientId)?.buddyParallel : undefined);
-  return binding?.surface === 'agent-duplex' ? binding.rootId : quote.activityRootId;
-}
-
 type QuotableMessage = Pick<ChatMessage, 'clientId' | 'role' | 'content' | 'images' | 'files' | 'automationOrigin' | 'hookSource'>;
 
 function readableText(message: QuotableMessage): string {

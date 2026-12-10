@@ -2064,6 +2064,11 @@ export class Session {
     return this.handle.compactSession(instructions, beforeDispatch);
   }
 
+  async flushPendingAutoCompact(timeoutMs?: number, signal?: AbortSignal): Promise<boolean> {
+    this.ensureActive();
+    return this.handle.flushPendingAutoCompact?.(timeoutMs, signal) ?? Promise.resolve(false);
+  }
+
   async getSessionTree(): Promise<SessionTreeSnapshot> {
     this.ensureActive();
     const status = this.capabilities.sessionTree ?? { supported: false as const, reason: 'not-implemented' as const };
