@@ -4,6 +4,7 @@ import { createElement } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { useGoalStatus } from '@/hooks/useGoalStatus';
+import { useSilentEncryptedRetry } from '@/hooks/useSilentEncryptedRetry';
 import { GoalIndicator } from '@/components/new-chat/GoalIndicator';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
@@ -15,6 +16,23 @@ function goal(sessionId: string, objective: string): GoalStatusPayload {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+});
+
+it('mounts activity session hooks in a detached window without the optional desktop bridges', async () => {
+  vi.stubGlobal('window', {
+    electronAPI: { maker: {} },
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  });
+  const { result, unmount } = renderHook(() => ({
+    goal: useGoalStatus('activity-thread'),
+    retry: useSilentEncryptedRetry(),
+  }));
+  await act(async () => {});
+  expect(result.current.goal).toBeNull();
+  expect(result.current.retry.isCustomized).toBe(false);
+  unmount();
+  expect(window.removeEventListener).toHaveBeenCalledWith('storage', expect.any(Function));
 });
 
 it('shows the blocked reason and removes it after recovery or switching tasks', async () => {

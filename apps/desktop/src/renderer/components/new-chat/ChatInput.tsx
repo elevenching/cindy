@@ -1178,10 +1178,13 @@ export function ChatInput({
   }, [perfCommitKey]);
   const [newGoalOpen, setNewGoalOpen] = useState(false);
   const [newGoalInitial, setNewGoalInitial] = useState('');
-  const inSessionGoalEnabled = !!sessionId && !sharedGuest;
+  const inSessionGoalEnabled = !!sessionId && !sharedGuest && (
+    !!(deviceLinkDeviceId || getSessionDeviceId(sessionId)) ||
+    typeof window.electronAPI.maker.setGoal === 'function'
+  );
   useEffect(() => {
     if (!sessionId) return;
-    return window.electronAPI.maker.onDesktopCommandTriggered((payload) => {
+    return window.electronAPI.maker.onDesktopCommandTriggered?.((payload) => {
       if (
         payload.command === 'goal' &&
         payload.goalAction === 'open-dialog' &&
@@ -1193,7 +1196,7 @@ export function ChatInput({
   }, [sessionId]);
   useEffect(() => {
     if (!sessionId) return;
-    return window.electronAPI.maker.onSessionCredentialSwitchApplied((payload) => {
+    return window.electronAPI.maker.onSessionCredentialSwitchApplied?.((payload) => {
       if (payload.sessionId !== sessionId) return;
       if (deviceLinkDeviceId || getSessionDeviceId(sessionId)) return;
       toast.success(t('newChat.chatInput.credentialSwitchApplied'), { duration: 3000 });
@@ -1201,7 +1204,7 @@ export function ChatInput({
   }, [deviceLinkDeviceId, sessionId, t]);
   useEffect(() => {
     if (!sessionId) return;
-    return window.electronAPI.maker.onSessionCredentialSwitchFailed((payload) => {
+    return window.electronAPI.maker.onSessionCredentialSwitchFailed?.((payload) => {
       if (payload.sessionId !== sessionId) return;
       if (deviceLinkDeviceId || getSessionDeviceId(sessionId)) return;
       toast.error(t(credentialFailureKey(payload)), { duration: 6000 });

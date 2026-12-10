@@ -15,21 +15,22 @@ function LocalPluginUiEnablePrompt() {
   const [enabled, setEnabled] = useState(false);
   const [error, setError] = useState(false);
   useEffect(() => {
+    const ghosts = window.electronAPI.ghosts;
+    if (typeof ghosts?.uiPrompts !== 'function') return;
     let active = true;
     const refresh = () => {
-      void window.electronAPI.ghosts
-        .uiPrompts()
+      void ghosts.uiPrompts()
         .then((value) => {
           if (active) setItems(value);
         })
         .catch(() => {});
     };
     refresh();
-    const off = window.electronAPI.ghosts.onChanged(refresh);
-    const offUiPrompts = window.electronAPI.ghosts.onUiPromptsChanged?.(refresh);
+    const off = ghosts.onChanged?.(refresh);
+    const offUiPrompts = ghosts.onUiPromptsChanged?.(refresh);
     return () => {
       active = false;
-      off();
+      off?.();
       offUiPrompts?.();
     };
   }, []);

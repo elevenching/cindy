@@ -718,7 +718,7 @@ export function goalApiFor(sessionId: string): RoutableGoal {
         return localApi.updateGoal(sid, patch as Parameters<FullMaker['updateGoal']>[1]);
       return invokeRemote(deviceId, 'maker:goal:update', [{ sessionId: sid, patch }]);
     }) as FullMaker['updateGoal'],
-    getGoalStatus: t('maker:goal:get-status', localApi.getGoalStatus) as FullMaker['getGoalStatus'],
+    getGoalStatus: t('maker:goal:get-status', localApi.getGoalStatus ?? (() => null)) as FullMaker['getGoalStatus'],
   };
 }
 
@@ -730,10 +730,10 @@ export function subscribeGoalStatusChanged(
 
   const bind = (deviceId: string | undefined): (() => void) => {
     if (!deviceId) {
-      return window.electronAPI.maker.onGoalStatusChanged((payload) => {
+      return window.electronAPI.maker.onGoalStatusChanged?.((payload) => {
         if (payload.sessionId !== sessionId) return;
         cb(payload);
-      });
+      }) ?? (() => {});
     }
     return (
       window.electronAPI.deviceLink?.onRemotePush?.((push, localOwnerStamp) => {

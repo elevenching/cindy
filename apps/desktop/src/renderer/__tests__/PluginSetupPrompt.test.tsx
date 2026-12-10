@@ -717,6 +717,13 @@ describe('local interactive-page enable prompt', () => {
     Object.defineProperty(window, 'electronAPI', { configurable: true, value: { ghosts: api } });
     return api;
   }
+  it('does not mount an approval prompt in a detached window without the prompt bridge', () => {
+    const onChanged = vi.fn(() => () => {});
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { ghosts: { onChanged } } });
+    const { container } = render(<PluginUiEnablePrompt />);
+    expect(container.childElementCount).toBe(0);
+    expect(onChanged).not.toHaveBeenCalled();
+  });
   it('enables pages for the next plugin call without replacing the task', async () => {
     const api = host();
     render(<PluginUiEnablePrompt />);
