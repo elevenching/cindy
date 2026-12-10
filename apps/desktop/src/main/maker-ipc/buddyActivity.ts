@@ -264,7 +264,7 @@ interface Ports {
   dispatch(input: Dispatch, executionId: string, message: string, bind: (sessionId: string) => Promise<void>, replyMeta?: MessageSourceBuddyActivityReply): Promise<SendResult>;
   dispatchWasAccepted?(sessionId: string): Promise<boolean>;
   readInputReceipt?(sessionId: string, clientId: string): Promise<string | undefined>;
-  canResumeRestartExecution?(sessionId: string): Promise<boolean>;
+  canResumeRestartExecution?(sessionId: string, allowArchived?: boolean): Promise<boolean>;
   send(input: { sessionId: string; message: string; clientId: string; coordination?: BotTaskCoordination; reuseExecution?: boolean; silent?: true; buddyActivity?: MessageSourceBuddyActivityReply }): Promise<SendResult>;
   publish(sessionId: string, clientId: string, message: string,
     stillNeeded?: () => boolean | Promise<boolean>, replyToClientId?: string,
@@ -716,7 +716,7 @@ export function createBuddyActivityService() {
       if (row.runSequence !== grant.revision || ctx.continuation || ctx.currentReply
         || (await childActivity(ports.db, executionId))?.id !== row.id)
         return fail('STALE_ACTIVITY', 'The activity changed after preparing its restart continuation.');
-      if (!await ports.canResumeRestartExecution?.(executionId) || ports.pending(executionId))
+      if (!await ports.canResumeRestartExecution?.(executionId, grant.followUp) || ports.pending(executionId))
         return fail('CONFLICT', 'The original execution is busy, paused or unavailable.');
       await updateActivity(ports, row, { contextRefsJson: JSON.stringify({
         ...ctx, restartContinuation: { ...grant, started: true },
@@ -815,7 +815,7 @@ export function createBuddyActivityService() {
           if (!row) {
             const latest = await childActivity(db, sessionId);
             if (restartRevision && (latest?.id !== prior.id || latest.contextRefsJson !== prior.contextRefsJson
-              || latest.runSequence !== restartRevision || !await ports.canResumeRestartExecution?.(sessionId)))
+              || latest.runSequence !== restartRevision || !await ports.canResumeRestartExecution?.(sessionId, true)))
               return fail('STALE_ACTIVITY', 'The prepared execution changed before delivery.');
             if (!latest || latest.requestingBotId !== owner.botId || !latest.completionDeliveredAt) {
               return fail('CONFLICT', 'The execution already has an activity awaiting delivery.');

@@ -16691,10 +16691,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         return receipt?.state === 'accepted' || receipt?.state === 'pending' ? sent
           : { ok: false as const, errorCode: 'DELIVERY_UNCONFIRMED', message: 'Read the original activity before any further action.' };
       },
-      canResumeRestartExecution: async sessionId => {
+      canResumeRestartExecution: async (sessionId, allowArchived) => {
         const target = await getSessionRowSnapshot(sessionId);
         assertCaller();
-        if (!target?.workingDir || target.status !== 'active' || target.remoteHostId || target.agentDeviceId
+        const canRestore = allowArchived && target?.status === 'archived';
+        if (!target?.workingDir || (target.status !== 'active' && !canRestore) || target.remoteHostId || target.agentDeviceId
           || closeoutSessionBusy(sessionId) || inputCoordinator.isQueuePaused(sessionId)) return false;
         const snapshot = await loadAgentInputQueueSnapshotState(sessionId, { repair: false });
         const liveExecution = maker.getSession(sessionId);

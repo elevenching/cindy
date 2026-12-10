@@ -803,7 +803,8 @@ it.each([false, true])('continues the original execution once after restart, pre
   const first = mustRead(await f.run('lead', {
     action: 'dispatch', key: 'restart-project', kind: 'project', title: 'Project', message: 'Original work',
   }, 'initial'));
-  f.ports.canResumeRestartExecution = async sessionId => sessionId === first.sessionId;
+  f.ports.canResumeRestartExecution = vi.fn(async (sessionId: string, allowArchived?: boolean) => sessionId === first.sessionId
+    && (!delivered || allowArchived === true));
   const report = (service: typeof f.service, activity: ReturnType<typeof mustRead>, phase: 'verifying' | 'completed', inputId?: string) =>
     service.run({ sessionId: first.sessionId, inputId }, {
       action: 'report', activity_id: activity.id, expected_revision: activity.revision, phase, progress: 'Checked',
@@ -815,6 +816,7 @@ it.each([false, true])('continues the original execution once after restart, pre
   const verifying = mustRead(await report(f.service, first, 'verifying'));
   const reviewed = mustRead(await report(f.service, verifying, 'completed'));
   const original = delivered ? mustRead(await f.run('lead', review(reviewed), 'initial')) : reviewed;
+  if (delivered) sqlite.prepare("UPDATE sessions SET status = 'archived' WHERE id = ?").run(first.sessionId);
   const ticket = '2bca39cd-e3ce-4bc1-9dba-b1d3abd86f5e';
   const prepare = { action: 'prepare_restart_continuation', activity_id: first.id, expected_revision: original.revision,
     restart_ticket: ticket, message: 'Only verify the new running version' } as const;
@@ -834,6 +836,7 @@ it.each([false, true])('continues the original execution once after restart, pre
     .toMatchObject({ errorCode: 'CONFLICT' });
   const continued = mustRead(await restarted.run(scheduled, resume, f.ports));
   expect(continued.sessionId).toBe(first.sessionId);
+  expect(f.ports.canResumeRestartExecution).toHaveBeenCalledWith(first.sessionId, delivered);
   expect(continued.id === first.id).toBe(!delivered);
   const assignment = delivered ? `buddy-activity:follow-up:${continued.id}` : `buddy-activity:continue:${first.id}:${original.revision}`;
   expect(f.ports.send).toHaveBeenCalledWith(expect.objectContaining({
