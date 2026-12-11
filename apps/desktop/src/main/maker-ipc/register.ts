@@ -149,7 +149,7 @@ import { cleanupSessionRuntimeForTerminalStatus } from '../localDb/sessionRuntim
 import { readAgentBotArchiveTime, finalizeAgentBotArchiveOnly, readAgentBotActivityInbox, writeAgentBotActivityArchive, writeAgentBotActivityCloseout } from './agentBotActivityInbox.js';
 import { isAgentBotActivityInputId, type AgentBotActivityArchiveResult, type AgentBotActivityCloseout, type AgentBotActivityQuery, type AgentBotCloseoutItem } from '../../shared/agentBotActivities.js';
 import { AgentBotCloseoutBlocked, hasExternalCloseoutSend, inspectCloseoutWorktree, isPlainAgentBotActivityHistory, keepCloseoutWorktree, reconcileAgentBotCloseoutTemporaries, releaseAgentBotActivityRuntime, selectAgentBotCloseoutPath, verifyCloseoutRecycle } from './agentBotActivityCloseout.js';
-import { createAgentBotCloseoutRuntime, isCloseoutCommand, ownerApprovedWorktreeRetention, type CloseoutExecution } from './agentBotCloseoutRuntime.js';
+import { createAgentBotCloseoutRuntime, explicitCloseoutIntent, isCloseoutCommand, ownerApprovedWorktreeRetention, type CloseoutExecution } from './agentBotCloseoutRuntime.js';
 import { hasAgentBotTemporary, hasAgentBotTemporaryContents, inspectAgentBotTemporary, recycleAgentBotTemporary, withAgentBotTemporaryAssignment, type AgentBotTemporaryScope } from './agentBotActivityTemporary.js';
 import { listRecycleRecordsWithHistory, worktreeGeneration } from '../worktree/recycleJournal.js';
 import { controlWorktreeRecycle } from '../worktree/recycleControls.js';
@@ -16380,7 +16380,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             }
             if (maker.getSession(id) || closeoutSessionBusy(id)) return { ...execution.result, reason: 'busy' as const };
             if (execution.worktree.status === 'clean_merged' && meta) {
-              await recycleSessionWorktreeForStatusChange(id, 'archived', captureSessionRecycleScope(), true);
+              await recycleSessionWorktreeForStatusChange(id, 'archived', captureSessionRecycleScope(), 'activity');
             } else if (record && meta && recyclePolicy(record).state === 'paused'
               && worktreeGeneration(meta) === record.generation && !await keepCloseoutWorktree(meta, files)) {
               await assertCurrent(false);
@@ -16984,18 +16984,21 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     };
     const fingerprint = await cleanupFingerprint();
     await assertCurrent();
+    const approvedRetention = ownerApprovedWorktreeRetention(closeoutOwnerText);
+    const plainRetry = !closeoutOwnerText || explicitCloseoutIntent(closeoutOwnerText) === 'closeout';
     const reuseCleanup = previous?.cleanupFingerprint === fingerprint
-      && (previous.phase === 'ready' || previous.phase === 'pending') && !args.part && !ownerApprovedWorktreeRetention(args.ownerText);
+      && (previous.phase === 'ready' || previous.phase === 'pending') && plainRetry && !approvedRetention;
     if (reuseCleanup && previous.mode) mode = previous.mode;
     const receipt: AgentBotActivityCloseout = reuseCleanup
       ? { ...previous, ...version, phase: 'working', failure: undefined, mode }
-      : { ...version, id: randomUUID(), phase: 'working', mode, items: [] };
+      : { ...version, id: randomUUID(), phase: 'working', mode, items: [],
+        ...(approvedRetention && { preserveDirtyWorktrees: true }) };
     const persist = async (value: AgentBotActivityCloseout) => {
       await assertScope();
       if (!await writeAgentBotActivityCloseout(owner, sessionId, rootId, value)) throw new AgentBotCloseoutBlocked('changed');
       owner.notify(botId);
     };
-    const allowRetain = ownerApprovedWorktreeRetention(closeoutOwnerText);
+    const allowRetain = receipt.preserveDirtyWorktrees === true;
     const key = closeoutKey(botId, sessionId, rootId);
     runningCloseouts.add(key);
     owner.notify(botId);
