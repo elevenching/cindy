@@ -3,5 +3,18 @@
 > **读取时机**：worktree 会话开发、准备提交/直推或修改规则文档之前
 > **适用路径**：`AGENTS.md`、`{apps,packages}/**/AGENTS.md`、`REVIEW.md`、`docs/dev-rules/**`、`scripts/rule-index.mjs`
 
-- 复用已有任务 worktree，不手动 `git worktree remove` 活跃会话目录（含 `.worktree-keep`）；新工作从最新 `origin/main` 切出；PR 默认 squash 合并（判断已合入看 PR 状态而非 `git branch --merged`）。
+- 复用属于当前任务的 worktree。活跃会话目录（含 `.worktree-keep`）由其会话流程管理。
 - 规则触发写在规则文档开头引用块（`读取时机`/`适用路径`），跑 `pnpm rules:index` 生成索引，不往根 `AGENTS.md` 堆条目；能机判的规则直接写代码/CI 门禁而非散文。
+
+## 按交付目标选择基线
+
+| 目标 | 开工与交付方式 |
+| --- | --- |
+| 个人仓日常开发 | 核实本机 `dev` 跟踪 `origin/dev`，且 `origin` 是 `elevenching/cindy`。新任务从本机 `dev` 创建独立 worktree。用户授权收尾或交付且未指定其他目标时，验证后直接集成到本机 `dev`。 |
+| 同步个人远端 | 用户明确要求推送或已有适用的持续授权时，核对完整待推范围，普通推送到 `origin/dev`。跟踪关系本身不授予推送权限。 |
+| 个人仓 PR | 用户明确要求创建时，核对个人仓及指定目标分支，再按该仓实际设置办理。 |
+| 官方贡献 | 从已核实的官方 `makecindy/cindy:main` 创建独立贡献分支。用户授权发布时，走[官方贡献流程](../../CONTRIBUTING.md)，目标为官方 `main`。PR 默认 squash 合并，是否已合入以平台回读为准。 |
+
+个人仓收尾前读取 [Cindy 交付与资源收尾](../../skills/cindy-delivery-closeout/SKILL.md)。技术阻塞或验证失败时保留候选，按原目标处理。同步官方代码到个人 `dev` 使用[官方同步流程](../../skills/sync-cindy-dev/SKILL.md)及该次同步的授权。
+
+每个提交按根规则签署 DCO。如实报告未验证项或既有失败，禁止通过 skip 或弱化断言制造通过。

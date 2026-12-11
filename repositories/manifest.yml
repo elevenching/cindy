@@ -5,7 +5,7 @@ repositories:
     workspaceId: 5caa9bcf-7548-422d-ae36-509e29ddaf6a
     code: cindy
     name: Cindy
-    description: Cindy 客户端仓库（个人 fork origin/dev 日用，upstream 跟踪官方 makecindy/cindy）
+    description: Cindy 客户端仓库（本机 dev 日用，origin/dev 为个人远端，upstream 跟踪官方 makecindy/cindy）
     source:
       type: git
       path: .
