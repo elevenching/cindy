@@ -723,10 +723,12 @@ async function recycleSessionWorktreeInQueue(
           isOwnerCurrent: ownerIsCurrent,
           isSessionStillRemovable: isStillRemovable,
           closeSession: async (id) => {
-            await mh
-              .getMakerIfReady()
-              ?.closeSession(id)
-              .catch(() => undefined);
+            const host = mh.getMakerIfReady();
+            if (ownWorktreeOnly) {
+              if (!host || host.isSessionAlive(id)) throw new Error('Worktree runtime release is unconfirmed');
+              return;
+            }
+            await host?.closeSession(id).catch(() => undefined);
           },
         });
         if (!shouldRecycle || !ownerIsCurrent()) return;

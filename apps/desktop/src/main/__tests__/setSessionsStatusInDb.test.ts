@@ -710,6 +710,21 @@ describe('setSessionsStatusInDb', () => {
     expect(h.webContentsSend).not.toHaveBeenCalledWith('worktree:changed', expect.anything());
   });
 
+  it('requires the caller to confirm runtime exit before recycling an activity-owned worktree', async () => {
+    h.isSessionAlive.mockReturnValue(true);
+    await recycleSessionWorktreeForStatusChange('activity-execution', 'archived', undefined, true);
+    expect(h.closeSession).not.toHaveBeenCalled();
+    expect(h.recycleWorktreeForRemovedSession).not.toHaveBeenCalled();
+
+    h.isSessionAlive.mockReturnValue(false);
+    await recycleSessionWorktreeForStatusChange('activity-execution', 'archived', undefined, true);
+    expect(h.closeSession).not.toHaveBeenCalled();
+    expect(h.recycleWorktreeForRemovedSession).toHaveBeenCalledWith(
+      'activity-execution',
+      expect.objectContaining({ scanOwners: false }),
+    );
+  });
+
   it('does not broadcast worktree:changed when restoring to active', async () => {
     h.tx.mockResolvedValueOnce([
       {

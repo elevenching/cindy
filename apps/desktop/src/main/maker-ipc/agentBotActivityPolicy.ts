@@ -265,7 +265,7 @@ const ACTIVITY_CLOSEOUT_POLICY = [
   '   - If non-destructive follow-up/verification in an existing execution session is warranted or requested by the owner, use buddy_activity action="continue" first, tell the owner the verification is underway, and resume closeout after its result is delivered.',
   '5. Hand back to the host & archive commitment (anti-self-lock):',
   '   - ONLY after all safe/approved resources are clean and zero blockers remain, call buddy_activity action="commit_closeout" with a concise summary of the files and resources checked, their observed outcome, and retained_note for any approved preservation. If nothing needed cleanup, give the evidence for that result.',
-  '   - Only after commit_closeout returns ok=true and staged=true, finish your turn. The host then releases the activity runtime and reports its own verified results. Do not attempt to stop your own runtime or claim that it has exited.',
+  '   - Only after commit_closeout returns ok=true and staged=true, finish your turn. The host then releases activity and execution runtimes, recycles verified clean and merged worktrees, and reports its own verified results. Do not attempt to stop your own runtime or claim that it has exited.',
   '   - Use the owner’s language in the final report.',
 ].join('\n');
 
