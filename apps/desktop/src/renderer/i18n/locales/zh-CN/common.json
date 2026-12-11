@@ -13418,6 +13418,7 @@
       "supplementTo": "补充给：{{title}}",
       "supplementHere": "补充到此活动",
       "cancelSupplement": "取消指定活动",
+      "statusTimedOut": "状态查询超时。以下是已记录的最新状态。",
       "viewActivity": "查看活动",
       "received": "已接收",
       "processing": "处理中",

@@ -143,7 +143,7 @@ import {
 } from './agentBotLedger.js';
 import { readAgentBotDiscussionPost, runAgentBotDiscussion } from './agentBotCollaboration.js';
 import { routeAgentBotInput } from './agentBotRoutingHistory.js';
-import { createNativeActivityTurnWaiters, publishRetriedNativeActivityReply } from './agentBotNativeTurn.js';
+import { createNativeActivityTurnWaiters, isReadOnlyAgentBotStatusQuestion, NativeActivityIdleTimeout, publishRetriedNativeActivityReply } from './agentBotNativeTurn.js';
 import { createAgentBotIdleArchiveScheduler } from './agentBotIdleArchive.js';
 import { cleanupSessionRuntimeForTerminalStatus } from '../localDb/sessionRuntimeCleanup.js';
 import { readAgentBotArchiveTime, finalizeAgentBotArchiveOnly, readAgentBotActivityInbox, writeAgentBotActivityArchive, writeAgentBotActivityCloseout } from './agentBotActivityInbox.js';
@@ -16114,7 +16114,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (isAgentBotActivityInputId(receipt.inputId)) {
       return persisted.then(async () => {
         owner.assertCurrent();
-        if (nativeActivityTurns.settle(session.id, [receipt.inputId], { outcome, outputId })) return;
+        if (nativeActivityTurns.settle(session.id, [receipt.inputId], {
+          outcome, outputId, ...(outcome === 'failed' && receipt.idleTimeoutRun && { idleTimeout: true }),
+        })) return;
         if (outcome === 'completed' && receipt.manualActivityRetry && receipt.senderSessionId) {
           await finishRetriedAgentBotReply(owner, receipt.senderSessionId, session.id, receipt.inputId, receipt.manualActivityRetry);
         }
@@ -17030,6 +17032,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (!sent.ok || sent.targetSessionId !== lane) throw new Error('The original activity did not accept the input.');
       await args.onAdmitted?.();
     });
+    if (result.idleTimeout) throw new NativeActivityIdleTimeout();
     if (result.outcome !== 'completed') throw new Error('The native Agent Bot activity did not finish.');
     await assertCurrent();
     return readNativeActivityAnswer(owner, lane, clientId, result.outputId);
@@ -18066,7 +18069,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       }
     };
     const publishDuplexReply = async (rootId: string, inputs: Array<ParallelBuddyInput & { receipt?: ParallelBuddyMeta['receipt'] }>,
-      text: string, assertDeliveryCurrent = assertCurrent) => {
+      text: string, assertDeliveryCurrent = assertCurrent, statusOnly?: true) => {
       const inputIds = inputs.map(input => input.clientId);
       const primary = inputs[0]!;
       await assertDeliveryCurrent();
@@ -18077,7 +18080,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const closing = intent === 'closeout' || intent === 'archive_only';
       if (closing && !text.trim()) throw new Error('The Agent Bot activity returned no closeout report.');
       const policy = closing ? { shouldPublish: true, keepDelegated: false, messageKind: 'closeout' as const }
-        : intent === 'cancel' ? { shouldPublish: true, keepDelegated: false, messageKind: 'attention' as const }
+        : intent === 'cancel' || statusOnly ? { shouldPublish: true, keepDelegated: false, messageKind: 'attention' as const }
         : classifyActivityLanePublish({
         text,
         requestedKind: root.target.correlationId && (root.target.collaborationMode === 'round_robin'
@@ -18100,7 +18103,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (previous?.role === 'assistant' && previousBinding?.rootId === rootId
         && previousBinding.inputIds?.length === inputIds.length
         && inputIds.every((id, index) => previousBinding.inputIds?.[index] === id)) {
-        return { published: true, delegated: false, delivered: true };
+        const previousKind = previousBinding.messageKind ?? 'delivery';
+        return { published: true, delegated: false, delivered: !statusOnly && (previousKind === 'delivery' || previousKind === 'closeout') };
       }
       await owner.publish(sessionId, agentBotPublicationId(rootId, primary.clientId, 'final'), text,
         async () => {
@@ -18746,14 +18750,33 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           message = await prepareAgentBotAssignment(owner, { parentSessionId: sessionId, rootId: batch.rootId, sessionId: lane.sessionId },
             clientId, message);
           await requireBatch();
-          answer = await runNativeActivityTurn({ owner, parent: sessionId, lane: lane.sessionId,
-            clientId, message, files, resumeStartupQueue: resume,
-            provenance: request.autoReviewUserText, signal, assertCurrent: requireBatch,
-            onAdmitted: () => noteActivityAdmission(item.clientId, batch.rootId) });
+          try {
+            answer = await runNativeActivityTurn({ owner, parent: sessionId, lane: lane.sessionId,
+              clientId, message, files, resumeStartupQueue: resume,
+              provenance: request.autoReviewUserText, signal, assertCurrent: requireBatch,
+              onAdmitted: () => noteActivityAdmission(item.clientId, batch.rootId) });
+          } catch (error) {
+            if (!(error instanceof NativeActivityIdleTimeout) || batch.inputs.length !== 1 || item.clientId === root.clientId
+              || files.length || item.replyToClientId || !isReadOnlyAgentBotStatusQuestion(target?.part ?? item.text)) throw error;
+            await requireBatch();
+            await requireOpenTarget(batch.rootId);
+            const current = await buddyActivities.listDuplexProjects(sessionId, buddyReceiptPorts(owner), { rootId: batch.rootId });
+            if (!current.length) throw error;
+            return { statusText: [t('bots.duplex.statusTimedOut'), ...current.map(project => {
+              const view = project.view;
+              const state = view.cancellation ? t('bots.activity.cancellation.' + view.cancellation)
+                : view.waitingForWorkers ? t('bots.activity.waitingForWorkers') : t('bots.activity.phase.' + view.phase);
+              const conclusion = project.delivery ? summarizeActivityNote(project.conclusion)
+                : view.phase === 'failed' ? t('bots.duplex.unconfirmed') : undefined;
+              const link = buildDeepLink('session/' + encodeURIComponent(project.sessionId) + '?device=' + encodeURIComponent(getSelfDeviceId() ?? 'local'));
+              return '- ' + view.title.replace(/[\[\]\r\n]/g, ' ') + ' — ' + state + (conclusion ? ' · ' + conclusion : '') +
+                ' · [' + t('bots.activity.openSession') + '](' + link + ')';
+            })].join('\n') };
+          }
         }
         return answer;
       },
-      publish: publishDuplexReply,
+      publish: (rootId, inputs, text, statusOnly) => publishDuplexReply(rootId, inputs, text, assertCurrent, statusOnly),
       settle: settleDuplexInput,
       afterPublishSettle: async (rootId, inputs, outcome, delegated, idle) => {
         const source = inputs[0];

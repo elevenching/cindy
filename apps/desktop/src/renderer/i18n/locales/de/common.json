@@ -13485,6 +13485,7 @@
       "supplementTo": "Ergänzen: {{title}}",
       "supplementHere": "Zu dieser Aktivität ergänzen",
       "cancelSupplement": "Aktivitätsauswahl aufheben",
+      "statusTimedOut": "Die Statusabfrage hat zu lange gedauert. Hier ist der zuletzt gespeicherte Stand.",
       "viewActivity": "Aktivität ansehen",
       "received": "Empfangen",
       "processing": "In Bearbeitung",

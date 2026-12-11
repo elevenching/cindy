@@ -13601,6 +13601,7 @@
       "supplementTo": "Adicionar a: {{title}}",
       "supplementHere": "Adicionar a esta atividade",
       "cancelSupplement": "Cancelar seleção de atividade",
+      "statusTimedOut": "A consulta de status excedeu o tempo limite. Este é o último status registrado.",
       "viewActivity": "Ver atividade",
       "received": "Recebido",
       "processing": "Processando",

@@ -13418,6 +13418,7 @@
       "supplementTo": "补于：{{title}}",
       "supplementHere": "补于此事",
       "cancelSupplement": "撤所指定",
+      "statusTimedOut": "询况逾时。以下乃近录之状。",
       "viewActivity": "观其事",
       "received": "已收",
       "processing": "处理中",

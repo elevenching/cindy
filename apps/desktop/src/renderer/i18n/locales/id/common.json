@@ -13464,6 +13464,7 @@
       "supplementTo": "Tambahkan ke: {{title}}",
       "supplementHere": "Tambahkan ke aktivitas ini",
       "cancelSupplement": "Batalkan pilihan aktivitas",
+      "statusTimedOut": "Pemeriksaan status melewati batas waktu. Berikut status terakhir yang tercatat.",
       "viewActivity": "Lihat aktivitas",
       "received": "Diterima",
       "processing": "Sedang diproses",

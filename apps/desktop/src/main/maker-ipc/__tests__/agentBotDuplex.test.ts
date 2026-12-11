@@ -88,6 +88,37 @@ const project = { kind: 'project', goal: 'Investigate in the workspace' } as con
 const append = (activityId: string, moveInputIds: string[] = []): Route => ({ kind: 'append', activityId, moveInputIds });
 
 describe('Agent Bot private timeline', () => {
+  it('answers the original status input once without replacing the activity conclusion', async () => {
+    const h = harness(new Map([['initial', project], ['status', append('initial')], ['next', append('initial')]]));
+    const run = h.port.run;
+    h.port.run = vi.fn(async (batch, signal) => batch.inputs[0]?.clientId === 'status'
+      ? { statusText: 'Recorded status: verification pending' } : run(batch, signal));
+    const publish = h.port.publish;
+    h.port.publish = vi.fn(async (root, inputs, text, statusOnly) => {
+      const receipt = await publish(root, inputs, text);
+      return statusOnly ? { ...receipt, delivered: false } : receipt;
+    });
+    const initial = h.stage('initial');
+    const initialDone = h.expectSettlement('initial');
+    await h.send('initial');
+    await initial.started;
+    initial.finish('Previously verified result');
+    await initialDone;
+    const statusInput = { clientId: 'status', text: '查一下，情况如何了？' };
+    const statusDone = h.expectSettlement('status');
+    await h.duplex.submit(statusInput, h.port);
+    await expect(statusDone).resolves.toBe('completed');
+    await h.duplex.submit(statusInput, h.port);
+    expect(h.port.publish).toHaveBeenCalledTimes(2);
+    expect(h.port.publish).toHaveBeenLastCalledWith('initial', [statusInput], 'Recorded status: verification pending', true);
+    const next = h.stage('next');
+    const nextDone = h.expectSettlement('next');
+    await h.send('next');
+    expect(await next.started).toMatchObject({ rootId: 'initial', conclusion: 'Previously verified result' });
+    next.finish('Next verified result');
+    await nextDone;
+  });
+
   it.each([
     ['请开独立活动「验收双模型只读审查」。', '验收双模型只读审查', 694],
     ['新建独立活动「双审复验」。', '双审复验', 297],

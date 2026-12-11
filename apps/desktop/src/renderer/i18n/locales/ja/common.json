@@ -13418,6 +13418,7 @@
       "supplementTo": "補足先：{{title}}",
       "supplementHere": "このアクティビティに追記",
       "cancelSupplement": "アクティビティの選択を解除",
+      "statusTimedOut": "状況の確認がタイムアウトしました。以下は最後に記録された状況です。",
       "viewActivity": "アクティビティを表示",
       "received": "受信済み",
       "processing": "処理中",

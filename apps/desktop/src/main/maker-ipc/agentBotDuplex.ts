@@ -300,8 +300,8 @@ export interface AgentBotDuplexPorts {
   skip?(input: Input): Promise<void>;
   reserveReceipt?(input: Input, targets: readonly AgentBotInputTarget[]): Promise<boolean>;
   bind(input: Input, rootId: string, targets?: AgentBotInputTarget[]): Promise<void>;
-  run(batch: AgentBotDuplexRun, signal: AbortSignal): Promise<string>;
-  publish(rootId: string, inputs: Input[], text: string): Promise<{
+  run(batch: AgentBotDuplexRun, signal: AbortSignal): Promise<string | { statusText: string }>;
+  publish(rootId: string, inputs: Input[], text: string, statusOnly?: true): Promise<{
     published: boolean; delegated: boolean; delivered: boolean;
   }>;
   settle(input: Input, rootId: string, result: 'completed' | 'failed' | 'interrupted', delegated?: boolean): Promise<void>;
@@ -432,7 +432,7 @@ export function createAgentBotDuplex() {
       try {
         await ports.waitUntilReady(executionSignal);
         if (activity.version !== version) continue;
-        const text = await ports.run({
+        const reply = await ports.run({
           rootId: activity.id, kind: activity.kind, goal: activity.goal, inputs,
           movedInputIds: batch.flatMap(entry => entry.movedInputIds ?? []),
           ...(headIntent === 'cancel' ? { cancelIntent: true as const } : headIntent ? { closeoutIntent: headIntent } : {}),
@@ -450,7 +450,10 @@ export function createAgentBotDuplex() {
         executionSignal.throwIfAborted();
         if (activity.version !== version) continue;
         activity.sealed = true;
-        const published = await ports.publish(activity.id, inputs, text);
+        const text = typeof reply === 'string' ? reply : reply.statusText;
+        const published = typeof reply === 'string'
+          ? await ports.publish(activity.id, inputs, text)
+          : await ports.publish(activity.id, inputs, text, true);
         delegated = published.delegated;
         if (published.delivered) {
           activity.conclusion = capExtremeRoutingText(text);

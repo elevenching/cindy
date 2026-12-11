@@ -4,7 +4,7 @@ import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { expect, it, vi } from 'vitest';
 import { routeAgentBotInput } from '../agentBotRoutingHistory.js';
-import { createNativeActivityTurnWaiters, publishRetriedNativeActivityReply } from '../agentBotNativeTurn.js';
+import { createNativeActivityTurnWaiters, isReadOnlyAgentBotStatusQuestion, publishRetriedNativeActivityReply } from '../agentBotNativeTurn.js';
 import type { HostToolRun } from '../../local-agent/server.js';
 
 it('resumes one discriminator and appends only a new input and changed activity data', async () => {
@@ -84,10 +84,28 @@ it('completes the native wait only for the accepted activity and input', async (
   const signal = new AbortController().signal;
   const waiting = turns.wait('lane-A', 'input-2', signal, async () => {
     turns.settle('lane-B', ['input-2'], { outcome: 'failed' });
-    turns.settle('lane-A', ['input-1'], { outcome: 'failed' });
+    turns.settle('lane-A', ['input-1'], { outcome: 'failed', idleTimeout: true });
     turns.settle('lane-A', ['input-2'], { outcome: 'completed', outputId: 'final-answer' });
   });
   await expect(waiting).resolves.toEqual({ outcome: 'completed', outputId: 'final-answer' });
+});
+
+it('keeps a confirmed idle timeout tied to the original activity input', async () => {
+  const turns = createNativeActivityTurnWaiters();
+  const waiting = turns.wait('lane', 'owner-status', new AbortController().signal, async () => {
+    expect(turns.settle('lane', ['owner-status'], { outcome: 'failed', idleTimeout: true })).toBe(true);
+  });
+  await expect(waiting).resolves.toEqual({ outcome: 'failed', idleTimeout: true });
+  expect(turns.settle('lane', ['owner-status'], { outcome: 'completed', outputId: 'late-answer' })).toBe(false);
+});
+
+it('only treats standalone status wording as eligible for the host’s status reply', () => {
+  for (const text of ['查一下，情况如何了？', '目前进展怎么样了？', '现在到哪一步了', "What's the current status?"]) {
+    expect(isReadOnlyAgentBotStatusQuestion(text)).toBe(true);
+  }
+  for (const text of ['情况如何？有问题就修复', '查一下状态，然后继续派发', 'Check the status and merge', '情况如何？\n请发布结果。']) {
+    expect(isReadOnlyAgentBotStatusQuestion(text)).toBe(false);
+  }
 });
 
 it('publishes and settles an exact manual retry after the original waiter has failed', async () => {
