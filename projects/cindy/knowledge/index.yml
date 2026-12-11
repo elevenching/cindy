@@ -5,14 +5,14 @@ entryDocument: { location: scope, path: knowledge/docs/architecture/agent-bot-fu
 objects:
   - id: agent-bot-full-duplex
     title: Agent Bot 双全工
-    summary: 无限群成员动态群聊心智、三层双向信息流（主对话↔活动单元↔执行会话）、主聊账本、活动分流、项目督办与结果写回
+    summary: 主对话判别、所属活动督办、项目执行与可选子任务的四层协作，涵盖主聊账本、原路追补和一次性正式回执
 artifacts:
   - id: agent-bot-duplex-architecture
     title: Agent Bot 双全工架构与信息流
     kind: document
     path: knowledge/docs/architecture/agent-bot-full-duplex.md
     objects: [agent-bot-full-duplex]
-    sources: [agent-bot-duplex-spec, duplex-router, duplex-discriminator, duplex-reuse-policy, duplex-room, duplex-mirror, duplex-mobile, duplex-timeline, duplex-lane, duplex-workspace, duplex-project, duplex-review]
+    sources: [agent-bot-duplex-spec, duplex-router, duplex-discriminator, duplex-reuse-policy, duplex-room, duplex-mirror, duplex-mobile, duplex-timeline, duplex-lane, duplex-workspace, duplex-project, duplex-review, duplex-host, duplex-native-turn]
 sources:
   - id: agent-bot-duplex-spec
     title: Agent Bot 双全工产品契约
@@ -73,4 +73,14 @@ sources:
     kind: code
     scope: { kind: service, id: desktop }
     path: src/main/maker-ipc/botTaskCoordination.ts
+  - id: duplex-host
+    title: 宿主启动恢复、原生问题和主聊发布
+    kind: code
+    scope: { kind: service, id: desktop }
+    path: src/main/maker-ipc/register.ts
+  - id: duplex-native-turn
+    title: 活动原生回合与超时识别
+    kind: code
+    scope: { kind: service, id: desktop }
+    path: src/main/maker-ipc/agentBotNativeTurn.ts
 relations: []
