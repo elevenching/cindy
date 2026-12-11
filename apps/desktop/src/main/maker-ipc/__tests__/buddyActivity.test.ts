@@ -10,7 +10,7 @@ import { settleBuddyActivityCurrentReply } from '../../localDb/worker/opHandlers
 import type { DbTransport } from '../../localDb/client/DbTransport.js';
 import { canUseCanonicalBuddyCheckpoint, readBuddyActivityCheckpoint } from '../botTaskCoordination.js';
 import { agentBotAnswerId, readParallelBuddyMeta } from '../../../shared/buddyParallelDm.js';
-import { patchAgentBotTarget, readAgentBotBackground, readAgentBotEventIndex, readAgentBotRoutingTurns, reserveAgentBotAutomaticTurns, updateAgentBotInput } from '../agentBotLedger.js';
+import { patchAgentBotTarget, readAgentBotActivityQuestionSource, readAgentBotBackground, readAgentBotEventIndex, readAgentBotRoutingTurns, reserveAgentBotAutomaticTurns, updateAgentBotInput } from '../agentBotLedger.js';
 import { AGENT_BOT_BACKGROUND_BUDGET, buildAgentBotActivityTurnEnvelope } from '../agentBotActivityPolicy.js';
 import { readAgentBotRoute } from '../agentBotDuplex.js';
 import { finalizeAgentBotArchiveOnly, readAgentBotActivityInbox, writeAgentBotActivityArchive, writeAgentBotActivityCloseout } from '../agentBotActivityInbox.js';
@@ -1117,6 +1117,75 @@ it.each(['dismissed', 'cancelled', 'failed'] as const)('presents a %s async deci
   const read = { action: 'read', activity_id } as const;
   expect(mustRead(await f.service.run({ sessionId }, read, ports))).toMatchObject({ phase: 'failed', progress });
   expect([...f.chat.values()]).toEqual([{ sessionId: 'lead', message: expect.stringContaining(progress) }]);
+});
+
+it('only binds a native activity question to its exact original owner input', async () => {
+  const f = fixture();
+  const lane = await f.ports.resolveDuplexLane!('lead', 'A');
+  const add = (id: string, session: string, role: string, content: object, meta: object) => sqlite.prepare(`INSERT INTO messages
+    (id,session_id,client_id,role,content,agent_meta,created_at) VALUES (?,?,?,?,?,?,10)`)
+    .run(id, session, id, role, JSON.stringify(content), JSON.stringify(meta));
+  add('follow-up', 'lead', 'user', {}, { buddyParallel: { surface: 'agent-duplex', rootId: 'A', state: 'completed' } });
+  add('question', lane!, 'ask_user', { requestId: 'native-question' }, { replyToClientId: 'agent-bot-activity-input:follow-up' });
+  add('ordinary-question', 'other', 'ask_user', { requestId: 'native-question' }, { replyToClientId: 'agent-bot-activity-input:follow-up' });
+  const owner = { db, assertCurrent() {} };
+  await expect(readAgentBotActivityQuestionSource(owner, lane!, 'question', 'native-question')).resolves.toMatchObject({
+    rootSessionId: 'lead', rootClientId: 'A', botId: 'bot', ownerInputId: 'follow-up',
+    assignmentId: 'agent-bot-activity-input:follow-up',
+  });
+  await expect(readAgentBotActivityQuestionSource(owner, lane!, 'question', 'different-native-question')).resolves.toBeUndefined();
+  await expect(readAgentBotActivityQuestionSource(owner, 'other', 'ordinary-question', 'native-question')).resolves.toBeUndefined();
+  sqlite.prepare("UPDATE messages SET agent_meta=json_set(agent_meta, '$.buddyParallel.rootId', 'B') WHERE id='follow-up'").run();
+  await expect(readAgentBotActivityQuestionSource(owner, lane!, 'question', 'native-question')).resolves.toBeUndefined();
+});
+
+it.each(['continue', 'settle'] as const)('defers an older checkpoint while a same-activity owner input can %s', async action => {
+  const f = fixture();
+  const sendDuplexContinuation = vi.fn(async ({ childSessionId }: { childSessionId: string }) =>
+    ({ ok: true as const, targetSessionId: childSessionId }));
+  const ports = { ...f.ports, sendDuplexContinuation };
+  const initial = mustRead(await f.service.run({ sessionId: 'lead', requestId: 'A', parallelReplyToClientId: 'A',
+    duplex: { rootId: 'A', inputIds: ['A'] } },
+  { action: 'dispatch', kind: 'project', key: 'partial', title: 'Original goal', message: 'Check the sample' }, ports));
+  await f.service.onTerminal({ sessionId: initial.sessionId, inputId: `buddy-activity:dispatch:${initial.id}`,
+    senderSessionId: 'lead', outcome: 'completed', blocked: () => false }, ports);
+  const checkpoint = checkpointFor(f, initial.id);
+  const add = (id: string, rootId: string, receipt?: object) => sqlite.prepare(`INSERT INTO messages
+    (id,session_id,client_id,role,content,agent_meta,created_at) VALUES (?,'lead',?,'user','{}',?,2)`)
+    .run(id, id, JSON.stringify({ buddyParallel: { surface: 'agent-duplex', rootId, state: 'running', receipt,
+      targets: [{ rootId, state: 'running' }] } }));
+  add('sibling', 'B');
+  add('automated-receipt', 'A', { rootId: 'B' });
+  add('owner-supplement', 'A');
+  await f.service.onTerminal({ sessionId: checkpoint.sessionId, inputId: checkpoint.clientId,
+    senderSessionId: initial.sessionId, coordination: checkpoint.coordination, outcome: 'completed', blocked: () => false }, ports);
+  const read = { action: 'read', activity_id: initial.id } as const;
+  await expect(f.service.run({ sessionId: initial.sessionId }, read, ports))
+    .resolves.toMatchObject({ activity: { revision: checkpoint.coordination.runSequence, phase: 'reviewing' } });
+  expect(f.chat.size).toBe(0);
+  const restarted = createBuddyActivityService();
+  const onError = vi.fn();
+  await restarted.recoverDelivery(ports, onError);
+  expect(onError).not.toHaveBeenCalled();
+  expect(f.chat.size).toBe(0);
+  if (action === 'continue') {
+    await expect(restarted.appendDuplexGoals({ id: initial.id, parentSessionId: 'lead', childSessionId: initial.sessionId,
+      rootId: 'A', inputIds: ['owner-supplement'] }, 'Use both requirements', ports)).resolves.toBe(true);
+  }
+  sqlite.prepare("UPDATE messages SET agent_meta=json_set(agent_meta, '$.buddyParallel.targets[0].state', 'completed') WHERE id='owner-supplement'").run();
+  await restarted.reconcileDeferredCheckpoints('lead', 'B', ports);
+  expect(f.chat.size).toBe(0);
+  await restarted.reconcileDeferredCheckpoints('lead', 'A', ports);
+  await restarted.reconcileDeferredCheckpoints('lead', 'A', ports);
+  if (action === 'continue') {
+    expect(sendDuplexContinuation).toHaveBeenCalledOnce();
+    expect(f.chat.size).toBe(0);
+    await expect(restarted.run({ sessionId: initial.sessionId }, read, ports)).resolves.toMatchObject({ activity: { phase: 'retrying' } });
+  } else {
+    expect(sendDuplexContinuation).not.toHaveBeenCalled();
+    expect([...f.chat.keys()]).toEqual([`buddy-parallel-progress:${initial.id}:${checkpoint.coordination.runSequence}`]);
+    await expect(restarted.run({ sessionId: initial.sessionId }, read, ports)).resolves.toMatchObject({ activity: { phase: 'failed' } });
+  }
 });
 
 it('keeps an exact Worker batch waiting across a yield and resumes the original activity once', async () => {

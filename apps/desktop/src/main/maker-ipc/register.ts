@@ -139,7 +139,7 @@ import {
 } from './agentBotAttachments.js';
 import {
   agentBotPublicationId, duplexMetaJson, duplexPaused, duplexRoot, duplexRootInput, duplexState, duplexSurface, duplexTargets, patchAgentBotTarget,
-  readActivityTurnPosts, readAgentBotActivityRoot, readAgentBotBackground, readAgentBotEventIndex, readAgentBotRoutingTurns, reserveAgentBotAutomaticTurns, updateAgentBotInput,
+  readActivityTurnPosts, readAgentBotActivityQuestionSource, readAgentBotActivityRoot, readAgentBotBackground, readAgentBotEventIndex, readAgentBotRoutingTurns, reserveAgentBotAutomaticTurns, updateAgentBotInput,
 } from './agentBotLedger.js';
 import { readAgentBotDiscussionPost, runAgentBotDiscussion } from './agentBotCollaboration.js';
 import { routeAgentBotInput } from './agentBotRoutingHistory.js';
@@ -464,6 +464,7 @@ import {
 import { createId } from '@paralleldrive/cuid2';
 import { normalizeOrcaWorkerLabel } from '@cindy/maker-shared/orca-team';
 import {
+  isAnsweredAsyncQuestionClientId,
   normalizeAndStampAskUserDecision,
 } from '@cindy/maker-shared/interaction';
 import { permissionModeOrAsk, resolvePermissionModeForOptions } from '@cindy/maker-shared/permission-mode';
@@ -4580,7 +4581,7 @@ function buddyActivityOwner() {
       assertCurrent();
       if (receipt.role !== 'assistant' || receipt.clientId !== clientId)
         throw new Error('Buddy activity publication was not confirmed.');
-      if (duplexSources && !duplexSources.turnId?.startsWith('agent-bot-activity-collaboration:')
+      if (duplexSources && !questionSource && !duplexSources.turnId?.startsWith('agent-bot-activity-collaboration:')
         && duplexSources.messageKind !== 'closeout' && duplexSources.messageKind !== 'attention') {
         acceptAgentBotReceipt?.(sessionId, clientId, duplexSources.rootId, (duplexSources.receiptDepth ?? 0) + 1,
           assertCurrent, duplexSources.receiptOwnerInputId);
@@ -4594,11 +4595,29 @@ function buddyActivityInteractionChanged(entry: PendingInteractionEntry, request
   const pending = () => !!requestId && pendingInteractionResolvers.get(requestId) === entry && !entry.migrated;
   try {
     const owner = buddyActivityOwner();
-    void noteBuddyActivityInteraction(owner, {
-      sessionId: entry.sessionId, requestId, pending, deviceId: getSelfDeviceId(),
-      questionMessageId: entry.kind === 'ask_user_question' && !isSessionSharedTaskActive(entry.sessionId)
-        ? entry.persistId : undefined,
-    }).then(needsDuplexRecovery => {
+    void (async () => {
+      if (entry.kind === 'ask_user_question' && requestId && entry.persistId && pending() && !isSessionSharedTaskActive(entry.sessionId)) {
+        await drainPersistQueue();
+        if (!pending()) return;
+        const question = await readAgentBotActivityQuestionSource(owner, entry.sessionId, entry.persistId, requestId);
+        if (question) {
+          const taskLink = buildDeepLink('session/' + encodeURIComponent(entry.sessionId) + '?device=' + encodeURIComponent(getSelfDeviceId() ?? 'local'));
+          const root = await readAgentBotActivityRoot(owner.db, question.rootSessionId, question.rootClientId);
+          if (!root || readAgentBotArchiveTime(root.agentMeta, question.rootClientId) !== null || !pending()) return;
+          const title = (root.target.new?.goal ?? 'Agent Bot').replace(/[\[\]\r\n]/g, ' ');
+          await owner.publish(question.rootSessionId, agentBotPublicationId(question.rootClientId, entry.persistId, 'native-question'),
+            t('bots.activity.decisionMessage').replace(/{{title}}|{{taskLink}}/g, key => key === '{{title}}' ? title : taskLink),
+            pending, question.ownerInputId, { rootId: question.rootClientId, inputIds: [question.ownerInputId], messageKind: 'question' },
+            { sessionId: entry.sessionId, requestId, messageClientId: entry.persistId, taskLink });
+          return;
+        }
+      }
+      return noteBuddyActivityInteraction(owner, {
+        sessionId: entry.sessionId, requestId, pending, deviceId: getSelfDeviceId(),
+        questionMessageId: entry.kind === 'ask_user_question' && !isSessionSharedTaskActive(entry.sessionId)
+          ? entry.persistId : undefined,
+      });
+    })().then(needsDuplexRecovery => {
       if (needsDuplexRecovery) recoverBuddyActivityDeliveryForCurrentOwner();
     }).catch(() => { if (!requestId || pending()) log.warn('Buddy activity interaction could not be recorded'); });
   } catch {
@@ -16648,6 +16667,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     }
     const prefix = 'agent-bot-activity-input:';
     const nativeInput = active?.retrySourceClientId ?? active?.clientId;
+    const activityQuestionAnswer = nativeInput?.startsWith(prefix) && active?.clientId !== nativeInput
+      && isAnsweredAsyncQuestionClientId(active?.clientId);
     const event = nativeInput ? internalActivityTurns.get(JSON.stringify([id, nativeInput])) : undefined;
     const checkpoint = nativeInput && isBuddyActivityCheckpoint(nativeInput) ? active?.botTaskCoordination : undefined;
     const activityInput = nativeInput && (nativeInput.startsWith(prefix) || event || checkpoint);
@@ -16679,6 +16700,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       assertCaller();
       if (!root || readAgentBotArchiveTime(root.agentMeta, route.rootClientId) !== null) {
         return { ok: false, errorCode: 'NOT_FOUND', message: 'The original activity is unavailable.' };
+      }
+      if (activityQuestionAnswer && (command.action === 'dispatch' || command.action === 'cancel_execution')) {
+        return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'An activity question answer can only continue its existing work.' };
       }
       if (command.action === 'post' || command.action === 'silence' || command.action === 'observe') {
         if (command.action === 'observe') return {
@@ -18029,6 +18053,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         await broadcastMessageAgentMetaUpdate(sessionId, input.clientId, ownerScope);
       }
       if (covered) await reconcileDuplexProjectTargets(owner, sessionId, rootId, [input.clientId]);
+      await buddyActivities.reconcileDeferredCheckpoints(sessionId, rootId, buddyReceiptPorts(owner))
+        .catch(() => log.warn('Agent Bot checkpoint reconciliation deferred'));
       const binding = readParallelBuddyMeta((await visibleMessage(input.clientId))?.agentMeta);
       if (!parallelBuddyTarget(binding, rootId)?.intent) {
         scheduleAgentBotEvent(owner, { origin: 'owner_input', parent: sessionId, rootId });
@@ -28435,8 +28461,23 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     maker, inputCoordinator, buildSessionControlInputItem, noteAsyncQuestionReplyClientId,
     async enqueueActivityAnswer(sessionId, requestId, clientId, enqueue, assertCurrent) {
       const entry = pendingInteractionResolvers.get(requestId);
-      if (entry?.sessionId !== sessionId || !entry.activityDecisionSource) return false;
+      if (entry?.sessionId !== sessionId || entry.migrated || entry.sharedPermission || isSessionSharedTaskActive(sessionId)) return false;
       const owner = buddyActivityOwner();
+      if (!entry.activityDecisionSource) {
+        if (entry.persistId) await drainPersistQueue();
+        const question = entry.persistId && await readAgentBotActivityQuestionSource(owner, sessionId, entry.persistId, requestId);
+        if (!question) return false;
+        const root = await readAgentBotActivityRoot(owner.db, question.rootSessionId, question.rootClientId);
+        const parent = await readLocalBuddy(owner, question.rootSessionId);
+        assertCurrent();
+        if (!root || !parent.duplex || parent.botId !== question.botId || isCompanionShadowed(question.botId)
+          || readAgentBotArchiveTime(root.agentMeta, question.rootClientId) !== null
+          || pendingInteractionResolvers.get(requestId) !== entry || entry.migrated || isSessionSharedTaskActive(sessionId)) {
+          throw new Error('The question’s activity assignment changed');
+        }
+        enqueue(question.assignmentId);
+        return true;
+      }
       const result = await buddyActivities.resolveDuplexDecision({
         sessionId, ...entry.activityDecisionSource, answer: { clientId, enqueue },
         current: () => {

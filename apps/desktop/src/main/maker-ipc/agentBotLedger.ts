@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { and, eq, gt, inArray, isNull, lte, sql } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNull, lte, notInArray, sql } from 'drizzle-orm';
 import { parseAgentBotActivityRouteKey, agentBotActivityRouteKey } from '../../shared/botDmThread.js';
 import {
   parallelBuddyTarget, parallelBuddyTargets, readParallelBuddyMeta, summarizeParallelBuddyTargets,
@@ -26,6 +26,49 @@ export const duplexState = sql<string>`json_extract(duplex_target.value, '$.stat
 export const duplexPaused = sql<number>`json_extract(duplex_target.value, '$.pausedAtStartup')`;
 
 export const duplexRootInput = sql<string>`coalesce(json_extract(duplex_target.value, '$.rootInputId'), ${duplexRoot})`;
+
+export async function hasPendingAgentBotOwnerInput(owner: Ledger, sessionId: string, rootId: string, coveredInputs: readonly string[]) {
+  const [row] = await owner.db.select({ id: messages.id }).from(messages)
+    .innerJoin(sessions, eq(sessions.id, messages.sessionId))
+    .innerJoin(duplexTargets, eq(duplexRoot, rootId))
+    .where(and(eq(messages.sessionId, sessionId), eq(messages.role, 'user'), eq(sessions.status, 'active'),
+      isNull(messages.rewindAt), sql`(${sessions.clearedAt} is null or ${messages.createdAt} > ${sessions.clearedAt})`,
+      duplexSurface, eq(duplexState, 'running'), notInArray(messages.clientId, [...new Set([rootId, ...coveredInputs])]),
+      sql`json_extract(${duplexMetaJson}, '$.buddyParallel.receipt') is null
+        and coalesce(json_extract(duplex_target.value, '$.delegated'), 0) = 0`)).limit(1);
+  owner.assertCurrent();
+  return Boolean(row);
+}
+
+export async function readAgentBotActivityQuestionSource(owner: Ledger, laneId: string, questionId: string, requestId: string) {
+  const [question] = await owner.db.select({ source: sql<string | null>`json_extract(${duplexMetaJson}, '$.replyToClientId')`,
+    routeKey: botSessionLinks.routeKey, botId: botSessionLinks.botId })
+    .from(messages).innerJoin(sessions, eq(sessions.id, messages.sessionId))
+    .innerJoin(botSessionLinks, eq(botSessionLinks.sessionId, sessions.id))
+    .where(and(eq(messages.sessionId, laneId), eq(messages.clientId, questionId), eq(messages.role, 'ask_user'),
+      eq(sessions.status, 'active'), isNull(sessions.remoteHostId), isNull(sessions.agentDeviceId), isNull(messages.rewindAt),
+      eq(botSessionLinks.role, 'thread'), isNull(botSessionLinks.archivedAt),
+      sql`(${sessions.clearedAt} is null or ${messages.createdAt} > ${sessions.clearedAt})`,
+      sql`json_extract(case when json_valid(${messages.content}) then ${messages.content} end, '$.requestId') = ${requestId}`)).limit(1);
+  owner.assertCurrent();
+  const route = question && parseAgentBotActivityRouteKey(question.routeKey);
+  const source = question?.source;
+  if (!route || !source?.startsWith('agent-bot-activity-input:')) return;
+  const [input] = await owner.db.select({ id: messages.clientId }).from(messages)
+    .innerJoin(sessions, eq(sessions.id, messages.sessionId))
+    .innerJoin(botSessionLinks, and(eq(botSessionLinks.sessionId, sessions.id), eq(botSessionLinks.botId, question.botId),
+      eq(botSessionLinks.role, 'canonical'), isNull(botSessionLinks.archivedAt)))
+    .innerJoin(duplexTargets, eq(duplexRoot, route.rootClientId))
+    .where(and(eq(messages.sessionId, route.rootSessionId), eq(messages.role, 'user'), isNull(messages.rewindAt),
+      eq(sessions.status, 'active'), duplexSurface,
+      sql`(${sessions.clearedAt} is null or ${messages.createdAt} > ${sessions.clearedAt})`,
+      sql`json_extract(${duplexMetaJson}, '$.buddyParallel.receipt') is null`,
+      sql`('agent-bot-activity-input:' || ${messages.clientId} = ${source}
+        or json_extract(duplex_target.value, '$.startupContinuationId') = ${source})`)).limit(1);
+  owner.assertCurrent();
+  if (!input?.id) return;
+  return { ...route, botId: question.botId, ownerInputId: input.id, assignmentId: source };
+}
 
 export async function readAgentBotActivityRoot(db: Ledger['db'], sessionId: string, rootId: string) {
   const [row] = await db.select({ clientId: messages.clientId, content: messages.content, agentMeta: messages.agentMeta })

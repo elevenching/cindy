@@ -24,7 +24,7 @@ import { buildDeepLink } from '../../shared/deepLinkSchemes.js';
 import type { AgentInputSerializedFile } from '../../shared/agentInputQueue.js';
 import type { BotTaskCoordination } from '../../shared/botTaskCoordination.js';
 import { readBuddyActivityCheckpoint } from './botTaskCoordination.js';
-import { duplexMetaJson, duplexSurface } from './agentBotLedger.js';
+import { duplexMetaJson, duplexSurface, hasPendingAgentBotOwnerInput } from './agentBotLedger.js';
 import { refineCreatedTaskTitle } from './createdTaskTitles.js';
 
 const activityRows = like(botDelegations.id, BUDDY_ACTIVITY_ROW_PREFIX + '%');
@@ -100,7 +100,7 @@ interface ActivityContext {
   heldTerminal?: { inputId: string; activeInputId?: string; senderSessionId?: string; outputId?: string; outcome: Terminal['outcome'] };
   assignmentSenderId?: string;
   continuation?: { inputId: string; senderSessionId: string; supplementInputIds?: string[]; coordinationKey?: string; resumeWorkers?: true };
-  checkpoint?: { sessionId: string; ready?: boolean; nativeFailure?: boolean; settled?: boolean; routeBlocked?: boolean; interrupted?: boolean };
+  checkpoint?: { sessionId: string; ready?: boolean; nativeFailure?: boolean; settled?: boolean; routeBlocked?: boolean; interrupted?: boolean; deferredForOwnerInput?: true };
   missingReceipt?: { inputId: string; outputId?: string; sessionId: string; nativeFailure?: boolean;
     needsAction?: boolean; actionDelivered?: boolean };
   publication?: { sessionId: string; text: string; sourceRevision: number; conclusion?: string; outputId?: string; replyToClientId?: string };
@@ -638,21 +638,42 @@ async function deliverResult(ports: ReceiptPorts, row: Row) {
 async function settleUnresolvedDuplexCheckpoint(ports: ReceiptPorts, row: Row, ctx: ActivityContext, clientId: string) {
   const { duplex, checkpoint } = ctx;
   const parent = row.parentSessionId;
-  if (!duplex || !checkpoint || !parent || !row.childSessionId) return;
+  if (!duplex || !checkpoint || !parent || !row.childSessionId || ports.pending(checkpoint.sessionId)) return;
+  const hasPendingInput = () => hasPendingAgentBotOwnerInput(ports, parent, duplex.rootId, duplex.inputIds);
+  let deferredStored = Boolean(checkpoint.deferredForOwnerInput);
+  const defer = async () => {
+    if (deferredStored) return;
+    row = await updateActivity(ports, row, { contextRefsJson: JSON.stringify({
+      ...ctx, checkpoint: { ...checkpoint, deferredForOwnerInput: true },
+    }) }, false);
+    deferredStored = true;
+  };
+  if (await hasPendingInput()) {
+    await defer();
+    if (await hasPendingInput()) return;
+  }
   const text = (checkpoint.nativeFailure || ctx.phase === 'failed') && row.resultSummary
     ? row.resultSummary : t('bots.activity.missingReceipt');
   const linkLabel = text.replace(/[\[\]\r\n]/g, ' ');
   if (!await ports.hasDuplexAttention?.(parent, duplex.rootId, clientId)) {
+    let deferred = false;
     await ports.publish(parent, `buddy-parallel-progress:${activityKey(row)}:${row.runSequence}`,
       `[${linkLabel}](${activityTaskLink(row.childSessionId, ports.deviceId)})`,
-      () => checkpointRecipientMatches(ports, row, checkpoint.sessionId), ctx.parallelReplyToClientId,
-      { rootId: duplex.rootId, inputIds: duplex.inputIds, messageKind: 'attention' });
+      async () => {
+        if (!await checkpointRecipientMatches(ports, row, checkpoint.sessionId)) return false;
+        deferred = ports.pending(checkpoint.sessionId) || await hasPendingInput();
+        return !deferred;
+      }, ctx.parallelReplyToClientId,
+      { rootId: duplex.rootId, inputIds: duplex.inputIds, messageKind: 'attention' }).catch(error => {
+      if (!deferred) throw error;
+    });
+    if (deferred) return defer();
   }
   const retainReview = ctx.phase === 'reviewing' && checkpoint.ready && !checkpoint.nativeFailure
     && ctx.finishedReportAt !== undefined && Boolean(ctx.reportHash && ctx.conclusion);
   await moveActivity(ports, row, {
     ...ctx,
-    checkpoint: retainReview ? { ...checkpoint, settled: true } : undefined,
+    checkpoint: retainReview ? { ...checkpoint, deferredForOwnerInput: undefined, settled: true } : undefined,
     missingReceipt: ctx.missingReceipt && { ...ctx.missingReceipt, needsAction: false, actionDelivered: true },
   }, retainReview ? 'reviewing' : 'failed', text);
   await ports.settleDuplexTargets?.(parent, duplex.rootId, duplex.inputIds);
@@ -1588,6 +1609,10 @@ export function createBuddyActivityService() {
       if (blocked && (state === 'pending' || state === 'unsent')) await ports.restoreCheckpointQueue?.(checkpoint.sessionId);
       return;
     }
+    if (ctx.duplex && checkpoint.deferredForOwnerInput) {
+      await settleUnresolvedDuplexCheckpoint(ports, row, ctx, clientId);
+      return;
+    }
     if (state !== 'accepted' && state !== 'removed') {
       await sendCheckpoint(ports, row);
       return;
@@ -1604,6 +1629,24 @@ export function createBuddyActivityService() {
       ...(interrupted && missingReceipt && { missingReceipt: { ...missingReceipt, needsAction: true } }),
     }) });
     if (interrupted && missingReceipt) await notifyMissingReceipt(ports, current);
+  }
+
+  async function reconcileDeferredCheckpoints(parent: string, rootId: string, ports: ReceiptPorts) {
+    const rows = await ports.db.select({ id: botDelegations.id }).from(botDelegations)
+      .where(and(activityRows, eq(botDelegations.parentSessionId, parent), sql`json_valid(${botDelegations.contextRefsJson})
+        and json_extract(${botDelegations.contextRefsJson}, '$.duplex.rootId') = ${rootId}
+        and json_extract(${botDelegations.contextRefsJson}, '$.checkpoint.deferredForOwnerInput') = 1`));
+    ports.assertCurrent();
+    for (const item of rows) {
+      await reconcileExclusive(activityKey(item), async () => {
+        const row = await readById(ports.db, activityKey(item));
+        ports.assertCurrent();
+        if (!row || row.parentSessionId !== parent || !row.childSessionId || ports.pending(row.childSessionId)) return;
+        const ctx = readContext(row);
+        if (ctx.duplex?.rootId !== rootId || !ctx.checkpoint?.deferredForOwnerInput || ctx.cancellation) return;
+        await recoverCheckpoint(ports, row, ctx);
+      });
+    }
   }
 
   async function recoverDelivery(ports: ReceiptPorts, onError: () => void) {
@@ -1963,7 +2006,7 @@ export function createBuddyActivityService() {
     });
   }
 
-  return { run, takeCurrentReply, onTerminal, recoverDelivery, blockCheckpointDispatch, releaseHeldTerminal, readInterruptedAssignment,
+  return { run, takeCurrentReply, onTerminal, recoverDelivery, reconcileDeferredCheckpoints, blockCheckpointDispatch, releaseHeldTerminal, readInterruptedAssignment,
     appendDuplexGoals, listDuplexProjects, readStartupProject, decideStartupProject, resolveDuplexDecision, settleDuplexDecisionDispatch, recordWorkerOutcome, reconcileWorkerOutcome, cancelDuplexExecution };
 }
 
