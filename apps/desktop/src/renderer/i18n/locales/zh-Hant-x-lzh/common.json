@@ -13482,6 +13482,8 @@
       },
       "archive": "但藏",
       "archived": "已藏",
+      "routingSkipped": "有事未行",
+      "routingUnavailable": "此事不可行",
       "archivedStatusDetail": "已藏 · 原狀：{{phase}}",
       "restore": "復此事",
       "archiveHistory": "藏事舊錄",

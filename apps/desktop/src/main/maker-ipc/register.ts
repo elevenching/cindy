@@ -18498,45 +18498,50 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         }
         await broadcastMessageAgentMetaUpdate(sessionId, input.clientId, ownerScope);
       },
-      bind: async (input, rootId, targets) => {
+      bind: async (input, rootId, targets, batchCandidates) => {
         await assertCurrent();
-        if (!input.activityRootId && (targets ?? [{ rootId }]).some(target =>
-          !('new' in target && target.new) && runningCloseouts.has(closeoutKey(start.botId, sessionId, target.rootId)))) {
-          throw new Error('Closing Agent Bot activities cannot receive new instructions.');
-        }
+        const skipped: string[] = [];
         if (targets) {
-          targets = await Promise.all(targets.map(async target => target.new ? target : {
-            ...target, rootInputId: (await requireOpenTarget(target.rootId)).target.rootInputId,
+          const checked = await Promise.all(targets.map(async target => {
+            if (target.new) return { target };
+            const root = await readAgentBotActivityRoot(owner.db, sessionId, target.rootId);
+            const archived = root && readAgentBotArchiveTime(root.agentMeta, target.rootId) !== null;
+            const closing = batchCandidates?.get(target.rootId) === 'closing'
+              || (!input.activityRootId && runningCloseouts.has(closeoutKey(start.botId, sessionId, target.rootId)));
+            if (!root || archived || closing || (batchCandidates && batchCandidates.get(target.rootId) !== 'available')) {
+              if (!batchCandidates) {
+                throw new Error('The selected Agent Bot activity is no longer available.');
+              }
+              const reason = !root ? t('bots.activity.routingUnavailable') : archived ? t('bots.activity.archived')
+                : closing ? t('bots.activity.closing') : t('bots.activity.routingUnavailable');
+              const label = root?.target.new?.goal?.replace(/[\[\]<>\r\n]/g, ' ').slice(0, 200);
+              return { skipped: label ? label + ' · ' + reason : reason };
+            }
+            return { target: { ...target, rootInputId: root.target.rootInputId ?? root.clientId } };
           }));
+          targets = checked.flatMap(entry => entry.target ? [entry.target] : []);
+          skipped.push(...checked.flatMap(entry => entry.skipped ? [entry.skipped] : []));
+          rootId = targets[0]?.rootId ?? input.clientId;
         }
         const moveRootInputId = targets ? undefined : (await requireOpenTarget(rootId)).target.rootInputId;
-        const rootSources = new Map<string, string>();
-        for (const target of targets ?? [{ rootId }]) {
-          if (!('new' in target && target.new) && /^activity-[a-f0-9]{40}$/.test(target.rootId)) {
-            const existing = await readAgentBotActivityRoot(owner.db, sessionId, target.rootId);
-            if (!existing) throw new Error('The selected Agent Bot activity is unavailable.');
-            if (readAgentBotArchiveTime(existing.agentMeta, target.rootId) !== null) {
-              throw new Error('Archived Agent Bot activities cannot receive new instructions.');
-            }
-            rootSources.set(target.rootId, existing.clientId);
-          }
-        }
         const bound = await updateAgentBotInput(owner, sessionId, input.clientId, meta => {
           if (targets) {
-            if (meta.state !== 'accepted') return;
-            return { ...meta, rootId, targets: targets.map(target => ({
-              ...target, rootInputId: target.rootInputId ?? rootSources.get(target.rootId),
-            })), state: 'running' };
+            if (meta.state !== 'accepted' || (batchCandidates && meta.receipt)) return;
+            return { ...meta, rootId, targets, state: targets.length ? 'running' : 'completed' };
           }
           if (meta.state !== 'running' || (meta.targets?.length ?? 0) > 1) return;
           return { ...meta, rootId, targets: [{ rootId, rootInputId: moveRootInputId, state: 'running' }], state: 'running' };
         });
         if (!bound) throw new Error('Agent Bot input is no longer available.');
-        try {
-          await broadcastMessageAgentMetaUpdate(sessionId, input.clientId, ownerScope);
-        } catch (error) {
-          log.warn('Agent Bot binding metadata broadcast failed', { error: error instanceof Error ? error.name : 'unknown' });
+        await broadcastMessageAgentMetaUpdate(sessionId, input.clientId, ownerScope)
+          .catch(() => log.warn('Agent Bot binding metadata broadcast failed'));
+        if (skipped.length) {
+          await owner.publish(sessionId, agentBotPublicationId(input.clientId, input.clientId, 'routing-skips'),
+            [t('bots.activity.routingSkipped'), ...skipped.map(reason => '- ' + reason)].join('\n\n'),
+            async () => { await assertCurrent(); return true; }, input.clientId)
+            .catch(() => log.warn('Agent Bot skipped-target notification failed'));
         }
+        return targets;
       },
       run: async (batch, signal) => {
         const requireBatch = async () => {

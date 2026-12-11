@@ -594,8 +594,10 @@ it('rejects invalid multi-target decisions and removes unavailable or already-kn
   ], moveInputIds: [] });
   expect(warn).toHaveBeenCalledTimes(3);
   expect(parse([b, { ...b, part: 'Compare independently' }])).toMatchObject({ targets: [{ new: project }, { new: project }] });
-  for (const targets of [[a, a], [{ activityId: 'foreign' }], [a, { activityId: 'B' }],
-    [a, a, a, a, b]]) expect(() => parse(targets)).toThrow();
+  expect(parse([a, a, a, a, b])).toMatchObject({ targets: [{ activityId: 'A' }, { new: project }] });
+  expect(parse([a, { activityId: 'B' }])).toMatchObject({ targets: [{ activityId: 'A' }, { activityId: 'B' }] });
+  expect(() => parse([{ activityId: 'foreign' }])).toThrow(/distinct available activity/);
+  expect(() => parse([a, { ...b, part: 123 }])).toThrow(/valid part/);
 });
 
 it('binds two targets atomically, runs each part once and independently restores a selected target', async () => {
@@ -630,7 +632,7 @@ it('binds two targets atomically, runs each part once and independently restores
   expect(bind).toHaveBeenCalledWith(input, 'original', expect.arrayContaining([
     expect.objectContaining({ rootId: 'original', part: 'Finish original' }),
     expect.objectContaining({ rootId: 'combined', new: project, part: 'Review separately' }),
-  ]));
+  ]), expect.any(Map));
   expect([...results].sort()).toEqual(['combined: ' + project.goal, 'original: Original']);
   expect(runs.get('original')?.inputs[0]?.part).toBe('Finish original');
   expect(runs.get('combined')?.inputs[0]?.part).toBe('Review separately');
@@ -1047,3 +1049,39 @@ async function flushMicrotasks() {
   await Promise.resolve();
   await Promise.resolve();
 }
+
+it.each([
+  { rejected: ['stale', 'foreign'], expected: ['A', 'B'] },
+  { rejected: ['stale', 'foreign', 'A', 'B'], expected: [] },
+])('executes only confirmed shared targets when binding rejects $rejected', async ({ rejected, expected }) => {
+  const ids = ['stale', 'A', 'B', 'foreign'];
+  const h = harness(new Map([['shared', { targets: ids.map(activityId => ({ activityId })), moveInputIds: [] }]]));
+  h.port.restoreActivities = async () => ids.slice(0, 3).map(id => ({ id, goal: id }));
+  const bind = vi.fn<AgentBotDuplexPorts['bind']>(async (_input, _rootId, targets) =>
+    targets?.filter(target => !rejected.includes(target.rootId)));
+  h.port.bind = bind;
+  const run = vi.fn(h.port.run);
+  h.port.run = run;
+  const input = { clientId: 'shared', text: '这几个都按新方案调整' };
+  await h.duplex.submit(input, h.port);
+  await vi.waitFor(() => expect(bind).toHaveBeenCalledTimes(1));
+  await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(expected.length));
+  expect(bind.mock.calls[0]?.[3]).toEqual(new Map([['stale', 'available'], ['A', 'available'], ['B', 'available']]));
+  expect(run.mock.calls.map(([batch]) => [batch.rootId, batch.inputs[0]?.text])).toEqual(
+    expected.map(id => [id, input.text]));
+  h.duplex.abortAll();
+});
+
+it('keeps the shared cancellation intent for each eligible selected activity', async () => {
+  const h = harness(new Map([['shared-cancel', {
+    targets: [{ activityId: 'A', intent: 'cancel' }, { activityId: 'B', intent: 'cancel' }],
+    moveInputIds: [],
+  }]]));
+  h.port.restoreActivities = async () => [{ id: 'A', goal: 'Invoices' }, { id: 'B', goal: 'Meeting notes' }];
+  const run = vi.fn(h.port.run);
+  h.port.run = run;
+  await h.duplex.submit({ clientId: 'shared-cancel', text: '取消这几个活动' }, h.port);
+  await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(2));
+  expect(run.mock.calls.map(([batch]) => [batch.rootId, batch.cancelIntent])).toEqual([['A', true], ['B', true]]);
+  h.duplex.abortAll();
+});

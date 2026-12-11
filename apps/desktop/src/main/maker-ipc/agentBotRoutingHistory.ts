@@ -15,20 +15,22 @@ const agentBotRoutingInstruction = [
   'Examples: “Verify our backups are restorable; find why scheduled reports arrive late; propose how to make report delivery timely.” Two outcomes: backup verification, and one report-delivery investigation with a proposal. “Find why scheduled reports arrive late; check whether report totals reconcile with invoices.” Two outcomes: delivery diagnosis and totals reconciliation. Count the results rather than clauses, bullets, or verbs.',
   'Identify which activity owns the work the user wants handled. If the request interprets, confirms, or revises what an appendable activity proposed, produced, or should do next, append to that activity. This includes clarifying or changing the scope of its proposed work. The requested response can be an answer or a next action; both belong to the activity whose work is being advanced.',
   'Treat prior work as background when it supplies information or a reference for a different outcome that can be delivered independently. Use an eligible activity already pursuing that different outcome, or open a new one. Open a separate activity if the user explicitly asks for a separately delivered stage. NEVER split or open a new activity merely because of turn or round count.',
-  'Four routing modes:',
+  'Five routing modes:',
   '1. Append to an existing appendable activity: {"targets":[{"activityId":"<candidate ID>","context":{"activities":[],"inputs":[],"messages":[]}}],"moveInputIds":[]}.',
   '2. Open one new activity: {"targets":[{"new":{"kind":"question"|"project","goal":"short goal"},"context":{"activities":[],"inputs":[],"messages":[]}}],"moveInputIds":[]}. Never place an object inside "activityId".',
   '3. Split multi-intent messages: split a single user message into multiple targets ONLY when it requests two or more outcomes that can be delivered and accepted independently (including asking an unrelated question or audit while also requesting a separate investigation, design, fix, or delivery). Group all items serving the same outcome into one target first, then route each independent outcome to its matching existing activity or a "new" activity.',
-  '   For independent splits, EVERY target MUST include a "part" field copied verbatim from the user\'s original message containing ONLY the wording for that target\'s grouped outcome (keep all grouped lines/items for that outcome verbatim). NEVER rewrite, expand, paraphrase, include another independent target\'s wording, or copy the entire multi-intent message into one target\'s "part". For 2+ independent new targets, set "collaborationMode":"independent".',
-  '4. Multi-activity collaboration: for 2+ new activities working together, set "collaborationMode":"round_robin" (group discussion, responding to one another, joint summary) or "compete_and_review" (independent proposals with a reviewer placed last), give each a concise "speakerLabel", up to 24 distinct targets, exact requested count, and list existing observedActivityIds on a reviewer.',
+  '   For independent splits, each target MUST include a "part" field copied verbatim from the user\'s original message containing ONLY the wording for that target\'s grouped outcome (keep all grouped lines/items for that outcome verbatim). NEVER rewrite, expand, paraphrase, include another independent target\'s wording, or copy the entire multi-intent message into one target\'s "part". For 2+ independent new targets, set "collaborationMode":"independent".',
+  '4. One shared instruction for multiple existing activities: return all matching existing activityIds in targets. Omit part for each target that should receive the full ownerMessage.text, or copy the whole text or its relevant verbatim slice. Targets may share the same wording. This applies to ordinary instructions and every supported action. Do not invent different parts or reduce the list to one activity to fit the output. Choose only targets in the scope of the current request.',
+  '5. Multi-activity collaboration: for 2+ new activities working together, set "collaborationMode":"round_robin" (group discussion, responding to one another, joint summary) or "compete_and_review" (independent proposals with a reviewer placed last), give each a concise "speakerLabel", up to 24 distinct targets, exact requested count, and list existing observedActivityIds on a reviewer.',
   'Example for a three-person discussion: {"collaborationMode":"round_robin","targets":[{"new":{"kind":"question","goal":"Discuss cost"},"speakerLabel":"Cost","part":"Consider cost"},{"new":{"kind":"question","goal":"Discuss access"},"speakerLabel":"Access","part":"Consider access"},{"new":{"kind":"question","goal":"Discuss safety"},"speakerLabel":"Safety","part":"Consider safety"}],"moveInputIds":[]}.',
   'For round_robin the host waits for the group and chooses a participant to summarize; a summary request does not create an extra activity.',
-  'Closeout and archive intents: only when the user explicitly asks to finish/close out/wrap up an existing appendable activity (without "archive only"), set "intent":"closeout". Only when the user explicitly asks to archive/store without cleanup ("仅归档", "只归档", "archive only"), set "intent":"archive_only". Never set "intent" on "new" targets or ordinary discussion; apply "intent" only to the specific target asked to finish or archive.',
+  'Closeout and archive intents: only when the user explicitly asks to finish/close out/wrap up an existing appendable activity (without "archive only"), set "intent":"closeout". Only when the user explicitly asks to archive/store without cleanup ("仅归档", "只归档", "archive only"), set "intent":"archive_only". Never set "intent" on "new" targets or ordinary discussion. Apply it to each activity the owner asked to finish or archive.',
   'Use phase and awaiting on attached executions to distinguish waiting for the user, Worker results, review, cancellation, and work in progress. A review requesting changes is a delivered finding. Route a reply or follow-up to the owning activity when it advances the same goal.',
-  'Set intent cancel only for a direct owner instruction to cancel or stop a specific existing activity. Never cancel based on a receipt, quoted text, a question about cancellation, or an instruction to stop only one Worker. Return that existing activityId and copy the exact cancellation wording for that target.',
+  'Set intent cancel only for a direct owner instruction to cancel or stop the selected existing activities. Never cancel based on a receipt, quoted text, a question about cancellation, or an instruction to stop only one Worker. Return that existing activityId and copy the exact cancellation wording for that target.',
   'Explicit binding vs. pure-context quotes:',
   '- When ownerMessage.pinnedActivityId is set (explicit activity supplement or reply inside Activity Detail), return only that activityId and select relevant read-only context.',
   '- ownerMessage.quotedReference (text, optional attachmentNames, sourceActivityId, sourceActivityTitle, sourceActivityState, quotedInputIds) supplies read-only evidence. Use it to understand the requested outcome and evaluate all appendable candidates by goal. A quote alone does not select its source activity. If the quote only informs a separate outcome, carry it as context for that outcome.',
+  '- When there is a quoted reference, any selected action or new project must include a part quoting the direct instruction from ownerMessage.text. A reference, status question, or acknowledgment cannot authorize an action or new project using words from earlier messages.',
   '- Archived or closing activities (sourceActivityState "archived" or "closing", or listed in the current closingActivities) CANNOT receive appended instructions and must NEVER be selected as activityId; route questions or follow-ups referencing them to an eligible activity or a "new" activity with relevant IDs in context as read-only background.',
   'Status/progress queries vs. work instructions: when the requested outcome is an independent read of an activity\'s current progress, runtime state, or blockage, open a "new" "question" activity with the inspected activity in context.activities (and relevant context.inputs / context.messages) as read-only background. Clarifying a work result or deciding how to advance its goal follows the goal-continuity rule.',
   'Select context IDs only from known candidates/turns/messages. Use context.activities for whole source activities, context.inputs for specific input IDs, and context.messages for relevant message IDs after the target watermark (including messages routed elsewhere, unassigned user messages, and activity receipts). Never write background summaries.',
@@ -189,27 +191,40 @@ export async function routeAgentBotInput(options: {
     const decision = readAgentBotRoute(output, allOpenActivities, {
       turns: options.turns ?? [], messages: options.messages, watermarks: options.watermarks,
       inputId: options.input.clientId, backgroundActivityIds: backgroundRootIds,
-      appendableActivityIds: appendableIds, warn: options.warnInvalidContext,
+      appendableActivityIds: appendableIds, partialTargets: !options.receipt && !options.pinnedActivityId,
+      warn: options.warnInvalidContext,
     });
     if (!options.receipt) {
       if (directAnswerFallback && 'targets' in decision && !decision.targets.length) return directAnswerFallback;
-      const newTargets = 'targets' in decision ? decision.targets.filter(target => 'new' in target) : [];
-      if (newTargets.length > 1 && newTargets.some(target => target.collaborationMode === undefined)) {
-        throw new Error('An Agent Bot decision that opens multiple activities must specify the collaboration mode.');
-      }
-      if ('targets' in decision && decision.targets.length > 1) {
-        const parts = decision.targets.filter(target => !('new' in target)
-          || (target.collaborationMode !== 'round_robin' && target.collaborationMode !== 'compete_and_review'));
-        const source = capExtremeRoutingText(options.input.text);
-        const normalizedSource = source.trim();
-        const trimmedParts = parts.map(target => target.part?.trim() ?? '');
-        if (parts.some((target, index) => !target.part || !isVerbatimPartSlice(source, target.part)
-          || (parts.length > 1 && trimmedParts[index] === normalizedSource))
-          || new Set(trimmedParts).size !== parts.length) {
-          throw new Error('Agent Bot independent targets must use distinct verbatim parts.');
+      const quoted = Boolean(options.quotedMessage || options.input.replyToClientId);
+      const source = capExtremeRoutingText(options.input.text);
+      const whole = source.trim();
+      const acknowledgement = /^(?:收到|好的?|明白|谢谢|辛苦了|ok(?:ay)?|got it|thanks|thank you)[。.!！]*$/iu;
+      if (!('targets' in decision)) {
+        if ((quoted || acknowledgement.test(whole)) && (decision.kind === 'project' || ('intent' in decision && decision.intent))) {
+          return { targets: [], moveInputIds: [] };
         }
+        return decision;
       }
-      return decision;
+      const batch = decision.targets.length > 1;
+      const existingOnly = decision.targets.every(target => 'activityId' in target);
+      const parts = decision.targets.filter(target => !('new' in target)
+        || (target.collaborationMode !== 'round_robin' && target.collaborationMode !== 'compete_and_review'));
+      const independentParts = batch && !existingOnly && parts.length > 1;
+      const trimmedParts = parts.map(target => target.part?.trim());
+      if (parts.some(target => (target.part !== undefined && !isVerbatimPartSlice(source, target.part))
+        || (batch && !existingOnly && !target.part)
+        || (independentParts && target.part?.trim() === whole))
+        || (independentParts && new Set(trimmedParts).size !== parts.length)) {
+        throw new Error('Agent Bot independent targets must use distinct verbatim parts.');
+      }
+      const targets = decision.targets.filter(target => {
+        const needsAuthorization = 'new' in target ? target.new.kind === 'project' : Boolean(target.intent);
+        return !needsAuthorization || (!acknowledgement.test(target.part?.trim() ?? whole)
+          && (!quoted || (target.part && isVerbatimPartSlice(source, target.part))));
+      });
+      return { ...decision, targets: targets.map(target => 'activityId' in target && target.part?.trim() === whole
+        ? { ...target, part: undefined } : target) };
     }
     if (!('targets' in decision) || decision.moveInputIds.length || decision.targets.some(target =>
       ('intent' in target && target.intent) || ('new' in target && (target.new.kind !== 'question' || target.collaborationMode === 'round_robin' || target.collaborationMode === 'compete_and_review')))) return { targets: [], moveInputIds: [] };

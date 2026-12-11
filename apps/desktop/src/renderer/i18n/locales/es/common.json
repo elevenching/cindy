@@ -13665,6 +13665,8 @@
       },
       "archive": "Solo archivar",
       "archived": "Archivada",
+      "routingSkipped": "Se omitieron algunas actividades",
+      "routingUnavailable": "Actividad no disponible",
       "archivedStatusDetail": "Archivada · Estado anterior: {{phase}}",
       "restore": "Restaurar actividad",
       "archiveHistory": "Historial de archivado",

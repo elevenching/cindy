@@ -893,3 +893,58 @@ it('validates multi-segment verbatim parts, rejects full-message copies or reord
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+it('routes the same owner instruction to multiple existing activities across intents, without granting quote or receipt authority', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-shared-instruction-'));
+  const activities = ['A', 'B'].map(id => ({ id, kind: 'project' as const, goal: id, pendingInputs: [] }));
+  try {
+    let next = 0;
+    const classify = (text: string, decision: unknown, inputKind?: 'quote' | 'receipt') =>
+      routeAgentBotInput({
+        directory, scope: ['shared', ++next], signal: new AbortController().signal, activities,
+        input: { clientId: 'request', text, ...(inputKind === 'quote' && { replyToClientId: 'quote' }) },
+        ...(inputKind === 'quote' && { quotedMessage: { id: 'quote', text: '能收的都收尾' } }),
+        ...(inputKind === 'receipt' && { receipt: { ownerInputId: 'owner', rootId: 'source', messageId: 'receipt', depth: 1 } }),
+        assertCurrent: async () => {},
+        open: async ({ resume }, host) => ({
+          id: 'native', resumed: Boolean(resume), close: async () => {},
+          async call() {
+            host.emit({ type: 'text', data: JSON.stringify(decision) });
+            host.emit({ type: 'turn_end', data: { status: 'completed' } });
+          },
+        }),
+      });
+    for (const [text, intent] of [
+      ['能收的都收尾', 'closeout'],
+      ['这两个都仅归档', 'archive_only'],
+      ['取消这几个活动', 'cancel'],
+      ['这几个都先按新方案调整', undefined],
+    ] as const) {
+      for (const part of [undefined, text]) {
+        const targets = activities.map(({ id }) => ({ activityId: id, intent, part }));
+        expect(await classify(text, { targets })).toMatchObject({
+          targets: targets.map(({ activityId }) => ({ activityId, ...(intent && { intent }), part: undefined })),
+        });
+      }
+    }
+    const targets = [{ activityId: 'A', intent: 'closeout' }, { activityId: 'B', intent: 'closeout' }];
+    expect(await classify('收到', { targets })).toMatchObject({ targets: [] });
+    expect(await classify('收到', { targets }, 'quote')).toMatchObject({ targets: [] });
+    expect(await classify('收到', {
+      targets: targets.map(target => ({ ...target, part: '收到' })),
+    }, 'quote')).toMatchObject({ targets: [] });
+    expect(await classify('能收的都收尾', {
+      targets: targets.map(target => ({ ...target, part: '能收的都收尾' })),
+    }, 'quote')).toMatchObject({ targets });
+    expect(await classify('能收的都收尾', {
+      targets: targets.map(target => ({ ...target, part: '能收的都收尾' })),
+    }, 'receipt')).toMatchObject({ targets: [] });
+    expect(await classify('收到', { targets: [{ new: { kind: 'project', goal: 'Run quoted order' } }] }, 'quote'))
+      .toMatchObject({ targets: [] });
+    await expect(classify('请都按新方案调整', {
+      targets: [{ activityId: 'A', part: '公开发版' }, { activityId: 'B' }],
+    })).rejects.toThrow(/verbatim parts/);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});

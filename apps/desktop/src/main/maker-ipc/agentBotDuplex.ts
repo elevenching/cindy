@@ -63,6 +63,7 @@ interface RoutingContextIndex {
   inputId: string;
   backgroundActivityIds?: ReadonlySet<string>;
   appendableActivityIds?: ReadonlySet<string>;
+  partialTargets?: boolean;
   warn?: () => void;
 }
 
@@ -158,13 +159,16 @@ export function readAgentBotRoute(text: string, candidates: readonly ActivitySum
     }
     const ids = new Set<string>();
     const groupMode = readCollaborationMode(route.collaborationMode);
-    const targets = route.targets.map((target: Record<string, unknown>): RouteTarget => {
+    const multiple = route.targets.length > 1;
+    const partial = multiple && index?.partialTargets !== false;
+    const existingOnly = route.targets.every(target => target && typeof target === 'object' && !Object.hasOwn(target, 'new'));
+    const targets = route.targets.flatMap((target: Record<string, unknown>): RouteTarget[] => {
       if (!target || typeof target !== 'object' || Array.isArray(target)) throw new Error('Invalid Agent Bot target.');
-      const multiple = (route.targets as unknown[]).length > 1;
-      if (multiple && (typeof target.part !== 'string' || !target.part.trim() || target.part.length > 60_000)) {
-        throw new Error('Each Agent Bot target must specify its part.');
+      const part = target.part;
+      if (part === undefined ? multiple && (!existingOnly || !partial)
+        : typeof part !== 'string' || !part.trim() || part.length > 60_000) {
+        throw new Error('Each Agent Bot target must specify a valid part.');
       }
-      const part = multiple ? target.part as string : undefined;
       if (Object.hasOwn(target, 'new')) {
         if (Object.hasOwn(target, 'activityId') || Object.hasOwn(target, 'intent') || !target.new || typeof target.new !== 'object') {
           throw new Error('Invalid new Agent Bot target.');
@@ -178,26 +182,27 @@ export function readAgentBotRoute(text: string, candidates: readonly ActivitySum
           || !observedActivityIds.every(id => typeof id === 'string' && candidates.some(activity => activity.id === id)))) {
           throw new Error('Invalid observed Agent Bot activity.');
         }
-        return { new: readGoal(target.new as Record<string, unknown>), part,
+        return [{ new: readGoal(target.new as Record<string, unknown>), part: part as string | undefined,
           speakerLabel: speakerLabel?.trim(), collaborationMode: readCollaborationMode(target.collaborationMode),
           observedActivityIds: observedActivityIds && [...new Set(observedActivityIds)],
-          context: readContext(target.context, undefined, index) };
+          context: readContext(target.context, undefined, index) }];
       }
       const id = target.activityId;
-      if (typeof id !== 'string' || ids.has(id) || !eligible(id)) {
+      if (typeof id !== 'string' || !id.trim() || id.length > 256 || (!partial && (ids.has(id) || !eligible(id)))) {
         throw new Error('Agent Bot decision did not name a distinct available activity.');
       }
-      ids.add(id);
       const intent = readIntent(target.intent);
-      return { activityId: id, ...(intent && { intent }), part, context: readContext(target.context, id, index) };
+      if (ids.has(id)) return [];
+      ids.add(id);
+      return [{ activityId: id, ...(intent && { intent }), part: part as string | undefined, context: readContext(target.context, id, index) }];
     });
     const moveInputIds = readMoves(route.moveInputIds);
-    if (moveInputIds.length && (targets.length !== 1 || !('activityId' in targets[0]!))) {
+    if (moveInputIds.length && (multiple || targets.length !== 1 || !('activityId' in targets[0]!))) {
       throw new Error('Agent Bot routing corrections need one existing target.');
     }
     const newTargets = targets.filter(target => 'new' in target);
     const firstTargetMode = newTargets.find(target => target.collaborationMode !== undefined)?.collaborationMode;
-    const collaborationMode = groupMode ?? firstTargetMode;
+    const collaborationMode = groupMode ?? firstTargetMode ?? (newTargets.length > 1 && partial ? 'independent' : undefined);
     if (newTargets.some(target => target.collaborationMode !== undefined && target.collaborationMode !== collaborationMode)
       || (groupMode === undefined && collaborationMode !== undefined && collaborationMode !== 'independent'
         && newTargets.some(target => target.collaborationMode === undefined))) {
@@ -299,7 +304,7 @@ export interface AgentBotDuplexPorts {
   ): Promise<AgentBotRouteContext | undefined>;
   skip?(input: Input): Promise<void>;
   reserveReceipt?(input: Input, targets: readonly AgentBotInputTarget[]): Promise<boolean>;
-  bind(input: Input, rootId: string, targets?: AgentBotInputTarget[]): Promise<void>;
+  bind(input: Input, rootId: string, targets?: AgentBotInputTarget[], batchCandidates?: ReadonlyMap<string, 'available' | 'closing'>): Promise<void | AgentBotInputTarget[]>;
   run(batch: AgentBotDuplexRun, signal: AbortSignal): Promise<string | { statusText: string }>;
   publish(rootId: string, inputs: Input[], text: string, statusOnly?: true): Promise<{
     published: boolean; delegated: boolean; delivered: boolean;
@@ -609,6 +614,11 @@ export function createAgentBotDuplex() {
         const routes: RouteTarget[] = 'targets' in decision ? decision.targets
           : decision.kind === 'append' ? [{ activityId: decision.activityId, context: pinnedContext, ...(decision.intent && { intent: decision.intent }) }] : [{ new: decision }];
         moves = 'moveInputIds' in decision ? decision.moveInputIds : [];
+        const batchCandidates = !pinnedRoot && !input.receipt && routes.length > 1
+          ? new Map([...candidates.keys()].map(id => [id, appendableCandidates.has(id) ? 'available' : 'closing'] as const))
+          : undefined;
+        const shared = batchCandidates && routes.every(target => 'activityId' in target)
+          && new Set(routes.map(target => target.part)).size === 1;
         const newRoutes = routes.filter(target => 'new' in target);
         const correlationId = newRoutes.length > 1 ? input.clientId : undefined;
         const rootIds = newRoutes.map((_, index) => index === 0 ? input.clientId
@@ -627,14 +637,14 @@ export function createAgentBotDuplex() {
           }),
           ...('intent' in target && target.intent && { intent: target.intent === 'cancel'
             && (input.receipt || !permitsRoutedActivityCancellation(target.part ?? input.text)
-              || (explicitRoot !== rootId && quoted?.id !== rootId
+              || (!shared && explicitRoot !== rootId && quoted?.id !== rootId
                 && !namesCancellationTarget(target.part ?? input.text, candidates.get(rootId)?.goal ?? '')))
             ? undefined : target.intent }),
           part: target.part, context: target.context, state: 'running',
           };
         });
         const allowed = pinnedRoot ? candidates : appendableCandidates;
-        if (routes.some(target => 'activityId' in target && !allowed.has(target.activityId))) {
+        if (!batchCandidates && routes.some(target => 'activityId' in target && !allowed.has(target.activityId))) {
           throw new Error('The selected activity is no longer available.');
         }
         await ports.waitUntilReady(signal);
@@ -644,7 +654,12 @@ export function createAgentBotDuplex() {
           await ports.skip(input);
           return;
         }
-        if (!alreadyBound) await ports.bind(input, targets[0]!.rootId, targets);
+        if (!alreadyBound) {
+          const bound = batchCandidates
+            ? await ports.bind(input, targets[0]!.rootId, targets, batchCandidates)
+            : await ports.bind(input, targets[0]!.rootId, targets);
+          targets = bound ?? targets.filter(target => target.new || allowed.has(target.rootId));
+        }
       }
       boundRoots = targets.map(target => target.rootId);
       signal.throwIfAborted();

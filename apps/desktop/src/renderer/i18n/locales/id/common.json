@@ -13563,6 +13563,8 @@
       },
       "archive": "Arsipkan saja",
       "archived": "Diarsipkan",
+      "routingSkipped": "Beberapa aktivitas dilewati",
+      "routingUnavailable": "Aktivitas tidak tersedia",
       "archivedStatusDetail": "Diarsipkan · Status sebelumnya: {{phase}}",
       "restore": "Pulihkan aktivitas",
       "archiveHistory": "Riwayat arsip",

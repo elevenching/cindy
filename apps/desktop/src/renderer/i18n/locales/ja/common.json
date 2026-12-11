@@ -13482,6 +13482,8 @@
       },
       "archive": "アーカイブのみ",
       "archived": "アーカイブ済み",
+      "routingSkipped": "一部のアクティビティをスキップしました",
+      "routingUnavailable": "アクティビティを利用できません",
       "archivedStatusDetail": "アーカイブ済み・履歴状態：{{phase}}",
       "restore": "アクティビティを復元",
       "archiveHistory": "アーカイブ履歴",

@@ -13548,6 +13548,8 @@
       },
       "archive": "Archive only",
       "archived": "Archived",
+      "routingSkipped": "Some activities were skipped",
+      "routingUnavailable": "Activity unavailable",
       "archivedStatusDetail": "Archived · Last status: {{phase}}",
       "restore": "Restore activity",
       "archiveHistory": "Archive history",

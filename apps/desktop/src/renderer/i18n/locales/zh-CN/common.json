@@ -13482,6 +13482,8 @@
       },
       "archive": "仅归档",
       "archived": "已归档",
+      "routingSkipped": "已跳过部分活动",
+      "routingUnavailable": "活动已不可用",
       "archivedStatusDetail": "已归档 · 历史状态：{{phase}}",
       "restore": "恢复活动",
       "archiveHistory": "归档历史",

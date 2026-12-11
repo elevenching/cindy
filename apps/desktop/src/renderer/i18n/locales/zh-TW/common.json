@@ -13482,6 +13482,8 @@
       },
       "archive": "僅封存",
       "archived": "已封存",
+      "routingSkipped": "已略過部分活動",
+      "routingUnavailable": "活動已無法使用",
       "archivedStatusDetail": "已封存 · 歷史狀態：{{phase}}",
       "restore": "還原活動",
       "archiveHistory": "封存記錄",

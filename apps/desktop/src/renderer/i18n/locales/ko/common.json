@@ -13482,6 +13482,8 @@
       },
       "archive": "보관만",
       "archived": "보관됨",
+      "routingSkipped": "일부 활동을 건너뛰었습니다",
+      "routingUnavailable": "활동을 사용할 수 없음",
       "archivedStatusDetail": "보관됨 · 이전 상태: {{phase}}",
       "restore": "활동 복원",
       "archiveHistory": "보관 기록",
