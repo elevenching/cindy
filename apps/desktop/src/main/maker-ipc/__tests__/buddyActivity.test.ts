@@ -2179,6 +2179,44 @@ it('replays the 353e8102 Bot card handoff using stable input and answer IDs', as
     .toEqual(background);
 });
 
+it('recovers the receiving activity’s goal from its persisted receipt binding', async () => {
+  const put = sqlite.prepare(`INSERT INTO messages (id, session_id, client_id, role, content, agent_meta, created_at)
+    VALUES (?, 'lead', ?, ?, ?, ?, ?)`);
+  const activity = 'verification-root';
+  const initialTask = 'When the instrument reading arrives, verify its capitalization.';
+  const correctedTask = 'Report the verified reading on the main chat.';
+  const otherTask = 'Other activity instruction';
+  const evidence = 'The instrument reading is Blue-42.';
+  put.run('1', 'split-goal', 'user', initialTask + '\n' + otherTask, JSON.stringify({ buddyParallel: {
+    rootId: 'other-root', state: 'completed', surface: 'agent-duplex', targets: [
+      { rootId: 'other-root', state: 'completed', part: otherTask },
+      { rootId: activity, state: 'completed', part: initialTask },
+    ],
+  } }), 10);
+  put.run('2', 'correction', 'user', correctedTask, JSON.stringify({ buddyParallel: {
+    rootId: activity, state: 'completed', surface: 'agent-duplex',
+  } }), 11);
+  put.run('3', 'source-publication', 'assistant', evidence, JSON.stringify({ buddyParallel: {
+    rootId: 'reading-root', state: 'completed', surface: 'agent-duplex',
+  } }), 12);
+
+  const target = {
+    rootId: activity, rootInputId: 'split-goal', receiptTargetInputId: 'correction', state: 'running' as const,
+    context: { activities: [], inputs: [], messages: ['source-publication'] },
+  };
+  const ledger = { db, assertCurrent: () => {} };
+  const background = await readAgentBotBackground(ledger, { sessionId: 'lead', botId: 'bot', clearedAt: null, target });
+  expect(background?.turns.map(turn => [turn.rootId, turn.inputId, turn.ownerText])).toEqual([
+    [activity, 'split-goal', initialTask], [activity, 'correction', correctedTask],
+  ]);
+  expect(background?.messages).toMatchObject([{ id: 'source-publication', text: evidence }]);
+  const alreadySelected = await readAgentBotBackground(ledger, {
+    sessionId: 'lead', botId: 'bot', clearedAt: null,
+    target: { ...target, context: { ...target.context, turns: [{ rootId: activity, inputId: 'correction' }] } },
+  });
+  expect(alreadySelected?.turns.filter(turn => turn.inputId === 'correction')).toHaveLength(1);
+});
+
 it('keeps activity counts and receipts independent when one input has two targets', async () => {
   const put = sqlite.prepare(`INSERT INTO messages (id, session_id, client_id, role, content, agent_meta, created_at)
     VALUES (?, 'lead', ?, 'user', ?, ?, ?)`);

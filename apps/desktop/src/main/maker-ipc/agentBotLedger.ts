@@ -324,7 +324,14 @@ export async function readAgentBotBackground(owner: Ledger, input: {
   sourceSnapshots?: ReadonlyMap<string, Omit<AgentBotBackgroundSource, 'rootId' | 'sessionId'>>;
 }): Promise<AgentBotBackground | undefined> {
   const { sessionId, target, quote } = input;
-  const selected = target?.context?.turns ?? [];
+  const selected = [...target?.context?.turns ?? []];
+  if (target?.receiptTargetInputId) {
+    for (const inputId of new Set([target.rootInputId, target.receiptTargetInputId])) {
+      if (inputId && !selected.some(turn => turn.rootId === target.rootId && turn.inputId === inputId)) {
+        selected.push({ rootId: target.rootId, inputId });
+      }
+    }
+  }
   const requestedActivities = target?.context?.activities ?? [];
   const selectedMessages = target?.context?.messages ?? [];
   if (!target?.new && !selected.length && !selectedMessages.length && !requestedActivities.length && !quote) return;
