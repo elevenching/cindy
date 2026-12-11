@@ -12,7 +12,7 @@ artifacts:
     kind: document
     path: knowledge/docs/architecture/agent-bot-full-duplex.md
     objects: [agent-bot-full-duplex]
-    sources: [agent-bot-duplex-spec, duplex-router, duplex-discriminator, duplex-reuse-policy, duplex-room, duplex-mirror, duplex-mobile, duplex-timeline, duplex-lane, duplex-workspace, duplex-project, duplex-review, duplex-host, duplex-native-turn]
+    sources: [agent-bot-duplex-spec, duplex-router, duplex-discriminator, duplex-reuse-policy, duplex-room, duplex-mirror, duplex-mobile, duplex-timeline, duplex-lane, duplex-workspace, duplex-project, duplex-review, duplex-host, duplex-routing-runtime, duplex-native-turn]
 sources:
   - id: agent-bot-duplex-spec
     title: Agent Bot 双全工产品契约
@@ -74,10 +74,15 @@ sources:
     scope: { kind: service, id: desktop }
     path: src/main/maker-ipc/botTaskCoordination.ts
   - id: duplex-host
-    title: 宿主启动恢复、原生问题和主聊发布
+    title: 主聊回执、活动版本与接力预算
     kind: code
     scope: { kind: service, id: desktop }
-    path: src/main/maker-ipc/register.ts
+    path: src/main/maker-ipc/agentBotLedger.ts
+  - id: duplex-routing-runtime
+    title: 判别会话复用与预热
+    kind: code
+    scope: { kind: service, id: desktop }
+    path: src/main/maker-ipc/agentBotRoutingRuntime.ts
   - id: duplex-native-turn
     title: 活动原生回合与超时识别
     kind: code

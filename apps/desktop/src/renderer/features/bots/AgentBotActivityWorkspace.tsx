@@ -155,6 +155,10 @@ export function AgentBotActivityInputStatus({ meta, botId, sessionId }: {
   sessionId?: string;
 }) {
   const { t } = useTranslation();
+  if (meta.state === 'accepted' && meta.routingOutcome === 'classifying') {
+    return <span role="status" className="mt-1 flex justify-end text-12 text-[var(--text-secondary)]"
+      data-agent-bot-input-status="classifying">{t('bots.duplex.processing')}</span>;
+  }
   if (meta.targets && meta.targets.length === 0) return null;
   const targets = parallelBuddyTargets(meta);
   const multi = Boolean(meta.targets && meta.targets.length > 1);

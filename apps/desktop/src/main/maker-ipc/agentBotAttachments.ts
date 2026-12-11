@@ -97,3 +97,20 @@ export function agentBotAttachmentSummary(content?: string): string {
   const files = readAgentBotInputBody(content).duplexAttachments;
   return files?.map(file => file.name).join(', ') || '';
 }
+
+export function selectAgentBotAttachments(content: string | undefined, ids: readonly string[] | undefined, origin: 'input' | 'quote') {
+  const files = readAgentBotInputBody(content).duplexAttachments ?? [];
+  return ids ? files.filter(file => ids.includes(origin + ':' + file.id)) : files;
+}
+
+export async function describeAgentBotAttachments(content: string | undefined, origin: 'input' | 'quote', resolve: (url: string) => string) {
+  return Promise.all(selectAgentBotAttachments(content, undefined, origin).map(async file => {
+    let available = false;
+    try {
+      const source = file.url ? resolve(file.url) : file.path;
+      available = path.isAbsolute(source) && (await stat(source)).isFile();
+    } catch {
+    }
+    return { id: origin + ':' + file.id, name: file.name, type: file.mimeType, available };
+  }));
+}

@@ -1,9 +1,10 @@
 import { explicitActivityCancellation, namesCancellationTarget, permitsRoutedActivityCancellation } from './agentBotActivityPolicy.js';
 import { createHash } from 'node:crypto';
-import { explicitCloseoutIntent } from './agentBotCloseoutRuntime.js';
+import { explicitCloseoutIntent, permitsRoutedActivityCloseout } from './agentBotCloseoutRuntime.js';
 import { setTimeout as delay } from 'node:timers/promises';
+import { isReadOnlyAgentBotStatusQuestion } from './agentBotNativeTurn.js';
 import type { HostToolRun, LocalAgentRuntime } from '../local-agent/server.js';
-import type { AgentBotActivityIdentity, AgentBotCollaborationMode, AgentBotReceiptSource, AgentBotContextTurnRef, AgentBotInputTarget, AgentBotRouteContext, AgentBotTargetIntent, ParallelBuddyInput } from '../../shared/buddyParallelDm.js';
+import type { AgentBotActivityIdentity, AgentBotCollaborationMode, AgentBotReceiptSource, AgentBotContextTurnRef, AgentBotInputTarget, AgentBotRouteContext, AgentBotTargetIntent, ParallelBuddyInput, ParallelBuddyMeta } from '../../shared/buddyParallelDm.js';
 import type { AgentBotActivityArchiveResult, AgentBotActivityCloseout } from '../../shared/agentBotActivities.js';
 
 import {
@@ -16,7 +17,11 @@ import {
 
 export type { ActivityLifecycleStatus, ActivityProjectSummary };
 export type ActivityKind = 'question' | 'project';
-type Input = ParallelBuddyInput & { receipt?: AgentBotReceiptSource };
+export type AgentBotRoutingInput = ParallelBuddyInput & {
+  receipt?: AgentBotReceiptSource;
+  systemEvent?: ParallelBuddyMeta['systemEvent'];
+};
+type Input = AgentBotRoutingInput;
 
 export function agentBotMergedReplyInstruction(inputs: readonly (Input & { part?: string })[], lastInputId: string): string {
   if (inputs.length < 2 || inputs.at(-1)?.clientId !== lastInputId) return '';
@@ -41,6 +46,9 @@ export interface ActivitySummary {
   closeoutInProgress?: boolean;
   closeoutPhase?: 'working' | 'pending' | 'ready';
   closeoutFailure?: AgentBotActivityCloseout['failure'];
+  updatedAt?: number;
+  createdAt?: number;
+  collaborationId?: string;
 }
 
 export interface AgentBotRoutingTurn extends AgentBotContextTurnRef {
@@ -64,16 +72,24 @@ interface RoutingContextIndex {
   backgroundActivityIds?: ReadonlySet<string>;
   appendableActivityIds?: ReadonlySet<string>;
   partialTargets?: boolean;
+  attachmentIds?: ReadonlySet<string>;
   warn?: () => void;
 }
 
 type RouteTarget = ({ activityId: string; intent?: AgentBotTargetIntent } | { new: NonNullable<AgentBotInputTarget['new']> }) & {
   part?: string;
   context?: AgentBotRouteContext;
+  attachmentIds?: string[];
+  useQuote?: boolean;
 } & AgentBotActivityIdentity;
 
+export interface RouteNotice {
+  statusActivityIds?: string[];
+  clarification?: string;
+}
+
 export type Route =
-  | { targets: RouteTarget[]; moveInputIds: string[] }
+  | ({ targets: RouteTarget[]; moveInputIds: string[] } & RouteNotice)
   | { kind: ActivityKind; goal: string }
   | { kind: 'append'; activityId: string; intent?: AgentBotTargetIntent; moveInputIds: string[] };
 
@@ -169,6 +185,16 @@ export function readAgentBotRoute(text: string, candidates: readonly ActivitySum
         : typeof part !== 'string' || !part.trim() || part.length > 60_000) {
         throw new Error('Each Agent Bot target must specify a valid part.');
       }
+      const attachmentIds = target.attachmentIds;
+      if (attachmentIds !== undefined && (!Array.isArray(attachmentIds) || attachmentIds.length > 32
+        || !attachmentIds.every(id => typeof id === 'string' && index?.attachmentIds?.has(id)))) {
+        throw new Error('Invalid Agent Bot attachment reference.');
+      }
+      if (target.useQuote !== undefined && typeof target.useQuote !== 'boolean') throw new Error('Invalid Agent Bot quote binding.');
+      const attachments = {
+        ...(attachmentIds !== undefined && { attachmentIds: [...new Set<string>(attachmentIds as string[])] }),
+        ...(typeof target.useQuote === 'boolean' && { useQuote: target.useQuote }),
+      };
       if (Object.hasOwn(target, 'new')) {
         if (Object.hasOwn(target, 'activityId') || Object.hasOwn(target, 'intent') || !target.new || typeof target.new !== 'object') {
           throw new Error('Invalid new Agent Bot target.');
@@ -182,7 +208,7 @@ export function readAgentBotRoute(text: string, candidates: readonly ActivitySum
           || !observedActivityIds.every(id => typeof id === 'string' && candidates.some(activity => activity.id === id)))) {
           throw new Error('Invalid observed Agent Bot activity.');
         }
-        return [{ new: readGoal(target.new as Record<string, unknown>), part: part as string | undefined,
+        return [{ new: readGoal(target.new as Record<string, unknown>), part: part as string | undefined, ...attachments,
           speakerLabel: speakerLabel?.trim(), collaborationMode: readCollaborationMode(target.collaborationMode),
           observedActivityIds: observedActivityIds && [...new Set(observedActivityIds)],
           context: readContext(target.context, undefined, index) }];
@@ -194,7 +220,7 @@ export function readAgentBotRoute(text: string, candidates: readonly ActivitySum
       const intent = readIntent(target.intent);
       if (ids.has(id)) return [];
       ids.add(id);
-      return [{ activityId: id, ...(intent && { intent }), part: part as string | undefined, context: readContext(target.context, id, index) }];
+      return [{ activityId: id, ...(intent && { intent }), ...attachments, part: part as string | undefined, context: readContext(target.context, id, index) }];
     });
     const moveInputIds = readMoves(route.moveInputIds);
     if (moveInputIds.length && (multiple || targets.length !== 1 || !('activityId' in targets[0]!))) {
@@ -208,9 +234,20 @@ export function readAgentBotRoute(text: string, candidates: readonly ActivitySum
         && newTargets.some(target => target.collaborationMode === undefined))) {
       throw new Error('Agent Bot collaboration mode must agree across the group.');
     }
+    const statusIds = route.statusActivityIds;
+    if (statusIds !== undefined && (!Array.isArray(statusIds) || statusIds.length > 24
+      || !statusIds.every(id => typeof id === 'string' && (index?.backgroundActivityIds?.has(id) || candidates.some(candidate => candidate.id === id))))) {
+      throw new Error('Invalid Agent Bot status targets.');
+    }
+    const clarification = route.clarification;
+    if (clarification !== undefined && (typeof clarification !== 'string' || !clarification.trim() || clarification.length > 300)) {
+      throw new Error('Invalid Agent Bot clarification.');
+    }
     return {
       targets: targets.map(target => 'new' in target ? { ...target, collaborationMode } : target),
       moveInputIds,
+      ...(Array.isArray(statusIds) && statusIds.length && { statusActivityIds: [...new Set<string>(statusIds)] }),
+      ...(typeof clarification === 'string' && { clarification: clarification.trim() }),
     };
   }
   if (route.kind === 'question' || route.kind === 'project') {
@@ -223,6 +260,29 @@ export function readAgentBotRoute(text: string, candidates: readonly ActivitySum
     return { kind: 'append', activityId: route.activityId, ...(intent && { intent }), moveInputIds: readMoves(route.moveInputIds) };
   }
   throw new Error('Agent Bot decision did not name an available activity.');
+}
+
+function sharedActivitySelectionMatches(part: string, ids: readonly string[], candidates: ReadonlyMap<string, ActivitySummary>) {
+  if (ids.length < 2) return false;
+  const open = [...candidates.values()];
+  if (/(?:所有|全部|\ball\b).{0,8}(?:活动|事项|activities)/iu.test(part)) {
+    return open.every(activity => ids.includes(activity.id));
+  }
+  const ordinal = /(?:前面|最近|刚才|上面|这)?\s*([二两三四五六七八九十]|[0-9]{1,2})\s*(?:个|项)\s*(?:活动|事项)/u.exec(part);
+  const english = /\b(?:last|previous|both)\s*(?:(two|three|four|[0-9]{1,2})\s+)?activities\b/iu.exec(part);
+  const counts: Record<string, number> = { 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10, two: 2, three: 3, four: 4 };
+  const countWord = ordinal?.[1] ?? english?.[1]?.toLowerCase() ?? (english ? 'two' : undefined);
+  if (countWord) {
+    const count = counts[countWord] ?? Number(countWord);
+    if (count !== ids.length) return false;
+    if (open.length <= count || ids.some(id => !candidates.has(id))) return true;
+    if (/(?:前面|最近|刚才|上面|\blast\b|\bprevious\b)/iu.test(part) && open.every(item => item.createdAt !== undefined)) {
+      return open.sort((a, b) => b.createdAt! - a.createdAt!).slice(0, count).every(item => ids.includes(item.id));
+    }
+  }
+  const named = open.filter(activity => activity.goal.trim().length >= 2 && part.includes(activity.goal.trim()));
+  return named.length ? named.length === ids.length && named.every(item => ids.includes(item.id))
+    : open.length <= ids.length && /(?:几个|这些|两[个项]|两个|\bboth\b)/iu.test(part);
 }
 
 interface RoutedInput {
@@ -268,6 +328,8 @@ export interface AgentBotDuplexPorts {
     conclusion?: string;
     status?: ActivityLifecycleStatus;
     projects?: ActivityProjectSummary[];
+    createdAt?: number;
+    collaborationId?: string;
   }[]>;
   restoreProjects?(): Promise<{ rootId: string; goal: string; activityId: string; sessionId: string; inputIds: string[]; conclusion?: string }[]>;
   receive(input: Input): Promise<'accepted' | 'duplicate'>;
@@ -297,14 +359,10 @@ export interface AgentBotDuplexPorts {
       pinnedActivityId?: string;
     },
   ): Promise<Route>;
-  selectPinnedContext?(
-    input: Input,
-    candidate: ActivitySummary,
-    signal: AbortSignal,
-    allActivities?: readonly ActivitySummary[],
-  ): Promise<AgentBotRouteContext | undefined>;
-  skip?(input: Input): Promise<void>;
-  reserveReceipt?(input: Input, targets: readonly AgentBotInputTarget[]): Promise<boolean>;
+  beginDecision?(input: Input): Promise<void>;
+  notice?(input: Input, notice: RouteNotice): Promise<void>;
+  skip?(input: Input, outcome?: 'displayed' | 'clarifying'): Promise<void>;
+  reserveReceipt?(input: Input, targets: readonly AgentBotInputTarget[]): Promise<boolean | AgentBotInputTarget[]>;
   bind(input: Input, rootId: string, targets?: AgentBotInputTarget[], batchCandidates?: ReadonlyMap<string, 'available' | 'closing'>): Promise<void | AgentBotInputTarget[]>;
   run(batch: AgentBotDuplexRun, signal: AbortSignal): Promise<string | { statusText: string }>;
   publish(rootId: string, inputs: Input[], text: string, statusOnly?: true): Promise<{
@@ -328,11 +386,13 @@ interface Chat {
   activities: Map<string, Activity>;
   running: number;
   routingCount: number;
+  restoring?: Promise<void>;
   restored?: boolean;
   restoredPending?: boolean;
 }
 
 const MAX_ACTIVE = 4;
+const BACKGROUND_DECISION_TIMEOUT_MS = 10_000;
 
 function isClosing(activity: Activity): boolean {
   return Boolean(activity.closing) || activity.inputs.some(entry => Boolean(entry.target?.intent));
@@ -355,6 +415,8 @@ function summarizeActivity(activity: Activity): ActivitySummary {
       id: input.clientId, text: capExtremeRoutingText(input.text || input.attachmentNames?.join(', ') || ''),
     })),
     conclusion: note,
+    createdAt: activity.createdAt,
+    collaborationId: activity.collaborationId,
     ...(activity.projects?.length ? { projects: activity.projects } : {}),
     ...(isClosing(activity) ? { closeoutInProgress: true } : {}),
   };
@@ -392,10 +454,18 @@ export function createAgentBotDuplex() {
   }
 
   function enqueueRoute(chat: Chat, input: Input, ports: AgentBotDuplexPorts,
-    rootId?: string, targets?: AgentBotInputTarget[]) {
-    chat.routingCount++;
-    chat.routing = chat.routing.then(() => route(chat, input, ports, rootId, targets)).catch(ports.warn)
-      .finally(() => { chat.routingCount--; });
+    rootId?: string, targets?: AgentBotInputTarget[], observeOnly = false) {
+    const ownerDecision = !input.receipt && !input.systemEvent && !observeOnly;
+    if (ownerDecision) chat.routingCount++;
+    chat.routing = chat.routing.then(async () => {
+      if (observeOnly) {
+        const candidates = [...chat.activities.values()].map(summarizeActivity);
+        const signal = AbortSignal.any([chat.controller.signal, AbortSignal.timeout(BACKGROUND_DECISION_TIMEOUT_MS)]);
+        await ports.decide(input, candidates, signal, undefined, { pinnedActivityId: input.activityRootId });
+      } else {
+        await route(chat, input, ports, rootId, targets);
+      }
+    }).catch(ports.warn).finally(() => { if (ownerDecision) chat.routingCount--; });
   }
 
   const pump = (chat: Chat) => {
@@ -436,6 +506,7 @@ export function createAgentBotDuplex() {
       let result: 'completed' | 'failed' | 'interrupted' = 'failed';
       let delegated = false;
       try {
+        if (batch[0]?.input.receipt && chat.routingCount) await chat.routing;
         await ports.waitUntilReady(executionSignal);
         if (activity.version !== version) continue;
         const reply = await ports.run({
@@ -452,7 +523,6 @@ export function createAgentBotDuplex() {
           },
         }, executionSignal);
         executionSignal.throwIfAborted();
-        await drainRouting(chat);
         executionSignal.throwIfAborted();
         if (activity.version !== version) continue;
         activity.sealed = true;
@@ -476,7 +546,7 @@ export function createAgentBotDuplex() {
       activity.inputs = activity.inputs.filter(({ input }) => !settled.has(input.clientId));
       for (const { input, ports: source } of batch) await source.settle(input, activity.id, result, delegated).catch(source.warn);
       if (ports.afterPublishSettle) {
-        if (headIntent && result === 'completed' && !delegated) {
+        if (headIntent && result === 'completed' && !delegated && chat.routingCount) {
           await drainRouting(chat).catch(() => undefined);
         }
         const idle = () => !activity.inputs.length && !chat.routingCount && !chat.controller.signal.aborted;
@@ -493,18 +563,15 @@ export function createAgentBotDuplex() {
     }
   }
 
-  async function route(chat: Chat, input: Input, ports: AgentBotDuplexPorts, alreadyBound?: string, restoredTargets?: AgentBotInputTarget[]) {
-    let boundRoots = [input.clientId];
-    try {
-      const { signal } = chat.controller;
-      await ports.waitUntilReady(signal);
-      if (!chat.restored) {
+  async function restoreActivities(chat: Chat, ports: AgentBotDuplexPorts, signal: AbortSignal) {
+    if (!chat.restored) {
+      chat.restoring ??= (async () => {
         const restored = await ports.restoreActivities?.() ?? [];
         const projects = await ports.restoreProjects?.() ?? [];
         signal.throwIfAborted();
         for (const activity of restored) {
           if (!chat.activities.has(activity.id)) chat.activities.set(activity.id, {
-            id: activity.id,
+            id: activity.id, createdAt: activity.createdAt, collaborationId: activity.collaborationId,
             goal: activity.goal,
             conclusion: activity.conclusion,
             ...(activity.status === 'failed' ? { lastOutcome: 'failed' as const } : {}),
@@ -521,7 +588,17 @@ export function createAgentBotDuplex() {
           });
         }
         chat.restored = true;
-      }
+      })().finally(() => { chat.restoring = undefined; });
+      await chat.restoring;
+    }
+  }
+
+  async function route(chat: Chat, input: Input, ports: AgentBotDuplexPorts, alreadyBound?: string, restoredTargets?: AgentBotInputTarget[], direct = false) {
+    let boundRoots = [input.clientId];
+    try {
+      const { signal } = chat.controller;
+      await ports.waitUntilReady(signal);
+      await restoreActivities(chat, ports, signal);
       if (alreadyBound && !input.activityRootId && !chat.activities.has(alreadyBound)) chat.activities.set(alreadyBound, {
         id: alreadyBound, kind: 'question', goal: (input.text || input.attachmentNames?.join(', ') || '').slice(0, 240), pendingInputs: [],
         inputs: [], running: false, sealed: false, version: 0, toolStarted: false,
@@ -568,7 +645,8 @@ export function createAgentBotDuplex() {
         const appendableCandidates = new Map<string, Activity>();
         for (const [id, activity] of candidates) {
           if (isClosing(activity)) closingCandidates.set(id, activity);
-          else if (!input.receipt || (id !== input.receipt.rootId && !activity.running && !activity.inputs.length)) {
+          else if (!input.receipt || (id !== input.receipt.rootId && !input.receipt.observeOnly
+            && (!activity.collaborationId || activity.collaborationId !== candidates.get(input.receipt.rootId)?.collaborationId))) {
             appendableCandidates.set(id, activity);
           }
         }
@@ -597,29 +675,64 @@ export function createAgentBotDuplex() {
           ? explicitActivityCancellation(input.text) ? 'cancel' : explicitCloseoutIntent(input.text)
           : undefined;
         const pinnedRoot = explicitRoot;
+        if (!pinnedRoot && !input.receipt && !input.systemEvent) await ports.beginDecision?.(input);
         const decision: Route = pinnedRoot ? { kind: 'append', activityId: pinnedRoot, intent, moveInputIds: [] }
           : await ports.decide(
             input,
             allOpenSummaries,
-            signal,
+            input.receipt || input.systemEvent
+              ? AbortSignal.any([signal, AbortSignal.timeout(BACKGROUND_DECISION_TIMEOUT_MS)])
+              : signal,
             activeQuoted?.id,
             quotedContext,
           );
-        const pinnedCandidate = pinnedRoot && !alreadyBound && !intent ? candidates.get(pinnedRoot) : undefined;
-        const pinnedContext = pinnedCandidate && await ports.selectPinnedContext?.(
-          input,
-          summarizeActivity(pinnedCandidate),
-          signal,
-          allOpenSummaries,
-        );
-        const routes: RouteTarget[] = 'targets' in decision ? decision.targets
-          : decision.kind === 'append' ? [{ activityId: decision.activityId, context: pinnedContext, ...(decision.intent && { intent: decision.intent }) }] : [{ new: decision }];
+        let routes: RouteTarget[] = 'targets' in decision ? decision.targets
+          : decision.kind === 'append' ? [{ activityId: decision.activityId, ...(decision.intent && { intent: decision.intent }) }] : [{ new: decision }];
         moves = 'moveInputIds' in decision ? decision.moveInputIds : [];
-        const batchCandidates = !pinnedRoot && !input.receipt && routes.length > 1
+        let notice: RouteNotice | undefined;
+        if (input.receipt || input.systemEvent) {
+          routes = input.receipt && !input.receipt.observeOnly && !moves.length
+            ? routes.filter(target => 'activityId' in target && !target.intent && appendableCandidates.has(target.activityId))
+            : [];
+          moves = [];
+        } else if ('targets' in decision && (decision.statusActivityIds || decision.clarification)) {
+          notice = decision;
+        }
+        const batchCandidates = !pinnedRoot && routes.length > 1
           ? new Map([...candidates.keys()].map(id => [id, appendableCandidates.has(id) ? 'available' : 'closing'] as const))
           : undefined;
-        const shared = batchCandidates && routes.every(target => 'activityId' in target)
-          && new Set(routes.map(target => target.part)).size === 1;
+        const sharedIntents = new Map<string, string[]>();
+        for (const target of routes) {
+          if (!('activityId' in target) || !target.intent) continue;
+          const key = JSON.stringify([target.intent, target.part?.trim() ?? input.text.trim()]);
+          sharedIntents.set(key, [...sharedIntents.get(key) ?? [], target.activityId]);
+        }
+        const invalidIntents = routes.filter(target => {
+          if (!('activityId' in target) || !target.intent) return false;
+          const part = target.part ?? input.text;
+          const exact = explicitRoot === target.activityId || quoted?.id === target.activityId;
+          const ids = sharedIntents.get(JSON.stringify([target.intent, part.trim()])) ?? [];
+          const shared = sharedActivitySelectionMatches(part, ids, candidates);
+          if (target.intent === 'cancel') {
+            const named = [...candidates.values()].filter(candidate => namesCancellationTarget(part, candidate.goal));
+            return !permitsRoutedActivityCancellation(part) || (!shared && !(exact && explicitActivityCancellation(part))
+              && (named.length !== 1 || named[0]!.id !== target.activityId));
+          }
+          const intent = target.intent;
+          const named = [...candidates.values()].filter(candidate => permitsRoutedActivityCloseout(part, intent, false, false, candidate.goal));
+          return !permitsRoutedActivityCloseout(part, intent, exact, shared, '')
+            && (named.length !== 1 || named[0]!.id !== target.activityId);
+        });
+        if (invalidIntents.length) {
+          routes = routes.filter(target => !invalidIntents.includes(target));
+          notice = { ...notice, clarification: notice?.clarification ?? '' };
+        }
+        if (notice) {
+          await ports.notice?.(input, notice).catch(error => {
+            if (!routes.length) throw error;
+            ports.warn(error);
+          });
+        }
         const newRoutes = routes.filter(target => 'new' in target);
         const correlationId = newRoutes.length > 1 ? input.clientId : undefined;
         const rootIds = newRoutes.map((_, index) => index === 0 ? input.clientId
@@ -636,12 +749,9 @@ export function createAgentBotDuplex() {
               ? [...new Set([...rootIds.slice(0, -1), ...target.observedActivityIds ?? []])]
               : target.observedActivityIds,
           }),
-          ...('intent' in target && target.intent && { intent: target.intent === 'cancel'
-            && (input.receipt || !permitsRoutedActivityCancellation(target.part ?? input.text)
-              || (!shared && explicitRoot !== rootId && quoted?.id !== rootId
-                && !namesCancellationTarget(target.part ?? input.text, candidates.get(rootId)?.goal ?? '')))
-            ? undefined : target.intent }),
-          part: target.part, context: target.context, state: 'running',
+          ...('intent' in target && target.intent && { intent: target.intent }),
+          part: target.part, context: target.context, attachmentIds: target.attachmentIds, useQuote: target.useQuote,
+          state: 'running',
           };
         });
         const allowed = pinnedRoot ? candidates : appendableCandidates;
@@ -650,16 +760,22 @@ export function createAgentBotDuplex() {
         }
         await ports.waitUntilReady(signal);
         signal.throwIfAborted();
-        if (!targets.length || (input.receipt && !await ports.reserveReceipt?.(input, targets))) {
+        if (input.receipt && targets.length) {
+          const reserved = await ports.reserveReceipt?.(input, targets);
+          targets = Array.isArray(reserved) ? reserved : reserved ? targets : [];
+        }
+        if (!targets.length) {
           if (!ports.skip) throw new Error('Agent Bot cannot persist an empty decision.');
-          await ports.skip(input);
+          await ports.skip(input, notice?.clarification !== undefined ? 'clarifying' : notice?.statusActivityIds?.length ? 'displayed' : undefined);
           return;
         }
         if (!alreadyBound) {
-          const bound = batchCandidates
-            ? await ports.bind(input, targets[0]!.rootId, targets, batchCandidates)
-            : await ports.bind(input, targets[0]!.rootId, targets);
-          targets = bound ?? targets.filter(target => target.new || allowed.has(target.rootId));
+          const selected = targets;
+          const bind = () => batchCandidates
+            ? ports.bind(input, selected[0]!.rootId, selected, batchCandidates)
+            : ports.bind(input, selected[0]!.rootId, selected);
+          const bound = direct ? await bind() : await admit(chat, bind);
+          targets = bound ?? selected.filter(target => target.new || allowed.has(target.rootId));
         }
       }
       boundRoots = targets.map(target => target.rootId);
@@ -669,8 +785,13 @@ export function createAgentBotDuplex() {
           id: binding.rootId, kind: binding.new?.kind ?? 'question',
           goal: binding.new?.goal ?? (binding.part?.trim() || input.text || input.attachmentNames?.join(', ') || '').slice(0, 240),
           inputs: [], pendingInputs: [], running: false, sealed: false, version: 0, toolStarted: false,
+          collaborationId: binding.correlationId, createdAt: Date.now(),
         };
         if (target.inputs.some(entry => entry.input.clientId === input.clientId)) continue;
+        if (input.receipt && (binding.new || binding.intent || binding.rootId === input.receipt.rootId)) {
+          await ports.settle(input, binding.rootId, 'failed');
+          continue;
+        }
         if (binding.intent === 'cancel') {
           if (input.receipt || !permitsRoutedActivityCancellation(binding.part ?? input.text)) {
             await ports.settle(input, target.id, 'failed');
@@ -731,15 +852,31 @@ export function createAgentBotDuplex() {
             enqueueRoute(scope, entry.input, ports, entry.rootId, entry.targets);
           }
         }
-        if (input && received !== 'duplicate') enqueueRoute(scope, input, ports);
+        if (input && received !== 'duplicate') {
+          const isDirectStatus = !input.receipt && !input.systemEvent && !input.attachmentNames?.length
+            && isReadOnlyAgentBotStatusQuestion(input.text);
+          const statusId = isDirectStatus
+            ? input.activityRootId ?? (input.replyToClientId ? (await ports.resolveQuotedActivity?.(input))?.id : undefined)
+            : undefined;
+          if (statusId && ports.notice && ports.skip) {
+            await ports.notice(input, { statusActivityIds: [statusId] });
+            await ports.skip(input, 'displayed');
+            enqueueRoute(scope, { ...input, activityRootId: statusId }, ports, undefined, undefined, true);
+          } else if (input.activityRootId && !input.receipt && !input.systemEvent) {
+            await route(scope, input, ports, undefined, undefined, true);
+            enqueueRoute(scope, input, ports, undefined, undefined, true);
+          } else {
+            enqueueRoute(scope, input, ports);
+          }
+        }
       });
     },
     changeArchive(sessionId: string, rootId: string, archive: boolean,
-      write: () => Promise<AgentBotActivityArchiveResult>) {
+      write: () => Promise<AgentBotActivityArchiveResult>, automatic = false) {
       const chat = chatFor(sessionId);
       return admit(chat, async () => {
         const activity = chat.activities.get(rootId);
-        if (archive && (chat.routingCount || activity?.running || activity?.inputs.length)) return 'busy';
+        if (archive && ((automatic && chat.routingCount) || activity?.running || activity?.inputs.length)) return 'busy';
         const result = await write();
         if (archive && result === 'ok') chat.activities.delete(rootId);
         if (!archive && result === 'ok') chat.restored = false;
@@ -763,7 +900,7 @@ export function createAgentBotDuplex() {
       }
       return admit(chat, async () => {
         const existing = chat.activities.get(rootId);
-        if (chat.routingCount || existing?.running || existing?.inputs.length) return 'busy';
+        if (existing?.running || existing?.inputs.length) return 'busy';
         const prepared = await prepare(chat.controller.signal);
         if (prepared.mode === 'done') {
           if (prepared.result === 'ok') chat.activities.delete(rootId);
@@ -822,7 +959,8 @@ export async function runAgentBotModel(
   invoke?: HostToolRun['invoke'],
   observe?: {
     beforeSend(runtime: LocalAgentRuntime): Promise<void>;
-    complete(runtime: LocalAgentRuntime, meta: { compacted: boolean }): Promise<void>;
+    complete(runtime: LocalAgentRuntime, meta: { compacted: boolean; usage?: { input: number; cached: number }; modelMs: number }): Promise<void>;
+    waitForCompaction?: boolean;
   },
 ): Promise<string> {
   const stop = AbortSignal.any([signal, AbortSignal.timeout(180_000)]);
@@ -831,6 +969,8 @@ export async function runAgentBotModel(
   let text = '';
   let ended = false;
   let compacted = false;
+  let usage: { input: number; cached: number } | undefined;
+  const beganAt = performance.now();
   let settle!: (value: boolean) => void;
   const terminal = new Promise<boolean>(resolve => { settle = resolve; });
   const abort = () => settle(false);
@@ -845,6 +985,8 @@ export async function runAgentBotModel(
           compacted = true;
           return;
         }
+        if (type === 'usage' && data && typeof data === 'object' && 'input' in data && 'cached' in data
+          && typeof data.input === 'number' && typeof data.cached === 'number') usage = { input: data.input, cached: data.cached };
         if (ended) return;
         if (type === 'tool_started') text = '';
         if (type === 'text' && typeof data === 'string') text = (text + data).slice(0, 192_000);
@@ -862,9 +1004,10 @@ export async function runAgentBotModel(
     if (!await terminal) throw new Error('Agent Bot model did not finish.');
     stop.throwIfAborted();
     if (observe) {
-      const postTurnCompacted = await runtime.waitForCompaction?.(stop);
+      const modelMs = Math.round(performance.now() - beganAt);
+      const postTurnCompacted = observe.waitForCompaction === false ? false : await runtime.waitForCompaction?.(stop);
       stop.throwIfAborted();
-      await observe.complete(runtime, { compacted: compacted || postTurnCompacted === true });
+      await observe.complete(runtime, { compacted: compacted || postTurnCompacted === true, usage, modelMs });
     }
     return text.trim();
   } finally {

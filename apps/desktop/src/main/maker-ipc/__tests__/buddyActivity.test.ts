@@ -10,7 +10,7 @@ import { settleBuddyActivityCurrentReply } from '../../localDb/worker/opHandlers
 import type { DbTransport } from '../../localDb/client/DbTransport.js';
 import { canUseCanonicalBuddyCheckpoint, readBuddyActivityCheckpoint } from '../botTaskCoordination.js';
 import { agentBotAnswerId, readParallelBuddyMeta } from '../../../shared/buddyParallelDm.js';
-import { patchAgentBotTarget, readAgentBotActivityQuestionSource, readAgentBotBackground, readAgentBotEventIndex, readAgentBotRoutingTurns, reserveAgentBotAutomaticTurns, updateAgentBotInput } from '../agentBotLedger.js';
+import { patchAgentBotTarget, readAgentBotActivityQuestionSource, readAgentBotBackground, readAgentBotEventIndex, reserveAgentBotAutomaticTurns, isAgentBotReceiptCurrent, readAgentBotGoalVersion, listAgentBotUnobservedPublications, readAgentBotRelayedEvidence, updateAgentBotInput } from '../agentBotLedger.js';
 import { AGENT_BOT_BACKGROUND_BUDGET, buildAgentBotActivityTurnEnvelope } from '../agentBotActivityPolicy.js';
 import { readAgentBotRoute } from '../agentBotDuplex.js';
 import { finalizeAgentBotArchiveOnly, readAgentBotActivityInbox, writeAgentBotActivityArchive, writeAgentBotActivityCloseout } from '../agentBotActivityInbox.js';
@@ -69,7 +69,7 @@ beforeEach(() => {
 });
 afterAll(() => sqlite.close());
 
-it('persists automatic turn reservations and resets only for a new owner input', async () => {
+it('reserves automatic turns per original delegation and keeps one discussion summary', async () => {
   const client = { drizzle: db } as unknown as DbClient;
   const owner = { db, client, assertCurrent() {} };
   const add = (id: string, role: string, state: string, rootId: string, receipt?: object) => sqlite.prepare(
@@ -91,8 +91,37 @@ it('persists automatic turn reservations and resets only for a new owner input',
   add('internal', 'user', 'accepted', 'internal', { messageId: 'receipt' });
   expect(await reserveAgentBotAutomaticTurns(owner, 'lead', 'internal', ['reset'], 1)).toBe(false);
   add('next-owner', 'user', 'accepted', 'next-owner');
+  expect(await reserveAgentBotAutomaticTurns(owner, 'lead', 'current', turns, 6)).toBe(true);
   expect(await reserveAgentBotAutomaticTurns(owner, 'lead', 'current', ['old'], 1)).toBe(false);
+  expect(await reserveAgentBotAutomaticTurns(owner, 'lead', 'current', ['summary'], 6, 'summary')).toBe(true);
+  expect(await reserveAgentBotAutomaticTurns(owner, 'lead', 'current', ['summary'], 6, 'summary')).toBe(true);
+  expect(await reserveAgentBotAutomaticTurns(owner, 'lead', 'current', ['extra-summary'], 6, 'summary')).toBe(false);
   expect(await reserveAgentBotAutomaticTurns(owner, 'lead', 'next-owner', ['reset'], 1)).toBe(true);
+});
+
+it('deduplicates receipt recovery, keeps evidence in the destination, and invalidates a corrected source', async () => {
+  const owner = { db, assertCurrent() {} };
+  const put = (id: string, role: string, rootId: string, extra: object = {}) => sqlite.prepare(
+    "INSERT INTO messages(id,session_id,client_id,role,content,agent_meta,created_at) VALUES (?,'lead',?,?,'Verified evidence',?,100)",
+  ).run(id, id, role, JSON.stringify({ turnCompleted: role === 'assistant',
+    buddyParallel: { rootId, state: 'completed', surface: 'agent-duplex', ...extra } }));
+  put('a', 'user', 'a');
+  put('b', 'user', 'b');
+  put('publication', 'assistant', 'a', { routeReceipt: 'r' });
+  put('unrelated', 'user', 'different');
+  const receipt = { ownerInputId: 'a', originRootId: 'a', sourceInputId: 'a', rootId: 'a', messageId: 'publication', depth: 1 };
+  expect(await listAgentBotUnobservedPublications(owner)).toEqual([{ parent: 'lead', publication: 'publication' }]);
+  expect(await isAgentBotReceiptCurrent(owner, 'lead', receipt)).toBe(true);
+  put('r', 'user', 'b', { receipt, targets: [{ rootId: 'b', state: 'completed', deliveredToActivity: true }] });
+  put('b2', 'user', 'b');
+  expect(await listAgentBotUnobservedPublications(owner)).toEqual([]);
+  expect(await readAgentBotGoalVersion(owner, 'lead', 'b')).toMatchObject({ id: 'b2' });
+  expect(await readAgentBotRelayedEvidence(owner, 'lead', 'b', 'b2')).toEqual([
+    { messageId: 'publication', sourceActivityId: 'a', text: 'Verified evidence' },
+  ]);
+  expect(await readAgentBotRelayedEvidence(owner, 'lead', 'different', 'b2')).toEqual([]);
+  put('a2', 'user', 'a');
+  expect(await isAgentBotReceiptCurrent(owner, 'lead', receipt)).toBe(false);
 });
 
 function fixture() {
@@ -1601,6 +1630,10 @@ it('commits closeout only after the exact main-chat reply and settled input, inc
   sqlite.prepare("UPDATE bot_delegations SET run_sequence = 2 WHERE id = 'activity:finished'").run();
   expect(await finalize()).toBe(false);
   sqlite.prepare("UPDATE bot_delegations SET run_sequence = 1 WHERE id = 'activity:finished'").run();
+  insert.run('auto-receipt', 'auto-receipt', 'user', '"Closeout evidence"',
+    body({ rootId: 'auto-receipt', state: 'accepted', receipt: { messageId: 'answer', rootId: secondary, depth: 1 } }), 15);
+  insert.run('system-observation', 'system-observation', 'user', '"Closeout event"',
+    body({ rootId: 'system-observation', state: 'accepted', systemEvent: { activityId: secondary, action: 'closeout' } }), 16);
   expect(await finalize()).toBe(true);
   expect((await read(secondary))[0]).toMatchObject({ closeout: { phase: 'completed' }, archivedAt: expect.any(Number) });
   expect((await read('original'))[0]?.archivedAt).toBeUndefined();
@@ -2117,7 +2150,7 @@ it('replays the 353e8102 Bot card handoff using stable input and answer IDs', as
     INSERT INTO bot_session_links(session_id,bot_id,role,route_key) VALUES
     ('source-lane','bot','thread','agent-bot-activity:lead:${rootId}');`);
   const ledger = { db, assertCurrent: () => {} };
-  const turns = await readAgentBotRoutingTurns(ledger, 'lead', 10);
+  const { turns } = await readAgentBotEventIndex(ledger, 'lead', 10, 'reply-second');
   const goal = '根据评估结果，独立验证卡片入口';
   const decision = readAgentBotRoute(JSON.stringify({ targets: [{ new: { kind: 'question', goal },
     context: { activities: [rootId], inputs: ['foreign', 'rewound', 'cleared'] } }] }), [], { turns, inputId: newId });
@@ -2491,7 +2524,7 @@ it('prefers target part over full multi-intent text in inbox fallback titles, ro
   expect(inbox.find(item => item.rootId === 'multi-bg')?.title).toBe(partA);
   expect(inbox.find(item => item.rootId === branchB)?.title).toBe(partB);
 
-  const turns = await readAgentBotRoutingTurns({ db, assertCurrent: () => {} }, 'lead', null);
+  const { turns } = await readAgentBotEventIndex({ db, assertCurrent: () => {} }, 'lead', null, 'ans-b');
   expect(turns.find(turn => turn.rootId === 'multi-bg')?.ownerText).toBe(partA);
   expect(turns.find(turn => turn.rootId === branchB)?.ownerText).toBe(partB);
 

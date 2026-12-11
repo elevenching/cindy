@@ -46,6 +46,9 @@ export interface AgentBotInputTarget extends AgentBotActivityIdentity {
   part?: string;
   intent?: AgentBotTargetIntent;
   context?: AgentBotRouteContext;
+  attachmentIds?: string[];
+  useQuote?: boolean;
+  receiptTargetInputId?: string;
   state: ParallelBuddyState;
   startupContinuationId?: string;
   pausedAtStartup?: boolean;
@@ -59,7 +62,11 @@ export interface AgentBotReceiptSource {
   messageId: string;
   rootId: string;
   depth: number;
-  ownerInputId: string;
+  ownerInputId?: string;
+  originRootId?: string;
+  sourceInputId?: string;
+  messageKind?: AgentBotMessageKind;
+  observeOnly?: true;
 }
 
 export interface ParallelBuddyMeta extends AgentBotActivityIdentity {
@@ -67,6 +74,13 @@ export interface ParallelBuddyMeta extends AgentBotActivityIdentity {
   messageKind?: AgentBotMessageKind;
   origin?: 'owner_input' | 'execution_signal' | 'activity_post';
   receipt?: AgentBotReceiptSource;
+  routingOutcome?: 'classifying' | 'routed' | 'displayed' | 'clarifying' | 'no_action';
+  systemEvent?: { activityId: string; action: 'archive' | 'restore' | 'closeout' };
+  routeReceipt?: string;
+  receiptOriginRootId?: string;
+  receiptSourceInputId?: string;
+  receiptDepth?: number;
+  receiptOwnerInputId?: string;
   mentions?: string[];
   turnId?: string;
   hopCount?: number;

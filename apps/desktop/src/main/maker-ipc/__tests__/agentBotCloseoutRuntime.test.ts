@@ -1,3 +1,4 @@
+import { isPlainRoutedActivityCloseout } from '../agentBotCloseoutRuntime.js';
 import { expect, it, vi } from 'vitest';
 import { createAgentBotCloseoutRuntime, readCloseoutResumeReceipt, type CloseoutExecution } from '../agentBotCloseoutRuntime.js';
 import type { Session } from '@cindy/maker-core';
@@ -147,4 +148,11 @@ it('only reports release after Maker removes the exact runtime and supports retr
   maker.getSession.mockReturnValue(undefined);
   expect(await releaseAgentBotActivityRuntime(maker, live, suppress, true)).toBeUndefined();
   expect(maker.closeSessionIfCurrent).toHaveBeenLastCalledWith(live, 'runtime-refresh', { onlyIfIdle: false, teardown });
+});
+
+it('recognizes a shared plain closeout slice without treating other actions as cleanup authorization', () => {
+  expect(isPlainRoutedActivityCloseout('把前面两个活动收尾')).toBe(true);
+  expect(isPlainRoutedActivityCloseout('把前面两个活动先推送再收尾')).toBe(false);
+  expect(isPlainRoutedActivityCloseout('前面两个活动是否要收尾？')).toBe(false);
+  expect(isPlainRoutedActivityCloseout('保留工作树并继续收尾')).toBe(false);
 });

@@ -110,7 +110,9 @@ function closeoutGuard(sessionId: string, rootId: string, guard: CloseoutWriteGu
       and exists (select 1 from ${targets} as target where json_extract(target.value, '$.rootId') = ${rootId}))
       = ${guard.inputRevision}
     and not exists (select 1 ${inputs}
-      and (json_extract(${meta}, '$.buddyParallel.state') = 'accepted'
+      and ((json_extract(${meta}, '$.buddyParallel.state') = 'accepted'
+        and json_extract(${meta}, '$.buddyParallel.receipt') is null
+        and json_extract(${meta}, '$.buddyParallel.systemEvent') is null)
         or exists (select 1 from ${targets} as target where json_extract(target.value, '$.rootId') = ${rootId}
           and json_extract(target.value, '$.state') in ('accepted', 'running')
           and (${archiveOnly ? 1 : 0} = 0 or coalesce(json_extract(target.value, '$.delegated'), 0) = 0))))

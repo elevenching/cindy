@@ -155,7 +155,7 @@ describe('Agent Bot private timeline', () => {
     const run = h.stage('finish');
     await h.duplex.submit({ clientId: 'finish', text: '收尾并归档', replyToClientId: 'quoted-result', activityRootId: 'activity-b' }, h.port);
     expect(await run.started).toMatchObject({ rootId: 'activity-b', closeoutIntent: 'closeout' });
-    expect(h.routeLog).toEqual([]);
+    expect(h.routeLog).toEqual(['finish']);
     run.finish('report');
     await finished.promise;
   });
@@ -207,7 +207,7 @@ describe('Agent Bot private timeline', () => {
     const finished = h.expectSettlement('first');
     const write = vi.fn(async () => 'ok' as const);
     await h.send('first');
-    const change = () => h.duplex.changeArchive(h.port.sessionId, 'original', true, write);
+    const change = () => h.duplex.changeArchive(h.port.sessionId, 'original', true, write, true);
     expect(await change()).toBe('busy');
     routing.resolve();
     expect(await run.started).toMatchObject({ rootId: 'original' });
@@ -299,14 +299,14 @@ describe('Agent Bot private timeline', () => {
       rootId: 'older-root', inputs: [{ replyToClientId: 'quoted-reply' }],
     });
     expect(resolveQuote).not.toHaveBeenCalled();
-    expect(h.routeLog).toEqual([]);
+    expect(h.routeLog).toEqual(['follow-up']);
     first.finish('New answer');
     expect(await publication).toBe('New answer');
     const rejected = h.expectSettlement('wrong');
     await h.duplex.submit({ clientId: 'wrong', text: 'Wrong root', activityRootId: 'foreign-root' }, h.port);
     expect(await rejected).toBe('failed');
     expect(h.bound.has('wrong')).toBe(false);
-    expect(h.routeLog).toEqual([]);
+    expect(h.routeLog).toContain('follow-up');
   });
 
   it('admits five inputs while blocked, deduplicates retries, and lets a fast answer finish ahead of the project', async () => {
@@ -342,26 +342,32 @@ describe('Agent Bot private timeline', () => {
     h.duplex.abortAll();
   });
 
-  it('includes a durable supplement when the draft finishes before its routing decision', async () => {
-    const h = harness(new Map([['A', question], ['B', append('A')]]));
+  it('publishes completed work and admits an explicit supplement while unrelated classification waits', async () => {
+    const h = harness(new Map([['A', question], ['B', question]]));
     const first = h.stage('A');
-    const second = h.stage('A+B');
+    const supplement = h.stage('pinned');
     const classified = deferred<void>();
     const decide = h.port.decide;
-    h.port.decide = async (input, activities, signal) => {
+    h.port.resolveTarget = async () => ({ goal: question.goal });
+    h.port.decide = async (input, activities, signal, quote, context) => {
       if (input.clientId === 'B') await classified.promise;
-      return decide(input, activities, signal);
+      if (input.clientId === 'pinned') {
+        expect(context?.pinnedActivityId).toBe('A');
+        return question;
+      }
+      return decide(input, activities, signal, quote, context);
     };
-    const answer = h.expectPublication('A+B');
+    const answer = h.expectPublication('A');
     await h.send('A');
     await first.started;
     await h.send('B');
-    first.finish('stale draft');
+    first.finish('completed work');
+    expect(await answer).toBe('completed work');
+    await h.duplex.submit({ clientId: 'pinned', text: 'Add evidence', activityRootId: 'A' }, h.port);
+    expect(await supplement.started).toMatchObject({ rootId: 'A' });
+    expect(h.bound.has('B')).toBe(false);
+    supplement.finish('follow-up result');
     classified.resolve();
-    await second.started;
-    second.finish('one combined answer');
-    await answer;
-    expect(h.timeline).toEqual(['user:A', 'user:B', 'assistant:A:A+B:one combined answer']);
     h.duplex.abortAll();
   });
 
@@ -897,7 +903,7 @@ describe('closeout candidate isolation and concurrent status queries', () => {
     await h.duplex.submit({ clientId: 'status-inquiry', text: '查一下，这个收尾到底在收什么？' }, h.port);
     expect(await inquiryRun.started).toMatchObject({ rootId: 'status-inquiry' });
     expect(h.bound.get('status-inquiry')).toBe('status-inquiry');
-    expect(decideCalls).toEqual([{
+    expect(decideCalls.filter(call => call.inputId !== 'closeout-req')).toEqual([{
       inputId: 'status-inquiry',
       candidates: ['activity-a'],
       quotedId: undefined,
