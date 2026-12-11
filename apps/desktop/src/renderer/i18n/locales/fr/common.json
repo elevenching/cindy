@@ -13655,6 +13655,7 @@
       "closeoutPending": "Vous pouvez vérifier les points restants et poursuivre.",
       "closeoutFailed": "Impossible de clore l’activité",
       "closeoutFailure": {
+        "runtime": "L’arrêt de l’instance n’est pas confirmé. Poursuivez la clôture pour réessayer.",
         "inspection": "Impossible de vérifier les ressources de l’activité",
         "publication": "Impossible d’enregistrer le résultat dans l’activité",
         "archiving": "Le résultat a été transmis, mais l’activité n’a pas pu être archivée.",
@@ -13662,9 +13663,15 @@
         "busy": "Une tâche liée est utilisée. Reprenez lorsqu’elle sera libre.",
         "interrupted": "La dernière clôture a été interrompue. Reprenez-la pour vérifier de nouveau l’activité."
       },
+      "closeoutReceipt": "Compte rendu de clôture",
+      "closeoutHistory": "Voir l’historique de l’activité",
+      "closeoutRuntimeReleased": "Ressources d’exécution libérées",
+      "closeoutRuntimePending": "Libération des ressources non confirmée",
+      "closeoutRuntimeAbsent": "Aucune instance en cours",
       "closeoutResult": "Activité clôturée.",
       "closeoutUnregistered": "Les ressources non enregistrées ont été conservées, faute de pouvoir vérifier leur attribution.",
       "closeoutReason": {
+        "runtime": "L’arrêt de l’instance n’est pas confirmé. Poursuivez la clôture pour réessayer.",
         "delivery": "Livraison ou justificatif indisponible",
         "busy": "La session ou les ressources sont utilisées",
         "recycle": "Nettoyage de l’arbre de travail non vérifié",

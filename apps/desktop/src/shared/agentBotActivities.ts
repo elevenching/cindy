@@ -58,13 +58,14 @@ export type AgentBotCloseoutReason =
   | 'recycle'
   | 'protected'
   | 'unverified'
+  | 'runtime'
   | 'files'
   | 'unmerged';
 export interface AgentBotCloseoutItem {
   sessionId: string;
   title: string;
-  resource?: 'temporary';
-  state: 'archived' | 'recycled' | 'retained' | 'pending';
+  resource?: 'temporary' | 'runtime';
+  state: 'archived' | 'recycled' | 'retained' | 'pending' | 'absent';
   reason?: AgentBotCloseoutReason;
 }
 export interface AgentBotActivityCloseout {
@@ -72,9 +73,10 @@ export interface AgentBotActivityCloseout {
   updatedAt: number;
   inputRevision: string;
   mode?: 'fast' | 'agent';
+  cleanupFingerprint?: string;
   summary?: string;
   retainedNote?: string;
   phase: 'working' | 'pending' | 'ready' | 'completed';
   items: AgentBotCloseoutItem[];
-  failure?: 'inspection' | 'publication' | 'archiving' | 'changed' | 'busy';
+  failure?: 'inspection' | 'publication' | 'archiving' | 'changed' | 'busy' | 'runtime';
 }

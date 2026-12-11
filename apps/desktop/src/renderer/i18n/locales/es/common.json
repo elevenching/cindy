@@ -13655,6 +13655,7 @@
       "closeoutPending": "Puedes revisar los puntos pendientes y continuar.",
       "closeoutFailed": "No se pudo finalizar la actividad",
       "closeoutFailure": {
+        "runtime": "El cierre de la instancia aún no se ha confirmado. Continúa el cierre para reintentarlo.",
         "inspection": "No se pudieron revisar los recursos de la actividad",
         "publication": "No se pudo guardar el resultado en la actividad",
         "archiving": "El resultado se entregó, pero no se pudo archivar la actividad.",
@@ -13662,9 +13663,15 @@
         "busy": "Una tarea relacionada está en uso. Continúa cuando termine.",
         "interrupted": "La última finalización se interrumpió. Continúa para revisar la actividad de nuevo."
       },
+      "closeoutReceipt": "Informe de cierre",
+      "closeoutHistory": "Ver historial de actividad",
+      "closeoutRuntimeReleased": "Recursos de ejecución liberados",
+      "closeoutRuntimePending": "Liberación de recursos sin confirmar",
+      "closeoutRuntimeAbsent": "No hay una instancia en ejecución",
       "closeoutResult": "Actividad finalizada.",
       "closeoutUnregistered": "Los recursos sin registrar se conservaron porque no se pudo comprobar su titularidad.",
       "closeoutReason": {
+        "runtime": "El cierre de la instancia aún no se ha confirmado. Continúa el cierre para reintentarlo.",
         "delivery": "Resultado o evidencia no disponible",
         "busy": "La sesión o los recursos están en uso",
         "recycle": "La recuperación del árbol de trabajo no está verificada",

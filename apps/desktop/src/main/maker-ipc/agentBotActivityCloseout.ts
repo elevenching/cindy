@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { lstat } from 'node:fs/promises';
 import { isAbsolute, relative } from 'node:path';
+import type { Maker, Session } from '@cindy/maker-core';
 import type { AgentBotActivityArchiveResult, AgentBotActivityCloseout, AgentBotCloseoutItem } from '../../shared/agentBotActivities.js';
 import { gitExec, GitExecError } from '../worktree/gitExec.js';
 import type { WorktreeRecycleRecord } from '../worktree/recycleJournal.js';
@@ -65,6 +66,7 @@ export type AgentBotCloseoutPath = 'fast' | 'agent';
 
 export interface AgentBotCloseoutPathInput {
   projectCount: number;
+  provenPlainChat: boolean;
   state: 'waiting' | 'running' | 'completed' | 'failed';
   hasUnresolvedCloseout: boolean;
   hasPendingInteraction: boolean;
@@ -73,7 +75,8 @@ export interface AgentBotCloseoutPathInput {
 
 export function selectAgentBotCloseoutPath(input: AgentBotCloseoutPathInput): AgentBotCloseoutPath {
   if (
-    input.projectCount > 0
+    !input.provenPlainChat
+    || input.projectCount > 0
     || input.state !== 'completed'
     || input.hasUnresolvedCloseout
     || input.hasPendingInteraction
@@ -82,6 +85,38 @@ export function selectAgentBotCloseoutPath(input: AgentBotCloseoutPathInput): Ag
     return 'agent';
   }
   return 'fast';
+}
+
+export function isPlainAgentBotActivityHistory(
+  turns: readonly { role: string; clientId: string | null; replyTo: string | null; completed: number | null }[],
+) {
+  const inputs = new Set<string>();
+  const answers = new Set<string>();
+  for (const turn of turns) {
+    if (turn.role === 'user' && turn.clientId?.startsWith('agent-bot-activity-input:')) {
+      inputs.add(turn.clientId);
+    } else if (turn.role === 'assistant') {
+      if (turn.replyTo && turn.completed === 1) answers.add(turn.replyTo);
+    } else if (turn.role !== 'thinking') {
+      return false;
+    }
+  }
+  return inputs.size > 0 && inputs.size === answers.size && [...inputs].every(id => answers.has(id));
+}
+
+export async function releaseAgentBotActivityRuntime(
+  maker: Pick<Maker, 'getSession' | 'closeSessionIfCurrent'>,
+  live: Session,
+  suppressRehydrate: <T>(id: string, run: () => Promise<T>) => Promise<T>,
+  retry: boolean,
+): Promise<'busy' | 'runtime' | undefined> {
+  return suppressRehydrate(live.id, async () => {
+    const closed = await maker.closeSessionIfCurrent(live, 'runtime-refresh',
+      retry && live.getStatus() === 'error' ? undefined : { onlyIfIdle: true });
+    const remaining = maker.getSession(live.id);
+    if (closed === 'closed') return remaining ? 'runtime' : undefined;
+    return remaining ? 'busy' : undefined;
+  });
 }
 
 export interface CloseoutWorktreeInspection {

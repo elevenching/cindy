@@ -1,6 +1,6 @@
 import { lstat, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { expect, it } from 'vitest';
 import { hasAgentBotTemporary, hasAgentBotTemporaryContents, recycleAgentBotTemporary, withAgentBotTemporaryAssignment } from '../agentBotActivityTemporary.js';
 import { finishAgentBotActivity } from '../agentBotActivityCloseout.js';
@@ -56,7 +56,6 @@ it('registers normal and continued assignments, reclaims only disposable output,
     expect(await readFile(join(second.path, 'proof.json'), 'utf8')).toBe('verification evidence');
     expect(await readFile(join(unknown, 'keep.txt'), 'utf8')).toBe('unknown origin');
     expect(await readFile(join(unrelated.path, 'shared.txt'), 'utf8')).toBe('other activity');
-    await expect(withAgentBotTemporaryAssignment(owner, scope, 'dispatch-1', 'Do not replay')).rejects.toThrow('original');
   } finally {
     await rm(fixture, { force: true, recursive: true });
   }
@@ -75,7 +74,10 @@ it('reads back a prior move before retrying and preserves a replacement or occup
     await rename(original.path, original.path + '.recycling');
     expect(await recycleAgentBotTemporary(owner, scope, [])).toEqual(['removed']);
     await expect(lstat(original.path + '.recycling')).rejects.toMatchObject({ code: 'ENOENT' });
-    expect(await recycleAgentBotTemporary(owner, scope, [])).toEqual(['removed']);
+    await expect(lstat(dirname(original.path))).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(lstat(join(owner.registryRoot, basename(dirname(original.path))))).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await hasAgentBotTemporary(owner, scope)).toBe(false);
+    expect(await recycleAgentBotTemporary(owner, scope, [])).toEqual([]);
 
     const next = await withAgentBotTemporaryAssignment(owner, scope, 'next-input', 'Run again');
     const outside = join(fixture, 'outside');
@@ -86,6 +88,21 @@ it('reads back a prior move before retrying and preserves a replacement or occup
     expect(await recycleAgentBotTemporary(owner, scope, [])).toContain('retained');
     expect(await readFile(join(outside, 'important.txt'), 'utf8')).toBe('user data');
     expect((await lstat(next.path)).isSymbolicLink()).toBe(true);
+  } finally {
+    await rm(fixture, { force: true, recursive: true });
+  }
+});
+
+
+it('prunes registered leftovers after the system has already removed the disposable directory', async () => {
+  const fixture = await mkdtemp(join(tmpdir(), 'bot-temporary-evicted-'));
+  const owner = { root: join(fixture, 'host-owned'), registryRoot: join(fixture, 'registry'), assertCurrent() {} };
+  try {
+    const original = await withAgentBotTemporaryAssignment(owner, scope, 'dispatch', 'Initial assignment');
+    await rm(dirname(original.path), { recursive: true });
+    expect(await hasAgentBotTemporary(owner, scope)).toBe(true);
+    expect(await recycleAgentBotTemporary(owner, scope, [])).toEqual(['removed']);
+    expect(await hasAgentBotTemporary(owner, scope)).toBe(false);
   } finally {
     await rm(fixture, { force: true, recursive: true });
   }

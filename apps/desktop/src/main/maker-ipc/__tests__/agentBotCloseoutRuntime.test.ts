@@ -1,10 +1,12 @@
 import { expect, it, vi } from 'vitest';
 import { createAgentBotCloseoutRuntime, type CloseoutExecution } from '../agentBotCloseoutRuntime.js';
-import { selectAgentBotCloseoutPath } from '../agentBotActivityCloseout.js';
+import type { Session } from '@cindy/maker-core';
+import { isPlainAgentBotActivityHistory, releaseAgentBotActivityRuntime, selectAgentBotCloseoutPath } from '../agentBotActivityCloseout.js';
 
 it('uses host closeout for an idle question and routes linked or unresolved work to its activity', () => {
-  const idle = { projectCount: 0, state: 'completed' as const, hasUnresolvedCloseout: false, hasPendingInteraction: false };
+  const idle = { projectCount: 0, provenPlainChat: true, state: 'completed' as const, hasUnresolvedCloseout: false, hasPendingInteraction: false };
   expect(selectAgentBotCloseoutPath(idle)).toBe('fast');
+  expect(selectAgentBotCloseoutPath({ ...idle, provenPlainChat: false })).toBe('agent');
   expect(selectAgentBotCloseoutPath({ ...idle, projectCount: 1 })).toBe('agent');
   expect(selectAgentBotCloseoutPath({ ...idle, hasUnresolvedCloseout: true })).toBe('agent');
   expect(selectAgentBotCloseoutPath({ ...idle, hasPendingInteraction: true })).toBe('agent');
@@ -103,4 +105,30 @@ it('reports busy when a retained execution becomes busy before finalization', as
     errorCode: 'CLOSEOUT_BLOCKED',
     blockers: [{ sessionId: 'exec-retained', reason: 'busy' }],
   });
+});
+
+it('requires an entirely settled text history and rejects any tool or unattributed input', () => {
+  const id = 'agent-bot-activity-input:test';
+  const input = { role: 'user', clientId: id, replyTo: null, completed: null };
+  const answer = { role: 'assistant', clientId: null, replyTo: id, completed: 1 };
+  expect(isPlainAgentBotActivityHistory([])).toBe(false);
+  expect(isPlainAgentBotActivityHistory([input])).toBe(false);
+  expect(isPlainAgentBotActivityHistory([input, answer])).toBe(true);
+  expect(isPlainAgentBotActivityHistory([input, { ...answer, completed: 0 }])).toBe(false);
+  expect(isPlainAgentBotActivityHistory([input, { ...answer, role: 'tool_use' }, answer])).toBe(false);
+  expect(isPlainAgentBotActivityHistory([input, answer, { ...input, clientId: 'unknown' }])).toBe(false);
+});
+
+it('only reports release after Maker removes the exact runtime and supports retrying a failed close', async () => {
+  const live = { id: 'lane', getStatus: () => 'error' } as Session;
+  const maker = {
+    getSession: vi.fn<() => Session | undefined>().mockReturnValue(live),
+    closeSessionIfCurrent: vi.fn<() => Promise<'closed' | undefined>>().mockResolvedValue('closed'),
+  };
+  const suppress = async <T>(_id: string, run: () => Promise<T>) => run();
+  expect(await releaseAgentBotActivityRuntime(maker, live, suppress, false)).toBe('runtime');
+  expect(maker.closeSessionIfCurrent).toHaveBeenLastCalledWith(live, 'runtime-refresh', { onlyIfIdle: true });
+  maker.getSession.mockReturnValue(undefined);
+  expect(await releaseAgentBotActivityRuntime(maker, live, suppress, true)).toBeUndefined();
+  expect(maker.closeSessionIfCurrent).toHaveBeenLastCalledWith(live, 'runtime-refresh', undefined);
 });

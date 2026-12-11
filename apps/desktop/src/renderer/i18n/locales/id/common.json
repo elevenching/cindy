@@ -13553,6 +13553,7 @@
       "closeoutPending": "Periksa hal yang tersisa lalu lanjutkan.",
       "closeoutFailed": "Aktivitas tidak dapat diselesaikan",
       "closeoutFailure": {
+        "runtime": "Penghentian instans belum dikonfirmasi. Lanjutkan penutupan untuk mencoba lagi.",
         "inspection": "Sumber daya aktivitas tidak dapat diperiksa",
         "publication": "Hasil penyelesaian tidak dapat dicatat dalam aktivitas",
         "archiving": "Hasil telah disampaikan, tetapi aktivitas tidak dapat diarsipkan.",
@@ -13560,9 +13561,15 @@
         "busy": "Tugas terkait sedang digunakan. Lanjutkan setelah selesai.",
         "interrupted": "Penyelesaian terakhir terputus. Lanjutkan untuk memeriksa kembali aktivitas."
       },
+      "closeoutReceipt": "Laporan penutupan",
+      "closeoutHistory": "Lihat riwayat aktivitas",
+      "closeoutRuntimeReleased": "Sumber daya eksekusi dilepas",
+      "closeoutRuntimePending": "Pelepasan sumber daya belum dikonfirmasi",
+      "closeoutRuntimeAbsent": "Tidak ada instans yang berjalan",
       "closeoutResult": "Aktivitas selesai.",
       "closeoutUnregistered": "Sumber daya yang tidak terdaftar dipertahankan karena kepemilikannya belum terverifikasi.",
       "closeoutReason": {
+        "runtime": "Penghentian instans belum dikonfirmasi. Lanjutkan penutupan untuk mencoba lagi.",
         "delivery": "Hasil atau bukti tidak tersedia",
         "busy": "Sesi atau sumber daya sedang digunakan",
         "recycle": "Pembersihan pohon kerja belum terverifikasi",
