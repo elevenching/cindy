@@ -4,6 +4,7 @@ import type { AddressInfo } from 'node:net';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { WebSocket, WebSocketServer } from 'ws';
+import { beginAgentBotCacheDiagnostic } from '../agent-bot-cache-diagnostics';
 
 const proxyUpstream = vi.hoisted(() => ({ url: '' }));
 const agnesBase = 'https://apihub.agnes-ai.com/v1';
@@ -126,6 +127,103 @@ async function postReplay(body: unknown, threadId = 'thread-audio') {
     req.end(JSON.stringify(body));
   });
 }
+
+it('pairs the forwarded Codex prefix with upstream cache usage through continuation and reconnect', async () => {
+  const first = { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'synthetic private question' }] };
+  const answer = { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'synthetic private answer' }] };
+  const next = { ...first, content: [{ type: 'input_text', text: 'Continue' }] };
+  const request = { type: 'response.create', model: 'gpt-6.2-sol' };
+  const threadId = 'thread-cache-diagnostic';
+  const sessionId = 'session-cache-diagnostic';
+  const completion = (id: string, output: unknown[], cachedTokens?: number) => ({
+    type: 'response.completed', response: {
+      id, status: 'completed', output, usage: {
+        input_tokens: 2400,
+        ...(cachedTokens !== undefined && { input_tokens_details: { cached_tokens: cachedTokens } }),
+      },
+    },
+  });
+  const upstream = createServer(async (req, res) => {
+    await readBody(req);
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.end(`data: ${JSON.stringify(completion('resp_http', []))}\n\n`);
+  });
+  const sockets = new WebSocketServer({ server: upstream });
+  const forwarded: unknown[] = [];
+  sockets.on('connection', socket => socket.on('message', frame => {
+    const body = JSON.parse(frame.toString());
+    if (body.generate === false) {
+      socket.send(JSON.stringify(completion('resp_prewarm', [], 0)));
+      return;
+    }
+    forwarded.push(body.input);
+    const turn = forwarded.length;
+    socket.send(JSON.stringify(completion(`resp_${turn}`, turn === 1 ? [answer] : [], turn <= 2 ? 1536 : 0)));
+  }));
+  await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve));
+  proxyUpstream.url = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`;
+  const clients: WebSocket[] = [];
+  const connect = async () => {
+    const url = getCodexProxyEndpoint()!.replace(/^http/, 'ws') + '/v1/responses';
+    const client = new WebSocket(url, { headers: { 'x-client-request-id': threadId } });
+    clients.push(client);
+    await once(client, 'open');
+    return client;
+  };
+  const send = async (socket: WebSocket, body: unknown) => {
+    const reply = once(socket, 'message');
+    socket.send(JSON.stringify(body));
+    await reply;
+  };
+  try {
+    setCodexProxyAuthInjection('oauth-bearer');
+    await ensureCodexProxyReady();
+    registerComposed(sessionId, threadId, 'SYSTEM');
+    const socket = await connect();
+    const firstTrace = beginAgentBotCacheDiagnostic(threadId);
+    await send(socket, { ...request, generate: false, input: [] });
+    expect(firstTrace.sample()).toEqual({ observation: 'request-not-observed' });
+    await send(socket, { ...request, input: [first] });
+    expect(firstTrace.sample()).toMatchObject({ transport: 'websocket', request: 'full', cachedTokens: 1536, prefix: 'no-baseline' });
+    firstTrace.close();
+
+    const continuation = beginAgentBotCacheDiagnostic(threadId);
+    await send(socket, { ...request, previous_response_id: 'resp_1', input: [next] });
+    expect(continuation.sample()).toMatchObject({ request: 'continuation', prefix: 'preserved', commonInputItems: 1 });
+    continuation.close();
+    const closed = once(socket, 'close');
+    socket.close();
+    await closed;
+
+    const restored = await connect();
+    const restoredTrace = beginAgentBotCacheDiagnostic(threadId);
+    await send(restored, { ...request, input: [{ type: 'reasoning', summary: [] }, first, answer, next, next] });
+    expect(forwarded[2]).toEqual([first, answer, next, next]);
+    expect(restoredTrace.sample()).toMatchObject({ observation: 'reported', cachedTokens: 0, priorCachedTokens: 1536,
+      request: 'full', prefix: 'preserved', priorInputItems: 3, commonInputItems: 3 });
+    expect(JSON.stringify(restoredTrace.sample())).not.toMatch(/synthetic private|resp_3/);
+    restoredTrace.close();
+
+    const changedTrace = beginAgentBotCacheDiagnostic(threadId);
+    await send(restored, { ...request, input: [next, answer, next, next] });
+    expect(changedTrace.sample()).toMatchObject({ observation: 'reported', cachedTokens: 0, prefix: 'input-changed', commonInputItems: 0 });
+    changedTrace.close();
+
+    const httpTrace = beginAgentBotCacheDiagnostic(threadId);
+    expect((await postReplay({ model: request.model, input: [first] }, threadId)).status).toBe(200);
+    expect(httpTrace.sample()).toMatchObject({ transport: 'http', observation: 'cache-usage-not-observed', inputTokens: 2400 });
+    expect(httpTrace.sample()).not.toHaveProperty('cachedTokens', 0);
+    httpTrace.close();
+  } finally {
+    for (const socket of clients) socket.terminate();
+    for (const socket of sockets.clients) socket.terminate();
+    sockets.close();
+    unregister(sessionId);
+    await disposeCodexProxy();
+    upstream.closeAllConnections();
+    await new Promise<void>(resolve => upstream.close(() => resolve()));
+  }
+});
 
 describe('Codex historic tool audio recovery (#11278)', () => {
   afterEach(async () => {

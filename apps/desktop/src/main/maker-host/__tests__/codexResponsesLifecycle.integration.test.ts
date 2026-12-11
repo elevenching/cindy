@@ -7,6 +7,7 @@ import { expect, it, vi } from 'vitest';
 import { buildUserProvider } from '@cindy/model-providers';
 import { CodexAgent } from '../../../../../../packages/maker-core/src/agents/codex/index.js';
 import type { Logger } from '../../../../../../packages/maker-core/src/interfaces/logger.js';
+import { beginAgentBotCacheDiagnostic } from '../agent-bot-cache-diagnostics.js';
 
 const fixture = vi.hoisted(() => ({ root: '' }));
 vi.mock('electron', () => ({ app: {
@@ -80,7 +81,9 @@ it.skipIf(!binary).each([
       ? { type: 'response.incomplete', response: { ...response, status: 'incomplete',
           incomplete_details: { reason: 'max_output_tokens' } } }
       : { type: 'response.completed', output: [], response: { ...response, status: 'completed',
-          usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } } });
+          usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2,
+            ...(testCase === 'valid' && { input_tokens_details: { cached_tokens: 0 } }),
+          } } });
     res.writeHead(200, { 'content-type': 'text/event-stream' })
       .end(events.map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(''));
   });
@@ -150,8 +153,13 @@ it.skipIf(!binary).each([
           }
           return events;
         })();
+        const diagnostic = testCase === 'valid' ? beginAgentBotCacheDiagnostic(handle.id) : undefined;
         await handle.send({ type: 'user', content: 'Synthetic text replay' }, { throwOnStartFailure: true });
         const events = await collect;
+        if (diagnostic) {
+          expect(diagnostic.sample()).toMatchObject({ observation: 'reported', transport: 'http', inputTokens: 1, cachedTokens: 0 });
+          diagnostic.close();
+        }
         const terminal = events.at(-1);
         const text = events.filter(event => event.type === 'text');
         if (failures) {

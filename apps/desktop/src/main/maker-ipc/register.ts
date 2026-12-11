@@ -143,6 +143,7 @@ import {
   listAgentBotUnobservedPublications, readAgentBotSelectedMessages, reserveAgentBotAutomaticTurns, updateAgentBotInput,
 } from './agentBotLedger.js';
 import { readAgentBotDiscussionPost, runAgentBotDiscussion } from './agentBotCollaboration.js';
+import { clearAgentBotCacheDiagnostics } from '../maker-host/agent-bot-cache-diagnostics.js';
 import { createAgentBotRoutingRuntimePool } from './agentBotRoutingRuntime.js';
 import { routeAgentBotInput } from './agentBotRoutingHistory.js';
 import { createNativeActivityTurnWaiters, isReadOnlyAgentBotStatusQuestion, NativeActivityIdleTimeout, publishRetriedNativeActivityReply } from './agentBotNativeTurn.js';
@@ -17735,6 +17736,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     parallelBuddy.abortAll();
     agentBotDuplex.abortAll();
     routingRuntimePool.reset();
+    clearAgentBotCacheDiagnostics();
     closeoutCallers.clear();
     runningCloseouts.clear();
   });
@@ -18631,10 +18633,20 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           compactionObservable: true,
           takeCompaction: key => routingRuntimePool.takeCompaction(key),
           prewarm: durable => routingRuntimePool.prewarm(durable.key, host => openRoutingModel(durable, host)),
-          sample: sample => log.debug('Agent Bot discriminator sample', {
-            model: nativeRoute.model, source: input.receipt ? 'activity_receipt' : input.systemEvent || quotedContext?.pinnedActivityId ? 'system' : 'user',
-            ...sample,
-          }),
+          observeCodexCache: nativeRoute.agentKind === 'codex',
+          sample: sample => {
+            const details = {
+              model: nativeRoute.model, source: input.receipt ? 'activity_receipt' : input.systemEvent || quotedContext?.pinnedActivityId ? 'system' : 'user',
+              ...sample,
+            };
+            const cache = sample.upstreamCache;
+            const cachedTokens = cache?.observation === 'reported' ? cache.cachedTokens : sample.cached;
+            if (sample.resumed && cache && cachedTokens === 0) {
+              log.info('Agent Bot discriminator sample', details);
+            } else {
+              log.debug('Agent Bot discriminator sample', details);
+            }
+          },
           signal, assertCurrent: assertRouting,
           open: (durable, host) => routingRuntimePool.open(durable.key, durable.resume, host, ownerHost => openRoutingModel(durable, ownerHost)),
         });

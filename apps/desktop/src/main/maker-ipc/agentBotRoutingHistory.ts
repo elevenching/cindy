@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
+import { readLocalAgentResumeId } from '../local-agent/groupRoute.js';
 import type { HostToolRun, LocalAgentRuntime } from '../local-agent/server.js';
+import { beginAgentBotCacheDiagnostic } from '../maker-host/agent-bot-cache-diagnostics.js';
 import { writeAtomicJsonFile } from '../remote-agent/host/atomicJsonFile.js';
 import { capExtremeRoutingText } from './agentBotActivityPolicy.js';
 import { readAgentBotRoute, runAgentBotModel, type ActivitySummary, type AgentBotRoutingInput, type AgentBotRoutingMessage, type AgentBotRoutingTurn, type Route } from './agentBotDuplex.js';
@@ -29,6 +31,7 @@ const routingContract = [
 ].join('\n');
 
 const routingInstructionHash = digest([agentBotRoutingInstruction, routingContract]);
+type CacheDiagnostic = ReturnType<typeof beginAgentBotCacheDiagnostic>;
 
 type Checkpoint = {
   version: 1;
@@ -140,7 +143,17 @@ export async function routeAgentBotInput(options: {
   compactionObservable?: boolean;
   takeCompaction?(key: string): boolean;
   prewarm?(durable: { key: string; instructions: string }): void;
-  sample?(timing: { modelMs: number; input?: number; cached?: number; payloadChars: number; resumed: boolean }): void;
+  observeCodexCache?: boolean;
+  sample?(timing: {
+    modelMs: number;
+    input?: number;
+    cached?: number;
+    payloadChars: number;
+    resumed: boolean;
+    reanchoring: boolean;
+    compacted: boolean;
+    upstreamCache?: ReturnType<CacheDiagnostic['sample']>;
+  }): void;
   signal: AbortSignal;
   assertCurrent(): Promise<void>;
   open(durable: { key: string; resume?: string; instructions?: string }, host: HostToolRun): Promise<LocalAgentRuntime>;
@@ -404,6 +417,7 @@ export async function routeAgentBotInput(options: {
     });
     lastPayloadChars = payload.length;
     const resumed = Boolean(resume);
+    let cacheDiagnostic: CacheDiagnostic | undefined;
     return runAgentBotModel(
       host => options.open({ key: nativeKey, resume, instructions: agentBotRoutingInstruction }, host),
       payload,
@@ -416,16 +430,23 @@ export async function routeAgentBotInput(options: {
           resume = runtime.id || resume;
           await store({ pending: options.input.clientId, ...(state.reanchorNextTurn ? { reanchorNextTurn: true } : {}) });
           sendCheckpointed = true;
+          if (options.observeCodexCache) {
+            const { native } = readLocalAgentResumeId(resume);
+            if (native) cacheDiagnostic = beginAgentBotCacheDiagnostic(native);
+          }
         },
         async complete(runtime, meta) {
           resume = runtime.id || resume;
           if (!resume) throw new Error('The Agent Bot discriminator has no durable native identity.');
           nextReanchor = meta.compacted;
           lastUsage = meta.usage;
-          options.sample?.({ modelMs: meta.modelMs, ...meta.usage, payloadChars: payload.length, resumed });
+          options.sample?.({
+            modelMs: meta.modelMs, ...meta.usage, payloadChars: payload.length, resumed,
+            reanchoring, compacted: meta.compacted, upstreamCache: cacheDiagnostic?.sample(),
+          });
         },
       },
-    );
+    ).finally(() => cacheDiagnostic?.close());
   };
   const runWithResumeFallback = async () => {
     try {

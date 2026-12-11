@@ -6,12 +6,14 @@ import { expect, it, vi } from 'vitest';
 import { routeAgentBotInput } from '../agentBotRoutingHistory.js';
 import { createNativeActivityTurnWaiters, isReadOnlyAgentBotStatusQuestion, publishRetriedNativeActivityReply } from '../agentBotNativeTurn.js';
 import type { HostToolRun } from '../../local-agent/server.js';
+import { observeAgentBotCacheRequest } from '../../maker-host/agent-bot-cache-diagnostics.js';
 
 it('resumes one discriminator and appends only a new input and changed activity data', async () => {
   const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-routing-'));
   const sends: string[] = [];
   const rules: Array<string | undefined> = [];
   const resumes: Array<string | undefined> = [];
+  const sample = vi.fn();
   const open = async ({ resume, instructions }: { resume?: string; instructions?: string }, host: HostToolRun) => {
     resumes.push(resume);
     rules.push(instructions);
@@ -19,18 +21,26 @@ it('resumes one discriminator and appends only a new input and changed activity 
       id: 'native-discriminator', resumed: Boolean(resume), close: async () => {},
       async call(_method: string, input: Record<string, unknown>) {
         sends.push((input.parts as { text: string }[])[0]!.text);
+        observeAgentBotCacheRequest('native-discriminator', 'http', 'http://localhost/v1', Buffer.from('{"input":[]}'))?.receive({
+          type: 'response.completed', response: { usage: { input_tokens: 2400, input_tokens_details: { cached_tokens: 0 } } },
+        });
         host.emit({ type: 'text', data: '{"kind":"question","goal":"Independent request"}' });
         host.emit({ type: 'turn_end', data: { status: 'completed' } });
       },
     };
   };
   try {
-    const first = { directory, open, scope: ['lead', 'bot'], signal: new AbortController().signal,
+    const first = { directory, open, observeCodexCache: true, sample, scope: ['lead', 'bot'], signal: new AbortController().signal,
       assertCurrent: async () => {}, compactionObservable: true, activities: [{ id: 'existing', kind: 'question' as const, goal: 'Previously tracked', pendingInputs: [] }] };
     await routeAgentBotInput({ ...first, input: { clientId: 'A', text: 'first input' } });
     await routeAgentBotInput({ ...first, input: { clientId: 'B', text: 'new input' } });
     await routeAgentBotInput({ ...first, input: { clientId: 'B', text: 'new input' } });
     expect(resumes).toEqual([undefined, 'native-discriminator']);
+    expect(sample).toHaveBeenCalledTimes(2);
+    expect(sample).toHaveBeenLastCalledWith(expect.objectContaining({ resumed: true, upstreamCache: expect.objectContaining({
+      observation: 'reported', prefix: 'preserved', cachedTokens: 0,
+    }) }));
+    expect(observeAgentBotCacheRequest('native-discriminator', 'http', 'http://localhost/v1', Buffer.from('{}'))).toBeUndefined();
     expect(rules[0]).toContain('Return exactly one JSON object');
     expect(rules[1]).toBe(rules[0]);
     expect(JSON.parse(sends[0]!).ownerMessage.text).toBe('first input');

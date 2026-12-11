@@ -1,3 +1,4 @@
+import { clearAgentBotCacheDiagnostics, observeAgentBotCacheRequest } from './agent-bot-cache-diagnostics.js';
 import { createCodexWebSocketRetryGuard } from './codex-websocket-retry-guard.js';
 import { createInlineImagePreprocessor } from './inlineImagePreprocessor.js';
 import { withCopilotForwardHeaders } from './copilot-account-url.js';
@@ -4217,6 +4218,7 @@ async function createCodexProxyHandle(
   ) => {
     const wsThreadId = selectedThreadIdFromHeaders(ctx.headers);
     const observation = websocketRetry.observeConnection(wsThreadId);
+    let cacheAttempt: ReturnType<typeof observeAgentBotCacheRequest>;
     const pendingGuestUsageRecorders: Array<{ responseId?: string; record: (value: unknown) => void }> = [];
     return codexTextOnlyWebSocketTransforms(
       () => isCodexTextOnly(wsThreadId),
@@ -4359,8 +4361,12 @@ async function createCodexProxyHandle(
           }
         }
         if (!signal.aborted && isPlainObject(body)) {
-          if (body.type === 'response.create' && body.generate !== false) {
-            observation.sent(message.length, fitted, preparationStartedAt, fullReplay);
+          if (body.type === 'response.create') {
+            cacheAttempt = undefined;
+            if (body.generate !== false) {
+              observation.sent(message.length, fitted, preparationStartedAt, fullReplay);
+              try { cacheAttempt = observeAgentBotCacheRequest(wsThreadId, 'websocket', CODEX_OAUTH_UPSTREAM, fitted); } catch { }
+            }
           } else if (body.type === 'response.cancel' || body.type === 'response.interrupt') {
             observation.cancelled();
           }
@@ -4368,6 +4374,7 @@ async function createCodexProxyHandle(
         return fitted;
       },
       (message) => {
+        try { cacheAttempt?.receiveFrame(message); } catch { }
         observeInboundWebSocketCapacity(wsThreadId, message);
         observeInboundWebSocketUsage(ctx.headers, wsThreadId, message);
         observation.received(message);
@@ -4587,6 +4594,14 @@ async function createCodexProxyHandle(
       () => buildCodexGatewayBaseUrl(),
     ),
     responseObserver: composeResponseObservers(
+      ctx => {
+        if (ctx.status < 200 || ctx.status >= 300 || ctx.method !== 'POST'
+          || !ctx.url.split('?', 1)[0]?.replace(/\/+$/, '').endsWith('/responses')) return null;
+        const attempt = observeAgentBotCacheRequest(selectedThreadIdFromObserver(ctx), 'http', ctx.upstreamBase, ctx.requestBody);
+        return attempt && createUsagePricingObserver(
+          ctx.responseHeaders['content-type'] ?? '', attempt.receive, ctx.responseHeaders['content-encoding'] ?? '',
+        );
+      },
       ctx => {
         const downshift = downshiftByRequestHeaders.get(ctx.requestHeaders);
         if (downshift) downshift.transport = isDownshiftDenialStatus(ctx.status) ? 'http' : undefined;
@@ -5078,6 +5093,7 @@ function clearSessionThreads(sessionId: string): string[] {
   return _handle !== null;
 } async function disposeCodexProxy(): Promise<void> {
   _disposeGeneration += 1;
+  clearAgentBotCacheDiagnostics();
   dumpSeq = 0;
   for (const threadId of threadToSession.keys()) {
     registry.delete(threadId);
