@@ -13443,6 +13443,11 @@
       "dispatchFailed": "任務未能啟動",
       "checkpointInterrupted": "核驗既中輟。請啟原務，令伙伴續核。",
       "checkpointRecipientChanged": "原對話已更。請啟原任務，囑夥伴接手查核。",
+      "executionOutcome": {
+        "failed": "執行未成",
+        "cancelled": "執行已撤",
+        "interrupted": "執行已斷"
+      },
       "missingReceipt": "事已畢，成果待核",
       "missingReceiptAction": "**{{title}}** 已畢，成果待核。可開啟任務查證，或請夥伴續報。[開啟任務]({{taskLink}})",
       "decisionMessage": "**{{title}}**需要你處理。[開啟任務]({{taskLink}})",

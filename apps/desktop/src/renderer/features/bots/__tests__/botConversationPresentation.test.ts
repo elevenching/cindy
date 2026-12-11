@@ -395,6 +395,19 @@ describe('teammate final-result presentation', () => {
     expect(proseIds(items)).toEqual([id]);
   });
 
+  it('keeps the question and other activity notices visible when the matching formal result supersedes a notice', () => {
+    const attention = { surface: 'agent-duplex', rootId: 'root', messageKind: 'attention', state: 'completed' } as const;
+    const rows = [
+      message('buddy-activity:decision:question', 'assistant', 'Decide whether to proceed', { turnCompleted: true }),
+      message('buddy-parallel-progress:activity:3', 'assistant', 'Waiting for verification', { turnCompleted: true, buddyParallel: attention }),
+      message('buddy-parallel-progress:other:3', 'assistant', 'Execution failed', { turnCompleted: true, buddyParallel: attention }),
+      message('buddy-activity:result:activity', 'assistant', 'Verified result', { turnCompleted: true }),
+      message('buddy-parallel-progress:activity:12', 'assistant', 'A later execution failed', { turnCompleted: true, buddyParallel: attention }),
+    ];
+    const displayed = botProcessItems(groupWorkRuns(rows, false), false);
+    expect(proseIds(displayed)).toEqual(rows.filter((_, index) => index !== 1).map(item => item.message.clientId));
+  });
+
   it('separates adjacent checkpoint diagnostics and keeps the fallback handoff receipt with its own activity', () => {
     const segment = tool('first-read');
     const source = (activity: string) => ({

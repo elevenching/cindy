@@ -12,12 +12,14 @@ type Input = { targetSessionId: string; message: string; persistedContent: strin
   meta: NonNullable<Awaited<ReturnType<Maker['getSessionMeta']>>>; inheritTargetPlanMode: true;
   files?: AgentInputQueuedMessage['files'] };
 
-export function createAsyncQuestionInputDispatcher({ maker, inputCoordinator, buildSessionControlInputItem, stampOrigin, noteAsyncQuestionReplyClientId }: {
+export function createAsyncQuestionInputDispatcher({ maker, inputCoordinator, buildSessionControlInputItem, stampOrigin, noteAsyncQuestionReplyClientId, enqueueActivityAnswer }: {
   maker: Pick<Maker, 'getSession' | 'getSessionMeta'>;
   inputCoordinator: Pick<AgentInputCoordinator, 'getProjection' | 'getGeneration' | 'getInputAbortSignal' | 'ensureQueueRestored' |
     'isExecutionPaused' | 'steerControlInput' | 'enqueue' | 'isPausedForUncertainDelivery' | 'resume'>;
   buildSessionControlInputItem(input: Input): Promise<AgentInputQueuedMessage>;
   stampOrigin(item: AgentInputQueuedMessage, sharedTask: SharedTask): AgentInputQueuedMessage;
+  enqueueActivityAnswer?(sessionId: string, requestId: string, clientId: string,
+    enqueue: (assignmentId: string) => void, assertCurrent: () => void): Promise<boolean>;
   noteAsyncQuestionReplyClientId(requestId: string, clientId: string): void;
 }) {
   return async (session: Session, text: string, signal: AbortSignal, requestId: string, displayText: string, origin: SendOrigin | null, attachments?: AskUserQuestionImageAttachment[]) => {
@@ -55,7 +57,15 @@ export function createAsyncQuestionInputDispatcher({ maker, inputCoordinator, bu
     assertCurrent();
     const channelAnswer = !sharedTask && hasChannelQuestionRoute(origin);
     if (channelAnswer) stampTelegramQuestionAnswer(item, origin);
-    if (!pausedBeforeAnswer && (!channelAnswer || session.getCurrentTurnOrigin() === questionSourceTurn(origin))) {
+    const activityEnqueued = !sharedTask && !channelAnswer && await enqueueActivityAnswer?.(
+      session.id, requestId, item.clientId,
+      assignmentId => {
+        assertCurrent();
+        inputCoordinator.enqueue(session.id, { ...item, retrySourceClientId: assignmentId });
+        noteAsyncQuestionReplyClientId(requestId, item.clientId);
+      }, assertCurrent,
+    );
+    if (!activityEnqueued && !pausedBeforeAnswer && (!channelAnswer || session.getCurrentTurnOrigin() === questionSourceTurn(origin))) {
       const outcome = await inputCoordinator.steerControlInput(session.id, { item }, {
         session, turnGeneration: session.getTurnGeneration(), beforeMutation: async () => assertCurrent(),
       });
@@ -65,9 +75,11 @@ export function createAsyncQuestionInputDispatcher({ maker, inputCoordinator, bu
       }
       if (outcome === 'rejected') throw new Error('Question answer was not accepted');
     }
-    assertCurrent();
-    inputCoordinator.enqueue(session.id, item);
-    noteAsyncQuestionReplyClientId(requestId, item.clientId);
+    if (!activityEnqueued) {
+      assertCurrent();
+      inputCoordinator.enqueue(session.id, item);
+      noteAsyncQuestionReplyClientId(requestId, item.clientId);
+    }
     if (pausedBeforeAnswer && inputCoordinator.getProjection(session.id).queuePaused &&
       !inputCoordinator.isPausedForUncertainDelivery(session.id)) inputCoordinator.resume(session.id);
   };

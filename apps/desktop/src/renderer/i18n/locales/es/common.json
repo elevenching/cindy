@@ -13626,6 +13626,11 @@
       "dispatchFailed": "No se pudo iniciar la tarea",
       "checkpointInterrupted": "La revisión se interrumpió. Abre la tarea original para verificar el resultado con tu amigo.",
       "checkpointRecipientChanged": "El chat de destino cambió. Abre la tarea original y pide a tu amigo que se encargue de la revisión.",
+      "executionOutcome": {
+        "failed": "La ejecución falló",
+        "cancelled": "La ejecución se canceló",
+        "interrupted": "La ejecución se interrumpió"
+      },
       "missingReceipt": "La tarea terminó y está pendiente de verificación",
       "missingReceiptAction": "**{{title}}** terminó y está pendiente de verificación. Abre la tarea para revisar las pruebas o pide a tu amigo que haga el seguimiento. [Abrir tarea]({{taskLink}})",
       "decisionMessage": "**{{title}}** necesita tu intervención. [Abrir tarea]({{taskLink}})",

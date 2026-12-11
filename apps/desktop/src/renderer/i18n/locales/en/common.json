@@ -13509,6 +13509,11 @@
       "dispatchFailed": "Couldn’t start the task",
       "checkpointInterrupted": "Review was interrupted. Open the original task to verify the result with your buddy.",
       "checkpointRecipientChanged": "The intended chat changed. Open the original task and ask your buddy to take over the review.",
+      "executionOutcome": {
+        "failed": "Execution failed",
+        "cancelled": "Execution was cancelled",
+        "interrupted": "Execution was interrupted"
+      },
       "missingReceipt": "Task ended and still needs verification",
       "missingReceiptAction": "**{{title}}** ended and still needs verification. Open the task to review its evidence or ask your buddy to follow up. [Open task]({{taskLink}})",
       "decisionMessage": "**{{title}}** needs your input. [Open task]({{taskLink}})",

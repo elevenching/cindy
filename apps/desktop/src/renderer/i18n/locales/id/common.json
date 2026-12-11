@@ -13524,6 +13524,11 @@
       "dispatchFailed": "Tidak dapat memulai tugas",
       "checkpointInterrupted": "Peninjauan terganggu. Buka tugas asli untuk memverifikasi hasil bersama rekan Anda.",
       "checkpointRecipientChanged": "Obrolan tujuan berubah. Buka tugas asli dan minta rekan Anda mengambil alih peninjauan.",
+      "executionOutcome": {
+        "failed": "Eksekusi gagal",
+        "cancelled": "Eksekusi dibatalkan",
+        "interrupted": "Eksekusi terhenti"
+      },
       "missingReceipt": "Tugas berakhir dan masih perlu verifikasi",
       "missingReceiptAction": "**{{title}}** berakhir dan masih perlu verifikasi. Buka tugas untuk meninjau buktinya atau minta rekan Anda menindaklanjuti. [Buka tugas]({{taskLink}})",
       "decisionMessage": "**{{title}}** memerlukan masukan Anda. [Buka tugas]({{taskLink}})",

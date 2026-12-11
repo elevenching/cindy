@@ -15,7 +15,7 @@ import {
   isAnsweredAsyncQuestionClientId,
 } from '@cindy/maker-shared/interaction';
 
-function harness() {
+function harness(enqueueActivityAnswer?: Parameters<typeof createAsyncQuestionInputDispatcher>[0]['enqueueActivityAnswer']) {
   let paused = false;
   const generation = 1;
   let held = false;
@@ -37,7 +37,7 @@ function harness() {
   const run = createAsyncQuestionInputDispatcher({
     maker: { getSessionMeta: async () => ({}), getSession: () => session } as never,
     inputCoordinator: coordinator as never, buildSessionControlInputItem: build as never,
-    stampOrigin: item => item, noteAsyncQuestionReplyClientId,
+    stampOrigin: item => item, noteAsyncQuestionReplyClientId, enqueueActivityAnswer,
   });
   return { coordinator, build, noteAsyncQuestionReplyClientId, run: (text = 'Answer', origin?: SendOrigin, attachments?: unknown[]) => run(session as never, text, new AbortController().signal, 'q1', '> Q?\n\nAnswer', origin ?? null, attachments as never),
     pause: () => { paused = true; }, stop: () => { inputBoundary.abort(); paused = true; }, hold: () => { held = true; }, uncertainPause: () => { paused = true; uncertain = true; } };
@@ -63,6 +63,25 @@ it('enqueues an idle answer with stable identity and the task execution settings
   expect(isAnsweredAsyncQuestionClientId(h.coordinator.enqueue.mock.calls[0][1].clientId)).toBe(true);
   expect(h.coordinator.enqueue.mock.calls[0][1].clientId).toBe(h.coordinator.enqueue.mock.calls[1][1].clientId);
   expect(h.coordinator.resume).not.toHaveBeenCalled();
+});
+
+it('queues a native decision on its exact activity assignment and keeps rejected submissions out of the queue', async () => {
+  const h = harness(async (sessionId, requestId, _clientId, enqueue) => {
+    expect({ sessionId, requestId }).toEqual({ sessionId: 'task', requestId: 'q1' });
+    enqueue('buddy-activity:dispatch:original');
+    return true;
+  });
+  await h.run('拒绝合入，保留候选');
+  expect(h.coordinator.steerControlInput).not.toHaveBeenCalled();
+  expect(h.coordinator.enqueue).toHaveBeenCalledExactlyOnceWith('task', expect.objectContaining({
+    message: '拒绝合入，保留候选', retrySourceClientId: 'buddy-activity:dispatch:original',
+  }));
+
+  const rejected = harness(async () => { throw new Error('The question’s activity assignment changed'); });
+  await expect(rejected.run()).rejects.toThrow('activity assignment changed');
+  expect(rejected.coordinator.enqueue).not.toHaveBeenCalled();
+  expect(rejected.coordinator.steerControlInput).not.toHaveBeenCalled();
+  expect(rejected.noteAsyncQuestionReplyClientId).not.toHaveBeenCalled();
 });
 
 it('resumes an answer explicitly submitted after Stop', async () => {

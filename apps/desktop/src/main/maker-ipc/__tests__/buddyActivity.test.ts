@@ -1033,6 +1033,89 @@ it('accepts a recovered result only for the interrupted assignment and settles i
     .toEqual([['buddy-activity:result:' + initial.id, { sessionId: 'lead', message: 'Existing result' }]]);
 });
 
+it('keeps the async question current until its exact answer continues and delivers the original activity', async () => {
+  const f = fixture();
+  let pending = true;
+  const ports = { ...f.ports, pending: () => pending };
+  const initial = mustRead(await f.service.run({ sessionId: 'lead', requestId: 'A', parallelReplyToClientId: 'A',
+    duplex: { rootId: 'A', inputIds: ['A'] } },
+  { action: 'dispatch', kind: 'project', key: 'decision', title: 'Goal', message: 'Do A' }, ports));
+  const { sessionId, id: activity_id } = initial;
+  const inputId = 'buddy-activity:dispatch:' + activity_id;
+  const terminal = { sessionId, inputId, senderSessionId: 'lead', outcome: 'completed' as const, blocked: () => false };
+  const read = { action: 'read', activity_id } as const;
+  const status = async () => mustRead(await f.service.run({ sessionId }, read, ports));
+  await noteBuddyActivityInteraction(ports, { sessionId, requestId: 'approval', questionMessageId: 'native-card', pending: () => pending });
+  await f.service.onTerminal(terminal, ports);
+  expect(await status()).toMatchObject({ phase: 'waiting', progress: null, revision: initial.revision });
+  expect([...f.chat.keys()]).toEqual([expect.stringMatching(/^buddy-activity:decision:/)]);
+  const enqueue = vi.fn();
+  const answer = { clientId: 'question-reply:answered:approval:digest', enqueue };
+  const decision = { sessionId, assignmentId: inputId, sourceInputId: inputId, current: () => pending, answer };
+  await expect(f.service.resolveDuplexDecision({ ...decision, current: () => false }, ports)).resolves.toBe('stale');
+  await expect(f.service.resolveDuplexDecision({ ...decision, assignmentId: 'other-assignment' }, ports)).resolves.toBe('stale');
+  expect(enqueue).not.toHaveBeenCalled();
+  await expect(f.service.resolveDuplexDecision(decision, ports)).resolves.toBe('handled');
+  await expect(f.service.resolveDuplexDecision(decision, ports)).resolves.toBe('handled');
+  expect(enqueue).toHaveBeenCalledExactlyOnceWith(inputId);
+  pending = false;
+  await f.service.onTerminal(terminal, ports);
+  const queued = await status();
+  expect(queued).toMatchObject({ phase: 'working', progress: 'bots.activity.phase.queued' });
+  await f.service.settleDuplexDecisionDispatch(sessionId, answer.clientId, 'started', ports);
+  expect(await status()).toMatchObject({ phase: 'working', progress: 'bots.activity.phase.working' });
+
+  const execution = { sessionId, inputId, activeInputId: answer.clientId };
+  const verifying = { action: 'report', activity_id, expected_revision: queued.revision,
+    phase: 'verifying', progress: 'Checking existing evidence' } as const;
+  await expect(f.service.run({ ...execution, activeInputId: 'question-reply:answered:old:digest' }, verifying, ports))
+    .resolves.toMatchObject({ ok: false, errorCode: 'CONFLICT' });
+  await expect(f.service.run({ sessionId, inputId }, verifying, ports)).resolves.toMatchObject({ ok: false, errorCode: 'CONFLICT' });
+  const checked = mustRead(await f.service.run(execution, verifying, ports));
+  const completed = { ...verifying, phase: 'completed', expected_revision: checked.revision,
+    progress: 'Verified', conclusion: 'Done', evidence: 'Passing check' } as const;
+  const report = mustRead(await f.service.run(execution, completed, ports));
+  await f.service.onTerminal({ ...terminal, outcome: 'failed' }, ports);
+  expect(f.input.has(BUDDY_ACTIVITY_CHECKPOINT_PREFIX + activity_id + ':' + report.revision)).toBe(false);
+  await f.service.onTerminal({ ...terminal, activeInputId: answer.clientId, senderSessionId: undefined }, ports);
+  await expect(reviewResult(f.service, f, 'A', activity_id, report.revision, 'Verified result', ports)).resolves.toMatchObject({ ok: true });
+  await expect(reviewResult(f.service, f, 'A', activity_id, report.revision, 'Verified result', ports)).resolves.toMatchObject({ ok: true });
+  expect(await status()).toMatchObject({ phase: 'completed', publicationReceipt: { state: 'delivered' } });
+  expect([...f.chat.keys()].filter(id => id.startsWith('buddy-activity:result:'))).toEqual(['buddy-activity:result:' + activity_id]);
+});
+
+it.each(['dismissed', 'cancelled', 'failed'] as const)('presents a %s async decision or execution with its actual outcome', async (state) => {
+  const f = fixture();
+  let pending = true;
+  const ports = { ...f.ports, pending: () => pending, getHeldTerminalReleaseGuard: async () => () => true };
+  const { sessionId, id: activity_id } = mustRead(await f.service.run({ sessionId: 'lead', requestId: 'A',
+    parallelReplyToClientId: 'A', duplex: { rootId: 'A', inputIds: ['A'] } },
+  { action: 'dispatch', kind: 'project', key: 'decision', title: 'Goal', message: 'Do A' }, ports));
+  const inputId = 'buddy-activity:dispatch:' + activity_id;
+  const terminal = { sessionId, inputId, senderSessionId: 'lead', blocked: () => false };
+  if (state === 'dismissed') {
+    await f.service.onTerminal({ ...terminal, outcome: 'completed' }, ports);
+    await f.service.resolveDuplexDecision({ sessionId, assignmentId: inputId, sourceInputId: inputId, current: () => true }, ports);
+    pending = false;
+    await f.service.releaseHeldTerminal(sessionId, ports);
+  } else {
+    const answer = { clientId: 'question-reply:answered:approval:digest', enqueue: vi.fn() };
+    await f.service.resolveDuplexDecision({ sessionId, assignmentId: inputId, sourceInputId: inputId, current: () => pending, answer }, ports);
+    pending = false;
+    if (state === 'cancelled') await f.service.settleDuplexDecisionDispatch(sessionId, answer.clientId, state, ports);
+    else await f.service.onTerminal({ ...terminal, outcome: state, activeInputId: answer.clientId }, ports);
+  }
+  const checkpoint = checkpointFor(f, activity_id);
+  const progress = 'bots.activity.executionOutcome.' + (state === 'dismissed' ? 'cancelled' : state);
+  await expect(reviewResult(f.service, f, 'A', activity_id, checkpoint.coordination.runSequence, 'False success', ports))
+    .resolves.toMatchObject({ ok: false });
+  await f.service.onTerminal({ sessionId: checkpoint.sessionId, inputId: checkpoint.clientId, coordination: checkpoint.coordination,
+    outcome: 'completed', blocked: () => false }, ports);
+  const read = { action: 'read', activity_id } as const;
+  expect(mustRead(await f.service.run({ sessionId }, read, ports))).toMatchObject({ phase: 'failed', progress });
+  expect([...f.chat.values()]).toEqual([{ sessionId: 'lead', message: expect.stringContaining(progress) }]);
+});
+
 it('keeps a missing receipt in its own activity and stops automatic continuation at the native decision', async () => {
   const f = fixture();
   let pending = false;

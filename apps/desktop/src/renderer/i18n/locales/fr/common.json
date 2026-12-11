@@ -13626,6 +13626,11 @@
       "dispatchFailed": "Impossible de démarrer la tâche",
       "checkpointInterrupted": "La vérification a été interrompue. Ouvre la tâche d’origine pour vérifier le résultat avec ton compagnon.",
       "checkpointRecipientChanged": "La conversation de destination a changé. Ouvrez la tâche d’origine et demandez à votre partenaire de reprendre la vérification.",
+      "executionOutcome": {
+        "failed": "L’exécution a échoué",
+        "cancelled": "L’exécution a été annulée",
+        "interrupted": "L’exécution a été interrompue"
+      },
       "missingReceipt": "La tâche est terminée et reste à vérifier",
       "missingReceiptAction": "**{{title}}** est terminée et reste à vérifier. Ouvrez la tâche pour examiner les preuves ou demandez à votre partenaire de faire le suivi. [Ouvrir la tâche]({{taskLink}})",
       "decisionMessage": "**{{title}}** nécessite votre intervention. [Ouvrir la tâche]({{taskLink}})",

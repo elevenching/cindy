@@ -13626,6 +13626,11 @@
       "dispatchFailed": "Não foi possível iniciar a tarefa",
       "checkpointInterrupted": "A revisão foi interrompida. Abra a tarefa original para verificar o resultado com seu companheiro.",
       "checkpointRecipientChanged": "A conversa de destino mudou. Abra a tarefa original e peça ao seu parceiro para assumir a revisão.",
+      "executionOutcome": {
+        "failed": "Falha na execução",
+        "cancelled": "Execução cancelada",
+        "interrupted": "Execução interrompida"
+      },
       "missingReceipt": "A tarefa terminou e ainda precisa de verificação",
       "missingReceiptAction": "**{{title}}** terminou e ainda precisa de verificação. Abra a tarefa para revisar as evidências ou peça ao seu parceiro para acompanhar. [Abrir tarefa]({{taskLink}})",
       "decisionMessage": "**{{title}}** precisa da sua atenção. [Abrir tarefa]({{taskLink}})",

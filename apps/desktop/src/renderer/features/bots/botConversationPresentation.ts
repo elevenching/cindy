@@ -252,23 +252,34 @@ export function botProcessItems(
   showBuddyDispatch = false,
 ): RenderItem[] {
   const projected = simplifyBotRenderItems(items, isStreaming, undefined, tailReplyIds, true).flatMap(splitCheckpointWork);
-  const publishedActivities = new Set(projected.flatMap(item =>
-    isProse(item) && !item.message.isStreaming && item.message.content.trim()
-      && item.message.clientId.startsWith(BUDDY_ACTIVITY_RESULT_PREFIX)
-      ? [item.message.clientId.slice(BUDDY_ACTIVITY_RESULT_PREFIX.length).split(':')[0]] : []));
-  const addressed = new Set<RenderItem>();
-  let sealed = false;
+  const publishedActivities = new Set<string>();
+  const supersededNotices = new Set<RenderItem>();
   for (let i = projected.length - 1; i >= 0; i--) {
     const item = projected[i]!;
+    if (!isProse(item) || item.message.isStreaming || !item.message.content.trim()) continue;
+    const { clientId, buddyParallel } = item.message;
+    if (clientId.startsWith(BUDDY_ACTIVITY_RESULT_PREFIX)) {
+      publishedActivities.add(clientId.slice(BUDDY_ACTIVITY_RESULT_PREFIX.length).split(':')[0]!);
+    } else if (buddyParallel?.surface === 'agent-duplex' && buddyParallel.messageKind === 'attention'
+      && clientId.startsWith('buddy-parallel-progress:')
+      && publishedActivities.has(clientId.slice('buddy-parallel-progress:'.length).split(':')[0]!)) {
+      supersededNotices.add(item);
+    }
+  }
+  const currentItems = projected.filter(item => !supersededNotices.has(item));
+  const addressed = new Set<RenderItem>();
+  let sealed = false;
+  for (let i = currentItems.length - 1; i >= 0; i--) {
+    const item = currentItems[i]!;
     if (!isProse(item) || item.message.assistantPhase === 'commentary') { sealed = false; continue; }
     sealed ||= isCompletedAssistantMessage(item.message) || item.message.assistantPhase === 'final_answer';
     if (sealed) addressed.add(item);
   }
-  const lastUser = projected.findLastIndex(item => item.type === 'message' && item.message.role === 'user'
+  const lastUser = currentItems.findLastIndex(item => item.type === 'message' && item.message.role === 'user'
     && (isHiddenTurnBoundary(item) || (!item.message.isSyntheticTrigger && !item.message.systemCardType)));
-  const lastCompleted = projected.findLastIndex(item => isProse(item) && isCompletedAssistantMessage(item.message));
-  const liveItems = new Set(isStreaming ? projected.slice(Math.max(lastUser, lastCompleted) + 1) : []);
-  return groupTeammateProcess(projected, {
+  const lastCompleted = currentItems.findLastIndex(item => isProse(item) && isCompletedAssistantMessage(item.message));
+  const liveItems = new Set(isStreaming ? currentItems.slice(Math.max(lastUser, lastCompleted) + 1) : []);
+  return groupTeammateProcess(currentItems, {
     partition: checkpointWorkSource,
     children: item => item.type === 'work_group' ? item.children : undefined,
     isProgress: item => !addressed.has(item) && isProse(item) && !isCompletedAssistantMessage(item.message)

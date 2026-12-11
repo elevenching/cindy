@@ -4508,7 +4508,8 @@ export const useBuddyActivityTool: BuddyActivityCallback = (context, command) =>
   : Promise.resolve({ ok: false, errorCode: 'HOST_NOT_READY', message: 'Buddy activities are not ready.' });
 
 function buddyActivityPending(sessionId: string): boolean {
-  return [...pendingInteractionResolvers.values()].some(entry => entry.sessionId === sessionId && !entry.migrated);
+  return [...pendingInteractionResolvers.values(), ...settlingBuddyDecisionDismissals]
+    .some(entry => entry.sessionId === sessionId && !entry.migrated);
 }
 
 let acceptAgentBotReceipt: ((sessionId: string, publicationId: string, sourceRootId: string, depth: number,
@@ -4682,6 +4683,7 @@ interface PendingInteractionEntry extends PendingInteractionTimeoutEntry {
   request: InteractionRequest;
   persistId?: string;
   asyncReplyClientId?: string;
+  activityDecisionSource?: { assignmentId: string; sourceInputId: string };
   deferredDecision?: InteractionDecision;
 }
 
@@ -4988,14 +4990,31 @@ function publishWorkerQuestionState(entry: PendingInteractionEntry): void {
   broadcastSessionPatched(entry.sessionId, { orcaHasPendingQuestion: hasPendingWorkerQuestion(entry.sessionId) });
 }
 
+const settlingBuddyDecisionDismissals = new Set<PendingInteractionEntry>();
+let dismissBuddyActivityDecision: ((sessionId: string, source: NonNullable<PendingInteractionEntry['activityDecisionSource']>,
+  current: () => boolean) => Promise<unknown>) | undefined;
+
 function clearPendingInteraction(requestId: string): PendingInteractionEntry | null {
   const entry = pendingInteractionResolvers.get(requestId);
   if (!entry) return null;
   pendingInteractionResolvers.delete(requestId);
   if (!entry.migrated) {
     publishWorkerQuestionState(entry);
-    buddyActivityInteractionChanged(entry);
-    releaseHeldBuddyReceipt?.(entry.sessionId);
+    const refresh = () => {
+      buddyActivityInteractionChanged(entry);
+      releaseHeldBuddyReceipt?.(entry.sessionId);
+    };
+    if (entry.activityDecisionSource && !entry.asyncReplyClientId && dismissBuddyActivityDecision) {
+      settlingBuddyDecisionDismissals.add(entry);
+      const settled = () => {
+        settlingBuddyDecisionDismissals.delete(entry);
+        refresh();
+      };
+      void dismissBuddyActivityDecision(entry.sessionId, entry.activityDecisionSource,
+        () => !pendingInteractionResolvers.has(requestId)).then(settled, settled);
+    } else {
+      refresh();
+    }
   }
   if (entry.timeoutId) clearTimeout(entry.timeoutId);
   return entry;
@@ -7061,6 +7080,15 @@ export function installDesktopInteractionListener(session: {
         request: boundaryRequest,
         persistId: interactionPersistId ?? undefined,
       };
+      if (req.kind === 'ask_user_question' && req.delivery === 'async' && !sharedPermission
+        && !('remoteHostId' in session && session.remoteHostId)
+        && !('agentDeviceId' in session && session.agentDeviceId) && !isSessionSharedTaskActive(session.id)) {
+        const active = agentInputCoordinatorHolder?.getAcceptedInputProvenance(session.id);
+        const assignmentId = active?.retrySourceClientId ?? active?.clientId;
+        if (active && assignmentId && isBuddyActivityDuplexAssignmentInput(assignmentId)) {
+          entry.activityDecisionSource = { assignmentId, sourceInputId: active.clientId };
+        }
+      }
       pendingInteractionResolvers.set(req.requestId, entry);
       wakePresetSilentTurnForInteraction(session.id);
       publishWorkerQuestionState(entry);
@@ -15734,15 +15762,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   };
 
   const reconcileDuplexProjectTargets = async (owner: BuddyOwner, parent: string, rootId: string,
-    inputIds: readonly string[],
+    inputIds: readonly string[], resume = false,
   ) => {
     const projects = await buddyActivities.listDuplexProjects(parent, buddyReceiptPorts(owner), { rootId });
     const scope = captureDataOwnerBroadcastScope();
     for (const inputId of inputIds) {
       const related = projects.filter(project => project.inputIds.includes(inputId));
-      if (!related.length || related.some(project => !project.conclusion && project.view.phase !== 'failed')) continue;
-      const state = related.some(project => project.view.phase === 'failed') ? 'failed' : 'completed';
-      if (await updateAgentBotInput(owner, parent, inputId, meta => patchAgentBotTarget(meta, rootId, { state }))) {
+      const active = related.some(project => !project.conclusion && project.view.phase !== 'failed');
+      if (!related.length || active !== resume) continue;
+      const state = resume ? 'running' : related.some(project => project.view.phase === 'failed') ? 'failed' : 'completed';
+      if (await updateAgentBotInput(owner, parent, inputId, meta => patchAgentBotTarget(meta, rootId, { state }, resume ? 'failed' : undefined))) {
         await broadcastMessageAgentMetaUpdate(parent, inputId, scope);
       }
     }
@@ -15797,6 +15826,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       await reconcileDuplexProjectTargets(owner, parent, rootId, inputIds).catch(() => log.warn('Agent Bot project target settlement deferred'));
       scheduleAgentBotEvent(owner, { origin: 'activity_post', parent, rootId });
     },
+    resumeDuplexTargets: (parent: string, rootId: string, inputIds: readonly string[]) =>
+      reconcileDuplexProjectTargets(owner, parent, rootId, inputIds, true)
+        .catch(() => log.warn('Resumed Agent Bot project target settlement deferred')),
     restoreDuplexGoals: async (parent: string, source: string) => {
       const profile = await readLocalBuddy(owner, parent).catch(() => undefined);
       if (!profile?.duplex) return;
@@ -15946,6 +15978,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return result;
     },
   });
+  dismissBuddyActivityDecision = async (sessionId, source, current) => {
+    if (!getCurrentDbClientSnapshot() || isAppSessionBoundaryPending() || isSessionSharedTaskActive(sessionId)) return;
+    await buddyActivities.resolveDuplexDecision({ sessionId, ...source, current }, buddyReceiptPorts(buddyActivityOwner()));
+  };
+  const settleBuddyDecisionDispatch = (sessionId: string, item: AgentInputQueuedMessage, state: 'started' | 'cancelled' | 'failed') => {
+    if (!isBuddyActivityDuplexAssignmentInput(item.retrySourceClientId)
+      || !getCurrentDbClientSnapshot() || isAppSessionBoundaryPending() || isSessionSharedTaskActive(sessionId)) return;
+    void buddyActivities.settleDuplexDecisionDispatch(sessionId, item.clientId, state, buddyReceiptPorts(buddyActivityOwner()))
+      .catch(() => log.warn('Buddy activity decision dispatch could not be reconciled'));
+  };
   buddyReceiptTerminal = (session, receipt, outcome, outputId, persisted) => {
     if (session.agentDeviceId || session.remoteHostId || isSessionSharedTaskActive(session.id)
       || !getCurrentDbClientSnapshot() || isAppSessionBoundaryPending()) return;
@@ -27854,6 +27896,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       settleQueuedAttachmentPersistenceFailure(sessionId, item.clientId, opts.retainForRetry);
     },
     onDispatchedUserTurn: async (sessionId, item, preVendorDispatchAt): Promise<void> => {
+      settleBuddyDecisionDispatch(sessionId, item, 'started');
       if (!item.autoResume && !item.silent && item.origin?.kind !== 'scheduler') {
         void touchSessionActivityInDb(sessionId, preVendorDispatchAt);
       }
@@ -28003,6 +28046,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     describeQueueBehindDispatch: (_sessionId, item, pendingQueue) =>
       buildOrcaQueueDispatchNote(item, pendingQueue),
     onDiscardedQueuedMessage: (sessionId, item, opts) => {
+      if (!opts?.mergedInto) settleBuddyDecisionDispatch(sessionId, item, opts?.admissionFailed ? 'failed' : 'cancelled');
       void settleTaskActionInput(item).catch(() => undefined);
       notePluginTaskLifecycle(service => service.discard(sessionId, item, 'cancelled'));
       const expiry = opts?.expired && item.origin?.kind === 'session' && item.expiresAtMs !== undefined
@@ -28100,6 +28144,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       gitSnapshotCoordinator?.onTurnAbort(sessionId);
     },
     onUndispatchedUserTurn: (sessionId, item, disposition) => {
+      settleBuddyDecisionDispatch(sessionId, item, disposition);
       welcomeDispatchReceipts.settle(sessionId, item.clientId, false);
       publishUiTurnUndispatched(sessionId, item.clientId);
       clearPendingTurnChangeSets(sessionId);
@@ -28167,6 +28212,21 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   setRemoteInputPeerReadyListener(deviceId => inputCoordinator.onRemoteAccountDeviceReady(deviceId));
   asyncQuestionInputDispatcher = createAsyncQuestionInputDispatcher({
     maker, inputCoordinator, buildSessionControlInputItem, noteAsyncQuestionReplyClientId,
+    async enqueueActivityAnswer(sessionId, requestId, clientId, enqueue, assertCurrent) {
+      const entry = pendingInteractionResolvers.get(requestId);
+      if (entry?.sessionId !== sessionId || !entry.activityDecisionSource) return false;
+      const owner = buddyActivityOwner();
+      const result = await buddyActivities.resolveDuplexDecision({
+        sessionId, ...entry.activityDecisionSource, answer: { clientId, enqueue },
+        current: () => {
+          assertCurrent();
+          return pendingInteractionResolvers.get(requestId) === entry && !entry.migrated
+            && !entry.sharedPermission && !isSessionSharedTaskActive(sessionId);
+        },
+      }, buddyReceiptPorts(owner));
+      if (result === 'stale') throw new Error('The question’s activity assignment changed');
+      return result === 'handled';
+    },
     stampOrigin(item, sharedTask) {
       item = stampSharedTaskInput(item, sharedTask, item.createOpts);
       item = stampTrustedDeviceLinkQueuedOrigin(

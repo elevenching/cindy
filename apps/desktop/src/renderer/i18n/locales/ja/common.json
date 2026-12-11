@@ -13443,6 +13443,11 @@
       "dispatchFailed": "タスクを開始できませんでした",
       "checkpointInterrupted": "確認が中断されました。元のタスクを開いて、仲間と結果を確認してください。",
       "checkpointRecipientChanged": "確認先のチャットが変更されました。元のタスクを開き、仲間に確認の引き継ぎを依頼してください。",
+      "executionOutcome": {
+        "failed": "実行に失敗しました",
+        "cancelled": "実行がキャンセルされました",
+        "interrupted": "実行が中断されました"
+      },
       "missingReceipt": "タスクは終了し、結果の確認が必要です",
       "missingReceiptAction": "**{{title}}** は終了し、結果の確認が必要です。タスクを開いて根拠を確認するか、仲間に確認を依頼してください。[タスクを開く]({{taskLink}})",
       "decisionMessage": "**{{title}}** に対応が必要です。[タスクを開く]({{taskLink}})",
