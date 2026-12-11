@@ -27,13 +27,14 @@ flowchart TB
     Envelope[本轮 JSON 信封]
     Native[原生判别会话]
     Route[宿主核验目标和证据 ID]
+    Evidence[从账本回读已选原文]
     Ledger --> Index
     Index --> Envelope
     State -->|判断增量或重建| Envelope
     Event --> Envelope
     Envelope -->|追加一轮| Native
     Native -->|结构化决定| Route
-    Route -->|按 ID 回读原文| Ledger
+    Route --> Evidence
 ```
 
 ## 2. 每一轮真正发送什么
@@ -50,7 +51,7 @@ flowchart TB
 
 普通信封中的 `ownerMessage` 带当前原话、引用 ID 与引用文本及来源状态。附件在这一层是名称、类型、ID 和可用性，文件内容按已验证的绑定交给活动或执行会话。回执携带原发布、源活动、原委托和深度等信息。只有当轮用户原话提供新指令，引用、历史与自动事件是证据。
 
-例如，活动 A 发布了新观测，活动 B 在等该证据。这一轮的 `source` 是 `activity_receipt`，`ineligibleActivityIds` 包含 A。模型可以返回 B 的 ID 和所需消息 ID，或返回空目标。宿主验证 B 的目标版本与原委托预算，再从主聊账本回读证据。A 的正式发布在这一轮判别前已经显示。
+例如，活动 A 发布了新观测，活动 B 在等该证据。宿主先持久发布并推送 A 的成果，再异步提交这轮判别。这一轮的 `source` 是 `activity_receipt`，`ineligibleActivityIds` 包含 A。模型可以返回 B 的 ID 和所需消息 ID，或返回空目标。宿主验证 B 的目标版本与原委托预算，再从主聊账本回读证据。
 
 ## 3. 复用、裁剪与恢复
 
@@ -90,7 +91,7 @@ flowchart TB
 | --- | --- | --- |
 | **先定位热恢复零读取** | 当前采样记录模型、来源、`modelMs`、信封长度、续用标志及归一化用量，在输出解析之前发出。它无法区分池命中、冷进程续会话、轮换、压缩和重试，也没有成功投递口径。 | 按模型与供应商、事件来源、窗口代次、池复用/原生恢复/新开、压缩标记和请求间隔分层。若链路可见，比较供应商实际请求中指令、工具与历史各段的脱敏摘要及共同前缀长度，并读回该请求用量或诊断。记录阶段耗时、首次输出、结果校验和是否送达。 |
 | **减少每轮重复输入** | 可见发布在回执轮既可能作为 `messageUpdates` 摘录又作为 `activityReceipt.text`。普通输入下一轮也可能再以摘录进入索引。`watermarks` 每次全量发送，活动哈希包含 `updatedAt`，时间单独变化也会发送整份活动骨架。 | 用同一组选定案例，先试同一 ID 的正文只发一次、稳定顺序和水位增量。重建与重锚时补全必要基线。逐项比较新增 token、未缓存 token 和分流准确度，确保长闲置、收尾、重复回执和重启后仍选对目标与证据。 |
-| **压缩与滚动窗口分别处理** | 轮换首轮的输出契约和全量近窗与前代布局不同。本地预开可以节省启动时间。压缩后的补齐覆盖活动骨架，轮次和消息增量仍依赖旧快照，若引擎摘要丢了近期 ID，宿主能校验模型记得的 ID，模型却可能已无法选出它。 | 按供应商和引擎比较允许缓存的稳定指令块与动态快照的边界。用强制压缩与实际换代各跑一次，检查近期 ID 和水位能否选对，再测试是否需要一次性补齐有界索引。仅在兼容链路确认支持后试缓存断点、保留策略或供应商预热，同时比较缓存写和净成本。 |
+| **压缩与滚动窗口分别处理** | 轮换首轮重新发送输出契约和全量近窗。本地预开可以节省启动时间。压缩后的补齐覆盖活动骨架，轮次和消息增量仍依赖旧快照。如果引擎摘要丢了近期 ID，宿主仍能校验模型记得的 ID，但模型可能已无法选出它。 | 在隔离会话比较把固定输出契约放进供应商可缓存的独立指令段，动态快照留在当前轮，维持账号和主聊边界。强制压缩与实际换代分别验证近期 ID、水位和一次性补齐有界索引的效果。确认链路支持后再试缓存断点、保留策略或供应商预热，同时比较缓存写和净成本。 |
 
 ### 可复现的验收方法
 
@@ -109,4 +110,4 @@ flowchart TB
 | 固定指令、信封差分、持久检查点和轮换 | `agentBotRoutingHistory.ts` 的 `routeAgentBotInput`。 |
 | 运行时池、结果校验与用量 | `agentBotRoutingRuntime.ts` 的 `createAgentBotRoutingRuntimePool`、`agentBotDuplex.ts` 的 `readAgentBotRoute` 和 `runAgentBotModel`、`local-agent/runtime.ts` 的 `createEventProjection`。 |
 
-现行规范见[Agent Bot 产品契约](../../../openspec/specs/agent-bot-full-duplex/spec.md)。知识页的来源区可打开上述实现。
+上述文件位于 Cindy 仓库的 `apps/desktop/src/main`。现行行为约定见[Agent Bot 产品契约](../../../openspec/specs/agent-bot-full-duplex/spec.md)。
