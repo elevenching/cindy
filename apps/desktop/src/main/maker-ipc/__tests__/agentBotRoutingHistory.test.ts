@@ -697,8 +697,8 @@ it('rebuilds stale discriminator checkpoints with outcome-based grouping instruc
     expect(calls).toHaveLength(1);
     expect(calls[0]!.resume).toBeUndefined();
     expect(calls[0]!.instructions).toContain('independently acceptable outcomes');
-    expect(calls[0]!.instructions).toContain('Group sentences, paragraphs, or numbered items that jointly serve the same outcome');
-    expect(calls[0]!.instructions).toContain('rather than splitting by numbering or verb');
+    expect(calls[0]!.instructions).toContain('could the user accept both results independently using separate success criteria?');
+    expect(calls[0]!.instructions).toContain('Keep the diagnosis, the desired behavior, and the proposal together');
     expect(routed).toMatchObject({
       targets: [
         { new: { kind: 'question', goal: '审查活动 A 收尾是否完善' }, part: group1, collaborationMode: 'independent' },
