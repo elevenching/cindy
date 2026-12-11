@@ -1,3 +1,4 @@
+import { explicitActivityCancellation, namesCancellationTarget, permitsRoutedActivityCancellation } from './agentBotActivityPolicy.js';
 import { createHash } from 'node:crypto';
 import { explicitCloseoutIntent } from './agentBotCloseoutRuntime.js';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -93,7 +94,7 @@ function readMoves(value: unknown): string[] {
 
 function readIntent(value: unknown): AgentBotTargetIntent | undefined {
   if (value === undefined) return undefined;
-  if (value === 'closeout' || value === 'archive_only') return value;
+  if (value === 'closeout' || value === 'archive_only' || value === 'cancel') return value;
   throw new Error('Invalid Agent Bot target intent.');
 }
 
@@ -228,6 +229,7 @@ interface RoutedInput {
 
 interface Activity extends ActivitySummary {
   inputs: RoutedInput[];
+  runAbort?: AbortController;
   running: boolean;
   closing?: boolean;
   sealed: boolean;
@@ -243,7 +245,8 @@ export interface AgentBotDuplexRun {
   goal: string;
   inputs: (Input & { part?: string })[];
   movedInputIds: string[];
-  closeoutIntent?: AgentBotTargetIntent;
+  closeoutIntent?: Exclude<AgentBotTargetIntent, 'cancel'>;
+  cancelIntent?: true;
   conclusion?: string;
   project?: { activityId: string; sessionId: string; inputIds: string[] };
   recordProject(project: NonNullable<AgentBotDuplexRun['project']>): void;
@@ -421,25 +424,30 @@ export function createAgentBotDuplex() {
       const version = activity.version;
       activity.toolStarted = false;
       if (headIntent) activity.closing = true;
+      const runAbort = new AbortController();
+      const executionSignal = AbortSignal.any([chat.controller.signal, runAbort.signal]);
+      activity.runAbort = runAbort;
       let result: 'completed' | 'failed' | 'interrupted' = 'failed';
       let delegated = false;
       try {
-        await ports.waitUntilReady(chat.controller.signal);
+        await ports.waitUntilReady(executionSignal);
         if (activity.version !== version) continue;
         const text = await ports.run({
           rootId: activity.id, kind: activity.kind, goal: activity.goal, inputs,
           movedInputIds: batch.flatMap(entry => entry.movedInputIds ?? []),
-          ...(headIntent ? { closeoutIntent: headIntent } : {}),
+          ...(headIntent === 'cancel' ? { cancelIntent: true as const } : headIntent ? { closeoutIntent: headIntent } : {}),
           conclusion: activity.conclusion, project: activity.project,
           recordProject: project => { activity.project = project; },
           markToolStarted: () => {
-            chat.controller.signal.throwIfAborted();
+            executionSignal.throwIfAborted();
             if (activity.version !== version || activity.sealed) throw new Error('The Agent Bot draft changed.');
             activity.toolStarted = true;
             if (headIntent) activity.sealed = true;
           },
-        }, chat.controller.signal);
+        }, executionSignal);
+        executionSignal.throwIfAborted();
         await drainRouting(chat);
+        executionSignal.throwIfAborted();
         if (activity.version !== version) continue;
         activity.sealed = true;
         const published = await ports.publish(activity.id, inputs, text);
@@ -450,7 +458,9 @@ export function createAgentBotDuplex() {
         result = 'completed';
       } catch {
         if (activity.version !== version && !activity.sealed && !chat.controller.signal.aborted) continue;
-        result = chat.controller.signal.aborted ? 'interrupted' : 'failed';
+        result = executionSignal.aborted ? 'interrupted' : 'failed';
+      } finally {
+        if (activity.runAbort === runAbort) activity.runAbort = undefined;
       }
       activity.lastOutcome = result;
       const settled = new Set(inputs.map(input => input.clientId));
@@ -574,7 +584,9 @@ export function createAgentBotDuplex() {
             appendableActivityIds,
           }
           : { appendableActivityIds };
-        const intent = !alreadyBound && explicitRoot ? explicitCloseoutIntent(input.text) : undefined;
+        const intent = !alreadyBound && explicitRoot
+          ? explicitActivityCancellation(input.text) ? 'cancel' : explicitCloseoutIntent(input.text)
+          : undefined;
         const pinnedRoot = explicitRoot;
         const decision: Route = pinnedRoot ? { kind: 'append', activityId: pinnedRoot, intent, moveInputIds: [] }
           : await ports.decide(
@@ -610,7 +622,11 @@ export function createAgentBotDuplex() {
               ? [...new Set([...rootIds.slice(0, -1), ...target.observedActivityIds ?? []])]
               : target.observedActivityIds,
           }),
-          ...('intent' in target && target.intent && { intent: target.intent }),
+          ...('intent' in target && target.intent && { intent: target.intent === 'cancel'
+            && (input.receipt || !permitsRoutedActivityCancellation(target.part ?? input.text)
+              || (explicitRoot !== rootId && quoted?.id !== rootId
+                && !namesCancellationTarget(target.part ?? input.text, candidates.get(rootId)?.goal ?? '')))
+            ? undefined : target.intent }),
           part: target.part, context: target.context, state: 'running',
           };
         });
@@ -636,6 +652,19 @@ export function createAgentBotDuplex() {
           inputs: [], pendingInputs: [], running: false, sealed: false, version: 0, toolStarted: false,
         };
         if (target.inputs.some(entry => entry.input.clientId === input.clientId)) continue;
+        if (binding.intent === 'cancel') {
+          if (input.receipt || !permitsRoutedActivityCancellation(binding.part ?? input.text)) {
+            await ports.settle(input, target.id, 'failed');
+            continue;
+          }
+          target.runAbort?.abort();
+          const withdrawn = target.inputs.splice(0);
+          target.version++;
+          target.inputs.unshift({ input, ports, target: binding });
+          chat.activities.set(target.id, target);
+          for (const entry of withdrawn) await entry.ports.settle(entry.input, target.id, 'interrupted').catch(entry.ports.warn);
+          continue;
+        }
         const movedInputIds: string[] = [];
         if (moves.length) {
           for (const activity of chat.activities.values()) {

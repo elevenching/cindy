@@ -13626,6 +13626,12 @@
       "dispatchFailed": "No se pudo iniciar la tarea",
       "checkpointInterrupted": "La revisión se interrumpió. Abre la tarea original para verificar el resultado con tu amigo.",
       "checkpointRecipientChanged": "El chat de destino cambió. Abre la tarea original y pide a tu amigo que se encargue de la revisión.",
+      "cancellation": {
+        "requested": "Detención solicitada",
+        "stopped": "Detenido",
+        "unconfirmed": "No se pudo confirmar la detención",
+        "unchanged": "No hay trabajo activo que detener"
+      },
       "executionOutcome": {
         "failed": "La ejecución falló",
         "cancelled": "La ejecución se canceló",

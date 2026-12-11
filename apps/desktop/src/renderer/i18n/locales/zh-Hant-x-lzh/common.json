@@ -13443,6 +13443,12 @@
       "dispatchFailed": "任務未能啟動",
       "checkpointInterrupted": "核驗既中輟。請啟原務，令伙伴續核。",
       "checkpointRecipientChanged": "原對話已更。請啟原任務，囑夥伴接手查核。",
+      "cancellation": {
+        "requested": "已請止",
+        "stopped": "已止",
+        "unconfirmed": "未核其止",
+        "unchanged": "無事可止"
+      },
       "executionOutcome": {
         "failed": "執行未成",
         "cancelled": "執行已撤",

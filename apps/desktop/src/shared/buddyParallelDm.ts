@@ -27,7 +27,7 @@ export interface AgentBotContextTurnRef {
 
 export type ParallelBuddyState = 'accepted' | 'running' | 'completed' | 'failed' | 'interrupted';
 
-export type AgentBotTargetIntent = 'closeout' | 'archive_only';
+export type AgentBotTargetIntent = 'closeout' | 'archive_only' | 'cancel';
 
 export type AgentBotMessageKind = 'chat' | 'progress' | 'question' | 'delivery' | 'attention' | 'closeout';
 export type AgentBotCollaborationMode = 'independent' | 'round_robin' | 'compete_and_review';

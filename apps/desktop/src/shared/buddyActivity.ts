@@ -201,6 +201,7 @@ export interface BuddyActivityView {
   projectName?: string | null;
   phase: BuddyActivityPhase;
   waitingForWorkers?: true;
+  cancellation?: 'requested' | 'stopped' | 'unconfirmed';
   progress: string | null;
   sessionId: string | null;
   workbenchUrl: string | null;

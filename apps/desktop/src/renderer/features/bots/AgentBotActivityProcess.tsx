@@ -151,7 +151,8 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
           <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-11 text-[var(--text-secondary)]">
             {projectLabel && <span className="min-w-0 truncate" title={project.projectPath ?? projectLabel}>{projectLabel}</span>}
             <span className="max-w-full shrink-0 truncate">
-              {project.waitingForWorkers ? t('bots.activity.waitingForWorkers') : t(`bots.activity.phase.${project.phase}`)}
+              {project.cancellation ? t(`bots.activity.cancellation.${project.cancellation}`)
+                : project.waitingForWorkers ? t('bots.activity.waitingForWorkers') : t(`bots.activity.phase.${project.phase}`)}
             </span>
           </span>
         </button>

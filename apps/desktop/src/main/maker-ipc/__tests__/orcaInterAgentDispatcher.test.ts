@@ -2061,16 +2061,16 @@ it('forwards the exact Lead input only for a bound Agent Bot Worker dispatch', a
   let assigned = true;
   const lead = { clientId: 'live-input', retrySourceClientId: 'buddy-activity:dispatch:activity' };
   const dispatchWorkerMessage = new Function('dispatchOrEnqueueOrcaInterAgentMessage', 'getWorkerLink', 'inputCoordinator',
-    'isBuddyActivityDuplexAssignmentInput', 'isAppSessionBoundaryPending', 'isAgentBotExecutionAssignment', 'getDbClient', compiled)(
+    'isBuddyActivityDuplexAssignmentInput', 'isAppSessionBoundaryPending', 'isAgentBotExecutionAssignment', 'getDbClient', 'createHostSendFailure', compiled)(
     dispatch, async () => ({ leadSessionId: 'lead' }), { getAcceptedInputProvenance: () => lead },
-    () => true, () => false, async () => assigned, () => ({ drizzle: {} }),
+    () => true, () => false, async () => assigned, () => ({ drizzle: {} }), (code: string) => ({ code }),
   );
   const input = { targetSessionId: 'worker-session', message: 'Review', workerId: 'worker-1', dispatchMeta: { source: 'orca', context: 'review' } };
   await dispatchWorkerMessage(input);
   expect(dispatch).toHaveBeenLastCalledWith(expect.objectContaining({ forceQueue: true, senderMessageClientId: lead.clientId }));
   assigned = false;
-  await dispatchWorkerMessage(input);
-  expect(dispatch).toHaveBeenLastCalledWith(expect.not.objectContaining({ forceQueue: true }));
+  await expect(dispatchWorkerMessage(input)).resolves.toMatchObject({ ok: false });
+  expect(dispatch).toHaveBeenCalledOnce();
 });
 
 it.each(directSwitchCases)('applies a deferred Agent switch before direct $name', async ({ source, from, to }) => {

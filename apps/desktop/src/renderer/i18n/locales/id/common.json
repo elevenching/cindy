@@ -13524,6 +13524,12 @@
       "dispatchFailed": "Tidak dapat memulai tugas",
       "checkpointInterrupted": "Peninjauan terganggu. Buka tugas asli untuk memverifikasi hasil bersama rekan Anda.",
       "checkpointRecipientChanged": "Obrolan tujuan berubah. Buka tugas asli dan minta rekan Anda mengambil alih peninjauan.",
+      "cancellation": {
+        "requested": "Penghentian diminta",
+        "stopped": "Dihentikan",
+        "unconfirmed": "Penghentian belum terkonfirmasi",
+        "unchanged": "Tidak ada pekerjaan aktif untuk dihentikan"
+      },
       "executionOutcome": {
         "failed": "Eksekusi gagal",
         "cancelled": "Eksekusi dibatalkan",

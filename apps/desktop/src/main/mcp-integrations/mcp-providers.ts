@@ -243,6 +243,7 @@ import { botProfiles, botSessionLinks, sessions } from '../localDb/schema.js';
 import { createSchedulerRemoteDeps } from './schedulerDevices.js';
 import { withScheduleReplyOrigin } from '../scheduler-host/replyOrigin';
 import { channelReplyRequestFor } from '../maker-ipc/channelTurnSignal';
+import { isAgentBotScopedTask } from '../maker-ipc/buddyActivity.js';
 import { captureSessionAgentRequest } from '../maker-ipc/register';
 import { withRemotePluginTaskCreation } from '../maker-ipc/remotePluginTaskReturn.js';
 import { createRemoteSessionHandoff, type ReplyAccessBlock, type TaskMovedTo } from './sessionHandoffRemote.js';
@@ -1855,6 +1856,12 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       sessionHistory: params => withAccountDataAccess(params.callerSessionId, async assertCurrent => {
         await assertTaskActionCurrent();
         await assertCurrent();
+        if (params.kind === 'fork' && !params.checkResult && params.callerSessionId
+          && await isAgentBotScopedTask(getDbClient().drizzle, params.callerSessionId)) {
+          await assertCurrent();
+          return { ok: false as const, errorCode: 'UNSUPPORTED_CAPABILITY',
+            message: 'Create a scoped execution with buddy_activity dispatch, a native subagent, or an owned Orca Worker.' };
+        }
         const split = params.sessionId.indexOf('::');
         const remote = split > 0;
         try {

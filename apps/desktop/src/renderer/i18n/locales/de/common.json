@@ -13510,6 +13510,12 @@
       "dispatchFailed": "Aufgabe konnte nicht gestartet werden",
       "checkpointInterrupted": "Die Prüfung wurde unterbrochen. Öffne die ursprüngliche Aufgabe und prüfe das Ergebnis mit deinem Begleiter.",
       "checkpointRecipientChanged": "Der bisherige Chat hat sich geändert. Öffne die ursprüngliche Aufgabe und bitte deinen Begleiter, die Prüfung zu übernehmen.",
+      "cancellation": {
+        "requested": "Stopp angefordert",
+        "stopped": "Gestoppt",
+        "unconfirmed": "Stopp nicht bestätigt",
+        "unchanged": "Keine laufende Arbeit zum Stoppen"
+      },
       "executionOutcome": {
         "failed": "Ausführung fehlgeschlagen",
         "cancelled": "Ausführung abgebrochen",

@@ -13626,6 +13626,12 @@
       "dispatchFailed": "Não foi possível iniciar a tarefa",
       "checkpointInterrupted": "A revisão foi interrompida. Abre a tarefa original para verificar o resultado com o teu companheiro.",
       "checkpointRecipientChanged": "A conversa de destino mudou. Abra a tarefa original e peça ao seu parceiro para assumir a revisão.",
+      "cancellation": {
+        "requested": "Paragem solicitada",
+        "stopped": "Parado",
+        "unconfirmed": "Paragem não confirmada",
+        "unchanged": "Não há trabalho ativo para parar"
+      },
       "executionOutcome": {
         "failed": "A execução falhou",
         "cancelled": "Execução cancelada",

@@ -17,7 +17,7 @@ export function ownerApprovedWorktreeRetention(text: string | undefined) {
   return /^(保留工作树并继续收尾|keep the worktrees and finish the activity)[。.!！]?$/iu.test(text?.trim() ?? '');
 }
 
-export function explicitCloseoutIntent(text: string): AgentBotTargetIntent | undefined {
+export function explicitCloseoutIntent(text: string): Exclude<AgentBotTargetIntent, 'cancel'> | undefined {
   const input = text.trim().replace(/[。.!！]$/u, '');
   if (/^(?:请)?(?:把|将)?(?:这(?:个|项)活动)?(?:仅归档|只归档)$|^(?:please )?archive(?: this activity)? only$/iu.test(input)) {
     return 'archive_only';

@@ -1,6 +1,6 @@
 import type { AgentBotActivityCloseout, AgentBotCloseoutItem } from '../../shared/agentBotActivities.js';
 import type { AgentBotMessageKind } from '../../shared/buddyParallelDm.js';
-import type { BuddyActivityKind, BuddyActivityPhase } from '../../shared/buddyActivity.js';
+import type { BuddyActivityKind, BuddyActivityPhase, BuddyActivityView } from '../../shared/buddyActivity.js';
 
 export type ActivityLifecycleStatus = 'in_progress' | 'waiting' | 'settled' | 'failed';
 export type ActivityProjectSummaryState = 'running' | 'waiting' | 'completed' | 'failed';
@@ -11,6 +11,9 @@ export interface ActivityProjectSummary {
   title: string;
   projectName?: string | null;
   state: ActivityProjectSummaryState;
+  phase?: BuddyActivityPhase;
+  awaiting?: 'user' | 'workers' | 'review' | 'cancellation';
+  progress?: string;
 }
 
 export interface AgentBotBoundProjectSnapshot {
@@ -30,6 +33,40 @@ export function projectPhaseToSummaryState(phase: BuddyActivityPhase): ActivityP
   if (phase === 'completed') return 'completed';
   if (phase === 'failed') return 'failed';
   return 'running';
+}
+
+export function summarizeAgentBotExecution(view: BuddyActivityView): ActivityProjectSummary {
+  const awaiting = view.cancellation === 'requested' || view.cancellation === 'unconfirmed' ? 'cancellation'
+    : view.phase === 'waiting' ? 'user'
+    : view.waitingForWorkers ? 'workers' : view.phase === 'reviewing' ? 'review' : undefined;
+  return {
+    id: view.id, title: view.title, kind: view.kind ?? 'project',
+    state: projectPhaseToSummaryState(view.phase), phase: view.phase,
+    ...(view.projectName && { projectName: view.projectName }),
+    ...(awaiting && { awaiting }),
+    ...(view.progress && { progress: view.progress.slice(0, 300) }),
+  };
+}
+
+export function explicitActivityCancellation(text: string): boolean {
+  return /^(?:请\s*)?(?:取消|停止|终止|中止)(?:\s*(?:(?:这(?:个|项)|该|当前|正在处理的)\s*)?(?:活动|事项))?[。.!！]?$/iu.test(text.trim())
+    || /^(?:please\s+)?(?:cancel|stop)(?:\s+(?:this|the current)\s+(?:activity))?[.!]?$/iu.test(text.trim());
+}
+
+export function permitsRoutedActivityCancellation(text: string): boolean {
+  return explicitActivityCancellation(text) || (/^(?:请\s*)?(?:取消|停止|终止|中止)[^，。！？,;!?\r\n]{1,80}(?:活动|事项)[。.!！]?$/u.test(text.trim())
+    && !/(?:不要|不用|是否|能否|然后|再|除了|除外)/u.test(text));
+}
+
+export function namesCancellationTarget(text: string, goal: string): boolean {
+  const name = /^(?:请\s*)?(?:取消|停止|终止|中止)(?:\s*(?:名为|叫做))?\s*(.+?)(?:活动|事项)[。.!！]?$/u.exec(text.trim())?.[1]?.trim();
+  return Boolean(name && name.length >= 2 && !/^(?:这|这项|这个|该|当前|正在处理的)$/u.test(name)
+    && permitsRoutedActivityCancellation(text) && goal.includes(name));
+}
+
+export function explicitExecutionCancellation(text: string): boolean {
+  return /^(?:请\s*)?(?:取消|停止|终止|中止)\s*[^，。！？,;!?\r\n]{0,70}(?:执行会话|执行任务|执行)(?:\s*[\w-]+)?[。.!！]?$/iu.test(text.trim())
+    && !/(?:不要|不用|是否|能否|然后|再|除了|除外)/u.test(text);
 }
 
 export function deriveActivityLifecycleStatus(input: {

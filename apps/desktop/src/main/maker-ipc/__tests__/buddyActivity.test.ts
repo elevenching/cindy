@@ -1,3 +1,4 @@
+import { isAgentBotExecutionScope, isAgentBotScopedTask, isCancelledActivityInput } from '../buddyActivity.js';
 import { readFileSync } from 'node:fs';
 import Database from 'better-sqlite3';
 import type { AgentInputSerializedFile } from '../../../shared/agentInputQueue.js';
@@ -35,7 +36,8 @@ beforeAll(() => {
     CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT, status TEXT, remote_host_id TEXT, agent_device_id TEXT, title TEXT, cleared_at INTEGER, list_preview TEXT, list_preview_role TEXT);
     CREATE TABLE messages (id TEXT PRIMARY KEY, session_id TEXT, client_id TEXT, role TEXT,
       content TEXT, agent_meta TEXT, tool_use_id TEXT, agent_kind TEXT, created_at INTEGER, rewind_at INTEGER, UNIQUE(session_id, client_id));
-    CREATE TABLE bot_profiles (id TEXT PRIMARY KEY, canonical_session_id TEXT, status TEXT);
+    CREATE TABLE bot_profiles (id TEXT PRIMARY KEY, canonical_session_id TEXT, status TEXT, current_version INTEGER DEFAULT 1);
+    CREATE TABLE bot_profile_versions (bot_id TEXT, version INTEGER, capabilities_json TEXT);
     CREATE TABLE bot_session_links (session_id TEXT PRIMARY KEY, bot_id TEXT, role TEXT, archived_at INTEGER, route_key TEXT);
     CREATE TABLE orca_teams (id TEXT PRIMARY KEY, lead_session_id TEXT, status TEXT, created_at INTEGER, completed_at INTEGER);
     CREATE TABLE orca_workers (id TEXT PRIMARY KEY, team_id TEXT, session_id TEXT, status TEXT, execution_device_id TEXT, created_at INTEGER);
@@ -56,10 +58,10 @@ beforeEach(() => {
   sqlite.exec(`
     DELETE FROM messages;
     DELETE FROM orca_workers; DELETE FROM orca_teams;
-    DELETE FROM bot_delegations; DELETE FROM bot_session_links; DELETE FROM bot_profiles; DELETE FROM sessions;
+    DELETE FROM bot_delegations; DELETE FROM bot_session_links; DELETE FROM bot_profile_versions; DELETE FROM bot_profiles; DELETE FROM sessions;
     INSERT INTO sessions(id,source,status) VALUES ('lead','bot','active'), ('other','bot','active'),
       ('new-lead','bot','active'), ('group','bot','active');
-    INSERT INTO bot_profiles VALUES ('bot','lead','active'), ('other-bot','other','active');
+    INSERT INTO bot_profiles(id,canonical_session_id,status) VALUES ('bot','lead','active'), ('other-bot','other','active');
     INSERT INTO bot_session_links(session_id,bot_id,role,archived_at) VALUES ('lead','bot','canonical',NULL), ('other','other-bot','canonical',NULL),
       ('new-lead','bot','history',0), ('group','bot','group',NULL);
   `);
@@ -1174,6 +1176,57 @@ it('keeps an exact Worker batch waiting across a yield and resumes the original 
   await expect(reviewResult(recovered, f, 'A', activity_id, reported.revision, 'Review requires changes', ports))
     .resolves.toMatchObject({ ok: true });
   expect([...f.chat.entries()]).toEqual([['buddy-activity:result:' + activity_id, { sessionId: 'lead', message: 'Review requires changes' }]]);
+});
+
+it('cancels only the named execution and its registered Worker, ignoring late successful reports', async () => {
+  const f = fixture();
+  const worker = { workerId: 'reviewer', sessionId: 'worker', inputId: 'review-input' };
+  const stopActivityInputs = vi.fn(async (_target: { sessionId: string; inputIds: string[] }) => 'requested' as const);
+  const ports = { ...f.ports, stopActivityInputs, readWorkerAssignments: async () => [worker] };
+  const caller = { sessionId: 'lead', requestId: 'A', parallelReplyToClientId: 'A', duplex: { rootId: 'A', inputIds: ['A'] } };
+  const start = { action: 'dispatch', kind: 'project', key: 'review', title: 'Review', message: 'Review A' } as const;
+  const first = mustRead(await f.service.run(caller, start, ports));
+  const sibling = mustRead(await f.service.run(caller, { ...start, key: 'sibling' }, ports));
+  const ordinary = mustRead(await f.service.run({ sessionId: 'lead', requestId: 'B' }, { ...start, key: 'ordinary' }, ports));
+  expect(await isAgentBotExecutionScope(db, first.sessionId)).toBe(true);
+  expect(await isAgentBotExecutionScope(db, ordinary.sessionId)).toBe(false);
+  const inputId = 'buddy-activity:dispatch:' + first.id;
+  const execution = { sessionId: first.sessionId, inputId, activeInputId: inputId };
+  const waiting = mustRead(await f.service.run(execution, { action: 'wait_for_workers', activity_id: first.id, expected_revision: first.revision,
+    worker_ids: [worker.workerId], progress: 'Waiting for review' }, ports));
+  sqlite.exec(`INSERT INTO bot_profile_versions VALUES ('bot', 1, '{"workMode":"agent-duplex"}'), ('other-bot', 1, '{}');
+    INSERT INTO orca_teams (id,lead_session_id,status) VALUES ('review-team', '${first.sessionId}', 'active');
+    INSERT INTO orca_workers (id,team_id,session_id,status) VALUES ('reviewer','review-team','worker','running');`);
+  expect(await isAgentBotScopedTask(db, 'lead')).toBe(true);
+  expect(await isAgentBotScopedTask(db, first.sessionId)).toBe(true);
+  expect(await isAgentBotScopedTask(db, worker.sessionId)).toBe(true);
+  expect(await isAgentBotScopedTask(db, 'other')).toBe(false);
+  expect(await isAgentBotScopedTask(db, ordinary.sessionId)).toBe(false);
+  const request = { id: first.id, parent: 'lead', rootId: 'A', requestId: 'stop-review', expectedRevision: waiting.revision };
+  expect(await f.service.cancelDuplexExecution({ ...request, rootId: 'wrong-root' }, ports)).toBe('unconfirmed');
+  expect(stopActivityInputs).not.toHaveBeenCalled();
+  expect(await f.service.cancelDuplexExecution(request, ports)).toBe('requested');
+  expect(await isCancelledActivityInput(db, first.sessionId, first.sessionId, [inputId])).toBe(true);
+  expect(await isCancelledActivityInput(db, first.sessionId, worker.sessionId, [worker.inputId])).toBe(true);
+  expect(await isCancelledActivityInput(db, first.sessionId, worker.sessionId, ['unrelated-input'])).toBe(false);
+  expect(await f.service.readStartupProject(first.sessionId, ports)).toMatchObject({ terminal: true });
+  expect(await f.service.cancelDuplexExecution(request, ports)).toBe('requested');
+  expect(stopActivityInputs.mock.calls.map(([target]) => target)).toEqual([
+    { sessionId: first.sessionId, inputIds: [inputId], state: 'requested' },
+    { sessionId: worker.sessionId, inputIds: [worker.inputId], state: 'requested' },
+  ]);
+  const read = { action: 'read', activity_id: first.id } as const;
+  await expect(f.service.run(execution, read, ports)).resolves.toMatchObject({ activity: { cancellation: 'requested' } });
+  await expect(f.service.run(execution, { action: 'report', activity_id: first.id,
+    expected_revision: waiting.revision + 2, phase: 'completed', conclusion: 'late result', progress: 'Late' }, ports))
+    .resolves.toMatchObject({ ok: false });
+  await f.service.onTerminal({ sessionId: first.sessionId, inputId, senderSessionId: 'lead', outcome: 'cancelled', blocked: () => false }, ports);
+  await expect(f.service.run(execution, read, ports)).resolves.toMatchObject({ activity: { cancellation: 'requested' } });
+  await f.service.recordWorkerOutcome({ ...worker, leadSessionId: first.sessionId, outcome: 'cancelled' }, ports);
+  await expect(f.service.run(execution, read, ports)).resolves.toMatchObject({ activity: { cancellation: 'stopped', phase: 'failed' } });
+  await expect(f.service.run({ sessionId: sibling.sessionId }, { ...read, activity_id: sibling.id }, ports))
+    .resolves.toMatchObject({ activity: { phase: 'working' } });
+  expect(f.chat.size).toBe(0);
 });
 
 it('keeps a missing receipt in its own activity and stops automatic continuation at the native decision', async () => {

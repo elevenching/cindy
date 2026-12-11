@@ -109,6 +109,31 @@ describe('Agent Bot private timeline', () => {
     await finished.promise;
   });
 
+  it('interrupts the selected activity lane and preserves an unrelated running activity', async () => {
+    const h = harness(new Map([['A', project], ['B', project]]));
+    const started = deferred<void>();
+    const unrelated = deferred<string>();
+    h.port.resolveTarget = async () => ({ goal: 'A' });
+    h.port.run = async (batch, signal) => {
+      if (batch.cancelIntent) return 'stopped';
+      if (batch.rootId === 'B') return unrelated.promise;
+      started.resolve();
+      return new Promise<string>((_resolve, reject) => signal.addEventListener('abort', () => reject(new Error('Stopped')), { once: true }));
+    };
+    const cancelled = h.expectSettlement('A');
+    const receipt = h.expectPublication('stop');
+    await h.send('A');
+    await started.promise;
+    const otherReceipt = h.expectPublication('B');
+    await h.send('B');
+    await h.duplex.submit({ clientId: 'stop', text: '停止这个活动', activityRootId: 'A' }, h.port);
+    expect(await cancelled).toBe('interrupted');
+    expect(await receipt).toBe('stopped');
+    unrelated.resolve('B delivered');
+    expect(await otherReceipt).toBe('B delivered');
+    expect(h.bound.get('stop')).toBe('A');
+  });
+
   it('keeps archive-only separate from complete closeout and rejects cleanup on a new activity', () => {
     const activity = { id: 'question', goal: 'Question', kind: 'question' as const, pendingInputs: [] };
     expect(readAgentBotRoute('{"targets":[{"activityId":"question","intent":"archive_only"}]}', [activity]))

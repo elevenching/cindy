@@ -121,7 +121,7 @@ import { broadcastBotLinkedProjectsChanged } from './botLinkedProjectStore.js';
 import { onBotRemoteResourceChanged, scheduleBotRemoteResourceChangedForFollowedSession, scheduleBotRemoteResourceChangedForSession } from './botRemoteResourceInvalidation.js';
 import { onBotReadStateChanged, loadAcknowledgedBotReadState } from './botReadStateStore.js';
 import { GROUP_FAILURE_READ_PREFIX } from '@cindy/maker-shared/teammate-status';
-import { createBuddyActivityService, isAgentBotExecutionAssignment, isQueuedAgentBotSupplement, buddyActivityReturnRoute, publishBuddyFollowUpReceipt, listBuddyActivities, noteBuddyActivityInteraction, projectDisplayNameFromPath, resolveBuddyProjectDispatchPlan, resolveBuddyProjectWorktreeBase } from './buddyActivity.js';
+import { createBuddyActivityService, isAgentBotExecutionAssignment, isAgentBotScopedTask, isCancelledActivityInput, type ActivityStopTarget, type ActivityStopState, isQueuedAgentBotSupplement, buddyActivityReturnRoute, publishBuddyFollowUpReceipt, listBuddyActivities, noteBuddyActivityInteraction, projectDisplayNameFromPath, resolveBuddyProjectDispatchPlan, resolveBuddyProjectWorktreeBase } from './buddyActivity.js';
 import {
   archiveDeliveredBuddySessionDetail,
   createBuddyArchiveReconciler,
@@ -156,12 +156,12 @@ import { controlWorktreeRecycle } from '../worktree/recycleControls.js';
 import { recyclePolicy } from '../worktree/recyclePolicy.js';
 import { restoreTaskImageRows } from '../cindy-media/taskImageDelivery.js';
 import { readAgentBotActivityTranscript } from './agentBotActivityTranscript.js';
-import { agentBotMergedReplyInstruction, createAgentBotDuplex, runAgentBotModel, waitForAgentBotBarrier, type ActivityProjectSummary, type ActivitySummary } from './agentBotDuplex.js';
+import { agentBotMergedReplyInstruction, createAgentBotDuplex, runAgentBotModel, waitForAgentBotBarrier, type ActivitySummary } from './agentBotDuplex.js';
 import {
   buildAgentBotActivityCloseoutEnvelope,
   buildAgentBotActivityTurnEnvelope,
   deriveActivityLifecycleStatus,
-  projectPhaseToSummaryState,
+  summarizeAgentBotExecution, explicitExecutionCancellation, permitsRoutedActivityCancellation,
   selectNewDuplexProjectInputIds,
   classifyActivityLanePublish,
   summarizeActivityNote,
@@ -15761,6 +15761,59 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     });
   };
 
+  const stopAgentBotOwnedInputs = async (owner: BuddyOwner, target: ActivityStopTarget): Promise<ActivityStopState> => {
+    const { sessionId } = target;
+    const owned = new Set(target.inputIds);
+    const snapshot = await getSessionRowSnapshot(sessionId);
+    owner.assertCurrent();
+    if (!snapshot || snapshot.remoteHostId || snapshot.agentDeviceId || isSessionSharedTaskActive(sessionId)) return 'unconfirmed';
+    const active = () => inputCoordinator.getAcceptedInputProvenance(sessionId);
+    const owns = (id: string) => owned.has(id);
+    const live = maker.getSession(sessionId);
+    const generation = live?.getTurnGeneration();
+    const ownsLiveTurn = () => {
+      const turn = active();
+      return maker.getSession(sessionId) === live && live?.getTurnGeneration() === generation
+        && Boolean(turn && (owns(turn.clientId) || (turn.retrySourceClientId && owns(turn.retrySourceClientId))));
+    };
+    await withdrawOwnedSessionInputs({
+      sessionId, owns, flush: awaitAgentInputQueueSnapshotPersistence,
+      queue: {
+        ensureQueueRestored: async id => { await inputCoordinator.ensureQueueRestored(id); owner.assertCurrent(); },
+        getQueueControlSnapshot: id => inputCoordinator.getQueueControlSnapshot(id),
+        remove: (id, clientId) => { owner.assertCurrent(); inputCoordinator.remove(id, clientId); },
+      },
+    });
+    owner.assertCurrent();
+    const queued = inputCoordinator.getQueueControlSnapshot(sessionId).pendingQueue;
+    if (queued.some(item => [item.clientId, item.retrySourceClientId, item.supersedesUserClientId].some(id => id && owns(id)))) {
+      return 'unconfirmed';
+    }
+    for (const [requestId, entry] of pendingInteractionResolvers) {
+      if (entry.sessionId !== sessionId || !entry.activityDecisionSource
+        || !owns(entry.activityDecisionSource.assignmentId) || entry.migrated) continue;
+      owner.assertCurrent();
+      cancelPendingInteraction(requestId, defaultDecisionForPending(entry.kind, 'cancelled'));
+    }
+    const current = maker.getSession(sessionId);
+    const turn = active();
+    if (current?.isTurnRunning() && (!turn || ((owns(turn.clientId) || Boolean(turn.retrySourceClientId && owns(turn.retrySourceClientId)))
+      && !ownsLiveTurn()))) return 'unconfirmed';
+    let state: ActivityStopState = 'stopped';
+    if (live && ownsLiveTurn()) {
+      await controlOwnedSessionExecution({
+        sessionId, matches: ownsLiveTurn, withSessionLock: withSessionRestartLock,
+        operation: async () => {
+          owner.assertCurrent();
+          const result = await live.requestGracefulStop();
+          state = result.status === 'no-active-turn' ? 'stopped'
+            : result.status === 'unsupported' || result.status === 'unconfirmed' ? 'unconfirmed' : 'requested';
+        },
+      });
+    }
+    return state;
+  };
+
   const reconcileDuplexProjectTargets = async (owner: BuddyOwner, parent: string, rootId: string,
     inputIds: readonly string[], resume = false,
   ) => {
@@ -15788,6 +15841,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     silent?: boolean;
   };
   const internalActivityTurns = new Map<string, InternalActivityTurn>();
+  const cancellingActivityRoots = new Set<string>();
+  const cancellationRootKey = (parent: string, rootId: string) => JSON.stringify([parent, rootId]);
   let scheduleAgentBotEvent: (owner: BuddyOwner, event: AgentBotCoordinationEvent) => void = () => {};
   const buddyReceiptPorts = (owner: ReturnType<typeof buddyActivityOwner>) => ({
     ...owner,
@@ -15826,8 +15881,24 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       await reconcileDuplexProjectTargets(owner, parent, rootId, inputIds).catch(() => log.warn('Agent Bot project target settlement deferred'));
       scheduleAgentBotEvent(owner, { origin: 'activity_post', parent, rootId });
     },
+    stopActivityInputs: (target: ActivityStopTarget) => stopAgentBotOwnedInputs(owner, target),
     workerWaitCurrent: async (leadSessionId: string, assignmentId: string) =>
       await readSessionSenderMessageAnchor(owner.db, leadSessionId, { candidateClientIds: [assignmentId], capturedTurnOnly: true }) === assignmentId,
+    readExecutionTools: async (sessionId: string) => {
+      const engine = maker.getSession(sessionId)?.agentKind;
+      const orcaAvailable = await assertLeadCollabProjectEnabled(sessionId).then(() => true, () => false);
+      const workers = orcaAvailable ? await listWorkersByLead(sessionId) : [];
+      owner.assertCurrent();
+      return {
+        engine,
+        nativeSubagents: 'Use the current engine’s subagent tools when exposed.',
+        ...(orcaAvailable ? {
+          workerControls: ['list_available_models', 'start_team', 'create_worker', 'send_to_worker', 'get_worker_status', 'idle_worker'],
+          workers: workers.map(worker => ({ id: worker.id, label: worker.label, status: worker.status,
+            engine: worker.session.agentKind, model: worker.session.model, local: !worker.executionDevice && !worker.session.agentDeviceId })),
+        } : { workerControls: [] }),
+      };
+    },
     readWorkerAssignments: async (leadSessionId: string, workerIds: readonly string[], sourceInputIds: readonly string[]) => {
       const workers = await listWorkersByLead(leadSessionId);
       const result = [];
@@ -16557,8 +16628,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       && inputCoordinator.getActiveInputClientId(id, generation) === active.clientId
       ? { requestId, activeInputId: active.clientId, sessionInstanceId: live.instanceId, generation }
       : undefined;
+    let guardActivityDispatch: (() => void) | undefined;
     const assertCaller = () => {
       owner.assertCurrent();
+      guardActivityDispatch?.();
       if (maker.getSession(id) !== live || isSessionSharedTaskActive(id)
         || inputCoordinator.getAcceptedInputProvenance(id)?.clientId !== active?.clientId
         || ((command.action === 'report' || command.action === 'wait_for_workers')
@@ -16635,6 +16708,33 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         scheduleAgentBotEvent(owner, { origin: 'activity_post', parent: route.rootSessionId, rootId: route.rootClientId });
         return { ok: true };
       }
+      const activityKey = cancellationRootKey(route.rootSessionId, route.rootClientId);
+      if (command.action === 'dispatch' || command.action === 'continue') {
+        guardActivityDispatch = () => {
+          if (cancellingActivityRoots.has(activityKey)
+            || (source?.state === 'interrupted' && !active?.manualHistoryReplay && nativeInput !== source.startupContinuationId)) {
+            throw new Error('The original activity is cancelling this assignment.');
+          }
+        };
+        assertCaller();
+      }
+      if (command.action === 'cancel_execution') {
+        if (event || checkpoint || !source || !explicitExecutionCancellation(source.text)) {
+          return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'Cancellation requires the owner to explicitly name an execution in this activity.' };
+        }
+        const projects = await buddyActivities.listDuplexProjects(route.rootSessionId, buddyReceiptPorts(owner), { rootId: route.rootClientId });
+        const named = projects.filter(project => source.text.includes(project.activityId) || source.text.includes(project.goal));
+        const target = named.length === 1 ? named[0] : !named.length && projects.length === 1 ? projects[0] : undefined;
+        if (target?.activityId !== command.activity_id) {
+          return { ok: false, errorCode: 'CONFLICT', message: 'Name one matching execution in the owner request.' };
+        }
+        assertCaller();
+        const state = await buddyActivities.cancelDuplexExecution({
+          id: command.activity_id, parent: route.rootSessionId, rootId: route.rootClientId,
+          requestId: source.id, expectedRevision: command.expected_revision,
+        }, buddyReceiptPorts(owner));
+        return { ok: true, orchestration: { cancellation: state } };
+      }
       if (command.action !== 'read' && command.action !== 'continue' && command.action !== 'dispatch' && command.action !== 'publish') {
         return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'Only the bound execution can report.' };
       }
@@ -16642,7 +16742,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       assertCaller();
       if (command.action === 'read' || command.action === 'publish') {
         if (!command.activity_id) {
-          return { ok: true as const, activities: ownProjects.map(project => project.view) };
+          return { ok: true as const, activities: ownProjects.map(project => project.view), orchestration: {
+            role: 'activity', rootId: route.rootClientId, goal: root.target.new?.goal,
+            controls: ['read', 'dispatch', 'continue', 'post', 'publish', 'cancel_execution'],
+            executions: ownProjects.map(project => summarizeAgentBotExecution(project.view)),
+          } };
         }
         if (!ownProjects.some(project => project.activityId === command.activity_id)) {
           return { ok: false, errorCode: 'NOT_FOUND', message: 'The activity has no matching project execution.' };
@@ -17901,11 +18005,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         .orderBy(desc(messages.createdAt), desc(messages.id)).limit(1);
       owner.assertCurrent();
       const relatedProjects = projects.filter(project => project.rootId === rootClientId);
-      const projectSummaries: ActivityProjectSummary[] = relatedProjects.slice(-4).map(project => ({
-        id: project.activityId,
-        title: project.view.title,
-        state: projectPhaseToSummaryState(project.view.phase),
-      }));
+      const projectSummaries = relatedProjects.slice(-4).map(project => summarizeAgentBotExecution(project.view));
       const projectConclusion = [...relatedProjects].reverse().find(project => project.conclusion)?.conclusion;
       const conclusion = summarizeActivityNote(latestReply ? extractPlainText(latestReply.content) : projectConclusion);
       const lastOutcome = latestUser?.state === 'failed' || latestUser?.state === 'interrupted' ? latestUser.state : undefined;
@@ -17956,9 +18056,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const root = await readTarget(rootId);
       const projects = await buddyActivities.listDuplexProjects(sessionId, buddyReceiptPorts(owner), { rootId });
       const primaryBinding = readParallelBuddyMeta((await visibleMessage(primary.clientId))?.agentMeta);
-      const closing = Boolean(parallelBuddyTarget(primaryBinding, rootId)?.intent);
+      const intent = parallelBuddyTarget(primaryBinding, rootId)?.intent;
+      const closing = intent === 'closeout' || intent === 'archive_only';
       if (closing && !text.trim()) throw new Error('The Agent Bot activity returned no closeout report.');
-      const policy = closing ? { shouldPublish: true, keepDelegated: false, messageKind: 'closeout' as const } : classifyActivityLanePublish({
+      const policy = closing ? { shouldPublish: true, keepDelegated: false, messageKind: 'closeout' as const }
+        : intent === 'cancel' ? { shouldPublish: true, keepDelegated: false, messageKind: 'attention' as const }
+        : classifyActivityLanePublish({
         text,
         requestedKind: root.target.correlationId && (root.target.collaborationMode === 'round_robin'
           || root.target.collaborationMode === 'compete_and_review') ? 'chat' : undefined,
@@ -18232,13 +18335,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const enrichSummary = (previous: ActivitySummary): ActivitySummary => {
           const rootId = previous.id;
           const related = projectsByRoot.get(rootId) ?? [];
-          const projectSummaries: ActivityProjectSummary[] = related.slice(-4).map(item => ({
-            id: item.activityId,
-            kind: item.view.kind ?? 'project',
-            title: item.view.title,
-            ...(item.view.projectName ? { projectName: item.view.projectName } : {}),
-            state: projectPhaseToSummaryState(item.view.phase),
-          }));
+          const projectSummaries = related.slice(-4).map(project => summarizeAgentBotExecution(project.view));
           const latestProjectConclusion = [...related].reverse().find(item => item.conclusion)?.conclusion;
           const conclusion = previous.conclusion ?? summarizeActivityNote(latestProjectConclusion);
           const laneId = laneByRoot.get(rootId);
@@ -18451,6 +18548,42 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           await requireBatch();
           await noteActivityAdmission(automatic.clientId, batch.rootId);
           return text.trim() === '[SILENT]' ? '' : text;
+        }
+
+        if (batch.cancelIntent) {
+          const source = batch.inputs[0]!;
+          await requireBatch();
+          if (source.receipt || !permitsRoutedActivityCancellation(source.part ?? source.text)) throw new Error('Invalid activity cancellation.');
+          batch.markToolStarted();
+          const key = cancellationRootKey(sessionId, batch.rootId);
+          cancellingActivityRoots.add(key);
+          try {
+            const root = await readTarget(batch.rootId);
+            if (root.archivedAt !== null) return t('bots.activity.cancellation.unconfirmed');
+            const lane = await owner.db.select({ id: botSessionLinks.sessionId }).from(botSessionLinks)
+              .where(and(eq(botSessionLinks.botId, start.botId), eq(botSessionLinks.role, 'thread'),
+                eq(botSessionLinks.routeKey, agentBotActivityRouteKey(sessionId, batch.rootId)), isNull(botSessionLinks.archivedAt))).limit(1);
+            const goals = lane[0] ? await visibleDuplexGoals(owner, sessionId, batch.rootId) : [];
+            const inputs = goals.flatMap(goal => ['agent-bot-activity-input:' + goal.id, ...(goal.startupContinuationId ? [goal.startupContinuationId] : [])]);
+            const projects = await buddyActivities.listDuplexProjects(sessionId, buddyReceiptPorts(owner), { rootId: batch.rootId, exhaustive: true });
+            await requireBatch();
+            const stoppedLane = lane[0] && await stopAgentBotOwnedInputs(owner, { sessionId: lane[0].id, inputIds: inputs });
+            const outcomes = await Promise.all(projects.map(async project => ({
+              title: project.goal,
+              state: await buddyActivities.cancelDuplexExecution({
+                id: project.activityId, parent: sessionId, rootId: batch.rootId,
+                requestId: source.clientId, expectedRevision: project.view.revision,
+              }, buddyReceiptPorts(owner)),
+            })));
+            const changed = outcomes.filter(item => item.state !== 'unchanged');
+            const status = stoppedLane === 'unconfirmed' || changed.some(item => item.state === 'unconfirmed') ? 'unconfirmed'
+              : stoppedLane === 'requested' || changed.some(item => item.state === 'requested') ? 'requested'
+              : stoppedLane || changed.length ? 'stopped' : 'unchanged';
+            return [t('bots.activity.cancellation.' + status), ...changed.map(item =>
+              '- ' + item.title.replace(/[\r\n]/g, ' ') + ' — ' + t('bots.activity.cancellation.' + item.state))].join('\n');
+          } finally {
+            cancellingActivityRoots.delete(key);
+          }
         }
 
         if (batch.closeoutIntent) {
@@ -22919,9 +23052,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const link = delivery !== 'steer' && !hostContinuation ? await getWorkerLink({ workerId }) : null;
       const lead = link && inputCoordinator.getAcceptedInputProvenance(link.leadSessionId);
       const assignment = lead?.retrySourceClientId ?? lead?.clientId;
-      const activityDispatch = link && lead && assignment && isBuddyActivityDuplexAssignmentInput(assignment)
+      const activityInput = link && lead && assignment && isBuddyActivityDuplexAssignmentInput(assignment);
+      const activityDispatch = activityInput && link && lead && assignment
         && !isAppSessionBoundaryPending() && await isAgentBotExecutionAssignment(getDbClient().drizzle, link.leadSessionId, assignment)
         && inputCoordinator.getAcceptedInputProvenance(link.leadSessionId)?.clientId === lead.clientId;
+      if (activityInput && !activityDispatch) {
+        return { ok: false as const, dispatchOutcome: {
+          ...createHostSendFailure('SEND_FAILED', 'The original Agent Bot assignment is no longer current.'),
+          source: dispatchMeta.source, context: dispatchMeta.context,
+        } };
+      }
       const result = await dispatchOrEnqueueOrcaInterAgentMessage({
         targetSessionId,
         rawContent: message,
@@ -25258,6 +25398,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const opener = openerId ? maker.getSession(openerId) : undefined;
       const openerInputs = openerId && opener?.getStatus() === 'active' && !opener.remoteHostId
         ? getSessionActiveInputClientIds(openerId) : [];
+      if (openerId && opener?.getStatus() === 'active' && !opener.remoteHostId) {
+        const owner = buddyActivityOwner();
+        const scoped = await isAgentBotScopedTask(owner.db, openerId);
+        owner.assertCurrent();
+        if (scoped) return { ok: false as const, errorCode: 'UNSUPPORTED_CAPABILITY',
+          message: 'Create work through the owning activity with buddy_activity dispatch, or use the execution’s native subagent or local Orca Worker. Use buddy_activity read for the current assignment.' };
+      }
       let projectFromWorkingDir = false;
       if (!params.targetSessionId && !params.createDefaults) {
         if (!params.dispatcherSessionId) {
@@ -28188,6 +28335,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     }),
     reconcileBuddyCheckpoint,
     beforeDispatchUserTurn: async (sessionId, item, signal) => {
+      const assignment = item.retrySourceClientId ?? item.clientId;
+      const ownedSessionId = isBuddyActivityDuplexAssignmentInput(assignment) ? sessionId
+        : item.origin?.kind === 'orca' && !item.orcaReportDelivery ? item.origin.senderSessionId : undefined;
+      if (ownedSessionId) {
+        const owner = buddyActivityOwner();
+        const cancelled = await isCancelledActivityInput(owner.db, ownedSessionId, sessionId, [item.clientId, assignment]);
+        owner.assertCurrent();
+        signal?.throwIfAborted();
+        if (cancelled) throw new Error('[SEND_CANCELLED_BEFORE_DISPATCH] The original activity was cancelled.');
+      }
       if (isRetiredGroupWelcomeInput(item)) throw new Error('INVALID_EXECUTION_TRIGGER');
       if (item.botTaskCoordination) {
         if (isBuddyActivityCheckpoint(item.clientId)) {

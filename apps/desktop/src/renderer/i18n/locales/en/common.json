@@ -13509,6 +13509,12 @@
       "dispatchFailed": "Couldn’t start the task",
       "checkpointInterrupted": "Review was interrupted. Open the original task to verify the result with your buddy.",
       "checkpointRecipientChanged": "The intended chat changed. Open the original task and ask your buddy to take over the review.",
+      "cancellation": {
+        "requested": "Stop requested",
+        "stopped": "Stopped",
+        "unconfirmed": "Stop could not be confirmed",
+        "unchanged": "There is no active work to stop"
+      },
       "executionOutcome": {
         "failed": "Execution failed",
         "cancelled": "Execution was cancelled",

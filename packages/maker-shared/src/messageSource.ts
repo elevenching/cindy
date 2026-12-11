@@ -599,7 +599,10 @@ function buildBuddyActivityReplyHint(
   const resume = activity.resumeFromExisting === true
     ? '继续沿用既有执行记录；动手前先核实此前改动或外部动作的实际结果，不要重复结果不明的写入或外部操作。'
     : '';
-  return [lead, boundary, mode, resume].filter(Boolean).join('');
+  const orchestration = activity.activityExecution === true
+    ? '你是原活动的执行会话。一般工作直接在本会话完成。单引擎分工可用当前引擎的原生子代理。跨引擎独立审查用本会话所属的 Orca Worker，先查 list_available_models，再按实际引擎创建。每个 Worker 只审同一候选，结果留在其最终答复；需要让出本轮时，用 buddy_activity wait_for_workers 登记已派发的 Worker。收到宿主正式续办后汇总并向原活动 report。缺少所需能力时向原活动报告阻塞。'
+    : '';
+  return [lead, boundary, mode, resume, orchestration].filter(Boolean).join('');
 }
 
 export function buildMessageSourceReplyHint(

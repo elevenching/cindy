@@ -522,6 +522,8 @@ describe('buddyActivity reply hint routing', () => {
     const duplexHint = buildMessageSourceReplyHint(duplexSender, { agentKind: 'claude-code', supportsRemote: true })!;
     expect(duplexHint).toContain('涉及改动时先 report verifying');
     expect(duplexHint).toContain('继续沿用既有执行记录');
+    expect(duplexHint).toContain('wait_for_workers');
+    expect(duplexHint).toContain('list_available_models');
     expect(duplexHint).not.toContain('send_to_session');
   });
 
