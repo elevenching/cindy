@@ -1178,6 +1178,45 @@ it('keeps an exact Worker batch waiting across a yield and resumes the original 
   expect([...f.chat.entries()]).toEqual([['buddy-activity:result:' + activity_id, { sessionId: 'lead', message: 'Review requires changes' }]]);
 });
 
+it('reconciles both registered Worker receipts when only their persisted terminals survive', async () => {
+  const f = fixture();
+  const workers = [
+    { workerId: 'astra', sessionId: 'astra-session', inputId: 'astra-issued-input' },
+    { workerId: 'neon', sessionId: 'neon-session', inputId: 'neon-issued-input' },
+  ];
+  const known = new Set<string>();
+  const readPersistedWorkerTerminal = vi.fn(async (sessionId: string, inputId: string) =>
+    known.has(inputId) && workers.some(worker => worker.sessionId === sessionId && worker.inputId === inputId) ? 'completed' as const : undefined);
+  const sendDuplexContinuation = vi.fn(async ({ childSessionId }: { childSessionId: string }) =>
+    ({ ok: true as const, targetSessionId: childSessionId }));
+  const ports = { ...f.ports, readWorkerAssignments: async () => workers, readPersistedWorkerTerminal, sendDuplexContinuation };
+  const initial = mustRead(await f.service.run({ sessionId: 'lead', requestId: 'A', parallelReplyToClientId: 'A',
+    duplex: { rootId: 'A', inputIds: ['A'] } },
+  { action: 'dispatch', kind: 'project', key: 'review', title: 'Review', message: 'Review A' }, ports));
+  const { sessionId, id: activity_id } = initial;
+  const inputId = 'buddy-activity:dispatch:' + activity_id;
+  const lead = { sessionId, inputId, activeInputId: inputId };
+  await f.service.run(lead, { action: 'wait_for_workers', activity_id, expected_revision: initial.revision,
+    worker_ids: workers.map(worker => worker.workerId), progress: 'Await two workers' }, ports);
+  await f.service.onTerminal({ sessionId, inputId, senderSessionId: 'lead', outcome: 'completed', blocked: () => false }, ports);
+  const restarted = createBuddyActivityService();
+  const first = { leadSessionId: sessionId, workerId: 'astra', sessionId: 'astra-session' };
+  const second = { leadSessionId: sessionId, workerId: 'neon', sessionId: 'neon-session' };
+  known.add('outdated-neon-input');
+  await expect(restarted.reconcileWorkerOutcome({ ...first, sessionId: 'foreign' }, ports)).resolves.toBe(false);
+  await expect(restarted.reconcileWorkerOutcome(second, ports)).resolves.toBe(false);
+  expect(readPersistedWorkerTerminal).toHaveBeenCalledExactlyOnceWith('neon-session', 'neon-issued-input');
+  known.add('astra-issued-input');
+  await expect(restarted.reconcileWorkerOutcome(first, ports)).resolves.toBe(true);
+  await expect(restarted.reconcileWorkerOutcome(first, ports)).resolves.toBe(true);
+  expect(sendDuplexContinuation).not.toHaveBeenCalled();
+  known.add('neon-issued-input');
+  await expect(restarted.reconcileWorkerOutcome(second, ports)).resolves.toBe(true);
+  await expect(restarted.reconcileWorkerOutcome(second, ports)).resolves.toBe(false);
+  expect(sendDuplexContinuation).toHaveBeenCalledOnce();
+  expect(f.chat.size).toBe(0);
+});
+
 it('cancels only the named execution and its registered Worker, ignoring late successful reports', async () => {
   const f = fixture();
   const worker = { workerId: 'reviewer', sessionId: 'worker', inputId: 'review-input' };

@@ -15844,6 +15844,19 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   const cancellingActivityRoots = new Set<string>();
   const cancellationRootKey = (parent: string, rootId: string) => JSON.stringify([parent, rootId]);
   let scheduleAgentBotEvent: (owner: BuddyOwner, event: AgentBotCoordinationEvent) => void = () => {};
+  const readPersistedActivityTerminal = async (owner: BuddyOwner, child: string, inputId: string) => {
+    const meta = sql`case when json_valid(${messages.agentMeta}) then ${messages.agentMeta} end`;
+    const [row] = await owner.db.select({ role: messages.role }).from(messages)
+      .innerJoin(sessions, eq(sessions.id, messages.sessionId))
+      .where(and(eq(messages.sessionId, child), isNull(messages.rewindAt), isNull(sessions.remoteHostId),
+        isNull(sessions.agentDeviceId), or(isNull(sessions.clearedAt), gt(messages.createdAt, sessions.clearedAt)),
+        sql`json_extract(${meta}, '$.replyToClientId') = ${inputId}`,
+        or(eq(messages.role, 'error'), and(eq(messages.role, 'assistant'),
+          sql`json_extract(${meta}, '$.turnCompleted') = 1`))))
+      .orderBy(desc(messages.createdAt), desc(messages.id)).limit(1);
+    owner.assertCurrent();
+    return row?.role === 'error' ? 'failed' as const : row ? 'completed' as const : undefined;
+  };
   const buddyReceiptPorts = (owner: ReturnType<typeof buddyActivityOwner>) => ({
     ...owner,
     closeout: buddyActivityCloseout(owner),
@@ -16017,21 +16030,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       owner.assertCurrent();
       return receipt?.state;
     },
+    readPersistedWorkerTerminal: (child: string, inputId: string) => readPersistedActivityTerminal(owner, child, inputId),
     readDuplexTerminal: async (child: string, inputId: string) => {
       const live = maker.getSession(child);
       if (isSessionSharedTaskActive(child) || inputCoordinator.isExecutionPaused(child) || buddyActivityPending(child)
         || (live && (live.isTurnRunning() || buddySessionHeld(live) || await buddySessionHasBackgroundWork(live)))) return;
-      const meta = sql`case when json_valid(${messages.agentMeta}) then ${messages.agentMeta} end`;
-      const [row] = await owner.db.select({ role: messages.role }).from(messages)
-        .innerJoin(sessions, eq(sessions.id, messages.sessionId))
-        .where(and(eq(messages.sessionId, child), isNull(messages.rewindAt), isNull(sessions.remoteHostId),
-          isNull(sessions.agentDeviceId), or(isNull(sessions.clearedAt), gt(messages.createdAt, sessions.clearedAt)),
-          sql`json_extract(${meta}, '$.replyToClientId') = ${inputId}`,
-          or(eq(messages.role, 'error'), and(eq(messages.role, 'assistant'),
-            sql`json_extract(${meta}, '$.turnCompleted') = 1`))))
-        .orderBy(desc(messages.createdAt), desc(messages.id)).limit(1);
-      owner.assertCurrent();
-      return row?.role === 'error' ? 'failed' as const : row ? 'completed' as const : undefined;
+      return readPersistedActivityTerminal(owner, child, inputId);
     },
     hasLiveCheckpoint: (sessionId: string, clientId: string, coordination: BotTaskCoordination) => {
       owner.assertCurrent();
@@ -22940,14 +22944,17 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       inputCoordinator.mergeQueuedMessagesAtomically(sessionId, clientIds, buildReplacement).merged,
   };
 
-  const recordBoundWorkerOutcome = async (input: Parameters<typeof buddyActivities.recordWorkerOutcome>[0]) => {
+  const recordBoundWorkerOutcome = async (input:
+    Omit<Parameters<typeof buddyActivities.recordWorkerOutcome>[0], 'inputId'> & { inputId?: string }) => {
     if (!getCurrentDbClientSnapshot() || isAppSessionBoundaryPending() || isSessionSharedTaskActive(input.sessionId)
       || isSessionSharedTaskActive(input.leadSessionId)) return false;
     const owner = buddyActivityOwner();
     try {
       await drainPersistQueue();
       owner.assertCurrent();
-      return await buddyActivities.recordWorkerOutcome(input, buddyReceiptPorts(owner));
+      const ports = buddyReceiptPorts(owner);
+      if (input.inputId && await buddyActivities.recordWorkerOutcome({ ...input, inputId: input.inputId }, ports)) return true;
+      return await buddyActivities.reconcileWorkerOutcome(input, ports);
     } catch {
       log.warn('Buddy activity could not record the exact Worker outcome');
       return false;

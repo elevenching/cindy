@@ -473,7 +473,7 @@ export interface OrcaTeamServiceDeps {
   holdQueuedMessage(sessionId: string, clientId: string, gate?: SessionQueueHoldGate): void | Promise<void>;
   releaseQueueHold(sessionId: string, gate?: SessionQueueHoldGate): void | Promise<void>;
   recordBoundWorkerOutcome?(input: { leadSessionId: string; workerId: string; sessionId: string;
-    inputId: string; outcome: 'completed' | 'failed' | 'cancelled' }): Promise<boolean>;
+    inputId?: string; outcome: 'completed' | 'failed' | 'cancelled' }): Promise<boolean>;
   sendAutoBridgeToLead(
     leadSessionId: string,
     message: string,
@@ -2498,13 +2498,13 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
           }
           return;
         }
+        const capturedInputId = !staleTerminal && ownsRuntime() ? capture.sourceMessageClientId : undefined;
+        const bound = !params.remoteReport && await deps.recordBoundWorkerOutcome?.({
+          leadSessionId: link.leadSessionId, workerId: link.workerId, sessionId: params.sessionId,
+          ...(capturedInputId && { inputId: capturedInputId }),
+          outcome: manualInterruptSuppressed ? 'cancelled' : params.nativeOutcome ?? (params.status === 'error' ? 'failed' : 'completed'),
+        });
         if (staleTerminal) return;
-        const bound = !params.remoteReport && capture.sourceMessageClientId && ownsRuntime()
-          && await deps.recordBoundWorkerOutcome?.({
-            leadSessionId: link.leadSessionId, workerId: link.workerId, sessionId: params.sessionId,
-            inputId: capture.sourceMessageClientId,
-            outcome: manualInterruptSuppressed ? 'cancelled' : params.nativeOutcome ?? (params.status === 'error' ? 'failed' : 'completed'),
-          });
         if (completionState && bound) {
           await withWorkerTransition(link.workerId, async () => {
             if (autoBridge.get(params.sessionId) === completionState) clearRuntimeState(params.sessionId);

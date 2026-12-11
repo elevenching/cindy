@@ -332,6 +332,7 @@ type ReceiptPorts = Pick<Ports, 'db' | 'assertCurrent' | 'notify' | 'pending' | 
   scheduleDuplexSignal?(signal: DuplexExecutionSignal): void;
   sendDuplexContinuation?(input: { parentSessionId: string; childSessionId: string; rootId?: string; sourceClientId?: string; clientId: string; message: string; files?: AgentInputSerializedFile[]; buddyActivity?: MessageSourceBuddyActivityReply }): Promise<SendResult>;
   sendStartupContinuation?(input: { parent: string; child: string; rootId?: string; clientId: string; message: string; buddyActivity?: MessageSourceBuddyActivityReply }): Promise<boolean>;
+  readPersistedWorkerTerminal?(sessionId: string, inputId: string): Promise<'completed' | 'failed' | undefined>;
   readDuplexTerminal?(child: string, inputId: string): Promise<'completed' | 'failed' | undefined>;
   restoreDuplexGoals?(parent: string, source: string): Promise<{ rootId: string; inputIds: string[] } | undefined>;
   hasLiveCheckpoint?(sessionId: string, clientId: string, coordination: BotTaskCoordination): boolean;
@@ -1381,6 +1382,19 @@ export function createBuddyActivityService() {
     return result === true;
   }
 
+  async function reconcileWorkerOutcome(input: Omit<WorkerAssignment, 'inputId'> & { leadSessionId: string }, ports: ReceiptPorts) {
+    const row = await childActivity(ports.db, input.leadSessionId);
+    ports.assertCurrent();
+    if (!row) return false;
+    const ctx = readContext(row);
+    const worker = ctx.workerWait?.workers.find(item => item.workerId === input.workerId && item.sessionId === input.sessionId);
+    if (!worker) return false;
+    if (worker.outcome) return true;
+    const outcome = await ports.readPersistedWorkerTerminal?.(worker.sessionId, worker.inputId);
+    ports.assertCurrent();
+    return Boolean(outcome && await recordWorkerOutcome({ ...input, inputId: worker.inputId, outcome }, ports));
+  }
+
   async function finishExecutionWithoutReport(ports: ReceiptPorts, row: Row, ctx: ActivityContext,
     input: Pick<Terminal, 'inputId' | 'outputId' | 'outcome'>) {
     const target = row.parentSessionId;
@@ -1609,8 +1623,12 @@ export function createBuddyActivityService() {
             const inputId = ctx.continuation?.inputId ?? activeDuplexAssignments(ctx).at(-1) ?? ctx.assignmentInputId ?? `buddy-activity:dispatch:${id}`;
             if (ctx.workerWait && !ctx.continuation) for (const worker of ctx.workerWait.workers) {
               if (worker.outcome) continue;
-              const outcome = await ports.readDuplexTerminal?.(worker.sessionId, worker.inputId);
-              if (outcome) await recordWorkerOutcome({ ...worker, leadSessionId: pending.childSessionId, outcome }, ports);
+              if (ports.readPersistedWorkerTerminal) {
+                await reconcileWorkerOutcome({ ...worker, leadSessionId: pending.childSessionId }, ports);
+              } else {
+                const outcome = await ports.readDuplexTerminal?.(worker.sessionId, worker.inputId);
+                if (outcome) await recordWorkerOutcome({ ...worker, leadSessionId: pending.childSessionId, outcome }, ports);
+              }
             }
             if (!ctx.workerWait?.yielded && !ctx.heldTerminal && !ports.pending(pending.childSessionId)) {
               const outcome = await ports.readDuplexTerminal?.(pending.childSessionId, ctx.recoveredInputId ?? inputId);
@@ -1932,7 +1950,7 @@ export function createBuddyActivityService() {
   }
 
   return { run, takeCurrentReply, onTerminal, recoverDelivery, blockCheckpointDispatch, releaseHeldTerminal, readInterruptedAssignment,
-    appendDuplexGoals, listDuplexProjects, readStartupProject, decideStartupProject, resolveDuplexDecision, settleDuplexDecisionDispatch, recordWorkerOutcome, cancelDuplexExecution };
+    appendDuplexGoals, listDuplexProjects, readStartupProject, decideStartupProject, resolveDuplexDecision, settleDuplexDecisionDispatch, recordWorkerOutcome, reconcileWorkerOutcome, cancelDuplexExecution };
 }
 
 function canSubmitVerification(context: ActivityContext, report: Report): boolean {

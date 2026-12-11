@@ -60,6 +60,17 @@ it.each(['completed', 'failed', 'cancelled'] as const)('routes a bound %s Worker
   expect(service.hasPendingWorkerReports('lead-1')).toBe(false);
 });
 
+it('requests persisted receipt reconciliation when the Worker terminal has no live input ID', async () => {
+  const recordBoundWorkerOutcome = vi.fn(async () => true);
+  const { service, deps } = createDeps({ recordBoundWorkerOutcome, getActiveInputClientId: () => null });
+  await service.sendToWorker({ callerLeadSessionId: 'lead-1', targetSessionId: 'worker-session-1', message: 'Review' });
+  await service.handleWorkerTerminalTurn({ sessionId: 'worker-session-1', status: 'done', finalText: 'Worker done' });
+  expect(recordBoundWorkerOutcome).toHaveBeenCalledExactlyOnceWith({
+    leadSessionId: 'lead-1', workerId: 'worker-1', sessionId: 'worker-session-1', outcome: 'completed',
+  });
+  expect(deps.sendAutoBridgeToLead).not.toHaveBeenCalled();
+});
+
 describe('model Orca cleanup authority', () => {
   it('preserves archive authority errors after an idle close normally refuses', async () => {
     let allowed = true;
