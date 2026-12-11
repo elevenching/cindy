@@ -3,6 +3,7 @@ import type { AgentBotActivityCloseout, AgentBotCloseoutItem } from '../../share
 import type { AgentBotTargetIntent } from '../../shared/buddyParallelDm.js';
 import type { CloseoutWorktreeInspection } from './agentBotActivityCloseout.js';
 import type { AgentBotTemporaryInspection } from './agentBotActivityTemporary.js';
+import type { DuplexCloseoutCheckpoint } from './buddyActivity.js';
 
 export type CloseoutCommand = Extract<BuddyActivityCommand, {
   action: 'inspect_closeout' | 'archive_execution' | 'recycle_temporary' | 'commit_closeout';
@@ -11,6 +12,16 @@ export type CloseoutCommand = Extract<BuddyActivityCommand, {
 export function isCloseoutCommand(command: BuddyActivityCommand): command is CloseoutCommand {
   return command.action === 'inspect_closeout' || command.action === 'archive_execution'
     || command.action === 'recycle_temporary' || command.action === 'commit_closeout';
+}
+
+export function readCloseoutResumeReceipt(
+  activity: { sessionId: string | null; closeout?: AgentBotActivityCloseout },
+  authorization: DuplexCloseoutCheckpoint['authorization'], permissionMode: string,
+) {
+  const { closeout, sessionId } = activity;
+  if (closeout?.id === authorization.closeoutId && closeout.mode === 'agent'
+    && (closeout.phase === 'working' || closeout.phase === 'pending')
+    && sessionId === authorization.laneSessionId && permissionMode === authorization.permissionMode) return closeout;
 }
 
 export function ownerApprovedWorktreeRetention(text: string | undefined) {

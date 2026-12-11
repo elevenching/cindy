@@ -235,6 +235,7 @@ interface RoutedInput {
 interface Activity extends ActivitySummary {
   inputs: RoutedInput[];
   runAbort?: AbortController;
+  runCompletion?: Promise<void>;
   running: boolean;
   closing?: boolean;
   sealed: boolean;
@@ -403,7 +404,7 @@ export function createAgentBotDuplex() {
       if (activity.running || !activity.inputs.length) continue;
       activity.running = true;
       chat.running++;
-      void execute(chat, activity).finally(() => {
+      activity.runCompletion = execute(chat, activity).finally(() => {
         activity.running = false;
         activity.closing = false;
         activity.sealed = false;
@@ -745,15 +746,21 @@ export function createAgentBotDuplex() {
         return result;
       });
     },
-    dispatchCloseout(
+    async dispatchCloseout(
       sessionId: string,
       rootId: string,
       prepare: (signal: AbortSignal) => Promise<
         | { mode: 'done'; result: AgentBotActivityArchiveResult }
         | { mode: 'agent'; goal?: string; start: (signal: AbortSignal, waitForRouting: () => Promise<void>) => Promise<{ archived: boolean }> }
       >,
+      resume?: true,
     ): Promise<AgentBotActivityArchiveResult> {
       const chat = chatFor(sessionId);
+      if (resume) {
+        const ongoing = chat.activities.get(rootId);
+        if (ongoing?.closing) await ongoing.runCompletion;
+        await drainRouting(chat);
+      }
       return admit(chat, async () => {
         const existing = chat.activities.get(rootId);
         if (chat.routingCount || existing?.running || existing?.inputs.length) return 'busy';
@@ -779,7 +786,7 @@ export function createAgentBotDuplex() {
         chat.running++;
         chat.activities.set(rootId, activity);
         let archived = false;
-        void prepared.start(chat.controller.signal, () => drainRouting(chat)).then(outcome => {
+        activity.runCompletion = prepared.start(chat.controller.signal, () => drainRouting(chat)).then(outcome => {
           archived = outcome.archived;
         }, () => {
           archived = false;

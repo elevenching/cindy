@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { createAgentBotCloseoutRuntime, type CloseoutExecution } from '../agentBotCloseoutRuntime.js';
+import { createAgentBotCloseoutRuntime, readCloseoutResumeReceipt, type CloseoutExecution } from '../agentBotCloseoutRuntime.js';
 import type { Session } from '@cindy/maker-core';
 import { isPlainAgentBotActivityHistory, releaseAgentBotActivityRuntime, selectAgentBotCloseoutPath } from '../agentBotActivityCloseout.js';
 
@@ -10,6 +10,19 @@ it('uses host closeout for an idle question and routes linked or unresolved work
   expect(selectAgentBotCloseoutPath({ ...idle, projectCount: 1 })).toBe('agent');
   expect(selectAgentBotCloseoutPath({ ...idle, hasUnresolvedCloseout: true })).toBe('agent');
   expect(selectAgentBotCloseoutPath({ ...idle, hasPendingInteraction: true })).toBe('agent');
+});
+
+it('restores only the current agent closeout receipt with the same lane and permission mode', () => {
+  const receipt = { id: 'original', updatedAt: 12, inputRevision: '2:2', mode: 'agent' as const,
+    phase: 'pending' as const, items: [], preserveDirtyWorktrees: true as const };
+  const activity = { sessionId: 'lane', closeout: receipt };
+  const authorization = { closeoutId: receipt.id, laneSessionId: 'lane', permissionMode: 'ask' };
+  expect(readCloseoutResumeReceipt(activity, authorization, 'ask')).toBe(receipt);
+  expect(readCloseoutResumeReceipt({ sessionId: 'lane' }, authorization, 'ask')).toBeUndefined();
+  expect(readCloseoutResumeReceipt({ ...activity, closeout: { ...receipt, id: 'new-closeout' } }, authorization, 'ask')).toBeUndefined();
+  expect(readCloseoutResumeReceipt({ ...activity, closeout: { ...receipt, phase: 'completed' } }, authorization, 'ask')).toBeUndefined();
+  expect(readCloseoutResumeReceipt({ ...activity, sessionId: 'another-lane' }, authorization, 'ask')).toBeUndefined();
+  expect(readCloseoutResumeReceipt(activity, authorization, 'bypassPermissions')).toBeUndefined();
 });
 
 it('closes a query and a project through bounded tools, then rechecks blockers before finalization', async () => {

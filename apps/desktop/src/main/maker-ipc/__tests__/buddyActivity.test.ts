@@ -1960,6 +1960,64 @@ it('migrates a pending canonical checkpoint to the owning activity and refuses d
   expect((await f.service.listDuplexProjects('lead', ports, { rootId: 'A' }))[0]?.view.phase).toBe('failed');
 });
 
+it.each(['matching report', 'ordinary supplement', 'different lane', 'failed report', 'native failure'] as const)(
+  'scopes closeout resumption to the exact successful handoff after a %s', async scenario => {
+    const f = fixture();
+    const resumeDuplexCloseout = vi.fn<NonNullable<typeof f.ports.resumeDuplexCloseout>>();
+    const sendDuplexContinuation = vi.fn(async ({ childSessionId }: { childSessionId: string; clientId: string }) =>
+      ({ ok: true as const, targetSessionId: childSessionId }));
+    const ports = { ...f.ports, sendDuplexContinuation, resumeDuplexCloseout };
+    const rootId = 'A';
+    const activity = mustRead(await f.service.run({ sessionId: 'lead', requestId: rootId,
+      duplex: { rootId, inputIds: [rootId], laneSessionId: 'lane-A' } },
+    { action: 'dispatch', key: 'closeout-return', title: 'Project work', message: 'Inspect A' }, ports));
+    const terminal = { sessionId: activity.sessionId, senderSessionId: 'lead', outcome: 'completed' as const, blocked: () => false };
+    const execution = { sessionId: activity.sessionId, inputId: 'buddy-activity:dispatch:' + activity.id };
+    const reported = mustRead(await f.service.run(execution, { action: 'report', activity_id: activity.id,
+      expected_revision: activity.revision, phase: 'completed', progress: 'Done', conclusion: 'First result' }, ports));
+    await f.service.onTerminal({ ...terminal, inputId: execution.inputId }, ports);
+    const delivered = mustRead(await reviewResult(f.service, f, rootId, activity.id, reported.revision, 'Reviewed A', ports));
+    const target = { id: activity.id, parentSessionId: 'lead', childSessionId: activity.sessionId, rootId, inputIds: [] };
+    const authorization = { closeoutId: 'owner-closeout', laneSessionId: scenario === 'different lane' ? 'lane-B' : 'lane-A',
+      permissionMode: 'ask', sourceClientId: 'owner-finish' };
+    await expect(f.service.appendDuplexGoals(target, 'Finish original project', ports, undefined,
+      { forceContinue: true, expectedRevision: delivered.revision, closeoutAuthorization: authorization })).resolves.toBe(true);
+    const assigned = mustRead(await f.service.run({ sessionId: activity.sessionId }, { action: 'read' }, ports));
+    if (scenario === 'ordinary supplement') {
+      await expect(f.service.appendDuplexGoals({ ...target, inputIds: ['new-goal'] }, 'Add new project work', ports, undefined,
+        { expectedRevision: assigned.revision })).resolves.toBe(true);
+    }
+    const inputId = sendDuplexContinuation.mock.calls.at(-1)![0].clientId;
+    const child = { ...execution, inputId };
+    const current = mustRead(await f.service.run(child, { action: 'read' }, ports));
+    const report = { action: 'report' as const, activity_id: activity.id, expected_revision: current.revision,
+      phase: scenario === 'failed report' ? 'failed' as const : 'completed' as const,
+      progress: 'Final check', conclusion: 'Project closeout result', evidence: 'Reviewed task record' };
+    const final = mustRead(await f.service.run(child, report, ports));
+    expect(resumeDuplexCloseout).not.toHaveBeenCalled();
+
+    const recoveredService = createBuddyActivityService();
+    await recoveredService.onTerminal({ ...terminal, inputId, outcome: scenario === 'native failure' ? 'failed' : 'completed' }, ports);
+    const clientId = BUDDY_ACTIVITY_CHECKPOINT_PREFIX + activity.id + ':' + final.revision;
+    if (scenario !== 'matching report') {
+      expect(resumeDuplexCloseout).not.toHaveBeenCalled();
+      expect(f.input.get(clientId)?.sessionId).toBe('lane-A');
+      return;
+    }
+
+    const coordination = { delegationId: 'activity:' + activity.id, senderSessionId: activity.sessionId, runSequence: final.revision };
+    expect(resumeDuplexCloseout).toHaveBeenCalledExactlyOnceWith({ authorization, parentSessionId: 'lead', rootId,
+      activityId: activity.id, clientId, coordination }, expect.any(Function));
+    expect(f.input.has(clientId)).toBe(false);
+    expect(await readBuddyActivityCheckpoint(db, 'lane-A', clientId, coordination)).toBe('ready');
+    await expect(recoveredService.run({ sessionId: 'lead', coordination, duplex: { rootId, inputIds: [], laneSessionId: 'lane-A' } },
+      { action: 'publish', activity_id: activity.id, expected_revision: final.revision, conclusion: 'Verified project closeout' }, ports))
+      .resolves.toMatchObject({ ok: true, activity: { publicationReceipt: { state: 'delivered' } } });
+    await recoveredService.recoverDelivery(ports, () => { throw new Error('Unexpected recovery error'); });
+    expect(resumeDuplexCloseout).toHaveBeenCalledTimes(1);
+  },
+);
+
 it.each(['terminal error', 'restart'])('keeps a successful execution reviewable after a checkpoint %s', async (interruption) => {
   const f = fixture();
   const send = vi.fn(f.ports.send);

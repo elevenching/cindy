@@ -824,6 +824,32 @@ it('never starts a partial wave after exhausting the automatic budget', async ()
 });
 
 describe('closeout candidate isolation and concurrent status queries', () => {
+  it('waits for the owner closeout to settle before starting its returning checkpoint', async () => {
+    const h = harness(new Map());
+    h.port.restoreActivities = async () => [{ id: 'activity-a', goal: 'Project work' }];
+    h.port.resolveTarget = async () => ({ goal: 'Project work' });
+    const closeout = h.stage('owner-finish');
+    const settled = deferred<void>();
+    const mayRelease = deferred<void>();
+    h.port.afterPublishSettle = async () => {
+      settled.resolve();
+      await mayRelease.promise;
+      return { archived: false };
+    };
+    await h.duplex.submit({ clientId: 'owner-finish', text: '收尾', activityRootId: 'activity-a' }, h.port);
+    expect(await closeout.started).toMatchObject({ closeoutIntent: 'closeout', rootId: 'activity-a' });
+    const start = vi.fn(async () => ({ archived: true }));
+    const prepare = vi.fn(async () => ({ mode: 'agent' as const, start }));
+    const resumed = h.duplex.dispatchCloseout(h.port.sessionId, 'activity-a', prepare, true);
+    closeout.finish('Waiting for the original execution');
+    await settled.promise;
+    expect(prepare).not.toHaveBeenCalled();
+    mayRelease.resolve();
+    await expect(resumed).resolves.toBe('pending');
+    expect(start).toHaveBeenCalledTimes(1);
+    h.duplex.abortAll();
+  });
+
   it('excludes a chat-initiated closing activity from appendable candidates and isolates status inquiries', async () => {
     const h = harness(new Map());
     h.port.restoreActivities = async () => [{ id: 'activity-a', goal: 'Fix delivery pipeline' }];

@@ -68,6 +68,22 @@ type ActivityCancellation = {
   targets: Array<ActivityStopTarget & { state: ActivityStopState }>;
 };
 
+type CloseoutAuthorization = {
+  closeoutId: string;
+  laneSessionId: string;
+  permissionMode: string;
+  sourceClientId?: string;
+};
+
+export type DuplexCloseoutCheckpoint = {
+  authorization: CloseoutAuthorization;
+  parentSessionId: string;
+  rootId: string;
+  activityId: string;
+  clientId: string;
+  coordination: BotTaskCoordination;
+};
+
 interface ActivityContext {
   version: 1;
   kind: BuddyActivityKind;
@@ -100,6 +116,7 @@ interface ActivityContext {
   heldTerminal?: { inputId: string; activeInputId?: string; senderSessionId?: string; outputId?: string; outcome: Terminal['outcome'] };
   assignmentSenderId?: string;
   continuation?: { inputId: string; senderSessionId: string; supplementInputIds?: string[]; coordinationKey?: string; resumeWorkers?: true };
+  closeoutContinuation?: { authorization: CloseoutAuthorization; assignmentInputId: string };
   checkpoint?: { sessionId: string; ready?: boolean; nativeFailure?: boolean; settled?: boolean; routeBlocked?: boolean; interrupted?: boolean; deferredForOwnerInput?: true };
   missingReceipt?: { inputId: string; outputId?: string; sessionId: string; nativeFailure?: boolean;
     needsAction?: boolean; actionDelivered?: boolean };
@@ -311,6 +328,7 @@ interface Ports {
   readInputReceipt?(sessionId: string, clientId: string): Promise<string | undefined>;
   canResumeRestartExecution?(sessionId: string, allowArchived?: boolean): Promise<boolean>;
   send(input: { sessionId: string; message: string; clientId: string; coordination?: BotTaskCoordination; reuseExecution?: boolean; silent?: true; buddyActivity?: MessageSourceBuddyActivityReply }): Promise<SendResult>;
+  resumeDuplexCloseout?(checkpoint: DuplexCloseoutCheckpoint, sendOrdinaryCheckpoint: () => Promise<SendResult>): void;
   publish(sessionId: string, clientId: string, message: string,
     stillNeeded?: () => boolean | Promise<boolean>, replyToClientId?: string,
     duplexSources?: { rootId: string; inputIds: string[]; messageKind?: AgentBotMessageKind },
@@ -338,7 +356,7 @@ interface DuplexExecutionSignal {
   progress: string;
 }
 
-type ReceiptPorts = Pick<Ports, 'db' | 'assertCurrent' | 'notify' | 'pending' | 'send' | 'publish' | 'closeout' | 'deviceId' | 'resolveDuplexLane' | 'hasDuplexAttention' | 'settleDuplexTargets'> & {
+type ReceiptPorts = Pick<Ports, 'db' | 'assertCurrent' | 'notify' | 'pending' | 'send' | 'publish' | 'closeout' | 'deviceId' | 'resolveDuplexLane' | 'hasDuplexAttention' | 'settleDuplexTargets' | 'resumeDuplexCloseout'> & {
   readInputReceipt?(sessionId: string, clientId: string): Promise<string | undefined>;
   workerWaitCurrent?(sessionId: string, assignmentId: string): Promise<boolean>;
   stopActivityInputs?(target: ActivityStopTarget): Promise<ActivityStopState>;
@@ -594,10 +612,21 @@ async function sendCheckpoint(ports: ReceiptPorts, row: Row): Promise<SendResult
         : context.kind === 'query' && !context.duplex
           ? `Buddy activity ${activityId} reported its result. Read its conclusion and any evidence with buddy_activity read, and check the execution session if needed. If sufficient, call buddy_activity publish with the exact revision and the reply for the owner; otherwise continue the same execution session to collect what is missing.`
           : `Buddy activity ${activityId} is ready for verification. Read its evidence and corroborate it with the execution session or Buildr. If sufficient, call buddy_activity publish with the exact revision and the one conclusion for the owner; otherwise continue the same execution session to obtain the missing proof.`;
-  return ports.send({ sessionId: target, ...(context.duplex && { silent: true as const }), message: context.duplex
+  const clientId = `${BUDDY_ACTIVITY_CHECKPOINT_PREFIX}${activityId}:${row.runSequence}`;
+  const coordination = { delegationId: row.id, runSequence: row.runSequence, senderSessionId: executionId };
+  const send = () => ports.send({ sessionId: target, ...(context.duplex && { silent: true as const }), message: context.duplex
       ? message + ' You own this activity’s goal. Handle partial evidence, recoverable interruptions and follow-ups here. Use publish for the verified conclusion. Ask the owner only if they need to decide, or use post for a verified milestone or actionable blocker.'
-      : message, clientId: `${BUDDY_ACTIVITY_CHECKPOINT_PREFIX}${activityId}:${row.runSequence}`,
-    coordination: { delegationId: row.id, runSequence: row.runSequence, senderSessionId: executionId } });
+      : message, clientId, coordination });
+  const continuation = context.closeoutContinuation;
+  if (ports.resumeDuplexCloseout && parent && context.duplex && continuation
+    && continuation.authorization.laneSessionId === target
+    && continuation.assignmentInputId === activeDuplexAssignments(context).at(-1)
+    && context.phase === 'reviewing' && context.reportHash && context.conclusion && !context.checkpoint?.nativeFailure) {
+    ports.resumeDuplexCloseout({ authorization: continuation.authorization, parentSessionId: parent,
+      rootId: context.duplex.rootId, activityId, clientId, coordination }, send);
+    return { ok: true, targetSessionId: target };
+  }
+  return send();
 }
 
 function resultClientId(row: Row): string {
@@ -1851,7 +1880,7 @@ export function createBuddyActivityService() {
 
   async function continueDuplex(
     row: Row, ctx: ActivityContext, ports: ReceiptPorts, text: string, files?: AgentInputSerializedFile[], coordinationKey?: string, sourceClientId?: string,
-    resumeWorkers?: true,
+    resumeWorkers?: true, closeoutAuthorization?: CloseoutAuthorization,
   ): Promise<boolean> {
     const intent = { inputId: `buddy-activity:continue:${activityKey(row)}:${row.runSequence}`,
       senderSessionId: row.parentSessionId!, coordinationKey, resumeWorkers };
@@ -1862,6 +1891,7 @@ export function createBuddyActivityService() {
       ...(resumeWorkers && { resultSummary: t('newChat.remoteOutbox.deliveryUnconfirmed') }),
       contextRefsJson: JSON.stringify({
         ...ctx, phase: resumeWorkers ? 'working' : 'retrying', continuation: intent, cancellation: undefined, checkpoint: undefined, reportHash: undefined,
+        closeoutContinuation: closeoutAuthorization && { authorization: closeoutAuthorization, assignmentInputId: intent.inputId },
         verificationAssignmentId: undefined, signal: undefined,
         missingReceipt: undefined, conclusion: undefined, evidence: undefined, finishedReportAt: undefined,
       }),
@@ -1947,7 +1977,7 @@ export function createBuddyActivityService() {
   async function appendDuplexGoals(
     target: { id: string; parentSessionId: string; childSessionId: string; rootId: string; inputIds: string[]; coordinationKey?: string; sourceClientId?: string },
     message: string, ports: ReceiptPorts, files?: AgentInputSerializedFile[],
-    options?: { forceContinue?: boolean; expectedRevision?: number; checkpoint?: BotTaskCoordination },
+    options?: { forceContinue?: boolean; expectedRevision?: number; checkpoint?: BotTaskCoordination; closeoutAuthorization?: CloseoutAuthorization },
   ) {
     return reconcileExclusive(target.id, async () => {
       let row = await readById(ports.db, target.id);
@@ -2002,7 +2032,7 @@ export function createBuddyActivityService() {
           ...(nextDelivery && { activeAssignmentIds: [] }),
           delivery: duplex.delivery + (nextDelivery ? 1 : 0),
         },
-      }, ports, message, files, target.coordinationKey, target.sourceClientId);
+      }, ports, message, files, target.coordinationKey, target.sourceClientId, undefined, options?.closeoutAuthorization);
     });
   }
 
