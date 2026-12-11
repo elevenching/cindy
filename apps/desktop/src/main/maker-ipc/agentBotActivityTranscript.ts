@@ -1,11 +1,110 @@
 import { and, desc, eq, exists, getTableColumns, gt, inArray, isNull, lt, notInArray, or, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/sqlite-core';
 import type { AgentBotActivityMessageCursor } from '../../shared/agentBotActivities.js';
+import { parallelBuddyTarget, readParallelBuddyMeta, type ParallelBuddyMeta } from '../../shared/buddyParallelDm.js';
 import type { DbClient } from '../localDb/client/DbClient.js';
 import { messages } from '../localDb/schema.js';
 import { duplexMetaJson, duplexRoot, duplexRootInput, duplexState, duplexSurface, duplexTargets } from './agentBotLedger.js';
 
 const PAGE_SIZE = 40;
+
+function rebaseInlineRanges<T extends { start: number; end: number }>(
+  ranges: unknown,
+  sliceStart: number,
+  sliceEnd: number,
+): T[] | undefined {
+  if (!Array.isArray(ranges) || sliceStart < 0 || sliceEnd < sliceStart) return undefined;
+  const rebased = ranges.flatMap((item): T[] => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return [];
+    const candidate = item as { start?: unknown; end?: unknown };
+    if (typeof candidate.start !== 'number' || typeof candidate.end !== 'number') return [];
+    if (candidate.start < sliceStart || candidate.end > sliceEnd) return [];
+    return [{ ...(item as T), start: candidate.start - sliceStart, end: candidate.end - sliceStart }];
+  });
+  return rebased.length ? rebased : undefined;
+}
+
+function projectSlicedUserContent(rawContent: string, part: string): string {
+  const trimmed = part.trim();
+  if (!trimmed) return rawContent;
+  try {
+    const parsed: unknown = JSON.parse(rawContent);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const record = parsed as Record<string, unknown>;
+      if (typeof record.text !== 'string' || record.text === trimmed) return rawContent;
+      const leadingTrim = part.length - part.trimStart().length;
+      const rawIndex = record.text.indexOf(part);
+      const sliceStart = rawIndex >= 0 ? rawIndex + leadingTrim : record.text.indexOf(trimmed);
+      const sliceEnd = sliceStart >= 0 ? sliceStart + trimmed.length : -1;
+      const next: Record<string, unknown> = { ...record, text: trimmed };
+      for (const key of ['pastedTextRanges', 'slashCommandRanges', 'agentReferences'] as const) {
+        if (!Object.hasOwn(next, key)) continue;
+        const rebased = rebaseInlineRanges(next[key], sliceStart, sliceEnd);
+        if (rebased) next[key] = rebased;
+        else delete next[key];
+      }
+      return JSON.stringify(next);
+    }
+    if (typeof parsed === 'string') {
+      return parsed === trimmed ? rawContent : JSON.stringify(trimmed);
+    }
+    return trimmed;
+  } catch {
+    return trimmed;
+  }
+}
+
+function projectScopedBuddyParallelMeta(rawMeta: string, rootId: string): string {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawMeta);
+  } catch {
+    return rawMeta;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return rawMeta;
+  const meta = readParallelBuddyMeta(parsed);
+  const target = parallelBuddyTarget(meta, rootId);
+  if (!meta || !target || !meta.targets || meta.targets.length <= 1) return rawMeta;
+  const {
+    startupContinuationId: _startupContinuationId,
+    pausedAtStartup: _pausedAtStartup,
+    delegated: _delegated,
+    executionAction: _executionAction,
+    silent: _silent,
+    targets: _targets,
+    ...rest
+  } = meta;
+  const scopedBuddyParallel: ParallelBuddyMeta = {
+    ...rest,
+    rootId: target.rootId,
+    state: target.state,
+    ...(target.startupContinuationId !== undefined ? { startupContinuationId: target.startupContinuationId } : {}),
+    ...(target.pausedAtStartup !== undefined ? { pausedAtStartup: target.pausedAtStartup } : {}),
+    ...(target.delegated !== undefined ? { delegated: target.delegated } : {}),
+    ...(target.executionAction !== undefined ? { executionAction: target.executionAction } : {}),
+    ...(target.silent !== undefined ? { silent: target.silent } : {}),
+    ...(target.speakerLabel !== undefined ? { speakerLabel: target.speakerLabel } : {}),
+    ...(target.correlationId !== undefined ? { correlationId: target.correlationId } : {}),
+    ...(target.collaborationMode !== undefined ? { collaborationMode: target.collaborationMode } : {}),
+    targets: [target],
+  };
+  return JSON.stringify({ ...(parsed as Record<string, unknown>), buddyParallel: scopedBuddyParallel });
+}
+
+function projectActivityTranscriptRow<T extends { role: string; content: string; agentMeta: string | null }>(
+  row: T,
+  rootId: string,
+): T {
+  if (row.role !== 'user' || !row.agentMeta) return row;
+  const meta = readParallelBuddyMeta(row.agentMeta);
+  const target = parallelBuddyTarget(meta, rootId);
+  if (!meta || !target) return row;
+  const part = typeof target.part === 'string' && target.part.trim() ? target.part : undefined;
+  const content = part ? projectSlicedUserContent(row.content, part) : row.content;
+  const agentMeta = projectScopedBuddyParallelMeta(row.agentMeta, rootId);
+  if (content === row.content && agentMeta === row.agentMeta) return row;
+  return { ...row, content, agentMeta };
+}
 
 export async function readAgentBotActivityTranscript(
   db: DbClient['drizzle'],
@@ -70,7 +169,7 @@ export async function readAgentBotActivityTranscript(
       clearedAt === null ? undefined : gt(quoted.createdAt, clearedAt))) : [];
   const availableIds = new Set(available.map(row => row.clientId));
   return {
-    rows: page.reverse(),
+    rows: page.reverse().map(row => projectActivityTranscriptRow(row, rootId)),
     unavailableQuotes: new Set(quotes.filter(id => !availableIds.has(id))),
     next: rows.length > PAGE_SIZE && oldest ? { createdAt: oldest.createdAt, rowid: oldest.rowid } : null,
   };

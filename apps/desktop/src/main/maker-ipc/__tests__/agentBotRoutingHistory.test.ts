@@ -643,3 +643,235 @@ it('keeps an explicit direct-answer request when the discriminator returns zero 
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+it('rebuilds stale discriminator checkpoints with outcome-based grouping instructions and accepts grouped verbatim slices for the real 3-paragraph message', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-routing-goal-group-'));
+  const scope = ['lead', 'work-bot'];
+  const key = createHash('sha256').update(JSON.stringify(scope)).digest('hex');
+  const file = path.join(directory, `${key}.json`);
+  const p1 = '1. 审查下 归档禁追加验收测试A 这个活动刚才执行的 “收尾” 是否完善，非成果产物和资源是否都关闭、清理干净了';
+  const p2 = '2. “这个活动能结尾吗？” 这个气泡下面显示了 补充 的指向活动，但是后面有新的气泡消息后，就消失看不见了，查查是怎么回事。';
+  const p3 = '3. 用户发出的气泡消息，如果有了对应的 活动单元，以及 补充 指向的活动单元，我希望都能像 Agent Bot 下的 “查看活动” 一样都显示出来，你看怎么放比较好';
+  const group1 = p1;
+  const group2 = `${p2}\n${p3}`;
+  const fullText = `${p1}\n${p2}\n${p3}`;
+  const calls: Array<{ resume?: string; instructions?: string }> = [];
+  const open = async ({ resume, instructions }: { resume?: string; instructions?: string }, host: HostToolRun) => {
+    calls.push({ resume, instructions });
+    return {
+      id: 'disc-grouped',
+      resumed: Boolean(resume),
+      close: async () => {},
+      async call() {
+        host.emit({
+          type: 'text',
+          data: JSON.stringify({
+            collaborationMode: 'independent',
+            targets: [
+              { new: { kind: 'question', goal: '审查活动 A 收尾是否完善' }, part: group1 },
+              { new: { kind: 'question', goal: '排查补充指向消失与设计气泡查看活动入口' }, part: group2 },
+            ],
+          }),
+        });
+        host.emit({ type: 'turn_end', data: { status: 'completed' } });
+      },
+    };
+  };
+  try {
+    await writeFile(file, JSON.stringify({
+      version: 1,
+      instructionSlot: 'system',
+      resume: 'old-session',
+      instructionHash: 'stale-hash',
+      offered: {},
+    }), 'utf8');
+    const routed = await routeAgentBotInput({
+      directory,
+      open,
+      scope,
+      signal: new AbortController().signal,
+      assertCurrent: async () => {},
+      activities: [],
+      input: { clientId: 'real-3-part', text: fullText },
+    });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.resume).toBeUndefined();
+    expect(calls[0]!.instructions).toContain('independently acceptable outcomes');
+    expect(calls[0]!.instructions).toContain('Group sentences, paragraphs, or numbered items that jointly serve the same outcome');
+    expect(calls[0]!.instructions).toContain('rather than splitting by numbering or verb');
+    expect(routed).toMatchObject({
+      targets: [
+        { new: { kind: 'question', goal: '审查活动 A 收尾是否完善' }, part: group1, collaborationMode: 'independent' },
+        { new: { kind: 'question', goal: '排查补充指向消失与设计气泡查看活动入口' }, part: group2, collaborationMode: 'independent' },
+      ],
+    });
+    const persisted = JSON.parse(await readFile(file, 'utf8')) as { instructionHash?: string };
+    expect(persisted.instructionHash).not.toBe('stale-hash');
+    expect(typeof persisted.instructionHash).toBe('string');
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it('validates multi-segment verbatim parts, rejects full-message copies or reordered paraphrases, and preserves independent splits', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-routing-part-validation-'));
+  const p1 = '1. 审查下 归档禁追加验收测试A 这个活动刚才执行的 “收尾” 是否完善，非成果产物和资源是否都关闭、清理干净了';
+  const p2 = '2. “这个活动能结尾吗？” 这个气泡下面显示了 补充 的指向活动，但是后面有新的气泡消息后，就消失看不见了，查查是怎么回事。';
+  const p3 = '3. 用户发出的气泡消息，如果有了对应的 活动单元，以及 补充 指向的活动单元，我希望都能像 Agent Bot 下的 “查看活动” 一样都显示出来，你看怎么放比较好';
+  const group2 = `${p2}\n${p3}`;
+  const makeOpen = (responses: Array<Record<string, unknown>>) => {
+    let index = 0;
+    return async ({ resume }: { resume?: string }, host: HostToolRun) => ({
+      id: `disc-${index + 1}`,
+      resumed: Boolean(resume),
+      close: async () => {},
+      async call() {
+        const reply = responses[index] ?? responses.at(-1)!;
+        index += 1;
+        host.emit({ type: 'text', data: JSON.stringify(reply) });
+        host.emit({ type: 'turn_end', data: { status: 'completed' } });
+      },
+    });
+  };
+  try {
+    const blankSeparatedSource = `${p1}\n\n${p2}\n\n${p3}`;
+    const blankResult = await routeAgentBotInput({
+      directory,
+      scope: ['blank-separated'],
+      signal: new AbortController().signal,
+      assertCurrent: async () => {},
+      activities: [],
+      input: { clientId: 'blank-1', text: blankSeparatedSource },
+      open: makeOpen([{
+        collaborationMode: 'independent',
+        targets: [
+          { new: { kind: 'question', goal: 'Audit A' }, part: p1 },
+          { new: { kind: 'question', goal: 'Investigate & design' }, part: group2 },
+        ],
+      }]),
+    });
+    expect(blankResult).toMatchObject({ targets: [{ part: p1 }, { part: group2 }] });
+
+    const nonContiguousSource = `${p2}\n${p1}\n${p3}`;
+    const nonContiguousResult = await routeAgentBotInput({
+      directory,
+      scope: ['non-contiguous'],
+      signal: new AbortController().signal,
+      assertCurrent: async () => {},
+      activities: [],
+      input: { clientId: 'non-contig-1', text: nonContiguousSource },
+      open: makeOpen([{
+        collaborationMode: 'independent',
+        targets: [
+          { new: { kind: 'question', goal: 'Audit A' }, part: p1 },
+          { new: { kind: 'question', goal: 'Investigate & design' }, part: group2 },
+        ],
+      }]),
+    });
+    expect(nonContiguousResult).toMatchObject({ targets: [{ part: p1 }, { part: group2 }] });
+
+    const fullMsgSource = `${p1}\n${p2}\n${p3}`;
+    const fullCopyOpen = makeOpen([
+      {
+        collaborationMode: 'independent',
+        targets: [
+          { new: { kind: 'question', goal: 'Audit A' }, part: fullMsgSource },
+          { new: { kind: 'question', goal: 'Investigate & design' }, part: group2 },
+        ],
+      },
+      {
+        collaborationMode: 'independent',
+        targets: [
+          { new: { kind: 'question', goal: 'Audit A' }, part: p1 },
+          { new: { kind: 'question', goal: 'Investigate & design' }, part: group2 },
+        ],
+      },
+    ]);
+    const fullCopyRetried = await routeAgentBotInput({
+      directory,
+      scope: ['reject-full-copy'],
+      signal: new AbortController().signal,
+      assertCurrent: async () => {},
+      activities: [],
+      input: { clientId: 'full-copy-1', text: fullMsgSource },
+      open: fullCopyOpen,
+    });
+    expect(fullCopyRetried).toMatchObject({ targets: [{ part: p1 }, { part: group2 }] });
+
+    await expect(routeAgentBotInput({
+      directory,
+      scope: ['reject-reordered'],
+      signal: new AbortController().signal,
+      assertCurrent: async () => {},
+      activities: [],
+      input: { clientId: 'reordered-1', text: fullMsgSource },
+      open: makeOpen([
+        {
+          collaborationMode: 'independent',
+          targets: [
+            { new: { kind: 'question', goal: 'Audit A' }, part: p1 },
+            { new: { kind: 'question', goal: 'Investigate & design' }, part: `${p3}\n${p2}` },
+          ],
+        },
+        {
+          collaborationMode: 'independent',
+          targets: [
+            { new: { kind: 'question', goal: 'Audit A' }, part: p1 },
+            { new: { kind: 'question', goal: 'Investigate & design' }, part: `${p3}\n${p2}` },
+          ],
+        },
+      ]),
+    })).rejects.toThrow('Agent Bot independent targets must use distinct verbatim parts.');
+
+    await expect(routeAgentBotInput({
+      directory,
+      scope: ['reject-paraphrased'],
+      signal: new AbortController().signal,
+      assertCurrent: async () => {},
+      activities: [],
+      input: { clientId: 'paraphrase-1', text: fullMsgSource },
+      open: makeOpen([
+        {
+          collaborationMode: 'independent',
+          targets: [
+            { new: { kind: 'question', goal: 'Audit A' }, part: p1 },
+            { new: { kind: 'question', goal: 'Investigate & design' }, part: `${p2}\n3. 改写后的气泡建议` },
+          ],
+        },
+        {
+          collaborationMode: 'independent',
+          targets: [
+            { new: { kind: 'question', goal: 'Audit A' }, part: p1 },
+            { new: { kind: 'question', goal: 'Investigate & design' }, part: `${p2}\n3. 改写后的气泡建议` },
+          ],
+        },
+      ]),
+    })).rejects.toThrow('Agent Bot independent targets must use distinct verbatim parts.');
+
+    const splitA = '1. 排查桌面端构建失败并给出修复';
+    const splitB = '2. 更新发布说明文档中的版本号';
+    const independentSplit = await routeAgentBotInput({
+      directory,
+      scope: ['independent-deliverables'],
+      signal: new AbortController().signal,
+      assertCurrent: async () => {},
+      activities: [],
+      input: { clientId: 'indep-1', text: `${splitA}\n${splitB}` },
+      open: makeOpen([{
+        collaborationMode: 'independent',
+        targets: [
+          { new: { kind: 'project', goal: 'Fix desktop build' }, part: splitA },
+          { new: { kind: 'project', goal: 'Update release notes version' }, part: splitB },
+        ],
+      }]),
+    });
+    expect(independentSplit).toMatchObject({
+      targets: [
+        { new: { kind: 'project', goal: 'Fix desktop build' }, part: splitA, collaborationMode: 'independent' },
+        { new: { kind: 'project', goal: 'Update release notes version' }, part: splitB, collaborationMode: 'independent' },
+      ],
+    });
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});

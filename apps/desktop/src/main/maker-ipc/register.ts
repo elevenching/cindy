@@ -16864,12 +16864,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const [beforeRequest] = sourceId ? await readAgentBotActivityInbox(owner.db, { sessionId, rootId },
       { botId, clearedAt }, load.projects, owner.pending, undefined, sourceId) : [item];
     const previous = beforeRequest?.closeout;
+    const closeoutOwnerText = args.part?.trim() || args.ownerText;
     const mode = selectAgentBotCloseoutPath({
       projectCount: load.projects.length,
       state: beforeRequest?.state ?? 'failed',
       hasUnresolvedCloseout: Boolean(previous && previous.phase !== 'completed'),
       hasPendingInteraction: Boolean(lane && buddyActivityPending(lane)),
-      hasExtraInstruction: Boolean(args.part) || ownerApprovedWorktreeRetention(args.ownerText),
+      hasExtraInstruction: Boolean(args.part) || ownerApprovedWorktreeRetention(closeoutOwnerText),
     });
     if (mode === 'agent' && !lane) {
       const thread = await ensureBotDmThreadSession({ botId, rootSessionId: sessionId, rootClientId: rootId, activity: true },
@@ -16883,7 +16884,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (!await writeAgentBotActivityCloseout(owner, sessionId, rootId, value)) throw new AgentBotCloseoutBlocked('changed');
       owner.notify(botId);
     };
-    const allowRetain = ownerApprovedWorktreeRetention(args.ownerText);
+    const allowRetain = ownerApprovedWorktreeRetention(closeoutOwnerText);
     const key = closeoutKey(botId, sessionId, rootId);
     runningCloseouts.add(key);
     owner.notify(botId);
@@ -16953,7 +16954,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           }
           const forwarded = [
             'Verify existing delivery or reconcile existing closeout evidence. Do not change source, merge, push, delete, discard, deploy or release as part of this request.',
-            args.ownerText ? 'Owner request: ' + args.ownerText : '',
+            closeoutOwnerText ? 'Owner request: ' + closeoutOwnerText : '',
             'Activity guidance: ' + command.message,
           ].filter(Boolean).join('\n\n');
           assertCaller();
@@ -16971,8 +16972,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             ...project.view, sessionId: project.sessionId, id: project.activityId,
           })), previousCloseout: previous, ownerText: args.ownerText, part: args.part,
         });
-        const request = sourceId && args.ownerText ? await captureRequest(sessionId, message,
-          { clientId: sourceId, authoredText: args.ownerText }, async () => [], true, true) : undefined;
+        const request = sourceId && closeoutOwnerText ? await captureRequest(sessionId, message,
+          { clientId: sourceId, authoredText: closeoutOwnerText }, async () => [], true, true) : undefined;
         const text = await runNativeActivityTurn({ owner, parent: sessionId, lane: laneId,
           clientId: nativeInput, message: request?.message ?? message, provenance: request?.autoReviewUserText,
           signal, assertCurrent: () => assertCurrent(false) });
@@ -17828,7 +17829,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const root = await requireOpenTarget(rootId);
         const projects = await buddyActivities.listDuplexProjects(sessionId, buddyReceiptPorts(owner), { rootId });
         const activeProject = projects.find(item => item.rootId === rootId && !item.conclusion && item.view.phase !== 'failed');
-        const goal = root.goal ?? activeProject?.goal ?? projects.at(-1)?.goal ?? (extractPlainText(root.content) || agentBotAttachmentSummary(root.content)).slice(0, 240);
+        const goal = root.goal ?? activeProject?.goal ?? projects.at(-1)?.goal ?? (root.target.part?.trim() || extractPlainText(root.content) || agentBotAttachmentSummary(root.content)).slice(0, 240);
         const summary = await readActivitySummaryState(rootId, goal, projects);
         return {
           goal,
@@ -17855,7 +17856,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             isNull(botSessionLinks.archivedAt), eq(sessions.status, 'active')))
           .limit(1);
         const projects = await buddyActivities.listDuplexProjects(sessionId, buddyReceiptPorts(owner), { rootId: quoteBinding.rootId });
-        const goal = rootRow.goal ?? lane?.title ?? projects.at(-1)?.goal ?? (extractPlainText(rootRow.content) || agentBotAttachmentSummary(rootRow.content)).slice(0, 240);
+        const goal = rootRow.goal ?? lane?.title ?? projects.at(-1)?.goal ?? (rootRow.target.part?.trim() || extractPlainText(rootRow.content) || agentBotAttachmentSummary(rootRow.content)).slice(0, 240);
         return { ...await readActivitySummaryState(quoteBinding.rootId, goal, projects, lane?.sessionId),
           archived: rootRow.archivedAt !== null };
       },
@@ -17892,12 +17893,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         });
         await assertCurrent();
         assertAdmissionCurrent?.();
+        const quotePart = input.activityRootId && quote?.role === 'user'
+          ? parallelBuddyTarget(readParallelBuddyMeta(quote.agentMeta), input.activityRootId)?.part?.trim()
+          : undefined;
         const receipt = await createDbMessage(sessionId, {
           clientId: input.clientId, role: 'user', createdAt: sourceCreatedAt,
           content: { text: input.text, ...agentBotAttachmentBody(files, inputIdentity),
             ...(input.activityRootId && { activityRootId: input.activityRootId }), ...(quote && input.replyToClientId ? {
             replyQuote: { clientId: input.replyToClientId, role: quote.role,
-              excerpt: (extractPlainText(quote.content) || agentBotAttachmentSummary(quote.content)).slice(0, 480) },
+              excerpt: (quotePart || extractPlainText(quote.content) || agentBotAttachmentSummary(quote.content)).slice(0, 480) },
           } : {}) },
           agentMeta: { buddyParallel: { rootId: input.clientId, state: 'accepted', surface: 'agent-duplex',
             ...(input.receipt && { receipt: input.receipt }) } },
@@ -18278,12 +18282,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               });
             }
           }
+          const quotePart = quote?.role === 'user'
+            ? parallelBuddyTarget(readParallelBuddyMeta(quote.agentMeta), batch.rootId)?.part?.trim()
+            : undefined;
           const background = await readAgentBotBackground(owner, {
             sessionId, botId: start.botId, clearedAt: start.session.clearedAt, target,
             ...(sourceSnapshots.size > 0 ? { sourceSnapshots } : {}),
             quote: quote && item.replyToClientId ? {
               id: item.replyToClientId, createdAt: quote.createdAt,
-              text: extractPlainText(quote.content) || agentBotAttachmentSummary(quote.content),
+              text: quotePart || extractPlainText(quote.content) || agentBotAttachmentSummary(quote.content),
             } : undefined,
           });
           const envelope = buildAgentBotActivityTurnEnvelope({

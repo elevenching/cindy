@@ -298,8 +298,9 @@ export async function ensureBotDmThreadSession(input: {
     : await db.select({ role: messages.role, content: messages.content })
       .from(messages).where(and(eq(messages.sessionId, input.rootSessionId),
         eq(messages.clientId, input.rootClientId), isNull(messages.rewindAt))).limit(1);
-  const subject = root ? extractMessagePreview(root.content, root.role) ?? '' : '';
-  const goal = activityRoot?.target.new?.goal;
+  const part = activityRoot?.target.part?.trim();
+  const goal = activityRoot?.target.new?.goal?.trim();
+  const subject = part || (root ? extractMessagePreview(root.content, root.role) ?? '' : '') || goal || '';
   const title = normalizeAutoTitle(goal || subject) || DEFAULT_DRAFT_SESSION_TITLE;
   owner.assertCurrent();
   const sessionId = resolveBusinessSessionId(undefined);

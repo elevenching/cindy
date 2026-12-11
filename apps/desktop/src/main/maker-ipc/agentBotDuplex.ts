@@ -632,7 +632,7 @@ export function createAgentBotDuplex() {
       for (const binding of targets) {
         const target: Activity = chat.activities.get(binding.rootId) ?? candidates.get(binding.rootId) ?? {
           id: binding.rootId, kind: binding.new?.kind ?? 'question',
-          goal: binding.new?.goal ?? (input.text || input.attachmentNames?.join(', ') || '').slice(0, 240),
+          goal: binding.new?.goal ?? (binding.part?.trim() || input.text || input.attachmentNames?.join(', ') || '').slice(0, 240),
           inputs: [], pendingInputs: [], running: false, sealed: false, version: 0, toolStarted: false,
         };
         if (target.inputs.some(entry => entry.input.clientId === input.clientId)) continue;

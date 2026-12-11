@@ -275,6 +275,7 @@ import {
   archiveBotChannelLanes,
   createBotCanonicalSession,
   ensureBotChannelLaneSession,
+  ensureBotDmThreadSession,
   ensureBotGroupLaneSession,
   findBotChannelLaneSession,
   registerBotIpc,
@@ -5587,6 +5588,116 @@ describe('Bots list unread projection', () => {
     expect(await getBotRemoteResourceSource('bot-1')).toMatchObject({ lastMessagePreview: preview, lastReplyAt: replyAt });
     expect(await invoke('local-db:bots:dm-thread:list', { botId: 'bot-1', rootSessionId: sessionId }))
       .toEqual([expect.objectContaining({ sessionId: thread.sessionId, replyCount, lastReplyAt: replyAt, lastAssistantAt: replyAt })]);
+  });
+
+  it('passes only the target part slice to auto-title generation when opening multi-intent Agent Bot activity lanes', async () => {
+    await invoke('local-db:bots:create', {
+      id: 'bot-duplex',
+      name: 'Work Bot',
+      avatar: '🤖',
+      workMode: 'agent-duplex',
+      capabilities: {
+        harness: 'pi',
+        model: 'z-ai/glm-5.3-flash',
+        permissions: 'trusted',
+      },
+    });
+    const created = await invoke('local-db:bots:create-canonical-session', {
+      botId: 'bot-duplex',
+      expectedCanonicalSessionId: null,
+      expectedProfileVersion: 1,
+    });
+    const chatId = created.session.id as string;
+    const branch2 = 'activity-' + '2'.repeat(40);
+    const branch3 = 'activity-' + '3'.repeat(40);
+    const part1 = '1. Audit activity A closeout';
+    const part2 = '2. Investigate supplement disappearance';
+    const part3 = '3. Design user bubble links';
+    const fullText = `${part1}\n${part2}\n${part3}`;
+    insertMessage(chatId, {
+      id: 'multi-msg',
+      role: 'user',
+      content: { text: fullText },
+      createdAt: 1000,
+      agentMeta: {
+        buddyParallel: {
+          rootId: 'multi-msg',
+          state: 'running',
+          surface: 'agent-duplex',
+          targets: [
+            { rootId: 'multi-msg', state: 'running', part: part1, new: { kind: 'question', goal: 'Audit A closeout' } },
+            { rootId: branch2, rootInputId: 'multi-msg', state: 'running', part: part2, new: { kind: 'question', goal: 'Investigate supplement' } },
+            { rootId: branch3, rootInputId: 'multi-msg', state: 'running', part: part3, new: { kind: 'question', goal: 'Design user bubble' } },
+          ],
+        },
+      },
+    });
+    insertMessage(chatId, {
+      id: 'single-msg',
+      role: 'user',
+      content: { text: 'Single intent activity request' },
+      createdAt: 2000,
+      agentMeta: {
+        buddyParallel: {
+          rootId: 'single-msg',
+          state: 'running',
+          surface: 'agent-duplex',
+          targets: [{ rootId: 'single-msg', state: 'running', new: { kind: 'question', goal: 'Single goal' } }],
+        },
+      },
+    });
+
+    const titleCalls: Array<{ id: string; subject: string; initialTitle: string }> = [];
+    const onCreated = (id: string, subject: string, initialTitle: string) => {
+      titleCalls.push({ id, subject, initialTitle });
+    };
+
+    const res1 = await ensureBotDmThreadSession({ botId: 'bot-duplex', rootSessionId: chatId, rootClientId: 'multi-msg', activity: true }, onCreated);
+    const res2 = await ensureBotDmThreadSession({ botId: 'bot-duplex', rootSessionId: chatId, rootClientId: branch2, activity: true }, onCreated);
+    const res3 = await ensureBotDmThreadSession({ botId: 'bot-duplex', rootSessionId: chatId, rootClientId: branch3, activity: true }, onCreated);
+    const resSingle = await ensureBotDmThreadSession({ botId: 'bot-duplex', rootSessionId: chatId, rootClientId: 'single-msg', activity: true }, onCreated);
+
+    expect([res1.ok, res2.ok, res3.ok, resSingle.ok]).toEqual([true, true, true, true]);
+    expect(titleCalls).toEqual([
+      { id: (res1 as { sessionId: string }).sessionId, subject: part1, initialTitle: 'Audit A closeout' },
+      { id: (res2 as { sessionId: string }).sessionId, subject: part2, initialTitle: 'Investigate supplement' },
+      { id: (res3 as { sessionId: string }).sessionId, subject: part3, initialTitle: 'Design user bubble' },
+      { id: (resSingle as { sessionId: string }).sessionId, subject: 'Single intent activity request', initialTitle: 'Single goal' },
+    ]);
+
+    const p1 = '1. 审查下 归档禁追加验收测试A 这个活动刚才执行的 “收尾” 是否完善，非成果产物和资源是否都关闭、清理干净了';
+    const p2 = '2. “这个活动能结尾吗？” 这个气泡下面显示了 补充 的指向活动，但是后面有新的气泡消息后，就消失看不见了，查查是怎么回事。';
+    const p3 = '3. 用户发出的气泡消息，如果有了对应的 活动单元，以及 补充 指向的活动单元，我希望都能像 Agent Bot 下的 “查看活动” 一样都显示出来，你看怎么放比较好';
+    const group1 = p1;
+    const group2 = `${p2}\n${p3}`;
+    const groupedBranch2 = 'activity-' + 'c'.repeat(40);
+    insertMessage(chatId, {
+      id: 'grouped-real-msg',
+      role: 'user',
+      content: { text: `${p1}\n${p2}\n${p3}` },
+      createdAt: 3000,
+      agentMeta: {
+        buddyParallel: {
+          rootId: 'grouped-real-msg',
+          state: 'running',
+          surface: 'agent-duplex',
+          targets: [
+            { rootId: 'grouped-real-msg', state: 'running', part: group1, new: { kind: 'question', goal: '审查活动 A 收尾是否完善' } },
+            { rootId: groupedBranch2, rootInputId: 'grouped-real-msg', state: 'running', part: group2, new: { kind: 'question', goal: '排查补充指向消失与设计气泡查看活动入口' } },
+          ],
+        },
+      },
+    });
+    titleCalls.length = 0;
+    const gRes1 = await ensureBotDmThreadSession({ botId: 'bot-duplex', rootSessionId: chatId, rootClientId: 'grouped-real-msg', activity: true }, onCreated);
+    const gRes2 = await ensureBotDmThreadSession({ botId: 'bot-duplex', rootSessionId: chatId, rootClientId: groupedBranch2, activity: true }, onCreated);
+    expect([gRes1.ok, gRes2.ok]).toEqual([true, true]);
+    expect(titleCalls).toEqual([
+      { id: (gRes1 as { sessionId: string }).sessionId, subject: group1, initialTitle: '审查活动 A 收尾是否完善' },
+      { id: (gRes2 as { sessionId: string }).sessionId, subject: group2, initialTitle: '排查补充指向消失与设计气泡查看活动入口' },
+    ]);
+    expect(titleCalls[0]!.subject).not.toContain(p2);
+    expect(titleCalls[1]!.subject).not.toContain(p1);
   });
 
   it.each([

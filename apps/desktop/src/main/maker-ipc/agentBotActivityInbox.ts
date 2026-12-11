@@ -209,7 +209,8 @@ export async function readAgentBotActivityInbox(
     closeout: sql<string | null>`json_extract(${duplexMetaJson},
       case when ${duplexRootInput} = ${root} then '$.agentBotCloseout'
         else '$.agentBotCloseoutByRoot."' || ${root} || '"' end)`,
-    goal: sql<string | null>`json_extract(duplex_target.value, '$.new.goal')` }).from(messages)
+    goal: sql<string | null>`json_extract(duplex_target.value, '$.new.goal')`,
+    part: sql<string | null>`json_extract(duplex_target.value, '$.part')` }).from(messages)
     .innerJoin(duplexTargets, eq(duplexRootInput, messages.clientId))
     .where(and(visibleInChat, inArray(root, ids), duplexSurface));
   const sources = new Map(sourceRows.map(row => [row.root, row]));
@@ -237,8 +238,9 @@ export async function readAgentBotActivityInbox(
         : row.running || (lane && activityRunning(lane.id)) || related.some(project => project.phase !== 'completed' && project.phase !== 'failed') ? 'running'
         : row.paused > row.settled && row.paused >= row.failed ? 'waiting'
         : row.failed > row.settled || related.some(project => project.phase === 'failed') ? 'failed' : 'completed';
-    const fallback = source?.goal || (extractPlainText(source?.content) || agentBotAttachmentSummary(source?.content))
-      .replace(/\s+/g, ' ').trim().slice(0, 100);
+    const fallback = source?.goal
+      || (source?.part?.trim() || extractPlainText(source?.content) || agentBotAttachmentSummary(source?.content))
+        .replace(/\s+/g, ' ').trim().slice(0, 100);
     const title = lane?.title && lane.title !== DEFAULT_DRAFT_SESSION_TITLE ? lane.title : fallback;
     return { rootId: row.root, title,
       sessionId: lane?.id ?? null, updatedAt: row.updatedAt, state,

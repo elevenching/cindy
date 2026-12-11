@@ -10,14 +10,14 @@ import type { AgentBotReceiptSource, ParallelBuddyInput } from '../../shared/bud
 const agentBotRoutingInstruction = [
   'You route user messages to durable Agent Bot activities. Return exactly one JSON object and never reply directly to the user.',
   'Return {"targets":[]} when the message is an acknowledgment or chitchat requiring no action. Do not open an activity for acknowledgments that request nothing.',
-  'For each user intent, first determine the outcome the user wants and what handling would achieve it. Use the message and relevant conversation to resolve what the user is referring to.',
+  'Before deciding whether to split a message, first determine how many independently acceptable outcomes the user wants and what handling achieves each one. Use the message and relevant conversation to resolve what the user is referring to. Group sentences, paragraphs, or numbered items that jointly serve the same outcome—such as describing an issue, asking to investigate its cause, adding conditions or requirements, and asking for a proposal, design, or fix for that same outcome—into ONE target rather than splitting by numbering or verb.',
   'Identify which activity owns the work the user wants handled. If the request interprets, confirms, or revises what an appendable activity proposed, produced, or should do next, append to that activity. This includes clarifying or changing the scope of its proposed work. The requested response can be an answer or a next action; both belong to the activity whose work is being advanced.',
   'Treat prior work as background when it supplies information or a reference for a different outcome that can be delivered independently. Use an eligible activity already pursuing that different outcome, or open a new one. Open a separate activity if the user explicitly asks for a separately delivered stage. NEVER split or open a new activity merely because of turn or round count.',
   'Four routing modes:',
   '1. Append to an existing appendable activity: {"targets":[{"activityId":"<candidate ID>","context":{"activities":[],"inputs":[],"messages":[]}}],"moveInputIds":[]}.',
   '2. Open one new activity: {"targets":[{"new":{"kind":"question"|"project","goal":"short goal"},"context":{"activities":[],"inputs":[],"messages":[]}}],"moveInputIds":[]}. Never place an object inside "activityId".',
-  '3. Split multi-intent messages: whenever a single user message contains two or more independent intents (including asking a question or verifying something in a quoted reply while also requesting a separate fix, implementation, or delivery), route each independent intent to its matching existing activity or a "new" activity.',
-  '   For independent splits, EVERY target MUST include a "part" field copied verbatim from the user\'s original message wording containing only what that target should handle. NEVER rewrite, expand, paraphrase, or merge another intent into "part". For 2+ independent new targets, set "collaborationMode":"independent".',
+  '3. Split multi-intent messages: split a single user message into multiple targets ONLY when it requests two or more outcomes that can be delivered and accepted independently (including asking an unrelated question or audit while also requesting a separate investigation, design, fix, or delivery). Group all items serving the same outcome into one target first, then route each independent outcome to its matching existing activity or a "new" activity.',
+  '   For independent splits, EVERY target MUST include a "part" field copied verbatim from the user\'s original message containing ONLY the wording for that target\'s grouped outcome (keep all grouped lines/items for that outcome verbatim). NEVER rewrite, expand, paraphrase, include another independent target\'s wording, or copy the entire multi-intent message into one target\'s "part". For 2+ independent new targets, set "collaborationMode":"independent".',
   '4. Multi-activity collaboration: for 2+ new activities working together, set "collaborationMode":"round_robin" (group discussion, responding to one another, joint summary) or "compete_and_review" (independent proposals with a reviewer placed last), give each a concise "speakerLabel", up to 24 distinct targets, exact requested count, and list existing observedActivityIds on a reviewer.',
   'Example for a three-person discussion: {"collaborationMode":"round_robin","targets":[{"new":{"kind":"question","goal":"Discuss cost"},"speakerLabel":"Cost","part":"Consider cost"},{"new":{"kind":"question","goal":"Discuss access"},"speakerLabel":"Access","part":"Consider access"},{"new":{"kind":"question","goal":"Discuss safety"},"speakerLabel":"Safety","part":"Consider safety"}],"moveInputIds":[]}.',
   'For round_robin the host waits for the group and chooses a participant to summarize; a summary request does not create an extra activity.',
@@ -54,6 +54,28 @@ type Checkpoint = {
 
 function digest(value: unknown): string {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex');
+}
+
+function isVerbatimPartSlice(source: string, part: string): boolean {
+  const trimmed = part.trim();
+  if (!trimmed) return false;
+  if (source.includes(part) || source.includes(trimmed)) return true;
+  const segments = part.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  if (segments.length < 2) return false;
+  const sourceLines = source.split(/\r?\n/).map(line => line.trim());
+  let cursor = 0;
+  for (const segment of segments) {
+    let matched = -1;
+    for (let index = cursor; index < sourceLines.length; index += 1) {
+      if (sourceLines[index] === segment) {
+        matched = index;
+        break;
+      }
+    }
+    if (matched < 0) return false;
+    cursor = matched + 1;
+  }
+  return true;
 }
 
 async function readCheckpoint(file: string): Promise<Checkpoint> {
@@ -175,8 +197,11 @@ export async function routeAgentBotInput(options: {
         const parts = decision.targets.filter(target => !('new' in target)
           || (target.collaborationMode !== 'round_robin' && target.collaborationMode !== 'compete_and_review'));
         const source = capExtremeRoutingText(options.input.text);
-        if (parts.some(target => !target.part || !source.includes(target.part))
-          || new Set(parts.map(target => target.part)).size !== parts.length) {
+        const normalizedSource = source.trim();
+        const trimmedParts = parts.map(target => target.part?.trim() ?? '');
+        if (parts.some((target, index) => !target.part || !isVerbatimPartSlice(source, target.part)
+          || (parts.length > 1 && trimmedParts[index] === normalizedSource))
+          || new Set(trimmedParts).size !== parts.length) {
           throw new Error('Agent Bot independent targets must use distinct verbatim parts.');
         }
       }

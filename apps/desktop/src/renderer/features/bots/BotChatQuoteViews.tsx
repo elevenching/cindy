@@ -1,4 +1,5 @@
 import type { ChatMessage } from '@/lib/makerChatStore';
+import { parallelBuddyTarget } from '../../../shared/buddyParallelDm';
 import type { ChatReplyQuote } from '../../../shared/chatReplyQuote';
 import { BotGroupQuoteBlock, BotGroupQuotePreview } from './BotGroupQuote';
 import type { BotChatQuoteValue } from './botChatQuoteContext';
@@ -30,8 +31,12 @@ export function BotChatReplyTarget({ message, context, agentBotReplySourceIds, a
       if (agentBotActivityId && context.isFirstAgentBotReplyFor
         && !context.isFirstAgentBotReplyFor(message.clientId, agentBotActivityId, target)) return [];
       const original = context.getMessage(target);
-      const quote = isOwnerMessage(original) ? botReplyQuoteFor(original) : undefined;
-      return quote ? [{ target, display: botReplyQuoteDisplay(quote, original, context.names) }] : [];
+      const slicedPart = agentBotActivityId && original?.role === 'user'
+        ? parallelBuddyTarget(original.buddyParallel, agentBotActivityId)?.part?.trim()
+        : undefined;
+      const source = original && slicedPart ? { ...original, content: slicedPart } : original;
+      const quote = isOwnerMessage(source) ? botReplyQuoteFor(source) : undefined;
+      return quote ? [{ target, display: botReplyQuoteDisplay(quote, source, context.names) }] : [];
     });
     if (!quotes.length) return null;
     return <div className="mb-1.5 flex min-w-0 max-w-full flex-col">

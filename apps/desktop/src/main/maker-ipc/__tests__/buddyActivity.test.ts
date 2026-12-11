@@ -1747,7 +1747,8 @@ it('preserves quoted and cross-activity text and replaces the oldest originals u
   const appendix = compose([{ rootId: 'another', inputId: 'recent', ownerText: 'Cross-activity details' }]);
   expect(appendix).toContain('Cross-activity details');
   expect(appendix).toContain(original);
-  expect(appendix).toContain('Only carry out this part: Check only the build');
+  expect(appendix).toContain('Assigned request slice (from a multi-intent user message; carry out only this slice):\nCheck only the build');
+  expect(appendix).not.toContain('Combined owner message');
   const over = compose([
     { rootId: 'another', inputId: 'earliest', ownerText: 'x'.repeat(AGENT_BOT_BACKGROUND_BUDGET) },
     { rootId: 'another', inputId: 'recent', ownerText: 'Recent full text' },
@@ -1876,6 +1877,185 @@ it('archives a derived root independently and reads its unsolicited posts only w
     .toMatchObject([{ rootId: branch, canSupplement: true }]);
   sqlite.prepare("UPDATE messages SET rewind_at = 13 WHERE id = 'user'").run();
   expect((await read()).rows).toEqual([]);
+});
+
+it('projects each multi-intent activity transcript to its own verbatim slice, target metadata, attachments, and rebased inline ranges', async () => {
+  const branch2 = 'activity-' + '2'.repeat(40);
+  const branch3 = 'activity-' + '3'.repeat(40);
+  const part1 = '1. First closeout audit';
+  const part2 = '2. Second supplement check';
+  const part3 = '3. Third bubble UI design';
+  const fullText = `${part1}\n${part2}\n${part3}`;
+  const part1RangeStart = fullText.indexOf('First');
+  const part2RangeStart = fullText.indexOf('Second');
+  const put = sqlite.prepare(`INSERT INTO messages (id, session_id, client_id, role, content, agent_meta, created_at)
+    VALUES (?, 'lead', ?, ?, ?, ?, ?)`);
+  put.run('quoted-prev', 'prev-msg', 'user', JSON.stringify({ text: 'Earlier message' }), JSON.stringify({
+    buddyParallel: { rootId: 'prev-msg', state: 'completed', surface: 'agent-duplex' },
+  }), 9);
+  const attachment = {
+    id: 'att-1',
+    name: 'shot.png',
+    path: '',
+    ext: '.png',
+    size: 1234,
+    category: 'image',
+    mimeType: 'image/png',
+    url: 'cindy-media://blobs/abc.png',
+  };
+  const targets = [
+    {
+      rootId: 'multi-source',
+      state: 'running',
+      delegated: true,
+      executionAction: 'dispatched',
+      silent: true,
+      part: part1,
+      collaborationMode: 'independent',
+      new: { kind: 'question', goal: 'Audit closeout' },
+    },
+    {
+      rootId: branch2,
+      rootInputId: 'multi-source',
+      state: 'completed',
+      delegated: true,
+      executionAction: 'dispatched',
+      silent: true,
+      part: part2,
+      collaborationMode: 'independent',
+      new: { kind: 'question', goal: 'Check supplement' },
+    },
+    {
+      rootId: branch3,
+      rootInputId: 'multi-source',
+      state: 'completed',
+      delegated: true,
+      executionAction: 'dispatched',
+      silent: true,
+      part: part3,
+      collaborationMode: 'independent',
+      new: { kind: 'question', goal: 'Design bubble' },
+    },
+  ];
+  put.run('multi-source-row', 'multi-source', 'user', JSON.stringify({
+    text: fullText,
+    duplexAttachments: [attachment],
+    images: [{ url: attachment.url, mimeType: attachment.mimeType, originalName: attachment.name }],
+    files: [{ name: 'notes.md', path: '/tmp/notes.md' }],
+    replyQuote: { clientId: 'prev-msg', role: 'user', excerpt: 'Earlier message' },
+    pastedTextRanges: [
+      { start: part1RangeStart, end: part1RangeStart + 5, display: '[Pasted 1]' },
+      { start: part2RangeStart, end: part2RangeStart + 6, display: '[Pasted 2]' },
+    ],
+  }), JSON.stringify({
+    buddyParallel: { rootId: 'multi-source', state: 'running', surface: 'agent-duplex', targets },
+  }), 10);
+
+  const readFor = async (rootId: string) => {
+    const result = await readAgentBotActivityTranscript(db, { sessionId: 'lead', rootId, clearedAt: null }, []);
+    expect(result.rows).toHaveLength(1);
+    return {
+      content: JSON.parse(result.rows[0]!.content) as Record<string, unknown>,
+      meta: JSON.parse(result.rows[0]!.agentMeta!) as { buddyParallel: { rootId: string; state: string; targets: Array<{ rootId: string; part?: string }> } },
+    };
+  };
+
+  const view1 = await readFor('multi-source');
+  expect(view1.content.text).toBe(part1);
+  expect(view1.content.duplexAttachments).toEqual([attachment]);
+  expect(view1.content.files).toEqual([{ name: 'notes.md', path: '/tmp/notes.md' }]);
+  expect(view1.content.replyQuote).toEqual({ clientId: 'prev-msg', role: 'user', excerpt: 'Earlier message' });
+  expect(view1.content.pastedTextRanges).toEqual([{ start: part1.indexOf('First'), end: part1.indexOf('First') + 5, display: '[Pasted 1]' }]);
+  expect(view1.meta.buddyParallel).toMatchObject({
+    rootId: 'multi-source',
+    state: 'running',
+    targets: [expect.objectContaining({ rootId: 'multi-source', part: part1 })],
+  });
+
+  const view2 = await readFor(branch2);
+  expect(view2.content.text).toBe(part2);
+  expect(view2.content.duplexAttachments).toEqual([attachment]);
+  expect(view2.content.pastedTextRanges).toEqual([{ start: part2.indexOf('Second'), end: part2.indexOf('Second') + 6, display: '[Pasted 2]' }]);
+  expect(view2.meta.buddyParallel).toMatchObject({
+    rootId: branch2,
+    state: 'completed',
+    targets: [expect.objectContaining({ rootId: branch2, part: part2 })],
+  });
+
+  const view3 = await readFor(branch3);
+  expect(view3.content.text).toBe(part3);
+  expect(view3.content.pastedTextRanges).toBeUndefined();
+  expect(view3.meta.buddyParallel).toMatchObject({
+    rootId: branch3,
+    state: 'completed',
+    targets: [expect.objectContaining({ rootId: branch3, part: part3 })],
+  });
+
+  const stored = sqlite.prepare("SELECT content, agent_meta FROM messages WHERE id = 'multi-source-row'").get() as {
+    content: string;
+    agent_meta: string;
+  };
+  expect(JSON.parse(stored.content).text).toBe(fullText);
+  expect(JSON.parse(stored.agent_meta).buddyParallel.targets).toHaveLength(3);
+});
+
+it('prefers target part over full multi-intent text in inbox fallback titles, routing turns, and cross-activity background', async () => {
+  const branchB = 'activity-' + 'b'.repeat(40);
+  const partA = '1. Audit item A';
+  const partB = '2. Design item B';
+  const put = sqlite.prepare(`INSERT INTO messages (id, session_id, client_id, role, content, agent_meta, created_at)
+    VALUES (?, 'lead', ?, ?, ?, ?, ?)`);
+  put.run('multi-bg-row', 'multi-bg', 'user', JSON.stringify({ text: `${partA}\n${partB}` }), JSON.stringify({
+    buddyParallel: {
+      rootId: 'multi-bg',
+      state: 'completed',
+      surface: 'agent-duplex',
+      targets: [
+        { rootId: 'multi-bg', state: 'completed', part: partA },
+        { rootId: branchB, rootInputId: 'multi-bg', state: 'completed', part: partB },
+      ],
+    },
+  }), 10);
+  put.run('ans-b-row', 'ans-b', 'assistant', 'Done B', JSON.stringify({
+    turnCompleted: true,
+    buddyParallel: { rootId: branchB, state: 'completed', surface: 'agent-duplex', inputIds: ['multi-bg'] },
+  }), 11);
+
+  const inbox = await readAgentBotActivityInbox(db, { sessionId: 'lead' }, { botId: 'bot', clearedAt: null }, [], () => false);
+  expect(inbox.find(item => item.rootId === 'multi-bg')?.title).toBe(partA);
+  expect(inbox.find(item => item.rootId === branchB)?.title).toBe(partB);
+
+  const turns = await readAgentBotRoutingTurns({ db, assertCurrent: () => {} }, 'lead', null);
+  expect(turns.find(turn => turn.rootId === 'multi-bg')?.ownerText).toBe(partA);
+  expect(turns.find(turn => turn.rootId === branchB)?.ownerText).toBe(partB);
+
+  const background = await readAgentBotBackground({ db, assertCurrent: () => {} }, {
+    sessionId: 'lead',
+    botId: 'bot',
+    clearedAt: null,
+    target: {
+      rootId: 'query-b',
+      state: 'running',
+      new: { kind: 'question', goal: 'Inspect B' },
+      context: {
+        activities: [branchB],
+        inputs: [],
+        turns: [{ rootId: branchB, inputId: 'multi-bg', answerId: 'ans-b' }],
+        messages: ['multi-bg', 'ans-b'],
+      },
+    },
+  });
+  expect(background?.turns).toEqual([expect.objectContaining({
+    rootId: branchB,
+    inputId: 'multi-bg',
+    ownerText: partB,
+    answerId: 'ans-b',
+    answer: 'Done B',
+  })]);
+  expect(background?.messages).toEqual([
+    expect.objectContaining({ id: 'multi-bg', role: 'user', rootId: branchB, text: partB }),
+    expect.objectContaining({ id: 'ans-b', role: 'assistant', rootId: branchB, text: 'Done B' }),
+  ]);
 });
 
 it('loads read-only source activity snapshots in readAgentBotBackground for same-chat activities and rejects foreign IDs', async () => {
@@ -2363,4 +2543,112 @@ it('preserves parallel quotes and verification/missing-receipt guards for ordina
     action: 'publish', activity_id: missing.id, expected_revision: missingReview.revision,
     conclusion: 'Corroborated answer', evidence: 'Read original session output',
   }, undefined, missingCheckpoint.coordination)).toMatchObject({ ok: true, activity: { phase: 'completed' } });
+});
+
+it('keeps the 2-group work message isolated across turn envelopes and activity transcripts while preserving the full main-chat record', async () => {
+  const p1 = '1. 审查下 归档禁追加验收测试A 这个活动刚才执行的 “收尾” 是否完善，非成果产物和资源是否都关闭、清理干净了';
+  const p2 = '2. “这个活动能结尾吗？” 这个气泡下面显示了 补充 的指向活动，但是后面有新的气泡消息后，就消失看不见了，查查是怎么回事。';
+  const p3 = '3. 用户发出的气泡消息，如果有了对应的 活动单元，以及 补充 指向的活动单元，我希望都能像 Agent Bot 下的 “查看活动” 一样都显示出来，你看怎么放比较好';
+  const group1 = p1;
+  const group2 = `${p2}\n${p3}`;
+  const fullText = `${p1}\n${p2}\n${p3}`;
+  const root1 = 'work-real-3part';
+  const root2 = 'activity-' + 'c'.repeat(40);
+  const attachment = {
+    id: 'att-real',
+    name: 'clipboard-1796953995621.png',
+    path: '',
+    ext: '.png',
+    size: 546389,
+    category: 'image',
+    mimeType: 'image/png',
+    url: 'cindy-media://blobs/760103016d2c94d8d9ee726e0aeb6bf0f7e998d18526f7b02649ccc661c4eb76.png',
+  };
+  const targets = [
+    {
+      rootId: root1,
+      state: 'running',
+      delegated: true,
+      executionAction: 'dispatched',
+      silent: true,
+      part: group1,
+      collaborationMode: 'independent',
+      new: { kind: 'question', goal: '审查活动 A 收尾是否完善' },
+    },
+    {
+      rootId: root2,
+      rootInputId: root1,
+      state: 'running',
+      delegated: true,
+      executionAction: 'dispatched',
+      silent: true,
+      part: group2,
+      collaborationMode: 'independent',
+      new: { kind: 'question', goal: '排查补充指向消失与设计气泡查看活动入口' },
+    },
+  ];
+  sqlite.prepare(`INSERT INTO messages (id, session_id, client_id, role, content, agent_meta, created_at)
+    VALUES (?, 'lead', ?, 'user', ?, ?, ?)`).run(
+    'work-real-row',
+    root1,
+    JSON.stringify({
+      text: fullText,
+      duplexAttachments: [attachment],
+      images: [{ url: attachment.url, mimeType: attachment.mimeType, originalName: attachment.name }],
+      files: [],
+    }),
+    JSON.stringify({
+      buddyParallel: { rootId: root1, state: 'running', surface: 'agent-duplex', targets },
+    }),
+    20,
+  );
+
+  const env1 = buildAgentBotActivityTurnEnvelope({
+    isInitialTurn: true,
+    explicitPointer: null,
+    projects: [],
+    ownerText: fullText,
+    part: group1,
+  });
+  expect(env1).toContain(group1);
+  expect(env1).not.toContain(p2);
+  expect(env1).not.toContain(p3);
+
+  const env2 = buildAgentBotActivityTurnEnvelope({
+    isInitialTurn: true,
+    explicitPointer: null,
+    projects: [],
+    ownerText: fullText,
+    part: group2,
+  });
+  expect(env2).toContain(p2);
+  expect(env2).toContain(p3);
+  expect(env2).not.toContain(p1);
+
+  const t1 = await readAgentBotActivityTranscript(db, { sessionId: 'lead', rootId: root1, clearedAt: null }, []);
+  expect(t1.rows).toHaveLength(1);
+  const content1 = JSON.parse(t1.rows[0]!.content) as Record<string, unknown>;
+  const meta1 = JSON.parse(t1.rows[0]!.agentMeta!) as { buddyParallel: { rootId: string; targets: Array<{ rootId: string }> } };
+  expect(content1.text).toBe(group1);
+  expect(content1.duplexAttachments).toEqual([attachment]);
+  expect(content1.images).toEqual([{ url: attachment.url, mimeType: attachment.mimeType, originalName: attachment.name }]);
+  expect(meta1.buddyParallel.targets.map(t => t.rootId)).toEqual([root1]);
+
+  const t2 = await readAgentBotActivityTranscript(db, { sessionId: 'lead', rootId: root2, clearedAt: null }, []);
+  expect(t2.rows).toHaveLength(1);
+  const content2 = JSON.parse(t2.rows[0]!.content) as Record<string, unknown>;
+  const meta2 = JSON.parse(t2.rows[0]!.agentMeta!) as { buddyParallel: { rootId: string; targets: Array<{ rootId: string }> } };
+  expect(content2.text).toBe(group2);
+  expect(content2.text).not.toContain(p1);
+  expect(content2.duplexAttachments).toEqual([attachment]);
+  expect(content2.images).toEqual([{ url: attachment.url, mimeType: attachment.mimeType, originalName: attachment.name }]);
+  expect(meta2.buddyParallel.targets.map(t => t.rootId)).toEqual([root2]);
+
+  const stored = sqlite.prepare("SELECT content, agent_meta FROM messages WHERE id = 'work-real-row'").get() as {
+    content: string;
+    agent_meta: string;
+  };
+  expect(JSON.parse(stored.content).text).toBe(fullText);
+  expect(JSON.parse(stored.content).duplexAttachments).toEqual([attachment]);
+  expect(JSON.parse(stored.agent_meta).buddyParallel.targets).toHaveLength(2);
 });

@@ -615,3 +615,177 @@ it('shows the original quote once per activity and keeps its speaker navigation 
   expect(view.container.querySelectorAll('[data-bot-reply-target="request"]')).toHaveLength(2);
   expect(screen.getByRole('button', { name: /Performance/ })).toBeTruthy();
 });
+
+it('quotes only each activity’s own verbatim part slice in BotChatReplyTarget while keeping attachments and locate target', () => {
+  const part1 = '1. Audit A closeout';
+  const part2 = '2. Check supplement disappearance';
+  const part3 = '3. Design user bubble links';
+  const original: ChatMessage = {
+    clientId: 'multi-req',
+    role: 'user',
+    content: `${part1}\n${part2}\n${part3}`,
+    images: [{ url: 'cindy-media://blobs/shot.png', mimeType: 'image/png', originalName: 'shot.png' }],
+    buddyParallel: {
+      rootId: 'multi-req',
+      state: 'completed',
+      surface: 'agent-duplex',
+      targets: [
+        { rootId: 'multi-req', part: part1, state: 'completed' },
+        { rootId: 'act-2', part: part2, state: 'completed' },
+        { rootId: 'act-3', part: part3, state: 'completed' },
+      ],
+    },
+  };
+  const locate = vi.fn();
+  const context: BotChatQuoteValue = {
+    sessionId: 'lead-1',
+    names: { owner: 'Owner', companion: 'Bot' },
+    getMessage: id => (id === original.clientId ? original : undefined),
+    showReplyTargets: true,
+    isFirstReplyFor: () => false,
+    isFirstAgentBotReplyFor: () => true,
+    quote: vi.fn(),
+    locate,
+  };
+
+  for (const [activityId, expectedPart, absentPart] of [
+    ['multi-req', part1, part2],
+    ['act-2', part2, part1],
+    ['act-3', part3, part1],
+  ] as const) {
+    const view = render(
+      <BotChatReplyTarget
+        message={{ clientId: `reply-${activityId}`, replyToClientId: 'multi-req' }}
+        context={context}
+        agentBotActivityId={activityId}
+        agentBotReplySourceIds={['multi-req']}
+      />,
+    );
+    expect(view.container.textContent).toContain(expectedPart);
+    expect(view.container.textContent).not.toContain(absentPart);
+    fireEvent.click(within(view.container).getByRole('button'));
+    expect(locate).toHaveBeenLastCalledWith('multi-req');
+    view.unmount();
+  }
+
+  const imageOnlyOriginal: ChatMessage = {
+    clientId: 'image-only-req',
+    role: 'user',
+    content: '',
+    images: [{ url: 'cindy-media://blobs/shot.png', mimeType: 'image/png', originalName: 'shot.png' }],
+    buddyParallel: {
+      rootId: 'image-only-req',
+      state: 'completed',
+      surface: 'agent-duplex',
+      targets: [
+        { rootId: 'image-only-req', state: 'completed' },
+        { rootId: 'act-img-2', part: '2. Inspect shot', state: 'completed' },
+      ],
+    },
+  };
+  const imageContext: BotChatQuoteValue = {
+    ...context,
+    getMessage: id => (id === imageOnlyOriginal.clientId ? imageOnlyOriginal : undefined),
+  };
+  const imageView = render(
+    <BotChatReplyTarget
+      message={{ clientId: 'reply-img-1', replyToClientId: 'image-only-req' }}
+      context={imageContext}
+      agentBotActivityId="image-only-req"
+      agentBotReplySourceIds={['image-only-req']}
+    />,
+  );
+  expect(imageView.container.textContent).toContain('shot.png');
+  imageView.unmount();
+});
+
+it('renders a single status entry without sibling labels when transcript metadata scopes buddyParallel targets', () => {
+  const view = render(
+    <AgentBotActivityInputStatus
+      meta={{
+        rootId: 'act-2',
+        state: 'completed',
+        surface: 'agent-duplex',
+        executionAction: 'dispatched',
+        silent: true,
+        targets: [
+          {
+            rootId: 'act-2',
+            state: 'completed',
+            executionAction: 'dispatched',
+            silent: true,
+            new: { kind: 'question', goal: 'Goal 2' },
+            part: '2. Check supplement disappearance',
+          },
+        ],
+      }}
+    />,
+  );
+  expect(view.container.querySelectorAll('[data-agent-bot-input-status]')).toHaveLength(1);
+  expect(screen.getByText('bots.duplex.dispatched')).toBeTruthy();
+  expect(screen.queryByText('Goal 2')).toBeNull();
+});
+
+it('quotes only each grouped slice in BotChatReplyTarget for the 2-group real 3-paragraph message and preserves locate', () => {
+  const p1 = '1. 审查下 归档禁追加验收测试A 这个活动刚才执行的 “收尾” 是否完善，非成果产物和资源是否都关闭、清理干净了';
+  const p2 = '2. “这个活动能结尾吗？” 这个气泡下面显示了 补充 的指向活动，但是后面有新的气泡消息后，就消失看不见了，查查是怎么回事。';
+  const p3 = '3. 用户发出的气泡消息，如果有了对应的 活动单元，以及 补充 指向的活动单元，我希望都能像 Agent Bot 下的 “查看活动” 一样都显示出来，你看怎么放比较好';
+  const group1 = p1;
+  const group2 = `${p2}\n${p3}`;
+  const original: ChatMessage = {
+    clientId: 'work-real-quote',
+    role: 'user',
+    content: `${p1}\n${p2}\n${p3}`,
+    images: [{ url: 'cindy-media://blobs/shot.png', mimeType: 'image/png', originalName: 'shot.png' }],
+    buddyParallel: {
+      rootId: 'work-real-quote',
+      state: 'completed',
+      surface: 'agent-duplex',
+      targets: [
+        { rootId: 'work-real-quote', part: group1, state: 'completed' },
+        { rootId: 'work-group-2', part: group2, state: 'completed' },
+      ],
+    },
+  };
+  const locate = vi.fn();
+  const context: BotChatQuoteValue = {
+    sessionId: 'lead-1',
+    names: { owner: 'Owner', companion: 'Bot' },
+    getMessage: id => (id === original.clientId ? original : undefined),
+    showReplyTargets: true,
+    isFirstReplyFor: () => false,
+    isFirstAgentBotReplyFor: () => true,
+    quote: vi.fn(),
+    locate,
+  };
+
+  const view1 = render(
+    <BotChatReplyTarget
+      message={{ clientId: 'reply-g1', replyToClientId: 'work-real-quote' }}
+      context={context}
+      agentBotActivityId="work-real-quote"
+      agentBotReplySourceIds={['work-real-quote']}
+    />,
+  );
+  expect(view1.container.textContent).toContain(group1);
+  expect(view1.container.textContent).not.toContain(p2);
+  expect(view1.container.textContent).not.toContain(p3);
+  fireEvent.click(within(view1.container).getByRole('button'));
+  expect(locate).toHaveBeenLastCalledWith('work-real-quote');
+  view1.unmount();
+
+  const view2 = render(
+    <BotChatReplyTarget
+      message={{ clientId: 'reply-g2', replyToClientId: 'work-real-quote' }}
+      context={context}
+      agentBotActivityId="work-group-2"
+      agentBotReplySourceIds={['work-real-quote']}
+    />,
+  );
+  expect(view2.container.textContent).toContain(p2);
+  expect(view2.container.textContent).toContain(p3);
+  expect(view2.container.textContent).not.toContain(p1);
+  fireEvent.click(within(view2.container).getByRole('button'));
+  expect(locate).toHaveBeenLastCalledWith('work-real-quote');
+  view2.unmount();
+});

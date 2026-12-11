@@ -184,10 +184,15 @@ export function indexAgentBotTurns(rows: readonly {
     const meta = readParallelBuddyMeta(row.meta);
     if (row.role !== 'user' || !meta || meta.receipt || !row.id) return [];
     const inputId = row.id;
-    const ownerText = capExtremeRoutingText(extractPlainText(row.content) ||
-      readAgentBotInputBody(row.content).duplexAttachments?.map(file => file.name).join(', ') || '');
+    const fullText = extractPlainText(row.content) ||
+      readAgentBotInputBody(row.content).duplexAttachments?.map(file => file.name).join(', ') || '';
     return parallelBuddyTargets(meta).filter(target => target.state !== 'accepted' && known.has(target.rootId))
-      .map(target => ({ rootId: target.rootId, inputId, ownerText, ...answers.get(key(target.rootId, inputId)) }));
+      .map(target => ({
+        rootId: target.rootId,
+        inputId,
+        ownerText: capExtremeRoutingText(target.part?.trim() || fullText),
+        ...answers.get(key(target.rootId, inputId)),
+      }));
   });
 }
 
@@ -216,12 +221,15 @@ export async function readAgentBotBackground(owner: Ledger, input: {
   }
   const turns = selected.flatMap(ref => {
     const source = rows.get(ref.inputId);
-    if (source?.role !== 'user' || !parallelBuddyTarget(readParallelBuddyMeta(source.meta), ref.rootId)) return [];
+    const sourceTarget = source?.role === 'user'
+      ? parallelBuddyTarget(readParallelBuddyMeta(source.meta), ref.rootId)
+      : undefined;
+    if (!source || !sourceTarget) return [];
     const answer = ref.answerId ? rows.get(ref.answerId) : undefined;
     const answerMeta = readParallelBuddyMeta(answer?.meta);
     const final = answer?.role === 'assistant' && answerMeta?.rootId === ref.rootId
       && answerMeta.inputIds?.includes(ref.inputId) ? answer : undefined;
-    return [{ rootId: ref.rootId, inputId: ref.inputId, ownerText: extractPlainText(source.content), createdAt: source.createdAt,
+    return [{ rootId: ref.rootId, inputId: ref.inputId, ownerText: sourceTarget.part?.trim() || extractPlainText(source.content), createdAt: source.createdAt,
       attachments: readAgentBotInputBody(source.content).duplexAttachments?.map(({ id, name, url }) => ({ id, name, url })),
       ...(final && { answerId: ref.answerId, answer: extractPlainText(final.content), answerCreatedAt: final.createdAt }) }];
   });
@@ -249,13 +257,30 @@ export async function readAgentBotBackground(owner: Ledger, input: {
       if (root) lanes.set(root.rootClientId, link.id);
     }
   }
+  const requestedActivitySet = new Set(requestedActivities);
+  const requestedInputSet = new Set(target?.context?.inputs ?? []);
   return { sessionId, goal: target?.new?.goal, quote, turns,
     messages: selectedMessages.flatMap(id => {
       const row = rows.get(id);
       if (!row || (row.role !== 'user' && row.role !== 'assistant')) return [];
+      const meta = readParallelBuddyMeta(row.meta);
+      const attachments = readAgentBotInputBody(row.content).duplexAttachments?.map(({ id, name, url }) => ({ id, name, url }));
+      if (row.role === 'user' && meta?.targets && meta.targets.length > 1 && !requestedInputSet.has(id)) {
+        const matched = meta.targets.filter(entry => requestedActivitySet.has(entry.rootId));
+        if (matched.length > 0) {
+          return matched.map(entry => ({
+            id,
+            role: 'user' as const,
+            createdAt: row.createdAt,
+            text: entry.part?.trim() || extractPlainText(row.content),
+            rootId: entry.rootId,
+            attachments,
+          }));
+        }
+      }
       return [{ id, role: row.role, createdAt: row.createdAt, text: extractPlainText(row.content),
-        rootId: readParallelBuddyMeta(row.meta)?.rootId,
-        attachments: readAgentBotInputBody(row.content).duplexAttachments?.map(({ id, name, url }) => ({ id, name, url })) }];
+        rootId: meta?.rootId,
+        attachments }];
     }),
     sources: rootIds.map(rootId => ({
       rootId,
