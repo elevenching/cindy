@@ -11368,7 +11368,7 @@ function startReadyWorktreeMaintenance(): void {
       if (tryGetDbClient() === db) lastWorktreeMaintenanceDb = db;
     },
     recycleCurrentSession: (sessionId, status) =>
-      recycleSessionWorktreeForStatusChange(sessionId, status),
+      recycleSessionWorktreeForStatusChange(sessionId, status, undefined, 'maintenance'),
     onAttemptComplete: async () => {
       await auditRegisteredWorktrees();
       broadcastWorktreeChanged('');

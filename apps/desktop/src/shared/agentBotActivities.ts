@@ -74,6 +74,7 @@ export interface AgentBotActivityCloseout {
   inputRevision: string;
   mode?: 'fast' | 'agent';
   cleanupFingerprint?: string;
+  preserveDirtyWorktrees?: true;
   summary?: string;
   retainedNote?: string;
   phase: 'working' | 'pending' | 'ready' | 'completed';

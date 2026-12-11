@@ -712,12 +712,12 @@ describe('setSessionsStatusInDb', () => {
 
   it('requires the caller to confirm runtime exit before recycling an activity-owned worktree', async () => {
     h.isSessionAlive.mockReturnValue(true);
-    await recycleSessionWorktreeForStatusChange('activity-execution', 'archived', undefined, true);
+    await recycleSessionWorktreeForStatusChange('activity-execution', 'archived', undefined, 'activity');
     expect(h.closeSession).not.toHaveBeenCalled();
     expect(h.recycleWorktreeForRemovedSession).not.toHaveBeenCalled();
 
     h.isSessionAlive.mockReturnValue(false);
-    await recycleSessionWorktreeForStatusChange('activity-execution', 'archived', undefined, true);
+    await recycleSessionWorktreeForStatusChange('activity-execution', 'archived', undefined, 'activity');
     expect(h.closeSession).not.toHaveBeenCalled();
     expect(h.recycleWorktreeForRemovedSession).toHaveBeenCalledWith(
       'activity-execution',

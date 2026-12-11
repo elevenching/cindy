@@ -63,7 +63,7 @@ import { getDbClient } from '../client/current';
 import * as currentDb from '../client/current';
 import type { DbClient } from '../client/DbClient';
 import type { SessionsSetTerminalStatusResult } from '../client/tx/types';
-import { sessions, messages, orcaTeams } from '../schema';
+import { botDelegations, sessions, messages, orcaTeams } from '../schema';
 import {
   autoRenameSessionTitleInDrizzle,
   type AutoRenameSessionTitleResult,
@@ -686,12 +686,12 @@ export async function recycleSessionWorktreeForStatusChange(
   sessionId: string,
   status: unknown,
   capturedScope?: SessionRecycleScope,
-  ownWorktreeOnly = false,
+  mode: 'normal' | 'activity' | 'maintenance' = 'normal',
 ): Promise<void> {
   if (status !== 'deleted' && status !== 'archived') return;
   try {
     const scope = capturedScope ?? captureSessionRecycleScope();
-    await queueSessionWorktreeRecycle(() => recycleSessionWorktreeInQueue(sessionId, scope, ownWorktreeOnly));
+    await queueSessionWorktreeRecycle(() => recycleSessionWorktreeInQueue(sessionId, status, scope, mode));
   } catch (error) {
     log.warn('worktree recycle scheduling postponed', {
       sessionId,
@@ -702,8 +702,9 @@ export async function recycleSessionWorktreeForStatusChange(
 
 async function recycleSessionWorktreeInQueue(
   sessionId: string,
+  status: 'archived' | 'deleted',
   capturedScope: SessionRecycleScope,
-  ownWorktreeOnly: boolean,
+  mode: 'normal' | 'activity' | 'maintenance',
 ): Promise<void> {
   const affectedWorktreeSessionIds = new Set<string>();
   try {
@@ -726,11 +727,18 @@ async function recycleSessionWorktreeInQueue(
           isSessionStillRemovable: isStillRemovable,
           closeSession: async (id) => {
             const host = mh.getMakerIfReady();
-            if (ownWorktreeOnly) {
+            if (mode === 'activity') {
               if (!host || host.isSessionAlive(id)) throw new Error('Worktree runtime release is unconfirmed');
               return;
             }
-            await host?.closeSession(id).catch(() => undefined);
+            if (mode === 'maintenance' && status === 'archived' && host?.isSessionAlive(id)) {
+              const [activity] = await mediaDb.select({ id: botDelegations.id }).from(botDelegations).where(and(
+                eq(botDelegations.childSessionId, id),
+                sql`json_type(case when json_valid(${botDelegations.contextRefsJson}) then ${botDelegations.contextRefsJson} end, '$.duplex.rootId') = 'text'`,
+              )).limit(1);
+              if (activity) throw new Error('Agent Bot activity must confirm runtime release before recycling its worktree');
+            }
+            if (ownerIsCurrent()) await host?.closeSession(id).catch(() => undefined);
           },
         });
         if (!shouldRecycle || !ownerIsCurrent()) return;
@@ -761,7 +769,7 @@ async function recycleSessionWorktreeInQueue(
         });
       });
     };
-    await closeAndRecycle(sessionId, !ownWorktreeOnly);
+    await closeAndRecycle(sessionId, mode !== 'activity');
   } catch (err) {
     log.warn('worktree recycle after session status change failed', {
       sessionId,
