@@ -1,3 +1,4 @@
+import { BUDDY_ACTIVITY_ROW_PREFIX } from '../../../shared/buddyActivity.js';
 import type { BuddyArchiveGuard } from '../../task-management/buddyArchiveGuard.js';
 import type { SessionModelChoiceCommit } from '../sessionModelChoice.js';
 import { INDEFINITE_SNOOZE_UNTIL } from '@cindy/maker-shared/live-task-priority';
@@ -732,9 +733,16 @@ async function recycleSessionWorktreeInQueue(
               return;
             }
             if (mode === 'maintenance' && status === 'archived' && host?.isSessionAlive(id)) {
+              const context = sql`case when json_valid(${botDelegations.contextRefsJson}) then ${botDelegations.contextRefsJson} end`;
               const [activity] = await mediaDb.select({ id: botDelegations.id }).from(botDelegations).where(and(
                 eq(botDelegations.childSessionId, id),
-                sql`json_type(case when json_valid(${botDelegations.contextRefsJson}) then ${botDelegations.contextRefsJson} end, '$.duplex.rootId') = 'text'`,
+                sql`${botDelegations.id} like ${BUDDY_ACTIVITY_ROW_PREFIX + '%'}`,
+                sql`(json_type(${context}, '$.duplex.rootId') = 'text' or exists (
+                  select 1 from ${messages} where ${messages.sessionId} = ${botDelegations.parentSessionId}
+                    and ${messages.role} = 'user' and ${messages.rewindAt} is null
+                    and ${messages.clientId} = json_extract(${context}, '$.parallelReplyToClientId')
+                    and json_extract(case when json_valid(${messages.agentMeta}) then ${messages.agentMeta} end, '$.buddyParallel.surface') = 'agent-duplex'
+                ))`,
               )).limit(1);
               if (activity) throw new Error('Agent Bot activity must confirm runtime release before recycling its worktree');
             }
