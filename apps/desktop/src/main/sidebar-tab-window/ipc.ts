@@ -5,6 +5,7 @@ import { createLogger } from '../logger.js';
 import { focusMainWindow, sendWindowDeepLink } from '../deepLink.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { requireObject, requireString, throwIpcError } from '../utils/ipcValidate.js';
+import { parseAgentBotActivityRouteKey } from '../../shared/botDmThread.js';
 import { MAX_STATE_JSON_BYTES } from '../../shared/rightSidebarTabState.js';
 import type { RsbWindowTabSnapshot } from '../../shared/rightSidebarWindow.js';
 import type {
@@ -16,6 +17,7 @@ import {
   SIDEBAR_TAB_WINDOW_ADOPT_TAB_CHANNEL,
   SIDEBAR_TAB_WINDOW_GET_ASSIGNMENT_CHANNEL,
   SIDEBAR_TAB_WINDOW_MERGE_BACK_CHANNEL,
+  SIDEBAR_TAB_WINDOW_NAVIGATE_ACTIVITY_MESSAGE_CHANNEL,
   SIDEBAR_TAB_WINDOW_NAVIGATE_GROUP_TOPIC_CHANNEL,
   SIDEBAR_TAB_WINDOW_PRESENTATION_READY_CHANNEL,
   SIDEBAR_TAB_WINDOW_RENDERER_READY_CHANNEL,
@@ -175,8 +177,9 @@ function parseOpenRequest(raw: unknown): SidebarTabWindowOpenRequest {
 export function registerSidebarTabWindowIpc(opts: {
   controller: SidebarTabWindowsController;
   getMainWindow: () => BrowserWindow | null;
+  getDetachedSidebarForSession?: (sessionId: string) => BrowserWindow | null;
 }): void {
-  const { controller, getMainWindow } = opts;
+  const { controller, getMainWindow, getDetachedSidebarForSession } = opts;
 
   const isMainWindowSender = (sender: Electron.WebContents): boolean => {
     const main = getMainWindow();
@@ -283,6 +286,25 @@ export function registerSidebarTabWindowIpc(opts: {
     return topicKey
       ? controller.adoptTab(event.sender, tabId, sessionId, snapshot, topicKey)
       : controller.adoptTab(event.sender, tabId, sessionId, snapshot);
+  });
+
+  ipcMain.handle(SIDEBAR_TAB_WINDOW_NAVIGATE_ACTIVITY_MESSAGE_CHANNEL, (event, rawTabId: unknown, rawSessionId: unknown, rawMessageId: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    const tabId = requireId(rawTabId, 'tabId');
+    const sessionId = requireId(rawSessionId, 'sessionId');
+    const messageClientId = requireId(rawMessageId, 'messageClientId');
+    const slot = controller.slotForSender(event.sender);
+    const entry = controller.getState()[tabId];
+    const activity = parseAgentBotActivityRouteKey(entry?.topicKey);
+    const ownsTab = slot && controller.slotOwnsTab(slot, tabId) &&
+      entry?.sessionId === sessionId && activity?.rootSessionId === sessionId;
+    const ownsSidebar = !slot && getDetachedSidebarForSession?.(sessionId)?.webContents === event.sender;
+    if (!ownsTab && !ownsSidebar) {
+      throwIpcError('PERMISSION_DENIED', 'sender does not own this activity conversation');
+    }
+    const sent = sendWindowDeepLink(getMainWindow(), { type: 'session', id: sessionId, messageClientId });
+    if (sent) focusMainWindow();
+    return sent;
   });
 
   ipcMain.handle(SIDEBAR_TAB_WINDOW_NAVIGATE_GROUP_TOPIC_CHANNEL, (event, rawTabId: unknown, rawTarget: unknown) => {

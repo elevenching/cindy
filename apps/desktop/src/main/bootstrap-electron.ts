@@ -3393,6 +3393,7 @@ const sidebarTabWindowsController = new SidebarTabWindowsController({
 registerSidebarTabWindowIpc({
   controller: sidebarTabWindowsController,
   getMainWindow: () => mainWindowRef,
+  getDetachedSidebarForSession: (sessionId) => rsbWindowController.getHandoffWindowForSession(sessionId),
 });
 setRightSidebarTabsChangeBroadcaster((sessionId, senderWebContentsId) => {
   for (const win of BrowserWindow.getAllWindows()) {

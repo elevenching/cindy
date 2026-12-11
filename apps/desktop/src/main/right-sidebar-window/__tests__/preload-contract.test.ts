@@ -76,6 +76,14 @@ it('lets the sidebar retry a shared model catalog without exposing share mutatio
   expect(bridge.invoke).toHaveBeenCalledExactlyOnceWith('provider-share:command', retry);
 });
 
+it('forwards only the activity tab, main conversation and message over the detached navigation bridge', async () => {
+  await import('../../../preload/sidebarWindowPreload');
+  const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];
+  bridge.invoke.mockClear().mockResolvedValueOnce(true);
+  await expect(api.sidebarTabWindow.navigateActivityMessage('tab-activity', 'chat-a', 'result')).resolves.toBe(true);
+  expect(bridge.invoke).toHaveBeenCalledExactlyOnceWith('sidebar-tab-window:navigate-activity-message', 'tab-activity', 'chat-a', 'result');
+});
+
 it('delivers a detached activity supplement with its original activity, quote and attachment', async () => {
   await import('../../../preload/sidebarWindowPreload');
   const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];

@@ -27,6 +27,7 @@ import { focusMainWindow, sendWindowDeepLink } from '../../deepLink.js';
 import {
   SIDEBAR_TAB_WINDOW_ADOPT_TAB_CHANNEL,
   SIDEBAR_TAB_WINDOW_MERGE_BACK_CHANNEL,
+  SIDEBAR_TAB_WINDOW_NAVIGATE_ACTIVITY_MESSAGE_CHANNEL,
   SIDEBAR_TAB_WINDOW_NAVIGATE_GROUP_TOPIC_CHANNEL,
   SIDEBAR_TAB_WINDOW_TEARDOWN_DONE_CHANNEL,
 } from '../../../shared/sidebarTabWindow.js';
@@ -78,9 +79,10 @@ beforeEach(() => {
   handlers().clear();
 });
 
-function register(controller: ReturnType<typeof makeController>) {
+function register(controller: ReturnType<typeof makeController>, getDetachedSidebarForSession?: (sessionId: string) => BrowserWindow | null) {
   registerSidebarTabWindowIpc({
     controller: controller as unknown as SidebarTabWindowsController,
+    getDetachedSidebarForSession,
     getMainWindow: () =>
       ({ isDestroyed: () => false, webContents: mainSender }) as unknown as BrowserWindow,
   });
@@ -110,6 +112,46 @@ describe('sidebar-tab-window IPC', () => {
     });
     expect(focusMainWindow).toHaveBeenCalledTimes(2);
   });
+  it('routes the exact message to the main window only for the popout owning the activity and conversation', async () => {
+    vi.mocked(sendWindowDeepLink).mockClear();
+    vi.mocked(focusMainWindow).mockClear();
+    const controller = makeController();
+    controller.getState.mockReturnValue({
+      'activity-tab': { windowId: 'window-a', sessionId: 'chat-a', topicKey: 'agent-bot-activity:chat-a:request-a', open: true },
+      'other-tab': { windowId: 'window-b', sessionId: 'chat-b', topicKey: 'agent-bot-activity:chat-b:request-b', open: true },
+      'topic-tab': { windowId: 'window-a', sessionId: 'chat-a', topicKey: 'dm-thread:chat-a:request-a', open: true },
+    });
+    controller.slotForSender.mockImplementation(sender => sender === otherSender
+      ? { assignment: { tabs: [{ tabId: 'activity-tab' }, { tabId: 'topic-tab' }] } } : null);
+    register(controller);
+    const navigate = handlers().get(SIDEBAR_TAB_WINDOW_NAVIGATE_ACTIVITY_MESSAGE_CHANNEL)!;
+    await expect(call(navigate, { sender: mainSender }, 'activity-tab', 'chat-a', 'result')).rejects.toThrow(/PERMISSION_DENIED/);
+    await expect(call(navigate, { sender: otherSender }, 'other-tab', 'chat-b', 'result')).rejects.toThrow(/PERMISSION_DENIED/);
+    await expect(call(navigate, { sender: otherSender }, 'topic-tab', 'chat-a', 'result')).rejects.toThrow(/PERMISSION_DENIED/);
+    await expect(call(navigate, { sender: otherSender }, 'activity-tab', 'chat-b', 'result')).rejects.toThrow(/PERMISSION_DENIED/);
+    await expect(call(navigate, { sender: otherSender }, 'activity-tab', 'chat-a', '')).rejects.toThrow(/INVALID_PARAMS/);
+    expect(sendWindowDeepLink).not.toHaveBeenCalled();
+    await expect(call(navigate, { sender: otherSender }, 'activity-tab', 'chat-a', 'result')).resolves.toBe(true);
+    expect(sendWindowDeepLink).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ webContents: mainSender }), {
+      type: 'session', id: 'chat-a', messageClientId: 'result',
+    });
+    expect(focusMainWindow).toHaveBeenCalledTimes(1);
+    vi.mocked(sendWindowDeepLink).mockReturnValueOnce(false);
+    await expect(call(navigate, { sender: otherSender }, 'activity-tab', 'chat-a', 'source')).resolves.toBe(false);
+    expect(focusMainWindow).toHaveBeenCalledTimes(1);
+  });
+
+  it('routes from the full detached sidebar only for the conversation it is currently hosting', async () => {
+    const detached = { webContents: otherSender } as unknown as BrowserWindow;
+    register(makeController(), sessionId => sessionId === 'chat-a' ? detached : null);
+    const navigate = handlers().get(SIDEBAR_TAB_WINDOW_NAVIGATE_ACTIVITY_MESSAGE_CHANNEL)!;
+    await expect(call(navigate, { sender: otherSender }, 'activity-tab', 'chat-b', 'source')).rejects.toThrow(/PERMISSION_DENIED/);
+    await expect(call(navigate, { sender: otherSender }, 'activity-tab', 'chat-a', 'source')).resolves.toBe(true);
+    expect(sendWindowDeepLink).toHaveBeenLastCalledWith(expect.objectContaining({ webContents: mainSender }), {
+      type: 'session', id: 'chat-a', messageClientId: 'source',
+    });
+  });
+
   it('validates optional focus intent and preserves legacy foreground requests', async () => {
     const controller = makeController();
     register(controller);

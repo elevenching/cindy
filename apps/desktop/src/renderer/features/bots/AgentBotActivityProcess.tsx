@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { ExternalLink, ListTree } from 'lucide-react';
 import { useSessionLinkTarget } from '@/components/chat/SessionLinkChip';
 import { buildSessionMessageDeepLink } from '@/lib/deepLink';
@@ -21,6 +21,7 @@ import type { TabKindBodyProps } from '@/features/right-sidebar/types';
 import { openDispatchedTaskTab } from '@/features/right-sidebar/lib/openDispatchedTaskTab';
 import { openBotGlanceTab } from '@/features/right-sidebar/lib/openBotGlanceTab';
 import { useRightSidebarHost } from '@/features/right-sidebar/lib/rightSidebarHostContext';
+import { isSidebarTabWindow } from '@/lib/sidebarTabWindow';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { toast } from '@/lib/toast';
 import { workbenchLinkTarget } from '../../../shared/buildrWorkbenchReference';
@@ -46,6 +47,11 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
   const { t } = useTranslation();
   const visible = active && shellVisible;
   const rightSidebarHost = useRightSidebarHost();
+  const inIndependentSidebar = isSidebarWindow() || isSidebarTabWindow() || Boolean(rightSidebarHost?.isDetached?.());
+  const openInMain = useCallback(async (messageClientId: string) => {
+    const sent = await window.electronAPI.sidebarTabWindow?.navigateActivityMessage?.(ctx.tabId, state.rootSessionId, messageClientId);
+    if (!sent) throw new Error('Could not navigate to the activity’s main conversation');
+  }, [ctx.tabId, state.rootSessionId]);
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
   const ownerKey = `${owner.dataOwnerId ?? ''}:${owner.generation}`;
   const profiles = useBotProfiles();
@@ -98,9 +104,13 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
           { ...quote, activityRootId: activity.rootId });
         if (!activityDraftKey) setAgentBotActivityTarget(state.rootSessionId, activity.rootId, activity.title || t('bots.activity.title'));
       } : undefined,
-      locate: id => requestChatTaskFocus(activity?.sessionId && messages.has(id) ? activity.sessionId : state.rootSessionId, id),
+      locate: id => {
+        if (activity?.sessionId && messages.has(id)) requestChatTaskFocus(activity.sessionId, id);
+        else if (inIndependentSidebar) void openInMain(id).catch(() => toast.error(t('bots.dmThread.openFailed')));
+        else requestChatTaskFocus(state.rootSessionId, id);
+      },
     };
-  }, [activity, activityDraftKey, companionName, conversation, state.rootSessionId, t]);
+  }, [activity, activityDraftKey, companionName, conversation, inIndependentSidebar, openInMain, state.rootSessionId, t]);
   useEffect(() => {
     if (visible && title && title !== state.title) ctx.patchState({ title });
   }, [ctx, state.title, title, visible]);
@@ -125,9 +135,10 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
   </div>;
 
   const heading = activity.title || t('bots.activity.title');
-  const openMainMessage = (target: typeof originalMessage) => {
-    void target.openTarget(isSidebarWindow() || Boolean(rightSidebarHost?.isDetached?.()))
-      .catch(() => toast.error(t('bots.dmThread.openFailed')));
+  const openMainMessage = (messageClientId: string | undefined, target: typeof originalMessage) => {
+    if (!messageClientId) return;
+    const opening = inIndependentSidebar ? openInMain(messageClientId) : target.openTarget(false);
+    void opening.catch(() => toast.error(t('bots.dmThread.openFailed')));
   };
   const supplement = () => {
     if (activity.sessionId) setSupplementRequest(request => request + 1);
@@ -202,12 +213,12 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
   return <div className="flex h-full min-h-0 flex-col" data-agent-activity-process={activity.rootId}>
     <AgentBotActivityHeader activity={activity} heading={heading} pending={activityActions.pending}
       onAction={action => void activityActions.change(activity, action)} onSupplement={supplement}
-      inspection={inspection} onInspect={inspect} onOpenSource={() => openMainMessage(originalMessage)}
+      inspection={inspection} onInspect={inspect} onOpenSource={() => openMainMessage(activity.sourceClientId, originalMessage)}
       inspectionDetails={inspection && <div className="flex max-h-48 flex-col gap-1 overflow-y-auto px-3 pb-2 text-12 text-[var(--text-secondary)]">
           {inspection === 'results' && (result
             ? <div className="flex flex-wrap items-center gap-x-2">
               {result.summary && <span className="min-w-0 break-words" title={result.summary}>{result.summary}</span>}
-              <button type="button" className={inspectionAction} onClick={() => openMainMessage(resultMessage)}>
+              <button type="button" className={inspectionAction} onClick={() => openMainMessage(result.clientId, resultMessage)}>
                 {t('bots.activity.openDeliveredResult')}
               </button>
             </div>

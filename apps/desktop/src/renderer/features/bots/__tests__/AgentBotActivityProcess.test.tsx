@@ -28,6 +28,7 @@ const h = vi.hoisted(() => ({
   openWorkbenchTab: vi.fn(async () => true),
   openExternal: vi.fn(async () => ({ success: true })),
   openMainMessage: vi.fn(async (_href: string, _separate: boolean) => undefined),
+  navigateActivityMessage: vi.fn(async (_tabId: string, _sessionId: string, _messageClientId: string) => true),
   setAgentBotActivityTarget: vi.fn(),
   clearAgentBotActivityTargetForRoot: vi.fn(),
   clearAgentBotActivityTarget: vi.fn(),
@@ -42,6 +43,7 @@ const h = vi.hoisted(() => ({
     id: string; name: string; templateId?: string; avatar?: string | null; avatarColor?: string | null;
   }>,
   sidebarWindow: false,
+  sidebarTabWindow: false,
   locationPathname: '/mock',
 }));
 
@@ -70,6 +72,7 @@ vi.mock('@/features/right-sidebar/lib/openTopicTab', () => ({
 vi.mock('@/cindy-brain/workbenchTaskNavigation', () => ({
   openWorkbenchTab: h.openWorkbenchTab,
 }));
+vi.mock('@/lib/sidebarTabWindow', () => ({ isSidebarTabWindow: () => h.sidebarTabWindow }));
 vi.mock('@/lib/sidebarWindow', () => ({
   isSidebarWindow: () => h.sidebarWindow,
 }));
@@ -150,6 +153,7 @@ const tabState: DmThreadTabState = {
 };
 
 const tabCtx = {
+  tabId: 'tab-activity',
   patchState: h.patchState,
 } as unknown as TabKindBodyProps<DmThreadTabState>['ctx'];
 
@@ -160,6 +164,7 @@ beforeEach(() => {
   h.sessionViewProps = [];
   h.capturedQuoteContext = undefined;
   h.sidebarWindow = false;
+  h.sidebarTabWindow = false;
   h.locationPathname = '/mock';
   h.profiles = [{ id: 'bot-1', name: 'Cindy', avatar: 'sparkles', avatarColor: '#3366ff' }];
   clearDraft(`${sessionComposerDraftKey('lane-session', null)}:bot-reply-quote`);
@@ -167,6 +172,7 @@ beforeEach(() => {
   (window as unknown as { electronAPI: unknown }).electronAPI = {
     openExternal: h.openExternal,
     maker: { changeAgentBotActivityArchive: h.changeArchive },
+    sidebarTabWindow: { navigateActivityMessage: h.navigateActivityMessage },
   };
 });
 
@@ -413,6 +419,23 @@ describe('AgentBotActivityProcess', () => {
       path: '/development-workbench?focus=buildr-workbench%3A%2F%2Faaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa%2F5f0ef016-d569-4dbf-b5aa-c4655e512979&embed=cindy',
     }));
     expect(h.openBotGlanceTab).not.toHaveBeenCalled();
+  });
+
+  it.each(['sidebarWindow', 'sidebarTabWindow'] as const)('opens both original and delivered messages in the main chat from %s', async mode => {
+    h[mode] = true;
+    h.rows = [{ rootId: 'root-1', title: 'Archived work', sessionId: null, updatedAt: 100,
+      archivedAt: 100, state: 'completed', canSupplement: false, sourceClientId: 'source', projects: [],
+      transcript: { companionName: 'Cindy', messages: [], next: null, latestResult: { clientId: 'result', summary: 'Delivered' } } }];
+    render(<AgentBotActivityProcess state={tabState} ctx={tabCtx} />);
+    fireEvent.click(screen.getByRole('button', { name: 'bots.activity.openSourceMessage' }));
+    fireEvent.click(screen.getByRole('button', { name: 'bots.activity.inspectResults' }));
+    fireEvent.click(screen.getByRole('button', { name: 'bots.activity.openDeliveredResult' }));
+    expect(h.navigateActivityMessage.mock.calls).toEqual([['tab-activity', 'lead-1', 'source'], ['tab-activity', 'lead-1', 'result']]);
+    expect(h.openMainMessage).not.toHaveBeenCalled();
+    h.navigateActivityMessage.mockResolvedValueOnce(false);
+    fireEvent.click(screen.getByRole('button', { name: 'bots.activity.openSourceMessage' }));
+    await waitFor(() => expect(h.toastError).toHaveBeenCalledWith('bots.dmThread.openFailed'));
+    expect(h.openMainMessage).not.toHaveBeenCalled();
   });
 
   it('keeps execution navigation available in a detached activity sidebar', () => {
