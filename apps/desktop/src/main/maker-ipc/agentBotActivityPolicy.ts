@@ -1,3 +1,4 @@
+import type { AgentBotActivityCloseout, AgentBotCloseoutItem } from '../../shared/agentBotActivities.js';
 import type { AgentBotMessageKind } from '../../shared/buddyParallelDm.js';
 import type { BuddyActivityKind, BuddyActivityPhase } from '../../shared/buddyActivity.js';
 
@@ -103,19 +104,8 @@ export interface AgentBotBackgroundSource {
   state?: 'waiting' | 'running' | 'completed' | 'failed';
   archived?: boolean;
   closeoutInProgress?: boolean;
-  closeout?: {
-    phase: 'working' | 'pending' | 'ready' | 'completed';
-    mode?: 'fast' | 'agent';
-    failure?: 'inspection' | 'publication' | 'archiving' | 'changed' | 'busy';
-    summary?: string;
-    retainedNote?: string;
-    items?: readonly {
-      sessionId: string;
-      title: string;
-      resource?: 'temporary';
-      state: 'archived' | 'recycled' | 'retained' | 'pending';
-      reason?: string;
-    }[];
+  closeout?: Pick<AgentBotActivityCloseout, 'phase' | 'mode' | 'failure' | 'summary' | 'retainedNote'> & {
+    items?: readonly AgentBotCloseoutItem[];
   };
   executions?: readonly {
     id: string;
@@ -262,17 +252,20 @@ export function buildAgentBotActivityTurnEnvelope(input: {
 const ACTIVITY_CLOSEOUT_POLICY = [
   'Unified Activity Closeout & Archive Protocol (follow strictly):',
   '1. Inventory first: Call buddy_activity with action="inspect_closeout" to inspect every bound execution session (phase, archive status, delivery visibility, worktree cleanliness, branch merge status into sourceBranch, running/queued occupancy) and host-registered temporary directories.',
-  '2. Reclaim only clearly safe resources:',
+  '2. Trace the whole activity, including retries and abandoned attempts. Check the original execution sessions and the actual resource owners for temporary files or scripts, test fixtures and accounts, debug listeners and servers, previews, simulator instances, browser tabs or profiles, schedules and other background work.',
+  '   - For each resource verify ownership, current use, and that it is neither a deliverable nor needed by a deliverable. For work in a bound execution session, use continue on the original execution when it must check or clean its own resources. Verify the result from the actual file, process, service, device, or scheduler after cleanup.',
+  '   - Use the native stop or cleanup entry point for activity-owned disposable resources within the owner’s authorization. Do not touch shared services, real business data, unknown files, or another activity. For unclear ownership, unmerged work, destructive operations, or uncertain results, report the specific object, evidence and needed decision and stop before committing.',
+  '3. Reclaim explicitly managed resources through the host:',
   '   - You may archive completed, idle, cleanly delivered execution sessions whose worktrees, when present, are clean and already merged into sourceBranch via buddy_activity action="archive_execution" (pass session_id/session_ids, or omit to process all eligible safe executions).',
   '   - You may reclaim disposable host-registered temporary files via buddy_activity action="recycle_temporary" (optional session_id). Deliverables, delivery citations, and external/unregistered entries are automatically preserved.',
-  '3. High-risk safety boundary — NEVER force-delete, merge, push, or discard unmerged/dirty code on your own:',
+  '4. High-risk safety boundary — NEVER force-delete, merge, push, or discard unmerged/dirty code on your own:',
   '   - If any execution session is still running/queued/awaiting interaction, lacks verified delivery, has uncommitted worktree changes (dirty_files), or has unmerged local commits (unmerged_branch), DO NOT force removal or run git merge/push/reset, and DO NOT call commit_closeout while any such blocker is unresolved.',
   '   - Instead, stop and present the exact facts, file/branch details, and concrete choices to the owner (keep worktree and return to engineering session to wrap up, keep the dirty worktree while archiving the session via preserve_dirty_worktree=true after owner approval, or archive-only) and wait for the owner’s decision.',
   '   - To keep dirty/unmerged worktrees and still archive their execution sessions, ask the owner to reply to this report with exactly “保留工作树并继续收尾” or “Keep the worktrees and finish the activity”. After this exact approval, use archive_execution with preserve_dirty_worktree=true.',
   '   - If non-destructive follow-up/verification in an existing execution session is warranted or requested by the owner, use buddy_activity action="continue" first, tell the owner the verification is underway, and resume closeout after its result is delivered.',
-  '4. Atomic closeout & archive commitment (anti-self-lock):',
-  '   - ONLY after all safe/approved resources are clean and zero blockers remain, call buddy_activity action="commit_closeout" with a concise summary (and retained_note if any protected/approved item was preserved).',
-  '   - Only after commit_closeout returns ok=true and staged=true, write your concise final closeout report for the owner. The host atomically archives this activity once your final report is persisted and confirmed visible in the main chat.',
+  '5. Hand back to the host & archive commitment (anti-self-lock):',
+  '   - ONLY after all safe/approved resources are clean and zero blockers remain, call buddy_activity action="commit_closeout" with a concise summary of the files and resources checked, their observed outcome, and retained_note for any approved preservation. If nothing needed cleanup, give the evidence for that result.',
+  '   - Only after commit_closeout returns ok=true and staged=true, finish your turn. The host then releases the activity runtime and reports its own verified results. Do not attempt to stop your own runtime or claim that it has exited.',
   '   - Use the owner’s language in the final report.',
 ].join('\n');
 

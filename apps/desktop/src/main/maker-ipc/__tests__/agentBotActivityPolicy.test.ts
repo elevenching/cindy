@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildAgentBotActivityCloseoutEnvelope,
   buildAgentBotActivityTurnEnvelope,
   deriveActivityLifecycleStatus,
   projectPhaseToSummaryState,
@@ -187,4 +188,15 @@ describe('agentBotActivityPolicy', () => {
     expect(envelope).toContain('"failure":"changed"');
     expect(envelope).toContain('"phase":"retrying"');
   });
+});
+
+
+it('asks the activity to verify owned non-deliverables before handing runtime release back to the host', () => {
+  const prompt = buildAgentBotActivityCloseoutEnvelope({ trigger: 'button', projects: [] });
+  expect(prompt).toContain('including retries and abandoned attempts');
+  expect(prompt).toContain('simulator instances, browser tabs or profiles');
+  expect(prompt).toContain('actual resource owners');
+  expect(prompt).toContain('use continue on the original execution');
+  expect(prompt).toContain('unclear ownership, unmerged work');
+  expect(prompt).toContain('Do not attempt to stop your own runtime');
 });

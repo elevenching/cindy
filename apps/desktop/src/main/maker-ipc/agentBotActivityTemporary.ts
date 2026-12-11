@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { BigIntStats } from 'node:fs';
-import { lstat, mkdir, readdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readdir, readFile, realpath, rename, rm, rmdir, unlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 
 export interface AgentBotTemporaryScope {
@@ -197,54 +197,84 @@ export async function recycleAgentBotTemporary(
     owner.assertCurrent();
     return ['retained'];
   }
-  if (!registry) return directory ? ['retained'] : [];
-  if (!directory) return ['removed'];
-  const entries = new Set(await readdir(directory));
+  const entries = new Set(directory ? await readdir(directory) : []);
   const results: Result[] = [];
-  for (const manifest of await readdir(registry)) {
+  const records = registry ? (await readdir(registry)).map(name => ({ name, path: join(registry, name) })) : [];
+  for (const { name: manifest, path: record } of records) {
     const id = manifest.endsWith('.json') ? manifest.slice(0, -5) : '';
-    if (!resourceId.test(id)) continue;
-    const live = join(directory, id);
-    const retired = join(directory, id + '.recycling');
+    if (!resourceId.test(id)) {
+      results.push('retained');
+      continue;
+    }
+    const live = directory ? join(directory, id) : undefined;
+    const retired = live ? live + '.recycling' : undefined;
     entries.delete(id);
     entries.delete(id + '.recycling');
     try {
       owner.assertCurrent();
-      const expected = await readTemporaryIdentity(join(registry, manifest));
-      const present = await readFileStats(live);
-      const moved = await readFileStats(retired);
+      const expected = await readTemporaryIdentity(record);
+      const present = live && await readFileStats(live);
+      const moved = retired && await readFileStats(retired);
       if (!expected || (present && moved)) {
         results.push('retained');
         continue;
       }
-      if (present) {
-        if (!await canRemoveTree(live, expected, references)) {
-          results.push('retained');
-          continue;
-        }
-        owner.assertCurrent();
-        if (owner.isBusy?.()) { results.push('pending'); continue; }
-        await rename(live, retired);
-      }
-      if (present || moved) {
-        if (!await canRemoveTree(retired, expected, references, live)) {
-          if (!await readFileStats(live) && await matches(retired, expected) && !owner.isBusy?.()) {
-            owner.assertCurrent();
-            await rename(retired, live);
+      if (live && retired) {
+        if (present) {
+          if (!await canRemoveTree(live, expected, references)) {
+            results.push('retained');
+            continue;
           }
-          results.push('retained');
+          owner.assertCurrent();
+          if (owner.isBusy?.()) { results.push('pending'); continue; }
+          await rename(live, retired);
+        }
+        if (present || moved) {
+          if (!await canRemoveTree(retired, expected, references, live)) {
+            if (!await readFileStats(live) && await matches(retired, expected) && !owner.isBusy?.()) {
+              owner.assertCurrent();
+              await rename(retired, live);
+            }
+            results.push('retained');
+            continue;
+          }
+          owner.assertCurrent();
+          if (owner.isBusy?.()) { results.push('pending'); continue; }
+          await rm(retired, { recursive: true });
+        }
+        if (await readFileStats(live) || await readFileStats(retired)) {
+          results.push('pending');
           continue;
         }
-        owner.assertCurrent();
-        if (owner.isBusy?.()) { results.push('pending'); continue; }
-        await rm(retired, { recursive: true });
       }
-      results.push(await readFileStats(live) || await readFileStats(retired) ? 'pending' : 'removed');
+      if (await readTemporaryIdentity(record) !== expected) {
+        results.push('retained');
+        continue;
+      }
+      owner.assertCurrent();
+      if (owner.isBusy?.()) { results.push('pending'); continue; }
+      await unlink(record);
+      results.push(await readFileStats(record) ? 'pending' : 'removed');
     } catch {
       owner.assertCurrent();
       results.push('pending');
     }
   }
   if (entries.size) results.push('retained');
-  return results;
+  for (const candidate of [directory, registry]) {
+    if (!candidate) continue;
+    try {
+      owner.assertCurrent();
+      if (owner.isBusy?.()) { results.push('pending'); continue; }
+      if ((await readdir(candidate)).length) continue;
+      await rmdir(candidate);
+      results.push(await readFileStats(candidate) ? 'pending' : 'removed');
+    } catch (error) {
+      owner.assertCurrent();
+      const { code } = error as NodeJS.ErrnoException;
+      if (code === 'ENOENT') continue;
+      results.push(code === 'ENOTEMPTY' || code === 'EEXIST' ? 'retained' : 'pending');
+    }
+  }
+  return [...new Set(results)];
 }

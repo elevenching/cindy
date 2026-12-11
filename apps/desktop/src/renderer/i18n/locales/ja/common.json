@@ -13472,6 +13472,7 @@
       "closeoutPending": "残りの項目を確認して再開できます。",
       "closeoutFailed": "活動を締めくくれませんでした",
       "closeoutFailure": {
+        "runtime": "インスタンスの終了をまだ確認できません。終了処理を再開して再試行してください。",
         "inspection": "活動のリソースを確認できませんでした",
         "publication": "締めくくりの結果を活動に記録できませんでした",
         "archiving": "結果は届きましたが、活動をアーカイブできませんでした",
@@ -13479,9 +13480,15 @@
         "busy": "関連タスクは使用中です。終了後に再開できます。",
         "interrupted": "前回の処理は中断しました。再開すると活動を確認し直します。"
       },
+      "closeoutReceipt": "終了処理の結果",
+      "closeoutHistory": "アクティビティの履歴を表示",
+      "closeoutRuntimeReleased": "実行リソースを解放しました",
+      "closeoutRuntimePending": "実行リソースの解放を確認できません",
+      "closeoutRuntimeAbsent": "実行中のインスタンスはありません",
       "closeoutResult": "活動を締めくくりました。",
       "closeoutUnregistered": "未登録のリソースは所有者を確認できなかったため保持しました。",
       "closeoutReason": {
+        "runtime": "インスタンスの終了をまだ確認できません。終了処理を再開して再試行してください。",
         "delivery": "成果物または証跡を確認できません",
         "busy": "実行セッションまたはリソースは使用中です",
         "recycle": "作業ツリーの回収は未確認です",

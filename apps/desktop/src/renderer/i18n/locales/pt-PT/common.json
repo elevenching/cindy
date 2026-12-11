@@ -13655,6 +13655,7 @@
       "closeoutPending": "Verifique os pontos pendentes e continue.",
       "closeoutFailed": "Não foi possível concluir a atividade",
       "closeoutFailure": {
+        "runtime": "O fim da instância ainda não foi confirmado. Continue o encerramento para tentar novamente.",
         "inspection": "Não foi possível verificar os recursos da atividade",
         "publication": "Não foi possível registar o resultado na atividade",
         "archiving": "O resultado foi entregue, mas não foi possível arquivar a atividade.",
@@ -13662,9 +13663,15 @@
         "busy": "Uma tarefa relacionada está em uso. Continue quando estiver livre.",
         "interrupted": "A última conclusão foi interrompida. Continue para verificar novamente a atividade."
       },
+      "closeoutReceipt": "Relatório de encerramento",
+      "closeoutHistory": "Ver histórico da atividade",
+      "closeoutRuntimeReleased": "Recursos de execução libertados",
+      "closeoutRuntimePending": "Libertação de recursos não confirmada",
+      "closeoutRuntimeAbsent": "Nenhuma instância em execução",
       "closeoutResult": "Atividade concluída.",
       "closeoutUnregistered": "Os recursos sem registo foram preservados porque não foi possível verificar a sua atribuição.",
       "closeoutReason": {
+        "runtime": "O fim da instância ainda não foi confirmado. Continue o encerramento para tentar novamente.",
         "delivery": "Entrega ou comprovativo indisponível",
         "busy": "A sessão ou os recursos estão em uso",
         "recycle": "Limpeza da árvore de trabalho por confirmar",

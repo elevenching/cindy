@@ -3,7 +3,7 @@ import { explicitCloseoutIntent } from './agentBotCloseoutRuntime.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { HostToolRun, LocalAgentRuntime } from '../local-agent/server.js';
 import type { AgentBotActivityIdentity, AgentBotCollaborationMode, AgentBotReceiptSource, AgentBotContextTurnRef, AgentBotInputTarget, AgentBotRouteContext, AgentBotTargetIntent, ParallelBuddyInput } from '../../shared/buddyParallelDm.js';
-import type { AgentBotActivityArchiveResult } from '../../shared/agentBotActivities.js';
+import type { AgentBotActivityArchiveResult, AgentBotActivityCloseout } from '../../shared/agentBotActivities.js';
 
 import {
   capExtremeRoutingText,
@@ -39,7 +39,7 @@ export interface ActivitySummary {
   projects?: ActivityProjectSummary[];
   closeoutInProgress?: boolean;
   closeoutPhase?: 'working' | 'pending' | 'ready';
-  closeoutFailure?: 'inspection' | 'publication' | 'archiving' | 'changed' | 'busy';
+  closeoutFailure?: AgentBotActivityCloseout['failure'];
 }
 
 export interface AgentBotRoutingTurn extends AgentBotContextTurnRef {

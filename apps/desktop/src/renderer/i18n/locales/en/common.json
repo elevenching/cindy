@@ -13538,6 +13538,7 @@
       "closeoutPending": "Finish activity to check the remaining items.",
       "closeoutFailed": "Could not finish the activity",
       "closeoutFailure": {
+        "runtime": "Runtime exit is still unconfirmed. Continue finishing to retry.",
         "inspection": "Could not check activity resources",
         "publication": "Could not write the closeout result to the activity",
         "archiving": "The result was delivered, but the activity could not be archived",
@@ -13545,9 +13546,15 @@
         "busy": "A related task is in use. Continue when it is idle.",
         "interrupted": "The last closeout stopped before it finished. Continue to check the activity again."
       },
+      "closeoutReceipt": "Closeout receipt",
+      "closeoutHistory": "View activity history",
+      "closeoutRuntimeReleased": "Runtime resources released",
+      "closeoutRuntimePending": "Runtime release not confirmed",
+      "closeoutRuntimeAbsent": "No running instance found",
       "closeoutResult": "Activity finished.",
       "closeoutUnregistered": "Unregistered resources were retained because ownership could not be verified.",
       "closeoutReason": {
+        "runtime": "Runtime exit is still unconfirmed. Continue finishing to retry.",
         "delivery": "Delivery or evidence is unavailable",
         "busy": "Execution or resources are in use",
         "recycle": "Worktree recycling has not been verified",

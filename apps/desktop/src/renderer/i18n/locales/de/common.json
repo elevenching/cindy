@@ -13539,6 +13539,7 @@
       "closeoutPending": "Offene Punkte prüfen und fortsetzen.",
       "closeoutFailed": "Aktivität konnte nicht abgeschlossen werden",
       "closeoutFailure": {
+        "runtime": "Das Ende der Laufzeit ist noch nicht bestätigt. Setze den Abschluss fort, um es erneut zu versuchen.",
         "inspection": "Ressourcen der Aktivität konnten nicht geprüft werden",
         "publication": "Ergebnis konnte nicht in der Aktivität gespeichert werden",
         "archiving": "Das Ergebnis wurde zugestellt, aber die Aktivität konnte nicht archiviert werden.",
@@ -13546,9 +13547,15 @@
         "busy": "Eine zugehörige Aufgabe ist in Benutzung. Setze danach fort.",
         "interrupted": "Der letzte Abschluss wurde unterbrochen. Setze ihn fort, um die Aktivität erneut zu prüfen."
       },
+      "closeoutReceipt": "Abschlussbericht",
+      "closeoutHistory": "Aktivitätsverlauf anzeigen",
+      "closeoutRuntimeReleased": "Laufzeitressourcen freigegeben",
+      "closeoutRuntimePending": "Laufzeitfreigabe nicht bestätigt",
+      "closeoutRuntimeAbsent": "Keine laufende Instanz gefunden",
       "closeoutResult": "Aktivität abgeschlossen.",
       "closeoutUnregistered": "Nicht registrierte Ressourcen wurden aufbewahrt, da ihre Zuordnung ungeklärt ist.",
       "closeoutReason": {
+        "runtime": "Das Ende der Laufzeit ist noch nicht bestätigt. Setze den Abschluss fort, um es erneut zu versuchen.",
         "delivery": "Ergebnis oder Nachweis ist nicht verfügbar",
         "busy": "Aufgabe oder Ressourcen sind in Benutzung",
         "recycle": "Worktree-Bereinigung noch ungeprüft",

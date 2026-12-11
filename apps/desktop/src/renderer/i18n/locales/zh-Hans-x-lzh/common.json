@@ -13472,6 +13472,7 @@
       "closeoutPending": "尚有待处之事，可续收。",
       "closeoutFailed": "未能收此事",
       "closeoutFailure": {
+        "runtime": "运行之例尚未验退，可续收束以再试。",
         "inspection": "未能核此事用物，可续收。",
         "publication": "未能将收事之果记入原事，可再试。",
         "archiving": "收事之果已达，藏事未成，可再试。",
@@ -13479,9 +13480,15 @@
         "busy": "所系任务尚用，俟其闲而续。",
         "interrupted": "前次收事中断，可续而复核。"
       },
+      "closeoutReceipt": "收束回报",
+      "closeoutHistory": "阅活动之录",
+      "closeoutRuntimeReleased": "运行之资已释",
+      "closeoutRuntimePending": "运行之资待释",
+      "closeoutRuntimeAbsent": "无运行之例",
       "closeoutResult": "此事已收。",
       "closeoutUnregistered": "未录之物，归属未明，故留之。",
       "closeoutReason": {
+        "runtime": "运行之例尚未验退，可续收束以再试。",
         "delivery": "交付之物或据不可阅",
         "busy": "差事或其用物尚用",
         "recycle": "Worktree 回收未核",

@@ -13472,6 +13472,7 @@
       "closeoutPending": "还有事项待处理，可继续收尾。",
       "closeoutFailed": "未能完成活动收尾",
       "closeoutFailure": {
+        "runtime": "尚未确认运行实例退出，可继续收尾重试。",
         "inspection": "未能核对活动资源，请继续收尾重试。",
         "publication": "未能将收尾结果写入原活动，请重试。",
         "archiving": "收尾结果已送达，但活动归档失败，请重试。",
@@ -13479,9 +13480,15 @@
         "busy": "关联任务仍在使用，空闲后可继续收尾。",
         "interrupted": "上次收尾中断，继续收尾可重新核对。"
       },
+      "closeoutReceipt": "收尾回执",
+      "closeoutHistory": "查看活动记录",
+      "closeoutRuntimeReleased": "运行资源已释放",
+      "closeoutRuntimePending": "运行资源待释放",
+      "closeoutRuntimeAbsent": "无需释放运行实例",
       "closeoutResult": "活动已收尾。",
       "closeoutUnregistered": "未登记的资源因归属无法核实而保留。",
       "closeoutReason": {
+        "runtime": "尚未确认运行实例退出，可继续收尾重试。",
         "delivery": "交付结果或证据无法访问",
         "busy": "执行任务或资源仍在使用",
         "recycle": "Worktree 回收尚未确认",
