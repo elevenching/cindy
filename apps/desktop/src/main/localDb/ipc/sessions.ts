@@ -351,7 +351,7 @@ async function withStatusWriteLock<T>(
         discardOnTransition = current?.status === 'active';
         beforeWrite?.();
       }
-      if (!recycleAfterWrite && (status === 'archived' || status === 'deleted')
+      if (!recycleAfterWrite && (!ownWorktreeOnly || preserveFiles) && (status === 'archived' || status === 'deleted')
         && (!discardWorktreeChanges || discardOnTransition))
         await requestWorktreeRecycle(sessionId, ownWorktreeOnly ? [] : resources, preserveFiles ? 'keep' : undefined);
       beforeWrite?.();
@@ -365,7 +365,9 @@ async function withStatusWriteLock<T>(
           log.warn('could not mark archived worktree changes for discard', { sessionId, error });
         }
       }
-      for (const resource of physicalResources) notifyWorktreeRecycleOpportunity(resource);
+      if (!ownWorktreeOnly) {
+        for (const resource of physicalResources) notifyWorktreeRecycleOpportunity(resource);
+      }
       return result;
     };
     return withWorktreeMutation(resources, mutate);
