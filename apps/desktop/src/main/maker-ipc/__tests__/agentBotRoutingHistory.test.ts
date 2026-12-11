@@ -36,7 +36,7 @@ it('resumes one discriminator and appends only a new input and changed activity 
     expect(JSON.parse(sends[0]!).ownerMessage.text).toBe('first input');
     expect(sends[0]).toContain('Previously tracked');
     expect(JSON.parse(sends[1]!)).toEqual({
-      updated: [], removed: [], ownerMessage: { clientId: 'B', text: 'new input' },
+      updated: [], removed: [], ineligibleActivityIds: [], ownerMessage: { clientId: 'B', text: 'new input' },
     });
   } finally {
     await rm(directory, { recursive: true, force: true });
@@ -181,6 +181,7 @@ it('rebuilds a legacy discriminator once to move the routing rules into the syst
     expect(JSON.parse(sends[1]!)).toEqual({
       updated: [],
       removed: [],
+      ineligibleActivityIds: [],
       ownerMessage: { clientId: 'C2', text: 'Another follow-up' },
       activeActivities: [{ id: 'old-root', goal: 'Fix retry loop', status: 'settled' }],
     });
@@ -524,6 +525,54 @@ it('retains the open ledger across pinned and receipt turns, then reanchors afte
       reanchoredAfterCompaction: true, messageUpdates: [] });
     expect(payloads[4]).toMatchObject({ updated: [], removed: [] });
     expect(payloads[4]).not.toHaveProperty('reanchoredAfterCompaction');
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it('restores a settled activity as an append candidate after its receipt turn', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-routing-receipt-followup-'));
+  const resumed: Array<string | undefined> = [];
+  const payloads: Array<Record<string, unknown>> = [];
+  const root = {
+    id: 'batch-closeout-investigation', kind: 'project' as const, status: 'settled' as const,
+    goal: '排查一条指令收尾多个活动为何失败',
+    conclusion: '建议先聚焦「批量收尾」这一类明确场景。',
+    pendingInputs: [],
+  };
+  const clarification = '聚焦“批量收尾”这一类明确场景，这里是指一个指令指向多个活动，并不是特指收尾这一件事情，是吧？';
+  try {
+    const options = {
+      directory, scope: ['receipt-followup'], signal: new AbortController().signal,
+      assertCurrent: async () => {}, activities: [root], compactionObservable: true,
+      open: async ({ resume }: { resume?: string }, host: HostToolRun) => {
+        resumed.push(resume);
+        return {
+          id: 'persistent', resumed: Boolean(resume), close: async () => {},
+          async call(_method: string, input: Record<string, unknown>) {
+            const payload = JSON.parse((input.parts as { text: string }[])[0]!.text);
+            payloads.push(payload);
+            host.emit({ type: 'text', data: JSON.stringify({
+              targets: payload.activityReceipt ? [] : [{ activityId: root.id }],
+            }) });
+            host.emit({ type: 'turn_end', data: { status: 'completed' } });
+          },
+        };
+      },
+    };
+    await routeAgentBotInput({
+      ...options, input: { clientId: 'receipt', text: root.conclusion },
+      receipt: { ownerInputId: 'initial', rootId: root.id, messageId: 'plan', depth: 1 },
+      appendableActivityIds: new Set<string>(),
+    });
+    const decision = await routeAgentBotInput({ ...options, input: { clientId: 'clarify', text: clarification } });
+    expect(resumed).toEqual([undefined, 'persistent']);
+    expect(payloads[0]).toMatchObject({ updated: [{ id: root.id, status: 'settled' }], ineligibleActivityIds: [root.id] });
+    expect(payloads[1]).toEqual({
+      updated: [], removed: [], ineligibleActivityIds: [],
+      ownerMessage: { clientId: 'clarify', text: clarification },
+    });
+    expect(decision).toMatchObject({ targets: [{ activityId: root.id }] });
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
