@@ -88,6 +88,26 @@ const project = { kind: 'project', goal: 'Investigate in the workspace' } as con
 const append = (activityId: string, moveInputIds: string[] = []): Route => ({ kind: 'append', activityId, moveInputIds });
 
 describe('Agent Bot private timeline', () => {
+  it.each([
+    ['请开独立活动「验收双模型只读审查」。', '验收双模型只读审查', 694],
+    ['新建独立活动「双审复验」。', '双审复验', 297],
+  ])('routes a single project request when the discriminator copies the instructions into its title (%s)', async (opening, title, goalLength) => {
+    const h = harness(new Map());
+    const text = opening + '在已登记项目派发给同一 Lead。Astra 与 Neon 分别只读审查同一候选，登记等待后交回原活动。';
+    const goal = title + '：' + '只读检查后登记等待并回报原活动'.repeat(goalLength).slice(0, goalLength - title.length - 1);
+    h.port.decide = vi.fn(async () => readAgentBotRoute(JSON.stringify({
+      targets: [{ new: { kind: 'question', goal } }], moveInputIds: [],
+    }), []));
+    const run = h.stage('root');
+    const settled = h.expectSettlement('root');
+    await h.duplex.submit({ clientId: 'root', text }, h.port);
+    expect(await run.started).toMatchObject({ rootId: 'root', goal: goal.slice(0, 237) + '...', inputs: [{ clientId: 'root', text }] });
+    expect(h.port.decide).toHaveBeenCalledOnce();
+    expect([...h.bound]).toEqual([['root', 'root']]);
+    run.finish('Review coordinated');
+    await expect(settled).resolves.toBe('completed');
+  });
+
   it('routes an explicit closeout to the exact activity and runs the archive hook after publication and settlement', async () => {
     const h = harness(new Map());
     h.port.restoreActivities = async () => [{ id: 'activity-a', goal: 'A' }, { id: 'activity-b', goal: 'B' }];

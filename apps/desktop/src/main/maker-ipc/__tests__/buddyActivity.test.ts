@@ -1,4 +1,5 @@
-import { isAgentBotExecutionScope, isAgentBotScopedTask, isCancelledActivityInput } from '../buddyActivity.js';
+import { isAgentBotExecutionScope, isAgentBotScopedTask, isCancelledActivityInput, readPersistedActivityTerminal } from '../buddyActivity.js';
+import { readSessionSenderMessageAnchor } from '../senderMessageAnchor.js';
 import { readFileSync } from 'node:fs';
 import Database from 'better-sqlite3';
 import type { AgentInputSerializedFile } from '../../../shared/agentInputQueue.js';
@@ -1217,6 +1218,81 @@ it('reconciles both registered Worker receipts when only their persisted termina
   expect(f.chat.size).toBe(0);
 });
 
+it('recovers a yielded Lead from startup with persisted Worker messages and publishes only once', async () => {
+  const f = fixture();
+  const workers = [
+    { workerId: 'astra', sessionId: 'astra-session', inputId: 'astra-issued-input' },
+    { workerId: 'neon', sessionId: 'neon-session', inputId: 'neon-issued-input' },
+  ];
+  type RecoveryPorts = Parameters<typeof f.service.recoverDelivery>[0];
+  const sendDuplexContinuation = vi.fn<NonNullable<RecoveryPorts['sendDuplexContinuation']>>(async request =>
+    ({ ok: true, targetSessionId: request.childSessionId }));
+  const ports = {
+    ...f.ports, sendDuplexContinuation, readWorkerAssignments: async () => workers,
+    readPersistedWorkerTerminal: (sessionId, inputId) => readPersistedActivityTerminal(db, sessionId, inputId),
+    workerWaitCurrent: async (sessionId, assignmentId) =>
+      await readSessionSenderMessageAnchor(db, sessionId, { candidateClientIds: [assignmentId], capturedTurnOnly: true }) === assignmentId,
+  } satisfies RecoveryPorts & Parameters<typeof f.service.run>[2];
+  const initial = mustRead(await f.service.run({ sessionId: 'lead', requestId: 'A', parallelReplyToClientId: 'A',
+    duplex: { rootId: 'A', inputIds: ['A'] } },
+  { action: 'dispatch', kind: 'project', key: 'review', title: 'Review', message: 'Review A' }, ports));
+  const { sessionId, id: activity_id } = initial;
+  const inputId = 'buddy-activity:dispatch:' + activity_id;
+  const caller = { sessionId, inputId, activeInputId: inputId };
+  const terminal = { sessionId, inputId, senderSessionId: 'lead', outcome: 'completed' as const, blocked: () => false };
+  const save = sqlite.prepare('INSERT INTO messages (id, session_id, client_id, role, content, agent_meta, created_at, rewind_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+  save.run(inputId, sessionId, inputId, 'user', 'Original dispatch', '{}', 10, null);
+  const waiting = mustRead(await f.service.run(caller, { action: 'wait_for_workers', activity_id, expected_revision: initial.revision,
+    worker_ids: workers.map(worker => worker.workerId), progress: 'Waiting for reviews' }, ports));
+  await f.service.onTerminal(terminal, ports);
+
+  for (const worker of workers) {
+    sqlite.prepare("INSERT INTO sessions(id,source,status) VALUES (?,'ordinary','active')").run(worker.sessionId);
+    save.run(worker.workerId + '-old', worker.sessionId, 'stale-result', 'error', 'Earlier task failed',
+      JSON.stringify({ replyToClientId: 'old-' + worker.inputId }), 30, null);
+    save.run(worker.workerId + '-streaming', worker.sessionId, 'interim-result', 'assistant', 'Still working',
+      JSON.stringify({ replyToClientId: worker.inputId }), 31, null);
+  }
+  const error = vi.fn();
+  await createBuddyActivityService().recoverDelivery(ports, error);
+  expect(sendDuplexContinuation).not.toHaveBeenCalled();
+  expect(f.chat.size).toBe(0);
+
+  for (const worker of workers) {
+    save.run(worker.workerId + '-final', worker.sessionId, 'final-result', 'assistant', 'Read-only review evidence',
+      JSON.stringify({ replyToClientId: worker.inputId, turnCompleted: true }), 32, null);
+  }
+  const restarted = createBuddyActivityService();
+  await restarted.recoverDelivery(ports, error);
+  await restarted.recoverDelivery(ports, error);
+  expect(error).not.toHaveBeenCalled();
+  expect(sendDuplexContinuation).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    childSessionId: sessionId, parentSessionId: 'lead', rootId: 'A',
+    message: expect.stringContaining(JSON.stringify(workers.map(({ workerId, sessionId }) => ({ workerId, sessionId, outcome: 'completed' })))),
+  }));
+  const resumed = sendDuplexContinuation.mock.calls[0]![0];
+  expect(resumed.clientId).toBe(`buddy-activity:continue:${activity_id}:${waiting.revision}`);
+  expect(f.starts).toEqual([sessionId]);
+  expect(f.chat.size).toBe(0);
+  const current = mustRead(await restarted.run({ sessionId }, { action: 'read', activity_id }, ports));
+  const verifying = { action: 'report', activity_id, expected_revision: current.revision, phase: 'verifying', progress: 'Checking evidence' } as const;
+  await expect(restarted.run(caller, verifying, ports)).resolves.toMatchObject({ ok: false });
+  const currentCaller = { sessionId, inputId: resumed.clientId, activeInputId: resumed.clientId };
+  const checked = mustRead(await restarted.run(currentCaller, verifying, ports));
+  const conclusion = 'Both reviews require changes';
+  const reported = mustRead(await restarted.run(currentCaller, { ...verifying, expected_revision: checked.revision, phase: 'completed',
+    conclusion, evidence: 'Both persisted results reviewed' }, ports));
+  await restarted.onTerminal({ ...terminal, inputId: resumed.clientId }, ports);
+  const reopened = createBuddyActivityService();
+  await reopened.recoverDelivery(ports, error);
+  await expect(reviewResult(reopened, f, 'A', activity_id, reported.revision, conclusion, ports)).resolves.toMatchObject({ ok: true });
+  await reopened.recoverDelivery(ports, error);
+  await expect(reviewResult(reopened, f, 'A', activity_id, reported.revision, conclusion, ports)).resolves.toMatchObject({ ok: true });
+  expect(error).not.toHaveBeenCalled();
+  expect(sendDuplexContinuation).toHaveBeenCalledOnce();
+  expect([...f.chat.entries()]).toEqual([['buddy-activity:result:' + activity_id, { sessionId: 'lead', message: conclusion }]]);
+});
+
 it('cancels only the named execution and its registered Worker, ignoring late successful reports', async () => {
   const f = fixture();
   const worker = { workerId: 'reviewer', sessionId: 'worker', inputId: 'review-input' };
@@ -1268,7 +1344,7 @@ it('cancels only the named execution and its registered Worker, ignoring late su
   expect(f.chat.size).toBe(0);
 });
 
-it('keeps a missing receipt in its own activity and stops automatic continuation at the native decision', async () => {
+it.each(['failed', 'interrupted'] as const)('keeps partial work after execution %s in its own activity and respects a pending decision', async outcome => {
   const f = fixture();
   let pending = false;
   const sendDuplexContinuation = vi.fn(async ({ childSessionId }: { childSessionId: string }) =>
@@ -1277,8 +1353,12 @@ it('keeps a missing receipt in its own activity and stops automatic continuation
   const initial = mustRead(await f.service.run({ sessionId: 'lead', requestId: 'A', parallelReplyToClientId: 'A',
     duplex: { rootId: 'A', inputIds: ['A'] } },
   { action: 'dispatch', kind: 'project', key: 'one', title: 'Goal', message: 'Do A' }, ports));
-  await f.service.onTerminal({ sessionId: initial.sessionId, inputId: `buddy-activity:dispatch:${initial.id}`,
-    senderSessionId: 'lead', outcome: 'failed', blocked: () => false }, ports);
+  const inputId = `buddy-activity:dispatch:${initial.id}`;
+  await expect(f.service.run({ sessionId: initial.sessionId, inputId }, { action: 'report', activity_id: initial.id,
+    expected_revision: initial.revision, phase: 'working', progress: 'Partial evidence saved' }, ports))
+    .resolves.toMatchObject({ activity: { phase: 'working', progress: 'Partial evidence saved' } });
+  expect(f.chat.size).toBe(0);
+  await f.service.onTerminal({ sessionId: initial.sessionId, inputId, senderSessionId: 'lead', outcome, blocked: () => false }, ports);
   expect(checkpointFor(f, initial.id)).toMatchObject({ sessionId: 'lane-A', message: expect.stringContaining('native failure') });
   pending = true;
   expect(await continueCheckpoint(f.service, f, 'A', initial.id, initial.sessionId, 'Gather available evidence', ports)).toBe(false);
@@ -1287,6 +1367,7 @@ it('keeps a missing receipt in its own activity and stops automatic continuation
   expect(await continueCheckpoint(f.service, f, 'A', initial.id, initial.sessionId, 'Gather available evidence', ports)).toBe(true);
   expect(sendDuplexContinuation.mock.lastCall?.[0]).toMatchObject({ childSessionId: initial.sessionId,
     message: expect.stringContaining('Do not repeat work') });
+  expect(f.starts).toEqual([initial.sessionId]);
   expect(f.chat.size).toBe(0);
 });
 

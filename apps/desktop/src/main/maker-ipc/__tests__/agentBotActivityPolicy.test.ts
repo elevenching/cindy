@@ -128,11 +128,15 @@ describe('agentBotActivityPolicy', () => {
     expect(selected).toEqual(['m3', 'm4']);
   });
 
-  it('publishes chat without closing a delegated goal and requires verification for delivery', () => {
+  it('keeps routine delegated replies in the activity and allows explicit owner-facing updates', () => {
     const waiting = { text: 'Checking the second case.', hasUnreviewedExecution: true, hasDelegatedInputs: true };
     expect(classifyActivityLanePublish(waiting)).toEqual({
-      shouldPublish: true, messageKind: 'chat', keepDelegated: true,
+      shouldPublish: false, messageKind: 'chat', keepDelegated: true,
     });
+    expect(classifyActivityLanePublish({ ...waiting, requestedKind: 'progress' }))
+      .toMatchObject({ shouldPublish: true, messageKind: 'progress', keepDelegated: true });
+    expect(classifyActivityLanePublish({ ...waiting, hasDelegatedInputs: false }))
+      .toMatchObject({ shouldPublish: true, messageKind: 'chat' });
     expect(classifyActivityLanePublish({ ...waiting, requestedKind: 'delivery' })).toMatchObject({ shouldPublish: false });
     expect(classifyActivityLanePublish({ ...waiting, requestedKind: 'closeout' })).toMatchObject({ shouldPublish: false });
     expect(classifyActivityLanePublish({ ...waiting, requestedKind: 'question' }))

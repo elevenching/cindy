@@ -2,7 +2,7 @@ import type { AgentBotMessageKind } from '../../shared/buddyParallelDm.js';
 import { isAnsweredAsyncQuestionClientId } from '@cindy/maker-shared/interaction';
 import type { MessageSourceBuddyActivityReply } from '@cindy/maker-shared/message-source';
 import { createHash } from 'node:crypto';
-import { and, desc, eq, inArray, isNotNull, isNull, like, ne, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, isNotNull, isNull, like, ne, or, sql } from 'drizzle-orm';
 import type { BuddyActivityCommand } from '@cindy/mcps';
 import { t } from '../i18n.desktop.js';
 import type { BuddyActivityCurrentReply, BuddyActivitySettleCurrentReplyArgs } from '../localDb/client/tx/types.js';
@@ -37,6 +37,20 @@ type Report = Extract<BuddyActivityCommand, { action: 'report' }>;
 
 type WorkerAssignment = { workerId: string; sessionId: string; inputId: string };
 type WorkerOutcome = 'completed' | 'failed' | 'cancelled';
+
+export async function readPersistedActivityTerminal(db: Db, sessionId: string, inputId: string): Promise<'completed' | 'failed' | undefined> {
+  const meta = sql`case when json_valid(${messages.agentMeta}) then ${messages.agentMeta} end`;
+  const [row] = await db.select({ role: messages.role }).from(messages)
+    .innerJoin(sessions, eq(sessions.id, messages.sessionId))
+    .where(and(eq(messages.sessionId, sessionId), isNull(messages.rewindAt), isNull(sessions.remoteHostId),
+      isNull(sessions.agentDeviceId), or(isNull(sessions.clearedAt), gt(messages.createdAt, sessions.clearedAt)),
+      sql`json_extract(${meta}, '$.replyToClientId') = ${inputId}`,
+      or(eq(messages.role, 'error'), and(eq(messages.role, 'assistant'),
+        sql`json_extract(${meta}, '$.turnCompleted') = 1`))))
+    .orderBy(desc(messages.createdAt), desc(messages.id)).limit(1);
+  return row?.role === 'error' ? 'failed' : row ? 'completed' : undefined;
+}
+
 type WorkerWait = {
   assignmentId: string;
   activeInputId: string;
@@ -581,7 +595,7 @@ async function sendCheckpoint(ports: ReceiptPorts, row: Row): Promise<SendResult
           ? `Buddy activity ${activityId} reported its result. Read its conclusion and any evidence with buddy_activity read, and check the execution session if needed. If sufficient, call buddy_activity publish with the exact revision and the reply for the owner; otherwise continue the same execution session to collect what is missing.`
           : `Buddy activity ${activityId} is ready for verification. Read its evidence and corroborate it with the execution session or Buildr. If sufficient, call buddy_activity publish with the exact revision and the one conclusion for the owner; otherwise continue the same execution session to obtain the missing proof.`;
   return ports.send({ sessionId: target, ...(context.duplex && { silent: true as const }), message: context.duplex
-      ? message + ' This is an internal checkpoint for your own Agent Bot activity. Use publish to deliver the verified conclusion to the main chat once. Use post for a separate question or attention message when needed.'
+      ? message + ' You own this activity’s goal. Handle partial evidence, recoverable interruptions and follow-ups here. Use publish for the verified conclusion. Ask the owner only if they need to decide, or use post for a verified milestone or actionable blocker.'
       : message, clientId: `${BUDDY_ACTIVITY_CHECKPOINT_PREFIX}${activityId}:${row.runSequence}`,
     coordination: { delegationId: row.id, runSequence: row.runSequence, senderSessionId: executionId } });
 }

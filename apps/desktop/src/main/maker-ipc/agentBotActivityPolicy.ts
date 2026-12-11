@@ -103,9 +103,10 @@ const INITIAL_ACTIVITY_HEADER = [
 
 const EXECUTION_SESSION_POLICY = [
   'Activity execution protocol:',
+  '- Own this activity’s goal across partial results, interrupted execution, and follow-up turns. Check the latest goal and the original execution evidence before continuing within the current authorization.',
   '- Follow the official `hand-off` skill and account buddy handoff rules for delegation, session reuse (never split by turn count), and checkpoint verification.',
   '- With `buddy_activity` (`dispatch`/`continue`), omit `kind`, pass `project_path` only for a registered project, and treat `explicitPointer` (`supplement`/`quote`) with the bound execution snapshot below as pointing to the existing work.',
-  '- When `buddy_activity` `dispatch` or `continue` succeeds and the only reply would be a pure acceptance acknowledgment (no question, error/blocker, split explanation, substantive progress, or deliverable), call `buddy_activity` with `action="silence"` instead of publishing a main-chat bubble.',
+  '- Keep routine coordination in the activity. After delegating, use `buddy_activity post` explicitly for a verified milestone or an actionable blocker. Use a native question or a question post when the owner needs to decide. Publish final execution results through the verified activity receipt.',
 ].join('\n');
 
 export const AGENT_BOT_BACKGROUND_BUDGET = 60_000;
@@ -363,8 +364,9 @@ export function classifyActivityLanePublish(input: {
 }) {
   const messageKind = input.requestedKind ?? (input.hasUnreviewedExecution ? 'chat' : 'delivery');
   const requiresReview = messageKind === 'delivery' || messageKind === 'closeout';
+  const internalDelegatedReply = input.hasDelegatedInputs && !input.requestedKind;
   return {
-    shouldPublish: Boolean(input.text.trim()) && !input.silent && !(requiresReview && input.hasUnreviewedExecution),
+    shouldPublish: Boolean(input.text.trim()) && !input.silent && !internalDelegatedReply && !(requiresReview && input.hasUnreviewedExecution),
     messageKind,
     keepDelegated: input.hasDelegatedInputs,
   };

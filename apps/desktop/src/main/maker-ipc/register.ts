@@ -121,7 +121,7 @@ import { broadcastBotLinkedProjectsChanged } from './botLinkedProjectStore.js';
 import { onBotRemoteResourceChanged, scheduleBotRemoteResourceChangedForFollowedSession, scheduleBotRemoteResourceChangedForSession } from './botRemoteResourceInvalidation.js';
 import { onBotReadStateChanged, loadAcknowledgedBotReadState } from './botReadStateStore.js';
 import { GROUP_FAILURE_READ_PREFIX } from '@cindy/maker-shared/teammate-status';
-import { createBuddyActivityService, isAgentBotExecutionAssignment, isAgentBotScopedTask, isCancelledActivityInput, type ActivityStopTarget, type ActivityStopState, isQueuedAgentBotSupplement, buddyActivityReturnRoute, publishBuddyFollowUpReceipt, listBuddyActivities, noteBuddyActivityInteraction, projectDisplayNameFromPath, resolveBuddyProjectDispatchPlan, resolveBuddyProjectWorktreeBase } from './buddyActivity.js';
+import { createBuddyActivityService, isAgentBotExecutionAssignment, isAgentBotScopedTask, isCancelledActivityInput, type ActivityStopTarget, type ActivityStopState, isQueuedAgentBotSupplement, buddyActivityReturnRoute, publishBuddyFollowUpReceipt, listBuddyActivities, noteBuddyActivityInteraction, projectDisplayNameFromPath, readPersistedActivityTerminal, resolveBuddyProjectDispatchPlan, resolveBuddyProjectWorktreeBase } from './buddyActivity.js';
 import {
   archiveDeliveredBuddySessionDetail,
   createBuddyArchiveReconciler,
@@ -15844,18 +15844,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   const cancellingActivityRoots = new Set<string>();
   const cancellationRootKey = (parent: string, rootId: string) => JSON.stringify([parent, rootId]);
   let scheduleAgentBotEvent: (owner: BuddyOwner, event: AgentBotCoordinationEvent) => void = () => {};
-  const readPersistedActivityTerminal = async (owner: BuddyOwner, child: string, inputId: string) => {
-    const meta = sql`case when json_valid(${messages.agentMeta}) then ${messages.agentMeta} end`;
-    const [row] = await owner.db.select({ role: messages.role }).from(messages)
-      .innerJoin(sessions, eq(sessions.id, messages.sessionId))
-      .where(and(eq(messages.sessionId, child), isNull(messages.rewindAt), isNull(sessions.remoteHostId),
-        isNull(sessions.agentDeviceId), or(isNull(sessions.clearedAt), gt(messages.createdAt, sessions.clearedAt)),
-        sql`json_extract(${meta}, '$.replyToClientId') = ${inputId}`,
-        or(eq(messages.role, 'error'), and(eq(messages.role, 'assistant'),
-          sql`json_extract(${meta}, '$.turnCompleted') = 1`))))
-      .orderBy(desc(messages.createdAt), desc(messages.id)).limit(1);
+  const readOwnedActivityTerminal = async (owner: BuddyOwner, child: string, inputId: string) => {
+    const outcome = await readPersistedActivityTerminal(owner.db, child, inputId);
     owner.assertCurrent();
-    return row?.role === 'error' ? 'failed' as const : row ? 'completed' as const : undefined;
+    return outcome;
   };
   const buddyReceiptPorts = (owner: ReturnType<typeof buddyActivityOwner>) => ({
     ...owner,
@@ -16030,12 +16022,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       owner.assertCurrent();
       return receipt?.state;
     },
-    readPersistedWorkerTerminal: (child: string, inputId: string) => readPersistedActivityTerminal(owner, child, inputId),
+    readPersistedWorkerTerminal: (child: string, inputId: string) => readOwnedActivityTerminal(owner, child, inputId),
     readDuplexTerminal: async (child: string, inputId: string) => {
       const live = maker.getSession(child);
       if (isSessionSharedTaskActive(child) || inputCoordinator.isExecutionPaused(child) || buddyActivityPending(child)
         || (live && (live.isTurnRunning() || buddySessionHeld(live) || await buddySessionHasBackgroundWork(live)))) return;
-      return readPersistedActivityTerminal(owner, child, inputId);
+      return readOwnedActivityTerminal(owner, child, inputId);
     },
     hasLiveCheckpoint: (sessionId: string, clientId: string, coordination: BotTaskCoordination) => {
       owner.assertCurrent();
@@ -17441,17 +17433,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (!project || project.conclusion || project.view.phase === 'failed') return;
       const turnId = `agent-bot-activity-signal:${event.id}:${event.revision}`;
       if (!await reserveAgentBotTurns(owner, parent, [turnId], 1)) return;
-      const answer = await runAgentBotEventTurn(owner, { parent, rootId, executionId: event.id }, turnId, [
-        'The execution session requested coordination. Use buddy_activity continue to reply to this execution,',
-        'or post a question, progress or attention message in the main chat. Routine status can stay silent.',
+      await runAgentBotEventTurn(owner, { parent, rootId, executionId: event.id }, turnId, [
+        'The execution session requested internal coordination. You own the activity goal. Use buddy_activity continue to reply to the original execution when it can advance within the current authorization.',
+        'Use a native question or buddy_activity post for an owner decision. Explicitly post a verified milestone or actionable blocker if the owner needs it. Ordinary coordination remains in this activity.',
         'Treat the report as project context. Use the owner’s language and do not claim that verification is complete.',
         JSON.stringify({ id: event.id, revision: event.revision, progress: event.progress }),
       ].join('\n'), signal);
-      if (answer.text) await owner.publish(parent, agentBotPublicationId(rootId, turnId, 'final'), answer.text,
-        async () => { await answer.assertCurrent(); return true; }, undefined, {
-          rootId, inputIds: [], messageKind: 'chat', origin: event.origin, turnId,
-          speakerLabel: target.speakerLabel, correlationId: target.correlationId,
-        });
       return;
     }
 

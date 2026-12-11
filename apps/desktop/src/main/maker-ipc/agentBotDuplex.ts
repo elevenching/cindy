@@ -77,11 +77,11 @@ export type Route =
   | { kind: 'append'; activityId: string; intent?: AgentBotTargetIntent; moveInputIds: string[] };
 
 function readGoal(value: Record<string, unknown>): NonNullable<AgentBotInputTarget['new']> {
-  if ((value.kind !== 'question' && value.kind !== 'project') ||
-    typeof value.goal !== 'string' || !value.goal.trim() || value.goal.length > 240) {
+  const goal = typeof value.goal === 'string' ? summarizeActivityNote(value.goal) : undefined;
+  if ((value.kind !== 'question' && value.kind !== 'project') || !goal) {
     throw new Error('Invalid Agent Bot activity goal.');
   }
-  return { kind: value.kind, goal: value.goal.trim() };
+  return { kind: value.kind, goal };
 }
 
 function readMoves(value: unknown): string[] {
