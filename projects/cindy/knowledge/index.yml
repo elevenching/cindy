@@ -5,10 +5,10 @@ entryDocument: { location: scope, path: knowledge/docs/architecture/agent-bot-fu
 objects:
   - id: agent-bot-full-duplex
     title: Agent Bot 双全工
-    summary: 主对话判别、所属活动督办、项目执行与可选子任务的四层协作，涵盖主聊账本、原路追补和一次性正式回执
+    summary: 一个可持续收发消息的主聊，按目标组织活动、执行会话和可选子代理。
 artifacts:
   - id: agent-bot-duplex-architecture
-    title: Agent Bot 双全工架构与信息流
+    title: Agent Bot 的产品与架构
     kind: document
     path: knowledge/docs/architecture/agent-bot-full-duplex.md
     objects: [agent-bot-full-duplex]
