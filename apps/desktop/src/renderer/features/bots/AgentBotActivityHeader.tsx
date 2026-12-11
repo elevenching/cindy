@@ -1,24 +1,32 @@
 import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { AgentBotActivityArchiveRequest, AgentBotActivityItem } from '../../../shared/agentBotActivities';
-import { AgentBotCloseoutProgress } from './AgentBotActivityWorkspace';
+import { AgentBotCloseoutProgress, agentBotActivityPhase } from './AgentBotActivityWorkspace';
 
-export function AgentBotActivityHeader({ activity, heading, pending, onAction, executions }: {
+export function AgentBotActivityHeader({ activity, heading, pending, onAction, executions, onSupplement, inspection, onInspect, onOpenSource, inspectionDetails }: {
   activity: AgentBotActivityItem;
   heading: string;
   pending?: string;
   onAction(action: AgentBotActivityArchiveRequest['action']): void;
   executions?: ReactNode;
+  onSupplement(): void;
+  inspection?: 'status' | 'results';
+  onInspect(mode: 'status' | 'results'): void;
+  onOpenSource(): void;
+  inspectionDetails?: ReactNode;
 }) {
   const { t } = useTranslation();
   const archived = activity.archivedAt !== undefined;
   const canClose = !archived && activity.canSupplement
     && (activity.state === 'completed' || activity.state === 'failed' || (activity.executionSessionCount ?? activity.projects.length) > 0);
   const disabled = Boolean(pending || activity.closeoutInProgress);
-  return <header className="shrink-0 border-b border-[var(--border-default)]" data-testid="agent-bot-activity-header">
-    <div className="flex h-10 min-w-0 items-center gap-1 px-2">
-      <h2 className="min-w-0 flex-1 truncate px-1 text-13 font-medium" title={heading}>{heading}</h2>
-      <div className="flex shrink-0 items-center gap-1">
+  const phase = t(`bots.activity.phase.${agentBotActivityPhase[activity.state]}`);
+  const activityLabel = archived ? t('bots.activity.archivedStatusDetail', { phase }) : phase;
+  const inspectionAction = 'min-h-7 rounded px-1.5 underline hover:bg-[var(--surface-hover)] focus-visible:ring-1 focus-visible:ring-[var(--focus-ring)]';
+  return <header className="shrink-0 border-b border-[var(--border-default)] [container-type:inline-size]" data-testid="agent-bot-activity-header">
+    <div className="flex min-h-10 min-w-0 items-center gap-1 px-2 [@container(max-width:360px)]:flex-wrap [@container(max-width:360px)]:pt-1">
+      <h2 className="min-w-0 flex-1 truncate px-1 text-13 font-medium [@container(max-width:360px)]:basis-full" title={heading}>{heading}</h2>
+      <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1">
         {executions}
         {(archived || canClose) && <button type="button" disabled={disabled}
           className="min-h-8 max-w-24 truncate rounded-lg px-2 text-12 text-[var(--text-secondary)] enabled:hover:bg-[var(--surface-hover)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)] disabled:text-[var(--text-disabled)]"
@@ -32,8 +40,30 @@ export function AgentBotActivityHeader({ activity, heading, pending, onAction, e
           onClick={() => onAction('closeout')}>
           {t(activity.closeout ? 'bots.activity.closeoutRetry' : 'bots.activity.closeout')}
         </button>}
+        {!archived && activity.canSupplement && <button type="button" disabled={disabled}
+          aria-label={t('bots.duplex.supplementHere')} onClick={onSupplement}
+          className="min-h-8 max-w-20 rounded-lg px-1.5 text-12 leading-tight text-[var(--text-secondary)] enabled:hover:bg-[var(--surface-hover)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)] disabled:text-[var(--text-disabled)]">
+          {t('bots.duplex.supplement')}
+        </button>}
       </div>
     </div>
+    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 px-2 pb-1 text-12 text-[var(--text-secondary)]">
+      <div className="flex flex-wrap items-center gap-x-2 px-1" role="status">
+        <span>{activityLabel}</span>
+        {!!activity.queuedInputs && <span>{t('bots.activity.queuedSupplements', { count: activity.queuedInputs })}</span>}
+        {activity.transcript?.latestResult && <span>{t('bots.activity.resultDelivered')}</span>}
+      </div>
+      <button type="button" className={inspectionAction} aria-expanded={inspection === 'status'} onClick={() => onInspect('status')}>
+        {t('bots.activity.inspectStatus')}
+      </button>
+      <button type="button" className={inspectionAction} aria-expanded={inspection === 'results'} onClick={() => onInspect('results')}>
+        {t('bots.activity.inspectResults')}
+      </button>
+      {activity.sourceClientId && <button type="button" className={inspectionAction} onClick={onOpenSource}>
+        {t('bots.activity.openSourceMessage')}
+      </button>}
+    </div>
+    {inspectionDetails}
     <AgentBotCloseoutProgress item={activity} working={pending === activity.rootId} />
   </header>;
 }

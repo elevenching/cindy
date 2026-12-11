@@ -16,6 +16,7 @@ export interface AgentBotActivityTranscript {
   messages: Message[];
   companionName: string;
   next: AgentBotActivityMessageCursor | null;
+  latestResult?: { clientId: string; summary: string };
 }
 
 export interface AgentBotActivityItem {
@@ -31,6 +32,8 @@ export interface AgentBotActivityItem {
   closeout?: AgentBotActivityCloseout;
   closeoutInProgress?: boolean;
   inputRevision?: string;
+  sourceClientId?: string;
+  queuedInputs?: number;
   transcript?: AgentBotActivityTranscript;
 }
 

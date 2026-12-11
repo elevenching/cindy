@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { ExternalLink, ListTree } from 'lucide-react';
+import { useSessionLinkTarget } from '@/components/chat/SessionLinkChip';
+import { buildSessionMessageDeepLink } from '@/lib/deepLink';
 import { MessageStream } from '@/components/chat/MessageStream';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { sessionComposerDraftKey } from '@/lib/sessionComposerDraftKey';
@@ -29,6 +31,8 @@ import { clearAgentBotActivityTargetForRoot, setAgentBotActivityTarget } from '.
 import { formatTopicTabTitle, type DmThreadTabState } from './botGroupSidebarSession';
 import { useAgentBotActivities } from './useAgentBotActivities';
 
+const inspectionAction = 'min-h-7 rounded px-1.5 underline hover:bg-[var(--surface-hover)] focus-visible:ring-1 focus-visible:ring-[var(--focus-ring)]';
+
 function executionProjectLabel(project: BuddyActivityView): string | null {
   const name = project.projectName?.trim();
   if (name) return name;
@@ -52,7 +56,14 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
     state.botId, state.rootSessionId, state.rootClientId, visible, true,
   );
   const [sessionsOpenRoot, setSessionsOpenRoot] = useState<string>();
+  const [inspection, setInspection] = useState<'status' | 'results'>();
+  const [supplementRequest, setSupplementRequest] = useState(0);
   const activity = rows?.[0];
+  const result = activity?.transcript?.latestResult;
+  const originalMessage = useSessionLinkTarget(activity?.sourceClientId
+    ? buildSessionMessageDeepLink(state.rootSessionId, activity.sourceClientId, { deviceId: 'local' }) : '');
+  const resultMessage = useSessionLinkTarget(result
+    ? buildSessionMessageDeepLink(state.rootSessionId, result.clientId, { deviceId: 'local' }) : '');
   const activityActions = useAgentBotActivityActions(state.rootSessionId, retry);
   const title = formatTopicTabTitle(activity?.title);
   const profile = useMemo(() => profiles.find(candidate => candidate.id === state.botId), [profiles, state.botId]);
@@ -104,6 +115,8 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
   }, [activity, state.rootSessionId]);
   useEffect(() => {
     setSessionsOpenRoot(undefined);
+    setInspection(undefined);
+    setSupplementRequest(0);
   }, [state.rootClientId, state.rootSessionId, visible]);
   if (!visible) return null;
   if (!activity) return <div className="px-4 py-3 text-13 text-[var(--text-secondary)]" role="status">
@@ -112,6 +125,18 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
   </div>;
 
   const heading = activity.title || t('bots.activity.title');
+  const openMainMessage = (target: typeof originalMessage) => {
+    void target.openTarget(isSidebarWindow() || Boolean(rightSidebarHost?.isDetached?.()))
+      .catch(() => toast.error(t('bots.dmThread.openFailed')));
+  };
+  const supplement = () => {
+    if (activity.sessionId) setSupplementRequest(request => request + 1);
+    else setAgentBotActivityTarget(state.rootSessionId, activity.rootId, heading);
+  };
+  const inspect = (mode: 'status' | 'results') => {
+    setInspection(inspection === mode ? undefined : mode);
+    if (inspection !== mode) retry();
+  };
   const handleOpenWorkbench = async (url: string) => {
     try {
       const target = workbenchLinkTarget(url);
@@ -155,6 +180,9 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
                 : project.waitingForWorkers ? t('bots.activity.waitingForWorkers') : t(`bots.activity.phase.${project.phase}`)}
             </span>
           </span>
+          {inspection && project.progress && <span className="mt-0.5 line-clamp-2 text-11 text-[var(--text-secondary)]" title={project.progress}>
+            {project.progress}
+          </span>}
         </button>
         {project.workbenchUrl && (
           <button
@@ -173,7 +201,20 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
 
   return <div className="flex h-full min-h-0 flex-col" data-agent-activity-process={activity.rootId}>
     <AgentBotActivityHeader activity={activity} heading={heading} pending={activityActions.pending}
-      onAction={action => void activityActions.change(activity, action)}
+      onAction={action => void activityActions.change(activity, action)} onSupplement={supplement}
+      inspection={inspection} onInspect={inspect} onOpenSource={() => openMainMessage(originalMessage)}
+      inspectionDetails={inspection && <div className="flex max-h-48 flex-col gap-1 overflow-y-auto px-3 pb-2 text-12 text-[var(--text-secondary)]">
+          {inspection === 'results' && (result
+            ? <div className="flex flex-wrap items-center gap-x-2">
+              {result.summary && <span className="min-w-0 break-words" title={result.summary}>{result.summary}</span>}
+              <button type="button" className={inspectionAction} onClick={() => openMainMessage(resultMessage)}>
+                {t('bots.activity.openDeliveredResult')}
+              </button>
+            </div>
+            : <span>{t('bots.activity.noDeliveredResult')}</span>)}
+          {activity.projects.map(renderExecutionRow)}
+          {inspection === 'status' && !activity.projects.length && <span>{t('bots.activity.noExecutions')}</span>}
+        </div>}
       executions={activity.projects.length > 0 && <Popover open={sessionsOpenRoot === activity.rootId}
         onOpenChange={open => setSessionsOpenRoot(open ? activity.rootId : undefined)}>
         <PopoverTrigger asChild>
@@ -203,7 +244,8 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
               hasMore: Boolean(activity.transcript?.next),
               loadingMore,
               loadMore,
-              supplement: { rootSessionId: state.rootSessionId, rootId: activity.rootId, canSupplement: activity.canSupplement },
+              supplement: { rootSessionId: state.rootSessionId, rootId: activity.rootId, canSupplement: activity.canSupplement,
+                focusRequest: supplementRequest || undefined },
             }}
             sidebarTargetSessionId={state.rootSessionId} searchJumpProp={null} />
         </SessionRouteOriginGate>
@@ -217,13 +259,9 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
         </BotChatQuoteProvider>
       )}
     </div>
-    {((!activity.sessionId && activity.canSupplement) || failed) && <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-[var(--border-default)] px-2 py-1">
-      {!activity.sessionId && activity.canSupplement && <button type="button"
-        className="min-h-8 rounded-lg px-2 text-12 text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
-        onClick={() => setAgentBotActivityTarget(state.rootSessionId, activity.rootId, activity.title || t('bots.activity.title'))}>
-        {t('bots.duplex.supplementHere')}
-      </button>}
-      {failed && <button type="button" className="underline" onClick={retry}>{t('bots.activity.retry')}</button>}
+    {failed && <div className="flex shrink-0 items-center gap-2 border-t border-[var(--border-default)] px-2 py-1 text-12" role="status">
+      {t('bots.activity.loadFailed')}
+      <button type="button" className="underline" onClick={retry}>{t('bots.activity.retry')}</button>
     </div>}
   </div>;
 }

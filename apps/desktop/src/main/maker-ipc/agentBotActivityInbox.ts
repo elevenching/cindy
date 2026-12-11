@@ -177,13 +177,15 @@ export async function readAgentBotActivityInbox(
   const archiveTime = sql<number | null>`max(${archivedAt})`;
   const sortTime = query.archived ? archiveTime : updatedAt;
   const running = sql<number>`max(case when ${state} in ('accepted', 'running') then 1 else 0 end)`;
+  const sourceClientId = sql<string>`max(${rootMessage.clientId})`;
   const settled = sql<number>`max(case when ${state} = 'completed' then ${messages.createdAt} else 0 end)`;
   const paused = sql<number>`max(case when ${state} = 'interrupted' and ${duplexPaused} = 1 then ${messages.createdAt} else 0 end)`;
   const failed = sql<number>`max(case when ${state} in ('failed', 'interrupted') then ${messages.createdAt} else 0 end)`;
   const visibleInChat = and(eq(messages.sessionId, query.sessionId), eq(messages.role, 'user'),
     isNull(messages.rewindAt), bot.clearedAt === null ? undefined : gt(messages.createdAt, bot.clearedAt));
   const inputRevision = sql<string>`max(${messages}.rowid) || ':' || count(*)`;
-  const rows = await db.select({ root, updatedAt, running, settled, failed, paused, archivedAt: archiveTime, inputRevision }).from(messages)
+  const rows = await db.select({ root, updatedAt, running, settled, failed, paused, archivedAt: archiveTime, inputRevision,
+    ...(query.transcript && { sourceClientId }) }).from(messages)
     .innerJoin(duplexTargets, sql`true`)
     .leftJoin(rootMessage, and(eq(rootMessage.sessionId, messages.sessionId), eq(rootMessage.clientId, sql`coalesce(${legacyRootInput}, ${duplexRootInput})`),
       eq(rootMessage.role, 'user'), isNull(rootMessage.rewindAt),
@@ -220,6 +222,13 @@ export async function readAgentBotActivityInbox(
       isNull(botSessionLinks.archivedAt), eq(sessions.source, 'bot'), eq(sessions.status, 'active'),
       inArray(botSessionLinks.routeKey, ids.map(id => agentBotActivityRouteKey(query.sessionId, id)))));
   const lanes = new Map(links.map(link => [parseAgentBotActivityRouteKey(link.route)?.rootClientId, link]));
+  const [queue] = query.transcript ? await db.select({ count: sql<number>`count(*)` }).from(messages)
+    .where(and(visibleInChat, duplexSurface, sql`json_extract(${duplexMetaJson}, '$.buddyParallel.receipt') is null`,
+      or(and(sql`json_extract(${duplexMetaJson}, '$.buddyParallel.state') = 'accepted'`,
+        sql`json_extract(case when json_valid(${messages.content}) then ${messages.content} end, '$.activityRootId') = ${rows[0]!.root}`),
+      sql`exists (select 1 from ${duplexTargets} where ${root} = ${rows[0]!.root} and ${state} = 'running'
+        and coalesce(json_extract(duplex_target.value, '$.deliveredToActivity'), 0) = 0
+        and coalesce(json_extract(duplex_target.value, '$.delegated'), 0) = 0)`))) : [];
   const executionIds = query.transcript
     ? [...new Set((projects.get(rows[0]!.root) ?? []).flatMap(project => project.sessionId ? [project.sessionId] : []))]
     : [];
@@ -247,6 +256,7 @@ export async function readAgentBotActivityInbox(
       canSupplement: row.archivedAt === null && source?.root === row.root, projects: related, executionSessionCount: related.length,
       ...(row.archivedAt === null ? {} : { archivedAt: row.archivedAt }),
       ...(query.rootId && { inputRevision: row.inputRevision }),
+      ...(query.transcript && { sourceClientId: row.sourceClientId, queuedInputs: queue?.count ?? 0 }),
       ...(source?.closeout && { closeout: readCloseout(source.closeout, row.updatedAt, row.inputRevision) }) };
   });
 }

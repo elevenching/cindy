@@ -897,6 +897,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     push: (params: unknown): Promise<unknown> => ipcRenderer.invoke('git-review:push', params),
   },
   maker: {
+    openSessionInNewWindow: (sessionId: string, deviceId?: string | null, messageClientId?: string | null): Promise<void> =>
+      ipcRenderer.invoke('maker:open-session-in-new-window', sessionId, deviceId, messageClientId),
     setModel: (
       sessionId: string,
       model: string,

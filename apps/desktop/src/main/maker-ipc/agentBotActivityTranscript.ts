@@ -4,6 +4,7 @@ import type { AgentBotActivityMessageCursor } from '../../shared/agentBotActivit
 import { parallelBuddyTarget, readParallelBuddyMeta, type ParallelBuddyMeta } from '../../shared/buddyParallelDm.js';
 import type { DbClient } from '../localDb/client/DbClient.js';
 import { messages } from '../localDb/schema.js';
+import { extractMessagePreview } from '../localDb/mapper.js';
 import { duplexMetaJson, duplexRoot, duplexRootInput, duplexState, duplexSurface, duplexTargets } from './agentBotLedger.js';
 
 const PAGE_SIZE = 40;
@@ -130,23 +131,29 @@ export async function readAgentBotActivityTranscript(
     legacyProjectIds.map(id => 'buddy-activity:result:' + id)), ...legacyPrefixes.map(prefix =>
     sql`substr(${messages.clientId}, 1, ${prefix.length}) = ${prefix}`)) : undefined;
   const rowid = sql<number>`${messages}.rowid`;
-  const rows = await db.select({ ...getTableColumns(messages), rowid }).from(messages).where(and(visible,
-    exists(boundRoot),
-    or(
-      and(eq(messages.role, 'user'), inArray(messages.clientId, boundInputs),
-        sql`json_extract(${duplexMetaJson}, '$.buddyParallel.receipt') is null`),
-      and(eq(messages.role, 'assistant'),
-        sql`json_extract(${duplexMetaJson}, '$.turnCompleted') = 1`,
-        sql`coalesce(json_extract(${duplexMetaJson}, '$.botPrivateReply'), 0) != 1`,
-        or(and(duplexSurface, eq(publicationRoot, rootId),
-          or(isNull(source), inArray(source, boundInputs)),
-          sql`not exists (select 1 from json_each(${publicationInputs}) as activity_source
-            where ${notInArray(sql`activity_source.value`, boundInputs)})`),
-        legacyPublication && and(isNull(publicationRoot), inArray(source, boundInputs), legacyPublication))),
-    ),
-    before && or(lt(messages.createdAt, before.createdAt),
-      and(eq(messages.createdAt, before.createdAt), lt(rowid, before.rowid))),
-  )).orderBy(desc(messages.createdAt), desc(rowid)).limit(PAGE_SIZE + 1);
+  const publishedReply = and(eq(messages.role, 'assistant'),
+    sql`json_extract(${duplexMetaJson}, '$.turnCompleted') = 1`,
+    sql`coalesce(json_extract(${duplexMetaJson}, '$.botPrivateReply'), 0) != 1`,
+    or(and(duplexSurface, eq(publicationRoot, rootId),
+      or(isNull(source), inArray(source, boundInputs)),
+      sql`not exists (select 1 from json_each(${publicationInputs}) as activity_source
+        where ${notInArray(sql`activity_source.value`, boundInputs)})`),
+    legacyPublication && and(isNull(publicationRoot), inArray(source, boundInputs), legacyPublication)));
+  const publicationKind = sql`json_extract(${duplexMetaJson}, '$.buddyParallel.messageKind')`;
+  const [rows, results] = await Promise.all([
+    db.select({ ...getTableColumns(messages), rowid }).from(messages).where(and(visible, exists(boundRoot),
+      or(and(eq(messages.role, 'user'), inArray(messages.clientId, boundInputs),
+        sql`json_extract(${duplexMetaJson}, '$.buddyParallel.receipt') is null`), publishedReply),
+      before && or(lt(messages.createdAt, before.createdAt),
+        and(eq(messages.createdAt, before.createdAt), lt(rowid, before.rowid))),
+    )).orderBy(desc(messages.createdAt), desc(rowid)).limit(PAGE_SIZE + 1),
+    before ? [] : db.select({ clientId: messages.clientId, content: messages.content }).from(messages)
+      .where(and(visible, exists(boundRoot), publishedReply,
+        or(inArray(publicationKind, ['delivery', 'closeout']), and(isNull(publicationKind),
+          or(eq(publicationRoot, rootId), sql`${messages.clientId} like 'buddy-activity:result:%'`)))))
+      .orderBy(desc(messages.createdAt), desc(rowid)).limit(1),
+  ]);
+  const result = results[0];
 
   const page = rows.slice(0, PAGE_SIZE);
   const oldest = page.at(-1);
@@ -170,6 +177,8 @@ export async function readAgentBotActivityTranscript(
   const availableIds = new Set(available.map(row => row.clientId));
   return {
     rows: page.reverse().map(row => projectActivityTranscriptRow(row, rootId)),
+    latestResult: result && { clientId: result.clientId,
+      summary: (extractMessagePreview(result.content, 'assistant') ?? '').replace(/\s+/g, ' ').trim().slice(0, 220) },
     unavailableQuotes: new Set(quotes.filter(id => !availableIds.has(id))),
     next: rows.length > PAGE_SIZE && oldest ? { createdAt: oldest.createdAt, rowid: oldest.rowid } : null,
   };

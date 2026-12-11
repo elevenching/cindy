@@ -665,6 +665,7 @@ interface CCAgentSessionViewProps {
       rootSessionId: string;
       rootId: string;
       canSupplement: boolean;
+      focusRequest?: number;
     };
   };
   showRsbToggle?: boolean;
@@ -6195,6 +6196,9 @@ function CCAgentSessionContent({
     [botQuoteOwnerName, botQuoteCompanionName],
   );
   const pendingReplyQuote = usePendingBotReplyQuote(botChatIdentity && !readOnly ? quoteDraftKey : null);
+  const activityFocusRequest = activitySupplement?.focusRequest;
+  const activityComposerFocus = useMemo(() => activityFocusRequest === undefined ? undefined
+    : { request: activityFocusRequest, quote: pendingReplyQuote }, [activityFocusRequest, pendingReplyQuote]);
   const composerAgentBot = duplexBot && sessionId && !remoteDeviceId && !session?.remoteHostId && !session?.agentDeviceId
     ? { botId: botChatIdentity.id, sessionId } : undefined;
   const botChatQuote = useMemo<BotChatQuoteValue | null>(() => botChatIdentity && sessionId ? {
@@ -7198,6 +7202,7 @@ function CCAgentSessionContent({
                   duplexInbox={Boolean(duplexBot || activitySupplementActive)}
                   modelControl={(duplexBot || activitySupplementActive) && !remoteDeviceId && botChatIdentity
                     ? <AgentBotModelControl botId={botChatIdentity.id} disabled={readOnly || sessionHandoffPreparing}
+                        showScope={activitySupplementActive}
                         composer={{
                           appliedGroupId: effectiveManagedBinding?.pendingSwitch ? undefined : effectiveManagedBinding?.selection.id,
                           dense: isCompactRail,
@@ -7231,7 +7236,7 @@ function CCAgentSessionContent({
                     </>
                   ) : remoteMakeCards.handlesSession ? <SessionResourceCards state={remoteMakeCards} /> : undefined}
                   shortcutFocusKey={viewVisible ? activityTarget?.focusKey ?? (paneFocused ? shortcutFocusKey : undefined) : undefined}
-                  focusRequest={activityTarget ?? pendingReplyQuote}
+                  focusRequest={activityComposerFocus ?? activityTarget ?? pendingReplyQuote}
                   showBuddyNewHint={botChatIdentity?.canonicalChat === true}
                   buddy={botChatIdentity ?? undefined}
                   onSend={handleSend}

@@ -61,7 +61,8 @@ export function useAgentBotActivities(botId: string, sessionId: string, rootId?:
         if ([...updatedDuringRead].some(id => activitySessions.has(id) || executionSessions.has(id))) dirty = true;
         setSnapshot({ key, rows, pageCount });
       } catch {
-        if (usable()) setSnapshot({ key, failed: true });
+        if (usable()) setSnapshot(previous => previous?.key === key && includeTranscript
+          ? { ...previous, failed: true } : { key, failed: true });
       } finally {
         updatedDuringRead.clear();
         reading = false;

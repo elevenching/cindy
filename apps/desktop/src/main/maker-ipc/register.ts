@@ -18038,8 +18038,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return { id: rootClientId, goal, conclusion, status, projects: projectSummaries };
     };
     const noteActivityAdmission = async (inputId: string, rootId: string) => {
-      await updateAgentBotInput(owner, sessionId, inputId, meta =>
-        patchAgentBotTarget(meta, rootId, { deliveredToActivity: true })).catch(() => log.warn('Agent Bot delivery watermark deferred'));
+      try {
+        if (await updateAgentBotInput(owner, sessionId, inputId, meta =>
+          patchAgentBotTarget(meta, rootId, { deliveredToActivity: true }))) {
+          await broadcastMessageAgentMetaUpdate(sessionId, inputId, ownerScope);
+        }
+      } catch {
+        log.warn('Agent Bot delivery watermark deferred');
+      }
     };
     const inputIdentity = agentBotAttachmentIdentity(sendFiles);
     const admittedSend = send && { ...send,
@@ -19977,6 +19983,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       owner.assertCurrent();
       detail.transcript = {
         next: page.next,
+        latestResult: page.latestResult,
         companionName: original.name,
         messages: restored.map(row => {
           const message = { ...messageToCamel(row), rowid: row.rowid };

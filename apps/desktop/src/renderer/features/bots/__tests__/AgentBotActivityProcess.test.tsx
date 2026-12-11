@@ -27,6 +27,7 @@ const h = vi.hoisted(() => ({
   openDmThreadTab: vi.fn(async (_state: unknown) => undefined),
   openWorkbenchTab: vi.fn(async () => true),
   openExternal: vi.fn(async () => ({ success: true })),
+  openMainMessage: vi.fn(async (_href: string, _separate: boolean) => undefined),
   setAgentBotActivityTarget: vi.fn(),
   clearAgentBotActivityTargetForRoot: vi.fn(),
   clearAgentBotActivityTarget: vi.fn(),
@@ -49,6 +50,9 @@ vi.mock('react-i18next', () => ({
     t: (key: string, options?: Record<string, unknown>) =>
       options && typeof options === 'object' && 'count' in options ? `${key}:${String(options.count)}` : key,
   }),
+}));
+vi.mock('@/components/chat/SessionLinkChip', () => ({
+  useSessionLinkTarget: (href: string) => ({ openTarget: (separate: boolean) => h.openMainMessage(href, separate) }),
 }));
 vi.mock('@/lib/toast', () => ({ toast: { error: h.toastError } }));
 vi.mock('../useAgentBotActivities', () => ({
@@ -271,6 +275,30 @@ describe('AgentBotActivityProcess', () => {
     await waitFor(() => expect(h.changeArchive).toHaveBeenCalledTimes(2));
   });
 
+  it('shows pending inputs and opens existing results despite a failed follow-up', async () => {
+    h.rows = [{ rootId: 'root-1', title: 'Review', sessionId: 'lane-session', updatedAt: 120, state: 'failed',
+      canSupplement: true, queuedInputs: 2, sourceClientId: 'original', projects: [{
+        id: 'original-execution', title: 'Original review', phase: 'reviewing', progress: 'Two reviews available',
+        sessionId: 'execution', workbenchUrl: null, revision: 2,
+      }], transcript: { companionName: 'Cindy', next: null, messages: [],
+        latestResult: { clientId: 'delivered', summary: 'Prior result' } } }];
+    render(<AgentBotActivityProcess state={tabState} ctx={tabCtx} />);
+    expect(screen.getByText('bots.activity.queuedSupplements:2')).toBeTruthy();
+    expect(screen.getByText('bots.activity.resultDelivered')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'bots.activity.inspectStatus' }));
+    expect(screen.getByText('Two reviews available')).toBeTruthy();
+    expect(screen.getByText('bots.activity.phase.reviewing')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'bots.activity.inspectResults' }));
+    expect(screen.getByText('Prior result')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'bots.activity.openDeliveredResult' }));
+    expect(h.openMainMessage).toHaveBeenLastCalledWith(expect.stringContaining('message=delivered'), false);
+    fireEvent.click(screen.getByRole('button', { name: 'bots.duplex.supplementHere' }));
+    expect(h.sessionViewProps.at(-1)).toMatchObject({ activityTranscript: { supplement: { rootId: 'root-1', focusRequest: 1 } } });
+    expect(h.setAgentBotActivityTarget).not.toHaveBeenCalled();
+    expect(h.changeArchive).not.toHaveBeenCalled();
+    expect(h.retry).toHaveBeenCalledTimes(2);
+  });
+
   it('shows all execution sessions immediately with titles, projects and states', async () => {
     const wbUrl = 'http://127.0.0.1:4123/development-workbench?focus='
       + encodeURIComponent('buildr-workbench://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/5f0ef016-d569-4dbf-b5aa-c4655e512979');
@@ -353,7 +381,7 @@ describe('AgentBotActivityProcess', () => {
 
     expect(within(section).queryByRole('button', { name: /stop|archive|停止|归档/i })).toBeNull();
 
-    expect(screen.queryByRole('button', { name: 'bots.duplex.supplementHere' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'bots.duplex.supplementHere' })).toBeTruthy();
     const viewProps = h.sessionViewProps.at(-1);
     expect(viewProps).toMatchObject({
       sessionIdProp: 'lane-session',
@@ -432,7 +460,7 @@ describe('AgentBotActivityProcess', () => {
     }];
 
     const view = render(<AgentBotActivityProcess state={tabState} ctx={tabCtx} />);
-    expect(screen.queryByRole('status')).toBeNull();
+    expect(screen.getByRole('status').textContent).toBe('bots.activity.phase.completed');
     fireEvent.click(screen.getByRole('button', { name: 'bots.activity.executionSessions' }));
     expect(screen.getByText('Build feature')).toBeTruthy();
 
@@ -467,7 +495,7 @@ describe('AgentBotActivityProcess', () => {
     const restore = header.getByRole('button', { name: 'bots.activity.restore' });
     expect(header.queryByRole('button', { name: 'bots.activity.archive' })).toBeNull();
     expect(header.queryByRole('button', { name: 'bots.activity.closeout' })).toBeNull();
-    expect(screen.queryByText('bots.duplex.supplementHere')).toBeNull();
+    expect(header.queryByRole('button', { name: 'bots.duplex.supplementHere' })).toBeNull();
     expect(h.messageStreamProps.at(-1)).toMatchObject({ agentBotActivityProcess: true, readOnly: true });
     expect(h.capturedQuoteContext?.quote).toBeUndefined();
     await waitFor(() => expect(h.clearAgentBotActivityTargetForRoot).toHaveBeenCalledWith('lead-1', 'root-1'));
@@ -561,9 +589,13 @@ it('renders failed and unconfirmed status under Agent Bot user bubbles with an a
     </>,
   );
   expect(view.container.querySelectorAll('[data-agent-bot-input-status]')).toHaveLength(2);
-  expect(screen.getByText('bots.duplex.failed')).toBeTruthy();
+  expect(screen.getByText('bots.duplex.inputFailed')).toBeTruthy();
   expect(screen.getByText('bots.duplex.unconfirmed')).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: 'bots.duplex.viewActivity' }));
+  const links = screen.getAllByRole('button', { name: 'bots.duplex.viewActivity' });
+  expect(links).toHaveLength(3);
+  fireEvent.click(links[0]!);
+  expect(h.openDmThreadTab).toHaveBeenCalledWith(expect.objectContaining({ rootClientId: 'r-ok' }));
+  fireEvent.click(links[2]!);
   expect(h.openDmThreadTab).toHaveBeenCalledWith({
     botId: 'bot-1',
     rootSessionId: 'lead-1',

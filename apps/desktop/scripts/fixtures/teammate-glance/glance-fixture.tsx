@@ -1,7 +1,7 @@
 import { AppFrame, forbid, mountPage, subscription } from '../../ui-page/harness';
 import type { UiPageRuntime } from '../../ui-page/harness/types';
 import { useLocation } from 'react-router-dom';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { BotSessionContentHeaderRegistration } from '../../../src/renderer/features/bots/BotSessionContentHeader';
 import { AgentBotActivityHeader } from '../../../src/renderer/features/bots/AgentBotActivityHeader';
 import type { AgentBotActivityArchiveRequest, AgentBotActivityItem, AgentBotActivityQuery } from '../../../src/shared/agentBotActivities';
@@ -13,15 +13,21 @@ function RouteProbe() {
 
 function ActivityHeaderFixture() {
   const [archivedAt, setArchivedAt] = useState<number>();
+  const [inspection, setInspection] = useState<'results' | 'status'>();
+  const input = useRef<HTMLInputElement>(null);
   const title = '这是一条很长的历史活动标题，用来验证窄窗口里的收尾和归档按钮不会被标题挤出';
   const activity: AgentBotActivityItem = {
     title, rootId: 'original', sessionId: 'lane', updatedAt: 10, archivedAt,
-    state: 'completed', canSupplement: true, projects: [],
+    state: 'completed', canSupplement: true, projects: [], queuedInputs: 1, sourceClientId: 'original',
+    transcript: { messages: [], next: null, companionName: 'Cindy', latestResult: { clientId: 'delivered', summary: '已核对发布记录' } },
     closeout: { id: 'fixture', updatedAt: 10, inputRevision: '1:1', phase: 'pending', failure: 'inspection', items: [] },
   };
   return <div className="w-[320px] max-w-full min-w-0 border border-[var(--border-default)]" data-ui-page-subject>
     <AgentBotActivityHeader activity={activity} heading={title}
-      onAction={action => setArchivedAt(action === 'restore' ? undefined : 20)} />
+      onAction={action => setArchivedAt(action === 'restore' ? undefined : 20)}
+      onSupplement={() => input.current?.focus()} inspection={inspection} onInspect={setInspection}
+      onOpenSource={() => undefined} />
+    {!archivedAt && <input ref={input} aria-label="活动补充输入" className="m-2" />}
   </div>;
 }
 

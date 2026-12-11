@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useSyncExternalStore, type ComponentProps } from 'react';
+import { useEffect, useId, useMemo, useSyncExternalStore, type ComponentProps } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useOptionalDataOwnerGeneration } from '@/contexts/AuthContext';
 import { preloadLocalCatalogSnapshot, refreshLocalCatalogSnapshot, startLocalCatalogRecovery } from '@/lib/localCatalogSnapshot';
@@ -14,12 +14,14 @@ import {
   modelSelectionPatch,
 } from './botModelChainPatch';
 
-export function AgentBotModelControl({ botId, disabled, composer }: {
+export function AgentBotModelControl({ botId, disabled, composer, showScope }: {
   botId: string;
   disabled?: boolean;
+  showScope?: boolean;
   composer?: ComponentProps<typeof BotModelChainEditor>['composer'];
 }) {
   const { t } = useTranslation();
+  const scopeId = useId();
   const bot = useBotProfiles().find(profile => profile.id === botId);
   const ownerGeneration = useOptionalDataOwnerGeneration();
   useEffect(() => {
@@ -53,8 +55,13 @@ export function AgentBotModelControl({ botId, disabled, composer }: {
   }), [t]);
   useEffect(() => () => queue.dispose(), [queue]);
   if (!bot) return null;
-  return <BotModelChainEditor localOnly disabled={disabled} closeOnGroupSelect composer={composer}
+  const control = <BotModelChainEditor localOnly disabled={disabled} closeOnGroupSelect composer={composer}
     value={displayedModelChain(bot.capabilities, getEffectiveBotModelChain()).slice(0, 1)}
     onChange={routes => queue.enqueue(botId, routes.slice(0, 1))}
     onRestoreDefault={bot.capabilities.modelChainOverride === null ? undefined : () => queue.enqueue(botId, null)} />;
+  if (!showScope) return control;
+  return <div className="flex min-w-0 items-center gap-1" role="group" aria-labelledby={scopeId} title={t('bots.activity.modelScopeHint')}>
+    {control}
+    <span id={scopeId} className="shrink-0 text-10 text-[var(--text-secondary)]">{t('bots.activity.modelScope')}</span>
+  </div>;
 }

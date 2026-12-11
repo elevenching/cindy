@@ -52,17 +52,29 @@ export default {
       const title = header.getByRole('heading');
       const closeout = header.getByRole('button', { name: await ui.t('bots.activity.closeoutRetry') });
       const archive = header.getByRole('button', { name: await ui.t('bots.activity.archive') });
+      const supplement = header.getByRole('button', { name: await ui.t('bots.duplex.supplementHere') });
+      const status = header.getByRole('button', { name: await ui.t('bots.activity.inspectStatus') });
+      const results = header.getByRole('button', { name: await ui.t('bots.activity.inspectResults') });
       const reason = header.getByText(await ui.t('bots.activity.closeoutFailure.inspection'));
       await reason.waitFor({ state: 'visible' });
-      const [titleBox, closeoutBox, archiveBox, reasonBox, headerBox] = await Promise.all(
-        [title, closeout, archive, reason, header].map(locator => locator.boundingBox()));
-      assert.ok(titleBox.x + titleBox.width <= archiveBox.x && closeoutBox.x + closeoutBox.width <= headerBox.x + headerBox.width);
-      assert.ok(closeoutBox.y < titleBox.y + titleBox.height && reasonBox.y >= closeoutBox.y + closeoutBox.height);
+      const [titleBox, closeoutBox, archiveBox, reasonBox, headerBox, supplementBox] = await Promise.all(
+        [title, closeout, archive, reason, header, supplement].map(locator => locator.boundingBox()));
+      assert.ok(titleBox.width >= 200 && titleBox.y + titleBox.height <= archiveBox.y);
+      assert.ok(reasonBox.y >= closeoutBox.y + closeoutBox.height);
       assert.ok(await title.evaluate(node => node.scrollWidth > node.clientWidth && getComputedStyle(node).textOverflow === 'ellipsis'));
+      assert.ok(closeoutBox.x + closeoutBox.width <= supplementBox.x && supplementBox.x + supplementBox.width <= headerBox.x + headerBox.width);
+      await status.click();
+      assert.equal(await status.getAttribute('aria-expanded'), 'true');
+      await results.click();
+      assert.equal(await results.getAttribute('aria-expanded'), 'true');
+      await supplement.click();
+      assert.equal(await page.getByRole('textbox', { name: '活动补充输入' }).evaluate(node => document.activeElement === node), true);
       await ui.capture('activity-closeout-header', { locator: header });
       await closeout.click();
       const restore = header.getByRole('button', { name: await ui.t('bots.activity.restore') });
       await restore.waitFor({ state: 'visible' });
+      assert.equal(await supplement.count(), 0);
+      await results.waitFor({ state: 'visible' });
       await restore.click();
       await archive.waitFor({ state: 'visible' });
       return;

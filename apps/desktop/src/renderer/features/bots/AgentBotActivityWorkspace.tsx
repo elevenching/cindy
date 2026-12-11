@@ -162,15 +162,17 @@ export function AgentBotActivityInputStatus({ meta, botId, sessionId }: {
     key: string;
     rootId: string;
     state: AgentBotInputTarget['state'];
-    labelKey: string;
+    labelKey?: string;
     failed?: boolean;
     targetLabel?: string;
   }> = [];
   for (const target of targets) {
-    if (meta.pausedAtStartup || target.pausedAtStartup) continue;
+    if (target.state === 'accepted') continue;
     const targetLabel = multi ? (target.speakerLabel || target.new?.goal) : undefined;
-    if (target.state === 'failed') {
-      entries.push({ key: target.rootId, rootId: target.rootId, state: target.state, labelKey: 'bots.duplex.failed', failed: true, targetLabel });
+    if (meta.pausedAtStartup || target.pausedAtStartup) {
+      if (botId && sessionId) entries.push({ key: target.rootId, rootId: target.rootId, state: target.state, targetLabel });
+    } else if (target.state === 'failed') {
+      entries.push({ key: target.rootId, rootId: target.rootId, state: target.state, labelKey: 'bots.duplex.inputFailed', failed: true, targetLabel });
     } else if (target.state === 'interrupted') {
       entries.push({ key: target.rootId, rootId: target.rootId, state: target.state, labelKey: 'bots.duplex.unconfirmed', targetLabel });
     } else if (target.state === 'running') {
@@ -178,7 +180,7 @@ export function AgentBotActivityInputStatus({ meta, botId, sessionId }: {
         ? 'bots.duplex.continued'
         : target.executionAction === 'dispatched' || target.delegated
           ? 'bots.duplex.dispatched'
-          : 'bots.duplex.processing';
+          : target.deliveredToActivity ? 'bots.duplex.processing' : 'bots.activity.phase.queued';
       entries.push({ key: target.rootId, rootId: target.rootId, state: target.state, labelKey, targetLabel });
     } else if (target.state === 'completed' && target.silent) {
       const labelKey = target.executionAction === 'continued'
@@ -187,6 +189,8 @@ export function AgentBotActivityInputStatus({ meta, botId, sessionId }: {
           ? 'bots.duplex.dispatched'
           : 'bots.duplex.handledSilently';
       entries.push({ key: target.rootId, rootId: target.rootId, state: target.state, labelKey, targetLabel });
+    } else if (botId && sessionId) {
+      entries.push({ key: target.rootId, rootId: target.rootId, state: target.state, targetLabel });
     }
   }
   if (!entries.length) return null;
@@ -195,11 +199,11 @@ export function AgentBotActivityInputStatus({ meta, botId, sessionId }: {
       {entries.map(entry => (
         <div
           key={entry.key}
-          role="status"
-          data-agent-bot-input-status={entry.state}
+          role={entry.labelKey ? 'status' : undefined}
+          data-agent-bot-input-status={entry.labelKey ? entry.state : undefined}
           className="flex max-w-full flex-wrap items-center justify-end gap-1.5"
         >
-          {entry.state === 'failed' || entry.state === 'interrupted' ? (
+          {entry.labelKey && (entry.state === 'failed' || entry.state === 'interrupted' ? (
             <AlertCircle
               size={13}
               aria-hidden
@@ -207,19 +211,19 @@ export function AgentBotActivityInputStatus({ meta, botId, sessionId }: {
             />
           ) : (
             <Check size={13} aria-hidden className="shrink-0 text-[var(--text-secondary)]" />
-          )}
+          ))}
           {entry.targetLabel && (
             <span className="max-w-44 truncate text-[var(--text-secondary)]" title={entry.targetLabel}>
               {entry.targetLabel}
             </span>
           )}
-          <span>{t(entry.labelKey)}</span>
+          {entry.labelKey && <span>{t(entry.labelKey)}</span>}
           {botId && sessionId && (
             <button
               type="button"
               className="rounded px-1 py-0.5 text-12 text-[var(--text-secondary)] underline hover:text-foreground focus-visible:ring-1 focus-visible:ring-[var(--focus-ring)]"
               onClick={() => {
-                void openActivity({ botId, sessionId }, entry.rootId).catch(() => toast.error(t('bots.dmThread.openFailed')));
+                void openActivity({ botId, sessionId }, entry.rootId, entry.targetLabel).catch(() => toast.error(t('bots.dmThread.openFailed')));
               }}
             >
               {t('bots.duplex.viewActivity')}

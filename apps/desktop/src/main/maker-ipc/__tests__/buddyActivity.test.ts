@@ -2197,6 +2197,29 @@ it('pages bound owner turns and sealed publications without recovering lane draf
   expect((await read('a')).rows).toEqual([]);
 });
 
+it('keeps the latest delivered result separate from status replies and counts only this activity’s waiting input', async () => {
+  const put = sqlite.prepare(`INSERT INTO messages (id, session_id, client_id, role, content, agent_meta, created_at)
+    VALUES (?, 'lead', ?, ?, ?, ?, ?)`);
+  function append(id: string, role: string, content: unknown, rootId: string, state: string, fields: object = {}) {
+    put.run(id, id, role, JSON.stringify(content), JSON.stringify({ turnCompleted: role === 'assistant',
+      buddyParallel: { rootId, state, surface: 'agent-duplex', ...fields } }), 20);
+  }
+  append('first', 'user', { text: 'Run reviews' }, 'first', 'completed');
+  append('other', 'user', { text: 'Other' }, 'other', 'completed');
+  append('delivered', 'assistant', 'Original result', 'first', 'completed', { messageKind: 'delivery', inputIds: ['first'] });
+  append('timeout-status', 'assistant', 'Status query timed out', 'first', 'completed', { messageKind: 'attention', inputIds: ['first'] });
+  append('other-result', 'assistant', 'Other result', 'other', 'completed', { messageKind: 'delivery', inputIds: ['other'] });
+  append('active', 'user', { text: 'Current request' }, 'first', 'running', { deliveredToActivity: true });
+  append('waiting', 'user', { text: 'Next request' }, 'first', 'running');
+  append('just-accepted', 'user', { text: 'Another supplement', activityRootId: 'first' }, 'just-accepted', 'accepted');
+  append('other-waiting', 'user', { text: 'Other follow-up' }, 'other', 'running');
+  const detail = await readAgentBotActivityInbox(db, { sessionId: 'lead', rootId: 'first', transcript: {} },
+    { botId: 'bot', clearedAt: null }, [], () => false);
+  expect(detail).toMatchObject([{ rootId: 'first', sourceClientId: 'first', queuedInputs: 2 }]);
+  const page = await readAgentBotActivityTranscript(db, { sessionId: 'lead', rootId: 'first', clearedAt: null }, []);
+  expect(page.latestResult).toEqual({ clientId: 'delivered', summary: 'Original result' });
+});
+
 it('keeps verifying during a supplement and associates the completion with its exact assignment', async () => {
   const f = fixture();
   const signal = vi.fn();
