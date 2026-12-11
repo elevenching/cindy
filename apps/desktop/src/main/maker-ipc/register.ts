@@ -148,7 +148,7 @@ import { createAgentBotIdleArchiveScheduler } from './agentBotIdleArchive.js';
 import { cleanupSessionRuntimeForTerminalStatus } from '../localDb/sessionRuntimeCleanup.js';
 import { readAgentBotArchiveTime, finalizeAgentBotArchiveOnly, readAgentBotActivityInbox, writeAgentBotActivityArchive, writeAgentBotActivityCloseout } from './agentBotActivityInbox.js';
 import { isAgentBotActivityInputId, type AgentBotActivityArchiveResult, type AgentBotActivityCloseout, type AgentBotActivityQuery, type AgentBotCloseoutItem } from '../../shared/agentBotActivities.js';
-import { AgentBotCloseoutBlocked, hasExternalCloseoutSend, inspectCloseoutWorktree, isPlainAgentBotActivityHistory, keepCloseoutWorktree, releaseAgentBotActivityRuntime, selectAgentBotCloseoutPath, verifyCloseoutRecycle } from './agentBotActivityCloseout.js';
+import { AgentBotCloseoutBlocked, hasExternalCloseoutSend, inspectCloseoutWorktree, isPlainAgentBotActivityHistory, keepCloseoutWorktree, reconcileAgentBotCloseoutTemporaries, releaseAgentBotActivityRuntime, selectAgentBotCloseoutPath, verifyCloseoutRecycle } from './agentBotActivityCloseout.js';
 import { createAgentBotCloseoutRuntime, isCloseoutCommand, ownerApprovedWorktreeRetention, type CloseoutExecution } from './agentBotCloseoutRuntime.js';
 import { hasAgentBotTemporary, hasAgentBotTemporaryContents, inspectAgentBotTemporary, recycleAgentBotTemporary, withAgentBotTemporaryAssignment, type AgentBotTemporaryScope } from './agentBotActivityTemporary.js';
 import { listRecycleRecordsWithHistory, worktreeGeneration } from '../worktree/recycleJournal.js';
@@ -16792,14 +16792,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     });
   };
 
-  const activityHasPlainHistory = async (owner: BuddyOwner, lane: string | null) => {
-    if (!lane) return false;
+  const activityHasPlainHistory = async (owner: BuddyOwner, sessionId: string, rootId: string, lane: string | null) => {
+    if (!lane || await hasAgentBotTemporaryContents(agentBotTemporaryOwner(owner), { parentSessionId: sessionId, rootId, sessionId: lane })) return false;
     await drainPersistQueue();
     const [row] = await owner.db.select({
       kind: sessions.agentKind, clearedAt: sessions.clearedAt, remote: sessions.remoteHostId, device: sessions.agentDeviceId,
     }).from(sessions).where(eq(sessions.id, lane)).limit(1);
     owner.assertCurrent();
-    if (!row || !['cc', 'codex', 'pi'].includes(row.kind) || row.clearedAt !== null || row.remote || row.device) return false;
+    if (!row || hasFailedWrites(lane) || !['cc', 'codex', 'pi'].includes(row.kind) || row.clearedAt !== null || row.remote || row.device) return false;
     const turns = await owner.db.select({
       role: messages.role, clientId: messages.clientId, rewindAt: messages.rewindAt, kind: messages.agentKind, toolUseId: messages.toolUseId,
       replyTo: sql<string | null>`json_extract(${duplexMetaJson}, '$.replyToClientId')`,
@@ -16899,7 +16899,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const closeoutOwnerText = args.part?.trim() || args.ownerText;
     let mode = selectAgentBotCloseoutPath({
       projectCount: load.projects.length,
-      provenPlainChat: load.projects.length === 0 && await activityHasPlainHistory(owner, lane),
+      provenPlainChat: load.projects.length === 0 && await activityHasPlainHistory(owner, sessionId, rootId, lane),
       state: beforeRequest?.state ?? 'failed',
       hasUnresolvedCloseout: Boolean(previous && previous.phase !== 'completed'),
       hasPendingInteraction: Boolean(lane && buddyActivityPending(lane)),
@@ -16932,7 +16932,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const fingerprint = await cleanupFingerprint();
     await assertCurrent();
     const reuseCleanup = previous?.cleanupFingerprint === fingerprint
-      && (previous.phase === 'ready' || previous.failure === 'runtime') && !args.part && !ownerApprovedWorktreeRetention(args.ownerText);
+      && (previous.phase === 'ready' || previous.phase === 'pending') && !args.part && !ownerApprovedWorktreeRetention(args.ownerText);
     if (reuseCleanup && previous.mode) mode = previous.mode;
     const receipt: AgentBotActivityCloseout = reuseCleanup
       ? { ...previous, ...version, phase: 'working', failure: undefined, mode }
@@ -16972,6 +16972,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             await resources.currentProjects(false);
             const [row] = await owner.db.select({
               source: sessions.source, status: sessions.status, remote: sessions.remoteHostId, device: sessions.agentDeviceId,
+              sdkSessionId: sessions.sdkSessionId,
             }).from(sessions).where(eq(sessions.id, id)).limit(1);
             owner.assertCurrent();
             if (!row || row.remote || row.device || isSessionSharedTaskActive(id)
@@ -16989,6 +16990,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             const live = maker.getSession(id);
             if (!live) return 'absent';
             if (!live.canResumeAfterClose() || live.remoteHostId || live.agentDeviceId) return 'protected';
+            if (!row.sdkSessionId || row.sdkSessionId === '<pending>' || row.sdkSessionId !== live.sdkSessionId || hasFailedWrites(id)) {
+              return 'unverified';
+            }
             await assertCurrent(false);
             if (live.hasPendingHostOperation() || closeoutSessionBusy(id) || maker.getSession(id) !== live) return 'busy';
             try {
@@ -17012,51 +17016,78 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         return next;
       };
       const readyToPublish = async (resources: ReturnType<typeof buildCloseoutResources>, current: AgentBotActivityCloseout) => {
-        const observed = { ...current, cleanupFingerprint: await cleanupFingerprint() };
-        await persist({ ...observed, phase: 'pending', failure: 'runtime' });
-        const finished = await releaseRuntimes(resources, observed);
+        const observed: AgentBotActivityCloseout = { ...current, cleanupFingerprint: await cleanupFingerprint(),
+          phase: 'pending', failure: undefined };
+        await persist(observed);
+        const activityLane = lane;
+        const idle = !activityLane || await waitForAgentBotBarrier(() => closeoutSessionBusy(activityLane),
+          AbortSignal.any([signal, AbortSignal.timeout(2500)])).then(() => true, () => false);
+        let finished = observed;
+        if (!idle) {
+          finished = { ...observed, failure: 'busy' };
+          await persist(finished);
+        } else {
+          const items = await reconcileAgentBotCloseoutTemporaries(observed.items, executionIds, id => resources.recycle(id));
+          finished = { ...observed, items };
+          if (items.some(entry => entry.resource === 'temporary' && entry.state === 'pending')) await persist(finished);
+          else finished = await releaseRuntimes(resources, finished);
+        }
         transferRelease = true;
         return {
           text: formatCloseoutResult(finished, lane, item.title),
           finalize: async (reply: string) => {
             if (finished.phase !== 'ready') return false;
-            await assertCurrent(false, true);
-            await resources.currentProjects(false);
-            if (await cleanupFingerprint() !== finished.cleanupFingerprint) {
-              await persist({ ...finished, phase: 'pending', failure: 'changed' });
+            const recordBusy = async (id: string) => {
+              await persist({ ...finished, phase: 'pending', failure: 'runtime',
+                items: finished.items.map(entry => entry.sessionId === id && entry.resource === 'runtime'
+                  ? { ...entry, state: 'pending', reason: 'busy' } : entry) });
               return false;
-            }
-            for (const id of executionIds) {
-              if (maker.getSession(id) || await resources.executionBusy(id)) {
-                await persist({ ...finished, phase: 'pending', failure: 'runtime',
-                  items: finished.items.map(entry => entry.sessionId === id && entry.resource === 'runtime'
-                    ? { ...entry, state: 'pending', reason: 'busy' } : entry) });
+            };
+            const commit = async () => {
+              await assertCurrent(false, true);
+              await resources.currentProjects(false);
+              if (await cleanupFingerprint() !== finished.cleanupFingerprint) {
+                await persist({ ...finished, phase: 'pending', failure: 'changed' });
                 return false;
               }
-            }
-            const written = await writeAgentBotActivityCloseout(owner, sessionId, rootId,
-              { ...finished, phase: 'completed' }, {
-                ...guard(reply),
-                executions: load.projects.map(project => ({
-                  activityId: project.activityId, sessionId: project.sessionId, revision: project.view.revision,
-                })),
-              });
-            if (written) owner.notify(botId, true);
-            else await persist({ ...finished, phase: 'pending', failure: 'changed' });
-            return written;
+              for (const id of executionIds) {
+                if (await resources.executionBusy(id) || maker.getSession(id)) return recordBusy(id);
+              }
+              const finalGuard = guard(reply);
+              let reopened: string | undefined;
+              try {
+                const written = await writeAgentBotActivityCloseout(owner, sessionId, rootId,
+                  { ...finished, phase: 'completed' }, {
+                    ...finalGuard,
+                    beforeWrite: () => {
+                      finalGuard.beforeWrite();
+                      reopened = executionIds.find(id => maker.getSession(id) || closeoutSessionBusy(id));
+                      if (reopened) throw new AgentBotCloseoutBlocked('busy');
+                    },
+                    executions: load.projects.map(project => ({
+                      activityId: project.activityId, sessionId: project.sessionId, revision: project.view.revision,
+                    })),
+                  });
+                if (written) owner.notify(botId, true);
+                else await persist({ ...finished, phase: 'pending', failure: 'changed' });
+                return written;
+              } catch (error) {
+                if (!reopened || !(error instanceof AgentBotCloseoutBlocked)) throw error;
+                return recordBusy(reopened);
+              }
+            };
+            const lock = (index: number): Promise<boolean> => {
+              const id = executionIds[index];
+              return id ? withSendToSessionLock(id, () => lock(index + 1), () => 'agent-bot-closeout-commit', signal) : commit();
+            };
+            return lock(0);
           },
           release,
         };
       };
       if (mode === 'fast' || reuseCleanup) {
         const resources = buildCloseoutResources({ owner, sessionId, rootId, botId, clearedAt, lane, title: item.title, allowRetain, load, assertCurrent });
-        if (reuseCleanup) return await readyToPublish(resources, receipt);
-        const items = lane ? await resources.recycle(lane) : [];
-        if (items.some(item => item.state === 'pending')) {
-          await persist({ ...receipt, phase: 'pending', items });
-          return { text: t('bots.activity.closeoutPending'), finalize: async () => false, release };
-        }
-        return await readyToPublish(resources, { ...receipt, items });
+        return await readyToPublish(resources, receipt);
       }
 
       if (!lane) throw new AgentBotCloseoutBlocked('changed');
@@ -19743,7 +19774,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         };
         const mode = selectAgentBotCloseoutPath({
           projectCount: projects.length, state: item.state,
-          provenPlainChat: projects.length === 0 && await activityHasPlainHistory(owner, item.sessionId),
+          provenPlainChat: projects.length === 0 && await activityHasPlainHistory(owner, sessionId, rootId, item.sessionId),
           hasUnresolvedCloseout: Boolean(item.closeout && item.closeout.phase !== 'completed'),
           hasPendingInteraction: Boolean(item.sessionId && buddyActivityPending(item.sessionId)),
         });

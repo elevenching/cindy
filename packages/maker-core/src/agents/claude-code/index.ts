@@ -57,6 +57,7 @@ import {
   ASYNC_QUESTION_ANSWER,
   DEVICE_HOSTED_GUEST_ROUTE_HEADER,
   type AgentSessionHandle,
+  type AgentSessionTeardownOptions,
   type AgentDeps,
   type StartSessionOptions,
   type OneShotOptions,
@@ -2752,6 +2753,8 @@ export class ClaudeCodeAgent extends BaseAgent {
     const nativeAutoQueries = new WeakSet<Query>();
     const queryLongLivedTokenVersions = new WeakMap<Query, { version: string | null }>();
     const processExitDiagnostics = new WeakMap<Query, ClaudeProcessExitDiagnostics>();
+    const localProcessExits = new Set<Promise<void>>();
+    let observesLocalProcessExit = false;
 
     const currentTurnSdkPermissionMode = (): SdkPermissionMode =>
       planTurnActive ? 'plan' : toSdkPermissionMode(mutablePermissionMode);
@@ -3845,7 +3848,7 @@ export class ClaudeCodeAgent extends BaseAgent {
                       ? claudeLongLivedTokenFileVersion('settings', spawnOptions.env.CLAUDE_CONFIG_DIR) ?? null
                       : null;
                   }
-                  return spawnObservedClaudeProcess({
+                  const child = spawnObservedClaudeProcess({
                     spawnOptions,
                     ...(nativeCliAuth
                       ? {
@@ -3883,6 +3886,14 @@ export class ClaudeCodeAgent extends BaseAgent {
                       }
                     },
                   });
+                  observesLocalProcessExit = true;
+                  const exited = new Promise<void>(resolve => {
+                    child.once('exit', () => resolve());
+                    child.once('close', () => resolve());
+                  });
+                  localProcessExits.add(exited);
+                  void exited.then(() => localProcessExits.delete(exited));
+                  return child;
                 },
               }
             : {}),
@@ -6533,32 +6544,46 @@ export class ClaudeCodeAgent extends BaseAgent {
         return () => continuationListeners.delete(listener);
       },
 
-      async close() {
-        if (closed) return;
-        runtimeState.settledProxyUsage = undefined;
-        resetClaudeGenerationTiming(runtimeState.generation);
-        discardActiveContinuation('session_closed');
-        clearUpstreamResponseIdle();
-        pendingToolIds.clear();
-        turnInFlight = false;
-        clearBridgeState();
-        settleIdleAutoCompactWaiters(false);
-        closed = true;
-        try {
-          dismissAllPending('session_closed', 'deny');
-          inputQueue.end();
-          abortController.abort();
-          runningBackgroundTasks.clear();
-          clearPendingBashContinuations();
-          terminalBackgroundTaskIds.clear();
-          releaseFlagSettingsFile();
-        } catch (e) {
-          log.warn('close threw', { error: String(e) });
+      async close(teardown?: AgentSessionTeardownOptions) {
+        const requireExit = teardown?.requireRuntimeExit === true;
+        if (closed && !requireExit) return;
+        if (!closed) {
+          runtimeState.settledProxyUsage = undefined;
+          resetClaudeGenerationTiming(runtimeState.generation);
+          discardActiveContinuation('session_closed');
+          clearUpstreamResponseIdle();
+          pendingToolIds.clear();
+          turnInFlight = false;
+          clearBridgeState();
+          settleIdleAutoCompactWaiters(false);
+          closed = true;
+          try {
+            dismissAllPending('session_closed', 'deny');
+            inputQueue.end();
+            abortController.abort();
+            runningBackgroundTasks.clear();
+            clearPendingBashContinuations();
+            terminalBackgroundTaskIds.clear();
+            releaseFlagSettingsFile();
+          } catch (e) {
+            log.warn('close threw', { error: String(e) });
+          }
+        }
+        if (requireExit && !activeRemoteQuery) {
+          if (!observesLocalProcessExit) throw new Error('Claude Code process exit is unobserved');
+          const timeout = AbortSignal.timeout(10_000);
+          if (localProcessExits.size) {
+            void Promise.resolve().then(() => q.close()).catch(error => {
+              log.debug('Claude Code closeout query close failed', { error: String(error) });
+            });
+            await waitForGracefulStopStep(Promise.all([...localProcessExits]), timeout);
+          }
         }
         if (activeRemoteQuery) {
           try {
             await activeRemoteQuery.close();
           } catch (e) {
+            if (requireExit) throw e;
             log.warn('remoteQuery.close threw (best-effort)', { error: String(e) });
           }
         }

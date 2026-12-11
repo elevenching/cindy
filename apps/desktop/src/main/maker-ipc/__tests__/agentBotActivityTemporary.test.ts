@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { expect, it } from 'vitest';
 import { hasAgentBotTemporary, hasAgentBotTemporaryContents, recycleAgentBotTemporary, withAgentBotTemporaryAssignment } from '../agentBotActivityTemporary.js';
-import { finishAgentBotActivity } from '../agentBotActivityCloseout.js';
+import { finishAgentBotActivity, reconcileAgentBotCloseoutTemporaries } from '../agentBotActivityCloseout.js';
 import type { AgentBotActivityCloseout, AgentBotCloseoutItem } from '../../../shared/agentBotActivities.js';
 
 const scope = { parentSessionId: 'canonical', rootId: 'original-activity', sessionId: 'execution' };
@@ -101,7 +101,11 @@ it('prunes registered leftovers after the system has already removed the disposa
     const original = await withAgentBotTemporaryAssignment(owner, scope, 'dispatch', 'Initial assignment');
     await rm(dirname(original.path), { recursive: true });
     expect(await hasAgentBotTemporary(owner, scope)).toBe(true);
-    expect(await recycleAgentBotTemporary(owner, scope, [])).toEqual(['removed']);
+    const items = await reconcileAgentBotCloseoutTemporaries([], [scope.sessionId], async id =>
+      (await recycleAgentBotTemporary(owner, { ...scope, sessionId: id }, [])).map(result => ({
+        sessionId: id, title: 'Temporary', resource: 'temporary', state: result === 'removed' ? 'recycled' : result,
+      })));
+    expect(items).toEqual([{ sessionId: scope.sessionId, title: 'Temporary', resource: 'temporary', state: 'recycled' }]);
     expect(await hasAgentBotTemporary(owner, scope)).toBe(false);
   } finally {
     await rm(fixture, { force: true, recursive: true });

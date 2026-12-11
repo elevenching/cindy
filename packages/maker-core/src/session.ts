@@ -1539,9 +1539,9 @@ export class Session {
     });
   }
 
-  closeIfIdle(): Promise<boolean> {
+  closeIfIdle(teardown?: AgentSessionTeardownOptions): Promise<boolean> {
     if (!this.isIdleForRuntimeRecycling()) return Promise.resolve(false);
-    return this.close().then(() => true);
+    return this.close(teardown).then(() => true);
   }
 
   private isIdleForRuntimeRecycling(): boolean {

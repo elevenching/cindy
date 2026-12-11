@@ -1,7 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams, type StdioOptions } from 'node:child_process';
 import { closeSync, fstatSync, openSync } from 'node:fs';
 
-import type { SpawnOptions, SpawnedProcess } from '@anthropic-ai/claude-agent-sdk';
+import type { SpawnOptions } from '@anthropic-ai/claude-agent-sdk';
 
 import {
   CLAUDE_OAUTH_TOKEN_DESCRIPTOR,
@@ -28,7 +28,7 @@ export interface ObservedClaudeProcessOptions {
 
 export function spawnObservedClaudeProcess(
   opts: ObservedClaudeProcessOptions,
-): SpawnedProcess {
+): ChildProcessWithoutNullStreams {
   const stdio: StdioOptions = ['pipe', 'pipe', 'pipe'];
   let env = opts.spawnOptions.env;
   let tokenDescriptor: number | undefined;

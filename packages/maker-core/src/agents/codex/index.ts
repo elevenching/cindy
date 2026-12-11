@@ -38,6 +38,7 @@ import {
   TurnPermissionPolicyUnsupportedError,
   TurnDispatchRejectedError,
   type AgentSessionHandle,
+  type AgentSessionTeardownOptions,
   type AppliedRemoteRuntimeSelection,
   type RemoteRuntimeAxes,
   type AgentDeps,
@@ -13564,9 +13565,10 @@ assertRouteCurrent();
         return currentTurnId;
       },
 
-      async close() {
-        await closeSessionHandle();
-        await retireSingleSessionHost();
+      async close(teardown?: AgentSessionTeardownOptions) {
+        const requireExit = teardown?.requireRuntimeExit === true;
+        await closeSessionHandle(requireExit ? { retireHostOnCleanupFailure: false } : undefined);
+        await retireSingleSessionHost(requireExit ? true : undefined);
       },
 
       events(): AsyncIterable<AgentEvent> {

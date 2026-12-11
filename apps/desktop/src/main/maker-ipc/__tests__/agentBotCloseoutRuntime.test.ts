@@ -116,6 +116,8 @@ it('requires an entirely settled text history and rejects any tool or unattribut
   expect(isPlainAgentBotActivityHistory([input, answer])).toBe(true);
   expect(isPlainAgentBotActivityHistory([input, { ...answer, completed: 0 }])).toBe(false);
   expect(isPlainAgentBotActivityHistory([input, { ...answer, role: 'tool_use' }, answer])).toBe(false);
+  expect(isPlainAgentBotActivityHistory([input, answer, { ...answer, replyTo: null }])).toBe(false);
+  expect(isPlainAgentBotActivityHistory([input, answer, { ...answer, replyTo: 'unknown', completed: 0 }])).toBe(false);
   expect(isPlainAgentBotActivityHistory([input, answer, { ...input, clientId: 'unknown' }])).toBe(false);
 });
 
@@ -127,8 +129,9 @@ it('only reports release after Maker removes the exact runtime and supports retr
   };
   const suppress = async <T>(_id: string, run: () => Promise<T>) => run();
   expect(await releaseAgentBotActivityRuntime(maker, live, suppress, false)).toBe('runtime');
-  expect(maker.closeSessionIfCurrent).toHaveBeenLastCalledWith(live, 'runtime-refresh', { onlyIfIdle: true });
+  const teardown = { reason: 'navigation', requireRuntimeExit: true };
+  expect(maker.closeSessionIfCurrent).toHaveBeenLastCalledWith(live, 'runtime-refresh', { onlyIfIdle: true, teardown });
   maker.getSession.mockReturnValue(undefined);
   expect(await releaseAgentBotActivityRuntime(maker, live, suppress, true)).toBeUndefined();
-  expect(maker.closeSessionIfCurrent).toHaveBeenLastCalledWith(live, 'runtime-refresh', undefined);
+  expect(maker.closeSessionIfCurrent).toHaveBeenLastCalledWith(live, 'runtime-refresh', { onlyIfIdle: false, teardown });
 });

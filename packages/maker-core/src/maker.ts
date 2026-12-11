@@ -1294,13 +1294,13 @@ export class Maker {
   async closeSessionIfCurrent(
     session: Session,
     reason: Exclude<MakerSessionCloseReason, 'unexpected'> = 'requested',
-    opts?: { afterCurrentTurn?: boolean; failureEvent?: () => AgentEvent; onlyIfIdle?: boolean },
+    opts?: { afterCurrentTurn?: boolean; failureEvent?: () => AgentEvent; onlyIfIdle?: boolean; teardown?: AgentSessionTeardownOptions },
   ): Promise<'closed' | 'deferred' | void> {
     if (this.activeSessions.get(session.id) !== session) return;
     let idleClose: Promise<boolean> | undefined;
     if (opts?.onlyIfIdle) {
       if (session.hasStartedClosing()) return;
-      idleClose = session.closeIfIdle();
+      idleClose = session.closeIfIdle(opts.teardown);
       if (!session.hasStartedClosing()) return;
     }
     const previous = this.closeFacts.get(session);
@@ -1317,7 +1317,7 @@ export class Maker {
       return 'closed';
     }
     if (opts?.afterCurrentTurn) return session.closeAfterCurrentTurn(opts);
-    await session.close();
+    await session.close(opts?.teardown);
     return 'closed';
   }
 

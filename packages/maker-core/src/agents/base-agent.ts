@@ -1438,6 +1438,7 @@ export type AgentSessionTeardownReason = 'navigation' | 'account-boundary' | 'ap
 
 export interface AgentSessionTeardownOptions {
   readonly reason: AgentSessionTeardownReason;
+  readonly requireRuntimeExit?: boolean;
 }
 
 export interface CodexContextWindowInfo {
