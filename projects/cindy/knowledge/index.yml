@@ -22,7 +22,7 @@ artifacts:
     kind: document
     path: knowledge/docs/architecture/agent-bot-system-one-history.md
     objects: [agent-bot-system-one-history]
-    sources: [agent-bot-duplex-spec, duplex-routing-entrypoint, duplex-discriminator, duplex-host, duplex-router, duplex-routing-runtime, duplex-model-runtime, duplex-reuse-policy]
+    sources: [agent-bot-duplex-spec, duplex-discriminator, duplex-host, duplex-router, duplex-routing-runtime, duplex-model-runtime, duplex-reuse-policy]
 sources:
   - id: agent-bot-duplex-spec
     title: Agent Bot 双全工产品契约
@@ -98,11 +98,6 @@ sources:
     kind: code
     scope: { kind: service, id: desktop }
     path: src/main/maker-ipc/agentBotNativeTurn.ts
-  - id: duplex-routing-entrypoint
-    title: 判别输入、活动回执与采样入口
-    kind: code
-    scope: { kind: service, id: desktop }
-    path: src/main/maker-ipc/register.ts
   - id: duplex-model-runtime
     title: 原生会话与模型用量投影
     kind: code

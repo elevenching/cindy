@@ -110,4 +110,4 @@ flowchart TB
 | 固定指令、信封差分、持久检查点和轮换 | `agentBotRoutingHistory.ts` 的 `routeAgentBotInput`。 |
 | 运行时池、结果校验与用量 | `agentBotRoutingRuntime.ts` 的 `createAgentBotRoutingRuntimePool`、`agentBotDuplex.ts` 的 `readAgentBotRoute` 和 `runAgentBotModel`、`local-agent/runtime.ts` 的 `createEventProjection`。 |
 
-上述文件位于 Cindy 仓库的 `apps/desktop/src/main`。现行行为约定见[Agent Bot 产品契约](../../../openspec/specs/agent-bot-full-duplex/spec.md)。
+上述文件位于 Cindy 仓库的 `apps/desktop/src/main`。索引列出的实现可由知识服务读取，`register.ts` 超过单文件预览上限，可在仓库中按表内符号定位。现行行为约定见[Agent Bot 产品契约](../../../openspec/specs/agent-bot-full-duplex/spec.md)。
