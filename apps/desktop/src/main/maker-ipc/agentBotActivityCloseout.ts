@@ -92,16 +92,39 @@ export function isPlainAgentBotActivityHistory(
 ) {
   const inputs = new Set<string>();
   const answers = new Set<string>();
+  const replies = new Set<string>();
   for (const turn of turns) {
     if (turn.role === 'user' && turn.clientId?.startsWith('agent-bot-activity-input:')) {
       inputs.add(turn.clientId);
-    } else if (turn.role === 'assistant') {
-      if (turn.replyTo && turn.completed === 1) answers.add(turn.replyTo);
-    } else if (turn.role !== 'thinking') {
+    } else if ((turn.role === 'assistant' || turn.role === 'thinking') && turn.replyTo) {
+      replies.add(turn.replyTo);
+      if (turn.role === 'assistant' && turn.completed === 1) answers.add(turn.replyTo);
+    } else {
       return false;
     }
   }
-  return inputs.size > 0 && inputs.size === answers.size && [...inputs].every(id => answers.has(id));
+  return inputs.size > 0 && inputs.size === answers.size && [...inputs].every(id => answers.has(id))
+    && [...replies].every(id => inputs.has(id));
+}
+
+export async function reconcileAgentBotCloseoutTemporaries(
+  items: AgentBotCloseoutItem[],
+  ids: readonly string[],
+  recycle: (id: string) => Promise<AgentBotCloseoutItem[]>,
+): Promise<AgentBotCloseoutItem[]> {
+  let current = items;
+  for (const id of ids) {
+    const results = await recycle(id);
+    if (results.length) {
+      const recycled = results.some(item => item.state === 'recycled');
+      current = [...current.filter(item => item.sessionId !== id || item.resource !== 'temporary'
+        || (item.state === 'recycled' && !recycled)), ...results];
+    } else {
+      current = current.map(item => item.sessionId === id && item.resource === 'temporary' && item.state === 'pending'
+        ? { ...item, state: 'recycled', reason: undefined } : item);
+    }
+  }
+  return current;
 }
 
 export async function releaseAgentBotActivityRuntime(
@@ -111,8 +134,10 @@ export async function releaseAgentBotActivityRuntime(
   retry: boolean,
 ): Promise<'busy' | 'runtime' | undefined> {
   return suppressRehydrate(live.id, async () => {
-    const closed = await maker.closeSessionIfCurrent(live, 'runtime-refresh',
-      retry && live.getStatus() === 'error' ? undefined : { onlyIfIdle: true });
+    const closed = await maker.closeSessionIfCurrent(live, 'runtime-refresh', {
+      onlyIfIdle: !(retry && live.getStatus() === 'error'),
+      teardown: { reason: 'navigation', requireRuntimeExit: true },
+    });
     const remaining = maker.getSession(live.id);
     if (closed === 'closed') return remaining ? 'runtime' : undefined;
     return remaining ? 'busy' : undefined;

@@ -1145,6 +1145,36 @@ describe('Maker session creation singleflight', () => {
     expect(maker.listActiveSessions()).toEqual([]);
   });
 
+  it('keeps the same registered runtime after an unconfirmed verified close and retries it', async () => {
+    const handle = createHandle({ id: 'native-thread', agentKind: 'claude-code' });
+    const close = vi.fn()
+      .mockRejectedValueOnce(new Error('exit unconfirmed'))
+      .mockResolvedValueOnce(undefined);
+    handle.close = close;
+    const maker = new Maker({
+      agents: { 'claude-code': createAgent(async () => handle, 'claude-code') },
+      storage: createStorage(),
+      logger: createLogger(),
+    });
+    const live = await maker.createSession({
+      id: 'activity-thread',
+      agentKind: 'claude-code',
+      workingDir: '/repo',
+      model: 'claude-model',
+    });
+    const teardown = { reason: 'navigation', requireRuntimeExit: true } as const;
+    await expect(maker.closeSessionIfCurrent(live, 'runtime-refresh', { onlyIfIdle: true, teardown }))
+      .rejects.toThrow('exit unconfirmed');
+    expect(close).toHaveBeenCalledWith(teardown);
+    expect(maker.getSession(live.id)).toBe(live);
+    expect(live.getStatus()).toBe('error');
+
+    expect(await maker.closeSessionIfCurrent(live, 'runtime-refresh', { teardown })).toBe('closed');
+    expect(close).toHaveBeenLastCalledWith(teardown);
+    expect(maker.getSession(live.id)).toBeUndefined();
+    expect((await maker.getSessionMeta(live.id))?.sdkSessionId).toBe('native-thread');
+  });
+
   it('reports which sessions failed to detach instead of resolving as if none did', async () => {
     const failing = createHandle({ id: 'stuck-pi-thread', agentKind: 'pi' });
     failing.close = vi.fn(async () => { throw new Error('termination unconfirmed'); });
