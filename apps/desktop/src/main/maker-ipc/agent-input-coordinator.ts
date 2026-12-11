@@ -1369,7 +1369,7 @@ export class AgentInputCoordinator {
   }
 
   getAcceptedInputProvenance(sessionId: string): {
-    clientId: string; autoResume?: boolean; manualHistoryReplay?: true; retrySourceClientId?: string; authoredText?: string; originKind?: string; senderSessionId?: string; orcaSenderSessionId?: string; delegatedRequest?: ForwardedRequestSource;
+    clientId: string; autoResume?: boolean; manualHistoryReplay?: true; retrySourceClientId?: string; authoredText?: string; originKind?: string; senderSessionId?: string; orcaSenderSessionId?: string; orcaSenderMessageClientId?: string; delegatedRequest?: ForwardedRequestSource;
     botTaskCoordination?: AgentInputQueuedMessage['botTaskCoordination'];
   } | null {
     const active = this.states.get(sessionId)?.activeTurn;
@@ -1383,6 +1383,7 @@ export class AgentInputCoordinator {
       senderSessionId: item.origin?.kind === 'session' ? item.origin.senderSessionId : undefined,
       botTaskCoordination: item.botTaskCoordination,
       orcaSenderSessionId: item.origin?.kind === 'orca' ? item.origin.senderSessionId : undefined,
+      orcaSenderMessageClientId: item.origin?.kind === 'orca' ? item.origin.senderMessageClientId : undefined,
       retrySourceClientId: item.retrySourceClientId ?? item.supersedesUserClientId };
   }
 

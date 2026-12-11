@@ -76,6 +76,7 @@ export interface DispatchOrcaInterAgentMessageParams {
   autoBridge?: true;
   hostContinuation?: (item: AgentInputQueuedMessage) => boolean;
   delivery?: 'queue' | 'steer';
+  forceQueue?: true;
   silent?: boolean;
   imagePaths?: string[];
   reportSummary?: string;
@@ -549,6 +550,7 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
     };
 
     if (params.hostContinuation) return enqueueQueuedMessage('orca startup continuation queued');
+    if (params.forceQueue) return enqueueQueuedMessage('orca activity Worker input queued');
     if (params.queueNoticeIfCurrent) return enqueueQueuedMessage('orca blocked input notice queued');
 
     const liveTurn = deps.getLiveSession(params.targetSessionId);

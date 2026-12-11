@@ -13529,6 +13529,7 @@
         "cancelled": "Eksekusi dibatalkan",
         "interrupted": "Eksekusi terhenti"
       },
+      "waitingForWorkers": "Menunggu hasil subtugas",
       "missingReceipt": "Tugas berakhir dan masih perlu verifikasi",
       "missingReceiptAction": "**{{title}}** berakhir dan masih perlu verifikasi. Buka tugas untuk meninjau buktinya atau minta rekan Anda menindaklanjuti. [Buka tugas]({{taskLink}})",
       "decisionMessage": "**{{title}}** memerlukan masukan Anda. [Buka tugas]({{taskLink}})",

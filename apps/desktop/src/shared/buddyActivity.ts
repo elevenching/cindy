@@ -200,6 +200,7 @@ export interface BuddyActivityView {
   projectPath?: string | null;
   projectName?: string | null;
   phase: BuddyActivityPhase;
+  waitingForWorkers?: true;
   progress: string | null;
   sessionId: string | null;
   workbenchUrl: string | null;

@@ -13631,6 +13631,7 @@
         "cancelled": "La ejecución se canceló",
         "interrupted": "La ejecución se interrumpió"
       },
+      "waitingForWorkers": "Esperando los resultados de las subtareas",
       "missingReceipt": "La tarea terminó y está pendiente de verificación",
       "missingReceiptAction": "**{{title}}** terminó y está pendiente de verificación. Abre la tarea para revisar las pruebas o pide a tu amigo que haga el seguimiento. [Abrir tarea]({{taskLink}})",
       "decisionMessage": "**{{title}}** necesita tu intervención. [Abrir tarea]({{taskLink}})",

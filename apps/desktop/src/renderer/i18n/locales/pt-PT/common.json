@@ -13631,6 +13631,7 @@
         "cancelled": "Execução cancelada",
         "interrupted": "Execução interrompida"
       },
+      "waitingForWorkers": "À espera dos resultados das subtarefas",
       "missingReceipt": "A tarefa terminou e ainda precisa de verificação",
       "missingReceiptAction": "**{{title}}** terminou e ainda precisa de verificação. Abra a tarefa para consultar as provas ou peça ao seu parceiro para acompanhar. [Abrir tarefa]({{taskLink}})",
       "decisionMessage": "**{{title}}** precisa da sua intervenção. [Abrir tarefa]({{taskLink}})",

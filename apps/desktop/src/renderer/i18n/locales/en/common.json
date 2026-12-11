@@ -13514,6 +13514,7 @@
         "cancelled": "Execution was cancelled",
         "interrupted": "Execution was interrupted"
       },
+      "waitingForWorkers": "Waiting for Worker results",
       "missingReceipt": "Task ended and still needs verification",
       "missingReceiptAction": "**{{title}}** ended and still needs verification. Open the task to review its evidence or ask your buddy to follow up. [Open task]({{taskLink}})",
       "decisionMessage": "**{{title}}** needs your input. [Open task]({{taskLink}})",

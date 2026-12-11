@@ -26,6 +26,8 @@ const commands = z.discriminatedUnion('action', [
     message_kind: z.enum(['chat', 'progress', 'question', 'attention']), message }),
   z.strictObject({ action: z.literal('silence') }),
   z.strictObject({ action: z.literal('observe') }),
+  z.strictObject({ action: z.literal('wait_for_workers'), activity_id: id, expected_revision: revision,
+    worker_ids: z.array(sessionId).min(1).max(8), progress: line }),
   z.strictObject({ action: z.literal('report'), activity_id: id, expected_revision: revision,
     phase: z.enum(['working', 'verifying', 'retrying', 'failed', 'completed']), progress: line, escalate: z.boolean().optional(),
     workbench_url: z.string().max(1024).optional(), conclusion: message.optional(), evidence: z.string().trim().min(1).max(3000).optional() }),
@@ -64,6 +66,7 @@ export function registerBuddyActivityTool(
       '任务下沉、会话复用或新开及回执验收原则见官方 hand-off 技能与账号「伙伴交接规则」；普通伙伴已交付后沿用原会话用 dispatch + previous_activity_id，Agent Bot 活动内复用原执行会话用 read + continue，独立新目标或并行工作用新 key 调 dispatch。普通提问和进度查询仍使用现有消息入口。',
       'dispatchReceipt=accepted 表示本次输入已持久受理。duplicate 指向同一已受理活动，可用 read 对账。拒绝时返回原因。',
       'read 可传 activity_id 查确切工作；省略时伙伴读近期活动，执行会话读自己的活动。返回 revision 和准确执行会话。',
+      'Agent Bot 执行会话已通过协同工具向本机 Worker 派发读写范围明确的子任务，且需要让出当前轮时，用 wait_for_workers 登记 worker_ids、activity_id、expected_revision、progress。宿主核对 Worker 属于当前执行会话及其唯一派单输入。登记成功后结束当前轮，等待原会话收到宿主正式接续。约定 Worker 将审查结果留在自己的最终答复，由当前执行会话核验和汇总。普通跨会话消息不能代替回报。',
       '执行会话使用 report，输入 activity_id、expected_revision、phase、progress。常规工作 working，验证 verifying，验证失败后在同一会话返修用 retrying，无法继续用 failed；这些回报留在活动。确需用户处理时用原生提问或审批。已登记项目的执行可补上此前未附的 workbench_url，独立 Cindy Bot 的 query 和 Agent Bot 无项目执行不得附带。独立 Cindy Bot 工程工作通过复验后用 completed + conclusion + evidence，kind=query 不需要工程 verifying 阶段（项目调研可附具体 evidence）；无论独立 Cindy Bot（query 或 project）还是 Agent Bot 活动，执行会话回报 completed 后都通过检查点回到派发伙伴（普通伙伴或对应活动单元）核验或继续，不绕过派发伙伴直接对外发布。重复 report 使用原参数；版本过旧先读回，不用新版 revision 重放旧进展。不要用 send_to_session 另回原始报告。',
       '结果核对与交付：普通伙伴派发的执行结果（含查询与工程工作）与 Agent Bot 活动派发的结果一样，均在派发伙伴（普通伙伴或对应活动单元）收到执行检查点后核对，再决定用 continue 追问返修或用 publish + activity_id + expected_revision + conclusion 交付一次结论（Agent Bot 活动另需提问或提醒时用 post）。当前私聊的所属用户消息直接追问交付时，设 delivery=current_reply，宿主把每项 conclusion 并入同一条最终答复。正常完成答复，保留对其他问题的回答；只有任务结论时可用简短引导语。后台复核通知省略 delivery，走独立发布。',
       'activity.publicationReceipt.state=pending_reply 表示宿主已登记、结论尚未送达。最终答复持久保存后，用 read + activity_id 可查到 delivered 与对应的消息 clientId。',
@@ -78,7 +81,7 @@ export function registerBuddyActivityTool(
         if (name !== 'action' && !shape[name]) shape[name] = (schema as z.ZodType).optional();
       }
       return shape;
-    }, { action: z.enum(['dispatch', 'read', 'continue', 'prepare_restart_continuation', 'resume_restart_continuation', 'publish', 'report', 'post', 'silence', 'observe', 'inspect_closeout', 'archive_execution', 'recycle_temporary', 'commit_closeout']) }),
+    }, { action: z.enum(['dispatch', 'read', 'continue', 'prepare_restart_continuation', 'resume_restart_continuation', 'publish', 'report', 'wait_for_workers', 'post', 'silence', 'observe', 'inspect_closeout', 'archive_execution', 'recycle_temporary', 'commit_closeout']) }),
     async handler(args) {
       const parsed = commands.safeParse(args);
       const result = parsed.success ? await execute(getContext(), parsed.data) : {

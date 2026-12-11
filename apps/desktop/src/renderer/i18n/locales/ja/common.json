@@ -13448,6 +13448,7 @@
         "cancelled": "実行がキャンセルされました",
         "interrupted": "実行が中断されました"
       },
+      "waitingForWorkers": "子タスクの結果待ち",
       "missingReceipt": "タスクは終了し、結果の確認が必要です",
       "missingReceiptAction": "**{{title}}** は終了し、結果の確認が必要です。タスクを開いて根拠を確認するか、仲間に確認を依頼してください。[タスクを開く]({{taskLink}})",
       "decisionMessage": "**{{title}}** に対応が必要です。[タスクを開く]({{taskLink}})",

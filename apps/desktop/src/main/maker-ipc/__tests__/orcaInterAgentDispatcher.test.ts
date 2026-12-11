@@ -147,6 +147,20 @@ beforeEach(() => {
   vi.clearAllMocks();
 });
 
+it('routes an activity Worker assignment through the tracked queue even when it can send directly', async () => {
+  const h = createHarness({ resolveWorkerSessionLink: async () => ({ leadSessionId: 'lead-session', workerSessionId: 'target-session' }) });
+  const result = await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
+    targetSessionId: 'target-session', rawContent: 'Review', source: 'lead', senderLabel: 'Lead',
+    workerId: 'worker', senderMessageClientId: 'buddy-activity:continue:activity:4', forceQueue: true,
+    meta: { source: 'test', context: 'activity worker input' },
+  });
+  expect(result).toMatchObject({ ok: true, mode: 'queued', clientId: 'client-1' });
+  expect(h.queuedItems).toEqual([expect.objectContaining({ clientId: 'client-1', origin: expect.objectContaining({
+    kind: 'orca', senderSessionId: 'lead-session', senderMessageClientId: 'buddy-activity:continue:activity:4',
+  }) })]);
+  expect(h.liveSession.send).not.toHaveBeenCalled();
+});
+
 describe('batch first task delivery', () => {
   function createFirstTask(h: ReturnType<typeof createHarness>, images?: string[]) {
     const lifecycle: Partial<OrcaLifecycleDeps> = {
@@ -2030,11 +2044,33 @@ it('passes the dispatcher Agent receipt through the host worker adapter', async 
   }));
   const compiled = ts.transpileModule(`return ({${register.slice(start, end)}}).dispatchWorkerMessage;`,
     { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-  const dispatchWorkerMessage = new Function('dispatchOrEnqueueOrcaInterAgentMessage', compiled)(dispatched);
+  const dispatchWorkerMessage = new Function('dispatchOrEnqueueOrcaInterAgentMessage', 'getWorkerLink', compiled)(dispatched, async () => null);
   await expect(dispatchWorkerMessage({
     targetSessionId: 'worker-session', message: 'Continue', workerId: 'worker-1',
     dispatchMeta: { source: 'orca', context: 'switched-agent-receipt' },
   })).resolves.toMatchObject({ ok: true, agentKind: 'pi' });
+});
+
+it('forwards the exact Lead input only for a bound Agent Bot Worker dispatch', async () => {
+  const register = readFileSync(new URL('../register.ts', import.meta.url), 'utf8');
+  const start = register.indexOf('    dispatchWorkerMessage: async ({');
+  const end = register.indexOf('    reserveWorkerMessage:', start);
+  const compiled = ts.transpileModule(`return ({${register.slice(start, end)}}).dispatchWorkerMessage;`,
+    { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const dispatch = vi.fn(async () => ({ ok: true, mode: 'queued', clientId: 'worker-input' }));
+  let assigned = true;
+  const lead = { clientId: 'live-input', retrySourceClientId: 'buddy-activity:dispatch:activity' };
+  const dispatchWorkerMessage = new Function('dispatchOrEnqueueOrcaInterAgentMessage', 'getWorkerLink', 'inputCoordinator',
+    'isBuddyActivityDuplexAssignmentInput', 'isAppSessionBoundaryPending', 'isAgentBotExecutionAssignment', 'getDbClient', compiled)(
+    dispatch, async () => ({ leadSessionId: 'lead' }), { getAcceptedInputProvenance: () => lead },
+    () => true, () => false, async () => assigned, () => ({ drizzle: {} }),
+  );
+  const input = { targetSessionId: 'worker-session', message: 'Review', workerId: 'worker-1', dispatchMeta: { source: 'orca', context: 'review' } };
+  await dispatchWorkerMessage(input);
+  expect(dispatch).toHaveBeenLastCalledWith(expect.objectContaining({ forceQueue: true, senderMessageClientId: lead.clientId }));
+  assigned = false;
+  await dispatchWorkerMessage(input);
+  expect(dispatch).toHaveBeenLastCalledWith(expect.not.objectContaining({ forceQueue: true }));
 });
 
 it.each(directSwitchCases)('applies a deferred Agent switch before direct $name', async ({ source, from, to }) => {

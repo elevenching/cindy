@@ -250,6 +250,7 @@ export function finishSessionTerminalEvent(
       botLearningTracker.seal(session.id, learningTurnIdentity(session, event.sessionTurnGeneration), turnBoundaryAssistantPersistId);
     }
     const workerTerminalDoneData = event.data as {
+      status?: unknown;
       result?: unknown;
       message?: unknown;
       sdkError?: unknown;
@@ -635,6 +636,8 @@ export function finishSessionTerminalEvent(
               finalText: workerTerminalFinalText,
               diagnostic: workerTerminalDiagnostic,
               capture: workerTerminalCapture,
+              nativeOutcome: workerTerminalDoneData?.status === 'cancelled' || workerTerminalDoneData?.status === 'interrupted'
+                ? 'cancelled' : unsuccessfulBoundary ? 'failed' : undefined,
             });
           } catch {
           }

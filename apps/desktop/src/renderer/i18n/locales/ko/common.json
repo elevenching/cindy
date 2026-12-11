@@ -13448,6 +13448,7 @@
         "cancelled": "실행 취소됨",
         "interrupted": "실행 중단됨"
       },
+      "waitingForWorkers": "하위 작업 결과 대기 중",
       "missingReceipt": "작업이 종료되었으며 확인이 필요합니다",
       "missingReceiptAction": "**{{title}}** 작업이 종료되었으며 결과를 확인해야 합니다. 작업을 열어 근거를 확인하거나 동반자에게 후속 확인을 요청하세요. [작업 열기]({{taskLink}})",
       "decisionMessage": "**{{title}}**에 확인이 필요합니다. [작업 열기]({{taskLink}})",

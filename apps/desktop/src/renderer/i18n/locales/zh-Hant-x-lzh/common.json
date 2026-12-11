@@ -13448,6 +13448,7 @@
         "cancelled": "執行已撤",
         "interrupted": "執行已斷"
       },
+      "waitingForWorkers": "候子務回報",
       "missingReceipt": "事已畢，成果待核",
       "missingReceiptAction": "**{{title}}** 已畢，成果待核。可開啟任務查證，或請夥伴續報。[開啟任務]({{taskLink}})",
       "decisionMessage": "**{{title}}**需要你處理。[開啟任務]({{taskLink}})",

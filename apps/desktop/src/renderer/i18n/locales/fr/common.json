@@ -13631,6 +13631,7 @@
         "cancelled": "L’exécution a été annulée",
         "interrupted": "L’exécution a été interrompue"
       },
+      "waitingForWorkers": "En attente des résultats des sous-tâches",
       "missingReceipt": "La tâche est terminée et reste à vérifier",
       "missingReceiptAction": "**{{title}}** est terminée et reste à vérifier. Ouvrez la tâche pour examiner les preuves ou demandez à votre partenaire de faire le suivi. [Ouvrir la tâche]({{taskLink}})",
       "decisionMessage": "**{{title}}** nécessite votre intervention. [Ouvrir la tâche]({{taskLink}})",

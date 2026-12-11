@@ -64,7 +64,8 @@ export function AgentBotDuplexStatus({ sessionId, botId, messages }: {
 
   return (
     <div role="status" className="h-5 shrink-0 px-3 text-center text-12 text-[var(--text-secondary)]">
-      {count > 0 ? t('bots.duplex.active', { count }) : null}
+      {count === 1 && projects.some(project => project.waitingForWorkers)
+        ? t('bots.activity.waitingForWorkers') : count > 0 ? t('bots.duplex.active', { count }) : null}
     </div>
   );
 }

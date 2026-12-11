@@ -1116,6 +1116,66 @@ it.each(['dismissed', 'cancelled', 'failed'] as const)('presents a %s async deci
   expect([...f.chat.values()]).toEqual([{ sessionId: 'lead', message: expect.stringContaining(progress) }]);
 });
 
+it('keeps an exact Worker batch waiting across a yield and resumes the original activity once', async () => {
+  const f = fixture();
+  const w1 = { sessionId: 'gpt-worker', workerId: 'gpt', inputId: 'gpt-review' };
+  const w2 = { sessionId: 'gemini-worker', workerId: 'gemini', inputId: 'gemini-review' };
+  const sendDuplexContinuation = vi.fn(async ({ childSessionId }: { childSessionId: string; clientId: string; message: string }) =>
+    ({ ok: true as const, targetSessionId: childSessionId }));
+  const ports = { ...f.ports, sendDuplexContinuation, readWorkerAssignments: async () => [w1, w2] };
+  const initial = mustRead(await f.service.run({ sessionId: 'lead', requestId: 'A', parallelReplyToClientId: 'A',
+    duplex: { rootId: 'A', inputIds: ['A'] } },
+  { action: 'dispatch', kind: 'project', key: 'review', title: 'Review', message: 'Review A' }, ports));
+  const { sessionId, id: activity_id } = initial;
+  const inputId = 'buddy-activity:dispatch:' + activity_id;
+  const registered = { action: 'wait_for_workers', activity_id, expected_revision: initial.revision,
+    worker_ids: ['gpt', 'gemini'], progress: 'Waiting for independent reviews' } as const;
+  const registration = { ...registered, worker_ids: [...registered.worker_ids] };
+  const caller = { sessionId, inputId, activeInputId: inputId };
+  await expect(f.service.run({ ...caller, inputId: 'ordinary-reply' }, registration, ports))
+    .resolves.toMatchObject({ ok: false, errorCode: 'PERMISSION_DENIED' });
+  const waiting = mustRead(await f.service.run(caller, registration, ports));
+  await expect(f.service.run(caller, { ...registration, worker_ids: ['gemini', 'gpt'] }, ports))
+    .resolves.toMatchObject({ activity: { revision: waiting.revision, waitingForWorkers: true } });
+  const leadSessionId = sessionId;
+  await expect(f.service.recordWorkerOutcome({ ...w1, inputId: 'older-review', leadSessionId, outcome: 'completed' }, ports))
+    .resolves.toBe(false);
+  await expect(f.service.recordWorkerOutcome({ ...w1, leadSessionId, outcome: 'completed' }, ports)).resolves.toBe(true);
+  expect(sendDuplexContinuation).not.toHaveBeenCalled();
+  const terminal = { sessionId, inputId, senderSessionId: 'lead', outcome: 'completed' as const, blocked: () => false };
+  await f.service.onTerminal(terminal, ports);
+  const read = { action: 'read', activity_id } as const;
+  expect(await f.service.run({ sessionId }, read, ports)).toMatchObject({ activity: { waitingForWorkers: true,
+    phase: 'working', progress: 'Waiting for independent reviews', revision: waiting.revision } });
+  const verifying = { action: 'report', activity_id, expected_revision: waiting.revision, phase: 'verifying', progress: 'Checking results' } as const;
+  await expect(f.service.run(caller, verifying, ports)).resolves.toMatchObject({ ok: false, errorCode: 'CONFLICT' });
+  await expect(f.service.run({ ...caller, inputId: 'message-from-normal-task' }, verifying, ports))
+    .resolves.toMatchObject({ ok: false, errorCode: 'CONFLICT' });
+  expect(f.chat.size).toBe(0);
+
+  const recovered = createBuddyActivityService();
+  const outcome = { ...w2, leadSessionId, outcome: 'failed' as const };
+  await expect(recovered.recordWorkerOutcome({ ...outcome, sessionId: 'another-worker' }, ports)).resolves.toBe(false);
+  await expect(recovered.recordWorkerOutcome(outcome, ports)).resolves.toBe(true);
+  await recovered.recordWorkerOutcome(outcome, ports);
+  await recovered.onTerminal(terminal, ports);
+  expect(sendDuplexContinuation).toHaveBeenCalledOnce();
+  const resumed = sendDuplexContinuation.mock.calls[0]![0];
+  expect(resumed.childSessionId).toBe(sessionId);
+  expect(resumed.message).toContain('"workerId":"gemini","sessionId":"gemini-worker","outcome":"failed"');
+  const current = mustRead(await recovered.run({ sessionId }, read, ports));
+  const currentCaller = { sessionId, inputId: resumed.clientId, activeInputId: resumed.clientId };
+  const checked = mustRead(await recovered.run(currentCaller, { ...verifying, expected_revision: current.revision }, ports));
+  const reported = mustRead(await recovered.run(currentCaller, { ...verifying, expected_revision: checked.revision, phase: 'completed',
+    conclusion: 'Review requires changes', evidence: 'Read the review evidence and confirmed the finding' }, ports));
+  await recovered.onTerminal({ ...terminal, inputId: resumed.clientId }, ports);
+  await expect(reviewResult(recovered, f, 'A', activity_id, reported.revision, 'Review requires changes', ports))
+    .resolves.toMatchObject({ ok: true });
+  await expect(reviewResult(recovered, f, 'A', activity_id, reported.revision, 'Review requires changes', ports))
+    .resolves.toMatchObject({ ok: true });
+  expect([...f.chat.entries()]).toEqual([['buddy-activity:result:' + activity_id, { sessionId: 'lead', message: 'Review requires changes' }]]);
+});
+
 it('keeps a missing receipt in its own activity and stops automatic continuation at the native decision', async () => {
   const f = fixture();
   let pending = false;

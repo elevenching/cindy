@@ -46,6 +46,20 @@ function createWorker(overrides: Partial<OrcaWorkerRecordSnapshot> = {}): OrcaWo
   };
 }
 
+it.each(['completed', 'failed', 'cancelled'] as const)('routes a bound %s Worker terminal only once through the activity', async (outcome) => {
+  const recordBoundWorkerOutcome = vi.fn(async () => true);
+  const { service, deps } = createDeps({ recordBoundWorkerOutcome, getActiveInputClientId: () => 'worker-input' });
+  await service.sendToWorker({ callerLeadSessionId: 'lead-1', targetSessionId: 'worker-session-1', message: 'Review' });
+  await service.handleWorkerTerminalTurn({ sessionId: 'worker-session-1', status: 'done',
+    ...(outcome === 'completed' ? {} : { nativeOutcome: outcome }), finalText: 'Worker done',
+  });
+  expect(recordBoundWorkerOutcome).toHaveBeenCalledExactlyOnceWith({
+    leadSessionId: 'lead-1', workerId: 'worker-1', sessionId: 'worker-session-1', inputId: 'worker-input', outcome,
+  });
+  expect(deps.sendAutoBridgeToLead).not.toHaveBeenCalled();
+  expect(service.hasPendingWorkerReports('lead-1')).toBe(false);
+});
+
 describe('model Orca cleanup authority', () => {
   it('preserves archive authority errors after an idle close normally refuses', async () => {
     let allowed = true;

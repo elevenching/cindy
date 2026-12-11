@@ -15826,6 +15826,39 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       await reconcileDuplexProjectTargets(owner, parent, rootId, inputIds).catch(() => log.warn('Agent Bot project target settlement deferred'));
       scheduleAgentBotEvent(owner, { origin: 'activity_post', parent, rootId });
     },
+    workerWaitCurrent: async (leadSessionId: string, assignmentId: string) =>
+      await readSessionSenderMessageAnchor(owner.db, leadSessionId, { candidateClientIds: [assignmentId], capturedTurnOnly: true }) === assignmentId,
+    readWorkerAssignments: async (leadSessionId: string, workerIds: readonly string[], sourceInputIds: readonly string[]) => {
+      const workers = await listWorkersByLead(leadSessionId);
+      const result = [];
+      for (const workerId of workerIds) {
+        const worker = workers.find(worker => worker.id === workerId);
+        if (!worker || worker.executionDevice || worker.session.agentDeviceId || isSessionSharedTaskActive(worker.sessionId)) return;
+        const { sessionId } = worker;
+        await inputCoordinator.ensureQueueRestored(sessionId);
+        owner.assertCurrent();
+        const live = maker.getSession(sessionId);
+        if (live?.remoteHostId || live?.agentDeviceId) return;
+        const active = inputCoordinator.getAcceptedInputProvenance(sessionId);
+        const activeId = inputCoordinator.getActiveInputClientId(sessionId);
+        if (activeId && (activeId !== active?.clientId || active.orcaSenderSessionId !== leadSessionId
+          || !sourceInputIds.includes(active.orcaSenderMessageClientId ?? ''))) return;
+        const pending = inputCoordinator.getProjection(sessionId).pendingQueue;
+        if (pending.some(item => item.origin?.kind !== 'orca' || item.origin.senderSessionId !== leadSessionId
+          || !sourceInputIds.includes(item.origin.senderMessageClientId ?? ''))) return;
+        const ids = new Set(pending.map(item => item.clientId));
+        if (activeId) ids.add(activeId);
+        if (ids.size !== 1) return;
+        const [inputId] = ids;
+        if (!inputId) return;
+        await awaitAgentInputQueueSnapshotPersistence(sessionId);
+        const [receipt] = await readInputDeliveryReceipts(sessionId, [inputId], { readOnly: true });
+        owner.assertCurrent();
+        if (receipt?.state !== 'pending' && receipt?.state !== 'accepted') return;
+        result.push({ workerId, sessionId, inputId });
+      }
+      return result;
+    },
     resumeDuplexTargets: (parent: string, rootId: string, inputIds: readonly string[]) =>
       reconcileDuplexProjectTargets(owner, parent, rootId, inputIds, true)
         .catch(() => log.warn('Resumed Agent Bot project target settlement deferred')),
@@ -16528,7 +16561,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       owner.assertCurrent();
       if (maker.getSession(id) !== live || isSessionSharedTaskActive(id)
         || inputCoordinator.getAcceptedInputProvenance(id)?.clientId !== active?.clientId
-        || (command.action === 'report' && (live.getTurnGeneration() !== generation || !live.isTurnRunning()))
+        || ((command.action === 'report' || command.action === 'wait_for_workers')
+          && (live.getTurnGeneration() !== generation || !live.isTurnRunning()))
         || (command.action === 'publish' && command.delivery === 'current_reply' && currentReply
           && (live.getTurnGeneration() !== generation
             || inputCoordinator.getActiveInputClientId(id, generation) !== currentReply.activeInputId))) {
@@ -22773,6 +22807,29 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       inputCoordinator.mergeQueuedMessagesAtomically(sessionId, clientIds, buildReplacement).merged,
   };
 
+  const recordBoundWorkerOutcome = async (input: Parameters<typeof buddyActivities.recordWorkerOutcome>[0]) => {
+    if (!getCurrentDbClientSnapshot() || isAppSessionBoundaryPending() || isSessionSharedTaskActive(input.sessionId)
+      || isSessionSharedTaskActive(input.leadSessionId)) return false;
+    const owner = buddyActivityOwner();
+    try {
+      await drainPersistQueue();
+      owner.assertCurrent();
+      return await buddyActivities.recordWorkerOutcome(input, buddyReceiptPorts(owner));
+    } catch {
+      log.warn('Buddy activity could not record the exact Worker outcome');
+      return false;
+    }
+  };
+  const settleDiscardedWorkerInput = async (sessionId: string, item: AgentInputQueuedMessage, outcome: 'cancelled' | 'failed') => {
+    if (item.origin?.kind !== 'orca' || !item.origin.senderSessionId || item.orcaReportDelivery
+      || !getCurrentDbClientSnapshot() || isAppSessionBoundaryPending()) return;
+    const owner = buddyActivityOwner();
+    const link = await getWorkerLink({ workerSessionId: sessionId });
+    owner.assertCurrent();
+    if (link?.leadSessionId !== item.origin.senderSessionId) return;
+    await recordBoundWorkerOutcome({ leadSessionId: link.leadSessionId, workerId: link.workerId, sessionId, inputId: item.clientId, outcome });
+  };
+
   const orcaTeamService = createOrcaTeamService(orcaRemoteWorkers.wrapTeamDeps({
     captureControlAuthority: async () => (await captureOrcaTaskAuthority()).assertCurrent,
     captureDeliveryAuthority: (leadSessionId) => captureOrcaDeliveryAuthority(leadSessionId),
@@ -22859,9 +22916,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       onAcceptedRollback,
       onAcceptedCommit,
     }) => {
+      const link = delivery !== 'steer' && !hostContinuation ? await getWorkerLink({ workerId }) : null;
+      const lead = link && inputCoordinator.getAcceptedInputProvenance(link.leadSessionId);
+      const assignment = lead?.retrySourceClientId ?? lead?.clientId;
+      const activityDispatch = link && lead && assignment && isBuddyActivityDuplexAssignmentInput(assignment)
+        && !isAppSessionBoundaryPending() && await isAgentBotExecutionAssignment(getDbClient().drizzle, link.leadSessionId, assignment)
+        && inputCoordinator.getAcceptedInputProvenance(link.leadSessionId)?.clientId === lead.clientId;
       const result = await dispatchOrEnqueueOrcaInterAgentMessage({
         targetSessionId,
         rawContent: message,
+        ...(activityDispatch ? { forceQueue: true as const, senderMessageClientId: lead.clientId } : {}),
         ...(initialTaskClientId ? { initialTaskClientId } : {}),
         source: 'lead',
         senderLabel: 'Lead',
@@ -22940,6 +23004,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       };
     },
     getWorkerQueuePaused: (sessionId) => inputCoordinator.isQueuePaused(sessionId),
+    recordBoundWorkerOutcome,
     getActiveInputClientId: (sessionId) => inputCoordinator.getActiveInputClientId(sessionId),
     ...orcaQueueHostDeps,
     steerStoredQueuedMessage: steerStoredControlMessage,
@@ -28046,7 +28111,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     describeQueueBehindDispatch: (_sessionId, item, pendingQueue) =>
       buildOrcaQueueDispatchNote(item, pendingQueue),
     onDiscardedQueuedMessage: (sessionId, item, opts) => {
-      if (!opts?.mergedInto) settleBuddyDecisionDispatch(sessionId, item, opts?.admissionFailed ? 'failed' : 'cancelled');
+      if (!opts?.mergedInto) {
+        const outcome = opts?.admissionFailed ? 'failed' : 'cancelled';
+        settleBuddyDecisionDispatch(sessionId, item, outcome);
+        void settleDiscardedWorkerInput(sessionId, item, outcome).catch(() => log.warn('Discarded Worker input could not be reconciled'));
+      }
       void settleTaskActionInput(item).catch(() => undefined);
       notePluginTaskLifecycle(service => service.discard(sessionId, item, 'cancelled'));
       const expiry = opts?.expired && item.origin?.kind === 'session' && item.expiresAtMs !== undefined
@@ -28145,6 +28214,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     onUndispatchedUserTurn: (sessionId, item, disposition) => {
       settleBuddyDecisionDispatch(sessionId, item, disposition);
+      void settleDiscardedWorkerInput(sessionId, item, disposition).catch(() => log.warn('Undispatched Worker input could not be reconciled'));
       welcomeDispatchReceipts.settle(sessionId, item.clientId, false);
       publishUiTurnUndispatched(sessionId, item.clientId);
       clearPendingTurnChangeSets(sessionId);

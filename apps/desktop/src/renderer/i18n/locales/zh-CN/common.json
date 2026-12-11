@@ -13448,6 +13448,7 @@
         "cancelled": "执行已取消",
         "interrupted": "执行已中断"
       },
+      "waitingForWorkers": "等待子任务回报",
       "missingReceipt": "任务已结束，仍待核实",
       "missingReceiptAction": "**{{title}}** 已结束，结果仍待核实。请打开任务查看现有证据，或让伙伴接手续补回报。[打开任务]({{taskLink}})",
       "decisionMessage": "**{{title}}**需要你处理。[打开任务]({{taskLink}})",
