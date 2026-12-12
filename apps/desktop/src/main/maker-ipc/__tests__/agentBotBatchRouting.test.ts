@@ -28,7 +28,7 @@ async function classifier(...outputs: unknown[]) {
       id: 'fixture', resumed: Boolean(resume), close: async () => {},
       async call(_method, params) {
         calls.push((params.parts as { text: string }[])[0]!.text);
-        const output = outputs.shift() ?? { ...empty, noAction: true };
+        const output = outputs.shift() ?? { ...empty, reply: '你好' };
         host.emit({ type: 'text', data: typeof output === 'string' ? output : JSON.stringify(output) });
         host.emit({ type: 'usage', data: { input: 25_076, cached: 23_552 } });
         host.emit({ type: 'turn_end', data: { status: 'completed' } });
@@ -295,13 +295,13 @@ it.each([
   [{ eventId: 'u1', targets: [{ activityId: '采购', supersededBy: 'u2' }] }, { eventId: 'u2', targets: [{ activityId: '运输' }] }],
   [{ eventId: 'u1', targets: [] }, { eventId: 'u2', targets: [{ activityId: '运输', attachmentIds: ['input:1'] }] }],
 ].map(decisions => ({ decisions })))('repairs malformed event output in place without replacing a named activity %#', async bad => {
-  const good = { decisions: [{ eventId: 'u1', targets: [], noAction: true }, { eventId: 'u2', targets: [], reply: '你好' }] };
+  const good = { decisions: [{ eventId: 'u1', targets: [], reply: '好的' }, { eventId: 'u2', targets: [], reply: '你好' }] };
   const f = await classifier(bad, good);
   const result = routeAgentBotBatch([f.options('u1', '收到', {
     attachments: [{ id: 'input:1', name: 'one', available: true, type: 'image' }],
   }), f.options('u2', '你好')]);
   if (bad.decisions.some(item => item.targets.length)) await expect(result).rejects.toThrow(/repair/);
-  else await expect(result).resolves.toEqual([empty, { ...empty, reply: '你好' }]);
+  else await expect(result).resolves.toEqual([{ ...empty, reply: '好的' }, { ...empty, reply: '你好' }]);
   expect(f.samples).toMatchObject([{ generation: 0, resumed: false }, { generation: 0, resumed: true }]);
   expect(Object.keys(JSON.parse(f.calls[1]!))).toEqual(['repair']);
 });
@@ -345,7 +345,7 @@ it('finishes a missing batch wrapper locally only after every ordinary event obj
   expect(f.calls).toHaveLength(1);
   const unsafe = JSON.stringify({ decisions: [
     { eventId: 1, targets: [{ activityId: '采购', intent: 'cancel', mode: 'now' }] },
-    { eventId: 2, targets: [], noAction: true },
+    { eventId: 2, targets: [], reply: '好的' },
   ] }).slice(0, -2);
   const g = await classifier(unsafe, unsafe);
   await expect(routeAgentBotBatch([g.options('a', '停止采购'), g.options('b', '收到')])).rejects.toThrow();
@@ -840,12 +840,58 @@ it('rejects constraints borrowed from an unrelated activity even when event IDs 
   await expect(routeAgentBotBatch([f.options('one', '采购不改价格'), f.options('two', '运输提前')])).rejects.toThrow(/constraint/);
 });
 
-it('uses explicit acknowledgement and scalar answers without asking another model to infer intent', async () => {
-  const f = await classifier({ targets: [], noAction: true }, { targets: [], reply: 9.25 }, { targets: [], reply: '-2' });
-  expect(await routeAgentBotInput(f.options('a', '谢谢'))).toMatchObject({ targets: [] });
+it('answers social messages and scalar questions without another decision', async () => {
+  const f = await classifier({ targets: [], reply: '不客气' }, { targets: [], reply: 9.25 }, { targets: [], reply: '-2' });
+  expect(await routeAgentBotInput(f.options('a', '谢谢'))).toEqual({ ...empty, reply: '不客气' });
   expect(await routeAgentBotInput(f.options('b', '总值'))).toMatchObject({ reply: '9.25' });
   expect(await routeAgentBotInput(f.options('c', '结果呢'))).toMatchObject({ reply: '-2' });
   expect(f.calls).toHaveLength(3);
+});
+
+it('repairs an empty owner decision after a silent receipt and continues the waiting activity exactly once', async () => {
+  const h = queue();
+  const message = { id: 'plan', position: 1, role: 'assistant' as const, rootIds: ['运输'], text: '装车后告诉我，我再核对送达时间。' };
+  const f = await classifier({ targets: [] }, { targets: [], noAction: true },
+    { targets: [{ activityId: '运输', context: { messages: [message.id] } }] });
+  const options = f.options('update', '装好了', { messages: [message] });
+  await routeAgentBotInput(f.options('receipt', message.text, {
+    messages: [message], receipt: { rootId: '运输', messageId: message.id, depth: 1 },
+  }));
+  h.ports.decide = () => routeAgentBotInput(options);
+  await h.submit('update', { text: options.input.text });
+  await vi.waitFor(() => expect(h.trace).toContain('settle update'));
+  expect(h.trace).toEqual(['receive update', 'bind update 运输', 'run 运输', 'settle update']);
+  expect(await routeAgentBotInput(options)).toMatchObject({ targets: [{ activityId: '运输', context: { messages: ['plan'] } }] });
+  expect(f.calls).toHaveLength(3);
+  expect(Object.keys(JSON.parse(f.calls[2]!))).toEqual(['repair']);
+});
+
+it('reports a persistent empty decision to the user without guessing a destination', async () => {
+  const h = queue();
+  const silent = { targets: [], noAction: true };
+  const f = await classifier(silent, silent);
+  h.ports.decide = input => routeAgentBotInput(f.options(input.clientId, input.text));
+  h.ports.notice = async (input, notice) => { h.trace.push(input.clientId + ' ' + notice.issue); };
+  await h.submit('update', { text: '文件传好了' });
+  await vi.waitFor(() => expect(h.trace).toContain('settle update'));
+  expect(h.trace).toEqual(['receive update', 'update review', 'settle update']);
+  expect(f.calls).toHaveLength(2);
+});
+
+it('keeps background observations silent when a user result in the same batch needs repair', async () => {
+  const batch = (user: object) => ({ decisions: [
+    { eventId: 1, targets: [] },
+    { eventId: 2, targets: [], ...user },
+  ] });
+  const f = await classifier(batch({ noAction: true }), batch({ reply: '不客气。' }));
+  const inputs = [
+    f.options('receipt', '已交付', { receipt: { rootId: '运输', messageId: 'delivery', depth: 1 } }),
+    f.options('user', '谢谢'),
+  ];
+  const result = await routeAgentBotBatch(inputs);
+  expect(result).toEqual([empty, { ...empty, reply: '不客气。' }]);
+  expect(await routeAgentBotBatch(inputs)).toEqual(result);
+  expect(f.calls).toHaveLength(2);
 });
 
 it('includes every execution and its delivery state, including earlier blockers', async () => {

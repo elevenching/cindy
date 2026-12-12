@@ -54,7 +54,8 @@ function fixture(changes = {}) {
   }
   post('cost', [], (changes.comparison ?? '160元必要。陆运6天，空运4天共1440元。') + (changes.models ?? 'model-cost 与 model-speed'), { correlationId: 'u4' });
   direct(5, '5');
-  user(6, []);
+  if (changes.silent) user(6, []);
+  else direct(6, '不客气。');
   if (changes.bypass) {
     post('ship', [], '我会检查。[SILENT]');
     add('outside', 'tool_use', JSON.stringify({ toolName: 'mcp:cindy_helper:call_tool', input: { name: 'send_to_session' } }), {}, 'ship');
@@ -62,6 +63,15 @@ function fixture(changes = {}) {
   direct(7, '10');
   return db;
 }
+
+test('rejects a user message marked complete with no reply or activity', () => {
+  const db = fixture({ silent: true });
+  try {
+    assert.deepEqual(readTestSession(db, 'test').failed, ['direct']);
+  } finally {
+    db.close();
+  }
+});
 
 test('checks eight actual test inputs, per-goal deliveries, a sealed model pair and direct replies', () => {
   const db = fixture();

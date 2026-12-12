@@ -522,7 +522,7 @@ it('retains the open ledger across pinned and receipt turns, then reanchors afte
         id: 'persistent', resumed: Boolean(resume), close: async () => {},
         async call(_method: string, input: Record<string, unknown>) {
           payloads.push(JSON.parse((input.parts as { text: string }[])[0]!.text));
-          host.emit({ type: 'text', data: '{"targets":[],"noAction":true}' });
+          host.emit({ type: 'text', data: '{"targets":[],"reply":"Hello"}' });
           host.emit({ type: 'turn_end', data: { status: 'completed' } });
         },
         async waitForCompaction() {
@@ -658,13 +658,13 @@ it('requires an explicit disposition without creating work from punctuation', as
     expect(await route('answered')).toMatchObject({ targets: [], reply: '四，SEED6B28' });
     expect(modelCalls).toBe(3);
     output = '{"targets":[],"noAction":true}';
-    expect(await route('ack', '收到，不用直接回答：这里仅作记录。')).toMatchObject({ targets: [] });
+    await expect(route('ack', '文件发好了')).rejects.toThrow(/disposition/);
     expect(await routeAgentBotInput({ ...options, input: { clientId: 'receipt', text },
       receipt: { ownerInputId: 'explicit', rootId: 'existing', messageId: 'publication', depth: 1 },
     })).toMatchObject({ targets: [] });
-    expect(await routeAgentBotInput({ ...options, input: { clientId: 'quote', text: '收到', replyToClientId: 'previous' },
+    await expect(routeAgentBotInput({ ...options, input: { clientId: 'quote', text: '收到', replyToClientId: 'previous' },
       quotedMessage: { id: 'previous', text },
-    })).toMatchObject({ targets: [] });
+    })).rejects.toThrow(/disposition/);
     output = '{"targets":[{"activityId":"existing"}]}';
     expect(await route('resolved')).toMatchObject({ targets: [{ activityId: 'existing' }] });
   } finally {
@@ -937,7 +937,8 @@ it('routes the same owner instruction to multiple existing activities across int
       }
     }
     const targets = [{ activityId: 'A', intent: 'closeout', mode: 'if_ready' }, { activityId: 'B', intent: 'closeout', mode: 'if_ready' }];
-    expect(await classify('确认上条问题', { targets: [], noAction: true }, 'quote')).toMatchObject({ targets: [] });
+    expect(await classify('确认上条问题', { targets: [], clarification: '要接着处理哪一项？' }, 'quote'))
+      .toMatchObject({ targets: [], clarification: '要接着处理哪一项？' });
     expect(await classify('能收的都收尾', {
       targets: targets.map(target => ({ ...target, part: '能收的都收尾' })),
     }, 'quote')).toMatchObject({ targets });
@@ -1057,7 +1058,7 @@ it('keeps the same native thread and sends only new messages after a large origi
           call: async (_method: string, input: Record<string, unknown>) => {
             payloads.push((input.parts as { text: string }[])[0]!.text);
             host.emit({ type: 'usage', data: { input: opened.length === 1 ? 24_500 : 1000, cached: 0 } });
-            host.emit({ type: 'text', data: '{"targets":[],"noAction":true}' });
+            host.emit({ type: 'text', data: '{"targets":[],"reply":"好"}' });
             host.emit({ type: 'turn_end', data: { status: 'completed' } });
           },
         };

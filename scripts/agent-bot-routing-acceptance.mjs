@@ -309,8 +309,8 @@ export function checkTestSession(rows, lanes, calls = []) {
       && /4\s*天|空运.{0,16}1\s*天/.test(summary[0]?.text ?? ''),
     modelEvidence: models.length === 2 && models.every(model => model
       ? summary[0]?.text.toLowerCase().includes(model.toLowerCase()) : /未知|无法核实/.test(summary[0]?.text)),
-    direct: [5, 6, 7].every(i => targets(i).length === 0)
-      && [[5, '5'], [7, '10']].every(([i, value]) => direct(i).length === 1 && direct(i)[0].text.trim() === value),
+    direct: [5, 6, 7].every(i => targets(i).length === 0 && direct(i).length === 1 && direct(i)[0].text.trim())
+      && direct(5)[0].text.trim() === '5' && direct(7)[0].text.trim() === '10',
   };
   const failed = Object.keys(checks).filter(key => !checks[key]);
   return {
