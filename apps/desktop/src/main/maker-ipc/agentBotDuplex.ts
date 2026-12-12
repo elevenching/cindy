@@ -173,16 +173,22 @@ function readMessageScopes(references: unknown, messageIds: ReadonlySet<string>,
   return Array.from(scoped, ([id, ids]) => ({ id, activityIds: [...ids] }));
 }
 
-function readContext(value: unknown, ownActivity: string | undefined, index: RoutingContextIndex | undefined): AgentBotRouteContext {
+function readContext(value: unknown, ownActivity: string | undefined, index: RoutingContextIndex | undefined, wholeAssignment: boolean): AgentBotRouteContext {
   if (value !== undefined && (!value || typeof value !== 'object' || Array.isArray(value))) index?.warn?.();
   const context = value as Partial<Omit<AgentBotRouteContext, 'constraints'>> & { constraints?: unknown } | undefined;
   const constraints = context?.constraints;
   const refs: AgentBotRouteContext['constraints'] = [];
   if (constraints !== undefined) {
     if (!index?.inputText || !Array.isArray(constraints) || constraints.length > 8) throw new Error('Invalid Agent Bot constraints.');
+    const selected = new Set(wholeAssignment && Array.isArray(context?.messages) ? context.messages.map(agentBotMessageId) : []);
+    const watermark = ownActivity ? index.watermarks?.get(ownActivity) ?? 0 : 0;
+    const hasOriginal = selected.size && index.messages?.some(message => message.role === 'user' && message.id !== index.inputId
+      && selected.has(message.id) && message.rootIds.length <= 1 && !message.parts?.length && message.text.trim()
+      && (message.position > watermark || (ownActivity && message.rootIds.includes(ownActivity))));
     for (const part of new Set(constraints)) {
       const text = typeof part === 'string' ? part.trim() : '';
       const start = index.inputText.indexOf(text);
+      if (text && start < 0 && hasOriginal) continue;
       if (!text || start < 0 || text === index.inputText.trim()) throw new Error('Invalid Agent Bot constraint slice.');
       refs.push({ inputId: index.inputId, start, end: start + text.length });
     }
@@ -278,6 +284,8 @@ export function readAgentBotRoute(text: string | Record<string, unknown>, candid
         : typeof part !== 'string' || !part.trim()) {
         throw new Error('Each Agent Bot target must specify a valid part.');
       }
+      const wholeAssignment = !multiple && target.intent === undefined && !route.restoreActivityId && !route.moveInputIds
+        && (part === undefined || (typeof part === 'string' && part.trim() === index?.inputText?.trim()));
       const attachmentIds = target.attachmentIds;
       if (attachmentIds !== undefined && (!Array.isArray(attachmentIds) || attachmentIds.length > 32
         || !attachmentIds.every(id => typeof id === 'string' && index?.attachmentIds?.has(id)))) {
@@ -317,7 +325,7 @@ export function readAgentBotRoute(text: string | Record<string, unknown>, candid
           ...(model && { requestedModel: model.trim(), allowModelFallback: target.allowModelFallback === true }),
           ...(groupScope && { groupScope }),
           observedActivityIds: observedActivityIds && [...new Set(observedActivityIds)],
-          context: readContext(target.context, undefined, index) }];
+          context: readContext(target.context, undefined, index, wholeAssignment) }];
       }
       const id = target.activityId;
       if (typeof id !== 'string' || !id.trim() || id.length > 256 || (!partial && (ids.has(id) || !eligible(id)))) {
@@ -330,7 +338,7 @@ export function readAgentBotRoute(text: string | Record<string, unknown>, candid
         return [];
       }
       ids.add(id);
-      return [{ activityId: id, ...(intent && { intent }), ...(groupScope && { groupScope }), ...attachments, part: part as string | undefined, context: readContext(target.context, id, index) }];
+      return [{ activityId: id, ...(intent && { intent }), ...(groupScope && { groupScope }), ...attachments, part: part as string | undefined, context: readContext(target.context, id, index, wholeAssignment) }];
     });
     const moveInputIds = readMoves(route.moveInputIds);
     if (moveInputIds.length && (multiple || targets.length !== 1 || !('activityId' in targets[0]!))) {

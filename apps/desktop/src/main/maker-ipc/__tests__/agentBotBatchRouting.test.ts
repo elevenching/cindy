@@ -58,6 +58,50 @@ it('continues the recommended implementation on the first decision even with an 
   expect(f.calls).toHaveLength(1);
 });
 
+it('shows settled activities again after their receipt and keeps cited historical restrictions as evidence only', async () => {
+  const activity = { id: 'footer', kind: 'project' as const, goal: '气泡底栏演示', status: 'settled' as const, pendingInputs: [] };
+  const source = { id: 'request', position: 1, role: 'user' as const, rootIds: ['footer'], text: '全程只在对话内模拟，不关联真实项目。先给方案。' };
+  const proposal = { id: 'plan', position: 2, role: 'assistant' as const, rootIds: ['footer'], text: '底栏示例。'.repeat(430) + '推荐保留已接收，显示简短活动名。' };
+  const options = { activities: [activity], messages: [source, proposal], watermarks: new Map([['footer', 1]]) };
+  const follow = '按你推荐的方案实现并交付收尾';
+  const context = { messages: ['request', 'plan'], constraints: ['不关联真实项目'] };
+  const f = await classifier({ targets: [] }, { targets: [{ activityId: 'footer', afterDelivery: 'closeout', context }] });
+  await routeAgentBotInput(f.options('receipt', proposal.text, { ...options,
+    receipt: { rootId: 'footer', messageId: 'plan', ownerInputId: 'request', depth: 1 } }));
+  const input = f.options('follow', follow, options);
+  const decision = await routeAgentBotInput(input);
+  expect(f.calls).toHaveLength(2);
+  expect(JSON.parse(f.calls[0]!).ineligibleActivityIds).toEqual(['footer']);
+  expect(JSON.parse(f.calls[1]!)).toMatchObject({
+    continuableActivities: [{ activityId: 'footer', latestReplyId: 'plan' }], updated: [], messageUpdates: [],
+  });
+  expect(f.calls[1]).not.toContain(proposal.text);
+  expect(decision).toMatchObject({ targets: [{ activityId: 'footer', afterDelivery: 'closeout', context: { messages: ['plan'] } }] });
+  expect(decision).not.toHaveProperty('targets.0.context.constraints');
+  expect(await routeAgentBotInput(input)).toEqual(decision);
+  expect(f.calls).toHaveLength(2);
+  const g = await classifier({ targets: [{ new: { kind: 'question', goal: '独立比较' }, context }] });
+  const independent = await routeAgentBotInput(g.options('other', '另开一个活动独立比较这个方案。', options));
+  expect(independent).toMatchObject({ targets: [{ new: { goal: '独立比较' }, context: { messages: ['request', 'plan'] } }] });
+  expect(independent).not.toHaveProperty('targets.0.context.constraints');
+  expect(g.calls).toHaveLength(1);
+  const paraphrase = await classifier({ targets: [{ activityId: 'footer', afterDelivery: 'closeout',
+    context: { ...context, constraints: ['允许关联真实项目'] } }] });
+  const preserved = await routeAgentBotInput(paraphrase.options('whole', follow, options));
+  expect(preserved).toMatchObject({ targets: [{ activityId: 'footer', context: { messages: ['plan'] } }] });
+  expect(JSON.stringify(preserved)).not.toContain('允许关联真实项目');
+  expect(preserved).not.toHaveProperty('targets.0.context.constraints');
+  expect(paraphrase.calls).toHaveLength(1);
+  for (const target of [
+    { activityId: 'footer', intent: 'closeout', mode: 'now', context },
+    { activityId: 'footer', context: { ...context, messages: ['plan'] } },
+    { activityId: 'footer', part: '交付', context: { ...context, constraints: ['允许关联真实项目'] } },
+  ]) {
+    const h = await classifier({ targets: [target] }, { targets: [target] });
+    await expect(routeAgentBotInput(h.options('unverified', follow, options))).rejects.toThrow();
+  }
+});
+
 it('keeps full long originals, quotes and deltas that share the same first 720 characters', async () => {
   const f = await classifier();
   const long = '甲'.repeat(60_001);

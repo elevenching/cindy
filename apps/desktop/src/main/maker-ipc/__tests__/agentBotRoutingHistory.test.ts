@@ -46,7 +46,7 @@ it('resumes one discriminator and appends only a new input and changed activity 
     expect(JSON.parse(sends[0]!).ownerMessage.text).toBe('first input');
     expect(sends[0]).toContain('Previously tracked');
     expect(JSON.parse(sends[1]!)).toEqual({
-      source: 'user', updated: [], removed: [], ineligibleActivityIds: [], ownerMessage: { clientId: 'B', text: 'new input' },
+      source: 'user', updated: [], removed: [], ineligibleActivityIds: [], continuableActivities: [{ activityId: 'existing' }], ownerMessage: { clientId: 'B', text: 'new input' },
     });
   } finally {
     await rm(directory, { recursive: true, force: true });
@@ -202,6 +202,7 @@ it('rebuilds a legacy discriminator once to move the routing rules into the syst
       source: 'user', updated: [],
       removed: [],
       ineligibleActivityIds: [],
+      continuableActivities: [{ activityId: 'old-root' }],
       ownerMessage: { clientId: 'C2', text: 'Another follow-up' },
       activeActivities: [{ id: 'old-root', goal: 'Fix retry loop', status: 'settled' }],
     });
@@ -592,6 +593,7 @@ it('restores a settled activity as an append candidate after its receipt turn', 
     expect(payloads[0]).toMatchObject({ updated: [{ id: root.id, status: 'settled' }], ineligibleActivityIds: [root.id] });
     expect(payloads[1]).toEqual({
       source: 'user', updated: [], removed: [], ineligibleActivityIds: [],
+      continuableActivities: [{ activityId: root.id }],
       ownerMessage: { clientId: 'clarify', text: clarification },
     });
     expect(decision).toMatchObject({ targets: [{ activityId: root.id }] });

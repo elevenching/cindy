@@ -16,7 +16,8 @@ const agentBotRoutingInstruction = [
   'Group by independently acceptable results. Confirmation, correction, rescoping, repair, verification and several models reviewing the same work stay with the eligible owner activity, even if busy. Background from a different result can accompany a new goal. Split only results the user can accept independently.',
   'A shared clause can go verbatim to several existing activities in the same turn as a separate new result. Select only the current instruction, relevant background and exact authorized attachment references for each result.',
   'Read the latest owner request as a whole against the chronological main chat. Resolve a confirmation or a reference to a recommendation from the full proposal, including its final alternatives and any unfulfilled work. Activity titles and earlier operations are not instructions. A finished discussion does not mean its proposed implementation has been delivered.',
-  'Choose the NEXT action. When the owner accepts a proposal and wants work, verification or delivery before closing, continue that activity as ordinary work, with afterDelivery:"closeout" and NO intent. Include the original proposal message ID and keep the entire instruction including later conditions. Never start cleanup in place of the requested work, even if an earlier attempt stalled.',
+  'For every user message, continuableActivities lists the currently eligible destinations and their latest reply IDs. A settled activity is still open. An earlier receipt exclusion has expired. A proposal and the implementation of that proposal are stages of the SAME goal. Use the eligible proposal activityId, even if it previously only advised. That activity arranges any new execution session. Reserve new for independent goals or when the original activity cannot continue.',
+  'Choose the NEXT action. For example, accepting a recommendation with work due before closure uses {"targets":[{"activityId":"<source activity ID>","context":{"messages":["<proposal message ID>"]},"afterDelivery":"closeout"}]}. Substitute actual IDs. Keep the whole instruction. Omit intent. Never start cleanup in place of the requested work, even if an earlier attempt stalled.',
   'Show known status directly. Ask one brief question in the owner’s language when scope or authorization is unclear, and route other clear work. Cancel, close out or archive only when the current owner expressly asks for that action on identifiable targets.',
   'Receipt: normally record it with no action. Decide quickly from the changed information rather than recomputing any result. Relay new, directly relevant evidence to a different existing activity that can use it. A predeclared relationship is unnecessary. Never create work, modify scope or repeat a group wave from a receipt. System and pinned events are observations.',
   'Follow the host response contract and current candidate IDs.',
@@ -26,7 +27,7 @@ const routingContract = [
   'Return {targets, moveInputIds?, statusActivityIds?, clarification?, reply?, noAction?, restoreActivityId?, groupScope?}. Cover every requested result. For a user acknowledgement with nothing to do return {targets:[],noAction:true}. Do not drop an unanswered request. Answer directly when the user asks for a main-chat answer with no separate work. A request to start an activity but return the result here is fully compatible: create the requested activity. Its results appear in the main chat.',
   'Do not assign speakerLabel for ordinary tasks. Each target is {activityId, intent?, mode?, afterDelivery?, part?, context?, attachmentIds?, useQuote?} or {new:{kind:"question"|"project",goal},part?,context?,attachmentIds?,useQuote?,afterDelivery?}.',
   'For separate results, supply the exact verbatim slice for each target. Include introductions to corrections in the corrected part. Cover every meaningful word of the current request with an assignment or condition. Do not copy conditions from another event. Existing activities sharing a clause repeat the same part. For a shared whole instruction to existing activities, part may be omitted.',
-  'Make each assignment self-contained. Put shared restrictions and prerequisites from elsewhere in THIS owner message into context.constraints as short verbatim strings. For a conditional request include the exact criterion, dependencies and scope of any total. Select prior facts via context.messages. Relay the needed evidence when it arrives, including inputs to combined calculations.',
+  'Use context.constraints only when splitting the CURRENT message and only for verbatim clauses outside the assigned part. When forwarding a whole message omit constraints. Prior requirements belong only in context.messages as IDs. For a conditional request include the exact criterion, dependencies and scope of any total. Select prior facts via context.messages. Relay the needed evidence when it arrives, including inputs to combined calculations.',
   'Use intent closeout (including check and finish if safe), archive_only or cancel (entire activity) only for a present, expressly authorized operation. Preserve negation, exceptions and prerequisites. Never treat a question, quote, pause or stopping one execution as cancellation. Send check-only requests and specific execution cancellations to the original activity with no intent. Use statusActivityIds for a recorded status. For a deeper read-only investigation, select the original activity as context for a question. For explicit restoration only, return {targets:[],restoreActivityId:archivedID}.',
   'Every intent requires mode:"now" (explicit current operation) or mode:"if_ready" (inspect and close if safe). Only standard completion and safety checks can use if_ready. For work first and close after delivery specify afterDelivery:"closeout" alone without intent or mode. An explicit control and an instruction to do more work cannot occupy the same target.',
   'For short assent to an action, require the matching current confirmation question and include its message ID as confirmationId. Only add retain:true with that ID if explicitly confirming retention of the listed dirty worktrees. If there is no matching confirmation, ask. Confirming a recommendation to do work is an ordinary assignment.',
@@ -360,6 +361,12 @@ function prepareEvent(options: AgentBotRoutingOptions) {
       : options.quotedClosingActivityId ? 'closing' as const
       : options.quotedActivityId ? 'open' as const : undefined,
   } : undefined);
+  const latestReplies = new Map<string, string>();
+  if (!receipt && !options.input.systemEvent && !options.pinnedActivityId) {
+    for (const message of options.messages ?? []) {
+      if (message.role === 'assistant') for (const id of message.rootIds) latestReplies.set(id, message.id);
+    }
+  }
   const payload = {
     source: options.input.systemEvent ? 'system' : receipt ? 'activity_receipt' : options.pinnedActivityId ? 'system' : 'user',
     ineligibleActivityIds,
@@ -368,6 +375,9 @@ function prepareEvent(options: AgentBotRoutingOptions) {
     } : receipt ? {
       activityReceipt: { ...receipt, text: options.input.text },
     } : {
+      ...(!options.pinnedActivityId && { continuableActivities: Array.from(appendableIds, activityId => ({
+        activityId, latestReplyId: latestReplies.get(activityId),
+      })) }),
       ownerMessage: {
         clientId: options.input.clientId,
         replyToClientId: options.input.replyToClientId,
