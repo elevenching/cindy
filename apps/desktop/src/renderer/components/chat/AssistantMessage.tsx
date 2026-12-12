@@ -4,7 +4,7 @@ import {
 } from '../../../shared/buddyActivity';
 import { BotChatReplyTarget } from '@/features/bots/BotChatQuoteViews';
 import { BotStartedTasksFooter, type BotStartedTask, type ReplyAccessPrompt } from './BotStartedTasks';
-import { AgentBotActivityReplyLink } from '@/features/bots/AgentBotActivityWorkspace';
+import { AgentBotActivityReplyLink } from '@/features/bots/AgentBotMessageActivityFooter';
 import { useBotChatQuote } from '@/features/bots/botChatQuoteContext';
 import { botReplyQuoteFor } from '@/features/bots/botDmQuote';
 import { hasRichAnswer, richAnswerText } from '@cindy/maker-shared/rich-answer';
@@ -316,7 +316,8 @@ export const AssistantMessage = memo(function AssistantMessage({
         data-plugin-appearance-speaker="assistant"
         bare={!botBubble}
         {...(botBubble ? { 'data-bot-reply-bubble': '' } : {})}
-        className={botBubble ? cn(CHAT_BUBBLE_COLUMN_CLASS, hasRichAnswer(content) ? 'w-full' : 'w-fit') : undefined}
+        className={botBubble ? cn(CHAT_BUBBLE_COLUMN_CLASS, hasRichAnswer(content) ? 'w-full' : 'w-fit',
+          currentSessionId && botQuote?.agentBotId && agentBotActivityId && 'chat-bubble-with-activity') : undefined}
       >
         {botBubble && botQuote && messageClientId ? (
           <BotChatReplyTarget message={{ clientId: messageClientId, replyToClientId }} agentBotReplySourceIds={agentBotReplySourceIds} agentBotActivityId={agentBotActivityId} context={botQuote} />

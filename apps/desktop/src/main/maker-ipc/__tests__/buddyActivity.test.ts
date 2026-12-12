@@ -2502,6 +2502,13 @@ it('archives a derived root independently and reads its unsolicited posts only w
     .toEqual(['origin']);
   expect(await readAgentBotActivityInbox(db, { sessionId: 'lead', archived: true }, bot, [], () => false))
     .toMatchObject([{ rootId: branch, archivedAt: 12, canSupplement: false }]);
+  expect(await readAgentBotActivityInbox(db, { sessionId: 'lead', rootIds: ['origin', branch, 'missing'] }, bot, [], () => false))
+    .toEqual(expect.arrayContaining([
+      expect.objectContaining({ rootId: 'origin', canSupplement: true }),
+      expect.objectContaining({ rootId: branch, title: 'Perspective B', archivedAt: 12, canSupplement: false }),
+    ]));
+  expect(await readAgentBotActivityInbox(db, { sessionId: 'another-chat', rootIds: ['origin', branch] }, bot, [], () => false))
+    .toEqual([]);
   expect((await read()).rows.map(row => row.clientId)).toEqual(['origin', 'post']);
   expect(await writeAgentBotActivityArchive(owner, 'lead', branch, null)).toBe(true);
   expect(await readAgentBotActivityInbox(db, { sessionId: 'lead', rootId: branch }, bot, [], () => false))

@@ -13604,6 +13604,8 @@
       "cancelSupplement": "Cancelar selección de actividad",
       "statusTimedOut": "La consulta de estado agotó el tiempo de espera. Este es el último estado registrado.",
       "viewActivity": "Ver actividad",
+      "viewActivities": "Ver {{total}} actividades",
+      "supplementActivity": "Añadir a",
       "received": "Recibido",
       "processing": "Procesando",
       "dispatched": "Enviada",

@@ -13421,6 +13421,8 @@
       "cancelSupplement": "활동 선택 취소",
       "statusTimedOut": "상태 확인 시간이 초과되었습니다. 아래는 마지막으로 기록된 상태입니다.",
       "viewActivity": "활동 보기",
+      "viewActivities": "활동 {{total}}개 보기",
+      "supplementActivity": "추가 대상",
       "received": "수신됨",
       "processing": "처리 중",
       "dispatched": "작업 전달됨",

@@ -13487,6 +13487,8 @@
       "cancelSupplement": "Cancel activity selection",
       "statusTimedOut": "The status check timed out. Here is the latest recorded status.",
       "viewActivity": "View activity",
+      "viewActivities": "View {{total}} activities",
+      "supplementActivity": "Add to",
       "received": "Received",
       "processing": "Processing",
       "dispatched": "Dispatched",

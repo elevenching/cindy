@@ -1,6 +1,6 @@
 import { Button } from '@/components/ui/button';
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import {
@@ -43,6 +43,7 @@ interface UserMessageEditBoxProps {
   slashCommandRanges?: readonly SlashCommandRange[];
   sessionRunning?: boolean;
   isPendingPersist?: boolean;
+  footer?: ReactNode;
   onRequestStop: () => void;
   onCancel: () => void;
   onSent: () => void;
@@ -69,6 +70,7 @@ export function UserMessageEditBox({
   slashCommandRanges,
   sessionRunning,
   isPendingPersist,
+  footer,
   onRequestStop,
   onCancel,
   onSent,
@@ -390,6 +392,7 @@ export function UserMessageEditBox({
           {t('chat.userMessage.editSend')}
         </Button>
       </div>
+      {footer}
     </div>
   );
 }

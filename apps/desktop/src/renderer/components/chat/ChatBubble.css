@@ -21,3 +21,7 @@
     pointer-events: auto;
   }
 }
+
+.chat-bubble-with-activity {
+  min-inline-size: min(100%, 10rem);
+}

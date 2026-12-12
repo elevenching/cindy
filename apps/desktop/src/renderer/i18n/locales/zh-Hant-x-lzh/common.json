@@ -13421,6 +13421,8 @@
       "cancelSupplement": "撤所指定",
       "statusTimedOut": "詢況逾時。以下乃近錄之狀。",
       "viewActivity": "觀其事",
+      "viewActivities": "觀 {{total}} 事",
+      "supplementActivity": "附於",
       "received": "已收",
       "processing": "處理中",
       "dispatched": "已遣辦",

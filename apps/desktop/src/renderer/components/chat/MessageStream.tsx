@@ -56,7 +56,9 @@ import { isCindyMakeCompletionMessage, isCindyMakePreparationMessage } from '@/l
 import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { createPortal, flushSync } from 'react-dom';
 import { GitFork } from 'lucide-react';
-import { AgentBotActivityInputStatus, AgentBotActivityReceipt } from '@/features/bots/AgentBotActivityWorkspace';
+import { agentBotMessageActivityTargets, AgentBotUserActivityFooter } from '@/features/bots/AgentBotMessageActivityFooter';
+import { useAgentBotActivities } from '@/features/bots/useAgentBotActivities';
+import type { AgentBotActivityItem } from '../../../shared/agentBotActivities';
 import { SelectionQuoteButton } from './SelectionQuoteButton';
 import { copyChatSelection } from './chatSelectionClipboard';
 import {
@@ -3558,6 +3560,24 @@ export function MessageStream({
     anchoredForwardItems,
   ]);
 
+  const activityQuote = useBotChatQuote(sessionId);
+  const activityBotId = activityQuote?.agentBotId;
+  const activitySessionId = activityQuote?.messageSessionId ?? sessionId;
+  const activityRootIdsKey = useMemo(() => {
+    if (!activityBotId) return undefined;
+    const ids = new Set<string>();
+    for (const item of visibleRenderItems) {
+      if (item.type !== 'message' || item.message.role !== 'user') continue;
+      const { buddyParallel, clientId, agentBotSupplementRootId } = item.message;
+      if (buddyParallel?.surface !== 'agent-duplex') continue;
+      for (const { rootId } of agentBotMessageActivityTargets(buddyParallel, clientId, agentBotSupplementRootId)) ids.add(rootId);
+    }
+    return ids.size ? JSON.stringify([...ids].sort()) : undefined;
+  }, [activityBotId, visibleRenderItems]);
+  const { rows: activityRows } = useAgentBotActivities(activityBotId ?? '', activitySessionId ?? '', undefined,
+    Boolean(activityRootIdsKey), false, false, activityRootIdsKey);
+  const activitySummaries = useMemo(() => activityRows && new Map(activityRows.map(row => [row.rootId, row])), [activityRows]);
+
   const botTimeGroupsByRow = useMemo(
     () => botTimeGroupRows(visibleRenderItems, botMessageTimeGroups, botContinuationKeys),
     [visibleRenderItems, botMessageTimeGroups, botContinuationKeys],
@@ -6755,6 +6775,7 @@ export function MessageStream({
                         userTurnUsageDetails={userTurnUsageDetailsByAssistantId.get(msg.clientId)}
                         isFirstUserMessage={msg.clientId === firstUserMessageClientId}
                         isLastUserMessage={msg.clientId === lastUserMessageClientId}
+                        activitySummaries={activitySummaries}
                         isLastUserInput={msg.clientId === lastUserInputClientId}
                         isContinuationTurnOwner={msg.clientId === continuationTurnClientId}
                         continuationInFlightProjectionCapability={
@@ -7006,6 +7027,7 @@ const MessageItem = memo(function MessageItem({
   askUserSourceTarget,
   reopenAskFollowUp = false,
   onJumpToMessage,
+  activitySummaries,
 }: {
   pluginUi: PluginUiMessageCandidates;
   message: ChatMessage;
@@ -7039,6 +7061,7 @@ const MessageItem = memo(function MessageItem({
   askUserSourceTarget?: AskQuestionContextTarget | null;
   reopenAskFollowUp?: boolean;
   onJumpToMessage?: (clientId: string) => void;
+  activitySummaries?: ReadonlyMap<string, AgentBotActivityItem>;
 }) {
   const botQuote = useBotChatQuote(sessionId);
   const messageSessionId = botQuote?.messageSessionId;
@@ -7100,17 +7123,17 @@ const MessageItem = memo(function MessageItem({
             blockedByGhost={message.blockedByGhost}
             inputNotice={message.inputNotice}
             simplifiedBotConversation={simplifiedBotConversation || Boolean(messageSessionId)}
-            pendingIndicator={message.buddyParallel?.surface === 'agent-duplex' &&
-              <AgentBotActivityReceipt />}
+            activityFooter={message.buddyParallel?.surface === 'agent-duplex' &&
+              <AgentBotUserActivityFooter
+                meta={message.buddyParallel}
+                clientId={message.clientId}
+                supplementRootId={message.agentBotSupplementRootId}
+                botId={botQuote?.agentBotId}
+                sessionId={messageSessionId ?? sessionId}
+                summaries={activitySummaries}
+              />}
             replyQuote={message.replyQuote}
           />
-          {message.buddyParallel?.surface === 'agent-duplex' && (
-            <AgentBotActivityInputStatus
-              meta={message.buddyParallel}
-              botId={botQuote?.agentBotId}
-              sessionId={messageSessionId ?? sessionId}
-            />
-          )}
           {message.buddyParallel && message.buddyParallel.surface !== 'agent-duplex' && simplifiedBotConversation && (
             <BuddyParallelStatus meta={message.buddyParallel} createdAt={message.createdAt} />
           )}

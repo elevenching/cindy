@@ -200,7 +200,7 @@ export async function readAgentBotActivityInbox(
         and json_extract(${rootMeta}, '$.buddyParallel.systemEvent') is null
         and coalesce(json_extract(${rootMeta}, '$.buddyParallel.routingOutcome'), '') <> 'classifying'`,
       sql`${state} in ('accepted', 'running', 'completed', 'failed', 'interrupted')`,
-      query.rootId ? eq(root, query.rootId) : query.archived ? sql`${archivedAt} is not null` : isNull(archivedAt)))
+      query.rootId ? eq(root, query.rootId) : query.rootIds ? inArray(root, query.rootIds) : query.archived ? sql`${archivedAt} is not null` : isNull(archivedAt)))
     .groupBy(root)
     .having(and(sql`max(case when ${state} <> 'accepted' then 1 else 0 end) = 1`,
       query.olderThan ? and(query.archived ? undefined : eq(running, 0),
@@ -211,7 +211,7 @@ export async function readAgentBotActivityInbox(
       desc(activeProjectIds.length ? sql`case when ${inArray(root, activeProjectIds)} then 1 else ${running} end` : running),
     ]),
       desc(sortTime), desc(root))
-    .limit(query.rootId ? 1 : completeIndex ? -1 : 40);
+    .limit(query.rootId ? 1 : query.rootIds?.length ?? (completeIndex ? -1 : 40));
   if (!rows.length) return [];
   const ids = rows.map(row => row.root);
   const sourceRows = await db.select({ id: messages.clientId, content: messages.content, root,

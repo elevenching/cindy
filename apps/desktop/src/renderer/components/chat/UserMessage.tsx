@@ -149,6 +149,7 @@ interface UserMessageProps {
   pendingActions?: ReactNode;
   pendingEditing?: boolean;
   pendingIndicator?: ReactNode;
+  activityFooter?: ReactNode;
   sharedAuthorName?: string;
   sharedAuthorMemberId?: string;
   workingDir: string;
@@ -685,6 +686,7 @@ export function UserMessage({
   pendingActions,
   pendingEditing,
   pendingIndicator,
+  activityFooter,
   sharedAuthorName,
   sharedAuthorMemberId,
   workingDir,
@@ -1342,6 +1344,7 @@ export function UserMessage({
                 slashCommandRanges={slashCommandRanges}
                 sessionRunning={sessionRunning}
                 isPendingPersist={isPendingPersist}
+                footer={activityFooter}
                 onRequestStop={stopForEdit}
                 onCancel={exitEditing}
                 onSent={exitEditing}
@@ -1379,7 +1382,7 @@ export function UserMessage({
                     {...(inlineQuoteCount === 0 && !displayBubbleBody.trim() && !attachmentsInBubble
                       ? { [SHARE_SOURCE_ATTR]: '' }
                       : {})}
-                    className={cn("select-text", pendingEditing && "opacity-40 transition-opacity motion-reduce:transition-none")}
+                    className={cn("select-text", activityFooter && "chat-bubble-with-activity", pendingEditing && "opacity-40 transition-opacity motion-reduce:transition-none")}
                   >
                     {ghostChipDisplay && (
                       <GhostSummonCard
@@ -1580,6 +1583,7 @@ export function UserMessage({
                         {fileAttachmentNodes}
                       </div>
                     )}
+                    {activityFooter}
                   </ChatBubble>
                 )}
                 {ghostPillDisplay && (

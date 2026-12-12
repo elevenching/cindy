@@ -13421,6 +13421,8 @@
       "cancelSupplement": "アクティビティの選択を解除",
       "statusTimedOut": "状況の確認がタイムアウトしました。以下は最後に記録された状況です。",
       "viewActivity": "アクティビティを表示",
+      "viewActivities": "{{total}} 件のアクティビティを表示",
+      "supplementActivity": "追記先",
       "received": "受信済み",
       "processing": "処理中",
       "dispatched": "タスク開始済み",

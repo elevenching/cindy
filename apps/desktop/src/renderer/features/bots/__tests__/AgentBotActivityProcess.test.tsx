@@ -8,7 +8,7 @@ import type { DmThreadTabState } from '../botGroupSidebarSession';
 import { AgentBotActivityProcess } from '../AgentBotActivityProcess';
 import { mergeAgentBotActivityMessages } from '../agentBotActivityMessages';
 import { BUDDY_ACTIVITY_CHECKPOINT_PREFIX } from '../../../../shared/buddyActivity';
-import { AgentBotActivityInputStatus, AgentBotActivityReplyLink } from '../AgentBotActivityWorkspace';
+import { AgentBotUserActivityFooter, AgentBotActivityReplyLink } from '../AgentBotMessageActivityFooter';
 import { BotChatQuoteProvider, useBotChatQuote, type BotChatQuoteValue } from '../botChatQuoteContext';
 import { BotChatReplyTarget } from '../BotChatQuoteViews';
 import { getPendingBotReplyQuote, setPendingBotReplyQuote } from '../botDmQuote';
@@ -588,30 +588,31 @@ describe('AgentBotActivityProcess', () => {
   });
 });
 
-it('renders failed and unconfirmed status under Agent Bot user bubbles with an activity link', () => {
+it('retains completed activity links alongside queued, failed and unconfirmed inputs', () => {
   const view = render(
     <>
-      <AgentBotActivityInputStatus
+      <AgentBotUserActivityFooter clientId="user-message"
         meta={{ rootId: 'r-ok', state: 'completed', surface: 'agent-duplex' }}
         botId="bot-1"
         sessionId="lead-1"
       />
-      <AgentBotActivityInputStatus
+      <AgentBotUserActivityFooter clientId="user-message"
         meta={{ rootId: 'r-paused', state: 'interrupted', pausedAtStartup: true, surface: 'agent-duplex' }}
         botId="bot-1"
         sessionId="lead-1"
       />
-      <AgentBotActivityInputStatus
+      <AgentBotUserActivityFooter clientId="user-message"
         meta={{ rootId: 'r-failed', state: 'failed', surface: 'agent-duplex' }}
         botId="bot-1"
         sessionId="lead-1"
       />
-      <AgentBotActivityInputStatus
+      <AgentBotUserActivityFooter clientId="user-message"
         meta={{ rootId: 'r-unconfirmed', state: 'interrupted', surface: 'agent-duplex' }}
       />
     </>,
   );
-  expect(view.container.querySelectorAll('[data-agent-bot-input-status]')).toHaveLength(2);
+  expect(view.container.querySelectorAll('[data-agent-bot-input-status]')).toHaveLength(3);
+  expect(screen.getByText('bots.activity.phase.queued')).toBeTruthy();
   expect(screen.getByText('bots.duplex.inputFailed')).toBeTruthy();
   expect(screen.getByText('bots.duplex.unconfirmed')).toBeTruthy();
   const links = screen.getAllByRole('button', { name: 'bots.duplex.viewActivity' });
@@ -628,21 +629,46 @@ it('renders failed and unconfirmed status under Agent Bot user bubbles with an a
   });
 });
 
-it('opens the corresponding activity from both silent dispatch and continuation labels', () => {
-  render(<AgentBotActivityInputStatus meta={{
+it('folds silent dispatch and continuation into one trigger and opens each exact activity', () => {
+  render(<AgentBotUserActivityFooter clientId="user-message" meta={{
     rootId: 'first', state: 'completed', surface: 'agent-duplex',
     targets: [
-      { rootId: 'first', state: 'completed', executionAction: 'dispatched', silent: true },
-      { rootId: 'second', state: 'completed', executionAction: 'continued', silent: true },
+      { rootId: 'first', state: 'completed', speakerLabel: 'First', executionAction: 'dispatched', silent: true },
+      { rootId: 'second', state: 'completed', speakerLabel: 'Second', executionAction: 'continued', silent: true },
     ],
   }} botId="bot-1" sessionId="lead-1" />);
-  for (const [label, rootClientId] of [['dispatched', 'first'], ['continued', 'second']]) {
-    const status = screen.getByText('bots.duplex.' + label).closest('[role=status]') as HTMLElement;
-    fireEvent.click(within(status).getByRole('button', { name: 'bots.duplex.viewActivity' }));
+  const trigger = screen.getByRole('button', { name: 'bots.duplex.viewActivities' });
+  expect(screen.queryByRole('dialog')).toBeNull();
+  for (const [title, label, rootClientId] of [['First', 'dispatched', 'first'], ['Second', 'continued', 'second']]) {
+    fireEvent.click(trigger);
+    const dialog = screen.getByRole('dialog');
+    const target = within(dialog).getByRole('button', { name: new RegExp(title) });
+    expect(within(target).getByText('bots.duplex.' + label)).toBeTruthy();
+    fireEvent.click(target);
     expect(h.openDmThreadTab).toHaveBeenLastCalledWith({
-      botId: 'bot-1', rootSessionId: 'lead-1', rootClientId, title: undefined, activity: true,
+      botId: 'bot-1', rootSessionId: 'lead-1', rootClientId, title, activity: true,
     });
   }
+});
+
+it('keeps the same supplement footer and button through routing, completion and archive', () => {
+  const base = { rootId: 'request', state: 'accepted', surface: 'agent-duplex' } as const;
+  const props = { clientId: 'request', supplementRootId: 'older', botId: 'bot-1', sessionId: 'lead-1' };
+  const result = render(<AgentBotUserActivityFooter {...props} meta={base} />);
+  const footer = result.container.querySelector('[data-agent-bot-activity-footer]');
+  const button = screen.getByRole('button', { name: 'bots.duplex.supplementActivity' });
+  expect(screen.getByText('bots.duplex.received')).toBeTruthy();
+  const older = { rootId: 'older', title: 'Original goal', sessionId: 'older-lane', state: 'completed', updatedAt: 10,
+    canSupplement: false, archivedAt: 10, projects: [] } as const;
+  result.rerender(<AgentBotUserActivityFooter {...props} meta={{ ...base, state: 'completed',
+    targets: [{ rootId: 'older', state: 'completed' }] }}
+    summaries={new Map([['older', { ...older, projects: [] }]])} />);
+  expect(result.container.querySelector('[data-agent-bot-activity-footer]')).toBe(footer);
+  expect(screen.getByRole('button', { name: 'bots.duplex.supplementActivity · Original goal' })).toBe(button);
+  expect(screen.getByText('bots.activity.archived')).toBeTruthy();
+  expect(footer?.hasAttribute('data-chat-copy-exclude')).toBe(true);
+  fireEvent.click(button);
+  expect(h.openDmThreadTab).toHaveBeenLastCalledWith(expect.objectContaining({ rootClientId: 'older', title: 'Original goal' }));
 });
 
 it('shows the original quote once per activity and keeps its speaker navigation for later replies', () => {
@@ -756,7 +782,7 @@ it('quotes only each activity’s own verbatim part slice in BotChatReplyTarget 
 
 it('renders a single status entry without sibling labels when transcript metadata scopes buddyParallel targets', () => {
   const view = render(
-    <AgentBotActivityInputStatus
+    <AgentBotUserActivityFooter clientId="user-message"
       meta={{
         rootId: 'act-2',
         state: 'completed',
@@ -847,14 +873,15 @@ it('quotes only each grouped slice in BotChatReplyTarget for the 2-group real 3-
 
 it('shows a failed or interrupted unassigned input without linking a fictional activity', () => {
   const view = render(<>
-    <AgentBotActivityInputStatus meta={{ rootId: 'failed', state: 'failed', surface: 'agent-duplex', targets: [] }}
+    <AgentBotUserActivityFooter clientId="user-message" meta={{ rootId: 'failed', state: 'failed', surface: 'agent-duplex', targets: [] }}
       botId="bot-1" sessionId="lead-1" />
-    <AgentBotActivityInputStatus meta={{ rootId: 'stopped', state: 'interrupted', surface: 'agent-duplex', targets: [] }}
+    <AgentBotUserActivityFooter clientId="user-message" meta={{ rootId: 'stopped', state: 'interrupted', surface: 'agent-duplex', targets: [] }}
       botId="bot-1" sessionId="lead-1" />
-    <AgentBotActivityInputStatus meta={{ rootId: 'direct', state: 'completed', surface: 'agent-duplex', targets: [] }}
+    <AgentBotUserActivityFooter clientId="user-message" meta={{ rootId: 'direct', state: 'completed', surface: 'agent-duplex', targets: [] }}
       botId="bot-1" sessionId="lead-1" />
   </>);
-  expect(view.container.querySelectorAll('[data-agent-bot-input-status]')).toHaveLength(2);
+  expect(view.container.querySelectorAll('[data-agent-bot-input-status]')).toHaveLength(3);
+  expect(screen.getByText('bots.duplex.received')).toBeTruthy();
   expect(screen.getByText('bots.duplex.inputFailed')).toBeTruthy();
   expect(screen.getByText('bots.duplex.unconfirmed')).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'bots.duplex.viewActivity' })).toBeNull();

@@ -13604,6 +13604,8 @@
       "cancelSupplement": "Annuler la sélection",
       "statusTimedOut": "La consultation du statut a expiré. Voici le dernier état enregistré.",
       "viewActivity": "Voir l’activité",
+      "viewActivities": "Voir {{total}} activités",
+      "supplementActivity": "Ajouter à",
       "received": "Reçu",
       "processing": "En cours",
       "dispatched": "Transmis",

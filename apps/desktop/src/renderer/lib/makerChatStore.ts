@@ -471,6 +471,7 @@ function parseReconnectHandoff(reason: unknown, value: unknown): ReconnectHandof
 
 export interface ChatMessage {
   buddyParallel?: ParallelBuddyMeta;
+  agentBotSupplementRootId?: string;
   acp?: AcpToolPresentation;
   unsentInputReceivedAt?: number;
   cacheReceipt?: HistoryCacheReceipt;
@@ -18477,6 +18478,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
         ...(parsed.quotesEncoded === true && { quotesEncoded: true }),
         buddyParallel: readParallelBuddyMeta(m.agentMeta),
         ...(parsed.replyQuote && { replyQuote: parsed.replyQuote }),
+        ...(parsed.activityRootId && { agentBotSupplementRootId: parsed.activityRootId }),
         ...(parsed.agentReferences?.length && {
           agentReferences: parsed.agentReferences,
         }),

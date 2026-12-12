@@ -1,0 +1,164 @@
+import { useState, type ReactNode } from 'react';
+import { AlertCircle, Check, ChevronDown, ListTree } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { SHARE_EXCLUDE_ATTR } from '@/lib/shareConversationImage';
+import { toast } from '@/lib/toast';
+import { cn } from '@/lib/utils';
+import type { AgentBotActivityItem } from '../../../shared/agentBotActivities';
+import { parallelBuddyTargets, type AgentBotInputTarget, type ParallelBuddyMeta } from '../../../shared/buddyParallelDm';
+import { openActivity } from './AgentBotActivityWorkspace';
+
+type ActivitySummaries = ReadonlyMap<string, AgentBotActivityItem>;
+
+interface ActivityTarget extends AgentBotInputTarget {
+  supplement?: boolean;
+}
+
+export function agentBotMessageActivityTargets(meta: ParallelBuddyMeta, clientId: string, supplementRootId?: string): ActivityTarget[] {
+  const targets = new Map<string, ActivityTarget>();
+  if (meta.state !== 'accepted') {
+    for (const target of parallelBuddyTargets(meta)) {
+      if (target.state === 'accepted') continue;
+      if (!meta.targets && target.rootId === clientId && (target.state === 'failed' || target.state === 'interrupted')) continue;
+      targets.set(target.rootId, target);
+    }
+  }
+  if (supplementRootId) {
+    targets.set(supplementRootId, {
+      ...targets.get(supplementRootId),
+      rootId: supplementRootId,
+      state: targets.get(supplementRootId)?.state ?? meta.state,
+      supplement: true,
+    });
+  }
+  return [...targets.values()];
+}
+
+function inputStatus(target: AgentBotInputTarget) {
+  if (target.pausedAtStartup) return 'bots.activity.phase.queued';
+  if (target.state === 'failed') return 'bots.duplex.inputFailed';
+  if (target.state === 'interrupted') return 'bots.duplex.unconfirmed';
+  if (target.state === 'running' || (target.state === 'completed' && target.silent)) {
+    if (target.executionAction === 'continued') return 'bots.duplex.continued';
+    if (target.executionAction === 'dispatched' || target.delegated) return 'bots.duplex.dispatched';
+    if (target.state === 'completed') return 'bots.duplex.handledSilently';
+    return target.deliveredToActivity ? 'bots.duplex.processing' : 'bots.activity.phase.queued';
+  }
+}
+
+function ActivityFooter({ children, align }: { children: ReactNode; align: 'start' | 'end' }) {
+  return <div
+    data-agent-bot-activity-footer=""
+    data-chat-copy-exclude
+    {...{ [SHARE_EXCLUDE_ATTR]: '' }}
+    className={cn('mt-1 flex h-7 w-0 min-w-full select-none items-center gap-1 text-12 text-[var(--text-secondary)]',
+      align === 'end' ? 'justify-end' : 'justify-start')}
+  >{children}</div>;
+}
+
+const activityButtonClass = 'inline-flex h-full min-w-0 max-w-full items-center gap-1 rounded-md px-1 text-12 hover:text-foreground focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]';
+
+function ActivityLabel({ action, title }: { action: string; title?: string }) {
+  return <>
+    <ListTree size={13} className="shrink-0" aria-hidden />
+    <span className="min-w-0 truncate">{title ? action + ' · ' + title : action}</span>
+  </>;
+}
+
+export function AgentBotActivityReplyLink({ botId, sessionId, rootId, speakerLabel }: {
+  botId: string; sessionId: string; rootId: string; speakerLabel?: string;
+}) {
+  const { t } = useTranslation();
+  const action = t('bots.duplex.viewActivity');
+  return <ActivityFooter align="start">
+    <button type="button" className={activityButtonClass}
+      title={speakerLabel ? action + ' · ' + speakerLabel : action} onClick={() => {
+        void openActivity({ botId, sessionId }, rootId).catch(() => toast.error(t('bots.dmThread.openFailed')));
+      }}>
+      <ActivityLabel action={action} title={speakerLabel} />
+    </button>
+  </ActivityFooter>;
+}
+
+export function AgentBotUserActivityFooter({ meta, clientId, supplementRootId, botId, sessionId, summaries }: {
+  meta: ParallelBuddyMeta;
+  clientId: string;
+  supplementRootId?: string;
+  botId?: string;
+  sessionId?: string;
+  summaries?: ActivitySummaries;
+}) {
+  const { t } = useTranslation();
+  const [expanded, setExpanded] = useState(false);
+  const targets = agentBotMessageActivityTargets(meta, clientId, supplementRootId);
+  const entries = targets.map(target => ({
+    target,
+    title: summaries?.get(target.rootId)?.title || target.speakerLabel || target.new?.goal,
+    archived: summaries?.get(target.rootId)?.archivedAt !== undefined,
+    status: inputStatus(meta.pausedAtStartup ? { ...target, pausedAtStartup: true } : target),
+  }));
+  const primary = entries[0];
+  const multi = entries.length > 1;
+  const abnormal = entries.find(entry => entry.target.state === 'failed' || entry.target.state === 'interrupted');
+  const failed = (abnormal?.target.state ?? meta.state) === 'failed';
+  const interrupted = (abnormal?.target.state ?? meta.state) === 'interrupted';
+  const status = abnormal?.status ?? entries.find(entry => entry.status)?.status ?? (
+    failed ? 'bots.duplex.inputFailed'
+      : interrupted ? 'bots.duplex.unconfirmed'
+      : meta.state === 'accepted' && meta.routingOutcome === 'classifying' ? 'bots.duplex.processing'
+      : meta.state === 'accepted' || !primary || !botId || !sessionId ? 'bots.duplex.received'
+      : primary.archived && !multi ? 'bots.activity.archived'
+      : undefined
+  );
+  const canOpen = Boolean(botId && sessionId && primary);
+  const StatusIcon = failed || interrupted ? AlertCircle : status === 'bots.duplex.received' ? Check : null;
+  const action = multi ? t('bots.duplex.viewActivities', { total: entries.length })
+    : t(primary?.target.supplement ? 'bots.duplex.supplementActivity' : 'bots.duplex.viewActivity');
+  const title = multi ? undefined : primary?.title;
+  const open = (entry: typeof primary) => {
+    if (!botId || !sessionId || !entry) return;
+    void openActivity({ botId, sessionId }, entry.target.rootId, entry.title).catch(() => toast.error(t('bots.dmThread.openFailed')));
+  };
+
+  return <ActivityFooter align="end">
+    {canOpen && <Popover open={multi && expanded} onOpenChange={setExpanded}>
+      <PopoverTrigger asChild>
+        <button type="button" className={activityButtonClass}
+          aria-haspopup={multi ? 'dialog' : undefined}
+          aria-expanded={multi ? expanded : undefined}
+          title={title ? action + ' · ' + title : action}
+          onClick={event => {
+            if (multi) return;
+            event.preventDefault();
+            open(primary);
+          }}>
+          <ActivityLabel action={action} title={title} />
+          {multi && <ChevronDown size={12} aria-hidden className="shrink-0" />}
+        </button>
+      </PopoverTrigger>
+      {multi && <PopoverContent align="end" aria-label={action}
+        className="max-h-[var(--radix-popover-content-available-height)] max-w-[var(--radix-popover-content-available-width)] overflow-y-auto p-1.5">
+        {entries.map((entry, index) => (
+          <button key={entry.target.rootId} type="button"
+            className="flex w-full flex-col gap-0.5 rounded-lg px-2 py-1.5 text-left hover:bg-[var(--surface-hover)] focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]"
+            onClick={() => { setExpanded(false); open(entry); }}>
+            <span className="break-words text-13">{entry.title || (t('bots.activity.title') + ' ' + (index + 1))}</span>
+            <span className="text-12 text-[var(--text-secondary)]">{[
+              entry.target.supplement ? t('bots.duplex.supplementActivity') : null,
+              entry.archived ? t('bots.activity.archived') : null,
+              entry.status ? t(entry.status) : null,
+            ].filter(Boolean).join(' · ')}</span>
+          </button>
+        ))}
+      </PopoverContent>}
+    </Popover>}
+    {status && <span role="status" data-agent-bot-input-status={abnormal?.target.state ?? meta.state}
+      data-agent-bot-received={status === 'bots.duplex.received' ? '' : undefined}
+      title={t(status)}
+      className={cn('flex min-w-0 items-center gap-1 whitespace-nowrap', canOpen && 'max-w-[40%]')}>
+      {StatusIcon && <StatusIcon size={13} aria-hidden className={cn('shrink-0', failed && 'text-[var(--error-fg)]')} />}
+      <span className="truncate">{t(status)}</span>
+    </span>}
+  </ActivityFooter>;
+}

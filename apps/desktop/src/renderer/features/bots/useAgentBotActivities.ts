@@ -3,13 +3,14 @@ import {
   getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushCurrent, subscribeDataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import { useWindowShown } from '@/hooks/useWindowVisible';
-import type { AgentBotActivityItem, AgentBotActivityQuery } from '../../../shared/agentBotActivities';
+import { MAX_AGENT_BOT_ACTIVITY_QUERY_ROOTS, type AgentBotActivityItem, type AgentBotActivityQuery } from '../../../shared/agentBotActivities';
 
-export function useAgentBotActivities(botId: string, sessionId: string, rootId?: string, enabled = true, includeTranscript = false, archived = false) {
+export function useAgentBotActivities(botId: string, sessionId: string, rootId?: string, enabled = true, includeTranscript = false, archived = false, rootIdsKey?: string) {
   const visible = useWindowShown();
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
-  const key = JSON.stringify([owner.dataOwnerId, owner.generation, botId, sessionId, rootId, includeTranscript, archived]);
-  const [snapshot, setSnapshot] = useState<{ key: string; rows?: AgentBotActivityItem[]; failed?: boolean; pageCount?: number }>();
+  const key = JSON.stringify([owner.dataOwnerId, owner.generation, botId, sessionId, rootId, includeTranscript, archived, rootIdsKey]);
+  const summaryScope = rootIdsKey ? JSON.stringify([owner.dataOwnerId, owner.generation, botId, sessionId]) : undefined;
+  const [snapshot, setSnapshot] = useState<{ key: string; summaryScope?: string; rows?: AgentBotActivityItem[]; failed?: boolean; pageCount?: number }>();
   const [retry, setRetry] = useState(0);
   const [requested, setRequested] = useState<{ key: string; count: number }>();
   const pageCount = requested?.key === key ? requested.count : 1;
@@ -25,12 +26,19 @@ export function useAgentBotActivities(botId: string, sessionId: string, rootId?:
     const updatedDuringRead = new Set<string>();
     const usable = () => current && isDataOwnerGenerationCurrent(owner);
     const query: AgentBotActivityQuery = { sessionId, botId, rootId, ...(includeTranscript && { transcript: {} }), ...(archived && { archived }) };
+    const rootIds = rootIdsKey ? JSON.parse(rootIdsKey) as string[] : undefined;
     const read = async () => {
       if (!usable()) return;
       if (reading) { dirty = true; return; }
       reading = true;
       try {
-        const rows = await window.electronAPI.maker.listAgentBotActivities(query);
+        const batches = rootIds
+          ? Array.from({ length: Math.ceil(rootIds.length / MAX_AGENT_BOT_ACTIVITY_QUERY_ROOTS) }, (_, index) =>
+            rootIds.slice(index * MAX_AGENT_BOT_ACTIVITY_QUERY_ROOTS, (index + 1) * MAX_AGENT_BOT_ACTIVITY_QUERY_ROOTS))
+          : undefined;
+        const rows = batches
+          ? (await Promise.all(batches.map(batch => window.electronAPI.maker.listAgentBotActivities({ botId, sessionId, rootIds: batch })))).flat()
+          : await window.electronAPI.maker.listAgentBotActivities(query);
         if (!usable() || dirty) return;
         const detail = rows[0];
         if (detail?.transcript) {
@@ -59,10 +67,11 @@ export function useAgentBotActivities(botId: string, sessionId: string, rootId?:
           }
         }
         if ([...updatedDuringRead].some(id => activitySessions.has(id) || executionSessions.has(id))) dirty = true;
-        setSnapshot({ key, rows, pageCount });
+        setSnapshot({ key, summaryScope, rows, pageCount });
       } catch {
-        if (usable()) setSnapshot(previous => previous?.key === key && includeTranscript
-          ? { ...previous, failed: true } : { key, failed: true });
+        if (usable()) setSnapshot(previous => (previous?.key === key && includeTranscript)
+          || (summaryScope && previous?.summaryScope === summaryScope)
+          ? { ...previous, key, failed: true } : { key, failed: true });
       } finally {
         updatedDuringRead.clear();
         reading = false;
@@ -118,8 +127,8 @@ export function useAgentBotActivities(botId: string, sessionId: string, rootId?:
       offDismissed();
       window.removeEventListener('focus', schedule);
     };
-  }, [archived, botId, enabled, includeTranscript, key, owner, pageCount, retry, rootId, sessionId, visible]);
-  const current = snapshot?.key === key && enabled ? snapshot : undefined;
+  }, [archived, botId, enabled, includeTranscript, key, owner, pageCount, retry, rootId, rootIdsKey, sessionId, summaryScope, visible]);
+  const current = enabled && (snapshot?.key === key || (summaryScope && snapshot?.summaryScope === summaryScope)) ? snapshot : undefined;
   const canLoadMore = Boolean(current?.rows?.[0]?.transcript?.next);
   const loadingMore = pageCount > 1 && current?.pageCount !== pageCount && !current?.failed;
   const loadMore = useCallback(async () => {

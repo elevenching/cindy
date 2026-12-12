@@ -13421,6 +13421,8 @@
       "cancelSupplement": "取消指定活動",
       "statusTimedOut": "狀態查詢逾時。以下是已記錄的最新狀態。",
       "viewActivity": "查看活動",
+      "viewActivities": "查看 {{total}} 個活動",
+      "supplementActivity": "補充給",
       "received": "已接收",
       "processing": "處理中",
       "dispatched": "已派發",

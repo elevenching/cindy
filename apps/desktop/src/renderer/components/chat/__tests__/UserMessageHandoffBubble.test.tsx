@@ -82,4 +82,30 @@ describe('UserMessage handoff bubble presentation', () => {
     expect(container.textContent).not.toContain('[Buddy activity');
     expect(container.textContent).not.toContain('send_to_session');
   });
+
+  it('keeps the status footer under an attachment inside the bubble and actions outside', () => {
+    const imageUrl = 'cindy-media://blobs/' + 'e'.repeat(64) + '.png';
+    const { container } = render(
+      <MemoryRouter>
+        <UserMessage
+          pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
+          content=""
+          images={[{ url: imageUrl, mimeType: 'image/png', originalName: 'attachment.png' }]}
+          workingDir=""
+          sessionId="lead"
+          messageClientId="image-only"
+          simplifiedBotConversation
+          activityFooter={<div data-agent-bot-activity-footer="">Received</div>}
+        />
+      </MemoryRouter>,
+      { wrapper: Tooltip.Provider },
+    );
+    const bubble = container.querySelector('[data-user-message-bubble]');
+    const footer = bubble?.lastElementChild;
+    expect(footer?.hasAttribute('data-agent-bot-activity-footer')).toBe(true);
+    expect(bubble?.contains(screen.getByAltText('attachment.png'))).toBe(true);
+    const controls = container.querySelector('[data-user-msg-id] [data-chat-copy-exclude]');
+    expect(controls).toBeTruthy();
+    expect(bubble?.contains(controls)).toBe(false);
+  });
 });

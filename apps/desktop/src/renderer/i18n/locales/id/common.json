@@ -13467,6 +13467,8 @@
       "cancelSupplement": "Batalkan pilihan aktivitas",
       "statusTimedOut": "Pemeriksaan status melewati batas waktu. Berikut status terakhir yang tercatat.",
       "viewActivity": "Lihat aktivitas",
+      "viewActivities": "Lihat {{total}} aktivitas",
+      "supplementActivity": "Tambahkan ke",
       "received": "Diterima",
       "processing": "Sedang diproses",
       "dispatched": "Diteruskan",

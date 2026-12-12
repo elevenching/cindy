@@ -43,6 +43,7 @@ export interface UserMessageContent {
   files: FileRef[];
   sessionReferences?: PersistedSessionReferenceMetadata[];
   replyQuote?: ChatReplyQuote;
+  activityRootId?: string;
   quotesEncoded?: boolean;
   pastedTextRanges?: PastedTextRange[];
   slashCommandRanges?: SlashCommandRange[];
@@ -131,6 +132,7 @@ export function parseUserContent(content: unknown): UserMessageContent {
         ...(slashCommandRanges !== null ? { slashCommandRanges } : {}),
         ...(agentReferences.length > 0 ? { agentReferences } : {}),
         ...(replyQuote ? { replyQuote } : {}),
+        ...(typeof obj.activityRootId === 'string' && /^\S{1,256}$/.test(obj.activityRootId) ? { activityRootId: obj.activityRootId } : {}),
       };
     }
     return { text: JSON.stringify(content), images: [], files: [] };

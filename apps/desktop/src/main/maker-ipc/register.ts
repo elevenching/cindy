@@ -152,7 +152,7 @@ import { createNativeActivityTurnWaiters, NativeActivityIdleTimeout, publishRetr
 import { createAgentBotIdleArchiveScheduler } from './agentBotIdleArchive.js';
 import { cleanupSessionRuntimeForTerminalStatus } from '../localDb/sessionRuntimeCleanup.js';
 import { readAgentBotArchiveTime, finalizeAgentBotArchiveOnly, readAgentBotActivityInbox, writeAgentBotActivityArchive, writeAgentBotActivityCloseout } from './agentBotActivityInbox.js';
-import { isAgentBotActivityInputId, type AgentBotActivityArchiveResult, type AgentBotActivityCloseout, type AgentBotActivityQuery, type AgentBotCloseoutItem } from '../../shared/agentBotActivities.js';
+import { isAgentBotActivityInputId, MAX_AGENT_BOT_ACTIVITY_QUERY_ROOTS, type AgentBotActivityArchiveResult, type AgentBotActivityCloseout, type AgentBotActivityQuery, type AgentBotCloseoutItem } from '../../shared/agentBotActivities.js';
 import { AgentBotCloseoutBlocked, hasExternalCloseoutSend, inspectCloseoutWorktree, isPlainAgentBotActivityHistory, keepCloseoutWorktree, reconcileAgentBotCloseoutTemporaries, releaseAgentBotActivityRuntime, selectAgentBotCloseoutPath, verifyCloseoutRecycle } from './agentBotActivityCloseout.js';
 import { createAgentBotCloseoutRuntime, isCloseoutCommand, readCloseoutResumeReceipt, type CloseoutExecution } from './agentBotCloseoutRuntime.js';
 import { hasAgentBotTemporary, hasAgentBotTemporaryContents, inspectAgentBotTemporary, recycleAgentBotTemporary, withAgentBotTemporaryAssignment, type AgentBotTemporaryScope } from './agentBotActivityTemporary.js';
@@ -20705,6 +20705,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const query = raw as Partial<AgentBotActivityQuery> | null;
     const before = query?.transcript?.before;
     if (!query || (query.botId !== undefined && !validActivityRoot(query.botId)) || (query.rootId !== undefined && !validActivityRoot(query.rootId)) ||
+      (query.rootIds !== undefined && (!Array.isArray(query.rootIds) || !query.rootIds.length ||
+        query.rootIds.length > MAX_AGENT_BOT_ACTIVITY_QUERY_ROOTS || !query.rootIds.every(validActivityRoot) ||
+        query.rootId !== undefined || query.olderThan !== undefined || query.archived !== undefined || query.transcript !== undefined)) ||
       (query.archived !== undefined && typeof query.archived !== 'boolean') ||
       (query.transcript !== undefined && (!query.transcript || typeof query.transcript !== 'object' ||
         !query.rootId || query.olderThan !== undefined)) ||
@@ -20720,7 +20723,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (!original.duplex || (query.botId !== undefined && query.botId !== original.botId)) return [];
     const projects = await buddyActivities.listDuplexProjects(sessionId, buddyReceiptPorts(owner), { rootId: query.rootId });
     const rows = await readAgentBotActivityInbox(owner.db, {
-      sessionId, rootId: query.rootId, olderThan: query.olderThan, archived: query.archived, transcript: query.transcript,
+      sessionId, rootId: query.rootId, rootIds: query.rootIds, olderThan: query.olderThan, archived: query.archived, transcript: query.transcript,
     }, { botId: original.botId, clearedAt: original.session.clearedAt }, projects, owner.pending,
     laneId => nativeActivityQueues.has(laneId));
     const detail = rows[0];

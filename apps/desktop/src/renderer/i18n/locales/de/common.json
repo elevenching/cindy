@@ -13488,6 +13488,8 @@
       "cancelSupplement": "Aktivitätsauswahl aufheben",
       "statusTimedOut": "Die Statusabfrage hat zu lange gedauert. Hier ist der zuletzt gespeicherte Stand.",
       "viewActivity": "Aktivität ansehen",
+      "viewActivities": "{{total}} Aktivitäten ansehen",
+      "supplementActivity": "Ergänzung für",
       "received": "Empfangen",
       "processing": "In Bearbeitung",
       "dispatched": "Beauftragt",

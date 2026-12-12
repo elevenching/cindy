@@ -38,10 +38,13 @@ export interface AgentBotActivityItem {
   transcript?: AgentBotActivityTranscript;
 }
 
+export const MAX_AGENT_BOT_ACTIVITY_QUERY_ROOTS = 64;
+
 export interface AgentBotActivityQuery {
   sessionId: string;
   botId?: string;
   rootId?: string;
+  rootIds?: readonly string[];
   olderThan?: { updatedAt: number; rootId: string };
   archived?: boolean;
   transcript?: { before?: AgentBotActivityMessageCursor };
