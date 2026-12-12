@@ -74,7 +74,7 @@ testing:
       project: cindy
       services:
         - desktop
-    purpose: 核实用户可访问的架构、历史与复测说明和实际实现一致。
+    purpose: 核对 Agent Bot 产品说明、架构图和会话历史与实际行为是否一致。
     sourcePaths:
       - knowledge/docs/architecture/agent-bot-*.md
       - knowledge/index.yml
@@ -85,8 +85,7 @@ testing:
     full:
       kind: agent
       instructions:
-        - 在项目知识页打开 Agent Bot
-          架构正文和历史子文，双向检查链接、放大图和实际源码入口。对照主规范检查用户、主聊、判别、活动与执行会话的权责，逐项核对复测命令和指标定义。
+        - 从项目知识页打开两篇文章，核对原有入口、正文互链和图示。按规范及知识索引登记的来源检查分工、连续更正、跨活动协作和会话恢复。产品正文只解释使用体验与架构取舍，复测步骤和实测数据单独维护。
     requirements: []
   - id: desktop-agent-bot-live
     title: Agent Bot 真实主聊与多活动验收
@@ -107,8 +106,9 @@ testing:
     full:
       kind: agent
       instructions:
-        - 按项目知识《System One 会话历史与前缀缓存》第 5 节，在获准的隔离桌面和全新测试主聊中使用仓库根 node
-          scripts/agent-bot-routing-acceptance.mjs --inputs 给出的八条虚构输入。
+        - 在获准的隔离桌面和全新测试主聊中使用仓库根 node scripts/agent-bot-routing-acceptance.mjs
+          --inputs 给出的八条虚构输入。
+        - 连发前三条。等采购、运输和文案都交付后发第四条，跨活动复核结束再发第五条。讨论汇总后发第六条，直接答复后连发最后两条，等全部结果到齐。
         - 用 Node 22.13
           及以上版本运行同一检查器，只读核对测试库和主聊，人工复核每项原话、逐活动结果、讨论首轮会话和实际模型。验证连发、空闲回收和原生恢复，记录未覆盖项并回收测试资源。不得用真实业务会话代替测试主聊。
     requirements:
@@ -137,9 +137,10 @@ testing:
       kind: agent
       instructions:
         - 从服务目录运行 pnpm -w test:runner，核对验收与统计脚本的正反例。macOS 若临时目录的别名使 Vitest
-          匹配不到测试，先将 TMPDIR 解析为物理路径。按项目知识《System One 会话历史与前缀缓存》第 5 节，在仓库根用 node
+          匹配不到测试，先将 TMPDIR 解析为物理路径。在仓库根用 node
           scripts/agent-bot-routing-report.mjs 读取独立测试的判别日志或脱敏样本。
         - 比较同一输入序列的分组结果，分别报告冷启动与热续接、缺失用量、零读取、加权读取率、失败和重试。核对从用户入队到路由完成的耗时分布，不用首段内部文本代替可见反馈。只保留脱敏统计。
+        - 分别核对可比较的请求前缀是否保持、用量已知的回合中有多少读到了缓存，以及缓存读取总量占输入总量的比例。缺失用量单列。
     requirements:
       - node
       - pnpm

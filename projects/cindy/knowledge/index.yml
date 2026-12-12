@@ -4,12 +4,12 @@ entryObject: agent-bot-full-duplex
 entryDocument: { location: scope, path: knowledge/docs/architecture/agent-bot-full-duplex.md }
 objects:
   - id: agent-bot-full-duplex
-    title: Agent Bot 双全工
-    summary: 主聊先受理，System One 联合理解积压指令，宿主逐项核验并分发到独立活动。
+    title: Agent Bot
+    summary: 一个主聊怎样拆分任务、接收更正，让多个活动协作交付。
   - id: agent-bot-system-one-history
     title: System One 会话历史与前缀缓存
     parent: agent-bot-full-duplex
-    summary: 判别会话如何追加、恢复和重建，以及怎样核实缓存读取率和优化收益。
+    summary: 主聊如何接上前文、恢复未完的工作，以及前缀缓存能帮什么忙。
 artifacts:
   - id: agent-bot-duplex-architecture
     title: Agent Bot 的产品与架构
