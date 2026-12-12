@@ -1,6 +1,19 @@
 import type { AgentBotActivityCloseout, AgentBotCloseoutItem } from '../../shared/agentBotActivities.js';
+import { parseAgentBotActivityRouteKey } from '../../shared/botDmThread.js';
 import type { AgentBotMessageKind } from '../../shared/buddyParallelDm.js';
 import type { BuddyActivityKind, BuddyActivityPhase, BuddyActivityView } from '../../shared/buddyActivity.js';
+
+export function isDirectAgentBotHandoff(
+  source: { role: string; routeKey?: string | null } | undefined, targetId: string, targetRoute?: string | null,
+) {
+  const sender = source?.role === 'thread' ? parseAgentBotActivityRouteKey(source.routeKey) : null;
+  if (!sender) return false;
+  return sender.rootSessionId === targetId || sender.rootSessionId === parseAgentBotActivityRouteKey(targetRoute)?.rootSessionId;
+}
+
+export function readAgentBotRelayReply(text: string) {
+  return /\[\s*SILENT\s*\]/iu.test(text) ? '' : text.trim();
+}
 
 export type ActivityLifecycleStatus = 'in_progress' | 'waiting' | 'settled' | 'failed';
 export type ActivityProjectSummaryState = 'running' | 'waiting' | 'completed' | 'failed';
@@ -103,6 +116,8 @@ const INITIAL_ACTIVITY_HEADER = [
 
 const EXECUTION_SESSION_POLICY = [
   'Activity execution protocol:',
+  '- For self-contained questions, calculations and short writing, use the facts already provided. Do not open tools, settings, skills or files to answer them.',
+  '- Cindy coordinates all transfers between activities in this chat. Never send messages to the main chat or another activity via send_to_session. Report the result, relevant inputs, conditions and necessary follow-up in your final answer. Cindy will route the evidence. Do not wait for peers or claim you contacted them.',
   '- Own this activity’s goal across partial results, interrupted execution, and follow-up turns. Check the latest goal and the original execution evidence before continuing within the current authorization.',
   '- Follow the official `hand-off` skill and account buddy handoff rules for delegation, session reuse (never split by turn count), and checkpoint verification.',
   '- With `buddy_activity` (`dispatch`/`continue`), omit `kind`, pass `project_path` only for a registered project, and treat `explicitPointer` (`supplement`/`quote`) with the bound execution snapshot below as pointing to the existing work.',
@@ -161,6 +176,8 @@ export interface AgentBotBackground {
   goal?: string;
   sources: readonly AgentBotBackgroundSource[];
   turns: readonly AgentBotBackgroundTurn[];
+  corrections?: readonly { inputId: string; text: string; createdAt: number }[];
+  constraints?: readonly { inputId: string; text: string; createdAt: number }[];
   quote?: { id: string; text: string; createdAt?: number };
   messages?: readonly {
     id: string; role: 'user' | 'assistant'; rootId?: string; text: string; createdAt: number;
@@ -196,6 +213,19 @@ function renderBackground(background: AgentBotBackground): string {
     if (turn.answerId) ids.push(messageId(turn.answerId, turn.answerCreatedAt));
     return { text: heading + renderTurn(turn), pointer: heading + pointer(ids.join(', ')), createdAt: turn.createdAt };
   });
+  for (const constraint of background.constraints ?? []) {
+    entries.push({
+      text: 'Shared constraint for interpreting the assigned slice only. This does not assign other tasks: ' + JSON.stringify(constraint.text),
+      pointer: pointer(messageId(constraint.inputId, constraint.createdAt)), createdAt: constraint.createdAt,
+    });
+  }
+  for (const correction of background.corrections ?? []) {
+    entries.push({
+      text: 'Replaced wording for this activity only. Use it to resolve what the correction refers to, preserving the original meaning of the field. Never execute the earlier request or use its previous value. '
+        + JSON.stringify({ inputId: correction.inputId, text: correction.text }),
+      pointer: pointer(messageId(correction.inputId, correction.createdAt)), createdAt: correction.createdAt,
+    });
+  }
   for (const message of background.messages ?? []) {
     entries.push({
       text: JSON.stringify({ id: message.id, role: message.role, activityId: message.rootId, text: message.text,
@@ -252,6 +282,7 @@ export function buildAgentBotActivityTurnEnvelope(input: {
   part?: string;
   mergedReplyInstruction?: string;
   activityGoal?: string;
+  perspective?: string;
   relayedEvidence?: readonly { messageId: string | null; sourceActivityId?: string; text: string }[];
   ownerText: string;
 }): string {
@@ -276,6 +307,10 @@ export function buildAgentBotActivityTurnEnvelope(input: {
   if (input.activityGoal) {
     sections.push('You are handling the activity ' + JSON.stringify(input.activityGoal)
       + '. If the original wording addresses several activities, apply it to this activity only. Cindy has already delivered the other copies.');
+  }
+  if (input.perspective) {
+    sections.push('First discussion round. Give your independent judgment from this perspective: ' + JSON.stringify(input.perspective)
+      + '. Do not consult other participants or send your answer elsewhere. Cindy collects the replies and handles the summary. Do not guess which models are running.');
   }
   if (boundProjects.length > 0 || input.explicitPointer !== null) {
     sections.push('Bound execution sessions: ' + snapshotJson);

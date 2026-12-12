@@ -6,6 +6,7 @@ import {
   projectPhaseToSummaryState,
   selectNewDuplexProjectInputIds,
   classifyActivityLanePublish,
+  isDirectAgentBotHandoff, readAgentBotRelayReply,
 } from '../agentBotActivityPolicy.js';
 
 describe('agentBotActivityPolicy', () => {
@@ -203,4 +204,30 @@ it('asks the activity to verify owned non-deliverables before handing runtime re
   expect(prompt).toContain('use continue on the original execution');
   expect(prompt).toContain('unclear ownership, unmerged work');
   expect(prompt).toContain('Do not attempt to stop your own runtime');
+});
+
+it('gives a discussion speaker a distinct first round without assigning the summary or peer delivery', () => {
+  const input = { isInitialTurn: true, explicitPointer: null, projects: [], ownerText: '从两个视角判断并汇总' };
+  const initial = buildAgentBotActivityTurnEnvelope({ ...input, perspective: '时效' });
+  expect(initial).toContain('independent judgment from this perspective: "时效"');
+  expect(initial).toContain('Cindy collects the replies');
+  expect(initial.endsWith(input.ownerText)).toBe(true);
+  expect(buildAgentBotActivityTurnEnvelope(input)).not.toContain('First discussion round');
+});
+
+it('keeps same-chat feedback on host receipts without blocking execution sessions or unrelated conversations', () => {
+  const source = { role: 'thread', routeKey: 'agent-bot-activity:chat:buy' };
+  expect(isDirectAgentBotHandoff(source, 'chat')).toBe(true);
+  expect(isDirectAgentBotHandoff(source, 'lane', 'agent-bot-activity:chat:ship')).toBe(true);
+  expect(isDirectAgentBotHandoff(source, 'lane', 'agent-bot-activity:chat:buy')).toBe(true);
+  expect(isDirectAgentBotHandoff(source, 'lane', 'agent-bot-activity:other:ship')).toBe(false);
+  expect(isDirectAgentBotHandoff(source, 'execution')).toBe(false);
+  expect(isDirectAgentBotHandoff({ role: 'thread', routeKey: 'dm-thread:chat:buy' }, 'chat')).toBe(false);
+  expect(isDirectAgentBotHandoff(undefined, 'chat')).toBe(false);
+});
+
+it('suppresses the entire relay if the model prefixes its silence signal with progress text', () => {
+  expect(readAgentBotRelayReply('我会核对原活动记录。[SILENT]')).toBe('');
+  expect(readAgentBotRelayReply(' [silent] ')).toBe('');
+  expect(readAgentBotRelayReply(' 价格复核完成 ')).toBe('价格复核完成');
 });

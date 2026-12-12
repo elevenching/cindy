@@ -95,6 +95,7 @@ export function createAgentBotRoutingRuntimePool() {
         throw error;
       }
       return {
+        routingRuntime: warm ? resume ? 'pooled' : 'prepared' : runtime.resumed ? 'resumed' : 'fresh',
         get id() { return runtime.id; },
         get resumed() { return Boolean(warm && resume) || runtime.resumed; },
         call: (method, params) => runtime.call(method, params),
@@ -126,4 +127,32 @@ export function createAgentBotRoutingRuntimePool() {
       for (const [key, entry] of entries) void close(key, entry);
     },
   };
+}
+
+export class AgentBotRoutingOpenTimeout extends Error {}
+
+export async function openAgentBotRoutingRuntime(open: Open, host: HostToolRun, timeoutMs?: number) {
+  host.signal.throwIfAborted();
+  const controller = new AbortController();
+  const signal = AbortSignal.any([host.signal, controller.signal]);
+  const timer = timeoutMs ? setTimeout(() => {
+    controller.abort(new AgentBotRoutingOpenTimeout('The Agent Bot discriminator did not open in time.'));
+  }, timeoutMs) : undefined;
+  timer?.unref();
+  const cancelled = Promise.withResolvers<never>();
+  const abort = () => cancelled.reject(signal.reason);
+  signal.addEventListener('abort', abort, { once: true });
+  const opening = Promise.resolve().then(() => {
+    signal.throwIfAborted();
+    return open({ ...host, signal });
+  });
+  try {
+    return await Promise.race([opening, cancelled.promise]);
+  } catch (error) {
+    if (signal.aborted) void opening.then(runtime => runtime.close()).catch(() => {});
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener('abort', abort);
+  }
 }

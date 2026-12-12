@@ -5,7 +5,7 @@ entryDocument: { location: scope, path: knowledge/docs/architecture/agent-bot-fu
 objects:
   - id: agent-bot-full-duplex
     title: Agent Bot 双全工
-    summary: 一个持续收发的主聊，由 System One 判别去向，宿主调度活动与执行。
+    summary: 主聊先受理，System One 联合理解积压指令，宿主逐项核验并分发到独立活动。
   - id: agent-bot-system-one-history
     title: System One 会话历史与前缀缓存
     parent: agent-bot-full-duplex
@@ -22,7 +22,7 @@ artifacts:
     kind: document
     path: knowledge/docs/architecture/agent-bot-system-one-history.md
     objects: [agent-bot-system-one-history]
-    sources: [agent-bot-duplex-spec, duplex-discriminator, duplex-host, duplex-router, duplex-routing-runtime, duplex-model-runtime, duplex-reuse-policy]
+    sources: [agent-bot-duplex-spec, duplex-discriminator, duplex-host, duplex-router, duplex-routing-runtime, duplex-model-runtime, duplex-cache-diagnostics, duplex-reuse-policy]
 sources:
   - id: agent-bot-duplex-spec
     title: Agent Bot 双全工产品契约
@@ -98,6 +98,11 @@ sources:
     kind: code
     scope: { kind: service, id: desktop }
     path: src/main/maker-ipc/agentBotNativeTurn.ts
+  - id: duplex-cache-diagnostics
+    title: 前缀连续性与上游用量诊断
+    kind: code
+    scope: { kind: service, id: desktop }
+    path: src/main/maker-host/agent-bot-cache-diagnostics.ts
   - id: duplex-model-runtime
     title: 原生会话与模型用量投影
     kind: code

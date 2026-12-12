@@ -8,7 +8,7 @@ const fingerprintKey = randomBytes(32);
 type Transport = 'websocket' | 'http';
 type RequestSnapshot = { upstream: string; settings: string; input: string[] };
 type Baseline = {
-  request: RequestSnapshot;
+  request?: RequestSnapshot;
   responseId: string | undefined;
   output: string[] | undefined;
   completedAt: number;
@@ -25,6 +25,8 @@ type Attempt = {
   transport: Transport;
   request: 'full' | 'continuation' | 'unavailable';
   fingerprint?: string;
+  unavailableReason?: 'invalid-body' | 'missing-baseline' | 'upstream-mismatch' | 'previous-response-mismatch'
+    | 'missing-prior-input' | 'missing-prior-output' | 'invalid-input' | 'too-many-items';
   sincePriorCompletionMs?: number;
   priorCachedTokens?: number;
   usage?: UpstreamUsage;
@@ -101,21 +103,29 @@ export function observeAgentBotCacheRequest(threadId: string, transport: Transpo
   const previousResponseId = responseFingerprint(body?.previous_response_id);
   const continuation = body?.previous_response_id != null;
   let input = fingerprintItems(body?.input);
-  if (input && continuation) {
-    input = prior?.request.upstream === upstream && prior.responseId === previousResponseId && previousResponseId && prior.output
-      ? [...prior.request.input, ...prior.output, ...input]
-      : undefined;
+  let unavailableReason: Attempt['unavailableReason'];
+  if (!body) unavailableReason = 'invalid-body';
+  else if (!input) unavailableReason = Array.isArray(body.input) ? 'too-many-items' : 'invalid-input';
+  else if (continuation) {
+    if (!prior) unavailableReason = 'missing-baseline';
+    else if (!previousResponseId || prior.responseId !== previousResponseId) unavailableReason = 'previous-response-mismatch';
+    else if (!prior.request) unavailableReason = 'missing-prior-input';
+    else if (prior.request.upstream !== upstream) unavailableReason = 'upstream-mismatch';
+    else if (!prior.output) unavailableReason = 'missing-prior-output';
+    else input = [...prior.request.input, ...prior.output, ...input];
   }
+  if (input && input.length > MAX_INPUT_ITEMS) unavailableReason = 'too-many-items';
   const settings = body && fingerprint([
     body.model, body.instructions, body.tools, body.tool_choice, body.parallel_tool_calls,
     body.reasoning, body.text, body.include, body.service_tier, body.truncation,
-    body.prompt_cache_key, body.prompt_cache_retention,
+    body.prompt_cache_key, body.prompt_cache_retention, body.prompt_cache_options,
   ]);
-  const snapshot = settings && input && input.length <= MAX_INPUT_ITEMS ? { upstream, settings, input } : undefined;
+  const snapshot = settings && input && !unavailableReason ? { upstream, settings, input } : undefined;
   const attempt: Attempt = {
     transport,
     request: body ? (continuation ? 'continuation' : 'full') : 'unavailable',
     comparison: compare(snapshot, prior?.request),
+    ...(unavailableReason && { unavailableReason }),
     ...(snapshot && { fingerprint: fingerprint(snapshot).slice(0, 24) }),
     ...(prior && {
       sincePriorCompletionMs: Math.round(performance.now() - prior.completedAt),
@@ -143,7 +153,6 @@ export function observeAgentBotCacheRequest(threadId: string, transport: Transpo
         ?? object(usage?.prompt_tokens_details)?.cached_tokens ?? usage?.cache_read_input_tokens ?? usage?.prompt_cache_hit_tokens),
     };
     baselines.delete(threadId);
-    if (!snapshot) return;
     baselines.set(threadId, {
       request: snapshot, responseId: id, output: fingerprintItems(response.output),
       completedAt: performance.now(), cachedTokens: attempt.usage.cachedTokens,

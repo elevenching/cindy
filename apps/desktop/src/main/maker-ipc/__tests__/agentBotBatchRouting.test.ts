@@ -1,0 +1,507 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterEach, expect, it, vi } from 'vitest';
+import { createAgentBotDuplex, type AgentBotDuplexPorts, type AgentBotRoutingInput } from '../agentBotDuplex.js';
+import { routeAgentBotBatch, routeAgentBotInput, type AgentBotRoutingOptions } from '../agentBotRoutingHistory.js';
+import { beginAgentBotCacheDiagnostic, clearAgentBotCacheDiagnostics, observeAgentBotCacheRequest } from '../../maker-host/agent-bot-cache-diagnostics.js';
+
+const directories: string[] = [];
+const activities = ['采购', '运输'].map(id => ({ id, kind: 'question' as const, goal: id, pendingInputs: [] }));
+const empty = { targets: [], moveInputIds: [] };
+
+afterEach(async () => {
+  clearAgentBotCacheDiagnostics();
+  await Promise.all(directories.splice(0).map(directory => rm(directory, { recursive: true, force: true })));
+});
+
+async function classifier(...outputs: unknown[]) {
+  const directory = await mkdtemp(path.join(tmpdir(), 'cindy-batch-'));
+  directories.push(directory);
+  const calls: string[] = [];
+  const samples: unknown[] = [];
+  const options = (clientId: string, text: string, extra: Partial<AgentBotRoutingOptions> = {}): AgentBotRoutingOptions => ({
+    directory, scope: ['chat'], activities, input: { clientId, text }, signal: new AbortController().signal,
+    assertCurrent: async () => {}, compactionObservable: true,
+    messages: [], turns: [], sample: value => samples.push(value),
+    open: async ({ resume }, host) => ({
+      id: 'fixture', resumed: Boolean(resume), close: async () => {},
+      async call(_method, params) {
+        calls.push((params.parts as { text: string }[])[0]!.text);
+        host.emit({ type: 'text', data: JSON.stringify(outputs.shift() ?? empty) });
+        host.emit({ type: 'usage', data: { input: 25_076, cached: 23_552 } });
+        host.emit({ type: 'turn_end', data: { status: 'completed' } });
+      },
+    }),
+    ...extra,
+  });
+  return { options, calls, samples };
+}
+
+function queue() {
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const duplex = createAgentBotDuplex();
+  const trace: string[] = [];
+  const batches: string[][] = [];
+  const ports: AgentBotDuplexPorts = {
+    sessionId: 'batch', receive: async input => { trace.push('receive ' + input.clientId); return 'accepted'; },
+    restoreActivities: async () => activities,
+    waitUntilReady: async () => {},
+    decide: async input => {
+      trace.push('single ' + input.clientId);
+      if (input.clientId === 'busy') {
+        entered.resolve();
+        await release.promise;
+      }
+      return empty;
+    },
+    decideBatch: async requests => {
+      batches.push(requests.map(([input]) => input.clientId));
+      return requests.map(() => empty);
+    },
+    notice: async (input, notice) => { trace.push('reply ' + input.clientId + ' ' + notice.reply); },
+    skip: async input => { trace.push('skip ' + input.clientId); },
+    bind: async (input, _id, targets) => {
+      for (const item of targets ?? []) trace.push('bind ' + input.clientId + ' ' + item.rootId);
+      return targets;
+    },
+    run: async batch => { trace.push('run ' + batch.rootId); return 'ok'; },
+    publish: async () => ({ published: true, delivered: true, delegated: false }),
+    settle: async input => { trace.push('settle ' + input.clientId); },
+    warn: vi.fn(),
+  };
+  const submit = (clientId: string, extra: Partial<AgentBotRoutingInput> = {}) =>
+    duplex.submit({ clientId, text: clientId, ...extra }, ports);
+  const start = async () => {
+    await submit('busy');
+    await entered.promise;
+  };
+  const receipt = (id: string) => submit(id, { receipt: { rootId: '采购', messageId: 'pub-' + id, depth: 1 } });
+  return { start, release, submit, receipt, trace, batches, ports, duplex };
+}
+
+it('admits during a blocked turn then jointly classifies four receipts and two corrections before delivering either goal', async () => {
+  const h = queue();
+  const f = await classifier({ decisions: [
+    ...['r1', 'r2', 'r3', 'r4'].map(eventId => ({ eventId, targets: [] })),
+    { eventId: 'u1', targets: [{ activityId: '采购' }, { activityId: '运输', supersededBy: 'u2' }] },
+    { eventId: 'u2', targets: [{ activityId: '运输' }], reply: '运输按周四安排' },
+  ] });
+  h.ports.decideBatch = async requests => routeAgentBotBatch(requests.map(([input, , , , context]) =>
+    f.options(input.clientId, input.text, { receipt: input.receipt, appendableActivityIds: context?.appendableActivityIds })));
+  await h.start();
+  for (const id of ['r1', 'r2', 'r3', 'r4']) await h.receipt(id);
+  await h.submit('u1', { text: '采购和运输都周五交' });
+  await h.submit('u2', { text: '运输改成周四' });
+  expect(h.trace.at(-1)).toBe('receive u2');
+  expect(f.calls).toHaveLength(0);
+  h.release.resolve();
+  await vi.waitFor(() => expect(h.trace).toContain('settle u2'));
+  expect(h.trace.filter(item => item.startsWith('bind'))).toEqual(['bind u1 采购', 'bind u2 运输']);
+  expect(h.trace.indexOf('reply u2 运输按周四安排')).toBeGreaterThan(h.trace.indexOf('bind u2 运输'));
+  expect(h.trace.filter(item => item.startsWith('skip r'))).toHaveLength(4);
+  expect(f.calls).toHaveLength(1);
+  expect(f.samples).toMatchObject([{ batchSize: 6, generation: 0, attempt: 1 }]);
+  expect(JSON.parse(f.calls[0]!).events.map((event: { source: string }) => event.source))
+    .toEqual([...Array(4).fill('activity_receipt'), 'user', 'user']);
+  const replay = await routeAgentBotInput(f.options('u1', '采购和运输都周五交'));
+  expect(replay).toMatchObject({ targets: [{ activityId: '采购' }] });
+  expect(f.calls).toHaveLength(1);
+});
+
+it('prioritizes user work across excess receipts and eventually accounts for every receipt once', async () => {
+  const h = queue();
+  await h.start();
+  for (let n = 0; n < 12; n++) await h.receipt('r' + n);
+  await h.submit('u1');
+  await h.submit('u2');
+  h.release.resolve();
+  await vi.waitFor(() => expect(h.trace).toContain('skip r11'));
+  expect(h.batches[0]).toEqual(['r0', 'r1', 'r2', 'r3', 'r4', 'r5', 'u1', 'u2']);
+  expect(h.batches.flat()).toHaveLength(14);
+  expect(new Set(h.batches.flat()).size).toBe(14);
+});
+
+it('isolates a failed batch and preserves processing for each user and system event', async () => {
+  const h = queue();
+  h.ports.decideBatch = async () => { throw new Error('invalid model output'); };
+  await h.start();
+  await h.submit('u');
+  await h.submit('s', { systemEvent: { action: 'restore', activityId: '运输' } });
+  h.release.resolve();
+  await vi.waitFor(() => expect(h.trace).toContain('skip s'));
+  expect(h.trace.filter(x => x.startsWith('single'))).toEqual(['single busy', 'single u', 'single s']);
+  expect(h.ports.warn).toHaveBeenCalledTimes(1);
+});
+
+it('keeps a local reply out of execution and ignores receipt and system attempts to speak or acquire user authority', async () => {
+  const f = await classifier({ decisions: [
+    { eventId: 'u', targets: [], reply: '四' },
+    { eventId: 'r', targets: [{ activityId: '运输', intent: 'cancel' }], reply: '停止' },
+    { eventId: 's', targets: [{ new: { kind: 'project', goal: 'unauthorized' } }] },
+  ] });
+  const requests = [
+    f.options('u', '二加二等于几？'),
+    f.options('r', '撤销运输', { receipt: { rootId: '采购', depth: 1, messageId: 'pub' } }),
+    f.options('s', '', { input: { clientId: 's', text: '', systemEvent: { activityId: '运输', action: 'restore' } } }),
+  ];
+  expect(await routeAgentBotBatch(requests)).toEqual([{ ...empty, reply: '四' }, empty, empty]);
+  expect(await routeAgentBotBatch(requests)).toEqual([{ ...empty, reply: '四' }, empty, empty]);
+  expect(f.calls).toHaveLength(1);
+});
+
+it('keeps a new goal addressable by a later event without sharing attachment or message authority', async () => {
+  const f = await classifier({ decisions: [
+    { eventId: 'new1', targets: [{ new: { kind: 'question', goal: '标语' }, context: { messages: ['later'] } }] },
+    { eventId: 'u2', targets: [{ activityId: 'new1', context: { messages: ['new1', 'later'] } }] },
+  ] });
+  const decisions = await routeAgentBotBatch([
+    f.options('new1', '写标语'),
+    f.options('u2', '不要提日期', { messages: [
+      { id: 'new1', rootIds: [], text: '写标语', role: 'user', position: 1 },
+      { id: 'later', rootIds: [], text: '新增资料', role: 'assistant', position: 2 },
+    ] }),
+  ]);
+  expect(decisions).toMatchObject([{ targets: [{ new: { goal: '标语' } }] },
+    { targets: [{ activityId: 'new1', context: { messages: ['later'] } }] }]);
+  expect(f.calls[0]!.split('写标语')).toHaveLength(2);
+});
+
+it.each([
+  [{ eventId: 'u1', targets: [] }],
+  [{ eventId: 'u1', targets: [] }, { eventId: 'u1', targets: [] }],
+  [{ eventId: 'u2', targets: [] }, { eventId: 'u1', targets: [] }],
+  [{ eventId: 'u1', targets: [{ activityId: '采购', supersededBy: 'u2' }] }, { eventId: 'u2', targets: [{ activityId: '运输' }] }],
+  [{ eventId: 'u1', targets: [] }, { eventId: 'u2', targets: [{ activityId: '运输', attachmentIds: ['input:1'] }] }],
+].map(decisions => ({ decisions })))('rejects malformed or cross-event output and retries once on a clean window %#', async bad => {
+  const good = { decisions: [{ eventId: 'u1', targets: [] }, { eventId: 'u2', targets: [], reply: '你好' }] };
+  const f = await classifier(bad, good);
+  const result = await routeAgentBotBatch([f.options('u1', '收到', {
+    attachments: [{ id: 'input:1', name: 'one', available: true, type: 'image' }],
+  }), f.options('u2', '你好')]);
+  expect(result).toEqual([empty, { ...empty, reply: '你好' }]);
+  expect(f.samples).toMatchObject([{ generation: 0, resumed: false }, { generation: 1, resumed: false }]);
+});
+
+it.each([undefined, '采购核价，运输改期'])('never mixes full wording with a narrower assignment to an existing goal %#', async part => {
+  const bad = { targets: [{ activityId: '采购', part: '采购核价' }, { activityId: '运输', part }] };
+  const f = await classifier(bad, bad);
+  await expect(routeAgentBotInput(f.options('u', '采购核价，运输改期'))).rejects.toThrow(/verbatim/);
+});
+
+it('resets evidence indexes after compaction, patches only changed fields and avoids immediate rotation after a large anchor', async () => {
+  const f = await classifier();
+  const prewarm = vi.fn();
+  const messages = Array.from({ length: 40 }, (_, i) => ({
+    id: 'm' + i, text: '甲'.repeat(720), position: i + 1, role: 'assistant' as const, rootIds: ['采购'],
+  }));
+  const turns = [{ rootId: '采购', inputId: 'a', ownerText: '旧任务' }];
+  const previous = { ...activities[0]!, updatedAt: 1, conclusion: '旧结论' };
+  const watermarks = new Map([['采购', 1], ['运输', 6]]);
+  const base = { messages, turns, prewarm, watermarks, activities: [previous, activities[1]!] };
+  await routeAgentBotInput(f.options('first', '旧任务', base));
+  await routeAgentBotInput(f.options('second', '新任务', { ...base, watermarks: new Map([['采购', 2]]),
+    activities: [{ ...previous, updatedAt: 2 }, activities[1]!] }));
+  await routeAgentBotInput(f.options('third', '更正', { ...base, activities }));
+  await routeAgentBotInput(f.options('fourth', '复核', { ...base, takeCompaction: () => true }));
+  await routeAgentBotInput(f.options('fifth', '继续', base));
+  const payloads = f.calls.map(item => JSON.parse(item));
+  expect(f.samples.slice(0, 3)).toMatchObject([{ resumed: false }, { resumed: true }, { resumed: true }]);
+  expect(payloads[1]).not.toHaveProperty('activityEvents');
+  expect(payloads[1].watermarkChanges).toEqual({ 采购: 2, 运输: null });
+  expect(payloads[2].activityEvents).toMatchObject([{ id: '采购', note: null }]);
+  expect(payloads[3]).toMatchObject({ reanchoredAfterCompaction: true, watermarks: { 采购: 1, 运输: 6 } });
+  expect(payloads[3].messageUpdates).toHaveLength(40);
+  expect(payloads[3].turnUpdates).toHaveLength(1);
+  expect(payloads[4].messageUpdates).toEqual([]);
+});
+
+it('sends repeated receipt text only once while keeping the evidence ID', async () => {
+  const f = await classifier();
+  await routeAgentBotInput(f.options('r', '来自采购的一份完整结论', {
+    receipt: { messageId: 'm', rootId: '采购', depth: 1 },
+    messages: [{ id: 'm', text: '来自采购', role: 'assistant', rootIds: ['采购'], position: 1 }],
+  }));
+  expect(f.calls[0]!.split('来自采购')).toHaveLength(2);
+  expect(JSON.parse(f.calls[0]!).messageUpdates).toEqual([{ id: 'm', rootIds: ['采购'], role: 'assistant', position: 1, textFrom: 'm' }]);
+});
+
+it('distinguishes a broken continuation chain from a provider miss and retains the prior usage without logging content', () => {
+  const measure = (id: string, previous: string | undefined, cached: number) => {
+    const trace = beginAgentBotCacheDiagnostic('t');
+    const attempt = observeAgentBotCacheRequest('t', 'websocket', 'private-upstream',
+      Buffer.from(JSON.stringify({ input: ['private-message'], previous_response_id: previous })));
+    attempt?.receive({ type: 'response.completed', response: { id, output: [], usage: {
+      input_tokens: 10_000, input_tokens_details: { cached_tokens: cached },
+    } } });
+    trace.close();
+    return trace.sample();
+  };
+  measure('a', undefined, 8192);
+  expect(measure('b', 'unobserved-id', 0)).toMatchObject({ prefix: 'unavailable', unavailableReason: 'previous-response-mismatch',
+    cachedTokens: 0, priorCachedTokens: 8192 });
+  const next = measure('c', 'b', 9000);
+  expect(next).toMatchObject({ unavailableReason: 'missing-prior-input', cachedTokens: 9000, priorCachedTokens: 0 });
+  expect(JSON.stringify(next)).not.toContain('private-');
+  expect(measure('d', undefined, 9700)).toMatchObject({ prefix: 'no-baseline', priorCachedTokens: 9000 });
+});
+
+it('binds both parts before the new activity publishes one response to its two inputs', async () => {
+  const h = queue();
+  const published: string[][] = [];
+  h.ports.decideBatch = async () => [
+    { ...empty, targets: [{ new: { kind: 'question', goal: '标语' }, part: '写标语' }] },
+    { ...empty, targets: [{ activityId: 'draft', part: '不要日期' }] },
+  ];
+  const delivered: string[][] = [];
+  h.ports.run = async batch => {
+    h.trace.push('run ' + batch.rootId);
+    delivered.push(batch.inputs.map(item => item.part ?? item.text));
+    return 'ok';
+  };
+  h.ports.publish = async (_root, inputs) => {
+    published.push(inputs.map(item => item.clientId));
+    return { published: true, delivered: true, delegated: false };
+  };
+  await h.start();
+  await h.submit('draft', { text: '写标语' });
+  await h.submit('amend', { text: '不要日期' });
+  h.release.resolve();
+  await vi.waitFor(() => expect(h.trace).toContain('settle amend'));
+  expect(delivered).toEqual([['写标语', '不要日期']]);
+  expect(published).toEqual([['draft', 'amend']]);
+  expect(h.trace.indexOf('bind amend draft')).toBeLessThan(h.trace.indexOf('run draft'));
+});
+
+it('treats short event numbers as batch-local and never as an activity ID', async () => {
+  const f = await classifier({ decisions: [
+    { eventId: 1, targets: [{ activityId: '运输', supersededBy: 2 }] },
+    { eventId: 2, targets: [{ activityId: '运输' }] },
+  ] });
+  const requests = [f.options('first', '运输周五交'), f.options('second', '运输改成周四')];
+  const [before, after] = await routeAgentBotBatch(requests);
+  expect(before).toEqual(empty);
+  expect(after).toMatchObject({ targets: [{ activityId: '运输' }] });
+  expect(JSON.parse(f.calls[0]!).events).toMatchObject([{ eventId: 1 }, { eventId: 2 }]);
+  expect(await routeAgentBotBatch(requests)).toEqual([before, after]);
+  expect(f.calls).toHaveLength(1);
+});
+
+it.each([undefined, 'compete_and_review'])('preserves independent viewpoints when the model returns mode %s', async collaborationMode => {
+  const text = '用两个独立会话分别判断并汇总';
+  const f = await classifier({ collaborationMode,
+    targets: ['成本', '时效'].map(goal => ({ new: { kind: 'question', goal }, speakerLabel: goal, part: text })) });
+  const result = await routeAgentBotInput(f.options('u', text));
+  expect(result).toMatchObject({ targets: [
+    { collaborationMode: 'round_robin', speakerLabel: '成本' },
+    { collaborationMode: 'round_robin', speakerLabel: '时效' },
+  ] });
+});
+
+it('addresses the second newly split result and replays its durable ID after a restart', async () => {
+  const h = queue();
+  const f = await classifier({ decisions: [
+    { eventId: 1, targets: [
+      { new: { kind: 'question', goal: '货物' }, part: '货物报价' },
+      { new: { kind: 'question', goal: '快递' }, part: '快递报价' },
+    ] },
+    { eventId: 2, targets: [{ activityId: '@1.2' }] },
+  ] });
+  h.ports.decideBatch = async requests => routeAgentBotBatch(requests.map(([input]) =>
+    f.options(input.clientId, input.text)));
+  await h.start();
+  await h.submit('first', { text: '货物报价，快递报价' });
+  await h.submit('revision', { text: '快递优先时效' });
+  h.release.resolve();
+  await vi.waitFor(() => expect(h.trace).toContain('settle revision'));
+  const second = h.trace.find(item => item.startsWith('bind first activity-'))!.split(' ')[2]!;
+  expect(h.trace).toContain('bind revision ' + second);
+  expect(h.trace.filter(item => item.startsWith('run '))).toHaveLength(2);
+  expect(await routeAgentBotInput(f.options('revision', '快递优先时效', {
+    activities: [{ id: second, kind: 'question', goal: '快递', pendingInputs: [] }],
+  }))).toMatchObject({ targets: [{ activityId: second }] });
+  expect(f.calls).toHaveLength(1);
+});
+
+it('rejects a forward reference before the first binding even alongside a valid existing goal', async () => {
+  const bad = { decisions: [
+    { eventId: 1, targets: [{ activityId: '采购' }, { activityId: '@2.1' }] },
+    { eventId: 2, targets: [{ new: { kind: 'question', goal: '快递' } }] },
+  ] };
+  const f = await classifier(bad, bad);
+  await expect(routeAgentBotBatch([f.options('one', '都改成周五'), f.options('two', '快递报价')])).rejects.toThrow(/batch activity/);
+  expect(f.calls).toHaveLength(2);
+});
+
+it('checks for new user work between individual fallback turns when a background batch fails', async () => {
+  const h = queue();
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  h.ports.decideBatch = async () => { throw new Error('failed background batch'); };
+  const single = h.ports.decide;
+  h.ports.decide = async (...request) => {
+    const route = await single(...request);
+    if (request[0].clientId === 'r1') {
+      entered.resolve();
+      await release.promise;
+    }
+    return route;
+  };
+  await h.start();
+  await h.receipt('r1');
+  await h.receipt('r2');
+  await h.receipt('r3');
+  h.release.resolve();
+  await entered.promise;
+  await h.submit('new');
+  release.resolve();
+  await vi.waitFor(() => expect(h.trace).toContain('skip r3'));
+  expect(h.trace.filter(item => item.startsWith('single'))).toEqual([
+    'single busy', 'single r1', 'single new', 'single r2', 'single r3',
+  ]);
+  expect(h.ports.warn).toHaveBeenCalledTimes(1);
+});
+
+it('resolves an absolute target position before excluding the superseded part of a mixed fan-out', async () => {
+  const f = await classifier({ decisions: [
+    { eventId: 1, targets: [
+      { activityId: '采购', part: '采购和运输周五交' },
+      { activityId: '运输', part: '采购和运输周五交', supersededBy: 2 },
+      { new: { kind: 'question', goal: '标语' }, part: '写一句标语' },
+    ] },
+    { eventId: 2, targets: [{ activityId: '运输', part: '运输周四' }, { activityId: '@1.3', part: '标语不提日期' }] },
+  ] });
+  const requests = [f.options('mixed', '采购和运输周五交，写一句标语'), f.options('change', '运输周四，标语不提日期')];
+  const decisions = await routeAgentBotBatch(requests);
+  expect(decisions).toMatchObject([
+    { targets: [{ activityId: '采购' }, { new: { goal: '标语' } }] },
+    { targets: [{ activityId: '运输' }, { activityId: 'mixed' }] },
+  ]);
+  expect(await routeAgentBotBatch(requests)).toEqual(decisions);
+  expect(f.calls).toHaveLength(1);
+});
+
+it('shares the original discussion question when all independent perspectives omit identical text', async () => {
+  const text = '两个独立会话分别评估这笔差额，最后汇总。';
+  const f = await classifier({ collaborationMode: 'round_robin',
+    targets: ['成本', '时效'].map(goal => ({ new: { kind: 'question', goal }, speakerLabel: goal })) });
+  const result = await routeAgentBotInput(f.options('u', text));
+  expect(result).toMatchObject({ targets: [
+    { part: text, speakerLabel: '成本', collaborationMode: 'round_robin' },
+    { part: text, speakerLabel: '时效', collaborationMode: 'round_robin' },
+  ] });
+  expect(f.calls).toHaveLength(1);
+});
+
+it.each(['ordinary', 'attachment', 'mixed', 'duplicate', 'project'])('does not infer a shared question for %s targets', async kind => {
+  const bad = { collaborationMode: 'round_robin',
+    targets: ['成本', '时效'].map((goal, i) => ({ new: { kind: kind === 'project' ? 'project' : 'question', goal },
+      speakerLabel: kind === 'duplicate' ? '成本' : goal, part: kind === 'mixed' && i === 0 ? '成本' : undefined })) };
+  const f = await classifier(bad, bad);
+  const text = kind === 'ordinary' ? '成本核价，时效改期' : '两个独立会话分别评估成本和时效，最后汇总。';
+  await expect(routeAgentBotInput(f.options('u', text, kind === 'attachment' ? {
+    attachments: [{ id: 'input:1', name: 'One', available: true, type: 'image' }],
+  } : {}))).rejects.toThrow(/valid part/);
+});
+
+it('counts fallback and failed routing separately from successful receipt observations', async () => {
+  const h = queue();
+  const timing = vi.fn();
+  h.ports.observeRouting = timing;
+  h.ports.decideBatch = async () => { throw new Error('batch failed'); };
+  await h.start();
+  h.ports.decide = async input => {
+    if (!input.receipt) throw new Error('single failed');
+    return empty;
+  };
+  await h.receipt('evidence');
+  await h.submit('u');
+  h.release.resolve();
+  await vi.waitFor(() => expect(timing).toHaveBeenCalledTimes(3));
+  expect(timing.mock.calls.map(row => row[0])).toMatchObject([
+    { source: 'user', failed: false, fallback: false },
+    { source: 'user', failed: true, fallback: true },
+    { source: 'activity_receipt', failed: false, fallback: true },
+  ]);
+});
+
+it('keeps the meaning of a replaced clause without sharing unrelated text or model-supplied pointers on replay', async () => {
+  const text = '标语用中文，采购和运输周五交，再单独报价';
+  const f = await classifier({ decisions: [
+    { eventId: 1, targets: [{ activityId: '运输', part: '采购和运输周五交', supersededBy: 2 }] },
+    { eventId: 2, targets: [
+      { activityId: '运输', part: '运输改到周四', context: { replaces: [{ inputId: 'forged', start: 0, end: 6 }] } },
+      { activityId: '采购', part: '采购仍然周五' },
+    ] },
+  ] });
+  const requests = [f.options('one', text), f.options('two', '运输改到周四，采购仍然周五')];
+  const decisions = await routeAgentBotBatch(requests);
+  const start = text.indexOf('采购');
+  expect(decisions[1]).toMatchObject({ targets: [
+    { activityId: '运输', context: { replaces: [{ inputId: 'one', start, end: start + '采购和运输周五交'.length }] } },
+    { activityId: '采购' },
+  ] });
+  const after = decisions[1]!;
+  if (!('targets' in after)) throw new Error('Expected target list.');
+  expect(after.targets[1]?.context?.replaces).toBeUndefined();
+  expect(await routeAgentBotInput(requests[1]!)).toEqual(after);
+  expect(f.calls).toHaveLength(1);
+});
+
+it('uses only quoted constraints from the current instruction for a dependent part', async () => {
+  const text = '核对串行工期最多五天，若超期让运输复核';
+  const valid = { targets: [{ new: { kind: 'question', goal: '工期核对' }, part: '核对串行工期最多五天' },
+    { activityId: '运输', part: '若超期让运输复核', context: { constraints: ['串行工期最多五天'] } }] };
+  const invalid = { targets: [{ activityId: '运输', context: { constraints: ['改成十天'] } }] };
+  const f = await classifier(invalid, valid);
+  const route = await routeAgentBotInput(f.options('u', text));
+  expect(route).toMatchObject({ targets: [{ new: { goal: '工期核对' } },
+    { activityId: '运输', context: { constraints: [{ inputId: 'u', start: 2, end: text.indexOf('，') }] } }] });
+  expect(f.calls).toHaveLength(2);
+});
+
+it('rotates a stalled runtime before sending and closes its late opening without a second model call', async () => {
+  const f = await classifier({ ...empty, reply: '收到' });
+  const request = f.options('one', '你好', { openTimeoutMs: 30 });
+  const previous = request.open;
+  const late = Promise.withResolvers<Awaited<ReturnType<typeof previous>>>();
+  const keys: string[] = [];
+  let firstSignal: AbortSignal | undefined;
+  request.open = async (durable, host) => {
+    keys.push(durable.key);
+    if (keys.length > 1) return previous(durable, host);
+    firstSignal = host.signal;
+    return late.promise;
+  };
+  expect(await routeAgentBotInput(request)).toMatchObject({ reply: '收到' });
+  expect(f.samples).toMatchObject([{ failure: 'open-timeout', attempt: 1 }, { attempt: 2, generation: 1 }]);
+  expect(new Set(keys).size).toBe(2);
+  expect(firstSignal?.aborted).toBe(true);
+  const call = vi.fn();
+  const close = vi.fn(async () => {});
+  late.resolve({ id: 'late', resumed: false, call, close });
+  await vi.waitFor(() => expect(close).toHaveBeenCalledOnce());
+  expect(call).not.toHaveBeenCalled();
+  expect(f.calls).toHaveLength(1);
+});
+
+it('never retries an open after owner cancellation or an already sent model request', async () => {
+  const f = await classifier();
+  const controller = new AbortController();
+  const cancelled = vi.fn(async () => {
+    controller.abort(new Error('cancelled'));
+    return new Promise<never>(() => {});
+  });
+  await expect(routeAgentBotInput(f.options('a', '你好', {
+    open: cancelled, openTimeoutMs: 25, signal: controller.signal,
+  }))).rejects.toThrow('cancelled');
+  expect(cancelled).toHaveBeenCalledOnce();
+  const fail = vi.fn(async () => { throw new Error('delivery unconfirmed'); });
+  await expect(routeAgentBotInput(f.options('b', '再次问好', {
+    openTimeoutMs: 25,
+    open: async () => ({ id: 'new', resumed: false, close: async () => {}, call: fail }),
+  }))).rejects.toThrow('did not finish');
+  expect(fail).toHaveBeenCalledOnce();
+  expect(f.samples).toMatchObject([{ failure: 'aborted' }, { failure: 'turn' }]);
+});

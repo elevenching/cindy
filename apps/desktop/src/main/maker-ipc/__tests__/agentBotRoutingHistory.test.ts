@@ -80,7 +80,7 @@ it('retries an omitted group mode, preserves the decision on replay, and never s
     expect(await routeAgentBotInput(options)).toEqual(parsed);
     expect(sends).toHaveLength(2);
     expect(rules[1]).toBe(rules[0]);
-    expect(JSON.parse(sends[1]!).responseContract).toContain('host waits for a discussion wave');
+    expect(rules[1]).toContain('host waits for a discussion wave');
     const fromReceipt = await routeAgentBotInput({ ...options, input: { clientId: 'receipt', text: 'A result' },
       receipt: { ownerInputId: 'cohort', rootId: 'source', messageId: 'publication', depth: 1 } });
     expect(fromReceipt).toEqual({ targets: [], moveInputIds: [] });
@@ -200,7 +200,7 @@ it('rebuilds a legacy discriminator once to move the routing rules into the syst
     await routeAgentBotInput({ ...common, input: { clientId: 'C2', text: 'Another follow-up' } });
 
     expect(resumes).toEqual([undefined, 'native-discriminator']);
-    expect(JSON.parse(sends[0]!).responseContract).toContain('A reference alone does not select its source');
+    expect(rules[0]).toContain('A reference alone does not select its source');
     expect(rules[0]).toContain('Split only results the user can accept independently');
     expect(sends[0]).toContain('"status":"settled"');
     expect(sends[0]).toContain('"projects":[{"id":"p-1","title":"Retry fix","state":"completed"}]');
@@ -298,7 +298,7 @@ it('retries once on a clean session when malformed output puts an object in acti
 
     expect(calls.map(c => c.resume)).toEqual([undefined, 'discriminator-1', undefined]);
     expect(calls[2]!.instructions).toBe(calls[0]!.instructions);
-    expect(JSON.parse(calls[2]!.text).responseContract).toContain('{activityId, intent?');
+    expect(calls[2]!.instructions).toContain('{activityId, intent?');
     expect(JSON.parse(calls[2]!.text).ownerMessage.text).toBe('Check tasks');
     expect(recovered).toMatchObject({ targets: [{ new: { kind: 'question', goal: 'Check tasks' } }] });
 
@@ -479,7 +479,7 @@ it('isolates closing activities and status inquiries into new read-only question
       input: { clientId: 'inq-1', text: '查一下，这个收尾到底在收什么？', replyToClientId: 'msg-1' },
     });
     expect(rules[0]).toContain('Show known status directly');
-    expect(JSON.parse(sends[0]!).responseContract).toContain('For a deeper read-only investigation');
+    expect(rules[0]).toContain('For a deeper read-only investigation');
     const payload = JSON.parse(sends[0]!.split('\n').at(-1)!) as {
       closingActivities?: typeof closingActivities;
       explicitReplyActivity?: string;
@@ -551,7 +551,7 @@ it('retains the open ledger across pinned and receipt turns, then reanchors afte
     expect(payloads[1]).toMatchObject({ updated: [], removed: [], ineligibleActivityIds: ['b'] });
     expect(payloads[2]).toMatchObject({ updated: [], removed: [], ineligibleActivityIds: ['a'] });
     expect(payloads[3]).toMatchObject({ updated: [{ id: 'b' }], removed: ['a'],
-      reanchoredAfterCompaction: true, messageUpdates: [] });
+      reanchoredAfterCompaction: true, messageUpdates: [{ id: 'earlier-answer', text: longAnswer }] });
     expect(payloads[4]).toMatchObject({ updated: [], removed: [] });
     expect(payloads[4]).not.toHaveProperty('reanchoredAfterCompaction');
   } finally {

@@ -45,6 +45,7 @@ export interface LocalAgentOpen {
   visibleSession?: { title: string; clientId: string };
 }
 export interface LocalAgentRuntime {
+  routingRuntime?: 'pooled' | 'prepared' | 'resumed' | 'fresh';
   id: string;
   resumed: boolean;
   visibleSessionId?: string;

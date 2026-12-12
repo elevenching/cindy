@@ -7,6 +7,8 @@ import * as path from 'node:path';
 import { createSessionOptionsReconciler, type SessionExecutionRow } from '../sessionOptionsReconciler.js';
 import type { MakerSessionCreateOpts } from '../sessionRequest.js';
 import { isBotGroupInTaskClientId } from '../../../shared/botGroupChat.js';
+import { isDirectAgentBotHandoff } from '../agentBotActivityPolicy.js';
+import { parseAgentBotActivityRouteKey } from '../../../shared/botDmThread.js';
 import { isShadowedCompanionSession, SHADOWED_COMPANION_INPUT_MESSAGE } from '../botSessionInputGuard.js';
 import { createRemoteSessionHandoff } from '../../mcp-integrations/sessionHandoffRemote.js';
 import { BotRouteWaitingForIdleError } from '../modelSelectionBusyError.js';
@@ -298,6 +300,8 @@ function botTaskDispatchHarness(
     messages: {},
     sessions: {},
     botSessionLinks: {},
+    parseAgentBotActivityRouteKey,
+    isDirectAgentBotHandoff,
     botProfiles: {},
     isShadowedCompanionSession: () => false,
     isCompanionShadowed: () => false,
@@ -663,6 +667,25 @@ it('advances an accepted send_to_session with a dispatcher without touching huma
   expect(result).toMatchObject({ ok: true });
   expect(current.activity.get('child')).toBeGreaterThan(123);
   expect(row.userSendAt).toBe(123);
+});
+
+it.each(['main', 'peer'])('keeps Agent Bot peer evidence out of the %s direct message path', async target => {
+  const records = [
+    target === 'main' ? { role: 'canonical' } : { role: 'thread', routeKey: 'agent-bot-activity:main:peer' },
+    { role: 'thread', routeKey: 'agent-bot-activity:main:source' },
+  ];
+  const dbChain = { from: () => dbChain, where: () => dbChain, limit: async () => [records.shift()] };
+  const enqueue = vi.fn();
+  const persist = vi.fn();
+  const h = botTaskDispatchHarness({}, {}, {
+    getDbClient: () => ({ drizzle: { select: () => dbChain } }),
+    enqueueSendToSessionMessage: enqueue, persistUserTurnMessage: persist,
+  });
+  const result = await h.sendToSessionInternal({ targetSessionId: target, dispatcherSessionId: 'source', message: 'Review the result' });
+  expect(result).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: expect.stringContaining('routes evidence') });
+  expect(h.sentTo).toEqual([]);
+  expect(enqueue).not.toHaveBeenCalled();
+  expect(persist).not.toHaveBeenCalled();
 });
 
 describe('external handoff to hidden group lanes', () => {

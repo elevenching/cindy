@@ -12,10 +12,18 @@ export interface ParallelBuddySend extends ParallelBuddyInput {
   files?: AgentInputSerializedFile[];
 }
 
+export interface AgentBotTextRef {
+  inputId: string;
+  start: number;
+  end: number;
+}
+
 export interface AgentBotRouteContext {
   activities: string[];
   inputs: string[];
   turns?: AgentBotContextTurnRef[];
+  replaces?: AgentBotTextRef[];
+  constraints?: AgentBotTextRef[];
   messages?: string[];
 }
 

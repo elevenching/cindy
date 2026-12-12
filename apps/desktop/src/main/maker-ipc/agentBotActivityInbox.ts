@@ -13,6 +13,7 @@ import { extractPlainText } from './agentHandoff.js';
 
 const rootMessage = alias(messages, 'activity_root');
 const legacySource = alias(messages, 'legacy_activity_source');
+const rootMeta = sql`case when json_valid(${rootMessage.agentMeta}) then ${rootMessage.agentMeta} end`;
 const closeoutInput = alias(messages, 'closeout_input');
 const closeoutReply = alias(messages, 'closeout_reply');
 const closeoutSession = alias(sessions, 'closeout_session');
@@ -194,6 +195,9 @@ export async function readAgentBotActivityInbox(
       bot.clearedAt === null ? undefined : gt(rootMessage.createdAt, bot.clearedAt)))
     .where(and(visibleInChat, duplexSurface, isNotNull(rootMessage.id), excludeInputId ? ne(messages.clientId, excludeInputId) : undefined,
       sql`typeof(${root}) = 'text' and length(${root}) between 1 and 256`,
+      sql`json_extract(${rootMeta}, '$.buddyParallel.receipt') is null
+        and json_extract(${rootMeta}, '$.buddyParallel.systemEvent') is null
+        and coalesce(json_extract(${rootMeta}, '$.buddyParallel.routingOutcome'), '') <> 'classifying'`,
       sql`${state} in ('accepted', 'running', 'completed', 'failed', 'interrupted')`,
       query.rootId ? eq(root, query.rootId) : query.archived ? sql`${archivedAt} is not null` : isNull(archivedAt)))
     .groupBy(root)
