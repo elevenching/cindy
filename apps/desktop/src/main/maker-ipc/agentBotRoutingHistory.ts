@@ -6,6 +6,7 @@ import type { HostToolRun, LocalAgentRuntime } from '../local-agent/server.js';
 import { beginAgentBotCacheDiagnostic } from '../maker-host/agent-bot-cache-diagnostics.js';
 import { writeAtomicJsonFile } from '../remote-agent/host/atomicJsonFile.js';
 import { AgentBotRoutingOpenTimeout, openAgentBotRoutingRuntime } from './agentBotRoutingRuntime.js';
+import { AgentBotDecisionProblem, AgentBotReviewUnavailable, agentBotAssignmentCoverage, reviewAgentBotDisposition, type AgentBotReview } from './agentBotDecisionReview.js';
 import { capExtremeRoutingText } from './agentBotActivityPolicy.js';
 import { agentBotNewActivityId, readAgentBotRoute, runAgentBotModel, type ActivitySummary, type AgentBotRoutingInput, type AgentBotRoutingMessage, type AgentBotRoutingTurn, type Route } from './agentBotDuplex.js';
 import type { AgentBotTextRef, AgentBotReceiptSource } from '../../shared/buddyParallelDm.js';
@@ -16,27 +17,31 @@ const agentBotRoutingInstruction = [
   'Group by independently acceptable results. Confirmation, correction, rescoping, repair, verification and several models reviewing the same work stay with the eligible owner activity, even if busy. Background from a different result can accompany a new goal. Split only results the user can accept independently.',
   'A shared clause can go verbatim to several existing activities in the same turn as a separate new result. Select only the current instruction, relevant background and exact authorized attachment references for each result.',
   'Show known status directly. Ask one brief question in the owner’s language when scope or authorization is unclear, and route other clear work. Cancel, close out or archive only when the current owner expressly asks for that action on identifiable targets.',
-  'Receipt: normally record it with no action. Relay new, directly relevant evidence to a different existing activity that can use it. A predeclared relationship is unnecessary. Never create work, modify scope or repeat a group wave from a receipt. System and pinned events are observations.',
+  'Receipt: normally record it with no action. Decide quickly from the changed information rather than recomputing any result. Relay new, directly relevant evidence to a different existing activity that can use it. A predeclared relationship is unnecessary. Never create work, modify scope or repeat a group wave from a receipt. System and pinned events are observations.',
   'Follow the host response contract and current candidate IDs.',
 ].join('\n');
 
 const routingContract = [
-  'Return {targets, moveInputIds?, statusActivityIds?, clarification?, reply?}. Use targets:[] for no work.',
-  'Each target is {activityId, intent?, part?, context?, attachmentIds?, useQuote?} or {new:{kind:"question"|"project",goal},part?,context?,attachmentIds?,useQuote?}.',
-  'For separate results, supply the exact verbatim slice for each target. Existing activities sharing a clause repeat the same part. For a shared whole instruction to existing activities, part may be omitted.',
+  'Return {targets, moveInputIds?, statusActivityIds?, clarification?, reply?, noAction?, restoreActivityId?, groupScope?}. Cover every requested result. For a user acknowledgement with nothing to do return {targets:[],noAction:true}. Do not drop an unanswered request. Answer directly when the user asks for a main-chat answer with no separate work. A request to start an activity but return the result here is fully compatible: create the requested activity. Its results appear in the main chat.',
+  'Do not assign speakerLabel for ordinary tasks. Each target is {activityId, intent?, part?, context?, attachmentIds?, useQuote?} or {new:{kind:"question"|"project",goal},part?,context?,attachmentIds?,useQuote?}.',
+  'For separate results, supply the exact verbatim slice for each target. Include introductions to corrections in the corrected part. Cover every meaningful word of the current request with an assignment or condition. Do not copy conditions from another event. Existing activities sharing a clause repeat the same part. For a shared whole instruction to existing activities, part may be omitted.',
   'Make each assignment self-contained. Put shared restrictions and prerequisites from elsewhere in THIS owner message into context.constraints as short verbatim strings. For a conditional request include the exact criterion, dependencies and scope of any total. Select prior facts via context.messages. Relay the needed evidence when it arrives, including inputs to combined calculations.',
-  'Use intent closeout, archive_only or cancel only with the exact current request wording. Use statusActivityIds for a direct status check. For a deeper read-only investigation, open a question and select the original activity as context.',
-  'For independent opinions or a discussion with a summary, set collaborationMode to round_robin (one new target per perspective, with speakerLabel and exact requested count). Use compete_and_review only when a separate reviewer is requested: the last participant reviews instead of contributing. For a shared question with independent perspectives, no attachments and a final summary, omit part for every speaker. The host waits for a discussion wave and chooses a participant to summarize.',
+  'Use intent closeout (including check and finish if safe), archive_only or cancel (entire activity) only for a present, expressly authorized operation. Preserve negation, exceptions and prerequisites. Never treat a question, quote, pause or stopping one execution as cancellation. Send check-only requests and specific execution cancellations to the original activity with no intent. Use statusActivityIds for a recorded status. For a deeper read-only investigation, select the original activity as context for a question. For explicit restoration only, return {targets:[],restoreActivityId:archivedID}.',
+  'When ownerMessage.lockedActivityId is present, only that destination or status or clarification is valid. A locked target never implies any specific action. For several operations set groupScope to all for a complete set or each when individual actions can proceed separately.',
+  'Choose collaborationMode independent for separate results, round_robin for a discussion with summary, compete_and_review for a separate reviewer. Give each new participant a distinct speakerLabel. For round_robin designate exactly one participant collaborationRole:"moderator". For compete_and_review mark exactly one collaborationRole:"reviewer" who does not compete. Others are participants. The host waits for a discussion wave. The moderator decides whether to continue.',
+  'If independent sessions followed by a shared conclusion are requested, use round_robin. The moderator also gives an independent initial opinion. When a preference for different models can be met, assign available distinct model IDs per role. If distinct models are required, assign a distinct available participantModels ID per speaker. If any requested model is missing, ask instead of silently substituting. For independent sessions without a model preference, omit requestedModel and allowModelFallback.',
+  'Use sharedRequest:true only at the top level for several new perspectives sharing the whole question. Then omit every part. Otherwise give each its verbatim part. Supply requestedModel on each participant only for an explicit user model requirement, allowModelFallback only by permission. Different sessions do not imply different models. Clarify requirements that cannot be fulfilled.',
   'Select context.activities, context.inputs and context.messages using offered IDs after the target watermark. A reference alone does not select its source. Include useQuote and attachmentIds for each slice that needs them. Use only offered attachment IDs. An earlier exact message ID remembered from this chat is usable when it is newer than the target watermark.',
-  'Eligibility is per turn. ineligibleActivityIds replaces the previous list even when empty. updated replaces activities; activityEvents only changes listed fields. removed IDs are no longer open.',
+  'If projectCount exceeds the shown executions, earlierProjects counts their states. Ask the activity for details when the shown evidence is insufficient. Never infer a sole execution from a partial list. Eligibility is per turn. ineligibleActivityIds replaces the previous list even when empty. updated replaces activities; activityEvents only changes listed fields. removed IDs are no longer open.',
   'When a receiving activity already resolved the question, do not relay redundant evidence. On a receipt return only targets with existing activityId and optional context. Do not return status, clarification, intent, part or moveInputIds. For systemEvent or pinnedActivityId return {targets:[]}.',
 ].join('\n');
 
 const stableInstructions = [
   agentBotRoutingInstruction, routingContract,
-  'For a simple conversational question requiring no lookup or work, answer directly with {targets:[],reply:"..."} (600 characters max, user language). For multiple assignments an optional brief reply may explain the plan. Never claim execution, delivery, progress or completion. Use the host status channel for progress. Do not answer for receipts or system events.',
+  'For a simple conversational question requiring no lookup or work, answer directly with {targets:[],reply:"..."} (600 characters max, user language). A numeric answer may be a JSON number. Use noAction:true only for an acknowledgement with no request. Omit reply when routing work unless a separate question needs a direct answer. Never claim execution, delivery, progress or completion. Use the host status channel for progress. Do not answer for receipts or system events.',
   'Think briefly. Output minified JSON without prose. Omit empty optional fields. Keep each goal concise. Do not use a tool or instruct an activity to use one when the given facts suffice. If events is present return {decisions:[{eventId,targets,...}]} exactly once per event in order. Each event has its own source, eligibility, owner text, attachments and authority. A later user event can append to any new result of an earlier user event using activityId "@1.3" (eventId 1, third entry of its targets array, counting existing and new entries from 1). Only reference entries with new. These references and eventId are local to this batch only.',
-  'For corrections within a batch, put supersededBy (later user eventId) on an earlier existing target only when that later event replaces its instruction for that same activity. Keep unrelated clauses. For distinct assignments specify a verbatim part on every target. Never mix missing parts or whole text with narrower parts.',
+  'Earlier events from this batch already follow the same destination. Never include their client IDs in context.messages or context.inputs. When a later request supersedes an assignment, its previously assigned restrictions carry over automatically. Do not repeat prior constraints in the new event. For an earlier multi-activity message specify context.activities for each source slice needed by a new receiver.',
+  'For corrections within a batch, put supersededBy (later user eventId) on an earlier existing target only when that later event replaces its instruction for that same activity. Keep unrelated clauses. For distinct assignments specify a verbatim part on every target. Never mix missing parts or whole text with narrower parts. Preserve shared prohibitions as constraints on every applicable target. The host will validate each assignment. If repair is present, correct the reported problem and return the complete decision for every event.',
   'At a new anchor replace activity, turn, message and watermark indexes. activityEvents and watermarkChanges are patches, null removes a field. Message textFrom points to the same ID already included as an owner message or receipt. Only select evidence preceding the event.',
 ].join('\n');
 const routingInstructionHash = digest(stableInstructions);
@@ -45,7 +50,8 @@ type CacheDiagnostic = ReturnType<typeof beginAgentBotCacheDiagnostic>;
 type SettledDecision = {
   inputId: string;
   output: string;
-  corrections?: { activityId: string; ref: AgentBotTextRef }[];
+  corrections?: { activityId: string; ref: AgentBotTextRef; constraints?: AgentBotTextRef[] }[];
+  corrected?: true;
 };
 
 type Checkpoint = {
@@ -60,6 +66,7 @@ type Checkpoint = {
   anchorChars?: number;
   anchorTokens?: number;
   settledBatch?: SettledDecision[];
+  participantIndex?: string;
   offeredCore?: Record<string, string>;
   offeredTurns?: Record<string, string>;
   offeredMessages?: Record<string, string>;
@@ -123,7 +130,13 @@ function activitySkeleton(activity: ActivitySummary) {
     goal: activity.goal,
     status: activity.status,
     ...(activity.conclusion ? { note: activity.conclusion } : {}),
-    ...(activity.projects?.length ? { projects: activity.projects.slice(-4) } : {}),
+    ...(activity.projects?.length ? { projects: activity.projects.slice(-4),
+      ...(activity.projects.length > 4 && { projectCount: activity.projects.length, earlierProjects: activity.projects.slice(0, -4)
+        .reduce<Record<string, number>>((counts, project) => {
+          counts[project.state] = (counts[project.state] ?? 0) + 1;
+          return counts;
+        }, {}) }),
+    } : {}),
     ...(activity.updatedAt !== undefined && { updatedAt: activity.updatedAt }),
     ...(activity.collaborationId && { collaborationId: activity.collaborationId }),
     ...(activity.closeoutInProgress ? { closeoutInProgress: true } : {}),
@@ -161,6 +174,10 @@ export interface AgentBotRoutingOptions {
   activities: readonly ActivitySummary[];
   appendableActivityIds?: ReadonlySet<string>;
   pinnedActivityId?: string;
+  review?: AgentBotReview;
+  onRepair?(reason: AgentBotDecisionProblem['reason']): void;
+  archived?: readonly { id: string; title: string }[];
+  participantModels?: readonly string[];
   closingActivities?: readonly ActivitySummary[];
   compactionObservable?: boolean;
   takeCompaction?(key: string): boolean;
@@ -198,8 +215,9 @@ function prepareEvent(options: AgentBotRoutingOptions) {
   const allOpenActivities = [...openMap.values()];
   const closingActivities = allOpenActivities.filter(activity => activity.closeoutInProgress);
   const candidateIds = new Set(allOpenActivities.map(activity => activity.id));
-  const offeredAppendable = options.pinnedActivityId
-    ? new Set([options.pinnedActivityId].filter(id => candidateIds.has(id)))
+  const locked = options.pinnedActivityId ?? options.input.activityRootId;
+  const offeredAppendable = locked
+    ? new Set([locked].filter(id => candidateIds.has(id) && !openMap.get(id)?.closeoutInProgress))
     : (options.appendableActivityIds
       ? new Set([...options.appendableActivityIds].filter(id => candidateIds.has(id) && !openMap.get(id)?.closeoutInProgress))
       : new Set(allOpenActivities.filter(activity => !activity.closeoutInProgress).map(activity => activity.id)));
@@ -216,22 +234,13 @@ function prepareEvent(options: AgentBotRoutingOptions) {
     ...(options.quotedArchivedActivityId ? [options.quotedArchivedActivityId] : []),
     ...(options.quotedMessage?.sourceActivityId ? [options.quotedMessage.sourceActivityId] : []),
   ]);
-  const explicitlyAsksForAnswer = /(?:^|[，,。；;\n])\s*(?:请\s*(?:直接\s*)?回答(?:一下)?|直接\s*回答|please\s+(?:directly\s+)?answer)\s*[:：]\s*\S/iu
-    .test(options.input.text);
-  const directAnswerFallback: Route | undefined = explicitlyAsksForAnswer && !options.receipt && !options.pinnedActivityId
-    ? { kind: 'question', goal: options.input.text.trim().slice(0, 240) }
-    : undefined;
   const noAction = { targets: [], moveInputIds: [] };
-  const parse = async (output: string): Promise<Route> => {
+  const parse = async (output: string, replay?: SettledDecision, batchContext?: { index: number; requests: AgentBotRoutingOptions[]; row?: BatchRow }): Promise<Route> => {
     if (options.input.systemEvent || options.pinnedActivityId) return noAction;
-    const quoted = Boolean(options.quotedMessage || options.input.replyToClientId);
-    const source = capExtremeRoutingText(options.input.text);
+    const source = options.input.text;
+    if (source.length > 48_000 && !receipt) throw new Error('The owner message exceeds the decision budget.');
     const whole = source.trim();
-    const independentOpinions = /(?:独立.{0,12}(?:会话|判断|观点|作答)|分别.{0,8}(?:判断|评估)|independent (?:opinions|perspectives|views))/iu.test(whole)
-      && !/(?:评审|审查|裁决|审稿|reviewer|adjudicat)/iu.test(whole);
-    const sharedDiscussionText = independentOpinions && !receipt && !quoted
-      && !options.attachments?.length && !options.input.attachmentNames?.length
-      && /(?:汇总|总结|讨论|summari[sz]e|discussion)/iu.test(whole) ? source : undefined;
+    let invalidContext = false;
     const indexedMessages = options.messages;
     const known = new Set(indexedMessages?.map(message => message.id));
     let olderMessages: readonly AgentBotRoutingMessage[] = [];
@@ -251,9 +260,11 @@ function prepareEvent(options: AgentBotRoutingOptions) {
       decision = readAgentBotRoute(output, allOpenActivities, {
         turns: options.turns ?? [], messages: indexedMessages && [...indexedMessages, ...olderMessages], watermarks: options.watermarks,
         inputId: options.input.clientId, backgroundActivityIds: backgroundRootIds,
-        appendableActivityIds: appendableIds, partialTargets: true, sharedDiscussionText, inputText: receipt ? undefined : source,
+        appendableActivityIds: appendableIds, partialTargets: true, inputText: receipt ? undefined : source,
+        archivedIds: new Set([...(options.quotedArchivedActivityId ? [options.quotedArchivedActivityId] : []),
+          ...(options.archived ?? []).map(item => item.id)]),
         attachmentIds: new Set(options.attachments?.filter(item => item.available).map(item => item.id)),
-        warn: options.warnInvalidContext,
+        warn: () => { invalidContext = true; options.warnInvalidContext?.(); },
       });
     } catch (error) {
       if (receipt && !(error instanceof SyntaxError)) return noAction;
@@ -265,57 +276,77 @@ function prepareEvent(options: AgentBotRoutingOptions) {
           || target.intent || target.part || target.useQuote || target.attachmentIds)) return noAction;
       return { targets: decision.targets.filter(target => 'activityId' in target && appendableIds.has(target.activityId)), moveInputIds: [] };
     }
-    if (directAnswerFallback && 'targets' in decision && !decision.targets.length && !decision.statusActivityIds && !decision.clarification && !decision.reply) return directAnswerFallback;
-    const acknowledgement = /^(?:收到|好的?|明白|谢谢|辛苦了|ok(?:ay)?|got it|thanks|thank you)[。.!！]*$/iu;
+    if (invalidContext) throw new AgentBotDecisionProblem('evidence', 'Selected Agent Bot evidence is unavailable.');
     if (!('targets' in decision)) {
-      if ((quoted || acknowledgement.test(whole)) && (decision.kind === 'project' || ('intent' in decision && decision.intent))) {
-        return { targets: [], moveInputIds: [] };
+      if (locked && (decision.kind !== 'append' || decision.activityId !== locked || decision.moveInputIds.length)) {
+        throw new Error('Invalid locked activity.');
       }
       return decision;
     }
+    const raw = JSON.parse(/^\x60{3}(?:json)?\s*([\s\S]*?)\s*\x60{3}$/i.exec(output.trim())?.[1] ?? output);
+    const empty = !decision.targets.length && !decision.reply && !decision.clarification && !decision.statusActivityIds?.length
+      && !decision.restoreActivityId;
+    if (!replay?.corrected && (empty !== (raw.noAction === true))) throw new AgentBotDecisionProblem('coverage', 'Missing or conflicting Agent Bot disposition.');
+    if (locked && (decision.moveInputIds.length || decision.restoreActivityId || decision.statusActivityIds?.some(id => id !== locked)
+      || decision.targets.some(target => !('activityId' in target) || target.activityId !== locked))) {
+      throw new Error('Invalid locked activity.');
+    }
     const batch = decision.targets.length > 1;
-    if (independentOpinions && batch && decision.targets.every(target =>
-      'new' in target && target.new.kind === 'question' && target.speakerLabel && target.part?.trim() === whole)
-      && new Set(decision.targets.map(target => target.speakerLabel)).size === decision.targets.length) {
-      for (const target of decision.targets) {
-        target.collaborationMode = 'round_robin';
-        target.observedActivityIds = undefined;
-      }
-    }
     const scoped = decision.targets.some(target => target.part && target.part.trim() !== whole);
-    const existingOnly = decision.targets.every(target => 'activityId' in target);
-    const parts = decision.targets.filter(target => !('new' in target)
-      || (target.collaborationMode !== 'round_robin' && target.collaborationMode !== 'compete_and_review'));
-    const independentParts = batch && !existingOnly && parts.length > 1;
-    const partsByText = new Map<string, boolean>();
-    for (const target of parts) {
+    const explicitShared = raw.sharedRequest === true;
+    const parts = new Map<string, boolean>();
+    for (const target of decision.targets) {
       const part = target.part?.trim();
-      if (!independentParts || !part) continue;
       const existing = 'activityId' in target;
-      if (partsByText.has(part) && (!existing || !partsByText.get(part))) {
-        throw new Error('Independent Agent Bot goals cannot share a request slice.');
+      if ((part && !isVerbatimPartSlice(source, part)) || (batch && scoped && (!part || part === whole))
+        || (batch && !existing && !part)) throw new AgentBotDecisionProblem('assignment', 'Agent Bot targets must use verbatim parts.');
+      if (batch && !explicitShared && part && parts.has(part) && (!existing || !parts.get(part))) {
+        throw new AgentBotDecisionProblem('assignment', 'Use sharedRequest for a shared Agent Bot question.');
       }
-      partsByText.set(part, existing);
+      if (batch && !existing && !explicitShared && part === whole) throw new AgentBotDecisionProblem('assignment', 'A shared request must be explicit.');
+      if (part) parts.set(part, existing);
+      if (batch && options.attachments?.length && !target.attachmentIds) {
+        throw new Error('Split Agent Bot requests need explicit attachment bindings.');
+      }
+      if (target.useQuote && !options.input.replyToClientId && !options.quotedMessage) throw new Error('Missing Agent Bot quote.');
+      if (target.useQuote === false && target.context?.messages?.includes(options.input.replyToClientId ?? '')) {
+        throw new Error('Conflicting Agent Bot quote selection.');
+      }
     }
-    if (parts.some(target => (target.part !== undefined && !isVerbatimPartSlice(source, target.part))
-      || (batch && existingOnly && scoped && (!target.part || target.part.trim() === whole))
-      || (batch && !existingOnly && !target.part)
-      || (independentParts && target.part?.trim() === whole))) {
-      throw new Error('Agent Bot independent targets must use distinct verbatim parts.');
+    if (!batch && scoped && !replay?.corrected && decision.targets.some(target => 'activityId' in target && target.intent)) {
+      throw new Error('A single operation requires the complete instruction.');
     }
-    const needsScopedAttachments = batch && (!existingOnly
-      || new Set(decision.targets.map(target => target.part?.trim() ?? whole)).size > 1);
-    if (needsScopedAttachments && options.attachments?.length
-      && decision.targets.some(target => !target.attachmentIds)) {
-      throw new Error('Split Agent Bot requests need explicit attachment bindings.');
+    const covered = agentBotAssignmentCoverage(source, decision.targets);
+    const scalar = decision.reply !== undefined && !decision.targets.length && Number.isFinite(Number(decision.reply))
+      && String(Number(decision.reply)) === decision.reply && !decision.statusActivityIds?.length;
+    const needsReview = !replay?.corrected && ((decision.reply && !scalar) || decision.clarification
+      || decision.targets.some(t => t.requestedModel || (t.collaborationMode && t.collaborationMode !== 'independent')
+        || (batch && 'new' in t && t.new.kind === 'project'))
+      || (batch ? !covered || !scoped : scoped)
+      || (options.input.replyToClientId && decision.targets.some(t => 'new' in t && t.new.kind === 'project')));
+    if (needsReview && options.review) {
+      const goals = decision.targets.flatMap(target => {
+        const goal = 'activityId' in target && openMap.get(target.activityId);
+        return goal ? [{ id: goal.id, goal: goal.goal }] : [];
+      });
+      const events = batchContext && batchContext.requests.length > 1 ? batchContext.requests.flatMap((event, i) =>
+        event.input.systemEvent || event.receipt || event.pinnedActivityId ? [] : [{ id: i + 1, text: event.input.text }]) : undefined;
+      const superseded = batchContext?.row?.targets.flatMap(target => target.supersededBy && target.activityId
+        ? [{ activityId: target.activityId, by: target.supersededBy }] : []);
+      const failure = await reviewAgentBotDisposition(source, decision, options.review,
+        AbortSignal.any([options.signal, AbortSignal.timeout(25_000)]), {
+        eventId: (batchContext?.index ?? 0) + 1, events, goals, superseded, quote: options.quotedMessage?.text,
+      });
+      if (failure) throw new AgentBotDecisionProblem(failure, 'Incorrect Agent Bot assignment or unverifiable answer.');
+    } else if (batch && !options.review && !replay?.corrected && !decision.reply && !decision.clarification && !covered) {
+      throw new AgentBotDecisionProblem('coverage', 'Incomplete Agent Bot assignment coverage.');
     }
-    const targets = decision.targets.filter(target => {
-      const needsAuthorization = 'new' in target ? target.new.kind === 'project' : Boolean(target.intent);
-      return !needsAuthorization || (!acknowledgement.test(target.part?.trim() ?? whole)
-        && (!quoted || (target.part && isVerbatimPartSlice(source, target.part))));
-    });
-    return { ...decision, targets: targets.map(target => 'activityId' in target && target.part?.trim() === whole
-      ? { ...target, part: undefined } : target) };
+    return { ...decision, targets: decision.targets.map(target => {
+      if (!batch && !replay?.corrected && !decision.reply && !decision.clarification && !decision.statusActivityIds?.length) {
+        return { ...target, part: undefined };
+      }
+      return 'activityId' in target && target.part?.trim() === whole ? { ...target, part: undefined } : target;
+    }) };
   };
   const quotedInfo = options.quotedMessage ?? (options.input.replyToClientId ? {
     id: options.input.replyToClientId,
@@ -339,7 +370,9 @@ function prepareEvent(options: AgentBotRoutingOptions) {
         attachmentNames: options.input.attachmentNames,
         attachments: options.attachments?.length ? options.attachments : undefined,
         text: capExtremeRoutingText(options.input.text),
-        ...(options.pinnedActivityId ? { pinnedActivityId: options.pinnedActivityId } : {}),
+        ...(options.pinnedActivityId ? { pinnedActivityId: options.pinnedActivityId }
+          : locked ? { lockedActivityId: locked } : {}),
+
         ...(quotedInfo ? {
           quotedReference: {
             id: quotedInfo.id,
@@ -354,10 +387,10 @@ function prepareEvent(options: AgentBotRoutingOptions) {
       },
     }),
   };
-  return { payload, parse, directAnswerFallback, allOpenActivities, closingActivities, candidateIds, backgroundRootIds, appendableIds };
+  return { payload, parse, allOpenActivities, closingActivities, candidateIds, backgroundRootIds, appendableIds };
 }
 
-type BatchTarget = { activityId?: string; supersededBy?: string | number; new?: unknown; intent?: unknown };
+type BatchTarget = { context?: { messages?: unknown; inputs?: unknown; constraints?: unknown }; part?: string; activityId?: string; supersededBy?: string | number; new?: unknown; intent?: unknown };
 type BatchRow = { eventId: string | number; targets: BatchTarget[] };
 
 function readBatchOutput(output: string, requests: AgentBotRoutingOptions[]): BatchRow[] {
@@ -393,16 +426,17 @@ function applyCorrections(rows: BatchRow[], requests: AgentBotRoutingOptions[], 
       }
       if (replaced.has(id)) continue;
       const original = route.targets.find(entry => 'activityId' in entry && entry.activityId === id)!;
-      const part = (original.part ?? request.input.text).trim();
+      const part = (target.part ?? original.part ?? request.input.text).trim();
       const start = request.input.text.indexOf(part);
       if (!part || start < 0) throw new Error('Cannot resolve the corrected Agent Bot request slice.');
       const ref = { inputId: request.input.clientId, start, end: start + part.length };
-      (saved[later]!.corrections ??= []).push({ activityId: id, ref });
+      (saved[later]!.corrections ??= []).push({ activityId: id, ref, constraints: original.context?.constraints });
       replaced.add(id);
     }
     if (replaced.size && 'targets' in route) {
       const targets = route.targets.filter(entry => !('activityId' in entry) || !replaced.has(entry.activityId));
       routes[index] = { ...route, targets, reply: undefined };
+      saved[index]!.corrected = true;
       saved[index]!.output = JSON.stringify({ ...value, reply: undefined,
         targets: value.targets.filter(target => target.supersededBy === undefined) });
     }
@@ -448,6 +482,8 @@ export async function routeAgentBotBatch(requests: AgentBotRoutingOptions[]): Pr
     const routes: Route[] = [];
     const saved: SettledDecision[] = [];
     const created: ActivitySummary[] = [];
+    const assignments = new Map<string, Set<string>>();
+    const replacements = new Map<string | number, Map<string, Set<string>>>();
     for (const [index, entry] of events.entries()) {
       const request = scoped[index]!;
       const inputId = request.input.clientId;
@@ -459,24 +495,51 @@ export async function routeAgentBotBatch(requests: AgentBotRoutingOptions[]): Pr
       if (row && entry.payload.source === 'user') {
         for (const target of row.targets) {
           const id = target?.activityId;
-          if (typeof id !== 'string' || !/^@\d+\.\d+$/.test(id)) continue;
-          const root = aliases.get(id);
-          if (!root) throw new Error('Unknown Agent Bot batch activity reference.');
-          target.activityId = root;
+          if (typeof id !== 'string') continue;
+          if (/^@\d+\.\d+$/.test(id)) {
+            const root = aliases.get(id);
+            if (!root) throw new Error('Unknown Agent Bot batch activity reference.');
+            target.activityId = root;
+          }
+          const assigned = target.activityId!;
+          const inherited = replacements.get(row.eventId)?.get(assigned);
+          const conditions = target.context?.constraints;
+          if (inherited && Array.isArray(conditions)) {
+            target.context!.constraints = conditions.filter(part => typeof part !== 'string'
+              || !inherited.has(part.trim()) || request.input.text.includes(part.trim()));
+          }
+          for (const key of ['messages', 'inputs'] as const) {
+            const ids = target.context?.[key];
+            if (Array.isArray(ids)) target.context![key] = ids.filter(input => !assignments.get(input)?.has(assigned));
+          }
         }
       }
       const raw = row ? JSON.stringify(row) : output;
-      const route = await current.parse(raw);
+      const route = await current.parse(raw, replay?.[index], { index, requests: scoped, row });
       routes.push(route);
-      const persisted = rows && route === current.directAnswerFallback ? { targets: [{ new: route }] }
-        : route === current.directAnswerFallback ? route : undefined;
-      saved.push({ inputId, output: persisted ? JSON.stringify(persisted) : raw });
+      saved.push({ inputId, output: raw });
       const goals = 'targets' in route ? route.targets.flatMap(target => 'new' in target ? [target.new] : [])
         : route.kind === 'append' ? [] : [route];
+      const destinations = new Set<string>();
+      if ('targets' in route && entry.payload.source === 'user') {
+        for (const target of route.targets) {
+          if (!('activityId' in target) || target.intent) continue;
+          destinations.add(target.activityId);
+          const by = row?.targets.find(entry => entry.activityId === target.activityId)?.supersededBy;
+          if (!by || !target.context?.constraints?.length) continue;
+          const group = replacements.get(by) ?? new Map<string, Set<string>>();
+          const inherited = group.get(target.activityId) ?? new Set<string>();
+          for (const ref of target.context.constraints) inherited.add(request.input.text.slice(ref.start, ref.end));
+          group.set(target.activityId, inherited);
+          replacements.set(by, group);
+        }
+        assignments.set(inputId, destinations);
+      }
       const positions = row?.targets.flatMap((target, position) => target?.new ? [position + 1] : []) ?? [];
       for (const [offset, goal] of goals.entries()) {
         const id = agentBotNewActivityId(inputId, offset);
         if (positions.length === goals.length) aliases.set('@' + (index + 1) + '.' + positions[offset], id);
+        destinations.add(id);
         created.push({ ...goal, id, pendingInputs: [] });
       }
     }
@@ -484,16 +547,18 @@ export async function routeAgentBotBatch(requests: AgentBotRoutingOptions[]): Pr
     for (const [index, item] of (replay ?? saved).entries()) {
       const route = routes[index]!;
       if (!item.corrections?.length || !('targets' in route) || events[index]!.payload.source !== 'user') continue;
-      for (const { activityId, ref } of item.corrections) {
+      for (const { activityId, ref, constraints } of item.corrections) {
         const target = route.targets.find(entry => 'activityId' in entry && entry.activityId === activityId);
-        if (target?.context) (target.context.replaces ??= []).push(ref);
+        if (!target?.context || !('activityId' in target) || target.intent) throw new Error('Missing corrected Agent Bot target.');
+        (target.context.replaces ??= []).push(ref);
+        if (constraints?.length) (target.context.constraints ??= []).push(...constraints);
       }
     }
     return { routes, saved };
   };
   await options.assertCurrent();
   let resetCorruptSettled = false;
-  const previous = state.settledBatch ?? (state.settled ? [state.settled] : []);
+  const previous = state.instructionHash === routingInstructionHash ? state.settledBatch ?? (state.settled ? [state.settled] : []) : [];
   const matched = requests.map(request => previous.find(item => item.inputId === request.input.clientId));
   if (matched.some(Boolean)) {
     if (!matched.every(Boolean)) throw new Error('Replay settled Agent Bot decisions separately.');
@@ -515,6 +580,7 @@ export async function routeAgentBotBatch(requests: AgentBotRoutingOptions[]): Pr
   const offeredTurns = Object.fromEntries(indexedTurns.map(turn => [turnKey(turn), digest(turn)]));
   const indexedMessages = options.messages?.filter(message => !inputIds.has(message.id)) ?? [];
   const offeredMessages = Object.fromEntries(indexedMessages.map(message => [message.id, digest(message)]));
+  const participantIndex = digest([options.participantModels, options.archived]);
   const offered = Object.fromEntries(allOpenActivities.map(activity => [activity.id, digest(activitySkeleton(activity))]));
   const offeredCore = Object.fromEntries(allOpenActivities.map(activity => [activity.id, digest({ id: activity.id, kind: activity.kind, goal: activity.goal })]));
   const fields = Object.fromEntries(allOpenActivities.map(activity => [activity.id,
@@ -543,7 +609,7 @@ export async function routeAgentBotBatch(requests: AgentBotRoutingOptions[]): Pr
     await options.assertCurrent();
     await writeAtomicJsonFile(file, JSON.stringify({
       version: 1, instructionSlot: 'system', resume, nativeKey, modelIdentity: options.modelIdentity,
-      generation, historyChars, anchorChars, anchorTokens, fields, watermarks, recentText, instructionHash: routingInstructionHash, offered, offeredCore, offeredTurns, offeredMessages, ...next,
+      generation, historyChars, anchorChars, anchorTokens, fields, watermarks, recentText, participantIndex, instructionHash: routingInstructionHash, offered, offeredCore, offeredTurns, offeredMessages, ...next,
     }), { mode: 0o600 });
   };
   const resetCleanCheckpoint = async () => {
@@ -567,6 +633,7 @@ export async function routeAgentBotBatch(requests: AgentBotRoutingOptions[]): Pr
   let nextReanchor = false;
   let lastPayloadChars = 0;
   let lastUsage: { input: number; cached: number } | undefined;
+  let repair: string | undefined;
   let attempt = 0;
   const run = () => {
     attempt++;
@@ -614,7 +681,11 @@ export async function routeAgentBotBatch(requests: AgentBotRoutingOptions[]): Pr
       ...(requests.length === 1 ? events[0]!.payload : {
         events: events.map((entry, i) => ({ eventId: i + 1, ...entry.payload })),
       }),
+      ...(repair && { repair }),
       updated,
+      ...((fullAnchor || state.participantIndex !== participantIndex) && {
+        participantModels: options.participantModels, restorableActivities: options.archived,
+      }),
       ...(activityEvents.length > 0 && { activityEvents }),
       removed,
       ...(reanchoring && { reanchoredAfterCompaction: true }),
@@ -693,7 +764,22 @@ export async function routeAgentBotBatch(requests: AgentBotRoutingOptions[]): Pr
   let parsed: Awaited<ReturnType<typeof parse>>;
   try {
     parsed = await parse(output);
-  } catch {
+  } catch (error) {
+    options.signal.throwIfAborted();
+    if (error instanceof AgentBotReviewUnavailable) {
+      await resetCleanCheckpoint();
+      throw error;
+    }
+    const reason = error instanceof AgentBotDecisionProblem ? error.reason : 'format';
+    repair = {
+      assignment: 'Use verbatim slices. Repeat shared clauses on the applicable activities. For a shared discussion use sharedRequest:true and omit parts.',
+      evidence: 'Use only known IDs after the watermark. Remove already delivered references. Do not omit required conditions.',
+      coverage: 'Cover every requested result and correction. Give each a destination, direct answer, specific question or status. Use noAction only for an acknowledgement.',
+      truth: 'Do not claim progress, action or completion. Use statusActivityIds for existing status. Omit unnecessary prose.',
+      scope: 'Check the intended recipients, constraints and roles. Distinguish sessions and models. Ask a precise question if necessary.',
+      format: 'Fix the JSON, event order, target IDs, roles, distinct verbatim parts and constraints. Use only available references.',
+    }[reason];
+    options.onRepair?.(reason);
     rotate();
     sendCheckpointed = false;
     nextReanchor = false;

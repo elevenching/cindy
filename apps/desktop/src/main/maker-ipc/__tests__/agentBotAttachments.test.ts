@@ -6,7 +6,7 @@ import { buildMakerUserMessage, type AgentInputQueuedMessage } from '../../../sh
 import {
   agentBotAttachmentBody,
   agentBotAttachmentIdentity,
-  agentBotAttachmentSummary,
+  agentBotAttachmentSummary, agentBotMaterialScope, agentBotQuoteFiles,
   prepareAgentBotSendFiles,
   readAgentBotInputBody,
   readAgentBotSendFiles,
@@ -52,6 +52,19 @@ describe('Agent Bot owner attachments', () => {
     } finally {
       await rm(directory, { force: true, recursive: true });
     }
+  });
+
+  it('binds quoted files by reference even when several inputs use the same file id', () => {
+    const content = JSON.stringify({ duplexAttachments: [inline, { ...inline, id: 'other' }] });
+    const target = { rootId: 'a', state: 'running' as const, attachmentIds: ['input:other'], useQuote: false };
+    const meta = { rootId: 'a', state: 'completed' as const, surface: 'agent-duplex' as const,
+      targets: [target, { ...target, rootId: 'b', attachmentIds: ['input:screenshot'] }] };
+    expect(agentBotMaterialScope(meta, target).readQuote).toBe(false);
+    expect(agentBotQuoteFiles(content, meta, target)).toEqual([]);
+    expect(agentBotQuoteFiles(content, meta, { ...target, attachmentIds: ['quote:other', 'quote:screenshot'] }).map(f => f.id))
+      .toEqual(['other']);
+    expect(agentBotQuoteFiles(content, meta, { ...target, rootId: 'c', attachmentIds: ['quote:screenshot'] })).toEqual([]);
+    expect(() => readAgentBotSendFiles([inline, inline])).toThrow();
   });
 
   it('rejects off-host references and distinguishes retries of different attachment bytes', () => {

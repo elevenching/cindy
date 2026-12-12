@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { inputs, readTestSession } from '../agent-bot-routing-acceptance.mjs';
+import { controlInputs, handoffInputs, inputs, readControlSession, readHandoffSession, readTestSession } from '../agent-bot-routing-acceptance.mjs';
 
 function fixture(changes = {}) {
   const db = new DatabaseSync(':memory:');
@@ -44,7 +44,8 @@ function fixture(changes = {}) {
   post('ship', ['u3'], changes.price ?? '空运4天，合计1440元，增160元');
   add('receipt', 'user', '{}', { buddyParallel: { receipt: { rootId: 'duration' }, state: 'completed',
     targets: [target(changes.self ? 'duration' : 'ship')] } });
-  user(4, speakers.map(id => target(id, inputs[4], { new: {}, collaborationMode: 'round_robin', speakerLabel: id })));
+  user(4, speakers.map(id => target(id, inputs[4], { new: {}, collaborationMode: 'round_robin', speakerLabel: id,
+    collaborationRole: id === 'cost' ? 'moderator' : 'participant' })));
   for (const id of speakers) {
     post(id, ['u4'], '判断', { correlationId: 'u4', messageKind: 'chat' });
     add(id, 'assistant', 'private text', { replyToClientId: 'agent-bot-activity-input:u4',
@@ -91,6 +92,88 @@ test('flags exposed control markers and a direct lane handoff even with correct 
   const db = fixture({ bypass: true });
   try {
     assert.deepEqual(readTestSession(db, 'test').failed, ['noInternalMarkers', 'chatOnly']);
+  } finally {
+    db.close();
+  }
+});
+
+function controlFixture() {
+  const db = new DatabaseSync(':memory:');
+  db.exec(`CREATE TABLE sessions(id TEXT, cleared_at INTEGER);
+    CREATE TABLE bot_session_links(role TEXT, route_key TEXT, session_id TEXT);
+    CREATE TABLE messages(client_id TEXT, session_id TEXT, role TEXT, content TEXT, agent_meta TEXT, created_at INTEGER, rewind_at INTEGER);
+    INSERT INTO sessions VALUES ('test',NULL);
+    INSERT INTO bot_session_links VALUES ('thread','agent-bot-activity:test:u0','worker');`);
+  const add = (id, role, data, at, parallel, meta = {}) =>
+    db.prepare('INSERT INTO messages VALUES (?,?,?,?,?,?,NULL)').run(id, role === 'tool_use' ? 'worker' : 'test',
+      role, JSON.stringify(data), JSON.stringify({ buddyParallel: parallel, ...meta }), at);
+  for (const [i, item] of controlInputs.entries()) {
+    const intent = i === 3 ? 'closeout' : i === 5 ? 'archive_only' : undefined;
+    add('u' + i, 'user', { text: item.text, activityRootId: item.pinned ? 'u0' : undefined }, i * 10, {
+      state: 'completed', targets: i === 4 ? [] : [{ rootId: 'u0', state: 'completed', intent }],
+    }, i === 0 ? { agentBotArchivedAt: 54, agentBotRestoredAt: 42 } : {});
+  }
+  const command = (at, action, intent) => add('tool' + at, 'tool_use',
+    { input: { name: 'buddy_activity', args: { action, intent } } }, at);
+  const post = (at, index, messageKind) => add('a' + at, 'assistant', {}, at,
+    { rootId: 'u0', inputIds: ['u' + index], messageKind }, { turnCompleted: true });
+  command(21, 'inspect_closeout');
+  command(31, 'request_control', 'closeout');
+  post(32, 3, 'progress');
+  command(33, 'inspect_closeout');
+  command(34, 'commit_closeout');
+  post(35, 3, 'closeout');
+  add('restore', 'user', {}, 42, { systemEvent: { activityId: 'u0', action: 'restore' } });
+  command(51, 'request_control', 'archive_only');
+  post(54, 5, 'closeout');
+  return { db, command };
+}
+
+test('verifies actual closeout, an earlier progress update, read-only inspection, restoration and archive-only separately', () => {
+  const { db, command } = controlFixture();
+  try {
+    assert.deepEqual(readControlSession(db, 'test'), { ok: true, checked: 11, failed: [], userCount: 6,
+      progressMs: 2, closeoutMs: 5, laneCount: 1 });
+    command(14, 'cancel');
+    command(52, 'recycle_temporary');
+    db.exec("UPDATE messages SET rewind_at=60 WHERE client_id IN ('a32','tool34','restore')");
+    assert.deepEqual(readControlSession(db, 'test').failed,
+      ['noEarlyAction','noEarlyCommit','conditional','progress','restore','archiveOnly']);
+    assert.throws(() => readControlSession(db, 'other'), /dedicated/);
+  } finally {
+    db.close();
+  }
+});
+
+test('requires the original execution, actual delivery evidence and completed archival on a non-project handoff', () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    db.exec(`CREATE TABLE sessions(id TEXT, cleared_at INTEGER, status TEXT, project_dir TEXT);
+      CREATE TABLE messages(client_id TEXT, session_id TEXT, role TEXT, content TEXT, agent_meta TEXT, created_at INTEGER, rewind_at INTEGER);
+      CREATE TABLE bot_delegations(child_session_id TEXT, parent_session_id TEXT, status TEXT, context_refs_json TEXT, accepted_at INTEGER);
+      INSERT INTO sessions VALUES ('test',NULL,'active',NULL),('worker',NULL,'archived',NULL);
+      INSERT INTO bot_delegations VALUES ('worker','test','completed','{"duplex":{"rootId":"root"},"evidence":"arithmetic","publication":{"text":"published"}}',1);
+      INSERT INTO messages VALUES ('buddy-activity:dispatch:worker','worker','user','{}','{}',1,NULL),
+        ('buddy-activity:continue:worker:2','worker','user','{}','{}',11,NULL);`);
+    const insert = db.prepare("INSERT INTO messages VALUES (?,'test',?,?,?,?,NULL)");
+    for (const [i, input] of handoffInputs.entries()) {
+      const id = i ? 'u' + i : 'root';
+      const target = { rootId: 'root', state: 'completed', deliveredToActivity: true,
+        executionAction: ['dispatched', 'continued'][i], intent: i === 2 ? 'closeout' : undefined };
+      insert.run(id, 'user', JSON.stringify({ text: input.text, activityRootId: input.pinned ? 'root' : undefined }),
+        JSON.stringify({ buddyParallel: { targets: [target], state: 'completed' }, ...(i === 0 && {
+          agentBotArchivedAt: 25, agentBotCloseout: { phase: 'completed' },
+        }) }), i * 10);
+      insert.run('a' + i, 'assistant', ['153 + 78 = 231', '197, 少34', '收尾完成'][i],
+        JSON.stringify({ turnCompleted: true, buddyParallel: { rootId: 'root', inputIds: [id],
+          messageKind: i === 2 ? 'closeout' : 'delivery' } }), i * 10 + 3);
+    }
+    assert.deepEqual(readHandoffSession(db, 'test'), { ok: true, checked: 9, failed: [], userCount: 3, executionCount: 1 });
+    db.exec(`UPDATE sessions SET status='active' WHERE id='worker';
+      UPDATE bot_delegations SET context_refs_json=json_remove(context_refs_json, '$.evidence');
+      UPDATE messages SET rewind_at=40 WHERE client_id='buddy-activity:continue:worker:2';`);
+    assert.deepEqual(readHandoffSession(db, 'test').failed, ['continued','verification','closed']);
+    assert.throws(() => readHandoffSession(db, 'other'), /dedicated/);
   } finally {
     db.close();
   }

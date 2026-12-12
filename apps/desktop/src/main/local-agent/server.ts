@@ -37,6 +37,7 @@ export interface LocalAgentOpen {
   model: Omit<LocalAgentModel, 'engine'> & { engine: LocalAgentModel['engine'] | 'acp' };
   hostOwned?: true;
   durableDiscriminator?: { key: string; resume?: string };
+  isolatedReview?: true;
   effort?: string;
   instructions?: string;
   access: 'none' | 'full';

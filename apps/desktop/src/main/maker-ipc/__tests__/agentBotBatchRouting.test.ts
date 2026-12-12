@@ -28,7 +28,7 @@ async function classifier(...outputs: unknown[]) {
       id: 'fixture', resumed: Boolean(resume), close: async () => {},
       async call(_method, params) {
         calls.push((params.parts as { text: string }[])[0]!.text);
-        host.emit({ type: 'text', data: JSON.stringify(outputs.shift() ?? empty) });
+        host.emit({ type: 'text', data: JSON.stringify(outputs.shift() ?? { ...empty, noAction: true }) });
         host.emit({ type: 'usage', data: { input: 25_076, cached: 23_552 } });
         host.emit({ type: 'turn_end', data: { status: 'completed' } });
       },
@@ -155,6 +155,9 @@ it('keeps a new goal addressable by a later event without sharing attachment or 
   const f = await classifier({ decisions: [
     { eventId: 'new1', targets: [{ new: { kind: 'question', goal: '标语' }, context: { messages: ['later'] } }] },
     { eventId: 'u2', targets: [{ activityId: 'new1', context: { messages: ['new1', 'later'] } }] },
+  ] }, { decisions: [
+    { eventId: 'new1', targets: [{ new: { kind: 'question', goal: '标语' } }] },
+    { eventId: 'u2', targets: [{ activityId: 'new1', context: { messages: ['later'] } }] },
   ] });
   const decisions = await routeAgentBotBatch([
     f.options('new1', '写标语'),
@@ -175,7 +178,7 @@ it.each([
   [{ eventId: 'u1', targets: [{ activityId: '采购', supersededBy: 'u2' }] }, { eventId: 'u2', targets: [{ activityId: '运输' }] }],
   [{ eventId: 'u1', targets: [] }, { eventId: 'u2', targets: [{ activityId: '运输', attachmentIds: ['input:1'] }] }],
 ].map(decisions => ({ decisions })))('rejects malformed or cross-event output and retries once on a clean window %#', async bad => {
-  const good = { decisions: [{ eventId: 'u1', targets: [] }, { eventId: 'u2', targets: [], reply: '你好' }] };
+  const good = { decisions: [{ eventId: 'u1', targets: [], noAction: true }, { eventId: 'u2', targets: [], reply: '你好' }] };
   const f = await classifier(bad, good);
   const result = await routeAgentBotBatch([f.options('u1', '收到', {
     attachments: [{ id: 'input:1', name: 'one', available: true, type: 'image' }],
@@ -288,14 +291,15 @@ it('treats short event numbers as batch-local and never as an activity ID', asyn
   expect(f.calls).toHaveLength(1);
 });
 
-it.each([undefined, 'compete_and_review'])('preserves independent viewpoints when the model returns mode %s', async collaborationMode => {
+it.each(['independent', 'compete_and_review'])('preserves the explicit mode %s regardless of wording', async collaborationMode => {
   const text = '用两个独立会话分别判断并汇总';
-  const f = await classifier({ collaborationMode,
-    targets: ['成本', '时效'].map(goal => ({ new: { kind: 'question', goal }, speakerLabel: goal, part: text })) });
+  const f = await classifier({ collaborationMode, sharedRequest: true,
+    targets: ['成本', '时效'].map(goal => ({ new: { kind: 'question', goal }, speakerLabel: goal,
+      collaborationRole: goal === '成本' && collaborationMode === 'compete_and_review' ? 'reviewer' : 'participant' })) });
   const result = await routeAgentBotInput(f.options('u', text));
   expect(result).toMatchObject({ targets: [
-    { collaborationMode: 'round_robin', speakerLabel: '成本' },
-    { collaborationMode: 'round_robin', speakerLabel: '时效' },
+    { collaborationMode, speakerLabel: '成本', part: text },
+    { collaborationMode, speakerLabel: '时效', part: text },
   ] });
 });
 
@@ -384,8 +388,9 @@ it('resolves an absolute target position before excluding the superseded part of
 
 it('shares the original discussion question when all independent perspectives omit identical text', async () => {
   const text = '两个独立会话分别评估这笔差额，最后汇总。';
-  const f = await classifier({ collaborationMode: 'round_robin',
-    targets: ['成本', '时效'].map(goal => ({ new: { kind: 'question', goal }, speakerLabel: goal })) });
+  const f = await classifier({ collaborationMode: 'round_robin', sharedRequest: true,
+    targets: ['成本', '时效'].map(goal => ({ new: { kind: 'question', goal }, speakerLabel: goal,
+      collaborationRole: goal === '时效' ? 'moderator' : 'participant' })) });
   const result = await routeAgentBotInput(f.options('u', text));
   expect(result).toMatchObject({ targets: [
     { part: text, speakerLabel: '成本', collaborationMode: 'round_robin' },
@@ -504,4 +509,163 @@ it('never retries an open after owner cancellation or an already sent model requ
   }))).rejects.toThrow('did not finish');
   expect(fail).toHaveBeenCalledOnce();
   expect(f.samples).toMatchObject([{ failure: 'aborted' }, { failure: 'turn' }]);
+});
+
+it('keeps a slot for old evidence during a sustained burst without delaying the first waiting user', async () => {
+  const h = queue();
+  const now = vi.spyOn(performance, 'now').mockReturnValue(0);
+  try {
+    await h.start();
+    await h.receipt('old');
+    now.mockReturnValue(12_000);
+    for (let i = 0; i < 9; i++) await h.submit('u' + i);
+    h.release.resolve();
+    await vi.waitFor(() => expect(h.trace).toContain('skip u8'));
+    expect(h.batches[0]).toEqual(['old', 'u0', 'u1', 'u2', 'u3', 'u4', 'u5', 'u6']);
+    expect(h.batches.flat().filter(id => id === 'old')).toHaveLength(1);
+  } finally {
+    now.mockRestore();
+  }
+});
+
+it('repairs an ungrounded claim with a precise reason and never repeats the rejected reply in the retry', async () => {
+  const bad = '已经归档并交付了';
+  const f = await classifier({ targets: [], reply: bad }, { targets: [], statusActivityIds: ['采购'] });
+  const onRepair = vi.fn();
+  const review = vi.fn(async () => JSON.stringify({ covered: true, bounded: true, truthful: false }));
+  const route = await routeAgentBotInput(f.options('u', '采购进展如何', { review, onRepair }));
+  expect(route).toMatchObject({ targets: [], statusActivityIds: ['采购'] });
+  expect(onRepair).toHaveBeenCalledWith('truth');
+  expect(JSON.parse(f.calls[1]!).repair).toContain('completion');
+  expect(f.calls[1]).not.toContain(bad);
+  expect(review).toHaveBeenCalledOnce();
+});
+
+it('resolves batch references with the real goal and correction when checking an assignment', async () => {
+  const f = await classifier({ decisions: [
+    { eventId: 1, targets: [{ activityId: '运输', part: '运输周五交', supersededBy: 2 },
+      { new: { kind: 'question', goal: '写标语' }, part: '写标语', context: { constraints: ['不要日期'] } }] },
+    { eventId: 2, targets: [{ activityId: '运输', part: '运输改周四' }, { activityId: '@1.2', part: '标语保留' }] },
+  ] });
+  const checks: string[] = [];
+  const review = async (prompt: string) => {
+    checks.push(prompt);
+    return JSON.stringify({ covered: true, bounded: true, truthful: true });
+  };
+  const [first, second] = await routeAgentBotBatch([
+    f.options('one', '请运输周五交，写标语，不要日期', { review }), f.options('two', '运输改周四，标语保留', { review }),
+  ]);
+  expect(first).toMatchObject({ targets: [{ new: { goal: '写标语' } }] });
+  expect(second).toMatchObject({ targets: [{ activityId: '运输' }, { activityId: 'one' }] });
+  expect(checks).toHaveLength(1);
+  expect(JSON.parse(checks[0]!.split('\n').at(-1)!)).toMatchObject({
+    eventId: 1, goals: [{ id: '运输', goal: '运输' }], superseded: [{ activityId: '运输', by: 2 }],
+    events: [{ id: 1 }, { id: 2, text: '运输改周四，标语保留' }],
+  });
+});
+
+it('keeps shared restrictions with a same-batch correction and removes only references already supplied to that target', async () => {
+  const text = '采购和运输周五交。另写标语。不设提醒。';
+  const f = await classifier({ decisions: [
+    { eventId: 1, targets: [
+      { activityId: '采购', part: '采购和运输周五交。', context: { constraints: ['不设提醒。'] } },
+      { activityId: '运输', part: '采购和运输周五交。', context: { constraints: ['不设提醒。'] }, supersededBy: 2 },
+      { new: { kind: 'question', goal: '写标语' }, part: '另写标语。' },
+    ] },
+    { eventId: 2, targets: [
+      { activityId: '运输', part: '运输改周四', context: { messages: ['first'], constraints: ['不设提醒。'] } },
+      { activityId: '@1.3', part: '标语不写日期', context: { messages: ['first'] } },
+    ] },
+  ] });
+  const review = vi.fn(async () => '{"covered":false,"bounded":false,"truthful":false}');
+  const requests = [f.options('first', text, { review }), f.options('follow', '运输改周四，标语不写日期', { review })];
+  const [first, second] = await routeAgentBotBatch(requests);
+  expect(first).toMatchObject({ targets: [{ activityId: '采购' }, { new: { goal: '写标语' } }] });
+  expect(second).toMatchObject({ targets: [{ activityId: '运输', context: {
+    replaces: [{ inputId: 'first', start: 0, end: '采购和运输周五交。'.length }],
+    constraints: [{ inputId: 'first', start: text.indexOf('不设'), end: text.length }] } }, { activityId: 'first' }] });
+  expect(JSON.stringify(second)).not.toContain('"messages"');
+  expect(await routeAgentBotBatch(requests)).toEqual([first, second]);
+  expect(f.calls).toHaveLength(1);
+  expect(review).not.toHaveBeenCalled();
+});
+
+it('holds concurrent owner corrections together even when an invalid batch needs independent decisions', async () => {
+  const h = queue();
+  const runs: string[][] = [];
+  h.ports.decideBatch = async () => { throw new Error('Malformed result'); };
+  await h.start();
+  h.ports.decide = async input => input.clientId === 'first'
+    ? { targets: [{ new: { kind: 'question', goal: '标语' } }], moveInputIds: [] }
+    : { targets: [{ activityId: 'first' }], moveInputIds: [] };
+  h.ports.run = async batch => {
+    runs.push(batch.inputs.map(item => item.clientId));
+    return 'one result';
+  };
+  await h.submit('first');
+  await h.submit('correction');
+  h.release.resolve();
+  await vi.waitFor(() => expect(h.trace).toContain('settle correction'));
+  expect(runs).toEqual([['first', 'correction']]);
+});
+
+it('does not replay classification when the independent check is unavailable', async () => {
+  const f = await classifier({ targets: [], reply: 'done' });
+  const review = async () => { throw new Error('upstream unavailable'); };
+  await expect(routeAgentBotInput(f.options('u', 'report', { review }))).rejects.toThrow(/independent check/);
+  expect(f.calls).toHaveLength(1);
+});
+
+it('lets a new owner message interrupt a slow read-only observation and includes the same evidence exactly once', async () => {
+  vi.useFakeTimers();
+  const h = queue();
+  const entered = Promise.withResolvers<void>();
+  try {
+    h.ports.decide = async (_input, _activities, signal) => {
+      entered.resolve();
+      return new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+    };
+    await h.receipt('slow');
+    await entered.promise;
+    await vi.advanceTimersByTimeAsync(16_000);
+    expect(h.trace).toEqual(['receive slow']);
+    await h.submit('user');
+    await vi.advanceTimersByTimeAsync(1600);
+    expect(h.batches).toEqual([['slow', 'user']]);
+    expect(h.trace.filter(item => item.startsWith('skip'))).toEqual(['skip slow', 'skip user']);
+    expect(h.trace.some(item => item.startsWith('settle'))).toBe(false);
+    expect(h.ports.warn).not.toHaveBeenCalled();
+  } finally {
+    h.duplex.abortAll();
+    vi.useRealTimers();
+  }
+});
+
+it('rejects constraints borrowed from an unrelated activity even when event IDs are in the same batch', async () => {
+  const bad = { decisions: [
+    { eventId: 1, targets: [{ activityId: '采购', context: { constraints: ['不改价格'] } }] },
+    { eventId: 2, targets: [{ activityId: '运输', context: { constraints: ['不改价格'] } }] },
+  ] };
+  const f = await classifier(bad, bad);
+  await expect(routeAgentBotBatch([f.options('one', '采购不改价格'), f.options('two', '运输提前')])).rejects.toThrow(/constraint/);
+});
+
+it('uses explicit acknowledgement and scalar answers without asking another model to infer intent', async () => {
+  const f = await classifier({ targets: [], noAction: true }, { targets: [], reply: 9.25 }, { targets: [], reply: '-2' });
+  const review = vi.fn(async () => { throw new Error('unavailable'); });
+  expect(await routeAgentBotInput(f.options('a', '谢谢', { review }))).toMatchObject({ targets: [] });
+  expect(await routeAgentBotInput(f.options('b', '总值', { review }))).toMatchObject({ reply: '9.25' });
+  expect(await routeAgentBotInput(f.options('c', '结果呢', { review }))).toMatchObject({ reply: '-2' });
+  expect(review).not.toHaveBeenCalled();
+});
+
+it('keeps earlier blockers visible when the recent execution window is full', async () => {
+  const f = await classifier({ targets: [], statusActivityIds: ['采购'] });
+  const projects = Array.from({ length: 7 }, (_, id) => ({
+    id: 'work-' + id, title: 'test', state: id === 0 ? 'waiting' as const : 'completed' as const,
+  }));
+  await routeAgentBotInput(f.options('u', '采购状态', { activities: [{ ...activities[0]!, projects }] }));
+  const item = JSON.parse(f.calls[0]!).updated[0];
+  expect(item).toMatchObject({ projectCount: 7, earlierProjects: { waiting: 1, completed: 2 } });
+  expect(item.projects).toHaveLength(4);
 });

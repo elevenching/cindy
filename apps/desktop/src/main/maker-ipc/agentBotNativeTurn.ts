@@ -6,12 +6,6 @@ export class NativeActivityIdleTimeout extends Error {
   }
 }
 
-export function isReadOnlyAgentBotStatusQuestion(text: string): boolean {
-  const input = text.trim();
-  return /^(?:请\s*)?(?:(?:查|看|问)一下[，,：:\s]*)?(?:(?:现在|目前|当前)\s*)?(?:(?:情况|进展|状态)\s*(?:(?:如何|怎样|怎么样|是什么)(?:了|呢)?|了没)?|到哪(?:一步|里)了|有(?:什么|没有)?进展(?:了)?)[。.!！?？]?$/u.test(input)
-    || /^(?:please\s+)?(?:what(?:'s| is)\s+the\s+(?:(?:current|latest)\s+)?status|(?:check|show)\s+the\s+(?:(?:current|latest)\s+)?status|any\s+updates?)[.!?]?$/iu.test(input);
-}
-
 interface Waiter {
   inputId: string;
   finish(value: NativeActivityTerminal): void;

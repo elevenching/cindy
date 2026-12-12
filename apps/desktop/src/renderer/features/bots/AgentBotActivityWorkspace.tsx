@@ -159,7 +159,7 @@ export function AgentBotActivityInputStatus({ meta, botId, sessionId }: {
     return <span role="status" className="mt-1 flex justify-end text-12 text-[var(--text-secondary)]"
       data-agent-bot-input-status="classifying">{t('bots.duplex.processing')}</span>;
   }
-  if (meta.targets && meta.targets.length === 0) return null;
+  const unassigned = meta.targets?.length === 0;
   const targets = parallelBuddyTargets(meta);
   const multi = Boolean(meta.targets && meta.targets.length > 1);
   const entries: Array<{
@@ -170,6 +170,11 @@ export function AgentBotActivityInputStatus({ meta, botId, sessionId }: {
     failed?: boolean;
     targetLabel?: string;
   }> = [];
+  if (unassigned && (meta.state === 'failed' || meta.state === 'interrupted')) {
+    const failed = meta.state === 'failed';
+    entries.push({ key: meta.rootId, rootId: meta.rootId, state: meta.state, failed,
+      labelKey: failed ? 'bots.duplex.inputFailed' : 'bots.duplex.unconfirmed' });
+  }
   for (const target of targets) {
     if (target.state === 'accepted') continue;
     const targetLabel = multi ? (target.speakerLabel || target.new?.goal) : undefined;
@@ -222,7 +227,7 @@ export function AgentBotActivityInputStatus({ meta, botId, sessionId }: {
             </span>
           )}
           {entry.labelKey && <span>{t(entry.labelKey)}</span>}
-          {botId && sessionId && (
+          {!unassigned && botId && sessionId && (
             <button
               type="button"
               className="rounded px-1 py-0.5 text-12 text-[var(--text-secondary)] underline hover:text-foreground focus-visible:ring-1 focus-visible:ring-[var(--focus-ring)]"

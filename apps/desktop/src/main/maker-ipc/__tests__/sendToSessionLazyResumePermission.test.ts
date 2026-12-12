@@ -688,6 +688,20 @@ it.each(['main', 'peer'])('keeps Agent Bot peer evidence out of the %s direct me
   expect(persist).not.toHaveBeenCalled();
 });
 
+it.each([{ dispatcherSessionId: 'external' }, { origin: { kind: 'session', senderSessionId: 'external' } },
+  { origin: { kind: 'scheduler' } }, { sourcePlugin: { id: 'plugin' } }])('rejects a non-user source before it can enter the owner inbox %o', async source => {
+  const dbChain = { from: () => dbChain, where: () => dbChain, limit: async () => [{ role: 'canonical' }] };
+  const submit = vi.fn();
+  const h = botTaskDispatchHarness({}, {}, {
+    getDbClient: () => ({ drizzle: { select: () => dbChain } }),
+    isAgentBotCanonical: async () => true, submitBuddyParallelInput: submit,
+  });
+  const result = await h.sendToSessionInternal({ targetSessionId: 'main', ...source, message: 'Close this activity' });
+  expect(result).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+  expect(submit).not.toHaveBeenCalled();
+  expect(h.sentTo).toEqual([]);
+});
+
 describe('external handoff to hidden group lanes', () => {
   it('queues a verified card task return through the session tool without inheriting owner claims', async () => {
     const guard = { validate: vi.fn(async () => undefined), assertCurrent: vi.fn() };

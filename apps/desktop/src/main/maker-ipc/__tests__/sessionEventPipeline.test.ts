@@ -4713,6 +4713,8 @@ describe('Bot adapters in the shared event pipeline', () => {
   it.each([
     ['agent-bot-activity-review:review:1', undefined],
     ['agent-bot-activity-input:owner:continue:next', undefined],
+    ['agent-bot-activity-evidence:activity:1', undefined],
+    ['retry-evidence', 'agent-bot-activity-evidence:activity:1'],
     ['retry-checkpoint', 'agent-bot-activity-review:review:1'],
   ])('keeps activity drafts private from the first delta through cancel (%s)', async (inputId, retrySourceClientId) => {
     const h = harness();

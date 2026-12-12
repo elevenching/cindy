@@ -10,7 +10,7 @@ import { settleBuddyActivityCurrentReply } from '../../localDb/worker/opHandlers
 import type { DbTransport } from '../../localDb/client/DbTransport.js';
 import { canUseCanonicalBuddyCheckpoint, readBuddyActivityCheckpoint } from '../botTaskCoordination.js';
 import { agentBotAnswerId, readParallelBuddyMeta } from '../../../shared/buddyParallelDm.js';
-import { patchAgentBotTarget, readAgentBotActivityQuestionSource, readAgentBotBackground, readAgentBotDiscussionModel, readAgentBotEventIndex, reserveAgentBotAutomaticTurns, isAgentBotReceiptCurrent, readAgentBotGoalVersion, listAgentBotUnobservedPublications, readAgentBotRelayedEvidence, updateAgentBotInput } from '../agentBotLedger.js';
+import { patchAgentBotTarget, readAgentBotControlSource, visibleDuplexGoals, readAgentBotActivityQuestionSource, readAgentBotBackground, readAgentBotDiscussionModel, readAgentBotEventIndex, reserveAgentBotAutomaticTurns, isAgentBotReceiptCurrent, readAgentBotGoalVersion, listAgentBotUnobservedPublications, readAgentBotRelayedEvidence, updateAgentBotInput } from '../agentBotLedger.js';
 import { AGENT_BOT_BACKGROUND_BUDGET, buildAgentBotActivityTurnEnvelope } from '../agentBotActivityPolicy.js';
 import { readAgentBotRoute } from '../agentBotDuplex.js';
 import { finalizeAgentBotArchiveOnly, readAgentBotActivityInbox, writeAgentBotActivityArchive, writeAgentBotActivityCloseout } from '../agentBotActivityInbox.js';
@@ -175,7 +175,7 @@ function reviewResult(service: ReturnType<typeof createBuddyActivityService>, f:
   const checkpoint = checkpointFor(f, id, revision);
   return service.run({ sessionId: 'lead', coordination: checkpoint.coordination,
     duplex: { rootId, inputIds: [], laneSessionId: checkpoint.sessionId } },
-  { action: 'publish', activity_id: id, expected_revision: revision, conclusion }, ports);
+  { action: 'publish', activity_id: id, expected_revision: revision, conclusion, evidence: 'Checked execution ' + id + ' at revision ' + revision }, ports);
 }
 
 function continueCheckpoint(service: ReturnType<typeof createBuddyActivityService>, f: ReturnType<typeof fixture>,
@@ -1510,6 +1510,15 @@ it('excludes unbound failed receipts and observations from activity roots withou
   add('relay', 4, { receipt: { messageId: 'post' }, targets: [{ rootId: 'real', state: 'completed' }] });
   add('failed', 5, {});
   add('unbound', 6, { routingOutcome: 'classifying' });
+  for (const state of ['failed', 'interrupted'] as const) {
+    const id = 'unassigned-' + state;
+    const next = patchAgentBotTarget({ rootId: id, surface: 'agent-duplex', state: 'accepted',
+      routingOutcome: 'classifying' }, id, { state });
+    expect(next).toMatchObject({ rootId: id, state, targets: [] });
+    add(id, 7, next!);
+  }
+  expect(patchAgentBotTarget({ rootId: 'legacy', state: 'running', surface: 'agent-duplex' },
+    'legacy', { state: 'failed' })).toEqual({ rootId: 'legacy', state: 'failed', surface: 'agent-duplex' });
   const rows = await readAgentBotActivityInbox(db, { sessionId: 'lead' }, { botId: 'bot', clearedAt: null }, [], () => false);
   expect(rows.map(row => [row.rootId, row.state])).toEqual([['failed', 'failed'], ['real', 'completed']]);
 });
@@ -1874,6 +1883,7 @@ it('reuses one activity execution for registered research and changes while pres
     action: 'dispatch', key: 'q-proj', title: 'Inspect activity routing', message: 'Check buddyActivity.ts',
     project_path: '/repo/cindy', working_dir: '/repo/cindy/apps/desktop',
   }, ports));
+  expect(duplexQuery).toMatchObject({ executionScope: 'registered_project', projectPath: '/repo/cindy' });
   expect(dispatchedMessages.at(-1)).toBe('Check buddyActivity.ts');
   expect(dispatchedReplyMeta.at(-1)).toEqual({ activityId: duplexQuery.id, kind: 'project', activityExecution: true });
   const reviewing = mustRead(await f.service.run({ sessionId: duplexQuery.sessionId, inputId: `buddy-activity:dispatch:${duplexQuery.id}` }, {
@@ -1969,6 +1979,11 @@ it('keeps non-project research and changes in one execution while another activi
       progress: 'Read', conclusion: 'Independent result' }, ports));
   await f.service.onTerminal({ sessionId: sibling.sessionId, inputId: bInput, senderSessionId: 'lead',
     outcome: 'completed', blocked: () => false }, ports);
+  const report = checkpointFor(f, sibling.id, bReview.revision);
+  const unchecked = await f.service.run({ sessionId: 'lead', coordination: report.coordination,
+    duplex: { rootId: 'B', inputIds: [], laneSessionId: report.sessionId } },
+    { action: 'publish', activity_id: sibling.id, expected_revision: bReview.revision, conclusion: 'Reviewed B' }, ports);
+  expect(unchecked).toMatchObject({ ok: false, errorCode: 'CONFLICT' });
   expect(await reviewResult(f.service, f, 'B', sibling.id, bReview.revision, 'Reviewed B', ports)).toMatchObject({ ok: true });
   const [{ clientId: aInput }] = sendDuplexContinuation.mock.calls[0]!;
   const aExecution = { sessionId: first.sessionId, inputId: aInput };
@@ -2193,6 +2208,21 @@ it('replays the 353e8102 Bot card handoff using stable input and answer IDs', as
   expect(envelope).not.toMatch(/Foreign content|Rewound content|Cleared content|Later unrelated turn/);
   expect(await readAgentBotBackground(ledger, { sessionId: 'lead', botId: 'bot', clearedAt: 10, target: binding }))
     .toEqual(background);
+});
+
+it('keeps the 129th and later assignments and their conditions available without widening scope', async () => {
+  const put = sqlite.prepare(`INSERT INTO messages (id, session_id, client_id, role, content, agent_meta, created_at)
+    VALUES (?, 'lead', ?, 'user', ?, ?, ?)`);
+  for (let i = 1; i <= 260; i++) {
+    const id = 'm' + i;
+    const target = { rootId: 'm1', state: 'running', part: 'verify', attachmentIds: [], useQuote: false,
+      context: { activities: [], inputs: [], constraints: [{ inputId: id, start: 8, end: 16 }] } };
+    put.run(id, id, JSON.stringify({ text: 'verify, no edits', duplexAttachments: [{ id: 'a' }], replyQuote: { clientId: 'old' } }),
+      JSON.stringify({ buddyParallel: { rootId: 'm1', state: 'running', surface: 'agent-duplex', targets: [target] } }), i);
+  }
+  const goals = await visibleDuplexGoals({ db, assertCurrent: () => {} }, 'lead', 'm1');
+  expect(goals).toHaveLength(260);
+  expect(goals.at(-1)).toMatchObject({ id: 'm260', text: 'verify', constraints: ['no edits'], files: [], quotedClientId: undefined });
 });
 
 it('recovers the receiving activity’s goal from its persisted receipt binding', async () => {
@@ -2474,7 +2504,7 @@ it('projects each multi-intent activity transcript to its own verbatim slice, ta
       delegated: true,
       executionAction: 'dispatched',
       silent: true,
-      part: part1,
+      part: part1, attachmentIds: ['input:att-1'], useQuote: true,
       collaborationMode: 'independent',
       new: { kind: 'question', goal: 'Audit closeout' },
     },
@@ -2527,7 +2557,7 @@ it('projects each multi-intent activity transcript to its own verbatim slice, ta
   const view1 = await readFor('multi-source');
   expect(view1.content.text).toBe(part1);
   expect(view1.content.duplexAttachments).toEqual([attachment]);
-  expect(view1.content.files).toEqual([{ name: 'notes.md', path: '/tmp/notes.md' }]);
+  expect(view1.content.files).toEqual([]);
   expect(view1.content.replyQuote).toEqual({ clientId: 'prev-msg', role: 'user', excerpt: 'Earlier message' });
   expect(view1.content.pastedTextRanges).toEqual([{ start: part1.indexOf('First'), end: part1.indexOf('First') + 5, display: '[Pasted 1]' }]);
   expect(view1.meta.buddyParallel).toMatchObject({
@@ -2538,7 +2568,19 @@ it('projects each multi-intent activity transcript to its own verbatim slice, ta
 
   const view2 = await readFor(branch2);
   expect(view2.content.text).toBe(part2);
-  expect(view2.content.duplexAttachments).toEqual([attachment]);
+  expect(view2.content.duplexAttachments).toBeUndefined();
+  expect(view2.content.files).toBeUndefined();
+  expect(view2.content.images).toBeUndefined();
+  expect(view2.content.replyQuote).toBeUndefined();
+  const ledger = { db, assertCurrent: () => {} };
+  expect((await visibleDuplexGoals(ledger, 'lead', branch2))[0]).toMatchObject({ text: part2, files: [] });
+  expect((await visibleDuplexGoals(ledger, 'lead', 'multi-source'))[0]?.files).toEqual([attachment]);
+  const past = (rootId: string) => readAgentBotBackground(ledger, {
+    sessionId: 'lead', botId: 'bot', clearedAt: null,
+    target: { rootId, state: 'running', context: { activities: [], inputs: [], messages: ['multi-source'] } },
+  });
+  expect((await past('unrelated'))?.messages).toEqual([]);
+  expect((await past(branch2))?.messages).toMatchObject([{ text: part2, attachments: [] }]);
   expect(view2.content.pastedTextRanges).toEqual([{ start: part2.indexOf('Second'), end: part2.indexOf('Second') + 6, display: '[Pasted 2]' }]);
   expect(view2.meta.buddyParallel).toMatchObject({
     rootId: branch2,
@@ -2685,6 +2727,12 @@ it('completes closeout lifecycle for a non-project execution session without tri
   }, f.ports)) as ReturnType<typeof mustRead> & { title: string; projectPath?: string; workbenchUrl?: string | null };
   expect(dispatch.projectPath).toBeUndefined();
   expect(dispatch.workbenchUrl).toBeNull();
+  expect(dispatch).toMatchObject({ executionScope: 'standalone' });
+  expect(dispatch).not.toHaveProperty('kind');
+  const read = await f.service.run({ sessionId: dispatch.sessionId }, { action: 'read' }, f.ports);
+  expect(read).toMatchObject({ ok: true, activity: { executionScope: 'standalone' },
+    orchestration: { role: 'execution', activityId: dispatch.id } });
+  expect(mustRead(read)).not.toHaveProperty('kind');
   const completed = mustRead(await f.service.run({
     sessionId: dispatch.sessionId,
     inputId: 'buddy-activity:dispatch:' + dispatch.id,
@@ -3135,7 +3183,7 @@ it('keeps the 2-group work message isolated across turn envelopes and activity t
       delegated: true,
       executionAction: 'dispatched',
       silent: true,
-      part: group1,
+      part: group1, attachmentIds: ['input:' + attachment.id],
       collaborationMode: 'independent',
       new: { kind: 'question', goal: '审查活动 A 收尾是否完善' },
     },
@@ -3146,7 +3194,7 @@ it('keeps the 2-group work message isolated across turn envelopes and activity t
       delegated: true,
       executionAction: 'dispatched',
       silent: true,
-      part: group2,
+      part: group2, attachmentIds: ['input:' + attachment.id],
       collaborationMode: 'independent',
       new: { kind: 'question', goal: '排查补充指向消失与设计气泡查看活动入口' },
     },
@@ -3295,4 +3343,56 @@ it('forwards a verified prerequisite only along the same live goal version, excl
   expect(await read('other')).toEqual([]);
   put('buy-change', 'user', 'buy');
   expect(await read('order')).toEqual([]);
+});
+
+it('binds an assent to a current published question, selected scope and newest owner message', async () => {
+  const owner = { db, assertCurrent: () => {} };
+  const put = sqlite.prepare(`INSERT INTO messages (id, session_id, client_id, role, content, agent_meta, created_at)
+    VALUES (?, 'lead', ?, ?, ?, ?, ?)`);
+  const insert = (id: string, role: string, text: string, at: number, fields: object, data: object = {}) =>
+    put.run(id, id, role, JSON.stringify({ text, ...data }), JSON.stringify({
+      buddyParallel: { rootId: 'lane', surface: 'agent-duplex', state: 'completed', ...fields }, turnCompleted: true }), at);
+  const pendingControl = { action: 'closeout', expiresAt: Date.now() + 60_000, revision: 'v1', publicationId: 'offer' };
+  insert('instruction', 'user', '先检查，等我确认', 1, { targets: [{ rootId: 'lane', state: 'completed', pendingControl }] });
+  insert('offer', 'assistant', '核查通过，是否收尾？', 2, { messageKind: 'question', inputIds: ['instruction'] });
+  insert('yes', 'user', '就这么办', 3, { state: 'running', targets: [{ rootId: 'lane', state: 'running' }] },
+    { activityRootId: 'lane', replyQuote: { clientId: 'offer' } });
+  const read = (id = 'yes', roots = ['lane']) => readAgentBotControlSource(owner, 'lead', null, id, roots);
+  expect(await read()).toMatchObject({ text: '就这么办', pinned: 'lane', pending: pendingControl, question: '核查通过，是否收尾？' });
+  expect(await read('yes', ['elsewhere'])).toBeUndefined();
+  expect(await read('yes', ['lane', 'elsewhere'])).toBeUndefined();
+  sqlite.prepare("UPDATE messages SET rewind_at=4 WHERE client_id='offer'").run();
+  expect((await read())?.pending).toBeUndefined();
+  insert('relay', 'user', '同意', 4, { state: 'accepted', receipt: { rootId: 'elsewhere' } });
+  expect(await read('relay')).toBeUndefined();
+  expect((await read())?.pinned).toBe('lane');
+  insert('newer', 'user', '等一下', 5, { state: 'accepted' });
+  expect(await read()).toBeUndefined();
+});
+
+it('refuses to continue when a required condition can no longer be recovered', async () => {
+  await expect(readAgentBotBackground({ db, assertCurrent: () => {} }, {
+    sessionId: 'lead', botId: 'bot', clearedAt: null,
+    target: { rootId: 'a', state: 'running', context: { activities: [], inputs: [],
+      constraints: [{ inputId: 'missing', start: 0, end: 5 }] } },
+  })).rejects.toThrow(/conditions/);
+});
+
+it('recovers only the inherited restriction of a superseded clause for subsequent project handoffs', async () => {
+  const put = sqlite.prepare(`INSERT INTO messages (id, session_id, client_id, role, content, agent_meta, created_at)
+    VALUES (?, 'lead', ?, 'user', ?, ?, ?)`);
+  const text = '采购和运输周五交。另写标语。不设提醒。';
+  const target = { rootId: 'ship', state: 'running', part: '运输改周四', context: {
+    activities: [], inputs: [], replaces: [{ inputId: 'first', start: 0, end: '采购和运输周五交。'.length }],
+    constraints: [{ inputId: 'first', start: text.indexOf('不设'), end: text.length }],
+  } };
+  const meta = { rootId: 'buy', surface: 'agent-duplex', state: 'completed' };
+  put.run('first', 'first', JSON.stringify({ text }), JSON.stringify({ buddyParallel: { ...meta,
+    targets: [{ rootId: 'buy', state: 'completed', part: '采购和运输周五交。' }] } }), 1);
+  put.run('follow', 'follow', JSON.stringify({ text: '运输改周四，标语不写日期' }),
+    JSON.stringify({ buddyParallel: { ...meta, rootId: 'ship', state: 'running', targets: [target] } }), 2);
+  const read = () => visibleDuplexGoals({ db, assertCurrent: () => {} }, 'lead', 'ship');
+  expect(await read()).toMatchObject([{ text: '运输改周四', constraints: ['不设提醒。'] }]);
+  sqlite.prepare("UPDATE messages SET rewind_at=3 WHERE client_id='first'").run();
+  await expect(read()).rejects.toThrow(/scope/);
 });

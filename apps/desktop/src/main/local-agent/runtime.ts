@@ -237,6 +237,10 @@ export async function openLocalAgentRuntime(
     throw new LocalAgentError('UNSUPPORTED_ACCESS', 'This ACP session needs local host-only isolation.');
   }
   const durable = input.durableDiscriminator;
+  if (input.isolatedReview && (!input.hostOwned || input.access !== 'none' || input.tools.length || durable
+    || input.visibleSession || input.resume || engine === 'acp' || !input.instructions?.trim())) {
+    throw new LocalAgentError('UNSUPPORTED_ACCESS', 'A review requires a fresh host-only zero-tool run.');
+  }
   if (durable && (!input.hostOwned || input.access !== 'none' || input.tools.length
     || !/^[a-f0-9]{64}$/.test(durable.key))) {
     throw new LocalAgentError('UNSUPPORTED_ACCESS', 'The discriminator must use the host-only zero-tool capability.');
@@ -358,7 +362,7 @@ export async function openLocalAgentRuntime(
         url: bridge.url,
         token: bridge.token,
         hostToolsOnly: input.access === 'none',
-        ...(durable ? { pureSystemPrompt: true } : {}),
+        ...(durable || input.isolatedReview ? { pureSystemPrompt: true } : {}),
         ...(input.hostOwned && engine === 'acp' ? {
           isolatedPluginEngine: { toolNames: input.tools.map(tool => tool.name), emptyUrl: bridge.url + '/empty' },
         } : {}),

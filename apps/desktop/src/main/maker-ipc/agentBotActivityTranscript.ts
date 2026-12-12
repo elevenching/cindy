@@ -5,6 +5,7 @@ import { parallelBuddyTarget, readParallelBuddyMeta, type ParallelBuddyMeta } fr
 import type { DbClient } from '../localDb/client/DbClient.js';
 import { messages } from '../localDb/schema.js';
 import { extractMessagePreview } from '../localDb/mapper.js';
+import { agentBotAttachmentBody, agentBotMaterialScope, scopedAgentBotQuote, selectAgentBotAttachments } from './agentBotAttachments.js';
 import { duplexMetaJson, duplexRoot, duplexRootInput, duplexState, duplexSurface, duplexTargets } from './agentBotLedger.js';
 
 const PAGE_SIZE = 40;
@@ -95,13 +96,37 @@ function projectScopedBuddyParallelMeta(rawMeta: string, rootId: string): string
 function projectActivityTranscriptRow<T extends { role: string; content: string; agentMeta: string | null }>(
   row: T,
   rootId: string,
+  quoteSources: ReadonlyMap<string, string | null>,
 ): T {
   if (row.role !== 'user' || !row.agentMeta) return row;
   const meta = readParallelBuddyMeta(row.agentMeta);
   const target = parallelBuddyTarget(meta, rootId);
   if (!meta || !target) return row;
   const part = typeof target.part === 'string' && target.part.trim() ? target.part : undefined;
-  const content = part ? projectSlicedUserContent(row.content, part) : row.content;
+  let content = part ? projectSlicedUserContent(row.content, part) : row.content;
+  const scope = agentBotMaterialScope(meta, target);
+  if (scope.attachmentIds || content.includes('"replyQuote"')) {
+    try {
+      const body = JSON.parse(content);
+      if (body && typeof body === 'object' && !Array.isArray(body)) {
+        if (scope.attachmentIds) {
+          delete body.duplexAttachments;
+          delete body.duplexAttachmentIdentity;
+          delete body.files;
+          delete body.images;
+          Object.assign(body, agentBotAttachmentBody(selectAgentBotAttachments(row.content, scope.attachmentIds, 'input')));
+        }
+        if (!scope.useQuote) delete body.replyQuote;
+        else if (body.replyQuote?.clientId) {
+          const source = quoteSources.get(body.replyQuote.clientId);
+          const quoteScope = source !== undefined ? scopedAgentBotQuote(readParallelBuddyMeta(source), target) : undefined;
+          if (!quoteScope) body.replyQuote.excerpt = '';
+          else if (quoteScope.part) body.replyQuote.excerpt = quoteScope.part.slice(0, 480);
+        }
+        content = JSON.stringify(body);
+      }
+    } catch {}
+  }
   const agentMeta = projectScopedBuddyParallelMeta(row.agentMeta, rootId);
   if (content === row.content && agentMeta === row.agentMeta) return row;
   return { ...row, content, agentMeta };
@@ -168,15 +193,15 @@ export async function readAgentBotActivityTranscript(
   });
   const quoted = alias(messages, 'activity_quote');
   const quoteMeta = sql`case when json_valid(${quoted.agentMeta}) then ${quoted.agentMeta} end`;
-  const available = quotes.length ? await db.select({ clientId: quoted.clientId }).from(quoted)
+  const available = quotes.length ? await db.select({ clientId: quoted.clientId, agentMeta: quoted.agentMeta }).from(quoted)
     .where(and(eq(quoted.sessionId, sessionId), isNull(quoted.rewindAt), inArray(quoted.clientId, quotes),
       or(eq(quoted.role, 'user'), and(eq(quoted.role, 'assistant'),
         sql`json_extract(${quoteMeta}, '$.turnCompleted') = 1`,
         sql`coalesce(json_extract(${quoteMeta}, '$.botPrivateReply'), 0) != 1`)),
       clearedAt === null ? undefined : gt(quoted.createdAt, clearedAt))) : [];
-  const availableIds = new Set(available.map(row => row.clientId));
+  const availableIds = new Map(available.flatMap(row => row.clientId ? [[row.clientId, row.agentMeta] as const] : []));
   return {
-    rows: page.reverse().map(row => projectActivityTranscriptRow(row, rootId)),
+    rows: page.reverse().map(row => projectActivityTranscriptRow(row, rootId, availableIds)),
     latestResult: result && { clientId: result.clientId,
       summary: (extractMessagePreview(result.content, 'assistant') ?? '').replace(/\s+/g, ' ').trim().slice(0, 220) },
     unavailableQuotes: new Set(quotes.filter(id => !availableIds.has(id))),

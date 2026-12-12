@@ -4,8 +4,8 @@ import {
   buildAgentBotActivityTurnEnvelope,
   deriveActivityLifecycleStatus,
   projectPhaseToSummaryState,
-  selectNewDuplexProjectInputIds,
-  classifyActivityLanePublish,
+  selectNewDuplexProjectInputIds, agentBotExecutionRequest,
+  classifyActivityLanePublish, resolveAgentBotReply,
   isDirectAgentBotHandoff, readAgentBotRelayReply,
 } from '../agentBotActivityPolicy.js';
 
@@ -31,7 +31,7 @@ describe('agentBotActivityPolicy', () => {
     })).toBe('in_progress');
     expect(deriveActivityLifecycleStatus({
       running: false, hasPendingInputs: false, hasConclusion: true, lastOutcome: 'failed',
-    })).toBe('settled');
+    })).toBe('failed');
     expect(deriveActivityLifecycleStatus({
       running: false, hasPendingInputs: false, hasConclusion: false, lastOutcome: 'failed',
     })).toBe('failed');
@@ -114,8 +114,8 @@ describe('agentBotActivityPolicy', () => {
     expect(plainFollowUp).toMatch(/Clarify the wording$/);
   });
 
-  it('selects only current unclaimed running inputs for a newly dispatched project', () => {
-    const selected = selectNewDuplexProjectInputIds({
+  it('carries only selected earlier requests into the execution and rejects overlapping or stale work', () => {
+    const selection = {
       goals: [
         { id: 'm1', state: 'completed' },
         { id: 'm2', state: 'running' },
@@ -125,14 +125,21 @@ describe('agentBotActivityPolicy', () => {
       sourceId: 'm4',
       admittedInputIds: new Set(['m1', 'm2', 'm3', 'm4']),
       claimedByProjects: new Set(['m1', 'm2']),
-    });
-    expect(selected).toEqual(['m3', 'm4']);
+    };
+    expect(selectNewDuplexProjectInputIds(selection)).toEqual(['m4']);
+    const claim = (id: string) => selectNewDuplexProjectInputIds({ ...selection, requested: new Set([id]) });
+    expect(claim('m3')).toEqual(['m3', 'm4']);
+    for (const id of ['m1', 'm2', 'outside']) expect(() => claim(id)).toThrow();
+    expect(() => selectNewDuplexProjectInputIds({ ...selection, sourceId: 'm3', requested: new Set(['m4']) })).toThrow();
+    expect(agentBotExecutionRequest([{ id: 'm4', text: '核价', constraints: ['不得下单'] }], '限今天'))
+      .toContain('{"id":"m4","text":"核价","constraints":["不得下单"]}');
+    expect(agentBotExecutionRequest([], '核对进展')).toBe('核对进展');
   });
 
   it('keeps routine delegated replies in the activity and allows explicit owner-facing updates', () => {
     const waiting = { text: 'Checking the second case.', hasUnreviewedExecution: true, hasDelegatedInputs: true };
     expect(classifyActivityLanePublish(waiting)).toEqual({
-      shouldPublish: false, messageKind: 'chat', keepDelegated: true,
+      shouldPublish: true, messageKind: 'chat', keepDelegated: true,
     });
     expect(classifyActivityLanePublish({ ...waiting, requestedKind: 'progress' }))
       .toMatchObject({ shouldPublish: true, messageKind: 'progress', keepDelegated: true });
@@ -148,6 +155,25 @@ describe('agentBotActivityPolicy', () => {
     expect(classifyActivityLanePublish({ ...waiting, text: ' ' })).toMatchObject({ shouldPublish: false });
     expect(classifyActivityLanePublish({ ...waiting, hasUnreviewedExecution: false, hasDelegatedInputs: false }))
       .toEqual({ shouldPublish: true, messageKind: 'delivery', keepDelegated: false });
+  });
+
+  it('lets the activity distinguish a routine acknowledgement from a real blocker', async () => {
+    const requests = [{ id: 'one', text: '核价', delegated: true }];
+    const silent = await resolveAgentBotReply({ requests, text: '收到', review: async () => '{"kind":"silent","ids":["one"]}' });
+    expect(silent.ids).toEqual([]);
+    const question = await resolveAgentBotReply({ requests, text: '缺少资料，请补充', review: async () => '{"kind":"question","ids":["one"]}' });
+    expect(question).toMatchObject({ ids: ['one'], kind: 'question', unverified: false });
+    expect(await resolveAgentBotReply({ requests, text: '做完了', kind: 'delivery', review: async () => '' }))
+      .toMatchObject({ unverified: true });
+  });
+
+  it('allows partial publication without inheriting silence or dropping unmet inputs', async () => {
+    const requests = [{ id: 'one', text: '本条无需回复', silent: true }, { id: 'two', text: '价格' },
+      { id: 'three', text: '时效' }, { id: 'four', text: '已发', duplicate: true }];
+    expect(await resolveAgentBotReply({ requests, text: '价格为十元', review: async () => '{"kind":"chat","ids":["two"]}' }))
+      .toMatchObject({ ids: ['two'], uncovered: ['three'] });
+    expect(await resolveAgentBotReply({ requests, text: '都完成了', review: async () => '{"kind":"delivery","ids":["foreign"]}' }))
+      .toMatchObject({ ids: [], uncovered: ['two', 'three'], unverified: true });
   });
 
   it('renders read-only source activity snapshots even when no prior turn is attached', () => {
@@ -226,8 +252,12 @@ it('keeps same-chat feedback on host receipts without blocking execution session
   expect(isDirectAgentBotHandoff(undefined, 'chat')).toBe(false);
 });
 
-it('suppresses the entire relay if the model prefixes its silence signal with progress text', () => {
-  expect(readAgentBotRelayReply('我会核对原活动记录。[SILENT]')).toBe('');
+it('removes a legacy silence marker without losing accompanying content or accepting conflicting dispositions', () => {
+  expect(readAgentBotRelayReply('我会核对原活动记录。[SILENT]')).toBe('我会核对原活动记录。');
+  expect(readAgentBotRelayReply('{"disposition":"publish","text":"增加两天"}')).toBe('增加两天');
+  expect(readAgentBotRelayReply('{"disposition":"silent"}')).toBe('');
+  expect(() => readAgentBotRelayReply('')).toThrow();
+  expect(() => readAgentBotRelayReply('{"disposition":"silent","text":"有变化"}')).toThrow();
   expect(readAgentBotRelayReply(' [silent] ')).toBe('');
   expect(readAgentBotRelayReply(' 价格复核完成 ')).toBe('价格复核完成');
 });

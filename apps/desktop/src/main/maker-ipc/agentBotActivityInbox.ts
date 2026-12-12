@@ -152,6 +152,7 @@ export async function readAgentBotActivityInbox(
   pending: (sessionId: string) => boolean,
   activityRunning: (sessionId: string) => boolean = () => false,
   excludeInputId?: string,
+  completeIndex = false,
 ): Promise<AgentBotActivityItem[]> {
   const projects = new Map<string, BuddyActivityView[]>();
   for (const row of projectRows) {
@@ -210,7 +211,7 @@ export async function readAgentBotActivityInbox(
       desc(activeProjectIds.length ? sql`case when ${inArray(root, activeProjectIds)} then 1 else ${running} end` : running),
     ]),
       desc(sortTime), desc(root))
-    .limit(query.rootId ? 1 : 40);
+    .limit(query.rootId ? 1 : completeIndex ? -1 : 40);
   if (!rows.length) return [];
   const ids = rows.map(row => row.root);
   const sourceRows = await db.select({ id: messages.clientId, content: messages.content, root,

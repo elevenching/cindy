@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { AgentBotReviewUnavailable } from '../agentBotDecisionReview.js';
 import { readAgentBotDiscussionPost, runAgentBotDiscussion, type AgentBotDiscussionPost } from '../agentBotCollaboration.js';
 import {
   agentBotMergedReplyInstruction, createAgentBotDuplex, readAgentBotRoute, runAgentBotModel,
@@ -40,6 +41,10 @@ function harness(decisions: Map<string, Route>) {
       if (!decision) throw new Error('No published decision.');
       return decision;
     },
+    authorize: async (_input, actions) => actions.map(({ id, action }) => ({
+      id, action, ifReady: false, retain: false, scope: 'each',
+    })),
+    current: async () => true,
     async bind(input, id) {
       bound.set(input.clientId, id);
     },
@@ -154,14 +159,18 @@ describe('Agent Bot private timeline', () => {
     };
     const run = h.stage('finish');
     await h.duplex.submit({ clientId: 'finish', text: '收尾并归档', replyToClientId: 'quoted-result', activityRootId: 'activity-b' }, h.port);
-    expect(await run.started).toMatchObject({ rootId: 'activity-b', closeoutIntent: 'closeout' });
+    const selected = await run.started;
+    expect(selected.rootId).toBe('activity-b');
+    expect(selected.closeoutIntent).toBeUndefined();
+    selected.promoteControl();
     expect(h.routeLog).toEqual(['finish']);
     run.finish('report');
     await finished.promise;
   });
 
   it('interrupts the selected activity lane and preserves an unrelated running activity', async () => {
-    const h = harness(new Map([['A', project], ['B', project]]));
+    const h = harness(new Map<string, Route>([['A', project], ['B', project],
+      ['stop', { targets: [{ activityId: 'A', intent: 'cancel' }], moveInputIds: [] }]]));
     const started = deferred<void>();
     const unrelated = deferred<string>();
     h.port.resolveTarget = async () => ({ goal: 'A' });
@@ -484,7 +493,11 @@ it('asks the last turn to cover every earlier unpublished request', () => {
   ];
   expect(agentBotMergedReplyInstruction(inputs, 'a')).toBe('');
   expect(agentBotMergedReplyInstruction(inputs, 'b')).toContain('Which tasks are unfinished?');
-  expect(agentBotMergedReplyInstruction(inputs, 'b')).toContain('current request');
+  const combined = agentBotMergedReplyInstruction(inputs, 'b');
+  expect(combined).toContain('current request');
+  expect(combined).toContain('action=reply_scope');
+  for (const kind of ['chat', 'delivery', 'progress', 'question', 'attention']) expect(combined).toContain(kind);
+  expect(combined).toContain('including this final input: b');
   expect(agentBotMergedReplyInstruction([inputs[1]!], 'b')).toBe('');
 });
 
@@ -695,6 +708,7 @@ it('anchors replies to a split input even when a target already has an unpublish
 it('binds agreed per-target modes from the model as one persisted discussion group', async () => {
   const targets = ['Cost', 'Access', 'Safety'].map(speakerLabel => ({
     new: question, part: speakerLabel, speakerLabel, collaborationMode: 'round_robin',
+    collaborationRole: speakerLabel === 'Access' ? 'moderator' : 'participant',
   }));
   const route = readAgentBotRoute(JSON.stringify({ targets }), []);
   const h = harness(new Map([['discussion', route]]));
@@ -719,8 +733,8 @@ it('binds agreed per-target modes from the model as one persisted discussion gro
 it('allocates distinct persistent roots and grants the reviewer its peers', async () => {
   const route = readAgentBotRoute(JSON.stringify({
     collaborationMode: 'compete_and_review',
-    targets: ['One', 'Two', 'Reviewer'].map(speakerLabel => ({
-      new: question, part: speakerLabel, speakerLabel,
+    targets: ['One', 'Reviewer', 'Two'].map(speakerLabel => ({
+      new: question, part: speakerLabel, speakerLabel, collaborationRole: speakerLabel === 'Reviewer' ? 'reviewer' : 'participant',
     })),
   }), []);
   const h = harness(new Map([['combined', route]]));
@@ -729,13 +743,13 @@ it('allocates distinct persistent roots and grants the reviewer its peers', asyn
   await h.send('combined');
   await vi.waitFor(() => expect(bind).toHaveBeenCalledTimes(1));
   const roots = bind.mock.calls[0]?.[2] ?? [];
-  expect(roots.map(root => root.speakerLabel)).toEqual(['One', 'Two', 'Reviewer']);
+  expect(roots.map(root => root.speakerLabel)).toEqual(['One', 'Reviewer', 'Two']);
   expect(new Set(roots.map(root => root.rootId)).size).toBe(3);
   expect(roots[0]?.rootId).toBe('combined');
-  expect(roots[2]).toMatchObject({
+  expect(roots[1]).toMatchObject({
     rootInputId: 'combined',
     correlationId: 'combined',
-    observedActivityIds: roots.slice(0, 2).map(root => root.rootId),
+    observedActivityIds: [roots[0]?.rootId, roots[2]?.rootId],
   });
   h.duplex.abortAll();
 });
@@ -803,6 +817,7 @@ it('waits for the whole wave and starts each speaker with the same earlier posts
   const lastSpeaker = deferred<AgentBotDiscussionPost>();
   const calls: Array<[number, string[]]> = [];
   const posts = runAgentBotDiscussion(['A', 'B', 'C'], {
+    next: async (_, round) => round <= 2 ? { question: 'Compare evidence' } : 'summarize',
     read: async turn => turn.hopCount === 0 ? { rootId: 'A', text: 'A already spoke' } : undefined,
     contribute: async (turn, prior) => {
       calls.push([turn.hopCount, prior.map(post => post.rootId)]);
@@ -821,7 +836,7 @@ it('never starts a partial wave after exhausting the automatic budget', async ()
   const contribute = vi.fn(async turn => ({ rootId: turn.rootId, text: 'Disagreement' }));
   const onLimit = vi.fn();
   const posts = await runAgentBotDiscussion(['A', 'B', 'C'], {
-    read: async () => undefined, contribute, onLimit,
+    read: async () => undefined, contribute, onLimit, next: async () => ({ question: 'Remaining risks?' }),
     reserve: async (_wave, round) => round <= 1,
   });
   expect(posts).toHaveLength(3);
@@ -843,7 +858,9 @@ describe('closeout candidate isolation and concurrent status queries', () => {
       return { archived: false };
     };
     await h.duplex.submit({ clientId: 'owner-finish', text: '收尾', activityRootId: 'activity-a' }, h.port);
-    expect(await closeout.started).toMatchObject({ closeoutIntent: 'closeout', rootId: 'activity-a' });
+    const original = await closeout.started;
+    expect(original.rootId).toBe('activity-a');
+    original.promoteControl();
     const start = vi.fn(async () => ({ archived: true }));
     const prepare = vi.fn(async () => ({ mode: 'agent' as const, start }));
     const resumed = h.duplex.dispatchCloseout(h.port.sessionId, 'activity-a', prepare, true);
@@ -897,7 +914,9 @@ describe('closeout candidate isolation and concurrent status queries', () => {
     };
 
     await h.duplex.submit({ clientId: 'closeout-req', text: '收尾', activityRootId: 'activity-a' }, h.port);
-    expect(await closeoutRun.started).toMatchObject({ rootId: 'activity-a', closeoutIntent: 'closeout' });
+    const activity = await closeoutRun.started;
+    expect(activity.rootId).toBe('activity-a');
+    activity.promoteControl();
 
     const inquiryPublished = h.expectPublication('status-inquiry');
     await h.duplex.submit({ clientId: 'status-inquiry', text: '查一下，这个收尾到底在收什么？' }, h.port);
@@ -1062,7 +1081,7 @@ describe('closeout candidate isolation and concurrent status queries', () => {
     };
 
     await h.duplex.submit({ clientId: 'closeout-race', text: '收尾并归档', activityRootId: 'activity-race' }, h.port);
-    await closeoutRun.started;
+    (await closeoutRun.started).promoteControl();
     closeoutRun.finish('收尾完成');
     await h.duplex.submit({ clientId: 'concurrent-inquiry', text: '收尾卡在哪？' }, h.port);
     await routingStarted.promise;
@@ -1115,5 +1134,83 @@ it('keeps the shared cancellation intent for each eligible selected activity', a
   await h.duplex.submit({ clientId: 'shared-cancel', text: '取消这几个活动' }, h.port);
   await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(2));
   expect(run.mock.calls.map(([batch]) => [batch.rootId, batch.cancelIntent])).toEqual([['A', true], ['B', true]]);
+  h.duplex.abortAll();
+});
+
+it.each(['all', 'each'] as const)('checks every action scope after binding a multi-activity operation (%s)', async scope => {
+  const h = harness(new Map([['group-cancel', {
+    targets: [{ activityId: 'A', intent: 'cancel', groupScope: scope }, { activityId: 'B', intent: 'cancel', groupScope: scope }],
+    moveInputIds: [],
+  }]]));
+  h.port.restoreActivities = async () => [{ id: 'A', goal: '采购' }, { id: 'B', goal: '运输' }];
+  h.port.authorize = async (_input, actions) => actions.map(({ id, action }) => ({
+    id, action, ifReady: false, retain: false, scope,
+  }));
+  h.port.current = async (_input, grant) => grant.id === 'A';
+  const handled: string[] = [];
+  const stoppedAt: string[] = [];
+  h.port.run = async batch => {
+    handled.push(batch.rootId);
+    return 'checked';
+  };
+  h.port.settle = async (_input, root, state) => { stoppedAt.push(root + ':' + state); };
+  await h.duplex.submit({ clientId: 'group-cancel', text: '取消采购和运输活动' }, h.port);
+  await vi.waitFor(() => expect(stoppedAt).toHaveLength(2));
+  expect(handled).toEqual(scope === 'all' ? [] : ['A']);
+  expect(stoppedAt.sort()).toEqual([scope === 'all' ? 'A:failed' : 'A:completed', 'B:failed']);
+  h.duplex.abortAll();
+});
+
+it('reports a failed independent check on a pinned turn without publishing the provisional result', async () => {
+  const h = harness(new Map());
+  const item = { clientId: 'op', text: '符合条件就收尾', activityRootId: 'A' };
+  h.port.resolveTarget = async () => ({ goal: '采购' });
+  h.port.run = async () => { throw new AgentBotReviewUnavailable(); };
+  h.port.notice = vi.fn(async () => {});
+  const outcome = h.expectSettlement(item.clientId);
+  await h.duplex.submit(item, h.port);
+  expect(await outcome).toBe('failed');
+  expect(h.port.notice).toHaveBeenCalledWith(item, { issue: 'unavailable' });
+  expect(h.timeline).toEqual(['user:op']);
+  h.duplex.abortAll();
+});
+
+it('checks the entire group before committing any cancellation and then dispatches all members', async () => {
+  const h = harness(new Map([['both', {
+    targets: [{ activityId: 'A', intent: 'cancel' }, { activityId: 'B', intent: 'cancel' }], moveInputIds: [],
+  }]]));
+  h.port.restoreActivities = async () => [{ id: 'A', goal: '采购' }, { id: 'B', goal: '运输' }];
+  h.port.authorize = async (_input, actions) => actions.map(({ id, action }) => ({
+    id, action, ifReady: false, retain: false, scope: 'all',
+  }));
+  const started = deferred<boolean>();
+  const last = deferred<boolean>();
+  h.port.current = async (_input, grant) => {
+    if (grant.id === 'A') return true;
+    started.resolve(true);
+    return last.promise;
+  };
+  const run = vi.spyOn(h.port, 'run');
+  const done = vi.spyOn(h.port, 'settle');
+  await h.send('both');
+  await started.promise;
+  expect(run).not.toHaveBeenCalled();
+  last.resolve(true);
+  await vi.waitFor(() => expect(done).toHaveBeenCalledTimes(2));
+  expect(run.mock.calls.map(([batch]) => [batch.rootId, batch.cancelIntent])).toEqual([['A', true], ['B', true]]);
+  h.duplex.abortAll();
+});
+
+it.each(['each', 'all'] as const)('does not reissue a saved %s group authorization after a restart', async groupScope => {
+  const h = harness(new Map());
+  h.port.restoreActivities = async () => [{ id: 'A', goal: '采购' }, { id: 'B', goal: '运输' }];
+  h.port.restorePending = async () => [{ input: { clientId: 'old', text: '都收尾吧' },
+    targets: ['A', 'B'].map(rootId => ({ rootId, intent: 'closeout' as const, groupScope, state: 'running' as const })) }];
+  const run = vi.spyOn(h.port, 'run');
+  const done = vi.spyOn(h.port, 'settle');
+  await h.duplex.submit(undefined, h.port, true);
+  await vi.waitFor(() => expect(done).toHaveBeenCalledTimes(2));
+  expect(done.mock.calls.map(([, root, result]) => [root, result])).toEqual([['A', 'failed'], ['B', 'failed']]);
+  expect(run).not.toHaveBeenCalled();
   h.duplex.abortAll();
 });

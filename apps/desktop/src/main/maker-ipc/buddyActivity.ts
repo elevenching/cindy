@@ -201,7 +201,7 @@ function toView(
   const waitingForDecision = !cancellation && !row.completionDeliveredAt && row.childSessionId && pending(row.childSessionId);
   return {
     id: row.id.slice(BUDDY_ACTIVITY_ROW_PREFIX.length),
-    kind: ctx.kind,
+    ...(!ctx.duplex || projectPath ? { kind: ctx.kind } : {}),
     title: row.objective,
     ...(projectPath ? { projectPath } : {}),
     ...(projectName ? { projectName } : {}),
@@ -445,13 +445,15 @@ export async function isQueuedAgentBotSupplement(
 }
 
 function activityResult(row: Row, pending: Ports['pending']) {
-  const { kind, phase, conclusion, evidence, missingReceipt, currentReply, publication, followUp } = readContext(row);
+  const { duplex, phase, conclusion, evidence, missingReceipt, currentReply, publication, followUp } = readContext(row);
+  const view = toView(row, pending);
   const publicationReceipt = row.completionDeliveredAt && publication
     ? { state: 'delivered', sessionId: publication.sessionId, clientId: publication.outputId ?? resultClientId(row),
       ...(publication.replyToClientId && { replyToClientId: publication.replyToClientId }) }
     : phase === 'reviewing' && currentReply ? { state: 'pending_reply', sessionId: currentReply.sessionId, replyToClientId: currentReply.requestId }
     : undefined;
-  return { ok: true as const, activity: { ...toView(row, pending), kind, conclusion, evidence, publicationReceipt,
+  return { ok: true as const, activity: { ...view, conclusion, evidence, publicationReceipt,
+    ...(duplex && { executionScope: view.projectPath ? 'registered_project' as const : 'standalone' as const }),
     ...(followUp && { previousActivityId: followUp.previousActivityId }),
     ...(missingReceipt && phase !== 'completed' && { missingReceipt: { inputId: missingReceipt.inputId, outputId: missingReceipt.outputId } }),
   } };
@@ -615,7 +617,7 @@ async function sendCheckpoint(ports: ReceiptPorts, row: Row): Promise<SendResult
   const clientId = `${BUDDY_ACTIVITY_CHECKPOINT_PREFIX}${activityId}:${row.runSequence}`;
   const coordination = { delegationId: row.id, runSequence: row.runSequence, senderSessionId: executionId };
   const send = () => ports.send({ sessionId: target, ...(context.duplex && { silent: true as const }), message: context.duplex
-      ? message + ' You own this activity’s goal. Handle partial evidence, recoverable interruptions and follow-ups here. Use publish for the verified conclusion. Ask the owner only if they need to decide, or use post for a verified milestone or actionable blocker.'
+      ? message + ' You own this activity’s goal. Handle partial evidence, recoverable interruptions and follow-ups here. Publish the verified conclusion with concrete evidence for this revision. If the report lacks evidence, check the execution independently and include what you verified in the evidence field. Ask the owner only if they need to decide, or use post for a verified milestone or actionable blocker.'
       : message, clientId, coordination });
   const continuation = context.closeoutContinuation;
   if (ports.resumeDuplexCloseout && parent && context.duplex && continuation
@@ -943,7 +945,8 @@ export function createBuddyActivityService() {
   async function runActivity(caller: Caller, command: Exclude<BuddyActivityCommand, {
     action: 'prepare_restart_continuation' | 'resume_restart_continuation';
   }>, ports: Ports, restartRevision?: number) {
-    if (command.action === 'cancel_execution' || command.action === 'inspect_closeout' || command.action === 'archive_execution'
+    if (command.action === 'request_control' || command.action === 'reply_scope'
+      || command.action === 'cancel_execution' || command.action === 'inspect_closeout' || command.action === 'archive_execution'
       || command.action === 'recycle_temporary' || command.action === 'commit_closeout') {
       return fail('PERMISSION_DENIED', 'An active Agent Bot closeout turn is required.');
     }
@@ -1237,7 +1240,7 @@ export function createBuddyActivityService() {
         const evidence = missingReceipt ? command.evidence?.trim()
           : ctx.evidence || ((ctx.duplex || ctx.kind === 'query') && command.evidence?.trim()) || undefined;
         const reviewable = ctx.duplex
-          ? ctx.checkpoint?.ready && !ctx.checkpoint.nativeFailure && Boolean(evidence || (!missingReceipt && ctx.conclusion))
+          ? ctx.checkpoint?.ready && !ctx.checkpoint.nativeFailure && Boolean(evidence?.trim())
           : Boolean(evidence || (ctx.kind === 'query' && !missingReceipt && ctx.conclusion));
         if (ctx.phase !== 'reviewing' || !reviewable || ctx.continuation) return fail('CONFLICT', 'The activity has no reviewable verification evidence.');
         return finish(row, { ...ctx, evidence }, command.conclusion, undefined, currentReply);

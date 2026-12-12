@@ -66,7 +66,7 @@ function handle(id: string) {
     }),
   };
 }
-async function fixture(options: { opening?: (id: string) => void; released?: (id: string) => void; visible?: boolean; hostOwned?: true; access?: 'none' | 'full'; engine?: 'claude-code' | 'pi' | 'codex'; route?: { deviceId: string; providerId: string }; resolveRoute?: LocalAgentRouteResolver; resume?: string; trackLoad?: Parameters<typeof openLocalAgentRuntime>[6] } = {}) {
+async function fixture(options: { opening?: (id: string) => void; released?: (id: string) => void; visible?: boolean; hostOwned?: true; isolatedReview?: true; access?: 'none' | 'full'; engine?: 'claude-code' | 'pi' | 'codex'; route?: { deviceId: string; providerId: string }; resolveRoute?: LocalAgentRouteResolver; resume?: string; trackLoad?: Parameters<typeof openLocalAgentRuntime>[6] } = {}) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-local-runtime-'));
   cleanups.push(() => fs.rm(directory, { recursive: true, force: true }));
   const first = handle('first');
@@ -103,6 +103,7 @@ async function fixture(options: { opening?: (id: string) => void; released?: (id
       },
       access: options.access ?? 'none',
       hostOwned: options.hostOwned,
+      ...(options.isolatedReview && { isolatedReview: true, instructions: 'Verify scope only' }),
       tools: [],
       resume: options.resume,
       ...(options.visible ? { visibleSession: { title: 'TapTap', clientId: 'com.taptap.pc' } } : {}),
@@ -132,11 +133,25 @@ it('starts host-owned work locally with a disposable native workspace', async ()
   const opts = fixtureRun.maker.startLocalAgentSession.mock.calls[0][1];
   expect(path.relative(fixtureRun.directory, opts.workingDir)).toMatch(/^clients\/grant-a\/input-/);
   expect(opts[LOCAL_AGENT_CLIENT].storageDirectory).toBe(path.join(opts.workingDir, 'codex'));
+  expect(opts[LOCAL_AGENT_CLIENT].pureSystemPrompt).not.toBe(true);
   await fixtureRun.runtime.close();
   await expect(fs.stat(opts.workingDir)).rejects.toMatchObject({ code: 'ENOENT' });
   await expect(fixture({ hostOwned: true, resolveRoute: async () => ({
     providerId: 'remote-model', agentDeviceId: 'remote-computer',
   }) })).rejects.toThrow('requires a local execution provider');
+});
+
+it('isolates decision checks without changing ordinary sessions or allowing tool access', async () => {
+  const check = await fixture({ engine: 'codex', hostOwned: true, isolatedReview: true });
+  const options = check.maker.startLocalAgentSession.mock.calls[0][1];
+  expect(options[LOCAL_AGENT_CLIENT]).toMatchObject({ pureSystemPrompt: true, hostToolsOnly: true });
+  expect(options.userPrompt).toBe('Verify scope only');
+  expect(options.resumeSessionId).toBeUndefined();
+  await check.runtime.close();
+  await expect(fs.stat(options.workingDir)).rejects.toMatchObject({ code: 'ENOENT' });
+  await expect(fixture({ isolatedReview: true })).rejects.toThrow('zero-tool');
+  await expect(fixture({ hostOwned: true, isolatedReview: true, access: 'full' })).rejects.toThrow('zero-tool');
+  await expect(fixture({ hostOwned: true, isolatedReview: true, resume: 'other' })).rejects.toThrow('zero-tool');
 });
 
 describe('local client runtime lifecycle', () => {

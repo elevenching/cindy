@@ -844,3 +844,18 @@ it('quotes only each grouped slice in BotChatReplyTarget for the 2-group real 3-
   expect(locate).toHaveBeenLastCalledWith('work-real-quote');
   view2.unmount();
 });
+
+it('shows a failed or interrupted unassigned input without linking a fictional activity', () => {
+  const view = render(<>
+    <AgentBotActivityInputStatus meta={{ rootId: 'failed', state: 'failed', surface: 'agent-duplex', targets: [] }}
+      botId="bot-1" sessionId="lead-1" />
+    <AgentBotActivityInputStatus meta={{ rootId: 'stopped', state: 'interrupted', surface: 'agent-duplex', targets: [] }}
+      botId="bot-1" sessionId="lead-1" />
+    <AgentBotActivityInputStatus meta={{ rootId: 'direct', state: 'completed', surface: 'agent-duplex', targets: [] }}
+      botId="bot-1" sessionId="lead-1" />
+  </>);
+  expect(view.container.querySelectorAll('[data-agent-bot-input-status]')).toHaveLength(2);
+  expect(screen.getByText('bots.duplex.inputFailed')).toBeTruthy();
+  expect(screen.getByText('bots.duplex.unconfirmed')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'bots.duplex.viewActivity' })).toBeNull();
+});

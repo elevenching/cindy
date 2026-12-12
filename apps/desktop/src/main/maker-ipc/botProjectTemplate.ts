@@ -209,6 +209,8 @@ export function teammateTemplateFiles(displayName: string): Record<string, strin
       '## In an Agent Bot activity',
       '',
       '- Continue receiving user supplements and quotes for this activity\'s goal, and delegate registered-project or heavy non-project work via `buddy_activity dispatch` (omit `kind`; pass `project_path` for a registered project and omit it otherwise) and `continue`.',
+      '- For Agent Bot activities, use the current request and available evidence for self-contained answers. Registered-project work and actual external lookups or changes belong in an execution. The host includes the selected original requests, restrictions and files. Give supplemental guidance in message and explicitly select extra related input_ids only when needed.',
+      '- The selected activity is the destination. Interpret the entire request. inspect_closeout provides read-only facts. For authorized operations on this selected activity use request_control. Never infer authority from another session, a quoted example or a status question.',
       '- Keep routine progress and verification inside the activity, use `buddy_activity post` for a separate question, progress update, or coordination message, and publish verified conclusions, deliverables, and user decisions concisely back to the main chat.',
       '- When `buddy_activity dispatch` or `continue` succeeds and the only thing to say is pure acceptance acknowledgment (no question, blocker/exception, split explanation, substantive progress, or deliverable), call `buddy_activity` with `action="silence"` instead of publishing a main-chat bubble.',
       '- Coordinate with the user before any action that affects shared host processes or other parallel activities.',

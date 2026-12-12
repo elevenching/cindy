@@ -4,7 +4,7 @@ import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { expect, it, vi } from 'vitest';
 import { routeAgentBotInput } from '../agentBotRoutingHistory.js';
-import { createNativeActivityTurnWaiters, isReadOnlyAgentBotStatusQuestion, publishRetriedNativeActivityReply } from '../agentBotNativeTurn.js';
+import { createNativeActivityTurnWaiters, publishRetriedNativeActivityReply } from '../agentBotNativeTurn.js';
 import type { HostToolRun } from '../../local-agent/server.js';
 import { observeAgentBotCacheRequest } from '../../maker-host/agent-bot-cache-diagnostics.js';
 
@@ -66,7 +66,8 @@ it('retries an omitted group mode, preserves the decision on replay, and never s
       id: 'group-discriminator', resumed: Boolean(_route.resume), close: async () => {},
       async call(_method: string, input: Record<string, unknown>) {
         sends.push((input.parts as { text: string }[])[0]!.text);
-        const result = sends.length === 1 ? targets : targets.map(target => ({ ...target, collaborationMode: 'round_robin' }));
+        const result = sends.length === 1 ? targets : targets.map(target => ({ ...target, collaborationMode: 'round_robin',
+          collaborationRole: target.speakerLabel === 'Access' ? 'moderator' : 'participant' }));
         host.emit({ type: 'text', data: JSON.stringify({ targets: result }) });
         host.emit({ type: 'turn_end', data: { status: 'completed' } });
       },
@@ -74,7 +75,7 @@ it('retries an omitted group mode, preserves the decision on replay, and never s
   };
   try {
     const options = { directory, open, scope: ['lead', 'discussion-bot'], signal: new AbortController().signal,
-      assertCurrent: async () => {}, activities: [], input: { clientId: 'cohort', text: 'Have three people discuss and summarize.' } };
+      assertCurrent: async () => {}, activities: [], input: { clientId: 'cohort', text: 'Cost, Access, Safety' } };
     const parsed = await routeAgentBotInput(options);
     expect(parsed).toMatchObject({ targets: targets.map(target => ({ ...target, collaborationMode: 'round_robin' })) });
     expect(await routeAgentBotInput(options)).toEqual(parsed);
@@ -107,15 +108,6 @@ it('keeps a confirmed idle timeout tied to the original activity input', async (
   });
   await expect(waiting).resolves.toEqual({ outcome: 'failed', idleTimeout: true });
   expect(turns.settle('lane', ['owner-status'], { outcome: 'completed', outputId: 'late-answer' })).toBe(false);
-});
-
-it('only treats standalone status wording as eligible for the host’s status reply', () => {
-  for (const text of ['查一下，情况如何了？', '目前进展怎么样了？', '现在到哪一步了', "What's the current status?"]) {
-    expect(isReadOnlyAgentBotStatusQuestion(text)).toBe(true);
-  }
-  for (const text of ['情况如何？有问题就修复', '查一下状态，然后继续派发', 'Check the status and merge', '情况如何？\n请发布结果。']) {
-    expect(isReadOnlyAgentBotStatusQuestion(text)).toBe(false);
-  }
 });
 
 it('publishes and settles an exact manual retry after the original waiter has failed', async () => {
@@ -528,7 +520,7 @@ it('retains the open ledger across pinned and receipt turns, then reanchors afte
         id: 'persistent', resumed: Boolean(resume), close: async () => {},
         async call(_method: string, input: Record<string, unknown>) {
           payloads.push(JSON.parse((input.parts as { text: string }[])[0]!.text));
-          host.emit({ type: 'text', data: '{"targets":[]}' });
+          host.emit({ type: 'text', data: '{"targets":[],"noAction":true}' });
           host.emit({ type: 'turn_end', data: { status: 'completed' } });
         },
         async waitForCompaction() {
@@ -636,7 +628,7 @@ it('retries a rewritten split and preserves the exact user slices', async () => 
   }
 });
 
-it('keeps an explicit direct-answer request when the discriminator returns zero targets', async () => {
+it('requires an explicit disposition without creating work from punctuation', async () => {
   const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-routing-direct-answer-'));
   const text = '临时验收，直接回答：2 加 2 等于几？答案含验收词 SEED6B28。无需查询、派发或修改。';
   let output = '{"targets":[]}';
@@ -656,9 +648,13 @@ it('keeps an explicit direct-answer request when the discriminator returns zero 
   try {
     const route = (clientId: string, inputText = text) =>
       routeAgentBotInput({ ...options, input: { clientId, text: inputText } });
-    expect(await route('explicit')).toMatchObject({ kind: 'question', goal: text });
-    expect(await route('explicit')).toMatchObject({ kind: 'question', goal: text });
-    expect(modelCalls).toBe(1);
+    await expect(route('explicit')).rejects.toThrow(/disposition/);
+    expect(modelCalls).toBe(2);
+    output = '{"targets":[],"reply":"四，SEED6B28"}';
+    expect(await route('answered')).toMatchObject({ targets: [], reply: '四，SEED6B28' });
+    expect(await route('answered')).toMatchObject({ targets: [], reply: '四，SEED6B28' });
+    expect(modelCalls).toBe(3);
+    output = '{"targets":[],"noAction":true}';
     expect(await route('ack', '收到，不用直接回答：这里仅作记录。')).toMatchObject({ targets: [] });
     expect(await routeAgentBotInput({ ...options, input: { clientId: 'receipt', text },
       receipt: { ownerInputId: 'explicit', rootId: 'existing', messageId: 'publication', depth: 1 },
@@ -849,7 +845,7 @@ it('validates multi-segment verbatim parts, rejects full-message copies or reord
           ],
         },
       ]),
-    })).rejects.toThrow('Agent Bot independent targets must use distinct verbatim parts.');
+    })).rejects.toThrow(/verbatim parts|shared request|sharedRequest/);
 
     await expect(routeAgentBotInput({
       directory,
@@ -874,7 +870,7 @@ it('validates multi-segment verbatim parts, rejects full-message copies or reord
           ],
         },
       ]),
-    })).rejects.toThrow('Agent Bot independent targets must use distinct verbatim parts.');
+    })).rejects.toThrow(/verbatim parts|shared request|sharedRequest/);
 
     const splitA = '1. 排查桌面端构建失败并给出修复';
     const splitB = '2. 更新发布说明文档中的版本号';
@@ -938,19 +934,13 @@ it('routes the same owner instruction to multiple existing activities across int
       }
     }
     const targets = [{ activityId: 'A', intent: 'closeout' }, { activityId: 'B', intent: 'closeout' }];
-    expect(await classify('收到', { targets })).toMatchObject({ targets: [] });
-    expect(await classify('收到', { targets }, 'quote')).toMatchObject({ targets: [] });
-    expect(await classify('收到', {
-      targets: targets.map(target => ({ ...target, part: '收到' })),
-    }, 'quote')).toMatchObject({ targets: [] });
+    expect(await classify('确认上条问题', { targets: [], noAction: true }, 'quote')).toMatchObject({ targets: [] });
     expect(await classify('能收的都收尾', {
       targets: targets.map(target => ({ ...target, part: '能收的都收尾' })),
     }, 'quote')).toMatchObject({ targets });
     expect(await classify('能收的都收尾', {
       targets: targets.map(target => ({ ...target, part: '能收的都收尾' })),
     }, 'receipt')).toMatchObject({ targets: [] });
-    expect(await classify('收到', { targets: [{ new: { kind: 'project', goal: 'Run quoted order' } }] }, 'quote'))
-      .toMatchObject({ targets: [] });
     await expect(classify('请都按新方案调整', {
       targets: [{ activityId: 'A', part: '公开发版' }, { activityId: 'B' }],
     })).rejects.toThrow(/verbatim parts/);
@@ -1031,7 +1021,7 @@ it('retains one zero-tool runtime between turns and releases it on account inval
   const open = vi.fn(async (host: HostToolRun) => ({
     id: 'persistent', resumed: false, close,
     async call() {
-      host.emit({ type: 'text', data: '{"targets":[]}' });
+      host.emit({ type: 'text', data: '{"targets":[],"noAction":true}' });
       host.emit({ type: 'turn_end', data: { status: 'completed' } });
     },
   }));
@@ -1065,7 +1055,7 @@ it('reanchors the recent window on a prepared rotation when the model context gr
           call: async (_method: string, input: Record<string, unknown>) => {
             payloads.push((input.parts as { text: string }[])[0]!.text);
             host.emit({ type: 'usage', data: { input: opened.length === 1 ? 24_500 : 1000, cached: 0 } });
-            host.emit({ type: 'text', data: '{"targets":[]}' });
+            host.emit({ type: 'text', data: '{"targets":[],"noAction":true}' });
             host.emit({ type: 'turn_end', data: { status: 'completed' } });
           },
         };
@@ -1097,13 +1087,16 @@ it('lets a target retrieve a remembered message after its watermark when the mes
       open: async (_: unknown, host: HostToolRun) => ({
         id: 'discriminator', resumed: false, close: async () => {},
         async call() {
-          host.emit({ type: 'text', data: '{"targets":[{"activityId":"A","context":{"messages":["older","evidence","unknown"]}}]}' });
+          host.emit({ type: 'text', data: readSelectedMessages.mock.calls.length
+            ? '{"targets":[{"activityId":"A","context":{"messages":["evidence"]}}]}'
+            : '{"targets":[{"activityId":"A","context":{"messages":["older","evidence","unknown"]}}]}' });
           host.emit({ type: 'turn_end', data: { status: 'completed' } });
         },
       }),
     });
     expect(result).toMatchObject({ targets: [{ activityId: 'A', context: { messages: ['evidence'] } }] });
-    expect(readSelectedMessages).toHaveBeenCalledExactlyOnceWith(['older', 'evidence', 'unknown']);
+    expect(readSelectedMessages).toHaveBeenNthCalledWith(1, ['older', 'evidence', 'unknown']);
+    expect(readSelectedMessages).toHaveBeenNthCalledWith(2, ['evidence']);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

@@ -1,4 +1,4 @@
-import { isPlainRoutedActivityCloseout } from '../agentBotCloseoutRuntime.js';
+import { reviewAgentBotActions } from '../agentBotDecisionReview.js';
 import { expect, it, vi } from 'vitest';
 import { createAgentBotCloseoutRuntime, readCloseoutResumeReceipt, type CloseoutExecution } from '../agentBotCloseoutRuntime.js';
 import type { Session } from '@cindy/maker-core';
@@ -150,9 +150,13 @@ it('only reports release after Maker removes the exact runtime and supports retr
   expect(maker.closeSessionIfCurrent).toHaveBeenLastCalledWith(live, 'runtime-refresh', { onlyIfIdle: false, teardown });
 });
 
-it('recognizes a shared plain closeout slice without treating other actions as cleanup authorization', () => {
-  expect(isPlainRoutedActivityCloseout('把前面两个活动收尾')).toBe(true);
-  expect(isPlainRoutedActivityCloseout('把前面两个活动先推送再收尾')).toBe(false);
-  expect(isPlainRoutedActivityCloseout('前面两个活动是否要收尾？')).toBe(false);
-  expect(isPlainRoutedActivityCloseout('保留工作树并继续收尾')).toBe(false);
+it('does not authorize an additional operation or a subset of a required group', async () => {
+  const signal = new AbortController().signal;
+  const input = { text: '把前面两个活动收尾', candidates: [{ id: 'a', title: '采购' }, { id: 'b', title: '运输' }],
+    requested: [{ id: 'a', action: 'closeout' as const }] };
+  const review = async () => JSON.stringify({ scope: 'all', operations: input.candidates.map(({ id }) => ({ id, action: 'closeout', mode: 'now' })) });
+  expect(await reviewAgentBotActions(input, review, signal)).toEqual([]);
+  expect(await reviewAgentBotActions({ ...input, requested: [...input.requested, { id: 'b', action: 'closeout' }] }, review, signal))
+    .toMatchObject([{ id: 'a' }, { id: 'b' }]);
+  expect(await reviewAgentBotActions({ ...input, text: '把前面两个活动先推送再收尾' }, async () => '{"scope":"all","operations":[]}', signal)).toEqual([]);
 });

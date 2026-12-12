@@ -1,6 +1,5 @@
 import type { BuddyActivityCallback, BuddyActivityCommand } from '@cindy/mcps';
 import type { AgentBotActivityCloseout, AgentBotCloseoutItem } from '../../shared/agentBotActivities.js';
-import type { AgentBotTargetIntent } from '../../shared/buddyParallelDm.js';
 import type { CloseoutWorktreeInspection } from './agentBotActivityCloseout.js';
 import type { AgentBotTemporaryInspection } from './agentBotActivityTemporary.js';
 import type { DuplexCloseoutCheckpoint } from './buddyActivity.js';
@@ -22,45 +21,6 @@ export function readCloseoutResumeReceipt(
   if (closeout?.id === authorization.closeoutId && closeout.mode === 'agent'
     && (closeout.phase === 'working' || closeout.phase === 'pending')
     && sessionId === authorization.laneSessionId && permissionMode === authorization.permissionMode) return closeout;
-}
-
-export function ownerApprovedWorktreeRetention(text: string | undefined) {
-  return /^(保留工作树并继续收尾|keep the worktrees and finish the activity)[。.!！]?$/iu.test(text?.trim() ?? '');
-}
-
-export function explicitCloseoutIntent(text: string): Exclude<AgentBotTargetIntent, 'cancel'> | undefined {
-  const input = text.trim().replace(/[。.!！]$/u, '');
-  if (/^(?:请)?(?:把|将)?(?:这(?:个|项)活动)?(?:仅归档|只归档)$|^(?:please )?archive(?: this activity)? only$/iu.test(input)) {
-    return 'archive_only';
-  }
-  if (ownerApprovedWorktreeRetention(text)
-    || /^(?:请)?(?:给|为|把|将)?(?:这(?:个|项)活动)?(?:继续收尾|收尾(?:并归档)?|结单)$|^(?:please )?(?:finish|close out|wrap up)(?: this activity)?(?: and archive(?: it)?)?$/iu.test(input)) {
-    return 'closeout';
-  }
-}
-
-export function isPlainRoutedActivityCloseout(text: string) {
-  if (explicitCloseoutIntent(text) === 'closeout' && !ownerApprovedWorktreeRetention(text)) return true;
-  return /^(?:请\s*)?(?:帮我\s*)?(?:把|将|给|为)\s*(?:(?:前面|刚才|最近|上面|这)\s*)?(?:(?:[二两三四五六七八九十]|[0-9]{1,2})(?:个|项)|几个|这些|所有|全部)\s*(?:活动|事项)\s*收尾(?:并归档)?[。.!！]?$/u.test(text.trim())
-    || /^(?:please )?(?:close out|finish|wrap up) (?:both|all|the last two) activities[.!]?$/iu.test(text.trim());
-}
-
-export function permitsRoutedActivityCloseout(
-  text: string, intent: Exclude<AgentBotTargetIntent, 'cancel'>, exact: boolean, shared: boolean, goal: string,
-) {
-  if (exact && explicitCloseoutIntent(text) === intent) return true;
-  const phrase = text.trim().replace(/[。.!！]$/u, '');
-  if (/[？?\r\n]|不要|不用|是否|能否|怎么|如何|例如|假如|除了|除外|\b(?:do not|don't|how|whether)\b/iu.test(phrase)) return false;
-  const bounds = intent === 'closeout'
-    ? /^(?:请\s*)?(?:帮我\s*)?(?:把|将|给|为)\s*(.+?)\s*(?:继续收尾|收尾(?:并归档)?|结单)$/u
-    : /^(?:请\s*)?(?:帮我\s*)?(?:把|将|给|为)\s*(.+?)\s*(?:仅归档|只归档)$/u;
-  const name = bounds.exec(phrase)?.[1]?.trim();
-  const english = (intent === 'closeout'
-    ? /^(?:please )?(?:close out|finish|wrap up) (.+?)(?: and archive(?: it)?)?$/iu
-    : /^(?:please )?archive (.+?) only$/iu).exec(phrase)?.[1]?.trim();
-  const selected = name || english;
-  const target = selected?.replace(/(?:活动|事项)$/u, '').replace(/^[「“"']|[」”"']$/gu, '').trim();
-  return Boolean(selected && (shared || (exact && /^(?:这|该|当前|this|the current)/iu.test(selected)) || (target && target.length >= 2 && goal.includes(target))));
 }
 
 export interface CloseoutExecution {

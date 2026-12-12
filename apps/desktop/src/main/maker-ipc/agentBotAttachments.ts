@@ -3,6 +3,7 @@ import { stat } from 'node:fs/promises';
 import path from 'node:path';
 import { sanitizeAnnotationRegions } from '@cindy/maker-shared/image-annotation';
 import type { AgentInputSerializedFile } from '../../shared/agentInputQueue.js';
+import { parallelBuddyTarget, type AgentBotInputTarget, type ParallelBuddyMeta } from '../../shared/buddyParallelDm.js';
 import { isDangerousAttachmentName } from '../../shared/attachmentSafety.js';
 
 const MAX_ATTACHMENTS = 32;
@@ -12,6 +13,7 @@ export function readAgentBotSendFiles(value: unknown): AgentInputSerializedFile[
   if (value === undefined) return [];
   if (!Array.isArray(value) || value.length > MAX_ATTACHMENTS) throw new Error('Invalid Agent Bot attachments.');
   let inlineLength = 0;
+  const ids = new Set<string>();
   return value.map((raw: unknown) => {
     const file = raw as Partial<AgentInputSerializedFile> | null;
     if (!file || typeof file.name !== 'string' || !file.name.trim() || file.name.length > 255
@@ -19,7 +21,7 @@ export function readAgentBotSendFiles(value: unknown): AgentInputSerializedFile[
       || typeof file.ext !== 'string' || !/^[.\w+-]{0,32}$/.test(file.ext)
       || typeof file.mimeType !== 'string' || !/^[\w.+-]+\/[\w.+-]+$/.test(file.mimeType)
       || file.mimeType.length > 128 || typeof file.size !== 'number' || !Number.isSafeInteger(file.size) || file.size < 0
-      || typeof file.id !== 'string' || file.id.length > 256
+      || typeof file.id !== 'string' || !file.id.trim() || file.id.length > 256 || ids.has(file.id)
       || !file.category || !['image', 'pdf', 'text', 'office', 'file'].includes(file.category)
       || (file.url !== undefined && (typeof file.url !== 'string' || file.url.length > 4096
         || !/^(cindy-media|xdt-image):\/\//.test(file.url)))
@@ -27,6 +29,7 @@ export function readAgentBotSendFiles(value: unknown): AgentInputSerializedFile[
         || (inlineLength += file.base64.length) > MAX_INLINE_LENGTH || !/^[A-Za-z0-9+/]+={0,2}$/.test(file.base64)))) {
       throw new Error('Invalid Agent Bot attachment.');
     }
+    ids.add(file.id);
     return {
       id: file.id, name: file.name, path: file.path, ext: file.ext, size: file.size,
       category: file.category, mimeType: file.mimeType, url: file.url, base64: file.base64,
@@ -101,6 +104,33 @@ export function agentBotAttachmentSummary(content?: string): string {
 export function selectAgentBotAttachments(content: string | undefined, ids: readonly string[] | undefined, origin: 'input' | 'quote') {
   const files = readAgentBotInputBody(content).duplexAttachments ?? [];
   return ids ? files.filter(file => ids.includes(origin + ':' + file.id)) : files;
+}
+
+export function agentBotMaterialScope(meta: ParallelBuddyMeta, target: AgentBotInputTarget) {
+  const attachmentIds = target.attachmentIds ?? ((meta.targets?.length ?? 0) > 1 ? [] : undefined);
+  return {
+    attachmentIds,
+    useQuote: target.useQuote === true,
+    readQuote: target.useQuote === true || Boolean(attachmentIds?.some(id => id.startsWith('quote:'))),
+  };
+}
+
+export function scopedAgentBotQuote(meta: ParallelBuddyMeta | undefined, target: AgentBotInputTarget) {
+  if (!meta?.targets?.length) return {};
+  const match = parallelBuddyTarget(meta, target.rootId);
+  const selected = meta.targets.filter(entry => target.context?.activities.includes(entry.rootId));
+  const source = match ?? (selected.length === 1 ? selected[0] : meta.targets.length === 1 ? meta.targets[0] : undefined);
+  if (!source) return;
+  const { attachmentIds } = agentBotMaterialScope(meta, source);
+  return { part: source.part, attachmentIds: attachmentIds?.map(id => id.startsWith('input:') ? 'quote:' + id.slice(6) : '') };
+}
+
+export function agentBotQuoteFiles(content: string | undefined, meta: ParallelBuddyMeta | undefined, target: AgentBotInputTarget) {
+  if (meta?.surface !== 'agent-duplex') return [];
+  const scope = scopedAgentBotQuote(meta, target);
+  if (!scope) return [];
+  const ids = target.attachmentIds?.filter(id => id.startsWith('quote:')) ?? [];
+  return selectAgentBotAttachments(content, ids.filter(id => !scope.attachmentIds || scope.attachmentIds.includes(id)), 'quote');
 }
 
 export async function describeAgentBotAttachments(content: string | undefined, origin: 'input' | 'quote', resolve: (url: string) => string) {

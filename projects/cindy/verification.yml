@@ -13,14 +13,20 @@ testing:
       Codex 可执行文件，核实本地代理集成用例没有跳过。
     sourcePaths:
       - src/main/maker-ipc/agentBot*.ts
+      - src/main/maker-ipc/buddyActivity.ts
+      - src/main/maker-ipc/botProjectTemplate.ts
       - src/main/maker-ipc/register.ts
       - src/main/localDb/ipc/botCanonicalSession*.ts
+      - src/main/local-agent/runtime.ts
+      - src/main/local-agent/server.ts
+      - src/shared/agentBotActivities.ts
       - src/main/maker-host/agent-bot-cache-diagnostics.ts
       - src/shared/buddyParallelDm.ts
       - src/renderer/features/bots/**
     testRoots:
       - src/main/maker-ipc/__tests__
       - src/main/localDb/ipc/__tests__
+      - src/main/local-agent/__tests__
       - src/main/maker-host/__tests__
       - src/renderer/features/bots/__tests__
     full:
@@ -38,6 +44,9 @@ testing:
         - codexResponsesLifecycle.integration
         - sendToSessionLazyResumePermission
         - buddyHandoffRuntime
+        - local-agent/__tests__/runtime.integration
+        - sessionEventPipeline.test
+        - botProjectTemplate
       cwd: .
     requirements:
       - node
@@ -99,9 +108,13 @@ testing:
     purpose: 用专用测试伙伴检查用户意图、活动投递、调整、交付和讨论证据。真实模型调用与离线测试分开执行。
     sourcePaths:
       - src/main/maker-ipc/agentBot*.ts
+      - src/main/maker-ipc/buddyActivity.ts
+      - src/main/maker-ipc/botProjectTemplate.ts
       - src/main/maker-ipc/register.ts
       - src/shared/buddyParallelDm.ts
+      - src/renderer/features/bots/AgentBotActivityWorkspace.tsx
     testRoots:
+      - scripts/fixtures/agent-bot-status
       - src/main/maker-ipc/__tests__
     full:
       kind: agent
@@ -109,6 +122,15 @@ testing:
         - 在获准的隔离桌面和全新测试主聊中使用仓库根 node scripts/agent-bot-routing-acceptance.mjs
           --inputs 给出的八条虚构输入。
         - 连发前三条。等采购、运输和文案都交付后发第四条，跨活动复核结束再发第五条。讨论汇总后发第六条，直接答复后连发最后两条，等全部结果到齐。
+        - 另开专用主聊，按同一检查器 --control-inputs 的顺序逐条发送。标为 pinned
+          的消息在首条创建的活动内发送。检查完成前不提交下一项。
+        - 条件收尾后用 --controls
+          核对真实清单、进度、正式提交和归档。再恢复原活动并仅归档，重新核对未重复清理。不得使用工作活动或真实交付物。
+        - 再用 --handoff-inputs 在单独主聊测试非项目执行、沿用原会话及收尾。等每次交付后，按 pinned 指向原活动。用
+          --handoffs 核对交付证据、差额和执行归档。
+        - 用两个独立活动各接收一份虚构附件，再各自补充一份更正。核对四次交付的金额或件数、差额、活动和执行会话的实际输入。每条只传指定附件，原执行会话保持不变。
+        - 仓库根运行 pnpm ui:check --page agent-bot-status --case all --locale
+          zh-CN,en --theme all。核对窄屏和正常宽度，未派发失败有提示但无活动链接，已绑定和旧活动可以查看。
         - 用 Node 22.13
           及以上版本运行同一检查器，只读核对测试库和主聊，人工复核每项原话、逐活动结果、讨论首轮会话和实际模型。验证连发、空闲回收和原生恢复，记录未覆盖项并回收测试资源。不得用真实业务会话代替测试主聊。
     requirements:

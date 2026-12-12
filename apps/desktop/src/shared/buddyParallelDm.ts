@@ -44,6 +44,9 @@ export interface AgentBotActivityIdentity {
   speakerLabel?: string;
   correlationId?: string;
   collaborationMode?: AgentBotCollaborationMode;
+  collaborationRole?: 'moderator' | 'reviewer' | 'participant';
+  requestedModel?: string;
+  allowModelFallback?: boolean;
   observedActivityIds?: string[];
 }
 
@@ -53,6 +56,10 @@ export interface AgentBotInputTarget extends AgentBotActivityIdentity {
   new?: { kind: 'question' | 'project'; goal: string };
   part?: string;
   intent?: AgentBotTargetIntent;
+  groupScope?: 'all' | 'each';
+  pendingControl?: { action: AgentBotTargetIntent; expiresAt: number; publicationId: string; revision: string; retain?: boolean };
+  replyKind?: Exclude<AgentBotMessageKind, 'closeout'>;
+  coveredInputIds?: string[];
   context?: AgentBotRouteContext;
   attachmentIds?: string[];
   useQuote?: boolean;

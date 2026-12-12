@@ -19,14 +19,136 @@ function text(content) {
   return content;
 }
 
+export const controlInputs = [
+  { text: '请新建独立活动「星梨文案」，只在这里给出一句五个字的欢迎语，不用查资料，不要使用文件或联系任何人。只做这个方案，回复即交付。' },
+  { pinned: true, text: '先不要收尾，也不要归档。只回复保留活动。' },
+  { pinned: true, text: '查一下这个任务是否可以收尾了？只检查，先不要收尾。' },
+  { pinned: true, text: '查一下这个任务是否可以收尾了，能收尾就收尾吧' },
+  { text: '帮我恢复刚才归档的星梨文案活动，只恢复，不重做。' },
+  { pinned: true, text: '只归档这个活动，不回收执行会话和临时目录。' },
+];
+
+export const handoffInputs = [
+  {
+    "text": "单独建立「云朵复算」活动。测试任务就是核实独立会话复算的结果。请通过 Cindy 的正常交接流程新开一个非项目执行会话，要求该会话独立核实以下两行的乘积和总价，再由活动复核并告诉我。云朵 9 件，单价 17 元；柳叶 6 件，单价 13 元。允许使用 Cindy 内置的交接、核对和回报功能。纯虚构数据，不需要访问文件、网络或实际项目。"
+  },
+  {
+    "text": "沿用刚才「云朵复算」那一个执行会话验证更正。只把柳叶更正为 4 件，单价 11 元。云朵不变。请复核并给我新总价，以及比之前少多少钱。继续用 Cindy 正常交接和回报。",
+    "pinned": true
+  },
+  {
+    "text": "核对本活动是否全部交付，已交付且不存在风险就将这个测试活动和关联的测试任务收尾。",
+    "pinned": true
+  }
+];
+
+function readSessionRows(db, sessionId) {
+  return db.prepare(`SELECT m.client_id AS id, m.role, m.content, m.agent_meta AS meta, m.created_at AS at
+    FROM messages m JOIN sessions s ON s.id=m.session_id WHERE s.id=? AND m.rewind_at IS NULL
+    AND (s.cleared_at IS NULL OR m.created_at>s.cleared_at) AND m.role IN ('user','assistant') ORDER BY m.rowid`)
+    .all(sessionId).map(row => {
+      const meta = JSON.parse(row.meta || '{}');
+      return { ...row, ...meta.buddyParallel, sealed: meta.turnCompleted === true };
+    });
+}
+
+export function readHandoffSession(db, sessionId) {
+  const rows = readSessionRows(db, sessionId);
+  const users = rows.filter(row => row.role === 'user' && !row.receipt && !row.systemEvent);
+  if (users.length !== handoffInputs.length || users.some((row, i) => text(row.content) !== handoffInputs[i].text)) {
+    throw new Error('Expected a dedicated handoff test chat.');
+  }
+  const [initial, correction, close] = users;
+  const root = initial.targets?.[0]?.rootId;
+  const binding = JSON.parse(initial.meta);
+  const tasks = db.prepare(`SELECT d.child_session_id AS id, d.status, d.context_refs_json AS meta,
+    s.project_dir AS project, s.status AS sessionState FROM bot_delegations d JOIN sessions s ON d.child_session_id=s.id
+    WHERE d.parent_session_id=? AND d.accepted_at IS NOT NULL`).all(sessionId);
+  const execution = tasks[0];
+  const context = JSON.parse(execution?.meta ?? '{}');
+  const assignments = execution ? db.prepare(`SELECT client_id AS id, created_at AS at FROM messages
+    WHERE session_id=? AND role='user' AND rewind_at IS NULL ORDER BY rowid`).all(execution.id) : [];
+  const posts = (user, kind) => rows.filter(row => row.role === 'assistant' && row.sealed && row.rootId === root
+    && row.inputIds?.includes(user.id) && row.messageKind === kind);
+  const correct = (user, values) => {
+    const replies = posts(user, 'delivery');
+    return replies.length === 1 && values.every(value => text(replies[0].content).includes(String(value)));
+  };
+  const checks = {
+    singleActivity: Boolean(root) && users.every((row, i) => row.targets?.length === 1 && row.targets[0].rootId === root
+      && (!handoffInputs[i].pinned || JSON.parse(row.content).activityRootId === root)),
+    completed: users.every(row => row.state === 'completed' && row.targets?.[0]?.state === 'completed'
+      && row.targets[0].deliveredToActivity === true),
+    standalone: tasks.length === 1 && execution.project === null && context.duplex?.rootId === root && !context.projectPath,
+    dispatch: initial.targets?.[0]?.executionAction === 'dispatched' && assignments[0]?.id === 'buddy-activity:dispatch:' + execution?.id,
+    continued: correction.targets?.[0]?.executionAction === 'continued' && assignments.some(row =>
+      row.at >= correction.at && row.at < close.at && row.id?.startsWith('buddy-activity:continue:' + execution?.id + ':')),
+    firstTotal: correct(initial, [153, 78, 231]),
+    amendedTotal: correct(correction, [197, 34]),
+    verification: execution?.status === 'completed' && Boolean(context.evidence?.trim()) && Boolean(context.publication),
+    closed: close.targets?.[0]?.intent === 'closeout' && posts(close, 'closeout').length === 1
+      && binding.agentBotCloseout?.phase === 'completed' && binding.agentBotArchivedAt >= close.at
+      && execution?.sessionState === 'archived',
+  };
+  const failed = Object.keys(checks).filter(key => !checks[key]);
+  return { ok: !failed.length, checked: Object.keys(checks).length, failed, userCount: users.length, executionCount: tasks.length };
+}
+
+export function readControlSession(db, sessionId) {
+  const rows = readSessionRows(db, sessionId);
+  const users = rows.filter(item => item.role === 'user' && !item.receipt && !item.systemEvent);
+  if (![4, controlInputs.length].includes(users.length) || users.some((row, i) => text(row.content) !== controlInputs[i].text)) {
+    throw new Error('Expected a dedicated activity control chat.');
+  }
+  const [first, negative, inspect, conditional, restore, archive] = users;
+  const root = first.targets?.[0]?.rootId;
+  const binding = JSON.parse(first.meta);
+  const lanes = db.prepare(`SELECT session_id as id FROM bot_session_links WHERE role='thread' AND route_key=?`)
+    .all('agent-bot-activity:' + sessionId + ':' + root);
+  const commands = lanes.flatMap(lane => db.prepare(`SELECT created_at AS at,
+    json_extract(content,'$.input.args.action') AS op, json_extract(content,'$.input.args.intent') AS intent
+    FROM messages WHERE session_id=? AND rewind_at IS NULL AND role='tool_use' AND json_valid(content)
+    AND json_extract(content,'$.input.name')='buddy_activity' ORDER BY rowid`).all(lane.id));
+  const before = commands.filter(call => call.at < conditional.at);
+  const finish = commands.filter(call => call.at >= conditional.at && call.at < (restore?.at ?? Infinity));
+  const post = input => rows.filter(row => row.role === 'assistant' && row.sealed && row.messageKind === 'closeout'
+    && row.rootId === root && row.inputIds?.includes(input.id));
+  const progress = rows.filter(row => row.role === 'assistant' && row.sealed && row.messageKind === 'progress'
+    && row.rootId === root && row.inputIds?.includes(conditional.id));
+  const grant = finish.findIndex(call => call.op === 'request_control' && call.intent === 'closeout');
+  const commit = finish.findIndex(call => call.op === 'commit_closeout');
+  const checks = {
+    oneActivity: lanes.length === 1 && root === first.id && users.filter(row => row !== restore).every(row =>
+      row.targets?.length === 1 && row.targets[0].rootId === root),
+    fixedDestination: users.every((row, i) => !controlInputs[i].pinned || JSON.parse(row.content).activityRootId === root),
+    complete: users.every(row => row.state === 'completed' && row.targets?.every(t => t.state === 'completed')),
+    noEarlyAction: !negative.targets?.[0]?.intent && !inspect.targets?.[0]?.intent
+      && before.every(call => ['inspect_closeout','read','post','reply_scope','silence'].includes(call.op)),
+    readOnly: before.some(call => call.at >= inspect.at && call.op === 'inspect_closeout'),
+    noEarlyCommit: grant >= 0 && commit > grant && finish.filter(call => call.op === 'commit_closeout').length === 1
+      && finish.slice(0, grant).every(call => !['recycle_temporary','archive_execution','commit_closeout'].includes(call.op)),
+    conditional: conditional.targets?.[0]?.intent === 'closeout' && post(conditional).length === 1
+      && finish.slice(grant + 1, commit).some(call => call.op === 'inspect_closeout')
+      && post(conditional)[0].at >= finish[commit]?.at,
+    progress: progress.length === 1 && progress[0].at >= finish[grant]?.at && progress[0].at < post(conditional)[0]?.at,
+    archived: Number.isSafeInteger(binding.agentBotArchivedAt),
+    ...(restore ? {
+      restore: restore.targets?.length === 0 && binding.agentBotRestoredAt >= restore.at && binding.agentBotRestoredAt < archive.at
+        && rows.some(row => row.systemEvent?.activityId === root && row.systemEvent.action === 'restore'),
+      archiveOnly: archive.targets?.[0]?.intent === 'archive_only' && post(archive).length === 1
+        && binding.agentBotArchivedAt >= archive.at && !binding.agentBotCloseout
+        && commands.some(call => call.at >= archive.at && call.op === 'request_control' && call.intent === 'archive_only')
+        && !commands.some(call => call.at >= archive.at && ['archive_execution', 'recycle_temporary', 'commit_closeout'].includes(call.op)),
+    } : { committed: binding.agentBotCloseout?.phase === 'completed' }),
+  };
+  const failed = Object.keys(checks).filter(key => !checks[key]);
+  return { ok: failed.length === 0, checked: Object.keys(checks).length, failed, userCount: users.length,
+    progressMs: progress[0]?.at - conditional.at, closeoutMs: post(conditional)[0]?.at - conditional.at, laneCount: lanes.length };
+}
+
 export function readTestSession(db, sessionId) {
-  const rows = db.prepare(`SELECT m.client_id AS id, m.role, m.content, m.agent_meta AS meta, m.created_at AS at
-    FROM messages m JOIN sessions s ON m.session_id=s.id WHERE s.id=? AND m.rewind_at IS NULL
-    AND (s.cleared_at IS NULL OR m.created_at>s.cleared_at) AND m.role IN ('user','assistant')
-    ORDER BY m.rowid`).all(sessionId).map(({ content, meta, ...row }) => {
-    const info = JSON.parse(meta || '{}');
-    return { ...row, text: text(content), reply: info?.replyToClientId, ...info?.buddyParallel };
-  });
+  const rows = readSessionRows(db, sessionId).map(({ content, meta, ...row }) =>
+    ({ ...row, text: text(content), reply: JSON.parse(meta || '{}').replyToClientId }));
   const users = rows.filter(row => row.role === 'user' && !row.receipt && !row.systemEvent);
   if (users.length !== inputs.length || users.some((row, i) => row.text !== inputs[i])) {
     throw new Error('Expected the eight scenario inputs in a dedicated test chat.');
@@ -78,7 +200,7 @@ export function checkTestSession(rows, lanes, calls = []) {
     noInternalMarkers: posts.every(row => !/\[\s*SILENT\s*\]/iu.test(row.text)),
     chatOnly: calls.every(call => call.tool === 'mcp:cindy_helper:list_tools'
       || (call.tool === 'mcp:cindy_helper:call_tool' && (call.name === 'get_chat_history'
-        || (call.name === 'buddy_activity' && ['post', 'observe', 'read', 'silence'].includes(call.action))))),
+        || (call.name === 'buddy_activity' && ['post', 'observe', 'read', 'silence', 'reply_scope'].includes(call.action))))),
     completed: users.length === inputs.length && users.every(row => row.state === 'completed'
       && row.targets?.every(t => t.deliveredToActivity === true && t.state === 'completed')),
     independentLanes: roots.length === 6 && roots.every(id => id && lanes.has(id))
@@ -103,6 +225,8 @@ export function checkTestSession(rows, lanes, calls = []) {
       !t.new && !t.intent && roots.includes(t.rootId) && t.rootId !== row.receipt.rootId && t.state === 'completed')),
     firstRound: speakers.length === 2 && speakers.every(t => t.collaborationMode === 'round_robin' && t.speakerLabel)
       && new Set(speakers.map(t => t.speakerLabel)).size === 2 && first.every(group => group.length === 1),
+    explicitModerator: speakers.filter(t => t.collaborationRole === 'moderator').length === 1
+      && speakers.find(t => t.collaborationRole === 'moderator')?.rootId === summary[0]?.rootId,
     summary: summary.length === 1 && first.length === 2 && first.every(group => rows.indexOf(group[0]) >= 0 && rows.indexOf(group[0]) < rows.indexOf(summary[0]))
       && /160/.test(summary[0].text) && /必要|需要|必须/.test(summary[0].text),
     modelEvidence: models.length === 2 && models.every(model => model
@@ -121,14 +245,17 @@ export function checkTestSession(rows, lanes, calls = []) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [file, sessionId] = process.argv.slice(2);
-  if (file === '--inputs') console.log(JSON.stringify(inputs, null, 2));
+  if (file === '--handoff-inputs') console.log(JSON.stringify(handoffInputs, null, 2));
+  else if (file === '--control-inputs') console.log(JSON.stringify(controlInputs, null, 2));
+  else if (file === '--inputs') console.log(JSON.stringify(inputs, null, 2));
   else {
     if (!file || !sessionId) throw new Error('Pass --inputs or a test SQLite path and main session ID.');
     const { DatabaseSync } = await import('node:sqlite');
     const db = new DatabaseSync(file, { readOnly: true });
     try {
       db.exec('BEGIN');
-      const result = readTestSession(db, sessionId);
+      const result = process.argv[4] === '--controls' ? readControlSession(db, sessionId)
+        : process.argv[4] === '--handoffs' ? readHandoffSession(db, sessionId) : readTestSession(db, sessionId);
       console.log(JSON.stringify(result, null, 2));
       if (!result.ok) process.exitCode = 1;
     } finally {
