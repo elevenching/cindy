@@ -69,6 +69,43 @@ beforeEach(() => {
 });
 afterAll(() => sqlite.close());
 
+it('restores the entire visible main chat in order including the end of proposals and replies without a binding', async () => {
+  const insert = sqlite.prepare(
+    "INSERT INTO messages(id,session_id,client_id,role,content,agent_meta,created_at,rewind_at) VALUES (?,?,?,?,?,?,?,?)",
+  );
+  const put = (id: string, role: string, text: string, meta: object, at = 100, removed: number | null = null, chat = 'lead') =>
+    insert.run(id, chat, id, role, JSON.stringify({ text }), JSON.stringify(meta), at, removed);
+  const tagged = (rootId: string, extra = {}) => ({ buddyParallel: { state: 'completed', surface: 'agent-duplex', rootId, ...extra } });
+  const direct = { turnCompleted: true, assistantPhase: 'final_answer', replyToClientId: 'first' };
+  const proposal = '先核对方案。'.repeat(350) + '推荐保留轻量已接收，带简短活动名。你定下这两点，我就直接安排工程会话实现。';
+  put('cleared', 'user', 'old', tagged('old'), 10);
+  put('legacy', 'user', '之前的提问', {});
+  put('first', 'user', '先给方案', tagged('first'));
+  for (let i = 0; i < 345; i++) put('m' + i, 'user', '第' + i + '条', tagged('first'));
+  put('proposal', 'assistant', proposal, { ...direct, ...tagged('first', { inputIds: ['first'] }) });
+  put('direct', 'assistant', '上一轮没有开始', direct);
+  put('private-command', 'user', '[UI_ACTION_TRIGGER]internal', {});
+  put('recovery', 'user', 'automatic continuation', { autoResume: true });
+  put('system', 'user', 'observation', tagged('first', { systemEvent: { action: 'cancel' } }));
+  put('relay', 'user', 'copy', tagged('first', { receipt: { messageId: 'proposal' } }));
+  put('private', 'assistant', 'secret', { ...direct, ...tagged('first'), botPrivateReply: true });
+  put('streaming', 'assistant', 'partial', { ...direct, turnCompleted: false });
+  put('other', 'assistant', 'foreign', direct, 100, null, 'other');
+  put('removed', 'assistant', 'deleted', direct, 100, 1);
+  put('current', 'user', '按你推荐的方案实现并交付收尾', tagged('current', { state: 'accepted' }));
+  put('future', 'user', 'not yet', tagged('first'));
+  const owner = { db, assertCurrent() {} };
+  const index = await readAgentBotEventIndex(owner, 'lead', 10, 'current');
+  expect(index.messages).toHaveLength(350);
+  expect(index.messages.slice(0, 2).map(item => item.id)).toEqual(['legacy', 'first']);
+  expect(index.messages.slice(-3)).toMatchObject([{ id: 'proposal', text: proposal, rootIds: ['first'] },
+    { id: 'direct', text: '上一轮没有开始', rootIds: [] }, { id: 'current' }]);
+  const background = await readAgentBotBackground(owner, { sessionId: 'lead', botId: 'bot', clearedAt: 10,
+    target: { rootId: 'first', state: 'running', context: { activities: [], inputs: [],
+      messages: ['proposal', 'direct', 'private', 'relay', 'removed', 'other'] } } });
+  expect(background?.messages?.map(message => message.text)).toEqual([proposal, '上一轮没有开始']);
+});
+
 it('reserves automatic turns per original delegation and keeps one discussion summary', async () => {
   const client = { drizzle: db } as unknown as DbClient;
   const owner = { db, client, assertCurrent() {} };
@@ -2580,6 +2617,13 @@ it('projects each multi-intent activity transcript to its own verbatim slice, ta
     target: { rootId, state: 'running', context: { activities: [], inputs: [], messages: ['multi-source'] } },
   });
   expect((await past('unrelated'))?.messages).toEqual([]);
+  const scoped = await readAgentBotBackground(ledger, {
+    sessionId: 'lead', botId: 'bot', clearedAt: null, target: {
+      rootId: 'new-discussion', state: 'running', context: { activities: [], inputs: [], messages: ['multi-source'],
+        messageScopes: [{ id: 'multi-source', activityIds: [branch2] }] },
+    },
+  });
+  expect(scoped?.messages).toMatchObject([{ text: part2, attachments: [] }]);
   expect((await past(branch2))?.messages).toMatchObject([{ text: part2, attachments: [] }]);
   expect(view2.content.pastedTextRanges).toEqual([{ start: part2.indexOf('Second'), end: part2.indexOf('Second') + 6, display: '[Pasted 2]' }]);
   expect(view2.meta.buddyParallel).toMatchObject({
@@ -3368,6 +3412,47 @@ it('binds an assent to a current published question, selected scope and newest o
   expect((await read())?.pinned).toBe('lane');
   insert('newer', 'user', '等一下', 5, { state: 'accepted' });
   expect(await read()).toBeUndefined();
+});
+
+it('prevents reusing delivery as immediate control, across permissions, after a withdrawal, or for another goal', async () => {
+  const owner = { db, assertCurrent() {} };
+  const add = (id: string, state: string, extra: object) => sqlite.prepare(
+    "INSERT INTO messages(id,session_id,client_id,role,content,agent_meta,created_at) VALUES (?,'lead',?,'user','按你推荐的方案实现并交付收尾',?,100)",
+  ).run(id, id, JSON.stringify({ buddyParallel: { rootId: 'work', surface: 'agent-duplex', state, targets: [
+    { rootId: 'work', state, afterDelivery: 'closeout', afterDeliveryPermission: 'ask', ...extra },
+  ] } }));
+  const read = (permissionMode = 'ask', rootId = 'work') =>
+    readAgentBotControlSource(owner, 'lead', null, 'confirm', [rootId], { permissionMode });
+  add('confirm', 'completed', { delegated: true, executionAction: 'continued' });
+  expect((await read())?.target).toMatchObject({ rootId: 'work', afterDelivery: 'closeout' });
+  expect(await read('auto')).toBeUndefined();
+  expect(await read('ask', 'other')).toBeUndefined();
+  expect(await readAgentBotControlSource(owner, 'lead', null, 'confirm', ['work'])).toBeUndefined();
+  add('withdraw', 'accepted', {});
+  expect(await read()).toBeUndefined();
+});
+
+it('only reports a still queued assignment to its main chat when execution fails to start', async () => {
+  const f = fixture();
+  let state = 'pending';
+  const publish = vi.fn(async () => {});
+  const ports = { ...f.ports, publish, readInputReceipt: async () => state };
+  const work = mustRead(await f.service.run({ sessionId: 'lead', requestId: 'confirm', parallelReplyToClientId: 'confirm',
+    duplex: { rootId: 'proposal', inputIds: ['confirm'] } },
+  { action: 'dispatch', key: 'implement', title: '验证气泡方案', message: '按你推荐的方案实现并交付收尾' }, ports));
+  const dispatch = 'buddy-activity:dispatch:' + work.id;
+  const queued = await f.service.listDuplexProjects('lead', { ...ports,
+    queuedAssignment: (child, id) => child === work.sessionId && id === dispatch });
+  expect(queued[0]?.view).toMatchObject({ phase: 'queued', progress: 'bots.activity.phase.queued' });
+  await f.service.notifyDuplexStartBlocked(work.sessionId, 'foreign', 'account', ports);
+  expect(publish).not.toHaveBeenCalled();
+  await f.service.notifyDuplexStartBlocked(work.sessionId, dispatch, 'account', ports);
+  expect(publish).toHaveBeenCalledWith('lead', expect.any(String), expect.stringContaining('chat.subscriptionAccountError.legacy'),
+    expect.any(Function), 'confirm', { rootId: 'proposal', inputIds: ['confirm'], messageKind: 'attention' });
+  state = 'accepted';
+  await f.service.notifyDuplexStartBlocked(work.sessionId, dispatch, 'account', ports);
+  expect(publish).toHaveBeenCalledTimes(1);
+  expect(f.starts).toHaveLength(1);
 });
 
 it('refuses to continue when a required condition can no longer be recovered', async () => {

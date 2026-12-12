@@ -9,11 +9,12 @@ testing:
     location:
       kind: service
       service: desktop
-    purpose: 核对逐条分流、上下文隔离、回执接力、持久化恢复、活动展示和模型用量传递。将 CINDY_TEST_CODEX_BINARY 指向仓库锁定的
-      Codex 可执行文件，核实本地代理集成用例没有跳过。
+    purpose: 核对主聊原文与增量续接、单次分工、回执接力、交付后收尾、启动失败、上下文隔离、活动展示和模型用量传递。将
+      CINDY_TEST_CODEX_BINARY 指向仓库锁定的 Codex 可执行文件，核实本地代理集成用例没有跳过。
     sourcePaths:
       - src/main/maker-ipc/agentBot*.ts
       - src/main/maker-ipc/buddyActivity.ts
+      - src/main/maker-ipc/agent-input-coordinator.ts
       - src/main/maker-ipc/botProjectTemplate.ts
       - src/main/maker-ipc/register.ts
       - src/main/localDb/ipc/botCanonicalSession*.ts
@@ -38,6 +39,7 @@ testing:
         - run
         - agentBot
         - buddyActivity.test
+        - agent-input-coordinator.test
         - botCanonicalSession
         - sessionAutoTitlePersist
         - codexProxyEncryptedHttpRecovery
@@ -109,6 +111,7 @@ testing:
     sourcePaths:
       - src/main/maker-ipc/agentBot*.ts
       - src/main/maker-ipc/buddyActivity.ts
+      - src/main/maker-ipc/agent-input-coordinator.ts
       - src/main/maker-ipc/botProjectTemplate.ts
       - src/main/maker-ipc/register.ts
       - src/shared/buddyParallelDm.ts
@@ -122,6 +125,10 @@ testing:
         - 在获准的隔离桌面和全新测试主聊中使用仓库根 node scripts/agent-bot-routing-acceptance.mjs
           --inputs 给出的八条虚构输入。
         - 连发前三条。等采购、运输和文案都交付后发第四条，跨活动复核结束再发第五条。讨论汇总后发第六条，直接答复后连发最后两条，等全部结果到齐。
+        - 在隔离演示中建立超过 40 条消息的主聊。首条声明「隔离演示」，限定非项目执行会话仅在对话中交付
+          HTML。将「带简短活动名」「保留轻量」两项推荐放在长方案的第 720 字之后。 输入「按你推荐的方案实现并交付收尾」，用同一检查器
+          --after-delivery 核对原活动、方案传递、唯一执行、交付证据及收尾顺序。
+          对照检验缺证据、过期确认、撤回和排队启动失败均不能导致误收尾。只在专用测试会话验证，不重发历史请求。
         - 另开专用主聊，按同一检查器 --control-inputs 的顺序逐条发送。标为 pinned
           的消息在首条创建的活动内发送。检查完成前不提交下一项。
         - 条件收尾后用 --controls

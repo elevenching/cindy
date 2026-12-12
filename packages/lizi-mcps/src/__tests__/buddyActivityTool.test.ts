@@ -17,6 +17,8 @@ describe('Agent Bot activity commands', () => {
     { action: 'inspect_closeout' },
     { action: 'request_control', intent: 'closeout' },
     { action: 'request_control', intent: 'archive_only' },
+    { action: 'request_control', intent: 'closeout', after_delivery: true },
+    { action: 'request_control', intent: 'closeout', confirmation_id: 'question', retain: true },
     { action: 'request_control', intent: 'cancel' },
     { action: 'cancel_execution', ...binding },
     { action: 'dispatch', key: 'lookup', title: 'lookup', message: 'review', input_ids: ['a', 'b'] },
@@ -34,6 +36,9 @@ describe('Agent Bot activity commands', () => {
   it.each([
     { action: 'inspect_closeout', preserve_dirty_worktree: true },
     { action: 'request_control', intent: 'restore' },
+    { action: 'request_control', intent: 'cancel', after_delivery: true },
+    { action: 'request_control', intent: 'closeout', after_delivery: true, confirmation_id: 'other' },
+    { action: 'request_control', intent: 'closeout', retain: true },
     { action: 'request_control', intent: 'closeout', ...binding },
     { action: 'reply_scope', message_kind: 'closeout', input_ids: ['a'] },
     { action: 'reply_scope', message_kind: 'chat', input_ids: Array.from({ length: 25 }, (_, i) => String(i)) },

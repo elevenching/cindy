@@ -37,7 +37,8 @@ const commands = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('report'), activity_id: id, expected_revision: revision,
     phase: z.enum(['working', 'verifying', 'retrying', 'failed', 'completed']), progress: line, escalate: z.boolean().optional(),
     workbench_url: z.string().max(1024).optional(), conclusion: message.optional(), evidence: z.string().trim().min(1).max(3000).optional() }),
-  z.strictObject({ action: z.literal('request_control'), intent: z.enum(['closeout', 'archive_only', 'cancel']) }),
+  z.strictObject({ action: z.literal('request_control'), intent: z.enum(['closeout', 'archive_only', 'cancel']),
+    after_delivery: z.literal(true).optional(), confirmation_id: line.optional(), retain: z.literal(true).optional() }),
   z.strictObject({ action: z.literal('inspect_closeout') }),
   z.strictObject({ action: z.literal('archive_execution'), session_id: sessionId.optional(),
     session_ids: z.array(sessionId).min(1).max(64).optional(), preserve_dirty_worktree: z.boolean().optional() }),
@@ -81,7 +82,7 @@ export function registerBuddyActivityTool(
       'activity.publicationReceipt.state=pending_reply 表示宿主已登记、结论尚未送达。最终答复持久保存后，用 read + activity_id 可查到 delivered 与对应的消息 clientId。',
       'Cindy 私聊接到用户明确要求重启后复验时，在退出前读原活动的 revision，用 prepare_restart_continuation 逐项登记 activity_id、expected_revision、restart_ticket 和本次复验正文。只对尚待核验、需返修或已交付的原项目使用。后台在同一 Cindy 私聊回读同一票据并确认重启就绪后，用 resume_restart_continuation 传原 activity_id 和 restart_ticket，正文由宿主沿用。逐项按原票据对账，送达不明时先读活动，禁止改用普通消息、重派或重复发布。执行者照常 report，原派发伙伴从检查点核验发布。没有事先登记的授权时，在所属用户当前请求中走原生活动接续。',
       '获授权的伙伴可用 continue + activity_id + expected_revision + message 回原执行会话。派发后让用户继续对话，不等待执行会话完成。宿主发现原任务遗漏回报时，可先核对原任务或工作台的可定位证据，然后给 publish 补上 evidence。证据不足时仅补取证据或说明待办与接手人，不重跑业务。接收派发回执只表示已排入执行。',
-      '在普通活动轮次，inspect_closeout 只读盘点。用户只询问时只检查。指定活动且用户授权收尾（包括满足条件后收尾）、仅归档或取消整个活动，用 request_control 和 intent=closeout|archive_only|cancel，宿主核对本轮完整原话后独立办理。成功受理后结束本轮，不能宣称已完成或直接清理。若用户要求先等确认，用 post 发 question 并填 confirm_action。未经授权不申请。',
+      '在普通活动轮次，inspect_closeout 只读盘点。只询问时只检查。指定活动授权现在收尾（含确认安全再收尾）、仅归档或取消整个活动，用 request_control 和 intent=closeout|archive_only|cancel，受理后结束本轮，不能宣称已完成或直接清理。要先实施、交付再收尾时，指定活动在交接前用 request_control 和 intent=closeout、after_delivery=true 登记后续步骤，继续 dispatch 或 continue。只在收到用户对特定问题的确认后带上 confirmation_id，确认保留工作树才加 retain=true。等用户确认时用 post 发 question 并填 confirm_action。未经授权不申请。',
       '活动可用 reply_scope 指定末条回复的 message_kind 与覆盖的 input_ids（见当前输入和先前未发布请求）。提问与阻塞用 question 或 attention，只有核实的结果用 delivery。',
       'Agent Bot 活动收尾专属底座动作（仅限活动单元操作本活动资源）：先用 inspect_closeout 盘点关联执行会话、工作树及暂存目录；对明确可安全回收的执行会话调用 archive_execution（传 session_id/session_ids 或省略作用于全部可收执行会话），对活动自身或执行会话调用 recycle_temporary 清理可丢弃暂存（保留成品与外部目录）；全部干净无阻塞后调用 commit_closeout 登记「本轮收尾汇报送达主对话后原子归档本活动」再输出最终收尾汇报。遇执行运行中、工作树有未提交改动或分支未合入源分支等高风险项严禁擅自强删强合，也不要调 commit_closeout，停下向用户说明现状与原因等拍板；仅当用户明确批准保留原工作树继续归档时传 preserve_dirty_worktree=true。',
       'Agent Bot 活动可用 post 主动发言。传稳定 key、message_kind=chat|progress|question|attention 和 message。宿主会自动发布正常的回合末正文，重复正文只发一次。当 dispatch 或 continue 已成功且唯一要说的是纯受理确认（无提问、无异常或阻塞、无拆分说明、无实质阶段进展或正式交付）时，应主动调用 silence 跳过回合末主聊气泡发布；其余有提问、异常、拆分说明、实质进展或正式交付时照常发布。交付仍由宿主核验。',
@@ -95,7 +96,11 @@ export function registerBuddyActivityTool(
     }, { message_kind: replyKind.optional(), action: z.enum(['dispatch', 'read', 'continue', 'prepare_restart_continuation', 'resume_restart_continuation', 'publish', 'report', 'wait_for_workers', 'cancel_execution', 'post', 'silence', 'observe', 'reply_scope', 'request_control', 'inspect_closeout', 'archive_execution', 'recycle_temporary', 'commit_closeout']) }),
     async handler(args) {
       const parsed = commands.safeParse(args);
-      const result = parsed.success ? await execute(getContext(), parsed.data) : {
+      const control = parsed.success && parsed.data.action === 'request_control' ? parsed.data : undefined;
+      const invalidStage = control && ((control.after_delivery && (control.intent !== 'closeout' || control.confirmation_id))
+        || (control.retain && (control.intent !== 'closeout' || !control.confirmation_id)));
+      const result = invalidStage ? { ok: false, errorCode: 'INVALID_ARGS', message: 'Invalid operation timing or confirmation.' }
+        : parsed.success ? await execute(getContext(), parsed.data) : {
         ok: false, errorCode: 'INVALID_ARGS',
         message: parsed.error.issues.map(issue => issue.path.join('.') + ' ' + issue.message).join('; '),
       };

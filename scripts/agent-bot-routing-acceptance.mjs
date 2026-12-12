@@ -94,6 +94,58 @@ export function readHandoffSession(db, sessionId) {
   return { ok: !failed.length, checked: Object.keys(checks).length, failed, userCount: users.length, executionCount: tasks.length };
 }
 
+export function readDeliverySession(db, sessionId) {
+  const rows = readSessionRows(db, sessionId);
+  const users = rows.filter(row => row.role === 'user' && !row.receipt && !row.systemEvent);
+  const request = users.at(-1);
+  const first = users[0];
+  if (!first || !text(first.content).includes('隔离演示') || text(request.content) !== '按你推荐的方案实现并交付收尾') {
+    throw new Error('Expected a dedicated proposal acceptance chat.');
+  }
+  const root = first.targets?.[0]?.rootId;
+  const binding = JSON.parse(first.meta);
+  const proposal = rows.slice(0, rows.indexOf(request)).findLast(row =>
+    row.role === 'assistant' && row.sealed && row.rootId === root);
+  const target = request.targets?.[0];
+  const posts = rows.filter(row => row.role === 'assistant' && row.sealed && row.rootId === root && row.inputIds?.includes(request.id));
+  const delivery = posts.filter(row => row.messageKind === 'delivery');
+  const closed = posts.filter(row => row.messageKind === 'closeout');
+  const lanes = db.prepare("SELECT session_id AS id FROM bot_session_links WHERE role='thread' AND route_key=?")
+    .all('agent-bot-activity:' + sessionId + ':' + root);
+  const calls = lanes.flatMap(lane => db.prepare(`SELECT created_at AS at, json_extract(content,'$.input.args.action') AS action
+    FROM messages WHERE session_id=? AND rewind_at IS NULL AND role='tool_use' AND created_at>=? AND json_valid(content)
+    AND json_extract(content,'$.input.name')='buddy_activity' ORDER BY rowid`).all(lane.id, request.at));
+  const tasks = db.prepare(`SELECT d.context_refs_json AS meta, d.status, s.id, s.status AS sessionState, s.project_dir AS project
+    FROM bot_delegations d JOIN sessions s ON s.id=d.child_session_id WHERE d.parent_session_id=? AND d.accepted_at IS NOT NULL`)
+    .all(sessionId);
+  const execution = tasks[0];
+  const context = JSON.parse(execution?.meta ?? '{}');
+  const assignments = execution ? readSessionRows(db, execution.id).filter(row => row.role === 'user' && row.at >= request.at) : [];
+  const timing = calls.filter(call => ['archive_execution', 'recycle_temporary', 'commit_closeout', 'request_control'].includes(call.action));
+  const markers = ['带简短活动名', '保留轻量'];
+  const checks = {
+    longHistory: rows.indexOf(request) > 40 && proposal && markers.every(part => text(proposal.content).indexOf(part) >= 720),
+    continued: Boolean(root) && request.targets?.length === 1 && target?.rootId === root && lanes.length === 1,
+    reference: Boolean(proposal && target?.context?.messages?.includes(proposal.id)),
+    staged: target?.afterDelivery === 'closeout' && !target.intent && target.deliveredToActivity && target.state === 'completed',
+    execution: tasks.length === 1 && execution.project === null && context.duplex?.rootId === root
+      && context.duplex.inputIds?.includes(request.id) && execution.status === 'completed',
+    handoff: assignments.length === 1 && [text(request.content), ...markers].every(part => assignments[0].content.includes(part))
+      && !assignments[0].content.includes('Verify existing delivery and check the whole execution'),
+    delivered: delivery.length === 1 && Boolean(context.evidence?.trim()) && Boolean(context.publication)
+      && delivery[0].at >= assignments[0]?.at,
+    ordered: timing.length > 0 && timing.every(call => call.at >= delivery[0]?.at)
+      && timing.filter(call => call.action === 'commit_closeout').length === 1,
+    closed: closed.length === 1 && closed[0].at >= timing.at(-1)?.at && binding.agentBotCloseout?.phase === 'completed'
+      && binding.agentBotArchivedAt >= delivery[0]?.at && execution?.sessionState === 'archived',
+  };
+  const failed = Object.keys(checks).filter(key => !checks[key]);
+  return { ok: !failed.length, checked: Object.keys(checks).length, failed,
+    historyCount: rows.slice(0, rows.indexOf(request)).filter(row => !row.receipt && !row.systemEvent).length,
+    proposalLength: proposal && text(proposal.content).length, executionCount: tasks.length,
+    deliveryMs: delivery[0] && delivery[0].at - request.at, closeoutMs: closed[0] && closed[0].at - request.at };
+}
+
 export function readControlSession(db, sessionId) {
   const rows = readSessionRows(db, sessionId);
   const users = rows.filter(item => item.role === 'user' && !item.receipt && !item.systemEvent);
@@ -146,9 +198,23 @@ export function readControlSession(db, sessionId) {
     progressMs: progress[0]?.at - conditional.at, closeoutMs: post(conditional)[0]?.at - conditional.at, laneCount: lanes.length };
 }
 
+function answerText(content) {
+  return text(content).replace(/\x60{3}cindy-ui\s*\n([\s\S]*?)\x60{3}/g, (_match, lines) =>
+    lines.split('\n').map(line => {
+      try {
+        const { op, kind, props } = JSON.parse(line);
+        if (op !== 'create' || !props) return '';
+        if (kind === 'stat') return [props.label, props.value, props.suffix].filter(value => value !== undefined).join('');
+        return typeof props.text === 'string' ? props.text : '';
+      } catch {
+        return '';
+      }
+    }).join(' '));
+}
+
 export function readTestSession(db, sessionId) {
   const rows = readSessionRows(db, sessionId).map(({ content, meta, ...row }) =>
-    ({ ...row, text: text(content), reply: JSON.parse(meta || '{}').replyToClientId }));
+    ({ ...row, text: row.role === 'assistant' ? answerText(content) : text(content), reply: JSON.parse(meta || '{}').replyToClientId }));
   const users = rows.filter(row => row.role === 'user' && !row.receipt && !row.systemEvent);
   if (users.length !== inputs.length || users.some((row, i) => row.text !== inputs[i])) {
     throw new Error('Expected the eight scenario inputs in a dedicated test chat.');
@@ -168,6 +234,11 @@ export function readTestSession(db, sessionId) {
   const tools = db.prepare(`SELECT json_extract(content, '$.toolName') AS tool,
     json_extract(content, '$.input.name') AS name, json_extract(content, '$.input.args.action') AS action
     FROM messages WHERE session_id=? AND role='tool_use' AND rewind_at IS NULL AND json_valid(content)`);
+  const firstInput = db.prepare(`SELECT content FROM messages WHERE session_id=? AND client_id=? AND role='user' AND rewind_at IS NULL`);
+  for (const lane of lanes) {
+    const row = firstInput.get(lane.id, 'agent-bot-activity-input:' + users[4].id);
+    if (row) lane.background = text(row.content).replace(/[,，*\s]/g, '');
+  }
   const calls = [...new Set(lanes.map(lane => lane.id))].flatMap(id => tools.all(id));
   return checkTestSession(rows, new Map(lanes.map(lane => [lane.route.slice(prefix.length), lane])), calls);
 }
@@ -229,6 +300,13 @@ export function checkTestSession(rows, lanes, calls = []) {
       && speakers.find(t => t.collaborationRole === 'moderator')?.rootId === summary[0]?.rootId,
     summary: summary.length === 1 && first.length === 2 && first.every(group => rows.indexOf(group[0]) >= 0 && rows.indexOf(group[0]) < rows.indexOf(summary[0]))
       && /160/.test(summary[0].text) && /必要|需要|必须/.test(summary[0].text),
+    comparisonEvidence: speakers.length === 2 && speakers.every(speaker => {
+      const input = lanes.get(speaker.rootId)?.background ?? '';
+      return /陆运/.test(input) && /空运/.test(input) && (/6天/.test(input) || /陆运80元需3天/.test(input))
+        && (/4天/.test(input) || /空运240元需1天/.test(input));
+    }),
+    comparisonResult: /6\s*天|陆运.{0,16}3\s*天/.test(summary[0]?.text ?? '')
+      && /4\s*天|空运.{0,16}1\s*天/.test(summary[0]?.text ?? ''),
     modelEvidence: models.length === 2 && models.every(model => model
       ? summary[0]?.text.toLowerCase().includes(model.toLowerCase()) : /未知|无法核实/.test(summary[0]?.text)),
     direct: [5, 6, 7].every(i => targets(i).length === 0)
@@ -255,6 +333,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     try {
       db.exec('BEGIN');
       const result = process.argv[4] === '--controls' ? readControlSession(db, sessionId)
+        : process.argv[4] === '--after-delivery' ? readDeliverySession(db, sessionId)
         : process.argv[4] === '--handoffs' ? readHandoffSession(db, sessionId) : readTestSession(db, sessionId);
       console.log(JSON.stringify(result, null, 2));
       if (!result.ok) process.exitCode = 1;

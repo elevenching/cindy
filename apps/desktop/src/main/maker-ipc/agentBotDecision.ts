@@ -1,0 +1,112 @@
+import type { AgentBotTargetIntent } from '../../shared/buddyParallelDm.js';
+import type { RouteTarget } from './agentBotDuplex.js';
+
+export class AgentBotDecisionProblem extends Error {
+  constructor(readonly reason: 'assignment' | 'evidence' | 'coverage' | 'scope' | 'format' | 'reference', message: string) {
+    super(message);
+  }
+}
+
+export type AgentBotControl = AgentBotTargetIntent | 'restore' | 'cancel_execution';
+
+export interface AgentBotAuthority {
+  mode?: 'now' | 'if_ready';
+  confirmationId?: string;
+  retain?: true;
+  groupScope?: 'each' | 'all';
+}
+
+export interface AgentBotAction extends AgentBotAuthority {
+  id: string;
+  action: AgentBotControl;
+  part?: string;
+  executionId?: string;
+  conditions?: string[];
+}
+
+export interface AgentBotControlFacts {
+  text: string;
+  pinned?: string;
+  requested: AgentBotAction[];
+  candidates: { id: string; archived?: boolean; executionIds?: string[] }[];
+  confirmation?: { id: string; action: AgentBotControl; publicationId: string; retain?: boolean };
+  mixed?: boolean;
+}
+
+export interface AgentBotControlGrant {
+  id: string;
+  action: AgentBotControl;
+  executionId?: string;
+  revision?: string;
+  requiresConfirmation?: true;
+  confirmationId?: string;
+  ifReady: boolean;
+  retain: boolean;
+  scope: 'each' | 'all';
+}
+
+export function agentBotDecisionObject(text: string): Record<string, unknown> {
+  const source = text.trim();
+  const fenced = /^\x60{3}(?:json)?\s*([\s\S]*?)\s*\x60{3}$/i.exec(source);
+  const value: unknown = JSON.parse(fenced?.[1] ?? source);
+  if (!value || Array.isArray(value) || typeof value !== 'object') throw new Error('Expected a structured decision.');
+  return value as Record<string, unknown>;
+}
+
+export function authorizeAgentBotActions(input: AgentBotControlFacts): AgentBotControlGrant[] {
+  const { requested, candidates, confirmation } = input;
+  if (!requested.length || requested.length > 24 || !input.text.trim()
+    || new Set(requested.map(item => item.id)).size !== requested.length) return [];
+  const scope = requested[0]!.groupScope ?? 'each';
+  if (scope === 'all' && requested.length < 2) return [];
+  const grants: AgentBotControlGrant[] = [];
+  for (const item of requested) {
+    const candidate = candidates.find(entry => entry.id === item.id);
+    if (!candidate || Boolean(candidate.archived) !== (item.action === 'restore')
+      || (input.pinned && input.pinned !== item.id)
+      || (item.groupScope ?? 'each') !== scope
+      || (item.part !== undefined && (!item.part.trim() || !input.text.includes(item.part)
+        || (!input.mixed && requested.length === 1 && item.part.trim() !== input.text.trim())))
+      || item.conditions?.some(condition => !condition.trim() || !input.text.includes(condition))
+      || (item.action === 'cancel_execution' ? !item.executionId || !candidate.executionIds?.includes(item.executionId)
+        : item.executionId !== undefined)
+      || (item.mode === 'if_ready' && item.action !== 'closeout')) return [];
+    if (item.confirmationId !== undefined || item.retain) {
+      if (!confirmation || requested.length !== 1 || item.confirmationId !== confirmation.publicationId
+        || confirmation.id !== item.id || confirmation.action !== item.action
+        || (item.retain && (!confirmation.retain || item.action !== 'closeout'))) return [];
+    }
+    grants.push({ id: item.id, action: item.action, executionId: item.executionId,
+      ...(item.confirmationId && { requiresConfirmation: true as const, confirmationId: item.confirmationId }),
+      ifReady: item.mode === 'if_ready', retain: item.retain === true, scope });
+  }
+  return grants;
+}
+
+export function agentBotDeliveryReady(inputId: string, projects: readonly {
+  inputIds: readonly string[];
+  delivery?: { clientId: string };
+  view: { phase: string };
+  evidence?: string;
+  conclusion?: string;
+}[]) {
+  const related = projects.filter(project => project.inputIds.includes(inputId));
+  return related.length > 0 && related.every(project => project.view.phase === 'completed'
+    && project.delivery?.clientId && project.conclusion?.trim() && project.evidence?.trim());
+}
+
+export function agentBotAssignmentCoverage(text: string, targets: readonly RouteTarget[]) {
+  const covered = new Uint8Array(text.length);
+  for (const target of targets) {
+    const part = target.part?.trim() || text;
+    let cursor = 0;
+    for (const segment of part.split(/\r?\n/).map(value => value.trim()).filter(Boolean)) {
+      const start = text.indexOf(segment, cursor);
+      if (start < 0) return false;
+      cursor = start + segment.length;
+      covered.fill(1, start, cursor);
+    }
+    for (const ref of target.context?.constraints ?? []) covered.fill(1, ref.start, ref.end);
+  }
+  return !/[^\s\p{P}]/u.test(text.split('').filter((_, index) => !covered[index]).join(''));
+}

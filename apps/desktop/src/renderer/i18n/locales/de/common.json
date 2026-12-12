@@ -13551,7 +13551,7 @@
       "archived": "Archiviert",
       "decision": {
         "scope": "Aktion angehalten. Ziel oder Freigabe ist unklar.",
-        "unavailable": "Die unabhängige Prüfung konnte nicht abgeschlossen werden. Dieser Schritt wurde nicht ausgeführt.",
+        "unavailable": "Das Modell zur Aufgabenverteilung hat kein vollständiges Ergebnis geliefert. Deine Nachricht wurde gespeichert. Es wurde keine Aufgabe zugewiesen. Versuche es später erneut.",
         "review": "Die Zuordnung ließ sich nicht prüfen. Es wurde nichts zugewiesen.",
         "delivery": "Vor dem Abschluss müssen noch Anforderungen geprüft werden.",
         "evidence": "Neue Belege sind da. Die ursprüngliche Aktivität muss sie noch prüfen.",

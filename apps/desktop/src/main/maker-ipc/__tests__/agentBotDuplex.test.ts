@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from 'vitest';
-import { AgentBotReviewUnavailable } from '../agentBotDecisionReview.js';
 import { readAgentBotDiscussionPost, runAgentBotDiscussion, type AgentBotDiscussionPost } from '../agentBotCollaboration.js';
 import {
   agentBotMergedReplyInstruction, createAgentBotDuplex, readAgentBotRoute, runAgentBotModel,
@@ -196,9 +195,9 @@ describe('Agent Bot private timeline', () => {
 
   it('keeps archive-only separate from complete closeout and rejects cleanup on a new activity', () => {
     const activity = { id: 'question', goal: 'Question', kind: 'question' as const, pendingInputs: [] };
-    expect(readAgentBotRoute('{"targets":[{"activityId":"question","intent":"archive_only"}]}', [activity]))
+    expect(readAgentBotRoute('{"targets":[{"activityId":"question","intent":"archive_only","mode":"now"}]}', [activity]))
       .toMatchObject({ targets: [{ activityId: 'question', intent: 'archive_only' }] });
-    expect(() => readAgentBotRoute('{"targets":[{"new":{"kind":"question","goal":"test"},"intent":"closeout"}]}', [activity]))
+    expect(() => readAgentBotRoute('{"targets":[{"new":{"kind":"question","goal":"test"},"intent":"closeout","mode":"if_ready"}]}', [activity]))
       .toThrow('Invalid new Agent Bot target');
   });
 
@@ -429,6 +428,24 @@ describe('Agent Bot private timeline', () => {
     await h.send('B');
     expect(await failure).toBe('failed');
     expect(await answer).toBe('B');
+    h.duplex.abortAll();
+  });
+
+  it('reports an interrupted routing model without treating a partial decision as an authorization problem', async () => {
+    const h = harness(new Map());
+    h.port.notice = vi.fn(async () => {});
+    h.port.decide = async (_, activities, signal) => readAgentBotRoute(await runAgentBotModel(async host => ({
+      id: 'model', resumed: false, close: async () => {},
+      call: async () => {
+        host.emit({ type: 'text', data: '{"targets":[{"new":{"kind":"project","goal":"implementation"}}]}' });
+        host.emit({ type: 'turn_end', data: { status: 'failed' } });
+      },
+    }), 'classify', signal), activities);
+    const failure = h.expectSettlement('A');
+    await h.send('A');
+    expect(await failure).toBe('failed');
+    expect(h.port.notice).toHaveBeenCalledWith(expect.objectContaining({ clientId: 'A' }), { issue: 'unavailable' });
+    expect(h.bound.size).toBe(0);
     h.duplex.abortAll();
   });
 
@@ -1161,16 +1178,16 @@ it.each(['all', 'each'] as const)('checks every action scope after binding a mul
   h.duplex.abortAll();
 });
 
-it('reports a failed independent check on a pinned turn without publishing the provisional result', async () => {
+it('reports a failed execution on a pinned turn without publishing the provisional result', async () => {
   const h = harness(new Map());
   const item = { clientId: 'op', text: '符合条件就收尾', activityRootId: 'A' };
   h.port.resolveTarget = async () => ({ goal: '采购' });
-  h.port.run = async () => { throw new AgentBotReviewUnavailable(); };
+  h.port.run = async () => { throw new Error('Execution failed'); };
   h.port.notice = vi.fn(async () => {});
   const outcome = h.expectSettlement(item.clientId);
   await h.duplex.submit(item, h.port);
   expect(await outcome).toBe('failed');
-  expect(h.port.notice).toHaveBeenCalledWith(item, { issue: 'unavailable' });
+  expect(h.port.notice).toHaveBeenCalledWith(item, { issue: 'delivery' });
   expect(h.timeline).toEqual(['user:op']);
   h.duplex.abortAll();
 });

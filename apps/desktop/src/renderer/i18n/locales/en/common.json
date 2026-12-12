@@ -13550,7 +13550,7 @@
       "archived": "Archived",
       "decision": {
         "scope": "Action paused. The target or authorization is unclear.",
-        "unavailable": "The independent check couldn’t be completed. This step didn’t run.",
+        "unavailable": "The routing model didn’t return a complete result. Your message was saved. No work was assigned. Try again later.",
         "review": "I couldn’t verify the assignment. No work was sent.",
         "delivery": "Some requests still need verification before delivery.",
         "evidence": "New evidence received. The original activity has yet to review it.",

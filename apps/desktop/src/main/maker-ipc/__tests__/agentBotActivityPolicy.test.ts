@@ -134,6 +134,15 @@ describe('agentBotActivityPolicy', () => {
     expect(agentBotExecutionRequest([{ id: 'm4', text: '核价', constraints: ['不得下单'] }], '限今天'))
       .toContain('{"id":"m4","text":"核价","constraints":["不得下单"]}');
     expect(agentBotExecutionRequest([], '核对进展')).toBe('核对进展');
+    const ownerText = '按你推荐的方案实现并交付收尾';
+    const original = '之前方案'.repeat(220) + '带简短活动名，保留轻量已接收。';
+    const implementation = agentBotExecutionRequest([{ id: 'new', text: ownerText, constraints: [] }], '按约定核验',
+      [{ id: 'proposal', role: 'assistant', text: original }]);
+    expect(implementation).toContain(original);
+    expect(implementation).toContain(ownerText);
+    expect(implementation).not.toContain('Do not change source');
+    expect(buildAgentBotActivityTurnEnvelope({ isInitialTurn: false, explicitPointer: null, projects: [],
+      ownerText, afterDelivery: 'closeout' })).toContain('after verified delivery');
   });
 
   it('keeps routine delegated replies in the activity and allows explicit owner-facing updates', () => {
@@ -159,20 +168,21 @@ describe('agentBotActivityPolicy', () => {
 
   it('lets the activity distinguish a routine acknowledgement from a real blocker', async () => {
     const requests = [{ id: 'one', text: '核价', delegated: true }];
-    const silent = await resolveAgentBotReply({ requests, text: '收到', review: async () => '{"kind":"silent","ids":["one"]}' });
+    const silent = resolveAgentBotReply({ requests: [{ ...requests[0]!, silent: true }], text: '收到' });
     expect(silent.ids).toEqual([]);
-    const question = await resolveAgentBotReply({ requests, text: '缺少资料，请补充', review: async () => '{"kind":"question","ids":["one"]}' });
+    const question = resolveAgentBotReply({ requests, text: '缺少资料，请补充', kind: 'question' });
     expect(question).toMatchObject({ ids: ['one'], kind: 'question', unverified: false });
-    expect(await resolveAgentBotReply({ requests, text: '做完了', kind: 'delivery', review: async () => '' }))
+    expect(resolveAgentBotReply({ requests, text: '开始执行了' })).toMatchObject({ unverified: true });
+    expect(resolveAgentBotReply({ requests, text: '做完了', kind: 'delivery' }))
       .toMatchObject({ unverified: true });
   });
 
   it('allows partial publication without inheriting silence or dropping unmet inputs', async () => {
     const requests = [{ id: 'one', text: '本条无需回复', silent: true }, { id: 'two', text: '价格' },
       { id: 'three', text: '时效' }, { id: 'four', text: '已发', duplicate: true }];
-    expect(await resolveAgentBotReply({ requests, text: '价格为十元', review: async () => '{"kind":"chat","ids":["two"]}' }))
+    expect(resolveAgentBotReply({ requests, text: '价格为十元', kind: 'chat', covered: ['two'] }))
       .toMatchObject({ ids: ['two'], uncovered: ['three'] });
-    expect(await resolveAgentBotReply({ requests, text: '都完成了', review: async () => '{"kind":"delivery","ids":["foreign"]}' }))
+    expect(resolveAgentBotReply({ requests, text: '都完成了', kind: 'delivery', covered: ['foreign'] }))
       .toMatchObject({ ids: [], uncovered: ['two', 'three'], unverified: true });
   });
 
@@ -223,7 +233,9 @@ describe('agentBotActivityPolicy', () => {
 
 
 it('asks the activity to verify owned non-deliverables before handing runtime release back to the host', () => {
-  const prompt = buildAgentBotActivityCloseoutEnvelope({ trigger: 'button', projects: [] });
+  const prompt = buildAgentBotActivityCloseoutEnvelope({ trigger: 'button', activitySessionId: 'own-lane', projects: [] });
+  expect(prompt).toContain('"activitySessionId":"own-lane"');
+  expect(prompt).toContain('one exact session_id');
   expect(prompt).toContain('including retries and abandoned attempts');
   expect(prompt).toContain('simulator instances, browser tabs or profiles');
   expect(prompt).toContain('actual resource owners');

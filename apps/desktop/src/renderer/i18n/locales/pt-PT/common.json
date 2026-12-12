@@ -13667,7 +13667,7 @@
       "archived": "Arquivada",
       "decision": {
         "scope": "Ação em pausa. Falta confirmar o destino ou a autorização.",
-        "unavailable": "Não foi possível concluir a verificação independente. Este passo não foi executado.",
+        "unavailable": "O modelo de distribuição de tarefas não devolveu um resultado completo. A sua mensagem foi guardada. Nenhuma tarefa foi atribuída. Tente novamente mais tarde.",
         "review": "Não consegui verificar a distribuição do trabalho. Nenhuma tarefa foi enviada.",
         "delivery": "Ainda há pedidos por verificar antes da entrega.",
         "evidence": "Novos dados recebidos. A atividade original ainda precisa de os analisar.",

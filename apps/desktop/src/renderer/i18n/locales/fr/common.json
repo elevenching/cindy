@@ -13667,7 +13667,7 @@
       "archived": "Archivée",
       "decision": {
         "scope": "Action en pause. La cible ou l’autorisation reste à vérifier.",
-        "unavailable": "La vérification indépendante n’a pas pu aboutir. Cette étape n’a pas été exécutée.",
+        "unavailable": "Le modèle de répartition n’a pas renvoyé de résultat complet. Votre message a été enregistré. Aucune tâche n’a été attribuée. Réessayez plus tard.",
         "review": "Je n’ai pas pu vérifier la répartition. Aucun travail n’a été attribué.",
         "delivery": "Certaines demandes restent à vérifier avant la livraison.",
         "evidence": "Nouveaux éléments reçus. L’activité d’origine doit encore les examiner.",

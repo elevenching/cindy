@@ -1,5 +1,5 @@
 import type { AgentBotInputTarget } from '../../shared/buddyParallelDm.js';
-import { agentBotDecisionObject } from './agentBotDecisionReview.js';
+import { agentBotDecisionObject } from './agentBotDecision.js';
 
 export interface AgentBotDiscussionPost {
   rootId: string;

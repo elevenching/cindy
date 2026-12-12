@@ -1,4 +1,4 @@
-import { reviewAgentBotActions } from '../agentBotDecisionReview.js';
+import { authorizeAgentBotActions } from '../agentBotDecision.js';
 import { expect, it, vi } from 'vitest';
 import { createAgentBotCloseoutRuntime, readCloseoutResumeReceipt, type CloseoutExecution } from '../agentBotCloseoutRuntime.js';
 import type { Session } from '@cindy/maker-core';
@@ -150,13 +150,11 @@ it('only reports release after Maker removes the exact runtime and supports retr
   expect(maker.closeSessionIfCurrent).toHaveBeenLastCalledWith(live, 'runtime-refresh', { onlyIfIdle: false, teardown });
 });
 
-it('does not authorize an additional operation or a subset of a required group', async () => {
-  const signal = new AbortController().signal;
-  const input = { text: '把前面两个活动收尾', candidates: [{ id: 'a', title: '采购' }, { id: 'b', title: '运输' }],
-    requested: [{ id: 'a', action: 'closeout' as const }] };
-  const review = async () => JSON.stringify({ scope: 'all', operations: input.candidates.map(({ id }) => ({ id, action: 'closeout', mode: 'now' })) });
-  expect(await reviewAgentBotActions(input, review, signal)).toEqual([]);
-  expect(await reviewAgentBotActions({ ...input, requested: [...input.requested, { id: 'b', action: 'closeout' }] }, review, signal))
-    .toMatchObject([{ id: 'a' }, { id: 'b' }]);
-  expect(await reviewAgentBotActions({ ...input, text: '把前面两个活动先推送再收尾' }, async () => '{"scope":"all","operations":[]}', signal)).toEqual([]);
+it('rejects an incomplete group and allows the exact set only when every target is current', () => {
+  const input = { text: '把前面两个活动收尾', candidates: [{ id: 'a' }, { id: 'b' }],
+    requested: [{ id: 'a', action: 'closeout' as const, groupScope: 'all' as const }] };
+  expect(authorizeAgentBotActions(input)).toEqual([]);
+  const requested = [...input.requested, { ...input.requested[0]!, id: 'b' }];
+  expect(authorizeAgentBotActions({ ...input, requested })).toMatchObject([{ id: 'a' }, { id: 'b' }]);
+  expect(authorizeAgentBotActions({ ...input, requested, candidates: [{ id: 'a' }, { id: 'b', archived: true }] })).toEqual([]);
 });

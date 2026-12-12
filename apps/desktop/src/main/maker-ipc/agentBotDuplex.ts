@@ -1,12 +1,12 @@
-import { AgentBotReviewUnavailable, type AgentBotAction, type AgentBotControlGrant } from './agentBotDecisionReview.js';
 import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { HostToolRun, LocalAgentRuntime } from '../local-agent/server.js';
+import { AgentBotDecisionProblem, agentBotDecisionObject, type AgentBotAction, type AgentBotAuthority, type AgentBotControlGrant } from './agentBotDecision.js';
+import { AgentBotRoutingUnavailable } from './agentBotRoutingRuntime.js';
 import type { AgentBotActivityIdentity, AgentBotCollaborationMode, AgentBotReceiptSource, AgentBotContextTurnRef, AgentBotInputTarget, AgentBotRouteContext, AgentBotTargetIntent, ParallelBuddyInput, ParallelBuddyMeta } from '../../shared/buddyParallelDm.js';
 import type { AgentBotActivityArchiveResult, AgentBotActivityCloseout } from '../../shared/agentBotActivities.js';
 
 import {
-  capExtremeRoutingText,
   deriveActivityLifecycleStatus,
   summarizeActivityNote,
   type ActivityLifecycleStatus,
@@ -61,6 +61,10 @@ export interface AgentBotRoutingMessage {
   position: number;
   text: string;
   rootIds: readonly string[];
+  parts?: readonly { activityId: string; part?: string }[];
+  replyToClientId?: string;
+  attachmentNames?: readonly string[];
+  confirmations?: readonly { id: string; activityId: string; action: AgentBotTargetIntent; retain?: boolean }[];
 }
 
 interface RoutingContextIndex {
@@ -82,8 +86,8 @@ export type RouteTarget = ({ activityId: string; intent?: AgentBotTargetIntent }
   context?: AgentBotRouteContext;
   attachmentIds?: string[];
   useQuote?: boolean;
-  groupScope?: 'all' | 'each';
-} & AgentBotActivityIdentity;
+  afterDelivery?: 'closeout';
+} & AgentBotActivityIdentity & AgentBotAuthority;
 
 export interface RouteNotice {
   reply?: string;
@@ -115,10 +119,58 @@ function readMoves(value: unknown): string[] {
   return [...new Set(moves)];
 }
 
+function readAuthority(target: Record<string, unknown>): AgentBotAuthority & Pick<RouteTarget, 'afterDelivery'> {
+  const { intent, mode, afterDelivery, confirmationId, retain } = target;
+  if ((afterDelivery !== undefined && (afterDelivery !== 'closeout' || intent !== undefined))
+    || (intent === undefined && (mode !== undefined || confirmationId !== undefined || retain !== undefined))
+    || (intent !== undefined && mode !== 'now' && !(mode === 'if_ready' && intent === 'closeout'))
+    || (confirmationId !== undefined && (typeof confirmationId !== 'string' || !confirmationId.trim()))
+    || (retain !== undefined && (retain !== true || !confirmationId || intent !== 'closeout'))) {
+    throw new AgentBotDecisionProblem('scope', 'Invalid Agent Bot operation boundary.');
+  }
+  return {
+    ...(mode === 'now' || mode === 'if_ready' ? { mode } : {}),
+    ...(typeof confirmationId === 'string' && { confirmationId }),
+    ...(retain && { retain: true as const }),
+    ...(afterDelivery === 'closeout' && { afterDelivery }),
+  };
+}
+
 function readIntent(value: unknown): AgentBotTargetIntent | undefined {
   if (value === undefined) return undefined;
   if (value === 'closeout' || value === 'archive_only' || value === 'cancel') return value;
   throw new Error('Invalid Agent Bot target intent.');
+}
+
+export function agentBotMessageId(value: unknown): unknown {
+  if (value && typeof value === 'object' && !Array.isArray(value) && 'id' in value
+    && Object.keys(value).every(key => key === 'id' || key === 'activityIds')) {
+    return value.id;
+  }
+  return value;
+}
+
+function readMessageScopes(references: unknown, messageIds: ReadonlySet<string>, messages: readonly AgentBotRoutingMessage[],
+  activities: ReadonlySet<string>) {
+  const scoped = new Map<string, Set<string>>();
+  const selected = new Map(messages.filter(message => messageIds.has(message.id)).map(message => [message.id, message]));
+  if (Array.isArray(references)) for (const ref of references) {
+    if (!ref || typeof ref !== 'object' || !('activityIds' in ref)) continue;
+    const message = selected.get(ref.id);
+    if (!message) continue;
+    if (message.role !== 'user' || !Array.isArray(ref.activityIds) || !ref.activityIds.length
+      || ref.activityIds.some((id: unknown) => typeof id !== 'string' || !message.rootIds.includes(id))) {
+      throw new AgentBotDecisionProblem('evidence', 'Invalid scope for a main chat reference.');
+    }
+    scoped.set(message.id, new Set([...scoped.get(message.id) ?? [], ...ref.activityIds]));
+  }
+  for (const message of selected.values()) {
+    if (message.role !== 'user' || message.rootIds.length < 2 || scoped.has(message.id)) continue;
+    const matches = message.rootIds.filter(id => activities.has(id));
+    if (!matches.length) throw new AgentBotDecisionProblem('reference', 'Select the source activities of the split message.');
+    scoped.set(message.id, new Set(matches));
+  }
+  return Array.from(scoped, ([id, ids]) => ({ id, activityIds: [...ids] }));
 }
 
 function readContext(value: unknown, ownActivity: string | undefined, index: RoutingContextIndex | undefined): AgentBotRouteContext {
@@ -131,19 +183,19 @@ function readContext(value: unknown, ownActivity: string | undefined, index: Rou
     for (const part of new Set(constraints)) {
       const text = typeof part === 'string' ? part.trim() : '';
       const start = index.inputText.indexOf(text);
-      if (!text || text.length > 600 || start < 0 || text === index.inputText.trim()) throw new Error('Invalid Agent Bot constraint slice.');
+      if (!text || start < 0 || text === index.inputText.trim()) throw new Error('Invalid Agent Bot constraint slice.');
       refs.push({ inputId: index.inputId, start, end: start + text.length });
     }
   }
   const shared = refs.length ? { constraints: refs } : {};
   const turns = (index?.turns ?? []).filter(turn => turn.inputId !== index?.inputId);
-  const readIds = (ids: unknown, valid: ReadonlySet<string>) => {
+  const readIds = (ids: unknown, valid: ReadonlySet<string>, messages = false) => {
     if (ids === undefined) return [];
     if (!Array.isArray(ids)) {
       index?.warn?.();
       return [];
     }
-    return [...new Set(ids.filter((id): id is string => {
+    return [...new Set(ids.map(value => messages ? agentBotMessageId(value) : value).filter((id): id is string => {
       if (typeof id === 'string' && valid.has(id)) return true;
       index?.warn?.();
       return false;
@@ -166,11 +218,13 @@ function readContext(value: unknown, ownActivity: string | undefined, index: Rou
       && message.position > watermark && !(message.role === 'user' && ownActivity && message.rootIds.includes(ownActivity)))
       .map(message => message.id));
     const messageIds = new Set([
-      ...readIds(context?.messages, new Set(index.messages.filter(message => message.id !== index.inputId).map(message => message.id)))
+      ...readIds(context?.messages, new Set(index.messages.filter(message => message.id !== index.inputId).map(message => message.id)), true)
         .filter(id => available.has(id)),
       ...selected.flatMap(turn => [turn.inputId, turn.answerId].filter((id): id is string => Boolean(id && available.has(id)))),
     ]);
-    return { activities, inputs, ...shared, ...(messageIds.size && { messages: [...messageIds] }) };
+    const messageScopes = readMessageScopes(context?.messages, messageIds, index.messages, selectedActivities);
+    return { activities, inputs, ...shared, ...(messageIds.size && { messages: [...messageIds] }),
+      ...(messageScopes.length && { messageScopes }) };
   }
   return { activities, inputs, ...shared, turns: selected.map(({ rootId, inputId, answerId }) => ({ rootId, inputId, answerId })) };
 }
@@ -180,12 +234,23 @@ function readCollaborationMode(value: unknown): AgentBotCollaborationMode | unde
   throw new Error('Invalid Agent Bot collaboration mode.');
 }
 
-export function readAgentBotRoute(text: string, candidates: readonly ActivitySummary[], index?: RoutingContextIndex): Route {
-  const source = text.trim();
-  const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(source);
-  const raw: unknown = JSON.parse(fenced?.[1] ?? source);
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Invalid Agent Bot decision.');
-  const route = raw as Record<string, unknown>;
+function normalizeAgentBotParticipant(target: Record<string, unknown>) {
+  if (!target?.new || typeof target.new !== 'object' || Array.isArray(target.new)) return;
+  const goal = target.new as Record<string, unknown>;
+  if (['intent', 'mode', 'afterDelivery', 'confirmationId', 'retain', 'activityId'].some(key => Object.hasOwn(goal, key))) {
+    throw new AgentBotDecisionProblem('scope', 'An activity goal cannot authorize an operation.');
+  }
+  for (const field of ['speakerLabel', 'collaborationRole', 'collaborationMode', 'requestedModel', 'allowModelFallback']) {
+    if (!Object.hasOwn(goal, field)) continue;
+    if (Object.hasOwn(target, field) && target[field] !== goal[field]) {
+      throw new AgentBotDecisionProblem('scope', 'Conflicting participant fields.');
+    }
+    target[field] = goal[field];
+  }
+}
+
+export function readAgentBotRoute(text: string | Record<string, unknown>, candidates: readonly ActivitySummary[], index?: RoutingContextIndex): Route {
+  const route = typeof text === 'string' ? agentBotDecisionObject(text) : text;
   const eligible = (id: string) => candidates.some(activity => activity.id === id && !activity.closeoutInProgress)
     && (index?.appendableActivityIds?.has(id) ?? true);
   if (Object.hasOwn(route, 'targets')) {
@@ -193,6 +258,7 @@ export function readAgentBotRoute(text: string, candidates: readonly ActivitySum
       throw new Error('Invalid Agent Bot target count.');
     }
     const ids = new Set<string>();
+    route.targets.forEach(normalizeAgentBotParticipant);
     const groupMode = readCollaborationMode(route.collaborationMode);
     const multiple = route.targets.length > 1;
     const partial = multiple && index?.partialTargets !== false;
@@ -209,7 +275,7 @@ export function readAgentBotRoute(text: string, candidates: readonly ActivitySum
       if (!target || typeof target !== 'object' || Array.isArray(target)) throw new Error('Invalid Agent Bot target.');
       const part = shared ?? target.part;
       if (part === undefined ? multiple && (!existingOnly || !partial)
-        : typeof part !== 'string' || !part.trim() || part.length > 60_000) {
+        : typeof part !== 'string' || !part.trim()) {
         throw new Error('Each Agent Bot target must specify a valid part.');
       }
       const attachmentIds = target.attachmentIds;
@@ -219,6 +285,7 @@ export function readAgentBotRoute(text: string, candidates: readonly ActivitySum
       }
       if (target.useQuote !== undefined && typeof target.useQuote !== 'boolean') throw new Error('Invalid Agent Bot quote binding.');
       const attachments = {
+        ...readAuthority(target),
         ...(attachmentIds !== undefined && { attachmentIds: [...new Set<string>(attachmentIds as string[])] }),
         ...(typeof target.useQuote === 'boolean' && { useQuote: target.useQuote }),
       };
@@ -322,8 +389,10 @@ export function readAgentBotRoute(text: string, candidates: readonly ActivitySum
   }
   if (route.kind === 'append' && typeof route.activityId === 'string' &&
       eligible(route.activityId)) {
-    const intent = readIntent(route.intent);
-    return { kind: 'append', activityId: route.activityId, ...(intent && { intent }), moveInputIds: readMoves(route.moveInputIds) };
+    if (route.intent !== undefined || route.afterDelivery !== undefined) {
+      throw new AgentBotDecisionProblem('scope', 'An operation requires a structured target.');
+    }
+    return { kind: 'append', activityId: route.activityId, moveInputIds: readMoves(route.moveInputIds) };
   }
   throw new Error('Agent Bot decision did not name an available activity.');
 }
@@ -542,8 +611,8 @@ function summarizeActivity(activity: Activity): ActivitySummary {
       lastOutcome: activity.lastOutcome,
       projects: activity.projects,
     }),
-    pendingInputs: activity.sealed || activity.toolStarted ? [] : activity.inputs.filter(entry => !entry.target?.part).slice(0, 8).map(({ input }) => ({
-      id: input.clientId, text: capExtremeRoutingText(input.text || input.attachmentNames?.join(', ') || ''),
+    pendingInputs: activity.sealed || activity.toolStarted ? [] : activity.inputs.filter(entry => !entry.target?.part).map(({ input }) => ({
+      id: input.clientId, text: input.text || input.attachmentNames?.join(', ') || '',
     })),
     conclusion: note,
     createdAt: activity.createdAt,
@@ -668,7 +737,7 @@ export function createAgentBotDuplex() {
               });
           }
         } else {
-          failed = !await route(chat, input, ports, rootId, targets, false, decisions?.[index], decisionGroup, job.retriedBackground);
+          failed = !await route(chat, input, ports, rootId, targets, false, decisions?.[index], decisionGroup, job.retriedBackground, job.retryAlone);
         }
         ports.observeRouting?.({ queueMs: Math.round(began - job.queuedAt), failed, fallback: Boolean(job.retryAlone),
           elapsedMs: Math.round(performance.now() - job.queuedAt), combined: Boolean(decisions), batchSize: batch.length,
@@ -758,16 +827,16 @@ export function createAgentBotDuplex() {
         delegated = published.delegated;
         uncovered = published.uncovered ?? [];
         if (published.delivered) {
-          activity.conclusion = capExtremeRoutingText(text);
+          activity.conclusion = text;
         }
         result = uncovered.length ? 'failed' : 'completed';
       } catch (error) {
         if (activity.version !== version && !activity.sealed && !chat.controller.signal.aborted) continue;
-        if (error instanceof AgentBotReviewUnavailable && !executionSignal.aborted) {
+        if (!executionSignal.aborted) {
           const source = inputs.at(-1);
           ports.warn(error);
           if (source?.activityRootId && !source.receipt && !source.systemEvent) {
-            await ports.notice?.(source, { issue: 'unavailable' }).catch(ports.warn);
+            await ports.notice?.(source, { issue: 'delivery' }).catch(ports.warn);
           }
         }
         result = executionSignal.aborted ? 'interrupted' : 'failed';
@@ -864,7 +933,7 @@ export function createAgentBotDuplex() {
     return { appendableCandidates, activeQuoted, allOpenSummaries, quotedContext };
   }
 
-  async function route(chat: Chat, input: Input, ports: AgentBotDuplexPorts, alreadyBound?: string, restoredTargets?: AgentBotInputTarget[], direct = false, prepared?: Route, decisionGroup?: symbol, retriedBackground = false) {
+  async function route(chat: Chat, input: Input, ports: AgentBotDuplexPorts, alreadyBound?: string, restoredTargets?: AgentBotInputTarget[], direct = false, prepared?: Route, decisionGroup?: symbol, retriedBackground = false, retryAlone = false) {
     let boundRoots = [input.clientId];
     try {
       const { signal } = chat.controller;
@@ -925,7 +994,7 @@ export function createAgentBotDuplex() {
         let notice: RouteNotice | undefined;
         if (input.receipt || input.systemEvent) {
           routes = input.receipt && !input.receipt.observeOnly && !moves.length
-            ? routes.filter(target => 'activityId' in target && !target.intent && appendableCandidates.has(target.activityId))
+            ? routes.filter(target => 'activityId' in target && !target.intent && !target.afterDelivery && appendableCandidates.has(target.activityId))
             : [];
           moves = [];
         } else if ('targets' in decision && (decision.statusActivityIds || decision.clarification || decision.reply)) {
@@ -939,6 +1008,10 @@ export function createAgentBotDuplex() {
           throw new Error('The selected Agent Bot activity cannot be reassigned.');
         }
         const restore = 'targets' in decision && decision.restoreActivityId;
+        if (retryAlone && (restore || moves.length || routes.some(target =>
+          target.afterDelivery || ('activityId' in target && target.intent)))) {
+          throw new AgentBotDecisionProblem('scope', 'A batch retry cannot authorize a new operation.');
+        }
         if (restore && !input.receipt && !input.systemEvent) {
           if (explicitRoot || routes.length || moves.length) throw new Error('Invalid Agent Bot restore request.');
           const approved = await ports.authorize?.(input, [{ id: restore, action: 'restore' }], signal, false);
@@ -947,7 +1020,8 @@ export function createAgentBotDuplex() {
           notice = restored ? { statusActivityIds: [restore], restored: true } : { issue: 'scope' };
         }
         const actions = routes.flatMap((target): AgentBotAction[] => 'activityId' in target && target.intent
-          ? [{ action: target.intent, id: target.activityId, part: target.part,
+          ? [{ action: target.intent, id: target.activityId, part: target.part, mode: target.mode,
+            confirmationId: target.confirmationId, retain: target.retain, groupScope: target.groupScope,
             conditions: target.context?.constraints?.map(ref => input.text.slice(ref.start, ref.end)) }] : []);
         if (actions.length) {
           const mixed = routes.length > actions.length;
@@ -987,6 +1061,7 @@ export function createAgentBotDuplex() {
               : target.observedActivityIds,
           }),
           ...('intent' in target && target.intent && { intent: target.intent }),
+          ...(target.afterDelivery && { afterDelivery: target.afterDelivery }),
           part: target.part, context: target.context, attachmentIds: target.attachmentIds, useQuote: target.useQuote,
           groupScope: grants.get(rootId)?.scope ?? target.groupScope,
           state: 'running',
@@ -1063,7 +1138,7 @@ export function createAgentBotDuplex() {
           || (binding.intent && (!grant || grant.action !== binding.intent
             || (binding.groupScope !== 'all' && !await ports.current?.(input, grant))
             || version !== target.version || lastInput !== target.inputs.at(-1)))
-          || (input.receipt && (binding.new || binding.intent || binding.rootId === input.receipt.rootId))) {
+          || (input.receipt && (binding.new || binding.intent || binding.afterDelivery || binding.rootId === input.receipt.rootId))) {
           if (!input.receipt) await ports.notice?.(input, { issue: 'scope' }).catch(ports.warn);
           await ports.settle(input, binding.rootId, 'failed');
           continue;
@@ -1085,7 +1160,7 @@ export function createAgentBotDuplex() {
             if (activity === target || activity.sealed || activity.toolStarted || activity.project) continue;
             const movable = activity.inputs.filter(entry => !entry.input.receipt && !entry.input.activityRootId
               && !entry.input.replyToClientId && !entry.input.attachmentNames?.length && !entry.target?.part
-              && !entry.target?.intent && !entry.target?.correlationId && !entry.target?.attachmentIds
+              && !entry.target?.intent && !entry.target?.afterDelivery && !entry.target?.correlationId && !entry.target?.attachmentIds
               && !entry.target?.context?.constraints?.length && !entry.target?.context?.messages?.length
               && moves.includes(entry.input.clientId));
             for (const entry of movable) {
@@ -1115,7 +1190,8 @@ export function createAgentBotDuplex() {
       if (!chat.controller.signal.aborted) {
         ports.warn(error);
         if (!input.receipt && !input.systemEvent && !alreadyBound && !restoredTargets) {
-          await ports.notice?.(input, { issue: error instanceof AgentBotReviewUnavailable ? 'unavailable' : 'review' }).catch(ports.warn);
+          const issue = error instanceof AgentBotRoutingUnavailable ? 'unavailable' : 'review';
+          await ports.notice?.(input, { issue }).catch(ports.warn);
         }
       }
       for (const root of boundRoots) {
@@ -1272,7 +1348,7 @@ export async function runAgentBotModel(
         if (type === 'tool_started') text = '';
         if (type === 'text' && typeof data === 'string') {
           if (data) firstTextMs ??= Math.round(performance.now() - beganAt);
-          text = (text + data).slice(0, 192_000);
+          text += data;
         }
         if (type === 'turn_end') {
           ended = true;
@@ -1285,7 +1361,7 @@ export async function runAgentBotModel(
     await observe?.beforeSend(runtime);
     stop.throwIfAborted();
     void runtime.call('send', { parts: [{ type: 'text', text: prompt }] }).catch(() => settle(false));
-    if (!await terminal) throw new Error('Agent Bot model did not finish.');
+    if (!await terminal) throw new AgentBotRoutingUnavailable('Agent Bot model did not finish.');
     stop.throwIfAborted();
     if (observe) {
       const modelMs = Math.round(performance.now() - beganAt);

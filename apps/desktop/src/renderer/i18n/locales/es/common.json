@@ -13667,7 +13667,7 @@
       "archived": "Archivada",
       "decision": {
         "scope": "Acción en pausa. Falta verificar el destino o la autorización.",
-        "unavailable": "No se pudo completar la comprobación independiente. No se ejecutó este paso.",
+        "unavailable": "El modelo de asignación no devolvió un resultado completo. Se guardó tu mensaje y no se asignó ninguna tarea. Vuelve a intentarlo más tarde.",
         "review": "No pude verificar la asignación. No se envió ningún trabajo.",
         "delivery": "Hay requisitos por verificar antes de confirmar la entrega.",
         "evidence": "Se recibieron nuevos datos. La actividad original aún debe revisarlos.",

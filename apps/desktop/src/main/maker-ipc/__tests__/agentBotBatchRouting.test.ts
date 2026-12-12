@@ -28,7 +28,8 @@ async function classifier(...outputs: unknown[]) {
       id: 'fixture', resumed: Boolean(resume), close: async () => {},
       async call(_method, params) {
         calls.push((params.parts as { text: string }[])[0]!.text);
-        host.emit({ type: 'text', data: JSON.stringify(outputs.shift() ?? { ...empty, noAction: true }) });
+        const output = outputs.shift() ?? { ...empty, noAction: true };
+        host.emit({ type: 'text', data: typeof output === 'string' ? output : JSON.stringify(output) });
         host.emit({ type: 'usage', data: { input: 25_076, cached: 23_552 } });
         host.emit({ type: 'turn_end', data: { status: 'completed' } });
       },
@@ -37,6 +38,75 @@ async function classifier(...outputs: unknown[]) {
   });
   return { options, calls, samples };
 }
+
+it('continues the recommended implementation on the first decision even with an object-shaped message reference', async () => {
+  const text = '按你推荐的方案实现并交付收尾';
+  const proposal = '正文和底栏分开。'.repeat(225) + 'A（推荐）保留轻量已接收，A（推荐）带简短活动名。你定下这两点，我就直接安排工程会话按此方案实现。';
+  const messages = [{ id: 'proposal', position: 351, role: 'assistant' as const, rootIds: ['footer'], text: proposal }];
+  const f = await classifier(
+    { targets: [{ activityId: 'footer', part: text, context: { messages: [{ id: 'proposal' }] } }] },
+    { targets: [{ activityId: 'footer', intent: 'closeout', context: { messages: ['proposal'] } }] },
+  );
+  const options = f.options('confirm', text, { messages, watermarks: new Map([['footer', 1]]),
+    activities: [{ id: 'footer', kind: 'project', goal: '审查活动收尾清理与补充气泡消失原因', pendingInputs: [] }] });
+  const result = await routeAgentBotInput(options);
+  expect(f.calls).toHaveLength(1);
+  expect(JSON.parse(f.calls[0]!).messageUpdates[0].text).toBe(proposal);
+  expect(result).toMatchObject({ targets: [{ activityId: 'footer', context: { messages: ['proposal'] } }] });
+  expect(result).not.toHaveProperty('targets.0.intent');
+  expect(await routeAgentBotInput(options)).toEqual(result);
+  expect(f.calls).toHaveLength(1);
+});
+
+it('keeps full long originals, quotes and deltas that share the same first 720 characters', async () => {
+  const f = await classifier();
+  const long = '甲'.repeat(60_001);
+  const first = { id: 'first', text: long + 'A', position: 1, role: 'user' as const, rootIds: [] };
+  await routeAgentBotInput(f.options('first', first.text, { quotedMessage: { id: 'quote', text: long + 'B' } }));
+  await routeAgentBotInput(f.options('second', '继续', { messages: [{ ...first, text: long + 'C' }] }));
+  expect(JSON.parse(f.calls[0]!).ownerMessage.text).toBe(first.text);
+  expect(f.calls[0]).toContain(long + 'B');
+  expect(JSON.parse(f.calls[1]!).messageUpdates[0].text).toBe(long + 'C');
+});
+
+it('rebuilds without the previous owner message when it was withdrawn before the next turn', async () => {
+  const f = await classifier();
+  const first = { id: 'first', text: '保留', position: 1, role: 'assistant' as const, rootIds: [] };
+  const removed = { id: 'removed', text: '待撤回', position: 2, role: 'user' as const, rootIds: [] };
+  await routeAgentBotInput(f.options(removed.id, removed.text, { messages: [first, removed] }));
+  await routeAgentBotInput(f.options('next', '继续', { messages: [first] }));
+  expect(f.samples[1]).toMatchObject({ resumed: false });
+  expect(JSON.parse(f.calls[1]!).messageUpdates).toEqual([first]);
+  expect(f.calls[1]).not.toContain(removed.text);
+});
+
+it('binds only the selected source fragments when a discussion needs data from a previously split message', async () => {
+  const original = '采购乙需要3天。陆运80元需3天，空运240元需1天。另办一件事。';
+  const messages = [{ id: 'input', text: original, position: 1, role: 'user' as const, rootIds: ['buy', 'ship', 'other'] }];
+  const target = { new: { kind: 'question', goal: '复核运输' } };
+  const f = await classifier({ targets: [{ ...target, context: { messages: ['input'] } }] }, {
+    bindings: [{ eventId: 1, target: 1, id: 'input', activityIds: ['buy', 'ship'] }],
+    targets: [{ activityId: 'other', intent: 'cancel', mode: 'now' }],
+  });
+  const options = f.options('discuss', '请复核能否五天送达', { messages });
+  const result = await routeAgentBotInput(options);
+  expect(result).toMatchObject({ targets: [{ context: { messages: ['input'], messageScopes: [
+    { id: 'input', activityIds: ['buy', 'ship'] },
+  ] } }] });
+  expect(f.calls).toHaveLength(2);
+  expect(JSON.parse(f.calls[1]!).repair).toContain('activityIds');
+  expect(await routeAgentBotInput(options)).toEqual(result);
+  expect(f.calls).toHaveLength(2);
+  const forged = await classifier({ targets: [{ ...target, context: { messages: [{ id: 'input', activityIds: ['foreign'] }] } }] });
+  await expect(routeAgentBotInput(forged.options('invalid', '复核', { messages }))).rejects.toThrow();
+  expect(forged.calls).toHaveLength(1);
+});
+
+it('blocks privilege escalation on a malformed evidence repair', async () => {
+  const f = await classifier({ targets: [{ activityId: '采购', context: { messages: [{ id: 'missing', intent: 'cancel' }] } }] },
+    { targets: [{ activityId: '采购', intent: 'closeout' }] });
+  await expect(routeAgentBotInput(f.options('current', '继续检查'))).rejects.toThrow();
+});
 
 function queue() {
   const entered = Promise.withResolvers<void>();
@@ -159,13 +229,16 @@ it('keeps a new goal addressable by a later event without sharing attachment or 
     { eventId: 'new1', targets: [{ new: { kind: 'question', goal: '标语' } }] },
     { eventId: 'u2', targets: [{ activityId: 'new1', context: { messages: ['later'] } }] },
   ] });
-  const decisions = await routeAgentBotBatch([
+  const requests = [
     f.options('new1', '写标语'),
     f.options('u2', '不要提日期', { messages: [
       { id: 'new1', rootIds: [], text: '写标语', role: 'user', position: 1 },
       { id: 'later', rootIds: [], text: '新增资料', role: 'assistant', position: 2 },
     ] }),
-  ]);
+  ];
+  await expect(routeAgentBotBatch(requests)).rejects.toThrow(/evidence/);
+  expect(f.calls).toHaveLength(1);
+  const decisions = await routeAgentBotBatch(requests);
   expect(decisions).toMatchObject([{ targets: [{ new: { goal: '标语' } }] },
     { targets: [{ activityId: 'new1', context: { messages: ['later'] } }] }]);
   expect(f.calls[0]!.split('写标语')).toHaveLength(2);
@@ -177,14 +250,61 @@ it.each([
   [{ eventId: 'u2', targets: [] }, { eventId: 'u1', targets: [] }],
   [{ eventId: 'u1', targets: [{ activityId: '采购', supersededBy: 'u2' }] }, { eventId: 'u2', targets: [{ activityId: '运输' }] }],
   [{ eventId: 'u1', targets: [] }, { eventId: 'u2', targets: [{ activityId: '运输', attachmentIds: ['input:1'] }] }],
-].map(decisions => ({ decisions })))('rejects malformed or cross-event output and retries once on a clean window %#', async bad => {
+].map(decisions => ({ decisions })))('repairs malformed event output in place without replacing a named activity %#', async bad => {
   const good = { decisions: [{ eventId: 'u1', targets: [], noAction: true }, { eventId: 'u2', targets: [], reply: '你好' }] };
   const f = await classifier(bad, good);
-  const result = await routeAgentBotBatch([f.options('u1', '收到', {
+  const result = routeAgentBotBatch([f.options('u1', '收到', {
     attachments: [{ id: 'input:1', name: 'one', available: true, type: 'image' }],
   }), f.options('u2', '你好')]);
-  expect(result).toEqual([empty, { ...empty, reply: '你好' }]);
-  expect(f.samples).toMatchObject([{ generation: 0, resumed: false }, { generation: 1, resumed: false }]);
+  if (bad.decisions.some(item => item.targets.length)) await expect(result).rejects.toThrow(/repair/);
+  else await expect(result).resolves.toEqual([empty, { ...empty, reply: '你好' }]);
+  expect(f.samples).toMatchObject([{ generation: 0, resumed: false }, { generation: 0, resumed: true }]);
+  expect(Object.keys(JSON.parse(f.calls[1]!))).toEqual(['repair']);
+});
+
+it('delivers disjoint original clauses for one activity together, retaining only that activity’s selected context', async () => {
+  const text = '运输先保持最低成本。另开总工期核对。若超期，让运输复核。只在这里演示。';
+  const a = { activityId: '运输', part: '运输先保持最低成本。', context: { constraints: ['只在这里演示。'] } };
+  const b = { new: { kind: 'question', goal: '工期' }, part: '另开总工期核对。' };
+  const c = { activityId: '运输', part: '若超期，让运输复核。', context: { messages: ['source'], constraints: ['只在这里演示。'] } };
+  const messages = [{ id: 'source', text: '最多五天', position: 1, role: 'assistant' as const, rootIds: [] }];
+  const f = await classifier({ targets: [a, b, c] });
+  const input = f.options('u', text, { messages });
+  const result = await routeAgentBotInput(input);
+  expect(result).toMatchObject({ targets: [
+    { activityId: '运输', part: a.part + '\n' + c.part, context: { messages: ['source'], constraints: [{ inputId: 'u' }] } },
+    { new: { goal: '工期' }, part: b.part },
+  ] });
+  expect(await routeAgentBotInput(input)).toEqual(result);
+  expect(f.calls).toHaveLength(1);
+  for (const targets of [[c, b, a], [a, b, { ...c, part: '最低成本。' }], [a, b, { ...c, part: '改变运输方式' }],
+    [a, b, { ...c, intent: 'closeout', mode: 'now' }], [a, b, { ...c, afterDelivery: 'closeout' }],
+    [a, b, { ...c, attachmentIds: ['input:1'] }]]) {
+    const g = await classifier({ targets }, { targets });
+    await expect(routeAgentBotInput(g.options('u', text, { messages }))).rejects.toThrow();
+  }
+});
+
+it('finishes a missing batch wrapper locally only after every ordinary event object is complete', async () => {
+  const response = { decisions: [
+    { eventId: 1, targets: [
+      { activityId: '采购', part: '采购和运输周五交' },
+      { activityId: '运输', part: '采购和运输周五交', supersededBy: 2 },
+      { new: { kind: 'question', goal: '标语' }, part: '另写标语' },
+    ] },
+    { eventId: 2, targets: [{ activityId: '运输', part: '运输改到周四' }, { activityId: '@1.3', part: '标语不提日期' }] },
+  ] };
+  const f = await classifier(JSON.stringify(response).slice(0, -2));
+  const results = await routeAgentBotBatch([f.options('a', '采购和运输周五交，另写标语'), f.options('b', '运输改到周四，标语不提日期')]);
+  expect(results[0]).toMatchObject({ targets: [{ activityId: '采购' }, { new: { goal: '标语' } }] });
+  expect(results[1]).toMatchObject({ targets: [{ activityId: '运输', context: { replaces: [{ inputId: 'a' }] } }, { activityId: 'a' }] });
+  expect(f.calls).toHaveLength(1);
+  const unsafe = JSON.stringify({ decisions: [
+    { eventId: 1, targets: [{ activityId: '采购', intent: 'cancel', mode: 'now' }] },
+    { eventId: 2, targets: [], noAction: true },
+  ] }).slice(0, -2);
+  const g = await classifier(unsafe, unsafe);
+  await expect(routeAgentBotBatch([g.options('a', '停止采购'), g.options('b', '收到')])).rejects.toThrow();
 });
 
 it.each([undefined, '采购核价，运输改期'])('never mixes full wording with a narrower assignment to an existing goal %#', async part => {
@@ -195,14 +315,13 @@ it.each([undefined, '采购核价，运输改期'])('never mixes full wording wi
 
 it('resets evidence indexes after compaction, patches only changed fields and avoids immediate rotation after a large anchor', async () => {
   const f = await classifier();
-  const prewarm = vi.fn();
   const messages = Array.from({ length: 40 }, (_, i) => ({
     id: 'm' + i, text: '甲'.repeat(720), position: i + 1, role: 'assistant' as const, rootIds: ['采购'],
   }));
   const turns = [{ rootId: '采购', inputId: 'a', ownerText: '旧任务' }];
   const previous = { ...activities[0]!, updatedAt: 1, conclusion: '旧结论' };
   const watermarks = new Map([['采购', 1], ['运输', 6]]);
-  const base = { messages, turns, prewarm, watermarks, activities: [previous, activities[1]!] };
+  const base = { messages, turns, watermarks, activities: [previous, activities[1]!] };
   await routeAgentBotInput(f.options('first', '旧任务', base));
   await routeAgentBotInput(f.options('second', '新任务', { ...base, watermarks: new Map([['采购', 2]]),
     activities: [{ ...previous, updatedAt: 2 }, activities[1]!] }));
@@ -224,7 +343,7 @@ it('sends repeated receipt text only once while keeping the evidence ID', async 
   const f = await classifier();
   await routeAgentBotInput(f.options('r', '来自采购的一份完整结论', {
     receipt: { messageId: 'm', rootId: '采购', depth: 1 },
-    messages: [{ id: 'm', text: '来自采购', role: 'assistant', rootIds: ['采购'], position: 1 }],
+    messages: [{ id: 'm', text: '来自采购的一份完整结论', role: 'assistant', rootIds: ['采购'], position: 1 }],
   }));
   expect(f.calls[0]!.split('来自采购')).toHaveLength(2);
   expect(JSON.parse(f.calls[0]!).messageUpdates).toEqual([{ id: 'm', rootIds: ['采购'], role: 'assistant', position: 1, textFrom: 'm' }]);
@@ -399,6 +518,28 @@ it('shares the original discussion question when all independent perspectives om
   expect(f.calls).toHaveLength(1);
 });
 
+it('preserves explicit discussion roles and models returned inside each new participant without replanning', async () => {
+  const text = '两个不同模型从成本和时效视角分别评估多花160元是否必要，首轮独立判断，最后汇总。';
+  const targets = ['成本', '时效'].map((goal, i) => ({
+    new: { kind: 'question', goal, speakerLabel: goal, collaborationRole: i ? 'moderator' : 'participant', requestedModel: 'model-' + i },
+    context: { messages: [{ id: 'original', activityIds: ['采购', '运输'] }] },
+  }));
+  const proposal = { collaborationMode: 'round_robin', sharedRequest: true, targets };
+  const messages = [{ id: 'original', text: '甲乙采购、陆运空运', position: 1, role: 'user' as const, rootIds: ['采购', '运输'] }];
+  const f = await classifier(proposal);
+  const result = await routeAgentBotInput(f.options('u', text, { messages }));
+  expect(result).toMatchObject({ targets: targets.map(({ new: { goal, collaborationRole, requestedModel } }) => ({
+    part: text, speakerLabel: goal, collaborationRole, requestedModel, collaborationMode: 'round_robin',
+    context: { messages: ['original'], messageScopes: [{ id: 'original', activityIds: ['采购', '运输'] }] },
+  })) });
+  expect(f.calls).toHaveLength(1);
+  for (const bad of [{ ...targets[0], requestedModel: 'other' }, { new: { ...targets[0]!.new, intent: 'closeout' } }]) {
+    const g = await classifier({ ...proposal, targets: [bad, targets[1]] }, proposal);
+    await expect(routeAgentBotInput(g.options('u', text, { messages }))).rejects.toThrow();
+    expect(g.calls).toHaveLength(1);
+  }
+});
+
 it.each(['ordinary', 'attachment', 'mixed', 'duplicate', 'project'])('does not infer a shared question for %s targets', async kind => {
   const bad = { collaborationMode: 'round_robin',
     targets: ['成本', '时效'].map((goal, i) => ({ new: { kind: kind === 'project' ? 'project' : 'question', goal },
@@ -459,7 +600,9 @@ it('uses only quoted constraints from the current instruction for a dependent pa
   const valid = { targets: [{ new: { kind: 'question', goal: '工期核对' }, part: '核对串行工期最多五天' },
     { activityId: '运输', part: '若超期让运输复核', context: { constraints: ['串行工期最多五天'] } }] };
   const invalid = { targets: [{ activityId: '运输', context: { constraints: ['改成十天'] } }] };
-  const f = await classifier(invalid, valid);
+  const widened = await classifier(invalid, valid);
+  await expect(routeAgentBotInput(widened.options('widened', text))).rejects.toThrow(/change destinations/);
+  const f = await classifier({ targets: [valid.targets[0], invalid.targets[0]] }, valid);
   const route = await routeAgentBotInput(f.options('u', text));
   expect(route).toMatchObject({ targets: [{ new: { goal: '工期核对' } },
     { activityId: '运输', context: { constraints: [{ inputId: 'u', start: 2, end: text.indexOf('，') }] } }] });
@@ -528,17 +671,31 @@ it('keeps a slot for old evidence during a sustained burst without delaying the 
   }
 });
 
-it('repairs an ungrounded claim with a precise reason and never repeats the rejected reply in the retry', async () => {
-  const bad = '已经归档并交付了';
-  const f = await classifier({ targets: [], reply: bad }, { targets: [], statusActivityIds: ['采购'] });
-  const onRepair = vi.fn();
-  const review = vi.fn(async () => JSON.stringify({ covered: true, bounded: true, truthful: false }));
-  const route = await routeAgentBotInput(f.options('u', '采购进展如何', { review, onRepair }));
-  expect(route).toMatchObject({ targets: [], statusActivityIds: ['采购'] });
-  expect(onRepair).toHaveBeenCalledWith('truth');
-  expect(JSON.parse(f.calls[1]!).repair).toContain('completion');
-  expect(f.calls[1]).not.toContain(bad);
-  expect(review).toHaveBeenCalledOnce();
+it('answers from the main chat and gives status requests to the host without a second semantic decision', async () => {
+  const f = await classifier({ targets: [], reply: '你好，有什么需要处理的？' }, { targets: [], statusActivityIds: ['采购'] });
+  expect(await routeAgentBotInput(f.options('u', '你好'))).toMatchObject({ reply: '你好，有什么需要处理的？' });
+  expect(await routeAgentBotInput(f.options('v', '采购进展如何'))).toMatchObject({ statusActivityIds: ['采购'] });
+  expect(f.calls).toHaveLength(2);
+});
+
+it('accepts separate assignments with all selected restrictions when the title belongs to neither activity', async () => {
+  const input = '【青梨对照试验】不联网。分别跟进两件事。采购核价。运输排期。';
+  const targets = ['采购核价。', '运输排期。'].map(part => ({
+    new: { kind: 'question', goal: part }, part, context: { constraints: ['不联网。'] },
+  }));
+  const f = await classifier({ targets });
+  const decision = await routeAgentBotInput(f.options('paired', input));
+  expect(decision).toMatchObject({ targets: targets.map(({ part }) => ({
+    part, context: { constraints: [{ inputId: 'paired', start: input.indexOf('不'), end: input.indexOf('分') }] },
+  })) });
+  expect(f.calls).toHaveLength(1);
+});
+
+it('rejects a control that drops an unassigned condition without reclassifying the request', async () => {
+  const f = await classifier({ targets: [{ activityId: '采购', intent: 'closeout', mode: 'now', part: '采购收尾' },
+    { activityId: '运输', part: '检查运输' }] });
+  await expect(routeAgentBotInput(f.options('combined', '等我确认再让采购收尾，检查运输'))).rejects.toThrow(/conditions/);
+  expect(f.calls).toHaveLength(1);
 });
 
 it('resolves batch references with the real goal and correction when checking an assignment', async () => {
@@ -547,21 +704,12 @@ it('resolves batch references with the real goal and correction when checking an
       { new: { kind: 'question', goal: '写标语' }, part: '写标语', context: { constraints: ['不要日期'] } }] },
     { eventId: 2, targets: [{ activityId: '运输', part: '运输改周四' }, { activityId: '@1.2', part: '标语保留' }] },
   ] });
-  const checks: string[] = [];
-  const review = async (prompt: string) => {
-    checks.push(prompt);
-    return JSON.stringify({ covered: true, bounded: true, truthful: true });
-  };
   const [first, second] = await routeAgentBotBatch([
-    f.options('one', '请运输周五交，写标语，不要日期', { review }), f.options('two', '运输改周四，标语保留', { review }),
+    f.options('one', '运输周五交，写标语，不要日期'), f.options('two', '运输改周四，标语保留'),
   ]);
   expect(first).toMatchObject({ targets: [{ new: { goal: '写标语' } }] });
   expect(second).toMatchObject({ targets: [{ activityId: '运输' }, { activityId: 'one' }] });
-  expect(checks).toHaveLength(1);
-  expect(JSON.parse(checks[0]!.split('\n').at(-1)!)).toMatchObject({
-    eventId: 1, goals: [{ id: '运输', goal: '运输' }], superseded: [{ activityId: '运输', by: 2 }],
-    events: [{ id: 1 }, { id: 2, text: '运输改周四，标语保留' }],
-  });
+  expect(f.calls).toHaveLength(1);
 });
 
 it('keeps shared restrictions with a same-batch correction and removes only references already supplied to that target', async () => {
@@ -577,8 +725,7 @@ it('keeps shared restrictions with a same-batch correction and removes only refe
       { activityId: '@1.3', part: '标语不写日期', context: { messages: ['first'] } },
     ] },
   ] });
-  const review = vi.fn(async () => '{"covered":false,"bounded":false,"truthful":false}');
-  const requests = [f.options('first', text, { review }), f.options('follow', '运输改周四，标语不写日期', { review })];
+  const requests = [f.options('first', text), f.options('follow', '运输改周四，标语不写日期')];
   const [first, second] = await routeAgentBotBatch(requests);
   expect(first).toMatchObject({ targets: [{ activityId: '采购' }, { new: { goal: '写标语' } }] });
   expect(second).toMatchObject({ targets: [{ activityId: '运输', context: {
@@ -587,7 +734,6 @@ it('keeps shared restrictions with a same-batch correction and removes only refe
   expect(JSON.stringify(second)).not.toContain('"messages"');
   expect(await routeAgentBotBatch(requests)).toEqual([first, second]);
   expect(f.calls).toHaveLength(1);
-  expect(review).not.toHaveBeenCalled();
 });
 
 it('holds concurrent owner corrections together even when an invalid batch needs independent decisions', async () => {
@@ -609,11 +755,11 @@ it('holds concurrent owner corrections together even when an invalid batch needs
   expect(runs).toEqual([['first', 'correction']]);
 });
 
-it('does not replay classification when the independent check is unavailable', async () => {
-  const f = await classifier({ targets: [], reply: 'done' });
-  const review = async () => { throw new Error('upstream unavailable'); };
-  await expect(routeAgentBotInput(f.options('u', 'report', { review }))).rejects.toThrow(/independent check/);
-  expect(f.calls).toHaveLength(1);
+it('never changes a control boundary during a format repair', async () => {
+  const f = await classifier({ targets: [{ activityId: '采购', part: '错误的切片' }] },
+    { targets: [{ activityId: '采购', intent: 'closeout', mode: 'now' }] });
+  await expect(routeAgentBotInput(f.options('u', '继续实现'))).rejects.toThrow(/repair/);
+  expect(f.calls).toHaveLength(2);
 });
 
 it('lets a new owner message interrupt a slow read-only observation and includes the same evidence exactly once', async () => {
@@ -652,20 +798,18 @@ it('rejects constraints borrowed from an unrelated activity even when event IDs 
 
 it('uses explicit acknowledgement and scalar answers without asking another model to infer intent', async () => {
   const f = await classifier({ targets: [], noAction: true }, { targets: [], reply: 9.25 }, { targets: [], reply: '-2' });
-  const review = vi.fn(async () => { throw new Error('unavailable'); });
-  expect(await routeAgentBotInput(f.options('a', '谢谢', { review }))).toMatchObject({ targets: [] });
-  expect(await routeAgentBotInput(f.options('b', '总值', { review }))).toMatchObject({ reply: '9.25' });
-  expect(await routeAgentBotInput(f.options('c', '结果呢', { review }))).toMatchObject({ reply: '-2' });
-  expect(review).not.toHaveBeenCalled();
+  expect(await routeAgentBotInput(f.options('a', '谢谢'))).toMatchObject({ targets: [] });
+  expect(await routeAgentBotInput(f.options('b', '总值'))).toMatchObject({ reply: '9.25' });
+  expect(await routeAgentBotInput(f.options('c', '结果呢'))).toMatchObject({ reply: '-2' });
+  expect(f.calls).toHaveLength(3);
 });
 
-it('keeps earlier blockers visible when the recent execution window is full', async () => {
+it('includes every execution and its delivery state, including earlier blockers', async () => {
   const f = await classifier({ targets: [], statusActivityIds: ['采购'] });
   const projects = Array.from({ length: 7 }, (_, id) => ({
     id: 'work-' + id, title: 'test', state: id === 0 ? 'waiting' as const : 'completed' as const,
   }));
   await routeAgentBotInput(f.options('u', '采购状态', { activities: [{ ...activities[0]!, projects }] }));
   const item = JSON.parse(f.calls[0]!).updated[0];
-  expect(item).toMatchObject({ projectCount: 7, earlierProjects: { waiting: 1, completed: 2 } });
-  expect(item.projects).toHaveLength(4);
+  expect(item.projects).toEqual(projects);
 });

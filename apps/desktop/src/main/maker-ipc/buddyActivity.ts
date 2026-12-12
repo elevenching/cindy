@@ -24,7 +24,7 @@ import { buildDeepLink } from '../../shared/deepLinkSchemes.js';
 import type { AgentInputSerializedFile } from '../../shared/agentInputQueue.js';
 import type { BotTaskCoordination } from '../../shared/botTaskCoordination.js';
 import { readBuddyActivityCheckpoint } from './botTaskCoordination.js';
-import { duplexMetaJson, duplexSurface, hasPendingAgentBotOwnerInput } from './agentBotLedger.js';
+import { agentBotPublicationId, duplexMetaJson, duplexSurface, hasPendingAgentBotOwnerInput } from './agentBotLedger.js';
 import { refineCreatedTaskTitle } from './createdTaskTitles.js';
 
 const activityRows = like(botDelegations.id, BUDDY_ACTIVITY_ROW_PREFIX + '%');
@@ -358,6 +358,7 @@ interface DuplexExecutionSignal {
 
 type ReceiptPorts = Pick<Ports, 'db' | 'assertCurrent' | 'notify' | 'pending' | 'send' | 'publish' | 'closeout' | 'deviceId' | 'resolveDuplexLane' | 'hasDuplexAttention' | 'settleDuplexTargets' | 'resumeDuplexCloseout'> & {
   readInputReceipt?(sessionId: string, clientId: string): Promise<string | undefined>;
+  queuedAssignment?(sessionId: string, clientId: string): boolean;
   workerWaitCurrent?(sessionId: string, assignmentId: string): Promise<boolean>;
   stopActivityInputs?(target: ActivityStopTarget): Promise<ActivityStopState>;
   resumeDuplexTargets?(parent: string, rootId: string, inputIds: readonly string[]): Promise<void>;
@@ -1821,12 +1822,19 @@ export function createBuddyActivityService() {
     ports.assertCurrent();
     const projects = matched.map(({ row, ctx, goals, childSessionId }) => {
       const id = activityKey(row);
+      const view = toView(row, ports.pending, metaMap?.get(id));
+      const assignment = ctx.continuation?.inputId ?? activeDuplexAssignments(ctx).at(-1);
+      if (assignment && !ctx.cancellation && !ctx.continuation?.supplementInputIds
+        && (view.phase === 'working' || view.phase === 'retrying') && ports.queuedAssignment?.(childSessionId, assignment)) {
+        view.phase = 'queued';
+        view.progress = t('bots.activity.phase.queued');
+      }
       return {
         rootId: goals.rootId,
         goal: row.objective,
         activityId: id,
         kind: ctx.kind,
-        view: toView(row, ports.pending, metaMap?.get(id)),
+        view,
         sessionId: childSessionId,
         inputIds: goals.inputIds,
         conclusion: row.completionDeliveredAt ? ctx.publication?.conclusion ?? ctx.publication?.text : undefined,
@@ -1836,6 +1844,36 @@ export function createBuddyActivityService() {
       };
     });
     return projects.reverse();
+  }
+
+  async function notifyDuplexStartBlocked(child: string, inputId: string, cause: 'account' | 'quota' | 'startup', ports: ReceiptPorts) {
+    const row = await childActivity(ports.db, child);
+    ports.assertCurrent();
+    if (!row?.parentSessionId || row.status !== 'running' || row.childSessionId !== child) return;
+    const parent = row.parentSessionId;
+    const ctx = readContext(row);
+    if (!ctx.duplex) return;
+    const { rootId } = ctx.duplex;
+    const closeout = ctx.closeoutContinuation?.assignmentInputId === inputId
+      ? ctx.closeoutContinuation.authorization.sourceClientId : undefined;
+    const supplement = ctx.continuation?.inputId === inputId ? ctx.continuation.supplementInputIds : undefined;
+    const inputIds = closeout ? [closeout] : supplement?.length ? supplement : ctx.duplex.inputIds;
+    const current = async () => {
+      ports.assertCurrent();
+      if (!await canonicalMatches(ports, row, parent)
+        || !await isAgentBotExecutionAssignment(ports.db, child, inputId)
+        || await ports.readInputReceipt?.(child, inputId) !== 'pending') return false;
+      ports.assertCurrent();
+      return true;
+    };
+    if (!await current()) return;
+    const title = row.objective.replace(/[\[\]\r\n]/g, ' ');
+    const reason = cause === 'account' ? t('chat.subscriptionAccountError.legacy')
+      : cause === 'quota' ? t('chat.subscriptionAccountError.limited') : '';
+    const report = ['[' + title + '](' + activityTaskLink(child, ports.deviceId) + ') · ' + t('bots.activity.dispatchFailed')
+      + ' · ' + t('bots.activity.phase.queued'), reason].filter(Boolean).join('\n');
+    await ports.publish(parent, agentBotPublicationId(rootId, inputId, 'queue-blocked'), report, current,
+      inputIds[0], { rootId, inputIds, messageKind: 'attention' });
   }
 
   async function notifyDuplexDeliveryUnknown(ports: ReceiptPorts, row: Row) {
@@ -1982,7 +2020,7 @@ export function createBuddyActivityService() {
     message: string, ports: ReceiptPorts, files?: AgentInputSerializedFile[],
     options?: { forceContinue?: boolean; expectedRevision?: number; checkpoint?: BotTaskCoordination; closeoutAuthorization?: CloseoutAuthorization },
   ) {
-    return reconcileExclusive(target.id, async () => {
+    return await reconcileExclusive(target.id, async () => {
       let row = await readById(ports.db, target.id);
       ports.assertCurrent();
       if (!row || row.parentSessionId !== target.parentSessionId || row.childSessionId !== target.childSessionId
@@ -2036,11 +2074,11 @@ export function createBuddyActivityService() {
           delivery: duplex.delivery + (nextDelivery ? 1 : 0),
         },
       }, ports, message, files, target.coordinationKey, target.sourceClientId, undefined, options?.closeoutAuthorization);
-    });
+    }) === true;
   }
 
   return { run, takeCurrentReply, onTerminal, recoverDelivery, reconcileDeferredCheckpoints, blockCheckpointDispatch, releaseHeldTerminal, readInterruptedAssignment,
-    appendDuplexGoals, listDuplexProjects, readStartupProject, decideStartupProject, resolveDuplexDecision, settleDuplexDecisionDispatch, recordWorkerOutcome, reconcileWorkerOutcome, cancelDuplexExecution };
+    appendDuplexGoals, notifyDuplexStartBlocked, listDuplexProjects, readStartupProject, decideStartupProject, resolveDuplexDecision, settleDuplexDecisionDispatch, recordWorkerOutcome, reconcileWorkerOutcome, cancelDuplexExecution };
 }
 
 function canSubmitVerification(context: ActivityContext, report: Report): boolean {

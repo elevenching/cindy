@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { controlInputs, handoffInputs, inputs, readControlSession, readHandoffSession, readTestSession } from '../agent-bot-routing-acceptance.mjs';
+import { controlInputs, handoffInputs, inputs, readControlSession, readDeliverySession, readHandoffSession, readTestSession } from '../agent-bot-routing-acceptance.mjs';
 
 function fixture(changes = {}) {
   const db = new DatabaseSync(':memory:');
@@ -48,10 +48,11 @@ function fixture(changes = {}) {
     collaborationRole: id === 'cost' ? 'moderator' : 'participant' })));
   for (const id of speakers) {
     post(id, ['u4'], '判断', { correlationId: 'u4', messageKind: 'chat' });
+    add('agent-bot-activity-input:u4', 'user', changes.background ?? '陆运80元需3天，空运240元需1天', {}, id);
     add(id, 'assistant', 'private text', { replyToClientId: 'agent-bot-activity-input:u4',
       turnCompleted: true, turnUsageDetails: { model: 'model-' + id } }, id);
   }
-  post('cost', [], '160元必要。4天共1440元。' + (changes.models ?? 'model-cost 与 model-speed'), { correlationId: 'u4' });
+  post('cost', [], (changes.comparison ?? '160元必要。陆运6天，空运4天共1440元。') + (changes.models ?? 'model-cost 与 model-speed'), { correlationId: 'u4' });
   direct(5, '5');
   user(6, []);
   if (changes.bypass) {
@@ -71,6 +72,63 @@ test('checks eight actual test inputs, per-goal deliveries, a sealed model pair 
     assert.equal(report.ok, true);
     assert.equal(JSON.stringify(report).includes('private text'), false);
     assert.throws(() => readTestSession(db, 'other'), /dedicated/);
+  } finally {
+    db.close();
+  }
+});
+
+test('reads a duration from a visible stat with a separate suffix and ignores numbers in hidden card IDs', () => {
+  for (const suffix of [' 天', ' 元']) {
+    const card = JSON.stringify({ version: 1, seq: 1, op: 'create', id: '4天', kind: 'stat',
+      props: { label: '串行总工期', value: '4', suffix } });
+    const db = fixture({ price: '空运共1440元，增加160元。\n```cindy-ui\n' + card + '\n```' });
+    try {
+      assert.deepEqual(readTestSession(db, 'test').failed, suffix === ' 天' ? [] : ['serialCost']);
+    } finally {
+      db.close();
+    }
+  }
+});
+
+test('fails when the comparison loses an original condition even if the earlier calculation is correct', () => {
+  const db = fixture({ background: '空运4天。', comparison: '陆运时长未知，不确定是否需要多花160元。' });
+  try {
+    assert.deepEqual(readTestSession(db, 'test').failed, ['comparisonEvidence', 'comparisonResult']);
+  } finally {
+    db.close();
+  }
+});
+
+test('requires the accepted long proposal, current delivery and evidence before any cleanup', () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    db.exec(`CREATE TABLE sessions(id TEXT, cleared_at INTEGER, status TEXT, project_dir TEXT);
+      CREATE TABLE messages(client_id TEXT, session_id TEXT, role TEXT, content TEXT, agent_meta TEXT, created_at INTEGER, rewind_at INTEGER);
+      CREATE TABLE bot_session_links(role TEXT, route_key TEXT, session_id TEXT);
+      CREATE TABLE bot_delegations(child_session_id TEXT, parent_session_id TEXT, status TEXT, context_refs_json TEXT, accepted_at INTEGER);
+      INSERT INTO sessions VALUES ('test',NULL,'active',NULL),('lane',NULL,'archived',NULL),('worker',NULL,'archived',NULL);
+      INSERT INTO bot_session_links VALUES ('thread','agent-bot-activity:test:root','lane');
+      INSERT INTO bot_delegations VALUES ('worker','test','completed','{"duplex":{"rootId":"root","inputIds":["accept"]},"evidence":"ok","publication":{"text":"verified"}}',60);`);
+    const add = (id, role, body, at, meta, sid = 'test') =>
+      db.prepare('INSERT INTO messages VALUES (?,?,?,?,?,?,NULL)').run(id, sid, role, JSON.stringify(body), JSON.stringify(meta), at);
+    const proposal = '背景'.repeat(400) + '带简短活动名，保留轻量状态';
+    const text = '按你推荐的方案实现并交付收尾';
+    const post = messageKind => ({ turnCompleted: true, buddyParallel: { rootId: 'root', inputIds: ['accept'], messageKind } });
+    add('root', 'user', { text: '隔离演示' }, 1, { buddyParallel: { targets: [{ rootId: 'root' }] },
+      agentBotCloseout: { phase: 'completed' }, agentBotArchivedAt: 99 });
+    for (let i = 0; i < 42; i++) add('earlier' + i, 'assistant', { text: 'ok' }, i + 2, { turnCompleted: true });
+    add('proposal', 'assistant', { text: proposal }, 50, { turnCompleted: true, buddyParallel: { rootId: 'root' } });
+    add('accept', 'user', { text }, 51, { buddyParallel: { targets: [{ rootId: 'root', afterDelivery: 'closeout',
+      state: 'completed', deliveredToActivity: true, context: { messages: ['proposal'] } }] } });
+    add('work', 'user', { text: text + proposal }, 60, {}, 'worker');
+    add('delivery', 'assistant', { text: 'done' }, 70, post('delivery'));
+    add('commit', 'tool_use', { input: { name: 'buddy_activity', args: { action: 'commit_closeout' } } }, 80, {}, 'lane');
+    add('final', 'assistant', { text: 'closed' }, 90, post('closeout'));
+    assert.equal(readDeliverySession(db, 'test').ok, true);
+    add('early', 'tool_use', { input: { name: 'buddy_activity', args: { action: 'archive_execution' } } }, 59, {}, 'lane');
+    db.exec("UPDATE bot_delegations SET context_refs_json=json_set(context_refs_json,'$.duplex.inputIds[0]','other','$.evidence','')");
+    assert.deepEqual(readDeliverySession(db, 'test').failed, ['execution', 'delivered', 'ordered']);
+    assert.throws(() => readDeliverySession(db, 'other'), /dedicated/);
   } finally {
     db.close();
   }

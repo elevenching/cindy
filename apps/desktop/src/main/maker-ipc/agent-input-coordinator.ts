@@ -499,6 +499,7 @@ export interface AgentInputCoordinatorDeps {
     opts: { retainForRetry: boolean },
   ) => void;
   onRejectedUserTurn?: (sessionId: string, item: AgentInputQueuedMessage) => void;
+  onQueuedStartBlocked?: (sessionId: string, inputId: string, cause: 'account' | 'quota' | 'startup') => void;
   persistTerminalSendError?: (sessionId: string, message: string, attemptToken?: number) =>
     string | { persistId: string; errorInstanceId: string } | void;
   onPersistedSendRejected?: (
@@ -7342,6 +7343,12 @@ export class AgentInputCoordinator {
           },
           true,
         );
+      }
+      if (!cancelledByUserBoundary && !latest.queueAbortPending && !latest.autoResumePending
+        && latest.pendingQueue[0] === item && result.kind === 'host-send' && item.origin?.kind === 'session'
+        && item.origin.buddyActivity?.activityExecution) {
+        this.deps.onQueuedStartBlocked?.(sessionId, item.clientId,
+          result.startupAdmission === 'subscription-account-unavailable' ? 'account' : startupAdmission ? 'quota' : 'startup');
       }
       return;
     }

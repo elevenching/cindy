@@ -13484,7 +13484,7 @@
       "archived": "已藏",
       "decision": {
         "scope": "所指或所允未明，暫止。",
-        "unavailable": "複核未成，此步未行。",
+        "unavailable": "調度未獲全報。訊已存，事未遣，可稍後再試。",
         "review": "分任未明，尚未遣。",
         "delivery": "所請尚待核，未可報成。",
         "evidence": "新報已至，原事待核。",

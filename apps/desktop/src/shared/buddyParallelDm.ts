@@ -25,6 +25,7 @@ export interface AgentBotRouteContext {
   replaces?: AgentBotTextRef[];
   constraints?: AgentBotTextRef[];
   messages?: string[];
+  messageScopes?: { id: string; activityIds: string[] }[];
 }
 
 export interface AgentBotContextTurnRef {
@@ -56,6 +57,8 @@ export interface AgentBotInputTarget extends AgentBotActivityIdentity {
   new?: { kind: 'question' | 'project'; goal: string };
   part?: string;
   intent?: AgentBotTargetIntent;
+  afterDelivery?: 'closeout';
+  afterDeliveryPermission?: string | null;
   groupScope?: 'all' | 'each';
   pendingControl?: { action: AgentBotTargetIntent; expiresAt: number; publicationId: string; revision: string; retain?: boolean };
   replyKind?: Exclude<AgentBotMessageKind, 'closeout'>;

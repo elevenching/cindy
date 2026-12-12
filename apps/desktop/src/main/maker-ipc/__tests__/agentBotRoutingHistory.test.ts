@@ -255,7 +255,7 @@ it('offers changed turns once, rebuilding the full index when the model changes 
   }
 });
 
-it('retries once on a clean session when malformed output puts an object in activityId and never persists bad output', async () => {
+it('repairs a malformed activity reference in the native session and never persists bad output', async () => {
   const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-routing-recover-'));
   const calls: Array<{ resume?: string; instructions?: string; text: string }> = [];
   let seq = 0;
@@ -269,7 +269,7 @@ it('retries once on a clean session when malformed output puts an object in acti
       async call(_method: string, input: Record<string, unknown>) {
         const text = (input.parts as { text: string }[])[0]!.text;
         calls.push({ resume, instructions, text });
-        const payload = resume
+        const payload = resume && calls.length === 2
           ? '{"targets":[{"activityId":{"kind":"question","goal":"Check tasks"}}]}'
           : calls.length === 1
             ? '{"targets":[{"new":{"kind":"question","goal":"Initial task"}}]}'
@@ -288,10 +288,11 @@ it('retries once on a clean session when malformed output puts an object in acti
     await routeAgentBotInput({ ...common, input: { clientId: 'in-1', text: 'First question' } });
     const recovered = await routeAgentBotInput({ ...common, input: { clientId: 'in-2', text: 'Check tasks' } });
 
-    expect(calls.map(c => c.resume)).toEqual([undefined, 'discriminator-1', undefined]);
+    expect(calls.map(c => c.resume)).toEqual([undefined, 'discriminator-1', 'discriminator-2']);
     expect(calls[2]!.instructions).toBe(calls[0]!.instructions);
     expect(calls[2]!.instructions).toContain('{activityId, intent?');
-    expect(JSON.parse(calls[2]!.text).ownerMessage.text).toBe('Check tasks');
+    expect(JSON.parse(calls[1]!.text).ownerMessage.text).toBe('Check tasks');
+    expect(Object.keys(JSON.parse(calls[2]!.text))).toEqual(['repair']);
     expect(recovered).toMatchObject({ targets: [{ new: { kind: 'question', goal: 'Check tasks' } }] });
 
     const key = createHash('sha256').update(JSON.stringify(scope)).digest('hex');
@@ -927,13 +928,13 @@ it('routes the same owner instruction to multiple existing activities across int
       ['这几个都先按新方案调整', undefined],
     ] as const) {
       for (const part of [undefined, text]) {
-        const targets = activities.map(({ id }) => ({ activityId: id, intent, part }));
+        const targets = activities.map(({ id }) => ({ activityId: id, intent, mode: intent ? 'now' : undefined, part }));
         expect(await classify(text, { targets })).toMatchObject({
           targets: targets.map(({ activityId }) => ({ activityId, ...(intent && { intent }), part: undefined })),
         });
       }
     }
-    const targets = [{ activityId: 'A', intent: 'closeout' }, { activityId: 'B', intent: 'closeout' }];
+    const targets = [{ activityId: 'A', intent: 'closeout', mode: 'if_ready' }, { activityId: 'B', intent: 'closeout', mode: 'if_ready' }];
     expect(await classify('确认上条问题', { targets: [], noAction: true }, 'quote')).toMatchObject({ targets: [] });
     expect(await classify('能收的都收尾', {
       targets: targets.map(target => ({ ...target, part: '能收的都收尾' })),
@@ -963,8 +964,8 @@ it('binds shared original wording, independent work, and scoped attachments in t
         id: 'router', resumed: false, close: async () => {},
         call: async () => {
           host.emit({ type: 'text', data: JSON.stringify({ targets: [
-            { activityId: 'A', intent: 'closeout', part: shared, attachmentIds: [] },
-            { activityId: 'B', intent: 'closeout', part: shared, attachmentIds: [] },
+            { activityId: 'A', intent: 'closeout', mode: 'now', part: shared, attachmentIds: [] },
+            { activityId: 'B', intent: 'closeout', mode: 'now', part: shared, attachmentIds: [] },
             { new: { kind: 'question', goal: '查同步报错' }, part: fresh, attachmentIds: ['input:error'] },
           ] }) });
           host.emit({ type: 'turn_end', data: { status: 'completed' } });
@@ -1039,15 +1040,14 @@ it('retains one zero-tool runtime between turns and releases it on account inval
   await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(1));
 });
 
-it('reanchors the recent window on a prepared rotation when the model context grows', async () => {
+it('keeps the same native thread and sends only new messages after a large original prompt', async () => {
   const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-rotation-'));
-  const prewarm = vi.fn();
   const opened: { key: string; resume?: string }[] = [];
   const payloads: string[] = [];
   try {
     const options = {
       directory, scope: ['lead', 'rotation'], signal: new AbortController().signal, assertCurrent: async () => {},
-      prewarm, activities: [{ id: 'active', kind: 'project' as const, goal: 'Long-running goal', pendingInputs: [] }],
+      compactionObservable: true, activities: [{ id: 'active', kind: 'project' as const, goal: 'Long-running goal', pendingInputs: [] }],
       open: async (durable: { key: string; resume?: string }, host: HostToolRun) => {
         opened.push(durable);
         return {
@@ -1061,42 +1061,44 @@ it('reanchors the recent window on a prepared rotation when the model context gr
         };
       },
     };
-    await routeAgentBotInput({ ...options, input: { clientId: 'first', text: '收到' } });
-    expect(prewarm).toHaveBeenCalledTimes(1);
-    await routeAgentBotInput({ ...options, input: { clientId: 'second', text: '收到' } });
-    expect(opened[1]?.key).toBe(prewarm.mock.calls[0]?.[0].key);
-    expect(opened[1]?.resume).toBeUndefined();
-    expect(payloads[1]).toContain('Long-running goal');
+    const messages = Array.from({ length: 350 }, (_, index) => ({ id: 'm' + index, role: 'assistant' as const,
+      position: index + 1, text: '主聊记录'.repeat(90) + index, rootIds: ['active'] }));
+    await routeAgentBotInput({ ...options, messages, input: { clientId: 'first', text: '收到' } });
+    const direct = { id: 'notice', text: '操作已暂停', role: 'assistant' as const, position: 351, rootIds: [] };
+    await routeAgentBotInput({ ...options, messages: [...messages, direct], input: { clientId: 'second', text: '继续' } });
+    expect(opened[1]?.key).toBe(opened[0]?.key);
+    expect(opened[1]?.resume).toBe('native-1');
+    expect(JSON.parse(payloads[0]!).messageUpdates).toEqual(messages);
+    expect(JSON.parse(payloads[1]!).messageUpdates).toEqual([direct]);
+    await routeAgentBotInput({ ...options, messages: [direct], input: { clientId: 'third', text: '继续' } });
+    expect(opened[2]?.resume).toBeUndefined();
+    expect(JSON.parse(payloads[2]!).messageUpdates).toEqual([direct]);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
 });
 
-it('lets a target retrieve a remembered message after its watermark when the message left the recent window', async () => {
+it('selects context from full history while respecting the target watermark', async () => {
   const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-retained-context-'));
-  const readSelectedMessages = vi.fn(async () => [
+  const messages = [
     { id: 'older', role: 'assistant' as const, rootIds: ['other'], position: 2, text: '' },
-    { id: 'evidence', role: 'assistant' as const, rootIds: ['other'], position: 6, text: '' },
-  ]);
+    { id: 'evidence', role: 'assistant' as const, rootIds: ['other'], position: 6, text: 'later evidence' },
+  ];
   try {
     const result = await routeAgentBotInput({
       directory, scope: ['lead', 'retained-context'], signal: new AbortController().signal, assertCurrent: async () => {},
-      messages: [], watermarks: new Map([['A', 4]]), readSelectedMessages,
+      messages, watermarks: new Map([['A', 4]]),
       input: { clientId: 'new-owner', text: 'Continue the same work.' },
       activities: [{ id: 'A', kind: 'project', goal: 'Existing project', pendingInputs: [] }],
       open: async (_: unknown, host: HostToolRun) => ({
         id: 'discriminator', resumed: false, close: async () => {},
         async call() {
-          host.emit({ type: 'text', data: readSelectedMessages.mock.calls.length
-            ? '{"targets":[{"activityId":"A","context":{"messages":["evidence"]}}]}'
-            : '{"targets":[{"activityId":"A","context":{"messages":["older","evidence","unknown"]}}]}' });
+          host.emit({ type: 'text', data: '{"targets":[{"activityId":"A","context":{"messages":["older","evidence"]}}]}' });
           host.emit({ type: 'turn_end', data: { status: 'completed' } });
         },
       }),
     });
     expect(result).toMatchObject({ targets: [{ activityId: 'A', context: { messages: ['evidence'] } }] });
-    expect(readSelectedMessages).toHaveBeenNthCalledWith(1, ['older', 'evidence', 'unknown']);
-    expect(readSelectedMessages).toHaveBeenNthCalledWith(2, ['evidence']);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

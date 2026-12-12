@@ -3024,6 +3024,7 @@ function createHarness(opts?: {
   const onDiscardedQueuedMessage = vi.fn<
     NonNullable<AgentInputCoordinatorDeps['onDiscardedQueuedMessage']>
   >(() => {});
+  const onQueuedStartBlocked = vi.fn<NonNullable<AgentInputCoordinatorDeps['onQueuedStartBlocked']>>();
   const onRejectedUserTurn = vi.fn<NonNullable<AgentInputCoordinatorDeps['onRejectedUserTurn']>>(
     () => {},
   );
@@ -3057,6 +3058,7 @@ function createHarness(opts?: {
     previewQueuedUserTurn,
     onDiscardedQueuedMessage,
     onRejectedUserTurn,
+    onQueuedStartBlocked,
     onQueueEmptied,
     persistTerminalSendError,
     onPersistedSendRejected: opts?.onPersistedSendRejected,
@@ -3176,6 +3178,7 @@ function createHarness(opts?: {
     previewQueuedUserTurn,
     onDiscardedQueuedMessage,
     onRejectedUserTurn,
+    onQueuedStartBlocked,
     onQueueEmptied,
     persistTerminalSendError,
     onUnconfirmedAutoResumeTurn,
@@ -7997,6 +8000,22 @@ describe('AgentInputCoordinator send transaction', () => {
       }
     },
   );
+
+  it('reports a blocked activity startup without consuming or repeating the queued request', async () => {
+    const h = createHarness();
+    h.sendToAgent.mockResolvedValueOnce({ kind: 'host-send', accepted: false, code: 'LAZY_CREATE_FAILED',
+      message: '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]', startupAdmission: 'subscription-account-unavailable' });
+    const item = makeItem('request', 'continue', { durableDelivery: true, origin: {
+      kind: 'session', senderSessionId: 'chat', displayText: 'continue',
+      buddyActivity: { activityId: 'work', kind: 'project', activityExecution: true },
+    } });
+    h.coordinator.enqueue('child', item);
+    await flush();
+    expect(h.onQueuedStartBlocked).toHaveBeenCalledExactlyOnceWith('child', 'request', 'account');
+    expect(h.coordinator.getProjection('child').recovery).toEqual({ kind: 'queue-head', clientId: 'request' });
+    expect(h.onDispatchedUserTurn).not.toHaveBeenCalled();
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+  });
 
   it.each(['recover', 'withdraw', 'manual retry'] as const)('releases the Worker queue after %s', async action => {
     vi.useFakeTimers();
@@ -18859,6 +18878,7 @@ describe('Orca report durable recovery', () => {
     const discardedCallback = vi.fn();
     const bindings = {
       settleTaskActionInput: async () => {}, notePluginTaskLifecycle: () => {},
+      settleBuddyDecisionDispatch: vi.fn(), settleDiscardedWorkerInput: vi.fn(async () => {}),
       saveCancelledInputDelivery, log: mocks.logger, welcomeDispatchReceipts: { settle: vi.fn() },
       rollbackAgentIslandUserPrompt: () => {}, discardQueuedAttachmentOwnership: () => {},
       orcaInterAgentDispatcher: { discardQueuedOrcaInterAgentAcceptedCallback: discardedCallback },
@@ -18941,6 +18961,9 @@ describe('Orca report durable recovery', () => {
       }
       expect(h.coordinator.getProjection('lead').pendingQueue).toEqual([]);
       expect(discardedCallback).toHaveBeenCalledExactlyOnceWith('failed-report');
+      const outcome = mode === 'snapshot-failure' ? 'failed' : 'cancelled';
+      expect(bindings.settleBuddyDecisionDispatch).toHaveBeenCalledWith('lead', expect.objectContaining({ clientId: 'failed-report' }), outcome);
+      expect(bindings.settleDiscardedWorkerInput).toHaveBeenCalledWith('lead', expect.objectContaining({ clientId: 'failed-report' }), outcome);
       expect(await readInputDeliveryReceipts('lead', ['failed-report'])).toEqual([
         { clientId: 'failed-report', state: mode === 'snapshot-failure' ? 'unknown' : 'removed' },
       ]);

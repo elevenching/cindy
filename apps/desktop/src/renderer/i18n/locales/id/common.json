@@ -13565,7 +13565,7 @@
       "archived": "Diarsipkan",
       "decision": {
         "scope": "Tindakan dijeda. Tujuan atau izin belum jelas.",
-        "unavailable": "Pemeriksaan independen tidak dapat diselesaikan. Langkah ini tidak dijalankan.",
+        "unavailable": "Model perutean tidak memberikan hasil lengkap. Pesan Anda disimpan. Belum ada tugas yang diberikan. Coba lagi nanti.",
         "review": "Pembagian tugas belum dapat diverifikasi. Tidak ada tugas yang dikirim.",
         "delivery": "Beberapa permintaan masih perlu diperiksa sebelum hasil diserahkan.",
         "evidence": "Bukti baru diterima. Aktivitas asal belum selesai meninjaunya.",

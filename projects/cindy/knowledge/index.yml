@@ -16,7 +16,7 @@ artifacts:
     kind: document
     path: knowledge/docs/architecture/agent-bot-full-duplex.md
     objects: [agent-bot-full-duplex]
-    sources: [agent-bot-duplex-spec, duplex-router, duplex-discriminator, duplex-reuse-policy, duplex-room, duplex-mirror, duplex-mobile, duplex-timeline, duplex-lane, duplex-workspace, duplex-project, duplex-review, duplex-host, duplex-routing-runtime, duplex-native-turn]
+    sources: [agent-bot-duplex-spec, duplex-router, duplex-discriminator, duplex-reuse-policy, duplex-room, duplex-mirror, duplex-mobile, duplex-timeline, duplex-lane, duplex-workspace, duplex-project, duplex-review, duplex-host, duplex-control, duplex-routing-runtime, duplex-native-turn]
   - id: agent-bot-system-one-history-document
     title: System One 会话历史与前缀缓存
     kind: document
@@ -88,8 +88,13 @@ sources:
     kind: code
     scope: { kind: service, id: desktop }
     path: src/main/maker-ipc/agentBotLedger.ts
+  - id: duplex-control
+    title: 主聊操作边界与交付核对
+    kind: code
+    scope: { kind: service, id: desktop }
+    path: src/main/maker-ipc/agentBotDecision.ts
   - id: duplex-routing-runtime
-    title: 判别会话复用与预热
+    title: 判别会话复用与原生压缩观测
     kind: code
     scope: { kind: service, id: desktop }
     path: src/main/maker-ipc/agentBotRoutingRuntime.ts
