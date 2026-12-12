@@ -1,0 +1,145 @@
+schemaVersion: buildr.project-verification/v4
+testing:
+  - id: desktop-agent-bot-regression
+    title: Agent Bot 主聊、活动和会话回归
+    scope:
+      project: cindy
+      services:
+        - desktop
+    location:
+      kind: service
+      service: desktop
+    purpose: 核对逐条分流、上下文隔离、回执接力、持久化恢复、活动展示和模型用量传递。将 CINDY_TEST_CODEX_BINARY 指向仓库锁定的
+      Codex 可执行文件，核实本地代理集成用例没有跳过。
+    sourcePaths:
+      - src/main/maker-ipc/agentBot*.ts
+      - src/main/maker-ipc/register.ts
+      - src/main/localDb/ipc/botCanonicalSession*.ts
+      - src/main/maker-host/agent-bot-cache-diagnostics.ts
+      - src/shared/buddyParallelDm.ts
+      - src/renderer/features/bots/**
+    testRoots:
+      - src/main/maker-ipc/__tests__
+      - src/main/localDb/ipc/__tests__
+      - src/main/maker-host/__tests__
+      - src/renderer/features/bots/__tests__
+    full:
+      kind: command
+      argv:
+        - pnpm
+        - exec
+        - vitest
+        - run
+        - agentBot
+        - buddyActivity.test
+        - botCanonicalSession
+        - sessionAutoTitlePersist
+        - codexProxyEncryptedHttpRecovery
+        - codexResponsesLifecycle.integration
+        - sendToSessionLazyResumePermission
+        - buddyHandoffRuntime
+      cwd: .
+    requirements:
+      - node
+      - pnpm
+      - git
+      - CINDY_TEST_CODEX_BINARY
+  - id: desktop-static
+    title: 桌面端 TypeScript 类型检查
+    scope:
+      project: cindy
+      services:
+        - desktop
+    location:
+      kind: service
+      service: desktop
+    purpose: 校验主进程、主进程测试和渲染进程的类型约束。改动额外分片时按桌面分片配置补跑。
+    sourcePaths:
+      - src/**
+      - tsconfig*.json
+    testRoots:
+      - scripts
+    full:
+      kind: command
+      argv:
+        - pnpm
+        - typecheck
+      cwd: .
+    requirements:
+      - node
+      - pnpm
+  - id: project-knowledge
+    title: Agent Bot 架构与会话知识核对
+    scope:
+      project: cindy
+      services:
+        - desktop
+    purpose: 核实用户可访问的架构、历史与复测说明和实际实现一致。
+    sourcePaths:
+      - knowledge/docs/architecture/agent-bot-*.md
+      - knowledge/index.yml
+      - openspec/specs/agent-bot-full-duplex/**
+    testRoots:
+      - knowledge/docs/architecture
+      - openspec/specs/agent-bot-full-duplex
+    full:
+      kind: agent
+      instructions:
+        - 在项目知识页打开 Agent Bot
+          架构正文和历史子文，双向检查链接、放大图和实际源码入口。对照主规范检查用户、主聊、判别、活动与执行会话的权责，逐项核对复测命令和指标定义。
+    requirements: []
+  - id: desktop-agent-bot-live
+    title: Agent Bot 真实主聊与多活动验收
+    scope:
+      project: cindy
+      services:
+        - desktop
+    location:
+      kind: service
+      service: desktop
+    purpose: 用专用测试伙伴检查用户意图、活动投递、调整、交付和讨论证据。真实模型调用与离线测试分开执行。
+    sourcePaths:
+      - src/main/maker-ipc/agentBot*.ts
+      - src/main/maker-ipc/register.ts
+      - src/shared/buddyParallelDm.ts
+    testRoots:
+      - src/main/maker-ipc/__tests__
+    full:
+      kind: agent
+      instructions:
+        - 按项目知识《System One 会话历史与前缀缓存》第 5 节，在获准的隔离桌面和全新测试主聊中使用仓库根 node
+          scripts/agent-bot-routing-acceptance.mjs --inputs 给出的八条虚构输入。
+        - 用 Node 22.13
+          及以上版本运行同一检查器，只读核对测试库和主聊，人工复核每项原话、逐活动结果、讨论首轮会话和实际模型。验证连发、空闲回收和原生恢复，记录未覆盖项并回收测试资源。不得用真实业务会话代替测试主聊。
+    requirements:
+      - node
+      - desktop
+      - model
+  - id: desktop-agent-bot-model-performance
+    title: System 1 排队、前缀和用量核对
+    scope:
+      project: cindy
+      services:
+        - desktop
+    location:
+      kind: service
+      service: desktop
+    purpose: 分离用户队列等待、模型耗时、路由完成、前缀连续性和上游实际缓存读取。
+    sourcePaths:
+      - src/main/maker-ipc/agentBotRouting*.ts
+      - src/main/maker-ipc/agentBotDuplex.ts
+      - src/main/maker-host/agent-bot-cache-diagnostics.ts
+      - src/main/local-agent/server.ts
+    testRoots:
+      - src/main/maker-ipc/__tests__
+      - src/main/maker-host/__tests__
+    full:
+      kind: agent
+      instructions:
+        - 从服务目录运行 pnpm -w test:runner，核对验收与统计脚本的正反例。macOS 若临时目录的别名使 Vitest
+          匹配不到测试，先将 TMPDIR 解析为物理路径。按项目知识《System One 会话历史与前缀缓存》第 5 节，在仓库根用 node
+          scripts/agent-bot-routing-report.mjs 读取独立测试的判别日志或脱敏样本。
+        - 比较同一输入序列的分组结果，分别报告冷启动与热续接、缺失用量、零读取、加权读取率、失败和重试。核对从用户入队到路由完成的耗时分布，不用首段内部文本代替可见反馈。只保留脱敏统计。
+    requirements:
+      - node
+      - pnpm
