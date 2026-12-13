@@ -1,9 +1,13 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { Session } from '@/lib/ccAgent.types';
-import { ArchivedHistoryBanner, archivedHistoryActive } from '../ArchivedHistoryBanner';
+import {
+  ArchivedHistoryBanner,
+  archivedHistoryActive,
+  useArchivedInPlaceHistory,
+} from '../ArchivedHistoryBanner';
 
 const unarchiveSession = vi.fn(async (_sessionId: string) => {});
 
@@ -23,19 +27,50 @@ beforeEach(() => {
 
 afterEach(cleanup);
 
-it('treats an archived session view as read-only history unless it is a read-only or companion lane', () => {
-  expect(archivedHistoryActive(active)).toBe(false);
-  expect(archivedHistoryActive(null)).toBe(false);
-  expect(archivedHistoryActive(archived)).toBe(true);
-  expect(archivedHistoryActive(archived, { readOnly: true })).toBe(false);
-  expect(archivedHistoryActive(archived, { companionLane: true })).toBe(false);
+it('only treats an archived session as read-only history when the view witnessed it active', () => {
+  expect(archivedHistoryActive(active, { archivedInPlace: true })).toBe(false);
+  expect(archivedHistoryActive(archived, { archivedInPlace: false })).toBe(false);
+  expect(archivedHistoryActive(archived, {})).toBe(false);
+  expect(archivedHistoryActive(archived, { archivedInPlace: true })).toBe(true);
+  expect(archivedHistoryActive(archived, { archivedInPlace: true, readOnly: true })).toBe(false);
+  expect(archivedHistoryActive(archived, { archivedInPlace: true, companionLane: true })).toBe(false);
+});
+
+it('flips to read-only history when a session is archived while it is being viewed', () => {
+  const { result, rerender } = renderHook(
+    ({ session }: { session: Pick<Session, 'id' | 'status'> }) => useArchivedInPlaceHistory(session),
+    { initialProps: { session: active } },
+  );
+  expect(result.current).toBe(false);
+  rerender({ session: archived });
+  expect(result.current).toBe(true);
+  rerender({ session: active });
+  expect(result.current).toBe(false);
+});
+
+it('keeps an archived session resumable when it is opened already archived', () => {
+  const { result } = renderHook(() => useArchivedInPlaceHistory(archived));
+  expect(result.current).toBe(false);
+});
+
+it('drops the in-place history state when the view switches to another session', () => {
+  const { result, rerender } = renderHook(
+    ({ session }: { session: Pick<Session, 'id' | 'status'> }) => useArchivedInPlaceHistory(session),
+    { initialProps: { session: active } },
+  );
+  rerender({ session: archived });
+  expect(result.current).toBe(true);
+  rerender({ session: { id: 'other', status: 'archived' } as Session });
+  expect(result.current).toBe(false);
 });
 
 it('explains the archived state and restores the session from the same page', async () => {
   render(<ArchivedHistoryBanner session={archived} />);
   expect(screen.getByText('ccAgent.archivedHistory.title')).toBeTruthy();
   expect(screen.getByText('ccAgent.archivedHistory.description')).toBeTruthy();
-  fireEvent.click(screen.getByText('ccAgent.archivedHistory.restore'));
+  await act(async () => {
+    fireEvent.click(screen.getByText('ccAgent.archivedHistory.restore'));
+  });
   await waitFor(() => expect(unarchiveSession).toHaveBeenCalledWith('task'));
 });
 

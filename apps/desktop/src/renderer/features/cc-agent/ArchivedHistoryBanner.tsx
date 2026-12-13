@@ -1,4 +1,4 @@
-import { useState, type CSSProperties } from 'react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Archive } from 'lucide-react';
 import type { Session } from '@/lib/ccAgent.types';
@@ -8,11 +8,28 @@ import { useSessionLifecycleActions } from './hooks/useSessionLifecycleActions';
 
 export function archivedHistoryActive(
   session: Pick<Session, 'status'> | null | undefined,
-  options: { readOnly?: boolean; companionLane?: boolean } = {},
+  options: { readOnly?: boolean; companionLane?: boolean; archivedInPlace?: boolean } = {},
 ): boolean {
   if (!session || session.status !== 'archived') return false;
+  if (!options.archivedInPlace) return false;
   if (options.readOnly || options.companionLane) return false;
   return true;
+}
+
+export function useArchivedInPlaceHistory(
+  session: Pick<Session, 'id' | 'status'> | null | undefined,
+): boolean {
+  const [witnessedActive, setWitnessedActive] = useState(() => session?.status === 'active');
+  const seenId = useRef(session?.id);
+  useEffect(() => {
+    if (seenId.current !== session?.id) {
+      seenId.current = session?.id;
+      setWitnessedActive(session?.status === 'active');
+      return;
+    }
+    if (session?.status === 'active') setWitnessedActive(true);
+  }, [session?.id, session?.status]);
+  return session?.status === 'archived' && witnessedActive;
 }
 
 export function ArchivedHistoryBanner({

@@ -278,7 +278,7 @@ import { CredentialSwitchWaitBanner } from '@/components/chat/CredentialSwitchWa
 import { UpgradeBanner } from '@/components/chat/UpgradeBanner';
 import { WorktreeRestoreBanner } from '@/components/chat/WorktreeRestoreBanner';
 import { TaskMoveBanner } from './TaskMoveBanner';
-import { ArchivedHistoryBanner, archivedHistoryActive } from './ArchivedHistoryBanner';
+import { ArchivedHistoryBanner, archivedHistoryActive, useArchivedInPlaceHistory } from './ArchivedHistoryBanner';
 import { ConnectProviderBanner } from '@/components/onboarding/ConnectProviderBanner';
 import { Tip } from '@/components/ui/tooltip';
 import { RunningTokenCount } from './RunningTokenCount';
@@ -1238,9 +1238,11 @@ function CCAgentSessionContent({
       ? sessionSnapshotPatchBufferRef.current.merge(sessionId, sessionBase)
       : null;
   const readOnly = readOnlyProp || !!session?.taskMove || !!session && isArchivedOrcaWorkerSession(session);
+  const archivedInPlace = useArchivedInPlaceHistory(session);
   const archivedHistory = archivedHistoryActive(session, {
     readOnly: readOnlyProp,
     companionLane: Boolean(duplexBot),
+    archivedInPlace,
   });
   const activitySupplementActive = Boolean(activityProcess && activitySupplement?.canSupplement && !readOnly);
   const isOrcaLeadSessionView = session?.orcaRole === 'lead';
