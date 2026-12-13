@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "maker:agent-bot-activities:list",
+  "row": "| `maker:agent-bot-activities:list` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |",
+  "retiredDebt": false
+}

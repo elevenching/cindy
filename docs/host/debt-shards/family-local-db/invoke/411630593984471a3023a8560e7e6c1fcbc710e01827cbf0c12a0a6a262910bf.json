@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "local-db:bots:dispatch-model-settings-set",
+  "row": "| `local-db:bots:dispatch-model-settings-set` | invoke | A（伙伴与 IM） | — | 0 | `localDb/ipc/bots.ts` |",
+  "retiredDebt": false
+}

@@ -10,9 +10,11 @@ import {
   FILE_PEER_COMMAND_TIMEOUT_MS,
   FILE_PEER_RECEIVE_TIMEOUT_MS,
   FILE_PEER_PROGRESS_SAMPLE_MS,
+  MOBILE_MEDIA_FETCH_TRANSFER_TIMEOUT_MS,
   parseFilePeerPreview,
   type FileTransferPath,
   type FilePeerRange,
+  type FilePeerVideoCompat,
   type NormalizedFilePeerPreview,
   canUsePeerInvoke,
   uploadPeerAttachment,
@@ -62,6 +64,7 @@ let swept = false;
 const origin = "https://cindy-file-peer.invalid";
 const PROGRESS_SAMPLE_MS = FILE_PEER_PROGRESS_SAMPLE_MS;
 const PROBE_BUDGET_MS = 5000;
+const PEER_RPC_MAX_IN_FLIGHT = 4;
 function parseTransportStats(raw: unknown): unknown {
   try {
     return typeof raw === "string" ? JSON.parse(raw) : null;
@@ -193,8 +196,9 @@ export function PeerFileTransport() {
     if (action === "close") { streams.current.delete(String(args[0])); return Promise.resolve(undefined); }
     if (action === "stats") return Promise.resolve(undefined);
     if (action === "invoke") {
-      const [, payload, timeoutMs] = args as [string, string, number | undefined];
+      const [, payload, timeoutMs, body] = args as [string, string, number | undefined, string | undefined];
       return link.invoke<unknown>(stream.device, FILE_PEER_CHANNEL, [{ action: "stream-rpc", connection: stream.remote, payload,
+        ...(body !== undefined ? { body } : {}),
         ...(timeoutMs ? { timeoutMs } : {}) }]).then((result) => {
         if (typeof result !== "string") throw new Error("FILE_PEER_UNAVAILABLE");
         return result;
@@ -353,16 +357,96 @@ export function PeerFileTransport() {
       rpc: boolean;
       attachments: boolean;
       largeAttachments: boolean;
+      streamAttachments: boolean;
       rangeReads: boolean;
       path: FileTransferPath;
       reuseMs: number | null;
     } | null = null;
     let idle: ReturnType<typeof setTimeout> | undefined;
+    type RpcWaiter = {
+      resolve: () => void;
+      reject: (error: Error) => void;
+      signal?: AbortSignal;
+      onAbort?: () => void;
+    };
+    const rpcSlots = new Map<string, { active: number; waiters: RpcWaiter[] }>();
+    const clearRpcSlots = (id?: string) => {
+      const ids = id === undefined ? [...rpcSlots.keys()] : [id];
+      for (const target of ids) {
+        const slot = rpcSlots.get(target);
+        if (!slot) continue;
+        rpcSlots.delete(target);
+        for (const waiter of slot.waiters.splice(0)) {
+          if (waiter.onAbort) waiter.signal?.removeEventListener("abort", waiter.onAbort);
+          waiter.reject(new Error("FILE_PEER_UNAVAILABLE"));
+        }
+      }
+    };
+    const invokePeerRpc = async (
+      id: string,
+      payload: string,
+      timeoutMs?: number,
+      body?: string,
+      signal?: AbortSignal,
+    ): Promise<unknown> => {
+      if (signal?.aborted) throw new Error("FILE_PEER_CANCELLED");
+      if (connection?.id !== id) throw new Error("FILE_PEER_UNAVAILABLE");
+      let slot = rpcSlots.get(id);
+      if (!slot) {
+        slot = { active: 0, waiters: [] };
+        rpcSlots.set(id, slot);
+      }
+      if (slot.active < PEER_RPC_MAX_IN_FLIGHT) {
+        slot.active += 1;
+      } else {
+        await new Promise<void>((resolve, reject) => {
+          const waiter: RpcWaiter = { resolve, reject, signal };
+          if (signal) {
+            const onAbort = () => {
+              const idx = slot!.waiters.indexOf(waiter);
+              if (idx !== -1) slot!.waiters.splice(idx, 1);
+              reject(new Error("FILE_PEER_CANCELLED"));
+            };
+            waiter.onAbort = onAbort;
+            signal.addEventListener("abort", onAbort, { once: true });
+          }
+          slot!.waiters.push(waiter);
+        });
+      }
+      try {
+        if (signal?.aborted) throw new Error("FILE_PEER_CANCELLED");
+        if (connection?.id !== id) throw new Error("FILE_PEER_UNAVAILABLE");
+        const invokeArgs = body === undefined
+          ? (timeoutMs === undefined ? [id, payload] : [id, payload, timeoutMs])
+          : [id, payload, timeoutMs, body];
+        return await command("invoke", invokeArgs, timeoutMs);
+      } finally {
+        let handedOff = false;
+        while (slot.waiters.length > 0) {
+          const next = slot.waiters.shift()!;
+          if (next.onAbort) next.signal?.removeEventListener("abort", next.onAbort);
+          if (next.signal?.aborted) {
+            next.reject(new Error("FILE_PEER_CANCELLED"));
+            continue;
+          }
+          handedOff = true;
+          next.resolve();
+          break;
+        }
+        if (!handedOff) {
+          slot.active -= 1;
+          if (slot.active === 0 && rpcSlots.get(id) === slot) {
+            rpcSlots.delete(id);
+          }
+        }
+      }
+    };
     const close = (notify = true) => {
       clearTimeout(idle);
       const old = connection;
       connection = null;
       if (old) {
+        clearRpcSlots(old.id);
         if (!current()) streams.current.delete(old.id);
         if (current()) void command("close", [old.id]).catch(() => {});
         if (notify && epoch.current === generation && liveOwner.current === transportOwner)
@@ -401,6 +485,7 @@ export function PeerFileTransport() {
       onProgress?: (loaded: number, total: number) => void,
       range?: FilePeerRange,
       preview?: NormalizedFilePeerPreview,
+      videoCompat?: FilePeerVideoCompat,
     ): Promise<LocalMedia | null> => {
       const current = captureDevice(device);
       if (!current() || signal?.aborted) throw new Error("FILE_PEER_CANCELLED");
@@ -469,6 +554,7 @@ export function PeerFileTransport() {
             streaming?: boolean;
             attachments?: boolean;
             largeAttachments?: boolean;
+            streamAttachments?: boolean;
             rangeReads?: boolean;
             idleMs?: number;
             sessionBound?: boolean;
@@ -546,6 +632,7 @@ export function PeerFileTransport() {
             rpc: caps.streaming === true,
             attachments: caps.attachments === true,
             largeAttachments: caps.largeAttachments === true,
+            streamAttachments: caps.streamAttachments === true,
             rangeReads: caps.rangeReads === true,
             path: 'unknown',
             reuseMs: filePeerReuseMs(caps.idleMs, caps.sessionBound),
@@ -565,7 +652,9 @@ export function PeerFileTransport() {
           return null;
         }
         if (range && !connection?.rangeReads) { complete = true; return null; }
-        let resumeCandidate = !range && !preview ? partialResume.current.take(cacheOwner, device, url) : null;
+        const resumeUrl = videoCompat ? `${url}\u0000videoCompat=${videoCompat}` : url;
+        const openRpcTimeoutMs = videoCompat ? MOBILE_MEDIA_FETCH_TRANSFER_TIMEOUT_MS : undefined;
+        let resumeCandidate = !range && !preview ? partialResume.current.take(cacheOwner, device, resumeUrl) : null;
         if (resumeCandidate && (!connection?.rangeReads || !connection?.rpc)) {
           resumeCandidate.dispose();
           resumeCandidate = null;
@@ -582,9 +671,20 @@ export function PeerFileTransport() {
                 end: resumeCandidate.totalSize - 1,
                 version: resumeCandidate.version,
               };
-              const resumeRequest = { action: "open", connection: remote, url, range: resumeRange };
-              const resumeReply = JSON.parse(String(await command('invoke', [id,
-                JSON.stringify({ channel: FILE_PEER_CHANNEL, args: [resumeRequest] })]))) as InvokeResultPayload;
+              const resumeRequest = {
+                action: "open",
+                connection: remote,
+                url,
+                range: resumeRange,
+                ...(videoCompat ? { videoCompat } : {}),
+              };
+              const resumeReply = JSON.parse(String(await invokePeerRpc(
+                id,
+                JSON.stringify({ channel: FILE_PEER_CHANNEL, args: [resumeRequest] }),
+                openRpcTimeoutMs,
+                undefined,
+                signal,
+              ))) as InvokeResultPayload;
               if (!resumeReply?.ok) throw new Error('FILE_PEER_CHANGED');
               const parsedResume = parseFilePeerFile(resumeReply.result);
               if (!current() || signal?.aborted) throw new Error("FILE_PEER_CLOSED");
@@ -624,9 +724,15 @@ export function PeerFileTransport() {
             url,
             ...(range ? { range } : {}),
             ...(!range && preview ? { preview } : {}),
+            ...(videoCompat ? { videoCompat } : {}),
           };
-          const reply = range ? JSON.parse(String(await command('invoke', [id,
-            JSON.stringify({ channel: FILE_PEER_CHANNEL, args: [request] })]))) as InvokeResultPayload : null;
+          const reply = range ? JSON.parse(String(await invokePeerRpc(
+            id,
+            JSON.stringify({ channel: FILE_PEER_CHANNEL, args: [request] }),
+            openRpcTimeoutMs,
+            undefined,
+            signal,
+          ))) as InvokeResultPayload : null;
           if (range && !reply?.ok) throw new Error('FILE_PEER_OPEN');
           file = parseFilePeerFile(reply?.ok ? reply.result : await invoke(request));
           if (!current() || signal?.aborted) throw new Error("FILE_PEER_CLOSED");
@@ -786,10 +892,11 @@ export function PeerFileTransport() {
           && connection?.rpc
         ) {
           const staged = target;
+          const resumeKeyUrl = videoCompat ? `${url}\u0000videoCompat=${videoCompat}` : url;
           retainedForResume = partialResume.current.save({
             owner: cacheOwner,
             device,
-            url,
+            url: resumeKeyUrl,
             uri: staged.uri,
             received: totalReceived,
             totalSize,
@@ -838,8 +945,9 @@ export function PeerFileTransport() {
     };
     const queueRead = createFileReadQueue();
     const unregister = installPeerFileDownload(
-      (device, url, signal, readTrace, metadata, onProgress, range, onStart, preview) => {
+      (device, url, signal, readTrace, metadata, onProgress, range, onStart, preview, videoCompat) => {
         const normalizedPreview = !range ? parseFilePeerPreview(preview) : undefined;
+        const cacheUrl = videoCompat ? `${url}\u0000videoCompat=${videoCompat}` : url;
         const active = captureDevice(device);
         return queueRead(
           "connection",
@@ -853,39 +961,39 @@ export function PeerFileTransport() {
             check();
             if (range) {
               onStart?.();
-              const result = await transfer(device, url, signal, readTrace, onProgress, range);
+              const result = await transfer(device, url, signal, readTrace, onProgress, range, undefined, videoCompat);
               check(result);
               return result;
             }
             const cache = await fileCache;
             if (metadata?.skipCache) {
               if (normalizedPreview) {
-                await cache?.invalidateImagePreview?.(device, url, normalizedPreview).catch(() => undefined);
+                await cache?.invalidateImagePreview?.(device, cacheUrl, normalizedPreview).catch(() => undefined);
               } else {
-                partialResume.current.discard(cacheOwner, device, url);
-                await cache?.invalidate(device, url).catch(() => undefined);
+                partialResume.current.discard(cacheOwner, device, cacheUrl);
+                await cache?.invalidate(device, cacheUrl).catch(() => undefined);
               }
             }
             const cached = metadata?.skipCache
               ? null
               : normalizedPreview
-                ? (await cache?.readImagePreview?.(device, url, normalizedPreview, metadata, () => active() && !signal?.aborted).catch(() => null))
-                  ?? (await cache?.read(device, url, metadata, () => active() && !signal?.aborted).catch(() => null))
-                : await cache?.read(device, url, metadata, () => active() && !signal?.aborted).catch(() => null);
+                ? (await cache?.readImagePreview?.(device, cacheUrl, normalizedPreview, metadata, () => active() && !signal?.aborted).catch(() => null))
+                  ?? (await cache?.read(device, cacheUrl, metadata, () => active() && !signal?.aborted).catch(() => null))
+                : await cache?.read(device, cacheUrl, metadata, () => active() && !signal?.aborted).catch(() => null);
             check(cached);
             if (cached) {
               try { onProgress?.(cached.size, cached.size); } catch { }
               mobileDebugLog('debug', 'files', 'file cache hit', { trace: readTrace, size: cached.size });
               return cached;
             }
-            if (metadata && !normalizedPreview) await cache?.prune(device, url, metadata.size).catch(() => false);
+            if (metadata && !normalizedPreview) await cache?.prune(device, cacheUrl, metadata.size).catch(() => false);
             check();
-            const result = await transfer(device, url, signal, readTrace, onProgress, undefined, normalizedPreview);
+            const result = await transfer(device, url, signal, readTrace, onProgress, undefined, normalizedPreview, videoCompat);
             if (result && active() && !signal?.aborted) {
               if (result.preview && normalizedPreview) {
-                await cache?.storeImagePreview?.(device, url, normalizedPreview, metadata, result).catch(() => undefined);
+                await cache?.storeImagePreview?.(device, cacheUrl, normalizedPreview, metadata, result).catch(() => undefined);
               } else if (!result.preview) {
-                await cache?.store(device, url, metadata, result).catch(() => undefined);
+                await cache?.store(device, cacheUrl, metadata, result).catch(() => undefined);
               }
             }
             check(result);
@@ -922,7 +1030,7 @@ export function PeerFileTransport() {
       );
     });
     const unregisterUpload = installPeerUpload(
-      (device, uri, metadata, signal) => {
+      (device, uri, metadata, signal, onProgress) => {
         const current = captureDevice(device);
         return queueRead(
           "connection",
@@ -930,6 +1038,24 @@ export function PeerFileTransport() {
             const check = () => {
               if (!current() || signal?.aborted)
                 throw new Error("FILE_PEER_CANCELLED");
+            };
+            const awaitUpload = <T,>(work: Promise<T>): Promise<T> => {
+              if (!signal) return work;
+              if (signal.aborted) return Promise.reject(new Error("FILE_PEER_CANCELLED"));
+              return new Promise<T>((resolve, reject) => {
+                const onAbort = () => reject(new Error("FILE_PEER_CANCELLED"));
+                signal.addEventListener("abort", onAbort, { once: true });
+                work.then(
+                  (value) => {
+                    signal.removeEventListener("abort", onAbort);
+                    resolve(value);
+                  },
+                  (error) => {
+                    signal.removeEventListener("abort", onAbort);
+                    reject(error);
+                  },
+                );
+              });
             };
             check();
             if (cooldown.current.remaining(device)) return null;
@@ -948,6 +1074,24 @@ export function PeerFileTransport() {
               busy = true;
               handle = new File(uri).open();
               const transferStartedAt = Date.now();
+              const sendAttachment = (
+                request: Record<string, unknown>,
+                timeoutMs?: number,
+                body?: string,
+                rpcSignal?: AbortSignal,
+              ) => {
+                const payload = JSON.stringify({
+                  channel: FILE_PEER_CHANNEL,
+                  args: [
+                    {
+                      action: "attachment",
+                      connection: active.remote,
+                      request,
+                    },
+                  ],
+                });
+                return invokePeerRpc(active.id, payload, timeoutMs, body, rpcSignal);
+              };
               const result = await uploadPeerAttachment(
                 metadata,
                 async (offset, length) => {
@@ -957,37 +1101,50 @@ export function PeerFileTransport() {
                     throw new Error("FILE_PEER_CHANGED");
                   return encodePeerAttachmentChunkBase64(bytes);
                 },
-                async (request, timeoutMs) => {
+                async (request, timeoutMs, body) => {
+                  if (request.op === "cancel") {
+                    if (!current()) throw new Error("FILE_PEER_CANCELLED");
+                    const raw = await sendAttachment(request, timeoutMs);
+                    const response = JSON.parse(String(raw));
+                    if (!response.ok) throw new Error("FILE_PEER_UPLOAD");
+                    return response.result;
+                  }
                   check();
-                  const raw = await command(
-                    "invoke",
-                    [
-                      active.id,
-                      JSON.stringify({
-                        channel: FILE_PEER_CHANNEL,
-                        args: [
-                          {
-                            action: "attachment",
-                            connection: active.remote,
-                            request,
-                          },
-                        ],
-                      }),
-                      timeoutMs,
-                    ],
-                    timeoutMs,
-                  );
+                  const sent = sendAttachment(request, timeoutMs, body, signal);
+                  if (request.op === "begin") {
+                    void sent
+                      .then((raw) => {
+                        const ticket = signal?.aborted
+                          ? JSON.parse(String(raw))?.result?.ticket
+                          : undefined;
+                        if (typeof ticket === "string" && current()) {
+                          return sendAttachment({ op: "cancel", ticket });
+                        }
+                        return undefined;
+                      })
+                      .catch(() => {});
+                  }
+                  const raw = await awaitUpload(sent);
                   check();
                   const response = JSON.parse(String(raw));
                   if (!response.ok) throw new Error("FILE_PEER_UPLOAD");
                   return response.result;
                 },
                 check,
+                onProgress
+                  ? (bytes) => {
+                      try {
+                        onProgress(bytes, metadata.size);
+                      } catch {}
+                    }
+                  : undefined,
+                active.streamAttachments === true,
               );
               const ms = Date.now() - transferStartedAt;
               mobileDebugLog("debug", "files", "peer attachment uploaded", {
                 bytes: metadata.size,
                 transferMs: ms,
+                stream: active.streamAttachments === true,
                 bytesPerSecond: Math.round(
                   (metadata.size * 1000) / Math.max(1, ms),
                 ),
@@ -996,6 +1153,7 @@ export function PeerFileTransport() {
             } catch {
               check();
               cooldown.current.fail(device);
+              if (connection?.device === device) close();
               return null;
             } finally {
               try {
@@ -1007,6 +1165,11 @@ export function PeerFileTransport() {
           },
           signal,
         );
+      },
+      (device, size) => {
+        if (!current() || cooldown.current.remaining(device)) return false;
+        if (connection?.device === device) return canSendPeerAttachment(connection, size);
+        return true;
       },
     );
     const unregisterInvoke = installPeerInvoke(
@@ -1021,10 +1184,10 @@ export function PeerFileTransport() {
         const id = connection.id;
         clearTimeout(idle);
         try {
-          const raw = await command("invoke", [
+          const raw = await invokePeerRpc(
             id,
             JSON.stringify({ channel, args }),
-          ]);
+          );
           if (!current()) throw new Error("FILE_PEER_CANCELLED");
           const result = JSON.parse(String(raw)) as InvokeResultPayload;
           if (!result || typeof result.ok !== "boolean")
@@ -1047,6 +1210,7 @@ export function PeerFileTransport() {
         pendingCommands: pending.current.size,
       });
       close();
+      clearRpcSlots();
       peerClosed.current = null;
       ++epoch.current;
       unregister();

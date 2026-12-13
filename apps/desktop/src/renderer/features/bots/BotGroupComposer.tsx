@@ -19,6 +19,7 @@ import { useTranslation } from 'react-i18next';
 import { AttachmentRejectionStrip, ThumbnailStrip } from '@/components/new-chat/ComposerAttachments';
 import { ComposerCard, COMPOSER_CONTENT_CLASS } from '@/components/new-chat/ComposerCard';
 import { SendButton } from '@/components/new-chat/SendButton';
+import { WinterFieldCap } from '@/components/xmas/WinterDecor';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -193,6 +194,7 @@ export function BotGroupComposer({
   onSendSettled,
   onSent,
   onSending,
+  onDraftEditing,
   footerStart,
   aboveCard,
 }: {
@@ -223,12 +225,14 @@ export function BotGroupComposer({
   onSendSettled?: (clientId: string, outcome: BotGroupSendOutcome) => void;
   onSent?: () => void;
   onSending?: () => void;
+  onDraftEditing?: () => void;
   footerStart?: (sending: boolean) => ReactNode;
   aboveCard?: ReactNode;
 }) {
   const { t } = useTranslation();
   const { preference: sendShortcutPreference } = useComposerSendShortcutPreference();
   const thread = mode === 'thread';
+  const [winterField, setWinterField] = useState<HTMLDivElement | null>(null);
   const threadAttempt = useBotGroupThreadReplyAttempt(thread ? draftKey : null);
   const groupMask = useGroupMaskControls(groupId);
   const [{ text, richText, initialPaste, foldRestoredValue }, setInput] = useState(() => {
@@ -273,7 +277,10 @@ export function BotGroupComposer({
   textRef.current = text;
   const voice = useBotGroupVoiceInput({
     draftKey, textareaRef, text, disabled: disabled || sending,
-    onStart: () => groupMask?.participate(),
+    onStart: () => {
+      onDraftEditing?.();
+      groupMask?.participate();
+    },
     maxLength: thread ? BOT_GROUP_MESSAGE_MAX_CHARS : undefined,
     onTooLong: () => toast.warning(t('bots.groupChat.composer.tooLong', { max: BOT_GROUP_MESSAGE_MAX_CHARS })),
     onChange: (value, edit) => {
@@ -290,6 +297,7 @@ export function BotGroupComposer({
       if (thread && threadAttempt && threadAttempt.text !== value.trim()) setBotGroupThreadReplyAttempt(draftKey, null);
       textRef.current = value;
       setText(value);
+      onDraftEditing?.();
     },
     members,
     assistantEnabled,
@@ -309,18 +317,17 @@ export function BotGroupComposer({
       }
     });
   }, []);
-  const mentionMemberRef = useRef((memberId: string): boolean => {
+  const mentionMember = (memberId: string): boolean => {
     if (topicMode && !thread) setTopicComposerOpen(true);
     const mentioned = mention.mentionMember(memberId);
-    if (mentioned) groupMask?.participate();
-    return mentioned;
-  });
-  mentionMemberRef.current = (memberId: string): boolean => {
-    if (topicMode && !thread) setTopicComposerOpen(true);
-    const mentioned = mention.mentionMember(memberId);
-    if (mentioned) groupMask?.participate();
+    if (mentioned) {
+      onDraftEditing?.();
+      groupMask?.participate();
+    }
     return mentioned;
   };
+  const mentionMemberRef = useRef(mentionMember);
+  mentionMemberRef.current = mentionMember;
   useImperativeHandle(ref, () => ({
     mentionReplyAuthor: mention.mentionReplyAuthor,
     mentionMember: (memberId: string) => mentionMemberRef.current(memberId),
@@ -665,12 +672,20 @@ export function BotGroupComposer({
     onSending?.();
   };
 
+  const addDraftAttachments = (files: File[], clipboardImages: File[] = []) => {
+    if (files.length === 0 && clipboardImages.length === 0) return false;
+    onDraftEditing?.();
+    for (const image of clipboardImages) void attachmentState.addClipboardImage(image);
+    if (files.length > 0) void attachmentState.addFiles(files);
+    return true;
+  };
+
   const handlePaste = (event: ClipboardEvent<HTMLElement>) => {
     if (disabled || sendingRef.current) return;
     const items = event.clipboardData?.items;
 
     const filesWithPath: File[] = [];
-    let handled = false;
+    const clipboardImages: File[] = [];
     for (const item of Array.from(items ?? [])) {
       if (item.kind !== 'file') continue;
       const file = item.getAsFile();
@@ -678,14 +693,11 @@ export function BotGroupComposer({
       if (item.webkitGetAsEntry?.()?.isDirectory) continue;
       if (filePathOf(file)) {
         filesWithPath.push(file);
-        handled = true;
       } else if (item.type.startsWith('image/')) {
-        void attachmentState.addClipboardImage(file);
-        handled = true;
+        clipboardImages.push(file);
       }
     }
-    if (filesWithPath.length > 0) void attachmentState.addFiles(filesWithPath);
-    if (handled) { event.preventDefault(); return; }
+    if (addDraftAttachments(filesWithPath, clipboardImages)) { event.preventDefault(); return; }
     if (sending || voice.isBusy) return;
     const pasted = event.clipboardData.getData('text/plain');
     const start = textareaRef.current?.selectionStart ?? text.length;
@@ -776,6 +788,7 @@ export function BotGroupComposer({
     if (mention.onKeyDown(event)) return;
     if (event.key === 'Escape' && quote && onQuoteChange) {
       event.preventDefault();
+      onDraftEditing?.();
       onQuoteChange(null);
       return;
     }
@@ -801,6 +814,7 @@ export function BotGroupComposer({
     }
     if (event.key === 'Backspace' && division && !text) {
       event.preventDefault();
+      onDraftEditing?.();
       setDivision(false);
     }
   };
@@ -861,7 +875,9 @@ export function BotGroupComposer({
         ) : null}
         {aboveCard}
         {mention.list}
-        <ComposerCard className={cn(COMPOSER_CONTENT_CLASS, 'gap-2')}>
+        <div ref={setWinterField} className="relative w-full">
+          <WinterFieldCap field={winterField} mascot={!thread} busy={running} />
+          <ComposerCard className={cn(COMPOSER_CONTENT_CLASS, 'gap-2')}>
           {dragOver ? (
             <div
               data-testid="bot-group-drop-hint"
@@ -885,6 +901,7 @@ export function BotGroupComposer({
                     type="button"
                     aria-label={removeDivisionLabel}
                     onClick={() => {
+                      onDraftEditing?.();
                       setDivision(false);
                       textareaRef.current?.focus();
                     }}
@@ -900,6 +917,7 @@ export function BotGroupComposer({
             <BotGroupQuotePreview
               display={quote.display}
               onRemove={() => {
+                onDraftEditing?.();
                 onQuoteChange(null);
                 textareaRef.current?.focus();
               }}
@@ -926,6 +944,7 @@ export function BotGroupComposer({
                   const next = event.currentTarget.value;
                   topicTitleRef.current = next;
                   setTopicTitle(next);
+                  onDraftEditing?.();
                 }}
                 className="min-w-0 flex-1 bg-transparent text-15 font-medium text-[var(--text-primary)] placeholder:text-[var(--text-placeholder)] outline-none"
               />
@@ -944,8 +963,8 @@ export function BotGroupComposer({
           {attachmentCount > 0 ? (
             <ThumbnailStrip
               attachments={attachmentState.attachments}
-              onRemove={sending ? noop : attachmentState.removeFile}
-              onUpdate={sending ? noop : attachmentState.updateFile}
+              onRemove={sending ? noop : (id) => { onDraftEditing?.(); attachmentState.removeFile(id); }}
+              onUpdate={sending ? noop : (id, update) => { onDraftEditing?.(); attachmentState.updateFile(id, update); }}
             />
           ) : null}
           {richText ? <Suspense fallback={<Spinner size={16} data-bot-group-composer-loading={!disabled ? '' : undefined} />}><BotGroupTextEditor value={voice.displayText} initialPaste={initialPaste} inputRef={textareaRef}
@@ -983,7 +1002,7 @@ export function BotGroupComposer({
                 onChange={(event) => {
                   const files = Array.from(event.currentTarget.files ?? []);
                   event.currentTarget.value = '';
-                  if (files.length > 0) void attachmentState.addFiles(files);
+                  addDraftAttachments(files);
                 }}
               />
               <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
@@ -1059,7 +1078,8 @@ export function BotGroupComposer({
               </Tip>
             </span>
           </div>
-        </ComposerCard>
+          </ComposerCard>
+        </div>
       </div>
     </div>
   );

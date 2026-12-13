@@ -148,6 +148,11 @@ export function AppPreferenceControl() {
           const current = await refreshUserPrompt();
           if (!isDataOwnerPushStampCurrent(request.ownerStamp) || Date.now() > request.expiresAt) throw new Error('REQUEST_STALE');
           if (request.userPrompt !== undefined) {
+            if (request.expectedUserPrompt === undefined) throw new Error('MISSING_EXPECTED_USER_PROMPT');
+            if ((current.value ?? '') !== request.expectedUserPrompt) {
+              bridge.reply({ requestId: request.requestId, ok: false, code: 'CONFLICT' });
+              return;
+            }
             await setUserPrompt(request.userPrompt, current.revision);
           }
           userPrompt = request.userPrompt ?? current.value ?? '';

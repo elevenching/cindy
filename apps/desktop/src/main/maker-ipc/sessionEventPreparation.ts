@@ -1,6 +1,8 @@
 import { redactActivityDraftForRenderer } from './rendererEventRedaction.js';
 import { isAgentBotActivityInputId } from '../../shared/agentBotActivities.js';
 import { acpHostProviderIdFromProviderId, AGENT_BOT_IDLE_TIMEOUT_REASON } from '@cindy/maker-core';
+import { activeOwnerScopeKey } from '../appSessionState.js';
+import { beginRouteObservation, observeRouteEvent } from '../model-groups/routeQuality.js';
 import { beginCompanyTurn } from '../usage/companyTokenFacts.js';
 import { NATIVE_HISTORY_CHECKPOINT } from '../remote-agent/nativeHistoryTransfer.js';
 import { NATIVE_SUBSCRIPTION_ACCOUNT } from '@cindy/maker-core';
@@ -14,7 +16,7 @@ import {
 import { sessionHostProjectKey } from '../projectNotificationMuteStore.js';
 import { captureTurnUsageContext, type TurnUsageContext } from './turnUsageContext.js';
 import { isUserProviderSession } from '../maker-host/provider-route.js';
-import { contextSnapshotForStatus, isContextCompactionSnapshot } from './sessionContextSnapshot.js';
+import { contextSnapshotForEvent } from './sessionContextSnapshot.js';
 import type { BotCompactRuntimeRefreshCoordinator } from './botCompactRuntimeRefresh.js';
 import type { AgentEvent, SendOrigin, Session } from '@cindy/maker-core';
 
@@ -98,6 +100,7 @@ export interface PrepareSessionEventDeps extends InteractionDismissedDeps {
   > & Partial<Pick<InterruptedTurnAutoResumeGuard, 'hasObservedProgress'>>;
   readonly usageLimitAutoResume?: Pick<UsageLimitAutoResume, 'noteProgress'>;
   readonly networkRecoveryAutoResume?: Pick<NetworkRecoveryAutoResume, 'noteProgress'>;
+  readonly clearHeldTurnEndForAutoResume?: (sessionId: string) => void;
   readonly redactEventForRenderer: (event: AgentEvent) => AgentEvent;
   readonly deliverCodexGeneratedImage: (sessionId: string, event: AgentEvent) => Promise<readonly AgentEvent[]>;
   readonly autoResumeBookkeeping: Pick<
@@ -303,7 +306,8 @@ export function prepareSessionEvent(
     }
     return;
   }
-  let pendingContextSnapshot: { contextTokens: number; contextWindow: number } | null = null;
+  const pendingContextSnapshot = event.type === 'done' && session.agentKind === 'acp' && admitUsage?.() === false
+    ? null : contextSnapshotForEvent(session, event);
   let pendingCodexAccountUsageSnapshot: unknown | null = null;
   let shouldMarkTurnStatusIdleAfterBroadcast = false;
   let shouldMarkTurnTerminalIdleAfterBroadcast = false;
@@ -312,6 +316,9 @@ export function prepareSessionEvent(
   const capacityGeneration = !session.remoteHostId && !session.agentDeviceId && event.turnScope !== 'background'
     && (event.sessionInstanceId === undefined || event.sessionInstanceId === session.instanceId)
     ? event.sessionTurnGeneration : undefined;
+  if (capacityGeneration !== undefined && !event.runtimeRecovery) {
+    observeRouteEvent(session, event, isFinalNonErrorDoneForSilence);
+  }
   const isContinuationBoundary = isTurnContinuationBoundaryEvent(event);
   if (isContinuationBoundary && (event.type === 'done' || event.type === 'status')) {
     deps.log.debug('turn continuation boundary event skipped from turn-finalize', {
@@ -347,7 +354,6 @@ export function prepareSessionEvent(
       contextSnapshotAuthoritative?: boolean;
       manualCompact?: boolean;
     };
-    const isCompactionSnapshot = isContextCompactionSnapshot(session, event, data);
     const isManualCompact = event.source === 'codex' && data.manualCompact === true;
     if (!isManualCompact && isForegroundRunningStatus(data, event)) {
       noteForegroundTurnStarted(deps, session, event, { noteTurnStarted, noteSubagentObservationTurnStarted });
@@ -377,6 +383,7 @@ export function prepareSessionEvent(
           await deps.orcaTeamServiceForEvents?.handleWorkerTurnStarted(session.id);
         });
         clearPromptPredictionSessionStopped(session.id);
+        deps.clearHeldTurnEndForAutoResume?.(session.id);
         markSessionTurnStarted(session.id);
       }
       if (
@@ -398,6 +405,13 @@ export function prepareSessionEvent(
       }
       if (capacityGeneration !== undefined && capacityGeneration === session.getTurnGeneration() && admitUsage?.() !== false) {
         const providerId = getSessionProvider(session.id);
+        if (providerId && session.model) {
+          beginRouteObservation(session, capacityGeneration, activeOwnerScopeKey(), {
+            agentKind: session.agentKind === 'claude-code' ? 'cc' : session.agentKind,
+            providerId,
+            model: session.model,
+          });
+        }
         markLocalCapacityTurnInFlight(
           session.id,
           providerId,
@@ -412,8 +426,6 @@ export function prepareSessionEvent(
       shouldMarkTurnStatusIdleAfterBroadcast = true;
       settleLocalCapacityTurn(session.id, capacityGeneration);
     }
-    const contextSnapshot = contextSnapshotForStatus(isCompactionSnapshot, data);
-    if (contextSnapshot) pendingContextSnapshot = contextSnapshot;
   }
   if (event.type === 'done') {
     settleAutoResumeAttemptOnDone(deps, session, event, isContinuationBoundary);

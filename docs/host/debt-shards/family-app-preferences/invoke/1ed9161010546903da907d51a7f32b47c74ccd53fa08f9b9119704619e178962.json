@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "app-preferences:user-prompt",
+  "row": "| `app-preferences:user-prompt` | invoke | A（设置与偏好） | — | 0 | `host-settings/userPromptIpc.ts` |",
+  "retiredDebt": false
+}

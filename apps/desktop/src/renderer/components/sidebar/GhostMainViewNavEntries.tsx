@@ -72,6 +72,7 @@ export function GhostMainViewNavEntry({
       fallback={Icon}
       src={item.navIconDataUrl}
       staticSrc={item.navIconStaticDataUrl}
+      playbackDurationMs={item.navIconPlaybackDurationMs}
       selected={active}
       size={variant === 'row' ? 15 : 18}
       strokeWidth={1.8}

@@ -1,3 +1,10 @@
+import {
+  AUDIO_WORKLET_LOAD_TIMEOUT_MS,
+  AudioWorkletLoadTimeoutError,
+  isAudioWorkletLoadTimeoutError,
+  loadAudioWorkletModule,
+} from './audioWorkletLoader';
+
 const PCM16K_WORKLET_NAME = 'pcm16k-worklet';
 const SHARED_AUDIO_IDLE_SUSPEND_MS = 15_000;
 
@@ -53,42 +60,57 @@ export function retainSharedVoiceInputAudio(): (options?: { immediate?: boolean 
   };
 }
 
-export async function prewarmVoiceInputAudio(workletUrl: string): Promise<SharedAudioState> {
-  if (sharedState && sharedState.workletUrl === workletUrl) {
-    await sharedState.workletReady;
-    if (activeLeases === 0 && !idleSuspendTimer) {
-      await suspendContextIfIdle(sharedState.context);
-    }
-    return sharedState;
+function closeAudioContextQuietly(context: AudioContext | null | undefined): Promise<void> {
+  if (!context || context.state === 'closed' || typeof context.close !== 'function') {
+    return Promise.resolve();
+  }
+  return Promise.resolve()
+    .then(() => context.close())
+    .catch(() => undefined);
+}
+
+export async function prewarmVoiceInputAudio(
+  workletUrl: string,
+  options?: { timeoutMs?: number },
+): Promise<SharedAudioState> {
+  if (
+    sharedState &&
+    sharedState.workletUrl === workletUrl &&
+    sharedState.context.state !== 'closed'
+  ) {
+    const existing = sharedState;
+    await existing.workletReady;
+    if (!idleSuspendTimer) await suspendContextIfIdle(existing.context);
+    return existing;
   }
 
-  if (sharedState && sharedState.workletUrl !== workletUrl) {
+  if (sharedState) {
     clearIdleSuspendTimer();
     const previous = sharedState;
     sharedState = null;
-    if (typeof previous.context.close === 'function' && previous.context.state !== 'closed') {
-      void previous.context.close().catch(() => undefined);
-    }
+    void closeAudioContextQuietly(previous.context);
   }
 
   const context = new AudioContext();
-
-  const workletReady = context.audioWorklet
-    .addModule(workletUrl)
-    .catch((error) => {
-      if (sharedState?.context === context) sharedState = null;
-      if (typeof context.close === 'function' && context.state !== 'closed') {
-        void context.close().catch(() => undefined);
+  const entry: SharedAudioState = {
+    context,
+    workletReady: Promise.resolve(),
+    workletUrl,
+  };
+  entry.workletReady = loadAudioWorkletModule(context, workletUrl, options?.timeoutMs).catch(
+    (error) => {
+      if (sharedState === entry) {
+        sharedState = null;
       }
+      void closeAudioContextQuietly(context);
       throw error;
-    });
+    },
+  );
 
-  sharedState = { context, workletReady, workletUrl };
-  await workletReady;
-  if (activeLeases === 0 && !idleSuspendTimer) {
-    await suspendContextIfIdle(context);
-  }
-  return sharedState;
+  sharedState = entry;
+  await entry.workletReady;
+  if (!idleSuspendTimer) await suspendContextIfIdle(context);
+  return entry;
 }
 
 export async function suspendSharedVoiceInputAudioNow(): Promise<void> {
@@ -112,4 +134,11 @@ export function getSharedVoiceInputAudio(): SharedAudioState | null {
   return sharedState;
 }
 
-export { PCM16K_WORKLET_NAME, SHARED_AUDIO_IDLE_SUSPEND_MS };
+export {
+  AUDIO_WORKLET_LOAD_TIMEOUT_MS,
+  AudioWorkletLoadTimeoutError,
+  PCM16K_WORKLET_NAME,
+  SHARED_AUDIO_IDLE_SUSPEND_MS,
+  isAudioWorkletLoadTimeoutError,
+  loadAudioWorkletModule,
+};

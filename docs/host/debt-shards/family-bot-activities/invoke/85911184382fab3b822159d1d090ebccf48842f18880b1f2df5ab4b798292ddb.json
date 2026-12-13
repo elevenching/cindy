@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "maker:bot-activities:list",
+  "row": "| `maker:bot-activities:list` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |",
+  "retiredDebt": false
+}

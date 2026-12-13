@@ -1,3 +1,4 @@
+import { lazy } from 'react';
 import { useBotProfiles } from '@/features/bots/botStore';
 import { MessagesSquare } from 'lucide-react';
 import {
@@ -6,7 +7,10 @@ import {
 } from '@/features/bots/botGroupSidebarSession';
 import { registerTabKind } from '../../registry';
 import type { TabKindPlugin } from '../../types';
-import { DmThreadTabBody } from './DmThreadTabBody';
+
+const DmThreadTabBody = lazy(() =>
+  import('./DmThreadTabBody').then((module) => ({ default: module.DmThreadTabBody })),
+);
 
 const dmThreadPlugin: TabKindPlugin<DmThreadTabState> = {
   kind: 'dm-thread',

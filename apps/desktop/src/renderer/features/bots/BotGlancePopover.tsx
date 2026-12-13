@@ -5,11 +5,12 @@ import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { isCloudDeviceId } from '@cindy/device-link';
 import {
+  useRightSidebarCollapsed,
   useRightSidebarDetached,
   useRightSidebarHost,
   type RightSidebarHostBridge,
 } from '@/features/right-sidebar/lib/rightSidebarHostContext';
-import { hydrateBotGlanceTabState, openBotGlanceTab } from '@/features/right-sidebar/lib/openBotGlanceTab';
+import { ensureBotGlanceOverviewTab, hydrateBotGlanceTabState, openBotGlanceTab } from '@/features/right-sidebar/lib/openBotGlanceTab';
 import { getBucket as getSidebarTabBucket, subscribe as subscribeSidebarTabs } from '@/features/right-sidebar/store';
 
 import { useBotWorkspaceData } from './useBotWorkspaceData';
@@ -45,7 +46,9 @@ import { shouldShowOpenPathError } from '../../../shared/openPathResult';
 import type { AgentBotActivityItem } from '../../../shared/agentBotActivities';
 import { AgentBotCloseoutProgress, agentBotActivityPhase, openActivity, useAgentBotActivityActions, useEarlierAgentBotActivities } from './AgentBotActivityWorkspace';
 import { setAgentBotActivityTarget } from './agentBotActivityTarget';
+import { isLiveBlackCatAvatar } from './botAvatarIdentity';
 import { BotAvatar } from './BotAvatar';
+import { LiveCompanionAvatar } from './LiveCompanionAvatar';
 import { isBotKnownOffline } from './BotConnectionStatus';
 import { HomeSwitchConfirm, useCompanionHomeSwitch, type HomeSwitch } from './BotHomeComputerSetting';
 import type { BotChatIdentity } from './BotSessionContentHeader';
@@ -860,6 +863,25 @@ export function BotGlanceButton({
   const [archiveOpenKey, setArchiveOpenKey] = useState<string>();
   const waiting = activities.rows?.filter(row => row.state === 'waiting').length ?? 0;
   const activeCount = waiting + (activities.rows?.filter(row => row.state === 'running').length ?? 0);
+  const rightSidebarCollapsed = useRightSidebarCollapsed(rightSidebarHost);
+  const ensuredSessionRef = useRef<string | null>(null);
+  const botIdentityRef = useRef(bot);
+  botIdentityRef.current = bot;
+  useEffect(() => {
+    if (!rightSidebarHost || rightSidebarDetached || rightSidebarCollapsed || !sessionId) {
+      if (rightSidebarCollapsed || rightSidebarDetached) ensuredSessionRef.current = null;
+      return;
+    }
+    if (ensuredSessionRef.current === sessionId) return;
+    ensuredSessionRef.current = sessionId;
+    const currentBot = botIdentityRef.current;
+    const availabilityInput = rightSidebarHost.getTabAvailabilityInput?.(sessionId) ?? undefined;
+    void ensureBotGlanceOverviewTab({
+      sessionId,
+      bot: currentBot,
+      ...(availabilityInput ? { availabilityInput } : {}),
+    });
+  }, [rightSidebarCollapsed, rightSidebarDetached, rightSidebarHost, sessionId]);
   if (!sessionId) return null;
   const label = t('bots.glance.open', { name: bot.name });
   return <>

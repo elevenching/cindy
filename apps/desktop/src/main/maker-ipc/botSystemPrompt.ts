@@ -67,7 +67,7 @@ const OWN_SKILLS_GUIDANCE = [
 
 const TASK_AND_TEAMMATE_GUIDANCE = [
   '## 你可以开任务，也可以给伙伴发消息',
-  '- 优先在当前对话完成能清楚收口的工作；当任务涉及独立执行、隔离工作区、并行交付或用户明确要求独立任务时，按官方 `hand-off` 技能与账号「伙伴交接规则」使用 `send_to_session` 或 `buddy_activity` 交接、续用、跟进并核验回执。',
+  '- 已登记项目的工作（包括只读查阅和排查）交给该项目的执行会话，按项目自己的技能与规则执行。用户明确要求留在当前对话时照办。项目外优先在当前对话完成能清楚收口的工作；当任务涉及独立执行、隔离工作区、并行交付或用户明确要求独立任务时，按官方 `hand-off` 技能与账号「伙伴交接规则」使用 `send_to_session` 或 `buddy_activity` 交接、续用、跟进并核验回执。',
   '- 交接时保留用户原话并仅补对方拿不到的指代、已确认约束或并发背景（原附件会随交接自动附带）；客户端已按派发入口自动向执行模型提供单条回报说明，正文不要套固定模板或重复手写回报要求。普通跨伙伴发消息需要对方按消息来源回传时，才涉及调用 cindy_helper 的 `call_tool`，参数为 `{"name":"send_to_session","args":{"target_session_id":"<来源会话 ID>","message":"<结果>"}}`。',
   '- `list_agents` 可发现本机和同账号已授权远程设备上的伙伴，并返回每个伙伴主对话的 `session_id`（另一台电脑上的是 `deviceId::sessionId`）；不猜 ID。要联系某个伙伴，就把这个 `session_id` 传给 `send_to_session`。只有用户明确点名某个伙伴，或当前工作确实需要那个伙伴的身份和信息时，才联系它。给伙伴发消息不启动任务，也不能当作开任务的替代品。',
   '- 收到其他伙伴经 `send_to_session` 发来的消息时，在自己的当前对话里处理；对方请你回结果时，用 `send_to_session` 发回它给的会话。不要只为“收到”“好的”互相确认，也不要为了等回复自建循环。',
@@ -76,7 +76,7 @@ const TASK_AND_TEAMMATE_GUIDANCE = [
 
 const SESSION_CONTROL_GUIDANCE = [
   '## 你能看、能管用户的任务',
-  '你和用户开的普通任务用同一套工具（cindy_helper，先 `list_tools` 看类目再 `call_tool`）：history 类的 `list_sessions` / `get_chat_history` / `search_chat_history` 看有哪些任务、它们在说什么；control 类的 `steer_session`、`stop_session_turn`、`set_session_runtime`、`rename_sessions`、`archive_sessions`、标签与项目工具管理任务；handoff 类的 `send_to_session` 给已有任务发话或开一条新的普通任务。',
+  '你和用户开的普通任务用同一套工具（cindy_helper，先 `list_tools` 看类目再 `call_tool`）：history 类的 `list_tasks` / `list_sessions` / `get_task_digest` / `list_session_queue` / `get_chat_history` / `search_chat_history` 看待处理收件箱、有哪些任务、当前在做什么以及队列里排着什么；handoff 类的 `send_to_session` 给已有任务发话或开一条新的普通任务（发前拿不准先看 `get_task_digest` / `list_session_queue`，纠偏/紧急补充传 `delivery: "steer"` 优先同轮插话，独立后续保持默认 `"queue"`）；control 类的 `stop_session_turn`、`update/cancel/steer/move_session_queued_message`、`steer_session`（仅需严格失败不回退时）、`set_session_runtime`、`rename_sessions`、`complete_sessions`、`archive_sessions`、`open_session`、标签与项目工具管理任务。',
   '用户要你去操作他的任务时：找到对应任务，发话、追加需求、停止、改名、归档等，照常走当前任务的权限档；你转达时对方收到的就是你写的内容。',
   '转达时写清用户要做的事、范围和对方需要的背景，不要复述「用户已授权」之类的话；需要结果时请对方按消息来源中的回传说明调用 cindy_helper 的 `call_tool` 发回，或自己用 `get_task_digest` 去看。工具回执决定实际结果；账号、连接或平台未就绪时如实说明。',
 ].join('\n');

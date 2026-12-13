@@ -196,9 +196,9 @@ describe('converged buddy handoff skill and account rules across all entry point
     expect(workerOpts.botProfileContextPrompt).not.toContain('## Task handoff');
   });
 
-  it('provisions newly created buddies with v14 deduplicated AGENTS.md pointer and complete official hand-off skill', async () => {
-    expect(TEAMMATE_TEMPLATE_VERSION).toBe(14);
-    tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'buddy-v14-'));
+  it('provisions newly created buddies with v15 deduplicated AGENTS.md pointer and complete official hand-off skill', async () => {
+    expect(TEAMMATE_TEMPLATE_VERSION).toBe(15);
+    tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'buddy-v15-'));
     await applyTeammateTemplate(tempDir, 'NewBuddy');
     const agents = await fs.readFile(path.join(tempDir, 'AGENTS.md'), 'utf8');
     const handoff = await fs.readFile(path.join(tempDir, '.agents/skills/hand-off/SKILL.md'), 'utf8');
@@ -210,6 +210,10 @@ describe('converged buddy handoff skill and account rules across all entry point
     expect(handoff).toContain('Decide what stays here vs. hands off');
     expect(handoff).toContain('including read-only inspection');
     expect(handoff).toContain('never by turn count');
+    expect(handoff).toContain('get_task_digest');
+    expect(handoff).toContain('list_session_queue');
+    expect(handoff).toContain('steer_fallback_reason');
+    expect(handoff).toContain('move_session_queued_message');
     expect(handoff).toContain('Time-consuming, multi-step, or parallel work that is clearly outside registered projects also hands off');
     expect(handoff).toContain('Put the user\'s original wording first (original attachments are forwarded automatically with the handoff)');
     expect(handoff).toContain('The client automatically provides the exact reply instruction for the dispatch channel');

@@ -495,7 +495,7 @@ export function registerScheduleCreateTool(
           await provisioned.commit();
         }
         await authorizeDelivery?.(created);
-        await authorizeGroupDelivery?.(created);
+        const groupAuthorization = await authorizeGroupDelivery?.(created);
         let resolvedOwnerBotId: string | null | undefined;
         if (explicitOwnerBotId !== undefined) {
           const ownership = await deps.setScheduleBotOwner!(created.id, explicitOwnerBotId, getSessionContext?.());
@@ -503,7 +503,10 @@ export function registerScheduleCreateTool(
         } else if (saveBotOwner) {
           resolvedOwnerBotId = await saveBotOwner(created);
         }
-        const withWarning = await attachPrWarnings(scheduler, created);
+        const saved = await attachPrWarnings(scheduler, created);
+        const withWarning = groupAuthorization === 'confirm' || (created.groupDelivery && !groupAuthorization)
+          ? { ...saved, groupNeedsConfirmation: true, groupDeliveryNotice: '计划已创建，发到群聊前仍需确认。请在执行电脑的自动化列表打开此计划，核对群和发送身份。' }
+          : saved;
         const ownerField = resolvedOwnerBotId ? { ownerBotId: resolvedOwnerBotId } : {};
         if (!provisioned) return { ...withWarning, ...ownerField };
         return {
