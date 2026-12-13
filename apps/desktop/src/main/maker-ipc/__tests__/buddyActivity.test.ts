@@ -1607,6 +1607,23 @@ it('projects only this chat’s surviving activity, with project decisions and t
     { rootId: 'b', title: 'New work', sessionId: null, updatedAt: 25, state: 'running', canSupplement: true, projects: [], executionSessionCount: 0 },
     { rootId: 'a', title: 'Original goal', sessionId: 'lane', updatedAt: 22, state: 'waiting', canSupplement: true, projects: [waiting], executionSessionCount: 1 },
   ]);
+  const review = { ...waiting, phase: 'reviewing' as const };
+  const readReview = async (runningId?: string, extra: typeof waiting | typeof review | undefined = undefined) => {
+    const [item] = await readAgentBotActivityInbox(db, { sessionId: 'lead', rootId: 'a' }, bot,
+      [review, ...(extra ? [extra] : [])].map(view => ({ rootId: 'a', view })), () => false, id => id === runningId);
+    return item?.state;
+  };
+  expect(await readReview()).toBe('reviewing');
+  expect(await readReview('lane')).toBe('running');
+  expect(await readReview('project-session')).toBe('running');
+  expect(await readReview('unrelated')).toBe('reviewing');
+  expect(await readReview('lane', waiting)).toBe('waiting');
+  const updateInput = sqlite.prepare("UPDATE messages SET agent_meta = ? WHERE session_id = 'lead' AND client_id = 'a2'");
+  updateInput.run(JSON.stringify({ buddyParallel: { rootId: 'a', state: 'running', surface: 'agent-duplex', delegated: true } }));
+  expect(await readReview()).toBe('reviewing');
+  updateInput.run(meta('a', 'running'));
+  expect(await readReview()).toBe('running');
+  updateInput.run(meta('a', 'completed'));
   const queryView = { id: 'q', kind: 'query' as const, title: 'Inspect config', projectPath: '/repo/cindy', projectName: 'CindyRepo',
     phase: 'completed' as const, progress: 'Done', sessionId: 'query-session', workbenchUrl: null, revision: 2 };
   const mixed = await readAgentBotActivityInbox(db, { sessionId: 'lead', rootId: 'a' }, bot,

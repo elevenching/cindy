@@ -15,7 +15,11 @@ describe('agentBotActivityPolicy', () => {
     expect(projectPhaseToSummaryState('working')).toBe('running');
     expect(projectPhaseToSummaryState('verifying')).toBe('running');
     expect(projectPhaseToSummaryState('retrying')).toBe('running');
-    expect(projectPhaseToSummaryState('reviewing')).toBe('running');
+    expect(projectPhaseToSummaryState('reviewing')).toBe('waiting');
+    const review = { state: 'waiting', awaiting: 'review' } as const;
+    const idle = { running: false, hasPendingInputs: false, hasConclusion: true };
+    expect(deriveActivityLifecycleStatus({ ...idle, projects: [review] })).toBe('waiting');
+    expect(deriveActivityLifecycleStatus({ ...idle, projects: [review, { state: 'running' }] })).toBe('in_progress');
     expect(projectPhaseToSummaryState('waiting')).toBe('waiting');
     expect(projectPhaseToSummaryState('completed')).toBe('completed');
     expect(projectPhaseToSummaryState('failed')).toBe('failed');

@@ -82,7 +82,7 @@ it.each(['buddy chat', 'execution task'] as const)('answers once from %s and dis
   makerChatStore.initGlobalListeners();
 
   const view = render(<BuddyActivityQuestionCard source={source} hostSessionId={host} reminder="Open the execution task" />);
-  expect((await view.findByRole('link', { name: 'Open task' })).getAttribute('href')).toBe(source.taskLink);
+  expect((await view.findByRole('link', { name: i18n.t('chat.botTaskLetter.openTask') })).getAttribute('href')).toBe(source.taskLink);
   expect(view.getByText('Which plan?')).toBeTruthy();
   const answer = { [question.question]: 'Plan A' };
 

@@ -7,6 +7,7 @@ import { DEFAULT_DRAFT_SESSION_TITLE } from '@cindy/maker-shared/session-title';
 import type { DbClient } from '../localDb/client/DbClient.js';
 import { drizzleForWrite } from '../localDb/client/drizzleProxy.js';
 import { botDelegations, botSessionLinks, messages, sessions } from '../localDb/schema.js';
+import { projectPhaseToSummaryState } from './agentBotActivityPolicy.js';
 import { agentBotAttachmentSummary } from './agentBotAttachments.js';
 import { duplexMetaJson, duplexPaused, duplexRoot, duplexRootInput, duplexState, duplexSurface, duplexTargets } from './agentBotLedger.js';
 import { extractPlainText } from './agentHandoff.js';
@@ -181,6 +182,8 @@ export async function readAgentBotActivityInbox(
   const archiveTime = sql<number | null>`max(${archivedAt})`;
   const sortTime = query.archived ? archiveTime : updatedAt;
   const running = sql<number>`max(case when ${state} in ('accepted', 'running') then 1 else 0 end)`;
+  const pendingDispatch = sql<number>`max(case when ${state} = 'accepted' or (${state} = 'running'
+    and coalesce(json_extract(duplex_target.value, '$.delegated'), 0) = 0) then 1 else 0 end)`;
   const sourceClientId = sql<string>`max(${rootMessage.clientId})`;
   const settled = sql<number>`max(case when ${state} = 'completed' then ${messages.createdAt} else 0 end)`;
   const paused = sql<number>`max(case when ${state} = 'interrupted' and ${duplexPaused} = 1 then ${messages.createdAt} else 0 end)`;
@@ -188,7 +191,7 @@ export async function readAgentBotActivityInbox(
   const visibleInChat = and(eq(messages.sessionId, query.sessionId), eq(messages.role, 'user'),
     isNull(messages.rewindAt), bot.clearedAt === null ? undefined : gt(messages.createdAt, bot.clearedAt));
   const inputRevision = sql<string>`max(${messages}.rowid) || ':' || count(*)`;
-  const rows = await db.select({ root, updatedAt, running, settled, failed, paused, archivedAt: archiveTime, inputRevision,
+  const rows = await db.select({ root, updatedAt, running, pendingDispatch, settled, failed, paused, archivedAt: archiveTime, inputRevision,
     ...(query.transcript && { sourceClientId }) }).from(messages)
     .innerJoin(duplexTargets, sql`true`)
     .leftJoin(rootMessage, and(eq(rootMessage.sessionId, messages.sessionId), eq(rootMessage.clientId, sql`coalesce(${legacyRootInput}, ${duplexRootInput})`),
@@ -249,9 +252,13 @@ export async function readAgentBotActivityInbox(
       const title = project.sessionId ? executionTitles.get(project.sessionId) : undefined;
       return title && title !== DEFAULT_DRAFT_SESSION_TITLE ? { ...project, title } : project;
     });
+    const reviewing = related.some(project => project.phase === 'reviewing');
     const state: AgentBotActivityItem['state'] =
       related.some(project => project.phase === 'waiting') || (lane && pending(lane.id)) ? 'waiting'
-        : row.running || (lane && activityRunning(lane.id)) || related.some(project => project.phase !== 'completed' && project.phase !== 'failed') ? 'running'
+        : (reviewing ? row.pendingDispatch : row.running) || (lane && activityRunning(lane.id)) || related.some(project =>
+          projectPhaseToSummaryState(project.phase) === 'running'
+          || (project.phase === 'reviewing' && project.sessionId && activityRunning(project.sessionId))) ? 'running'
+        : reviewing ? 'reviewing'
         : row.paused > row.settled && row.paused >= row.failed ? 'waiting'
         : row.failed > row.settled || related.some(project => project.phase === 'failed') ? 'failed' : 'completed';
     const fallback = source?.goal

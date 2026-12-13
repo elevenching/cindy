@@ -25,7 +25,7 @@ export interface AgentBotActivityItem {
   title: string;
   sessionId: string | null;
   updatedAt: number;
-  state: 'waiting' | 'running' | 'completed' | 'failed';
+  state: 'waiting' | 'running' | 'reviewing' | 'completed' | 'failed';
   canSupplement: boolean;
   projects: BuddyActivityView[];
   executionSessionCount?: number;

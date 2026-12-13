@@ -12,6 +12,7 @@ import { useAgentBotActivities } from './useAgentBotActivities';
 export const agentBotActivityPhase = {
   waiting: 'waiting',
   running: 'working',
+  reviewing: 'reviewing',
   completed: 'completed',
   failed: 'failed',
 } as const;

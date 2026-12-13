@@ -21719,7 +21719,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const rows = await readAgentBotActivityInbox(owner.db, {
       sessionId, rootId, rootIds: query.rootIds, olderThan: query.olderThan, archived: query.archived, transcript: query.transcript,
     }, { botId: original.botId, clearedAt: original.session.clearedAt }, projects, owner.pending,
-    laneId => nativeActivityQueues.has(laneId));
+    id => nativeActivityQueues.has(id) || isSessionInTurn(id) || maker.getSession(id)?.isTurnRunning() === true);
     const detail = rows[0];
     if (detail && query.transcript) {
       const page = await readAgentBotActivityTranscript(owner.db, {

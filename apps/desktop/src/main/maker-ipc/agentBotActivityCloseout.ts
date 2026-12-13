@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { lstat } from 'node:fs/promises';
 import { isAbsolute, relative } from 'node:path';
 import type { Maker, Session } from '@cindy/maker-core';
-import type { AgentBotActivityArchiveResult, AgentBotActivityCloseout, AgentBotCloseoutItem } from '../../shared/agentBotActivities.js';
+import type { AgentBotActivityItem, AgentBotActivityArchiveResult, AgentBotActivityCloseout, AgentBotCloseoutItem } from '../../shared/agentBotActivities.js';
 import { gitExec, GitExecError } from '../worktree/gitExec.js';
 import type { WorktreeRecycleRecord } from '../worktree/recycleJournal.js';
 import type { WorktreeMeta } from '../worktree/types.js';
@@ -67,7 +67,7 @@ export type AgentBotCloseoutPath = 'fast' | 'agent';
 export interface AgentBotCloseoutPathInput {
   projectCount: number;
   provenPlainChat: boolean;
-  state: 'waiting' | 'running' | 'completed' | 'failed';
+  state: AgentBotActivityItem['state'];
   hasUnresolvedCloseout: boolean;
   hasPendingInteraction: boolean;
   hasExtraInstruction?: boolean;

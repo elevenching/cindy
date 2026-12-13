@@ -607,7 +607,7 @@ function AgentBotGlanceActivities({ bot, sessionId, rows, failed, retry, showArc
   const { items, finished, canLoad, loading, loadOlder } = useEarlierAgentBotActivities(sessionId, rows ?? []);
   const archived = useAgentBotActivities(bot.id, sessionId, undefined, true, false, true);
   const history = useEarlierAgentBotActivities(sessionId, archived.rows ?? [], true);
-  const active = items.filter(row => row.state === 'waiting' || row.state === 'running')
+  const active = items.filter(row => row.state === 'waiting' || row.state === 'running' || row.state === 'reviewing')
     .sort((a, b) => Number(b.state === 'waiting') - Number(a.state === 'waiting'));
   const firstPageSize = Math.max(ACTIVITY_PAGE_SIZE, active.length);
   const finishedSlots = firstPageSize + (pages - 1) * ACTIVITY_PAGE_SIZE - active.length;

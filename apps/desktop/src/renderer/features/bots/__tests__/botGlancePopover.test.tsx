@@ -229,6 +229,13 @@ describe('BotGlanceButton', () => {
     await waitFor(() => expect(getBucket(agentBot.sessionId).tabs).toMatchObject([{ state: { rootClientId: 'root-1' } }]));
   });
 
+  it('keeps receipts under review visible without counting them as running or awaiting user input', async () => {
+    h.listActivities.mockResolvedValue([activity(1, 'reviewing')]);
+    const card = await openGlance(agentBot);
+    expect(await within(card).findByText('bots.activity.phase.reviewing')).toBeTruthy();
+    expect(screen.getByTestId('bot-glance-button').querySelector('[data-agent-activity-badge]')).toBeNull();
+  });
+
   it('pages the whole activity list in groups of five without repeating linked tasks', async () => {
     const linked = { id: 'linked', title: 'Activity project task', status: 'active', updatedAt: '2026-11-01T10:00:00Z' };
     h.sessions = [linked, { ...linked, id: 'ordinary', title: 'Separate recent task' }];

@@ -1,4 +1,4 @@
-import type { AgentBotActivityCloseout, AgentBotCloseoutItem } from '../../shared/agentBotActivities.js';
+import type { AgentBotActivityItem, AgentBotActivityCloseout, AgentBotCloseoutItem } from '../../shared/agentBotActivities.js';
 import { parseAgentBotActivityRouteKey } from '../../shared/botDmThread.js';
 import type { AgentBotMessageKind } from '../../shared/buddyParallelDm.js';
 import type { BuddyActivityKind, BuddyActivityPhase, BuddyActivityView } from '../../shared/buddyActivity.js';
@@ -54,7 +54,7 @@ export interface AgentBotBoundProjectSnapshot {
 }
 
 export function projectPhaseToSummaryState(phase: BuddyActivityPhase): ActivityProjectSummaryState {
-  if (phase === 'waiting') return 'waiting';
+  if (phase === 'waiting' || phase === 'reviewing') return 'waiting';
   if (phase === 'completed') return 'completed';
   if (phase === 'failed') return 'failed';
   return 'running';
@@ -79,14 +79,15 @@ export function deriveActivityLifecycleStatus(input: {
   hasConclusion: boolean;
   lastOutcome?: 'completed' | 'failed' | 'interrupted';
   laneWaiting?: boolean;
-  projects?: readonly { state: ActivityProjectSummaryState }[];
+  projects?: readonly Pick<ActivityProjectSummary, 'state' | 'awaiting'>[];
 }): ActivityLifecycleStatus {
-  if (input.laneWaiting || input.projects?.some(project => project.state === 'waiting')) {
+  if (input.laneWaiting || input.projects?.some(project => project.state === 'waiting' && project.awaiting !== 'review')) {
     return 'waiting';
   }
   if (input.running || input.hasPendingInputs || input.projects?.some(project => project.state === 'running')) {
     return 'in_progress';
   }
+  if (input.projects?.some(project => project.awaiting === 'review')) return 'waiting';
   if (input.lastOutcome === 'failed' || input.lastOutcome === 'interrupted'
     || (!input.hasConclusion && input.projects?.some(project => project.state === 'failed'))) {
     return 'failed';
@@ -137,7 +138,7 @@ export interface AgentBotBackgroundSource {
   rootId: string;
   sessionId?: string;
   title?: string;
-  state?: 'waiting' | 'running' | 'completed' | 'failed';
+  state?: AgentBotActivityItem['state'];
   archived?: boolean;
   closeoutInProgress?: boolean;
   closeout?: Pick<AgentBotActivityCloseout, 'phase' | 'mode' | 'failure' | 'summary' | 'retainedNote'> & {
