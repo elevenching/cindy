@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react';
 import { ctx, mountPage, subscription } from '../../ui-page/harness';
 import { SidebarFilterPopover } from '../../../src/renderer/features/cc-agent/sidebar/SidebarFilterPopover';
-import { persistCreators } from '../../../src/renderer/features/cc-agent/hooks/helpers/sidebarFilterCore';
+import { filterBotDispatchedSidebarTasks } from '../../../src/renderer/features/cc-agent/lib/sidebarTaskFilters';
+import { persistCreators, persistHideDispatched, persistTaskInfoFields } from '../../../src/renderer/features/cc-agent/hooks/helpers/sidebarFilterCore';
 import { useTaskInfoFields } from '../../../src/renderer/features/cc-agent/hooks/useTaskInfoFields';
 import { useSidebarFilter } from '../../../src/renderer/features/cc-agent/hooks/useSidebarFilter';
 import { BotFollowMark, useSessionFollowers } from '../../../src/renderer/features/bots/BotFollowMark';
@@ -30,17 +31,25 @@ function TaskRow({ task }: { task: Session }) {
   </div>;
 }
 function Fixture() {
-  useState(() => { persistCreators(['["companion","remote-cindy"]'], 'fixture'); return true; });
+  useState(() => {
+    if (ctx.case !== 'dispatch') {
+      persistCreators(['["companion","remote-cindy"]'], 'fixture');
+      persistHideDispatched(false, 'fixture');
+      persistTaskInfoFields(['time', 'harness', 'project', 'teammate']);
+    }
+    return true;
+  });
   const options = useTaskCreatorOptions();
   const hidden = useMemo(() => new Set<string>(), []);
   const filter = useSidebarFilter(hidden, snapshot, options);
   const index = useTaskCreatorIndex();
   const [open, setOpen] = useState(true);
+  const visible = filter.hideDispatched ? filterBotDispatchedSidebarTasks(tasks, index) : tasks;
   return <div className="p-4 text-14 text-foreground">
     <SidebarFilterPopover filter={filter} allKnownProjects={[]} open={open} onOpenChange={setOpen}
       {...(ctx.case === 'layout' ? { hasRemoteDevices: true, pluginHarnesses: PLUGIN_HARNESSES } : null)} />
     <div className="mt-64" data-testid="tasks">
-      {tasks.filter(task => matchesTaskCreators(task, filter.creators, index)).map(task => <TaskRow key={task.id} task={task} />)}
+      {visible.filter(task => matchesTaskCreators(task, filter.creators, index)).map(task => <TaskRow key={task.id} task={task} />)}
     </div>
   </div>;
 }

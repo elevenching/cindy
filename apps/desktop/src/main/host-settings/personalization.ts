@@ -1,4 +1,3 @@
-import type { CreateSessionOptions } from '@cindy/maker-core';
 import { createHmac, randomBytes } from 'node:crypto';
 import { isAppSessionBoundaryPending, peekCommittedAppSession } from '../appSessionState.js';
 import type { OverrideSettingsCommitOptions, OverrideSettingsMutation } from '../maker-host/override-settings-file.js';
@@ -62,19 +61,4 @@ export async function commitPersonalization(mutation: OverrideSettingsMutation<P
   if (value === null || value === before.value) return state(before);
   if (typeof value !== 'string' || value.length > USER_PROMPT_MAX_LENGTH) throw new HostSettingsError('INVALID_PARAMS');
   return state(saveUserPrompt(value));
-}
-
-export async function inheritDesktopOrdinaryUserPrompt(opts: Pick<CreateSessionOptions,
-  'agentKind' | 'userPrompt' | 'agentDeviceId' | 'remoteHostId' | 'deviceHosted' | 'reviewMode' | 'botRuntimeProfile'>,
-  assertCurrent?: () => void): Promise<void> {
-  if (isManagedCloudInstance() || opts.userPrompt !== undefined || opts.agentDeviceId || opts.remoteHostId
-    || opts.deviceHosted || opts.reviewMode || opts.botRuntimeProfile
-    || !['claude-code', 'codex', 'pi'].includes(opts.agentKind)) return;
-  assertCurrent?.();
-  const owner = currentSettingsOwner();
-  if (!owner) return;
-  const prompt = readUserPrompt();
-  assertSettingsOwner(owner);
-  assertCurrent?.();
-  if (prompt !== null) opts.userPrompt = prompt;
 }

@@ -20,6 +20,9 @@ import {
 
 import {
   loadCreators,
+  HIDE_DISPATCHED_KEY,
+  loadHideDispatched,
+  persistHideDispatched,
   loadHideAutomations,
   persistHideAutomations,
   loadHideIm,
@@ -126,6 +129,8 @@ export interface UseSidebarFilterReturn {
   setHideAutomations: (hide: boolean) => void;
   hideIm?: boolean;
   setHideIm?: (hide: boolean) => void;
+  hideDispatched?: boolean;
+  setHideDispatched?: (hide: boolean) => void;
   hideTaskCreated: boolean;
   setHideTaskCreated: (hide: boolean) => void;
   creatorOptions: readonly TaskBotIdentity[];
@@ -311,6 +316,14 @@ export function useSidebarFilter(
     mode, scope => loadProjects(ownerId, scope),
     scope => ownerId ? sidebarOwnerStorageKey(sidebarModeKey(PROJECTS_KEY, scope), ownerId) : null,
   );
+  const [hideDispatched, setHideDispatchedState] = useStoredFilter(
+    ownerId ? sidebarOwnerStorageKey(HIDE_DISPATCHED_KEY, ownerId) : null,
+    () => loadHideDispatched(ownerId),
+  );
+  const setHideDispatched = useStableCallback((hide: boolean) => {
+    setHideDispatchedState(hide);
+    persistHideDispatched(hide, ownerId);
+  });
   const [storedCreators, setCreators, inboxStoredCreators] = useModeFilterState(
     mode, scope => loadCreators(ownerId, scope),
     scope => ownerId ? sidebarOwnerStorageKey(sidebarModeKey(CREATORS_KEY, scope), ownerId) : null,
@@ -773,6 +786,7 @@ export function useSidebarFilter(
     setHideIm,
     hideTaskCreated,
     setHideTaskCreated,
+    ...(mode === 'tasks' && creators === 'all' ? { hideDispatched, setHideDispatched } : {}),
     creators,
     creatorOptions,
     pluginSources,

@@ -13,6 +13,7 @@ import {
   clearDraftAndNotify,
   discardDraft,
   discardDraftTree,
+  trackPendingDraftAttachment,
   draftHasContent,
   flushComposerDraftPersistence,
   getAllDraftAttachmentUrls,
@@ -453,6 +454,19 @@ describe('draft discard lifecycle', () => {
       discardDraftTree(root);
       clearDraft(sibling);
       setComposerDraftOwner(null);
+    }
+  });
+
+  it('cancels pending attachments only inside the discarded draft tree', () => {
+    const child = trackPendingDraftAttachment('activity:reply');
+    const sibling = trackPendingDraftAttachment('activity-other:reply');
+    try {
+      discardDraftTree('activity');
+      expect(child.destination()).toBeUndefined();
+      expect(sibling.destination()).toBe('activity-other:reply');
+    } finally {
+      child.release();
+      sibling.release();
     }
   });
 

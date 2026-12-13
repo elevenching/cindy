@@ -1,52 +1,58 @@
-import fs from 'node:fs';
-import path from 'node:path';
+import { createHash } from 'node:crypto';
+import { parseLocalThemeDocument, type LocalThemeDocument } from '../../shared/local-themes.js';
+import { replacePluginThemeChoices } from '../local-themes/loader.js';
+import { broadcastLocalThemes } from '../local-themes/register.js';
+import { readBoundedFileNoFollowSync } from '../utils/readBoundedFile.js';
+import { resolveGhostContentPathSync } from './ghostContentTree.js';
 
-import { loadLocalThemesSync } from '../local-themes/loader';
-import { broadcastLocalThemes } from '../local-themes/register';
-import { writeLocalTheme } from '../local-themes/writer';
+interface ThemeSource {
+  id: string;
+  dir: string;
+  revision: string;
+}
 
-export async function installBundledPluginTheme(pluginDir: string): Promise<void> {
-  const root = path.join(pluginDir, 'bundled-theme');
-  const manifestPath = path.join(root, 'cindy.json');
-  let manifest: { type?: string; themes?: unknown };
+function readThemeFile(dir: string, relative: string) {
+  if (!relative.endsWith('.json') || relative.includes('\\') || relative.includes(':')
+    || relative.split('/').some(part => !part || part === '.' || part === '..')) return;
   try {
-    manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    const file = resolveGhostContentPathSync(dir, `bundled-theme/${relative}`, { expect: 'file', label: 'plugin theme' });
+    const bytes = readBoundedFileNoFollowSync(file, 128 * 1024, { containWithin: dir });
+    if (bytes) return JSON.parse(bytes.toString('utf8'));
   } catch {
     return;
   }
-  if (manifest.type !== 'theme' || !Array.isArray(manifest.themes)) return;
-  const existing = loadLocalThemesSync();
-  const have = new Set(
-    (existing.themes ?? []).map(theme => `${theme.family ?? ''}:${theme.type}:${theme.name}`),
-  );
-  let wrote = false;
-  for (const relative of manifest.themes) {
-    if (typeof relative !== 'string' || relative.includes('..') || path.isAbsolute(relative)) continue;
-    const file = path.join(root, relative);
-    if (!file.startsWith(root + path.sep)) continue;
-    let theme: { id?: string; name?: string; type?: string; family?: string; colors?: Record<string, string> };
+}
+
+export function readBundledPluginThemes({ id, dir }: ThemeSource): LocalThemeDocument[] {
+  const manifest = readThemeFile(dir, 'cindy.json');
+  if (manifest?.type !== 'theme' || !Array.isArray(manifest.themes)) return [];
+  const result: LocalThemeDocument[] = [];
+  for (const file of manifest.themes.slice(0, 16)) {
+    if (typeof file !== 'string') continue;
+    const raw = readThemeFile(dir, file);
+    if (!raw) continue;
+    const hash = createHash('sha256').update(JSON.stringify([id, file])).digest('hex');
     try {
-      theme = JSON.parse(fs.readFileSync(file, 'utf8'));
+      result.push(parseLocalThemeDocument({
+        id: `plugin-${hash}`, name: raw.name, family: raw.family, type: raw.type, colors: raw.colors,
+      }));
     } catch {
       continue;
     }
-    if ((theme.type !== 'light' && theme.type !== 'dark') || typeof theme.name !== 'string' || !theme.colors) continue;
-    const key = `${theme.family ?? ''}:${theme.type}:${theme.name}`;
-    if (have.has(key)) continue;
-    const result = await writeLocalTheme({
-      baseId: `${theme.name}-${theme.type}`.toLowerCase().replace(/[^a-z0-9_-]+/g, '-'),
-      theme: {
-        id: typeof theme.id === 'string' ? theme.id : `${theme.name}-${theme.type}`,
-        name: theme.name,
-        type: theme.type,
-        ...(typeof theme.family === 'string' ? { family: theme.family } : {}),
-        colors: theme.colors,
-      },
-    });
-    if (result.success) {
-      wrote = true;
-      have.add(key);
-    }
   }
-  if (wrote) await broadcastLocalThemes();
+  return result;
+}
+
+let previous: { key: string; current: () => boolean } | undefined;
+
+export function refreshBundledPluginThemes(sources: ThemeSource[], current: () => boolean): void {
+  const key = JSON.stringify(sources);
+  if (previous?.key === key && previous.current()) return;
+  const themes = sources.flatMap(readBundledPluginThemes);
+  if (!current()) return;
+  previous = { key, current };
+  if (!replacePluginThemeChoices(themes, current)) return;
+  void broadcastLocalThemes(() => {
+    if (!current() || previous?.current !== current) throw new Error('Plugin themes changed');
+  }).catch(() => {});
 }

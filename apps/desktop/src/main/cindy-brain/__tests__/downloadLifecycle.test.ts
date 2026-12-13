@@ -284,7 +284,6 @@ it.each([
       getPluginMarketLedger: () => marketLedger, getActiveAppSession,
       resolveDefaultInstallSubject: (session: { dataOwnerId: string | null }) => session.dataOwnerId,
       projectPluginDefaultSidebarPlacement, projectPluginInstallationSource, projectPluginOrganizationAdopted, projectPluginPublishingSource,
-      installBundledPluginTheme: vi.fn(async () => undefined),
       getGhostSetupManifestTracker: () => ({ seed: noop }), log,
       pluginDownloads: download, getGhostHandoffStore: () => handoff,
       captureGhostMutationOwner: activeOwnerScopeKey, isSameGhostMutationOwner: (ownerScope: string) => ownerScope === scope,

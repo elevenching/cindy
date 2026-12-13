@@ -85,6 +85,9 @@ it('omits active and historical dispatches while retaining ordinary, unknown and
   ];
 
   expect(filterBotDispatchedSidebarTasks(sessions, creatorIndex)).toEqual(sessions.slice(3));
+  expect(filterSidebarTasks(sessions, {
+    creators: ['bot'], hideAutomations: false, lastActivity: 'all',
+  }, creatorIndex).map(row => row.id)).toEqual(['legacy-child', 'remote-child']);
 });
 
 describe('filterSidebarTasks', () => {

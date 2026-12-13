@@ -9,7 +9,7 @@ import { readArchiveStatusForTask } from './taskArchiveStatusCore.js';
 import type { TaskArchiveSnapshot } from '@cindy/maker-shared/ghost-card-task-archive';
 
 import { LOCAL_PROJECT_DRAFT_SIDEBAR_PREFIX, approvedGhostWorkspaceWebOrigin, isGhostWorkspaceWebUrl } from '../../shared/ghostWorkspaceWeb.js';
-import { installBundledPluginTheme } from './bundledPluginTheme.js';
+import { refreshBundledPluginThemes } from './bundledPluginTheme.js';
 import { resolveDefaultInstallSubject } from '../plugin-market/defaultInstallSubject.js';
 import { assertConfirmedGhostUninstallOwner, readConfirmedGhostUninstall } from './confirmedGhostUninstall.js';
 import type { ConfirmedGhostUninstall } from '../../shared/ghost.js';
@@ -2419,7 +2419,6 @@ export function getGhostManager(): GhostManager {
       getStateDir: () => ownerScopedUserDataPath('ghost-install-state'),
       getOwnerContextKey: activeOwnerScopeKey,
       onChanged: broadcastGhostsChanged,
-      onInstallBundledTheme: (pluginDir) => installBundledPluginTheme(pluginDir),
       getLocale: getResolvedMainLocale,
       trustRegistry: loadGhostTrustRegistry(),
       isTrustedBundledId: trustedBundledIds.isTrusted,
@@ -10453,6 +10452,7 @@ export function registerGhostIpc(
 
   const activateGhostsAndMigrateLegacyAccounts = (): 'completed' | 'retry-pending' => {
     const ghosts = manager.list();
+    syncPluginThemes(ghosts);
     reconcilePluginHarnesses(ghosts);
     for (const ghost of ghosts) spawnIfResident(ghost);
     void manager.reconcilePendingRootNamespaces(false).catch((error) => {
@@ -12528,6 +12528,15 @@ export function republishGhostRoster(opts?: { projectionOnly?: boolean }): void 
   broadcastGhostsChanged(getGhostManager().list(), false, opts);
 }
 
+function syncPluginThemes(ghosts: InstalledGhost[]): void {
+  const stamp = getGhostOwnerPushStamp();
+  if (!stamp || isGhostBoundaryPending()) return;
+  refreshBundledPluginThemes(ghosts
+    .flatMap(ghost => ghost.enabled && ghost.approval.state === 'approved' && isGhostAvailableForActiveSession(installedGhostStoragePart(ghost))
+      ? [{ id: installedGhostStoragePart(ghost), dir: ghost.dir, revision: ghost.approval.revision }] : []),
+    () => !isGhostBoundaryPending() && isGhostOwnerStampCurrent(stamp));
+}
+
 function broadcastGhostsChanged(
   ghosts: InstalledGhost[],
   rosterAuthoritative = false,
@@ -12538,6 +12547,7 @@ function broadcastGhostsChanged(
   if (!opts?.projectionOnly) {
     invalidatePluginUsageEnabledSample();
     setRuntimePluginDefaultsFrom(ghosts);
+    syncPluginThemes(ghosts);
     if (hasPluginHostTools()) reconcilePluginHostTools(new Map(ghosts.filter(ghost => hasPluginHostToolGroupApproval(ghost, 'computer'))
       .map(ghost => [installedGhostStoragePart(ghost), ghostInstallApprovalToken(ghost.approval)])));
     taskEventIndex.replace(ghosts, getGhostOwnerPushStamp());

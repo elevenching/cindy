@@ -359,6 +359,18 @@ it('keeps the creator submenu open for multiple selections and exposes an all re
   expect(within(submenu).queryByRole('menuitem', { name: '都不显示' })).toBeNull();
 });
 
+it('allows showing dispatched tasks independently of other teammate tasks', async () => {
+  const setHideDispatched = vi.fn();
+  const filter = makeFilter({ creators: 'all', hideDispatched: true, setHideDispatched });
+  render(<Preview filter={filter} />);
+  const hidden = await openSubmenu(/^隐藏/);
+  const dispatched = within(hidden).getByRole('menuitemcheckbox', { name: '伙伴派发的任务' });
+  expect(dispatched.getAttribute('aria-checked')).toBe('true');
+  fireEvent.click(dispatched);
+  expect(setHideDispatched).toHaveBeenCalledWith(false);
+  expect(filter.setCreatorsNone).not.toHaveBeenCalled();
+});
+
 it('shows teammate tasks by default without marking filters active, and unhides them from Hide when hidden', async () => {
   const filter = makeFilter({ creators: 'none' });
   render(<Preview filter={filter} />);

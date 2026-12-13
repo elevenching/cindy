@@ -11,12 +11,31 @@ export default {
   },
   cases: {
     default: { about: 'Legacy choice migration → one Cindy across computers → unrestricted → single/multiple/reset; archived creator avatar' },
+    dispatch: { about: 'Show and hide delegated sessions while keeping personal and followed sessions visible' },
     'task-info': { about: 'Hide the three row identifiers independently in the task information menu' },
     layout: { about: 'Every submenu of the display settings menu: grouping, sorting, the harness list with a plugin harness, hiding and task information' },
     'inbox-hidden': { about: 'Inbox display settings have no reminder dot while automation tasks are hidden; hidden choices remain checked' },
     'task-status': { about: 'Task status is chosen from its submenu, which stays open; viewing archived tasks no longer marks the menu or its button' },
   },
   async check(page, ui) {
+    if (ui.case === 'dispatch') {
+      const menu = page.getByRole('menuitem', { name: new RegExp(`^${await ui.t('ccAgent.sidebar.hideHeading')}`) }).first();
+      await menu.press('ArrowRight');
+      const toggle = page.getByRole('menuitemcheckbox', { name: await ui.t('ccAgent.sidebar.hideOptions.dispatched'), exact: true });
+      await toggle.waitFor();
+      const rows = () => page.locator('[data-task]').evaluateAll(items => items.map(item => item.dataset.task));
+      await page.waitForFunction(() => document.querySelectorAll('[data-task]').length === 3);
+      assert.deepEqual(await rows(), ['owner', 'routine', 'channel']);
+      assert.equal(await toggle.getAttribute('aria-checked'), 'true');
+      await ui.capture('hidden');
+      await toggle.click();
+      await page.waitForFunction(() => document.querySelectorAll('[data-task]').length === 7);
+      assert.equal(await toggle.getAttribute('aria-checked'), 'false');
+      await ui.capture('visible');
+      await toggle.click();
+      await page.waitForFunction(() => document.querySelectorAll('[data-task]').length === 3);
+      return;
+    }
     if (ui.case === 'inbox-hidden') {
       await page.evaluate(() => localStorage.setItem('featureIntro.taskInbox.seen', '1'));
       await page.getByRole('radio', { name: await ui.t('ccAgent.sidebar.taskListMode.inbox'), exact: true }).click();
@@ -50,7 +69,7 @@ export default {
         await ui.capture(name);
       };
       await openOnly('ccAgent.sidebar.filterGroupByHeading', 'grouping');
-      assert.equal(await page.getByRole('menuitemcheckbox').count(), 4, 'Device, project, chat and automation');
+      assert.equal(await page.getByRole('menuitemcheckbox').count(), 6, 'Device, project, chat, automation, IM and plugin');
       await page.keyboard.press('ArrowLeft');
       await openOnly('ccAgent.sidebar.filterSortByHeading', 'sorting');
       await page.keyboard.press('ArrowLeft');

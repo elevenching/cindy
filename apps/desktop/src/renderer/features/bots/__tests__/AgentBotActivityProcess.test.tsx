@@ -201,6 +201,17 @@ describe('AgentBotActivityProcess', () => {
     ]).map(message => message.clientId)).toEqual(['owner-plan', 'decision']);
   });
 
+  it('keeps native session events and system cards while hiding the internal activity envelope', () => {
+    const createdAt = '2026-12-08T10:00:00.000Z';
+    const events: ChatMessage[] = [
+      { clientId: 'private', role: 'user', content: 'internal routing', createdAt },
+      { clientId: 'switch', role: 'agent_switch', content: '', createdAt },
+      { clientId: 'card', role: 'user', systemCardType: 'status', content: '', createdAt },
+      { clientId: 'review', role: 'plan_review', content: '', createdAt },
+    ];
+    expect(mergeAgentBotActivityMessages([], events)).toEqual(events.slice(1));
+  });
+
   it('merges lane process steps and system cards with conversation replies while deduping plain lane prose', () => {
     const convUser: ChatMessage = {
       clientId: 'conv-u1', role: 'user', content: 'Check logs', createdAt: '2026-12-08T10:00:00.000Z',

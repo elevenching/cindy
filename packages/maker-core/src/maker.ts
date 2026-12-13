@@ -769,7 +769,8 @@ export class Maker {
       observer?.assertStartCurrent();
       agentStartAttempted = true;
       if (startOpts.fastModePolicy && !(startOpts.fastModePolicy.isRequestAllowed?.() ?? startOpts.fastModePolicy.isAllowed())) startOpts.fastMode = false;
-      const personalOnly = opts.agentKind === 'acp' || isolatedBotProfile(startOpts.botRuntimeProfile);
+      const isolated = isolatedBotProfile(startOpts.botRuntimeProfile);
+      const personalOnly = opts.agentKind === 'acp' || isolated;
       const taskPrompt = personalOnly ? undefined : startOpts.userPrompt?.trim();
       const composePrompt = (value?: string) => {
         const personal = value?.trim();
@@ -779,11 +780,14 @@ export class Maker {
         return [taskPrompt, supplement].filter(Boolean).join('\n\n') || undefined;
       };
       const readPersonal = startOpts.readUserPromptForNativeStart;
-      startOpts.readUserPromptForNativeStart = !startOpts.reviewMode && !startOpts.agentDeviceId && readPersonal
+      startOpts.readUserPromptForNativeStart = !isolated && !startOpts.reviewMode && !startOpts.agentDeviceId && readPersonal
         ? () => composePrompt(readPersonal())
         : undefined;
-      if (startOpts.reviewMode) {
+      if (startOpts.reviewMode || isolated) {
         startOpts.userPrompt = undefined;
+        if (startOpts.hostStartupPreferences) {
+          startOpts.hostStartupPreferences = { ...startOpts.hostStartupPreferences, userPrompt: undefined };
+        }
       } else if (startOpts.hostStartupPreferences) {
         startOpts.userPrompt = composePrompt(startOpts.hostStartupPreferences.userPrompt);
       } else if (personalOnly) {

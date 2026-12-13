@@ -114,14 +114,21 @@ export async function listInterruptedResumeCandidateRows(
   canResumeBotTask: (task: InterruptedBotTaskLink) => boolean,
   options: { includeActivityLanes?: boolean; includeNonBotTasks?: boolean } = {},
 ): Promise<InterruptedResumeCandidateRow[]> {
-  const interrupted = (await listInterruptedPendingRows({ includeBotTasks: true, includeActivityLanes: options.includeActivityLanes })).filter(
-    (row) => row.botTask ? canResumeBotTask(row.botTask) : options.includeNonBotTasks !== false,
-  );
-  if (interrupted.length === 0) return [];
-  const awaitingAnswer = await findInterruptedAwaitingAnswerCards(interrupted);
+  const client = getDbClient();
+  const rows = await listInterruptedPendingRows({ client, includeBotTasks: true, includeActivityLanes: options.includeActivityLanes });
+  const interrupted = rows.filter(row => row.botTask ? canResumeBotTask(row.botTask) : options.includeNonBotTasks !== false);
+  const awaitingAnswer = await findInterruptedAwaitingAnswerCards(interrupted, client);
+  return describeInterruptedRows(client, interrupted, awaitingAnswer);
+}
+
+export async function describeInterruptedRows(
+  client: DbClient,
+  interrupted: readonly { sessionId: string; startedAt: number }[],
+  awaitingAnswer: ReadonlyMap<string, string>,
+): Promise<InterruptedResumeCandidateRow[]> {
   const pending = interrupted.filter((row) => !awaitingAnswer.has(row.sessionId));
   if (pending.length === 0) return [];
-  const db = getDbClient().drizzle;
+  const db = client.drizzle;
   return Promise.all(
     pending.map(async ({ sessionId, startedAt }) => {
       const inTurn = and(

@@ -47,7 +47,7 @@ import { SESSION_SOURCES } from '../../../shared/sessionSource.js';
 import { INTERNAL_SESSION_WITHOUT_PERSONALIZATION } from '@cindy/maker-core';
 import { captureHostPersonalization } from '../startup.js';
 import { readUserPrompt, writeUserPrompt } from '../userPromptStore.js';
-import { inheritDesktopOrdinaryUserPrompt, readPersonalization } from '../personalization.js';
+import { readPersonalization } from '../personalization.js';
 import { writeDatabaseSizeWarningSettings } from '../../database-size-warning-settings.js';
 
 const warning = vi.fn();
@@ -190,6 +190,10 @@ describe('真实 Host 领域保存到脱敏快照的集成', () => {
     writeUserPrompt('machine instructions');
     for (const opts of [
       { reviewMode: true as const },
+      { botRuntimeProfile: { botId: 'private', profileVersion: 1,
+        skillPolicy: { mode: 'allowlist', configured: [], catalog: [] },
+        mcpPolicy: { mode: 'allowlist', configured: [], catalog: [] },
+        toolsetPolicy: { mode: 'allowlist', configured: [], catalog: [] } } },
       { vendorOptions: { orcaRole: 'worker' } },
       { [INTERNAL_SESSION_WITHOUT_PERSONALIZATION]: true as const },
     ] satisfies Parameters<typeof captureHostPersonalization>[0][]) {
@@ -266,36 +270,5 @@ describe('真实 Host 领域保存到脱敏快照的集成', () => {
     fs.writeFileSync(file, '{broken-fixture');
     expect(projectSettingsSnapshot(readHostSettings()).databaseWarning).toEqual({ status: 'unavailable', scope: 'profile', boundary: 'immediate' });
     expect(fs.readFileSync(file, 'utf8')).toBe('{broken-fixture');
-  });
-});
-
-describe('ordinary desktop task startup', () => {
-  it('reads the saved instructions for each new task without changing an active task', async () => {
-    isolated.managed = false;
-    const first: Parameters<typeof inheritDesktopOrdinaryUserPrompt>[0] = { agentKind: 'codex' };
-    writeUserPrompt('First');
-    await inheritDesktopOrdinaryUserPrompt(first);
-    writeUserPrompt('Second');
-    const next: typeof first = { agentKind: 'codex' };
-    await inheritDesktopOrdinaryUserPrompt(next);
-    expect(first.userPrompt).toBe('First');
-    expect(next.userPrompt).toBe('Second');
-  });
-
-  it.each(['explicit override', ''])('preserves an explicit value %j', async userPrompt => {
-    isolated.managed = false;
-    writeUserPrompt('Saved');
-    const opts = { agentKind: 'codex' as const, userPrompt };
-    await inheritDesktopOrdinaryUserPrompt(opts);
-    expect(opts.userPrompt).toBe(userPrompt);
-  });
-
-  it('stops before reading when the owner changes', async () => {
-    isolated.managed = false;
-    writeUserPrompt('Saved');
-    const opts: Parameters<typeof inheritDesktopOrdinaryUserPrompt>[0] = { agentKind: 'codex' };
-    const check = vi.fn().mockImplementationOnce(() => {}).mockImplementationOnce(() => { throw new Error('owner changed'); });
-    await expect(inheritDesktopOrdinaryUserPrompt(opts, check)).rejects.toThrow('owner changed');
-    expect(opts.userPrompt).toBeUndefined();
   });
 });

@@ -6,27 +6,15 @@ function isLegacyActivityReviewRow(message: ChatMessage): boolean {
 }
 
 function isIncludedLaneMessage(message: ChatMessage): boolean {
-  if (
-    message.systemCardType === 'auto-resume'
-    || message.systemCardType === 'context-rebuild'
-    || message.systemCardType === 'input-handoff'
-  ) {
-    return true;
+  if (message.systemCardType) return true;
+  if (message.role === 'user' || message.role === 'assistant') return false;
+  if (message.role === 'tool_use' && message.toolName === 'update_plan' && isBuddyActivityCheckpoint(message.replyToClientId)) {
+    return false;
   }
-  if (message.role === 'ask_user' || message.role === 'plan_review' || message.role === 'error') {
-    return true;
-  }
-  if (message.role === 'assistant') {
-    return Boolean(message.systemCardType);
-  }
-  if (message.role === 'thinking' || message.role === 'tool_result') {
+  if (message.role === 'thinking' || message.role === 'tool_result' || message.role === 'tool_use') {
     return !isLegacyActivityReviewRow(message);
   }
-  if (message.role === 'tool_use') {
-    return !isLegacyActivityReviewRow(message)
-      && !(message.toolName === 'update_plan' && isBuddyActivityCheckpoint(message.replyToClientId));
-  }
-  return false;
+  return true;
 }
 
 function mergeTieBreakerRank(source: 'conversation' | 'lane', message: ChatMessage): number {

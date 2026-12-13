@@ -20632,6 +20632,7 @@
       "filterCreatorsAny": "すべて",
       "hideHeading": "非表示",
       "hideOptions": {
+        "dispatched": "仲間が委任したタスク",
         "automations": "自動化タスク",
         "taskCreated": "他のタスクから作成されたタスク",
         "teammates": "仲間のタスク",

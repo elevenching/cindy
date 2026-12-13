@@ -32,7 +32,7 @@ import { sessionActivityMs } from '@/features/cc-agent/lib/dateSessionGrouping';
 import { AutomationTimerIcon } from '@/features/cc-agent/sidebar/AutomationTimerIcon';
 import { SidebarRightStatusIndicator } from '@/features/cc-agent/sidebar/SidebarRightStatusIndicator';
 import { useActiveSessionPrFollowKeys } from '@/features/scheduler/lib/scheduleSessionBinding';
-import { isBotDispatchedTask, matchesBotDispatchCreator, matchesTaskCreators, useTaskCreatorIndex } from './botFollowScopes';
+import { matchesBotDispatchCreator, matchesTaskCreators, useTaskCreatorIndex } from './botFollowScopes';
 import { openDispatchedTaskIfKnown } from '@/features/right-sidebar/lib/openDispatchedTaskTab';
 import type { Session } from '@/lib/ccAgent.types';
 import { remoteProjectsStore, useRemoteProjectSessions } from '@/features/device-link/remoteProjectsStore';
@@ -478,11 +478,11 @@ function Activity({ bot, onClose, activityProjectIds }: {
   };
   const runningFlags = useSyncExternalStore(subscribeGlanceTaskActivity, readRunning, readRunning);
   const recentTasks = useMemo(() => {
-    const running: { task: Session; isRunning: boolean }[] = [];
+    const running: { task: Session; dispatched: boolean; isRunning: boolean }[] = [];
     const other: typeof running = [];
-    for (const [index, { task }] of tasks.entries()) {
+    for (const [index, { task, dispatched }] of tasks.entries()) {
       const isRunning = runningFlags[index] === '1';
-      (isRunning ? running : other).push({ task, isRunning });
+      (isRunning ? running : other).push({ task, dispatched, isRunning });
     }
     return [...running, ...other];
   }, [tasks, runningFlags]);
@@ -507,13 +507,13 @@ function Activity({ bot, onClose, activityProjectIds }: {
   }, [refs]);
   const [allTasks, toggleTasks] = useToggle();
   const [showHistory, toggleHistory] = useToggle();
-  const openTask = async (task: Session) => {
+  const openTask = async (task: Session, dispatched: boolean) => {
     const path = window.location.hash;
     const selected = beginSidebarSelection();
     const current = () => selected() && path === window.location.hash;
     onClose();
     try {
-      if (isBotDispatchedTask(task, creators) && await openDispatchedTaskIfKnown({
+      if (dispatched && await openDispatchedTaskIfKnown({
         task,
         sessionId: task.id,
         deviceId: task.deviceLinkDeviceId,
@@ -530,14 +530,14 @@ function Activity({ bot, onClose, activityProjectIds }: {
   };
   return <>
     {visibleTasks.length > 0 ? <Section label={t('bots.glance.recentTasks')}>
-      {(allTasks ? visibleTasks : visibleTasks.slice(0, TASK_PREVIEW)).map(({ task, isRunning }) =>
-        <RecentTask key={`task:${task.deviceLinkDeviceId ?? ''}:${task.id}`} task={task} isRunning={isRunning} onOpen={() => void openTask(task)} />)}
+      {(allTasks ? visibleTasks : visibleTasks.slice(0, TASK_PREVIEW)).map(({ task, dispatched, isRunning }) =>
+        <RecentTask key={`task:${task.deviceLinkDeviceId ?? ''}:${task.id}`} task={task} isRunning={isRunning} onOpen={() => void openTask(task, dispatched)} />)}
       {visibleTasks.length > TASK_PREVIEW ? <FoldRow indent open={allTasks} onClick={toggleTasks} label={t(allTasks ? 'bots.glance.showLess' : 'bots.glance.showMore')} /> : null}
     </Section> : null}
     {archivedTasks.length > 0 ? <div className="shrink-0 border-t border-[var(--border-default)] px-2 py-1.5">
       <FoldRow indent={false} open={showHistory} onClick={toggleHistory} label={t('bots.historyTitle')} />
-      {showHistory && archivedTasks.map(({ task }) => <RecentTask key={`task:${task.deviceLinkDeviceId ?? ''}:${task.id}`}
-        task={task} isRunning={false} onOpen={() => void openTask(task)} />)}
+      {showHistory && archivedTasks.map(({ task, dispatched }) => <RecentTask key={`task:${task.deviceLinkDeviceId ?? ''}:${task.id}`}
+        task={task} isRunning={false} onOpen={() => void openTask(task, dispatched)} />)}
     </div> : null}
     <Outputs sessionId={bot.sessionId ?? ''} botId={bot.id} onClose={onClose} prs={prs} />
   </>;

@@ -12,12 +12,14 @@ vi.mock('node:os', async (original) => {
   const actual = await original<typeof import('node:os')>();
   return { ...actual, default: { ...actual, homedir: () => home.value } };
 });
+vi.mock('../register', () => ({ broadcastLocalThemes: vi.fn(async () => {}) }));
 vi.mock('../../logger', () => ({ createLogger: () => ({ info() {}, warn() {} }) }));
 vi.mock('../../appSessionState', () => ({ activeOwnerScopeKey: () => task.owner, isAppSessionBoundaryPending: () => task.pending }));
 vi.mock('../../app-settings/preferences', () => ({ manageAppPreferences: task.refresh }));
 
 import { inspectCindyFile } from '../../cindy-files/cindyFilesCore';
 import { getLocalThemesDir, loadLocalThemes, loadLocalThemesSync, resetLocalThemesMigrationForTest } from '../loader';
+import { refreshBundledPluginThemes } from '../../cindy-brain/bundledPluginTheme';
 import { installThemePackage, readThemePackageResource } from '../packages';
 import { importThemePackageFromTask } from '../agent';
 import * as atomicWrites from '../../utils/atomicWriteFile';
@@ -34,6 +36,36 @@ beforeEach(() => {
   task.owner = 'owner-a';
   task.pending = false;
   task.refresh.mockReset().mockResolvedValue({ value: { theme: 'system', themeFamily: 'cindy' } });
+});
+
+it('offers only declared plugin colors, follows upgrades and preserves local copies after removal', async () => {
+  const dir = path.join(root, 'plugin');
+  const folder = path.join(dir, 'bundled-theme');
+  fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(path.join(folder, 'cindy.json'), JSON.stringify({
+    type: 'theme', themes: ['light.json', '../outside.json', 'linked.json', 'invalid.json'],
+  }));
+  fs.writeFileSync(path.join(dir, 'outside.json'), JSON.stringify(dark));
+  fs.symlinkSync(path.join(dir, 'outside.json'), path.join(folder, 'linked.json'));
+  fs.writeFileSync(path.join(folder, 'invalid.json'), '{');
+  fs.writeFileSync(path.join(folder, 'light.json'), JSON.stringify(light));
+  const source = { id: 'test', dir, revision: '1' };
+  const current = () => task.owner === 'owner-a';
+  refreshBundledPluginThemes([source], current);
+  const choices = loadLocalThemesSync().themes;
+  expect(choices).toHaveLength(1);
+  expect(choices[0].brand).toBeUndefined();
+  expect(fs.readdirSync(getLocalThemesDir())).toEqual([]);
+  task.owner = 'owner-b';
+  expect(loadLocalThemesSync().themes).toHaveLength(0);
+  task.owner = 'owner-a';
+  fs.writeFileSync(path.join(folder, 'light.json'), JSON.stringify({ ...light, colors: { surface: '#123456' } }));
+  refreshBundledPluginThemes([{ ...source, revision: '2' }], current);
+  expect((await loadLocalThemes()).themes).toMatchObject([{ id: choices[0].id, colors: { surface: '#123456' } }]);
+  fs.writeFileSync(path.join(getLocalThemesDir(), 'user.json'), JSON.stringify({ ...light, brand: undefined }));
+  expect(loadLocalThemesSync().themes).toMatchObject([{ id: 'mist-light-local' }]);
+  refreshBundledPluginThemes([], current);
+  expect(loadLocalThemesSync().themes).toMatchObject([{ id: 'mist-light-local' }]);
 });
 
 describe('theme imports from a Cindy task', () => {

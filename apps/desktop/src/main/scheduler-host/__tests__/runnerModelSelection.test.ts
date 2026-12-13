@@ -1417,11 +1417,10 @@ describe('MakerScheduleRunner model selection', () => {
     expect(resolveModelSelection).not.toHaveBeenCalled();
   });
 
-  it('opts a new ordinary scheduled task into desktop personalization at startup', async () => {
+  it('leaves new scheduled task personalization to the host', async () => {
     const h = createSessionHarness();
-    const bootstrapSession = vi.fn(async (_options: Parameters<Maker['createSession']>[0],
-      _signal?: AbortSignal, _assertOwner?: () => void, inheritDesktopPrompt?: boolean) => {
-      expect(inheritDesktopPrompt).toBe(true);
+    const bootstrapSession = vi.fn(async (options: Parameters<Maker['createSession']>[0]) => {
+      expect(options.userPrompt).toBeUndefined();
       return h.session;
     });
     const harness = createRunnerHarness(h, null, { bootstrapSession, resolveModelSelection: async choice => choice });

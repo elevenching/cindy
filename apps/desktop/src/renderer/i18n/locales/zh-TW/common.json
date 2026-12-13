@@ -20632,6 +20632,7 @@
       "filterCreatorsAny": "全部",
       "hideHeading": "隱藏",
       "hideOptions": {
+        "dispatched": "夥伴指派的任務",
         "automations": "自動化任務",
         "taskCreated": "由其他任務建立的任務",
         "teammates": "夥伴的任務",

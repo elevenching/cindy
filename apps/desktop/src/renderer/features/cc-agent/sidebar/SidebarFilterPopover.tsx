@@ -735,6 +735,10 @@ export function SidebarFilterPopover({
       key: 'taskCreated', Icon: CornerDownRight, checked: hideTaskCreated,
       onToggle: () => setHideTaskCreated(!hideTaskCreated),
     },
+    ...(filter.setHideDispatched && !inboxMode ? [{
+      key: 'dispatched', Icon: CornerDownRight, checked: filter.hideDispatched === true,
+      onToggle: () => filter.setHideDispatched?.(!filter.hideDispatched),
+    }] : []),
     {
       key: 'teammates', Icon: Users, checked: creators === 'none',
       onToggle: () => (creators === 'none' ? setCreatorsAll() : setCreatorsNone()),

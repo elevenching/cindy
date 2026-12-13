@@ -1648,36 +1648,32 @@ function ExpandedView({
     () => [...allSessionsForAttention, ...remoteProjectSessions],
     [allSessionsForAttention, remoteProjectSessions],
   );
-  const scopedSidebarSessions = useMemo(
-    () =>
-      selectVisibleSessions(sessions, remoteProjectSessions, selectedMachineId)
-        .filter(session => !session.deviceLinkDeviceId || !isSharedTaskPeer(session.deviceLinkDeviceId)).filter(
-        (s) => isTaskListSession(s) && matchesSidebarSessionStatus(s, filter.status, effectiveIncludeArchived),
-      ),
-    [sessions, remoteProjectSessions, selectedMachineId, filter.status, effectiveIncludeArchived],
-  );
   const taskCreatorIndex = useTaskCreatorIndexWithGroupTasks(projectAliasMembers);
   const isDispatchedTask = useCallback(
     (session: Session) => isBotDispatchedTask(session, taskCreatorIndex),
     [taskCreatorIndex],
   );
-  const sidebarSessions = useMemo(
-    () =>
-      sidebarSessionsWithHiddenProjectsAsDialogues(
-        filterBotDispatchedSidebarTasks(scopedSidebarSessions, taskCreatorIndex),
-        hiddenProjectKeys,
-        projectKeyScope,
-      ),
-    [scopedSidebarSessions, taskCreatorIndex, hiddenProjectKeys, projectKeyScope],
-  );
+  const sessionsForMachine = useCallback((machine: typeof selectedMachineId) => {
+    const scoped = selectVisibleSessions(sessions, remoteProjectSessions, machine)
+      .filter(session => !session.deviceLinkDeviceId || !isSharedTaskPeer(session.deviceLinkDeviceId))
+      .filter(session => isTaskListSession(session)
+        && matchesSidebarSessionStatus(session, filter.status, effectiveIncludeArchived));
+    return sidebarSessionsWithHiddenProjectsAsDialogues(
+      filter.hideDispatched ? filterBotDispatchedSidebarTasks(scoped, taskCreatorIndex) : scoped,
+      hiddenProjectKeys,
+      projectKeyScope,
+    );
+  }, [sessions, remoteProjectSessions, filter.status, effectiveIncludeArchived, filter.hideDispatched,
+    taskCreatorIndex, hiddenProjectKeys, projectKeyScope]);
+  const sidebarSessions = useMemo(() => sessionsForMachine(selectedMachineId), [sessionsForMachine, selectedMachineId]);
 
   const { hideAutomations, hideIm, hideTaskCreated, creators, lastActivity } = filter;
   const inboxFilter = filter.inbox;
   const tasksHideAttentionSignals = useTaskCreatedHideAttentionSignals(hideTaskCreated);
   const inboxHideAttentionSignals = useTaskCreatedHideAttentionSignals(inboxFilter.hideTaskCreated);
-  const activityFilteredSessions = useMemo(() => {
+  const filterTaskList = useCallback((source: Session[]) => {
     const tasks = filterSidebarTasks(
-      sidebarSessions,
+      source,
       { hideAutomations, hideIm, hideTaskCreated, creators, lastActivity },
       taskCreatorIndex,
       undefined,
@@ -1686,27 +1682,14 @@ function ExpandedView({
     return filter.pluginSources === 'all' || filter.pluginSources === undefined
       ? tasks
       : tasks.filter((session) => matchesPluginSessionSource(session, filter.pluginSources));
-  }, [sidebarSessions, hideAutomations, hideIm, hideTaskCreated, creators, lastActivity, taskCreatorIndex, filter.pluginSources, tasksHideAttentionSignals]);
+  }, [hideAutomations, hideIm, hideTaskCreated, creators, lastActivity, taskCreatorIndex, filter.pluginSources, tasksHideAttentionSignals]);
+  const activityFilteredSessions = useMemo(() => filterTaskList(sidebarSessions), [filterTaskList, sidebarSessions]);
   const deviceView = useSidebarDeviceView();
   const deviceLampSessions = useMemo(() => {
     if (deviceView !== 'devices') return EMPTY_DEVICE_LAMP_SESSIONS;
     if (selectedMachineId === MACHINE_ALL) return activityFilteredSessions;
-    const scoped = selectVisibleSessions(sessions, remoteProjectSessions, MACHINE_ALL)
-      .filter(session => !session.deviceLinkDeviceId || !isSharedTaskPeer(session.deviceLinkDeviceId))
-      .filter(session => isTaskListSession(session)
-        && matchesSidebarSessionStatus(session, filter.status, effectiveIncludeArchived));
-    const tasks = filterSidebarTasks(
-      sidebarSessionsWithHiddenProjectsAsDialogues(scoped, hiddenProjectKeys, projectKeyScope),
-      { hideAutomations, hideIm, hideTaskCreated, creators, lastActivity },
-      taskCreatorIndex,
-      undefined,
-      tasksHideAttentionSignals,
-    );
-    return filter.pluginSources === 'all' || filter.pluginSources === undefined ? tasks
-      : tasks.filter(session => matchesPluginSessionSource(session, filter.pluginSources));
-  }, [deviceView, selectedMachineId, activityFilteredSessions, sessions, remoteProjectSessions,
-    filter.status, effectiveIncludeArchived, hiddenProjectKeys, projectKeyScope, hideAutomations,
-    hideIm, hideTaskCreated, creators, lastActivity, taskCreatorIndex, filter.pluginSources, tasksHideAttentionSignals]);
+    return filterTaskList(sessionsForMachine(MACHINE_ALL));
+  }, [deviceView, selectedMachineId, activityFilteredSessions, filterTaskList, sessionsForMachine]);
   const deviceLamps = useMemo(
     () => aggregateDeviceLamps(deviceLampSessions, {
       runningSessionIds: displayRunningSessionIds,

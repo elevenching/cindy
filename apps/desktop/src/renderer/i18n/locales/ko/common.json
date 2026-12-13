@@ -20632,6 +20632,7 @@
       "filterCreatorsAny": "전체",
       "hideHeading": "숨기기",
       "hideOptions": {
+        "dispatched": "동반자가 위임한 작업",
         "automations": "자동화 작업",
         "taskCreated": "다른 작업에서 만든 작업",
         "teammates": "동반자의 작업",

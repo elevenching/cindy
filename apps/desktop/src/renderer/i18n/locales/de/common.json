@@ -20745,6 +20745,7 @@
       "filterCreatorsAny": "Alle",
       "hideHeading": "Ausblenden",
       "hideOptions": {
+        "dispatched": "Von Freunden delegierte Aufgaben",
         "automations": "Automatisierte Aufgaben",
         "taskCreated": "Von anderen Aufgaben erstellte Aufgaben",
         "teammates": "Aufgaben von Freunden",

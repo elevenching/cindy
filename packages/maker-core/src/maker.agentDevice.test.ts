@@ -188,7 +188,7 @@ describe('Maker: agent on another computer', () => {
     { name: 'an ordinary task', extra: {}, expected: 'OWNER PERSONAL' },
     { name: 'an isolated companion', extra: {
       botRuntimeProfile: { botId: 'b', profileVersion: 1, skillPolicy: isolated, mcpPolicy: isolated, toolsetPolicy: isolated },
-    }, expected: 'Personal instructions (supplement the active profile and preserve its identity):\nOWNER PERSONAL' },
+    }, expected: undefined },
     { name: 'a read-only review', extra: { reviewMode: true as const }, expected: undefined },
   ])('forwards to a plugin engine on another computer the personal instructions of $name: $expected', async ({ extra, expected }) => {
     const remote = { ...handle('remote-acp'), agentKind: 'acp' as const, negotiatedCapabilities: {} as Capabilities } as unknown as AgentSessionHandle;
@@ -201,6 +201,9 @@ describe('Maker: agent on another computer', () => {
       userPrompt: 'OWNER PERSONAL\n\nPROJECT CONTEXT', hostStartupPreferences: { userPrompt: 'OWNER PERSONAL' }, ...extra,
     });
     expect(startDeviceAgentSession.mock.lastCall?.[0].options.userPrompt).toBe(expected);
+    expect(startDeviceAgentSession.mock.lastCall?.[0].options).toMatchObject({
+      hostStartupPreferences: { userPrompt: expected },
+    });
     await maker.shutdown();
   });
 

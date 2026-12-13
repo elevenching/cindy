@@ -637,7 +637,7 @@ function cancelPersistDraft(key: string): void {
 
 export function syncDraftAttachments(sessionId: string): void {
   const key = draftKey(sessionId);
-  if (isHostComposerDraftBridgeAvailable() && isPersistableDraftKey(sessionId, key)) {
+  if (!persistence.has(key) && isHostComposerDraftBridgeAvailable() && isPersistableDraftKey(sessionId, key)) {
     void syncBridge.syncAttachmentDiff(sessionId, drafts.get(key)?.attachments ?? []);
   }
 }
@@ -945,7 +945,7 @@ function saveDraftAtKey(
   const { builtInSkillIntent: _previousIntent, ...withoutIntent } = withQuotes;
   const permissionModeOverride = withoutIntent.permissionModeOverride ?? drafts.get(key)?.permissionModeOverride;
   const nextDraft = permissionModeOverride === undefined ? withoutIntent : { ...withoutIntent, permissionModeOverride };
-  if (key === draftKey(sessionId) && isHostComposerDraftBridgeAvailable() &&
+  if (key === draftKey(sessionId) && !persistence.has(key) && isHostComposerDraftBridgeAvailable() &&
       JSON.stringify(drafts.get(key)?.text ?? null) !== JSON.stringify(nextDraft.text ?? null)) {
     syncBridge.stageLocalTextEdit(sessionId, nextDraft.text ?? null);
   }
@@ -995,7 +995,8 @@ export function discardDraft(
 
 export function discardDraftTree(sessionId: string): void {
   const root = draftKey(sessionId);
-  const keys = new Set([root, ...drafts.keys(), ...draftDiscardGenerations.keys(), ...listeners.keys()]);
+  const keys = new Set([root, ...drafts.keys(), ...draftDiscardGenerations.keys(), ...listeners.keys(),
+    ...unacceptedDrafts.keys(), ...Array.from(pendingDraftAttachments, pending => draftKey(pending.sessionId))]);
   for (const key of keys) {
     if (key === root || key.startsWith(`${root}:`)) discardDraft(key.slice(ownerPrefix().length), { reason: 'deleted' });
   }

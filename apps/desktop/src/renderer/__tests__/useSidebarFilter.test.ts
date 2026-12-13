@@ -6,6 +6,8 @@ import { __testing as vintageTesting } from '@/features/cc-agent/lib/sidebarInst
 import {
   CREATORS_KEY,
   loadCreators,
+  loadHideDispatched,
+  persistHideDispatched,
   persistCreators,
   nextCreatorsAfterToggle,
   STATUS_KEY,
@@ -1124,6 +1126,12 @@ describe('Harness filter persistence', () => {
 describe('creator filter selection and owner persistence', () => {
   beforeEach(() => installMemoryLocalStorage());
   afterEach(() => uninstallLocalStorage());
+  it('remembers the choice to show dispatched tasks only for the current account', () => {
+    expect(loadHideDispatched(OWNER_ID)).toBe(true);
+    persistHideDispatched(false, OWNER_ID);
+    expect(loadHideDispatched(OWNER_ID)).toBe(false);
+    expect(loadHideDispatched('owner-b')).toBe(true);
+  });
   it('defaults to all, migrates legacy v2 none to all, and persists explicit hide-none and selections', () => {
     expect(loadCreators(OWNER_ID)).toBe('all');
     expect(nextCreatorsAfterToggle('all', 'a')).toEqual(['a']);

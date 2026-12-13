@@ -1,4 +1,5 @@
 import { isAgentBotExecutionScope, isAgentBotScopedTask, isCancelledActivityInput, readPersistedActivityTerminal } from '../buddyActivity.js';
+import { collectAgentBotStartupWork, startupTargetKey } from '../agentBotStartupRecovery.js';
 import { readSessionSenderMessageAnchor } from '../senderMessageAnchor.js';
 import { readFileSync } from 'node:fs';
 import Database from 'better-sqlite3';
@@ -68,6 +69,31 @@ beforeEach(() => {
   `);
 });
 afterAll(() => sqlite.close());
+
+it('offers only unfinished activity inputs at startup and leaves unanswered questions with their lane', async () => {
+  sqlite.exec(`INSERT INTO sessions(id,source,status,title) VALUES ('lane','bot','active','Question');
+    INSERT INTO bot_session_links(session_id,bot_id,role,route_key)
+    VALUES ('lane','bot','thread','agent-bot-activity:lead:waiting');`);
+  const put = sqlite.prepare(`INSERT INTO messages(id,session_id,client_id,role,content,agent_meta,created_at)
+    VALUES (?, 'lead', ?, ?, '{}', ?, 20)`);
+  for (const rootId of ['pending', 'waiting', 'delivered', 'project']) {
+    put.run(rootId, rootId, 'user', JSON.stringify({
+      buddyParallel: { surface: 'agent-duplex', rootId, state: 'running', delegated: rootId === 'project' },
+    }));
+  }
+  put.run('reply', 'reply', 'assistant', JSON.stringify({
+    turnCompleted: true, buddyParallel: { surface: 'agent-duplex', rootId: 'delivered', inputIds: ['delivered'] },
+  }));
+  const reconcile = vi.fn(async () => {});
+  const result = await collectAgentBotStartupWork({ db, assertCurrent() {} }, 30, new Map([['lane', 'ask']]), {
+    reconcile, hasAnswer: async () => false, isShadowed: () => false,
+  });
+  expect([...result.pending.keys()]).toEqual([agentBotActivityRouteKey('lead', 'pending')]);
+  expect(result.finished.get('lead')?.get(startupTargetKey('delivered', 'delivered'))).toEqual({
+    inputId: 'delivered', resume: false,
+  });
+  expect(reconcile).toHaveBeenCalledExactlyOnceWith('lead', 'project', 'project');
+});
 
 it('restores the entire visible main chat in order including the end of proposals and replies without a binding', async () => {
   const insert = sqlite.prepare(

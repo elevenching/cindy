@@ -25,6 +25,7 @@ const log = createLogger('SidebarFilterCore');
 
 export const STATUS_KEY = 'cc-agent.sidebar.filter.status';
 export const PROJECTS_KEY = 'cc-agent.sidebar.filter.projects';
+export const HIDE_DISPATCHED_KEY = 'cc-agent.sidebar.filter.hideDispatched';
 export const CREATORS_KEY = 'cc-agent.sidebar.filter.creators';
 export type FilterCreators = 'all' | 'none' | string[];
 
@@ -86,6 +87,7 @@ function safeStorage(): Storage | null {
 const SIDEBAR_CONTENT_FILTER_KEY_FRAGMENTS = [
   PROJECTS_KEY,
   CREATORS_KEY,
+  HIDE_DISPATCHED_KEY,
   VENDOR_KEY,
   LAST_ACTIVITY_KEY,
   'cc-agent.sidebar.filter.hideAutomations',
@@ -190,6 +192,15 @@ export function loadCreators(ownerId: string | null, mode: TaskListMode = 'tasks
     if (parsed === 'none' || parsed === 'all') return 'all';
     return parseCreatorKeys(parsed);
   } catch { return 'all'; }
+}
+
+export function loadHideDispatched(ownerId: string | null): boolean {
+  return readSidebarOwnerStorage(HIDE_DISPATCHED_KEY, ownerId) !== 'false';
+}
+
+export function persistHideDispatched(hide: boolean, ownerId: string | null): void {
+  writeSidebarOwnerStorage(HIDE_DISPATCHED_KEY, ownerId, String(hide));
+  notifySidebarFilterChange();
 }
 
 export function persistCreators(value: FilterCreators, ownerId: string | null, mode: TaskListMode = 'tasks'): void {
@@ -572,10 +583,12 @@ export function sidebarHideCount(filter: {
   hideAutomations: boolean;
   hideIm?: boolean;
   hideTaskCreated?: boolean;
+  hideDispatched?: boolean;
 }): number {
   return (filter.hideAutomations ? 1 : 0)
     + (filter.hideIm ? 1 : 0)
     + (filter.hideTaskCreated ? 1 : 0)
+    + (filter.hideDispatched ? 1 : 0)
     + (filter.creators === 'none' ? 1 : 0);
 }
 
@@ -588,6 +601,7 @@ export function sidebarContentFilterCount(filter: {
   hideIm?: boolean;
   pluginSources?: import('@cindy/maker-shared/mcp-apps').PluginSessionFilter;
   hideTaskCreated?: boolean;
+  hideDispatched?: boolean;
 }): number {
   return sidebarNarrowFilterCount(filter) + sidebarHideCount(filter);
 }

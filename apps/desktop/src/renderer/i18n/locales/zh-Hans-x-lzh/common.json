@@ -20632,6 +20632,7 @@
       "filterCreatorsAny": "全",
       "hideHeading": "隐",
       "hideOptions": {
+        "dispatched": "同伴所派之差事",
         "automations": "自动之务",
         "taskCreated": "他差事所立之务",
         "teammates": "同伴之务",

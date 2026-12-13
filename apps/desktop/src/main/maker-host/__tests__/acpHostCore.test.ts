@@ -83,8 +83,8 @@ describe('plugin engine turn tracking', () => {
       spawnHarness: vi.fn() as never,
     });
     const deps = capturedDeps.at(-1);
-    expect(deps?.runtimeConfig?.systemPrompt).toContain('Before the first tool call, reply in 1–2 concise sentences');
-    expect(deps?.runtimeConfig?.systemPrompt).toContain('Between rounds of tool calls');
+    expect(deps?.runtimeConfig?.systemPrompt).toContain('longer interactive tasks');
+    expect(deps?.runtimeConfig?.systemPrompt).toContain('background jobs, scheduled runs and internal handoffs');
   });
   it('meters prompts written by the exact installed engine with only a normalized source', () => {
     const onTurnStarted = vi.fn();

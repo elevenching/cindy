@@ -20725,6 +20725,7 @@
       "filterCreatorsAny": "Semua",
       "hideHeading": "Sembunyikan",
       "hideOptions": {
+        "dispatched": "Tugas yang didelegasikan rekan",
         "automations": "Tugas otomasi",
         "taskCreated": "Tugas dari tugas lain",
         "teammates": "Tugas rekan",

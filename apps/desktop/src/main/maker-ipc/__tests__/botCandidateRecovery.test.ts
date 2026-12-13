@@ -671,7 +671,8 @@ describe('model group failure handling', () => {
         fallbackReason: call[6],
       };
     };
-    return { fail, fallback, delays, resume, finalize, log, observeSleepDecision, noteProgress: () => guard.noteProgress('s', lastDispatchedToken) };
+    return { fail, fallback, delays, resume, finalize, log, observeSleepDecision,
+      disableRecovery: () => { interruptedResumeEnabled = false; }, noteProgress: () => guard.noteProgress('s', lastDispatchedToken) };
   }
 
   it.each([
@@ -910,7 +911,7 @@ describe('model group failure handling', () => {
     ['enabled', false, 'exhausted'],
     ['disabled', true, 'unchanged'],
   ] as const)('handles model silence with group=%s bot=%s next route=%s', async (policy, bot, outcome) => {
-    const h = groupHarness(policy, false, bot);
+    const h = groupHarness(policy, true, bot);
     h.fallback.mockResolvedValueOnce({ session: null, outcome });
     const result = await h.fail({ reason: 'model_silence_failover_timeout' });
     if (policy === 'disabled') {
@@ -952,9 +953,28 @@ describe('model group failure handling', () => {
     });
   });
 
+  it('does not switch model or retry a silent turn when interrupted recovery is disabled', async () => {
+    const h = groupHarness('enabled', false, true, () => false);
+    expect(await h.fail({ reason: 'model_silence_failover_timeout' })).toBeNull();
+    expect(h.fallback).not.toHaveBeenCalled();
+    expect(h.resume).not.toHaveBeenCalled();
+  });
+
+  it('checks the recovery setting again while a silent model switch is in flight', async () => {
+    const h = groupHarness('enabled', true, false, () => true);
+    h.fallback.mockImplementationOnce(async (...args) => {
+      h.disableRecovery();
+      expect((args[4] as () => boolean)()).toBe(false);
+      return { session: null, outcome: 'superseded' };
+    });
+    await h.fail({ reason: 'model_silence_failover_timeout' });
+    expect(h.resume).not.toHaveBeenCalled();
+    expect(h.finalize).toHaveBeenCalledWith('s', 1, { surfaceBanner: true });
+  });
+
   it('records cause=timeout for model_silence_failover_timeout switches', async () => {
     expect(modelGroupSwitchCause({ reason: 'model_silence_failover_timeout' }, 'model')).toBe('timeout');
-    const h = groupHarness('enabled', false, false);
+    const h = groupHarness('enabled', true, false);
     h.fallback.mockResolvedValueOnce({
       session: null,
       outcome: 'switched',

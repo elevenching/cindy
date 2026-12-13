@@ -437,9 +437,11 @@ it('matches modern V2 remote send_to_session tasks via followingSessionIds and a
       botId: 'bot-remote',
     },
   });
+  expect(isBotDispatchedTask(activeProjectTask, result.current)).toBe(false);
+  expect(isBotDispatchedTask(archivedProjectTask, result.current)).toBe(true);
   expect(matchesTaskCreators(activeProjectTask, [remoteKey], result.current)).toBe(true);
   expect(matchesTaskCreators(archivedProjectTask, [remoteKey], result.current)).toBe(true);
-  expect(matchesTaskCreators(activeProjectTask, 'none', result.current)).toBe(false);
+  expect(matchesTaskCreators(activeProjectTask, 'none', result.current)).toBe(true);
 });
 
 it('hides group assistant tasks and group-spawned children under creators=none without marking them as explicit partner tasks', async () => {

@@ -20743,6 +20743,7 @@
       "filterCreatorsAny": "All",
       "hideHeading": "Hide",
       "hideOptions": {
+        "dispatched": "Sessions delegated by buddies",
         "automations": "Automation sessions",
         "taskCreated": "Sessions from other sessions",
         "teammates": "Buddy sessions",

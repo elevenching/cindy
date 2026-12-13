@@ -50,6 +50,7 @@ interface InspectedBrandAsset {
 export function resetLocalThemesMigrationForTest(): void {
   themesMigrationDone = false;
   visibleBoundsCache.clear();
+  pluginChoices = undefined;
 }
 
 function migrateLegacyThemesDirOnce(): void {
@@ -151,6 +152,14 @@ function normalizeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+let pluginChoices: { themes: LocalThemeDocument[]; current: () => boolean } | undefined;
+
+export function replacePluginThemeChoices(themes: LocalThemeDocument[], current: () => boolean): boolean {
+  const changed = Boolean(pluginChoices?.themes.length || themes.length);
+  pluginChoices = { themes, current };
+  return changed;
+}
+
 function processEntries(
   entries: Array<FileEntry | PackagedThemeEntry>,
 ): LocalThemesResult {
@@ -208,6 +217,17 @@ function processEntries(
     if (lastGood) themes.push(lastGood);
   }
 
+  if (pluginChoices?.current() && pluginChoices.themes.length) {
+    const identity = (theme: LocalThemeDocument) => JSON.stringify([theme.family, theme.type, theme.name]);
+    const names = new Set(themes.map(identity));
+    for (const theme of pluginChoices.themes) {
+      const id = `${theme.id}${LOCAL_THEME_SUFFIX}`;
+      if (seenIds.has(id) || names.has(identity(theme))) continue;
+      themes.push({ ...theme, id });
+      names.add(identity(theme));
+      seenIds.add(id);
+    }
+  }
   return { success: true, themes, diagnostics };
 }
 
@@ -249,7 +269,7 @@ export function loadLocalThemesSync(options?: { passive?: boolean }): LocalTheme
   try {
     const dir = options?.passive ? path.join(os.homedir(), '.cindy', 'themes') : getLocalThemesDir();
     if (!options?.passive) fs.mkdirSync(dir, { recursive: true });
-    if (options?.passive && !fs.existsSync(dir)) return { success: true, themes: [], diagnostics: [] };
+    if (options?.passive && !fs.existsSync(dir)) return processEntries([]);
     const names = fs.readdirSync(dir);
     const files = pickJsonFiles(names);
     const entries = files.map((file): FileEntry | { file: string; error: string } => {

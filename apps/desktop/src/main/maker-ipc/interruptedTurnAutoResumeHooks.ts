@@ -158,7 +158,7 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
     return item && scheduledQuotaInputs?.has(item.createOpts) && isAccountUsageLimitError(signals)
       ? false
       : signals.reason === MODEL_SILENCE_FAILOVER_TIMEOUT_REASON
-      ? !!item && !hasRetriedSilentSource(item) &&
+      ? !!item && modelGroupInputs?.isInterruptedTurnAutoResumeEnabled() === true && !hasRetriedSilentSource(item) &&
           (canSwitchSilentSource(item) || isModelSilenceSameSourceEnabled?.() === true)
       : autoResumeReasonForSignals(signals) === ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON
       ? isInterruptedTurnError(signals)
@@ -307,20 +307,22 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
             let fallbackRebuildSession: RuntimeSession | null = null;
             let forcedRebuildSession: RuntimeSession | null = null;
             let fallbackSwitched = false;
-            const isCurrent = () => attempt.isCurrent() && !inputCoordinator.isExecutionPaused(sessionId)
-              && (!(startupAdmission || modelSilence) || inputCoordinator.isAutoResumeAttemptCurrent(sessionId, decision.attemptToken) === true);
             const ownsAttempt = () => attempt.isCurrent()
               && (!(startupAdmission || modelSilence) || inputCoordinator.isAutoResumeAttemptCurrent(sessionId, decision.attemptToken) === true);
-            const mayContinue = settlePausedResumeIntoHistory ? () => {
-              if (!ownsAttempt()) return false;
-              if (!inputCoordinator.isExecutionPaused(sessionId)) return true;
+            const recoveryEnabled = () => !modelSilence || modelGroupInputs?.isInterruptedTurnAutoResumeEnabled() === true;
+            const isCurrent = () => !inputCoordinator.isExecutionPaused(sessionId) && ownsAttempt() && recoveryEnabled();
+            const mayContinue = () => {
+              const paused = inputCoordinator.isExecutionPaused(sessionId);
+              if ((paused && !settlePausedResumeIntoHistory) || !ownsAttempt()) return false;
+              if (!paused && recoveryEnabled()) return true;
               interruptedTurnAutoResumeGuard.noteResumeSendFailed(sessionId, decision.attemptToken);
-              autoResumeBookkeeping.finalizeSuppressedError(sessionId, decision.attemptToken, { surfaceBanner: false });
+              autoResumeBookkeeping.finalizeSuppressedError(sessionId, decision.attemptToken, { surfaceBanner: !paused });
               return false;
-            } : isCurrent;
+            };
             const holdForSleep = () => sleepGate?.isHeld() === true && isLocalSleepExecution?.(item) !== false;
             const waitUntilAwake = async () => {
-              while (sleepGate && holdForSleep() && mayContinue()) {
+              while (sleepGate && holdForSleep()) {
+                if (!mayContinue()) return false;
                 await new Promise<void>(resolve => {
                   const off = sleepGate.subscribeAwake(() => { off(); resolve(); });
                 });
@@ -340,9 +342,7 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
                   decision.episodeAttempt,
                   decision.attemptToken,
                   requireRouteChange,
-                  settlePausedResumeIntoHistory
-                    ? () => ownsAttempt() && !inputCoordinator.isExecutionPaused(sessionId)
-                    : isCurrent,
+                  isCurrent,
                   modelGroupPolicy !== undefined ? {
                     retrySameSource: !groupSwitch,
                     accountUnavailable: groupScope === 'connection',

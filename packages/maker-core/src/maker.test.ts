@@ -4772,7 +4772,7 @@ describe('Maker invalid-resume persistence bridge', () => {
     expect(startSession.mock.lastCall?.[0].userPrompt).toBe(expected);
   });
 
-  it.each(['claude-code', 'codex', 'pi', 'acp'] as const)('delivers current companion instructions to %s at its native startup boundary', async (agentKind) => {
+  it.each(['claude-code', 'codex', 'pi', 'acp'] as const)('delivers current project companion instructions to %s at its native startup boundary', async (agentKind) => {
     let personal = 'First instruction';
     const startSession = vi.fn<(opts: CreateSessionOptions) => Promise<AgentSessionHandle>>(async () => ({ ...createHandle({ id: 'sdk-1' }), agentKind }));
     const maker = new Maker({
@@ -4791,16 +4791,16 @@ describe('Maker invalid-resume persistence bridge', () => {
     const session = await maker.createSession({
       id: 'session-1', agentKind, workingDir: '/repo', model: 'default',
       ...(agentKind === 'acp' ? { providerId: 'acp-plugin:test:fixture' } : {}),
-      botRuntimeProfile: { botId: 'fixture', profileVersion: 1, skillPolicy: policy, mcpPolicy: policy, toolsetPolicy: policy },
+      botRuntimeProfile: { botId: 'fixture', projectContext: true, profileVersion: 1, skillPolicy: policy, mcpPolicy: policy, toolsetPolicy: policy },
     });
     const delivered = startSession.mock.lastCall![0];
     expect(delivered.userPrompt?.match(/First instruction/g)).toHaveLength(1);
-    expect(delivered.userPrompt).not.toContain('Internal project context');
+    if (agentKind !== 'acp') expect(delivered.userPrompt).toContain('Internal project context');
     personal = 'Replacement instruction';
     expect(session.hostStartupPreferences?.userPrompt).toBe('First instruction');
     expect(delivered.readUserPromptForNativeStart?.()).toContain('Replacement instruction');
     personal = '';
-    expect(delivered.readUserPromptForNativeStart?.()).toBeUndefined();
+    expect(delivered.readUserPromptForNativeStart?.()).toBe(agentKind === 'acp' ? undefined : 'Internal project context');
     await maker.shutdown();
   });
 
