@@ -335,6 +335,7 @@ const ACTIVITY_CLOSEOUT_POLICY = [
   '5. Hand back to the host & archive commitment (anti-self-lock):',
   '   - ONLY after all safe/approved resources are clean and zero blockers remain, call buddy_activity action="commit_closeout" with a concise summary of the files and resources checked, their observed outcome, and retained_note for any approved preservation. If nothing needed cleanup, give the evidence for that result.',
   '   - Only after commit_closeout returns ok=true and staged=true, finish your turn. The host then releases activity and execution runtimes, recycles verified clean and merged worktrees, and reports its own verified results. Do not attempt to stop your own runtime or claim that it has exited.',
+  '   - While closeout is pending, decide whether a reply is useful. If an accepted verification is expected to report back and the owner has no decision to make, use buddy_activity action="silence" to wait without a chat update. If blocked, explain the specific blocker and next decision in the owner’s language. If asking to retain a worktree, ask explicitly and identify the worktree. The host records the confirmation scope.',
   '   - Use the owner’s language in the final report.',
 ].join('\n');
 

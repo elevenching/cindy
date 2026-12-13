@@ -862,12 +862,13 @@ it('never starts a partial wave after exhausting the automatic budget', async ()
 });
 
 describe('closeout candidate isolation and concurrent status queries', () => {
-  it('waits for the owner closeout to settle before starting its returning checkpoint', async () => {
+  it('resumes the returning checkpoint after a silent closeout turn settles', async () => {
     const h = harness(new Map());
     h.port.restoreActivities = async () => [{ id: 'activity-a', goal: 'Project work' }];
     h.port.resolveTarget = async () => ({ goal: 'Project work' });
     const closeout = h.stage('owner-finish');
     const settled = deferred<void>();
+    h.port.publish = vi.fn(async () => ({ published: false, delegated: false, delivered: false }));
     const mayRelease = deferred<void>();
     h.port.afterPublishSettle = async () => {
       settled.resolve();
@@ -881,8 +882,9 @@ describe('closeout candidate isolation and concurrent status queries', () => {
     const start = vi.fn(async () => ({ archived: true }));
     const prepare = vi.fn(async () => ({ mode: 'agent' as const, start }));
     const resumed = h.duplex.dispatchCloseout(h.port.sessionId, 'activity-a', prepare, true);
-    closeout.finish('Waiting for the original execution');
+    closeout.finish('');
     await settled.promise;
+    expect(h.port.publish).toHaveBeenCalledWith('activity-a', expect.any(Array), '');
     expect(prepare).not.toHaveBeenCalled();
     mayRelease.resolve();
     await expect(resumed).resolves.toBe('pending');

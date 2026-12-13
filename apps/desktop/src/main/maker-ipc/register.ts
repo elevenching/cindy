@@ -18274,7 +18274,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   const formatCloseoutResult = (receipt: AgentBotActivityCloseout, lane: string | null, title: string) => {
     const sessionLink = (id: string, label: string) => '[' + label.replace(/[\[\]\r\n]/g, ' ').slice(0, 200) + ']('
       + buildDeepLink('session/' + encodeURIComponent(id) + '?device=' + encodeURIComponent(getSelfDeviceId() ?? 'local')) + ')';
-    const sections = [t(receipt.phase === 'ready' ? 'bots.activity.closeoutReceipt' : 'bots.activity.closeoutPending')];
+    const sections = [t('bots.activity.closeoutReceipt')];
     if (lane) sections.push(sessionLink(lane, t('bots.activity.closeoutHistory')));
     if (receipt.summary) sections.push(receipt.summary);
     if (receipt.retainedNote) sections.push(receipt.retainedNote);
@@ -18462,6 +18462,22 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         await persist(next);
         return next;
       };
+      const explainPendingCloseout = async (current: AgentBotActivityCloseout) => {
+        if (!lane || closeoutSessionBusy(lane)) return '';
+        const message = [
+          'The owner requested activity closeout. The host checked the final state and the activity is still open.',
+          'Use this actual result to explain any concrete blocker or decision in a brief reply in the owner’s language. Leave the reply empty if there is nothing actionable to add.',
+          JSON.stringify({ failure: current.failure, items: current.items, summary: current.summary }),
+        ].join('\n');
+        return runNativeActivityTurn({ owner, parent: sessionId, lane,
+          clientId: 'agent-bot-activity-closeout:' + randomUUID(), message,
+          provenance: { kind: 'agent-request' }, readOnly: true, signal, assertCurrent: () => assertCurrent(false),
+        }).catch(error => {
+          signal.throwIfAborted();
+          log.warn('Agent Bot could not explain the pending closeout', { error: error instanceof Error ? error.name : 'unknown' });
+          return '';
+        });
+      };
       const readyToPublish = async (resources: ReturnType<typeof buildCloseoutResources>, current: AgentBotActivityCloseout) => {
         const observed: AgentBotActivityCloseout = { ...current, cleanupFingerprint: await cleanupFingerprint(),
           phase: 'pending', failure: undefined };
@@ -18479,9 +18495,20 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           if (items.some(entry => entry.resource === 'temporary' && entry.state === 'pending')) await persist(finished);
           else finished = await releaseRuntimes(resources, finished);
         }
+        const text = finished.phase === 'ready' ? formatCloseoutResult(finished, lane, item.title)
+          : await explainPendingCloseout(finished);
+        if (finished.phase === 'pending' && activityLane && maker.getSession(activityLane)
+          && finished.items.some(entry => entry.sessionId === activityLane && entry.resource === 'runtime' && entry.state !== 'pending')) {
+          const reason = await resources.releaseRuntime(activityLane, signal);
+          if (reason && reason !== 'absent') {
+            finished = { ...finished, failure: 'runtime', items: finished.items.map(entry =>
+              entry.sessionId === activityLane && entry.resource === 'runtime' ? { ...entry, state: 'pending', reason } : entry) };
+            await persist(finished);
+          }
+        }
         transferRelease = true;
         return {
-          text: formatCloseoutResult(finished, lane, item.title),
+          text,
           finalize: async (reply: string) => {
             if (finished.phase !== 'ready') return false;
             const recordBusy = async (id: string) => {
@@ -18544,7 +18571,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         owner, sessionId, rootId, botId, clearedAt, lane, ownInput: nativeInput, title: item.title, allowRetain, load, assertCurrent,
       });
       const runtime = createAgentBotCloseoutRuntime({ receipt, allowRetain, ...resources, persist });
-      let verificationQueued = false;
+      let silencePendingReply = false;
       const caller = {
         inputId: nativeInput,
         invoke: (async (_context, command) => {
@@ -18566,6 +18593,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           };
           assertCaller();
           if (isCloseoutCommand(command)) return runtime.invoke(command, assertCaller);
+          if (command.action === 'silence') {
+            silencePendingReply = true;
+            return { ok: true };
+          }
           if (checkpoint && (command.action === 'read' || command.action === 'publish')) {
             if ((command.activity_id && command.activity_id !== checkpoint.activityId)
               || (command.action === 'publish' && command.expected_revision !== checkpoint.coordination.runSequence)) {
@@ -18621,8 +18652,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             closeoutAuthorization: { closeoutId: receipt.id, laneSessionId: laneId,
               permissionMode: start.session.permissionMode, sourceClientId: sourceId },
           });
-          verificationQueued ||= accepted;
-          return accepted ? { ok: true, message: 'The verification is queued. Execution and delivery are not yet confirmed.' }
+          return accepted ? { ok: true, message: 'The original execution accepted the verification request. Its start and result are unconfirmed. Closeout can resume from its report.' }
             : { ok: false, errorCode: 'DELIVERY_UNCONFIRMED', message: 'The continuation was not confirmed.' };
         }) satisfies BuddyActivityCallback,
       };
@@ -18646,22 +18676,23 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           await persist({ ...pending, phase: 'pending' });
           const retained = pending.items.filter(entry => !entry.resource && entry.state === 'pending'
             && (entry.reason === 'files' || entry.reason === 'unmerged'));
-          let report = verificationQueued ? [t('bots.activity.phase.queued'), t('bots.activity.closeoutPending')].join(' · ')
-            : text.trim() || t('bots.activity.closeoutPending');
+          let report = silencePendingReply && !retained.length ? '' : text.trim();
           if (sourceId && retained.length && !checkpoint) {
             const pendingControl = { action: 'closeout' as const, retain: true, revision: controlVersion(load.projects),
               expiresAt: Date.now() + 30 * 60_000, publicationId: agentBotPublicationId(rootId, sourceId,
                 args.afterDelivery ? 'after-delivery' : 'final') };
             if (await updateAgentBotInput(owner, sessionId, sourceId, meta => patchAgentBotTarget(meta, rootId, { pendingControl }))) {
-              report += '\n\n' + t('bots.activity.decision.retain') + '\n' + retained.map(entry => '- ' + entry.title).join('\n');
+              if (!report) report = t('bots.activity.decision.retain') + '\n' + retained.map(entry => '- ' + entry.title).join('\n');
             }
           }
           transferRelease = true;
           return { text: report, finalize: async () => false, release };
         }
         if (!await runtime.canFinalize()) {
-          await persist({ ...runtime.receipt(), phase: 'pending', failure: 'changed' });
-          return { text: t('bots.activity.closeoutPending'), finalize: async () => false, release };
+          const pending = { ...runtime.receipt(), phase: 'pending' as const, failure: 'changed' as const };
+          await persist(pending);
+          const text = await explainPendingCloseout(pending);
+          return { text, finalize: async () => false, release };
         }
         return await readyToPublish(resources, runtime.receipt());
       } catch (error) {
@@ -18684,6 +18715,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const root = await readAgentBotActivityRoot(owner.db, sessionId, rootId);
       if (!root) return { archived: false };
       const replyTo = sourceId ?? root.clientId;
+      if (!result.text.trim()) return { archived: false };
       await owner.publish(sessionId, replyId, result.text, async () => {
         signal.throwIfAborted();
         const latest = await readLocalBuddy(owner, sessionId);
@@ -19599,6 +19631,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           .filter(Boolean).join('\n\n');
       }
       const primary = inputs.find(item => item.clientId === inputIds[0]) ?? inputs[0]!;
+      if (intent === 'closeout' && !text.trim()) return { published: false, delegated: false, delivered: false };
       if (closing && !text.trim()) throw new Error('The Agent Bot activity returned no closeout report.');
       const policy = closing ? { shouldPublish: true, keepDelegated: false, messageKind: 'closeout' as const }
         : intent === 'cancel' || statusOnly ? { shouldPublish: true, keepDelegated: false, messageKind: 'attention' as const }
@@ -20300,15 +20333,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           }
           batch.markToolStarted();
           try {
-            if (batch.closeoutIntent === 'closeout') {
-              await owner.publish(sessionId, agentBotPublicationId(batch.rootId, source.clientId, 'checking'),
-                t('bots.activity.phase.reviewing'), async () => {
-                  await requireBatch();
-                  return Boolean(batch.grant && await duplexPorts.current?.(source, batch.grant));
-                }, source.clientId, { rootId: batch.rootId, inputIds: [source.clientId],
-                  origin: 'activity_post', messageKind: 'progress' }).catch(duplexPorts.warn);
-              await requireBatch();
-            }
             const result = await runActivityCloseout({
               owner, start, sessionId, rootId: batch.rootId, signal, sourceId: source.clientId,
               ownerText: source.text, part: source.part, intent: batch.closeoutIntent, grant: batch.grant,
