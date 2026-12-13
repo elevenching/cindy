@@ -15870,7 +15870,6 @@
       "supplement": "Add to activity",
       "supplementTo": "Add to: {{title}}",
       "supplementHere": "Add to this activity",
-      "supplementAtBottom": "Go to input",
       "supplementInMain": "Add in main chat",
       "inputFailed": "This reply did not finish.",
       "cancelSupplement": "Cancel activity selection",

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { ExecutionWorkbench, executionProjectLabel } from './ExecutionPicker';
 import { useSessionLinkTarget } from '@/components/chat/SessionLinkChip';
 import { buildSessionDeepLink, buildSessionMessageDeepLink } from '@/lib/deepLink';
@@ -52,11 +52,7 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
     state.botId, state.rootSessionId, state.rootClientId, visible, true,
   );
   const [inspection, setInspection] = useState<'status' | 'results'>();
-  const supplementSequence = useRef(0);
-  const [supplementRequest, setSupplementRequest] = useState<{ sessionId: string; rootId: string; focusKey: string }>();
   const activity = rows?.[0];
-  const selectedSupplement = activity?.canSupplement && supplementRequest?.rootId === activity.rootId
-    && supplementRequest.sessionId === activity.sessionId ? supplementRequest : undefined;
   const mainConversation = useSessionLinkTarget(buildSessionDeepLink(state.rootSessionId, { deviceId: 'local' }));
   const result = activity?.transcript?.latestResult;
   const originalMessage = useSessionLinkTarget(activity?.sourceClientId
@@ -109,7 +105,6 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
   }, [ctx, state.title, title, visible]);
   useEffect(() => {
     if (!activity || activity.canSupplement) return;
-    setSupplementRequest(undefined);
     clearAgentBotActivityTargetForRoot(state.rootSessionId, activity.rootId);
     if (activity.sessionId) setPendingBotReplyQuote(sessionComposerDraftKey(activity.sessionId, null), null);
     const rootDraftKey = sessionComposerDraftKey(state.rootSessionId, null);
@@ -119,7 +114,6 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
   }, [activity, state.rootSessionId]);
   useEffect(() => {
     setInspection(undefined);
-    setSupplementRequest(undefined);
   }, [state.rootClientId, state.rootSessionId, visible]);
   if (!visible) return null;
   if (!activity) return <div className="px-4 py-3 text-13 text-[var(--text-secondary)]" role="status">
@@ -134,10 +128,6 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
     void opening.catch(() => toast.error(t('bots.dmThread.openFailed')));
   };
   const supplement = () => {
-    if (activity.sessionId) {
-      setSupplementRequest({ sessionId: activity.sessionId, rootId: activity.rootId, focusKey: 'activity-supplement:' + ++supplementSequence.current });
-      return;
-    }
     if (inIndependentSidebar) {
       void openInMain({ type: 'supplement', activityRootId: activity.rootId }).catch(() => toast.error(t('bots.dmThread.openFailed')));
       return;
@@ -230,8 +220,7 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
               hasMore: Boolean(activity.transcript?.next),
               loadingMore,
               loadMore,
-              supplement: { rootSessionId: state.rootSessionId, rootId: activity.rootId, canSupplement: activity.canSupplement,
-                selection: selectedSupplement && { title: heading, focusKey: selectedSupplement.focusKey } },
+              supplement: { rootSessionId: state.rootSessionId, rootId: activity.rootId, canSupplement: activity.canSupplement },
             }}
             sidebarTargetSessionId={state.rootSessionId} searchJumpProp={null} />
         </SessionRouteOriginGate>

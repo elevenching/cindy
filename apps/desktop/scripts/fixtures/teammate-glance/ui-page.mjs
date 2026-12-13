@@ -77,7 +77,7 @@ export default {
       const title = header.getByRole('button', { name: `${'这是一条很长的历史活动标题，用来验证窄窗口里的收尾和归档按钮不会被标题挤出'} · ${await ui.t('bots.activity.title')}` });
       const closeout = header.getByRole('button', { name: await ui.t('bots.activity.closeoutRetry') });
       const archive = header.getByRole('button', { name: await ui.t('bots.activity.archive') });
-      const supplement = header.getByRole('button', { name: await ui.t('bots.duplex.supplementAtBottom') });
+      const supplement = header.getByRole('button', { name: await ui.t('bots.duplex.supplementInMain') });
       const status = header.getByRole('button', { name: await ui.t('bots.activity.inspectStatus') });
       const results = header.getByRole('button', { name: await ui.t('bots.activity.inspectResults') });
       const reason = header.getByText(await ui.t('bots.activity.closeoutFailure.inspection'));
@@ -100,14 +100,18 @@ export default {
       await results.click();
       assert.equal(await results.getAttribute('aria-expanded'), 'true');
       await supplement.click();
-      const input = page.getByRole('textbox', { name: '活动补充输入' });
+      const input = page.getByRole('textbox', { name: '主对话输入' });
       assert.equal(await input.evaluate(node => document.activeElement === node), true);
       const activityTitle = await title.textContent();
       const reference = page.getByText(await ui.t('bots.duplex.supplementTo', { title: activityTitle }), { exact: true });
+      const mainComposer = page.getByTestId('main-conversation-composer');
       const [inputBox, referenceBox] = await Promise.all([input.boundingBox(), reference.boundingBox()]);
       assert.ok(referenceBox && inputBox && referenceBox.y < inputBox.y);
+      assert.equal(await mainComposer.getByText(await ui.t('bots.duplex.supplementTo', { title: activityTitle }), { exact: true }).count(), 1);
+      assert.equal(await page.getByRole('textbox', { name: '活动补充输入' }).locator('..')
+        .getByText(await ui.t('bots.duplex.supplementTo', { title: activityTitle }), { exact: true }).count(), 0);
       await ui.capture('activity-closeout-header', { locator: header });
-      await ui.capture('activity-supplement-reference', { locator: header.locator('..') });
+      await ui.capture('activity-supplement-reference', { locator: mainComposer });
       await closeout.click();
       const restore = header.getByRole('button', { name: await ui.t('bots.activity.restore') });
       await restore.waitFor({ state: 'visible' });

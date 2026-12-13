@@ -64,9 +64,9 @@ function ActivityHeaderFixture() {
   const [inspection, setInspection] = useState<'results' | 'status'>();
   const [viewAll, setViewAll] = useState(false);
   const [back, setBack] = useState(false);
-  const [supplementSelected, setSupplementSelected] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const title = '这是一条很长的历史活动标题，用来验证窄窗口里的收尾和归档按钮不会被标题挤出';
+  const [mainReference, setMainReference] = useState('');
   const activity: AgentBotActivityItem = {
     title, rootId: 'original', sessionId: 'lane', updatedAt: 10, archivedAt,
     state: 'completed', canSupplement: true, projects: [
@@ -77,27 +77,34 @@ function ActivityHeaderFixture() {
     transcript: { messages: [], next: null, companionName: 'Cindy', latestResult: { clientId: 'delivered', summary: '已核对发布记录' } },
     closeout: { id: 'fixture', updatedAt: 10, inputRevision: '1:1', phase: 'pending', failure: 'inspection', items: [] },
   };
-  return <div className="w-[320px] max-w-full min-w-0 border border-[var(--border-default)]" data-ui-page-subject>
-    <AgentBotActivityHeader activity={activity} heading={title}
-      titleControl={<AgentBotActivitySwitcher botId="cindy-default" botName="Cindy" sessionId="chat-1"
-        currentRootId="original" heading={title} onSelect={item => setArchivedAt(item.archivedAt)}
-        onViewAll={() => setViewAll(true)} />}
-      onBack={() => setBack(true)}
-      onAction={action => {
-        setArchivedAt(action === 'restore' ? undefined : 20);
-        setSupplementSelected(false);
-      }}
-      onSupplement={() => {
-        setSupplementSelected(true);
-        input.current?.focus();
-      }} inspection={inspection} onInspect={setInspection}
-      onOpenSource={() => undefined} />
-    <output hidden data-ui-page-control data-testid="view-all">{viewAll ? 'all' : ''}</output>
-    <output hidden data-ui-page-control data-testid="activity-back">{back ? 'back' : ''}</output>
-    {!archivedAt && <div className="m-2 rounded-xl border border-[var(--chat-input-border)] focus-within:border-[var(--chat-input-border-focus)]">
-      {supplementSelected && <AgentBotActivityReference title={title} />}
-      <input ref={input} aria-label="活动补充输入" className="m-2" />
-    </div>}
+  return <div className="flex w-full max-w-[920px] flex-wrap items-start gap-3" data-ui-page-subject>
+    <div className="min-w-[280px] flex-1" data-testid="main-conversation-composer">
+      <div className="rounded-xl border border-[var(--chat-input-border)] focus-within:border-[var(--chat-input-border-focus)]">
+        {!archivedAt && mainReference && <AgentBotActivityReference title={mainReference} />}
+        <input ref={input} aria-label="主对话输入" className="m-2" />
+      </div>
+    </div>
+    <div className="w-[320px] max-w-full min-w-0 border border-[var(--border-default)]">
+      <AgentBotActivityHeader activity={activity} heading={title}
+        titleControl={<AgentBotActivitySwitcher botId="cindy-default" botName="Cindy" sessionId="chat-1"
+          currentRootId="original" heading={title} onSelect={item => setArchivedAt(item.archivedAt)}
+          onViewAll={() => setViewAll(true)} />}
+        onBack={() => setBack(true)}
+        onAction={action => {
+          setArchivedAt(action === 'restore' ? undefined : 20);
+          setMainReference('');
+        }}
+        onSupplement={() => {
+          setMainReference(title);
+          input.current?.focus();
+        }} inspection={inspection} onInspect={setInspection}
+        onOpenSource={() => undefined} />
+      <output hidden data-ui-page-control data-testid="view-all">{viewAll ? 'all' : ''}</output>
+      <output hidden data-ui-page-control data-testid="activity-back">{back ? 'back' : ''}</output>
+      {!archivedAt && <div className="m-2 rounded-xl border border-[var(--chat-input-border)] focus-within:border-[var(--chat-input-border-focus)]">
+        <input aria-label="活动补充输入" className="m-2" />
+      </div>}
+    </div>
   </div>;
 }
 

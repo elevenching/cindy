@@ -55,7 +55,7 @@ export function AgentBotActivityHeader({ activity, heading, pending, onAction, t
         {!archived && activity.canSupplement && <button type="button" disabled={disabled}
           onClick={onSupplement}
           className="min-h-8 min-w-0 max-w-28 break-words rounded-lg px-1.5 text-12 leading-tight text-[var(--text-secondary)] enabled:hover:bg-[var(--surface-hover)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)] disabled:text-[var(--text-disabled)]">
-          {t(activity.sessionId ? 'bots.duplex.supplementAtBottom' : 'bots.duplex.supplementInMain')}
+          {t('bots.duplex.supplementInMain')}
         </button>}
       </div>
     </div>
