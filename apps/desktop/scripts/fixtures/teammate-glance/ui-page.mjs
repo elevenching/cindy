@@ -34,9 +34,10 @@ export default {
     'header-remote': { about: 'Shared remote private-chat header retains its two permitted actions' },
     'header-no-session': { about: 'Private chat without a main session keeps settings and group entry' },
     'header-busy': { about: 'Actual pending group invitation disables only its own private-chat entry' },
+    'header-agent-bot': { about: 'Agent Bot 近况 opens the fixed activity tab directly' },
     'execution-header': { about: 'Execution title opens the execution switcher in wide and narrow detail headers' },
-    'activity-closeout-header': { about: 'Activity title opens the activity switcher and management while actions stay in a narrow detail panel' },
-    'activity-panel': { about: 'Agent Bot 近况 activity list, expansion and archive history entries' },
+    'activity-closeout-header': { about: 'Activity title opens the switcher and back returns to the activity list while actions stay in a narrow detail panel' },
+    'activity-list': { about: 'Agent Bot activity tab full list, count and archive history' },
   },
   async ready(page) {
     if (page.url().includes('/bots/cindy-default')) await page.getByTestId('bot-session-content-header').waitFor();
@@ -53,9 +54,11 @@ export default {
       await ui.capture('execution-wide', { locator: wide });
       await ui.capture('execution-narrow', { locator: narrow });
       await trigger.hover();
-      const next = page.getByRole('dialog').getByText(new RegExp(`^${secondTitle.slice(0, 12)}`));
+      const dialog = page.getByRole('dialog');
+      const next = dialog.getByText(new RegExp(`^${secondTitle.slice(0, 12)}`));
       await next.hover();
       assert.equal(await selected.textContent(), 'task-1');
+      assert.equal(await dialog.getByText(firstTitle, { exact: true }).count(), 1, 'task choices dedupe by session');
       await next.click();
       assert.equal(await selected.textContent(), 'task-2');
       for (const header of [wide, narrow]) {
@@ -67,10 +70,6 @@ export default {
       await narrow.getByTitle(/^检查桌面端活动与任务切换/).click();
       await page.getByRole('dialog').getByRole('button', { name: await ui.t('bots.activity.viewAll') }).click();
       assert.equal(await page.getByTestId('opened-all').textContent(), 'all');
-      await narrow.getByTitle('Agent Bot 三层结构与标签精简').click();
-      assert.equal(await selected.textContent(), 'parent');
-      await wide.getByTitle('工作', { exact: true }).click();
-      assert.equal(await selected.textContent(), 'main');
       return;
     }
     if (ui.case === 'activity-closeout-header') {
@@ -93,19 +92,9 @@ export default {
       await picker.getByText('核对发布日志').hover();
       await ui.capture('activity-switcher', { locator: picker });
       await picker.getByRole('button', { name: await ui.t('bots.activity.viewAll') }).click();
-      const management = page.getByTestId('agent-bot-activity-management-list');
-      await management.waitFor();
-      const managementBox = await page.getByRole('dialog').boundingBox();
-      assert.ok(managementBox.width >= 500, 'activity management uses the wider popover');
-      await ui.capture('activity-management', { locator: page.getByRole('dialog') });
-      const historicalRow = management.locator('[data-agent-activity-state]').filter({ hasText: '更新测试说明' });
-      await historicalRow.getByRole('button', { name: await ui.t('bots.activity.archive'), exact: true }).click();
-      const history = page.getByRole('button', { name: await ui.t('bots.activity.archiveHistory'), exact: true });
-      await history.click();
-      const archived = page.getByTestId('agent-bot-activity-archive-list');
-      await archived.getByText('更新测试说明').waitFor();
-      await ui.capture('activity-management-archive', { locator: page.getByRole('dialog') });
-      await page.keyboard.press('Escape');
+      assert.equal(await page.getByTestId('view-all').textContent(), 'all');
+      await header.getByRole('button', { name: await ui.t('rightSidebar.backgroundTasks.back') }).click();
+      assert.equal(await page.getByTestId('activity-back').textContent(), 'back');
       await status.click();
       assert.equal(await status.getAttribute('aria-expanded'), 'true');
       await results.click();
@@ -122,24 +111,21 @@ export default {
       await archive.waitFor({ state: 'visible' });
       return;
     }
-    if (ui.case === 'activity-panel') {
-      const section = page.getByTestId('bot-glance-section-activity');
-      const rows = section.locator('[data-agent-activity-state]');
-      await section.getByText('确认客户反馈的分类').waitFor();
-      assert.equal(await rows.count(), 5);
-      await ui.capture('activity-panel', { locator: section });
-      const opened = page.getByTestId('opened-activity');
-      await section.getByRole('button', { name: await ui.t('bots.workspace.showMoreCount', { count: 15 }) }).click();
+    if (ui.case === 'activity-list') {
+      const list = page.getByTestId('agent-activity-list-page');
+      const rows = list.locator('[data-testid="agent-activity-list-row"]');
+      await list.getByText('确认客户反馈的分类').waitFor();
       assert.equal(await rows.count(), 20);
-      await section.getByText('核对发布日志').click();
-      assert.equal(await opened.textContent(), 'running');
-      const archive = page.getByTestId('bot-glance-section-activity-archive');
-      await archive.getByText(await ui.t('bots.activity.archiveHistory'), { exact: true }).click();
-      const archivedRow = archive.locator('[data-agent-activity-archived="true"]').first();
+      assert.equal(await page.getByTestId('agent-activity-count').textContent(), '20');
+      await ui.capture('activity-list', { locator: list });
+      await list.getByText('核对发布日志').click();
+      assert.equal(await page.getByTestId('opened-activity').textContent(), 'running');
+      await list.getByText(await ui.t('bots.activity.archiveHistory'), { exact: true }).click();
+      const archivedRow = list.locator('[data-agent-activity-archived="true"]').first();
       await archivedRow.waitFor();
-      await ui.capture('activity-panel-archive', { locator: archive });
+      await ui.capture('activity-list-archive', { locator: list });
       await archivedRow.click();
-      assert.equal(await opened.textContent(), 'archived-example');
+      assert.equal(await page.getByTestId('opened-activity').textContent(), 'archived-example');
       return;
     }
     if (ui.case.startsWith('header-')) {
@@ -187,9 +173,10 @@ export default {
         await page.keyboard.press('Escape');
       }
       if (ui.case !== 'header-no-session') {
+        const expected = ui.case === 'header-agent-bot' ? 'dm-thread' : 'bot-glance';
         assert.equal(await page.getByTestId('glance-state').textContent(), 'none');
         await glance.click();
-        await page.waitForFunction(() => document.querySelector('[data-testid="glance-state"]')?.textContent === 'bot-glance');
+        await page.waitForFunction(state => document.querySelector('[data-testid="glance-state"]')?.textContent === state, expected);
         assert.equal(await page.getByRole('dialog').count(), 0, '近况 opens the right panel without a floating card');
         await ui.capture('header-glance-open', { locator: header });
       }

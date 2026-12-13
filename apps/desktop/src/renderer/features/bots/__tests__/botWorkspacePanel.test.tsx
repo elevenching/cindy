@@ -855,13 +855,11 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
       render(<SidebarHost />);
       fireEvent.click(screen.getByText('Partner A'));
       fireEvent.click(screen.getByText('Partner B'));
-      const parent = await screen.findByRole('button', { name: 'Activity B' });
-      const draft = screen.getByLabelText('Task draft') as HTMLTextAreaElement;
+      const draft = await screen.findByLabelText('Task draft') as HTMLTextAreaElement;
       draft.focus();
       fireEvent.change(draft, { target: { value: 'Unsaved B' } });
       await act(async () => { loading.resolve(); await previous; });
-      expect(screen.getByTitle('Cindy')).toBeTruthy();
-      expect(screen.getByRole('button', { name: 'Activity B' })).toBe(parent);
+      expect(screen.getAllByText('Cindy').length).toBeGreaterThan(0);
       expect(screen.getByTestId('embedded-session-view').getAttribute('data-session-id')).toBe('task-b');
       expect(document.activeElement).toBe(draft);
       expect(draft.value).toBe('Unsaved B');
@@ -874,12 +872,10 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
     }
   });
 
-  it('reconciles a direct task link with its own activity, ignores a late parent and scopes the task picker', async () => {
+  it('reconciles a direct task link with its own activity and ignores a late parent', async () => {
     h.duplex = true;
     _resetStore();
     const subscribe = () => () => {};
-    const events: string[] = [];
-    const off = onRequestRightSidebarVisibility(value => events.push(value));
     const project = (id: string) => ({ id, title: 'Task ' + id, phase: 'working', sessionId: id });
     let resolveOld!: (items: unknown[]) => void;
     const old = new Promise<unknown[]>(resolve => { resolveOld = resolve; });
@@ -898,28 +894,13 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
       const view = render(detail('first'));
       await waitFor(() => expect(read).toHaveBeenCalledWith(expect.objectContaining({ executionSessionId: 'first' })));
       view.rerender(detail('second'));
-      const parent = await screen.findByRole('button', { name: 'Second activity' });
       await act(async () => resolveOld([{ rootId: 'stale', title: 'Stale', projects: [project('first')] }]));
       await waitFor(() => expect(getBucket('root-s1').tabs).toMatchObject([
         { id: task.id }, { kind: 'dm-thread', state: { rootClientId: 'second-root', activity: true } },
       ]));
       expect(getBucket('root-s1').activeTabId).toBe(task.id);
-      const trigger = within(screen.getByTestId('bot-task-title')).getByRole('button', { name: 'Task second · bots.activity.executionSessions' });
-      expect(trigger.textContent).toBe('Task second');
-      expect(trigger.title).toBe('Task second');
-      fireEvent.click(trigger);
-      const picker = within(screen.getByRole('dialog'));
-      expect(picker.getByText('Task second').closest('button')?.getAttribute('aria-current')).toBe('true');
-      expect(picker.queryByText('Task first')).toBeNull();
-      fireEvent.click(picker.getByText('Task sibling'));
-      expect(h.patchState).toHaveBeenCalledWith(expect.objectContaining({ selectedTaskId: 'sibling' }));
-      fireEvent.click(parent);
-      await waitFor(() => expect(getBucket('root-s1').activeTabId).toBe(getBucket('root-s1').tabs[1].id));
-      fireEvent.click(screen.getByText('bots.activity.mainChat'));
-      expect(events.at(-1)).toBe('close');
     } finally {
       h.duplex = false;
-      off();
       vi.unstubAllGlobals();
       _resetStore();
     }
@@ -929,8 +910,6 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
     h.duplex = true;
     _resetStore();
     const subscribe = () => () => {};
-    const events: string[] = [];
-    const off = onRequestRightSidebarVisibility(value => events.push(value));
     vi.stubGlobal('electronAPI', {
       localDb: { messages: { onCreated: subscribe, onDeleted: subscribe } },
       maker: {
@@ -955,77 +934,6 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
         .toMatchObject({ rootClientId: 'activity-y' });
     } finally {
       h.duplex = false;
-      off();
-      vi.unstubAllGlobals();
-      _resetStore();
-    }
-  });
-
-  it('lists activities above the task preview and opens each activity or its archive history', async () => {
-    h.duplex = true;
-    h.sessions = [makeSession({ id: 'task-1', title: 'Task one', agentKind: 'codex', userSendAt: '2026-12-06T09:40:00Z' })];
-    _resetStore();
-    const subscribe = () => () => {};
-    const read = vi.fn(async ({ archived }: { archived?: boolean }) => archived
-      ? [{ rootId: 'root-old', title: 'Archived review', sessionId: null, updatedAt: 1, archivedAt: 2,
-        state: 'completed', canSupplement: true, projects: [] }]
-      : [
-        { rootId: 'root-running', title: 'Running activity', sessionId: 'lane-1', updatedAt: 3,
-          state: 'running', canSupplement: true, projects: [] },
-        { rootId: 'root-waiting', title: 'Waiting activity', sessionId: 'lane-2', updatedAt: 2,
-          state: 'waiting', canSupplement: true, projects: [] },
-      ]);
-    vi.stubGlobal('electronAPI', {
-      localDb: { messages: { onCreated: subscribe, onDeleted: subscribe } },
-      maker: { listAgentBotActivities: read, onBuddyActivityChanged: subscribe,
-        onInteractionRequest: subscribe, onInteractionDismissed: subscribe },
-    });
-    try {
-      render(<UnavailableWorktreeProvider>
-        <BotGlanceTabBody ctx={ctx} state={{ botId: 'bot-1', botName: 'Cindy' }} active shellVisible />
-      </UnavailableWorktreeProvider>);
-      const section = await screen.findByTestId('bot-glance-section-activity');
-      const rows = within(section).getAllByTestId('bot-glance-activity');
-      expect(rows.map(row => row.textContent)).toEqual([
-        expect.stringContaining('Waiting activity'),
-        expect.stringContaining('Running activity'),
-      ]);
-      expect(within(section).getByText('bots.activity.phase.waiting')).toBeTruthy();
-      const taskSection = screen.getByTestId('bot-glance-section-active');
-      expect(section.compareDocumentPosition(taskSection) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-      fireEvent.click(within(section).getByText('Running activity'));
-      await waitFor(() => expect(getBucket('root-s1').tabs.find(tab => tab.kind === 'dm-thread')?.state)
-        .toMatchObject({ rootClientId: 'root-running', title: 'Running activity', activity: true }));
-      const archiveSection = screen.getByTestId('bot-glance-section-activity-archive');
-      fireEvent.click(within(archiveSection).getByRole('button', { name: /bots.activity.archiveHistory/ }));
-      fireEvent.click(within(archiveSection).getByText('Archived review'));
-      await waitFor(() => expect(getBucket('root-s1').tabs.find(tab => tab.kind === 'dm-thread')?.state)
-        .toMatchObject({ rootClientId: 'root-old', title: 'Archived review', activity: true }));
-    } finally {
-      h.duplex = false;
-      vi.unstubAllGlobals();
-      _resetStore();
-    }
-  });
-
-  it('does not list activities in an ordinary partner panel', async () => {
-    h.sessions = [makeSession({ id: 't-1', title: 'Investigate Safari tap', agentKind: 'codex', userSendAt: '2026-12-06T09:40:00Z' })];
-    _resetStore();
-    const subscribe = () => () => {};
-    const read = vi.fn(async () => []);
-    vi.stubGlobal('electronAPI', {
-      localDb: { messages: { onCreated: subscribe, onDeleted: subscribe } },
-      maker: { listAgentBotActivities: read, onBuddyActivityChanged: subscribe,
-        onInteractionRequest: subscribe, onInteractionDismissed: subscribe },
-    });
-    try {
-      render(<UnavailableWorktreeProvider>
-        <BotGlanceTabBody ctx={ctx} state={{ botId: 'bot-1', botName: 'Cindy' }} active shellVisible />
-      </UnavailableWorktreeProvider>);
-      await screen.findByTestId('bot-glance-section-active');
-      expect(screen.queryByTestId('bot-glance-section-activity')).toBeNull();
-      expect(read).not.toHaveBeenCalled();
-    } finally {
       vi.unstubAllGlobals();
       _resetStore();
     }

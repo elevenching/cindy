@@ -32,6 +32,7 @@ import type { BotChatIdentity } from '@/features/bots/BotSessionContentHeader';
 import { closeTab } from '../../store';
 import type { TabKindBodyProps } from '../../types';
 
+import { AgentBotActivityListPage } from '@/features/bots/AgentBotActivityListPage';
 import { AgentBotActivityProcess } from '@/features/bots/AgentBotActivityProcess';
 
 const DM_TOPIC_TITLE_LIMIT = 60;
@@ -43,9 +44,28 @@ function dmEnsureTitle(text: string | undefined): string {
 
 export function DmThreadTabBody(props: TabKindBodyProps<DmThreadTabState>) {
   if (!props.state.activity) return <PrivateTopicBody {...props} />;
-  const activity = <AgentBotActivityProcess key={props.state.rootClientId} {...props} />;
-  if (!isSidebarWindow()) return activity;
   const rootSessionId = props.state.rootSessionId || props.ctx.sessionId;
+  const active = props.active ?? true;
+  const shellVisible = props.shellVisible ?? true;
+  const listVisible = Boolean(props.state.activityList || !props.state.rootClientId);
+  const activity = (
+    <div className="flex h-full min-h-0 w-full flex-col">
+      <div className={listVisible ? 'flex h-full min-h-0 flex-col' : 'hidden'}>
+        <AgentBotActivityListPage
+          botId={props.state.botId}
+          sessionId={rootSessionId}
+          enabled={active && shellVisible}
+          onOpen={item => props.ctx.patchState({
+            rootClientId: item.rootId,
+            title: formatTopicTabTitle(item.title),
+            activityList: undefined,
+          })}
+        />
+      </div>
+      {!listVisible && <AgentBotActivityProcess key={props.state.rootClientId} {...props} />}
+    </div>
+  );
+  if (!isSidebarWindow()) return activity;
   return (
     <MemoryRouter
       initialEntries={[

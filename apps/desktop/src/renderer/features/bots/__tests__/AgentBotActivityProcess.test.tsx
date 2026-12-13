@@ -19,6 +19,7 @@ import type { ChatMessage } from '@/lib/makerChatStore';
 
 const h = vi.hoisted(() => ({
   rows: undefined as AgentBotActivityItem[] | undefined,
+  archivedRows: undefined as AgentBotActivityItem[] | undefined,
   failed: false,
   retry: vi.fn(),
   loadMore: vi.fn(async () => true),
@@ -58,7 +59,10 @@ vi.mock('@/components/chat/SessionLinkChip', () => ({
 }));
 vi.mock('@/lib/toast', () => ({ toast: { error: h.toastError } }));
 vi.mock('../useAgentBotActivities', () => ({
-  useAgentBotActivities: () => ({ rows: h.rows, failed: h.failed, retry: h.retry, loadMore: h.loadMore, loadingMore: false }),
+  useAgentBotActivities: (_botId: string, _sessionId: string, _target: unknown, _enabled: boolean,
+    _includeTranscript: boolean, archived: boolean) => ({
+    rows: archived ? h.archivedRows : h.rows, failed: h.failed, retry: h.retry, loadMore: h.loadMore, loadingMore: false,
+  }),
 }));
 vi.mock('@/features/right-sidebar/lib/openDispatchedTaskTab', () => ({
   openDispatchedTaskTab: h.openDispatchedTaskTab,
@@ -163,6 +167,7 @@ const tabCtx = {
 
 beforeEach(() => {
   h.rows = undefined;
+  h.archivedRows = undefined;
   h.failed = false;
   h.messageStreamProps = [];
   h.sessionViewProps = [];
@@ -396,9 +401,8 @@ describe('AgentBotActivityProcess', () => {
     const picker = screen.getByRole('dialog', { name: 'bots.activity.title' });
     expect(within(picker).getByText('Earlier routing check')).toBeTruthy();
     fireEvent.click(within(picker).getByText('Earlier routing check'));
-    expect(h.openDmThreadTab).toHaveBeenCalledWith({
-      botId: 'bot-1', rootSessionId: 'lead-1', rootClientId: 'root-2',
-      title: 'Earlier routing check', activity: true,
+    expect(h.patchState).toHaveBeenCalledWith({
+      rootClientId: 'root-2', title: 'Earlier routing check', activityList: undefined,
     });
 
     fireEvent.click(screen.getByRole('button', { name: 'bots.activity.inspectStatus' }));
@@ -465,7 +469,7 @@ describe('AgentBotActivityProcess', () => {
     expect(h.openMainMessage).not.toHaveBeenCalled();
   });
 
-  it('archives activities from the title switcher management view', async () => {
+  it('returns to the activity list from the title switcher and the header back button', async () => {
     h.rows = [{
       rootId: 'root-1', title: 'Fix routing', updatedAt: 7, sessionId: null,
       state: 'completed', canSupplement: true, projects: [],
@@ -473,11 +477,9 @@ describe('AgentBotActivityProcess', () => {
     render(<AgentBotActivityProcess state={tabState} ctx={tabCtx} />);
     fireEvent.click(screen.getByRole('button', { name: 'Fix routing · bots.activity.title' }));
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'bots.activity.viewAll' }));
-    const management = within(screen.getByTestId('agent-bot-activity-management-list'));
-    fireEvent.click(management.getByRole('button', { name: 'bots.activity.archive' }));
-    await waitFor(() => expect(h.changeArchive).toHaveBeenCalledExactlyOnceWith({
-      sessionId: 'lead-1', rootId: 'root-1', action: 'archive', updatedAt: 7,
-    }));
+    expect(h.patchState).toHaveBeenCalledWith({ activityList: true });
+    fireEvent.click(screen.getByRole('button', { name: 'rightSidebar.backgroundTasks.back' }));
+    expect(h.patchState).toHaveBeenLastCalledWith({ activityList: true });
   });
 
   it('keeps activity switching and execution navigation available in a detached activity sidebar', () => {
@@ -495,9 +497,8 @@ describe('AgentBotActivityProcess', () => {
     render(<AgentBotActivityProcess state={tabState} ctx={tabCtx} />);
     fireEvent.click(screen.getByRole('button', { name: 'Detached activity · bots.activity.title' }));
     fireEvent.click(within(screen.getByRole('dialog', { name: 'bots.activity.title' })).getByText('Other detached activity'));
-    expect(h.openDmThreadTab).toHaveBeenCalledWith({
-      botId: 'bot-1', rootSessionId: 'lead-1', rootClientId: 'root-2',
-      title: 'Other detached activity', activity: true,
+    expect(h.patchState).toHaveBeenCalledWith({
+      rootClientId: 'root-2', title: 'Other detached activity', activityList: undefined,
     });
     fireEvent.click(screen.getByRole('button', { name: 'bots.activity.inspectStatus' }));
     fireEvent.click(screen.getByText('Detached execution'));
@@ -620,6 +621,22 @@ describe('AgentBotActivityProcess', () => {
     await waitFor(() => expect(h.clearAgentBotActivityTargetForRoot).toHaveBeenCalledWith('lead-1', 'root-1'));
   });
 
+  it('renders the activity list page in the activity tab and opens an activity in place', () => {
+    h.rows = [
+      { rootId: 'list-waiting', title: 'List waiting', updatedAt: 2, sessionId: null,
+        state: 'waiting', canSupplement: true, projects: [] },
+      { rootId: 'list-running', title: 'List running', updatedAt: 1, sessionId: null,
+        state: 'running', canSupplement: true, projects: [] },
+    ];
+    render(<DmThreadTabBody state={{ ...tabState, rootClientId: '', activityList: true }}
+      ctx={tabCtx} active shellVisible />);
+    expect(screen.getByTestId('agent-activity-list-page')).toBeTruthy();
+    fireEvent.click(screen.getByText('List running'));
+    expect(h.patchState).toHaveBeenCalledWith({
+      rootClientId: 'list-running', title: 'List running', activityList: undefined,
+    });
+  });
+
   it('wraps AgentBotActivityProcess with MemoryRouter and UnavailableWorktreeProvider in detached sidebar window', () => {
     h.sidebarWindow = true;
     h.rows = [{
@@ -632,6 +649,7 @@ describe('AgentBotActivityProcess', () => {
       canSupplement: true,
     }];
     render(<DmThreadTabBody state={tabState} ctx={tabCtx} />);
+    expect(screen.getByTestId('agent-activity-list-page')).toBeTruthy();
     const lane = screen.getByTestId('lane-lane-session');
     expect(lane.getAttribute('data-router-path')).toBe('/bots/bot-1/session/lead-1');
     expect(lane.getAttribute('data-worktree-ok')).toBe('true');

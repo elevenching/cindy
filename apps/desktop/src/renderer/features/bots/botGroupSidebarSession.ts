@@ -39,6 +39,7 @@ export interface DmThreadTabState {
   rootClientId: string;
   threadSessionId?: string | null;
   activity?: true;
+  activityList?: true;
   title?: string;
 }
 
@@ -79,6 +80,7 @@ export function hydrateDmThreadTabState(raw: unknown): DmThreadTabState {
     botId: typeof obj.botId === 'string' ? obj.botId : '',
     rootSessionId: typeof obj.rootSessionId === 'string' ? obj.rootSessionId : '',
     ...(obj.activity === true && { activity: true as const }),
+    ...(obj.activityList === true && { activityList: true as const }),
     rootClientId: typeof obj.rootClientId === 'string' ? obj.rootClientId : '',
     ...(typeof obj.threadSessionId === 'string' && obj.threadSessionId
       ? { threadSessionId: obj.threadSessionId }
@@ -94,6 +96,8 @@ export function groupThreadTopicKey(groupId: string, rootId: string): string {
 export function groupThreadListTopicKey(groupId: string): string {
   return `group-thread-list:${groupId}`;
 }
+
+export const BOT_ACTIVITY_LIST_TOPIC = '*';
 
 export function dmThreadTopicKey(rootSessionId: string, rootClientId: string, activity?: true): string {
   const kind = activity ? 'agent-bot-activity' : 'dm-thread';
@@ -117,7 +121,11 @@ export function topicKeyForTab(
   if (tab.kind === 'dm-thread') {
     const state = hydrateDmThreadTabState(tab.state);
     const rootSessionId = state.rootSessionId || (typeof sessionId === 'string' ? sessionId : '');
-    return rootSessionId && state.rootClientId
+    if (!rootSessionId) return undefined;
+    if (state.activity && state.activityList) {
+      return dmThreadTopicKey(rootSessionId, BOT_ACTIVITY_LIST_TOPIC, true);
+    }
+    return state.rootClientId
       ? dmThreadTopicKey(rootSessionId, state.rootClientId, state.activity)
       : undefined;
   }

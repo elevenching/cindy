@@ -1,8 +1,6 @@
 import { beginSidebarSelection, captureSidebarSelection } from '../../lib/sidebarSelection';
-import { ExecutionBreadcrumbs } from '@/features/bots/ExecutionPicker';
 import { useAgentBotActivities } from '@/features/bots/useAgentBotActivities';
 import { openDmThreadTab } from '../../lib/openTopicTab';
-import { requestRightSidebarVisibility } from '../../lib/sidebarCommands';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { Spinner } from '@/components/ui/spinner';
 import type { BotSettingsTarget } from '@/features/bots/botSettingsTarget';
@@ -30,7 +28,6 @@ import { Tip } from '@/components/ui/tooltip';
 import { usePrStatuses } from '@/contexts/PrRefsContext';
 import { UnavailableWorktreeProvider } from '@/contexts/WorktreeContext';
 import { BotAvatar } from '@/features/bots/BotAvatar';
-import { openActivity } from '@/features/bots/AgentBotActivityWorkspace';
 import { BotGlanceComputers } from '@/features/bots/BotGlancePopover';
 import { HomeSwitchConfirm, useCompanionHomeSwitch } from '@/features/bots/BotHomeComputerSetting';
 import type { BotChatIdentity } from '@/features/bots/BotSessionContentHeader';
@@ -65,7 +62,6 @@ import { resolveSessionRoute } from '@/lib/orcaSessionIdentity';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
-import type { AgentBotActivityItem } from '../../../../../shared/agentBotActivities';
 import { shouldShowOpenPathError } from '../../../../../shared/openPathResult';
 import {
   hydrateBotGlanceTabState,
@@ -73,7 +69,6 @@ import {
   type BotGlanceTabState,
 } from '../../lib/openBotGlanceTab';
 import type { TabKindBodyProps } from '../../types';
-import { BotGlanceActivitySection } from './BotGlanceActivitySection';
 import { BotGlanceSectionList } from './BotGlanceSectionList';
 import {
   BotPanelAutomationsSection,
@@ -403,14 +398,6 @@ function BotGlanceTabBodyInner({
     [ctx, state],
   );
 
-  const openActivityFromPanel = useCallback(
-    (item: AgentBotActivityItem) => {
-      void openActivity({ botId: liveBot.id, sessionId: ctx.sessionId }, item.rootId, item.title)
-        .catch(() => toast.error(t('bots.dmThread.openFailed')));
-    },
-    [ctx.sessionId, liveBot.id, t],
-  );
-
   const selectTask = useCallback(
     (taskId: string | null, deviceId: string | null = null) => {
       beginSidebarSelection();
@@ -555,37 +542,19 @@ function BotGlanceTabBodyInner({
       data.allTasks.find((item) => item.session.id === state.selectedTaskId &&
         (item.session.deviceLinkDeviceId ?? null) === (state.selectedTaskDeviceId ?? null)) ?? null;
     const delegation = data.delegationsByChildId.get(state.selectedTaskId) ?? null;
-    const executionTitle = activity?.projects.find(project => project.sessionId === state.selectedTaskId)?.title?.trim();
-    const openActivityTab = () => {
-      if (!activity) return;
-      void openDmThreadTab({ botId: liveBot.id, rootSessionId: ctx.sessionId,
-        rootClientId: activity.rootId, activity: true }).catch(() => toast.error(t('bots.dmThread.openFailed')));
-    };
-    const navigation = activity ? (
-      <ExecutionBreadcrumbs activity={activity} botName={liveBot.name}
-        onMain={() => requestRightSidebarVisibility('close', { sessionId: ctx.sessionId, userInitiated: true })}
-        onActivity={openActivityTab} />
-    ) : undefined;
     return (
       <div className={ROOT_CLASS_NAME}>
         {!executionId && topTabStrip}
-        {executionId && parent.failed && <button type="button" className="px-3 py-1 text-12" onClick={parent.retry}>
-          {t('bots.activity.loadFailed')} · {t('bots.activity.retry')}
-        </button>}
         <div className="min-h-0 flex-1">
           <BotTaskDetailPane
             key={JSON.stringify([state.selectedTaskDeviceId, state.selectedTaskId])}
-            navigation={navigation}
-            executionTitle={executionTitle}
-            executionActivity={activity ?? null}
-            onOpenActivity={openActivityTab}
             rootSessionId={ctx.sessionId}
             bot={liveBot}
             selectedTaskId={state.selectedTaskId}
             selectedTaskDeviceId={state.selectedTaskDeviceId ?? null}
             taskItem={selectedItem}
             delegation={delegation}
-            allTasks={executionId && activity ? [] : data.allTasks}
+            allTasks={data.allTasks}
             viewVisible={viewVisible}
             onBack={() => selectTask(null, null)}
             onSelectTask={(taskId, deviceId) => selectTask(taskId, deviceId)}
@@ -759,15 +728,6 @@ function BotGlanceTabBodyInner({
         </div>
 
         <div className={taskInboxSectionsClassName}>
-          {isAgentBot && (
-            <BotGlanceActivitySection
-              botId={liveBot.id}
-              sessionId={ctx.sessionId}
-              enabled={viewVisible}
-              preview={preview}
-              onOpen={openActivityFromPanel}
-            />
-          )}
           {glanceTaskSections.map(section => (
             <BotGlanceSectionList
               key={section.id}

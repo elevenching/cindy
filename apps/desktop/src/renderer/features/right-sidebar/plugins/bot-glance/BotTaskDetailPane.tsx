@@ -1,4 +1,4 @@
-import { useCallback, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowUpRight,
@@ -72,7 +72,6 @@ import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import { prefetchDirtyWorktreeForRemoval } from '@/lib/worktreeRemovalWarning';
-import type { AgentBotActivityItem } from '../../../../../shared/agentBotActivities';
 import type { BotDelegationView } from '../../../../../shared/botDelegation';
 import { isActiveWorkerStatus } from '../../../../../shared/orca-worker-status';
 import { shouldShowOpenPathError } from '../../../../../shared/openPathResult';
@@ -115,10 +114,6 @@ export interface BotTaskDetailPaneProps {
   delegation?: BotDelegationView | null;
   allTasks: readonly BotWorkspaceTaskItem[];
   viewVisible: boolean;
-  navigation?: ReactNode;
-  executionTitle?: string;
-  executionActivity?: AgentBotActivityItem | null;
-  onOpenActivity?: () => void;
   onBack: () => void;
   onSelectTask: (taskId: string, deviceId: string | null) => void;
 }
@@ -147,10 +142,6 @@ export function BotTaskDetailPane({
   taskItem,
   delegation = null,
   allTasks,
-  navigation,
-  executionTitle,
-  executionActivity = null,
-  onOpenActivity,
   viewVisible,
   onBack,
   onSelectTask,
@@ -412,11 +403,10 @@ export function BotTaskDetailPane({
   }, [isRemoteHost, t, taskItem?.session.remoteHostId, taskItem?.session.workingDir, taskItem?.session.worktreePath]);
 
   const title =
-    taskItem?.session.title?.trim() || executionTitle ||
+    taskItem?.session.title?.trim() ||
     (taskItem ? t('bots.collab.backgroundTask') : t('ccAgent.common.loading'));
-  const switchableTitle = executionActivity
-    ? executionActivity.projects.length > 1
-    : allTasks.filter((item) => item.bucket !== null).length > 1;
+  const switchableTitle = new Set(allTasks
+    .map((item) => `${item.session.deviceLinkDeviceId ?? ''}:${item.session.id}`)).size > 1;
   const harness = taskItem ? botTaskHarnessLabel(taskItem.session) : null;
   const liveDetail = taskItem ? botTaskLiveDetail(taskItem, t) : null;
   const age = taskItem ? formatBotListTimestamp(taskItem.activityAt, Date.now(), t) : '';
@@ -467,9 +457,9 @@ export function BotTaskDetailPane({
         data-testid="bot-glance-task-header"
         className="[container-type:inline-size] shrink-0 border-b border-[var(--border-default)]"
       >
-        <div className={cn('flex min-h-10 items-center justify-between gap-1.5 px-2.5', navigation && '[@container(max-width:480px)]:py-1')}>
-          {navigation ?? <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
-            <Tip text={t('bots.glance.tabTitle')}>
+        <div className="flex min-h-10 items-center justify-between gap-1.5 px-2.5">
+          <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
+            <Tip text={t('rightSidebar.backgroundTasks.back')}>
               <button
                 type="button"
                 data-testid="bot-glance-back"
@@ -485,7 +475,7 @@ export function BotTaskDetailPane({
               <BotAvatar bot={bot} size="xs" />
               <span className="truncate">{bot.name}</span>
             </span>
-          </div>}
+          </div>
 
           <div className="flex shrink-0 items-center gap-1">
             <PluginUiSlot
@@ -605,13 +595,11 @@ export function BotTaskDetailPane({
           <h2 title={title} data-testid="bot-task-title" className="text-14 font-semibold leading-[1.36] text-[var(--text-primary)] [&_button]:font-semibold">
             <DetailTitleSwitcher
               title={title}
-              activity={executionActivity}
               tasks={allTasks}
-              sessionId={rootSessionId}
               selectedTaskId={selectedTaskId}
               selectedTaskDeviceId={selectedTaskDeviceId}
               onSelectTask={onSelectTask}
-              onViewAll={executionActivity && onOpenActivity ? onOpenActivity : onBack}
+              onViewAll={onBack}
             />
           </h2>
         ) : (

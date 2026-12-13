@@ -24,7 +24,9 @@ const dmThreadPlugin: TabKindPlugin<DmThreadTabState> = {
   },
   TabPillTitle: ({ state, t }) => {
     const bot = useBotProfiles().find(item => item.id === state.botId);
-    if (state.activity) return <>{bot?.name} {t('bots.activity.title')}</>;
+    if (state.activity) return bot?.name
+      ? <>{bot.name} {t('bots.activity.title')}</>
+      : <>{t('bots.activity.title')}</>;
     return <>{state.title || t('bots.groupChat.server.topic')}</>;
   },
   TabPillIcon: () => <MessagesSquare size={13} />,

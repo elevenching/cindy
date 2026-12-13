@@ -107,16 +107,19 @@ import {
   openDmThreadTab,
   openGroupThreadListTab,
   openGroupThreadTab,
+  toggleBotActivityTab,
   toggleGroupThreadListTab,
 } from '../lib/openTopicTab';
 import { useTabCreationMenu } from '../lib/useTabCreationMenu';
 import {
+  BOT_ACTIVITY_LIST_TOPIC,
   botGroupSidebarSessionId,
   dmThreadTopicKey,
   groupThreadListTopicKey,
   groupThreadTopicKey,
   hydrateDmThreadTabState,
   hydrateGroupThreadTabState,
+  topicKeyForTab,
 } from '@/features/bots/botGroupSidebarSession';
 import { ThreadPanel } from '@/features/bots/ThreadPanel';
 import { preloadBotGroupDetail } from '@/features/bots/botGroupDetailCache';
@@ -460,6 +463,56 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
     await openBotGlanceTab({ sessionId, bot });
     expect(getBucket(sessionId).tabs).toMatchObject([{ state: { selectedTaskId: 'new' } }]);
     expect(getBucket('other').tabs).toMatchObject([{ state: { selectedTaskId: 'other-task' } }]);
+  });
+
+  it('opens the activity list from the main chat and toggles it closed from its list', async () => {
+    await toggleBotActivityTab({
+      botId: 'one', rootSessionId: 'main', rightSidebarCollapsed: true, visibleTabId: null,
+    });
+    const tab = getBucket('main').tabs[0]!;
+    expect(tab.kind).toBe('dm-thread');
+    expect(hydrateDmThreadTabState(tab.state)).toMatchObject({
+      botId: 'one', rootSessionId: 'main', rootClientId: '', activity: true, activityList: true,
+    });
+    expect(getBucket('main').activeTabId).toBe(tab.id);
+    expect(mocks.visibilityRequests.at(-1)).toMatchObject({ visibility: 'open' });
+    await toggleBotActivityTab({
+      botId: 'one', rootSessionId: 'main', rightSidebarCollapsed: false, visibleTabId: tab.id,
+    });
+    expect(mocks.visibilityRequests.at(-1)).toMatchObject({ visibility: 'close' });
+  });
+
+  it('uses a stable topic key for the activity list and does not close a popped-out list tab', async () => {
+    expect(topicKeyForTab({
+      kind: 'dm-thread',
+      state: { botId: 'one', rootSessionId: 'main', rootClientId: '', activity: true, activityList: true },
+    }, 'main')).toBe(dmThreadTopicKey('main', BOT_ACTIVITY_LIST_TOPIC, true));
+    await toggleBotActivityTab({
+      botId: 'one', rootSessionId: 'main', rightSidebarCollapsed: true, visibleTabId: null,
+    });
+    const tab = getBucket('main').tabs[0]!;
+    mocks.poppedOutIds.add(tab.id);
+    await toggleBotActivityTab({
+      botId: 'one', rootSessionId: 'main', rightSidebarCollapsed: false, visibleTabId: tab.id,
+    });
+    expect(mocks.visibilityRequests.filter(request => request.visibility === 'close')).toHaveLength(0);
+    expect(mocks.focusTabWindow).toHaveBeenLastCalledWith(tab.id, {
+      userInitiated: true, statePatch: { activityList: true },
+    });
+  });
+
+  it('returns an activity detail tab to the same list tab without creating another tab', async () => {
+    const tab = await openDmThreadTab({
+      botId: 'one', rootSessionId: 'main', rootClientId: 'a', activity: true, title: 'A',
+    });
+    await toggleBotActivityTab({
+      botId: 'one', rootSessionId: 'main', rightSidebarCollapsed: false, visibleTabId: tab,
+    });
+    expect(getBucket('main').tabs).toHaveLength(1);
+    expect(hydrateDmThreadTabState(getBucket('main').tabs[0]!.state)).toMatchObject({
+      rootClientId: 'a', activity: true, activityList: true,
+    });
+    expect(mocks.visibilityRequests.at(-1)).toMatchObject({ visibility: 'open' });
   });
 
   it('keeps the newer activity selected when a task activation returns late', async () => {

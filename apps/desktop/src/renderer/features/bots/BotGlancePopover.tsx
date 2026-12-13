@@ -13,11 +13,13 @@ import {
   type RightSidebarHostBridge,
 } from '@/features/right-sidebar/lib/rightSidebarHostContext';
 import { ensureBotGlanceOverviewTab, toggleBotGlanceTab } from '@/features/right-sidebar/lib/openBotGlanceTab';
+import { toggleBotActivityTab } from '@/features/right-sidebar/lib/openTopicTab';
 import { getBucket as getSidebarTabBucket, subscribe as subscribeSidebarTabs } from '@/features/right-sidebar/store';
 import { Tip } from '@/components/ui/tooltip';
 import '@/components/ui/button.css';
 import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
 import { cn } from '@/lib/utils';
+import { hydrateDmThreadTabState } from './botGroupSidebarSession';
 import { isBotKnownOffline } from './BotConnectionStatus';
 import type { HomeSwitch } from './BotHomeComputerSetting';
 import type { BotChatIdentity } from './BotSessionContentHeader';
@@ -294,8 +296,9 @@ export function BotGlanceButton({
   const rightSidebarDetached = useRightSidebarDetached(rightSidebarHost);
   const rightSidebarCollapsed = useRightSidebarCollapsed(rightSidebarHost);
   const sessionId = bot.sessionId ?? '';
-  const showActivities = Boolean(sessionId && bot.canonicalChat && bot.workMode === 'agent-duplex' && !bot.deviceId && !activitiesUnavailable);
-  const activities = useAgentBotActivities(bot.id, sessionId, undefined, showActivities);
+  const isAgentBot = Boolean(sessionId && bot.canonicalChat && bot.workMode === 'agent-duplex'
+    && !bot.deviceId && !activitiesUnavailable);
+  const activities = useAgentBotActivities(bot.id, sessionId, undefined, isAgentBot);
   const waiting = activities.rows?.filter(row => row.state === 'waiting').length ?? 0;
   const activeCount = waiting + (activities.rows?.filter(row => row.state === 'running').length ?? 0);
   const visibleTabId = useRightSidebarVisibleTabId(rightSidebarHost, sessionId);
@@ -333,7 +336,9 @@ export function BotGlanceButton({
     : t('bots.glance.open', { name: bot.name });
   const activeTabId = visibleTabId === undefined ? sidebarBucket?.activeTabId : visibleTabId;
   const activeTab = sidebarBucket?.tabs.find((tab) => tab.id === activeTabId);
-  const panelActive = !rightSidebarDetached && !rightSidebarCollapsed && activeTab?.kind === 'bot-glance';
+  const panelActive = !rightSidebarDetached && !rightSidebarCollapsed && (isAgentBot
+    ? activeTab?.kind === 'dm-thread' && hydrateDmThreadTabState(activeTab.state).activity === true
+    : activeTab?.kind === 'bot-glance');
   return (
     <Tip text={label}>
       <button
@@ -342,6 +347,15 @@ export function BotGlanceButton({
         aria-label={label}
         aria-pressed={panelActive}
         onClick={() => {
+          if (isAgentBot) {
+            void toggleBotActivityTab({
+              botId: bot.id,
+              rootSessionId: sessionId,
+              rightSidebarCollapsed,
+              visibleTabId,
+            });
+            return;
+          }
           void toggleBotGlanceTab({
             sessionId,
             bot,

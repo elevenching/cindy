@@ -7,6 +7,7 @@ import type { RightSidebarHostBridge } from '@/features/right-sidebar/lib/rightS
 
 const h = vi.hoisted(() => ({
   toggle: vi.fn(async (_options: unknown) => undefined),
+  toggleActivity: vi.fn(async (_options: unknown) => undefined),
   ensure: vi.fn(async (_options: unknown) => null),
   rows: undefined as AgentBotActivityItem[] | undefined,
   bucket: { tabs: [] as Array<{ id: string; kind: string; state: unknown }>, activeTabId: null as string | null },
@@ -25,6 +26,9 @@ vi.mock('react-i18next', async (importOriginal) => {
 vi.mock('@/features/right-sidebar/lib/openBotGlanceTab', () => ({
   toggleBotGlanceTab: h.toggle,
   ensureBotGlanceOverviewTab: h.ensure,
+}));
+vi.mock('@/features/right-sidebar/lib/openTopicTab', () => ({
+  toggleBotActivityTab: h.toggleActivity,
 }));
 vi.mock('@/features/right-sidebar/store', () => ({
   getBucket: () => h.bucket,
@@ -106,7 +110,10 @@ describe('BotGlanceButton', () => {
     expect(trigger.getAttribute('aria-label')).toContain('bots.duplex.active:2');
     expect(trigger.querySelector('[data-agent-activity-badge="waiting"]')?.textContent).toBe('2');
     fireEvent.click(trigger);
-    expect(h.toggle).toHaveBeenCalledTimes(1);
+    expect(h.toggleActivity).toHaveBeenCalledExactlyOnceWith({
+      botId: 'bot-1', rootSessionId: 's1', rightSidebarCollapsed: true, visibleTabId: undefined,
+    });
+    expect(h.toggle).not.toHaveBeenCalled();
     expect(screen.queryByText('Activity 1')).toBeNull();
   });
 

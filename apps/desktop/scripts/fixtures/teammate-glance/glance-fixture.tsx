@@ -4,13 +4,11 @@ import { useLocation } from 'react-router-dom';
 import { useRef, useState, useSyncExternalStore } from 'react';
 import { getBucket, subscribe } from '@/features/right-sidebar/store';
 import { BotSessionContentHeaderRegistration } from '../../../src/renderer/features/bots/BotSessionContentHeader';
-import { DetailTitleSwitcher, ExecutionBreadcrumbs } from '../../../src/renderer/features/bots/ExecutionPicker';
+import { DetailTitleSwitcher } from '../../../src/renderer/features/bots/ExecutionPicker';
 import { AgentBotActivityHeader } from '../../../src/renderer/features/bots/AgentBotActivityHeader';
 import { AgentBotActivitySwitcher } from '../../../src/renderer/features/bots/AgentBotActivitySwitcher';
-import { useTaskInboxSectionExpansion } from '../../../src/renderer/features/cc-agent/sidebar/TaskInboxSectionList';
-import { BotGlanceActivitySection } from '../../../src/renderer/features/right-sidebar/plugins/bot-glance/BotGlanceActivitySection';
+import { AgentBotActivityListPage } from '../../../src/renderer/features/bots/AgentBotActivityListPage';
 import type { AgentBotActivityArchiveRequest, AgentBotActivityItem, AgentBotActivityQuery } from '../../../src/shared/agentBotActivities';
-import { useTranslation } from 'react-i18next';
 
 function RouteProbe() {
   const location = useLocation();
@@ -29,28 +27,19 @@ function GlanceStateProbe({ sessionId }: { sessionId: string }) {
 function ExecutionTitleFixture() {
   const [selection, setSelection] = useState('task-1');
   const [openedAll, setOpenedAll] = useState(false);
-  const activity: AgentBotActivityItem = {
-    title: 'Agent Bot 三层结构与标签精简', rootId: 'original', sessionId: 'lane', updatedAt: 10,
-    state: 'completed', canSupplement: true,
-    projects: [
-      { id: 'first', title: 'Agent Bot三层结构与标签优化方案', projectName: 'Cindy', phase: 'completed',
-        sessionId: 'task-1', revision: 1, progress: null, workbenchUrl: null },
-      { id: 'second', title: '检查桌面端活动与任务切换后各伙伴的阅读位置和图文草稿是否独立保留', projectName: 'Cindy',
-        phase: 'completed', sessionId: 'task-2', revision: 1, progress: null, workbenchUrl: null },
-    ],
-  };
-  const task = activity.projects.find(project => project.sessionId === selection) ?? activity.projects[0]!;
+  const tasks = [
+    { session: { id: 'task-1', title: 'Agent Bot三层结构与标签优化方案' }, bucket: 'working' as const },
+    { session: { id: 'task-2', title: '检查桌面端活动与任务切换后各伙伴的阅读位置和图文草稿是否独立保留' }, bucket: 'working' as const },
+    { session: { id: 'task-1', title: 'Agent Bot三层结构与标签优化方案' }, bucket: 'working' as const },
+  ];
+  const current = tasks.find(task => task.session.id === selection) ?? tasks[0]!;
   return <div data-ui-page-subject className="w-[640px] max-w-full p-3">
     {[922, 320].map(width => <div key={width} style={{ width }} data-testid={`execution-header-${width}`}
       className="mb-4 max-w-full border-b border-[var(--border-default)] [container-type:inline-size]">
-      <div className="flex min-h-10 items-center justify-between gap-1.5 px-2.5 [@container(max-width:480px)]:py-1">
-        <ExecutionBreadcrumbs botName="工作" activity={activity} onMain={() => setSelection('main')}
-          onActivity={() => setSelection('parent')} />
-      </div>
       <div className="border-b border-[var(--border-default)] px-4 py-3">
-        <h2 data-testid="execution-title" className="text-14 font-semibold leading-[1.36] text-[var(--text-primary)]">
-          <DetailTitleSwitcher title={task.title} activity={activity} sessionId="chat-1"
-            selectedTaskId={task.sessionId ?? ''} selectedTaskDeviceId={null}
+        <h2 data-testid="execution-title" className="text-14 font-semibold leading-[1.36] text-[var(--text-primary)] [&_button]:font-semibold">
+          <DetailTitleSwitcher title={current.session.title} tasks={tasks}
+            selectedTaskId={current.session.id} selectedTaskDeviceId={null}
             onSelectTask={(taskId) => setSelection(taskId)} onViewAll={() => setOpenedAll(true)} />
         </h2>
       </div>
@@ -60,18 +49,10 @@ function ExecutionTitleFixture() {
   </div>;
 }
 
-function ActivitySectionFixture() {
-  const { t } = useTranslation();
-  const expansion = useTaskInboxSectionExpansion();
+function ActivityListFixture() {
   const [opened, setOpened] = useState('');
-  return <div className="w-[360px] max-w-full rounded-xl border border-[var(--border-default)] bg-[var(--surface)] p-2" data-ui-page-subject>
-    <BotGlanceActivitySection botId="cindy-default" sessionId="chat-1" enabled
-      preview={{
-        previewLimit: 5,
-        expansion,
-        moreLabel: count => t('bots.workspace.showMoreCount', { count }),
-        lessLabel: t('bots.glance.showLess'),
-      }}
+  return <div className="h-[520px] w-[360px] max-w-full border border-[var(--border-default)]" data-ui-page-subject>
+    <AgentBotActivityListPage botId="cindy-default" sessionId="chat-1" enabled
       onOpen={item => setOpened(item.rootId)} />
     <output hidden data-ui-page-control data-testid="opened-activity">{opened}</output>
   </div>;
@@ -80,6 +61,8 @@ function ActivitySectionFixture() {
 function ActivityHeaderFixture() {
   const [archivedAt, setArchivedAt] = useState<number>();
   const [inspection, setInspection] = useState<'results' | 'status'>();
+  const [viewAll, setViewAll] = useState(false);
+  const [back, setBack] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const title = '这是一条很长的历史活动标题，用来验证窄窗口里的收尾和归档按钮不会被标题挤出';
   const activity: AgentBotActivityItem = {
@@ -95,10 +78,14 @@ function ActivityHeaderFixture() {
   return <div className="w-[320px] max-w-full min-w-0 border border-[var(--border-default)]" data-ui-page-subject>
     <AgentBotActivityHeader activity={activity} heading={title}
       titleControl={<AgentBotActivitySwitcher botId="cindy-default" botName="Cindy" sessionId="chat-1"
-        currentRootId="original" heading={title} />}
+        currentRootId="original" heading={title} onSelect={item => setArchivedAt(item.archivedAt)}
+        onViewAll={() => setViewAll(true)} />}
+      onBack={() => setBack(true)}
       onAction={action => setArchivedAt(action === 'restore' ? undefined : 20)}
       onSupplement={() => input.current?.focus()} inspection={inspection} onInspect={setInspection}
       onOpenSource={() => undefined} />
+    <output hidden data-ui-page-control data-testid="view-all">{viewAll ? 'all' : ''}</output>
+    <output hidden data-ui-page-control data-testid="activity-back">{back ? 'back' : ''}</output>
     {!archivedAt && <input ref={input} aria-label="活动补充输入" className="m-2" />}
   </div>;
 }
@@ -164,13 +151,14 @@ mountPage({
       <BotSessionContentHeaderRegistration
         bot={{ id: 'cindy-default', name: 'Cindy', avatar: 'cindy://avatar/preset/cindy', templateId: 'cindy',
           sessionId: ctx.case === 'header-no-session' ? null : 'chat-1', canonicalChat: true,
+          ...(ctx.case === 'header-agent-bot' ? { workMode: 'agent-duplex' } : {}),
           ...(ctx.case === 'header-remote' ? { deviceId: 'mini', deviceName: 'Mac-mini' } : {}) }}
       />
       <RouteProbe />
       <GlanceStateProbe sessionId="chat-1" />
       {ctx.case === 'execution-header' ? <ExecutionTitleFixture /> :
         ctx.case === 'activity-closeout-header' ? <ActivityHeaderFixture /> :
-        ctx.case === 'activity-panel' ? <ActivitySectionFixture /> : <div className="min-h-0 flex-1 p-6" data-ui-page-subject />}
+        ctx.case === 'activity-list' ? <ActivityListFixture /> : <div className="min-h-0 flex-1 p-6" data-ui-page-subject />}
     </AppFrame>
   ),
 });

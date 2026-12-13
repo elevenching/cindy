@@ -180,7 +180,14 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
   return <div className="flex h-full min-h-0 flex-col" data-agent-activity-process={activity.rootId}>
     <AgentBotActivityHeader activity={activity} heading={heading} pending={activityActions.pending}
       titleControl={<AgentBotActivitySwitcher botId={bot.id} botName={bot.name} sessionId={state.rootSessionId}
-        currentRootId={activity.rootId} heading={heading} />}
+        currentRootId={activity.rootId} current={activity} heading={heading}
+        onSelect={item => ctx.patchState({
+          rootClientId: item.rootId,
+          title: formatTopicTabTitle(item.title),
+          activityList: undefined,
+        })}
+        onViewAll={() => ctx.patchState({ activityList: true })} />}
+      onBack={() => ctx.patchState({ activityList: true })}
       onAction={action => void activityActions.change(activity, action)} onSupplement={supplement}
       inspection={inspection} onInspect={inspect} onOpenSource={() => openMainMessage(activity.sourceClientId, originalMessage)}
       inspectionDetails={inspection && <div className="flex max-h-48 flex-col gap-1 overflow-y-auto px-3 pb-2 text-12 text-[var(--text-secondary)]">
