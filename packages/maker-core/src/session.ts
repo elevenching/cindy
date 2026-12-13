@@ -535,6 +535,7 @@ export class Session {
   private turnStallLastDiagnosticAt = 0;
   private turnStallRemainingMs = 0;
   private turnStallSliceStartedAt = 0;
+  private turnStallSlicePaused = false;
   private agentBotIdleTurn: (AgentBotIdleTurnPolicy & { generation: number }) | undefined;
   private currentTurnModelSilenceMs = 0;
   private canFailoverOnModelSilence: SendOptions['canFailoverOnModelSilence'];
@@ -3438,6 +3439,7 @@ export class Session {
     if (
       this.turnStallTimer !== null
       && this.turnStallSliceStartedAt + this.turnStallSliceMs <= now + nextArmedTurnStallMs
+      && (!idlePolicy || this.turnStallSlicePaused === this.isModelSilencePaused())
     ) {
       return;
     }
@@ -3451,7 +3453,7 @@ export class Session {
   private armTurnStallSlice(): void {
     const policy = this.agentBotIdleTurn?.generation === this.turnGeneration ? this.agentBotIdleTurn : undefined;
     const slice = Math.min(this.turnStallRemainingMs, policy ? 5_000 : TURN_STALL_SLICE_MS);
-    const pausedAtStart = policy && this.isModelSilencePaused();
+    this.turnStallSlicePaused = !!policy && this.isModelSilencePaused();
     this.turnStallSliceStartedAt = Date.now();
     const epoch = this.turnStallEpoch;
     this.turnStallSliceMs = slice;
@@ -3467,7 +3469,7 @@ export class Session {
         this.armTurnStallWatchdog();
         return;
       }
-      if (policy && (pausedAtStart || this.isModelSilencePaused())) {
+      if (policy && (this.turnStallSlicePaused || this.isModelSilencePaused())) {
         this.armTurnStallWatchdog();
         return;
       }

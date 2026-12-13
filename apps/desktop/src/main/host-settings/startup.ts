@@ -1,7 +1,6 @@
 import { INTERNAL_SESSION_WITHOUT_PERSONALIZATION, type CreateSessionOptions } from '@cindy/maker-core';
 import type { SessionRowSnapshot } from '../localDb/sessionDispatchSnapshot.js';
 import { activeDataOwnerId, isOwnerBoundaryPending, ownerGeneration } from '../ownerContext.js';
-import { assertSettingsOwner, currentSettingsOwner, isManagedCloudInstance } from './personalization.js';
 import { readUserPrompt } from './userPromptStore.js';
 
 type PersonalizationOptions = Pick<CreateSessionOptions,
@@ -31,19 +30,4 @@ export function captureHostPersonalization(opts: PersonalizationOptions, row?: P
     makerMemoryEnabled: opts.makerMemoryEnabled,
     displayReasoning: opts.displayReasoning,
   };
-}
-
-export async function inheritDesktopOrdinaryUserPrompt(opts: Pick<CreateSessionOptions,
-  'agentKind' | 'userPrompt' | 'agentDeviceId' | 'remoteHostId' | 'deviceHosted' | 'reviewMode' | 'botRuntimeProfile'>,
-  assertCurrent?: () => void): Promise<void> {
-  if (isManagedCloudInstance() || opts.userPrompt !== undefined || opts.agentDeviceId || opts.remoteHostId
-    || opts.deviceHosted || opts.reviewMode || opts.botRuntimeProfile
-    || !['claude-code', 'codex', 'pi'].includes(opts.agentKind)) return;
-  assertCurrent?.();
-  const owner = currentSettingsOwner();
-  if (!owner) return;
-  const prompt = readUserPrompt();
-  assertSettingsOwner(owner);
-  assertCurrent?.();
-  if (prompt !== null) opts.userPrompt = prompt;
 }

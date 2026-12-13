@@ -1067,7 +1067,8 @@ describe('new-task team submission', () => {
     const startTeam = vi.fn(async () => ({ workerSessionId: 'worker-first' }));
     const errors = vi.fn();
     const env = {
-      sessionId, session: { id: sessionId, agentKind: 'codex', workingDir: '/fixture/repo' },
+      sessionId, sessionDraftKey: sessionComposerDraftKey(sessionId, deviceId),
+      session: { id: sessionId, agentKind: 'codex', workingDir: '/fixture/repo' },
       agentDeviceId: null, rightSidebarDeviceLinkDeviceId: deviceId,
       awaitingCreation: false, creationPreview: null, historyLoaded: true,
       pendingConsumedRef: { current: false }, consumePending: () => pending,

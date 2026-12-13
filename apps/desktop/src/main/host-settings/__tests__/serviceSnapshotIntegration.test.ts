@@ -45,9 +45,9 @@ import { projectSettingsSnapshot } from '../snapshotProjection.js';
 import { inspectPreferenceSettingsForSnapshot } from '../readers/preferences.js';
 import { SESSION_SOURCES } from '../../../shared/sessionSource.js';
 import { INTERNAL_SESSION_WITHOUT_PERSONALIZATION } from '@cindy/maker-core';
-import { captureHostPersonalization, inheritDesktopOrdinaryUserPrompt } from '../startup.js';
+import { captureHostPersonalization } from '../startup.js';
 import { readUserPrompt, writeUserPrompt } from '../userPromptStore.js';
-import { readPersonalization } from '../personalization.js';
+import { inheritDesktopOrdinaryUserPrompt, readPersonalization } from '../personalization.js';
 import { writeDatabaseSizeWarningSettings } from '../../database-size-warning-settings.js';
 
 const warning = vi.fn();
