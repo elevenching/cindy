@@ -1,3 +1,4 @@
+import { beginSidebarSelection } from '@/features/right-sidebar/lib/sidebarSelection';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronRight, ExternalLink, Plus } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -90,9 +91,10 @@ export function BotAutomationsSettings({ bot, beforeLeave, allowSessionOpen }: {
     const sessionId = schedule.targetSessionId;
     if (!sessionId || openingRef.current) return;
     const owner = getDataOwnerGeneration();
+    const selected = beginSidebarSelection();
     openingRef.current = schedule.id;
     setOpeningSession(schedule.id);
-    const isCurrent = () => openingRef.current === schedule.id
+    const isCurrent = () => selected() && openingRef.current === schedule.id
       && isDataOwnerGenerationCurrent(owner)
       && itemsRef.current.some((item) => item.id === schedule.id && item.targetSessionId === sessionId);
     try {

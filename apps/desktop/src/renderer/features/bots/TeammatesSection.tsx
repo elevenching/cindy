@@ -1,3 +1,4 @@
+import { beginSidebarSelection } from '@/features/right-sidebar/lib/sidebarSelection';
 import { companionDragProps } from './companionDragProps';
 import { BotRosterLoadError } from './BotRosterLoadError';
 import { TeammateStatusDot, TeammateRowStatus, TeammateRunningPreview } from './TeammateStatusDot';
@@ -1113,6 +1114,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                     void openTargetInNewWindow(route);
                     return;
                   }
+                  beginSidebarSelection();
                   openLocalBot(bot);
                 }}
                 onAuxClick={(event) => {
@@ -1179,6 +1181,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                       void openTargetInNewWindow(route);
                       return;
                     }
+                    beginSidebarSelection();
                     navigate(route);
                   }}
                   onAuxClick={(event) => {
@@ -1422,6 +1425,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                           void openTargetInNewWindow(route);
                           return;
                         }
+                        beginSidebarSelection();
                         if (selected && entry.kind !== 'group') {
                           const targetBot = entry.kind === 'cindy' ? currentCindy?.bot : entry.bot;
                           if (targetBot) {
@@ -1597,6 +1601,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                           void openTargetInNewWindow(currentCindy.route);
                           return;
                         }
+                        beginSidebarSelection();
                         if (selected) {
                           resetPartnerGlanceToOverview(cindyIdentity);
                         }
@@ -1604,6 +1609,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                         else navigate(currentCindy.route);
                       }}
                       onSelect={(option) => {
+                        beginSidebarSelection();
                         if ('deviceId' in option.bot) navigate(option.route);
                         else openLocalBot(option.bot);
                       }}
@@ -1675,6 +1681,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                             void openTargetInNewWindow(route);
                             return;
                           }
+                          beginSidebarSelection();
                           if (selected) {
                             resetPartnerGlanceToOverview(remoteIdentity);
                           }
@@ -1774,6 +1781,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                         void openTargetInNewWindow(`/bots/${encodeURIComponent(bot.id)}`);
                         return;
                       }
+                      beginSidebarSelection();
                       if (selected) {
                         resetPartnerGlanceToOverview(localIdentity);
                       }

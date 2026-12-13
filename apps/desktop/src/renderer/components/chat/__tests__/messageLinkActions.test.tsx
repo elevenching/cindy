@@ -28,7 +28,8 @@ vi.mock('../useDeleteMessage', () => ({ useDeleteMessage: () => async () => {} }
 import { Tooltip } from '@/components/ui/tooltip';
 import { _resetStore, getBucket } from '@/features/right-sidebar/store';
 import { __resetInstalledGhostsStoreForTest } from '@/cindy-brain/useInstalledGhosts';
-import { takeWorkbenchNavigation } from '@/cindy-brain/workbenchTaskNavigation';
+import { openBotGlanceTab } from '@/features/right-sidebar/lib/openBotGlanceTab';
+import { openWorkbenchTab, takeWorkbenchNavigation } from '@/cindy-brain/workbenchTaskNavigation';
 import { MarkdownRenderer } from '../MarkdownRenderer';
 import { AssistantMessage } from '../AssistantMessage';
 import { BotStartedTasksFooter } from '../BotStartedTasks';
@@ -137,6 +138,15 @@ describe('message link entry points', () => {
     await waitFor(() => expect(takeWorkbenchNavigation(instanceId, sessionId, tab.id, page.guestKey, page.url)).toBe(
       focusHref + '&embed=cindy'));
     expect(getBucket(sessionId).tabs.map(row => row.id)).toEqual([tab.id]);
+    const slow = Promise.withResolvers<typeof page>();
+    resolveWorkspaceWeb.mockReturnValueOnce(slow.promise);
+    const previous = openWorkbenchTab(sessionId, { origin, path: '/development-workbench?task=' + task });
+    const selected = await openBotGlanceTab({ sessionId, bot: { id: 'bot', name: '工作' }, selectedTaskId: task });
+    slow.resolve(page);
+    await previous;
+    expect(getBucket(sessionId).tabs.map(row => row.id)).toEqual([tab.id, selected]);
+    expect(getBucket(sessionId).activeTabId).toBe(selected);
+    expect(takeWorkbenchNavigation(instanceId, sessionId, tab.id, page.guestKey, page.url)).toBeNull();
     expect(mocks.sidebar).not.toHaveBeenCalled();
     expect(mocks.openExternal).not.toHaveBeenCalled();
     __resetInstalledGhostsStoreForTest();

@@ -330,6 +330,7 @@ describe('resolveDispatchedTaskHost & openDispatchedTaskTab', () => {
       selectedTaskDeviceId: null,
       userInitiated: true,
       skipAutoNavigate: true,
+      isCurrent: expect.any(Function),
     });
     expect(getBucket('cindy-canonical').tabs).toEqual([]);
     expect(navigate).toHaveBeenCalledWith('/bots/cindy-default/session/cindy-canonical');

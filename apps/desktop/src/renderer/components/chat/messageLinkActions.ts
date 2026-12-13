@@ -1,3 +1,4 @@
+import { beginSidebarSelection } from '@/features/right-sidebar/lib/sidebarSelection';
 import type { MouseEvent } from 'react';
 import type { TFunction } from 'i18next';
 import type { SessionFileOrigin } from '@/lib/sessionFileOrigin';
@@ -28,8 +29,9 @@ export async function openUrlByPreference(
 ): Promise<void> {
   const target = allowWorkbench && workbenchLinkTarget(url);
   if (target) {
+    const current = beginSidebarSelection();
     const { openWorkbenchTab } = await import('@/cindy-brain/workbenchTaskNavigation');
-    if (await openWorkbenchTab(sessionId, target)) return;
+    if (await openWorkbenchTab(sessionId, target, current) || !current()) return;
   }
   if (url.startsWith('https://')) {
     let supported = false;

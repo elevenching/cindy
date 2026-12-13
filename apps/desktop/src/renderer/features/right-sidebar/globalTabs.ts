@@ -1,3 +1,4 @@
+import { beginSidebarSelection } from '@/features/right-sidebar/lib/sidebarSelection';
 import { useSyncExternalStore } from 'react';
 
 import { ghostPanelKind, type InstalledGhost } from '../../../shared/ghost';
@@ -553,6 +554,7 @@ export function activateGlobalTab(
   groupId?: TabGroupId,
 ): boolean {
   if (!isGlobalTabId(tabId)) return false;
+  beginSidebarSelection();
   setGroupActiveTabId(groupId ?? getTabGroup(tabId), sessionId, tabId);
   return true;
 }

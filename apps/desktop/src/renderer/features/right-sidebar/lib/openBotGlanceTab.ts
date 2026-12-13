@@ -1,3 +1,5 @@
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { beginSidebarSelection } from './sidebarSelection';
 import { useCallback, useSyncExternalStore } from 'react';
 import type { BotChatIdentity } from '@/features/bots/BotSessionContentHeader';
 import { revealSessionTab } from '../globalTabs';
@@ -71,6 +73,7 @@ export interface OpenBotGlanceTabOptions {
   selectedTaskDeviceId?: string | null;
   userInitiated?: boolean;
   skipAutoNavigate?: boolean;
+  isCurrent?: () => boolean;
 }
 
 export async function openBotGlanceTab(opts: OpenBotGlanceTabOptions): Promise<string> {
@@ -83,6 +86,14 @@ export async function openBotGlanceTab(opts: OpenBotGlanceTabOptions): Promise<s
     userInitiated = true,
     skipAutoNavigate = false,
   } = opts;
+  const current = opts.isCurrent ?? beginSidebarSelection();
+  if (!current()) return '';
+  const owner = getDataOwnerGeneration();
+  requestRightSidebarVisibility('open', {
+    sessionId,
+    userInitiated,
+    ...(skipAutoNavigate ? { skipNavigate: true } : {}),
+  });
   const bucketBefore = getBucket(sessionId);
   if (!bucketBefore.hydrated) {
     await ensureHydrated(sessionId);
@@ -116,29 +127,21 @@ export async function openBotGlanceTab(opts: OpenBotGlanceTabOptions): Promise<s
   const bucket = getBucket(sessionId);
   const existing = bucket.tabs.find((t) => t.kind === 'bot-glance');
 
-  let tabId: string;
-  if (existing) {
-    tabId = existing.id;
-    await patchTabState(sessionId, tabId, nextState);
-    if (bucket.activeTabId !== tabId) {
-      await setActiveTab(sessionId, tabId);
+  if (!current()) {
+    if (isDataOwnerGenerationCurrent(owner) && !bucket.tabs.length && selectedTaskId == null) {
+      await addOrFocusSingletonTab(sessionId, 'bot-glance', nextState(null), { activate: false });
     }
-  } else {
-    const initialState = nextState(null);
-    const tab = await addOrFocusSingletonTab(sessionId, 'bot-glance', initialState);
-    tabId = tab.id;
-    await patchTabState(sessionId, tabId, nextState);
-    await setActiveTab(sessionId, tabId);
+    return '';
   }
-  if (userInitiated) {
-    revealSessionTab(sessionId, tabId);
+  const tab = existing ?? await addOrFocusSingletonTab(sessionId, 'bot-glance', nextState(null), { activate: false });
+  if (existing) await patchTabState(sessionId, tab.id, nextState);
+  if (!current()) return '';
+  if (getBucket(sessionId).activeTabId !== tab.id) {
+    await setActiveTab(sessionId, tab.id, { userInitiated });
   }
-  requestRightSidebarVisibility('open', {
-    sessionId,
-    userInitiated,
-    ...(skipAutoNavigate ? { skipNavigate: true } : {}),
-  });
-  return tabId;
+  if (!current()) return '';
+  if (userInitiated) revealSessionTab(sessionId, tab.id);
+  return tab.id;
 }
 
 export async function toggleBotGlanceTab(opts: {
@@ -152,7 +155,9 @@ export async function toggleBotGlanceTab(opts: {
   visibleTabId?: string | null;
 }): Promise<void> {
   const { sessionId, bot, cloudHome, rightSidebarCollapsed, visibleTabId } = opts;
+  const isCurrent = beginSidebarSelection();
   await ensureHydrated(sessionId);
+  if (!isCurrent()) return;
   const bucket = getBucket(sessionId);
   const activeId = visibleTabId === undefined ? bucket.activeTabId : visibleTabId;
   const activeTab = bucket.tabs.find((tab) => tab.id === activeId);
@@ -176,6 +181,7 @@ export async function toggleBotGlanceTab(opts: {
     bot,
     cloudHome,
     selectedTaskId: undefined,
+    isCurrent,
     userInitiated: true,
   });
 }

@@ -1,3 +1,4 @@
+import { beginSidebarSelection } from '@/features/right-sidebar/lib/sidebarSelection';
 import { approvedGhostWorkspaceWebOrigin, workspaceWebGuestKey } from '../../shared/ghostWorkspaceWeb';
 import { installedGhostStoragePart } from '../../shared/pluginIdentity';
 import { ghostInstallApprovalToken } from '../../shared/ghost';
@@ -10,6 +11,7 @@ import { requestRightSidebarVisibility } from '@/features/right-sidebar/lib/side
 
 interface WorkbenchNavigation {
   owner: DataOwnerGeneration;
+  current: () => boolean;
   instanceId: string;
   approval: string;
   sessionId: string;
@@ -30,7 +32,7 @@ export function takeWorkbenchNavigation(instanceId: string, sessionId: string, t
       request.tabId !== tabId || request.guestKey !== guestKey) return null;
   pending = null;
   const ghost = readInstalledGhostsSnapshot().find(item => installedGhostStoragePart(item) === instanceId);
-  if (!isDataOwnerGenerationCurrent(request.owner) || ghost?.manifest.id !== 'buildr-workspace' ||
+  if (!request.current() || !isDataOwnerGenerationCurrent(request.owner) || ghost?.manifest.id !== 'buildr-workspace' ||
       ghostInstallApprovalToken(ghost.approval) !== request.approval ||
       approvedGhostWorkspaceWebOrigin(ghost) !== new URL(pageUrl).origin ||
       new URL(request.url).origin !== new URL(pageUrl).origin) return null;
@@ -38,10 +40,25 @@ export function takeWorkbenchNavigation(instanceId: string, sessionId: string, t
 }
 
 const openingTabs = new Map<string, Promise<{ id: string }>>();
-let lastGesture = 0;
 
-export async function openWorkbenchTab(sessionId: string, target: { origin: string; path: string }): Promise<boolean> {
-  const gesture = ++lastGesture;
+export async function openWorkbenchTab(
+  sessionId: string,
+  target: { origin: string; path: string },
+  current = beginSidebarSelection(),
+): Promise<boolean> {
+  try {
+    return await resolveWorkbenchTab(sessionId, target, current);
+  } catch (error) {
+    if (!current()) return true;
+    throw error;
+  }
+}
+
+async function resolveWorkbenchTab(
+  sessionId: string,
+  target: { origin: string; path: string },
+  current: () => boolean,
+): Promise<boolean> {
   const owner = getDataOwnerGeneration();
   if (getSessionDeviceId(sessionId)) throw new Error('Workbench belongs to another device');
   const matches = readInstalledGhostsSnapshot().filter(ghost => ghost.manifest.id === 'buildr-workspace' &&
@@ -55,6 +72,7 @@ export async function openWorkbenchTab(sessionId: string, target: { origin: stri
     window.electronAPI.ghosts.resolveWorkspaceWeb(instanceId, sessionId),
     ensureHydrated(sessionId),
   ]);
+  if (!current()) return true;
   const guestKey = workspaceWebGuestKey(page, 'sidebar');
   if (!page || !guestKey || new URL(page.url).origin !== target.origin || !isDataOwnerGenerationCurrent(owner)) {
     throw new Error('Workbench unavailable in this session');
@@ -64,18 +82,18 @@ export async function openWorkbenchTab(sessionId: string, target: { origin: stri
     return tab.kind === 'plugin-view' && state?.instanceId === instanceId && !state.resourceViewId &&
       effectivePluginView(state, ghost) === 'main';
   });
-  if (gesture !== lastGesture) return true;
   const key = JSON.stringify([owner, sessionId, instanceId]);
   let opening = openingTabs.get(key);
   if (!existing && !opening) {
-    opening = addTab(sessionId, 'plugin-view', { instanceId, view: 'main' }).finally(() => openingTabs.delete(key));
+    opening = addTab(sessionId, 'plugin-view', { instanceId, view: 'main' }, { activate: false })
+      .finally(() => openingTabs.delete(key));
     openingTabs.set(key, opening);
   }
   const tab = opening ? await opening : existing!;
-  if (!isDataOwnerGenerationCurrent(owner) || gesture !== lastGesture) return true;
-  if (existing) await setActiveTab(sessionId, tab.id);
-  if (!isDataOwnerGenerationCurrent(owner) || gesture !== lastGesture) return true;
-  pending = { instanceId, sessionId, tabId: tab.id, owner, approval, guestKey, url: target.origin + target.path };
+  if (!current()) return true;
+  await setActiveTab(sessionId, tab.id);
+  if (!current()) return true;
+  pending = { current, instanceId, sessionId, tabId: tab.id, owner, approval, guestKey, url: target.origin + target.path };
   revealSessionTab(sessionId, tab.id);
   requestRightSidebarVisibility('open', { sessionId, userInitiated: true });
   for (const notify of listeners) notify();

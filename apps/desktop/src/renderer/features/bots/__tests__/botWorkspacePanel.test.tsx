@@ -15,7 +15,8 @@ import { useTaskSnoozeClock } from '@/features/cc-agent/sidebar/useInboxUnread';
 import { usePartnerInboxTaskAction } from '@/features/cc-agent/hooks/usePartnerInboxTaskAction';
 import { projectIdentityKeyForSession } from '@/features/cc-agent/lib/projectGrouping';
 import { parseQualifiedSessionRef } from '../botFollowScopes';
-import { _resetStore, addTab, getBucket } from '@/features/right-sidebar/store';
+import { useEffect, useState, useSyncExternalStore } from 'react';
+import { _resetStore, addTab, getBucket, subscribe as subscribeTabs } from '@/features/right-sidebar/store';
 import { onRequestRightSidebarVisibility } from '@/features/right-sidebar/lib/sidebarCommands';
 import { isTabKindDetachable } from '@/features/right-sidebar/registry';
 import { buildSessionCreatedBy, parseSessionCreatedBy } from '../../../../shared/sessionOrigin';
@@ -143,6 +144,7 @@ vi.mock('@/features/cc-agent/lib/sessionBindingAction', () => ({
   readBindingActionState: h.bindingState,
 }));
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({
+  getSessionDeviceId: (id: string) => h.remoteSessions.find((s) => s.id === id)?.deviceLinkDeviceId,
   useRemoteProjectSessions: () => h.remoteSessions,
   useRemoteSessionScheduleInfo: () => undefined,
   useRemoteSessionScheduleBindings: () => [],
@@ -231,7 +233,9 @@ vi.mock('../BotHomeComputerSetting', () => ({
 vi.mock('@/features/cc-agent/CCAgentSessionView', () => ({
   CCAgentSessionView: (props: Record<string, unknown>) => {
     h.embeddedProps.push(props);
-    return <div data-testid="embedded-session-view" data-session-id={String(props.sessionIdProp)} />;
+    return <div data-testid="embedded-session-view" data-session-id={String(props.sessionIdProp)}>
+      {h.duplex && <textarea aria-label="Task draft" />}
+    </div>;
   },
 }));
 vi.mock('@/features/right-sidebar/lib/openBotGlanceTab', async (importOriginal) => {
@@ -728,6 +732,72 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
     h.showProjectName = false;
     view.rerender(overview());
     expect(row().queryByText('Alpha Workspace')).toBeNull();
+  });
+
+  it('keeps the visible partner, activity, task and focused draft after a slower partner finishes', async () => {
+    const { openBotGlanceTab, hydrateBotGlanceTabState } =
+      await vi.importActual<typeof import('@/features/right-sidebar/lib/openBotGlanceTab')>('@/features/right-sidebar/lib/openBotGlanceTab');
+    h.duplex = true;
+    h.sessions = [makeSession({ id: 'task-b', title: 'Task B' })];
+    _resetStore();
+    const loading = Promise.withResolvers<void>();
+    const subscribe = () => () => {};
+    vi.stubGlobal('electronAPI', {
+      localDb: {
+        messages: { onCreated: subscribe, onDeleted: subscribe },
+        rightSidebarTabs: {
+          list: async ({ sessionId }: { sessionId: string }) => {
+            if (sessionId === 'slow') await loading.promise;
+            return { tabs: [], activeTabId: null, persistable: false };
+          },
+        },
+      },
+      maker: {
+        listAgentBotActivities: async () => [{ rootId: 'activity-b', title: 'Activity B',
+          projects: [{ id: 'b', title: 'Task B', phase: 'working', sessionId: 'task-b' }] }],
+        onBuddyActivityChanged: subscribe, onInteractionRequest: subscribe, onInteractionDismissed: subscribe,
+      },
+    });
+    let previous: Promise<string> | undefined;
+    function SidebarHost() {
+      const [sessionId, setSessionId] = useState('');
+      useEffect(() => onRequestRightSidebarVisibility((action, opts) => {
+        if (action === 'open' && opts.sessionId) setSessionId(opts.sessionId);
+      }), []);
+      const bucket = useSyncExternalStore(subscribeTabs, () => getBucket(sessionId));
+      const tab = bucket.tabs.find(item => item.id === bucket.activeTabId);
+      return <>
+        <button onClick={() => { previous = openBotGlanceTab({
+          sessionId: 'slow', bot: { id: 'other', name: 'Other' }, selectedTaskId: null,
+        }); }}>Partner A</button>
+        <button onClick={() => void openBotGlanceTab({
+          sessionId: ctx.sessionId, bot: { id: 'bot-1', name: 'Cindy' }, selectedTaskId: 'task-b',
+        })}>Partner B</button>
+        {tab?.kind === 'bot-glance' && <BotGlanceTabBody key={tab.id} ctx={{ ...ctx, sessionId, tabId: tab.id }}
+          state={hydrateBotGlanceTabState(tab.state)} active shellVisible />}
+      </>;
+    }
+    try {
+      render(<SidebarHost />);
+      fireEvent.click(screen.getByText('Partner A'));
+      fireEvent.click(screen.getByText('Partner B'));
+      const parent = await screen.findByRole('button', { name: 'Activity B' });
+      const draft = screen.getByLabelText('Task draft') as HTMLTextAreaElement;
+      draft.focus();
+      fireEvent.change(draft, { target: { value: 'Unsaved B' } });
+      await act(async () => { loading.resolve(); await previous; });
+      expect(screen.getByTitle('Cindy')).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Activity B' })).toBe(parent);
+      expect(screen.getByTestId('embedded-session-view').getAttribute('data-session-id')).toBe('task-b');
+      expect(document.activeElement).toBe(draft);
+      expect(draft.value).toBe('Unsaved B');
+      expect(getBucket(ctx.sessionId).tabs.find(tab => tab.kind === 'dm-thread')?.state)
+        .toMatchObject({ rootClientId: 'activity-b' });
+    } finally {
+      h.duplex = false;
+      vi.unstubAllGlobals();
+      _resetStore();
+    }
   });
 
   it('reconciles a direct task link with its own activity, ignores a late parent and scopes the task picker', async () => {

@@ -93,14 +93,16 @@ vi.mock('@/lib/sidebarTabWindowState', () => ({
 
 import '../plugins';
 import { TabTitleLabel } from '../TabBar';
-import { _resetStore, getBucket, addTab } from '../store';
+import { _resetStore, getBucket, addTab, ensureHydrated } from '../store';
+import { openBotGlanceTab } from '../lib/openBotGlanceTab';
 import {
   __resetGlobalTabsForTest,
   activateGlobalTab,
   addGlobalPluginTab,
+  subscribeRevealSessionTab,
 } from '../globalTabs';
 import { __resetTabGroupsForTest, getGroupActiveTabId } from '../tabGroups';
-import { onRequestRightSidebarVisibility } from '../lib/sidebarCommands';
+import { onRequestRightSidebarVisibility, requestRightSidebarVisibility } from '../lib/sidebarCommands';
 import {
   openDmThreadTab,
   openGroupThreadListTab,
@@ -389,6 +391,122 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('requests A then B before hydration and never reveals the late overview', async () => {
+    const loading = Promise.withResolvers<void>();
+    const ipc = window.electronAPI.localDb.rightSidebarTabs;
+    vi.mocked(ipc.list).mockImplementationOnce(async () => {
+      await loading.promise;
+      return { tabs: [], activeTabId: null, persistable: true };
+    });
+    const reveal = vi.fn();
+    const off = subscribeRevealSessionTab(reveal);
+    try {
+      const first = openBotGlanceTab({ sessionId: 'partner-a', bot: { id: 'one', name: '工作' }, selectedTaskId: null });
+      const last = await openBotGlanceTab({ sessionId: 'partner-b', bot: { id: 'two', name: '生活' }, selectedTaskId: 'task-b' });
+      expect(mocks.visibilityRequests.map(item => item.sessionId)).toEqual(['partner-a', 'partner-b']);
+      loading.resolve();
+      await first;
+      expect(mocks.visibilityRequests.map(item => item.sessionId)).toEqual(['partner-a', 'partner-b']);
+      expect(getBucket('partner-a').tabs[0].state).toMatchObject({ botId: 'one', selectedTaskId: null });
+      expect(getBucket('partner-a').activeTabId).toBeNull();
+      expect(getBucket('partner-b').tabs[0].state).toMatchObject({ botId: 'two', selectedTaskId: 'task-b' });
+      expect(reveal).toHaveBeenCalledExactlyOnceWith('partner-b', last);
+    } finally {
+      off();
+    }
+  });
+
+  it('does not clear a remembered partner task when its old overview loads after returning to main chat', async () => {
+    const loading = Promise.withResolvers<void>();
+    const ipc = window.electronAPI.localDb.rightSidebarTabs;
+    const saved = { botId: 'one', selectedTaskId: 'saved-task' };
+    vi.mocked(ipc.list).mockImplementationOnce(async () => {
+      await loading.promise;
+      return {
+        tabs: [{
+          id: 'saved', sessionId: 'main', kind: 'bot-glance', state: saved,
+          position: 0, isActive: true, createdAt: 1, updatedAt: 1,
+        }],
+        activeTabId: 'saved',
+      };
+    });
+    const pending = openBotGlanceTab({ sessionId: 'main', bot: { id: 'one', name: '工作' }, selectedTaskId: null });
+    requestRightSidebarVisibility('close', { sessionId: 'main', userInitiated: true });
+    loading.resolve();
+    await pending;
+    expect(mocks.visibilityRequests.map(item => item.visibility)).toEqual(['open', 'close']);
+    expect(getBucket('main').tabs[0].state).toMatchObject(saved);
+    expect(ipc.upsert).not.toHaveBeenCalled();
+    expect(ipc.setActive).not.toHaveBeenCalled();
+  });
+
+  it('keeps the last task when the first creation finishes late and restores it after a partner round trip', async () => {
+    const sessionId = 'main';
+    const bot = { id: 'one', name: '工作' };
+    await ensureHydrated(sessionId);
+    const created = Promise.withResolvers<void>();
+    const ipc = window.electronAPI.localDb.rightSidebarTabs;
+    vi.mocked(ipc.upsert).mockImplementationOnce(async () => {
+      await created.promise;
+      return { ok: true };
+    });
+    const first = openBotGlanceTab({ sessionId, bot, selectedTaskId: 'old' });
+    const second = openBotGlanceTab({ sessionId, bot, selectedTaskId: 'new' });
+    created.resolve();
+    await Promise.all([first, second]);
+    await openBotGlanceTab({ sessionId: 'other', bot: { id: 'two', name: '生活' }, selectedTaskId: 'other-task' });
+    await openBotGlanceTab({ sessionId, bot });
+    expect(getBucket(sessionId).tabs).toMatchObject([{ state: { selectedTaskId: 'new' } }]);
+    expect(getBucket('other').tabs).toMatchObject([{ state: { selectedTaskId: 'other-task' } }]);
+  });
+
+  it('keeps the newer activity selected when a task activation returns late', async () => {
+    const scope = { botId: 'one', rootSessionId: 'main', activity: true as const };
+    const activity = await openDmThreadTab({ ...scope, rootClientId: 'old' });
+    const ipc = window.electronAPI.localDb.rightSidebarTabs;
+    const activated = Promise.withResolvers<void>();
+    const started = Promise.withResolvers<void>();
+    vi.mocked(ipc.setActive).mockImplementationOnce(async () => {
+      started.resolve();
+      await activated.promise;
+      return { ok: true };
+    });
+    const pending = openBotGlanceTab({ sessionId: 'main', bot: { id: 'one', name: '工作' }, selectedTaskId: 'task' });
+    await started.promise;
+    await openDmThreadTab({ ...scope, rootClientId: 'new' });
+    activated.resolve();
+    await pending;
+    expect(getGroupActiveTabId('right', 'main')).toBe(activity);
+    expect(getBucket('main').activeTabId).toBe(activity);
+    expect(getBucket('main').tabs).toMatchObject([
+      { kind: 'dm-thread', state: { rootClientId: 'new' } },
+      { kind: 'bot-glance', state: { selectedTaskId: 'task' } },
+    ]);
+  });
+
+  it('keeps an independent tab active while a previous activity is saved and ignores late background parents', async () => {
+    const state = { botId: 'one', rootSessionId: 'main', activity: true as const };
+    const created = Promise.withResolvers<void>();
+    const started = Promise.withResolvers<void>();
+    const ipc = window.electronAPI.localDb.rightSidebarTabs;
+    vi.mocked(ipc.upsert).mockImplementationOnce(async () => {
+      started.resolve();
+      await created.promise;
+      return { ok: true };
+    });
+    const first = openDmThreadTab({ ...state, rootClientId: 'old' });
+    await started.promise;
+    const background = openDmThreadTab({ ...state, rootClientId: 'obsolete', background: () => true });
+    const global = addGlobalPluginTab('buildr-workspace')!;
+    activateGlobalTab(global.id, 'main');
+    created.resolve();
+    await Promise.all([first, background]);
+    expect(getGroupActiveTabId('right', 'main')).toBe(global.id);
+    expect(getBucket('main').tabs).toMatchObject([{ state: { rootClientId: 'old' } }]);
+    expect(mocks.visibilityRequests).toHaveLength(0);
+    expect(ipc.setActive).not.toHaveBeenCalled();
   });
 
   it('keeps one activity per partner and updates the parent behind direct task links without moving focus', async () => {

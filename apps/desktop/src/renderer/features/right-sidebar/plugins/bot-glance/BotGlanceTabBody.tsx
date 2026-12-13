@@ -1,3 +1,4 @@
+import { beginSidebarSelection, captureSidebarSelection } from '../../lib/sidebarSelection';
 import { ExecutionPicker } from '@/features/bots/ExecutionPicker';
 import { useAgentBotActivities } from '@/features/bots/useAgentBotActivities';
 import { openDmThreadTab } from '../../lib/openTopicTab';
@@ -366,6 +367,7 @@ function BotGlanceTabBodyInner({
 
   const executionId = viewVisible && activeSubTab === 'overview' && matchedLocalProfile?.capabilities?.workMode === 'agent-duplex'
     && !state.selectedTaskDeviceId ? state.selectedTaskId : null;
+  const executionSelected = useMemo(captureSidebarSelection, [ctx.sessionId, executionId, rawState]);
   const parent = useAgentBotActivities(liveBot.id, ctx.sessionId,
     executionId ? { executionSessionId: executionId } : undefined, Boolean(executionId));
   const activity = parent.rows?.[0];
@@ -375,13 +377,14 @@ function BotGlanceTabBodyInner({
     let current = true;
     void openDmThreadTab({
       botId: liveBot.id, rootSessionId: ctx.sessionId, rootClientId: rootId, activity: true,
-      background: () => current,
+      background: () => current && executionSelected(),
     }).catch(() => { if (current) toast.error(t('bots.dmThread.openFailed')); });
     return () => { current = false; };
-  }, [ctx.sessionId, executionId, liveBot.id, rootId, t]);
+  }, [ctx.sessionId, executionId, executionSelected, liveBot.id, rootId, t]);
 
   const switchSubTab = useCallback(
     (next: BotGlanceSubTab) => {
+      beginSidebarSelection();
       ctx.patchState({
         ...state,
         activeSubTab: next,
@@ -394,6 +397,7 @@ function BotGlanceTabBodyInner({
 
   const selectTask = useCallback(
     (taskId: string | null, deviceId: string | null = null) => {
+      beginSidebarSelection();
       ctx.patchState({
         ...state,
         activeSubTab: 'overview',
@@ -412,7 +416,9 @@ function BotGlanceTabBodyInner({
         if (origin && origin !== task.deviceLinkDeviceId) return;
         remoteProjectsStore.pinSessionOrigin(task.deviceLinkDeviceId, task.id);
       }
-      navigate(await resolveSessionRoute(task.id, task));
+      const current = beginSidebarSelection();
+      const route = await resolveSessionRoute(task.id, task);
+      if (current()) navigate(route);
     },
     [navigate],
   );

@@ -732,7 +732,13 @@ export async function addTab(
       return newTab;
     }
     log.error('addTab IPC failed; rolling back cache', { sessionId, kind, err });
-    setBucket(sessionId, { tabs: prev.tabs, activeTabId: prev.activeTabId });
+    const latest = getBucket(sessionId);
+    if (latest.tabs.some(tab => tab.id === id)) {
+      setBucket(sessionId, {
+        tabs: latest.tabs.filter(tab => tab.id !== id),
+        activeTabId: latest.activeTabId === id ? prev.activeTabId : latest.activeTabId,
+      });
+    }
     forgetClosedTab(sessionId, id, kind);
     if (rowCommitted) {
       try {
@@ -749,12 +755,12 @@ export async function addOrFocusSingletonTab(
   sessionId: string,
   kind: TabKindId,
   initialState: unknown = null,
-  opts?: { groupId?: TabGroupId },
+  opts?: { groupId?: TabGroupId; activate?: boolean },
 ): Promise<TabState> {
   const bucket = getBucket(sessionId);
   const existing = bucket.tabs.find((t) => t.kind === kind);
   if (existing) {
-    if (bucket.activeTabId !== existing.id) {
+    if (opts?.activate !== false && bucket.activeTabId !== existing.id) {
       await setActiveTab(sessionId, existing.id);
     }
     return existing;
@@ -1005,7 +1011,7 @@ export async function setActiveTab(sessionId: string, tabId: string | null, opti
   }
   if (tabId === prev.activeTabId) return;
   if (tabId !== null && !prev.tabs.some((t) => t.id === tabId)) return;
-  setBucket(sessionId, { activeTabId: tabId });
+  const activated = setBucket(sessionId, { activeTabId: tabId });
   try {
     const ipc = ipcApi();
     if (ipc && shouldPersist(sessionId)) await ipc.setActive({ sessionId, id: tabId });
@@ -1015,7 +1021,9 @@ export async function setActiveTab(sessionId: string, tabId: string | null, opti
       return;
     }
     log.error('setActiveTab IPC failed; rolling back cache', { sessionId, tabId, err });
-    setBucket(sessionId, { activeTabId: prev.activeTabId });
+    if (getBucket(sessionId) === activated) {
+      setBucket(sessionId, { activeTabId: prev.activeTabId });
+    }
     throw err;
   }
 }

@@ -1,3 +1,5 @@
+import { beginSidebarSelection } from './sidebarSelection';
+
 export type SidebarVisibilityRequest = 'open' | 'close';
 
 export interface SidebarVisibilityRequestOptions {
@@ -24,6 +26,7 @@ export function requestRightSidebarVisibility(
   visibility: SidebarVisibilityRequest,
   opts: SidebarVisibilityRequestOptions = {},
 ): void {
+  if (visibility === 'close' && opts.userInitiated) beginSidebarSelection();
   for (const l of listeners) {
     try {
       l(visibility, opts);

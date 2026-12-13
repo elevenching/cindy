@@ -1,3 +1,4 @@
+import { beginSidebarSelection } from '@/features/right-sidebar/lib/sidebarSelection';
 import { DockedSidebarChromeSpacer } from '@/components/layout/DockedSidebarChromeSpacer';
 import {
   memo,
@@ -448,6 +449,7 @@ export const RightSidebarShell = memo(function RightSidebarShell({
         log.warn('handleAdd ignored: Subagents surface is unavailable for this harness');
         return;
       }
+      const current = beginSidebarSelection();
       if (kind === 'group-thread-list') {
         const groupIdForList = groupIdFromBotGroupSidebarSessionId(sessionId);
         if (groupIdForList) {
@@ -485,7 +487,7 @@ export const RightSidebarShell = memo(function RightSidebarShell({
         : addTab(sessionId, kind, initialState, addOpts);
       void action
         .then((tab) => {
-          if (!soloMode && tab?.id) setGroupActiveTabId(groupId, sessionId, tab.id);
+          if (current() && !soloMode && tab?.id) setGroupActiveTabId(groupId, sessionId, tab.id);
         })
         .catch((err) => {
           toast.error(
@@ -532,6 +534,7 @@ export const RightSidebarShell = memo(function RightSidebarShell({
 
   const handleClose = useCallback(
     (tabId: string) => {
+      beginSidebarSelection();
       if (isGlobalTabId(tabId)) {
         removeGlobalTab(tabId);
         return;
@@ -546,6 +549,7 @@ export const RightSidebarShell = memo(function RightSidebarShell({
 
   const handleActivate = useCallback(
     (tabId: string) => {
+      if (soloMode || !isGlobalTabId(tabId)) beginSidebarSelection();
       const selection = tabId === activeTabId ? undefined : tabs.find(tab => tab.id === tabId);
       const kind = selection?.kind === 'plugin-view' ? 'panel'
         : selection?.kind === 'plugin-task' && !deviceLinkDeviceId && !remoteHostId ? 'task-view' : undefined;

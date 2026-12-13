@@ -1012,6 +1012,26 @@ describe('RSB store', () => {
   });
 
   describe('setActiveTab', () => {
+    it('preserves the later selection when a previous activation or creation fails', async () => {
+      const task = await store.addTab('s1', 'bot-glance');
+      const activity = await store.addTab('s1', 'dm-thread');
+      const failed = Promise.withResolvers<void>();
+      ipc.setActive.mockReturnValueOnce(failed.promise);
+      const prior = store.setActiveTab('s1', task.id);
+      const workbench = await store.addTab('s1', 'plugin-view');
+      failed.reject(new Error('late activation'));
+      await expect(prior).rejects.toThrow('late activation');
+      expect(store.getBucket('s1').activeTabId).toBe(workbench.id);
+      const insert = Promise.withResolvers<void>();
+      ipc.upsert.mockReturnValueOnce(insert.promise);
+      const creating = store.addTab('s1', 'file-browser', null, { activate: false });
+      await store.setActiveTab('s1', activity.id);
+      insert.reject(new Error('late creation'));
+      await expect(creating).rejects.toThrow('late creation');
+      expect(store.getBucket('s1').activeTabId).toBe(activity.id);
+      expect(store.getBucket('s1').tabs.map(tab => tab.id)).toEqual([task.id, activity.id, workbench.id]);
+    });
+
     it('updates activeTabId optimistically', async () => {
       const a = await store.addTab('s1', 'file-browser', null);
       const b = await store.addTab('s1', 'file-browser', null);

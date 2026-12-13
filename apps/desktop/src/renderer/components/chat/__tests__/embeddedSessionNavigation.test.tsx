@@ -817,6 +817,22 @@ describe('sidebar-embedded session navigation boundary', () => {
     expect(source).toContain('[navigationMode, sessionId],');
   });
 
+  it('keeps the second reference selected when a different chip finishes resolving late', async () => {
+    const first = deferred<Awaited<ReturnType<typeof mocks.getSession>>>();
+    mocks.getSession.mockReturnValueOnce(first.promise);
+    render(<>
+      <SessionLinkChip href="cindy://session/slow" label="Slow" />
+      <SessionLinkChip href="cindy://session/fast?message=original" label="Fast" />
+    </>);
+    fireEvent.click(screen.getByText('Slow'));
+    fireEvent.click(screen.getByText('Fast'));
+    await waitFor(() => expect(mocks.navigate).toHaveBeenCalledTimes(1));
+    await act(async () => first.resolve({ id: 'slow', title: 'Slow', status: 'active' }));
+    expect(mocks.navigate).toHaveBeenCalledExactlyOnceWith('/cc-agent/fast', expect.objectContaining({
+      state: expect.objectContaining({ searchJump: expect.objectContaining({ messageClientId: 'original' }) }),
+    }));
+  });
+
   it('opens a local task in the current window using the validated session', async () => {
     render(<SessionLinkChip href="xdt-maker://session/session-d" label="Session D" />);
     fireEvent.click(screen.getByRole('button'));

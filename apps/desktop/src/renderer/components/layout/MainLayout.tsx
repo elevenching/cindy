@@ -7,7 +7,7 @@ import { useRememberedPluginMaximize } from './useRememberedPluginMaximize';
 import { toast } from '@/lib/toast';
 import { openSettingsNavigation } from '@/lib/settingsNavigation';
 import { FirstRunGuide } from '@/features/first-run-guide/FirstRunGuide';
-import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { beginSidebarSelection, captureSidebarSelection } from '@/features/right-sidebar/lib/sidebarSelection';
 import { PerformanceTrace, openPerformanceTrace } from '@/components/performance-trace/PerformanceTrace';
 import { readInstalledGhostsSnapshot } from '@/cindy-brain/useInstalledGhosts';
 import { usePluginUiWindowCandidates, PluginUiSlotControls } from '@/cindy-brain/PluginUiContributions';
@@ -793,10 +793,7 @@ export function MainLayout() {
   const sessionEntryDepsRef = useRef({ navigate, navigateToOrdinarySession });
   sessionEntryDepsRef.current = { navigate, navigateToOrdinarySession };
   const [navigateToSession] = useState(() => createSessionEntryNavigator({
-    captureOwner: () => {
-      const owner = getDataOwnerGeneration();
-      return () => isDataOwnerGenerationCurrent(owner);
-    },
+    captureOwner: captureSidebarSelection,
     isRemoteDevice: async (deviceId) => deviceId !== await window.electronAPI.getDeviceId(),
     readKnownBotRoute: (sessionId) => botRouteForOwnedSession(getBotProfiles(), sessionId)
       ?? remoteBotRouteForSession(readRemoteBots(), sessionId),
@@ -954,6 +951,7 @@ export function MainLayout() {
         return;
       }
       if (payload.type === 'session') {
+        const selected = beginSidebarSelection();
         const request = ++sessionLinkRequest.current;
         const openMainTask = () =>
           navigateToSession(payload.id, payload.messageClientId, payload.islandEntryId, payload.deviceId);
@@ -961,9 +959,8 @@ export function MainLayout() {
           openMainTask();
           return;
         }
-        const owner = getDataOwnerGeneration();
         const originalPath = currentPathRef.current;
-        const current = () => isDataOwnerGenerationCurrent(owner) && sessionLinkRequest.current === request
+        const current = () => selected() && sessionLinkRequest.current === request
           && currentPathRef.current === originalPath;
         void (async () => {
           const opened = await openDispatchedTaskIfKnown({
@@ -973,7 +970,7 @@ export function MainLayout() {
           }, navigate, current);
           if (!opened && current()) openMainTask();
         })().catch(() => {
-          if (isDataOwnerGenerationCurrent(owner)) toast.error(t('chat.markdownRenderer.openLinkFailed'));
+          if (current()) toast.error(t('chat.markdownRenderer.openLinkFailed'));
         });
         return;
       }
@@ -1108,6 +1105,7 @@ export function MainLayout() {
 
   const handleCloseRightSidebar = useStableCallback(() => {
     if (rsbDetached || isRightSidebarCollapsed) return;
+    beginSidebarSelection();
     onUserCollapseRightSidebar();
     rightSidebarRef.current?.requestAnimateNextChange();
     writeCollapsedFor(rightSidebarSessionId, true);
@@ -1124,6 +1122,7 @@ export function MainLayout() {
     if (!rsbWindow.loaded) return;
     if (rsbDetached) {
       if (rsbWindow.open) {
+        beginSidebarSelection();
         void window.electronAPI.rightSidebarWindow
           .close()
           .catch((err) => log.warn('hide detached right sidebar failed', err));

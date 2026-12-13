@@ -1,3 +1,4 @@
+import { beginSidebarSelection } from '@/features/right-sidebar/lib/sidebarSelection';
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
 import { Archive, ArchiveRestore, Check, ChevronDown, ListTree, Monitor, MessageCircle, GitPullRequest } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
@@ -292,7 +293,10 @@ function useCindyComputerRows(bot: BotChatIdentity, enabled: boolean): ComputerR
     current: option.key === currentKey,
     online: !isBotKnownOffline(option.online, 'deviceId' in option.bot ? option.bot.connectionKnown : undefined),
     unread: option.unread,
-    onSelect: () => navigate(option.route),
+    onSelect: () => {
+      beginSidebarSelection();
+      navigate(option.route);
+    },
   }));
 }
 
@@ -502,7 +506,8 @@ function Activity({ bot, onClose, activityProjectIds }: {
   const [showHistory, toggleHistory] = useToggle();
   const openTask = async (task: Session) => {
     const path = window.location.hash;
-    const current = () => path === window.location.hash;
+    const selected = beginSidebarSelection();
+    const current = () => selected() && path === window.location.hash;
     onClose();
     try {
       if (isBotDispatchedTask(task, creators) && await openDispatchedTaskIfKnown({
@@ -808,7 +813,11 @@ function GlanceContents({ bot, sessionId, cloudHome, homeSwitch, activities, sho
   const [manage, setManage] = useState(false);
   if (showActivities && !manage) return <ActivityPicker key={activities.archiveRevision}
     bot={bot} sessionId={sessionId} activities={activities} onClose={close}
-    onAll={() => { pin(); setManage(true); }} />;
+    onAll={() => {
+      beginSidebarSelection();
+      pin();
+      setManage(true);
+    }} />;
   return <>
     <div data-glance-management={showActivities || undefined} className="flex shrink-0 items-center gap-3 px-4 pb-1 pt-3">
       <BotAvatar bot={bot} size="md" />

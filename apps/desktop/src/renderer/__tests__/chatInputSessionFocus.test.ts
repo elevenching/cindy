@@ -232,9 +232,12 @@ describe('ChatInput session switch focus contract', () => {
     expect(chatInputSource).toContain('onAccepted: markRecentPluginUsage');
     expect(successfulSendBlock).toContain('markRecentPluginUsage();');
     expect(newMakerDraftRouteSource.match(/opts\?\.onAccepted\?\.\(\);/g)).toHaveLength(10);
-    expect(newMakerDraftRouteSource).toContain('if (accepted) opts?.onAccepted?.();\n              else restoreEngineFirstMessageDraft();');
-    expect(newMakerDraftRouteSource).toContain(
-      'if (accepted) {\n                remoteProjectsStore.clearCreationPreview(remoteSessionId);\n                opts?.onAccepted?.();\n                return;\n              }',
+    const sendCode = newMakerDraftRouteSource.replace(/\s+/g, ' ');
+    expect(sendCode).toContain(
+      'if (!isCurrentDataOwner()) return; if (accepted) { clearSubmittedDraft(); opts?.onAccepted?.(); } else { restoreEngineFirstMessageDraft(); }',
+    );
+    expect(sendCode).toContain(
+      'if (accepted) { remoteProjectsStore.clearCreationPreview(remoteSessionId); if (!queuedForHost) clearSubmittedDraft(); opts?.onAccepted?.(); return; }',
     );
     expect(worktreeSendBlock).toContain('if (accepted) {');
     expect(worktreeSendBlock).toContain('opts?.onAccepted?.();');
@@ -333,13 +336,17 @@ describe('ChatInput session switch focus contract', () => {
   it('refreshes the local restore snapshot only while the editor still owns the source draft', () => {
     const refreshBlock = extractBetween(
       chatInputSource,
+      'let routedText = expandGhostCommand(text, eligibleGhosts);',
       'const sendSnapshot = captureComposerSendSnapshot(',
-      'let recentUsageMarked = false;',
     );
 
     expect(refreshBlock).toContain('!optimisticallyClearRemoteComposer');
     expect(refreshBlock).toContain('editorOwnsSourceDraft({');
+    expect(refreshBlock).toContain('editorStorageKey: storageKeyForDraftRef.current,');
+    expect(refreshBlock).toContain('sourceStorageKey,');
     expect(refreshBlock).toContain('documentBeforeOptimisticClear = editor.getJSON();');
+    expect(refreshBlock).toContain('attachmentsBeforeOptimisticClear = [...latestAttachmentsRef.current];');
+    expect(refreshBlock).toContain('commentsBeforeOptimisticClear = [...browserCommentsRef.current];');
     expect(refreshBlock.indexOf('editorOwnsSourceDraft({')).toBeLessThan(
       refreshBlock.indexOf('documentBeforeOptimisticClear = editor.getJSON();'),
     );

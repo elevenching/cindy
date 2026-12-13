@@ -1,3 +1,4 @@
+import { beginSidebarSelection } from '@/features/right-sidebar/lib/sidebarSelection';
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { AppWindow, CornerDownRight } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
@@ -78,10 +79,11 @@ export function useSessionLinkTarget(
   );
   const openTarget = async (separate: boolean) => {
     if (!target || !sessionId) return;
+    const selected = separate ? () => true : beginSidebarSelection();
     const navigationRequestVersion = ++navigationRequestVersionRef.current;
     const owner = getDataOwnerGeneration();
     const path = window.location.hash;
-    const active = () => navigationRequestVersionRef.current === navigationRequestVersion
+    const active = () => selected() && navigationRequestVersionRef.current === navigationRequestVersion
       && isDataOwnerGenerationCurrent(owner) && window.location.hash === path;
     const canOpenDispatchedTab = !separate && !messageClientId && navigationMode !== 'sidebar-embedded'
       && Boolean(dispatchNoticeSessionId || checkDispatch);

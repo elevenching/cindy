@@ -14,6 +14,7 @@ import {
   isDataOwnerGenerationCurrent,
 } from '@/contexts/dataOwnerGeneration';
 import { resolveSessionRoute } from '@/lib/orcaSessionIdentity';
+import { beginSidebarSelection } from '@/features/right-sidebar/lib/sidebarSelection';
 import { openBotGlanceTab } from '@/features/right-sidebar/lib/openBotGlanceTab';
 import { useRightSidebarHost } from '@/features/right-sidebar/lib/rightSidebarHostContext';
 import * as sessionService from '@/lib/sessionService';
@@ -198,7 +199,10 @@ export function useBotTaskSession(card: BotCollaborationMeta, sessionId?: string
       });
       return;
     }
-    void resolveSessionRoute(targetId, session ?? undefined).then((route) => navigate(route));
+    const current = beginSidebarSelection();
+    void resolveSessionRoute(targetId, session ?? undefined).then((route) => {
+      if (current()) navigate(route);
+    });
   }, [navigate, navigationMode, originConflict, parentPartner, parentSessionId, rightSidebarHost, session, sourceDevice, targetId]);
   return {
     row: row ?? null,

@@ -1,3 +1,4 @@
+import { beginSidebarSelection } from '@/features/right-sidebar/lib/sidebarSelection';
 import { useCallback, useState, type MouseEvent, type ReactNode } from 'react';
 import { ArrowUpRight, Check, ChevronDown, ChevronRight, Users } from 'lucide-react';
 import { isSharedTaskPeer } from '@cindy/device-link';
@@ -490,12 +491,13 @@ export function BotSidebarNestedTasks({
       if (origin && origin !== task.deviceLinkDeviceId) return;
       remoteProjectsStore.pinSessionOrigin(task.deviceLinkDeviceId, task.id);
     }
+    const current = newWindow ? undefined : beginSidebarSelection();
     const route = await resolveSessionRoute(task.id, task);
     if (newWindow) {
       void openTargetInNewWindow(route);
       return;
     }
-    navigate(route);
+    if (current?.()) navigate(route);
   };
 
   const openTaskInPanel = (item: BotWorkspaceTaskItem) => {
@@ -647,12 +649,13 @@ export function BotIconStripActiveTasks({
       if (origin && origin !== task.deviceLinkDeviceId) return;
       remoteProjectsStore.pinSessionOrigin(task.deviceLinkDeviceId, task.id);
     }
+    const current = newWindow ? undefined : beginSidebarSelection();
     const route = await resolveSessionRoute(task.id, task);
     if (newWindow) {
       void openTargetInNewWindow(route);
       return;
     }
-    navigate(route);
+    if (current?.()) navigate(route);
   };
 
   const openEntryInPanel = (entry: IconStripPartnerTaskEntry) => {

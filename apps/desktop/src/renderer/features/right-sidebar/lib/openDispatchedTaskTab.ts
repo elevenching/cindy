@@ -1,3 +1,4 @@
+import { beginSidebarSelection } from '@/features/right-sidebar/lib/sidebarSelection';
 import { parseSourceSessionTarget } from '@cindy/maker-shared/message-source';
 import { teammateFolderName, teammateFolderOfProjectPath } from '@cindy/maker-shared/teammate-project';
 import { recordedBotDispatchIds } from '@/features/bots/botFollowScopes';
@@ -303,7 +304,7 @@ function findExistingDispatchedTab(hostSessionId: string, sessionId: string, dev
 export async function openDispatchedTaskTab(
   sessionId: string,
   deviceId?: string | null,
-  isCurrent = () => true,
+  isCurrent = beginSidebarSelection(),
   options?: OpenDispatchedTaskTabOptions,
 ): Promise<void> {
   const owner = getDataOwnerGeneration();
@@ -353,6 +354,7 @@ export async function openDispatchedTaskTab(
       await openBotGlanceTab({
         sessionId: hostSessionId, bot: localPartnerIdentity(agent), selectedTaskId: target.sessionId,
         skipAutoNavigate: options?.skipAutoNavigate,
+        isCurrent: current,
       });
       return;
     }
@@ -378,7 +380,9 @@ export async function openDispatchedTaskTab(
       if (!current()) return;
       revealSessionTab(hostSessionId, existing.id);
     } else {
-      const tab = await addTab(hostSessionId, 'dispatched-task', target);
+      const tab = await addTab(hostSessionId, 'dispatched-task', target, { activate: false });
+      if (!current()) return;
+      await setActiveTab(hostSessionId, tab.id);
       if (!current()) return;
       revealSessionTab(hostSessionId, tab.id);
     }
@@ -429,6 +433,7 @@ export async function openDispatchedTaskIfKnown(
       selectedTaskDeviceId: device ?? null,
       userInitiated: true,
       skipAutoNavigate: Boolean(resolved.route),
+      isCurrent: current,
     });
     if (current() && resolved.route && window.location.hash.slice(1).split('?')[0] !== resolved.route) {
       navigate(resolved.route);

@@ -1,3 +1,4 @@
+import { beginSidebarSelection, captureSidebarSelection } from './sidebarSelection';
 import type { BotGroupThreadFilter } from '@cindy/maker-shared/botGroupPresentation';
 import {
   botGroupSidebarSessionId,
@@ -293,6 +294,8 @@ export async function openDmThreadTab(opts: {
   background?: () => boolean;
   title?: string;
 }): Promise<string> {
+  const selected = opts.background ? captureSidebarSelection() : beginSidebarSelection();
+  const current = () => selected() && (opts.background?.() ?? true);
   const sessionId = opts.rootSessionId;
   const topicKey = dmThreadTopicKey(opts.rootSessionId, opts.rootClientId, opts.activity);
   if (opts.activity && !isSidebarTabWindow()) {
@@ -305,7 +308,7 @@ export async function openDmThreadTab(opts: {
     };
     await ensureSidebarTabWindowsStateReady();
     await ensureHydrated(sessionId);
-    if (opts.background && !opts.background()) return '';
+    if (!current()) return '';
     const popped = findPoppedOutTabIdByTopicKey(topicKey);
     if (popped) {
       if (!opts.background) await focusPoppedOutTopicTab(popped);
@@ -313,12 +316,13 @@ export async function openDmThreadTab(opts: {
     }
     const existing = getBucket(sessionId).tabs.find(tab => tab.kind === 'dm-thread'
       && hydrateDmThreadTabState(tab.state).activity && !isTabPoppedOut(tab.id));
-    const tab = existing ?? await addTab(sessionId, 'dm-thread', state, { activate: !opts.background });
+    const tab = existing ?? await addTab(sessionId, 'dm-thread', state, { activate: false });
     if (existing && hydrateDmThreadTabState(existing.state).rootClientId !== opts.rootClientId) {
       await patchTabState(sessionId, existing.id, () => state);
     }
-    if (!opts.background) {
-      if (existing) await setActiveTab(sessionId, tab.id);
+    if (!opts.background && current()) {
+      await setActiveTab(sessionId, tab.id);
+      if (!current()) return '';
       revealSessionTab(sessionId, tab.id);
       requestRightSidebarVisibility('open', { sessionId, userInitiated: true });
     }
@@ -326,6 +330,7 @@ export async function openDmThreadTab(opts: {
   }
 
   await ensureSidebarTabWindowsStateReady();
+  if (!current()) return '';
   const poppedTabId = findPoppedOutTabIdByTopicKey(topicKey);
   if (poppedTabId) {
     if (isSidebarTabWindow() && isTabHostedHere(poppedTabId)) {
@@ -337,6 +342,7 @@ export async function openDmThreadTab(opts: {
   }
 
   await ensureHydrated(sessionId);
+  if (!current()) return '';
   const bucket = getBucket(sessionId);
   const existing = bucket.tabs.find((tab) => {
     if (tab.kind !== 'dm-thread') return false;
@@ -357,6 +363,7 @@ export async function openDmThreadTab(opts: {
         };
       });
     }
+    if (!current()) return '';
     if (isTabPoppedOut(existing.id)) {
       if (isSidebarTabWindow() && isTabHostedHere(existing.id)) {
         requestRevealSessionTab(sessionId, existing.id);
@@ -374,6 +381,7 @@ export async function openDmThreadTab(opts: {
       return existing.id;
     }
     await setActiveTab(sessionId, existing.id);
+    if (!current()) return '';
     revealSessionTab(sessionId, existing.id);
     requestRightSidebarVisibility('open', { sessionId, userInitiated: true });
     return existing.id;
@@ -399,7 +407,10 @@ export async function openDmThreadTab(opts: {
     return tab.id;
   }
 
-  const tab = await addTab(sessionId, 'dm-thread', initialState);
+  const tab = await addTab(sessionId, 'dm-thread', initialState, { activate: false });
+  if (!current()) return '';
+  await setActiveTab(sessionId, tab.id);
+  if (!current()) return '';
   revealSessionTab(sessionId, tab.id);
   requestRightSidebarVisibility('open', { sessionId, userInitiated: true });
   return tab.id;
