@@ -75,7 +75,7 @@ afterEach(() => {
   configureTaskArchivePlatform(null);
 });
 
-it('prioritizes restored, disabled, window_unready, viewed, draft, remote_viewed, and clear accurately', () => {
+it('prioritizes restored, disabled, window_unready, draft, and clear accurately for closeout while ignoring viewers', () => {
   h.restoredAt = { s1: 200 };
   expect(taskProtectionDetailForBuddyArchive('s1', 200)).toBe('restored');
   expect(taskProtectionForBuddyArchive('s1', 200)).toBe('restored');
@@ -99,10 +99,20 @@ it('prioritizes restored, disabled, window_unready, viewed, draft, remote_viewed
   h.protection.mockReturnValue({
     ready: true,
     viewed: new Set(['s1']),
+    drafts: new Set(),
+    remoteUnknown: true,
+  });
+  expect(taskProtectionDetailForBuddyArchive('s1', 200, 'closeout')).toBe('clear');
+  expect(taskProtectionForBuddyArchive('s1', 200, 'closeout')).toBe('clear');
+  expect(taskProtectionDetailForBuddyArchive('s1', 200, 'automatic')).toBe('viewed');
+
+  h.protection.mockReturnValue({
+    ready: true,
+    viewed: new Set(['s1']),
     drafts: new Set(['s1']),
     remoteUnknown: true,
   });
-  expect(taskProtectionDetailForBuddyArchive('s1', 200, 'closeout')).toBe('viewed');
+  expect(taskProtectionDetailForBuddyArchive('s1', 200, 'closeout')).toBe('draft');
 
   h.protection.mockReturnValue({
     ready: true,
@@ -118,8 +128,9 @@ it('prioritizes restored, disabled, window_unready, viewed, draft, remote_viewed
     drafts: new Set(),
     remoteUnknown: true,
   });
-  expect(taskProtectionDetailForBuddyArchive('s1', 200, 'closeout')).toBe('remote_viewed');
-  expect(taskProtectionForBuddyArchive('s1', 200, 'closeout')).toBe('temporary');
+  expect(taskProtectionDetailForBuddyArchive('s1', 200, 'closeout')).toBe('clear');
+  expect(taskProtectionDetailForBuddyArchive('s1', 200, 'automatic')).toBe('remote_viewed');
+  expect(taskProtectionForBuddyArchive('s1', 200, 'automatic')).toBe('temporary');
 
   h.protection.mockReturnValue({
     ready: true,

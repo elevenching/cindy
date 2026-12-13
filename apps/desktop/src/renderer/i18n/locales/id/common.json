@@ -21878,6 +21878,12 @@
       "archiveMainConfirmSwitch": "Arsipkan & pindah ke {{branch}}",
       "archiveMainConfirmOnly": "Arsipkan tugas saja",
       "archiveMainSwitchFallback": "Tugas diarsipkan, tetapi folder utama gagal kembali ke branch {{branch}}"
+    },
+    "archivedHistory": {
+      "title": "Tugas ini sudah diarsipkan dan tetap tersimpan di sini sebagai riwayat.",
+      "description": "Mengarsipkan tidak menghapus percakapan. Pulihkan tugas bila ingin melanjutkan.",
+      "restore": "Pulihkan dan lanjutkan",
+      "lockedPlaceholder": "Diarsipkan · pulihkan untuk mengetik"
     }
   },
   "effortLevels": {

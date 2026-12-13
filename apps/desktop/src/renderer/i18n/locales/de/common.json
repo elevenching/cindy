@@ -21917,6 +21917,12 @@
       "archiveMainConfirmSwitch": "Archivieren & zu {{branch}}",
       "archiveMainConfirmOnly": "Nur Aufgabe archivieren",
       "archiveMainSwitchFallback": "Aufgabe archiviert, aber der Hauptordner konnte nicht zu {{branch}} zurückwechseln"
+    },
+    "archivedHistory": {
+      "title": "Diese Aufgabe ist archiviert und bleibt hier als Verlauf erhalten.",
+      "description": "Beim Archivieren bleibt das Gespräch erhalten. Stelle die Aufgabe wieder her, um weiterzuschreiben.",
+      "restore": "Wiederherstellen und fortfahren",
+      "lockedPlaceholder": "Archiviert · nach dem Wiederherstellen wieder eingabebereit"
     }
   },
   "effortLevels": {

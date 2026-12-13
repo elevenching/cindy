@@ -21779,6 +21779,12 @@
       "archiveMainConfirmSwitch": "归档并切回 {{branch}}",
       "archiveMainConfirmOnly": "仅归档任务",
       "archiveMainSwitchFallback": "任务已归档，但主目录未能自动切回 {{branch}} 分支"
+    },
+    "archivedHistory": {
+      "title": "任务已归档，这里保留为历史记录",
+      "description": "归档不会删除对话内容。需要继续时，恢复任务后即可输入。",
+      "restore": "恢复并继续",
+      "lockedPlaceholder": "任务已归档 · 恢复后可继续输入"
     }
   },
   "effortLevels": {

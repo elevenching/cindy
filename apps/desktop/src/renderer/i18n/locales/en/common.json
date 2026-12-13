@@ -21915,6 +21915,12 @@
       "archiveMainConfirmSwitch": "Archive & switch to {{branch}}",
       "archiveMainConfirmOnly": "Archive session only",
       "archiveMainSwitchFallback": "Session archived, but the main folder could not switch back to {{branch}}"
+    },
+    "archivedHistory": {
+      "title": "This session is archived and stays here as history.",
+      "description": "Archiving keeps the whole conversation. Restore the session whenever you want to continue.",
+      "restore": "Restore and continue",
+      "lockedPlaceholder": "Archived · restore to keep typing"
     }
   },
   "effortLevels": {

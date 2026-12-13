@@ -21779,6 +21779,12 @@
       "archiveMainConfirmSwitch": "アーカイブして {{branch}} へ",
       "archiveMainConfirmOnly": "タスクのみアーカイブ",
       "archiveMainSwitchFallback": "タスクはアーカイブしましたが、メインフォルダを {{branch}} に戻せませんでした"
+    },
+    "archivedHistory": {
+      "title": "このタスクはアーカイブ済みで、ここに履歴として残ります",
+      "description": "アーカイブしても会話は削除されません。続けたいときはタスクを復元してください。",
+      "restore": "復元して続ける",
+      "lockedPlaceholder": "アーカイブ済み · 復元すると入力できます"
     }
   },
   "effortLevels": {

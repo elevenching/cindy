@@ -21779,6 +21779,12 @@
       "archiveMainConfirmSwitch": "归档并切回 {{branch}}",
       "archiveMainConfirmOnly": "仅归档",
       "archiveMainSwitchFallback": "此务已归档，然主目录未能自切回 {{branch}} 分支"
+    },
+    "archivedHistory": {
+      "title": "此差事已封存，此处留为旧记",
+      "description": "封存不删谈话之文。欲续者，复其差事便可书之",
+      "restore": "复之而续",
+      "lockedPlaceholder": "此差事已封存 · 复之方可书"
     }
   },
   "effortLevels": {

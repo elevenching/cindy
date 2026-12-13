@@ -22176,6 +22176,12 @@
       "archiveMainConfirmSwitch": "Arquivar e voltar para {{branch}}",
       "archiveMainConfirmOnly": "Apenas arquivar tarefa",
       "archiveMainSwitchFallback": "Tarefa arquivada, mas a pasta principal não conseguiu voltar para {{branch}}"
+    },
+    "archivedHistory": {
+      "title": "Esta tarefa está arquivada e fica aqui como histórico.",
+      "description": "Arquivar não apaga a conversa. Restaure a tarefa para continuar.",
+      "restore": "Restaurar e continuar",
+      "lockedPlaceholder": "Arquivada · restaure para poder escrever"
     }
   },
   "effortLevels": {

@@ -22176,6 +22176,12 @@
       "archiveMainConfirmSwitch": "Archivar y volver a {{branch}}",
       "archiveMainConfirmOnly": "Solo archivar tarea",
       "archiveMainSwitchFallback": "Tarea archivada, pero la carpeta principal no pudo volver a {{branch}}"
+    },
+    "archivedHistory": {
+      "title": "Esta tarea está archivada y se conserva aquí como historial.",
+      "description": "Archivar no borra la conversación. Restaura la tarea cuando quieras continuar.",
+      "restore": "Restaurar y continuar",
+      "lockedPlaceholder": "Archivada · restaura para seguir escribiendo"
     }
   },
   "effortLevels": {

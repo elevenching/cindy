@@ -22176,6 +22176,12 @@
       "archiveMainConfirmSwitch": "Archiver et revenir sur {{branch}}",
       "archiveMainConfirmOnly": "Archiver uniquement la tâche",
       "archiveMainSwitchFallback": "Tâche archivée, mais le dossier principal n’a pas pu revenir sur {{branch}}"
+    },
+    "archivedHistory": {
+      "title": "Cette tâche est archivée et reste ici comme historique.",
+      "description": "L'archivage conserve toute la conversation. Restaurez la tâche pour continuer.",
+      "restore": "Restaurer et continuer",
+      "lockedPlaceholder": "Archivée · restaurez pour écrire"
     }
   },
   "effortLevels": {

@@ -278,6 +278,7 @@ import { CredentialSwitchWaitBanner } from '@/components/chat/CredentialSwitchWa
 import { UpgradeBanner } from '@/components/chat/UpgradeBanner';
 import { WorktreeRestoreBanner } from '@/components/chat/WorktreeRestoreBanner';
 import { TaskMoveBanner } from './TaskMoveBanner';
+import { ArchivedHistoryBanner, archivedHistoryActive } from './ArchivedHistoryBanner';
 import { ConnectProviderBanner } from '@/components/onboarding/ConnectProviderBanner';
 import { Tip } from '@/components/ui/tooltip';
 import { RunningTokenCount } from './RunningTokenCount';
@@ -1237,6 +1238,10 @@ function CCAgentSessionContent({
       ? sessionSnapshotPatchBufferRef.current.merge(sessionId, sessionBase)
       : null;
   const readOnly = readOnlyProp || !!session?.taskMove || !!session && isArchivedOrcaWorkerSession(session);
+  const archivedHistory = archivedHistoryActive(session, {
+    readOnly: readOnlyProp,
+    companionLane: Boolean(duplexBot),
+  });
   const activitySupplementActive = Boolean(activityProcess && activitySupplement?.canSupplement && !readOnly);
   const isOrcaLeadSessionView = session?.orcaRole === 'lead';
   useEffect(() => {
@@ -7428,6 +7433,14 @@ function CCAgentSessionContent({
               <TaskMoveBanner session={session} style={{ width: inputWidth }} />
             )}
 
+            {viewVisible && session && archivedHistory && (
+              <ArchivedHistoryBanner
+                session={session}
+                restorable={!remoteWritesBlocked}
+                style={{ width: inputWidth }}
+              />
+            )}
+
             {viewVisible && !readOnly && sessionId && rightSidebarDeviceLinkDeviceId !== undefined && !isStreaming && !agentStatus.isRunning && (
               <WorktreeRestoreBanner
                 key={JSON.stringify([rightSidebarDeviceLinkDeviceId, sessionId])}
@@ -7737,8 +7750,8 @@ function CCAgentSessionContent({
                   onStop={duplexBot ? undefined : handleStopSession}
                   pendingQueue={duplexBot ? undefined : pendingQueue}
                   queuePaused={!duplexBot && queuePaused}
-                  sendBlocked={sessionHandoffPreparing || creationFailed || Boolean(deferredCreationSend)}
-                  disabled={readOnly || remoteHandoffPreparing || session?.source === 'review'}
+                  sendBlocked={sessionHandoffPreparing || creationFailed || Boolean(deferredCreationSend) || archivedHistory}
+                  disabled={readOnly || remoteHandoffPreparing || session?.source === 'review' || archivedHistory}
                   settingsLocked={
                     readOnly || sessionHandoffPreparing || awaitingSessionCreation || creationFailed || session?.source === 'review' || Boolean(activeQueueComposerEdit)
                   }
@@ -7753,7 +7766,9 @@ function CCAgentSessionContent({
                     ? session.lastTurnEndedAt : null}
                   messages={sideChatMessages}
                   placeholder={
-                    activitySupplementActive
+                    archivedHistory
+                      ? t('ccAgent.archivedHistory.lockedPlaceholder')
+                      : activitySupplementActive
                       ? t('bots.duplex.supplementHere')
                       : botChatIdentity
                         ? t(botChatIdentity.deviceId ? 'bots.devicePicker.remotePlaceholder' : botComposerPlaceholderKey(botChatIdentity.name), {
