@@ -1,13 +1,12 @@
-import { useSyncExternalStore } from 'react';
 import { ChevronRight, ExternalLink } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { openWorkbenchTab } from '@/cindy-brain/workbenchTaskNavigation';
-import { getBucket, subscribe } from '@/features/right-sidebar/store';
 import { toast } from '@/lib/toast';
 import { workbenchLinkTarget } from '../../../shared/buildrWorkbenchReference';
 import type { AgentBotActivityItem } from '../../../shared/agentBotActivities';
 import type { BuddyActivityView } from '../../../shared/buddyActivity';
-import { GlanceChoices, GlancePopover } from './GlancePicker';
+import type { BotWorkspaceTaskItem } from './useBotWorkspaceData';
+import { GlanceChoices, GlancePopover, type GlanceChoice } from './GlancePicker';
 
 export function executionProjectLabel(project: BuddyActivityView) {
   return project.projectName?.trim() || project.projectPath?.trim().split(/[\\/]/).filter(Boolean).at(-1);
@@ -32,24 +31,16 @@ export function ExecutionWorkbench({ url, sessionId }: { url: string; sessionId:
   </button>;
 }
 
-interface ExecutionPickerProps {
-  currentTitle?: string;
-  sessionId: string;
-  activity: AgentBotActivityItem;
-  onSelect(id: string): void;
-  onAll(): void;
-}
-
-export function ExecutionBreadcrumbs({ botName, onMain, onActivity, ...picker }: ExecutionPickerProps & {
+export function ExecutionBreadcrumbs({ botName, activity, onMain, onActivity }: {
   botName: string;
-  currentTitle: string;
+  activity: AgentBotActivityItem;
   onMain(): void;
   onActivity(): void;
 }) {
   const { t } = useTranslation();
-  const activityTitle = picker.activity.title || t('bots.activity.title');
+  const activityTitle = activity.title || t('bots.activity.title');
   return <nav className="flex min-w-0 flex-1 items-center gap-0.5 text-12 text-[var(--text-secondary)] [@container(max-width:480px)]:flex-col [@container(max-width:480px)]:items-start">
-    <div className="flex min-w-0 max-w-[45%] shrink-0 items-center gap-0.5 [@container(max-width:480px)]:max-w-full">
+    <div className="flex min-w-0 max-w-full items-center gap-0.5">
       <button type="button" className="min-h-7 shrink-0 rounded px-1 hover:bg-[var(--surface-hover)]"
         title={botName} onClick={onMain}>
         {t('bots.activity.mainChat')}
@@ -60,40 +51,65 @@ export function ExecutionBreadcrumbs({ botName, onMain, onActivity, ...picker }:
         {activityTitle}
       </button>
     </div>
-    <ChevronRight size={12} aria-hidden className="shrink-0 [@container(max-width:480px)]:hidden" />
-    <ExecutionPicker {...picker} />
   </nav>;
 }
 
-export function ExecutionPicker({ sessionId, activity, currentTitle, onSelect, onAll }: ExecutionPickerProps) {
+export function DetailTitleSwitcher({
+  title,
+  activity,
+  tasks,
+  sessionId,
+  selectedTaskId,
+  selectedTaskDeviceId,
+  onSelectTask,
+  onViewAll,
+}: {
+  title: string;
+  activity?: AgentBotActivityItem | null;
+  tasks?: readonly BotWorkspaceTaskItem[];
+  sessionId: string;
+  selectedTaskId: string;
+  selectedTaskDeviceId: string | null;
+  onSelectTask(taskId: string, deviceId: string | null): void;
+  onViewAll(): void;
+}) {
   const { t } = useTranslation();
-  const selected = useSyncExternalStore(
-    notify => subscribe(id => { if (sessionId === id) notify(); }),
-    () => {
-      const state = getBucket(sessionId).tabs.find(tab => tab.kind === 'bot-glance')?.state;
-      return state && typeof state === 'object' && 'selectedTaskId' in state &&
-        !('selectedTaskDeviceId' in state && state.selectedTaskDeviceId) ? state.selectedTaskId : undefined;
-    },
-  );
-  return <GlancePopover label={t('bots.activity.executionSessions')} triggerTitle={currentTitle} key={activity.rootId}>
-    {close => <GlanceChoices heading={activity.title || t('bots.activity.executionSessions')}
-      empty={t('bots.activity.noExecutions')}
-      choices={activity.projects.map(project => {
-        const { sessionId: taskId } = project;
-        const status = project.cancellation ? t(`bots.activity.cancellation.${project.cancellation}`)
-          : project.waitingForWorkers ? t('bots.activity.waitingForWorkers') : null;
-        return {
-          id: project.id,
-          label: project.title || t('bots.activity.openSession'),
-          detail: [executionProjectLabel(project), status].filter(Boolean).join(' · '),
-          phase: project.phase,
-          disabled: !taskId,
-          execution: true,
-          selected: Boolean(taskId && selected === taskId),
-          extra: project.workbenchUrl && <ExecutionWorkbench url={project.workbenchUrl} sessionId={sessionId} />,
-          onSelect: () => { if (taskId) { close(); onSelect(taskId); } },
-        };
-      })}
-      onAll={() => { close(); onAll(); }} />}
+  const choices: GlanceChoice[] = activity
+    ? activity.projects.map((project) => ({
+        id: project.id,
+        label: project.title,
+        detail: [executionProjectLabel(project), project.cancellation ? t(`bots.activity.cancellation.${project.cancellation}`)
+          : project.waitingForWorkers ? t('bots.activity.waitingForWorkers') : null].filter(Boolean).join(' · '),
+        phase: project.phase,
+        disabled: !project.sessionId,
+        execution: true,
+        selected: Boolean(project.sessionId && project.sessionId === selectedTaskId),
+        extra: project.workbenchUrl ? <ExecutionWorkbench url={project.workbenchUrl} sessionId={sessionId} /> : undefined,
+        onSelect: () => { if (project.sessionId) onSelectTask(project.sessionId, null); },
+      }))
+    : (tasks ?? []).flatMap((item): GlanceChoice[] => item.bucket ? [{
+        id: item.session.id,
+        label: item.session.title || item.session.id,
+        detail: item.session.deviceLinkDeviceName ?? undefined,
+        phase: item.bucket,
+        selected: item.session.id === selectedTaskId
+          && (item.session.deviceLinkDeviceId ?? null) === (selectedTaskDeviceId ?? null),
+        onSelect: () => onSelectTask(item.session.id, item.session.deviceLinkDeviceId ?? null),
+      }] : []);
+  if (choices.length < 2) return <span className="min-w-0 truncate" title={title}>{title}</span>;
+  return <GlancePopover testId="bot-task-title-switcher" label={t('bots.activity.executionSessions')} triggerTitle={title}>
+    {(close) => <GlanceChoices heading={activity?.title || t('bots.activity.executionSessions')}
+      empty={t(activity ? 'bots.activity.noExecutions' : 'bots.workspace.emptyTitle')}
+      choices={choices.map((choice) => ({
+        ...choice,
+        onSelect: () => {
+          close();
+          choice.onSelect();
+        },
+      }))}
+      onAll={() => {
+        close();
+        onViewAll();
+      }} />}
   </GlancePopover>;
 }

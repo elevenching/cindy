@@ -7,14 +7,17 @@ import { SearchInput } from '@/components/ui/search-input';
 import { cn } from '@/lib/utils';
 import type { BuddyActivityPhase } from '../../../shared/buddyActivity';
 
-export function GlancePopover({ label, triggerTitle, badge, testId, children }: {
+export function GlancePopover({ label, triggerTitle, badge, testId, onVisibleChange, children }: {
   label: string;
   triggerTitle?: string;
   badge?: ReactNode;
   testId?: string;
+  onVisibleChange?(visible: boolean): void;
   children(close: () => void, pin: () => void): ReactNode;
 }) {
   const [mode, setMode] = useState<'closed' | 'preview' | 'pinned'>('closed');
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
   const returnFocus = useRef(false);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const cancel = () => clearTimeout(timer.current);
@@ -22,14 +25,24 @@ export function GlancePopover({ label, triggerTitle, badge, testId, children }: 
   const close = () => {
     cancel();
     setMode('closed');
+    onVisibleChange?.(false);
   };
   const pin = () => {
     cancel();
     setMode('pinned');
+    onVisibleChange?.(true);
+  };
+  const preview = () => {
+    setMode('preview');
+    onVisibleChange?.(true);
   };
   const leave = () => {
     cancel();
-    timer.current = setTimeout(() => setMode(current => current === 'preview' ? 'closed' : current), 160);
+    timer.current = setTimeout(() => {
+      if (modeRef.current !== 'preview') return;
+      setMode('closed');
+      onVisibleChange?.(false);
+    }, 160);
   };
   return <Popover open={mode !== 'closed'} onOpenChange={open => open ? pin() : close()}>
     <PopoverTrigger asChild>
@@ -39,7 +52,7 @@ export function GlancePopover({ label, triggerTitle, badge, testId, children }: 
         onPointerEnter={event => {
           cancel();
           if (event.pointerType === 'mouse' && mode === 'closed') {
-            timer.current = setTimeout(() => setMode('preview'), 250);
+            timer.current = setTimeout(preview, 250);
           }
         }}
         onPointerLeave={leave}
@@ -94,7 +107,7 @@ export function GlanceChoices({ choices, heading, empty, onAll, more }: {
   choices: GlanceChoice[];
   heading: string;
   empty: ReactNode;
-  onAll(): void;
+  onAll?(): void;
   more?: ReactNode;
 }) {
   const { t } = useTranslation();
@@ -131,7 +144,7 @@ export function GlanceChoices({ choices, heading, empty, onAll, more }: {
       {!matching.length && <div role="status" className="p-3 text-12 text-[var(--text-secondary)]">{choices.length ? t('bots.activity.noMatch') : empty}</div>}
       {more}
     </div>
-    <button type="button" className="flex min-h-9 shrink-0 items-center justify-between border-t border-[var(--border-default)] px-3 text-12 font-medium hover:bg-[var(--surface-hover)]"
-      onClick={onAll}>{t('bots.activity.viewAll')}<ChevronRight size={14} aria-hidden /></button>
+    {onAll && <button type="button" className="flex min-h-9 shrink-0 items-center justify-between border-t border-[var(--border-default)] px-3 text-12 font-medium hover:bg-[var(--surface-hover)]"
+      onClick={onAll}>{t('bots.activity.viewAll')}<ChevronRight size={14} aria-hidden /></button>}
   </>;
 }

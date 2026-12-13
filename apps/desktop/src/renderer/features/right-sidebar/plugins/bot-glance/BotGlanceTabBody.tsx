@@ -8,7 +8,7 @@ import { Spinner } from '@/components/ui/spinner';
 import type { BotSettingsTarget } from '@/features/bots/botSettingsTarget';
 import { createRemoteBotSettingsTarget } from '@/features/bots/remoteBotSettingsTarget';
 import { hostDeclaresBotSettings, readBotSettingsCaps } from '@/features/bots/remoteBotSettingsClient';
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   Archive,
   ArrowUpRight,
@@ -370,8 +370,14 @@ function BotGlanceTabBodyInner({
     executionId ? { executionSessionId: executionId } : undefined, Boolean(executionId));
   const activity = parent.rows?.[0];
   const rootId = activity?.rootId;
+  const syncedExecutionRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!executionId || !rootId) return;
+    if (!executionId) {
+      syncedExecutionRef.current = null;
+      return;
+    }
+    if (!rootId || syncedExecutionRef.current === executionId) return;
+    syncedExecutionRef.current = executionId;
     let current = true;
     void openDmThreadTab({
       botId: liveBot.id, rootSessionId: ctx.sessionId, rootClientId: rootId, activity: true,
@@ -538,13 +544,15 @@ function BotGlanceTabBodyInner({
         (item.session.deviceLinkDeviceId ?? null) === (state.selectedTaskDeviceId ?? null)) ?? null;
     const delegation = data.delegationsByChildId.get(state.selectedTaskId) ?? null;
     const executionTitle = activity?.projects.find(project => project.sessionId === state.selectedTaskId)?.title?.trim();
+    const openActivityTab = () => {
+      if (!activity) return;
+      void openDmThreadTab({ botId: liveBot.id, rootSessionId: ctx.sessionId,
+        rootClientId: activity.rootId, activity: true }).catch(() => toast.error(t('bots.dmThread.openFailed')));
+    };
     const navigation = activity ? (
-      <ExecutionBreadcrumbs activity={activity} sessionId={ctx.sessionId} botName={liveBot.name}
-        currentTitle={executionTitle || selectedItem?.session.title?.trim() || t('bots.activity.openSession')}
+      <ExecutionBreadcrumbs activity={activity} botName={liveBot.name}
         onMain={() => requestRightSidebarVisibility('close', { sessionId: ctx.sessionId, userInitiated: true })}
-        onActivity={() => void openDmThreadTab({ botId: liveBot.id, rootSessionId: ctx.sessionId,
-          rootClientId: activity.rootId, activity: true }).catch(() => toast.error(t('bots.dmThread.openFailed')))}
-        onSelect={selectTask} onAll={() => selectTask(null)} />
+        onActivity={openActivityTab} />
     ) : undefined;
     return (
       <div className={ROOT_CLASS_NAME}>
@@ -557,13 +565,15 @@ function BotGlanceTabBodyInner({
             key={JSON.stringify([state.selectedTaskDeviceId, state.selectedTaskId])}
             navigation={navigation}
             executionTitle={executionTitle}
+            executionActivity={activity ?? null}
+            onOpenActivity={openActivityTab}
             rootSessionId={ctx.sessionId}
             bot={liveBot}
             selectedTaskId={state.selectedTaskId}
             selectedTaskDeviceId={state.selectedTaskDeviceId ?? null}
             taskItem={selectedItem}
             delegation={delegation}
-            allTasks={executionId ? [] : data.allTasks}
+            allTasks={executionId && activity ? [] : data.allTasks}
             viewVisible={viewVisible}
             onBack={() => selectTask(null, null)}
             onSelectTask={(taskId, deviceId) => selectTask(taskId, deviceId)}

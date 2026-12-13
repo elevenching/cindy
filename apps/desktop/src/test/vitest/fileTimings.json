@@ -3693,7 +3693,7 @@
   "src/renderer/features/bots/__tests__/botDmThreadResize.test.tsx": 3851,
   "src/renderer/features/bots/__tests__/botFollowMark.test.tsx": 3509,
   "src/renderer/features/bots/__tests__/botGeneratedArtifacts.test.ts": 252,
-  "src/renderer/features/bots/__tests__/botGlancePopover.test.tsx": 4562,
+  "src/renderer/features/bots/__tests__/botGlanceButton.test.tsx": 4562,
   "src/renderer/features/bots/__tests__/botGroupAttachments.test.ts": 586,
   "src/renderer/features/bots/__tests__/botGroupLanes.test.tsx": 7514,
   "src/renderer/features/bots/__tests__/botGroupListRemoval.test.ts": 2825,

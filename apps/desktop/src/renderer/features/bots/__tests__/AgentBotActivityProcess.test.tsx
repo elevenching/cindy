@@ -281,7 +281,7 @@ describe('AgentBotActivityProcess', () => {
     fireEvent.click(screen.getByRole('button', { name: 'bots.duplex.supplementHere' }));
     expect(h.setAgentBotActivityTarget).toHaveBeenCalledWith('lead-1', 'root-1', 'Historical calculation');
     const header = within(screen.getByTestId('agent-bot-activity-header'));
-    expect(header.getByRole('heading', { name: 'Historical calculation' })).toBeTruthy();
+    expect(header.getByRole('button', { name: 'Historical calculation · bots.activity.title' })).toBeTruthy();
     expect(header.getByRole('button', { name: 'bots.activity.archive' })).toBeTruthy();
     fireEvent.click(header.getByRole('button', { name: 'bots.activity.closeout' }));
     expect(h.changeArchive).toHaveBeenCalledExactlyOnceWith({
@@ -320,7 +320,7 @@ describe('AgentBotActivityProcess', () => {
     expect(h.retry).toHaveBeenCalledTimes(2);
   });
 
-  it('shows all execution sessions immediately with titles, projects and states', async () => {
+  it('switches activities from the page title and keeps execution sessions in the status inspection', async () => {
     const wbUrl = 'http://127.0.0.1:4123/development-workbench?focus='
       + encodeURIComponent('buildr-workbench://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/5f0ef016-d569-4dbf-b5aa-c4655e512979');
     h.rows = [{
@@ -378,29 +378,41 @@ describe('AgentBotActivityProcess', () => {
           revision: 1,
         },
       ],
+    }, {
+      rootId: 'root-2',
+      title: 'Earlier routing check',
+      sessionId: null,
+      updatedAt: 90,
+      state: 'completed',
+      canSupplement: false,
+      projects: [],
     }];
 
     render(<AgentBotActivityProcess state={tabState} ctx={tabCtx} />);
-    const trigger = screen.getByRole('button', { name: 'bots.activity.executionSessions' });
     expect(screen.queryByRole('dialog')).toBeNull();
-    expect(screen.getByRole('heading').getAttribute('title')).toBe('Fix query routing');
+    expect(screen.queryByRole('button', { name: 'bots.activity.executionSessions' })).toBeNull();
     expect(h.patchState).toHaveBeenCalledWith({ title: 'Fix query routing' });
-    fireEvent.click(trigger);
-    const section = screen.getByRole('dialog', { name: 'bots.activity.executionSessions' });
+    fireEvent.click(screen.getByRole('button', { name: 'Fix query routing · bots.activity.title' }));
+    const picker = screen.getByRole('dialog', { name: 'bots.activity.title' });
+    expect(within(picker).getByText('Earlier routing check')).toBeTruthy();
+    fireEvent.click(within(picker).getByText('Earlier routing check'));
+    expect(h.openDmThreadTab).toHaveBeenCalledWith({
+      botId: 'bot-1', rootSessionId: 'lead-1', rootClientId: 'root-2',
+      title: 'Earlier routing check', activity: true,
+    });
 
-    const rows = Array.from(section.querySelectorAll('[data-execution-session]'));
+    fireEvent.click(screen.getByRole('button', { name: 'bots.activity.inspectStatus' }));
+    const header = screen.getByTestId('agent-bot-activity-header');
+    const section = within(header);
+    const rows = Array.from(header.querySelectorAll('[data-execution-session]'));
     expect(rows.map(el => el.getAttribute('data-execution-session'))).toEqual([
-      'wait-query', 'run-proj', 'fail-proj', 'done-query',
+      'done-query', 'run-proj', 'wait-query', 'fail-proj',
     ]);
-    expect(within(section).getByText('Initial repo inspection')).toBeTruthy();
-    expect(within(section).getByText('cindy')).toBeTruthy();
-    expect(within(section).getByText('docs')).toBeTruthy();
-    expect(within(section).getByText('Cindy Desktop')).toBeTruthy();
-    expect(within(section).getByText('bots.activity.phase.verifying')).toBeTruthy();
-    expect(within(section).queryByText(/bots.activity.kind\./)).toBeNull();
-    expect(within(section).queryByText('Running vitest suite')).toBeNull();
-
-    expect(within(section).queryByRole('button', { name: /stop|archive|停止|归档/i })).toBeNull();
+    expect(section.getByText('Initial repo inspection')).toBeTruthy();
+    expect(section.getByText('Cindy Desktop')).toBeTruthy();
+    expect(section.getByText('bots.activity.phase.verifying')).toBeTruthy();
+    expect(section.queryByText(/bots.activity.kind\./)).toBeNull();
+    expect(section.getByText('Running vitest suite')).toBeTruthy();
 
     expect(screen.getByRole('button', { name: 'bots.duplex.supplementHere' })).toBeTruthy();
     const viewProps = h.sessionViewProps.at(-1);
@@ -419,7 +431,7 @@ describe('AgentBotActivityProcess', () => {
       canSupplement: true,
     });
 
-    fireEvent.click(within(section).getByText('Implement backend handler'));
+    fireEvent.click(section.getAllByText('Implement backend handler')[0]!);
     expect(h.openBotGlanceTab).toHaveBeenCalledExactlyOnceWith({
       sessionId: 'lead-1',
       bot: expect.objectContaining({ id: 'bot-1', name: 'Cindy' }),
@@ -428,8 +440,7 @@ describe('AgentBotActivityProcess', () => {
     expect(h.openDispatchedTaskTab).not.toHaveBeenCalled();
 
     h.openBotGlanceTab.mockClear();
-    fireEvent.click(trigger);
-    fireEvent.click(screen.getByRole('button', { name: 'bots.activity.openWorkbench' }));
+    fireEvent.click(section.getByRole('button', { name: 'bots.activity.openWorkbench' }));
     await waitFor(() => expect(h.openWorkbenchTab).toHaveBeenCalledWith('lead-1', {
       origin: 'http://127.0.0.1:4123',
       path: '/development-workbench?focus=buildr-workbench%3A%2F%2Faaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa%2F5f0ef016-d569-4dbf-b5aa-c4655e512979&embed=cindy',
@@ -454,7 +465,22 @@ describe('AgentBotActivityProcess', () => {
     expect(h.openMainMessage).not.toHaveBeenCalled();
   });
 
-  it('keeps execution navigation available in a detached activity sidebar', () => {
+  it('archives activities from the title switcher management view', async () => {
+    h.rows = [{
+      rootId: 'root-1', title: 'Fix routing', updatedAt: 7, sessionId: null,
+      state: 'completed', canSupplement: true, projects: [],
+    }];
+    render(<AgentBotActivityProcess state={tabState} ctx={tabCtx} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Fix routing · bots.activity.title' }));
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'bots.activity.viewAll' }));
+    const management = within(screen.getByTestId('agent-bot-activity-management-list'));
+    fireEvent.click(management.getByRole('button', { name: 'bots.activity.archive' }));
+    await waitFor(() => expect(h.changeArchive).toHaveBeenCalledExactlyOnceWith({
+      sessionId: 'lead-1', rootId: 'root-1', action: 'archive', updatedAt: 7,
+    }));
+  });
+
+  it('keeps activity switching and execution navigation available in a detached activity sidebar', () => {
     h.sidebarWindow = true;
     h.rows = [{
       rootId: 'root-1', title: 'Detached activity', updatedAt: 1, sessionId: null,
@@ -462,9 +488,18 @@ describe('AgentBotActivityProcess', () => {
         id: 'execution-1', title: 'Detached execution', sessionId: 'execution-session', phase: 'completed',
         progress: null, workbenchUrl: null, revision: 1,
       }],
+    }, {
+      rootId: 'root-2', title: 'Other detached activity', updatedAt: 0, sessionId: null,
+      state: 'completed', canSupplement: false, projects: [],
     }];
     render(<AgentBotActivityProcess state={tabState} ctx={tabCtx} />);
-    fireEvent.click(screen.getByRole('button', { name: 'bots.activity.executionSessions' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Detached activity · bots.activity.title' }));
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'bots.activity.title' })).getByText('Other detached activity'));
+    expect(h.openDmThreadTab).toHaveBeenCalledWith({
+      botId: 'bot-1', rootSessionId: 'lead-1', rootClientId: 'root-2',
+      title: 'Other detached activity', activity: true,
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'bots.activity.inspectStatus' }));
     fireEvent.click(screen.getByText('Detached execution'));
     expect(h.openDispatchedTaskTab).toHaveBeenCalledExactlyOnceWith(
       'execution-session',
@@ -500,7 +535,7 @@ describe('AgentBotActivityProcess', () => {
 
     const view = render(<AgentBotActivityProcess state={tabState} ctx={tabCtx} />);
     expect(screen.getByRole('status').textContent).toBe('bots.activity.phase.completed');
-    fireEvent.click(screen.getByRole('button', { name: 'bots.activity.executionSessions' }));
+    fireEvent.click(screen.getByRole('button', { name: 'bots.activity.inspectStatus' }));
     expect(screen.getByText('Build feature')).toBeTruthy();
 
     const activityTitle = 'All done activity '.repeat(10).trim();
@@ -508,7 +543,7 @@ describe('AgentBotActivityProcess', () => {
     const activity = h.rows[0]!;
     h.rows = [{ ...activity, title: activityTitle, projects: [{ ...activity.projects[0]!, title: executionTitle }] }];
     view.rerender(<AgentBotActivityProcess state={tabState} ctx={tabCtx} />);
-    expect(screen.getByRole('heading', { level: 2 }).getAttribute('title')).toBe(activityTitle);
+    expect(screen.getByRole('button', { name: `${activityTitle} · bots.activity.title` }).getAttribute('title')).toBe(activityTitle);
     expect(screen.getByTitle(executionTitle)).toBeTruthy();
     expect(screen.queryByText('Build feature')).toBeNull();
 

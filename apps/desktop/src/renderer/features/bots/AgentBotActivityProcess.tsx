@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
-import { ExecutionPicker, ExecutionWorkbench, executionProjectLabel } from './ExecutionPicker';
+import { ExecutionWorkbench, executionProjectLabel } from './ExecutionPicker';
 import { useSessionLinkTarget } from '@/components/chat/SessionLinkChip';
 import { buildSessionMessageDeepLink } from '@/lib/deepLink';
 import { MessageStream } from '@/components/chat/MessageStream';
@@ -25,6 +25,7 @@ import { toast } from '@/lib/toast';
 import type { BuddyActivityView } from '../../../shared/buddyActivity';
 import { useAgentBotActivityActions } from './AgentBotActivityWorkspace';
 import { AgentBotActivityHeader } from './AgentBotActivityHeader';
+import { AgentBotActivitySwitcher } from './AgentBotActivitySwitcher';
 import { clearAgentBotActivityTargetForRoot, setAgentBotActivityTarget } from './agentBotActivityTarget';
 import { formatTopicTabTitle, type DmThreadTabState } from './botGroupSidebarSession';
 import { useAgentBotActivities } from './useAgentBotActivities';
@@ -178,6 +179,8 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
 
   return <div className="flex h-full min-h-0 flex-col" data-agent-activity-process={activity.rootId}>
     <AgentBotActivityHeader activity={activity} heading={heading} pending={activityActions.pending}
+      titleControl={<AgentBotActivitySwitcher botId={bot.id} botName={bot.name} sessionId={state.rootSessionId}
+        currentRootId={activity.rootId} heading={heading} />}
       onAction={action => void activityActions.change(activity, action)} onSupplement={supplement}
       inspection={inspection} onInspect={inspect} onOpenSource={() => openMainMessage(activity.sourceClientId, originalMessage)}
       inspectionDetails={inspection && <div className="flex max-h-48 flex-col gap-1 overflow-y-auto px-3 pb-2 text-12 text-[var(--text-secondary)]">
@@ -191,9 +194,7 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
             : <span>{t('bots.activity.noDeliveredResult')}</span>)}
           {activity.projects.map(renderExecutionRow)}
           {inspection === 'status' && !activity.projects.length && <span>{t('bots.activity.noExecutions')}</span>}
-        </div>}
-      executions={<ExecutionPicker activity={activity} sessionId={state.rootSessionId} onSelect={openTask}
-        onAll={() => { setInspection('status'); retry(); }} />} />
+        </div>} />
     <div className="min-h-0 flex-1">
       {activity.sessionId ? (
         <SessionRouteOriginGate sessionId={activity.sessionId} ownsWindowRoute={false} explicitDeviceId="local">

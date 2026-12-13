@@ -18,7 +18,7 @@ import { usePartnerInboxTaskAction } from '@/features/cc-agent/hooks/usePartnerI
 import { projectIdentityKeyForSession } from '@/features/cc-agent/lib/projectGrouping';
 import { parseQualifiedSessionRef } from '../botFollowScopes';
 import { useEffect, useState, useSyncExternalStore } from 'react';
-import { _resetStore, addTab, getBucket, subscribe as subscribeTabs } from '@/features/right-sidebar/store';
+import { _resetStore, addTab, getBucket, patchTabState, subscribe as subscribeTabs } from '@/features/right-sidebar/store';
 import { onRequestRightSidebarVisibility } from '@/features/right-sidebar/lib/sidebarCommands';
 import { isTabKindDetachable } from '@/features/right-sidebar/registry';
 import { buildSessionCreatedBy, parseSessionCreatedBy } from '../../../../shared/sessionOrigin';
@@ -904,7 +904,7 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
         { id: task.id }, { kind: 'dm-thread', state: { rootClientId: 'second-root', activity: true } },
       ]));
       expect(getBucket('root-s1').activeTabId).toBe(task.id);
-      const trigger = within(screen.getByRole('navigation')).getByRole('button', { name: 'Task second · bots.activity.executionSessions' });
+      const trigger = within(screen.getByTestId('bot-task-title')).getByRole('button', { name: 'Task second · bots.activity.executionSessions' });
       expect(trigger.textContent).toBe('Task second');
       expect(trigger.title).toBe('Task second');
       fireEvent.click(trigger);
@@ -920,6 +920,69 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
     } finally {
       h.duplex = false;
       off();
+      vi.unstubAllGlobals();
+      _resetStore();
+    }
+  });
+
+  it('keeps a manually switched activity after the execution panel state changes', async () => {
+    h.duplex = true;
+    _resetStore();
+    const subscribe = () => () => {};
+    const events: string[] = [];
+    const off = onRequestRightSidebarVisibility(value => events.push(value));
+    vi.stubGlobal('electronAPI', {
+      localDb: { messages: { onCreated: subscribe, onDeleted: subscribe } },
+      maker: {
+        listAgentBotActivities: async () => [{ rootId: 'activity-b', title: 'Activity B',
+          projects: [{ id: 'b', title: 'Task B', phase: 'working', sessionId: 'task-b' }] }],
+        onBuddyActivityChanged: subscribe, onInteractionRequest: subscribe, onInteractionDismissed: subscribe,
+      },
+    });
+    try {
+      await addTab('root-s1', 'bot-glance', { botId: 'bot-1', selectedTaskId: 'task-b' });
+      const detail = (botName?: string) => <BotGlanceTabBody ctx={ctx}
+        state={{ botId: 'bot-1', selectedTaskId: 'task-b', ...(botName ? { botName } : {}) }}
+        active shellVisible />;
+      const view = render(detail());
+      await waitFor(() => expect(getBucket('root-s1').tabs.find(tab => tab.kind === 'dm-thread')?.state)
+        .toMatchObject({ rootClientId: 'activity-b', activity: true }));
+      const activityTab = getBucket('root-s1').tabs.find(tab => tab.kind === 'dm-thread')!;
+      await patchTabState('root-s1', activityTab.id, current => ({ ...current as object, rootClientId: 'activity-y' }));
+      view.rerender(detail('Cindy'));
+      await act(async () => { await Promise.resolve(); });
+      expect(getBucket('root-s1').tabs.find(tab => tab.kind === 'dm-thread')?.state)
+        .toMatchObject({ rootClientId: 'activity-y' });
+    } finally {
+      h.duplex = false;
+      off();
+      vi.unstubAllGlobals();
+      _resetStore();
+    }
+  });
+
+  it('falls back to the partner task list when a duplex task has no resolvable activity', async () => {
+    h.duplex = true;
+    h.sessions = [
+      makeSession({ id: 't-1', title: 'Investigate Safari tap', agentKind: 'codex', userSendAt: '2026-12-06T09:40:00Z' }),
+      makeSession({ id: 't-2', title: 'Write regression test', agentKind: 'pi', userSendAt: '2026-12-06T09:30:00Z' }),
+    ];
+    _resetStore();
+    const subscribe = () => () => {};
+    vi.stubGlobal('electronAPI', {
+      localDb: { messages: { onCreated: subscribe, onDeleted: subscribe } },
+      maker: { listAgentBotActivities: async () => [], onBuddyActivityChanged: subscribe,
+        onInteractionRequest: subscribe, onInteractionDismissed: subscribe },
+    });
+    try {
+      render(<BotGlanceTabBody ctx={ctx} state={{ botId: 'bot-1', selectedTaskId: 't-1' }} active shellVisible />);
+      const trigger = within(await screen.findByTestId('bot-task-title'))
+        .getByRole('button', { name: 'Investigate Safari tap · bots.activity.executionSessions' });
+      fireEvent.click(trigger);
+      fireEvent.click(within(screen.getByRole('dialog')).getByText('Write regression test'));
+      expect(h.patchState).toHaveBeenCalledWith(expect.objectContaining({ selectedTaskId: 't-2' }));
+    } finally {
+      h.duplex = false;
       vi.unstubAllGlobals();
       _resetStore();
     }
@@ -956,6 +1019,14 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
       sidebarTargetSessionId: 'root-s1',
       viewVisible: true,
     });
+
+    const titleTrigger = within(screen.getByTestId('bot-task-title'))
+      .getByRole('button', { name: 'Investigate Safari tap · bots.activity.executionSessions' });
+    fireEvent.click(titleTrigger);
+    const picker = within(screen.getByRole('dialog'));
+    expect(picker.getByText('Investigate Safari tap').closest('button')?.getAttribute('aria-current')).toBe('true');
+    fireEvent.click(picker.getByText('Write regression test'));
+    expect(h.patchState).toHaveBeenCalledWith(expect.objectContaining({ selectedTaskId: 't-2', activeSubTab: 'overview' }));
 
     fireEvent.click(screen.getByLabelText('bots.workspace.nextTask'));
     expect(h.patchState).toHaveBeenCalledWith(expect.objectContaining({ selectedTaskId: 't-2' }));

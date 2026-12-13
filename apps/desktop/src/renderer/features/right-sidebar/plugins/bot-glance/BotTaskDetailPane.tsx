@@ -36,6 +36,7 @@ import { BotAvatar } from '@/features/bots/BotAvatar';
 import { formatBotListTimestamp } from '@/features/bots/botListDisplay';
 import type { BotChatIdentity } from '@/features/bots/BotSessionContentHeader';
 import { BotTaskStatusIcon, type BotTaskVisualStatus } from '@/features/bots/BotTaskStatusIcon';
+import { DetailTitleSwitcher } from '@/features/bots/ExecutionPicker';
 import { TeammateSessionMenu } from '@/features/bots/TeammateSessionMenu';
 import {
   botTaskHarnessLabel,
@@ -71,6 +72,7 @@ import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import { prefetchDirtyWorktreeForRemoval } from '@/lib/worktreeRemovalWarning';
+import type { AgentBotActivityItem } from '../../../../../shared/agentBotActivities';
 import type { BotDelegationView } from '../../../../../shared/botDelegation';
 import { isActiveWorkerStatus } from '../../../../../shared/orca-worker-status';
 import { shouldShowOpenPathError } from '../../../../../shared/openPathResult';
@@ -115,6 +117,8 @@ export interface BotTaskDetailPaneProps {
   viewVisible: boolean;
   navigation?: ReactNode;
   executionTitle?: string;
+  executionActivity?: AgentBotActivityItem | null;
+  onOpenActivity?: () => void;
   onBack: () => void;
   onSelectTask: (taskId: string, deviceId: string | null) => void;
 }
@@ -145,6 +149,8 @@ export function BotTaskDetailPane({
   allTasks,
   navigation,
   executionTitle,
+  executionActivity = null,
+  onOpenActivity,
   viewVisible,
   onBack,
   onSelectTask,
@@ -408,6 +414,9 @@ export function BotTaskDetailPane({
   const title =
     taskItem?.session.title?.trim() || executionTitle ||
     (taskItem ? t('bots.collab.backgroundTask') : t('ccAgent.common.loading'));
+  const switchableTitle = executionActivity
+    ? executionActivity.projects.length > 1
+    : allTasks.filter((item) => item.bucket !== null).length > 1;
   const harness = taskItem ? botTaskHarnessLabel(taskItem.session) : null;
   const liveDetail = taskItem ? botTaskLiveDetail(taskItem, t) : null;
   const age = taskItem ? formatBotListTimestamp(taskItem.activityAt, Date.now(), t) : '';
@@ -592,6 +601,19 @@ export function BotTaskDetailPane({
             containerClassName="w-full"
             inputClassName="h-7 text-14 font-semibold text-[var(--text-primary)]"
           />
+        ) : switchableTitle ? (
+          <h2 title={title} data-testid="bot-task-title" className="text-14 font-semibold leading-[1.36] text-[var(--text-primary)] [&_button]:font-semibold">
+            <DetailTitleSwitcher
+              title={title}
+              activity={executionActivity}
+              tasks={allTasks}
+              sessionId={rootSessionId}
+              selectedTaskId={selectedTaskId}
+              selectedTaskDeviceId={selectedTaskDeviceId}
+              onSelectTask={onSelectTask}
+              onViewAll={executionActivity && onOpenActivity ? onOpenActivity : onBack}
+            />
+          </h2>
         ) : (
           <h2
             title={title}

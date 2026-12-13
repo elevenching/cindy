@@ -3,12 +3,12 @@ import { useTranslation } from 'react-i18next';
 import type { AgentBotActivityArchiveRequest, AgentBotActivityItem } from '../../../shared/agentBotActivities';
 import { AgentBotCloseoutProgress, agentBotActivityPhase } from './AgentBotActivityWorkspace';
 
-export function AgentBotActivityHeader({ activity, heading, pending, onAction, executions, onSupplement, inspection, onInspect, onOpenSource, inspectionDetails }: {
+export function AgentBotActivityHeader({ activity, heading, pending, onAction, titleControl, onSupplement, inspection, onInspect, onOpenSource, inspectionDetails }: {
   activity: AgentBotActivityItem;
   heading: string;
   pending?: string;
   onAction(action: AgentBotActivityArchiveRequest['action']): void;
-  executions?: ReactNode;
+  titleControl?: ReactNode;
   onSupplement(): void;
   inspection?: 'status' | 'results';
   onInspect(mode: 'status' | 'results'): void;
@@ -25,9 +25,10 @@ export function AgentBotActivityHeader({ activity, heading, pending, onAction, e
   const inspectionAction = 'min-h-7 rounded px-1.5 underline hover:bg-[var(--surface-hover)] focus-visible:ring-1 focus-visible:ring-[var(--focus-ring)]';
   return <header className="shrink-0 border-b border-[var(--border-default)] [container-type:inline-size]" data-testid="agent-bot-activity-header">
     <div className="flex min-h-10 min-w-0 items-center gap-1 px-2 [@container(max-width:480px)]:flex-wrap [@container(max-width:480px)]:pt-1">
-      <h2 className="min-w-0 flex-1 truncate px-1 text-13 font-medium [@container(max-width:480px)]:basis-full" title={heading}>{heading}</h2>
+      <h2 className="flex min-w-0 flex-1 items-center px-1 text-13 font-medium [@container(max-width:480px)]:basis-full">
+        {titleControl ?? <span className="min-w-0 truncate" title={heading}>{heading}</span>}
+      </h2>
       <div className="ml-auto flex min-w-0 max-w-full items-center justify-end gap-1">
-        {executions}
         {(archived || canClose) && <button type="button" disabled={disabled}
           className="min-h-8 min-w-0 max-w-24 break-words rounded-lg px-1.5 text-12 leading-tight text-[var(--text-secondary)] enabled:hover:bg-[var(--surface-hover)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)] disabled:text-[var(--text-disabled)]"
           title={t(archived ? 'bots.activity.restore' : 'bots.activity.archive')}
