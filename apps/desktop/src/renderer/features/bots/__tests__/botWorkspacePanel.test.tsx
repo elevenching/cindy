@@ -961,6 +961,76 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
     }
   });
 
+  it('lists activities above the task preview and opens each activity or its archive history', async () => {
+    h.duplex = true;
+    h.sessions = [makeSession({ id: 'task-1', title: 'Task one', agentKind: 'codex', userSendAt: '2026-12-06T09:40:00Z' })];
+    _resetStore();
+    const subscribe = () => () => {};
+    const read = vi.fn(async ({ archived }: { archived?: boolean }) => archived
+      ? [{ rootId: 'root-old', title: 'Archived review', sessionId: null, updatedAt: 1, archivedAt: 2,
+        state: 'completed', canSupplement: true, projects: [] }]
+      : [
+        { rootId: 'root-running', title: 'Running activity', sessionId: 'lane-1', updatedAt: 3,
+          state: 'running', canSupplement: true, projects: [] },
+        { rootId: 'root-waiting', title: 'Waiting activity', sessionId: 'lane-2', updatedAt: 2,
+          state: 'waiting', canSupplement: true, projects: [] },
+      ]);
+    vi.stubGlobal('electronAPI', {
+      localDb: { messages: { onCreated: subscribe, onDeleted: subscribe } },
+      maker: { listAgentBotActivities: read, onBuddyActivityChanged: subscribe,
+        onInteractionRequest: subscribe, onInteractionDismissed: subscribe },
+    });
+    try {
+      render(<UnavailableWorktreeProvider>
+        <BotGlanceTabBody ctx={ctx} state={{ botId: 'bot-1', botName: 'Cindy' }} active shellVisible />
+      </UnavailableWorktreeProvider>);
+      const section = await screen.findByTestId('bot-glance-section-activity');
+      const rows = within(section).getAllByTestId('bot-glance-activity');
+      expect(rows.map(row => row.textContent)).toEqual([
+        expect.stringContaining('Waiting activity'),
+        expect.stringContaining('Running activity'),
+      ]);
+      expect(within(section).getByText('bots.activity.phase.waiting')).toBeTruthy();
+      const taskSection = screen.getByTestId('bot-glance-section-active');
+      expect(section.compareDocumentPosition(taskSection) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      fireEvent.click(within(section).getByText('Running activity'));
+      await waitFor(() => expect(getBucket('root-s1').tabs.find(tab => tab.kind === 'dm-thread')?.state)
+        .toMatchObject({ rootClientId: 'root-running', title: 'Running activity', activity: true }));
+      const archiveSection = screen.getByTestId('bot-glance-section-activity-archive');
+      fireEvent.click(within(archiveSection).getByRole('button', { name: /bots.activity.archiveHistory/ }));
+      fireEvent.click(within(archiveSection).getByText('Archived review'));
+      await waitFor(() => expect(getBucket('root-s1').tabs.find(tab => tab.kind === 'dm-thread')?.state)
+        .toMatchObject({ rootClientId: 'root-old', title: 'Archived review', activity: true }));
+    } finally {
+      h.duplex = false;
+      vi.unstubAllGlobals();
+      _resetStore();
+    }
+  });
+
+  it('does not list activities in an ordinary partner panel', async () => {
+    h.sessions = [makeSession({ id: 't-1', title: 'Investigate Safari tap', agentKind: 'codex', userSendAt: '2026-12-06T09:40:00Z' })];
+    _resetStore();
+    const subscribe = () => () => {};
+    const read = vi.fn(async () => []);
+    vi.stubGlobal('electronAPI', {
+      localDb: { messages: { onCreated: subscribe, onDeleted: subscribe } },
+      maker: { listAgentBotActivities: read, onBuddyActivityChanged: subscribe,
+        onInteractionRequest: subscribe, onInteractionDismissed: subscribe },
+    });
+    try {
+      render(<UnavailableWorktreeProvider>
+        <BotGlanceTabBody ctx={ctx} state={{ botId: 'bot-1', botName: 'Cindy' }} active shellVisible />
+      </UnavailableWorktreeProvider>);
+      await screen.findByTestId('bot-glance-section-active');
+      expect(screen.queryByTestId('bot-glance-section-activity')).toBeNull();
+      expect(read).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+      _resetStore();
+    }
+  });
+
   it('falls back to the partner task list when a duplex task has no resolvable activity', async () => {
     h.duplex = true;
     h.sessions = [

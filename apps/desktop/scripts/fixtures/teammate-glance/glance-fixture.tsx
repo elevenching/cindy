@@ -7,7 +7,10 @@ import { BotSessionContentHeaderRegistration } from '../../../src/renderer/featu
 import { DetailTitleSwitcher, ExecutionBreadcrumbs } from '../../../src/renderer/features/bots/ExecutionPicker';
 import { AgentBotActivityHeader } from '../../../src/renderer/features/bots/AgentBotActivityHeader';
 import { AgentBotActivitySwitcher } from '../../../src/renderer/features/bots/AgentBotActivitySwitcher';
+import { useTaskInboxSectionExpansion } from '../../../src/renderer/features/cc-agent/sidebar/TaskInboxSectionList';
+import { BotGlanceActivitySection } from '../../../src/renderer/features/right-sidebar/plugins/bot-glance/BotGlanceActivitySection';
 import type { AgentBotActivityArchiveRequest, AgentBotActivityItem, AgentBotActivityQuery } from '../../../src/shared/agentBotActivities';
+import { useTranslation } from 'react-i18next';
 
 function RouteProbe() {
   const location = useLocation();
@@ -57,6 +60,23 @@ function ExecutionTitleFixture() {
   </div>;
 }
 
+function ActivitySectionFixture() {
+  const { t } = useTranslation();
+  const expansion = useTaskInboxSectionExpansion();
+  const [opened, setOpened] = useState('');
+  return <div className="w-[360px] max-w-full rounded-xl border border-[var(--border-default)] bg-[var(--surface)] p-2" data-ui-page-subject>
+    <BotGlanceActivitySection botId="cindy-default" sessionId="chat-1" enabled
+      preview={{
+        previewLimit: 5,
+        expansion,
+        moreLabel: count => t('bots.workspace.showMoreCount', { count }),
+        lessLabel: t('bots.glance.showLess'),
+      }}
+      onOpen={item => setOpened(item.rootId)} />
+    <output hidden data-ui-page-control data-testid="opened-activity">{opened}</output>
+  </div>;
+}
+
 function ActivityHeaderFixture() {
   const [archivedAt, setArchivedAt] = useState<number>();
   const [inspection, setInspection] = useState<'results' | 'status'>();
@@ -83,6 +103,11 @@ function ActivityHeaderFixture() {
   </div>;
 }
 
+const archivedExample: AgentBotActivityItem = {
+  rootId: 'archived-example', title: '已归档的发布检查', sessionId: null, updatedAt: 1,
+  archivedAt: 2, state: 'completed', canSupplement: true, projects: [],
+};
+
 const exampleActivities: AgentBotActivityItem[] = [
   { rootId: 'waiting', title: '确认客户反馈的分类', state: 'waiting', sessionId: null, updatedAt: 6, canSupplement: true,
     projects: [{ id: 'activity-project', title: '整理项目反馈', sessionId: 'task-1', phase: 'waiting',
@@ -103,9 +128,12 @@ mountPage({
     const archive = new Map<string, number>();
     return {
       maker: {
-        listAgentBotActivities: async ({ archived }: AgentBotActivityQuery) => exampleActivities
-          .filter(activity => archive.has(activity.rootId) === Boolean(archived))
-          .map(activity => ({ ...activity, archivedAt: archive.get(activity.rootId) })),
+        listAgentBotActivities: async ({ archived }: AgentBotActivityQuery) => {
+          const mapped = exampleActivities
+            .filter(activity => archive.has(activity.rootId) === Boolean(archived))
+            .map(activity => ({ ...activity, archivedAt: archive.get(activity.rootId) }));
+          return archived ? [archivedExample, ...mapped] : mapped;
+        },
         changeAgentBotActivityArchive: async (request: AgentBotActivityArchiveRequest) => {
           if (request.action !== 'restore') archive.set(request.rootId, Date.now());
           else archive.delete(request.rootId);
@@ -141,7 +169,8 @@ mountPage({
       <RouteProbe />
       <GlanceStateProbe sessionId="chat-1" />
       {ctx.case === 'execution-header' ? <ExecutionTitleFixture /> :
-        ctx.case === 'activity-closeout-header' ? <ActivityHeaderFixture /> : <div className="min-h-0 flex-1 p-6" data-ui-page-subject />}
+        ctx.case === 'activity-closeout-header' ? <ActivityHeaderFixture /> :
+        ctx.case === 'activity-panel' ? <ActivitySectionFixture /> : <div className="min-h-0 flex-1 p-6" data-ui-page-subject />}
     </AppFrame>
   ),
 });

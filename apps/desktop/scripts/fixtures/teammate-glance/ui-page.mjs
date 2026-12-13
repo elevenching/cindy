@@ -7,7 +7,7 @@ export default {
   viewport: { width: 1040, height: 760 },
   real: 'BotSessionContentHeader, direct 近况 panel entry, activity title switcher and management, execution title switcher, Radix popover/menu, theme and translations',
   notCovered:
-    'Stored background-task data, the 近况 panel body (covered by teammate-inbox-archive), cloud companion home switching, remote teammates over device-link',
+    'Stored background-task data, the full 近况 panel layout and real activity-tab navigation (covered by unit tests), cloud companion home switching, remote teammates over device-link',
   stubs: {
     'src/renderer/features/device-link/refreshRemoteSessions': { partial: `export const refreshRemoteDeviceSessions=async()=> 'done';` },
     'src/renderer/hooks/useCCSessions': { partial: `const tasks=[{id:'task-1',title:'整理项目反馈',status:'active',updatedAt:'2026-10-28T10:00:00Z'}, {id:'task-2',title:'完善手机任务入口',status:'active',updatedAt:'2026-10-28T09:00:00Z'}, {id:'task-archive',title:'已归档的原任务',status:'archived',updatedAt:'2026-10-27T09:00:00Z'}];export const useCCSessions=()=>({sessions:tasks});export const useCCSessionById=id=>useCCSessions().sessions.find(task=>task.id===id);` },
@@ -36,6 +36,7 @@ export default {
     'header-busy': { about: 'Actual pending group invitation disables only its own private-chat entry' },
     'execution-header': { about: 'Execution title opens the execution switcher in wide and narrow detail headers' },
     'activity-closeout-header': { about: 'Activity title opens the activity switcher and management while actions stay in a narrow detail panel' },
+    'activity-panel': { about: 'Agent Bot 近况 activity list, expansion and archive history entries' },
   },
   async ready(page) {
     if (page.url().includes('/bots/cindy-default')) await page.getByTestId('bot-session-content-header').waitFor();
@@ -119,6 +120,26 @@ export default {
       await results.waitFor({ state: 'visible' });
       await restore.click();
       await archive.waitFor({ state: 'visible' });
+      return;
+    }
+    if (ui.case === 'activity-panel') {
+      const section = page.getByTestId('bot-glance-section-activity');
+      const rows = section.locator('[data-agent-activity-state]');
+      await section.getByText('确认客户反馈的分类').waitFor();
+      assert.equal(await rows.count(), 5);
+      await ui.capture('activity-panel', { locator: section });
+      const opened = page.getByTestId('opened-activity');
+      await section.getByRole('button', { name: await ui.t('bots.workspace.showMoreCount', { count: 15 }) }).click();
+      assert.equal(await rows.count(), 20);
+      await section.getByText('核对发布日志').click();
+      assert.equal(await opened.textContent(), 'running');
+      const archive = page.getByTestId('bot-glance-section-activity-archive');
+      await archive.getByText(await ui.t('bots.activity.archiveHistory'), { exact: true }).click();
+      const archivedRow = archive.locator('[data-agent-activity-archived="true"]').first();
+      await archivedRow.waitFor();
+      await ui.capture('activity-panel-archive', { locator: archive });
+      await archivedRow.click();
+      assert.equal(await opened.textContent(), 'archived-example');
       return;
     }
     if (ui.case.startsWith('header-')) {
