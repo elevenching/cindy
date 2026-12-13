@@ -24,25 +24,25 @@ export function AgentBotActivityHeader({ activity, heading, pending, onAction, e
   const activityLabel = archived ? t('bots.activity.archivedStatusDetail', { phase }) : phase;
   const inspectionAction = 'min-h-7 rounded px-1.5 underline hover:bg-[var(--surface-hover)] focus-visible:ring-1 focus-visible:ring-[var(--focus-ring)]';
   return <header className="shrink-0 border-b border-[var(--border-default)] [container-type:inline-size]" data-testid="agent-bot-activity-header">
-    <div className="flex min-h-10 min-w-0 items-center gap-1 px-2 [@container(max-width:360px)]:flex-wrap [@container(max-width:360px)]:pt-1">
-      <h2 className="min-w-0 flex-1 truncate px-1 text-13 font-medium [@container(max-width:360px)]:basis-full" title={heading}>{heading}</h2>
-      <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1">
+    <div className="flex min-h-10 min-w-0 items-center gap-1 px-2 [@container(max-width:480px)]:flex-wrap [@container(max-width:480px)]:pt-1">
+      <h2 className="min-w-0 flex-1 truncate px-1 text-13 font-medium [@container(max-width:480px)]:basis-full" title={heading}>{heading}</h2>
+      <div className="ml-auto flex min-w-0 max-w-full items-center justify-end gap-1">
         {executions}
         {(archived || canClose) && <button type="button" disabled={disabled}
-          className="min-h-8 max-w-24 truncate rounded-lg px-2 text-12 text-[var(--text-secondary)] enabled:hover:bg-[var(--surface-hover)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)] disabled:text-[var(--text-disabled)]"
+          className="min-h-8 min-w-0 max-w-24 break-words rounded-lg px-1.5 text-12 leading-tight text-[var(--text-secondary)] enabled:hover:bg-[var(--surface-hover)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)] disabled:text-[var(--text-disabled)]"
           title={t(archived ? 'bots.activity.restore' : 'bots.activity.archive')}
           onClick={() => onAction(archived ? 'restore' : 'archive')}>
           {t(archived ? 'bots.activity.restore' : 'bots.activity.archive')}
         </button>}
         {canClose && <button type="button" disabled={disabled}
-          className="min-h-8 max-w-28 truncate rounded-lg bg-[var(--surface-chip)] px-2.5 text-12 font-medium text-foreground enabled:hover:bg-[var(--surface-hover)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)] disabled:text-[var(--text-disabled)]"
+          className="min-h-8 min-w-0 max-w-28 break-words rounded-lg bg-[var(--surface-chip)] px-2 text-12 leading-tight font-medium text-foreground enabled:hover:bg-[var(--surface-hover)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)] disabled:text-[var(--text-disabled)]"
           title={t(activity.closeout ? 'bots.activity.closeoutRetry' : 'bots.activity.closeout')}
           onClick={() => onAction('closeout')}>
           {t(activity.closeout ? 'bots.activity.closeoutRetry' : 'bots.activity.closeout')}
         </button>}
         {!archived && activity.canSupplement && <button type="button" disabled={disabled}
           aria-label={t('bots.duplex.supplementHere')} onClick={onSupplement}
-          className="min-h-8 max-w-20 rounded-lg px-1.5 text-12 leading-tight text-[var(--text-secondary)] enabled:hover:bg-[var(--surface-hover)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)] disabled:text-[var(--text-disabled)]">
+          className="min-h-8 min-w-0 max-w-20 break-words rounded-lg px-1.5 text-12 leading-tight text-[var(--text-secondary)] enabled:hover:bg-[var(--surface-hover)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)] disabled:text-[var(--text-disabled)]">
           {t('bots.duplex.supplement')}
         </button>}
       </div>

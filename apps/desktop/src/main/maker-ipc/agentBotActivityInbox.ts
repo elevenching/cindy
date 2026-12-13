@@ -236,7 +236,7 @@ export async function readAgentBotActivityInbox(
       sql`exists (select 1 from ${duplexTargets} where ${root} = ${rows[0]!.root} and ${state} = 'running'
         and coalesce(json_extract(duplex_target.value, '$.deliveredToActivity'), 0) = 0
         and coalesce(json_extract(duplex_target.value, '$.delegated'), 0) = 0)`))) : [];
-  const executionIds = query.transcript
+  const executionIds = query.rootId
     ? [...new Set((projects.get(rows[0]!.root) ?? []).flatMap(project => project.sessionId ? [project.sessionId] : []))]
     : [];
   const executions = executionIds.length ? await db.select({ id: sessions.id, title: sessions.title })

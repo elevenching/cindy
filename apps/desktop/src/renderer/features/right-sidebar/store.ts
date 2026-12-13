@@ -4,6 +4,7 @@ import { normalizePersistableFavicon } from '../../../shared/faviconPersistence'
 import { createIpcError } from '../../../shared/ipc-errors';
 import { MAX_STATE_JSON_BYTES } from '../../../shared/rightSidebarTabState';
 import { getSessionDeviceId } from '@/features/device-link/remoteProjectsStore';
+import { hydrateDmThreadTabState } from '@/features/bots/botGroupSidebarSession';
 import { getTabKind } from './registry';
 import { browserWebviewPool } from './lib/browserWebviewPool';
 import { unmarkPopupSpawnedTab } from './lib/popupTabs';
@@ -312,6 +313,14 @@ function setBucket(sessionId: string, next: Partial<TabBucket>): TabBucket {
   const current = cache.get(sessionId);
   const base: TabBucket = current ?? { hydrated: true, tabs: [], activeTabId: null };
   const merged: TabBucket = { ...base, ...next };
+  if (next.tabs) {
+    const activities = merged.tabs.filter(tab => tab.kind === 'dm-thread'
+      && hydrateDmThreadTabState(tab.state).activity && !isTabPoppedOut(tab.id));
+    if (activities.length > 1) {
+      const selected = activities.find(tab => tab.id === merged.activeTabId) ?? activities.at(-1);
+      merged.tabs = merged.tabs.filter(tab => tab === selected || !activities.includes(tab));
+    }
+  }
   cache.set(sessionId, merged);
   notify(sessionId);
   return merged;

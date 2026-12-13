@@ -713,6 +713,31 @@ it('releases the native input session on a second lock and on switching drafts',
   expect(getDraft('composer-regression')?.text).toEqual(plainTextToTiptapDoc('Source dictation'));
 });
 
+it('keeps text and images with their original session across rapid remounts and a read-only transition', async () => {
+  const first = 'composer-regression';
+  const second = 'dictation-destination';
+  const image: AttachedFile = {
+    id: 'screenshot', name: 'shot.png', path: 'clipboard://shot.png', ext: '.png', size: 4,
+    category: 'image', mimeType: 'image/png', url: 'cindy-media://blobs/shot.png',
+  };
+  saveDraft(first, { text: plainTextToTiptapDoc('Activity note'), attachments: [image] });
+  saveDraft(second, { text: plainTextToTiptapDoc('Task note'), attachments: [] });
+  const activity = renderComposer({ sessionId: first, draftKey: first });
+  await waitFor(() => expect(h.editor?.getText()).toBe('Activity note'));
+  act(() => { h.editor!.commands.setContent('<p>Latest note</p>'); });
+  activity.unmount();
+  const task = renderComposer({ sessionId: second, draftKey: second });
+  await waitFor(() => expect(h.editor?.getText()).toBe('Task note'));
+  task.unmount();
+  const restored = renderComposer({ sessionId: first, draftKey: first, disabled: true });
+  await waitFor(() => expect(h.editor?.getText()).toBe('Latest note'));
+  restored.rerender(<ChatInput {...restored.props} disabled={false} />);
+  await waitFor(() => expect(h.editor?.isEditable).toBe(true));
+  restored.unmount();
+  expect(getDraft(first)).toMatchObject({ text: plainTextToTiptapDoc('Latest note'), attachments: [image] });
+  expect(getDraft(second)).toMatchObject({ text: plainTextToTiptapDoc('Task note'), attachments: [] });
+});
+
 it('moves typed text and local attachments into the next device draft when the new-task target changes', async () => {
   const local: AttachedFile = {
     id: 'local-shot', name: 'shot.png', path: 'clipboard://shot.png', ext: '.png', size: 4,

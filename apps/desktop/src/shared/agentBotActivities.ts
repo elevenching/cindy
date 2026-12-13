@@ -45,6 +45,7 @@ export interface AgentBotActivityQuery {
   botId?: string;
   rootId?: string;
   rootIds?: readonly string[];
+  executionSessionId?: string;
   olderThan?: { updatedAt: number; rootId: string };
   archived?: boolean;
   transcript?: { before?: AgentBotActivityMessageCursor };

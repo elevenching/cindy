@@ -291,6 +291,19 @@ describe('resolveDispatchedTaskHost & openDispatchedTaskTab', () => {
     await expect(openDispatchedTaskTab('work-exec')).rejects.toThrow('HOST_NOT_READY');
   });
 
+  it('uses the same task slot for attached Agent Bot dispatches and keeps detached routing intact', async () => {
+    mocks.profiles[1].capabilities = { workMode: 'agent-duplex' };
+    const options = { hostSessionId: 'work-canonical' };
+    await openDispatchedTaskTab('local-task', null, undefined, options);
+    expect(mocks.openBotGlanceTab).toHaveBeenCalledWith(expect.objectContaining({
+      sessionId: 'work-canonical', selectedTaskId: 'local-task', bot: expect.objectContaining({ name: '工作' }),
+    }));
+    expect(getBucket('work-canonical').tabs).toHaveLength(0);
+    mocks.routeCommand.mockResolvedValueOnce('routed');
+    await openDispatchedTaskTab('detached-task', null, undefined, options);
+    expect(mocks.openBotGlanceTab).toHaveBeenCalledTimes(1);
+  });
+
   it('routes unified openDispatchedTaskIfKnown to partner bot-glance when preferBotGlance is true, without creating a dispatched-task tab', async () => {
     mocks.localSessions.set('exec-1', {
       id: 'exec-1',

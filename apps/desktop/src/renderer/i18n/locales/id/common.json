@@ -13631,6 +13631,11 @@
         "retained": "Dipertahankan",
         "pending": "Perlu ditangani"
       },
+      "taskTab": "Tugas",
+      "search": "Cari",
+      "noMatch": "Tidak ada hasil",
+      "viewAll": "Lihat semua",
+      "mainChat": "Obrolan utama",
       "executionSessions": "Tugas eksekusi",
       "executionSessionCount_other": "{{count}} tugas eksekusi",
       "completedSessions": "Selesai ({{count}})",

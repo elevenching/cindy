@@ -103,7 +103,11 @@ vi.mock('@/hooks/useWindowVisible', () => ({ useWindowShown: () => true }));
 vi.mock('../companionCloudStore', () => ({ useCompanionCloud: () => null }));
 vi.mock('../botDmThreads', () => ({ useBotDmThreadList: () => ({ threads: new Map(), reload: vi.fn() }) }));
 vi.mock('../BotDmThreadViews', () => ({ BotDmThreadPanel: () => null }));
-vi.mock('@/features/right-sidebar/store', () => ({ closeTab: vi.fn(async () => undefined) }));
+vi.mock('@/features/right-sidebar/store', () => ({
+  closeTab: vi.fn(async () => undefined),
+  subscribe: () => () => {},
+  getBucket: () => ({ tabs: [] }),
+}));
 vi.mock('@/features/cc-agent/CCAgentSessionView', async () => {
   const { useLocation } = await import('react-router-dom');
   const { useWorktrees } = await import('@/contexts/WorktreeContext');
@@ -375,7 +379,7 @@ describe('AgentBotActivityProcess', () => {
 
     const rows = Array.from(section.querySelectorAll('[data-execution-session]'));
     expect(rows.map(el => el.getAttribute('data-execution-session'))).toEqual([
-      'done-query', 'run-proj', 'wait-query', 'fail-proj',
+      'wait-query', 'run-proj', 'fail-proj', 'done-query',
     ]);
     expect(within(section).getByText('Initial repo inspection')).toBeTruthy();
     expect(within(section).getByText('cindy')).toBeTruthy();
@@ -413,7 +417,8 @@ describe('AgentBotActivityProcess', () => {
     expect(h.openDispatchedTaskTab).not.toHaveBeenCalled();
 
     h.openBotGlanceTab.mockClear();
-    fireEvent.click(within(section).getByRole('button', { name: 'bots.activity.openWorkbench' }));
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole('button', { name: 'bots.activity.openWorkbench' }));
     await waitFor(() => expect(h.openWorkbenchTab).toHaveBeenCalledWith('lead-1', {
       origin: 'http://127.0.0.1:4123',
       path: '/development-workbench?focus=buildr-workbench%3A%2F%2Faaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa%2F5f0ef016-d569-4dbf-b5aa-c4655e512979&embed=cindy',
@@ -492,7 +497,7 @@ describe('AgentBotActivityProcess', () => {
     const activity = h.rows[0]!;
     h.rows = [{ ...activity, title: activityTitle, projects: [{ ...activity.projects[0]!, title: executionTitle }] }];
     view.rerender(<AgentBotActivityProcess state={tabState} ctx={tabCtx} />);
-    expect(screen.getByRole('heading').getAttribute('title')).toBe(activityTitle);
+    expect(screen.getByRole('heading', { level: 2 }).getAttribute('title')).toBe(activityTitle);
     expect(screen.getByTitle(executionTitle)).toBeTruthy();
     expect(screen.queryByText('Build feature')).toBeNull();
 

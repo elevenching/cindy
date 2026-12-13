@@ -13733,6 +13733,11 @@
         "retained": "Preservado",
         "pending": "Requer atenção"
       },
+      "taskTab": "Tarefas",
+      "search": "Pesquisar",
+      "noMatch": "Sem resultados",
+      "viewAll": "Ver tudo",
+      "mainChat": "Conversa principal",
       "executionSessions": "Tarefas de execução",
       "executionSessionCount_one": "{{count}} tarefa de execução",
       "executionSessionCount_many": "{{count}} tarefas de execução",

@@ -13550,6 +13550,11 @@
         "retained": "已保留",
         "pending": "待处理"
       },
+      "taskTab": "任务",
+      "search": "搜索",
+      "noMatch": "无匹配结果",
+      "viewAll": "查看全部",
+      "mainChat": "主聊",
       "executionSessions": "执行任务",
       "executionSessionCount_other": "{{count}} 个执行任务",
       "completedSessions": "已完成 ({{count}})",

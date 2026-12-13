@@ -290,10 +290,40 @@ export async function openDmThreadTab(opts: {
   rootClientId: string;
   threadSessionId?: string | null;
   activity?: true;
+  background?: () => boolean;
   title?: string;
 }): Promise<string> {
   const sessionId = opts.rootSessionId;
   const topicKey = dmThreadTopicKey(opts.rootSessionId, opts.rootClientId, opts.activity);
+  if (opts.activity && !isSidebarTabWindow()) {
+    const state = {
+      botId: opts.botId,
+      rootSessionId: sessionId,
+      rootClientId: opts.rootClientId,
+      activity: true as const,
+      ...(opts.title && { title: opts.title }),
+    };
+    await ensureSidebarTabWindowsStateReady();
+    await ensureHydrated(sessionId);
+    if (opts.background && !opts.background()) return '';
+    const popped = findPoppedOutTabIdByTopicKey(topicKey);
+    if (popped) {
+      if (!opts.background) await focusPoppedOutTopicTab(popped);
+      return popped;
+    }
+    const existing = getBucket(sessionId).tabs.find(tab => tab.kind === 'dm-thread'
+      && hydrateDmThreadTabState(tab.state).activity && !isTabPoppedOut(tab.id));
+    const tab = existing ?? await addTab(sessionId, 'dm-thread', state, { activate: !opts.background });
+    if (existing && hydrateDmThreadTabState(existing.state).rootClientId !== opts.rootClientId) {
+      await patchTabState(sessionId, existing.id, () => state);
+    }
+    if (!opts.background) {
+      if (existing) await setActiveTab(sessionId, tab.id);
+      revealSessionTab(sessionId, tab.id);
+      requestRightSidebarVisibility('open', { sessionId, userInitiated: true });
+    }
+    return tab.id;
+  }
 
   await ensureSidebarTabWindowsStateReady();
   const poppedTabId = findPoppedOutTabIdByTopicKey(topicKey);

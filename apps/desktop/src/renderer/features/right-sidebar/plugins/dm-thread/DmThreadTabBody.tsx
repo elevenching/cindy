@@ -43,7 +43,7 @@ function dmEnsureTitle(text: string | undefined): string {
 
 export function DmThreadTabBody(props: TabKindBodyProps<DmThreadTabState>) {
   if (!props.state.activity) return <PrivateTopicBody {...props} />;
-  const activity = <AgentBotActivityProcess {...props} />;
+  const activity = <AgentBotActivityProcess key={props.state.rootClientId} {...props} />;
   if (!isSidebarWindow()) return activity;
   const rootSessionId = props.state.rootSessionId || props.ctx.sessionId;
   return (

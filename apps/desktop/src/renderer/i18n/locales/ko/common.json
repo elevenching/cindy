@@ -13550,6 +13550,11 @@
         "retained": "보존됨",
         "pending": "확인 필요"
       },
+      "taskTab": "작업",
+      "search": "검색",
+      "noMatch": "일치하는 결과 없음",
+      "viewAll": "모두 보기",
+      "mainChat": "기본 채팅",
       "executionSessions": "실행 작업",
       "executionSessionCount_other": "실행 작업 {{count}}개",
       "completedSessions": "완료 ({{count}})",

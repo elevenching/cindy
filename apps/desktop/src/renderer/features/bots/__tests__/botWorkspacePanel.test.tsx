@@ -15,6 +15,8 @@ import { useTaskSnoozeClock } from '@/features/cc-agent/sidebar/useInboxUnread';
 import { usePartnerInboxTaskAction } from '@/features/cc-agent/hooks/usePartnerInboxTaskAction';
 import { projectIdentityKeyForSession } from '@/features/cc-agent/lib/projectGrouping';
 import { parseQualifiedSessionRef } from '../botFollowScopes';
+import { _resetStore, addTab, getBucket } from '@/features/right-sidebar/store';
+import { onRequestRightSidebarVisibility } from '@/features/right-sidebar/lib/sidebarCommands';
 import { isTabKindDetachable } from '@/features/right-sidebar/registry';
 import { buildSessionCreatedBy, parseSessionCreatedBy } from '../../../../shared/sessionOrigin';
 import { resolveEmbeddedSidebarHost } from '@/features/right-sidebar/lib/embeddedSidebarHost';
@@ -27,6 +29,7 @@ import {
 
 const h = vi.hoisted(() => ({
   navigate: vi.fn(),
+  duplex: false,
   openBotGlanceTab: vi.fn(async () => 'tab-1'),
   patchState: vi.fn(),
   sessions: [] as Session[],
@@ -198,7 +201,7 @@ vi.mock('../botFollowScopes', async (importOriginal) => ({
   matchesTaskCreators: () => true,
 }));
 vi.mock('../botStore', () => ({
-  useBotProfiles: () => [{ id: 'bot-1', name: 'Cindy', sessions: [{ id: 'root-s1', role: 'canonical' }] }],
+  useBotProfiles: () => [{ id: 'bot-1', name: 'Cindy', capabilities: h.duplex ? { workMode: 'agent-duplex' } : {}, sessions: [{ id: 'root-s1', role: 'canonical' }] }],
   useBotUnreadCounts: () => ({}),
 }));
 vi.mock('../useRemoteBots', () => ({
@@ -725,6 +728,54 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
     h.showProjectName = false;
     view.rerender(overview());
     expect(row().queryByText('Alpha Workspace')).toBeNull();
+  });
+
+  it('reconciles a direct task link with its own activity, ignores a late parent and scopes the task picker', async () => {
+    h.duplex = true;
+    _resetStore();
+    const subscribe = () => () => {};
+    const events: string[] = [];
+    const off = onRequestRightSidebarVisibility(value => events.push(value));
+    const project = (id: string) => ({ id, title: 'Task ' + id, phase: 'working', sessionId: id });
+    let resolveOld!: (items: unknown[]) => void;
+    const old = new Promise<unknown[]>(resolve => { resolveOld = resolve; });
+    const read = vi.fn(({ executionSessionId }: { executionSessionId: string }) =>
+      executionSessionId === 'first' ? old : Promise.resolve([{ rootId: 'second-root', title: 'Second activity',
+        projects: [project('second'), project('sibling')] }]));
+    vi.stubGlobal('electronAPI', {
+      localDb: { messages: { onCreated: subscribe, onDeleted: subscribe } },
+      maker: { listAgentBotActivities: read, onBuddyActivityChanged: subscribe,
+        onInteractionRequest: subscribe, onInteractionDismissed: subscribe },
+    });
+    try {
+      const task = await addTab('root-s1', 'bot-glance', { botId: 'bot-1', selectedTaskId: 'second' });
+      const detail = (selectedTaskId: string) => <BotGlanceTabBody ctx={ctx}
+        state={{ botId: 'bot-1', selectedTaskId }} active shellVisible />;
+      const view = render(detail('first'));
+      await waitFor(() => expect(read).toHaveBeenCalledWith(expect.objectContaining({ executionSessionId: 'first' })));
+      view.rerender(detail('second'));
+      const parent = await screen.findByRole('button', { name: 'Second activity' });
+      await act(async () => resolveOld([{ rootId: 'stale', title: 'Stale', projects: [project('first')] }]));
+      await waitFor(() => expect(getBucket('root-s1').tabs).toMatchObject([
+        { id: task.id }, { kind: 'dm-thread', state: { rootClientId: 'second-root', activity: true } },
+      ]));
+      expect(getBucket('root-s1').activeTabId).toBe(task.id);
+      fireEvent.click(screen.getByLabelText('bots.activity.executionSessions'));
+      const picker = within(screen.getByRole('dialog'));
+      expect(picker.getByText('Task second').closest('button')?.getAttribute('aria-current')).toBe('true');
+      expect(picker.queryByText('Task first')).toBeNull();
+      fireEvent.click(picker.getByText('Task sibling'));
+      expect(h.patchState).toHaveBeenCalledWith(expect.objectContaining({ selectedTaskId: 'sibling' }));
+      fireEvent.click(parent);
+      await waitFor(() => expect(getBucket('root-s1').activeTabId).toBe(getBucket('root-s1').tabs[1].id));
+      fireEvent.click(screen.getByText('bots.activity.mainChat'));
+      expect(events.at(-1)).toBe('close');
+    } finally {
+      h.duplex = false;
+      off();
+      vi.unstubAllGlobals();
+      _resetStore();
+    }
   });
 
   it('embeds native CCAgentSessionView in Level-2 with metadata dl, no add-worker CTA in narrow pane, Back, Escape, and prev/next stepping', () => {

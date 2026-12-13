@@ -1,3 +1,4 @@
+import { useBotProfiles } from '@/features/bots/botStore';
 import { lazy } from 'react';
 import { LayoutGrid } from 'lucide-react';
 import type { TFunction } from 'i18next';
@@ -12,6 +13,10 @@ const BotGlanceTabBody = lazy(() =>
 
 function BotGlanceTabPillTitle({ state, t }: { state: BotGlanceTabState; t: TFunction }) {
   const hydrated = hydrateBotGlanceTabState(state);
+  const profile = useBotProfiles().find(item => item.id === hydrated.botId);
+  if (!hydrated.deviceId && profile?.capabilities?.workMode === 'agent-duplex') {
+    return <>{profile.name} {t('bots.activity.taskTab')}</>;
+  }
   return <>{hydrated.botName || t('bots.glance.tabTitle')}</>;
 }
 

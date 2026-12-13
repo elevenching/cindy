@@ -1791,13 +1791,14 @@ export function createBuddyActivityService() {
     };
   }
 
-  async function listDuplexProjects(parent: string, ports: ReceiptPorts, view?: { rootId?: string; exhaustive?: boolean }) {
+  async function listDuplexProjects(parent: string, ports: ReceiptPorts, view?: { rootId?: string; executionSessionId?: string; exhaustive?: boolean }) {
     const canonical = await getCanonical(ports.db, parent);
     ports.assertCurrent();
     if (!canonical) return [];
     const rows = await ports.db.select().from(botDelegations).where(and(activityRows,
       eq(botDelegations.requestingBotId, canonical.botId), eq(botDelegations.parentSessionId, parent),
       isNotNull(botDelegations.childSessionId), isNotNull(botDelegations.acceptedAt),
+      view?.executionSessionId ? eq(botDelegations.childSessionId, view.executionSessionId) : undefined,
       view?.rootId ? sql`coalesce(json_extract(${botDelegations.contextRefsJson}, '$.duplex.rootId'), (
         select json_extract(${duplexMetaJson}, '$.buddyParallel.rootId') from ${messages}
         where ${messages.sessionId} = ${parent} and ${messages.role} = 'user' and ${messages.rewindAt} is null

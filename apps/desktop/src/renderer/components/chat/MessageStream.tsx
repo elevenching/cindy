@@ -141,6 +141,7 @@ import {
   readSessionScroll,
   resetSessionScrollToLatest,
   saveSessionScroll,
+  legacyActivityScrollKey,
   sessionScrollKey,
   subscribeSessionScrollInvalidation,
   shouldRestoreSessionScrollSnapshot,
@@ -471,6 +472,7 @@ interface MessageStreamProps {
   historyVisibleAfter?: number;
   agentBotTimeline?: boolean;
   agentBotActivityProcess?: boolean;
+  activityScrollRootId?: string;
   onAskInSideChat?: (quote: string) => Promise<boolean>;
   sessionId?: string;
   quoteDraftKey?: string;
@@ -2991,6 +2993,7 @@ export function MessageStream({
   historyVisibleAfter,
   agentBotTimeline = false,
   agentBotActivityProcess = false,
+  activityScrollRootId,
   sessionId,
   quoteDraftKey,
   sessionTitle,
@@ -3109,7 +3112,9 @@ export function MessageStream({
   if (!hasOutline && canUseRawTail) readingTailRef.current = currentTail;
   const messagesRef = useRef(messages);
   messagesRef.current = messages;
-  const scrollKey = sessionId ? sessionScrollKey(sessionId, ownerDeviceId) : undefined;
+  const scrollKey = !sessionId ? undefined : activityScrollRootId
+    ? legacyActivityScrollKey(sessionId, activityScrollRootId)
+    : sessionScrollKey(sessionId, ownerDeviceId);
   const initialSavedScrollRef = useRef(scrollKey ? readSessionScroll(scrollKey) : undefined);
   const bookmarkInvalidatedRef = useRef(false);
   useLayoutEffect(() => {

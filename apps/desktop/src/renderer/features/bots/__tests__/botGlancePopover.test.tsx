@@ -71,6 +71,9 @@ vi.mock('@/lib/makerChatStore', () => ({
 vi.mock('@/lib/sessionService', () => ({
   get: async (id: string) => ({ id, model: 'm', effort: 'high', permissionMode: 'auto', workingDir: '/w' }),
 }));
+vi.mock('../useBotWorkspaceData', () => ({
+  useBotWorkspaceData: () => ({ allTasks: h.sessions.map(session => ({ session, bucket: 'working' })) }),
+}));
 vi.mock('../BotAvatar', () => ({ BotAvatar: () => <span data-testid="bot-avatar" /> }));
 vi.mock('../BotHomeComputerSetting', () => ({
   HomeSwitchConfirm: () => null,
@@ -177,6 +180,7 @@ const bot = { id: 'bot-1', name: '葫芦', sessionId: 's1' };
 async function openGlance(target: BotChatIdentity = bot) {
   render(<BotGlanceButton bot={target} cloudHome={false} />);
   fireEvent.click(screen.getByTestId('bot-glance-button'));
+  if (target.workMode === 'agent-duplex' && !target.deviceId && target.canonicalChat) fireEvent.click(await screen.findByText('bots.activity.viewAll'));
   return screen.findByTestId('bot-glance-popover');
 }
 
@@ -185,6 +189,42 @@ describe('BotGlanceButton', () => {
   const activity = (number: number, state: AgentBotActivityItem['state'] = 'completed'): AgentBotActivityItem => ({
     rootId: `root-${number}`, title: `Activity ${number}`, sessionId: null, updatedAt: 100 - number,
     state, canSupplement: state === 'waiting', projects: [],
+  });
+
+  it('opens a selected regular partner task in the existing panel and keeps full management accessible', async () => {
+    h.sessions = [{ id: 'one', title: 'Daily digest' }, { id: 'two', title: 'Run checks' }];
+    const host = { isCollapsed: () => false, setSessionId: vi.fn(), setWorkdir: vi.fn(), setAvailable: vi.fn() };
+    render(<BotGlanceButton bot={bot} cloudHome={false} rightSidebarHost={host} />);
+    const trigger = screen.getByTestId('bot-glance-button');
+    fireEvent.click(trigger);
+    fireEvent.click(await screen.findByText('Run checks'));
+    await waitFor(() => expect(getBucket(bot.sessionId).tabs).toMatchObject([
+      { kind: 'bot-glance', state: { selectedTaskId: 'two' } },
+    ]));
+    fireEvent.click(trigger);
+    expect((await screen.findByText('Run checks')).closest('button')?.getAttribute('aria-current')).toBe('true');
+    fireEvent.click(screen.getByText('bots.activity.viewAll'));
+    await waitFor(() => expect(getBucket(bot.sessionId).tabs).toMatchObject([
+      { kind: 'bot-glance', state: { selectedTaskId: null } },
+    ]));
+  });
+
+  it('filters and switches activities only on selection, retaining the current choice in a single tab', async () => {
+    h.listActivities.mockResolvedValue([activity(1), activity(2, 'running')]);
+    render(<BotGlanceButton bot={agentBot} cloudHome={false} />);
+    const trigger = screen.getByTestId('bot-glance-button');
+    fireEvent.click(trigger);
+    const row = await screen.findByText('Activity 1');
+    fireEvent.pointerEnter(row);
+    expect(getBucket(agentBot.sessionId).tabs).toHaveLength(0);
+    fireEvent.change(screen.getByLabelText('bots.activity.search'), { target: { value: 'activity 2' } });
+    expect(screen.queryByText('Activity 1')).toBeNull();
+    fireEvent.click(screen.getByText('Activity 2'));
+    await waitFor(() => expect(getBucket(agentBot.sessionId).tabs).toHaveLength(1));
+    fireEvent.click(trigger);
+    expect((await screen.findByText('Activity 2')).closest('button')?.getAttribute('aria-current')).toBe('true');
+    fireEvent.click(screen.getByText('Activity 1'));
+    await waitFor(() => expect(getBucket(agentBot.sessionId).tabs).toMatchObject([{ state: { rootClientId: 'root-1' } }]));
   });
 
   it('pages the whole activity list in groups of five without repeating linked tasks', async () => {
@@ -322,6 +362,7 @@ describe('BotGlanceButton', () => {
       expect.objectContaining({ kind: 'dm-thread', state: expect.objectContaining({ rootClientId: old.rootId, activity: true }) }),
     ]));
     fireEvent.click(screen.getByTestId('bot-glance-button'));
+    fireEvent.click(await screen.findByText('bots.activity.viewAll'));
     const reopened = within(await screen.findByTestId('bot-glance-popover'));
     fireEvent.click(await reopened.findByRole('button', { name: 'bots.activity.restore' }));
     expect(h.changeArchive).toHaveBeenLastCalledWith({ sessionId: agentBot.sessionId, rootId: old.rootId, action: 'restore' });

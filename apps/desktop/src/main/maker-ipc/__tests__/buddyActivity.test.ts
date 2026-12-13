@@ -1985,6 +1985,9 @@ it('reuses one activity execution for registered research and changes while pres
     expect.objectContaining({ activityId: duplexProject.id, rootId: 'Q1', sessionId: duplexProject.sessionId }),
   ]));
   expect(await f.service.listDuplexProjects('lead', legacyPorts, { rootId: 'Q3' })).toEqual([]);
+  expect(await f.service.listDuplexProjects('lead', legacyPorts, { executionSessionId: duplexProject.sessionId! }))
+    .toEqual([expect.objectContaining({ rootId: 'Q1', sessionId: duplexProject.sessionId })]);
+  expect(await f.service.listDuplexProjects('lead', legacyPorts, { executionSessionId: 'unknown' })).toEqual([]);
 
 
 });

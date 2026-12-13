@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowUpRight,
@@ -77,6 +77,8 @@ export interface BotTaskDetailPaneProps {
   delegation?: BotDelegationView | null;
   allTasks: readonly BotWorkspaceTaskItem[];
   viewVisible: boolean;
+  navigation?: ReactNode;
+  executionTitle?: string;
   onBack: () => void;
   onSelectTask: (taskId: string, deviceId: string | null) => void;
 }
@@ -105,6 +107,8 @@ export function BotTaskDetailPane({
   taskItem,
   delegation = null,
   allTasks,
+  navigation,
+  executionTitle,
   viewVisible,
   onBack,
   onSelectTask,
@@ -314,7 +318,7 @@ export function BotTaskDetailPane({
   }, [isRemoteHost, t, taskItem?.session.remoteHostId, taskItem?.session.workingDir, taskItem?.session.worktreePath]);
 
   const title =
-    taskItem?.session.title?.trim() ||
+    taskItem?.session.title?.trim() || executionTitle ||
     (taskItem ? t('bots.collab.backgroundTask') : t('ccAgent.common.loading'));
   const harness = taskItem ? botTaskHarnessLabel(taskItem.session) : null;
   const liveDetail = taskItem ? botTaskLiveDetail(taskItem, t) : null;
@@ -350,7 +354,7 @@ export function BotTaskDetailPane({
       className="app-wallpaper-surface flex h-full min-h-0 w-full flex-col bg-[var(--surface)]"
     >
       <div className="flex h-9 shrink-0 items-center justify-between gap-1.5 border-b border-[var(--border-default)] px-2.5">
-        <div className="flex min-w-0 items-center gap-2">
+        {navigation ?? <div className="flex min-w-0 items-center gap-2">
           <button
             type="button"
             data-testid="bot-glance-back"
@@ -365,7 +369,7 @@ export function BotTaskDetailPane({
             <BotAvatar bot={bot} size="xs" />
             <span className="truncate">{bot.name}</span>
           </span>
-        </div>
+        </div>}
 
         <div className="flex shrink-0 items-center gap-0.5">
           <PluginUiSlot

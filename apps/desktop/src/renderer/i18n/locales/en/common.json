@@ -13616,6 +13616,11 @@
         "retained": "Retained",
         "pending": "Needs attention"
       },
+      "taskTab": "Tasks",
+      "search": "Search",
+      "noMatch": "No matches",
+      "viewAll": "View all",
+      "mainChat": "Main chat",
       "executionSessions": "Execution tasks",
       "executionSessionCount_one": "{{count}} execution task",
       "executionSessionCount_other": "{{count}} execution tasks",

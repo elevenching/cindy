@@ -2,13 +2,16 @@ import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import {
   getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushCurrent, subscribeDataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
+import { legacyActivityScrollKey, rememberActivityPages, restoreActivityPages } from '@/lib/sessionScrollStore';
 import { useWindowShown } from '@/hooks/useWindowVisible';
 import { MAX_AGENT_BOT_ACTIVITY_QUERY_ROOTS, type AgentBotActivityItem, type AgentBotActivityQuery } from '../../../shared/agentBotActivities';
 
-export function useAgentBotActivities(botId: string, sessionId: string, rootId?: string, enabled = true, includeTranscript = false, archived = false, rootIdsKey?: string) {
+export function useAgentBotActivities(botId: string, sessionId: string, target?: string | { executionSessionId: string }, enabled = true, includeTranscript = false, archived = false, rootIdsKey?: string) {
+  const rootId = typeof target === 'string' ? target : undefined;
+  const executionSessionId = typeof target === 'object' ? target.executionSessionId : undefined;
   const visible = useWindowShown();
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
-  const key = JSON.stringify([owner.dataOwnerId, owner.generation, botId, sessionId, rootId, includeTranscript, archived, rootIdsKey]);
+  const key = JSON.stringify([owner.dataOwnerId, owner.generation, botId, sessionId, rootId, includeTranscript, archived, rootIdsKey, executionSessionId]);
   const summaryScope = rootIdsKey ? JSON.stringify([owner.dataOwnerId, owner.generation, botId, sessionId]) : undefined;
   const [snapshot, setSnapshot] = useState<{ key: string; summaryScope?: string; rows?: AgentBotActivityItem[]; failed?: boolean; pageCount?: number }>();
   const [retry, setRetry] = useState(0);
@@ -25,7 +28,7 @@ export function useAgentBotActivities(botId: string, sessionId: string, rootId?:
     const executionSessions = new Set<string>();
     const updatedDuringRead = new Set<string>();
     const usable = () => current && isDataOwnerGenerationCurrent(owner);
-    const query: AgentBotActivityQuery = { sessionId, botId, rootId, ...(includeTranscript && { transcript: {} }), ...(archived && { archived }) };
+    const query: AgentBotActivityQuery = { sessionId, botId, rootId, ...(executionSessionId && { executionSessionId }), ...(includeTranscript && { transcript: {} }), ...(archived && { archived }) };
     const rootIds = rootIdsKey ? JSON.parse(rootIdsKey) as string[] : undefined;
     const read = async () => {
       if (!usable()) return;
@@ -41,10 +44,13 @@ export function useAgentBotActivities(botId: string, sessionId: string, rootId?:
           : await window.electronAPI.maker.listAgentBotActivities(query);
         if (!usable() || dirty) return;
         const detail = rows[0];
+        let loadedPages = 1;
         if (detail?.transcript) {
+          const scrollKey = detail.sessionId || legacyActivityScrollKey(sessionId, detail.rootId);
+          const depth = Math.max(pageCount, restoreActivityPages(scrollKey));
           let { next } = detail.transcript;
           const pages = [detail.transcript.messages];
-          for (let index = 1; next && index < pageCount; index += 1) {
+          for (let index = 1; next && index < depth; index += 1) {
             const [older] = await window.electronAPI.maker.listAgentBotActivities({
               sessionId, botId, rootId, transcript: { before: next },
             });
@@ -56,20 +62,22 @@ export function useAgentBotActivities(botId: string, sessionId: string, rootId?:
             next = older.transcript.next;
             pages.push(older.transcript.messages);
           }
+          loadedPages = pages.length;
+          rememberActivityPages(scrollKey, loadedPages);
           detail.transcript = { ...detail.transcript, next, messages: pages.reverse().flat() };
         }
         activitySessions.clear();
         executionSessions.clear();
         for (const row of rows) {
           if (row.sessionId) activitySessions.add(row.sessionId);
-          if (includeTranscript) {
+          if (includeTranscript || executionSessionId) {
             for (const project of row.projects) if (project.sessionId) executionSessions.add(project.sessionId);
           }
         }
         if ([...updatedDuringRead].some(id => activitySessions.has(id) || executionSessions.has(id))) dirty = true;
-        setSnapshot({ key, summaryScope, rows, pageCount });
+        setSnapshot({ key, summaryScope, rows, pageCount: loadedPages });
       } catch {
-        if (usable()) setSnapshot(previous => (previous?.key === key && includeTranscript)
+        if (usable()) setSnapshot(previous => (previous?.key === key && (includeTranscript || executionSessionId))
           || (summaryScope && previous?.summaryScope === summaryScope)
           ? { ...previous, key, failed: true } : { key, failed: true });
       } finally {
@@ -127,15 +135,16 @@ export function useAgentBotActivities(botId: string, sessionId: string, rootId?:
       offDismissed();
       window.removeEventListener('focus', schedule);
     };
-  }, [archived, botId, enabled, includeTranscript, key, owner, pageCount, retry, rootId, rootIdsKey, sessionId, summaryScope, visible]);
+  }, [archived, botId, enabled, executionSessionId, includeTranscript, key, owner, pageCount, retry, rootId, rootIdsKey, sessionId, summaryScope, visible]);
   const current = enabled && (snapshot?.key === key || (summaryScope && snapshot?.summaryScope === summaryScope)) ? snapshot : undefined;
   const canLoadMore = Boolean(current?.rows?.[0]?.transcript?.next);
-  const loadingMore = pageCount > 1 && current?.pageCount !== pageCount && !current?.failed;
+  const loaded = current?.pageCount ?? 1;
+  const loadingMore = canLoadMore && pageCount > loaded && !current?.failed;
   const loadMore = useCallback(async () => {
     if (!canLoadMore || loadingMore) return false;
-    setRequested({ key, count: pageCount + 1 });
+    setRequested({ key, count: loaded + 1 });
     return true;
-  }, [canLoadMore, key, loadingMore, pageCount]);
+  }, [canLoadMore, key, loaded, loadingMore]);
   return { ...current, key, archiveRevision, loadMore, loadingMore, retry: () => setRetry(value => value + 1) };
 
 }
