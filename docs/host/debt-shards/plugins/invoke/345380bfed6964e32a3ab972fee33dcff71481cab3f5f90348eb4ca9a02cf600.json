@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "ghosts:workspace-web:resolve",
+  "row": "| `ghosts:workspace-web:resolve` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |",
+  "retiredDebt": false
+}

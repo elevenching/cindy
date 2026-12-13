@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "local-db:bots:chat-settings-get",
+  "row": "| `local-db:bots:chat-settings-get` | invoke | A（伙伴与 IM） | — | 0 | `localDb/ipc/bots.ts` |",
+  "retiredDebt": false
+}
