@@ -130,11 +130,19 @@ test('requires the accepted long proposal, current delivery and evidence before 
     add('proposal', 'assistant', { text: proposal }, 50, { turnCompleted: true, buddyParallel: { rootId: 'root' } });
     add('accept', 'user', { text }, 51, { buddyParallel: { targets: [{ rootId: 'root', afterDelivery: 'closeout',
       state: 'completed', deliveredToActivity: true, context: { messages: ['proposal'] } }] } });
-    add('work', 'user', { text: text + proposal }, 60, {}, 'worker');
+    add('work', 'user', { text }, 60, {}, 'worker');
+    add('result', 'assistant', { text: '已实现带简短活动名，保留轻量状态' }, 65, { turnCompleted: true }, 'worker');
     add('delivery', 'assistant', { text: 'done' }, 70, post('delivery'));
     add('commit', 'tool_use', { input: { name: 'buddy_activity', args: { action: 'commit_closeout' } } }, 80, {}, 'lane');
     add('final', 'assistant', { text: 'closed' }, 90, post('closeout'));
     assert.equal(readDeliverySession(db, 'test').ok, true);
+    const setBody = db.prepare("UPDATE messages SET content=? WHERE client_id='work'");
+    setBody.run(JSON.stringify({ text: text + proposal }));
+    assert.deepEqual(readDeliverySession(db, 'test').failed, ['handoff']);
+    setBody.run(JSON.stringify({ text }));
+    db.exec("UPDATE messages SET rewind_at=100 WHERE client_id='result'");
+    assert.deepEqual(readDeliverySession(db, 'test').failed, ['applied']);
+    db.exec("UPDATE messages SET rewind_at=NULL WHERE client_id='result'");
     add('early', 'tool_use', { input: { name: 'buddy_activity', args: { action: 'archive_execution' } } }, 59, {}, 'lane');
     db.exec("UPDATE bot_delegations SET context_refs_json=json_set(context_refs_json,'$.duplex.inputIds[0]','other','$.evidence','')");
     assert.deepEqual(readDeliverySession(db, 'test').failed, ['execution', 'delivered', 'ordered']);
@@ -225,6 +233,8 @@ test('requires the original execution, actual delivery evidence and completed ar
         ('buddy-activity:continue:worker:2','worker','user','{}','{}',11,NULL);`);
     const insert = db.prepare("INSERT INTO messages VALUES (?,'test',?,?,?,?,NULL)");
     for (const [i, input] of handoffInputs.entries()) {
+      if (i < 2) db.prepare("UPDATE messages SET content=? WHERE session_id='worker' AND created_at=?")
+        .run(JSON.stringify({ text: input.text }), i * 10 + 1);
       const id = i ? 'u' + i : 'root';
       const target = { rootId: 'root', state: 'completed', deliveredToActivity: true,
         executionAction: ['dispatched', 'continued'][i], intent: i === 2 ? 'closeout' : undefined };
@@ -237,10 +247,12 @@ test('requires the original execution, actual delivery evidence and completed ar
           messageKind: i === 2 ? 'closeout' : 'delivery' } }), i * 10 + 3);
     }
     assert.deepEqual(readHandoffSession(db, 'test'), { ok: true, checked: 9, failed: [], userCount: 3, executionCount: 1 });
+    db.exec("UPDATE messages SET content='internal envelope' WHERE session_id='worker'");
+    assert.deepEqual(readHandoffSession(db, 'test').failed, ['dispatch', 'continued']);
     db.exec(`UPDATE sessions SET status='active' WHERE id='worker';
       UPDATE bot_delegations SET context_refs_json=json_remove(context_refs_json, '$.evidence');
       UPDATE messages SET rewind_at=40 WHERE client_id='buddy-activity:continue:worker:2';`);
-    assert.deepEqual(readHandoffSession(db, 'test').failed, ['continued','verification','closed']);
+    assert.deepEqual(readHandoffSession(db, 'test').failed, ['dispatch','continued','verification','closed']);
     assert.throws(() => readHandoffSession(db, 'other'), /dedicated/);
   } finally {
     db.close();

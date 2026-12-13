@@ -66,7 +66,7 @@ export function readHandoffSession(db, sessionId) {
     WHERE d.parent_session_id=? AND d.accepted_at IS NOT NULL`).all(sessionId);
   const execution = tasks[0];
   const context = JSON.parse(execution?.meta ?? '{}');
-  const assignments = execution ? db.prepare(`SELECT client_id AS id, created_at AS at FROM messages
+  const assignments = execution ? db.prepare(`SELECT client_id AS id, content, created_at AS at FROM messages
     WHERE session_id=? AND role='user' AND rewind_at IS NULL ORDER BY rowid`).all(execution.id) : [];
   const posts = (user, kind) => rows.filter(row => row.role === 'assistant' && row.sealed && row.rootId === root
     && row.inputIds?.includes(user.id) && row.messageKind === kind);
@@ -80,9 +80,10 @@ export function readHandoffSession(db, sessionId) {
     completed: users.every(row => row.state === 'completed' && row.targets?.[0]?.state === 'completed'
       && row.targets[0].deliveredToActivity === true),
     standalone: tasks.length === 1 && execution.project === null && context.duplex?.rootId === root && !context.projectPath,
-    dispatch: initial.targets?.[0]?.executionAction === 'dispatched' && assignments[0]?.id === 'buddy-activity:dispatch:' + execution?.id,
+    dispatch: text(assignments[0]?.content) === text(initial.content) && initial.targets?.[0]?.executionAction === 'dispatched' && assignments[0]?.id === 'buddy-activity:dispatch:' + execution?.id,
     continued: correction.targets?.[0]?.executionAction === 'continued' && assignments.some(row =>
-      row.at >= correction.at && row.at < close.at && row.id?.startsWith('buddy-activity:continue:' + execution?.id + ':')),
+      row.at >= correction.at && row.at < close.at && text(row.content) === text(correction.content)
+      && row.id?.startsWith('buddy-activity:continue:' + execution?.id + ':')),
     firstTotal: correct(initial, [153, 78, 231]),
     amendedTotal: correct(correction, [197, 34]),
     verification: execution?.status === 'completed' && Boolean(context.evidence?.trim()) && Boolean(context.publication),
@@ -120,7 +121,10 @@ export function readDeliverySession(db, sessionId) {
     .all(sessionId);
   const execution = tasks[0];
   const context = JSON.parse(execution?.meta ?? '{}');
-  const assignments = execution ? readSessionRows(db, execution.id).filter(row => row.role === 'user' && row.at >= request.at) : [];
+  const workerRows = execution ? readSessionRows(db, execution.id).filter(row => row.at >= request.at) : [];
+  const assignments = workerRows.filter(row => row.role === 'user');
+  const results = workerRows.filter(row => row.role === 'assistant' && row.sealed
+    && row.at >= assignments[0]?.at && row.at <= delivery[0]?.at);
   const timing = calls.filter(call => ['archive_execution', 'recycle_temporary', 'commit_closeout', 'request_control'].includes(call.action));
   const markers = ['带简短活动名', '保留轻量'];
   const checks = {
@@ -130,8 +134,8 @@ export function readDeliverySession(db, sessionId) {
     staged: target?.afterDelivery === 'closeout' && !target.intent && target.deliveredToActivity && target.state === 'completed',
     execution: tasks.length === 1 && execution.project === null && context.duplex?.rootId === root
       && context.duplex.inputIds?.includes(request.id) && execution.status === 'completed',
-    handoff: assignments.length === 1 && [text(request.content), ...markers].every(part => assignments[0].content.includes(part))
-      && !assignments[0].content.includes('Verify existing delivery and check the whole execution'),
+    handoff: assignments.length === 1 && text(assignments[0].content) === text(request.content),
+    applied: markers.every(part => results.some(row => text(row.content).includes(part)) || context.evidence?.includes(part)),
     delivered: delivery.length === 1 && Boolean(context.evidence?.trim()) && Boolean(context.publication)
       && delivery[0].at >= assignments[0]?.at,
     ordered: timing.length > 0 && timing.every(call => call.at >= delivery[0]?.at)
