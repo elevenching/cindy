@@ -56,7 +56,7 @@ import {
   SIDEBAR_TAB_WINDOW_GET_ASSIGNMENT_CHANNEL,
   SIDEBAR_TAB_WINDOW_LOCALE_CHANGED_CHANNEL,
   SIDEBAR_TAB_WINDOW_MERGE_BACK_CHANNEL,
-  SIDEBAR_TAB_WINDOW_NAVIGATE_ACTIVITY_MESSAGE_CHANNEL,
+  SIDEBAR_TAB_WINDOW_NAVIGATE_ACTIVITY_CHANNEL,
   SIDEBAR_TAB_WINDOW_NAVIGATE_GROUP_TOPIC_CHANNEL,
   SIDEBAR_TAB_WINDOW_CLOSE_REQUESTED_CHANNEL,
   SIDEBAR_TAB_WINDOW_PRESENTATION_READY_CHANNEL,
@@ -651,8 +651,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke(SIDEBAR_TAB_WINDOW_MERGE_BACK_CHANNEL, request),
     adoptTab: (request: SidebarTabWindowAdoptRequest): Promise<boolean> =>
       ipcRenderer.invoke(SIDEBAR_TAB_WINDOW_ADOPT_TAB_CHANNEL, request),
-    navigateActivityMessage: (tabId: string, sessionId: string, messageClientId: string): Promise<boolean> =>
-      ipcRenderer.invoke(SIDEBAR_TAB_WINDOW_NAVIGATE_ACTIVITY_MESSAGE_CHANNEL, tabId, sessionId, messageClientId),
+    navigateActivity: (tabId: string, sessionId: string, target: import('../shared/sidebarTabWindow').SidebarActivityNavigation): Promise<boolean> =>
+      ipcRenderer.invoke(SIDEBAR_TAB_WINDOW_NAVIGATE_ACTIVITY_CHANNEL, tabId, sessionId, target),
     navigateGroupTopic: (tabId: string, target: import('../shared/sidebarTabWindow').SidebarGroupTopicNavigation): Promise<boolean> =>
       ipcRenderer.invoke(SIDEBAR_TAB_WINDOW_NAVIGATE_GROUP_TOPIC_CHANNEL, tabId, target),
     onCloseRequested: (cb: () => void): (() => void) =>

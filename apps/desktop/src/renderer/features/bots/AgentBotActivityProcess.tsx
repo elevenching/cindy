@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { ExecutionWorkbench, executionProjectLabel } from './ExecutionPicker';
 import { useSessionLinkTarget } from '@/components/chat/SessionLinkChip';
-import { buildSessionMessageDeepLink } from '@/lib/deepLink';
+import { buildSessionDeepLink, buildSessionMessageDeepLink } from '@/lib/deepLink';
 import { MessageStream } from '@/components/chat/MessageStream';
 import { sessionComposerDraftKey } from '@/lib/sessionComposerDraftKey';
 import { getPendingBotReplyQuote, setPendingBotReplyQuote } from './botDmQuote';
@@ -23,6 +23,7 @@ import { isSidebarTabWindow } from '@/lib/sidebarTabWindow';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { toast } from '@/lib/toast';
 import type { BuddyActivityView } from '../../../shared/buddyActivity';
+import type { SidebarActivityNavigation } from '../../../shared/sidebarTabWindow';
 import { useAgentBotActivityActions } from './AgentBotActivityWorkspace';
 import { AgentBotActivityHeader } from './AgentBotActivityHeader';
 import { AgentBotActivitySwitcher } from './AgentBotActivitySwitcher';
@@ -37,8 +38,8 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
   const visible = active && shellVisible;
   const rightSidebarHost = useRightSidebarHost();
   const inIndependentSidebar = isSidebarWindow() || isSidebarTabWindow() || Boolean(rightSidebarHost?.isDetached?.());
-  const openInMain = useCallback(async (messageClientId: string) => {
-    const sent = await window.electronAPI.sidebarTabWindow?.navigateActivityMessage?.(ctx.tabId, state.rootSessionId, messageClientId);
+  const openInMain = useCallback(async (target: SidebarActivityNavigation) => {
+    const sent = await window.electronAPI.sidebarTabWindow?.navigateActivity?.(ctx.tabId, state.rootSessionId, target);
     if (!sent) throw new Error('Could not navigate to the activity’s main conversation');
   }, [ctx.tabId, state.rootSessionId]);
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
@@ -51,8 +52,12 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
     state.botId, state.rootSessionId, state.rootClientId, visible, true,
   );
   const [inspection, setInspection] = useState<'status' | 'results'>();
-  const [supplementRequest, setSupplementRequest] = useState(0);
+  const supplementSequence = useRef(0);
+  const [supplementRequest, setSupplementRequest] = useState<{ sessionId: string; rootId: string; focusKey: string }>();
   const activity = rows?.[0];
+  const selectedSupplement = activity?.canSupplement && supplementRequest?.rootId === activity.rootId
+    && supplementRequest.sessionId === activity.sessionId ? supplementRequest : undefined;
+  const mainConversation = useSessionLinkTarget(buildSessionDeepLink(state.rootSessionId, { deviceId: 'local' }));
   const result = activity?.transcript?.latestResult;
   const originalMessage = useSessionLinkTarget(activity?.sourceClientId
     ? buildSessionMessageDeepLink(state.rootSessionId, activity.sourceClientId, { deviceId: 'local' }) : '');
@@ -94,7 +99,7 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
       } : undefined,
       locate: id => {
         if (activity?.sessionId && messages.has(id)) requestChatTaskFocus(activity.sessionId, id);
-        else if (inIndependentSidebar) void openInMain(id).catch(() => toast.error(t('bots.dmThread.openFailed')));
+        else if (inIndependentSidebar) void openInMain({ type: 'message', messageClientId: id }).catch(() => toast.error(t('bots.dmThread.openFailed')));
         else requestChatTaskFocus(state.rootSessionId, id);
       },
     };
@@ -104,6 +109,7 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
   }, [ctx, state.title, title, visible]);
   useEffect(() => {
     if (!activity || activity.canSupplement) return;
+    setSupplementRequest(undefined);
     clearAgentBotActivityTargetForRoot(state.rootSessionId, activity.rootId);
     if (activity.sessionId) setPendingBotReplyQuote(sessionComposerDraftKey(activity.sessionId, null), null);
     const rootDraftKey = sessionComposerDraftKey(state.rootSessionId, null);
@@ -113,7 +119,7 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
   }, [activity, state.rootSessionId]);
   useEffect(() => {
     setInspection(undefined);
-    setSupplementRequest(0);
+    setSupplementRequest(undefined);
   }, [state.rootClientId, state.rootSessionId, visible]);
   if (!visible) return null;
   if (!activity) return <div className="px-4 py-3 text-13 text-[var(--text-secondary)]" role="status">
@@ -124,12 +130,20 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
   const heading = activity.title || t('bots.activity.title');
   const openMainMessage = (messageClientId: string | undefined, target: typeof originalMessage) => {
     if (!messageClientId) return;
-    const opening = inIndependentSidebar ? openInMain(messageClientId) : target.openTarget(false);
+    const opening = inIndependentSidebar ? openInMain({ type: 'message', messageClientId }) : target.openTarget(false);
     void opening.catch(() => toast.error(t('bots.dmThread.openFailed')));
   };
   const supplement = () => {
-    if (activity.sessionId) setSupplementRequest(request => request + 1);
-    else setAgentBotActivityTarget(state.rootSessionId, activity.rootId, heading);
+    if (activity.sessionId) {
+      setSupplementRequest({ sessionId: activity.sessionId, rootId: activity.rootId, focusKey: 'activity-supplement:' + ++supplementSequence.current });
+      return;
+    }
+    if (inIndependentSidebar) {
+      void openInMain({ type: 'supplement', activityRootId: activity.rootId }).catch(() => toast.error(t('bots.dmThread.openFailed')));
+      return;
+    }
+    setAgentBotActivityTarget(state.rootSessionId, activity.rootId, heading);
+    void mainConversation.openTarget(false).catch(() => toast.error(t('bots.dmThread.openFailed')));
   };
   const inspect = (mode: 'status' | 'results') => {
     setInspection(inspection === mode ? undefined : mode);
@@ -217,7 +231,7 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
               loadingMore,
               loadMore,
               supplement: { rootSessionId: state.rootSessionId, rootId: activity.rootId, canSupplement: activity.canSupplement,
-                focusRequest: supplementRequest || undefined },
+                selection: selectedSupplement && { title: heading, focusKey: selectedSupplement.focusKey } },
             }}
             sidebarTargetSessionId={state.rootSessionId} searchJumpProp={null} />
         </SessionRouteOriginGate>

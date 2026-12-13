@@ -412,7 +412,7 @@ import {
 import { BotChatQuoteProvider, type BotChatQuoteValue } from '@/features/bots/botChatQuoteContext';
 import { BotChatQuoteComposerPreview } from '@/features/bots/BotChatQuoteViews';
 import { mergeAgentBotActivityMessages } from '@/features/bots/agentBotActivityMessages';
-import { AgentBotActivityComposerTarget } from '@/features/bots/AgentBotActivityWorkspace';
+import { AgentBotActivityComposerTarget, AgentBotActivityReference } from '@/features/bots/AgentBotActivityWorkspace';
 import { clearAgentBotActivityTarget, clearAgentBotActivityTargetForRoot, readAgentBotActivityTarget, useAgentBotActivityTarget } from '@/features/bots/agentBotActivityTarget';
 import { clearSentBotReplyQuote, getPendingBotReplyQuote, setPendingBotReplyQuote, usePendingBotReplyQuote } from '@/features/bots/botDmQuote';
 import { useBotReplyTargetPreference } from '@/features/bots/useBotReplyTargetPreference';
@@ -693,7 +693,7 @@ interface CCAgentSessionViewProps {
       rootSessionId: string;
       rootId: string;
       canSupplement: boolean;
-      focusRequest?: number;
+      selection?: { title: string; focusKey: string };
     };
   };
   showRsbToggle?: boolean;
@@ -6606,9 +6606,7 @@ function CCAgentSessionContent({
     [botQuoteOwnerName, botQuoteCompanionName],
   );
   const pendingReplyQuote = usePendingBotReplyQuote(botChatIdentity && !readOnly ? quoteDraftKey : null);
-  const activityFocusRequest = activitySupplement?.focusRequest;
-  const activityComposerFocus = useMemo(() => activityFocusRequest === undefined ? undefined
-    : { request: activityFocusRequest, quote: pendingReplyQuote }, [activityFocusRequest, pendingReplyQuote]);
+  const activitySelection = activitySupplementActive ? activitySupplement?.selection : undefined;
   const composerAgentBot = duplexBot && sessionId && !remoteDeviceId && !session?.remoteHostId && !session?.agentDeviceId
     ? { botId: botChatIdentity.id, sessionId } : undefined;
   const botChatQuote = useMemo<BotChatQuoteValue | null>(() => botChatIdentity && sessionId ? {
@@ -7673,8 +7671,9 @@ function CCAgentSessionContent({
                       sessionId={session.id}
                       messageId={cindyMakeRecoveryId}
                     />
-                  ) : (activityTarget && composerAgentBot) || (pendingReplyQuote && quoteDraftKey) ? (
+                  ) : activitySelection || (activityTarget && composerAgentBot) || (pendingReplyQuote && quoteDraftKey) ? (
                     <>
+                      {activitySelection && <AgentBotActivityReference title={activitySelection.title} />}
                       {activityTarget && composerAgentBot && (
                         <AgentBotActivityComposerTarget sessionId={composerAgentBot.sessionId} botId={composerAgentBot.botId} />
                       )}
@@ -7684,8 +7683,10 @@ function CCAgentSessionContent({
                         names={botQuoteNames} />}
                     </>
                   ) : remoteMakeCards.handlesSession ? <SessionResourceCards state={remoteMakeCards} /> : undefined}
-                  shortcutFocusKey={viewVisible ? activityTarget?.focusKey ?? (paneFocused ? shortcutFocusKey : undefined) : undefined}
-                  focusRequest={activityComposerFocus ?? activityTarget ?? pendingReplyQuote}
+                  shortcutFocusKey={viewVisible
+                    ? activitySelection?.focusKey ?? activityTarget?.focusKey ?? (paneFocused ? shortcutFocusKey : undefined)
+                    : undefined}
+                  focusRequest={pendingReplyQuote}
                   showBuddyNewHint={botChatIdentity?.canonicalChat === true}
                   buddy={botChatIdentity ?? undefined}
                   onSend={handleSend}

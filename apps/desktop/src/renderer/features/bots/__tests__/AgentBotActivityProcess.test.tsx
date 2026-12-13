@@ -29,7 +29,7 @@ const h = vi.hoisted(() => ({
   openWorkbenchTab: vi.fn(async () => true),
   openExternal: vi.fn(async () => ({ success: true })),
   openMainMessage: vi.fn(async (_href: string, _separate: boolean) => undefined),
-  navigateActivityMessage: vi.fn(async (_tabId: string, _sessionId: string, _messageClientId: string) => true),
+  navigateActivity: vi.fn(async (_tabId: string, _sessionId: string, _target: import('../../../../shared/sidebarTabWindow').SidebarActivityNavigation) => true),
   setAgentBotActivityTarget: vi.fn(),
   clearAgentBotActivityTargetForRoot: vi.fn(),
   clearAgentBotActivityTarget: vi.fn(),
@@ -181,7 +181,7 @@ beforeEach(() => {
   (window as unknown as { electronAPI: unknown }).electronAPI = {
     openExternal: h.openExternal,
     maker: { changeAgentBotActivityArchive: h.changeArchive },
-    sidebarTabWindow: { navigateActivityMessage: h.navigateActivityMessage },
+    sidebarTabWindow: { navigateActivity: h.navigateActivity },
   };
 });
 
@@ -283,7 +283,8 @@ describe('AgentBotActivityProcess', () => {
     expect(h.messageStreamProps.at(-1)?.agentBotTimeline).toBeUndefined();
     expect(h.messageStreamProps.at(-1)?.assistantAvatar).toBeTruthy();
     expect(typeof h.capturedQuoteContext?.quote).toBe('function');
-    fireEvent.click(screen.getByRole('button', { name: 'bots.duplex.supplementHere' }));
+    fireEvent.click(screen.getByRole('button', { name: 'bots.duplex.supplementInMain' }));
+    expect(h.openMainMessage).toHaveBeenLastCalledWith(expect.stringContaining('session/lead-1'), false);
     expect(h.setAgentBotActivityTarget).toHaveBeenCalledWith('lead-1', 'root-1', 'Historical calculation');
     const header = within(screen.getByTestId('agent-bot-activity-header'));
     expect(header.getByRole('button', { name: 'Historical calculation · bots.activity.title' })).toBeTruthy();
@@ -299,6 +300,35 @@ describe('AgentBotActivityProcess', () => {
     expect(header.getByText(/Project in use.*closeoutReason.busy/)).toBeTruthy();
     fireEvent.click(header.getByRole('button', { name: 'bots.activity.closeoutRetry' }));
     await waitFor(() => expect(h.changeArchive).toHaveBeenCalledTimes(2));
+  });
+
+  it('hands an older activity to the main chat when supplementing from a popout', async () => {
+    h.sidebarTabWindow = true;
+    h.rows = [{ rootId: 'root-1', title: 'Historical calculation', sessionId: null, updatedAt: 20,
+      state: 'completed', projects: [], canSupplement: true }];
+    render(<AgentBotActivityProcess state={tabState} ctx={tabCtx} />);
+    const supplement = screen.getByRole('button', { name: 'bots.duplex.supplementInMain' });
+    fireEvent.click(supplement);
+    expect(h.navigateActivity).toHaveBeenCalledExactlyOnceWith(
+      'tab-activity', 'lead-1', { type: 'supplement', activityRootId: 'root-1' },
+    );
+    expect(h.setAgentBotActivityTarget).not.toHaveBeenCalled();
+    expect(h.openMainMessage).not.toHaveBeenCalled();
+    h.navigateActivity.mockResolvedValueOnce(false);
+    fireEvent.click(supplement);
+    await waitFor(() => expect(h.toastError).toHaveBeenCalledWith('bots.dmThread.openFailed'));
+  });
+
+  it('does not carry a pending supplement selection when the activity changes', () => {
+    h.rows = [{ rootId: 'root-1', title: 'First', sessionId: 'lane-first', updatedAt: 20,
+      state: 'running', projects: [], canSupplement: true }];
+    const view = render(<AgentBotActivityProcess state={tabState} ctx={tabCtx} />);
+    fireEvent.click(screen.getByRole('button', { name: 'bots.duplex.supplementAtBottom' }));
+    h.rows = [{ ...h.rows[0]!, rootId: 'root-2', title: 'Second', sessionId: 'lane-second' }];
+    view.rerender(<AgentBotActivityProcess state={{ ...tabState, rootClientId: 'root-2' }} ctx={tabCtx} />);
+    expect(h.sessionViewProps.at(-1)).toMatchObject({
+      activityTranscript: { supplement: { rootId: 'root-2', selection: undefined } },
+    });
   });
 
   it('shows pending inputs and opens existing results despite a failed follow-up', async () => {
@@ -318,8 +348,13 @@ describe('AgentBotActivityProcess', () => {
     expect(screen.getByText('Prior result')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'bots.activity.openDeliveredResult' }));
     expect(h.openMainMessage).toHaveBeenLastCalledWith(expect.stringContaining('message=delivered'), false);
-    fireEvent.click(screen.getByRole('button', { name: 'bots.duplex.supplementHere' }));
-    expect(h.sessionViewProps.at(-1)).toMatchObject({ activityTranscript: { supplement: { rootId: 'root-1', focusRequest: 1 } } });
+    fireEvent.click(screen.getByRole('button', { name: 'bots.duplex.supplementAtBottom' }));
+    expect(h.sessionViewProps.at(-1)).toMatchObject({
+      activityTranscript: { supplement: {
+        rootId: 'root-1', rootSessionId: 'lead-1',
+        selection: { title: 'Review', focusKey: expect.any(String) },
+      } },
+    });
     expect(h.setAgentBotActivityTarget).not.toHaveBeenCalled();
     expect(h.changeArchive).not.toHaveBeenCalled();
     expect(h.retry).toHaveBeenCalledTimes(2);
@@ -418,7 +453,7 @@ describe('AgentBotActivityProcess', () => {
     expect(section.queryByText(/bots.activity.kind\./)).toBeNull();
     expect(section.getByText('Running vitest suite')).toBeTruthy();
 
-    expect(screen.getByRole('button', { name: 'bots.duplex.supplementHere' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'bots.duplex.supplementAtBottom' })).toBeTruthy();
     const viewProps = h.sessionViewProps.at(-1);
     expect(viewProps).toMatchObject({
       sessionIdProp: 'lane-session',
@@ -461,9 +496,12 @@ describe('AgentBotActivityProcess', () => {
     fireEvent.click(screen.getByRole('button', { name: 'bots.activity.openSourceMessage' }));
     fireEvent.click(screen.getByRole('button', { name: 'bots.activity.inspectResults' }));
     fireEvent.click(screen.getByRole('button', { name: 'bots.activity.openDeliveredResult' }));
-    expect(h.navigateActivityMessage.mock.calls).toEqual([['tab-activity', 'lead-1', 'source'], ['tab-activity', 'lead-1', 'result']]);
+    expect(h.navigateActivity.mock.calls).toEqual([
+      ['tab-activity', 'lead-1', { type: 'message', messageClientId: 'source' }],
+      ['tab-activity', 'lead-1', { type: 'message', messageClientId: 'result' }],
+    ]);
     expect(h.openMainMessage).not.toHaveBeenCalled();
-    h.navigateActivityMessage.mockResolvedValueOnce(false);
+    h.navigateActivity.mockResolvedValueOnce(false);
     fireEvent.click(screen.getByRole('button', { name: 'bots.activity.openSourceMessage' }));
     await waitFor(() => expect(h.toastError).toHaveBeenCalledWith('bots.dmThread.openFailed'));
     expect(h.openMainMessage).not.toHaveBeenCalled();
@@ -570,7 +608,8 @@ describe('AgentBotActivityProcess', () => {
     const restore = header.getByRole('button', { name: 'bots.activity.restore' });
     expect(header.queryByRole('button', { name: 'bots.activity.archive' })).toBeNull();
     expect(header.queryByRole('button', { name: 'bots.activity.closeout' })).toBeNull();
-    expect(header.queryByRole('button', { name: 'bots.duplex.supplementHere' })).toBeNull();
+    expect(header.queryByRole('button', { name: 'bots.duplex.supplementAtBottom' })).toBeNull();
+    expect(header.queryByRole('button', { name: 'bots.duplex.supplementInMain' })).toBeNull();
     expect(h.messageStreamProps.at(-1)).toMatchObject({ agentBotActivityProcess: true, readOnly: true });
     expect(h.capturedQuoteContext?.quote).toBeUndefined();
     await waitFor(() => expect(h.clearAgentBotActivityTargetForRoot).toHaveBeenCalledWith('lead-1', 'root-1'));

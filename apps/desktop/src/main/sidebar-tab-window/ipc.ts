@@ -2,7 +2,7 @@ import { ipcMain, type BrowserWindow } from 'electron';
 
 import { MAKER_INVOKE } from '../maker-ipc/channels.js';
 import { createLogger } from '../logger.js';
-import { focusMainWindow, sendWindowDeepLink } from '../deepLink.js';
+import { focusMainWindow, sendWindowDeepLink, type DeepLinkPayload } from '../deepLink.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { requireObject, requireString, throwIpcError } from '../utils/ipcValidate.js';
 import { parseAgentBotActivityRouteKey } from '../../shared/botDmThread.js';
@@ -17,7 +17,7 @@ import {
   SIDEBAR_TAB_WINDOW_ADOPT_TAB_CHANNEL,
   SIDEBAR_TAB_WINDOW_GET_ASSIGNMENT_CHANNEL,
   SIDEBAR_TAB_WINDOW_MERGE_BACK_CHANNEL,
-  SIDEBAR_TAB_WINDOW_NAVIGATE_ACTIVITY_MESSAGE_CHANNEL,
+  SIDEBAR_TAB_WINDOW_NAVIGATE_ACTIVITY_CHANNEL,
   SIDEBAR_TAB_WINDOW_NAVIGATE_GROUP_TOPIC_CHANNEL,
   SIDEBAR_TAB_WINDOW_PRESENTATION_READY_CHANNEL,
   SIDEBAR_TAB_WINDOW_RENDERER_READY_CHANNEL,
@@ -288,11 +288,12 @@ export function registerSidebarTabWindowIpc(opts: {
       : controller.adoptTab(event.sender, tabId, sessionId, snapshot);
   });
 
-  ipcMain.handle(SIDEBAR_TAB_WINDOW_NAVIGATE_ACTIVITY_MESSAGE_CHANNEL, (event, rawTabId: unknown, rawSessionId: unknown, rawMessageId: unknown) => {
+  ipcMain.handle(SIDEBAR_TAB_WINDOW_NAVIGATE_ACTIVITY_CHANNEL, (event, rawTabId: unknown, rawSessionId: unknown, rawTarget: unknown) => {
     assertTrustedAppRendererEvent(event);
     const tabId = requireId(rawTabId, 'tabId');
     const sessionId = requireId(rawSessionId, 'sessionId');
-    const messageClientId = requireId(rawMessageId, 'messageClientId');
+    const target = typeof rawTarget === 'string' ? { type: 'message', messageClientId: rawTarget }
+      : requireObject(rawTarget, 'target');
     const slot = controller.slotForSender(event.sender);
     const entry = controller.getState()[tabId];
     const activity = parseAgentBotActivityRouteKey(entry?.topicKey);
@@ -302,7 +303,19 @@ export function registerSidebarTabWindowIpc(opts: {
     if (!ownsTab && !ownsSidebar) {
       throwIpcError('PERMISSION_DENIED', 'sender does not own this activity conversation');
     }
-    const sent = sendWindowDeepLink(getMainWindow(), { type: 'session', id: sessionId, messageClientId });
+    let destination: DeepLinkPayload;
+    if (target.type === 'message') {
+      destination = { type: 'session', id: sessionId, messageClientId: requireId(target.messageClientId, 'messageClientId') };
+    } else if (target.type === 'supplement') {
+      const activityRootId = requireId(target.activityRootId, 'activityRootId');
+      if (!/^\S{1,256}$/.test(activityRootId)) {
+        throwIpcError('INVALID_PARAMS', 'invalid activity root');
+      }
+      destination = { type: 'agent-bot-supplement', sessionId, activityRootId };
+    } else {
+      throwIpcError('INVALID_PARAMS', 'unknown activity navigation target');
+    }
+    const sent = sendWindowDeepLink(getMainWindow(), destination);
     if (sent) focusMainWindow();
     return sent;
   });

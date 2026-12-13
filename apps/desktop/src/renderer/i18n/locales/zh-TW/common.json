@@ -15793,6 +15793,8 @@
       "supplement": "補充",
       "supplementTo": "補充給：{{title}}",
       "supplementHere": "補充至此活動",
+      "supplementAtBottom": "去頁底補充",
+      "supplementInMain": "去主對話補充",
       "inputFailed": "這次回覆未完成。",
       "cancelSupplement": "取消指定活動",
       "statusTimedOut": "狀態查詢逾時。以下是已記錄的最新狀態。",

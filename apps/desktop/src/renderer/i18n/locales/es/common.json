@@ -16014,6 +16014,8 @@
       "supplement": "Añadir a la actividad",
       "supplementTo": "Añadir a: {{title}}",
       "supplementHere": "Añadir a esta actividad",
+      "supplementAtBottom": "Ir al cuadro de texto",
+      "supplementInMain": "Añadir en el chat principal",
       "inputFailed": "Esta respuesta quedó sin completar.",
       "cancelSupplement": "Cancelar selección de actividad",
       "statusTimedOut": "La consulta de estado agotó el tiempo de espera. Este es el último estado registrado.",

@@ -2451,7 +2451,7 @@ interface ElectronAPI {
    * 弹出窗口自身(sidebarWindowPreload)另有 getAssignment / 握手 / mergeBack 等。
    */
   sidebarTabWindow: {
-    navigateActivityMessage?: (tabId: string, sessionId: string, messageClientId: string) => Promise<boolean>;
+    navigateActivity?: (tabId: string, sessionId: string, target: import('../shared/sidebarTabWindow').SidebarActivityNavigation) => Promise<boolean>;
     navigateGroupTopic?: (
       tabId: string,
       target: import('../shared/sidebarTabWindow').SidebarGroupTopicNavigation,
@@ -3652,6 +3652,7 @@ interface ElectronAPI {
   onDeepLinkNavigate: (
     callback: (
       payload:
+        | import('../shared/sidebarTabWindow').AgentBotSupplementNavigation
         | { type: 'session'; id: string; deviceId?: string; messageClientId?: string; islandEntryId?: string; taskTab?: 'dispatch' | 'if-dispatched'; dispatchOrigin?: import('../shared/sessionOrigin').SessionCreatedBy }
         | { type: 'chat-message'; groupId: string; messageId: string; threadRootId?: string; conversationKind?: 'direct' }
         | { type: 'project'; workingDir: string }
@@ -3682,6 +3683,7 @@ interface ElectronAPI {
    * Feishu OAuth 后能继续消费当时的"点击意图"。
    */
   takePendingDeepLink: () => Promise<
+    | import('../shared/sidebarTabWindow').AgentBotSupplementNavigation
     | { type: 'session'; id: string; deviceId?: string; messageClientId?: string; islandEntryId?: string; taskTab?: 'dispatch' | 'if-dispatched'; dispatchOrigin?: import('../shared/sessionOrigin').SessionCreatedBy }
         | { type: 'chat-message'; groupId: string; messageId: string; threadRootId?: string; conversationKind?: 'direct' }
     | { type: 'project'; workingDir: string }

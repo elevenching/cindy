@@ -16014,6 +16014,8 @@
       "supplement": "Adicionar à atividade",
       "supplementTo": "Adicionar a: {{title}}",
       "supplementHere": "Adicionar a esta atividade",
+      "supplementAtBottom": "Ir para o campo de texto",
+      "supplementInMain": "Adicionar na conversa principal",
       "inputFailed": "Esta resposta ficou por concluir.",
       "cancelSupplement": "Cancelar seleção de atividade",
       "statusTimedOut": "A consulta do estado excedeu o tempo limite. Este é o último estado registado.",

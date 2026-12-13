@@ -37,6 +37,7 @@ export const OPEN_SHARE_FILE_FLAG = '--open-share-file';
 import type { SessionCreatedBy } from '../shared/sessionOrigin.js';
 
 export type DeepLinkPayload =
+  | import('../shared/sidebarTabWindow.js').AgentBotSupplementNavigation
   | { type: 'chat-invite'; token: string }
   | { type: 'chat-invite-malformed' }
   | { type: 'public-group'; address: string }

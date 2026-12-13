@@ -27,7 +27,7 @@ import { focusMainWindow, sendWindowDeepLink } from '../../deepLink.js';
 import {
   SIDEBAR_TAB_WINDOW_ADOPT_TAB_CHANNEL,
   SIDEBAR_TAB_WINDOW_MERGE_BACK_CHANNEL,
-  SIDEBAR_TAB_WINDOW_NAVIGATE_ACTIVITY_MESSAGE_CHANNEL,
+  SIDEBAR_TAB_WINDOW_NAVIGATE_ACTIVITY_CHANNEL,
   SIDEBAR_TAB_WINDOW_NAVIGATE_GROUP_TOPIC_CHANNEL,
   SIDEBAR_TAB_WINDOW_TEARDOWN_DONE_CHANNEL,
 } from '../../../shared/sidebarTabWindow.js';
@@ -112,7 +112,7 @@ describe('sidebar-tab-window IPC', () => {
     });
     expect(focusMainWindow).toHaveBeenCalledTimes(2);
   });
-  it('routes the exact message to the main window only for the popout owning the activity and conversation', async () => {
+  it('routes message and supplement navigation from an activity popout in its own conversation', async () => {
     vi.mocked(sendWindowDeepLink).mockClear();
     vi.mocked(focusMainWindow).mockClear();
     const controller = makeController();
@@ -124,12 +124,13 @@ describe('sidebar-tab-window IPC', () => {
     controller.slotForSender.mockImplementation(sender => sender === otherSender
       ? { assignment: { tabs: [{ tabId: 'activity-tab' }, { tabId: 'topic-tab' }] } } : null);
     register(controller);
-    const navigate = handlers().get(SIDEBAR_TAB_WINDOW_NAVIGATE_ACTIVITY_MESSAGE_CHANNEL)!;
-    await expect(call(navigate, { sender: mainSender }, 'activity-tab', 'chat-a', 'result')).rejects.toThrow(/PERMISSION_DENIED/);
-    await expect(call(navigate, { sender: otherSender }, 'other-tab', 'chat-b', 'result')).rejects.toThrow(/PERMISSION_DENIED/);
-    await expect(call(navigate, { sender: otherSender }, 'topic-tab', 'chat-a', 'result')).rejects.toThrow(/PERMISSION_DENIED/);
-    await expect(call(navigate, { sender: otherSender }, 'activity-tab', 'chat-b', 'result')).rejects.toThrow(/PERMISSION_DENIED/);
-    await expect(call(navigate, { sender: otherSender }, 'activity-tab', 'chat-a', '')).rejects.toThrow(/INVALID_PARAMS/);
+    const navigate = handlers().get(SIDEBAR_TAB_WINDOW_NAVIGATE_ACTIVITY_CHANNEL)!;
+    const result = { type: 'message', messageClientId: 'result' };
+    await expect(call(navigate, { sender: mainSender }, 'activity-tab', 'chat-a', result)).rejects.toThrow(/PERMISSION_DENIED/);
+    await expect(call(navigate, { sender: otherSender }, 'other-tab', 'chat-b', result)).rejects.toThrow(/PERMISSION_DENIED/);
+    await expect(call(navigate, { sender: otherSender }, 'topic-tab', 'chat-a', result)).rejects.toThrow(/PERMISSION_DENIED/);
+    await expect(call(navigate, { sender: otherSender }, 'activity-tab', 'chat-b', result)).rejects.toThrow(/PERMISSION_DENIED/);
+    await expect(call(navigate, { sender: otherSender }, 'activity-tab', 'chat-a', { type: 'message', messageClientId: '' })).rejects.toThrow(/INVALID_PARAMS/);
     expect(sendWindowDeepLink).not.toHaveBeenCalled();
     await expect(call(navigate, { sender: otherSender }, 'activity-tab', 'chat-a', 'result')).resolves.toBe(true);
     expect(sendWindowDeepLink).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ webContents: mainSender }), {
@@ -137,16 +138,29 @@ describe('sidebar-tab-window IPC', () => {
     });
     expect(focusMainWindow).toHaveBeenCalledTimes(1);
     vi.mocked(sendWindowDeepLink).mockReturnValueOnce(false);
-    await expect(call(navigate, { sender: otherSender }, 'activity-tab', 'chat-a', 'source')).resolves.toBe(false);
+    await expect(call(navigate, { sender: otherSender }, 'activity-tab', 'chat-a', { type: 'message', messageClientId: 'source' })).resolves.toBe(false);
     expect(focusMainWindow).toHaveBeenCalledTimes(1);
+
+    const supplement = { type: 'supplement', activityRootId: 'request-a' };
+    await expect(call(navigate, { sender: mainSender }, 'activity-tab', 'chat-a', supplement)).rejects.toThrow(/PERMISSION_DENIED/);
+    await expect(call(navigate, { sender: otherSender }, 'activity-tab', 'chat-b', supplement)).rejects.toThrow(/PERMISSION_DENIED/);
+    await expect(call(navigate, { sender: otherSender }, 'activity-tab', 'chat-a',
+      { ...supplement, activityRootId: 'invalid activity' })).rejects.toThrow(/INVALID_PARAMS/);
+    await expect(call(navigate, { sender: otherSender }, 'activity-tab', 'chat-a', supplement)).resolves.toBe(true);
+    const switched = { type: 'supplement', activityRootId: 'switched-root' };
+    await expect(call(navigate, { sender: otherSender }, 'activity-tab', 'chat-a', switched)).resolves.toBe(true);
+    expect(sendWindowDeepLink).toHaveBeenLastCalledWith(expect.objectContaining({ webContents: mainSender }), {
+      type: 'agent-bot-supplement', sessionId: 'chat-a', activityRootId: 'switched-root',
+    });
+    expect(focusMainWindow).toHaveBeenCalledTimes(3);
   });
 
   it('routes from the full detached sidebar only for the conversation it is currently hosting', async () => {
     const detached = { webContents: otherSender } as unknown as BrowserWindow;
     register(makeController(), sessionId => sessionId === 'chat-a' ? detached : null);
-    const navigate = handlers().get(SIDEBAR_TAB_WINDOW_NAVIGATE_ACTIVITY_MESSAGE_CHANNEL)!;
-    await expect(call(navigate, { sender: otherSender }, 'activity-tab', 'chat-b', 'source')).rejects.toThrow(/PERMISSION_DENIED/);
-    await expect(call(navigate, { sender: otherSender }, 'activity-tab', 'chat-a', 'source')).resolves.toBe(true);
+    const navigate = handlers().get(SIDEBAR_TAB_WINDOW_NAVIGATE_ACTIVITY_CHANNEL)!;
+    await expect(call(navigate, { sender: otherSender }, 'activity-tab', 'chat-b', { type: 'message', messageClientId: 'source' })).rejects.toThrow(/PERMISSION_DENIED/);
+    await expect(call(navigate, { sender: otherSender }, 'activity-tab', 'chat-a', { type: 'message', messageClientId: 'source' })).resolves.toBe(true);
     expect(sendWindowDeepLink).toHaveBeenLastCalledWith(expect.objectContaining({ webContents: mainSender }), {
       type: 'session', id: 'chat-a', messageClientId: 'source',
     });

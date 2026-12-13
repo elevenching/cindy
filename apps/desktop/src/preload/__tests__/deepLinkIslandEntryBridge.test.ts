@@ -47,6 +47,15 @@ function connect() {
 
 afterEach(() => setDeepLinkMainWindow(null));
 
+it('forwards only a complete internal activity supplement destination', () => {
+  const { deliver, received } = connect();
+  const destination = { type: 'agent-bot-supplement', sessionId: 'chat-a', activityRootId: 'activity-a' };
+  deliver({ ...destination, activityRootId: '' });
+  deliver({ ...destination, sessionId: 'other chat' });
+  deliver({ ...destination, text: 'unexpected content' });
+  expect(received).toEqual([destination]);
+});
+
 it('delivers the device management dialog through the live bridge and cold-start buffer', () => {
   const { received, deliver } = connect();
   openMainWindowDeviceManagement();

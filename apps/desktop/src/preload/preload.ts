@@ -4526,6 +4526,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   onDeepLinkNavigate: (
     callback: (
       payload:
+        | import('../shared/sidebarTabWindow').AgentBotSupplementNavigation
         | { type: 'session'; id: string; deviceId?: string; messageClientId?: string; islandEntryId?: string; taskTab?: 'dispatch' | 'if-dispatched'; dispatchOrigin?: SessionCreatedBy }
         | { type: 'chat-message'; groupId: string; messageId: string; threadRootId?: string }
         | { type: 'project'; workingDir: string }
@@ -4552,6 +4553,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       if (!payload || typeof payload !== 'object') return;
       const p = payload as {
         type?: unknown;
+        sessionId?: unknown;
+        activityRootId?: unknown;
         target?: unknown;
         engineKey?: unknown;
         id?: unknown;
@@ -4600,6 +4603,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
             ? { islandEntryId: p.islandEntryId }
             : {}),
         });
+      } else if (
+        p.type === 'agent-bot-supplement' &&
+        typeof p.sessionId === 'string' && /^\S{1,512}$/.test(p.sessionId) &&
+        typeof p.activityRootId === 'string' && /^\S{1,256}$/.test(p.activityRootId)
+      ) {
+        callback({ type: 'agent-bot-supplement', sessionId: p.sessionId, activityRootId: p.activityRootId });
       } else if (p.type === 'plugin' && isValidPluginResourceId(p.pluginId)) {
         callback({ type: 'plugin', pluginId: p.pluginId });
       } else if (p.type === 'local-plugin-share' && isLocalPluginSnapshotId(p.snapshotId)) {
@@ -4696,6 +4705,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     }),
 
   takePendingDeepLink: (): Promise<
+    | import('../shared/sidebarTabWindow').AgentBotSupplementNavigation
     | { type: 'session'; id: string; deviceId?: string; messageClientId?: string; islandEntryId?: string; taskTab?: 'dispatch' | 'if-dispatched'; dispatchOrigin?: SessionCreatedBy }
         | { type: 'chat-message'; groupId: string; messageId: string; threadRootId?: string }
     | { type: 'project'; workingDir: string }

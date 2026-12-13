@@ -143,20 +143,23 @@ export function useEarlierAgentBotActivities(sessionId: string, rows: readonly A
 }
 
 export function AgentBotActivityComposerTarget({ sessionId, botId }: { sessionId: string; botId?: string }) {
-  const { t } = useTranslation();
   const target = useAgentBotActivityTarget(sessionId);
   const { rows } = useAgentBotActivities(botId ?? '', sessionId, target?.rootId, Boolean(botId && target));
   useEffect(() => {
     if (!botId || !target || !rows) return;
     if (!rows[0]?.canSupplement) clearAgentBotActivityTarget(target);
   }, [botId, rows, target]);
-  if (!target) return null;
-  return <div className="flex min-w-0 items-center gap-2 px-2 text-12 text-[var(--text-secondary)]">
+  return target ? <AgentBotActivityReference title={target.title} onClear={() => clearAgentBotActivityTarget(target)} /> : null;
+}
+
+export function AgentBotActivityReference({ title, onClear }: { title: string; onClear?: () => void }) {
+  const { t } = useTranslation();
+  return <div className="flex min-h-7 min-w-0 items-center gap-2 px-2 text-12 text-[var(--text-secondary)]">
     <CornerUpRight size={14} aria-hidden className="shrink-0" />
-    <span className="truncate" title={target.title}>{t('bots.duplex.supplementTo', { title: target.title })}</span>
-    <button type="button" aria-label={t('bots.duplex.cancelSupplement')} onClick={() => clearAgentBotActivityTarget(target)}
+    <span className="truncate" title={title}>{t('bots.duplex.supplementTo', { title })}</span>
+    {onClear && <button type="button" aria-label={t('bots.duplex.cancelSupplement')} onClick={onClear}
       className="grid size-7 shrink-0 place-items-center rounded-lg hover:bg-[var(--surface-hover)]">
       <X size={14} aria-hidden />
-    </button>
+    </button>}
   </div>;
 }

@@ -15871,6 +15871,8 @@
       "supplement": "Aktivität ergänzen",
       "supplementTo": "Ergänzen: {{title}}",
       "supplementHere": "Zu dieser Aktivität ergänzen",
+      "supplementAtBottom": "Zum Eingabefeld",
+      "supplementInMain": "Im Hauptchat ergänzen",
       "inputFailed": "Diese Antwort wurde nicht abgeschlossen.",
       "cancelSupplement": "Aktivitätsauswahl aufheben",
       "statusTimedOut": "Die Statusabfrage hat zu lange gedauert. Hier ist der zuletzt gespeicherte Stand.",

@@ -15793,6 +15793,8 @@
       "supplement": "補足する",
       "supplementTo": "補足先：{{title}}",
       "supplementHere": "このアクティビティに追記",
+      "supplementAtBottom": "入力欄へ移動",
+      "supplementInMain": "メインチャットで追記",
       "inputFailed": "今回の返信は完了しませんでした。",
       "cancelSupplement": "アクティビティの選択を解除",
       "statusTimedOut": "状況の確認がタイムアウトしました。以下は最後に記録された状況です。",

@@ -212,6 +212,7 @@ import { companionWallpaperKeyFromLocation } from '@/features/bots/companionWall
 import { useSetRouteCompanionWallpaper } from '@/hooks/useWallpaperSettings';
 import { botRouteForOwnedSession, createSessionEntryNavigator, findBotProfileForSession, remoteBotRouteForSession, resolveBotRouteForSessionEntry } from '@/features/bots/botSessionOwners';
 import { readRemoteBots } from '@/features/bots/useRemoteBots';
+import { setAgentBotActivityTarget } from '@/features/bots/agentBotActivityTarget';
 import { useSessionEntryLocationCommits } from '@/features/bots/useSessionEntryLocationCommits';
 import { islandEntryRouteState, requestIslandEntryAlertDisposal } from '@/features/bots/islandEntryAlert';
 import { requestProviderShareJoin } from '@/features/provider-share/joinIntent';
@@ -952,6 +953,7 @@ export function MainLayout() {
   const handleDeepLinkPayload = useStableCallback(
     (
       payload:
+        | import('../../../shared/sidebarTabWindow').AgentBotSupplementNavigation
         | { type: 'session'; id: string; deviceId?: string; messageClientId?: string; islandEntryId?: string; taskTab?: 'dispatch' | 'if-dispatched'; dispatchOrigin?: SessionCreatedBy }
         | { type: 'chat-message'; groupId: string; messageId: string; threadRootId?: string; conversationKind?: 'direct' }
         | { type: 'project'; workingDir: string }
@@ -1044,6 +1046,24 @@ export function MainLayout() {
               cancelText: options.cancelText,
             }),
           t: (key, params) => t(key, params),
+        });
+        return;
+      }
+      if (payload.type === 'agent-bot-supplement') {
+        const request = ++sessionLinkRequest.current;
+        const selected = beginSidebarSelection();
+        const originalPath = currentPathRef.current;
+        const current = () => selected() && sessionLinkRequest.current === request
+          && currentPathRef.current === originalPath;
+        const { sessionId, activityRootId } = payload;
+        void window.electronAPI.maker.listAgentBotActivities({ sessionId, rootId: activityRootId }).then(rows => {
+          if (!current()) return;
+          const activity = rows.find(row => row.rootId === activityRootId);
+          if (!activity?.canSupplement || activity.closeoutInProgress) throw new Error('Activity unavailable');
+          setAgentBotActivityTarget(sessionId, activityRootId, activity.title || t('bots.activity.title'));
+          navigateToSession(sessionId);
+        }).catch(() => {
+          if (current()) toast.error(t('bots.dmThread.openFailed'));
         });
         return;
       }

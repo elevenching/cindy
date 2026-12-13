@@ -15793,6 +15793,8 @@
       "supplement": "补述",
       "supplementTo": "补于：{{title}}",
       "supplementHere": "补于此事",
+      "supplementAtBottom": "往末补书",
+      "supplementInMain": "于主谈补书",
       "inputFailed": "此答未竟。",
       "cancelSupplement": "撤所指定",
       "statusTimedOut": "询况逾时。以下乃近录之状。",

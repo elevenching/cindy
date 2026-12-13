@@ -8,6 +8,7 @@ import { DetailTitleSwitcher } from '../../../src/renderer/features/bots/Executi
 import { AgentBotActivityHeader } from '../../../src/renderer/features/bots/AgentBotActivityHeader';
 import { AgentBotActivitySwitcher } from '../../../src/renderer/features/bots/AgentBotActivitySwitcher';
 import { AgentBotActivityListPage } from '../../../src/renderer/features/bots/AgentBotActivityListPage';
+import { AgentBotActivityReference } from '../../../src/renderer/features/bots/AgentBotActivityWorkspace';
 import type { AgentBotActivityArchiveRequest, AgentBotActivityItem, AgentBotActivityQuery } from '../../../src/shared/agentBotActivities';
 
 function RouteProbe() {
@@ -63,6 +64,7 @@ function ActivityHeaderFixture() {
   const [inspection, setInspection] = useState<'results' | 'status'>();
   const [viewAll, setViewAll] = useState(false);
   const [back, setBack] = useState(false);
+  const [supplementSelected, setSupplementSelected] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const title = '这是一条很长的历史活动标题，用来验证窄窗口里的收尾和归档按钮不会被标题挤出';
   const activity: AgentBotActivityItem = {
@@ -81,12 +83,21 @@ function ActivityHeaderFixture() {
         currentRootId="original" heading={title} onSelect={item => setArchivedAt(item.archivedAt)}
         onViewAll={() => setViewAll(true)} />}
       onBack={() => setBack(true)}
-      onAction={action => setArchivedAt(action === 'restore' ? undefined : 20)}
-      onSupplement={() => input.current?.focus()} inspection={inspection} onInspect={setInspection}
+      onAction={action => {
+        setArchivedAt(action === 'restore' ? undefined : 20);
+        setSupplementSelected(false);
+      }}
+      onSupplement={() => {
+        setSupplementSelected(true);
+        input.current?.focus();
+      }} inspection={inspection} onInspect={setInspection}
       onOpenSource={() => undefined} />
     <output hidden data-ui-page-control data-testid="view-all">{viewAll ? 'all' : ''}</output>
     <output hidden data-ui-page-control data-testid="activity-back">{back ? 'back' : ''}</output>
-    {!archivedAt && <input ref={input} aria-label="活动补充输入" className="m-2" />}
+    {!archivedAt && <div className="m-2 rounded-xl border border-[var(--chat-input-border)] focus-within:border-[var(--chat-input-border-focus)]">
+      {supplementSelected && <AgentBotActivityReference title={title} />}
+      <input ref={input} aria-label="活动补充输入" className="m-2" />
+    </div>}
   </div>;
 }
 
