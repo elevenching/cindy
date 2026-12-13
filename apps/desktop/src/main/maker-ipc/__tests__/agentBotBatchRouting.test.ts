@@ -866,6 +866,37 @@ it('repairs an empty owner decision after a silent receipt and continues the wai
   expect(Object.keys(JSON.parse(f.calls[2]!))).toEqual(['repair']);
 });
 
+it('delivers a whole follow-up once when its own ID is repeated as evidence', async () => {
+  const h = queue();
+  const f = await classifier({ targets: [{ activityId: '运输', context: {
+    messages: ['update', 'plan', { id: 'update' }], inputs: ['update'],
+  } }] });
+  const options = f.options('update', '装车完成', { messages: [
+    { id: 'plan', position: 1, role: 'assistant', rootIds: ['运输'], text: '装车后告诉我，我再核对时间。' },
+  ] });
+  h.ports.decide = () => routeAgentBotInput(options);
+  await h.submit('update', { text: options.input.text });
+  await vi.waitFor(() => expect(h.trace).toContain('settle update'));
+  expect(h.trace).toEqual(['receive update', 'bind update 运输', 'run 运输', 'settle update']);
+  expect(await routeAgentBotInput(options)).toMatchObject({ targets: [
+    { activityId: '运输', context: { messages: ['plan'], inputs: [] } },
+  ] });
+  expect(f.calls).toHaveLength(1);
+});
+
+it.each([
+  { context: { messages: ['update', 'unknown'] } },
+  { context: { messages: [{ id: 'update', activityIds: ['采购'] }] } },
+  { context: { messages: [{ id: 'update', intent: 'cancel' }] } },
+  { part: '装车完成', context: { messages: ['update'] } },
+  { intent: 'closeout', mode: 'now', context: { messages: ['update'] } },
+  { afterDelivery: 'closeout', context: { messages: ['update'] } },
+])('does not excuse invalid, scoped or privileged evidence as a repeated input %#', async target => {
+  const f = await classifier({ targets: [{ activityId: '运输', ...target }] });
+  await expect(routeAgentBotInput(f.options('update', '装车完成，先别发车'))).rejects.toMatchObject({ reason: 'evidence' });
+  expect(f.calls).toHaveLength(1);
+});
+
 it('reports a persistent empty decision to the user without guessing a destination', async () => {
   const h = queue();
   const silent = { targets: [], noAction: true };

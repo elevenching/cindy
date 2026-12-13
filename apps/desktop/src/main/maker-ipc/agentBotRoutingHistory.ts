@@ -109,14 +109,23 @@ function isVerbatimPartSlice(source: string, part: string): boolean {
   return true;
 }
 
-function prepareAgentBotAssignments(value: Record<string, unknown>, source: string) {
+function prepareAgentBotAssignments(value: Record<string, unknown>, input: AgentBotRoutingInput) {
   if (!Array.isArray(value.targets) || value.targets.length > 24) return;
+  const { text: source, clientId } = input;
   const assigned = new Map<string, Record<string, unknown>[]>();
   for (const target of value.targets) {
     if (typeof target?.part === 'string' && !isVerbatimPartSlice(source, target.part)) {
       throw new AgentBotDecisionProblem('assignment', 'Agent Bot targets must use verbatim parts.');
     }
     if (typeof target?.activityId !== 'string') continue;
+    if (value.targets.length === 1 && !value.moveInputIds && !value.restoreActivityId
+      && target.intent === undefined && target.afterDelivery === undefined
+      && (target.part === undefined || (typeof target.part === 'string' && target.part.trim() === source.trim()))) {
+      const { inputs, messages } = target.context ?? {};
+      if (Array.isArray(inputs)) target.context.inputs = inputs.filter(id => id !== clientId);
+      if (Array.isArray(messages)) target.context.messages = messages.filter(ref =>
+        agentBotMessageId(ref) !== clientId || (typeof ref === 'object' && Object.hasOwn(ref, 'activityIds')));
+    }
     const group = assigned.get(target.activityId) ?? [];
     group.push(target);
     assigned.set(target.activityId, group);
@@ -283,7 +292,7 @@ function prepareEvent(options: AgentBotRoutingOptions) {
     let raw: Record<string, unknown>;
     try {
       raw = agentBotDecisionObject(output);
-      if (!receipt) prepareAgentBotAssignments(raw, source);
+      if (!receipt) prepareAgentBotAssignments(raw, options.input);
       decision = readAgentBotRoute(raw, allOpenActivities, {
         turns: options.turns ?? [], messages: options.messages, watermarks: options.watermarks,
         inputId: options.input.clientId, backgroundActivityIds: backgroundRootIds,
