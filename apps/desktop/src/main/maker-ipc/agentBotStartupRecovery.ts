@@ -68,7 +68,7 @@ export async function collectAgentBotStartupWork(
             and coalesce(json_extract(${raw}, '$.buddyParallel.messageKind'), 'delivery') = 'delivery'
             and exists (select 1 from json_each(${raw}, '$.buddyParallel.inputIds') ids where ids.value = ${input.id})`))
         .limit(1);
-      const answer = !published && lane && await hasAnswer(lane.id,
+      const answer = !published && !target.intent && lane && await hasAnswer(lane.id,
         meta.receipt ? agentBotEvidenceTurnId(target.rootId, input.id, 'review')
           : target.startupContinuationId ?? 'agent-bot-activity-input:' + input.id);
       owner.assertCurrent();

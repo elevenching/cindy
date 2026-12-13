@@ -491,6 +491,7 @@ export interface AgentBotDuplexPorts {
   authorize?(input: Input, actions: AgentBotAction[], signal: AbortSignal, mixed: boolean): Promise<AgentBotControlGrant[]>;
   restore?(input: Input, grant: AgentBotControlGrant): Promise<boolean>;
   current?(input: Input, grant: AgentBotControlGrant): Promise<boolean>;
+  restoreCloseout?(input: Input, rootId: string): Promise<AgentBotControlGrant | undefined>;
   notice?(input: Input, notice: RouteNotice): Promise<void>;
   skip?(input: Input, outcome?: 'displayed' | 'clarifying'): Promise<void>;
   reserveReceipt?(input: Input, targets: readonly AgentBotInputTarget[]): Promise<boolean | AgentBotInputTarget[]>;
@@ -1139,9 +1140,10 @@ export function createAgentBotDuplex() {
           collaborationId: binding.correlationId, createdAt: Date.now(),
         };
         if (target.inputs.some(entry => entry.input.clientId === input.clientId)) continue;
-        const grant = grants.get(binding.rootId);
         const version = target.version;
         const lastInput = target.inputs.at(-1);
+        const grant = grants.get(binding.rootId) ?? (restoredTargets && binding.intent === 'closeout'
+          ? await ports.restoreCloseout?.(input, binding.rootId) : undefined);
         if ((input.activityRootId && input.activityRootId !== binding.rootId)
           || (binding.intent && (!grant || grant.action !== binding.intent
             || (binding.groupScope !== 'all' && !await ports.current?.(input, grant))

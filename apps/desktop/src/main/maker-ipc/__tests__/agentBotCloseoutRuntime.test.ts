@@ -1,17 +1,8 @@
 import { authorizeAgentBotActions } from '../agentBotDecision.js';
 import { expect, it, vi } from 'vitest';
-import { createAgentBotCloseoutRuntime, readCloseoutResumeReceipt, type CloseoutExecution } from '../agentBotCloseoutRuntime.js';
+import { createAgentBotCloseoutRuntime, readCloseoutResumeReceipt, recoverStagedActivityCloseout, type CloseoutExecution } from '../agentBotCloseoutRuntime.js';
 import type { Session } from '@cindy/maker-core';
-import { isPlainAgentBotActivityHistory, releaseAgentBotActivityRuntime, selectAgentBotCloseoutPath } from '../agentBotActivityCloseout.js';
-
-it('uses host closeout for an idle question and routes linked or unresolved work to its activity', () => {
-  const idle = { projectCount: 0, provenPlainChat: true, state: 'completed' as const, hasUnresolvedCloseout: false, hasPendingInteraction: false };
-  expect(selectAgentBotCloseoutPath(idle)).toBe('fast');
-  expect(selectAgentBotCloseoutPath({ ...idle, provenPlainChat: false })).toBe('agent');
-  expect(selectAgentBotCloseoutPath({ ...idle, projectCount: 1 })).toBe('agent');
-  expect(selectAgentBotCloseoutPath({ ...idle, hasUnresolvedCloseout: true })).toBe('agent');
-  expect(selectAgentBotCloseoutPath({ ...idle, hasPendingInteraction: true })).toBe('agent');
-});
+import { releaseAgentBotActivityRuntime } from '../agentBotActivityCloseout.js';
 
 it('restores only the current agent closeout receipt with the same lane and permission mode', () => {
   const receipt = { id: 'original', updatedAt: 12, inputRevision: '2:2', mode: 'agent' as const,
@@ -47,6 +38,7 @@ it('closes a query and a project through bounded tools, then rechecks blockers b
   });
   const persist = vi.fn(async () => undefined);
   const runtime = createAgentBotCloseoutRuntime({
+    request: { inputId: 'turn', permissionMode: 'auto' },
     receipt: { id: 'closeout', updatedAt: 12, inputRevision: '2:2', phase: 'working', items: [] }, allowRetain: false,
     list: async () => ({ executions: [query, project], temporary: [temp] }), archive, recycle, persist,
   });
@@ -75,6 +67,7 @@ it('preserves explicit viewed, remote_viewed, and unarchived closeout blocker re
     result: { sessionId: 'exec-viewed', title: 'Viewed execution', state: 'pending', reason: 'viewed' },
   };
   const runtime = createAgentBotCloseoutRuntime({
+    request: { inputId: 'turn', permissionMode: 'auto' },
     receipt: { id: 'closeout-2', updatedAt: 13, inputRevision: '3:1', phase: 'working', items: [] }, allowRetain: false,
     list: async () => ({
       executions: [viewedExecution],
@@ -108,6 +101,7 @@ it('reports busy when a retained execution becomes busy before finalization', as
     result: { sessionId: 'exec-retained', title: 'Retained execution', state: 'retained', reason: 'files' },
   };
   const runtime = createAgentBotCloseoutRuntime({
+    request: { inputId: 'turn', permissionMode: 'auto' },
     receipt: { id: 'closeout-3', updatedAt: 14, inputRevision: '4:1', phase: 'working', items: [] }, allowRetain: true,
     list: async () => ({ executions: [retainedExecution], temporary: [] }),
     archive: async () => retainedExecution.result,
@@ -119,20 +113,6 @@ it('reports busy when a retained execution becomes busy before finalization', as
     errorCode: 'CLOSEOUT_BLOCKED',
     blockers: [{ sessionId: 'exec-retained', reason: 'busy' }],
   });
-});
-
-it('requires an entirely settled text history and rejects any tool or unattributed input', () => {
-  const id = 'agent-bot-activity-input:test';
-  const input = { role: 'user', clientId: id, replyTo: null, completed: null };
-  const answer = { role: 'assistant', clientId: null, replyTo: id, completed: 1 };
-  expect(isPlainAgentBotActivityHistory([])).toBe(false);
-  expect(isPlainAgentBotActivityHistory([input])).toBe(false);
-  expect(isPlainAgentBotActivityHistory([input, answer])).toBe(true);
-  expect(isPlainAgentBotActivityHistory([input, { ...answer, completed: 0 }])).toBe(false);
-  expect(isPlainAgentBotActivityHistory([input, { ...answer, role: 'tool_use' }, answer])).toBe(false);
-  expect(isPlainAgentBotActivityHistory([input, answer, { ...answer, replyTo: null }])).toBe(false);
-  expect(isPlainAgentBotActivityHistory([input, answer, { ...answer, replyTo: 'unknown', completed: 0 }])).toBe(false);
-  expect(isPlainAgentBotActivityHistory([input, answer, { ...input, clientId: 'unknown' }])).toBe(false);
 });
 
 it('only reports release after Maker removes the exact runtime and supports retrying a failed close', async () => {
@@ -157,4 +137,67 @@ it('rejects an incomplete group and allows the exact set only when every target 
   const requested = [...input.requested, { ...input.requested[0]!, id: 'b' }];
   expect(authorizeAgentBotActions({ ...input, requested })).toMatchObject([{ id: 'a' }, { id: 'b' }]);
   expect(authorizeAgentBotActions({ ...input, requested, candidates: [{ id: 'a' }, { id: 'b', archived: true }] })).toEqual([]);
+});
+
+it('keeps a conditional inspection read-only and stages an Agent decision even without related executions', async () => {
+  const persist = vi.fn(async () => undefined);
+  const runtime = createAgentBotCloseoutRuntime({
+    receipt: { id: 'closeout', mode: 'agent', phase: 'working', updatedAt: 1, inputRevision: '1:1', items: [] },
+    request: { inputId: 'chat-turn', permissionMode: 'auto' },
+    allowRetain: false,
+    readOnlyInspection: true,
+    list: async () => ({ executions: [], temporary: [] }),
+    archive: vi.fn(),
+    recycle: vi.fn(),
+    persist,
+  });
+  const assertCaller = () => undefined;
+  expect((await runtime.invoke({ action: 'inspect_closeout' }, assertCaller)).ok).toBe(true);
+  expect(persist).not.toHaveBeenCalled();
+  expect(await runtime.canFinalize()).toBe(false);
+  expect(await runtime.invoke({ action: 'commit_closeout', summary: 'Checked the answer' }, assertCaller))
+    .toEqual({ ok: true, staged: true });
+  expect(persist).toHaveBeenCalledWith(expect.objectContaining({
+    phase: 'ready', stagedInputId: 'chat-turn', stagedPermissionMode: 'auto',
+  }));
+  expect(await runtime.canFinalize()).toBe(true);
+});
+
+it('yields to the accepted execution and allows another execution on a fresh checkpoint', async () => {
+  const options = {
+    receipt: { id: 'closeout', mode: 'agent' as const, phase: 'working' as const, updatedAt: 1, inputRevision: '1:1', items: [] },
+    request: { inputId: 'turn', permissionMode: 'auto' },
+    allowRetain: false,
+    list: vi.fn(async () => ({ executions: [], temporary: [] })),
+    archive: vi.fn(),
+    recycle: vi.fn(),
+    persist: vi.fn(),
+  };
+  const runtime = createAgentBotCloseoutRuntime(options);
+  const dispatch = vi.fn(async (markDispatched: () => void) => {
+    markDispatched();
+    return { ok: true };
+  });
+  expect(await runtime.continueExecution(dispatch)).toEqual({ ok: true });
+  expect(await runtime.continueExecution(dispatch)).toMatchObject({ ok: false, errorCode: 'CONFLICT' });
+  expect(await runtime.invoke({ action: 'inspect_closeout' }, () => undefined))
+    .toMatchObject({ ok: false, errorCode: 'CONFLICT' });
+  expect(options.list).not.toHaveBeenCalled();
+
+  const checkpoint = createAgentBotCloseoutRuntime({ ...options, request: { inputId: 'checkpoint', permissionMode: 'auto' } });
+  expect(await checkpoint.continueExecution(dispatch)).toEqual({ ok: true });
+  expect(dispatch).toHaveBeenCalledTimes(2);
+});
+
+it('recovers only the matching staged input and permission and rechecks saved cleanup evidence', () => {
+  const staged = { id: 'closeout', phase: 'ready' as const, mode: 'agent' as const, updatedAt: 1,
+    inputRevision: '1:1', items: [], stagedInputId: 'turn', stagedPermissionMode: 'auto' };
+  expect(recoverStagedActivityCloseout(staged, 'turn', 'auto', 'current')).toBeUndefined();
+  const verified = { ...staged, cleanupFingerprint: 'current' };
+  expect(recoverStagedActivityCloseout(verified, 'turn', 'auto', 'current')).toBe(verified);
+  expect(recoverStagedActivityCloseout(verified, 'next-turn', 'auto', 'current')).toBeUndefined();
+  expect(recoverStagedActivityCloseout(verified, 'turn', 'ask', 'current')).toBeUndefined();
+  const pending = { ...staged, phase: 'pending' as const, cleanupFingerprint: 'prior' };
+  expect(recoverStagedActivityCloseout(pending, 'turn', 'auto', 'prior')).toBe(pending);
+  expect(recoverStagedActivityCloseout(pending, 'turn', 'auto', 'changed')).toBeUndefined();
 });

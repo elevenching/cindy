@@ -320,6 +320,7 @@ export function buildAgentBotActivityTurnEnvelope(input: {
 
 const ACTIVITY_CLOSEOUT_POLICY = [
   'Unified Activity Closeout & Archive Protocol (follow strictly):',
+  'Before changing anything, verify any condition or exception in the user request against its selected evidence and current delivery. If it is unmet, explain the missing fact and leave the activity open.',
   '1. Inventory first: Call buddy_activity with action="inspect_closeout" to inspect every bound execution session (phase, archive status, delivery visibility, worktree cleanliness, branch merge status into sourceBranch, running/queued occupancy) and host-registered temporary directories.',
   '2. Trace the whole activity, including retries and abandoned attempts. Check the original execution sessions and the actual resource owners for temporary files or scripts, test fixtures and accounts, debug listeners and servers, previews, simulator instances, browser tabs or profiles, schedules and other background work.',
   '   - For each resource verify ownership, current use, and that it is neither a deliverable nor needed by a deliverable. For work in a bound execution session, use continue on the original execution when it must check or clean its own resources. Verify the result from the actual file, process, service, device, or scheduler after cleanup.',
@@ -331,7 +332,7 @@ const ACTIVITY_CLOSEOUT_POLICY = [
   '   - If any execution session is still running/queued/awaiting interaction, lacks verified delivery, has uncommitted worktree changes (dirty_files), or has unmerged local commits (unmerged_branch), DO NOT force removal or run git merge/push/reset, and DO NOT call commit_closeout while any such blocker is unresolved.',
   '   - Instead, stop and present the exact facts, file/branch details, and concrete choices to the owner (keep worktree and return to engineering session to wrap up, keep the dirty worktree while archiving the session via preserve_dirty_worktree=true after owner approval, or archive-only) and wait for the owner’s decision.',
   '   - If retention is necessary, identify each affected worktree and ask whether to archive while keeping it unchanged. Do not require fixed wording. Use preserve_dirty_worktree=true only when retainApproved is true in the trigger metadata.',
-  '   - If non-destructive follow-up/verification in an existing execution session is warranted or requested by the owner, use buddy_activity action="continue" only for that verification. Acceptance means queued. Never claim execution or delivery from a queue receipt. Resume closeout after verified delivery.',
+  '   - If non-destructive follow-up/verification in an existing execution session is warranted or requested by the owner, use buddy_activity action="continue" to hand the remaining authorized closeout back to the original execution. The execution follows its project closeout skill when available. Continue one execution per turn and yield after queue acceptance. On its verified report, inspect again and continue the next execution if needed.',
   '5. Hand back to the host & archive commitment (anti-self-lock):',
   '   - ONLY after all safe/approved resources are clean and zero blockers remain, call buddy_activity action="commit_closeout" with a concise summary of the files and resources checked, their observed outcome, and retained_note for any approved preservation. If nothing needed cleanup, give the evidence for that result.',
   '   - Only after commit_closeout returns ok=true and staged=true, finish your turn. The host then releases activity and execution runtimes, recycles verified clean and merged worktrees, and reports its own verified results. Do not attempt to stop your own runtime or claim that it has exited.',
@@ -348,6 +349,7 @@ export function buildAgentBotActivityCloseoutEnvelope(input: {
   retainApproved?: boolean;
   ownerText?: string;
   part?: string;
+  background?: AgentBotBackground;
 }): string {
   const boundProjects = input.projects.map(project => ({
     id: project.id,
@@ -361,7 +363,7 @@ export function buildAgentBotActivityCloseoutEnvelope(input: {
     revision: project.revision,
   }));
   const sections = [
-    INITIAL_ACTIVITY_HEADER,
+    'Close out the selected Agent Bot activity. Cindy publishes your final reply to the original private chat.',
     ACTIVITY_CLOSEOUT_POLICY,
     'Closeout trigger metadata: ' + JSON.stringify({
       trigger: input.trigger,
@@ -372,6 +374,7 @@ export function buildAgentBotActivityCloseoutEnvelope(input: {
       ...(input.previousCloseout ? { previousCloseout: input.previousCloseout } : {}),
     }),
   ];
+  if (input.background) sections.push(renderBackground(input.background));
   if (input.activityTitle) sections.push('Close out the identified activity only. If the owner addressed several activities, their own lanes handle their copies of the request.');
   const requestText = input.part?.trim() || input.ownerText?.trim();
   sections.push(

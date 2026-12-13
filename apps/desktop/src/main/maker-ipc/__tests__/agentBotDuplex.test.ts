@@ -1220,6 +1220,25 @@ it('checks the entire group before committing any cancellation and then dispatch
   h.duplex.abortAll();
 });
 
+it('restores only a closeout whose saved handoff the host can verify', async () => {
+  const h = harness(new Map());
+  const input = { clientId: 'finish', text: '收尾', activityRootId: 'A' };
+  const grant = { id: 'A', action: 'closeout' as const, scope: 'each' as const, revision: 'unchanged', ifReady: true, retain: false };
+  h.port.restoreActivities = async () => [{ id: 'A', goal: '采购' }];
+  h.port.restorePending = async () => [{ input, targets: [{ rootId: 'A', intent: 'closeout', state: 'running' }] }];
+  h.port.restoreCloseout = vi.fn(async () => grant);
+  h.port.current = vi.fn(async () => true);
+  const run = h.stage('finish');
+  const publication = h.expectPublication('finish');
+
+  await h.duplex.submit(undefined, h.port, true);
+  expect(await run.started).toMatchObject({ rootId: 'A', closeoutIntent: 'closeout', grant });
+  expect(h.port.restoreCloseout).toHaveBeenCalledExactlyOnceWith(input, 'A');
+  run.finish('Reviewed cleanup');
+  await publication;
+  h.duplex.abortAll();
+});
+
 it.each(['each', 'all'] as const)('does not reissue a saved %s group authorization after a restart', async groupScope => {
   const h = harness(new Map());
   h.port.restoreActivities = async () => [{ id: 'A', goal: '采购' }, { id: 'B', goal: '运输' }];

@@ -11,7 +11,7 @@ import { drizzleForWrite } from '../localDb/client/drizzleProxy.js';
 import { alias } from 'drizzle-orm/sqlite-core';
 import { AGENT_BOT_AUTOMATIC_ROUNDS, AGENT_BOT_AUTOMATIC_TURNS } from './agentBotCollaboration.js';
 import { botSessionLinks, messages, sessions } from '../localDb/schema.js';
-import { agentBotMaterialScope, readAgentBotInputBody, selectAgentBotAttachments } from './agentBotAttachments.js';
+import { agentBotMaterialScope, agentBotQuoteFiles, readAgentBotInputBody, scopedAgentBotQuote, selectAgentBotAttachments } from './agentBotAttachments.js';
 import type { AgentBotBackground, AgentBotBackgroundSource } from './agentBotActivityPolicy.js';
 import type { AgentBotRoutingMessage, AgentBotRoutingTurn } from './agentBotDuplex.js';
 import { extractPlainText } from './agentHandoff.js';
@@ -200,6 +200,41 @@ export async function readAgentBotControlSource(
     if (post) return { text: extractPlainText(row.content), pinned, pending, question: extractPlainText(post.content), quoteId };
   }
   return { text: extractPlainText(row.content), pinned, quoteId };
+}
+
+export async function readAgentBotCloseoutMaterial(
+  owner: Ledger, scope: { sessionId: string; botId: string; clearedAt: number | null; inputId: string; rootId: string },
+) {
+  const { sessionId, clearedAt, inputId, rootId } = scope;
+  const read = async (id: string) => {
+    const [row] = await owner.db.select({
+      content: messages.content, meta: messages.agentMeta, createdAt: messages.createdAt, role: messages.role,
+    }).from(messages).where(and(visibleMessageFilter(sessionId, clearedAt), duplexSurface, eq(messages.clientId, id))).limit(1);
+    owner.assertCurrent();
+    return row;
+  };
+  const source = await read(inputId);
+  const binding = readParallelBuddyMeta(source?.meta);
+  const target = parallelBuddyTarget(binding, rootId);
+  if (source?.role !== 'user' || !binding || !target || binding.receipt || binding.systemEvent) return;
+  const material = agentBotMaterialScope(binding, target);
+  const quoteId = material.readQuote ? readAgentBotInputBody(source.content).replyQuote?.clientId : undefined;
+  const quote = quoteId ? await read(quoteId) : undefined;
+  const quoteBinding = readParallelBuddyMeta(quote?.meta);
+  const quoteScope = quote?.role === 'user' ? scopedAgentBotQuote(quoteBinding, target) : {};
+  if (material.readQuote && (!quote || !quoteScope)) return;
+  const files = [
+    ...selectAgentBotAttachments(source.content, material.attachmentIds, 'input'),
+    ...agentBotQuoteFiles(quote?.content, quoteBinding, target),
+  ];
+  if (material.attachmentIds && material.attachmentIds.length !== files.length) return;
+  const background = await readAgentBotBackground(owner, {
+    sessionId, botId: scope.botId, clearedAt, target,
+    ...(material.useQuote && quoteId && quote && {
+      quote: { id: quoteId, createdAt: quote.createdAt, text: quoteScope?.part || extractPlainText(quote.content) },
+    }),
+  });
+  return { files, background };
 }
 
 export async function readAgentBotGoalVersion(

@@ -23,6 +23,15 @@ export function readCloseoutResumeReceipt(
     && sessionId === authorization.laneSessionId && permissionMode === authorization.permissionMode) return closeout;
 }
 
+export function recoverStagedActivityCloseout(
+  receipt: AgentBotActivityCloseout | undefined, inputId: string, permissionMode: string | null,
+  fingerprint: string,
+) {
+  if (receipt?.mode === 'agent' && receipt.stagedInputId === inputId
+    && receipt.stagedPermissionMode === permissionMode && receipt.cleanupFingerprint === fingerprint
+    && (receipt.phase === 'ready' || receipt.phase === 'pending')) return receipt;
+}
+
 export interface CloseoutExecution {
   sessionId: string;
   title: string;
@@ -43,7 +52,7 @@ export interface CloseoutInventory {
   temporary: CloseoutTemporary[];
 }
 
-function blockersFor(inventory: CloseoutInventory, items: AgentBotCloseoutItem[]) {
+export function closeoutInventoryBlockers(inventory: CloseoutInventory, items: AgentBotCloseoutItem[]) {
   const blockers = inventory.executions.flatMap(({ result, sessionId, busy }) =>
     busy || result.state === 'pending' ? [{ sessionId, reason: busy ? 'busy' : result.reason ?? 'unverified' }] : []);
   for (const item of items.filter(item => item.resource === 'temporary' && item.state === 'pending')) {
@@ -61,6 +70,8 @@ function blockersFor(inventory: CloseoutInventory, items: AgentBotCloseoutItem[]
 export function createAgentBotCloseoutRuntime(input: {
   receipt: AgentBotActivityCloseout;
   allowRetain: boolean;
+  readOnlyInspection?: boolean;
+  request: { inputId: string; permissionMode: string | null };
   list(): Promise<CloseoutInventory>;
   archive(sessionId: string, retain: boolean, assertCaller: () => void): Promise<AgentBotCloseoutItem>;
   recycle(sessionId: string, assertCaller: () => void): Promise<AgentBotCloseoutItem[]>;
@@ -68,13 +79,14 @@ export function createAgentBotCloseoutRuntime(input: {
 }) {
   let receipt = input.receipt;
   let staged = false;
+  let continued = false;
   let operations = Promise.resolve<unknown>(undefined);
 
-  async function save(phase: AgentBotActivityCloseout['phase'], inventory: CloseoutInventory) {
+  async function save(phase: AgentBotActivityCloseout['phase'], inventory: CloseoutInventory, write = true) {
     const items = [...inventory.executions.map(execution => execution.result),
       ...receipt.items.filter(item => item.resource === 'temporary')];
     receipt = { ...receipt, phase, items };
-    await input.persist(receipt);
+    if (write) await input.persist(receipt);
   }
 
   function exclusive<T>(perform: () => Promise<T>) {
@@ -86,17 +98,19 @@ export function createAgentBotCloseoutRuntime(input: {
   function invoke(command: CloseoutCommand, assertCaller: () => void): ReturnType<BuddyActivityCallback> {
     return exclusive(async () => {
       assertCaller();
+      if (continued) return { ok: false, errorCode: 'CONFLICT', message: 'Wait for the execution report to resume closeout.' };
       const inventory = await input.list();
       assertCaller();
       if (command.action === 'inspect_closeout') {
-        if (!staged) await save('working', inventory);
+        if (!staged) await save('working', inventory, !input.readOnlyInspection);
         return { ok: true, closeout: inventory };
       }
       if (staged) return { ok: false, errorCode: 'CONFLICT', message: 'The closeout is awaiting the final reply.' };
       if (command.action === 'commit_closeout') {
-        const blockers = blockersFor(inventory, receipt.items);
+        const blockers = closeoutInventoryBlockers(inventory, receipt.items);
         if (blockers.length) return { ok: false, errorCode: 'CLOSEOUT_BLOCKED', blockers };
-        receipt = { ...receipt, summary: command.summary, retainedNote: command.retained_note };
+        receipt = { ...receipt, summary: command.summary, retainedNote: command.retained_note,
+          stagedInputId: input.request.inputId, stagedPermissionMode: input.request.permissionMode };
         await save('ready', inventory);
         assertCaller();
         staged = true;
@@ -109,6 +123,7 @@ export function createAgentBotCloseoutRuntime(input: {
         const scope = new Set(inventory.executions.map(execution => execution.sessionId));
         const ids = new Set([...(command.session_ids ?? []), ...(command.session_id ? [command.session_id] : [])]);
         if ([...ids].some(id => !scope.has(id))) return { ok: false, errorCode: 'NOT_FOUND', message: 'The execution is outside this activity.' };
+        if (input.readOnlyInspection) await input.persist(receipt);
         const results = [];
         for (const id of ids.size ? ids : scope) {
           assertCaller();
@@ -121,6 +136,7 @@ export function createAgentBotCloseoutRuntime(input: {
       if (command.session_id && !ids.includes(command.session_id)) {
         return { ok: false, errorCode: 'NOT_FOUND', message: 'The temporary directory is outside this activity.' };
       }
+      if (input.readOnlyInspection) await input.persist(receipt);
       const results: AgentBotCloseoutItem[] = [];
       for (const id of command.session_id ? [command.session_id] : ids) {
         assertCaller();
@@ -135,8 +151,14 @@ export function createAgentBotCloseoutRuntime(input: {
 
   return {
     invoke,
+    continueExecution(perform: (markDispatched: () => void) => ReturnType<BuddyActivityCallback>): ReturnType<BuddyActivityCallback> {
+      return exclusive(async () => {
+        if (staged || continued) return { ok: false, errorCode: 'CONFLICT', message: 'Finish this turn before continuing another execution.' };
+        return perform(() => { continued = true; });
+      });
+    },
     async canFinalize() {
-      return staged && !blockersFor(await input.list(), receipt.items).length;
+      return staged && !closeoutInventoryBlockers(await input.list(), receipt.items).length;
     },
     receipt: () => receipt,
   };

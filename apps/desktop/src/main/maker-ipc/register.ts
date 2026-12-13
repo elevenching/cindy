@@ -155,7 +155,7 @@ import {
 } from './agentBotAttachments.js';
 import {
   agentBotEvidenceTurnId, agentBotPublicationId, duplexMetaJson, duplexPaused, duplexRoot, duplexRootInput, duplexState, duplexSurface, duplexTargets, patchAgentBotTarget,
-  readActivityTurnPosts, visibleDuplexGoals, readAgentBotControlSource, readAgentBotActivityQuestionSource, readAgentBotActivityRoot, readAgentBotBackground, readAgentBotDiscussionModel, readAgentBotEventIndex, readAgentBotGoalVersion, readAgentBotRelayedEvidence, isAgentBotReceiptCurrent,
+  readActivityTurnPosts, visibleDuplexGoals, readAgentBotControlSource, readAgentBotCloseoutMaterial, readAgentBotActivityQuestionSource, readAgentBotActivityRoot, readAgentBotBackground, readAgentBotDiscussionModel, readAgentBotEventIndex, readAgentBotGoalVersion, readAgentBotRelayedEvidence, isAgentBotReceiptCurrent,
   listAgentBotUnobservedPublications, reserveAgentBotAutomaticTurns, updateAgentBotInput,
 } from './agentBotLedger.js';
 import { agentBotCoordinator, discussionEvidence, readAgentBotDiscussionPost, readAgentBotNextWave,
@@ -168,8 +168,8 @@ import { createAgentBotIdleArchiveScheduler } from './agentBotIdleArchive.js';
 import { cleanupSessionRuntimeForTerminalStatus } from '../localDb/sessionRuntimeCleanup.js';
 import { readAgentBotArchiveTime, finalizeAgentBotArchiveOnly, readAgentBotActivityInbox, writeAgentBotActivityArchive, writeAgentBotActivityCloseout } from './agentBotActivityInbox.js';
 import { isAgentBotActivityInputId, MAX_AGENT_BOT_ACTIVITY_QUERY_ROOTS, type AgentBotActivityArchiveResult, type AgentBotActivityCloseout, type AgentBotActivityQuery, type AgentBotCloseoutItem } from '../../shared/agentBotActivities.js';
-import { AgentBotCloseoutBlocked, hasExternalCloseoutSend, inspectCloseoutWorktree, isPlainAgentBotActivityHistory, keepCloseoutWorktree, reconcileAgentBotCloseoutTemporaries, releaseAgentBotActivityRuntime, selectAgentBotCloseoutPath, verifyCloseoutRecycle } from './agentBotActivityCloseout.js';
-import { createAgentBotCloseoutRuntime, isCloseoutCommand, readCloseoutResumeReceipt, type CloseoutExecution } from './agentBotCloseoutRuntime.js';
+import { AgentBotCloseoutBlocked, hasExternalCloseoutSend, inspectCloseoutWorktree, keepCloseoutWorktree, reconcileAgentBotCloseoutTemporaries, releaseAgentBotActivityRuntime, verifyCloseoutRecycle } from './agentBotActivityCloseout.js';
+import { closeoutInventoryBlockers, createAgentBotCloseoutRuntime, isCloseoutCommand, readCloseoutResumeReceipt, recoverStagedActivityCloseout, type CloseoutExecution } from './agentBotCloseoutRuntime.js';
 import { hasAgentBotTemporary, hasAgentBotTemporaryContents, inspectAgentBotTemporary, recycleAgentBotTemporary, withAgentBotTemporaryAssignment, type AgentBotTemporaryScope } from './agentBotActivityTemporary.js';
 import { listRecycleRecordsWithHistory, worktreeGeneration } from '../worktree/recycleJournal.js';
 import { controlWorktreeRecycle } from '../worktree/recycleControls.js';
@@ -17438,6 +17438,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     owner: BuddyOwner; sessionId: string; rootId: string; botId: string; clearedAt: number | null;
     lane: string | null; ownInput?: string; title: string; allowRetain: boolean;
     load: Awaited<ReturnType<typeof loadActivityCloseout>>;
+    retainedExecutions?: ReadonlySet<string>;
     assertCurrent(checkLane?: boolean): Promise<void>;
   }) => {
     const { owner, sessionId, rootId, botId, clearedAt, lane, ownInput, title, allowRetain, load, assertCurrent } = args;
@@ -17520,7 +17521,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           : meta ? await inspectCloseoutWorktree(meta, files)
             : { status: row?.worktreePath || record || !journal ? 'unverified' : 'none' };
       const preserved = !protectedExecution && row?.status === 'archived' && (
-        worktree.status === 'deliverable_inside' || (allowRetain &&
+        worktree.status === 'deliverable_inside' || ((allowRetain || args.retainedExecutions?.has(id)) &&
           (worktree.status === 'dirty_files' || worktree.status === 'unmerged_branch')));
       const recyclePending = (worktree.status === 'recycling' || worktree.status === 'clean_merged')
         && (afterRecycle || row?.status !== 'archived');
@@ -18253,24 +18254,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     });
   };
 
-  const activityHasPlainHistory = async (owner: BuddyOwner, sessionId: string, rootId: string, lane: string | null) => {
-    if (!lane || await hasAgentBotTemporaryContents(agentBotTemporaryOwner(owner), { parentSessionId: sessionId, rootId, sessionId: lane })) return false;
-    await drainPersistQueue();
-    const [row] = await owner.db.select({
-      kind: sessions.agentKind, clearedAt: sessions.clearedAt, remote: sessions.remoteHostId, device: sessions.agentDeviceId,
-    }).from(sessions).where(eq(sessions.id, lane)).limit(1);
-    owner.assertCurrent();
-    if (!row || hasFailedWrites(lane) || !['cc', 'codex', 'pi'].includes(row.kind) || row.clearedAt !== null || row.remote || row.device) return false;
-    const turns = await owner.db.select({
-      role: messages.role, clientId: messages.clientId, rewindAt: messages.rewindAt, kind: messages.agentKind, toolUseId: messages.toolUseId,
-      replyTo: sql<string | null>`json_extract(${duplexMetaJson}, '$.replyToClientId')`,
-      completed: sql<number | null>`json_extract(${duplexMetaJson}, '$.turnCompleted')`,
-    }).from(messages).where(eq(messages.sessionId, lane)).limit(1025);
-    owner.assertCurrent();
-    return turns.length <= 1024 && turns.every(turn => turn.rewindAt === null && turn.kind !== 'acp' && turn.toolUseId === null)
-      && isPlainAgentBotActivityHistory(turns);
-  };
-
   const formatCloseoutResult = (receipt: AgentBotActivityCloseout, lane: string | null, title: string) => {
     const sessionLink = (id: string, label: string) => '[' + label.replace(/[\[\]\r\n]/g, ' ').slice(0, 200) + ']('
       + buildDeepLink('session/' + encodeURIComponent(id) + '?device=' + encodeURIComponent(getSelfDeviceId() ?? 'local')) + ')';
@@ -18298,7 +18281,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   const runActivityCloseout = async (args: {
     owner: BuddyOwner; start: Awaited<ReturnType<typeof readLocalBuddy>>; sessionId: string; rootId: string;
     signal: AbortSignal; sourceId?: string; ownerText?: string; part?: string; intent: 'archive_only' | 'closeout';
-    updatedAt?: number; checkpoint?: DuplexCloseoutCheckpoint; afterDelivery?: true;
+    updatedAt?: number; checkpoint?: DuplexCloseoutCheckpoint; afterDelivery?: true; recovery?: boolean;
     grant?: AgentBotControlGrant; conditions?: string[];
     onAdmitted?: () => Promise<void>;
   }) => {
@@ -18371,21 +18354,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       { botId, clearedAt }, load.projects, owner.pending, undefined, sourceId) : [item];
     const previous = beforeRequest?.closeout;
     const closeoutOwnerText = [args.part?.trim() || args.ownerText, ...(args.conditions ?? [])].filter(Boolean).join('\n');
-    let mode = checkpoint ? 'agent' : selectAgentBotCloseoutPath({
-      projectCount: load.projects.length,
-      provenPlainChat: load.projects.length === 0 && await activityHasPlainHistory(owner, sessionId, rootId, lane),
-      state: beforeRequest?.state ?? 'failed',
-      hasUnresolvedCloseout: Boolean(previous && previous.phase !== 'completed'),
-      hasPendingInteraction: Boolean(lane && buddyActivityPending(lane)),
-      hasExtraInstruction: Boolean(args.grant?.ifReady || args.grant?.retain || args.conditions?.length || args.part),
-    });
-    if (mode === 'agent' && !lane) {
+    if (!lane) {
       const thread = await ensureBotDmThreadSession({ botId, rootSessionId: sessionId, rootClientId: rootId, activity: true },
         (id, subject, initialTitle) => { void refineCreatedTaskTitle(id, subject, { initialTitle }); });
       if (!thread.ok) throw new Error(thread.message);
       lane = thread.sessionId;
     }
-    const executionIds = [...new Set([...load.projects.map(project => project.sessionId), ...(lane ? [lane] : [])])].sort();
+    const laneId = lane;
+    const inputId = nativeInput ?? 'agent-bot-activity-closeout:' + (sourceId ? agentBotPublicationId(rootId, sourceId, 'closeout') : randomUUID());
+    const permissionMode = start.session.permissionMode ?? null;
+    const executionIds = [...new Set([...load.projects.map(project => project.sessionId), laneId])].sort();
     const cleanupFingerprint = async () => {
       const inputs = await owner.db.select({ id: messages.id, clientId: messages.clientId })
         .from(messages).innerJoin(duplexTargets, eq(duplexRoot, rootId))
@@ -18406,18 +18384,28 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const fingerprint = await cleanupFingerprint();
     await assertCurrent(!checkpoint);
     const approvedRetention = args.grant?.retain === true;
-    const plainRetry = !sourceId || (!args.grant?.ifReady && !args.part && !args.conditions?.length && !previous?.preserveDirtyWorktrees);
-    const reuseCleanup = !checkpoint && previous?.cleanupFingerprint === fingerprint
-      && (previous.phase === 'ready' || previous.phase === 'pending') && plainRetry && !approvedRetention;
-    if (reuseCleanup && previous.mode) mode = previous.mode;
-    const receipt: AgentBotActivityCloseout = resumed ? { ...resumed, phase: 'working', cleanupFingerprint: undefined, failure: undefined }
-      : reuseCleanup
-      ? { ...previous, ...version, phase: 'working', failure: undefined, mode }
-      : { ...version, id: randomUUID(), phase: 'working', mode, items: [],
-        ...(approvedRetention && { preserveDirtyWorktrees: true }) };
+    const storedAnswer = sourceId && !checkpoint && await readNativeActivityAnswer(owner, laneId, inputId);
+    const sameRequest = storedAnswer
+      ? recoverStagedActivityCloseout(item.closeout, inputId, permissionMode, fingerprint) : undefined;
+    if ((storedAnswer || args.recovery) && !sameRequest) {
+      return { text: t('bots.activity.archiveChanged'), finalize: async () => false, release: () => {} };
+    }
+    const priorCleanup = previous?.mode === 'agent' && previous.stagedPermissionMode === permissionMode
+      && previous.cleanupFingerprint === fingerprint ? previous : undefined;
+    const retainedReceipt = sameRequest ?? priorCleanup;
+    const retainedExecutions = new Set(retainedReceipt?.items.filter(entry => !entry.resource && entry.state === 'retained'
+      && (entry.reason === 'files' || entry.reason === 'unmerged')).map(entry => entry.sessionId));
+    const receipt: AgentBotActivityCloseout = sameRequest ?? (resumed
+      ? { ...resumed, phase: 'working', cleanupFingerprint: undefined, failure: undefined, stagedInputId: undefined }
+      : { ...version, id: randomUUID(), phase: 'working', mode: 'agent', items: [],
+        ...(approvedRetention && { preserveDirtyWorktrees: true }) });
+    const conditionalCheck = !sameRequest && !checkpoint
+      && (args.grant?.ifReady === true || Boolean(args.conditions?.length));
+    let receiptWritten = false;
     const persist = async (value: AgentBotActivityCloseout) => {
       await assertScope();
       if (!await writeAgentBotActivityCloseout(owner, sessionId, rootId, value)) throw new AgentBotCloseoutBlocked('changed');
+      receiptWritten = true;
       owner.notify(botId);
     };
     const allowRetain = receipt.preserveDirtyWorktrees === true;
@@ -18478,7 +18466,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           return '';
         });
       };
-      const readyToPublish = async (resources: ReturnType<typeof buildCloseoutResources>, current: AgentBotActivityCloseout) => {
+      const readyToPublish = async (resources: ReturnType<typeof buildCloseoutResources>, current: AgentBotActivityCloseout,
+        recovering = false) => {
         const observed: AgentBotActivityCloseout = { ...current, cleanupFingerprint: await cleanupFingerprint(),
           phase: 'pending', failure: undefined };
         await persist(observed);
@@ -18490,7 +18479,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           finished = { ...observed, failure: 'busy' };
           await persist(finished);
         } else {
-          const items = await reconcileAgentBotCloseoutTemporaries(observed.items, executionIds, id => resources.recycle(id));
+          const items = recovering ? observed.items
+            : await reconcileAgentBotCloseoutTemporaries(observed.items, executionIds, id => resources.recycle(id));
           finished = { ...observed, items };
           if (items.some(entry => entry.resource === 'temporary' && entry.state === 'pending')) await persist(finished);
           else finished = await releaseRuntimes(resources, finished);
@@ -18559,18 +18549,20 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           release,
         };
       };
-      if (mode === 'fast' || reuseCleanup) {
-        const resources = buildCloseoutResources({ owner, sessionId, rootId, botId, clearedAt, lane, title: item.title, allowRetain, load, assertCurrent });
-        return await readyToPublish(resources, receipt);
+      if (sameRequest) {
+        const resources = buildCloseoutResources({ owner, sessionId, rootId, botId, clearedAt, lane, title: item.title, allowRetain, retainedExecutions, load, assertCurrent });
+        if (closeoutInventoryBlockers(await resources.list(), receipt.items).length) {
+          throw new AgentBotCloseoutBlocked('changed');
+        }
+        return await readyToPublish(resources, receipt, true);
       }
 
-      if (!lane) throw new AgentBotCloseoutBlocked('changed');
-      const laneId = lane;
-      nativeInput ??= 'agent-bot-activity-closeout:' + (sourceId ? agentBotPublicationId(rootId, sourceId, 'closeout') : randomUUID());
+      nativeInput = inputId;
       const resources = buildCloseoutResources({
-        owner, sessionId, rootId, botId, clearedAt, lane, ownInput: nativeInput, title: item.title, allowRetain, load, assertCurrent,
+        owner, sessionId, rootId, botId, clearedAt, lane, ownInput: nativeInput, title: item.title, allowRetain, retainedExecutions, load, assertCurrent,
       });
-      const runtime = createAgentBotCloseoutRuntime({ receipt, allowRetain, ...resources, persist });
+      const runtime = createAgentBotCloseoutRuntime({ receipt, allowRetain, ...resources, persist,
+        readOnlyInspection: conditionalCheck, request: { inputId, permissionMode } });
       let silencePendingReply = false;
       const caller = {
         inputId: nativeInput,
@@ -18628,52 +18620,64 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           if (command.action !== 'continue' || runtime.receipt().phase === 'ready') {
             return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'This turn can only close out or continue its own execution.' };
           }
-          const projects = await resources.currentProjects();
-          if (checkpoint && !projects.some(project => project.activityId === checkpoint.activityId && project.delivery)) {
-            return { ok: false, errorCode: 'CONFLICT', message: 'Publish the verified result before continuing another execution.' };
-          }
-          const project = projects.find(entry => entry.activityId === command.activity_id);
-          if (!project || project.view.revision !== command.expected_revision) {
-            return { ok: false, errorCode: 'STALE_ACTIVITY', message: 'Inspect the current execution before continuing.' };
-          }
-          if (!['completed', 'failed'].includes(project.view.phase) || await resources.executionBusy(project.sessionId)) {
-            return { ok: false, errorCode: 'CONFLICT', message: 'The execution is still working or awaiting a response.' };
-          }
-          const forwarded = [
-            'Verify existing delivery and check the whole execution for non-deliverable resources. Within the owner’s closeout authorization, stop or clean only disposable resources you can identify as owned by this execution, then verify the result using their actual management entry point. Preserve deliverables and their references; report unknown ownership, shared resources, or unresolved work. Do not change source, merge, push, discard unmerged work, deploy or publish.',
-            closeoutOwnerText ? 'Owner request: ' + closeoutOwnerText : '',
-            'Activity guidance: ' + command.message,
-          ].filter(Boolean).join('\n\n');
-          assertCaller();
-          const accepted = await buddyActivities.appendDuplexGoals({
-            id: project.activityId, parentSessionId: sessionId, childSessionId: project.sessionId, rootId, inputIds: [],
-          }, forwarded, { ...buddyReceiptPorts(owner), assertCurrent: assertCaller }, undefined, {
-            forceContinue: true, expectedRevision: command.expected_revision,
-            closeoutAuthorization: { closeoutId: receipt.id, laneSessionId: laneId,
-              permissionMode: start.session.permissionMode, sourceClientId: sourceId },
+          return runtime.continueExecution(async markDispatched => {
+            const projects = await resources.currentProjects();
+            if (checkpoint && !projects.some(project => project.activityId === checkpoint.activityId && project.delivery)) {
+              return { ok: false, errorCode: 'CONFLICT', message: 'Publish the verified result before continuing another execution.' };
+            }
+            const project = projects.find(entry => entry.activityId === command.activity_id);
+            if (!project || project.view.revision !== command.expected_revision) {
+              return { ok: false, errorCode: 'STALE_ACTIVITY', message: 'Inspect the current execution before continuing.' };
+            }
+            if (!['completed', 'failed'].includes(project.view.phase) || await resources.executionBusy(project.sessionId)) {
+              return { ok: false, errorCode: 'CONFLICT', message: 'The execution is still working or awaiting a response.' };
+            }
+            const forwarded = [
+              project.view.projectPath
+                ? 'Use the existing project closeout skill, such as task-finish, when available. Complete only delivery, task updates and project cleanup authorized by the current user request and project rules. Confirm conditions first and reuse verified results. Keep existing permission and approval flows.'
+                : 'Verify delivery and close out only the current execution and resources it owns within the user’s authorization.',
+              'If no dedicated skill applies, verify the actual deliverables and inventory the whole work including retries. Clean only identified disposable resources through their owner and verify removal. Preserve outputs, shared resources and uncommitted or unintegrated work. Report anything unresolved. Leave the current session, its Cindy-managed worktree and activity temporary registration to the host.',
+              closeoutOwnerText ? 'Owner request: ' + closeoutOwnerText : '',
+              'Activity guidance: ' + command.message,
+            ].filter(Boolean).join('\n\n');
+            await assertCurrent();
+            assertCaller();
+            if (!receiptWritten) await persist(runtime.receipt());
+            assertCaller();
+            markDispatched();
+            const accepted = await buddyActivities.appendDuplexGoals({
+              id: project.activityId, parentSessionId: sessionId, childSessionId: project.sessionId, rootId, inputIds: [], sourceClientId: sourceId,
+            }, forwarded, { ...buddyReceiptPorts(owner), assertCurrent: assertCaller }, undefined, {
+              forceContinue: true, expectedRevision: command.expected_revision,
+              closeoutAuthorization: { closeoutId: receipt.id, laneSessionId: laneId,
+                permissionMode: start.session.permissionMode, sourceClientId: sourceId },
+            });
+            return accepted ? { ok: true, message: 'The original execution accepted the closeout request. Its start and result are unconfirmed. End this turn so closeout can resume from its report.' }
+              : { ok: false, errorCode: 'DELIVERY_UNCONFIRMED', message: 'The continuation was not confirmed.' };
           });
-          return accepted ? { ok: true, message: 'The original execution accepted the verification request. Its start and result are unconfirmed. Closeout can resume from its report.' }
-            : { ok: false, errorCode: 'DELIVERY_UNCONFIRMED', message: 'The continuation was not confirmed.' };
         }) satisfies BuddyActivityCallback,
       };
-      await persist(receipt);
+      if (!conditionalCheck) await persist(receipt);
       closeoutCallers.set(laneId, caller);
       try {
+        const material = sourceId && await readAgentBotCloseoutMaterial(owner, { sessionId, botId, clearedAt, inputId: sourceId, rootId });
+        if (sourceId && !material) throw new AgentBotCloseoutBlocked('changed');
         const envelope = buildAgentBotActivityCloseoutEnvelope({
           trigger: sourceId ? 'chat' : 'button', activitySessionId: laneId, activityTitle: item.title, projects: load.projects.map(project => ({
             ...project.view, sessionId: project.sessionId, id: project.activityId,
           })), previousCloseout: previous, ownerText: closeoutOwnerText, retainApproved: allowRetain,
+          background: material ? material.background : undefined,
         });
-        const message = args.afterDelivery ? envelope + '\n\nThe requested work and evidence were delivered and verified. Only the final closeout step remains. Never repeat the implementation.' : checkpoint ? envelope + '\n\n' +
+        const message = args.afterDelivery ? envelope + '\n\nThe requested work and evidence were delivered and verified. Check any remaining owner conditions before the final closeout. Never repeat the implementation.' : checkpoint ? envelope + '\n\n' +
           `Execution ${checkpoint.activityId} reported after the authorized closeout handoff. Resume this closeout now. Inspect the current inventory, use buddy_activity read to verify this exact report and publish the verified result first, then continue with the archive and recycling protocol. If evidence or a safety check is missing, report the blocker.` : envelope;
         const request = sourceId && closeoutOwnerText ? await captureRequest(sessionId, message,
           { clientId: sourceId, authoredText: closeoutOwnerText }, async () => [], true, true) : undefined;
         const text = await runNativeActivityTurn({ owner, parent: sessionId, lane: laneId,
           clientId: nativeInput, message: request?.message ?? message, provenance: request?.autoReviewUserText,
-          signal, assertCurrent: () => assertCurrent(false), coordination: checkpoint?.coordination, onAdmitted: args.onAdmitted });
+          files: material ? material.files : undefined, signal, assertCurrent: () => assertCurrent(false), coordination: checkpoint?.coordination, onAdmitted: args.onAdmitted });
         if (runtime.receipt().phase !== 'ready') {
           const pending = runtime.receipt();
-          await persist({ ...pending, phase: 'pending' });
+          if (receiptWritten) await persist({ ...pending, phase: 'pending' });
           const retained = pending.items.filter(entry => !entry.resource && entry.state === 'pending'
             && (entry.reason === 'files' || entry.reason === 'unmerged'));
           let report = silencePendingReply && !retained.length ? '' : text.trim();
@@ -18696,8 +18700,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         }
         return await readyToPublish(resources, runtime.receipt());
       } catch (error) {
-        await persist({ ...runtime.receipt(), phase: 'pending',
-          failure: error instanceof AgentBotCloseoutBlocked ? error.reason : 'inspection' });
+        if (receiptWritten) {
+          const failed = runtime.receipt();
+          await persist({ ...failed, phase: failed.phase === 'ready' ? 'ready' : 'pending',
+            failure: error instanceof AgentBotCloseoutBlocked ? error.reason : 'inspection' });
+        }
         throw error;
       } finally {
         if (closeoutCallers.get(laneId) === caller) closeoutCallers.delete(laneId);
@@ -20059,6 +20066,17 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       authorize: (input, actions, signal, mixed) => authorizeCurrentControl(owner, sessionId, input, actions, signal, mixed),
       restore: async (input, grant) => await applyAgentBotArchive(owner, start, sessionId, grant.id, 'restore', undefined,
         { grant, inputId: input.clientId }) === 'ok',
+      restoreCloseout: async (input, rootId) => {
+        if (!startupInputs?.get(startupTargetKey(input.clientId, rootId))?.resume) return;
+        await assertCurrent();
+        const { item, projects } = await loadActivityCloseout(owner, sessionId, rootId, start);
+        const receipt = item?.closeout;
+        const inputId = 'agent-bot-activity-closeout:' + agentBotPublicationId(rootId, input.clientId, 'closeout');
+        if (!item?.sessionId || !receipt?.cleanupFingerprint
+          || !recoverStagedActivityCloseout(receipt, inputId, start.session.permissionMode ?? null, receipt.cleanupFingerprint)
+          || !await readNativeActivityAnswer(owner, item.sessionId, inputId)) return;
+        return { action: 'closeout', id: rootId, scope: 'each', revision: controlVersion(projects), ifReady: true, retain: false };
+      },
       current: async (input, grant) => {
         await assertCurrent();
         const { item, projects } = await loadActivityCloseout(owner, sessionId, grant.id, start);
@@ -20336,6 +20354,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             const result = await runActivityCloseout({
               owner, start, sessionId, rootId: batch.rootId, signal, sourceId: source.clientId,
               ownerText: source.text, part: source.part, intent: batch.closeoutIntent, grant: batch.grant,
+              recovery: startupInputs?.get(startupTargetKey(source.clientId, batch.rootId))?.resume === true,
               conditions: parallelBuddyTarget(readParallelBuddyMeta((await visibleMessage(source.clientId))?.agentMeta), batch.rootId)
                 ?.context?.constraints?.map(ref => source.text.slice(ref.start, ref.end)),
             });
@@ -21796,7 +21815,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (!original.duplex) return 'changed';
     if (action === 'closeout') {
       const result = await agentBotDuplex.dispatchCloseout(sessionId, rootId, async signal => {
-        const { item, projects } = await loadActivityCloseout(owner, sessionId, rootId, original);
+        const { item } = await loadActivityCloseout(owner, sessionId, rootId, original);
         const activityRoot = await readAgentBotActivityRoot(owner.db, sessionId, rootId);
         if (!item || !activityRoot || item.updatedAt !== updatedAt) return { mode: 'done', result: 'changed' };
         if (item.archivedAt !== undefined) return { mode: 'done', result: 'ok' };
@@ -21815,16 +21834,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             return { archived: false, blocked: error instanceof AgentBotCloseoutBlocked ? error.reason : undefined };
           }
         };
-        const mode = selectAgentBotCloseoutPath({
-          projectCount: projects.length, state: item.state,
-          provenPlainChat: projects.length === 0 && await activityHasPlainHistory(owner, sessionId, rootId, item.sessionId),
-          hasUnresolvedCloseout: Boolean(item.closeout && item.closeout.phase !== 'completed'),
-          hasPendingInteraction: Boolean(item.sessionId && buddyActivityPending(item.sessionId)),
-        });
-        if (mode === 'fast') {
-          const result = await execute(signal);
-          return { mode: 'done', result: result.archived ? 'ok' : result.blocked ?? 'pending' };
-        }
         return { mode: 'agent', goal: item.title, start: execute };
       });
       if (result === 'ok' || result === 'pending') observeAgentBotAction(owner, sessionId, rootId, action);

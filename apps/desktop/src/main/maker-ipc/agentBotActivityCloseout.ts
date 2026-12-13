@@ -62,51 +62,6 @@ export async function finishAgentBotActivity(
 
 const readGit = { timeoutMs: 8_000, repairSafeDirectory: false, disableAutoMaintenance: true };
 
-export type AgentBotCloseoutPath = 'fast' | 'agent';
-
-export interface AgentBotCloseoutPathInput {
-  projectCount: number;
-  provenPlainChat: boolean;
-  state: AgentBotActivityItem['state'];
-  hasUnresolvedCloseout: boolean;
-  hasPendingInteraction: boolean;
-  hasExtraInstruction?: boolean;
-}
-
-export function selectAgentBotCloseoutPath(input: AgentBotCloseoutPathInput): AgentBotCloseoutPath {
-  if (
-    !input.provenPlainChat
-    || input.projectCount > 0
-    || input.state !== 'completed'
-    || input.hasUnresolvedCloseout
-    || input.hasPendingInteraction
-    || input.hasExtraInstruction
-  ) {
-    return 'agent';
-  }
-  return 'fast';
-}
-
-export function isPlainAgentBotActivityHistory(
-  turns: readonly { role: string; clientId: string | null; replyTo: string | null; completed: number | null }[],
-) {
-  const inputs = new Set<string>();
-  const answers = new Set<string>();
-  const replies = new Set<string>();
-  for (const turn of turns) {
-    if (turn.role === 'user' && turn.clientId?.startsWith('agent-bot-activity-input:')) {
-      inputs.add(turn.clientId);
-    } else if ((turn.role === 'assistant' || turn.role === 'thinking') && turn.replyTo) {
-      replies.add(turn.replyTo);
-      if (turn.role === 'assistant' && turn.completed === 1) answers.add(turn.replyTo);
-    } else {
-      return false;
-    }
-  }
-  return inputs.size > 0 && inputs.size === answers.size && [...inputs].every(id => answers.has(id))
-    && [...replies].every(id => inputs.has(id));
-}
-
 export async function reconcileAgentBotCloseoutTemporaries(
   items: AgentBotCloseoutItem[],
   ids: readonly string[],

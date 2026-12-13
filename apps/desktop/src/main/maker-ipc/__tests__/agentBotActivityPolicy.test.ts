@@ -250,6 +250,17 @@ it('asks the activity to verify owned non-deliverables before handing runtime re
   expect(prompt).toContain('Do not attempt to stop your own runtime');
 });
 
+it('carries selected condition evidence into the closeout Agent without suggesting an unavailable post tool', () => {
+  const prompt = buildAgentBotActivityCloseoutEnvelope({
+    trigger: 'chat', projects: [], ownerText: '验收通过后收尾',
+    background: { sessionId: 'lead', turns: [], sources: [], quote: { id: 'proof', text: '已通过验收' } },
+  });
+  expect(prompt).toContain('已通过验收');
+  expect(prompt).toContain('Before changing anything, verify any condition');
+  expect(prompt).toContain('Continue one execution per turn');
+  expect(prompt).not.toContain('Use buddy_activity post');
+});
+
 it('gives a discussion speaker a distinct first round without assigning the summary or peer delivery', () => {
   const input = { isInitialTurn: true, explicitPointer: null, projects: [], ownerText: '从两个视角判断并汇总' };
   const initial = buildAgentBotActivityTurnEnvelope({ ...input, perspective: '时效' });
