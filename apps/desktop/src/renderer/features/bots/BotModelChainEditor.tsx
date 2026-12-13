@@ -62,6 +62,7 @@ export function BotModelChainEditor({
   remote = false,
   localOnly = false,
   placeholder,
+  allowPluginEngines = true,
   deviceId,
   label,
   onRestoreDefault,
@@ -80,6 +81,7 @@ export function BotModelChainEditor({
   remote?: boolean;
   localOnly?: boolean;
   placeholder?: string;
+  allowPluginEngines?: boolean;
   deviceId?: string;
   label?: string;
   onRestoreDefault?: () => void;
@@ -115,7 +117,7 @@ export function BotModelChainEditor({
     nameFor: providerShareDeviceName,
   } = useProviderShareAgentDevices(rememberedPluginEngineDeviceIds, deviceId);
 
-  const pluginEnginesAllowed = !remote;
+  const pluginEnginesAllowed = !remote && allowPluginEngines;
   const localPluginEnginesNeeded = pluginEnginesAllowed
     && (!deviceId || (!!selfDeviceId && rememberedPluginEngineDeviceIds.includes(selfDeviceId)));
   const localPluginEngines = usePluginEngines(localPluginEnginesNeeded);

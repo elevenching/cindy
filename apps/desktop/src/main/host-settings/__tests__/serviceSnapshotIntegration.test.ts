@@ -5,7 +5,7 @@ import path from 'node:path';
 import type { HostSettingsDomain, HostSettingsUpdate } from '../../../shared/hostSettings.js';
 
 const isolated = vi.hoisted(() => ({
-  root: '', owner: 'fixture-owner', generation: 1, pending: false,
+  root: '', owner: 'fixture-owner', generation: 1, pending: false, managed: true,
   forbiddenOwnerLoad: vi.fn(() => { throw new Error('No session loading or owner-scoped getter'); }),
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
@@ -26,7 +26,7 @@ vi.mock('../../ownerContext.js', async (importOriginal) => ({
   isOwnerBoundaryPending: () => isolated.pending,
   ownerScopedPath: (...parts: string[]) => path.join(isolated.root, 'owners', isolated.owner, ...parts),
 }));
-vi.mock('../../instance-runtime/config.js', () => ({ getInstanceConfig: () => ({}) }));
+vi.mock('../../instance-runtime/config.js', () => ({ getInstanceConfig: () => isolated.managed ? {} : null }));
 vi.mock('../../logger.js', () => ({ createLogger: () => isolated.logger }));
 vi.mock('../../maker-host/logger-adapter.js', () => ({ desktopMakerLogger: { child: () => isolated.logger } }));
 vi.mock('../../appSessionState.js', () => ({
@@ -45,7 +45,7 @@ import { projectSettingsSnapshot } from '../snapshotProjection.js';
 import { inspectPreferenceSettingsForSnapshot } from '../readers/preferences.js';
 import { SESSION_SOURCES } from '../../../shared/sessionSource.js';
 import { INTERNAL_SESSION_WITHOUT_PERSONALIZATION } from '@cindy/maker-core';
-import { captureHostPersonalization } from '../startup.js';
+import { captureHostPersonalization, inheritDesktopOrdinaryUserPrompt } from '../startup.js';
 import { readUserPrompt, writeUserPrompt } from '../userPromptStore.js';
 import { readPersonalization } from '../personalization.js';
 import { writeDatabaseSizeWarningSettings } from '../../database-size-warning-settings.js';
@@ -60,7 +60,7 @@ async function change(domain: HostSettingsDomain, values: Pick<HostSettingsUpdat
 }
 beforeEach(() => {
   isolated.root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-service-snapshot-'));
-  isolated.owner = 'fixture-owner'; isolated.generation += 1; isolated.pending = false;
+  isolated.owner = 'fixture-owner'; isolated.generation += 1; isolated.pending = false; isolated.managed = true;
   vi.clearAllMocks(); warning.mockImplementation(() => {});
   configureHostSettingsApplication({ databaseWarning: warning });
 });
@@ -266,5 +266,36 @@ describe('真实 Host 领域保存到脱敏快照的集成', () => {
     fs.writeFileSync(file, '{broken-fixture');
     expect(projectSettingsSnapshot(readHostSettings()).databaseWarning).toEqual({ status: 'unavailable', scope: 'profile', boundary: 'immediate' });
     expect(fs.readFileSync(file, 'utf8')).toBe('{broken-fixture');
+  });
+});
+
+describe('ordinary desktop task startup', () => {
+  it('reads the saved instructions for each new task without changing an active task', async () => {
+    isolated.managed = false;
+    const first: Parameters<typeof inheritDesktopOrdinaryUserPrompt>[0] = { agentKind: 'codex' };
+    writeUserPrompt('First');
+    await inheritDesktopOrdinaryUserPrompt(first);
+    writeUserPrompt('Second');
+    const next: typeof first = { agentKind: 'codex' };
+    await inheritDesktopOrdinaryUserPrompt(next);
+    expect(first.userPrompt).toBe('First');
+    expect(next.userPrompt).toBe('Second');
+  });
+
+  it.each(['explicit override', ''])('preserves an explicit value %j', async userPrompt => {
+    isolated.managed = false;
+    writeUserPrompt('Saved');
+    const opts = { agentKind: 'codex' as const, userPrompt };
+    await inheritDesktopOrdinaryUserPrompt(opts);
+    expect(opts.userPrompt).toBe(userPrompt);
+  });
+
+  it('stops before reading when the owner changes', async () => {
+    isolated.managed = false;
+    writeUserPrompt('Saved');
+    const opts: Parameters<typeof inheritDesktopOrdinaryUserPrompt>[0] = { agentKind: 'codex' };
+    const check = vi.fn().mockImplementationOnce(() => {}).mockImplementationOnce(() => { throw new Error('owner changed'); });
+    await expect(inheritDesktopOrdinaryUserPrompt(opts, check)).rejects.toThrow('owner changed');
+    expect(opts.userPrompt).toBeUndefined();
   });
 });

@@ -6,7 +6,7 @@ import { filterDisabledSkillEntries } from './agents/shared/skill-activation.js'
 import type { PluginEngineBriefingSkill } from './agents/acp/briefing.js';
 import { formatPluginEngineAgentSkills } from './agents/acp/skill-invocation.js';
 
-import type { AgentKind, EngineKind } from './types/common.js';
+import type { AgentKind, EngineKind, UserMessage } from './types/common.js';
 import type { Capabilities } from './types/capabilities.js';
 import {
   isTerminalAgentErrorEvent,
@@ -72,6 +72,7 @@ export interface SessionStartFailureContext {
 
 export interface SessionLifecycleHooks {
   beforeTurn?: (session: Session, signal?: AbortSignal) => Promise<void>;
+  assertUserInputSupported?: (session: Session, message: UserMessage) => void;
   prepareStartOptions?: (sessionId: string, options: CreateSessionOptions) => void | Promise<void>;
   onBeforeStart?: (context: SessionBeforeStartContext) => void | Promise<void>;
   onStartSucceeded?: (sessionId: string, options: CreateSessionOptions) => void | Promise<void>;
@@ -122,7 +123,7 @@ export class SessionCreationCleanupPendingError extends Error {
 export const INTERNAL_SESSION_WITHOUT_PERSONALIZATION = Symbol('internalSessionWithoutPersonalization');
 interface SessionCreationObserver {
   assertStartCurrent(): void;
-  onCreated(session: Session): void;
+  onCreated?(session: Session): void;
 }
 
 export interface CreateSessionOptions extends StartSessionOptions {
@@ -133,6 +134,7 @@ export interface CreateSessionOptions extends StartSessionOptions {
   title?: string;
   parentSessionId?: string;
   agentDeviceId?: string;
+  hiddenAt?: number | null;
   id?: string;
 }
 
@@ -146,6 +148,8 @@ export interface MakerSessionCloseFacts {
   reason: MakerSessionCloseReason;
   transient: boolean;
 }
+
+type SessionCloseRequest = Exclude<MakerSessionCloseReason, 'unexpected'> | 'orca-archive';
 
 export type MakerEvent =
   | { type: 'session:created'; session: Session }
@@ -378,6 +382,15 @@ export interface MakerShutdownReport {
   sessionFailures: Array<{ sessionId: string; agentKind: EngineKind; error: unknown }>;
 }
 
+export interface McpHotMountSummary {
+  generation: number;
+  syncedSessionIds: string[];
+  unchangedSessionIds: string[];
+  recycledSessionIds: string[];
+  deferredSessionIds: string[];
+  skippedSessionIds: string[];
+}
+
 interface FailedHandleCleanup {
   handle: Pick<AgentSessionHandle, 'close'>;
   promise: Promise<void> | null;
@@ -421,6 +434,7 @@ export class Maker {
   private readonly localAgentSessions = new Set<Session>();
   private shutdownStarted = false;
   private localPiPackageRuntimeGeneration = 0;
+  private mcpHotMountGeneration = 0;
   private readonly failedHandleCleanups = new Map<string, FailedHandleCleanup>();
   private readonly activeCodexThreadClaims = new Map<string, CodexThreadClaimOwner>();
   private readonly sdkSessionPersistenceTails = new Map<string, Promise<void>>();
@@ -736,6 +750,10 @@ export class Maker {
       if (nativeOwner.agentKind !== 'acp' && nativeOwner.providerId?.startsWith('acp-plugin:')) {
         throw new Error('A plugin provider requires its own engine');
       }
+      if (startOpts.imProjectQuery && (!startOpts.readOnlyTools || startOpts.reviewMode || startOpts.botRuntimeProfile ||
+        startOpts[LOCAL_AGENT_CLIENT])) {
+        throw new AgentStartupStoppedError(new Error('Project queries require an isolated read-only runtime'));
+      }
       if (startOpts.readOnlyTools && (startOpts.agentDeviceId || startOpts.remoteHostId || startOpts.deviceHosted
         || opts.agentKind === 'acp')) {
         throw new AgentStartupStoppedError(new Error('Read-only project access requires a supported local engine'));
@@ -942,6 +960,7 @@ export class Maker {
           parentSessionId: opts.parentSessionId,
           remoteHostId: opts.remoteHostId,
           ...(opts.agentDeviceId ? { agentDeviceId: opts.agentDeviceId } : {}),
+          ...(opts.hiddenAt != null ? { hiddenAt: opts.hiddenAt } : {}),
           sdkSessionId: handle.id !== '<pending>' ? handle.id : undefined,
         });
         createdMetadata = true;
@@ -1075,11 +1094,22 @@ export class Maker {
       sessionInstanceId,
       agentKind: meta.agentKind,
       workDir: startOpts.workingDir,
+      imProjectQuery: startOpts.imProjectQuery,
       projectDir: meta.projectDir,
       workspaceKind: meta.workspaceKind,
       handle,
       hostStartupPreferences: startOpts.hostStartupPreferences,
       beforeTurn: this.lifecycleHooks.beforeTurn,
+      onMcpRequiresRecycle: (targetSession) => {
+        if (!targetSession.canResumeAfterClose()) return;
+        void this.closeSessionIfCurrent(targetSession, 'runtime-refresh', { afterCurrentTurn: true }).catch((error) => {
+          this.logger.warn('MCP hot-mount recycle close failed', {
+            sessionId: targetSession.id,
+            error: String(error),
+          });
+        });
+      },
+      assertUserInputSupported: this.lifecycleHooks.assertUserInputSupported,
       capabilities: capabilitiesForSession(
         meta.agentKind,
         handle.negotiatedCapabilities ?? agent?.capabilities ?? applicationHandleCapabilities(handle),
@@ -1165,7 +1195,7 @@ export class Maker {
 
     this.activeSessions.set(meta.id, session);
     this.emit({ type: 'session:created', session });
-    observer?.onCreated(session);
+    observer?.onCreated?.(session);
     return session;
   }
 
@@ -1283,6 +1313,93 @@ export class Maker {
     this.localPiPackageRuntimeGeneration += 1;
   }
 
+  async syncLiveSessionsMcp(opts?: { reason?: string }): Promise<McpHotMountSummary> {
+    const generation = ++this.mcpHotMountGeneration;
+    const syncedSessionIds: string[] = [];
+    const unchangedSessionIds: string[] = [];
+    const recycledSessionIds: string[] = [];
+    const deferredSessionIds: string[] = [];
+    const skippedSessionIds: string[] = [];
+    if (this.shutdownStarted) {
+      return {
+        generation,
+        syncedSessionIds,
+        unchangedSessionIds,
+        recycledSessionIds,
+        deferredSessionIds,
+        skippedSessionIds,
+      };
+    }
+    const candidates = this.listActiveSessions();
+    await Promise.all(candidates.map(async (session) => {
+      if (this.localAgentSessions.has(session) || session.remoteHostId || session.agentDeviceId) {
+        skippedSessionIds.push(session.id);
+        return;
+      }
+      try {
+        const meta = await this.getSessionMeta(session.id);
+        if (meta?.reviewMode || meta?.remoteHostId) {
+          skippedSessionIds.push(session.id);
+          return;
+        }
+      } catch {
+        skippedSessionIds.push(session.id);
+        return;
+      }
+      const result = await session.syncMcpServers(generation, { autoRecycle: true });
+      if (result.status === 'synced') {
+        syncedSessionIds.push(session.id);
+        this.logger.info('hot-mounted MCP configuration on live session', {
+          sessionId: session.id,
+          agentKind: session.agentKind,
+          reason: opts?.reason ?? 'mcp-change',
+          added: result.added,
+          removed: result.removed,
+          updated: result.updated ?? [],
+        });
+        return;
+      }
+      if (result.status === 'unchanged') {
+        unchangedSessionIds.push(session.id);
+        return;
+      }
+      if (result.status === 'deferred') {
+        deferredSessionIds.push(session.id);
+        return;
+      }
+      if (result.status === 'requires-recycle' && session.canResumeAfterClose()) {
+        try {
+          const outcome = await this.closeSessionIfCurrent(session, 'runtime-refresh', { afterCurrentTurn: true });
+          if (outcome === 'deferred') deferredSessionIds.push(session.id);
+          else recycledSessionIds.push(session.id);
+          this.logger.info('recycled live session for MCP hot-mount', {
+            sessionId: session.id,
+            agentKind: session.agentKind,
+            reason: opts?.reason ?? 'mcp-change',
+            outcome: outcome ?? 'closed',
+          });
+        } catch (error) {
+          this.logger.warn('failed to recycle live session for MCP hot-mount', {
+            sessionId: session.id,
+            agentKind: session.agentKind,
+            error: String(error),
+          });
+          skippedSessionIds.push(session.id);
+        }
+        return;
+      }
+      skippedSessionIds.push(session.id);
+    }));
+    return {
+      generation,
+      syncedSessionIds,
+      unchangedSessionIds,
+      recycledSessionIds,
+      deferredSessionIds,
+      skippedSessionIds,
+    };
+  }
+
   listActiveSessions(): Session[] {
     return Array.from(this.activeSessions.values());
   }
@@ -1293,7 +1410,7 @@ export class Maker {
 
   async closeSessionIfCurrent(
     session: Session,
-    reason: Exclude<MakerSessionCloseReason, 'unexpected'> = 'requested',
+    reason: SessionCloseRequest = 'requested',
     opts?: { afterCurrentTurn?: boolean; failureEvent?: () => AgentEvent; onlyIfIdle?: boolean; teardown?: AgentSessionTeardownOptions },
   ): Promise<'closed' | 'deferred' | void> {
     if (this.activeSessions.get(session.id) !== session) return;
@@ -1308,7 +1425,7 @@ export class Maker {
       previous.reason === 'runtime-refresh' && !opts?.afterCurrentTurn && !session.hasStartedClosing()
     )) {
       this.closeFacts.set(session, {
-        reason,
+        reason: reason === 'orca-archive' ? 'requested' : reason,
         transient: this.lifecycleHooks.isTransientCloseRequest?.(session.id) ?? false,
       });
     }
@@ -1317,7 +1434,7 @@ export class Maker {
       return 'closed';
     }
     if (opts?.afterCurrentTurn) return session.closeAfterCurrentTurn(opts);
-    await session.close(opts?.teardown);
+    await session.close(opts?.teardown ?? (reason === 'orca-archive' ? { reason: 'navigation', origin: reason } : undefined));
     return 'closed';
   }
 
@@ -1330,7 +1447,7 @@ export class Maker {
 
   async closeSession(
     id: string,
-    reason: Exclude<MakerSessionCloseReason, 'unexpected'> = 'requested',
+    reason: SessionCloseRequest = 'requested',
   ): Promise<void> {
     const session = this.activeSessions.get(id);
     if (session) await this.closeSessionIfCurrent(session, reason);
@@ -1678,8 +1795,8 @@ export class Maker {
     return this.requireAgent(agentKind).setMemory(enabled);
   }
 
-  async resetAgentMemory(agentKind: AgentKind): Promise<MemoryResetResult> {
-    return this.requireAgent(agentKind).resetMemory();
+  async resetAgentMemory(agentKind: AgentKind, assertCurrent?: () => void): Promise<MemoryResetResult> {
+    return this.requireAgent(agentKind).resetMemory(assertCurrent);
   }
 
   async getAgentStatus(

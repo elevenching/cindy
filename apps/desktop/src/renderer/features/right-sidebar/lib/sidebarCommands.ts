@@ -5,6 +5,7 @@ export interface SidebarVisibilityRequestOptions {
   animate?: boolean;
   userInitiated?: boolean;
   skipNavigate?: boolean;
+  partnerScope?: boolean;
 }
 
 type Listener = (

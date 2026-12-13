@@ -113,6 +113,7 @@ describe('稳定层:能力必须写进提示词', () => {
     expect(all).not.toContain('send_to_agent');
     expect(all).toContain('不启动任务');
     expect(all).toContain('优先在当前对话完成能清楚收口的工作');
+    expect(all).toContain('已登记项目的工作（包括只读查阅和排查）交给该项目的执行会话，按项目自己的技能与规则执行');
     expect(all).toContain('用户明确要求独立任务');
     expect(all).toContain('隔离工作区');
     expect(all).toContain('并行交付');

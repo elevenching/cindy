@@ -28,13 +28,30 @@ export function useRetainedBrowserTabHosts(
   const previous = useRef<readonly TabBodyHostDescriptor[]>([]);
   const workspaceHostsRef = useRef(new Map<string, Map<string, TabBodyHostDescriptor>>());
   const workspaceTabIdSetCacheRef = useRef(new Map<string, ReadonlySet<string>>());
+  const currentIdsRef = useRef<ReadonlySet<string>>(new Set());
   const [, refresh] = useState(0);
 
+  const remaining = new Map(current.map((host) => [host.workspaceHostId ?? host.tab.id, host]));
+
   useEffect(() => {
-    const onChange = () => refresh((version) => version + 1);
-    const unsubscribeStore = subscribe(onChange);
-    const unsubscribeRelease = browserWebviewPool.onRelease(onChange);
-    const unsubscribeCreated = browserWebviewPool.onEntryCreated(onChange);
+    const hasBackgroundRetained = (predicate: (host: TabBodyHostDescriptor) => boolean) =>
+      previous.current.some(
+        (host) => !currentIdsRef.current.has(host.tab.id) && predicate(host),
+      );
+    const unsubscribeStore = subscribe((changedSessionId) => {
+      if (!hasBackgroundRetained((host) => !changedSessionId || host.sessionId === changedSessionId)) {
+        return;
+      }
+      refresh((version) => version + 1);
+    });
+    const unsubscribeRelease = browserWebviewPool.onRelease((releasedTabId) => {
+      if (!hasBackgroundRetained((host) => host.tab.id === releasedTabId)) return;
+      refresh((version) => version + 1);
+    });
+    const unsubscribeCreated = browserWebviewPool.onEntryCreated((createdTabId) => {
+      if (!previous.current.some((host) => host.tab.id === createdTabId)) return;
+      refresh((version) => version + 1);
+    });
     return () => {
       unsubscribeStore();
       unsubscribeRelease();
@@ -102,7 +119,6 @@ export function useRetainedBrowserTabHosts(
   };
 
   const hosts: TabBodyHostDescriptor[] = [];
-  const remaining = new Map(current.map((host) => [host.workspaceHostId ?? host.tab.id, host]));
   for (const host of previous.current) {
     const hostId = host.workspaceHostId ?? host.tab.id;
     const foreground = remaining.get(hostId);
@@ -137,6 +153,7 @@ export function useRetainedBrowserTabHosts(
   }
 
   useLayoutEffect(() => {
+    currentIdsRef.current = new Set(current.map((host) => host.tab.id));
     previous.current = hosts.filter(({ tab, workspaceHostId }) => workspaceHostId || canHostGuest(tab));
   });
 

@@ -16,6 +16,8 @@ import { resolveSessionMessageText } from '@/lib/sessionMessageText';
 import { ApiError } from '@/lib/httpClient';
 import * as sessionService from '@/lib/sessionService';
 import { remoteProjectsStore, useRemoteProjectSessions } from '@/features/device-link/remoteProjectsStore';
+import { remoteBotRouteForSession } from '@/features/bots/botSessionOwners';
+import { readRemoteBots } from '@/features/bots/useRemoteBots';
 import {
   useSessionNavigationIntent,
   useSessionNavigationMode,
@@ -88,19 +90,30 @@ export function useSessionLinkTarget(
     const isDetached = rightSidebarHost?.isDetached?.() ?? getRsbWindowUiState().detached;
     const preferBotGlance = !isDetached && !isSidebarWindow() && !isSidebarTabWindow();
     const fallbackHostSessionId = hostSessionId ?? dispatchNoticeSessionId;
-    let deviceId = targetDeviceId ?? getStickySessionDeviceId(sessionId);
-    if (targetDeviceId) {
-      const selfDeviceId = localDeviceId ?? (await window.electronAPI?.getDeviceId?.()) ?? null;
-      if (!active()) return;
-      const known = getStickySessionDeviceId(sessionId);
-      if (targetDeviceId === selfDeviceId || targetDeviceId === 'local') {
-        if (known) throw new Error('Conflicting local session origin');
-        deviceId = undefined;
-      } else if (known && known !== deviceId) {
-        throw new Error('Conflicting remote session origin');
-      }
-    }
     const resolveTargetRoute = async () => {
+      let deviceId = targetDeviceId ?? getStickySessionDeviceId(sessionId);
+      if (targetDeviceId) {
+        const selfDeviceId = localDeviceId ?? (await window.electronAPI?.getDeviceId?.());
+        if (!active()) return null;
+        const known = getStickySessionDeviceId(sessionId);
+        if (targetDeviceId === selfDeviceId || targetDeviceId === 'local') {
+          if (known) throw new Error('Conflicting local session origin');
+          deviceId = undefined;
+        } else {
+          const remoteBotTarget = !separate
+            ? remoteBotRouteForSession(readRemoteBots().filter((bot) => bot.deviceId === targetDeviceId), sessionId, true)
+            : null;
+          if (
+            remoteBotTarget
+            && (!known || known === targetDeviceId || remoteProjectsStore.canRebindCompanionSessionOrigin?.(sessionId, targetDeviceId) === true)
+          ) {
+            return remoteBotTarget.route;
+          }
+          if (known && known !== deviceId) {
+            throw new Error('Conflicting remote session origin');
+          }
+        }
+      }
       let localSession: Awaited<ReturnType<typeof sessionService.get>> | null = null;
       if (!deviceId) {
         try {
