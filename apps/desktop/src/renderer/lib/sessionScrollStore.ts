@@ -18,6 +18,7 @@ export interface SessionScrollSnapshot {
 interface SessionViewMemory {
   scroll?: SessionScrollSnapshot;
   automaticHistoryLoadCompleted?: true;
+  activityPageCount?: number;
 }
 
 const store = new Map<string, SessionViewMemory>();
@@ -25,6 +26,19 @@ const bookmarkWriters = new Map<string, Set<() => void>>();
 
 export function sessionScrollKey(sessionId: string, deviceId?: string | null): string {
   return deviceId ? JSON.stringify([deviceId, sessionId]) : sessionId;
+}
+
+export function legacyActivityScrollKey(sessionId: string, rootId: string): string {
+  return JSON.stringify(['activity', sessionId, rootId]);
+}
+
+export function rememberActivityPages(key: string, count: number): void {
+  if (count > 1) store.set(key, { ...store.get(key), activityPageCount: count });
+}
+
+export function restoreActivityPages(key: string): number {
+  const memory = store.get(key);
+  return memory?.scroll?.isNearBottom === false ? memory.activityPageCount ?? 1 : 1;
 }
 
 export function subscribeSessionScrollInvalidation(key: string, invalidate: () => void): () => void {

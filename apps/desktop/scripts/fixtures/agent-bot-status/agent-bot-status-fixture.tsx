@@ -1,5 +1,5 @@
 import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContributions';
-import { AgentBotActivityInputStatus, AgentBotActivityReceipt } from '@/features/bots/AgentBotActivityWorkspace';
+import { AgentBotUserActivityFooter } from '@/features/bots/AgentBotMessageActivityFooter';
 import { UserMessage } from '@/components/chat/UserMessage';
 import type { ParallelBuddyMeta } from '../../../src/shared/buddyParallelDm';
 import { mountPage } from '../../ui-page/harness';
@@ -22,8 +22,7 @@ void mountPage({
         <div key={meta.rootId} data-fixture-input={meta.rootId}>
           <UserMessage pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} workingDir="/project" content={text}
             sessionId="main" messageClientId={meta.rootId} agentKind="codex" simplifiedBotConversation
-            pendingIndicator={<AgentBotActivityReceipt />} />
-          <AgentBotActivityInputStatus botId="bot" sessionId="main" meta={meta} />
+            activityFooter={<AgentBotUserActivityFooter botId="bot" sessionId="main" clientId={meta.rootId} meta={meta} />} />
         </div>
       ))}
     </div>

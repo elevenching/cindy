@@ -16004,6 +16004,11 @@
         "retained": "Aufbewahrt",
         "pending": "Bearbeitung nötig"
       },
+      "taskTab": "Aufgaben",
+      "search": "Suchen",
+      "noMatch": "Keine Treffer",
+      "viewAll": "Alle anzeigen",
+      "mainChat": "Hauptchat",
       "executionSessions": "Ausführungsaufgaben",
       "executionSessionCount_one": "{{count}} Ausführungsaufgabe",
       "executionSessionCount_other": "{{count}} Ausführungsaufgaben",

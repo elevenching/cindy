@@ -14,7 +14,7 @@ vi.mock('@/cindy-brain/useInstalledGhosts', () => ({
 }));
 
 vi.mock('@/features/bots/botStore', () => ({
-  useBotProfiles: () => [],
+  useBotProfiles: () => mocks.profiles,
   hasLoadedBotProfiles: () => true,
 }));
 
@@ -64,6 +64,7 @@ vi.mock('@/hooks/useAppShortcut', () => ({
 }));
 
 const mocks = vi.hoisted(() => ({
+  profiles: [] as Array<Record<string, unknown>>,
   t: (key: string) => key,
   dmThreads: { threads: new Map(), reload: vi.fn() },
   poppedOutIds: new Set<string>(),
@@ -91,7 +92,8 @@ vi.mock('@/lib/sidebarTabWindowState', () => ({
 }));
 
 import '../plugins';
-import { _resetStore, getBucket } from '../store';
+import { TabTitleLabel } from '../TabBar';
+import { _resetStore, getBucket, addTab } from '../store';
 import {
   __resetGlobalTabsForTest,
   activateGlobalTab,
@@ -132,6 +134,7 @@ beforeEach(() => {
   __resetTabGroupsForTest();
   __resetTabHostingForTest();
   dataOwnerTesting.reset();
+  mocks.profiles = [];
   mocks.poppedOutIds.clear();
   mocks.poppedOutByTopicKey.clear();
   mocks.focusTabWindow.mockClear();
@@ -386,6 +389,35 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('keeps one activity per partner and updates the parent behind direct task links without moving focus', async () => {
+    mocks.profiles = [{ id: 'one', name: '工作' }, { id: 'two', name: '生活' }]
+      .map(profile => ({ ...profile, capabilities: { workMode: 'agent-duplex' } }));
+    const scope = { botId: 'one', rootSessionId: 'main' };
+    const topic = await openDmThreadTab({ ...scope, rootClientId: 'topic' });
+    const first = await openDmThreadTab({ ...scope, activity: true, rootClientId: 'a', title: 'First' });
+    const task = await addTab('main', 'bot-glance', { botId: 'one', selectedTaskId: 'work' });
+    const second = await openDmThreadTab({ ...scope, activity: true, rootClientId: 'b', background: () => true });
+    expect(second).toBe(first);
+    expect(getBucket('main').activeTabId).toBe(task.id);
+    await openDmThreadTab({ botId: 'two', rootSessionId: 'another', rootClientId: 'c', activity: true });
+    await openDmThreadTab({ ...scope, activity: true, rootClientId: 'a', background: () => false });
+    expect(getBucket('main').tabs.map(tab => tab.id)).toEqual([topic, first, task.id]);
+    expect(getBucket('main').tabs[1].state).toEqual({ ...scope, activity: true, rootClientId: 'b' });
+    expect(getBucket('another').tabs).toHaveLength(1);
+    const labels = (sessionId: string) => <>{getBucket(sessionId).tabs.map(tab =>
+      <span key={tab.id}><TabTitleLabel sessionId={sessionId} tab={tab} /></span>)}</>;
+    const view = render(labels('main'));
+    expect(screen.getByText('工作 bots.activity.title')).toBeTruthy();
+    expect(screen.getByText('工作 bots.activity.taskTab')).toBeTruthy();
+    view.rerender(labels('another'));
+    expect(screen.queryByText('工作 bots.activity.taskTab')).toBeNull();
+    expect(screen.getByText('生活 bots.activity.title')).toBeTruthy();
+    view.rerender(labels('main'));
+    expect(screen.getByText('工作 bots.activity.taskTab')).toBeTruthy();
+    await openDmThreadTab({ ...scope, activity: true, rootClientId: 'b' });
+    expect(getBucket('main').activeTabId).toBe(first);
   });
 
   it('opens, deduplicates, and focuses popped-out windows for companion DM topic tabs', async () => {

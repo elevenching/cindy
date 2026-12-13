@@ -13,7 +13,7 @@ export default {
     for (const id of ['unbound', 'stopped', 'bound', 'legacy', 'direct']) {
       const row = page.locator(`[data-fixture-input="${id}"]`);
       const status = row.locator('[data-agent-bot-input-status]');
-      const key = id === 'stopped' ? 'unconfirmed' : ['bound', 'unbound'].includes(id) ? 'inputFailed' : undefined;
+      const key = id === 'stopped' ? 'unconfirmed' : ['bound', 'unbound'].includes(id) ? 'inputFailed' : id === 'direct' ? 'received' : undefined;
       assert.equal(await status.count(), key ? 1 : 0);
       if (key) assert.equal(await status.locator('span').textContent(), await ui.t('bots.duplex.' + key));
       const button = row.getByRole('button', { name: label, exact: true });

@@ -1,3 +1,7 @@
+import { ExecutionPicker } from '@/features/bots/ExecutionPicker';
+import { useAgentBotActivities } from '@/features/bots/useAgentBotActivities';
+import { openDmThreadTab } from '../../lib/openTopicTab';
+import { requestRightSidebarVisibility } from '../../lib/sidebarCommands';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { Spinner } from '@/components/ui/spinner';
 import type { BotSettingsTarget } from '@/features/bots/botSettingsTarget';
@@ -8,6 +12,7 @@ import {
   Archive,
   ArrowUpRight,
   BookOpen,
+  ChevronRight,
   GitPullRequest,
   Home,
   Monitor,
@@ -358,6 +363,22 @@ function BotGlanceTabBodyInner({
 
   const activeSubTab: BotGlanceSubTab = state.activeSubTab ?? 'overview';
 
+  const executionId = viewVisible && activeSubTab === 'overview' && matchedLocalProfile?.capabilities?.workMode === 'agent-duplex'
+    && !state.selectedTaskDeviceId ? state.selectedTaskId : null;
+  const parent = useAgentBotActivities(liveBot.id, ctx.sessionId,
+    executionId ? { executionSessionId: executionId } : undefined, Boolean(executionId));
+  const activity = parent.rows?.[0];
+  const rootId = activity?.rootId;
+  useEffect(() => {
+    if (!executionId || !rootId) return;
+    let current = true;
+    void openDmThreadTab({
+      botId: liveBot.id, rootSessionId: ctx.sessionId, rootClientId: rootId, activity: true,
+      background: () => current,
+    }).catch(() => { if (current) toast.error(t('bots.dmThread.openFailed')); });
+    return () => { current = false; };
+  }, [ctx.sessionId, executionId, liveBot.id, rootId, t]);
+
   const switchSubTab = useCallback(
     (next: BotGlanceSubTab) => {
       ctx.patchState({
@@ -511,18 +532,40 @@ function BotGlanceTabBodyInner({
       data.allTasks.find((item) => item.session.id === state.selectedTaskId &&
         (item.session.deviceLinkDeviceId ?? null) === (state.selectedTaskDeviceId ?? null)) ?? null;
     const delegation = data.delegationsByChildId.get(state.selectedTaskId) ?? null;
+    const navigation = activity ? (
+      <nav className="flex min-w-0 flex-1 items-center gap-0.5 text-12 text-[var(--text-secondary)]">
+        <button type="button" className="min-h-7 shrink-0 rounded px-1 hover:bg-[var(--surface-hover)]"
+          title={liveBot.name} onClick={() => requestRightSidebarVisibility('close', { sessionId: ctx.sessionId, userInitiated: true })}>
+          {t('bots.activity.mainChat')}
+        </button>
+        <ChevronRight size={12} aria-hidden className="shrink-0" />
+        <button type="button" title={activity.title} className="min-h-7 min-w-0 truncate rounded px-1 hover:bg-[var(--surface-hover)]"
+          onClick={() => void openDmThreadTab({ botId: liveBot.id, rootSessionId: ctx.sessionId,
+            rootClientId: activity.rootId, activity: true }).catch(() => toast.error(t('bots.dmThread.openFailed')))}>
+          {activity.title || t('bots.activity.title')}
+        </button>
+        <ChevronRight size={12} aria-hidden className="shrink-0" />
+        <ExecutionPicker activity={activity} sessionId={ctx.sessionId} onSelect={selectTask} onAll={() => selectTask(null)} />
+      </nav>
+    ) : undefined;
     return (
       <div className={ROOT_CLASS_NAME}>
-        {topTabStrip}
+        {!executionId && topTabStrip}
+        {executionId && parent.failed && <button type="button" className="px-3 py-1 text-12" onClick={parent.retry}>
+          {t('bots.activity.loadFailed')} · {t('bots.activity.retry')}
+        </button>}
         <div className="min-h-0 flex-1">
           <BotTaskDetailPane
+            key={JSON.stringify([state.selectedTaskDeviceId, state.selectedTaskId])}
+            navigation={navigation}
+            executionTitle={activity?.projects.find(project => project.sessionId === state.selectedTaskId)?.title}
             rootSessionId={ctx.sessionId}
             bot={liveBot}
             selectedTaskId={state.selectedTaskId}
             selectedTaskDeviceId={state.selectedTaskDeviceId ?? null}
             taskItem={selectedItem}
             delegation={delegation}
-            allTasks={data.allTasks}
+            allTasks={executionId ? [] : data.allTasks}
             viewVisible={viewVisible}
             onBack={() => selectTask(null, null)}
             onSelectTask={(taskId, deviceId) => selectTask(taskId, deviceId)}

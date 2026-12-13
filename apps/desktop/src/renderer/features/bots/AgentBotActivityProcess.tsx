@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
-import { ExternalLink, ListTree } from 'lucide-react';
+import { ExecutionPicker, ExecutionWorkbench, executionProjectLabel } from './ExecutionPicker';
 import { useSessionLinkTarget } from '@/components/chat/SessionLinkChip';
 import { buildSessionMessageDeepLink } from '@/lib/deepLink';
 import { MessageStream } from '@/components/chat/MessageStream';
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { sessionComposerDraftKey } from '@/lib/sessionComposerDraftKey';
 import { getPendingBotReplyQuote, setPendingBotReplyQuote } from './botDmQuote';
 import { mapServerMessages } from '@/lib/makerChatStore';
@@ -14,7 +13,6 @@ import type { BotChatBinding } from './botChatPresentation';
 import { ensureBotProfilesLoaded, hasLoadedBotProfiles, useBotProfiles } from './botStore';
 import { getDataOwnerGeneration, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { useTranslation } from 'react-i18next';
-import { openWorkbenchTab } from '@/cindy-brain/workbenchTaskNavigation';
 import { CCAgentSessionView } from '@/features/cc-agent/CCAgentSessionView';
 import { SessionRouteOriginGate } from '@/features/cc-agent/SessionRouteOriginGate';
 import type { TabKindBodyProps } from '@/features/right-sidebar/types';
@@ -24,7 +22,6 @@ import { useRightSidebarHost } from '@/features/right-sidebar/lib/rightSidebarHo
 import { isSidebarTabWindow } from '@/lib/sidebarTabWindow';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { toast } from '@/lib/toast';
-import { workbenchLinkTarget } from '../../../shared/buildrWorkbenchReference';
 import type { BuddyActivityView } from '../../../shared/buddyActivity';
 import { useAgentBotActivityActions } from './AgentBotActivityWorkspace';
 import { AgentBotActivityHeader } from './AgentBotActivityHeader';
@@ -33,15 +30,6 @@ import { formatTopicTabTitle, type DmThreadTabState } from './botGroupSidebarSes
 import { useAgentBotActivities } from './useAgentBotActivities';
 
 const inspectionAction = 'min-h-7 rounded px-1.5 underline hover:bg-[var(--surface-hover)] focus-visible:ring-1 focus-visible:ring-[var(--focus-ring)]';
-
-function executionProjectLabel(project: BuddyActivityView): string | null {
-  const name = project.projectName?.trim();
-  if (name) return name;
-  const trimmedPath = project.projectPath?.trim().replace(/[\\/]+$/, '');
-  if (!trimmedPath) return null;
-  const segments = trimmedPath.split(/[\\/]/).filter(Boolean);
-  return segments.at(-1) ?? null;
-}
 
 export function AgentBotActivityProcess({ state, ctx, active = true, shellVisible = true }: TabKindBodyProps<DmThreadTabState>) {
   const { t } = useTranslation();
@@ -61,7 +49,6 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
   const { rows, failed, retry, loadMore, loadingMore } = useAgentBotActivities(
     state.botId, state.rootSessionId, state.rootClientId, visible, true,
   );
-  const [sessionsOpenRoot, setSessionsOpenRoot] = useState<string>();
   const [inspection, setInspection] = useState<'status' | 'results'>();
   const [supplementRequest, setSupplementRequest] = useState(0);
   const activity = rows?.[0];
@@ -124,7 +111,6 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
     }
   }, [activity, state.rootSessionId]);
   useEffect(() => {
-    setSessionsOpenRoot(undefined);
     setInspection(undefined);
     setSupplementRequest(0);
   }, [state.rootClientId, state.rootSessionId, visible]);
@@ -148,15 +134,11 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
     setInspection(inspection === mode ? undefined : mode);
     if (inspection !== mode) retry();
   };
-  const handleOpenWorkbench = async (url: string) => {
-    try {
-      const target = workbenchLinkTarget(url);
-      if (target && await openWorkbenchTab(state.rootSessionId, target).catch(() => false)) return;
-      const result = await window.electronAPI.openExternal(url);
-      if (result && 'success' in result && !result.success) toast.error(t('bots.activity.openFailed'));
-    } catch {
-      toast.error(t('bots.activity.openFailed'));
-    }
+  const openTask = (selectedTaskId: string) => {
+    const operation = isSidebarWindow() || rightSidebarHost?.isDetached?.()
+      ? openDispatchedTaskTab(selectedTaskId, null, undefined, { hostSessionId: state.rootSessionId })
+      : openBotGlanceTab({ sessionId: state.rootSessionId, bot, selectedTaskId });
+    void operation.catch(() => toast.error(t('bots.dmThread.openFailed')));
   };
 
   const renderExecutionRow = (project: BuddyActivityView) => {
@@ -173,13 +155,7 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
           type="button"
           disabled={!project.sessionId}
           className="min-w-0 flex-1 rounded-lg px-1.5 py-0.5 text-left hover:bg-[var(--surface-hover)] disabled:text-[var(--text-disabled)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
-          onClick={() => {
-            if (!project.sessionId) return;
-            const operation = isSidebarWindow() || rightSidebarHost?.isDetached?.()
-              ? openDispatchedTaskTab(project.sessionId, null, undefined, { hostSessionId: state.rootSessionId })
-              : openBotGlanceTab({ sessionId: state.rootSessionId, bot, selectedTaskId: project.sessionId });
-            void operation.catch(() => toast.error(t('bots.dmThread.openFailed')));
-          }}
+          onClick={() => project.sessionId && openTask(project.sessionId)}
         >
           <span className="block truncate text-12 font-medium text-[var(--text-primary)]" title={executionTitle}>
             {executionTitle}
@@ -195,17 +171,7 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
             {project.progress}
           </span>}
         </button>
-        {project.workbenchUrl && (
-          <button
-            type="button"
-            aria-label={t('bots.activity.openWorkbench')}
-            title={t('bots.activity.openWorkbench')}
-            onClick={() => void handleOpenWorkbench(project.workbenchUrl!)}
-            className="grid size-7 shrink-0 place-items-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
-          >
-            <ExternalLink size={13} aria-hidden />
-          </button>
-        )}
+        {project.workbenchUrl && <ExecutionWorkbench url={project.workbenchUrl} sessionId={state.rootSessionId} />}
       </div>
     );
   };
@@ -226,21 +192,8 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
           {activity.projects.map(renderExecutionRow)}
           {inspection === 'status' && !activity.projects.length && <span>{t('bots.activity.noExecutions')}</span>}
         </div>}
-      executions={activity.projects.length > 0 && <Popover open={sessionsOpenRoot === activity.rootId}
-        onOpenChange={open => setSessionsOpenRoot(open ? activity.rootId : undefined)}>
-        <PopoverTrigger asChild>
-          <button type="button" aria-label={t('bots.activity.executionSessions')} title={t('bots.activity.executionSessions')}
-            className="grid size-8 shrink-0 place-items-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]">
-            <ListTree size={16} aria-hidden />
-          </button>
-        </PopoverTrigger>
-        <PopoverContent align="end" aria-label={t('bots.activity.executionSessions')}
-          className="w-[min(23rem,var(--radix-popover-content-available-width))] border-[var(--border-default)] p-2">
-          <div className="flex max-h-[min(24rem,calc(var(--radix-popover-content-available-height)-1rem))] flex-col gap-1 overflow-y-auto">
-            {activity.projects.map(renderExecutionRow)}
-          </div>
-        </PopoverContent>
-      </Popover>} />
+      executions={<ExecutionPicker activity={activity} sessionId={state.rootSessionId} onSelect={openTask}
+        onAll={() => { setInspection('status'); retry(); }} />} />
     <div className="min-h-0 flex-1">
       {activity.sessionId ? (
         <SessionRouteOriginGate sessionId={activity.sessionId} ownsWindowRoute={false} explicitDeviceId="local">
@@ -265,7 +218,7 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
           <MessageStream key={activity.rootId} sessionId={state.rootSessionId}
             ownerDeviceId={null} workingDir="" messages={conversation} historyLoaded
             readOnly simplifiedBotConversation assistantAvatar={fallbackAvatar}
-            agentBotActivityProcess showLiveWorkPreview hasMoreMessages={Boolean(activity.transcript?.next)}
+            agentBotActivityProcess activityScrollRootId={activity.rootId} showLiveWorkPreview hasMoreMessages={Boolean(activity.transcript?.next)}
             isLoadingMore={loadingMore} onLoadMore={loadMore} />
         </BotChatQuoteProvider>
       )}

@@ -15926,6 +15926,11 @@
         "retained": "已保留",
         "pending": "待處理"
       },
+      "taskTab": "任務",
+      "search": "搜尋",
+      "noMatch": "沒有相符結果",
+      "viewAll": "查看全部",
+      "mainChat": "主聊",
       "executionSessions": "執行任務",
       "executionSessionCount_other": "{{count}} 個執行任務",
       "completedSessions": "已完成 ({{count}})",

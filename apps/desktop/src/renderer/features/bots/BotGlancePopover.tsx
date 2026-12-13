@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
-import { Archive, ArchiveRestore, Check, ChevronDown, LayoutGrid, ListTree, Monitor, MessageCircle, GitPullRequest } from 'lucide-react';
+import { Archive, ArchiveRestore, Check, ChevronDown, ListTree, Monitor, MessageCircle, GitPullRequest } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { isCloudDeviceId } from '@cindy/device-link';
@@ -7,16 +7,16 @@ import {
   useRightSidebarCollapsed,
   useRightSidebarDetached,
   useRightSidebarHost,
-  useRightSidebarVisibleTabId,
   type RightSidebarHostBridge,
 } from '@/features/right-sidebar/lib/rightSidebarHostContext';
-import { ensureBotGlanceOverviewTab, toggleBotGlanceTab } from '@/features/right-sidebar/lib/openBotGlanceTab';
+import { ensureBotGlanceOverviewTab, hydrateBotGlanceTabState, openBotGlanceTab } from '@/features/right-sidebar/lib/openBotGlanceTab';
 import { getBucket as getSidebarTabBucket, subscribe as subscribeSidebarTabs } from '@/features/right-sidebar/store';
 
-import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
+import { useBotWorkspaceData } from './useBotWorkspaceData';
+import { GlanceChoices, GlancePopover } from './GlancePicker';
+import { hydrateDmThreadTabState } from './botGroupSidebarSession';
 import { CountBadge } from '@/components/ui/badge';
 import { FileTypeIcon } from '@/components/ui/file-type-icon';
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Tip } from '@/components/ui/tooltip';
 import '@/components/ui/button.css';
 import { AttentionDot } from '@/components/sidebar/AttentionDot';
@@ -513,6 +513,7 @@ function Activity({ bot, onClose, activityProjectIds }: {
         sessionId: task.id,
         deviceId: task.deviceLinkDeviceId,
         confirmed: true,
+        preferBotGlance: bot.workMode === 'agent-duplex',
         fallbackHostSessionId: bot.sessionId ?? undefined,
       }, navigate, current)) return;
       if (task.deviceLinkDeviceId) remoteProjectsStore.pinSessionOrigin(task.deviceLinkDeviceId, task.id);
@@ -646,7 +647,7 @@ function AgentBotGlanceActivities({ bot, sessionId, rows, failed, retry, showArc
       >
         <button
           type="button"
-          className={cn('col-span-3 grid min-h-8 min-w-0 grid-cols-subgrid items-center gap-x-1.5 rounded-lg px-2 py-1 text-left', ROW_BUTTON_CLASS)}
+          className={cn('col-span-3 grid min-h-8 min-w-0 grid-cols-subgrid max-[520px]:col-span-full max-[520px]:grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-1.5 rounded-lg px-2 py-1 text-left', ROW_BUTTON_CLASS)}
           onClick={() => {
             onClose();
             void openActivity({ botId: bot.id, sessionId }, item.rootId, title)
@@ -682,13 +683,13 @@ function AgentBotGlanceActivities({ bot, sessionId, rows, failed, retry, showArc
           </Tip>
         )}
         {canClose && <button type="button" disabled={Boolean(activityActions.pending || item.closeoutInProgress)}
-          className="col-start-5 min-h-8 whitespace-nowrap rounded-lg px-2 text-12 font-medium text-foreground enabled:hover:bg-[var(--surface-hover)] disabled:text-[var(--text-disabled)]"
+          className="col-start-5 min-h-8 max-w-32 break-words rounded-lg px-2 text-12 font-medium text-foreground enabled:hover:bg-[var(--surface-hover)] disabled:text-[var(--text-disabled)]"
           onClick={() => void activityActions.change(item, 'closeout')}>
           {t(item.closeout ? 'bots.activity.closeoutRetry' : 'bots.activity.closeout')}
         </button>}
         {item.canSupplement && !isArchived && (
           <button type="button" aria-label={t('bots.duplex.supplementTo', { title })}
-            className="col-start-6 min-h-8 shrink-0 rounded-lg px-2 text-12 text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]"
+            className="col-start-6 min-h-8 max-w-28 break-words rounded-lg px-2 text-12 text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]"
             onClick={() => onSupplement(item, title)}>
             {t('bots.duplex.supplement')}
           </button>
@@ -728,6 +729,109 @@ function AgentBotGlanceActivities({ bot, sessionId, rows, failed, retry, showArc
   </>;
 }
 
+function ActivityPicker({ bot, sessionId, activities, onClose, onAll }: {
+  bot: BotChatIdentity;
+  sessionId: string;
+  activities: ReturnType<typeof useAgentBotActivities>;
+  onClose(): void;
+  onAll(): void;
+}) {
+  const { t } = useTranslation();
+  const selected = useSyncExternalStore(
+    notify => subscribeSidebarTabs(id => { if (id === sessionId) notify(); }),
+    () => getSidebarTabBucket(sessionId).tabs.find(tab =>
+      tab.kind === 'dm-thread' && hydrateDmThreadTabState(tab.state).activity),
+  );
+  const current = hydrateDmThreadTabState(selected?.state).rootClientId;
+  const { items, canLoad, loading, loadOlder, finished } = useEarlierAgentBotActivities(sessionId, activities.rows ?? []);
+  return <GlanceChoices heading={bot.name + ' · ' + t('bots.activity.title')}
+    empty={activities.failed ? <button type="button" onClick={activities.retry}>{t('bots.activity.retry')}</button>
+      : t(activities.rows ? 'bots.activity.empty' : 'bots.activity.loading')}
+    more={canLoad && <FoldRow indent={false} open={false} disabled={loading}
+      onClick={() => void loadOlder(finished.length + ACTIVITY_PAGE_SIZE)}
+      label={t(loading ? 'bots.activity.loading' : 'bots.glance.showMore')} />}
+    choices={items.map(item => ({
+      id: item.rootId,
+      label: item.title || t('bots.activity.title'),
+      phase: agentBotActivityPhase[item.state],
+      selected: current === item.rootId,
+      onSelect: () => {
+        onClose();
+        void openActivity({ botId: bot.id, sessionId }, item.rootId, item.title)
+          .catch(() => toast.error(t('bots.dmThread.openFailed')));
+      },
+    }))}
+    onAll={onAll} />;
+}
+
+function PartnerTaskPicker({ bot, sessionId, cloudHome, close }: {
+  bot: BotChatIdentity;
+  sessionId: string;
+  cloudHome: boolean;
+  close(): void;
+}) {
+  const { t } = useTranslation();
+  const tasks = useBotWorkspaceData(bot, { subscribePrs: false });
+  const selected = hydrateBotGlanceTabState(useSyncExternalStore(
+    notify => subscribeSidebarTabs(id => { if (id === sessionId) notify(); }),
+    () => getSidebarTabBucket(sessionId).tabs.find(tab => tab.kind === 'bot-glance')?.state,
+  ));
+  const open = (task?: Session) => {
+    close();
+    void openBotGlanceTab({ sessionId, bot, cloudHome, selectedTaskId: task?.id ?? null,
+      selectedTaskDeviceId: task?.deviceLinkDeviceId ?? null })
+      .catch(() => toast.error(t('bots.glance.openFailed')));
+  };
+  return <GlanceChoices heading={t('bots.glance.open', { name: bot.name })}
+    empty={t('bots.workspace.emptyTitle')} onAll={() => open()}
+    choices={tasks.allTasks.flatMap(({ session, bucket }) => bucket ? [{
+      id: JSON.stringify([session.deviceLinkDeviceId, session.id]),
+      label: session.title || t('bots.collab.backgroundTask'),
+      detail: session.deviceLinkDeviceName ?? undefined,
+      phase: bucket,
+      selected: session.id === selected.selectedTaskId &&
+        (session.deviceLinkDeviceId ?? null) === (selected.selectedTaskDeviceId ?? null),
+      onSelect: () => open(session),
+    }] : [])} />;
+}
+
+function GlanceContents({ bot, sessionId, cloudHome, homeSwitch, activities, showActivities, close, pin, showArchive, toggleArchive }: {
+  bot: BotChatIdentity;
+  sessionId: string;
+  cloudHome: boolean;
+  homeSwitch: HomeSwitch;
+  activities: ReturnType<typeof useAgentBotActivities>;
+  showActivities: boolean;
+  close(): void;
+  pin(): void;
+  showArchive: boolean;
+  toggleArchive(): void;
+}) {
+  const { t } = useTranslation();
+  const [manage, setManage] = useState(false);
+  if (showActivities && !manage) return <ActivityPicker key={activities.archiveRevision}
+    bot={bot} sessionId={sessionId} activities={activities} onClose={close}
+    onAll={() => { pin(); setManage(true); }} />;
+  return <>
+    <div data-glance-management={showActivities || undefined} className="flex shrink-0 items-center gap-3 px-4 pb-1 pt-3">
+      <BotAvatar bot={bot} size="md" />
+      <span className="min-w-0 truncate text-15 font-medium text-[var(--text-primary)]">{bot.name}</span>
+    </div>
+    <Section label={t('bots.glance.computers')} divided={false}>
+      <Computers bot={bot} open cloudHome={cloudHome} homeSwitch={homeSwitch} onClose={close} />
+    </Section>
+    {showActivities ? (
+      <AgentBotGlanceActivities key={activities.archiveRevision} bot={bot} sessionId={sessionId}
+        rows={activities.rows} failed={activities.failed} retry={activities.retry} onClose={close}
+        showArchive={showArchive} toggleArchive={toggleArchive}
+        onSupplement={(item, title) => {
+          setAgentBotActivityTarget(sessionId, item.rootId, title);
+          close();
+        }} />
+    ) : <Activity bot={bot} onClose={close} />}
+  </>;
+}
+
 export function BotGlanceButton({
   bot,
   cloudHome,
@@ -740,11 +844,9 @@ export function BotGlanceButton({
   activitiesUnavailable?: boolean;
 }) {
   const { t } = useTranslation();
-  const [open, setOpen] = useState(false);
   const homeSwitch = useCompanionHomeSwitch({ id: bot.id, name: bot.name }, 'toast');
   const contextHost = useRightSidebarHost();
   const rightSidebarHost = hostProp ?? contextHost;
-  const rightSidebarCollapsed = useRightSidebarCollapsed(rightSidebarHost);
   const rightSidebarDetached = useRightSidebarDetached(rightSidebarHost);
   const sessionId = bot.sessionId ?? '';
   const showActivities = Boolean(sessionId && bot.canonicalChat && bot.workMode === 'agent-duplex' && !bot.deviceId && !activitiesUnavailable);
@@ -752,18 +854,7 @@ export function BotGlanceButton({
   const [archiveOpenKey, setArchiveOpenKey] = useState<string>();
   const waiting = activities.rows?.filter(row => row.state === 'waiting').length ?? 0;
   const activeCount = waiting + (activities.rows?.filter(row => row.state === 'running').length ?? 0);
-  const focusComposerOnClose = useRef(false);
-  const visibleTabId = useRightSidebarVisibleTabId(rightSidebarHost, sessionId);
-  const sidebarBucket = useSyncExternalStore(
-    (listener) =>
-      rightSidebarHost && sessionId
-        ? subscribeSidebarTabs((changedId) => {
-            if (changedId === sessionId) listener();
-          })
-        : () => {},
-    () => (rightSidebarHost && sessionId ? getSidebarTabBucket(sessionId) : null),
-    () => null,
-  );
+  const rightSidebarCollapsed = useRightSidebarCollapsed(rightSidebarHost);
   const ensuredSessionRef = useRef<string | null>(null);
   const botIdentityRef = useRef(bot);
   botIdentityRef.current = bot;
@@ -783,109 +874,24 @@ export function BotGlanceButton({
     });
   }, [rightSidebarCollapsed, rightSidebarDetached, rightSidebarHost, sessionId]);
   if (!sessionId) return null;
-
   const label = t('bots.glance.open', { name: bot.name });
-
-  const close = () => setOpen(false);
-
-  if (bot.workMode !== 'agent-duplex' && rightSidebarHost && !rightSidebarDetached) {
-    const activeTabId = visibleTabId === undefined ? sidebarBucket?.activeTabId : visibleTabId;
-    const activeTab = sidebarBucket?.tabs.find((tab) => tab.id === activeTabId);
-    const panelActive = !rightSidebarCollapsed && activeTab?.kind === 'bot-glance';
-    return (
-      <Tip text={label}>
-        <button
-          type="button"
-          data-testid="bot-glance-button"
-          aria-label={label}
-          aria-pressed={panelActive}
-          onClick={() => {
-            void toggleBotGlanceTab({
-              sessionId,
-              bot,
-              cloudHome,
-              rightSidebarCollapsed,
-              visibleTabId,
-            });
-          }}
-          className={cn(
-            'cindy-button-frame relative flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition-colors enabled:[&:not([aria-disabled=true])]:hover:[--button-face-bg:var(--surface-hover)] enabled:[&:not([aria-disabled=true])]:active:[--button-face-bg:var(--surface-hover)] enabled:hover:text-[var(--text-primary)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
-            panelActive && '[--button-face-bg:var(--surface-hover)] text-[var(--text-primary)]',
-          )}
-          style={WINDOW_NO_DRAG_STYLE}
-        >
-          <LayoutGrid size={15} aria-hidden />
-        </button>
-      </Tip>
-    );
-  }
-
-  return (
-    <>
-    <Popover open={open} onOpenChange={setOpen}>
-      <Tip text={label}><PopoverTrigger asChild>
-        <button
-          type="button"
-          data-testid="bot-glance-button"
-          aria-label={activeCount ? `${label} · ${t('bots.duplex.active', { count: activeCount })}` : label}
-          className={cn(
-            'cindy-button-frame relative flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition-colors enabled:[&:not([aria-disabled=true])]:hover:[--button-face-bg:var(--surface-hover)] enabled:[&:not([aria-disabled=true])]:active:[--button-face-bg:var(--surface-hover)] enabled:hover:text-[var(--text-primary)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
-            open && '[--button-face-bg:var(--surface-hover)] text-[var(--text-primary)]',
-          )}
-          style={WINDOW_NO_DRAG_STYLE}
-        >
-          <LayoutGrid size={15} aria-hidden />
-          {activeCount > 0 && <span aria-hidden data-agent-activity-badge={waiting ? 'waiting' : 'running'}
-            className={cn('absolute -right-1 -top-1 min-w-3.5 rounded-full px-0.5 text-center text-10 tabular-nums',
-              waiting ? 'bg-[var(--card-status-awaiting)] text-[var(--surface-on-card)]'
-                : 'bg-[var(--surface-chip)] text-[var(--text-primary)]')}>
-            {activeCount}
-          </span>}
-        </button>
-      </PopoverTrigger></Tip>
-      <PopoverContent
-        align="end"
-        sideOffset={6}
-        collisionPadding={12}
-        data-testid="bot-glance-popover"
-        aria-label={label}
-        onCloseAutoFocus={event => {
-          if (!focusComposerOnClose.current) return;
-          focusComposerOnClose.current = false;
-          event.preventDefault();
-        }}
-        className={cn('w-[360px] max-w-[calc(100vw-24px)] overflow-y-auto p-0', showActivities && 'flex flex-col')}
-        style={{ maxHeight: 'var(--radix-popover-content-available-height, calc(100dvh - 24px))', ...WINDOW_NO_DRAG_STYLE }}
-      >
-        <div className="flex shrink-0 items-center gap-3 px-4 pb-1 pt-3">
-          {isLiveBlackCatAvatar(bot.avatar)
-            ? <LiveCompanionAvatar bot={bot} size="lg" />
-            : <BotAvatar bot={bot} size="md" />}
-          <span className="min-w-0 truncate text-15 font-medium text-[var(--text-primary)]">{bot.name}</span>
-        </div>
-        <Section label={t('bots.glance.computers')} divided={false}>
-          <Computers
-            bot={bot}
-            open={open}
-            cloudHome={cloudHome}
-            homeSwitch={homeSwitch}
-            onClose={close}
-          />
-        </Section>
-        {showActivities ? (
-          <AgentBotGlanceActivities key={`${activities.key}:${activities.archiveRevision}`} bot={bot} sessionId={sessionId}
-            rows={activities.rows} failed={activities.failed} retry={activities.retry} onClose={close}
-            showArchive={archiveOpenKey === activities.key}
-            toggleArchive={() => setArchiveOpenKey(key => key === activities.key ? undefined : activities.key)}
-            onSupplement={(item, title) => {
-              focusComposerOnClose.current = true;
-              setAgentBotActivityTarget(sessionId, item.rootId, title);
-              close();
-            }} />
-        ) : <Activity bot={bot} onClose={close} />}
-      </PopoverContent>
-    </Popover>
-    {cloudHome ? <HomeSwitchConfirm bot={{ id: bot.id, name: bot.name }} state={homeSwitch} /> : null}
-    </>
-  );
+  return <>
+    <GlancePopover key={activities.key} testId="bot-glance"
+      label={activeCount ? `${label} · ${t('bots.duplex.active', { count: activeCount })}` : label}
+      badge={activeCount > 0 && <span aria-hidden data-agent-activity-badge={waiting ? 'waiting' : 'running'}
+        className={cn('absolute -right-1 -top-1 min-w-3.5 rounded-full px-0.5 text-center text-10 tabular-nums',
+          waiting ? 'bg-[var(--card-status-awaiting)] text-[var(--surface-on-card)]'
+            : 'bg-[var(--surface-chip)] text-[var(--text-primary)]')}>
+        {activeCount}
+      </span>}>
+      {(close, pin) => bot.workMode !== 'agent-duplex' && rightSidebarHost && !rightSidebarDetached
+        ? <PartnerTaskPicker bot={bot} sessionId={sessionId} cloudHome={cloudHome} close={close} />
+        : <GlanceContents bot={bot} sessionId={sessionId} cloudHome={cloudHome} homeSwitch={homeSwitch}
+        activities={activities} showActivities={showActivities} close={close} pin={pin}
+        showArchive={archiveOpenKey === activities.key}
+        toggleArchive={() => setArchiveOpenKey(key => key === activities.key ? undefined : activities.key)}
+        />}
+    </GlancePopover>
+    {cloudHome && <HomeSwitchConfirm bot={{ id: bot.id, name: bot.name }} state={homeSwitch} />}
+  </>;
 }

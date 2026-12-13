@@ -21747,6 +21747,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const query = raw as Partial<AgentBotActivityQuery> | null;
     const before = query?.transcript?.before;
     if (!query || (query.botId !== undefined && !validActivityRoot(query.botId)) || (query.rootId !== undefined && !validActivityRoot(query.rootId)) ||
+      (query.executionSessionId !== undefined && (!validActivityRoot(query.executionSessionId) ||
+        query.rootId !== undefined || query.rootIds !== undefined || query.olderThan !== undefined ||
+        query.archived !== undefined || query.transcript !== undefined)) ||
       (query.rootIds !== undefined && (!Array.isArray(query.rootIds) || !query.rootIds.length ||
         query.rootIds.length > MAX_AGENT_BOT_ACTIVITY_QUERY_ROOTS || !query.rootIds.every(validActivityRoot) ||
         query.rootId !== undefined || query.olderThan !== undefined || query.archived !== undefined || query.transcript !== undefined)) ||
@@ -21763,9 +21766,19 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const owner = buddyActivityOwner();
     const original = await readLocalBuddy(owner, sessionId);
     if (!original.duplex || (query.botId !== undefined && query.botId !== original.botId)) return [];
-    const projects = await buddyActivities.listDuplexProjects(sessionId, buddyReceiptPorts(owner), { rootId: query.rootId });
+    let rootId = query.rootId;
+    if (query.executionSessionId) {
+      const matches = await buddyActivities.listDuplexProjects(sessionId, buddyReceiptPorts(owner), {
+        executionSessionId: query.executionSessionId, exhaustive: true,
+      });
+      const roots = new Set(matches.map(match => match.rootId));
+      if (roots.size !== 1) return [];
+      rootId = matches[0].rootId;
+    }
+    const projects = await buddyActivities.listDuplexProjects(sessionId, buddyReceiptPorts(owner), { rootId, exhaustive: !!rootId });
+    if (query.executionSessionId && !projects.some(project => project.sessionId === query.executionSessionId)) return [];
     const rows = await readAgentBotActivityInbox(owner.db, {
-      sessionId, rootId: query.rootId, rootIds: query.rootIds, olderThan: query.olderThan, archived: query.archived, transcript: query.transcript,
+      sessionId, rootId, rootIds: query.rootIds, olderThan: query.olderThan, archived: query.archived, transcript: query.transcript,
     }, { botId: original.botId, clearedAt: original.session.clearedAt }, projects, owner.pending,
     laneId => nativeActivityQueues.has(laneId));
     const detail = rows[0];

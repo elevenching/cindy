@@ -15926,6 +15926,11 @@
         "retained": "保持済み",
         "pending": "要対応"
       },
+      "taskTab": "タスク",
+      "search": "検索",
+      "noMatch": "一致する項目がありません",
+      "viewAll": "すべて表示",
+      "mainChat": "メインチャット",
       "executionSessions": "実行タスク",
       "executionSessionCount_other": "{{count}} 件の実行タスク",
       "completedSessions": "完了 ({{count}})",

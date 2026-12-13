@@ -2,9 +2,18 @@ import { AppFrame, forbid, mountPage, subscription } from '../../ui-page/harness
 import type { UiPageRuntime } from '../../ui-page/harness/types';
 import { useLocation } from 'react-router-dom';
 import { useRef, useState } from 'react';
+import { RightSidebarHostProvider } from '@/features/right-sidebar/lib/rightSidebarHostContext';
 import { BotSessionContentHeaderRegistration } from '../../../src/renderer/features/bots/BotSessionContentHeader';
+import { ExecutionPicker } from '../../../src/renderer/features/bots/ExecutionPicker';
 import { AgentBotActivityHeader } from '../../../src/renderer/features/bots/AgentBotActivityHeader';
 import type { AgentBotActivityArchiveRequest, AgentBotActivityItem, AgentBotActivityQuery } from '../../../src/shared/agentBotActivities';
+
+const attachedSidebar = {
+  isCollapsed: () => true,
+  setAvailable: () => {},
+  setSessionId: () => {},
+  setWorkdir: () => {},
+};
 
 function RouteProbe() {
   const location = useLocation();
@@ -12,21 +21,28 @@ function RouteProbe() {
 }
 
 function ActivityHeaderFixture() {
+  const [selection, setSelection] = useState<string>();
   const [archivedAt, setArchivedAt] = useState<number>();
   const [inspection, setInspection] = useState<'results' | 'status'>();
   const input = useRef<HTMLInputElement>(null);
   const title = '这是一条很长的历史活动标题，用来验证窄窗口里的收尾和归档按钮不会被标题挤出';
   const activity: AgentBotActivityItem = {
     title, rootId: 'original', sessionId: 'lane', updatedAt: 10, archivedAt,
-    state: 'completed', canSupplement: true, projects: [], queuedInputs: 1, sourceClientId: 'original',
+    state: 'completed', canSupplement: true, projects: [
+      { id: 'first', title: '整理项目反馈', phase: 'completed', sessionId: 'task-1', revision: 1, progress: null, workbenchUrl: null },
+      { id: 'second', title: '检查桌面端的活动导航和任务选择器', projectName: 'Cindy', phase: 'completed',
+        sessionId: 'task-2', revision: 1, progress: null, workbenchUrl: null },
+    ], queuedInputs: 1, sourceClientId: 'original',
     transcript: { messages: [], next: null, companionName: 'Cindy', latestResult: { clientId: 'delivered', summary: '已核对发布记录' } },
     closeout: { id: 'fixture', updatedAt: 10, inputRevision: '1:1', phase: 'pending', failure: 'inspection', items: [] },
   };
   return <div className="w-[320px] max-w-full min-w-0 border border-[var(--border-default)]" data-ui-page-subject>
     <AgentBotActivityHeader activity={activity} heading={title}
+      executions={<ExecutionPicker activity={activity} sessionId="chat-1" onSelect={setSelection} onAll={() => setInspection('status')} />}
       onAction={action => setArchivedAt(action === 'restore' ? undefined : 20)}
       onSupplement={() => input.current?.focus()} inspection={inspection} onInspect={setInspection}
       onOpenSource={() => undefined} />
+    <output data-testid="selected-execution">{selection}</output>
     {!archivedAt && <input ref={input} aria-label="活动补充输入" className="m-2" />}
   </div>;
 }
@@ -81,14 +97,16 @@ mountPage({
   },
   render: (ctx) => (
     <AppFrame>
-      <BotSessionContentHeaderRegistration
-        bot={ctx.case === 'new'
-          ? { id: 'bot-new', name: '葫芦', sessionId: 'chat-new', canonicalChat: true }
-          : { id: 'cindy-default', name: 'Cindy', avatar: 'cindy://avatar/preset/cindy', templateId: 'cindy',
-            sessionId: ctx.case === 'header-no-session' ? null : 'chat-1', canonicalChat: true,
-            ...(ctx.case === 'agent-duplex' ? { workMode: 'agent-duplex' } : {}),
-            ...(ctx.case === 'header-remote' ? { deviceId: 'mini', deviceName: 'Mac-mini' } : {}) }}
-      />
+      <RightSidebarHostProvider value={ctx.case === 'partner-picker' ? attachedSidebar : null}>
+        <BotSessionContentHeaderRegistration
+          bot={ctx.case === 'new'
+            ? { id: 'bot-new', name: '葫芦', sessionId: 'chat-new', canonicalChat: true }
+            : { id: 'cindy-default', name: 'Cindy', avatar: 'cindy://avatar/preset/cindy', templateId: 'cindy',
+              sessionId: ctx.case === 'header-no-session' ? null : 'chat-1', canonicalChat: true,
+              ...(ctx.case === 'agent-duplex' ? { workMode: 'agent-duplex' } : {}),
+              ...(ctx.case === 'header-remote' ? { deviceId: 'mini', deviceName: 'Mac-mini' } : {}) }}
+        />
+      </RightSidebarHostProvider>
       <RouteProbe />
       {ctx.case === 'activity-closeout-header' ? <ActivityHeaderFixture /> : <div className="min-h-0 flex-1 p-6" data-ui-page-subject />}
     </AppFrame>

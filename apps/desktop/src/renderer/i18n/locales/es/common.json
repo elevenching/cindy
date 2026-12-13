@@ -16147,6 +16147,11 @@
         "retained": "Conservado",
         "pending": "Requiere atención"
       },
+      "taskTab": "Tareas",
+      "search": "Buscar",
+      "noMatch": "Sin coincidencias",
+      "viewAll": "Ver todo",
+      "mainChat": "Chat principal",
       "executionSessions": "Tareas de ejecución",
       "executionSessionCount_one": "{{count}} tarea de ejecución",
       "executionSessionCount_many": "{{count}} tareas de ejecución",

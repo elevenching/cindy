@@ -15926,6 +15926,11 @@
         "retained": "已留",
         "pending": "待处"
       },
+      "taskTab": "任务",
+      "search": "搜寻",
+      "noMatch": "未得",
+      "viewAll": "尽览",
+      "mainChat": "主聊",
       "executionSessions": "行事差事",
       "executionSessionCount_other": "凡 {{count}} 差事",
       "completedSessions": "已成 ({{count}})",

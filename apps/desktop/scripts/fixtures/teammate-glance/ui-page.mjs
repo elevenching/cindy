@@ -36,6 +36,7 @@ export default {
     default: { about: 'Cindy on several computers, finished deliverables' },
     new: { about: 'Empty teammate: only Computers; no outputs' },
     activity: { about: 'Attributed recent tasks, unread result and true PR title' },
+    'partner-picker': { about: 'Regular partner session picker with a docked sidebar' },
     'agent-duplex': { about: 'Agent Bot activity pages, internal scrolling, and activity archive and restore' },
     'activity-closeout-header': { about: 'Activity title, actions and closeout status in a narrow detail panel' },
     'header-icons': { about: 'Complete local private-chat action row: colours, pointer and keyboard states' },
@@ -63,6 +64,16 @@ export default {
       assert.ok(reasonBox.y >= closeoutBox.y + closeoutBox.height);
       assert.ok(await title.evaluate(node => node.scrollWidth > node.clientWidth && getComputedStyle(node).textOverflow === 'ellipsis'));
       assert.ok(closeoutBox.x + closeoutBox.width <= supplementBox.x && supplementBox.x + supplementBox.width <= headerBox.x + headerBox.width);
+      const trigger = header.getByRole('button', { name: await ui.t('bots.activity.executionSessions') });
+      const selected = page.getByTestId('selected-execution');
+      await trigger.hover();
+      const picker = page.getByRole('dialog', { name: await ui.t('bots.activity.executionSessions') });
+      const second = picker.getByText('检查桌面端的活动导航和任务选择器');
+      await second.hover();
+      assert.equal(await selected.textContent(), '');
+      await ui.capture('execution-picker', { locator: picker });
+      await second.click();
+      assert.equal(await selected.textContent(), 'task-2');
       await status.click();
       assert.equal(await status.getAttribute('aria-expanded'), 'true');
       await results.click();
@@ -138,8 +149,40 @@ export default {
       return;
     }
     const button = page.getByTestId('bot-glance-button');
-    await button.click();
     const popover = page.getByTestId('bot-glance-popover');
+    if (ui.case === 'partner-picker') {
+      await button.hover();
+      const first = popover.getByText('整理项目反馈', { exact: true });
+      await first.waitFor();
+      await popover.getByText(await ui.t('bots.activity.viewAll')).waitFor();
+      await ui.capture('partner-picker', { locator: popover });
+      await popover.getByLabel(await ui.t('bots.activity.search')).fill('手机');
+      await popover.getByText('完善手机任务入口').waitFor();
+      assert.equal(await first.count(), 0);
+      return;
+    }
+    if (ui.case === 'agent-duplex') {
+      await button.hover();
+      await popover.waitFor();
+      const choice = popover.getByText('确认客户反馈的分类');
+      await choice.hover();
+      assert.equal(await button.getAttribute('aria-pressed'), 'false');
+      await ui.capture('activity-picker', { locator: popover });
+      await page.mouse.move(0, 0);
+      await popover.waitFor({ state: 'hidden' });
+      await button.hover();
+      await popover.waitFor();
+      await button.click();
+      await page.mouse.move(0, 0);
+      assert.equal(await button.getAttribute('aria-pressed'), 'true');
+      const search = popover.getByLabel(await ui.t('bots.activity.search'), { exact: true });
+      await search.fill('发布日志');
+      assert.equal(await choice.count(), 0);
+      await popover.getByText('核对发布日志').waitFor();
+      await popover.getByText(await ui.t('bots.activity.viewAll')).click();
+    } else {
+      await button.click();
+    }
     await popover.waitFor();
     if (ui.case === 'agent-duplex') {
       await popover.getByText('确认客户反馈的分类').waitFor();

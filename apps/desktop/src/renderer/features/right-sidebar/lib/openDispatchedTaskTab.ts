@@ -18,6 +18,8 @@ import { sessionsStore } from '@/lib/sessionsStore';
 import type { SessionCreatedBy } from '../../../../shared/sessionOrigin';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { getCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
+import { isSidebarWindow } from '@/lib/sidebarWindow';
+import { isSidebarTabWindow } from '@/lib/sidebarTabWindow';
 import { isTabPoppedOut } from '@/lib/sidebarTabWindowState';
 import { revealSessionTab } from '../globalTabs';
 import { addTab, ensureHydrated, getBucket, setActiveTab } from '../store';
@@ -343,6 +345,18 @@ export async function openDispatchedTaskTab(
     return;
   }
   if (route !== 'attached') throw new Error('HOST_NOT_READY');
+
+  if (!target.deviceId && !isSidebarWindow() && !isSidebarTabWindow()) {
+    const agent = readLoadedBotProfiles()?.find(profile => profile.status === 'active'
+      && profile.capabilities?.workMode === 'agent-duplex' && canonicalBotSession(profile)?.id === hostSessionId);
+    if (agent) {
+      await openBotGlanceTab({
+        sessionId: hostSessionId, bot: localPartnerIdentity(agent), selectedTaskId: target.sessionId,
+        skipAutoNavigate: options?.skipAutoNavigate,
+      });
+      return;
+    }
+  }
 
   const openKey = `${owner.dataOwnerId ?? ''}:${owner.generation}:${hostSessionId}:${target.deviceId ?? ''}:${target.sessionId}`;
   const prior = inflightOpens.get(openKey);
