@@ -97,6 +97,12 @@ export async function openBotGlanceTab(opts: OpenBotGlanceTabOptions): Promise<s
     userInitiated = true,
     skipAutoNavigate = false,
   } = opts;
+  requestRightSidebarVisibility('open', {
+    sessionId,
+    userInitiated,
+    partnerScope: true,
+    ...(skipAutoNavigate ? { skipNavigate: true } : {}),
+  });
   const bucketBefore = getBucket(sessionId);
   if (!bucketBefore.hydrated) {
     await ensureHydrated(sessionId);
@@ -147,12 +153,6 @@ export async function openBotGlanceTab(opts: OpenBotGlanceTabOptions): Promise<s
   if (userInitiated) {
     revealSessionTab(sessionId, tabId);
   }
-  requestRightSidebarVisibility('open', {
-    sessionId,
-    userInitiated,
-    partnerScope: true,
-    ...(skipAutoNavigate ? { skipNavigate: true } : {}),
-  });
   return tabId;
 }
 

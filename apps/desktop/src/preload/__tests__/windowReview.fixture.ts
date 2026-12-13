@@ -1,3 +1,4 @@
+import { transferableAbortController } from 'node:util';
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
 import Database from 'better-sqlite3';
@@ -30,6 +31,9 @@ import { consumeWindowReview, releaseWindowReview, requestWindowReview, windowRe
 
 export let root: string;
 export async function setupWindow() {
+  const controller = transferableAbortController();
+  vi.stubGlobal('AbortController', controller.constructor);
+  vi.stubGlobal('AbortSignal', controller.signal.constructor);
   ipc.decision.mockReset();
   root = await realpath(await mkdtemp(path.join(tmpdir(), 'review-action-')));
   process.argv.push(HOST_CLIENT_MODE_ARGUMENT);
