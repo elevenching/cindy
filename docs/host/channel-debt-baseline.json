@@ -258,6 +258,7 @@
     "invoke:maker:android:status",
     "invoke:maker:answer-plugin-call:v1",
     "invoke:maker:apply-new-maker-worktree-branch-pref",
+    "invoke:maker:bot-activities:list",
     "invoke:maker:bot-group:continue",
     "invoke:maker:bot-group:create",
     "invoke:maker:bot-group:delete",
