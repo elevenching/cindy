@@ -34,6 +34,7 @@ export default {
       data: { parallelBuddy: true, followUp: 'queue' },
       viewport: { width: 360, height: 420 },
     },
+    'draft-round-trip': { about: 'Text and image drafts survive A to B to A without sending' },
     'late-attachment': {
       about: 'A cache result from the unmounted composer restores its image without replacing fresh text inside the 120ms save window',
     },
@@ -104,6 +105,32 @@ export default {
       await page.getByText('queue:Wait for the main task', { exact: true }).waitFor();
       return;
     }
+    if (ui.case === 'draft-round-trip') {
+      const editor = page.locator('.ProseMirror');
+      const toggle = page.getByTestId('toggle-composer');
+      const image = page.locator('img[alt="activity.png"]');
+      await editor.fill('Activity draft');
+      await page.locator('input[type="file"]').setInputFiles({
+        name: 'activity.png', mimeType: 'image/png', buffer: Buffer.from('fixture-image-bytes'),
+      });
+      await page.waitForFunction(() => typeof window.__composerImageCache.finish === 'function');
+      await page.evaluate(() => window.__composerImageCache.finish());
+      await image.waitFor();
+      await toggle.click();
+      await editor.waitFor();
+      assert.equal(await editor.textContent(), '');
+      assert.equal(await image.count(), 0);
+      await editor.fill('Task draft');
+      await toggle.click();
+      await image.waitFor();
+      assert.equal(await editor.textContent(), 'Activity draft');
+      await ui.capture('activity-draft');
+      await toggle.click();
+      await page.getByText('Task draft', { exact: true }).waitFor();
+      assert.equal(await image.count(), 0);
+      await ui.capture('task-draft');
+      return;
+    }
     if (ui.case === 'late-attachment') {
       await page.locator('input[type="file"]').setInputFiles({
         name: 'late.png', mimeType: 'image/png', buffer: Buffer.from('fixture-image-bytes'),
@@ -121,11 +148,11 @@ export default {
         window.__composerImageCache.finish();
         return saved;
       });
-      assert.ok(!JSON.stringify(savedBefore).includes('Keep unsaved text'));
+      assert.ok(!JSON.stringify(savedBefore ?? null).includes('Keep unsaved text'));
       await page.locator('img[alt="late.png"]').waitFor();
       assert.equal(await editor.textContent(), 'Keep unsaved text');
       await ui.capture('late-image-preserves-text');
-      await page.waitForFunction(() => JSON.stringify(window.__composerImageCache.getDraft()?.text).includes('Keep unsaved text'));
+      await page.waitForFunction(() => JSON.stringify(window.__composerImageCache.getDraft()?.text ?? null).includes('Keep unsaved text'));
       return;
     }
     if (ui.case === 'follow-up-voice') {

@@ -38,6 +38,7 @@ export default {
     activity: { about: 'Attributed recent tasks, unread result and true PR title' },
     'partner-picker': { about: 'Regular partner session picker with a docked sidebar' },
     'agent-duplex': { about: 'Agent Bot activity pages, internal scrolling, and activity archive and restore' },
+    'execution-header': { about: 'Current task title with a live picker in wide and narrow breadcrumb headers' },
     'activity-closeout-header': { about: 'Activity title, actions and closeout status in a narrow detail panel' },
     'header-icons': { about: 'Complete local private-chat action row: colours, pointer and keyboard states' },
     'header-remote': { about: 'Shared remote private-chat header retains its two permitted actions' },
@@ -48,6 +49,35 @@ export default {
     await page.getByTestId('bot-session-content-header').waitFor();
   },
   async check(page, ui) {
+    if (ui.case === 'execution-header') {
+      const wide = page.getByTestId('execution-header-922');
+      const narrow = page.getByTestId('execution-header-320');
+      const selected = page.getByTestId('selected-execution');
+      const title = 'Agent Bot三层结构与标签优化方案';
+      const trigger = narrow.getByTitle(title);
+      await trigger.waitFor();
+      await ui.capture('execution-wide', { locator: wide });
+      await ui.capture('execution-narrow', { locator: narrow });
+      await trigger.hover();
+      const next = page.getByRole('dialog').getByText(/^检查桌面端活动与任务切换/);
+      await next.hover();
+      assert.equal(await selected.textContent(), '');
+      await next.click();
+      assert.equal(await selected.textContent(), 'task-2');
+      for (const header of [wide, narrow]) {
+        const task = header.getByTitle(/^检查桌面端活动与任务切换/);
+        await task.waitFor();
+        assert.ok(await header.evaluate(node => node.scrollWidth <= node.clientWidth));
+        assert.ok(await task.evaluate(node => node.offsetWidth >= 150 && node.title === node.textContent));
+      }
+      assert.ok(await narrow.getByTitle(/^检查桌面端活动与任务切换/).evaluate(node => node.offsetHeight > 28));
+      await ui.capture('execution-long', { locator: narrow });
+      await narrow.getByTitle('Agent Bot 三层结构与标签精简').click();
+      assert.equal(await selected.textContent(), 'parent');
+      await wide.getByTitle('工作', { exact: true }).click();
+      assert.equal(await selected.textContent(), 'main');
+      return;
+    }
     if (ui.case === 'activity-closeout-header') {
       const header = page.getByTestId('agent-bot-activity-header');
       const title = header.getByRole('heading');

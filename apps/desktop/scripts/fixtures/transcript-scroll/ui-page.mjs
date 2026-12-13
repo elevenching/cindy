@@ -9,6 +9,7 @@ export default {
   real: 'Production MessageStream and subagent ConversationStream, Markdown, native wheel scrolling',
   notCovered: 'Host transcript transport, model execution, mobile',
   cases: {
+    'session-round-trip': { about: 'Restore distinct reading anchors in two sessions after switching back and forth' },
     default: { about: '300 historical main-thread messages' },
     subagent: { about: '300 historical subagent replies' },
     tools: { about: 'Expanded 300-step work group' },
@@ -39,6 +40,33 @@ export default {
       await page.getByRole('switch').click();
       await tick.waitFor({ state: 'detached' });
       assert.equal(await ticks.count(), 0);
+      return;
+    }
+    if (ui.case === 'session-round-trip') {
+      const anchor = () => scroll.evaluate(root => {
+        const top = root.getBoundingClientRect().top;
+        const first = [...root.querySelectorAll('[data-render-item-key]')].find(node => node.getBoundingClientRect().bottom > top);
+        return [first.getAttribute('data-render-item-key'), Math.round(top - first.getBoundingClientRect().top)];
+      });
+      const move = async amount => {
+        await scroll.hover();
+        await page.mouse.wheel(0, amount);
+        await page.waitForTimeout(250);
+        return anchor();
+      };
+      const toggle = async () => {
+        await page.getByTestId('switch-session').click();
+        await scroll.waitFor();
+        await page.waitForTimeout(250);
+      };
+      const activity = await move(-1680);
+      await toggle();
+      const task = await move(-780);
+      assert.notEqual(activity[0], task[0]);
+      await toggle();
+      assert.deepEqual(await anchor(), activity);
+      await toggle();
+      assert.deepEqual(await anchor(), task);
       return;
     }
     if (ui.case === 'header') {

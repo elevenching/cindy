@@ -2770,6 +2770,12 @@ describe('partner isolation, Buildr preservation, and per-session active tabs', 
       );
     expect(pillIds()).toEqual([globalPlugin.id, 'buildr-work', 'work-disp-1', 'work-disp-2']);
     expect(active).toHaveBeenLastCalledWith('work-disp-1');
+    fireEvent.click(container.querySelector('[data-tab-pill="buildr-work"] button')!);
+    expect(active).toHaveBeenLastCalledWith('buildr-work');
+    fireEvent.click(container.querySelector('[data-tab-pill="work-disp-1"] button')!);
+    expect(active).toHaveBeenLastCalledWith('work-disp-1');
+    expect(pillIds().filter(id => id === 'buildr-work')).toHaveLength(1);
+
 
     fireEvent.click(container.querySelector(`[data-tab-pill="${globalPlugin.id}"] button`)!);
     expect(active).toHaveBeenLastCalledWith(globalPlugin.id);

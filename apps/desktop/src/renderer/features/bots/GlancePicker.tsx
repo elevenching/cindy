@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Check, ChevronRight, LayoutGrid } from 'lucide-react';
+import { Check, ChevronDown, ChevronRight, LayoutGrid } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
@@ -7,8 +7,9 @@ import { SearchInput } from '@/components/ui/search-input';
 import { cn } from '@/lib/utils';
 import type { BuddyActivityPhase } from '../../../shared/buddyActivity';
 
-export function GlancePopover({ label, badge, testId, children }: {
+export function GlancePopover({ label, triggerTitle, badge, testId, children }: {
   label: string;
+  triggerTitle?: string;
   badge?: ReactNode;
   testId?: string;
   children(close: () => void, pin: () => void): ReactNode;
@@ -32,7 +33,7 @@ export function GlancePopover({ label, badge, testId, children }: {
   };
   return <Popover open={mode !== 'closed'} onOpenChange={open => open ? pin() : close()}>
     <PopoverTrigger asChild>
-      <button type="button" aria-label={label} data-testid={testId && testId + '-button'}
+      <button type="button" aria-label={triggerTitle ? `${triggerTitle} · ${label}` : label} title={triggerTitle} data-testid={testId && testId + '-button'}
         style={WINDOW_NO_DRAG_STYLE}
         aria-pressed={mode === 'pinned'}
         onPointerEnter={event => {
@@ -47,9 +48,15 @@ export function GlancePopover({ label, badge, testId, children }: {
           event.preventDefault();
           pin();
         }}
-        className={cn('cindy-button-frame relative grid size-7 shrink-0 place-items-center rounded-full hover:[--button-face-bg:var(--surface-hover)] active:[--button-face-bg:var(--surface-hover)] hover:text-[var(--text-primary)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
+        className={cn('cindy-button-frame relative hover:[--button-face-bg:var(--surface-hover)] active:[--button-face-bg:var(--surface-hover)] hover:text-[var(--text-primary)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
+          triggerTitle
+            ? 'inline-flex min-h-7 min-w-0 max-w-full items-center gap-1 rounded-md px-1 text-left font-medium text-[var(--text-primary)]'
+            : 'grid size-7 shrink-0 place-items-center rounded-full',
           mode !== 'closed' && '[--button-face-bg:var(--surface-hover)] text-[var(--text-primary)]')}>
-        <LayoutGrid size={15} aria-hidden />
+        {triggerTitle ? <>
+          <span className="min-w-0 truncate [@container(max-width:480px)]:line-clamp-2 [@container(max-width:480px)]:whitespace-normal [@container(max-width:480px)]:break-all">{triggerTitle}</span>
+          <ChevronDown size={13} className="shrink-0" aria-hidden />
+        </> : <LayoutGrid size={15} aria-hidden />}
         {badge}
       </button>
     </PopoverTrigger>

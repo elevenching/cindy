@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import { ExternalLink } from 'lucide-react';
+import { ChevronRight, ExternalLink } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { openWorkbenchTab } from '@/cindy-brain/workbenchTaskNavigation';
 import { getBucket, subscribe } from '@/features/right-sidebar/store';
@@ -32,12 +32,40 @@ export function ExecutionWorkbench({ url, sessionId }: { url: string; sessionId:
   </button>;
 }
 
-export function ExecutionPicker({ sessionId, activity, onSelect, onAll }: {
+interface ExecutionPickerProps {
+  currentTitle?: string;
   sessionId: string;
   activity: AgentBotActivityItem;
   onSelect(id: string): void;
   onAll(): void;
+}
+
+export function ExecutionBreadcrumbs({ botName, onMain, onActivity, ...picker }: ExecutionPickerProps & {
+  botName: string;
+  currentTitle: string;
+  onMain(): void;
+  onActivity(): void;
 }) {
+  const { t } = useTranslation();
+  const activityTitle = picker.activity.title || t('bots.activity.title');
+  return <nav className="flex min-w-0 flex-1 items-center gap-0.5 text-12 text-[var(--text-secondary)] [@container(max-width:480px)]:flex-col [@container(max-width:480px)]:items-start">
+    <div className="flex min-w-0 max-w-[45%] shrink-0 items-center gap-0.5 [@container(max-width:480px)]:max-w-full">
+      <button type="button" className="min-h-7 shrink-0 rounded px-1 hover:bg-[var(--surface-hover)]"
+        title={botName} onClick={onMain}>
+        {t('bots.activity.mainChat')}
+      </button>
+      <ChevronRight size={12} aria-hidden className="shrink-0" />
+      <button type="button" title={activityTitle} className="min-h-7 min-w-0 truncate rounded px-1 hover:bg-[var(--surface-hover)]"
+        onClick={onActivity}>
+        {activityTitle}
+      </button>
+    </div>
+    <ChevronRight size={12} aria-hidden className="shrink-0 [@container(max-width:480px)]:hidden" />
+    <ExecutionPicker {...picker} />
+  </nav>;
+}
+
+export function ExecutionPicker({ sessionId, activity, currentTitle, onSelect, onAll }: ExecutionPickerProps) {
   const { t } = useTranslation();
   const selected = useSyncExternalStore(
     notify => subscribe(id => { if (sessionId === id) notify(); }),
@@ -47,7 +75,7 @@ export function ExecutionPicker({ sessionId, activity, onSelect, onAll }: {
         !('selectedTaskDeviceId' in state && state.selectedTaskDeviceId) ? state.selectedTaskId : undefined;
     },
   );
-  return <GlancePopover label={t('bots.activity.executionSessions')} key={activity.rootId}>
+  return <GlancePopover label={t('bots.activity.executionSessions')} triggerTitle={currentTitle} key={activity.rootId}>
     {close => <GlanceChoices heading={activity.title || t('bots.activity.executionSessions')}
       empty={t('bots.activity.noExecutions')}
       choices={activity.projects.map(project => {

@@ -904,7 +904,10 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
         { id: task.id }, { kind: 'dm-thread', state: { rootClientId: 'second-root', activity: true } },
       ]));
       expect(getBucket('root-s1').activeTabId).toBe(task.id);
-      fireEvent.click(screen.getByLabelText('bots.activity.executionSessions'));
+      const trigger = within(screen.getByRole('navigation')).getByRole('button', { name: 'Task second · bots.activity.executionSessions' });
+      expect(trigger.textContent).toBe('Task second');
+      expect(trigger.title).toBe('Task second');
+      fireEvent.click(trigger);
       const picker = within(screen.getByRole('dialog'));
       expect(picker.getByText('Task second').closest('button')?.getAttribute('aria-current')).toBe('true');
       expect(picker.queryByText('Task first')).toBeNull();

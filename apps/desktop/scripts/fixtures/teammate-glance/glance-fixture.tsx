@@ -4,7 +4,8 @@ import { useLocation } from 'react-router-dom';
 import { useRef, useState } from 'react';
 import { RightSidebarHostProvider } from '@/features/right-sidebar/lib/rightSidebarHostContext';
 import { BotSessionContentHeaderRegistration } from '../../../src/renderer/features/bots/BotSessionContentHeader';
-import { ExecutionPicker } from '../../../src/renderer/features/bots/ExecutionPicker';
+import { ArrowUpRight, Ellipsis } from 'lucide-react';
+import { ExecutionBreadcrumbs, ExecutionPicker } from '../../../src/renderer/features/bots/ExecutionPicker';
 import { AgentBotActivityHeader } from '../../../src/renderer/features/bots/AgentBotActivityHeader';
 import type { AgentBotActivityArchiveRequest, AgentBotActivityItem, AgentBotActivityQuery } from '../../../src/shared/agentBotActivities';
 
@@ -20,7 +21,7 @@ function RouteProbe() {
   return <output hidden data-ui-page-control data-testid="header-route">{location.search}</output>;
 }
 
-function ActivityHeaderFixture() {
+function ActivityHeaderFixture({ navigation = false }: { navigation?: boolean }) {
   const [selection, setSelection] = useState<string>();
   const [archivedAt, setArchivedAt] = useState<number>();
   const [inspection, setInspection] = useState<'results' | 'status'>();
@@ -36,6 +37,28 @@ function ActivityHeaderFixture() {
     transcript: { messages: [], next: null, companionName: 'Cindy', latestResult: { clientId: 'delivered', summary: '已核对发布记录' } },
     closeout: { id: 'fixture', updatedAt: 10, inputRevision: '1:1', phase: 'pending', failure: 'inspection', items: [] },
   };
+  if (navigation) {
+    const taskActivity = {
+      ...activity, title: 'Agent Bot 三层结构与标签精简',
+      projects: activity.projects.map((project, index) => ({
+        ...project, title: index ? '检查桌面端活动与任务切换后各伙伴的阅读位置和图文草稿是否独立保留' : 'Agent Bot三层结构与标签优化方案',
+      })),
+    };
+    return <div data-ui-page-subject className="p-3">
+      {[922, 320].map(width => <div key={width} style={{ width }} data-testid={`execution-header-${width}`}
+        className="mb-4 max-w-full border-b border-[var(--border-default)] [container-type:inline-size]">
+        <div className="flex min-h-10 items-center justify-between gap-1.5 px-2.5 [@container(max-width:480px)]:py-1">
+          <ExecutionBreadcrumbs botName="工作" activity={taskActivity} sessionId="chat-1" currentTitle={taskActivity.projects[selection === 'task-2' ? 1 : 0].title}
+            onSelect={setSelection} onAll={() => setSelection('all')}
+            onMain={() => setSelection('main')} onActivity={() => setSelection('parent')} />
+          <div className="flex shrink-0 items-center gap-1 text-[var(--text-secondary)]">
+            <Ellipsis className="m-1" size={16} /><ArrowUpRight className="m-1" size={16} />
+          </div>
+        </div>
+      </div>)}
+      <output hidden data-testid="selected-execution">{selection}</output>
+    </div>;
+  }
   return <div className="w-[320px] max-w-full min-w-0 border border-[var(--border-default)]" data-ui-page-subject>
     <AgentBotActivityHeader activity={activity} heading={title}
       executions={<ExecutionPicker activity={activity} sessionId="chat-1" onSelect={setSelection} onAll={() => setInspection('status')} />}
@@ -108,7 +131,8 @@ mountPage({
         />
       </RightSidebarHostProvider>
       <RouteProbe />
-      {ctx.case === 'activity-closeout-header' ? <ActivityHeaderFixture /> : <div className="min-h-0 flex-1 p-6" data-ui-page-subject />}
+      {ctx.case === 'execution-header' ? <ActivityHeaderFixture navigation /> :
+        ctx.case === 'activity-closeout-header' ? <ActivityHeaderFixture /> : <div className="min-h-0 flex-1 p-6" data-ui-page-subject />}
     </AppFrame>
   ),
 });

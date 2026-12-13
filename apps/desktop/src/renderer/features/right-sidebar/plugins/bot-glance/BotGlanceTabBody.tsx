@@ -1,5 +1,5 @@
 import { beginSidebarSelection, captureSidebarSelection } from '../../lib/sidebarSelection';
-import { ExecutionPicker } from '@/features/bots/ExecutionPicker';
+import { ExecutionBreadcrumbs } from '@/features/bots/ExecutionPicker';
 import { useAgentBotActivities } from '@/features/bots/useAgentBotActivities';
 import { openDmThreadTab } from '../../lib/openTopicTab';
 import { requestRightSidebarVisibility } from '../../lib/sidebarCommands';
@@ -13,7 +13,6 @@ import {
   Archive,
   ArrowUpRight,
   BookOpen,
-  ChevronRight,
   GitPullRequest,
   Home,
   Monitor,
@@ -538,21 +537,14 @@ function BotGlanceTabBodyInner({
       data.allTasks.find((item) => item.session.id === state.selectedTaskId &&
         (item.session.deviceLinkDeviceId ?? null) === (state.selectedTaskDeviceId ?? null)) ?? null;
     const delegation = data.delegationsByChildId.get(state.selectedTaskId) ?? null;
+    const executionTitle = activity?.projects.find(project => project.sessionId === state.selectedTaskId)?.title?.trim();
     const navigation = activity ? (
-      <nav className="flex min-w-0 flex-1 items-center gap-0.5 text-12 text-[var(--text-secondary)]">
-        <button type="button" className="min-h-7 shrink-0 rounded px-1 hover:bg-[var(--surface-hover)]"
-          title={liveBot.name} onClick={() => requestRightSidebarVisibility('close', { sessionId: ctx.sessionId, userInitiated: true })}>
-          {t('bots.activity.mainChat')}
-        </button>
-        <ChevronRight size={12} aria-hidden className="shrink-0" />
-        <button type="button" title={activity.title} className="min-h-7 min-w-0 truncate rounded px-1 hover:bg-[var(--surface-hover)]"
-          onClick={() => void openDmThreadTab({ botId: liveBot.id, rootSessionId: ctx.sessionId,
-            rootClientId: activity.rootId, activity: true }).catch(() => toast.error(t('bots.dmThread.openFailed')))}>
-          {activity.title || t('bots.activity.title')}
-        </button>
-        <ChevronRight size={12} aria-hidden className="shrink-0" />
-        <ExecutionPicker activity={activity} sessionId={ctx.sessionId} onSelect={selectTask} onAll={() => selectTask(null)} />
-      </nav>
+      <ExecutionBreadcrumbs activity={activity} sessionId={ctx.sessionId} botName={liveBot.name}
+        currentTitle={executionTitle || selectedItem?.session.title?.trim() || t('bots.activity.openSession')}
+        onMain={() => requestRightSidebarVisibility('close', { sessionId: ctx.sessionId, userInitiated: true })}
+        onActivity={() => void openDmThreadTab({ botId: liveBot.id, rootSessionId: ctx.sessionId,
+          rootClientId: activity.rootId, activity: true }).catch(() => toast.error(t('bots.dmThread.openFailed')))}
+        onSelect={selectTask} onAll={() => selectTask(null)} />
     ) : undefined;
     return (
       <div className={ROOT_CLASS_NAME}>
@@ -564,7 +556,7 @@ function BotGlanceTabBodyInner({
           <BotTaskDetailPane
             key={JSON.stringify([state.selectedTaskDeviceId, state.selectedTaskId])}
             navigation={navigation}
-            executionTitle={activity?.projects.find(project => project.sessionId === state.selectedTaskId)?.title}
+            executionTitle={executionTitle}
             rootSessionId={ctx.sessionId}
             bot={liveBot}
             selectedTaskId={state.selectedTaskId}

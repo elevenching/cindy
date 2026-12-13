@@ -69,9 +69,9 @@ if (ctx.data.headerNoMatch) {
   for (const entry of plugin.manifest.mcpApps?.host?.contributions ?? []) entry.match = { roles: ['assistant'] };
 }
 
-function CacheComposer() {
-  const attachmentState = useAttachments('fixture-cache-draft');
-  return <ChatInput sessionId="fixture-cache-draft" initialWorkingDir="/fixture"
+function CacheComposer({ sessionId = 'fixture-cache-draft' }: { sessionId?: string }) {
+  const attachmentState = useAttachments(sessionId);
+  return <ChatInput sessionId={sessionId} initialWorkingDir="/fixture"
     runtimeAgentKind="codex" vendorKey="codex" deviceLinkDeviceId={null}
     initialModel="fixture-chat" initialProviderId="openai" attachmentState={attachmentState}
     hideRuntimeControls showFolderPicker={false} disableAutofocus onSend={async () => true} />;
@@ -81,7 +81,9 @@ function CacheScenario() {
   const [visible, setVisible] = useState(true);
   return <main className="flex h-screen flex-col justify-center gap-6 bg-[var(--surface-base)] p-6 text-[var(--text-primary)]">
     <button data-testid="toggle-composer" onClick={() => setVisible(value => !value)}>Toggle composer</button>
-    {visible ? <CacheComposer /> : null}
+    {ctx.case === 'draft-round-trip'
+      ? <CacheComposer key={String(visible)} sessionId={visible ? 'fixture-cache-draft' : 'other-draft'} />
+      : visible ? <CacheComposer /> : null}
   </main>;
 }
 
@@ -300,6 +302,6 @@ void mountPage({
     else localStorage.removeItem('chat.sendShortcutPreference');
     (window as unknown as { __pluginActions: string[] }).__pluginActions = pluginActions;
     (window as unknown as { __pluginItemValues: string[] }).__pluginItemValues = pluginItemValues;
-    return <PluginUiProvider enabled={ctx.case !== 'parallel-while-running'}>{ctx.case === 'late-attachment' ? <CacheScenario /> : <Fixture />}</PluginUiProvider>;
+    return <PluginUiProvider enabled={ctx.case !== 'parallel-while-running'}>{ctx.case === 'late-attachment' || ctx.case === 'draft-round-trip' ? <CacheScenario /> : <Fixture />}</PluginUiProvider>;
   },
 });

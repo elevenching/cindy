@@ -52,6 +52,15 @@ function SnapshotProbe() {
     <output data-testid="saved-position" className="sr-only">{snapshot}</output>
   </div>;
 }
+function SessionRoundTrip() {
+  const [session, setSession] = useState('activity');
+  return <div className="h-screen" data-ui-page-subject>
+    <button className="fixed right-2 top-2 z-50" data-testid="switch-session"
+      onClick={() => setSession(value => value === 'activity' ? 'task' : 'activity')}>{session}</button>
+    <MessageStream key={session} workingDir="" historyLoaded messages={messages} sessionId={session} />
+  </div>;
+}
+
 function Subject({ subagent, tools, header }: { subagent: boolean; tools: boolean; header: boolean }) {
   return <div className="flex h-screen flex-col bg-[var(--surface)]" data-ui-page-subject>
     {header && <SnapshotProbe />}
@@ -68,5 +77,5 @@ function Subject({ subagent, tools, header }: { subagent: boolean; tools: boolea
 void mountPage({ route: '/fixture',
   host: () => ({ agentIsland: { onSessionActivity: subscription('activity') }, maker: { polishWorkingStatus: async () => null },
     onSelectionContextMenuAddToChat: subscription('selection-context-menu') }),
-  render: ctx => ctx.case === 'companion-navigation' ? <CompanionNavigation /> : <Subject subagent={ctx.case === 'subagent'} tools={ctx.case === 'tools'} header={ctx.case === 'header'} />,
+  render: ctx => ctx.case === 'session-round-trip' ? <SessionRoundTrip /> : ctx.case === 'companion-navigation' ? <CompanionNavigation /> : <Subject subagent={ctx.case === 'subagent'} tools={ctx.case === 'tools'} header={ctx.case === 'header'} />,
 });

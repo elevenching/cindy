@@ -458,7 +458,7 @@ export function BotTaskDetailPane({
         data-testid="bot-glance-task-header"
         className="[container-type:inline-size] shrink-0 border-b border-[var(--border-default)]"
       >
-        <div className="flex h-10 items-center justify-between gap-1.5 px-2.5">
+        <div className={cn('flex min-h-10 items-center justify-between gap-1.5 px-2.5', navigation && '[@container(max-width:480px)]:py-1')}>
           {navigation ?? <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
             <Tip text={t('bots.glance.tabTitle')}>
               <button
