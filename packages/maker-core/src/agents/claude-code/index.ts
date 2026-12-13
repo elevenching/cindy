@@ -4129,6 +4129,10 @@ export class ClaudeCodeAgent extends BaseAgent {
     function teardownDeadHandle(logLabel: string): void {
       resetClaudeGenerationTiming(runtimeState.generation);
       discardActiveContinuation(logLabel);
+      clearUpstreamResponseIdle();
+      discardDeferredResumeFailure();
+      resetToolLoopGuards();
+      continuationListeners.clear();
       turnInFlight = false;
       clearBridgeState();
       pendingToolIds.clear();
@@ -5854,6 +5858,10 @@ export class ClaudeCodeAgent extends BaseAgent {
       });
     };
     const requireNativeModel = Symbol('requireNativeModel');
+    const emptyBackgroundTasks = Object.freeze([]) as unknown as ReturnType<
+      NonNullable<AgentSessionHandle['listBackgroundTasks']>
+    >;
+
     const handle: AgentSessionHandle = {
       disabledSkillPaths: disabledSkillSnapshot,
       appliedClaudeToolSearch: opts.remoteHostId ? undefined : env.ENABLE_TOOL_SEARCH,
@@ -6607,7 +6615,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       },
 
       listBackgroundTasks() {
-        if (closed) return [];
+        if (closed || runningBackgroundTasks.size === 0) return emptyBackgroundTasks;
         return Array.from(runningBackgroundTasks, ([taskId, info]) => ({
           taskId,
           ...(info.taskType ? { taskType: info.taskType } : {}),
@@ -6661,6 +6669,9 @@ export class ClaudeCodeAgent extends BaseAgent {
           resetClaudeGenerationTiming(runtimeState.generation);
           discardActiveContinuation('session_closed');
           clearUpstreamResponseIdle();
+          discardDeferredResumeFailure();
+          resetToolLoopGuards();
+          continuationListeners.clear();
           pendingToolIds.clear();
           turnInFlight = false;
           clearBridgeState();
@@ -6705,6 +6716,9 @@ export class ClaudeCodeAgent extends BaseAgent {
               resetClaudeGenerationTiming(runtimeState.generation);
               discardActiveContinuation('session_detached', true);
               clearUpstreamResponseIdle();
+              discardDeferredResumeFailure();
+              resetToolLoopGuards();
+              continuationListeners.clear();
               pendingToolIds.clear();
               turnInFlight = false;
               clearBridgeState();
