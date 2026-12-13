@@ -26,7 +26,7 @@ vi.mock('../../appSessionState.js', () => ({
 import { resolveBotFollowUpBehavior } from '../../../shared/botChatSettings.js';
 import type { BotModelRoute } from '../../../shared/botModelChain.js';
 import { createBotChatSettingsStore } from '../bot-chat-settings-store.js';
-import { createBotDispatchModelStore } from '../bot-dispatch-model-settings-store.js';
+import { createBotDispatchModelStore } from '../bot-dispatch-model-settingsCore.js';
 import { resolveBuddyDispatchSendParams } from '../../maker-ipc/buddyDispatchModelRoute.js';
 
 let tempDir = '';
@@ -99,7 +99,7 @@ describe('createBotDispatchModelStore (2B)', () => {
 
   it('defaults to unset (null), persists a single local route with effort, and removes override on reset', async () => {
     const ownerA = path.join(tempDir, 'owner-a');
-    const store = createBotDispatchModelStore({ legacyUserDataDir: () => tempDir, log: state.log });
+    const store = createBotDispatchModelStore({ legacyUserDataDir: () => tempDir, isCustomModelGroup: () => false, log: state.log });
 
     expect(store.readBotDispatchModelSettingsState({ rootPath: ownerA })).toMatchObject({
       value: { modelChain: [] },
@@ -124,13 +124,41 @@ describe('createBotDispatchModelStore (2B)', () => {
 
   it('rejects empty routes and remote device routes', async () => {
     const ownerA = path.join(tempDir, 'owner-a');
-    const store = createBotDispatchModelStore({ legacyUserDataDir: () => tempDir, log: state.log });
+    const store = createBotDispatchModelStore({ legacyUserDataDir: () => tempDir, isCustomModelGroup: () => false, log: state.log });
 
     await expect(store.writeBotDispatchModelSettings([], { rootPath: ownerA }))
       .rejects.toThrow('valid route');
     await expect(store.writeBotDispatchModelSettings([{ ...codexSolMedium, agentDeviceId: 'remote-mac' }], { rootPath: ownerA }))
       .rejects.toThrow('local route');
   });
+});
+
+it('follows a custom group for both settings and dispatch when a saved model carried its own tuning', async () => {
+  const store = createBotDispatchModelStore({
+    legacyUserDataDir: () => tempDir,
+    isCustomModelGroup: (id) => id === 'dispatch-group',
+    log: state.log,
+  });
+  const settingsFile = path.join(tempDir, 'bot-dispatch-model-settings.json');
+  const savedRoute = {
+    harness: 'codex', model: 'gpt-6.2-sol', providerId: 'openai', modelGroup: 'dispatch-group', effort: 'max', fastMode: true,
+  };
+  const groupRoute = { ...savedRoute, effort: '', fastMode: false };
+  await fs.writeFile(settingsFile, JSON.stringify({ modelChain: [savedRoute] }));
+
+  expect(store.readBotDispatchModelSettingsState().value.modelChain).toEqual([groupRoute]);
+  expect(resolveBuddyDispatchSendParams(store.readEffectiveBotDispatchRoute())).toEqual({
+    modelGroup: 'dispatch-group',
+    execution: { fastMode: false },
+  });
+  expect(JSON.parse(await fs.readFile(settingsFile, 'utf8')).modelChain).toEqual([savedRoute]);
+
+  expect((await store.writeBotDispatchModelSettings([savedRoute])).value.modelChain).toEqual([groupRoute]);
+  expect(JSON.parse(await fs.readFile(settingsFile, 'utf8')).modelChain).toEqual([groupRoute]);
+
+  const mergedRoute = { ...savedRoute, modelGroup: 'merged-source' };
+  await store.writeBotDispatchModelSettings([mergedRoute]);
+  expect(store.readEffectiveBotDispatchRoute()).toEqual(mergedRoute);
 });
 
 describe('resolveBuddyDispatchSendParams (2B)', () => {
