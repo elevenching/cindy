@@ -43,12 +43,28 @@ export async function assertBotTaskCoordination(
   }
 }
 
+type CheckpointDb = ReturnType<typeof getDbClient>['drizzle'];
+
 export async function readBuddyActivityCheckpoint(
+  db: CheckpointDb, targetSessionId: string, clientId: string, receipt: BotTaskCoordination,
+) {
+  const state = await checkpointState(db, targetSessionId, clientId, receipt);
+  return state === 'continued' ? 'covered' as const : state;
+}
+
+export async function canUseActivityCheckpoint(
+  db: CheckpointDb, targetSessionId: string, clientId: string, receipt: BotTaskCoordination, command: BuddyActivityCommand,
+) {
+  const state = await checkpointState(db, targetSessionId, clientId, receipt);
+  return state === 'ready' || (state === 'continued' && command.action === 'post' && command.message_kind === 'progress');
+}
+
+async function checkpointState(
   db: ReturnType<typeof getDbClient>['drizzle'],
   targetSessionId: string,
   clientId: string,
   receipt: BotTaskCoordination,
-): Promise<'covered' | 'ready' | 'recipient-changed' | undefined> {
+): Promise<'continued' | 'covered' | 'ready' | 'recipient-changed' | undefined> {
   if (!receipt.delegationId.startsWith(BUDDY_ACTIVITY_ROW_PREFIX)
     || !Number.isSafeInteger(receipt.runSequence) || receipt.runSequence < 1) return;
   const id = receipt.delegationId.slice(BUDDY_ACTIVITY_ROW_PREFIX.length);
@@ -92,9 +108,12 @@ export async function readBuddyActivityCheckpoint(
     publication?: { sessionId?: string; sourceRevision?: number };
     currentReply?: { sessionId?: string; sourceRevision?: number };
     checkpoint?: { sessionId?: string; settled?: boolean; routeBlocked?: boolean; ready?: boolean };
-    duplex?: { rootId?: string; laneSessionId?: string };
+    duplex?: { rootId?: string; laneSessionId?: string; activeAssignmentIds?: string[] };
     assignmentInputId?: string;
     assignmentSenderId?: string;
+    coordinatedContinuations?: string[];
+    cancellation?: unknown;
+    continuation?: unknown;
   };
   try {
     context = JSON.parse(row.context);
@@ -118,7 +137,16 @@ export async function readBuddyActivityCheckpoint(
     const linkedLane = Boolean(parent && localRecipient && row.canonicalSessionId === parent
       && row.recipientRole === 'thread' && row.recipientRoute === agentBotActivityRouteKey(parent, context.duplex.rootId));
     if (!linkedLane) return pinnedLane && originalRecipient === targetSessionId && currentExecution ? 'recipient-changed' : undefined;
-    if (row.revision > receipt.runSequence) return 'covered';
+    if (row.revision > receipt.runSequence) {
+      if (pinnedLane
+        && row.executionStatus === 'active' && row.status === 'running'
+        && !context.checkpoint && !context.cancellation && !context.continuation
+        && context.assignmentSenderId === parent
+        && context.assignmentInputId === `buddy-activity:continue:${id}:${receipt.runSequence}`
+        && context.duplex.activeAssignmentIds?.at(-1) === context.assignmentInputId
+        && context.coordinatedContinuations?.at(-1) === clientId) return 'continued';
+      return 'covered';
+    }
     const root = parent && await readAgentBotActivityRoot(db, parent, context.duplex.rootId);
     if (!root || readAgentBotArchiveTime(root.agentMeta, context.duplex.rootId) !== null || context.checkpoint?.routeBlocked)
       return 'recipient-changed';

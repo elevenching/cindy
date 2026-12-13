@@ -9,7 +9,7 @@ import { createDrizzleProxy } from '../../localDb/client/drizzleProxy.js';
 import type { DbClient } from '../../localDb/client/DbClient.js';
 import { settleBuddyActivityCurrentReply } from '../../localDb/worker/opHandlers/buddyActivityReplyTx.js';
 import type { DbTransport } from '../../localDb/client/DbTransport.js';
-import { canUseCanonicalBuddyCheckpoint, readBuddyActivityCheckpoint } from '../botTaskCoordination.js';
+import { canUseActivityCheckpoint, canUseCanonicalBuddyCheckpoint, readBuddyActivityCheckpoint } from '../botTaskCoordination.js';
 import { agentBotAnswerId, readParallelBuddyMeta } from '../../../shared/buddyParallelDm.js';
 import { patchAgentBotTarget, readAgentBotControlSource, visibleDuplexGoals, readAgentBotActivityQuestionSource, readAgentBotBackground, readAgentBotDiscussionModel, readAgentBotEventIndex, reserveAgentBotAutomaticTurns, isAgentBotReceiptCurrent, readAgentBotGoalVersion, listAgentBotUnobservedPublications, readAgentBotRelayedEvidence, updateAgentBotInput } from '../agentBotLedger.js';
 import { AGENT_BOT_BACKGROUND_BUDGET, buildAgentBotActivityTurnEnvelope } from '../agentBotActivityPolicy.js';
@@ -243,8 +243,8 @@ function reviewResult(service: ReturnType<typeof createBuddyActivityService>, f:
 
 function continueCheckpoint(service: ReturnType<typeof createBuddyActivityService>, f: ReturnType<typeof fixture>,
   rootId: string, id: string, childSessionId: string, message: string, ports = f.ports) {
-  const { coordination } = checkpointFor(f, id);
-  return service.appendDuplexGoals({ id, parentSessionId: 'lead', childSessionId, rootId, inputIds: [] }, message,
+  const { coordination, clientId } = checkpointFor(f, id);
+  return service.appendDuplexGoals({ id, parentSessionId: 'lead', childSessionId, rootId, inputIds: [], coordinationKey: clientId }, message,
     ports, undefined, { expectedRevision: coordination.runSequence, checkpoint: coordination });
 }
 
@@ -2526,6 +2526,17 @@ it('keeps verifying during a supplement and associates the completion with its e
   const checkpoint = checkpointFor(f, activity.id, completed.revision);
   expect(checkpoint.sessionId).toBe('lane-A');
   expect(await readBuddyActivityCheckpoint(db, checkpoint.sessionId, checkpoint.clientId, checkpoint.coordination)).toBe('ready');
+  expect(await continueCheckpoint(f.service, f, 'A', activity.id, activity.sessionId, 'Check C', ports)).toBe(true);
+  const check = (command: Parameters<typeof canUseActivityCheckpoint>[4]) =>
+    canUseActivityCheckpoint(db, checkpoint.sessionId, checkpoint.clientId, checkpoint.coordination, command);
+  const progress = { action: 'post', key: 'update', message_kind: 'progress', message: 'Checking C' } as const;
+  expect(await check(progress)).toBe(true);
+  expect(await readBuddyActivityCheckpoint(db, checkpoint.sessionId, checkpoint.clientId, checkpoint.coordination)).toBe('covered');
+  expect(await check({ action: 'read' })).toBe(false);
+  expect(await check({ ...progress, message_kind: 'chat' })).toBe(false);
+  expect(await continueCheckpoint(f.service, f, 'A', activity.id, activity.sessionId, 'Repeat', ports)).toBe(false);
+  expect(await f.service.appendDuplexGoals({ ...destination, inputIds: ['D'] }, 'Check D', ports)).toBe(true);
+  expect(await check(progress)).toBe(false);
 });
 
 it('archives a derived root independently and reads its unsolicited posts only while the root is visible', async () => {

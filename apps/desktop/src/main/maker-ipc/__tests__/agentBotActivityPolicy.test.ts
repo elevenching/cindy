@@ -136,15 +136,17 @@ describe('agentBotActivityPolicy', () => {
     for (const id of ['m1', 'm2', 'outside']) expect(() => claim(id)).toThrow();
     expect(() => selectNewDuplexProjectInputIds({ ...selection, sourceId: 'm3', requested: new Set(['m4']) })).toThrow();
     expect(agentBotExecutionRequest([{ id: 'm4', text: '核价', constraints: ['不得下单'] }], '限今天'))
-      .toContain('{"id":"m4","text":"核价","constraints":["不得下单"]}');
-    expect(agentBotExecutionRequest([], '核对进展')).toBe('核对进展');
+      .toMatchObject({ message: '核价\n不得下单', context: expect.stringContaining('限今天') });
+    expect(agentBotExecutionRequest([], '核对进展').message).toBe('核对进展');
+    expect(agentBotExecutionRequest([{ id: 'file', text: '', constraints: [] }], '查看附件').authoredText).toBeUndefined();
     const ownerText = '按你推荐的方案实现并交付收尾';
     const original = '之前方案'.repeat(220) + '带简短活动名，保留轻量已接收。';
     const implementation = agentBotExecutionRequest([{ id: 'new', text: ownerText, constraints: [] }], '按约定核验',
       [{ id: 'proposal', role: 'assistant', text: original }]);
-    expect(implementation).toContain(original);
-    expect(implementation).toContain(ownerText);
-    expect(implementation).not.toContain('Do not change source');
+    expect(implementation.message).toBe(ownerText);
+    expect(implementation.context).toContain(original);
+    expect(implementation.context).toContain('按约定核验');
+    expect(implementation.context).not.toContain('proposal');
     expect(buildAgentBotActivityTurnEnvelope({ isInitialTurn: false, explicitPointer: null, projects: [],
       ownerText, afterDelivery: 'closeout' })).toContain('after verified delivery');
   });
