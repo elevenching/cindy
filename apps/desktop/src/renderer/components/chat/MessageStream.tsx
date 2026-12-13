@@ -3591,7 +3591,6 @@ export function MessageStream({
       historySnapshot?.ready,
       workGroupProjection,
       forkOrigin,
-      visibleGeneratedFileKeys,
     ],
   );
   const turnHeadersEnabled = !simplifiedBotConversation && Boolean(turnExecution);

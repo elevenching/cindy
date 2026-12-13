@@ -1531,15 +1531,11 @@ describe('restart persistence and cross-window changes', () => {
       const unsubShared = fresh.subscribeDraft('shared-task', (source) => {
         sharedSources.push(source);
       });
-      asOtherWindow(storage, dispatchStorage, () => {
-        storage.setItem(
-          sharedKey,
-          JSON.stringify({ v: 1, text: plainTextToTiptapDoc('from other window'), updatedAt: Date.now() }),
-        );
-      });
-      asOtherWindow(storage, dispatchStorage, () => {
-        removePersistedComposerDraft(`owner:${owner}:shared-task`);
-      });
+      const external = JSON.stringify({ v: 1, text: plainTextToTiptapDoc('from other window'), updatedAt: Date.now() });
+      storage.setItem(sharedKey, external);
+      dispatchStorage(sharedKey, external);
+      storage.removeItem(sharedKey);
+      dispatchStorage(sharedKey, null, JSON.stringify({ v: 1, cleared: true }));
       fresh.saveDraft('shared-task', draft({ text: plainTextToTiptapDoc('local edit') }));
       fresh.clearDraftAndNotify('shared-task');
       expect(sharedSources).toEqual(['storage-sync', 'storage-sync', 'local', 'clear']);

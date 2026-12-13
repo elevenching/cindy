@@ -46,7 +46,7 @@ describe('useRetainedBrowserTabHosts', () => {
     const { unmount } = renderHook(
       ({ current }: { current: readonly TabBodyHostDescriptor[] }) => {
         renders += 1;
-        return useRetainedBrowserTabHosts(current);
+        return useRetainedBrowserTabHosts(current, []);
       },
       { initialProps: { current: [] as TabBodyHostDescriptor[] } },
     );
@@ -85,7 +85,7 @@ describe('useRetainedBrowserTabHosts', () => {
     const { result, rerender, unmount } = renderHook(
       ({ current }: { current: readonly TabBodyHostDescriptor[] }) => {
         renders += 1;
-        return useRetainedBrowserTabHosts(current);
+        return useRetainedBrowserTabHosts(current, []);
       },
       { initialProps: { current: [hostA] as TabBodyHostDescriptor[] } },
     );

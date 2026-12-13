@@ -1,4 +1,3 @@
-import { Button } from '@/components/ui/button';
 import { isWindowSlashCommand } from '@/../shared/windowSlashCommands';
 import '@/styles/chatContentDirection.css';
 import { WinterCap } from '@/components/xmas/WinterDecor';

@@ -1734,21 +1734,6 @@ function ExpandedView({
       .filter(session => matchesPluginSessionSource(session, filter.pluginSources)),
     [statusIndependentSidebarSessions, inboxFilter, taskCreatorIndex, filter.pluginSources, inboxHideAttentionSignals],
   );
-  const inboxSourceSessions = useMemo(() => {
-    if (dedupeInboxNestedTasks) {
-      let anyOmitted = false;
-      for (const session of baseInboxSourceSessions) {
-        if (alreadyShownWithPartner(session)) {
-          anyOmitted = true;
-          break;
-        }
-      }
-      if (anyOmitted) {
-        return baseInboxSourceSessions.filter((session) => !alreadyShownWithPartner(session));
-      }
-    }
-    return baseInboxSourceSessions;
-  }, [baseInboxSourceSessions, alreadyShownWithPartner, dedupeInboxNestedTasks]);
   const isInboxTeammateTask = useCallback(
     (session: Session) => isDispatchedTask(session) || isTeammateOwnInboxTask(session),
     [isDispatchedTask],

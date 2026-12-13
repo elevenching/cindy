@@ -162,7 +162,6 @@ export function ModelGroupsPickerSection({
     mountedRef.current = true;
     return () => { mountedRef.current = false; };
   }, []);
-  const [quickEffortOpen, setQuickEffortOpen] = useState<{ rowKey: string; anchor: HTMLElement } | null>(null);
 
   const device = deviceId ? picker.devices?.find((item) => item.deviceId === deviceId) : undefined;
   const rows = useModelGroupPickerRows(device?.config ?? picker.config, device?.deviceId);

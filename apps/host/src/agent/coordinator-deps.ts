@@ -135,6 +135,12 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
   return explicitPorts<HostCoordinatorDeps>({
     now: Date.now,
     assertNewInputAccepted: deps.maintenance?.assertAccepting,
+    onQueuedStartBlocked: undefined,
+    inheritSameTurnRecovery: (previous, steer) => {
+      const mode = ctx.autoResume.readModelGroupInputMode?.(previous.createOpts);
+      if (mode !== undefined) ctx.markModelGroupInput?.(steer.createOpts, mode);
+      ctx.autoResume.inheritSameTurnRecovery(previous, steer);
+    },
     mayStartQueuedDispatch: id => !deps.maintenance?.closed && ctx.mayStartQueuedDispatch(id),
     async assertQueuedOrcaAuthority(id, item) {
       if (!ctx.mayStartQueuedDispatch(id)) throw new Error('The service is not accepting new input');

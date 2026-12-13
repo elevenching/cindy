@@ -7990,9 +7990,6 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             }
             if (newTaskTeam && !isCurrentDataOwner()) return;
             if (needsSlashHandoff) {
-              if (newTaskTeam) {
-                rememberRecoverableHandoff(newSession.id, 'message', message, currentBuiltInSkillIntent());
-              }
               setPending(newSession.id, {
                 text: message,
                 builtInSkillIntent: currentBuiltInSkillIntent(),
@@ -8022,7 +8019,6 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             if (newTaskTeam) {
               releaseFirstInputHandoff = worktreeCreationStore.holdFirstInputHandoff(newSession.id);
               rememberRecoverableHandoff(newSession.id, 'message', message, currentBuiltInSkillIntent());
-              handOffDraftToSession();
               navigateToSession();
               navigatedWithTeam = true;
               const team = await startNewTaskTeam(newSession.id, newTaskTeam, message, { firstMessageIdentity: teamFirstMessageIdentity, leadTitle: newSession.title });
@@ -8080,7 +8076,6 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             );
             const sendPromise = newTaskTeam ? deliverRecoverableHandoff(newSession.id, sendFirstMessage) : sendFirstMessage();
             if (!navigatedWithTeam) {
-              handOffDraftToSession();
               navigateToSession();
             }
             const delivery = sendPromise.then(
@@ -8116,7 +8111,6 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             log.error('[draft send]', err);
             restoreFirstMessageDraft();
             if (!navigatedWithTeam) {
-              handOffDraftToSession();
               navigateToSession();
             }
           } finally {

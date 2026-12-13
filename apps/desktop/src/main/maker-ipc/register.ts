@@ -135,8 +135,7 @@ import { sharedNativeSessionNeedsAccountIndexScrub } from '../im/shared/channelS
 import { FORWARDED_REQUEST_RECEIPT, verifiedOwnerRequestText, type AgentRequestReceipt } from '../../shared/forwardedRequest.js';
 import { broadcastBotLinkedProjectsChanged } from './botLinkedProjectStore.js';
 import { onBotRemoteResourceChanged, scheduleBotRemoteResourceChangedForFollowedSession, scheduleBotRemoteResourceChangedForSession } from './botRemoteResourceInvalidation.js';
-import { onBotReadStateChanged, loadAcknowledgedBotReadState } from './botReadStateStore.js';
-import { GROUP_FAILURE_READ_PREFIX } from '@cindy/maker-shared/teammate-status';
+import { onBotReadStateChanged } from './botReadStateStore.js';
 import { createBuddyActivityService, isAgentBotExecutionAssignment, isAgentBotScopedTask, isCancelledActivityInput, type ActivityStopTarget, type ActivityStopState, type DuplexCloseoutCheckpoint, isQueuedAgentBotSupplement, buddyActivityReturnRoute, publishBuddyFollowUpReceipt, listBuddyActivities, noteBuddyActivityInteraction, projectDisplayNameFromPath, readPersistedActivityTerminal, resolveBuddyProjectDispatchPlan, resolveBuddyProjectWorktreeBase } from './buddyActivity.js';
 import {
   archiveDeliveredBuddySessionDetail,
@@ -21666,14 +21665,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       desktopProviderUseResumed(missed);
       notifyBuddyHandoffRulesResumed();
     },
-    readGroupFailureAcknowledgements: () => {
-      try { return loadAcknowledgedBotReadState(); } catch { return {}; }
-    },
-    onGroupFailureAcknowledged: (listener) => onBotReadStateChanged((keys) => {
-      const groupIds = new Set(keys.flatMap(key => key.startsWith(GROUP_FAILURE_READ_PREFIX)
-        ? [key.slice(GROUP_FAILURE_READ_PREFIX.length).split('.', 1)[0]] : []));
-      if (groupIds.size) listener([...groupIds]);
-    }),
     onChatMessageNotification: (event, current) => {
       if (!current() || !getDesktopNotificationsEnabled()) return;
       if (event.conversationKind !== 'direct' && getAgentIslandService()?.notifyGroupChat(event.groupId)) return;

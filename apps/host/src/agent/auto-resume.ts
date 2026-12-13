@@ -129,6 +129,7 @@ export function createHostAutoResume(ports: HostAutoResumePorts) {
     observeSleepDecision: undefined,
     sleepGate: OFF_SLEEP_WORK_GATE,
     isLocalSleepExecution: undefined,
+    isModelSilenceSameSourceEnabled: undefined,
     canSwitchAccountNow: undefined,
     saveTurnStartedAtForDeferred: sessionId => ports.history(sessionId).saveTurnStartedAtForDeferred(sessionId),
     beginSchedulerAutoResume: () => {},
@@ -163,6 +164,7 @@ export function createHostAutoResume(ports: HostAutoResumePorts) {
   return {
     ...runtime,
     ...hooks,
+    readModelGroupInputMode: ports.readModelGroupInputMode,
     createUserMessage,
     resetForExplicitStop(sessionId: string) {
       silentStopAutoResumeGuard.noteSessionReset(sessionId);

@@ -261,7 +261,7 @@ export async function computeModelGroupSwitchOffer(
   const facts = await deps.candidateFacts(
     eligible,
     context,
-    { sshHostId, snapshotOnly: recovery?.snapshotOnly },
+    recovery?.snapshotOnly ? { sshHostId, snapshotOnly: true } : sshHostId ? { sshHostId } : undefined,
   );
 
   const picked = pickRecoveryCandidate(eligible, facts, {
