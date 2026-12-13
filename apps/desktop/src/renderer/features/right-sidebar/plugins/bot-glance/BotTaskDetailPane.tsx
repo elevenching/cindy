@@ -36,7 +36,7 @@ import { BotAvatar } from '@/features/bots/BotAvatar';
 import { formatBotListTimestamp } from '@/features/bots/botListDisplay';
 import type { BotChatIdentity } from '@/features/bots/BotSessionContentHeader';
 import { BotTaskStatusIcon, type BotTaskVisualStatus } from '@/features/bots/BotTaskStatusIcon';
-import { DetailTitleSwitcher } from '@/features/bots/ExecutionPicker';
+import { DetailTitleSwitcher, isTaskTitleCandidate } from '@/features/bots/ExecutionPicker';
 import { TeammateSessionMenu } from '@/features/bots/TeammateSessionMenu';
 import {
   botTaskHarnessLabel,
@@ -406,7 +406,8 @@ export function BotTaskDetailPane({
     taskItem?.session.title?.trim() ||
     (taskItem ? t('bots.collab.backgroundTask') : t('ccAgent.common.loading'));
   const switchableTitle = new Set(allTasks
-    .map((item) => `${item.session.deviceLinkDeviceId ?? ''}:${item.session.id}`)).size > 1;
+    .filter((item) => isTaskTitleCandidate(item.session))
+    .map((item) => item.session.id)).size > 1;
   const harness = taskItem ? botTaskHarnessLabel(taskItem.session) : null;
   const liveDetail = taskItem ? botTaskLiveDetail(taskItem, t) : null;
   const age = taskItem ? formatBotListTimestamp(taskItem.activityAt, Date.now(), t) : '';

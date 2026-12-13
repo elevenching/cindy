@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DetailTitleSwitcher, type TaskTitleItem } from '../ExecutionPicker';
 
@@ -36,17 +36,36 @@ describe('DetailTitleSwitcher', () => {
     expect(onViewAll).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps the same session on different devices as separate choices', () => {
+  it('dedupes the same session even when device metadata differs and keeps the selected copy', () => {
     const onSelectTask = vi.fn();
     render(<DetailTitleSwitcher title="Task A" selectedTaskId="a" selectedTaskDeviceId="mac"
       tasks={[
         { session: { id: 'a', title: 'Task A' }, bucket: 'working' },
         { session: { id: 'a', title: 'Task A', deviceLinkDeviceId: 'mac', deviceLinkDeviceName: 'Mac-mini' }, bucket: 'working' },
+        { session: { id: 'b', title: 'Task B' }, bucket: 'working' },
       ]}
       onSelectTask={onSelectTask} onViewAll={vi.fn()} />);
     fireEvent.click(screen.getByRole('button', { name: 'Task A · bots.activity.executionSessions' }));
-    fireEvent.click(screen.getByText('Mac-mini'));
+    const choice = within(screen.getByRole('dialog')).getByText('Task A').closest('button');
+    expect(choice?.getAttribute('aria-current')).toBe('true');
+    fireEvent.click(choice!);
     expect(onSelectTask).toHaveBeenCalledExactlyOnceWith('a', 'mac');
+  });
+
+  it('hides an empty draft that reuses the current task title', () => {
+    const onSelectTask = vi.fn();
+    render(<DetailTitleSwitcher title="Task A" selectedTaskId="real" selectedTaskDeviceId={null}
+      tasks={[
+        { session: { id: 'draft', title: 'Task A', userSendAt: null, lastActivityAt: null, _count: { messages: 0 } }, bucket: 'inbox' },
+        { session: { id: 'real', title: 'Task A', _count: { messages: 4 } }, bucket: 'working' },
+        { session: { id: 'b', title: 'Task B' }, bucket: 'working' },
+      ]}
+      onSelectTask={onSelectTask} onViewAll={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Task A · bots.activity.executionSessions' }));
+    const dialog = screen.getByRole('dialog');
+    expect(within(dialog).getAllByText('Task A')).toHaveLength(1);
+    fireEvent.click(within(dialog).getByText('Task A'));
+    expect(onSelectTask).toHaveBeenCalledExactlyOnceWith('real', null);
   });
 
   it('keeps a plain title when there is only one unique task', () => {

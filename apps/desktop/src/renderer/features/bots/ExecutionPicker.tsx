@@ -13,9 +13,20 @@ export interface TaskTitleItem {
     title: string;
     deviceLinkDeviceId?: string | null;
     deviceLinkDeviceName?: string | null;
+    userSendAt?: string | null;
+    lastActivityAt?: string | null;
+    _count?: { messages?: number };
   };
   bucket: 'inbox' | 'working' | 'snoozed' | 'archived' | null;
   isRunning?: boolean;
+}
+
+export function isTaskTitleCandidate(session: TaskTitleItem['session']): boolean {
+  const blank = session._count !== undefined
+    && (session._count.messages ?? 0) === 0
+    && session.userSendAt === null
+    && session.lastActivityAt === null;
+  return !blank;
 }
 
 export function executionProjectLabel(project: BuddyActivityView) {
@@ -57,21 +68,22 @@ export function DetailTitleSwitcher({
   onViewAll(): void;
 }) {
   const { t } = useTranslation();
-  const seen = new Set<string>();
-  const choices: GlanceChoice[] = (tasks ?? []).flatMap((item): GlanceChoice[] => {
-    const key = `${item.session.deviceLinkDeviceId ?? ''}:${item.session.id}`;
-    if (seen.has(key)) return [];
-    seen.add(key);
-    return [{
-      id: key,
-      label: item.session.title || t('bots.collab.backgroundTask'),
-      detail: item.session.deviceLinkDeviceName ?? undefined,
-      phase: item.bucket ?? (item.isRunning ? 'working' : 'completed'),
-      selected: item.session.id === selectedTaskId
-        && (item.session.deviceLinkDeviceId ?? null) === (selectedTaskDeviceId ?? null),
-      onSelect: () => onSelectTask(item.session.id, item.session.deviceLinkDeviceId ?? null),
-    }];
-  });
+  const selected = (item: TaskTitleItem) => item.session.id === selectedTaskId
+    && (item.session.deviceLinkDeviceId ?? null) === (selectedTaskDeviceId ?? null);
+  const unique = new Map<string, TaskTitleItem>();
+  for (const item of tasks ?? []) {
+    if (!isTaskTitleCandidate(item.session)) continue;
+    const existing = unique.get(item.session.id);
+    if (!existing || (selected(item) && !selected(existing))) unique.set(item.session.id, item);
+  }
+  const choices: GlanceChoice[] = [...unique.values()].map((item) => ({
+    id: item.session.id,
+    label: item.session.title || t('bots.collab.backgroundTask'),
+    detail: item.session.deviceLinkDeviceName ?? undefined,
+    phase: item.bucket ?? (item.isRunning ? 'working' : 'completed'),
+    selected: selected(item),
+    onSelect: () => onSelectTask(item.session.id, item.session.deviceLinkDeviceId ?? null),
+  }));
   if (choices.length < 2) return <span className="min-w-0 truncate" title={title}>{title}</span>;
   return <GlancePopover testId="bot-task-title-switcher" label={t('bots.activity.executionSessions')} triggerTitle={title}>
     {(close) => <GlanceChoices heading={t('bots.activity.executionSessions')}
