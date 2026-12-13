@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { ListTree } from 'lucide-react';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { ExecutionWorkbench, executionProjectLabel } from './ExecutionPicker';
 import { useSessionLinkTarget } from '@/components/chat/SessionLinkChip';
 import { buildSessionDeepLink, buildSessionMessageDeepLink } from '@/lib/deepLink';
@@ -31,8 +33,6 @@ import { clearAgentBotActivityTargetForRoot, setAgentBotActivityTarget } from '.
 import { formatTopicTabTitle, type DmThreadTabState } from './botGroupSidebarSession';
 import { useAgentBotActivities } from './useAgentBotActivities';
 
-const inspectionAction = 'min-h-7 rounded px-1.5 underline hover:bg-[var(--surface-hover)] focus-visible:ring-1 focus-visible:ring-[var(--focus-ring)]';
-
 export function AgentBotActivityProcess({ state, ctx, active = true, shellVisible = true }: TabKindBodyProps<DmThreadTabState>) {
   const { t } = useTranslation();
   const visible = active && shellVisible;
@@ -51,7 +51,7 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
   const { rows, failed, retry, loadMore, loadingMore } = useAgentBotActivities(
     state.botId, state.rootSessionId, state.rootClientId, visible, true,
   );
-  const [inspection, setInspection] = useState<'status' | 'results'>();
+  const [executionsOpen, setExecutionsOpen] = useState(false);
   const activity = rows?.[0];
   const mainConversation = useSessionLinkTarget(buildSessionDeepLink(state.rootSessionId, { deviceId: 'local' }));
   const result = activity?.transcript?.latestResult;
@@ -113,7 +113,7 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
     }
   }, [activity, state.rootSessionId]);
   useEffect(() => {
-    setInspection(undefined);
+    setExecutionsOpen(false);
   }, [state.rootClientId, state.rootSessionId, visible]);
   if (!visible) return null;
   if (!activity) return <div className="px-4 py-3 text-13 text-[var(--text-secondary)]" role="status">
@@ -135,9 +135,9 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
     setAgentBotActivityTarget(state.rootSessionId, activity.rootId, heading);
     void mainConversation.openTarget(false).catch(() => toast.error(t('bots.dmThread.openFailed')));
   };
-  const inspect = (mode: 'status' | 'results') => {
-    setInspection(inspection === mode ? undefined : mode);
-    if (inspection !== mode) retry();
+  const openResult = () => {
+    if (!result) return;
+    openMainMessage(result.clientId, resultMessage);
   };
   const openTask = (selectedTaskId: string) => {
     const operation = isSidebarWindow() || rightSidebarHost?.isDetached?.()
@@ -172,7 +172,7 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
                 : project.waitingForWorkers ? t('bots.activity.waitingForWorkers') : t(`bots.activity.phase.${project.phase}`)}
             </span>
           </span>
-          {inspection && project.progress && <span className="mt-0.5 line-clamp-2 text-11 text-[var(--text-secondary)]" title={project.progress}>
+          {project.progress && <span className="mt-0.5 line-clamp-2 text-11 text-[var(--text-secondary)]" title={project.progress}>
             {project.progress}
           </span>}
         </button>
@@ -193,19 +193,22 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
         onViewAll={() => ctx.patchState({ activityList: true })} />}
       onBack={() => ctx.patchState({ activityList: true })}
       onAction={action => void activityActions.change(activity, action)} onSupplement={supplement}
-      inspection={inspection} onInspect={inspect} onOpenSource={() => openMainMessage(activity.sourceClientId, originalMessage)}
-      inspectionDetails={inspection && <div className="flex max-h-48 flex-col gap-1 overflow-y-auto px-3 pb-2 text-12 text-[var(--text-secondary)]">
-          {inspection === 'results' && (result
-            ? <div className="flex flex-wrap items-center gap-x-2">
-              {result.summary && <span className="min-w-0 break-words" title={result.summary}>{result.summary}</span>}
-              <button type="button" className={inspectionAction} onClick={() => openMainMessage(result.clientId, resultMessage)}>
-                {t('bots.activity.openDeliveredResult')}
-              </button>
-            </div>
-            : <span>{t('bots.activity.noDeliveredResult')}</span>)}
-          {activity.projects.map(renderExecutionRow)}
-          {inspection === 'status' && !activity.projects.length && <span>{t('bots.activity.noExecutions')}</span>}
-        </div>} />
+      onOpenSource={() => openMainMessage(activity.sourceClientId, originalMessage)}
+      onOpenResult={openResult}
+      executions={activity.projects.length > 0 && <Popover open={executionsOpen} onOpenChange={setExecutionsOpen}>
+        <PopoverTrigger asChild>
+          <button type="button" aria-label={t('bots.activity.executionSessions')} title={t('bots.activity.executionSessions')}
+            className="grid size-7 shrink-0 place-items-center rounded-lg text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] data-[state=open]:bg-[var(--surface-hover)] data-[state=open]:text-[var(--text-primary)]">
+            <ListTree size={15} aria-hidden />
+          </button>
+        </PopoverTrigger>
+        <PopoverContent align="end" aria-label={t('bots.activity.executionSessions')}
+          className="w-[min(23rem,var(--radix-popover-content-available-width))] border-[var(--border-default)] p-2">
+          <div className="flex max-h-[min(24rem,calc(var(--radix-popover-content-available-height)-1rem))] flex-col gap-1 overflow-y-auto">
+            {activity.projects.map(renderExecutionRow)}
+          </div>
+        </PopoverContent>
+      </Popover>} />
     <div className="min-h-0 flex-1">
       {activity.sessionId ? (
         <SessionRouteOriginGate sessionId={activity.sessionId} ownsWindowRoute={false} explicitDeviceId="local">

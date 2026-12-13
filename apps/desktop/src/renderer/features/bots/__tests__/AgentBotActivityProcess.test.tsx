@@ -17,6 +17,9 @@ import { clearDraft } from '@/lib/composerDraftStore';
 import { DmThreadTabBody } from '@/features/right-sidebar/plugins/dm-thread/DmThreadTabBody';
 import type { ChatMessage } from '@/lib/makerChatStore';
 
+const openHeaderMenu = () => fireEvent.keyDown(
+  screen.getByRole('button', { name: 'ccAgent.sessionHeader.moreActions' }), { key: 'Enter' });
+
 const h = vi.hoisted(() => ({
   rows: undefined as AgentBotActivityItem[] | undefined,
   archivedRows: undefined as AgentBotActivityItem[] | undefined,
@@ -103,7 +106,7 @@ vi.mock('../agentBotActivityTarget', async (importOriginal) => {
 vi.mock('@/features/cc-agent/SessionRouteOriginGate', () => ({
   SessionRouteOriginGate: ({ children }: { children: unknown }) => <div data-testid="origin-gate">{children as never}</div>,
 }));
-vi.mock('@/hooks/useWindowVisible', () => ({ useWindowShown: () => true }));
+vi.mock('@/hooks/useWindowVisible', () => ({ useWindowShown: () => true, useVisibleNow: () => Date.now() }));
 vi.mock('../companionCloudStore', () => ({ useCompanionCloud: () => null }));
 vi.mock('../botDmThreads', () => ({ useBotDmThreadList: () => ({ threads: new Map(), reload: vi.fn() }) }));
 vi.mock('../BotDmThreadViews', () => ({ BotDmThreadPanel: () => null }));
@@ -288,7 +291,7 @@ describe('AgentBotActivityProcess', () => {
     expect(h.setAgentBotActivityTarget).toHaveBeenCalledWith('lead-1', 'root-1', 'Historical calculation');
     const header = within(screen.getByTestId('agent-bot-activity-header'));
     expect(header.getByRole('button', { name: 'Historical calculation · bots.activity.title' })).toBeTruthy();
-    expect(header.getByRole('button', { name: 'bots.activity.archive' })).toBeTruthy();
+    expect(header.queryByRole('button', { name: 'bots.activity.archive' })).toBeNull();
     fireEvent.click(header.getByRole('button', { name: 'bots.activity.closeout' }));
     expect(h.changeArchive).toHaveBeenCalledExactlyOnceWith({
       sessionId: 'lead-1', rootId: 'root-1', updatedAt: 20, action: 'closeout',
@@ -354,13 +357,11 @@ describe('AgentBotActivityProcess', () => {
         latestResult: { clientId: 'delivered', summary: 'Prior result' } } }];
     render(<AgentBotActivityProcess state={tabState} ctx={tabCtx} />);
     expect(screen.getByText('bots.activity.queuedSupplements:2')).toBeTruthy();
-    expect(screen.getByText('bots.activity.resultDelivered')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'bots.activity.inspectStatus' }));
+    fireEvent.click(screen.getByRole('button', { name: 'bots.activity.executionSessions' }));
     expect(screen.getByText('Two reviews available')).toBeTruthy();
     expect(screen.getByText('bots.activity.phase.reviewing')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'bots.activity.inspectResults' }));
-    expect(screen.getByText('Prior result')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'bots.activity.openDeliveredResult' }));
+    openHeaderMenu();
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.activity.openDeliveredResult' }));
     expect(h.openMainMessage).toHaveBeenLastCalledWith(expect.stringContaining('message=delivered'), false);
     fireEvent.click(screen.getByRole('button', { name: 'bots.duplex.supplementInMain' }));
     expect(h.setAgentBotActivityTarget).toHaveBeenCalledExactlyOnceWith('lead-1', 'root-1', 'Review');
@@ -371,7 +372,7 @@ describe('AgentBotActivityProcess', () => {
       } },
     });
     expect(h.changeArchive).not.toHaveBeenCalled();
-    expect(h.retry).toHaveBeenCalledTimes(2);
+    expect(h.retry).not.toHaveBeenCalled();
   });
 
   it('switches activities from the page title and keeps execution sessions in the status inspection', async () => {
@@ -444,7 +445,6 @@ describe('AgentBotActivityProcess', () => {
 
     render(<AgentBotActivityProcess state={tabState} ctx={tabCtx} />);
     expect(screen.queryByRole('dialog')).toBeNull();
-    expect(screen.queryByRole('button', { name: 'bots.activity.executionSessions' })).toBeNull();
     expect(h.patchState).toHaveBeenCalledWith({ title: 'Fix query routing' });
     fireEvent.click(screen.getByRole('button', { name: 'Fix query routing · bots.activity.title' }));
     const picker = screen.getByRole('dialog', { name: 'bots.activity.title' });
@@ -454,10 +454,9 @@ describe('AgentBotActivityProcess', () => {
       rootClientId: 'root-2', title: 'Earlier routing check', activityList: undefined,
     });
 
-    fireEvent.click(screen.getByRole('button', { name: 'bots.activity.inspectStatus' }));
-    const header = screen.getByTestId('agent-bot-activity-header');
-    const section = within(header);
-    const rows = Array.from(header.querySelectorAll('[data-execution-session]'));
+    fireEvent.click(screen.getByRole('button', { name: 'bots.activity.executionSessions' }));
+    const section = within(await screen.findByRole('dialog', { name: 'bots.activity.executionSessions' }));
+    const rows = Array.from(document.querySelectorAll('[data-execution-session]'));
     expect(rows.map(el => el.getAttribute('data-execution-session'))).toEqual([
       'done-query', 'run-proj', 'wait-query', 'fail-proj',
     ]);
@@ -507,16 +506,18 @@ describe('AgentBotActivityProcess', () => {
       archivedAt: 100, state: 'completed', canSupplement: false, sourceClientId: 'source', projects: [],
       transcript: { companionName: 'Cindy', messages: [], next: null, latestResult: { clientId: 'result', summary: 'Delivered' } } }];
     render(<AgentBotActivityProcess state={tabState} ctx={tabCtx} />);
-    fireEvent.click(screen.getByRole('button', { name: 'bots.activity.openSourceMessage' }));
-    fireEvent.click(screen.getByRole('button', { name: 'bots.activity.inspectResults' }));
-    fireEvent.click(screen.getByRole('button', { name: 'bots.activity.openDeliveredResult' }));
+    openHeaderMenu();
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.activity.openSourceMessage' }));
+    openHeaderMenu();
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.activity.openDeliveredResult' }));
     expect(h.navigateActivity.mock.calls).toEqual([
       ['tab-activity', 'lead-1', { type: 'message', messageClientId: 'source' }],
       ['tab-activity', 'lead-1', { type: 'message', messageClientId: 'result' }],
     ]);
     expect(h.openMainMessage).not.toHaveBeenCalled();
     h.navigateActivity.mockResolvedValueOnce(false);
-    fireEvent.click(screen.getByRole('button', { name: 'bots.activity.openSourceMessage' }));
+    openHeaderMenu();
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.activity.openSourceMessage' }));
     await waitFor(() => expect(h.toastError).toHaveBeenCalledWith('bots.dmThread.openFailed'));
     expect(h.openMainMessage).not.toHaveBeenCalled();
   });
@@ -534,7 +535,7 @@ describe('AgentBotActivityProcess', () => {
     expect(h.patchState).toHaveBeenLastCalledWith({ activityList: true });
   });
 
-  it('keeps activity switching and execution navigation available in a detached activity sidebar', () => {
+  it('keeps activity switching and execution navigation available in a detached activity sidebar', async () => {
     h.sidebarWindow = true;
     h.rows = [{
       rootId: 'root-1', title: 'Detached activity', updatedAt: 1, sessionId: null,
@@ -552,8 +553,8 @@ describe('AgentBotActivityProcess', () => {
     expect(h.patchState).toHaveBeenCalledWith({
       rootClientId: 'root-2', title: 'Other detached activity', activityList: undefined,
     });
-    fireEvent.click(screen.getByRole('button', { name: 'bots.activity.inspectStatus' }));
-    fireEvent.click(screen.getByText('Detached execution'));
+    fireEvent.click(screen.getByRole('button', { name: 'bots.activity.executionSessions' }));
+    fireEvent.click(await screen.findByText('Detached execution'));
     expect(h.openDispatchedTaskTab).toHaveBeenCalledExactlyOnceWith(
       'execution-session',
       null,
@@ -587,9 +588,9 @@ describe('AgentBotActivityProcess', () => {
     }];
 
     const view = render(<AgentBotActivityProcess state={tabState} ctx={tabCtx} />);
-    expect(screen.getByRole('status').textContent).toBe('bots.activity.phase.completed');
-    fireEvent.click(screen.getByRole('button', { name: 'bots.activity.inspectStatus' }));
-    expect(screen.getByText('Build feature')).toBeTruthy();
+    expect(screen.getByTestId('agent-bot-activity-header').textContent).toContain('bots.activity.phase.completed');
+    fireEvent.click(screen.getByRole('button', { name: 'bots.activity.executionSessions' }));
+    expect(await screen.findByText('Build feature')).toBeTruthy();
 
     const activityTitle = 'All done activity '.repeat(10).trim();
     const executionTitle = 'A long renamed execution session '.repeat(10).trim();
@@ -619,10 +620,10 @@ describe('AgentBotActivityProcess', () => {
     }];
     render(<AgentBotActivityProcess state={tabState} ctx={tabCtx} />);
     const header = within(screen.getByTestId('agent-bot-activity-header'));
-    const restore = header.getByRole('button', { name: 'bots.activity.restore' });
     expect(header.queryByRole('button', { name: 'bots.activity.archive' })).toBeNull();
     expect(header.queryByRole('button', { name: 'bots.activity.closeout' })).toBeNull();
     expect(header.queryByRole('button', { name: 'bots.duplex.supplementInMain' })).toBeNull();
+    const restore = header.getByRole('button', { name: 'bots.activity.restore' });
     expect(h.messageStreamProps.at(-1)).toMatchObject({ agentBotActivityProcess: true, readOnly: true });
     expect(h.capturedQuoteContext?.quote).toBeUndefined();
     await waitFor(() => expect(h.clearAgentBotActivityTargetForRoot).toHaveBeenCalledWith('lead-1', 'root-1'));

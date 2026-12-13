@@ -12,7 +12,10 @@ vi.mock('react-i18next', async (importOriginal) => {
   const actual = await importOriginal<typeof import('react-i18next')>();
   return { ...actual, useTranslation: () => ({ t: (key: string) => key }) };
 });
-vi.mock('@/hooks/useWindowVisible', () => ({ useWindowShown: () => true }));
+vi.mock('@/hooks/useWindowVisible', () => ({
+  useWindowShown: () => true,
+  useVisibleNow: () => Date.now(),
+}));
 
 const { AgentBotActivityListPage } = await import('../AgentBotActivityListPage');
 
@@ -29,6 +32,13 @@ const archived: AgentBotActivityItem[] = [
   { rootId: 'old', title: 'Archived activity', state: 'completed', sessionId: null, updatedAt: 2,
     archivedAt: 6, canSupplement: true, projects: [] },
 ];
+
+function activityList(count: number): AgentBotActivityItem[] {
+  return Array.from({ length: count }, (_, index) => ({
+    rootId: `done-${index}`, title: `Done activity ${index}`, state: 'completed' as const,
+    sessionId: null, updatedAt: index + 10, canSupplement: true, projects: [],
+  }));
+}
 
 beforeEach(() => {
   const subscribe = () => () => {};
@@ -52,22 +62,35 @@ afterEach(() => {
 });
 
 describe('AgentBotActivityListPage', () => {
-  it('lists activities by state priority with a count and opens the selected activity', async () => {
+  it('groups activities by state in task-page sections and opens the selected activity', async () => {
     const open = vi.fn();
     render(<AgentBotActivityListPage botId="bot-1" sessionId="main" enabled onOpen={open} />);
     await screen.findByText('Waiting activity');
     const rows = screen.getAllByTestId('agent-activity-list-row');
     expect(rows.map(row => row.getAttribute('data-agent-activity-state'))).toEqual(['waiting', 'running', 'completed']);
-    expect(screen.getByTestId('agent-activity-count').textContent).toBe('3');
+    expect(screen.getByTestId('agent-activity-section-waiting').textContent).toContain('bots.workspace.needsYou');
+    expect(screen.getByTestId('agent-activity-section-active').textContent).toContain('bots.workspace.inProgress');
+    expect(screen.getByTestId('agent-activity-section-completed').textContent).toContain('bots.workspace.done');
     expect(screen.getByText('bots.activity.executionSessionCount')).toBeTruthy();
     fireEvent.click(screen.getByText('Running activity'));
     expect(open).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ rootId: 'running' }));
+  });
+
+  it('keeps long sections collapsed to the first five activities', async () => {
+    h.list.mockImplementation(async (query) => query.archived ? [] : activityList(8));
+    render(<AgentBotActivityListPage botId="bot-1" sessionId="main" enabled onOpen={vi.fn()} />);
+    await screen.findByText('Done activity 7');
+    expect(screen.getAllByTestId('agent-activity-list-row')).toHaveLength(5);
+    fireEvent.click(screen.getByText('bots.workspace.showMoreCount'));
+    expect(screen.getAllByTestId('agent-activity-list-row')).toHaveLength(8);
+    expect(screen.getByText('bots.glance.showLess')).toBeTruthy();
   });
 
   it('keeps archived activities behind the archive history and opens them', async () => {
     const open = vi.fn();
     render(<AgentBotActivityListPage botId="bot-1" sessionId="main" enabled onOpen={open} />);
     await screen.findByText('Waiting activity');
+    expect(screen.queryByText('Archived activity')).toBeNull();
     fireEvent.click(screen.getByText('bots.activity.archiveHistory'));
     const archivedRow = await screen.findByText('Archived activity');
     expect(screen.getAllByTestId('agent-activity-list-row')).toHaveLength(4);

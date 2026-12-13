@@ -1,10 +1,22 @@
 import type { ReactNode } from 'react';
-import { ArrowLeft } from 'lucide-react';
+import { ArrowLeft, CornerUpRight, Ellipsis } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+import { Tip } from '@/components/ui/tooltip';
 import type { AgentBotActivityArchiveRequest, AgentBotActivityItem } from '../../../shared/agentBotActivities';
+import { agentBotActivityVisualStatus } from './agentBotActivityPresentation';
 import { AgentBotCloseoutProgress, agentBotActivityPhase } from './AgentBotActivityWorkspace';
+import { BotTaskStatusIcon } from './BotTaskStatusIcon';
 
-export function AgentBotActivityHeader({ activity, heading, pending, onAction, titleControl, onBack, onSupplement, inspection, onInspect, onOpenSource, inspectionDetails }: {
+const actionClass = 'inline-flex h-7 min-w-7 shrink-0 items-center justify-center gap-1 rounded-lg px-1.5 text-12 text-[var(--text-secondary)] transition-colors enabled:hover:bg-[var(--surface-hover)] enabled:hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:text-[var(--text-disabled)]';
+
+export function AgentBotActivityHeader({ activity, heading, pending, onAction, titleControl, onBack, onSupplement, executions, onOpenSource, onOpenResult }: {
   activity: AgentBotActivityItem;
   heading: string;
   pending?: string;
@@ -12,10 +24,9 @@ export function AgentBotActivityHeader({ activity, heading, pending, onAction, t
   titleControl?: ReactNode;
   onBack?: () => void;
   onSupplement(): void;
-  inspection?: 'status' | 'results';
-  onInspect(mode: 'status' | 'results'): void;
+  executions?: ReactNode;
   onOpenSource(): void;
-  inspectionDetails?: ReactNode;
+  onOpenResult(): void;
 }) {
   const { t } = useTranslation();
   const archived = activity.archivedAt !== undefined;
@@ -24,58 +35,84 @@ export function AgentBotActivityHeader({ activity, heading, pending, onAction, t
   const disabled = Boolean(pending || activity.closeoutInProgress);
   const phase = t(`bots.activity.phase.${agentBotActivityPhase[activity.state]}`);
   const activityLabel = archived ? t('bots.activity.archivedStatusDetail', { phase }) : phase;
-  const inspectionAction = 'min-h-7 rounded px-1.5 underline hover:bg-[var(--surface-hover)] focus-visible:ring-1 focus-visible:ring-[var(--focus-ring)]';
+  const count = activity.executionSessionCount ?? activity.projects.length;
+  const result = activity.transcript?.latestResult;
+  const hasMenu = canClose || Boolean(activity.sourceClientId) || Boolean(result);
   return <header className="shrink-0 border-b border-[var(--border-default)] [container-type:inline-size]" data-testid="agent-bot-activity-header">
-    <div className="flex min-h-10 min-w-0 items-center gap-1 px-2 [@container(max-width:480px)]:flex-wrap [@container(max-width:480px)]:pt-1">
-      <div className="flex min-w-0 flex-1 items-center gap-0.5 [@container(max-width:480px)]:basis-full">
-        {onBack && (
-          <button type="button" onClick={onBack}
-            className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-[var(--border-default)] bg-[var(--surface-elevated)] px-2 text-12 font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]">
-            <ArrowLeft size={13} aria-hidden />
-            <span className="whitespace-nowrap">{t('rightSidebar.backgroundTasks.back')}</span>
+    <div className="flex min-h-10 min-w-0 items-center gap-1 px-2">
+      {onBack && (
+        <button type="button" onClick={onBack}
+          className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-[var(--border-default)] bg-[var(--surface-elevated)] px-2 text-12 font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]">
+          <ArrowLeft size={13} aria-hidden />
+          <span className="whitespace-nowrap">{t('rightSidebar.backgroundTasks.back')}</span>
+        </button>
+      )}
+      <div className="min-w-0 flex-1" />
+      <div className="flex shrink-0 items-center justify-end gap-0.5">
+        {!archived && activity.canSupplement && (
+          <Tip text={t('bots.duplex.supplementInMain')}>
+            <button type="button" aria-label={t('bots.duplex.supplementInMain')} disabled={disabled}
+              onClick={onSupplement} className={actionClass}>
+              <CornerUpRight size={14} aria-hidden />
+              <span className="hidden whitespace-nowrap [@container(min-width:440px)]:inline">
+                {t('bots.duplex.supplementInMain')}
+              </span>
+            </button>
+          </Tip>
+        )}
+        {executions}
+        {archived && (
+          <button type="button" disabled={disabled} onClick={() => onAction('restore')}
+            className="inline-flex h-7 shrink-0 items-center whitespace-nowrap rounded-lg border border-[var(--border-default)] bg-[var(--surface-elevated)] px-2 text-12 font-medium text-[var(--text-primary)] transition-colors enabled:hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:text-[var(--text-disabled)]">
+            {t('bots.activity.restore')}
           </button>
         )}
-        <h2 className="flex min-w-0 flex-1 items-center px-1 text-13 font-medium">
-          {titleControl ?? <span className="min-w-0 truncate" title={heading}>{heading}</span>}
-        </h2>
-      </div>
-      <div className="ml-auto flex min-w-0 max-w-full items-center justify-end gap-1">
-        {(archived || canClose) && <button type="button" disabled={disabled}
-          className="min-h-8 min-w-0 max-w-24 break-words rounded-lg px-1.5 text-12 leading-tight text-[var(--text-secondary)] enabled:hover:bg-[var(--surface-hover)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)] disabled:text-[var(--text-disabled)]"
-          title={t(archived ? 'bots.activity.restore' : 'bots.activity.archive')}
-          onClick={() => onAction(archived ? 'restore' : 'archive')}>
-          {t(archived ? 'bots.activity.restore' : 'bots.activity.archive')}
-        </button>}
-        {canClose && <button type="button" disabled={disabled}
-          className="min-h-8 min-w-0 max-w-28 break-words rounded-lg bg-[var(--surface-chip)] px-2 text-12 leading-tight font-medium text-foreground enabled:hover:bg-[var(--surface-hover)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)] disabled:text-[var(--text-disabled)]"
-          title={t(activity.closeout ? 'bots.activity.closeoutRetry' : 'bots.activity.closeout')}
-          onClick={() => onAction('closeout')}>
-          {t(activity.closeout ? 'bots.activity.closeoutRetry' : 'bots.activity.closeout')}
-        </button>}
-        {!archived && activity.canSupplement && <button type="button" disabled={disabled}
-          onClick={onSupplement}
-          className="min-h-8 min-w-0 max-w-28 break-words rounded-lg px-1.5 text-12 leading-tight text-[var(--text-secondary)] enabled:hover:bg-[var(--surface-hover)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)] disabled:text-[var(--text-disabled)]">
-          {t('bots.duplex.supplementInMain')}
-        </button>}
+        {canClose && (
+          <button type="button" disabled={disabled} onClick={() => onAction('closeout')}
+            className="inline-flex h-7 shrink-0 items-center whitespace-nowrap rounded-lg bg-[var(--surface-chip)] px-2 text-12 font-medium text-foreground transition-colors enabled:hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)] disabled:text-[var(--text-disabled)]">
+            {t(activity.closeout ? 'bots.activity.closeoutRetry' : 'bots.activity.closeout')}
+          </button>
+        )}
+        {hasMenu && (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button type="button" aria-label={t('ccAgent.sessionHeader.moreActions')} className={actionClass}>
+                <Ellipsis size={15} aria-hidden />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              {!archived && canClose && <DropdownMenuItem onSelect={() => onAction('archive')}>
+                {t('bots.activity.archive')}
+              </DropdownMenuItem>}
+              {canClose && (activity.sourceClientId || result) && <DropdownMenuSeparator />}
+              {activity.sourceClientId && <DropdownMenuItem onSelect={onOpenSource}>
+                {t('bots.activity.openSourceMessage')}
+              </DropdownMenuItem>}
+              {result && <DropdownMenuItem onSelect={onOpenResult}>
+                {t('bots.activity.openDeliveredResult')}
+              </DropdownMenuItem>}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
       </div>
     </div>
-    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 px-2 pb-1 text-12 text-[var(--text-secondary)]">
-      <div className="flex flex-wrap items-center gap-x-2 px-1" role="status">
-        <span>{activityLabel}</span>
-        {!!activity.queuedInputs && <span>{t('bots.activity.queuedSupplements', { count: activity.queuedInputs })}</span>}
-        {activity.transcript?.latestResult && <span>{t('bots.activity.resultDelivered')}</span>}
+    <div className="px-3 pb-2">
+      <h2 className="text-14 font-semibold leading-[1.36] text-[var(--text-primary)] [&_button]:font-semibold">
+        {titleControl ?? <span className="line-clamp-2 break-words" title={heading}>{heading}</span>}
+      </h2>
+      <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-1.5 leading-[1.35] text-11 text-[var(--text-tertiary)]">
+        <BotTaskStatusIcon status={agentBotActivityVisualStatus[activity.state]} size={11} />
+        <span className="font-medium text-[var(--text-secondary)]">{activityLabel}</span>
+        {count > 0 && <>
+          <span aria-hidden>·</span>
+          <span>{t('bots.activity.executionSessionCount', { count })}</span>
+        </>}
+        {!archived && !!activity.queuedInputs && <>
+          <span aria-hidden>·</span>
+          <span>{t('bots.activity.queuedSupplements', { count: activity.queuedInputs })}</span>
+        </>}
       </div>
-      <button type="button" className={inspectionAction} aria-expanded={inspection === 'status'} onClick={() => onInspect('status')}>
-        {t('bots.activity.inspectStatus')}
-      </button>
-      <button type="button" className={inspectionAction} aria-expanded={inspection === 'results'} onClick={() => onInspect('results')}>
-        {t('bots.activity.inspectResults')}
-      </button>
-      {activity.sourceClientId && <button type="button" className={inspectionAction} onClick={onOpenSource}>
-        {t('bots.activity.openSourceMessage')}
-      </button>}
     </div>
-    {inspectionDetails}
     <AgentBotCloseoutProgress item={activity} working={pending === activity.rootId} />
   </header>;
 }

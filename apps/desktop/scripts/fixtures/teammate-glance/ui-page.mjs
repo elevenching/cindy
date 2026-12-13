@@ -76,17 +76,18 @@ export default {
       const header = page.getByTestId('agent-bot-activity-header');
       const title = header.getByRole('button', { name: `${'这是一条很长的历史活动标题，用来验证窄窗口里的收尾和归档按钮不会被标题挤出'} · ${await ui.t('bots.activity.title')}` });
       const closeout = header.getByRole('button', { name: await ui.t('bots.activity.closeoutRetry') });
-      const archive = header.getByRole('button', { name: await ui.t('bots.activity.archive') });
       const supplement = header.getByRole('button', { name: await ui.t('bots.duplex.supplementInMain') });
-      const status = header.getByRole('button', { name: await ui.t('bots.activity.inspectStatus') });
-      const results = header.getByRole('button', { name: await ui.t('bots.activity.inspectResults') });
+      const more = header.getByRole('button', { name: await ui.t('ccAgent.sessionHeader.moreActions') });
       const reason = header.getByText(await ui.t('bots.activity.closeoutFailure.inspection'));
       await reason.waitFor({ state: 'visible' });
-      const [titleBox, closeoutBox, archiveBox, reasonBox, headerBox, supplementBox] = await Promise.all(
-        [title, closeout, archive, reason, header, supplement].map(locator => locator.boundingBox()));
-      assert.ok(titleBox.width >= 120 && titleBox.y + titleBox.height <= archiveBox.y);
+      await header.getByText(await ui.t('bots.activity.queuedSupplements', { count: 1 })).waitFor();
+      const [titleBox, closeoutBox, supplementBox, moreBox, headerBox, reasonBox] = await Promise.all(
+        [title, closeout, supplement, more, header, reason].map(locator => locator.boundingBox()));
+      assert.ok(titleBox.width >= 120);
+      assert.ok(supplementBox.x + supplementBox.width <= closeoutBox.x);
+      assert.ok(closeoutBox.x + closeoutBox.width <= moreBox.x);
       assert.ok(reasonBox.y >= closeoutBox.y + closeoutBox.height);
-      assert.ok(closeoutBox.x + closeoutBox.width <= supplementBox.x && supplementBox.x + supplementBox.width <= headerBox.x + headerBox.width);
+      assert.ok(moreBox.x + moreBox.width <= headerBox.x + headerBox.width);
       await title.click();
       const picker = page.getByRole('dialog', { name: await ui.t('bots.activity.title') });
       await picker.getByText('核对发布日志').hover();
@@ -95,10 +96,6 @@ export default {
       assert.equal(await page.getByTestId('view-all').textContent(), 'all');
       await header.getByRole('button', { name: await ui.t('rightSidebar.backgroundTasks.back') }).click();
       assert.equal(await page.getByTestId('activity-back').textContent(), 'back');
-      await status.click();
-      assert.equal(await status.getAttribute('aria-expanded'), 'true');
-      await results.click();
-      assert.equal(await results.getAttribute('aria-expanded'), 'true');
       await supplement.click();
       const input = page.getByRole('textbox', { name: '主对话输入' });
       assert.equal(await input.evaluate(node => document.activeElement === node), true);
@@ -112,27 +109,38 @@ export default {
         .getByText(await ui.t('bots.duplex.supplementTo', { title: activityTitle }), { exact: true }).count(), 0);
       await ui.capture('activity-closeout-header', { locator: header });
       await ui.capture('activity-supplement-reference', { locator: mainComposer });
-      await closeout.click();
+      await more.click();
+      const menu = page.getByRole('menu');
+      await menu.getByRole('menuitem', { name: await ui.t('bots.activity.openSourceMessage') }).waitFor();
+      await menu.getByRole('menuitem', { name: await ui.t('bots.activity.openDeliveredResult') }).waitFor();
+      await ui.capture('activity-header-menu', { locator: menu });
+      await menu.getByRole('menuitem', { name: await ui.t('bots.activity.archive') }).click();
+      await header.getByRole('button', { name: await ui.t('bots.duplex.supplementInMain') }).waitFor({ state: 'detached' });
+      assert.equal(await header.getByRole('button', { name: await ui.t('bots.activity.closeoutRetry') }).count(), 0);
+      await header.getByText(await ui.t('bots.activity.archivedStatusDetail', { phase: await ui.t('bots.activity.phase.completed') })).waitFor();
+      await ui.capture('activity-archived-header', { locator: header });
       const restore = header.getByRole('button', { name: await ui.t('bots.activity.restore') });
-      await restore.waitFor({ state: 'visible' });
-      assert.equal(await supplement.count(), 0);
-      assert.equal(await reference.count(), 0);
-      await results.waitFor({ state: 'visible' });
       await restore.click();
-      await archive.waitFor({ state: 'visible' });
+      await header.getByRole('button', { name: await ui.t('bots.activity.closeoutRetry') }).waitFor();
       return;
     }
     if (ui.case === 'activity-list') {
       const list = page.getByTestId('agent-activity-list-page');
-      const rows = list.locator('[data-testid="agent-activity-list-row"]');
       await list.getByText('确认客户反馈的分类').waitFor();
-      assert.equal(await rows.count(), 20);
-      assert.equal(await page.getByTestId('agent-activity-count').textContent(), '20');
+      for (const id of ['waiting', 'active', 'failed', 'completed']) {
+        await list.getByTestId(`agent-activity-section-${id}`).waitFor();
+      }
+      const rows = list.locator('[data-testid="agent-activity-list-row"]');
+      assert.equal(await rows.count(), 8);
       await ui.capture('activity-list', { locator: list });
+      await list.getByRole('button', { name: await ui.t('bots.workspace.showMoreCount', { count: 12 }) }).click();
+      assert.equal(await rows.count(), 20);
+      await ui.capture('activity-list-expanded', { locator: list });
       await list.getByText('核对发布日志').click();
       assert.equal(await page.getByTestId('opened-activity').textContent(), 'running');
       await list.getByText(await ui.t('bots.activity.archiveHistory'), { exact: true }).click();
-      const archivedRow = list.locator('[data-agent-activity-archived="true"]').first();
+      const archivedRow = list.getByTestId('agent-activity-section-archived')
+        .locator('[data-testid="agent-activity-list-row"]').first();
       await archivedRow.waitFor();
       await ui.capture('activity-list-archive', { locator: list });
       await archivedRow.click();

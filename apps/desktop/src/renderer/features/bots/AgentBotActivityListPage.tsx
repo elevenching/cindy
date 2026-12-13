@@ -1,52 +1,46 @@
 import { useMemo, useState } from 'react';
-import { ChevronDown, ChevronRight, ListTree } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Spinner } from '@/components/ui/spinner';
-import { agentBotActivityPhase, useEarlierAgentBotActivities } from '@/features/bots/AgentBotActivityWorkspace';
+import { agentBotActivityVisualStatus } from '@/features/bots/agentBotActivityPresentation';
+import { BotRelativeTimestamp } from '@/features/bots/BotRelativeTimestamp';
+import { BotTaskStatusIcon } from '@/features/bots/BotTaskStatusIcon';
+import {
+  TaskInboxSectionList,
+  taskInboxSectionsClassName,
+  useTaskInboxSectionExpansion,
+} from '@/features/cc-agent/sidebar/TaskInboxSectionList';
+import { useEarlierAgentBotActivities } from '@/features/bots/AgentBotActivityWorkspace';
 import { useAgentBotActivities } from '@/features/bots/useAgentBotActivities';
-import { cn } from '@/lib/utils';
 import type { AgentBotActivityItem } from '../../../shared/agentBotActivities';
 
-const STATE_ORDER: Record<AgentBotActivityItem['state'], number> = {
-  waiting: 0,
-  running: 1,
-  reviewing: 2,
-  completed: 3,
-  failed: 4,
-};
-
 const LOAD_STEP = 40;
+const PREVIEW_LIMIT = 5;
 const ROW_CLASS = 'flex min-h-10 w-full min-w-0 items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]';
 
-function ActivityListRow({ item, archived, onOpen }: {
+function ActivityListRow({ item, onOpen }: {
   item: AgentBotActivityItem;
-  archived: boolean;
   onOpen(activity: AgentBotActivityItem): void;
 }) {
   const { t } = useTranslation();
   const title = item.title || t('bots.activity.title');
   const count = item.executionSessionCount ?? item.projects.length;
-  const state = archived ? t('bots.activity.archived')
-    : t(`bots.activity.phase.${agentBotActivityPhase[item.state]}`);
   return (
     <button type="button" data-testid="agent-activity-list-row" data-agent-activity-state={item.state}
-      data-agent-activity-archived={archived ? 'true' : undefined}
       onClick={() => onOpen(item)} className={ROW_CLASS}>
-      <ListTree size={15} className="shrink-0 text-[var(--text-tertiary)]" aria-hidden />
+      <BotTaskStatusIcon status={agentBotActivityVisualStatus[item.state]} size={13} />
       <span className="min-w-0 flex-1">
-        <span title={title} className={cn('block truncate text-13 leading-[1.4]',
-          archived ? 'text-[var(--text-secondary)]' : 'text-[var(--text-primary)]')}>
+        <span title={title} className="block truncate text-13 leading-[1.4] text-[var(--text-primary)]">
           {title}
         </span>
         <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-11 leading-[1.35] text-[var(--text-tertiary)]">
-          <span className={cn('shrink-0', !archived && item.state === 'waiting' && 'text-[var(--text-primary)]')}>{state}</span>
           {count > 0 && <>
-            <span aria-hidden>·</span>
             <span className="shrink-0">{t('bots.activity.executionSessionCount', { count })}</span>
+            <span aria-hidden>·</span>
           </>}
+          <BotRelativeTimestamp timestampAt={item.updatedAt} working={item.state === 'running'}
+            className="shrink-0 tabular-nums" />
         </span>
       </span>
-      <ChevronRight size={14} className="shrink-0 text-[var(--text-tertiary)]" aria-hidden />
     </button>
   );
 }
@@ -80,6 +74,7 @@ export function AgentBotActivityListPage({ botId, sessionId, enabled, onOpen }: 
 }) {
   const { t } = useTranslation();
   const [archiveOpen, setArchiveOpen] = useState(false);
+  const expansion = useTaskInboxSectionExpansion();
   const activities = useAgentBotActivities(botId, sessionId, undefined, enabled);
   const history = useEarlierAgentBotActivities(sessionId, activities.rows ?? []);
   const archived = useAgentBotActivities(botId, sessionId, undefined, enabled, false, true);
@@ -89,56 +84,87 @@ export function AgentBotActivityListPage({ botId, sessionId, enabled, onOpen }: 
     [archivedHistory.items],
   );
   const items = useMemo(
-    () => [...history.items]
+    () => history.items
       .filter(item => !archivedRootIds.has(item.rootId))
-      .sort((left, right) =>
-        STATE_ORDER[left.state] - STATE_ORDER[right.state] || right.updatedAt - left.updatedAt),
+      .sort((left, right) => right.updatedAt - left.updatedAt),
     [archivedRootIds, history.items],
   );
   const activeRootIds = useMemo(
     () => new Set(history.items.map(item => item.rootId)),
     [history.items],
   );
-  const archivedItems = archivedHistory.items.filter(item => !activeRootIds.has(item.rootId));
+  const archivedItems = useMemo(
+    () => archivedHistory.items
+      .filter(item => !activeRootIds.has(item.rootId))
+      .sort((left, right) => (right.archivedAt ?? right.updatedAt) - (left.archivedAt ?? left.updatedAt)),
+    [activeRootIds, archivedHistory.items],
+  );
+  const sections = useMemo(() => {
+    const groups: Record<'waiting' | 'active' | 'failed' | 'completed', AgentBotActivityItem[]> = {
+      waiting: [], active: [], failed: [], completed: [],
+    };
+    for (const item of items) {
+      if (item.state === 'waiting') groups.waiting.push(item);
+      else if (item.state === 'failed') groups.failed.push(item);
+      else if (item.state === 'completed') groups.completed.push(item);
+      else groups.active.push(item);
+    }
+    return [
+      { id: 'waiting', label: t('bots.workspace.needsYou'), items: groups.waiting },
+      { id: 'active', label: t('bots.workspace.inProgress'), items: groups.active },
+      { id: 'failed', label: t('bots.activity.phase.failed'), items: groups.failed },
+      { id: 'completed', label: t('bots.workspace.done'), items: groups.completed },
+    ].filter(section => section.items.length > 0);
+  }, [items, t]);
+  const preview = {
+    expansion,
+    previewLimit: PREVIEW_LIMIT,
+    moreLabel: (count: number) => t('bots.workspace.showMoreCount', { count }),
+    lessLabel: t('bots.glance.showLess'),
+  };
   return (
     <div data-testid="agent-activity-list-page" className="flex h-full min-h-0 w-full flex-col bg-[var(--surface)]">
-      <div className="flex h-11 shrink-0 items-center gap-2 border-b border-[var(--border-default)] px-3">
-        <ListTree size={15} className="shrink-0 text-[var(--text-secondary)]" aria-hidden />
-        <h2 className="min-w-0 flex-1 truncate text-13 font-medium text-[var(--text-primary)]">{t('bots.activity.title')}</h2>
-        <span data-testid="agent-activity-count" className="shrink-0 text-12 tabular-nums text-[var(--text-tertiary)]">{items.length}</span>
-      </div>
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 py-2">
-        {items.length > 0 ? items.map(item => (
-          <ActivityListRow key={item.rootId} item={item} archived={false} onOpen={onOpen} />
-        )) : <StatusLine failed={Boolean(activities.failed)} loading={enabled && !activities.rows && !activities.failed}
-          onRetry={activities.retry} />}
-        {history.canLoad && <SectionMore
-          label={t(history.loading ? 'bots.activity.loading' : 'bots.glance.showMore')}
-          disabled={history.loading}
-          onClick={() => void history.loadOlder(history.items.length + LOAD_STEP)} />}
-        {(archivedItems.length > 0 || archived.failed) && (
-          <div className="mt-2 border-t border-[var(--border-default)] pt-1">
-            <button type="button" aria-expanded={archiveOpen} onClick={() => setArchiveOpen(!archiveOpen)}
-              className="flex min-h-9 w-full items-center gap-1.5 rounded-lg px-2 text-left text-12 font-medium text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]">
-              <span className="min-w-0 flex-1 truncate">{t('bots.activity.archiveHistory')}</span>
-              <span className="shrink-0 tabular-nums text-[var(--text-tertiary)]">{archivedItems.length}</span>
-              {archiveOpen ? <ChevronDown size={13} aria-hidden /> : <ChevronRight size={13} aria-hidden />}
-            </button>
-            {archiveOpen && (
-              <>
-                {archivedItems.map(item => (
-                  <ActivityListRow key={item.rootId} item={item} archived onOpen={onOpen} />
-                ))}
-                {archivedHistory.canLoad && <SectionMore
-                  label={t(archivedHistory.loading ? 'bots.activity.loading' : 'bots.glance.showMore')}
-                  disabled={archivedHistory.loading}
-                  onClick={() => void archivedHistory.loadOlder(archivedItems.length + LOAD_STEP)} />}
-                {archivedItems.length === 0 && <StatusLine failed={Boolean(archived.failed)}
+        <div className={taskInboxSectionsClassName}>
+          {sections.map(section => (
+            <TaskInboxSectionList
+              key={section.id}
+              id={section.id}
+              testId={`agent-activity-section-${section.id}`}
+              label={section.label}
+              items={section.items}
+              itemKey={item => item.rootId}
+              renderItem={item => <ActivityListRow item={item} onOpen={onOpen} />}
+              {...preview}
+            />
+          ))}
+          {sections.length === 0 && <StatusLine failed={Boolean(activities.failed)}
+            loading={enabled && !activities.rows && !activities.failed} onRetry={activities.retry} />}
+          {history.canLoad && <SectionMore
+            label={t(history.loading ? 'bots.activity.loading' : 'bots.glance.showMore')}
+            disabled={history.loading}
+            onClick={() => void history.loadOlder(history.items.length + LOAD_STEP)} />}
+          {(archivedItems.length > 0 || archived.failed) && (
+            <div className="mt-2 border-t border-[var(--border-default)] pt-1">
+              <TaskInboxSectionList
+                id="archived"
+                testId="agent-activity-section-archived"
+                label={t('bots.activity.archiveHistory')}
+                items={archivedItems}
+                itemKey={item => item.rootId}
+                renderItem={item => <ActivityListRow item={item} onOpen={onOpen} />}
+                collapse={{ collapsed: !archiveOpen, setCollapsed: next => setArchiveOpen(!next) }}
+                empty={<StatusLine failed={Boolean(archived.failed)}
                   loading={enabled && !archived.rows && !archived.failed} onRetry={archived.retry} />}
-              </>
-            )}
-          </div>
-        )}
+                {...preview}
+              />
+              {archiveOpen && archivedHistory.canLoad && <SectionMore
+                label={t(archivedHistory.loading ? 'bots.activity.loading' : 'bots.glance.showMore')}
+                disabled={archivedHistory.loading}
+                onClick={() => void archivedHistory.loadOlder(archivedItems.length + LOAD_STEP)} />}
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );

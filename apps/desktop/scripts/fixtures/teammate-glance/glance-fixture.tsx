@@ -61,7 +61,6 @@ function ActivityListFixture() {
 
 function ActivityHeaderFixture() {
   const [archivedAt, setArchivedAt] = useState<number>();
-  const [inspection, setInspection] = useState<'results' | 'status'>();
   const [viewAll, setViewAll] = useState(false);
   const [back, setBack] = useState(false);
   const input = useRef<HTMLInputElement>(null);
@@ -97,8 +96,8 @@ function ActivityHeaderFixture() {
         onSupplement={() => {
           setMainReference(title);
           input.current?.focus();
-        }} inspection={inspection} onInspect={setInspection}
-        onOpenSource={() => undefined} />
+        }}
+        onOpenSource={() => undefined} onOpenResult={() => undefined} />
       <output hidden data-ui-page-control data-testid="view-all">{viewAll ? 'all' : ''}</output>
       <output hidden data-ui-page-control data-testid="activity-back">{back ? 'back' : ''}</output>
       {!archivedAt && <div className="m-2 rounded-xl border border-[var(--chat-input-border)] focus-within:border-[var(--chat-input-border-focus)]">
@@ -108,21 +107,24 @@ function ActivityHeaderFixture() {
   </div>;
 }
 
+const fixtureNow = Date.now();
 const archivedExample: AgentBotActivityItem = {
-  rootId: 'archived-example', title: '已归档的发布检查', sessionId: null, updatedAt: 1,
-  archivedAt: 2, state: 'completed', canSupplement: true, projects: [],
+  rootId: 'archived-example', title: '已归档的发布检查', sessionId: null, updatedAt: fixtureNow - 3_600_000,
+  archivedAt: fixtureNow - 1_800_000, state: 'completed', canSupplement: true, projects: [],
 };
 
 const exampleActivities: AgentBotActivityItem[] = [
-  { rootId: 'waiting', title: '确认客户反馈的分类', state: 'waiting', sessionId: null, updatedAt: 6, canSupplement: true,
-    projects: [{ id: 'activity-project', title: '整理项目反馈', sessionId: 'task-1', phase: 'waiting',
+  { rootId: 'waiting', title: '确认客户反馈的分类', state: 'waiting', sessionId: null, updatedAt: fixtureNow - 60_000,
+    canSupplement: true, projects: [{ id: 'activity-project', title: '整理项目反馈', sessionId: 'task-1', phase: 'waiting',
       revision: 1, progress: null, workbenchUrl: null }] },
-  { rootId: 'running', title: '核对发布日志', state: 'running', sessionId: null, updatedAt: 5, canSupplement: true, projects: [] },
+  { rootId: 'running', title: '核对发布日志', state: 'running', sessionId: null, updatedAt: fixtureNow - 120_000,
+    canSupplement: true, projects: [] },
   ...['汇总这周的回归结果并核对各项目的发布记录和待办事项', '更新测试说明', '整理新需求',
     '梳理上周待办', '检查手机端布局', '汇总本月反馈', '核对回归用例', '更新发布记录', '整理项目资料',
     '检查历史任务', '汇总文档修订', '整理交付清单', '确认修复范围', '补齐截图说明', '检查翻译反馈',
     '更新项目排期', '核对交付文件', '汇总活动摘要'].map((title, index): AgentBotActivityItem => ({
-    rootId: `finished-${index}`, title, sessionId: null, state: index === 3 ? 'failed' : 'completed', updatedAt: 4 - index,
+    rootId: `finished-${index}`, title, sessionId: null, state: index === 3 ? 'failed' : 'completed',
+    updatedAt: fixtureNow - (index + 3) * 60_000,
     canSupplement: index !== 0, projects: [], executionSessionCount: index === 0 ? 2 : index === 3 ? 3 : 0,
   })),
 ];
