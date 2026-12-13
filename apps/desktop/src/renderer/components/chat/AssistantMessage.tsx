@@ -18,7 +18,7 @@ import { useBotDmThreadForMessage } from '@/features/bots/botDmThreadsContext';
 import { botTaskResultKey, type BotCollaborationMeta } from '@cindy/maker-shared/botCollaboration';
 
 import { ChatBubble, CHAT_BUBBLE_COLUMN_CLASS } from './ChatBubble';
-import { memo, useCallback, useMemo, useState, useSyncExternalStore } from 'react';
+import { memo, useCallback, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Loader2 } from 'lucide-react';
 import { cn } from '@/lib/utils';
@@ -124,6 +124,7 @@ interface AssistantMessageProps {
   agentBotActivityId?: string;
   agentBotSpeakerLabel?: string;
   agentBotReplySourceIds?: readonly string[];
+  activityQuestion?: ReactNode;
   agentKind?: RendererAgentKind | 'acp';
   remoteHostId?: string | null;
   forkBlocked?: boolean;
@@ -166,6 +167,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   agentBotActivityId,
   agentBotSpeakerLabel,
   agentBotReplySourceIds,
+  activityQuestion,
   agentKind,
   remoteHostId,
   forkBlocked,
@@ -316,7 +318,7 @@ export const AssistantMessage = memo(function AssistantMessage({
         data-plugin-appearance-speaker="assistant"
         bare={!botBubble}
         {...(botBubble ? { 'data-bot-reply-bubble': '' } : {})}
-        className={botBubble ? cn(CHAT_BUBBLE_COLUMN_CLASS, hasRichAnswer(content) ? 'w-full' : 'w-fit',
+        className={botBubble ? cn(CHAT_BUBBLE_COLUMN_CLASS, activityQuestion || hasRichAnswer(content) ? 'w-full' : 'w-fit',
           currentSessionId && botQuote?.agentBotId && agentBotActivityId && 'chat-bubble-with-activity') : undefined}
       >
         {botBubble && botQuote && messageClientId ? (
@@ -324,7 +326,7 @@ export const AssistantMessage = memo(function AssistantMessage({
         ) : null}
         {failedSamplingAttempt && <FailedSamplingNotice />}
         <div data-selection-quote-body="" className="contents">
-          {renderPluginUiBody(pluginUi.messageBody ? { position: 'message.body', role: 'assistant', sessionId: currentSessionId, clientId: messageClientId,
+          {activityQuestion ?? renderPluginUiBody(pluginUi.messageBody ? { position: 'message.body', role: 'assistant', sessionId: currentSessionId, clientId: messageClientId,
             disabled: !!ghostRenderCard || !!remoteHostId,
             context: () => ({ message: { clientId: messageClientId, role: 'assistant', content, isStreaming } }) } : undefined,
           ghostRenderCard && messageClientId && !showOriginal ? (

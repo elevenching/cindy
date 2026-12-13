@@ -7084,6 +7084,7 @@ export function MessageStream({
                         localFileRefs={localFileRefs}
                         assistantAvatar={botContinuationKeys.has(item.key) ? botReplyColumnSpacer : assistantAvatar}
                         simplifiedBotConversation={simplifiedBotConversation}
+                        agentBotTimeline={agentBotTimeline}
                         starterOptionsLocked={Boolean(lastUserMessageClientId)}
                         sessionSource={sessionSource}
                         canConfigureAutoReview={canConfigureAutoReview}
@@ -7309,6 +7310,7 @@ const MessageItem = memo(function MessageItem({
   localFileRefs,
   assistantAvatar,
   simplifiedBotConversation,
+  agentBotTimeline,
   starterOptionsLocked,
   sessionSource,
   canConfigureAutoReview,
@@ -7344,6 +7346,7 @@ const MessageItem = memo(function MessageItem({
   localFileRefs: readonly KnownLocalFileRef[];
   assistantAvatar?: ReactNode;
   simplifiedBotConversation?: boolean;
+  agentBotTimeline?: boolean;
   starterOptionsLocked?: boolean;
   sessionSource?: string | null;
   canConfigureAutoReview?: boolean;
@@ -7443,12 +7446,13 @@ const MessageItem = memo(function MessageItem({
       );
     case 'assistant': {
       const questionSource = message.buddyActivityQuestionSource;
-      if (simplifiedBotConversation && sessionId && !readOnly && !isRemoteSessionSticky(sessionId)
-        && questionSource && !isRemoteSessionSticky(questionSource.sessionId)
-        && message.clientId.startsWith(BUDDY_ACTIVITY_DECISION_PREFIX)) {
-        return withAssistantAvatar(assistantAvatar,
-          <BuddyActivityQuestionCard key={message.clientId} source={questionSource}
-            hostSessionId={sessionId} reminder={message.content} />);
+      const questionCard = questionSource && simplifiedBotConversation && sessionId && !readOnly && !remoteHostId
+        && questionSource.sessionId !== sessionId
+        && !isRemoteSessionSticky(sessionId) && !isRemoteSessionSticky(questionSource.sessionId)
+        ? <BuddyActivityQuestionCard key={message.clientId} source={questionSource} hostSessionId={sessionId} reminder={message.content} />
+        : undefined;
+      if (questionCard && message.clientId.startsWith(BUDDY_ACTIVITY_DECISION_PREFIX)) {
+        return withAssistantAvatar(assistantAvatar, questionCard);
       }
       if (message.systemCardType === 'mcp-app') {
         return sessionId ? (
@@ -7501,6 +7505,8 @@ const MessageItem = memo(function MessageItem({
             agentBotActivityId={message.buddyParallel?.surface === 'agent-duplex' ? message.buddyParallel.rootId : undefined}
             agentBotSpeakerLabel={message.buddyParallel?.speakerLabel}
             agentBotReplySourceIds={message.buddyParallel?.surface === 'agent-duplex' ? message.buddyParallel.inputIds : undefined}
+            activityQuestion={agentBotTimeline && message.buddyParallel?.surface === 'agent-duplex'
+              && message.buddyParallel.messageKind === 'question' ? questionCard : undefined}
             agentKind={agentKind}
             remoteHostId={remoteHostId}
             forkBlocked={assistantForkBlocked}

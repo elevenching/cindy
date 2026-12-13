@@ -2,7 +2,8 @@ import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContri
 import { AgentBotUserActivityFooter } from '@/features/bots/AgentBotMessageActivityFooter';
 import { UserMessage } from '@/components/chat/UserMessage';
 import type { ParallelBuddyMeta } from '../../../src/shared/buddyParallelDm';
-import { mountPage } from '../../ui-page/harness';
+import { ctx, mountPage } from '../../ui-page/harness';
+import { questionPage } from './question';
 
 const rows: Array<{ text: string; meta: ParallelBuddyMeta }> = [
   { text: '能收尾就收尾吧', meta: { rootId: 'unbound', surface: 'agent-duplex', state: 'failed', targets: [] } },
@@ -13,7 +14,7 @@ const rows: Array<{ text: string; meta: ParallelBuddyMeta }> = [
   { text: '只在主聊回答', meta: { rootId: 'direct', surface: 'agent-duplex', state: 'completed', targets: [] } },
 ];
 
-void mountPage({
+void mountPage(ctx.case.endsWith('-question') ? questionPage : {
   route: '/cc-agent/main',
   host: { maker: { getCapabilities: async () => ({ availableModels: [], hasFastMode: false, effortLevels: [], permissionModes: [] }) } },
   render: () => (
