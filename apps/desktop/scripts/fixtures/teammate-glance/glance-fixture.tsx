@@ -5,6 +5,7 @@ import { useRef, useState, useSyncExternalStore } from 'react';
 import { getBucket, subscribe } from '@/features/right-sidebar/store';
 import { BotSessionContentHeaderRegistration } from '../../../src/renderer/features/bots/BotSessionContentHeader';
 import { DetailTitleSwitcher } from '../../../src/renderer/features/bots/ExecutionPicker';
+import { AgentBotActivityExecutionsButton } from '../../../src/renderer/features/bots/AgentBotActivityExecutionsButton';
 import { AgentBotActivityHeader } from '../../../src/renderer/features/bots/AgentBotActivityHeader';
 import { AgentBotActivitySwitcher } from '../../../src/renderer/features/bots/AgentBotActivitySwitcher';
 import { AgentBotActivityListPage } from '../../../src/renderer/features/bots/AgentBotActivityListPage';
@@ -97,7 +98,8 @@ function ActivityHeaderFixture() {
           setMainReference(title);
           input.current?.focus();
         }}
-        onOpenSource={() => undefined} onOpenResult={() => undefined} />
+        onOpenSource={() => undefined} onOpenResult={() => undefined}
+        executions={<AgentBotActivityExecutionsButton count={2} title="执行任务" />} />
       <output hidden data-ui-page-control data-testid="view-all">{viewAll ? 'all' : ''}</output>
       <output hidden data-ui-page-control data-testid="activity-back">{back ? 'back' : ''}</output>
       {!archivedAt && <div className="m-2 rounded-xl border border-[var(--chat-input-border)] focus-within:border-[var(--chat-input-border-focus)]">

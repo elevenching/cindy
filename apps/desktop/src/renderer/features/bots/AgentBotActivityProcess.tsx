@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
-import { ListTree } from 'lucide-react';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { ExecutionWorkbench, executionProjectLabel } from './ExecutionPicker';
 import { useSessionLinkTarget } from '@/components/chat/SessionLinkChip';
@@ -27,6 +26,7 @@ import { toast } from '@/lib/toast';
 import type { BuddyActivityView } from '../../../shared/buddyActivity';
 import type { SidebarActivityNavigation } from '../../../shared/sidebarTabWindow';
 import { useAgentBotActivityActions } from './AgentBotActivityWorkspace';
+import { AgentBotActivityExecutionsButton } from './AgentBotActivityExecutionsButton';
 import { AgentBotActivityHeader } from './AgentBotActivityHeader';
 import { AgentBotActivitySwitcher } from './AgentBotActivitySwitcher';
 import { clearAgentBotActivityTargetForRoot, setAgentBotActivityTarget } from './agentBotActivityTarget';
@@ -197,10 +197,8 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
       onOpenResult={openResult}
       executions={activity.projects.length > 0 && <Popover open={executionsOpen} onOpenChange={setExecutionsOpen}>
         <PopoverTrigger asChild>
-          <button type="button" aria-label={t('bots.activity.executionSessions')} title={t('bots.activity.executionSessions')}
-            className="grid size-7 shrink-0 place-items-center rounded-lg text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] data-[state=open]:bg-[var(--surface-hover)] data-[state=open]:text-[var(--text-primary)]">
-            <ListTree size={15} aria-hidden />
-          </button>
+          <AgentBotActivityExecutionsButton count={activity.projects.length}
+            title={t('bots.activity.executionSessions')} />
         </PopoverTrigger>
         <PopoverContent align="end" aria-label={t('bots.activity.executionSessions')}
           className="w-[min(23rem,var(--radix-popover-content-available-width))] border-[var(--border-default)] p-2">

@@ -78,13 +78,15 @@ export default {
       const closeout = header.getByRole('button', { name: await ui.t('bots.activity.closeoutRetry') });
       const supplement = header.getByRole('button', { name: await ui.t('bots.duplex.supplementInMain') });
       const more = header.getByRole('button', { name: await ui.t('ccAgent.sessionHeader.moreActions') });
+      const executions = header.getByRole('button', { name: /^执行任务 2$/ });
       const reason = header.getByText(await ui.t('bots.activity.closeoutFailure.inspection'));
       await reason.waitFor({ state: 'visible' });
       await header.getByText(await ui.t('bots.activity.queuedSupplements', { count: 1 })).waitFor();
-      const [titleBox, closeoutBox, supplementBox, moreBox, headerBox, reasonBox] = await Promise.all(
-        [title, closeout, supplement, more, header, reason].map(locator => locator.boundingBox()));
+      const [titleBox, closeoutBox, supplementBox, executionsBox, moreBox, headerBox, reasonBox] = await Promise.all(
+        [title, closeout, supplement, executions, more, header, reason].map(locator => locator.boundingBox()));
       assert.ok(titleBox.width >= 120);
-      assert.ok(supplementBox.x + supplementBox.width <= closeoutBox.x);
+      assert.ok(supplementBox.x + supplementBox.width <= executionsBox.x);
+      assert.ok(executionsBox.x + executionsBox.width <= closeoutBox.x);
       assert.ok(closeoutBox.x + closeoutBox.width <= moreBox.x);
       assert.ok(reasonBox.y >= closeoutBox.y + closeoutBox.height);
       assert.ok(moreBox.x + moreBox.width <= headerBox.x + headerBox.width);

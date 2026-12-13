@@ -357,7 +357,7 @@ describe('AgentBotActivityProcess', () => {
         latestResult: { clientId: 'delivered', summary: 'Prior result' } } }];
     render(<AgentBotActivityProcess state={tabState} ctx={tabCtx} />);
     expect(screen.getByText('bots.activity.queuedSupplements:2')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'bots.activity.executionSessions' }));
+    fireEvent.click(screen.getByRole('button', { name: /^bots\.activity\.executionSessions/ }));
     expect(screen.getByText('Two reviews available')).toBeTruthy();
     expect(screen.getByText('bots.activity.phase.reviewing')).toBeTruthy();
     openHeaderMenu();
@@ -454,7 +454,7 @@ describe('AgentBotActivityProcess', () => {
       rootClientId: 'root-2', title: 'Earlier routing check', activityList: undefined,
     });
 
-    fireEvent.click(screen.getByRole('button', { name: 'bots.activity.executionSessions' }));
+    fireEvent.click(screen.getByRole('button', { name: /^bots\.activity\.executionSessions/ }));
     const section = within(await screen.findByRole('dialog', { name: 'bots.activity.executionSessions' }));
     const rows = Array.from(document.querySelectorAll('[data-execution-session]'));
     expect(rows.map(el => el.getAttribute('data-execution-session'))).toEqual([
@@ -553,7 +553,7 @@ describe('AgentBotActivityProcess', () => {
     expect(h.patchState).toHaveBeenCalledWith({
       rootClientId: 'root-2', title: 'Other detached activity', activityList: undefined,
     });
-    fireEvent.click(screen.getByRole('button', { name: 'bots.activity.executionSessions' }));
+    fireEvent.click(screen.getByRole('button', { name: /^bots\.activity\.executionSessions/ }));
     fireEvent.click(await screen.findByText('Detached execution'));
     expect(h.openDispatchedTaskTab).toHaveBeenCalledExactlyOnceWith(
       'execution-session',
@@ -589,7 +589,7 @@ describe('AgentBotActivityProcess', () => {
 
     const view = render(<AgentBotActivityProcess state={tabState} ctx={tabCtx} />);
     expect(screen.getByTestId('agent-bot-activity-header').textContent).toContain('bots.activity.phase.completed');
-    fireEvent.click(screen.getByRole('button', { name: 'bots.activity.executionSessions' }));
+    fireEvent.click(screen.getByRole('button', { name: /^bots\.activity\.executionSessions/ }));
     expect(await screen.findByText('Build feature')).toBeTruthy();
 
     const activityTitle = 'All done activity '.repeat(10).trim();
