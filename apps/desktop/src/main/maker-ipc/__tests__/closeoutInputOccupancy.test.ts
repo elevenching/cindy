@@ -52,6 +52,7 @@ function createRealCoordinatorHarness() {
     sendToAgent,
     steerToAgent: vi.fn(async () => {}),
     abortSession: vi.fn(async () => {}),
+    closeSessionForRebuild: async () => {},
     isTurnRunning: () => running,
     isLiveTurnRunning: () => running,
     isLiveSessionPresent: () => true,

@@ -32,7 +32,7 @@ it('mounts activity hooks with the limited popout interface', async () => {
     maker: { getSessionBackgroundActivity: vi.fn().mockResolvedValue({ active: true }) },
   });
   const { result, unmount } = renderHook(() => ({
-    binding: useSessionBinding('activity-thread'),
+    binding: useSessionBinding('activity-thread', false),
     attached: useAttachedSessionIds(),
     background: useSessionBackgroundActivity('activity-thread'),
   }));
@@ -43,6 +43,16 @@ it('mounts activity hooks with the limited popout interface', async () => {
   expect(result.current.background.active).toBe(true);
   act(() => result.current.binding.refresh());
   unmount();
+});
+
+it.each([false, true])('keeps missing or attached thread state unavailable without the binding bridge (client=%s)', hostClientMode => {
+  vi.stubGlobal('electronAPI', { hostClientMode });
+  const view = renderHook((attached: boolean | undefined) => useSessionBinding('thread', attached));
+  expect(view.result.current.unavailable).toBe(true);
+  view.rerender(false);
+  expect(Boolean(view.result.current.unavailable)).toBe(hostClientMode);
+  view.rerender(true);
+  expect(view.result.current.unavailable).toBe(true);
 });
 
 it('refreshes once per binding invalidation, keeping the newer state and treating errors as unavailable', async () => {

@@ -10,17 +10,22 @@ afterEach(() => {
 });
 
 function audioContext(state = 'running') {
-  const parameter = { setValueAtTime: vi.fn(), exponentialRampToValueAtTime: vi.fn() };
+  const frequency = { setValueAtTime: vi.fn(), exponentialRampToValueAtTime: vi.fn() };
+  const gainParameter = {
+    setValueAtTime: vi.fn(),
+    exponentialRampToValueAtTime: vi.fn(),
+    setValueCurveAtTime: vi.fn(),
+  };
   const oscillator = {
     type: '',
-    frequency: parameter,
+    frequency,
     connect: vi.fn(),
     disconnect: vi.fn(),
     start: vi.fn(),
     stop: vi.fn(),
     onended: null as (() => void) | null,
   };
-  const gain = { gain: parameter, connect: vi.fn(), disconnect: vi.fn() };
+  const gain = { gain: gainParameter, connect: vi.fn(), disconnect: vi.fn() };
   const context = {
     state,
     currentTime: 0,
@@ -55,6 +60,7 @@ describe('ready cue completion for system mute', () => {
     expect(oscillator.disconnect).toHaveBeenCalledOnce();
     expect(gain.disconnect).toHaveBeenCalledOnce();
     expect(vi.getTimerCount()).toBe(0);
+    expect(gain.gain.setValueCurveAtTime).not.toHaveBeenCalled();
   });
 
   it('bounds a suspended context and cancels the sound so it cannot play late', async () => {
@@ -83,7 +89,7 @@ describe('ready cue completion for system mute', () => {
   it('suspends idle cue context after prewarm and waits for overlapping end-cue notes to settle', async () => {
     const oscillators: Array<ReturnType<typeof audioContext>['oscillator']> = [];
     let ctx!: ReturnType<typeof audioContext>['context'];
-    const parameter = { setValueAtTime: vi.fn(), exponentialRampToValueAtTime: vi.fn() };
+    const parameter = { setValueAtTime: vi.fn(), exponentialRampToValueAtTime: vi.fn(), setValueCurveAtTime: vi.fn() };
     const gain = { gain: parameter, connect: vi.fn(), disconnect: vi.fn() };
     ctx = {
       state: 'running',
@@ -139,4 +145,25 @@ describe('ready cue completion for system mute', () => {
     expect(ctx.state).toBe('suspended');
     expect(vi.getTimerCount()).toBe(0);
   });
+});
+
+it('softens both end notes while preserving their timing', async () => {
+  const { gain } = audioContext();
+  const { playVoiceInputEndCue } = await import('../startCue');
+  playVoiceInputEndCue();
+
+  const [[firstCurve, firstStart, firstDuration], [secondCurve, secondStart, secondDuration]] =
+    gain.gain.setValueCurveAtTime.mock.calls;
+  expect(secondCurve).toEqual(firstCurve);
+  expect(firstStart).toBeCloseTo(0.005);
+  expect(secondStart - firstStart).toBeCloseTo(0.14);
+  expect(firstDuration).toBe(0.012);
+  expect(secondDuration).toBe(firstDuration);
+  expect(firstCurve[0]).toBe(0);
+  expect(Math.max(...firstCurve)).toBeCloseTo(0.0905, 3);
+  expect(gain.gain.exponentialRampToValueAtTime).toHaveBeenCalledTimes(4);
+  expect(gain.gain.exponentialRampToValueAtTime).toHaveBeenCalledWith(
+    0.065 * 10 ** (-5 / 20),
+    firstStart + 0.04,
+  );
 });

@@ -66,7 +66,7 @@ export interface BuildAcpAgentCoreOpts {
   spawnHarness(key: string, options?: PluginHarnessSpawnOptions): Promise<NodeWorkerProcess>;
   openHostModelProxy?(
     key: string,
-    route: { providerId: string; model?: string },
+    route: NonNullable<import('@cindy/maker-core').AcpEndpointConnectOptions['hostModelRoute']>,
     sessionId?: string,
   ): Promise<PluginHarnessModelProxyHandle>;
   resolveHarnessDisplayName?(key: string): string | null;
@@ -236,6 +236,7 @@ export function buildAcpAgentCore(opts: BuildAcpAgentCoreOpts): AcpAgent {
         });
         return {
           ...transport,
+          ...(activeProxy.byokModelEffort ? { byokModelEffort: activeProxy.byokModelEffort } : {}),
           async close() {
             detachRevoked?.();
             try {

@@ -763,6 +763,7 @@ const fanOutPluginUpdateConsentHoldsChanged = createIpcFanOut(
 const fanOutPluginInstallProgress = createIpcFanOut('plugin-market:install-progress');
 const fanOutSchemaDriftWarning = createIpcFanOut('local-db:schema-drift-warning');
 const fanOutProjectAliasesChanged = createIpcFanOut('local-db:project-aliases:changed');
+const fanOutProjectImportsChanged = createIpcFanOut('sidebar-settings:project-imports-changed');
 const fanOutSessionImportProgress = createIpcFanOut('session-import:progress');
 const fanOutSidebarPinnedOrderChanged = createIpcFanOut('sidebar-settings:pinned-order-changed');
 const fanOutSidebarHiddenProjectKeysChanged = createIpcFanOut(
@@ -3022,6 +3023,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
       mode: import('../shared/botImConnection').BotImGroupActivationMode;
     }): Promise<import('../shared/botImConnection').BotImConnectionGroupsPayload> =>
       ipcRenderer.invoke('botImConnection:set-group-activation', payload),
+    setFeishuReplySetting: async (payload: import('../shared/botImConnection').FeishuReplySettingInput): Promise<import('../shared/botImConnection').BotImConnectionListPayload> => {
+      await ipcRenderer.invoke('botImConnection:set-feishu-reply-setting', payload);
+      return ipcRenderer.invoke('botImConnection:list');
+    },
     listDiscordChannels: (payload: {
       id: string;
     }): Promise<import('../shared/botImConnection').BotImDiscordChannelsPayload> =>
@@ -3309,6 +3314,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       >
     >;
     worktreeEnabled: boolean;
+    worktreeMode?: import('@cindy/maker-shared/worktree-paths').WorktreeMode;
   }): void => ipcRenderer.send('maker:sync-new-maker-draft', snapshot),
 
   workerPermissionPreference: (request?: { kind: 'reset'; confirmedFullAccess: boolean }) =>
@@ -3741,7 +3747,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       workdir: string;
       absPath: string;
       modifiedWindow?: { startMs: number; endMs: number | null };
-    }): Promise<{ verdict: 'file' | 'directory' | 'nonfile' | 'forbidden' | 'unknown' }> =>
+    }): Promise<import('../shared/chatFileStat').ChatFileStatResult> =>
       ipcRenderer.invoke('maker:chat-file:stat', params),
     chatResolveHome: (params: {
       origin: { kind: 'ssh'; remoteHostId: string };
@@ -6713,7 +6719,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       get: (botId: string): Promise<unknown> => ipcRenderer.invoke('local-db:bots:get', botId),
       chooseAvatarSource: (): Promise<{ canceled: boolean; previewDataUrl?: string }> =>
         ipcRenderer.invoke('local-db:bots:choose-avatar-source'),
-      chooseAvatar: (body: { botId: string; avatarImageBase64?: string }): Promise<unknown> =>
+      chooseAvatar: (body: { botId: string; avatarImageBase64?: string; expectedAvatar?: string }): Promise<unknown> =>
         ipcRenderer.invoke('local-db:bots:choose-avatar', body),
       searchHistory: (body: unknown): Promise<unknown> =>
         ipcRenderer.invoke('local-db:bots:search-history', body),
@@ -6827,6 +6833,26 @@ contextBridge.exposeInMainWorld('electronAPI', {
       cachedIconImage: (input: { deviceId?: string | null; projectKey: string; icon: string; fetch?: boolean }): Promise<string | null> =>
         ipcRenderer.invoke('sidebar-settings:resolve-cached-project-icon-image', input),
       updateInfo: (input: unknown) => ipcRenderer.invoke('sidebar-settings:set-project-info', input),
+      listImports: (): Promise<import('@cindy/maker-shared/project-alias-sync').ProjectImportJob[]> =>
+        ipcRenderer.invoke('sidebar-settings:list-project-imports'),
+      cancelImport: (input: {
+        importId: string;
+        dataOwnerId?: string;
+        ownerGeneration?: number;
+      }): Promise<{ ok: boolean }> =>
+        ipcRenderer.invoke('sidebar-settings:cancel-project-import', input),
+      dismissImport: (input: {
+        importId: string;
+        dataOwnerId?: string;
+        ownerGeneration?: number;
+      }): Promise<{ ok: boolean }> =>
+        ipcRenderer.invoke('sidebar-settings:dismiss-project-import', input),
+      onImportsChanged: (
+        cb: (
+          payload: import('@cindy/maker-shared/project-alias-sync').ProjectImportsChangedPayload,
+          ownerStamp?: import('../shared/dataOwnerPush').DataOwnerPushStamp,
+        ) => void,
+      ) => fanOutProjectImportsChanged(cb as IpcCallback),
       list: (): Promise<unknown> => ipcRenderer.invoke('local-db:project-aliases:list'),
       set: (input: { projectKey: string; alias: string }): Promise<unknown> =>
         ipcRenderer.invoke('local-db:project-aliases:set', input),
@@ -7237,6 +7263,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
       options?: import('../shared/companionCloud').CompanionTakeOverOptions,
     ): Promise<import('../shared/companionCloud').CompanionCloudActionResult> =>
       ipcRenderer.invoke('maker:companion-cloud:take-over', botId, options),
+    deleteCompanion: (
+      botId: string,
+      options?: import('../shared/companionCloud').CompanionDeleteOptions,
+    ): Promise<import('../shared/companionCloud').CompanionCloudActionResult> =>
+      ipcRenderer.invoke('maker:companion-cloud:delete', botId, options),
     repairCompanionProfile: (botId: string, request: import('../shared/companionCloud').CompanionProfileRepairRequest): Promise<import('../shared/companionCloud').CompanionProfileRepairResult> =>
       ipcRenderer.invoke('maker:companion-cloud:repair-profile', botId, request),
     switchCompanionHome: (

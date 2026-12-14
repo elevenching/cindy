@@ -219,6 +219,7 @@ import {
 } from './agentSwitchConfirmation';
 import {
   beginAgentSwitchOperation,
+  runRemoteModelSelection,
   getAgentSwitchWriteSeq,
   hasPendingAgentSendDispatch,
   hasPendingAgentSwitchOperation,
@@ -283,7 +284,7 @@ import {
   composerHistoryEntryToDocument,
   type ComposerHistoryEntry,
 } from '@/lib/composerQuoteDocument';
-import { deriveStableComposerHistory } from './composerHistoryProjection';
+import { projectComposerHistory, type ComposerHistoryProjection } from './composerHistoryProjection';
 import type { PastedTextRange, SlashCommandRange } from '@/lib/imageRef';
 import {
   pastedSessionChipAttrs,
@@ -757,6 +758,7 @@ interface ChatInputProps {
   denseToolbar?: boolean;
   visualVariant?: 'default' | 'create-agent';
   middleToolbarSlot?: ReactNode;
+  leadTeamEntry?: ReactNode;
   draftTeam?: { label: string; membersLabel: string; sendLabel: string; notice?: string; onEdit: () => void };
   compactMiddleToolbarSlot?: ReactNode;
   topSlot?: React.ReactNode;
@@ -1058,6 +1060,7 @@ export function ChatInput({
   denseToolbar = false,
   visualVariant = 'default',
   middleToolbarSlot,
+  leadTeamEntry,
   draftTeam,
   compactMiddleToolbarSlot,
   topSlot,
@@ -1205,10 +1208,7 @@ export function ChatInput({
   }, [perfCommitKey]);
   const [newGoalOpen, setNewGoalOpen] = useState(false);
   const [newGoalInitial, setNewGoalInitial] = useState('');
-  const inSessionGoalEnabled = !!sessionId && !sharedGuest && (
-    !!(deviceLinkDeviceId || getSessionDeviceId(sessionId)) ||
-    typeof window.electronAPI.maker.setGoal === 'function'
-  );
+  const inSessionGoalEnabled = !!sessionId && !sharedGuest && !hideRuntimeControls;
   useEffect(() => {
     if (!sessionId) return;
     return window.electronAPI.maker.onDesktopCommandTriggered?.((payload) => {
@@ -1343,8 +1343,8 @@ export function ChatInput({
   const effectiveDenseToolbar = denseToolbar || autoDenseToolbar;
   const effectiveCompactToolbar = compactToolbar || autoCompactToolbar;
 
-  const userHistoryRef = useRef<ComposerHistoryEntry[]>([]);
-  userHistoryRef.current = deriveStableComposerHistory(messages, userHistoryRef.current);
+  const userHistoryRef = useRef<ComposerHistoryProjection>({ messages: undefined, entries: [] });
+  userHistoryRef.current = projectComposerHistory(messages, userHistoryRef.current);
   const historyIndexRef = useRef(-1);
   const draftRef = useRef<JSONContent | null>(null);
   const hydratedHistoryDocumentRef = useRef<ProseMirrorNode | null>(null);
@@ -1482,7 +1482,11 @@ export function ChatInput({
   const sessionModelLoading = Boolean(sessionId && !initialModel && !runtimeEffective?.model);
   const localVendorDefaults =
     getDraft().lastByVendor[vendorKey === 'pi' ? 'pi' : vendorKey === 'codex' ? 'codex' : 'cc'];
-  const storedIntent = sessionId ? makerChatStore.getAgentSwitchIntent(sessionId) : null;
+  const storedIntent = useSyncExternalStore(
+    useCallback((notify) => sessionId ? makerChatStore.subscribe(sessionId, notify) : () => undefined, [sessionId]),
+    () => sessionId ? makerChatStore.getAgentSwitchIntent(sessionId) : null,
+    () => null,
+  );
   const storedAgentSwitchIntent = !remoteHostId ||
     (runtimeAgentKind && isSameEngineNonPiModelIntent(builtinAgentSwitchIntent(storedIntent), runtimeAgentKind))
     ? storedIntent : null;
@@ -1658,6 +1662,8 @@ export function ChatInput({
     const switchApi = deviceLinkDeviceId
       ? makerApiForDevice(deviceLinkDeviceId)
       : makerApiFor(sessionId);
+    if (!switchApi.getSessionAgentSwitchIntent) return;
+    const unsubscribe = makerChatStore.onAgentSwitchIntentPush(sessionId, () => { cancelled = true; });
     void switchApi
       .getSessionAgentSwitchIntent(sessionId)
       .then((authoritativeIntent) => {
@@ -1671,10 +1677,11 @@ export function ChatInput({
         if (!fresh) return;
         makerChatStore.mirrorAgentSwitchIntent(sessionId, authoritativeIntent);
       })
-      .catch(() => {
-      });
+      .catch(() => {})
+      .finally(unsubscribe);
     return () => {
       cancelled = true;
+      unsubscribe();
     };
   }, [sessionId, deviceLinkDeviceId, remoteHostId, remoteReconnectEpoch, awaitingCreation]);
 
@@ -2413,7 +2420,7 @@ export function ChatInput({
         }
 
         if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
-          const history = userHistoryRef.current;
+          const history = userHistoryRef.current.entries;
           if (history.length === 0) return false;
 
           const editorInstance = view.state.doc;
@@ -3795,6 +3802,7 @@ export function ChatInput({
       isRestoringRef.current = true;
       try {
         const draft = storageKey !== undefined ? getComposerDraft(storageKey) : undefined;
+        setVoiceInputDraftDecoration(editor, '', null);
         restoreComposerDocument(
           editor,
           draft?.text ? normalizeRestoredComposerDraft(draft.text) : undefined,
@@ -7477,14 +7485,15 @@ export function ChatInput({
       const remoteDeviceId = sessionId
         ? (deviceLinkDeviceId ?? getSessionDeviceId(sessionId))
         : undefined;
-      if (sessionId && !remoteDeviceId) {
-        return effortChangeCoordinatorRef.current.enqueue(sessionId, () =>
-          performModelChange(newModelId, expectedAgentSwitchRevision),
-        );
+      const select = () => performModelChange(newModelId, expectedAgentSwitchRevision);
+      if (!sessionId) return select();
+      if (!remoteDeviceId) return effortChangeCoordinatorRef.current.enqueue(sessionId, select);
+      if (sessionAgentSwitchSupported && !remoteHostId && runtimeAgentKind && expectedAgentSwitchRevision === undefined) {
+        return select();
       }
-      return performModelChange(newModelId, expectedAgentSwitchRevision);
+      return runRemoteModelSelection(sessionId, select);
     },
-    [deviceLinkDeviceId, performModelChange, sessionId],
+    [deviceLinkDeviceId, performModelChange, sessionId, sessionAgentSwitchSupported, remoteHostId, runtimeAgentKind],
   );
 
   const handleEffortChange = useCallback(
@@ -8087,26 +8096,21 @@ export function ChatInput({
       const remoteDeviceId = sessionId
         ? (deviceLinkDeviceId ?? getSessionDeviceId(sessionId))
         : undefined;
-      if (sessionId && !remoteDeviceId) {
-        return effortChangeCoordinatorRef.current.enqueue(sessionId, () =>
-          performProviderChange(
-            newProviderId,
-            reconciledModelId,
-            reconciledEffort,
-            expectedAgentSwitchRevision,
-            reconciledFast,
-          ),
-        );
-      }
-      return performProviderChange(
+      const select = () => performProviderChange(
         newProviderId,
         reconciledModelId,
         reconciledEffort,
         expectedAgentSwitchRevision,
         reconciledFast,
       );
+      if (!sessionId) return select();
+      if (!remoteDeviceId) return effortChangeCoordinatorRef.current.enqueue(sessionId, select);
+      if (sessionAgentSwitchSupported && !remoteHostId && runtimeAgentKind && expectedAgentSwitchRevision === undefined) {
+        return select();
+      }
+      return runRemoteModelSelection(sessionId, select);
     },
-    [deviceLinkDeviceId, performProviderChange, sessionId],
+    [deviceLinkDeviceId, performProviderChange, sessionId, sessionAgentSwitchSupported, remoteHostId, runtimeAgentKind],
   );
 
   sameEngineReselectRef.current = {
@@ -9306,6 +9310,7 @@ export function ChatInput({
                   {modelControl ?? modelSelector}
                 </div>
                 ) : null}
+                {leadTeamEntry}
                 {draftTeam && (
                   <Button size="xs" variant="secondary" className="px-2 text-12" onClick={draftTeam.onEdit}>
                     {draftTeam.label}

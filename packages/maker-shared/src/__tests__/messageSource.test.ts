@@ -5,6 +5,7 @@ import {
   buildMessageSourceReplyHint,
   describeMessageSourceSender,
   isCrossDeviceSourceSessionId,
+  isRealAutomationOrigin,
   parseSourceSessionTarget,
   messageSourceIdEntries,
   formatSourceRef,
@@ -540,5 +541,17 @@ describe('buddyActivity reply hint routing', () => {
     expect(hint).toContain('name="send_to_session"');
     expect(hint).not.toContain('buddy_activity');
     expect(hint).not.toContain('[Buddy activity');
+  });
+});
+
+describe('isRealAutomationOrigin', () => {
+  it('matches scheduled automation origins while excluding hooks and other origins', () => {
+    expect(isRealAutomationOrigin({ kind: 'scheduler' })).toBe(true);
+    expect(isRealAutomationOrigin({ kind: 'scheduler', scheduleId: 'nightly' })).toBe(true);
+    expect(isRealAutomationOrigin({ kind: 'scheduler', scheduleId: 'hook:slack-1' })).toBe(false);
+    expect(isRealAutomationOrigin({ kind: 'session', senderSessionId: 's1' })).toBe(false);
+    expect(isRealAutomationOrigin({ kind: 'orca' })).toBe(false);
+    expect(isRealAutomationOrigin(undefined)).toBe(false);
+    expect(isRealAutomationOrigin(null)).toBe(false);
   });
 });

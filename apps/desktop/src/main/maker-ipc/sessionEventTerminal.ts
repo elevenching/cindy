@@ -68,6 +68,7 @@ import {
   captureProductTurnFailureOwner,
   type ProductTurnFailureOwner,
 } from './productTurnFailureOwner.js';
+import { classifyChildTaskTerminalEventFailure } from './childTaskFailureReceiptCore.js';
 export interface FinishSessionTerminalEventDeps {
   readonly silentStopAutoResumeGuard: { noteProgress(sessionId: string): void };
   readonly saveRemoteNativeHistory?: (sessionId: string, data: unknown, anchor: string, persisted: Promise<unknown>) => void;
@@ -185,9 +186,21 @@ export function finishSessionTerminalEvent(
     groupLaneInputClientId,
   } = prepared;
   const { persistId, workerTerminalCapture, providerGroupHoldId } = delivery;
+  const childTaskFailureKind =
+    (event.type === 'done' || isTerminalTurnErrorEvent(event)) &&
+    event.turnScope !== 'background' &&
+    !eventAgentMeta?.parentUuid
+      ? classifyChildTaskTerminalEventFailure(event)
+      : null;
   const terminalOwner =
     event.type === 'done' || isTerminalTurnErrorEvent(event)
-      ? captureProductTurnFailureOwner(session, event, eventAgentMeta, prepared.pluginTargetInputIds)
+      ? captureProductTurnFailureOwner(
+          session,
+          event,
+          eventAgentMeta,
+          prepared.pluginTargetInputIds,
+          childTaskFailureKind ? { kind: childTaskFailureKind } : undefined,
+        )
       : undefined;
   let turnAssistantPersistId: string | undefined;
   let turnBoundaryAssistantPersistId: string | undefined;
@@ -573,6 +586,7 @@ export function finishSessionTerminalEvent(
       !deferredOrcaWorkerTerminal &&
       !recoveryOwnsUnsuccessfulBoundary &&
       !isTerminalTurnErrorEvent(event) &&
+      workerTerminalStatus !== 'error' &&
       isSuccessfulAssistantReplyDoneData(event.data) &&
       !deps.autoResumeBookkeeping.hasSuppressedError(session.id) &&
       !deps.agentInputCoordinatorHolder?.isAutoResumePending(session.id) &&
@@ -594,7 +608,9 @@ export function finishSessionTerminalEvent(
     let buddyReceiptBarrier: Promise<unknown> | undefined;
     if (!skipWorkerTerminal) {
       const unsuccessfulBoundary =
-        isTerminalTurnErrorEvent(event) || !isSuccessfulAssistantReplyDoneData(event.data);
+        isTerminalTurnErrorEvent(event) ||
+        !isSuccessfulAssistantReplyDoneData(event.data) ||
+        workerTerminalStatus === 'error';
       if (typeof event.sessionTurnGeneration === 'number' && !recoveryOwnsUnsuccessfulBoundary && !autoResumeSuppressesPersist) {
         const nativeStatus = (event.data as { status?: unknown } | null)?.status;
         const outcome = !isTerminalTurnErrorEvent(event)

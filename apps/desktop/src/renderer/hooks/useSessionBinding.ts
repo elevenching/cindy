@@ -15,7 +15,7 @@ const INITIAL: SessionBindingState = { attached: false, identity: null, displayN
 
 const UNAVAILABLE: SessionBindingState = { ...INITIAL, unavailable: true };
 
-export function useSessionBinding(sessionId: string | undefined): SessionBindingState & { refresh(): void } {
+export function useSessionBinding(sessionId: string | undefined, threadImAttached?: boolean): SessionBindingState & { refresh(): void } {
   const clientMode = window.electronAPI?.hostClientMode === true;
   const [snapshot, setSnapshot] = useState<{ sessionId: string; state: SessionBindingState } | null>(null);
 
@@ -26,8 +26,7 @@ export function useSessionBinding(sessionId: string | undefined): SessionBinding
   }, [sessionId]);
 
   useEffect(() => {
-    const binding = window.electronAPI?.binding;
-    if (!sessionId || !binding?.resolveSession) {
+    if (!sessionId || !window.electronAPI.binding) {
       setSnapshot(null);
       return;
     }
@@ -40,7 +39,7 @@ export function useSessionBinding(sessionId: string | undefined): SessionBinding
       const request = ++revision;
       if (clientMode) setSnapshot({ sessionId, state: UNAVAILABLE });
       try {
-        const r = await binding.resolveSession(sessionId);
+        const r = await window.electronAPI.binding.resolveSession(sessionId);
         if (cancelled || request !== revision) return;
         setSnapshot({ sessionId, state: { attached: r.attached, identity: r.identity ?? null, displayName: r.displayName ?? null } });
       } catch {
@@ -50,7 +49,7 @@ export function useSessionBinding(sessionId: string | undefined): SessionBinding
     };
 
     currentRead.current = { sessionId, run: read };
-    const unsubscribe = binding.onChanged?.((payload) => {
+    const unsubscribe = window.electronAPI.binding.onChanged((payload) => {
       if (payload && 'unavailable' in payload) {
         revision++;
         connected = false;
@@ -65,10 +64,13 @@ export function useSessionBinding(sessionId: string | undefined): SessionBinding
     return () => {
       cancelled = true;
       currentRead.current = null;
-      unsubscribe?.();
+      unsubscribe();
     };
   }, [sessionId, clientMode]);
 
+  if (sessionId && !window.electronAPI.binding) {
+    return { ...(threadImAttached === false && !clientMode ? INITIAL : UNAVAILABLE), refresh };
+  }
   const state = snapshot && snapshot.sessionId === sessionId
     ? snapshot.state
     : (sessionId && clientMode ? UNAVAILABLE : INITIAL);

@@ -3,6 +3,8 @@ import { act, createElement, useEffect } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
+vi.mock('@/session/durableOutboxFiles', () => ({ durableOutboxUploadUri: vi.fn(), removeOutboxFiles: vi.fn() }));
+vi.mock('@/session/nativeBackgroundUpload', () => ({ acknowledgeNativeBackgroundUpload: vi.fn(), cancelNativeBackgroundUpload: vi.fn() }));
 const h = vi.hoisted(() => ({ owner: 'owner:1:global', current: true, directSend: vi.fn(), endpoint: vi.fn(), posted: vi.fn(), addOutbox: vi.fn(), companionRoom: vi.fn(), history: vi.fn(), media: vi.fn(), disk: new Map<string, string>(), appStateListeners: new Set<(state: string) => void>() }));
 vi.mock('@/session/historyDiskStoreExpo', () => ({ createHistoryDiskIO: () => ({
   read: async (key: string) => h.disk.get(key) ?? null,
