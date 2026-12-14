@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { HostToolRun, LocalAgentRuntime } from '../local-agent/server.js';
 import { AgentBotDecisionProblem, agentBotDecisionObject, type AgentBotAction, type AgentBotAuthority, type AgentBotControlGrant } from './agentBotDecision.js';
-import { AgentBotRoutingUnavailable } from './agentBotRoutingRuntime.js';
+import { AgentBotRouterModelUnavailable, AgentBotRoutingUnavailable } from './agentBotRoutingRuntime.js';
 import type { AgentBotActivityIdentity, AgentBotCollaborationMode, AgentBotReceiptSource, AgentBotContextTurnRef, AgentBotInputTarget, AgentBotRouteContext, AgentBotTargetIntent, ParallelBuddyInput, ParallelBuddyMeta } from '../../shared/buddyParallelDm.js';
 import type { AgentBotActivityArchiveResult, AgentBotActivityCloseout } from '../../shared/agentBotActivities.js';
 
@@ -95,7 +95,7 @@ export interface RouteNotice {
   clarification?: string;
   restoreActivityId?: string;
   restored?: boolean;
-  issue?: 'scope' | 'review' | 'unavailable' | 'delivery' | 'evidence' | 'unsupportedModel' | 'budget';
+  issue?: 'scope' | 'review' | 'unavailable' | 'routerModel' | 'delivery' | 'evidence' | 'unsupportedModel' | 'budget';
 }
 
 export type Route =
@@ -1200,8 +1200,13 @@ export function createAgentBotDuplex() {
       if (!chat.controller.signal.aborted) {
         ports.warn(error);
         if (!input.receipt && !input.systemEvent && !alreadyBound && !restoredTargets) {
-          const issue = error instanceof AgentBotRoutingUnavailable ? 'unavailable' : 'review';
-          await ports.notice?.(input, { issue }).catch(ports.warn);
+          const issue = error instanceof AgentBotRouterModelUnavailable ? 'routerModel'
+            : error instanceof AgentBotRoutingUnavailable ? 'unavailable' : 'review';
+          await ports.notice?.(input, {
+            issue,
+            ...(error instanceof AgentBotRouterModelUnavailable && error.clarification
+              ? { clarification: error.clarification } : {}),
+          }).catch(ports.warn);
         }
       }
       for (const root of boundRoots) {

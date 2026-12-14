@@ -788,6 +788,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
       get: (botId: string): Promise<unknown> => ipcRenderer.invoke('local-db:bots:get', botId),
       getModelChainSettings: (): Promise<{ modelChain: BotModelRoute[]; isCustomized: boolean }> =>
         ipcRenderer.invoke('local-db:bots:model-chain-settings-get'),
+      getRouterModel: (botId: string): Promise<{ route: BotModelRoute | null }> =>
+        ipcRenderer.invoke('local-db:bots:router-model-get', { botId }),
+      setRouterModel: (body: { botId: string; route: BotModelRoute }): Promise<{ route: BotModelRoute | null }> =>
+        ipcRenderer.invoke('local-db:bots:router-model-set', body),
+      resetRouterModel: (botId: string): Promise<{ route: null }> =>
+        ipcRenderer.invoke('local-db:bots:router-model-reset', { botId }),
       update: async (body: { id: string; capabilities?: Record<string, unknown>; acceptSavedModelSelectionVersion?: number }): Promise<unknown> => {
         if (!Number.isSafeInteger(body?.acceptSavedModelSelectionVersion) || !body.capabilities) {
           throw new Error('A versioned buddy model selection is required');

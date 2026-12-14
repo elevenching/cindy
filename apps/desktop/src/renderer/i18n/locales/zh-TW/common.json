@@ -13797,7 +13797,10 @@
       "followsDefault": "用預設模型",
       "ownModel": "單獨設定的模型",
       "managedInSettings": "夥伴的模型在「模型供應商 → 智慧路由」裡統一設定。",
-      "openSettings": "前往設定"
+      "openSettings": "前往設定",
+      "mainChat": "主聊",
+      "activity": "活動模型",
+      "activityHint": "活動使用的模型。主聊模型在輸入框底部切換。"
     },
     "modelChain": {
       "routeLabel": "模型候選 {{index}}"
@@ -15872,7 +15875,9 @@
         "unsupportedModel": "目前的夥伴無法依要求分配模型。",
         "budget": "本輪討論已達上限，以下是現有結果。",
         "retain": "要保留以下 worktree 及未合併的變更，同時封存相關任務並繼續收尾嗎？",
-        "restored": "已還原活動。"
+        "restored": "已還原活動。",
+        "routerModelDetail": "「{{model}}」無法使用。請重新選擇，或恢復跟隨預設後再試。",
+        "routerModel": "主聊模型目前無法使用，訊息已保留、尚未派送。"
       },
       "routingSkipped": "已略過部分活動",
       "routingUnavailable": "活動已無法使用",

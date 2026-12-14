@@ -63,6 +63,9 @@ export function BotModelChainEditor({
   localOnly = false,
   placeholder,
   allowPluginEngines = true,
+  allowModelGroups = true,
+  allowFastMode = true,
+  followOption,
   deviceId,
   label,
   onRestoreDefault,
@@ -82,6 +85,15 @@ export function BotModelChainEditor({
   localOnly?: boolean;
   placeholder?: string;
   allowPluginEngines?: boolean;
+  allowModelGroups?: boolean;
+  allowFastMode?: boolean;
+  followOption?: {
+    active: boolean;
+    label: string;
+    detail?: string;
+    badge?: string;
+    onSelect: () => void | boolean | Promise<void | boolean>;
+  };
   deviceId?: string;
   label?: string;
   onRestoreDefault?: () => void;
@@ -224,7 +236,7 @@ export function BotModelChainEditor({
 
   const localGroups = !deviceId;
   const { config: localGroupsConfig } = useModelGroups(localGroups);
-  const groupsAllowed = localGroups || (!!deviceId && !!hostModelGroups);
+  const groupsAllowed = allowModelGroups && (localGroups || (!!deviceId && !!hostModelGroups));
   const groupsConfig = localGroups ? localGroupsConfig : hostModelGroups ?? MODEL_GROUPS_DEFAULTS;
 
   const merge = (route: BotModelRoute, patch: Partial<BotModelRoute>): BotModelRoute => {
@@ -349,10 +361,14 @@ export function BotModelChainEditor({
           ariaContext={t('bots.modelChain.routeLabel', { index: index + 1 })}
           excludeSubscriptionDirect={remote && !deviceId}
           excludeChatBridgedCodex={remote && !deviceId}
-          fastMode={routeIsPluginEngine ? false : route.fastMode}
+          fastMode={allowFastMode && !routeIsPluginEngine ? route.fastMode : false}
           onModelChange={(model) => replace(index, { model, modelGroup: undefined })}
           onEffortChange={(effort) => replace(index, { effort })}
-          onFastModeChange={(fastMode) => replace(index, { fastMode: routeIsPluginEngine ? false : fastMode })}
+          onFastModeChange={allowFastMode
+            ? (fastMode) => replace(index, { fastMode: routeIsPluginEngine ? false : fastMode })
+            : undefined}
+          fastModeConfigurable={allowFastMode}
+          {...(followOption ? { fallbackOption: followOption } : {})}
           onNavigateToProviders={remote || deviceId ? undefined : onNavigateToProviders}
           configurationEnabled
           unifiedPanel
@@ -380,7 +396,7 @@ export function BotModelChainEditor({
               providerId: selection.providerId,
               model: selection.modelId,
               effort: selection.effort ?? '',
-              fastMode: selection.fast,
+              fastMode: allowFastMode ? selection.fast : false,
               modelGroup: undefined,
             };
             lastUnified.current = { index, patch };

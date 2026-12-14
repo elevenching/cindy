@@ -162,6 +162,7 @@ import { agentBotCoordinator, discussionEvidence, readAgentBotDiscussionPost, re
   runAgentBotDiscussion, summarizeAgentBotParticipants, checkAgentBotParticipants } from './agentBotCollaboration.js';
 import { clearAgentBotCacheDiagnostics } from '../maker-host/agent-bot-cache-diagnostics.js';
 import { createAgentBotRoutingRuntimePool } from './agentBotRoutingRuntime.js';
+import { resolveAgentBotMainChatRoute, type AgentBotDiscriminatorRoute } from './agentBotMainChatRoute.js';
 import { routeAgentBotBatch, routeAgentBotInput, type AgentBotRoutingOptions } from './agentBotRoutingHistory.js';
 import { createNativeActivityTurnWaiters, NativeActivityIdleTimeout, publishRetriedNativeActivityReply } from './agentBotNativeTurn.js';
 import { createAgentBotIdleArchiveScheduler } from './agentBotIdleArchive.js';
@@ -997,6 +998,7 @@ import {
   stagedCindyAutoSwitch,
 } from './cindyAutoRouteFollow.js';
 import { readEffectiveBotModelChain, readEffectiveBotModelSelection, readEffectiveBotPrimaryRoute, setBotModelGroupPreview } from '../maker-host/bot-model-chain-settings-store.js';
+import { readBotRouterModel } from '../maker-host/agent-bot-router-model-settings-store.js';
 import { readEffectiveBotDispatchRoute } from '../maker-host/bot-dispatch-model-settings-store.js';
 import { resolveBuddyDispatchSendParams } from './buddyDispatchModelRoute.js';
 import type { BotModelGroupPick } from '../maker-host/bot-model-chain-settingsCore.js';
@@ -16763,7 +16765,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         model: start.session.model, providerId: chosenProvider, effort: start.session.effort,
       }, harnesses, pluginEngineModelsOf, pluginEngineSettingsOf);
     };
-    return { agentKind, chosenProvider, ensureEngineAvailable } as const;
+    return { agentKind: agentKind as 'acp' | 'claude-code' | 'codex' | 'pi', chosenProvider, ensureEngineAvailable } as const;
   };
 
   type BuddyOwner = ReturnType<typeof buddyActivityOwner>;
@@ -20188,14 +20190,26 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       await reconcileBotModelRoute(sessionId);
       await assertCurrent();
       const currentBuddy = await currentLink();
-      const { agentKind, chosenProvider } = localBuddyModel(sessionId, currentBuddy);
-      const separate = agentKind === 'acp' || process.env.CINDY_AGENT_BOT_ROUTING === 'auxiliary';
-      const auxiliary = separate ? getEffectiveAuxiliaryModelChainSnapshot() : undefined;
-      const chatModel = currentBuddy.session.model;
-      const light = !separate && agentKind === 'codex' && process.env.CINDY_AGENT_BOT_ROUTING === 'light'
-        && maker.getCapabilities(agentKind).availableModels.some(item => item.id === chatModel && item.efforts?.includes('low'));
-      const nativeRoute = separate ? await agentBotDiscriminatorRoute()
-        : { agentKind, providerId: chosenProvider, model: chatModel, effort: light ? 'low' : currentBuddy.session.effort };
+      const mainChatRoute = await resolveAgentBotMainChatRoute({
+        configured: readBotRouterModel(start.botId),
+        resolve: selection => resolveSessionExecution(selection, null),
+        unavailableMessage: model => t('bots.activity.decision.routerModelDetail').replace('{{model}}', model),
+      });
+      let nativeRoute: AgentBotDiscriminatorRoute;
+      let auxiliary: ReturnType<typeof getEffectiveAuxiliaryModelChainSnapshot> | undefined;
+      let separate = false;
+      if (mainChatRoute) {
+        nativeRoute = mainChatRoute;
+      } else {
+        const { agentKind, chosenProvider } = localBuddyModel(sessionId, currentBuddy);
+        separate = agentKind === 'acp' || process.env.CINDY_AGENT_BOT_ROUTING === 'auxiliary';
+        auxiliary = separate ? getEffectiveAuxiliaryModelChainSnapshot() : undefined;
+        const chatModel = currentBuddy.session.model;
+        const light = !separate && agentKind === 'codex' && process.env.CINDY_AGENT_BOT_ROUTING === 'light'
+          && maker.getCapabilities(agentKind).availableModels.some(item => item.id === chatModel && item.efforts?.includes('low'));
+        nativeRoute = separate ? await agentBotDiscriminatorRoute()
+          : { agentKind, providerId: chosenProvider, model: chatModel, effort: light ? 'low' : currentBuddy.session.effort };
+      }
       const assertRouting = async () => {
         await assertCurrent();
         if (auxiliary && auxiliary !== getEffectiveAuxiliaryModelChainSnapshot()) {

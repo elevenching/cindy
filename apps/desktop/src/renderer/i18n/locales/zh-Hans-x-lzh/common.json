@@ -13797,7 +13797,10 @@
       "followsDefault": "用默认模型",
       "ownModel": "单设之模型",
       "managedInSettings": "同伴之模型统设于「模型供方 → 智能路由」。",
-      "openSettings": "往设"
+      "openSettings": "往设",
+      "mainChat": "主聊",
+      "activity": "事中之模",
+      "activityHint": "事所用之模。主聊之模于输入框底切换。"
     },
     "modelChain": {
       "routeLabel": "模型候选 {{index}}"
@@ -15872,7 +15875,9 @@
         "unsupportedModel": "此伙伴未能依请分配模型。",
         "budget": "议至限，谨陈所得。",
         "retain": "留以下 worktree 与未合之改，归档所联差事而续收尾乎？",
-        "restored": "此事已复。"
+        "restored": "此事已复。",
+        "routerModelDetail": "「{{model}}」不可用。请重择，或恢复随默认而后试。",
+        "routerModel": "主聊之模今不可用，讯已存、事未遣。"
       },
       "routingSkipped": "有事未行",
       "routingUnavailable": "此事不可行",

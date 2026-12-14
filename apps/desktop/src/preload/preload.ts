@@ -6683,6 +6683,18 @@ contextBridge.exposeInMainWorld('electronAPI', {
         modelChain: import('../shared/botModelChain').BotModelRoute[];
         isCustomized: boolean;
       }> => ipcRenderer.invoke('local-db:bots:dispatch-model-settings-set', body),
+      getRouterModel: (botId: string): Promise<{
+        route: import('../shared/botModelChain').BotModelRoute | null;
+      }> => ipcRenderer.invoke('local-db:bots:router-model-get', { botId }),
+      setRouterModel: (body: {
+        botId: string;
+        route: import('../shared/botModelChain').BotModelRoute;
+      }): Promise<{
+        route: import('../shared/botModelChain').BotModelRoute | null;
+      }> => ipcRenderer.invoke('local-db:bots:router-model-set', body),
+      resetRouterModel: (botId: string): Promise<{
+        route: null;
+      }> => ipcRenderer.invoke('local-db:bots:router-model-reset', { botId }),
       ownsProject: (workingDir: string): Promise<boolean> =>
         ipcRenderer.invoke('local-db:bots:owns-project', workingDir),
       list: (body?: {

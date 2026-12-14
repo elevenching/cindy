@@ -121,6 +121,12 @@ export function createAgentBotRoutingRuntimePool() {
 
 export class AgentBotRoutingUnavailable extends Error {}
 
+export class AgentBotRouterModelUnavailable extends AgentBotRoutingUnavailable {
+  constructor(readonly model: string, readonly clarification?: string) {
+    super('The configured Agent Bot main-chat model is unavailable.');
+  }
+}
+
 export class AgentBotRoutingOpenTimeout extends AgentBotRoutingUnavailable {}
 
 export async function openAgentBotRoutingRuntime(open: Open, host: HostToolRun, timeoutMs?: number) {

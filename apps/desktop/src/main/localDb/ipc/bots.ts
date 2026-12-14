@@ -72,6 +72,11 @@ import {
   resetBotDispatchModelSettings,
   writeBotDispatchModelSettings,
 } from '../../maker-host/bot-dispatch-model-settings-store.js';
+import {
+  readBotRouterModel,
+  resetBotRouterModel,
+  writeBotRouterModel,
+} from '../../maker-host/agent-bot-router-model-settings-store.js';
 import { parseBotFollowUpBehavior } from '../../../shared/botChatSettings.js';
 import { extractMessagePreview, sessionToCamel } from '../mapper.js';
 import { normalizeBotToolCapabilities } from '../../../shared/botCapabilitySelection.js';
@@ -1122,6 +1127,43 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
     } catch {
       owner.assertCurrent();
       throwIpcError('INTERNAL', 'Could not restore buddy dispatch model defaults');
+    }
+  });
+
+  ipcMain.handle('local-db:bots:router-model-get', async (event, raw: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    const body = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
+    const botId = readText(body.botId, 'botId', 128, true);
+    return { route: readBotRouterModel(botId) };
+  });
+
+  ipcMain.handle('local-db:bots:router-model-set', async (event, raw: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    const body = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
+    const botId = readText(body.botId, 'botId', 128, true);
+    const owner = captureBotOperationOwner();
+    try {
+      const route = await writeBotRouterModel(botId, body.route, { assertWritable: owner.assertCurrent });
+      owner.assertCurrent();
+      return { route };
+    } catch (error) {
+      owner.assertCurrent();
+      throwIpcError('INVALID_PARAMS', error instanceof Error ? error.message : 'Invalid main-chat model');
+    }
+  });
+
+  ipcMain.handle('local-db:bots:router-model-reset', async (event, raw: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    const body = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
+    const botId = readText(body.botId, 'botId', 128, true);
+    const owner = captureBotOperationOwner();
+    try {
+      await resetBotRouterModel(botId, { assertWritable: owner.assertCurrent });
+      owner.assertCurrent();
+      return { route: null };
+    } catch {
+      owner.assertCurrent();
+      throwIpcError('INTERNAL', 'Could not restore the main-chat model default');
     }
   });
 

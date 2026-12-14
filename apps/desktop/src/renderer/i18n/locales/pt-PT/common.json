@@ -13984,7 +13984,10 @@
       "followsDefault": "Usa o modelo predefinido",
       "ownModel": "Modelo próprio",
       "managedInSettings": "Os modelos dos amigos são definidos em Fornecedores → Roteamento inteligente.",
-      "openSettings": "Abrir definições"
+      "openSettings": "Abrir definições",
+      "mainChat": "Chat principal",
+      "activity": "Atividade",
+      "activityHint": "O modelo usado pelas atividades. Troque o modelo do chat principal na parte inferior da caixa de introdução."
     },
     "modelChain": {
       "routeLabel": "Modelo candidato {{index}}"
@@ -16093,7 +16096,9 @@
         "unsupportedModel": "Este parceiro não pode atribuir os modelos pedidos.",
         "budget": "Limite de discussão atingido. Eis os resultados até agora.",
         "retain": "Manter estas árvores de trabalho e as alterações por integrar, arquivar as sessões associadas e terminar a atividade?",
-        "restored": "Atividade restaurada."
+        "restored": "Atividade restaurada.",
+        "routerModelDetail": "“{{model}}” não está disponível. Escolha outro modelo ou volte a seguir a predefinição e tente novamente.",
+        "routerModel": "O modelo do chat principal não está disponível. A sua mensagem foi guardada e nenhuma tarefa foi atribuída."
       },
       "routingSkipped": "Algumas atividades foram ignoradas",
       "routingUnavailable": "Atividade indisponível",

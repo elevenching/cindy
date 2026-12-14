@@ -13797,7 +13797,10 @@
       "followsDefault": "기본 모델 사용",
       "ownModel": "별도 모델",
       "managedInSettings": "동반자 모델은 「제공자 → 스마트 라우팅」에서 한곳에 설정합니다.",
-      "openSettings": "설정 열기"
+      "openSettings": "설정 열기",
+      "mainChat": "메인 채팅",
+      "activity": "활동",
+      "activityHint": "활동에 사용하는 모델입니다. 메인 채팅 모델은 입력창 하단에서 전환합니다."
     },
     "modelChain": {
       "routeLabel": "모델 후보 {{index}}"
@@ -15872,7 +15875,9 @@
         "unsupportedModel": "이 동반자는 요청한 모델을 배정할 수 없습니다.",
         "budget": "토론 한도에 도달했습니다. 지금까지의 결과입니다.",
         "retain": "다음 작업 트리와 병합하지 않은 변경 사항을 유지하고 연결된 세션을 보관한 뒤 활동을 마칠까요?",
-        "restored": "활동을 복원했습니다."
+        "restored": "활동을 복원했습니다.",
+        "routerModelDetail": "“{{model}}”을(를) 사용할 수 없습니다. 모델을 다시 선택하거나 기본값 따르기로 돌아간 후 다시 시도하세요.",
+        "routerModel": "메인 채팅 모델을 사용할 수 없습니다. 메시지는 저장되었고 작업은 할당되지 않았습니다."
       },
       "routingSkipped": "일부 활동을 건너뛰었습니다",
       "routingUnavailable": "활동을 사용할 수 없음",

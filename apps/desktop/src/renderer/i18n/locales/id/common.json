@@ -13850,7 +13850,10 @@
       "followsDefault": "Memakai model default",
       "ownModel": "Model sendiri",
       "managedInSettings": "Model rekan diatur di Penyedia → Perutean pintar.",
-      "openSettings": "Buka pengaturan"
+      "openSettings": "Buka pengaturan",
+      "mainChat": "Chat utama",
+      "activity": "Aktivitas",
+      "activityHint": "Model yang digunakan aktivitas. Ganti model chat utama di bagian bawah kotak input."
     },
     "modelChain": {
       "routeLabel": "Kandidat model {{index}}"
@@ -15933,7 +15936,9 @@
         "unsupportedModel": "Mitra ini tidak dapat menetapkan model yang diminta.",
         "budget": "Batas diskusi tercapai. Berikut hasil sementara.",
         "retain": "Simpan pohon kerja dan perubahan yang belum digabungkan ini, arsipkan sesi terkait, lalu selesaikan aktivitas?",
-        "restored": "Aktivitas dipulihkan."
+        "restored": "Aktivitas dipulihkan.",
+        "routerModelDetail": "“{{model}}” tidak tersedia. Pilih model lain atau kembali mengikuti default, lalu coba lagi.",
+        "routerModel": "Model chat utama tidak tersedia. Pesanmu disimpan dan tidak ada pekerjaan yang ditugaskan."
       },
       "routingSkipped": "Beberapa aktivitas dilewati",
       "routingUnavailable": "Aktivitas tidak tersedia",

@@ -296,6 +296,45 @@ export function resetBotDispatchModelChain(): Promise<void> {
   });
 }
 
+function normalizeRouterModelRoute(route: BotModelRoute): BotModelRoute {
+  const normalized = normalizeBotModelChain([route])[0];
+  if (!normalized || normalized.harness === 'acp' || normalized.agentDeviceId || normalized.modelGroup) {
+    throw new Error('Main-chat model must be a local Codex, Claude Code, or Pi model');
+  }
+  return { ...normalized, fastMode: false };
+}
+
+export async function getBotRouterModel(botId: string): Promise<BotModelRoute | null> {
+  ensureProfileOwner();
+  const owner = getDataOwnerGeneration();
+  const api = botsApi();
+  if (!api || typeof api.getRouterModel !== 'function') return null;
+  const state = await api.getRouterModel(botId);
+  assertCurrentOwner(owner);
+  return state.route ? normalizeRouterModelRoute(state.route) : null;
+}
+
+export function setBotRouterModel(botId: string, route: BotModelRoute): Promise<void> {
+  const normalized = normalizeRouterModelRoute(route);
+  return queueModelSettings(async () => {
+    const owner = getDataOwnerGeneration();
+    const api = botsApi();
+    if (!api || typeof api.setRouterModel !== 'function') throw new Error('Main-chat model settings are not ready');
+    await api.setRouterModel({ botId, route: normalized });
+    assertCurrentOwner(owner);
+  });
+}
+
+export function resetBotRouterModel(botId: string): Promise<void> {
+  return queueModelSettings(async () => {
+    const owner = getDataOwnerGeneration();
+    const api = botsApi();
+    if (!api || typeof api.resetRouterModel !== 'function') throw new Error('Main-chat model settings are not ready');
+    await api.resetRouterModel(botId);
+    assertCurrentOwner(owner);
+  });
+}
+
 function queueModelSettings<T>(operation: () => Promise<T>): Promise<T> {
   ensureProfileOwner();
   const owner = getDataOwnerGeneration();

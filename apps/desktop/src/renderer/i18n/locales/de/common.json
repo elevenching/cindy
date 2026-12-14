@@ -13866,7 +13866,10 @@
       "followsDefault": "Nutzt das Standardmodell",
       "ownModel": "Eigenes Modell",
       "managedInSettings": "Freund-Modelle werden unter Anbieter → Smartes Routing festgelegt.",
-      "openSettings": "Einstellungen öffnen"
+      "openSettings": "Einstellungen öffnen",
+      "mainChat": "Hauptchat",
+      "activity": "Aktivität",
+      "activityHint": "Das Modell für Aktivitäten. Das Hauptchat-Modell wechselst du unten im Eingabefeld."
     },
     "modelChain": {
       "routeLabel": "Modellkandidat {{index}}"
@@ -15950,7 +15953,9 @@
         "unsupportedModel": "Die gewünschten Modelle können nicht zugewiesen werden.",
         "budget": "Diskussionslimit erreicht. Hier sind die bisherigen Ergebnisse.",
         "retain": "Diese Worktrees und nicht zusammengeführten Änderungen behalten, verknüpfte Sitzungen archivieren und die Aktivität abschließen?",
-        "restored": "Aktivität wiederhergestellt."
+        "restored": "Aktivität wiederhergestellt.",
+        "routerModelDetail": "„{{model}}“ ist nicht verfügbar. Wähle ein anderes Modell oder kehre zur Standardauswahl zurück und versuche es erneut.",
+        "routerModel": "Das Hauptchat-Modell ist nicht verfügbar. Deine Nachricht wurde gespeichert und keine Aufgabe zugewiesen."
       },
       "routingSkipped": "Einige Aktivitäten wurden übersprungen",
       "routingUnavailable": "Aktivität nicht verfügbar",

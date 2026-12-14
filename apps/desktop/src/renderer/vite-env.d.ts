@@ -5977,6 +5977,18 @@ interface ElectronAPI {
         modelChain: import('../shared/botModelChain').BotModelRoute[];
         isCustomized: boolean;
       }>;
+      getRouterModel?: (botId: string) => Promise<{
+        route: import('../shared/botModelChain').BotModelRoute | null;
+      }>;
+      setRouterModel?: (body: {
+        botId: string;
+        route: import('../shared/botModelChain').BotModelRoute;
+      }) => Promise<{
+        route: import('../shared/botModelChain').BotModelRoute | null;
+      }>;
+      resetRouterModel?: (botId: string) => Promise<{
+        route: null;
+      }>;
       list: (body?: {
         lastReadAtByBotId?: Record<string, number>;
         welcomeContext?: import('../shared/botWelcomeContext').BotWelcomeContext;

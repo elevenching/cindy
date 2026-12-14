@@ -13865,7 +13865,10 @@
       "followsDefault": "Uses the default model",
       "ownModel": "Own model",
       "managedInSettings": "Buddy models are set in Providers → Smart routing.",
-      "openSettings": "Open settings"
+      "openSettings": "Open settings",
+      "mainChat": "Main chat",
+      "activity": "Activity",
+      "activityHint": "The model used by activities. Switch the main-chat model at the bottom of the input box."
     },
     "modelChain": {
       "routeLabel": "Model candidate {{index}}"
@@ -15949,7 +15952,9 @@
         "unsupportedModel": "This companion can’t assign the requested models.",
         "budget": "Discussion limit reached. Here are the results so far.",
         "retain": "Keep these worktrees and unmerged changes, archive the linked sessions and finish the activity?",
-        "restored": "Activity restored."
+        "restored": "Activity restored.",
+        "routerModelDetail": "“{{model}}” is unavailable. Choose another model or return to following the default, then try again.",
+        "routerModel": "The main-chat model is unavailable. Your message was saved and no work was assigned."
       },
       "routingSkipped": "Some activities were skipped",
       "routingUnavailable": "Activity unavailable",

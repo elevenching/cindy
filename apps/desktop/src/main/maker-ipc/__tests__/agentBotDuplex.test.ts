@@ -4,6 +4,7 @@ import {
   agentBotMergedReplyInstruction, createAgentBotDuplex, readAgentBotRoute, runAgentBotModel,
   type AgentBotDuplexPorts, type AgentBotDuplexRun, type Route,
 } from '../agentBotDuplex.js';
+import { AgentBotRouterModelUnavailable } from '../agentBotRoutingRuntime.js';
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -445,6 +446,22 @@ describe('Agent Bot private timeline', () => {
     await h.send('A');
     expect(await failure).toBe('failed');
     expect(h.port.notice).toHaveBeenCalledWith(expect.objectContaining({ clientId: 'A' }), { issue: 'unavailable' });
+    expect(h.bound.size).toBe(0);
+    h.duplex.abortAll();
+  });
+
+  it('surfaces the configured main-chat model and how to recover when it is unavailable', async () => {
+    const h = harness(new Map());
+    h.port.notice = vi.fn(async () => {});
+    const clarification = 'The main-chat model “gpt-x” is unavailable. Choose another model or return to following the default, then try again.';
+    h.port.decide = async () => { throw new AgentBotRouterModelUnavailable('gpt-x', clarification); };
+    const failure = h.expectSettlement('A');
+    await h.send('A');
+    expect(await failure).toBe('failed');
+    expect(h.port.notice).toHaveBeenCalledWith(expect.objectContaining({ clientId: 'A' }), {
+      issue: 'routerModel',
+      clarification,
+    });
     expect(h.bound.size).toBe(0);
     h.duplex.abortAll();
   });
