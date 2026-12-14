@@ -1,9 +1,12 @@
 import { and, eq, gt, lt, gte, desc, isNull, or, inArray, sql } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/sqlite-core';
 import { ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX } from '@cindy/maker-shared/interaction';
+import type { AgentBotContinuationReviewScope } from '../../shared/forwardedRequest.js';
 import { getDbClient } from './client/current.js';
 import { messages, orcaTeams, orcaWorkers, sessions } from './schema.js';
 
 const messageRowid = sql<number>`rowid`;
+const continuationSource = alias(messages, 'continuation_source');
 
 function isStructuredPersistedUserContent(value: unknown): boolean {
   if (Array.isArray(value)) {
@@ -63,8 +66,9 @@ export function readAgentHandoffHistoryPage(
   return readHistoryPage(sessionId, options);
 }
 
-export function readAutoReviewHistoryPage(sessionId: string): Promise<{ messages: AgentHandoffHistoryRow[]; complete: boolean }> {
-  return readHistoryPage(sessionId, { limit: 400, role: 'authorization', detectTruncation: true });
+export function readAutoReviewHistoryPage(sessionId: string, activityReview?: AgentBotContinuationReviewScope): Promise<{ messages: AgentHandoffHistoryRow[]; complete: boolean }> {
+  return readHistoryPage(sessionId, { limit: 400, role: 'authorization', detectTruncation: true,
+    activityReview: activityReview?.childSessionId === sessionId ? activityReview : undefined });
 }
 
 function authorizationAuthorityTime(row: AgentHandoffHistoryRow): number {
@@ -103,8 +107,9 @@ async function readActiveOrcaLeadSessionId(sessionId: string): Promise<string | 
 
 async function readHistoryPage(
   sessionId: string,
-  { limit, role, after, before, detectTruncation, allowOrcaLeadInheritance }: {
+  { limit, role, after, before, detectTruncation, allowOrcaLeadInheritance, activityReview }: {
     limit: number | null; role?: HistoryRole; after?: HistoryCursor; before?: HistoryCursor; detectTruncation?: boolean; allowOrcaLeadInheritance?: boolean;
+    activityReview?: AgentBotContinuationReviewScope;
   },
 ): Promise<{ messages: AgentHandoffHistoryRow[]; complete: boolean; overflowCursor?: HistoryCursor }> {
   const db = getDbClient().drizzle;
@@ -128,8 +133,25 @@ async function readHistoryPage(
       AND json_type(${messages.agentMeta}, '$.autoReviewUserText.text') = 'text'
       THEN json_extract(${messages.agentMeta}, '$.autoReviewUserText.acceptedAt')
       ELSE ${messages.createdAt} END ELSE ${messages.createdAt} END`;
+  const inActivityReviewScope = activityReview ? sql`
+    json_extract(${messages.agentMeta}, '$.delivery') in ('turn', 'steer')
+    and json_extract(${messages.agentMeta}, '$.autoReviewUserText.kind') = 'delegated-continuation'
+    and json_extract(${messages.agentMeta}, '$.autoReviewUserText.activityContinuation.parentSessionId') = ${activityReview.parentSessionId}
+    and json_extract(${messages.agentMeta}, '$.autoReviewUserText.activityContinuation.childSessionId') = ${activityReview.childSessionId}
+    and json_extract(${messages.agentMeta}, '$.autoReviewUserText.activityContinuation.rootId') = ${activityReview.rootId}
+    and json_extract(${messages.agentMeta}, '$.autoReviewUserText.activityContinuation.activityId') = ${activityReview.activityId}
+    and json_extract(${messages.agentMeta}, '$.autoReviewUserText.activityContinuation.permissionMode') is ${activityReview.permissionMode}
+    and exists (
+      select 1 from ${messages} as continuation_source join ${sessions} on ${sessions.id} = ${continuationSource.sessionId}
+      where ${continuationSource.sessionId} = ${activityReview.parentSessionId}
+        and ${continuationSource.clientId} = json_extract(${messages.agentMeta}, '$.autoReviewUserText.activityContinuation.sourceClientId')
+        and ${continuationSource.role} = 'user' and ${continuationSource.rewindAt} is null
+        and (${sessions.clearedAt} is null or ${continuationSource.createdAt} > ${sessions.clearedAt})
+    )
+  ` : sql`0`;
   const notScheduledExecution = sql`CASE WHEN ${messages.role} = 'user'
     AND json_valid(${messages.agentMeta}) THEN CASE
+      WHEN ${inActivityReviewScope} THEN 1
       WHEN json_extract(${messages.agentMeta}, '$.autoReviewUserText.kind') IN ('scheduled-continuation', 'delegated-continuation')
       THEN 0 ELSE 1 END ELSE 1 END`;
   const scope = and(eq(messages.sessionId, sessionId), isNull(messages.rewindAt), afterClear, afterWatermark,

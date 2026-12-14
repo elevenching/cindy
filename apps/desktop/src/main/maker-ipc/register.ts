@@ -129,14 +129,14 @@ import { requireBotDirectMessageThreadArgs } from './botDirectMessageThreadRead.
 import { getTeamByWorkerSession, orcaTeamRosterNotes } from '../localDb/orcaTeamStore';
 import { readWorkerProjectContext, createWorkerWorktree, rememberWorkerProject, probeWorkerProject, resolveWorkerWorktreeSourceSelection, getWorkerOwnedWorktree } from './orcaWorkerProject';
 import type { WorkerWorktreeRequest } from '../../shared/orca-worker-project';
-import { captureAgentRequest as captureRequest, ownerChannelInputEvidence, setForwardedRequestLocaleReader, type CapturedAgentRequest, type DelegationTarget } from './forwardedRequest.js';
+import { agentBotContinuationReviewReceipt, captureAgentRequest as captureRequest, ownerChannelInputEvidence, setForwardedRequestLocaleReader, type CapturedAgentRequest, type DelegationTarget } from './forwardedRequest.js';
 import { readChannelToolScope } from '../im/shared/channelToolScope.js';
 import { sharedNativeSessionNeedsAccountIndexScrub } from '../im/shared/channelSessionLanes.js';
-import { FORWARDED_REQUEST_RECEIPT, verifiedOwnerRequestText, type AgentRequestReceipt } from '../../shared/forwardedRequest.js';
+import { FORWARDED_REQUEST_RECEIPT, verifiedOwnerRequestText, type AgentBotContinuationReviewScope, type AgentRequestReceipt } from '../../shared/forwardedRequest.js';
 import { broadcastBotLinkedProjectsChanged } from './botLinkedProjectStore.js';
 import { onBotRemoteResourceChanged, scheduleBotRemoteResourceChangedForFollowedSession, scheduleBotRemoteResourceChangedForSession } from './botRemoteResourceInvalidation.js';
 import { onBotReadStateChanged } from './botReadStateStore.js';
-import { createBuddyActivityService, isAgentBotExecutionAssignment, isAgentBotScopedTask, isCancelledActivityInput, type ActivityStopTarget, type ActivityStopState, type DuplexCloseoutCheckpoint, isQueuedAgentBotSupplement, buddyActivityReturnRoute, publishBuddyFollowUpReceipt, listBuddyActivities, noteBuddyActivityInteraction, projectDisplayNameFromPath, readPersistedActivityTerminal, resolveBuddyProjectDispatchPlan, resolveBuddyProjectWorktreeBase } from './buddyActivity.js';
+import { createBuddyActivityService, isAgentBotExecutionAssignment, isCurrentAgentBotContinuationReview, isAgentBotScopedTask, isCancelledActivityInput, type ActivityStopTarget, type ActivityStopState, type DuplexCloseoutCheckpoint, isQueuedAgentBotSupplement, buddyActivityReturnRoute, publishBuddyFollowUpReceipt, listBuddyActivities, noteBuddyActivityInteraction, projectDisplayNameFromPath, readPersistedActivityTerminal, resolveBuddyProjectDispatchPlan, resolveBuddyProjectWorktreeBase } from './buddyActivity.js';
 import {
   archiveDeliveredBuddySessionDetail,
   createBuddyArchiveReconciler,
@@ -155,7 +155,7 @@ import {
 } from './agentBotAttachments.js';
 import {
   agentBotEvidenceTurnId, agentBotPublicationId, duplexMetaJson, duplexPaused, duplexRoot, duplexRootInput, duplexState, duplexSurface, duplexTargets, patchAgentBotTarget,
-  readActivityTurnPosts, visibleDuplexGoals, readAgentBotControlSource, readAgentBotCloseoutMaterial, readAgentBotActivityQuestionSource, readAgentBotActivityRoot, readAgentBotBackground, readAgentBotDiscussionModel, readAgentBotEventIndex, readAgentBotGoalVersion, readAgentBotRelayedEvidence, isAgentBotReceiptCurrent,
+  readActivityTurnPosts, visibleDuplexGoals, readAgentBotControlSource, readAgentBotCloseoutMaterial, readAgentBotContinuationOwnerText, readAgentBotActivityQuestionSource, readAgentBotActivityRoot, readAgentBotBackground, readAgentBotDiscussionModel, readAgentBotEventIndex, readAgentBotGoalVersion, readAgentBotRelayedEvidence, isAgentBotReceiptCurrent,
   listAgentBotUnobservedPublications, reserveAgentBotAutomaticTurns, updateAgentBotInput,
 } from './agentBotLedger.js';
 import { agentBotCoordinator, discussionEvidence, readAgentBotDiscussionPost, readAgentBotNextWave,
@@ -16890,7 +16890,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     owner.assertCurrent();
     return outcome;
   };
-  const buddyReceiptPorts = (owner: ReturnType<typeof buddyActivityOwner>, executionContext?: string) => ({
+  const buddyReceiptPorts = (owner: ReturnType<typeof buddyActivityOwner>, executionContext?: string,
+    continuationOwnerRequest?: AgentBotContinuationReviewScope) => ({
     ...owner,
     closeout: buddyActivityCloseout(owner),
     deviceId: getSelfDeviceId(),
@@ -17022,13 +17023,20 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         || inputCoordinator.isExecutionPaused(childSessionId)) {
         return { ok: false as const, errorCode: 'PERMISSION_DENIED', message: 'The original local activity changed or is paused.' };
       }
+      const autoReviewUserText = agentBotContinuationReviewReceipt({
+        parentSessionId, childSessionId, rootId, activityId: buddyActivity?.activityId, sourceClientId,
+        permissionMode: profile.session.permissionMode ?? null,
+      }, continuationOwnerRequest);
+      if (continuationOwnerRequest && !autoReviewUserText.activityContinuation) {
+        return { ok: false as const, errorCode: 'PERMISSION_DENIED', message: 'The owner request does not match this continuation.' };
+      }
       return sendToSessionInternal({
         targetSessionId: childSessionId, dispatcherSessionId: parentSessionId, dispatcherMessageClientId: sourceClientId ?? null, clientId, files,
         ...(buddyActivity ? { buddyActivity } : {}),
         message: rootId ? await prepareAgentBotAssignment(owner, { parentSessionId, rootId, sessionId: childSessionId }, clientId, message, executionContext) : message,
         ...(rootId && { persistedContent: message }),
         forceQueue: true, resumeWithStoredPermissionMode: true, inheritTargetPlanMode: true,
-        autoReviewUserText: { kind: 'delegated-continuation' }, reuseBuddyActivityExecution: true,
+        autoReviewUserText, reuseBuddyActivityExecution: true,
         assertDispatchCurrent: () => {
           owner.assertCurrent();
           const live = maker.getSession(childSessionId);
@@ -18014,11 +18022,26 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           });
           const selectedGoals = goals.filter(goal => inputIds.includes(goal.id));
           const forwardMessage = await executionRequest(selectedGoals, command.message);
+          let reviewRequest: AgentBotContinuationReviewScope | undefined;
+          if (selectedTurn && source?.target.afterDelivery === 'closeout') {
+            if (source.target.afterDeliveryPermission !== (parent.session.permissionMode ?? null) || !inputIds.includes(source.id)) {
+              return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'The owner request is not assigned to this continuation.' };
+            }
+            const current = await readAgentBotControlSource(owner, route.rootSessionId, parent.session.clearedAt,
+              source.id, [route.rootClientId]);
+            assertCaller();
+            if (current?.text !== source.ownerText || !source.text.trim() || !source.ownerText.includes(source.text)) {
+              return { ok: false, errorCode: 'STALE_ACTIVITY', message: 'The owner request changed. Read the activity before continuing.' };
+            }
+            reviewRequest = { parentSessionId: route.rootSessionId, rootId: route.rootClientId, childSessionId: project.sessionId,
+              activityId: project.activityId, sourceClientId: source.id, authoredText: source.text,
+              permissionMode: parent.session.permissionMode ?? null };
+          }
           const ownerScope = captureDataOwnerBroadcastScope();
           const result = await buddyActivities.appendDuplexGoals({
             id: project.activityId, parentSessionId: route.rootSessionId, childSessionId: project.sessionId,
             rootId: route.rootClientId, inputIds, sourceClientId: source?.id, ...((event || checkpoint) && { coordinationKey: nativeInput }),
-          }, forwardMessage.message, buddyReceiptPorts(owner, forwardMessage.context), await projectFiles(selectedGoals),
+          }, forwardMessage.message, buddyReceiptPorts(owner, forwardMessage.context, reviewRequest), await projectFiles(selectedGoals),
           { expectedRevision: command.expected_revision, checkpoint });
           if (result && !event && !checkpoint && source) {
             if (await updateAgentBotInput({ ...owner, assertCurrent: assertCaller }, route.rootSessionId,
@@ -18563,6 +18586,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       });
       const runtime = createAgentBotCloseoutRuntime({ receipt, allowRetain, ...resources, persist,
         readOnlyInspection: conditionalCheck, request: { inputId, permissionMode } });
+      const material = sourceId && await readAgentBotCloseoutMaterial(owner, { sessionId, botId, clearedAt, inputId: sourceId, rootId });
+      if (sourceId && (!material || !material.authoredText?.trim())) throw new AgentBotCloseoutBlocked('changed');
       let silencePendingReply = false;
       const caller = {
         inputId: nativeInput,
@@ -18644,10 +18669,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             assertCaller();
             if (!receiptWritten) await persist(runtime.receipt());
             assertCaller();
+            const reviewRequest: AgentBotContinuationReviewScope | undefined = sourceId && material && material.authoredText?.trim()
+              ? { parentSessionId: sessionId, rootId, childSessionId: project.sessionId, activityId: project.activityId,
+                sourceClientId: sourceId, authoredText: material.authoredText, permissionMode }
+              : undefined;
             markDispatched();
             const accepted = await buddyActivities.appendDuplexGoals({
               id: project.activityId, parentSessionId: sessionId, childSessionId: project.sessionId, rootId, inputIds: [], sourceClientId: sourceId,
-            }, forwarded, { ...buddyReceiptPorts(owner), assertCurrent: assertCaller }, undefined, {
+            }, forwarded, { ...buddyReceiptPorts(owner, undefined, reviewRequest), assertCurrent: assertCaller }, undefined, {
               forceContinue: true, expectedRevision: command.expected_revision,
               closeoutAuthorization: { closeoutId: receipt.id, laneSessionId: laneId,
                 permissionMode: start.session.permissionMode, sourceClientId: sourceId },
@@ -18660,8 +18689,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (!conditionalCheck) await persist(receipt);
       closeoutCallers.set(laneId, caller);
       try {
-        const material = sourceId && await readAgentBotCloseoutMaterial(owner, { sessionId, botId, clearedAt, inputId: sourceId, rootId });
-        if (sourceId && !material) throw new AgentBotCloseoutBlocked('changed');
         const envelope = buildAgentBotActivityCloseoutEnvelope({
           trigger: sourceId ? 'chat' : 'button', activitySessionId: laneId, activityTitle: item.title, projects: load.projects.map(project => ({
             ...project.view, sessionId: project.sessionId, id: project.activityId,
@@ -27973,9 +28000,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   persistUserTurnMessage = createUserMessageDurably;
 
-  const readAutoReviewHistory = async (sessionId: string) => {
+  const readAutoReviewHistory = async (sessionId: string, activityReview?: AgentBotContinuationReviewScope) => {
     await drainPersistQueue();
-    return readAutoReviewHistoryPage(sessionId);
+    return readAutoReviewHistoryPage(sessionId, activityReview);
   };
   const loadPluginTargetReview = createPluginTargetReviewLoader({
     owner: getCurrentDbClientSnapshot,
@@ -28120,6 +28147,27 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             dispatch();
           }
         : undefined;
+    },
+    async readAgentBotContinuationReview(scope, inputId) {
+      const owner = buddyActivityOwner();
+      const parent = await readLocalBuddy(owner, scope.parentSessionId);
+      const { clearedAt, permissionMode, planModeEnabled } = parent.session;
+      if (!parent.duplex || planModeEnabled || permissionMode === 'plan'
+        || (permissionMode ?? null) !== scope.permissionMode || isCompanionShadowed(parent.botId)
+        || isSessionSharedTaskActive(scope.childSessionId) || inputCoordinator.isExecutionPaused(scope.childSessionId)) return;
+      const [root, latest, child] = await Promise.all([
+        readAgentBotActivityRoot(owner.db, scope.parentSessionId, scope.rootId),
+        readAgentBotGoalVersion(owner, scope.parentSessionId, scope.rootId),
+        getSessionRowSnapshot(scope.childSessionId),
+      ]);
+      owner.assertCurrent();
+      if (!root || readAgentBotArchiveTime(root.agentMeta, scope.rootId) !== null || latest?.id !== scope.sourceClientId
+        || !child || child.status !== 'active' || child.planModeEnabled || child.permissionMode === 'plan' || child.remoteHostId || child.agentDeviceId
+        || !await isCurrentAgentBotContinuationReview(owner.db, inputId, scope)
+        || await hasBlockingCloseoutInput(owner, scope.parentSessionId, scope.rootId, clearedAt, scope.sourceClientId)) return;
+      const authoredText = await readAgentBotContinuationOwnerText(owner, { ...scope, clearedAt });
+      owner.assertCurrent();
+      if (authoredText === scope.authoredText) return authoredText;
     },
     readAutoReviewHistory,
     readScheduledPermissions: getSessionFsSnapshot,

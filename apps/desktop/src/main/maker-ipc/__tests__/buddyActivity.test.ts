@@ -1,4 +1,4 @@
-import { isAgentBotExecutionScope, isAgentBotScopedTask, isCancelledActivityInput, readPersistedActivityTerminal } from '../buddyActivity.js';
+import { isAgentBotExecutionScope, isAgentBotScopedTask, isCurrentAgentBotContinuationReview, isCancelledActivityInput, readPersistedActivityTerminal } from '../buddyActivity.js';
 import { collectAgentBotStartupWork, startupTargetKey } from '../agentBotStartupRecovery.js';
 import { readSessionSenderMessageAnchor } from '../senderMessageAnchor.js';
 import { readFileSync } from 'node:fs';
@@ -11,13 +11,15 @@ import { settleBuddyActivityCurrentReply } from '../../localDb/worker/opHandlers
 import type { DbTransport } from '../../localDb/client/DbTransport.js';
 import { canUseActivityCheckpoint, canUseCanonicalBuddyCheckpoint, readBuddyActivityCheckpoint } from '../botTaskCoordination.js';
 import { agentBotAnswerId, readParallelBuddyMeta } from '../../../shared/buddyParallelDm.js';
-import { patchAgentBotTarget, readAgentBotCloseoutMaterial, readAgentBotControlSource, visibleDuplexGoals, readAgentBotActivityQuestionSource, readAgentBotBackground, readAgentBotDiscussionModel, readAgentBotEventIndex, reserveAgentBotAutomaticTurns, isAgentBotReceiptCurrent, readAgentBotGoalVersion, listAgentBotUnobservedPublications, readAgentBotRelayedEvidence, updateAgentBotInput } from '../agentBotLedger.js';
+import { patchAgentBotTarget, readAgentBotCloseoutMaterial, readAgentBotContinuationOwnerText, readAgentBotControlSource, visibleDuplexGoals, readAgentBotActivityQuestionSource, readAgentBotBackground, readAgentBotDiscussionModel, readAgentBotEventIndex, reserveAgentBotAutomaticTurns, isAgentBotReceiptCurrent, readAgentBotGoalVersion, listAgentBotUnobservedPublications, readAgentBotRelayedEvidence, updateAgentBotInput } from '../agentBotLedger.js';
 import { AGENT_BOT_BACKGROUND_BUDGET, buildAgentBotActivityTurnEnvelope } from '../agentBotActivityPolicy.js';
 import { readAgentBotRoute } from '../agentBotDuplex.js';
 import { finalizeAgentBotArchiveOnly, readAgentBotActivityInbox, writeAgentBotActivityArchive, writeAgentBotActivityCloseout } from '../agentBotActivityInbox.js';
 import { readAgentBotActivityTranscript } from '../agentBotActivityTranscript.js';
 import { AgentBotCloseoutBlocked, finishAgentBotActivity, hasExternalCloseoutSend } from '../agentBotActivityCloseout.js';
 import { createAgentBotCloseoutRuntime, type CloseoutExecution } from '../agentBotCloseoutRuntime.js';
+import { agentBotContinuationReviewReceipt } from '../forwardedRequest.js';
+import { verifiedOwnerRequestText } from '../../../shared/forwardedRequest.js';
 import type { AgentBotActivityCloseout } from '../../../shared/agentBotActivities.js';
 import { withSendToSessionLock } from '../sendToSessionLock.js';
 import { agentBotActivityRouteKey } from '../../../shared/botDmThread.js';
@@ -2182,10 +2184,10 @@ it('does not use an ordinary turn answer to auto-admit a stopped closeout', asyn
     .toEqual([{ id: 'finish', rootId: 'A' }]);
 });
 
-it('returns two sequential closeout reports to the same authorized activity', async () => {
+it('uses the same owner update for two sequential reports and archives the activity only after both executions', async () => {
   const f = fixture();
   const resumeDuplexCloseout = vi.fn<NonNullable<typeof f.ports.resumeDuplexCloseout>>();
-  const sendDuplexContinuation = vi.fn(async ({ childSessionId }: { childSessionId: string; clientId: string }) =>
+  const sendDuplexContinuation = vi.fn<NonNullable<Parameters<typeof f.service.appendDuplexGoals>[2]['sendDuplexContinuation']>>(async ({ childSessionId }) =>
     ({ ok: true as const, targetSessionId: childSessionId }));
   const ports = { ...f.ports, sendDuplexContinuation, resumeDuplexCloseout };
   const rootId = 'A';
@@ -2209,11 +2211,22 @@ it('returns two sequential closeout reports to the same authorized activity', as
   }
   for (const project of projects) {
     expect(await f.service.appendDuplexGoals({
-      id: project.id, parentSessionId: 'lead', childSessionId: project.sessionId, rootId, inputIds: [],
+      id: project.id, parentSessionId: 'lead', childSessionId: project.sessionId, rootId, inputIds: [], sourceClientId: 'finish',
     }, 'Finish this project', ports, undefined, {
       forceContinue: true, expectedRevision: project.revision, closeoutAuthorization: authorization,
     })).toBe(true);
-    const inputId = sendDuplexContinuation.mock.calls.at(-1)![0].clientId;
+    const sent = sendDuplexContinuation.mock.calls.at(-1)![0];
+    const inputId = sent.clientId;
+    const ownerRequest = { parentSessionId: 'lead', childSessionId: project.sessionId, activityId: project.id,
+      rootId, sourceClientId: 'finish', permissionMode: 'ask', authoredText: '现在授权两个原执行完成项目收尾' };
+    const receipt = agentBotContinuationReviewReceipt({
+      ...sent, activityId: sent.buddyActivity?.activityId, permissionMode: 'ask',
+    }, ownerRequest);
+    expect(verifiedOwnerRequestText(receipt)).toBeUndefined();
+    expect(receipt.activityContinuation).toEqual(ownerRequest);
+    expect(await isCurrentAgentBotContinuationReview(db, inputId, ownerRequest)).toBe(true);
+    expect(await isCurrentAgentBotContinuationReview(db, inputId, { ...ownerRequest, rootId: 'other' })).toBe(false);
+    expect(await isCurrentAgentBotContinuationReview(db, inputId, { ...ownerRequest, sourceClientId: 'superseded' })).toBe(false);
     const assignment = mustRead(await f.service.run({ sessionId: project.sessionId, inputId }, { action: 'read' }, ports));
     const final = await report(project.id, project.sessionId, inputId, assignment.revision);
     const checkpoint = resumeDuplexCloseout.mock.calls.at(-1)![0];
@@ -2224,6 +2237,30 @@ it('returns two sequential closeout reports to the same authorized activity', as
       .toMatchObject({ ok: true, activity: { publicationReceipt: { state: 'delivered' } } });
   }
   expect(resumeDuplexCloseout.mock.calls.map(([checkpoint]) => checkpoint.activityId)).toEqual(projects.map(project => project.id));
+
+  const reviewed = await f.service.listDuplexProjects('lead', ports, { rootId });
+  expect(reviewed).toHaveLength(2);
+  expect(reviewed.every(project => project.view.phase === 'completed' && project.delivery)).toBe(true);
+  const owner = { db, client: { drizzle: db } as unknown as DbClient, assertCurrent: () => undefined };
+  expect(await updateAgentBotInput(owner, 'lead', rootId, meta => patchAgentBotTarget(meta, rootId, { state: 'completed' }))).toBe(true);
+  const replyId = 'two-project-closeout';
+  sqlite.prepare(`INSERT INTO messages(id,session_id,client_id,role,content,agent_meta,created_at)
+    VALUES (?, 'lead', ?, 'assistant', '"Both projects closed"', ?, 40)`)
+    .run(replyId, replyId, JSON.stringify({ turnCompleted: true, buddyParallel: {
+      surface: 'agent-duplex', rootId, state: 'completed', messageKind: 'closeout',
+    } }));
+  const readInbox = () => readAgentBotActivityInbox(db, { sessionId: 'lead', rootId }, { botId: 'bot', clearedAt: null }, [], () => false);
+  const [item] = await readInbox();
+  const receipt: AgentBotActivityCloseout = { id: authorization.closeoutId, updatedAt: item!.updatedAt,
+    inputRevision: item!.inputRevision!, mode: 'agent', phase: 'completed', items: [] };
+  const guard = { clearedAt: null, botId: 'bot', inputRevision: receipt.inputRevision, replyId, beforeWrite() {},
+    executions: reviewed.map(({ activityId, sessionId, view }) => ({ activityId, sessionId, revision: view.revision })) };
+  const archiveExecution = sqlite.prepare("UPDATE sessions SET status = 'archived' WHERE id = ?");
+  archiveExecution.run(projects[0]!.sessionId);
+  expect(await writeAgentBotActivityCloseout(owner, 'lead', rootId, receipt, guard)).toBe(false);
+  archiveExecution.run(projects[1]!.sessionId);
+  expect(await writeAgentBotActivityCloseout(owner, 'lead', rootId, receipt, guard)).toBe(true);
+  expect((await readInbox())[0]).toMatchObject({ archivedAt: expect.any(Number), closeout: { phase: 'completed' } });
 });
 
 it.each(['terminal error', 'restart'])('keeps a successful execution reviewable after a checkpoint %s', async (interruption) => {
@@ -3620,18 +3657,22 @@ it('passes only the closeout target’s evidence and rejects missing selected at
   const proof = attachment('proof');
   const privateFile = attachment('private');
   const quote = { rootId: 'a', state: 'completed', part: 'Approved screenshot', attachmentIds: ['input:proof'] };
-  const target = { rootId: 'a', state: 'running', useQuote: true, attachmentIds: ['input:first', 'quote:proof'] };
+  const target = { rootId: 'a', state: 'running', intent: 'closeout', part: 'If approved, close out', useQuote: true, attachmentIds: ['input:first', 'quote:proof'] };
   put.run('quoted', 'quoted', JSON.stringify({ text: 'Approved screenshot plus unrelated data', duplexAttachments: [proof, privateFile] }),
     meta('a', [quote, { rootId: 'b', state: 'completed', part: 'unrelated data', attachmentIds: ['input:private'] }]), 10);
-  put.run('close', 'close', JSON.stringify({ text: 'If approved, close out', replyQuote: { clientId: 'quoted' }, duplexAttachments: [first, second] }),
+  put.run('close', 'close', JSON.stringify({ text: 'If approved, close out; preserve the other activity', replyQuote: { clientId: 'quoted' }, duplexAttachments: [first, second] }),
     meta('a', [target, { rootId: 'b', state: 'running', attachmentIds: ['input:second'] }]), 20);
   const owner = { db, assertCurrent: () => undefined };
   const scope = { sessionId: 'lead', botId: 'bot', clearedAt: null, inputId: 'close', rootId: 'a' };
   expect(await readAgentBotCloseoutMaterial(owner, scope)).toMatchObject({
-    files: [first, proof], background: { quote: { id: 'quoted', text: 'Approved screenshot' } },
+    files: [first, proof], background: { quote: { id: 'quoted', text: 'Approved screenshot' } }, authoredText: 'If approved, close out',
   });
   expect(await readAgentBotCloseoutMaterial(owner, { ...scope, rootId: 'b' }))
     .toMatchObject({ files: [second] });
+  const review = { parentSessionId: 'lead', rootId: 'a', sourceClientId: 'close', permissionMode: 'auto', clearedAt: null };
+  expect(await readAgentBotContinuationOwnerText(owner, review)).toBe('If approved, close out');
+  expect(await readAgentBotContinuationOwnerText(owner, { ...review, rootId: 'b' })).toBeUndefined();
+  expect(await readAgentBotContinuationOwnerText(owner, { ...review, clearedAt: 20 })).toBeUndefined();
   sqlite.prepare('UPDATE messages SET rewind_at = ? WHERE id = ?').run(30, 'quoted');
   expect(await readAgentBotCloseoutMaterial(owner, scope)).toBeUndefined();
 });

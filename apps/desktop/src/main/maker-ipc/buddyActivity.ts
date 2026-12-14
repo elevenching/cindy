@@ -431,6 +431,24 @@ export async function isAgentBotExecutionAssignment(db: Db, sessionId: string, c
     || (!context.assignmentInputId && clientId === 'buddy-activity:dispatch:' + activityKey(row))));
 }
 
+export async function isCurrentAgentBotContinuationReview(
+  db: Db, inputId: string, scope: {
+    parentSessionId: string; childSessionId: string; rootId: string; activityId: string; sourceClientId: string;
+  },
+) {
+  const row = await childActivity(db, scope.childSessionId);
+  if (row?.status !== 'running' || row.parentSessionId !== scope.parentSessionId || activityKey(row) !== scope.activityId
+    || !inputId.startsWith('buddy-activity:continue:' + scope.activityId + ':')) return false;
+  const context = readContext(row);
+  if (context.cancellation || context.duplex?.rootId !== scope.rootId) return false;
+  const pending = context.continuation;
+  if (pending ? pending.inputId !== inputId : activeDuplexAssignments(context).at(-1) !== inputId) return false;
+  return Boolean(context.duplex.inputIds.includes(scope.sourceClientId)
+    || pending?.supplementInputIds?.includes(scope.sourceClientId)
+    || (context.closeoutContinuation?.assignmentInputId === inputId
+      && context.closeoutContinuation.authorization.sourceClientId === scope.sourceClientId));
+}
+
 export async function isQueuedAgentBotSupplement(
   db: Db, sessionId: string, senderSessionId: string, interruptedInputId: string, queuedInputId: string,
 ): Promise<boolean> {

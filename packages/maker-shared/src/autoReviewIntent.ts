@@ -55,6 +55,14 @@ export interface AutoReviewHistoryMessage {
   agentMeta: Record<string, unknown> | null;
 }
 
+type ContinuationReviewScope = {
+  parentSessionId: string;
+  childSessionId: string;
+  rootId: string;
+  activityId: string;
+  permissionMode: string | null;
+};
+
 export function createAutoReviewIntentProjection() {
   const MAX_USER_INTENT_CHARS = 30_000;
   const OMITTED_USER_INTENT =
@@ -74,6 +82,19 @@ export function createAutoReviewIntentProjection() {
     return "ownerVerified" in source && source.ownerVerified === true &&
       "userText" in source && typeof source.userText === "string" && source.userText.trim()
       ? source.userText : undefined;
+  }
+
+  function scopedContinuationReviewText(receipt: unknown, current?: ContinuationReviewScope): string | undefined {
+    if (!current || !receipt || typeof receipt !== "object" || !("kind" in receipt)
+      || receipt.kind !== "delegated-continuation" || !("activityContinuation" in receipt)) return;
+    const scope = receipt.activityContinuation as Partial<ContinuationReviewScope & { authoredText: string }> | undefined;
+    if (scope?.parentSessionId === current.parentSessionId && scope.childSessionId === current.childSessionId
+      && scope.rootId === current.rootId && scope.activityId === current.activityId && scope.permissionMode === current.permissionMode
+      && typeof scope.authoredText === "string" && scope.authoredText.trim()) return scope.authoredText;
+  }
+
+  function verifiedReviewHistoryText(receipt: unknown, current?: ContinuationReviewScope): string | undefined {
+    return scopedContinuationReviewText(receipt, current) ?? verifiedOwnerRequestText(receipt);
   }
 
   function compactCurrentUserIntent(
@@ -456,21 +477,22 @@ export function createAutoReviewIntentProjection() {
     );
   }
 
-  function isSynthetic(message: AutoReviewHistoryMessage): boolean {
+  function isSynthetic(message: AutoReviewHistoryMessage, scope?: ContinuationReviewScope): boolean {
     if (message.role !== "user") return false;
     const meta = message.agentMeta;
     const receipt = meta?.autoReviewUserText;
     return !!(meta?.autoResume || meta?.contextRebuild ||
       (receipt && typeof receipt === "object" && "kind" in receipt &&
         (receipt.kind === "scheduled-continuation" ||
-          (receipt.kind === "delegated-continuation" && verifiedOwnerRequestText(receipt) === undefined))));
+          (receipt.kind === "delegated-continuation" && verifiedReviewHistoryText(receipt, scope) === undefined))));
   }
 
   function restoreAutoReviewUserIntent(
     history: readonly AutoReviewHistoryMessage[],
-    current?: { clientId: string; content: unknown; authoredText?: string },
+    current?: { clientId: string; content: unknown; authoredText?: string; activityContinuation?: ContinuationReviewScope },
   ): AutoReviewUserIntent {
-    history = history.filter((message) => !isSynthetic(message));
+    const scope = current?.activityContinuation;
+    history = history.filter((message) => !isSynthetic(message, scope));
     let intent: AutoReviewUserIntent = "";
     let replayed = false;
     let omitted = false;
@@ -508,7 +530,7 @@ export function createAutoReviewIntentProjection() {
       if (message.role !== "user") continue;
       if (current && message.clientId === current.clientId) {
         const receipt = message.agentMeta?.autoReviewUserText;
-        if ((typeof receipt === "string" ? receipt : verifiedOwnerRequestText(receipt)) !== latest) return "";
+        if ((typeof receipt === "string" ? receipt : verifiedReviewHistoryText(receipt, scope)) !== latest) return "";
         replayed = true;
       }
       const meta = message.agentMeta;
@@ -517,7 +539,7 @@ export function createAutoReviewIntentProjection() {
         receipt !== null && typeof receipt === "object" && "kind" in receipt
         && (receipt.kind === "agent-request" || receipt.kind === "delegated-continuation");
       const text = typeof receipt === "string" ? receipt
-        : !meta?.sourcePlugin && !meta?.sharedTaskAuthor ? verifiedOwnerRequestText(receipt) : undefined;
+        : !meta?.sourcePlugin && !meta?.sharedTaskAuthor ? verifiedReviewHistoryText(receipt, scope) : undefined;
       if (typeof text === "string" && text.startsWith("[UI_ACTION_TRIGGER]"))
         omitted = true;
       if (
@@ -530,7 +552,7 @@ export function createAutoReviewIntentProjection() {
         continue;
       }
       const isVerbatimReceiptText = typeof receipt === "string" && message.content === receipt;
-      if (!isVerbatimReceiptText && readAutoReviewUserText(message.content) === null) intent = "";
+      if (!isVerbatimReceiptText && !scopedContinuationReviewText(receipt, scope) && readAutoReviewUserText(message.content) === null) intent = "";
       intent = appendAutoReviewUserIntent(intent, text);
     }
     if (replayed || !current) return withOmission(intent, omitted);

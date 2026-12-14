@@ -1,7 +1,7 @@
 import { DEFAULT_LOCALE, type SupportedLocale } from '../../shared/locale.js';
 import { forwardedRequestCopyTable } from '../i18n.js';
 import type { AutoReviewHistoryMessage } from './autoReviewUserIntent.js';
-import { formatForwardedRequest as formatLocalizedForwardedRequest, readForwardedRequestSource, setForwardedRequestCopyTable, type AgentRequestReceipt, type ForwardedRequestSource } from '../../shared/forwardedRequest.js';
+import { formatForwardedRequest as formatLocalizedForwardedRequest, readForwardedRequestSource, setForwardedRequestCopyTable, type AgentBotContinuationReviewScope, type AgentRequestReceipt, type ForwardedRequestSource } from '../../shared/forwardedRequest.js';
 
 setForwardedRequestCopyTable(forwardedRequestCopyTable);
 
@@ -16,6 +16,29 @@ export interface CapturedAgentRequest {
   message: string;
   autoReviewUserText: AgentRequestReceipt;
   legacy?: { message: string; autoReviewUserText: AgentRequestReceipt };
+}
+
+interface AgentBotContinuationTarget {
+  parentSessionId: string;
+  childSessionId: string;
+  rootId?: string;
+  activityId?: string;
+  sourceClientId?: string;
+  permissionMode: string | null;
+}
+
+export function agentBotContinuationReviewReceipt(
+  target: AgentBotContinuationTarget, ownerRequest?: AgentBotContinuationReviewScope,
+): AgentRequestReceipt {
+  if (!ownerRequest?.authoredText.trim()
+    || !target.rootId || !target.activityId || !target.sourceClientId
+    || target.parentSessionId !== ownerRequest.parentSessionId
+    || target.childSessionId !== ownerRequest.childSessionId
+    || target.rootId !== ownerRequest.rootId || target.activityId !== ownerRequest.activityId
+    || target.sourceClientId !== ownerRequest.sourceClientId || target.permissionMode !== ownerRequest.permissionMode) {
+    return { kind: 'delegated-continuation' };
+  }
+  return { kind: 'delegated-continuation', activityContinuation: ownerRequest };
 }
 
 export interface DelegationTarget {

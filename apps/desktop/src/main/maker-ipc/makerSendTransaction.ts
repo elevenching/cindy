@@ -11,7 +11,7 @@ import { messageContainsImage } from '../model-groups/applyTurnRouting.js';
 import { acceptedAttachmentReplay, type ACCEPTED_ATTACHMENT_REPLAY } from './attachmentReplay.js';
 import { isIndependentSchedulerOrigin, TRUSTED_DESKTOP_QUEUE_ORIGIN, type TrustedDesktopQueueOriginReceipt } from './queuedInputOrigin.js';
 export { TRUSTED_DESKTOP_QUEUE_ORIGIN, TRUSTED_DESKTOP_PI_COMMAND_SNAPSHOT, stampTrustedDesktopQueuedOrigin, stampTrustedDeviceLinkQueuedOrigin, restoreTrustedDesktopQueuedOrigin, revokeTrustedDesktopQueuedOrigin } from './queuedInputOrigin.js';
-import { FORWARDED_REQUEST_RECEIPT } from '../../shared/forwardedRequest.js';
+import { FORWARDED_REQUEST_RECEIPT, type AgentBotContinuationReviewScope } from '../../shared/forwardedRequest.js';
 import { teammateRoutineReviewIntent } from '../../shared/botAutonomy.js';
 import { SnapshotOperationDeadlineError } from '../utils/operationBudget.js';
 import type { AutoReviewUserIntent } from '@cindy/maker-core';
@@ -357,7 +357,8 @@ export interface MakerSendTransactionDeps {
   closeSessionIfCurrent(sessionId: string): Promise<void>;
   preflightBotRuntimeResources(opts: CreateOpts): Promise<void>;
   getSessionMeta(sessionId: string): Promise<{ title?: string } | null>;
-  readAutoReviewHistory?(sessionId: string): Promise<AutoReviewHistory>;
+  readAutoReviewHistory?(sessionId: string, activityReview?: AgentBotContinuationReviewScope): Promise<AutoReviewHistory>;
+  readAgentBotContinuationReview?(scope: AgentBotContinuationReviewScope, inputId: string): Promise<string | undefined>;
   readScheduledPermissions?(sessionId: string): Promise<{ permissionMode: unknown; planModeEnabled: unknown } | null>;
   assertScheduledDispatchRoute?(sessionId: string): Promise<void>;
   ensureRemoteReadyForSessionStart(params: {
@@ -2010,6 +2011,30 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         assertScheduledModes();
         return routineIntent ?? restoreAutoReviewUserIntent(history);
       } : undefined;
+      const reviewReceipt = persistUserMessage?.[FORWARDED_REQUEST_RECEIPT];
+      const reviewScope = typeof reviewReceipt === 'object' ? reviewReceipt?.activityContinuation : undefined;
+      const readActivityReviewText = reviewScope && persistUserMessage ? async () => {
+        const { clientId, origin, sourcePlugin, sharedTaskAuthor } = persistUserMessage!;
+        const readReview = deps.readAgentBotContinuationReview;
+        if (!readReview || origin?.kind !== 'session' || origin.senderSessionId !== reviewScope.parentSessionId
+          || origin.senderMessageClientId !== reviewScope.sourceClientId
+          || sourcePlugin || sharedTaskAuthor || scheduledOrigin || additionalPersistRows.length
+          || reviewScope.childSessionId !== sessionId) {
+          throwIpcError('PRECONDITION_FAILED', 'The activity continuation review scope is unavailable.');
+        }
+        const text = await readReview(reviewScope, clientId);
+        if (!text) throwIpcError('PRECONDITION_FAILED', 'The activity continuation owner request changed.');
+        return text;
+      } : undefined;
+      const resolveActivityReviewIntent = readActivityReviewText ? async () => {
+        const readHistory = deps.readAutoReviewHistory;
+        if (!readHistory) throwIpcError('PRECONDITION_FAILED', 'The activity continuation review history is unavailable.');
+        const history = await readHistory(sessionId, reviewScope);
+        const text = await readActivityReviewText();
+        return restoreAutoReviewUserIntent(history, { clientId: persistUserMessage!.clientId, content: { text },
+          authoredText: text, activityContinuation: reviewScope });
+      } : undefined;
+      if (resolveActivityReviewIntent) restoredAutoReviewIntent = await resolveActivityReviewIntent();
       if (resolveScheduledIntent) restoredAutoReviewIntent = undefined;
       if (!resolveScheduledIntent && restoredAutoReviewIntent === undefined && so[AUTO_REVIEW_DELEGATED_CONTINUATION]
         && (!mainOwnedSendContext || mainOwnedSendContext.origin.kind === 'desktop')) {
@@ -2161,13 +2186,14 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         const assertRetryCurrent = () => {
           if (!retryCurrent()) throw new Error('Session route changed before ACP startup retry');
         };
-        const beforeProviderStart = recovery || deps.beforeProviderStart || retryGeneration !== undefined
+        const beforeProviderStart = recovery || deps.beforeProviderStart || retryGeneration !== undefined || resolveActivityReviewIntent
           ? async () => {
               so.signal?.throwIfAborted();
               await assertAppCurrent?.();
               recovery?.assertCurrent();
               assertRetryCurrent();
               await deps.beforeProviderStart?.(sessionId, finalFenceSendOpts);
+              await readActivityReviewText?.();
               so.signal?.throwIfAborted();
               await assertAppCurrent?.();
               recovery?.assertCurrent();
@@ -2236,11 +2262,12 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           } : {}),
           ...(retryTranscriptUserEntryId ? { retryTranscriptUserEntryId } : {}),
           ...(beforeProviderStart ? { beforeProviderStart } : {}),
-          ...(assertAppCurrent || deps.assertQuotaContinuation
+          ...(assertAppCurrent || deps.assertQuotaContinuation || resolveActivityReviewIntent
             ? {
                 resolveAutoReviewUserIntent: async () => {
                   const intent = resolveScheduledIntent
                     ? await resolveScheduledIntent()
+                    : resolveActivityReviewIntent ? await resolveActivityReviewIntent()
                     : restoredAutoReviewIntent ?? (so[MCP_APP_MESSAGE_GUARD]
                       ? restoreAutoReviewUserIntent([])
                       : undefined);
@@ -2256,7 +2283,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                 return intent;
               } } : {}),
           [AUTO_REVIEW_SOURCE_CONTENT]: autoReviewSourceContent,
-          ...(so[AUTO_REVIEW_DELEGATED_CONTINUATION] ? { [AUTO_REVIEW_DELEGATED_CONTINUATION]: true as const } : {}),
+          ...(so[AUTO_REVIEW_DELEGATED_CONTINUATION] && !resolveActivityReviewIntent ? { [AUTO_REVIEW_DELEGATED_CONTINUATION]: true as const } : {}),
           ...(so[INHERITED_CAPABILITY_SELECTION] !== undefined
             ? { [INHERITED_CAPABILITY_SELECTION]: so[INHERITED_CAPABILITY_SELECTION] }
             : {}),

@@ -234,7 +234,28 @@ export async function readAgentBotCloseoutMaterial(
       quote: { id: quoteId, createdAt: quote.createdAt, text: quoteScope?.part || extractPlainText(quote.content) },
     }),
   });
-  return { files, background };
+  const original = extractPlainText(source.content);
+  const authoredText = target.part === undefined || original.includes(target.part) ? target.part ?? original : undefined;
+  return { files, background, authoredText };
+}
+
+export async function readAgentBotContinuationOwnerText(owner: Ledger, scope: {
+  parentSessionId: string; rootId: string; sourceClientId: string; permissionMode: string | null; clearedAt: number | null;
+}) {
+  const { parentSessionId, rootId, sourceClientId, clearedAt } = scope;
+  const [row] = await owner.db.select({ content: messages.content, meta: messages.agentMeta })
+    .from(messages).where(and(visibleMessageFilter(parentSessionId, clearedAt), duplexSurface,
+      eq(messages.clientId, sourceClientId), eq(messages.role, 'user'))).limit(1);
+  owner.assertCurrent();
+  const binding = readParallelBuddyMeta(row?.meta);
+  const target = parallelBuddyTarget(binding, rootId);
+  if (!row || !target || binding?.receipt || binding?.systemEvent
+    || (target.state !== 'running' && target.state !== 'completed')
+    || (target.intent !== 'closeout'
+      && (target.afterDelivery !== 'closeout' || target.afterDeliveryPermission !== scope.permissionMode))) return;
+  const original = extractPlainText(row.content);
+  if (!original.trim() || (target.part !== undefined && !original.includes(target.part))) return;
+  return target.part ?? original;
 }
 
 export async function readAgentBotGoalVersion(

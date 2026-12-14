@@ -30,9 +30,20 @@ export interface ForwardedRequestSource {
   delegatedText?: string;
 }
 
+export interface AgentBotContinuationReviewScope {
+  parentSessionId: string;
+  childSessionId: string;
+  rootId: string;
+  activityId: string;
+  sourceClientId: string;
+  permissionMode: string | null;
+  authoredText: string;
+}
+
 export interface AgentRequestReceipt {
   kind: 'agent-request' | 'delegated-continuation';
   request?: ForwardedRequestSource;
+  activityContinuation?: AgentBotContinuationReviewScope;
 }
 
 export function readForwardedRequestSource(value: unknown): ForwardedRequestSource | null {
