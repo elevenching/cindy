@@ -1,15 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-  disposeSharedVoiceInputAudio,
-  prewarmVoiceInputAudio,
-} from 'vitest';
-import {
-  disposeSharedVoiceInputAudio,
-  prewarmVoiceInputAudio,
-  retainSharedVoiceInputAudio,
-  SHARED_AUDIO_IDLE_SUSPEND_MS,
-  suspendSharedVoiceInputAudioNow,
-} from '../audioContextPool';
+import { disposeSharedVoiceInputAudio, prewarmVoiceInputAudio } from '../audioContextPool';
 
 const WORKLET_URL = 'https://app.local/pcm16k-worklet.js';
 
