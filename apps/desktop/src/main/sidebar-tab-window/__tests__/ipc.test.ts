@@ -153,6 +153,19 @@ describe('sidebar-tab-window IPC', () => {
       type: 'agent-bot-supplement', sessionId: 'chat-a', activityRootId: 'switched-root',
     });
     expect(focusMainWindow).toHaveBeenCalledTimes(3);
+
+    const task = { type: 'task', sessionId: 'execution-a' };
+    await expect(call(navigate, { sender: otherSender }, 'activity-tab', 'chat-a', task)).resolves.toBe(true);
+    expect(sendWindowDeepLink).toHaveBeenLastCalledWith(expect.objectContaining({ webContents: mainSender }), {
+      type: 'session', id: 'execution-a', taskTab: 'if-dispatched',
+    });
+    await expect(call(navigate, { sender: otherSender }, 'activity-tab', 'chat-a', { type: 'task', sessionId: '' }))
+      .rejects.toThrow(/INVALID_PARAMS/);
+    await expect(call(navigate, { sender: otherSender }, 'activity-tab', 'chat-a',
+      { type: 'task', sessionId: 'remote-task', deviceId: 'device-a' })).resolves.toBe(true);
+    expect(sendWindowDeepLink).toHaveBeenLastCalledWith(expect.objectContaining({ webContents: mainSender }), {
+      type: 'session', id: 'remote-task', deviceId: 'device-a', taskTab: 'if-dispatched',
+    });
   });
 
   it('routes from the full detached sidebar only for the conversation it is currently hosting', async () => {

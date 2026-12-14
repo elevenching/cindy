@@ -564,6 +564,25 @@ describe('AgentBotActivityProcess', () => {
     expect(h.openBotGlanceTab).not.toHaveBeenCalled();
   });
 
+  it('opens the execution task in the main window from a popped-out activity tab', async () => {
+    h.sidebarTabWindow = true;
+    h.rows = [{
+      rootId: 'root-1', title: 'Detached activity', updatedAt: 1, sessionId: null,
+      state: 'completed', canSupplement: true, projects: [{
+        id: 'execution-1', title: 'Detached execution', sessionId: 'execution-session', phase: 'completed',
+        progress: null, workbenchUrl: null, revision: 1,
+      }],
+    }];
+    render(<AgentBotActivityProcess state={tabState} ctx={tabCtx} />);
+    fireEvent.click(screen.getByRole('button', { name: /^bots\.activity\.executionSessions/ }));
+    fireEvent.click(await screen.findByText('Detached execution'));
+    await waitFor(() => expect(h.navigateActivity).toHaveBeenCalledExactlyOnceWith(
+      'tab-activity', 'lead-1', { type: 'task', sessionId: 'execution-session' },
+    ));
+    expect(h.openDispatchedTaskTab).not.toHaveBeenCalled();
+    expect(h.openBotGlanceTab).not.toHaveBeenCalled();
+  });
+
   it('keeps completed sessions visible, updates full titles and falls back to openExternal', async () => {
     h.openWorkbenchTab.mockResolvedValueOnce(false);
     h.rows = [{

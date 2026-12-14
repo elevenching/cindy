@@ -140,9 +140,11 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
     openMainMessage(result.clientId, resultMessage);
   };
   const openTask = (selectedTaskId: string) => {
-    const operation = isSidebarWindow() || rightSidebarHost?.isDetached?.()
-      ? openDispatchedTaskTab(selectedTaskId, null, undefined, { hostSessionId: state.rootSessionId })
-      : openBotGlanceTab({ sessionId: state.rootSessionId, bot, selectedTaskId });
+    const operation = isSidebarTabWindow()
+      ? openInMain({ type: 'task', sessionId: selectedTaskId })
+      : isSidebarWindow() || rightSidebarHost?.isDetached?.()
+        ? openDispatchedTaskTab(selectedTaskId, null, undefined, { hostSessionId: state.rootSessionId })
+        : openBotGlanceTab({ sessionId: state.rootSessionId, bot, selectedTaskId });
     void operation.catch(() => toast.error(t('bots.dmThread.openFailed')));
   };
 

@@ -312,6 +312,11 @@ export function registerSidebarTabWindowIpc(opts: {
         throwIpcError('INVALID_PARAMS', 'invalid activity root');
       }
       destination = { type: 'agent-bot-supplement', sessionId, activityRootId };
+    } else if (target.type === 'task') {
+      const taskSessionId = requireId(target.sessionId, 'sessionId');
+      const deviceId = optionalNullableString(target.deviceId, 'deviceId');
+      destination = { type: 'session', id: taskSessionId, taskTab: 'if-dispatched',
+        ...(deviceId ? { deviceId } : {}) };
     } else {
       throwIpcError('INVALID_PARAMS', 'unknown activity navigation target');
     }

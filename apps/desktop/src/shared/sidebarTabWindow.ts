@@ -59,7 +59,8 @@ export interface SidebarTabWindowAdoptRequest {
 
 export type SidebarActivityNavigation =
   | { type: 'message'; messageClientId: string }
-  | { type: 'supplement'; activityRootId: string };
+  | { type: 'supplement'; activityRootId: string }
+  | { type: 'task'; sessionId: string; deviceId?: string | null };
 
 export interface AgentBotSupplementNavigation {
   type: 'agent-bot-supplement';
