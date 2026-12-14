@@ -503,7 +503,7 @@ describe('db worker tx handlers', () => {
         parent: 'lead', rootId: 'root', rootInputId: 'root', rootMeta, botId: 'bot', clearedAt: null,
         lane: { id: 'lane', route: 'route' }, executions: [{ sessionId: 'execution', finishedReportAt: 100 }],
       };
-      const archive = (cutoff: number) => client.tx('agentBot.archiveIdle', { ...args, cutoff });
+      const archive = (cutoff: number) => client.tx<{ timestamp?: number }>('agentBot.archiveIdle', { ...args, cutoff });
       await client.exec(`INSERT INTO messages (id, session_id, client_id, role, content, created_at, agent_meta)
         VALUES ('late-output', 'lead', 'late-output', 'assistant', 'Late receipt', 205, ?)`, [rootMeta]);
       await expect(archive(200)).resolves.toMatchObject({ archived: false });
@@ -540,12 +540,29 @@ describe('db worker tx handlers', () => {
       await client.exec(`INSERT INTO messages (id, session_id, client_id, role, content, created_at, agent_meta)
         VALUES ('closeout-reply', 'lead', 'closeout-reply', 'assistant', 'Archived', 260,
           '{"turnCompleted":true,"buddyParallel":{"rootId":"root"}}')`);
-      await expect(client.tx('agentBot.archiveIdle', { ...args, rootMeta: restored!.agent_meta,
-        cutoff: Date.now(), manual: true, sourceId: 'root', replyId: 'missing-reply' }))
+      const manual = { ...args, rootMeta: restored!.agent_meta, cutoff: Date.now(), manual: true as const,
+        sourceId: 'root', replyId: 'closeout-reply' };
+      const recycled = { ...manual, executions: [{ ...args.executions[0]!, recycledPaths: ['/repo/recycled'] }] };
+      await client.exec("UPDATE sessions SET worktree_path = '/repo/recycled' WHERE id = 'execution'");
+      await expect(client.tx('agentBot.archiveIdle', recycled)).resolves.toMatchObject({ archived: false });
+      await client.exec("UPDATE sessions SET worktree_path = NULL WHERE id = 'execution'");
+      await expect(client.tx('agentBot.archiveIdle', { ...manual, replyId: 'missing-reply' }))
         .resolves.toMatchObject({ archived: false });
-      await expect(client.tx('agentBot.archiveIdle', { ...args, rootMeta: restored!.agent_meta,
-        cutoff: Date.now(), manual: true, sourceId: 'root', replyId: 'closeout-reply' }))
-        .resolves.toMatchObject({ archived: true, sessions: ['execution', 'lane'] });
+      const result = await client.tx<{ timestamp?: number }>('agentBot.archiveIdle', manual);
+      expect(result).toMatchObject({ archived: true, sessions: ['execution', 'lane'] });
+      const again = await client.queryOne<{ agent_meta: string }>("SELECT agent_meta FROM messages WHERE id = 'input'");
+      await client.exec("UPDATE sessions SET worktree_path = '/repo/recycled', archived_at = 150 WHERE id = 'execution'");
+      await expect(client.tx('agentBot.archiveIdle', { ...args, rootMeta: again!.agent_meta, cutoff: 200, restoreAt: result.timestamp }))
+        .resolves.toMatchObject({ restored: true, sessions: ['lane'] });
+      const latest = await client.queryOne<{ agent_meta: string }>("SELECT agent_meta FROM messages WHERE id = 'input'");
+      const current = { ...manual, rootMeta: latest!.agent_meta, cutoff: Date.now() };
+      await expect(client.tx('agentBot.archiveIdle', current)).resolves.toMatchObject({ archived: false });
+      await expect(client.tx('agentBot.archiveIdle', {
+        ...current, executions: [{ ...args.executions[0]!, recycledPaths: ['/repo/different'] }],
+      })).resolves.toMatchObject({ archived: false });
+      await expect(client.tx('agentBot.archiveIdle', { ...current, executions: recycled.executions }))
+        .resolves.toMatchObject({ archived: true, sessions: ['lane'] });
+      expect(await client.queryOne("SELECT archived_at FROM sessions WHERE id = 'execution'")).toEqual({ archived_at: 150 });
     }, { useInlineWorker });
   });
 

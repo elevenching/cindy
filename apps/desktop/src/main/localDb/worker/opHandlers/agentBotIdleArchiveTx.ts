@@ -13,7 +13,7 @@ export interface AgentBotIdleArchiveArgs {
   restoreAt?: number;
   sourceId?: string;
   replyId?: string;
-  executions: { sessionId: string; finishedReportAt: number }[];
+  executions: { sessionId: string; finishedReportAt: number; recycledPaths?: string[] }[];
 }
 
 export function archiveIdleAgentBotActivity(
@@ -86,7 +86,8 @@ export function archiveIdleAgentBotActivity(
     }
     const guard = db.prepare(guardSql);
     const exclusive = db.prepare(`SELECT s.id FROM sessions s JOIN bot_delegations b ON ${executionIdSql} = s.id
-      WHERE s.id = ? AND s.worktree_path IS NULL
+      WHERE s.id = ? AND (s.worktree_path IS NULL OR
+        (s.status = 'archived' AND s.worktree_path IN (SELECT value FROM json_each(?))))
         AND s.side_chat_close_pending = 0
         AND NOT EXISTS (SELECT 1 FROM sessions child WHERE child.created_by_session IS NOT NULL AND child.status = 'active'
           AND json_extract(case when json_valid(child.created_by_session) then child.created_by_session end, '$.sessionId') = s.id)
@@ -98,8 +99,8 @@ export function archiveIdleAgentBotActivity(
         AND json_extract(b.context_refs_json, '$.finishedReportAt') = ?`);
     const now = Date.now();
     const activeExecutions = [];
-    for (const { sessionId, finishedReportAt } of executions) {
-      if (finishedReportAt > cutoff || !exclusive.get(sessionId)) return { archived: false, sessions: [] };
+    for (const { sessionId, finishedReportAt, recycledPaths } of executions) {
+      if (finishedReportAt > cutoff || !exclusive.get(sessionId, JSON.stringify(recycledPaths ?? []))) return { archived: false, sessions: [] };
       if (alreadyArchived.get(sessionId, parent, botId, finishedReportAt)) continue;
       if (!guard.get(sessionId, parent, botId, finishedReportAt, cutoff, now)) return { archived: false, sessions: [] };
       activeExecutions.push(sessionId);

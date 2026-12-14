@@ -19453,7 +19453,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           ...(manual && { manual: true as const, ...(manual.sourceId && { sourceId: manual.sourceId }),
             ...(manual.replyId && { replyId: manual.replyId }) }),
           lane: item.sessionId ? { id: item.sessionId, route: agentBotActivityRouteKey(parent, rootId) } : null,
-          executions: projects.map(project => ({ sessionId: project.sessionId, finishedReportAt: project.delivery!.finishedAt! })),
+          executions: projects.map(project => ({
+            sessionId: project.sessionId, finishedReportAt: project.delivery!.finishedAt!,
+            recycledPaths: journal.filter(record => record.meta.sessionId === project.sessionId).map(record => record.meta.path),
+          })),
         }, undefined, () => {
           owner.assertCurrent();
           if (busy() || ids.some(id => maker.getSession(id))) throw protect;
