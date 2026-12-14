@@ -47,6 +47,7 @@ export interface LocalAgentOpen {
   visibleSession?: { title: string; clientId: string };
 }
 export interface LocalAgentRuntime {
+  isHealthy?(): boolean;
   routingRuntime?: 'pooled' | 'prepared' | 'resumed' | 'fresh';
   id: string;
   resumed: boolean;
@@ -90,6 +91,7 @@ export interface HostToolRun {
 interface Run {
   owner: string;
   host?: HostToolRun;
+  routingPoolOwned?: boolean;
   runtime?: LocalAgentRuntime;
   touched: number;
   seq: number;
@@ -706,7 +708,7 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
     }
     const id = token();
     const run: Run = {
-      owner: '', host, touched: Date.now(), seq: 0, events: [], bytes: 0,
+      owner: '', host, routingPoolOwned: Boolean(durable && input.isolationKey === 'agent-bot-discriminator'), touched: Date.now(), seq: 0, events: [], bytes: 0,
       waiters: new Set(), closed: false, tools: input.tools, mcpToken: token(), pending: new Map(),
     };
     runs.set(id, run);
@@ -733,6 +735,7 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
       return {
         get id() { return runtime.id; },
         get resumed() { return runtime.resumed; },
+        isHealthy: () => !run.closed && authorizedTools(run) && (runtime.isHealthy?.() ?? true),
         call: (method, params) => {
           host.signal.throwIfAborted();
           if (run.closed || !authorizedTools(run)) {
@@ -1022,7 +1025,7 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
     for (const [id, run] of runs)
       if (
         !run.closed &&
-        (run.touched + RUN_IDLE < Date.now() ||
+        ((!run.routingPoolOwned && run.touched + RUN_IDLE < Date.now()) ||
           !authorizedTools(run))
       )
         void closeRun(id).catch(() => {});

@@ -102,14 +102,14 @@ it('shows settled activities again after their receipt and keeps cited historica
   }
 });
 
-it('keeps full long originals, quotes and deltas that share the same first 720 characters', async () => {
+it('caps quoted text while keeping full long originals and deltas that share the same first 720 characters', async () => {
   const f = await classifier();
   const long = '甲'.repeat(60_001);
   const first = { id: 'first', text: long + 'A', position: 1, role: 'user' as const, rootIds: [] };
   await routeAgentBotInput(f.options('first', first.text, { quotedMessage: { id: 'quote', text: long + 'B' } }));
   await routeAgentBotInput(f.options('second', '继续', { messages: [{ ...first, text: long + 'C' }] }));
   expect(JSON.parse(f.calls[0]!).ownerMessage.text).toBe(first.text);
-  expect(f.calls[0]).toContain(long + 'B');
+  expect(JSON.parse(f.calls[0]!).ownerMessage.quotedReference.text).toBe(long.slice(0, 1600));
   expect(JSON.parse(f.calls[1]!).messageUpdates[0].text).toBe(long + 'C');
 });
 
@@ -925,12 +925,87 @@ it('keeps background observations silent when a user result in the same batch ne
   expect(f.calls).toHaveLength(2);
 });
 
-it('includes every execution and its delivery state, including earlier blockers', async () => {
+it('keeps only the latest execution on the routing skeleton', async () => {
   const f = await classifier({ targets: [], statusActivityIds: ['采购'] });
   const projects = Array.from({ length: 7 }, (_, id) => ({
-    id: 'work-' + id, title: 'test', state: id === 0 ? 'waiting' as const : 'completed' as const,
+    id: 'work-' + id, title: 'test', progress: 'step' + id, state: id === 0 ? 'waiting' as const : 'completed' as const,
   }));
-  await routeAgentBotInput(f.options('u', '采购状态', { activities: [{ ...activities[0]!, projects }] }));
+  await routeAgentBotInput(f.options('u', '采购状态', { activities: [{ ...activities[0]!, goal: '甲'.repeat(250), conclusion: '乙'.repeat(250), projects }] }));
   const item = JSON.parse(f.calls[0]!).updated[0];
-  expect(item.projects).toEqual(projects);
+  expect(item.projects).toEqual([{ phase: 'completed', progress: 'step6' }]);
+  expect(item.goal).toHaveLength(200);
+  expect(item.note).toHaveLength(200);
+});
+
+it('offers an old split quote for one event only and keeps the checkpoint within the window', async () => {
+  const { readdir, readFile } = await import('node:fs/promises');
+  const parts = [{ activityId: 'a', part: '甲' }, { activityId: 'b', part: '乙' }];
+  const old = { id: 'old', role: 'user' as const, position: 1, rootIds: ['a', 'b'], parts, text: '甲乙' };
+  const recent = Array.from({ length: 100 }, (_, i) => ({
+    id: 'm' + i, role: 'assistant' as const, position: i + 2, rootIds: [], text: '信息', replyToClientId: 'old',
+  }));
+  const decision = { targets: [{ activityId: '采购', context: { messages: [{ id: 'old', activityIds: ['b'] }] } }] };
+  const f = await classifier(decision, decision);
+  const messages = [old, ...recent];
+  const request = f.options('now', '继续', { messages, quotedMessage: old });
+  expect(await routeAgentBotInput(request)).toMatchObject({ targets: [{ context: { messageScopes: [{ id: 'old', activityIds: ['b'] }] } }] });
+  const payload = JSON.parse(f.calls[0]!);
+  expect(payload.ownerMessage.quotedReference).toMatchObject({ parts, rootIds: old.rootIds });
+  expect(payload.messageUpdates[0]).not.toHaveProperty('replyToClientId');
+  const file = (await readdir(request.directory))[0]!;
+  const saved = JSON.parse(await readFile(path.join(request.directory, file), 'utf8'));
+  expect(saved.windowFrom).toBe(2);
+  expect(saved.offeredMessages).not.toHaveProperty('old');
+  expect(f.samples[0]).toMatchObject({ windowCount: 100, floor: 2, anchorChars: f.calls[0]!.length });
+  await expect(routeAgentBotInput(f.options('next', '继续', { messages }))).rejects.toThrow(/unavailable/);
+  expect(f.calls).toHaveLength(2);
+});
+
+it.each([[1150, 80], [1300, 70]])('shrinks a large anchor with %i tokens per message to %i rows', async (length, count) => {
+  const f = await classifier();
+  const messages = Array.from({ length: 100 }, (_, i) => ({
+    id: 'm' + i, role: 'assistant' as const, position: i + 1, rootIds: [], text: ' a'.repeat(length),
+  }));
+  await routeAgentBotInput(f.options('now', '继续', { messages }));
+  expect(f.samples).toMatchObject([{ windowCount: count, floor: 101 - count }]);
+  expect(JSON.parse(f.calls[0]!).messageUpdates).toEqual(messages.slice(-count));
+});
+
+it('reduces busy activity lists and limits compact turn indexes to thirty', async () => {
+  const f = await classifier();
+  const many = Array.from({ length: 21 }, (_, i) => ({ ...activities[0]!, id: 'a' + i, status: 'waiting' as const, conclusion: 'note' }));
+  const turns = Array.from({ length: 50 }, (_, i) => ({ rootId: 'a0', inputId: 'u' + i, ownerText: 'text' }));
+  await routeAgentBotInput(f.options('now', '继续', { activities: many, turns }));
+  const payload = JSON.parse(f.calls[0]!);
+  expect(payload.updated[0]).toEqual({ id: 'a0', goal: '采购', status: 'waiting' });
+  expect(payload.turnUpdates).toHaveLength(30);
+});
+
+it('checks a legacy full ledger once and rolls forward without reporting window eviction as withdrawal', async () => {
+  const { readdir, readFile, writeFile } = await import('node:fs/promises');
+  const f = await classifier();
+  const messages = Array.from({ length: 101 }, (_, i) => ({
+    id: 'm' + i, role: 'assistant' as const, position: i + 1, rootIds: [], text: '正文',
+  }));
+  const first = f.options('first', '继续', { messages: messages.slice(0, 100) });
+  await routeAgentBotInput(first);
+  const file = path.join(first.directory, (await readdir(first.directory))[0]!);
+  const saved = JSON.parse(await readFile(file, 'utf8'));
+  delete saved.positions;
+  delete saved.windowSize;
+  delete saved.windowFrom;
+  await writeFile(file, JSON.stringify(saved));
+  const legacyVisibleIds = vi.fn(async () => new Set(messages.map(message => message.id)));
+  await routeAgentBotInput(f.options('second', '继续', { messages: messages.slice(1), legacyVisibleIds }));
+  expect(JSON.parse(f.calls[1]!)).toMatchObject({ messageUpdates: [messages[100]], removedMessages: [] });
+  expect(f.samples[1]).toMatchObject({ resumed: true, floor: 2, anchorChars: 0 });
+  await routeAgentBotInput(f.options('third', '继续', { messages: messages.filter(message => message.id !== 'm70'), legacyVisibleIds }));
+  expect(f.samples[2]).toMatchObject({ resumed: false, generation: 1 });
+  expect(legacyVisibleIds).toHaveBeenCalledOnce();
+});
+
+it('never submits an oversized event even with no history to drop', async () => {
+  const f = await classifier();
+  await expect(routeAgentBotInput(f.options('now', ' a'.repeat(100_001)))).rejects.toThrow(/100k/);
+  expect(f.calls).toHaveLength(0);
 });

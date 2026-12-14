@@ -120,6 +120,26 @@ async function fixture(overrides: Partial<LocalAgentServerDeps> = {}) {
 }
 
 describe('local application authorization and lifecycle', () => {
+  it('lets only the durable routing pool own idle expiry while honoring cancellation', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+    try {
+      const f = await fixture();
+      const controller = new AbortController();
+      const host = { signal: controller.signal, emit: vi.fn(), invoke: vi.fn() };
+      const input = { isolationKey: 'agent-bot-discriminator', mcpName: 'buddy', cwd: f.directory, model, tools: [] };
+      const pinned = await f.server().openHostRun({ ...input, durableDiscriminator: { key: 'a'.repeat(64) } }, host);
+      const ordinary = await f.server().openHostRun(input, host);
+      await vi.advanceTimersByTimeAsync(301_000);
+      expect(ordinary.isHealthy?.()).toBe(false);
+      expect(pinned.isHealthy?.()).toBe(true);
+      controller.abort();
+      expect(pinned.isHealthy?.()).toBe(false);
+      await pinned.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('exposes only the Main-owned tools and revokes them on isolated-run abort', async () => {
     const f = await fixture();
     const controller = new AbortController();

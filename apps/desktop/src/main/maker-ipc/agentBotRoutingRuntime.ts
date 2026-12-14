@@ -15,26 +15,55 @@ interface Entry {
   timer?: ReturnType<typeof setTimeout>;
   compacted: boolean;
   touched: number;
+  created: number;
+}
+
+const pinRecentDiscriminator = true;
+const lifetimeMs = 3 * 60 * 60_000;
+
+function reusable(entry: Entry, resume?: string) {
+  try {
+    return Boolean(resume && !entry.controller.signal.aborted && entry.runtime?.id === resume
+      && (!pinRecentDiscriminator || Date.now() - entry.created < lifetimeMs)
+      && (entry.runtime.isHealthy?.() ?? true));
+  } catch {
+    return false;
+  }
 }
 
 export function createAgentBotRoutingRuntimePool() {
   const entries = new Map<string, Entry>();
-  const idleMs = 75_000;
+  const idleMs = pinRecentDiscriminator ? 5 * 60_000 : 75_000;
+  let pinned: Entry | undefined;
   const close = async (key: string, entry: Entry) => {
     if (entries.get(key) === entry) entries.delete(key);
     clearTimeout(entry.timer);
+    if (pinned === entry) pinned = undefined;
+    if (entry.controller.signal.aborted) return;
     entry.controller.abort();
     await entry.opening.then(runtime => runtime.close()).catch(() => {});
   };
+  const schedule = (key: string, entry: Entry) => {
+    clearTimeout(entry.timer);
+    const expires = Math.min(entry === pinned ? Infinity : entry.touched + idleMs,
+      pinRecentDiscriminator ? entry.created + lifetimeMs : Infinity);
+    entry.timer = setTimeout(() => void close(key, entry), Math.max(0, expires - Date.now()));
+    entry.timer.unref();
+  };
   const retain = (key: string, entry: Entry) => {
     entry.touched = Date.now();
-    clearTimeout(entry.timer);
-    entry.timer = setTimeout(() => void close(key, entry), idleMs);
-    entry.timer.unref();
+    if (pinRecentDiscriminator && pinned !== entry) {
+      const previous = pinned;
+      pinned = entry;
+      for (const [id, other] of entries) {
+        if (other === previous && !other.active) schedule(id, other);
+      }
+    }
+    schedule(key, entry);
   };
   const begin = async (key: string, open: Open) => {
     if (entries.size >= 4) {
-      const idle = [...entries].filter(([, entry]) => !entry.active)
+      const idle = [...entries].filter(([, entry]) => !entry.active && entry !== pinned)
         .sort((a, b) => a[1].touched - b[1].touched)[0];
       if (!idle) return undefined;
       await close(...idle);
@@ -42,7 +71,7 @@ export function createAgentBotRoutingRuntimePool() {
     if (entries.has(key)) return undefined;
     const controller = new AbortController();
     const entry: Entry = {
-      controller, compacted: false, touched: Date.now(),
+      controller, compacted: false, created: Date.now(), touched: Date.now(),
       opening: Promise.resolve().then(() => open({
         signal: controller.signal,
         invoke: () => Promise.reject(new Error('The Agent Bot discriminator has no tools.')),
@@ -70,7 +99,7 @@ export function createAgentBotRoutingRuntimePool() {
       host.signal.throwIfAborted();
       let entry = entries.get(key);
       if (entry?.active) throw new Error('The Agent Bot discriminator is already in use.');
-      const warm = Boolean(entry && resume && entry.runtime?.id === resume);
+      const warm = Boolean(entry && reusable(entry, resume));
       if (entry && !warm) {
         await close(key, entry);
         entry = undefined;

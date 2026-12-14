@@ -97,7 +97,7 @@ it('offers only unfinished activity inputs at startup and leaves unanswered ques
   expect(reconcile).toHaveBeenCalledExactlyOnceWith('lead', 'project', 'project');
 });
 
-it('restores the entire visible main chat in order including the end of proposals and replies without a binding', async () => {
+it('reads a bounded visible main chat in order including the end of proposals and replies without a binding', async () => {
   const insert = sqlite.prepare(
     "INSERT INTO messages(id,session_id,client_id,role,content,agent_meta,created_at,rewind_at) VALUES (?,?,?,?,?,?,?,?)",
   );
@@ -124,8 +124,11 @@ it('restores the entire visible main chat in order including the end of proposal
   put('future', 'user', 'not yet', tagged('first'));
   const owner = { db, assertCurrent() {} };
   const index = await readAgentBotEventIndex(owner, 'lead', 10, 'current');
-  expect(index.messages).toHaveLength(350);
-  expect(index.messages.slice(0, 2).map(item => item.id)).toEqual(['legacy', 'first']);
+  expect(index.messages).toHaveLength(108);
+  expect(index.messages[0]?.id).toBe('m240');
+  const quoted = await readAgentBotEventIndex(owner, 'lead', 10, 'current', 'first');
+  expect(quoted.messages.map(message => message.id)).toEqual(['first', ...index.messages.map(message => message.id)]);
+  expect(quoted.watermarks).toEqual(index.watermarks);
   expect(index.messages.slice(-3)).toMatchObject([{ id: 'proposal', text: proposal, rootIds: ['first'] },
     { id: 'direct', text: '上一轮没有开始', rootIds: [] }, { id: 'current' }]);
   const background = await readAgentBotBackground(owner, { sessionId: 'lead', botId: 'bot', clearedAt: 10,

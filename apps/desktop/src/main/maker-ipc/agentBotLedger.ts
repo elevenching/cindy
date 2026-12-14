@@ -1,3 +1,4 @@
+import { routingHistoryLimit, routingWindowEnabled } from './agentBotRoutingWindow.js';
 import { createHash } from 'node:crypto';
 import { isSyntheticTriggerContent } from '@cindy/maker-shared/synthetic-trigger';
 import { and, desc, eq, gt, inArray, isNull, lte, notInArray, or, sql } from 'drizzle-orm';
@@ -387,15 +388,37 @@ const mainChatMessage = sql`coalesce(json_extract(${duplexMetaJson}, '$.botPriva
     and coalesce(json_extract(${duplexMetaJson}, '$.assistantPhase'), '') <> 'analysis'))`;
 const mainChatId = sql<string>`coalesce(${messages.clientId}, ${messages.id})`;
 
-export async function readAgentBotEventIndex(owner: Ledger, sessionId: string, clearedAt: number | null, inputId: string) {
+export async function readAgentBotEventIndex(owner: Ledger, sessionId: string, clearedAt: number | null, inputId: string, quoteId?: string) {
   const position = sql<number>`${messages}.rowid`;
   const current = owner.db.select({ position }).from(messages)
     .where(and(visibleMessageFilter(sessionId, clearedAt), eq(messages.clientId, inputId))).limit(1);
   const visible = and(visibleMessageFilter(sessionId, clearedAt), lte(position, sql`(${current})`));
-  const [visibleRows, delivered] = await Promise.all([
-    owner.db.select({ id: mainChatId, role: messages.role, content: messages.content, meta: messages.agentMeta, position,
-      replyTo: sql<string | null>`json_extract(${duplexMetaJson}, '$.replyToClientId')` })
-      .from(messages).where(and(visible, mainChatMessage)).orderBy(position),
+  const query = () => owner.db.select({ id: mainChatId, role: messages.role, content: messages.content,
+    meta: messages.agentMeta, position, replyTo: sql<string | null>`json_extract(${duplexMetaJson}, '$.replyToClientId')` })
+    .from(messages);
+  const recent = async () => {
+    const page = (before?: number) => query().where(and(visible, mainChatMessage,
+      before === undefined ? undefined : sql`${position} < ${before}`)).orderBy(desc(position)).limit(routingHistoryLimit);
+    const result: Awaited<ReturnType<typeof page>> = [];
+    let before: number | undefined;
+    do {
+      const rows = await page(before);
+      owner.assertCurrent();
+      result.push(...rows.filter(row => row.role !== 'user' || readParallelBuddyMeta(row.meta)?.surface === 'agent-duplex'
+        || !isSyntheticTriggerContent(row.content)));
+      if (rows.length < routingHistoryLimit) break;
+      before = rows.at(-1)!.position;
+    } while (!routingWindowEnabled || result.length < routingHistoryLimit);
+    if (routingWindowEnabled) result.splice(routingHistoryLimit);
+    if (quoteId && !result.some(row => row.id === quoteId)) {
+      const [quote] = await query().where(and(visible, mainChatMessage, eq(mainChatId, quoteId))).limit(1);
+      if (quote && (quote.role !== 'user' || readParallelBuddyMeta(quote.meta)?.surface === 'agent-duplex'
+        || !isSyntheticTriggerContent(quote.content))) result.push(quote);
+    }
+    return result.reverse();
+  };
+  const [rows, delivered] = await Promise.all([
+    recent(),
     owner.db.select({ rootId: duplexRoot, position: sql<number>`max(${position})` }).from(messages)
       .innerJoin(duplexTargets, sql`true`)
       .where(and(visible, duplexSurface, eq(messages.role, 'user'), sql`${messages.clientId} <> ${inputId}`,
@@ -403,8 +426,6 @@ export async function readAgentBotEventIndex(owner: Ledger, sessionId: string, c
       .groupBy(duplexRoot),
   ]);
   owner.assertCurrent();
-  const rows = visibleRows.filter(row => row.role !== 'user' || readParallelBuddyMeta(row.meta)?.surface === 'agent-duplex'
-    || !isSyntheticTriggerContent(row.content));
   const watermarks = new Map(delivered.map(entry => [entry.rootId, entry.position]));
   const indexed = rows.flatMap(row => {
     const meta = readParallelBuddyMeta(row.meta);
@@ -423,12 +444,18 @@ export async function readAgentBotEventIndex(owner: Ledger, sessionId: string, c
       }),
       ...(confirmations.length && { confirmations }), ...(replyToClientId && { replyToClientId }), ...(attachmentNames?.length && { attachmentNames }) }] satisfies AgentBotRoutingMessage[];
   });
-  return { messages: indexed, watermarks, turns: indexAgentBotTurns(rows) };
+  const legacyVisibleIds = async () => {
+    const ids = await owner.db.select({ id: mainChatId }).from(messages).where(and(visible, mainChatMessage));
+    owner.assertCurrent();
+    return new Set(ids.map(row => row.id));
+  };
+  return { messages: indexed, watermarks, legacyVisibleIds,
+    turns: indexAgentBotTurns(rows, routingWindowEnabled && rows.length >= routingHistoryLimit) };
 }
 
 export function indexAgentBotTurns(rows: readonly {
   id: string | null; role: string; content: string; meta: unknown;
-}[]): AgentBotRoutingTurn[] {
+}[], partial = false): AgentBotRoutingTurn[] {
   const key = (rootId: string, inputId: string) => JSON.stringify([rootId, inputId]);
   const answers = new Map<string, { answerId: string; answerExcerpt: string }>();
   const known = new Set(rows.flatMap(row => {
@@ -449,7 +476,7 @@ export function indexAgentBotTurns(rows: readonly {
     const inputId = row.id;
     const fullText = extractPlainText(row.content) ||
       readAgentBotInputBody(row.content).duplexAttachments?.map(file => file.name).join(', ') || '';
-    return parallelBuddyTargets(meta).filter(target => target.state !== 'accepted' && known.has(target.rootId))
+    return parallelBuddyTargets(meta).filter(target => target.state !== 'accepted' && (partial || known.has(target.rootId)))
       .map(target => ({
         rootId: target.rootId,
         inputId,

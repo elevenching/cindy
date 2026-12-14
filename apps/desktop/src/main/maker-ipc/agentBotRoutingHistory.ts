@@ -1,3 +1,4 @@
+import { messageWindow, routingWindowEnabled, routingWindowSizes, withinAnchorBudget } from './agentBotRoutingWindow.js';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -76,6 +77,9 @@ type Checkpoint = {
   participantIndex?: string;
   offeredCore?: Record<string, string>;
   offeredTurns?: Record<string, string>;
+  windowFrom?: number;
+  windowSize?: number;
+  positions?: Record<string, number>;
   offeredMessages?: Record<string, string>;
   reanchorNextTurn?: boolean;
   modelIdentity?: string;
@@ -183,7 +187,17 @@ async function readCheckpoint(file: string): Promise<Checkpoint> {
   return state;
 }
 
-function activitySkeleton(activity: ActivitySummary) {
+function activitySkeleton(activity: ActivitySummary, count: number) {
+  if (routingWindowEnabled) {
+    const core = { id: activity.id, goal: activity.goal.slice(0, 200), status: activity.status };
+    if (count > 20) return core;
+    const latest = activity.projects?.at(-1);
+    return {
+      ...core,
+      ...(activity.conclusion && { note: activity.conclusion.slice(0, 200) }),
+      ...(latest && { projects: [{ phase: latest.phase ?? latest.state, progress: latest.progress }] }),
+    };
+  }
   return {
     id: activity.id,
     kind: activity.kind,
@@ -222,6 +236,7 @@ export interface AgentBotRoutingOptions {
   legacyScope?: readonly unknown[];
   turns?: readonly AgentBotRoutingTurn[];
   messages?: readonly AgentBotRoutingMessage[];
+  legacyVisibleIds?(): Promise<ReadonlySet<string>>;
   watermarks?: ReadonlyMap<string, number>;
   warnInvalidContext?: () => void;
   activities: readonly ActivitySummary[];
@@ -247,6 +262,9 @@ export interface AgentBotRoutingOptions {
     input?: number;
     cached?: number;
     payloadChars: number;
+    anchorChars: number;
+    windowCount: number;
+    floor: number;
     resumed: boolean;
     reanchoring: boolean;
     compacted: boolean;
@@ -373,6 +391,7 @@ function prepareEvent(options: AgentBotRoutingOptions) {
       : options.quotedClosingActivityId ? 'closing' as const
       : options.quotedActivityId ? 'open' as const : undefined,
   } : undefined);
+  const quotedRow = quotedInfo && options.messages?.find(message => message.id === quotedInfo.id);
   const latestReplies = new Map<string, string>();
   if (!receipt && !options.input.systemEvent && !options.pinnedActivityId) {
     for (const message of options.messages ?? []) {
@@ -402,7 +421,10 @@ function prepareEvent(options: AgentBotRoutingOptions) {
         ...(quotedInfo ? {
           quotedReference: {
             id: quotedInfo.id,
-            text: quotedInfo.text || quotedInfo.attachmentNames?.join(', ') || '',
+            text: (quotedInfo.text || quotedRow?.text || quotedInfo.attachmentNames?.join(', ') || '').slice(0, 1600),
+            ...(quotedRow && { rootIds: quotedRow.rootIds, parts: quotedRow.parts?.map(item => ({
+              activityId: item.activityId, part: item.part?.slice(0, 1600),
+            })) }),
             ...(quotedInfo.attachmentNames?.length ? { attachmentNames: quotedInfo.attachmentNames } : {}),
             ...(quotedInfo.sourceActivityId ? { sourceActivityId: quotedInfo.sourceActivityId } : {}),
             ...(quotedInfo.sourceActivityTitle ? { sourceActivityTitle: quotedInfo.sourceActivityTitle } : {}),
@@ -504,11 +526,43 @@ export async function routeAgentBotBatch(requests: AgentBotRoutingOptions[]): Pr
     }
   }
   nativeKey = state.nativeKey ?? key;
-  const scoped = requests.map(item => ({
-    ...item,
-    turns: item.turns?.filter(turn => !inputIds.has(turn.inputId)),
-    messages: item.messages?.filter(message => !inputIds.has(message.id)),
-  }));
+  const legacyIds = routingWindowEnabled && state.windowFrom === undefined && state.resume && state.offeredMessages
+    ? await options.legacyVisibleIds?.() ?? new Set(options.messages?.map(message => message.id))
+    : undefined;
+  let compacted = false;
+  for (const size of routingWindowSizes) {
+    try {
+      return await routeWindow(requests, options, state, file, key, nativeKey, inputIds, size, legacyIds, () => {
+        compacted ||= Boolean(options.takeCompaction?.(nativeKey));
+        return compacted;
+      });
+    } catch (error) {
+      if (!(error instanceof AnchorOverflow) || !size) throw error;
+    }
+  }
+  throw new AnchorOverflow();
+}
+
+class AnchorOverflow extends Error {
+  constructor() { super('Agent Bot anchor exceeds the 100k token budget.'); }
+}
+
+async function routeWindow(requests: AgentBotRoutingOptions[], options: AgentBotRoutingOptions, state: Checkpoint,
+  file: string, key: string, nativeKey: string, inputIds: Set<string>, size: number,
+  legacyIds: ReadonlySet<string> | undefined, takeCompaction: () => boolean): Promise<Route[]> {
+  const indexedMessages = messageWindow(options.messages ?? [], inputIds, size);
+  const windowIds = new Set(indexedMessages.map(message => message.id));
+  const windowFrom = routingWindowEnabled && options.messages
+    ? size === 0 ? Number.MAX_SAFE_INTEGER : indexedMessages.length === size ? indexedMessages[0]!.position : 0
+    : undefined;
+  const scoped = requests.map(item => {
+    const quote = item.quotedMessage?.id ?? item.input.replyToClientId;
+    const messages = item.messages?.filter(message => !inputIds.has(message.id)
+      && (windowIds.has(message.id) || message.id === quote));
+    const turns = item.turns?.filter(turn => !inputIds.has(turn.inputId)
+      && (!windowFrom || windowIds.has(turn.inputId)));
+    return { ...item, messages, turns: routingWindowEnabled ? turns?.slice(-30) : turns };
+  });
   const events = scoped.map(prepareEvent);
   const { allOpenActivities, closingActivities, candidateIds, backgroundRootIds } = events.at(-1)!;
   const parse = (output: string, replay?: SettledDecision[]) => {
@@ -609,7 +663,7 @@ export async function routeAgentBotBatch(requests: AgentBotRoutingOptions[]): Pr
       resetCorruptSettled = true;
     }
   }
-  const index = (options.turns ?? []).filter(turn => backgroundRootIds.has(turn.rootId) && !inputIds.has(turn.inputId));
+  const index = (scoped.at(-1)!.turns ?? []).filter(turn => backgroundRootIds.has(turn.rootId) && !inputIds.has(turn.inputId));
   const compactTurns = Boolean(options.messages);
   const indexedTurns = index.map(({ rootId, inputId, answerId, ownerText, answerExcerpt }) => compactTurns
     ? { rootId, inputId, ...(answerId ? { answerId } : {}) }
@@ -617,13 +671,16 @@ export async function routeAgentBotBatch(requests: AgentBotRoutingOptions[]): Pr
   const turnKey = (turn: { rootId: string; inputId: string }) => JSON.stringify([turn.rootId, turn.inputId]);
   const offeredTurns = Object.fromEntries(indexedTurns.map(turn => [turnKey(turn), digest(turn)]));
   const visibleInputIds = options.messages?.filter(message => inputIds.has(message.id)).map(message => message.id);
-  const indexedMessages = options.messages?.filter(message => !inputIds.has(message.id)) ?? [];
+  const positions = windowFrom === undefined ? undefined : Object.fromEntries((options.messages ?? [])
+    .filter(message => windowIds.has(message.id) || inputIds.has(message.id)).map(message => [message.id, message.position]));
+  const missing = (id: string) => !Object.hasOwn(offeredMessages, id) && !visibleInputIds?.includes(id)
+    && (legacyIds ? !legacyIds.has(id) : windowFrom === undefined || (state.positions?.[id] ?? Infinity) >= windowFrom);
   const offeredMessages = Object.fromEntries(indexedMessages.map(message => [message.id, digest(message)]));
   const participantIndex = digest([options.participantModels, options.archived]);
-  const offered = Object.fromEntries(allOpenActivities.map(activity => [activity.id, digest(activitySkeleton(activity))]));
+  const offered = Object.fromEntries(allOpenActivities.map(activity => [activity.id, digest(activitySkeleton(activity, allOpenActivities.length))]));
   const offeredCore = Object.fromEntries(allOpenActivities.map(activity => [activity.id, digest({ id: activity.id, kind: activity.kind, goal: activity.goal })]));
   const fields = Object.fromEntries(allOpenActivities.map(activity => [activity.id,
-    Object.fromEntries(Object.entries(activitySkeleton(activity)).map(([field, value]) => [field, digest(value ?? null)]))]));
+    Object.fromEntries(Object.entries(activitySkeleton(activity, allOpenActivities.length)).map(([field, value]) => [field, digest(value ?? null)]))]));
   const watermarks = Object.fromEntries(options.watermarks ?? []);
   const recentText = Object.fromEntries(requests.map(request => [request.receipt?.messageId ?? request.input.clientId,
     digest(request.input.text)]));
@@ -638,7 +695,7 @@ export async function routeAgentBotBatch(requests: AgentBotRoutingOptions[]): Pr
     nativeKey = generationKey(++generation);
   };
   const revoked = options.messages && [...Object.keys(state.offeredMessages ?? {}), ...state.visibleInputIds ?? []]
-    .some(id => !Object.hasOwn(offeredMessages, id) && !visibleInputIds?.includes(id));
+    .some(missing);
   if (state.pending || resetCorruptSettled || (resume && revoked)) rotate();
   else if (!resume) nativeKey = generation ? generationKey(generation) : key;
   const store = async (next: Partial<Checkpoint>) => {
@@ -646,7 +703,9 @@ export async function routeAgentBotBatch(requests: AgentBotRoutingOptions[]): Pr
     await options.assertCurrent();
     await writeAtomicJsonFile(file, JSON.stringify({
       version: 1, instructionSlot: 'system', resume, nativeKey, modelIdentity: options.modelIdentity,
-      generation, fields, watermarks, recentText, visibleInputIds, participantIndex, instructionHash: routingInstructionHash, offered, offeredCore, offeredTurns, offeredMessages, ...next,
+      generation, fields, watermarks, recentText, visibleInputIds, windowFrom, positions,
+      windowSize: routingWindowEnabled ? size : undefined, participantIndex, instructionHash: routingInstructionHash,
+      offered, offeredCore, offeredTurns, offeredMessages, ...next,
     }), { mode: 0o600 });
   };
   const resetCleanCheckpoint = async () => {
@@ -672,17 +731,19 @@ export async function routeAgentBotBatch(requests: AgentBotRoutingOptions[]): Pr
   let attempt = 0;
   const run = () => {
     attempt++;
-    const reanchoring = Boolean(resume && (options.takeCompaction?.(nativeKey) || state.reanchorNextTurn));
+    const reanchoring = Boolean(resume && ((attempt === 1 ? takeCompaction() : options.takeCompaction?.(nativeKey)) || state.reanchorNextTurn));
     const fullAnchor = !resume || reanchoring;
+    if (routingWindowEnabled && !fullAnchor && !repair && state.windowSize && size > state.windowSize
+      && indexedMessages.length > state.windowSize) throw new AnchorOverflow();
     const updated: ReturnType<typeof activitySkeleton>[] = [];
     const activityEvents: Record<string, unknown>[] = [];
     for (const activity of allOpenActivities) {
       if (fullAnchor || !state.offered[activity.id] || state.offeredCore?.[activity.id] !== offeredCore[activity.id]) {
-        updated.push(activitySkeleton(activity));
+        updated.push(activitySkeleton(activity, allOpenActivities.length));
       } else if (state.offered[activity.id] !== offered[activity.id]) {
         const prior = state.fields?.[activity.id] ?? {};
         const patch: Record<string, unknown> = { id: activity.id };
-        for (const [field, value] of Object.entries(activitySkeleton(activity))) {
+        for (const [field, value] of Object.entries(activitySkeleton(activity, allOpenActivities.length))) {
           if (field !== 'updatedAt' && prior[field] !== fields[activity.id]?.[field]) patch[field] = value ?? null;
         }
         for (const field of Object.keys(prior)) if (!Object.hasOwn(fields[activity.id]!, field)) patch[field] = null;
@@ -692,7 +753,7 @@ export async function routeAgentBotBatch(requests: AgentBotRoutingOptions[]): Pr
     const removed = resume ? Object.keys(state.offered).filter(id => !candidateIds.has(id)) : [];
     const turnUpdates = indexedTurns.filter(turn => fullAnchor || state.offeredTurns?.[turnKey(turn)] !== offeredTurns[turnKey(turn)]);
     const removedTurns = resume ? Object.keys(state.offeredTurns ?? {}).filter(id => !Object.hasOwn(offeredTurns, id))
-      .map(id => JSON.parse(id) as [string, string]) : [];
+      .map(id => JSON.parse(id) as [string, string]).filter(([, id]) => !windowFrom || windowIds.has(id)) : [];
     const fallbackActiveActivities = options.compactionObservable === true
       ? undefined
       : allOpenActivities.map(activity => ({ id: activity.id, goal: activity.goal, status: activity.status }));
@@ -724,7 +785,7 @@ export async function routeAgentBotBatch(requests: AgentBotRoutingOptions[]): Pr
       ...(options.turns && { turnUpdates, removedTurns }),
       ...(options.messages && {
         messageUpdates,
-        removedMessages: resume ? Object.keys(state.offeredMessages ?? {}).filter(id => !Object.hasOwn(offeredMessages, id)) : [],
+        removedMessages: resume ? Object.keys(state.offeredMessages ?? {}).filter(missing) : [],
         ...(fullAnchor ? { watermarks } : { watermarkChanges }),
       }),
       ...(state.pending && { priorInputOutcomeUnknown: state.pendingBatch ?? state.pending }),
@@ -733,6 +794,11 @@ export async function routeAgentBotBatch(requests: AgentBotRoutingOptions[]): Pr
       }),
       ...(repair && { repair }),
     });
+    if (routingWindowEnabled && !withinAnchorBudget(payload)) {
+      if (repair) throw new Error('Agent Bot repair exceeds the routing budget.');
+      throw new AnchorOverflow();
+    }
+    const metrics = { anchorChars: fullAnchor ? payload.length : 0, windowCount: indexedMessages.length, floor: windowFrom ?? 0 };
     const resumed = Boolean(resume);
     let cacheDiagnostic: CacheDiagnostic | undefined;
     const began = performance.now();
@@ -765,7 +831,7 @@ export async function routeAgentBotBatch(requests: AgentBotRoutingOptions[]): Pr
           completed = true;
           options.sample?.({
             batchSize: requests.length, generation, attempt, openMs, runtime: meta.runtime, firstTextMs: meta.firstTextMs,
-            modelMs: meta.modelMs, ...meta.usage, payloadChars: payload.length, resumed,
+            modelMs: meta.modelMs, ...meta.usage, payloadChars: payload.length, ...metrics, resumed,
             reanchoring, compacted: meta.compacted, upstreamCache: cacheDiagnostic?.sample(),
           });
         },
@@ -775,7 +841,7 @@ export async function routeAgentBotBatch(requests: AgentBotRoutingOptions[]): Pr
         batchSize: requests.length, generation, attempt, openMs, modelMs: Math.round(performance.now() - began),
         failure: error instanceof AgentBotRoutingOpenTimeout ? 'open-timeout' : options.signal.aborted ? 'aborted'
           : openMs === undefined ? 'open' : sendCheckpointed ? 'turn' : 'before-send',
-        payloadChars: payload.length, resumed, reanchoring, compacted: false, upstreamCache: cacheDiagnostic?.sample(),
+        payloadChars: payload.length, ...metrics, resumed, reanchoring, compacted: false, upstreamCache: cacheDiagnostic?.sample(),
       });
       throw error;
     }).finally(() => cacheDiagnostic?.close());
@@ -815,7 +881,7 @@ export async function routeAgentBotBatch(requests: AgentBotRoutingOptions[]): Pr
     nextReanchor = false;
     try {
       const corrected = await runWithResumeFallback();
-      output = reason === 'reference' ? bindMessageScopes(previousOutput, corrected, requests) : corrected;
+      output = reason === 'reference' ? bindMessageScopes(previousOutput, corrected, scoped) : corrected;
       parsed = parse(output);
       if (reason !== 'reference') assertRepairScope(previousOutput, parsed.routes, requests);
     } catch (retryError) {

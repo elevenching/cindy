@@ -20220,7 +20220,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const resolveAttachment = (url: string) => url.startsWith('cindy-media://')
         ? resolveCindyMediaUrl(url).absPath : imageCacheStore.resolveSafe(url).absPath;
       const [eventIndex, inputAttachments, quoteAttachments] = await Promise.all([
-        readAgentBotEventIndex(owner, sessionId, start.session.clearedAt, input.clientId),
+        readAgentBotEventIndex(owner, sessionId, start.session.clearedAt, input.clientId, input.replyToClientId),
         describeAgentBotAttachments(currentInput?.content, 'input', resolveAttachment),
         describeAgentBotAttachments(quote?.content, 'quote', resolveAttachment),
       ]);
@@ -20522,15 +20522,19 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const sources = requests.map(([input, , , , context]) => input.receipt ? 'activity_receipt'
           : input.systemEvent || context?.pinnedActivityId ? 'system' : 'user');
         const last = await prepareRouting(requests.at(-1)!, sources);
-        const options = await Promise.all(requests.slice(0, -1).map(async ([input, , , , context]) => {
+        const options = await Promise.all(requests.slice(0, -1).map(async request => {
+          const [input, , , , context] = request;
+          if (input.replyToClientId) return prepareRouting(request, sources);
           const row = await visibleMessage(input.clientId);
           const [index, attachments] = await Promise.all([
-            readAgentBotEventIndex(owner, sessionId, start.session.clearedAt, input.clientId),
+            readAgentBotEventIndex(owner, sessionId, start.session.clearedAt, input.clientId, input.replyToClientId),
             describeAgentBotAttachments(row?.content, 'input', url => url.startsWith('cindy-media://')
               ? resolveCindyMediaUrl(url).absPath : imageCacheStore.resolveSafe(url).absPath),
           ]);
           return {
             ...last, ...index, input, receipt: input.receipt, attachments,
+            quotedMessage: undefined, quotedActivityId: undefined, quotedClosingActivityId: undefined,
+            quotedArchivedActivityId: undefined, quotedInputIds: undefined,
             pinnedActivityId: context?.pinnedActivityId, appendableActivityIds: context?.appendableActivityIds,
           };
         }));

@@ -195,7 +195,7 @@ it('rebuilds a legacy discriminator once to move the routing rules into the syst
     expect(rules[0]).toContain('A reference alone does not select its source');
     expect(rules[0]).toContain('Split only results the user can accept independently');
     expect(sends[0]).toContain('"status":"settled"');
-    expect(sends[0]).toContain('"projects":[{"id":"p-1","title":"Retry fix","state":"completed"}]');
+    expect(sends[0]).toContain('"projects":[{"phase":"completed"}]');
     expect(sends[0]).not.toMatch(/turnCount|roundCount/i);
 
     expect(JSON.parse(sends[1]!)).toEqual({
@@ -1071,7 +1071,8 @@ it('keeps the same native thread and sends only new messages after a large origi
     await routeAgentBotInput({ ...options, messages: [...messages, direct], input: { clientId: 'second', text: '继续' } });
     expect(opened[1]?.key).toBe(opened[0]?.key);
     expect(opened[1]?.resume).toBe('native-1');
-    expect(JSON.parse(payloads[0]!).messageUpdates).toEqual(messages);
+    expect(JSON.parse(payloads[0]!).messageUpdates).toEqual(messages.slice(-100));
+    expect(JSON.parse(payloads[1]!).removedMessages).toEqual([]);
     expect(JSON.parse(payloads[1]!).messageUpdates).toEqual([direct]);
     await routeAgentBotInput({ ...options, messages: [direct], input: { clientId: 'third', text: '继续' } });
     expect(opened[2]?.resume).toBeUndefined();
@@ -1136,5 +1137,40 @@ it('keeps one responsible activity for a batch cleanup follow-up and states goal
     expect(result).toMatchObject({ targets: [{ activityId: 'audit' }] });
   } finally {
     await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it('pins only the last completed discriminator, replaces unhealthy handles and rotates after three hours', async () => {
+  const { createAgentBotRoutingRuntimePool } = await import('../agentBotRoutingRuntime.js');
+  const pool = createAgentBotRoutingRuntimePool();
+  const host = { signal: new AbortController().signal, emit: vi.fn(), invoke: vi.fn() };
+  const closed: string[] = [];
+  let healthy = true;
+  const use = async (id: string) => {
+    const runtime = await pool.open(id, id, host, async owner => ({
+      id, resumed: true, isHealthy: () => healthy,
+      call: async () => owner.emit({ type: 'turn_end', data: { status: 'completed' } }),
+      close: async () => { closed.push(id); },
+    }));
+    await runtime.call('send', {});
+    await runtime.close();
+    return runtime.routingRuntime;
+  };
+  vi.useFakeTimers();
+  try {
+    await use('first');
+    await use('last');
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(closed).toEqual(['first']);
+    expect(await use('last')).toBe('pooled');
+    healthy = false;
+    expect(await use('last')).toBe('resumed');
+    healthy = true;
+    expect(closed).toEqual(['first', 'last']);
+    await vi.advanceTimersByTimeAsync(3 * 60 * 60_000);
+    expect(closed).toEqual(['first', 'last', 'last']);
+  } finally {
+    pool.reset();
+    vi.useRealTimers();
   }
 });

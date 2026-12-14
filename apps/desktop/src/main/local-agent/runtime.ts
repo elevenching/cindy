@@ -552,6 +552,7 @@ export async function openLocalAgentRuntime(
     get id() {
       return localAgentResumeId(handle.sdkSessionId, executionRoute);
     },
+    isHealthy: () => !closed && !busy && handle?.getStatus() === 'active',
     get resumed() {
       return resumed;
     },
