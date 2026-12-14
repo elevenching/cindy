@@ -189,6 +189,16 @@ import {
   summarizeActivityNote,
   type AgentBotBackgroundSource,
 } from './agentBotActivityPolicy.js';
+import { createAgentBotPeerCoordinator, type PeerCoordinationBatch, type PeerCoordinationTask } from './agentBotPeerCoordinationCore.js';
+import { type PeerActivityOperationResult } from './agentBotPeerActivitiesCore.js';
+import {
+  buildPeerConsultationPrompt,
+  coordinatePeerActivities,
+  finalizePeerCoordinationBatchOnCoordinator,
+  inspectPeerActivities,
+  managePeerActivities,
+  type PeerActivityRuntimePorts,
+} from './agentBotPeerRuntimeCore.js';
 import { openCindyHostToolRun } from '../local-agent/service.js';
 import { drizzleForWrite } from '../localDb/client/drizzleProxy.js';
 import {
@@ -16853,8 +16863,20 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const scope = captureDataOwnerBroadcastScope();
     for (const inputId of inputIds) {
       const related = projects.filter(project => project.inputIds.includes(inputId));
+      if (!related.length) {
+        if (!resume && !peerCoordinator.hasPendingForInput(parent, rootId, inputId)) {
+          const updated = await updateAgentBotInput(owner, parent, inputId, meta => {
+            const target = parallelBuddyTarget(meta, rootId);
+            if (target?.delegated && target.executionAction === 'coordinated' && target.state === 'running') {
+              return patchAgentBotTarget(meta, rootId, { state: 'interrupted' });
+            }
+          });
+          if (updated) await broadcastMessageAgentMetaUpdate(parent, inputId, scope);
+        }
+        continue;
+      }
       const active = related.some(project => !project.conclusion && project.view.phase !== 'failed');
-      if (!related.length || active !== resume) continue;
+      if (active !== resume) continue;
       const state = resume ? 'running' : related.some(project => project.view.phase === 'failed') ? 'failed' : 'completed';
       let closeAfterDelivery = false;
       if (await updateAgentBotInput(owner, parent, inputId, meta => {
@@ -16880,6 +16902,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     readOnly?: boolean;
     stillValid?: () => Promise<boolean>;
     silent?: boolean;
+    coordinatedBy?: { batchId: string; coordinatorRootId: string; mode: 'consult' };
+    coordinationSummary?: { batchId: string };
   };
   const internalActivityTurns = new Map<string, InternalActivityTurn>();
   const cancellingActivityRoots = new Set<string>();
@@ -17819,14 +17843,20 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const selectedTurn = selection && selection.inputId === nativeInput && selection.rootId === route.rootClientId
         && !selection.signal.aborted && !event && !checkpoint && !activityQuestionAnswer && !active?.manualHistoryReplay
         && source?.state === 'running' ? selection : undefined;
-      if (event?.readOnly) {
+      if (event?.readOnly && !event.coordinationSummary && !(event.coordinatedBy?.mode === 'consult'
+        && (command.action === 'read' || command.action === 'inspect_closeout' || command.action === 'list_activities'))) {
         return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'This is a read-only review turn.' };
+      }
+      if (event?.coordinationSummary && command.action !== 'read' && command.action !== 'list_activities'
+        && command.action !== 'inspect_closeout') {
+        return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'Coordination summary turns are read-only.' };
       }
       if (selectedTurn?.control) {
         return { ok: false, errorCode: 'CONFLICT', message: 'The activity operation is already staged. End this turn.' };
       }
       if (command.action === 'inspect_closeout') {
-        if (!source || !selectedTurn) return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'A current activity request is required.' };
+        const canInspect = Boolean((source && selectedTurn) || event?.coordinatedBy?.mode === 'consult' || event?.coordinationSummary);
+        if (!canInspect) return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'A current activity request is required.' };
         const load = await loadActivityCloseout(owner, route.rootSessionId, route.rootClientId, parent);
         const item = load.item;
         if (!item || item.archivedAt !== undefined || item.sessionId !== id) {
@@ -17836,8 +17866,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           botId: parent.botId, clearedAt: parent.session.clearedAt, lane: id, ownInput: nativeInput,
           title: item.title, allowRetain: false, load, assertCurrent: async () => assertCaller() });
         const inventory = await resources.list();
-        const pending = await hasBlockingCloseoutInput(owner, route.rootSessionId, route.rootClientId,
-          parent.session.clearedAt, source.id, false);
+        const pending = event ? false : await hasBlockingCloseoutInput(owner, route.rootSessionId, route.rootClientId,
+          parent.session.clearedAt, source?.id, false);
         assertCaller();
         return { ok: true, closeout: { ...inventory, pending, readOnly: true } };
       }
@@ -17913,6 +17943,71 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         scheduleAgentBotEvent(owner, { origin: 'activity_post', parent: route.rootSessionId, rootId: route.rootClientId });
         return { ok: true };
       }
+      if (command.action === 'list_activities') {
+        const result = await inspectPeerActivities(peerRuntimePorts(owner, parent, route.rootClientId), {
+          includeArchived: command.include_archived,
+          activityIds: command.activity_ids,
+          includeCloseoutCheck: command.include_closeout_check,
+        });
+        assertCaller();
+        return { ok: true, activities: result.activities, orchestration: {
+          role: 'activity', rootId: route.rootClientId, openCount: result.openCount, archivedCount: result.archivedCount,
+        } };
+      }
+      if (command.action === 'manage_activities' || command.action === 'coordinate_activities') {
+        if (!selectedTurn || !source || event || checkpoint || activityQuestionAnswer || active?.manualHistoryReplay
+          || source.state !== 'running' || source.target.intent || source.startupContinuationId
+          || parent.session.planModeEnabled || parent.session.permissionMode === 'plan'
+          || isCompanionShadowed(parent.botId)) {
+          return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'A current, active Agent Bot user request is required.' };
+        }
+        const currentSource = await readAgentBotControlSource(owner, route.rootSessionId, parent.session.clearedAt, source.id, [route.rootClientId]);
+        assertCaller();
+        if (!currentSource || selectedTurn.signal.aborted || activitySelections.get(id) !== selectedTurn || selectedTurn.control) {
+          return { ok: false, errorCode: 'CONFLICT', message: 'The user request has changed.' };
+        }
+        if (peerCoordinator.hasPendingForInput(route.rootSessionId, route.rootClientId, source.id)) {
+          return { ok: false, errorCode: 'CONFLICT', message: 'A coordination batch is already active for this input.' };
+        }
+        const batchId = randomUUID();
+        const ports = peerRuntimePorts(owner, parent, route.rootClientId);
+        const startBatch = (input: Parameters<typeof peerCoordinator.startBatch>[0]) => peerCoordinator.startBatch(input);
+        const outcome = command.action === 'manage_activities'
+          ? await managePeerActivities(ports, {
+            batchId, sourceInputId: source.id, userRequestText: currentSource.text, operation: command.operation,
+            activityIds: command.activity_ids, delegateComplex: command.delegate_complex, guidance: command.guidance,
+            signal: selectedTurn.signal, startBatch,
+          })
+          : await coordinatePeerActivities(ports, {
+            batchId, sourceInputId: source.id, userRequestText: currentSource.text, mode: command.mode,
+            targets: command.targets, startBatch,
+          });
+        assertCaller();
+        if (outcome.status === 'pending_coordination') {
+          const ownerScope = captureDataOwnerBroadcastScope();
+          const publishKey = coordinationPublishKey(route.rootSessionId, route.rootClientId, source.id);
+          pendingCoordinatorPublish.add(publishKey);
+          const marked = await updateAgentBotInput({ ...owner, assertCurrent: assertCaller }, route.rootSessionId,
+            source.id, meta => patchAgentBotTarget(meta, route.rootClientId, { delegated: true, executionAction: 'coordinated' }));
+          if (!marked) {
+            pendingCoordinatorPublish.delete(publishKey);
+            peerCoordinator.cancelForInput(route.rootSessionId, route.rootClientId, source.id);
+            return { ok: false, errorCode: 'CONFLICT', message: 'The user request has changed.' };
+          }
+          await broadcastMessageAgentMetaUpdate(route.rootSessionId, source.id, ownerScope);
+        }
+        return {
+          ok: true,
+          activities: outcome.results,
+          orchestration: {
+            status: outcome.status,
+            batchId: outcome.batchId,
+            operation: command.action === 'manage_activities' ? command.operation : command.mode,
+            summary: outcome.summary,
+            results: outcome.results,
+          },
+        };
+      }
       const activityKey = cancellationRootKey(route.rootSessionId, route.rootClientId);
       if (command.action === 'dispatch' || command.action === 'continue') {
         guardActivityDispatch = () => {
@@ -17952,6 +18047,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             executionScope: project.view.projectPath ? 'registered_project' : 'standalone' })), orchestration: {
             role: 'activity', rootId: route.rootClientId, goal: root.target.new?.goal,
             controls: ['read', 'dispatch', 'continue', 'post', 'publish', 'cancel_execution', 'reply_scope', 'silence', 'inspect_closeout',
+              ...(!event && !checkpoint ? ['list_activities', 'manage_activities', 'coordinate_activities'] : []),
               ...(source?.pinned && selectedTurn && selectedTurn.batchIds.length === 1 ? ['request_control'] : [])],
             currentInput: source?.id,
             pendingInputs: source && goals.slice(0, goals.indexOf(source)).filter(goal => goal.state === 'running'
@@ -18114,7 +18210,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       });
     }
     if (command.action === 'post' || command.action === 'silence' || command.action === 'observe'
-      || command.action === 'inspect_closeout' || command.action === 'reply_scope' || command.action === 'request_control') {
+      || command.action === 'inspect_closeout' || command.action === 'reply_scope' || command.action === 'request_control'
+      || command.action === 'list_activities' || command.action === 'manage_activities' || command.action === 'coordinate_activities') {
       return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'An active Agent Bot activity turn is required.' };
     }
     const isRestartContinuation = command.action === 'prepare_restart_continuation' || command.action === 'resume_restart_continuation';
@@ -18307,6 +18404,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     updatedAt?: number; checkpoint?: DuplexCloseoutCheckpoint; afterDelivery?: true; recovery?: boolean;
     grant?: AgentBotControlGrant; conditions?: string[];
     onAdmitted?: () => Promise<void>;
+    coordinationBatchId?: string;
+    coordinatedBy?: { coordinatorTitle?: string; instruction?: string };
   }) => {
     const { owner, start, sessionId, rootId, sourceId, signal, checkpoint } = args;
     const clearedAt = start.session.clearedAt;
@@ -18679,7 +18778,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             }, forwarded, { ...buddyReceiptPorts(owner, undefined, reviewRequest), assertCurrent: assertCaller }, undefined, {
               forceContinue: true, expectedRevision: command.expected_revision,
               closeoutAuthorization: { closeoutId: receipt.id, laneSessionId: laneId,
-                permissionMode: start.session.permissionMode, sourceClientId: sourceId },
+                permissionMode: start.session.permissionMode, sourceClientId: sourceId,
+                ...(args.coordinationBatchId && { coordinationBatchId: args.coordinationBatchId }) },
             });
             return accepted ? { ok: true, message: 'The original execution accepted the closeout request. Its start and result are unconfirmed. End this turn so closeout can resume from its report.' }
               : { ok: false, errorCode: 'DELIVERY_UNCONFIRMED', message: 'The continuation was not confirmed.' };
@@ -18694,6 +18794,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             ...project.view, sessionId: project.sessionId, id: project.activityId,
           })), previousCloseout: previous, ownerText: closeoutOwnerText, retainApproved: allowRetain,
           background: material ? material.background : undefined,
+          ...(args.coordinatedBy && { coordinatedBy: args.coordinatedBy }),
         });
         const message = args.afterDelivery ? envelope + '\n\nThe requested work and evidence were delivered and verified. Check any remaining owner conditions before the final closeout. Never repeat the implementation.' : checkpoint ? envelope + '\n\n' +
           `Execution ${checkpoint.activityId} reported after the authorized closeout handoff. Resume this closeout now. Inspect the current inventory, use buddy_activity read to verify this exact report and publish the verified result first, then continue with the archive and recycling protocol. If evidence or a safety check is missing, report the blocker.` : envelope;
@@ -18717,13 +18818,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             }
           }
           transferRelease = true;
-          return { text: report, finalize: async () => false, release };
+          return { text: report, finalize: async () => false, release, awaitingExecution: runtime.hasContinued() };
         }
         if (!await runtime.canFinalize()) {
           const pending = { ...runtime.receipt(), phase: 'pending' as const, failure: 'changed' as const };
           await persist(pending);
           const text = await explainPendingCloseout(pending);
-          return { text, finalize: async () => false, release };
+          return { text, finalize: async () => false, release, awaitingExecution: runtime.hasContinued() };
         }
         return await readyToPublish(resources, runtime.receipt());
       } catch (error) {
@@ -19130,14 +19231,38 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           return { mode: 'done', result: 'changed' };
         }
         return { mode: 'agent', start: async (turnSignal, waitForRouting) => {
+          const coordinated = authorization.coordinationBatchId
+            ? peerCoordinator.getBatch(authorization.coordinationBatchId) : undefined;
           let admitted = false;
           try {
+            if (coordinated) {
+              const result = await runActivityCloseout({ owner, start, sessionId, rootId, signal: turnSignal,
+                ownerText: coordinated.userRequestText, intent: 'closeout', checkpoint,
+                coordinationBatchId: coordinated.batchId, onAdmitted: async () => { admitted = true; } });
+              if (result.awaitingExecution) {
+                result.release();
+                return { archived: false };
+              }
+              try {
+                const archived = await result.finalize('');
+                peerCoordinator.settleDelegatedCloseout(coordinated.batchId, rootId, {
+                  rootId, mode: 'delegated_activity', outcome: archived ? 'closed' : 'failed',
+                  ...(archived ? {} : { reason: 'verification_failed' }), verifiedArchived: archived,
+                });
+                return { archived };
+              } finally {
+                result.release();
+              }
+            }
             return await publishActivityCloseout({ owner, start, sessionId, rootId, sourceId,
               ownerText: source && extractPlainText(source.text), part: binding?.part,
               signal: turnSignal, intent: 'closeout', checkpoint, onAdmitted: async () => { admitted = true; } },
             agentBotPublicationId(rootId, clientId, 'closeout'), waitForRouting);
           } catch (error) {
-            if (!admitted) await sendOrdinary();
+            if (coordinated) {
+              peerCoordinator.settleDelegatedCloseout(coordinated.batchId, rootId, peerCloseoutFailure(rootId, undefined, error));
+              if (!admitted) await sendOrdinary();
+            } else if (!admitted) await sendOrdinary();
             else log.warn('Agent Bot resumed closeout could not finish', { error: error instanceof Error ? error.name : 'unknown' });
             return { archived: false };
           } finally {
@@ -19310,6 +19435,262 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return 'ok';
     });
   };
+
+  const coordinationPublishKey = (sessionId: string, rootId: string, inputId: string) =>
+    JSON.stringify([sessionId, rootId, inputId]);
+  const pendingCoordinatorPublish = new Set<string>();
+  const coordinationTurnId = (batchId: string, rootId: string, kind: 'consult' | 'summary') =>
+    'agent-bot-activity-coordination:' + [batchId, rootId, kind, randomUUID()].join(':');
+  const peerActivityRunning = (sessionId: string) => Boolean(maker.getSession(sessionId)?.isTurnRunning());
+  const readPeerActivityItem = async (owner: BuddyOwner, start: Awaited<ReturnType<typeof readLocalBuddy>>, rootId: string) =>
+    (await readAgentBotActivityInbox(owner.db, { sessionId: start.session.id, rootId },
+      { botId: start.botId, clearedAt: start.session.clearedAt }, [], owner.pending))[0];
+  const peerRuntimePorts = (owner: BuddyOwner, start: Awaited<ReturnType<typeof readLocalBuddy>>,
+    callerRootId: string): PeerActivityRuntimePorts => {
+    const parent = start.session.id;
+    const projectsByRoot = new Map<string, Awaited<ReturnType<typeof buddyActivities.listDuplexProjects>>>();
+    const listCloseoutProjects = async (rootId?: string) => {
+      const rows = await buddyActivities.listDuplexProjects(parent, buddyReceiptPorts(owner),
+        rootId ? { rootId, exhaustive: true } : { exhaustive: true });
+      if (rootId) projectsByRoot.set(rootId, rows);
+      else {
+        projectsByRoot.clear();
+        for (const row of rows) projectsByRoot.set(row.rootId, [...(projectsByRoot.get(row.rootId) ?? []), row]);
+      }
+      return rows;
+    };
+    return {
+      db: owner.db,
+      client: owner.client,
+      assertCurrent: () => owner.assertCurrent(),
+      pending: owner.pending,
+      activityRunning: peerActivityRunning,
+      parentSessionId: parent,
+      botId: start.botId,
+      clearedAt: start.session.clearedAt,
+      callerRootId,
+      listProjects: async rootId => (await listCloseoutProjects(rootId)).map(project => ({
+        activityId: project.activityId,
+        rootId: project.rootId,
+        sessionId: project.sessionId,
+        inputIds: project.inputIds,
+        goal: project.goal,
+        conclusion: project.conclusion,
+        evidence: project.evidence,
+        outputArtifacts: project.outputArtifacts,
+        delivery: project.delivery,
+        view: project.view,
+      })),
+      isCloseoutRunning: rootId => runningCloseouts.has(closeoutKey(start.botId, parent, rootId)),
+      isSessionBusy: sessionId => closeoutSessionBusy(sessionId),
+      hasBlockingInputs: (rootId, excludeSourceId, includeUnrouted) =>
+        hasBlockingCloseoutInput(owner, parent, rootId, start.session.clearedAt, excludeSourceId, includeUnrouted),
+      hasCoordinationJob: correlationId =>
+        Boolean(correlationId && coordinationJobs.has(JSON.stringify([parent, correlationId]))),
+      temporaryOwner: () => agentBotTemporaryOwner(owner),
+      buildCloseoutResources: (rootId, item) => buildCloseoutResources({
+        owner, sessionId: parent, rootId, botId: start.botId, clearedAt: start.session.clearedAt,
+        lane: item.sessionId ?? null, title: item.title, allowRetain: false,
+        load: {
+          item, projects: projectsByRoot.get(rootId) ?? [],
+          listProjects: () => buddyActivities.listDuplexProjects(parent, buddyReceiptPorts(owner), { rootId, exhaustive: true }),
+        },
+        assertCurrent: async () => owner.assertCurrent(),
+      }),
+      runArchiveMutation: (rootId, archive, write) => agentBotDuplex.changeArchive(parent, rootId, archive, write),
+      applyArchiveAction: (rootId, action, updatedAt) => applyAgentBotArchive(owner, start, parent, rootId, action, updatedAt),
+      observeAction: (rootId, action) => observeAgentBotAction(owner, parent, rootId, action),
+      notifyBot: force => owner.notify(start.botId, force ? true : undefined),
+      getLiveSession: sessionId => maker.getSession(sessionId),
+      withSessionLock: (sessionId, operation, label, signal) =>
+        withSendToSessionLock(sessionId, operation, () => label, signal),
+      readExecutionSessionStatuses: async sessionIds => {
+        const statuses = new Map<string, string | null>(sessionIds.map(id => [id, null]));
+        if (!sessionIds.length) return statuses;
+        const rows = await owner.db.select({ id: sessions.id, status: sessions.status }).from(sessions)
+          .where(inArray(sessions.id, [...sessionIds]));
+        owner.assertCurrent();
+        for (const row of rows) statuses.set(row.id, row.status);
+        return statuses;
+      },
+    };
+  };
+  const peerCloseoutFailure = (rootId: string, title: string | undefined, error: unknown): PeerActivityOperationResult => ({
+    rootId, title, mode: 'delegated_activity',
+    outcome: error instanceof AgentBotCloseoutBlocked ? (error.reason === 'busy' ? 'blocked' : 'skipped') : 'failed',
+    reason: error instanceof AgentBotCloseoutBlocked ? error.reason : 'closeout_failed',
+    verifiedArchived: false,
+  });
+  const runPeerConsultation = async (owner: BuddyOwner, start: Awaited<ReturnType<typeof readLocalBuddy>>,
+    batch: PeerCoordinationBatch, task: PeerCoordinationTask, coordinatorTitle: string | undefined, signal: AbortSignal) => {
+    const snapshot = (await inspectPeerActivities(peerRuntimePorts(owner, start, batch.coordinatorRootId), {
+      includeArchived: true, activityIds: [task.targetRootId], includeCloseoutCheck: true,
+    })).activities[0];
+    if (!snapshot) return { rootId: task.targetRootId, title: task.title, mode: 'delegated_activity' as const,
+      outcome: 'skipped' as const, reason: 'not_found', verifiedArchived: null };
+    if (snapshot.archived) return { rootId: task.targetRootId, title: snapshot.title, mode: 'delegated_activity' as const,
+      outcome: 'skipped' as const, reason: 'already_archived', verifiedArchived: true, currentState: snapshot.state };
+    const turn = await runAgentBotEventTurn(owner, { parent: batch.parentSessionId, rootId: task.targetRootId, readOnly: true,
+      coordinatedBy: { batchId: batch.batchId, coordinatorRootId: batch.coordinatorRootId, mode: 'consult' } },
+    coordinationTurnId(batch.batchId, task.targetRootId, 'consult'), buildPeerConsultationPrompt({
+      coordinatorTitle, userRequestText: batch.userRequestText, instruction: task.instruction ?? '', liveSnapshot: snapshot,
+    }), signal);
+    const reply = turn.text.trim();
+    return { rootId: task.targetRootId, title: snapshot.title, mode: 'delegated_activity' as const,
+      outcome: reply ? 'answered' as const : 'failed' as const,
+      ...(reply ? { summary: reply.length > 4_000 ? reply.slice(0, 3_997) + '...' : reply } : { reason: 'no_reply' }),
+      verifiedArchived: false, currentState: snapshot.state };
+  };
+  const runPeerCloseout = async (owner: BuddyOwner, batch: PeerCoordinationBatch, task: PeerCoordinationTask,
+    coordinatorTitle: string | undefined, signal: AbortSignal): Promise<PeerActivityOperationResult & { awaitingExecution?: true }> => {
+    let outcome: PeerActivityOperationResult | undefined;
+    let awaitingExecution = false;
+    const status = await agentBotDuplex.dispatchCloseout(batch.parentSessionId, task.targetRootId, async () => {
+      const start = await readLocalBuddy(owner, batch.parentSessionId);
+      if (start.botId !== batch.botId) return { mode: 'done' as const, result: 'changed' as const };
+      const { item } = await loadActivityCloseout(owner, batch.parentSessionId, task.targetRootId, start);
+      if (!item || item.archivedAt !== undefined) return { mode: 'done' as const, result: 'changed' as const };
+      return { mode: 'agent' as const, goal: item.title, start: async (turnSignal: AbortSignal) => {
+        const result = await runActivityCloseout({
+          owner, start, sessionId: batch.parentSessionId, rootId: task.targetRootId, signal: turnSignal,
+          ownerText: batch.userRequestText, intent: 'closeout', coordinationBatchId: batch.batchId,
+          coordinatedBy: { coordinatorTitle, instruction: task.instruction },
+        }).catch((error: unknown) => {
+          outcome = peerCloseoutFailure(task.targetRootId, item.title, error);
+          return undefined;
+        });
+        if (!result) return { archived: false };
+        if (result.awaitingExecution) {
+          awaitingExecution = true;
+          result.release();
+          return { archived: false };
+        }
+        try {
+          const archived = await result.finalize('');
+          outcome = { rootId: task.targetRootId, title: item.title, mode: 'delegated_activity',
+            outcome: archived ? 'closed' : 'failed', ...(archived ? {} : { reason: 'verification_failed' }),
+            verifiedArchived: archived, currentState: item.state };
+          return { archived };
+        } catch (error) {
+          outcome = peerCloseoutFailure(task.targetRootId, item.title, error);
+          return { archived: false };
+        } finally {
+          result.release();
+        }
+      } };
+    });
+    if (awaitingExecution) return { rootId: task.targetRootId, title: task.title, mode: 'delegated_activity',
+      outcome: 'pending_coordination', awaitingExecution: true };
+    const resolved: PeerActivityOperationResult = outcome ?? {
+      rootId: task.targetRootId, title: task.title, mode: 'delegated_activity',
+      outcome: status === 'busy' ? 'blocked' : 'skipped',
+      reason: status === 'busy' ? 'busy' : status === 'pending' ? 'pending_coordination' : 'changed',
+      verifiedArchived: false,
+    };
+    if (resolved.outcome !== 'closed') return resolved;
+    const verified = await readPeerActivityItem(owner, await readLocalBuddy(owner, batch.parentSessionId), task.targetRootId);
+    if (!verified || verified.archivedAt === undefined) return {
+      ...resolved, outcome: 'failed', reason: 'verification_failed', verifiedArchived: false, currentState: verified?.state ?? null,
+    };
+    return { ...resolved, title: resolved.title ?? verified.title, verifiedArchived: true, currentState: verified.state };
+  };
+  const releaseCoordinatorInput = async (batch: PeerCoordinationBatch, outcome: 'completed' | 'failed') => {
+    pendingCoordinatorPublish.delete(coordinationPublishKey(batch.parentSessionId, batch.coordinatorRootId, batch.sourceInputId));
+    const owner = buddyActivityOwner();
+    const scope = captureDataOwnerBroadcastScope();
+    const updated = await updateAgentBotInput(owner, batch.parentSessionId, batch.sourceInputId, meta => {
+      const target = parallelBuddyTarget(meta, batch.coordinatorRootId);
+      if (!target || (target.state !== 'running' && target.state !== 'accepted')) return;
+      return patchAgentBotTarget(meta, batch.coordinatorRootId, { state: outcome });
+    });
+    if (updated) await broadcastMessageAgentMetaUpdate(batch.parentSessionId, batch.sourceInputId, scope);
+  };
+  const publishCoordinationFallback = async (owner: BuddyOwner, batch: PeerCoordinationBatch) => {
+    const start = await readLocalBuddy(owner, batch.parentSessionId);
+    await owner.publish(batch.parentSessionId,
+      agentBotPublicationId(batch.coordinatorRootId, batch.batchId, 'coordination-fallback'),
+      t('bots.activity.coordinationFallback'), async () => {
+        const latest = await readLocalBuddy(owner, batch.parentSessionId);
+        return Boolean(latest.duplex) && latest.botId === batch.botId && latest.session.clearedAt === start.session.clearedAt;
+      }, batch.sourceInputId, {
+        rootId: batch.coordinatorRootId, inputIds: [batch.sourceInputId], origin: 'owner_input', messageKind: 'attention',
+      });
+  };
+  const peerCoordinator = createAgentBotPeerCoordinator({
+    maxConcurrent: 2,
+    async runPeerTask(batch, task, signal) {
+      const owner = buddyActivityOwner();
+      const start = await readLocalBuddy(owner, batch.parentSessionId);
+      if (start.botId !== batch.botId) throw new Error('The buddy changed.');
+      const coordinator = await readPeerActivityItem(owner, start, batch.coordinatorRootId);
+      if (task.mode === 'consult') return await runPeerConsultation(owner, start, batch, task, coordinator?.title, signal);
+      return await runPeerCloseout(owner, batch, task, coordinator?.title, signal);
+    },
+    async onBatchSettled(batch) {
+      const owner = buddyActivityOwner();
+      let delivered = false;
+      try {
+        await finalizePeerCoordinationBatchOnCoordinator({
+          db: owner.db, client: owner.client, assertCurrent: owner.assertCurrent,
+          pending: owner.pending, activityRunning: peerActivityRunning,
+          async waitForCoordinatorIdle(current, signal) {
+            const start = await readLocalBuddy(owner, current.parentSessionId);
+            const lane = (await readPeerActivityItem(owner, start, current.coordinatorRootId))?.sessionId;
+            if (!lane) return;
+            await waitForAgentBotBarrier(() => closeoutSessionBusy(lane) || activitySelections.has(lane), signal);
+          },
+          async readCoordinatorClearedAt(current) {
+            if (current.controller.signal.aborted) return undefined;
+            const start = await readLocalBuddy(owner, current.parentSessionId);
+            if (start.botId !== current.botId) return undefined;
+            const root = await readAgentBotActivityRoot(owner.db, current.parentSessionId, current.coordinatorRootId);
+            owner.assertCurrent();
+            if (!root || readAgentBotArchiveTime(root.agentMeta, current.coordinatorRootId) !== null) return undefined;
+            return start.session.clearedAt;
+          },
+          async runCoordinatorSummaryTurn(current, prompt, signal) {
+            const turn = await runAgentBotEventTurn(owner, { parent: current.parentSessionId, rootId: current.coordinatorRootId,
+              readOnly: true, coordinationSummary: { batchId: current.batchId } },
+            coordinationTurnId(current.batchId, current.coordinatorRootId, 'summary'), prompt, signal);
+            return turn.text;
+          },
+          async publishUnifiedReply(current, publicationId, text, attentionOnly) {
+            const start = await readLocalBuddy(owner, current.parentSessionId);
+            await owner.publish(current.parentSessionId, publicationId, text, async () => {
+              const latest = await readLocalBuddy(owner, current.parentSessionId);
+              if (!latest.duplex || latest.botId !== current.botId || latest.session.clearedAt !== start.session.clearedAt) return false;
+              const root = await readAgentBotActivityRoot(owner.db, current.parentSessionId, current.coordinatorRootId);
+              return Boolean(root) && readAgentBotArchiveTime(root!.agentMeta, current.coordinatorRootId) === null;
+            }, current.sourceInputId, {
+              rootId: current.coordinatorRootId, inputIds: [current.sourceInputId], origin: 'owner_input',
+              messageKind: attentionOnly ? 'attention' : 'delivery',
+            });
+          },
+          onDelivered: async (current, succeeded) => {
+            delivered = true;
+            await releaseCoordinatorInput(current, succeeded ? 'completed' : 'failed');
+          },
+          notifyBot: botId => owner.notify(botId),
+          fallbackText: () => t('bots.activity.coordinationFallback'),
+        }, batch, batch.controller.signal);
+      } catch (error) {
+        if (!batch.controller.signal.aborted) {
+          log.warn('Agent Bot activity coordination summary deferred', {
+            error: error instanceof Error ? error.name : 'unknown',
+          });
+          delivered = await publishCoordinationFallback(owner, batch).then(() => true, () => false);
+        }
+      } finally {
+        pendingCoordinatorPublish.delete(coordinationPublishKey(batch.parentSessionId, batch.coordinatorRootId, batch.sourceInputId));
+        if (!delivered) await releaseCoordinatorInput(batch, 'failed').catch(() => undefined);
+      }
+    },
+    warn: () => log.warn('Agent Bot activity coordination deferred'),
+  });
+  onAppSessionInvalidated(() => {
+    peerCoordinator.abortAll();
+    pendingCoordinatorPublish.clear();
+  });
 
   const submitBuddyParallelInput = async (
     sessionId: string, send: ParallelBuddyInput | undefined,
@@ -19606,6 +19987,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     };
     const settleDuplexInput = async (input: ParallelBuddyInput, rootId: string,
       outcome: 'completed' | 'failed' | 'interrupted', delegated?: boolean, retryFrom?: 'failed' | 'interrupted') => {
+      if (outcome === 'completed' && pendingCoordinatorPublish.has(coordinationPublishKey(sessionId, rootId, input.clientId))) {
+        if (await updateAgentBotInput(owner, sessionId, input.clientId, meta =>
+          patchAgentBotTarget(meta, rootId, { delegated: true, executionAction: 'coordinated' }))) {
+          await broadcastMessageAgentMetaUpdate(sessionId, input.clientId, ownerScope);
+        }
+        return;
+      }
       const covered = delegated && (await buddyActivities.listDuplexProjects(sessionId, buddyReceiptPorts(owner), { rootId, exhaustive: true }))
         .some(project => project.inputIds.includes(input.clientId));
       if (await updateAgentBotInput(owner, sessionId, input.clientId, meta =>
@@ -19629,6 +20017,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const publishDuplexReply = async (rootId: string, inputs: Array<ParallelBuddyInput & { receipt?: ParallelBuddyMeta['receipt'] }>,
       text: string, assertDeliveryCurrent = assertCurrent, statusOnly?: true) => {
       await assertDeliveryCurrent();
+      if (inputs.some(input => pendingCoordinatorPublish.has(coordinationPublishKey(sessionId, rootId, input.clientId)))) {
+        return { published: false, delegated: true, delivered: false };
+      }
       const root = await readTarget(rootId);
       const projects = await buddyActivities.listDuplexProjects(sessionId, buddyReceiptPorts(owner), { rootId, exhaustive: true });
       const rows = await Promise.all(inputs.map(async input => {

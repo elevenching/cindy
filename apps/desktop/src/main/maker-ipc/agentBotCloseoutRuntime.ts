@@ -160,6 +160,7 @@ export function createAgentBotCloseoutRuntime(input: {
     async canFinalize() {
       return staged && !closeoutInventoryBlockers(await input.list(), receipt.items).length;
     },
+    hasContinued: () => continued,
     receipt: () => receipt,
   };
 }

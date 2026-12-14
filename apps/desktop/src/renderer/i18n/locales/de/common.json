@@ -15966,6 +15966,7 @@
       "closeoutRetry": "Abschluss fortsetzen",
       "closing": "Aktivität wird abgeschlossen…",
       "closeoutPending": "Offene Punkte prüfen und fortsetzen.",
+      "coordinationFallback": "Die Koordination ist abgeschlossen, aber es konnte keine Zusammenfassung erzeugt werden. Öffne die Aktivitäten, um die geprüften Ergebnisse zu sehen.",
       "closeoutFailed": "Aktivität konnte nicht abgeschlossen werden",
       "closeoutFailure": {
         "runtime": "Das Ende der Laufzeit ist noch nicht bestätigt. Setze den Abschluss fort, um es erneut zu versuchen.",

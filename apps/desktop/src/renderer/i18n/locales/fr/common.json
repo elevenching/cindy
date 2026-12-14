@@ -16109,6 +16109,7 @@
       "closeoutRetry": "Poursuivre la clôture",
       "closing": "Clôture en cours…",
       "closeoutPending": "Vous pouvez vérifier les points restants et poursuivre.",
+      "coordinationFallback": "La coordination est terminée, mais aucun résumé n’a été produit. Ouvrez les activités pour consulter les résultats vérifiés.",
       "closeoutFailed": "Impossible de clore l’activité",
       "closeoutFailure": {
         "runtime": "L’arrêt de l’instance n’est pas confirmé. Poursuivez la clôture pour réessayer.",

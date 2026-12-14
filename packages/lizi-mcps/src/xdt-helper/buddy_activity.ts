@@ -7,6 +7,7 @@ const revision = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 const line = z.string().trim().min(1).max(300);
 const message = z.string().trim().min(1).max(12_000);
 const workKey = z.string().regex(/^[a-zA-Z0-9_-]{1,80}$/);
+const activityRootId = z.string().trim().min(1).max(256);
 const filePath = z.string().trim().min(1).max(2048);
 
 const replyKind = z.enum(['chat', 'progress', 'question', 'attention', 'delivery']);
@@ -45,6 +46,13 @@ const commands = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('recycle_temporary'), session_id: sessionId.optional() }),
   z.strictObject({ action: z.literal('commit_closeout'), summary: line.optional(),
     retained_note: z.string().trim().min(1).max(1000).optional() }),
+  z.strictObject({ action: z.literal('list_activities'), include_archived: z.boolean().optional(),
+    activity_ids: z.array(activityRootId).min(1).max(64).optional(), include_closeout_check: z.boolean().optional() }),
+  z.strictObject({ action: z.literal('manage_activities'), operation: z.enum(['closeout', 'archive_only', 'restore']),
+    activity_ids: z.array(activityRootId).min(1).max(64), delegate_complex: z.boolean().optional(),
+    guidance: z.string().trim().min(1).max(2000).optional() }),
+  z.strictObject({ action: z.literal('coordinate_activities'), mode: z.enum(['consult', 'closeout']),
+    targets: z.array(z.strictObject({ activity_id: activityRootId, instruction: z.string().trim().min(1).max(4000) })).min(1).max(24) }),
 ]);
 
 export type BuddyActivityCommand = z.infer<typeof commands>;
@@ -87,19 +95,23 @@ export function registerBuddyActivityTool(
       'Agent Bot 活动收尾专属底座动作（仅限活动单元操作本活动资源）：原执行还有已授权的项目收尾时，通过 continue 一次交回一个原执行会话，受理后结束本轮，等待原执行回报接回活动。宿主保护未交付与未合入内容，项目操作仍服从原项目规则和用户授权。先用 inspect_closeout 盘点关联执行会话、工作树及暂存目录；对明确可安全回收的执行会话调用 archive_execution（传 session_id/session_ids 或省略作用于全部可收执行会话），对活动自身或执行会话调用 recycle_temporary 清理可丢弃暂存（保留成品与外部目录）；全部干净无阻塞后调用 commit_closeout 登记「本轮收尾汇报送达主对话后原子归档本活动」再输出最终收尾汇报。遇执行运行中、工作树有未提交改动或分支未合入源分支等高风险项严禁擅自强删强合，也不要调 commit_closeout，停下向用户说明现状与原因等拍板；仅当用户明确批准保留原工作树继续归档时传 preserve_dirty_worktree=true。',
       'Agent Bot 活动可用 post 主动发言。传稳定 key、message_kind=chat|progress|question|attention 和 message。宿主会自动发布正常的回合末正文，重复正文只发一次。当 dispatch 或 continue 已成功且唯一要说的是纯受理确认（无提问、无异常或阻塞、无拆分说明、无实质阶段进展或正式交付）时，应主动调用 silence 跳过回合末主聊气泡发布；其余有提问、异常、拆分说明、实质进展或正式交付时照常发布。交付仍由宿主核验。',
       '执行会话遇到需要协调的阻塞时可在 report 中加 escalate=true 唤醒本活动。协作活动用 observe 查看获授权的同组活动结果与证据。',
+      'Agent Bot 活动单元在同主聊同伙伴授权内可通过 list_activities 查询真实活动状态、准确 archived/archivedAt 标记、绑定执行与收尾阻塞检查（严禁凭历史记录猜测归档标记；默认仅返回未归档活动，传 include_archived=true 包含已归档项，传 activity_ids 则按传入列表准确返回未归档与已归档状态）；通过 manage_activities 对清单执行批量 closeout/archive_only/restore（简单干净对象与归档/恢复由宿主直接执行并二次回读核验，忙碌或高风险对象跳过并说明原因，delegate_complex 默认为 true 会将复杂空闲收尾静默交由对应活动处理，传 false 仅执行宿主直办）；通过 coordinate_activities(mode=consult|closeout) 定向咨询或收尾同伙伴活动。若返回 orchestration.status="pending_coordination"，应调用 silence 结束本轮，等待全部完成并回读核验后由宿主唤醒本活动向主聊发布一份统一汇总；严禁对自身调用或绕过宿主用 send_to_session 联系其他活动。',
     ].join('\n'),
     inputShape: commands.options.reduce<Record<string, z.ZodType>>((shape, variant) => {
       for (const [name, schema] of Object.entries(variant.shape)) {
         if (name !== 'action' && !shape[name]) shape[name] = (schema as z.ZodType).optional();
       }
       return shape;
-    }, { message_kind: replyKind.optional(), action: z.enum(['dispatch', 'read', 'continue', 'prepare_restart_continuation', 'resume_restart_continuation', 'publish', 'report', 'wait_for_workers', 'cancel_execution', 'post', 'silence', 'observe', 'reply_scope', 'request_control', 'inspect_closeout', 'archive_execution', 'recycle_temporary', 'commit_closeout']) }),
+    }, { message_kind: replyKind.optional(), action: z.enum(['dispatch', 'read', 'continue', 'prepare_restart_continuation', 'resume_restart_continuation', 'publish', 'report', 'wait_for_workers', 'cancel_execution', 'post', 'silence', 'observe', 'reply_scope', 'request_control', 'inspect_closeout', 'archive_execution', 'recycle_temporary', 'commit_closeout', 'list_activities', 'manage_activities', 'coordinate_activities']) }),
     async handler(args) {
       const parsed = commands.safeParse(args);
       const control = parsed.success && parsed.data.action === 'request_control' ? parsed.data : undefined;
       const invalidStage = control && ((control.after_delivery && (control.intent !== 'closeout' || control.confirmation_id))
         || (control.retain && (control.intent !== 'closeout' || !control.confirmation_id)));
-      const result = invalidStage ? { ok: false, errorCode: 'INVALID_ARGS', message: 'Invalid operation timing or confirmation.' }
+      const duplicateTargets = parsed.success && parsed.data.action === 'coordinate_activities'
+        && new Set(parsed.data.targets.map(target => target.activity_id)).size !== parsed.data.targets.length;
+      const result = invalidStage || duplicateTargets
+        ? { ok: false, errorCode: 'INVALID_ARGS', message: duplicateTargets ? 'Duplicate activity_id targets are not allowed.' : 'Invalid operation timing or confirmation.' }
         : parsed.success ? await execute(getContext(), parsed.data) : {
         ok: false, errorCode: 'INVALID_ARGS',
         message: parsed.error.issues.map(issue => issue.path.join('.') + ' ' + issue.message).join('; '),

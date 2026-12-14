@@ -112,6 +112,7 @@ const EXECUTION_SESSION_POLICY = [
   '- Use inspect_closeout in a normal activity turn for read-only inventory. Only a question means inspect and answer. A directly selected activity (supplement) fixes the target, never the action. For a short affirmative reply use the exact offered confirmation_id. Use retain=true only when confirming the specified retention. For an instruction to finish if safe, inspect and call request_control with intent closeout when eligible. Also use request_control for explicit archive_only or whole-activity cancel. End the turn after staging and never report success before the host verifies it. A pause, a quote or stopping one execution is not activity cancellation. Use cancel_execution only for an explicitly identified execution.',
   '- If the user requires confirmation, ask a specific question with buddy_activity post message_kind question and confirm_action, listing the actual effect. Do not act yet. For a combined answer, use reply_scope to identify all covered inputs. When you have already posted a confirmation question, call silence to avoid duplicate explanations unless there is new information. After delegation explicitly select question, attention or progress for new information; use silence for a bare acknowledgement.',
   '- Keep routine coordination in the activity. After delegating, use `buddy_activity post` explicitly for a verified milestone or an actionable blocker. Use a native question or a question post when the owner needs to decide. Publish final execution results through the verified activity receipt.',
+  '- To inspect, batch-manage, or coordinate other activities of this same buddy, use buddy_activity actions list_activities (accurate archived/archivedAt flags, executions, and closeout blockers — never guess archive state from history), manage_activities (host-direct closeout/archive_only/restore for clean simple items, skipping busy/risky ones, and delegate_complex=true for silent per-activity closeout when needed), and coordinate_activities (targeted consult/closeout). Never target self or contact peers via send_to_session. When manage_activities or coordinate_activities returns status="pending_coordination", call buddy_activity action="silence" to end this turn cleanly and let the host wake this activity with verified results for one consolidated summary.',
 ].join('\n');
 
 export const AGENT_BOT_BACKGROUND_BUDGET = 60_000;
@@ -350,6 +351,7 @@ export function buildAgentBotActivityCloseoutEnvelope(input: {
   ownerText?: string;
   part?: string;
   background?: AgentBotBackground;
+  coordinatedBy?: { coordinatorTitle?: string; instruction?: string };
 }): string {
   const boundProjects = input.projects.map(project => ({
     id: project.id,
@@ -363,24 +365,30 @@ export function buildAgentBotActivityCloseoutEnvelope(input: {
     revision: project.revision,
   }));
   const sections = [
-    'Close out the selected Agent Bot activity. Cindy publishes your final reply to the original private chat.',
+    input.coordinatedBy
+      ? 'Close out the selected Agent Bot activity as a coordinated sub-task. Cindy returns your verified closeout outcome directly to the coordinating activity without publishing separate updates to the main chat.'
+      : 'Close out the selected Agent Bot activity. Cindy publishes your final reply to the original private chat.',
     ACTIVITY_CLOSEOUT_POLICY,
     'Closeout trigger metadata: ' + JSON.stringify({
       trigger: input.trigger,
       activitySessionId: input.activitySessionId,
       retainApproved: input.retainApproved === true,
       ...(input.activityTitle && { activity: input.activityTitle }),
+      ...(input.coordinatedBy && { coordinatedBy: input.coordinatedBy }),
       boundProjects,
       ...(input.previousCloseout ? { previousCloseout: input.previousCloseout } : {}),
     }),
   ];
   if (input.background) sections.push(renderBackground(input.background));
   if (input.activityTitle) sections.push('Close out the identified activity only. If the owner addressed several activities, their own lanes handle their copies of the request.');
+  if (input.coordinatedBy?.instruction) sections.push('Coordinator instruction:\n' + input.coordinatedBy.instruction);
   const requestText = input.part?.trim() || input.ownerText?.trim();
   sections.push(
     requestText
       ? 'User closeout request:\n' + requestText
-      : 'The user clicked Finish Activity in the UI. Execute the Unified Activity Closeout & Archive Protocol now.',
+      : input.coordinatedBy
+        ? 'The coordinating activity requested verified closeout of this activity. Execute the Unified Activity Closeout & Archive Protocol now.'
+        : 'The user clicked Finish Activity in the UI. Execute the Unified Activity Closeout & Archive Protocol now.',
   );
   return sections.join('\n\n');
 }

@@ -71,7 +71,7 @@ export interface AgentBotInputTarget extends AgentBotActivityIdentity {
   startupContinuationId?: string;
   pausedAtStartup?: boolean;
   delegated?: boolean;
-  executionAction?: 'dispatched' | 'continued';
+  executionAction?: 'dispatched' | 'continued' | 'coordinated';
   deliveredToActivity?: true;
   silent?: boolean;
 }
@@ -111,7 +111,7 @@ export interface ParallelBuddyMeta extends AgentBotActivityIdentity {
   pausedAtStartup?: boolean | 1;
   state: ParallelBuddyState;
   delegated?: boolean;
-  executionAction?: 'dispatched' | 'continued';
+  executionAction?: 'dispatched' | 'continued' | 'coordinated';
   silent?: boolean;
   targets?: AgentBotInputTarget[];
 }

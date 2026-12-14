@@ -77,7 +77,7 @@ export function writeAgentBotActivityArchive(
 interface CloseoutWriteGuard {
   clearedAt: number | null;
   inputRevision: string;
-  replyId: string;
+  replyId?: string;
   botId: string;
   executions?: { activityId: string; sessionId: string; revision: number }[];
   beforeWrite(): void;
@@ -102,6 +102,12 @@ function closeoutGuard(sessionId: string, rootId: string, guard: CloseoutWriteGu
           and ${botDelegations.parentSessionId} = ${sessionId} and ${botDelegations.requestingBotId} = ${guard.botId}
           and ${botDelegations.status} = 'completed' and ${botDelegations.completionDeliveredAt} is not null
           and ${sessions.status} = 'archived'))` : sql``;
+  const replyGuard = guard.replyId ? sql`
+    and exists (select 1 from ${messages} as closeout_reply where ${closeoutReply.sessionId} = ${sessionId}
+      and ${closeoutReply.clientId} = ${guard.replyId} and ${closeoutReply.role} = 'assistant'
+      and ${closeoutReply.rewindAt} is null and (${guard.clearedAt} is null or ${closeoutReply.createdAt} > ${guard.clearedAt})
+      and json_extract(${replyMeta}, '$.turnCompleted') = 1
+      and json_extract(${replyMeta}, '$.buddyParallel.rootId') = ${rootId})` : sql``;
   return sql`
     json_extract(${duplexMetaJson}, ${rootMetadataPath('agentBotArchivedAt', rootId)}) is null
     and exists (select 1 from ${sessions} as closeout_session join ${botSessionLinks}
@@ -118,11 +124,7 @@ function closeoutGuard(sessionId: string, rootId: string, guard: CloseoutWriteGu
         or exists (select 1 from ${targets} as target where json_extract(target.value, '$.rootId') = ${rootId}
           and json_extract(target.value, '$.state') in ('accepted', 'running')
           and (${archiveOnly ? 1 : 0} = 0 or coalesce(json_extract(target.value, '$.delegated'), 0) = 0))))
-    and exists (select 1 from ${messages} as closeout_reply where ${closeoutReply.sessionId} = ${sessionId}
-      and ${closeoutReply.clientId} = ${guard.replyId} and ${closeoutReply.role} = 'assistant'
-      and ${closeoutReply.rewindAt} is null and (${guard.clearedAt} is null or ${closeoutReply.createdAt} > ${guard.clearedAt})
-      and json_extract(${replyMeta}, '$.turnCompleted') = 1
-      and json_extract(${replyMeta}, '$.buddyParallel.rootId') = ${rootId})
+    ${replyGuard}
     ${expectedExecutions}`;
 }
 

@@ -1106,3 +1106,35 @@ it('selects context from full history while respecting the target watermark', as
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+it('keeps one responsible activity for a batch cleanup follow-up and states goal continuity rules', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-routing-goal-continuity-'));
+  const rules: Array<string | undefined> = [];
+  try {
+    const result = await routeAgentBotInput({
+      directory, scope: ['lead', 'goal-continuity'], signal: new AbortController().signal, assertCurrent: async () => {},
+      input: { clientId: 'cleanup', text: '先把这些活动收尾归档了' },
+      activities: [{ id: 'audit', kind: 'question', goal: '盘点哪些活动可以归档', pendingInputs: [] }],
+      open: async ({ instructions }: { resume?: string; instructions?: string }, host: HostToolRun) => {
+        rules.push(instructions);
+        return {
+          id: 'discriminator', resumed: false, close: async () => {},
+          async call() {
+            host.emit({ type: 'text', data: '{"targets":[{"activityId":"audit"}]}' });
+            host.emit({ type: 'turn_end', data: { status: 'completed' } });
+          },
+        };
+      },
+    });
+    const system = rules[0] ?? '';
+    expect(system).toContain('First judge goal continuity and ownership');
+    expect(system).toContain('Distinguish work goal from operation objects');
+    expect(system).toContain('the number of target objects does not determine the number of activities');
+    expect(system).toContain('an ordinary continuation with no control intent');
+    expect(system).toContain('not when continuing a coordinating activity that will manage other activities as its target objects');
+    expect(system).not.toContain('A shared clause can go verbatim to several existing activities in the same turn');
+    expect(result).toMatchObject({ targets: [{ activityId: 'audit' }] });
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});

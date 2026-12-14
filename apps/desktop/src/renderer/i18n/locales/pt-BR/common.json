@@ -16109,6 +16109,7 @@
       "closeoutRetry": "Continuar finalização",
       "closing": "Finalizando atividade…",
       "closeoutPending": "Confira os itens pendentes e continue.",
+      "coordinationFallback": "A coordenação terminou, mas nenhum resumo foi gerado. Abra as atividades para ver os resultados verificados.",
       "closeoutFailed": "Não foi possível finalizar a atividade",
       "closeoutFailure": {
         "runtime": "O término da instância ainda não foi confirmado. Continue o encerramento para tentar novamente.",

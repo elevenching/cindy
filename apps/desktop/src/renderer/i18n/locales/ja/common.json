@@ -15888,6 +15888,7 @@
       "closeoutRetry": "締めくくりを再開",
       "closing": "締めくくり中…",
       "closeoutPending": "残りの項目を確認して再開できます。",
+      "coordinationFallback": "調整は終わりましたが、まとめを作成できませんでした。確認済みの結果はアクティビティでご覧ください。",
       "closeoutFailed": "活動を締めくくれませんでした",
       "closeoutFailure": {
         "runtime": "インスタンスの終了をまだ確認できません。終了処理を再開して再試行してください。",

@@ -15888,6 +15888,7 @@
       "closeoutRetry": "续收此事",
       "closing": "方收此事…",
       "closeoutPending": "尚有待处之事，可续收。",
+      "coordinationFallback": "協調已畢，然未能成總述。可於活動中閱已核之實。",
       "closeoutFailed": "未能收此事",
       "closeoutFailure": {
         "runtime": "运行之例尚未验退，可续收束以再试。",

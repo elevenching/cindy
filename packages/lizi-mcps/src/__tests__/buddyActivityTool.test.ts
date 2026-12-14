@@ -34,6 +34,35 @@ describe('Agent Bot activity commands', () => {
   });
 
   it.each([
+    { action: 'list_activities' },
+    { action: 'list_activities', include_archived: true, activity_ids: [binding.activity_id], include_closeout_check: true },
+    { action: 'manage_activities', operation: 'closeout', activity_ids: [binding.activity_id, '22222222-2222-4222-a222-222222222222'], delegate_complex: false },
+    { action: 'manage_activities', operation: 'archive_only', activity_ids: [binding.activity_id], guidance: '先处理纯聊天的活动' },
+    { action: 'coordinate_activities', mode: 'consult', targets: [{ activity_id: binding.activity_id, instruction: '现在进展到哪一步' }] },
+  ])('forwards $action to the activity host surface', async command => {
+    const { invoke, context, execute } = setup();
+    const result = await invoke(command);
+    expect(result.isError).not.toBe(true);
+    expect(execute).toHaveBeenCalledWith(context, command);
+  });
+
+  it.each([
+    { action: 'manage_activities', operation: 'closeout', activity_ids: [] },
+    { action: 'manage_activities', operation: 'delete', activity_ids: [binding.activity_id] },
+    { action: 'manage_activities', operation: 'restore', activity_ids: [binding.activity_id], unexpected: true },
+    { action: 'coordinate_activities', mode: 'closeout', targets: [] },
+    { action: 'coordinate_activities', mode: 'consult', targets: [{ activity_id: binding.activity_id }] },
+    { action: 'coordinate_activities', mode: 'consult', targets: [
+      { activity_id: binding.activity_id, instruction: 'one' }, { activity_id: binding.activity_id, instruction: 'two' },
+    ] },
+    { action: 'list_activities', activity_ids: [''] },
+  ])('rejects invalid $action coordination input before reaching the activity', async command => {
+    const { invoke, execute } = setup();
+    await expect(invoke(command)).resolves.toMatchObject({ isError: true });
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it.each([
     { action: 'inspect_closeout', preserve_dirty_worktree: true },
     { action: 'request_control', intent: 'restore' },
     { action: 'request_control', intent: 'cancel', after_delivery: true },

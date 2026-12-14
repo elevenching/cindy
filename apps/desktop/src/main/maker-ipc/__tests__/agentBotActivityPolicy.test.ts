@@ -261,6 +261,20 @@ it('carries selected condition evidence into the closeout Agent without suggesti
   expect(prompt).not.toContain('Use buddy_activity post');
 });
 
+it('tells a coordinated closeout activity to return its verified outcome to the coordinator', () => {
+  const prompt = buildAgentBotActivityCloseoutEnvelope({
+    trigger: 'button', projects: [], coordinatedBy: { coordinatorTitle: '盘点归档', instruction: '先处理纯聊天的活动' },
+  });
+  expect(prompt).toContain('as a coordinated sub-task');
+  expect(prompt).toContain('without publishing separate updates to the main chat');
+  expect(prompt).toContain('"coordinatedBy":{"coordinatorTitle":"盘点归档","instruction":"先处理纯聊天的活动"}');
+  expect(prompt).toContain('Coordinator instruction:\n先处理纯聊天的活动');
+  expect(prompt).toContain('The coordinating activity requested verified closeout of this activity.');
+  expect(prompt).not.toContain('The user clicked Finish Activity in the UI.');
+  expect(buildAgentBotActivityCloseoutEnvelope({ trigger: 'button', projects: [] }))
+    .toContain('The user clicked Finish Activity in the UI.');
+});
+
 it('gives a discussion speaker a distinct first round without assigning the summary or peer delivery', () => {
   const input = { isInitialTurn: true, explicitPointer: null, projects: [], ownerText: '从两个视角判断并汇总' };
   const initial = buildAgentBotActivityTurnEnvelope({ ...input, perspective: '时效' });

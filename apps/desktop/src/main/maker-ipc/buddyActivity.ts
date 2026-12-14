@@ -73,6 +73,7 @@ type CloseoutAuthorization = {
   laneSessionId: string;
   permissionMode: string;
   sourceClientId?: string;
+  coordinationBatchId?: string;
 };
 
 export type DuplexCloseoutCheckpoint = {
@@ -980,7 +981,8 @@ export function createBuddyActivityService() {
       acceptedAt = row.acceptedAt, assertCurrent = ports.assertCurrent) =>
       moveActivity({ ...ports, assertCurrent }, row, ctx, phase, progress, acceptedAt);
 
-    if (command.action === 'post' || command.action === 'silence' || command.action === 'observe') {
+    if (command.action === 'post' || command.action === 'silence' || command.action === 'observe'
+      || command.action === 'list_activities' || command.action === 'manage_activities' || command.action === 'coordinate_activities') {
       return fail('PERMISSION_DENIED', 'An active Agent Bot activity turn is required.');
     }
     if (command.action === 'read') {

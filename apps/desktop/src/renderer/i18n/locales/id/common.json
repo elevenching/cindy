@@ -15949,6 +15949,7 @@
       "closeoutRetry": "Lanjutkan penyelesaian",
       "closing": "Menyelesaikan aktivitas…",
       "closeoutPending": "Periksa hal yang tersisa lalu lanjutkan.",
+      "coordinationFallback": "Koordinasi selesai, tetapi ringkasan tidak dapat dibuat. Buka aktivitas untuk meninjau hasil yang sudah diverifikasi.",
       "closeoutFailed": "Aktivitas tidak dapat diselesaikan",
       "closeoutFailure": {
         "runtime": "Penghentian instans belum dikonfirmasi. Lanjutkan penutupan untuk mencoba lagi.",
