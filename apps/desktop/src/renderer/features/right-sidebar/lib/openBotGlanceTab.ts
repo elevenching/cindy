@@ -139,8 +139,19 @@ export async function openBotGlanceTab(opts: OpenBotGlanceTabOptions): Promise<s
     };
   };
 
-  const bucket = getBucket(sessionId);
-  const existing = bucket.tabs.find((t) => t.kind === 'bot-glance');
+  let bucket = getBucket(sessionId);
+  let existing = bucket.tabs.find((t) => t.kind === 'bot-glance');
+  if (current() && existing && isTabPoppedOut(existing.id)) {
+    await closeTab(sessionId, existing.id);
+    if (!current()) return '';
+    bucket = getBucket(sessionId);
+    existing = bucket.tabs.find((t) => t.kind === 'bot-glance');
+    if (existing && isTabPoppedOut(existing.id)) {
+      await patchTabState(sessionId, existing.id, nextState);
+      await setActiveTab(sessionId, existing.id, { userInitiated });
+      return existing.id;
+    }
+  }
 
   if (!current()) {
     if (isDataOwnerGenerationCurrent(owner) && !bucket.tabs.length && selectedTaskId == null) {
@@ -149,7 +160,10 @@ export async function openBotGlanceTab(opts: OpenBotGlanceTabOptions): Promise<s
     return '';
   }
   const tab = existing ?? await addOrFocusSingletonTab(sessionId, 'bot-glance', nextState(null), { activate: false });
-  if (existing) await patchTabState(sessionId, tab.id, nextState);
+  if (!current()) return '';
+  if (getTabGroup(tab.id) !== DEFAULT_TAB_GROUP) setTabGroup(tab.id, DEFAULT_TAB_GROUP);
+  setGroupActiveTabId(DEFAULT_TAB_GROUP, sessionId, tab.id);
+  await patchTabState(sessionId, tab.id, nextState);
   if (!current()) return '';
   if (getBucket(sessionId).activeTabId !== tab.id) {
     await setActiveTab(sessionId, tab.id, { userInitiated });

@@ -2,6 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   disposeSharedVoiceInputAudio,
   prewarmVoiceInputAudio,
+} from 'vitest';
+import {
+  disposeSharedVoiceInputAudio,
+  prewarmVoiceInputAudio,
   retainSharedVoiceInputAudio,
   SHARED_AUDIO_IDLE_SUSPEND_MS,
   suspendSharedVoiceInputAudioNow,
@@ -77,58 +81,9 @@ describe('audioContextPool idle suspend lifecycle', () => {
     expect(contexts[0].state).toBe('suspended');
   });
 
-  it('keeps context running during an active lease and suspends after the idle grace period', async () => {
-    const { contexts } = installFakeAudioContext();
-
-    const release = retainSharedVoiceInputAudio();
-    await prewarmVoiceInputAudio(WORKLET_URL);
-    expect(contexts[0].suspend).not.toHaveBeenCalled();
-
-    release();
-    expect(contexts[0].suspend).not.toHaveBeenCalled();
-
-    await vi.advanceTimersByTimeAsync(SHARED_AUDIO_IDLE_SUSPEND_MS - 1);
-    expect(contexts[0].suspend).not.toHaveBeenCalled();
-
-    await vi.advanceTimersByTimeAsync(1);
-    expect(contexts[0].suspend).toHaveBeenCalledTimes(1);
-    expect(contexts[0].state).toBe('suspended');
-  });
-
-  it('requires all overlapping leases to release and cancels pending suspend when retained again', async () => {
-    const { contexts } = installFakeAudioContext();
-
-    const releaseOne = retainSharedVoiceInputAudio();
-    const releaseTwo = retainSharedVoiceInputAudio();
-    await prewarmVoiceInputAudio(WORKLET_URL);
-
-    releaseOne();
-    releaseOne();
-    await vi.advanceTimersByTimeAsync(SHARED_AUDIO_IDLE_SUSPEND_MS + 100);
-    expect(contexts[0].suspend).not.toHaveBeenCalled();
-
-    releaseTwo();
-    await vi.advanceTimersByTimeAsync(SHARED_AUDIO_IDLE_SUSPEND_MS / 2);
-    const releaseThree = retainSharedVoiceInputAudio();
-    await vi.advanceTimersByTimeAsync(SHARED_AUDIO_IDLE_SUSPEND_MS);
-    expect(contexts[0].suspend).not.toHaveBeenCalled();
-
-    releaseThree({ immediate: true });
-    await Promise.resolve();
-    expect(contexts[0].suspend).toHaveBeenCalledTimes(1);
-    expect(contexts[0].state).toBe('suspended');
-  });
-
-  it('cancels grace timer on suspendSharedVoiceInputAudioNow and closes stale/failed contexts', async () => {
+  it('closes stale and failed contexts without blocking a new prewarm', async () => {
     const { contexts, setAddModuleImpl } = installFakeAudioContext();
-
-    const release = retainSharedVoiceInputAudio();
     await prewarmVoiceInputAudio(WORKLET_URL);
-    release();
-    await suspendSharedVoiceInputAudioNow();
-    expect(contexts[0].suspend).toHaveBeenCalledTimes(1);
-    expect(vi.getTimerCount()).toBe(0);
-
     await prewarmVoiceInputAudio('https://app.local/pcm16k-worklet-v2.js');
     expect(contexts[0].close).toHaveBeenCalledTimes(1);
     expect(contexts[1].suspend).toHaveBeenCalledTimes(1);

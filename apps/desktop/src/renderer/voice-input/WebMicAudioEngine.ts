@@ -1,8 +1,9 @@
 import type { AudioTrace } from '@cindy/voice-input-core';
 
-import * as audioContextPool from './audioContextPool';
-
-const { PCM16K_WORKLET_NAME } = audioContextPool;
+import {
+  PCM16K_WORKLET_NAME,
+  prewarmVoiceInputAudio,
+} from './audioContextPool';
 import {
   isAudioWorkletLoadTimeoutError,
   loadAudioWorkletModule,
@@ -140,9 +141,7 @@ export function disposeVoiceInputAudioModuleForHmr(): Promise<void> {
   keepAlivePowerReleaseUnsubscribe = undefined;
   keepAlivePowerReleaseListening = false;
   releaseDirectCaptureEngines('hmr');
-  return disposeKeepAliveVoiceInputMicrophone('hmr').finally(() => {
-    void audioContextPool.suspendSharedVoiceInputAudioNow?.();
-  });
+  return disposeKeepAliveVoiceInputMicrophone('hmr');
 }
 
 export function isPowerReleaseCancellation(error: unknown): boolean {
@@ -196,6 +195,38 @@ let keepAlivePowerReleaseUnsubscribe: (() => void) | undefined;
 let keepAliveIdleDisposeTimer: number | undefined;
 let keepAliveIdleDeadlineAt: number | undefined;
 let lastVoiceInputUseAt: number | undefined;
+let pendingSharedAudioContextSuspend: Promise<void> | null = null;
+
+function suspendIdleSharedAudioContext(context: AudioContext | undefined): Promise<void> {
+  if (
+    !context ||
+    context.state !== 'running' ||
+    typeof context.suspend !== 'function' ||
+    liveDirectCaptureEngines.size > 0 ||
+    keepAliveSession?.isBusy()
+  ) {
+    return Promise.resolve();
+  }
+  const task = Promise.resolve()
+    .then(() => context.suspend())
+    .catch(() => undefined)
+    .finally(() => {
+      if (pendingSharedAudioContextSuspend === task) {
+        pendingSharedAudioContextSuspend = null;
+      }
+    });
+  pendingSharedAudioContextSuspend = task;
+  return task;
+}
+
+async function ensureAudioContextRunning(context: AudioContext): Promise<void> {
+  if (pendingSharedAudioContextSuspend) {
+    await pendingSharedAudioContextSuspend;
+  }
+  if (context.state !== 'running') {
+    await resumeAudioContextWithTimeout(context);
+  }
+}
 
 function isSpecificMicrophoneDeviceId(deviceId?: string): deviceId is string {
   return Boolean(deviceId && deviceId !== 'default');
@@ -389,9 +420,7 @@ function ensureKeepAlivePowerReleaseListener(): void {
   keepAlivePowerReleaseUnsubscribe = subscribe((payload) => {
     powerReleaseGeneration += 1;
     releaseDirectCaptureEngines(payload.reason);
-    void disposeKeepAliveVoiceInputMicrophone(payload.reason).finally(() => {
-      void audioContextPool.suspendSharedVoiceInputAudioNow?.();
-    });
+    void disposeKeepAliveVoiceInputMicrophone(payload.reason);
     lastVoiceInputUseAt = undefined;
   });
 }
@@ -413,7 +442,6 @@ class KeepAliveMicSession {
   private startPromise?: Promise<void>;
   private disposedReason = 'dispose';
   private recordingReservations = 0;
-  private releaseSharedAudioLease?: (options?: { immediate?: boolean }) => void;
 
   constructor(options: KeepAliveSessionOptions) {
     this.options = options;
@@ -422,7 +450,16 @@ class KeepAliveMicSession {
 
   start(): Promise<void> {
     if (this.disposed) return Promise.reject(new KeepAliveSessionDisposedError(this.disposedReason));
-    if (this.context && this.stream && this.worklet) return Promise.resolve();
+    if (this.context && this.stream && this.worklet) {
+      if (this.context.state === 'running' && !pendingSharedAudioContextSuspend) {
+        return Promise.resolve();
+      }
+      const context = this.context;
+      this.startPromise ??= this.awaitStartupStep(ensureAudioContextRunning(context)).finally(() => {
+        this.startPromise = undefined;
+      });
+      return this.startPromise;
+    }
     this.startPromise ??= this.startInternal().finally(() => {
       this.startPromise = undefined;
     });
@@ -445,60 +482,49 @@ class KeepAliveMicSession {
   private async startInternal(): Promise<void> {
     ensureKeepAliveDeviceChangeListener();
     ensureKeepAlivePowerReleaseListener();
-    this.releaseSharedAudioLease ??= audioContextPool.retainSharedVoiceInputAudio?.();
+    const sharedState = await this.awaitStartupStep(prewarmVoiceInputAudio(this.options.workletUrl));
+    this.context = sharedState.context;
+    let stream: MediaStream;
     try {
-      const sharedState = await this.awaitStartupStep(
-        audioContextPool.prewarmVoiceInputAudio(this.options.workletUrl),
-      );
-      this.context = sharedState.context;
-      let stream: MediaStream;
-      try {
-        stream = await navigator.mediaDevices.getUserMedia({
-          audio: buildMediaConstraints(this.options),
-          video: false,
-        });
-      } catch (error) {
-        if (this.disposed) throw new KeepAliveSessionDisposedError(this.disposedReason);
-        throw normalizeMicrophoneStartError(error, this.options.deviceId);
-      }
-      if (this.disposed) {
-        stream.getTracks().forEach((track) => track.stop());
-        throw new KeepAliveSessionDisposedError(this.disposedReason);
-      }
-      this.stream = stream;
-      this.stream.getAudioTracks().forEach((track) => this.watchTrack(track));
-      this.sink = this.context.createGain();
-      this.sink.gain.value = 0;
-      this.source = this.context.createMediaStreamSource(this.stream);
-      this.worklet = new AudioWorkletNode(this.context, PCM16K_WORKLET_NAME, {
-        numberOfInputs: 1,
-        numberOfOutputs: 1,
-        outputChannelCount: [1],
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: buildMediaConstraints(this.options),
+        video: false,
       });
-      this.worklet.port.onmessage = (event: MessageEvent<WorkletPcmMessage>) => {
-        if (event.data?.type !== 'pcm16k') return;
-        this.activation?.callback({
-          pcm16k: event.data.pcm16k,
-          trace: event.data.trace,
-        });
-      };
-      this.worklet.port.postMessage({
-        type: 'config',
-        targetSampleRate: this.options.targetSampleRate,
-        chunkMs: this.options.chunkMs,
-        timeOriginMs: Date.now() - this.context.currentTime * 1000,
-      });
-      this.worklet.port.postMessage({ type: 'setActive', active: false, reset: true });
-      this.source.connect(this.worklet);
-      this.worklet.connect(this.sink);
-      if (this.context.state !== 'running') {
-        await this.awaitStartupStep(resumeAudioContextWithTimeout(this.context));
-      }
     } catch (error) {
-      this.releaseSharedAudioLease?.({ immediate: true });
-      this.releaseSharedAudioLease = undefined;
-      throw error;
+      if (this.disposed) throw new KeepAliveSessionDisposedError(this.disposedReason);
+      throw normalizeMicrophoneStartError(error, this.options.deviceId);
     }
+    if (this.disposed) {
+      stream.getTracks().forEach((track) => track.stop());
+      throw new KeepAliveSessionDisposedError(this.disposedReason);
+    }
+    this.stream = stream;
+    this.stream.getAudioTracks().forEach((track) => this.watchTrack(track));
+    this.sink = this.context.createGain();
+    this.sink.gain.value = 0;
+    this.source = this.context.createMediaStreamSource(this.stream);
+    this.worklet = new AudioWorkletNode(this.context, PCM16K_WORKLET_NAME, {
+      numberOfInputs: 1,
+      numberOfOutputs: 1,
+      outputChannelCount: [1],
+    });
+    this.worklet.port.onmessage = (event: MessageEvent<WorkletPcmMessage>) => {
+      if (event.data?.type !== 'pcm16k') return;
+      this.activation?.callback({
+        pcm16k: event.data.pcm16k,
+        trace: event.data.trace,
+      });
+    };
+    this.worklet.port.postMessage({
+      type: 'config',
+      targetSampleRate: this.options.targetSampleRate,
+      chunkMs: this.options.chunkMs,
+      timeOriginMs: Date.now() - this.context.currentTime * 1000,
+    });
+    this.worklet.port.postMessage({ type: 'setActive', active: false, reset: true });
+    this.source.connect(this.worklet);
+    this.worklet.connect(this.sink);
+    await this.awaitStartupStep(ensureAudioContextRunning(this.context));
   }
 
   private attachOutputPath(): void {
@@ -598,14 +624,15 @@ class KeepAliveMicSession {
     this.sink?.disconnect();
     this.source?.disconnect();
     this.stream?.getTracks().forEach((track) => track.stop());
+    const context = this.context;
     this.sinkConnected = false;
     this.recordingReservations = 0;
     this.worklet = undefined;
     this.sink = undefined;
     this.source = undefined;
     this.stream = undefined;
-    this.releaseSharedAudioLease?.({ immediate: true });
-    this.releaseSharedAudioLease = undefined;
+    this.context = undefined;
+    await suspendIdleSharedAudioContext(context);
   }
 
   private watchTrack(track: MediaStreamTrack): void {
@@ -739,9 +766,10 @@ export async function prewarmVoiceInputMicrophone(options: WebMicAudioEngineOpti
     if (isKeepAliveSessionDisposedError(error)) return;
     throw error;
   }
-  if (session.isActive()) return;
+  if (session.isActive() || session.isBusy()) return;
   session.deactivate();
   scheduleKeepAliveIdleDispose(session, 'idle_timeout_after_prewarm', { refresh: false });
+  await suspendIdleSharedAudioContext(session.context);
 }
 
 export async function prewarmVoiceInputMicrophoneWithAutomaticFallback(
@@ -873,7 +901,6 @@ export class WebMicAudioEngine {
   private usingSharedContext = false;
   private usingKeepAliveSession = false;
   private powerGenerationAtStart = 0;
-  private releaseSharedAudioLease?: (options?: { immediate?: boolean }) => void;
   private startupAbort?: { promise: Promise<never>; abort: () => void };
   private pcmCallback: (chunk: PcmChunk) => void = () => {};
 
@@ -936,11 +963,10 @@ export class WebMicAudioEngine {
         latencyMs: this.latencyMs,
       });
 
-      if (!skipWorkletPrewarm) this.releaseSharedAudioLease ??= audioContextPool.retainSharedVoiceInputAudio?.();
       let prewarmWorkletTimedOut = skipWorkletPrewarm;
       const sharedContextPromise = skipWorkletPrewarm
         ? Promise.resolve(null)
-        : audioContextPool.prewarmVoiceInputAudio(this.workletUrl).catch((error) => {
+        : prewarmVoiceInputAudio(this.workletUrl).catch((error) => {
             if (isAudioWorkletLoadTimeoutError(error)) {
               prewarmWorkletTimedOut = true;
               this.onStateChange?.('audio_worklet_prewarm_timeout', {
@@ -994,8 +1020,6 @@ export class WebMicAudioEngine {
             sampleRate: this.context.sampleRate,
           });
         } else {
-          this.releaseSharedAudioLease?.({ immediate: false });
-          this.releaseSharedAudioLease = undefined;
           this.context = new AudioContext();
           this.usingSharedContext = false;
         }
@@ -1023,12 +1047,10 @@ export class WebMicAudioEngine {
             sourceSampleRate: benchmarkFixture.sampleRate,
             durationMs: Math.round(benchmarkFixture.durationMs),
           });
-          if (this.context.state !== 'running') {
-            await this.awaitDirectStartupStep(
-              resumeAudioContextWithTimeout(this.context),
-              powerGenerationAtStart,
-            );
-          }
+          await this.awaitDirectStartupStep(
+            ensureAudioContextRunning(this.context),
+            powerGenerationAtStart,
+          );
           this.onStateChange?.('context_ready', {
             state: this.context.state,
             sampleRate: this.context.sampleRate,
@@ -1044,12 +1066,10 @@ export class WebMicAudioEngine {
         this.sink.gain.value = 0;
         this.source = this.context.createMediaStreamSource(this.stream);
         await this.connectProcessor(powerGenerationAtStart, prewarmWorkletTimedOut);
-        if (this.context.state !== 'running') {
-          await this.awaitDirectStartupStep(
-            resumeAudioContextWithTimeout(this.context),
-            powerGenerationAtStart,
-          );
-        }
+        await this.awaitDirectStartupStep(
+          ensureAudioContextRunning(this.context),
+          powerGenerationAtStart,
+        );
         this.onStateChange?.('context_ready', {
           state: this.context.state,
           sampleRate: this.context.sampleRate,
@@ -1197,6 +1217,7 @@ export class WebMicAudioEngine {
     }
     if (this.usingKeepAliveSession) {
       const session = this.keepAliveSession;
+      const sessionContext = session?.context;
       if (this.releaseAfterUse) session?.markStaleForReplacement();
       session?.releaseRecordingReservation();
       if (session && !session.hasRecordingReservations()) {
@@ -1205,6 +1226,7 @@ export class WebMicAudioEngine {
           await disposeKeepAliveVoiceInputMicrophone('devicechange_after_recording');
         } else {
           scheduleKeepAliveIdleDispose(session, 'idle_timeout_after_recording', { refresh: true });
+          await suspendIdleSharedAudioContext(sessionContext);
         }
       }
       this.keepAliveSession = undefined;
@@ -1225,13 +1247,8 @@ export class WebMicAudioEngine {
     this.source?.disconnect();
     this.stream?.getTracks().forEach((track) => track.stop());
 
-    if (this.context && !this.usingSharedContext && this.context.state !== 'closed') {
-      await this.context.close();
-    }
-    this.releaseSharedAudioLease?.({
-      immediate: currentPowerReleaseGeneration() !== this.powerGenerationAtStart,
-    });
-    this.releaseSharedAudioLease = undefined;
+    const context = this.context;
+    const usingSharedContext = this.usingSharedContext;
     this.usingSharedContext = false;
 
     this.processor = undefined;
@@ -1243,6 +1260,14 @@ export class WebMicAudioEngine {
     this.pending = [];
     this.carry = 0;
     this.previousSample = 0;
+
+    if (context && context.state !== 'closed') {
+      if (!usingSharedContext) {
+        await context.close();
+      } else {
+        await suspendIdleSharedAudioContext(context);
+      }
+    }
   }
 
   async drainBufferedAudio(): Promise<void> {
@@ -1279,6 +1304,7 @@ export class WebMicAudioEngine {
           if (prepared.isStaleAfterDeviceChange()) {
             void disposeKeepAliveVoiceInputMicrophone('devicechange_after_cancelled_start');
           } else {
+            void suspendIdleSharedAudioContext(prepared.context);
             scheduleKeepAliveIdleDispose(prepared, 'idle_timeout_after_cancelled_start', { refresh: false });
           }
         }

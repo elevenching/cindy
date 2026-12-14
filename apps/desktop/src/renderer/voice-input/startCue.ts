@@ -40,7 +40,7 @@ export function prepareVoiceInputCues(): void {
   }
 }
 
-function playVoiceInputCue(cue: VoiceInputCue, kind?: 'end'): Promise<void> {
+function playVoiceInputCue(cue: VoiceInputCue, kind?: 'start' | 'end'): Promise<void> {
   activeCueCount += 1;
   return new Promise((resolve) => {
     let oscillator: OscillatorNode | undefined;
@@ -74,23 +74,27 @@ function playVoiceInputCue(cue: VoiceInputCue, kind?: 'end'): Promise<void> {
       oscillator.frequency.setValueAtTime(cue.fromFrequency, startedAt);
       oscillator.frequency.exponentialRampToValueAtTime(cue.toFrequency, startedAt + cue.rampAt);
       const attack = cue.attack ?? 0.01;
-      const scale = kind === 'end' ? VOICE_INPUT_END_CUE_GAIN_SCALE : 1;
-      if (kind === 'end') {
-        const attackCue = { ...cue, attack };
-        const curveIntervals = 64;
-        const curve = Float32Array.from({ length: curveIntervals + 1 }, (_, i) =>
-          voiceInputEndCueAttackGain(
-            attackCue,
-            (i * VOICE_INPUT_END_CUE_ATTACK_SECONDS) / curveIntervals,
-          ),
-        );
-        gain.gain.setValueCurveAtTime(curve, startedAt, VOICE_INPUT_END_CUE_ATTACK_SECONDS);
+      if (kind === 'start') {
+        gain.gain.setValueCurveAtTime(startCueGainCurve, startedAt, cue.duration);
       } else {
-        gain.gain.setValueAtTime(0.0001, startedAt);
-        gain.gain.exponentialRampToValueAtTime(cue.volume, startedAt + attack);
+        const scale = kind === 'end' ? VOICE_INPUT_END_CUE_GAIN_SCALE : 1;
+        if (kind === 'end') {
+          const attackCue = { ...cue, attack };
+          const curveIntervals = 64;
+          const curve = Float32Array.from({ length: curveIntervals + 1 }, (_, i) =>
+            voiceInputEndCueAttackGain(
+              attackCue,
+              (i * VOICE_INPUT_END_CUE_ATTACK_SECONDS) / curveIntervals,
+            ),
+          );
+          gain.gain.setValueCurveAtTime(curve, startedAt, VOICE_INPUT_END_CUE_ATTACK_SECONDS);
+        } else {
+          gain.gain.setValueAtTime(0.0001, startedAt);
+          gain.gain.exponentialRampToValueAtTime(cue.volume, startedAt + attack);
+        }
+        gain.gain.exponentialRampToValueAtTime(cue.bodyVolume * scale, startedAt + cue.decayAt);
+        gain.gain.exponentialRampToValueAtTime(0.0001 * scale, endedAt);
       }
-      gain.gain.exponentialRampToValueAtTime(cue.bodyVolume * scale, startedAt + cue.decayAt);
-      gain.gain.exponentialRampToValueAtTime(0.0001 * scale, endedAt);
       oscillator.connect(gain);
       gain.connect(context.destination);
       oscillator.onended = finish;
@@ -114,7 +118,25 @@ const interactionNote: VoiceInputCue = {
   attack: 0.008,
 };
 
+const startCuePitchRatio = 2 ** (-3 / 12);
+const startCueCurveIntervals = 512;
+const startCueGainCurve = Float32Array.from({ length: startCueCurveIntervals + 1 }, (_, i) => {
+  const progress = i / startCueCurveIntervals;
+  return 0.12248 * (progress / 0.25) ** 2 * ((1 - progress) / 0.75) ** 6;
+});
+
 export function playVoiceInputStartCue(): Promise<void> {
+  return playVoiceInputCue(
+    {
+      ...interactionNote,
+      fromFrequency: interactionNote.fromFrequency * startCuePitchRatio,
+      toFrequency: interactionNote.toFrequency * startCuePitchRatio,
+    },
+    'start',
+  );
+}
+
+export function playVoiceCallConnectCue(): Promise<void> {
   return playVoiceInputCue(interactionNote);
 }
 

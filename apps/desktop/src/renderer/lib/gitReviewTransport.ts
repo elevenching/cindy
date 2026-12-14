@@ -1,3 +1,5 @@
+import { isSharedTaskPeer } from '@cindy/device-link';
+
 import { gunzipBase64ToText } from './gzipBase64';
 
 export function turnChangeReadApiFor(
@@ -9,6 +11,12 @@ export function turnChangeReadApiFor(
       listTurnChangeSets: (sessionId) => maker?.listTurnChangeSets?.(sessionId) ?? Promise.resolve([]),
       getTurnChangeSets: (sessionId, ids) =>
         maker?.getTurnChangeSets?.(sessionId, ids) ?? Promise.resolve([]),
+    };
+  }
+  if (isSharedTaskPeer(deviceId)) {
+    return {
+      listTurnChangeSets: async () => [],
+      getTurnChangeSets: async () => [],
     };
   }
   return {

@@ -336,6 +336,12 @@ export interface AgentInputQueuedMessage {
   recoveryCheckpoint?: RecoveryCheckpoint;
   supersedesUserClientId?: string;
   retrySourceClientId?: string;
+  replayOf?: {
+    clientId: string;
+    visibleClientId: string;
+    earlierVisibleClientIds?: readonly string[];
+    pendingDispatch?: true;
+  };
 }
 
 export type AgentInputDelivery = 'turn' | 'steer';

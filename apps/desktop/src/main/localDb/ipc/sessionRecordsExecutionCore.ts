@@ -1,4 +1,7 @@
 import type { BuddyArchiveGuard } from '../../task-management/buddyArchiveGuard.js';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
+import { assertMemberFence, memberWriter } from '../../device-link/memberWriteFence.js';
+import { tx as executeTransaction } from '../worker/opHandlers/tx.js';
 import { and, eq, isNull, ne, sql } from 'drizzle-orm';
 import type { SessionDeleteTarget } from '@cindy/maker-shared/device-link-contract';
 import { INDEFINITE_SNOOZE_UNTIL } from '@cindy/maker-shared/live-task-priority';
@@ -97,18 +100,17 @@ export function createStatusWriteLock(requestWorktreeRecycle: Recycle, withSessi
           discardOnTransition = current?.status === 'active';
           beforeWrite?.();
         }
-        if (!recycleAfterWrite && (!ownWorktreeOnly || preserveFiles) && (status === 'archived' || status === 'deleted')
-          && (!discardWorktreeChanges || discardOnTransition)) {
-          if (delivery) beforeWrite?.();
+        const requestRecycle = (!ownWorktreeOnly || preserveFiles) && (status === 'archived' || status === 'deleted') && (!discardWorktreeChanges || discardOnTransition);
+        if (!delivery && !recycleAfterWrite && requestRecycle) {
           await requestWorktreeRecycle(sessionId, ownWorktreeOnly ? [] : resources, preserveFiles ? 'keep' : undefined, beforeWrite);
         }
         beforeWrite?.();
         const result = await task();
         delivery?.();
-        if (recycleAfterWrite) {
+        if (recycleAfterWrite || (delivery && requestRecycle)) {
           try {
             if (delivery) beforeWrite?.();
-            await requestWorktreeRecycle(sessionId, resources, undefined, beforeWrite);
+            await requestWorktreeRecycle(sessionId, ownWorktreeOnly ? [] : resources, preserveFiles ? 'keep' : undefined, beforeWrite);
           } catch (error) {
             if (!delivery) throw error;
             delivery();
@@ -189,6 +191,7 @@ export async function setTerminalSessionStatus(
     sideChatCloseParentId?: string;
   } = {},
   guard?: () => void,
+  metadata?: ReturnType<typeof sessionPatchToRow>,
 ): Promise<SessionsSetTerminalStatusResult['deletedSideChats']> {
   try {
     const args = { sessionId, status,
@@ -199,6 +202,21 @@ export async function setTerminalSessionStatus(
       ...(deleteTarget !== undefined && { deleteTarget }),
       ...(sideChatCloseParentId !== undefined && { sideChatCloseParentId }),
       ...(unusedOnly ? { unusedOnly: true as const } : {}) };
+    if (metadata && guard) {
+      if (!dbClient.withMemberDatabase) throwIpcError('PRECONDITION_FAILED', 'Atomic session metadata writer unavailable');
+      return dbClient.withMemberDatabase(handle => handle.transaction(() => {
+        const check = () => {
+          guard();
+          const fence = memberWriter.getStore();
+          if (fence) assertMemberFence(handle, fence);
+        };
+        check();
+        const result = executeTransaction(handle, { name: 'sessions.setTerminalStatus', args }, check) as SessionsSetTerminalStatusResult;
+        drizzle(handle).update(sessions).set(metadata).where(eq(sessions.id, sessionId)).run();
+        check();
+        return result.deletedSideChats;
+      }).immediate());
+    }
     const result = guard ? await dbClient.tx<SessionsSetTerminalStatusResult>('sessions.setTerminalStatus', args, undefined, guard)
       : await dbClient.tx<SessionsSetTerminalStatusResult>('sessions.setTerminalStatus', args);
     return result.deletedSideChats;
@@ -217,6 +235,12 @@ export async function cancelValidatedCreation(
   assertCurrent: () => void,
   deleteTarget?: SessionDeleteTarget,
 ): Promise<void> {
+  (await prepareCreationCancellation(dbClient, sessionId, status, assertCurrent, deleteTarget))?.();
+}
+
+async function prepareCreationCancellation(
+  dbClient: DbClient, sessionId: string, status: unknown, assertCurrent: Check, deleteTarget?: SessionDeleteTarget,
+): Promise<Check | undefined> {
   if (status !== 'archived' && status !== 'deleted') return;
   const cancel = captureSessionCreationCancellation(dbClient, sessionId);
   const [target] = await dbClient.drizzle.select(sessionDeletionGuardColumns)
@@ -227,8 +251,11 @@ export async function cancelValidatedCreation(
   assertCurrent();
   if (getDbClient() !== dbClient) throwIpcError('PRECONDITION_FAILED', 'Session owner changed');
   if (target.source === 'side-chat' && (status === 'deleted' || target.sideChatClosePending)) return;
-  notifySessionTerminalStatusAdmitted(sessionId);
-  cancel();
+  return () => {
+    assertCurrent();
+    notifySessionTerminalStatusAdmitted(sessionId);
+    cancel();
+  };
 }
 
 const sessionDeletionGuardColumns = {
@@ -357,22 +384,34 @@ export function createSessionPatcher<Owner>(effects: SessionPatchEffects<Owner>)
         && (requested.status !== row.status || requested.updatedAt !== row.updatedAt))) {
         throwIpcError('PRECONDITION_FAILED', 'The follow-up changed while closing. Review and try again.');
       }
-      return patchSessionMetaInDb(sessionId, { status: 'archived', pinnedAt: null }, {
-        routeLockHeld: true,
-        beforeWrite: assertCurrent,
-        delivery: options.delivery,
-        linkedArchive: {
-          parentId,
-          finish: async () => {
-            assertCurrent();
-            await cleanup(sessionId, async () => assertCurrent());
-            assertCurrent();
-            const cleared = await drizzleForWrite(client, options.delivery && assertCurrent).update(sessions).set({ sideChatClosePending: false, orcaRole: null }).where(and(
+      const finish = async () => {
+        const clearPending = async () => {
+          assertCurrent();
+          await cleanup(sessionId, async () => assertCurrent());
+          assertCurrent();
+          const cleared = await drizzleForWrite(client, options.delivery && assertCurrent).update(sessions)
+            .set({ sideChatClosePending: false, orcaRole: null }).where(and(
               eq(sessions.id, sessionId), eq(sessions.status, 'archived'), eq(sessions.sideChatClosePending, true),
             )).run();
-            if (cleared.changes !== 1) throwIpcError('PRECONDITION_FAILED', 'The follow-up archive changed during cleanup');
-          },
-        },
+          if (cleared.changes !== 1) throwIpcError('PRECONDITION_FAILED', 'The follow-up archive changed during cleanup');
+        };
+        try { await clearPending(); return true; }
+        catch (error) {
+          if (!options.delivery) throw error;
+          options.delivery();
+          try { assertCurrent(); } catch { options.delivery(); return false; }
+          throw error;
+        }
+      };
+      if (options.delivery && row.status === 'archived' && row.sideChatClosePending) {
+        const finished = await finish();
+        options.delivery();
+        if (finished) effects.publish(sessionId, { orcaRole: null }, scope);
+        return sessionToCamel(finished ? { ...row, orcaRole: null } : row);
+      }
+      return patchSessionMetaInDb(sessionId, { status: 'archived', pinnedAt: null }, {
+        routeLockHeld: true, beforeWrite: assertCurrent, delivery: options.delivery,
+        linkedArchive: { parentId, finish },
       });
     });
   }
@@ -389,7 +428,7 @@ export function createSessionPatcher<Owner>(effects: SessionPatchEffects<Owner>)
       snoozedUntil?: string | null;
       inboxHandled?: string | null | { reopen: string };
     },
-    options: { delivery?: Check; routeLockHeld?: boolean; signal?: AbortSignal; beforeWrite?: () => void; isBusyForArchive?: (sessionId: string) => boolean; idleArchiveCutoff?: number; buddyArchiveGuard?: BuddyArchiveGuard; archivedAt?: number | null; unusedOnly?: boolean; projectGuard?: ProjectArchiveGuard; preserveFiles?: boolean; ownWorktreeOnly?: boolean; linkedArchive?: { parentId: string; finish: () => Promise<void> } } = {},
+    options: { delivery?: Check; routeLockHeld?: boolean; signal?: AbortSignal; beforeWrite?: () => void; isBusyForArchive?: (sessionId: string) => boolean; idleArchiveCutoff?: number; buddyArchiveGuard?: BuddyArchiveGuard; archivedAt?: number | null; unusedOnly?: boolean; projectGuard?: ProjectArchiveGuard; preserveFiles?: boolean; ownWorktreeOnly?: boolean; linkedArchive?: { parentId: string; finish: () => Promise<boolean | void> } } = {},
   ): Promise<ReturnType<typeof sessionToCamel>> {
     const ownerScope = captureOwnerScope();
     const { discardWorktreeChanges: discardRequested, deleteTarget: deleteRequested, archiveSideChatParentId, ...patch } = rawPatch;
@@ -456,16 +495,21 @@ export function createSessionPatcher<Owner>(effects: SessionPatchEffects<Owner>)
         setObj.titleSource = 'user';
       }
       checkArchiveNotBusy();
-      if (patch.title !== undefined) effects.titleWritten(sessionId);
+      const guardedTerminal = !!options.delivery && (patch.status === 'archived' || patch.status === 'deleted');
+      const noteTitle = () => {
+        if (patch.title !== undefined) effects.titleWritten(sessionId);
+      };
+      if (!guardedTerminal) noteTitle();
       let deletedSideChats: SessionsSetTerminalStatusResult['deletedSideChats'] | undefined;
       if (options.unusedOnly && (patch.status !== 'deleted' || typeof dbClient.tx !== 'function'))
         throwIpcError('PRECONDITION_FAILED', 'Atomic unused cleanup unavailable');
-      if (!options.unusedOnly) await cancelValidatedCreation(dbClient, sessionId, patch.status, () => {
+      const cancelCreation = options.unusedOnly ? undefined : await prepareCreationCancellation(dbClient, sessionId, patch.status, () => {
         if (!isOwnerScopeCurrent(ownerScope) || options.signal?.aborted) {
           throwIpcError('PRECONDITION_FAILED', 'Session send aborted');
         }
         beforeWrite();
       }, deleteTarget);
+      if (!guardedTerminal) cancelCreation?.();
       const pinOnly = patch.pinnedAt !== undefined && Object.keys(rawPatch).length === 1;
       if (options.delivery && !pinOnly && patch.pinnedAt !== undefined && setObj.pinnedAt == null)
         Object.assign(setObj, { summary: null });
@@ -481,7 +525,8 @@ export function createSessionPatcher<Owner>(effects: SessionPatchEffects<Owner>)
         if (terminal) {
           if (typeof dbClient.tx === 'function') {
             const { status: _status, archivedAt: _archivedAt, ...nonTerminalPatch } = setObj;
-            await writeSessionPatch(db, sessionId, nonTerminalPatch, undefined);
+            if (!guardedTerminal) await writeSessionPatch(db, sessionId, nonTerminalPatch, undefined);
+            const { snoozedAt: _snoozedAt, snoozedUntil: _snoozedUntil, ...metadata } = nonTerminalPatch;
             beforeWrite();
             deletedSideChats = await setTerminalSessionStatus(dbClient, sessionId, patch.status as 'archived' | 'deleted', {
               buddyArchiveGuard: options.buddyArchiveGuard,
@@ -491,7 +536,14 @@ export function createSessionPatcher<Owner>(effects: SessionPatchEffects<Owner>)
               projectGuard: options.projectGuard,
               deleteTarget,
               sideChatCloseParentId: options.linkedArchive?.parentId,
-            }, options.beforeWrite && assertPatchCurrent);
+            }, guardedTerminal || options.beforeWrite ? assertPatchCurrent : undefined,
+            guardedTerminal && Object.keys(metadata).length ? metadata : undefined);
+            if (guardedTerminal) {
+              options.delivery!();
+              let writable = true;
+              try { beforeWrite(); } catch { options.delivery!(); writable = false; }
+              if (writable) { noteTitle(); cancelCreation?.(); }
+            }
           } else {
             const legacy = effects.legacyClosure;
             if (!legacy) throwIpcError('UNSUPPORTED_CAPABILITY', 'Atomic terminal writer required');
@@ -549,7 +601,7 @@ export function createSessionPatcher<Owner>(effects: SessionPatchEffects<Owner>)
       }, options.routeLockHeld, beforeWrite, options.idleArchiveCutoff !== undefined && !options.buddyArchiveGuard, options.unusedOnly, discardWorktreeChanges, options.preserveFiles, deleteTarget, Boolean(options.linkedArchive), options.delivery, options.ownWorktreeOnly);
       options.delivery?.();
       if (pinOnly && !pinChanged) return updated;
-      await options.linkedArchive?.finish();
+      const linkedClosed = options.linkedArchive && await options.linkedArchive.finish() !== false;
       options.delivery?.();
       effects.terminalEffects(updated, patch.status, ownerScope, dbClient, !!options.preserveFiles || !!options.ownWorktreeOnly, options.beforeWrite);
       const snoozePatch = patch.snoozedUntil !== undefined || patch.status !== undefined
@@ -562,12 +614,12 @@ export function createSessionPatcher<Owner>(effects: SessionPatchEffects<Owner>)
           ...fieldPatch, pinnedAt: updated.pinnedAt, ...(updated.pinnedAt == null && { summary: null }),
         };
       if (isOwnerScopeCurrent(ownerScope)) {
-        effects.publish(sessionId, { ...broadcastPatch, ...snoozePatch, ...archivePatch, ...handledPatch, ...(options.linkedArchive && { orcaRole: null }) }, ownerScope);
+        effects.publish(sessionId, { ...broadcastPatch, ...snoozePatch, ...archivePatch, ...handledPatch, ...(linkedClosed && { orcaRole: null }) }, ownerScope);
       }
       await effects.finish(sessionId, patch.status, ownerScope, dbClient, updated.source !== 'side-chat', patch.pinnedAt !== undefined && updated.pinnedAt != null,
         deletedSideChats, options.beforeWrite);
       options.delivery?.();
-      return options.linkedArchive ? { ...updated, orcaRole: null } : updated;
+      return linkedClosed ? { ...updated, orcaRole: null } : updated;
     } finally {
       invalidateSessionGetFlight(sessionId);
     }

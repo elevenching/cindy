@@ -42,7 +42,7 @@ export interface ModelGroupsPickerProps {
   closeOnSelect?: boolean;
   onResetDeferredEffort?(): void | boolean | Promise<void | boolean>;
   managedMeta?: ModelGroupSessionBindingView | null;
-  onDetach?(): void | boolean;
+  onDetach?(): void | boolean | Promise<boolean>;
   detachDisabled?: boolean;
   memberPinned?: boolean;
   onAttach?(selection: ModelGroupSelection, taskEffort?: string): void;
@@ -187,9 +187,26 @@ export function ModelGroupsPickerSection({
     picker.onManage?.();
     onPicked();
   };
+  const applyChoice = async (run: () => void | boolean | Promise<void | boolean>, closeOnSelect = false) => {
+    if (selectionInFlight.current) return;
+    selectionInFlight.current = true;
+    try {
+      const result = run();
+      if (closeOnSelect && result && typeof result === 'object') {
+        onPicked();
+        await result;
+        return;
+      }
+      const applied = result && typeof result === 'object' ? await result : result;
+      if (applied !== false && mountedRef.current) onPicked();
+    } catch {
+      return;
+    } finally {
+      selectionInFlight.current = false;
+    }
+  };
   const detach = () => {
-    if (selectionInFlight.current || picker.detachDisabled || picker.onDetach?.() === false) return;
-    onPicked();
+    if (!picker.detachDisabled && picker.onDetach) void applyChoice(picker.onDetach);
   };
   const showManagedBanner = !device && (variant === 'rail' || variant === 'all') && !!picker.managedMeta && !!picker.onDetach;
   const activeEffortCanOpen = !!activeEffort && activeEffort.efforts.length >= 2;
@@ -248,18 +265,7 @@ export function ModelGroupsPickerSection({
             const choose = () => {
               if (selectionInFlight.current) return;
               quickEffort.close();
-              const result = picker.onSelect(row.selection);
-              if (result && typeof result === 'object' && 'then' in result) {
-                selectionInFlight.current = true;
-                if (picker.closeOnSelect) onPicked();
-                void Promise.resolve(result).then(applied => {
-                  if (!picker.closeOnSelect && applied !== false && mountedRef.current) onPicked();
-                }, () => {}).finally(() => {
-                  selectionInFlight.current = false;
-                });
-                return;
-              }
-              if (result !== false) onPicked();
+              void applyChoice(() => picker.onSelect(row.selection), picker.closeOnSelect);
             };
             return (
               <div

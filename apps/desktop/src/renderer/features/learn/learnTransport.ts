@@ -1,3 +1,5 @@
+import { isSharedTaskPeer } from '@cindy/device-link';
+
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
@@ -36,6 +38,9 @@ export function learnApiFor(contextSessionId: string | null | undefined, options
           ? Promise.resolve(local(...(args as never[])))
           : Promise.reject(new Error('[UNSUPPORTED_CAPABILITY] Learning is unavailable in this window'));
       }
+      if (channel === 'learn:list-runs' && isSharedTaskPeer(deviceId)) {
+        return Promise.resolve({ ready: true, runs: [] });
+      }
       return window.electronAPI.deviceLink.invoke(deviceId, channel, args);
     };
   const localApi = window.electronAPI?.learn;
@@ -69,6 +74,7 @@ export function subscribeLearnEvents(
     if (!deviceId) {
       return window.electronAPI?.learn?.onEvent?.(cb) ?? (() => {});
     }
+    if (isSharedTaskPeer(deviceId)) return () => {};
     return (
       window.electronAPI.deviceLink?.onRemotePush?.((push, localOwnerStamp) => {
         if (push.deviceId !== deviceId || push.channel !== 'learn:event') return;
