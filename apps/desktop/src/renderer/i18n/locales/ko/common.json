@@ -15976,7 +15976,11 @@
       "kind": {
         "query": "조사",
         "project": "엔지니어링"
-      }
+      },
+      "attachedContextCount": "첨부된 컨텍스트 · {{count}}",
+      "attachedContextGuidance": "실행 안내",
+      "attachedContextYou": "나",
+      "attachedContextCompanion": "버디"
     }
   },
   "common": {

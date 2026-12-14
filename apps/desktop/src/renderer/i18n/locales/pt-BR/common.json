@@ -16199,7 +16199,11 @@
       "kind": {
         "query": "Pesquisa",
         "project": "Engenharia"
-      }
+      },
+      "attachedContextCount": "Contexto anexado · {{count}}",
+      "attachedContextGuidance": "Orientação de execução",
+      "attachedContextYou": "Você",
+      "attachedContextCompanion": "Buddy"
     }
   },
   "common": {

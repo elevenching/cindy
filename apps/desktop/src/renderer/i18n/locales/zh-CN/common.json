@@ -15976,7 +15976,11 @@
       "kind": {
         "query": "调研",
         "project": "工程"
-      }
+      },
+      "attachedContextCount": "附带上下文 · {{count}} 条",
+      "attachedContextGuidance": "执行指引",
+      "attachedContextYou": "你",
+      "attachedContextCompanion": "伙伴"
     }
   },
   "common": {

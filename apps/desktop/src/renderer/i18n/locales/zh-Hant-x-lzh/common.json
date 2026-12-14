@@ -15976,7 +15976,11 @@
       "kind": {
         "query": "考稽",
         "project": "營造"
-      }
+      },
+      "attachedContextCount": "所附脈絡 · {{count}} 條",
+      "attachedContextGuidance": "執行指引",
+      "attachedContextYou": "你",
+      "attachedContextCompanion": "夥伴"
     }
   },
   "common": {

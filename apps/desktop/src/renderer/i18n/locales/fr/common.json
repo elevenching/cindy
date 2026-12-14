@@ -16199,7 +16199,11 @@
       "kind": {
         "query": "Recherche",
         "project": "Ingénierie"
-      }
+      },
+      "attachedContextCount": "Contexte joint · {{count}}",
+      "attachedContextGuidance": "Consignes d’exécution",
+      "attachedContextYou": "Vous",
+      "attachedContextCompanion": "Buddy"
     }
   },
   "common": {

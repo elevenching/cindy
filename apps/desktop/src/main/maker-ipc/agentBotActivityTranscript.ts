@@ -1,7 +1,13 @@
-import { and, desc, eq, exists, getTableColumns, gt, inArray, isNull, lt, notInArray, or, sql } from 'drizzle-orm';
+import { and, desc, eq, exists, getTableColumns, gt, inArray, isNull, like, lt, notInArray, or, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/sqlite-core';
 import type { AgentBotActivityMessageCursor } from '../../shared/agentBotActivities.js';
 import { parallelBuddyTarget, readParallelBuddyMeta, type ParallelBuddyMeta } from '../../shared/buddyParallelDm.js';
+import {
+  readBuddyActivityContextEntries,
+  readBuddyActivityPersistedText,
+  readBuddyActivityWireText,
+  type BuddyActivityContextEntry,
+} from '../../shared/buddyActivityContext.js';
 import type { DbClient } from '../localDb/client/DbClient.js';
 import { messages } from '../localDb/schema.js';
 import { extractMessagePreview } from '../localDb/mapper.js';
@@ -133,9 +139,54 @@ function projectActivityTranscriptRow<T extends { role: string; content: string;
   return { ...row, content, agentMeta };
 }
 
+async function readActivityContextByParentInput(
+  db: DbClient['drizzle'],
+  executionSessionIds: readonly string[],
+  parentInputIds: readonly string[],
+): Promise<Map<string, BuddyActivityContextEntry[]>> {
+  const result = new Map<string, BuddyActivityContextEntry[]>();
+  const parentIds = new Set(parentInputIds);
+  if (!executionSessionIds.length || !parentIds.size) return result;
+  const rows = await db.select({
+    content: messages.content,
+    agentMeta: messages.agentMeta,
+  }).from(messages).where(and(
+    inArray(messages.sessionId, [...executionSessionIds]),
+    eq(messages.role, 'user'),
+    isNull(messages.rewindAt),
+    or(like(messages.clientId, 'buddy-activity:dispatch:%'), like(messages.clientId, 'buddy-activity:continue:%')),
+  )).orderBy(messages.createdAt, messages.id);
+  const seen = new Set<string>();
+  for (const row of rows) {
+    let meta: Record<string, unknown>;
+    try {
+      const parsed: unknown = JSON.parse(row.agentMeta ?? '{}');
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+      meta = parsed as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+    const origin = meta.origin;
+    const senderMessageClientId = origin && typeof origin === 'object'
+      ? (origin as { senderMessageClientId?: unknown }).senderMessageClientId : undefined;
+    if (typeof senderMessageClientId !== 'string' || !parentIds.has(senderMessageClientId)
+      || seen.has(senderMessageClientId)) continue;
+    seen.add(senderMessageClientId);
+    const wireText = readBuddyActivityWireText(meta.agentFacingWireContent);
+    const messageText = readBuddyActivityPersistedText(row.content);
+    if (!wireText || !messageText) continue;
+    const entries = readBuddyActivityContextEntries(messageText, wireText);
+    if (entries.length) result.set(senderMessageClientId, entries);
+  }
+  return result;
+}
+
 export async function readAgentBotActivityTranscript(
   db: DbClient['drizzle'],
-  input: { sessionId: string; rootId: string; clearedAt: number | null; before?: AgentBotActivityMessageCursor },
+  input: {
+    sessionId: string; rootId: string; clearedAt: number | null; before?: AgentBotActivityMessageCursor;
+    executionSessionIds?: readonly string[];
+  },
   legacyProjectIds: readonly string[],
 ) {
   const { sessionId, rootId, clearedAt, before } = input;
@@ -201,8 +252,21 @@ export async function readAgentBotActivityTranscript(
         sql`coalesce(json_extract(${quoteMeta}, '$.botPrivateReply'), 0) != 1`)),
       clearedAt === null ? undefined : gt(quoted.createdAt, clearedAt))) : [];
   const availableIds = new Map(available.flatMap(row => row.clientId ? [[row.clientId, row.agentMeta] as const] : []));
+  const inputIds = page.flatMap(row => row.role === 'user' && row.clientId ? [row.clientId] : []);
+  const activityContext = await readActivityContextByParentInput(db, input.executionSessionIds ?? [], inputIds);
   return {
-    rows: page.reverse().map(row => projectActivityTranscriptRow(row, rootId, availableIds)),
+    rows: page.reverse().map(row => {
+      const projected = projectActivityTranscriptRow(row, rootId, availableIds);
+      const entries = row.role === 'user' && row.clientId ? activityContext.get(row.clientId) : undefined;
+      if (!entries?.length) return projected;
+      let meta: Record<string, unknown> = {};
+      try {
+        const parsed: unknown = JSON.parse(projected.agentMeta ?? '{}');
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) meta = parsed as Record<string, unknown>;
+      } catch {
+      }
+      return { ...projected, agentMeta: JSON.stringify({ ...meta, buddyActivityContext: entries }) };
+    }),
     latestResult: result && { clientId: result.clientId,
       summary: (extractMessagePreview(result.content, 'assistant') ?? '').replace(/\s+/g, ' ').trim().slice(0, 220) },
     unavailableQuotes: new Set(quotes.filter(id => !availableIds.has(id))),

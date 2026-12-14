@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { BigIntStats } from 'node:fs';
+import { BUDDY_ACTIVITY_TEMPORARY_FILES_HEADER } from '../../shared/buddyActivityContext.js';
 import { lstat, mkdir, readdir, readFile, realpath, rename, rm, rmdir, unlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 
@@ -157,7 +158,7 @@ export async function withAgentBotTemporaryAssignment(
   owner.assertCurrent();
   return {
     path,
-    message: message + '\n\n[Activity temporary files]\n'
+    message: message + '\n\n' + BUDDY_ACTIVITY_TEMPORARY_FILES_HEADER + '\n'
       + 'Use this host-registered directory for disposable intermediate files: ' + path + '\n'
       + 'Activity closeout may remove this directory. Store deliverables and verification evidence in their durable project or delivery location.',
   };

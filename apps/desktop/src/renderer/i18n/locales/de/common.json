@@ -16055,7 +16055,11 @@
       "kind": {
         "query": "Recherche",
         "project": "Entwicklung"
-      }
+      },
+      "attachedContextCount": "Angehängter Kontext · {{count}}",
+      "attachedContextGuidance": "Ausführungsanweisung",
+      "attachedContextYou": "Du",
+      "attachedContextCompanion": "Buddy"
     }
   },
   "common": {

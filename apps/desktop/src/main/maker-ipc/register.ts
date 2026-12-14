@@ -22377,6 +22377,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (detail && query.transcript) {
       const page = await readAgentBotActivityTranscript(owner.db, {
         sessionId, rootId: detail.rootId, clearedAt: original.session.clearedAt, before,
+        executionSessionIds: detail.projects.flatMap(project => project.sessionId ? [project.sessionId] : []),
       }, detail.projects.map(project => project.id));
       owner.assertCurrent();
       const restored = await restoreTaskImageRows(owner.client, page.rows);

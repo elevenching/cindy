@@ -15976,7 +15976,11 @@
       "kind": {
         "query": "調研",
         "project": "工程"
-      }
+      },
+      "attachedContextCount": "附帶上下文 · {{count}} 條",
+      "attachedContextGuidance": "執行指引",
+      "attachedContextYou": "你",
+      "attachedContextCompanion": "夥伴"
     }
   },
   "common": {

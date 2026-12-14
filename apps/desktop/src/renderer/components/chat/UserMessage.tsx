@@ -1,5 +1,6 @@
 import '@/styles/chatContentDirection.css';
 import { BotChatQuoteInBubble } from '@/features/bots/BotChatQuoteViews';
+import { ActivityContextDisclosure } from '@/features/bots/ActivityContextDisclosure';
 import { useBotChatQuote } from '@/features/bots/botChatQuoteContext';
 import { botReplyQuoteFor } from '@/features/bots/botDmQuote';
 import type { ChatReplyQuote } from '../../../shared/chatReplyQuote';
@@ -151,6 +152,7 @@ interface UserMessageProps {
   pendingEditing?: boolean;
   pendingIndicator?: ReactNode;
   activityFooter?: ReactNode;
+  activityContext?: import('../../../shared/buddyActivityContext').BuddyActivityContextEntry[];
   sharedAuthorName?: string;
   sharedAuthorMemberId?: string;
   workingDir: string;
@@ -688,6 +690,7 @@ export function UserMessage({
   pendingEditing,
   pendingIndicator,
   activityFooter,
+  activityContext,
   sharedAuthorName,
   sharedAuthorMemberId,
   workingDir,
@@ -1648,6 +1651,9 @@ export function UserMessage({
                         {imageAttachmentNodes}
                         {fileAttachmentNodes}
                       </div>
+                    )}
+                    {activityContext && activityContext.length > 0 && (
+                      <ActivityContextDisclosure entries={activityContext} />
                     )}
                     {activityFooter}
                   </ChatBubble>
