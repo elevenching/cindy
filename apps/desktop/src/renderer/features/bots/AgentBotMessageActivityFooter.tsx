@@ -5,6 +5,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { SHARE_EXCLUDE_ATTR } from '@/lib/shareConversationImage';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
+import { localizeSubscriptionAccountError } from '@cindy/maker-shared/error-redaction';
 import type { AgentBotActivityItem } from '../../../shared/agentBotActivities';
 import { parallelBuddyTargets, type AgentBotInputTarget, type ParallelBuddyMeta } from '../../../shared/buddyParallelDm';
 import { openActivity } from './AgentBotActivityWorkspace';
@@ -89,15 +90,22 @@ export function AgentBotUserActivityFooter({ meta, clientId, supplementRootId, b
   sessionId?: string;
   summaries?: ActivitySummaries;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [expanded, setExpanded] = useState(false);
   const targets = agentBotMessageActivityTargets(meta, clientId, supplementRootId);
-  const entries = targets.map(target => ({
-    target,
-    title: summaries?.get(target.rootId)?.title || target.speakerLabel || target.new?.goal,
-    archived: summaries?.get(target.rootId)?.archivedAt !== undefined,
-    status: inputStatus(meta.pausedAtStartup ? { ...target, pausedAtStartup: true } : target),
-  }));
+  const language = i18n?.resolvedLanguage ?? i18n?.language;
+  const entries = targets.map(target => {
+    const reason = target.state === 'failed' && target.failureReason
+      ? localizeSubscriptionAccountError(target.failureReason, t, language) ?? target.failureReason
+      : undefined;
+    return {
+      target,
+      title: summaries?.get(target.rootId)?.title || target.speakerLabel || target.new?.goal,
+      archived: summaries?.get(target.rootId)?.archivedAt !== undefined,
+      status: inputStatus(meta.pausedAtStartup ? { ...target, pausedAtStartup: true } : target),
+      failureReason: reason,
+    };
+  });
   const primary = entries[0];
   const multi = entries.length > 1;
   const abnormal = entries.find(entry => entry.target.state === 'failed' || entry.target.state === 'interrupted');
@@ -111,6 +119,10 @@ export function AgentBotUserActivityFooter({ meta, clientId, supplementRootId, b
       : primary.archived && !multi ? 'bots.activity.archived'
       : undefined
   );
+  const rawFailureReason = failed || interrupted ? (abnormal?.target.failureReason ?? meta.failureReason) : undefined;
+  const failureReason = rawFailureReason
+    ? localizeSubscriptionAccountError(rawFailureReason, t, language) ?? rawFailureReason
+    : undefined;
   const canOpen = Boolean(botId && sessionId && primary);
   const StatusIcon = failed || interrupted ? AlertCircle : status === 'bots.duplex.received' ? Check : null;
   const action = multi ? t('bots.duplex.viewActivities', { total: entries.length })
@@ -144,10 +156,11 @@ export function AgentBotUserActivityFooter({ meta, clientId, supplementRootId, b
             className="flex w-full flex-col gap-0.5 rounded-lg px-2 py-1.5 text-left hover:bg-[var(--surface-hover)] focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]"
             onClick={() => { setExpanded(false); open(entry); }}>
             <span className="break-words text-13">{entry.title || (t('bots.activity.title') + ' ' + (index + 1))}</span>
-            <span className="text-12 text-[var(--text-secondary)]">{[
+            <span className={cn('text-12', entry.failureReason ? 'text-[var(--error-fg)]' : 'text-[var(--text-secondary)]')}>{[
               entry.target.supplement ? t('bots.duplex.supplementActivity') : null,
               entry.archived ? t('bots.activity.archived') : null,
               entry.status ? t(entry.status) : null,
+              entry.failureReason ?? null,
             ].filter(Boolean).join(' · ')}</span>
           </button>
         ))}
@@ -155,10 +168,12 @@ export function AgentBotUserActivityFooter({ meta, clientId, supplementRootId, b
     </Popover>}
     {status && <span role="status" data-agent-bot-input-status={abnormal?.target.state ?? meta.state}
       data-agent-bot-received={status === 'bots.duplex.received' ? '' : undefined}
-      title={t(status)}
+      title={failureReason ? t(status) + ' · ' + failureReason : t(status)}
       className={cn('flex min-w-0 items-center gap-1 whitespace-nowrap', canOpen && 'max-w-[40%]')}>
       {StatusIcon && <StatusIcon size={13} aria-hidden className={cn('shrink-0', failed && 'text-[var(--error-fg)]')} />}
       <span className="truncate">{t(status)}</span>
     </span>}
+    {failureReason && <span data-agent-bot-failure-reason title={failureReason}
+      className="min-w-0 max-w-[55%] truncate text-11 text-[var(--error-fg)]">{failureReason}</span>}
   </ActivityFooter>;
 }

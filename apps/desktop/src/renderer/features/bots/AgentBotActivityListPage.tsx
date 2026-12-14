@@ -12,6 +12,7 @@ import {
 import { useEarlierAgentBotActivities } from '@/features/bots/AgentBotActivityWorkspace';
 import { useAgentBotActivities } from '@/features/bots/useAgentBotActivities';
 import type { AgentBotActivityItem } from '../../../shared/agentBotActivities';
+import { localizeSubscriptionAccountError } from '@cindy/maker-shared/error-redaction';
 
 const LOAD_STEP = 40;
 const PREVIEW_LIMIT = 5;
@@ -21,9 +22,12 @@ function ActivityListRow({ item, onOpen }: {
   item: AgentBotActivityItem;
   onOpen(activity: AgentBotActivityItem): void;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const title = item.title || t('bots.activity.title');
   const count = item.executionSessionCount ?? item.projects.length;
+  const failureReason = item.state === 'failed' && item.failureReason
+    ? localizeSubscriptionAccountError(item.failureReason, t, i18n?.resolvedLanguage ?? i18n?.language) ?? item.failureReason
+    : undefined;
   return (
     <button type="button" data-testid="agent-activity-list-row" data-agent-activity-state={item.state}
       onClick={() => onOpen(item)} className={ROW_CLASS}>
@@ -39,6 +43,10 @@ function ActivityListRow({ item, onOpen }: {
           </>}
           <BotRelativeTimestamp timestampAt={item.updatedAt} working={item.state === 'running'}
             className="shrink-0 tabular-nums" />
+          {failureReason && <>
+            <span aria-hidden>·</span>
+            <span className="min-w-0 truncate text-[var(--error-fg)]" title={failureReason}>{failureReason}</span>
+          </>}
         </span>
       </span>
     </button>

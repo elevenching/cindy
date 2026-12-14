@@ -333,6 +333,7 @@ export interface MakerSessionAgentSwitchHandlerDeps {
     onProgress?: () => void;
   }): Promise<string | null>;
   closeSession(sessionId: string): Promise<void>;
+  prepareUnhealthySession?(sessionId: string): Promise<boolean | void>;
   listMessagesForHandoff(
     sessionId: string,
     after?: { createdAt: number; rowid: number },
@@ -2255,6 +2256,11 @@ export function applyPendingAgentSwitchIfIdle(
     };
     try {
       publishPreparation('preparing');
+      if (!intent.resumeFallbackRecovery && deps.prepareUnhealthySession) {
+        await deps.prepareUnhealthySession(sessionId);
+        assertSelectionCurrent();
+        throwIfAgentSwitchAborted(signal);
+      }
       let preserveModelGroupBinding = intent.preserveModelGroupBinding === true;
       if (intent.modelGroupPickedKey) {
         const current = intent.targetAgentDeviceId === undefined ? await deps.getSessionRow(sessionId) : undefined;

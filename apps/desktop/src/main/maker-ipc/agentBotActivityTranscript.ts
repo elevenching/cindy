@@ -85,6 +85,7 @@ function projectScopedBuddyParallelMeta(rawMeta: string, rootId: string): string
     ...(target.delegated !== undefined ? { delegated: target.delegated } : {}),
     ...(target.executionAction !== undefined ? { executionAction: target.executionAction } : {}),
     ...(target.silent !== undefined ? { silent: target.silent } : {}),
+    ...(target.failureReason !== undefined ? { failureReason: target.failureReason } : {}),
     ...(target.speakerLabel !== undefined ? { speakerLabel: target.speakerLabel } : {}),
     ...(target.correlationId !== undefined ? { correlationId: target.correlationId } : {}),
     ...(target.collaborationMode !== undefined ? { collaborationMode: target.collaborationMode } : {}),

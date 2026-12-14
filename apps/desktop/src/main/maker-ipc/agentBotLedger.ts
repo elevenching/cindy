@@ -139,21 +139,30 @@ export async function updateAgentBotInput(
 }
 
 export function patchAgentBotTarget(meta: ParallelBuddyMeta, rootId: string,
-  patch: Partial<Pick<AgentBotInputTarget, 'intent' | 'afterDelivery' | 'afterDeliveryPermission' | 'replyKind' | 'coveredInputIds' | 'pendingControl' | 'state' | 'pausedAtStartup' | 'startupContinuationId' | 'delegated' | 'executionAction' | 'silent' | 'deliveredToActivity'>>,
+  patch: Partial<Pick<AgentBotInputTarget, 'intent' | 'afterDelivery' | 'afterDeliveryPermission' | 'replyKind' | 'coveredInputIds' | 'pendingControl' | 'state' | 'failureReason' | 'pausedAtStartup' | 'startupContinuationId' | 'delegated' | 'executionAction' | 'silent' | 'deliveredToActivity'>>,
   retryFrom?: 'failed' | 'interrupted',
 ): ParallelBuddyMeta | undefined {
   const target = parallelBuddyTarget(meta, rootId);
   const deliveryQuestion = target?.state === 'completed' && target.afterDelivery === 'closeout' && patch.pendingControl?.retain
     && !target.pendingControl && Object.keys(patch).length === 1;
   if (!target || (retryFrom ? target.state !== retryFrom : !deliveryQuestion && target.state !== 'accepted' && target.state !== 'running')) return;
+  const applyPatch = <T extends { failureReason?: string }>(entry: T): T => {
+    const next = { ...entry, ...patch };
+    if (patch.state && patch.state !== 'failed') delete next.failureReason;
+    else if (patch.state === 'failed' && patch.failureReason === undefined) delete next.failureReason;
+    return next;
+  };
   if (!meta.targets) {
-    return { ...meta, ...patch,
+    return { ...applyPatch(meta),
       ...(meta.surface === 'agent-duplex' && meta.state === 'accepted'
         && (patch.state === 'failed' || patch.state === 'interrupted')
         && { targets: [], routingOutcome: undefined }) };
   }
-  const targets = meta.targets.map(entry => entry.rootId === rootId ? { ...entry, ...patch } : entry);
-  return { ...meta, targets, state: summarizeParallelBuddyTargets(targets) };
+  const targets = meta.targets.map(entry => entry.rootId === rootId ? applyPatch(entry) : entry);
+  const next = { ...meta, targets, state: summarizeParallelBuddyTargets(targets) };
+  if (patch.state && patch.state !== 'failed') delete next.failureReason;
+  else if (patch.state === 'failed' && patch.failureReason === undefined) delete next.failureReason;
+  return next;
 }
 
 export async function readAgentBotControlSource(

@@ -1211,6 +1211,27 @@ it('reports a failed execution on a pinned turn without publishing the provision
   h.duplex.abortAll();
 });
 
+it('records a sanitized failure reason for failed activity turns', async () => {
+  const h = harness(new Map());
+  const item = { clientId: 'broken', text: 'Run', activityRootId: 'A' };
+  h.port.resolveTarget = async () => ({ goal: 'A' });
+  h.port.run = async () => {
+    throw new Error('LAZY_CREATE_FAILED: [SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable token=secret-value sk-abcdef1234567');
+  };
+  const settle = vi.fn(h.port.settle);
+  h.port.settle = settle;
+  const outcome = h.expectSettlement(item.clientId);
+  await h.duplex.submit(item, h.port);
+  expect(await outcome).toBe('failed');
+  const call = settle.mock.calls[0] as unknown[];
+  expect(call.slice(0, 4)).toEqual([expect.objectContaining({ clientId: 'broken' }), 'A', 'failed', false]);
+  const reason = call[5] as string;
+  expect(reason).toContain('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]');
+  expect(reason).not.toContain('secret-value');
+  expect(reason).not.toContain('sk-abcdef');
+  h.duplex.abortAll();
+});
+
 it('checks the entire group before committing any cancellation and then dispatches all members', async () => {
   const h = harness(new Map([['both', {
     targets: [{ activityId: 'A', intent: 'cancel' }, { activityId: 'B', intent: 'cancel' }], moveInputIds: [],

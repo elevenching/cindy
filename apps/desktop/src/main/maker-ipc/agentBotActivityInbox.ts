@@ -214,7 +214,8 @@ export async function readAgentBotActivityInbox(
       case when ${duplexRootInput} = ${root} then '$.agentBotCloseout'
         else '$.agentBotCloseoutByRoot."' || ${root} || '"' end)`,
     goal: sql<string | null>`json_extract(duplex_target.value, '$.new.goal')`,
-    part: sql<string | null>`json_extract(duplex_target.value, '$.part')` }).from(messages)
+    part: sql<string | null>`json_extract(duplex_target.value, '$.part')`,
+    failureReason: sql<string | null>`json_extract(duplex_target.value, '$.failureReason')` }).from(messages)
     .innerJoin(duplexTargets, eq(duplexRootInput, messages.clientId))
     .where(and(visibleInChat, inArray(root, ids), duplexSurface));
   const sources = new Map(sourceRows.map(row => [row.root, row]));
@@ -261,6 +262,7 @@ export async function readAgentBotActivityInbox(
       sessionId: lane?.id ?? null, updatedAt: row.updatedAt, state,
       canSupplement: row.archivedAt === null && source?.root === row.root, projects: related, executionSessionCount: related.length,
       ...(row.archivedAt === null ? {} : { archivedAt: row.archivedAt }),
+      ...(source?.failureReason ? { failureReason: source.failureReason } : {}),
       ...(query.rootId && { inputRevision: row.inputRevision }),
       ...(query.transcript && { sourceClientId: row.sourceClientId, queuedInputs: queue?.count ?? 0 }),
       ...(source?.closeout && { closeout: readCloseout(source.closeout, row.updatedAt, row.inputRevision) }) };

@@ -13929,6 +13929,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   const agentSwitchDeps: MakerSessionAgentSwitchHandlerDeps = {
     cancelPendingRemoteStart,
+    prepareUnhealthySession: prepareUnhealthySessionForSend,
     readOwnerGeneration: () => getActiveAppSession().generation,
     resolveHandoffWindow: ({ sessionId, agent, model, providerId, agentDeviceId }) =>
       resolveDesktopHandoffWindow(sessionId, { agentKind: agent, model, providerId, agentDeviceId }),
@@ -18722,11 +18723,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         inheritTargetPlanMode: true, resumeWithStoredPermissionMode: true, autoReviewUserText: provenance,
         assertDispatchCurrent: () => { owner.assertCurrent(); signal.throwIfAborted(); },
       });
-      if (!sent.ok || sent.targetSessionId !== lane) throw new Error('The original activity did not accept the input.');
+      if (!sent.ok) throw new Error(sent.message || 'The original activity did not accept the input.');
+      if (sent.targetSessionId !== lane) throw new Error('The original activity did not accept the input.');
       await args.onAdmitted?.();
     });
     if (result.idleTimeout) throw new NativeActivityIdleTimeout();
-    if (result.outcome !== 'completed') throw new Error('The native Agent Bot activity did not finish.');
+    if (result.outcome !== 'completed') {
+      if (result.outcome === 'interrupted') throw new Error('The native Agent Bot activity was interrupted.');
+      const failure = inputCoordinator.getProjection(lane).error?.trim();
+      throw new Error(failure || 'The native Agent Bot activity did not finish.');
+    }
     await assertCurrent();
     return readNativeActivityAnswer(owner, lane, clientId, result.outputId);
   };
@@ -20143,7 +20149,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       ...(systemEvent && { systemEvent }),
     };
     const settleDuplexInput = async (input: ParallelBuddyInput, rootId: string,
-      outcome: 'completed' | 'failed' | 'interrupted', delegated?: boolean, retryFrom?: 'failed' | 'interrupted') => {
+      outcome: 'completed' | 'failed' | 'interrupted', delegated?: boolean, retryFrom?: 'failed' | 'interrupted',
+      failureReason?: string) => {
       if (outcome === 'completed' && pendingCoordinatorPublish.has(coordinationPublishKey(sessionId, rootId, input.clientId))) {
         if (await updateAgentBotInput(owner, sessionId, input.clientId, meta =>
           patchAgentBotTarget(meta, rootId, { delegated: true, executionAction: 'coordinated' }))) {
@@ -20154,8 +20161,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const covered = delegated && (await buddyActivities.listDuplexProjects(sessionId, buddyReceiptPorts(owner), { rootId, exhaustive: true }))
         .some(project => project.inputIds.includes(input.clientId));
       if (await updateAgentBotInput(owner, sessionId, input.clientId, meta =>
-        patchAgentBotTarget(meta, rootId, covered && meta.targets
-          ? { delegated: true, ...(retryFrom && { state: 'running' as const }) } : { state: outcome }, retryFrom))) {
+        patchAgentBotTarget(meta, rootId, {
+          ...(covered && meta.targets
+            ? { delegated: true, ...(retryFrom && { state: 'running' as const }) }
+            : { state: outcome }),
+          ...(outcome === 'failed' && failureReason ? { failureReason } : {}),
+        }, retryFrom))) {
         await broadcastMessageAgentMetaUpdate(sessionId, input.clientId, ownerScope);
       }
       if (covered) await reconcileDuplexProjectTargets(owner, sessionId, rootId, [input.clientId]);

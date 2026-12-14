@@ -10,6 +10,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Tip } from '@/components/ui/tooltip';
 import type { AgentBotActivityArchiveRequest, AgentBotActivityItem } from '../../../shared/agentBotActivities';
+import { localizeSubscriptionAccountError } from '@cindy/maker-shared/error-redaction';
 import { agentBotActivityVisualStatus } from './agentBotActivityPresentation';
 import { AgentBotCloseoutProgress, agentBotActivityPhase } from './AgentBotActivityWorkspace';
 import { BotTaskStatusIcon } from './BotTaskStatusIcon';
@@ -28,7 +29,7 @@ export function AgentBotActivityHeader({ activity, heading, pending, onAction, t
   onOpenSource(): void;
   onOpenResult(): void;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const archived = activity.archivedAt !== undefined;
   const canClose = !archived && activity.canSupplement
     && (activity.state === 'completed' || activity.state === 'failed' || (activity.executionSessionCount ?? activity.projects.length) > 0);
@@ -37,6 +38,9 @@ export function AgentBotActivityHeader({ activity, heading, pending, onAction, t
   const activityLabel = archived ? t('bots.activity.archivedStatusDetail', { phase }) : phase;
   const count = activity.executionSessionCount ?? activity.projects.length;
   const result = activity.transcript?.latestResult;
+  const failureReason = activity.state === 'failed' && activity.failureReason
+    ? localizeSubscriptionAccountError(activity.failureReason, t, i18n?.resolvedLanguage ?? i18n?.language) ?? activity.failureReason
+    : undefined;
   const hasMenu = canClose || Boolean(activity.sourceClientId) || Boolean(result);
   return <header className="shrink-0 border-b border-[var(--border-default)] [container-type:inline-size]" data-testid="agent-bot-activity-header">
     <div className="flex min-h-10 min-w-0 items-center gap-1 px-2">
@@ -112,6 +116,8 @@ export function AgentBotActivityHeader({ activity, heading, pending, onAction, t
           <span>{t('bots.activity.queuedSupplements', { count: activity.queuedInputs })}</span>
         </>}
       </div>
+      {failureReason && <p data-agent-bot-activity-failure title={failureReason}
+        className="mt-1 line-clamp-2 break-words text-11 leading-[1.35] text-[var(--error-fg)]">{failureReason}</p>}
     </div>
     <AgentBotCloseoutProgress item={activity} working={pending === activity.rootId} />
   </header>;

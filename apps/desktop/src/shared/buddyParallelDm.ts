@@ -68,6 +68,7 @@ export interface AgentBotInputTarget extends AgentBotActivityIdentity {
   useQuote?: boolean;
   receiptTargetInputId?: string;
   state: ParallelBuddyState;
+  failureReason?: string;
   startupContinuationId?: string;
   pausedAtStartup?: boolean;
   delegated?: boolean;
@@ -110,6 +111,7 @@ export interface ParallelBuddyMeta extends AgentBotActivityIdentity {
   startupContinuationId?: string;
   pausedAtStartup?: boolean | 1;
   state: ParallelBuddyState;
+  failureReason?: string;
   delegated?: boolean;
   executionAction?: 'dispatched' | 'continued' | 'coordinated';
   silent?: boolean;
@@ -130,6 +132,7 @@ export function parallelBuddyTargets(meta: ParallelBuddyMeta): readonly AgentBot
   return meta.targets ?? [{
     rootId: meta.rootId,
     state: meta.state,
+    ...(meta.failureReason ? { failureReason: meta.failureReason } : {}),
     startupContinuationId: meta.startupContinuationId,
     pausedAtStartup: Boolean(meta.pausedAtStartup),
     ...(meta.delegated ? { delegated: true } : {}),

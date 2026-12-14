@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { HostToolRun, LocalAgentRuntime } from '../local-agent/server.js';
+import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 import { AgentBotDecisionProblem, agentBotDecisionObject, type AgentBotAction, type AgentBotAuthority, type AgentBotControlGrant } from './agentBotDecision.js';
+import { redactLocalPathText } from './coldPiRehydrationFailure.js';
 import { AgentBotRouterModelUnavailable, AgentBotRoutingUnavailable } from './agentBotRoutingRuntime.js';
 import type { AgentBotActivityIdentity, AgentBotCollaborationMode, AgentBotReceiptSource, AgentBotContextTurnRef, AgentBotInputTarget, AgentBotRouteContext, AgentBotTargetIntent, ParallelBuddyInput, ParallelBuddyMeta } from '../../shared/buddyParallelDm.js';
 import type { AgentBotActivityArchiveResult, AgentBotActivityCloseout } from '../../shared/agentBotActivities.js';
@@ -20,6 +22,11 @@ export type AgentBotRoutingInput = ParallelBuddyInput & {
   systemEvent?: ParallelBuddyMeta['systemEvent'];
 };
 type Input = AgentBotRoutingInput;
+
+function agentBotFailureReason(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  return redactLocalPathText(redactSensitiveText(message)).replace(/\s+/g, ' ').trim().slice(0, 800);
+}
 
 export function agentBotMergedReplyInstruction(inputs: readonly (Input & { part?: string })[], lastInputId: string): string {
   if (inputs.length < 2 || inputs.at(-1)?.clientId !== lastInputId) return '';
@@ -500,7 +507,8 @@ export interface AgentBotDuplexPorts {
   publish(rootId: string, inputs: Input[], text: string, statusOnly?: true): Promise<{
     published: boolean; delegated: boolean; delivered: boolean; uncovered?: readonly string[];
   }>;
-  settle(input: Input, rootId: string, result: 'completed' | 'failed' | 'interrupted', delegated?: boolean): Promise<void>;
+  settle(input: Input, rootId: string, result: 'completed' | 'failed' | 'interrupted', delegated?: boolean,
+    retryFrom?: 'failed' | 'interrupted', failureReason?: string): Promise<void>;
   afterPublishSettle?(
     rootId: string,
     inputs: Input[],
@@ -799,6 +807,7 @@ export function createAgentBotDuplex() {
       let result: 'completed' | 'failed' | 'interrupted' = 'failed';
       let delegated = false;
       let uncovered: readonly string[] = [];
+      let failureReason: string | undefined;
       try {
         if (batch[0]?.input.receipt && chat.routingCount) await chat.routing;
         await ports.waitUntilReady(executionSignal);
@@ -849,6 +858,7 @@ export function createAgentBotDuplex() {
           }
         }
         result = executionSignal.aborted ? 'interrupted' : 'failed';
+        failureReason = result === 'failed' ? agentBotFailureReason(error) : undefined;
       } finally {
         if (activity.runAbort === runAbort) activity.runAbort = undefined;
       }
@@ -857,7 +867,11 @@ export function createAgentBotDuplex() {
       activity.inputs = activity.inputs.filter(({ input }) => !settled.has(input.clientId));
       for (const { input, ports: source } of batch) {
         const state = uncovered.length && !uncovered.includes(input.clientId) ? 'completed' : result;
-        await source.settle(input, activity.id, state, delegated).catch(source.warn);
+        if (failureReason && state === 'failed') {
+          await source.settle(input, activity.id, state, delegated, undefined, failureReason).catch(source.warn);
+        } else {
+          await source.settle(input, activity.id, state, delegated).catch(source.warn);
+        }
       }
       if (ports.afterPublishSettle) {
         if (activity.closing && result === 'completed' && !delegated && chat.routingCount) {
@@ -1209,8 +1223,14 @@ export function createAgentBotDuplex() {
           }).catch(ports.warn);
         }
       }
+      const failureReason = chat.controller.signal.aborted ? undefined : agentBotFailureReason(error);
       for (const root of boundRoots) {
-        await ports.settle(input, root, chat.controller.signal.aborted ? 'interrupted' : 'failed').catch(ports.warn);
+        const state = chat.controller.signal.aborted ? 'interrupted' : 'failed';
+        if (failureReason) {
+          await ports.settle(input, root, state, undefined, undefined, failureReason).catch(ports.warn);
+        } else {
+          await ports.settle(input, root, state).catch(ports.warn);
+        }
       }
       pump(chat);
       return false;

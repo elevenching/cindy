@@ -317,6 +317,15 @@ describe('AgentBotActivityProcess', () => {
     expect(screen.queryByText(/closeoutFailure|closeoutPending/)).toBeNull();
   });
 
+  it('shows the localized failure reason on a failed activity and its input footer', () => {
+    h.rows = [{ rootId: 'root-1', title: 'Failed task', sessionId: 'lane', updatedAt: 20,
+      state: 'failed', projects: [], canSupplement: true,
+      failureReason: '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable' }];
+    render(<AgentBotActivityProcess state={tabState} ctx={tabCtx} />);
+    const header = within(screen.getByTestId('agent-bot-activity-header'));
+    expect(header.getByText('chat.subscriptionAccountError.unavailable')).toBeTruthy();
+  });
+
   it('sends the independent archive action from the activity menu', async () => {
     h.rows = [{ rootId: 'root-1', title: 'Completed task', sessionId: 'lane', updatedAt: 20,
       state: 'completed', projects: [], canSupplement: true }];
@@ -792,6 +801,18 @@ it('retains completed activity links alongside queued, failed and unconfirmed in
     title: undefined,
     activity: true,
   });
+});
+
+it('shows the localized failure reason beside a failed input status', () => {
+  render(<AgentBotUserActivityFooter clientId="user-message" meta={{
+    rootId: 'r-failed', state: 'failed', surface: 'agent-duplex',
+    targets: [{ rootId: 'r-failed', state: 'failed',
+      failureReason: '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable' }],
+  }} botId="bot-1" sessionId="lead-1" />);
+  expect(screen.getByText('bots.duplex.inputFailed')).toBeTruthy();
+  const reason = document.querySelector('[data-agent-bot-failure-reason]');
+  expect(reason?.textContent).toBe('chat.subscriptionAccountError.unavailable');
+  expect(reason?.getAttribute('title')).toBe('chat.subscriptionAccountError.unavailable');
 });
 
 it('folds silent dispatch and continuation into one trigger and opens each exact activity', () => {

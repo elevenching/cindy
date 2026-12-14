@@ -1750,6 +1750,21 @@ describe('same-engine selection at send', () => {
     expect(h.apply).toHaveBeenCalledTimes(1);
   });
 
+  it('repairs an unhealthy session account before applying a pending same-engine selection', async () => {
+    const pending = createPendingAgentSwitchRegistry();
+    const order: string[] = [];
+    const { deps } = makeDeps({
+      pendingSwitches: pending,
+      getLiveSession: vi.fn(() => null),
+      prepareUnhealthySession: vi.fn(async () => { order.push('repair'); return true; }),
+      selectSameAgentModel: vi.fn(async () => { order.push('select'); return { deferred: false }; }),
+      bootstrapSwitchedSession: vi.fn(async () => { order.push('bootstrap'); }),
+    });
+    await pending.set('s1', { sameAgentSelection: true, targetAgentKind: 'codex', model: 'gpt-6-astra', providerId: 'openai' });
+    await applyPendingAgentSwitchIfIdle(deps, 's1', { bootstrapAfterSwitch: true });
+    expect(order).toEqual(['repair', 'select', 'bootstrap']);
+  });
+
   it('does not apply before a running turn settles, or when send has been canceled', async () => {
     const h = selectionHarness();
     await performSessionAgentSwitch(h.deps, validParams);

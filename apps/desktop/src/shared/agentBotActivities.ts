@@ -30,6 +30,7 @@ export interface AgentBotActivityItem {
   projects: BuddyActivityView[];
   executionSessionCount?: number;
   archivedAt?: number;
+  failureReason?: string;
   closeout?: AgentBotActivityCloseout;
   closeoutInProgress?: boolean;
   inputRevision?: string;

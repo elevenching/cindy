@@ -1185,7 +1185,7 @@ it('excludes unbound failed receipts and observations from activity roots withou
   add('automatic', 2, { receipt: { messageId: 'post' } });
   add('system', 3, { systemEvent: { action: 'restore' } });
   add('relay', 4, { receipt: { messageId: 'post' }, targets: [{ rootId: 'real', state: 'completed' }] });
-  add('failed', 5, {});
+  add('failed', 5, { failureReason: '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable' });
   add('unbound', 6, { routingOutcome: 'classifying' });
   for (const state of ['failed', 'interrupted'] as const) {
     const id = 'unassigned-' + state;
@@ -1198,6 +1198,23 @@ it('excludes unbound failed receipts and observations from activity roots withou
     'legacy', { state: 'failed' })).toEqual({ rootId: 'legacy', state: 'failed', surface: 'agent-duplex' });
   const rows = await readAgentBotActivityInbox(db, { sessionId: 'lead' }, { botId: 'bot', clearedAt: null }, [], () => false);
   expect(rows.map(row => [row.rootId, row.state])).toEqual([['failed', 'failed'], ['real', 'completed']]);
+  expect(rows[0]?.failureReason).toBe('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
+});
+
+it('stores a failure reason on a failed target and clears it when the target is retried', () => {
+  const failed = patchAgentBotTarget({ rootId: 'r', state: 'running', surface: 'agent-duplex' }, 'r', {
+    state: 'failed', failureReason: '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable',
+  });
+  expect(failed).toMatchObject({ state: 'failed', failureReason: '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable' });
+  expect(patchAgentBotTarget(failed!, 'r', { state: 'running' }, 'failed')).not.toHaveProperty('failureReason');
+  const multi = patchAgentBotTarget({ rootId: 'a', state: 'running', surface: 'agent-duplex',
+    targets: [{ rootId: 'a', state: 'running' }, { rootId: 'b', state: 'running' }] }, 'b', {
+    state: 'failed', failureReason: 'boom',
+  });
+  expect(multi?.targets?.find(target => target.rootId === 'b')).toMatchObject({ state: 'failed', failureReason: 'boom' });
+  expect(multi?.targets?.find(target => target.rootId === 'a')).not.toHaveProperty('failureReason');
+  expect(patchAgentBotTarget(multi!, 'b', { state: 'completed' }, 'failed')?.targets?.find(target => target.rootId === 'b'))
+    .not.toHaveProperty('failureReason');
 });
 
 it('projects only this chat’s surviving activity, with project decisions and the native lane', async () => {
