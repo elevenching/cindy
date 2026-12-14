@@ -83,7 +83,7 @@ interface CloseoutWriteGuard {
   beforeWrite(): void;
 }
 
-function closeoutGuard(sessionId: string, rootId: string, guard: CloseoutWriteGuard, archiveOnly = false) {
+function closeoutGuard(sessionId: string, rootId: string, guard: CloseoutWriteGuard) {
   const meta = sql`case when json_valid(${closeoutInput.agentMeta}) then ${closeoutInput.agentMeta} end`;
   const targets = sql`json_each(coalesce(json_extract(${meta}, '$.buddyParallel.targets'),
     json_array(json_extract(${meta}, '$.buddyParallel'))))`;
@@ -101,7 +101,7 @@ function closeoutGuard(sessionId: string, rootId: string, guard: CloseoutWriteGu
           and ${botDelegations.runSequence} = json_extract(expected.value, '$.revision')
           and ${botDelegations.parentSessionId} = ${sessionId} and ${botDelegations.requestingBotId} = ${guard.botId}
           and ${botDelegations.status} = 'completed' and ${botDelegations.completionDeliveredAt} is not null
-          and ${sessions.status} = 'archived'))` : sql``;
+          and ${sessions.status} in ('active', 'archived')))` : sql``;
   const replyGuard = guard.replyId ? sql`
     and exists (select 1 from ${messages} as closeout_reply where ${closeoutReply.sessionId} = ${sessionId}
       and ${closeoutReply.clientId} = ${guard.replyId} and ${closeoutReply.role} = 'assistant'
@@ -122,8 +122,7 @@ function closeoutGuard(sessionId: string, rootId: string, guard: CloseoutWriteGu
         and json_extract(${meta}, '$.buddyParallel.receipt') is null
         and json_extract(${meta}, '$.buddyParallel.systemEvent') is null)
         or exists (select 1 from ${targets} as target where json_extract(target.value, '$.rootId') = ${rootId}
-          and json_extract(target.value, '$.state') in ('accepted', 'running')
-          and (${archiveOnly ? 1 : 0} = 0 or coalesce(json_extract(target.value, '$.delegated'), 0) = 0))))
+          and json_extract(target.value, '$.state') in ('accepted', 'running'))))
     ${replyGuard}
     ${expectedExecutions}`;
 }
@@ -132,19 +131,10 @@ export function writeAgentBotActivityCloseout(
   owner: Parameters<typeof writeActivityRoot>[0], sessionId: string, rootId: string, receipt: AgentBotActivityCloseout,
   final?: CloseoutWriteGuard,
 ) {
-  const archivePath = rootMetadataPath('agentBotArchivedAt', rootId);
   const closeoutPath = rootMetadataPath('agentBotCloseout', rootId);
   const updated = sql`json_set(${duplexMetaJson}, ${closeoutPath}, json(${JSON.stringify(receipt)}))`;
-  return writeActivityRoot(owner, sessionId, rootId, receipt.phase === 'completed'
-    ? sql`json_set(${updated}, ${archivePath}, ${Date.now()})` : updated,
+  return writeActivityRoot(owner, sessionId, rootId, updated,
     final?.beforeWrite, final && closeoutGuard(sessionId, rootId, final));
-}
-
-export function finalizeAgentBotArchiveOnly(
-  owner: Parameters<typeof writeActivityRoot>[0], sessionId: string, rootId: string, guard: CloseoutWriteGuard,
-) {
-  return writeActivityRoot(owner, sessionId, rootId,
-    sql`json_set(${duplexMetaJson}, ${rootMetadataPath('agentBotArchivedAt', rootId)}, ${Date.now()})`, guard.beforeWrite, closeoutGuard(sessionId, rootId, guard, true));
 }
 
 export async function readAgentBotActivityInbox(
@@ -231,7 +221,7 @@ export async function readAgentBotActivityInbox(
   const links = await db.select({ route: botSessionLinks.routeKey, id: sessions.id, title: sessions.title })
     .from(botSessionLinks).innerJoin(sessions, eq(sessions.id, botSessionLinks.sessionId))
     .where(and(eq(botSessionLinks.botId, bot.botId), eq(botSessionLinks.role, 'thread'),
-      isNull(botSessionLinks.archivedAt), eq(sessions.source, 'bot'), eq(sessions.status, 'active'),
+      isNull(botSessionLinks.archivedAt), eq(sessions.source, 'bot'), inArray(sessions.status, ['active', 'archived']),
       inArray(botSessionLinks.routeKey, ids.map(id => agentBotActivityRouteKey(query.sessionId, id)))));
   const lanes = new Map(links.map(link => [parseAgentBotActivityRouteKey(link.route)?.rootClientId, link]));
   const [queue] = query.transcript ? await db.select({ count: sql<number>`count(*)` }).from(messages)

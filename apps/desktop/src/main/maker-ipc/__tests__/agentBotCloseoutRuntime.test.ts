@@ -17,7 +17,7 @@ it('restores only the current agent closeout receipt with the same lane and perm
   expect(readCloseoutResumeReceipt(activity, authorization, 'bypassPermissions')).toBeUndefined();
 });
 
-it('closes a query and a project through bounded tools, then rechecks blockers before finalization', async () => {
+it('cleans registered temporary resources without archiving, then rechecks closeout blockers', async () => {
   const execution = (id: string, kind: 'query' | 'project', worktree: CloseoutExecution['worktree']): CloseoutExecution => ({
     sessionId: id, title: id, activities: [{ id, kind, phase: 'completed', revision: 2, deliveryVisible: true }],
     status: 'active', busy: false, protected: false, worktree,
@@ -26,12 +26,6 @@ it('closes a query and a project through bounded tools, then rechecks blockers b
   const query = execution('query', 'query', { status: 'none' });
   const project = execution('project', 'project', { status: 'clean_merged', branch: 'activity', sourceBranch: 'dev' });
   const temp = { sessionId: 'lane', hasRegistered: true, registeredCount: 1, hasUnregisteredEntries: false, activeIds: ['registered'] };
-  const archive = vi.fn(async (sessionId: string) => {
-    const target = sessionId === query.sessionId ? query : project;
-    target.status = 'archived';
-    target.result = { sessionId, title: target.title, state: target === project ? 'recycled' : 'archived' };
-    return target.result;
-  });
   const recycle = vi.fn(async () => {
     temp.hasRegistered = false;
     return [{ sessionId: 'lane', title: 'Temporary', resource: 'temporary' as const, state: 'recycled' as const }];
@@ -39,21 +33,20 @@ it('closes a query and a project through bounded tools, then rechecks blockers b
   const persist = vi.fn(async () => undefined);
   const runtime = createAgentBotCloseoutRuntime({
     request: { inputId: 'turn', permissionMode: 'auto' },
-    receipt: { id: 'closeout', updatedAt: 12, inputRevision: '2:2', phase: 'working', items: [] }, allowRetain: false,
-    list: async () => ({ executions: [query, project], temporary: [temp] }), archive, recycle, persist,
+    receipt: { id: 'closeout', updatedAt: 12, inputRevision: '2:2', phase: 'working', items: [] },
+    list: async () => ({ executions: [query, project], temporary: [temp] }), recycle, persist,
   });
   const assertCurrent = () => undefined;
   expect(await runtime.invoke({ action: 'inspect_closeout' }, assertCurrent)).toMatchObject({ ok: true, closeout: { executions: [query, project] } });
-  expect(await runtime.invoke({ action: 'archive_execution', session_ids: ['query', 'foreign'] }, assertCurrent))
-    .toMatchObject({ ok: false, errorCode: 'NOT_FOUND' });
-  expect(await runtime.invoke({ action: 'archive_execution', preserve_dirty_worktree: true }, assertCurrent))
+  expect(await runtime.invoke({ action: 'archive_execution' }, assertCurrent))
     .toMatchObject({ ok: false, errorCode: 'PERMISSION_DENIED' });
-  expect(archive).not.toHaveBeenCalled();
   expect(await runtime.invoke({ action: 'commit_closeout' }, assertCurrent)).toMatchObject({ ok: false, errorCode: 'CLOSEOUT_BLOCKED' });
-  expect(await runtime.invoke({ action: 'archive_execution' }, assertCurrent)).toMatchObject({ ok: true });
+  query.result = { sessionId: 'query', title: query.title, state: 'retained' };
+  project.result = { sessionId: 'project', title: project.title, state: 'recycled' };
   expect(await runtime.invoke({ action: 'recycle_temporary', session_id: 'lane' }, assertCurrent)).toMatchObject({ ok: true });
   expect(await runtime.invoke({ action: 'commit_closeout', summary: 'Finished' }, assertCurrent)).toEqual({ ok: true, staged: true });
   expect(runtime.receipt()).toMatchObject({ phase: 'ready', summary: 'Finished' });
+  expect([query.status, project.status]).toEqual(['active', 'active']);
   expect(await runtime.canFinalize()).toBe(true);
   project.busy = true;
   expect(await runtime.canFinalize()).toBe(false);
@@ -68,12 +61,11 @@ it('preserves explicit viewed, remote_viewed, and unarchived closeout blocker re
   };
   const runtime = createAgentBotCloseoutRuntime({
     request: { inputId: 'turn', permissionMode: 'auto' },
-    receipt: { id: 'closeout-2', updatedAt: 13, inputRevision: '3:1', phase: 'working', items: [] }, allowRetain: false,
+    receipt: { id: 'closeout-2', updatedAt: 13, inputRevision: '3:1', phase: 'working', items: [] },
     list: async () => ({
       executions: [viewedExecution],
       temporary: [{ sessionId: 'exec-viewed', hasRegistered: true, registeredCount: 1, hasUnregisteredEntries: false, activeIds: ['a'] }],
     }),
-    archive: async () => viewedExecution.result,
     recycle: async () => [{ sessionId: 'exec-viewed', title: 'Viewed execution · Temp', resource: 'temporary', state: 'pending', reason: 'unarchived' }],
     persist: async () => undefined,
   });
@@ -102,9 +94,8 @@ it('reports busy when a retained execution becomes busy before finalization', as
   };
   const runtime = createAgentBotCloseoutRuntime({
     request: { inputId: 'turn', permissionMode: 'auto' },
-    receipt: { id: 'closeout-3', updatedAt: 14, inputRevision: '4:1', phase: 'working', items: [] }, allowRetain: true,
+    receipt: { id: 'closeout-3', updatedAt: 14, inputRevision: '4:1', phase: 'working', items: [] },
     list: async () => ({ executions: [retainedExecution], temporary: [] }),
-    archive: async () => retainedExecution.result,
     recycle: async () => [],
     persist: async () => undefined,
   });
@@ -144,10 +135,8 @@ it('keeps a conditional inspection read-only and stages an Agent decision even w
   const runtime = createAgentBotCloseoutRuntime({
     receipt: { id: 'closeout', mode: 'agent', phase: 'working', updatedAt: 1, inputRevision: '1:1', items: [] },
     request: { inputId: 'chat-turn', permissionMode: 'auto' },
-    allowRetain: false,
     readOnlyInspection: true,
     list: async () => ({ executions: [], temporary: [] }),
-    archive: vi.fn(),
     recycle: vi.fn(),
     persist,
   });
@@ -167,9 +156,7 @@ it('yields to the accepted execution and allows another execution on a fresh che
   const options = {
     receipt: { id: 'closeout', mode: 'agent' as const, phase: 'working' as const, updatedAt: 1, inputRevision: '1:1', items: [] },
     request: { inputId: 'turn', permissionMode: 'auto' },
-    allowRetain: false,
     list: vi.fn(async () => ({ executions: [], temporary: [] })),
-    archive: vi.fn(),
     recycle: vi.fn(),
     persist: vi.fn(),
   };

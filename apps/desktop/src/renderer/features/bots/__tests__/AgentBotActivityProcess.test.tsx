@@ -305,6 +305,30 @@ describe('AgentBotActivityProcess', () => {
     await waitFor(() => expect(h.changeArchive).toHaveBeenCalledTimes(2));
   });
 
+  it('keeps a completed closeout open with a fresh closeout action and separate archive', () => {
+    h.rows = [{ rootId: 'root-1', title: 'Completed task', sessionId: 'lane', updatedAt: 20,
+      state: 'completed', projects: [], canSupplement: true,
+      closeout: { id: 'request', updatedAt: 20, inputRevision: '1:1', phase: 'completed', items: [] } }];
+    render(<AgentBotActivityProcess state={tabState} ctx={tabCtx} />);
+    const header = within(screen.getByTestId('agent-bot-activity-header'));
+    expect(header.queryByRole('button', { name: 'bots.activity.closeoutRetry' })).toBeNull();
+    expect(header.getByRole('button', { name: 'bots.activity.closeout' })).toBeTruthy();
+    expect(header.getByRole('button', { name: 'ccAgent.sessionHeader.moreActions' })).toBeTruthy();
+    expect(screen.queryByText(/closeoutFailure|closeoutPending/)).toBeNull();
+  });
+
+  it('sends the independent archive action from the activity menu', async () => {
+    h.rows = [{ rootId: 'root-1', title: 'Completed task', sessionId: 'lane', updatedAt: 20,
+      state: 'completed', projects: [], canSupplement: true }];
+    h.changeArchive.mockResolvedValueOnce('ok');
+    render(<AgentBotActivityProcess state={tabState} ctx={tabCtx} />);
+    fireEvent.keyDown(screen.getByRole('button', { name: 'ccAgent.sessionHeader.moreActions' }), { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.activity.archive' }));
+    expect(h.changeArchive).toHaveBeenCalledExactlyOnceWith({
+      sessionId: 'lead-1', rootId: 'root-1', updatedAt: 20, action: 'archive',
+    });
+  });
+
   it('hands an older activity to the main chat when supplementing from a popout', async () => {
     h.sidebarTabWindow = true;
     h.rows = [{ rootId: 'root-1', title: 'Historical calculation', sessionId: null, updatedAt: 20,

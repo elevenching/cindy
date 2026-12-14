@@ -1434,7 +1434,7 @@ export type DbTxResultByName = {
   'sessions.renameTitles': SessionsRenameTitleResult[];
   'sessions.setStatus': SessionsSetStatusResultItem[];
   'sessions.setTerminalStatus': SessionsSetTerminalStatusResult;
-  'agentBot.archiveIdle': { archived: boolean; sessions: string[]; timestamp?: number };
+  'agentBot.archiveIdle': { archived: boolean; restored?: true; sessions: string[]; timestamp?: number };
   'recentWorkdirs.mergeWindowsIdentity': undefined;
   'recentWorkdirs.removeWindowsIdentity': { changes: number };
   'pluginUsage.execute': PluginUsageHandle | null;

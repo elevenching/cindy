@@ -146,9 +146,11 @@ describe('agentBotActivityPolicy', () => {
     expect(implementation.message).toBe(ownerText);
     expect(implementation.context).toContain(original);
     expect(implementation.context).toContain('按约定核验');
+    const delivery = agentBotExecutionRequest([{ id: 'delivery', text: '集成到 dev，收尾交付', constraints: [] }], '');
+    expect(delivery).toMatchObject({ message: '集成到 dev，收尾交付', context: expect.stringContaining('workspace that owns the work') });
     expect(implementation.context).not.toContain('proposal');
     expect(buildAgentBotActivityTurnEnvelope({ isInitialTurn: false, explicitPointer: null, projects: [],
-      ownerText, afterDelivery: 'closeout' })).toContain('after verified delivery');
+      ownerText, afterDelivery: 'closeout' })).toContain('Review the whole requested outcome before publishing');
   });
 
   it('keeps routine delegated replies in the activity and allows explicit owner-facing updates', () => {

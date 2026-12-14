@@ -1243,13 +1243,13 @@ export function createAgentBotDuplex() {
       });
     },
     changeArchive(sessionId: string, rootId: string, archive: boolean,
-      write: () => Promise<AgentBotActivityArchiveResult>, automatic = false) {
+      write: () => Promise<AgentBotActivityArchiveResult>, automatic = false, retainActivity = false) {
       const chat = chatFor(sessionId);
       return admit(chat, async () => {
         const activity = chat.activities.get(rootId);
         if (archive && ((automatic && chat.routingCount) || activity?.running || activity?.inputs.length)) return 'busy';
         const result = await write();
-        if (archive && result === 'ok') chat.activities.delete(rootId);
+        if (archive && !retainActivity && result === 'ok') chat.activities.delete(rootId);
         if (!archive && result === 'ok') chat.restored = false;
         return result;
       });

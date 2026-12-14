@@ -70,7 +70,7 @@ export function AgentBotActivityHeader({ activity, heading, pending, onAction, t
         {canClose && (
           <button type="button" disabled={disabled} onClick={() => onAction('closeout')}
             className="inline-flex h-7 shrink-0 items-center whitespace-nowrap rounded-lg bg-[var(--surface-chip)] px-2 text-12 font-medium text-foreground transition-colors enabled:hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)] disabled:text-[var(--text-disabled)]">
-            {t(activity.closeout ? 'bots.activity.closeoutRetry' : 'bots.activity.closeout')}
+            {t(activity.closeout && activity.closeout.phase !== 'completed' ? 'bots.activity.closeoutRetry' : 'bots.activity.closeout')}
           </button>
         )}
         {hasMenu && (

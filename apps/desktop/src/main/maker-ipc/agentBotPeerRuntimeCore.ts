@@ -53,7 +53,6 @@ export interface PeerRuntimeProject {
 
 export interface PeerRuntimeCloseoutResources {
   list(): Promise<CloseoutInventory & { activitySessionId: string | null }>;
-  archive(sessionId: string, retain: boolean, assertCaller: () => void): Promise<AgentBotCloseoutItem>;
   recycle(sessionId: string, assertCaller?: () => void): Promise<AgentBotCloseoutItem[]>;
   releaseRuntime(sessionId: string, signal?: AbortSignal): Promise<AgentBotCloseoutItem['reason'] | 'absent' | undefined>;
   executionBusy(sessionId: string, input?: string): Promise<boolean>;
@@ -76,9 +75,8 @@ export interface PeerActivityRuntimePorts {
   hasCoordinationJob(correlationId: string | undefined): boolean;
   temporaryOwner(): { root: string; registryRoot: string; assertCurrent(): void };
   buildCloseoutResources(rootId: string, item: AgentBotActivityItem, projects: PeerRuntimeProject[]): PeerRuntimeCloseoutResources;
-  runArchiveMutation(
+  runCloseoutMutation(
     rootId: string,
-    archive: boolean,
     write: () => Promise<'ok' | 'busy' | 'changed' | 'pending'>,
   ): Promise<'ok' | 'busy' | 'changed' | 'pending'>;
   applyArchiveAction(rootId: string, action: 'archive' | 'restore', updatedAt?: number): Promise<'ok' | 'busy' | 'changed' | 'pending'>;
@@ -382,7 +380,7 @@ export async function runHostDirectPeerCloseout(
     mode: 'host_direct',
     reason: 'changed',
   };
-  await ports.runArchiveMutation(targetRootId, true, async () => {
+  await ports.runCloseoutMutation(targetRootId, async () => {
     const projects = await ports.listProjects(targetRootId);
     const [item] = await readAgentBotActivityInbox(
       ports.db,
@@ -437,26 +435,12 @@ export async function runHostDirectPeerCloseout(
 
     const resources = ports.buildCloseoutResources(targetRootId, item, projects);
     const inventory = await resources.list();
-    let items: AgentBotCloseoutItem[] = [];
-    for (const exec of inventory.executions) {
-      if (exec.status === 'active') {
-        const archivedExec = await resources.archive(exec.sessionId, false, () => ports.assertCurrent());
-        items.push(archivedExec);
-        if (archivedExec.state !== 'archived' && archivedExec.state !== 'recycled') {
-          outcome = {
-            rootId: targetRootId,
-            title: item.title,
-            outcome: 'failed',
-            mode: 'host_direct',
-            reason: archivedExec.reason ?? 'archive_failed',
-            verifiedArchived: false,
-            currentState: item.state,
-          };
-          return 'changed';
-        }
-      } else {
-        items.push(exec.result);
-      }
+    let items = inventory.executions.map(execution => execution.result);
+    if (items.some(item => item.state === 'pending')) {
+      outcome = { rootId: targetRootId, title: item.title, outcome: 'blocked', mode: 'host_direct',
+        reason: items.find(entry => entry.state === 'pending')?.reason ?? 'verification_failed',
+        verifiedArchived: false, currentState: item.state };
+      return 'changed';
     }
 
     const executionIds = [...new Set([...projects.map(project => project.sessionId), ...(item.sessionId ? [item.sessionId] : [])])].sort();
@@ -556,7 +540,7 @@ export async function runHostDirectPeerCloseout(
       title: item.title,
       outcome: 'closed',
       mode: 'host_direct',
-      verifiedArchived: true,
+      verifiedArchived: false,
       currentState: item.state,
     };
     return 'ok';
@@ -570,7 +554,7 @@ export async function runHostDirectPeerCloseout(
       [],
       ports.pending,
     );
-    if (!verified || verified.archivedAt === undefined) {
+    if (!verified || (verified.archivedAt === undefined && verified.closeout?.phase !== 'completed')) {
       return {
         rootId: targetRootId,
         title: outcome.title,
@@ -905,7 +889,7 @@ export async function enrichPeerBatchResultsFromDb(
     const live = liveByRoot.get(entry.rootId);
     if (!live) return entry;
     const verifiedArchived = live.archivedAt !== undefined;
-    if (entry.outcome === 'closed' && !verifiedArchived) {
+    if (entry.outcome === 'closed' && !verifiedArchived && live.closeout?.phase !== 'completed') {
       return {
         ...entry,
         outcome: 'failed',

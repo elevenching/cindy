@@ -69,11 +69,9 @@ export function closeoutInventoryBlockers(inventory: CloseoutInventory, items: A
 
 export function createAgentBotCloseoutRuntime(input: {
   receipt: AgentBotActivityCloseout;
-  allowRetain: boolean;
   readOnlyInspection?: boolean;
   request: { inputId: string; permissionMode: string | null };
   list(): Promise<CloseoutInventory>;
-  archive(sessionId: string, retain: boolean, assertCaller: () => void): Promise<AgentBotCloseoutItem>;
   recycle(sessionId: string, assertCaller: () => void): Promise<AgentBotCloseoutItem[]>;
   persist(receipt: AgentBotActivityCloseout): Promise<void>;
 }) {
@@ -99,6 +97,9 @@ export function createAgentBotCloseoutRuntime(input: {
     return exclusive(async () => {
       assertCaller();
       if (continued) return { ok: false, errorCode: 'CONFLICT', message: 'Wait for the execution report to resume closeout.' };
+      if (command.action === 'archive_execution') {
+        return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'Archive the activity separately after closeout.' };
+      }
       const inventory = await input.list();
       assertCaller();
       if (command.action === 'inspect_closeout') {
@@ -115,22 +116,6 @@ export function createAgentBotCloseoutRuntime(input: {
         assertCaller();
         staged = true;
         return { ok: true, staged: true };
-      }
-      if (command.action === 'archive_execution') {
-        if (command.preserve_dirty_worktree && !input.allowRetain) {
-          return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'The owner must explicitly approve retaining the worktrees.' };
-        }
-        const scope = new Set(inventory.executions.map(execution => execution.sessionId));
-        const ids = new Set([...(command.session_ids ?? []), ...(command.session_id ? [command.session_id] : [])]);
-        if ([...ids].some(id => !scope.has(id))) return { ok: false, errorCode: 'NOT_FOUND', message: 'The execution is outside this activity.' };
-        if (input.readOnlyInspection) await input.persist(receipt);
-        const results = [];
-        for (const id of ids.size ? ids : scope) {
-          assertCaller();
-          results.push(await input.archive(id, command.preserve_dirty_worktree === true, assertCaller));
-        }
-        await save('working', await input.list());
-        return { ok: true, closeout: results };
       }
       const ids = inventory.temporary.map(entry => entry.sessionId);
       if (command.session_id && !ids.includes(command.session_id)) {

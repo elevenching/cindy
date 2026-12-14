@@ -486,20 +486,24 @@ describe('db worker tx handlers', () => {
         requesting_bot_id TEXT, created_at INTEGER, status TEXT, completion_delivered_at INTEGER, context_refs_json TEXT)`);
       await seedSession(client, 'lead', { status: 'active' });
       await seedSession(client, 'execution', { status: 'active' });
+      await seedSession(client, 'lane', { status: 'active' });
+      await client.exec("UPDATE sessions SET source = 'bot', last_activity_at = 180 WHERE id = 'lane'");
       await client.exec("INSERT INTO bot_profiles VALUES ('bot', 'lead', 'active')");
       await client.exec("INSERT INTO bot_session_links VALUES ('lead', 'bot', 'canonical', NULL, 1, NULL)");
+      await client.exec("INSERT INTO bot_session_links VALUES ('lane', 'bot', 'thread', NULL, 1, 'route')");
       await client.exec("INSERT INTO bot_profile_versions VALUES ('bot', 1, ?)", ['{"workMode":"agent-duplex"}']);
       const rootMeta = '{"buddyParallel":{"rootId":"root","state":"completed","surface":"agent-duplex"}}';
       await client.exec("INSERT INTO messages (id, session_id, client_id, role, content, created_at, agent_meta) VALUES ('input', 'lead', 'root', 'user', 'request', 50, ?)", [rootMeta]);
-      await client.exec(`UPDATE sessions SET workspace_kind = 'dialogue', project_dir = NULL, last_activity_at = 200,
+      await client.exec(`UPDATE sessions SET workspace_kind = 'dialogue', project_dir = '/repo', last_activity_at = 200,
         active_turn_started_at = 60, last_turn_ended_at = 120, created_by_session = '{"kind":"session","sessionId":"lead"}'
         WHERE id = 'execution'`);
-      const report = '{"version":1,"kind":"project","phase":"completed","finishedReportAt":100,"duplex":{"rootId":"root"}}';
+      const report = '{"version":1,"kind":"project","phase":"completed","finishedReportAt":100,"workbenchUrl":"http://localhost/task","duplex":{"rootId":"root"}}';
       await client.exec("INSERT INTO bot_delegations VALUES ('activity:test', 'execution', 'lead', 'bot', 1, 'completed', 105, ?)", [report]);
-      const archive = (cutoff: number) => client.tx('agentBot.archiveIdle', {
+      const args = {
         parent: 'lead', rootId: 'root', rootInputId: 'root', rootMeta, botId: 'bot', clearedAt: null,
-        lane: null, cutoff, executions: [{ sessionId: 'execution', finishedReportAt: 100 }],
-      });
+        lane: { id: 'lane', route: 'route' }, executions: [{ sessionId: 'execution', finishedReportAt: 100 }],
+      };
+      const archive = (cutoff: number) => client.tx('agentBot.archiveIdle', { ...args, cutoff });
       await client.exec(`INSERT INTO messages (id, session_id, client_id, role, content, created_at, agent_meta)
         VALUES ('late-output', 'lead', 'late-output', 'assistant', 'Late receipt', 205, ?)`, [rootMeta]);
       await expect(archive(200)).resolves.toMatchObject({ archived: false });
@@ -511,11 +515,37 @@ describe('db worker tx handlers', () => {
       await client.exec("INSERT INTO bot_delegations VALUES ('shared', 'execution', 'other', 'bot', 2, 'completed', 105, ?)", [report]);
       await expect(archive(200)).resolves.toMatchObject({ archived: false });
       await client.exec("DELETE FROM bot_delegations WHERE id = 'shared'");
-      await expect(archive(200)).resolves.toMatchObject({ archived: true, sessions: ['execution'] });
+      await client.exec("INSERT INTO schedules VALUES ('lane', 'active')");
+      await expect(archive(200)).resolves.toMatchObject({ archived: false });
+      await client.exec("DELETE FROM schedules");
+      await client.exec("INSERT INTO agent_input_queue_snapshots VALUES ('lane', '[{}]')");
+      await expect(archive(200)).resolves.toMatchObject({ archived: false });
+      await client.exec("DELETE FROM agent_input_queue_snapshots");
+      await client.exec(`INSERT INTO messages (id, session_id, client_id, role, content, created_at)
+        VALUES ('waiting-answer', 'lane', 'waiting-answer', 'ask_user', '{"status":"pending"}', 190)`);
+      await expect(archive(200)).resolves.toMatchObject({ archived: false });
+      await client.exec("UPDATE messages SET rewind_at = 200 WHERE id = 'waiting-answer'");
+      const archived = await archive(200);
+      expect(archived).toMatchObject({ archived: true, sessions: ['execution', 'lane'] });
       expect(await client.queryOne("SELECT status FROM sessions WHERE id = 'execution'")).toEqual({ status: 'archived' });
       expect(await client.queryOne("SELECT json_extract(agent_meta, '$.agentBotArchivedAt') AS archived FROM messages WHERE id = 'input'"))
         .toEqual({ archived: expect.any(Number) });
       await expect(archive(200)).resolves.toMatchObject({ archived: false });
+      const stored = await client.queryOne<{ agent_meta: string }>("SELECT agent_meta FROM messages WHERE id = 'input'");
+      await expect(client.tx('agentBot.archiveIdle', { ...args, rootMeta: stored!.agent_meta, cutoff: 200,
+        restoreAt: archived.timestamp })).resolves.toMatchObject({ restored: true, sessions: ['execution', 'lane'] });
+      expect(await client.queryOne("SELECT status FROM sessions WHERE id = 'lane'")).toEqual({ status: 'active' });
+      await expect(archive(200)).resolves.toMatchObject({ archived: false });
+      const restored = await client.queryOne<{ agent_meta: string }>("SELECT agent_meta FROM messages WHERE id = 'input'");
+      await client.exec(`INSERT INTO messages (id, session_id, client_id, role, content, created_at, agent_meta)
+        VALUES ('closeout-reply', 'lead', 'closeout-reply', 'assistant', 'Archived', 260,
+          '{"turnCompleted":true,"buddyParallel":{"rootId":"root"}}')`);
+      await expect(client.tx('agentBot.archiveIdle', { ...args, rootMeta: restored!.agent_meta,
+        cutoff: Date.now(), manual: true, sourceId: 'root', replyId: 'missing-reply' }))
+        .resolves.toMatchObject({ archived: false });
+      await expect(client.tx('agentBot.archiveIdle', { ...args, rootMeta: restored!.agent_meta,
+        cutoff: Date.now(), manual: true, sourceId: 'root', replyId: 'closeout-reply' }))
+        .resolves.toMatchObject({ archived: true, sessions: ['execution', 'lane'] });
     }, { useInlineWorker });
   });
 

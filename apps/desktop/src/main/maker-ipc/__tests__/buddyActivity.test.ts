@@ -14,7 +14,7 @@ import { agentBotAnswerId, readParallelBuddyMeta } from '../../../shared/buddyPa
 import { patchAgentBotTarget, readAgentBotCloseoutMaterial, readAgentBotContinuationOwnerText, readAgentBotControlSource, visibleDuplexGoals, readAgentBotActivityQuestionSource, readAgentBotBackground, readAgentBotDiscussionModel, readAgentBotEventIndex, reserveAgentBotAutomaticTurns, isAgentBotReceiptCurrent, readAgentBotGoalVersion, listAgentBotUnobservedPublications, readAgentBotRelayedEvidence, updateAgentBotInput } from '../agentBotLedger.js';
 import { AGENT_BOT_BACKGROUND_BUDGET, buildAgentBotActivityTurnEnvelope } from '../agentBotActivityPolicy.js';
 import { readAgentBotRoute } from '../agentBotDuplex.js';
-import { finalizeAgentBotArchiveOnly, readAgentBotActivityInbox, writeAgentBotActivityArchive, writeAgentBotActivityCloseout } from '../agentBotActivityInbox.js';
+import { readAgentBotActivityInbox, writeAgentBotActivityArchive, writeAgentBotActivityCloseout } from '../agentBotActivityInbox.js';
 import { readAgentBotActivityTranscript } from '../agentBotActivityTranscript.js';
 import { AgentBotCloseoutBlocked, finishAgentBotActivity, hasExternalCloseoutSend } from '../agentBotActivityCloseout.js';
 import { createAgentBotCloseoutRuntime, type CloseoutExecution } from '../agentBotCloseoutRuntime.js';
@@ -1307,7 +1307,9 @@ it('archives an exact root across inbox reads while keeping old messages, lanes 
   const [supplemented] = await read({ rootId: 'old' });
   const completed = { ...closeout, inputRevision: supplemented!.inputRevision!, phase: 'completed' as const };
   expect(await writeAgentBotActivityCloseout(owner, 'lead', 'old', completed)).toBe(true);
-  expect(await read({ archived: true })).toMatchObject([{ rootId: 'old', closeout: completed }, { rootId: 'linked' }]);
+  expect(await read({ rootId: 'old' })).toMatchObject([{ rootId: 'old', closeout: completed, canSupplement: true }]);
+  expect(await read({ archived: true })).toMatchObject([{ rootId: 'linked' }]);
+  expect(await writeAgentBotActivityArchive(owner, 'lead', 'old', 30)).toBe(true);
   expect(await writeAgentBotActivityArchive(owner, 'lead', 'old', null)).toBe(true);
   expect((await read({ rootId: 'old' }))[0]?.closeout).toBeUndefined();
 });
@@ -1344,8 +1346,6 @@ it('commits closeout only after the exact main-chat reply and settled input, inc
   insert.run('queued', 'queued', 'user', '"Wait"', body({ rootId: 'queued', state: 'accepted' }), 13);
   expect(await finalize()).toBe(false);
   sqlite.prepare("UPDATE messages SET rewind_at = 14 WHERE id = 'queued'").run();
-  expect(await finalize()).toBe(false);
-  sqlite.prepare("UPDATE sessions SET status = 'archived' WHERE id = 'closeout-execution'").run();
   sqlite.prepare("UPDATE bot_delegations SET run_sequence = 2 WHERE id = 'activity:finished'").run();
   expect(await finalize()).toBe(false);
   sqlite.prepare("UPDATE bot_delegations SET run_sequence = 1 WHERE id = 'activity:finished'").run();
@@ -1354,14 +1354,10 @@ it('commits closeout only after the exact main-chat reply and settled input, inc
   insert.run('system-observation', 'system-observation', 'user', '"Closeout event"',
     body({ rootId: 'system-observation', state: 'accepted', systemEvent: { activityId: secondary, action: 'closeout' } }), 16);
   expect(await finalize()).toBe(true);
-  expect((await read(secondary))[0]).toMatchObject({ closeout: { phase: 'completed' }, archivedAt: expect.any(Number) });
+  expect((await read(secondary))[0]).toMatchObject({ closeout: { phase: 'completed' }, canSupplement: true });
+  expect((await read(secondary))[0]?.archivedAt).toBeUndefined();
   expect((await read('original'))[0]?.archivedAt).toBeUndefined();
-  expect(await writeAgentBotActivityArchive(owner, 'lead', secondary, null)).toBe(true);
-  const [restored] = await read(secondary);
-  expect(restored?.closeout).toBeUndefined();
-  expect(restored?.archivedAt).toBeUndefined();
-  expect(await finalizeAgentBotArchiveOnly(owner, 'lead', secondary, guard)).toBe(true);
-  expect((await read(secondary))[0]?.closeout).toBeUndefined();
+  expect(sqlite.prepare("SELECT status FROM sessions WHERE id = 'closeout-execution'").pluck().get()).toBe('active');
 });
 
 it('keeps archivedAt together with historical failed execution state when reading archive history', async () => {
@@ -1391,7 +1387,7 @@ it('keeps archivedAt together with historical failed execution state when readin
   }]);
 });
 
-it.each(['acp', 'codex'])('retries an interrupted historical %s activity and publishes one result before archiving', async agentKind => {
+it.each(['acp', 'codex'])('retries an interrupted historical %s closeout and publishes one result without archiving', async agentKind => {
   sqlite.exec(`INSERT INTO sessions(id,source,status,title) VALUES ('lane','bot','active','Historical lane');
     INSERT INTO bot_session_links(session_id,bot_id,role,route_key) VALUES ('lane','bot','thread','agent-bot-activity:lead:old');`);
   const insert = sqlite.prepare(`INSERT INTO messages(id,session_id,client_id,role,content,agent_meta,created_at,agent_kind)
@@ -1409,6 +1405,10 @@ it.each(['acp', 'codex'])('retries an interrupted historical %s activity and pub
   };
   await persist({ ...activity, id: 'interrupted-request', phase: 'working', items: [] });
   const prior = (await read('old'))[0]?.closeout;
+  insert.run('internal-review', 'buddy-activity:result:execution', 'assistant', '"Verified execution evidence"', JSON.stringify({
+    turnCompleted: true, botPrivateReply: true, replyToClientId: 'old',
+    buddyParallel: { ...binding, inputIds: ['old'], messageKind: 'delivery' },
+  }), 18, null);
   const ports = {
     persist,
     inspect: () => withSendToSessionLock('lane', async () => {
@@ -1425,12 +1425,15 @@ it.each(['acp', 'codex'])('retries an interrupted historical %s activity and pub
     },
   };
   expect(await finishAgentBotActivity(activity, prior, ports)).toBe('ok');
-  const [archived] = await read(undefined, true);
-  expect(archived).toMatchObject({ rootId: 'old', sessionId: 'lane', closeout: { id: 'interrupted-request', phase: 'completed' } });
+  expect(await read(undefined, true)).toEqual([]);
+  const [completed] = await read('old');
+  expect(completed).toMatchObject({ rootId: 'old', sessionId: 'lane', canSupplement: true,
+    closeout: { id: 'interrupted-request', phase: 'completed' } });
   const transcript = await readAgentBotActivityTranscript(db, { sessionId: 'lead', rootId: 'old', clearedAt: null }, []);
   expect(transcript.rows.map(row => row.clientId)).toEqual(['old', 'agent-bot-closeout:interrupted-request']);
-  expect(await finishAgentBotActivity(activity, archived?.closeout, ports)).toBe('ok');
-  expect(sqlite.prepare("SELECT count(*) FROM messages WHERE role = 'assistant'").pluck().get()).toBe(1);
+  expect(await finishAgentBotActivity(activity, completed?.closeout, ports)).toBe('ok');
+  expect(sqlite.prepare(`SELECT count(*) FROM messages WHERE role = 'assistant'
+    AND coalesce(json_extract(agent_meta, '$.botPrivateReply'), 0) = 0`).pluck().get()).toBe(1);
 });
 
 it('preserves the project receipt and original activity when selectively continuing after restart', async () => {
@@ -1796,7 +1799,7 @@ it('does not use an ordinary turn answer to auto-admit a stopped closeout', asyn
     .toEqual([{ id: 'finish', rootId: 'A' }]);
 });
 
-it('uses the same owner update for two sequential reports and archives the activity only after both executions', async () => {
+it('uses the same owner update for two sequential reports and closes out while keeping both executions active', async () => {
   const f = fixture();
   const resumeDuplexCloseout = vi.fn<NonNullable<typeof f.ports.resumeDuplexCloseout>>();
   const sendDuplexContinuation = vi.fn<NonNullable<Parameters<typeof f.service.appendDuplexGoals>[2]['sendDuplexContinuation']>>(async ({ childSessionId }) =>
@@ -1867,12 +1870,16 @@ it('uses the same owner update for two sequential reports and archives the activ
     inputRevision: item!.inputRevision!, mode: 'agent', phase: 'completed', items: [] };
   const guard = { clearedAt: null, botId: 'bot', inputRevision: receipt.inputRevision, replyId, beforeWrite() {},
     executions: reviewed.map(({ activityId, sessionId, view }) => ({ activityId, sessionId, revision: view.revision })) };
-  const archiveExecution = sqlite.prepare("UPDATE sessions SET status = 'archived' WHERE id = ?");
-  archiveExecution.run(projects[0]!.sessionId);
+  const setRevision = sqlite.prepare('UPDATE bot_delegations SET run_sequence = ? WHERE id = ?');
+  const second = reviewed[1]!;
+  setRevision.run(second.view.revision + 1, 'activity:' + second.activityId);
   expect(await writeAgentBotActivityCloseout(owner, 'lead', rootId, receipt, guard)).toBe(false);
-  archiveExecution.run(projects[1]!.sessionId);
+  setRevision.run(second.view.revision, 'activity:' + second.activityId);
   expect(await writeAgentBotActivityCloseout(owner, 'lead', rootId, receipt, guard)).toBe(true);
-  expect((await readInbox())[0]).toMatchObject({ archivedAt: expect.any(Number), closeout: { phase: 'completed' } });
+  expect((await readInbox())[0]).toMatchObject({ canSupplement: true, closeout: { phase: 'completed' } });
+  for (const project of projects) {
+    expect(sqlite.prepare('SELECT status FROM sessions WHERE id = ?').pluck().get(project.sessionId)).toBe('active');
+  }
 });
 
 it.each(['terminal error', 'restart'])('keeps a successful execution reviewable after a checkpoint %s', async (interruption) => {
@@ -2603,18 +2610,16 @@ it('completes closeout lifecycle for a non-project execution session without tri
   const runtime = createAgentBotCloseoutRuntime({
     request: { inputId: 'closeout-test', permissionMode: 'auto' },
     receipt: { id: 'nonproj-closeout', updatedAt: inbox!.updatedAt, inputRevision: inbox!.inputRevision!, mode: 'agent', phase: 'working', items: [] },
-    allowRetain: false,
     list: async () => ({ executions: [execution], temporary: [] }),
-    archive: async () => {
-      execution.status = 'archived';
-      execution.result = { sessionId: dispatch.sessionId, title: dispatch.title, state: 'archived' };
-      return execution.result;
-    },
     recycle: async () => [],
     persist: async value => { receipts.push(value); },
   });
   expect(await runtime.invoke({ action: 'inspect_closeout' }, () => {})).toMatchObject({ ok: true });
-  expect(await runtime.invoke({ action: 'archive_execution' }, () => {})).toMatchObject({ ok: true });
+  expect(await runtime.invoke({ action: 'archive_execution' }, () => {}))
+    .toMatchObject({ ok: false, errorCode: 'PERMISSION_DENIED' });
+  expect(await runtime.invoke({ action: 'commit_closeout', summary: 'Non-project closeout done' }, () => {}))
+    .toMatchObject({ ok: false, errorCode: 'CLOSEOUT_BLOCKED' });
+  execution.result = { sessionId: dispatch.sessionId, title: dispatch.title, state: 'retained' };
   expect(await runtime.invoke({ action: 'commit_closeout', summary: 'Non-project closeout done' }, () => {}))
     .toEqual({ ok: true, staged: true });
   expect(await runtime.canFinalize()).toBe(true);
@@ -2661,6 +2666,9 @@ it('completes closeout lifecycle for a non-project execution session without tri
   expect(await readBuddyActivityCheckpoint(db, 'lane-late-root',
     BUDDY_ACTIVITY_CHECKPOINT_PREFIX + late.id + ':' + lateDone.revision,
     checkpointFor(f, late.id, lateDone.revision).coordination)).toBe('recipient-changed');
+  expect(await writeAgentBotActivityArchive(owner, 'lead', 'nonproj-root', 50)).toBe(true);
+  expect((await readAgentBotActivityInbox(db, { sessionId: 'lead', rootId: 'nonproj-root' },
+    { botId: 'bot', clearedAt: null }, [], () => false))[0]?.canSupplement).toBe(false);
   expect(await writeAgentBotActivityArchive(owner, 'lead', 'nonproj-root', null)).toBe(true);
   expect((await readAgentBotActivityInbox(db, { sessionId: 'lead', rootId: 'nonproj-root' },
     { botId: 'bot', clearedAt: null }, [], () => false))[0]?.canSupplement).toBe(true);
