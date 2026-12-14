@@ -472,6 +472,71 @@ describe('db worker tx handlers', () => {
     }, { useInlineWorker });
   });
 
+  it.each([false, true])('finishes only the selected activity despite failed starts and unfinished work (inline=%s)', async useInlineWorker => {
+    await withClient(async client => {
+      await client.exec('ALTER TABLE sessions ADD COLUMN last_activity_at INTEGER');
+      await client.exec('ALTER TABLE sessions ADD COLUMN hidden_at INTEGER');
+      await client.exec('ALTER TABLE sessions ADD COLUMN worktree_path TEXT');
+      await client.exec('ALTER TABLE sessions ADD COLUMN orca_remote_lead TEXT');
+      await client.exec('ALTER TABLE sessions ADD COLUMN created_by_session TEXT');
+      await client.exec('CREATE TABLE schedules (target_session_id TEXT, status TEXT)');
+      await client.exec('CREATE TABLE session_goals (session_id TEXT, status TEXT)');
+      await client.exec('CREATE TABLE agent_input_queue_snapshots (session_id TEXT, payload TEXT)');
+      await client.exec('CREATE TABLE bot_session_links (session_id TEXT, bot_id TEXT, role TEXT, archived_at INTEGER, profile_version INTEGER, route_key TEXT)');
+      await client.exec('CREATE TABLE bot_profiles (id TEXT, canonical_session_id TEXT, status TEXT)');
+      await client.exec('CREATE TABLE bot_profile_versions (bot_id TEXT, version INTEGER, capabilities_json TEXT)');
+      await client.exec(`CREATE TABLE bot_delegations (id TEXT PRIMARY KEY, child_session_id TEXT, parent_session_id TEXT,
+        requesting_bot_id TEXT, created_at INTEGER, status TEXT, completion_delivered_at INTEGER, context_refs_json TEXT)`);
+      await seedSession(client, 'lead', { status: 'active' });
+      await seedSession(client, 'execution', { status: 'active' });
+      await seedSession(client, 'lane', { status: 'active' });
+      await client.exec("UPDATE sessions SET source = 'bot', last_activity_at = 180 WHERE id = 'lane'");
+      await client.exec("INSERT INTO bot_profiles VALUES ('bot', 'lead', 'active')");
+      await client.exec("INSERT INTO bot_session_links VALUES ('lead', 'bot', 'canonical', NULL, 1, NULL)");
+      await client.exec("INSERT INTO bot_session_links VALUES ('lane', 'bot', 'thread', NULL, 1, 'route')");
+      await client.exec("INSERT INTO bot_profile_versions VALUES ('bot', 1, ?)", ['{"workMode":"agent-duplex"}']);
+      const rootMeta = '{"buddyParallel":{"rootId":"root","state":"completed","surface":"agent-duplex"}}';
+      await client.exec("INSERT INTO messages (id, session_id, client_id, role, content, created_at, agent_meta) VALUES ('input', 'lead', 'root', 'user', 'request', 50, ?)", [rootMeta]);
+      await client.exec(`UPDATE sessions SET workspace_kind = 'dialogue', project_dir = '/repo', last_activity_at = 200,
+        active_turn_started_at = 60, last_turn_ended_at = 120, created_by_session = '{"kind":"session","sessionId":"lead"}'
+        WHERE id = 'execution'`);
+      const report = '{"version":1,"kind":"project","phase":"completed","finishedReportAt":100,"workbenchUrl":"http://localhost/task","duplex":{"rootId":"root"}}';
+      await client.exec("INSERT INTO bot_delegations VALUES ('activity:test', 'execution', 'lead', 'bot', 1, 'completed', 105, ?)", [report]);
+      const args = {
+        parent: 'lead', rootId: 'root', rootInputId: 'root', rootMeta, botId: 'bot', clearedAt: null,
+        lane: { id: 'lane', route: 'route' }, executions: [{ sessionId: 'execution', finishedReportAt: 100 }],
+      };
+      await client.exec("INSERT INTO bot_delegations VALUES ('activity:failed', NULL, 'lead', 'bot', 2, 'failed', NULL, ?)",
+        [JSON.stringify({ phase: 'failed', duplex: { rootId: 'root' } })]);
+      await client.exec("UPDATE bot_delegations SET status='running', completion_delivered_at=NULL, context_refs_json=? WHERE id='activity:test'",
+        [JSON.stringify({ phase: 'working', duplex: { rootId: 'root' }, checkpoint: { sessionId: 'lane' },
+          continuation: { inputId: 'late' }, missingReceipt: { needsAction: true } })]);
+      await client.exec("INSERT INTO bot_delegations VALUES ('activity:other', 'different', 'lead', 'bot', 3, 'running', NULL, ?)",
+        [JSON.stringify({ phase: 'working', duplex: { rootId: 'other' } })]);
+      const parallel = { surface: 'agent-duplex', state: 'running', targets: [
+        { rootId: 'root', state: 'running', delegated: true }, { rootId: 'other', state: 'running' },
+      ] };
+      await client.exec("INSERT INTO messages (id,session_id,client_id,role,content,created_at,agent_meta) VALUES ('multi','lead','multi','user','history',51,?)",
+        [JSON.stringify({ buddyParallel: parallel })]);
+      const finish = { ...args, cutoff: Date.now(), finishSessions: ['execution', 'lane', 'different'], manual: true as const };
+      await expect(client.tx('agentBot.archiveIdle', { ...finish, manual: undefined })).resolves.toMatchObject({ archived: false });
+      await expect(client.tx('agentBot.archiveIdle', { ...finish, sourceId: 'multi', replyId: 'missing' })).resolves.toMatchObject({ archived: false });
+      const done = await client.tx<{ timestamp: number }>('agentBot.archiveIdle', finish);
+      expect(done).toMatchObject({ archived: true, sessions: ['execution', 'lane'] });
+      const history = await client.queryOne<{ content: string; agent_meta: string }>("SELECT content,agent_meta FROM messages WHERE id='multi'");
+      expect(history!.content).toBe('history');
+      expect(JSON.parse(history!.agent_meta).buddyParallel).toEqual({ ...parallel, targets: [
+        { rootId: 'root', state: 'interrupted', manualClosedAt: done.timestamp }, parallel.targets[1],
+      ] });
+      expect(await client.queryOne("SELECT status FROM bot_delegations WHERE id='activity:other'")).toEqual({ status: 'running' });
+      const stored = await client.queryOne<{ agent_meta: string }>("SELECT agent_meta FROM messages WHERE id='input'");
+      await expect(client.tx('agentBot.archiveIdle', { ...args, rootMeta: stored!.agent_meta, cutoff: Date.now(), restoreAt: done.timestamp }))
+        .resolves.toMatchObject({ restored: true, sessions: ['execution', 'lane'] });
+      const closed = await client.queryOne<{ context_refs_json: string }>("SELECT context_refs_json FROM bot_delegations WHERE id='activity:test'");
+      expect(JSON.parse(closed!.context_refs_json)).toEqual({ phase: 'failed', duplex: { rootId: 'root' }, manualClosedAt: done.timestamp });
+    }, { useInlineWorker });
+  });
+
   it.each([false, true])('atomically archives an idle Agent Bot activity and its exclusive execution (inline=%s)', async useInlineWorker => {
     await withClient(async client => {
       await client.exec('ALTER TABLE sessions ADD COLUMN last_activity_at INTEGER');

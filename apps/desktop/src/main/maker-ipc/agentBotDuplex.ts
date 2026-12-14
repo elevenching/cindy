@@ -1167,7 +1167,7 @@ export function createAgentBotDuplex() {
           await ports.settle(input, binding.rootId, 'failed');
           continue;
         }
-        if (binding.intent === 'cancel') {
+        if (binding.intent === 'cancel' || (binding.intent && !grant?.ifReady && !binding.context?.constraints?.length)) {
           target.runAbort?.abort();
           const withdrawn = target.inputs.splice(0);
           target.version++;
@@ -1263,11 +1263,17 @@ export function createAgentBotDuplex() {
       });
     },
     changeArchive(sessionId: string, rootId: string, archive: boolean,
-      write: () => Promise<AgentBotActivityArchiveResult>, automatic = false, retainActivity = false) {
+      write: () => Promise<AgentBotActivityArchiveResult>, automatic = false, retainActivity = false, finish = false) {
       const chat = chatFor(sessionId);
       return admit(chat, async () => {
         const activity = chat.activities.get(rootId);
-        if (archive && ((automatic && chat.routingCount) || activity?.running || activity?.inputs.length)) return 'busy';
+        if (archive && finish && !automatic && activity) {
+          activity.runAbort?.abort();
+          activity.version++;
+          for (const entry of activity.inputs.splice(0)) {
+            await entry.ports.settle(entry.input, rootId, 'interrupted').catch(entry.ports.warn);
+          }
+        } else if (archive && ((automatic && chat.routingCount) || activity?.running || activity?.inputs.length)) return 'busy';
         const result = await write();
         if (archive && !retainActivity && result === 'ok') chat.activities.delete(rootId);
         if (!archive && result === 'ok') chat.restored = false;

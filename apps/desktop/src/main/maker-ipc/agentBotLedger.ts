@@ -274,6 +274,7 @@ export async function readAgentBotGoalVersion(
   const position = sql<number>`${messages}.rowid`;
   const [latest] = await owner.db.select({
     id: messages.clientId,
+    manualClosedAt: sql<number | null>`json_extract(duplex_target.value, '$.manualClosedAt')`,
     intent: sql<string | null>`json_extract(duplex_target.value, '$.intent')`,
   }).from(messages)
     .innerJoin(sessions, eq(sessions.id, messages.sessionId))
@@ -292,10 +293,10 @@ export async function readAgentBotGoalVersion(
 export async function isAgentBotReceiptCurrent(owner: Ledger, sessionId: string, receipt: AgentBotReceiptSource) {
   if (!receipt.ownerInputId || !receipt.sourceInputId || !receipt.originRootId || receipt.observeOnly) return false;
   const source = await readAgentBotGoalVersion(owner, sessionId, receipt.rootId);
-  if (source?.id !== receipt.sourceInputId || source.intent === 'cancel') return false;
+  if (source?.id !== receipt.sourceInputId || source.manualClosedAt || source.intent === 'cancel') return false;
   if (receipt.rootId === receipt.originRootId) return source.id === receipt.ownerInputId;
   const origin = await readAgentBotGoalVersion(owner, sessionId, receipt.originRootId);
-  return origin?.id === receipt.ownerInputId && origin.intent !== 'cancel';
+  return origin?.id === receipt.ownerInputId && !origin.manualClosedAt && origin.intent !== 'cancel';
 }
 
 export async function listAgentBotUnobservedPublications(owner: Ledger) {

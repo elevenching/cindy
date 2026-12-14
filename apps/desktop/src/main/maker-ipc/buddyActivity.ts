@@ -87,6 +87,7 @@ export type DuplexCloseoutCheckpoint = {
 };
 
 interface ActivityContext {
+  manualClosedAt?: number;
   version: 1;
   kind: BuddyActivityKind;
   projectPath?: string;
@@ -203,7 +204,7 @@ function toView(
     title: row.objective,
     ...(projectPath ? { projectPath } : {}),
     ...(projectName ? { projectName } : {}),
-    phase: ctx.startupPaused || waitingForDecision ? 'waiting'
+    phase: ctx.manualClosedAt ? ctx.phase : ctx.startupPaused || waitingForDecision ? 'waiting'
       : ctx.checkpoint?.routeBlocked || ctx.checkpoint?.interrupted ? 'failed'
       : ctx.duplex && ctx.checkpoint && !ctx.checkpoint.settled ? 'reviewing'
       : ctx.phase === 'completed' && !row.completionDeliveredAt ? 'reviewing' : ctx.phase,
@@ -379,9 +380,9 @@ const statusByPhase = {
   reviewing: 'waiting', failed: 'failed', completed: 'completed',
 } as const satisfies Record<StoredPhase, Row['status']>;
 
-async function readById(db: Db, id: string) {
+async function readById(db: Db, id: string, includeClosed = false) {
   const [row] = await db.select().from(botDelegations).where(eq(botDelegations.id, BUDDY_ACTIVITY_ROW_PREFIX + id)).limit(1);
-  return row && withExecution(row);
+  return row && (includeClosed || !readContext(row).manualClosedAt) ? withExecution(row) : undefined;
 }
 
 export async function isAgentBotExecutionScope(db: Db, sessionId: string) {
@@ -476,6 +477,7 @@ function activityResult(row: Row, pending: Ports['pending']) {
 
 async function updateActivity(ports: Pick<ReceiptPorts, 'db' | 'assertCurrent' | 'notify'>, row: Row, changes: Partial<Row>, notify = true) {
   ports.assertCurrent();
+  if (readContext(row).manualClosedAt) throw new Error('Activity was closed by the user.');
   const [current] = await ports.db.update(botDelegations).set({ ...changes, updatedAt: Date.now() })
     .where(and(eq(botDelegations.id, row.id), eq(botDelegations.runSequence, row.runSequence),
       eq(botDelegations.contextRefsJson, row.contextRefsJson))).returning();
@@ -661,7 +663,7 @@ function matchesCurrentReply(
 }
 
 async function deliverResult(ports: ReceiptPorts, row: Row) {
-  if (row.completionDeliveredAt) return activityResult(row, ports.pending);
+  if (row.completionDeliveredAt || readContext(row).manualClosedAt) return activityResult(row, ports.pending);
   const { publication, finishedReportAt, parallelReplyToClientId, duplex } = readContext(row);
   if (!publication || !await canonicalMatches(ports, row, publication.sessionId))
     return fail('NOT_FOUND', 'The intended recipient of this result is unavailable.');
@@ -892,12 +894,12 @@ export function createBuddyActivityService() {
       if (!id)
         return fail('NOT_FOUND', 'Activity not found for this session.');
       await inFlight.get(id);
-      const row = await byId(id);
+      const row = await readById(db, id, true);
       ports.assertCurrent();
       if (!row || (row.childSessionId !== caller.sessionId && row.requestingBotId !== owner?.botId)) {
         return fail('NOT_FOUND', 'Activity not found for this session.');
       }
-      if (owner || !readContext(row).duplex) return result(row);
+      if (owner || !readContext(row).duplex || readContext(row).manualClosedAt) return result(row);
       const tools = await ports.readExecutionTools?.(caller.sessionId);
       ports.assertCurrent();
       return { ...result(row), orchestration: {
@@ -1600,7 +1602,7 @@ export function createBuddyActivityService() {
     for (;;) {
       const rows = await ports.db.select({ id: botDelegations.id }).from(botDelegations)
         .where(and(activityRows, sql`${botDelegations.id} > ${after}`,
-          sql`CASE WHEN json_valid(${botDelegations.contextRefsJson}) THEN json_type(${botDelegations.contextRefsJson}, '$.duplex') = 'object' ELSE 0 END`, or(
+          sql`CASE WHEN json_valid(${botDelegations.contextRefsJson}) THEN json_type(${botDelegations.contextRefsJson}, '$.duplex') = 'object' AND json_extract(${botDelegations.contextRefsJson}, '$.manualClosedAt') IS NULL ELSE 0 END`, or(
           and(eq(botDelegations.status, 'completed'), isNull(botDelegations.completionDeliveredAt)),
           and(inArray(botDelegations.status, ['queued', 'failed', 'waiting', 'running']),
             sql`json_valid(${botDelegations.contextRefsJson}) AND (
@@ -1877,7 +1879,7 @@ export function createBuddyActivityService() {
     if (!await canonicalMatches(ports, row, row.parentSessionId)) return;
     const rootId = ctx.duplex?.rootId ?? ctx.parallelReplyToClientId ?? activityKey(row);
     const input = ctx.continuation?.inputId ?? activeDuplexAssignments(ctx).at(-1) ?? ctx.assignmentInputId ?? `buddy-activity:dispatch:${activityKey(row)}`;
-    const terminal = ctx.phase === 'completed' || Boolean(ctx.cancellation || ctx.checkpoint?.ready || ctx.heldTerminal)
+    const terminal = Boolean(ctx.manualClosedAt) || ctx.phase === 'completed' || Boolean(ctx.cancellation || ctx.checkpoint?.ready || ctx.heldTerminal)
       || Boolean(await ports.readDuplexTerminal?.(sessionId, input));
     const state = terminal ? undefined : await ports.readInputReceipt?.(sessionId, input);
     return {

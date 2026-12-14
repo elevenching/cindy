@@ -17923,6 +17923,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     lane: string | null; ownInput?: string; title: string; allowRetain: boolean;
     load: Awaited<ReturnType<typeof loadActivityCloseout>>;
     retainedExecutions?: ReadonlySet<string>;
+    manualFinish?: boolean;
     assertCurrent(checkLane?: boolean): Promise<void>;
   }) => {
     const { owner, sessionId, rootId, botId, clearedAt, lane, ownInput, title, allowRetain, load, assertCurrent } = args;
@@ -18091,7 +18092,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           const row = await executionRow(id);
           if (!row || row.remote || row.device || isSessionSharedTaskActive(id)) return [{ ...entry, state: 'retained', reason: 'protected' }];
           const input = isLane ? ownInput : undefined;
-          if (!isLane && !linked.every(project => project.delivery && project.view.phase === 'completed')) {
+          if (!isLane && !args.manualFinish && !linked.every(project => project.delivery && project.view.phase === 'completed')) {
             return [{ ...entry, state: 'pending', reason: 'delivery' }];
           }
           if ((isLane && row.status !== 'active') || await busy(id, input)) {
@@ -18831,6 +18832,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     });
     if (item.archivedAt !== undefined) {
       return { text: t('bots.activity.archiveConfirmed'), finalize: async () => true, release: () => {} };
+    }
+    if (sourceId && args.grant && !args.grant.ifReady && !args.conditions?.length && !checkpoint) {
+      await assertScope();
+      return { text: t('bots.activity.archiveConfirmed'), finalize: async (replyId: string) => {
+        await assertScope();
+        return await finishAgentBotRoot(owner, start, sessionId, rootId, { sourceId, replyId }) === 'ok';
+      }, release: () => {}, awaitingExecution: false };
     }
     if (!item.canSupplement) throw new AgentBotCloseoutBlocked('changed');
     await assertCurrent(!checkpoint);
@@ -19590,6 +19598,96 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     });
   };
 
+  const finishAgentBotRoot = async (owner: BuddyOwner, profile: Awaited<ReturnType<typeof readLocalBuddy>>,
+    parent: string, rootId: string, request?: { sourceId: string; replyId: string }): Promise<AgentBotActivityArchiveResult> => {
+    const botId = profile.botId;
+    const scope = captureDataOwnerBroadcastScope();
+    const load = await loadActivityCloseout(owner, parent, rootId, profile);
+    const item = load.item;
+    if (!item || !profile.duplex) return 'changed';
+    if (item.archivedAt !== undefined) return 'ok';
+    const lane = item.sessionId ?? null;
+    const key = cancellationRootKey(parent, rootId);
+    if (cancellingActivityRoots.has(key)) return 'busy';
+    cancellingActivityRoots.add(key);
+    try {
+      const assertCurrent = async () => {
+        owner.assertCurrent();
+        const latest = await readLocalBuddy(owner, parent);
+        if (!latest.duplex || latest.botId !== botId || latest.session.clearedAt !== profile.session.clearedAt) {
+          throw new AgentBotCloseoutBlocked('changed');
+        }
+      };
+      await assertCurrent();
+      const goals = lane ? await visibleDuplexGoals(owner, parent, rootId) : [];
+      const inputs = goals.flatMap(goal => ['agent-bot-activity-input:' + goal.id,
+        ...(goal.startupContinuationId ? [goal.startupContinuationId] : [])]);
+      const ports = buddyReceiptPorts(owner);
+      const requestId = request?.sourceId ?? 'agent-bot-finish:' + randomUUID();
+      if (lane) await stopAgentBotOwnedInputs(owner, { sessionId: lane, inputIds: inputs })
+        .catch(() => log.warn('Agent Bot lane stop could not be confirmed'));
+      for (const project of load.projects) {
+        await assertCurrent();
+        await buddyActivities.cancelDuplexExecution({ id: project.activityId, parent, rootId,
+          requestId, expectedRevision: project.view.revision }, ports)
+          .catch(() => log.warn('Agent Bot execution stop could not be confirmed'));
+      }
+      const ids = [...new Set([...load.projects.map(project => project.sessionId), ...(lane ? [lane] : [])])].sort();
+      await waitForAgentBotBarrier(() => ids.some(id => closeoutSessionBusy(id)), AbortSignal.timeout(2500)).catch(() => {});
+      load.projects = await load.listProjects();
+      const resources = buildCloseoutResources({ owner, sessionId: parent, rootId, botId, lane, title: item.title,
+        clearedAt: profile.session.clearedAt, allowRetain: true, manualFinish: true, load, assertCurrent });
+      const ready: string[] = [];
+      const recycleScope = captureSessionRecycleScope();
+      const recyclable = new Set<string>();
+      for (const id of ids) {
+        await assertCurrent();
+        if (await resources.executionBusy(id).catch(() => true)) continue;
+        const release = await resources.releaseRuntime(id, AbortSignal.timeout(5000)).catch(() => 'protected');
+        if (release && release !== 'absent') continue;
+        await resources.recycle(id).catch(() => log.warn('Agent Bot manual finish retained temporary files'));
+        const tree = worktreeStore.get(id);
+        if (tree && id !== lane) {
+          const files = load.projects.filter(project => project.sessionId === id)
+            .flatMap(project => parseArtifacts(project.outputArtifacts).map(file => file.absolutePath));
+          if ((await inspectCloseoutWorktree(tree, files).catch(() => undefined))?.status === 'clean_merged') recyclable.add(id);
+        }
+        ready.push(id);
+      }
+      const commit = async (): Promise<AgentBotActivityArchiveResult> => {
+        await assertCurrent();
+        const root = await readAgentBotActivityRoot(owner.db, parent, rootId);
+        if (!root?.agentMeta) return 'changed';
+        if (readAgentBotArchiveTime(root.agentMeta, rootId) !== null) return 'ok';
+        const finishSessions = ready.filter(id => !closeoutSessionBusy(id) && !maker.getSession(id) && !hasFailedWrites(id));
+        const archived = await owner.client.tx('agentBot.archiveIdle', {
+          parent, botId, rootId, rootInputId: root.clientId, rootMeta: root.agentMeta,
+          clearedAt: profile.session.clearedAt, cutoff: Date.now(), manual: true, finishSessions, ...request,
+          lane: lane ? { id: lane, route: agentBotActivityRouteKey(parent, rootId) } : null, executions: [],
+        }, undefined, owner.assertCurrent);
+        owner.assertCurrent();
+        if (!archived.archived) return 'changed';
+        for (const id of archived.sessions) {
+          cleanupSessionRuntimeForTerminalStatus(id, 'archived');
+          broadcastSessionPatched(id, { status: 'archived', archivedAt: new Date(archived.timestamp!).toISOString() }, scope);
+        }
+        for (const id of archived.sessions) {
+          if (recyclable.has(id)) void recycleSessionWorktreeForStatusChange(id, 'archived', recycleScope, 'activity');
+        }
+        owner.notify(botId, true);
+        return 'ok';
+      };
+      const lock = (index: number): Promise<AgentBotActivityArchiveResult> => {
+        const id = ready[index];
+        return id ? withSessionRouteLock(id, () => lock(index + 1)) : commit();
+      };
+      const result = await lock(0);
+      return result === 'changed' ? lock(0) : result;
+    } finally {
+      cancellingActivityRoots.delete(key);
+    }
+  };
+
   const archiveAgentBotRoot = async (owner: BuddyOwner, parent: string, rootId: string, cutoff: number,
     profile: Awaited<ReturnType<typeof readLocalBuddy>>, ownerScope: ReturnType<typeof captureDataOwnerBroadcastScope>,
     manual?: { updatedAt?: number; sourceId?: string; replyId?: string }) => {
@@ -20047,7 +20145,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         throwIpcError('PRECONDITION_FAILED', 'The buddy owner, permissions or chat changed.');
       }
     };
-    const stagedCloseout = new Map<string, { finalize: (reply: string) => Promise<boolean>; release: () => void }>();
+    const stagedCloseout = new Map<string, { finish: boolean; finalize: (reply: string) => Promise<boolean>; release: () => void }>();
     const visibleMessage = async (clientId: string) => {
       const [row] = await owner.db.select({
         role: messages.role, content: messages.content, agentMeta: messages.agentMeta, createdAt: messages.createdAt,
@@ -20951,14 +21049,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           }
           batch.markToolStarted();
           try {
+            const constraints = parallelBuddyTarget(readParallelBuddyMeta((await visibleMessage(source.clientId))?.agentMeta), batch.rootId)
+              ?.context?.constraints;
             const result = await runActivityCloseout({
               owner, start, sessionId, rootId: batch.rootId, signal, sourceId: source.clientId,
               ownerText: source.text, part: source.part, intent: batch.closeoutIntent, grant: batch.grant,
               recovery: startupInputs?.get(startupTargetKey(source.clientId, batch.rootId))?.resume === true,
-              conditions: parallelBuddyTarget(readParallelBuddyMeta((await visibleMessage(source.clientId))?.agentMeta), batch.rootId)
-                ?.context?.constraints?.map(ref => source.text.slice(ref.start, ref.end)),
+              conditions: constraints?.map(ref => source.text.slice(ref.start, ref.end)),
             });
             stagedCloseout.set(JSON.stringify([source.clientId, batch.rootId]), {
+              finish: !batch.grant.ifReady && !constraints?.length,
               finalize: result.finalize,
               release: result.release,
             });
@@ -21164,11 +21264,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const staged = stagedCloseout.get(key);
         stagedCloseout.delete(key);
         try {
-          if (!staged || outcome !== 'completed' || delegated || !idle()) return;
+          if (!staged || outcome !== 'completed' || delegated || (!staged.finish && !idle())) return;
           const meta = readParallelBuddyMeta((await visibleMessage(source.clientId))?.agentMeta);
-          if (!meta || !idle()) return;
+          if (!meta || (!staged.finish && !idle())) return;
           const finalized = await staged.finalize(agentBotPublicationId(rootId, source.clientId, 'final'));
-          return { archived: finalized && parallelBuddyTarget(meta, rootId)?.intent === 'archive_only' };
+          return { archived: finalized && (staged.finish || parallelBuddyTarget(meta, rootId)?.intent === 'archive_only') };
         } finally {
           staged?.release();
         }
@@ -22320,30 +22420,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const owner = buddyActivityOwner();
     const original = await readLocalBuddy(owner, sessionId);
     if (!original.duplex) return 'changed';
-    if (action === 'closeout') {
-      const result = await agentBotDuplex.dispatchCloseout(sessionId, rootId, async signal => {
-        const { item } = await loadActivityCloseout(owner, sessionId, rootId, original);
-        const activityRoot = await readAgentBotActivityRoot(owner.db, sessionId, rootId);
-        if (!item || !activityRoot || item.updatedAt !== updatedAt) return { mode: 'done', result: 'changed' };
-        if (item.archivedAt !== undefined) return { mode: 'done', result: 'ok' };
-        if (!item.canSupplement) return { mode: 'done', result: 'changed' };
-        if (item.sessionId && closeoutSessionBusy(item.sessionId)) return { mode: 'done', result: 'busy' };
-        const execute = async (signal: AbortSignal, waitForRouting?: () => Promise<void>): Promise<{
-          archived: boolean; blocked?: 'busy' | 'changed';
-        }> => {
-          try {
-            return await publishActivityCloseout({
-              owner, start: original, sessionId, rootId, signal, intent: 'closeout', updatedAt: item.updatedAt,
-            }, 'agent-bot-closeout:' + randomUUID(), waitForRouting);
-          } catch (error) {
-            log.warn('Agent Bot closeout could not finish', { error: error instanceof Error ? error.name : 'unknown' });
-            owner.notify(original.botId);
-            return { archived: false, blocked: error instanceof AgentBotCloseoutBlocked ? error.reason : undefined };
-          }
-        };
-        return { mode: 'agent', goal: item.title, start: execute };
-      });
-      if (result === 'ok' || result === 'pending') observeAgentBotAction(owner, sessionId, rootId, action);
+    if (action !== 'restore') {
+      const result = await agentBotDuplex.changeArchive(sessionId, rootId, true,
+        () => finishAgentBotRoot(owner, original, sessionId, rootId), false, false, true);
+      if (result === 'ok') observeAgentBotAction(owner, sessionId, rootId, action);
       return result;
     }
     return applyAgentBotArchive(owner, original, sessionId, rootId, action, updatedAt);

@@ -188,6 +188,8 @@ it('deduplicates receipt recovery, keeps evidence in the destination, and invali
     { messageId: 'publication', sourceActivityId: 'a', text: 'Verified evidence' },
   ]);
   expect(await readAgentBotRelayedEvidence(owner, 'lead', 'different', 'b2')).toEqual([]);
+  sqlite.prepare("UPDATE messages SET agent_meta=json_set(agent_meta,'$.buddyParallel.manualClosedAt',123) WHERE id='a'").run();
+  expect(await isAgentBotReceiptCurrent(owner, 'lead', receipt)).toBe(false);
   put('a2', 'user', 'a');
   expect(await isAgentBotReceiptCurrent(owner, 'lead', receipt)).toBe(false);
 });
@@ -1066,6 +1068,30 @@ it('recovers a yielded Lead from startup with persisted Worker messages and publ
   expect(error).not.toHaveBeenCalled();
   expect(sendDuplexContinuation).toHaveBeenCalledOnce();
   expect([...f.chat.entries()]).toEqual([['buddy-activity:result:' + activity_id, { sessionId: 'lead', message: conclusion }]]);
+});
+
+it('keeps a manually closed execution readable without accepting late reports or restarting delivery', async () => {
+  const f = fixture();
+  const caller = { sessionId: 'lead', requestId: 'A', parallelReplyToClientId: 'A', duplex: { rootId: 'A', inputIds: ['A'] } };
+  const first = mustRead(await f.service.run(caller, {
+    action: 'dispatch', kind: 'project', key: 'review', title: 'Review', message: 'Review A',
+  }, f.ports));
+  sqlite.prepare("UPDATE bot_delegations SET status='failed', context_refs_json=json_set(context_refs_json,'$.manualClosedAt',123,'$.phase','failed') WHERE child_session_id=?")
+    .run(first.sessionId);
+  const service = createBuddyActivityService();
+  const inputId = 'buddy-activity:dispatch:' + first.id;
+  const execution = { sessionId: first.sessionId, inputId, activeInputId: inputId };
+  const ports = { ...f.ports, publish: vi.fn(), send: vi.fn() };
+  await expect(service.run(execution, { action: 'read', activity_id: first.id }, ports))
+    .resolves.toMatchObject({ activity: { phase: 'failed' } });
+  await expect(service.run(execution, { action: 'report', activity_id: first.id,
+    expected_revision: first.revision, phase: 'completed', conclusion: 'late', progress: 'Late' }, ports))
+    .resolves.toMatchObject({ ok: false });
+  await service.onTerminal({ sessionId: first.sessionId, inputId, senderSessionId: 'lead', outcome: 'completed', blocked: () => false }, ports);
+  await service.recoverDelivery(ports, () => { throw new Error('Unexpected recovery'); });
+  expect(await service.readStartupProject(first.sessionId, ports)).toMatchObject({ terminal: true });
+  expect(ports.publish).not.toHaveBeenCalled();
+  expect(ports.send).not.toHaveBeenCalled();
 });
 
 it('cancels only the named execution and its registered Worker, ignoring late successful reports', async () => {

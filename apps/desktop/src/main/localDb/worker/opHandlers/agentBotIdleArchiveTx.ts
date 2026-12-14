@@ -10,6 +10,7 @@ export interface AgentBotIdleArchiveArgs {
   lane: { id: string; route: string } | null;
   cutoff: number;
   manual?: true;
+  finishSessions?: string[];
   restoreAt?: number;
   sourceId?: string;
   replyId?: string;
@@ -53,6 +54,75 @@ export function archiveIdleAgentBotActivity(
       const restore = db.prepare("UPDATE sessions SET status = 'active', archived_at = NULL WHERE id = ? AND status = 'archived' AND archived_at = ?");
       const restoredSessions = [...new Set([...related, ...(lane ? [lane.id] : [])])].filter(id => restore.run(id, restoreAt).changes === 1);
       return { archived: false, restored: true as const, sessions: restoredSessions };
+    }
+    if (manual && args.finishSessions) {
+      const now = Date.now();
+      const reply = replyId && db.prepare(`SELECT 1 FROM messages WHERE session_id = ? AND client_id = ?
+        AND role = 'assistant' AND rewind_at IS NULL AND json_valid(agent_meta)
+        AND json_extract(agent_meta, '$.turnCompleted') = 1 AND json_extract(agent_meta, '$.buddyParallel.rootId') = ?`)
+        .get(parent, replyId, rootId);
+      if (sourceId && !reply) return { archived: false, sessions: [] };
+      const write = db.prepare(`UPDATE messages SET agent_meta = json_set(agent_meta, ?, ?)
+        WHERE session_id = ? AND client_id = ? AND role = 'user' AND rewind_at IS NULL
+          AND agent_meta = ? AND json_extract(agent_meta, ?) IS NULL AND (? IS NULL OR created_at > ?)`)
+        .run(archivePath, now, parent, rootInputId, rootMeta, archivePath, clearedAt, clearedAt);
+      if (write.changes !== 1) return { archived: false, sessions: [] };
+      const pending = db.prepare(`SELECT client_id, agent_meta FROM messages WHERE session_id = ?
+        AND role = 'user' AND rewind_at IS NULL AND (? IS NULL OR created_at > ?)
+        AND json_extract(case when json_valid(agent_meta) then agent_meta end, '$.buddyParallel.surface') = 'agent-duplex'
+        AND instr(agent_meta, ?) > 0 ORDER BY rowid DESC`).all(parent, clearedAt, clearedAt, rootId) as { client_id: string; agent_meta: string }[];
+      const settle = db.prepare("UPDATE messages SET agent_meta = ? WHERE session_id = ? AND client_id = ? AND agent_meta = ?");
+      let goalClosed = false;
+      for (const row of pending) {
+        const data = JSON.parse(row.agent_meta);
+        const parallel = data.buddyParallel;
+        const targets: { rootId: string; state: string; pendingControl?: unknown; delegated?: boolean; manualClosedAt?: number }[] =
+          Array.isArray(parallel.targets) ? parallel.targets : [parallel];
+        const target = targets.find(entry => entry?.rootId === rootId);
+        if (!target) continue;
+        if (!goalClosed && !parallel.receipt && !parallel.systemEvent) {
+          target.manualClosedAt = now;
+          goalClosed = true;
+        } else if (!target.pendingControl && !target.delegated && !['running', 'accepted'].includes(target.state)) continue;
+        const interrupted = ['running', 'accepted'].includes(target.state);
+        delete target.pendingControl;
+        delete target.delegated;
+        if (interrupted) target.state = 'interrupted';
+        if (interrupted) parallel.state = targets.some(entry => ['running', 'accepted'].includes(entry.state)) ? 'running'
+          : targets.some(entry => entry.state === 'failed') ? 'failed'
+            : targets.some(entry => entry.state === 'interrupted') ? 'interrupted' : 'completed';
+        settle.run(JSON.stringify(data), parent, row.client_id, row.agent_meta);
+      }
+      db.prepare(`UPDATE messages SET agent_meta = json_remove(agent_meta, '$.buddyParallel.routeReceipt')
+        WHERE session_id = ? AND role = 'assistant' AND rewind_at IS NULL AND (? IS NULL OR created_at > ?)
+          AND json_extract(case when json_valid(agent_meta) then agent_meta end, '$.buddyParallel.rootId') = ?
+          AND json_extract(agent_meta, '$.buddyParallel.surface') = 'agent-duplex'
+          AND json_extract(agent_meta, '$.buddyParallel.routeReceipt') IS NOT NULL`).run(parent, clearedAt, clearedAt, rootId);
+      db.prepare(`UPDATE bot_delegations SET
+        status = CASE WHEN status = 'completed' THEN status ELSE 'failed' END,
+        context_refs_json = json_set(json_remove(context_refs_json, '$.checkpoint', '$.heldTerminal', '$.missingReceipt',
+          '$.continuation', '$.signal', '$.workerWait', '$.startupPaused', '$.closeoutContinuation'), '$.manualClosedAt', ?,
+          '$.phase', CASE WHEN status = 'completed' THEN 'completed' ELSE 'failed' END)
+        WHERE parent_session_id = ? AND requesting_bot_id = ?
+          AND json_extract(case when json_valid(context_refs_json) then context_refs_json end, '$.duplex.rootId') = ?`)
+        .run(now, parent, botId, rootId);
+      const ready = new Set(args.finishSessions);
+      const owned = db.prepare(`SELECT 1 FROM bot_delegations b WHERE ${executionIdSql} = ? GROUP BY 1 HAVING count(*) = 1`);
+      const close = db.prepare(`UPDATE sessions SET status = 'archived', archived_at = ?
+        WHERE id = ? AND status = 'active' AND source = ? AND remote_host_id IS NULL AND agent_device_id IS NULL
+        AND side_chat_close_pending = 0 AND orca_role IS NULL
+        AND NOT EXISTS (SELECT 1 FROM shared_task_events WHERE session_id = sessions.id AND kind = 'authority' AND terminal = 0)
+        AND NOT EXISTS (SELECT 1 FROM orca_teams WHERE lead_session_id = sessions.id AND status = 'active')
+        AND NOT EXISTS (SELECT 1 FROM schedules WHERE target_session_id = sessions.id AND status = 'active')
+        AND NOT EXISTS (SELECT 1 FROM agent_input_queue_snapshots WHERE session_id = sessions.id AND payload != '[]')
+        AND NOT EXISTS (SELECT 1 FROM sessions child WHERE child.status = 'active'
+          AND json_extract(case when json_valid(child.created_by_session) then child.created_by_session end, '$.sessionId') = sessions.id)`);
+      const closed: string[] = [];
+      for (const id of new Set(related)) {
+        if (id !== parent && ready.has(id) && owned.get(id) && close.run(now, id, 'desktop').changes) closed.push(id);
+      }
+      if (lane && ready.has(lane.id) && close.run(now, lane.id, 'bot').changes) closed.push(lane.id);
+      return { archived: true, timestamp: now, sessions: closed };
     }
     const meta = "case when json_valid(m.agent_meta) then m.agent_meta end";
     const activity = `coalesce(json_extract(${meta}, '$.buddyParallel.targets'), json_array(json_extract(${meta}, '$.buddyParallel')))`;

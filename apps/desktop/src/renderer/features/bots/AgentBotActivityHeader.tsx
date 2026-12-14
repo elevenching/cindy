@@ -31,8 +31,7 @@ export function AgentBotActivityHeader({ activity, heading, pending, onAction, t
 }) {
   const { t, i18n } = useTranslation();
   const archived = activity.archivedAt !== undefined;
-  const canClose = !archived && activity.canSupplement
-    && (activity.state === 'completed' || activity.state === 'failed' || (activity.executionSessionCount ?? activity.projects.length) > 0);
+  const canClose = !archived && activity.canSupplement;
   const disabled = Boolean(pending || activity.closeoutInProgress);
   const phase = t(`bots.activity.phase.${agentBotActivityPhase[activity.state]}`);
   const activityLabel = archived ? t('bots.activity.archivedStatusDetail', { phase }) : phase;

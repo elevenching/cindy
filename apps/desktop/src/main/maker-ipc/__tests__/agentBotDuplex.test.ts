@@ -168,14 +168,14 @@ describe('Agent Bot private timeline', () => {
     await finished.promise;
   });
 
-  it('interrupts the selected activity lane and preserves an unrelated running activity', async () => {
+  it.each(['cancel', 'closeout', 'archive_only'] as const)('interrupts only the selected lane for %s', async intent => {
     const h = harness(new Map<string, Route>([['A', project], ['B', project],
-      ['stop', { targets: [{ activityId: 'A', intent: 'cancel' }], moveInputIds: [] }]]));
+      ['stop', { targets: [{ activityId: 'A', intent }], moveInputIds: [] }]]));
     const started = deferred<void>();
     const unrelated = deferred<string>();
     h.port.resolveTarget = async () => ({ goal: 'A' });
     h.port.run = async (batch, signal) => {
-      if (batch.cancelIntent) return 'stopped';
+      if (batch.cancelIntent || batch.closeoutIntent) return 'stopped';
       if (batch.rootId === 'B') return unrelated.promise;
       started.resolve();
       return new Promise<string>((_resolve, reject) => signal.addEventListener('abort', () => reject(new Error('Stopped')), { once: true }));
@@ -186,12 +186,28 @@ describe('Agent Bot private timeline', () => {
     await started.promise;
     const otherReceipt = h.expectPublication('B');
     await h.send('B');
-    await h.duplex.submit({ clientId: 'stop', text: '停止这个活动', activityRootId: 'A' }, h.port);
+    await h.duplex.submit({ clientId: 'stop', text: intent, activityRootId: 'A' }, h.port);
     expect(await cancelled).toBe('interrupted');
     expect(await receipt).toBe('stopped');
     unrelated.resolve('B delivered');
     expect(await otherReceipt).toBe('B delivered');
     expect(h.bound.get('stop')).toBe('A');
+  });
+
+  it('allows a manual finish during a running turn and drops its late answer', async () => {
+    const h = harness(new Map<string, Route>([['A', project]]));
+    const active = h.stage('A');
+    const settled = h.expectSettlement('A');
+    await h.send('A');
+    await active.started;
+    const write = vi.fn(async () => 'ok' as const);
+    expect(await h.duplex.changeArchive(h.port.sessionId, 'A', true, write, true)).toBe('busy');
+    expect(await h.duplex.changeArchive(h.port.sessionId, 'A', true, write, false, false, true)).toBe('ok');
+    expect(await settled).toBe('interrupted');
+    active.finish('late answer');
+    await h.duplex.changeArchive(h.port.sessionId, 'A', false, async () => 'ok');
+    expect(h.timeline).not.toContain('assistant:A:A:late answer');
+    expect(write).toHaveBeenCalledTimes(1);
   });
 
   it('keeps archive-only separate from complete closeout and rejects cleanup on a new activity', () => {

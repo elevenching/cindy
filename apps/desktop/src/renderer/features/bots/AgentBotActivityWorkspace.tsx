@@ -33,7 +33,7 @@ export function useAgentBotActivityActions(sessionId: string, reload: () => void
       const result = await window.electronAPI.maker.changeAgentBotActivityArchive(action === 'restore'
         ? { ...request, action } : { ...request, action, updatedAt: item.updatedAt });
       if (!isDataOwnerGenerationCurrent(owner)) return;
-      if (action === 'archive' && result === 'ok') {
+      if (action !== 'restore' && result === 'ok') {
         clearAgentBotActivityTargetForRoot(sessionId, item.rootId);
       }
       if (result === 'busy') toast.error(t('bots.activity.archiveBusy'));
