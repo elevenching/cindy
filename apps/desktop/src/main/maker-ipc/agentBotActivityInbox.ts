@@ -214,11 +214,20 @@ export async function readAgentBotActivityInbox(
       case when ${duplexRootInput} = ${root} then '$.agentBotCloseout'
         else '$.agentBotCloseoutByRoot."' || ${root} || '"' end)`,
     goal: sql<string | null>`json_extract(duplex_target.value, '$.new.goal')`,
-    part: sql<string | null>`json_extract(duplex_target.value, '$.part')`,
-    failureReason: sql<string | null>`json_extract(duplex_target.value, '$.failureReason')` }).from(messages)
+    part: sql<string | null>`json_extract(duplex_target.value, '$.part')` }).from(messages)
     .innerJoin(duplexTargets, eq(duplexRootInput, messages.clientId))
     .where(and(visibleInChat, inArray(root, ids), duplexSurface));
   const sources = new Map(sourceRows.map(row => [row.root, row]));
+  const failureRows = await db.select({ root,
+    failureReason: sql<string | null>`json_extract(duplex_target.value, '$.failureReason')` }).from(messages)
+    .innerJoin(duplexTargets, sql`true`)
+    .where(and(visibleInChat, inArray(root, ids), duplexSurface, sql`${state} = 'failed'`,
+      sql`length(trim(coalesce(json_extract(duplex_target.value, '$.failureReason'), ''))) > 0`))
+    .orderBy(desc(messages.createdAt), desc(sql`${messages}.rowid`));
+  const failureReasons = new Map<string, string>();
+  for (const row of failureRows) {
+    if (row.failureReason && !failureReasons.has(row.root)) failureReasons.set(row.root, row.failureReason);
+  }
   const links = await db.select({ route: botSessionLinks.routeKey, id: sessions.id, title: sessions.title })
     .from(botSessionLinks).innerJoin(sessions, eq(sessions.id, botSessionLinks.sessionId))
     .where(and(eq(botSessionLinks.botId, bot.botId), eq(botSessionLinks.role, 'thread'),
@@ -258,11 +267,12 @@ export async function readAgentBotActivityInbox(
       || (source?.part?.trim() || extractPlainText(source?.content) || agentBotAttachmentSummary(source?.content))
         .replace(/\s+/g, ' ').trim().slice(0, 100);
     const title = lane?.title && lane.title !== DEFAULT_DRAFT_SESSION_TITLE ? lane.title : fallback;
+    const failureReason = state === 'failed' ? failureReasons.get(row.root) : undefined;
     return { rootId: row.root, title,
       sessionId: lane?.id ?? null, updatedAt: row.updatedAt, state,
       canSupplement: row.archivedAt === null && source?.root === row.root, projects: related, executionSessionCount: related.length,
       ...(row.archivedAt === null ? {} : { archivedAt: row.archivedAt }),
-      ...(source?.failureReason ? { failureReason: source.failureReason } : {}),
+      ...(failureReason ? { failureReason } : {}),
       ...(query.rootId && { inputRevision: row.inputRevision }),
       ...(query.transcript && { sourceClientId: row.sourceClientId, queuedInputs: queue?.count ?? 0 }),
       ...(source?.closeout && { closeout: readCloseout(source.closeout, row.updatedAt, row.inputRevision) }) };

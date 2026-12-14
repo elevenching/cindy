@@ -10,7 +10,7 @@ import type { DbClient } from '../../localDb/client/DbClient.js';
 import { settleBuddyActivityCurrentReply } from '../../localDb/worker/opHandlers/buddyActivityReplyTx.js';
 import type { DbTransport } from '../../localDb/client/DbTransport.js';
 import { canUseActivityCheckpoint, canUseCanonicalBuddyCheckpoint, readBuddyActivityCheckpoint } from '../botTaskCoordination.js';
-import { agentBotAnswerId, readParallelBuddyMeta } from '../../../shared/buddyParallelDm.js';
+import { agentBotAnswerId, readParallelBuddyMeta, type ParallelBuddyMeta } from '../../../shared/buddyParallelDm.js';
 import { patchAgentBotTarget, readAgentBotCloseoutMaterial, readAgentBotContinuationOwnerText, readAgentBotControlSource, visibleDuplexGoals, readAgentBotActivityQuestionSource, readAgentBotBackground, readAgentBotDiscussionModel, readAgentBotEventIndex, reserveAgentBotAutomaticTurns, isAgentBotReceiptCurrent, readAgentBotGoalVersion, listAgentBotUnobservedPublications, readAgentBotRelayedEvidence, updateAgentBotInput } from '../agentBotLedger.js';
 import { AGENT_BOT_BACKGROUND_BUDGET, buildAgentBotActivityTurnEnvelope } from '../agentBotActivityPolicy.js';
 import { readAgentBotRoute } from '../agentBotDuplex.js';
@@ -1199,6 +1199,28 @@ it('excludes unbound failed receipts and observations from activity roots withou
   const rows = await readAgentBotActivityInbox(db, { sessionId: 'lead' }, { botId: 'bot', clearedAt: null }, [], () => false);
   expect(rows.map(row => [row.rootId, row.state])).toEqual([['failed', 'failed'], ['real', 'completed']]);
   expect(rows[0]?.failureReason).toBe('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
+});
+
+it('surfaces the latest failed supplement reason on the activity and clears it after retry', async () => {
+  const put = sqlite.prepare(`INSERT INTO messages (id, session_id, client_id, role, content, agent_meta, created_at)
+    VALUES (?, 'lead', ?, 'user', ?, ?, ?)`);
+  put.run('root-row', 'root', JSON.stringify({ text: 'Root work' }), JSON.stringify({
+    buddyParallel: { rootId: 'root', state: 'completed', surface: 'agent-duplex',
+      targets: [{ rootId: 'root', state: 'completed', deliveredToActivity: true }] },
+  }), 10);
+  const failedMeta: ParallelBuddyMeta = { rootId: 'root', state: 'failed', surface: 'agent-duplex',
+    targets: [{ rootId: 'root', rootInputId: 'root', state: 'failed',
+      failureReason: 'upstream failed the supplement' }] };
+  put.run('supplement-row', 'supplement', JSON.stringify({ text: 'Follow up', activityRootId: 'root' }),
+    JSON.stringify({ buddyParallel: failedMeta }), 20);
+  const failed = await readAgentBotActivityInbox(db, { sessionId: 'lead' }, { botId: 'bot', clearedAt: null }, [], () => false);
+  expect(failed[0]).toMatchObject({ rootId: 'root', state: 'failed', failureReason: 'upstream failed the supplement' });
+  const retriedMeta = patchAgentBotTarget(failedMeta, 'root', { state: 'completed' }, 'failed')!;
+  sqlite.prepare(`UPDATE messages SET agent_meta = ? WHERE id = 'supplement-row'`)
+    .run(JSON.stringify({ buddyParallel: retriedMeta }));
+  const retried = await readAgentBotActivityInbox(db, { sessionId: 'lead' }, { botId: 'bot', clearedAt: null }, [], () => false);
+  expect(retried[0]).toMatchObject({ rootId: 'root', state: 'completed' });
+  expect(retried[0]).not.toHaveProperty('failureReason');
 });
 
 it('stores a failure reason on a failed target and clears it when the target is retried', () => {

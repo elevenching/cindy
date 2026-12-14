@@ -98,6 +98,17 @@ describe('AgentBotActivityListPage', () => {
     expect(open).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ rootId: 'old', archivedAt: 6 }));
   });
 
+  it('shows the localized failure reason on a failed activity row', async () => {
+    h.list.mockImplementation(async (query) => query.archived ? [] : [{
+      rootId: 'failed', title: 'Failed activity', state: 'failed', sessionId: 'lane-1', updatedAt: 5,
+      canSupplement: true, projects: [],
+      failureReason: '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable',
+    }]);
+    render(<AgentBotActivityListPage botId="bot-1" sessionId="main" enabled onOpen={vi.fn()} />);
+    const row = await screen.findByTestId('agent-activity-list-row');
+    expect(row.textContent).toContain('chat.subscriptionAccountError.unavailable');
+  });
+
   it('shows a retry entry when the activity query fails', async () => {
     h.list.mockRejectedValue(new Error('offline'));
     render(<AgentBotActivityListPage botId="bot-1" sessionId="main" enabled onOpen={vi.fn()} />);
