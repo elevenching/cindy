@@ -31,10 +31,15 @@ export function AgentBotActivityHeader({ activity, heading, pending, onAction, t
 }) {
   const { t, i18n } = useTranslation();
   const archived = activity.archivedAt !== undefined;
+  const lifecyclePending = !archived && activity.lifecycle !== undefined
+    && ['pending', 'cleaning', 'archiving'].includes(activity.lifecycle.phase);
+  const lifecycleFailed = !archived && activity.lifecycle?.phase === 'failed';
   const canClose = !archived && activity.canSupplement;
-  const disabled = Boolean(pending || activity.closeoutInProgress);
+  const disabled = Boolean(pending || activity.closeoutInProgress || lifecyclePending);
   const phase = t(`bots.activity.phase.${agentBotActivityPhase[activity.state]}`);
-  const activityLabel = archived ? t('bots.activity.archivedStatusDetail', { phase }) : phase;
+  const activityLabel = archived ? t('bots.activity.archivedStatusDetail', { phase })
+    : lifecycleFailed ? t('bots.activity.lifecycleArchiveFailed')
+    : lifecyclePending ? t('bots.activity.lifecyclePending') : phase;
   const count = activity.executionSessionCount ?? activity.projects.length;
   const result = activity.transcript?.latestResult;
   const failureReason = activity.state === 'failed' && activity.failureReason
@@ -73,7 +78,8 @@ export function AgentBotActivityHeader({ activity, heading, pending, onAction, t
         {canClose && (
           <button type="button" disabled={disabled} onClick={() => onAction('closeout')}
             className="inline-flex h-7 shrink-0 items-center whitespace-nowrap rounded-lg bg-[var(--surface-chip)] px-2 text-12 font-medium text-foreground transition-colors enabled:hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)] disabled:text-[var(--text-disabled)]">
-            {t(activity.closeout && activity.closeout.phase !== 'completed' ? 'bots.activity.closeoutRetry' : 'bots.activity.closeout')}
+            {t(activity.closeout && activity.closeout.phase !== 'completed' || lifecycleFailed || lifecyclePending
+              ? 'bots.activity.closeoutRetry' : 'bots.activity.closeout')}
           </button>
         )}
         {hasMenu && (

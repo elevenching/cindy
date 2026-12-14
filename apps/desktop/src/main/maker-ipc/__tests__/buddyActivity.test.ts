@@ -14,7 +14,7 @@ import { agentBotAnswerId, readParallelBuddyMeta, type ParallelBuddyMeta } from 
 import { patchAgentBotTarget, readAgentBotCloseoutMaterial, readAgentBotContinuationOwnerText, readAgentBotControlSource, visibleDuplexGoals, readAgentBotActivityQuestionSource, readAgentBotBackground, readAgentBotDiscussionModel, readAgentBotEventIndex, reserveAgentBotAutomaticTurns, isAgentBotReceiptCurrent, readAgentBotGoalVersion, listAgentBotUnobservedPublications, readAgentBotRelayedEvidence, updateAgentBotInput } from '../agentBotLedger.js';
 import { AGENT_BOT_BACKGROUND_BUDGET, buildAgentBotActivityTurnEnvelope } from '../agentBotActivityPolicy.js';
 import { readAgentBotRoute } from '../agentBotDuplex.js';
-import { readAgentBotActivityInbox, writeAgentBotActivityArchive, writeAgentBotActivityCloseout } from '../agentBotActivityInbox.js';
+import { readAgentBotActivityInbox, readAgentBotLifecycle, readAgentBotLifecycles, writeAgentBotActivityArchive, writeAgentBotActivityCloseout } from '../agentBotActivityInbox.js';
 import { readAgentBotActivityTranscript } from '../agentBotActivityTranscript.js';
 import { AgentBotCloseoutBlocked, finishAgentBotActivity, hasExternalCloseoutSend } from '../agentBotActivityCloseout.js';
 import { createAgentBotCloseoutRuntime, type CloseoutExecution } from '../agentBotCloseoutRuntime.js';
@@ -71,6 +71,32 @@ beforeEach(() => {
   `);
 });
 afterAll(() => sqlite.close());
+
+it('reads the durable lifecycle archive target and exposes its current phase on activity items', async () => {
+  const record = { version: 1 as const, rootId: 'root', goal: 'archive' as const, phase: 'archiving' as const,
+    requestId: 'input-1', trigger: 'pinned' as const, cleanup: true, sourceMessageId: 'input-1',
+    ownerText: '把这个活动收尾、归档', requestedAt: 10, updatedAt: 11, attempts: 1 };
+  const meta = {
+    buddyParallel: { rootId: 'root', state: 'completed', surface: 'agent-duplex' },
+    agentBotLifecycle: record,
+  };
+  sqlite.prepare("INSERT INTO messages(id,session_id,client_id,role,content,agent_meta,created_at) VALUES ('root','lead','root','user','{}',?,20)")
+    .run(JSON.stringify(meta));
+  expect(readAgentBotLifecycle(meta, 'root')).toEqual(record);
+  expect(readAgentBotLifecycles(meta)).toEqual([record]);
+  expect(readAgentBotLifecycle({ ...meta, agentBotLifecycle: { ...record, phase: 'invalid' } }, 'root')).toBeUndefined();
+  const items = await readAgentBotActivityInbox(db, { sessionId: 'lead' }, { botId: 'bot', clearedAt: null }, [], () => false);
+  expect(items.find(item => item.rootId === 'root')?.lifecycle).toEqual({
+    phase: 'archiving', goal: 'archive', requestId: 'input-1',
+  });
+  const hashed = 'activity-' + 'a'.repeat(40);
+  const hashedMeta = {
+    buddyParallel: { rootId: hashed, rootInputId: 'root', state: 'completed', surface: 'agent-duplex' },
+    agentBotLifecycleByRoot: { [hashed]: { ...record, rootId: hashed, phase: 'pending' } },
+  };
+  expect(readAgentBotLifecycle(hashedMeta, hashed)).toMatchObject({ rootId: hashed, phase: 'pending' });
+  expect(readAgentBotLifecycles(hashedMeta)).toMatchObject([{ rootId: hashed, phase: 'pending' }]);
+});
 
 it('offers only unfinished activity inputs at startup and leaves unanswered questions with their lane', async () => {
   sqlite.exec(`INSERT INTO sessions(id,source,status,title) VALUES ('lane','bot','active','Question');

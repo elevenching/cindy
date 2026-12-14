@@ -16020,6 +16020,13 @@
       "closeoutRuntimePending": "Laufzeitfreigabe nicht bestätigt",
       "closeoutRuntimeAbsent": "Keine laufende Instanz gefunden",
       "closeoutResult": "Aktivität abgeschlossen.",
+      "lifecyclePending": "Finishing and archiving…",
+      "lifecycleArchived": "Closed out and archived. History and deliverable files were preserved.",
+      "lifecycleArchiveFailed": "Archiving did not finish. You can retry.",
+      "lifecycleArchivedOnly": "Archived. History and deliverable files were preserved.",
+      "lifecycleAlreadyArchived": "This activity is already archived. No further action is needed.",
+      "lifecycleDuplicatePending": "This activity is already being closed out and archived. No duplicate action is needed.",
+      "lifecycleReceiptFailed": "The activity was archived, but its receipt was not delivered. You can retry.",
       "closeoutUnregistered": "Nicht registrierte Ressourcen wurden aufbewahrt, da ihre Zuordnung ungeklärt ist.",
       "closeoutReason": {
         "runtime": "Das Ende der Laufzeit ist noch nicht bestätigt. Setze den Abschluss fort, um es erneut zu versuchen.",

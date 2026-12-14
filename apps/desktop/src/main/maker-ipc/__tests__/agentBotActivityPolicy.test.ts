@@ -299,6 +299,20 @@ it('carries selected condition evidence into the closeout Agent without suggesti
   expect(prompt).not.toContain('Use buddy_activity post');
 });
 
+it('tells lifecycle cleanup to ignore unfinished work, keep protected files and leave archival to the host', () => {
+  const prompt = buildAgentBotActivityCloseoutEnvelope({
+    trigger: 'chat', projects: [], ownerText: '把这个活动收尾、归档', lifecycleArchive: true,
+  });
+  expect(prompt).toContain('explicit lifecycle command');
+  expect(prompt).toContain('remaining work is already stopped and will be ignored');
+  expect(prompt).toContain('Lifecycle command override');
+  expect(prompt).toContain('do not wait for it or ask the owner about retaining work');
+  expect(prompt).toContain('Preserve deliverables and any dirty, unmerged, protected or unregistered files');
+  expect(prompt).toContain('"lifecycleArchive":true');
+  expect(prompt).toContain('The host will archive the activity, retain history and send the single final receipt.');
+  expect(prompt).toContain('User closeout request:\n把这个活动收尾、归档');
+});
+
 it('tells a coordinated closeout activity to return its verified outcome to the coordinator', () => {
   const prompt = buildAgentBotActivityCloseoutEnvelope({
     trigger: 'button', projects: [], coordinatedBy: { coordinatorTitle: '盘点归档', instruction: '先处理纯聊天的活动' },

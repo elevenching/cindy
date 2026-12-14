@@ -495,7 +495,9 @@ describe('db worker tx handlers', () => {
       await client.exec("INSERT INTO bot_session_links VALUES ('lead', 'bot', 'canonical', NULL, 1, NULL)");
       await client.exec("INSERT INTO bot_session_links VALUES ('lane', 'bot', 'thread', NULL, 1, 'route')");
       await client.exec("INSERT INTO bot_profile_versions VALUES ('bot', 1, ?)", ['{"workMode":"agent-duplex"}']);
-      const rootMeta = '{"buddyParallel":{"rootId":"root","state":"completed","surface":"agent-duplex"}}';
+      const lifecycle = { version: 1, rootId: 'root', goal: 'archive', phase: 'archiving', requestId: 'req-1',
+        trigger: 'main', cleanup: true, sourceMessageId: 'root', requestedAt: 10, updatedAt: 11, attempts: 1 };
+      const rootMeta = JSON.stringify({ buddyParallel: { rootId: 'root', state: 'completed', surface: 'agent-duplex' }, agentBotLifecycle: lifecycle });
       await client.exec("INSERT INTO messages (id, session_id, client_id, role, content, created_at, agent_meta) VALUES ('input', 'lead', 'root', 'user', 'request', 50, ?)", [rootMeta]);
       await client.exec(`UPDATE sessions SET workspace_kind = 'dialogue', project_dir = '/repo', last_activity_at = 200,
         active_turn_started_at = 60, last_turn_ended_at = 120, created_by_session = '{"kind":"session","sessionId":"lead"}'
@@ -521,6 +523,10 @@ describe('db worker tx handlers', () => {
       const finish = { ...args, cutoff: Date.now(), finishSessions: ['execution', 'lane', 'different'], manual: true as const };
       await expect(client.tx('agentBot.archiveIdle', { ...finish, manual: undefined })).resolves.toMatchObject({ archived: false });
       await expect(client.tx('agentBot.archiveIdle', { ...finish, sourceId: 'multi', replyId: 'missing' })).resolves.toMatchObject({ archived: false });
+      await expect(client.tx('agentBot.archiveIdle', { ...finish, finishSessions: ['execution'] })).rejects.toThrow('not ready');
+      await expect(client.tx('agentBot.archiveIdle', { ...finish, finishSessions: ['lane'] })).rejects.toThrow('not ready');
+      expect(JSON.parse((await client.queryOne<{ agent_meta: string }>("SELECT agent_meta FROM messages WHERE id='input'"))!.agent_meta))
+        .not.toHaveProperty('agentBotArchivedAt');
       const done = await client.tx<{ timestamp: number }>('agentBot.archiveIdle', finish);
       expect(done).toMatchObject({ archived: true, sessions: ['execution', 'lane'] });
       const history = await client.queryOne<{ content: string; agent_meta: string }>("SELECT content,agent_meta FROM messages WHERE id='multi'");
@@ -530,8 +536,13 @@ describe('db worker tx handlers', () => {
       ] });
       expect(await client.queryOne("SELECT status FROM bot_delegations WHERE id='activity:other'")).toEqual({ status: 'running' });
       const stored = await client.queryOne<{ agent_meta: string }>("SELECT agent_meta FROM messages WHERE id='input'");
+      expect(JSON.parse(stored!.agent_meta).agentBotLifecycle).toEqual(lifecycle);
       await expect(client.tx('agentBot.archiveIdle', { ...args, rootMeta: stored!.agent_meta, cutoff: Date.now(), restoreAt: done.timestamp }))
         .resolves.toMatchObject({ restored: true, sessions: ['execution', 'lane'] });
+      const restoredMeta = JSON.parse((await client.queryOne<{ agent_meta: string }>("SELECT agent_meta FROM messages WHERE id='input'"))!.agent_meta);
+      expect(restoredMeta).not.toHaveProperty('agentBotArchivedAt');
+      expect(restoredMeta).not.toHaveProperty('agentBotLifecycle');
+      expect(restoredMeta).toHaveProperty('agentBotRestoredAt');
       const closed = await client.queryOne<{ context_refs_json: string }>("SELECT context_refs_json FROM bot_delegations WHERE id='activity:test'");
       expect(JSON.parse(closed!.context_refs_json)).toEqual({ phase: 'failed', duplex: { rootId: 'root' }, manualClosedAt: done.timestamp });
     }, { useInlineWorker });
@@ -560,7 +571,9 @@ describe('db worker tx handlers', () => {
       await client.exec("INSERT INTO bot_session_links VALUES ('lead', 'bot', 'canonical', NULL, 1, NULL)");
       await client.exec("INSERT INTO bot_session_links VALUES ('lane', 'bot', 'thread', NULL, 1, 'route')");
       await client.exec("INSERT INTO bot_profile_versions VALUES ('bot', 1, ?)", ['{"workMode":"agent-duplex"}']);
-      const rootMeta = '{"buddyParallel":{"rootId":"root","state":"completed","surface":"agent-duplex"}}';
+      const lifecycle = { version: 1, rootId: 'root', goal: 'archive', phase: 'archiving', requestId: 'req-1',
+        trigger: 'main', cleanup: true, sourceMessageId: 'root', requestedAt: 10, updatedAt: 11, attempts: 1 };
+      const rootMeta = JSON.stringify({ buddyParallel: { rootId: 'root', state: 'completed', surface: 'agent-duplex' }, agentBotLifecycle: lifecycle });
       await client.exec("INSERT INTO messages (id, session_id, client_id, role, content, created_at, agent_meta) VALUES ('input', 'lead', 'root', 'user', 'request', 50, ?)", [rootMeta]);
       await client.exec(`UPDATE sessions SET workspace_kind = 'dialogue', project_dir = '/repo', last_activity_at = 200,
         active_turn_started_at = 60, last_turn_ended_at = 120, created_by_session = '{"kind":"session","sessionId":"lead"}'

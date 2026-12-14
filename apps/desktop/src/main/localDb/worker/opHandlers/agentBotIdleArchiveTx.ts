@@ -11,6 +11,7 @@ export interface AgentBotIdleArchiveArgs {
   cutoff: number;
   manual?: true;
   finishSessions?: string[];
+  deferInputSettle?: true;
   restoreAt?: number;
   sourceId?: string;
   replyId?: string;
@@ -34,6 +35,7 @@ export function archiveIdleAgentBotActivity(
     if (perRoot && !/^activity-[a-f0-9]{40}$/.test(rootId)) return { archived: false, sessions: [] };
     const archivePath = perRoot ? '$.agentBotArchivedAtByRoot."' + rootId + '"' : '$.agentBotArchivedAt';
     const closeoutPath = perRoot ? '$.agentBotCloseoutByRoot."' + rootId + '"' : '$.agentBotCloseout';
+    const lifecyclePath = perRoot ? '$.agentBotLifecycleByRoot."' + rootId + '"' : '$.agentBotLifecycle';
     const restoredPath = perRoot ? '$.agentBotRestoredAtByRoot."' + rootId + '"' : '$.agentBotRestoredAt';
     const pinnedPath = perRoot ? '$.agentBotPinnedAtByRoot."' + rootId + '"' : '$.agentBotPinnedAt';
     const keepPath = perRoot ? '$.agentBotKeepActiveByRoot."' + rootId + '"' : '$.agentBotKeepActive';
@@ -46,10 +48,10 @@ export function archiveIdleAgentBotActivity(
       .all(parent, botId, rootId) as { sessionId: string | null }[];
     const related = matches.flatMap(row => row.sessionId ? [row.sessionId] : []);
     if (restoreAt !== undefined) {
-      const restored = db.prepare(`UPDATE messages SET agent_meta = json_set(json_remove(agent_meta, ?, ?), ?, ?)
+      const restored = db.prepare(`UPDATE messages SET agent_meta = json_set(json_remove(agent_meta, ?, ?, ?), ?, ?)
         WHERE session_id = ? AND client_id = ? AND role = 'user' AND rewind_at IS NULL AND agent_meta = ?
           AND json_extract(agent_meta, ?) = ?`)
-        .run(archivePath, closeoutPath, restoredPath, Date.now(), parent, rootInputId, rootMeta, archivePath, restoreAt);
+        .run(archivePath, closeoutPath, lifecyclePath, restoredPath, Date.now(), parent, rootInputId, rootMeta, archivePath, restoreAt);
       if (restored.changes !== 1) return { archived: false, sessions: [] };
       const restore = db.prepare("UPDATE sessions SET status = 'active', archived_at = NULL WHERE id = ? AND status = 'archived' AND archived_at = ?");
       const restoredSessions = [...new Set([...related, ...(lane ? [lane.id] : [])])].filter(id => restore.run(id, restoreAt).changes === 1);
@@ -80,6 +82,7 @@ export function archiveIdleAgentBotActivity(
           Array.isArray(parallel.targets) ? parallel.targets : [parallel];
         const target = targets.find(entry => entry?.rootId === rootId);
         if (!target) continue;
+        if (args.deferInputSettle && ['running', 'accepted'].includes(target.state)) continue;
         if (!goalClosed && !parallel.receipt && !parallel.systemEvent) {
           target.manualClosedAt = now;
           goalClosed = true;
@@ -118,10 +121,23 @@ export function archiveIdleAgentBotActivity(
         AND NOT EXISTS (SELECT 1 FROM sessions child WHERE child.status = 'active'
           AND json_extract(case when json_valid(child.created_by_session) then child.created_by_session end, '$.sessionId') = sessions.id)`);
       const closed: string[] = [];
+      const archivedSession = db.prepare("SELECT 1 FROM sessions WHERE id = ? AND status = 'archived'");
       for (const id of new Set(related)) {
-        if (id !== parent && ready.has(id) && owned.get(id) && close.run(now, id, 'desktop').changes) closed.push(id);
+        if (id === parent) continue;
+        if (!ready.has(id)) {
+          if (archivedSession.get(id)) continue;
+          throw new Error('Agent Bot archive session is not ready.');
+        }
+        if (!owned.get(id)) throw new Error('Agent Bot archive session is no longer owned.');
+        if (close.run(now, id, 'desktop').changes) closed.push(id);
+        else if (!archivedSession.get(id)) throw new Error('Agent Bot archive session changed.');
       }
-      if (lane && ready.has(lane.id) && close.run(now, lane.id, 'bot').changes) closed.push(lane.id);
+      if (lane) {
+        if (!ready.has(lane.id)) {
+          if (!archivedSession.get(lane.id)) throw new Error('Agent Bot archive session is not ready.');
+        } else if (close.run(now, lane.id, 'bot').changes) closed.push(lane.id);
+        else if (!archivedSession.get(lane.id)) throw new Error('Agent Bot archive session changed.');
+      }
       return { archived: true, timestamp: now, sessions: closed };
     }
     const meta = "case when json_valid(m.agent_meta) then m.agent_meta end";

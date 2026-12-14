@@ -148,6 +148,11 @@ describe('Agent Bot private timeline', () => {
     const h = harness(new Map());
     h.port.restoreActivities = async () => [{ id: 'activity-a', goal: 'A' }, { id: 'activity-b', goal: 'B' }];
     h.port.resolveTarget = async () => ({ goal: 'B' });
+    h.port.decide = async input => {
+      expect(input.activityRootId).toBe('activity-b');
+      h.routeLog.push(input.clientId);
+      return append('activity-b');
+    };
     const finished = deferred<void>();
     h.port.afterPublishSettle = async (root, inputs, result, delegated, idle) => {
       expect({ root, result, delegated }).toEqual({ root: 'activity-b', result: 'completed', delegated: false });
@@ -171,6 +176,10 @@ describe('Agent Bot private timeline', () => {
   it.each(['cancel', 'closeout', 'archive_only'] as const)('interrupts only the selected lane for %s', async intent => {
     const h = harness(new Map<string, Route>([['A', project], ['B', project],
       ['stop', { targets: [{ activityId: 'A', intent }], moveInputIds: [] }]]));
+    h.port.decide = async input => {
+      if (input.clientId === 'stop') return { targets: [{ activityId: 'A', intent }], moveInputIds: [] };
+      return input.clientId === 'A' ? project : project;
+    };
     const started = deferred<void>();
     const unrelated = deferred<string>();
     h.port.resolveTarget = async () => ({ goal: 'A' });
@@ -224,6 +233,7 @@ describe('Agent Bot private timeline', () => {
     const seen = new Map<string, string[]>();
     h.port.decide = async (input, candidates) => {
       seen.set(input.clientId, candidates.map(item => item.id));
+      if (input.activityRootId === 'original') return append('original');
       return input.clientId === 'first' ? append('original') : question;
     };
     const routing = deferred<void>();
@@ -308,14 +318,20 @@ describe('Agent Bot private timeline', () => {
     h.duplex.abortAll();
   });
 
-  it('binds an explicit supplement to an older activity without asking the classifier', async () => {
+  it('classifies a pinned supplement while keeping the selected target fixed', async () => {
     const h = harness(new Map());
     h.port.resolveTarget = async rootId => {
-      if (rootId !== 'older-root') throw new Error('Unknown activity');
+      if (rootId !== 'older-root' && rootId !== 'foreign-root') throw new Error('Unknown activity');
       return { goal: 'Original goal' };
     };
     const resolveQuote = vi.fn(async () => ({ id: 'quoted-root', goal: 'Quoted goal' }));
     h.port.resolveQuotedActivity = resolveQuote;
+    const decide = vi.fn(async input => {
+      expect(input.activityRootId).toBe('older-root');
+      h.routeLog.push(input.clientId);
+      return append('older-root');
+    });
+    h.port.decide = decide;
     const first = h.stage('follow-up');
     const publication = h.expectPublication('follow-up');
     await h.duplex.submit({ clientId: 'follow-up', text: 'New requirement', activityRootId: 'older-root',
@@ -324,6 +340,7 @@ describe('Agent Bot private timeline', () => {
       rootId: 'older-root', inputs: [{ replyToClientId: 'quoted-reply' }],
     });
     expect(resolveQuote).not.toHaveBeenCalled();
+    expect(decide).toHaveBeenCalledOnce();
     expect(h.routeLog).toEqual(['follow-up']);
     first.finish('New answer');
     expect(await publication).toBe('New answer');
@@ -331,7 +348,7 @@ describe('Agent Bot private timeline', () => {
     await h.duplex.submit({ clientId: 'wrong', text: 'Wrong root', activityRootId: 'foreign-root' }, h.port);
     expect(await rejected).toBe('failed');
     expect(h.bound.has('wrong')).toBe(false);
-    expect(h.routeLog).toContain('follow-up');
+    expect(h.routeLog).toEqual(['follow-up']);
   });
 
   it('admits five inputs while blocked, deduplicates retries, and lets a fast answer finish ahead of the project', async () => {
@@ -377,8 +394,8 @@ describe('Agent Bot private timeline', () => {
     h.port.decide = async (input, activities, signal, quote, context) => {
       if (input.clientId === 'B') await classified.promise;
       if (input.clientId === 'pinned') {
-        expect(context?.pinnedActivityId).toBe('A');
-        return question;
+        expect(input.activityRootId).toBe('A');
+        return append('A');
       }
       return decide(input, activities, signal, quote, context);
     };
@@ -389,10 +406,9 @@ describe('Agent Bot private timeline', () => {
     first.finish('completed work');
     expect(await answer).toBe('completed work');
     await h.duplex.submit({ clientId: 'pinned', text: 'Add evidence', activityRootId: 'A' }, h.port);
-    expect(await supplement.started).toMatchObject({ rootId: 'A' });
-    expect(h.bound.has('B')).toBe(false);
-    supplement.finish('follow-up result');
     classified.resolve();
+    expect(await supplement.started).toMatchObject({ rootId: 'A' });
+    supplement.finish('follow-up result');
     h.duplex.abortAll();
   });
 
@@ -899,6 +915,7 @@ describe('closeout candidate isolation and concurrent status queries', () => {
     const h = harness(new Map());
     h.port.restoreActivities = async () => [{ id: 'activity-a', goal: 'Project work' }];
     h.port.resolveTarget = async () => ({ goal: 'Project work' });
+    h.port.decide = async input => input.activityRootId === 'activity-a' ? append('activity-a') : question;
     const closeout = h.stage('owner-finish');
     const settled = deferred<void>();
     h.port.publish = vi.fn(async () => ({ published: false, delegated: false, delivered: false }));
@@ -942,6 +959,7 @@ describe('closeout candidate isolation and concurrent status queries', () => {
         quotedId,
         quotedContext,
       });
+      if (input.activityRootId === 'activity-a') return append('activity-a');
       return {
         targets: [{
           new: { kind: 'question', goal: 'Inspect activity-a closeout status' },
@@ -1102,7 +1120,8 @@ describe('closeout candidate isolation and concurrent status queries', () => {
     h.port.resolveTarget = async () => ({ goal: 'Concurrent closeout' });
     const routingStarted = deferred<void>();
     const routingGate = deferred<void>();
-    h.port.decide = async () => {
+    h.port.decide = async input => {
+      if (input.activityRootId === 'activity-race') return append('activity-race');
       routingStarted.resolve();
       await routingGate.promise;
       return {
@@ -1217,6 +1236,7 @@ it('reports a failed execution on a pinned turn without publishing the provision
   const h = harness(new Map());
   const item = { clientId: 'op', text: '符合条件就收尾', activityRootId: 'A' };
   h.port.resolveTarget = async () => ({ goal: '采购' });
+  h.port.decide = async () => append('A');
   h.port.run = async () => { throw new Error('Execution failed'); };
   h.port.notice = vi.fn(async () => {});
   const outcome = h.expectSettlement(item.clientId);
@@ -1231,6 +1251,7 @@ it('records a sanitized failure reason for failed activity turns', async () => {
   const h = harness(new Map());
   const item = { clientId: 'broken', text: 'Run', activityRootId: 'A' };
   h.port.resolveTarget = async () => ({ goal: 'A' });
+  h.port.decide = async () => append('A');
   h.port.run = async () => {
     throw new Error('LAZY_CREATE_FAILED: [SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable token=secret-value sk-abcdef1234567');
   };
@@ -1305,4 +1326,140 @@ it.each(['each', 'all'] as const)('does not reissue a saved %s group authorizati
   expect(done.mock.calls.map(([, root, result]) => [root, result])).toEqual([['A', 'failed'], ['B', 'failed']]);
   expect(run).not.toHaveBeenCalled();
   h.duplex.abortAll();
+});
+
+
+describe('host-handled lifecycle runs', () => {
+  it('routes a pinned lifecycle command through the classifier and skips duplicate duplex publication', async () => {
+    const h = harness(new Map());
+    h.port.restoreActivities = async () => [{ id: 'A', goal: 'A' }];
+    h.port.resolveTarget = async () => ({ goal: 'A' });
+    const decide = vi.fn(async input => {
+      expect(input.activityRootId).toBe('A');
+      return readAgentBotRoute('{"targets":[{"activityId":"A","intent":"closeout","mode":"now"}]}',
+        [{ id: 'A', goal: 'A', kind: 'question', pendingInputs: [] }]);
+    });
+    h.port.decide = decide;
+    const run = vi.fn<AgentBotDuplexPorts['run']>(async batch => {
+      expect(batch.closeoutIntent).toBe('closeout');
+      expect(batch.grant?.ifReady).toBe(false);
+      return { publicationHandled: true, outcome: 'completed', archived: true, conclusion: '已收尾并归档' };
+    });
+    h.port.run = run;
+    const publish = vi.fn(h.port.publish);
+    h.port.publish = publish;
+    const settled = h.expectSettlement('cmd');
+    await h.duplex.submit({ clientId: 'cmd', text: '把这个活动收尾、归档', activityRootId: 'A' }, h.port);
+    await expect(settled).resolves.toBe('completed');
+    expect(decide).toHaveBeenCalledOnce();
+    expect(run).toHaveBeenCalledOnce();
+    expect(publish).not.toHaveBeenCalled();
+    expect(h.timeline).toEqual(['user:cmd']);
+    expect(await h.duplex.changeArchive(h.port.sessionId, 'A', true, async () => 'ok', true)).toBe('ok');
+    h.duplex.abortAll();
+  });
+
+  it('handles a direct main-chat combined closeout and archive request without a second publication', async () => {
+    const h = harness(new Map());
+    h.port.restoreActivities = async () => [{ id: 'A', goal: 'A' }];
+    const decide = vi.fn(async input => readAgentBotRoute(
+      '{"targets":[{"activityId":"A","intent":"closeout","mode":"now","afterDelivery":"archive_only"}]}',
+      [{ id: 'A', goal: 'A', kind: 'question', pendingInputs: [] }],
+    ));
+    h.port.decide = decide;
+    const run = vi.fn<AgentBotDuplexPorts['run']>(async batch => {
+      expect(batch.rootId).toBe('A');
+      expect(batch.closeoutIntent).toBe('closeout');
+      expect(batch.grant?.ifReady).toBe(false);
+      expect(batch.inputs.map(input => input.text)).toEqual(['收尾、归档']);
+      return { publicationHandled: true, outcome: 'completed', archived: true, conclusion: '已收尾并归档' };
+    });
+    h.port.run = run;
+    const publish = vi.fn(h.port.publish);
+    h.port.publish = publish;
+    const settled = h.expectSettlement('direct');
+    await h.duplex.submit({ clientId: 'direct', text: '收尾、归档' }, h.port);
+    await expect(settled).resolves.toBe('completed');
+    expect(decide).toHaveBeenCalledOnce();
+    expect(run).toHaveBeenCalledOnce();
+    expect(publish).not.toHaveBeenCalled();
+    h.duplex.abortAll();
+  });
+
+  it('settles a handled lifecycle failure honestly without publishing a second receipt', async () => {
+    const h = harness(new Map());
+    h.port.restoreActivities = async () => [{ id: 'A', goal: 'A' }];
+    h.port.resolveTarget = async () => ({ goal: 'A' });
+    h.port.decide = async () => readAgentBotRoute('{"targets":[{"activityId":"A","intent":"closeout","mode":"now"}]}',
+      [{ id: 'A', goal: 'A', kind: 'question', pendingInputs: [] }]);
+    h.port.run = async () => ({
+      publicationHandled: true, outcome: 'failed', archived: false, failureReason: 'busy', conclusion: '',
+    });
+    const publish = vi.fn(h.port.publish);
+    h.port.publish = publish;
+    const settle = vi.spyOn(h.port, 'settle');
+    const settled = h.expectSettlement('cmd');
+    await h.duplex.submit({ clientId: 'cmd', text: '把这个活动收尾、归档', activityRootId: 'A' }, h.port);
+    await expect(settled).resolves.toBe('failed');
+    expect(publish).not.toHaveBeenCalled();
+    expect(settle).toHaveBeenCalledWith(expect.objectContaining({ clientId: 'cmd' }), 'A', 'failed', false, undefined, 'busy');
+    h.duplex.abortAll();
+  });
+
+  it('merges a duplicate lifecycle command that arrives while the first is running', async () => {
+    const h = harness(new Map());
+    h.port.restoreActivities = async () => [{ id: 'A', goal: 'A' }];
+    h.port.resolveTarget = async () => ({ goal: 'A' });
+    h.port.decide = async () => readAgentBotRoute('{"targets":[{"activityId":"A","intent":"closeout","mode":"now"}]}',
+      [{ id: 'A', goal: 'A', kind: 'question', pendingInputs: [] }]);
+    const running = deferred<any>();
+    const run = vi.fn(async (batch: AgentBotDuplexRun) => {
+      batch.markToolStarted();
+      return running.promise;
+    });
+    h.port.run = run as AgentBotDuplexPorts['run'];
+    const duplicateNotice = vi.fn(async () => {});
+    h.port.duplicateLifecycleNotice = duplicateNotice;
+    const firstDone = h.expectSettlement('first');
+    const duplicateDone = h.expectSettlement('dup');
+    await h.duplex.submit({ clientId: 'first', text: '收尾并归档', activityRootId: 'A' }, h.port);
+    await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
+    await h.duplex.submit({ clientId: 'dup', text: '收尾并归档', activityRootId: 'A' }, h.port);
+    expect(await duplicateDone).toBe('completed');
+    expect(duplicateNotice).toHaveBeenCalledWith(expect.objectContaining({ clientId: 'dup' }), 'A');
+    expect(run).toHaveBeenCalledOnce();
+    running.resolve({ publicationHandled: true, outcome: 'completed', archived: true, conclusion: '已收尾并归档' });
+    expect(await firstDone).toBe('completed');
+    expect(h.timeline).toEqual(['user:first', 'user:dup']);
+    h.duplex.abortAll();
+  });
+
+  it('rejects a normal supplement while a lifecycle command is closing the activity', async () => {
+    const h = harness(new Map());
+    h.port.restoreActivities = async () => [{ id: 'A', goal: 'A' }];
+    h.port.resolveTarget = async () => ({ goal: 'A' });
+    h.port.decide = async input => input.clientId === 'first'
+      ? readAgentBotRoute('{"targets":[{"activityId":"A","intent":"closeout","mode":"now"}]}',
+        [{ id: 'A', goal: 'A', kind: 'question', pendingInputs: [] }])
+      : append('A');
+    const running = deferred<any>();
+    const run = vi.fn(async (batch: AgentBotDuplexRun) => {
+      batch.markToolStarted();
+      return running.promise;
+    });
+    h.port.run = run as AgentBotDuplexPorts['run'];
+    const notice = vi.fn(async () => {});
+    h.port.notice = notice;
+    const firstDone = h.expectSettlement('first');
+    const lateDone = h.expectSettlement('late');
+    await h.duplex.submit({ clientId: 'first', text: '收尾并归档', activityRootId: 'A' }, h.port);
+    await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
+    await h.duplex.submit({ clientId: 'late', text: '补充一点', activityRootId: 'A' }, h.port);
+    expect(await lateDone).toBe('failed');
+    expect(notice).toHaveBeenCalledWith(expect.objectContaining({ clientId: 'late' }), expect.objectContaining({ issue: 'scope' }));
+    expect(run).toHaveBeenCalledOnce();
+    running.resolve({ publicationHandled: true, outcome: 'completed', archived: true, conclusion: '已收尾并归档' });
+    expect(await firstDone).toBe('completed');
+    h.duplex.abortAll();
+  });
 });

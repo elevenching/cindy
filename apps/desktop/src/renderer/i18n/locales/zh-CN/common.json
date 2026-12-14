@@ -15942,6 +15942,13 @@
       "closeoutRuntimePending": "运行资源待释放",
       "closeoutRuntimeAbsent": "无需释放运行实例",
       "closeoutResult": "活动已收尾。",
+      "lifecyclePending": "正在收尾并归档…",
+      "lifecycleArchived": "已收尾并归档。历史记录和交付文件已保留。",
+      "lifecycleArchiveFailed": "归档尚未完成，可重试。",
+      "lifecycleArchivedOnly": "已归档。历史记录和交付文件已保留。",
+      "lifecycleAlreadyArchived": "该活动已归档，无需重复操作。",
+      "lifecycleDuplicatePending": "该活动正在收尾并归档，无需重复操作。",
+      "lifecycleReceiptFailed": "活动已归档，但回执尚未送达。可重试。",
       "closeoutUnregistered": "未登记的资源因归属无法核实而保留。",
       "closeoutReason": {
         "runtime": "尚未确认运行实例退出，可继续收尾重试。",

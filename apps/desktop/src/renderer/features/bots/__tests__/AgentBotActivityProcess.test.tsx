@@ -317,6 +317,26 @@ describe('AgentBotActivityProcess', () => {
     expect(screen.queryByText(/closeoutFailure|closeoutPending/)).toBeNull();
   });
 
+  it('shows a pending lifecycle archive as in progress and exposes retry after failure', async () => {
+    h.rows = [{ rootId: 'root-1', title: 'Lifecycle task', sessionId: 'lane', updatedAt: 20,
+      state: 'completed', projects: [], canSupplement: true,
+      lifecycle: { phase: 'cleaning', goal: 'archive', requestId: 'input-1' } }];
+    const view = render(<AgentBotActivityProcess state={tabState} ctx={tabCtx} />);
+    const header = within(screen.getByTestId('agent-bot-activity-header'));
+    expect(header.getAllByText('bots.activity.lifecyclePending').length).toBeGreaterThan(0);
+    const pendingButton = header.getByRole('button', { name: 'bots.activity.closeoutRetry' });
+    expect(pendingButton.hasAttribute('disabled')).toBe(true);
+    h.rows = [{ ...h.rows[0]!, lifecycle: { phase: 'failed', goal: 'archive', requestId: 'input-1', error: 'busy' } }];
+    view.rerender(<AgentBotActivityProcess state={tabState} ctx={tabCtx} />);
+    expect(header.getAllByText('bots.activity.lifecycleArchiveFailed').length).toBeGreaterThan(0);
+    const retry = header.getByRole('button', { name: 'bots.activity.closeoutRetry' });
+    expect(retry.hasAttribute('disabled')).toBe(false);
+    fireEvent.click(retry);
+    await waitFor(() => expect(h.changeArchive).toHaveBeenCalledWith({
+      sessionId: 'lead-1', rootId: 'root-1', updatedAt: 20, action: 'closeout',
+    }));
+  });
+
   it('shows the localized failure reason on a failed activity and its input footer', () => {
     h.rows = [{ rootId: 'root-1', title: 'Failed task', sessionId: 'lane', updatedAt: 20,
       state: 'failed', projects: [], canSupplement: true,

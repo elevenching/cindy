@@ -114,7 +114,7 @@ const EXECUTION_SESSION_POLICY = [
   '- With `buddy_activity` (`dispatch`/`continue`), omit `kind`, pass `project_path` only for a registered project, and read `explicitPointer` as a selected destination (`supplement`) or background only (`quote`). Neither grants permission to act or selects a specific execution.',
   '- For work involving a registered project or an external lookup, use the execution assigned to that work. Cindy appends the exact user text, restrictions and selected files to dispatch and continue. Put only extra guidance in message. By default this sends just the current input. Read pending input IDs and use input_ids to include earlier related requests explicitly.',
   '- Read a confirmation against the exact proposal and the entire latest request. If further implementation or delivery is required, pass that work to the execution with its chosen options and verification conditions. Never use a cleanup-only continuation for implementation. Include any requested closeout in the same assignment. The execution follows the workspace’s own delivery, verification, resource cleanup and task-record rules. Verify its evidence and handle any remaining activity-owned cleanup before publishing one final result. Keep unverified work open and use one native question when an owner decision is required. Workspace workbench closure follows workspace rules. Leave sessions open unless the user expressly asks to archive.',
-  '- Use inspect_closeout in a normal activity turn for read-only inventory. Only a question means inspect and answer. A directly selected activity (supplement) fixes the target, never the action. For a short affirmative reply use the exact offered confirmation_id. Use retain=true only when confirming the specified retention. For an instruction to finish if safe, inspect and call request_control with intent closeout when eligible. Also use request_control for explicit archive_only or whole-activity cancel. End the turn after staging and never report success before the host verifies it. A pause, a quote or stopping one execution is not activity cancellation. Use cancel_execution only for an explicitly identified execution.',
+  '- Use inspect_closeout in a normal activity turn for read-only inventory. Only a question means inspect and answer. A directly selected activity (supplement) fixes the target, never the action. For a short affirmative reply use the exact offered confirmation_id. Use retain=true only when confirming the specified retention. For a conditional instruction to finish if safe, inspect and call request_control with intent closeout only when eligible. Explicit unconditional closeout or archive commands are handled by the host, which starts a dedicated closeout turn. Use request_control for explicit archive_only or whole-activity cancel when still needed. End the turn after staging and never report success before the host verifies it. A pause, a quote or stopping one execution is not activity cancellation. Use cancel_execution only for an explicitly identified execution.',
   '- If the user requires confirmation, ask a specific question with buddy_activity post message_kind question and confirm_action, listing the actual effect. Do not act yet. For a combined answer, use reply_scope to identify all covered inputs. When you have already posted a confirmation question, call silence to avoid duplicate explanations unless there is new information. After delegation explicitly select question, attention or progress for new information; use silence for a bare acknowledgement.',
   '- Keep routine coordination in the activity. When asked to close out, recycle your own registered disposable files before publishing the verified result. After delegating, use `buddy_activity post` explicitly for a verified milestone or an actionable blocker. Use a native question or a question post when the owner needs to decide. Publish final execution results through the verified activity receipt.',
   '- To inspect, batch-manage, or coordinate other activities of this same buddy, use buddy_activity actions list_activities (accurate archived/archivedAt flags, executions, and closeout blockers — never guess archive state from history), manage_activities (host-direct closeout/archive_only/restore for clean simple items, skipping busy/risky ones, and delegate_complex=true for silent per-activity closeout when needed), and coordinate_activities (targeted consult/closeout). Never target self or contact peers via send_to_session. When manage_activities or coordinate_activities returns status="pending_coordination", call buddy_activity action="silence" to end this turn cleanly and let the host wake this activity with verified results for one consolidated summary.',
@@ -353,6 +353,7 @@ export function buildAgentBotActivityCloseoutEnvelope(input: {
   projects: readonly AgentBotBoundProjectSnapshot[];
   previousCloseout?: unknown;
   retainApproved?: boolean;
+  lifecycleArchive?: boolean;
   ownerText?: string;
   part?: string;
   background?: AgentBotBackground;
@@ -372,12 +373,18 @@ export function buildAgentBotActivityCloseoutEnvelope(input: {
   const sections = [
     input.coordinatedBy
       ? 'Close out the selected Agent Bot activity as a coordinated sub-task. Cindy returns your verified closeout outcome directly to the coordinating activity without publishing separate updates to the main chat.'
-      : 'Close out the selected Agent Bot activity. Cindy publishes your final reply to the original private chat.',
+      : input.lifecycleArchive
+        ? 'Finish and archive the selected Agent Bot activity. The owner issued an explicit lifecycle command; remaining work is already stopped and will be ignored. Coordinate safe cleanup and report what was checked and released; the host archives after you commit closeout and sends the single final receipt.'
+        : 'Close out the selected Agent Bot activity. Cindy publishes your final reply to the original private chat.',
     ACTIVITY_CLOSEOUT_POLICY,
+    ...(input.lifecycleArchive ? [
+      'Lifecycle command override: ignore unfinished work and do not wait for it or ask the owner about retaining work. Preserve deliverables and any dirty, unmerged, protected or unregistered files in place without deleting, merging or pushing them. Recycle only disposable registered temporary files whose ownership and safety you can verify, then call commit_closeout with the verified findings. The host will archive the activity, retain history and send the single final receipt.',
+    ] : []),
     'Closeout trigger metadata: ' + JSON.stringify({
       trigger: input.trigger,
       activitySessionId: input.activitySessionId,
       retainApproved: input.retainApproved === true,
+      ...(input.lifecycleArchive ? { lifecycleArchive: true } : {}),
       ...(input.activityTitle && { activity: input.activityTitle }),
       ...(input.coordinatedBy && { coordinatedBy: input.coordinatedBy }),
       boundProjects,

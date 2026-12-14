@@ -28,15 +28,26 @@ function ActivityListRow({ item, onOpen }: {
   const failureReason = item.state === 'failed' && item.failureReason
     ? localizeSubscriptionAccountError(item.failureReason, t, i18n?.resolvedLanguage ?? i18n?.language) ?? item.failureReason
     : undefined;
+  const lifecycle = item.archivedAt === undefined ? item.lifecycle?.phase : undefined;
+  const lifecyclePending = lifecycle !== undefined && ['pending', 'cleaning', 'archiving'].includes(lifecycle);
+  const lifecycleFailed = lifecycle === 'failed';
+  const status = lifecyclePending ? 'running' : lifecycleFailed ? 'error' : agentBotActivityVisualStatus[item.state];
+  const lifecycleLabel = lifecyclePending ? t('bots.activity.lifecyclePending')
+    : lifecycleFailed ? t('bots.activity.lifecycleArchiveFailed') : undefined;
   return (
     <button type="button" data-testid="agent-activity-list-row" data-agent-activity-state={item.state}
+      data-agent-activity-lifecycle={lifecycle}
       onClick={() => onOpen(item)} className={ROW_CLASS}>
-      <BotTaskStatusIcon status={agentBotActivityVisualStatus[item.state]} size={13} />
+      <BotTaskStatusIcon status={status} size={13} />
       <span className="min-w-0 flex-1">
         <span title={title} className="block truncate text-13 leading-[1.4] text-[var(--text-primary)]">
           {title}
         </span>
         <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-11 leading-[1.35] text-[var(--text-tertiary)]">
+          {lifecycleLabel && <>
+            <span className={lifecycleFailed ? 'min-w-0 truncate text-[var(--error-fg)]' : 'shrink-0'}>{lifecycleLabel}</span>
+            {(count > 0 || failureReason) && <span aria-hidden>·</span>}
+          </>}
           {count > 0 && <>
             <span className="shrink-0">{t('bots.activity.executionSessionCount', { count })}</span>
             <span aria-hidden>·</span>
@@ -112,7 +123,10 @@ export function AgentBotActivityListPage({ botId, sessionId, enabled, onOpen }: 
       waiting: [], active: [], failed: [], completed: [],
     };
     for (const item of items) {
-      if (item.state === 'waiting') groups.waiting.push(item);
+      const lifecycle = item.archivedAt === undefined ? item.lifecycle?.phase : undefined;
+      if (lifecycle && ['pending', 'cleaning', 'archiving'].includes(lifecycle)) groups.active.push(item);
+      else if (lifecycle === 'failed') groups.failed.push(item);
+      else if (item.state === 'waiting') groups.waiting.push(item);
       else if (item.state === 'failed') groups.failed.push(item);
       else if (item.state === 'completed') groups.completed.push(item);
       else groups.active.push(item);

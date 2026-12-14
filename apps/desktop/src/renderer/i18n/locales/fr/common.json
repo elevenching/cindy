@@ -16163,6 +16163,13 @@
       "closeoutRuntimePending": "Libération des ressources non confirmée",
       "closeoutRuntimeAbsent": "Aucune instance en cours",
       "closeoutResult": "Activité clôturée.",
+      "lifecyclePending": "Finishing and archiving…",
+      "lifecycleArchived": "Closed out and archived. History and deliverable files were preserved.",
+      "lifecycleArchiveFailed": "Archiving did not finish. You can retry.",
+      "lifecycleArchivedOnly": "Archived. History and deliverable files were preserved.",
+      "lifecycleAlreadyArchived": "This activity is already archived. No further action is needed.",
+      "lifecycleDuplicatePending": "This activity is already being closed out and archived. No duplicate action is needed.",
+      "lifecycleReceiptFailed": "The activity was archived, but its receipt was not delivered. You can retry.",
       "closeoutUnregistered": "Les ressources non enregistrées ont été conservées, faute de pouvoir vérifier leur attribution.",
       "closeoutReason": {
         "runtime": "L’arrêt de l’instance n’est pas confirmé. Poursuivez la clôture pour réessayer.",

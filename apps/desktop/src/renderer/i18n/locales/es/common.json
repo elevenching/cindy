@@ -16163,6 +16163,13 @@
       "closeoutRuntimePending": "Liberación de recursos sin confirmar",
       "closeoutRuntimeAbsent": "No hay una instancia en ejecución",
       "closeoutResult": "Actividad finalizada.",
+      "lifecyclePending": "Finishing and archiving…",
+      "lifecycleArchived": "Closed out and archived. History and deliverable files were preserved.",
+      "lifecycleArchiveFailed": "Archiving did not finish. You can retry.",
+      "lifecycleArchivedOnly": "Archived. History and deliverable files were preserved.",
+      "lifecycleAlreadyArchived": "This activity is already archived. No further action is needed.",
+      "lifecycleDuplicatePending": "This activity is already being closed out and archived. No duplicate action is needed.",
+      "lifecycleReceiptFailed": "The activity was archived, but its receipt was not delivered. You can retry.",
       "closeoutUnregistered": "Los recursos sin registrar se conservaron porque no se pudo comprobar su titularidad.",
       "closeoutReason": {
         "runtime": "El cierre de la instancia aún no se ha confirmado. Continúa el cierre para reintentarlo.",

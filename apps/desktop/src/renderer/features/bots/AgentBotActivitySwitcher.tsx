@@ -47,7 +47,10 @@ export function AgentBotActivitySwitcher({ botId, botName, sessionId, currentRoo
           choices={rows.map((item) => ({
             id: item.rootId,
             label: item.title || t('bots.activity.title'),
-            phase: agentBotActivityPhase[item.state],
+            phase: item.archivedAt === undefined && item.lifecycle
+              && ['pending', 'cleaning', 'archiving'].includes(item.lifecycle.phase) ? 'working'
+              : item.archivedAt === undefined && item.lifecycle?.phase === 'failed' ? 'failed'
+                : agentBotActivityPhase[item.state],
             selected: item.rootId === currentRootId,
             onSelect: () => {
               close();

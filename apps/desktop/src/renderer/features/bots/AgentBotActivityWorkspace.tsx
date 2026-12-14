@@ -56,9 +56,16 @@ export function AgentBotCloseoutProgress({ item, working }: { item: AgentBotActi
   const { t } = useTranslation();
   const receipt = item.closeout;
   const inProgress = working || item.closeoutInProgress;
-  if (!inProgress && (!receipt || receipt.phase === 'completed' || item.archivedAt !== undefined)) return null;
+  const lifecycle = item.lifecycle;
+  const lifecyclePending = item.archivedAt === undefined && lifecycle !== undefined
+    && ['pending', 'cleaning', 'archiving'].includes(lifecycle.phase);
+  const lifecycleFailed = item.archivedAt === undefined && lifecycle?.phase === 'failed';
+  if (item.archivedAt !== undefined || (!inProgress && !lifecyclePending && !lifecycleFailed
+    && (!receipt || receipt.phase === 'completed'))) return null;
   const issues = receipt?.items.filter(entry => entry.state === 'pending') ?? [];
-  const status = inProgress ? 'closing' : receipt?.failure ? `closeoutFailure.${receipt.failure}`
+  const status = lifecycleFailed ? 'lifecycleArchiveFailed'
+    : lifecyclePending ? 'lifecyclePending'
+    : inProgress ? 'closing' : receipt?.failure ? `closeoutFailure.${receipt.failure}`
     : receipt?.phase === 'working' ? 'closeoutFailure.interrupted'
     : receipt?.phase === 'ready' ? 'closeoutFailure.publication' : 'closeoutPending';
   return <div role="status" className="px-2 py-1 text-12 text-[var(--text-secondary)]">

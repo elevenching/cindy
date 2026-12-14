@@ -1009,3 +1009,31 @@ it('never submits an oversized event even with no history to drop', async () => 
   await expect(routeAgentBotInput(f.options('now', ' a'.repeat(100_001)))).rejects.toThrow(/100k/);
   expect(f.calls).toHaveLength(0);
 });
+
+
+it('classifies a pinned lifecycle command with the locked target and original wording', async () => {
+  const f = await classifier({
+    targets: [{ activityId: '采购', intent: 'closeout', mode: 'now', afterDelivery: 'archive_only' }],
+  });
+  const result = await routeAgentBotInput(f.options('pinned', '把这个活动收尾、归档', {
+    input: { clientId: 'pinned', text: '把这个活动收尾、归档', activityRootId: '采购' },
+  }));
+  expect(f.calls).toHaveLength(1);
+  expect(JSON.parse(f.calls[0]!).ownerMessage).toMatchObject({
+    lockedActivityId: '采购', text: '把这个活动收尾、归档',
+  });
+  expect(result).toMatchObject({ targets: [{ activityId: '采购', intent: 'closeout', mode: 'now' }] });
+  expect(result).not.toHaveProperty('targets.0.afterDelivery');
+});
+
+it('repairs an invalid lifecycle field combination instead of dropping the command', async () => {
+  const f = await classifier(
+    { targets: [{ activityId: '采购', intent: 'closeout' }] },
+    { targets: [{ activityId: '采购', intent: 'closeout', mode: 'now' }] },
+  );
+  const result = await routeAgentBotInput(f.options('retry', '把这个活动收尾、归档'));
+  expect(f.calls).toHaveLength(2);
+  expect(JSON.parse(f.calls[1]!)).toMatchObject({ repair: expect.stringContaining('Fix the JSON') });
+  expect(JSON.parse(f.calls[1]!).events ?? JSON.parse(f.calls[1]!)).toBeDefined();
+  expect(result).toMatchObject({ targets: [{ activityId: '采购', intent: 'closeout', mode: 'now' }] });
+});

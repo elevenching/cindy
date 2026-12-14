@@ -169,8 +169,9 @@ import { routeAgentBotBatch, routeAgentBotInput, type AgentBotRoutingOptions } f
 import { createNativeActivityTurnWaiters, NativeActivityIdleTimeout, publishRetriedNativeActivityReply } from './agentBotNativeTurn.js';
 import { createAgentBotIdleArchiveScheduler } from './agentBotIdleArchive.js';
 import { cleanupSessionRuntimeForTerminalStatus } from '../localDb/sessionRuntimeCleanup.js';
-import { readAgentBotArchiveTime, readAgentBotActivityInbox, writeAgentBotActivityCloseout } from './agentBotActivityInbox.js';
-import { isAgentBotActivityInputId, MAX_AGENT_BOT_ACTIVITY_QUERY_ROOTS, type AgentBotActivityArchiveResult, type AgentBotActivityCloseout, type AgentBotActivityQuery, type AgentBotCloseoutItem } from '../../shared/agentBotActivities.js';
+import { readAgentBotArchiveTime, readAgentBotActivityInbox, readAgentBotLifecycle, readAgentBotLifecycles, writeAgentBotActivityCloseout, writeAgentBotActivityLifecycle } from './agentBotActivityInbox.js';
+import { createAgentBotLifecycleCoordinator, AgentBotLifecycleInterrupted, type AgentBotLifecyclePorts, type AgentBotLifecycleRequest, type AgentBotLifecycleResult } from './agentBotLifecycle.js';
+import { isAgentBotActivityInputId, MAX_AGENT_BOT_ACTIVITY_QUERY_ROOTS, type AgentBotActivityArchiveResult, type AgentBotActivityCloseout, type AgentBotActivityLifecycle, type AgentBotActivityQuery, type AgentBotCloseoutItem } from '../../shared/agentBotActivities.js';
 import { AgentBotCloseoutBlocked, hasExternalCloseoutSend, inspectCloseoutWorktree, reconcileAgentBotCloseoutTemporaries, releaseAgentBotActivityRuntime, verifyCloseoutRecycle } from './agentBotActivityCloseout.js';
 import { closeoutInventoryBlockers, createAgentBotCloseoutRuntime, isCloseoutCommand, readCloseoutResumeReceipt, recoverStagedActivityCloseout, type CloseoutExecution } from './agentBotCloseoutRuntime.js';
 import { hasAgentBotTemporary, hasAgentBotTemporaryContents, inspectAgentBotTemporary, recycleAgentBotTemporary, withAgentBotTemporaryAssignment, type AgentBotTemporaryScope } from './agentBotActivityTemporary.js';
@@ -5293,12 +5294,13 @@ function buddyActivityOwner() {
         speakerLabel?: string; correlationId?: string; origin?: ParallelBuddyMeta['origin']; mentions?: string[]; turnId?: string; hopCount?: number; maxHops?: number; agrees?: boolean; hasNewInformation?: boolean; receiptDepth?: number; receiptOwnerInputId?: string; receiptOriginRootId?: string; receiptSourceInputId?: string },
       questionSource?: AgentMeta['buddyActivityQuestionSource'],
       internal?: true,
+      allowArchivedRoot = false,
     ) => {
       const quoteRemainsVisible = async () => {
         const sourceIds = duplexSources?.inputIds ?? (replyToClientId ? [replyToClientId] : []);
         if (duplexSources) {
           const root = await readAgentBotActivityRoot(snapshot!.client.drizzle, sessionId, duplexSources.rootId);
-          if (!root || readAgentBotArchiveTime(root.agentMeta, duplexSources.rootId) !== null) return false;
+          if (!root || (!allowArchivedRoot && readAgentBotArchiveTime(root.agentMeta, duplexSources.rootId) !== null)) return false;
         }
         if (!sourceIds.length) return true;
         const sources = await snapshot!.client.drizzle.select({ meta: messages.agentMeta }).from(messages)
@@ -5332,14 +5334,14 @@ function buddyActivityOwner() {
           ...(questionSource ? { buddyActivityQuestionSource: questionSource } : {}),
           ...(replyToClientId ? { replyToClientId } : {}),
           ...(duplexSources ? { buddyParallel: { speakerLabel: root?.target.speakerLabel, correlationId: root?.target.correlationId,
-            ...duplexSources, routeReceipt: agentBotPublicationId(duplexSources.rootId, clientId, 'receipt'),
+            ...duplexSources, ...(!allowArchivedRoot && { routeReceipt: agentBotPublicationId(duplexSources.rootId, clientId, 'receipt') }),
             messageKind: duplexSources.messageKind ?? 'delivery', surface: 'agent-duplex' as const, state: 'completed' as const } } : {}),
         },
       }, { broadcastOwnerScope: scope, beforePublish });
       assertCurrent();
       if (receipt.role !== 'assistant' || receipt.clientId !== clientId)
         throw new Error('Buddy activity publication was not confirmed.');
-      if (duplexSources && !internal) {
+      if (duplexSources && !internal && !allowArchivedRoot) {
         void acceptAgentBotReceipt?.(sessionId, clientId, assertCurrent)
           .catch(() => log.warn('Agent Bot receipt routing deferred'));
       }
@@ -18777,6 +18779,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     signal: AbortSignal; sourceId?: string; ownerText?: string; part?: string; intent: 'archive_only' | 'closeout';
     updatedAt?: number; checkpoint?: DuplexCloseoutCheckpoint; recovery?: boolean;
     grant?: AgentBotControlGrant; conditions?: string[];
+    lifecycle?: true;
     onAdmitted?: () => Promise<void>;
     coordinationBatchId?: string;
     coordinatedBy?: { coordinatorTitle?: string; instruction?: string };
@@ -18791,7 +18794,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (!root || !item || !item.inputRevision || (args.updatedAt !== undefined && item.updatedAt !== args.updatedAt)) {
       throw new AgentBotCloseoutBlocked('changed');
     }
-    if (sourceId && !checkpoint && (!args.grant || args.grant.id !== rootId || args.grant.action !== args.intent
+    if (!args.lifecycle && sourceId && !checkpoint && (!args.grant || args.grant.id !== rootId || args.grant.action !== args.intent
       || args.grant.revision !== controlVersion(load.projects, item.archivedAt)
       || !await readAgentBotControlSource(owner, sessionId, clearedAt, sourceId, [rootId]))) {
       throw new AgentBotCloseoutBlocked('changed');
@@ -18815,7 +18818,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       await assertScope();
       const [latest] = await readAgentBotActivityInbox(owner.db, { sessionId, rootId },
         { botId, clearedAt }, [], owner.pending);
-      const pending = await hasBlockingCloseoutInput(owner, sessionId, rootId, clearedAt, sourceId, includeUnrouted);
+      const pending = args.lifecycle ? false : await hasBlockingCloseoutInput(owner, sessionId, rootId, clearedAt, sourceId, includeUnrouted);
       if (!latest?.canSupplement || latest.archivedAt !== undefined || latest.inputRevision !== version.inputRevision
         || (latest.sessionId && lane !== latest.sessionId)) throw new AgentBotCloseoutBlocked('changed');
       if (pending || (correlationKey && coordinationJobs.has(correlationKey)) || (checkLane && lane && closeoutSessionBusy(lane, nativeInput))) throw new AgentBotCloseoutBlocked('busy');
@@ -18832,13 +18835,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     });
     if (item.archivedAt !== undefined) {
       return { text: t('bots.activity.archiveConfirmed'), finalize: async () => true, release: () => {} };
-    }
-    if (sourceId && args.grant && !args.grant.ifReady && !args.conditions?.length && !checkpoint) {
-      await assertScope();
-      return { text: t('bots.activity.archiveConfirmed'), finalize: async (replyId: string) => {
-        await assertScope();
-        return await finishAgentBotRoot(owner, start, sessionId, rootId, { sourceId, replyId }) === 'ok';
-      }, release: () => {}, awaitingExecution: false };
     }
     if (!item.canSupplement) throw new AgentBotCloseoutBlocked('changed');
     await assertCurrent(!checkpoint);
@@ -18884,7 +18880,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     };
     const fingerprint = await cleanupFingerprint();
     await assertCurrent(!checkpoint);
-    const approvedRetention = args.grant?.retain === true;
+    const approvedRetention = args.lifecycle === true || args.grant?.retain === true;
     const storedAnswer = sourceId && !checkpoint && await readNativeActivityAnswer(owner, laneId, inputId);
     const sameRequest = storedAnswer
       ? recoverStagedActivityCloseout(item.closeout, inputId, permissionMode, fingerprint) : undefined;
@@ -19018,7 +19014,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               for (const id of executionIds) {
                 if (await resources.executionBusy(id) || maker.getSession(id)) return recordBusy(id);
               }
-              const finalGuard = guard(reply);
+              const finalGuard = guard(args.lifecycle ? '' : reply);
               let reopened: string | undefined;
               try {
                 const written = await writeAgentBotActivityCloseout(owner, sessionId, rootId,
@@ -19173,7 +19169,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const envelope = buildAgentBotActivityCloseoutEnvelope({
           trigger: sourceId ? 'chat' : 'button', activitySessionId: laneId, activityTitle: item.title, projects: load.projects.map(project => ({
             ...project.view, sessionId: project.sessionId, id: project.activityId,
-          })), previousCloseout: previous, ownerText: closeoutOwnerText, retainApproved: allowRetain,
+          })), previousCloseout: previous, ownerText: closeoutOwnerText, retainApproved: allowRetain, lifecycleArchive: args.lifecycle === true,
           background: material ? material.background : undefined,
           ...(args.coordinatedBy && { coordinatedBy: args.coordinatedBy }),
         });
@@ -19598,54 +19594,79 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     });
   };
 
-  const finishAgentBotRoot = async (owner: BuddyOwner, profile: Awaited<ReturnType<typeof readLocalBuddy>>,
-    parent: string, rootId: string, request?: { sourceId: string; replyId: string }): Promise<AgentBotActivityArchiveResult> => {
+  type LifecycleLaunch = Omit<AgentBotLifecycleRequest, 'parent' | 'rootId'>;
+  type LifecycleHostArchiveResult = { ok: true; sessions: string[] } | { ok: false; reason: string };
+  const lifecycleRuns = new Map<string, Promise<AgentBotLifecycleResult>>();
+
+  const archiveActivityForLifecycle = async (
+    owner: BuddyOwner, profile: Awaited<ReturnType<typeof readLocalBuddy>>,
+    parent: string, rootId: string, request: LifecycleLaunch,
+  ): Promise<LifecycleHostArchiveResult> => {
     const botId = profile.botId;
     const scope = captureDataOwnerBroadcastScope();
-    const load = await loadActivityCloseout(owner, parent, rootId, profile);
-    const item = load.item;
-    if (!item || !profile.duplex) return 'changed';
-    if (item.archivedAt !== undefined) return 'ok';
-    const lane = item.sessionId ?? null;
-    const key = cancellationRootKey(parent, rootId);
-    if (cancellingActivityRoots.has(key)) return 'busy';
-    cancellingActivityRoots.add(key);
-    try {
-      const assertCurrent = async () => {
+    const assertCurrent = async () => {
+      try {
         owner.assertCurrent();
         const latest = await readLocalBuddy(owner, parent);
         if (!latest.duplex || latest.botId !== botId || latest.session.clearedAt !== profile.session.clearedAt) {
-          throw new AgentBotCloseoutBlocked('changed');
+          throw new AgentBotLifecycleInterrupted();
         }
-      };
-      await assertCurrent();
+      } catch (error) {
+        if (error instanceof AgentBotLifecycleInterrupted) throw error;
+        throw new AgentBotLifecycleInterrupted();
+      }
+    };
+    await assertCurrent();
+    const load = await loadActivityCloseout(owner, parent, rootId, profile);
+    const item = load.item;
+    if (!item || !profile.duplex) return { ok: false, reason: 'changed' };
+    if (item.archivedAt !== undefined) return { ok: true, sessions: [] };
+    const lane = item.sessionId ?? null;
+    const key = cancellationRootKey(parent, rootId);
+    if (cancellingActivityRoots.has(key)) return { ok: false, reason: 'busy' };
+    cancellingActivityRoots.add(key);
+    try {
       const goals = lane ? await visibleDuplexGoals(owner, parent, rootId) : [];
       const inputs = goals.flatMap(goal => ['agent-bot-activity-input:' + goal.id,
         ...(goal.startupContinuationId ? [goal.startupContinuationId] : [])]);
-      const ports = buddyReceiptPorts(owner);
-      const requestId = request?.sourceId ?? 'agent-bot-finish:' + randomUUID();
       if (lane) await stopAgentBotOwnedInputs(owner, { sessionId: lane, inputIds: inputs })
-        .catch(() => log.warn('Agent Bot lane stop could not be confirmed'));
+        .catch(() => log.warn('Agent Bot lifecycle lane stop could not be confirmed'));
+      if (lane) for (const [requestId, entry] of pendingInteractionResolvers) {
+        if (entry.sessionId !== lane || entry.migrated) continue;
+        cancelPendingInteraction(requestId, defaultDecisionForPending(entry.kind, 'cancelled'));
+      }
+      const requestId = (request.sourceMessageId ?? 'lifecycle') + ':' + rootId;
+      const ports = buddyReceiptPorts(owner);
+      load.projects = await load.listProjects();
       for (const project of load.projects) {
         await assertCurrent();
         await buddyActivities.cancelDuplexExecution({ id: project.activityId, parent, rootId,
           requestId, expectedRevision: project.view.revision }, ports)
-          .catch(() => log.warn('Agent Bot execution stop could not be confirmed'));
+          .catch(() => log.warn('Agent Bot lifecycle execution stop could not be confirmed'));
       }
-      const ids = [...new Set([...load.projects.map(project => project.sessionId), ...(lane ? [lane] : [])])].sort();
-      await waitForAgentBotBarrier(() => ids.some(id => closeoutSessionBusy(id)), AbortSignal.timeout(2500)).catch(() => {});
       load.projects = await load.listProjects();
+      const ids = [...new Set([...load.projects.map(project => project.sessionId), ...(lane ? [lane] : [])])].sort();
+      await waitForAgentBotBarrier(() => ids.some(id => closeoutSessionBusy(id)), AbortSignal.timeout(10000)).catch(() => {});
       const resources = buildCloseoutResources({ owner, sessionId: parent, rootId, botId, lane, title: item.title,
         clearedAt: profile.session.clearedAt, allowRetain: true, manualFinish: true, load, assertCurrent });
       const ready: string[] = [];
       const recycleScope = captureSessionRecycleScope();
       const recyclable = new Set<string>();
+      const alreadyArchived: string[] = [];
       for (const id of ids) {
         await assertCurrent();
-        if (await resources.executionBusy(id).catch(() => true)) continue;
+        const [row] = await owner.db.select({ status: sessions.status, source: sessions.source,
+          remote: sessions.remoteHostId, device: sessions.agentDeviceId }).from(sessions).where(eq(sessions.id, id)).limit(1);
+        if (!row) return { ok: false, reason: 'changed' };
+        if (row.status === 'archived') { alreadyArchived.push(id); continue; }
+        if (row.remote || row.device) return { ok: false, reason: 'protected' };
+        if (await resources.executionBusy(id).catch(() => true)) return { ok: false, reason: 'busy' };
         const release = await resources.releaseRuntime(id, AbortSignal.timeout(5000)).catch(() => 'protected');
-        if (release && release !== 'absent') continue;
-        await resources.recycle(id).catch(() => log.warn('Agent Bot manual finish retained temporary files'));
+        if (release && release !== 'absent') return { ok: false, reason: release };
+        const recycled = await resources.recycle(id).catch(() => [{ sessionId: id, title: item.title,
+          state: 'pending' as const, reason: 'recycle' as const }]);
+        const blocked = recycled.find(entry => entry.state === 'pending' && entry.reason === 'busy');
+        if (blocked) return { ok: false, reason: 'busy' };
         const tree = worktreeStore.get(id);
         if (tree && id !== lane) {
           const files = load.projects.filter(project => project.sessionId === id)
@@ -19654,37 +19675,271 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         }
         ready.push(id);
       }
-      const commit = async (): Promise<AgentBotActivityArchiveResult> => {
+      for (const id of ready) {
+        if (maker.getSession(id)) return { ok: false, reason: 'busy' };
+        if (hasFailedWrites(id)) return { ok: false, reason: 'unverified' };
+      }
+      const commit = async (): Promise<LifecycleHostArchiveResult> => {
         await assertCurrent();
         const root = await readAgentBotActivityRoot(owner.db, parent, rootId);
-        if (!root?.agentMeta) return 'changed';
-        if (readAgentBotArchiveTime(root.agentMeta, rootId) !== null) return 'ok';
-        const finishSessions = ready.filter(id => !closeoutSessionBusy(id) && !maker.getSession(id) && !hasFailedWrites(id));
-        const archived = await owner.client.tx('agentBot.archiveIdle', {
-          parent, botId, rootId, rootInputId: root.clientId, rootMeta: root.agentMeta,
-          clearedAt: profile.session.clearedAt, cutoff: Date.now(), manual: true, finishSessions, ...request,
-          lane: lane ? { id: lane, route: agentBotActivityRouteKey(parent, rootId) } : null, executions: [],
-        }, undefined, owner.assertCurrent);
-        owner.assertCurrent();
-        if (!archived.archived) return 'changed';
-        for (const id of archived.sessions) {
-          cleanupSessionRuntimeForTerminalStatus(id, 'archived');
-          broadcastSessionPatched(id, { status: 'archived', archivedAt: new Date(archived.timestamp!).toISOString() }, scope);
+        if (!root?.agentMeta) return { ok: false, reason: 'changed' };
+        if (readAgentBotArchiveTime(root.agentMeta, rootId) !== null) return { ok: true, sessions: [...alreadyArchived, ...ready] };
+        try {
+          const archived = await owner.client.tx('agentBot.archiveIdle', {
+            parent, botId, rootId, rootInputId: root.clientId, rootMeta: root.agentMeta,
+            clearedAt: profile.session.clearedAt, cutoff: Date.now(), manual: true, finishSessions: ready,
+            ...(request.trigger !== 'recovery' && request.trigger !== 'button' && { deferInputSettle: true as const }),
+            lane: lane ? { id: lane, route: agentBotActivityRouteKey(parent, rootId) } : null, executions: [],
+          }, undefined, () => {
+            try {
+              owner.assertCurrent();
+            } catch {
+              throw new AgentBotLifecycleInterrupted();
+            }
+            if (isAppSessionBoundaryPending()) throw new AgentBotLifecycleInterrupted();
+          });
+          owner.assertCurrent();
+          if (!archived.archived) return { ok: false, reason: 'changed' };
+          const missing: string[] = [];
+          for (const id of ready) {
+            if (archived.sessions.includes(id)) continue;
+            const [row] = await owner.db.select({ status: sessions.status }).from(sessions)
+              .where(eq(sessions.id, id)).limit(1);
+            owner.assertCurrent();
+            if (row?.status !== 'archived') missing.push(id);
+          }
+          if (missing.length) {
+            log.warn('Agent Bot lifecycle archive missed sessions', { rootId, count: missing.length });
+            return { ok: false, reason: 'archive_failed' };
+          }
+          for (const id of archived.sessions) {
+            cleanupSessionRuntimeForTerminalStatus(id, 'archived');
+            broadcastSessionPatched(id, { status: 'archived', archivedAt: new Date(archived.timestamp!).toISOString() }, scope);
+          }
+          for (const id of archived.sessions) {
+            if (recyclable.has(id)) void recycleSessionWorktreeForStatusChange(id, 'archived', recycleScope, 'activity');
+          }
+          owner.notify(botId, true);
+          return { ok: true, sessions: archived.sessions };
+        } catch (error) {
+          if (error instanceof AgentBotLifecycleInterrupted) throw error;
+          try {
+            owner.assertCurrent();
+          } catch {
+            throw new AgentBotLifecycleInterrupted();
+          }
+          log.warn('Agent Bot lifecycle archive commit failed', { rootId, error: error instanceof Error ? error.name : 'unknown' });
+          return { ok: false, reason: 'archive_failed' };
         }
-        for (const id of archived.sessions) {
-          if (recyclable.has(id)) void recycleSessionWorktreeForStatusChange(id, 'archived', recycleScope, 'activity');
-        }
-        owner.notify(botId, true);
-        return 'ok';
       };
-      const lock = (index: number): Promise<AgentBotActivityArchiveResult> => {
+      const lock = (index: number): Promise<LifecycleHostArchiveResult> => {
         const id = ready[index];
         return id ? withSessionRouteLock(id, () => lock(index + 1)) : commit();
       };
-      const result = await lock(0);
-      return result === 'changed' ? lock(0) : result;
+      return await lock(0);
     } finally {
       cancellingActivityRoots.delete(key);
+    }
+  };
+
+  const buildLifecyclePorts = (owner: BuddyOwner, profile: Awaited<ReturnType<typeof readLocalBuddy>>,
+    parent: string, rootId: string): AgentBotLifecyclePorts => {
+    const assertOwner = () => {
+      try {
+        owner.assertCurrent();
+      } catch {
+        throw new AgentBotLifecycleInterrupted();
+      }
+    };
+    const currentProfile = async () => {
+      assertOwner();
+      const latest = await readLocalBuddy(owner, parent);
+      if (!latest.duplex || latest.botId !== profile.botId || latest.session.clearedAt !== profile.session.clearedAt) {
+        throw new AgentBotLifecycleInterrupted();
+      }
+      return latest;
+    };
+    const activityLink = (id: string, label: string) => '[' + label.replace(/[\[\]\r\n]/g, ' ').slice(0, 200) + ']('
+      + buildDeepLink('session/' + encodeURIComponent(id) + '?device=' + encodeURIComponent(getSelfDeviceId() ?? 'local')) + ')';
+    return {
+      now: () => Date.now(),
+      assertCurrent: assertOwner,
+      async load() {
+        assertOwner();
+        const root = await readAgentBotActivityRoot(owner.db, parent, rootId);
+        if (!root) return { archived: false };
+        return { archived: readAgentBotArchiveTime(root.agentMeta, rootId) !== null,
+          lifecycle: readAgentBotLifecycle(root.agentMeta, rootId) };
+      },
+      async persist(_context, record) {
+        assertOwner();
+        return writeAgentBotActivityLifecycle(owner, parent, rootId, record, assertOwner);
+      },
+      async stopRemainingWork(context) {
+        const current = await currentProfile();
+        const load = await loadActivityCloseout(owner, parent, rootId, current);
+        const lane = load.item?.sessionId ?? null;
+        if (lane) {
+          const goals = await visibleDuplexGoals(owner, parent, rootId);
+          const inputIds = goals.flatMap(goal => ['agent-bot-activity-input:' + goal.id,
+            ...(goal.startupContinuationId ? [goal.startupContinuationId] : [])]);
+          await stopAgentBotOwnedInputs(owner, { sessionId: lane, inputIds })
+            .catch(() => log.warn('Agent Bot lifecycle lane stop could not be confirmed'));
+          for (const [requestId, entry] of pendingInteractionResolvers) {
+            if (entry.sessionId !== lane || entry.migrated) continue;
+            cancelPendingInteraction(requestId, defaultDecisionForPending(entry.kind, 'cancelled'));
+          }
+        }
+        const ports = buddyReceiptPorts(owner);
+        for (const project of load.projects) {
+          assertOwner();
+          await buddyActivities.cancelDuplexExecution({ id: project.activityId, parent, rootId,
+            requestId: (context.record?.requestId ?? 'lifecycle') + ':' + project.activityId,
+            expectedRevision: project.view.revision }, ports)
+            .catch(() => log.warn('Agent Bot lifecycle execution stop could not be confirmed'));
+        }
+        if (lane) await waitForAgentBotBarrier(() => closeoutSessionBusy(lane), AbortSignal.timeout(10000)).catch(() => {});
+      },
+      async cleanupViaActivity(context) {
+        if (!context.record?.cleanup) return 'skipped';
+        const current = await currentProfile();
+        const load = await loadActivityCloseout(owner, parent, rootId, current);
+        if (!load.item) return 'failed';
+        if (load.item.closeout?.phase === 'completed') return 'done';
+        const signal = AbortSignal.any([coordinationController.signal, AbortSignal.timeout(15 * 60_000)]);
+        try {
+          const result = await runActivityCloseout({
+            owner, start: current, sessionId: parent, rootId, signal,
+            sourceId: context.request.sourceMessageId, ownerText: context.record.ownerText,
+            intent: 'closeout', lifecycle: true,
+            grant: { id: rootId, action: 'closeout', ifReady: false, retain: true, scope: 'each' },
+          });
+          let done = false;
+          try {
+            if (!result.awaitingExecution && !signal.aborted) done = await result.finalize('');
+          } finally {
+            result.release();
+            if (load.item.sessionId) for (const [requestId, entry] of pendingInteractionResolvers) {
+              if (entry.sessionId !== load.item.sessionId || entry.migrated) continue;
+              cancelPendingInteraction(requestId, defaultDecisionForPending(entry.kind, 'cancelled'));
+            }
+          }
+          return done ? 'done' : 'partial';
+        } catch (error) {
+          if (error instanceof AgentBotLifecycleInterrupted) throw error;
+          assertOwner();
+          log.warn('Agent Bot lifecycle activity cleanup deferred to host', {
+            rootId, error: error instanceof Error ? error.name : 'unknown',
+          });
+          return 'failed';
+        }
+      },
+      async archiveHost(context) {
+        const current = await currentProfile();
+        return archiveActivityForLifecycle(owner, current, parent, rootId, context.request);
+      },
+      async verifyArchived() {
+        assertOwner();
+        const root = await readAgentBotActivityRoot(owner.db, parent, rootId);
+        return Boolean(root && readAgentBotArchiveTime(root.agentMeta, rootId) !== null);
+      },
+      async publishReceipt(context, record, kind, text) {
+        assertOwner();
+        const digest = createHash('sha256').update(JSON.stringify([parent, rootId, record.requestId,
+          kind === 'failure' ? record.attempts : 'success'])).digest('hex').slice(0, 32);
+        const clientId = (kind === 'success' ? 'agent-bot-lifecycle-receipt:' : 'agent-bot-lifecycle-failure:') + digest;
+        const sourceId = record.sourceMessageId;
+        await owner.publish(parent, clientId, text, async () => {
+          assertOwner();
+          return true;
+        }, sourceId, { rootId, inputIds: sourceId ? [sourceId] : [],
+          messageKind: kind === 'success' ? 'closeout' : 'attention', origin: 'owner_input' },
+        undefined, undefined, true);
+        return { messageId: clientId, publishedAt: Date.now() };
+      },
+      async completeRequest(_context, record) {
+        if (!record.sourceMessageId) return;
+        assertOwner();
+        const scope = captureDataOwnerBroadcastScope();
+        if (await updateAgentBotInput(owner, parent, record.sourceMessageId, meta => {
+          const target = parallelBuddyTarget(meta, rootId);
+          if (!target || target.state === 'completed') return;
+          const retryFrom = target.state === 'interrupted' || target.state === 'failed' ? target.state : undefined;
+          return patchAgentBotTarget(meta, rootId, { state: 'completed' }, retryFrom);
+        })) await broadcastMessageAgentMetaUpdate(parent, record.sourceMessageId, scope);
+      },
+      async failRequest(_context, record, reason) {
+        if (!record.sourceMessageId) return;
+        assertOwner();
+        const scope = captureDataOwnerBroadcastScope();
+        if (await updateAgentBotInput(owner, parent, record.sourceMessageId, meta => {
+          const target = parallelBuddyTarget(meta, rootId);
+          if (!target) return;
+          const retryFrom = target.state === 'interrupted' || target.state === 'failed' ? target.state : undefined;
+          return patchAgentBotTarget(meta, rootId, { state: 'failed', failureReason: reason }, retryFrom);
+        })) await broadcastMessageAgentMetaUpdate(parent, record.sourceMessageId, scope);
+      },
+      async receiptText(context, record) {
+        const sections = [t(record.cleanup ? 'bots.activity.lifecycleArchived' : 'bots.activity.lifecycleArchivedOnly')];
+        assertOwner();
+        const [link] = await owner.db.select({ sessionId: sessions.id, title: sessions.title })
+          .from(botSessionLinks).innerJoin(sessions, eq(sessions.id, botSessionLinks.sessionId))
+          .where(and(eq(botSessionLinks.botId, profile.botId), eq(botSessionLinks.role, 'thread'),
+            eq(botSessionLinks.routeKey, agentBotActivityRouteKey(parent, rootId))))
+          .orderBy(desc(sessions.updatedAt)).limit(1);
+        assertOwner();
+        if (link?.sessionId) sections.push(activityLink(link.sessionId, t('bots.activity.closeoutHistory')));
+        return sections.join('\n\n');
+      },
+      failureText(_context, _record, reason) {
+        if (reason === 'receipt') return t('bots.activity.lifecycleReceiptFailed');
+        const detail = reason === 'busy' ? t('bots.activity.archiveBusy')
+          : reason === 'changed' ? t('bots.activity.archiveChanged') : '';
+        return [t('bots.activity.lifecycleArchiveFailed'), detail].filter(Boolean).join('\n\n');
+      },
+    };
+  };
+
+  const runLifecycleArchive = (
+    owner: BuddyOwner, profile: Awaited<ReturnType<typeof readLocalBuddy>>,
+    parent: string, rootId: string, request: LifecycleLaunch,
+  ): Promise<AgentBotLifecycleResult> => {
+    const key = JSON.stringify([parent, rootId]);
+    const active = lifecycleRuns.get(key);
+    if (active) return active;
+    const coordinator = createAgentBotLifecycleCoordinator(buildLifecyclePorts(owner, profile, parent, rootId));
+    const promise = coordinator.run({ ...request, parent, rootId }).finally(() => {
+      if (lifecycleRuns.get(key) === promise) lifecycleRuns.delete(key);
+    });
+    lifecycleRuns.set(key, promise);
+    return promise;
+  };
+
+  const resumePendingAgentBotLifecycles = async (owner: BuddyOwner) => {
+    const rows = await owner.db.select({ sessionId: messages.sessionId, meta: messages.agentMeta })
+      .from(messages).innerJoin(sessions, eq(sessions.id, messages.sessionId))
+      .where(and(eq(messages.role, 'user'), isNull(messages.rewindAt), eq(sessions.status, 'active'),
+        sql`${messages.agentMeta} like '%agentBotLifecycle%'`))
+      .orderBy(desc(messages.createdAt)).limit(128);
+    owner.assertCurrent();
+    const seen = new Set<string>();
+    for (const row of rows) {
+      for (const record of readAgentBotLifecycles(row.meta)) {
+        if (!['pending', 'cleaning', 'archiving'].includes(record.phase)) continue;
+        const key = JSON.stringify([row.sessionId, record.rootId]);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        owner.assertCurrent();
+        const root = await readAgentBotActivityRoot(owner.db, row.sessionId, record.rootId);
+        if (!root) continue;
+        const profile = await readLocalBuddy(owner, row.sessionId).catch(() => undefined);
+        if (!profile?.duplex) continue;
+        await runLifecycleArchive(owner, profile, row.sessionId, record.rootId, {
+          trigger: 'recovery', intent: record.cleanup ? 'closeout' : 'archive_only', publishReceipt: true,
+        }).catch(error => log.warn('Agent Bot lifecycle recovery deferred', {
+          error: error instanceof Error ? error.name : 'unknown',
+        }));
+      }
     }
   };
 
@@ -19776,6 +20031,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const owner = buddyActivityOwner();
       const ownerScope = captureDataOwnerBroadcastScope();
       if (snapshot.client !== owner.client) return false;
+      await resumePendingAgentBotLifecycles(owner).catch(() => log.warn('Agent Bot lifecycle recovery deferred'));
       const parents = await owner.db.select({ parent: botProfiles.canonicalSessionId }).from(botProfiles)
         .where(and(eq(botProfiles.status, 'active'), isNotNull(botProfiles.canonicalSessionId)));
       for (const entry of parents) {
@@ -20832,6 +21088,21 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         }
         return reserved;
       },
+      archivedNotice: async input => {
+        await assertCurrent();
+        await owner.publish(sessionId, agentBotPublicationId(input.clientId, input.clientId, 'reply'),
+          t('bots.activity.lifecycleAlreadyArchived'), async () => { await assertCurrent(); return true; }, input.clientId)
+          .catch(() => log.warn('Agent Bot lifecycle archived notice deferred'));
+      },
+      duplicateLifecycleNotice: async (input, rootId) => {
+        await assertCurrent();
+        const root = await readAgentBotActivityRoot(owner.db, sessionId, rootId);
+        const archived = Boolean(root && readAgentBotArchiveTime(root.agentMeta, rootId) !== null);
+        await owner.publish(sessionId, agentBotPublicationId(input.clientId, input.clientId, 'reply'),
+          t(archived ? 'bots.activity.lifecycleAlreadyArchived' : 'bots.activity.lifecycleDuplicatePending'),
+          async () => { await assertCurrent(); return true; }, input.clientId)
+          .catch(() => log.warn('Agent Bot lifecycle duplicate notice deferred'));
+      },
       notice: async (input, notice) => {
         await assertCurrent();
         const items = await Promise.all((notice.statusActivityIds ?? []).map(async rootId => {
@@ -21043,14 +21314,36 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
         if (batch.closeoutIntent) {
           const source = batch.inputs[0]!;
+          const constraints = parallelBuddyTarget(readParallelBuddyMeta((await visibleMessage(source.clientId))?.agentMeta), batch.rootId)
+            ?.context?.constraints;
+          const conditional = Boolean(batch.grant?.ifReady || constraints?.length);
           if (!batch.grant || batch.grant.action !== batch.closeoutIntent || batch.grant.id !== batch.rootId
-            || !await duplexPorts.current?.(source, batch.grant)) {
+            || (conditional && !await duplexPorts.current?.(source, batch.grant))) {
             return { statusText: t('bots.activity.decision.scope') };
           }
           batch.markToolStarted();
+          if (!conditional) {
+            const outcome = await runLifecycleArchive(owner, start, sessionId, batch.rootId, {
+              trigger: source.activityRootId ? 'pinned' : 'main',
+              intent: batch.closeoutIntent,
+              sourceMessageId: source.clientId,
+              ownerText: source.part?.trim() || source.text,
+              publishReceipt: true,
+            });
+            if (outcome.status === 'archived') {
+              if (!outcome.published && !source.receipt && !source.systemEvent) {
+                await duplexPorts.notice?.(source, { reply: t('bots.activity.lifecycleAlreadyArchived') }).catch(() => {
+                  log.warn('Agent Bot lifecycle duplicate notice deferred');
+                });
+              }
+              return { publicationHandled: true as const, outcome: 'completed' as const, archived: true,
+                conclusion: outcome.text ?? '' };
+            }
+            return { publicationHandled: true as const, outcome: 'failed' as const, archived: false,
+              failureReason: outcome.error ?? (outcome.status === 'pending' ? 'interrupted' : 'archived_failed'),
+              conclusion: outcome.text ?? '' };
+          }
           try {
-            const constraints = parallelBuddyTarget(readParallelBuddyMeta((await visibleMessage(source.clientId))?.agentMeta), batch.rootId)
-              ?.context?.constraints;
             const result = await runActivityCloseout({
               owner, start, sessionId, rootId: batch.rootId, signal, sourceId: source.clientId,
               ownerText: source.text, part: source.part, intent: batch.closeoutIntent, grant: batch.grant,
@@ -21058,7 +21351,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               conditions: constraints?.map(ref => source.text.slice(ref.start, ref.end)),
             });
             stagedCloseout.set(JSON.stringify([source.clientId, batch.rootId]), {
-              finish: !batch.grant.ifReady && !constraints?.length,
+              finish: false,
               finalize: result.finalize,
               release: result.release,
             });
@@ -21268,7 +21561,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           const meta = readParallelBuddyMeta((await visibleMessage(source.clientId))?.agentMeta);
           if (!meta || (!staged.finish && !idle())) return;
           const finalized = await staged.finalize(agentBotPublicationId(rootId, source.clientId, 'final'));
-          return { archived: finalized && (staged.finish || parallelBuddyTarget(meta, rootId)?.intent === 'archive_only') };
+          if (!finalized) return { archived: false };
+          return { archived: staged.finish };
         } finally {
           staged?.release();
         }
@@ -21352,6 +21646,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   agentBotStartupRecoveryRunner = async () => {
     if (!app.isPackaged && process.env.XDT_SCHEDULER_PASSIVE === '1') return;
     const owner = buddyActivityOwner();
+    await resumePendingAgentBotLifecycles(owner).catch(() => log.warn('Agent Bot lifecycle recovery deferred'));
     const recentGroups = await owner.db.selectDistinct({ parent: messages.sessionId, rootId: duplexRoot })
       .from(messages).innerJoin(duplexTargets, sql`true`)
       .where(and(eq(messages.role, 'user'), isNull(messages.rewindAt), duplexSurface,
@@ -22422,8 +22717,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const original = await readLocalBuddy(owner, sessionId);
     if (!original.duplex) return 'changed';
     if (action !== 'restore') {
-      const result = await agentBotDuplex.changeArchive(sessionId, rootId, true,
-        () => finishAgentBotRoot(owner, original, sessionId, rootId), false, false, true);
+      const result = await agentBotDuplex.changeArchive(sessionId, rootId, true, async () => {
+        const outcome = await runLifecycleArchive(owner, original, sessionId, rootId, {
+          trigger: 'button', intent: action === 'closeout' ? 'closeout' : 'archive_only', publishReceipt: true,
+        });
+        if (outcome.status === 'archived') return 'ok';
+        if (outcome.status === 'failed' && outcome.error === 'busy') return 'busy';
+        if (outcome.status === 'pending') return 'pending';
+        return 'changed';
+      }, false, false, true);
       if (result === 'ok') observeAgentBotAction(owner, sessionId, rootId, action);
       return result;
     }

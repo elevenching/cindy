@@ -20,6 +20,27 @@ export interface AgentBotActivityTranscript {
   latestResult?: { clientId: string; summary: string };
 }
 
+export type AgentBotLifecyclePhase = 'pending' | 'cleaning' | 'archiving' | 'failed' | 'archived';
+export type AgentBotLifecycleTrigger = 'main' | 'pinned' | 'activity' | 'button' | 'recovery';
+
+export interface AgentBotActivityLifecycle {
+  version: 1;
+  rootId: string;
+  goal: 'archive';
+  phase: AgentBotLifecyclePhase;
+  requestId: string;
+  trigger: AgentBotLifecycleTrigger;
+  cleanup: boolean;
+  sourceMessageId?: string;
+  ownerText?: string;
+  requestedAt: number;
+  updatedAt: number;
+  attempts: number;
+  error?: string;
+  receiptMessageId?: string;
+  receiptPublishedAt?: number;
+}
+
 export interface AgentBotActivityItem {
   rootId: string;
   title: string;
@@ -33,6 +54,7 @@ export interface AgentBotActivityItem {
   failureReason?: string;
   closeout?: AgentBotActivityCloseout;
   closeoutInProgress?: boolean;
+  lifecycle?: Pick<AgentBotActivityLifecycle, 'phase' | 'goal' | 'requestId' | 'error'>;
   inputRevision?: string;
   sourceClientId?: string;
   queuedInputs?: number;

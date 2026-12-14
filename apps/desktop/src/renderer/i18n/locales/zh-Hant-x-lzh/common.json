@@ -15942,6 +15942,13 @@
       "closeoutRuntimePending": "運行之資待釋",
       "closeoutRuntimeAbsent": "無運行之例",
       "closeoutResult": "此事已收。",
+      "lifecyclePending": "正在收尾並歸檔…",
+      "lifecycleArchived": "已收尾並歸檔。歷史記錄和交付檔案已保留。",
+      "lifecycleArchiveFailed": "歸檔尚未完成，可重試。",
+      "lifecycleArchivedOnly": "已歸檔。歷史記錄和交付檔案已保留。",
+      "lifecycleAlreadyArchived": "此活動已歸檔，無需重複操作。",
+      "lifecycleDuplicatePending": "此活動正在收尾並歸檔，無需重複操作。",
+      "lifecycleReceiptFailed": "活動已歸檔，但回執尚未送達。可重試。",
       "closeoutUnregistered": "未錄之物，歸屬未明，故留之。",
       "closeoutReason": {
         "runtime": "運行之例尚未驗退，可續收束以再試。",

@@ -55,10 +55,22 @@ it('keeps later closeout separate from a present operation, including on stale a
   const read = (target: object) => readAgentBotRoute(JSON.stringify({ targets: [{ activityId: 'A', ...target }] }),
     [{ id: 'A', goal: '方案', pendingInputs: [], kind: 'question' }]);
   expect(read({ afterDelivery: 'closeout' })).toMatchObject({ targets: [{ activityId: 'A', afterDelivery: 'closeout' }] });
-  expect(read({ intent: 'closeout', mode: 'if_ready' })).toMatchObject({ targets: [{ intent: 'closeout', mode: 'if_ready' }] });
+  expect(read({ intent: 'closeout', mode: 'if_ready' })).toMatchObject({ targets: [{ activityId: 'A', intent: 'closeout', mode: 'if_ready' }] });
+  expect(read({ intent: 'closeout', mode: 'now', afterDelivery: 'archive_only' }))
+    .toMatchObject({ targets: [{ activityId: 'A', intent: 'closeout', mode: 'now' }] });
+  expect(read({ intent: 'archive_only', mode: 'now', afterDelivery: 'closeout' }))
+    .toMatchObject({ targets: [{ activityId: 'A', intent: 'closeout', mode: 'now' }] });
+  expect(read({ afterDelivery: 'archive_only' }))
+    .toMatchObject({ targets: [{ activityId: 'A', intent: 'closeout', mode: 'now' }] });
   for (const target of [{ intent: 'closeout' }, { intent: 'cancel', mode: 'if_ready' }, { afterDelivery: 'cancel' },
-    { afterDelivery: 'closeout', intent: 'closeout', mode: 'now' }, { retain: true }, { mode: 'now' }]) {
+    { retain: true }, { mode: 'now' }]) {
     expect(() => read(target)).toThrow();
+  }
+  try {
+    read({ intent: 'closeout' });
+    expect.unreachable();
+  } catch (error) {
+    expect(error).toMatchObject({ reason: 'format' });
   }
 });
 

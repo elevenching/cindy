@@ -1,7 +1,7 @@
 import { and, desc, eq, gt, inArray, isNotNull, isNull, lt, ne, or, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/sqlite-core';
 import { agentBotActivityRouteKey, parseAgentBotActivityRouteKey } from '../../shared/botDmThread.js';
-import type { AgentBotActivityCloseout, AgentBotActivityItem, AgentBotActivityQuery } from '../../shared/agentBotActivities.js';
+import type { AgentBotActivityCloseout, AgentBotActivityItem, AgentBotActivityLifecycle, AgentBotActivityQuery } from '../../shared/agentBotActivities.js';
 import { BUDDY_ACTIVITY_ROW_PREFIX, type BuddyActivityView } from '../../shared/buddyActivity.js';
 import { DEFAULT_DRAFT_SESSION_TITLE } from '@cindy/maker-shared/session-title';
 import type { DbClient } from '../localDb/client/DbClient.js';
@@ -19,8 +19,56 @@ const closeoutInput = alias(messages, 'closeout_input');
 const closeoutReply = alias(messages, 'closeout_reply');
 const closeoutSession = alias(sessions, 'closeout_session');
 
-function rootMetadataPath(key: 'agentBotArchivedAt' | 'agentBotCloseout' | 'agentBotRestoredAt', rootId: string) {
+function rootMetadataPath(key: 'agentBotArchivedAt' | 'agentBotCloseout' | 'agentBotRestoredAt' | 'agentBotLifecycle', rootId: string) {
   return /^activity-[a-f0-9]{40}$/.test(rootId) ? `$.${key}ByRoot."${rootId}"` : '$.' + key;
+}
+
+const LIFECYCLE_PHASES = new Set(['pending', 'cleaning', 'archiving', 'failed', 'archived']);
+const LIFECYCLE_TRIGGERS = new Set(['main', 'pinned', 'activity', 'button', 'recovery']);
+
+export function readAgentBotLifecycle(meta: unknown, rootId: string): AgentBotActivityLifecycle | undefined {
+  try {
+    const value = typeof meta === 'string' ? JSON.parse(meta) : meta;
+    const direct = value && typeof value === 'object' && value.version === 1 && value.goal === 'archive' && value.rootId === rootId
+      ? value : undefined;
+    const raw = direct ?? (/^activity-[a-f0-9]{40}$/.test(rootId) ? value?.agentBotLifecycleByRoot?.[rootId] : value?.agentBotLifecycle);
+    if (!raw || typeof raw !== 'object' || raw.version !== 1 || raw.goal !== 'archive'
+      || raw.rootId !== rootId || typeof raw.requestId !== 'string' || !raw.requestId
+      || !LIFECYCLE_PHASES.has(raw.phase) || !LIFECYCLE_TRIGGERS.has(raw.trigger)
+      || typeof raw.requestedAt !== 'number' || typeof raw.updatedAt !== 'number'
+      || typeof raw.attempts !== 'number') return undefined;
+    return raw as AgentBotActivityLifecycle;
+  } catch {
+    return undefined;
+  }
+}
+
+export function readAgentBotLifecycles(meta: unknown): AgentBotActivityLifecycle[] {
+  try {
+    const value = typeof meta === 'string' ? JSON.parse(meta) : meta;
+    if (!value || typeof value !== 'object') return [];
+    const candidates = [
+      value.agentBotLifecycle,
+      ...Object.values(value.agentBotLifecycleByRoot ?? {}),
+    ];
+    return candidates.flatMap(item => {
+      const rootId = item && typeof item === 'object' ? (item as { rootId?: unknown }).rootId : undefined;
+      if (typeof rootId !== 'string') return [];
+      const record = readAgentBotLifecycle({ agentBotLifecycle: item, agentBotLifecycleByRoot: { [rootId]: item } }, rootId);
+      return record ? [record] : [];
+    });
+  } catch {
+    return [];
+  }
+}
+
+export function writeAgentBotActivityLifecycle(
+  owner: Parameters<typeof writeActivityRoot>[0], sessionId: string, rootId: string, lifecycle: AgentBotActivityLifecycle,
+  beforeWrite?: () => void,
+) {
+  const path = rootMetadataPath('agentBotLifecycle', rootId);
+  return writeActivityRoot(owner, sessionId, rootId,
+    sql`json_set(${duplexMetaJson}, ${path}, json(${JSON.stringify(lifecycle)}))`, beforeWrite);
 }
 
 export function readAgentBotArchiveTime(meta: unknown, rootId: string): number | null {
@@ -69,7 +117,7 @@ export function writeAgentBotActivityArchive(
   const archivePath = rootMetadataPath('agentBotArchivedAt', rootId);
   const closeoutPath = rootMetadataPath('agentBotCloseout', rootId);
   return writeActivityRoot(owner, sessionId, rootId, timestamp === null
-    ? sql`json_set(json_remove(${duplexMetaJson}, ${archivePath}, ${closeoutPath}),
+    ? sql`json_set(json_remove(${duplexMetaJson}, ${archivePath}, ${closeoutPath}, ${rootMetadataPath('agentBotLifecycle', rootId)}),
       ${rootMetadataPath('agentBotRestoredAt', rootId)}, ${Date.now()})`
     : sql`json_set(${duplexMetaJson}, ${archivePath}, ${timestamp})`, beforeWrite);
 }
@@ -213,6 +261,9 @@ export async function readAgentBotActivityInbox(
     closeout: sql<string | null>`json_extract(${duplexMetaJson},
       case when ${duplexRootInput} = ${root} then '$.agentBotCloseout'
         else '$.agentBotCloseoutByRoot."' || ${root} || '"' end)`,
+    lifecycle: sql<string | null>`json_extract(${duplexMetaJson},
+      case when ${duplexRootInput} = ${root} then '$.agentBotLifecycle'
+        else '$.agentBotLifecycleByRoot."' || ${root} || '"' end)`,
     goal: sql<string | null>`json_extract(duplex_target.value, '$.new.goal')`,
     part: sql<string | null>`json_extract(duplex_target.value, '$.part')` }).from(messages)
     .innerJoin(duplexTargets, eq(duplexRootInput, messages.clientId))
@@ -275,8 +326,15 @@ export async function readAgentBotActivityInbox(
       ...(failureReason ? { failureReason } : {}),
       ...(query.rootId && { inputRevision: row.inputRevision }),
       ...(query.transcript && { sourceClientId: row.sourceClientId, queuedInputs: queue?.count ?? 0 }),
-      ...(source?.closeout && { closeout: readCloseout(source.closeout, row.updatedAt, row.inputRevision) }) };
+      ...(source?.closeout && { closeout: readCloseout(source.closeout, row.updatedAt, row.inputRevision) }),
+      ...(source?.lifecycle && readLifecycleSummary(source.lifecycle, row.root) && { lifecycle: readLifecycleSummary(source.lifecycle, row.root) }) };
   });
+}
+
+function readLifecycleSummary(raw: string, rootId: string) {
+  const record = readAgentBotLifecycle(raw, rootId);
+  return record && { phase: record.phase, goal: record.goal, requestId: record.requestId,
+    ...(record.error ? { error: record.error } : {}) };
 }
 
 function readCloseout(raw: string, updatedAt: number, inputRevision: string): AgentBotActivityCloseout | undefined {

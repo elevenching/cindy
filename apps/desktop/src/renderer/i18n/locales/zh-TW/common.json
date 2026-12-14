@@ -15942,6 +15942,13 @@
       "closeoutRuntimePending": "執行資源待釋放",
       "closeoutRuntimeAbsent": "無需釋放執行個體",
       "closeoutResult": "活動已收尾。",
+      "lifecyclePending": "正在收尾並歸檔…",
+      "lifecycleArchived": "已收尾並歸檔。歷史記錄和交付檔案已保留。",
+      "lifecycleArchiveFailed": "歸檔尚未完成，可重試。",
+      "lifecycleArchivedOnly": "已歸檔。歷史記錄和交付檔案已保留。",
+      "lifecycleAlreadyArchived": "此活動已歸檔，無需重複操作。",
+      "lifecycleDuplicatePending": "此活動正在收尾並歸檔，無需重複操作。",
+      "lifecycleReceiptFailed": "活動已歸檔，但回執尚未送達。可重試。",
       "closeoutUnregistered": "未登記的資源因無法核實歸屬而保留。",
       "closeoutReason": {
         "runtime": "尚未確認執行個體已退出，可繼續收尾重試。",
