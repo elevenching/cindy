@@ -25,4 +25,4 @@ Cindy 是面向大众用户的开源 AI 助手，连接模型、工具与设备�
 - 改以下高风险面先说明风险或确认：系统提示词、`cindy-updater`/下载器、跨端 wire 协议、SQLite schema/migration、存量插件兼容（升级免操作照旧可用，漏迁移 = P0）、Pi 原生非退化、日志脱敏白名单。
 - 源码与测试零普通注释，靠命名与测试自证，仅留机器/CI 指令（`check:engineering-guards`）。
 - 全仓禁「主人」「主仆」「仆人」及 `master`/`your owner`；直呼姓名或用 `user`/用户（`check:brand-terminology` 拦 PR）。
-- 个人仓默认交付本机 `dev`，详见[开发工作流](docs/dev-rules/development-workflow.md)。每个 commit 带 DCO（`git commit -s`）。
+- 个人仓默认交付并同步 `origin/dev`，详见[开发工作流](docs/dev-rules/development-workflow.md)。每个 commit 带 DCO（`git commit -s`）。
