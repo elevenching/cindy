@@ -154,31 +154,6 @@ export function agentBotAnswerId(inputId: string, rootId: string, primaryRootId:
   return rootId === primaryRootId ? id : id + ':' + rootId;
 }
 
-export const parallelBuddyDispatchTool = {
-  name: 'dispatch_project',
-  description: 'Hand the current owner request to a new isolated project task. Use the exact registered project path. Returns the durable acceptance status and activity. This tool can dispatch one project task per user message.',
-  parameters: {
-    type: 'object',
-    properties: {
-      title: { type: 'string', maxLength: 120 },
-      message: { type: 'string', maxLength: 12_000 },
-      project_path: { type: 'string', maxLength: 2048 },
-    },
-    required: ['title', 'message', 'project_path'],
-    additionalProperties: false,
-  },
-};
-
-export function parallelBuddyDispatchCommand(args: Record<string, unknown>) {
-  const { title, message, project_path } = args;
-  if (typeof title !== 'string' || title.length > 120 || !title.trim() ||
-      typeof message !== 'string' || message.length > 12_000 || !message.trim() ||
-      typeof project_path !== 'string' || project_path.length > 2048 || !project_path.trim() ||
-      Object.keys(args).length !== 3) throw new Error('Expected a title, request and registered project path.');
-  return { action: 'dispatch' as const, kind: 'project' as const, key: 'parallel-project',
-    title: title.trim(), message: message.trim(), project_path };
-}
-
 export interface ParallelBuddyContextRow {
   role: string;
   text: string;

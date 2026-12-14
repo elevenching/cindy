@@ -37,7 +37,7 @@ beforeAll(() => {
   sqlite = new Database(':memory:');
   const read = (migration: string) => readFileSync(new URL('../../../../drizzle/' + migration, import.meta.url), 'utf8');
   sqlite.exec(`
-    CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT, status TEXT, remote_host_id TEXT, agent_device_id TEXT, title TEXT, cleared_at INTEGER, list_preview TEXT, list_preview_role TEXT);
+    CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT, status TEXT, remote_host_id TEXT, agent_device_id TEXT, title TEXT, cleared_at INTEGER, list_preview TEXT, list_preview_role TEXT, created_by_session TEXT);
     CREATE TABLE messages (id TEXT PRIMARY KEY, session_id TEXT, client_id TEXT, role TEXT,
       content TEXT, agent_meta TEXT, tool_use_id TEXT, agent_kind TEXT, created_at INTEGER, rewind_at INTEGER, UNIQUE(session_id, client_id));
     CREATE TABLE bot_profiles (id TEXT PRIMARY KEY, canonical_session_id TEXT, status TEXT, current_version INTEGER DEFAULT 1);
@@ -414,7 +414,7 @@ it('compares exact revisions, keeps A and B distinct and only delivers their aut
   expect(mustRead(await f.run('new-lead', publish, undefined, reviewCheckpoint.coordination)).phase).toBe('completed');
   expect([...f.chat.values()]).toContainEqual({ sessionId: 'new-lead', message: 'A verified' });
   expect(f.chat.size).toBe(2);
-  expect(f.closeouts).toEqual([B.sessionId, A.sessionId]);
+  expect(f.closeouts).toEqual([]);
   const addWorker = (workerId: string, leadId: string, status: 'archived' | 'active', outside = false) => {
     const [start, end] = (sqlite.prepare('SELECT accepted_at, json_extract(context_refs_json, ?) FROM bot_delegations WHERE child_session_id = ?')
       .raw().get('$.finishedReportAt', A.sessionId) as number[]);
@@ -498,7 +498,7 @@ it('links a follow-up decision to its execution device after the outcome was del
   expect(mustRead(await f.run('lead', {
     action: 'publish', activity_id: activity.id, expected_revision: review.revision, conclusion: 'PR follow-up is enabled',
   }, undefined, checkpoint.coordination)).phase).toBe('completed');
-  expect(f.closeouts).toEqual([activity.sessionId]);
+  expect(f.closeouts).toEqual([]);
 
   await noteBuddyActivityInteraction(f.ports, {
     sessionId: activity.sessionId, requestId: 'test-request', pending: () => true, deviceId: 'test-computer',
@@ -538,267 +538,25 @@ it('references only the original question in the dispatching buddy chat', async 
   expect(publish).toHaveBeenCalledTimes(2);
 });
 
-it('reconciles an unreported continuation and permits one independently evidenced publication', async () => {
+it('publishes an official dispatched task question to the buddy main chat without an activity row', async () => {
+  sqlite.exec(`INSERT INTO sessions(id,source,status,title,created_by_session)
+    VALUES ('official-child','desktop','active','Fix bug', '{"kind":"session","sessionId":"lead","botId":"bot"}')`);
   const f = fixture();
-  const request = { action: 'dispatch', key: 'review', kind: 'project', title: 'Project', message: 'Implement' } as const;
-  const a = mustRead(await f.run('lead', request, 'owner-A'));
-  const b = mustRead(await f.run('lead', request, 'owner-B'));
-  const failed = mustRead(await f.run(a.sessionId, { action: 'report', activity_id: a.id, expected_revision: a.revision,
-    phase: 'failed', progress: 'Needs follow-up' }));
-  const first = f.input.get(`buddy-activity:checkpoint:${a.id}:${failed.revision}`)!;
-  const continuation = { action: 'continue', activity_id: a.id, expected_revision: failed.revision, message: 'Fix and verify' } as const;
-  const retrying = mustRead(await f.run('lead', continuation, undefined, first.coordination));
-  expect(retrying.phase).toBe('retrying');
-  const completion = { sessionId: a.sessionId, inputId: `buddy-activity:continue:${a.id}:${failed.revision}`,
-    senderSessionId: 'lead', outputId: 'ordinary-final-response', outcome: 'completed', blocked: () => false } as const;
-  await f.service.onTerminal({ ...completion, outcome: 'cancelled' }, f.ports);
-  await f.service.onTerminal({ ...completion, blocked: () => true }, f.ports);
-  await f.service.onTerminal({ ...completion, senderSessionId: 'other' }, f.ports);
-  expect(mustRead(await f.run('lead', { action: 'read', activity_id: a.id })).phase).toBe('retrying');
-
-  let held = true;
-  const releasePorts = { ...f.ports, getHeldTerminalReleaseGuard: async () => held ? undefined : () => !held };
-  const restarted = createBuddyActivityService();
-  await restarted.recoverDelivery(releasePorts, () => { throw new Error('Could not recover held receipt'); });
-  expect(mustRead(await f.run('lead', { action: 'read', activity_id: a.id })).phase).toBe('retrying');
-  held = false;
-  await restarted.releaseHeldTerminal(a.sessionId, releasePorts);
-  const recovered = await f.run('lead', { action: 'read', activity_id: a.id });
-  const review = mustRead(recovered);
-  expect(recovered).toMatchObject({ activity: { phase: 'reviewing', missingReceipt: { inputId: completion.inputId,
-    outputId: completion.outputId } } });
-  expect(mustRead(await f.run('lead', { action: 'read', activity_id: b.id })).phase).toBe('working');
-  expect(f.chat.size).toBe(0);
-  const recoveryInputId = `buddy-activity:checkpoint:${a.id}:${review.revision}`;
-  const keeper = f.input.get(recoveryInputId)!;
-  expect(keeper.sessionId).toBe('lead');
-  expect(keeper.message).toContain('original execution ended without a final receipt');
-
-  const publish = { action: 'publish', activity_id: a.id, expected_revision: review.revision, conclusion: 'Verified' } as const;
-  expect(await f.run('lead', publish, undefined, keeper.coordination)).toMatchObject({ errorCode: 'CONFLICT' });
-  expect(await f.run('other', { ...publish, evidence: 'check-output' }, 'owner-other')).toMatchObject({ errorCode: 'PERMISSION_DENIED' });
-  const finished = { ...publish, evidence: 'Read original execution check output, exit 0' };
-  expect(mustRead(await f.run('lead', finished, undefined, keeper.coordination)).phase).toBe('completed');
-  expect(mustRead(await f.run('lead', finished, undefined, keeper.coordination)).phase).toBe('completed');
-  expect([...f.chat.keys()]).toEqual([`buddy-activity:result:${a.id}`]);
-  expect(f.chat.get(`buddy-activity:result:${a.id}`)?.message).toContain(`cindy://session/${a.sessionId}`);
-  await f.service.onTerminal(completion, f.ports);
-  expect(f.input.size).toBe(3);
+  const publish = vi.fn();
+  const ports = { ...f.ports, publish };
+  const input = { sessionId: 'official-child', requestId: 'official-request', questionMessageId: 'question-1', pending: () => true };
+  await noteBuddyActivityInteraction(ports, input);
+  await noteBuddyActivityInteraction(ports, input);
+  const [target, clientId, message, stillNeeded, , , source] = publish.mock.calls[0];
+  expect(target).toBe('lead');
+  expect(message).toContain('[Fix bug]');
+  expect(source).toEqual({
+    sessionId: 'official-child', requestId: 'official-request',
+    messageClientId: 'question-1', taskLink: 'cindy://session/official-child?device=local',
+  });
+  expect(publish.mock.calls[1][1]).toBe(clientId);
+  expect(await stillNeeded()).toBe(true);
 });
-
-it('reconciles the persisted checkpoint after restart and leaves one actionable handoff if review gives no receipt', async () => {
-  const f = fixture();
-  const a = mustRead(await f.run('lead', { action: 'dispatch', key: 'restart', kind: 'project', title: 'Restart', message: 'Check' }, 'input-A'));
-  const original = f.ports.send;
-  f.ports.send = async () => { throw new Error('Runtime interrupted before queue accepted the checkpoint'); };
-  await expect(f.service.onTerminal({ sessionId: a.sessionId, inputId: `buddy-activity:dispatch:${a.id}`,
-    senderSessionId: 'lead', outcome: 'completed', blocked: () => false }, f.ports)).rejects.toThrow('Runtime interrupted');
-  const review = mustRead(await f.run('lead', { action: 'read', activity_id: a.id }));
-  expect(review.phase).toBe('reviewing');
-  const restored = createBuddyActivityService();
-  f.ports.send = original;
-  await restored.recoverDelivery(f.ports, () => { throw new Error('Unrecovered delivery'); });
-  const inputId = `buddy-activity:checkpoint:${a.id}:${review.revision}`;
-  const checkpoint = f.input.get(inputId)!;
-  expect(checkpoint.sessionId).toBe('lead');
-  expect(f.chat.size).toBe(0);
-  const call = { sessionId: 'lead', inputId, coordination: checkpoint.coordination, outcome: 'completed',
-    blocked: () => false } as const;
-  await restored.onTerminal(call, f.ports);
-  await restored.onTerminal(call, f.ports);
-  expect([...f.chat.values()]).toEqual([{ sessionId: 'lead', message: `[Restart](cindy://session/${a.sessionId}?device=local)` }]);
-  await createBuddyActivityService().recoverDelivery(f.ports, () => { throw new Error('Unrecovered delivery'); });
-  expect(f.input.size).toBe(1);
-  expect(f.chat.size).toBe(1);
-});
-
-it('hands off an accepted checkpoint with no live review rather than replaying it after restart', async () => {
-  const f = fixture();
-  const a = mustRead(await f.run('lead', { action: 'dispatch', key: 'accepted', kind: 'project', title: 'Accepted', message: 'Check' }, 'input-A'));
-  await f.service.onTerminal({ sessionId: a.sessionId, inputId: `buddy-activity:dispatch:${a.id}`,
-    senderSessionId: 'lead', outcome: 'completed', blocked: () => false }, f.ports);
-  const review = mustRead(await f.run('lead', { action: 'read', activity_id: a.id }));
-  const checkpointId = `buddy-activity:checkpoint:${a.id}:${review.revision}`;
-  let running = true;
-  const ports = {
-    ...f.ports,
-    send: vi.fn(f.ports.send),
-    readInputReceipt: async (sessionId: string, inputId: string) => {
-      expect([sessionId, inputId]).toEqual(['lead', checkpointId]);
-      return 'accepted' as const;
-    },
-    hasLiveCheckpoint: () => running,
-  };
-  const fail = () => { throw new Error('Unrecovered delivery'); };
-  await createBuddyActivityService().recoverDelivery(ports, fail);
-  expect(f.chat.size).toBe(0);
-  expect(ports.send).not.toHaveBeenCalled();
-  expect(mustRead(await f.run('lead', { action: 'read', activity_id: a.id })).phase).toBe('reviewing');
-
-  running = false;
-  await createBuddyActivityService().recoverDelivery(ports, fail);
-  await createBuddyActivityService().recoverDelivery(ports, fail);
-  expect(ports.send).not.toHaveBeenCalled();
-  expect(f.chat.size).toBe(1);
-  expect(f.chat.get(`buddy-activity:missing-receipt:${a.id}`)?.message).toContain(`cindy://session/${a.sessionId}`);
-  expect(mustRead(await f.run('lead', { action: 'read', activity_id: a.id })).phase).toBe('failed');
-});
-
-it('records the missing receipt as blocked when the original user conversation was replaced', async () => {
-  const f = fixture();
-  const a = mustRead(await f.run('lead', { action: 'dispatch', key: 'moved', kind: 'project', title: 'Moved', message: 'Check' }, 'input-A'));
-  sqlite.exec(`
-    UPDATE bot_profiles SET canonical_session_id='new-lead' WHERE id='bot';
-    UPDATE bot_session_links SET role='history', archived_at=1 WHERE session_id='lead';
-    UPDATE bot_session_links SET role='canonical', archived_at=NULL WHERE session_id='new-lead';
-  `);
-  await f.service.onTerminal({ sessionId: a.sessionId, inputId: `buddy-activity:dispatch:${a.id}`,
-    senderSessionId: 'lead', outcome: 'completed', blocked: () => false }, f.ports);
-  expect(mustRead(await f.run('new-lead', { action: 'read', activity_id: a.id })).phase).toBe('failed');
-  expect(f.input.size).toBe(0);
-  expect(f.chat.size).toBe(0);
-});
-
-it('keeps multiple verified deliveries in the owner reply and reconciles their receipts after reopening', async () => {
-  const f = fixture();
-  const first = await reviewedResult(f, 'first', 'First result.');
-  const second = await reviewedResult(f, 'second', 'Second result.');
-  expect(await f.run('lead', first, 'question')).toMatchObject({ errorCode: 'PERMISSION_DENIED' });
-
-  const original = { requestId: 'question', activeInputId: 'question', sessionInstanceId: 'instance', generation: 1 };
-  const caller = { sessionId: 'lead', requestId: original.requestId, currentReply: original };
-  const awaiting = { ok: true, activity: { phase: 'reviewing', publicationReceipt: { state: 'pending_reply' } } };
-  await expect(f.service.run(caller, first, f.ports)).resolves.toMatchObject(awaiting);
-  await expect(f.service.run(caller, first, f.ports)).resolves.toMatchObject(awaiting);
-  const { delivery: _delivery, ...legacy } = first;
-  await expect(f.service.run(caller, legacy, f.ports)).resolves.toMatchObject({ errorCode: 'CONFLICT' });
-  expect(f.chat.size).toBe(0);
-
-  const restored = createBuddyActivityService();
-  await restored.recoverDelivery(f.ports, () => { throw new Error('Unrecovered delivery'); });
-  const readFirst = { action: 'read', activity_id: first.activity_id } as const;
-  await expect(restored.run(caller, readFirst, f.ports)).resolves.toMatchObject(awaiting);
-  const pendingCheckpoints = [...f.input].flatMap(([key, value]) =>
-    value.coordination ? [{ key, coordination: value.coordination }] : []);
-  const [stagedCheckpoint, parallelCheckpoint] = pendingCheckpoints;
-  await expect(readBuddyActivityCheckpoint(db, 'lead', stagedCheckpoint!.key, stagedCheckpoint!.coordination)).resolves.toBe('covered');
-  await expect(readBuddyActivityCheckpoint(db, 'lead', parallelCheckpoint!.key, parallelCheckpoint!.coordination)).resolves.toBe('ready');
-  const retry = { ...original, activeInputId: 'retry', sessionInstanceId: 'new-instance', generation: 1 };
-  const retryCaller = { ...caller, currentReply: retry };
-  for (const command of [first, second]) {
-    await expect(restored.run(retryCaller, command, f.ports)).resolves.toMatchObject(awaiting);
-  }
-
-  const ports = settlementPorts(f);
-  const output = { sessionId: caller.sessionId, outputId: 'answer', ...retry };
-  putMessage('question', 'user', 'Did both pass? Also can I keep editing?', 1);
-  putMessage('tool', 'tool_use', 'Earlier tool', 2, { replyToClientId: 'retry' }, 'media-tool');
-  putMessage('answer', 'assistant', 'You can keep editing.', 3, { replyToClientId: 'retry' });
-  putMessage('media', 'tool_result', 'Late media result', 4, { replyToClientId: 'retry' }, 'media-tool');
-  putMessage('background', 'tool_use', 'Independent background tool', 5);
-  expect(restored.takeCurrentReply({ ...output, generation: 0 })).toBeUndefined();
-  const settle = restored.takeCurrentReply(output)!;
-  expect(restored.takeCurrentReply(output)).toBeUndefined();
-  await expect(settle(ports)).resolves.toBe(true);
-  await expect(settle(ports)).resolves.toBe(false);
-  expect(f.chat.size).toBe(0);
-  expect(readReplies()).toEqual([{
-    content: 'You can keep editing.\n\nFirst result.\n\nSecond result.',
-    agentMeta: JSON.stringify({ replyToClientId: 'question', turnCompleted: true }),
-  }]);
-  expect(f.closeouts).toHaveLength(2);
-  const delivered = { ok: true, activity: { phase: 'completed',
-    publicationReceipt: { state: 'delivered', clientId: 'answer', sessionId: 'lead' } } };
-  const reopened = createBuddyActivityService();
-  await reopened.recoverDelivery(f.ports, () => { throw new Error('Unrecovered delivery'); });
-  await expect(reopened.run(caller, readFirst, f.ports)).resolves.toMatchObject(delivered);
-  await expect(reopened.run(retryCaller, second, f.ports)).resolves.toMatchObject(delivered);
-  expect(readReplies()).toHaveLength(1);
-});
-
-it('keeps a staged delivery pending until an eligible reply and its receipt commit', async () => {
-  const f = fixture();
-  const publish = await reviewedResult(f, 'retry', 'The task passed.');
-  const requestId = 'question';
-  const original = { requestId, activeInputId: requestId, sessionInstanceId: 'instance', generation: 1 };
-  const caller = { sessionId: 'lead', requestId, currentReply: original };
-  putMessage(requestId, 'user', 'Did the task pass?', 1);
-  putMessage('progress', 'assistant', 'I am checking.', 2, { replyToClientId: requestId });
-  putMessage('permission', 'ask_user', 'Grant access?', 3);
-  const ports = settlementPorts(f);
-  await f.service.run(caller, publish, ports);
-  await expect(f.service.takeCurrentReply({ sessionId: 'lead', outputId: 'progress', ...original })!(ports)).resolves.toBe(false);
-  expect(readReplies()).toEqual([{ content: 'I am checking.', agentMeta: JSON.stringify({ replyToClientId: requestId }) }]);
-
-  const retry = { ...original, generation: 2 };
-  const retryCaller = { ...caller, currentReply: retry };
-  putMessage('answer', 'assistant', JSON.stringify('Yes.'), 4, { replyToClientId: requestId });
-  const output = { sessionId: 'lead', outputId: 'answer', ...retry };
-  await f.service.run(retryCaller, publish, ports);
-  sqlite.exec("CREATE TEMP TRIGGER fail_reply BEFORE UPDATE OF content ON messages BEGIN SELECT RAISE(ABORT, 'reply unavailable'); END");
-  try {
-    await expect(f.service.takeCurrentReply(output)!(ports)).rejects.toThrow('reply unavailable');
-  } finally {
-    sqlite.exec('DROP TRIGGER fail_reply');
-  }
-  await expect(f.service.run(retryCaller, { action: 'read', activity_id: publish.activity_id }, ports))
-    .resolves.toMatchObject({ activity: { phase: 'reviewing', publicationReceipt: { state: 'pending_reply' } } });
-  expect(readReplies().at(-1)).toMatchObject({ content: JSON.stringify('Yes.') });
-  await f.service.run(retryCaller, publish, ports);
-  await expect(f.service.takeCurrentReply(output)!(ports)).resolves.toBe(true);
-  expect(readReplies().at(-1)).toMatchObject({ content: 'Yes.\n\nThe task passed.' });
-});
-
-function settlementPorts(f: ReturnType<typeof fixture>) {
-  const tx = async (_name: string, input: Parameters<typeof settleBuddyActivityCurrentReply>[1]) =>
-    settleBuddyActivityCurrentReply(sqlite, input);
-  return { ...f.ports, client: { tx: tx as DbClient['tx'] } };
-}
-
-async function reviewedResult(f: ReturnType<typeof fixture>, key: string, conclusion: string) {
-  const a = mustRead(await f.run('lead', { action: 'dispatch', key, kind: 'project',
-    title: key, message: 'Run the check' }, 'assignment'));
-  const verifying = mustRead(await f.run(a.sessionId, { action: 'report', activity_id: a.id,
-    expected_revision: a.revision, phase: 'verifying', progress: 'Checking' }));
-  const reviewing = mustRead(await f.run(a.sessionId, { action: 'report', activity_id: a.id,
-    expected_revision: verifying.revision, phase: 'completed', progress: 'Checked', conclusion, evidence: 'Exit 0' }));
-  return { action: 'publish', activity_id: a.id, expected_revision: reviewing.revision, conclusion,
-    delivery: 'current_reply' } as const;
-}
-
-function putMessage(id: string, role: string, content: string, createdAt: number, agentMeta?: object, toolUseId?: string) {
-  sqlite.prepare("INSERT INTO messages (id, session_id, client_id, role, content, created_at, agent_meta, tool_use_id) VALUES (?, 'lead', ?, ?, ?, ?, ?, ?)")
-    .run(id, id, role, content, createdAt, agentMeta ? JSON.stringify(agentMeta) : null, toolUseId ?? null);
-}
-
-function readReplies() {
-  return sqlite.prepare("SELECT content, agent_meta AS agentMeta FROM messages WHERE role = 'assistant' ORDER BY created_at").all();
-}
-
-it('reconciles a result appended before the durable delivery receipt was lost', async () => {
-  const f = fixture();
-  const a = mustRead(await f.run('lead', { action: 'dispatch', key: 'publication', kind: 'query', title: 'Question', message: 'Find the answer' }, 'input-A'));
-  const review = mustRead(await f.run(a.sessionId, { action: 'report', activity_id: a.id, expected_revision: a.revision,
-    phase: 'completed', progress: 'Answer found', conclusion: 'The answer' }));
-  expect(review.phase).toBe('reviewing');
-  const checkpoint = checkpointFor(f, a.id, review.revision);
-  const publish = f.ports.publish;
-  f.ports.publish = async (...args) => {
-    await publish(...args);
-    throw new Error('Database disconnected before result receipt');
-  };
-  await expect(f.run('lead', { action: 'publish', activity_id: a.id, expected_revision: review.revision,
-    conclusion: 'The answer' }, undefined, checkpoint.coordination)).rejects.toThrow('before result receipt');
-  expect(mustRead(await f.run('lead', { action: 'read', activity_id: a.id })).phase).toBe('reviewing');
-  f.ports.publish = async (sessionId, clientId, message, stillNeeded) => {
-    expect(await stillNeeded?.()).toBe(true);
-    expect(f.chat.get(clientId)).toEqual({ sessionId, message });
-  };
-  await createBuddyActivityService().recoverDelivery(f.ports, () => { throw new Error('Unrecovered delivery'); });
-  expect(mustRead(await f.run('lead', { action: 'read', activity_id: a.id })).phase).toBe('completed');
-  expect([...f.chat.values()]).toEqual([{ sessionId: 'lead', message: 'The answer' }]);
-});
-
 
 it('records a moved checkpoint against its own activity without sending to either conversation', async () => {
   const f = fixture();
@@ -831,155 +589,6 @@ it('records a moved checkpoint against its own activity without sending to eithe
   await expect(f.run('new-lead', publish, undefined, coordination)).resolves.toMatchObject({ errorCode: 'PERMISSION_DENIED' });
   expect(f.chat.size).toBe(0);
   expect(f.input.size).toBe(1);
-});
-
-it('delivers two projects from the same task with separate receipts across a lost dispatch reply', async () => {
-  const f = fixture();
-  const dispatch = { action: 'dispatch', kind: 'project', key: 'project', title: 'First round',
-    workbench_url: 'http://127.0.0.1:4458/development-workbench?focus=buildr-workbench%3A%2F%2F00000000000000000000000000000000%2F00000000-0000-0000-0000-000000000000',
-    message: 'First assignment' } as const;
-  const first = mustRead(await f.run('lead', dispatch, 'request-first'));
-  const runReport = (service: typeof f.service, activity: ReturnType<typeof mustRead>, phase: 'completed' | 'verifying', inputId?: string) =>
-    service.run({ sessionId: first.sessionId, inputId }, {
-      action: 'report', activity_id: activity.id, expected_revision: activity.revision, phase, progress: 'Checked',
-      ...(phase === 'completed' ? { conclusion: 'Candidate', evidence: 'Check passed' } : {}),
-    }, f.ports);
-  const firstReview = mustRead(await runReport(f.service, mustRead(await runReport(f.service, first, 'verifying')), 'completed'));
-  const publication = (activity: ReturnType<typeof mustRead>, conclusion: string) => ({
-    action: 'publish', activity_id: activity.id, expected_revision: activity.revision, conclusion,
-  } as const);
-  const publishFirst = publication(firstReview, 'First result');
-  const firstDelivered = await f.run('lead', publishFirst, 'review-first');
-  const { workbench_url: workbenchUrl, ...base } = dispatch;
-  const next = { ...base, title: 'Second round', previous_activity_id: first.id, message: 'Follow-up assignment' };
-  expect(await f.run('lead', next)).toMatchObject({ errorCode: 'PERMISSION_DENIED' });
-  expect(await f.run('other', next, 'unrelated-request')).toMatchObject({ errorCode: 'NOT_FOUND' });
-
-  const send = f.ports.send;
-  let recoveredState: string | undefined;
-  f.ports.readInputReceipt = async (_, clientId) => clientId.startsWith('buddy-activity:follow-up:') ? recoveredState : undefined;
-  f.ports.send = vi.fn(async item => {
-    const sent = await send(item);
-    if (item.reuseExecution) throw new Error('Input persisted while the host was shutting down');
-    return sent;
-  });
-  const lost = await f.run('lead', next, 'request-second');
-  expect(lost).toMatchObject({ ok: false, errorCode: 'DELIVERY_UNCONFIRMED', activity: { phase: 'failed' } });
-  if (!('activity' in lost) || !lost.activity) throw new Error('Missing reserved activity');
-  const reserved = lost.activity;
-  expect(await f.run('lead', { ...next, key: 'different' }, 'request-overlap')).toMatchObject({ errorCode: 'CONFLICT' });
-  const restarted = createBuddyActivityService();
-  recoveredState = 'pending';
-  await restarted.recoverDelivery(f.ports, () => { throw new Error('Unexpected recovery error'); });
-  expect(await restarted.run({ sessionId: 'lead', requestId: 'request-second' }, next, f.ports))
-    .toMatchObject({ dispatchReceipt: 'duplicate', activity: { id: reserved.id } });
-  expect(f.ports.send).toHaveBeenCalledTimes(1);
-  expect(f.starts).toEqual([first.sessionId]);
-
-  const second = mustRead(await restarted.run({ sessionId: first.sessionId }, { action: 'read' }, f.ports));
-  expect(second).toMatchObject({ id: reserved.id, sessionId: first.sessionId, workbenchUrl, previousActivityId: first.id, phase: 'working' });
-  expect(await runReport(restarted, second, 'verifying', 'ordinary-input')).toMatchObject({ errorCode: 'CONFLICT' });
-  await restarted.onTerminal({ sessionId: first.sessionId, inputId: `buddy-activity:dispatch:${first.id}`,
-    senderSessionId: 'lead', outcome: 'completed', blocked: () => false }, f.ports);
-  expect(await f.run('lead', publishFirst, 'review-first')).toEqual(firstDelivered);
-  const assignmentId = `buddy-activity:follow-up:${second.id}`;
-  recoveredState = 'accepted';
-  const verifying = mustRead(await runReport(restarted, second, 'verifying', assignmentId));
-  const review = mustRead(await runReport(restarted, verifying, 'completed', assignmentId));
-  const publishSecond = publication(review, 'Second result');
-  const checkpointId = `buddy-activity:checkpoint:${second.id}:${review.revision}`;
-  expect(await readBuddyActivityCheckpoint(db, 'lead', checkpointId, f.input.get(checkpointId)!.coordination!)).toBe('ready');
-  const secondDelivery = await restarted.run({ sessionId: 'lead', requestId: 'review-second' }, publishSecond, f.ports);
-  expect(secondDelivery).toMatchObject({ ok: true, activity: { publicationReceipt: { state: 'delivered',
-    clientId: `buddy-activity:result:${second.id}` } } });
-  expect(await restarted.run({ sessionId: 'lead', requestId: 'review-second' }, publishSecond, f.ports)).toEqual(secondDelivery);
-  expect(await restarted.run({ sessionId: first.sessionId }, { action: 'read', activity_id: first.id }, f.ports)).toEqual(firstDelivered);
-  expect([...f.chat.keys()]).toEqual([`buddy-activity:result:${first.id}`, `buddy-activity:result:${second.id}`]);
-});
-
-it.each([false, true])('continues the original execution once after restart, previously delivered=%s', async delivered => {
-  const f = fixture();
-  f.ports.send = vi.fn(f.ports.send);
-  const first = mustRead(await f.run('lead', {
-    action: 'dispatch', key: 'restart-project', kind: 'project', title: 'Project', message: 'Original work',
-  }, 'initial'));
-  f.ports.canResumeRestartExecution = vi.fn(async (sessionId: string, allowArchived?: boolean) => sessionId === first.sessionId
-    && (!delivered || allowArchived === true));
-  const report = (service: typeof f.service, activity: ReturnType<typeof mustRead>, phase: 'verifying' | 'completed', inputId?: string) =>
-    service.run({ sessionId: first.sessionId, inputId }, {
-      action: 'report', activity_id: activity.id, expected_revision: activity.revision, phase, progress: 'Checked',
-      ...(phase === 'completed' && { conclusion: 'Checked result', evidence: 'Recorded check' }),
-    }, f.ports);
-  const review = (activity: ReturnType<typeof mustRead>) => ({
-    action: 'publish', activity_id: activity.id, expected_revision: activity.revision, conclusion: 'Verified result',
-  } as const);
-  const verifying = mustRead(await report(f.service, first, 'verifying'));
-  const reviewed = mustRead(await report(f.service, verifying, 'completed'));
-  const original = delivered ? mustRead(await f.run('lead', review(reviewed), 'initial')) : reviewed;
-  if (delivered) sqlite.prepare("UPDATE sessions SET status = 'archived' WHERE id = ?").run(first.sessionId);
-  const ticket = '2bca39cd-e3ce-4bc1-9dba-b1d3abd86f5e';
-  const prepare = { action: 'prepare_restart_continuation', activity_id: first.id, expected_revision: original.revision,
-    restart_ticket: ticket, message: 'Only verify the new running version' } as const;
-  const resume = { action: 'resume_restart_continuation', activity_id: first.id, restart_ticket: ticket } as const;
-  const sameBoot = { sessionId: 'lead', scheduledRestartBootAt: Date.now() - 1_000 };
-  expect(await f.service.run(sameBoot, prepare, f.ports)).toMatchObject({ errorCode: 'PERMISSION_DENIED' });
-  expect(await f.run('lead', prepare, 'restart-request')).toMatchObject({ ok: true });
-  expect(await f.run('lead', prepare, 'restart-request')).toMatchObject({ ok: true });
-  expect(await f.run('lead', { ...prepare, message: 'Do the work again' }, 'restart-request')).toMatchObject({ errorCode: 'CONFLICT' });
-  expect(await f.service.run(sameBoot, resume, f.ports)).toMatchObject({ errorCode: 'CONFLICT' });
-  expect(await f.run('lead', resume, 'restart-request')).toMatchObject({ errorCode: 'PERMISSION_DENIED' });
-  const restarted = createBuddyActivityService();
-  const scheduled = { sessionId: 'lead', scheduledRestartBootAt: Date.now() + 1_000 };
-  expect(await restarted.run({ ...scheduled, sessionId: 'other' }, resume, f.ports)).toMatchObject({ errorCode: 'NOT_FOUND' });
-  expect(await restarted.run(scheduled, { ...resume, restart_ticket: 'wrong-ticket' }, f.ports)).toMatchObject({ errorCode: 'NOT_FOUND' });
-  expect(await restarted.run(scheduled, resume, { ...f.ports, pending: id => id === first.sessionId }))
-    .toMatchObject({ errorCode: 'CONFLICT' });
-  const continued = mustRead(await restarted.run(scheduled, resume, f.ports));
-  expect(continued.sessionId).toBe(first.sessionId);
-  expect(f.ports.canResumeRestartExecution).toHaveBeenCalledWith(first.sessionId, delivered);
-  expect(continued.id === first.id).toBe(!delivered);
-  const assignment = delivered ? `buddy-activity:follow-up:${continued.id}` : `buddy-activity:continue:${first.id}:${original.revision}`;
-  expect(f.ports.send).toHaveBeenCalledWith(expect.objectContaining({
-    sessionId: first.sessionId, clientId: assignment, message: prepare.message, reuseExecution: true,
-    buddyActivity: expect.objectContaining({ activityId: continued.id }),
-  }));
-  expect(await report(restarted, continued, 'verifying', 'ordinary-message')).toMatchObject({ errorCode: 'CONFLICT' });
-  const checking = mustRead(await report(restarted, continued, 'verifying', assignment));
-  const result = mustRead(await report(restarted, checking, 'completed', assignment));
-  const checkpoint = checkpointFor(f, result.id, result.revision);
-  expect(checkpoint.sessionId).toBe('lead');
-  const publication = await restarted.run({ sessionId: 'lead', coordination: checkpoint.coordination }, review(result), f.ports);
-  expect(publication).toMatchObject({ ok: true, activity: { publicationReceipt: { state: 'delivered' } } });
-  expect(await restarted.run({ sessionId: 'lead', coordination: checkpoint.coordination }, review(result), f.ports)).toEqual(publication);
-  expect(await createBuddyActivityService().run(scheduled, resume, f.ports))
-    .toMatchObject({ dispatchReceipt: 'duplicate', activity: { id: continued.id } });
-  expect(f.starts).toEqual([first.sessionId]);
-  expect(f.ports.send).toHaveBeenCalledTimes(3);
-  expect(f.chat.size).toBe(delivered ? 2 : 1);
-});
-
-it('reconciles uncertain restart delivery using its existing input receipt without sending again', async () => {
-  const f = fixture();
-  const first = mustRead(await f.run('lead', {
-    action: 'dispatch', key: 'restart-uncertain', kind: 'project', title: 'Project', message: 'Original work',
-  }, 'initial'));
-  const failed = mustRead(await f.run(first.sessionId, {
-    action: 'report', activity_id: first.id, expected_revision: first.revision, phase: 'failed', progress: 'Restart required',
-  }));
-  const ticket = '2bca39cd-e3ce-4bc1-9dba-b1d3abd86f5e';
-  expect(await f.run('lead', { action: 'prepare_restart_continuation', activity_id: first.id,
-    expected_revision: failed.revision, restart_ticket: ticket, message: 'Verify the running version',
-  }, 'restart-request')).toMatchObject({ ok: true });
-  const resume = { action: 'resume_restart_continuation', activity_id: first.id, restart_ticket: ticket } as const;
-  const scheduled = { sessionId: 'lead', scheduledRestartBootAt: Date.now() + 1_000 };
-  f.ports.canResumeRestartExecution = async () => true;
-  f.ports.send = vi.fn(async () => ({ ok: false as const, errorCode: 'DELIVERY_UNCONFIRMED', message: 'Interrupted' }));
-  expect(await f.service.run(scheduled, resume, f.ports)).toMatchObject({ errorCode: 'DELIVERY_UNCONFIRMED' });
-  const restarted = createBuddyActivityService();
-  expect(await restarted.run(scheduled, resume, f.ports)).toMatchObject({ errorCode: 'DELIVERY_UNCONFIRMED' });
-  f.ports.readInputReceipt = async (_, clientId) => clientId === `buddy-activity:continue:${first.id}:${failed.revision}` ? 'pending' : undefined;
-  expect(await restarted.run(scheduled, resume, f.ports)).toMatchObject({ dispatchReceipt: 'duplicate', activity: { id: first.id } });
-  expect(f.ports.send).toHaveBeenCalledTimes(1);
 });
 
 it('authorizes the already queued successor of an in-flight Agent Bot execution', async () => {
@@ -3233,138 +2842,6 @@ it('keeps visible buddy_activity messages clean and emits structured channel rep
   });
   expect(duplexContinuations[0]?.message).not.toContain('Continue from the existing execution record');
   expect(duplexContinuations[0]?.message).not.toContain('[Buddy activity');
-});
-
-it('routes ordinary buddy queries through checkpoint review, supports continue and current_reply, and matches Agent Bot flow without bypassing the partner', async () => {
-  const f = fixture();
-  const query = mustRead(await f.run('lead', {
-    action: 'dispatch', kind: 'query', key: 'query-review', title: 'Inspect timeout', message: 'Check automatic resume',
-    project_path: '/repo/cindy',
-  }, 'req-query'));
-
-  const longRawConclusion = 'A'.repeat(2400) + ' raw internal analysis';
-  const reviewing = mustRead(await f.run(query.sessionId, {
-    action: 'report', activity_id: query.id, expected_revision: query.revision,
-    phase: 'completed', progress: 'Read source', conclusion: longRawConclusion,
-  }));
-  expect(reviewing.phase).toBe('reviewing');
-  expect(f.chat.size).toBe(0);
-  expect(f.closeouts).toEqual([]);
-
-  const readBack = await f.run('lead', { action: 'read', activity_id: query.id }, 'req-query');
-  expect(readBack).toMatchObject({ ok: true, activity: { phase: 'reviewing', conclusion: longRawConclusion } });
-
-  const checkpoint = checkpointFor(f, query.id, reviewing.revision);
-  expect(checkpoint.sessionId).toBe('lead');
-  expect(checkpoint.message).toContain('Read its conclusion and any evidence with buddy_activity read');
-  expect(checkpoint.message).not.toContain('Buildr');
-  await expect(canUseCanonicalBuddyCheckpoint(db, 'lead', checkpoint.clientId, checkpoint.coordination,
-    { action: 'read', activity_id: query.id })).resolves.toBe(true);
-  await expect(canUseCanonicalBuddyCheckpoint(db, 'lead', checkpoint.clientId, checkpoint.coordination,
-    { action: 'continue', activity_id: query.id, expected_revision: reviewing.revision, message: 'Check missing detail' })).resolves.toBe(true);
-  await expect(canUseCanonicalBuddyCheckpoint(db, 'lead', checkpoint.clientId, checkpoint.coordination,
-    { action: 'publish', activity_id: query.id, expected_revision: reviewing.revision, conclusion: 'Short summary' })).resolves.toBe(true);
-
-  const retrying = mustRead(await f.run('lead', {
-    action: 'continue', activity_id: query.id, expected_revision: reviewing.revision, message: 'Check one more file',
-  }, undefined, checkpoint.coordination));
-  expect(retrying.phase).toBe('retrying');
-
-  const secondReview = mustRead(await f.run(query.sessionId, {
-    action: 'report', activity_id: query.id, expected_revision: retrying.revision,
-    phase: 'completed', progress: 'Checked extra file', conclusion: 'Detailed findings with evidence', evidence: 'file.ts#L10',
-  }));
-  expect(secondReview.phase).toBe('reviewing');
-  expect(f.chat.size).toBe(0);
-
-  const original = { requestId: 'follow-up', activeInputId: 'follow-up', sessionInstanceId: 'inst', generation: 1 };
-  const ports = settlementPorts(f);
-  putMessage('follow-up', 'user', 'Any update on timeout?', 1);
-  putMessage('reply', 'assistant', 'Checked the findings:', 2, { replyToClientId: 'follow-up' });
-  const staged = await f.service.run({ sessionId: 'lead', requestId: 'follow-up', currentReply: original }, {
-    action: 'publish', activity_id: query.id, expected_revision: secondReview.revision,
-    conclusion: 'Automatic resume needs backup model enabled.', delivery: 'current_reply',
-  }, ports);
-  expect(staged).toMatchObject({ ok: true, activity: { phase: 'reviewing', publicationReceipt: { state: 'pending_reply' } } });
-  const settle = f.service.takeCurrentReply({ sessionId: 'lead', outputId: 'reply', ...original })!;
-  await expect(settle(ports)).resolves.toBe(true);
-  expect(readReplies().at(-1)).toMatchObject({ content: 'Checked the findings:\n\nAutomatic resume needs backup model enabled.' });
-  expect(f.closeouts).toEqual([query.sessionId]);
-  expect(f.chat.size).toBe(0);
-
-  const duplexQuery = mustRead(await f.service.run({
-    sessionId: 'lead', requestId: 'D1', parallelReplyToClientId: 'D1', duplex: { rootId: 'D1', inputIds: ['D1'] },
-  }, {
-    action: 'dispatch', key: 'duplex-q', title: 'Duplex query', message: 'Check automatic resume', project_path: '/repo/cindy',
-  }, f.ports));
-  const duplexReview = mustRead(await f.service.run({ sessionId: duplexQuery.sessionId, inputId: `buddy-activity:dispatch:${duplexQuery.id}` }, {
-    action: 'report', activity_id: duplexQuery.id, expected_revision: duplexQuery.revision,
-    phase: 'completed', progress: 'Read source', conclusion: longRawConclusion,
-  }, f.ports));
-  expect(duplexReview.phase).toBe('reviewing');
-  expect(f.chat.has(`buddy-activity:result:${duplexQuery.id}`)).toBe(false);
-  await f.service.onTerminal({
-    sessionId: duplexQuery.sessionId, inputId: `buddy-activity:dispatch:${duplexQuery.id}`,
-    senderSessionId: 'lead', outcome: 'completed', blocked: () => false,
-  }, f.ports);
-  expect(await reviewResult(f.service, f, 'D1', duplexQuery.id, duplexReview.revision, 'Buddy-reviewed duplex answer', f.ports)).toMatchObject({ ok: true });
-  expect(f.chat.get(`buddy-activity:result:${duplexQuery.id}`)).toEqual({ sessionId: 'lead', message: 'Buddy-reviewed duplex answer' });
-});
-
-it('preserves parallel quotes and verification/missing-receipt guards for ordinary buddy queries', async () => {
-  const f = fixture();
-  const publish = vi.fn(async () => {});
-  const ports = { ...f.ports, publish };
-  const parallel = mustRead(await f.service.run({
-    sessionId: 'lead', requestId: 'P1', parallelReplyToClientId: 'P1',
-  }, {
-    action: 'dispatch', kind: 'query', key: 'pq', title: 'Parallel query', message: 'Check state',
-  }, ports));
-  const parallelReview = mustRead(await f.service.run({ sessionId: parallel.sessionId }, {
-    action: 'report', activity_id: parallel.id, expected_revision: parallel.revision,
-    phase: 'completed', progress: 'Checked state', conclusion: 'Raw query conclusion',
-  }, ports));
-  expect(parallelReview.phase).toBe('reviewing');
-  const parallelCheckpoint = checkpointFor(f, parallel.id, parallelReview.revision);
-  expect(await f.service.run({ sessionId: 'lead', coordination: parallelCheckpoint.coordination }, {
-    action: 'publish', activity_id: parallel.id, expected_revision: parallelReview.revision,
-    conclusion: 'Buddy reply for parallel query', evidence: 'Checked logs',
-  }, ports)).toMatchObject({ ok: true, activity: { phase: 'completed' } });
-  expect(publish.mock.calls).toEqual([
-    ['lead', `buddy-parallel-progress:${parallel.id}:${parallelReview.revision}`, expect.stringContaining(parallel.sessionId), expect.any(Function), 'P1'],
-    ['lead', `buddy-activity:result:${parallel.id}`, 'Buddy reply for parallel query', expect.any(Function), 'P1'],
-  ]);
-
-  const verifyingQuery = mustRead(await f.run('lead', {
-    action: 'dispatch', kind: 'query', key: 'vq', title: 'Query with verifying', message: 'Check',
-  }, 'req-vq'));
-  const vStep = mustRead(await f.run(verifyingQuery.sessionId, {
-    action: 'report', activity_id: verifyingQuery.id, expected_revision: verifyingQuery.revision,
-    phase: 'verifying', progress: 'Running check',
-  }));
-  expect(await f.run(verifyingQuery.sessionId, {
-    action: 'report', activity_id: verifyingQuery.id, expected_revision: vStep.revision,
-    phase: 'completed', progress: 'Passed', conclusion: 'Verified answer',
-  })).toMatchObject({ ok: false, errorCode: 'CONFLICT' });
-
-  const missing = mustRead(await f.run('lead', {
-    action: 'dispatch', kind: 'query', key: 'mq', title: 'Unreported query', message: 'Check',
-  }, 'req-mq'));
-  await f.service.onTerminal({
-    sessionId: missing.sessionId, inputId: `buddy-activity:dispatch:${missing.id}`,
-    senderSessionId: 'lead', outcome: 'completed', blocked: () => false,
-  }, f.ports);
-  const missingReview = mustRead(await f.run('lead', { action: 'read', activity_id: missing.id }, 'req-mq'));
-  expect(missingReview.phase).toBe('reviewing');
-  const missingCheckpoint = checkpointFor(f, missing.id, missingReview.revision);
-  expect(await f.run('lead', {
-    action: 'publish', activity_id: missing.id, expected_revision: missingReview.revision,
-    conclusion: 'Unverified answer',
-  }, undefined, missingCheckpoint.coordination)).toMatchObject({ ok: false, errorCode: 'CONFLICT' });
-  expect(await f.run('lead', {
-    action: 'publish', activity_id: missing.id, expected_revision: missingReview.revision,
-    conclusion: 'Corroborated answer', evidence: 'Read original session output',
-  }, undefined, missingCheckpoint.coordination)).toMatchObject({ ok: true, activity: { phase: 'completed' } });
 });
 
 it('keeps the 2-group work message isolated across turn envelopes and activity transcripts while preserving the full main-chat record', async () => {

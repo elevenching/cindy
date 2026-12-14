@@ -11,7 +11,6 @@ import { providerRoutingForModel } from '../maker-host/provider-route.js';
 import { createLogger } from '../logger.js';
 import {
   hasRestoredCodexQuota,
-  mayRestoreDesktopStartupWork,
   isStartupInterruptedAutoResumeEnabled,
   probeWaitingHostConnectivity,
   readLocalSubscriptionTaskUsageLimit,
@@ -72,7 +71,6 @@ export function startGoalController(deps: StartGoalControllerDeps): GoalControll
       return isLocalSleepExecution({ createOpts: route ?? {} }, getSelfDeviceId());
     },
     storage,
-    canRestoreGoal: state => mayRestoreDesktopStartupWork(state.sessionId, state.updatedAt),
     commitEdit: commitDesktopGoalEdit,
     pendingHandoff: agentHandoffPending,
     onIntervention: onUiSessionIntervention,

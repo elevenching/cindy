@@ -195,7 +195,7 @@ export function loadCreators(ownerId: string | null, mode: TaskListMode = 'tasks
 }
 
 export function loadHideDispatched(ownerId: string | null): boolean {
-  return readSidebarOwnerStorage(HIDE_DISPATCHED_KEY, ownerId) !== 'false';
+  return readSidebarOwnerStorage(HIDE_DISPATCHED_KEY, ownerId) === 'true';
 }
 
 export function persistHideDispatched(hide: boolean, ownerId: string | null): void {

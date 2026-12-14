@@ -545,7 +545,7 @@ import { registerHostTerminalLifecycle, registerHostTerminalClient } from './ter
 import { hasRecentWorkdir, listRecentWorkdirs } from './localDb/ipc/recentWorkdirs';
 import { getActiveCatalog } from './maker-host/active-catalog';
 import { resolveSessionContextWindow } from '../shared/sessionContextWindow';
-import { resumeDeletedPiSubagentCleanup, setStartupAutoResumeSummaryReader, setWorktreePathInDb } from './localDb/ipc/sessions';
+import { resumeDeletedPiSubagentCleanup, setStartupAutoResumeCoveredReader, setStartupAutoResumeSummaryReader, setWorktreePathInDb } from './localDb/ipc/sessions';
 import { setHostAutoContinuePendingRegistry } from './localDb/sessionInterruptionBoot';
 import {
   didMigrateLegacyDataForUser,
@@ -1069,10 +1069,11 @@ import {
   applyCodexSpawnConfigChangeWithRestart,
   clearDeferredCodexRestartForOwnerBoundary,
   restoreUsageLimitWaits,
-  setStartupGoalChoiceHandler,
   suspendUsageLimitWaits,
   flushUsageLimitWaits,
   reconcileScheduledUsageLimitWaits,
+  resumeStartupQueuedSessionsForCurrentOwner,
+  cancelStartupQueuedSessionResumes,
   restoreNetworkRecoveryWaits,
   suspendNetworkRecoveryWaits,
   flushNetworkRecoveryWaits,
@@ -1081,7 +1082,10 @@ import {
   notifyNetworkRecoveryConnectivityChange,
   notifyNetworkRecoverySleepHeld,
   notifyNetworkRecoveryRemoteDeviceOnline,
+  runStartupInterruptedAutoResumeForActiveOwner,
   cancelStartupInterruptedAutoResume,
+  getStartupInterruptedAutoResumeSummary,
+  listStartupAutoResumeCoveredSessionIds,
   startupAutoContinuePending,
   clearWorkingDirectoryRecoveryForOwnerBoundary,
   disposeRemoteStartupRecoveriesForOwnerBoundary,
@@ -1104,6 +1108,7 @@ import {
   setGoalDeferredResumeCancelObserver,
   setGoalIdleObserver,
   setGoalOwnsUsageLimitProbe,
+  setGoalStartupResumeObserver,
   setGoalStopObserver,
   setGoalAskAnswerObserver,
   withSendToSessionLock,
@@ -1573,7 +1578,6 @@ import { attachProjectAutomationEventListeners, registerProjectAutomationIpc } f
 import {
   startGoalController,
   getGoalController,
-  waitForGoalController,
   notifyGoalConnectivityRecovered,
   resetGoalController,
   getGoalTeardownGeneration,
@@ -2721,6 +2725,11 @@ async function attemptStartSchedulerOnce(): Promise<void> {
   } catch (err) {
     console.error('[bootstrap-electron] startLearnHost failed (non-fatal):', err);
   }
+  if (getGoalTeardownGeneration() !== goalGenBefore) return;
+  void runStartupInterruptedAutoResumeForActiveOwner().catch((err) => {
+    console.warn('[bootstrap-electron] startup interrupted auto-resume failed (non-fatal):', err);
+  });
+  void resumeStartupQueuedSessionsForCurrentOwner();
 }
 
 const _scheduleIpcRegistered = new WeakSet<object>();
@@ -3213,6 +3222,7 @@ async function teardownAuthAccountBoundary(reason: string): Promise<void> {
     } catch (err) {
       authBoundaryLog.error(`stopImConnection on ${reason} failed (non-fatal):`, err);
     }
+    cancelStartupQueuedSessionResumes();
     suspendUsageLimitWaits();
     cancelStartupInterruptedAutoResume();
     suspendNetworkRecoveryWaits();
@@ -7810,14 +7820,6 @@ const registerIpcHandlers = () => {
         return getProjectAutomationLoader();
       });
       registerGoalHandlers();
-      setStartupGoalChoiceHandler(async (sid, status, selected, assertCurrent) => {
-        const controller = await waitForGoalController();
-        assertCurrent();
-        if (!controller) throw new Error('Goal recovery is still initializing.');
-        if (!selected) await controller.pauseGoal(sid);
-        else if (status === 'active') await controller.resumeOnOpen(sid, { waitForDispatch: true });
-        else await controller.resumeGoal(sid);
-      });
       setGoalClearObserver((sid) => {
         void getGoalController()?.clearGoal(sid);
       });
@@ -7830,6 +7832,11 @@ const registerIpcHandlers = () => {
       setGoalOwnsUsageLimitProbe(async (sid) => {
         const goal = await getGoalController()?.getStatus(sid);
         return goal?.status === 'active' || goal?.status === 'usageLimited';
+      });
+      setGoalStartupResumeObserver({
+        whenSettled: () => getGoalController()?.whenStartupResumeSettled() ?? Promise.resolve(),
+        isCovering: (sid) => getGoalController()?.isCoveringStartupResume(sid) ?? false,
+        countResumed: () => getGoalController()?.countStartupResumed() ?? 0,
       });
       setGoalStopObserver((sid) => getGoalController()?.pauseGoal(sid, 'paused: stopped by user'));
       setGoalAskAnswerObserver((sid, answers, questions) => {
@@ -10369,7 +10376,12 @@ async function initializeReadyDesktop(): Promise<void> {
   registerLegacyMigrationIpc();
   setToolProcessMediaRemoteReader(materializeSshRemoteMedia);
   setHistoryToolNameReader(getHistoryToolName);
-  setStartupAutoResumeSummaryReader(async () => ({ mode: 'disabled', count: 0 }));
+  setStartupAutoResumeSummaryReader(
+    hostClientMode
+      ? async () => ({ mode: 'disabled', count: 0 })
+      : getStartupInterruptedAutoResumeSummary,
+  );
+  setStartupAutoResumeCoveredReader(hostClientMode ? null : listStartupAutoResumeCoveredSessionIds);
   setHostAutoContinuePendingRegistry(hostClientMode ? null : startupAutoContinuePending);
   setProjectIconCacheResolver(hostClientMode ? null : projectIconCache);
   registerLocalDbIpc({
@@ -11179,6 +11191,7 @@ let schedulerQuit: Promise<void> | undefined;
 onQuit(
   'session-active-turn-freeze',
   () => {
+    cancelStartupQueuedSessionResumes();
     suspendUsageLimitWaits();
     cancelStartupInterruptedAutoResume();
     snapshotPendingAutoResumesForQuit();

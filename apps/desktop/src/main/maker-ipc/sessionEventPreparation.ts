@@ -223,7 +223,8 @@ export function prepareSessionEvent(
     || (provenance?.senderSessionId && (reportInputId === 'buddy-activity:dispatch:' + session.id
       || reportInputId.startsWith('buddy-activity:continue:')
       || reportInputId.startsWith('buddy-activity:follow-up:')
-      || isAgentBotActivityInputId(reportInputId)))
+      || isAgentBotActivityInputId(reportInputId)
+      || provenance.originKind === 'session'))
   ) ? { inputId: reportInputId, ...(recoveredBuddyInput && { activeInputId: recoveredBuddyInput }), senderSessionId: provenance?.senderSessionId, coordination: provenance?.botTaskCoordination,
     ...(manualActivityRetry && { manualActivityRetry }),
     ...(event.type === 'error' && (event.data as { reason?: unknown } | null)?.reason === AGENT_BOT_IDLE_TIMEOUT_REASON

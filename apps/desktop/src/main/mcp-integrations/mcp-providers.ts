@@ -2082,6 +2082,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           }
         : {}),
       buddyActivity: (context, input) => withAccountDataAccess(context.sessionId, () => useBuddyActivityTool(context, input)),
+      buddyActivityAvailable: async sessionId => !!sessionId && await isAgentBotScopedTask(getDbClient().drizzle, sessionId).catch(() => false),
       turnNotification: {
         setCurrentTurnNotification: ({ sessionId, mode }) => {
           const svc = tryGetOrcaCollabService();

@@ -89,7 +89,7 @@ describe('converged buddy handoff skill and account rules across all entry point
       expect(opts.botProfileContextPrompt).not.toContain('never by turn count');
       expect(opts.botProfileContextPrompt).not.toContain('Agent Bot activity unit coordination');
       expect(opts.botProfileContextPrompt).not.toContain('### Account handoff rules');
-      expect(opts.botProfileContextPrompt?.includes('including its Agent Bot activity section')).toBe(target.role === 'thread');
+      expect(opts.botProfileContextPrompt).not.toContain('including its Agent Bot activity section');
     }
   });
 
@@ -196,32 +196,27 @@ describe('converged buddy handoff skill and account rules across all entry point
     expect(workerOpts.botProfileContextPrompt).not.toContain('## Task handoff');
   });
 
-  it('provisions newly created buddies with v15 deduplicated AGENTS.md pointer and complete official hand-off skill', async () => {
-    expect(TEAMMATE_TEMPLATE_VERSION).toBe(15);
-    tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'buddy-v15-'));
+  it('provisions newly created buddies with v16 official AGENTS.md pointer and complete official hand-off skill', async () => {
+    expect(TEAMMATE_TEMPLATE_VERSION).toBe(16);
+    tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'buddy-v16-'));
     await applyTeammateTemplate(tempDir, 'NewBuddy');
     const agents = await fs.readFile(path.join(tempDir, 'AGENTS.md'), 'utf8');
     const handoff = await fs.readFile(path.join(tempDir, '.agents/skills/hand-off/SKILL.md'), 'utf8');
 
-    expect(agents).toContain('Follow the `hand-off` skill and the account\'s "Buddy handoff rules" in Cindy Settings');
+    expect(agents).toContain('Start that task with the hand-off skill before you begin');
+    expect(agents).not.toContain('Follow the `hand-off` skill and the account');
     expect(agents).not.toContain('including read-only inspection');
     expect(agents).not.toContain('never by turn count');
 
-    expect(handoff).toContain('Decide what stays here vs. hands off');
-    expect(handoff).toContain('including read-only inspection');
-    expect(handoff).toContain('never by turn count');
+    expect(handoff).toContain('Choose the project. Work on a repository or folder belongs to that project');
+    expect(handoff).toContain('Reuse before creating');
+    expect(handoff).toContain('End the brief with: "When you are done, send the result back with `send_to_session`');
+    expect(handoff).toContain('For long or important work, also create a one-time schedule');
     expect(handoff).toContain('get_task_digest');
-    expect(handoff).toContain('list_session_queue');
-    expect(handoff).toContain('steer_fallback_reason');
-    expect(handoff).toContain('move_session_queued_message');
-    expect(handoff).toContain('Time-consuming, multi-step, or parallel work that is clearly outside registered projects also hands off');
-    expect(handoff).toContain('Put the user\'s original wording first (original attachments are forwarded automatically with the handoff)');
-    expect(handoff).toContain('The client automatically provides the exact reply instruction for the dispatch channel');
-    expect(handoff).toContain('## In an Agent Bot activity');
-    expect(handoff).not.toContain('When you are done, send the result back with');
-    expect(handoff).not.toContain('Ask for this shape:');
-    expect(handoff).not.toContain('If the work belongs to no registered project, confirm with the user rather than guessing');
-    expect(handoff).not.toContain('create a one-time schedule that reads the task\'s `get_task_digest` later');
+    expect(handoff).toContain('delivery: "steer"');
+    expect(handoff).not.toContain('Decide what stays here vs. hands off');
+    expect(handoff).not.toContain('## In an Agent Bot activity');
+    expect(handoff).not.toContain('original attachments are forwarded automatically with the handoff');
     expect(teammateTemplateFiles('NewBuddy')['.agents/skills/hand-off/SKILL.md']).toBe(handoff);
     expect(officialHandoffSkillContent()).toBe(handoff);
 
@@ -359,17 +354,18 @@ describe('converged buddy handoff skill and account rules across all entry point
     await applyTeammateTemplate(customizedDir, '工作', undefined, undefined, readPrev);
 
     const upgradedAgents = await fs.readFile(path.join(unmodifiedDir, 'AGENTS.md'), 'utf8');
-    expect(upgradedAgents).toContain('Follow the `hand-off` skill');
+    expect(upgradedAgents).toContain('Start that task with the hand-off skill before you begin');
     expect(upgradedAgents).not.toContain('Old duplicated rules.');
     expect(JSON.parse(await fs.readFile(path.join(unmodifiedDir, TEAMMATE_TEMPLATE_RECORD), 'utf8')).pending).toBeUndefined();
 
     const customAgents = await fs.readFile(path.join(customizedDir, 'AGENTS.md'), 'utf8');
     expect(customAgents).toContain('Custom user section.');
-    expect(await fs.readFile(path.join(customizedDir, '.cindy/template/AGENTS.md'), 'utf8')).toContain('Follow the `hand-off` skill');
+    expect(await fs.readFile(path.join(customizedDir, '.cindy/template/AGENTS.md'), 'utf8')).toContain('Start that task with the hand-off skill before you begin');
     expect(JSON.parse(await fs.readFile(path.join(customizedDir, TEAMMATE_TEMPLATE_RECORD), 'utf8')).pending).toEqual(['AGENTS.md']);
 
     const upgradedSkill = await fs.readFile(path.join(customizedDir, '.agents/skills/hand-off/SKILL.md'), 'utf8');
-    expect(upgradedSkill).toContain('## In an Agent Bot activity');
+    expect(upgradedSkill).toContain('Choose the project. Work on a repository or folder belongs to that project');
+    expect(upgradedSkill).not.toContain('## In an Agent Bot activity');
     expect(upgradedSkill).toContain(OWN_RULES_HEADING);
     expect(upgradedSkill).toContain('Keep per-buddy note.');
   });

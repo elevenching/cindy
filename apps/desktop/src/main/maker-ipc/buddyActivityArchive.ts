@@ -55,6 +55,8 @@ export async function recoverDeliveredBuddySessions(
         b.requesting_bot_id AS botId, (${REPORT_TIME}) AS finishedReportAt
         FROM bot_delegations b JOIN sessions s ON s.id = ${EXECUTION_ID}
         WHERE ${DELIVERED} AND s.status = 'active' AND b.id > ?
+          AND CASE WHEN json_valid(b.context_refs_json) THEN
+            json_type(b.context_refs_json, '$.duplex') = 'object' ELSE 0 END
         ORDER BY b.id LIMIT 32`, [after]);
     assertCurrent();
     for (const row of rows) track(row);

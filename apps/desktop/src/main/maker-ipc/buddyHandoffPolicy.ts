@@ -10,9 +10,7 @@ export function buildSharedBuddyHandoffPrompt(input: {
 }): string {
   const sections = [
     '## Task handoff',
-    input.isAgentBotActivity
-      ? 'Follow the official `hand-off` skill (including its Agent Bot activity section) for task handoff, execution session reuse, report verification, and scheduling.'
-      : 'Follow the official `hand-off` skill for task handoff, execution session reuse, report verification, and scheduling.',
+    'Follow the official `hand-off` skill for task handoff, execution session reuse, report verification, and scheduling.',
   ];
   const rules = input.accountRules?.trim();
   if (rules) {

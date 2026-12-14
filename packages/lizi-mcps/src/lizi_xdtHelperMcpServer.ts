@@ -359,7 +359,8 @@ function registerListToolsEntry(
                 name: c,
                 tool_count: counts[c] ?? 0,
                 description: (c === 'handoff' ? `给已有任务发消息（含伙伴主对话，${sendToSessionScope}）。` : '') + HELPER_CATEGORY_DESCRIPTIONS[c]
-                  + (c === 'handoff' && registry.has('buddy_activity') ? ' 本机桌面伙伴的独立工作与并行查询使用 buddy_activity。' : ''),
+                  + (c === 'handoff' && registry.has('buddy_activity') && toolAllowed(allowed, registry.get('buddy_activity')!)
+                    ? ' 本机桌面伙伴的独立工作与并行查询使用 buddy_activity。' : ''),
               })),
               hint: '用 list_tools({category}) 查看某类目下的工具列表',
             }),
@@ -520,6 +521,7 @@ export interface XdtHelperMcpDeps {
   sessionToolCatalog?: SessionToolCatalogCallbacks;
   sendToSession?: SendToSessionCallback;
   buddyActivity?: BuddyActivityCallback;
+  buddyActivityAvailable?: (sessionId: string | undefined) => Promise<boolean> | boolean;
   supportsFileHandoff?: boolean;
   sessionUrl?: (sessionId: string) => string;
   listAvailableModels?: ListAvailableModelsDeps['listAvailableModels'];
@@ -596,22 +598,30 @@ function createXdtHelperCore(
   const allowedSurface = async (): Promise<HelperSurfaceAllow> => {
     const context = resolveLiziMcpSessionContext(sessionCtx);
     const sessionId = context.sessionId;
-    if (!sessionId && !context.remoteHostId) return DEFAULT_LOCAL_NO_SESSION_ALLOW;
+    const withBuddyActivityGate = async (allow: HelperSurfaceAllow): Promise<HelperSurfaceAllow> => {
+      if (!deps.buddyActivity || !deps.buddyActivityAvailable) return allow;
+      const available = await Promise.resolve(deps.buddyActivityAvailable(sessionId)).catch(() => false);
+      if (available) return allow;
+      const excludedTools = new Set(allow.excludedTools);
+      excludedTools.add('buddy_activity');
+      return { ...allow, excludedTools };
+    };
+    if (!sessionId && !context.remoteHostId) return withBuddyActivityGate(DEFAULT_LOCAL_NO_SESSION_ALLOW);
     const remoteBotOnly = !!context.remoteHostId && context.agentKind !== 'pi';
     const defaultCategories = context.remoteHostId ? DEFAULT_REMOTE_CATEGORIES : DEFAULT_LOCAL_CATEGORIES;
     const allow = (categories: ReadonlySet<string>): HelperSurfaceAllow => ({
       categories,
       ...(sessionId && !remoteBotOnly ? { tools: new Set(['list_agents', ...(!context.remoteHostId ? ['teammate_workspace_migration'] : [])]) } : {}),
     });
-    if (!sessionId) return allow(remoteBotOnly ? EMPTY_CATEGORIES : defaultCategories);
-    if (!deps.resolveSurface) return allow(remoteBotOnly ? REMOTE_BOT_ONLY_CATEGORIES : defaultCategories);
+    if (!sessionId) return withBuddyActivityGate(allow(remoteBotOnly ? EMPTY_CATEGORIES : defaultCategories));
+    if (!deps.resolveSurface) return withBuddyActivityGate(allow(remoteBotOnly ? REMOTE_BOT_ONLY_CATEGORIES : defaultCategories));
     const surface = await deps.resolveSurface({ sessionId }).catch(() => 'restricted' as const);
     if (surface === 'bot' || surface === 'bot-main') {
       const categories = remoteBotOnly ? REMOTE_BOT_ONLY_CATEGORIES : defaultCategories;
-      return allow(new Set([...categories, 'bots']));
+      return withBuddyActivityGate(allow(new Set([...categories, 'bots'])));
     }
-    if (surface === 'restricted') return NONE_ALLOW;
-    return allow(remoteBotOnly ? REMOTE_BOT_ONLY_CATEGORIES : defaultCategories);
+    if (surface === 'restricted') return withBuddyActivityGate(NONE_ALLOW);
+    return withBuddyActivityGate(allow(remoteBotOnly ? REMOTE_BOT_ONLY_CATEGORIES : defaultCategories));
   };
 
   const discoverySurface = async (): Promise<HelperSurfaceAllow> => {

@@ -4907,7 +4907,6 @@ function CCAgentSessionContent({
       mentions?: MentionedResource[],
       opts?: {
         deliveryMode?: MessageDeliveryMode;
-        parallelBuddy?: boolean;
         providerId?: string | null;
         baselineRecovery?: boolean;
         managedSourceRecovery?: boolean;
@@ -4934,7 +4933,7 @@ function CCAgentSessionContent({
       if (sessionHandoffPreparing) return false;
       if (cindyMakeInputLocked) return false;
       if (creationFailed) return false;
-      if ((duplexBot && !remoteDeviceId) || activitySupplementActive || opts?.parallelBuddy) {
+      if ((duplexBot && !remoteDeviceId) || activitySupplementActive) {
         const targetSessionId = activitySupplementActive ? activitySupplement?.rootSessionId : sessionId;
         const canDirectBotSend = activitySupplementActive
           ? Boolean(targetSessionId)
@@ -6754,13 +6753,13 @@ function CCAgentSessionContent({
               />
             )}
 
-            {showErrorTailBanner && (errorTailKind === 'interrupted' ? ((!window.electronAPI.localDb?.sessions?.startupWorkRecovery || window.electronAPI.hostClientMode || !!remoteDeviceId) && (
+            {showErrorTailBanner && (errorTailKind === 'interrupted' ? (
                 <InterruptedTurnBanner
                   onContinue={handleErrorTailContinue}
                   onDismiss={handleErrorTailDismiss}
                   style={{ width: '100%' }}
                 />
-              )) : (
+              ) : (
                 <ErrorTailErrorBanner
                   onReselectFailedModel={reselectFailedModel}
                   onSwitchModelAndRetry={canSwitchModelForSafetyRefusal ? handleTailSwitchModelAndRetry : undefined}
@@ -6803,7 +6802,6 @@ function CCAgentSessionContent({
             {!readOnly &&
               !errorTailMsg &&
               interruptedFromSession &&
-              (!window.electronAPI.localDb?.sessions?.startupWorkRecovery || window.electronAPI.hostClientMode || !!remoteDeviceId) &&
               !recoveryPending &&
               !interruptedAwaitingAskClientId &&
               !error &&
@@ -7702,8 +7700,6 @@ function CCAgentSessionContent({
                   showBuddyNewHint={botChatIdentity?.canonicalChat === true}
                   buddy={botChatIdentity ?? undefined}
                   onSend={handleSend}
-                  allowParallelBuddy={Boolean(!duplexBot && botChatIdentity?.canonicalChat && !remoteDeviceId &&
-                    !session?.remoteHostId && !session?.agentDeviceId)}
                   onComposerTyping={handleComposerTyping}
                   onBeforeVoiceInputStart={handleBeforeVoiceInputStart}
                   onStartVoiceConversation={voiceModeAvailable ? startVoiceMode : undefined}

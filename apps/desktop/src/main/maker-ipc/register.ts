@@ -147,7 +147,6 @@ import {
 import type { BuddyActivityCallback } from '@cindy/mcps';
 import { buildBotProfilePrompt } from './botProfileRuntime.js';
 import { buildDeepLink } from '../../shared/deepLinkSchemes.js';
-import { createBuddyParallelExecution, type ParallelExecutionPorts } from './buddyParallelExecution.js';
 import {
   agentBotAttachmentBody, agentBotAttachmentIdentity, agentBotAttachmentSummary, prepareAgentBotSendFiles,
   describeAgentBotAttachments, readAgentBotInputBody, readAgentBotSendFiles, selectAgentBotAttachments,
@@ -203,9 +202,9 @@ import {
 import { openCindyHostToolRun } from '../local-agent/service.js';
 import { drizzleForWrite } from '../localDb/client/drizzleProxy.js';
 import {
-  type AgentBotMessageKind, type AgentBotTargetIntent, agentBotAnswerId, parallelBuddyDispatchCommand, parallelBuddyDispatchTool, parallelBuddyTarget,
+  type AgentBotMessageKind, type AgentBotTargetIntent, agentBotAnswerId, parallelBuddyTarget,
   parallelBuddyTargets, readParallelBuddyMeta, renderParallelBuddyContext,
-  type ParallelBuddyContextRow, type ParallelBuddyInput, type ParallelBuddyMeta,
+  type ParallelBuddyInput, type ParallelBuddyMeta,
 } from '../../shared/buddyParallelDm.js';
 import { assertBotTaskCoordination, BotTaskCoordinationChangedError, canUseActivityCheckpoint, canUseCanonicalBuddyCheckpoint, readBuddyActivityCheckpoint } from './botTaskCoordination.js';
 import { isBuddyActivityCheckpoint, isBuddyActivityDuplexAssignmentInput } from '../../shared/buddyActivity.js';
@@ -1226,6 +1225,7 @@ import {
   setBuddyArchiveProtectionObserver,
   taskProtectionDetailForBuddyArchive,
   taskProtectionForBuddyArchive,
+  requestDeliveredDispatchedTaskArchive,
 } from '../task-management/service.js';
 import { hasCloseoutExternalQueuedWork, hasIdleReleaseQueuedWork, hasPendingIdleReleaseInput as hasPendingIdleReleaseInputFor, hasScheduledIdleReleaseAutoResume } from './idleReleaseInputGates.js';
 import {
@@ -1754,11 +1754,15 @@ import { getClientEndpoint } from '../clientEndpointsService.js';
 import { formatIslandToolDetail } from '../agent-island/toolDetail.js';
 import { createLocalizedToolRowWording } from '../agent-island/toolWording.js';
 import { collectAgentBotStartupWork, startupTargetKey } from './agentBotStartupRecovery.js';
-import { createStartupWorkRecovery, type StartupWork } from './startupWorkRecovery.js';
-import { findInterruptedAwaitingAnswerCards, describeInterruptedRows } from '../localDb/interruptedResumeCandidates.js';
+import { findInterruptedAwaitingAnswerCards, listInterruptedResumeCandidateRows } from '../localDb/interruptedResumeCandidates.js';
 import { getSessionInterruptionBootAt, readHostAutoContinueInterruption } from '../localDb/sessionInterruptionBoot.js';
 import { readCompanionFailoverSnapshot as readCompanionFailoverSnapshotFor } from '../localDb/companionFailoverSnapshot.js';
-import { OUTBOUND_CONNECTIVITY_PROBE_TIMEOUT_MS, startupContinueQueuedItem } from './startupResumeRules.js';
+import { hasStartupAutoResumeStoppedIn, OUTBOUND_CONNECTIVITY_PROBE_TIMEOUT_MS, startupContinueQueuedItem } from './startupResumeRules.js';
+import { StartupQueuedInputResumeRunner } from './startupQueuedInputResume.js';
+import {
+  StartupInterruptedAutoResumeRunner,
+  type StartupInterruptedAutoResumeSummary,
+} from './startupInterruptedAutoResume.js';
 import {
   createStartupWorkerProviderReachability,
   type StartupWorkerProviderReachability,
@@ -2460,18 +2464,17 @@ export async function findSchedulerUsageLimitWait(scheduleId: string): Promise<s
   return null;
 }
 
-let handleStartupGoalChoice: ((sessionId: string, status: 'active' | 'usageLimited', selected: boolean,
-  assertCurrent: () => void) => Promise<void>) | undefined;
-export function setStartupGoalChoiceHandler(handler: NonNullable<typeof handleStartupGoalChoice>): void {
-  handleStartupGoalChoice = handler;
+export interface GoalStartupResumeObserver {
+  whenSettled(): Promise<void>;
+  isCovering(sessionId: string): boolean;
+  countResumed(): number;
 }
 
-const approvedStartupRecoveryBySession = new Map<string, string>();
-function approveStartupRecovery(sessionId: string): void {
-  approvedStartupRecoveryBySession.set(sessionId, activeOwnerScopeKey());
-}
-export function mayRestoreDesktopStartupWork(sessionId: string, savedAt: number): boolean {
-  return savedAt >= getSessionInterruptionBootAt() || approvedStartupRecoveryBySession.get(sessionId) === activeOwnerScopeKey();
+let goalStartupResumeObserver: GoalStartupResumeObserver | null = null;
+export function setGoalStartupResumeObserver(
+  observer: GoalStartupResumeObserver | null,
+): void {
+  goalStartupResumeObserver = observer;
 }
 
 async function restoreSavedUsageLimitWait(sessionId: string): Promise<void> {
@@ -2479,7 +2482,7 @@ async function restoreSavedUsageLimitWait(sessionId: string): Promise<void> {
   if (!coordinator || usageLimitRecoverySuspended || savedUsageLimitWaits.has(sessionId) ||
     (!app.isPackaged && process.env.XDT_SCHEDULER_PASSIVE === '1')) return;
   const record = usageLimitRecoveryStore.readAll().find(wait => wait.sessionId === sessionId);
-  if (!record || !mayRestoreDesktopStartupWork(sessionId, record.savedAt)) return;
+  if (!record) return;
   const scope = activeOwnerScopeKey();
   const generation = coordinator.getGeneration(sessionId);
   const valid = await isSavedUsageLimitWaitValid(record);
@@ -2542,6 +2545,52 @@ async function isStartupQueuedSessionEligible(sessionId: string): Promise<boolea
     if (botInput && isShadowedCompanionSession(botInput, isCompanionShadowed)) return false;
   }
   return true;
+}
+
+let activeStartupQueuedInputResumeRunner: StartupQueuedInputResumeRunner | null = null;
+
+export async function resumeStartupQueuedSessionsForCurrentOwner(): Promise<void> {
+  if (!agentInputCoordinatorHolder || !tryGetDbClient() || (!app.isPackaged && process.env.XDT_SCHEDULER_PASSIVE === '1')) {
+    return;
+  }
+  activeStartupQueuedInputResumeRunner?.cancel();
+  const scope = activeOwnerScopeKey();
+  const isCurrent = () =>
+    Boolean(agentInputCoordinatorHolder) &&
+    scope === activeOwnerScopeKey() &&
+    !isAppSessionBoundaryPending() &&
+    !usageLimitRecoverySuspended;
+  const runner = new StartupQueuedInputResumeRunner({
+    isCurrent,
+    listCandidateSessionIds: listResumableQueuedSessionIds,
+    ensureQueueRestored: async (sessionId) => {
+      await agentInputCoordinatorHolder?.ensureQueueRestored(sessionId);
+    },
+    isEligible: async (sessionId) => isCurrent() && await isStartupQueuedSessionEligible(sessionId)
+      && !(await hasPendingStartupQueueError(sessionId)) && isCurrent()
+      && !savedUsageLimitWaits.has(sessionId) && !usageLimitRecoveryStore.blocksStartupQueueResume(sessionId)
+      && !savedNetworkRecoveryWaits.has(sessionId) && !networkRecoveryStore.blocksStartupQueueResume(sessionId),
+    resumeSessionQueue: (sessionId) =>
+      agentInputCoordinatorHolder?.resumeRestoredQueueForStartup(sessionId) ?? false,
+    setTimer: (fn, delayMs) => {
+      const timer = setTimeout(fn, delayMs);
+      timer.unref?.();
+      return timer;
+    },
+    clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+    log: (message, fields) => log.info(message, fields),
+  });
+  activeStartupQueuedInputResumeRunner = runner;
+  try {
+    await runner.run();
+  } catch (error) {
+    log.warn('startup queued input auto-resume failed', { error: String(error) });
+  }
+}
+
+export function cancelStartupQueuedSessionResumes(): void {
+  activeStartupQueuedInputResumeRunner?.cancel();
+  activeStartupQueuedInputResumeRunner = null;
 }
 
 const usageLimitAutoResume = new UsageLimitAutoResume({
@@ -2973,7 +3022,7 @@ async function restoreSavedNetworkRecoveryWait(sessionId: string): Promise<void>
     return;
   }
   const record = networkRecoveryStore.readAll().find((wait) => wait.sessionId === sessionId);
-  if (!record || !mayRestoreDesktopStartupWork(sessionId, record.savedAt) || (record.remoteRead && coordinator.hasActiveDispatchedTurn(sessionId))) return;
+  if (!record || (record.remoteRead && coordinator.hasActiveDispatchedTurn(sessionId))) return;
   const scope = activeOwnerScopeKey();
   const generation = coordinator.getGeneration(sessionId);
   const valid = await isSavedNetworkRecoveryWaitValid(record);
@@ -3142,10 +3191,34 @@ export function hasSavedOrActiveUsageLimitWait(sessionId: string): boolean {
   );
 }
 
+let activeStartupAutoResumeRunner: StartupInterruptedAutoResumeRunner | null = null;
 let orcaInterAgentDispatcherHolder: OrcaInterAgentDispatcher | null = null;
 let startupOrcaWorkerContinuationHolder:
   | ((sessionId: string, assertCurrent: () => Promise<void>, enqueue: (item: AgentInputQueuedMessage) => boolean) => Promise<boolean>)
   | null = null;
+let startupAutoResumeState: {
+  scope: string;
+  promise: Promise<StartupInterruptedAutoResumeSummary>;
+} | null = null;
+let startupAutoResumeReadyScope: string | null = null;
+let agentBotStartupRecoveryRunner: (() => Promise<void>) | null = null;
+let agentBotStartupRecoveryState: { scope: string; promise: Promise<void> } | null = null;
+
+function startAgentBotStartupRecovery(): Promise<void> {
+  const scope = activeOwnerScopeKey();
+  if (agentBotStartupRecoveryState?.scope === scope) return agentBotStartupRecoveryState.promise;
+  if (!agentBotStartupRecoveryRunner || isAppSessionBoundaryPending()
+    || (!app.isPackaged && process.env.XDT_SCHEDULER_PASSIVE === '1')) return Promise.resolve();
+  const promise = Promise.resolve()
+    .then(() => agentBotStartupRecoveryRunner!())
+    .catch((error) => { log.warn('Agent Bot startup recovery failed', { error: String(error) }); })
+    .finally(() => {
+      if (agentBotStartupRecoveryState?.promise === promise) agentBotStartupRecoveryState = null;
+    });
+  agentBotStartupRecoveryState = { scope, promise };
+  return promise;
+}
+
 export function isStartupInterruptedAutoResumeEnabled(): boolean {
   return (
     readInterruptedTurnAutoResumeSettings().enabled ||
@@ -3156,7 +3229,8 @@ export function isStartupInterruptedAutoResumeEnabled(): boolean {
 export const startupAutoContinuePending = new StartupAutoContinuePending({
   currentScope: activeOwnerScopeKey,
   isEnabled: () =>
-    app.isPackaged || process.env.XDT_SCHEDULER_PASSIVE !== '1',
+    isStartupInterruptedAutoResumeEnabled() &&
+    !(!app.isPackaged && process.env.XDT_SCHEDULER_PASSIVE === '1'),
   readBootInterruption: async (sessionId) => (await listInterruptedPendingRows({ sessionId }))[0]?.startedAt ?? null,
   broadcastPatch: (sessionId, patch) => broadcastSessionPatched(sessionId, patch),
   setTimer: (fn, delayMs) => {
@@ -3180,6 +3254,32 @@ function createStartupRunWorkerProviderReachability(): StartupWorkerProviderReac
     },
     clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
   });
+}
+
+let startupAutoResumeReadyDeferred: {
+  promise: Promise<StartupInterruptedAutoResumeSummary>;
+  resolve: (summary: StartupInterruptedAutoResumeSummary) => void;
+} | null = null;
+
+function ensureStartupAutoResumeDeferred(scope: string): {
+  promise: Promise<StartupInterruptedAutoResumeSummary>;
+  resolve: (summary: StartupInterruptedAutoResumeSummary) => void;
+} {
+  if (startupAutoResumeReadyDeferred && startupAutoResumeReadyScope === scope) {
+    return startupAutoResumeReadyDeferred;
+  }
+  startupAutoResumeReadyDeferred?.resolve({ mode: 'none', count: 0 });
+  let resolve!: (summary: StartupInterruptedAutoResumeSummary) => void;
+  const promise = new Promise<StartupInterruptedAutoResumeSummary>((res) => {
+    resolve = res;
+  });
+  startupAutoResumeReadyScope = scope;
+  startupAutoResumeReadyDeferred = { promise, resolve };
+  return startupAutoResumeReadyDeferred;
+}
+
+async function hasStartupAutoResumeStopped(sessionId: string): Promise<boolean> {
+  return hasStartupAutoResumeStoppedIn(networkRecoveryStore.readAll(), sessionId, getSessionRowSnapshot);
 }
 
 function buildStartupContinueQueuedItem(
@@ -3395,8 +3495,183 @@ async function resumeStartupInterruptedSessionNow(
 }
 
 export function cancelStartupInterruptedAutoResume(): void {
+  activeStartupAutoResumeRunner?.cancel();
+  activeStartupAutoResumeRunner = null;
   startupAutoContinuePending.cancel();
-  approvedStartupRecoveryBySession.clear();
+  startupAutoResumeState = null;
+  startupAutoResumeReadyDeferred?.resolve({ mode: 'none', count: 0 });
+  startupAutoResumeReadyDeferred = null;
+  startupAutoResumeReadyScope = null;
+  agentBotStartupRecoveryState = null;
+}
+
+export function runStartupInterruptedAutoResumeForActiveOwner(): Promise<StartupInterruptedAutoResumeSummary> {
+  const scope = activeOwnerScopeKey();
+  if (startupAutoResumeState?.scope === scope) return startupAutoResumeState.promise;
+  activeStartupAutoResumeRunner?.cancel();
+  const settleDeferred = (summary: StartupInterruptedAutoResumeSummary): StartupInterruptedAutoResumeSummary => {
+    if (startupAutoResumeReadyScope === scope && startupAutoResumeReadyDeferred) {
+      startupAutoResumeReadyDeferred.resolve(summary);
+      startupAutoResumeReadyDeferred = null;
+      startupAutoResumeReadyScope = null;
+    }
+    return summary;
+  };
+  if (!agentInputCoordinatorHolder || (!app.isPackaged && process.env.XDT_SCHEDULER_PASSIVE === '1')) {
+    startupAutoContinuePending.decide(scope, []);
+    const fallback = Promise.resolve<StartupInterruptedAutoResumeSummary>({ mode: 'none', count: 0 }).then(settleDeferred);
+    startupAutoResumeState = { scope, promise: fallback };
+    return fallback;
+  }
+  const isWorkerProviderReachable = createStartupRunWorkerProviderReachability();
+  const runner = new StartupInterruptedAutoResumeRunner({
+    isAutoResumeEnabled: () => isStartupInterruptedAutoResumeEnabled(),
+    listCandidates: () =>
+      listInterruptedResumeCandidateRows(
+        ({ botId, role, profileStatus }) =>
+          botSessionInputBlockReason({ source: 'bot', role, profileStatus }) === null &&
+          !isShadowedCompanionSession({ role, botId }, isCompanionShadowed),
+        { includeActivityLanes: true },
+      ),
+    isEligible: async (sessionId) => {
+      if (scope !== activeOwnerScopeKey()) return false;
+      await agentInputCoordinatorHolder?.ensureQueueRestored(sessionId);
+      if (scope !== activeOwnerScopeKey()) return false;
+      return isStartupInterruptedCandidateEligible(sessionId, isWorkerProviderReachable);
+    },
+    isAutoResumeStopped: hasStartupAutoResumeStopped,
+    probeConnectivity: probeHostOutboundConnectivity,
+    isStillEligible: async (sessionId) =>
+      scope === activeOwnerScopeKey()
+      && (await isStartupInterruptedCandidateEligible(sessionId, isWorkerProviderReachable))
+      && scope === activeOwnerScopeKey(),
+    resumeSessionNow: (sessionId) => resumeStartupInterruptedSessionNow(sessionId, isWorkerProviderReachable),
+    parkForNetworkRecovery: parkInterruptedSessionForNetworkRecovery,
+    onBatchScheduled: (sessionIds) => startupAutoContinuePending.decide(scope, sessionIds),
+    onDispatchSettled: (sessionId, continued) =>
+      continued ? startupAutoContinuePending.noteDispatched(sessionId) : startupAutoContinuePending.release(sessionId),
+    setTimer: (fn, delayMs) => {
+      const timer = setTimeout(fn, delayMs);
+      timer.unref?.();
+      return timer;
+    },
+    clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+    log: (message, fields) => log.info(message, fields),
+  });
+  activeStartupAutoResumeRunner = runner;
+  const promise = runner
+    .run()
+    .catch((error): StartupInterruptedAutoResumeSummary => {
+      log.warn('startup interrupted auto-resume failed', { error: String(error) });
+      return { mode: 'none', count: 0 };
+    })
+    .then((summary) => {
+      startupAutoContinuePending.decide(scope, []);
+      void startAgentBotStartupRecovery();
+      return summary;
+    })
+    .then(settleDeferred);
+  startupAutoResumeState = { scope, promise };
+  return promise;
+}
+
+const STARTUP_AUTO_RESUME_WAIT_TIMEOUT_MS = 30_000;
+
+async function waitForGoalStartupResumeSettled(timeoutMs: number): Promise<void> {
+  const observer = goalStartupResumeObserver;
+  if (!observer) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      observer.whenSettled().catch(() => undefined),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, timeoutMs);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+export async function getStartupInterruptedAutoResumeSummary(): Promise<StartupInterruptedAutoResumeSummary> {
+  const scope = activeOwnerScopeKey();
+  if (!isStartupInterruptedAutoResumeEnabled()) {
+    return { mode: 'disabled', count: 0 };
+  }
+  if (!app.isPackaged && process.env.XDT_SCHEDULER_PASSIVE === '1') {
+    return { mode: 'none', count: 0 };
+  }
+  let baseSummary: StartupInterruptedAutoResumeSummary;
+  if (startupAutoResumeState?.scope === scope) {
+    baseSummary = await startupAutoResumeState.promise;
+  } else {
+    const deferred = ensureStartupAutoResumeDeferred(scope);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      baseSummary = await Promise.race([
+        deferred.promise,
+        new Promise<StartupInterruptedAutoResumeSummary>((resolve) => {
+          timer = setTimeout(() => resolve({ mode: 'none', count: 0 }), STARTUP_AUTO_RESUME_WAIT_TIMEOUT_MS);
+          timer.unref?.();
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  }
+  if (scope !== activeOwnerScopeKey()) return { mode: 'none', count: 0 };
+  await waitForGoalStartupResumeSettled(STARTUP_AUTO_RESUME_WAIT_TIMEOUT_MS);
+  if (scope !== activeOwnerScopeKey()) return { mode: 'none', count: 0 };
+  const goalResumed = goalStartupResumeObserver?.countResumed() ?? 0;
+  if (goalResumed <= 0) return baseSummary;
+  if (baseSummary.mode === 'resumed') {
+    return { mode: 'resumed', count: baseSummary.count + goalResumed };
+  }
+  if (baseSummary.mode === 'none') {
+    return { mode: 'resumed', count: goalResumed };
+  }
+  return baseSummary;
+}
+
+const STARTUP_AUTO_RESUME_DISPATCH_SETTLE_TIMEOUT_MS = 45_000;
+
+export async function listStartupAutoResumeCoveredSessionIds(
+  sessionIds: readonly string[],
+): Promise<ReadonlySet<string>> {
+  const covered = new Set<string>();
+  if (sessionIds.length === 0) return covered;
+  const scope = activeOwnerScopeKey();
+  const summary = await getStartupInterruptedAutoResumeSummary();
+  if (scope !== activeOwnerScopeKey()) return new Set(sessionIds);
+  if (summary.mode === 'disabled') return covered;
+  const runner = startupAutoResumeState?.scope === scope ? activeStartupAutoResumeRunner : null;
+  if (runner) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        runner.whenDispatchesSettled(),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, STARTUP_AUTO_RESUME_DISPATCH_SETTLE_TIMEOUT_MS);
+          timer.unref?.();
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  }
+  await waitForGoalStartupResumeSettled(STARTUP_AUTO_RESUME_DISPATCH_SETTLE_TIMEOUT_MS);
+  if (scope !== activeOwnerScopeKey()) return new Set(sessionIds);
+  for (const sessionId of sessionIds) {
+    if (
+      runner?.isCovering(sessionId)
+      || hasSavedOrActiveNetworkRecoveryWait(sessionId)
+      || goalStartupResumeObserver?.isCovering(sessionId)
+    ) {
+      covered.add(sessionId);
+    }
+  }
+  return covered;
 }
 
 async function settleInterruptedRemoteSchedule(record: SavedNetworkRecoveryWait, error?: string): Promise<void> {
@@ -15272,30 +15547,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               message: 'model_group 不能与 agent_kind / model / provider_id / provider_device_id 同时提供。',
             };
           }
-          if (
-            !explicitModelGroup
-            && !callerHasExplicitRouteOverride
-            && effectiveExecutionOverrides?.effort === undefined
-            && effectiveExecutionOverrides?.fastMode === undefined
-            && !params.activitySessionId
-            && !sourcePlugin
-            && !hostDispatch
-            && !meta.remoteHostId
-          ) {
-            const [dispatcherBotLink] = await db
-              .select({ botId: botSessionLinks.botId })
-              .from(botSessionLinks)
-              .where(and(eq(botSessionLinks.sessionId, dispatcherSessionId), isNull(botSessionLinks.archivedAt)))
-              .limit(1);
-            if (dispatcherBotLink) {
-              const dispatchDefaults = resolveBuddyDispatchSendParams(readEffectiveBotDispatchRoute());
-              if (dispatchDefaults.modelGroup) explicitModelGroup = dispatchDefaults.modelGroup;
-              if (dispatchDefaults.execution) effectiveExecutionOverrides = dispatchDefaults.execution;
-              if (dispatchDefaults.agentDeviceId !== undefined) {
-                effectiveRequestedAgentDeviceId = dispatchDefaults.agentDeviceId;
-              }
-            }
-          }
           const hasExplicitRouteOverride =
             effectiveExecutionOverrides?.agentKind !== undefined
             || effectiveExecutionOverrides?.model !== undefined
@@ -17189,6 +17440,27 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const run = receipt.checkpointRun;
     const settlement = persisted.then(async () => {
       owner.assertCurrent();
+      if (outcome === 'completed' && receipt.senderSessionId && !receipt.coordination) {
+        const child = receipt.senderSessionId;
+        const [parentLink] = await owner.db.select({ botId: botSessionLinks.botId, role: botSessionLinks.role })
+          .from(botSessionLinks)
+          .where(and(eq(botSessionLinks.sessionId, session.id), isNull(botSessionLinks.archivedAt))).limit(1);
+        owner.assertCurrent();
+        if (parentLink?.role === 'canonical' && !await isAgentBotScopedTask(owner.db, session.id)) {
+          owner.assertCurrent();
+          const [sender] = await owner.db.select({
+            createdBySession: sessions.createdBySession, status: sessions.status,
+            remoteHostId: sessions.remoteHostId, agentDeviceId: sessions.agentDeviceId,
+          }).from(sessions).where(eq(sessions.id, child)).limit(1);
+          owner.assertCurrent();
+          const origin = parseSessionCreatedBy(sender?.createdBySession ?? null);
+          if (sender && sender.status === 'active' && !sender.remoteHostId && !sender.agentDeviceId
+            && origin && origin.sessionId === session.id && !origin.deviceId
+            && (!origin.botId || origin.botId === parentLink.botId)) {
+            requestDeliveredDispatchedTaskArchive(child, Date.now());
+          }
+        }
+      }
       if (receipt.coordination && isBuddyActivityCheckpoint(receipt.inputId)) {
         nativeActivityTurns.settle(session.id, [receipt.inputId], {
           outcome, outputId, ...(outcome === 'failed' && receipt.idleTimeoutRun && { idleTimeout: true }),
@@ -17774,6 +18046,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'An active, local session is required for buddy activities.' };
     }
     const owner = buddyActivityOwner();
+    if (!await isAgentBotScopedTask(owner.db, id)) {
+      owner.assertCurrent();
+      return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'Use send_to_session to hand off and report work for ordinary buddies.' };
+    }
+    owner.assertCurrent();
     const active = inputCoordinator.getAcceptedInputProvenance(id);
     const requestId = active && inputCoordinator.isActiveInputOwnerContinuation(id)
       && (!active.originKind || active.originKind === 'desktop')
@@ -18216,16 +18493,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       || command.action === 'list_activities' || command.action === 'manage_activities' || command.action === 'coordinate_activities') {
       return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'An active Agent Bot activity turn is required.' };
     }
-    const isRestartContinuation = command.action === 'prepare_restart_continuation' || command.action === 'resume_restart_continuation';
-    if (isRestartContinuation) {
-      const profile = await readLocalBuddy(owner, id);
-      assertCaller();
-      if (profile.duplex)
-        return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'This restart continuation requires the original Cindy private chat.' };
-    }
-    const scheduledRestartBootAt = active?.originKind === 'scheduler' && !active.autoResume && !active.retrySourceClientId
-      && inputCoordinator.isActiveInputAccountScoped(id) ? getSessionInterruptionBootAt() : undefined;
-    return buddyActivities.run({ sessionId: id, requestId: canonicalCheckpoint ? undefined : requestId, scheduledRestartBootAt,
+    return buddyActivities.run({ sessionId: id, requestId: canonicalCheckpoint ? undefined : requestId,
       currentReply, coordination: active?.botTaskCoordination, inputId: nativeInput, activeInputId: active?.clientId }, command, {
       ...buddyReceiptPorts(owner),
       deviceId: getSelfDeviceId(),
@@ -18264,24 +18532,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             if (reuseExecution && isSessionSharedTaskActive(sessionId)) throw new Error('This execution session is shared.');
           },
         });
-        if (command.action !== 'resume_restart_continuation' || !sent.ok) return sent;
-        await awaitAgentInputQueueSnapshotPersistence(sessionId);
-        const [receipt] = await readInputDeliveryReceipts(sessionId, [clientId], { readOnly: true });
-        assertCaller();
-        return receipt?.state === 'accepted' || receipt?.state === 'pending' ? sent
-          : { ok: false as const, errorCode: 'DELIVERY_UNCONFIRMED', message: 'Read the original activity before any further action.' };
-      },
-      canResumeRestartExecution: async (sessionId, allowArchived) => {
-        const target = await getSessionRowSnapshot(sessionId);
-        assertCaller();
-        const canRestore = allowArchived && target?.status === 'archived';
-        if (!target?.workingDir || (target.status !== 'active' && !canRestore) || target.remoteHostId || target.agentDeviceId
-          || closeoutSessionBusy(sessionId) || inputCoordinator.isQueuePaused(sessionId)) return false;
-        const snapshot = await loadAgentInputQueueSnapshotState(sessionId, { repair: false });
-        const liveExecution = maker.getSession(sessionId);
-        const background = liveExecution && await buddySessionHasBackgroundWork(liveExecution);
-        assertCaller();
-        return !background && !snapshot.items.length && !closeoutSessionBusy(sessionId) && !inputCoordinator.isQueuePaused(sessionId);
+        return sent;
       },
       closeout: buddyActivityCloseout(owner),
     });
@@ -19131,12 +19382,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     throw Object.assign(new Error('No configured local model can classify Agent Bot messages.'), { code: 'AGENT_BOT_AUXILIARY_UNAVAILABLE' });
   };
 
-  const parallelBuddy = createBuddyParallelExecution();
   const agentBotDuplex = createAgentBotDuplex();
   const routingRuntimePool = createAgentBotRoutingRuntimePool();
   const pendingCloseoutResumes = new Set<string>();
   onAppSessionInvalidated(() => {
-    parallelBuddy.abortAll();
     agentBotDuplex.abortAll();
     routingRuntimePool.reset();
     clearAgentBotCacheDiagnostics();
@@ -19708,6 +19957,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const ownerScope = captureDataOwnerBroadcastScope();
     const currentLink = () => readLocalBuddy(owner, sessionId);
     const start = await currentLink();
+    if (!start.duplex) {
+      throwIpcError('PRECONDITION_FAILED', 'Parallel conversation input is only available for Agent Bot.');
+    }
     if ((duplexOnly || send?.activityRootId || sendFiles.length) && !start.duplex) {
       if (!send) return;
       throwIpcError('PRECONDITION_FAILED', 'The Agent Bot mode changed.');
@@ -19761,166 +20013,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return Boolean(updated);
     };
 
-    const legacyPorts = (send: ParallelBuddyInput,
-      { agentKind, chosenProvider, ensureEngineAvailable }: ReturnType<typeof localBuddyModel>,
-    ): ParallelExecutionPorts => ({
-      sessionId, assertCurrent,
-      prepare: async (message, canAccept, isActive) => {
-        ensureEngineAvailable();
-        const previous = await visibleMessage(message.clientId);
-        if (previous) {
-          const meta = readParallelBuddyMeta(previous.agentMeta);
-          if (previous.role !== 'user' || !meta || extractPlainText(previous.content) !== message.text ||
-            previous.quoteId !== (message.replyToClientId ?? null)) {
-            throwIpcError('PRECONDITION_FAILED', 'That message identity is already in use.');
-          }
-          return { rootId: meta.rootId, duplicate: true };
-        }
-        const quote = message.replyToClientId ? await visibleMessage(message.replyToClientId) : undefined;
-        if (message.replyToClientId && (!quote || (quote.role !== 'user' && quote.role !== 'assistant'))) {
-          throwIpcError('PRECONDITION_FAILED', 'The quoted message is no longer available.');
-        }
-        const target = quote?.role === 'assistant' && quote.replyId ? await visibleMessage(quote.replyId) : undefined;
-        const quotedRoot = readParallelBuddyMeta(quote?.agentMeta)?.rootId
-          ?? (target?.role === 'user' ? readParallelBuddyMeta(target.agentMeta)?.rootId : undefined);
-        if (quotedRoot && !(await visibleMessage(quotedRoot))) {
-          throwIpcError('PRECONDITION_FAILED', 'The quoted execution is no longer available.');
-        }
-        const rootId = quotedRoot && isActive(quotedRoot) ? quotedRoot : message.clientId;
-        if (!canAccept(rootId)) throwIpcError('PRECONDITION_FAILED', 'The buddy has too many parallel executions.');
-        const receipt = await createDbMessage(sessionId, {
-          clientId: message.clientId, role: 'user',
-          content: { text: message.text, ...(quote && message.replyToClientId ? {
-            replyQuote: { clientId: message.replyToClientId, role: quote.role, excerpt: extractPlainText(quote.content).slice(0, 480) },
-          } : {}) },
-          agentMeta: { buddyParallel: { rootId, state: 'accepted' } },
-        }, { broadcastOwnerScope: ownerScope, beforePublish: assertCurrent });
-        if (receipt.clientId !== message.clientId ||
-          readParallelBuddyMeta((await visibleMessage(message.clientId))?.agentMeta)?.rootId !== rootId) {
-          throw new Error('Parallel input receipt was not confirmed.');
-        }
-        return { rootId, duplicate: false };
-      },
-      context: async (rootId) => {
-        const recent = await owner.db.select({
-          role: messages.role, content: messages.content, agentMeta: messages.agentMeta, clientId: messages.clientId,
-          replyTo: sql<string | null>`CASE WHEN json_valid(${messages.agentMeta})
-            THEN json_extract(${messages.agentMeta}, '$.replyToClientId') END`,
-        })
-          .from(messages).where(and(eq(messages.sessionId, sessionId),
-            inArray(messages.role, ['user', 'assistant']), isNull(messages.rewindAt), ne(messages.clientId, rootId),
-            start.session.clearedAt === null ? undefined : gt(messages.createdAt, start.session.clearedAt),
-            sql`(${messages.role} = 'user' OR (CASE WHEN json_valid(${messages.agentMeta}) THEN json_extract(${messages.agentMeta}, '$.turnCompleted') END) = 1)`))
-          .orderBy(desc(messages.createdAt), desc(messages.id)).limit(16);
-        const context: ParallelBuddyContextRow[] = recent.reverse().flatMap(row => {
-          const text = extractPlainText(row.content);
-          const meta = readParallelBuddyMeta(row.agentMeta);
-          return text && !text.startsWith(UI_ACTION_TRIGGER_PREFIX) && (!meta || meta.state === 'completed')
-            ? [{ role: row.role, text, id: row.clientId ?? undefined, replyTo: row.replyTo ?? undefined }] : [];
-        });
-        const quoted = send.replyToClientId ? await visibleMessage(send.replyToClientId) : undefined;
-        if (quoted) context.push({ role: 'quoted ' + quoted.role, text: extractPlainText(quoted.content), id: send.replyToClientId });
-        await assertCurrent();
-        return [
-          buildBotProfilePrompt({ displayName: start.name, identitySource: start.identity, description: start.description }),
-          renderParallelBuddyContext(context),
-        ].filter(Boolean).join('\n\n');
-      },
-      open: async (_rootId, host) => {
-        await assertCurrent();
-        ensureEngineAvailable();
-        return openCindyHostToolRun({
-          isolationKey: 'buddy-parallel',
-          mcpName: 'buddy',
-          cwd: ownerScopedUserDataPath('local-agent'),
-          model: { id: start.session.model, label: start.session.model, provider: chosenProvider,
-            model: start.session.model, engine: agentKind, efforts: [start.session.effort], images: false, isDefault: false },
-          effort: start.session.effort,
-          tools: [parallelBuddyDispatchTool, {
-            name: 'list_projects', description: 'List registered projects and their exact paths for dispatch.',
-            parameters: { type: 'object', properties: {}, additionalProperties: false },
-          }],
-        }, host);
-      },
-      markRunning: async (message, rootId) => {
-        if (!await updateInputState(message.clientId, rootId, 'running')) {
-          throw new Error('The parallel input is no longer visible.');
-        }
-      },
-      publish: async (message, rootId, outcome, text) => {
-        await assertCurrent();
-        const assertInput = async () => {
-          await assertCurrent();
-          const current = await visibleMessage(message.clientId);
-          if (readParallelBuddyMeta(current?.agentMeta)?.rootId !== rootId) {
-            throw new Error('The parallel input is no longer visible.');
-          }
-        };
-        await assertInput();
-        if (text.trim() && outcome === 'completed') {
-          await createDbMessage(sessionId, {
-            clientId: 'buddy-parallel-answer:' + message.clientId, role: 'assistant', content: text,
-            agentMeta: {
-              turnCompleted: true, assistantPhase: 'final_answer', replyToClientId: message.clientId,
-              buddyParallel: { rootId, state: outcome },
-            },
-          }, { broadcastOwnerScope: ownerScope, beforePublish: assertInput });
-        }
-        await assertInput();
-        const state = outcome === 'completed' && !text.trim() ? 'failed' : outcome;
-        await updateInputState(message.clientId, rootId, state);
-      },
-      invoke: async (message, name, args, assertTurn, duplex) => {
-        const assertCaller = () => { owner.assertCurrent(); assertTurn(); };
-        if (name === 'list_projects') {
-          const projects = await listProjects({ callerSessionId: sessionId, includeHidden: false, offset: 0, limit: 50 });
-          assertCaller();
-          return projects;
-        }
-        if (name !== 'dispatch_project') throw new Error('Tool unavailable.');
-        const command = parallelBuddyDispatchCommand(args);
-        const row = await visibleMessage(message.clientId);
-        if (row?.role !== 'user' || !readParallelBuddyMeta(row.agentMeta)) throw new Error('The current owner message is unavailable.');
-        const requestText = extractPlainText(row.content);
-        await assertCurrent();
-        assertCaller();
-        if (!await registeredTaskProject(command.project_path)) {
-          throwIpcError('INVALID_PARAMS', 'Use a registered project path.');
-        }
-        assertCaller();
-        const result = await buddyActivities.run({
-          sessionId, requestId: message.clientId, inputId: message.clientId, parallelReplyToClientId: message.clientId, duplex,
-        }, command, {
-          ...buddyReceiptPorts(owner), assertCurrent: assertCaller, assertOwnerCurrent: owner.assertCurrent,
-          dispatch: async (delivery, executionId, assignment, bind) => {
-            const request = await captureRequest(sessionId, assignment, {
-              clientId: message.clientId, authoredText: requestText,
-            }, async () => [], true, true);
-            await assertCurrent();
-            assertCaller();
-            return dispatchBuddyProject(owner, sessionId, assertCaller, request, delivery, executionId, bind, true);
-          },
-          dispatchWasAccepted: id => buddyDispatchWasAccepted(id, assertCaller),
-        });
-        if ('dispatchReceipt' in result && result.dispatchReceipt && 'activity' in result && result.activity?.sessionId) {
-          const activity = result.activity;
-          const title = activity.title.replace(/[\[\]\r\n]/g, ' ');
-          const link = buildDeepLink('session/' + encodeURIComponent(activity.sessionId!) +
-            '?device=' + encodeURIComponent(getSelfDeviceId() ?? 'local'));
-          await owner.publish(sessionId, 'buddy-parallel-dispatch:' + activity.id,
-            `[${title}](${link})`, async () => {
-              await assertCurrent();
-              return (await visibleMessage(message.clientId))?.role === 'user';
-            }, message.clientId);
-        }
-        return result;
-      },
-      warn: () => log.warn('Buddy parallel execution settlement failed'),
-    });
-    if (!start.duplex) {
-      if (send) await parallelBuddy.submit(send, legacyPorts(send, localBuddyModel(sessionId, start)));
-      return;
-    }
 
     const readTarget = async (rootId: string) => {
       const root = await readAgentBotActivityRoot(owner.db, sessionId, rootId);
@@ -21083,11 +21175,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       .catch(() => log.warn('Agent Bot system event deferred'));
   };
 
-  const startupWorkRecovery = createStartupWorkRecovery(activeOwnerScopeKey, async () => {
-    const isWorkerProviderReachable = createStartupRunWorkerProviderReachability();
-    if (!app.isPackaged && process.env.XDT_SCHEDULER_PASSIVE === '1') return [];
+
+  agentBotStartupRecoveryRunner = async () => {
+    if (!app.isPackaged && process.env.XDT_SCHEDULER_PASSIVE === '1') return;
     const owner = buddyActivityOwner();
-    const ports = buddyReceiptPorts(owner);
     const recentGroups = await owner.db.selectDistinct({ parent: messages.sessionId, rootId: duplexRoot })
       .from(messages).innerJoin(duplexTargets, sql`true`)
       .where(and(eq(messages.role, 'user'), isNull(messages.rewindAt), duplexSurface,
@@ -21097,199 +21188,47 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     for (const group of recentGroups) {
       scheduleAgentBotEvent(owner, { origin: 'owner_input', parent: group.parent, rootId: group.rootId });
     }
-
     const bootAt = getSessionInterruptionBootAt();
     const interruptedRows = await listInterruptedPendingRows({ client: owner.client, includeBotTasks: true, includeActivityLanes: true });
     const awaitingAnswer = await findInterruptedAwaitingAnswerCards(interruptedRows, owner.client);
     owner.assertCurrent();
     const olderTurn = new Map(interruptedRows.map(row => [row.sessionId, row.startedAt]));
-    const candidates = await describeInterruptedRows(owner.client, interruptedRows.filter(({ botTask }) => {
-      if (!botTask) return true;
-      const { botId, role, profileStatus } = botTask;
-      return (role === 'thread' ? profileStatus === 'active' : botSessionInputBlockReason({ source: 'bot', role, profileStatus }) === null)
-        && !isShadowedCompanionSession({ role, botId }, isCompanionShadowed);
-    }), awaitingAnswer);
-    owner.assertCurrent();
-    const turnDetails = new Map(candidates.map(row => [row.sessionId, row]));
-    const queueIds = new Set(await listResumableQueuedSessionIds(bootAt));
-    const work: StartupWork[] = [];
-    const { laneByRoute, laneIds, activityTitles, pending, finished } = await collectAgentBotStartupWork(
-      owner, bootAt, awaitingAnswer, {
-        reconcile: async (parent, rootId, inputId) => {
-          await reconcileDuplexProjectTargets(owner, parent, rootId, [inputId]);
-        },
-        hasAnswer: async (lane, clientId) => Boolean(await readNativeActivityAnswer(owner, lane, clientId)),
-        isShadowed: isCompanionShadowed,
+    const { pending, finished } = await collectAgentBotStartupWork(owner, bootAt, awaitingAnswer, {
+      reconcile: async (parent, rootId, inputId) => {
+        await reconcileDuplexProjectTargets(owner, parent, rootId, [inputId]);
       },
-    );
+      hasAnswer: async (lane, clientId) => Boolean(await readNativeActivityAnswer(owner, lane, clientId)),
+      isShadowed: isCompanionShadowed,
+    });
     owner.assertCurrent();
     for (const [parent, inputs] of finished) {
       await submitBuddyParallelInput(parent, undefined, owner.assertCurrent, true, undefined, inputs);
     }
-
-    const projectSessions = await owner.db.select({ id: botDelegations.childSessionId }).from(botDelegations)
-      .where(and(like(botDelegations.id, BUDDY_ACTIVITY_ROW_PREFIX + '%'),
-        eq(botDelegations.status, 'running'), lt(botDelegations.updatedAt, bootAt)));
-    const recoveryWaitIds = new Set([
-      ...usageLimitRecoveryStore.readAll().filter(wait => wait.savedAt < bootAt).map(wait => wait.sessionId),
-      ...networkRecoveryStore.readAll().filter(wait => wait.savedAt < bootAt && !wait.autoResumeStoppedAt).map(wait => wait.sessionId),
-    ]);
-    const goalRows = await owner.db.select({
-      sessionId: sessionGoals.sessionId, objective: sessionGoals.objective, status: sessionGoals.status, updatedAt: sessionGoals.updatedAt,
-    }).from(sessionGoals).where(and(inArray(sessionGoals.status, ['active', 'usageLimited']), lt(sessionGoals.updatedAt, bootAt)));
-    const goals = new Map(goalRows.map(goal => [goal.sessionId, goal]));
-    const sessionIds = new Set([...turnDetails.keys(), ...queueIds, ...recoveryWaitIds, ...goals.keys(),
-      ...projectSessions.flatMap(row => row.id ? [row.id] : [])]);
-    const wording = createLocalizedToolRowWording();
-    for (const sessionId of sessionIds) {
-      if (laneIds.has(sessionId) || awaitingAnswer.has(sessionId)) continue;
-      const row = await getSessionRowSnapshot(sessionId);
+    const autoResume = isStartupInterruptedAutoResumeEnabled();
+    for (const [, group] of pending) {
       owner.assertCurrent();
-      if (!row?.workingDir || row.status !== 'active' || row.hiddenAt || isSessionSharedTaskActive(sessionId)) continue;
-      const startedAt = olderTurn.get(sessionId);
-      const detail = turnDetails.get(sessionId);
-      const goal = goals.get(sessionId);
-      const project = await buddyActivities.readStartupProject(sessionId, ports);
-      if (project?.terminal) {
-        if (startedAt) await ackSessionTurnEndedIfUnchanged(sessionId, startedAt);
-        if (!queueIds.has(sessionId) && !goal) continue;
+      if (autoResume) {
+        await submitBuddyParallelInput(group.parent, undefined, owner.assertCurrent, true, undefined,
+          new Map(group.inputs.map(input => [
+            startupTargetKey(input.id, input.rootId), { inputId: input.id, resume: true },
+          ])));
+        continue;
       }
-      if (!detail && !project && !goal && !queueIds.has(sessionId) && !recoveryWaitIds.has(sessionId)) continue;
-      const snapshot = await loadAgentInputQueueSnapshotState(sessionId, { repair: false });
-      const delivered = await getPersistedInputClientIds(sessionId, snapshot.items.map(item => item.clientId));
-      const liveQueue = snapshot.items.filter(item => !item.unsentGeneration
-        && (!delivered.has(item.clientId) || item.acceptedReplay));
-      const pendingHead = liveQueue.find(item => !isBuddyActivityCheckpoint(item.clientId) && !item.orcaReportDelivery)?.clientId;
-      if (!pendingHead && liveQueue.length) {
-        await inputCoordinator.ensureQueueRestored(sessionId);
+      for (const input of group.inputs) {
         owner.assertCurrent();
+        const updated = await updateAgentBotInput(owner, group.parent, input.id, meta =>
+          patchAgentBotTarget(meta, input.rootId, { state: 'interrupted', pausedAtStartup: true }));
+        if (updated) await broadcastMessageAgentMetaUpdate(group.parent, input.id, captureDataOwnerBroadcastScope());
       }
-      if (!detail && !project && !goal && !pendingHead && !recoveryWaitIds.has(sessionId)) continue;
-      const generation = inputCoordinator.getGeneration(sessionId);
-      const groupId = project && agentBotActivityRouteKey(project.parent, project.rootId);
-      const groupTitle = groupId && (activityTitles.get(groupId) ?? laneByRoute.get(groupId)?.title);
-      work.push({
-        id: sessionId, title: project?.title ?? row.title ?? goal?.objective ?? '',
-        project: path.basename(row.projectDir || row.workingDir),
-        interruptedAt: detail?.interruptedAt ?? row.userSendAt ?? bootAt,
-        progress: project?.progress ?? goal?.objective ?? (detail?.lastToolUse
-          ? formatIslandToolDetail(detail.lastToolUse.toolName, detail.lastToolUse.input, { wording }) : null),
-        group: groupId ? { id: groupId, title: groupTitle || project!.title } : null,
-        decide: async selected => {
-          owner.assertCurrent();
-          if (generation !== inputCoordinator.getGeneration(sessionId)
-            || inputCoordinator.getLastUserActionAt(sessionId) !== null || sessionTurnActivityTracker.isSessionInTurn(sessionId)) return;
-          if (startedAt && !project?.terminal) {
-            const [current] = await listInterruptedPendingRows({ sessionId, includeBotTasks: true });
-            owner.assertCurrent();
-            if (current?.startedAt !== startedAt) return;
-          }
-          await inputCoordinator.ensureQueueRestored(sessionId);
-          owner.assertCurrent();
-          if (generation !== inputCoordinator.getGeneration(sessionId)
-            || inputCoordinator.getLastUserActionAt(sessionId) !== null || sessionTurnActivityTracker.isSessionInTurn(sessionId)) return;
-          if (goal) {
-            const [current] = await owner.db.select({ updatedAt: sessionGoals.updatedAt, status: sessionGoals.status })
-              .from(sessionGoals).where(eq(sessionGoals.sessionId, sessionId)).limit(1);
-            owner.assertCurrent();
-            if (current?.updatedAt !== goal.updatedAt || current.status !== goal.status) return;
-            if (!handleStartupGoalChoice || (goal.status !== 'active' && goal.status !== 'usageLimited')) {
-              throw new Error('Goal recovery is still initializing.');
-            }
-            if (selected) approveStartupRecovery(sessionId);
-            await handleStartupGoalChoice(sessionId, goal.status, selected, owner.assertCurrent);
-            owner.assertCurrent();
-            if (selected) return;
-          }
-          if (!selected) {
-            await inputCoordinator.keepRestoredQueuePaused(sessionId);
-            owner.assertCurrent();
-            if (project && !project.terminal) await buddyActivities.decideStartupProject(project, false, ports, '');
-            const usageWait = usageLimitRecoveryStore.readAll().find(wait => wait.sessionId === sessionId && wait.savedAt < bootAt);
-            if (usageWait) await usageLimitRecoveryStore.take(sessionId, usageWait.id);
-            const networkWait = networkRecoveryStore.readAll().find(wait => wait.sessionId === sessionId && wait.savedAt < bootAt);
-            if (networkWait) await networkRecoveryStore.take(sessionId, networkWait.id);
-            owner.assertCurrent();
-            if (startedAt && !project?.terminal && !await ackSessionTurnEndedIfUnchanged(sessionId, startedAt)) {
-              throw new Error('Could not acknowledge the original interrupted turn.');
-            }
-            return;
-          }
-          if (recoveryWaitIds.has(sessionId)) {
-            approveStartupRecovery(sessionId);
-            await restoreSavedUsageLimitWait(sessionId);
-            await restoreSavedNetworkRecoveryWait(sessionId);
-            if (hasSavedOrActiveUsageLimitWait(sessionId) || hasSavedOrActiveNetworkRecoveryWait(sessionId)) return;
-          }
-          if (project && !project.terminal && !await buddyActivities.decideStartupProject(project, true, ports, CONTINUE_AFTER_APP_EXIT_PROMPT)) {
-            throw new Error('The original activity could not accept the continuation.');
-          }
-          if (project && !project.terminal && !project.pending) return;
-          if (startedAt && !project?.terminal && !project?.pending) {
-            if (isHostLocallyOffline() && await parkInterruptedSessionForNetworkRecovery(sessionId)) return;
-            if (await resumeStartupInterruptedSessionNow(sessionId, isWorkerProviderReachable)) return;
-          } else if (pendingHead && inputCoordinator.getProjection(sessionId).pendingQueue[0]?.clientId === pendingHead
-            && (project?.pending || await isStartupQueuedSessionEligible(sessionId) && !await hasPendingStartupQueueError(sessionId))
-            && inputCoordinator.resumeRestoredQueueForStartup(sessionId)) {
-            return;
-          }
-          throw new Error('The selected startup work is no longer dispatchable.');
-        },
-      });
+      if (group.laneId) {
+        const laneStartedAt = olderTurn.get(group.laneId);
+        await inputCoordinator.ensureQueueRestored(group.laneId);
+        owner.assertCurrent();
+        await inputCoordinator.keepRestoredQueuePaused(group.laneId);
+        if (laneStartedAt) await ackSessionTurnEndedIfUnchanged(group.laneId, laneStartedAt);
+      }
     }
-
-    for (const [id, group] of pending) {
-      const laneStartedAt = group.laneId ? olderTurn.get(group.laneId) : undefined;
-      const detail = group.laneId ? turnDetails.get(group.laneId) : undefined;
-      const lane = group.laneId ? await getSessionRowSnapshot(group.laneId) : undefined;
-      owner.assertCurrent();
-      work.push({
-        id, title: group.title, project: lane?.projectDir ? path.basename(lane.projectDir) : null,
-        progress: detail?.lastToolUse ? formatIslandToolDetail(detail.lastToolUse.toolName, detail.lastToolUse.input, { wording }) : null,
-        interruptedAt: detail?.interruptedAt ?? group.createdAt,
-        group: { id, title: group.title },
-        decide: async selected => {
-          owner.assertCurrent();
-          if (selected) {
-            await submitBuddyParallelInput(group.parent, undefined, owner.assertCurrent, true, undefined,
-              new Map(group.inputs.map(input => [
-                startupTargetKey(input.id, input.rootId), { inputId: input.id, resume: true },
-              ])));
-            return;
-          }
-          for (const input of group.inputs) {
-            owner.assertCurrent();
-            const updated = await updateAgentBotInput(owner, group.parent, input.id, meta =>
-              patchAgentBotTarget(meta, input.rootId, { state: 'interrupted', pausedAtStartup: true }));
-            if (updated) await broadcastMessageAgentMetaUpdate(group.parent, input.id, captureDataOwnerBroadcastScope());
-          }
-          if (group.laneId) {
-            await inputCoordinator.ensureQueueRestored(group.laneId);
-            owner.assertCurrent();
-            await inputCoordinator.keepRestoredQueuePaused(group.laneId);
-            if (laneStartedAt) await ackSessionTurnEndedIfUnchanged(group.laneId, laneStartedAt);
-          }
-        },
-      });
-    }
-    owner.assertCurrent();
-    return work.sort((a, b) => b.interruptedAt - a.interruptedAt);
-  });
-
-  ipcMain.handle('startup-work-recovery:list', async event => {
-    assertTrustedAppRendererEvent(event);
-    if (isDeviceLinkInvoke() || isAppSessionBoundaryPending()) throwIpcError('PERMISSION_DENIED', 'Local startup recovery only.');
-    return startupWorkRecovery.read();
-  });
-  ipcMain.handle('startup-work-recovery:decide', async (event, batchId: unknown, selected: unknown) => {
-    assertTrustedAppRendererEvent(event);
-    if (isDeviceLinkInvoke() || isAppSessionBoundaryPending()) throwIpcError('PERMISSION_DENIED', 'Local startup recovery only.');
-    if (typeof batchId !== 'string' || batchId.length !== 36 || !Array.isArray(selected)
-      || selected.length > 10000 || selected.some(id => typeof id !== 'string' || !id || id.length > 1024)) {
-      throwIpcError('INVALID_PARAMS', 'Invalid startup recovery choice.');
-    }
-    return startupWorkRecovery.decide(batchId, selected);
-  });
+  };
 
   const receiveAgentBotOwnerInput = async (
     sessionId: string, item: AgentInputQueuedMessage, assertCurrent: () => void,
@@ -27600,6 +27539,32 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     getSessionContextWindow: (params) => sessionControlService.getSessionContextWindow(params),
     setSessionContextWindow: (params) => sessionControlService.setSessionContextWindow(params),
     sendToSession: async (params, fromSessionTool, onLocalChildOpened) => {
+      let dispatchParams = params;
+      if (fromSessionTool && !params.targetSessionId && !params.createDefaults && params.dispatcherSessionId && !isDeviceLinkInvoke()) {
+        const explicitModelGroup = params.modelGroup?.trim();
+        const hasExplicitRouteOverride = params.execution?.agentKind !== undefined
+          || params.execution?.model !== undefined
+          || params.execution?.providerId !== undefined
+          || params.execution?.effort !== undefined
+          || params.execution?.fastMode !== undefined
+          || params.agentDeviceId !== undefined;
+        if (!explicitModelGroup && !hasExplicitRouteOverride) {
+          const [dispatcherBotLink] = await getDbClient().drizzle
+            .select({ botId: botSessionLinks.botId })
+            .from(botSessionLinks)
+            .where(and(eq(botSessionLinks.sessionId, params.dispatcherSessionId), isNull(botSessionLinks.archivedAt)))
+            .limit(1);
+          if (dispatcherBotLink) {
+            const dispatchDefaults = resolveBuddyDispatchSendParams(readEffectiveBotDispatchRoute());
+            dispatchParams = {
+              ...params,
+              ...(dispatchDefaults.modelGroup ? { modelGroup: dispatchDefaults.modelGroup } : {}),
+              ...(dispatchDefaults.execution ? { execution: dispatchDefaults.execution } : {}),
+              ...(dispatchDefaults.agentDeviceId !== undefined ? { agentDeviceId: dispatchDefaults.agentDeviceId } : {}),
+            };
+          }
+        }
+      }
       const ownerScope = captureDataOwnerBroadcastScope();
       const dispatcher = fromSessionTool && params.targetSessionId && params.dispatcherSessionId && !isDeviceLinkInvoke()
         ? maker.getSession(params.dispatcherSessionId) : undefined;
@@ -27624,13 +27589,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const owner = buddyActivityOwner();
         const active = inputCoordinator.getAcceptedInputProvenance(child);
         const route = await buddyActivityReturnRoute(owner.db, child, target);
-        const scheduledActivity = active?.originKind === 'scheduler'
-          && await buddyActivityReturnRoute(owner.db, target, child);
         owner.assertCurrent();
-        if (scheduledActivity) {
-          return { ok: false as const, errorCode: 'UNSUPPORTED_CAPABILITY',
-            message: 'Use buddy_activity resume_restart_continuation for the prepared restart ticket. If none was prepared, ask the original owner to continue the activity.' };
-        }
         if (route) {
           const ownerRequestIsCurrent = () => {
             const now = inputCoordinator.getAcceptedInputProvenance(child);
@@ -27728,11 +27687,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       let sent: SendToSessionInternalResult;
       try {
         sent = await sendToSessionInternal({
-          ...params,
+          ...dispatchParams,
           ...(forwardedFiles?.length ? { files: forwardedFiles } : {}),
           ...(pluginSource ? { sourcePlugin: pluginSource, inheritTargetPlanMode: true, resumeWithStoredPermissionMode: true } : {}),
-          ...(params.deliveryClientId ? { clientId: params.deliveryClientId } : {}),
-          autoReviewUserText: pluginSource ? params.message : request.autoReviewUserText,
+          ...(dispatchParams.deliveryClientId ? { clientId: dispatchParams.deliveryClientId } : {}),
+          autoReviewUserText: pluginSource ? dispatchParams.message : request.autoReviewUserText,
           ...(openerId && (openerInputs.length || onLocalChildOpened) ? {
             beforeLocalTaskDispatch: async (openedTaskId: string) => {
               if (!isDataOwnerBroadcastScopeCurrent(ownerScope)) return;
@@ -27742,7 +27701,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               }
             },
           } : {}),
-          ...(params.targetSessionId && params[AUTO_REVIEW_DELEGATED_CONTINUATION] ? {
+          ...(dispatchParams.targetSessionId && dispatchParams[AUTO_REVIEW_DELEGATED_CONTINUATION] ? {
             autoReviewUserText: { ...request.autoReviewUserText, kind: 'delegated-continuation' as const },
             forceQueue: true,
             resumeWithStoredPermissionMode: true,

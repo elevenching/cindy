@@ -1035,6 +1035,13 @@ export function setStartupAutoResumeSummaryReader(reader: StartupAutoResumeSumma
   startupAutoResumeSummaryReader = reader;
 }
 
+type StartupAutoResumeCoveredReader = (sessionIds: readonly string[]) => Promise<ReadonlySet<string>>;
+let startupAutoResumeCoveredReader: StartupAutoResumeCoveredReader | null = null;
+
+export function setStartupAutoResumeCoveredReader(reader: StartupAutoResumeCoveredReader | null): void {
+  startupAutoResumeCoveredReader = reader;
+}
+
 export function setOnUserSessionTitleWritten(fn: UserTitleListener | null): void {
   _onUserTitleWritten = fn;
 }
@@ -1340,13 +1347,19 @@ export function registerSessionIpc(
 
   ipcMain.handle('local-db:sessions:interrupted-resume-candidates', async (event) => {
     assertTrustedAppRendererEvent(event);
-    const rows = await listInterruptedResumeCandidateRows(
+    const listCandidates = () => listInterruptedResumeCandidateRows(
       ({ botId, role, profileStatus }) =>
         botSessionInputBlockReason({ source: 'bot', role, profileStatus }) === null
         && !isShadowedCompanionSession({ role, botId }, isCompanionShadowed),
     );
+    let rows = await listCandidates();
+    let covered: ReadonlySet<string> | null = null;
+    if (rows.length > 0 && startupAutoResumeCoveredReader) {
+      covered = await startupAutoResumeCoveredReader(rows.map((row) => row.sessionId));
+      rows = await listCandidates();
+    }
     const wording = createLocalizedToolRowWording();
-    return rows.map(({ sessionId, interruptedAt, lastToolUse }) => ({
+    return rows.filter((row) => !covered?.has(row.sessionId)).map(({ sessionId, interruptedAt, lastToolUse }) => ({
       sessionId,
       interruptedAt,
       activity: lastToolUse

@@ -21,7 +21,7 @@ import { isScopedPeer, isSharedTaskPeer } from '@cindy/device-link';
 import { isProviderShareAgentDeviceId } from '../../../shared/providerShare';
 import { useNavigate } from 'react-router-dom';
 import { buildLocalSkillPathRoute } from '@/features/skillhub/lib/localRoutes';
-import { Folder, GitBranch, MessageSquarePlus, TriangleAlert, X } from 'lucide-react';
+import { Folder, MessageSquarePlus, TriangleAlert, X } from 'lucide-react';
 import { useStableTranslation as useTranslation } from '@/hooks/useStableTranslation';
 import type { AgentInputReference } from '@cindy/maker-shared/agent-input-projection';
 import { CINDY_MAKE_ENABLED } from '@cindy/maker-shared/cindy-make-feature';
@@ -597,7 +597,6 @@ interface ChatInputProps {
   modelPickerOnly?: boolean;
   modelPickerRequest?: number;
   onModelPickerRequestConsumed?: (nonce: number) => void;
-  allowParallelBuddy?: boolean;
   onModelPickerIdleClose?: () => void;
   onSend: (
     message: string,
@@ -608,7 +607,6 @@ interface ChatInputProps {
     mentions?: MentionedResource[],
     opts?: {
       deliveryMode?: MessageDeliveryMode;
-      parallelBuddy?: boolean;
       builtInSkillIntent?: BuiltInSkillDraftIntent;
       providerId?: string | null;
       baselineRecovery?: boolean;
@@ -957,7 +955,6 @@ export function ChatInput({
   onModelPickerRequestConsumed,
   onModelPickerIdleClose,
   onSend,
-  allowParallelBuddy = false,
   onComposerTyping,
   onComposerVoiceBusyChange,
   onComposerVoiceDetached,
@@ -5090,7 +5087,7 @@ export function ChatInput({
       : null;
   }, [sessionId, deviceLinkDeviceId]);
   const dispatchSend = useCallback(
-    async (deliveryMode: MessageDeliveryMode = 'queue', captureReviewAction = bindReviewAction(), parallelBuddy = false) => {
+    async (deliveryMode: MessageDeliveryMode = 'queue', captureReviewAction = bindReviewAction()) => {
       if (!editor) return;
       if (disabled || sendBlocked || (!duplexInbox && sessionModelLoading)) return;
       if ((folderTransfers.hasPending || waitingForFoldersRef.current) &&
@@ -5819,7 +5816,6 @@ export function ChatInput({
             mentionsToSend,
             {
               deliveryMode,
-              ...(parallelBuddy ? { parallelBuddy } : {}),
               providerId: sendProviderId,
               ...(captureReviewAction ? { captureReviewAction } : {}),
               ...(managedSourceRecovery ? { managedSourceRecovery: true } : {}),
@@ -9390,21 +9386,6 @@ export function ChatInput({
                         isCreateAgentVariant && !useNarrowToolbar ? 'ml-1.5' : undefined
                       }
                     />
-                  )}
-                  {allowParallelBuddy && !queueEditActive && (
-                    <Tip text={t('newChat.sendButton.parallel')}>
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        tone="quiet"
-                        size="xs"
-                        aria-label={t('newChat.sendButton.parallel')}
-                        disabled={commonSendDisabled || voiceBusyOnCurrentComposer || isEditorEmpty(editor)}
-                        onClick={() => void dispatchSend('queue', undefined, true)}
-                      >
-                        <GitBranch size={15} aria-hidden />
-                      </Button>
-                    </Tip>
                   )}
                   <span
                     ref={sendButtonRef}

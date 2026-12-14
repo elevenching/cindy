@@ -1277,7 +1277,7 @@ export class GoalController {
     }
     if (this.disposed || this.disposing) return;
     if (this.turns.get(sessionId) !== lifecycleBoundary) return;
-    if (!state || state.status !== 'active' || this.deps.canRestoreGoal?.(state) === false) {
+    if (!state || state.status !== 'active') {
       if (this.turns.get(sessionId) === lifecycleBoundary) this.turns.delete(sessionId);
       return;
     }
@@ -1389,8 +1389,7 @@ export class GoalController {
       if (this.turns.has(snapshot.sessionId)) continue;
       const state = await this.deps.storage.get(snapshot.sessionId);
       if (this.disposed || this.disposing) return;
-      if (!state || state.status !== 'active' || this.turns.has(snapshot.sessionId)
-        || this.deps.canRestoreGoal?.(state) === false) continue;
+      if (!state || state.status !== 'active' || this.turns.has(snapshot.sessionId)) continue;
       const session = this.deps.getSession(state.sessionId);
       if (!session) {
         let shouldAutoResume = false;
@@ -1454,7 +1453,7 @@ export class GoalController {
     let rescheduled = 0;
     for (const g of limited) {
       if (this.disposed || this.disposing) return;
-      if (g.usageResetAt == null || this.deps.canRestoreGoal?.(g) === false) continue;
+      if (g.usageResetAt == null) continue;
       if (g.lastReason === NETWORK_OUTAGE_LAST_REASON) {
         const firstFailedAt = await this.readNetworkOutageStart(g, this.now());
         if (this.disposed || this.disposing) return;

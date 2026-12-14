@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { XdtHelperToolRegistry } from '../lizi_xdtHelperToolRegistry.js';
+import { createXdtHelperMcpServer } from '../lizi_xdtHelperMcpServer.js';
 import { registerBuddyActivityTool } from '../xdt-helper/buddy_activity.js';
 
 function setup() {
@@ -77,5 +80,34 @@ describe('Agent Bot activity commands', () => {
     const { invoke, execute } = setup();
     await expect(invoke(command)).resolves.toMatchObject({ isError: true });
     expect(execute).not.toHaveBeenCalled();
+  });
+});
+
+describe('buddy_activity surface gate', () => {
+  async function toolNames(available: boolean) {
+    const server = createXdtHelperMcpServer({
+      buddyActivity: vi.fn(async () => ({ ok: true })),
+      buddyActivityAvailable: async () => available,
+    }, { agentKind: 'codex', workingDir: '/tmp', sessionId: 'sess-1' });
+    const [clientTx, serverTx] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: 'buddy-activity-test', version: '0.0.0' });
+    await Promise.all([server.connect(serverTx), client.connect(clientTx)]);
+    try {
+      const listed = await client.callTool({ name: 'list_tools', arguments: { category: 'handoff' } });
+      const content = listed.content as Array<{ type: string; text?: string }>;
+      const payload = JSON.parse(content[0]?.text ?? '{}') as { tools?: Array<{ name: string }> };
+      return (payload.tools ?? []).map(tool => tool.name);
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  }
+
+  it('hides buddy_activity from ordinary buddy sessions', async () => {
+    expect(await toolNames(false)).not.toContain('buddy_activity');
+  });
+
+  it('keeps buddy_activity available for Agent Bot sessions', async () => {
+    expect(await toolNames(true)).toContain('buddy_activity');
   });
 });

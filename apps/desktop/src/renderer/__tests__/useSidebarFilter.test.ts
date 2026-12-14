@@ -1126,11 +1126,13 @@ describe('Harness filter persistence', () => {
 describe('creator filter selection and owner persistence', () => {
   beforeEach(() => installMemoryLocalStorage());
   afterEach(() => uninstallLocalStorage());
-  it('remembers the choice to show dispatched tasks only for the current account', () => {
+  it('defaults to showing dispatched tasks and remembers a saved preference per account', () => {
+    expect(loadHideDispatched(OWNER_ID)).toBe(false);
+    persistHideDispatched(true, OWNER_ID);
     expect(loadHideDispatched(OWNER_ID)).toBe(true);
+    expect(loadHideDispatched('owner-b')).toBe(false);
     persistHideDispatched(false, OWNER_ID);
     expect(loadHideDispatched(OWNER_ID)).toBe(false);
-    expect(loadHideDispatched('owner-b')).toBe(true);
   });
   it('defaults to all, migrates legacy v2 none to all, and persists explicit hide-none and selections', () => {
     expect(loadCreators(OWNER_ID)).toBe('all');

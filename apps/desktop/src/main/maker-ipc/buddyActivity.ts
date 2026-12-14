@@ -26,6 +26,7 @@ import type { BotTaskCoordination } from '../../shared/botTaskCoordination.js';
 import { readBuddyActivityCheckpoint } from './botTaskCoordination.js';
 import { agentBotPublicationId, duplexMetaJson, duplexSurface, hasPendingAgentBotOwnerInput } from './agentBotLedger.js';
 import { refineCreatedTaskTitle } from './createdTaskTitles.js';
+import { parseSessionCreatedBy } from '../../shared/sessionOrigin.js';
 
 const activityRows = like(botDelegations.id, BUDDY_ACTIVITY_ROW_PREFIX + '%');
 
@@ -104,10 +105,6 @@ interface ActivityContext {
   evidence?: string;
   finishedReportAt?: number;
   startupPaused?: boolean;
-  restartAssignment?: true;
-  restartContinuation?: {
-    ticket: string; revision: number; preparedAt: number; requestId: string; message: string; followUp: boolean; started?: true;
-  };
   assignmentInputId?: string;
   recoveredInputId?: string;
   workerWait?: WorkerWait;
@@ -327,7 +324,6 @@ interface Ports {
   dispatch(input: Dispatch, executionId: string, message: string, bind: (sessionId: string) => Promise<void>, replyMeta?: MessageSourceBuddyActivityReply): Promise<SendResult>;
   dispatchWasAccepted?(sessionId: string): Promise<boolean>;
   readInputReceipt?(sessionId: string, clientId: string): Promise<string | undefined>;
-  canResumeRestartExecution?(sessionId: string, allowArchived?: boolean): Promise<boolean>;
   send(input: { sessionId: string; message: string; clientId: string; coordination?: BotTaskCoordination; reuseExecution?: boolean; silent?: true; buddyActivity?: MessageSourceBuddyActivityReply }): Promise<SendResult>;
   resumeDuplexCloseout?(checkpoint: DuplexCloseoutCheckpoint, sendOrdinaryCheckpoint: () => Promise<SendResult>): void;
   publish(sessionId: string, clientId: string, message: string,
@@ -342,7 +338,6 @@ interface Caller {
   requestId?: string;
   inputId?: string;
   activeInputId?: string;
-  scheduledRestartBootAt?: number;
   parallelReplyToClientId?: string;
   coordination?: BotTaskCoordination;
   currentReply?: BuddyActivityCurrentReply;
@@ -679,7 +674,7 @@ async function deliverResult(ports: ReceiptPorts, row: Row) {
   }
   const delivered = await updateActivity(ports, row, { completionDeliveredAt: Date.now() });
   if (duplex) await ports.settleDuplexTargets?.(publication.sessionId, duplex.rootId, duplex.inputIds);
-  if (delivered.childSessionId && delivered.parentSessionId && finishedReportAt !== undefined) {
+  if (duplex && delivered.childSessionId && delivered.parentSessionId && finishedReportAt !== undefined) {
     ports.closeout?.({ sessionId: delivered.childSessionId, parentSessionId: delivered.parentSessionId,
       finishedReportAt, botId: delivered.requestingBotId });
   }
@@ -865,106 +860,11 @@ export function createBuddyActivityService() {
     });
   }
 
-  async function restartContinuation(caller: Caller, command: Extract<BuddyActivityCommand, {
-    action: 'prepare_restart_continuation' | 'resume_restart_continuation';
-  }>, ports: Ports) {
-    const id = command.activity_id;
-    const readOwned = async () => {
-      const row = await readById(ports.db, id);
-      ports.assertCurrent();
-      if (!row?.childSessionId || row.parentSessionId !== caller.sessionId
-        || !await canonicalMatches(ports, row, caller.sessionId)) return;
-      const ctx = readContext(row);
-      if (ctx.duplex || ctx.parallelReplyToClientId || ctx.kind !== 'project') return;
-      return { row, ctx, executionId: row.childSessionId };
-    };
-
-    if (command.action === 'prepare_restart_continuation') {
-      if (!caller.requestId || caller.coordination || caller.duplex)
-        return fail('PERMISSION_DENIED', 'Prepare this continuation in the current owner request.');
-      const requestId = caller.requestId;
-      return exclusive(id, async () => {
-        const owned = await readOwned();
-        if (!owned) return fail('NOT_FOUND', 'The original project activity is unavailable.');
-        const { row, ctx, executionId } = owned;
-        const grant = ctx.restartContinuation;
-        if (grant?.ticket === command.restart_ticket) {
-          return grant.requestId === requestId && grant.revision === command.expected_revision && grant.message === command.message
-            ? activityResult(row, ports.pending) : fail('CONFLICT', 'This ticket already has a different continuation.');
-        }
-        if (row.runSequence !== command.expected_revision) return fail('STALE_ACTIVITY', 'Read the current activity before preparing.');
-        if ((!row.completionDeliveredAt && ctx.phase !== 'reviewing' && ctx.phase !== 'failed')
-          || ctx.continuation || ctx.currentReply || ports.pending(executionId)
-          || (await childActivity(ports.db, executionId))?.id !== row.id)
-          return fail('CONFLICT', 'The current activity cannot be prepared for restart verification.');
-        const reserved = await updateActivity(ports, row, { contextRefsJson: JSON.stringify({
-          ...ctx, restartContinuation: { ticket: command.restart_ticket, revision: row.runSequence,
-            preparedAt: Date.now(), requestId, message: command.message, followUp: row.completionDeliveredAt !== null },
-        }) }, false);
-        return activityResult(reserved, ports.pending);
-      });
-    }
-
-    if (!caller.scheduledRestartBootAt || caller.requestId || caller.coordination || caller.duplex)
-      return fail('PERMISSION_DENIED', 'Resume from the original private chat’s scheduled restart check.');
-    const bootAt = caller.scheduledRestartBootAt;
-    return exclusive('restart:' + id, async () => {
-      const owned = await readOwned();
-      const grant = owned?.ctx.restartContinuation;
-      if (!owned || !grant || grant.ticket !== command.restart_ticket)
-        return fail('NOT_FOUND', 'No exact restart continuation was prepared.');
-      const { row, ctx, executionId } = owned;
-      const [chat] = await ports.db.select({ clearedAt: sessions.clearedAt }).from(sessions)
-        .where(eq(sessions.id, caller.sessionId)).limit(1);
-      ports.assertCurrent();
-      if (!chat || (chat.clearedAt ?? 0) >= grant.preparedAt)
-        return fail('STALE_ACTIVITY', 'The original private chat was cleared after this continuation was prepared.');
-      if (grant.preparedAt >= bootAt)
-        return fail('CONFLICT', 'The app has not restarted since this continuation was prepared.');
-      const key = 'restart-' + hash([id, grant.ticket]);
-      const followUpId = activityId(row.requestingBotId, grant.requestId, key);
-      if (grant.started) {
-        const targetId = grant.followUp ? followUpId : id;
-        const inputId = grant.followUp ? `buddy-activity:follow-up:${targetId}` : `buddy-activity:continue:${id}:${grant.revision}`;
-        return reconcileExclusive(targetId, async () => {
-          let current = await readById(ports.db, targetId);
-          ports.assertCurrent();
-          if (current?.childSessionId === executionId) {
-            const context = readContext(current);
-            const intent = context.continuation;
-            if (intent?.inputId === inputId && intent.senderSessionId === caller.sessionId) {
-              const receipt = await ports.readInputReceipt?.(executionId, inputId);
-              if (receipt === 'accepted' || receipt === 'pending') current = await commitContinuation(ports, current, context, intent);
-            }
-            if (readContext(current).assignmentInputId === inputId && current.acceptedAt !== null)
-              return { ...activityResult(current, ports.pending), dispatchReceipt: 'duplicate' as const };
-          }
-          return fail('DELIVERY_UNCONFIRMED', 'Read the original activity and input receipt before any further action.');
-        });
-      }
-      if (row.runSequence !== grant.revision || ctx.continuation || ctx.currentReply
-        || (await childActivity(ports.db, executionId))?.id !== row.id)
-        return fail('STALE_ACTIVITY', 'The activity changed after preparing its restart continuation.');
-      if (!await ports.canResumeRestartExecution?.(executionId, grant.followUp) || ports.pending(executionId))
-        return fail('CONFLICT', 'The original execution is busy, paused or unavailable.');
-      await updateActivity(ports, row, { contextRefsJson: JSON.stringify({
-        ...ctx, restartContinuation: { ...grant, started: true },
-      }) }, false);
-      const continuation = grant.followUp
-        ? { action: 'dispatch', kind: 'project', previous_activity_id: id, key, title: row.objective, message: grant.message } as const
-        : { action: 'continue', activity_id: id, expected_revision: grant.revision, message: grant.message } as const;
-      return runActivity({ sessionId: caller.sessionId, requestId: grant.requestId }, continuation, ports, grant.revision);
-    });
-  }
-
   function run(caller: Caller, command: BuddyActivityCommand, ports: Ports) {
-    return command.action === 'prepare_restart_continuation' || command.action === 'resume_restart_continuation'
-      ? restartContinuation(caller, command, ports) : runActivity(caller, command, ports);
+    return runActivity(caller, command, ports);
   }
 
-  async function runActivity(caller: Caller, command: Exclude<BuddyActivityCommand, {
-    action: 'prepare_restart_continuation' | 'resume_restart_continuation';
-  }>, ports: Ports, restartRevision?: number) {
+  async function runActivity(caller: Caller, command: BuddyActivityCommand, ports: Ports) {
     if (command.action === 'request_control' || command.action === 'reply_scope'
       || command.action === 'cancel_execution' || command.action === 'inspect_closeout' || command.action === 'archive_execution'
       || command.action === 'recycle_temporary' || command.action === 'commit_closeout') {
@@ -1052,9 +952,6 @@ export function createBuddyActivityService() {
           if (row && row.parentSessionId !== caller.sessionId) return fail('PERMISSION_DENIED', 'The original recipient changed.');
           if (!row) {
             const latest = await childActivity(db, sessionId);
-            if (restartRevision && (latest?.id !== prior.id || latest.contextRefsJson !== prior.contextRefsJson
-              || latest.runSequence !== restartRevision || !await ports.canResumeRestartExecution?.(sessionId, true)))
-              return fail('STALE_ACTIVITY', 'The prepared execution changed before delivery.');
             if (!latest || latest.requestingBotId !== owner.botId || !latest.completionDeliveredAt) {
               return fail('CONFLICT', 'The execution already has an activity awaiting delivery.');
             }
@@ -1065,7 +962,6 @@ export function createBuddyActivityService() {
             if (!target) return fail('NOT_FOUND', 'The local execution session is unavailable.');
             const ctx: ActivityContext = {
               version: 1, kind: 'project', requestHash: inputHash, phase: 'queued', workbenchUrl: readContext(prior).workbenchUrl,
-              ...(restartRevision && { restartAssignment: true }),
               followUp: { previousActivityId, executionSessionId: sessionId },
               continuation: { inputId: 'buddy-activity:follow-up:' + id, senderSessionId: caller.sessionId },
             };
@@ -1211,8 +1107,6 @@ export function createBuddyActivityService() {
           return fail('CONFLICT', 'This activity does not currently need continuation.');
         }
         if (ports.pending(row.childSessionId)) return fail('PENDING_INTERACTION', 'The execution needs a native response first.');
-        if (restartRevision && !await ports.canResumeRestartExecution?.(row.childSessionId))
-          return fail('CONFLICT', 'The prepared execution changed before delivery.');
         if (ctx.followUp && row.acceptedAt === null && ctx.continuation) {
           if (!caller.requestId || ctx.continuation.senderSessionId !== caller.sessionId)
             return fail('PERMISSION_DENIED', 'The current owner request is required to retry delivery.');
@@ -1236,11 +1130,11 @@ export function createBuddyActivityService() {
         const intent = { inputId: clientId, senderSessionId: caller.sessionId };
         if (ctx.continuation && (ctx.continuation.inputId !== intent.inputId || ctx.continuation.senderSessionId !== intent.senderSessionId))
           return fail('CONFLICT', 'The recorded continuation has a different owner.');
-        const pending: ActivityContext = { ...ctx, continuation: intent, ...(restartRevision && { restartAssignment: true }) };
+        const pending: ActivityContext = { ...ctx, continuation: intent };
         const reserved = ctx.continuation ? row : await update(row, { contextRefsJson: JSON.stringify(pending) }, false);
         const sent = await ports.send({ sessionId: row.childSessionId, message,
           buddyActivity: assignmentReplyMeta(command.activity_id, ctx.kind),
-          clientId, reuseExecution: Boolean(ctx.followUp || restartRevision) });
+          clientId, reuseExecution: Boolean(ctx.followUp) });
         return sent.ok ? result(await commitContinuation(ports, reserved, pending, intent)) : sent;
       }
 
@@ -1290,8 +1184,6 @@ export function createBuddyActivityService() {
       }
 
       if (!isExecution) return fail('PERMISSION_DENIED', 'Only the bound execution session can report this activity.');
-      if (ctx.restartAssignment && (ctx.continuation || ctx.assignmentInputId !== caller.inputId))
-        return fail('CONFLICT', 'Only the prepared restart assignment can report this activity.');
       const assignments = activeDuplexAssignments(ctx);
       const latestAssignment = assignments.at(-1);
       const recovered = ctx.duplex && caller.activeInputId !== caller.inputId ? caller.activeInputId : undefined;
@@ -1516,6 +1408,7 @@ export function createBuddyActivityService() {
       if (!row?.childSessionId) return;
       const executionId = row.childSessionId;
       let ctx = readContext(row);
+      if (!ctx.duplex) return;
       if (!checkpoint && !ctx.cancellation && ctx.continuation?.inputId === input.inputId
         && ctx.continuation.senderSessionId === input.senderSessionId && row.childSessionId === input.sessionId) {
         row = await commitContinuation(ports, row, ctx, ctx.continuation);
@@ -1610,7 +1503,7 @@ export function createBuddyActivityService() {
     ports.assertCurrent();
     if (!row) return true;
     const ctx = readContext(row);
-    if (row.status !== 'running' && !ctx.duplex) return true;
+    if (!ctx.duplex) return true;
     const terminal = ctx.heldTerminal;
     if (!terminal) return true;
     const guard = await ports.getHeldTerminalReleaseGuard?.(sessionId);
@@ -1706,7 +1599,8 @@ export function createBuddyActivityService() {
     let after = '';
     for (;;) {
       const rows = await ports.db.select({ id: botDelegations.id }).from(botDelegations)
-        .where(and(activityRows, sql`${botDelegations.id} > ${after}`, or(
+        .where(and(activityRows, sql`${botDelegations.id} > ${after}`,
+          sql`CASE WHEN json_valid(${botDelegations.contextRefsJson}) THEN json_type(${botDelegations.contextRefsJson}, '$.duplex') = 'object' ELSE 0 END`, or(
           and(eq(botDelegations.status, 'completed'), isNull(botDelegations.completionDeliveredAt)),
           and(inArray(botDelegations.status, ['queued', 'failed', 'waiting', 'running']),
             sql`json_valid(${botDelegations.contextRefsJson}) AND (
@@ -1799,7 +1693,7 @@ export function createBuddyActivityService() {
         const row = byId.get(id);
         if (!row?.childSessionId || ports.pending(row.childSessionId)) return [];
         const ctx = readContext(row);
-        return !ctx.continuation && matchesCurrentReply(ctx.currentReply, input) ? [{ id, context: row.contextRefsJson }] : [];
+        return ctx.duplex && !ctx.continuation && matchesCurrentReply(ctx.currentReply, input) ? [{ id, context: row.contextRefsJson }] : [];
       });
       if (!activities.length) return false;
       const settled = await ports.client.tx('buddyActivity.settleCurrentReply', { ...input, activities, now: Date.now() });
@@ -2113,7 +2007,34 @@ export async function noteBuddyActivityInteraction(
   ports.assertCurrent();
   const row = await childActivity(ports.db, input.sessionId);
   ports.assertCurrent();
-  if (!row) return;
+  if (!row) {
+    if (!input.requestId || !input.pending() || !input.questionMessageId) return;
+    const [session] = await ports.db.select({
+      title: sessions.title, createdBySession: sessions.createdBySession, status: sessions.status,
+      remoteHostId: sessions.remoteHostId, agentDeviceId: sessions.agentDeviceId,
+    }).from(sessions).where(eq(sessions.id, input.sessionId)).limit(1);
+    ports.assertCurrent();
+    const origin = parseSessionCreatedBy(session?.createdBySession ?? null);
+    if (!session || session.status !== 'active' || session.remoteHostId || session.agentDeviceId
+      || !origin?.sessionId || origin.sessionId === input.sessionId || origin.deviceId) return;
+    const target = origin.sessionId;
+    const owner = await getCanonical(ports.db, target);
+    ports.assertCurrent();
+    if (!owner || (origin.botId && origin.botId !== owner.botId)) return;
+    if (await isAgentBotScopedTask(ports.db, target)) return;
+    if (!input.pending()) return;
+    const title = (session.title?.trim() || origin.title?.trim() || 'Cindy').replace(/[\\`*_{}\[\]<>!]/g, '\\$&');
+    const taskLink = buildDeepLink('session/' + encodeURIComponent(input.sessionId)
+      + '?device=' + encodeURIComponent(input.deviceId ?? 'local'));
+    const questionSource = {
+      sessionId: input.sessionId, requestId: input.requestId,
+      messageClientId: input.questionMessageId, taskLink,
+    };
+    await ports.publish(target, BUDDY_ACTIVITY_DECISION_PREFIX + hash(['dispatched-question', input.sessionId, input.requestId]),
+      t('bots.activity.decisionMessage').replace(/{{title}}|{{taskLink}}/g, key => key === '{{title}}' ? title : taskLink),
+      async () => input.pending(), undefined, undefined, questionSource);
+    return;
+  }
   ports.notify(row.requestingBotId);
   const ctx = readContext(row);
   if (!input.requestId) return Boolean(ctx.duplex && (ctx.checkpoint || ctx.heldTerminal || ctx.workerWait));

@@ -1,6 +1,6 @@
 {
   "kind": "invoke",
   "channel": "startup-work-recovery:decide",
-  "row": "| `startup-work-recovery:decide` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |",
-  "retiredDebt": false
+  "row": null,
+  "retiredDebt": true
 }
