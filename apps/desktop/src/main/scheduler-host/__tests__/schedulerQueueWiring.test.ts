@@ -25,6 +25,7 @@ vi.mock('../../device-link/pluginAutomationHost.desktop.js', () => ({
 vi.mock('electron', () => ({ app: { isPackaged: true } }));
 vi.mock('@cindy/maker-scheduler', () => ({ Scheduler: class {
   constructor(options: SchedulerOptions) { mocks.schedulerOptions = options; }
+  async list() { return []; }
   async start() {}
   async stop() {}
   isRunSilenced() { return false; }

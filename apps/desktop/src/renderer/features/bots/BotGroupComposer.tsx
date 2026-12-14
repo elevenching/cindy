@@ -407,7 +407,7 @@ export function BotGroupComposer({
     draftScope.save(
       { ...existing, attachments: existing?.attachments ?? [], text: value ? botGroupDraftDoc(value) : null,
         botGroupTopicTitle: thread ? undefined : topicTitleRef.current || undefined,
-        botGroupMentions: !thread && value && tracked.length ? tracked : undefined,
+        botGroupMentions: value && tracked.length ? tracked : undefined,
         botGroupEdit: attempt?.editSource
           ? { source: attempt.editSource, signature: attempt.signature,
               clientId: attempt.clientId, enqueueOperationId: attempt.enqueueOperationId } : undefined,

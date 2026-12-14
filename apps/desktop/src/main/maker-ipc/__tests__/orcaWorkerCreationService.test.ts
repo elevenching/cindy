@@ -806,7 +806,9 @@ describe('Worker creation lease at local write boundaries', () => {
       db.exec(`
         CREATE TABLE effects (name TEXT);
         CREATE VIEW bot_profiles AS SELECT 'buddy' AS id, 'Buddy' AS display_name, '' AS avatar,
-          '' AS avatar_color, profile_status() AS status, 1 AS current_version;
+          '' AS avatar_color, profile_status() AS status, 1 AS current_version, NULL AS canonical_session_id;
+        CREATE TABLE bot_profile_versions (bot_id TEXT, version INTEGER, capabilities_json TEXT);
+        INSERT INTO bot_profile_versions VALUES ('buddy', 1, '{}');
         CREATE TABLE bot_session_links (id TEXT, bot_id TEXT, session_id TEXT UNIQUE, profile_version INTEGER,
           role TEXT, route_key TEXT, created_at INTEGER, archived_at INTEGER);
       `);

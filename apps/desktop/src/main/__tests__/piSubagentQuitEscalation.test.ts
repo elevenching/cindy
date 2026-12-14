@@ -133,7 +133,7 @@ describe('PI Subagent quit sweep', () => {
 
   it('leaves a stop budget that fits inside the bounded async quit phase', () => {
     expect(quitHookSource()).toMatch(/stopAllPiSubagentRunsForExit\(agentHome, 2_500,/);
-    const budget = Number(source.match(/installQuitHandler\((\d+)\);/)?.[1]);
+    const budget = Number(source.match(/installQuitHandler\((\d+)(?:,\s*flushOpenComposerDrafts)?\);/)?.[1]);
     expect(budget).toBeGreaterThan(2_500 + 800);
     expect(budget).toBeLessThan(20_000);
   });
