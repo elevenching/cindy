@@ -71,6 +71,21 @@ afterEach(() => {
 });
 
 describe('Agent Bot activity Cindy Bot view reuse', () => {
+  it('keeps the original question once and retains reminders without a matching request', () => {
+    const notice: ChatMessage = {
+      clientId: 'notice', role: 'assistant', content: 'Open the activity', isStreaming: false,
+      buddyActivityQuestionSource: {
+        sessionId: 'lane', requestId: 'request', messageClientId: 'question', taskLink: 'cindy://session/lane',
+      },
+    };
+    const question: ChatMessage = {
+      clientId: 'question', role: 'ask_user', content: 'Which plan?', isStreaming: false, askUserRequestId: 'request',
+    };
+    expect(mergeAgentBotActivityMessages([notice], [question])).toEqual([question]);
+    expect(mergeAgentBotActivityMessages([notice], [])).toEqual([notice]);
+    expect(mergeAgentBotActivityMessages([notice], [{ ...question, askUserRequestId: 'other' }])).toHaveLength(2);
+  });
+
   it('renders Cindy Bot avatar, collapsible process block, and deduplicated reply without coding-agent turn headers', () => {
     const conversation: ChatMessage[] = [
       {

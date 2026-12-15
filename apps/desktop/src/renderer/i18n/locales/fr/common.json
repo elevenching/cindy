@@ -16240,11 +16240,7 @@
       "kind": {
         "query": "Recherche",
         "project": "Ingénierie"
-      },
-      "attachedContextCount": "Contexte joint · {{count}}",
-      "attachedContextGuidance": "Consignes d’exécution",
-      "attachedContextYou": "Vous",
-      "attachedContextCompanion": "Buddy"
+      }
     },
     "configSync": {
       "title": "Copier la configuration de « {{name}} »",

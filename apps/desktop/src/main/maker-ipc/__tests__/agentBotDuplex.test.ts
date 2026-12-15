@@ -693,7 +693,7 @@ it('rejects invalid multi-target decisions and removes unavailable or already-kn
   const b = { new: project, part: 'Review B' };
   expect(parse([a, b])).toMatchObject({ targets: [
     { activityId: 'A', part: 'Finish A', context: {
-      activities: ['B'], inputs: ['b1'], turns: [{ rootId: 'B', inputId: 'b1', answerId: 'r1' }],
+      activities: ['B'], inputs: [],
     } },
     { new: project, part: 'Review B' },
   ], moveInputIds: [] });
@@ -890,13 +890,13 @@ it('cannot route an activity receipt back to its source', async () => {
 });
 
 it('selects new background messages after each target watermark', () => {
-  const ids = ['old', 'other-user', 'receipt', 'current'];
+  const ids = ['old', 'other-user', 'receipt', 'main', 'current'];
   const decision = readAgentBotRoute(JSON.stringify({ targets: [{ activityId: 'existing',
     context: { messages: ids } }] }), [{ id: 'existing', pendingInputs: [], kind: 'question', goal: 'Test' }], {
     turns: [], watermarks: new Map([['existing', 1]]), inputId: 'current',
-    messages: ids.map((id, index) => ({ id, position: index + 1, role: id === 'receipt' ? 'assistant' : 'user', text: id, rootIds: ['other'] })),
+    messages: ids.map((id, index) => ({ id, position: index + 1, role: id === 'other-user' ? 'user' : 'assistant', text: id, rootIds: id === 'receipt' ? ['other'] : [] })),
   });
-  expect(decision).toMatchObject({ targets: [{ context: { messages: ['other-user', 'receipt'] } }] });
+  expect(decision).toMatchObject({ targets: [{ context: { messages: ['main'] } }] });
 });
 
 it('waits for the whole wave and starts each speaker with the same earlier posts', async () => {

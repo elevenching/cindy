@@ -380,7 +380,7 @@ it('discards corrupt settled output and resets poisoned state after repeated inv
 it('forwards archived quoted turns as read-only background while rejecting append to the archived activity', async () => {
   const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-routing-archived-quote-'));
   const sends: string[] = [];
-  let reply = '{"targets":[{"new":{"kind":"question","goal":"Follow-up work"},"context":{"activities":["archived-root"],"inputs":[]}}]}';
+  let reply = '{"targets":[{"new":{"kind":"question","goal":"Follow-up work"},"useQuote":true,"context":{"activities":["archived-root"],"inputs":[]}}]}';
   const open = async ({ resume }: { resume?: string }, host: HostToolRun) => ({
     id: 'disc-archived',
     resumed: Boolean(resume),
@@ -416,7 +416,7 @@ it('forwards archived quoted turns as read-only background while rejecting appen
     expect(routed).toMatchObject({
       targets: [{
         new: { kind: 'question', goal: 'Follow-up work' },
-        context: { activities: ['archived-root'], turns: [{ rootId: 'archived-root', inputId: 'old-1', answerId: 'ans-1' }] },
+        useQuote: true, context: { activities: ['archived-root'], inputs: [] },
       }],
     });
 
@@ -487,7 +487,7 @@ it('isolates closing activities and status inquiries into new read-only question
     expect(routed).toMatchObject({
       targets: [{
         new: { kind: 'question', goal: 'Check closeout progress' },
-        context: { activities: ['closing-root'], turns: [] },
+        context: { activities: ['closing-root'], inputs: [] },
       }],
     });
 
@@ -1085,8 +1085,8 @@ it('keeps the same native thread and sends only new messages after a large origi
 it('selects context from full history while respecting the target watermark', async () => {
   const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-retained-context-'));
   const messages = [
-    { id: 'older', role: 'assistant' as const, rootIds: ['other'], position: 2, text: '' },
-    { id: 'evidence', role: 'assistant' as const, rootIds: ['other'], position: 6, text: 'later evidence' },
+    { id: 'older', role: 'assistant' as const, rootIds: [], position: 2, text: '' },
+    { id: 'evidence', role: 'assistant' as const, rootIds: [], position: 6, text: 'later evidence' },
   ];
   try {
     const result = await routeAgentBotInput({

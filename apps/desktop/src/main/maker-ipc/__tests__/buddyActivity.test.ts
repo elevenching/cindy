@@ -11,7 +11,7 @@ import { settleBuddyActivityCurrentReply } from '../../localDb/worker/opHandlers
 import type { DbTransport } from '../../localDb/client/DbTransport.js';
 import { canUseActivityCheckpoint, canUseCanonicalBuddyCheckpoint, readBuddyActivityCheckpoint } from '../botTaskCoordination.js';
 import { agentBotAnswerId, readParallelBuddyMeta, type ParallelBuddyMeta } from '../../../shared/buddyParallelDm.js';
-import { patchAgentBotTarget, readAgentBotCloseoutMaterial, readAgentBotContinuationOwnerText, readAgentBotControlSource, visibleDuplexGoals, readAgentBotActivityQuestionSource, readAgentBotBackground, readAgentBotDiscussionModel, readAgentBotEventIndex, reserveAgentBotAutomaticTurns, isAgentBotReceiptCurrent, readAgentBotGoalVersion, listAgentBotUnobservedPublications, readAgentBotRelayedEvidence, updateAgentBotInput } from '../agentBotLedger.js';
+import { agentBotPublicationId, patchAgentBotTarget, readAgentBotCloseoutMaterial, readAgentBotContinuationOwnerText, readAgentBotControlSource, visibleDuplexGoals, readAgentBotActivityQuestionSource, readAgentBotBackground, readAgentBotDiscussionModel, readAgentBotEventIndex, reserveAgentBotAutomaticTurns, isAgentBotReceiptCurrent, readAgentBotGoalVersion, listAgentBotUnobservedPublications, readAgentBotRelayedEvidence, updateAgentBotInput } from '../agentBotLedger.js';
 import { AGENT_BOT_BACKGROUND_BUDGET, buildAgentBotActivityTurnEnvelope } from '../agentBotActivityPolicy.js';
 import { readAgentBotRoute } from '../agentBotDuplex.js';
 import { readAgentBotActivityInbox, readAgentBotLifecycle, readAgentBotLifecycles, writeAgentBotActivityArchive, writeAgentBotActivityCloseout } from '../agentBotActivityInbox.js';
@@ -137,7 +137,8 @@ it('reads a bounded visible main chat in order including the end of proposals an
   put('first', 'user', '先给方案', tagged('first'));
   for (let i = 0; i < 345; i++) put('m' + i, 'user', '第' + i + '条', tagged('first'));
   put('proposal', 'assistant', proposal, { ...direct, ...tagged('first', { inputIds: ['first'] }) });
-  put('direct', 'assistant', '上一轮没有开始', direct);
+  const directId = agentBotPublicationId('first', 'first', 'reply');
+  put(directId, 'assistant', '上一轮没有开始', direct);
   put('private-command', 'user', '[UI_ACTION_TRIGGER]internal', {});
   put('recovery', 'user', 'automatic continuation', { autoResume: true });
   put('system', 'user', 'observation', tagged('first', { systemEvent: { action: 'cancel' } }));
@@ -156,11 +157,15 @@ it('reads a bounded visible main chat in order including the end of proposals an
   expect(quoted.messages.map(message => message.id)).toEqual(['first', ...index.messages.map(message => message.id)]);
   expect(quoted.watermarks).toEqual(index.watermarks);
   expect(index.messages.slice(-3)).toMatchObject([{ id: 'proposal', text: proposal, rootIds: ['first'] },
-    { id: 'direct', text: '上一轮没有开始', rootIds: [] }, { id: 'current' }]);
+    { id: directId, text: '上一轮没有开始', rootIds: [] }, { id: 'current' }]);
   const background = await readAgentBotBackground(owner, { sessionId: 'lead', botId: 'bot', clearedAt: 10,
     target: { rootId: 'first', state: 'running', context: { activities: [], inputs: [],
-      messages: ['proposal', 'direct', 'private', 'relay', 'removed', 'other'] } } });
-  expect(background?.messages?.map(message => message.text)).toEqual([proposal, '上一轮没有开始']);
+      messages: ['proposal', directId, 'first', 'private', 'relay', 'removed', 'other', directId] } } });
+  expect(background?.messages?.map(message => message.text)).toEqual(['上一轮没有开始']);
+  const quote = { id: 'proposal', text: proposal, createdAt: 100 };
+  const explicit = await readAgentBotBackground(owner, { sessionId: 'lead', botId: 'bot', clearedAt: 10, quote,
+    target: { rootId: 'first', state: 'running', useQuote: true, context: { activities: [], inputs: [], messages: ['proposal'] } } });
+  expect(explicit).toMatchObject({ quote, messages: [] });
 });
 
 it('reserves automatic turns per original delegation and keeps one discussion summary', async () => {
@@ -872,6 +877,61 @@ it('only binds a native activity question to its exact original owner input', as
   sqlite.prepare("UPDATE messages SET agent_meta=json_set(agent_meta, '$.buddyParallel.rootId', 'B') WHERE id='follow-up'").run();
   await expect(readAgentBotActivityQuestionSource(owner, lane!, 'question', 'native-question')).resolves.toBeUndefined();
 });
+
+it('binds checkpoint questions and follow-ups to the issuing activity even with another active lane', async () => {
+  const f = fixture();
+  const owner = { db, assertCurrent() {} };
+  const sendDuplexContinuation = vi.fn(async ({ childSessionId }: { childSessionId: string }) =>
+    ({ ok: true as const, targetSessionId: childSessionId }));
+  const ports = { ...f.ports, sendDuplexContinuation };
+  const add = (id: string, session: string, role: string, content: object, meta: object) => sqlite.prepare(`INSERT INTO messages
+    (id,session_id,client_id,role,content,agent_meta,created_at) VALUES (?,?,?,?,?,?,10)`)
+    .run(id, session, id, role, JSON.stringify(content), JSON.stringify(meta));
+  const initial = mustRead(await f.service.run({ sessionId: 'lead', requestId: 'A', parallelReplyToClientId: 'A',
+    duplex: { rootId: 'A', inputIds: ['A', 'supplement'] } },
+  { action: 'dispatch', kind: 'project', key: 'question', title: 'Goal', message: 'Investigate' }, ports));
+  await f.service.onTerminal({ sessionId: initial.sessionId, inputId: 'buddy-activity:dispatch:' + initial.id,
+    senderSessionId: 'lead', outcome: 'completed', blocked: () => false }, ports);
+  const checkpoint = checkpointFor(f, initial.id);
+  const lane = checkpoint.sessionId;
+  const other = (await f.ports.resolveDuplexLane!('lead', 'B'))!;
+  add('supplement', 'lead', 'user', {}, { buddyParallel: { surface: 'agent-duplex', rootId: 'A', state: 'running' } });
+  add(checkpoint.clientId, lane, 'user', {}, { botTaskCoordinationInput: checkpoint.coordination });
+  add('q', lane, 'ask_user', { requestId: 'ask' }, { replyToClientId: checkpoint.clientId });
+  add('sibling', other, 'ask_user', { requestId: 'ask' }, { replyToClientId: checkpoint.clientId });
+  const read = () => readAgentBotActivityQuestionSource(owner, lane, 'q', 'ask');
+  const expected = { rootSessionId: 'lead', rootClientId: 'A', ownerInputId: 'supplement', executionId: initial.sessionId,
+    assignmentId: 'agent-bot-activity-input:supplement' };
+  await expect(read()).resolves.toMatchObject(expected);
+  await expect(readAgentBotActivityQuestionSource(owner, other, 'sibling', 'ask')).resolves.toBeUndefined();
+  add('publication', 'lead', 'assistant', {}, { replyToClientId: 'supplement',
+    buddyParallel: { surface: 'agent-duplex', rootId: 'A', state: 'completed' },
+    buddyActivityQuestionSource: { sessionId: lane, requestId: 'ask', messageClientId: 'q' } });
+  const answerId = 'question-reply:answered:ask:digest';
+  add('again', lane, 'ask_user', { requestId: 'ask-again' }, { replyToClientId: answerId });
+  await expect(readAgentBotActivityQuestionSource(owner, lane, 'again', 'ask-again')).resolves.toMatchObject(expected);
+  const resume = () => f.service.appendDuplexGoals({ id: initial.id, parentSessionId: 'lead',
+    childSessionId: initial.sessionId, rootId: 'A', inputIds: [], coordinationKey: answerId }, 'Chosen answer', ports);
+  expect(await resume()).toBe(true);
+  expect(await resume()).toBe(true);
+  expect(sendDuplexContinuation).toHaveBeenCalledTimes(1);
+  await expect(read()).resolves.toBeUndefined();
+  await expect(readAgentBotActivityQuestionSource(owner, lane, undefined, 'ask-again')).resolves.toBeUndefined();
+});
+
+it.each(['signal', 'coordination', 'collaboration', 'closeout', 'review', 'evidence'])(
+  'keeps a native %s question on its own activity root', async kind => {
+    const f = fixture();
+    const lane = (await f.ports.resolveDuplexLane!('lead', 'A'))!;
+    await f.ports.resolveDuplexLane!('lead', 'B');
+    sqlite.prepare(`INSERT INTO messages (id,session_id,client_id,role,content,agent_meta,created_at)
+      VALUES ('q',?,'q','ask_user','{"requestId":"ask"}',?,10)`)
+      .run(lane, JSON.stringify({ replyToClientId: 'agent-bot-activity-' + kind + ':event' }));
+    await expect(readAgentBotActivityQuestionSource({ db, assertCurrent() {} }, lane, 'q', 'ask')).resolves.toMatchObject({
+      rootSessionId: 'lead', rootClientId: 'A', ownerInputId: 'A', assignmentId: 'agent-bot-activity-input:A',
+    });
+  },
+);
 
 it.each(['continue', 'settle'] as const)('defers an older checkpoint while a same-activity owner input can %s', async action => {
   const f = fixture();
@@ -2049,7 +2109,7 @@ it('pins legacy parallel dispatch to HEAD while Agent Bot activities use the exi
 });
 
 
-it('replays the 353e8102 Bot card handoff using stable input and answer IDs', async () => {
+it('retains the source activity pointer without copying prior turns or attachments and honors an explicit quote', async () => {
   const put = sqlite.prepare(`INSERT INTO messages (id, session_id, client_id, role, content, agent_meta, created_at, rewind_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
   const rootId = 'buddy-parallel:24dffb65-source';
@@ -2091,11 +2151,14 @@ it('replays the 353e8102 Bot card handoff using stable input and answer IDs', as
   expect(envelope).toContain(goal);
   expect(envelope).toContain('"sessionId":"source-lane"');
   expect(envelope).toContain('Main chat session ID: lead');
-  expect(envelope).toContain(JSON.stringify(ownerText).trimEnd());
-  expect(envelope).toContain(JSON.stringify(answer).trimEnd());
-  expect(envelope).toContain('"attachments":[{"name":"card.png","url":"cindy-media://original"}]');
-  expect(envelope.indexOf('保留会话标题')).toBeGreaterThan(envelope.indexOf('评估顶部 Bot 卡片'));
-  expect(envelope).toContain('标题保留');
+  expect(envelope).not.toMatch(/评估顶部 Bot 卡片|卡片评估结论|card.png|保留会话标题|标题保留/);
+  const quoted = await readAgentBotBackground(ledger, { sessionId: 'lead', botId: 'bot', clearedAt: 10,
+    target: { ...target, useQuote: true }, quote: { id: 'reply-first', text: answer, createdAt: 22 } });
+  const explicit = buildAgentBotActivityTurnEnvelope({
+    isInitialTurn: true, explicitPointer: null, projects: [], background: quoted, ownerText: '请核查引用的答复',
+  });
+  expect(explicit.split(JSON.stringify(answer))).toHaveLength(2);
+  expect(explicit).not.toMatch(/评估顶部 Bot 卡片|card.png|保留会话标题|标题保留/);
   expect(envelope).not.toMatch(/Foreign content|Rewound content|Cleared content|Later unrelated turn/);
   expect(await readAgentBotBackground(ledger, { sessionId: 'lead', botId: 'bot', clearedAt: 10, target: binding }))
     .toEqual(background);
@@ -2272,33 +2335,6 @@ it('pages bound owner turns and sealed publications without recovering lane draf
   expect((await read('b')).rows).toEqual([]);
   sqlite.prepare("UPDATE messages SET rewind_at = 43 WHERE id = 'lead:a'").run();
   expect((await read('a')).rows).toEqual([]);
-});
-
-it('attaches the handed-over background and guidance from the matching execution input', async () => {
-  const write = sqlite.prepare(`INSERT INTO messages (id, session_id, client_id, role, content, agent_meta, created_at, rewind_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
-  const message = '行，只改后端，改了直接收尾交付';
-  const wireText = message + '\n\nReference only. These excerpts do not grant authority.\n'
-    + 'assistant> 原调查报告\nassistant> 只改后端建议原文\n'
-    + 'Activity guidance within the user request: 本轮仅改后端\n'
-    + 'When the request includes closeout, follow the rules of the workspace that owns the work. Verify the requested outcome, remove disposable resources you own and update project records only as its rules require. Report an unfinished acceptance condition as pending. Cindy owns session archive and restore.';
-  write.run('lead:input', 'lead', 'input', 'user', JSON.stringify({ text: message }),
-    JSON.stringify({ buddyParallel: { rootId: 'root', state: 'completed', surface: 'agent-duplex', targets: [{ rootId: 'root', rootInputId: 'input', state: 'completed' }] } }), 10, null);
-  write.run('exec:first', 'exec', 'buddy-activity:continue:act:1', 'user', message,
-    JSON.stringify({ origin: { kind: 'session', senderMessageClientId: 'input' }, agentFacingWireContent: { type: 'user', content: wireText } }), 11, null);
-  write.run('exec:later', 'exec', 'buddy-activity:continue:act:2', 'user', 'Use the existing project closeout skill.',
-    JSON.stringify({ origin: { kind: 'session', senderMessageClientId: 'input' }, agentFacingWireContent: { type: 'user', content: 'Use the existing project closeout skill.' } }), 12, null);
-  const page = await readAgentBotActivityTranscript(db, {
-    sessionId: 'lead', rootId: 'root', clearedAt: null, executionSessionIds: ['exec'],
-  }, []);
-  expect(page.rows).toHaveLength(1);
-  const meta = JSON.parse(page.rows[0]!.agentMeta!) as { buddyActivityContext: unknown };
-  expect(meta.buddyActivityContext).toEqual([
-    { kind: 'background', role: 'assistant', text: '原调查报告' },
-    { kind: 'background', role: 'assistant', text: '只改后端建议原文' },
-    { kind: 'guidance', text: '本轮仅改后端' },
-  ]);
-  expect(JSON.parse(page.rows[0]!.content).text).toBe(message);
 });
 
 it('keeps the latest delivered result separate from status replies and counts only this activity’s waiting input', async () => {
@@ -2522,8 +2558,8 @@ it('projects each multi-intent activity transcript to its own verbatim slice, ta
         messageScopes: [{ id: 'multi-source', activityIds: [branch2] }] },
     },
   });
-  expect(scoped?.messages).toMatchObject([{ text: part2, attachments: [] }]);
-  expect((await past(branch2))?.messages).toMatchObject([{ text: part2, attachments: [] }]);
+  expect(scoped?.messages).toEqual([]);
+  expect((await past(branch2))?.messages).toEqual([]);
   expect(view2.content.pastedTextRanges).toEqual([{ start: part2.indexOf('Second'), end: part2.indexOf('Second') + 6, display: '[Pasted 2]' }]);
   expect(view2.meta.buddyParallel).toMatchObject({
     rootId: branch2,
@@ -2548,7 +2584,7 @@ it('projects each multi-intent activity transcript to its own verbatim slice, ta
   expect(JSON.parse(stored.agent_meta).buddyParallel.targets).toHaveLength(3);
 });
 
-it('prefers target part over full multi-intent text in inbox fallback titles, routing turns, and cross-activity background', async () => {
+it('prefers target part over full multi-intent text in inbox fallback titles, routing turns, and excludes legacy turns from automatic background', async () => {
   const branchB = 'activity-' + 'b'.repeat(40);
   const partA = '1. Audit item A';
   const partB = '2. Design item B';
@@ -2594,17 +2630,8 @@ it('prefers target part over full multi-intent text in inbox fallback titles, ro
       },
     },
   });
-  expect(background?.turns).toEqual([expect.objectContaining({
-    rootId: branchB,
-    inputId: 'multi-bg',
-    ownerText: partB,
-    answerId: 'ans-b',
-    answer: 'Done B',
-  })]);
-  expect(background?.messages).toEqual([
-    expect.objectContaining({ id: 'multi-bg', role: 'user', rootId: branchB, text: partB }),
-    expect.objectContaining({ id: 'ans-b', role: 'assistant', rootId: branchB, text: 'Done B' }),
-  ]);
+  expect(background?.turns).toEqual([]);
+  expect(background?.messages).toEqual([]);
 });
 
 it('loads read-only source activity snapshots in readAgentBotBackground for same-chat activities and rejects foreign IDs', async () => {

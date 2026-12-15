@@ -35,8 +35,13 @@ export function mergeAgentBotActivityMessages(
   lane: readonly ChatMessage[],
 ): ChatMessage[] {
   const seen = new Set(conversation.map(message => message.clientId));
+  const nativeQuestions = new Map(lane.filter(message => message.role === 'ask_user')
+    .map(message => [message.clientId, message.askUserRequestId]));
   const entries = [
-    ...conversation.map((message, index) => ({ message, source: 'conversation' as const, index })),
+    ...conversation.filter(message => {
+      const source = message.buddyActivityQuestionSource;
+      return !source || nativeQuestions.get(source.messageClientId) !== source.requestId;
+    }).map((message, index) => ({ message, source: 'conversation' as const, index })),
     ...lane.filter(message => !seen.has(message.clientId) && isIncludedLaneMessage(message))
       .map((message, index) => ({ message, source: 'lane' as const, index: conversation.length + index })),
   ];

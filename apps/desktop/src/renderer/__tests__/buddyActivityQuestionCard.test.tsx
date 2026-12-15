@@ -25,7 +25,7 @@ const source = {
   taskLink: 'cindy://session/isolated-execution?device=local',
 };
 const question = { question: 'Which plan?', options: [{ label: 'Plan A' }, { label: 'Plan B' }] };
-const request = { kind: 'ask_user_question', requestId: source.requestId, questions: [question] };
+const request = { delivery: 'async', kind: 'ask_user_question', requestId: source.requestId, questions: [question] };
 const row: Message = {
   id: 'row', sessionId: source.sessionId, clientId: source.messageClientId, role: 'ask_user',
   content: { requestId: source.requestId, questions: [question], status: 'pending' },
@@ -44,7 +44,12 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it.each(['buddy chat', 'execution task'] as const)('answers once from %s and displays the original outcome in both places', async place => {
+it.each([
+  ['buddy chat', false],
+  ['activity', false],
+  ['buddy chat', true],
+  ['activity', true],
+] as const)('settles once from %s with cancellation %s and mirrors the result', async (place, cancel) => {
   let pending = true;
   let answeredRow = row;
   const getPendingInteractions = vi.fn(async () => pending ? [{ request, persistId: source.messageClientId }] : []);
@@ -53,7 +58,7 @@ it.each(['buddy chat', 'execution task'] as const)('answers once from %s and dis
   const resolveInteraction = vi.fn(async (_id: string, decision: { answers: Record<string, string> }) => {
     await answerReceipt;
     pending = false;
-    answeredRow = { ...row, content: { ...row.content as object, status: 'answered', answers: decision.answers } };
+    answeredRow = { ...row, content: { ...row.content as object, status: cancel ? 'cancelled' : 'answered', answers: decision.answers } };
     return { accepted: true };
   });
   vi.stubGlobal('electronAPI', {
@@ -84,10 +89,10 @@ it.each(['buddy chat', 'execution task'] as const)('answers once from %s and dis
   const view = render(<BuddyActivityQuestionCard source={source} hostSessionId={host} reminder="Open the execution task" />);
   expect((await view.findByRole('link', { name: i18n.t('chat.botTaskLetter.openTask') })).getAttribute('href')).toBe(source.taskLink);
   expect(view.getByText('Which plan?')).toBeTruthy();
-  const answer = { [question.question]: 'Plan A' };
+  const answer = cancel ? {} : { [question.question]: 'Plan A' };
 
   await act(async () => {
-    if (place === 'buddy chat') fireEvent.click(view.getByText('Plan A'));
+    if (place === 'buddy chat') fireEvent.click(cancel ? view.getByTestId('ask-user-close') : view.getByText('Plan A'));
     else makerChatStore.answerUserQuestion(source.sessionId, source.requestId, answer);
   });
   await waitFor(() => expect(resolveInteraction).toHaveBeenCalledTimes(1));
@@ -95,10 +100,21 @@ it.each(['buddy chat', 'execution task'] as const)('answers once from %s and dis
   expect(resolveInteraction).toHaveBeenCalledTimes(1);
   await act(async () => finishAnswer());
   await waitFor(() => expect(view.getByTestId('ask-user-history-bubble')).toBeTruthy());
-  expect(resolveInteraction).toHaveBeenCalledExactlyOnceWith(source.requestId, { kind: 'ask_user_question', answers: answer });
+  expect(resolveInteraction).toHaveBeenCalledExactlyOnceWith(source.requestId, { kind: 'ask_user_question', answers: answer, ...(cancel ? { dismissed: true } : {}) });
   expect(getPendingInteractions).toHaveBeenCalledWith(source.sessionId);
   expect(makerChatStore.getSnapshot(host).pendingAskUser).toBeNull();
   const original = makerChatStore.getSnapshot(source.sessionId).messages.find(message => message.clientId === source.messageClientId);
+  if (cancel) {
+    expect(original).toMatchObject({ askUserStatus: 'expired' });
+    expect(view.queryByTestId('ask-user-close')).toBeNull();
+    view.unmount();
+    makerChatStore.purgeSession(source.sessionId);
+    const history = render(<BuddyActivityQuestionCard source={source} hostSessionId={host} reminder="Open the activity" />);
+    expect(await history.findByTestId('ask-user-history-bubble')).toBeTruthy();
+    expect(history.queryByTestId('ask-user-close')).toBeNull();
+    expect(resolveInteraction).toHaveBeenCalledTimes(1);
+    return;
+  }
   expect(original).toMatchObject({ askUserStatus: 'answered', askUserAnswers: answer });
   expect(view.getByTestId('ask-user-history-bubble').textContent).toContain('Plan A');
   view.unmount();

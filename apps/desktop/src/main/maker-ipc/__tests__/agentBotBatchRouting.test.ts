@@ -56,13 +56,14 @@ it('continues the recommended implementation on the first decision even with an 
   const result = await routeAgentBotInput(options);
   expect(f.calls).toHaveLength(1);
   expect(JSON.parse(f.calls[0]!).messageUpdates[0].text).toBe(proposal);
-  expect(result).toMatchObject({ targets: [{ activityId: 'footer', context: { messages: ['proposal'] } }] });
+  expect(result).toMatchObject({ targets: [{ activityId: 'footer' }] });
+  expect(result).not.toHaveProperty('targets.0.context.messages');
   expect(result).not.toHaveProperty('targets.0.intent');
   expect(await routeAgentBotInput(options)).toEqual(result);
   expect(f.calls).toHaveLength(1);
 });
 
-it('shows settled activities again after their receipt and keeps cited historical restrictions as evidence only', async () => {
+it('keeps settled activities eligible without repeating their proposals or previous user messages', async () => {
   const activity = { id: 'footer', kind: 'project' as const, goal: '气泡底栏演示', status: 'settled' as const, pendingInputs: [] };
   const source = { id: 'request', position: 1, role: 'user' as const, rootIds: ['footer'], text: '全程只在对话内模拟，不关联真实项目。先给方案。' };
   const proposal = { id: 'plan', position: 2, role: 'assistant' as const, rootIds: ['footer'], text: '底栏示例。'.repeat(430) + '推荐保留已接收，显示简短活动名。' };
@@ -80,19 +81,22 @@ it('shows settled activities again after their receipt and keeps cited historica
     continuableActivities: [{ activityId: 'footer', latestReplyId: 'plan' }], updated: [], messageUpdates: [],
   });
   expect(f.calls[1]).not.toContain(proposal.text);
-  expect(decision).toMatchObject({ targets: [{ activityId: 'footer', afterDelivery: 'closeout', context: { messages: ['plan'] } }] });
+  expect(decision).toMatchObject({ targets: [{ activityId: 'footer', afterDelivery: 'closeout' }] });
+  expect(decision).not.toHaveProperty('targets.0.context.messages');
   expect(decision).not.toHaveProperty('targets.0.context.constraints');
   expect(await routeAgentBotInput(input)).toEqual(decision);
   expect(f.calls).toHaveLength(2);
   const g = await classifier({ targets: [{ new: { kind: 'question', goal: '独立比较' }, context }] });
   const independent = await routeAgentBotInput(g.options('other', '另开一个活动独立比较这个方案。', options));
-  expect(independent).toMatchObject({ targets: [{ new: { goal: '独立比较' }, context: { messages: ['request', 'plan'] } }] });
+  expect(independent).toMatchObject({ targets: [{ new: { goal: '独立比较' } }] });
+  expect(independent).not.toHaveProperty('targets.0.context.messages');
   expect(independent).not.toHaveProperty('targets.0.context.constraints');
   expect(g.calls).toHaveLength(1);
   const paraphrase = await classifier({ targets: [{ activityId: 'footer', afterDelivery: 'closeout',
     context: { ...context, constraints: ['允许关联真实项目'] } }] });
   const preserved = await routeAgentBotInput(paraphrase.options('whole', follow, options));
-  expect(preserved).toMatchObject({ targets: [{ activityId: 'footer', context: { messages: ['plan'] } }] });
+  expect(preserved).toMatchObject({ targets: [{ activityId: 'footer' }] });
+  expect(preserved).not.toHaveProperty('targets.0.context.messages');
   expect(JSON.stringify(preserved)).not.toContain('允许关联真实项目');
   expect(preserved).not.toHaveProperty('targets.0.context.constraints');
   expect(paraphrase.calls).toHaveLength(1);
@@ -128,26 +132,18 @@ it('rebuilds without the previous owner message when it was withdrawn before the
   expect(f.calls[1]).not.toContain(removed.text);
 });
 
-it('binds only the selected source fragments when a discussion needs data from a previously split message', async () => {
-  const original = '采购乙需要3天。陆运80元需3天，空运240元需1天。另办一件事。';
-  const messages = [{ id: 'input', text: original, position: 1, role: 'user' as const, rootIds: ['buy', 'ship', 'other'] }];
-  const target = { new: { kind: 'question', goal: '复核运输' } };
-  const f = await classifier({ targets: [{ ...target, context: { messages: ['input'] } }] }, {
-    bindings: [{ eventId: 1, target: 1, id: 'input', activityIds: ['buy', 'ship'] }],
-    targets: [{ activityId: 'other', intent: 'cancel', mode: 'now' }],
-  });
-  const options = f.options('discuss', '请复核能否五天送达', { messages });
-  const result = await routeAgentBotInput(options);
-  expect(result).toMatchObject({ targets: [{ context: { messages: ['input'], messageScopes: [
-    { id: 'input', activityIds: ['buy', 'ship'] },
-  ] } }] });
-  expect(f.calls).toHaveLength(2);
-  expect(JSON.parse(f.calls[1]!).repair).toContain('activityIds');
-  expect(await routeAgentBotInput(options)).toEqual(result);
-  expect(f.calls).toHaveLength(2);
-  const forged = await classifier({ targets: [{ ...target, context: { messages: [{ id: 'input', activityIds: ['foreign'] }] } }] });
-  await expect(routeAgentBotInput(forged.options('invalid', '复核', { messages }))).rejects.toThrow();
-  expect(forged.calls).toHaveLength(1);
+it('supplements owner instructions only with distinct main chat answers and keeps explicit quotes separate', async () => {
+  const messages = [
+    { id: 'input', text: '采购和运输', position: 1, role: 'user' as const, rootIds: ['buy', 'ship'] },
+    { id: 'activity', text: '活动方案', position: 2, role: 'assistant' as const, rootIds: ['buy'] },
+    { id: 'main', text: '主聊答复', position: 3, role: 'assistant' as const, rootIds: [] },
+  ];
+  const f = await classifier({ targets: [{ new: { kind: 'question', goal: '复核运输' }, useQuote: true,
+    context: { messages: [{ id: 'input', activityIds: ['ship'] }, 'activity', 'main', 'main'] } }] });
+  const result = await routeAgentBotInput(f.options('discuss', '请复核能否五天送达', { messages, quotedMessage: messages[1]! }));
+  expect(result).toMatchObject({ targets: [{ useQuote: true, context: { messages: ['main'] } }] });
+  expect(result).not.toHaveProperty('targets.0.context.messageScopes');
+  expect(f.calls).toHaveLength(1);
 });
 
 it('blocks privilege escalation on a malformed evidence repair', async () => {
@@ -578,7 +574,7 @@ it('preserves explicit discussion roles and models returned inside each new part
   const result = await routeAgentBotInput(f.options('u', text, { messages }));
   expect(result).toMatchObject({ targets: targets.map(({ new: { goal, collaborationRole, requestedModel } }) => ({
     part: text, speakerLabel: goal, collaborationRole, requestedModel, collaborationMode: 'round_robin',
-    context: { messages: ['original'], messageScopes: [{ id: 'original', activityIds: ['采购', '运输'] }] },
+    context: { activities: [], inputs: [] },
   })) });
   expect(f.calls).toHaveLength(1);
   for (const bad of [{ ...targets[0], requestedModel: 'other' }, { new: { ...targets[0]!.new, intent: 'closeout' } }]) {
@@ -865,7 +861,7 @@ it('repairs an empty owner decision after a silent receipt and continues the wai
   await h.submit('update', { text: options.input.text });
   await vi.waitFor(() => expect(h.trace).toContain('settle update'));
   expect(h.trace).toEqual(['receive update', 'bind update 运输', 'run 运输', 'settle update']);
-  expect(await routeAgentBotInput(options)).toMatchObject({ targets: [{ activityId: '运输', context: { messages: ['plan'] } }] });
+  expect(await routeAgentBotInput(options)).not.toHaveProperty('targets.0.context.messages');
   expect(f.calls).toHaveLength(3);
   expect(Object.keys(JSON.parse(f.calls[2]!))).toEqual(['repair']);
 });
@@ -883,7 +879,7 @@ it('delivers a whole follow-up once when its own ID is repeated as evidence', as
   await vi.waitFor(() => expect(h.trace).toContain('settle update'));
   expect(h.trace).toEqual(['receive update', 'bind update 运输', 'run 运输', 'settle update']);
   expect(await routeAgentBotInput(options)).toMatchObject({ targets: [
-    { activityId: '运输', context: { messages: ['plan'], inputs: [] } },
+    { activityId: '运输', context: { inputs: [] } },
   ] });
   expect(f.calls).toHaveLength(1);
 });
@@ -992,11 +988,11 @@ it('offers an old split quote for one event only and keeps the checkpoint within
   const recent = Array.from({ length: 100 }, (_, i) => ({
     id: 'm' + i, role: 'assistant' as const, position: i + 2, rootIds: [], text: '信息', replyToClientId: 'old',
   }));
-  const decision = { targets: [{ activityId: '采购', context: { messages: [{ id: 'old', activityIds: ['b'] }] } }] };
+  const decision = { targets: [{ activityId: '采购', useQuote: true, context: { messages: [{ id: 'old', activityIds: ['b'] }] } }] };
   const f = await classifier(decision, decision);
   const messages = [old, ...recent];
   const request = f.options('now', '继续', { messages, quotedMessage: old });
-  expect(await routeAgentBotInput(request)).toMatchObject({ targets: [{ context: { messageScopes: [{ id: 'old', activityIds: ['b'] }] } }] });
+  expect(await routeAgentBotInput(request)).toMatchObject({ targets: [{ useQuote: true, context: { activities: ['b'] } }] });
   const payload = JSON.parse(f.calls[0]!);
   expect(payload.ownerMessage.quotedReference).toMatchObject({ parts, rootIds: old.rootIds });
   expect(payload.messageUpdates[0]).not.toHaveProperty('replyToClientId');

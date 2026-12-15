@@ -16017,11 +16017,7 @@
       "kind": {
         "query": "調査",
         "project": "開発"
-      },
-      "attachedContextCount": "添付コンテキスト · {{count}} 件",
-      "attachedContextGuidance": "実行ガイダンス",
-      "attachedContextYou": "あなた",
-      "attachedContextCompanion": "バディ"
+      }
     },
     "configSync": {
       "title": "「{{name}}」の設定をコピー",

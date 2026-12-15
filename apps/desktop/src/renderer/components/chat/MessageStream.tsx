@@ -7565,7 +7565,6 @@ const MessageItem = memo(function MessageItem({
             blockedByGhost={message.blockedByGhost}
             inputNotice={message.inputNotice}
             simplifiedBotConversation={simplifiedBotConversation || Boolean(messageSessionId)}
-            activityContext={message.buddyActivityContext}
             activityFooter={message.buddyParallel?.surface === 'agent-duplex' &&
               <AgentBotUserActivityFooter
                 meta={message.buddyParallel}

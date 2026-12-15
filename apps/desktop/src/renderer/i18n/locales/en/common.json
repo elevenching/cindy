@@ -16095,11 +16095,7 @@
       "kind": {
         "query": "Research",
         "project": "Engineering"
-      },
-      "attachedContextCount": "Context attached · {{count}}",
-      "attachedContextGuidance": "Execution guidance",
-      "attachedContextYou": "You",
-      "attachedContextCompanion": "Buddy"
+      }
     },
     "configSync": {
       "title": "Copy “{{name}}” Configuration",

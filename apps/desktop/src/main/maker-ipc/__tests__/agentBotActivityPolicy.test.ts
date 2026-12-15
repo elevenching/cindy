@@ -1,12 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import {
-  BUDDY_ACTIVITY_CONTEXT_GUIDANCE_PREFIX,
-  BUDDY_ACTIVITY_TEMPORARY_FILES_HEADER,
-  readBuddyActivityContextEntries,
-  readBuddyActivityPersistedText,
-  readBuddyActivityWireText,
-} from '../../../shared/buddyActivityContext.js';
-import {
   buildAgentBotActivityCloseoutEnvelope,
   buildAgentBotActivityTurnEnvelope,
   deriveActivityLifecycleStatus,
@@ -149,39 +142,10 @@ describe('agentBotActivityPolicy', () => {
     const ownerText = '按你推荐的方案实现并交付收尾';
     const original = '之前方案'.repeat(220) + '带简短活动名，保留轻量已接收。';
     const implementation = agentBotExecutionRequest([{ id: 'new', text: ownerText, constraints: [] }], '按约定核验',
-      [{ id: 'proposal', role: 'assistant', text: original }]);
+      [{ id: 'proposal', role: 'assistant', text: original }, { id: 'proposal', role: 'assistant', text: original }]);
     expect(implementation.message).toBe(ownerText);
-    expect(implementation.context).toContain(original);
+    expect(implementation.context.split(original)).toHaveLength(2);
     expect(implementation.context).toContain('按约定核验');
-    const wire = implementation.message + '\n\n' + implementation.context
-      + '\n\n' + BUDDY_ACTIVITY_TEMPORARY_FILES_HEADER + '\nUse this host-registered directory for disposable intermediate files: /tmp/example';
-    expect(readBuddyActivityContextEntries(implementation.message, wire)).toEqual([
-      { kind: 'background', role: 'assistant', text: original },
-      { kind: 'guidance', text: '按约定核验' },
-    ]);
-    const twoBackgrounds = agentBotExecutionRequest(
-      [{ id: 'm', text: '行，只改后端，改了直接收尾交付', constraints: [] }],
-      '本轮已授权实施并交付，仅改后端。',
-      [{ id: 'a', role: 'assistant', text: '第一段\n\n第二段\nassistant> 不是新条目' },
-        { id: 'b', role: 'assistant', text: '只改后端建议原文' }],
-    );
-    expect(readBuddyActivityContextEntries(twoBackgrounds.message, twoBackgrounds.message + '\n\n' + twoBackgrounds.context)).toEqual([
-      { kind: 'background', role: 'assistant', text: '第一段\n\n第二段\nassistant> 不是新条目' },
-      { kind: 'background', role: 'assistant', text: '只改后端建议原文' },
-      { kind: 'guidance', text: '本轮已授权实施并交付，仅改后端。' },
-    ]);
-    const guidanceOnly = agentBotExecutionRequest([{ id: 'q', text: '查一下这个问题是否要接着优化？', constraints: [] }],
-      '附带上下文 这个交互建议我认可。');
-    expect(readBuddyActivityContextEntries(guidanceOnly.message,
-      guidanceOnly.message + '\n\n' + guidanceOnly.context)).toEqual([
-      { kind: 'guidance', text: '附带上下文 这个交互建议我认可。' },
-    ]);
-    const noContext = agentBotExecutionRequest([{ id: 'x', text: '直接执行', constraints: [] }], '');
-    expect(readBuddyActivityContextEntries(noContext.message,
-      noContext.message + '\n\n' + noContext.context + '\n\n' + BUDDY_ACTIVITY_TEMPORARY_FILES_HEADER + '\n/tmp/only')).toEqual([]);
-    expect(guidanceOnly.context).toContain(BUDDY_ACTIVITY_CONTEXT_GUIDANCE_PREFIX);
-    expect(readBuddyActivityWireText({ type: 'user', content: [{ type: 'text', text: '问题' }, { type: 'image', path: 'x' }] })).toBe('问题');
-    expect(readBuddyActivityPersistedText(JSON.stringify({ text: '问题', images: [] }))).toBe('问题');
     const delivery = agentBotExecutionRequest([{ id: 'delivery', text: '集成到 dev，收尾交付', constraints: [] }], '');
     expect(delivery).toMatchObject({ message: '集成到 dev，收尾交付', context: expect.stringContaining('workspace that owns the work') });
     expect(implementation.context).not.toContain('proposal');

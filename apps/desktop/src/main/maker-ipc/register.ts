@@ -516,6 +516,7 @@ import {
 import { createId } from '@paralleldrive/cuid2';
 import { normalizeOrcaWorkerLabel } from '@cindy/maker-shared/orca-team';
 import {
+  answeredAsyncQuestionRequestId,
   isAnsweredAsyncQuestionClientId,
   normalizeAndStampAskUserDecision,
 } from '@cindy/maker-shared/interaction';
@@ -18580,6 +18581,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (requested.size && (event || checkpoint || !source)) {
           return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'A coordination event cannot claim owner inputs.' };
         }
+        if (activityQuestionAnswer && requested.size) {
+          return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'An activity answer cannot claim additional inputs.' };
+        }
         const additional = goals.filter(goal => requested.has(goal.id) && goal.id !== source?.id);
         const admitted = additional.length ? await owner.db.select({ id: messages.clientId }).from(messages)
           .where(and(eq(messages.sessionId, id), eq(messages.role, 'user'), isNull(messages.rewindAt),
@@ -18593,7 +18597,19 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           const claimedByOtherProjects = new Set(
             ownProjects.filter(candidate => candidate.activityId !== project.activityId).flatMap(candidate => candidate.inputIds),
           );
-          const inputIds = event || checkpoint ? [] : selectNewDuplexProjectInputIds({
+          let answerKey: string | undefined;
+          if (activityQuestionAnswer) {
+            const request = answeredAsyncQuestionRequestId(active?.clientId);
+            const answer = request && await readAgentBotActivityQuestionSource(owner, id, undefined, request);
+            assertCaller();
+            if (!answer || answer.assignmentId !== nativeInput || answer.rootClientId !== route.rootClientId
+              || answer.rootSessionId !== route.rootSessionId || answer.botId !== link.botId
+              || (answer.executionId ? answer.executionId !== project.sessionId : claimedByOtherProjects.has(answer.ownerInputId))) {
+              return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'The activity answer no longer belongs to this execution.' };
+            }
+            if (answer.executionId || project.inputIds.includes(answer.ownerInputId)) answerKey = active?.clientId;
+          }
+          const inputIds = event || checkpoint || answerKey ? [] : selectNewDuplexProjectInputIds({
             goals, sourceId: source?.id ?? nativeInput, admittedInputIds, claimedByProjects: claimedByOtherProjects, requested,
           });
           const selectedGoals = goals.filter(goal => inputIds.includes(goal.id));
@@ -18616,10 +18632,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           const ownerScope = captureDataOwnerBroadcastScope();
           const result = await buddyActivities.appendDuplexGoals({
             id: project.activityId, parentSessionId: route.rootSessionId, childSessionId: project.sessionId,
-            rootId: route.rootClientId, inputIds, sourceClientId: source?.id, ...((event || checkpoint) && { coordinationKey: nativeInput }),
+            rootId: route.rootClientId, inputIds, sourceClientId: source?.id,
+            coordinationKey: event || checkpoint ? nativeInput : answerKey,
           }, forwardMessage.message, buddyReceiptPorts(owner, forwardMessage.context, reviewRequest), await projectFiles(selectedGoals),
           { expectedRevision: command.expected_revision, checkpoint });
-          if (result && !event && !checkpoint && source) {
+          if (result && !event && !checkpoint && !answerKey && source) {
             if (await updateAgentBotInput({ ...owner, assertCurrent: assertCaller }, route.rootSessionId,
               source.id, meta => patchAgentBotTarget(meta, route.rootClientId, { delegated: true, executionAction: 'continued' }))) {
               await broadcastMessageAgentMetaUpdate(route.rootSessionId, source.id, ownerScope);
@@ -23011,7 +23028,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (detail && query.transcript) {
       const page = await readAgentBotActivityTranscript(owner.db, {
         sessionId, rootId: detail.rootId, clearedAt: original.session.clearedAt, before,
-        executionSessionIds: detail.projects.flatMap(project => project.sessionId ? [project.sessionId] : []),
       }, detail.projects.map(project => project.id));
       owner.assertCurrent();
       const restored = await restoreTaskImageRows(owner.client, page.rows);
@@ -31724,7 +31740,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (!entry.activityDecisionSource) {
         if (entry.persistId) await drainPersistQueue();
         const question = entry.persistId && await readAgentBotActivityQuestionSource(owner, sessionId, entry.persistId, requestId);
-        if (!question) return false;
+        if (!question) {
+          const [link] = await owner.db.select({ route: botSessionLinks.routeKey }).from(botSessionLinks)
+            .where(eq(botSessionLinks.sessionId, sessionId)).limit(1);
+          owner.assertCurrent();
+          if (parseAgentBotActivityRouteKey(link?.route)) throw new Error('The question’s activity assignment changed');
+          return false;
+        }
         const root = await readAgentBotActivityRoot(owner.db, question.rootSessionId, question.rootClientId);
         const parent = await readLocalBuddy(owner, question.rootSessionId);
         assertCurrent();

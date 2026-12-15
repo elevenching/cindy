@@ -16240,11 +16240,7 @@
       "kind": {
         "query": "Investigação",
         "project": "Engenharia"
-      },
-      "attachedContextCount": "Contexto anexado · {{count}}",
-      "attachedContextGuidance": "Orientação de execução",
-      "attachedContextYou": "Tu",
-      "attachedContextCompanion": "Buddy"
+      }
     },
     "configSync": {
       "title": "Copiar configuração de «{{name}}»",

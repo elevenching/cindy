@@ -16017,11 +16017,7 @@
       "kind": {
         "query": "考稽",
         "project": "营造"
-      },
-      "attachedContextCount": "所附上下文 · {{count}} 条",
-      "attachedContextGuidance": "执行指引",
-      "attachedContextYou": "你",
-      "attachedContextCompanion": "伙伴"
+      }
     },
     "configSync": {
       "title": "录「{{name}}」之置",

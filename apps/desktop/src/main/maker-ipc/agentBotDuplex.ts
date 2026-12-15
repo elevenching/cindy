@@ -68,6 +68,7 @@ export interface AgentBotRoutingMessage {
   position: number;
   text: string;
   rootIds: readonly string[];
+  mainChatAnswer?: boolean;
   parts?: readonly { activityId: string; part?: string }[];
   replyToClientId?: string;
   attachmentNames?: readonly string[];
@@ -75,6 +76,8 @@ export interface AgentBotRoutingMessage {
 }
 
 interface RoutingContextIndex {
+  receiptEvidence?: boolean;
+  quotedId?: string;
   turns: readonly AgentBotRoutingTurn[];
   messages?: readonly AgentBotRoutingMessage[];
   watermarks?: ReadonlyMap<string, number>;
@@ -182,7 +185,7 @@ function readMessageScopes(references: unknown, messageIds: ReadonlySet<string>,
   return Array.from(scoped, ([id, ids]) => ({ id, activityIds: [...ids] }));
 }
 
-function readContext(value: unknown, ownActivity: string | undefined, index: RoutingContextIndex | undefined, wholeAssignment: boolean): AgentBotRouteContext {
+function readContext(value: unknown, ownActivity: string | undefined, index: RoutingContextIndex | undefined, wholeAssignment: boolean, useQuote: boolean): AgentBotRouteContext {
   if (value !== undefined && (!value || typeof value !== 'object' || Array.isArray(value))) index?.warn?.();
   const context = value as Partial<Omit<AgentBotRouteContext, 'constraints'>> & { constraints?: unknown } | undefined;
   const constraints = context?.constraints;
@@ -229,18 +232,31 @@ function readContext(value: unknown, ownActivity: string | undefined, index: Rou
     && (selectedActivities.has(turn.rootId) || selectedInputs.has(turn.inputId)));
   if (index?.messages) {
     const watermark = ownActivity ? index.watermarks?.get(ownActivity) ?? 0 : 0;
+    const references = readIds(context?.messages, new Set(index.messages.filter(message => message.id !== index.inputId).map(message => message.id)), true);
+    if (!index.receiptEvidence) {
+      const quote = useQuote && index.quotedId ? index.messages.find(message => message.id === index.quotedId) : undefined;
+      const sourceActivities = quote ? activities.filter(id => quote.rootIds.includes(id)) : activities;
+      if (quote?.role === 'user' && quote.rootIds.length > 1 && !sourceActivities.length && !(ownActivity && quote.rootIds.includes(ownActivity))) {
+        const scopes = readMessageScopes(context?.messages, new Set([quote.id]), [quote], selectedActivities);
+        sourceActivities.push(...(scopes[0]?.activityIds ?? []));
+      }
+      const allowed = new Set(index.messages.filter(message => message.position > watermark && message.role === 'assistant'
+        && !message.rootIds.length && message.mainChatAnswer !== false && message.id !== quote?.id).map(message => message.id));
+      const messages = references.filter(id => allowed.has(id));
+      return { activities: sourceActivities, inputs: [], ...shared, ...(messages.length && { messages }) };
+    }
     const available = new Set(index.messages.filter(message => message.id !== index.inputId
       && message.position > watermark && !(message.role === 'user' && ownActivity && message.rootIds.includes(ownActivity)))
       .map(message => message.id));
     const messageIds = new Set([
-      ...readIds(context?.messages, new Set(index.messages.filter(message => message.id !== index.inputId).map(message => message.id)), true)
-        .filter(id => available.has(id)),
+      ...references.filter(id => available.has(id)),
       ...selected.flatMap(turn => [turn.inputId, turn.answerId].filter((id): id is string => Boolean(id && available.has(id)))),
     ]);
     const messageScopes = readMessageScopes(context?.messages, messageIds, index.messages, selectedActivities);
     return { activities, inputs, ...shared, ...(messageIds.size && { messages: [...messageIds] }),
       ...(messageScopes.length && { messageScopes }) };
   }
+  if (!index?.receiptEvidence) return { activities, inputs: [], ...shared };
   return { activities, inputs, ...shared, turns: selected.map(({ rootId, inputId, answerId }) => ({ rootId, inputId, answerId })) };
 }
 
@@ -349,7 +365,7 @@ export function readAgentBotRoute(text: string | Record<string, unknown>, candid
           ...(model && { requestedModel: model.trim(), allowModelFallback: target.allowModelFallback === true }),
           ...(groupScope && { groupScope }),
           observedActivityIds: observedActivityIds && [...new Set(observedActivityIds)],
-          context: readContext(target.context, undefined, index, wholeAssignment) }];
+          context: readContext(target.context, undefined, index, wholeAssignment, target.useQuote === true) }];
       }
       const id = target.activityId;
       if (typeof id !== 'string' || !id.trim() || id.length > 256 || (!partial && (ids.has(id) || !eligible(id)))) {
@@ -362,7 +378,7 @@ export function readAgentBotRoute(text: string | Record<string, unknown>, candid
         return [];
       }
       ids.add(id);
-      return [{ activityId: id, ...(intent && { intent }), ...(groupScope && { groupScope }), ...attachments, part: part as string | undefined, context: readContext(target.context, id, index, wholeAssignment) }];
+      return [{ activityId: id, ...(intent && { intent }), ...(groupScope && { groupScope }), ...attachments, part: part as string | undefined, context: readContext(target.context, id, index, wholeAssignment, target.useQuote === true) }];
     });
     const moveInputIds = readMoves(route.moveInputIds);
     if (moveInputIds.length && (multiple || targets.length !== 1 || !('activityId' in targets[0]!))) {

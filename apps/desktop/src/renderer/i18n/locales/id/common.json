@@ -16078,11 +16078,7 @@
       "kind": {
         "query": "Riset",
         "project": "Rekayasa"
-      },
-      "attachedContextCount": "Konteks terlampir · {{count}}",
-      "attachedContextGuidance": "Panduan eksekusi",
-      "attachedContextYou": "Kamu",
-      "attachedContextCompanion": "Buddy"
+      }
     },
     "configSync": {
       "title": "Salin Konfigurasi “{{name}}”",
