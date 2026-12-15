@@ -3,7 +3,15 @@ import { expect, it, vi } from 'vitest';
 import { canRetryWindowBlockedCloseout, closeoutInventoryBlockers, createAgentBotCloseoutRuntime, readCloseoutResumeReceipt, recoverStagedActivityCloseout, type CloseoutExecution } from '../agentBotCloseoutRuntime.js';
 import { patchAgentBotTarget } from '../agentBotLedger.js';
 import type { Session } from '@cindy/maker-core';
-import { releaseAgentBotActivityRuntime } from '../agentBotActivityCloseout.js';
+import { mergeAgentBotCloseoutText, releaseAgentBotActivityRuntime } from '../agentBotActivityCloseout.js';
+
+it('keeps a verified result once and preserves a distinct closeout blocker', () => {
+  const delivery = '17 × 9 = 153.';
+  const blocker = 'The workspace owner needs to confirm retention of a modified file.';
+  expect(mergeAgentBotCloseoutText(delivery, delivery)).toBe(delivery);
+  expect(mergeAgentBotCloseoutText(delivery, blocker)).toBe(delivery + '\n\n' + blocker);
+  expect(mergeAgentBotCloseoutText(delivery, delivery + '\n\n' + blocker)).toBe(delivery + '\n\n' + blocker);
+});
 
 it('recovers an unstaged window blocker only for the same input and activity revision', () => {
   const blocker = { sessionId: 'execution', title: 'Execution', state: 'pending' as const, reason: 'window_unready' as const };

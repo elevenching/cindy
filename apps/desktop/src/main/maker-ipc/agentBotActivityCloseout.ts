@@ -12,6 +12,13 @@ export function hasExternalCloseoutSend(sessionId: string): boolean {
   return hasSendToSessionLock(sessionId) && !isSendToSessionLockHeldByCurrentCall(sessionId);
 }
 
+export function mergeAgentBotCloseoutText(work: string, closeout: string): string {
+  const delivery = work.trim();
+  const report = closeout.trim();
+  if (!delivery || delivery === report || report.startsWith(delivery + '\n\n')) return report;
+  return [delivery, report].filter(Boolean).join('\n\n');
+}
+
 export class AgentBotCloseoutBlocked extends Error {
   constructor(readonly reason: 'busy' | 'changed') {
     super(reason === 'busy' ? 'The activity is in use' : 'The activity or execution changed during closeout');

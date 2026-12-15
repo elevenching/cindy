@@ -700,13 +700,19 @@ async function settleUnresolvedDuplexCheckpoint(ports: ReceiptPorts, row: Row, c
     await defer();
     if (await hasPendingInput()) return;
   }
+  const retainReview = ctx.phase === 'reviewing' && checkpoint.ready && !checkpoint.nativeFailure
+    && ctx.finishedReportAt !== undefined && Boolean(ctx.reportHash && ctx.conclusion);
   const text = (checkpoint.nativeFailure || ctx.phase === 'failed') && row.resultSummary
     ? row.resultSummary : t('bots.activity.missingReceipt');
-  const linkLabel = text.replace(/[\[\]\r\n]/g, ' ');
-  if (!await ports.hasDuplexAttention?.(parent, duplex.rootId, clientId)) {
+  if (!retainReview && !await ports.hasDuplexAttention?.(parent, duplex.rootId, clientId)) {
+    const taskLink = activityTaskLink(row.childSessionId, ports.deviceId);
+    const title = row.objective.replace(/[\[\]\r\n]/g, ' ');
+    const notice = checkpoint.nativeFailure || ctx.phase === 'failed'
+      ? `[${text.replace(/[\[\]\r\n]/g, ' ')}](${taskLink})`
+      : t('bots.activity.missingReceiptAction').replace(/{{title}}|{{taskLink}}/g, key => key === '{{title}}' ? title : taskLink);
     let deferred = false;
     await ports.publish(parent, `buddy-parallel-progress:${activityKey(row)}:${row.runSequence}`,
-      `[${linkLabel}](${activityTaskLink(row.childSessionId, ports.deviceId)})`,
+      notice,
       async () => {
         if (!await checkpointRecipientMatches(ports, row, checkpoint.sessionId)) return false;
         deferred = ports.pending(checkpoint.sessionId) || await hasPendingInput();
@@ -717,13 +723,11 @@ async function settleUnresolvedDuplexCheckpoint(ports: ReceiptPorts, row: Row, c
     });
     if (deferred) return defer();
   }
-  const retainReview = ctx.phase === 'reviewing' && checkpoint.ready && !checkpoint.nativeFailure
-    && ctx.finishedReportAt !== undefined && Boolean(ctx.reportHash && ctx.conclusion);
   await moveActivity(ports, row, {
     ...ctx,
     checkpoint: retainReview ? { ...checkpoint, deferredForOwnerInput: undefined, settled: true } : undefined,
     missingReceipt: ctx.missingReceipt && { ...ctx.missingReceipt, needsAction: false, actionDelivered: true },
-  }, retainReview ? 'reviewing' : 'failed', text);
+  }, retainReview ? 'reviewing' : 'failed', retainReview ? row.resultSummary : text);
   await ports.settleDuplexTargets?.(parent, duplex.rootId, duplex.inputIds);
 }
 
@@ -1765,6 +1769,7 @@ export function createBuddyActivityService() {
   }
 
   async function notifyDuplexStartBlocked(child: string, inputId: string, cause: 'account' | 'quota' | 'startup', ports: ReceiptPorts) {
+    if (cause === 'startup') return;
     const row = await childActivity(ports.db, child);
     ports.assertCurrent();
     if (!row?.parentSessionId || row.status !== 'running' || row.childSessionId !== child) return;
@@ -1786,10 +1791,8 @@ export function createBuddyActivityService() {
     };
     if (!await current()) return;
     const title = row.objective.replace(/[\[\]\r\n]/g, ' ');
-    const reason = cause === 'account' ? t('chat.subscriptionAccountError.legacy')
-      : cause === 'quota' ? t('chat.subscriptionAccountError.limited') : '';
-    const report = ['[' + title + '](' + activityTaskLink(child, ports.deviceId) + ') · ' + t('bots.activity.dispatchFailed')
-      + ' · ' + t('bots.activity.phase.queued'), reason].filter(Boolean).join('\n');
+    const reason = cause === 'account' ? t('chat.subscriptionAccountError.legacy') : t('chat.subscriptionAccountError.limited');
+    const report = `[${title}](${activityTaskLink(child, ports.deviceId)}) · ${t('bots.activity.phase.queued')}\n\n${reason}`;
     await ports.publish(parent, agentBotPublicationId(rootId, inputId, 'queue-blocked'), report, current,
       inputIds[0], { rootId, inputIds, messageKind: 'attention' });
   }
@@ -1797,10 +1800,16 @@ export function createBuddyActivityService() {
   async function notifyDuplexDeliveryUnknown(ports: ReceiptPorts, row: Row) {
     if (!row.parentSessionId || !row.childSessionId || !await canonicalMatches(ports, row, row.parentSessionId)) return;
     const ctx = readContext(row);
-    const text = ctx.continuation?.resumeWorkers ? t('newChat.remoteOutbox.deliveryUnconfirmed') : t('bots.activity.missingReceipt');
+    const continuation = ctx.continuation;
+    if (!continuation) return;
+    const text = t('newChat.remoteOutbox.deliveryUnconfirmed');
     await ports.publish(row.parentSessionId, `buddy-parallel-progress:${activityKey(row)}:${row.runSequence}`,
       `[${text}](${activityTaskLink(row.childSessionId, ports.deviceId)})`,
-      () => canonicalMatches(ports, row, row.parentSessionId!), ctx.parallelReplyToClientId, ctx.duplex && {
+      async () => {
+        if (!await canonicalMatches(ports, row, row.parentSessionId!)) return false;
+        const receipt = await ports.readInputReceipt?.(row.childSessionId!, continuation.inputId);
+        return receipt !== 'pending' && receipt !== 'accepted';
+      }, ctx.parallelReplyToClientId, ctx.duplex && {
         rootId: ctx.duplex.rootId, inputIds: ctx.duplex.inputIds, messageKind: 'attention',
       });
   }
@@ -1829,7 +1838,6 @@ export function createBuddyActivityService() {
     if (!sent.ok || sent.targetSessionId !== row.childSessionId) {
       const receipt = await ports.readInputReceipt?.(row.childSessionId!, intent.inputId);
       if (receipt !== 'pending' && receipt !== 'accepted') {
-        await notifyDuplexDeliveryUnknown(ports, reserved);
         return false;
       }
     }
@@ -1865,7 +1873,6 @@ export function createBuddyActivityService() {
     const state = sent.ok && sent.targetSessionId === row.childSessionId
       ? 'accepted' : await ports.readInputReceipt?.(row.childSessionId!, intent.inputId);
     if (state !== 'pending' && state !== 'accepted') {
-      await notifyDuplexDeliveryUnknown(ports, reserved);
       return false;
     }
     await commitContinuation(ports, reserved, readContext(reserved), intent);

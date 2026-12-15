@@ -174,7 +174,7 @@ import { cleanupSessionRuntimeForTerminalStatus } from '../localDb/sessionRuntim
 import { readAgentBotArchiveTime, readAgentBotActivityInbox, readAgentBotLifecycle, readAgentBotLifecycles, writeAgentBotActivityCloseout, writeAgentBotActivityLifecycle } from './agentBotActivityInbox.js';
 import { createAgentBotLifecycleCoordinator, AgentBotLifecycleInterrupted, type AgentBotLifecyclePorts, type AgentBotLifecycleRequest, type AgentBotLifecycleResult } from './agentBotLifecycle.js';
 import { isAgentBotActivityInputId, MAX_AGENT_BOT_ACTIVITY_QUERY_ROOTS, type AgentBotActivityArchiveResult, type AgentBotActivityCloseout, type AgentBotActivityLifecycle, type AgentBotActivityQuery, type AgentBotCloseoutItem } from '../../shared/agentBotActivities.js';
-import { AgentBotCloseoutBlocked, hasExternalCloseoutSend, inspectCloseoutWorktree, reconcileAgentBotCloseoutTemporaries, releaseAgentBotActivityRuntime, verifyCloseoutRecycle } from './agentBotActivityCloseout.js';
+import { AgentBotCloseoutBlocked, hasExternalCloseoutSend, inspectCloseoutWorktree, mergeAgentBotCloseoutText, reconcileAgentBotCloseoutTemporaries, releaseAgentBotActivityRuntime, verifyCloseoutRecycle } from './agentBotActivityCloseout.js';
 import { canRetryWindowBlockedCloseout, closeoutInventoryBlockers, createAgentBotCloseoutRuntime, isCloseoutCommand, readCloseoutResumeReceipt, recoverStagedActivityCloseout, type CloseoutExecution } from './agentBotCloseoutRuntime.js';
 import { hasAgentBotTemporary, hasAgentBotTemporaryContents, inspectAgentBotTemporary, recycleAgentBotTemporary, withAgentBotTemporaryAssignment, type AgentBotTemporaryScope } from './agentBotActivityTemporary.js';
 import { listRecycleRecordsWithHistory, worktreeGeneration } from '../worktree/recycleJournal.js';
@@ -19091,7 +19091,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (!lane || closeoutSessionBusy(lane)) return '';
         const message = [
           'The owner requested activity closeout. The host checked the final state and the activity is still open.',
-          'Use this actual result to explain any concrete blocker or decision in a brief reply in the owner’s language. Leave the reply empty if there is nothing actionable to add.',
+          'Use this actual result to explain any concrete blocker, who can act and the next action in the owner’s language. Give only new information. Leave the reply empty if there is nothing actionable to add.',
           JSON.stringify({ failure: current.failure, items: current.items, summary: current.summary }),
         ].join('\n');
         return runNativeActivityTurn({ owner, parent: sessionId, lane,
@@ -19403,7 +19403,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const root = await readAgentBotActivityRoot(owner.db, sessionId, rootId);
       if (!root) return { archived: false, completed: false };
       const replyTo = sourceId ?? root.clientId;
-      const text = [workResult, completed || !result.ready ? result.text : '',
+      const text = [mergeAgentBotCloseoutText(workResult, completed || !result.ready ? result.text : ''),
         !completed && (result.ready || !result.text.trim()) ? t('bots.activity.closeoutFailed') : '',
         completed && archive ? t(archived ? 'bots.activity.lifecycleArchived' : 'bots.activity.lifecycleArchiveFailed') : '',
       ].filter(Boolean).join('\n\n');
@@ -19622,8 +19622,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       discussionEvidence(summarizeAgentBotParticipants(members, finalObservation)),
       discussionEvidence(posts),
     ].join('\n'), signal);
-    const summary = [reachedLimit ? t('bots.activity.decision.budget') : '', failed ? t('bots.activity.decision.delivery') : '',
-      final.text || t('bots.activity.decision.evidence')].filter(Boolean).join('\n\n');
+    const summary = final.text.trim() || [
+      reachedLimit ? t('bots.activity.decision.budget') : '',
+      t(failed ? 'bots.activity.decision.delivery' : 'bots.activity.decision.evidence'),
+    ].filter(Boolean).join('\n\n');
     await owner.publish(parent, finalId, summary,
       async () => { await final.assertCurrent(); return groupIsCurrent(); }, undefined, {
         rootId: coordinator.rootId, inputIds: [], messageKind: failed || !final.text ? 'attention' : 'delivery', origin: 'activity_post',

@@ -1028,6 +1028,53 @@ it.each(['continue', 'settle'] as const)('defers an older checkpoint while a sam
   }
 });
 
+it('keeps an already reported execution in review without appending to the published progress', async () => {
+  const f = fixture();
+  const ports = { ...f.ports, hasDuplexAttention: async () => false };
+  const activity = mustRead(await f.service.run({ sessionId: 'lead', requestId: 'A', parallelReplyToClientId: 'A',
+    duplex: { rootId: 'A', inputIds: ['A'] } },
+  { action: 'dispatch', kind: 'project', key: 'review', title: 'Main chat scroll', message: 'Verify after restart' }, ports));
+  const { id, sessionId } = activity;
+  const inputId = 'buddy-activity:dispatch:' + id;
+  const report = mustRead(await f.service.run({ sessionId, inputId }, {
+    action: 'report', activity_id: id, expected_revision: activity.revision, phase: 'completed',
+    progress: 'Implementation verified; deployment check pending', conclusion: 'Local checks passed',
+    evidence: 'Original execution completed 202 local checks.',
+  }, ports));
+  await f.service.onTerminal({ sessionId, inputId, senderSessionId: 'lead', outcome: 'completed', blocked: () => false }, ports);
+  const checkpoint = checkpointFor(f, id, report.revision);
+  await ports.publish('lead', 'visible-progress', 'Local checks passed. Deployment check follows the coordinated restart.');
+  const terminal = { sessionId: checkpoint.sessionId, inputId: checkpoint.clientId,
+    coordination: checkpoint.coordination, outcome: 'completed' as const, blocked: () => false };
+  await f.service.onTerminal(terminal, ports);
+  await f.service.onTerminal(terminal, ports);
+  const onError = vi.fn();
+  const restarted = createBuddyActivityService();
+  await restarted.recoverDelivery(ports, onError);
+  expect(onError).not.toHaveBeenCalled();
+  expect([...f.chat.keys()]).toEqual(['visible-progress']);
+  await expect(restarted.run({ sessionId }, { action: 'read', activity_id: id }, ports)).resolves.toMatchObject({
+    activity: { phase: 'reviewing', progress: 'Implementation verified; deployment check pending', conclusion: 'Local checks passed' },
+  });
+});
+
+it.each(['account', 'quota'] as const)('reports a current %s blocker after silent queue startup', async cause => {
+  const f = fixture();
+  const publish = vi.fn(f.ports.publish);
+  const ports = { ...f.ports, publish, readInputReceipt: async () => 'pending' as const };
+  const activity = mustRead(await f.service.run({ sessionId: 'lead', requestId: 'A', parallelReplyToClientId: 'A',
+    duplex: { rootId: 'A', inputIds: ['A'] } },
+  { action: 'dispatch', kind: 'project', key: 'queue', title: 'Queued work', message: 'Run the check' }, ports));
+  const inputId = 'buddy-activity:dispatch:' + activity.id;
+  await f.service.notifyDuplexStartBlocked(activity.sessionId, inputId, 'startup', ports);
+  await f.service.notifyDuplexStartBlocked(activity.sessionId, 'stale-input', cause, ports);
+  expect(publish).not.toHaveBeenCalled();
+  await f.service.notifyDuplexStartBlocked(activity.sessionId, inputId, cause, ports);
+  expect(publish).toHaveBeenCalledExactlyOnceWith('lead', agentBotPublicationId('A', inputId, 'queue-blocked'),
+    expect.stringContaining(cause === 'account' ? 'chat.subscriptionAccountError.legacy' : 'chat.subscriptionAccountError.limited'),
+    expect.any(Function), 'A', { rootId: 'A', inputIds: ['A'], messageKind: 'attention' });
+});
+
 it('keeps an exact Worker batch waiting across a yield and resumes the original activity once', async () => {
   const f = fixture();
   const w1 = { sessionId: 'gpt-worker', workerId: 'gpt', inputId: 'gpt-review' };
@@ -1306,7 +1353,8 @@ it.each(['failed', 'interrupted'] as const)('keeps partial work after execution 
 
 it('recovers a lost terminal hook from the exact assignment and never replays an uncertain repair delivery', async () => {
   const f = fixture();
-  const readDuplexTerminal = vi.fn(async () => 'completed' as const);
+  const readDuplexTerminal = vi.fn(async (_sessionId: string, inputId: string) =>
+    inputId.startsWith('buddy-activity:dispatch:') ? 'completed' as const : undefined);
   const sendDuplexContinuation = vi.fn(async () => {
     throw new Error('Acknowledgement lost');
   });
@@ -1323,9 +1371,15 @@ it('recovers a lost terminal hook from the exact assignment and never replays an
   expect(checkpointFor(f, start.id).message).toContain('ended without a final receipt');
   expect(await continueCheckpoint(restart, f, 'A', start.id, start.sessionId, 'Collect the existing receipt', ports)).toBe(false);
   expect(sendDuplexContinuation).toHaveBeenCalledTimes(1);
+  expect(publish).not.toHaveBeenCalled();
+  await createBuddyActivityService().recoverDelivery(ports, () => { throw new Error('Unexpected recovery failure'); });
+  expect(publish).toHaveBeenCalledExactlyOnceWith('lead', expect.stringContaining(start.id),
+    expect.stringContaining('newChat.remoteOutbox.deliveryUnconfirmed'), expect.any(Function), 'A',
+    { rootId: 'A', inputIds: ['A'], messageKind: 'attention' });
   queueReceipt = 'accepted';
   const resumed = createBuddyActivityService();
   await resumed.recoverDelivery(ports, () => { throw new Error('Unexpected recovery failure'); });
+  expect(publish).toHaveBeenCalledOnce();
   expect(sendDuplexContinuation).toHaveBeenCalledTimes(1);
   expect((await resumed.listDuplexProjects('lead', ports))[0]).toMatchObject({
     rootId: 'A', inputIds: ['A'], activityId: start.id, sessionId: start.sessionId,
@@ -2101,7 +2155,7 @@ it.each(['terminal error', 'restart'])('keeps a successful execution reviewable 
   await recover();
 
   expect(send).toHaveBeenCalledOnce();
-  expect(f.chat.size).toBe(1);
+  expect(f.chat.size).toBe(0);
   expect(await readBuddyActivityCheckpoint(db, checkpoint.sessionId, checkpoint.clientId, checkpoint.coordination)).toBe('covered');
   expect(await reviewResult(f.service, f, 'A', activity.id, reported.revision, 'Stale review', ports))
     .toMatchObject({ ok: false });
