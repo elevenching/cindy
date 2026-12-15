@@ -504,11 +504,14 @@ describe('MessageStream follow-latest lifecycle', () => {
     }));
     const view = mountStream(sessionId);
     try {
-      expect(lookup).toHaveBeenCalledWith(sessionId, older.clientId, { radius: 60 });
+      expect(lookup).toHaveBeenCalledWith(sessionId, older.clientId, { radius: 60 }, expect.any(Function));
+      const isRestoreCurrent = lookup.mock.calls[0][3];
+      expect(isRestoreCurrent?.()).toBe(true);
       act(() => {
         resetSessionScrollToLatest(sessionId);
         requestFollowLatest(sessionId);
       });
+      expect(isRestoreCurrent?.()).toBe(false);
       await act(async () => {
         view.renderStream([older, recent]);
         finishLookup(older);
@@ -609,7 +612,7 @@ describe('MessageStream follow-latest lifecycle', () => {
         expect(lookup).not.toHaveBeenCalled();
         expect(readSessionScroll(sessionId)?.isNearBottom).toBe(true);
       } else {
-        expect(lookup).toHaveBeenCalledExactlyOnceWith(sessionId, older.clientId, { radius: 60 });
+        expect(lookup).toHaveBeenCalledExactlyOnceWith(sessionId, older.clientId, { radius: 60 }, expect.any(Function));
         expect(readSessionScroll(sessionId)?.isNearBottom).toBe(false);
       }
     } finally {

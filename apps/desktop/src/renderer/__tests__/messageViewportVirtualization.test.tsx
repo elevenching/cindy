@@ -23,6 +23,7 @@ let syncViewport: () => void;
 let reconcileViewport: () => void;
 let getViewportTopRow: () => HTMLElement | null;
 let setFollowing: (value: boolean) => void;
+let setBottomPinned: (value: boolean) => void;
 const entries = Array.from({ length: 80 }, (_, index) => ({ key: String(index), retain: index === 79 }));
 const rectangle = (top: number, height: number) => ({ top, bottom: top + height, height, width: 800,
   left: 0, right: 800, x: 0, y: top, toJSON() {} }) as DOMRect;
@@ -34,14 +35,17 @@ function Fixture({ disabled = false, restore = false, restoreOffset, onProgramma
   const scrollRef = useRef<HTMLDivElement>(null);
   const itemsRef = useRef<HTMLDivElement>(null);
   const followRef = useRef(!restore);
+  const bottomPinned = useRef(false);
   const apiRef = useRef<MessageViewportApi>(null);
   useLayoutEffect(() => { apiRef.current?.connect(); });
   useLayoutEffect(() => {
     if (restoreOffset !== undefined) scrollRef.current!.scrollTop = 40 * 180 + restoreOffset;
   }, [restoreOffset]);
   setFollowing = value => { followRef.current = value; };
+  setBottomPinned = value => { bottomPinned.current = value; };
   return <div ref={scrollRef} data-scroll="" onWheel={() => { followRef.current = false; }}>
     <MessageViewport apiRef={apiRef} options={{ entries, scrollRef, itemsRef, followRef, disabled, onProgrammaticScroll, runProgrammaticScroll,
+      isBottomPinned: () => bottomPinned.current,
       initialAnchor: restore ? '40' : undefined,
       initialHeights: restore ? Object.fromEntries(entries.map(entry => [entry.key, 180])) : undefined,
     }}>{viewport => {
@@ -109,6 +113,27 @@ afterEach(async () => {
   document.getSelection()?.removeAllRanges();
   host.remove(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals();
 });
+it('holds the explicit bottom position through late layout growth and releases it on upward input', async () => {
+  await act(async () => root.render(<Fixture />));
+  await flushFrames();
+  setBottomPinned(true);
+  const viewport = scroller();
+
+  headerHeight = 1795;
+  notifyResize();
+  await flushFrames();
+  expect(viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight).toBe(0);
+
+  await act(async () => {
+    viewport.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -400 }));
+    viewport.scrollTop -= 400;
+  });
+  headerHeight += 1795;
+  notifyResize();
+  await flushFrames();
+  expect(viewport.scrollTop).toBeLessThan(viewport.scrollHeight - viewport.clientHeight);
+});
+
 describe('message viewport content virtualization', () => {
   it('reuses the mounted window on an unchanged commit without reading layout', async () => {
     await act(async () => root.render(<Fixture restore />));

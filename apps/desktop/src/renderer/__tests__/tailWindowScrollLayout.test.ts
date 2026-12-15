@@ -21,7 +21,7 @@ const code = ts.transpileModule(`return (${initializer.arguments[0].getText(sour
 
 const NO_UNREAD_KEYS: ReadonlySet<string> = new Set();
 
-function fixture(following: boolean, delta: number, distance = 0, coversEnd = true) {
+function fixture(following: boolean, delta: number, distance = 0, coversEnd = true, manuallyPinned = false) {
   const setFirstVisibleItemKey = vi.fn();
   const setAnchoredForwardItems = vi.fn();
   const setUnreadKeys = vi.fn();
@@ -32,6 +32,7 @@ function fixture(following: boolean, delta: number, distance = 0, coversEnd = tr
     scrollRef: { current: { scrollTop: 10_000, scrollHeight: 10_600 + distance, clientHeight: 600 } },
     contentRef: { current: null },
     prevScrollTopRef: { current: 10_000 - delta },
+    manualBottomRequestedAtRef: { current: manuallyPinned ? 1000 : null },
     isNearBottomRef, setIsNearBottom: vi.fn(), setUnreadKeys, NO_UNREAD_KEYS,
     restoringRef: { current: false }, scrollbarDragStartTopRef: { current: null },
     programmaticScrollRef: { current: false }, isLoadingMore: false,
@@ -58,6 +59,12 @@ describe('tail window during layout scrolls', () => {
     expect(state.setAnchoredForwardItems).not.toHaveBeenCalled();
     expect(state.onLoadMore).not.toHaveBeenCalled();
     expect(state.expandWindow).not.toHaveBeenCalled();
+  });
+  it('keeps explicit bottom follow during a passive layout scroll away from the bottom', () => {
+    const state = fixture(true, -1795, 1795, true, true);
+    state.scroll();
+    expect(state.isNearBottomRef.current).toBe(true);
+    expect(state.setFirstVisibleItemKey).not.toHaveBeenCalled();
   });
   it('still returns to the default tail when the reader scrolls down to resume following', () => {
     const state = fixture(false, 1605);

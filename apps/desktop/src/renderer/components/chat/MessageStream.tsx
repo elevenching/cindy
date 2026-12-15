@@ -5709,7 +5709,7 @@ export function MessageStream({
     isNearBottomRef.current = true;
     const generation = beginProgrammaticScroll();
     flushSync(() => setFirstVisibleItemKey(null));
-    el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+    el.scrollTo({ top: el.scrollHeight, behavior: agentBotTimeline ? 'instant' : 'smooth' });
     syncMessageViewport();
     window.setTimeout(() => {
       if (finishProgrammaticScroll(generation) === false) refreshViewportAnchor();
@@ -6409,7 +6409,8 @@ export function MessageStream({
         unpinAutoFollowForUserUpIntent();
       }
 
-      const nowNearBottom = resolveNearBottomOnScroll({
+      const keepManualBottom = isNearBottomRef.current && manualBottomRequestedAtRef.current !== null && !draggingScrollbar;
+      const nowNearBottom = keepManualBottom || resolveNearBottomOnScroll({
         wasNearBottom: isNearBottomRef.current,
         distanceFromBottom,
         scrollDelta: delta,
@@ -6930,6 +6931,7 @@ export function MessageStream({
                 <GeneratedImagesShownOutsideContext.Provider value>
                 <MessageViewport apiRef={messageViewportRef} options={{
                   entries: viewportEntries, scrollRef, itemsRef, followRef: isNearBottomRef,
+                  isBottomPinned: () => manualBottomRequestedAtRef.current !== null,
                   initialAnchor: restoringRef.current ? restoreSnapshotRef.current?.viewportTopKey : undefined,
                   initialHeights: restoringRef.current ? restoreSnapshotRef.current?.itemHeights?.byKey : undefined,
                   disabled: shareSelectionActive,

@@ -12,6 +12,7 @@ type Options = {
   scrollRef: RefObject<HTMLDivElement | null>;
   itemsRef: RefObject<HTMLDivElement | null>;
   followRef: RefObject<boolean>;
+  isBottomPinned?: () => boolean;
   initialAnchor?: string;
   ownerPositionsEntry?: boolean;
   minimumEntries?: number;
@@ -168,11 +169,15 @@ export function useMessageViewport(options: Options) {
         if (row) writeScrollTop(root, root.scrollTop + row.getBoundingClientRect().top - root.getBoundingClientRect().top);
       }
     }
+    const keepBottom = () => latest.current.followRef.current && latest.current.isBottomPinned?.();
+    const pinBottom = () => {
+      if (Math.abs(root.scrollHeight - root.scrollTop - root.clientHeight) > 1) writeScrollTop(root, root.scrollHeight);
+    };
     const anchor = pendingAnchor.current;
     pendingAnchor.current = null;
     if (anchor) {
-      if (options.followRef.current && (!anchor.wasFollowing || anchor.atBottom)) {
-        if (Math.abs(root.scrollHeight - root.scrollTop - root.clientHeight) > 1) writeScrollTop(root, root.scrollHeight);
+      if (keepBottom() || (options.followRef.current && (!anchor.wasFollowing || anchor.atBottom))) {
+        pinBottom();
         lastSettledScroll.current = { top: root.scrollTop, atBottom: true };
       }
       else {
@@ -201,7 +206,9 @@ export function useMessageViewport(options: Options) {
     };
     needsReconcileRef.current = needsReconcile;
     const reconcile = (preserveAnchor = true, sync = false, target?: HTMLElement) => {
-      if (!root.clientHeight || !needsReconcile()) return;
+      if (!root.clientHeight) return;
+      if (keepBottom()) pinBottom();
+      if (!needsReconcile()) return;
       const current = latest.current;
       const prevSettled = lastSettledScroll.current;
       const position = root.scrollTop;

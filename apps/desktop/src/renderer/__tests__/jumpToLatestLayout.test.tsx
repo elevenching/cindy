@@ -65,7 +65,7 @@ it('measures the latest window after its React commit when jumping out of histor
     element.scrollTo = scroll;
     await act(async () => jump());
     expect(element.dataset.window).toBe('latest');
-    expect(scroll).toHaveBeenCalledWith({ top: 8000, behavior: 'smooth' });
+    expect(scroll).toHaveBeenCalledWith({ top: 8000, behavior: 'instant' });
     expect(restoreCancelledRef.current).toBe(true);
     expect(restoringRef.current).toBe(false);
     expect(prevScrollHeightRef.current).toBe(0);
