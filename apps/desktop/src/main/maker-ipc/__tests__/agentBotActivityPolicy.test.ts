@@ -194,6 +194,47 @@ describe('agentBotActivityPolicy', () => {
       .toMatchObject({ ids: [], uncovered: ['two', 'three'], unverified: true });
   });
 
+  it('waits silently when both activities have posted progress for the same delegated input', () => {
+    const text = '开始按当前运行版本核查';
+    const request = { id: 'shared-input', text: '已经重启了，核查一下相关任务，没问题就收尾归档吧',
+      delegated: true, progressPosted: true };
+    const activities = [
+      { ...request, activeExecutionPhases: ['working'] as const },
+      { ...request, activeExecutionPhases: ['verifying', 'queued'] as const },
+    ];
+    for (const activity of activities) {
+      expect(resolveAgentBotReply({ requests: [activity], text })).toMatchObject({
+        ids: [], uncovered: [], unverified: false,
+      });
+    }
+    expect(resolveAgentBotReply({ requests: [{ ...activities[0]!, progressPosted: false }], text }))
+      .toMatchObject({ unverified: true });
+  });
+
+  it('keeps verification and explicit messages when a delegated activity has already posted progress', () => {
+    const request = { id: 'one', text: '核查并交付', delegated: true, progressPosted: true,
+      activeExecutionPhases: ['working'] as const };
+    const requests = [request];
+    for (const kind of ['attention', 'question'] as const) {
+      expect(resolveAgentBotReply({ requests, text: '缺少验收资料', kind }))
+        .toMatchObject({ ids: ['one'], kind, unverified: false });
+    }
+    expect(resolveAgentBotReply({ requests, text: '已交付', kind: 'delivery' }))
+      .toMatchObject({ unverified: true });
+    expect(resolveAgentBotReply({ requests, text: '已交付', covered: ['one'] }))
+      .toMatchObject({ unverified: true });
+    for (const phase of ['waiting', 'failed', 'retrying', 'reviewing', 'completed'] as const) {
+      expect(resolveAgentBotReply({ requests: [{ ...request, activeExecutionPhases: ['working', phase] }], text: '还在处理' }))
+        .toMatchObject({ unverified: true });
+    }
+    expect(resolveAgentBotReply({ requests: [{ ...request, activeExecutionPhases: [] }], text: '还在处理' }))
+      .toMatchObject({ unverified: true });
+    expect(resolveAgentBotReply({ requests: [request, { id: 'new', text: '再核对另一项' }], text: '还在处理' }))
+      .toMatchObject({ uncovered: ['new'], unverified: true });
+    expect(resolveAgentBotReply({ requests: [{ ...request, delegated: false }], text: '已核验并交付', kind: 'delivery' }))
+      .toMatchObject({ ids: ['one'], kind: 'delivery', unverified: false });
+  });
+
   it('renders read-only source activity snapshots even when no prior turn is attached', () => {
     const envelope = buildAgentBotActivityTurnEnvelope({
       isInitialTurn: true,

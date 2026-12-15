@@ -20878,9 +20878,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const target = parallelBuddyTarget(readParallelBuddyMeta((await visibleMessage(input.clientId))?.agentMeta), rootId);
         if (!target) throw new Error('The reply lost its input.');
         const posts = await readActivityTurnPosts(owner, sessionId, rootId, input.clientId);
+        const unfinished = projects.filter(project => !project.delivery && project.inputIds.includes(input.clientId));
         return { id: input.clientId, text: target.part ?? input.text, target, silent: target.silent,
-          duplicate: posts.some(post => post.content === text), delegated: projects.some(project =>
-            !project.delivery && project.view.phase !== 'failed' && project.inputIds.includes(input.clientId)) };
+          duplicate: posts.some(post => post.content === text),
+          delegated: unfinished.some(project => project.view.phase !== 'failed'),
+          progressPosted: posts.some(post => post.messageKind === 'progress'),
+          activeExecutionPhases: target.pendingControl || unfinished.some(project => project.view.cancellation)
+            ? [] : unfinished.map(project => project.view.phase) };
       }));
       const primaryTarget = rows[0]!.target;
       const intent = primaryTarget.intent;
@@ -20891,7 +20895,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const result = internal || (coordinated && !text.trim()) ? {
         ids: rows.map(item => item.id), uncovered: [] as string[], kind: undefined, unverified: false,
       } : resolveAgentBotReply({
-        requests: rows.map(({ id, text, silent, duplicate, delegated }) => ({ id, text, silent, duplicate, delegated })),
+        requests: rows,
         text, kind: last.target.replyKind, covered: last.target.coveredInputIds,
       });
       await assertDeliveryCurrent();

@@ -417,7 +417,8 @@ export function agentBotExecutionRequest(
 export type AgentBotReplyKind = Exclude<AgentBotMessageKind, 'closeout'>;
 
 export function resolveAgentBotReply(input: {
-  requests: readonly { id: string; text: string; silent?: boolean; duplicate?: boolean; delegated?: boolean }[];
+  requests: readonly { id: string; text: string; silent?: boolean; duplicate?: boolean; delegated?: boolean;
+    progressPosted?: boolean; activeExecutionPhases?: readonly BuddyActivityPhase[] }[];
   text: string;
   kind?: AgentBotReplyKind;
   covered?: readonly string[];
@@ -427,8 +428,11 @@ export function resolveAgentBotReply(input: {
   const delegated = remaining.some(item => item.delegated);
   const pending = () => ({ ids: [] as string[], uncovered: open.map(item => item.id), kind: 'attention' as const,
     unverified: true });
-  if (!remaining.length) return { ids: [], uncovered: [], kind: 'chat' as const, unverified: false };
   const { kind, covered: selected } = input;
+  const waitingAfterProgress = !kind && !selected && remaining.every(item =>
+    item.progressPosted && item.delegated && item.activeExecutionPhases?.length
+    && item.activeExecutionPhases.every(phase => phase === 'queued' || phase === 'working' || phase === 'verifying'));
+  if (!remaining.length || waitingAfterProgress) return { ids: [], uncovered: [], kind: 'chat' as const, unverified: false };
   if ((delegated && (!kind || kind === 'delivery')) || (open.length > 1 && !selected)
     || selected?.some(id => !input.requests.some(item => item.id === id))) return pending();
   const ids = remaining.filter(item => !selected || selected.includes(item.id)).map(item => item.id);
