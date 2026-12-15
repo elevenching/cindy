@@ -235,6 +235,20 @@ describe('agentBotActivityPolicy', () => {
       .toMatchObject({ ids: ['one'], kind: 'delivery', unverified: false });
   });
 
+  it('lets a verified result complete its own confirmation without a second ordinary reply', () => {
+    const request = { id: 'confirm', text: '用已有证据做最终交付', formalDeliveryPosted: true };
+    const text = '我会核对原执行会话的证据，只发布一次复核结果。';
+    expect(resolveAgentBotReply({ requests: [request], text })).toMatchObject({ ids: [], unverified: false });
+    expect(resolveAgentBotReply({ requests: [request], text, kind: 'delivery' }))
+      .toMatchObject({ ids: [], unverified: false });
+    for (const kind of ['question', 'attention'] as const) {
+      expect(resolveAgentBotReply({ requests: [request], text: '请确认新增验收条件', kind }))
+        .toMatchObject({ ids: ['confirm'], unverified: false, kind });
+    }
+    expect(resolveAgentBotReply({ requests: [request, { id: 'new', text: '再核验另一项' }], text }))
+      .toMatchObject({ ids: ['new'], uncovered: [], unverified: false });
+  });
+
   it('renders read-only source activity snapshots even when no prior turn is attached', () => {
     const envelope = buildAgentBotActivityTurnEnvelope({
       isInitialTurn: true,

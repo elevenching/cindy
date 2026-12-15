@@ -418,17 +418,18 @@ export type AgentBotReplyKind = Exclude<AgentBotMessageKind, 'closeout'>;
 
 export function resolveAgentBotReply(input: {
   requests: readonly { id: string; text: string; silent?: boolean; duplicate?: boolean; delegated?: boolean;
-    progressPosted?: boolean; activeExecutionPhases?: readonly BuddyActivityPhase[] }[];
+    progressPosted?: boolean; formalDeliveryPosted?: boolean; activeExecutionPhases?: readonly BuddyActivityPhase[] }[];
   text: string;
   kind?: AgentBotReplyKind;
   covered?: readonly string[];
 }) {
-  const remaining = input.requests.filter(item => !item.silent && !item.duplicate);
+  const { kind, covered: selected } = input;
+  const remaining = input.requests.filter(item => !item.silent && !item.duplicate
+    && !(item.formalDeliveryPosted && (!kind || kind === 'delivery')));
   const open = remaining.filter(item => !item.delegated);
   const delegated = remaining.some(item => item.delegated);
   const pending = () => ({ ids: [] as string[], uncovered: open.map(item => item.id), kind: 'attention' as const,
     unverified: true });
-  const { kind, covered: selected } = input;
   const waitingAfterProgress = !kind && !selected && remaining.every(item =>
     item.progressPosted && item.delegated && item.activeExecutionPhases?.length
     && item.activeExecutionPhases.every(phase => phase === 'queued' || phase === 'working' || phase === 'verifying'));

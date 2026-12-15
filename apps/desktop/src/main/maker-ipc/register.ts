@@ -20919,7 +20919,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const posts = await readActivityTurnPosts(owner, sessionId, rootId, input.clientId);
         const unfinished = projects.filter(project => !project.delivery && project.inputIds.includes(input.clientId));
         return { id: input.clientId, text: target.part ?? input.text, target, silent: target.silent,
-          duplicate: posts.some(post => post.content === text),
+          duplicate: posts.some(post => !post.formalDelivery && post.content === text),
+          formalDeliveryPosted: !target.pendingControl && posts.some(post => post.formalDelivery === 1),
           delegated: unfinished.some(project => project.view.phase !== 'failed'),
           progressPosted: posts.some(post => post.messageKind === 'progress'),
           activeExecutionPhases: target.pendingControl || unfinished.some(project => project.view.cancellation)

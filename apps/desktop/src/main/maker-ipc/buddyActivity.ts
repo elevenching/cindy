@@ -119,7 +119,8 @@ interface ActivityContext {
   checkpoint?: { sessionId: string; ready?: boolean; nativeFailure?: boolean; settled?: boolean; routeBlocked?: boolean; interrupted?: boolean; deferredForOwnerInput?: true };
   missingReceipt?: { inputId: string; outputId?: string; sessionId: string; nativeFailure?: boolean;
     needsAction?: boolean; actionDelivered?: boolean };
-  publication?: { sessionId: string; text: string; sourceRevision: number; conclusion?: string; outputId?: string; replyToClientId?: string };
+  publication?: { sessionId: string; text: string; sourceRevision: number; conclusion?: string; outputId?: string;
+    replyToClientId?: string; turnId?: string };
   currentReply?: BuddyActivityCurrentReply & { sessionId: string; text: string; conclusion: string; sourceRevision: number };
 }
 
@@ -329,7 +330,7 @@ interface Ports {
   resumeDuplexCloseout?(checkpoint: DuplexCloseoutCheckpoint, sendOrdinaryCheckpoint: () => Promise<SendResult>): void;
   publish(sessionId: string, clientId: string, message: string,
     stillNeeded?: () => boolean | Promise<boolean>, replyToClientId?: string,
-    duplexSources?: { rootId: string; inputIds: string[]; messageKind?: AgentBotMessageKind },
+    duplexSources?: { rootId: string; inputIds: string[]; messageKind?: AgentBotMessageKind; turnId?: string },
     questionSource?: BuddyActivityQuestionSource): Promise<void>;
   closeout?(input: { sessionId: string; parentSessionId: string; finishedReportAt: number; botId: string }): void;
 }
@@ -670,7 +671,8 @@ async function deliverResult(ports: ReceiptPorts, row: Row) {
   const verifiedRecipient = () => canonicalMatches(ports, row, publication.sessionId);
   if (duplex) {
     await ports.publish(publication.sessionId, resultClientId(row), publication.text,
-      verifiedRecipient, parallelReplyToClientId, { rootId: duplex.rootId, inputIds: duplex.inputIds });
+      verifiedRecipient, parallelReplyToClientId, { rootId: duplex.rootId, inputIds: duplex.inputIds,
+        ...(publication.turnId && { turnId: publication.turnId }) });
   } else {
     await ports.publish(publication.sessionId, resultClientId(row), publication.text, verifiedRecipient, parallelReplyToClientId);
   }
@@ -1078,6 +1080,7 @@ export function createBuddyActivityService() {
         const sourceLink = context.missingReceipt && current.childSessionId
           ? `\n\n[${t('chat.botTaskLetter.openTask')}](${activityTaskLink(current.childSessionId, ports.deviceId)})` : '';
         const publication = { sessionId, text: text + sourceLink, sourceRevision: current.runSequence, conclusion: text,
+          ...(context.duplex && caller.requestId && { turnId: caller.requestId }),
           ...(context.parallelReplyToClientId && { replyToClientId: context.parallelReplyToClientId }) };
         if (currentReply) {
           if (sessionId !== caller.sessionId) return fail('NOT_FOUND', 'The owner reply recipient changed.');

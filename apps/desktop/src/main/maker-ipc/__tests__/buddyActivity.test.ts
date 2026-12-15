@@ -11,7 +11,7 @@ import { settleBuddyActivityCurrentReply } from '../../localDb/worker/opHandlers
 import type { DbTransport } from '../../localDb/client/DbTransport.js';
 import { canUseActivityCheckpoint, canUseCanonicalBuddyCheckpoint, readBuddyActivityCheckpoint } from '../botTaskCoordination.js';
 import { agentBotAnswerId, readParallelBuddyMeta, type ParallelBuddyMeta } from '../../../shared/buddyParallelDm.js';
-import { agentBotPublicationId, patchAgentBotTarget, readAgentBotCloseoutMaterial, readAgentBotContinuationOwnerText, readAgentBotControlSource, visibleDuplexGoals, readAgentBotActivityQuestionSource, readAgentBotBackground, readAgentBotDiscussionModel, readAgentBotEventIndex, reserveAgentBotAutomaticTurns, isAgentBotReceiptCurrent, readAgentBotGoalVersion, listAgentBotUnobservedPublications, readAgentBotRelayedEvidence, settleAgentBotExecutionTarget, updateAgentBotInput } from '../agentBotLedger.js';
+import { agentBotPublicationId, patchAgentBotTarget, readAgentBotCloseoutMaterial, readAgentBotContinuationOwnerText, readAgentBotControlSource, visibleDuplexGoals, readAgentBotActivityQuestionSource, readAgentBotBackground, readAgentBotDiscussionModel, readAgentBotEventIndex, reserveAgentBotAutomaticTurns, isAgentBotReceiptCurrent, readAgentBotGoalVersion, listAgentBotUnobservedPublications, readAgentBotRelayedEvidence, readActivityTurnPosts, settleAgentBotExecutionTarget, updateAgentBotInput } from '../agentBotLedger.js';
 import { AGENT_BOT_BACKGROUND_BUDGET, buildAgentBotActivityTurnEnvelope } from '../agentBotActivityPolicy.js';
 import { readAgentBotRoute } from '../agentBotDuplex.js';
 import { readAgentBotActivityInbox, readAgentBotLifecycle, readAgentBotLifecycles, writeAgentBotActivityArchive, writeAgentBotActivityCloseout } from '../agentBotActivityInbox.js';
@@ -2136,7 +2136,8 @@ it('uses the same owner update for two sequential reports and closes out while k
 it.each(['terminal error', 'restart'])('keeps a successful execution reviewable after a checkpoint %s', async (interruption) => {
   const f = fixture();
   const send = vi.fn(f.ports.send);
-  const ports = { ...f.ports, send };
+  const notify = vi.fn(f.ports.publish);
+  const ports = { ...f.ports, send, publish: notify };
   const activity = mustRead(await f.service.run({ sessionId: 'lead', requestId: 'A', parallelReplyToClientId: 'A',
     duplex: { rootId: 'A', inputIds: ['A'] },
   }, { action: 'dispatch', key: 'retain-result', title: 'Previous work', message: 'Read A' }, ports));
@@ -2173,8 +2174,27 @@ it.each(['terminal error', 'restart'])('keeps a successful execution reviewable 
   expect(await f.service.run(followUp, publish, ports)).toMatchObject({ ok: true });
   expect([...f.chat.values()].map(({ message }) => message).filter(message => message === publish.conclusion))
     .toEqual([publish.conclusion]);
+  expect(notify).toHaveBeenCalledExactlyOnceWith('lead', 'buddy-activity:result:' + activity.id, publish.conclusion,
+    expect.any(Function), 'A', { rootId: 'A', inputIds: ['A'], turnId: 'check-saved-result' });
   expect(f.starts).toEqual([activity.sessionId]);
   expect(send).toHaveBeenCalledOnce();
+});
+
+it('reads a sealed public verification result only in the matching activity and confirmation turn', async () => {
+  const insert = sqlite.prepare(`INSERT INTO messages(id,session_id,client_id,role,content,agent_meta,created_at)
+    VALUES (?,'lead',?,'assistant',?,?,100)`);
+  const post = (id: string, rootId: string, turnId: string, botPrivateReply = false) => {
+    const clientId = 'buddy-activity:result:' + id;
+    insert.run(clientId, clientId, id, JSON.stringify({ turnCompleted: true, botPrivateReply,
+      buddyParallel: { surface: 'agent-duplex', rootId, turnId, messageKind: 'delivery', inputIds: ['old'] } }));
+  };
+  post('72', 'activity', 'confirm');
+  post('other activity', 'sibling', 'confirm');
+  post('private delivery', 'activity', 'confirm', true);
+  const owner = { db, assertCurrent() {} };
+  expect(await readActivityTurnPosts(owner, 'lead', 'activity', 'confirm'))
+    .toEqual([{ content: '72', messageKind: 'delivery', formalDelivery: 1 }]);
+  expect(await readActivityTurnPosts(owner, 'lead', 'activity', 'another-request')).toEqual([]);
 });
 
 it('surfaces an actionable reminder when receipt collection also ends without a receipt', async () => {

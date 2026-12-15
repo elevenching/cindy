@@ -152,13 +152,18 @@ export function agentBotEvidenceTurnId(rootId: string, inputId: string, purpose:
 }
 
 export async function readActivityTurnPosts(owner: Ledger, sessionId: string, rootId: string, turnId: string) {
+  const formalDelivery = sql`${messages.clientId} like 'buddy-activity:result:%'
+    and json_extract(${duplexMetaJson}, '$.buddyParallel.messageKind') = 'delivery'
+    and json_extract(${duplexMetaJson}, '$.turnCompleted') = 1
+    and coalesce(json_extract(${duplexMetaJson}, '$.botPrivateReply'), 0) = 0`;
   const rows = await owner.db.select({ content: messages.content,
     messageKind: sql<string | null>`json_extract(${duplexMetaJson}, '$.buddyParallel.messageKind')`,
+    formalDelivery: sql<number>`case when ${formalDelivery} then 1 else 0 end`,
   }).from(messages)
     .where(and(eq(messages.sessionId, sessionId), eq(messages.role, 'assistant'), isNull(messages.rewindAt),
       duplexSurface, sql`json_extract(${duplexMetaJson}, '$.buddyParallel.rootId') = ${rootId}
         and json_extract(${duplexMetaJson}, '$.buddyParallel.turnId') = ${turnId}
-        and json_extract(${duplexMetaJson}, '$.buddyParallel.origin') = 'activity_post'`));
+        and (json_extract(${duplexMetaJson}, '$.buddyParallel.origin') = 'activity_post' or (${formalDelivery}))`));
   owner.assertCurrent();
   return rows;
 }
