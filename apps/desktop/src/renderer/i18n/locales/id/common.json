@@ -15999,6 +15999,13 @@
         "routerModelDetail": "“{{model}}” tidak tersedia. Pilih model lain atau kembali mengikuti default, lalu coba lagi.",
         "routerModel": "Model chat utama tidak tersedia. Pesanmu disimpan dan tidak ada pekerjaan yang ditugaskan."
       },
+      "routingFailure": {
+        "format": "Model tidak dapat menghasilkan keputusan penugasan yang valid.",
+        "target": "Aktivitas yang dimaksud tidak jelas atau tidak tersedia.",
+        "scope": "Tindakan ini memerlukan izin yang belum diberikan.",
+        "routerModel": "Model obrolan utama tidak tersedia atau telah mencapai batas penggunaan.",
+        "unavailable": "Permintaan ini tidak dapat ditugaskan."
+      },
       "routingSkipped": "Beberapa aktivitas dilewati",
       "routingUnavailable": "Aktivitas tidak tersedia",
       "archivedStatusDetail": "Diarsipkan · Status sebelumnya: {{phase}}",

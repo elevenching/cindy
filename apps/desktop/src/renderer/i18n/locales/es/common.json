@@ -16159,6 +16159,13 @@
         "routerModelDetail": "«{{model}}» no está disponible. Elige otro modelo o vuelve a seguir el valor predeterminado e inténtalo de nuevo.",
         "routerModel": "El modelo del chat principal no está disponible. Tu mensaje se guardó y no se asignó ningún trabajo."
       },
+      "routingFailure": {
+        "format": "El modelo no pudo generar una asignación válida.",
+        "target": "La actividad de destino no está clara o no está disponible.",
+        "scope": "Falta la autorización necesaria para esta acción.",
+        "routerModel": "El modelo del chat principal no está disponible o alcanzó su límite de uso.",
+        "unavailable": "No se pudo asignar esta solicitud."
+      },
       "routingSkipped": "Se omitieron algunas actividades",
       "routingUnavailable": "Actividad no disponible",
       "archivedStatusDetail": "Archivada · Estado anterior: {{phase}}",

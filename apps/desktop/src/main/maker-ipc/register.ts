@@ -159,7 +159,7 @@ import {
 import {
   agentBotEvidenceTurnId, agentBotPublicationId, duplexMetaJson, duplexPaused, duplexRoot, duplexRootInput, duplexState, duplexSurface, duplexTargets, patchAgentBotTarget,
   readActivityTurnPosts, visibleDuplexGoals, readAgentBotControlSource, readAgentBotCloseoutMaterial, readAgentBotContinuationOwnerText, readAgentBotActivityQuestionSource, readAgentBotActivityRoot, readAgentBotBackground, readAgentBotDiscussionModel, readAgentBotEventIndex, readAgentBotGoalVersion, readAgentBotRelayedEvidence, isAgentBotReceiptCurrent,
-  listAgentBotUnobservedPublications, reserveAgentBotAutomaticTurns, updateAgentBotInput,
+  listAgentBotUnobservedPublications, reserveAgentBotAutomaticTurns, updateAgentBotInput, failAgentBotRouting, retryAgentBotRouting,
 } from './agentBotLedger.js';
 import { agentBotCoordinator, discussionEvidence, readAgentBotDiscussionPost, readAgentBotNextWave,
   runAgentBotDiscussion, summarizeAgentBotParticipants, checkAgentBotParticipants } from './agentBotCollaboration.js';
@@ -180,7 +180,7 @@ import { listRecycleRecordsWithHistory, worktreeGeneration } from '../worktree/r
 import { recyclePolicy } from '../worktree/recyclePolicy.js';
 import { restoreTaskImageRows } from '../cindy-media/taskImageDelivery.js';
 import { readAgentBotActivityTranscript } from './agentBotActivityTranscript.js';
-import { authorizeAgentBotActions, type AgentBotAction, type AgentBotControlFacts, type AgentBotControlGrant } from './agentBotDecision.js';
+import { AgentBotDecisionProblem, authorizeAgentBotActions, type AgentBotAction, type AgentBotControlFacts, type AgentBotControlGrant } from './agentBotDecision.js';
 import { type AgentBotDecisionRequest, agentBotMergedReplyInstruction, createAgentBotDuplex, waitForAgentBotBarrier, type ActivitySummary } from './agentBotDuplex.js';
 import {
   buildAgentBotActivityCloseoutEnvelope,
@@ -20448,6 +20448,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     activityReceipt?: ParallelBuddyMeta['receipt'],
     manualReply?: { lane: string; source: string; retryInput: string; rootId: string; botId: string },
     systemEvent?: ParallelBuddyMeta['systemEvent'],
+    retry?: { clientId: string; failureId: string },
   ) => {
     if (manualReply) assertAdmissionCurrent?.();
     const owner = buddyActivityOwner();
@@ -20570,6 +20571,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         log.warn('Agent Bot delivery watermark deferred');
       }
     };
+    if (retry) {
+      const previous = await visibleMessage(retry.clientId);
+      const meta = readParallelBuddyMeta(previous?.agentMeta);
+      if (previous?.role !== 'user' || meta?.surface !== 'agent-duplex'
+        || !retryAgentBotRouting(meta, retry.failureId)) return;
+      const body = readAgentBotInputBody(previous.content);
+      if (body.activityRootId) return;
+      send = { clientId: retry.clientId, text: extractPlainText(previous.content),
+        replyToClientId: body.replyQuote?.clientId, attachmentNames: body.duplexAttachments?.map(file => file.name) };
+    }
     const inputIdentity = agentBotAttachmentIdentity(sendFiles);
     const admittedSend = send && { ...send,
       ...(sendFiles.length && { attachmentNames: sendFiles.map(file => file.name) }),
@@ -20692,6 +20703,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const prepareRouting = async ([input, activities, signal, resolvedQuotedId, quotedContext]: AgentBotDecisionRequest,
       batchSources?: string[]): Promise<AgentBotRoutingOptions> => {
       const quote = input.replyToClientId ? await visibleMessage(input.replyToClientId) : undefined;
+      if (input.replyToClientId && !quote && !input.activityRootId && !input.receipt && !input.systemEvent) {
+        throw new AgentBotDecisionProblem('target', 'The quoted message is no longer available.');
+      }
       const quotedInputIds = quote?.role === 'user' && input.replyToClientId ? [input.replyToClientId]
         : readParallelBuddyMeta(quote?.agentMeta)?.inputIds ?? (quote?.replyId ? [quote.replyId] : undefined);
       const projects = await buddyActivities.listDuplexProjects(sessionId, buddyReceiptPorts(owner), { exhaustive: true });
@@ -20851,6 +20865,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         scope, legacyScope: [...scope, ...model], modelIdentity: JSON.stringify([...model, nativeRoute.effort]), ...eventIndex,
         attachments: [...inputAttachments, ...quoteAttachments],
         onRepair: reason => log.info('Agent Bot decision repair', { reason }),
+        onDecisionFailure: details => log.warn('Agent Bot decision rejected', details),
         participantModels: await participantModels(currentBuddy),
         archived: (await readAgentBotActivityInbox(owner.db, { sessionId, archived: true },
           { botId: start.botId, clearedAt: start.session.clearedAt }, [], owner.pending))
@@ -21020,6 +21035,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         assertAdmissionCurrent?.();
         await assertCurrent();
         assertAdmissionCurrent?.();
+        if (retry) {
+          if (!await updateAgentBotInput(owner, sessionId, input.clientId, meta =>
+            retryAgentBotRouting(meta, retry.failureId))) return 'duplicate';
+          await broadcastMessageAgentMetaUpdate(sessionId, input.clientId, ownerScope)
+            .catch(() => log.warn('Agent Bot routing retry update deferred'));
+          return 'accepted';
+        }
         const previous = await visibleMessage(input.clientId);
         assertAdmissionCurrent?.();
         if (previous) {
@@ -21202,6 +21224,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const text = [...items, issue, clarification, reply].filter(Boolean).join('\n\n');
         if (text) await owner.publish(sessionId, agentBotPublicationId(input.clientId, input.clientId, items.length ? 'status' : reply ? 'reply' : 'clarification'),
           text, async () => { await assertCurrent(); return true; }, input.clientId);
+      },
+      failRouting: async (input, issue) => {
+        log.warn('Agent Bot main chat routing failed', { issue });
+        const failure = { id: createId(), issue };
+        if (!await updateAgentBotInput(owner, sessionId, input.clientId, meta => failAgentBotRouting(meta, failure))) return false;
+        await broadcastMessageAgentMetaUpdate(sessionId, input.clientId, ownerScope)
+          .catch(() => log.warn('Agent Bot routing failure update deferred'));
+        return true;
       },
       beginDecision: async input => {
         if (await updateAgentBotInput(owner, sessionId, input.clientId, meta =>
@@ -21799,6 +21829,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (isDeviceLinkInvoke()) throwIpcError('PERMISSION_DENIED', 'Parallel buddy input is local-only.');
     assertTrustedAppRendererEvent(event);
     const sessionId = requireSessionId(rawSessionId);
+    if (payload && typeof payload === 'object' && 'retryClientId' in payload) {
+      const { retryClientId, failureId } = payload as { retryClientId: unknown; failureId?: unknown };
+      if (typeof retryClientId !== 'string' || !/^\S{1,1024}$/.test(retryClientId)
+        || typeof failureId !== 'string' || !/^\S{1,128}$/.test(failureId)) {
+        throwIpcError('INVALID_PARAMS', 'Invalid Agent Bot routing retry.');
+      }
+      await submitBuddyParallelInput(sessionId, undefined, undefined, true, undefined, undefined,
+        [], undefined, undefined, undefined, { clientId: retryClientId, failureId });
+      return;
+    }
     const input = payload as (Partial<ParallelBuddyInput> & { files?: unknown }) | null;
     if (!input || typeof input.clientId !== 'string' || !/^buddy-parallel:[a-f0-9-]{36}$/.test(input.clientId) ||
       typeof input.text !== 'string' || input.text.length > 32_000 ||

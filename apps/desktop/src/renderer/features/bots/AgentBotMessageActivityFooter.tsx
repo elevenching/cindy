@@ -1,13 +1,14 @@
 import { useState, type ReactNode } from 'react';
 import { AlertCircle, Check, ChevronDown, ListTree } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { Button } from '@/components/ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { SHARE_EXCLUDE_ATTR } from '@/lib/shareConversationImage';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import { localizeSubscriptionAccountError } from '@cindy/maker-shared/error-redaction';
 import type { AgentBotActivityItem } from '../../../shared/agentBotActivities';
-import { parallelBuddyTargets, type AgentBotInputTarget, type ParallelBuddyMeta } from '../../../shared/buddyParallelDm';
+import { agentBotRoutingIssues, parallelBuddyTargets, type AgentBotInputTarget, type ParallelBuddyMeta } from '../../../shared/buddyParallelDm';
 import { openActivity } from './AgentBotActivityWorkspace';
 
 type ActivitySummaries = ReadonlyMap<string, AgentBotActivityItem>;
@@ -48,13 +49,13 @@ function inputStatus(target: AgentBotInputTarget) {
   }
 }
 
-function ActivityFooter({ children, align }: { children: ReactNode; align: 'start' | 'end' }) {
+function ActivityFooter({ children, align, wrap }: { children: ReactNode; align: 'start' | 'end'; wrap?: boolean }) {
   return <div
     data-agent-bot-activity-footer=""
     data-chat-copy-exclude
     {...{ [SHARE_EXCLUDE_ATTR]: '' }}
-    className={cn('mt-1 flex h-7 w-0 min-w-full select-none items-center gap-1 text-12 text-[var(--text-secondary)]',
-      align === 'end' ? 'justify-end' : 'justify-start')}
+    className={cn('mt-1 flex w-0 min-w-full select-none items-center gap-1 text-12 text-[var(--text-secondary)]',
+      wrap ? 'min-h-7 flex-wrap' : 'h-7', align === 'end' ? 'justify-end' : 'justify-start')}
   >{children}</div>;
 }
 
@@ -82,16 +83,37 @@ export function AgentBotActivityReplyLink({ botId, sessionId, rootId, speakerLab
   </ActivityFooter>;
 }
 
-export function AgentBotUserActivityFooter({ meta, clientId, supplementRootId, botId, sessionId, summaries }: {
+export function AgentBotUserActivityFooter({ meta, clientId, supplementRootId, botId, sessionId, summaries, canRetryRouting }: {
   meta: ParallelBuddyMeta;
   clientId: string;
   supplementRootId?: string;
   botId?: string;
   sessionId?: string;
   summaries?: ActivitySummaries;
+  canRetryRouting?: boolean;
 }) {
   const { t, i18n } = useTranslation();
   const [expanded, setExpanded] = useState(false);
+  const [retrying, setRetrying] = useState(false);
+  const routingFailure = meta.state === 'failed' ? meta.routingFailure : undefined;
+  if (routingFailure && agentBotRoutingIssues.includes(routingFailure.issue)) {
+    return <ActivityFooter align="end" wrap>
+      <span role="status" className="min-w-0 break-words text-[var(--error-fg)]">
+        {t('bots.activity.routingFailure.' + routingFailure.issue)}
+      </span>
+      {canRetryRouting && sessionId && <Button type="button" variant="secondary" size="xs" compact
+        loading={retrying} onClick={async () => {
+          setRetrying(true);
+          try {
+            await window.electronAPI.maker.input.sendParallelBuddy(sessionId, { retryClientId: clientId, failureId: routingFailure.id });
+          } catch {
+            toast.error(t('bots.duplex.sendFailed'));
+          } finally {
+            setRetrying(false);
+          }
+        }}>{t('bots.retry')}</Button>}
+    </ActivityFooter>;
+  }
   const targets = agentBotMessageActivityTargets(meta, clientId, supplementRootId);
   const language = i18n?.resolvedLanguage ?? i18n?.language;
   const entries = targets.map(target => {

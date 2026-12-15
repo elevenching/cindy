@@ -15938,6 +15938,13 @@
         "routerModelDetail": "「{{model}}」不可用。請重擇，或恢復隨預設而後試。",
         "routerModel": "主聊之模今不可用，訊已存、事未遣。"
       },
+      "routingFailure": {
+        "format": "模型未能得可用之分派結果。",
+        "target": "所指活動未明，或已不可用。",
+        "scope": "此舉尚缺所需授權。",
+        "routerModel": "主聊模型暫不可用，或用量已達上限。",
+        "unavailable": "此令暫不能分派。"
+      },
       "routingSkipped": "有事未行",
       "routingUnavailable": "此事不可行",
       "archivedStatusDetail": "已藏 · 原狀：{{phase}}",

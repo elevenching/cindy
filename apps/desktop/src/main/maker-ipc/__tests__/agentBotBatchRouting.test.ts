@@ -3,6 +3,10 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createAgentBotDuplex, type AgentBotDuplexPorts, type AgentBotRoutingInput } from '../agentBotDuplex.js';
+import { failAgentBotRouting, retryAgentBotRouting } from '../agentBotLedger.js';
+import { AgentBotDecisionProblem } from '../agentBotDecision.js';
+import { AgentBotRoutingUnavailable } from '../agentBotRoutingRuntime.js';
+import { readParallelBuddyMeta, type ParallelBuddyMeta } from '../../../shared/buddyParallelDm.js';
 import { routeAgentBotBatch, routeAgentBotInput, type AgentBotRoutingOptions } from '../agentBotRoutingHistory.js';
 import { beginAgentBotCacheDiagnostic, clearAgentBotCacheDiagnostics, observeAgentBotCacheRequest } from '../../maker-host/agent-bot-cache-diagnostics.js';
 
@@ -897,16 +901,60 @@ it.each([
   expect(f.calls).toHaveLength(1);
 });
 
-it('reports a persistent empty decision to the user without guessing a destination', async () => {
+it('keeps an invalid decision retryable across restart and dispatches the original input once', async () => {
   const h = queue();
-  const silent = { targets: [], noAction: true };
-  const f = await classifier(silent, silent);
-  h.ports.decide = input => routeAgentBotInput(f.options(input.clientId, input.text));
-  h.ports.notice = async (input, notice) => { h.trace.push(input.clientId + ' ' + notice.issue); };
-  await h.submit('update', { text: '文件传好了' });
+  const invalid = 'not-json with private content';
+  const f = await classifier(invalid, invalid, { targets: [{ activityId: '运输' }] });
+  const onDecisionFailure = vi.fn();
+  const original = { clientId: 'update', text: '文件传好了', replyToClientId: 'quote', attachmentNames: ['report.pdf'] };
+  let meta: ParallelBuddyMeta = { rootId: original.clientId, state: 'accepted', surface: 'agent-duplex' };
+  h.ports.decide = input => routeAgentBotInput(f.options(input.clientId, input.text, { onDecisionFailure }));
+  h.ports.failRouting = async (_input, issue) => {
+    const failed = failAgentBotRouting(meta, { id: 'failure-1', issue });
+    if (!failed) return false;
+    meta = failed;
+    return true;
+  };
+  await h.duplex.submit(original, h.ports);
+  await vi.waitFor(() => expect(meta).toMatchObject({ state: 'failed', targets: [], routingFailure: { issue: 'format' } }));
+  expect(onDecisionFailure.mock.calls).toEqual([[{
+    reason: 'format', stage: 'repair', outputShape: 'other', outputChars: invalid.length,
+  }]]);
+  expect(h.trace).toEqual(['receive update']);
+
+  const restarted = createAgentBotDuplex();
+  meta = readParallelBuddyMeta(JSON.stringify({ buddyParallel: meta }))!;
+  const ports: AgentBotDuplexPorts = {
+    ...h.ports,
+    receive: async () => {
+      const claimed = retryAgentBotRouting(meta, 'failure-1');
+      if (!claimed) return 'duplicate';
+      meta = claimed;
+      return 'accepted';
+    },
+    decide: async (...args) => {
+      expect(args[0]).toEqual(original);
+      return h.ports.decide(...args);
+    },
+  };
+  await Promise.all([restarted.submit(original, ports), restarted.submit(original, ports)]);
   await vi.waitFor(() => expect(h.trace).toContain('settle update'));
-  expect(h.trace).toEqual(['receive update', 'update review', 'settle update']);
-  expect(f.calls).toHaveLength(2);
+  expect(meta.routingFailure).toBeUndefined();
+  expect(h.trace).toEqual(['receive update', 'bind update 运输', 'run 运输', 'settle update']);
+  expect(f.calls).toHaveLength(3);
+});
+
+it.each([
+  [new AgentBotDecisionProblem('target', 'Missing activity'), 'target'],
+  [new AgentBotDecisionProblem('scope', 'Missing authorization'), 'scope'],
+  [new AgentBotRoutingUnavailable('Model did not finish'), 'routerModel'],
+])('persists the correct main-chat failure category for %s', async (error, issue) => {
+  const h = queue();
+  h.ports.decide = async () => { throw error; };
+  h.ports.failRouting = vi.fn(async () => true);
+  await h.submit('update');
+  await vi.waitFor(() => expect(h.ports.failRouting).toHaveBeenCalledWith({ clientId: 'update', text: 'update' }, issue));
+  expect(h.trace).toEqual(['receive update']);
 });
 
 it('keeps background observations silent when a user result in the same batch needs repair', async () => {

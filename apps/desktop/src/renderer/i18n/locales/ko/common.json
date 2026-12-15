@@ -15938,6 +15938,13 @@
         "routerModelDetail": "“{{model}}”을(를) 사용할 수 없습니다. 모델을 다시 선택하거나 기본값 따르기로 돌아간 후 다시 시도하세요.",
         "routerModel": "메인 채팅 모델을 사용할 수 없습니다. 메시지는 저장되었고 작업은 할당되지 않았습니다."
       },
+      "routingFailure": {
+        "format": "모델이 유효한 배정 결과를 반환하지 못했습니다.",
+        "target": "대상 활동이 불분명하거나 사용할 수 없습니다.",
+        "scope": "요청한 작업에 필요한 권한이 없습니다.",
+        "routerModel": "메인 채팅 모델을 사용할 수 없거나 사용량 한도에 도달했습니다.",
+        "unavailable": "요청을 배정할 수 없습니다."
+      },
       "routingSkipped": "일부 활동을 건너뛰었습니다",
       "routingUnavailable": "활동을 사용할 수 없음",
       "archivedStatusDetail": "보관됨 · 이전 상태: {{phase}}",

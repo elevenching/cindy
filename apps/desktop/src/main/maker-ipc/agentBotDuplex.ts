@@ -5,7 +5,7 @@ import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 import { AgentBotDecisionProblem, agentBotDecisionObject, type AgentBotAction, type AgentBotAuthority, type AgentBotControlGrant } from './agentBotDecision.js';
 import { redactLocalPathText } from './coldPiRehydrationFailure.js';
 import { AgentBotRouterModelUnavailable, AgentBotRoutingUnavailable } from './agentBotRoutingRuntime.js';
-import type { AgentBotActivityIdentity, AgentBotCollaborationMode, AgentBotReceiptSource, AgentBotContextTurnRef, AgentBotInputTarget, AgentBotRouteContext, AgentBotTargetIntent, ParallelBuddyInput, ParallelBuddyMeta } from '../../shared/buddyParallelDm.js';
+import type { AgentBotActivityIdentity, AgentBotCollaborationMode, AgentBotReceiptSource, AgentBotContextTurnRef, AgentBotInputTarget, AgentBotRouteContext, AgentBotRoutingIssue, AgentBotTargetIntent, ParallelBuddyInput, ParallelBuddyMeta } from '../../shared/buddyParallelDm.js';
 import type { AgentBotActivityArchiveResult, AgentBotActivityCloseout } from '../../shared/agentBotActivities.js';
 
 import {
@@ -357,7 +357,7 @@ export function readAgentBotRoute(text: string | Record<string, unknown>, candid
       }
       const id = target.activityId;
       if (typeof id !== 'string' || !id.trim() || id.length > 256 || (!partial && (ids.has(id) || !eligible(id)))) {
-        throw new Error('Agent Bot decision did not name a distinct available activity.');
+        throw new AgentBotDecisionProblem('target', 'Agent Bot decision did not name a distinct available activity.');
       }
       const intent = readIntent(target.intent);
       if (ids.has(id)) {
@@ -395,12 +395,12 @@ export function readAgentBotRoute(text: string | Record<string, unknown>, candid
     const restoreActivityId = route.restoreActivityId;
     if (restoreActivityId !== undefined && (typeof restoreActivityId !== 'string' || !index?.archivedIds?.has(restoreActivityId)
       || route.targets.length || route.statusActivityIds || route.reply || route.clarification)) {
-      throw new Error('Restoration needs one identified archived activity.');
+      throw new AgentBotDecisionProblem('target', 'Restoration needs one identified archived activity.');
     }
     const statusIds = route.statusActivityIds;
     if (statusIds !== undefined && (!Array.isArray(statusIds) || statusIds.length > 24
       || !statusIds.every(id => typeof id === 'string' && (index?.backgroundActivityIds?.has(id) || candidates.some(candidate => candidate.id === id))))) {
-      throw new Error('Invalid Agent Bot status targets.');
+      throw new AgentBotDecisionProblem('target', 'Invalid Agent Bot status targets.');
     }
     const reply = typeof route.reply === 'number' && Number.isFinite(route.reply) ? String(route.reply) : route.reply;
     if (reply !== undefined && (typeof reply !== 'string' || !reply.trim() || reply.length > 600)) {
@@ -539,6 +539,7 @@ export interface AgentBotDuplexPorts {
   publish(rootId: string, inputs: Input[], text: string, statusOnly?: true): Promise<{
     published: boolean; delegated: boolean; delivered: boolean; uncovered?: readonly string[];
   }>;
+  failRouting?(input: Input, issue: AgentBotRoutingIssue): Promise<boolean>;
   settle(input: Input, rootId: string, result: 'completed' | 'failed' | 'interrupted', delegated?: boolean,
     retryFrom?: 'failed' | 'interrupted', failureReason?: string): Promise<void>;
   afterPublishSettle?(
@@ -621,6 +622,17 @@ const MAX_ACTIVE = 4;
 const BACKGROUND_FAIRNESS_MS = 10_000;
 const BACKGROUND_DECISION_TIMEOUT_MS = 45_000;
 const BACKGROUND_USER_GRACE_MS = 1_500;
+
+function routingFailureIssue(error: unknown): AgentBotRoutingIssue {
+  const code = (error as { code?: unknown } | null)?.code;
+  if (error instanceof AgentBotRouterModelUnavailable || error instanceof AgentBotRoutingUnavailable
+    || code === 'AGENT_BOT_AUXILIARY_UNAVAILABLE') return 'routerModel';
+  if (code === 'PERMISSION_DENIED') return 'scope';
+  if (!(error instanceof AgentBotDecisionProblem)) return 'unavailable';
+  if (error.reason === 'scope') return 'scope';
+  if (error.reason === 'target' || error.reason === 'reference' || error.reason === 'evidence') return 'target';
+  return 'format';
+}
 
 class DeferredObservation extends Error {}
 
@@ -1006,6 +1018,8 @@ export function createAgentBotDuplex() {
 
   async function route(chat: Chat, input: Input, ports: AgentBotDuplexPorts, alreadyBound?: string, restoredTargets?: AgentBotInputTarget[], direct = false, prepared?: Route, decisionGroup?: symbol, retriedBackground = false, retryAlone = false) {
     let boundRoots = [input.clientId];
+    let canRetryRouting = !alreadyBound && !restoredTargets && !direct
+      && !input.activityRootId && !input.receipt && !input.systemEvent;
     try {
       const { signal } = chat.controller;
       await ports.waitUntilReady(signal);
@@ -1086,6 +1100,7 @@ export function createAgentBotDuplex() {
         if (restore && !input.receipt && !input.systemEvent) {
           if (explicitRoot || routes.length || moves.length) throw new Error('Invalid Agent Bot restore request.');
           const approved = await ports.authorize?.(input, [{ id: restore, action: 'restore' }], signal, false);
+          canRetryRouting = false;
           const restored = approved?.length === 1 && approved[0]?.action === 'restore' && approved[0].id === restore
             && await ports.restore?.(input, approved[0]);
           notice = restored ? { statusActivityIds: [restore], restored: true } : { issue: 'scope' };
@@ -1110,6 +1125,7 @@ export function createAgentBotDuplex() {
           }
         }
         if (notice && !routes.length) {
+          canRetryRouting = false;
           await ports.notice?.(input, notice).catch(error => {
             if (!routes.length) throw error;
             ports.warn(error);
@@ -1144,7 +1160,7 @@ export function createAgentBotDuplex() {
         if (!batchCandidates && routes.some(target => 'activityId' in target
           && !allowed.has(target.activityId)
           && !(lifecycleTarget(target) && candidates.has(target.activityId)))) {
-          throw new Error('The selected activity is no longer available.');
+          throw new AgentBotDecisionProblem('target', 'The selected activity is no longer available.');
         }
         await ports.waitUntilReady(signal);
         signal.throwIfAborted();
@@ -1152,6 +1168,7 @@ export function createAgentBotDuplex() {
           const reserved = await ports.reserveReceipt?.(input, targets);
           targets = Array.isArray(reserved) ? reserved : reserved ? targets : [];
         }
+        canRetryRouting = false;
         if (!targets.length) {
           if (!ports.skip) throw new Error('Agent Bot cannot persist an empty decision.');
           await ports.skip(input, notice?.issue || notice?.clarification !== undefined ? 'clarifying' : notice?.statusActivityIds?.length || notice?.reply ? 'displayed' : undefined);
@@ -1280,6 +1297,13 @@ export function createAgentBotDuplex() {
       if (error instanceof DeferredObservation && !retriedBackground) throw error;
       if (!chat.controller.signal.aborted) {
         ports.warn(error);
+        if (canRetryRouting && await ports.failRouting?.(input, routingFailureIssue(error)).catch(failure => {
+          ports.warn(failure);
+          return false;
+        })) {
+          pump(chat);
+          return false;
+        }
         if (!input.receipt && !input.systemEvent && !alreadyBound && !restoredTargets) {
           const issue = error instanceof AgentBotRouterModelUnavailable ? 'routerModel'
             : error instanceof AgentBotRoutingUnavailable ? 'unavailable' : 'review';

@@ -7529,7 +7529,7 @@ interface ElectronAPI {
       cb: (payload: import('../shared/agentInputQueue').AgentInputProjection) => void,
     ) => () => void;
     input: {
-      sendParallelBuddy: (sessionId: string, payload: import('../shared/buddyParallelDm').ParallelBuddySend) => Promise<void>;
+      sendParallelBuddy: (sessionId: string, payload: import('../shared/buddyParallelDm').ParallelBuddySend | import('../shared/buddyParallelDm').ParallelBuddyRetry) => Promise<void>;
       getProjection: (
         sessionId: string,
       ) => Promise<import('../shared/agentInputQueue').AgentInputProjection>;

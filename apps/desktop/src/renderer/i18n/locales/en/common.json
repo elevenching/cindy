@@ -16015,6 +16015,13 @@
         "routerModelDetail": "“{{model}}” is unavailable. Choose another model or return to following the default, then try again.",
         "routerModel": "The main-chat model is unavailable. Your message was saved and no work was assigned."
       },
+      "routingFailure": {
+        "format": "The model couldn’t produce a usable routing decision.",
+        "target": "The intended activity is unclear or unavailable.",
+        "scope": "The requested action couldn’t be authorized.",
+        "routerModel": "The main-chat model is unavailable or has reached its usage limit.",
+        "unavailable": "Your request couldn’t be routed."
+      },
       "routingSkipped": "Some activities were skipped",
       "routingUnavailable": "Activity unavailable",
       "archivedStatusDetail": "Archived · Last status: {{phase}}",

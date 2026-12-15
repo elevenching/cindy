@@ -12,6 +12,14 @@ export interface ParallelBuddySend extends ParallelBuddyInput {
   files?: AgentInputSerializedFile[];
 }
 
+export interface ParallelBuddyRetry {
+  retryClientId: string;
+  failureId: string;
+}
+
+export const agentBotRoutingIssues = ['format', 'target', 'scope', 'routerModel', 'unavailable'] as const;
+export type AgentBotRoutingIssue = typeof agentBotRoutingIssues[number];
+
 export interface AgentBotTextRef {
   inputId: string;
   start: number;
@@ -93,6 +101,7 @@ export interface ParallelBuddyMeta extends AgentBotActivityIdentity {
   messageKind?: AgentBotMessageKind;
   origin?: 'owner_input' | 'execution_signal' | 'activity_post';
   receipt?: AgentBotReceiptSource;
+  routingFailure?: { id: string; issue: AgentBotRoutingIssue };
   routingOutcome?: 'classifying' | 'routed' | 'displayed' | 'clarifying' | 'no_action';
   systemEvent?: { activityId: string; action: 'archive' | 'restore' | 'closeout' };
   routeReceipt?: string;

@@ -2,7 +2,7 @@ import type { AgentBotTargetIntent } from '../../shared/buddyParallelDm.js';
 import type { RouteTarget } from './agentBotDuplex.js';
 
 export class AgentBotDecisionProblem extends Error {
-  constructor(readonly reason: 'assignment' | 'evidence' | 'coverage' | 'scope' | 'format' | 'reference', message: string) {
+  constructor(readonly reason: 'assignment' | 'evidence' | 'coverage' | 'scope' | 'format' | 'reference' | 'target', message: string) {
     super(message);
   }
 }

@@ -25,6 +25,7 @@ const h = vi.hoisted(() => ({
   archivedRows: undefined as AgentBotActivityItem[] | undefined,
   failed: false,
   retry: vi.fn(),
+  sendParallelBuddy: vi.fn(async () => {}),
   loadMore: vi.fn(async () => true),
   openDispatchedTaskTab: vi.fn(async (_sessionId: string, ..._rest: unknown[]) => undefined),
   openBotGlanceTab: vi.fn(async (_options: unknown) => 'bot-glance'),
@@ -183,7 +184,7 @@ beforeEach(() => {
   clearDraft(`${sessionComposerDraftKey('lead-1', null)}:bot-reply-quote`);
   (window as unknown as { electronAPI: unknown }).electronAPI = {
     openExternal: h.openExternal,
-    maker: { changeAgentBotActivityArchive: h.changeArchive },
+    maker: { changeAgentBotActivityArchive: h.changeArchive, input: { sendParallelBuddy: h.sendParallelBuddy } },
     sidebarTabWindow: { navigateActivity: h.navigateActivity },
   };
 });
@@ -191,6 +192,21 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+});
+
+it('retries a persisted routing failure using only its message and failure IDs', async () => {
+  const { rerender } = render(<AgentBotUserActivityFooter clientId="original" sessionId="main" canRetryRouting
+    meta={{ rootId: 'original', surface: 'agent-duplex', state: 'failed', targets: [],
+      routingFailure: { id: 'attempt-1', issue: 'format' } }} />);
+  expect(screen.getByRole('status').textContent).toBe('bots.activity.routingFailure.format');
+  fireEvent.click(screen.getByRole('button', { name: 'bots.retry' }));
+  await waitFor(() => expect(h.sendParallelBuddy).toHaveBeenCalledWith('main', {
+    retryClientId: 'original', failureId: 'attempt-1',
+  }));
+  rerender(<AgentBotUserActivityFooter clientId="original" sessionId="main" canRetryRouting
+    meta={{ rootId: 'original', surface: 'agent-duplex', state: 'accepted', routingOutcome: 'classifying' }} />);
+  expect(screen.queryByRole('button', { name: 'bots.retry' })).toBeNull();
+  expect(screen.getByRole('status').textContent).toBe('bots.duplex.processing');
 });
 
 describe('AgentBotActivityProcess', () => {

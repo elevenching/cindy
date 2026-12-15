@@ -7573,6 +7573,7 @@ const MessageItem = memo(function MessageItem({
                 supplementRootId={message.agentBotSupplementRootId}
                 botId={botQuote?.agentBotId}
                 sessionId={messageSessionId ?? sessionId}
+                canRetryRouting={!readOnly && !remoteHostId}
                 summaries={activitySummaries}
               />}
             replyQuote={message.replyQuote}

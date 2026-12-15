@@ -16159,6 +16159,13 @@
         "routerModelDetail": "« {{model}} » n’est pas disponible. Choisissez un autre modèle ou revenez au modèle par défaut, puis réessayez.",
         "routerModel": "Le modèle du chat principal n’est pas disponible. Votre message a été enregistré et aucune tâche n’a été attribuée."
       },
+      "routingFailure": {
+        "format": "Le modèle n’a pas pu produire une décision d’aiguillage exploitable.",
+        "target": "L’activité visée est ambiguë ou indisponible.",
+        "scope": "L’autorisation nécessaire à cette action manque.",
+        "routerModel": "Le modèle de la conversation principale est indisponible ou a atteint sa limite d’utilisation.",
+        "unavailable": "Cette demande n’a pas pu être aiguillée."
+      },
       "routingSkipped": "Certaines activités ont été ignorées",
       "routingUnavailable": "Activité indisponible",
       "archivedStatusDetail": "Archivée · Dernier état : {{phase}}",

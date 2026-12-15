@@ -16016,6 +16016,13 @@
         "routerModelDetail": "„{{model}}“ ist nicht verfügbar. Wähle ein anderes Modell oder kehre zur Standardauswahl zurück und versuche es erneut.",
         "routerModel": "Das Hauptchat-Modell ist nicht verfügbar. Deine Nachricht wurde gespeichert und keine Aufgabe zugewiesen."
       },
+      "routingFailure": {
+        "format": "Das Modell konnte keine brauchbare Zuordnung erstellen.",
+        "target": "Die gemeinte Aktivität ist unklar oder nicht verfügbar.",
+        "scope": "Die nötige Berechtigung für diese Aktion fehlt.",
+        "routerModel": "Das Modell des Hauptchats ist nicht verfügbar oder hat sein Nutzungslimit erreicht.",
+        "unavailable": "Die Anfrage konnte nicht zugeordnet werden."
+      },
       "routingSkipped": "Einige Aktivitäten wurden übersprungen",
       "routingUnavailable": "Aktivität nicht verfügbar",
       "archivedStatusDetail": "Archiviert · Letzter Stand: {{phase}}",

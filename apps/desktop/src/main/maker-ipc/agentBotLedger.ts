@@ -138,6 +138,18 @@ export async function updateAgentBotInput(
   }
 }
 
+export function failAgentBotRouting(meta: ParallelBuddyMeta, failure: NonNullable<ParallelBuddyMeta['routingFailure']>) {
+  if (meta.state !== 'accepted' || meta.targets || meta.receipt || meta.systemEvent) return;
+  return { ...meta, state: 'failed' as const, targets: [], routingOutcome: undefined, routingFailure: failure };
+}
+
+export function retryAgentBotRouting(meta: ParallelBuddyMeta, failureId: string) {
+  if (meta.state !== 'failed' || meta.targets?.length !== 0 || meta.receipt || meta.systemEvent
+    || meta.routingFailure?.id !== failureId) return;
+  const { routingFailure, targets, failureReason, ...input } = meta;
+  return { ...input, state: 'accepted' as const, routingOutcome: 'classifying' as const };
+}
+
 export function patchAgentBotTarget(meta: ParallelBuddyMeta, rootId: string,
   patch: Partial<Pick<AgentBotInputTarget, 'intent' | 'afterDelivery' | 'afterDeliveryPermission' | 'replyKind' | 'coveredInputIds' | 'pendingControl' | 'state' | 'failureReason' | 'pausedAtStartup' | 'startupContinuationId' | 'delegated' | 'executionAction' | 'silent' | 'deliveredToActivity'>>,
   retryFrom?: 'failed' | 'interrupted',

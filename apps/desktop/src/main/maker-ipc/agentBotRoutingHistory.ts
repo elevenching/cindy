@@ -6,7 +6,7 @@ import { readLocalAgentResumeId } from '../local-agent/groupRoute.js';
 import type { HostToolRun, LocalAgentRuntime } from '../local-agent/server.js';
 import { beginAgentBotCacheDiagnostic } from '../maker-host/agent-bot-cache-diagnostics.js';
 import { writeAtomicJsonFile } from '../remote-agent/host/atomicJsonFile.js';
-import { AgentBotRoutingOpenTimeout, openAgentBotRoutingRuntime } from './agentBotRoutingRuntime.js';
+import { AgentBotRoutingOpenTimeout, AgentBotRoutingUnavailable, openAgentBotRoutingRuntime } from './agentBotRoutingRuntime.js';
 import { AgentBotDecisionProblem, agentBotAssignmentCoverage, agentBotDecisionObject } from './agentBotDecision.js';
 import { agentBotMessageId, agentBotNewActivityId, readAgentBotRoute, runAgentBotModel, type ActivitySummary, type AgentBotRoutingInput, type AgentBotRoutingMessage, type AgentBotRoutingTurn, type Route } from './agentBotDuplex.js';
 import type { AgentBotTextRef, AgentBotReceiptSource } from '../../shared/buddyParallelDm.js';
@@ -243,6 +243,12 @@ export interface AgentBotRoutingOptions {
   activities: readonly ActivitySummary[];
   appendableActivityIds?: ReadonlySet<string>;
   pinnedActivityId?: string;
+  onDecisionFailure?(details: {
+    reason: AgentBotDecisionProblem['reason'];
+    stage: 'initial' | 'repair';
+    outputChars: number;
+    outputShape: 'empty' | 'object' | 'fenced' | 'other';
+  }): void;
   onRepair?(reason: AgentBotDecisionProblem['reason']): void;
   archived?: readonly { id: string; title: string }[];
   participantModels?: readonly string[];
@@ -844,6 +850,10 @@ async function routeWindow(requests: AgentBotRoutingOptions[], options: AgentBot
           : openMs === undefined ? 'open' : sendCheckpointed ? 'turn' : 'before-send',
         payloadChars: payload.length, ...metrics, resumed, reanchoring, compacted: false, upstreamCache: cacheDiagnostic?.sample(),
       });
+      if (!options.signal.aborted && openMs === undefined && !(error instanceof AgentBotRoutingUnavailable)
+        && (error as { code?: unknown } | null)?.code !== 'RESUME_UNAVAILABLE') {
+        throw new AgentBotRoutingUnavailable('The Agent Bot routing model could not open.');
+      }
       throw error;
     }).finally(() => cacheDiagnostic?.close());
   };
@@ -859,6 +869,18 @@ async function routeWindow(requests: AgentBotRoutingOptions[], options: AgentBot
       return run();
     }
   };
+  const decisionFailure = (error: unknown, output: string, stage: 'initial' | 'repair',
+    fallback: AgentBotDecisionProblem['reason'] = 'format') => {
+    const reason = error instanceof AgentBotDecisionProblem ? error.reason : fallback;
+    const start = output.trimStart();
+    options.onDecisionFailure?.({
+      reason, stage, outputChars: output.length,
+      outputShape: !start ? 'empty' : start.startsWith('{') ? 'object' : /^\x60{3}/.test(start) ? 'fenced' : 'other',
+    });
+    return error instanceof AgentBotDecisionProblem ? error
+      : new AgentBotDecisionProblem(reason, error instanceof Error && !(error instanceof SyntaxError)
+        ? error.message : 'Invalid Agent Bot decision JSON.');
+  };
   let output = await runWithResumeFallback();
   let parsed: ReturnType<typeof parse>;
   try {
@@ -868,26 +890,28 @@ async function routeWindow(requests: AgentBotRoutingOptions[], options: AgentBot
     const reason = error instanceof AgentBotDecisionProblem ? error.reason : 'format';
     if (reason === 'evidence' || reason === 'scope') {
       await resetCleanCheckpoint();
-      throw error;
+      throw decisionFailure(error, output, 'initial');
     }
     repair = {
       assignment: 'Use verbatim slices. Repeat shared clauses on the applicable activities. For a shared discussion use sharedRequest:true and omit parts.',
       coverage: 'A user message has no usable outcome. To continue the agreed work, return {"targets":[{"activityId":"<existing ID>"}]}. Otherwise answer, clarify, show status or assign the requested work. Omit unnecessary fields.',
       reference: 'Reference repair only. A selected prior user message has multiple parts. For every target using it select the required original parts. Return only {"bindings":[{"eventId":1,"target":1,"id":"original message ID","activityIds":["source activity ID"]}]}. Use one-based event and target positions, eventId 1 for a single event. Use only the selected message IDs and their part activity IDs. Do not reconsider the decision.',
       format: 'Fix the JSON, event order, target IDs, roles, distinct verbatim parts and constraints. An ordinary continuation needs just activityId. Every intent requires mode now (explicit) or if_ready (conditional closeout only); never combine intent with afterDelivery and never use afterDelivery archive_only. Preserve the existing target or its lockedActivityId and the original wording. Use only available references.',
-    }[reason];
+    }[reason === 'target' ? 'format' : reason];
     options.onRepair?.(reason);
     const previousOutput = output;
     sendCheckpointed = false;
     nextReanchor = false;
+    let corrected: string | undefined;
     try {
-      const corrected = await runWithResumeFallback();
+      corrected = await runWithResumeFallback();
       output = reason === 'reference' ? bindMessageScopes(previousOutput, corrected, scoped) : corrected;
       parsed = parse(output);
       if (reason !== 'reference') assertRepairScope(previousOutput, parsed.routes, requests);
     } catch (retryError) {
       await resetCleanCheckpoint();
-      throw retryError;
+      if (corrected === undefined || options.signal.aborted) throw retryError;
+      throw decisionFailure(retryError, corrected, 'repair', reason === 'reference' || reason === 'target' ? reason : 'format');
     }
   }
   await store({ settled: parsed.saved.at(-1), ...(parsed.saved.length > 1 && { settledBatch: parsed.saved }),
