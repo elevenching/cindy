@@ -3429,3 +3429,19 @@ it('passes only the closeout target’s evidence and rejects missing selected at
   sqlite.prepare('UPDATE messages SET rewind_at = ? WHERE id = ?').run(30, 'quoted');
   expect(await readAgentBotCloseoutMaterial(owner, scope)).toBeUndefined();
 });
+
+it('projects each resolved topic into its own bubble and keeps the original for disclosure and review', async () => {
+  const original = '把另外两个问题修复了，然后直接交付收尾';
+  const targets = ['回跳', '换位'].map((topic, index) => ({
+    rootId: 'original-' + index, state: 'running', rootInputId: 'original-0',
+    assignment: { original, text: '把「' + topic + '」修复了，然后直接交付收尾' },
+  }));
+  sqlite.prepare("INSERT INTO messages (id, session_id, client_id, role, content, agent_meta, created_at) VALUES (?, 'lead', ?, 'user', ?, ?, ?)").run(
+    'original-row', 'original-0', JSON.stringify({ text: original }),
+    JSON.stringify({ buddyParallel: { rootId: 'original-0', state: 'running', surface: 'agent-duplex', targets } }), 23);
+  for (const { rootId, assignment } of targets) {
+    const { rows } = await readAgentBotActivityTranscript(db, { sessionId: 'lead', rootId, clearedAt: null }, []);
+    expect(JSON.parse(rows[0]!.content).text).toBe(assignment.text);
+    expect(JSON.parse(rows[0]!.agentMeta!).buddyParallel.targets).toEqual([expect.objectContaining({ rootId, assignment })]);
+  }
+});

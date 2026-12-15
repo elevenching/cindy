@@ -1,3 +1,4 @@
+import { AssignmentSource } from './AssignmentSource';
 import { useBotChatQuote } from '@/features/bots/botChatQuoteContext';
 import { Button } from '@/components/ui/button';
 import { toast } from '@/lib/toast';
@@ -7597,6 +7598,9 @@ const MessageItem = memo(function MessageItem({
               />}
             replyQuote={message.replyQuote}
           />
+          {message.buddyParallel?.surface === 'agent-duplex' && message.buddyParallel.targets?.length === 1 &&
+            message.buddyParallel.targets[0]?.assignment?.text === message.content &&
+            <AssignmentSource original={message.buddyParallel.targets[0].assignment.original} />}
           {message.buddyParallel && message.buddyParallel.surface !== 'agent-duplex' && simplifiedBotConversation && (
             <BuddyParallelStatus meta={message.buddyParallel} createdAt={message.createdAt} />
           )}

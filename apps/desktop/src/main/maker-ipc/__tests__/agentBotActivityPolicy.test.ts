@@ -136,7 +136,7 @@ describe('agentBotActivityPolicy', () => {
     for (const id of ['m1', 'm2', 'outside']) expect(() => claim(id)).toThrow();
     expect(() => selectNewDuplexProjectInputIds({ ...selection, sourceId: 'm3', requested: new Set(['m4']) })).toThrow();
     expect(agentBotExecutionRequest([{ id: 'm4', text: '核价', constraints: ['不得下单'] }], '限今天'))
-      .toMatchObject({ message: '核价\n不得下单', context: expect.stringContaining('限今天') });
+      .toMatchObject({ message: '核价\n不得下单', context: expect.not.stringContaining('限今天') });
     expect(agentBotExecutionRequest([], '核对进展').message).toBe('核对进展');
     expect(agentBotExecutionRequest([{ id: 'file', text: '', constraints: [] }], '查看附件').authoredText).toBeUndefined();
     const ownerText = '按你推荐的方案实现并交付收尾';
@@ -145,7 +145,7 @@ describe('agentBotActivityPolicy', () => {
       [{ id: 'proposal', role: 'assistant', text: original }, { id: 'proposal', role: 'assistant', text: original }]);
     expect(implementation.message).toBe(ownerText);
     expect(implementation.context.split(original)).toHaveLength(2);
-    expect(implementation.context).toContain('按约定核验');
+    expect(implementation.context).not.toContain('按约定核验');
     const delivery = agentBotExecutionRequest([{ id: 'delivery', text: '集成到 dev，收尾交付', constraints: [] }], '');
     expect(delivery).toMatchObject({ message: '集成到 dev，收尾交付', context: expect.stringContaining('workspace that owns the work') });
     expect(implementation.context).not.toContain('proposal');
@@ -374,4 +374,6 @@ it('removes a legacy silence marker without losing accompanying content or accep
   expect(() => readAgentBotRelayReply('{"disposition":"silent","text":"有变化"}')).toThrow();
   expect(readAgentBotRelayReply(' [silent] ')).toBe('');
   expect(readAgentBotRelayReply(' 价格复核完成 ')).toBe('价格复核完成');
+  expect(readAgentBotRelayReply('{"disposition":"publish","text":"已复现"}', [' 已复现 '])).toBe('');
+  expect(readAgentBotRelayReply('已复现，尚未修复', ['已复现'])).toBe('已复现，尚未修复');
 });

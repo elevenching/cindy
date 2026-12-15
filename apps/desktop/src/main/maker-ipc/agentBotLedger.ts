@@ -1,3 +1,4 @@
+import { assignmentEvidence } from './agentBotAssignment.js';
 import { routingHistoryLimit, routingWindowEnabled } from './agentBotRoutingWindow.js';
 import { createHash } from 'node:crypto';
 import { isSyntheticTriggerContent } from '@cindy/maker-shared/synthetic-trigger';
@@ -781,7 +782,9 @@ export async function readAgentBotBackground(owner: Ledger, input: {
             .map(({ id, name, url }) => ({ id, name, url })),
         }));
       }
-      return [{ id, role: row.role, createdAt: row.createdAt, text: extractPlainText(row.content), rootId: meta?.rootId,
+      const text = assignmentEvidence(extractPlainText(row.content), target?.assignment);
+      if (!text && target?.assignment) return [];
+      return [{ id, role: row.role, createdAt: row.createdAt, text, rootId: meta?.rootId,
         attachments: readAgentBotInputBody(row.content).duplexAttachments?.map(({ id, name, url }) => ({ id, name, url })) }];
     }),
     sources: rootIds.map(rootId => ({

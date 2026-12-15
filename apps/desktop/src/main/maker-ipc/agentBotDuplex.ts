@@ -93,6 +93,7 @@ interface RoutingContextIndex {
 
 export type RouteTarget = ({ activityId: string; intent?: AgentBotTargetIntent } | { new: NonNullable<AgentBotInputTarget['new']> }) & {
   part?: string;
+  assignment?: AgentBotInputTarget['assignment'];
   context?: AgentBotRouteContext;
   attachmentIds?: string[];
   useQuote?: boolean;
@@ -684,7 +685,7 @@ function summarizeActivity(activity: Activity): ActivitySummary {
       lastOutcome: activity.lastOutcome,
       projects: activity.projects,
     }),
-    pendingInputs: activity.sealed || activity.toolStarted ? [] : activity.inputs.filter(entry => !entry.target?.part).map(({ input }) => ({
+    pendingInputs: activity.sealed || activity.toolStarted ? [] : activity.inputs.filter(entry => !entry.target?.part && !entry.target?.assignment).map(({ input }) => ({
       id: input.clientId, text: input.text || input.attachmentNames?.join(', ') || '',
     })),
     conclusion: note,
@@ -850,8 +851,8 @@ export function createAgentBotDuplex() {
       const split = headIntent || activity.inputs[0]?.input.receipt
         ? 1
         : activity.inputs.findIndex(entry => Boolean(entry.input.receipt || entry.target?.intent || entry.target?.afterDelivery
-          || entry.decisionGroup !== group || (!group && entry.target?.part)));
-      const batch = activity.inputs.slice(0, activity.inputs[0]?.target?.afterDelivery ? 1 : split === -1 ? undefined : Math.max(1, split));
+          || entry.decisionGroup !== group || entry.target?.assignment || (!group && entry.target?.part)));
+      const batch = activity.inputs.slice(0, activity.inputs[0]?.target?.afterDelivery || activity.inputs[0]?.target?.assignment ? 1 : split === -1 ? undefined : Math.max(1, split));
       const { ports } = batch[batch.length - 1]!;
       const inputs = batch.map(({ input, target }) => target?.part ? { ...input, part: target.part } : input);
       const version = activity.version;
@@ -1161,6 +1162,7 @@ export function createAgentBotDuplex() {
           }),
           ...('intent' in target && target.intent && { intent: target.intent }),
           ...(target.afterDelivery && { afterDelivery: target.afterDelivery }),
+          ...(target.assignment && { assignment: target.assignment }),
           part: target.part, context: target.context, attachmentIds: target.attachmentIds, useQuote: target.useQuote,
           groupScope: grants.get(rootId)?.scope ?? target.groupScope,
           state: 'running',
@@ -1194,7 +1196,7 @@ export function createAgentBotDuplex() {
           const bound = direct ? await bind() : await admit(chat, bind);
           targets = bound ?? selected.filter(target => target.new || allowed.has(target.rootId));
           if (notice) {
-            const reply = targets.length === selected.length ? notice.reply : undefined;
+            const reply = notice.reply;
             if (reply || notice.issue || notice.statusActivityIds || notice.clarification !== undefined) {
               await ports.notice?.(input, { reply, statusActivityIds: notice.statusActivityIds, clarification: notice.clarification,
                 ...(notice.issue && { issue: notice.issue }) }).catch(ports.warn);
@@ -1279,7 +1281,7 @@ export function createAgentBotDuplex() {
           for (const activity of chat.activities.values()) {
             if (activity === target || activity.sealed || activity.toolStarted || activity.project) continue;
             const movable = activity.inputs.filter(entry => !entry.input.receipt && !entry.input.activityRootId
-              && !entry.input.replyToClientId && !entry.input.attachmentNames?.length && !entry.target?.part
+              && !entry.input.replyToClientId && !entry.input.attachmentNames?.length && !entry.target?.part && !entry.target?.assignment
               && !entry.target?.intent && !entry.target?.afterDelivery && !entry.target?.correlationId && !entry.target?.attachmentIds
               && !entry.target?.context?.constraints?.length && !entry.target?.context?.messages?.length
               && moves.includes(entry.input.clientId));

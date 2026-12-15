@@ -103,7 +103,7 @@ function projectActivityTranscriptRow<T extends { role: string; content: string;
   const meta = readParallelBuddyMeta(row.agentMeta);
   const target = parallelBuddyTarget(meta, rootId);
   if (!meta || !target) return row;
-  const part = typeof target.part === 'string' && target.part.trim() ? target.part : undefined;
+  const part = target.assignment?.text ?? (typeof target.part === 'string' && target.part.trim() ? target.part : undefined);
   let content = part ? projectSlicedUserContent(row.content, part) : row.content;
   const scope = agentBotMaterialScope(meta, target);
   if (scope.attachmentIds || content.includes('"replyQuote"')) {

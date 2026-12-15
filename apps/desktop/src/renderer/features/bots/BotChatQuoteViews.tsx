@@ -32,7 +32,8 @@ export function BotChatReplyTarget({ message, context, agentBotReplySourceIds, a
         && !context.isFirstAgentBotReplyFor(message.clientId, agentBotActivityId, target)) return [];
       const original = context.getMessage(target);
       const slicedPart = agentBotActivityId && original?.role === 'user'
-        ? parallelBuddyTarget(original.buddyParallel, agentBotActivityId)?.part?.trim()
+        ? parallelBuddyTarget(original.buddyParallel, agentBotActivityId)?.assignment?.text
+          ?? parallelBuddyTarget(original.buddyParallel, agentBotActivityId)?.part?.trim()
         : undefined;
       const source = original && slicedPart ? { ...original, content: slicedPart } : original;
       const quote = isOwnerMessage(source) ? botReplyQuoteFor(source) : undefined;

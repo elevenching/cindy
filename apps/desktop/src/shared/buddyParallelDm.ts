@@ -64,6 +64,7 @@ export interface AgentBotInputTarget extends AgentBotActivityIdentity {
   rootInputId?: string;
   new?: { kind: 'question' | 'project'; goal: string };
   part?: string;
+  assignment?: { original: string; text: string; topic?: string };
   intent?: AgentBotTargetIntent;
   afterDelivery?: 'closeout' | 'closeout_and_archive';
   afterDeliveryPending?: true;

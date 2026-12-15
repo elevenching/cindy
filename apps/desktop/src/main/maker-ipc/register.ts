@@ -18557,7 +18557,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             if (!context?.messages?.length) return [];
             const evidence = await readAgentBotBackground(owner, {
               sessionId: route.rootSessionId, botId: parent.botId, clearedAt: parent.session.clearedAt,
-              target: { rootId: route.rootClientId, state: goal.target.state, context: {
+              target: { rootId: route.rootClientId, state: goal.target.state, assignment: goal.target.assignment, context: {
                 activities: context.activities, inputs: [], messages: context.messages, messageScopes: context.messageScopes,
               } },
             });
@@ -19277,7 +19277,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 : 'Verify delivery and close out only the current execution and resources it owns within the user’s authorization.',
               'If no dedicated skill applies, verify the actual deliverables and inventory the whole work including retries. Clean only identified disposable resources through their owner and verify removal. Preserve outputs, shared resources and uncommitted or unintegrated work. Report anything unresolved. Leave the current session, its Cindy-managed worktree and activity temporary registration to the host.',
               closeoutOwnerText ? 'Owner request: ' + closeoutOwnerText : '',
-              'Activity guidance: ' + command.message,
             ].filter(Boolean).join('\n\n');
             await assertCurrent();
             assertCaller();
@@ -21656,11 +21655,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             }, turnId, [
               'You are reviewing new evidence for your existing activity. This is a read-only turn. No tools, no new user authority.',
               'Compare with your latest verified facts, including any previous inputs to combined calculations. Keep existing facts when the receipt omits them.',
-              'If there is nothing material, return {"disposition":"silent"}. Otherwise return {"disposition":"publish","text":"..."} with the correction or question in the user language. Never claim a new execution.',
+              'If there is nothing material, return {"disposition":"silent"}. Otherwise return {"disposition":"publish","text":"..."} with only the new conclusion, requested synthesis, correction or question in the user language. Do not echo the source report. Never claim a new execution.',
               envelope,
             ].join('\n'), signal);
             await requireBatch();
-            const reply = readAgentBotRelayReply(review.text);
+            const reply = readAgentBotRelayReply(review.text, [
+              extractPlainText(source.content),
+              ...background?.turns.flatMap(turn => turn.answer ? [turn.answer] : []) ?? [],
+              ...relayedEvidence?.map(entry => entry.text) ?? [],
+            ]);
             if (!await relayIsCurrent()) return '';
             return reply;
           } catch (error) {
@@ -21777,7 +21780,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           const binding = readParallelBuddyMeta(previous?.agentMeta);
           const target = parallelBuddyTarget(binding, batch.rootId);
           if (!binding || !target) throw new Error('Missing activity assignment.');
-          const split = (binding.targets?.length ?? 0) > 1 && Boolean(target.part);
+          const split = (binding.targets?.length ?? 0) > 1 || Boolean(target.assignment);
           const scope = agentBotMaterialScope(binding, target);
           const quote = scope.readQuote && item.replyToClientId ? await visibleMessage(item.replyToClientId) : undefined;
           if (scope.readQuote && !quote) throw new Error('Selected reference is no longer available.');
@@ -21858,8 +21861,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               workbenchUrl: project.view.workbenchUrl,
               revision: project.view.revision,
             })),
-            background, part: target?.part, relayedEvidence, afterDelivery: target?.afterDelivery, confirmation,
-            activityGoal: split ? root.target.new?.goal ?? batch.goal : undefined,
+            background, part: target.assignment?.text ?? target.part, relayedEvidence, afterDelivery: target?.afterDelivery, confirmation,
+            activityGoal: split ? target.assignment?.topic ?? root.target.new?.goal ?? batch.goal : undefined,
             perspective: item.clientId === root.clientId && root.target.collaborationMode === 'round_robin'
               ? root.target.speakerLabel : undefined,
             mergedReplyInstruction: agentBotMergedReplyInstruction(batch.inputs, item.clientId),
