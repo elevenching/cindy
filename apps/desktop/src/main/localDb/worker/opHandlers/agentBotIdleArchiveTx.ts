@@ -12,6 +12,7 @@ export interface AgentBotIdleArchiveArgs {
   manual?: true;
   finishSessions?: string[];
   deferInputSettle?: true;
+  completeInputIds?: string[];
   restoreAt?: number;
   sourceId?: string;
   replyId?: string;
@@ -78,10 +79,25 @@ export function archiveIdleAgentBotActivity(
       for (const row of pending) {
         const data = JSON.parse(row.agent_meta);
         const parallel = data.buddyParallel;
-        const targets: { rootId: string; state: string; pendingControl?: unknown; delegated?: boolean; manualClosedAt?: number }[] =
+        const targets: { rootId: string; state: string; pendingControl?: unknown; delegated?: boolean; manualClosedAt?: number; failureReason?: string }[] =
           Array.isArray(parallel.targets) ? parallel.targets : [parallel];
         const target = targets.find(entry => entry?.rootId === rootId);
         if (!target) continue;
+        if (args.completeInputIds?.includes(row.client_id) && ['running', 'accepted', 'interrupted'].includes(target.state)) {
+          target.state = 'completed';
+          delete target.pendingControl;
+          delete target.delegated;
+          delete target.failureReason;
+          if (Array.isArray(parallel.targets)) {
+            parallel.state = targets.some(entry => ['running', 'accepted'].includes(entry.state)) ? 'running'
+              : targets.some(entry => entry.state === 'failed') ? 'failed'
+                : targets.some(entry => entry.state === 'interrupted') ? 'interrupted' : 'completed';
+          } else if (parallel.state === 'running' || parallel.state === 'accepted') {
+            parallel.state = 'completed';
+          }
+          settle.run(JSON.stringify(data), parent, row.client_id, row.agent_meta);
+          continue;
+        }
         if (args.deferInputSettle && ['running', 'accepted'].includes(target.state)) continue;
         if (!goalClosed && !parallel.receipt && !parallel.systemEvent) {
           target.manualClosedAt = now;

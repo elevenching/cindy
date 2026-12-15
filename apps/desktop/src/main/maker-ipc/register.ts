@@ -19760,6 +19760,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             parent, botId, rootId, rootInputId: root.clientId, rootMeta: root.agentMeta,
             clearedAt: profile.session.clearedAt, cutoff: Date.now(), manual: true, finishSessions: ready,
             ...(request.trigger !== 'recovery' && request.trigger !== 'button' && { deferInputSettle: true as const }),
+            ...(request.sourceMessageId && { completeInputIds: [request.sourceMessageId] }),
             lane: lane ? { id: lane, route: agentBotActivityRouteKey(parent, rootId) } : null, executions: [],
           }, undefined, () => {
             try {
@@ -20007,6 +20008,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (!profile?.duplex) continue;
         await runLifecycleArchive(owner, profile, row.sessionId, record.rootId, {
           trigger: 'recovery', intent: record.cleanup ? 'closeout' : 'archive_only', publishReceipt: true,
+          ...(record.sourceMessageId && { sourceMessageId: record.sourceMessageId }),
+          ...(record.ownerText && { ownerText: record.ownerText }),
         }).catch(error => log.warn('Agent Bot lifecycle recovery deferred', {
           error: error instanceof Error ? error.name : 'unknown',
         }));
