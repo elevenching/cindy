@@ -4,7 +4,7 @@ import { isLiveBlackCatAvatar } from './botAvatarIdentity';
 import { companionPresenceKey, useIsCompanionVisibleInSidebar } from './companionSidebarVisibility';
 import { LiveCompanionAvatar } from './LiveCompanionAvatar';
 import { useRemoteBots } from './useRemoteBots';
-import { Settings2 } from 'lucide-react';
+import { MessagesSquare, Settings2 } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
@@ -30,6 +30,7 @@ import { BotGlanceButton } from './BotGlancePopover';
 import { preloadBotSettingsDrawer } from './botRoutePreload';
 import { useBotProfiles } from './botStore';
 import { useCompanionCloud } from './companionCloudStore';
+import { useBotDmThreads } from './botDmThreadsContext';
 import { localCompanionAvatarActivity } from './teammateRosterStatus';
 
 export interface BotChatIdentity {
@@ -57,10 +58,12 @@ function useOpenBotSettings() {
 
 function BotSessionActions({
   bot,
+  toggleIndex,
   rightSidebarHost,
   activitiesUnavailable,
 }: {
   bot: BotChatIdentity;
+  toggleIndex?: () => void;
   rightSidebarHost?: RightSidebarHostBridge | null;
   activitiesUnavailable?: boolean;
 }) {
@@ -72,6 +75,10 @@ function BotSessionActions({
     cloud.actors.some((actor) => actor.externalId === bot.id && !!actor.homeDeviceId);
   return (
     <div className="ml-auto flex shrink-0 items-center gap-1 text-[hsl(var(--titlebar-icon))]">
+      {toggleIndex && <ChromeIconButton tooltip={t('bots.groupChat.server.thread.openIndex')}
+        aria-label={t('bots.groupChat.server.thread.openIndex')} style={WINDOW_NO_DRAG_STYLE} onClick={toggleIndex}>
+        <MessagesSquare size={15} aria-hidden />
+      </ChromeIconButton>}
       {bot.canonicalChat ? <BotAddToGroupMenu botId={bot.id} deviceId={bot.deviceId} name={bot.name} /> : null}
       {bot.sessionId ? (
         <BotGlanceButton bot={bot} cloudHome={homeKnown} rightSidebarHost={rightSidebarHost} activitiesUnavailable={activitiesUnavailable} />
@@ -112,11 +119,13 @@ function useHeaderCompanionActivity(bot: BotChatIdentity): CompanionAvatarActivi
 export function BotSessionContentHeader({
   bot,
   showActions = true,
+  toggleIndex,
   rightSidebarHost,
   activitiesUnavailable,
 }: {
   bot: BotChatIdentity;
   showActions?: boolean;
+  toggleIndex?: () => void;
   rightSidebarHost?: RightSidebarHostBridge | null;
   activitiesUnavailable?: boolean;
 }) {
@@ -220,13 +229,14 @@ export function BotSessionContentHeader({
         )}
         <span className="min-w-0 truncate">{effectiveBot.name}</span>
       </button>
-      {showActions && <BotSessionActions bot={effectiveBot} rightSidebarHost={rightSidebarHost} activitiesUnavailable={activitiesUnavailable} />}
+      {showActions && <BotSessionActions bot={effectiveBot} toggleIndex={toggleIndex} rightSidebarHost={rightSidebarHost} activitiesUnavailable={activitiesUnavailable} />}
     </div>
   );
 }
 
 export function BotSessionContentHeaderRegistration(props: { bot: BotChatIdentity; activitiesUnavailable?: boolean }) {
   const { bot, activitiesUnavailable } = props;
+  const toggleIndex = useBotDmThreads()?.toggleIndex;
   const rightSidebarHost = useRightSidebarHost();
   const actionsInContent = window.electronAPI?.platform === 'win32';
   useRegisterContentHeader(useMemo(
@@ -234,15 +244,16 @@ export function BotSessionContentHeaderRegistration(props: { bot: BotChatIdentit
       <BotSessionContentHeader
         bot={bot}
         showActions={!actionsInContent}
+        toggleIndex={toggleIndex}
         rightSidebarHost={rightSidebarHost}
         activitiesUnavailable={activitiesUnavailable}
       />
     ),
-    [bot, actionsInContent, rightSidebarHost, activitiesUnavailable],
+    [bot, actionsInContent, rightSidebarHost, activitiesUnavailable, toggleIndex],
   ));
   return actionsInContent ? (
     <BotChatContentActions>
-      <BotSessionActions bot={bot} rightSidebarHost={rightSidebarHost} activitiesUnavailable={activitiesUnavailable} />
+      <BotSessionActions bot={bot} toggleIndex={toggleIndex} rightSidebarHost={rightSidebarHost} activitiesUnavailable={activitiesUnavailable} />
     </BotChatContentActions>
   ) : null;
 }

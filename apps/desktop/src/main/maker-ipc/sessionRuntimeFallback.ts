@@ -93,6 +93,7 @@ export interface SessionRuntimeFallbackPorts<RuntimeSession extends FallbackRunt
   ): Promise<{
     candidate: FallbackRouteProfile | null;
     bindCommittedRoute?(profile: FallbackRouteProfile): void;
+    scheduledModelSwitch?: boolean;
     localAccount?: Parameters<PerformSessionAgentSwitch>[1]['localSubscriptionAccount'];
     labels?: { from: string; to: string };
   } | null>;
@@ -460,6 +461,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends FallbackRunt
                 applyNow: true,
                 configStaged: true,
                 preserveModelGroupBinding: true,
+                ...(step?.scheduledModelSwitch ? { scheduledModelSwitch: true } : {}),
                 routeChangeAttribution,
                 ...(cleanSafetyRebuild ? { cleanSafetyRebuild: true } : {}),
                 ...(effectiveRetryClientId ? { retryClientId: effectiveRetryClientId } : {}),

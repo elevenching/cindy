@@ -44,6 +44,7 @@ export interface AgentRequestReceipt {
   kind: 'agent-request' | 'delegated-continuation';
   request?: ForwardedRequestSource;
   activityContinuation?: AgentBotContinuationReviewScope;
+  interrupted?: true;
 }
 
 export function readForwardedRequestSource(value: unknown): ForwardedRequestSource | null {

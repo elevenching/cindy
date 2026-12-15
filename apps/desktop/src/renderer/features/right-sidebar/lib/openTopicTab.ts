@@ -340,6 +340,7 @@ export async function toggleBotActivityTab(opts: {
 
 export async function openDmThreadTab(opts: {
   botId: string;
+  sidebarSessionId?: string;
   rootSessionId: string;
   rootClientId: string;
   threadSessionId?: string | null;
@@ -350,7 +351,7 @@ export async function openDmThreadTab(opts: {
   if (opts.background && isSidebarTabWindow()) return '';
   const selected = opts.background ? captureSidebarSelection() : beginSidebarSelection();
   const current = () => selected() && (opts.background?.() ?? true);
-  const sessionId = opts.rootSessionId;
+  const sessionId = opts.sidebarSessionId ?? opts.rootSessionId;
   const topicKey = dmThreadTopicKey(opts.rootSessionId, opts.rootClientId, opts.activity);
   if (opts.activity) {
     const listTab = findPoppedOutTabIdByTopicKey(
@@ -431,7 +432,7 @@ export async function openDmThreadTab(opts: {
   const existing = bucket.tabs.find((tab) => {
     if (tab.kind !== 'dm-thread') return false;
     const state = hydrateDmThreadTabState(tab.state);
-    return state.rootClientId === opts.rootClientId && state.activity === opts.activity;
+    return (state.rootSessionId || sessionId) === opts.rootSessionId && state.rootClientId === opts.rootClientId && state.activity === opts.activity;
   });
 
   if (existing) {

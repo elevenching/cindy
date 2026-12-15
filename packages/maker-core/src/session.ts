@@ -347,6 +347,7 @@ function safeActiveToolLabel(agentKind: EngineKind, data: Record<string, unknown
 
 type TurnControlState = {
   generation: number;
+  piPlanTurn: boolean;
   acpPlanTurnId?: string;
   toolLoopMonitor: ToolLoopMonitor | null;
   pendingToolLoop: { toolUseId: string; verdict: HardToolLoopVerdict } | null;
@@ -465,6 +466,7 @@ export class Session {
   private permissionModeChangeChain: Promise<void> = Promise.resolve();
   private permissionModeChangesInFlight = 0;
   private planModeGeneration = 0;
+  private completedPiPlanTurnGeneration: number | null = null;
   private planModeChangesInFlight = 0;
   private externalPermissionModeChangeChain: Promise<void> = Promise.resolve();
   private externalPermissionModeChangesInFlight = 0;
@@ -1092,7 +1094,7 @@ export class Session {
       originInstalled = true;
       this.startEventLoopIfNeeded();
       try {
-        this.beginTurnControl(reservedTurnGeneration);
+        this.beginTurnControl(reservedTurnGeneration, handleOpts.planMode);
         onDispatching?.();
         try {
           turnLifecycleObserver?.onDispatching?.();
@@ -1992,6 +1994,11 @@ export class Session {
     return enabled === null ? null : { enabled, generation: this.planModeGeneration };
   }
 
+  get hasCompletedPiPlanTurn(): boolean {
+    return this.completedPiPlanTurnGeneration === this.turnGeneration
+      && this.getObservedCurrentTurnTerminal().kind === 'done' && !this.isTurnRunning();
+  }
+
   get autoReviewOwner(): 'native' | 'cindy' {
     return this.stablePermissionModeState?.mode === 'auto'
       && this.stablePlanModeState?.enabled === false
@@ -2512,10 +2519,11 @@ export class Session {
     void this.runEventLoop();
   }
 
-  private beginTurnControl(generation: number): void {
+  private beginTurnControl(generation: number, planMode?: boolean): void {
     this.turnControlState?.toolLoopMonitor?.dispose();
     this.turnControlState = {
       generation,
+      piPlanTurn: this.agentKind === 'pi' && (planMode ?? this.getPlanMode()) === true,
       toolLoopMonitor: this.agentKind === 'claude-code' || this.agentKind === 'acp' ? null : new ToolLoopMonitor(new ToolLoopGuard({
         contractConsecutiveLimit: Number.POSITIVE_INFINITY,
         ...(this.agentKind === 'codex' ? { burstRepeatGapMs: CODEX_BURST_REPEAT_GAP_MS } : {}),
@@ -3004,6 +3012,9 @@ export class Session {
       settleAsCurrentGeneration && isTerminal && !isBackgroundEvent && !preDispatchReservation;
     if (terminalBoundaryObserved && !lateErrorAfterDoneSnapshot && !reservationWindowLeftover) {
       const control = this.turnControlState;
+      this.completedPiPlanTurnGeneration = control?.generation === resolvedGeneration && control.piPlanTurn
+        && event.type === 'done' && (event.data as { status?: unknown } | null)?.status === 'completed'
+        ? resolvedGeneration : null;
       if (!fromEventLoop && control?.generation === resolvedGeneration && control.acpPlanTurnId) {
         event.data = { ...(event.data as object), acpPlanTurnId: control.acpPlanTurnId };
       }
@@ -3796,6 +3807,14 @@ export class Session {
           isTerminalAgentErrorEvent(event) &&
           !this.isTurnRunning() &&
           !this.hasUnsettledTurn()
+        ) {
+          continue;
+        }
+        if (
+          this.imProjectQuery?.requested &&
+          !this.imProjectQuery.snapshot?.activated &&
+          event.turnScope !== 'background' &&
+          (event.type === 'text' || event.type === 'thinking')
         ) {
           continue;
         }

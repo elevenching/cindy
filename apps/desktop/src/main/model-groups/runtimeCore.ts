@@ -34,6 +34,7 @@ import {
   type ModelGroupTurnContext,
   type ModelGroupTurnCurrentRoute,
   type ModelGroupTurnDecision,
+  type ModelGroupTurnRoutingDeps,
 } from './turnRouting.js';
 
 const pickLog = createLogger('model-groups:pick');
@@ -60,7 +61,7 @@ export interface ModelGroupRuntimePorts {
   localPluginEngineAvailable?: ModelGroupResolverDeps['localPluginEngineAvailable'];
   localCandidateAvailable?: ModelGroupResolverDeps['localCandidateAvailable'];
   localSubscriptionQuota: NonNullable<ModelGroupResolverDeps['localSubscriptionQuota']>;
-  taskAccount?(sessionId: string, providerId: string): string | undefined;
+  taskAccount?: ModelGroupTurnRoutingDeps['readTaskAccount'];
   pluginEngines?(): readonly PluginEngineView[];
   localAgents(): readonly string[];
   harnessInstalled(agent: string, agentDeviceId?: string): Promise<boolean>;
@@ -360,6 +361,7 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
       ...options,
       freshQuota: options?.snapshotOnly ? false : (options?.freshQuota ?? true),
     }),
+    ...(ports.taskAccount ? { readTaskAccount: ports.taskAccount } : {}),
     ...(ports.readProviderGroupBinding ? { readProviderGroupBinding: ports.readProviderGroupBinding } : {}),
     ...(ports.localDeviceId ? { localDeviceId: ports.localDeviceId } : {}),
     ...(ports.readExhaustedProviderGroup ? { readExhaustedProviderGroup: ports.readExhaustedProviderGroup } : {}),

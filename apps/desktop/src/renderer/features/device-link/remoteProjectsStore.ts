@@ -53,6 +53,7 @@ export type CreationPreview = {
   handedOff?: boolean;
   dispatching?: boolean;
   editAfterFailure?: () => void;
+  failureMessage?: string;
 };
 const creationPreviews = new Map<string, CreationPreview>();
 const shards = new Map<string, DeviceShard>();
@@ -236,7 +237,9 @@ function knownDeviceIds(): Set<string> {
   ]);
 }
 
-let reseedImpl: ((deviceId: string, status: RemoteSessionStatus) => void) | null = null;
+type RemoteReseed = (deviceId: string, status: RemoteSessionStatus) => void;
+let reseedImpl: RemoteReseed | null = null;
+let retryImpl: RemoteReseed | null = null;
 let bootstrapRetryImpl: ((deviceId: string) => void) | null = null;
 
 let mergedSnapshot: Session[] = [];
@@ -775,12 +778,19 @@ function removeDeviceInternal(deviceId: string, markExplicitlyRemoved: boolean):
     : explicitlyRemovedDevices.has(deviceId);
   if (markExplicitlyRemoved) explicitlyRemovedDevices.add(deviceId);
   else explicitlyRemovedDevices.delete(deviceId);
-  let removedPreview = false;
+  let previewsChanged = false;
   for (const preview of creationPreviews.values()) {
     if (preview.row.deviceLinkDeviceId !== deviceId) continue;
     dropSessionOverlays(preview.row.id);
-    creationPreviews.delete(preview.row.id);
-    removedPreview = true;
+    if (markExplicitlyRemoved) {
+      if (preview.row.deviceLinkConnectionStatus === 'disconnected') continue;
+      creationPreviews.set(preview.row.id, {
+        ...preview, row: { ...preview.row, deviceLinkConnectionStatus: 'disconnected' },
+      });
+    } else {
+      creationPreviews.delete(preview.row.id);
+    }
+    previewsChanged = true;
   }
   invalidateDeviceSnapshotEpochs(deviceId);
   remoteScheduleReadQueue.clearDevice(deviceId);
@@ -801,7 +811,7 @@ function removeDeviceInternal(deviceId: string, markExplicitlyRemoved: boolean):
   const bootstrapStateCleared = setBootstrapState(deviceId, 'idle');
   const archivedLoadingCleared = setSessionStatusLoading(deviceId, 'archived', false);
   const archivedFailureCleared = setSessionStatusFailed(deviceId, 'archived', false);
-  if (shardDeleted || removedPreview) recompute();
+  if (shardDeleted || previewsChanged) recompute();
   else if (
     explicitRemovalChanged ||
     recentWorkdirsLoadingCleared ||
@@ -816,7 +826,7 @@ function removeDeviceInternal(deviceId: string, markExplicitlyRemoved: boolean):
 const actions = {
   setCreationPreview(preview: CreationPreview): void {
     const previous = creationPreviews.get(preview.row.id);
-    if (preview.row.deviceLinkDeviceId) explicitlyRemovedDevices.delete(preview.row.deviceLinkDeviceId);
+    if (!previous && preview.row.deviceLinkDeviceId) explicitlyRemovedDevices.delete(preview.row.deviceLinkDeviceId);
     creationPreviews.set(preview.row.id, preview);
     if (preview.editAfterFailure) {
       failPendingRemoteCreation(preview.row.id);
@@ -1569,6 +1579,11 @@ const actions = {
     return pinnedOrigins.get(sessionId)?.deviceId === null;
   },
 
+  hasRemoteCompanionSessionOrigin(sessionId: string, deviceId: string): boolean {
+    const origin = pinnedOrigins.get(sessionId);
+    return origin?.deviceId === deviceId && origin.companion;
+  },
+
   canRebindCompanionSessionOrigin(sessionId: string, targetDeviceId: string | null): boolean {
     if (!sessionId || targetDeviceId === '') return false;
     for (const [shardId, shard] of shards) {
@@ -1774,10 +1789,9 @@ export function subscribeRemoteSessionPatches(fn: RemoteSessionPatchListener): (
   };
 }
 
-export function setRemoteReseedImpl(
-  fn: ((deviceId: string, status: RemoteSessionStatus) => void) | null,
-): void {
+export function setRemoteReseedImpl(fn: RemoteReseed | null, retry = fn): void {
   reseedImpl = fn;
+  retryImpl = retry;
 }
 
 export function setRemoteSessionBootstrapRetryImpl(fn: ((deviceId: string) => void) | null): void {
@@ -1793,14 +1807,17 @@ export function requestRemoteReseed(
 
 export function requestRemoteSessionStatus(deviceId: string, status: RemoteSessionStatus): void {
   if (actions.hasLoadedSessionStatus(deviceId, status)) return;
-  retryRemoteSessionStatus(deviceId, status);
+  startSessionStatusRead(deviceId, status, reseedImpl);
 }
 
 export function retryRemoteSessionStatus(deviceId: string, status: RemoteSessionStatus): void {
-  if (actions.isSessionStatusLoading(deviceId, status)) return;
-  if (!reseedImpl) return;
+  startSessionStatusRead(deviceId, status, retryImpl);
+}
+
+function startSessionStatusRead(deviceId: string, status: RemoteSessionStatus, read: RemoteReseed | null): void {
+  if (!read || actions.isSessionStatusLoading(deviceId, status)) return;
   actions.markSessionStatusLoading(deviceId, status);
-  reseedImpl(deviceId, status);
+  read(deviceId, status);
 }
 
 export function retryRemoteSessionBootstrap(deviceId: string): void {

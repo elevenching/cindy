@@ -99,7 +99,13 @@ export default {
       export const useOptionalAuthUser = () => null;
       export const useOptionalDataOwnerGeneration = () => 0;
     `,
-    'src/renderer/lib/makerChatStore': 'export const makerChatStore = { subscribe: () => () => {}, getSnapshot: () => ({}) };',
+    'src/renderer/lib/makerChatStore': `
+      const running = new Map();
+      export const makerChatStore = {
+        subscribe: () => () => {}, getSnapshot: () => ({}),
+        subscribeAll: () => () => {}, getRunningSnapshot: () => running,
+      };
+    `,
     'src/renderer/features/device-link/stickySessionOrigin': { partial: 'export const getStickySessionDeviceId = () => undefined;' },
     'src/renderer/features/device-link/remoteProjectsStore': { partial: 'export const getSessionDeviceId = () => undefined;' },
   },
