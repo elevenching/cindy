@@ -1,6 +1,7 @@
+import activityCloseoutSkill from './activity-closeout/SKILL.md?raw';
 import type { AgentBotActivityItem, AgentBotActivityCloseout, AgentBotCloseoutItem } from '../../shared/agentBotActivities.js';
 import { parseAgentBotActivityRouteKey } from '../../shared/botDmThread.js';
-import type { AgentBotMessageKind } from '../../shared/buddyParallelDm.js';
+import type { AgentBotInputTarget, AgentBotMessageKind } from '../../shared/buddyParallelDm.js';
 import type { BuddyActivityKind, BuddyActivityPhase, BuddyActivityView } from '../../shared/buddyActivity.js';
 import {
   BUDDY_ACTIVITY_CONTEXT_BACKGROUND_HEADER,
@@ -266,7 +267,7 @@ export function buildAgentBotActivityTurnEnvelope(input: {
   part?: string;
   mergedReplyInstruction?: string;
   activityGoal?: string;
-  afterDelivery?: 'closeout';
+  afterDelivery?: AgentBotInputTarget['afterDelivery'];
   confirmation?: { confirmation_id: string; action: string; question: string; retain?: boolean };
   perspective?: string;
   relayedEvidence?: readonly { messageId: string | null; sourceActivityId?: string; text: string }[];
@@ -292,7 +293,7 @@ export function buildAgentBotActivityTurnEnvelope(input: {
   const sections: string[] = [];
   if (input.isInitialTurn) sections.push(INITIAL_ACTIVITY_HEADER);
   sections.push(EXECUTION_SESSION_POLICY);
-  if (input.afterDelivery === 'closeout') sections.push(
+  if (input.afterDelivery) sections.push(
     'The owner requested work and closeout. Send the complete assignment and adopted details to the same execution, including workspace-specific verification and cleanup. Review the whole requested outcome before publishing. A prior result cannot cover this request.');
   if (input.activityGoal) {
     sections.push('You are handling the activity ' + JSON.stringify(input.activityGoal)
@@ -324,27 +325,6 @@ export function buildAgentBotActivityTurnEnvelope(input: {
   return sections.filter(Boolean).join('\n\n');
 }
 
-const ACTIVITY_CLOSEOUT_POLICY = [
-  'Activity closeout protocol:',
-  'Before changing anything, verify any condition or exception in the user request against its selected evidence and current delivery. If it is unmet, explain the missing fact and leave the activity open.',
-  '1. Inventory first: Call buddy_activity with action="inspect_closeout" to inspect every bound execution session (phase, archive status, delivery visibility, worktree cleanliness, branch merge status into sourceBranch, running/queued occupancy) and host-registered temporary directories.',
-  '2. Trace the whole activity, including retries and abandoned attempts. Check the original execution sessions and the actual resource owners for temporary files or scripts, test fixtures and accounts, debug listeners and servers, previews, simulator instances, browser tabs or profiles, schedules and other background work.',
-  '   - For each resource verify ownership, current use, and that it is neither a deliverable nor needed by a deliverable. For work in a bound execution session, use continue on the original execution when it must check or clean its own resources. Verify the result from the actual file, process, service, device, or scheduler after cleanup.',
-  '   - Use the native stop or cleanup entry point for activity-owned disposable resources within the owner’s authorization. Do not touch shared services, real business data, unknown files, or another activity. For unclear ownership, unmerged work, destructive operations, or uncertain results, report the specific object, evidence and needed decision and stop before committing.',
-  '3. Reclaim explicitly managed resources through the host:',
-  '   - Leave activity and execution sessions open. Session archival is a separate owner action or an idle host operation.',
-  '   - Inspect ownership of each temporary entry. Use buddy_activity action="recycle_temporary" with one exact session_id for disposable registered files of the current activity session, or of its bound, idle executions after verified delivery. Match activitySessionId or the bound execution IDs. Preserve deliverables, references, and external or unregistered files. Stop and report any rejected action, ambiguous ownership or other blocker.',
-  '4. High-risk safety boundary — NEVER force-delete, merge, push, or discard unmerged/dirty code on your own:',
-  '   - If any execution session is still running/queued/awaiting interaction, lacks verified delivery, has uncommitted worktree changes (dirty_files), or has unmerged local commits (unmerged_branch), DO NOT force removal or run git merge/push/reset, and DO NOT call commit_closeout while any such blocker is unresolved.',
-  '   - Instead, stop and present the exact facts, file/branch details, and concrete choices to the owner (return to the engineering session to finish, or leave the worktree explicitly retained) and wait for the owner’s decision.',
-  '   - If retention is necessary, identify each worktree, its owner, and what would make it safe to release. Ask once if the user must decide.',
-  '   - If non-destructive follow-up/verification in an existing execution session is warranted or requested by the owner, use buddy_activity action="continue" to hand the remaining authorized closeout back to the original execution. The execution follows its project closeout skill when available. Continue one execution per turn and yield after queue acceptance. On its verified report, inspect again and continue the next execution if needed.',
-  '5. Hand back to the host:',
-  '   - ONLY after all safe/approved resources are clean and zero blockers remain, call buddy_activity action="commit_closeout" with a concise summary of the files and resources checked, their observed outcome, and retained_note for any approved preservation. If nothing needed cleanup, give the evidence for that result.',
-  '   - Only after commit_closeout returns ok=true and staged=true, finish your turn. The host then releases activity and execution runtimes, and reports the verified result while retaining session history. Do not attempt to stop your own runtime or claim that it has exited.',
-  '   - While closeout is pending, decide whether a reply is useful. If an accepted verification is expected to report back and the owner has no decision to make, use buddy_activity action="silence" to wait without a chat update. If blocked, explain the specific blocker and next decision in the owner’s language. If asking to retain a worktree, ask explicitly and identify the worktree. The host records the confirmation scope.',
-  '   - Use the owner’s language in the final report.',
-].join('\n');
 
 export function buildAgentBotActivityCloseoutEnvelope(input: {
   trigger: 'button' | 'chat';
@@ -376,7 +356,7 @@ export function buildAgentBotActivityCloseoutEnvelope(input: {
       : input.lifecycleArchive
         ? 'Finish and archive the selected Agent Bot activity. The owner issued an explicit lifecycle command; remaining work is already stopped and will be ignored. Coordinate safe cleanup and report what was checked and released; the host archives after you commit closeout and sends the single final receipt.'
         : 'Close out the selected Agent Bot activity. Cindy publishes your final reply to the original private chat.',
-    ACTIVITY_CLOSEOUT_POLICY,
+    activityCloseoutSkill,
     ...(input.lifecycleArchive ? [
       'Lifecycle command override: ignore unfinished work and do not wait for it or ask the owner about retaining work. Preserve deliverables and any dirty, unmerged, protected or unregistered files in place without deleting, merging or pushing them. Recycle only disposable registered temporary files whose ownership and safety you can verify, then call commit_closeout with the verified findings. The host will archive the activity, retain history and send the single final receipt.',
     ] : []),

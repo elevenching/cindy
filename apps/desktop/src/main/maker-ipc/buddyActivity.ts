@@ -1758,6 +1758,7 @@ export function createBuddyActivityService() {
         delivery: row.completionDeliveredAt ? { clientId: resultClientId(row), finishedAt: ctx.finishedReportAt } : undefined,
         outputArtifacts: row.outputArtifactsJson,
         evidence: ctx.evidence,
+        closeoutContinuation: ctx.closeoutContinuation?.authorization,
       };
     });
     return projects.reverse();

@@ -192,7 +192,7 @@ export async function readAgentBotControlSource(
   if (!row || !binding || !roots.length) return;
   const target = roots.length === 1 ? parallelBuddyTarget(binding, roots[0]!) : undefined;
   if (delivered) {
-    if (target?.afterDelivery !== 'closeout' || target.intent || !target.delegated || !target.executionAction
+    if (!target?.afterDelivery || target.intent
       || target.state !== 'completed' || target.afterDeliveryPermission !== delivered.permissionMode) return;
   } else if (!['accepted', 'running'].includes(binding.state)
     || binding.targets && roots.some(id => parallelBuddyTarget(binding, id)?.state !== 'running')) return;
@@ -274,7 +274,7 @@ export async function readAgentBotContinuationOwnerText(owner: Ledger, scope: {
   if (!row || !target || binding?.receipt || binding?.systemEvent
     || (target.state !== 'running' && target.state !== 'completed')
     || (target.intent !== 'closeout'
-      && (target.afterDelivery !== 'closeout' || target.afterDeliveryPermission !== scope.permissionMode))) return;
+      && (!target.afterDelivery || target.afterDeliveryPermission !== scope.permissionMode))) return;
   const original = extractPlainText(row.content);
   if (!original.trim() || (target.part !== undefined && !original.includes(target.part))) return;
   return target.part ?? original;
@@ -318,7 +318,8 @@ export async function listAgentBotUnobservedPublications(owner: Ledger) {
     .innerJoin(sessions, eq(sessions.id, messages.sessionId))
     .where(and(eq(messages.role, 'assistant'), isNull(messages.rewindAt), eq(sessions.status, 'active'),
       or(isNull(sessions.clearedAt), gt(messages.createdAt, sessions.clearedAt)), duplexSurface,
-      sql`${receiptId} is not null and not exists (select 1 from ${messages} as agent_bot_receipt_input
+      sql`coalesce(json_extract(${duplexMetaJson}, '$.botPrivateReply'), 0) = 0
+        and ${receiptId} is not null and not exists (select 1 from ${messages} as agent_bot_receipt_input
         where ${input.sessionId} = ${messages.sessionId} and ${input.clientId} = ${receiptId})`))
     .orderBy(sql`${messages}.rowid`).limit(64);
   owner.assertCurrent();

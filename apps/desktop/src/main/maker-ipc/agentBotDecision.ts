@@ -70,11 +70,11 @@ export function authorizeAgentBotActions(input: AgentBotControlFacts): AgentBotC
       || item.conditions?.some(condition => !condition.trim() || !input.text.includes(condition))
       || (item.action === 'cancel_execution' ? !item.executionId || !candidate.executionIds?.includes(item.executionId)
         : item.executionId !== undefined)
-      || (item.mode === 'if_ready' && item.action !== 'closeout')) return [];
+      || (item.mode === 'if_ready' && item.action !== 'closeout' && item.action !== 'closeout_only' && item.action !== 'archive_only')) return [];
     if (item.confirmationId !== undefined || item.retain) {
       if (!confirmation || requested.length !== 1 || item.confirmationId !== confirmation.publicationId
         || confirmation.id !== item.id || confirmation.action !== item.action
-        || (item.retain && (!confirmation.retain || item.action !== 'closeout'))) return [];
+        || (item.retain && (!confirmation.retain || (item.action !== 'closeout' && item.action !== 'closeout_only')))) return [];
     }
     grants.push({ id: item.id, action: item.action, executionId: item.executionId,
       ...(item.confirmationId && { requiresConfirmation: true as const, confirmationId: item.confirmationId }),

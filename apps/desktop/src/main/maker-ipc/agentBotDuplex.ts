@@ -93,7 +93,7 @@ export type RouteTarget = ({ activityId: string; intent?: AgentBotTargetIntent }
   context?: AgentBotRouteContext;
   attachmentIds?: string[];
   useQuote?: boolean;
-  afterDelivery?: 'closeout';
+  afterDelivery?: AgentBotInputTarget['afterDelivery'];
 } & AgentBotActivityIdentity & AgentBotAuthority;
 
 export interface RouteNotice {
@@ -128,9 +128,9 @@ function readMoves(value: unknown): string[] {
 
 function readAuthority(target: Record<string, unknown>): AgentBotAuthority & Pick<RouteTarget, 'afterDelivery'> {
   const { intent, mode, afterDelivery, confirmationId, retain } = target;
-  if ((afterDelivery !== undefined && (afterDelivery !== 'closeout' || intent !== undefined))
+  if ((afterDelivery !== undefined && ((afterDelivery !== 'closeout' && afterDelivery !== 'closeout_and_archive') || intent !== undefined))
     || (intent === undefined && (mode !== undefined || confirmationId !== undefined || retain !== undefined))
-    || (intent !== undefined && mode !== 'now' && !(mode === 'if_ready' && intent === 'closeout'))) {
+    || (intent !== undefined && mode !== 'now' && !(mode === 'if_ready' && (intent === 'closeout' || intent === 'closeout_only' || intent === 'archive_only')))) {
     throw new AgentBotDecisionProblem('format', 'Invalid Agent Bot operation boundary.');
   }
   if ((confirmationId !== undefined && (typeof confirmationId !== 'string' || !confirmationId.trim()))
@@ -141,13 +141,13 @@ function readAuthority(target: Record<string, unknown>): AgentBotAuthority & Pic
     ...(mode === 'now' || mode === 'if_ready' ? { mode } : {}),
     ...(typeof confirmationId === 'string' && { confirmationId }),
     ...(retain && { retain: true as const }),
-    ...(afterDelivery === 'closeout' && { afterDelivery }),
+    ...(afterDelivery && { afterDelivery: afterDelivery as RouteTarget['afterDelivery'] }),
   };
 }
 
 function readIntent(value: unknown): AgentBotTargetIntent | undefined {
   if (value === undefined) return undefined;
-  if (value === 'closeout' || value === 'archive_only' || value === 'cancel') return value;
+  if (value === 'closeout' || value === 'closeout_only' || value === 'archive_only' || value === 'cancel') return value;
   throw new Error('Invalid Agent Bot target intent.');
 }
 
@@ -269,13 +269,9 @@ function normalizeLifecycleTarget(value: unknown): Record<string, unknown> {
   const target = value as Record<string, unknown>;
   const intent = target.intent;
   const after = target.afterDelivery;
-  if (intent === undefined && after === 'archive_only') {
-    const { afterDelivery: _afterDelivery, ...rest } = target;
-    return { ...rest, intent: 'closeout', ...(rest.mode === undefined ? { mode: 'now' } : {}) };
-  }
-  if ((after === 'archive_only' || after === 'closeout') && (intent === 'closeout' || intent === 'archive_only')) {
-    const { afterDelivery: _afterDelivery, ...rest } = target;
-    return { ...rest, intent: intent === 'archive_only' && after === 'closeout' ? 'closeout' : intent };
+  if ((after === 'archive_only' || after === 'closeout') && intent === 'closeout') {
+    const { afterDelivery: _afterDelivery, ...explicit } = target;
+    return explicit;
   }
   return target;
 }
@@ -837,9 +833,9 @@ export function createAgentBotDuplex() {
       const headIntent = activity.inputs[0]?.target?.intent;
       const split = headIntent || activity.inputs[0]?.input.receipt
         ? 1
-        : activity.inputs.findIndex(entry => Boolean(entry.input.receipt || entry.target?.intent
+        : activity.inputs.findIndex(entry => Boolean(entry.input.receipt || entry.target?.intent || entry.target?.afterDelivery
           || entry.decisionGroup !== group || (!group && entry.target?.part)));
-      const batch = activity.inputs.slice(0, split === -1 ? undefined : Math.max(1, split));
+      const batch = activity.inputs.slice(0, activity.inputs[0]?.target?.afterDelivery ? 1 : split === -1 ? undefined : Math.max(1, split));
       const { ports } = batch[batch.length - 1]!;
       const inputs = batch.map(({ input, target }) => target?.part ? { ...input, part: target.part } : input);
       const version = activity.version;
@@ -1225,7 +1221,7 @@ export function createAgentBotDuplex() {
         if (target.inputs.some(entry => entry.input.clientId === input.clientId)) continue;
         const version = target.version;
         const lastInput = target.inputs.at(-1);
-        const grant = grants.get(binding.rootId) ?? (restoredTargets && binding.intent === 'closeout'
+        const grant = grants.get(binding.rootId) ?? (restoredTargets && (binding.intent === 'closeout' || binding.intent === 'closeout_only')
           ? await ports.restoreCloseout?.(input, binding.rootId) : undefined);
         if ((input.activityRootId && input.activityRootId !== binding.rootId)
           || (binding.intent && (!grant || grant.action !== binding.intent
@@ -1251,7 +1247,7 @@ export function createAgentBotDuplex() {
           await ports.settle(input, target.id, 'completed');
           continue;
         }
-        if (binding.intent === 'cancel' || (binding.intent && !grant?.ifReady && !binding.context?.constraints?.length)) {
+        if (binding.intent === 'cancel' || (binding.intent === 'archive_only' && !grant?.ifReady && !binding.context?.constraints?.length)) {
           target.runAbort?.abort();
           const withdrawn = target.inputs.splice(0);
           target.version++;
@@ -1377,7 +1373,7 @@ export function createAgentBotDuplex() {
       const chat = chatFor(sessionId);
       if (resume) {
         const ongoing = chat.activities.get(rootId);
-        if (ongoing?.closing) await ongoing.runCompletion;
+        if (ongoing?.running) await ongoing.runCompletion;
         await drainRouting(chat);
       }
       return admit(chat, async () => {

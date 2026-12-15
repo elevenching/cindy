@@ -527,6 +527,8 @@ describe('db worker tx handlers', () => {
       await expect(client.tx('agentBot.archiveIdle', { ...finish, finishSessions: ['lane'] })).rejects.toThrow('not ready');
       expect(JSON.parse((await client.queryOne<{ agent_meta: string }>("SELECT agent_meta FROM messages WHERE id='input'"))!.agent_meta))
         .not.toHaveProperty('agentBotArchivedAt');
+      await expect(client.tx('agentBot.archiveIdle', { ...finish, closeoutRevision: '1:1' }))
+        .resolves.toMatchObject({ archived: false, sessions: [] });
       const done = await client.tx<{ timestamp: number }>('agentBot.archiveIdle', finish);
       expect(done).toMatchObject({ archived: true, sessions: ['execution', 'lane'] });
       const history = await client.queryOne<{ content: string; agent_meta: string }>("SELECT content,agent_meta FROM messages WHERE id='multi'");

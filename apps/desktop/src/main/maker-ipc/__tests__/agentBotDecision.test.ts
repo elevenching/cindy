@@ -58,10 +58,11 @@ it('keeps later closeout separate from a present operation, including on stale a
   expect(read({ intent: 'closeout', mode: 'if_ready' })).toMatchObject({ targets: [{ activityId: 'A', intent: 'closeout', mode: 'if_ready' }] });
   expect(read({ intent: 'closeout', mode: 'now', afterDelivery: 'archive_only' }))
     .toMatchObject({ targets: [{ activityId: 'A', intent: 'closeout', mode: 'now' }] });
-  expect(read({ intent: 'archive_only', mode: 'now', afterDelivery: 'closeout' }))
-    .toMatchObject({ targets: [{ activityId: 'A', intent: 'closeout', mode: 'now' }] });
-  expect(read({ afterDelivery: 'archive_only' }))
-    .toMatchObject({ targets: [{ activityId: 'A', intent: 'closeout', mode: 'now' }] });
+  expect(read({ intent: 'closeout_only', mode: 'now' })).toMatchObject({ targets: [{ intent: 'closeout_only' }] });
+  expect(read({ intent: 'archive_only', mode: 'now' })).toMatchObject({ targets: [{ intent: 'archive_only' }] });
+  expect(read({ afterDelivery: 'closeout_and_archive' })).toMatchObject({ targets: [{ afterDelivery: 'closeout_and_archive' }] });
+  expect(() => read({ intent: 'archive_only', mode: 'now', afterDelivery: 'closeout' })).toThrow();
+  expect(() => read({ afterDelivery: 'archive_only' })).toThrow();
   for (const target of [{ intent: 'closeout' }, { intent: 'cancel', mode: 'if_ready' }, { afterDelivery: 'cancel' },
     { retain: true }, { mode: 'now' }]) {
     expect(() => read(target)).toThrow();

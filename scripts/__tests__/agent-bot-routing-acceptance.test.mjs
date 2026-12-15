@@ -116,7 +116,7 @@ test('requires the accepted long proposal, current delivery and evidence before 
       CREATE TABLE messages(client_id TEXT, session_id TEXT, role TEXT, content TEXT, agent_meta TEXT, created_at INTEGER, rewind_at INTEGER);
       CREATE TABLE bot_session_links(role TEXT, route_key TEXT, session_id TEXT);
       CREATE TABLE bot_delegations(child_session_id TEXT, parent_session_id TEXT, status TEXT, context_refs_json TEXT, accepted_at INTEGER);
-      INSERT INTO sessions VALUES ('test',NULL,'active',NULL),('lane',NULL,'archived',NULL),('worker',NULL,'archived',NULL);
+      INSERT INTO sessions VALUES ('test',NULL,'active',NULL),('lane',NULL,'active',NULL),('worker',NULL,'active',NULL);
       INSERT INTO bot_session_links VALUES ('thread','agent-bot-activity:test:root','lane');
       INSERT INTO bot_delegations VALUES ('worker','test','completed','{"duplex":{"rootId":"root","inputIds":["accept"]},"evidence":"ok","publication":{"text":"verified"}}',60);`);
     const add = (id, role, body, at, meta, sid = 'test') =>
@@ -125,17 +125,31 @@ test('requires the accepted long proposal, current delivery and evidence before 
     const text = '按你推荐的方案实现并交付收尾';
     const post = messageKind => ({ turnCompleted: true, buddyParallel: { rootId: 'root', inputIds: ['accept'], messageKind } });
     add('root', 'user', { text: '隔离演示' }, 1, { buddyParallel: { targets: [{ rootId: 'root' }] },
-      agentBotCloseout: { phase: 'completed' }, agentBotArchivedAt: 99 });
+      agentBotCloseout: { phase: 'completed' } });
     for (let i = 0; i < 42; i++) add('earlier' + i, 'assistant', { text: 'ok' }, i + 2, { turnCompleted: true });
     add('proposal', 'assistant', { text: proposal }, 50, { turnCompleted: true, buddyParallel: { rootId: 'root' } });
     add('accept', 'user', { text }, 51, { buddyParallel: { targets: [{ rootId: 'root', afterDelivery: 'closeout',
       state: 'completed', deliveredToActivity: true, context: { messages: ['proposal'] } }] } });
     add('work', 'user', { text }, 60, {}, 'worker');
     add('result', 'assistant', { text: '已实现带简短活动名，保留轻量状态' }, 65, { turnCompleted: true }, 'worker');
-    add('delivery', 'assistant', { text: 'done' }, 70, post('delivery'));
+    add('delivery', 'assistant', { text: 'done' }, 70, { ...post('delivery'), botPrivateReply: true });
     add('commit', 'tool_use', { input: { name: 'buddy_activity', args: { action: 'commit_closeout' } } }, 80, {}, 'lane');
     add('final', 'assistant', { text: 'closed' }, 90, post('closeout'));
     assert.equal(readDeliverySession(db, 'test').ok, true);
+    add('duplicate', 'assistant', { text: 'duplicate' }, 92, post('delivery'));
+    assert.deepEqual(readDeliverySession(db, 'test').failed, ['closed']);
+    db.exec("UPDATE messages SET rewind_at=100 WHERE client_id='duplicate'");
+    db.exec("UPDATE sessions SET status='archived' WHERE id IN ('lane','worker')");
+    db.exec("UPDATE messages SET agent_meta=json_set(agent_meta, '$.agentBotArchivedAt', 99) WHERE client_id='root'");
+    assert.deepEqual(readDeliverySession(db, 'test').failed, ['closed']);
+    db.prepare("UPDATE messages SET content=?, agent_meta=json_set(agent_meta,'$.buddyParallel.targets[0].afterDelivery','closeout_and_archive') WHERE client_id='accept'")
+      .run(JSON.stringify({ text: text + '、归档' }));
+    db.prepare("UPDATE messages SET content=? WHERE client_id='work'").run(JSON.stringify({ text: text + '、归档' }));
+    assert.equal(readDeliverySession(db, 'test').ok, true);
+    db.prepare("UPDATE messages SET content=?, agent_meta=json_set(agent_meta,'$.buddyParallel.targets[0].afterDelivery','closeout') WHERE client_id='accept'")
+      .run(JSON.stringify({ text }));
+    db.exec("UPDATE messages SET agent_meta=json_remove(agent_meta, '$.agentBotArchivedAt') WHERE client_id='root'");
+    db.exec("UPDATE sessions SET status='active' WHERE id IN ('lane','worker')");
     const setBody = db.prepare("UPDATE messages SET content=? WHERE client_id='work'");
     setBody.run(JSON.stringify({ text: text + proposal }));
     assert.deepEqual(readDeliverySession(db, 'test').failed, ['handoff']);
@@ -221,13 +235,13 @@ test('verifies actual closeout, an earlier progress update, read-only inspection
   }
 });
 
-test('requires the original execution, actual delivery evidence and completed archival on a non-project handoff', () => {
+test('requires the original execution and verifies that non-project closeout preserves sessions', () => {
   const db = new DatabaseSync(':memory:');
   try {
     db.exec(`CREATE TABLE sessions(id TEXT, cleared_at INTEGER, status TEXT, project_dir TEXT);
       CREATE TABLE messages(client_id TEXT, session_id TEXT, role TEXT, content TEXT, agent_meta TEXT, created_at INTEGER, rewind_at INTEGER);
       CREATE TABLE bot_delegations(child_session_id TEXT, parent_session_id TEXT, status TEXT, context_refs_json TEXT, accepted_at INTEGER);
-      INSERT INTO sessions VALUES ('test',NULL,'active',NULL),('worker',NULL,'archived',NULL);
+      INSERT INTO sessions VALUES ('test',NULL,'active',NULL),('worker',NULL,'active',NULL);
       INSERT INTO bot_delegations VALUES ('worker','test','completed','{"duplex":{"rootId":"root"},"evidence":"arithmetic","publication":{"text":"published"}}',1);
       INSERT INTO messages VALUES ('buddy-activity:dispatch:worker','worker','user','{}','{}',1,NULL),
         ('buddy-activity:continue:worker:2','worker','user','{}','{}',11,NULL);`);
@@ -237,10 +251,10 @@ test('requires the original execution, actual delivery evidence and completed ar
         .run(JSON.stringify({ text: input.text }), i * 10 + 1);
       const id = i ? 'u' + i : 'root';
       const target = { rootId: 'root', state: 'completed', deliveredToActivity: true,
-        executionAction: ['dispatched', 'continued'][i], intent: i === 2 ? 'closeout' : undefined };
+        executionAction: ['dispatched', 'continued'][i], intent: i === 2 ? 'closeout_only' : undefined };
       insert.run(id, 'user', JSON.stringify({ text: input.text, activityRootId: input.pinned ? 'root' : undefined }),
         JSON.stringify({ buddyParallel: { targets: [target], state: 'completed' }, ...(i === 0 && {
-          agentBotArchivedAt: 25, agentBotCloseout: { phase: 'completed' },
+          agentBotCloseout: { phase: 'completed' },
         }) }), i * 10);
       insert.run('a' + i, 'assistant', ['153 + 78 = 231', '197, 少34', '收尾完成'][i],
         JSON.stringify({ turnCompleted: true, buddyParallel: { rootId: 'root', inputIds: [id],
@@ -249,7 +263,7 @@ test('requires the original execution, actual delivery evidence and completed ar
     assert.deepEqual(readHandoffSession(db, 'test'), { ok: true, checked: 9, failed: [], userCount: 3, executionCount: 1 });
     db.exec("UPDATE messages SET content='internal envelope' WHERE session_id='worker'");
     assert.deepEqual(readHandoffSession(db, 'test').failed, ['dispatch', 'continued']);
-    db.exec(`UPDATE sessions SET status='active' WHERE id='worker';
+    db.exec(`UPDATE sessions SET status='archived' WHERE id='worker';
       UPDATE bot_delegations SET context_refs_json=json_remove(context_refs_json, '$.evidence');
       UPDATE messages SET rewind_at=40 WHERE client_id='buddy-activity:continue:worker:2';`);
     assert.deepEqual(readHandoffSession(db, 'test').failed, ['dispatch','continued','verification','closed']);

@@ -1,6 +1,6 @@
 import { authorizeAgentBotActions } from '../agentBotDecision.js';
 import { expect, it, vi } from 'vitest';
-import { createAgentBotCloseoutRuntime, readCloseoutResumeReceipt, recoverStagedActivityCloseout, type CloseoutExecution } from '../agentBotCloseoutRuntime.js';
+import { closeoutInventoryBlockers, createAgentBotCloseoutRuntime, readCloseoutResumeReceipt, recoverStagedActivityCloseout, type CloseoutExecution } from '../agentBotCloseoutRuntime.js';
 import type { Session } from '@cindy/maker-core';
 import { releaseAgentBotActivityRuntime } from '../agentBotActivityCloseout.js';
 
@@ -187,4 +187,25 @@ it('recovers only the matching staged input and permission and rechecks saved cl
   const pending = { ...staged, phase: 'pending' as const, cleanupFingerprint: 'prior' };
   expect(recoverStagedActivityCloseout(pending, 'turn', 'auto', 'prior')).toBe(pending);
   expect(recoverStagedActivityCloseout(pending, 'turn', 'auto', 'changed')).toBeUndefined();
+});
+
+
+it('stages activity signoff and lets the host recycle registered temporary resources afterwards', async () => {
+  const temporary = [{ sessionId: 'lane', hasRegistered: true, registeredCount: 1, hasUnregisteredEntries: false, activeIds: ['owned'] }];
+  const inventory = { executions: [], temporary };
+  const recycle = vi.fn();
+  const runtime = createAgentBotCloseoutRuntime({
+    receipt: { id: 'layered', phase: 'working', updatedAt: 1, inputRevision: '1:1', items: [] },
+    request: { inputId: 'owner-request', permissionMode: 'ask' },
+    hostWillRecycle: true,
+    list: async () => inventory,
+    recycle, persist: async () => {},
+  });
+  expect(await runtime.invoke({ action: 'commit_closeout', summary: 'Verified activity and execution cleanup' }, () => {}))
+    .toEqual({ ok: true, staged: true });
+  expect(recycle).not.toHaveBeenCalled();
+  expect(await runtime.canFinalize()).toBe(true);
+  expect(closeoutInventoryBlockers(inventory, runtime.receipt().items)).toEqual([{ sessionId: 'lane', reason: 'recycle' }]);
+  temporary[0]!.hasRegistered = false;
+  expect(closeoutInventoryBlockers(inventory, runtime.receipt().items)).toEqual([]);
 });

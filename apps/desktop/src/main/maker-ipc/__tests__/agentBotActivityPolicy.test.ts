@@ -279,7 +279,7 @@ describe('agentBotActivityPolicy', () => {
 it('asks the activity to verify owned non-deliverables before handing runtime release back to the host', () => {
   const prompt = buildAgentBotActivityCloseoutEnvelope({ trigger: 'button', activitySessionId: 'own-lane', projects: [] });
   expect(prompt).toContain('"activitySessionId":"own-lane"');
-  expect(prompt).toContain('one exact session_id');
+  expect(prompt).toContain('Cindy checks ownership, recycles eligible registered temporary files');
   expect(prompt).toContain('including retries and abandoned attempts');
   expect(prompt).toContain('simulator instances, browser tabs or profiles');
   expect(prompt).toContain('actual resource owners');

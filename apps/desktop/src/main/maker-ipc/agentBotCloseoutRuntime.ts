@@ -52,14 +52,14 @@ export interface CloseoutInventory {
   temporary: CloseoutTemporary[];
 }
 
-export function closeoutInventoryBlockers(inventory: CloseoutInventory, items: AgentBotCloseoutItem[]) {
+export function closeoutInventoryBlockers(inventory: CloseoutInventory, items: AgentBotCloseoutItem[], hostWillRecycle = false) {
   const blockers = inventory.executions.flatMap(({ result, sessionId, busy }) =>
     busy || result.state === 'pending' ? [{ sessionId, reason: busy ? 'busy' : result.reason ?? 'unverified' }] : []);
   for (const item of items.filter(item => item.resource === 'temporary' && item.state === 'pending')) {
     blockers.push({ sessionId: item.sessionId, reason: item.reason ?? 'recycle' });
   }
   for (const temporary of inventory.temporary) {
-    if (temporary.hasRegistered && !items.some(item => item.resource === 'temporary'
+    if (!hostWillRecycle && temporary.hasRegistered && !items.some(item => item.resource === 'temporary'
       && item.sessionId === temporary.sessionId && item.state === 'retained')) {
       blockers.push({ sessionId: temporary.sessionId, reason: 'recycle' });
     }
@@ -70,6 +70,7 @@ export function closeoutInventoryBlockers(inventory: CloseoutInventory, items: A
 export function createAgentBotCloseoutRuntime(input: {
   receipt: AgentBotActivityCloseout;
   readOnlyInspection?: boolean;
+  hostWillRecycle?: boolean;
   request: { inputId: string; permissionMode: string | null };
   list(): Promise<CloseoutInventory>;
   recycle(sessionId: string, assertCaller: () => void): Promise<AgentBotCloseoutItem[]>;
@@ -108,7 +109,7 @@ export function createAgentBotCloseoutRuntime(input: {
       }
       if (staged) return { ok: false, errorCode: 'CONFLICT', message: 'The closeout is awaiting the final reply.' };
       if (command.action === 'commit_closeout') {
-        const blockers = closeoutInventoryBlockers(inventory, receipt.items);
+        const blockers = closeoutInventoryBlockers(inventory, receipt.items, input.hostWillRecycle);
         if (blockers.length) return { ok: false, errorCode: 'CLOSEOUT_BLOCKED', blockers };
         receipt = { ...receipt, summary: command.summary, retainedNote: command.retained_note,
           stagedInputId: input.request.inputId, stagedPermissionMode: input.request.permissionMode };
@@ -143,7 +144,7 @@ export function createAgentBotCloseoutRuntime(input: {
       });
     },
     async canFinalize() {
-      return staged && !closeoutInventoryBlockers(await input.list(), receipt.items).length;
+      return staged && !closeoutInventoryBlockers(await input.list(), receipt.items, input.hostWillRecycle).length;
     },
     hasContinued: () => continued,
     receipt: () => receipt,

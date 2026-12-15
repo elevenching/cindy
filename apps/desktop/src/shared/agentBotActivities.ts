@@ -106,6 +106,9 @@ export interface AgentBotActivityCloseout {
   mode?: 'fast' | 'agent';
   cleanupFingerprint?: string;
   stagedInputId?: string;
+  resultId?: string;
+  resultSourceId?: string;
+  archiveAfterCloseout?: true;
   stagedPermissionMode?: string | null;
   preserveDirtyWorktrees?: true;
   summary?: string;

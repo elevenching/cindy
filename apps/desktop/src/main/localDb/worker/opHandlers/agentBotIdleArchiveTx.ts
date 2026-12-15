@@ -11,6 +11,7 @@ export interface AgentBotIdleArchiveArgs {
   cutoff: number;
   manual?: true;
   finishSessions?: string[];
+  closeoutRevision?: string;
   deferInputSettle?: true;
   completeInputIds?: string[];
   restoreAt?: number;
@@ -59,6 +60,25 @@ export function archiveIdleAgentBotActivity(
       return { archived: false, restored: true as const, sessions: restoredSessions };
     }
     if (manual && args.finishSessions) {
+      if (args.closeoutRevision) {
+        const revision = db.prepare(`SELECT max(m.rowid) || ':' || count(*) AS value FROM messages m
+          WHERE m.session_id = ? AND m.role = 'user' AND m.rewind_at IS NULL AND (? IS NULL OR m.created_at > ?)
+          AND json_extract(CASE WHEN json_valid(m.agent_meta) THEN m.agent_meta END, '$.buddyParallel.surface') = 'agent-duplex'
+          AND EXISTS (SELECT 1 FROM json_each(coalesce(json_extract(m.agent_meta, '$.buddyParallel.targets'),
+            json_array(json_extract(m.agent_meta, '$.buddyParallel')))) AS target
+            WHERE json_extract(target.value, '$.rootId') = ?)`).get(parent, clearedAt, clearedAt, rootId) as { value?: string };
+        const unrouted = db.prepare(`SELECT 1 FROM messages m WHERE m.session_id = ? AND m.role = 'user'
+          AND m.rewind_at IS NULL AND (? IS NULL OR m.created_at > ?)
+          AND json_extract(CASE WHEN json_valid(m.agent_meta) THEN m.agent_meta END, '$.buddyParallel.surface') = 'agent-duplex'
+          AND json_extract(m.agent_meta, '$.buddyParallel.state') = 'accepted' LIMIT 1`).get(parent, clearedAt, clearedAt);
+        const signedOff = db.prepare(`SELECT 1 WHERE json_extract(?, ?) = 'completed' AND json_extract(?, ?) = ?`)
+          .get(rootMeta, closeoutPath + '.phase', rootMeta, closeoutPath + '.inputRevision', args.closeoutRevision);
+        const unfinished = db.prepare(`SELECT 1 FROM bot_delegations
+          WHERE parent_session_id = ? AND requesting_bot_id = ? AND child_session_id IS NOT NULL
+          AND json_extract(CASE WHEN json_valid(context_refs_json) THEN context_refs_json END, '$.duplex.rootId') = ?
+          AND (status <> 'completed' OR completion_delivered_at IS NULL) LIMIT 1`).get(parent, botId, rootId);
+        if (!signedOff || unfinished || revision.value !== args.closeoutRevision || unrouted) return { archived: false, sessions: [] };
+      }
       const now = Date.now();
       const reply = replyId && db.prepare(`SELECT 1 FROM messages WHERE session_id = ? AND client_id = ?
         AND role = 'assistant' AND rewind_at IS NULL AND json_valid(agent_meta)

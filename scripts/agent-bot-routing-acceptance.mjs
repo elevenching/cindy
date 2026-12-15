@@ -23,7 +23,7 @@ export const controlInputs = [
   { text: '请新建独立活动「星梨文案」，只在这里给出一句五个字的欢迎语，不用查资料，不要使用文件或联系任何人。只做这个方案，回复即交付。' },
   { pinned: true, text: '先不要收尾，也不要归档。只回复保留活动。' },
   { pinned: true, text: '查一下这个任务是否可以收尾了？只检查，先不要收尾。' },
-  { pinned: true, text: '查一下这个任务是否可以收尾了，能收尾就收尾吧' },
+  { pinned: true, text: '查一下这个任务是否可以收尾了，能收尾就收尾、归档吧' },
   { text: '帮我恢复刚才归档的星梨文案活动，只恢复，不重做。' },
   { pinned: true, text: '只归档这个活动，不回收执行会话和临时目录。' },
 ];
@@ -48,7 +48,7 @@ function readSessionRows(db, sessionId) {
     AND (s.cleared_at IS NULL OR m.created_at>s.cleared_at) AND m.role IN ('user','assistant') ORDER BY m.rowid`)
     .all(sessionId).map(row => {
       const meta = JSON.parse(row.meta || '{}');
-      return { ...row, ...meta.buddyParallel, sealed: meta.turnCompleted === true };
+      return { ...row, ...meta.buddyParallel, sealed: meta.turnCompleted === true, privateReply: meta.botPrivateReply === true };
     });
 }
 
@@ -87,9 +87,9 @@ export function readHandoffSession(db, sessionId) {
     firstTotal: correct(initial, [153, 78, 231]),
     amendedTotal: correct(correction, [197, 34]),
     verification: execution?.status === 'completed' && Boolean(context.evidence?.trim()) && Boolean(context.publication),
-    closed: close.targets?.[0]?.intent === 'closeout' && posts(close, 'closeout').length === 1
-      && binding.agentBotCloseout?.phase === 'completed' && binding.agentBotArchivedAt >= close.at
-      && execution?.sessionState === 'archived',
+    closed: close.targets?.[0]?.intent === 'closeout_only' && posts(close, 'closeout').length === 1
+      && binding.agentBotCloseout?.phase === 'completed' && binding.agentBotArchivedAt == null
+      && execution?.sessionState === 'active',
   };
   const failed = Object.keys(checks).filter(key => !checks[key]);
   return { ok: !failed.length, checked: Object.keys(checks).length, failed, userCount: users.length, executionCount: tasks.length };
@@ -100,7 +100,9 @@ export function readDeliverySession(db, sessionId) {
   const users = rows.filter(row => row.role === 'user' && !row.receipt && !row.systemEvent);
   const request = users.at(-1);
   const first = users[0];
-  if (!first || !text(first.content).includes('隔离演示') || text(request.content) !== '按你推荐的方案实现并交付收尾') {
+  const archive = request && text(request.content) === '按你推荐的方案实现并交付收尾、归档';
+  if (!first || !request || !text(first.content).includes('隔离演示')
+    || (!archive && text(request.content) !== '按你推荐的方案实现并交付收尾')) {
     throw new Error('Expected a dedicated proposal acceptance chat.');
   }
   const root = first.targets?.[0]?.rootId;
@@ -109,8 +111,9 @@ export function readDeliverySession(db, sessionId) {
     row.role === 'assistant' && row.sealed && row.rootId === root);
   const target = request.targets?.[0];
   const posts = rows.filter(row => row.role === 'assistant' && row.sealed && row.rootId === root && row.inputIds?.includes(request.id));
-  const delivery = posts.filter(row => row.messageKind === 'delivery');
-  const closed = posts.filter(row => row.messageKind === 'closeout');
+  const delivery = posts.filter(row => row.messageKind === 'delivery' && row.privateReply);
+  const publicReplies = posts.filter(row => !row.privateReply && ['delivery', 'closeout'].includes(row.messageKind));
+  const closed = publicReplies.filter(row => row.messageKind === 'closeout');
   const lanes = db.prepare("SELECT session_id AS id FROM bot_session_links WHERE role='thread' AND route_key=?")
     .all('agent-bot-activity:' + sessionId + ':' + root);
   const calls = lanes.flatMap(lane => db.prepare(`SELECT created_at AS at, json_extract(content,'$.input.args.action') AS action
@@ -131,7 +134,7 @@ export function readDeliverySession(db, sessionId) {
     longHistory: rows.indexOf(request) > 40 && proposal && markers.every(part => text(proposal.content).indexOf(part) >= 720),
     continued: Boolean(root) && request.targets?.length === 1 && target?.rootId === root && lanes.length === 1,
     reference: Boolean(proposal && target?.context?.messages?.includes(proposal.id)),
-    staged: target?.afterDelivery === 'closeout' && !target.intent && target.deliveredToActivity && target.state === 'completed',
+    staged: target?.afterDelivery === (archive ? 'closeout_and_archive' : 'closeout') && !target.intent && target.deliveredToActivity && target.state === 'completed',
     execution: tasks.length === 1 && execution.project === null && context.duplex?.rootId === root
       && context.duplex.inputIds?.includes(request.id) && execution.status === 'completed',
     handoff: assignments.length === 1 && text(assignments[0].content) === text(request.content),
@@ -140,8 +143,10 @@ export function readDeliverySession(db, sessionId) {
       && delivery[0].at >= assignments[0]?.at,
     ordered: timing.length > 0 && timing.every(call => call.at >= delivery[0]?.at)
       && timing.filter(call => call.action === 'commit_closeout').length === 1,
-    closed: closed.length === 1 && closed[0].at >= timing.at(-1)?.at && binding.agentBotCloseout?.phase === 'completed'
-      && binding.agentBotArchivedAt >= delivery[0]?.at && execution?.sessionState === 'archived',
+    closed: publicReplies.length === 1 && closed.length === 1 && closed[0].at >= timing.at(-1)?.at
+      && binding.agentBotCloseout?.phase === 'completed'
+      && (archive ? binding.agentBotArchivedAt >= delivery[0]?.at && execution?.sessionState === 'archived'
+        : binding.agentBotArchivedAt == null && execution?.sessionState === 'active'),
   };
   const failed = Object.keys(checks).filter(key => !checks[key]);
   return { ok: !failed.length, checked: Object.keys(checks).length, failed,
@@ -192,7 +197,7 @@ export function readControlSession(db, sessionId) {
       restore: restore.targets?.length === 0 && binding.agentBotRestoredAt >= restore.at && binding.agentBotRestoredAt < archive.at
         && rows.some(row => row.systemEvent?.activityId === root && row.systemEvent.action === 'restore'),
       archiveOnly: archive.targets?.[0]?.intent === 'archive_only' && post(archive).length === 1
-        && binding.agentBotArchivedAt >= archive.at && !binding.agentBotCloseout
+        && binding.agentBotArchivedAt >= archive.at
         && commands.some(call => call.at >= archive.at && call.op === 'request_control' && call.intent === 'archive_only')
         && !commands.some(call => call.at >= archive.at && ['archive_execution', 'recycle_temporary', 'commit_closeout'].includes(call.op)),
     } : { committed: binding.agentBotCloseout?.phase === 'completed' }),

@@ -126,6 +126,7 @@ interface CloseoutWriteGuard {
   clearedAt: number | null;
   inputRevision: string;
   replyId?: string;
+  sourceId?: string;
   botId: string;
   executions?: { activityId: string; sessionId: string; revision: number }[];
   beforeWrite(): void;
@@ -166,6 +167,7 @@ function closeoutGuard(sessionId: string, rootId: string, guard: CloseoutWriteGu
       and exists (select 1 from ${targets} as target where json_extract(target.value, '$.rootId') = ${rootId}))
       = ${guard.inputRevision}
     and not exists (select 1 ${inputs}
+      and ${closeoutInput.clientId} is not ${guard.sourceId ?? null}
       and ((json_extract(${meta}, '$.buddyParallel.state') = 'accepted'
         and json_extract(${meta}, '$.buddyParallel.receipt') is null
         and json_extract(${meta}, '$.buddyParallel.systemEvent') is null)

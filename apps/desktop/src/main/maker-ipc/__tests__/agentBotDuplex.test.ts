@@ -173,7 +173,7 @@ describe('Agent Bot private timeline', () => {
     await finished.promise;
   });
 
-  it.each(['cancel', 'closeout', 'archive_only'] as const)('interrupts only the selected lane for %s', async intent => {
+  it.each(['cancel', 'archive_only'] as const)('interrupts only the selected lane for %s', async intent => {
     const h = harness(new Map<string, Route>([['A', project], ['B', project],
       ['stop', { targets: [{ activityId: 'A', intent }], moveInputIds: [] }]]));
     h.port.decide = async input => {
@@ -201,6 +201,26 @@ describe('Agent Bot private timeline', () => {
     unrelated.resolve('B delivered');
     expect(await otherReceipt).toBe('B delivered');
     expect(h.bound.get('stop')).toBe('A');
+  });
+
+  it.each(['closeout_only', 'closeout'] as const)('queues %s behind the current work without cancelling it', async intent => {
+    const h = harness(new Map<string, Route>([['A', project], ['finish', {
+      targets: [{ activityId: 'A', intent }], moveInputIds: [],
+    }]]));
+    const running = h.stage('A');
+    const work = h.expectSettlement('A');
+    const finish = h.stage('finish');
+    const published = h.expectPublication('finish');
+    await h.send('A');
+    await running.started;
+    await h.send('finish');
+    await vi.waitFor(() => expect(h.bound.get('finish')).toBe('A'));
+    expect(h.timeline.some(item => item.includes(':finish:'))).toBe(false);
+    running.finish('Existing work completed');
+    expect(await work).toBe('completed');
+    expect((await finish.started).closeoutIntent).toBe(intent);
+    finish.finish('Closeout checked');
+    expect(await published).toBe('Closeout checked');
   });
 
   it('allows a manual finish during a running turn and drops its late answer', async () => {

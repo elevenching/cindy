@@ -44,7 +44,7 @@ export interface AgentBotContextTurnRef {
 
 export type ParallelBuddyState = 'accepted' | 'running' | 'completed' | 'failed' | 'interrupted';
 
-export type AgentBotTargetIntent = 'closeout' | 'archive_only' | 'cancel';
+export type AgentBotTargetIntent = 'closeout' | 'closeout_only' | 'archive_only' | 'cancel';
 
 export type AgentBotMessageKind = 'chat' | 'progress' | 'question' | 'delivery' | 'attention' | 'closeout';
 export type AgentBotCollaborationMode = 'independent' | 'round_robin' | 'compete_and_review';
@@ -65,7 +65,8 @@ export interface AgentBotInputTarget extends AgentBotActivityIdentity {
   new?: { kind: 'question' | 'project'; goal: string };
   part?: string;
   intent?: AgentBotTargetIntent;
-  afterDelivery?: 'closeout';
+  afterDelivery?: 'closeout' | 'closeout_and_archive';
+  afterDeliveryPending?: true;
   afterDeliveryPermission?: string | null;
   groupScope?: 'all' | 'each';
   pendingControl?: { action: AgentBotTargetIntent; expiresAt: number; publicationId: string; revision: string; retain?: boolean };
