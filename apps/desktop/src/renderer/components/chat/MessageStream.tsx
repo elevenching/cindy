@@ -3978,6 +3978,7 @@ export function MessageStream({
   latestTurnReplySpanRef.current = latestTurnReplySpan;
   const latestTurnReplyKeyRef = useRef<string | null>(null);
   const explicitBottomOverrideKeyRef = useRef<string | null>(null);
+  const manualBottomRequestedAtRef = useRef<number | null>(null);
   const turnTopAnchoredKeyRef = useRef<string | null>(null);
   const turnTopAnchoredTargetKeyRef = useRef<string | null>(null);
   const [isTurnTopAnchored, setIsTurnTopAnchored] = useState(false);
@@ -4790,13 +4791,13 @@ export function MessageStream({
     if (restoreLoadRef.current === 'pending') return;
     if (restoreLoadRef.current === 'idle' && clientId) {
       restoreLoadRef.current = 'pending';
+      const isRestoreCurrent = () => restoreMountedRef.current && restoringRef.current && !restoreCancelledRef.current;
       const finish = (found: boolean) => {
-        if (!restoreMountedRef.current || !restoringRef.current || restoreCancelledRef.current)
-          return;
+        if (!isRestoreCurrent()) return;
         restoreLoadRef.current = found ? 'loaded' : 'failed';
         setRestoreRevision((value) => value + 1);
       };
-      void makerChatStore.loadAroundMessageClientId(sessionId, clientId, { radius: 60 }).then(
+      void makerChatStore.loadAroundMessageClientId(sessionId, clientId, { radius: 60 }, isRestoreCurrent).then(
         (row) => finish(row !== null),
         () => finish(false),
       );
@@ -5015,6 +5016,7 @@ export function MessageStream({
 
   const unpinAutoFollowForUserUpIntent = useCallback(() => {
     restoringRef.current = false;
+    manualBottomRequestedAtRef.current = null;
     if (typeof turnTopAnchoredKeyRef !== 'undefined') {
       turnTopAnchoredKeyRef.current = null;
     }
@@ -5486,6 +5488,7 @@ export function MessageStream({
     const latestReplyKey = span?.startKey ?? latestTurnReplyKeyRef.current;
     const allowTopAnchor =
       Boolean(latestReplyKey) &&
+      manualBottomRequestedAtRef.current === null &&
       explicitBottomOverrideKeyRef.current !== latestReplyKey &&
       el.clientHeight > 0;
     let anchorTopInContent: number | null = null;
@@ -5691,7 +5694,11 @@ export function MessageStream({
       setIsTurnTopAnchored(false);
     }
     if (contentRef.current) contentRef.current.style.minHeight = '';
+    if (agentBotTimeline) manualBottomRequestedAtRef.current = Date.now();
+    restoreCancelledRef.current = true;
     restoringRef.current = false;
+    prevScrollHeightRef.current = 0;
+    prevScrollTopAtLoadRef.current = 0;
     cancelFocusJump({ consumeDeferredDelete: true });
     const chipJumpGeneration = chipJumpGenerationRef.current;
     if (chipJumpGeneration !== null) {
@@ -5708,6 +5715,7 @@ export function MessageStream({
       if (finishProgrammaticScroll(generation) === false) refreshViewportAnchor();
     }, CHIP_JUMP_SAFETY_MS);
   }, [
+    agentBotTimeline,
     beginProgrammaticScroll,
     cancelFocusJump,
     finishChipJump,
@@ -5853,6 +5861,15 @@ export function MessageStream({
       )) {
         knownUserMessageIdsRef.current.add(id);
       }
+    }
+    const manualBottomRequestedAt = manualBottomRequestedAtRef.current;
+    if (
+      manualBottomRequestedAt !== null &&
+      userMessageObservation.isNewUserSend &&
+      lastUserMsg?.createdAt &&
+      Date.parse(lastUserMsg.createdAt) > manualBottomRequestedAt
+    ) {
+      manualBottomRequestedAtRef.current = null;
     }
     lastUserMsgIdRef.current = userMessageObservation.baselineUserMessageId;
     const decision = resolveRenderPinDecision({
@@ -6328,7 +6345,7 @@ export function MessageStream({
     prevIsLoadingMoreRef.current = isLoadingMore === true;
 
     if (!wasLoading || !isNowDone) return;
-    if (windowAtTop) return;
+    if (windowAtTop || (isNearBottomRef.current && manualBottomRequestedAtRef.current !== null)) return;
 
     const el = scrollRef.current;
     if (!el) return;
@@ -6473,6 +6490,7 @@ export function MessageStream({
       return;
     }
     if (el.scrollTop >= TOP_HISTORY_TRIGGER_PX) return;
+    if (isNearBottomRef.current && manualBottomRequestedAtRef.current !== null) return;
 
     if (chipJumpInProgressRef.current || focusJumpRef.current !== null) {
       return;

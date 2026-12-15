@@ -26,9 +26,10 @@ describe('restored history indicator', () => {
     const root = createRoot(host);
     let unpin: () => void = () => {};
     let following = true;
+    const manualBottomRequestedAtRef = { current: 1000 as number | null };
     function Fixture() {
       const restoringRef = useRef(restoring);
-      const bindings = { useRef, useState, restoringRef, sessionId: 'history',
+      const bindings = { useRef, useState, restoringRef, manualBottomRequestedAtRef, sessionId: 'history',
         useCallback: (callback: () => void) => callback, bumpSendFollowCancelGeneration: vi.fn() };
       const state = new Function(...Object.keys(bindings), code)(...Object.values(bindings));
       following = state.isNearBottomRef.current;
@@ -40,6 +41,7 @@ describe('restored history indicator', () => {
       expect(following).toBe(!restoring);
       expect(host.querySelector('button')!.hidden).toBe(!restoring);
       await act(async () => unpin());
+      expect(manualBottomRequestedAtRef.current).toBeNull();
       expect(following).toBe(false);
       expect(host.querySelector('button')!.hidden).toBe(false);
       await act(async () => unpin());

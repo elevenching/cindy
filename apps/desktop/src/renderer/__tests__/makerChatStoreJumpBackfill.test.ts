@@ -315,6 +315,25 @@ describe('跳转补齐 — 窗口连续,不留历史空洞', () => {
     expect(makerChatStore.getSnapshot(SID).hasMoreMessages).toBe(true);
   });
 
+  it('drops a late startup history page after the reader jumps to the bottom', async () => {
+    const target = serverMessage({ clientId: 'saved-viewport' });
+    const page = Promise.withResolvers<Message[]>();
+    vi.mocked(aroundMessagesByClientIdFor).mockResolvedValueOnce([target]);
+    vi.mocked(listMessagesFor).mockReturnValueOnce(page.promise);
+
+    let restoring = true;
+    const restore = makerChatStore.loadAroundMessageClientId(SID, target.clientId, { radius: 60 }, () => restoring);
+    await flushMicrotasks();
+    expect(makerChatStore.getSnapshot(SID).isLoadingMore).toBe(true);
+
+    restoring = false;
+    page.resolve([target]);
+    expect(await restore).toBeNull();
+    const snapshot = makerChatStore.getSnapshot(SID);
+    expect(snapshot.messages.some(message => message.clientId === target.clientId)).toBe(false);
+    expect(snapshot.isLoadingMore).toBe(false);
+  });
+
   it('H. covered 时游标推进到 around 窗口更早的边界', async () => {
     const page = fullPageNewestFirst();
     const target = page[page.length - 1];

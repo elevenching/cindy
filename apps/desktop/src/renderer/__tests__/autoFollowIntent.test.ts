@@ -821,6 +821,7 @@ describe('MessageStream send-window handoff wiring', () => {
     }).outputText;
     const bindings = {
       restoringRef: { current: true },
+      manualBottomRequestedAtRef: { current: 1000 as number | null },
       isNearBottomRef: { current: nearBottom },
       sessionId: `up-intent-${nearBottom}`,
       bumpSendFollowCancelGeneration,
@@ -830,6 +831,7 @@ describe('MessageStream send-window handoff wiring', () => {
     const unpin = new Function(...Object.keys(bindings), code);
     unpin(...Object.values(bindings));
     expect(bindings.restoringRef.current).toBe(false);
+    expect(bindings.manualBottomRequestedAtRef.current).toBeNull();
     expect(bindings.isNearBottomRef.current).toBe(false);
     expect(readSendFollowCancelGeneration(bindings.sessionId)).toBe(startGeneration + Number(nearBottom));
     if (nearBottom) expect(bindings.setIsNearBottom).toHaveBeenCalledExactlyOnceWith(false);
