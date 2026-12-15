@@ -207,13 +207,16 @@ export function retryAgentBotRouting(meta: ParallelBuddyMeta, failureId: string)
 }
 
 export function patchAgentBotTarget(meta: ParallelBuddyMeta, rootId: string,
-  patch: Partial<Pick<AgentBotInputTarget, 'intent' | 'afterDelivery' | 'afterDeliveryPermission' | 'replyKind' | 'coveredInputIds' | 'pendingControl' | 'state' | 'failureReason' | 'pausedAtStartup' | 'startupContinuationId' | 'delegated' | 'executionAction' | 'silent' | 'deliveredToActivity'>>,
+  patch: Partial<Pick<AgentBotInputTarget, 'intent' | 'afterDelivery' | 'afterDeliveryPending' | 'afterDeliveryPermission' | 'replyKind' | 'coveredInputIds' | 'pendingControl' | 'state' | 'failureReason' | 'pausedAtStartup' | 'startupContinuationId' | 'delegated' | 'executionAction' | 'silent' | 'deliveredToActivity'>>,
   retryFrom?: 'failed' | 'interrupted',
 ): ParallelBuddyMeta | undefined {
   const target = parallelBuddyTarget(meta, rootId);
   const deliveryQuestion = target?.state === 'completed' && target.afterDelivery === 'closeout' && patch.pendingControl?.retain
     && !target.pendingControl && Object.keys(patch).length === 1;
-  if (!target || (retryFrom ? target.state !== retryFrom : !deliveryQuestion && target.state !== 'accepted' && target.state !== 'running')) return;
+  const clearCloseout = target?.afterDeliveryPending && Object.hasOwn(patch, 'afterDeliveryPending')
+    && patch.afterDeliveryPending === undefined && Object.keys(patch).length === 1;
+  if (!target || (retryFrom ? target.state !== retryFrom
+    : !deliveryQuestion && !clearCloseout && target.state !== 'accepted' && target.state !== 'running')) return;
   const applyPatch = <T extends { failureReason?: string }>(entry: T): T => {
     const next = { ...entry, ...patch };
     if (patch.state && patch.state !== 'failed') delete next.failureReason;

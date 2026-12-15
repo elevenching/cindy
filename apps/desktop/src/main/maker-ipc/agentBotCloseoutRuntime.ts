@@ -32,6 +32,15 @@ export function recoverStagedActivityCloseout(
     && (receipt.phase === 'ready' || receipt.phase === 'pending')) return receipt;
 }
 
+export function canRetryWindowBlockedCloseout(
+  receipt: AgentBotActivityCloseout | undefined, sourceId: string, inputRevision: string | undefined,
+) {
+  return receipt?.mode === 'agent' && receipt.phase === 'pending' && receipt.resultSourceId === sourceId
+    && receipt.inputRevision === inputRevision && !receipt.stagedInputId
+    && receipt.items.some(item => !item.resource && item.state === 'pending' && item.reason === 'window_unready')
+    && receipt.items.every(item => item.state !== 'pending' || item.reason === 'window_unready');
+}
+
 export interface CloseoutExecution {
   sessionId: string;
   title: string;

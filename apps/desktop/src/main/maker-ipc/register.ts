@@ -175,7 +175,7 @@ import { readAgentBotArchiveTime, readAgentBotActivityInbox, readAgentBotLifecyc
 import { createAgentBotLifecycleCoordinator, AgentBotLifecycleInterrupted, type AgentBotLifecyclePorts, type AgentBotLifecycleRequest, type AgentBotLifecycleResult } from './agentBotLifecycle.js';
 import { isAgentBotActivityInputId, MAX_AGENT_BOT_ACTIVITY_QUERY_ROOTS, type AgentBotActivityArchiveResult, type AgentBotActivityCloseout, type AgentBotActivityLifecycle, type AgentBotActivityQuery, type AgentBotCloseoutItem } from '../../shared/agentBotActivities.js';
 import { AgentBotCloseoutBlocked, hasExternalCloseoutSend, inspectCloseoutWorktree, reconcileAgentBotCloseoutTemporaries, releaseAgentBotActivityRuntime, verifyCloseoutRecycle } from './agentBotActivityCloseout.js';
-import { closeoutInventoryBlockers, createAgentBotCloseoutRuntime, isCloseoutCommand, readCloseoutResumeReceipt, recoverStagedActivityCloseout, type CloseoutExecution } from './agentBotCloseoutRuntime.js';
+import { canRetryWindowBlockedCloseout, closeoutInventoryBlockers, createAgentBotCloseoutRuntime, isCloseoutCommand, readCloseoutResumeReceipt, recoverStagedActivityCloseout, type CloseoutExecution } from './agentBotCloseoutRuntime.js';
 import { hasAgentBotTemporary, hasAgentBotTemporaryContents, inspectAgentBotTemporary, recycleAgentBotTemporary, withAgentBotTemporaryAssignment, type AgentBotTemporaryScope } from './agentBotActivityTemporary.js';
 import { listRecycleRecordsWithHistory, worktreeGeneration } from '../worktree/recycleJournal.js';
 import { recyclePolicy } from '../worktree/recyclePolicy.js';
@@ -18059,8 +18059,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const delivered = activities.every(activity => activity.phase === 'completed' && activity.deliveryVisible)
         && (await Promise.all(files.map(file => fsp.access(file).then(() => true, () => false)))).every(Boolean);
       const finishedReportAt = Math.max(...projects.map(project => project.delivery?.finishedAt ?? 0));
+      const meta = protectedExecution ? undefined : worktreeStore.get(id);
+      const cleanupPorts = !row?.worktreePath && !meta ? {
+        ...archivePorts,
+        protectionDetail: (session: string, finishedAt: number) => {
+          const protection = taskProtectionDetailForBuddyArchive(session, finishedAt, 'closeout');
+          return protection === 'window_unready' ? 'clear' as const : protection;
+        },
+      } : archivePorts;
       const readiness = !protectedExecution && delivered && row.status === 'active'
-        ? await inspectDeliveredBuddyArchiveDetail({ sessionId: id, parentSessionId: sessionId, botId, finishedReportAt }, archivePorts)
+        ? await inspectDeliveredBuddyArchiveDetail({ sessionId: id, parentSessionId: sessionId, botId, finishedReportAt }, cleanupPorts)
         : undefined;
       const deferredReason = readiness?.state === 'deferred' ? readiness.reason : undefined;
       const fallbackBusy = readiness
@@ -18078,7 +18086,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           stage: 'inspect', rootId, sessionId: id, reason: 'busy', detail: 'fallback_busy', status: row?.status ?? null,
         });
       }
-      const meta = protectedExecution ? undefined : worktreeStore.get(id);
       const journal = protectedExecution ? undefined : await listRecycleRecordsWithHistory();
       const record = journal?.filter(record => record.meta.sessionId === id
         && (!meta || worktreeGeneration(meta) === record.generation)).sort((a, b) => b.requestedAt.localeCompare(a.requestedAt))[0];
@@ -18902,7 +18909,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     owner: BuddyOwner; start: Awaited<ReturnType<typeof readLocalBuddy>>; sessionId: string; rootId: string;
     signal: AbortSignal; sourceId?: string; ownerText?: string; part?: string; intent: 'archive_only' | 'closeout' | 'closeout_only';
     afterDelivery?: true;
-    resultId?: string; archiveAfterCloseout?: true;
+    resultId?: string; archiveAfterCloseout?: true; recoveredInputId?: string;
     updatedAt?: number; checkpoint?: DuplexCloseoutCheckpoint; recovery?: boolean;
     grant?: AgentBotControlGrant; conditions?: string[];
     lifecycle?: true;
@@ -18985,7 +18992,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       lane = thread.sessionId;
     }
     const laneId = lane;
-    const inputId = nativeInput ?? 'agent-bot-activity-closeout:' + (sourceId ? agentBotPublicationId(rootId, sourceId, 'closeout') : randomUUID());
+    const inputId = nativeInput ?? args.recoveredInputId
+      ?? 'agent-bot-activity-closeout:' + (sourceId ? agentBotPublicationId(rootId, sourceId, 'closeout') : randomUUID());
     const permissionMode = start.session.permissionMode ?? null;
     const executionIds = [...new Set([...load.projects.map(project => project.sessionId), laneId])].sort();
     const cleanupFingerprint = async () => {
@@ -19363,6 +19371,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     return [...new Set(rows.map(row => extractPlainText(row.content).trim()).filter(Boolean))].join('\n\n');
   };
 
+  const settleDeliveredCloseout = async (owner: BuddyOwner, parent: string, rootId: string, sourceId: string) => {
+    if (await updateAgentBotInput(owner, parent, sourceId, meta => {
+      const target = parallelBuddyTarget(meta, rootId);
+      if (!target?.afterDeliveryPending) return undefined;
+      return patchAgentBotTarget(meta, rootId, { afterDeliveryPending: undefined });
+    })) await broadcastMessageAgentMetaUpdate(parent, sourceId, captureDataOwnerBroadcastScope());
+  };
+
   const publishActivityCloseout = async (args: Parameters<typeof runActivityCloseout>[0], replyId: string,
     waitForRouting?: () => Promise<void>, archive = false, workResult = '') => {
     const { owner, start, sessionId, rootId, sourceId, signal } = args;
@@ -19397,6 +19413,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         return Boolean(latest.duplex && latest.botId === start.botId && latest.session.clearedAt === start.session.clearedAt);
       }, replyTo, { rootId, inputIds: [replyTo], messageKind: completed && (!archive || archived) ? 'closeout' : 'attention' },
       undefined, undefined, archived);
+      if (text && args.afterDelivery && sourceId && completed && (!archive || archived)) {
+        await settleDeliveredCloseout(owner, sessionId, rootId, sourceId);
+      }
       return { archived, completed: completed && (!archive || archived) };
     } finally {
       result.release();
@@ -19918,34 +19937,49 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   const deliveredCloseoutRuns = new Set<string>();
   scheduleDeliveredCloseout = (owner, parent, rootId, sourceId) => {
-    const key = agentBotPublicationId(rootId, sourceId, 'layered-closeout');
-    if (deliveredCloseoutRuns.has(key)) return;
-    deliveredCloseoutRuns.add(key);
+    const originalKey = agentBotPublicationId(rootId, sourceId, 'layered-closeout');
+    if (deliveredCloseoutRuns.has(originalKey)) return;
+    deliveredCloseoutRuns.add(originalKey);
     const { signal } = coordinationController;
     const schedule = async () => {
       const start = await readLocalBuddy(owner, parent);
-      const alreadyPublished = async () => {
-        const [reply] = await owner.db.select({ id: messages.id }).from(messages)
-          .where(and(eq(messages.sessionId, parent), eq(messages.clientId, key), isNull(messages.rewindAt))).limit(1);
+      const publishedKind = async (id: string) => {
+        const [reply] = await owner.db.select({ meta: messages.agentMeta }).from(messages)
+          .where(and(eq(messages.sessionId, parent), eq(messages.clientId, id), eq(messages.role, 'assistant'),
+            isNull(messages.rewindAt))).limit(1);
         owner.assertCurrent();
-        return Boolean(reply);
+        return readParallelBuddyMeta(reply?.meta)?.messageKind;
       };
-      if (await alreadyPublished()) return false;
       const [row] = await owner.db.select({ meta: messages.agentMeta }).from(messages)
         .where(and(eq(messages.sessionId, parent), eq(messages.clientId, sourceId), eq(messages.role, 'user'),
           isNull(messages.rewindAt), start.session.clearedAt === null ? undefined : gt(messages.createdAt, start.session.clearedAt))).limit(1);
       const binding = parallelBuddyTarget(readParallelBuddyMeta(row?.meta), rootId);
       if (!binding?.afterDeliveryPending || (binding.state !== 'completed' && binding.state !== 'failed')) return false;
+      const load = await loadActivityCloseout(owner, parent, rootId, start);
+      const prior = load.item?.closeout;
+      const retryKey = agentBotPublicationId(rootId, sourceId, 'layered-closeout-window-recovery');
+      const originalKind = await publishedKind(originalKey);
+      const retryWindow = originalKind === 'attention' && (
+        prior?.resultId === retryKey || canRetryWindowBlockedCloseout(prior, sourceId, load.item?.inputRevision));
+      const key = retryWindow ? retryKey : originalKey;
+      const existingKind = retryWindow ? await publishedKind(key) : originalKind;
+      if (existingKind) {
+        if (existingKind === 'closeout') await settleDeliveredCloseout(owner, parent, rootId, sourceId);
+        return false;
+      }
+      const alreadyPublished = async () => Boolean(await publishedKind(key));
       const work = await readCloseoutDeliveries(owner, parent, rootId, sourceId, start.session.clearedAt);
       if (!work) return false;
       const archive = binding.afterDelivery === 'closeout_and_archive';
-      const stagedInputId = 'agent-bot-activity-closeout:' + agentBotPublicationId(rootId, sourceId, 'closeout');
+      const stagedInputId = 'agent-bot-activity-closeout:' + agentBotPublicationId(rootId, sourceId,
+        retryWindow ? 'closeout-window-recovery' : 'closeout');
       const report = async (archived: boolean, isAlreadyArchived = archived) => {
         if (signal.aborted || await alreadyPublished()) return;
         await owner.publish(parent, key,
           [work, t(archived ? 'bots.activity.lifecycleArchived' : 'bots.activity.closeoutFailed')].join('\n\n'),
           async () => { owner.assertCurrent(); return !signal.aborted; }, sourceId,
           { rootId, inputIds: [sourceId], messageKind: archived ? 'closeout' : 'attention' }, undefined, undefined, isAlreadyArchived);
+        if (archived) await settleDeliveredCloseout(owner, parent, rootId, sourceId);
       };
       const root = await readAgentBotActivityRoot(owner.db, parent, rootId);
       if (root && readAgentBotArchiveTime(root.agentMeta, rootId) !== null) {
@@ -19960,7 +19994,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       }
       const current = () => readAgentBotControlSource(owner, parent, start.session.clearedAt, sourceId, [rootId],
         { permissionMode: start.session.permissionMode ?? null });
-      const load = await loadActivityCloseout(owner, parent, rootId, start);
       const lane = load.item?.sessionId;
       if (load.item?.closeout?.stagedInputId === stagedInputId
         && load.item.closeout.phase === 'completed') {
@@ -19968,8 +20001,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           trigger: 'main', intent: 'archive_only', sourceMessageId: sourceId, publishReceipt: false,
         }, load.item.closeout.inputRevision) : undefined;
         if (archive) await report(Boolean(outcome?.ok));
-        else await owner.publish(parent, key, [work, formatCloseoutResult(load.item.closeout, lane ?? null, load.item.title)].join('\n\n'),
-          async () => { owner.assertCurrent(); return !signal.aborted; }, sourceId, { rootId, inputIds: [sourceId], messageKind: 'closeout' });
+        else {
+          await owner.publish(parent, key, [work, formatCloseoutResult(load.item.closeout, lane ?? null, load.item.title)].join('\n\n'),
+            async () => { owner.assertCurrent(); return !signal.aborted; }, sourceId, { rootId, inputIds: [sourceId], messageKind: 'closeout' });
+          await settleDeliveredCloseout(owner, parent, rootId, sourceId);
+        }
         return false;
       }
       if (load.projects.some(project => project.closeoutContinuation?.sourceClientId === sourceId
@@ -19994,7 +20030,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           try {
             return await publishActivityCloseout({
               owner, start, sessionId: parent, rootId, sourceId, ownerText: source.text, part: source.target?.part,
-              signal: turnSignal, afterDelivery: true, intent: 'closeout_only',
+              signal: turnSignal, afterDelivery: true, intent: 'closeout_only', recoveredInputId: retryWindow ? stagedInputId : undefined,
               grant: { id: rootId, action: 'closeout_only', scope: 'each', ifReady: Boolean(conditions.length), retain: false,
                 revision: controlVersion(latest.projects, latest.item.archivedAt) },
               conditions: conditions.map(ref => source.text.slice(ref.start, ref.end)),
@@ -20003,7 +20039,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             if (!turnSignal.aborted && !(error instanceof AgentBotLifecycleInterrupted)) await report(false);
             return { archived: false };
           } finally {
-            deliveredCloseoutRuns.delete(key);
+            deliveredCloseoutRuns.delete(originalKey);
           }
         } };
       }, true);
@@ -20011,9 +20047,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return state === 'pending';
     };
     void schedule().then(pending => {
-      if (!pending) deliveredCloseoutRuns.delete(key);
+      if (!pending) deliveredCloseoutRuns.delete(originalKey);
     }, () => {
-      deliveredCloseoutRuns.delete(key);
+      deliveredCloseoutRuns.delete(originalKey);
       if (!signal.aborted) log.warn('Agent Bot delivered closeout deferred');
     });
   };
@@ -20061,6 +20097,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         patchAgentBotTarget(meta, row.rootId, { state: incomplete ? 'failed' : 'completed' }))) {
         await broadcastMessageAgentMetaUpdate(row.parent, result.resultSourceId, captureDataOwnerBroadcastScope());
       }
+      if (result.resultSourceId && !incomplete) await settleDeliveredCloseout(owner, row.parent, row.rootId, result.resultSourceId);
     }
   };
 

@@ -1,8 +1,30 @@
 import { authorizeAgentBotActions } from '../agentBotDecision.js';
 import { expect, it, vi } from 'vitest';
-import { closeoutInventoryBlockers, createAgentBotCloseoutRuntime, readCloseoutResumeReceipt, recoverStagedActivityCloseout, type CloseoutExecution } from '../agentBotCloseoutRuntime.js';
+import { canRetryWindowBlockedCloseout, closeoutInventoryBlockers, createAgentBotCloseoutRuntime, readCloseoutResumeReceipt, recoverStagedActivityCloseout, type CloseoutExecution } from '../agentBotCloseoutRuntime.js';
+import { patchAgentBotTarget } from '../agentBotLedger.js';
 import type { Session } from '@cindy/maker-core';
 import { releaseAgentBotActivityRuntime } from '../agentBotActivityCloseout.js';
+
+it('recovers an unstaged window blocker only for the same input and activity revision', () => {
+  const blocker = { sessionId: 'execution', title: 'Execution', state: 'pending' as const, reason: 'window_unready' as const };
+  const receipt = { id: 'original', updatedAt: 12, inputRevision: '2:1', mode: 'agent' as const,
+    phase: 'pending' as const, resultSourceId: 'request', items: [blocker] };
+  expect(canRetryWindowBlockedCloseout(receipt, 'request', '2:1')).toBe(true);
+  expect(canRetryWindowBlockedCloseout(receipt, 'new-request', '2:1')).toBe(false);
+  expect(canRetryWindowBlockedCloseout(receipt, 'request', '3:2')).toBe(false);
+  expect(canRetryWindowBlockedCloseout({ ...receipt, stagedInputId: 'attempt' }, 'request', '2:1')).toBe(false);
+  expect(canRetryWindowBlockedCloseout({ ...receipt, items: [blocker, { ...blocker, reason: 'draft' }] }, 'request', '2:1'))
+    .toBe(false);
+});
+
+it('clears the completed closeout obligation once and leaves sibling targets intact', () => {
+  const target = { rootId: 'activity', state: 'completed' as const, afterDeliveryPending: true as const };
+  const sibling = { ...target, rootId: 'other' };
+  const meta = { rootId: target.rootId, state: target.state, targets: [target, sibling] };
+  const settled = patchAgentBotTarget(meta, target.rootId, { afterDeliveryPending: undefined });
+  expect(settled?.targets).toEqual([{ ...target, afterDeliveryPending: undefined }, sibling]);
+  expect(patchAgentBotTarget(settled!, target.rootId, { afterDeliveryPending: undefined })).toBeUndefined();
+});
 
 it('restores only the current agent closeout receipt with the same lane and permission mode', () => {
   const receipt = { id: 'original', updatedAt: 12, inputRevision: '2:2', mode: 'agent' as const,
