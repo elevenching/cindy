@@ -11,7 +11,7 @@ import { settleBuddyActivityCurrentReply } from '../../localDb/worker/opHandlers
 import type { DbTransport } from '../../localDb/client/DbTransport.js';
 import { canUseActivityCheckpoint, canUseCanonicalBuddyCheckpoint, readBuddyActivityCheckpoint } from '../botTaskCoordination.js';
 import { agentBotAnswerId, readParallelBuddyMeta, type ParallelBuddyMeta } from '../../../shared/buddyParallelDm.js';
-import { agentBotPublicationId, patchAgentBotTarget, readAgentBotCloseoutMaterial, readAgentBotContinuationOwnerText, readAgentBotControlSource, visibleDuplexGoals, readAgentBotActivityQuestionSource, readAgentBotBackground, readAgentBotDiscussionModel, readAgentBotEventIndex, reserveAgentBotAutomaticTurns, isAgentBotReceiptCurrent, readAgentBotGoalVersion, listAgentBotUnobservedPublications, readAgentBotRelayedEvidence, updateAgentBotInput } from '../agentBotLedger.js';
+import { agentBotPublicationId, patchAgentBotTarget, readAgentBotCloseoutMaterial, readAgentBotContinuationOwnerText, readAgentBotControlSource, visibleDuplexGoals, readAgentBotActivityQuestionSource, readAgentBotBackground, readAgentBotDiscussionModel, readAgentBotEventIndex, reserveAgentBotAutomaticTurns, isAgentBotReceiptCurrent, readAgentBotGoalVersion, listAgentBotUnobservedPublications, readAgentBotRelayedEvidence, settleAgentBotExecutionTarget, updateAgentBotInput } from '../agentBotLedger.js';
 import { AGENT_BOT_BACKGROUND_BUDGET, buildAgentBotActivityTurnEnvelope } from '../agentBotActivityPolicy.js';
 import { readAgentBotRoute } from '../agentBotDuplex.js';
 import { readAgentBotActivityInbox, readAgentBotLifecycle, readAgentBotLifecycles, writeAgentBotActivityArchive, writeAgentBotActivityCloseout } from '../agentBotActivityInbox.js';
@@ -290,6 +290,52 @@ function mustRead(response: { ok: boolean; activity?: unknown }) {
   expect(response.ok).toBe(true);
   return response.activity as { id: string; sessionId: string; phase: string; revision: number; progress: string; evidence?: string };
 }
+
+it.each(['closeout', 'closeout_and_archive', undefined] as const)(
+  'wakes %s only after the last authorized execution delivery is committed', async afterDelivery => {
+    const f = fixture();
+    const rootId = 'paper-star';
+    const duplex = { rootId, inputIds: [rootId] };
+    const owner = { db, client: { drizzle: db } as unknown as DbClient, assertCurrent: () => undefined };
+    const read = () => readParallelBuddyMeta(sqlite.prepare("SELECT agent_meta FROM messages WHERE session_id='lead' AND client_id=?")
+      .pluck().get(rootId));
+    const wake = vi.fn(() => expect(read()?.state).toBe('completed'));
+    const ports = { ...f.ports, settleDuplexTargets: async (parent: string, activity: string, ids: readonly string[]) => {
+      const projects = await f.service.listDuplexProjects(parent, f.ports, { rootId: activity, exhaustive: true });
+      for (const inputId of ids) {
+        await settleAgentBotExecutionTarget(owner, { parent, rootId: activity, inputId, resume: false },
+          projects.filter(project => project.inputIds.includes(inputId)), wake);
+      }
+    } };
+    await f.ports.resolveDuplexLane!('lead', rootId);
+    const projects = [];
+    for (const key of ['first', 'second']) {
+      const execution = mustRead(await f.service.run({ sessionId: 'lead', requestId: rootId, duplex },
+        { action: 'dispatch', key, title: key, message: 'Verify the sample' }, ports));
+      projects.push(execution);
+    }
+    await updateAgentBotInput(owner, 'lead', rootId, meta => ({
+      ...meta,
+      targets: [{ rootId, state: 'running', delegated: true, afterDelivery,
+        ...(afterDelivery && { afterDeliveryPending: true as const, afterDeliveryPermission: 'ask' }) }],
+    }));
+    expect(read()?.targets?.[0]?.afterDelivery).toBe(afterDelivery);
+    for (const [index, execution] of projects.entries()) {
+      const caller = { sessionId: execution.sessionId, inputId: 'buddy-activity:dispatch:' + execution.id };
+      const report = mustRead(await f.service.run(caller, { action: 'report', activity_id: execution.id,
+        expected_revision: execution.revision, phase: 'completed', progress: 'Verified', conclusion: 'Verified sample',
+        evidence: 'Checked the result in the original execution' }, ports));
+      await f.service.onTerminal({ ...caller, senderSessionId: 'lead', outcome: 'completed', blocked: () => false }, ports);
+      expect(await reviewResult(f.service, f, rootId, execution.id, report.revision, 'Accepted ' + index, ports))
+        .toMatchObject({ ok: true });
+      expect(read()?.state).toBe(index ? 'completed' : 'running');
+      expect(wake).toHaveBeenCalledTimes(index && afterDelivery ? 1 : 0);
+    }
+    await ports.settleDuplexTargets('lead', rootId, [rootId]);
+    expect(wake).toHaveBeenCalledTimes(afterDelivery ? 1 : 0);
+    expect(read()?.targets?.[0]?.afterDelivery).toBe(afterDelivery);
+  },
+);
 
 it('keeps the initiating user quote when independent project results arrive in reverse order', async () => {
   const f = fixture();

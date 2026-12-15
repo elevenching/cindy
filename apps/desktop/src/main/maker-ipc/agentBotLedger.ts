@@ -233,6 +233,27 @@ export function patchAgentBotTarget(meta: ParallelBuddyMeta, rootId: string,
   return next;
 }
 
+export async function settleAgentBotExecutionTarget(
+  owner: Parameters<typeof updateAgentBotInput>[0],
+  input: { parent: string; rootId: string; inputId: string; resume: boolean },
+  executions: readonly { conclusion?: string; view: { phase: string } }[],
+  wakeCloseout: () => void,
+): Promise<boolean> {
+  if (!executions.length) return false;
+  const active = executions.some(project => !project.conclusion && project.view.phase !== 'failed');
+  if (active !== input.resume) return false;
+  const state = input.resume ? 'running' : executions.some(project => project.view.phase === 'failed') ? 'failed' : 'completed';
+  let closeoutPending = false;
+  const updated = await updateAgentBotInput(owner, input.parent, input.inputId, meta => {
+    const target = parallelBuddyTarget(meta, input.rootId);
+    closeoutPending = !input.resume && Boolean(target?.afterDelivery && target.afterDeliveryPending)
+      && !meta.receipt && !meta.systemEvent;
+    return patchAgentBotTarget(meta, input.rootId, { state }, input.resume ? 'failed' : undefined);
+  });
+  if (updated && closeoutPending) wakeCloseout();
+  return updated;
+}
+
 export async function readAgentBotControlSource(
   owner: Ledger, sessionId: string, clearedAt: number | null, inputId: string, roots: readonly string[],
   delivered?: { permissionMode: string | null },

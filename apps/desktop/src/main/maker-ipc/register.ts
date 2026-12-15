@@ -160,7 +160,7 @@ import {
 import {
   agentBotEvidenceTurnId, agentBotPublicationId, duplexMetaJson, duplexPaused, duplexRoot, duplexRootInput, duplexState, duplexSurface, duplexTargets, patchAgentBotTarget,
   readActivityTurnPosts, visibleDuplexGoals, readAgentBotControlSource, readAgentBotCloseoutMaterial, readAgentBotContinuationOwnerText, readAgentBotActivityQuestionSource, readAgentBotActivityRoot, readAgentBotBackground, readAgentBotDiscussionModel, readAgentBotEventIndex, readAgentBotGoalVersion, readAgentBotRelayedEvidence, isAgentBotReceiptCurrent,
-  listAgentBotUnobservedPublications, reserveAgentBotAutomaticTurns, updateAgentBotInput, failAgentBotRouting, retryAgentBotRouting,
+  listAgentBotUnobservedPublications, reserveAgentBotAutomaticTurns, updateAgentBotInput, settleAgentBotExecutionTarget, failAgentBotRouting, retryAgentBotRouting,
 } from './agentBotLedger.js';
 import { agentBotCoordinator, discussionEvidence, readAgentBotDiscussionPost, readAgentBotNextWave,
   runAgentBotDiscussion, summarizeAgentBotParticipants, checkAgentBotParticipants } from './agentBotCollaboration.js';
@@ -17388,11 +17388,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         }
         continue;
       }
-      const active = related.some(project => !project.conclusion && project.view.phase !== 'failed');
-      if (active !== resume) continue;
-      const state = resume ? 'running' : related.some(project => project.view.phase === 'failed') ? 'failed' : 'completed';
-      if (await updateAgentBotInput(owner, parent, inputId,
-        meta => patchAgentBotTarget(meta, rootId, { state }, resume ? 'failed' : undefined))) {
+      if (await settleAgentBotExecutionTarget(owner, { parent, rootId, inputId, resume }, related,
+        () => scheduleDeliveredCloseout(owner, parent, rootId, inputId))) {
         await broadcastMessageAgentMetaUpdate(parent, inputId, scope);
       }
     }
