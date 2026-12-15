@@ -347,6 +347,7 @@ export async function openDmThreadTab(opts: {
   background?: () => boolean;
   title?: string;
 }): Promise<string> {
+  if (opts.background && isSidebarTabWindow()) return '';
   const selected = opts.background ? captureSidebarSelection() : beginSidebarSelection();
   const current = () => selected() && (opts.background?.() ?? true);
   const sessionId = opts.rootSessionId;
@@ -394,8 +395,10 @@ export async function openDmThreadTab(opts: {
       if (!opts.background) await focusPoppedOutTopicTab(popped);
       return popped;
     }
-    const existing = getBucket(sessionId).tabs.find(tab => tab.kind === 'dm-thread'
-      && hydrateDmThreadTabState(tab.state).activity && !isTabPoppedOut(tab.id));
+    const activities = getBucket(sessionId).tabs.filter(tab => tab.kind === 'dm-thread'
+      && hydrateDmThreadTabState(tab.state).activity);
+    if (opts.background && activities.length) return activities[0].id;
+    const existing = activities.find(tab => !isTabPoppedOut(tab.id));
     const tab = existing ?? await addTab(sessionId, 'dm-thread', state, { activate: false });
     if (existing && (hydrateDmThreadTabState(existing.state).rootClientId !== opts.rootClientId
       || hydrateDmThreadTabState(existing.state).activityList)) {

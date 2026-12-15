@@ -1,3 +1,4 @@
+import { eq } from 'drizzle-orm';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -129,6 +130,55 @@ describe('rightSidebarTabs IPC', () => {
       await expect(invoke(channel, undefined)).rejects.toThrow('UNTRUSTED_RENDERER');
     }
     expect(assertTrustedAppRendererEvent).toHaveBeenCalledTimes(channels.length);
+  });
+
+  it('retains the selected activity in its slot across reloads without touching detached tabs or topics', async () => {
+    const service = createRightSidebarTabsService({
+      getDb: () => h.db as unknown as ReturnType<typeof getDbClient>['drizzle'],
+      changed: vi.fn(),
+      isPoppedOut: id => id === 'detached',
+    });
+    const activity = (id: string, position: number) => service.upsert({
+      id, sessionId: 's1', kind: 'dm-thread', position,
+      state: { activity: true, rootSessionId: 's1', rootClientId: id },
+    });
+    await activity('selected', 1);
+    await service.upsert({ id: 'task', sessionId: 's1', kind: 'bot-glance', position: 1 });
+    await activity('duplicate', 4);
+    await activity('detached', 5);
+    await service.upsert({ id: 'topic', sessionId: 's1', kind: 'dm-thread', position: 6 });
+    await service.setActive({ sessionId: 's1', id: 'selected' });
+    const restored = await service.list({ sessionId: 's1' });
+    expect(restored.tabs.map(tab => tab.id)).toEqual(['selected', 'task', 'detached', 'topic']);
+    expect(restored.tabs[0].state).toMatchObject({ rootClientId: 'selected' });
+    await service.setActive({ sessionId: 's1', id: 'task' });
+    const again = await service.list({ sessionId: 's1' });
+    expect(again.activeTabId).toBe('task');
+    expect(again.tabs.map(tab => tab.id)).toEqual(restored.tabs.map(tab => tab.id));
+    expect(again.tabs.map(tab => tab.position)).toEqual([0, 1, 2, 3]);
+    expect(await h.db!.select().from(rightSidebarTabs)).toHaveLength(4);
+  });
+
+  it('keeps the last visited activity when switching to a task before restore', async () => {
+    const service = createRightSidebarTabsService({
+      getDb: () => h.db as unknown as ReturnType<typeof getDbClient>['drizzle'],
+      changed: vi.fn(),
+      isPoppedOut: () => false,
+    });
+    for (const id of ['recent', 'older', 'task']) {
+      await service.upsert({ id, sessionId: 's1', position: 1,
+        kind: id === 'task' ? 'bot-glance' : 'dm-thread', state: { activity: id !== 'task' } });
+    }
+    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 5000);
+    try {
+      await service.setActive({ sessionId: 's1', id: 'recent' });
+      await service.setActive({ sessionId: 's1', id: 'task' });
+    } finally {
+      now.mockRestore();
+    }
+    const result = await service.list({ sessionId: 's1' });
+    expect(result.tabs.map(tab => tab.id)).toEqual(['recent', 'task']);
+    expect(result.activeTabId).toBe('task');
   });
 
   describe(':list', () => {
@@ -396,6 +446,31 @@ describe('rightSidebarTabs IPC', () => {
         kind: 'web-browser',
         position: 1,
       });
+    });
+
+    it('repairs legacy double selection using the latest saved choice', async () => {
+      await h.db!.update(rightSidebarTabs).set({ isActive: true, updatedAt: 1 });
+      await h.db!.update(rightSidebarTabs).set({ updatedAt: 2 }).where(eq(rightSidebarTabs.id, 't2'));
+      const service = createRightSidebarTabsService({
+        getDb: () => h.db as unknown as ReturnType<typeof getDbClient>['drizzle'],
+        changed: vi.fn(),
+        isPoppedOut: () => false,
+      });
+      expect((await service.list({ sessionId: 's1' })).activeTabId).toBe('t2');
+      const saved = await h.db!.select().from(rightSidebarTabs).where(eq(rightSidebarTabs.isActive, true));
+      expect(saved.map(tab => tab.id)).toEqual(['t2']);
+    });
+
+    it('serializes rapid IPC selections across handlers and leaves the last valid choice on failure', async () => {
+      const select = (id: string) => invoke('local-db:right-sidebar-tabs:setActive', { sessionId: 's1', id });
+      const pending = [select('t1'), select('t2'), select('t1'), select('t2')];
+      const restored = invoke<ListResp>('local-db:right-sidebar-tabs:list', { sessionId: 's1' });
+      await Promise.all(pending);
+      expect((await restored).tabs.filter(tab => tab.isActive).map(tab => tab.id)).toEqual(['t2']);
+      await expect(select('gone')).rejects.toThrow(/NOT_FOUND/);
+      const after = await invoke<ListResp>('local-db:right-sidebar-tabs:list', { sessionId: 's1' });
+      expect(after.activeTabId).toBe('t2');
+      await select('t1');
     });
 
     it('sets active and clears previous', async () => {

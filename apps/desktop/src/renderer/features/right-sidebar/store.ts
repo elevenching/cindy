@@ -713,7 +713,7 @@ export async function addTab(
       const create = (async () => {
         await ipc.upsert({ id, sessionId, kind, position, state: initialState });
         rowCommitted = true;
-        if (activate) await ipc.setActive({ sessionId, id });
+        if (activate && getBucket(sessionId).activeTabId === id) await ipc.setActive({ sessionId, id });
       })();
       const persisted = create.then(
         () => true,

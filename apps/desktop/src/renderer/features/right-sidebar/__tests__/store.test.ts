@@ -464,6 +464,18 @@ describe('RSB store', () => {
       expect(ipc.upsert).toHaveBeenCalledTimes(1);
     });
 
+    it('does not persist an earlier task creation over a later activity selection', async () => {
+      const activity = await store.addTab('s1', 'dm-thread', { activity: true });
+      const delayed = Promise.withResolvers<void>();
+      ipc.upsert.mockReturnValueOnce(delayed.promise);
+      ipc.setActive.mockClear();
+      const pending = store.addTab('s1', 'bot-glance', {});
+      await store.setActiveTab('s1', activity.id);
+      delayed.resolve();
+      await pending;
+      expect(ipc.setActive.mock.calls).toEqual([[{ sessionId: 's1', id: activity.id }]]);
+    });
+
     it('keeps tabs in different sessions isolated', async () => {
       const a = await store.addTab('s1', 'file-browser', null);
       const b = await store.addTab('s2', 'web-browser', null);
@@ -518,24 +530,22 @@ describe('RSB store', () => {
     });
 
     it('upsert 成功但 setActive 失败时,并发关闭仍要发 close 删掉那一行', async () => {
-      let releaseUpsert: (() => void) | null = null;
-      ipc.upsert.mockImplementationOnce(
-        () =>
-          new Promise((resolve) => {
-            releaseUpsert = () => resolve({ ok: true });
-          }),
-      );
-      ipc.setActive.mockRejectedValueOnce(new Error('setActive boom'));
+      const started = Promise.withResolvers<void>();
+      const activation = Promise.withResolvers<void>();
+      ipc.setActive.mockImplementationOnce(() => {
+        started.resolve();
+        return activation.promise;
+      });
       let createdId = '';
       const pendingAdd = store.addTab('s1', 'web-browser', null, {
         onOptimisticAdd: (tabId) => {
           createdId = tabId;
         },
       });
+      await started.promise;
       const pendingClose = store.closeTab('s1', createdId);
       await Promise.resolve();
-
-      releaseUpsert!();
+      activation.reject(new Error('setActive boom'));
       await expect(pendingAdd).rejects.toThrow('setActive boom');
       await pendingClose;
 

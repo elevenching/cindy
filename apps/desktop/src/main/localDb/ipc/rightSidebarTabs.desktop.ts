@@ -6,6 +6,10 @@ import { createRightSidebarTabsService } from './rightSidebarTabs.js';
 export type { TabRow } from './rightSidebarTabs.js';
 const log = createLogger('rightSidebarTabs');
 type RightSidebarTabsChangeBroadcaster = (sessionId: string, senderWebContentsId: number) => void;
+let isPoppedOut: ((id: string) => boolean) | undefined;
+export function setRightSidebarTabWindowLookup(lookup: (id: string) => boolean): void {
+  isPoppedOut = lookup;
+}
 let changeBroadcaster: RightSidebarTabsChangeBroadcaster | null = null;
 export function setRightSidebarTabsChangeBroadcaster(broadcaster: RightSidebarTabsChangeBroadcaster | null): void {
   changeBroadcaster = broadcaster;
@@ -15,6 +19,7 @@ export function registerRightSidebarTabsIpc(): void {
     ipcMain.handle(`local-db:right-sidebar-tabs:${action}`, async (event, payload: unknown) => {
       assertTrustedAppRendererEvent(event);
       const service = createRightSidebarTabsService({
+        isPoppedOut,
         getDb: () => getDbClient().drizzle,
         changed: sessionId => {
           try { changeBroadcaster?.(sessionId, event.sender?.id ?? -1); }

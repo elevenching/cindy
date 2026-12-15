@@ -1,5 +1,5 @@
 import { createId } from '@paralleldrive/cuid2';
-import { and, asc, eq } from 'drizzle-orm';
+import { and, asc, eq, exists, inArray, sql } from 'drizzle-orm';
 import type { getDbClient } from '../client/current.js';
 import { rightSidebarTabs, sessions } from '../schema.js';
 import { MAX_STATE_JSON_BYTES } from '../../../shared/rightSidebarTabState.js';
@@ -67,15 +67,72 @@ function serializeState(value: unknown): string {
   return json;
 }
 
+type TabsDatabase = ReturnType<typeof getDbClient>['drizzle'];
+const sessionWrites = new WeakMap<TabsDatabase, Map<string, Promise<unknown>>>();
+
+function serializeSession<T>(db: TabsDatabase, sessionId: string, action: () => Promise<T>): Promise<T> {
+  const queue = sessionWrites.get(db) ?? new Map<string, Promise<unknown>>();
+  sessionWrites.set(db, queue);
+  const previous = queue.get(sessionId);
+  const result = previous ? previous.then(action, action) : action();
+  queue.set(sessionId, result);
+  return result.finally(() => {
+    if (queue.get(sessionId) === result) queue.delete(sessionId);
+  });
+}
+
+function isActivity(tab: TabRow) {
+  return tab.kind === 'dm-thread' && (tab.state as { activity?: unknown } | null)?.activity === true;
+}
+
+async function restoreTabs(
+  db: TabsDatabase,
+  sessionId: string,
+  tabs: TabRow[],
+  isPoppedOut: (id: string) => boolean,
+) {
+  const active = tabs.filter(tab => tab.isActive);
+  if (active.length > 1) {
+    const latest = active.reduce((a, b) => a.updatedAt >= b.updatedAt ? a : b);
+    await db.update(rightSidebarTabs)
+      .set({ isActive: sql`${rightSidebarTabs.id} = ${latest.id}` })
+      .where(eq(rightSidebarTabs.sessionId, sessionId));
+    tabs = tabs.map(tab => ({ ...tab, isActive: tab.id === latest.id }));
+  }
+  const activities = tabs.filter(tab => isActivity(tab) && !isPoppedOut(tab.id));
+  if (activities.length < 2) return tabs;
+  const keep = activities.find(tab => tab.isActive) ?? activities.reduce((a, b) =>
+    a.updatedAt > b.updatedAt ? a : b);
+  const redundant = activities.filter(tab => tab !== keep).map(tab => tab.id);
+  await db.delete(rightSidebarTabs).where(and(
+    eq(rightSidebarTabs.sessionId, sessionId),
+    eq(rightSidebarTabs.kind, 'dm-thread'),
+    inArray(rightSidebarTabs.id, redundant),
+  ));
+  const retained = tabs.filter(tab => !redundant.includes(tab.id));
+  const positions = retained.map((tab, index) => sql`when ${tab.id} then ${index}`);
+  await db.update(rightSidebarTabs)
+    .set({ position: sql`case ${rightSidebarTabs.id} ${sql.join(positions, sql.raw(' '))} else ${rightSidebarTabs.position} end` })
+    .where(eq(rightSidebarTabs.sessionId, sessionId));
+  return retained.map((tab, position) => ({ ...tab, position }));
+}
+
 export function createRightSidebarTabsService(deps: {
-  getDb: () => ReturnType<typeof getDbClient>['drizzle'];
+  getDb: () => TabsDatabase;
+  isPoppedOut?: (id: string) => boolean;
   changed: (sessionId: string) => void;
 }) {
+  function ordered<T>(action: (obj: Record<string, unknown>, db: TabsDatabase, sessionId: string) => Promise<T>) {
+    return async (payload: unknown) => {
+      const obj = requireObject(payload, 'tab payload');
+      const sessionId = requireString(obj.sessionId, 'sessionId');
+      const db = deps.getDb();
+      return serializeSession(db, sessionId, () => action(obj, db, sessionId));
+    };
+  }
+
   return {
-  'list': async (payload: unknown) => {
-    const obj = requireObject(payload, 'list payload');
-    const sessionId = requireString(obj.sessionId, 'sessionId');
-    const db = deps.getDb();
+  'list': ordered(async (_obj, db, sessionId) => {
     const sessionExists = await db
       .select({ id: sessions.id })
       .from(sessions)
@@ -93,23 +150,23 @@ export function createRightSidebarTabsService(deps: {
       .from(rightSidebarTabs)
       .where(eq(rightSidebarTabs.sessionId, sessionId))
       .orderBy(asc(rightSidebarTabs.position));
-    const activeRow = rows.find((r) => r.isActive);
+    const saved = rows.map(rowToTab);
+    const tabs = deps.isPoppedOut ? await restoreTabs(db, sessionId, saved, deps.isPoppedOut) : saved;
+    if (tabs !== saved) deps.changed(sessionId);
+    const activeRow = tabs.find((r) => r.isActive);
     return {
-      tabs: rows.map(rowToTab),
+      tabs,
       activeTabId: activeRow?.id ?? null,
       persistable: true,
     };
-  },
+  }),
 
-  'ensure-singleton': async (payload: unknown) => {
-    const obj = requireObject(payload, 'ensure singleton payload');
-    const sessionId = requireString(obj.sessionId, 'sessionId');
+  'ensure-singleton': ordered(async (obj, db, sessionId) => {
     const kind = requireString(obj.kind, 'kind');
     if (!SINGLETON_TAB_KINDS.has(kind)) {
       throwIpcError('INVALID_PARAMS', `${kind} is not a singleton tab kind`);
     }
     const stateJson = serializeState(obj.state);
-    const db = deps.getDb();
     const sessionExists = await db
       .select({ id: sessions.id })
       .from(sessions)
@@ -164,16 +221,13 @@ export function createRightSidebarTabsService(deps: {
       created,
       persistable: true,
     };
-  },
+  }),
 
-  'upsert': async (payload: unknown) => {
-    const obj = requireObject(payload, 'upsert payload');
+  'upsert': ordered(async (obj, db, sessionId) => {
     const id = requireString(obj.id, 'id');
-    const sessionId = requireString(obj.sessionId, 'sessionId');
     const kind = requireString(obj.kind, 'kind');
     const position = requireInt(obj.position, 'position');
     const stateJson = serializeState(obj.state);
-    const db = deps.getDb();
     const existing = await db
       .select({ id: rightSidebarTabs.id })
       .from(rightSidebarTabs)
@@ -204,59 +258,53 @@ export function createRightSidebarTabsService(deps: {
       });
     deps.changed(sessionId);
     return { ok: true };
-  },
+  }),
 
   'close': async (payload: unknown, context?: { trustedNativeClient?: boolean }) => {
     const obj = requireObject(payload, 'close payload');
     const id = requireString(obj.id, 'id');
     const db = deps.getDb();
-    const exists = await db
+    const [tab] = await db
       .select({ id: rightSidebarTabs.id, sessionId: rightSidebarTabs.sessionId, kind: rightSidebarTabs.kind })
       .from(rightSidebarTabs)
       .where(eq(rightSidebarTabs.id, id))
       .limit(1);
-    if (exists.length === 0) {
+    if (!tab) {
       throwIpcError('NOT_FOUND', `tab ${id} not found`);
     }
-    if (exists[0].kind === 'terminal' && context?.trustedNativeClient !== true) {
+    if (tab.kind === 'terminal' && context?.trustedNativeClient !== true) {
       throwIpcError('PERMISSION_DENIED', 'A trusted native window is required to close a terminal');
     }
-    await db.delete(rightSidebarTabs).where(eq(rightSidebarTabs.id, id));
-    deps.changed(exists[0].sessionId);
-    return { ok: true };
+    return serializeSession(db, tab.sessionId, async () => {
+      await db.delete(rightSidebarTabs).where(and(
+        eq(rightSidebarTabs.id, id), eq(rightSidebarTabs.sessionId, tab.sessionId), eq(rightSidebarTabs.kind, tab.kind),
+      ));
+      deps.changed(tab.sessionId);
+      return { ok: true };
+    });
   },
 
-  'setActive': async (payload: unknown) => {
-    const obj = requireObject(payload, 'setActive payload');
-    const sessionId = requireString(obj.sessionId, 'sessionId');
+  'setActive': ordered(async (obj, db, sessionId) => {
     const targetId = obj.id === null ? null : requireString(obj.id, 'id');
-    const db = deps.getDb();
-    const now = Date.now();
-    await db
-      .update(rightSidebarTabs)
-      .set({ isActive: false, updatedAt: now })
-      .where(eq(rightSidebarTabs.sessionId, sessionId));
-    if (targetId !== null) {
-      const exists = await db
-        .select({ id: rightSidebarTabs.id })
-        .from(rightSidebarTabs)
-        .where(and(eq(rightSidebarTabs.id, targetId), eq(rightSidebarTabs.sessionId, sessionId)))
-        .limit(1);
-      if (exists.length === 0) {
-        throwIpcError('NOT_FOUND', `tab ${targetId} not found in session ${sessionId}`);
-      }
-      await db
-        .update(rightSidebarTabs)
-        .set({ isActive: true, updatedAt: now })
-        .where(and(eq(rightSidebarTabs.id, targetId), eq(rightSidebarTabs.sessionId, sessionId)));
+    const targetExists = targetId === null ? undefined : exists(
+      db.select({ id: rightSidebarTabs.id }).from(rightSidebarTabs)
+        .where(and(eq(rightSidebarTabs.id, targetId), eq(rightSidebarTabs.sessionId, sessionId))),
+    );
+    const updated = await db.update(rightSidebarTabs)
+      .set({
+        isActive: targetId === null ? false : sql`${rightSidebarTabs.id} = ${targetId}`,
+        updatedAt: sql`case when ${rightSidebarTabs.id} = ${targetId} then ${Date.now()} else ${rightSidebarTabs.updatedAt} end`,
+      })
+      .where(and(eq(rightSidebarTabs.sessionId, sessionId), targetExists))
+      .returning({ id: rightSidebarTabs.id });
+    if (targetId !== null && !updated.length) {
+      throwIpcError('NOT_FOUND', `tab ${targetId} not found in session ${sessionId}`);
     }
     deps.changed(sessionId);
     return { ok: true };
-  },
+  }),
 
-  'reorder': async (payload: unknown) => {
-    const obj = requireObject(payload, 'reorder payload');
-    const sessionId = requireString(obj.sessionId, 'sessionId');
+  'reorder': ordered(async (obj, db, sessionId) => {
     if (!Array.isArray(obj.orderedIds)) {
       throwIpcError('INVALID_PARAMS', 'orderedIds must be an array');
     }
@@ -266,7 +314,6 @@ export function createRightSidebarTabsService(deps: {
       }
       return id;
     });
-    const db = deps.getDb();
     const now = Date.now();
     for (let i = 0; i < orderedIds.length; i++) {
       await db
@@ -278,7 +325,7 @@ export function createRightSidebarTabsService(deps: {
     }
     deps.changed(sessionId);
     return { ok: true };
-  },
+  }),
 
   };
 }

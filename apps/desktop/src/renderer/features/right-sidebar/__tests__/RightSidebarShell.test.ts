@@ -618,10 +618,10 @@ describe('RightSidebarShell empty state', () => {
     );
     expect(stripOf(right).textContent).not.toContain('rightSidebar.tabs.kinds.browser');
     await waitFor(() => expect(getBucket('s1').activeTabId).toBe('tab-web'));
-    expect(stripOf(left).querySelector('.group')?.className).toContain('font-medium');
+    expect(stripOf(left).querySelector('[data-tab-pill="tab-web"] button')?.getAttribute('aria-pressed')).toBe('true');
     expect(
-      right.getByText('rightSidebar.tabs.kinds.fileBrowser').closest('.group')?.className,
-    ).toContain('font-medium');
+      right.getByText('rightSidebar.tabs.kinds.fileBrowser').closest('button')?.getAttribute('aria-pressed'),
+    ).toBe('true');
 
     tabsIpc.setActive.mockClear();
     fireEvent.click(right.getByText('rightSidebar.tabs.kinds.fileBrowser'));

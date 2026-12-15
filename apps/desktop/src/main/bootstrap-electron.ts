@@ -1076,7 +1076,7 @@ import { SidebarTabWindowsController } from './sidebar-tab-window/controller.js'
 import { resolveWindowBoundsNearPoint } from './windowBounds.js';
 import { createSidebarTabWindow } from './sidebar-tab-window/window.js';
 import { registerSidebarTabWindowIpc } from './sidebar-tab-window/ipc.js';
-import { setRightSidebarTabsChangeBroadcaster } from './localDb/ipc/rightSidebarTabs.desktop.js';
+import { setRightSidebarTabsChangeBroadcaster, setRightSidebarTabWindowLookup } from './localDb/ipc/rightSidebarTabs.desktop.js';
 import {
   readRsbWindowSettings,
   resetRsbWindowSettingsForStartup,
@@ -3689,6 +3689,7 @@ registerSidebarTabWindowIpc({
   getMainWindow: () => mainWindowRef,
   getDetachedSidebarForSession: (sessionId) => rsbWindowController.getHandoffWindowForSession(sessionId),
 });
+setRightSidebarTabWindowLookup(tabId => sidebarTabWindowsController.isTabPoppedOut(tabId));
 setRightSidebarTabsChangeBroadcaster((sessionId, senderWebContentsId) => {
   for (const win of BrowserWindow.getAllWindows()) {
     if (win.isDestroyed() || win.webContents.id === senderWebContentsId) continue;

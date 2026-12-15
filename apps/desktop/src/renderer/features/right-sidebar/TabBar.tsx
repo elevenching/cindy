@@ -696,18 +696,16 @@ function TabPill({
       }}
       className={cn(
         'group flex h-[30px] shrink-0 items-center gap-1.5 px-2.5 text-12 transition-colors',
-        pillVariant === 'chip' ? 'rounded-lg' : 'rounded-t-lg',
+        pillVariant === 'chip' ? 'rounded-lg border' : 'rounded-t-lg border-l border-r border-t',
         active
-          ? cn(
-              'border-[var(--border-default)] bg-[var(--surface)] font-medium text-[var(--text-primary)]',
-              pillVariant === 'chip' ? 'border' : 'border-l border-r border-t',
-            )
-          : 'text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]',
+          ? 'border-[var(--border-default)] bg-[var(--surface)] text-[var(--text-primary)]'
+          : 'border-transparent text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]',
       )}
     >
       <button
         type="button"
         onClick={onActivate}
+        aria-pressed={active}
         className="flex items-center gap-1.5 max-w-[160px]"
       >
         {pinned && !isWorkspaceWebTab(tab) && (

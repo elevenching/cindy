@@ -173,3 +173,32 @@ testing:
     requirements:
       - node
       - pnpm
+  - id: desktop-right-sidebar
+    title: 桌面右栏标签与布局回归
+    scope:
+      project: cindy
+      services:
+        - desktop
+    location:
+      kind: service
+      service: desktop
+    purpose: 核对标签选择和恢复、伙伴活动与任务导航、独立窗口和侧栏布局。
+    sourcePaths:
+      - src/renderer/features/right-sidebar/**
+      - src/main/localDb/ipc/rightSidebarTabs*.ts
+    testRoots:
+      - src/renderer/features/right-sidebar
+      - src/main/localDb/ipc/__tests__
+    full:
+      kind: command
+      argv:
+        - pnpm
+        - exec
+        - vitest
+        - run
+        - src/main/localDb/ipc/__tests__/rightSidebarTabs.test.ts
+        - src/renderer/features/right-sidebar
+      cwd: .
+    requirements:
+      - node
+      - pnpm

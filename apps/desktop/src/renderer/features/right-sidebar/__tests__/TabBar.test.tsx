@@ -71,6 +71,22 @@ function renderStrip(overrides?: {
   return { onClose, onActivate, onReorder };
 }
 
+it.each(['chip', 'flush'] as const)('keeps %s pill geometry when selection changes', pillVariant => {
+  const strip = (activeTabId: string) => <StripWithMenu tabs={TABS} activeTabId={activeTabId}
+    pillVariant={pillVariant} onActivate={vi.fn()} onClose={vi.fn()} onReorder={vi.fn()} />;
+  const view = render(strip(''));
+  const scroller = pillFor(LABEL_FILE).closest('.overflow-x-auto');
+  if (!(scroller instanceof HTMLElement)) throw new Error('missing tab scroller');
+  scroller.scrollTo = vi.fn();
+  view.rerender(strip('tab-web'));
+  const geometry = () => [...pillFor(LABEL_FILE).classList].filter(name =>
+    /^(border|border-[lrt]|font-.+)$/.test(name));
+  const inactive = geometry();
+  expect(inactive).toContain(pillVariant === 'chip' ? 'border' : 'border-l');
+  view.rerender(strip('tab-file'));
+  expect(geometry()).toEqual(inactive);
+});
+
 describe('TabStrip Cindy Make menu visibility', () => {
   it('keeps Cindy Make out of the add menu', () => {
     renderStrip();
