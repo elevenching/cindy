@@ -2198,6 +2198,15 @@ async function noteLandedUserRouteSelection(
 
 const pendingAgentSwitchApplyInFlight = new Map<string, Promise<void>>();
 
+function pendingSwitchNeedsCurrentRoutePreparation(
+  intent: PendingAgentSwitchIntent,
+  row: AgentSwitchSessionRow | null | undefined,
+): boolean {
+  if (!row) return true;
+  return intent.targetAgentKind === dbToMakerEngineKind(row.agentKind)
+    && (intent.providerId ?? null) === (row.providerId ?? null);
+}
+
 export function settleSystemRouteSwitchIntent(input: {
   stagedIntent: unknown;
   remainingIntent: unknown;
@@ -2273,9 +2282,20 @@ export function applyPendingAgentSwitchIfIdle(
     try {
       publishPreparation('preparing');
       if (!intent.resumeFallbackRecovery && deps.prepareUnhealthySession) {
-        await deps.prepareUnhealthySession(sessionId);
+        const row = await deps.getSessionRow(sessionId);
         assertSelectionCurrent();
         throwIfAgentSwitchAborted(signal);
+        if (pendingSwitchNeedsCurrentRoutePreparation(intent, row)) {
+          await deps.prepareUnhealthySession(sessionId);
+          assertSelectionCurrent();
+          throwIfAgentSwitchAborted(signal);
+        } else {
+          deps.log.info('agent-switch: skipping old-route account preparation for route change', {
+            sessionId,
+            targetAgentKind: intent.targetAgentKind,
+            targetProviderId: intent.providerId ?? null,
+          });
+        }
       }
       let preserveModelGroupBinding = intent.preserveModelGroupBinding === true;
       let binding: SessionModelChoiceCommit['binding'] = null;

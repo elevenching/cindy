@@ -5,7 +5,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { createAgentBotDuplex, type AgentBotDuplexPorts, type AgentBotRoutingInput } from '../agentBotDuplex.js';
 import { failAgentBotRouting, retryAgentBotRouting } from '../agentBotLedger.js';
 import { AgentBotDecisionProblem } from '../agentBotDecision.js';
-import { AgentBotRoutingUnavailable } from '../agentBotRoutingRuntime.js';
+import { AgentBotModelSwitchUnavailable, AgentBotRoutingUnavailable } from '../agentBotRoutingRuntime.js';
 import { readParallelBuddyMeta, type ParallelBuddyMeta } from '../../../shared/buddyParallelDm.js';
 import { routeAgentBotBatch, routeAgentBotInput, type AgentBotRoutingOptions } from '../agentBotRoutingHistory.js';
 import { beginAgentBotCacheDiagnostic, clearAgentBotCacheDiagnostics, observeAgentBotCacheRequest } from '../../maker-host/agent-bot-cache-diagnostics.js';
@@ -944,6 +944,7 @@ it.each([
   [new AgentBotDecisionProblem('target', 'Missing activity'), 'target'],
   [new AgentBotDecisionProblem('scope', 'Missing authorization'), 'scope'],
   [new AgentBotRoutingUnavailable('Model did not finish'), 'routerModel'],
+  [new AgentBotModelSwitchUnavailable(new Error('Codex account read timed out')), 'modelSwitch'],
 ])('persists the correct main-chat failure category for %s', async (error, issue) => {
   const h = queue();
   h.ports.decide = async () => { throw error; };

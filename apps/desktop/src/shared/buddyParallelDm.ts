@@ -17,7 +17,7 @@ export interface ParallelBuddyRetry {
   failureId: string;
 }
 
-export const agentBotRoutingIssues = ['format', 'target', 'scope', 'routerModel', 'unavailable'] as const;
+export const agentBotRoutingIssues = ['format', 'target', 'scope', 'routerModel', 'modelSwitch', 'unavailable'] as const;
 export type AgentBotRoutingIssue = typeof agentBotRoutingIssues[number];
 
 export interface AgentBotTextRef {

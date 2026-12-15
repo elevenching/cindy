@@ -158,6 +158,12 @@ export class AgentBotRouterModelUnavailable extends AgentBotRoutingUnavailable {
 
 export class AgentBotRoutingOpenTimeout extends AgentBotRoutingUnavailable {}
 
+export class AgentBotModelSwitchUnavailable extends Error {
+  constructor(readonly failure: unknown) {
+    super(failure instanceof Error ? failure.message : String(failure));
+  }
+}
+
 export async function openAgentBotRoutingRuntime(open: Open, host: HostToolRun, timeoutMs?: number) {
   host.signal.throwIfAborted();
   const controller = new AbortController();

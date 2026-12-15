@@ -1756,6 +1756,9 @@ describe('same-engine selection at send', () => {
     const { deps } = makeDeps({
       pendingSwitches: pending,
       getLiveSession: vi.fn(() => null),
+      getSessionRow: vi.fn(async () => makeRow({
+        agentKind: 'codex', model: 'gpt-6-astra', providerId: 'openai',
+      })),
       prepareUnhealthySession: vi.fn(async () => { order.push('repair'); return true; }),
       selectSameAgentModel: vi.fn(async () => { order.push('select'); return { deferred: false }; }),
       bootstrapSwitchedSession: vi.fn(async () => { order.push('bootstrap'); }),
@@ -1763,6 +1766,121 @@ describe('same-engine selection at send', () => {
     await pending.set('s1', { sameAgentSelection: true, targetAgentKind: 'codex', model: 'gpt-6-astra', providerId: 'openai' });
     await applyPendingAgentSwitchIfIdle(deps, 's1', { bootstrapAfterSwitch: true });
     expect(order).toEqual(['repair', 'select', 'bootstrap']);
+  });
+
+  it('skips old-route account preparation for a pending cross-engine switch', async () => {
+    let row = makeRow({
+      agentKind: 'codex', model: 'gpt-6.3-astra', providerId: 'openai',
+      sdkSessionId: 'native-codex', source: 'bot',
+    });
+    const pending = createPendingAgentSwitchRegistry();
+    const prepareUnhealthySession = vi.fn(async () => {
+      throw Object.assign(new Error('Codex account read timed out'), { code: 'CODEX_ACCOUNT_SERVICE_UNREACHABLE' });
+    });
+    const applyAgentSwitchToDb = vi.fn(async (_id: string, patch: {
+      agentKind: string; model: string; providerId?: string | null; sdkSessionId?: string | null;
+    }) => {
+      row = { ...row, agentKind: patch.agentKind, model: patch.model,
+        providerId: patch.providerId ?? null, sdkSessionId: patch.sdkSessionId ?? null };
+    });
+    const { deps } = makeDeps({
+      pendingSwitches: pending,
+      getSessionRow: vi.fn(async () => row),
+      applyAgentSwitchToDb: applyAgentSwitchToDb as unknown as MakerSessionAgentSwitchHandlerDeps['applyAgentSwitchToDb'],
+      prepareUnhealthySession,
+    });
+    await pending.set('s1', {
+      targetAgentKind: 'claude-code', model: 'dfmodel', providerId: 'qoder',
+    });
+    await applyPendingAgentSwitchIfIdle(deps, 's1', { bootstrapAfterSwitch: true });
+    expect(prepareUnhealthySession).not.toHaveBeenCalled();
+    expect(applyAgentSwitchToDb).toHaveBeenCalledOnce();
+    expect(row).toMatchObject({ agentKind: 'cc', model: 'dfmodel', providerId: 'qoder' });
+    expect(pending.get('s1')).toBeUndefined();
+  });
+
+  it('skips old-route account preparation when a same-engine pending selection changes provider', async () => {
+    const row = makeRow({ agentKind: 'codex', model: 'gpt-6.3-astra', providerId: 'openai' });
+    const pending = createPendingAgentSwitchRegistry();
+    const prepareUnhealthySession = vi.fn(async () => {
+      throw Object.assign(new Error('Codex account read timed out'), { code: 'CODEX_ACCOUNT_SERVICE_UNREACHABLE' });
+    });
+    const selectSameAgentModel = vi.fn(async () => ({ deferred: false }));
+    const { deps } = makeDeps({
+      pendingSwitches: pending,
+      getSessionRow: vi.fn(async () => row),
+      prepareUnhealthySession,
+      selectSameAgentModel,
+    });
+    await pending.set('s1', {
+      sameAgentSelection: true, targetAgentKind: 'codex', model: 'dfmodel', providerId: 'qoder',
+    });
+    await applyPendingAgentSwitchIfIdle(deps, 's1');
+    expect(prepareUnhealthySession).not.toHaveBeenCalled();
+    expect(selectSameAgentModel).toHaveBeenCalledOnce();
+    expect(pending.get('s1')).toBeUndefined();
+  });
+
+  it('keeps a same-route preparation failure retryable without dropping the pending selection', async () => {
+    const row = makeRow({ agentKind: 'codex', model: 'gpt-6-astra', providerId: 'openai' });
+    const pending = createPendingAgentSwitchRegistry();
+    const prepareUnhealthySession = vi.fn()
+      .mockRejectedValueOnce(new Error('Codex account read timed out'))
+      .mockResolvedValue(true);
+    const selectSameAgentModel = vi.fn(async () => ({ deferred: false }));
+    const { deps } = makeDeps({
+      pendingSwitches: pending,
+      getSessionRow: vi.fn(async () => row),
+      prepareUnhealthySession,
+      selectSameAgentModel,
+    });
+    await pending.set('s1', { sameAgentSelection: true, targetAgentKind: 'codex', model: 'gpt-6-astra', providerId: 'openai' });
+    await expect(applyPendingAgentSwitchIfIdle(deps, 's1')).rejects.toThrow('Codex account read timed out');
+    expect(pending.get('s1')).toMatchObject({
+      preparation: 'failed',
+      preparationError: expect.stringContaining('Codex account read timed out'),
+    });
+    expect(selectSameAgentModel).not.toHaveBeenCalled();
+    await applyPendingAgentSwitchIfIdle(deps, 's1');
+    expect(prepareUnhealthySession).toHaveBeenCalledTimes(2);
+    expect(selectSameAgentModel).toHaveBeenCalledOnce();
+    expect(pending.get('s1')).toBeUndefined();
+  });
+
+  it('keeps a cross-engine switch failure retryable with its original error', async () => {
+    let row = makeRow({
+      agentKind: 'codex', model: 'gpt-6.3-astra', providerId: 'openai',
+      sdkSessionId: 'native-codex', source: 'bot',
+    });
+    const pending = createPendingAgentSwitchRegistry();
+    const prepareUnhealthySession = vi.fn(async () => {
+      throw new Error('should not prepare old route');
+    });
+    const applyAgentSwitchToDb = vi.fn()
+      .mockRejectedValueOnce(new Error('db busy'))
+      .mockImplementationOnce(async (_id: string, patch: {
+        agentKind: string; model: string; providerId?: string | null; sdkSessionId?: string | null;
+      }) => {
+        row = { ...row, agentKind: patch.agentKind, model: patch.model,
+          providerId: patch.providerId ?? null, sdkSessionId: patch.sdkSessionId ?? null };
+      });
+    const { deps } = makeDeps({
+      pendingSwitches: pending,
+      getSessionRow: vi.fn(async () => row),
+      applyAgentSwitchToDb: applyAgentSwitchToDb as unknown as MakerSessionAgentSwitchHandlerDeps['applyAgentSwitchToDb'],
+      prepareUnhealthySession,
+    });
+    await pending.set('s1', {
+      targetAgentKind: 'claude-code', model: 'dfmodel', providerId: 'qoder',
+    });
+    await expect(applyPendingAgentSwitchIfIdle(deps, 's1')).rejects.toThrow('db busy');
+    expect(pending.get('s1')).toMatchObject({
+      preparation: 'failed',
+      preparationError: expect.stringContaining('db busy'),
+    });
+    await applyPendingAgentSwitchIfIdle(deps, 's1', { bootstrapAfterSwitch: true });
+    expect(prepareUnhealthySession).not.toHaveBeenCalled();
+    expect(pending.get('s1')).toBeUndefined();
   });
 
   it('does not apply before a running turn settles, or when send has been canceled', async () => {

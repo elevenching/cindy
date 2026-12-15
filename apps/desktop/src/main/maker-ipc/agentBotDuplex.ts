@@ -4,7 +4,7 @@ import type { HostToolRun, LocalAgentRuntime } from '../local-agent/server.js';
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 import { AgentBotDecisionProblem, agentBotDecisionObject, type AgentBotAction, type AgentBotAuthority, type AgentBotControlGrant } from './agentBotDecision.js';
 import { redactLocalPathText } from './coldPiRehydrationFailure.js';
-import { AgentBotRouterModelUnavailable, AgentBotRoutingUnavailable } from './agentBotRoutingRuntime.js';
+import { AgentBotModelSwitchUnavailable, AgentBotRouterModelUnavailable, AgentBotRoutingUnavailable } from './agentBotRoutingRuntime.js';
 import type { AgentBotActivityIdentity, AgentBotCollaborationMode, AgentBotReceiptSource, AgentBotContextTurnRef, AgentBotInputTarget, AgentBotRouteContext, AgentBotRoutingIssue, AgentBotTargetIntent, ParallelBuddyInput, ParallelBuddyMeta } from '../../shared/buddyParallelDm.js';
 import type { AgentBotActivityArchiveResult, AgentBotActivityCloseout } from '../../shared/agentBotActivities.js';
 
@@ -638,6 +638,7 @@ const BACKGROUND_USER_GRACE_MS = 1_500;
 
 function routingFailureIssue(error: unknown): AgentBotRoutingIssue {
   const code = (error as { code?: unknown } | null)?.code;
+  if (error instanceof AgentBotModelSwitchUnavailable) return 'modelSwitch';
   if (error instanceof AgentBotRouterModelUnavailable || error instanceof AgentBotRoutingUnavailable
     || code === 'AGENT_BOT_AUXILIARY_UNAVAILABLE') return 'routerModel';
   if (code === 'PERMISSION_DENIED') return 'scope';
@@ -1320,7 +1321,7 @@ export function createAgentBotDuplex() {
         }
         if (!input.receipt && !input.systemEvent && !alreadyBound && !restoredTargets) {
           const issue = error instanceof AgentBotRouterModelUnavailable ? 'routerModel'
-            : error instanceof AgentBotRoutingUnavailable ? 'unavailable' : 'review';
+            : error instanceof AgentBotRoutingUnavailable || error instanceof AgentBotModelSwitchUnavailable ? 'unavailable' : 'review';
           await ports.notice?.(input, {
             issue,
             ...(error instanceof AgentBotRouterModelUnavailable && error.clarification

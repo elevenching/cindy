@@ -16020,6 +16020,7 @@
         "target": "The intended activity is unclear or unavailable.",
         "scope": "The requested action couldn’t be authorized.",
         "routerModel": "The main-chat model is unavailable or has reached its usage limit.",
+        "modelSwitch": "The model switch couldn’t be completed. Your request is saved—retry, or check the selected model and send again.",
         "unavailable": "Your request couldn’t be routed."
       },
       "routingSkipped": "Some activities were skipped",

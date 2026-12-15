@@ -209,6 +209,17 @@ it('retries a persisted routing failure using only its message and failure IDs',
   expect(screen.getByRole('status').textContent).toBe('bots.duplex.processing');
 });
 
+it('shows a distinct retryable status when a model switch cannot complete', async () => {
+  render(<AgentBotUserActivityFooter clientId="original" sessionId="main" canRetryRouting
+    meta={{ rootId: 'original', surface: 'agent-duplex', state: 'failed', targets: [],
+      routingFailure: { id: 'attempt-2', issue: 'modelSwitch' } }} />);
+  expect(screen.getByRole('status').textContent).toBe('bots.activity.routingFailure.modelSwitch');
+  fireEvent.click(screen.getByRole('button', { name: 'bots.retry' }));
+  await waitFor(() => expect(h.sendParallelBuddy).toHaveBeenCalledWith('main', {
+    retryClientId: 'original', failureId: 'attempt-2',
+  }));
+});
+
 describe('AgentBotActivityProcess', () => {
   it('keeps user decisions and activity plans visible while hiding checkpoint plans', () => {
     const timestamp = '2026-12-08T00:00:00.000Z';

@@ -165,7 +165,7 @@ import {
 import { agentBotCoordinator, discussionEvidence, readAgentBotDiscussionPost, readAgentBotNextWave,
   runAgentBotDiscussion, summarizeAgentBotParticipants, checkAgentBotParticipants } from './agentBotCollaboration.js';
 import { clearAgentBotCacheDiagnostics } from '../maker-host/agent-bot-cache-diagnostics.js';
-import { createAgentBotRoutingRuntimePool } from './agentBotRoutingRuntime.js';
+import { AgentBotModelSwitchUnavailable, createAgentBotRoutingRuntimePool } from './agentBotRoutingRuntime.js';
 import { resolveAgentBotMainChatRoute, type AgentBotDiscriminatorRoute } from './agentBotMainChatRoute.js';
 import { routeAgentBotBatch, routeAgentBotInput, type AgentBotRoutingOptions } from './agentBotRoutingHistory.js';
 import { createNativeActivityTurnWaiters, NativeActivityIdleTimeout, publishRetriedNativeActivityReply } from './agentBotNativeTurn.js';
@@ -21082,7 +21082,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const quotedActivityId = resolvedQuotedId && current.has(resolvedQuotedId) && !quotedClosingActivityId
         ? resolvedQuotedId
         : undefined;
-      await reconcileBotModelRoute(sessionId);
+      try {
+        await reconcileBotModelRoute(sessionId);
+      } catch (error) {
+        throw new AgentBotModelSwitchUnavailable(error);
+      }
       await assertCurrent();
       const currentBuddy = await currentLink();
       const mainChatRoute = await resolveAgentBotMainChatRoute({

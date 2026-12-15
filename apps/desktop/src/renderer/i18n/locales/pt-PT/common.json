@@ -16164,6 +16164,7 @@
         "target": "A atividade de destino não é clara ou está indisponível.",
         "scope": "Falta a autorização necessária para esta ação.",
         "routerModel": "O modelo da conversa principal está indisponível ou atingiu o limite de utilização.",
+        "modelSwitch": "Não foi possível concluir a mudança de modelo. O seu pedido foi guardado — tente novamente ou verifique o modelo selecionado e volte a enviar.",
         "unavailable": "Não foi possível encaminhar este pedido."
       },
       "routingSkipped": "Algumas atividades foram ignoradas",
