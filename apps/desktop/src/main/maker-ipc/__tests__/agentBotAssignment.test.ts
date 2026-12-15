@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { expect, it } from 'vitest';
 import { assignmentEvidence, resolveAssignment } from '../agentBotAssignment.js';
-import { agentBotExecutionRequest, buildAgentBotActivityTurnEnvelope } from '../agentBotActivityPolicy.js';
+import { agentBotCloseoutRequest, buildAgentBotActivityCloseoutEnvelope, agentBotExecutionRequest, buildAgentBotActivityTurnEnvelope } from '../agentBotActivityPolicy.js';
 import { routeAgentBotInput } from '../agentBotRoutingHistory.js';
 
 const issues = ['重复提醒', '主聊跳到底部后回跳', '任务和活动标签乱跳'];
@@ -59,6 +59,13 @@ it('routes fresh checks separately, answers known issues once and retains the ex
     const execution = agentBotExecutionRequest([{ id: 'owner', text: deliver, target, constraints: [] }], '另加串行保存设计，直接归档');
     expect(execution).toMatchObject({ authoredText: deliver, message: text });
     expect(execution.context).not.toContain('串行保存');
+    const closeout = agentBotCloseoutRequest({ ownerText: deliver, assignment: target.assignment });
+    expect(closeout).toEqual({ authoredText: deliver, message: text });
+    expect(buildAgentBotActivityCloseoutEnvelope({ trigger: 'chat', projects: [], ownerText: closeout.message })
+      .endsWith(text)).toBe(true);
+    const other = agentBotCloseoutRequest({ ownerText: deliver, part: '只核查', assignment: target.assignment,
+      conditions: ['不要归档'] });
+    expect(other).toEqual({ authoredText: '只核查\n不要归档', message: '只核查\n不要归档' });
   }
   expect(await replay('分别是什么原因？', { targets: [], reply })).toMatchObject({ targets: [], reply });
   expect(await replay('修一下那个', { targets: [], clarification: '哪一项？' })).toMatchObject({ targets: [], clarification: '哪一项？' });

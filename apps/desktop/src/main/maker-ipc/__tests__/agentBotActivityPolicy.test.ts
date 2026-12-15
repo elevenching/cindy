@@ -194,10 +194,10 @@ describe('agentBotActivityPolicy', () => {
       .toMatchObject({ ids: [], uncovered: ['two', 'three'], unverified: true });
   });
 
-  it('waits silently when both activities have posted progress for the same delegated input', () => {
+  it('waits silently while all executions are active even before the first progress post', () => {
     const text = '开始按当前运行版本核查';
     const request = { id: 'shared-input', text: '已经重启了，核查一下相关任务，没问题就收尾归档吧',
-      delegated: true, progressPosted: true };
+      delegated: true };
     const activities = [
       { ...request, activeExecutionPhases: ['working'] as const },
       { ...request, activeExecutionPhases: ['verifying', 'queued'] as const },
@@ -207,12 +207,20 @@ describe('agentBotActivityPolicy', () => {
         ids: [], uncovered: [], unverified: false,
       });
     }
-    expect(resolveAgentBotReply({ requests: [{ ...activities[0]!, progressPosted: false }], text }))
-      .toMatchObject({ unverified: true });
+    for (const [i, update] of ['主聊回跳初查中', '标签换位初查中'].entries()) {
+      const requests = [activities[i]!];
+      expect(resolveAgentBotReply({ requests, text: update })).toEqual({
+        ids: [], uncovered: [], kind: 'chat', unverified: false,
+      });
+      for (const kind of ['progress', 'chat', 'attention', 'question'] as const) {
+        expect(resolveAgentBotReply({ requests, text: update, kind }))
+          .toEqual({ ids: ['shared-input'], uncovered: [], kind, unverified: false });
+      }
+    }
   });
 
-  it('keeps verification and explicit messages when a delegated activity has already posted progress', () => {
-    const request = { id: 'one', text: '核查并交付', delegated: true, progressPosted: true,
+  it('keeps verification and explicit messages for delegated activities', () => {
+    const request = { id: 'one', text: '核查并交付', delegated: true,
       activeExecutionPhases: ['working'] as const };
     const requests = [request];
     for (const kind of ['attention', 'question'] as const) {

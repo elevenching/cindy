@@ -326,6 +326,15 @@ export function buildAgentBotActivityTurnEnvelope(input: {
 }
 
 
+export function agentBotCloseoutRequest(input: {
+  ownerText?: string; part?: string; assignment?: AgentBotInputTarget['assignment']; conditions?: readonly string[];
+}) {
+  const original = input.part?.trim() || input.ownerText;
+  const scoped = input.assignment && input.assignment.original === original ? input.assignment.text : original;
+  const withConditions = (text?: string) => [text, ...(input.conditions ?? [])].filter(Boolean).join('\n');
+  return { authoredText: withConditions(original), message: withConditions(scoped) };
+}
+
 export function buildAgentBotActivityCloseoutEnvelope(input: {
   trigger: 'button' | 'chat';
   activitySessionId?: string;
@@ -422,7 +431,7 @@ export type AgentBotReplyKind = Exclude<AgentBotMessageKind, 'closeout'>;
 
 export function resolveAgentBotReply(input: {
   requests: readonly { id: string; text: string; silent?: boolean; duplicate?: boolean; delegated?: boolean;
-    progressPosted?: boolean; formalDeliveryPosted?: boolean; activeExecutionPhases?: readonly BuddyActivityPhase[] }[];
+    formalDeliveryPosted?: boolean; activeExecutionPhases?: readonly BuddyActivityPhase[] }[];
   text: string;
   kind?: AgentBotReplyKind;
   covered?: readonly string[];
@@ -434,10 +443,10 @@ export function resolveAgentBotReply(input: {
   const delegated = remaining.some(item => item.delegated);
   const pending = () => ({ ids: [] as string[], uncovered: open.map(item => item.id), kind: 'attention' as const,
     unverified: true });
-  const waitingAfterProgress = !kind && !selected && remaining.every(item =>
-    item.progressPosted && item.delegated && item.activeExecutionPhases?.length
+  const waitingForExecution = !kind && !selected && remaining.every(item =>
+    item.delegated && item.activeExecutionPhases?.length
     && item.activeExecutionPhases.every(phase => phase === 'queued' || phase === 'working' || phase === 'verifying'));
-  if (!remaining.length || waitingAfterProgress) return { ids: [], uncovered: [], kind: 'chat' as const, unverified: false };
+  if (!remaining.length || waitingForExecution) return { ids: [], uncovered: [], kind: 'chat' as const, unverified: false };
   if ((delegated && (!kind || kind === 'delivery')) || (open.length > 1 && !selected)
     || selected?.some(id => !input.requests.some(item => item.id === id))) return pending();
   const ids = remaining.filter(item => !selected || selected.includes(item.id)).map(item => item.id);

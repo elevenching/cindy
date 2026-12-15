@@ -184,7 +184,7 @@ import { readAgentBotActivityTranscript } from './agentBotActivityTranscript.js'
 import { AgentBotDecisionProblem, authorizeAgentBotActions, type AgentBotAction, type AgentBotControlFacts, type AgentBotControlGrant } from './agentBotDecision.js';
 import { type AgentBotDecisionRequest, agentBotMergedReplyInstruction, createAgentBotDuplex, waitForAgentBotBarrier, type ActivitySummary } from './agentBotDuplex.js';
 import {
-  buildAgentBotActivityCloseoutEnvelope,
+  agentBotCloseoutRequest, buildAgentBotActivityCloseoutEnvelope,
   buildAgentBotActivityTurnEnvelope,
   deriveActivityLifecycleStatus,
   summarizeAgentBotExecution,
@@ -18908,6 +18908,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   const runActivityCloseout = async (args: {
     owner: BuddyOwner; start: Awaited<ReturnType<typeof readLocalBuddy>>; sessionId: string; rootId: string;
     signal: AbortSignal; sourceId?: string; ownerText?: string; part?: string; intent: 'archive_only' | 'closeout' | 'closeout_only';
+    assignment?: Parameters<typeof agentBotCloseoutRequest>[0]['assignment'];
     afterDelivery?: true;
     resultId?: string; archiveAfterCloseout?: true; recoveredInputId?: string;
     updatedAt?: number; checkpoint?: DuplexCloseoutCheckpoint; recovery?: boolean;
@@ -18984,7 +18985,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const [beforeRequest] = sourceId && !checkpoint ? await readAgentBotActivityInbox(owner.db, { sessionId, rootId },
       { botId, clearedAt }, load.projects, owner.pending, undefined, sourceId) : [item];
     const previous = beforeRequest?.closeout;
-    const closeoutOwnerText = [args.part?.trim() || args.ownerText, ...(args.conditions ?? [])].filter(Boolean).join('\n');
+    const { authoredText: closeoutOwnerText, message: closeoutMessage } = agentBotCloseoutRequest(args);
     if (!lane) {
       const thread = await ensureBotDmThreadSession({ botId, rootSessionId: sessionId, rootClientId: rootId, activity: true },
         (id, subject, initialTitle) => { void refineCreatedTaskTitle(id, subject, { initialTitle }); });
@@ -19276,7 +19277,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 ? 'Use the existing project closeout skill, such as task-finish, when available. Complete only delivery, task updates and project cleanup authorized by the current user request and project rules. Confirm conditions first and reuse verified results. Keep existing permission and approval flows.'
                 : 'Verify delivery and close out only the current execution and resources it owns within the user’s authorization.',
               'If no dedicated skill applies, verify the actual deliverables and inventory the whole work including retries. Clean only identified disposable resources through their owner and verify removal. Preserve outputs, shared resources and uncommitted or unintegrated work. Report anything unresolved. Leave the current session, its Cindy-managed worktree and activity temporary registration to the host.',
-              closeoutOwnerText ? 'Owner request: ' + closeoutOwnerText : '',
+              closeoutOwnerText ? 'Owner request: ' + closeoutMessage : '',
             ].filter(Boolean).join('\n\n');
             await assertCurrent();
             assertCaller();
@@ -19306,7 +19307,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const envelope = buildAgentBotActivityCloseoutEnvelope({
           trigger: sourceId ? 'chat' : 'button', activitySessionId: laneId, activityTitle: item.title, projects: load.projects.map(project => ({
             ...project.view, sessionId: project.sessionId, id: project.activityId,
-          })), previousCloseout: previous, ownerText: closeoutOwnerText, retainApproved: allowRetain, lifecycleArchive: args.lifecycle === true,
+          })), previousCloseout: previous, ownerText: closeoutMessage, retainApproved: allowRetain, lifecycleArchive: args.lifecycle === true,
           background: material ? material.background : undefined,
           ...(args.coordinatedBy && { coordinatedBy: args.coordinatedBy }),
         });
@@ -19754,7 +19755,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             const archive = receipt?.archiveAfterCloseout === true
               || binding?.afterDelivery === 'closeout_and_archive' || binding?.intent === 'closeout';
             return await publishActivityCloseout({ owner, start, sessionId, rootId, sourceId,
-              ownerText: source && extractPlainText(source.text), part: binding?.part,
+              ownerText: source && extractPlainText(source.text), part: binding?.part, assignment: binding?.assignment,
               signal: turnSignal, intent: 'closeout_only', checkpoint, onAdmitted: async () => { admitted = true; } },
             receipt?.resultId ?? agentBotPublicationId(rootId, sourceId ?? clientId, 'layered-closeout'), waitForRouting, archive, work);
           } catch (error) {
@@ -20031,7 +20032,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           try {
             return await publishActivityCloseout({
               owner, start, sessionId: parent, rootId, sourceId, ownerText: source.text, part: source.target?.part,
-              signal: turnSignal, afterDelivery: true, intent: 'closeout_only', recoveredInputId: retryWindow ? stagedInputId : undefined,
+              assignment: source.target?.assignment, signal: turnSignal, afterDelivery: true, intent: 'closeout_only', recoveredInputId: retryWindow ? stagedInputId : undefined,
               grant: { id: rootId, action: 'closeout_only', scope: 'each', ifReady: Boolean(conditions.length), retain: false,
                 revision: controlVersion(latest.projects, latest.item.archivedAt) },
               conditions: conditions.map(ref => source.text.slice(ref.start, ref.end)),
@@ -20921,7 +20922,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           duplicate: posts.some(post => !post.formalDelivery && post.content === text),
           formalDeliveryPosted: !target.pendingControl && posts.some(post => post.formalDelivery === 1),
           delegated: unfinished.some(project => project.view.phase !== 'failed'),
-          progressPosted: posts.some(post => post.messageKind === 'progress'),
           activeExecutionPhases: target.pendingControl || unfinished.some(project => project.view.cancellation)
             ? [] : unfinished.map(project => project.view.phase) };
       }));
@@ -21714,8 +21714,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
         if (batch.closeoutIntent) {
           const source = batch.inputs[0]!;
-          const constraints = parallelBuddyTarget(readParallelBuddyMeta((await visibleMessage(source.clientId))?.agentMeta), batch.rootId)
-            ?.context?.constraints;
+          const binding = parallelBuddyTarget(readParallelBuddyMeta((await visibleMessage(source.clientId))?.agentMeta), batch.rootId);
+          const constraints = binding?.context?.constraints;
           const conditional = Boolean(batch.grant?.ifReady || constraints?.length);
           if (!batch.grant || batch.grant.action !== batch.closeoutIntent || batch.grant.id !== batch.rootId
             || (conditional && !await duplexPorts.current?.(source, batch.grant))) {
@@ -21746,7 +21746,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           try {
             const closeout = await publishActivityCloseout({
               owner, start, sessionId, rootId: batch.rootId, signal, sourceId: source.clientId,
-              ownerText: source.text, part: source.part, intent: batch.closeoutIntent, grant: batch.grant,
+              ownerText: source.text, part: source.part, assignment: binding?.assignment, intent: batch.closeoutIntent, grant: batch.grant,
               recovery: startupInputs?.get(startupTargetKey(source.clientId, batch.rootId))?.resume === true,
               conditions: constraints?.map(ref => source.text.slice(ref.start, ref.end)),
             }, agentBotPublicationId(batch.rootId, source.clientId, 'layered-closeout'), undefined,
