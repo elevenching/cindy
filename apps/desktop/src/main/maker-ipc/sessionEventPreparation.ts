@@ -233,6 +233,11 @@ export function prepareSessionEvent(
       ? { idleTimeoutRun: { instanceId: session.instanceId, generation: event.sessionTurnGeneration } } : {}),
     ...(provenance?.botTaskCoordination && reportInputId === activeInputId && event.sessionTurnGeneration !== undefined
       ? { checkpointRun: `${session.instanceId}:${event.sessionTurnGeneration}` } : {}) } : undefined;
+  const terminalTurnInput = !buddyReceiptInput && activeInputId
+    && (event.type === 'done' || isTerminalTurnErrorEvent(event))
+    ? { inputId: reportInputId ?? activeInputId, activeInputId,
+      senderSessionId: provenance?.senderSessionId, coordination: provenance?.botTaskCoordination }
+    : undefined;
   const groupLaneInputClientId = activeInputId && provenance?.clientId === activeInputId && provenance.autoResume
     ? provenance.retrySourceClientId ?? activeInputId : activeInputId ?? null;
   const activityLaneDraft = isAgentBotActivityInputId(groupLaneInputClientId)
@@ -533,6 +538,7 @@ export function prepareSessionEvent(
     botTaskResultInputIds,
     pluginTargetInputIds,
     buddyReceiptInput,
+    terminalTurnInput,
     buddyCurrentReplyTurn,
     activeInputId,
     groupLaneInputClientId,

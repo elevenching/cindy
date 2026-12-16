@@ -337,6 +337,102 @@ it.each(['closeout', 'closeout_and_archive', undefined] as const)(
   },
 );
 
+it('recognizes a bound execution terminal after a user steer replaced the reply target', async () => {
+  const sessionId = 'steered-execution';
+  sqlite.prepare("INSERT INTO sessions(id,source,status) VALUES (?,'desktop','active')").run(sessionId);
+  const put = (id: string, clientId: string, role: string, meta: object, at: number) => sqlite.prepare(
+    'INSERT INTO messages(id,session_id,client_id,role,content,agent_meta,created_at) VALUES (?,?,?,?,?,?,?)',
+  ).run(id, sessionId, clientId, role, '{}', JSON.stringify(meta), at);
+  put('old-terminal', 'old-done', 'assistant', { replyToClientId: 'old-assignment', turnCompleted: true }, 5);
+  put('assignment', 'steered-assignment', 'user', {}, 10);
+  put('steer', 'user-steer', 'user', { delivery: 'steer' }, 20);
+  put('streaming', 'stream', 'assistant', { replyToClientId: 'user-steer', turnCompleted: false }, 30);
+  await expect(readPersistedActivityTerminal(db, sessionId, 'steered-assignment')).resolves.toBeUndefined();
+  put('terminal', 'done', 'assistant', { replyToClientId: 'user-steer', turnCompleted: true }, 40);
+  await expect(readPersistedActivityTerminal(db, sessionId, 'steered-assignment')).resolves.toBe('completed');
+  await expect(readPersistedActivityTerminal(db, sessionId, 'old-assignment')).resolves.toBe('completed');
+
+  const errorSession = 'steered-error';
+  sqlite.prepare("INSERT INTO sessions(id,source,status) VALUES (?,'desktop','active')").run(errorSession);
+  sqlite.prepare('INSERT INTO messages(id,session_id,client_id,role,content,agent_meta,created_at) VALUES (?,?,?,?,?,?,?)')
+    .run('error-assignment', errorSession, 'error-assignment', 'user', '{}', '{}', 10);
+  sqlite.prepare('INSERT INTO messages(id,session_id,client_id,role,content,agent_meta,created_at) VALUES (?,?,?,?,?,?,?)')
+    .run('error-terminal', errorSession, 'error-terminal', 'error', '{}', JSON.stringify({ replyToClientId: 'error-steer' }), 20);
+  await expect(readPersistedActivityTerminal(db, errorSession, 'error-assignment')).resolves.toBe('failed');
+});
+
+it('accepts reports from the bound execution turn after a user steer changes its active input', async () => {
+  const f = fixture();
+  const activity = mustRead(await f.service.run({ sessionId: 'lead', requestId: 'A', parallelReplyToClientId: 'A',
+    duplex: { rootId: 'A', inputIds: ['A'] } },
+  { action: 'dispatch', kind: 'project', key: 'steer-report', title: 'Steered goal', message: 'Do A' }, f.ports));
+  const assignment = 'buddy-activity:dispatch:' + activity.id;
+  const steered = { sessionId: activity.sessionId, inputId: 'user-steer', activeInputId: 'user-steer',
+    turnInputIds: [assignment, 'user-steer'] };
+  const verifying = mustRead(await f.service.run(steered, { action: 'report', activity_id: activity.id,
+    expected_revision: activity.revision, phase: 'verifying', progress: 'Checking' }, f.ports));
+  const completed = mustRead(await f.service.run(steered, { action: 'report', activity_id: activity.id,
+    expected_revision: verifying.revision, phase: 'completed', progress: 'Verified', conclusion: 'Steered work finished',
+    evidence: 'Passing check' }, f.ports));
+  expect(completed.phase).toBe('reviewing');
+  await f.service.onTerminal({ sessionId: activity.sessionId, inputId: 'user-steer', activeInputId: 'user-steer',
+    outcome: 'completed', blocked: () => false }, f.ports);
+  const checkpoint = checkpointFor(f, activity.id, completed.revision);
+  expect(checkpoint.sessionId).toBe('lane-A');
+  await expect(reviewResult(f.service, f, 'A', activity.id, completed.revision, 'Steered work finished', f.ports))
+    .resolves.toMatchObject({ ok: true });
+});
+
+it('moves a conducting activity to review when a direct user turn in its execution ends', async () => {
+  const f = fixture();
+  const activity = mustRead(await f.service.run({ sessionId: 'lead', requestId: 'A', parallelReplyToClientId: 'A',
+    duplex: { rootId: 'A', inputIds: ['A'] } },
+  { action: 'dispatch', kind: 'project', key: 'direct-turn', title: 'Direct turn', message: 'Do A' }, f.ports));
+  await f.service.onTerminal({ sessionId: activity.sessionId, inputId: 'direct-user-turn', activeInputId: 'direct-user-turn',
+    outcome: 'completed', blocked: () => false }, f.ports);
+  const current = mustRead(await f.service.run({ sessionId: activity.sessionId },
+    { action: 'read', activity_id: activity.id }, f.ports));
+  expect(current).toMatchObject({ phase: 'reviewing', progress: 'bots.activity.missingReceipt' });
+  expect(checkpointFor(f, activity.id).sessionId).toBe('lane-A');
+  const duplicated = mustRead(await f.service.run({ sessionId: activity.sessionId },
+    { action: 'read', activity_id: activity.id }, f.ports));
+  expect(duplicated.revision).toBe(current.revision);
+});
+
+it('recovers a conducting activity whose terminal reply belongs to a user steer', async () => {
+  const f = fixture();
+  const initial = mustRead(await f.service.run({ sessionId: 'lead', requestId: 'A', parallelReplyToClientId: 'A',
+    duplex: { rootId: 'A', inputIds: ['A'] } },
+  { action: 'dispatch', kind: 'project', key: 'steered-recovery', title: 'Steered recovery', message: 'Do A' }, f.ports));
+  const inputId = 'buddy-activity:dispatch:' + initial.id;
+  const save = sqlite.prepare('INSERT INTO messages(id,session_id,client_id,role,content,agent_meta,created_at,rewind_at) VALUES (?,?,?,?,?,?,?,?)');
+  save.run(inputId, initial.sessionId, inputId, 'user', 'Original assignment', '{}', 10, null);
+  save.run('steered-user', initial.sessionId, 'steered-user', 'user', 'Direct user input',
+    JSON.stringify({ delivery: 'steer' }), 20, null);
+  save.run('steered-terminal', initial.sessionId, 'steered-terminal', 'assistant', 'Finished after steer',
+    JSON.stringify({ replyToClientId: 'steered-user', turnCompleted: true }), 30, null);
+  const readDuplexTerminal = vi.fn(async (child: string, input: string) =>
+    readPersistedActivityTerminal(db, child, input));
+  const onError = vi.fn();
+  const ports = { ...f.ports, readDuplexTerminal };
+  const restarted = createBuddyActivityService();
+  await restarted.recoverDelivery(ports, onError);
+  expect(onError).not.toHaveBeenCalled();
+  expect(readDuplexTerminal).toHaveBeenCalledWith(initial.sessionId, inputId);
+  await expect(restarted.run({ sessionId: initial.sessionId },
+    { action: 'read', activity_id: initial.id }, ports))
+    .resolves.toMatchObject({ activity: { phase: 'reviewing' } });
+  expect([...f.input.keys()].filter(key => key.startsWith(BUDDY_ACTIVITY_CHECKPOINT_PREFIX + initial.id))).toHaveLength(1);
+  const revision = mustRead(await restarted.run({ sessionId: initial.sessionId },
+    { action: 'read', activity_id: initial.id }, ports)).revision;
+  await restarted.recoverDelivery(ports, onError);
+  await restarted.recoverDelivery(ports, onError);
+  expect(onError).not.toHaveBeenCalled();
+  expect(mustRead(await restarted.run({ sessionId: initial.sessionId },
+    { action: 'read', activity_id: initial.id }, ports)).revision).toBe(revision);
+  expect([...f.input.keys()].filter(key => key.startsWith(BUDDY_ACTIVITY_CHECKPOINT_PREFIX + initial.id))).toHaveLength(1);
+});
+
 it('keeps the initiating user quote when independent project results arrive in reverse order', async () => {
   const f = fixture();
   const publish = vi.fn(async () => {});

@@ -80,6 +80,9 @@ export interface FinishSessionTerminalEventDeps {
   readonly onBuddyReceiptTerminal?: (session: Session, receipt: NonNullable<PreparedSessionEvent['buddyReceiptInput']>,
     outcome: 'completed' | 'failed' | 'cancelled' | 'interrupted', outputId: string | undefined,
     persisted: Promise<unknown>) => Promise<unknown> | undefined;
+  readonly onSessionTurnTerminal?: (session: Session, receipt: NonNullable<PreparedSessionEvent['terminalTurnInput']>,
+    outcome: 'completed' | 'failed' | 'cancelled' | 'interrupted', outputId: string | undefined,
+    persisted: Promise<unknown>) => Promise<unknown> | undefined;
   readonly onSuccessfulProductTurn?: (
     sessionId: string,
     owner?: ProductTurnFailureOwner,
@@ -298,6 +301,10 @@ export function finishSessionTerminalEvent(
       session.id,
       event,
     );
+    const directTurnReceipt = !prepared.buddyReceiptInput && prepared.terminalTurnInput
+      && event.turnScope !== 'background' && !isPlannedUpgradeClose && !isRemoteAuthRetry && !isGatewayProxyTokenRecovery
+      && (event.data as { silentStop?: boolean } | null)?.silentStop !== true
+      ? prepared.terminalTurnInput : undefined;
     let deferredOrcaWorkerTerminal = false;
     let providerGroupHeldWorkerTerminal = false;
     const providerGroupDoneHoldId =
@@ -460,7 +467,7 @@ export function finishSessionTerminalEvent(
         deps.noteTurnEndHeldForAutoResume?.(session.id, event);
       } else {
         deps.clearHeldTurnEndForAutoResume?.(session.id);
-        if (!prepared.buddyReceiptInput) deps.markTurnEndedAfterPersistDrain(session.id, event);
+        if (!prepared.buddyReceiptInput && !directTurnReceipt) deps.markTurnEndedAfterPersistDrain(session.id, event);
       }
       if (event.type === 'done' && event.source === 'pi' && turnBoundaryAssistantPersistId) {
         deps.saveRemoteNativeHistory?.(session.id, event.data, turnBoundaryAssistantPersistId, drainPersistQueue());
@@ -625,6 +632,9 @@ export function finishSessionTerminalEvent(
           buddyReceiptBarrier = deps.onBuddyReceiptTerminal?.(session,
             checkpointTerminal ? receipt : { ...receipt, checkpointRun: undefined }, outcome,
             turnBoundaryAssistantPersistId ?? undefined, drainPersistQueue());
+        } else if (directTurnReceipt) {
+          buddyReceiptBarrier = deps.onSessionTurnTerminal?.(session, directTurnReceipt, outcome,
+            turnBoundaryAssistantPersistId ?? undefined, drainPersistQueue());
         }
         deps.onPluginTaskTerminal?.(session.id, {
           instanceId: event.sessionInstanceId ?? session.instanceId,
@@ -674,7 +684,7 @@ export function finishSessionTerminalEvent(
         })();
       }
     }
-    if (!isContinuationBoundary && prepared.buddyReceiptInput) {
+    if (!isContinuationBoundary && (prepared.buddyReceiptInput || directTurnReceipt)) {
       deps.markTurnEndedAfterPersistDrain(session.id, event, buddyReceiptBarrier);
     }
   }

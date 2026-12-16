@@ -141,7 +141,7 @@ import { FORWARDED_REQUEST_RECEIPT, verifiedOwnerRequestText, type AgentBotConti
 import { broadcastBotLinkedProjectsChanged } from './botLinkedProjectStore.js';
 import { onBotRemoteResourceChanged, scheduleBotRemoteResourceChangedForFollowedSession, scheduleBotRemoteResourceChangedForSession } from './botRemoteResourceInvalidation.js';
 import { onBotReadStateChanged } from './botReadStateStore.js';
-import { createBuddyActivityService, isAgentBotExecutionAssignment, isCurrentAgentBotContinuationReview, isAgentBotScopedTask, isCancelledActivityInput, type ActivityStopTarget, type ActivityStopState, type DuplexCloseoutCheckpoint, isQueuedAgentBotSupplement, buddyActivityReturnRoute, publishBuddyFollowUpReceipt, listBuddyActivities, noteBuddyActivityInteraction, projectDisplayNameFromPath, readPersistedActivityTerminal, resolveBuddyProjectDispatchPlan, resolveBuddyProjectWorktreeBase } from './buddyActivity.js';
+import { createBuddyActivityService, isAgentBotExecutionAssignment, isAgentBotExecutionScope, isCurrentAgentBotContinuationReview, isAgentBotScopedTask, isCancelledActivityInput, type ActivityStopTarget, type ActivityStopState, type DuplexCloseoutCheckpoint, isQueuedAgentBotSupplement, buddyActivityReturnRoute, publishBuddyFollowUpReceipt, listBuddyActivities, noteBuddyActivityInteraction, projectDisplayNameFromPath, readPersistedActivityTerminal, resolveBuddyProjectDispatchPlan, resolveBuddyProjectWorktreeBase } from './buddyActivity.js';
 import {
   archiveDeliveredBuddySessionDetail,
   createBuddyArchiveReconciler,
@@ -5331,6 +5331,7 @@ export function tryGetOrcaCollabService(): OrcaCollabService | null {
 
 let buddyActivityCallback: BuddyActivityCallback | undefined;
 let buddyReceiptTerminal: SessionEventDependencies['onBuddyReceiptTerminal'];
+let sessionTurnTerminal: SessionEventDependencies['onSessionTurnTerminal'];
 let buddyCurrentReply: SessionEventDependencies['onBuddyCurrentReply'];
 let releaseHeldBuddyReceipt: ((sessionId: string) => void) | undefined;
 let recoverBuddyActivityDelivery: (() => void) | undefined;
@@ -8945,6 +8946,11 @@ export function wireSessionToIpc(session: ReturnType<Maker['getSession']>): void
   Object.defineProperty(ownerEventDependencies, 'onBuddyReceiptTerminal', {
     value: (...args: Parameters<NonNullable<SessionEventDependencies['onBuddyReceiptTerminal']>>) => {
       if (ownerDb && getCurrentDbClientSnapshot() === ownerDb) return buddyReceiptTerminal?.(...args);
+    },
+  });
+  Object.defineProperty(ownerEventDependencies, 'onSessionTurnTerminal', {
+    value: (...args: Parameters<NonNullable<SessionEventDependencies['onSessionTurnTerminal']>>) => {
+      if (ownerDb && getCurrentDbClientSnapshot() === ownerDb) return sessionTurnTerminal?.(...args);
     },
   });
   Object.defineProperty(ownerEventDependencies, 'onBuddyCurrentReply', {
@@ -18016,6 +18022,17 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     void settlement.catch(() => log.warn('Buddy activity terminal receipt could not be recorded'));
     return settlement;
   };
+  sessionTurnTerminal = (session, receipt, outcome, outputId, persisted) => {
+    if (session.agentDeviceId || session.remoteHostId || isSessionSharedTaskActive(session.id)
+      || !getCurrentDbClientSnapshot() || isAppSessionBoundaryPending()) return;
+    const owner = buddyActivityOwner();
+    return persisted.then(async () => {
+      owner.assertCurrent();
+      if (!await isAgentBotExecutionScope(owner.db, session.id)) return;
+      owner.assertCurrent();
+      return buddyReceiptTerminal?.(session, receipt, outcome, outputId, Promise.resolve());
+    }).catch(() => log.warn('Buddy activity turn terminal could not be reconciled'));
+  };
   releaseHeldBuddyReceipt = (sessionId) => {
     buddyArchives.nudge(sessionId);
     const snapshot = heldBuddyOwners.get(sessionId);
@@ -18505,6 +18522,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       && (!active.originKind || active.originKind === 'desktop')
       ? active.retrySourceClientId ?? active.clientId : undefined;
     const generation = live.getTurnGeneration();
+    const turnInputIds = inputCoordinator.getActiveInputClientIds(id, generation);
     const currentReply = requestId && active && !active.botTaskCoordination
       && inputCoordinator.getActiveInputClientId(id, generation) === active.clientId
       ? { requestId, activeInputId: active.clientId, sessionInstanceId: live.instanceId, generation }
@@ -18987,7 +19005,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'An active Agent Bot activity turn is required.' };
     }
     return buddyActivities.run({ sessionId: id, requestId: canonicalCheckpoint ? undefined : requestId,
-      currentReply, coordination: active?.botTaskCoordination, inputId: nativeInput, activeInputId: active?.clientId }, command, {
+      currentReply, coordination: active?.botTaskCoordination, inputId: nativeInput, activeInputId: active?.clientId, turnInputIds }, command, {
       ...buddyReceiptPorts(owner),
       deviceId: getSelfDeviceId(),
       assertCurrent: assertCaller,

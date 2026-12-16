@@ -362,6 +362,7 @@ function harness(remoteHandle?: AgentSessionHandle, agentKind: Session['agentKin
     onPluginTaskTerminal: vi.fn(),
     onBuddyCurrentReply: vi.fn<NonNullable<SessionEventDependencies['onBuddyCurrentReply']>>(),
     onBuddyReceiptTerminal: vi.fn<NonNullable<SessionEventDependencies['onBuddyReceiptTerminal']>>(),
+    onSessionTurnTerminal: vi.fn<NonNullable<SessionEventDependencies['onSessionTurnTerminal']>>(),
     onSuccessfulProductTurn: vi.fn(async () => {}),
     onUnsuccessfulProductTurn: vi.fn(createProductTurnFailureFinalizer({
       gate: failureGate,
@@ -5318,6 +5319,23 @@ describe('Bot adapters in the shared event pipeline', () => {
         sessionTurnGeneration: 4, sessionInstanceId: h.session.instanceId,
       }));
       expect(h.deps.onBuddyReceiptTerminal.mock.calls[0]?.[1]).toMatchObject({ inputId, activeInputId: 'new-native-input' });
+    } finally { await h.dispose(); }
+  });
+
+  it('hands a direct user turn in a bound execution session to lifecycle reconciliation', async () => {
+    const h = harness();
+    const coordinator = h.deps.agentInputCoordinatorHolder;
+    coordinator.getActiveInputClientId.mockReturnValue('human-steer');
+    coordinator.getAcceptedInputProvenance.mockReturnValue({ clientId: 'human-steer' });
+    coordinator.getActiveInputClientIds.mockReturnValue(['buddy-activity:continue:task:1', 'human-steer']);
+    try {
+      h.emit(event('done', { result: 'Finished after steer' }, {
+        sessionTurnGeneration: 4, sessionInstanceId: h.session.instanceId,
+      }));
+      expect(h.deps.onSessionTurnTerminal).toHaveBeenCalledWith(h.session, {
+        inputId: 'human-steer', activeInputId: 'human-steer', senderSessionId: undefined, coordination: undefined,
+      }, 'completed', undefined, expect.any(Promise));
+      expect(h.deps.onBuddyReceiptTerminal).not.toHaveBeenCalled();
     } finally { await h.dispose(); }
   });
 
