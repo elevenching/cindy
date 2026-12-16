@@ -1455,7 +1455,7 @@ import {
   WORKTREE_PROVISIONING_CHANNELS,
   type WorktreeProvisioningSnapshot,
 } from '../../shared/worktreeProvisioning.js';
-import { validateHandoffWorkingDir } from './handoffWorkingDir.js';
+import { handoffDirectoryBelongsToProject, validateHandoffWorkingDir } from './handoffWorkingDir.js';
 import { registerPluginEnableHandlers } from './pluginEnableHandlers.js';
 import { registerProjectPluginPolicyHandlers } from './projectPluginPolicyHandlers.js';
 import { registerLocalModelHandlers } from '../local-model-runtime/ipc.js';
@@ -15602,6 +15602,39 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   let persistUserTurnMessage: typeof createDbMessage = createDbMessage;
 
+  async function resolveWorkerPlacement(input: {
+    callerSessionId: string;
+    projectDir?: string | null;
+    workingDir?: string;
+    useWorktree?: boolean;
+  }) {
+    const [bot] = await getDbClient().drizzle
+      .select({ id: botSessionLinks.botId }).from(botSessionLinks)
+      .innerJoin(botProfiles, and(eq(botProfiles.id, botSessionLinks.botId), eq(botProfiles.status, 'active')))
+      .where(and(eq(botSessionLinks.sessionId, input.callerSessionId), isNull(botSessionLinks.archivedAt),
+        inArray(botSessionLinks.role, ['canonical', 'thread']))).limit(1);
+    const project = await resolveSessionProject({
+      ...input,
+      projectDir: bot ? input.projectDir ?? null : input.projectDir,
+    });
+    if (!project.ok) return project;
+    if (bot && project.projectDir && input.workingDir
+      && !await handoffDirectoryBelongsToProject(project.projectDir, input.workingDir)) {
+      return { ok: false as const, message: 'The requested working directory does not belong to the selected project.' };
+    }
+    const workingDir = input.workingDir ?? project.projectDir ?? (bot && !input.useWorktree
+      ? teammateWorkspaceDir(ownerScopedUserDataPath(), bot.id) : undefined);
+    return { ...project, workingDir };
+  }
+
+  async function canContinueProjectWorker(sessionId: string, row: SessionRowSnapshot, runtimeDir = row.workingDir) {
+    if (!row.projectDir) return true;
+    if (row.workspaceKind !== 'project' || !row.workingDir || !runtimeDir) return false;
+    const worktree = worktreeStore.get(sessionId);
+    return await handoffDirectoryBelongsToProject(row.projectDir, row.workingDir, worktree)
+      && (runtimeDir === row.workingDir || await handoffDirectoryBelongsToProject(row.projectDir, runtimeDir, worktree));
+  }
+
   async function sendToSessionInternal(params: {
     sourceFiles?: string[];
     expiresAtMs?: number;
@@ -16707,6 +16740,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       ]);
       let dbRow = initialDbRow;
 
+      if (dbRow?.projectDir && !dbRow.remoteHostId
+        && (params.reuseBuddyActivityExecution || parseSessionCreatedBy(dbRow.createdBySession)?.botId)
+        && !await canContinueProjectWorker(targetSessionId, dbRow, meta?.workDir)) {
+        return { ok: false as const, errorCode: 'INVALID_ARGS' as const,
+          message: 'The execution directory does not belong to this project. Create a new execution in the project to continue. The original history is preserved.' };
+      }
+      await assertTaskActionCurrent();
+
       if (params.reuseBuddyActivityExecution && dbRow) {
         const assertExecutionLocal = () => {
           params.assertDispatchCurrent?.();
@@ -17785,7 +17826,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     }) => {
       const row = await getSessionRowSnapshot(child);
       owner.assertCurrent();
-      if (!row?.workingDir || row.remoteHostId || row.agentDeviceId || isSessionSharedTaskActive(child)) return false;
+      if (!row?.workingDir || row.remoteHostId || row.agentDeviceId || isSessionSharedTaskActive(child)
+        || !await canContinueProjectWorker(child, row)) return false;
+      owner.assertCurrent();
       if (rootId) message = await prepareAgentBotAssignment(owner, { parentSessionId: parent, rootId, sessionId: child }, clientId, message);
       const command = buildStartupContinueQueuedItem(row);
       const enqueued = inputCoordinator.enqueueStartupInterruptedContinuation(child, {
@@ -18102,7 +18145,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   ) => {
     const rootId = activity?.rootId;
     const dispatchPlan = resolveBuddyProjectDispatchPlan(dispatch, rootId ? 'agent-activity' : isolatedWorktree ? 'parallel' : 'buddy');
-    const project = await resolveSessionProject({ callerSessionId: id,
+    const project = await resolveWorkerPlacement({ callerSessionId: id,
       projectDir: dispatchPlan.projectDir,
       workingDir: dispatch.working_dir,
     });
@@ -18118,7 +18161,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       await bind(executionId);
       return { ok: false as const, errorCode: 'AGENT_NOT_READY', message: 'The execution session exists. Continue it explicitly.' };
     }
-    const baseRef = await resolveBuddyProjectWorktreeBase(dispatchPlan, project.projectDir, worktreeManager.revParseCommit);
+    const baseRef = await resolveBuddyProjectWorktreeBase(dispatchPlan, project.projectDir ? project.workingDir ?? null : null, worktreeManager.revParseCommit);
     assertCaller();
     if (dispatchPlan.isolatedWorktree && !baseRef) {
       return { ok: false as const, errorCode: 'WORKTREE_UNAVAILABLE', message: 'Could not resolve HEAD in the registered project.' };
@@ -18134,7 +18177,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       ...(baseRef ? { useWorktree: true, baseRef } : {}),
       ...dispatchRoute,
       title: dispatch.title, projectDir: project.projectDir,
-      workingDir: dispatch.working_dir ?? project.projectDir ?? undefined,
+      workingDir: project.workingDir,
       clientId, message, files, autoReviewUserText: request.autoReviewUserText, forceQueue: true,
       ...(rootId && { persistedContent: request.message }),
       ...(buddyActivity ? { buddyActivity } : {}),
@@ -28914,7 +28957,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (params.signal?.aborted) {
         return { ok: false, errorCode: 'REQUEST_CANCELLED', message: 'Task creation cancelled by caller.' };
       }
-      let dispatchParams = params;
       if (fromSessionTool && !params.targetSessionId && !params.createDefaults && params.dispatcherSessionId && !isDeviceLinkInvoke()) {
         const explicitModelGroup = params.modelGroup?.trim();
         const hasExplicitRouteOverride = params.execution?.agentKind !== undefined
@@ -28931,7 +28973,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             .limit(1);
           if (dispatcherBotLink) {
             const dispatchDefaults = resolveBuddyDispatchSendParams(readEffectiveBotDispatchRoute());
-            dispatchParams = {
+            params = {
               ...params,
               ...(dispatchDefaults.modelGroup ? { modelGroup: dispatchDefaults.modelGroup } : {}),
               ...(dispatchDefaults.execution ? { execution: dispatchDefaults.execution } : {}),
@@ -29013,14 +29055,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           return { ok: false, errorCode: 'INVALID_ARGS',
             message: '新建任务需要来源任务上下文。' };
         }
-        const project = await resolveSessionProject({
+        const project = await resolveWorkerPlacement({
           callerSessionId: params.dispatcherSessionId, projectDir: params.projectDir,
-          workingDir: params.workingDir,
+          workingDir: params.workingDir, useWorktree: params.useWorktree,
         });
         if (!project.ok) return { ok: false, errorCode: 'INVALID_ARGS', message: project.message };
         projectFromWorkingDir = 'projectFromWorkingDir' in project;
         params = { ...params, projectDir: project.projectDir,
-          workingDir: params.workingDir ?? project.projectDir ?? undefined };
+          workingDir: project.workingDir };
       }
       const request: CapturedAgentRequest = pluginSource ? { message: params.message, autoReviewUserText: { kind: 'agent-request' } } : params[AUTO_REVIEW_DELEGATED_CONTINUATION]
         ? { message: params.message, autoReviewUserText: { kind: 'agent-request' } }
@@ -29065,11 +29107,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       let sent: SendToSessionInternalResult;
       try {
         sent = await sendToSessionInternal({
-          ...dispatchParams,
+          ...params,
           ...(forwardedFiles?.length ? { files: forwardedFiles } : {}),
           ...(pluginSource ? { sourcePlugin: pluginSource, inheritTargetPlanMode: true, resumeWithStoredPermissionMode: true } : {}),
-          ...(dispatchParams.deliveryClientId ? { clientId: dispatchParams.deliveryClientId } : {}),
-          autoReviewUserText: pluginSource ? dispatchParams.message : request.autoReviewUserText,
+          ...(params.deliveryClientId ? { clientId: params.deliveryClientId } : {}),
+          autoReviewUserText: pluginSource ? params.message : request.autoReviewUserText,
           ...(openerId && (openerInputs.length || onLocalChildOpened) ? {
             beforeLocalTaskDispatch: async (openedTaskId: string) => {
               if (!isDataOwnerBroadcastScopeCurrent(ownerScope)) return;
@@ -29079,7 +29121,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               }
             },
           } : {}),
-          ...(dispatchParams.targetSessionId && dispatchParams[AUTO_REVIEW_DELEGATED_CONTINUATION] ? {
+          ...(params.targetSessionId && params[AUTO_REVIEW_DELEGATED_CONTINUATION] ? {
             autoReviewUserText: { ...request.autoReviewUserText, kind: 'delegated-continuation' as const },
             forceQueue: true,
             resumeWithStoredPermissionMode: true,

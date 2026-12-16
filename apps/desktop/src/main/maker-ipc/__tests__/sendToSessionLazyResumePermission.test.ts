@@ -62,6 +62,7 @@ import { prependNoteToWireUserMessage } from '../agentHandoff.js';
 import { buildWireMessageSourceNote } from '../messageSourceNote.js';
 import { shouldPrependMobileClientPromptNote } from '../mobileClientPromptNote.js';
 import { sessionQueueOriginForDispatcher } from '../sessionControlService.js';
+import { resolveBuddyProjectDispatchPlan, resolveBuddyProjectWorktreeBase } from '../buddyActivity.js';
 import { buildSessionCreatedBy, parseSessionCreatedBy, serializeSessionCreatedBy } from '../../../shared/sessionOrigin.js';
 import { toGroupTaskFile } from '../groupTaskFiles.js';
 import { resolveBuddyDispatchSendParams } from '../buddyDispatchModelRoute.js';
@@ -133,6 +134,8 @@ function botTaskDispatchSlice(): string {
   };
   const sendToSessionInternal =
     slice('async function sendToSessionInternal(params: {', '\n  const welcomeDispatchReceipts');
+  const dispatchBuddyProject = slice('const dispatchBuddyProject = async (', '  const buddyDispatchWasAccepted');
+  const workerPlacement = slice('async function resolveWorkerPlacement(input:', '  async function sendToSessionInternal(params: {');
   const sendWithBaseline = slice('async function sendUserMessageWithAwaitedGitBaseline(', '\n  async function readSenderIdentity(');
   const dispatchBotSessionMessage = slice(
     'const dispatchBotSessionMessage = async (params: {',
@@ -151,6 +154,8 @@ function botTaskDispatchSlice(): string {
     .slice('send: '.length).replace(/,\s*$/, '');
   return ts.transpileModule(
     `${sendWithBaseline}
+${workerPlacement}
+${dispatchBuddyProject}
 ${sendToSessionInternal}
 ${dispatchBotSessionMessage}
 ${pluginSource}
@@ -162,7 +167,7 @@ const delegationDispatch = (params) => dispatchBotSessionMessage({ ...params, re
 const ensureGroupAssistantSession = ${slice('ensureGroupAssistantSession: async (', ',\n    isGroupInputLive:').slice('ensureGroupAssistantSession: '.length)};
 const groupDispatch = ${groupDispatch.slice('dispatch: '.length)};
 const remoteExecWake = ${remoteExecWake};
-return { ensureGroupAssistantSession, delegationDispatch, groupDispatch, dispatchBotSessionMessage, sendToSessionInternal, sendToSession, inputHandoffContinuation, remoteExecWake,
+return { ensureGroupAssistantSession, delegationDispatch, groupDispatch, dispatchBotSessionMessage, sendToSessionInternal, sendToSession, dispatchBuddyProject, inputHandoffContinuation, remoteExecWake,
 captureFromSession: ${slice('async function captureSessionAgentRequest(', '\nexport async function collectHandoffFilesForOwnerInput(')},
 enqueueGroupMessage: ${slice('async function enqueueSendToSessionMessage(params: {', '\n  async function buildSessionControlInputItem(')} };`,
     { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } },
@@ -178,6 +183,10 @@ const loadBotTaskDispatch = new Function(
   remoteExecWake: (input: { sessionId: string; clientId: string; message: string; assertDispatchCurrent(): void }) => Promise<{ ok: boolean }>;
   captureFromSession: typeof import('../register.js').captureSessionAgentRequest;
   enqueueGroupMessage: (input: Record<string, unknown>) => Promise<void>;
+  dispatchBuddyProject: (owner: object, sourceId: string, assertCaller: () => void,
+    request: { message: string }, dispatch: { title: string; project_path?: string }, executionId: string,
+    bind: (id: string) => Promise<void>, isolatedWorktree: boolean, files: undefined,
+    activity: { rootId: string; sourceClientId: string; context: string }) => Promise<OrcaInterAgentSendToSessionInternalResult>;
   sendToSessionInternal: (input: Record<string, unknown>) => Promise<OrcaInterAgentSendToSessionInternalResult>;
   sendToSession: (input: Record<string, unknown>, fromSessionTool?: true) => Promise<{ ok: boolean; wakeKind?: string }>;
   ensureGroupAssistantSession: (input: { sessionId?: string; title: string; projectDir: string | null }) => Promise<{ ok: boolean; sessionId?: string }>;
@@ -1604,6 +1613,72 @@ describe('companion internal delivery after automation', () => {
     expect(dispatchedModel).toBe('saved-model');
     expect(baseline).toBeNull();
   });
+});
+
+it.each([
+  { entry: 'session', projectDir: '/selected-project', bot: true, workingDir: '/selected-project' },
+  { entry: 'session', projectDir: undefined, bot: true, workingDir: '/buddy-workspace' },
+  { entry: 'session', projectDir: null, bot: true, workingDir: '/buddy-workspace' },
+  { entry: 'session', projectDir: null, bot: false, workingDir: undefined },
+  { entry: 'activity', projectDir: '/selected-project', bot: true, workingDir: '/selected-project' },
+  { entry: 'activity', projectDir: undefined, bot: true, workingDir: '/buddy-workspace' },
+])('creates through $entry ($projectDir, bot=$bot)', async ({ entry, projectDir, bot, workingDir }) => {
+  const row = { id: 'new-child', workingDir: workingDir ?? '/managed/dialogues/new-child' };
+  const openSession = vi.fn(async (_input: unknown, create: (row: object, guard: () => Promise<void>) => Promise<unknown>) =>
+    ({ row, value: await create(row, async () => {}) }));
+  const linkQuery = {
+    from: () => linkQuery,
+    innerJoin: () => linkQuery,
+    where: () => linkQuery,
+    limit: async () => bot ? [{ id: 'cindy-default', botId: 'cindy-default' }] : [],
+  };
+  const db = { drizzle: { select: () => linkQuery } };
+  const existingQuery = {
+    from: () => existingQuery,
+    where: () => existingQuery,
+    limit: async () => [],
+  };
+  const resolveSessionProject = vi.fn(async (input: { projectDir?: string | null }) => ({ ok: true, projectDir: input.projectDir ?? null }));
+  const h = botTaskDispatchHarness({ [row.id]: { permissionMode: 'ask', planModeEnabled: false, ...row } }, {}, {
+    getDbClient: () => db,
+    isDeviceLinkInvoke: () => false,
+    resolveBuddyProjectDispatchPlan,
+    resolveBuddyProjectWorktreeBase,
+    worktreeManager: { revParseCommit: vi.fn() },
+    prepareAgentBotAssignment: async () => 'Activity assignment',
+    openSession,
+    resolveSessionProject,
+    ownerScopedUserDataPath: () => '/owner',
+    teammateWorkspaceDir: () => '/buddy-workspace',
+    validateHandoffWorkingDir: async (dir: string) => ({ ok: true, dir }),
+    broadcastSessionCreated: vi.fn(),
+    captureSessionAgentRequest: async () => ({ message: 'Captured request' }),
+  });
+  const result = entry === 'activity'
+    ? await h.dispatchBuddyProject({ db: { select: () => existingQuery } },
+      'source', () => {}, { message: 'Work' }, { title: 'Work', project_path: projectDir ?? undefined }, row.id,
+      async () => {}, false, undefined, { rootId: 'root', sourceClientId: 'input', context: '' })
+    : await h.sendToSession({ dispatcherSessionId: 'source', message: 'Work',
+      ...(projectDir !== undefined ? { projectDir } : {}), forceQueue: true }, true);
+  expect(result, JSON.stringify(result)).toMatchObject({ ok: true, projectDir: projectDir ?? null, workingDir: row.workingDir });
+  expect(openSession).toHaveBeenCalledWith(expect.objectContaining({ body: expect.objectContaining({
+    projectDir: projectDir ?? null, workingDir: workingDir ?? '',
+  }) }), expect.any(Function));
+  expect(h.bootstrapped[0]).toMatchObject({ workingDir: row.workingDir });
+});
+
+it.each([false, true])('only queues project continuations in their verified directory (matches=%s)', async (matches) => {
+  const row = { permissionMode: 'ask', planModeEnabled: false, workspaceKind: 'project',
+    projectDir: '/project', workingDir: '/tmp/fixture/child',
+    createdBySession: serializeSessionCreatedBy({ kind: 'session', sessionId: 'source', botId: 'cindy-default' }) };
+  const h = botTaskDispatchHarness({ child: row }, {}, {
+    worktreeStore: { get: () => undefined },
+    handoffDirectoryBelongsToProject: async () => matches,
+  });
+  const result = await h.sendToSessionInternal({ targetSessionId: 'child', message: 'Continue', forceQueue: true });
+  expect(result).toMatchObject(matches ? { ok: true, wakeKind: 'queued' } : { ok: false, errorCode: 'INVALID_ARGS' });
+  expect(h.scope.enqueueSendToSessionMessage).toHaveBeenCalledTimes(matches ? 1 : 0);
+  expect(h.bootstrapped).toEqual([]);
 });
 
 it.each([

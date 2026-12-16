@@ -27,6 +27,8 @@ Desktop 本机主力电脑上的普通伙伴主聊恢复官方串行发送，输
 
 普通伙伴已派发的任务在回报后的回复轮按官方「自动归档」开关与原生归档资格、原子守卫尝试归档；开关关闭、任务受保护或被使用时延迟或跳过，Agent Bot 活动收尾继续使用其专用归档守卫。实现见 [宿主入口](../../apps/desktop/src/main/maker-ipc/register.ts)、[伙伴活动](../../apps/desktop/src/main/maker-ipc/buddyActivity.ts)、[交付后归档](../../apps/desktop/src/main/task-management/service.ts)与[附件转发](../../apps/desktop/src/main/maker-ipc/handoffSourceAttachments.ts)。
 
+本机伙伴通过 `send_to_session` 新建执行会话时，与活动单元的 `buddy_activity` 派发共用目录选择。显式选项目默认用项目根，指定目录须能归到该项目。未选项目默认用派发伙伴的工作区并保留独立归属。普通非伙伴对话仍按原有归属规则创建。续用发现执行目录与项目错配时，拒绝投递并保留原会话历史。工具与技能由对应运行时装配。
+
 ## Agent Bot 双全工工作模式
 
 Agent Bot 在一个主聊中按目标组织活动。主聊判别、活动单元、执行会话和可选子代理的职责与协作方式，见 [Agent Bot 的产品与架构](../../projects/cindy/knowledge/docs/architecture/agent-bot-full-duplex.md)。

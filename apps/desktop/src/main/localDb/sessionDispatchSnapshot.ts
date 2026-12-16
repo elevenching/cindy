@@ -25,6 +25,7 @@ export interface SessionRowSnapshot {
   workingDir: string | null;
   worktreePath?: string | null;
   projectDir?: string | null;
+  createdBySession?: string | null;
   companion?: ReturnType<typeof parseHistoryCompanion>;
   workspaceKind: string | null;
   providerId: string | null;
@@ -60,6 +61,7 @@ async function selectSessionRowSnapshot(id: string): Promise<SessionRowSnapshot 
       workingDir: sessions.workingDir,
       worktreePath: sessions.worktreePath,
       projectDir: sessions.projectDir,
+      createdBySession: sessions.createdBySession,
       companionJson: historyCompanionJson(sql`${sessions.id}`),
       workspaceKind: sessions.workspaceKind,
       providerId: sessions.providerId,

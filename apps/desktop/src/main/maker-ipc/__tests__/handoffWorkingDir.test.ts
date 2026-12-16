@@ -1,9 +1,10 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 
-import { validateHandoffWorkingDir } from '../handoffWorkingDir.js';
+import { handoffDirectoryBelongsToProject, validateHandoffWorkingDir } from '../handoffWorkingDir.js';
 
 const dir = mkdtempSync(path.join(tmpdir(), 'cindy-handoff-wd-'));
 const realDir = await (await import('node:fs')).promises.realpath(dir);
@@ -67,4 +68,25 @@ describe('validateHandoffWorkingDir', () => {
       if (!r.ok) expect(r.message).toContain('不能为空');
     }
   });
+});
+
+it('accepts a project child repository and its worktree, and rejects an unrelated directory', async () => {
+  const project = path.join(dir, 'project');
+  const repo = path.join(project, 'repositories', 'service');
+  const checkout = path.join(dir, 'service-checkout');
+  const unrelated = path.join(dir, 'project-other');
+  mkdirSync(repo, { recursive: true });
+  mkdirSync(unrelated);
+  execFileSync('git', ['init', '-q'], { cwd: repo });
+  execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.test', '-c', 'commit.gpgSign=false',
+    'commit', '-q', '--allow-empty', '-m', 'fixture'], { cwd: repo });
+  execFileSync('git', ['worktree', 'add', '-q', '--detach', checkout], { cwd: repo });
+  expect(await handoffDirectoryBelongsToProject(project, project)).toBe(true);
+  expect(await handoffDirectoryBelongsToProject(project, repo)).toBe(true);
+  expect(await handoffDirectoryBelongsToProject(project, checkout)).toBe(true);
+  expect(await handoffDirectoryBelongsToProject(checkout, repo)).toBe(true);
+  expect(await handoffDirectoryBelongsToProject(project, unrelated)).toBe(false);
+  const hibernated = path.join(dir, 'hibernated');
+  expect(await handoffDirectoryBelongsToProject(project, hibernated, { path: hibernated, baseRepo: repo })).toBe(true);
+  expect(await handoffDirectoryBelongsToProject(project, hibernated, { path: hibernated, baseRepo: unrelated })).toBe(false);
 });
