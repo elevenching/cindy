@@ -1,3 +1,4 @@
+import { ACP_ACTION_REQUIRED_REASON, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { type OutputLimitDetails } from '@cindy/maker-shared';
 
 import { hasUserVisibleText } from '../../shared/visibleText.js';
@@ -19,6 +20,7 @@ import {
 } from '@cindy/maker-shared/error-redaction';
 
 export interface InterruptedTurnErrorSignals {
+  actionRequired?: AcpActionRequiredDetails;
   errorInstanceId?: string;
   message?: string;
   sdkError?: string;
@@ -316,6 +318,7 @@ export function shouldPreserveWaitingRuntimeRebuildAutoResume(input: {
 }
 
 export function isInterruptedTurnError(signals: InterruptedTurnErrorSignals): boolean {
+  if (signals.reason === ACP_ACTION_REQUIRED_REASON) return false;
   if (isOAuthAccountPoolUnavailableError(signals)) return false;
   const reason = typeof signals.reason === 'string' ? signals.reason : '';
   if (

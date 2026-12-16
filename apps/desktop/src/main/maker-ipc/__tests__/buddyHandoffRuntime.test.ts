@@ -196,9 +196,9 @@ describe('converged buddy handoff skill and account rules across all entry point
     expect(workerOpts.botProfileContextPrompt).not.toContain('## Task handoff');
   });
 
-  it('provisions newly created buddies with v16 official AGENTS.md pointer and complete official hand-off skill', async () => {
-    expect(TEAMMATE_TEMPLATE_VERSION).toBe(16);
-    tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'buddy-v16-'));
+  it('provisions newly created buddies with v17 official AGENTS.md pointer and complete official hand-off skill', async () => {
+    expect(TEAMMATE_TEMPLATE_VERSION).toBe(17);
+    tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'buddy-v17-'));
     await applyTeammateTemplate(tempDir, 'NewBuddy');
     const agents = await fs.readFile(path.join(tempDir, 'AGENTS.md'), 'utf8');
     const handoff = await fs.readFile(path.join(tempDir, '.agents/skills/hand-off/SKILL.md'), 'utf8');
@@ -211,6 +211,8 @@ describe('converged buddy handoff skill and account rules across all entry point
     expect(handoff).toContain('Choose the project. Work on a repository or folder belongs to that project');
     expect(handoff).toContain('Reuse before creating');
     expect(handoff).toContain('End the brief with: "When you are done, send the result back with `send_to_session`');
+    expect(handoff).toContain('archive it cleanly with `archive_sessions` (`only_if_safe: true`)');
+    expect(handoff).toContain('leave tasks active if they are still waiting on a pull request, CI, or an external reply');
     expect(handoff).toContain('For long or important work, also create a one-time schedule');
     expect(handoff).toContain('get_task_digest');
     expect(handoff).toContain('delivery: "steer"');

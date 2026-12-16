@@ -44,6 +44,7 @@ interface UserMessageEditBoxProps {
   sessionRunning?: boolean;
   isPendingPersist?: boolean;
   footer?: ReactNode;
+  ownBubble?: boolean;
   onRequestStop: () => void;
   onCancel: () => void;
   onSent: () => void;
@@ -71,6 +72,7 @@ export function UserMessageEditBox({
   sessionRunning,
   isPendingPersist,
   footer,
+  ownBubble = false,
   onRequestStop,
   onCancel,
   onSent,
@@ -333,6 +335,7 @@ export function UserMessageEditBox({
   return (
     <div
       className={cn(
+        ownBubble && 'chat-own-bubble',
         'w-full rounded-xl',
         'border border-[var(--msg-user-border)]',
         'bg-[var(--msg-user-bg)]',

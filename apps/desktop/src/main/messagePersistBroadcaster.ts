@@ -1,3 +1,4 @@
+import { ACP_ACTION_REQUIRED_REASON, readAcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { createHash } from 'node:crypto';
 import type { materializeToolProcessMedia } from './cindy-media/toolProcessMedia.js';
 import { taskMediaFromBytes } from './cindy-media/taskMediaProvenance.js';
@@ -7,6 +8,7 @@ import {
   type NativeToolMedia,
 } from '@cindy/maker-shared/tool-process-media';
 import { readTaskResultsForReply } from './botTaskReplyResults.js';
+import { readAcpUsageLimitAttribution } from '../shared/usageLimitRecovery.js';
 
 import {
   isAskUserDecisionCancelled,
@@ -97,7 +99,7 @@ export interface MessagePersistencePorts {
 }
 
 type TurnErrorData = Partial<Record<
-  | 'message' | 'reason' | 'sdkError' | 'toolLoop' | 'outputLimit' | 'reconnectHandoff' | 'errorInstanceId'
+  | 'message' | 'reason' | 'sdkError' | 'toolLoop' | 'outputLimit' | 'reconnectHandoff' | 'errorInstanceId' | 'providerId' | 'usageResetAt' | 'actionRequired'
   | keyof TurnStallDiagnostics,
   unknown
 >>;
@@ -2298,6 +2300,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     request: { requestId?: unknown; questions?: unknown; delivery?: unknown; plan?: unknown; planFilePath?: unknown },
     decision: Record<string, unknown>,
     replyClientId?: string,
+    planCancellationSource?: import('./maker-ipc/sessionExecutionActions').PlanDecisionSource,
   ): void {
     if (!persistId) return;
     const requestId = typeof request.requestId === 'string' ? request.requestId : '';
@@ -2401,6 +2404,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
               : dismissed
                 ? ''
                 : (feedback ?? ''),
+          ...(planCancellationSource ? { planCancellationSource } : {}),
         },
       );
       if (updated) broadcastMessageRow(sessionId, updated, ownerScope);
@@ -3156,6 +3160,9 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
   ): Record<string, unknown> {
     const content: Record<string, unknown> = { message };
     if (typeof data?.reason === 'string' && data.reason) content.reason = data.reason;
+    if (data?.reason === ACP_ACTION_REQUIRED_REASON) {
+      content.actionRequired = readAcpActionRequiredDetails(data.actionRequired);
+    }
     if (typeof data?.sdkError === 'string' && data.sdkError) {
       content.sdkError = redactSensitiveText(data.sdkError);
     }
@@ -3167,6 +3174,9 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     const outputLimit = parseOutputLimitDetails(data?.outputLimit);
     if (toolLoop) content.toolLoop = toolLoop satisfies ToolLoopErrorDetails;
     if (outputLimit) content.outputLimit = outputLimit satisfies OutputLimitDetails;
+    if (data?.reason === 'acp-usage-limit') {
+      return { ...content, ...readAcpUsageLimitAttribution(data) };
+    }
     const providerIdAtError = getSessionProvider(sessionId);
     if (providerIdAtError) content.providerId = providerIdAtError;
     return content;

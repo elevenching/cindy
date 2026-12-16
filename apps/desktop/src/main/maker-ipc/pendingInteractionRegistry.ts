@@ -1,11 +1,13 @@
 import type { InteractionDecision } from '@cindy/maker-core';
 import type { PendingInteractionTimeoutEntry } from './interactionTimeout.js';
+import type { PlanDecisionSource } from './sessionExecutionActions.js';
 
 export interface PendingInteractionEntry extends PendingInteractionTimeoutEntry {
   persistId?: string;
   asyncReplyClientId?: string;
   activityDecisionSource?: { assignmentId: string; sourceInputId: string };
   deferredDecision?: InteractionDecision;
+  deferredPlanSource?: PlanDecisionSource;
   questionTurn?: number;
   questionInstance?: string;
 }

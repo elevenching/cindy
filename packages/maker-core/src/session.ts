@@ -1,3 +1,4 @@
+import { ACP_ACTION_REQUIRED_REASON, readAcpActionRequiredDetails, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { REMOTE_RUN_ENDED_REASON, REMOTE_RUN_MANUAL_RECOVERY_REASON } from '@cindy/maker-shared/synthetic-trigger';
 import {
   matchSupportedPermissionMode,
@@ -494,6 +495,7 @@ export class Session {
     errorStatus?: number;
     toolLoop?: import('./types/events.js').ToolLoopErrorDetails;
     outputLimit?: OutputLimitDetails;
+    actionRequired?: AcpActionRequiredDetails;
     codexErrorInfo?: string;
   } | null = null;
   private lastObservedTerminalGeneration: number | null = null;
@@ -695,6 +697,7 @@ export class Session {
     errorStatus?: number;
     toolLoop?: import('./types/events.js').ToolLoopErrorDetails;
     outputLimit?: OutputLimitDetails;
+    actionRequired?: AcpActionRequiredDetails;
     codexErrorInfo?: string;
   } {
     if (
@@ -720,6 +723,9 @@ export class Session {
         ...(typeof this.terminalEventObservedErrorSignals?.errorStatus === 'number'
           ? { errorStatus: this.terminalEventObservedErrorSignals.errorStatus }
           : {}),
+        ...(this.terminalEventObservedErrorSignals?.actionRequired
+          ? { actionRequired: this.terminalEventObservedErrorSignals.actionRequired }
+          : {}),
         ...(this.terminalEventObservedErrorSignals?.toolLoop
           ? { toolLoop: this.terminalEventObservedErrorSignals.toolLoop }
           : {}),
@@ -742,6 +748,7 @@ export class Session {
       errorStatus?: number;
       toolLoop?: import('./types/events.js').ToolLoopErrorDetails;
       outputLimit?: OutputLimitDetails;
+      actionRequired?: AcpActionRequiredDetails;
       codexErrorInfo?: string;
     } | null;
   } {
@@ -752,6 +759,7 @@ export class Session {
       errorStatus?: unknown;
       toolLoop?: unknown;
       outputLimit?: unknown;
+      actionRequired?: unknown;
       codexErrorInfo?: unknown;
     } | null;
     const errorMessage = errorData?.message;
@@ -761,10 +769,14 @@ export class Session {
       errorStatus?: number;
       toolLoop?: import('./types/events.js').ToolLoopErrorDetails;
       outputLimit?: OutputLimitDetails;
+      actionRequired?: AcpActionRequiredDetails;
       codexErrorInfo?: string;
     } = {};
     if (typeof errorData?.reason === 'string' && errorData.reason.length > 0) {
       signals.reason = errorData.reason;
+      if (signals.reason === ACP_ACTION_REQUIRED_REASON) {
+        signals.actionRequired = readAcpActionRequiredDetails(errorData.actionRequired);
+      }
     }
     if (typeof errorData?.sdkError === 'string' && errorData.sdkError.length > 0) {
       signals.sdkError = redactSensitiveText(errorData.sdkError);
@@ -824,6 +836,7 @@ export class Session {
       errorStatus?: number;
       toolLoop?: import('./types/events.js').ToolLoopErrorDetails;
       outputLimit?: OutputLimitDetails;
+      actionRequired?: AcpActionRequiredDetails;
     } | null;
   } | null {
     const snapshot = this.terminalObservedDuringReservation;

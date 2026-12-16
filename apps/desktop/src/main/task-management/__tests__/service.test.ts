@@ -15,7 +15,8 @@ const h = vi.hoisted(() => ({
   })),
 }));
 
-vi.mock('../../ownerContext.js', () => ({
+vi.mock('../../ownerContext.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../../ownerContext.js')>(),
   activeDataOwnerId: () => 'owner-1',
 }));
 vi.mock('../../localDb/client/current.js', () => ({
