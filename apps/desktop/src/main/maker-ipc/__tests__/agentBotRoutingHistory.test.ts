@@ -48,6 +48,11 @@ it('resumes one discriminator and appends only a new input and changed activity 
     expect(JSON.parse(sends[1]!)).toEqual({
       source: 'user', updated: [], removed: [], ineligibleActivityIds: [], continuableActivities: [{ activityId: 'existing' }], ownerMessage: { clientId: 'B', text: 'new input' },
     });
+    await routeAgentBotInput({ ...first, activities: [{ ...first.activities[0]!, pendingQuestions: ['现在重启吗？'] }],
+      input: { clientId: 'C', text: '现在重启' } });
+    expect(JSON.parse(sends[2]!).activityEvents).toEqual([{ id: 'existing', pendingQuestions: ['现在重启吗？'] }]);
+    await routeAgentBotInput({ ...first, input: { clientId: 'D', text: 'next' } });
+    expect(JSON.parse(sends[3]!).activityEvents).toEqual([{ id: 'existing', pendingQuestions: null }]);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

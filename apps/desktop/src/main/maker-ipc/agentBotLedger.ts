@@ -78,35 +78,41 @@ export async function readAgentBotActivityQuestionSource(owner: Ledger, laneId: 
   let assignmentId = source;
   let executionId: string | undefined;
   if (!source.startsWith(prefix)) {
-    if (isBuddyActivityCheckpoint(source)) {
-      const context = sql`case when json_valid(${botDelegations.contextRefsJson}) then ${botDelegations.contextRefsJson} end`;
-      const receipt = sql`json_extract(${duplexMetaJson}, '$.botTaskCoordinationInput')`;
-      const [checkpoint] = await owner.db.select({
-        execution: botDelegations.childSessionId,
-        ownerInput: sql<string | null>`json_extract(${context}, '$.duplex.inputIds[#-1]')`,
-      }).from(messages)
-        .innerJoin(botDelegations, eq(botDelegations.id, sql`json_extract(${receipt}, '$.delegationId')`))
-        .where(and(eq(messages.sessionId, laneId), eq(messages.clientId, source), eq(messages.role, 'user'),
-          isNull(messages.rewindAt), eq(botDelegations.parentSessionId, route.rootSessionId),
-          eq(botDelegations.requestingBotId, question.botId),
-          eq(botDelegations.childSessionId, sql`json_extract(${receipt}, '$.senderSessionId')`),
-          eq(botDelegations.runSequence, sql`json_extract(${receipt}, '$.runSequence')`),
-          sql`${botDelegations.id} = ${BUDDY_ACTIVITY_ROW_PREFIX} || json_extract(${receipt}, '$.senderSessionId')
-            and ${source} = ${BUDDY_ACTIVITY_CHECKPOINT_PREFIX} || json_extract(${receipt}, '$.senderSessionId') || ':' || ${botDelegations.runSequence}
-            and json_extract(${context}, '$.duplex.rootId') = ${route.rootClientId}
-            and json_extract(${context}, '$.duplex.laneSessionId') = ${laneId}`)).limit(1);
-      owner.assertCurrent();
-      if (!checkpoint?.execution) return;
-      executionId = checkpoint.execution;
-      const ownerInput = checkpoint.ownerInput ?? (await readAgentBotActivityRoot(owner.db, route.rootSessionId, route.rootClientId))?.clientId;
-      owner.assertCurrent();
-      if (!ownerInput) return;
-      assignmentId = prefix + ownerInput;
-    } else if (isAgentBotActivityInputId(source)) {
+    if (isAgentBotActivityInputId(source)) {
       const root = await readAgentBotActivityRoot(owner.db, route.rootSessionId, route.rootClientId);
       owner.assertCurrent();
       if (!root) return;
       assignmentId = prefix + root.clientId;
+    } else {
+      const formal = isBuddyActivityCheckpoint(source);
+      const context = sql`case when json_valid(${botDelegations.contextRefsJson}) then ${botDelegations.contextRefsJson} end`;
+      const receipt = formal ? sql`json_extract(${duplexMetaJson}, '$.botTaskCoordinationInput')`
+        : sql`json_extract(${duplexMetaJson}, '$.origin')`;
+      const sender = sql`json_extract(${receipt}, '$.senderSessionId')`;
+      const [checkpoint] = await owner.db.select({
+        execution: botDelegations.childSessionId,
+        ownerInput: sql<string | null>`json_extract(${context}, '$.duplex.inputIds[#-1]')`,
+      }).from(messages)
+        .innerJoin(botDelegations, eq(botDelegations.id, sql`${BUDDY_ACTIVITY_ROW_PREFIX} || ${sender}`))
+        .where(and(eq(messages.sessionId, laneId), eq(messages.clientId, source), eq(messages.role, 'user'),
+          isNull(messages.rewindAt), eq(botDelegations.parentSessionId, route.rootSessionId),
+          eq(botDelegations.requestingBotId, question.botId),
+          eq(botDelegations.childSessionId, sender),
+          formal ? sql`${botDelegations.id} = json_extract(${receipt}, '$.delegationId')
+            and ${botDelegations.runSequence} = json_extract(${receipt}, '$.runSequence')
+            and ${source} = ${BUDDY_ACTIVITY_CHECKPOINT_PREFIX} || ${sender} || ':' || ${botDelegations.runSequence}`
+            : sql`json_extract(${receipt}, '$.kind') = 'session'`,
+          sql`json_extract(${context}, '$.duplex.rootId') = ${route.rootClientId}
+            and json_extract(${context}, '$.duplex.laneSessionId') = ${laneId}`)).limit(1);
+      owner.assertCurrent();
+      if (!checkpoint?.execution && formal) return;
+      if (checkpoint?.execution) {
+        executionId = checkpoint.execution;
+        const ownerInput = checkpoint.ownerInput ?? (await readAgentBotActivityRoot(owner.db, route.rootSessionId, route.rootClientId))?.clientId;
+        owner.assertCurrent();
+        if (!ownerInput) return;
+        assignmentId = prefix + ownerInput;
+      }
     }
   }
   const [input] = await owner.db.select({ id: messages.clientId }).from(messages)

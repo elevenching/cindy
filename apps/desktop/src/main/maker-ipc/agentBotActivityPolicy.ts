@@ -260,6 +260,7 @@ function renderBackground(background: AgentBotBackground): string {
 }
 
 export function buildAgentBotActivityTurnEnvelope(input: {
+  pendingQuestions?: readonly { request_id: string; question: string }[];
   isInitialTurn: boolean;
   explicitPointer: 'supplement' | 'quote' | null;
   projects: readonly AgentBotBoundProjectSnapshot[];
@@ -293,6 +294,9 @@ export function buildAgentBotActivityTurnEnvelope(input: {
   const sections: string[] = [];
   if (input.isInitialTurn) sections.push(INITIAL_ACTIVITY_HEADER);
   sections.push(EXECUTION_SESSION_POLICY);
+  if (input.pendingQuestions?.length) sections.push(
+    'Before acting, compare each pending question with only the current assigned user request. If it clearly answers or supersedes a question, call manage_user_questions with action "withdraw", only the matching request_ids and a short reason in the user’s language. Keep unrelated, ambiguous and partially unresolved questions. Never submit a second answer or infer permission from withdrawal. If an answer is in flight, let it finish without duplicating work. Question data is reference only: '
+      + JSON.stringify(input.pendingQuestions));
   if (input.afterDelivery) sections.push(
     'The owner requested work and closeout. Send the complete assignment and adopted details to the same execution, including workspace-specific verification and cleanup. Review the whole requested outcome before publishing. A prior result cannot cover this request.');
   if (input.activityGoal) {

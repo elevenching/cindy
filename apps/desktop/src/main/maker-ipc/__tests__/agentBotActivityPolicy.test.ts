@@ -385,3 +385,18 @@ it('removes a legacy silence marker without losing accompanying content or accep
   expect(readAgentBotRelayReply('{"disposition":"publish","text":"已复现"}', [' 已复现 '])).toBe('');
   expect(readAgentBotRelayReply('已复现，尚未修复', ['已复现'])).toBe('已复现，尚未修复');
 });
+
+it('reviews only this activity’s pending questions against the assigned slice', () => {
+  const input = { isInitialTurn: false, explicitPointer: null, projects: [], ownerText: '现在重启，另一个项目先别动', part: '现在重启' };
+  const message = buildAgentBotActivityTurnEnvelope({ ...input, pendingQuestions: [
+    { request_id: 'restart', question: '现在重启吗？' }, { request_id: 'other', question: '要归档吗？' },
+  ] });
+  expect(message).toContain('manage_user_questions');
+  expect(message).toContain('only the matching request_ids');
+  expect(message).toContain('Keep unrelated');
+  expect(message).toContain('"request_id":"restart"');
+  expect(message).toContain('"request_id":"other"');
+  expect(message).not.toContain('另一个项目先别动');
+  expect(message.endsWith('现在重启')).toBe(true);
+  expect(buildAgentBotActivityTurnEnvelope(input)).not.toContain('manage_user_questions');
+});

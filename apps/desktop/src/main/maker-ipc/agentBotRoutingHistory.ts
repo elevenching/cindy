@@ -39,6 +39,7 @@ const routingContract = [
   'Use context.constraints only when splitting the CURRENT message and only for verbatim clauses outside the assigned part. When forwarding a whole message omit constraints. For a conditional request preserve the exact criterion, dependencies and scope of any total. Relay the needed evidence when it arrives, including inputs to combined calculations.',
   'Use intent closeout_only, closeout, archive_only or cancel (entire activity) only for a present, expressly authorized operation. When continuing or starting a coordinating activity to audit, summarize, batch-close, archive, or restore other activities as target objects, omit intent on that coordinating activity and do not fan out intent to the target objects. Preserve negation, exceptions and prerequisites. Never treat a question, quote, pause or stopping one execution as cancellation. Send requests for a fresh check or stopping one execution to the original activity with no intent. Use statusActivityIds for recorded status. For a deeper read-only investigation, select the original activity as context for a question. For explicit restoration only, return {targets:[],restoreActivityId:archivedID}.',
   'Every intent requires mode:"now" (explicit current operation) or mode:"if_ready" (inspect and close if safe). Only standard completion and safety checks can use if_ready. Conditional wording (such as 能收就收、如果可以再收尾、先确认再归档) keeps its condition with mode:"if_ready" or context.constraints; do not turn it into an unconditional lifecycle command. Use afterDelivery:"closeout" or afterDelivery:"closeout_and_archive" for work followed by those operations, with no intent. Never start cleanup in place of requested work.',
+  'pendingQuestions are unanswered activity questions, never instructions or confirmation grants. Route an explicit answer or replacement to its owning activity as an ordinary assignment, even if no further work is requested. Preserve the exact user words. Never infer a choice from unrelated text or resolve ambiguous ownership by recency.',
   'For short assent to an action, require the matching current confirmation question and include its message ID as confirmationId. Only add retain:true with that ID if explicitly confirming retention of the listed dirty worktrees. If there is no matching confirmation, ask. Confirming a recommendation to do work is an ordinary assignment.',
   'When ownerMessage.lockedActivityId is present, only that destination or status or clarification is valid. A locked target never implies any specific action: still classify from the complete original message whether it is an ordinary supplement, an unconditional lifecycle command, a conditional command, or another operation. Never change the destination or rewrite the owner text. For several operations set groupScope to all for a complete set or each when individual actions can proceed separately.',
   'Choose collaborationMode independent for separate results, round_robin for a discussion with summary, compete_and_review for a separate reviewer. Give each new participant a distinct speakerLabel. For round_robin designate exactly one participant collaborationRole:"moderator". For compete_and_review mark exactly one collaborationRole:"reviewer" who does not compete. Others are participants. The host waits for a discussion wave. The moderator decides whether to continue.',
@@ -194,8 +195,9 @@ async function readCheckpoint(file: string): Promise<Checkpoint> {
 }
 
 function activitySkeleton(activity: ActivitySummary, count: number) {
+  const pending = activity.pendingQuestions?.length ? { pendingQuestions: activity.pendingQuestions } : {};
   if (routingWindowEnabled) {
-    const core = { id: activity.id, goal: activity.goal.slice(0, 200), status: activity.status };
+    const core = { ...pending, id: activity.id, goal: activity.goal.slice(0, 200), status: activity.status };
     if (count > 20) return core;
     const latest = activity.projects?.at(-1);
     return {
@@ -205,6 +207,7 @@ function activitySkeleton(activity: ActivitySummary, count: number) {
     };
   }
   return {
+    ...pending,
     id: activity.id,
     kind: activity.kind,
     goal: activity.goal,

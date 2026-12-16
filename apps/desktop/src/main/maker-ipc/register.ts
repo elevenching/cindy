@@ -21251,6 +21251,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return { published: true, delegated: policy.keepDelegated, uncovered: result.uncovered,
         delivered: policy.messageKind === 'delivery' || policy.messageKind === 'closeout' };
     };
+    const pendingActivityQuestions = (lane: string) => {
+      const session = maker.getSession(lane);
+      if (!session || session.getStatus() !== 'active' || session.hasStartedClosing() || isSessionSharedTaskActive(lane)) return [];
+      return session.manageAsyncUserQuestions({ action: 'list' }).questions?.filter(item => item.status === 'pending')
+        .map(({ request_id, question }) => ({ request_id, question })) ?? [];
+    };
     const prepareRouting = async ([input, activities, signal, resolvedQuotedId, quotedContext]: AgentBotDecisionRequest,
       batchSources?: string[]): Promise<AgentBotRoutingOptions> => {
       const quote = input.replyToClientId ? await visibleMessage(input.replyToClientId) : undefined;
@@ -21325,6 +21331,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           goal: previous.goal ?? related.at(-1)?.goal ?? '',
           status,
           pendingInputs: previous.pendingInputs ?? [],
+          pendingQuestions: laneId && laneWaiting ? pendingActivityQuestions(laneId).map(item => item.question.slice(0, 500)) : undefined,
           updatedAt: inboxByRoot.get(rootId)?.updatedAt,
           collaborationId: previous.collaborationId,
           ...(conclusion ? { conclusion } : {}),
@@ -22115,6 +22122,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           });
           const envelope = buildAgentBotActivityTurnEnvelope({
             isInitialTurn: item.clientId === root.clientId,
+            pendingQuestions: !binding.receipt && !binding.systemEvent && item.clientId !== root.clientId && !target.startupContinuationId
+              ? pendingActivityQuestions(lane.sessionId) : undefined,
             explicitPointer,
             projects: ownProjects.map(project => ({
               id: project.activityId,

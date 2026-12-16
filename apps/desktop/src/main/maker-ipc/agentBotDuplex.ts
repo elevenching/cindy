@@ -47,6 +47,7 @@ export interface ActivitySummary {
   goal: string;
   status?: ActivityLifecycleStatus;
   pendingInputs: Array<{ id: string; text: string }>;
+  pendingQuestions?: string[];
   conclusion?: string;
   projects?: ActivityProjectSummary[];
   closeoutInProgress?: boolean;

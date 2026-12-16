@@ -1020,7 +1020,7 @@ it('only binds a native activity question to its exact original owner input', as
   await expect(readAgentBotActivityQuestionSource(owner, lane!, 'question', 'native-question')).resolves.toBeUndefined();
 });
 
-it('binds checkpoint questions and follow-ups to the issuing activity even with another active lane', async () => {
+it.each(['checkpoint', 'session'])('binds %s questions and follow-ups to the issuing activity even with another active lane', async channel => {
   const f = fixture();
   const owner = { db, assertCurrent() {} };
   const sendDuplexContinuation = vi.fn(async ({ childSessionId }: { childSessionId: string }) =>
@@ -1038,9 +1038,19 @@ it('binds checkpoint questions and follow-ups to the issuing activity even with 
   const lane = checkpoint.sessionId;
   const other = (await f.ports.resolveDuplexLane!('lead', 'B'))!;
   add('supplement', 'lead', 'user', {}, { buddyParallel: { surface: 'agent-duplex', rootId: 'A', state: 'running' } });
-  add(checkpoint.clientId, lane, 'user', {}, { botTaskCoordinationInput: checkpoint.coordination });
-  add('q', lane, 'ask_user', { requestId: 'ask' }, { replyToClientId: checkpoint.clientId });
-  add('sibling', other, 'ask_user', { requestId: 'ask' }, { replyToClientId: checkpoint.clientId });
+  const source = channel === 'checkpoint' ? checkpoint.clientId : 'ordinary-report';
+  const meta = channel === 'checkpoint' ? { botTaskCoordinationInput: checkpoint.coordination }
+    : { origin: { kind: 'session', senderSessionId: initial.sessionId } };
+  add(source, lane, 'user', {}, meta);
+  add('q', lane, 'ask_user', { requestId: 'ask' }, { replyToClientId: source });
+  add('sibling', other, 'ask_user', { requestId: 'ask' }, { replyToClientId: source });
+  if (channel === 'session') {
+    sqlite.prepare("INSERT INTO messages (id,session_id,client_id,role,content,agent_meta,created_at) VALUES ('copy',?,?,'user','{}',?,10)")
+      .run(other, source, JSON.stringify(meta));
+    add('unbound', lane, 'user', {}, { origin: { kind: 'session', senderSessionId: 'unrelated' } });
+    add('unbound-q', lane, 'ask_user', { requestId: 'unbound-ask' }, { replyToClientId: 'unbound' });
+    await expect(readAgentBotActivityQuestionSource(owner, lane, 'unbound-q', 'unbound-ask')).resolves.toBeUndefined();
+  }
   const read = () => readAgentBotActivityQuestionSource(owner, lane, 'q', 'ask');
   const expected = { rootSessionId: 'lead', rootClientId: 'A', ownerInputId: 'supplement', executionId: initial.sessionId,
     assignmentId: 'agent-bot-activity-input:supplement' };
@@ -1057,6 +1067,7 @@ it('binds checkpoint questions and follow-ups to the issuing activity even with 
   expect(await resume()).toBe(true);
   expect(await resume()).toBe(true);
   expect(sendDuplexContinuation).toHaveBeenCalledTimes(1);
+  if (channel === 'session') return;
   await expect(read()).resolves.toBeUndefined();
   await expect(readAgentBotActivityQuestionSource(owner, lane, undefined, 'ask-again')).resolves.toBeUndefined();
 });
