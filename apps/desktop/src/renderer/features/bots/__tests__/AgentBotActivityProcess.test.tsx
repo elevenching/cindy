@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TabKindBodyProps } from '@/features/right-sidebar/types';
 import type { AgentBotActivityItem } from '../../../../shared/agentBotActivities';
@@ -8,7 +8,8 @@ import type { DmThreadTabState } from '../botGroupSidebarSession';
 import { AgentBotActivityProcess } from '../AgentBotActivityProcess';
 import { mergeAgentBotActivityMessages } from '../agentBotActivityMessages';
 import { BUDDY_ACTIVITY_CHECKPOINT_PREFIX } from '../../../../shared/buddyActivity';
-import { AgentBotUserActivityFooter, AgentBotActivityReplyLink } from '../AgentBotMessageActivityFooter';
+import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { AgentBotReplyPreview, AgentBotUserActivityFooter, AgentBotActivityReplyLink } from '../AgentBotMessageActivityFooter';
 import { BotChatQuoteProvider, useBotChatQuote, type BotChatQuoteValue } from '../botChatQuoteContext';
 import { BotChatReplyTarget } from '../BotChatQuoteViews';
 import { getPendingBotReplyQuote, setPendingBotReplyQuote } from '../botDmQuote';
@@ -192,6 +193,52 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+});
+
+it('replaces the typing hint with a whole reply and returns to typing on a correction', () => {
+  const onChange = vi.fn((_listener: Parameters<typeof window.electronAPI.maker.onBuddyActivityChanged>[0]) => () => {});
+  window.electronAPI.maker.onBuddyActivityChanged = onChange;
+  const preview = (typing: boolean) => <AgentBotReplyPreview botId="a" sessionId="main" inputId="one" typing={typing} />;
+  const { rerender } = render(preview(true));
+  const emit = onChange.mock.calls[0]![0];
+  const owner = getDataOwnerGeneration();
+  const stamp = { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation };
+  const event = (text?: string) => ({ botId: 'a', replyPreview: { sessionId: 'main', inputId: 'one', text } });
+  expect(screen.getByRole('status').textContent).toBe('bots.list.typing');
+  expect(document.querySelector('[data-agent-bot-reply-preview]')).toBeNull();
+  act(() => emit(event('两项都查完再答复。'), stamp));
+  expect(screen.getByRole('status').textContent).toBe('两项都查完再答复。');
+  act(() => emit(event(), stamp));
+  expect(screen.getByRole('status').textContent).toBe('bots.list.typing');
+  rerender(preview(false));
+  expect(screen.queryByRole('status')).toBeNull();
+});
+
+it('shows a temporary plain reply only for the current local user, bot, session and input', () => {
+  const off = vi.fn();
+  const onChange = vi.fn((_listener: Parameters<typeof window.electronAPI.maker.onBuddyActivityChanged>[0]) => off);
+  window.electronAPI.maker.onBuddyActivityChanged = onChange;
+  const { unmount } = render(<AgentBotReplyPreview botId="a" sessionId="main" inputId="one" />);
+  const emit = onChange.mock.calls[0]![0];
+  const owner = getDataOwnerGeneration();
+  const stamp = { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation };
+  const replyPreview = { sessionId: 'main', inputId: 'one', text: '<a>检查</a>' };
+  const event = { botId: 'a', replyPreview };
+  act(() => {
+    emit(event);
+    emit(event, { ...stamp, ownerGeneration: stamp.ownerGeneration + 1 });
+    emit({ ...event, botId: 'other' }, stamp);
+    emit({ ...event, replyPreview: { ...replyPreview, sessionId: 'other' } }, stamp);
+    emit({ ...event, replyPreview: { ...replyPreview, inputId: 'other' } }, stamp);
+  });
+  expect(screen.queryByRole('status')).toBeNull();
+  act(() => emit(event, stamp));
+  expect(screen.getByRole('status').textContent).toBe(replyPreview.text);
+  expect(screen.getByRole('status').querySelector('a')).toBeNull();
+  act(() => emit({ ...event, replyPreview: { ...replyPreview, text: undefined } }, stamp));
+  expect(screen.queryByRole('status')).toBeNull();
+  unmount();
+  expect(off).toHaveBeenCalledTimes(1);
 });
 
 it('retries a persisted routing failure using only its message and failure IDs', async () => {

@@ -4,11 +4,39 @@ import path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createAgentBotDuplex, type AgentBotDuplexPorts, type AgentBotRoutingInput } from '../agentBotDuplex.js';
 import { failAgentBotRouting, retryAgentBotRouting } from '../agentBotLedger.js';
+import { createDirectReplyPreview, selectDirectTasks } from '../agentBotDirect.js';
 import { AgentBotDecisionProblem } from '../agentBotDecision.js';
 import { AgentBotModelSwitchUnavailable, AgentBotRoutingUnavailable } from '../agentBotRoutingRuntime.js';
 import { readParallelBuddyMeta, type ParallelBuddyMeta } from '../../../shared/buddyParallelDm.js';
 import { routeAgentBotBatch, routeAgentBotInput, type AgentBotRoutingOptions } from '../agentBotRoutingHistory.js';
 import { beginAgentBotCacheDiagnostic, clearAgentBotCacheDiagnostics, observeAgentBotCacheRequest } from '../../maker-host/agent-bot-cache-diagnostics.js';
+
+it('bounds queue probes on large histories and keeps requested older tasks without bypassing ownership', () => {
+  const rows = Array.from({ length: 10000 }, (_, i) => ({ sessionId: 's' + i, rootId: 'r' + i }));
+  const current = new Map(rows.map(row => [row.rootId, true]));
+  const status = new Map(rows.map(row => [row.sessionId, 'active']));
+  status.delete('s9999');
+  current.delete('r9998');
+  status.set('s9997', 'archived');
+  const latest = { ...rows[10]! };
+  const build = vi.fn(({ project }) => project.sessionId);
+  const tasks = selectDirectTasks([...rows, latest], status, current, new Set(), new Set(['r1', 'r9999', 'r9998']));
+  expect(tasks.map(build)).toEqual(['s1', 's10', ...Array.from({ length: 78 }, (_, i) => 's' + (9996 - i))]);
+  expect(build).toHaveBeenCalledTimes(80);
+  expect(tasks[1]?.project).toBe(latest);
+});
+
+it('keeps restored history behind open tasks and uses only the latest eligible assignment per session', () => {
+  const rows = ['open', 'old', 'new', 'closed', 'archived'].map((rootId, i) => ({
+    rootId, sessionId: i === 1 ? 'new' : rootId,
+  }));
+  const current = new Map(rows.slice(0, 4).map(row => [row.rootId, true]));
+  const status = new Map(rows.map(row => [row.sessionId, row.sessionId === 'closed' ? 'archived' : 'active']));
+  const tasks = selectDirectTasks(rows, status, current, new Set(['archived']), new Set());
+  expect(tasks.map(({ project, archived }) => [project.rootId, archived])).toEqual([
+    ['new', false], ['open', false], ['archived', true], ['closed', true],
+  ]);
+});
 
 const directories: string[] = [];
 const activities = ['采购', '运输'].map(id => ({ id, kind: 'question' as const, goal: id, pendingInputs: [] }));
@@ -152,10 +180,10 @@ it('blocks privilege escalation on a malformed evidence repair', async () => {
   await expect(routeAgentBotInput(f.options('current', '继续检查'))).rejects.toThrow();
 });
 
-function queue() {
+function queue(ownerBurstMs = 0) {
   const entered = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
-  const duplex = createAgentBotDuplex();
+  const duplex = createAgentBotDuplex(ownerBurstMs);
   const trace: string[] = [];
   const batches: string[][] = [];
   const ports: AgentBotDuplexPorts = {
@@ -194,6 +222,32 @@ function queue() {
   const receipt = (id: string) => submit(id, { receipt: { rootId: '采购', messageId: 'pub-' + id, depth: 1 } });
   return { start, release, submit, receipt, trace, batches, ports, duplex };
 }
+
+it('admits close user messages immediately and makes one decision without discarding a draft', async () => {
+  vi.useFakeTimers();
+  try {
+    const h = queue(60);
+    await h.submit('question');
+    await vi.advanceTimersByTimeAsync(29);
+    await h.submit('correction');
+    expect(h.trace).toEqual(['receive question', 'receive correction']);
+    await vi.advanceTimersByTimeAsync(31);
+    expect(h.batches).toEqual([['question', 'correction']]);
+    expect(h.trace.filter(x => x.startsWith('skip '))).toEqual(['skip question', 'skip correction']);
+    await h.submit('solo');
+    await vi.advanceTimersByTimeAsync(60);
+    expect(h.trace).toContain('single solo');
+    await h.submit('quoted', { replyToClientId: 'question' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.trace).toContain('single quoted');
+    await h.submit('cancelled');
+    h.duplex.abortAll();
+    await vi.advanceTimersByTimeAsync(60);
+    expect(h.trace).not.toContain('single cancelled');
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 it('admits during a blocked turn then jointly classifies four receipts and two corrections before delivering either goal', async () => {
   const h = queue();
@@ -1081,4 +1135,435 @@ it('repairs an invalid lifecycle field combination instead of dropping the comma
   expect(JSON.parse(f.calls[1]!)).toMatchObject({ repair: expect.stringContaining('Fix the JSON') });
   expect(JSON.parse(f.calls[1]!).events ?? JSON.parse(f.calls[1]!)).toBeDefined();
   expect(result).toMatchObject({ targets: [{ activityId: '采购', intent: 'closeout', mode: 'now' }] });
+});
+
+const sessionTools = {
+  sessionId: 'main', assistant: { name: '小助理' }, projects: ['/work'],
+  tasks: [{ sessionId: 'S', title: '运输', activityId: '运输', projectPath: '/work', phase: 'working', queued: 0, url: 'cindy://session/S' }],
+};
+
+it('settles a replaced chat question with the later user answer exactly once across replay', async () => {
+  const f = await classifier({ decisions: [
+    { eventId: 1, targets: [], supersededBy: 3 },
+    { eventId: 2, reply: '1000 克', targets: [] },
+    { eventId: 3, reply: 'ZZ-289、JG-318', targets: [] },
+  ] });
+  const requests = [
+    f.options('one', '列出两仓件数和批号', { sessionTools }),
+    f.options('two', '一公斤多少克？', { sessionTools }),
+    f.options('three', '更正第一条，只要两个批号', { sessionTools }),
+  ];
+  const expected = [empty, { ...empty, reply: '1000 克' }, { ...empty, reply: 'ZZ-289、JG-318' }];
+  expect(await routeAgentBotBatch(requests)).toEqual(expected);
+  expect(await routeAgentBotBatch(requests)).toEqual(expected);
+  expect(await routeAgentBotInput(requests[0]!)).toEqual(empty);
+  expect(f.calls).toHaveLength(1);
+});
+
+it.each(['self', 'receipt', 'dispatch', 'open', 'empty', 'stale', 'different-session'])(
+  'rejects chat supersession with %s as replacement or a conflicting action', async kind => {
+    const batch = { decisions: [
+      { eventId: 1, targets: [], supersededBy: kind === 'self' ? 1 : 2, ...(kind === 'stale' && { reply: '旧答案' }) },
+      { eventId: 2, reply: kind === 'empty' ? ' ' : '新答案',
+        targets: kind === 'dispatch' ? [{ activityId: '运输' }] : [],
+        ...(kind === 'open' && { open_session: { session_id: 'S' } }) },
+    ] };
+    const f = await classifier(batch, batch);
+    await expect(routeAgentBotBatch([
+      f.options('one', '列出件数', { sessionTools }),
+      f.options('two', '只要批号', { sessionTools: kind === 'different-session' ? { ...sessionTools, sessionId: 'other' } : sessionTools,
+        ...(kind === 'receipt' && { receipt: { rootId: '运输', messageId: 'result', depth: 1 } }) }),
+    ])).rejects.toThrow();
+  },
+);
+
+it('sends the assistant, project and task snapshot once, then only changed rows until compaction', async () => {
+  const f = await classifier();
+  const tasks = Array.from({ length: 80 }, (_, i) => ({
+    ...sessionTools.tasks[0]!, sessionId: 'task-' + i, result: '用户确认后继续'.repeat(50),
+  }));
+  const initial = { ...sessionTools, tasks, assistant: { name: '小助理', memory: '历史'.repeat(1500) } };
+  const send = async (tools: typeof initial, compacted = false) => {
+    const count = f.calls.length;
+    await routeAgentBotInput(f.options('input-' + count, '你好', {
+      sessionTools: tools, takeCompaction: () => compacted,
+    }));
+    expect(f.calls).toHaveLength(count + 1);
+    return JSON.parse(f.calls[count]!).sessionTools;
+  };
+  expect(await send(initial)).toEqual(initial);
+  expect(await send(structuredClone(initial))).toBeUndefined();
+  expect(f.calls[1]!.length).toBeLessThan(f.calls[0]!.length / 10);
+  const first = { ...tasks[0]!, progress: '核对完毕', queued: 2 };
+  const changed = { ...initial, tasks: [first, ...tasks.slice(2)] };
+  expect(await send(changed)).toEqual({ taskUpdates: [first], removedTaskIds: ['task-1'] });
+  const revised = { ...changed, projects: [], assistant: { name: '新名字', memory: '' } };
+  expect(await send(revised)).toEqual({ projects: [], assistant: revised.assistant });
+  expect(await send(revised, true)).toEqual(revised);
+  expect(await send({ ...revised, tasks: [] })).toEqual({ tasks: [] });
+});
+
+it('never uses the cached task list as permission to open a removed task', async () => {
+  const stale = { reply: '我来打开。', targets: [], open_session: { session_id: 'S' } };
+  const f = await classifier({ reply: '你好', targets: [] }, stale, stale);
+  await routeAgentBotInput(f.options('first', '你好', { sessionTools }));
+  await expect(routeAgentBotInput(f.options('removed', '打开运输', {
+    sessionTools: { ...sessionTools, tasks: [] },
+  }))).rejects.toThrow();
+  expect(JSON.parse(f.calls[1]!).sessionTools).toEqual({ tasks: [] });
+});
+
+it('restores task listings after a private result starts a fresh context', async () => {
+  const f = await classifier({ reply: '你好', targets: [] }, { reply: '周四交。', targets: [] });
+  await routeAgentBotInput(f.options('first', '你好', { sessionTools }));
+  await routeAgentBotInput(f.options('result', '', {
+    sessionTools, takeCompaction: () => true, executionResult: { pending: [], results: [{
+      parent: 'main', activityId: 'a', rootId: 'a', sessionId: 'S', title: '运输',
+      revision: 1, failed: false, inputIds: ['first'], conclusion: '运输周四可交',
+    }] },
+  }));
+  expect(JSON.parse(f.calls[1]!).sessionTools).toEqual({ assistant: sessionTools.assistant });
+  await routeAgentBotInput(f.options('next', '你好', { sessionTools }));
+  expect(JSON.parse(f.calls[2]!).sessionTools).toEqual({
+    sessionId: 'main', projects: sessionTools.projects, tasks: sessionTools.tasks,
+  });
+});
+
+it('exposes only the finished public reply before a direct decision can bind or dispatch', async () => {
+  const h = queue();
+  const f = await classifier();
+  const release = Promise.withResolvers<void>();
+  const previewReply = vi.fn();
+  const bind = vi.fn(h.ports.bind);
+  h.ports.bind = bind;
+  h.ports.decide = input => routeAgentBotInput(f.options(input.clientId, input.text, { sessionTools, previewReply,
+    open: async (_, host) => ({
+      id: 'draft', resumed: false, close: async () => {},
+      async call() {
+        host.emit({ type: 'text', data: '{"reply":"我会查' });
+        host.emit({ type: 'text', data: '平台。"' });
+        await release.promise;
+        host.emit({ type: 'text', data: ',"targets":[{"new":{"kind":"question","goal":"查平台"},"send_to_session":{"project_path":null}}]}' });
+        host.emit({ type: 'turn_end', data: { status: 'completed' } });
+      },
+    }),
+  }));
+  try {
+    await h.submit('user', { text: '查平台' });
+    await vi.waitFor(() => expect(previewReply).toHaveBeenCalledWith('user', '我会查平台。'));
+    expect(previewReply).toHaveBeenCalledTimes(1);
+    expect(bind).not.toHaveBeenCalled();
+    expect(h.trace).toEqual(['receive user']);
+  } finally { release.resolve(); }
+  await vi.waitFor(() => expect(h.trace).toContain('reply user 我会查平台。'));
+  expect(previewReply.mock.calls).toEqual([['user', '我会查平台。']]);
+  expect(bind).toHaveBeenCalledTimes(1);
+  expect(h.trace.filter(item => item.startsWith('reply '))).toHaveLength(1);
+});
+
+it('keeps the complete reply visible through a format repair and dispatches once after validation', async () => {
+  const h = queue();
+  const f = await classifier();
+  const release = Promise.withResolvers<void>();
+  const previewReply = vi.fn();
+  const repair = vi.fn();
+  const bind = vi.fn(h.ports.bind);
+  h.ports.bind = bind;
+  const target = { new: { kind: 'question', goal: '查平台' } };
+  const reply = '我会只读核对平台。';
+  h.ports.decide = input => routeAgentBotInput(f.options(input.clientId, input.text, {
+    sessionTools, previewReply, onRepair: repair,
+    open: async ({ resume }, host) => ({
+      id: 'format-repair', resumed: Boolean(resume), close: async () => {},
+      async call(_method, params) {
+        const { repair } = JSON.parse((params.parts as { text: string }[])[0]!.text);
+        if (repair) await release.promise;
+        const dispatch = { ...target, send_to_session: { project_path: null } };
+        host.emit({ type: 'text', data: JSON.stringify({ reply, targets: [repair ? dispatch : target] }) });
+        host.emit({ type: 'turn_end', data: { status: 'completed' } });
+      },
+    }),
+  }));
+  try {
+    await h.submit('user', { text: '只读查平台' });
+    await vi.waitFor(() => expect(repair).toHaveBeenCalledWith('format'));
+    expect(previewReply.mock.calls).toEqual([['user', reply]]);
+    expect(bind).not.toHaveBeenCalled();
+    expect(h.trace).toEqual(['receive user']);
+  } finally { release.resolve(); }
+  await vi.waitFor(() => expect(h.trace).toContain('reply user ' + reply));
+  expect(previewReply.mock.calls).toEqual([['user', reply]]);
+  expect(bind).toHaveBeenCalledTimes(1);
+  expect(h.trace.filter(item => item.startsWith('reply '))).toHaveLength(1);
+});
+
+it('hands off to a corrected final answer without clearing the bubble or exposing repair output', async () => {
+  const previewReply = vi.fn();
+  const f = await classifier('{"reply":"先查草稿。","targets":', { reply: '请说明范围。', targets: [] });
+  const options = f.options('broken', '查一下', { sessionTools, previewReply });
+  const result = await routeAgentBotInput(options);
+  expect(result).toMatchObject({ reply: '请说明范围。', targets: [] });
+  expect(await routeAgentBotInput(options)).toEqual(result);
+  expect(f.calls).toHaveLength(2);
+  expect(previewReply.mock.calls).toEqual([['broken', '先查草稿。']]);
+});
+
+it.each(['invalid', 'forbidden', 'cancelled'])('clears the reply once when repair ends with %s', async failure => {
+  const previewReply = vi.fn();
+  const controller = new AbortController();
+  const target = { new: { kind: 'question', goal: '只读核对' } };
+  const f = await classifier({ reply: '我会只读核对。', targets: [target] },
+    failure === 'forbidden' ? { reply: '改派。', targets: [{ activityId: '运输' }] } : '{"reply":"不能发出。","targets":');
+  const duringRepair = vi.fn(() => {
+    if (failure === 'cancelled') controller.abort();
+    return previewReply.mock.calls.length;
+  });
+  await expect(routeAgentBotInput(f.options('pending', '只读核对', {
+    sessionTools, previewReply, signal: controller.signal, onRepair: duringRepair,
+  }))).rejects.toThrow();
+  expect(duringRepair).toHaveReturnedWith(1);
+  expect(previewReply.mock.calls).toEqual([['pending', '我会只读核对。'], ['pending']]);
+});
+
+it('removes only a superseded preview while approved replies stay until the pending message is replaced', () => {
+  const push = vi.fn();
+  const preview = createDirectReplyPreview(['a', 'b'], push);
+  preview.update('{"decisions":[{"eventId":1,"reply":"先交采购。","targets":[]},{"eventId":2,"reply":"只交运输。"');
+  preview.clear([empty, { ...empty, reply: '只交运输。' }]);
+  expect(push.mock.calls).toEqual([['a', '先交采购。'], ['b', '只交运输。'], ['a']]);
+});
+
+it('streams only top-level public fields for ordered user events across arbitrary chunk boundaries', () => {
+  const push = vi.fn();
+  const preview = createDirectReplyPreview(['a', 'b'], push);
+  const result = JSON.stringify({ decisions: [
+    { eventId: 1, reply: '只查"平台"。', targets: [{ new: { goal: '},{}' }, reply: 'private' }] },
+    { eventId: 2, reply: '再查项目。', targets: [] },
+  ] });
+  for (let i = 1; i <= result.length; i++) preview.update(result.slice(0, i));
+  expect(push.mock.calls).toEqual([['a', '只查"平台"。'], ['b', '再查项目。']]);
+  preview.clear();
+  preview.clear();
+  expect(push.mock.calls.slice(2)).toEqual([['a'], ['b']]);
+  push.mockClear();
+  createDirectReplyPreview(['b', 'a'], push).update(result.replace('"eventId":1', '"eventId":2'));
+  for (const text of ['{"reply":"unfinished', '{"reply":"\\x"', '{"targets":[{"reply":"private"}]}',
+    '{"reply":"' + 'x'.repeat(601) + '"}', 'prefix {"reply":"private"}']) {
+    createDirectReplyPreview(['a'], push).update(text);
+  }
+  expect(push).not.toHaveBeenCalled();
+});
+
+it.each([false, true])('answers once before both tasks and preserves attachment ownership, repair %s', async repair => {
+  const h = queue();
+  const previewReply = vi.fn();
+  const decision = { reply: '我会查两边的限制。', targets: [
+    { new: { kind: 'question', goal: '平台' }, part: '查平台', attachmentIds: ['input:1'], send_to_session: { project_path: null } },
+    { new: { kind: 'project', goal: '项目' }, part: '查项目', attachmentIds: [], send_to_session: { project_path: '/work' } },
+  ] };
+  const invalid = { ...decision, targets: [decision.targets[0], { ...decision.targets[1], send_to_session: {} }] };
+  const f = repair ? await classifier(invalid, decision) : await classifier(decision);
+  const release = Promise.withResolvers<void>();
+  const run = vi.fn(async (batch: Parameters<typeof h.ports.run>[0]) => {
+    h.trace.push('execute ' + batch.rootId);
+    await release.promise;
+    return { publicationHandled: true as const, dispatched: true as const };
+  });
+  h.ports.run = run;
+  h.ports.decide = async input => input.clientId === 'other' ? { ...empty, reply: '随时可以问。' } :
+    routeAgentBotInput(f.options('a', input.text, { sessionTools, previewReply,
+      attachments: [{ id: 'input:1', name: 'example.png', available: true, type: 'image' }] }));
+  const bind = vi.fn(h.ports.bind);
+  h.ports.bind = bind;
+  try {
+    await h.submit('a', { text: '查平台，查项目' });
+    await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(2));
+    expect(f.calls).toHaveLength(repair ? 2 : 1);
+    expect(previewReply.mock.calls).toEqual([['a', decision.reply]]);
+    expect(h.trace.filter(item => item.startsWith('reply a '))).toEqual(['reply a ' + decision.reply]);
+    expect(bind).toHaveBeenCalledTimes(1);
+    expect(bind.mock.calls[0]?.[2]).toMatchObject([
+      { directSession: { projectPath: null }, attachmentIds: ['input:1'] },
+      { directSession: { projectPath: '/work' }, attachmentIds: [] },
+    ]);
+    expect(h.trace.indexOf('reply a 我会查两边的限制。')).toBeGreaterThan(-1);
+    expect(h.trace.indexOf('reply a 我会查两边的限制。')).toBeLessThan(h.trace.indexOf('execute a'));
+    await h.submit('other');
+    await vi.waitFor(() => expect(h.trace).toContain('reply other 随时可以问。'));
+  } finally { release.resolve(); }
+  await vi.waitFor(() => expect(h.trace.filter(t => t === 'settle a')).toHaveLength(2));
+});
+
+it('keeps a supplement on the direct route while the first session is still being created', async () => {
+  const h = queue();
+  const f = await classifier(
+    { reply: '我会查。', targets: [{ new: { kind: 'question', goal: '查平台' }, send_to_session: { project_path: null } }] },
+    { reply: '按新截图核对。', targets: [{ activityId: 'first' }] },
+  );
+  h.ports.decide = async (input, available) =>
+    routeAgentBotInput(f.options(input.clientId, input.text, { sessionTools, activities: available }));
+  const bind = vi.fn(h.ports.bind);
+  h.ports.bind = bind;
+  h.ports.run = async batch => {
+    batch.markToolStarted();
+    h.trace.push('execute ' + batch.rootId);
+    await h.release.promise;
+    return { publicationHandled: true, dispatched: true };
+  };
+  try {
+    await h.submit('first', { text: '查平台' });
+    await vi.waitFor(() => expect(h.trace).toContain('execute first'));
+    await h.submit('second', { text: '按新截图核对' });
+    await vi.waitFor(() => expect(bind.mock.calls[1]?.[2]?.[0]).toMatchObject({
+      rootId: 'first', directSession: { current: true },
+    }));
+    expect(h.trace.filter(item => item === 'execute first')).toHaveLength(1);
+  } finally { h.release.resolve(); }
+  await vi.waitFor(() => expect(h.trace).toContain('settle second'));
+  expect(h.trace.filter(item => item === 'execute first')).toHaveLength(2);
+});
+
+it('finishes every isolated decision after a failed batch even when another user message arrives', async () => {
+  const h = queue();
+  const steer = vi.fn();
+  h.ports.decideBatch = async () => { throw new Error('invalid batch'); };
+  const decide = h.ports.decide;
+  h.ports.decide = async (...args) => {
+    if (args[0].clientId === 'a') {
+      const release = h.duplex.onDecision(h.ports.sessionId, steer);
+      try { await h.submit('extra'); } finally { release(); }
+    }
+    return decide(...args);
+  };
+  await h.start();
+  await h.submit('a');
+  await h.submit('b');
+  h.release.resolve();
+  await vi.waitFor(() => expect(h.trace).toContain('skip extra'));
+  expect(steer).not.toHaveBeenCalled();
+  expect(h.trace.filter(item => item.startsWith('skip '))).toEqual(['skip busy', 'skip a', 'skip b', 'skip extra']);
+});
+
+it('limits continuation to the assigned session and keeps native steer opt-in', async () => {
+  const f = await classifier({ reply: '我会补充给运输。', targets: [
+    { activityId: '运输', send_to_session: { target_session_id: 'S', delivery: 'steer' } },
+  ] });
+  const options = f.options('supplement', '运输提前一天', { sessionTools });
+  expect(await routeAgentBotInput(options)).toMatchObject({ targets: [{ directSession: { sessionId: 'S', delivery: 'steer' } }] });
+  expect(JSON.parse(f.calls[0]!).sessionTools.tasks[0].sessionId).toBe('S');
+  for (const action of [{ target_session_id: 'someone-else' }, { target_session_id: 'S', message: 'overwrite' }]) {
+    const output = { reply: '收到', targets: [{ activityId: '运输', send_to_session: action }] };
+    const invalid = await classifier(output, output);
+    await expect(routeAgentBotInput(invalid.options('bad', '运输提前一天', { sessionTools }))).rejects.toThrow();
+  }
+});
+
+it.each([true, false])('reconsiders an unfinished draft with the new message once, steer available %s', async supported => {
+  const h = queue();
+  const f = await classifier();
+  const methods: string[] = [];
+  const previewReply = vi.fn();
+  const entered = Promise.withResolvers<void>();
+  h.ports.decide = async input => routeAgentBotInput(f.options(input.clientId, input.text, { sessionTools,
+    previewReply,
+    onDecision: steer => h.duplex.onDecision(h.ports.sessionId, steer),
+    open: async (_, host) => ({
+      id: 'active', resumed: false, close: async () => {},
+      async call(method) {
+        methods.push(method);
+        if (method === 'send') {
+          host.emit({ type: 'text', data: '{"reply":"暂定周五。",' });
+          return entered.resolve();
+        }
+        if (!supported) throw new Error('unsupported');
+        host.emit({ type: 'text', data: JSON.stringify({ ...empty, reply: 'stale' }) });
+        host.emit({ type: 'turn_end', data: { status: 'completed' } });
+      },
+    }),
+  }));
+  await h.submit('old');
+  await entered.promise;
+  await h.submit('correction');
+  await vi.waitFor(() => expect(h.trace).toContain('skip correction'));
+  expect(methods).toEqual(['send', 'steer']);
+  expect(h.batches).toEqual([['old', 'correction']]);
+  expect(previewReply.mock.calls).toEqual([['old', '暂定周五。'], ['old']]);
+  expect(h.trace).not.toContain('reply old stale');
+  expect(h.trace.filter(item => item === 'skip old')).toHaveLength(1);
+});
+
+it('lets the user chat while a fast result waits for its sibling dispatch to be registered', async () => {
+  const h = queue();
+  h.ports.decide = async input => input.clientId === 'pair' ? {
+    reply: '我查完一起说。', moveInputIds: [],
+    targets: ['平台', '项目'].map(goal => ({ new: { kind: 'question' as const, goal }, directSession: { projectPath: null } })),
+  } : { ...empty, reply: '还在查。' };
+  h.ports.run = async batch => {
+    batch.markToolStarted();
+    if (batch.rootId !== 'pair') await h.release.promise;
+    return { publicationHandled: true, dispatched: true };
+  };
+  await h.submit('pair');
+  await vi.waitFor(() => expect(h.trace).toContain('settle pair'));
+  const summarize = vi.fn(async () => {});
+  const review = h.duplex.review(h.ports.sessionId, summarize, ['pair']);
+  try {
+    await h.submit('other');
+    await vi.waitFor(() => expect(h.trace).toContain('reply other 还在查。'));
+    expect(summarize).not.toHaveBeenCalled();
+  } finally { h.release.resolve(); }
+  await review;
+  expect(summarize).toHaveBeenCalledTimes(1);
+});
+
+it('interrupts private synthesis for owner messages then revisits the result', async () => {
+  const h = queue();
+  const entered = Promise.withResolvers<void>();
+  const review = h.duplex.review('batch', async signal => {
+    if (h.trace.includes('skip correction')) { h.trace.push('revised'); return; }
+    entered.resolve();
+    await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+  });
+  await entered.promise;
+  await h.submit('correction');
+  await review;
+  expect(h.trace.at(-1)).toBe('revised');
+});
+
+it('accepts private synthesis or a bounded wait but never gives receipts dispatch authority', async () => {
+  const target = { new: { kind: 'project', goal: 'bad' }, send_to_session: { project_path: '/work' } };
+  const result = { parent: 'main', activityId: 'a', rootId: 'a', sessionId: 'S', title: '运输',
+    revision: 3, failed: false, inputIds: ['a'], conclusion: '第一批周四交' };
+  for (const pending of [['b'], []]) {
+    const reply = pending.length ? { targets: [], hold: true } : { reply: '周四交。', targets: [] };
+    const f = await classifier(reply);
+    const previewReply = vi.fn();
+    const options = f.options('review', '', { sessionTools, previewReply, executionResult: { pending, results: [result] } });
+    expect(await routeAgentBotInput(options)).toMatchObject(reply);
+    expect(previewReply).not.toHaveBeenCalled();
+    expect(JSON.parse(f.calls[0]!)).toMatchObject({ source: 'execution_result', results: [result] });
+  }
+  for (const output of [{ targets: [target], reply: 'bad' }, { targets: [], hold: true }, { targets: [], reply: result.conclusion }]) {
+    const f = await classifier(output, output);
+    await expect(routeAgentBotInput(f.options('review', '', { sessionTools, executionResult: { pending: [], results: [result] } }))).rejects.toThrow();
+  }
+});
+
+it('opens only a task in the trusted assistant snapshot and never acts on a receipt', async () => {
+  const output = { reply: '打开运输。', targets: [], open_session: { session_id: 'S' } };
+  const f = await classifier(output, output);
+  expect(await routeAgentBotInput(f.options('view', '打开运输', { sessionTools }))).toMatchObject({ openSessionId: 'S' });
+  const receipt = { rootId: '采购', messageId: 'result', depth: 1 };
+  expect(await routeAgentBotInput(f.options('receipt', '打开运输', { sessionTools, receipt }))).toEqual(empty);
+  const invalid = await classifier(output, output);
+  await expect(routeAgentBotInput(invalid.options('not-owned', '打开运输', { sessionTools: { ...sessionTools, tasks: [] } }))).rejects.toThrow();
+});
+
+it('binds a same-batch supplement to the new execution with no guessed session id', async () => {
+  const f = await classifier({ decisions: [
+    { eventId: 1, reply: '我查一下。', targets: [{ new: { kind: 'question', goal: '平台' }, send_to_session: { project_path: null } }] },
+    { eventId: 2, reply: '只看今年。', targets: [{ activityId: '@1.1' }] },
+  ] });
+  const results = await routeAgentBotBatch([f.options('a', '查平台', { sessionTools }), f.options('b', '只看今年', { sessionTools })]);
+  expect(results[1]).toMatchObject({ targets: [{ activityId: 'a', directSession: { current: true } }] });
 });

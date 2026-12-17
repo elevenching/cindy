@@ -175,3 +175,18 @@ it('paginates deterministically past 30 tasks with tied activity timestamps and 
   expect(scopedPage2.remaining).toBe(2);
   expect(scopedPage2.rows.map((item) => item.session_id)).toEqual(['task-29', 'fix-style']);
 });
+
+it('merges owned legacy executions into the same filtered, deduplicated page', async () => {
+  seed();
+  const list = createDispatchedTasksReader({
+    ownedExecutions: async id => id === 'lead' ? ['old', 'old', 'ci', 'hidden-task'] : [],
+    createActivityReader: () => async () => ({ phase: 'idle', lastActivityAtMs: null }),
+    readCachedPrs: async () => [],
+  });
+  raw!.prepare("UPDATE sessions SET created_by_session = NULL WHERE id = 'old'").run();
+  const args = { callerSessionId: 'lead', activeWithinMinutes: null, includeArchived: true };
+  expect((await list(args)).rows.map(r => r.session_id)).toEqual(['shared', 'old', 'ci', 'fix-style']);
+  expect((await list({ ...args, sessionIds: ['ci'] })).total).toBe(1);
+  expect((await list({ ...args, includeArchived: false })).total).toBe(3);
+  expect((await list({ ...args, callerSessionId: 'another' })).total).toBe(0);
+});

@@ -12,6 +12,8 @@ import { agentBotMessageId, agentBotNewActivityId, readAgentBotRoute, runAgentBo
 import type { AgentBotTextRef, AgentBotReceiptSource } from '../../shared/buddyParallelDm.js';
 import { losesInstructionBoundary, resolveAssignment } from './agentBotAssignment.js';
 
+import { createDirectReplyPreview, directInstructions, publicReply, readDirectAction, readDirectReply, readSessionToOpen, type DirectTools, type DirectResult } from './agentBotDirect.js';
+
 const agentBotRoutingInstruction = [
   'Fast decision only. Never use tools, perform work or design a solution. Decide once per independent question. Use the latest evidence, including prior replies and receipts. Answer ALL known parts directly with no targets. If some need a fresh check or action, reply ONLY for the other parts and target just those requiring work. Do not repeat a delegated answer, announce dispatch or imply that asking if a fix is possible authorizes a fix. A report of a restart is evidence, not a request to restart. Example: when a changed environment requires fresh verification for one issue and the others already have reproducible causes, send the update and the first question only to the issue requiring verification. Answer readiness for all remaining issues in reply from those reports, without asking them again.',
   'Resolve references against the preceding exchange. A renewed progress question about several separately owned issues can require a fresh update from each. If ambiguous ask for clarification instead of guessing. For each existing target addressed by ordinal or shared reference, give topic: a short exact noun phrase copied from its goal or its own latest report, without verbs, advice or steps. Never change part. The host resolves the reference. Do not include a multi-issue summary as background merely to explain a pronoun. Include only indispensable evidence. Preserve negatives, conditions, ordering and delivery scope.',
@@ -59,7 +61,7 @@ const stableInstructions = [
   'For corrections within a batch, put supersededBy (later user eventId) on an earlier existing target only when that later event replaces its instruction for that same activity. Keep unrelated clauses. For distinct assignments specify a verbatim part on every target. Never mix missing parts or whole text with narrower parts. Preserve shared prohibitions as constraints on every applicable target. The host will validate each assignment. If repair is present, fix only the invalid format or slices. Preserve the original destinations and conditions. Never add a control, restoration or reassignment when repairing.',
   'For a reference repair, return only the requested source bindings. For any other repair-only message correct the preceding output for the same events without changing any valid assignment. At a new anchor replace activity, turn, message and watermark indexes. activityEvents and watermarkChanges are patches, null removes a field. Message textFrom points to the same ID already included as an owner message or receipt. Only select evidence preceding the event.',
 ].join('\n');
-const routingInstructionHash = digest(stableInstructions);
+const directPrompt = directInstructions;
 type CacheDiagnostic = ReturnType<typeof beginAgentBotCacheDiagnostic>;
 
 type SettledDecision = {
@@ -81,6 +83,7 @@ type Checkpoint = {
   visibleInputIds?: string[];
   settledBatch?: SettledDecision[];
   participantIndex?: string;
+  toolIndex?: ToolIndex;
   offeredCore?: Record<string, string>;
   offeredTurns?: Record<string, string>;
   windowFrom?: number;
@@ -98,6 +101,34 @@ type Checkpoint = {
 
 function digest(value: unknown): string {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex');
+}
+
+type ToolIndex = {
+  assistant: string;
+  projects?: string;
+  tasks?: Record<string, string>;
+};
+
+function sessionToolChanges(tools: DirectTools, previous: ToolIndex | undefined, user: boolean) {
+  const assistant = digest(tools.assistant);
+  const profile = previous?.assistant === assistant ? {} : { assistant: tools.assistant };
+  if (!user) return { index: { ...previous, assistant }, payload: profile };
+  const projects = digest(tools.projects);
+  const tasks = Object.fromEntries(tools.tasks.map(task => [task.sessionId, digest(task)]));
+  const priorTasks = previous?.tasks;
+  const taskUpdates = tools.tasks.filter(task => priorTasks?.[task.sessionId] !== tasks[task.sessionId]);
+  const removedTaskIds = Object.keys(priorTasks ?? {}).filter(id => !Object.hasOwn(tasks, id));
+  return {
+    index: { assistant, projects, tasks },
+    payload: {
+      ...profile,
+      ...(!previous?.projects && { sessionId: tools.sessionId }),
+      ...(previous?.projects !== projects && { projects: tools.projects }),
+      ...(!priorTasks || taskUpdates.length + removedTaskIds.length > tools.tasks.length
+        ? { tasks: tools.tasks }
+        : { ...(taskUpdates.length && { taskUpdates }), ...(removedTaskIds.length && { removedTaskIds }) }),
+    },
+  };
 }
 
 function isVerbatimPartSlice(source: string, part: string): boolean {
@@ -224,6 +255,10 @@ function activitySkeleton(activity: ActivitySummary, count: number) {
 
 
 export interface AgentBotRoutingOptions {
+  sessionTools?: DirectTools;
+  previewReply?(inputId: string, text?: string): void;
+  onDecision?(steer: () => void): () => void;
+  executionResult?: { results: DirectResult[]; pending: string[] };
   directory: string;
   scope: readonly unknown[];
   input: AgentBotRoutingInput;
@@ -328,9 +363,10 @@ function prepareEvent(options: AgentBotRoutingOptions) {
     let raw: Record<string, unknown>;
     try {
       raw = agentBotDecisionObject(output);
+      if (options.executionResult) return readDirectReply(raw, options.executionResult);
       if (!receipt) prepareAgentBotAssignments(raw, options.input);
       decision = readAgentBotRoute(raw, allOpenActivities, {
-        turns: options.turns ?? [], messages: options.messages, watermarks: options.watermarks,
+        allowDirect: Boolean(options.sessionTools && !receipt), turns: options.turns ?? [], messages: options.messages, watermarks: options.watermarks,
         inputId: options.input.clientId, backgroundActivityIds: backgroundRootIds, receiptEvidence: Boolean(receipt),
         quotedId: options.quotedMessage?.id ?? options.input.replyToClientId,
         appendableActivityIds: appendableIds, partialTargets: true, inputText: receipt ? undefined : source,
@@ -351,6 +387,7 @@ function prepareEvent(options: AgentBotRoutingOptions) {
     }
     if (invalidContext) throw new AgentBotDecisionProblem('evidence', 'Selected Agent Bot evidence is unavailable.');
     if (!('targets' in decision)) {
+      if (options.sessionTools && !receipt) throw new Error('Return a first reply and a targets array.');
       if (locked && (decision.kind !== 'append' || decision.activityId !== locked || decision.moveInputIds.length)) {
         throw new Error('Invalid locked activity.');
       }
@@ -363,9 +400,30 @@ function prepareEvent(options: AgentBotRoutingOptions) {
       || decision.targets.some(target => !('activityId' in target) || target.activityId !== locked))) {
       throw new Error('Invalid locked activity.');
     }
+    if (options.sessionTools && !receipt && Array.isArray(raw.targets)) {
+      if (raw.open_session !== undefined) {
+        if (!decision.reply || decision.restoreActivityId) throw new Error('Opening a session needs a reply.');
+        decision.openSessionId = readSessionToOpen(raw.open_session, options.sessionTools, locked);
+      }
+      const targets = raw.targets;
+      if (targets.some(target => target?.send_to_session !== undefined) && targets.length !== decision.targets.length)
+        throw new AgentBotDecisionProblem('scope', 'Session target count changed.');
+      for (const [i, target] of decision.targets.entries()) {
+        const supplied = targets[i]?.send_to_session;
+        const dispatchPending = 'activityId' in target && !target.intent && !target.afterDelivery && openMap.get(target.activityId)?.dispatchPending;
+        const direct = supplied === undefined && dispatchPending ? { current: true as const }
+          : readDirectAction(supplied, target, options.sessionTools);
+        if (direct) {
+          if (decision.moveInputIds.length) throw new AgentBotDecisionProblem('scope', 'A dispatch cannot move a different input.');
+          if (targets.length !== decision.targets.length || !decision.reply && !replay?.corrected)
+            throw new Error('Direct dispatch needs a first reply and distinct targets.');
+          target.directSession = direct;
+        }
+      }
+    }
     const batch = decision.targets.length > 1;
     if (decision.reply && /[?？]/u.test(whole) && decision.targets.length && !decision.clarification
-      && decision.targets.some(target => !target.part || target.part.trim() === whole)) {
+      && decision.targets.some(target => !target.directSession && (!target.part || target.part.trim() === whole))) {
       throw new AgentBotDecisionProblem('assignment', 'Separate each delegated slice from the directly answered question.');
     }
     const scoped = decision.targets.some(target => target.part && target.part.trim() !== whole);
@@ -429,7 +487,9 @@ function prepareEvent(options: AgentBotRoutingOptions) {
       if (message.role === 'assistant') for (const id of message.rootIds) latestReplies.set(id, message.id);
     }
   }
-  const payload = {
+  const payload = options.executionResult ? {
+    source: 'execution_result', ...options.executionResult,
+  } : {
     source: options.input.systemEvent ? 'system' : receipt ? 'activity_receipt' : options.pinnedActivityId ? 'system' : 'user',
     ineligibleActivityIds,
     ...(options.input.systemEvent ? {
@@ -470,7 +530,7 @@ function prepareEvent(options: AgentBotRoutingOptions) {
 }
 
 type BatchTarget = { context?: { messages?: unknown; inputs?: unknown; constraints?: unknown }; part?: string; activityId?: string; supersededBy?: string | number; new?: unknown; intent?: unknown; afterDelivery?: unknown };
-type BatchRow = { eventId: string | number; targets: BatchTarget[]; restoreActivityId?: unknown; moveInputIds?: unknown[] };
+type BatchRow = { eventId: string | number; targets: BatchTarget[]; supersededBy?: string | number; reply?: unknown; restoreActivityId?: unknown; moveInputIds?: unknown[] };
 
 function readBatchOutput(output: string, requests: AgentBotRoutingOptions[]): BatchRow[] {
   const text = output.trim();
@@ -492,7 +552,22 @@ function readBatchOutput(output: string, requests: AgentBotRoutingOptions[]): Ba
       || !Array.isArray(value.targets))) {
     throw new Error('Each Agent Bot event requires a decision in order.');
   }
-  return decisions;
+  const rows: BatchRow[] = decisions;
+  for (const [index, row] of rows.entries()) {
+    if (row.supersededBy === undefined) continue;
+    const later = rows.findIndex(item => item.eventId === row.supersededBy);
+    const answer = rows[later];
+    const eligible = (event: AgentBotRoutingOptions) => event.sessionTools && !event.receipt && !event.executionResult
+      && !event.input.systemEvent && !event.pinnedActivityId && !event.input.activityRootId && !event.attachments?.length;
+    if (later <= index || !answer || !eligible(requests[index]!) || !eligible(requests[later]!)
+      || requests[index]!.sessionTools?.sessionId !== requests[later]!.sessionTools?.sessionId
+      || row.targets.length || answer.targets.length || typeof answer.reply !== 'string' || !publicReply(answer.reply)
+      || Object.keys(row).some(key => !['eventId', 'targets', 'supersededBy'].includes(key))
+      || Object.keys(answer).some(key => !['eventId', 'targets', 'reply'].includes(key))) {
+      throw new AgentBotDecisionProblem('coverage', 'A replaced question needs a later direct answer in the same chat.');
+    }
+  }
+  return rows;
 }
 
 function applyCorrections(rows: BatchRow[], requests: AgentBotRoutingOptions[], routes: Route[],
@@ -531,6 +606,15 @@ function applyCorrections(rows: BatchRow[], requests: AgentBotRoutingOptions[], 
         targets: value.targets.filter(target => target.supersededBy === undefined) });
     }
   }
+}
+
+export async function agentBotPreparation(directory: string, scope: readonly unknown[], modelIdentity: string) {
+  const key = digest(scope);
+  const state = await readCheckpoint(path.join(directory, key + '.json'));
+  if (state.pending) return;
+  if (state.resume && (state.instructionSlot !== 'system' || state.instructionHash !== digest(directPrompt)
+    || state.modelIdentity !== modelIdentity)) return;
+  return { key: state.nativeKey ?? key, resume: state.resume, instructions: directPrompt };
 }
 
 export async function routeAgentBotInput(options: AgentBotRoutingOptions): Promise<Route> {
@@ -581,6 +665,8 @@ class AnchorOverflow extends Error {
 async function routeWindow(requests: AgentBotRoutingOptions[], options: AgentBotRoutingOptions, state: Checkpoint,
   file: string, key: string, nativeKey: string, inputIds: Set<string>, size: number,
   legacyIds: ReadonlySet<string> | undefined, takeCompaction: () => boolean): Promise<Route[]> {
+  const instructions = options.sessionTools ? directPrompt : stableInstructions;
+  const routingInstructionHash = digest(instructions);
   const indexedMessages = messageWindow(options.messages ?? [], inputIds, size);
   const windowIds = new Set(indexedMessages.map(message => message.id));
   const windowFrom = routingWindowEnabled && options.messages
@@ -602,6 +688,7 @@ async function routeWindow(requests: AgentBotRoutingOptions[], options: AgentBot
     const routes: Route[] = [];
     const saved: SettledDecision[] = [];
     const created: ActivitySummary[] = [];
+    const justDispatched = new Set<string>();
     const assignments = new Map<string, Set<string>>();
     const replacements = new Map<string | number, Map<string, Set<string>>>();
     for (const [index, entry] of events.entries()) {
@@ -612,6 +699,11 @@ async function routeWindow(requests: AgentBotRoutingOptions[], options: AgentBot
         appendableActivityIds: new Set([...entry.appendableIds, ...created.map(activity => activity.id)]),
       });
       const row = rows?.[index];
+      if (row?.supersededBy !== undefined) {
+        routes.push({ targets: [], moveInputIds: [] });
+        saved.push({ inputId, output: '{"targets":[]}', corrected: true });
+        continue;
+      }
       if (row && entry.payload.source === 'user') {
         for (const target of row.targets) {
           const id = target?.activityId;
@@ -639,6 +731,18 @@ async function routeWindow(requests: AgentBotRoutingOptions[], options: AgentBot
       }
       const raw = row ? JSON.stringify(row) : output;
       const route = current.parse(raw, replay?.[index]);
+      if ('targets' in route && request.sessionTools && entry.payload.source === 'user') {
+        let position = 0;
+        for (const target of route.targets) {
+          if ('new' in target) {
+            const id = agentBotNewActivityId(inputId, position++);
+            if (target.directSession) justDispatched.add(id);
+          } else if (justDispatched.has(target.activityId) && !target.intent && !target.afterDelivery) {
+            if (!route.reply) throw new Error('A supplement needs a first reply.');
+            target.directSession = { current: true };
+          }
+        }
+      }
       routes.push(route);
       saved.push({ inputId, output: raw });
       const goals = 'targets' in route ? route.targets.flatMap(target => 'new' in target ? [target.new] : [])
@@ -729,6 +833,7 @@ async function routeWindow(requests: AgentBotRoutingOptions[], options: AgentBot
     .some(missing);
   if (state.pending || resetCorruptSettled || (resume && revoked)) rotate();
   else if (!resume) nativeKey = generation ? generationKey(generation) : key;
+  let toolIndex = state.toolIndex;
   const store = async (next: Partial<Checkpoint>) => {
     options.signal.throwIfAborted();
     await options.assertCurrent();
@@ -736,7 +841,7 @@ async function routeWindow(requests: AgentBotRoutingOptions[], options: AgentBot
       version: 1, instructionSlot: 'system', resume, nativeKey, modelIdentity: options.modelIdentity,
       generation, fields, watermarks, recentText, visibleInputIds, windowFrom, positions,
       windowSize: routingWindowEnabled ? size : undefined, participantIndex, instructionHash: routingInstructionHash,
-      offered, offeredCore, offeredTurns, offeredMessages, ...next,
+      offered, offeredCore, offeredTurns, offeredMessages, toolIndex, ...next,
     }), { mode: 0o600 });
   };
   const resetCleanCheckpoint = async () => {
@@ -756,6 +861,9 @@ async function routeWindow(requests: AgentBotRoutingOptions[], options: AgentBot
     } catch {
     }
   };
+  const preview = options.previewReply && requests.every(request => request.sessionTools)
+    && events.every(event => event.payload.source === 'user')
+    ? createDirectReplyPreview(requests.map(request => request.input.clientId), options.previewReply) : undefined;
   let sendCheckpointed = false;
   let nextReanchor = false;
   let repair: string | undefined;
@@ -803,8 +911,14 @@ async function routeWindow(requests: AgentBotRoutingOptions[], options: AgentBot
         }
         return message;
       });
+    const tools = options.sessionTools && (!repair || fullAnchor)
+      ? sessionToolChanges(options.sessionTools, fullAnchor || !options.compactionObservable ? undefined : state.toolIndex,
+        events.some(event => event.payload.source === 'user'))
+      : undefined;
+    if (tools) toolIndex = tools.index;
     const payload = JSON.stringify(repair && !fullAnchor ? { repair } : {
       updated,
+      ...(tools && Object.keys(tools.payload).length && { sessionTools: tools.payload }),
       ...((fullAnchor || state.participantIndex !== participantIndex) && {
         participantModels: options.participantModels, restorableActivities: options.archived,
       }),
@@ -836,12 +950,15 @@ async function routeWindow(requests: AgentBotRoutingOptions[], options: AgentBot
     let openMs: number | undefined;
     let completed = false;
     return runAgentBotModel(
-      host => openAgentBotRoutingRuntime(owner => options.open({ key: nativeKey, resume, instructions: stableInstructions }, owner),
+      host => openAgentBotRoutingRuntime(owner => options.open({ key: nativeKey, resume, instructions }, owner),
         host, options.openTimeoutMs && options.openTimeoutMs * Math.min(attempt, 2)),
       payload,
       options.signal,
       undefined,
       {
+        preview: repair ? undefined : preview,
+        onDecision: requests.length === 1 && !repair && !options.executionResult && !options.input.systemEvent
+          && !options.input.activityRootId && !options.input.replyToClientId && !options.receipt ? options.onDecision : undefined,
         waitForCompaction: !options.takeCompaction,
         async beforeSend(runtime) {
           openMs = Math.round(performance.now() - began);
@@ -905,16 +1022,17 @@ async function routeWindow(requests: AgentBotRoutingOptions[], options: AgentBot
       : new AgentBotDecisionProblem(reason, error instanceof Error && !(error instanceof SyntaxError)
         ? error.message : 'Invalid Agent Bot decision JSON.');
   };
-  let output = await runWithResumeFallback();
-  let parsed: ReturnType<typeof parse>;
-  try {
-    parsed = parse(output);
-  } catch (error) {
-    options.signal.throwIfAborted();
-    const reason = error instanceof AgentBotDecisionProblem ? error.reason : 'format';
-    if (reason === 'evidence' || reason === 'scope') {
-      await resetCleanCheckpoint();
-      throw decisionFailure(error, output, 'initial');
+  const parseOrRepair = async (output: string) => {
+    let reason: AgentBotDecisionProblem['reason'];
+    try {
+      return parse(output);
+    } catch (error) {
+      options.signal.throwIfAborted();
+      reason = error instanceof AgentBotDecisionProblem ? error.reason : 'format';
+      if (reason === 'evidence' || reason === 'scope') {
+        await resetCleanCheckpoint();
+        throw decisionFailure(error, output, 'initial');
+      }
     }
     repair = {
       assignment: 'Use verbatim slices. Repeat shared clauses on the applicable activities. For a shared discussion use sharedRequest:true and omit parts.',
@@ -922,25 +1040,34 @@ async function routeWindow(requests: AgentBotRoutingOptions[], options: AgentBot
       reference: 'Reference repair only. A selected prior user message has multiple parts. For every target using it select the required original parts. Return only {"bindings":[{"eventId":1,"target":1,"id":"original message ID","activityIds":["source activity ID"]}]}. Use one-based event and target positions, eventId 1 for a single event. Use only the selected message IDs and their part activity IDs. Do not reconsider the decision.',
       format: 'Fix the JSON, event order, target IDs, roles, distinct verbatim parts and constraints. An ordinary continuation needs just activityId. Every intent requires mode now (explicit) or if_ready (conditional closeout only); never combine intent with afterDelivery and never use afterDelivery archive_only. Preserve the existing target or its lockedActivityId and the original wording. Use only available references.',
     }[reason === 'target' ? 'format' : reason];
+    if (requests.length > 1 && options.sessionTools && (reason === 'format' || reason === 'coverage')) {
+      repair += ' Return {"decisions":[...]} with one row per event. For a replaced plain question use {"eventId":1,"targets":[],"supersededBy":2} only when a later user event 2 has the complete direct reply and no actions.';
+    }
     options.onRepair?.(reason);
-    const previousOutput = output;
     sendCheckpointed = false;
     nextReanchor = false;
     let corrected: string | undefined;
     try {
       corrected = await runWithResumeFallback();
-      output = reason === 'reference' ? bindMessageScopes(previousOutput, corrected, scoped) : corrected;
-      parsed = parse(output);
-      if (reason !== 'reference') assertRepairScope(previousOutput, parsed.routes, requests);
+      const parsed = parse(reason === 'reference' ? bindMessageScopes(output, corrected, scoped) : corrected);
+      if (reason !== 'reference') assertRepairScope(output, parsed.routes, requests);
+      return parsed;
     } catch (retryError) {
       await resetCleanCheckpoint();
       if (corrected === undefined || options.signal.aborted) throw retryError;
       throw decisionFailure(retryError, corrected, 'repair', reason === 'reference' || reason === 'target' ? reason : 'format');
     }
+  };
+  let committing: Route[] = [];
+  try {
+    const parsed = await parseOrRepair(await runWithResumeFallback());
+    await store({ settled: parsed.saved.at(-1), ...(parsed.saved.length > 1 && { settledBatch: parsed.saved }),
+      ...(nextReanchor ? { reanchorNextTurn: true } : {}) });
+    committing = parsed.routes;
+    return committing;
+  } finally {
+    preview?.clear(options.signal.aborted ? [] : committing);
   }
-  await store({ settled: parsed.saved.at(-1), ...(parsed.saved.length > 1 && { settledBatch: parsed.saved }),
-    ...(nextReanchor ? { reanchorNextTurn: true } : {}) });
-  return parsed.routes;
 }
 
 function bindMessageScopes(original: string, correction: string, requests: AgentBotRoutingOptions[]): string {

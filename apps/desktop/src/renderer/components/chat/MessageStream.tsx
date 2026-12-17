@@ -57,7 +57,7 @@ import { isCindyMakeCompletionMessage, isCindyMakePreparationMessage } from '@/l
 import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { flushSync } from 'react-dom';
 import { GitFork } from 'lucide-react';
-import { agentBotMessageActivityTargets, AgentBotUserActivityFooter } from '@/features/bots/AgentBotMessageActivityFooter';
+import { agentBotMessageActivityTargets, AgentBotReplyPreview, AgentBotUserActivityFooter } from '@/features/bots/AgentBotMessageActivityFooter';
 import { useAgentBotActivities } from '@/features/bots/useAgentBotActivities';
 import type { AgentBotActivityItem } from '../../../shared/agentBotActivities';
 import { SelectionQuoteButton } from './SelectionQuoteButton';
@@ -7626,7 +7626,11 @@ const MessageItem = memo(function MessageItem({
   }
   if (message.isSyntheticTrigger) return null;
   switch (message.role) {
-    case 'user':
+    case 'user': {
+      const previewSessionId = messageSessionId ?? sessionId;
+      const previewBotId = message.buddyParallel?.surface === 'agent-duplex' && message.buddyParallel.state === 'accepted'
+        && !remoteHostId && previewSessionId ? botQuote?.agentBotId : undefined;
+      const composing = previewBotId && message.buddyParallel?.routingOutcome === 'classifying';
       return (
         <>
           <UserMessage
@@ -7663,7 +7667,7 @@ const MessageItem = memo(function MessageItem({
             blockedByGhost={message.blockedByGhost}
             inputNotice={message.inputNotice}
             simplifiedBotConversation={simplifiedBotConversation || Boolean(messageSessionId)}
-            activityFooter={message.buddyParallel?.surface === 'agent-duplex' &&
+            activityFooter={!composing && message.buddyParallel?.surface === 'agent-duplex' &&
               <AgentBotUserActivityFooter
                 meta={message.buddyParallel}
                 clientId={message.clientId}
@@ -7675,6 +7679,10 @@ const MessageItem = memo(function MessageItem({
               />}
             replyQuote={message.replyQuote}
           />
+          {previewBotId && previewSessionId &&
+            <AgentBotReplyPreview key={JSON.stringify([previewBotId, previewSessionId, message.clientId])}
+              typing={Boolean(composing && isLastUserMessage)}
+              botId={previewBotId} sessionId={previewSessionId} inputId={message.clientId} />}
           {message.buddyParallel?.surface === 'agent-duplex' && message.buddyParallel.targets?.length === 1 &&
             message.buddyParallel.targets[0]?.assignment?.text === message.content &&
             <AssignmentSource original={message.buddyParallel.targets[0].assignment.original} />}
@@ -7692,6 +7700,7 @@ const MessageItem = memo(function MessageItem({
           )}
         </>
       );
+    }
     case 'assistant': {
       const questionSource = message.buddyActivityQuestionSource;
       const questionCard = questionSource && simplifiedBotConversation && sessionId && !readOnly && !remoteHostId

@@ -21,6 +21,7 @@ type CachedPr = Array<{
 }>;
 
 export interface DispatchedTasksHostDeps {
+  ownedExecutions?(caller: string): Promise<string[]>;
   createActivityReader(persisted: ReadonlyMap<string, PersistedSessionActivityFacts>): ActivityReader;
   readCachedPrs(sessionId: string): Promise<CachedPr>;
   now?: () => number;
@@ -53,12 +54,15 @@ export function createDispatchedTasksReader(deps: DispatchedTasksHostDeps) {
     const now = deps.now?.() ?? Date.now();
     const db = getDbClient().drizzle;
     const activity = sql<number>`COALESCE(${sessions.lastActivityAt}, ${sessions.userSendAt}, ${sessions.updatedAt})`;
+    const owned = await deps.ownedExecutions?.(args.callerSessionId) ?? [];
+    const creator = sql`case when json_valid(${sessions.createdBySession}) then ${sessions.createdBySession} end`;
+    const created = and(
+      sql`json_extract(${creator}, '$.kind') = 'session'`,
+      sql`json_extract(${creator}, '$.sessionId') = ${args.callerSessionId}`,
+      sql`coalesce(trim(cast(json_extract(${creator}, '$.deviceId') as text)), '') = ''`,
+    )!;
     const conditions: SQL[] = [
-      sql`${sessions.createdBySession} IS NOT NULL`,
-      sql`json_valid(${sessions.createdBySession})`,
-      sql`json_extract(${sessions.createdBySession}, '$.kind') = 'session'`,
-      sql`json_extract(${sessions.createdBySession}, '$.sessionId') = ${args.callerSessionId}`,
-      sql`(json_extract(${sessions.createdBySession}, '$.deviceId') IS NULL OR TRIM(CAST(json_extract(${sessions.createdBySession}, '$.deviceId') AS TEXT)) = '')`,
+      owned.length ? or(created, inArray(sessions.id, owned))! : created,
       isNull(sessions.hiddenAt),
       or(isNull(sessions.orcaRole), ne(sessions.orcaRole, 'worker'))!,
       ne(sessions.status, 'deleted'),

@@ -12,6 +12,7 @@ interface Entry {
   opening: Promise<LocalAgentRuntime>;
   runtime?: LocalAgentRuntime;
   active?: Lease;
+  prepared?: { identity: string; resume?: string };
   timer?: ReturnType<typeof setTimeout>;
   compacted: boolean;
   touched: number;
@@ -61,7 +62,7 @@ export function createAgentBotRoutingRuntimePool() {
     }
     schedule(key, entry);
   };
-  const begin = async (key: string, open: Open) => {
+  const begin = async (key: string, open: Open, prepared?: Entry['prepared']) => {
     if (entries.size >= 4) {
       const idle = [...entries].filter(([, entry]) => !entry.active && entry !== pinned)
         .sort((a, b) => a[1].touched - b[1].touched)[0];
@@ -71,7 +72,7 @@ export function createAgentBotRoutingRuntimePool() {
     if (entries.has(key)) return undefined;
     const controller = new AbortController();
     const entry: Entry = {
-      controller, compacted: false, created: Date.now(), touched: Date.now(),
+      controller, prepared, compacted: false, created: Date.now(), touched: Date.now(),
       opening: Promise.resolve().then(() => open({
         signal: controller.signal,
         invoke: () => Promise.reject(new Error('The Agent Bot discriminator has no tools.')),
@@ -95,18 +96,31 @@ export function createAgentBotRoutingRuntimePool() {
     return entry;
   };
   return {
-    async open(key: string, resume: string | undefined, host: HostToolRun, open: Open): Promise<LocalAgentRuntime> {
+    async prepare(key: string, resume: string | undefined, identity: string, open: Open) {
+      if (entries.has(key) || entries.size >= 4) return;
+      const entry = await begin(key, open, { identity, resume });
+      if (!entry) return;
+      if (!entry.active && entries.get(key) === entry) {
+        entry.timer = setTimeout(() => void close(key, entry), 60_000);
+        entry.timer.unref();
+      }
+      await entry.opening;
+    },
+    async open(key: string, resume: string | undefined, host: HostToolRun, open: Open, identity?: string): Promise<LocalAgentRuntime> {
       host.signal.throwIfAborted();
       let entry = entries.get(key);
       if (entry?.active) throw new Error('The Agent Bot discriminator is already in use.');
-      const warm = Boolean(entry && reusable(entry, resume));
-      if (entry && !warm) {
+      const prepared = Boolean(entry?.prepared && entry.prepared.identity === identity && entry.prepared.resume === resume
+        && !entry.controller.signal.aborted && (!entry.runtime || reusable(entry, entry.runtime.id)));
+      const warm = Boolean(entry && !entry.prepared && reusable(entry, resume));
+      if (entry && !warm && !prepared) {
         await close(key, entry);
         entry = undefined;
       }
       const held = entry ?? await begin(key, open);
       if (!held) return open(host);
       clearTimeout(held.timer);
+      held.prepared = undefined;
       const active = { host, completed: false };
       held.active = active;
       const abort = () => void close(key, held);
@@ -118,11 +132,13 @@ export function createAgentBotRoutingRuntimePool() {
         host.signal.throwIfAborted();
       } catch (error) {
         host.signal.removeEventListener('abort', abort);
+        const retry = prepared && !held.controller.signal.aborted;
         await close(key, held);
+        if (retry && !host.signal.aborted) return open(host);
         throw error;
       }
       return {
-        routingRuntime: warm ? 'pooled' : runtime.resumed ? 'resumed' : 'fresh',
+        routingRuntime: prepared ? 'prepared' : warm ? 'pooled' : runtime.resumed ? 'resumed' : 'fresh',
         get id() { return runtime.id; },
         get resumed() { return Boolean(warm && resume) || runtime.resumed; },
         call: (method, params) => runtime.call(method, params),

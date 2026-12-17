@@ -254,7 +254,7 @@ import { botProfiles, botSessionLinks, sessions } from '../localDb/schema.js';
 import { createSchedulerRemoteDeps } from './schedulerDevices.js';
 import { withScheduleReplyOrigin } from '../scheduler-host/replyOrigin';
 import { channelReplyRequestFor } from '../maker-ipc/channelTurnSignal';
-import { isAgentBotScopedTask } from '../maker-ipc/buddyActivity.js';
+import { agentBotDispatchedSessions, isAgentBotScopedTask } from '../maker-ipc/buddyActivity.js';
 import { captureSessionAgentRequest } from '../maker-ipc/register';
 import { verifiedReplyInput } from '../im/shared/replyInput';
 import { withRemotePluginTaskCreation } from '../maker-ipc/remotePluginTaskReturn.js';
@@ -653,6 +653,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
   };
 
   const readDispatchedTasks = createDispatchedTasksReader({
+    ownedExecutions: caller => agentBotDispatchedSessions(getDbClient().drizzle, caller),
     createActivityReader: (persisted) => createCanonicalSessionActivityBatchReader(persisted),
     readCachedPrs: async (sessionId) => (await loadGitContextIpc()).readCachedSessionPrStatuses(sessionId),
   });

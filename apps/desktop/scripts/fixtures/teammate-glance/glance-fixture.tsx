@@ -3,6 +3,7 @@ import type { UiPageRuntime } from '../../ui-page/harness/types';
 import { useLocation } from 'react-router-dom';
 import { useRef, useState, useSyncExternalStore } from 'react';
 import { getBucket, subscribe } from '@/features/right-sidebar/store';
+import { RightSidebarHostProvider, type RightSidebarHostBridge } from '@/features/right-sidebar/lib/rightSidebarHostContext';
 import { BotSessionContentHeaderRegistration } from '../../../src/renderer/features/bots/BotSessionContentHeader';
 import { DetailTitleSwitcher } from '../../../src/renderer/features/bots/ExecutionPicker';
 import { AgentBotActivityExecutionsButton } from '../../../src/renderer/features/bots/AgentBotActivityExecutionsButton';
@@ -16,6 +17,16 @@ function RouteProbe() {
   const location = useLocation();
   return <output hidden data-ui-page-control data-testid="header-route">{location.search}</output>;
 }
+
+const sidebar: RightSidebarHostBridge = {
+  isCollapsed: () => !getBucket('chat-1').activeTabId,
+  subscribeCollapsed: notify => subscribe(id => { if (id === 'chat-1') notify(); }),
+  getVisibleTabId: id => getBucket(id).activeTabId,
+  subscribeVisibleTab: notify => subscribe(() => notify()),
+  setAvailable() {},
+  setSessionId() {},
+  setWorkdir() {},
+};
 
 function GlanceStateProbe({ sessionId }: { sessionId: string }) {
   const bucket = useSyncExternalStore(
@@ -169,18 +180,20 @@ mountPage({
     };
   },
   render: (ctx) => (
-    <AppFrame>
-      <BotSessionContentHeaderRegistration
-        bot={{ id: 'cindy-default', name: 'Cindy', avatar: 'cindy://avatar/preset/cindy', templateId: 'cindy',
-          sessionId: ctx.case === 'header-no-session' ? null : 'chat-1', canonicalChat: true,
-          ...(ctx.case === 'header-agent-bot' ? { workMode: 'agent-duplex' } : {}),
-          ...(ctx.case === 'header-remote' ? { deviceId: 'mini', deviceName: 'Mac-mini' } : {}) }}
-      />
-      <RouteProbe />
-      <GlanceStateProbe sessionId="chat-1" />
-      {ctx.case === 'execution-header' ? <ExecutionTitleFixture /> :
-        ctx.case === 'activity-closeout-header' ? <ActivityHeaderFixture /> :
-        ctx.case === 'activity-list' ? <ActivityListFixture /> : <div className="min-h-0 flex-1 p-6" data-ui-page-subject />}
-    </AppFrame>
+    <RightSidebarHostProvider value={sidebar}>
+      <AppFrame>
+        <BotSessionContentHeaderRegistration
+          bot={{ id: 'cindy-default', name: 'Cindy', avatar: 'cindy://avatar/preset/cindy', templateId: 'cindy',
+            sessionId: ctx.case === 'header-no-session' ? null : 'chat-1', canonicalChat: true,
+            ...(ctx.case === 'header-agent-bot' ? { workMode: 'agent-duplex' } : {}),
+            ...(ctx.case === 'header-remote' ? { deviceId: 'mini', deviceName: 'Mac-mini' } : {}) }}
+        />
+        <RouteProbe />
+        <GlanceStateProbe sessionId="chat-1" />
+        {ctx.case === 'execution-header' ? <ExecutionTitleFixture /> :
+          ctx.case === 'activity-closeout-header' ? <ActivityHeaderFixture /> :
+          ctx.case === 'activity-list' ? <ActivityListFixture /> : <div className="min-h-0 flex-1 p-6" data-ui-page-subject />}
+      </AppFrame>
+    </RightSidebarHostProvider>
   ),
 });

@@ -100,13 +100,14 @@ export type DuplexCloseoutCheckpoint = {
 };
 
 interface ActivityContext {
+  directHeld?: true;
   manualClosedAt?: number;
   version: 1;
   kind: BuddyActivityKind;
   projectPath?: string;
   requestHash: string;
   parallelReplyToClientId?: string;
-  duplex?: { rootId: string; inputIds: string[]; delivery: number; laneSessionId?: string; activeAssignmentIds?: string[] };
+  duplex?: { direct?: true; rootId: string; inputIds: string[]; delivery: number; laneSessionId?: string; activeAssignmentIds?: string[] };
   followUp?: { previousActivityId: string; executionSessionId: string };
   phase: StoredPhase;
   workbenchUrl?: string;
@@ -133,6 +134,7 @@ interface ActivityContext {
   missingReceipt?: { inputId: string; outputId?: string; sessionId: string; nativeFailure?: boolean;
     needsAction?: boolean; actionDelivered?: boolean };
   publication?: { sessionId: string; text: string; sourceRevision: number; conclusion?: string; outputId?: string;
+    failed?: boolean; includes?: { id: string; revision: number }[];
     replyToClientId?: string; turnId?: string };
   currentReply?: BuddyActivityCurrentReply & { sessionId: string; text: string; conclusion: string; sourceRevision: number };
 }
@@ -221,7 +223,7 @@ function toView(
     phase: ctx.manualClosedAt ? ctx.phase : ctx.startupPaused || waitingForDecision ? 'waiting'
       : ctx.checkpoint?.routeBlocked || ctx.checkpoint?.interrupted ? 'failed'
       : ctx.duplex && ctx.checkpoint && !ctx.checkpoint.settled ? 'reviewing'
-      : ctx.phase === 'completed' && !row.completionDeliveredAt ? 'reviewing' : ctx.phase,
+      : ctx.phase === 'completed' && !row.completionDeliveredAt ? 'reviewing' : ctx.publication?.failed ? 'failed' : ctx.phase,
     ...(cancellation && { cancellation }),
     ...(!cancellation && !waitingForDecision && ctx.workerWait && !ctx.continuation && { waitingForWorkers: true as const }),
     progress: waitingForDecision ? null : ctx.checkpoint?.routeBlocked ? t('bots.activity.checkpointRecipientChanged')
@@ -291,11 +293,24 @@ export async function listBuddyActivities(db: Db, sessionId: string, pending: (s
   })) };
 }
 
-export async function buddyActivityReturnRoute(db: Db, childId: string, targetId: string): Promise<'receipt' | 'report' | null> {
+export async function agentBotDispatchedSessions(db: Db, parent: string): Promise<string[]> {
+  const owner = await getCanonical(db, parent);
+  if (!owner || !await isAgentBotScopedTask(db, parent)) return [];
+  const rows = await db.select({ child: botDelegations.childSessionId }).from(botDelegations)
+    .innerJoin(sessions, eq(sessions.id, botDelegations.childSessionId))
+    .where(and(activityRows, eq(botDelegations.parentSessionId, parent), eq(botDelegations.requestingBotId, owner.botId),
+      isNotNull(botDelegations.acceptedAt), isNull(sessions.remoteHostId), isNull(sessions.agentDeviceId),
+      ne(sessions.source, 'shared'),
+      sql`json_extract(case when json_valid(${botDelegations.contextRefsJson}) then ${botDelegations.contextRefsJson} end, '$.duplex.rootId') is not null`));
+  return [...new Set(rows.flatMap(row => row.child ? [row.child] : []))];
+}
+
+export async function buddyActivityReturnRoute(db: Db, childId: string, targetId: string): Promise<'receipt' | 'report' | 'direct' | null> {
   const activity = await childActivity(db, childId);
   if (!activity) return null;
   const owner = await getCanonical(db, targetId);
   if (owner?.botId === activity.requestingBotId) {
+    if (readContext(activity).duplex?.direct) return activity.parentSessionId === targetId && !activity.completionDeliveredAt ? 'direct' : 'report';
     return activity.completionDeliveredAt !== null && activity.parentSessionId === targetId ? 'receipt' : 'report';
   }
   if (activity.parentSessionId === targetId) return 'report';
@@ -326,6 +341,8 @@ interface Ports {
   db: Db;
   assertCurrent(): void;
   assertOwnerCurrent?(): void;
+  scheduleDirectReview?(result: DirectResult): void;
+  directRootOpen?(parent: string, rootId: string): Promise<boolean>;
   scheduleDuplexSignal?(signal: DuplexExecutionSignal): void;
   resolveDuplexLane?(parent: string, rootId: string, pinnedLane?: string): Promise<string | undefined>;
   hasDuplexAttention?(parent: string, rootId: string, turnId: string): Promise<boolean>;
@@ -357,7 +374,7 @@ interface Caller {
   parallelReplyToClientId?: string;
   coordination?: BotTaskCoordination;
   currentReply?: BuddyActivityCurrentReply;
-  duplex?: { rootId: string; inputIds: string[]; laneSessionId?: string };
+  duplex?: { direct?: true; rootId: string; inputIds: string[]; laneSessionId?: string };
 }
 
 interface DuplexExecutionSignal {
@@ -368,14 +385,18 @@ interface DuplexExecutionSignal {
   progress: string;
 }
 
+type DirectResult = import('./agentBotDirect.js').DirectResult;
+
 type ReceiptPorts = Pick<Ports, 'db' | 'assertCurrent' | 'notify' | 'pending' | 'send' | 'publish' | 'closeout' | 'deviceId' | 'resolveDuplexLane' | 'hasDuplexAttention' | 'settleDuplexTargets' | 'resumeDuplexCloseout'> & {
   readInputReceipt?(sessionId: string, clientId: string): Promise<string | undefined>;
   queuedAssignment?(sessionId: string, clientId: string): boolean;
   workerWaitCurrent?(sessionId: string, assignmentId: string): Promise<boolean>;
   stopActivityInputs?(target: ActivityStopTarget): Promise<ActivityStopState>;
   resumeDuplexTargets?(parent: string, rootId: string, inputIds: readonly string[]): Promise<void>;
+  scheduleDirectReview?(result: DirectResult): void;
+  directRootOpen?(parent: string, rootId: string): Promise<boolean>;
   scheduleDuplexSignal?(signal: DuplexExecutionSignal): void;
-  sendDuplexContinuation?(input: { parentSessionId: string; childSessionId: string; rootId?: string; sourceClientId?: string; clientId: string; message: string; files?: AgentInputSerializedFile[]; buddyActivity?: MessageSourceBuddyActivityReply }): Promise<SendResult>;
+  sendDuplexContinuation?(input: { delivery?: 'steer'; parentSessionId: string; childSessionId: string; rootId?: string; sourceClientId?: string; clientId: string; message: string; files?: AgentInputSerializedFile[]; buddyActivity?: MessageSourceBuddyActivityReply }): Promise<SendResult>;
   sendStartupContinuation?(input: { parent: string; child: string; rootId?: string; clientId: string; message: string; buddyActivity?: MessageSourceBuddyActivityReply }): Promise<boolean>;
   readPersistedWorkerTerminal?(sessionId: string, inputId: string): Promise<'completed' | 'failed' | undefined>;
   readDuplexTerminal?(child: string, inputId: string): Promise<'completed' | 'failed' | undefined>;
@@ -595,6 +616,17 @@ async function checkpointRecipientMatches(ports: ReceiptPorts, row: Row, target:
     : canonicalMatches(ports, row, target);
 }
 
+function directResult(row: Row, ctx: ActivityContext): DirectResult | undefined {
+  if (!ctx.duplex?.direct || !ctx.checkpoint?.ready || ctx.checkpoint.settled || ctx.cancellation || ctx.continuation
+    || row.completionDeliveredAt || !row.parentSessionId || !row.childSessionId || ctx.manualClosedAt) return;
+  return {
+    parent: row.parentSessionId, sessionId: row.childSessionId, rootId: ctx.duplex.rootId,
+    activityId: activityKey(row), revision: row.runSequence, inputIds: ctx.duplex.inputIds, title: row.objective,
+    failed: Boolean(ctx.missingReceipt || ctx.checkpoint.nativeFailure || ctx.phase === 'failed'),
+    conclusion: ctx.conclusion ?? row.resultSummary ?? undefined, evidence: ctx.evidence,
+  };
+}
+
 async function sendCheckpoint(ports: ReceiptPorts, row: Row): Promise<SendResult> {
   let context = readContext(row);
   const parent = row.parentSessionId;
@@ -615,6 +647,12 @@ async function sendCheckpoint(ports: ReceiptPorts, row: Row): Promise<SendResult
   }
   if (context.duplex) {
     if (!context.checkpoint?.ready || ports.pending(executionId)) return { ok: true, targetSessionId: target };
+    if (context.duplex.direct) {
+      const result = directResult(row, context);
+      if (!result || !ports.scheduleDirectReview) return fail('NOT_FOUND', 'Direct session result unavailable.');
+      ports.scheduleDirectReview(result);
+      return { ok: true, targetSessionId: target };
+    }
     const lane = parent && await ports.resolveDuplexLane?.(parent, context.duplex.rootId, context.duplex.laneSessionId);
     if (!lane) return fail('NOT_FOUND', 'The original Agent Bot activity is unavailable.');
     target = lane;
@@ -690,9 +728,23 @@ async function deliverResult(ports: ReceiptPorts, row: Row) {
   } else {
     await ports.publish(publication.sessionId, resultClientId(row), publication.text, verifiedRecipient, parallelReplyToClientId);
   }
+  for (const item of publication.includes ?? []) {
+    const pending = await readById(ports.db, item.id);
+    ports.assertCurrent();
+    if (!pending || pending.parentSessionId !== row.parentSessionId || pending.requestingBotId !== row.requestingBotId
+      || pending.runSequence !== item.revision || pending.completionDeliveredAt) continue;
+    const ctx = readContext(pending);
+    const held = directResult(pending, ctx);
+    if (!held || !ctx.directHeld || !duplex?.direct || !duplex.inputIds.some(id => held.inputIds.includes(id))) continue;
+    await updateActivity(ports, pending, { status: 'completed', completedAt: Date.now(), completionDeliveredAt: Date.now(),
+      contextRefsJson: JSON.stringify({ ...ctx, phase: 'completed', directHeld: undefined, checkpoint: undefined,
+        publication: { sessionId: held.parent, text: publication.text, conclusion: ctx.conclusion, sourceRevision: held.revision,
+          failed: held.failed, outputId: resultClientId(row) } }) });
+    await ports.settleDuplexTargets?.(held.parent, held.rootId, held.inputIds);
+  }
   const delivered = await updateActivity(ports, row, { completionDeliveredAt: Date.now() });
   if (duplex) await ports.settleDuplexTargets?.(publication.sessionId, duplex.rootId, duplex.inputIds);
-  if (duplex && delivered.childSessionId && delivered.parentSessionId && finishedReportAt !== undefined) {
+  if (duplex && !publication.failed && delivered.childSessionId && delivered.parentSessionId && finishedReportAt !== undefined) {
     ports.closeout?.({ sessionId: delivered.childSessionId, parentSessionId: delivered.parentSessionId,
       finishedReportAt, botId: delivered.requestingBotId });
   }
@@ -779,7 +831,8 @@ export function createBuddyActivityService() {
     const parent = row.parentSessionId;
     return Boolean(parent && ctx.duplex && !ctx.checkpoint?.routeBlocked
       && await canonicalMatches(ports, row, parent)
-      && await ports.resolveDuplexLane?.(parent, ctx.duplex.rootId, ctx.duplex.laneSessionId));
+      && (ctx.duplex.direct ? await ports.directRootOpen?.(parent, ctx.duplex.rootId)
+        : await ports.resolveDuplexLane?.(parent, ctx.duplex.rootId, ctx.duplex.laneSessionId)));
   }
 
   async function readInterruptedAssignment(sessionId: string, ports: ReceiptPorts) {
@@ -1792,6 +1845,9 @@ export function createBuddyActivityService() {
       }
       return {
         rootId: goals.rootId,
+        direct: Boolean(ctx.duplex?.direct),
+        directResult: directResult(row, ctx),
+        held: ctx.directHeld === true,
         goal: row.objective,
         activityId: id,
         kind: ctx.kind,
@@ -1799,7 +1855,7 @@ export function createBuddyActivityService() {
         sessionId: childSessionId,
         inputIds: goals.inputIds,
         conclusion: row.completionDeliveredAt ? ctx.publication?.conclusion ?? ctx.publication?.text : undefined,
-        delivery: row.completionDeliveredAt ? { clientId: resultClientId(row), finishedAt: ctx.finishedReportAt } : undefined,
+        delivery: row.completionDeliveredAt ? { clientId: ctx.publication?.outputId ?? resultClientId(row), finishedAt: ctx.finishedReportAt } : undefined,
         outputArtifacts: row.outputArtifactsJson,
         evidence: ctx.evidence,
         closeoutContinuation: ctx.closeoutContinuation?.authorization,
@@ -1855,7 +1911,7 @@ export function createBuddyActivityService() {
   }
 
   async function supplementRunningDuplex(
-    row: Row, ctx: ActivityContext, ports: ReceiptPorts, inputIds: string[], text: string, files?: AgentInputSerializedFile[], coordinationKey?: string, sourceClientId?: string,
+    row: Row, ctx: ActivityContext, ports: ReceiptPorts, inputIds: string[], text: string, files?: AgentInputSerializedFile[], coordinationKey?: string, sourceClientId?: string, delivery?: 'steer',
   ): Promise<boolean> {
     if (!ports.sendDuplexContinuation) return false;
     const intent = {
@@ -1868,7 +1924,7 @@ export function createBuddyActivityService() {
     const sent = await ports.sendDuplexContinuation({
       parentSessionId: intent.senderSessionId, childSessionId: row.childSessionId!,
       clientId: intent.inputId, rootId: ctx.duplex?.rootId, sourceClientId: sourceClientId ?? inputIds[0] ?? ctx.parallelReplyToClientId,
-      message: text,
+      message: text, ...(delivery && { delivery }),
       buddyActivity: assignmentReplyMeta(activityKey(row), ctx.kind, {
         activityExecution: true,
         resumeFromExisting: true,
@@ -1980,10 +2036,70 @@ export function createBuddyActivityService() {
     });
   }
 
+  async function reportDirectReceipt(caller: Caller, parent: string, status: 'done' | 'failed' | 'blocked',
+    message: string, ports: ReceiptPorts) {
+    const child = await childActivity(ports.db, caller.sessionId);
+    ports.assertCurrent();
+    if (!child || child.parentSessionId !== parent || !caller.inputId || child.completionDeliveredAt
+      || !message.trim() || message.length > 12000) return false;
+    const ctx = readContext(child);
+    const assignment = activeDuplexAssignments(ctx).at(-1);
+    if (!ctx.duplex?.direct || !assignment || ctx.continuation || ctx.cancellation || ctx.checkpoint
+      || ![caller.inputId, ...caller.turnInputIds ?? []].includes(assignment)
+      || !await ports.directRootOpen?.(parent, ctx.duplex.rootId) || !await canonicalMatches(ports, child, parent)) return false;
+    const receipt = await run(caller, {
+      action: 'report', activity_id: activityKey(child), expected_revision: child.runSequence,
+      phase: status === 'done' ? 'completed' : 'failed', progress: message.trim().slice(0, 300),
+      conclusion: message.trim(), ...(status === 'blocked' && { evidence: 'blocked' }),
+    }, { ...ports, dispatch: async () => fail('PERMISSION_DENIED', 'A receipt cannot dispatch work.') });
+    return receipt.ok;
+  }
+
+  async function resolveDirectResult(result: DirectResult, reply: string | { hold: true }, ports: ReceiptPorts,
+    included: readonly DirectResult[] = [], signal?: AbortSignal) {
+    return reconcileExclusive(result.activityId, async () => {
+      const row = await readById(ports.db, result.activityId);
+      if (!row || row.runSequence !== result.revision || row.parentSessionId !== result.parent
+        || row.childSessionId !== result.sessionId || !await canonicalMatches(ports, row, result.parent)) return false;
+      const ctx = readContext(row);
+      if (!directResult(row, ctx) || ctx.duplex?.rootId !== result.rootId
+        || !await ports.directRootOpen?.(result.parent, result.rootId)) return false;
+      if (ports.pending(result.sessionId)) return false;
+      if (await hasPendingAgentBotOwnerInput(ports, result.parent, result.rootId, result.inputIds)) {
+        if (ctx.checkpoint) await updateActivity(ports, row, { contextRefsJson: JSON.stringify({
+          ...ctx, checkpoint: { ...ctx.checkpoint, deferredForOwnerInput: true },
+        }) }, false);
+        return false;
+      }
+      signal?.throwIfAborted();
+      if (typeof reply === 'object') {
+        if (ctx.directHeld) return true;
+        await updateActivity(ports, row, { contextRefsJson: JSON.stringify({ ...ctx, directHeld: true }) });
+        return true;
+      }
+      if (!reply.trim()) return false;
+      for (const item of included) {
+        const other = await readById(ports.db, item.activityId);
+        ports.assertCurrent();
+        if (!other || other.parentSessionId !== result.parent || other.runSequence !== item.revision
+          || !readContext(other).directHeld || !directResult(other, readContext(other))
+          || !item.inputIds.some(id => result.inputIds.includes(id)) || !await ports.directRootOpen?.(result.parent, item.rootId)
+          || await hasPendingAgentBotOwnerInput(ports, item.parent, item.rootId, item.inputIds)) return false;
+      }
+      signal?.throwIfAborted();
+      const completed = await moveActivity(ports, row, {
+        ...ctx, directHeld: undefined, checkpoint: undefined, missingReceipt: undefined,
+        publication: { sessionId: result.parent, text: reply, conclusion: ctx.conclusion, sourceRevision: result.revision,
+          failed: result.failed, includes: included.map(item => ({ id: item.activityId, revision: item.revision })) },
+      }, 'completed');
+      return (await deliverResult(ports, completed)).ok;
+    });
+  }
+
   async function appendDuplexGoals(
     target: { id: string; parentSessionId: string; childSessionId: string; rootId: string; inputIds: string[]; coordinationKey?: string; sourceClientId?: string },
     message: string, ports: ReceiptPorts, files?: AgentInputSerializedFile[],
-    options?: { forceContinue?: boolean; expectedRevision?: number; checkpoint?: BotTaskCoordination; closeoutAuthorization?: CloseoutAuthorization },
+    options?: { direct?: boolean; delivery?: 'steer'; forceContinue?: boolean; expectedRevision?: number; checkpoint?: BotTaskCoordination; closeoutAuthorization?: CloseoutAuthorization },
   ) {
     return await reconcileExclusive(target.id, async () => {
       let row = await readById(ports.db, target.id);
@@ -2017,7 +2133,7 @@ export function createBuddyActivityService() {
       if (target.coordinationKey && ctx.coordinatedContinuations?.includes(target.coordinationKey)) return true;
       if (ctx.duplex && target.inputIds.length > 0 && target.inputIds.every(id => duplex.inputIds.includes(id))) return true;
       if (!options?.forceContinue && ctx.duplex && (ctx.phase === 'working' || ctx.phase === 'verifying' || ctx.phase === 'retrying')) {
-        return supplementRunningDuplex(row, ctx, ports, target.inputIds, message, files, target.coordinationKey, target.sourceClientId);
+        return supplementRunningDuplex(row, ctx, ports, target.inputIds, message, files, target.coordinationKey, target.sourceClientId, options?.delivery);
       }
       const nextDelivery = ctx.phase === 'completed' || (options?.forceContinue === true && ctx.phase === 'failed');
       const inputIds = nextDelivery
@@ -2025,6 +2141,7 @@ export function createBuddyActivityService() {
         : [...new Set([...duplex.inputIds, ...target.inputIds])];
       return continueDuplex(row, {
         ...ctx,
+        directHeld: undefined,
         receiptCollectionAttempted: options?.checkpoint
           ? Boolean(ctx.receiptCollectionAttempted || ctx.missingReceipt || ctx.checkpoint?.nativeFailure) : undefined,
         publication: undefined,
@@ -2034,6 +2151,7 @@ export function createBuddyActivityService() {
         }),
         duplex: {
           ...duplex,
+          ...(options?.direct && nextDelivery && { direct: true, laneSessionId: undefined }),
           inputIds,
           ...(nextDelivery && { activeAssignmentIds: [] }),
           delivery: duplex.delivery + (nextDelivery ? 1 : 0),
@@ -2043,7 +2161,7 @@ export function createBuddyActivityService() {
   }
 
   return { run, takeCurrentReply, onTerminal, recoverDelivery, reconcileDeferredCheckpoints, blockCheckpointDispatch, releaseHeldTerminal, readInterruptedAssignment,
-    appendDuplexGoals, notifyDuplexStartBlocked, listDuplexProjects, readStartupProject, decideStartupProject, resolveDuplexDecision, settleDuplexDecisionDispatch, recordWorkerOutcome, reconcileWorkerOutcome, cancelDuplexExecution };
+    reportDirectReceipt, resolveDirectResult, appendDuplexGoals, notifyDuplexStartBlocked, listDuplexProjects, readStartupProject, decideStartupProject, resolveDuplexDecision, settleDuplexDecisionDispatch, recordWorkerOutcome, reconcileWorkerOutcome, cancelDuplexExecution };
 }
 
 function canSubmitVerification(context: ActivityContext, report: Report): boolean {

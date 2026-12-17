@@ -39,6 +39,7 @@ vi.mock('../useAgentBotActivities', () => ({
   useAgentBotActivities: () => ({ rows: h.rows, failed: false, retry: vi.fn() }),
 }));
 
+const { BotActivityHistoryLink } = await import('../BotActivityHistoryLink');
 const { BotGlanceButton } = await import('../BotGlancePopover');
 
 const bot = { id: 'bot-1', name: '葫芦', sessionId: 's1' };
@@ -108,18 +109,43 @@ describe('BotGlanceButton', () => {
     });
   });
 
-  it('keeps the partner activity badge without opening a floating card', () => {
+  it('opens the same overview for Agent Bot with the pending count on its only trigger', () => {
+    const agent = { ...bot, canonicalChat: true, workMode: 'agent-duplex' as const };
+    h.rows = [activity(1, 'waiting')];
+    h.bucket = { tabs: [{ id: 'overview', kind: 'bot-glance', state: {} }], activeTabId: 'overview' };
+    renderWithRouter(<BotGlanceButton bot={agent} cloudHome={false}
+      rightSidebarHost={host({ getVisibleTabId: () => 'overview' })} />);
+    const overview = screen.getByTestId('bot-glance-button');
+    expect(screen.queryByTestId('bot-activity-button')).toBeNull();
+    expect(overview.getAttribute('aria-pressed')).toBe('true');
+    expect(overview.getAttribute('aria-label')).toContain('bots.duplex.active:1');
+    fireEvent.click(overview);
+    expect(h.toggle).toHaveBeenCalledExactlyOnceWith({
+      sessionId: 's1', bot: agent, cloudHome: false, rightSidebarCollapsed: false, visibleTabId: 'overview',
+    });
+    expect(h.toggleActivity).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('bot-glance-popover')).toBeNull();
+  });
+
+  it('keeps the same entry and badge in the floating layout', () => {
     h.rows = [activity(1, 'waiting'), activity(2, 'running'), activity(3, 'completed')];
     renderWithRouter(<BotGlanceButton bot={{ ...bot, canonicalChat: true, workMode: 'agent-duplex' }} cloudHome={false} />);
     const trigger = screen.getByTestId('bot-glance-button');
+    expect(screen.queryByTestId('bot-activity-button')).toBeNull();
     expect(trigger.getAttribute('aria-label')).toContain('bots.duplex.active:2');
     expect(trigger.querySelector('[data-agent-activity-badge="waiting"]')?.textContent).toBe('2');
-    fireEvent.click(trigger);
+    expect(trigger.getAttribute('aria-haspopup')).toBe('dialog');
+  });
+
+  it('opens activity history for the same partner from within the overview', () => {
+    const close = vi.fn();
+    renderWithRouter(<BotActivityHistoryLink botId={bot.id} sessionId={bot.sessionId} onClose={close} />);
+    fireEvent.click(screen.getByRole('button', { name: 'bots.activity.title' }));
+    expect(close).toHaveBeenCalledTimes(1);
     expect(h.toggleActivity).toHaveBeenCalledExactlyOnceWith({
-      botId: 'bot-1', rootSessionId: 's1', rightSidebarCollapsed: true, visibleTabId: undefined,
+      botId: 'bot-1', rootSessionId: 's1', rightSidebarCollapsed: false, visibleTabId: null,
     });
     expect(h.toggle).not.toHaveBeenCalled();
-    expect(screen.queryByText('Activity 1')).toBeNull();
   });
 
   it('renders nothing when the partner has no main chat session', () => {

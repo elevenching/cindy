@@ -1,4 +1,5 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
+import { isDataOwnerPushStampCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { AlertCircle, Check, ChevronDown, ListTree } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
@@ -47,6 +48,31 @@ function inputStatus(target: AgentBotInputTarget) {
     if (target.state === 'completed') return 'bots.duplex.handledSilently';
     return target.deliveredToActivity ? 'bots.duplex.processing' : 'bots.activity.phase.queued';
   }
+}
+
+export function AgentBotReplyPreview({ botId, sessionId, inputId, typing }: {
+  botId: string; sessionId: string; inputId: string; typing?: boolean;
+}) {
+  const { t } = useTranslation();
+  const [text, setText] = useState<string>();
+  useEffect(() => {
+    const offOwner = subscribeDataOwnerGeneration(() => setText(undefined));
+    const off = window.electronAPI?.maker?.onBuddyActivityChanged?.((event, stamp) => {
+      const preview = event.replyPreview;
+      if (!preview || event.botId !== botId || preview.sessionId !== sessionId || preview.inputId !== inputId
+        || !isDataOwnerPushStampCurrent(stamp)) return;
+      setText(preview.text);
+    });
+    return () => {
+      offOwner();
+      off?.();
+    };
+  }, [botId, sessionId, inputId]);
+  if (!text && !typing) return null;
+  return <div role="status" aria-atomic="true" data-agent-bot-reply-preview={text ? '' : undefined} data-chat-copy-exclude
+    {...{ [SHARE_EXCLUDE_ATTR]: '' }}
+    className={cn('mt-3', text ? 'whitespace-pre-wrap break-words text-15 leading-relaxed text-foreground'
+      : 'select-none text-13 text-[var(--text-secondary)]')}>{text || t('bots.list.typing')}</div>;
 }
 
 function ActivityFooter({ children, align, wrap }: { children: ReactNode; align: 'start' | 'end'; wrap?: boolean }) {

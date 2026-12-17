@@ -112,7 +112,7 @@ export function useAgentBotActivities(botId: string, sessionId: string, target?:
       }
     });
     const offProject = events.maker.onBuddyActivityChanged((event, stamp) => {
-      if (event.botId !== botId || !isDataOwnerPushCurrent(stamp)) return;
+      if (event.replyPreview || event.botId !== botId || !isDataOwnerPushCurrent(stamp)) return;
       if (event.archiveChanged) setArchiveRevision(value => value + 1);
       schedule();
     });

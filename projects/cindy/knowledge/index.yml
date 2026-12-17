@@ -16,18 +16,28 @@ artifacts:
     kind: document
     path: knowledge/docs/architecture/agent-bot-full-duplex.md
     objects: [agent-bot-full-duplex]
-    sources: [agent-bot-duplex-spec, duplex-router, duplex-discriminator, duplex-reuse-policy, duplex-room, duplex-mirror, duplex-mobile, duplex-timeline, duplex-lane, duplex-workspace, duplex-project, duplex-review, duplex-host, duplex-control, duplex-routing-runtime, duplex-native-turn]
+    sources: [agent-bot-duplex-spec, duplex-direct, duplex-desktop, duplex-router, duplex-discriminator, duplex-reuse-policy, duplex-room, duplex-mirror, duplex-mobile, duplex-timeline, duplex-lane, duplex-workspace, duplex-project, duplex-review, duplex-host, duplex-control, duplex-routing-runtime, duplex-native-turn]
   - id: agent-bot-system-one-history-document
     title: System One 会话历史与前缀缓存
     kind: document
     path: knowledge/docs/architecture/agent-bot-system-one-history.md
     objects: [agent-bot-system-one-history]
-    sources: [agent-bot-duplex-spec, duplex-discriminator, duplex-host, duplex-router, duplex-routing-runtime, duplex-model-runtime, duplex-cache-diagnostics, duplex-reuse-policy]
+    sources: [agent-bot-duplex-spec, duplex-direct, duplex-desktop, duplex-discriminator, duplex-host, duplex-router, duplex-routing-runtime, duplex-model-runtime, duplex-cache-diagnostics, duplex-reuse-policy]
 sources:
   - id: agent-bot-duplex-spec
     title: Agent Bot 双全工产品契约
     kind: spec
     path: openspec/specs/agent-bot-full-duplex/spec.md
+  - id: duplex-direct
+    title: 主聊调度动作与私有回执校验
+    kind: code
+    scope: { kind: service, id: desktop }
+    path: src/main/maker-ipc/agentBotDirect.ts
+  - id: duplex-desktop
+    title: 桌面主聊接入执行会话与异步回报
+    kind: code
+    scope: { kind: service, id: desktop }
+    path: src/main/maker-ipc/register.ts
   - id: duplex-router
     title: 调度与并发执行
     kind: code

@@ -7173,7 +7173,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('maker:agent-bot-activities:archive', request),
     listBuddyActivities: (sessionId: string): Promise<import('../shared/buddyActivity').BuddyActivityListResult> =>
       ipcRenderer.invoke('maker:bot-activities:list', sessionId),
-    onBuddyActivityChanged: (callback: (event: { botId: string; archiveChanged?: true }, ownerStamp?: unknown) => void): (() => void) =>
+    onBuddyActivityChanged: (callback: (event: import('../shared/agentBotActivities').AgentBotActivityChange, ownerStamp?: unknown) => void): (() => void) =>
       fanOutBotActivityChanged(callback as IpcCallback),
     listBotDelegations: (
       parentSessionId: string,

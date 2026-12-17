@@ -6619,7 +6619,7 @@ interface ElectronAPI {
     listAgentBotActivities: (query: import('../shared/agentBotActivities').AgentBotActivityQuery) => Promise<import('../shared/agentBotActivities').AgentBotActivityItem[]>;
     changeAgentBotActivityArchive: (request: import('../shared/agentBotActivities').AgentBotActivityArchiveRequest) => Promise<import('../shared/agentBotActivities').AgentBotActivityArchiveResult>;
     listBuddyActivities: (sessionId: string) => Promise<import('../shared/buddyActivity').BuddyActivityListResult>;
-    onBuddyActivityChanged: (callback: (event: { botId: string; archiveChanged?: true }, ownerStamp?: unknown) => void) => () => void;
+    onBuddyActivityChanged: (callback: (event: import('../shared/agentBotActivities').AgentBotActivityChange, ownerStamp?: unknown) => void) => () => void;
     listBotDelegations: (
       parentSessionId: string,
     ) => Promise<import('../shared/botDelegation').BotDelegationListResult>;

@@ -15,7 +15,7 @@ export default {
     'src/renderer/contexts/PrRefsContext': { partial: `export const usePrRefsForSession=()=>[]; export const usePrRefsForSessions=()=>[]; export const usePrStatuses=()=>({statuses:new Map(),successfulStatuses:new Map()}); const registerPrConsumer=()=>()=>{}; export const usePrActions=()=>({registerPrConsumer});` },
     'src/renderer/lib/sessionAttentionStore': { partial: `export const useSessionAttentionKind=()=>undefined;` },
     'src/renderer/features/bots/botStore': {
-      partial: `export const useBotProfiles=()=>[{id:'cindy-default',name:'Cindy',templateId:'cindy',status:'active',sessionId:'chat-1'}];export const useBotUnreadCounts=()=>({});`,
+      partial: `export const useBotProfiles=()=>[{id:'cindy-default',name:'Cindy',templateId:'cindy',status:'active',sessionId:'chat-1',sessions:[{id:'chat-1',role:'canonical'}]}];export const useBotUnreadCounts=()=>({});`,
     },
     'src/renderer/features/bots/useRemoteBots': { partial: `export const useRemoteCindyIds=()=>new Set(); export const useRemoteBots=()=>[]; export { useRemoteBots as readRemoteBots };` },
     'src/renderer/features/device-link/useDeviceLinkDeviceList':
@@ -34,7 +34,7 @@ export default {
     'header-remote': { about: 'Shared remote private-chat header retains its two permitted actions' },
     'header-no-session': { about: 'Private chat without a main session keeps settings and group entry' },
     'header-busy': { about: 'Actual pending group invitation disables only its own private-chat entry' },
-    'header-agent-bot': { about: 'Agent Bot 近况 opens the fixed activity tab directly' },
+    'header-agent-bot': { about: 'Agent Bot uses one 近况 button for the partner overview' },
     'execution-header': { about: 'Execution title opens the execution switcher in wide and narrow detail headers' },
     'activity-closeout-header': { about: 'Activity title opens the switcher and back returns to the activity list while actions stay in a narrow detail panel' },
     'activity-list': { about: 'Agent Bot activity tab full list, count and archive history' },
@@ -152,6 +152,7 @@ export default {
     if (ui.case.startsWith('header-')) {
       const header = page.getByTestId(chatActionsInContent(ui) ? 'bot-chat-content-actions' : 'bot-session-content-header');
       const add = page.getByRole('button', { name: await ui.t('bots.groupChat.addFromChat.triggerFor', { name: 'Cindy' }), exact: true, includeHidden: true });
+      const activity = page.getByTestId('bot-activity-button');
       const glance = page.getByTestId('bot-glance-button');
       const settings = page.getByRole('button', { name: await ui.t('bots.settings'), exact: true });
       if (ui.case === 'header-busy') {
@@ -179,6 +180,7 @@ export default {
         ...(ui.case !== 'header-no-session' ? [glance] : []), settings,
       ];
       assert.equal(await add.count(), ui.case === 'header-remote' ? 0 : 1);
+      assert.equal(await activity.count(), 0);
       assert.equal(await glance.count(), ui.case === 'header-no-session' ? 0 : 1);
       await checkChatActionPlacement(page, ui, controls);
       const states = await checkHeaderIconStates(page, ui, { controls, header, widths: controls.map(() => 28) });
@@ -194,10 +196,11 @@ export default {
         await page.keyboard.press('Escape');
       }
       if (ui.case !== 'header-no-session') {
-        const expected = ui.case === 'header-agent-bot' ? 'dm-thread' : 'bot-glance';
-        assert.equal(await page.getByTestId('glance-state').textContent(), 'none');
+        const panel = page.getByTestId('glance-state');
+        assert.equal(await panel.textContent(), 'none');
         await glance.click();
-        await page.waitForFunction(state => document.querySelector('[data-testid="glance-state"]')?.textContent === state, expected);
+        await panel.filter({ hasText: /^bot-glance$/ }).waitFor({ state: 'attached' });
+        assert.equal(await glance.getAttribute('aria-pressed'), 'true');
         assert.equal(await page.getByRole('dialog').count(), 0, '近况 opens the right panel without a floating card');
         await ui.capture('header-glance-open', { locator: header });
       }

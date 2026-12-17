@@ -1,6 +1,12 @@
 import type { BuddyActivityView } from './buddyActivity';
 import type { Message } from '../renderer/lib/ccAgent.types';
 
+export interface AgentBotActivityChange {
+  botId: string;
+  archiveChanged?: true;
+  replyPreview?: { sessionId: string; inputId: string; text?: string };
+}
+
 export function isAgentBotActivityInputId(clientId: string | null | undefined): boolean {
   return !!clientId && (clientId.startsWith('agent-bot-activity-input:') ||
     clientId.startsWith('agent-bot-activity-review:') || clientId.startsWith('agent-bot-activity-signal:') ||

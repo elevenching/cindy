@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { expect, it, vi } from 'vitest';
-import { routeAgentBotInput } from '../agentBotRoutingHistory.js';
+import { agentBotPreparation, routeAgentBotInput } from '../agentBotRoutingHistory.js';
 import { createNativeActivityTurnWaiters, publishRetriedNativeActivityReply } from '../agentBotNativeTurn.js';
 import type { HostToolRun } from '../../local-agent/server.js';
 import { observeAgentBotCacheRequest } from '../../maker-host/agent-bot-cache-diagnostics.js';
@@ -1020,6 +1020,78 @@ it('shows every receipt to System 1 while allowing only evidence for an existing
     expect(sources).toEqual(replies.map(() => 'activity_receipt'));
   } finally {
     await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it('prepares a silent direct chat, takes over its startup and checks resume and model identity', async () => {
+  const { createAgentBotRoutingRuntimePool } = await import('../agentBotRoutingRuntime.js');
+  const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-prewarm-'));
+  const pool = createAgentBotRoutingRuntimePool();
+  const scope = ['chat', 'bot', null];
+  const waiting = Promise.withResolvers<void>();
+  const call = vi.fn(async () => {});
+  const close = vi.fn(async () => {});
+  const open = vi.fn(async () => {
+    await waiting.promise;
+    return { id: 'new', resumed: false, call, close };
+  });
+  const host = { signal: new AbortController().signal, emit: vi.fn(), invoke: vi.fn() };
+  try {
+    const target = (await agentBotPreparation(directory, scope, 'first'))!;
+    const warming = pool.prepare(target.key, undefined, 'first', open);
+    await pool.prepare(target.key, undefined, 'first', open);
+    const first = pool.open(target.key, undefined, host, open, 'first');
+    waiting.resolve();
+    await warming;
+    const lease = await first;
+    expect(lease.routingRuntime).toBe('prepared');
+    expect(lease.resumed).toBe(false);
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(call).not.toHaveBeenCalled();
+    await lease.close();
+    const checkpoint = { version: 1, offered: {}, resume: 'new', instructionSlot: 'system', modelIdentity: 'first',
+      instructionHash: createHash('sha256').update(JSON.stringify(target.instructions)).digest('hex') };
+    const file = path.join(directory, target.key + '.json');
+    await writeFile(file, JSON.stringify(checkpoint));
+    expect(await agentBotPreparation(directory, scope, 'first')).toMatchObject({ resume: 'new' });
+    expect(await agentBotPreparation(directory, scope, 'other')).toBeUndefined();
+    await writeFile(file, JSON.stringify({ ...checkpoint, pending: 'unconfirmed' }));
+    expect(await agentBotPreparation(directory, scope, 'first')).toBeUndefined();
+    await pool.prepare(target.key, undefined, 'first', open);
+    const changed = await pool.open(target.key, undefined, host, open, 'other');
+    expect(changed.routingRuntime).toBe('fresh');
+    expect(close).toHaveBeenCalledTimes(2);
+    await changed.close();
+  } finally {
+    waiting.resolve();
+    pool.reset();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it('expires unused preparations and falls back to a normal open on a startup failure', async () => {
+  const { createAgentBotRoutingRuntimePool } = await import('../agentBotRoutingRuntime.js');
+  const pool = createAgentBotRoutingRuntimePool();
+  const close = vi.fn(async () => {});
+  const open = vi.fn(async () => ({ id: 'chat', resumed: false, call: async () => {}, close }));
+  const host = { signal: new AbortController().signal, emit: vi.fn(), invoke: vi.fn() };
+  vi.useFakeTimers();
+  try {
+    await pool.prepare('key', undefined, 'model', open);
+    await vi.advanceTimersByTimeAsync(60_001);
+    expect(close).toHaveBeenCalledOnce();
+    const pending = Promise.withResolvers<never>();
+    const warming = pool.prepare('key', undefined, 'model', () => pending.promise);
+    const actual = pool.open('key', undefined, host, open, 'model');
+    pending.reject(new Error('failed to prepare'));
+    await expect(warming).rejects.toThrow('failed to prepare');
+    const lease = await actual;
+    expect(lease.id).toBe('chat');
+    expect(open).toHaveBeenCalledTimes(2);
+    await lease.close();
+  } finally {
+    pool.reset();
+    vi.useRealTimers();
   }
 });
 

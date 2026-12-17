@@ -28,6 +28,7 @@ import { Tip } from '@/components/ui/tooltip';
 import { usePrStatuses } from '@/contexts/PrRefsContext';
 import { UnavailableWorktreeProvider } from '@/contexts/WorktreeContext';
 import { BotAvatar } from '@/features/bots/BotAvatar';
+import { BotActivityHistoryLink } from '@/features/bots/BotActivityHistoryLink';
 import { BotGlanceComputers } from '@/features/bots/BotGlancePopover';
 import { HomeSwitchConfirm, useCompanionHomeSwitch } from '@/features/bots/BotHomeComputerSetting';
 import type { BotChatIdentity } from '@/features/bots/BotSessionContentHeader';
@@ -767,6 +768,9 @@ function BotGlanceTabBodyInner({
             </div>
           ) : null}
 
+          {isAgentBot && !liveBot.deviceId && (
+            <BotActivityHistoryLink botId={liveBot.id} sessionId={ctx.sessionId} />
+          )}
           {!liveBot.deviceId ? (
             <BotPanelAutomationsSection
               botId={liveBot.id}

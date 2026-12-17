@@ -1,4 +1,4 @@
-import { isAgentBotExecutionScope, isAgentBotScopedTask, isCurrentAgentBotContinuationReview, isCancelledActivityInput, readPersistedActivityTerminal } from '../buddyActivity.js';
+import { agentBotDispatchedSessions, isAgentBotExecutionScope, isAgentBotScopedTask, isCurrentAgentBotContinuationReview, isCancelledActivityInput, readPersistedActivityTerminal } from '../buddyActivity.js';
 import { collectAgentBotStartupWork, startupTargetKey } from '../agentBotStartupRecovery.js';
 import { readSessionSenderMessageAnchor } from '../senderMessageAnchor.js';
 import { readFileSync } from 'node:fs';
@@ -3551,4 +3551,107 @@ it('projects each resolved topic into its own bubble and keeps the original for 
     expect(JSON.parse(rows[0]!.content).text).toBe(assignment.text);
     expect(JSON.parse(rows[0]!.agentMeta!).buddyParallel.targets).toEqual([expect.objectContaining({ rootId, assignment })]);
   }
+});
+
+async function directFixture() {
+  const f = fixture();
+  sqlite.exec(`INSERT INTO bot_profile_versions VALUES ('bot', 1, '{"workMode":"agent-duplex"}')`);
+  const review = vi.fn<NonNullable<typeof f.ports.scheduleDirectReview>>();
+  const lane = vi.fn(f.ports.resolveDuplexLane!);
+  const ports = { ...f.ports, scheduleDirectReview: review, resolveDuplexLane: lane,
+    directRootOpen: async (parent: string, rootId: string) => parent === 'lead' && rootId === 'A' };
+  const task = mustRead(await f.service.run({ sessionId: 'lead', requestId: 'A', parallelReplyToClientId: 'A',
+    duplex: { rootId: 'A', inputIds: ['A'], direct: true } },
+  { action: 'dispatch', key: 'direct', title: '核对', message: '只查不改' }, ports));
+  const caller = { sessionId: task.sessionId, inputId: 'buddy-activity:dispatch:' + task.id };
+  const terminal = () => f.service.onTerminal({ ...caller, senderSessionId: 'lead', outcome: 'completed', blocked: () => false }, ports);
+  return { ...f, ports, review, lane, task, caller, terminal };
+}
+
+it('binds direct work to its assistant, holds the private result across restart and delivers once', async () => {
+  const f = await directFixture();
+  const { task, caller, ports, service } = f;
+  expect(await agentBotDispatchedSessions(db, 'lead')).toEqual([task.sessionId]);
+  expect(await agentBotDispatchedSessions(db, 'other')).toEqual([]);
+  expect(await buddyActivityReturnRoute(db, task.sessionId, 'lead')).toBe('direct');
+  expect(await service.reportDirectReceipt(caller, 'other', 'done', 'bad', ports)).toBe(false);
+  expect(await service.reportDirectReceipt({ ...caller, inputId: 'old' }, 'lead', 'done', 'bad', ports)).toBe(false);
+  expect(await service.reportDirectReceipt(caller, 'lead', 'done', 'raw data', ports)).toBe(true);
+  expect(f.review).not.toHaveBeenCalled();
+  await f.terminal();
+  const result = f.review.mock.calls[0]![0];
+  expect(result).toMatchObject({ parent: 'lead', rootId: 'A', failed: false, conclusion: 'raw data' });
+  expect(await service.resolveDirectResult(result, { hold: true }, ports)).toBe(true);
+  expect(f.chat.size).toBe(0);
+  const restart = createBuddyActivityService();
+  await restart.recoverDelivery(ports, () => { throw new Error('recovery'); });
+  expect(f.review).toHaveBeenCalledTimes(2);
+  expect(await restart.resolveDirectResult({ ...result, revision: 0 }, 'stale', ports)).toBe(false);
+  expect(await restart.resolveDirectResult(result, '我核对好了。', ports)).toBe(true);
+  expect(await restart.resolveDirectResult(result, '重复答复', ports)).toBe(false);
+  expect([...f.chat.values()]).toEqual([{ sessionId: 'lead', message: '我核对好了。' }]);
+  expect(f.lane).not.toHaveBeenCalled();
+  expect(f.starts).toEqual([task.sessionId]);
+});
+
+it('steers a running execution with the selected attachment and rejects completion from the previous assignment', async () => {
+  const f = await directFixture();
+  const send = vi.fn(async () => ({ ok: true as const, targetSessionId: f.task.sessionId }));
+  const target = { id: f.task.id, parentSessionId: 'lead', childSessionId: f.task.sessionId, rootId: 'A', inputIds: ['supplement'] };
+  const ports = { ...f.ports, sendDuplexContinuation: send };
+  const files = [{ id: 'photo', name: 'photo.png', mimeType: 'image/png', path: '', category: 'image' as const, ext: 'png', size: 1 }];
+  expect(await f.service.appendDuplexGoals(target, '按这张图', ports, files, { direct: true, delivery: 'steer' })).toBe(true);
+  expect(send).toHaveBeenCalledWith(expect.objectContaining({ files, delivery: 'steer', childSessionId: f.task.sessionId }));
+  expect(await f.service.reportDirectReceipt(f.caller, 'lead', 'done', 'old', ports)).toBe(false);
+  expect(await f.service.appendDuplexGoals(target, '按这张图', ports, files, { direct: true })).toBe(true);
+  expect(send).toHaveBeenCalledTimes(1);
+});
+
+it('retains the old report protocol for direct execution and marks missing reports as unverified', async () => {
+  const f = await directFixture();
+  await f.terminal();
+  const pending = f.review.mock.calls[0]![0];
+  expect(pending.failed).toBe(true);
+  expect(await f.service.resolveDirectResult(pending, '尚未核实。', f.ports)).toBe(true);
+  const next = { id: f.task.id, parentSessionId: 'lead', childSessionId: f.task.sessionId, rootId: 'A', inputIds: ['next'] };
+  const sent: string[] = [];
+  const ports = { ...f.ports, sendDuplexContinuation: async ({ clientId }: { clientId: string }) => {
+    sent.push(clientId);
+    return { ok: true as const, targetSessionId: f.task.sessionId };
+  } };
+  expect(await f.service.appendDuplexGoals(next, '再查一次', ports, undefined, { direct: true })).toBe(true);
+  const caller = { sessionId: f.task.sessionId, inputId: sent[0]! };
+  const current = mustRead(await f.service.run(caller, { action: 'read' }, ports));
+  mustRead(await f.service.run(caller, { action: 'report', activity_id: f.task.id, expected_revision: current.revision,
+    phase: 'completed', progress: '查完', conclusion: '已核实', evidence: '文件' }, ports));
+  await f.service.onTerminal({ ...caller, senderSessionId: 'lead', outcome: 'completed', blocked: () => false }, ports);
+  expect(f.review.mock.calls.at(-1)?.[0]).toMatchObject({ inputIds: ['next'], failed: false, conclusion: '已核实' });
+  expect(f.lane).not.toHaveBeenCalled();
+});
+
+it('settles a held result and the second answer in a single recoverable publication', async () => {
+  const f = await directFixture();
+  const ports = { ...f.ports, directRootOpen: async () => true };
+  const second = mustRead(await f.service.run({ sessionId: 'lead', requestId: 'A2', parallelReplyToClientId: 'A',
+    duplex: { rootId: 'B', inputIds: ['A'], direct: true } },
+  { action: 'dispatch', key: 'direct', title: '第二项', message: '核对另一项', project_path: '/work' }, ports));
+  const other = { sessionId: second.sessionId, inputId: 'buddy-activity:dispatch:' + second.id };
+  expect(await f.service.reportDirectReceipt(f.caller, 'lead', 'done', 'first', ports)).toBe(true);
+  await f.terminal();
+  const first = f.review.mock.calls[0]![0];
+  expect(await f.service.resolveDirectResult(first, { hold: true }, ports)).toBe(true);
+  expect(await f.service.reportDirectReceipt(other, 'lead', 'blocked', 'second', ports)).toBe(true);
+  await f.service.onTerminal({ ...other, senderSessionId: 'lead', outcome: 'completed', blocked: () => false }, ports);
+  const next = f.review.mock.calls.at(-1)![0];
+  expect(next.failed).toBe(true);
+  const failedPublish = { ...ports, publish: async () => { throw new Error('offline'); } };
+  await expect(f.service.resolveDirectResult(next, '第一项查完，第二项仍受阻。', failedPublish, [first])).rejects.toThrow('offline');
+  await createBuddyActivityService().recoverDelivery(ports, () => { throw new Error('recovery'); });
+  const projects = await f.service.listDuplexProjects('lead', ports, { exhaustive: true });
+  const [deliveryId] = f.chat.keys();
+  expect(projects.map(p => p.delivery?.clientId)).toEqual([deliveryId, deliveryId]);
+  expect(f.chat.size).toBe(1);
+  expect(projects.find(p => p.rootId === 'B')?.view.phase).toBe('failed');
+  expect(await f.service.resolveDirectResult(first, '重复', ports)).toBe(false);
+  expect(f.lane).not.toHaveBeenCalled();
 });

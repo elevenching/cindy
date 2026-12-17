@@ -60,6 +60,7 @@ export interface AgentBotActivityIdentity {
 }
 
 export interface AgentBotInputTarget extends AgentBotActivityIdentity {
+  directSession?: { projectPath: string | null } | { sessionId: string; delivery?: 'steer' } | { current: true; delivery?: 'steer' };
   rootId: string;
   rootInputId?: string;
   new?: { kind: 'question' | 'project'; goal: string };

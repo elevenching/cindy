@@ -42,6 +42,7 @@ export function agentBotMergedReplyInstruction(inputs: readonly (Input & { part?
 }
 
 export interface ActivitySummary {
+  dispatchPending?: boolean;
   id: string;
   kind: ActivityKind;
   goal: string;
@@ -77,6 +78,7 @@ export interface AgentBotRoutingMessage {
 }
 
 interface RoutingContextIndex {
+  allowDirect?: boolean;
   receiptEvidence?: boolean;
   quotedId?: string;
   turns: readonly AgentBotRoutingTurn[];
@@ -93,6 +95,7 @@ interface RoutingContextIndex {
 }
 
 export type RouteTarget = ({ activityId: string; intent?: AgentBotTargetIntent } | { new: NonNullable<AgentBotInputTarget['new']> }) & {
+  directSession?: AgentBotInputTarget['directSession'];
   part?: string;
   assignment?: AgentBotInputTarget['assignment'];
   context?: AgentBotRouteContext;
@@ -102,6 +105,8 @@ export type RouteTarget = ({ activityId: string; intent?: AgentBotTargetIntent }
 } & AgentBotActivityIdentity & AgentBotAuthority;
 
 export interface RouteNotice {
+  openSessionId?: string;
+  hold?: boolean;
   reply?: string;
   statusActivityIds?: string[];
   clarification?: string;
@@ -312,7 +317,7 @@ export function readAgentBotRoute(text: string | Record<string, unknown>, candid
     const partial = multiple && index?.partialTargets !== false;
     const existingOnly = route.targets.every(target => target && typeof target === 'object' && !Object.hasOwn(target, 'new'));
     const shared = route.sharedRequest === true && multiple && index?.inputText && route.targets.every(target =>
-      target?.new && target.part === undefined && typeof target.speakerLabel === 'string')
+      target?.new && target.part === undefined && (typeof target.speakerLabel === 'string' || index.allowDirect && target.send_to_session))
       ? index.inputText : undefined;
     if (route.sharedRequest !== undefined && !shared) throw new Error('Invalid shared Agent Bot request.');
     if (route.groupScope !== undefined && route.groupScope !== 'all' && route.groupScope !== 'each') {
@@ -488,6 +493,7 @@ export interface AgentBotDuplexRun {
 export interface AgentBotRunReplyObject {
   statusText?: string;
   publicationHandled?: true;
+  dispatched?: true;
   outcome?: 'completed' | 'failed';
   archived?: boolean;
   conclusion?: string;
@@ -583,10 +589,13 @@ export function agentBotNewActivityId(inputId: string, index: number) {
   return index === 0 ? inputId : 'activity-' + createHash('sha256').update(JSON.stringify([inputId, index])).digest('hex').slice(0, 40);
 }
 
+function canBatch(job: QueuedDecision) {
+  return !job.retryAlone && !job.input.replyToClientId && job.ports.decideBatch && !job.rootId && !job.targets
+    && (!job.input.activityRootId || job.observeOnly);
+}
+
 function takeDecisions(queue: QueuedDecision[]) {
   const first = queue[0]!;
-  const canBatch = (job: QueuedDecision) => !job.retryAlone && !job.input.replyToClientId && job.ports.decideBatch && !job.rootId && !job.targets
-    && (!job.input.activityRootId || job.observeOnly);
   const boundary = queue.findIndex(job => !canBatch(job));
   const user = queue.findIndex(job => job.ownerDecision);
   if (user >= 0 && (first.retryAlone || boundary === user || (first.retriedBackground && !canBatch(first)))
@@ -618,6 +627,7 @@ function takeDecisions(queue: QueuedDecision[]) {
 }
 
 interface Chat {
+  steer?: () => void;
   decisions: QueuedDecision[];
   yieldBackground?: () => void;
   applying?: symbol;
@@ -650,6 +660,7 @@ function routingFailureIssue(error: unknown): AgentBotRoutingIssue {
 }
 
 class DeferredObservation extends Error {}
+class RebatchOwnerInputs extends Error {}
 
 async function observeBackground<T>(chat: Chat, decide: (signal: AbortSignal) => Promise<T>) {
   const controller = new AbortController();
@@ -687,6 +698,7 @@ function summarizeActivity(activity: Activity): ActivitySummary {
       lastOutcome: activity.lastOutcome,
       projects: activity.projects,
     }),
+    ...(activity.inputs.some(entry => entry.target?.directSession && entry.target.new) && { dispatchPending: true }),
     pendingInputs: activity.sealed || activity.toolStarted ? [] : activity.inputs.filter(entry => !entry.target?.part && !entry.target?.assignment).map(({ input }) => ({
       id: input.clientId, text: input.text || input.attachmentNames?.join(', ') || '',
     })),
@@ -708,7 +720,7 @@ async function drainRouting(chat: Chat): Promise<void> {
   } while (routing !== chat.routing);
 }
 
-export function createAgentBotDuplex() {
+export function createAgentBotDuplex(ownerBurstMs = 0) {
   const chats = new Map<string, Chat>();
 
   function chatFor(sessionId: string): Chat {
@@ -735,6 +747,7 @@ export function createAgentBotDuplex() {
     if (ownerDecision) {
       chat.routingCount++;
       chat.yieldBackground?.();
+      if (!chat.applying && !rootId && !targets && !input.replyToClientId && !input.activityRootId && !chat.decisions.length) chat.steer?.();
     }
     chat.decisions.push({ input, ports, rootId, targets, observeOnly, ownerDecision, queuedAt: performance.now() });
     scheduleDecision(chat, ports);
@@ -743,10 +756,22 @@ export function createAgentBotDuplex() {
   function scheduleDecision(chat: Chat, ports: AgentBotDuplexPorts) {
     chat.routing = chat.routing.then(async () => {
       if (!chat.decisions.length || chat.controller.signal.aborted) return;
+      const first = chat.decisions[0]!;
+      if (ownerBurstMs && chat.decisions.length === 1 && first.ownerDecision && canBatch(first)) {
+        const remaining = ownerBurstMs - (performance.now() - first.queuedAt);
+        if (remaining > 0) await new Promise<void>(resolve => setTimeout(resolve, remaining));
+        if (!chat.decisions.length || chat.controller.signal.aborted) return;
+      }
       const batch = takeDecisions(chat.decisions);
       try {
         await processDecisions(chat, batch);
       } catch (error) {
+        if (error instanceof RebatchOwnerInputs && batch.length === 1 && !chat.controller.signal.aborted) {
+          chat.decisions.unshift(...batch);
+          chat.routingCount++;
+          scheduleDecision(chat, ports);
+          return;
+        }
         if (!(error instanceof DeferredObservation) || batch.some(job => job.ownerDecision)) throw error;
         for (const job of batch) job.retriedBackground = true;
         chat.decisions.unshift(...batch);
@@ -850,9 +875,9 @@ export function createAgentBotDuplex() {
       const group = activity.inputs[0]?.decisionGroup;
       if (group && group === chat.applying) return;
       const headIntent = activity.inputs[0]?.target?.intent;
-      const split = headIntent || activity.inputs[0]?.input.receipt
+      const split = headIntent || activity.inputs[0]?.target?.directSession || activity.inputs[0]?.input.receipt
         ? 1
-        : activity.inputs.findIndex(entry => Boolean(entry.input.receipt || entry.target?.intent || entry.target?.afterDelivery
+        : activity.inputs.findIndex(entry => Boolean(entry.input.receipt || entry.target?.directSession || entry.target?.intent || entry.target?.afterDelivery
           || entry.decisionGroup !== group || entry.target?.assignment || (!group && entry.target?.part)));
       const batch = activity.inputs.slice(0, activity.inputs[0]?.target?.afterDelivery || activity.inputs[0]?.target?.assignment ? 1 : split === -1 ? undefined : Math.max(1, split));
       const { ports } = batch[batch.length - 1]!;
@@ -904,7 +929,7 @@ export function createAgentBotDuplex() {
           result = reply.outcome === 'failed' ? 'failed' : 'completed';
           if (result === 'failed') failureReason = reply.failureReason ?? 'Agent Bot activity could not finish';
           if (reply.conclusion) activity.conclusion = reply.conclusion;
-          delegated = false;
+          delegated = reply.dispatched === true;
         } else {
           const published = typeof reply === 'string'
             ? await ports.publish(activity.id, inputs, text)
@@ -1165,6 +1190,7 @@ export function createAgentBotDuplex() {
           ...('intent' in target && target.intent && { intent: target.intent }),
           ...(target.afterDelivery && { afterDelivery: target.afterDelivery }),
           ...(target.assignment && { assignment: target.assignment }),
+          ...(target.directSession && { directSession: target.directSession }),
           part: target.part, context: target.context, attachmentIds: target.attachmentIds, useQuote: target.useQuote,
           groupScope: grants.get(rootId)?.scope ?? target.groupScope,
           state: 'running',
@@ -1201,6 +1227,7 @@ export function createAgentBotDuplex() {
             const reply = notice.reply;
             if (reply || notice.issue || notice.statusActivityIds || notice.clarification !== undefined) {
               await ports.notice?.(input, { reply, statusActivityIds: notice.statusActivityIds, clarification: notice.clarification,
+                ...(notice.openSessionId && { openSessionId: notice.openSessionId }),
                 ...(notice.issue && { issue: notice.issue }) }).catch(ports.warn);
             }
           }
@@ -1284,7 +1311,7 @@ export function createAgentBotDuplex() {
             if (activity === target || activity.sealed || activity.toolStarted || activity.project) continue;
             const movable = activity.inputs.filter(entry => !entry.input.receipt && !entry.input.activityRootId
               && !entry.input.replyToClientId && !entry.input.attachmentNames?.length && !entry.target?.part && !entry.target?.assignment
-              && !entry.target?.intent && !entry.target?.afterDelivery && !entry.target?.correlationId && !entry.target?.attachmentIds
+              && !entry.target?.directSession && !entry.target?.intent && !entry.target?.afterDelivery && !entry.target?.correlationId && !entry.target?.attachmentIds
               && !entry.target?.context?.constraints?.length && !entry.target?.context?.messages?.length
               && moves.includes(entry.input.clientId));
             for (const entry of movable) {
@@ -1310,7 +1337,7 @@ export function createAgentBotDuplex() {
       if (withdrawals.length) await Promise.all(withdrawals);
       pump(chat);
     } catch (error) {
-      if (error instanceof DeferredObservation && !retriedBackground) throw error;
+      if (error instanceof RebatchOwnerInputs || error instanceof DeferredObservation && !retriedBackground) throw error;
       if (!chat.controller.signal.aborted) {
         ports.warn(error);
         if (canRetryRouting && await ports.failRouting?.(input, routingFailureIssue(error)).catch(failure => {
@@ -1346,6 +1373,44 @@ export function createAgentBotDuplex() {
   }
 
   return {
+    onDecision(sessionId: string, steer: () => void) {
+      const chat = chatFor(sessionId);
+      chat.steer = steer;
+      return () => { if (chat.steer === steer) chat.steer = undefined; };
+    },
+    async review(sessionId: string, run: (signal: AbortSignal, activities: ActivitySummary[]) => Promise<void>, inputIds: readonly string[] = []) {
+      const chat = chatFor(sessionId);
+      while (!chat.controller.signal.aborted) {
+        const activities = [...chat.activities.values()];
+        const dispatching = activities.filter(activity => activity.inputs.some(entry =>
+          entry.target?.directSession && inputIds.includes(entry.input.clientId)));
+        if (dispatching.length) {
+          const running = dispatching.some(activity => activity.running) ? dispatching : activities;
+          const completions = running.flatMap(activity => activity.running && activity.runCompletion ? [activity.runCompletion] : []);
+          if (completions.length) {
+            await Promise.race(completions);
+            continue;
+          }
+        }
+        const result = chat.routing.then(async () => {
+          chat.controller.signal.throwIfAborted();
+          if (chat.routingCount) return false;
+          const controller = new AbortController();
+          chat.yieldBackground = () => controller.abort();
+          try {
+            await run(AbortSignal.any([controller.signal, chat.controller.signal]), [...chat.activities.values()].map(summarizeActivity));
+            return !controller.signal.aborted;
+          } catch (error) {
+            if (!controller.signal.aborted) throw error;
+            return false;
+          } finally {
+            chat.yieldBackground = undefined;
+          }
+        });
+        chat.routing = result.then(() => {}, () => {});
+        if (await result) return;
+      }
+    },
     async submit(input: Input | undefined, ports: AgentBotDuplexPorts, restoreSelection = false) {
       const scope = chatFor(ports.sessionId);
       await admit(scope, async () => {
@@ -1456,6 +1521,8 @@ export async function runAgentBotModel(
   signal: AbortSignal,
   invoke?: HostToolRun['invoke'],
   observe?: {
+    preview?: { update(text: string): void; clear(): void };
+    onDecision?(steer: () => void): () => void;
     beforeSend(runtime: LocalAgentRuntime): Promise<void>;
     complete(runtime: LocalAgentRuntime, meta: { compacted: boolean; usage?: { input: number; cached: number }; modelMs: number; firstTextMs?: number; runtime?: string }): Promise<void>;
     waitForCompaction?: boolean;
@@ -1466,6 +1533,9 @@ export async function runAgentBotModel(
   let runtime: LocalAgentRuntime | undefined;
   let text = '';
   let ended = false;
+  let releaseDecision: (() => void) | undefined;
+  let rebatch = false;
+  let grace: ReturnType<typeof setTimeout> | undefined;
   let compacted = false;
   let usage: { input: number; cached: number } | undefined;
   const beganAt = performance.now();
@@ -1487,10 +1557,14 @@ export async function runAgentBotModel(
         if (type === 'usage' && data && typeof data === 'object' && 'input' in data && 'cached' in data
           && typeof data.input === 'number' && typeof data.cached === 'number') usage = { input: data.input, cached: data.cached };
         if (ended) return;
-        if (type === 'tool_started') text = '';
+        if (type === 'tool_started') {
+          observe?.preview?.clear();
+          text = '';
+        }
         if (type === 'text' && typeof data === 'string') {
           if (data) firstTextMs ??= Math.round(performance.now() - beganAt);
           text += data;
+          if (!rebatch) observe?.preview?.update(text);
         }
         if (type === 'turn_end') {
           ended = true;
@@ -1503,7 +1577,17 @@ export async function runAgentBotModel(
     await observe?.beforeSend(runtime);
     stop.throwIfAborted();
     void runtime.call('send', { parts: [{ type: 'text', text: prompt }] }).catch(() => settle(false));
-    if (!await terminal) throw new AgentBotRoutingUnavailable('Agent Bot model did not finish.');
+    releaseDecision = observe?.onDecision?.(() => {
+      if (ended || rebatch || stop.aborted || !runtime) return;
+      rebatch = true;
+      observe?.preview?.clear();
+      grace = setTimeout(abort, BACKGROUND_USER_GRACE_MS);
+      const text = JSON.stringify({ source: 'inbox', instruction: 'A new user message arrived. End this draft now with {}. Both inputs will follow together for one decision.' });
+      void runtime.call('steer', { parts: [{ type: 'text', text }] }).catch(abort);
+    });
+    const success = await terminal;
+    if (rebatch && !signal.aborted) throw new RebatchOwnerInputs();
+    if (!success) throw new AgentBotRoutingUnavailable('Agent Bot model did not finish.');
     stop.throwIfAborted();
     if (observe) {
       const modelMs = Math.round(performance.now() - beganAt);
@@ -1514,6 +1598,9 @@ export async function runAgentBotModel(
     }
     return text.trim();
   } finally {
+    ended = true;
+    releaseDecision?.();
+    if (grace) clearTimeout(grace);
     stop.removeEventListener('abort', abort);
     await runtime?.close();
   }

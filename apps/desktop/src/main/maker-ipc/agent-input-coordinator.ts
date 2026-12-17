@@ -1697,6 +1697,10 @@ export class AgentInputCoordinator {
     this.maybePersistQueueSnapshot(sessionId);
   }
 
+  getPendingQueueLength(sessionId: string): number {
+    return this.states.get(sessionId)?.pendingQueue.length ?? 0;
+  }
+
   getQueueControlSnapshot(
     sessionId: string,
   ): Pick<AgentInputProjection, 'pendingQueue' | 'steeringQueueClientIds'> {

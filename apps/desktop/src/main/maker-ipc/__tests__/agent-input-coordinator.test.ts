@@ -27085,6 +27085,7 @@ describe('AgentInputCoordinator manual queue merge', () => {
     const internalStates = (h.coordinator as unknown as { states: Map<string, unknown> }).states;
     for (let i = 0; i < 30; i += 1) {
       h.coordinator.getProjection(`probe-${i}`);
+      expect(h.coordinator.getPendingQueueLength(`probe-${i}`)).toBe(0);
       expect(h.coordinator.getClearBoundaryMs(`probe-${i}`)).toBeNull();
       expect(h.coordinator.isGenerationCurrent(`probe-${i}`, 0)).toBe(true);
     }
@@ -27092,6 +27093,7 @@ describe('AgentInputCoordinator manual queue merge', () => {
 
     h.setRunning(true);
     h.coordinator.enqueue('busy-closed', makeItem('q1', 'keep me'));
+    expect(h.coordinator.getPendingQueueLength('busy-closed')).toBe(1);
     h.coordinator.onSessionClosed('busy-closed');
 
     for (let i = 0; i < 270; i += 1) {

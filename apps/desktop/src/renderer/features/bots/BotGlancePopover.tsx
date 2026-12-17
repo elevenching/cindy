@@ -11,7 +11,6 @@ import {
   type RightSidebarHostBridge,
 } from '@/features/right-sidebar/lib/rightSidebarHostContext';
 import { ensureBotGlanceOverviewTab, toggleBotGlanceTab } from '@/features/right-sidebar/lib/openBotGlanceTab';
-import { toggleBotActivityTab } from '@/features/right-sidebar/lib/openTopicTab';
 import { getBucket as getSidebarTabBucket, subscribe as subscribeSidebarTabs } from '@/features/right-sidebar/store';
 
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
@@ -49,7 +48,7 @@ import { cloudRemoteBots, withoutCloudCompanions, withoutShadowedBots } from './
 import { useCompanionCloud } from './companionCloudStore';
 import { cindyDeviceKey, cindyDeviceOptions, isCindyDeviceBot, taskCreatorFilterKey } from './cindyDeviceRoster';
 import { useRemoteBots, useRemoteCindyIds } from './useRemoteBots';
-import { hydrateDmThreadTabState } from './botGroupSidebarSession';
+import { BotActivityHistoryLink } from './BotActivityHistoryLink';
 import { useAgentBotActivities } from './useAgentBotActivities';
 
 const TASK_PREVIEW = 5;
@@ -538,57 +537,32 @@ export function BotGlanceButton({
   }, [rightSidebarCollapsed, rightSidebarDetached, rightSidebarHost, sessionId]);
   if (!sessionId) return null;
 
-  if (isAgentBot) {
-    const label = activeCount
-      ? `${t('bots.glance.open', { name: bot.name })} · ${t('bots.duplex.active', { count: activeCount })}`
-      : t('bots.glance.open', { name: bot.name });
-    const activeTabId = visibleTabId === undefined ? sidebarBucket?.activeTabId : visibleTabId;
-    const activeTab = sidebarBucket?.tabs.find((tab) => tab.id === activeTabId);
-    const panelActive = !rightSidebarDetached && !rightSidebarCollapsed
-      && activeTab?.kind === 'dm-thread' && hydrateDmThreadTabState(activeTab.state).activity === true;
-    return (
-      <Tip text={label}>
-        <button
-          type="button"
-          data-testid="bot-glance-button"
-          aria-label={label}
-          aria-pressed={panelActive}
-          onClick={() => {
-            void toggleBotActivityTab({
-              botId: bot.id,
-              rootSessionId: sessionId,
-              rightSidebarCollapsed,
-              visibleTabId,
-            });
-          }}
-          style={WINDOW_NO_DRAG_STYLE}
-          className={cn(
-            'cindy-button-frame relative flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition-colors enabled:[&:not([aria-disabled=true])]:hover:[--button-face-bg:var(--surface-hover)] enabled:[&:not([aria-disabled=true])]:active:[--button-face-bg:var(--surface-hover)] enabled:hover:text-[var(--text-primary)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
-            panelActive && '[--button-face-bg:var(--surface-hover)] text-[var(--text-primary)]',
-          )}
+  const activeTabId = visibleTabId === undefined ? sidebarBucket?.activeTabId : visibleTabId;
+  const activeTab = sidebarBucket?.tabs.find(tab => tab.id === activeTabId);
+  const docked = rightSidebarHost && !rightSidebarDetached;
+  const triggerClass = (active: boolean) => cn(
+    'cindy-button-frame relative flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition-colors enabled:[&:not([aria-disabled=true])]:hover:[--button-face-bg:var(--surface-hover)] enabled:[&:not([aria-disabled=true])]:active:[--button-face-bg:var(--surface-hover)] enabled:hover:text-[var(--text-primary)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
+    active && '[--button-face-bg:var(--surface-hover)] text-[var(--text-primary)]',
+  );
+  const title = t('bots.glance.open', { name: bot.name });
+  const label = activeCount ? `${title} · ${t('bots.duplex.active', { count: activeCount })}` : title;
+  const icon = (
+    <>
+      <LayoutGrid size={15} aria-hidden />
+      {activeCount > 0 && (
+        <span
+          aria-hidden
+          data-agent-activity-badge={waiting ? 'waiting' : 'running'}
+          className={cn('absolute -right-1 -top-1 min-w-3.5 rounded-full px-0.5 text-center text-10 tabular-nums',
+            waiting ? 'bg-[var(--card-status-awaiting)] text-[var(--surface-on-card)]'
+              : 'bg-[var(--surface-chip)] text-[var(--text-primary)]')}
         >
-          <LayoutGrid size={15} aria-hidden />
-          {activeCount > 0 && (
-            <span
-              aria-hidden
-              data-agent-activity-badge={waiting ? 'waiting' : 'running'}
-              className={cn('absolute -right-1 -top-1 min-w-3.5 rounded-full px-0.5 text-center text-10 tabular-nums',
-                waiting ? 'bg-[var(--card-status-awaiting)] text-[var(--surface-on-card)]'
-                  : 'bg-[var(--surface-chip)] text-[var(--text-primary)]')}
-            >
-              {activeCount}
-            </span>
-          )}
-        </button>
-      </Tip>
-    );
-  }
-
-  const label = t('bots.glance.open', { name: bot.name });
-
-  if (rightSidebarHost && !rightSidebarDetached) {
-    const activeTabId = visibleTabId === undefined ? sidebarBucket?.activeTabId : visibleTabId;
-    const activeTab = sidebarBucket?.tabs.find((tab) => tab.id === activeTabId);
+          {activeCount}
+        </span>
+      )}
+    </>
+  );
+  if (docked) {
     const panelActive = !rightSidebarCollapsed && activeTab?.kind === 'bot-glance';
     return (
       <Tip text={label}>
@@ -597,22 +571,13 @@ export function BotGlanceButton({
           data-testid="bot-glance-button"
           aria-label={label}
           aria-pressed={panelActive}
-          onClick={() => {
-            void toggleBotGlanceTab({
-              sessionId,
-              bot,
-              cloudHome,
-              rightSidebarCollapsed,
-              visibleTabId,
-            });
-          }}
-          className={cn(
-            'cindy-button-frame relative flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition-colors enabled:[&:not([aria-disabled=true])]:hover:[--button-face-bg:var(--surface-hover)] enabled:[&:not([aria-disabled=true])]:active:[--button-face-bg:var(--surface-hover)] enabled:hover:text-[var(--text-primary)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
-            panelActive && '[--button-face-bg:var(--surface-hover)] text-[var(--text-primary)]',
-          )}
+          onClick={() => void toggleBotGlanceTab({
+            sessionId, bot, cloudHome, rightSidebarCollapsed, visibleTabId,
+          })}
+          className={triggerClass(panelActive)}
           style={WINDOW_NO_DRAG_STYLE}
         >
-          <LayoutGrid size={15} aria-hidden />
+          {icon}
         </button>
       </Tip>
     );
@@ -626,13 +591,10 @@ export function BotGlanceButton({
           type="button"
           data-testid="bot-glance-button"
           aria-label={label}
-          className={cn(
-            'cindy-button-frame relative flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition-colors enabled:[&:not([aria-disabled=true])]:hover:[--button-face-bg:var(--surface-hover)] enabled:[&:not([aria-disabled=true])]:active:[--button-face-bg:var(--surface-hover)] enabled:hover:text-[var(--text-primary)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
-            open && '[--button-face-bg:var(--surface-hover)] text-[var(--text-primary)]',
-          )}
+          className={triggerClass(open)}
           style={WINDOW_NO_DRAG_STYLE}
         >
-          <LayoutGrid size={15} aria-hidden />
+          {icon}
         </button>
       </PopoverTrigger></Tip>
       <PopoverContent
@@ -660,6 +622,11 @@ export function BotGlanceButton({
           />
         </Section>
         <Activity bot={bot} onClose={() => setOpen(false)} />
+        {isAgentBot && (
+          <div className="px-2 pb-2">
+            <BotActivityHistoryLink botId={bot.id} sessionId={sessionId} onClose={() => setOpen(false)} />
+          </div>
+        )}
       </PopoverContent>
     </Popover>
     {cloudHome ? <HomeSwitchConfirm bot={{ id: bot.id, name: bot.name }} state={homeSwitch} /> : null}

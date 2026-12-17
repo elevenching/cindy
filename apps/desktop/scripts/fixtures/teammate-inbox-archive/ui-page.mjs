@@ -31,7 +31,9 @@ export default {
   },
   cases: { default: { about: 'Archive a row, move it to processed, and undo from the toast' } },
   async ready(page) {
-    await page.getByTestId('bot-glance-panel').getByText('整理项目反馈', { exact: true }).first().waitFor();
+    const panel = page.getByTestId('bot-glance-panel');
+    await panel.getByTestId('bot-glance-section-active').locator('button[aria-expanded="false"]').first().click();
+    await panel.getByText('整理项目反馈', { exact: true }).first().waitFor();
   },
   async check(page, ui) {
     const panel = page.getByTestId('bot-glance-panel');
@@ -45,12 +47,13 @@ export default {
     await ui.capture('archive-on-hover', { locator: panel });
     await archive.click();
     const processed = panel.getByTestId('bot-glance-section-archived');
+    await processed.locator('button[aria-expanded="false"]').first().click();
     await processed.locator('[data-session-id="panel-archive"]').waitFor();
     const undo = page.getByRole('button', { name: await ui.t('shortcuts.toast.undo'), exact: true });
     await undo.waitFor();
     await ui.capture('archived-with-undo');
     await undo.click();
-    await panel.getByTestId('bot-glance-section-inbox').locator('[data-session-id="panel-archive"]').waitFor();
+    await panel.getByTestId('bot-glance-section-active').locator('[data-session-id="panel-archive"]').waitFor();
     assert.equal(await processed.locator('[data-session-id="panel-archive"]').count(), 0);
   },
 };

@@ -166,9 +166,10 @@ import {
 import { agentBotCoordinator, discussionEvidence, readAgentBotDiscussionPost, readAgentBotNextWave,
   runAgentBotDiscussion, summarizeAgentBotParticipants, checkAgentBotParticipants } from './agentBotCollaboration.js';
 import { clearAgentBotCacheDiagnostics } from '../maker-host/agent-bot-cache-diagnostics.js';
+import { publicReply, selectDirectTasks, type DirectResult } from './agentBotDirect.js';
 import { AgentBotModelSwitchUnavailable, createAgentBotRoutingRuntimePool } from './agentBotRoutingRuntime.js';
 import { resolveAgentBotMainChatRoute, type AgentBotDiscriminatorRoute } from './agentBotMainChatRoute.js';
-import { routeAgentBotBatch, routeAgentBotInput, type AgentBotRoutingOptions } from './agentBotRoutingHistory.js';
+import { agentBotPreparation, routeAgentBotBatch, routeAgentBotInput, type AgentBotRoutingOptions } from './agentBotRoutingHistory.js';
 import { createNativeActivityTurnWaiters, NativeActivityIdleTimeout, publishRetriedNativeActivityReply } from './agentBotNativeTurn.js';
 import { createAgentBotIdleArchiveScheduler } from './agentBotIdleArchive.js';
 import { cleanupSessionRuntimeForTerminalStatus } from '../localDb/sessionRuntimeCleanup.js';
@@ -1514,7 +1515,7 @@ import { resolveOrcaImageAttachmentInput } from './orcaImageAttachments.js';
 import { buildOrcaQueueDispatchNote } from './orcaQueueNote.js';
 import { createOrcaWorkerReportQueue, type OrcaWorkerReportQueue } from './orcaWorkerReportQueue.js';
 import { OrcaWorkerPermissionConfirmBridge } from './orcaWorkerPermissionConfirmBridge.js';
-import { assertTaskActionCurrent, runTaskActionRequest, runTaskActionRewindBoundary, captureTaskActionGuard, captureTaskActionSyncGuard, captureTaskActionDeliveryGuard, bindTaskActionInput, copyTaskActionDeliveryCallbacks, preserveLocalTaskActionDeliveryGuard, hasTaskActionAuthorization, readTaskActionDispatchReceipt, taskActionInputEditGuard, taskActionInputGuard, settleTaskActionInput, type TaskActionDeliveryGuard, type TaskActionConfirmation } from './taskActionAuthorization.js';
+import { assertTaskActionCurrent, runTaskActionRequest, runTaskActionRewindBoundary, captureTaskActionGuard, captureTaskActionSyncGuard, captureTaskActionDeliveryGuard, bindTaskActionInput, copyTaskActionDeliveryCallbacks, preserveLocalTaskActionDeliveryGuard, hasTaskActionAuthorization, isTaskActionAdmittedByReceiptRoute, readTaskActionDispatchReceipt, taskActionInputEditGuard, taskActionInputGuard, settleTaskActionInput, type TaskActionDeliveryGuard, type TaskActionConfirmation } from './taskActionAuthorization.js';
 import { createRestoredLocalTaskActionDeliveryGuard } from './taskActionHost.js';
 import {
   getOrcaWorkerDiagnosticStatusReadOnly,
@@ -17810,10 +17811,26 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     owner.assertCurrent();
     return outcome;
   };
+  const scheduledDirect = new Set<string>();
+  let reviewDirect: (result: DirectResult, assertOwner: () => void) => Promise<void>;
   const buddyReceiptPorts = (owner: ReturnType<typeof buddyActivityOwner>, executionContext?: string,
     continuationOwnerRequest?: AgentBotContinuationReviewScope) => ({
     ...owner,
     closeout: buddyActivityCloseout(owner),
+    directRootOpen: async (parent: string, rootId: string) => {
+      const profile = await readLocalBuddy(owner, parent);
+      const root = await readAgentBotActivityRoot(owner.db, parent, rootId);
+      owner.assertCurrent();
+      return Boolean(profile.duplex && root && readAgentBotArchiveTime(root.agentMeta, rootId) === null);
+    },
+    scheduleDirectReview: (result: DirectResult) => {
+      const key = JSON.stringify([result.parent, result.activityId, result.revision]);
+      if (scheduledDirect.has(key)) return;
+      scheduledDirect.add(key);
+      void Promise.resolve().then(() => reviewDirect(result, owner.assertCurrent))
+        .catch(() => log.warn('Agent Bot direct result pending recovery'))
+        .finally(() => scheduledDirect.delete(key));
+    },
     deviceId: getSelfDeviceId(),
     publish: async (...args: Parameters<BuddyOwner['publish']>) => {
       const [parent, clientId, , , , sources] = args;
@@ -17943,7 +17960,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return (await readInputDeliveryReceipts(child, [clientId], { readOnly: true }))
         .some(receipt => receipt.state === 'pending' || receipt.state === 'accepted');
     },
-    sendDuplexContinuation: async ({ parentSessionId, childSessionId, rootId, sourceClientId, clientId, message, files, buddyActivity }: {
+    sendDuplexContinuation: async ({ parentSessionId, childSessionId, rootId, sourceClientId, clientId, message, files, buddyActivity, delivery }: {
+      delivery?: 'steer';
       parentSessionId: string; childSessionId: string; rootId?: string; sourceClientId?: string; clientId: string; message: string; files?: AgentInputQueuedMessage['files']; buddyActivity?: MessageSourceBuddyActivityReply;
     }) => {
       const profile = await readLocalBuddy(owner, parentSessionId);
@@ -17967,7 +17985,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         ...(buddyActivity ? { buddyActivity } : {}),
         message: rootId ? await prepareAgentBotAssignment(owner, { parentSessionId, rootId, sessionId: childSessionId }, clientId, message, executionContext) : message,
         ...(rootId && { persistedContent: message }),
-        forceQueue: true, resumeWithStoredPermissionMode: true, inheritTargetPlanMode: true,
+        delivery, forceQueue: true, resumeWithStoredPermissionMode: true, inheritTargetPlanMode: true,
         autoReviewUserText, reuseBuddyActivityExecution: true,
         assertDispatchCurrent: () => {
           owner.assertCurrent();
@@ -20232,8 +20250,55 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     throw Object.assign(new Error('No configured local model can classify Agent Bot messages.'), { code: 'AGENT_BOT_AUXILIARY_UNAVAILABLE' });
   };
 
-  const agentBotDuplex = createAgentBotDuplex();
+  const agentBotDuplex = createAgentBotDuplex(60);
   const routingRuntimePool = createAgentBotRoutingRuntimePool();
+  const resolveRoutingModel = async (sessionId: string, currentBuddy: Awaited<ReturnType<typeof readLocalBuddy>>) => {
+    const mainChatRoute = await resolveAgentBotMainChatRoute({
+      configured: readBotRouterModel(currentBuddy.botId),
+      resolve: selection => resolveSessionExecution(selection, null),
+      unavailableMessage: model => t('bots.activity.decision.routerModelDetail').replace('{{model}}', model),
+    });
+    let nativeRoute: AgentBotDiscriminatorRoute;
+    let auxiliary: ReturnType<typeof getEffectiveAuxiliaryModelChainSnapshot> | undefined;
+    let separate = false;
+    if (mainChatRoute) {
+      nativeRoute = mainChatRoute;
+    } else {
+      const { agentKind, chosenProvider } = localBuddyModel(sessionId, currentBuddy);
+      separate = agentKind === 'acp' || process.env.CINDY_AGENT_BOT_ROUTING === 'auxiliary';
+      auxiliary = separate ? getEffectiveAuxiliaryModelChainSnapshot() : undefined;
+      const chatModel = currentBuddy.session.model;
+      const light = !separate && agentKind === 'codex' && process.env.CINDY_AGENT_BOT_ROUTING === 'light'
+        && maker.getCapabilities(agentKind).availableModels.some(item => item.id === chatModel && item.efforts?.includes('low'));
+      nativeRoute = separate ? await agentBotDiscriminatorRoute()
+        : { agentKind, providerId: chosenProvider, model: chatModel, effort: light ? 'low' : currentBuddy.session.effort };
+    }
+    const model = [nativeRoute.agentKind, nativeRoute.providerId, nativeRoute.model];
+    const openRoutingModel = ({ instructions, ...durableDiscriminator }: { key: string; resume?: string; instructions?: string },
+      host: Parameters<typeof openCindyHostToolRun>[1]) => openCindyHostToolRun({
+      isolationKey: 'agent-bot-discriminator', mcpName: 'buddy', cwd: ownerScopedUserDataPath('local-agent'),
+      model: { id: nativeRoute.model, label: nativeRoute.model, provider: nativeRoute.providerId,
+        model: nativeRoute.model, engine: nativeRoute.agentKind, efforts: [nativeRoute.effort], images: false, isDefault: false },
+      effort: nativeRoute.effort, tools: [], instructions, durableDiscriminator,
+    }, host);
+    return { nativeRoute, auxiliary, model, modelIdentity: JSON.stringify([...model, nativeRoute.effort]), openRoutingModel };
+  };
+  const prepareAgentBotChat = async (sessionId: string) => {
+    const owner = buddyActivityOwner();
+    const buddy = await readLocalBuddy(owner, sessionId);
+    if (!buddy.duplex) return;
+    const { nativeRoute, modelIdentity, openRoutingModel } = await resolveRoutingModel(sessionId, buddy);
+    if (nativeRoute.agentKind !== 'codex') return;
+    owner.assertCurrent();
+    const target = await agentBotPreparation(ownerScopedUserDataPath('agent-bot-discriminators'),
+      [sessionId, buddy.botId, buddy.session.clearedAt], modelIdentity);
+    if (!target) return;
+    owner.assertCurrent();
+    await routingRuntimePool.prepare(target.key, target.resume, modelIdentity, host => {
+      owner.assertCurrent();
+      return openRoutingModel(target, host);
+    });
+  };
   const pendingCloseoutResumes = new Set<string>();
   onAppSessionInvalidated(() => {
     agentBotDuplex.abortAll();
@@ -21549,6 +21614,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     manualReply?: { lane: string; source: string; retryInput: string; rootId: string; botId: string },
     systemEvent?: ParallelBuddyMeta['systemEvent'],
     retry?: { clientId: string; failureId: string },
+    review?: { result: DirectResult; signal: AbortSignal; activities: ActivitySummary[] },
   ) => {
     if (manualReply) assertAdmissionCurrent?.();
     const owner = buddyActivityOwner();
@@ -21807,14 +21873,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         .map(({ request_id, question }) => ({ request_id, question })) ?? [];
     };
     const prepareRouting = async ([input, activities, signal, resolvedQuotedId, quotedContext]: AgentBotDecisionRequest,
-      batchSources?: string[]): Promise<AgentBotRoutingOptions> => {
+      batchSources?: string[], requestedRoots?: ReadonlySet<string>, reviewedProjects?: CloseoutProject[]): Promise<AgentBotRoutingOptions> => {
       const quote = input.replyToClientId ? await visibleMessage(input.replyToClientId) : undefined;
       if (input.replyToClientId && !quote && !input.activityRootId && !input.receipt && !input.systemEvent) {
         throw new AgentBotDecisionProblem('target', 'The quoted message is no longer available.');
       }
       const quotedInputIds = quote?.role === 'user' && input.replyToClientId ? [input.replyToClientId]
         : readParallelBuddyMeta(quote?.agentMeta)?.inputIds ?? (quote?.replyId ? [quote.replyId] : undefined);
-      const projects = await buddyActivities.listDuplexProjects(sessionId, buddyReceiptPorts(owner), { exhaustive: true });
+      const projects = reviewedProjects ?? await buddyActivities.listDuplexProjects(sessionId, buddyReceiptPorts(owner), { exhaustive: true });
       const projectsByRoot = new Map<string, typeof projects>();
       for (const project of projects) {
         const list = projectsByRoot.get(project.rootId) ?? [];
@@ -21877,6 +21943,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         return {
           id: rootId,
           kind: previous.kind,
+          ...(previous.dispatchPending && { dispatchPending: true }),
           goal: previous.goal ?? related.at(-1)?.goal ?? '',
           status,
           pendingInputs: previous.pendingInputs ?? [],
@@ -21907,26 +21974,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       }
       await assertCurrent();
       const currentBuddy = await currentLink();
-      const mainChatRoute = await resolveAgentBotMainChatRoute({
-        configured: readBotRouterModel(start.botId),
-        resolve: selection => resolveSessionExecution(selection, null),
-        unavailableMessage: model => t('bots.activity.decision.routerModelDetail').replace('{{model}}', model),
-      });
-      let nativeRoute: AgentBotDiscriminatorRoute;
-      let auxiliary: ReturnType<typeof getEffectiveAuxiliaryModelChainSnapshot> | undefined;
-      let separate = false;
-      if (mainChatRoute) {
-        nativeRoute = mainChatRoute;
-      } else {
-        const { agentKind, chosenProvider } = localBuddyModel(sessionId, currentBuddy);
-        separate = agentKind === 'acp' || process.env.CINDY_AGENT_BOT_ROUTING === 'auxiliary';
-        auxiliary = separate ? getEffectiveAuxiliaryModelChainSnapshot() : undefined;
-        const chatModel = currentBuddy.session.model;
-        const light = !separate && agentKind === 'codex' && process.env.CINDY_AGENT_BOT_ROUTING === 'light'
-          && maker.getCapabilities(agentKind).availableModels.some(item => item.id === chatModel && item.efforts?.includes('low'));
-        nativeRoute = separate ? await agentBotDiscriminatorRoute()
-          : { agentKind, providerId: chosenProvider, model: chatModel, effort: light ? 'low' : currentBuddy.session.effort };
-      }
+      const { nativeRoute, auxiliary, model, modelIdentity, openRoutingModel } = await resolveRoutingModel(sessionId, currentBuddy);
       const assertRouting = async () => {
         await assertCurrent();
         if (auxiliary && auxiliary !== getEffectiveAuxiliaryModelChainSnapshot()) {
@@ -21962,25 +22010,66 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         ...(sourceActivityTitle ? { sourceActivityTitle } : {}),
         ...(sourceActivityState ? { sourceActivityState } : {}),
       } : undefined;
+      const includeTasks = !reviewedProjects && (batchSources ? batchSources.includes('user')
+        : !input.receipt && !input.systemEvent && !quotedContext?.pinnedActivityId);
+      const eligibleIds = includeTasks ? [...new Set(projects.map(task => task.sessionId))] : [];
+      const [catalog, memory, archived, taskRows] = await Promise.all([
+        includeTasks ? listVisibleRegisteredProjectPaths().catch(() => undefined) : undefined,
+        maker.makerMemory?.getStore(buildBotMemoryScopeKey(start.botId)).then(store => store.getIndex()).catch(() => ''),
+        eligibleIds.length ? readAgentBotActivityInbox(owner.db, { sessionId, archived: true },
+          { botId: start.botId, clearedAt: start.session.clearedAt }, [], owner.pending) : [],
+        eligibleIds.length ? owner.db.select({ id: sessions.id, status: sessions.status }).from(sessions)
+          .where(and(inArray(sessions.id, eligibleIds), inArray(sessions.status, ['active', 'archived']),
+            isNull(sessions.remoteHostId), isNull(sessions.agentDeviceId), isNull(sessions.hiddenAt))) : [],
+      ]);
+      await assertRouting();
+      const restorable = new Set(archived.map(item => item.rootId));
+      const taskStatus = new Map(taskRows.filter(row => !isSessionSharedTaskActive(row.id)).map(row => [row.id, row.status]));
       const scope = [sessionId, start.botId, start.session.clearedAt];
-      const model = [nativeRoute.agentKind, nativeRoute.providerId, nativeRoute.model];
-      const openRoutingModel = ({ instructions, ...durableDiscriminator }: { key: string; resume?: string; instructions?: string },
-        host: Parameters<typeof openCindyHostToolRun>[1]) => openCindyHostToolRun({
-        isolationKey: 'agent-bot-discriminator', mcpName: 'buddy', cwd: ownerScopedUserDataPath('local-agent'),
-        model: { id: nativeRoute.model, label: nativeRoute.model, provider: nativeRoute.providerId,
-          model: nativeRoute.model, engine: nativeRoute.agentKind, efforts: [nativeRoute.effort], images: false, isDefault: false },
-        effort: nativeRoute.effort, tools: [], instructions, durableDiscriminator,
-      }, host);
+      const previews = new Map<string, symbol>();
+      const showPreview = (inputId: string, text?: string) => {
+        if (isDataOwnerBroadcastScopeCurrent(ownerScope)) {
+          sendToLocalMakerWindows(MAKER_PUSH.BOT_ACTIVITY_CHANGED,
+            { botId: start.botId, replyPreview: { sessionId, inputId, text } }, ownerScope.ownerStamp);
+        }
+      };
       return {
         directory: ownerScopedUserDataPath('agent-bot-discriminators'),
-        scope, legacyScope: [...scope, ...model], modelIdentity: JSON.stringify([...model, nativeRoute.effort]), ...eventIndex,
+        scope, legacyScope: [...scope, ...model], modelIdentity, ...eventIndex,
         attachments: [...inputAttachments, ...quoteAttachments],
+        sessionTools: {
+          sessionId, assistant: { name: currentBuddy.name, identity: currentBuddy.identity, memory: memory?.slice(0, 4000) },
+          projects: catalog?.ok ? catalog.paths : [],
+          tasks: !includeTasks ? [] : selectDirectTasks(projects, taskStatus, current, restorable,
+            requestedRoots ?? new Set([input.activityRootId ?? resolvedQuotedId ?? ''].filter(Boolean))).map(({ project: p, archived }) => ({
+            archived,
+            activityId: p.rootId, sessionId: p.sessionId, title: p.goal, phase: p.view.phase,
+            projectPath: p.view.projectPath ?? null, progress: p.view.progress?.slice(0, 240),
+            result: (p.conclusion ?? (p.held ? p.directResult?.conclusion : undefined))?.slice(0, 600),
+            queued: inputCoordinator.getPendingQueueLength(p.sessionId),
+            url: buildDeepLink('session/' + encodeURIComponent(p.sessionId) + '?device=' + encodeURIComponent(getSelfDeviceId() ?? 'local')),
+          })),
+        },
+        previewReply(inputId, text) {
+          if (!text) {
+            if (previews.delete(inputId)) showPreview(inputId);
+            return;
+          }
+          const token = Symbol();
+          previews.set(inputId, token);
+          void visibleMessage(inputId).then(async row => {
+            const meta = readParallelBuddyMeta(row?.agentMeta);
+            if (row?.role !== 'user' || meta?.surface !== 'agent-duplex' || meta.state !== 'accepted'
+              || meta.routingOutcome !== 'classifying') return;
+            await assertRouting();
+            if (!signal.aborted && previews.get(inputId) === token) showPreview(inputId, text);
+          }).catch(() => {});
+        },
+        onDecision: steer => agentBotDuplex.onDecision(sessionId, steer),
         onRepair: reason => log.info('Agent Bot decision repair', { reason }),
         onDecisionFailure: details => log.warn('Agent Bot decision rejected', details),
         participantModels: await participantModels(currentBuddy),
-        archived: (await readAgentBotActivityInbox(owner.db, { sessionId, archived: true },
-          { botId: start.botId, clearedAt: start.session.clearedAt }, [], owner.pending))
-          .map(item => ({ id: item.rootId, title: item.title })),
+        archived: archived.map(item => ({ id: item.rootId, title: item.title })),
         warnInvalidContext: () => log.warn('Agent Bot discriminator selected an unavailable context item'),
         input,
         receipt: input.receipt,
@@ -22012,7 +22101,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           }
         },
         signal, assertCurrent: assertRouting,
-        open: (durable, host) => routingRuntimePool.open(durable.key, durable.resume, host, ownerHost => openRoutingModel(durable, ownerHost)),
+        open: (durable, host) => routingRuntimePool.open(durable.key, durable.resume, host, ownerHost => openRoutingModel(durable, ownerHost), modelIdentity),
       };
     };
     const duplexPorts: Parameters<typeof agentBotDuplex.submit>[1] = {
@@ -22095,6 +22184,17 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             ...await readActivitySummaryState(root.rootClientId, source.target.new?.goal ?? child.title, projects, child.sessionId),
             createdAt: source.createdAt, collaborationId: source.target.correlationId,
           });
+        }
+        const known = new Set(restored.map(item => item.id));
+        for (const project of projects) {
+          if (!project.direct || known.has(project.rootId)) continue;
+          const root = await readAgentBotActivityRoot(owner.db, sessionId, project.rootId);
+          if (!root || readAgentBotArchiveTime(root.agentMeta, project.rootId) !== null) continue;
+          restored.push({
+            ...await readActivitySummaryState(project.rootId, root.target.new?.goal ?? project.goal, projects),
+            createdAt: root.createdAt, collaborationId: root.target.correlationId,
+          });
+          known.add(project.rootId);
         }
         return restored.reverse();
       },
@@ -22249,10 +22349,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       decideBatch: async requests => {
         const sources = requests.map(([input, , , , context]) => input.receipt ? 'activity_receipt'
           : input.systemEvent || context?.pinnedActivityId ? 'system' : 'user');
-        const last = await prepareRouting(requests.at(-1)!, sources);
+        const requestedRoots = new Set(requests.map(([input, , , quoted]) => input.activityRootId ?? quoted ?? '').filter(Boolean));
+        const last = await prepareRouting(requests.at(-1)!, sources, requestedRoots);
         const options = await Promise.all(requests.slice(0, -1).map(async request => {
           const [input, , , , context] = request;
-          if (input.replyToClientId) return prepareRouting(request, sources);
+          if (input.replyToClientId) return prepareRouting(request, sources, requestedRoots);
           const row = await visibleMessage(input.clientId);
           const [index, attachments] = await Promise.all([
             readAgentBotEventIndex(owner, sessionId, start.session.clearedAt, input.clientId, input.replyToClientId),
@@ -22333,11 +22434,21 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         }));
         const clarification = notice.clarification === undefined ? '' : notice.clarification.replace(/[\[\]<>\r\n]/g, ' ').trim()
           || t('bots.activity.routingUnavailable');
-        const reply = notice.reply?.replace(/[\[\]<>]/g, ' ').trim();
+        const reply = notice.reply && publicReply(notice.reply);
         const issue = notice.issue && t('bots.activity.decision.' + notice.issue);
         const text = [...items, issue, clarification, reply].filter(Boolean).join('\n\n');
         if (text) await owner.publish(sessionId, agentBotPublicationId(input.clientId, input.clientId, items.length ? 'status' : reply ? 'reply' : 'clarification'),
           text, async () => { await assertCurrent(); return true; }, input.clientId);
+        if (notice.openSessionId && !input.receipt && !input.systemEvent) {
+          const id = notice.openSessionId;
+          const owned = await buddyActivities.listDuplexProjects(sessionId, buddyReceiptPorts(owner), { executionSessionId: id, exhaustive: true });
+          const visible = await queryVisibleOpenSessionTarget(owner.db, id);
+          await assertCurrent();
+          if (visible && !isSessionSharedTaskActive(id) && owned.some(task => task.sessionId === id
+            && (!input.activityRootId || task.rootId === input.activityRootId))) {
+            openMainWindowSession(visible.id, { focus: true });
+          }
+        }
       },
       failRouting: async (input, issue) => {
         log.warn('Agent Bot main chat routing failed', { issue });
@@ -22585,6 +22696,71 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (root.archivedAt !== null) {
           throw new Error('Archived Agent Bot activities cannot receive new instructions.');
         }
+        const source = batch.inputs[0]!;
+        const target = parallelBuddyTarget(readParallelBuddyMeta((await visibleMessage(source.clientId))?.agentMeta), batch.rootId);
+        const direct = target?.directSession;
+        if (direct && !source.systemEvent && !source.receipt && batch.inputs.length === 1) {
+          batch.markToolStarted();
+          const goals = await visibleDuplexGoals(owner, sessionId, batch.rootId);
+          const goal = goals.find(item => item.id === source.clientId);
+          if (!goal || goal.target.intent || goal.target.afterDelivery) throw new Error('Invalid direct task scope.');
+          const assertDispatch = () => { owner.assertCurrent(); signal.throwIfAborted(); };
+          const quote = goal.quotedClientId ? await visibleMessage(goal.quotedClientId) : undefined;
+          const quoteScope = quote?.role === 'user' ? scopedAgentBotQuote(readParallelBuddyMeta(quote.agentMeta), goal.target) : {};
+          if (goal.quotedClientId && (!quote || !quoteScope)) throw new Error('The selected reference is unavailable.');
+          const background = await readAgentBotBackground(owner, {
+            sessionId, botId: start.botId, clearedAt: start.session.clearedAt, target: goal.target,
+            quote: goal.quotedClientId && goal.target.useQuote && quote ? {
+              id: goal.quotedClientId, createdAt: quote.createdAt, text: quoteScope?.part || extractPlainText(quote.content),
+            } : undefined,
+          });
+          const forward = agentBotExecutionRequest([goal], '', [
+            ...background?.messages ?? [],
+            ...(quote && goal.quotedClientId && goal.target.useQuote && (quote.role === 'assistant' || quote.role === 'user')
+              ? [{ id: goal.quotedClientId, role: quote.role, text: quoteScope?.part || extractPlainText(quote.content) }] : []),
+          ]);
+          const material = [...goal.files, ...agentBotQuoteFiles(quote?.content, readParallelBuddyMeta(quote?.agentMeta), goal.target)];
+          const files = [...new Map(material.map(file => [agentBotAttachmentIdentity([file]), file])).values()];
+          const ports = buddyReceiptPorts(owner, forward.context);
+          const inputIds = [source.clientId];
+          const rootId = batch.rootId;
+          const projects = await buddyActivities.listDuplexProjects(sessionId, ports, { rootId, exhaustive: true });
+          await requireBatch();
+          let accepted = false;
+          if (!('projectPath' in direct)) {
+            const task = 'sessionId' in direct ? projects.findLast(p => p.sessionId === direct.sessionId)
+              : projects.length === 1 && projects[0]?.direct ? projects[0] : undefined;
+            const session = task && await getSessionRowSnapshot(task.sessionId);
+            if (task && session?.status === 'active' && !session.remoteHostId && !session.agentDeviceId
+              && !isSessionSharedTaskActive(task.sessionId)) {
+              await requireBatch();
+              accepted = await buddyActivities.appendDuplexGoals({
+                id: task.activityId, parentSessionId: sessionId, childSessionId: task.sessionId,
+                rootId, inputIds, sourceClientId: source.clientId,
+              }, forward.message, ports, files, { direct: true, expectedRevision: task.view.revision, delivery: direct.delivery });
+            }
+          } else if (!direct.projectPath || await registeredTaskProject(direct.projectPath)) {
+            const request = await captureRequest(sessionId, forward.message,
+              forward.authoredText ? { clientId: source.clientId, authoredText: forward.authoredText } : null, async () => [], true, true);
+            await requireBatch();
+            const result = await buddyActivities.run({
+              sessionId, requestId: JSON.stringify([source.clientId, rootId]), parallelReplyToClientId: source.clientId,
+              duplex: { rootId, inputIds, direct: true },
+            }, {
+              action: 'dispatch', key: 'direct', title: batch.goal.slice(0, 120), message: forward.message,
+              ...(direct.projectPath && { project_path: direct.projectPath }),
+            }, {
+              ...ports, assertCurrent: assertDispatch, assertOwnerCurrent: owner.assertCurrent,
+              dispatch: (command, executionId, _assignment, bind, replyMeta) =>
+                dispatchBuddyProject(owner, sessionId, assertDispatch, request, command, executionId, bind, false,
+                  files, { rootId, sourceClientId: source.clientId, context: forward.context }, replyMeta),
+              dispatchWasAccepted: id => buddyDispatchWasAccepted(id, assertDispatch),
+            });
+            accepted = result.ok || 'dispatchReceipt' in result && result.dispatchReceipt === 'duplicate';
+          }
+          if (!accepted) return { statusText: t('bots.duplex.unconfirmed') };
+          return { publicationHandled: true, dispatched: true };
+        }
         const lane = await ensureBotDmThreadSession({ botId: start.botId, rootSessionId: sessionId,
           rootClientId: batch.rootId, activity: true },
           (id, subject, initialTitle) => { void refineCreatedTaskTitle(id, subject, { initialTitle }); });
@@ -22775,6 +22951,59 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         stage: (error as { code?: unknown } | undefined)?.code === 'AGENT_BOT_AUXILIARY_UNAVAILABLE' ? 'auxiliary-model' : 'activity',
       }),
     };
+    if (review) {
+      const { result, signal } = review;
+      const ports = buddyReceiptPorts(owner);
+      await duplexPorts.waitUntilReady(signal);
+      await requireOpenTarget(result.rootId);
+      const projects = await buddyActivities.listDuplexProjects(sessionId, ports, { exhaustive: true });
+      const same = projects.find(p => p.activityId === result.activityId);
+      if (!same?.directResult || same.directResult.revision !== result.revision) return;
+      const related = projects.filter(p => p.direct && !p.delivery && p.activityId !== result.activityId
+        && !p.view.cancellation && p.inputIds.some(id => result.inputIds.includes(id)));
+      const held = related.flatMap(p => p.held && p.directResult ? [p.directResult] : []);
+      const pending = related.filter(p => !p.held).map(p => p.sessionId);
+      if (same.held && pending.length) return;
+      const latest = await owner.db.select({ id: messages.clientId }).from(messages)
+        .where(and(eq(messages.sessionId, sessionId), isNull(messages.rewindAt),
+          start.session.clearedAt === null ? undefined : gt(messages.createdAt, start.session.clearedAt)))
+        .orderBy(desc(messages.createdAt), desc(messages.id)).limit(1);
+      const anchor = latest[0]?.id ?? result.inputIds.at(-1);
+      if (!anchor) return;
+      const input = { clientId: anchor, text: '' };
+      const options = await prepareRouting([input, review.activities, signal], undefined, undefined, projects);
+      const results = [...held, result];
+      const key = createHash('sha256').update(JSON.stringify([anchor, results, pending])).digest('hex');
+      const decision = await routeAgentBotInput({
+        ...options, input: { clientId: 'direct-result:' + key, text: '' },
+        attachments: [], executionResult: { pending, results: results.map(item => ({
+          ...item, conclusion: item.conclusion?.slice(0, 6000), evidence: item.evidence?.slice(0, 1800),
+        })) },
+      }).catch(async error => {
+        signal.throwIfAborted();
+        await assertCurrent();
+        await requireOpenTarget(result.rootId);
+        const stillPending = async () => {
+          await assertCurrent();
+          const current = await buddyActivities.listDuplexProjects(sessionId, ports, { rootId: result.rootId, exhaustive: true });
+          return !signal.aborted && current.some(p => p.activityId === result.activityId && p.directResult?.revision === result.revision);
+        };
+        if (await stillPending()) await owner.publish(sessionId,
+          agentBotPublicationId(result.rootId, String(result.revision), 'review-pending-' + result.activityId),
+          t('bots.duplex.unconfirmed'), stillPending, result.inputIds.at(-1));
+        throw error;
+      });
+      signal.throwIfAborted();
+      await assertCurrent();
+      signal.throwIfAborted();
+      if (!('targets' in decision) || decision.targets.length) throw new Error('Unexpected result action.');
+      if (decision.hold && pending.length) {
+        await buddyActivities.resolveDirectResult(result, { hold: true }, ports, [], signal);
+      } else if (decision.reply) {
+        await buddyActivities.resolveDirectResult(result, decision.reply, ports, held, signal);
+      }
+      return;
+    }
     if (manualReply) {
       const { botId, lane, rootId, source, retryInput } = manualReply;
       if (start.botId !== botId) return;
@@ -22809,6 +23038,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return;
     }
     await agentBotDuplex.submit(admittedSend, duplexPorts, startupInputs !== undefined);
+  };
+
+  reviewDirect = async (result, assertOwner) => {
+    await agentBotDuplex.review(result.parent, async (signal, activities) => {
+      assertOwner();
+      await submitBuddyParallelInput(result.parent, undefined, assertOwner, true, undefined,
+        undefined, [], undefined, undefined, undefined, undefined, { result, signal, activities });
+    }, result.inputIds);
   };
 
   acceptAgentBotReceipt = async (parent, publicationId, assertPublicationOwner) => {
@@ -29502,6 +29739,29 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 || (now.senderSessionId === target && now.delegatedRequest?.sessionId === target
                   && !!now.delegatedRequest.clientId && inputCoordinator.isActiveInputOwnerContinuation(child)));
           };
+          if (route === 'direct' && active?.senderSessionId === target && dispatcher && !dispatcher.agentDeviceId
+            && !active.botTaskCoordination && !params.origin && !params.sourceFiles?.length && isTaskActionAdmittedByReceiptRoute()) {
+            const receipt = readTaskActionDispatchReceipt(target, child);
+            if (receipt?.status) {
+              const parent = await readLocalBuddy(owner, target);
+              const generation = dispatcher.getTurnGeneration();
+              const assertCurrent = () => {
+                owner.assertCurrent();
+                if (!parent.duplex || !dispatcher.isTurnRunning() || dispatcher.getTurnGeneration() !== generation
+                  || maker.getSession(child) !== dispatcher || isSessionSharedTaskActive(child)
+                  || inputCoordinator.getAcceptedInputProvenance(child)?.clientId !== active.clientId)
+                  throw new Error('The direct assignment changed.');
+              };
+              await assertTaskActionCurrent();
+              assertCurrent();
+              const accepted = await buddyActivities.reportDirectReceipt({
+                sessionId: child, inputId: active.clientId, activeInputId: active.clientId,
+                turnInputIds: inputCoordinator.getActiveInputClientIds(child, generation),
+              }, target, receipt.status, params.message, { ...buddyReceiptPorts(owner), assertCurrent });
+              if (accepted) return { ok: true as const, targetSessionId: target, wakeKind: 'already-active' as const,
+                agentKind: dbToMakerEngineKind(parent.session.agentKind), targetTitle: parent.session.title, targetLastUserSendAt: null };
+            }
+          }
           if (route === 'receipt' && active && ownerRequestIsCurrent()) {
             const parent = await readLocalBuddy(owner, target);
             const returned = await publishBuddyFollowUpReceipt({
@@ -30816,6 +31076,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         .from(sessions)
         .where(eq(sessions.id, sessionId))
         .limit(1);
+      if (row?.source === 'bot' && !isDeviceLinkInvoke() && row.status === 'active' && !row.remoteHostId && !row.agentDeviceId) {
+        void prepareAgentBotChat(sessionId).catch(() => {});
+        return false;
+      }
       if (!isAgentPrewarmEligible(row)) return false;
       const co = buildCreateOptsWithStderr({ ...(createOpts as CreateOpts), id: sessionId });
       await reconcileCreateOptsAgainstDb(sessionId, co);
