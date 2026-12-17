@@ -340,6 +340,19 @@ it('tells lifecycle cleanup to ignore unfinished work, keep protected files and 
   expect(prompt).toContain('User closeout request:\n把这个活动收尾、归档');
 });
 
+it('uses the unified closeout skill for the 24-hour idle goal review and asks for an explicit goal decision', () => {
+  const prompt = buildAgentBotActivityCloseoutEnvelope({
+    trigger: 'idle', projects: [], idleReview: true,
+  });
+  expect(prompt).toContain('Review this Agent Bot activity after 24 hours of inactivity');
+  expect(prompt).toContain('goal_status=completed');
+  expect(prompt).toContain('goal_status=incomplete');
+  expect(prompt).toContain('24-hour idle goal review');
+  expect(prompt).toContain('"idleReview":true');
+  expect(prompt).toContain('The activity has been idle for 24 hours.');
+  expect(prompt).not.toContain('The user clicked Finish Activity in the UI.');
+});
+
 it('tells a coordinated closeout activity to return its verified outcome to the coordinator', () => {
   const prompt = buildAgentBotActivityCloseoutEnvelope({
     trigger: 'button', projects: [], coordinatedBy: { coordinatorTitle: '盘点归档', instruction: '先处理纯聊天的活动' },

@@ -25,6 +25,7 @@ export * from './lizi_xdtHelperMcpServer.js';
 export * from './lizi_xdtHelperToolRegistry.js';
 export * from './xdt-helper/index.js';
 export type { BuddyActivityCallback, BuddyActivityCommand } from './xdt-helper/buddy_activity.js';
+export type { SessionCloseoutCallback, SessionCloseoutCommand } from './xdt-helper/session_closeout.js';
 
 export { createCindyDocsMcpServer, createCindyDocsHostTools } from './cindy_docsMcpServer.js';
 export * from './cindy_docsToolRegistry.js';

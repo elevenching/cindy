@@ -109,6 +109,8 @@ export interface AgentBotActivityCloseout {
   resultId?: string;
   resultSourceId?: string;
   archiveAfterCloseout?: true;
+  idleReview?: true;
+  goalStatus?: 'completed' | 'incomplete';
   stagedPermissionMode?: string | null;
   preserveDirtyWorktrees?: true;
   summary?: string;

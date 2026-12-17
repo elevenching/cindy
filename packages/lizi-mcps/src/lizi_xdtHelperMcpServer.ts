@@ -37,6 +37,7 @@ import { registerDeleteSessionTool, type DeleteSessionCallback } from './xdt-hel
 import { registerSessionHistoryTools, type SessionHistoryCallback } from './xdt-helper/session_history_control.js';
 import { registerSessionShareTools, type SessionShareCallbacks } from './xdt-helper/session_share.js';
 import { registerBuddyActivityTool, type BuddyActivityCallback } from './xdt-helper/buddy_activity.js';
+import { registerSessionCloseoutTool, type SessionCloseoutCallback } from './xdt-helper/session_closeout.js';
 import { parseQualifiedSessionId, sessionDeliveryScope } from './xdt-helper/send_to_session.js';
 import type { SendToSessionCreateDeduplicator } from './xdt-helper/sendToSessionCreateIdempotency.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -553,6 +554,8 @@ export interface XdtHelperMcpDeps {
   sendToSession?: SendToSessionCallback;
   buddyActivity?: BuddyActivityCallback;
   buddyActivityAvailable?: (sessionId: string | undefined) => Promise<boolean> | boolean;
+  sessionCloseout?: SessionCloseoutCallback;
+  sessionCloseoutAvailable?: (sessionId: string | undefined) => Promise<boolean> | boolean;
   sendToSessionCreateDeduplicator?: SendToSessionCreateDeduplicator;
   supportsFileHandoff?: boolean;
   sessionUrl?: (sessionId: string) => string;
@@ -636,30 +639,35 @@ function createXdtHelperCore(
   const allowedSurface = async (): Promise<HelperSurfaceAllow> => {
     const context = resolveLiziMcpSessionContext(sessionCtx);
     const sessionId = context.sessionId;
-    const withBuddyActivityGate = async (allow: HelperSurfaceAllow): Promise<HelperSurfaceAllow> => {
-      if (!deps.buddyActivity || !deps.buddyActivityAvailable) return allow;
-      const available = await Promise.resolve(deps.buddyActivityAvailable(sessionId)).catch(() => false);
-      if (available) return allow;
-      const excludedTools = new Set(allow.excludedTools);
-      excludedTools.add('buddy_activity');
-      return { ...allow, excludedTools };
+    const withToolGates = async (allow: HelperSurfaceAllow): Promise<HelperSurfaceAllow> => {
+      let next = allow;
+      const exclude = async (name: string, configured: boolean, available?: (sessionId: string | undefined) => Promise<boolean> | boolean) => {
+        if (!configured || !available) return;
+        if (await Promise.resolve(available(sessionId)).catch(() => false)) return;
+        const excludedTools = new Set(next.excludedTools);
+        excludedTools.add(name);
+        next = { ...next, excludedTools };
+      };
+      await exclude('buddy_activity', Boolean(deps.buddyActivity), deps.buddyActivityAvailable);
+      await exclude('session_closeout', Boolean(deps.sessionCloseout), deps.sessionCloseoutAvailable);
+      return next;
     };
-    if (!sessionId && !context.remoteHostId) return withBuddyActivityGate(DEFAULT_LOCAL_NO_SESSION_ALLOW);
+    if (!sessionId && !context.remoteHostId) return withToolGates(DEFAULT_LOCAL_NO_SESSION_ALLOW);
     const remoteBotOnly = !!context.remoteHostId && context.agentKind !== 'pi';
     const defaultCategories = context.remoteHostId ? DEFAULT_REMOTE_CATEGORIES : DEFAULT_LOCAL_CATEGORIES;
     const allow = (categories: ReadonlySet<string>): HelperSurfaceAllow => ({
       categories,
       ...(sessionId && !remoteBotOnly ? { tools: new Set(['list_agents', ...(!context.remoteHostId ? ['teammate_workspace_migration'] : [])]) } : {}),
     });
-    if (!sessionId) return withBuddyActivityGate(allow(remoteBotOnly ? EMPTY_CATEGORIES : defaultCategories));
-    if (!deps.resolveSurface) return withBuddyActivityGate(allow(remoteBotOnly ? REMOTE_BOT_ONLY_CATEGORIES : defaultCategories));
+    if (!sessionId) return withToolGates(allow(remoteBotOnly ? EMPTY_CATEGORIES : defaultCategories));
+    if (!deps.resolveSurface) return withToolGates(allow(remoteBotOnly ? REMOTE_BOT_ONLY_CATEGORIES : defaultCategories));
     const surface = await deps.resolveSurface({ sessionId }).catch(() => 'restricted' as const);
     if (surface === 'bot' || surface === 'bot-main') {
       const categories = remoteBotOnly ? REMOTE_BOT_ONLY_CATEGORIES : defaultCategories;
-      return withBuddyActivityGate(allow(new Set([...categories, 'bots'])));
+      return withToolGates(allow(new Set([...categories, 'bots'])));
     }
-    if (surface === 'restricted') return withBuddyActivityGate(NONE_ALLOW);
-    return withBuddyActivityGate(allow(remoteBotOnly ? REMOTE_BOT_ONLY_CATEGORIES : defaultCategories));
+    if (surface === 'restricted') return withToolGates(NONE_ALLOW);
+    return withToolGates(allow(remoteBotOnly ? REMOTE_BOT_ONLY_CATEGORIES : defaultCategories));
   };
 
   const discoverySurface = async (): Promise<HelperSurfaceAllow> => {
@@ -946,6 +954,9 @@ function createXdtHelperCore(
   }
   if (deps.buddyActivity) {
     registerBuddyActivityTool(registry, () => resolveLiziMcpSessionContext(sessionCtx), deps.buddyActivity);
+  }
+  if (deps.sessionCloseout) {
+    registerSessionCloseoutTool(registry, () => resolveLiziMcpSessionContext(sessionCtx), deps.sessionCloseout);
   }
   if (deps.skillLearning && deps.authorizeSkillLearning) {
     registerStartSkillLearningTool(registry, {

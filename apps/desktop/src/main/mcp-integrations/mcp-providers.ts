@@ -168,6 +168,8 @@ import {
   tryGetBotDirectMessageService,
   tryGetBotGroupChatService,
   useBuddyActivityTool,
+  useSessionCloseoutTool,
+  isBuddySessionCloseoutReviewActive,
   tryGetOrcaCollabService,
   readLocalTaskQueuePaused,
   getHandoffProvisioningService,
@@ -2160,6 +2162,8 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         : {}),
       buddyActivity: (context, input) => withAccountDataAccess(context.sessionId, () => useBuddyActivityTool(context, input)),
       buddyActivityAvailable: async sessionId => !!sessionId && await isAgentBotScopedTask(getDbClient().drizzle, sessionId).catch(() => false),
+      sessionCloseout: (context, input) => withAccountDataAccess(context.sessionId, () => useSessionCloseoutTool(context, input)),
+      sessionCloseoutAvailable: sessionId => !!sessionId && isBuddySessionCloseoutReviewActive(sessionId),
       turnNotification: {
         setCurrentTurnNotification: ({ sessionId, mode }) => {
           const svc = tryGetOrcaCollabService();

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentBotActivityItem } from '../../../../shared/agentBotActivities';
 import type { RightSidebarHostBridge } from '@/features/right-sidebar/lib/rightSidebarHostContext';
@@ -42,6 +43,10 @@ const { BotGlanceButton } = await import('../BotGlancePopover');
 
 const bot = { id: 'bot-1', name: '葫芦', sessionId: 's1' };
 
+function renderWithRouter(ui: React.ReactElement) {
+  return render(ui, { wrapper: MemoryRouter });
+}
+
 function host(overrides: Partial<RightSidebarHostBridge> = {}): RightSidebarHostBridge {
   return {
     isCollapsed: () => false,
@@ -74,7 +79,7 @@ describe('BotGlanceButton', () => {
   });
 
   it('opens the right 近况 panel directly instead of a floating card', () => {
-    render(<BotGlanceButton bot={bot} cloudHome={false} rightSidebarHost={host()} />);
+    renderWithRouter(<BotGlanceButton bot={bot} cloudHome={false} rightSidebarHost={host()} />);
     fireEvent.click(screen.getByTestId('bot-glance-button'));
     expect(h.toggle).toHaveBeenCalledExactlyOnceWith({
       sessionId: 's1',
@@ -89,7 +94,7 @@ describe('BotGlanceButton', () => {
 
   it('marks the button as pressed while the 近况 tab is visible', () => {
     h.bucket = { tabs: [{ id: 'glance-tab', kind: 'bot-glance', state: {} }], activeTabId: 'glance-tab' };
-    render(<BotGlanceButton bot={bot} cloudHome={false}
+    renderWithRouter(<BotGlanceButton bot={bot} cloudHome={false}
       rightSidebarHost={host({ getVisibleTabId: () => 'glance-tab' })} />);
     const trigger = screen.getByTestId('bot-glance-button');
     expect(trigger.getAttribute('aria-pressed')).toBe('true');
@@ -105,7 +110,7 @@ describe('BotGlanceButton', () => {
 
   it('keeps the partner activity badge without opening a floating card', () => {
     h.rows = [activity(1, 'waiting'), activity(2, 'running'), activity(3, 'completed')];
-    render(<BotGlanceButton bot={{ ...bot, canonicalChat: true, workMode: 'agent-duplex' }} cloudHome={false} />);
+    renderWithRouter(<BotGlanceButton bot={{ ...bot, canonicalChat: true, workMode: 'agent-duplex' }} cloudHome={false} />);
     const trigger = screen.getByTestId('bot-glance-button');
     expect(trigger.getAttribute('aria-label')).toContain('bots.duplex.active:2');
     expect(trigger.querySelector('[data-agent-activity-badge="waiting"]')?.textContent).toBe('2');
@@ -118,13 +123,13 @@ describe('BotGlanceButton', () => {
   });
 
   it('renders nothing when the partner has no main chat session', () => {
-    render(<BotGlanceButton bot={{ ...bot, sessionId: null }} cloudHome={false} />);
+    renderWithRouter(<BotGlanceButton bot={{ ...bot, sessionId: null }} cloudHome={false} />);
     expect(screen.queryByTestId('bot-glance-button')).toBeNull();
   });
 
   it('ensures an overview glance tab when switching partners with an open right sidebar', () => {
     let collapsed = false;
-    const view = render(<BotGlanceButton bot={bot} cloudHome={false}
+    const view = renderWithRouter(<BotGlanceButton bot={bot} cloudHome={false}
       rightSidebarHost={host({ isCollapsed: () => collapsed })} />);
     expect(h.ensure).toHaveBeenCalledExactlyOnceWith({ sessionId: 's1', bot });
     collapsed = true;

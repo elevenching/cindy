@@ -80,6 +80,7 @@ export function createAgentBotCloseoutRuntime(input: {
   receipt: AgentBotActivityCloseout;
   readOnlyInspection?: boolean;
   hostWillRecycle?: boolean;
+  requireGoalStatus?: boolean;
   request: { inputId: string; permissionMode: string | null };
   list(): Promise<CloseoutInventory>;
   recycle(sessionId: string, assertCaller: () => void): Promise<AgentBotCloseoutItem[]>;
@@ -118,9 +119,16 @@ export function createAgentBotCloseoutRuntime(input: {
       }
       if (staged) return { ok: false, errorCode: 'CONFLICT', message: 'The closeout is awaiting the final reply.' };
       if (command.action === 'commit_closeout') {
-        const blockers = closeoutInventoryBlockers(inventory, receipt.items, input.hostWillRecycle);
-        if (blockers.length) return { ok: false, errorCode: 'CLOSEOUT_BLOCKED', blockers };
+        if (input.requireGoalStatus && !command.goal_status) {
+          return { ok: false, errorCode: 'INVALID_ARGS',
+            message: 'Review the original user goal and pass goal_status=completed or goal_status=incomplete.' };
+        }
+        if (command.goal_status !== 'incomplete') {
+          const blockers = closeoutInventoryBlockers(inventory, receipt.items, input.hostWillRecycle);
+          if (blockers.length) return { ok: false, errorCode: 'CLOSEOUT_BLOCKED', blockers };
+        }
         receipt = { ...receipt, summary: command.summary, retainedNote: command.retained_note,
+          ...(command.goal_status ? { goalStatus: command.goal_status } : {}),
           stagedInputId: input.request.inputId, stagedPermissionMode: input.request.permissionMode };
         await save('ready', inventory);
         assertCaller();
@@ -153,7 +161,8 @@ export function createAgentBotCloseoutRuntime(input: {
       });
     },
     async canFinalize() {
-      return staged && !closeoutInventoryBlockers(await input.list(), receipt.items, input.hostWillRecycle).length;
+      return staged && (receipt.goalStatus === 'incomplete'
+        || !closeoutInventoryBlockers(await input.list(), receipt.items, input.hostWillRecycle).length);
     },
     hasContinued: () => continued,
     receipt: () => receipt,

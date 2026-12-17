@@ -89,94 +89,6 @@ export function setBuddyArchiveProtectionObserver(observer: () => void): void {
   reconsiderBuddyArchives = observer;
 }
 
-export type DeliveredTaskArchiveOutcome = 'archived' | 'deferred' | 'disabled' | 'ineligible';
-
-export async function archiveDeliveredDispatchedTask(
-  sessionId: string,
-  deliveredAt: number,
-): Promise<DeliveredTaskArchiveOutcome> {
-  if (!taskManagementStore.read().enabled) return 'disabled';
-  if (!platform?.canRun()) return 'disabled';
-  const currentRuntime = runtime;
-  if (!currentRuntime) return 'deferred';
-  return withSessionRouteLock(sessionId, async () => {
-    if (!taskManagementStore.read().enabled) return 'disabled';
-    if (!platform?.canRun()) return 'disabled';
-    const restoredAt = taskManagementStore.restoredAt()[sessionId];
-    if ((restoredAt ?? 0) >= deliveredAt) return 'deferred';
-    const protection = platform.protection(sessionId);
-    if (!protection.ready || protection.remoteUnknown) return 'deferred';
-    if (protection.viewed.has(sessionId) || protection.drafts.has(sessionId)) return 'deferred';
-    if (isTaskBusyForArchive(sessionId) || currentRuntime.waiting(sessionId)) return 'deferred';
-    if (await currentRuntime.pending(sessionId)) return 'deferred';
-    const row = await getDbClient().queryOne<ArchiveCandidateRow>(
-      `${ARCHIVE_CANDIDATE_SELECT} WHERE s.id = ?`, [sessionId],
-    );
-    if (!row) return 'ineligible';
-    const keep = taskArchiveKeepReason(row, {
-      now: Date.now(),
-      days: 0,
-      ...(restoredAt !== undefined ? { restoredAt } : {}),
-      protection,
-      busy: false,
-      waiting: false,
-    });
-    if (keep === 'unknown' || keep === 'managed') return 'ineligible';
-    if (keep) return 'deferred';
-    const beforeWrite = () => {
-      if (!taskManagementStore.read().enabled) return false;
-      if (!platform?.canRun()) return false;
-      const current = platform.protection(sessionId);
-      if (!current.ready || current.remoteUnknown) return false;
-      if (current.viewed.has(sessionId) || current.drafts.has(sessionId)) return false;
-      if (isTaskBusyForArchive(sessionId) || currentRuntime.waiting(sessionId)) return false;
-      if ((taskManagementStore.restoredAt()[sessionId] ?? 0) >= deliveredAt) return false;
-      return true;
-    };
-    try {
-      const archived = await patchSessionMetaInDb(sessionId, { status: 'archived' }, {
-        routeLockHeld: true,
-        idleArchiveCutoff: row.lastActivityAt,
-        beforeWrite: () => {
-          if (!beforeWrite()) throw new Error('TASK_ARCHIVE_NO_LONGER_IDLE');
-        },
-      });
-      return archived.status === 'archived' ? 'archived' : 'deferred';
-    } catch {
-      return 'deferred';
-    }
-  });
-}
-
-const deliveredArchivePending = new Map<string, {
-  deliveredAt: number;
-  attempt: number;
-  timer: ReturnType<typeof setTimeout>;
-}>();
-const DELIVERED_ARCHIVE_RETRY_DELAYS = [300, 1_000, 5_000, 30_000, 300_000];
-
-export function requestDeliveredDispatchedTaskArchive(sessionId: string, deliveredAt = Date.now()): void {
-  if (!taskManagementStore.read().enabled) return;
-  const existing = deliveredArchivePending.get(sessionId);
-  if (existing && existing.deliveredAt >= deliveredAt) return;
-  if (existing) clearTimeout(existing.timer);
-  const schedule = (attempt: number, delay: number) => {
-    const timer = setTimeout(() => {
-      const entry = deliveredArchivePending.get(sessionId);
-      if (!entry || entry.attempt !== attempt) return;
-      deliveredArchivePending.delete(sessionId);
-      void archiveDeliveredDispatchedTask(sessionId, deliveredAt).then((outcome) => {
-        if (outcome !== 'deferred' || !taskManagementStore.read().enabled) return;
-        const next = attempt + 1;
-        const nextDelay = DELIVERED_ARCHIVE_RETRY_DELAYS[next];
-        if (nextDelay !== undefined && !deliveredArchivePending.has(sessionId)) schedule(next, nextDelay);
-      }).catch(() => undefined);
-    }, delay);
-    timer.unref?.();
-    deliveredArchivePending.set(sessionId, { deliveredAt, attempt, timer });
-  };
-  schedule(0, 0);
-}
 export async function isTaskWaitingOrPendingForArchive(id: string): Promise<boolean> {
   if (!runtime) return true;
   if (runtime.waiting(id)) return true;
@@ -343,7 +255,12 @@ export const taskArchiveEngine = createTaskArchiveEngine({
   list: (afterId) =>
     getDbClient().query<ArchiveCandidateRow>(
       `${ARCHIVE_CANDIDATE_SELECT}
-    WHERE s.status = 'active' AND s.id > ? ORDER BY s.id LIMIT 128`,
+    WHERE s.status = 'active' AND s.id > ?
+      AND NOT EXISTS(SELECT 1 FROM bot_session_links bsl
+        WHERE bsl.session_id = CASE WHEN json_valid(s.created_by_session)
+          THEN json_extract(s.created_by_session, '$.sessionId') END
+          AND bsl.role = 'canonical')
+    ORDER BY s.id LIMIT 128`,
       [afterId],
     ),
   read: (id) =>

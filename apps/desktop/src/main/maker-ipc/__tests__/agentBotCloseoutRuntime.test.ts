@@ -220,6 +220,55 @@ it('recovers only the matching staged input and permission and rechecks saved cl
 });
 
 
+it('requires and records the idle goal review decision while allowing incomplete review past cleanup blockers', async () => {
+  const blocked: CloseoutExecution = {
+    sessionId: 'execution', title: 'Execution',
+    activities: [{ id: 'execution', kind: 'project', phase: 'completing', revision: 2, deliveryVisible: false }],
+    status: 'active', busy: false, protected: false, worktree: { status: 'none' },
+    result: { sessionId: 'execution', title: 'Execution', state: 'pending', reason: 'busy' },
+  };
+  const persist = vi.fn(async () => undefined);
+  const runtime = createAgentBotCloseoutRuntime({
+    request: { inputId: 'idle-turn', permissionMode: 'auto' },
+    receipt: { id: 'idle-closeout', updatedAt: 15, inputRevision: '5:1', phase: 'working', idleReview: true, items: [] },
+    requireGoalStatus: true,
+    list: async () => ({ executions: [blocked], temporary: [] }),
+    recycle: async () => [],
+    persist,
+  });
+  const assertCurrent = () => undefined;
+  expect(await runtime.invoke({ action: 'commit_closeout', summary: 'Checked' }, assertCurrent))
+    .toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+  expect(await runtime.invoke({ action: 'commit_closeout', summary: 'Still working', goal_status: 'completed' }, assertCurrent))
+    .toMatchObject({ ok: false, errorCode: 'CLOSEOUT_BLOCKED' });
+  expect(await runtime.invoke({ action: 'commit_closeout', summary: 'Goal remains open', goal_status: 'incomplete' }, assertCurrent))
+    .toEqual({ ok: true, staged: true });
+  expect(runtime.receipt()).toMatchObject({ phase: 'ready', goalStatus: 'incomplete', idleReview: true });
+  expect(await runtime.canFinalize()).toBe(true);
+});
+
+it('records an idle completed goal decision only after cleanup blockers are cleared', async () => {
+  const clean: CloseoutExecution = {
+    sessionId: 'execution', title: 'Execution',
+    activities: [{ id: 'execution', kind: 'project', phase: 'completed', revision: 2, deliveryVisible: true }],
+    status: 'active', busy: false, protected: false, worktree: { status: 'none' },
+    result: { sessionId: 'execution', title: 'Execution', state: 'recycled' },
+  };
+  const persist = vi.fn(async () => undefined);
+  const runtime = createAgentBotCloseoutRuntime({
+    request: { inputId: 'idle-turn', permissionMode: 'auto' },
+    receipt: { id: 'idle-closeout', updatedAt: 15, inputRevision: '5:1', phase: 'working', idleReview: true, items: [] },
+    requireGoalStatus: true,
+    list: async () => ({ executions: [clean], temporary: [] }),
+    recycle: async () => [],
+    persist,
+  });
+  expect(await runtime.invoke({ action: 'commit_closeout', summary: 'Goal verified complete', goal_status: 'completed' }, () => undefined))
+    .toEqual({ ok: true, staged: true });
+  expect(runtime.receipt()).toMatchObject({ phase: 'ready', goalStatus: 'completed', idleReview: true });
+  expect(await runtime.canFinalize()).toBe(true);
+});
+
 it('stages activity signoff and lets the host recycle registered temporary resources afterwards', async () => {
   const temporary = [{ sessionId: 'lane', hasRegistered: true, registeredCount: 1, hasUnregisteredEntries: false, activeIds: ['owned'] }];
   const inventory = { executions: [], temporary };
