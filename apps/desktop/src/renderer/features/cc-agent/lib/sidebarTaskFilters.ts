@@ -290,6 +290,7 @@ function isSessionHiddenWithPrepared(
     } else {
       const isAutoPlaced = Boolean(
         normalized.companion?.taskProjectDir
+        || (normalized.workspaceKind === 'project' && !!normalized.createdBySession?.sessionId)
         || normalized.source === 'scheduler'
         || normalized.source === 'plugin',
       );

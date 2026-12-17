@@ -20,11 +20,12 @@ import {
 import { openBackgroundTasksTab } from './openBackgroundTasksTab';
 import { openSubagentsTab } from './openSubagentsTab';
 import { openTurnReview } from './openTurnReview';
-import { openUrlInSidebarBrowser } from './openInSidebarBrowser';
+import { openPluginPreviewInSidebar, openUrlInSidebarBrowser } from './openInSidebarBrowser';
 
 export async function executeSidebarCommand(
   command: RsbWindowCommand,
   attachedContext?: Pick<RsbWindowContext, 'sessionId' | 'deviceLinkDeviceId'>,
+  isTargetCurrent?: (sessionId: string) => boolean,
 ): Promise<void> {
   if (command.type === 'open-dispatched-task') {
     if (isDataOwnerPushStampCurrent(command.ownerStamp)) {
@@ -60,10 +61,9 @@ export async function executeSidebarCommand(
   }
   if (command.type === 'open-web-browser') {
     if (command.pluginPreview) {
-      await openUrlInSidebarBrowser(command.sessionId, command.url, {
-        pluginPreview: command.pluginPreview,
-        userInitiated: false,
-      });
+      await openPluginPreviewInSidebar(command.sessionId, command.url, command.pluginPreview, command.pluginPreview.remoteCard
+        ? { forwarded: true, isCurrent: () => isTargetCurrent?.(command.sessionId) === true }
+        : undefined);
     } else {
       await openUrlInSidebarBrowser(command.sessionId, command.url);
     }

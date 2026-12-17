@@ -14,6 +14,7 @@ type Options = {
   followRef: RefObject<boolean>;
   isBottomPinned?: () => boolean;
   initialAnchor?: string;
+  prioritizeViewport?: boolean;
   ownerPositionsEntry?: boolean;
   minimumEntries?: number;
   initialHeights?: Record<string, number>;
@@ -48,12 +49,21 @@ export function useMessageViewport(options: Options) {
   virtualizationActiveRef.current = virtualizationActive;
   const forceReconcileRef = useRef(false);
   const wasVirtualizationActiveRef = useRef(virtualizationActive);
-  const [mounted, setMounted] = useState(() => {
-    const index = options.initialAnchor
-      ? Math.max(0, options.entries.findIndex(e => e.key === options.initialAnchor))
-      : Math.max(0, options.entries.length - 8);
-    return new Set(options.entries.slice(Math.max(0, index - 2), index + 8).map(e => e.key));
+  const [initialWindow] = useState(() => {
+    const { entries, initialAnchor, followRef } = options;
+    const anchor = initialAnchor ? entries.findIndex(entry => entry.key === initialAnchor) : -1;
+    const visibleOnly = virtualizationActive && !!options.prioritizeViewport && entries.length > 3 &&
+      (initialAnchor ? anchor >= 0 : followRef.current);
+    if (visibleOnly) {
+      const start = initialAnchor ? anchor : entries.length - 3;
+      return { start, end: start + 3, visibleOnly };
+    }
+    const index = initialAnchor ? Math.max(0, anchor) : Math.max(0, entries.length - 8);
+    return { start: Math.max(0, index - 2), end: index + 8, visibleOnly };
   });
+  const viewportOnly = useRef(initialWindow.visibleOnly);
+  const [mounted, setMounted] = useState(() =>
+    new Set(options.entries.slice(initialWindow.start, initialWindow.end).map(entry => entry.key)));
   const mountedRef = useRef(mounted);
   mountedRef.current = mounted;
   const pendingAnchor = useRef<{
@@ -112,6 +122,10 @@ export function useMessageViewport(options: Options) {
     if (frame.current || !virtualizationActiveRef.current) return;
     frame.current = requestAnimationFrame(() => {
       frame.current = 0;
+      if (viewportOnly.current && !firstLayout.current) {
+        viewportOnly.current = false;
+        measurement.current = null;
+      }
       reconcileRef.current(true, true);
     });
   }, []);
@@ -186,14 +200,16 @@ export function useMessageViewport(options: Options) {
       return;
     }
     const initial = firstLayout.current;
-    firstLayout.current = false;
-    if (initial && !options.ownerPositionsEntry) {
+    const positionEntry = () => {
+      firstLayout.current = false;
+      if (options.ownerPositionsEntry) return;
       if (options.followRef.current) writeScrollTop(root, root.scrollHeight);
       else if (options.initialAnchor) {
         const row = Array.from(items.children).find(e => (e as HTMLElement).dataset.renderItemKey === options.initialAnchor);
         if (row) writeScrollTop(root, root.scrollTop + row.getBoundingClientRect().top - root.getBoundingClientRect().top);
       }
-    }
+    };
+    if (initial && (!viewportOnly.current || root.clientHeight)) positionEntry();
     const keepBottom = () => latest.current.followRef.current && latest.current.isBottomPinned?.();
     const pinBottom = () => {
       if (Math.abs(root.scrollHeight - root.scrollTop - root.clientHeight) > 1) writeScrollTop(root, root.scrollHeight);
@@ -239,12 +255,16 @@ export function useMessageViewport(options: Options) {
         forceReconcileRef.current = false;
       }
       if (!needsReconcile()) return;
+      if (firstLayout.current) positionEntry();
       const current = latest.current;
       const prevSettled = lastSettledScroll.current;
       const position = root.scrollTop;
       geometry.refresh(root, items, heights.current);
-      const { keys, lower, upper, anchor: viewportAnchor } = geometry.range(position, root.clientHeight, OVERSCAN);
-      const next = new Set(keys);
+      const overscan = viewportOnly.current ? 0 : OVERSCAN;
+      const { keys, lower, upper, anchor: viewportAnchor } = geometry.range(position, root.clientHeight, overscan);
+      if (viewportOnly.current) scheduleViewportReconcile();
+      const firstVisible = viewportOnly.current && viewportAnchor ? keys.indexOf(viewportAnchor.key) : 0;
+      const next = new Set(firstVisible > 0 ? keys.slice(firstVisible) : keys);
       for (const key of selectedRows.current) next.add(key);
       for (const entry of current.entries) {
         if (entry.retain || retained.current.has(entry.key)) next.add(entry.key);
@@ -272,8 +292,9 @@ export function useMessageViewport(options: Options) {
       else setMounted(next);
     };
     reconcileRef.current = reconcile;
-    if ((initial && !options.ownerPositionsEntry) || anchor) reconcile(!initial, false);
-    else scheduleViewportReconcile();
+    if ((initial && !options.ownerPositionsEntry) || anchor) {
+      reconcile(!initial || (viewportOnly.current && options.followRef.current), false);
+    } else scheduleViewportReconcile();
   };
   useLayoutEffect(connectViewport);
 

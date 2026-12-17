@@ -232,6 +232,14 @@ it('confirms toolbar and native exits, keeps cancellation connected, and discard
     credentialNotice: null,
     fittedDisplay: null,
   };
+  act(() => lifecycle.update?.({ ...connected, ready: false, status: 'privacyStarting' }));
+  expect(document.querySelector('.remote-viewer-connection')?.textContent).toBe(i18n.t('remoteDesktop.privacyStarting'));
+  for (const error of ['privacyStartFailed', 'privacyStartTimeout']) {
+    act(() => lifecycle.update?.({ ...connected, ready: false, status: 'stopped', error }));
+    expect(document.querySelector('.remote-viewer-connection')?.textContent).toContain(i18n.t('remoteDesktop.' + error));
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('remoteDesktop.connectWithoutPrivacy') }));
+    expect(lifecycle.preference).toHaveBeenCalledWith({ privacyScreen: false });
+  }
   for (const status of ['connecting', 'reconnecting']) {
     act(() => lifecycle.update?.({ ...connected, ready: false, controlPending: true, status }));
     if (status === 'reconnecting')
@@ -417,6 +425,14 @@ it('hides view-only controls and enables desktop actions only after control is c
       }) as HTMLButtonElement
     ).disabled,
   ).toBe(false);
+  expect(panel.queryByText(i18n.t('remoteDesktop.privacyScreenHint'))).toBeNull();
+  const privacyRow = panel.getByRole('switch', { name: i18n.t('remoteDesktop.privacyScreen') })
+    .closest('.remote-viewer-preference')!;
+  expect(privacyRow.textContent).toContain(i18n.t('remoteDesktop.settingUnsupported'));
+  await act(async () => lifecycle.update?.({
+    ...supported, caps: { ...supported.caps, privacyScreenOnStart: true },
+  }));
+  expect(panel.getByText(i18n.t('remoteDesktop.privacyScreenHint'))).toBeDefined();
   expect(lifecycle.releaseInput).toHaveBeenCalled();
   await act(async () => lifecycle.update?.({ ...supported, ready: false }));
   panel = within(screen.getByRole('dialog', { name: '安全' }));

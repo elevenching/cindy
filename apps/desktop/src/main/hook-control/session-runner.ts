@@ -793,6 +793,7 @@ async function collectOutboundForFinalText(
   log: { warn(msg: string): void },
   provider?: string,
   relayXVideo?: HookRunRequest['relayXVideo'],
+  transfer?: Pick<HookRunRequest, 'uploadAttachment' | 'onProgress' | 'cancelSignal'>,
   renderCapabilities: ClientRenderCapabilities = EXTERNAL_IM_RENDER_CAPABILITIES,
 ): Promise<{ finalText: string; attachments?: HookRunOutcome['attachments']; xMediaIds?: string[] }> {
   const canReadLocal = allowedFileRoots.length > 0;
@@ -847,7 +848,10 @@ async function collectOutboundForFinalText(
         throw new Error('Remote media is not available on this host');
       },
       allowedFileRoots,
-      provider,
+      provider: provider ?? (transfer?.uploadAttachment ? 'slack' : undefined),
+      ...(canReadLocal && transfer?.uploadAttachment ? {
+        uploadAttachment: transfer.uploadAttachment, uploadProgress: transfer.onProgress, signal: transfer.cancelSignal,
+      } : {}),
       ...(canReadLocal && relayXVideo ? { relayVideo: relayXVideo } : {}),
       ...(wholeTurn !== publicText ? { refScanText: wholeTurn } : {}),
       formatIncompleteNotice: names => formatHookIncompleteNotice(ports, names),
@@ -1057,7 +1061,11 @@ export function createMakerHookSessionRunner(
         ...(root ? { requiresProjectAccess: true } : {}) };
     },
 
-    async run(req: HookRunRequest, releaseSendLock = (): void => {}) {
+    async run(
+      req: HookRunRequest,
+      releaseSendLock = (): void => {},
+      initialSourceSwitch: { sourceSwitch?: { from: string; to: string }; cause: ModelGroupSwitchCause } | null = null,
+    ) {
       let currentReleaseSendLock: (() => void) | null = releaseSendLock;
       const releaseCurrentSendLock = (): void => {
         const unlock = currentReleaseSendLock;
@@ -1459,7 +1467,7 @@ export function createMakerHookSessionRunner(
       let startupFallbackAttempts = 0;
       const startupSourceSwitchState: {
         current: { sourceSwitch?: { from: string; to: string }; cause: ModelGroupSwitchCause } | null;
-      } = { current: null };
+      } = { current: initialSourceSwitch };
       const startReusedSessionWithFallback = async () => {
         while (true) {
           try {
@@ -1891,7 +1899,7 @@ export function createMakerHookSessionRunner(
       const publicCompanionNote = req.companionBotId && req.source?.im === 'x'
         ? '\n[渠道说明] 本轮是用户通过官方 X 账号绑定发起的公开提问，最终回答将公开回帖。请勿公开伙伴记忆或工作目录中的私人信息。回复由当前 X 通道投递，不要另用 X Manager 发帖。'
         : '';
-      const promptWithNote = `${req.prompt}\n\n${buildHookPromptNote(req.source?.im)}${publicCompanionNote}`;
+      const promptWithNote = `${req.prompt}\n\n${buildHookPromptNote(req.source?.im, !!req.uploadAttachment)}${publicCompanionNote}`;
       let replacementHandoff: string | null = null;
       if (req.isNew && req.replacementOfSessionId && req.source?.im === 'slack') {
         try {
@@ -2323,7 +2331,7 @@ export function createMakerHookSessionRunner(
             const collected = !fromStartupFailure && errReason === 'output-limit'
               ? await collectOutboundForFinalText(
                 ports,
-                session.id, turnTextsFor(observer), extraImageAbsPaths, allowedFileRoots, log, req.source?.im, req.relayXVideo,
+                session.id, turnTextsFor(observer), extraImageAbsPaths, allowedFileRoots, log, req.source?.im, req.relayXVideo, req,
               )
               : { finalText: '' };
             const outcome = await formatHookFailure(
@@ -2717,7 +2725,7 @@ export function createMakerHookSessionRunner(
         allowedFileRoots,
         log,
         req.source?.im,
-        req.relayXVideo,
+        req.relayXVideo, req,
       );
       let finalText = collected.finalText;
       const outAttachments = collected.attachments;
@@ -2780,6 +2788,7 @@ export function createMakerHookSessionRunner(
         }
         throw err;
       };
+      let preDispatchSourceSwitch: { sourceSwitch?: { from: string; to: string }; cause: ModelGroupSwitchCause } | null = null;
       const tryPreDispatchRecovery = async (
         err: unknown,
         allowAccountSwitch: boolean,
@@ -2824,7 +2833,10 @@ export function createMakerHookSessionRunner(
                 allowBotFallback: decision.allowBotFallback,
                 isCurrent,
               });
-              if (fallbackResult.outcome === 'switched') return 'switched';
+              if (fallbackResult.outcome === 'switched') {
+                preDispatchSourceSwitch = { sourceSwitch: fallbackResult.sourceSwitch, cause: decision.cause };
+                return 'switched';
+              }
             } catch (fallbackErr) {
               if (isImAccountScopeClosedError(fallbackErr)) throw fallbackErr;
               log.warn(
@@ -2868,7 +2880,10 @@ export function createMakerHookSessionRunner(
                 allowBotFallback: true,
                 isCurrent,
               });
-              if (fallbackResult.outcome === 'switched') return 'switched';
+              if (fallbackResult.outcome === 'switched') {
+                preDispatchSourceSwitch = { sourceSwitch: fallbackResult.sourceSwitch, cause: decision.cause };
+                return 'switched';
+              }
             } catch (fallbackErr) {
               if (isImAccountScopeClosedError(fallbackErr)) throw fallbackErr;
               log.warn(
@@ -2981,7 +2996,7 @@ export function createMakerHookSessionRunner(
           return { status: 'error', finalText: '', errorMessage: imText('imBot.text.hook.run.liveSessionDirUnmapped'), durationMs: 0 };
         }
         if (!isCurrent()) return cancelledOutcome();
-        return await runner.run(req, releaseOnce);
+        return await runner.run(req, releaseOnce, preDispatchSourceSwitch);
       } finally {
         releaseOnce();
       }
@@ -3076,7 +3091,7 @@ function beginContinuationWatch(
         extraImageAbsPaths,
         allowedFileRoots,
         log,
-        req.source?.im,
+        req.source?.im, undefined, req,
       );
       const process = observer.processRecord();
       req.onEnd({

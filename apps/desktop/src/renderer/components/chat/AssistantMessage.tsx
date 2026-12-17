@@ -110,6 +110,7 @@ export function assistantDisplayContent(content: string, botStarterOptions?: rea
 }
 
 interface AssistantMessageProps {
+  messageSnapshot?: object;
   pluginUi: PluginUiMessageCandidates;
   workingDir: string;
   allowPrivilegedLinks?: boolean;
@@ -152,6 +153,7 @@ interface AssistantMessageProps {
 }
 
 export const AssistantMessage = memo(function AssistantMessage({
+  messageSnapshot,
   pluginUi,
   workingDir,
   allowPrivilegedLinks = true,
@@ -348,6 +350,7 @@ export const AssistantMessage = memo(function AssistantMessage({
             />
           ) : (
             <MarkdownRenderer
+              messageSnapshot={!isStreaming && messageSnapshot && !hasRichAnswer(content) ? messageSnapshot : undefined}
               renderRichAnswers
               workingDir={workingDir}
               content={displayContent}
