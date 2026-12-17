@@ -16745,7 +16745,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             files: params.files,
             origin: queuedOrigin, sourcePlugin, autoReviewUserText: params.autoReviewUserText,
             peerInbox: params.peerInbox,
-            assertDispatchCurrent: assertInboxCurrent,
             ...(params.silent === true
               ? { silent: true, quietArchiveOnSilentComplete: silentCreateArchive }
               : {}),

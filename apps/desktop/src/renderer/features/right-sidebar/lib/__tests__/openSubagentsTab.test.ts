@@ -32,6 +32,7 @@ vi.mock('../sidebarCommands', () => ({
 vi.mock('@/lib/sidebarTabWindowState', () => ({
   ensureSidebarTabWindowsStateReady: vi.fn(async () => ({})),
   getSidebarTabWindowsState: vi.fn(() => ({})),
+  isTabPoppedOut: (id: string) => getSidebarTabWindowsState()[id] !== undefined,
 }));
 
 import { ensureSingletonTab, patchTabState, setActiveTab } from '../../store';
