@@ -5,7 +5,7 @@ entryDocument: { location: scope, path: knowledge/docs/architecture/agent-bot-fu
 objects:
   - id: agent-bot-full-duplex
     title: Agent Bot
-    summary: 桌面主聊如何先回应、异步调度执行会话并汇总交付，以及目标管理与主动提醒的后续计划。
+    summary: 桌面主聊怎样判断意图、引用和跟进目标，如何从近况查看进展、执行会话与关联资料，以及旧 Activity 的迁移计划。
   - id: agent-bot-system-one-history
     title: System 1 会话历史与前缀缓存
     parent: agent-bot-full-duplex
