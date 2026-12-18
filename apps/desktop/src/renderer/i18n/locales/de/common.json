@@ -16330,7 +16330,76 @@
       "kind": {
         "query": "Recherche",
         "project": "Entwicklung"
-      }
+      },
+      "tabs": {
+        "overview": "Übersicht",
+        "materials": "Dateien",
+        "progress": "Fortschritt",
+        "tasks": "Aufgaben"
+      },
+      "countItems": "{{count}}",
+      "overview": {
+        "latestResult": "Letztes Ergebnis",
+        "viewResult": "Vollständiges Ergebnis anzeigen",
+        "viewProgress": "Gesamten Fortschritt anzeigen",
+        "keyProgress": "{{count}} Meilensteine",
+        "recentMaterials": "Letzte Dateien",
+        "viewAll": "Alle {{count}} anzeigen",
+        "recentTasks": "Letzte Aufgaben"
+      },
+      "progress": {
+        "all": "Alle Einträge",
+        "key": "Meilensteine",
+        "count": "Neueste zuerst · {{count}} Einträge",
+        "loadEarlier": "Früheren Fortschritt laden",
+        "loading": "Wird geladen…",
+        "allLoaded": "Gesamter Fortschritt angezeigt · {{count}} Einträge",
+        "expand": "Volltext anzeigen",
+        "collapse": "Einklappen",
+        "empty": "Noch kein Fortschritt",
+        "today": "Heute",
+        "yesterday": "Gestern",
+        "unknownDate": "Frühere Einträge",
+        "dayCount": "{{count}} Einträge",
+        "kind": {
+          "result": "Ergebnis",
+          "progress": "Fortschritt",
+          "request": "Anfrage",
+          "milestone": "Meilenstein"
+        }
+      },
+      "filesTitle": "Dateien · {{count}}",
+      "files": {
+        "search": "Dateinamen oder Pfade durchsuchen",
+        "all": "Alle",
+        "types": {
+          "document": "Dokumente",
+          "spreadsheet": "Tabellen",
+          "image": "Bilder",
+          "code": "Code",
+          "other": "Sonstiges"
+        },
+        "grouped": "{{count}} Dateien · nach Ordner gruppiert",
+        "found": "{{count}} Dateien gefunden",
+        "clearFilter": "Filter zurücksetzen",
+        "empty": "Keine passenden Dateien",
+        "reset": "Suche und Filter zurücksetzen",
+        "emptyAll": "Noch keine zugehörigen Dateien",
+        "expandGroup": "{{count}} weitere im Ordner anzeigen",
+        "collapseGroup": "Ordner einklappen"
+      },
+      "tasks": {
+        "groups": {
+          "active": "Läuft",
+          "attention": "Braucht mich",
+          "done": "Erledigt"
+        },
+        "viewConversation": "Hauptunterhaltung anzeigen",
+        "empty": "Noch keine Ausführungsaufgaben",
+        "expandDone": "{{count}} weitere erledigte Aufgaben anzeigen",
+        "collapseDone": "Erledigte Aufgaben einklappen"
+      },
+      "relatedTasks": "Zugehörige Aufgaben"
     },
     "configSync": {
       "title": "Konfiguration von „{{name}}“ kopieren",

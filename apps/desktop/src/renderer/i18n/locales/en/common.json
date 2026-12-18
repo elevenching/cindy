@@ -16329,7 +16329,76 @@
       "kind": {
         "query": "Research",
         "project": "Engineering"
-      }
+      },
+      "tabs": {
+        "overview": "Overview",
+        "materials": "Files",
+        "progress": "Progress",
+        "tasks": "Tasks"
+      },
+      "countItems": "{{count}}",
+      "overview": {
+        "latestResult": "Latest result",
+        "viewResult": "View full result",
+        "viewProgress": "View all progress",
+        "keyProgress": "{{count}} milestones",
+        "recentMaterials": "Recent files",
+        "viewAll": "View all {{count}}",
+        "recentTasks": "Recent tasks"
+      },
+      "progress": {
+        "all": "All entries",
+        "key": "Key events",
+        "count": "Newest first · {{count}} entries",
+        "loadEarlier": "Load earlier progress",
+        "loading": "Loading…",
+        "allLoaded": "All progress shown · {{count}} entries",
+        "expand": "Show full text",
+        "collapse": "Collapse",
+        "empty": "No progress yet",
+        "today": "Today",
+        "yesterday": "Yesterday",
+        "unknownDate": "Earlier entries",
+        "dayCount": "{{count}} entries",
+        "kind": {
+          "result": "Result",
+          "progress": "Progress",
+          "request": "Request",
+          "milestone": "Milestone"
+        }
+      },
+      "filesTitle": "Files · {{count}}",
+      "files": {
+        "search": "Search file names or paths",
+        "all": "All",
+        "types": {
+          "document": "Documents",
+          "spreadsheet": "Spreadsheets",
+          "image": "Images",
+          "code": "Code",
+          "other": "Other"
+        },
+        "grouped": "{{count}} files · grouped by folder",
+        "found": "{{count}} files found",
+        "clearFilter": "Clear filters",
+        "empty": "No matching files",
+        "reset": "Clear search and filters",
+        "emptyAll": "No related files yet",
+        "expandGroup": "Show {{count}} more in this folder",
+        "collapseGroup": "Hide extra files"
+      },
+      "tasks": {
+        "groups": {
+          "active": "In progress",
+          "attention": "Needs me",
+          "done": "Completed"
+        },
+        "viewConversation": "View main conversation",
+        "empty": "No execution tasks yet",
+        "expandDone": "Show {{count}} more completed tasks",
+        "collapseDone": "Hide completed tasks"
+      },
+      "relatedTasks": "Related tasks"
     },
     "configSync": {
       "title": "Copy “{{name}}” Configuration",

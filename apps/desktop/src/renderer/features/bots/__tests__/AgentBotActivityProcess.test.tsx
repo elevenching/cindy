@@ -26,6 +26,10 @@ function openConversation() {
   fireEvent.click(screen.getByRole('menuitem', { name: 'bots.activity.conversation' }));
 }
 
+function openGoalTab(tab: 'tasks' | 'materials' | 'progress') {
+  fireEvent.click(document.getElementById(`agent-bot-goal-tab-${tab}`)!);
+}
+
 const h = vi.hoisted(() => ({
   preview: vi.fn(async () => undefined),
   rows: undefined as AgentBotActivityItem[] | undefined,
@@ -64,6 +68,9 @@ vi.mock('react-i18next', () => ({
     t: (key: string, options?: Record<string, unknown>) =>
       options && typeof options === 'object' && 'count' in options ? `${key}:${String(options.count)}` : key,
   }),
+}));
+vi.mock('@/components/chat/MarkdownRenderer', () => ({
+  MarkdownRenderer: ({ content }: { content: string }) => <div data-testid="goal-markdown">{content}</div>,
 }));
 vi.mock('@/components/chat/SessionLinkChip', () => ({
   useSessionLinkTarget: (href: string) => ({ openTarget: (separate: boolean) => h.openMainMessage(href, separate) }),
@@ -365,13 +372,21 @@ describe('AgentBotActivityProcess', () => {
       ] as never } }];
     render(<AgentBotActivityProcess state={tabState} ctx={tabCtx} />);
     expect(screen.getByText('Investigate and fix')).toBeTruthy();
-    expect(screen.getAllByRole('listitem').map(item => item.querySelector('p')?.textContent)).toEqual([
-      'Verified result', 'Check · bots.activity.phase.completed', 'bots.activity.startedSession', 'Initial request',
+    openGoalTab('progress');
+    const items = Array.from(document.querySelectorAll('[data-progress-entry]'));
+    expect(items.map(item => item.getAttribute('data-progress-entry'))).toEqual([
+      'message:last', 'execution:job', 'start:job', 'message:first',
     ]);
+    expect(items[0]!.textContent).toContain('Verified result');
+    expect(items[1]!.textContent).toContain('Check');
+    expect(items[1]!.textContent).toContain('bots.activity.phase.completed');
+    expect(items[2]!.textContent).toContain('bots.activity.startedSession');
+    expect(items[3]!.textContent).toContain('Initial request');
     const links = screen.getAllByRole('button', { name: 'bots.activity.openSourceMessage' });
     expect(links).toHaveLength(2);
     fireEvent.click(links[0]!);
     expect(h.openMainMessage).toHaveBeenCalledWith(expect.stringContaining('message=last'), false);
+    openGoalTab('materials');
     fireEvent.click(screen.getByText('report.md'));
     expect(h.preview).toHaveBeenCalledWith('lead-1', '/work/report.md');
     expect(h.sendParallelBuddy).not.toHaveBeenCalled();
@@ -517,7 +532,8 @@ describe('AgentBotActivityProcess', () => {
         latestResult: { clientId: 'delivered', summary: 'Prior result' } } }];
     render(<AgentBotActivityProcess state={tabState} ctx={tabCtx} />);
     expect(screen.getByText('bots.activity.queuedSupplements:2')).toBeTruthy();
-    expect(screen.getByRole('region', { name: 'bots.activity.relatedSessions' })).toBeTruthy();
+    openGoalTab('tasks');
+    expect(screen.getByRole('region', { name: 'bots.activity.relatedTasks' })).toBeTruthy();
     expect(screen.getByText('Two reviews available')).toBeTruthy();
     expect(screen.getByText('bots.activity.phase.reviewing')).toBeTruthy();
     openHeaderMenu();
@@ -615,10 +631,11 @@ describe('AgentBotActivityProcess', () => {
       rootClientId: 'root-2', title: 'Earlier routing check', activityList: undefined,
     });
 
-    const section = within(screen.getByRole('region', { name: 'bots.activity.relatedSessions' }));
+    openGoalTab('tasks');
+    const section = within(screen.getByRole('region', { name: 'bots.activity.relatedTasks' }));
     const rows = Array.from(document.querySelectorAll('[data-execution-session]'));
     expect(rows.map(el => el.getAttribute('data-execution-session'))).toEqual([
-      'done-query', 'run-proj', 'wait-query', 'fail-proj',
+      'run-proj', 'wait-query', 'fail-proj', 'done-query',
     ]);
     expect(section.getByText('Initial repo inspection')).toBeTruthy();
     expect(section.getByText('Cindy Desktop')).toBeTruthy();
@@ -768,6 +785,8 @@ describe('AgentBotActivityProcess', () => {
     const view = render(<AgentBotActivityProcess state={tabState} ctx={tabCtx} />);
     expect(screen.getByTestId('agent-bot-activity-header').textContent).toContain('bots.activity.phase.completed');
     expect(await screen.findByText('Build feature')).toBeTruthy();
+    openGoalTab('tasks');
+    expect(screen.getByRole('region', { name: 'bots.activity.relatedTasks' })).toBeTruthy();
 
     const activityTitle = 'All done activity '.repeat(10).trim();
     const executionTitle = 'A long renamed execution session '.repeat(10).trim();

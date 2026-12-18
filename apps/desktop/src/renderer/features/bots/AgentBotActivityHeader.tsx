@@ -109,9 +109,9 @@ export function AgentBotActivityHeader({ activity, heading, pending, onAction, t
       <h2 className="text-14 font-semibold leading-[1.36] text-[var(--text-primary)] [&_button]:font-semibold">
         {titleControl ?? <span className="line-clamp-2 break-words" title={heading}>{heading}</span>}
       </h2>
-      <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-1.5 leading-[1.35] text-11 text-[var(--text-tertiary)]">
+      <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-1.5 leading-[1.4] text-12 text-[var(--text-secondary-mid)]">
         <BotTaskStatusIcon status={agentBotActivityVisualStatus[activity.state]} size={11} />
-        <span className="font-medium text-[var(--text-secondary)]">{activityLabel}</span>
+        <span className="font-medium text-[var(--text-primary)]">{activityLabel}</span>
         {count > 0 && <>
           <span aria-hidden>·</span>
           <span>{t('bots.activity.executionSessionCount', { count })}</span>
@@ -122,7 +122,7 @@ export function AgentBotActivityHeader({ activity, heading, pending, onAction, t
         </>}
       </div>
       {failureReason && <p data-agent-bot-activity-failure title={failureReason}
-        className="mt-1 line-clamp-2 break-words text-11 leading-[1.35] text-[var(--error-fg)]">{failureReason}</p>}
+        className="mt-1 line-clamp-2 break-words text-12 leading-[1.4] text-[var(--error-fg)]">{failureReason}</p>}
     </div>
     <AgentBotCloseoutProgress item={activity} working={pending === activity.rootId} />
   </header>;

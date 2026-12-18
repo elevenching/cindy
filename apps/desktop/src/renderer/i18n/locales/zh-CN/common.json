@@ -16248,7 +16248,76 @@
       "kind": {
         "query": "调研",
         "project": "工程"
-      }
+      },
+      "tabs": {
+        "overview": "说明",
+        "materials": "资料",
+        "progress": "进展",
+        "tasks": "任务"
+      },
+      "countItems": "{{count}} 个",
+      "overview": {
+        "latestResult": "最新结果",
+        "viewResult": "查看完整结果",
+        "viewProgress": "查看全部进展",
+        "keyProgress": "关键节点 {{count}}",
+        "recentMaterials": "最近资料",
+        "viewAll": "查看全部 {{count}} 个",
+        "recentTasks": "最近任务"
+      },
+      "progress": {
+        "all": "全部记录",
+        "key": "关键节点",
+        "count": "按时间倒序 · {{count}} 条",
+        "loadEarlier": "加载更早进展",
+        "loading": "正在加载…",
+        "allLoaded": "已显示全部进展 · 共 {{count}} 条",
+        "expand": "展开全文",
+        "collapse": "收起",
+        "empty": "暂无进展记录",
+        "today": "今天",
+        "yesterday": "昨天",
+        "unknownDate": "较早记录",
+        "dayCount": "{{count}} 条",
+        "kind": {
+          "result": "结果",
+          "progress": "进展",
+          "request": "需求",
+          "milestone": "里程碑"
+        }
+      },
+      "filesTitle": "资料 · {{count}}",
+      "files": {
+        "search": "搜索文件名或路径",
+        "all": "全部",
+        "types": {
+          "document": "文档",
+          "spreadsheet": "表格",
+          "image": "图片",
+          "code": "代码",
+          "other": "其他"
+        },
+        "grouped": "共 {{count}} 个资料 · 按目录分组",
+        "found": "找到 {{count}} 个资料",
+        "clearFilter": "清空筛选",
+        "empty": "没有找到匹配的资料",
+        "reset": "清空搜索和筛选",
+        "emptyAll": "暂无关联资料",
+        "expandGroup": "展开本组其余 {{count}} 个",
+        "collapseGroup": "收起本组"
+      },
+      "tasks": {
+        "groups": {
+          "active": "进行中",
+          "attention": "需我处理",
+          "done": "已完成"
+        },
+        "viewConversation": "查看主对话记录",
+        "empty": "暂无执行任务",
+        "expandDone": "展开其余 {{count}} 个已完成任务",
+        "collapseDone": "收起已完成任务"
+      },
+      "relatedTasks": "关联任务"
     },
     "configSync": {
       "title": "复制「{{name}}」的配置",

@@ -16477,7 +16477,76 @@
       "kind": {
         "query": "Investigação",
         "project": "Engenharia"
-      }
+      },
+      "tabs": {
+        "overview": "Resumo",
+        "materials": "Ficheiros",
+        "progress": "Progresso",
+        "tasks": "Tarefas"
+      },
+      "countItems": "{{count}}",
+      "overview": {
+        "latestResult": "Resultado mais recente",
+        "viewResult": "Ver resultado completo",
+        "viewProgress": "Ver todo o progresso",
+        "keyProgress": "{{count}} marcos",
+        "recentMaterials": "Ficheiros recentes",
+        "viewAll": "Ver todos os {{count}}",
+        "recentTasks": "Tarefas recentes"
+      },
+      "progress": {
+        "all": "Todos os registos",
+        "key": "Marcos importantes",
+        "count": "Mais recentes primeiro · {{count}} registos",
+        "loadEarlier": "Carregar progresso anterior",
+        "loading": "A carregar…",
+        "allLoaded": "Todo o progresso apresentado · {{count}} registos",
+        "expand": "Mostrar texto completo",
+        "collapse": "Recolher",
+        "empty": "Ainda não há progresso",
+        "today": "Hoje",
+        "yesterday": "Ontem",
+        "unknownDate": "Registos anteriores",
+        "dayCount": "{{count}} registos",
+        "kind": {
+          "result": "Resultado",
+          "progress": "Progresso",
+          "request": "Pedido",
+          "milestone": "Marco"
+        }
+      },
+      "filesTitle": "Ficheiros · {{count}}",
+      "files": {
+        "search": "Pesquisar nomes ou caminhos de ficheiro",
+        "all": "Todos",
+        "types": {
+          "document": "Documentos",
+          "spreadsheet": "Folhas de cálculo",
+          "image": "Imagens",
+          "code": "Código",
+          "other": "Outros"
+        },
+        "grouped": "{{count}} ficheiros · agrupados por pasta",
+        "found": "{{count}} ficheiros encontrados",
+        "clearFilter": "Limpar filtros",
+        "empty": "Nenhum ficheiro correspondente",
+        "reset": "Limpar pesquisa e filtros",
+        "emptyAll": "Ainda não há ficheiros relacionados",
+        "expandGroup": "Mostrar mais {{count}} nesta pasta",
+        "collapseGroup": "Ocultar ficheiros adicionais"
+      },
+      "tasks": {
+        "groups": {
+          "active": "Em curso",
+          "attention": "Precisa de mim",
+          "done": "Concluídas"
+        },
+        "viewConversation": "Ver conversa principal",
+        "empty": "Ainda não há tarefas de execução",
+        "expandDone": "Mostrar mais {{count}} tarefas concluídas",
+        "collapseDone": "Ocultar tarefas concluídas"
+      },
+      "relatedTasks": "Tarefas relacionadas"
     },
     "configSync": {
       "title": "Copiar configuração de «{{name}}»",

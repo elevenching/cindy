@@ -16248,7 +16248,76 @@
       "kind": {
         "query": "조사",
         "project": "엔지니어링"
-      }
+      },
+      "tabs": {
+        "overview": "요약",
+        "materials": "파일",
+        "progress": "진행 상황",
+        "tasks": "작업"
+      },
+      "countItems": "{{count}}개",
+      "overview": {
+        "latestResult": "최신 결과",
+        "viewResult": "전체 결과 보기",
+        "viewProgress": "전체 진행 상황 보기",
+        "keyProgress": "주요 지점 {{count}}",
+        "recentMaterials": "최근 파일",
+        "viewAll": "모두 보기 ({{count}})",
+        "recentTasks": "최근 작업"
+      },
+      "progress": {
+        "all": "전체 기록",
+        "key": "주요 지점",
+        "count": "최신순 · {{count}}건",
+        "loadEarlier": "이전 진행 상황 불러오기",
+        "loading": "불러오는 중…",
+        "allLoaded": "전체 진행 상황 표시됨 · {{count}}건",
+        "expand": "전문 보기",
+        "collapse": "접기",
+        "empty": "진행 기록이 없습니다",
+        "today": "오늘",
+        "yesterday": "어제",
+        "unknownDate": "이전 기록",
+        "dayCount": "{{count}}건",
+        "kind": {
+          "result": "결과",
+          "progress": "진행",
+          "request": "요청",
+          "milestone": "이정표"
+        }
+      },
+      "filesTitle": "파일 · {{count}}",
+      "files": {
+        "search": "파일 이름 또는 경로 검색",
+        "all": "전체",
+        "types": {
+          "document": "문서",
+          "spreadsheet": "스프레드시트",
+          "image": "이미지",
+          "code": "코드",
+          "other": "기타"
+        },
+        "grouped": "파일 {{count}}개 · 폴더별 그룹",
+        "found": "파일 {{count}}개 찾음",
+        "clearFilter": "필터 지우기",
+        "empty": "일치하는 파일이 없습니다",
+        "reset": "검색 및 필터 지우기",
+        "emptyAll": "관련 파일이 없습니다",
+        "expandGroup": "이 폴더의 나머지 {{count}}개 보기",
+        "collapseGroup": "이 폴더 접기"
+      },
+      "tasks": {
+        "groups": {
+          "active": "진행 중",
+          "attention": "확인 필요",
+          "done": "완료"
+        },
+        "viewConversation": "메인 대화 보기",
+        "empty": "실행 작업이 없습니다",
+        "expandDone": "완료된 작업 {{count}}개 더 보기",
+        "collapseDone": "완료된 작업 접기"
+      },
+      "relatedTasks": "관련 작업"
     },
     "configSync": {
       "title": "“{{name}}” 설정 복사",

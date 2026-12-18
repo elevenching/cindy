@@ -114,7 +114,8 @@ function ActivityHeaderFixture() {
         }}
         onOpenSource={() => undefined} onOpenResult={() => undefined} />
       <AgentBotGoalDetails sessionId="chat-1" activity={activity} messages={[]} loadingMore={false}
-        onOpenMessage={() => undefined} loadMore={async () => false}
+        onOpenMessage={() => undefined} onOpenSession={() => undefined}
+        onConversation={() => undefined} loadMore={async () => false}
         renderSession={project => <div key={project.id}>{project.title}</div>} />
       <output hidden data-ui-page-control data-testid="view-all">{viewAll ? 'all' : ''}</output>
       <output hidden data-ui-page-control data-testid="activity-back">{back ? 'back' : ''}</output>

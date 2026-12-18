@@ -16309,7 +16309,76 @@
       "kind": {
         "query": "Riset",
         "project": "Rekayasa"
-      }
+      },
+      "tabs": {
+        "overview": "Ringkasan",
+        "materials": "File",
+        "progress": "Progres",
+        "tasks": "Tugas"
+      },
+      "countItems": "{{count}}",
+      "overview": {
+        "latestResult": "Hasil terbaru",
+        "viewResult": "Lihat hasil lengkap",
+        "viewProgress": "Lihat semua progres",
+        "keyProgress": "{{count}} tonggak",
+        "recentMaterials": "File terbaru",
+        "viewAll": "Lihat semua {{count}}",
+        "recentTasks": "Tugas terbaru"
+      },
+      "progress": {
+        "all": "Semua catatan",
+        "key": "Tonggak penting",
+        "count": "Terbaru dulu · {{count}} catatan",
+        "loadEarlier": "Muat progres lebih awal",
+        "loading": "Memuat…",
+        "allLoaded": "Semua progres ditampilkan · {{count}} catatan",
+        "expand": "Tampilkan teks lengkap",
+        "collapse": "Ciutkan",
+        "empty": "Belum ada progres",
+        "today": "Hari ini",
+        "yesterday": "Kemarin",
+        "unknownDate": "Catatan lebih awal",
+        "dayCount": "{{count}} catatan",
+        "kind": {
+          "result": "Hasil",
+          "progress": "Progres",
+          "request": "Permintaan",
+          "milestone": "Tonggak"
+        }
+      },
+      "filesTitle": "File · {{count}}",
+      "files": {
+        "search": "Cari nama atau jalur file",
+        "all": "Semua",
+        "types": {
+          "document": "Dokumen",
+          "spreadsheet": "Spreadsheet",
+          "image": "Gambar",
+          "code": "Kode",
+          "other": "Lainnya"
+        },
+        "grouped": "{{count}} file · dikelompokkan per folder",
+        "found": "{{count}} file ditemukan",
+        "clearFilter": "Hapus filter",
+        "empty": "Tidak ada file yang cocok",
+        "reset": "Hapus pencarian dan filter",
+        "emptyAll": "Belum ada file terkait",
+        "expandGroup": "Tampilkan {{count}} lainnya di folder ini",
+        "collapseGroup": "Ciutkan folder ini"
+      },
+      "tasks": {
+        "groups": {
+          "active": "Berjalan",
+          "attention": "Perlu ditangani",
+          "done": "Selesai"
+        },
+        "viewConversation": "Lihat percakapan utama",
+        "empty": "Belum ada tugas eksekusi",
+        "expandDone": "Tampilkan {{count}} tugas selesai lainnya",
+        "collapseDone": "Sembunyikan tugas selesai"
+      },
+      "relatedTasks": "Tugas terkait"
     },
     "configSync": {
       "title": "Salin Konfigurasi “{{name}}”",

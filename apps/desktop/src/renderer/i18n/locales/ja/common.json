@@ -16248,7 +16248,76 @@
       "kind": {
         "query": "調査",
         "project": "開発"
-      }
+      },
+      "tabs": {
+        "overview": "概要",
+        "materials": "ファイル",
+        "progress": "進捗",
+        "tasks": "タスク"
+      },
+      "countItems": "{{count}} 件",
+      "overview": {
+        "latestResult": "最新の結果",
+        "viewResult": "結果の全文を表示",
+        "viewProgress": "すべての進捗を表示",
+        "keyProgress": "主要ポイント {{count}}",
+        "recentMaterials": "最近のファイル",
+        "viewAll": "すべて表示（{{count}}）",
+        "recentTasks": "最近のタスク"
+      },
+      "progress": {
+        "all": "すべての記録",
+        "key": "主要ポイント",
+        "count": "新しい順 · {{count}} 件",
+        "loadEarlier": "さらに前の進捗を読み込む",
+        "loading": "読み込み中…",
+        "allLoaded": "すべての進捗を表示しました · {{count}} 件",
+        "expand": "全文を展開",
+        "collapse": "折りたたむ",
+        "empty": "進捗はまだありません",
+        "today": "今日",
+        "yesterday": "昨日",
+        "unknownDate": "以前の記録",
+        "dayCount": "{{count}} 件",
+        "kind": {
+          "result": "結果",
+          "progress": "進捗",
+          "request": "依頼",
+          "milestone": "マイルストーン"
+        }
+      },
+      "filesTitle": "ファイル · {{count}}",
+      "files": {
+        "search": "ファイル名またはパスを検索",
+        "all": "すべて",
+        "types": {
+          "document": "文書",
+          "spreadsheet": "表計算",
+          "image": "画像",
+          "code": "コード",
+          "other": "その他"
+        },
+        "grouped": "{{count}} 件のファイル · フォルダ別",
+        "found": "{{count}} 件のファイルが見つかりました",
+        "clearFilter": "絞り込みを解除",
+        "empty": "一致するファイルがありません",
+        "reset": "検索と絞り込みを解除",
+        "emptyAll": "関連ファイルはまだありません",
+        "expandGroup": "このフォルダの残り {{count}} 件を表示",
+        "collapseGroup": "このフォルダを折りたたむ"
+      },
+      "tasks": {
+        "groups": {
+          "active": "進行中",
+          "attention": "要対応",
+          "done": "完了"
+        },
+        "viewConversation": "メイン会話を表示",
+        "empty": "実行タスクはまだありません",
+        "expandDone": "完了タスクをあと {{count}} 件表示",
+        "collapseDone": "完了タスクを折りたたむ"
+      },
+      "relatedTasks": "関連タスク"
     },
     "configSync": {
       "title": "「{{name}}」の設定をコピー",

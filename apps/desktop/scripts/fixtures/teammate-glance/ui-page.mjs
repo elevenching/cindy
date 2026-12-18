@@ -78,10 +78,13 @@ export default {
       const closeout = header.getByRole('button', { name: await ui.t('bots.activity.closeoutRetry') });
       const supplement = header.getByRole('button', { name: await ui.t('bots.duplex.supplementInMain') });
       const more = header.getByRole('button', { name: await ui.t('ccAgent.sessionHeader.moreActions') });
-      const executions = page.getByRole('region', { name: await ui.t('bots.activity.relatedSessions') });
       const reason = header.getByText(await ui.t('bots.activity.closeoutFailure.inspection'));
       await reason.waitFor({ state: 'visible' });
       await header.getByText(await ui.t('bots.activity.queuedSupplements', { count: 1 })).waitFor();
+      await ui.capture('goal-overview', { locator: header.locator('..') });
+      await page.locator('#agent-bot-goal-tab-tasks').click();
+      const executions = page.getByRole('region', { name: await ui.t('bots.activity.relatedTasks') });
+      await executions.waitFor({ state: 'visible' });
       const [titleBox, closeoutBox, supplementBox, executionsBox, moreBox, headerBox, reasonBox] = await Promise.all(
         [title, closeout, supplement, executions, more, header, reason].map(locator => locator.boundingBox()));
       assert.ok(titleBox.width >= 120);

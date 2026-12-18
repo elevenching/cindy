@@ -16248,7 +16248,76 @@
       "kind": {
         "query": "考稽",
         "project": "營造"
-      }
+      },
+      "tabs": {
+        "overview": "說明",
+        "materials": "資料",
+        "progress": "進度",
+        "tasks": "任務"
+      },
+      "countItems": "{{count}} 個",
+      "overview": {
+        "latestResult": "最新結果",
+        "viewResult": "查看完整結果",
+        "viewProgress": "查看全部進度",
+        "keyProgress": "關鍵節點 {{count}}",
+        "recentMaterials": "最近資料",
+        "viewAll": "查看全部 {{count}} 個",
+        "recentTasks": "最近任務"
+      },
+      "progress": {
+        "all": "全部記錄",
+        "key": "關鍵節點",
+        "count": "依時間倒序 · {{count}} 筆",
+        "loadEarlier": "載入更早進度",
+        "loading": "正在載入…",
+        "allLoaded": "已顯示全部進度 · 共 {{count}} 筆",
+        "expand": "展開全文",
+        "collapse": "收合",
+        "empty": "暫無進度記錄",
+        "today": "今天",
+        "yesterday": "昨天",
+        "unknownDate": "較早記錄",
+        "dayCount": "{{count}} 筆",
+        "kind": {
+          "result": "結果",
+          "progress": "進度",
+          "request": "需求",
+          "milestone": "里程碑"
+        }
+      },
+      "filesTitle": "資料 · {{count}}",
+      "files": {
+        "search": "搜尋檔名或路徑",
+        "all": "全部",
+        "types": {
+          "document": "文件",
+          "spreadsheet": "試算表",
+          "image": "圖片",
+          "code": "程式碼",
+          "other": "其他"
+        },
+        "grouped": "共 {{count}} 個資料 · 按目錄分組",
+        "found": "找到 {{count}} 個資料",
+        "clearFilter": "清除篩選",
+        "empty": "沒有找到符合的資料",
+        "reset": "清除搜尋和篩選",
+        "emptyAll": "暫無關聯資料",
+        "expandGroup": "展開本組其餘 {{count}} 個",
+        "collapseGroup": "收合本組"
+      },
+      "tasks": {
+        "groups": {
+          "active": "進行中",
+          "attention": "需我處理",
+          "done": "已完成"
+        },
+        "viewConversation": "查看主對話記錄",
+        "empty": "暫無執行任務",
+        "expandDone": "展開其餘 {{count}} 個已完成任務",
+        "collapseDone": "收合已完成任務"
+      },
+      "relatedTasks": "相關任務"
     },
     "configSync": {
       "title": "錄「{{name}}」之置",

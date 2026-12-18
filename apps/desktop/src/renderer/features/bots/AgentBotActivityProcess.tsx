@@ -163,17 +163,17 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
           className="min-w-0 flex-1 rounded-lg px-1.5 py-0.5 text-left hover:bg-[var(--surface-hover)] disabled:text-[var(--text-disabled)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
           onClick={() => project.sessionId && openTask(project.sessionId)}
         >
-          <span className="block truncate text-12 font-medium text-[var(--text-primary)]" title={executionTitle}>
+          <span className="block truncate text-13 font-medium text-[var(--text-primary)]" title={executionTitle}>
             {executionTitle}
           </span>
-          <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-11 text-[var(--text-secondary)]">
+          <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-12 text-[var(--text-secondary-mid)]">
             {projectLabel && <span className="min-w-0 truncate" title={project.projectPath ?? projectLabel}>{projectLabel}</span>}
             <span className="max-w-full shrink-0 truncate">
               {project.cancellation ? t(`bots.activity.cancellation.${project.cancellation}`)
                 : project.waitingForWorkers ? t('bots.activity.waitingForWorkers') : t(`bots.activity.phase.${project.phase}`)}
             </span>
           </span>
-          {project.progress && <span className="mt-0.5 line-clamp-2 text-11 text-[var(--text-secondary)]" title={project.progress}>
+          {project.progress && <span className="mt-0.5 line-clamp-2 text-12 leading-[1.55] text-[var(--text-secondary-mid)]" title={project.progress}>
             {project.progress}
           </span>}
         </button>
@@ -199,6 +199,8 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
       onConversation={conversationOpen ? undefined : () => setConversationOpen(true)} />
     {!conversationOpen ? <AgentBotGoalDetails activity={activity} messages={conversation} sessionId={state.rootSessionId}
       loadingMore={loadingMore} loadMore={loadMore} renderSession={renderExecutionRow}
+      onOpenSession={openTask} onOpenResult={openResult}
+      onConversation={() => setConversationOpen(true)}
       onOpenMessage={openMainMessage} /> : <div className="min-h-0 flex-1">
       {activity.sessionId ? (
         <SessionRouteOriginGate sessionId={activity.sessionId} ownsWindowRoute={false} explicitDeviceId="local">

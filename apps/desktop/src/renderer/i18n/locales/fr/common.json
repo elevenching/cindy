@@ -16477,7 +16477,76 @@
       "kind": {
         "query": "Recherche",
         "project": "Ingénierie"
-      }
+      },
+      "tabs": {
+        "overview": "Résumé",
+        "materials": "Fichiers",
+        "progress": "Progression",
+        "tasks": "Tâches"
+      },
+      "countItems": "{{count}}",
+      "overview": {
+        "latestResult": "Dernier résultat",
+        "viewResult": "Voir le résultat complet",
+        "viewProgress": "Voir toute la progression",
+        "keyProgress": "{{count}} jalons",
+        "recentMaterials": "Fichiers récents",
+        "viewAll": "Voir les {{count}}",
+        "recentTasks": "Tâches récentes"
+      },
+      "progress": {
+        "all": "Tous les éléments",
+        "key": "Jalons",
+        "count": "Plus récent d’abord · {{count}} éléments",
+        "loadEarlier": "Charger la progression antérieure",
+        "loading": "Chargement…",
+        "allLoaded": "Toute la progression affichée · {{count}} éléments",
+        "expand": "Afficher le texte complet",
+        "collapse": "Réduire",
+        "empty": "Aucune progression pour le moment",
+        "today": "Aujourd’hui",
+        "yesterday": "Hier",
+        "unknownDate": "Éléments antérieurs",
+        "dayCount": "{{count}} éléments",
+        "kind": {
+          "result": "Résultat",
+          "progress": "Progression",
+          "request": "Demande",
+          "milestone": "Jalon"
+        }
+      },
+      "filesTitle": "Fichiers · {{count}}",
+      "files": {
+        "search": "Rechercher un nom ou un chemin de fichier",
+        "all": "Tous",
+        "types": {
+          "document": "Documents",
+          "spreadsheet": "Feuilles de calcul",
+          "image": "Images",
+          "code": "Code",
+          "other": "Autres"
+        },
+        "grouped": "{{count}} fichiers · regroupés par dossier",
+        "found": "{{count}} fichiers trouvés",
+        "clearFilter": "Effacer les filtres",
+        "empty": "Aucun fichier correspondant",
+        "reset": "Effacer la recherche et les filtres",
+        "emptyAll": "Aucun fichier associé pour le moment",
+        "expandGroup": "Afficher {{count}} autres dans ce dossier",
+        "collapseGroup": "Masquer les fichiers supplémentaires"
+      },
+      "tasks": {
+        "groups": {
+          "active": "En cours",
+          "attention": "À traiter",
+          "done": "Terminées"
+        },
+        "viewConversation": "Voir la conversation principale",
+        "empty": "Aucune tâche d’exécution pour le moment",
+        "expandDone": "Afficher {{count}} autres tâches terminées",
+        "collapseDone": "Masquer les tâches terminées"
+      },
+      "relatedTasks": "Tâches associées"
     },
     "configSync": {
       "title": "Copier la configuration de « {{name}} »",
