@@ -60,6 +60,8 @@ function upgradeStatus(proxyUrl: string, headers: readonly string[] = []): Promi
 describe('inbound admission', () => {
   it('rejects before recovery, guards, routing and transforms, and sends nothing upstream', async () => {
     const target = await upstream();
+    const release = vi.fn();
+    const observeRequestLifetime = vi.fn(() => release);
     const recovery = vi.fn(() => null);
     const guard = vi.fn(() => null);
     const routing = vi.fn(() => null);
@@ -68,7 +70,7 @@ describe('inbound admission', () => {
     const proxy = await start({
       authorizeInbound: ({ headers }) => headers['x-api-key'] === 'good'
         ? null : { status: 401, code: 'inbound_credentials_required', message: 'credentials required' },
-      oversizedRequestRecovery: recovery, requestGuard: guard, routingTransform: routing,
+      observeRequestLifetime, oversizedRequestRecovery: recovery, requestGuard: guard, routingTransform: routing,
       transformRequest: [transform], resolveWebSocketUpstream: resolveWs,
     }, target.url);
 
@@ -80,13 +82,39 @@ describe('inbound admission', () => {
     expect(await upgradeStatus(proxy.url)).toBe('HTTP/1.1 401 Unauthorized');
     expect(target.seen).toHaveLength(0);
     expect(target.upgrades()).toBe(0);
-    for (const hook of [recovery, guard, routing, transform, resolveWs]) expect(hook).not.toHaveBeenCalled();
+    for (const hook of [observeRequestLifetime, recovery, guard, routing, transform, resolveWs]) expect(hook).not.toHaveBeenCalled();
 
     const ok = await post(proxy, { 'x-api-key': 'good' });
     expect(ok.status).toBe(200);
     expect(target.seen).toHaveLength(1);
+    expect(observeRequestLifetime).toHaveBeenCalledOnce();
+    expect(release).toHaveBeenCalledOnce();
     expect(recovery).toHaveBeenCalledTimes(1);
     expect(routing).toHaveBeenCalledTimes(1);
+  });
+
+  it('releases the pending request once if the client leaves before the upstream answers', async () => {
+    const target = await upstream();
+    const controller = new AbortController();
+    let started!: () => void;
+    let released!: () => void;
+    const waiting = new Promise<void>(resolve => { started = resolve; });
+    const closed = new Promise<void>(resolve => { released = resolve; });
+    const release = vi.fn(() => released());
+    const proxy = await start({
+      observeRequestLifetime: () => release,
+      routingTransform: () => ({ localHandler: async () => { started(); await closed; } }),
+    }, target.url);
+    const response = fetchOverTestConnections(new URL('/v1/messages', proxy.url), {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}', signal: controller.signal,
+    });
+    await waiting;
+    expect(release).not.toHaveBeenCalled();
+    controller.abort();
+    await expect(response).rejects.toMatchObject({ name: 'AbortError' });
+    await closed;
+    expect(release).toHaveBeenCalledOnce();
+    expect(target.seen).toHaveLength(0);
   });
 
   it('forwards the credential headers the check rewrote', async () => {

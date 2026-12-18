@@ -2603,6 +2603,16 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
       return cachedParsedBody;
     };
     const jsonRequest = contentType.toLowerCase().startsWith('application/json');
+    if (opts.observeRequestLifetime && !res.destroyed) {
+      try {
+        const release = opts.observeRequestLifetime(requestCtx);
+        if (release) res.once('close', () => {
+          try { release(); } catch { logger.warn?.('request lifetime cleanup failed', { reqId }); }
+        });
+      } catch {
+        logger.warn?.('request lifetime observer failed', { reqId });
+      }
+    }
     const routeOpaqueRequest = !jsonRequest && opts.routeOpaqueRequestBody?.(requestCtx) === true;
     if (opts.routingTransform && (jsonRequest || routeOpaqueRequest)) {
       try {

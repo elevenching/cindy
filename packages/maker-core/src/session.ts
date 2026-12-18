@@ -268,7 +268,10 @@ function redactNestedStrings(value: unknown, onChange: () => void): unknown {
   return copy;
 }
 
+const AGENT_BOT_MODEL_RESPONSE_GRACE_MS = 60_000;
+
 export interface AgentBotIdleTurnPolicy {
+  isModelRequestPending?: () => boolean;
   timeoutMs: number;
   subscribeProgress?: (progress: (turnId: string) => void) => () => void;
   suppressError?: () => Promise<boolean>;
@@ -3573,6 +3576,17 @@ export class Session {
     if (background || busy !== this.isModelSilencePaused()) {
       this.armTurnStallWatchdog();
       return;
+    }
+    if (expired && !busy && !quiet && this.armedTurnStallMs === policy.timeoutMs
+      && policy.isModelRequestPending?.()) {
+      const graceMs = Math.min(AGENT_BOT_MODEL_RESPONSE_GRACE_MS, this.turnStallMs - policy.timeoutMs);
+      if (graceMs > 0) {
+        this.armedTurnStallMs += graceMs;
+        this.turnStallRemainingMs += graceMs;
+        this.logger.info('Agent Bot waiting for model response', { graceMs, timeoutMs: this.armedTurnStallMs });
+        this.armTurnStallSlice();
+        return;
+      }
     }
     if (!expired && (!quiet || !policy.hasWaitingInput?.())) {
       this.armTurnStallSlice();

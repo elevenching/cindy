@@ -166,6 +166,7 @@ import {
 import { agentBotCoordinator, discussionEvidence, readAgentBotDiscussionPost, readAgentBotNextWave,
   runAgentBotDiscussion, summarizeAgentBotParticipants, checkAgentBotParticipants } from './agentBotCollaboration.js';
 import { clearAgentBotCacheDiagnostics } from '../maker-host/agent-bot-cache-diagnostics.js';
+import { captureClaudeModelWait } from '../maker-host/claude-model-wait.js';
 import { subscribeCodexTurnProgress } from '../maker-host/codex-turn-progress.js';
 import { goalCloseoutReview, readGoalCloseoutDecision } from './agentBotGoalReview.js';
 import { publicReply, selectDirectTasks, type DirectResult } from './agentBotDirect.js';
@@ -31232,6 +31233,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (!live || live.remoteHostId || live.agentDeviceId) return;
       const idlePolicy = {
         timeoutMs: 90_000,
+        ...(live.agentKind === 'claude-code' && {
+          isModelRequestPending: captureClaudeModelWait(sessionId),
+        }),
         ...(live.agentKind === 'codex' && {
           subscribeProgress: (progress: (turnId: string) => void) => subscribeCodexTurnProgress(sessionId, progress),
         }),

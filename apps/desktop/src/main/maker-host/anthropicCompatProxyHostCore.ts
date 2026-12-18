@@ -1,4 +1,5 @@
 import { createInlineImagePreprocessor } from './inlineImagePreprocessor.js';
+import { observeClaudeModelWait } from './claude-model-wait.js';
 import { bindHttpModelRequest, observeClaudeModelResponse } from './model-request-usage.js';
 
 import { getSessionSubscriptionAccount } from '../subscription-accounts/session.js';
@@ -1105,6 +1106,7 @@ async function startAnthropicCompatProxy(generation: number): Promise<void> {
         const session = pi || (sdk ? _resolveCcSessionId?.(sdk) : null);
         return (session ? getSessionProvider(session) : null) ?? 'xd';
       }),
+      observeRequestLifetime: ctx => observeClaudeModelWait(ctx, observeCcSessionId),
       routingTransform: createModelRoutingTransform(),
       revalidateBeforeDispatch: (_decision, ctx) =>
         ownerBoundDispatchUnsafe(ctx) ? ownerBoundaryPendingRoute() : null,

@@ -1156,6 +1156,75 @@ describe('Session turn stall watchdog', () => {
 });
 
 describe('Agent Bot idle turns', () => {
+  it.each([
+    { pending: false, deadline: 90_000 },
+    { pending: true, deadline: 150_000 },
+  ])('bounds silent turns at $deadline ms without replay', async ({ pending, deadline }) => {
+    vi.useFakeTimers();
+    const stub = createStubHandle();
+    const session = createSession(stub, { turnStallMs: 45 * 60_000 });
+    try {
+      await session.send('work', { agentBotIdleTurn: { timeoutMs: 90_000, isModelRequestPending: () => pending } });
+      await vi.advanceTimersByTimeAsync(deadline - 1);
+      expect(stub.abort).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(stub.abort).toHaveBeenCalledOnce();
+      expect(stub.handle.send).toHaveBeenCalledOnce();
+    } finally {
+      await session.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the independent model silence deadline during response grace', async () => {
+    vi.useFakeTimers();
+    const stub = createStubHandle();
+    const session = createSession(stub, { turnStallMs: 45 * 60_000 });
+    const canFailoverOnModelSilence = vi.fn(async () => true);
+    try {
+      await session.send('work', {
+        agentBotIdleTurn: { timeoutMs: 90_000, isModelRequestPending: () => true },
+        modelSilenceTimeoutMs: 110_000,
+        canFailoverOnModelSilence,
+      });
+      await vi.advanceTimersByTimeAsync(109_999);
+      expect(stub.abort).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(canFailoverOnModelSilence).toHaveBeenCalledOnce();
+      expect(stub.abort).toHaveBeenCalledOnce();
+      expect(stub.handle.send).toHaveBeenCalledOnce();
+    } finally {
+      await session.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it('renews idle time on a late model response after a tool result without sending again', async () => {
+    vi.useFakeTimers();
+    const stub = createStubHandle();
+    const session = createSession(stub, { turnStallMs: 45 * 60_000 });
+    let pending = false;
+    try {
+      await session.send('work', { agentBotIdleTurn: { timeoutMs: 90_000, isModelRequestPending: () => pending } });
+      stub.pushEvent({ type: 'tool_use', source: 'claude-code', data: { toolUseId: 'read', name: 'Read', args: {} } });
+      await vi.advanceTimersByTimeAsync(10_000);
+      stub.pushEvent({ type: 'tool_result', source: 'claude-code', data: { toolUseId: 'read', result: 'ok' } });
+      pending = true;
+      await vi.advanceTimersByTimeAsync(94_000);
+      expect(stub.abort).not.toHaveBeenCalled();
+      pending = false;
+      stub.pushEvent({ type: 'text', source: 'claude-code', data: { text: 'response' } });
+      await vi.advanceTimersByTimeAsync(89_999);
+      expect(stub.abort).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(stub.abort).toHaveBeenCalledOnce();
+      expect(stub.handle.send).toHaveBeenCalledOnce();
+    } finally {
+      await session.close();
+      vi.useRealTimers();
+    }
+  });
+
   it('only accepts progress from the current turn and stops listening on terminal', async () => {
     vi.useFakeTimers();
     const stub = createStubHandle();

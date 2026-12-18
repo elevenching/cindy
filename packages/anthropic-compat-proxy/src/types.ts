@@ -140,6 +140,7 @@ export interface InboundRejection {
 }
 
 export interface ProxyOptions {
+  observeRequestLifetime?: (ctx: RequestTransformCtx) => (() => void) | undefined;
   upstream: string | null | undefined | (() => string | null | undefined);
   transformRequest?: RequestTransform[];
   authorizeInbound?: (ctx: InboundAdmissionCtx) => InboundRejection | null;
