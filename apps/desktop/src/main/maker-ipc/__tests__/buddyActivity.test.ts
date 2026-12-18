@@ -3743,6 +3743,24 @@ it('steers a running execution with the selected attachment and rejects completi
   expect(send).toHaveBeenCalledTimes(1);
 });
 
+it.each(['output', 'reply', 'foreign', 'partial', 'private', 'reported'])('binds missing report evidence to the completed turn (%s)', async mode => {
+  const f = await directFixture();
+  const insert = sqlite.prepare(`INSERT INTO messages(id,session_id,client_id,role,content,agent_meta,created_at)
+    VALUES (?, ?, ?, 'assistant', ?, ?, ?)`);
+  insert.run('answer', f.task.sessionId, 'out', JSON.stringify([{ type: 'text', text: '金额 153' }]),
+    JSON.stringify({ replyToClientId: mode === 'foreign' ? 'another' : mode === 'output' ? undefined : f.caller.inputId,
+      turnCompleted: mode !== 'partial', botPrivateReply: mode === 'private' }), 100);
+  insert.run('later', f.task.sessionId, 'other', 'unrelated', JSON.stringify({ replyToClientId: 'other', turnCompleted: true }), 101);
+  if (mode === 'reported') expect(await f.service.reportDirectReceipt(f.caller, 'lead', 'done', '正式结论', f.ports)).toBe(true);
+  await f.service.onTerminal({ ...f.caller, senderSessionId: 'lead', outcome: 'completed',
+    outputId: mode === 'reply' ? undefined : 'out', blocked: () => false }, f.ports);
+  expect(f.review).toHaveBeenCalledTimes(1);
+  const result = f.review.mock.calls[0]![0];
+  expect(result.unverifiedAnswer).toBe(['output', 'reply'].includes(mode) ? '金额 153' : undefined);
+  expect(result.failed).toBe(mode !== 'reported');
+  if (mode === 'reported') expect(result.conclusion).toBe('正式结论');
+});
+
 it('retains the old report protocol for direct execution and marks missing reports as unverified', async () => {
   const f = await directFixture();
   await f.terminal();

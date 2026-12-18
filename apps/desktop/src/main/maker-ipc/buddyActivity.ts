@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { and, desc, eq, gt, gte, inArray, isNotNull, isNull, like, ne, or, sql } from 'drizzle-orm';
 import type { BuddyActivityCommand } from '@cindy/mcps';
 import { t } from '../i18n.desktop.js';
+import { extractPlainText } from './agentHandoff.js';
 import type { BuddyActivityCurrentReply, BuddyActivitySettleCurrentReplyArgs } from '../localDb/client/tx/types.js';
 import type { DbClient } from '../localDb/client/DbClient.js';
 import { botDelegations, botProfiles, botProfileVersions, botSessionLinks, messages, orcaTeams, orcaWorkers, sessions } from '../localDb/schema.js';
@@ -63,6 +64,25 @@ export async function readPersistedActivityTerminal(db: Db, sessionId: string, i
       gte(messages.createdAt, source.createdAt), terminal))
     .orderBy(desc(messages.createdAt), desc(messages.id)).limit(1);
   return row?.role === 'error' ? 'failed' : row ? 'completed' : undefined;
+}
+
+async function readExecutionAnswer(db: Db, sessionId: string, inputId: string, outputId?: string) {
+  const meta = sql`case when json_valid(${messages.agentMeta}) then ${messages.agentMeta} end`;
+  const reply = sql`json_extract(${meta}, '$.replyToClientId')`;
+  const [answer] = await db.select({ content: messages.content }).from(messages)
+    .innerJoin(sessions, eq(sessions.id, messages.sessionId))
+    .where(and(eq(messages.sessionId, sessionId), eq(messages.role, 'assistant'), isNull(messages.rewindAt),
+      isNull(sessions.remoteHostId), isNull(sessions.agentDeviceId),
+      or(isNull(sessions.clearedAt), gt(messages.createdAt, sessions.clearedAt)),
+      sql`coalesce(json_extract(${meta}, '$.botPrivateReply'), 0) = 0
+        AND coalesce(json_extract(${meta}, '$.assistantPhase'), 'final_answer') = 'final_answer'
+        AND coalesce(json_extract(${meta}, '$.turnCompleted'), ${outputId ? 1 : 0}) = 1`,
+      outputId ? and(or(eq(messages.id, outputId), eq(messages.clientId, outputId)),
+        sql`(${reply} is null or ${reply} = ${inputId})`) : sql`${reply} = ${inputId}`))
+    .orderBy(desc(messages.createdAt), desc(messages.id)).limit(1);
+  const text = answer && extractPlainText(answer.content).trim();
+  if (!text) return;
+  return text.length <= 6000 ? text : `${text.slice(0, 2999)}\n…\n${text.slice(-2998)}`;
 }
 
 type WorkerWait = {
@@ -132,7 +152,7 @@ interface ActivityContext {
   closeoutContinuation?: { authorization: CloseoutAuthorization; assignmentInputId: string };
   checkpoint?: { sessionId: string; ready?: boolean; nativeFailure?: boolean; idleTimeout?: true; settled?: boolean; routeBlocked?: boolean; interrupted?: boolean; deferredForOwnerInput?: true };
   missingReceipt?: { inputId: string; outputId?: string; sessionId: string; nativeFailure?: boolean;
-    needsAction?: boolean; actionDelivered?: boolean };
+    needsAction?: boolean; actionDelivered?: boolean; unverifiedAnswer?: string };
   publication?: { sessionId: string; text: string; sourceRevision: number; conclusion?: string; outputId?: string;
     failed?: boolean; includes?: { id: string; revision: number }[];
     replyToClientId?: string; turnId?: string };
@@ -627,7 +647,8 @@ function directResult(row: Row, ctx: ActivityContext): DirectResult | undefined 
     activityId: activityKey(row), revision: row.runSequence, inputIds: ctx.duplex.inputIds, title: row.objective,
     failed: Boolean(ctx.missingReceipt || ctx.checkpoint.nativeFailure || ctx.phase === 'failed'),
     ...(ctx.checkpoint.idleTimeout && { idleTimeout: true }),
-    conclusion: ctx.conclusion ?? row.resultSummary ?? undefined, evidence: ctx.evidence,
+    ...(ctx.missingReceipt?.unverifiedAnswer ? { unverifiedAnswer: ctx.missingReceipt.unverifiedAnswer }
+      : { conclusion: ctx.conclusion ?? row.resultSummary ?? undefined, evidence: ctx.evidence }),
   };
 }
 
@@ -1486,7 +1507,7 @@ export function createBuddyActivityService() {
   }
 
   async function finishExecutionWithoutReport(ports: ReceiptPorts, row: Row, ctx: ActivityContext,
-    input: Pick<Terminal, 'inputId' | 'outputId' | 'outcome' | 'idleTimeout'>) {
+    input: Pick<Terminal, 'inputId' | 'activeInputId' | 'outputId' | 'outcome' | 'idleTimeout'>) {
     const target = row.parentSessionId;
     if (!target) return;
     const routeCurrent = await canonicalMatches(ports, row, target);
@@ -1494,10 +1515,15 @@ export function createBuddyActivityService() {
     const referenceInputId = ctx.duplex
       ? (activeDuplexAssignments(ctx).at(-1) ?? ctx.assignmentInputId ?? input.inputId)
       : input.inputId;
+    const unverifiedAnswer = ctx.duplex?.direct && !ctx.closeoutContinuation && !needsAction
+      && row.childSessionId && input.outcome === 'completed'
+      ? await readExecutionAnswer(ports.db, row.childSessionId, input.activeInputId ?? input.inputId, input.outputId)
+      : undefined;
+    ports.assertCurrent();
     const missingReceipt = ctx.missingReceipt && !ctx.duplex
       ? { ...ctx.missingReceipt, needsAction: true }
       : { inputId: referenceInputId, outputId: input.outputId, sessionId: target,
-        nativeFailure: input.outcome !== 'completed', needsAction };
+        nativeFailure: input.outcome !== 'completed', needsAction, unverifiedAnswer };
     const progress = !ctx.duplex || input.outcome === 'completed' ? t('bots.activity.missingReceipt')
       : t('bots.activity.executionOutcome.' + input.outcome);
     const current = await moveActivity(ports, row, {
