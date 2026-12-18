@@ -1215,6 +1215,17 @@ function isUiContinuationItem(item: AgentInputQueuedMessage): boolean {
     && item.originalSyntheticTrigger === 'continue';
 }
 
+function isOwnerActivityFollowup(sessionId: string, item: AgentInputQueuedMessage): boolean {
+  const receipt = item.autoReviewUserText;
+  const scope = typeof receipt === 'object' && receipt.kind === 'delegated-continuation'
+    ? receipt.activityContinuation : undefined;
+  const origin = item.origin;
+  return !!scope && !item.retrySourceClientId && !item.autoResume && !item.sourcePlugin && !item.sharedTaskAuthor
+    && origin?.kind === 'session' && origin.buddyActivity?.activityExecution === true
+    && scope.childSessionId === sessionId && scope.parentSessionId === origin.senderSessionId
+    && scope.sourceClientId === origin.senderMessageClientId && scope.activityId === origin.buddyActivity.activityId;
+}
+
 function isActiveTurnBeforeVendorDispatch(
   active: ActiveTurn,
   options?: { allowUnreservedHostSend?: boolean },
@@ -2579,6 +2590,11 @@ export class AgentInputCoordinator {
       ) {
         this.clearCredentialSwitchWait(state);
       }
+    } else if (state.queuePausedByRestore && !state.pausedAtStartup && !state.orcaReportsStopped
+      && !state.pendingQueue[0]?.held && !state.recovery && isOwnerActivityFollowup(sessionId, item)) {
+      this.restorePauseBypassItems.add(item);
+      const firstPaused = state.pendingQueue.findIndex(queued => !this.restorePauseBypassItems.has(queued));
+      state.pendingQueue.splice(firstPaused < 0 ? state.pendingQueue.length : firstPaused, 0, item);
     } else {
       state.pendingQueue.push(item);
     }
@@ -5736,7 +5752,9 @@ export class AgentInputCoordinator {
         !active.item.sharedTaskAuthor && !isSchedulerOriginItem(active.item)) {
       state.providerContinuationCandidate = { turn: active, sessionIdentity };
     }
-    if (active && !active.stopped && this.canAutoReleaseRestorePausedQueue(state)) {
+    const isolatedFollowup = active?.item && this.restorePauseBypassItems.has(active.item)
+      && isOwnerActivityFollowup(sessionId, active.item);
+    if (active && !active.stopped && !isolatedFollowup && this.canAutoReleaseRestorePausedQueue(state)) {
       state.queuePaused = false;
       state.queuePausedByRestore = false;
       log.info('released restore-paused queue after turn completed', {

@@ -7798,28 +7798,69 @@ describe('AgentInputCoordinator send transaction', () => {
     expect(h.sendToAgent.mock.calls[2]?.[1]).toEqual({ type: 'user', content: 'earlier message' });
   });
 
+  const activityFollowup = (sid: string, clientId: string, sourceClientId: string) => makeItem(clientId, '这个问题还存在吗？', {
+    origin: {
+      kind: 'session', senderSessionId: 'parent', senderMessageClientId: sourceClientId,
+      displayText: '这个问题还存在吗？',
+      buddyActivity: { activityId: 'act-1', kind: 'project', activityExecution: true },
+    },
+    autoReviewUserText: {
+      kind: 'delegated-continuation',
+      activityContinuation: {
+        parentSessionId: 'parent', childSessionId: sid, rootId: 'root', activityId: 'act-1',
+        sourceClientId, authoredText: '这个问题还存在吗？', permissionMode: 'bypassPermissions',
+      },
+    },
+  });
+
+  it.each([true, false])('isolates new owner followups from the restored queue (stale=%s)', async stale => {
+    const h = createHarness({ now: () => 10_000_000 });
+    const sid = 'restored-activity';
+    const old = activityFollowup(sid, 'old', 'previous');
+    const manual = makeItem('manual', '继续', { hostAcceptedAtMs: stale ? 1 : 9_999_999 });
+    h.setLoadQueueSnapshot(async () => [old, manual]);
+    await h.coordinator.ensureQueueRestored(sid);
+    if (stale) expect(h.coordinator.resumeRestoredQueueForStartup(sid)).toBe(false);
+    h.coordinator.setInteractionLock(sid, 'dispatch', true);
+    h.sendToAgent.mockRejectedValueOnce(createActivityContinuationInvalidatedError());
+    h.coordinator.enqueue(sid, activityFollowup(sid, 'first', 'owner-1'));
+    h.coordinator.enqueue(sid, activityFollowup(sid, 'second', 'owner-2'));
+    await flush();
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    h.coordinator.setInteractionLock(sid, 'dispatch', false);
+    await flush();
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'done');
+    await flush();
+    expect(h.sendToAgent.mock.calls.map(call => call[3].persistUserMessage?.clientId)).toEqual(['first', 'second']);
+    const projection = h.coordinator.getProjection(sid);
+    expect(projection.queuePaused).toBe(true);
+    expect(projection.pendingQueue.map(item => item.clientId)).toEqual(['old', 'manual']);
+  });
+
+  it.each([true, false])('keeps user pauses and unscoped continuations blocked (userPaused=%s)', async userPaused => {
+    const h = createHarness();
+    const sid = 'paused-activity';
+    h.setLoadQueueSnapshot(async () => ({
+      items: [makeItem('old', '继续')], queuePausedByUser: userPaused, orcaReportsStopped: false,
+    }));
+    await h.coordinator.ensureQueueRestored(sid);
+    const item = activityFollowup(sid, 'new', 'owner');
+    if (!userPaused) item.autoReviewUserText = { kind: 'delegated-continuation' };
+    h.coordinator.enqueue(sid, item);
+    await flush();
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    expect(h.coordinator.getProjection(sid).pendingQueue.map(row => row.clientId)).toEqual(['old', 'new']);
+  });
+
   it('discards an invalidated activity continuation before dispatch and runs the newer continuation', async () => {
     const h = createHarness();
     const sid = 'stale-activity-continuation';
-    const continuation = (clientId: string, sourceClientId: string) => makeItem(clientId, '这个问题还存在吗？', {
-      origin: {
-        kind: 'session', senderSessionId: 'parent', senderMessageClientId: sourceClientId,
-        displayText: '这个问题还存在吗？',
-        buddyActivity: { activityId: 'act-1', kind: 'project', activityExecution: true },
-      },
-      autoReviewUserText: {
-        kind: 'delegated-continuation',
-        activityContinuation: {
-          parentSessionId: 'parent', childSessionId: sid, rootId: 'root', activityId: 'act-1',
-          sourceClientId, authoredText: '这个问题还存在吗？', permissionMode: 'bypassPermissions',
-        },
-      },
-    });
     h.sendToAgent
       .mockRejectedValueOnce(createActivityContinuationInvalidatedError())
       .mockResolvedValueOnce(sendSuccess());
-    h.coordinator.enqueue(sid, continuation('buddy-activity:continue:act-1:4', 'owner-old'));
-    h.coordinator.enqueue(sid, continuation('buddy-activity:continue:act-1:8', 'owner-new'));
+    h.coordinator.enqueue(sid, activityFollowup(sid, 'buddy-activity:continue:act-1:4', 'owner-old'));
+    h.coordinator.enqueue(sid, activityFollowup(sid, 'buddy-activity:continue:act-1:8', 'owner-new'));
     await flush();
 
     const projection = h.coordinator.getProjection(sid);
