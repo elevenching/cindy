@@ -7,6 +7,7 @@ import { recordUserSessionRuntimeMutation } from '../sessionRuntimeControl.js';
 import { createBotModelRouteApplier, createBotModelRouteReconciler } from '../botModelRouteReconciler.js';
 import { SHADOWED_COMPANION_INPUT_MESSAGE } from '../../../shared/companionCloud.js';
 import { BotCapabilityRefreshDeferredError } from '../botCompactRuntimeRefresh.js';
+import { createActivityContinuationInvalidatedError } from '../activityContinuationFailure.js';
 import { BotRouteWaitingForIdleError } from '../modelSelectionBusyError.js';
 import { BackgroundWakeDeferral, canStartBackgroundWake } from '../../remote-agent/controller/backgroundJobWakeup.js';
 import * as sendDiagnostics from '../../remote-agent/sendDiagnostics.js';
@@ -7795,6 +7796,44 @@ describe('AgentInputCoordinator send transaction', () => {
     expect(projection.unsentInputs?.map(({ item }) => item.clientId) ?? []).toEqual(kind === 'queue-head' ? ['b'] : []);
     expect(h.sendToAgent).toHaveBeenCalledTimes(3);
     expect(h.sendToAgent.mock.calls[2]?.[1]).toEqual({ type: 'user', content: 'earlier message' });
+  });
+
+  it('discards an invalidated activity continuation before dispatch and runs the newer continuation', async () => {
+    const h = createHarness();
+    const sid = 'stale-activity-continuation';
+    const continuation = (clientId: string, sourceClientId: string) => makeItem(clientId, '这个问题还存在吗？', {
+      origin: {
+        kind: 'session', senderSessionId: 'parent', senderMessageClientId: sourceClientId,
+        displayText: '这个问题还存在吗？',
+        buddyActivity: { activityId: 'act-1', kind: 'project', activityExecution: true },
+      },
+      autoReviewUserText: {
+        kind: 'delegated-continuation',
+        activityContinuation: {
+          parentSessionId: 'parent', childSessionId: sid, rootId: 'root', activityId: 'act-1',
+          sourceClientId, authoredText: '这个问题还存在吗？', permissionMode: 'bypassPermissions',
+        },
+      },
+    });
+    h.sendToAgent
+      .mockRejectedValueOnce(createActivityContinuationInvalidatedError())
+      .mockResolvedValueOnce(sendSuccess());
+    h.coordinator.enqueue(sid, continuation('buddy-activity:continue:act-1:4', 'owner-old'));
+    h.coordinator.enqueue(sid, continuation('buddy-activity:continue:act-1:8', 'owner-new'));
+    await flush();
+
+    const projection = h.coordinator.getProjection(sid);
+    expect(projection.error).toBeNull();
+    expect(projection.recovery).toBeNull();
+    expect(projection.pendingQueue).toEqual([]);
+    expect(projection.unsentInputs ?? []).toEqual([]);
+    expect(h.onUndispatchedInputFailure).not.toHaveBeenCalled();
+    expect(h.onRejectedUserTurn).toHaveBeenCalledWith(sid, expect.objectContaining({
+      clientId: 'buddy-activity:continue:act-1:4',
+    }));
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    expect(h.sendToAgent.mock.calls[1]?.[3].persistUserMessage?.clientId)
+      .toBe('buddy-activity:continue:act-1:8');
   });
 
   it.each([

@@ -19,6 +19,7 @@ import {
 } from './queuedInputOrigin.js';
 export { TRUSTED_DESKTOP_QUEUE_ORIGIN, TRUSTED_DESKTOP_PI_COMMAND_SNAPSHOT, stampTrustedDesktopQueuedOrigin, stampTrustedDeviceLinkQueuedOrigin, restoreTrustedDesktopQueuedOrigin, revokeTrustedDesktopQueuedOrigin } from './queuedInputOrigin.js';
 import { FORWARDED_REQUEST_RECEIPT, type AgentBotContinuationReviewScope } from '../../shared/forwardedRequest.js';
+import { createActivityContinuationInvalidatedError } from './activityContinuationFailure.js';
 import { teammateRoutineReviewIntent } from '../../shared/botAutonomy.js';
 import { SnapshotOperationDeadlineError } from '../utils/operationBudget.js';
 import type { AutoReviewUserIntent, AutoReviewUserReferences } from '@cindy/maker-core';
@@ -2154,15 +2155,15 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           || origin.senderMessageClientId !== reviewScope.sourceClientId
           || sourcePlugin || sharedTaskAuthor || scheduledOrigin || additionalPersistRows.length
           || reviewScope.childSessionId !== sessionId) {
-          throwIpcError('PRECONDITION_FAILED', 'The activity continuation review scope is unavailable.');
+          throw createActivityContinuationInvalidatedError('The activity continuation review scope is unavailable.');
         }
         const text = await readReview(reviewScope, clientId);
-        if (!text) throwIpcError('PRECONDITION_FAILED', 'The activity continuation owner request changed.');
+        if (!text) throw createActivityContinuationInvalidatedError();
         return text;
       } : undefined;
       const resolveActivityReviewIntent = readActivityReviewText ? async () => {
         const readHistory = deps.readAutoReviewHistory;
-        if (!readHistory) throwIpcError('PRECONDITION_FAILED', 'The activity continuation review history is unavailable.');
+        if (!readHistory) throw createActivityContinuationInvalidatedError('The activity continuation review history is unavailable.');
         const history = await readHistory(sessionId, reviewScope);
         const text = await readActivityReviewText();
         return restoreAutoReviewUserIntent(history, { clientId: persistUserMessage!.clientId, content: { text },

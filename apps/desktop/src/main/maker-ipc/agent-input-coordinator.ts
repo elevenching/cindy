@@ -53,6 +53,7 @@ import {
 } from './remoteStartupRestartRecovery.js';
 import { BotRouteWaitingForIdleError } from './modelSelectionBusyError.js';
 import { BotCapabilityRefreshDeferredError } from './botCompactRuntimeRefresh.js';
+import { isActivityContinuationInvalidatedError } from './activityContinuationFailure.js';
 import { RemoteAccountReadUnavailable } from '../subscription-accounts/remotePreflight.js';
 import { SchedulerQueuedPreparationError, taskMoveBlockFromRejection } from './schedulerQueuedPreparation.js';
 import { SnapshotOperationDeadlineError } from '../utils/operationBudget.js';
@@ -7369,6 +7370,10 @@ export class AgentInputCoordinator {
         this.finishCoveredBuddyCheckpoint(sessionId, active, head);
         return;
       }
+      if (isActivityContinuationInvalidatedError(err)) {
+        this.discardInvalidatedActivityContinuation(sessionId, active, head);
+        return;
+      }
       const deliveryUncertain = queuedBatchDeliveryUncertain(batchAttempt, err);
       if (items.length > 1 && !deliveryUncertain && !appMessageGuardRejected) {
         if (!state.orcaReportsStopped && isSessionRunningError(err)) {
@@ -7658,6 +7663,40 @@ export class AgentInputCoordinator {
     }
     this.emit(sessionId);
     this.scheduleDrain(sessionId, 'mcp-app-grant-revoked');
+    this.deps.onQueueEmptied?.(sessionId);
+  }
+
+  private discardInvalidatedActivityContinuation(
+    sessionId: string,
+    active: ActiveTurn,
+    item: AgentInputQueuedMessage,
+  ): void {
+    const state = this.getState(sessionId);
+    this.discardDeferredResumableCandidate(sessionId, active);
+    state.activeTurn = null;
+    this.clearCredentialSwitchWait(state);
+    if (state.remoteStartupLease?.clientId === item.clientId) {
+      this.cancelRemoteStartupLease(state, { clearProjection: true });
+    }
+    if (state.recovery?.kind === 'queue-head' && state.recovery.clientId === item.clientId) {
+      state.error = null;
+      clearErrorProjectionSignals(state);
+      state.recovery = null;
+    }
+    if (item.replayOf) delete item.replayOf.pendingDispatch;
+    this.notifyRejectedUserTurn(sessionId, item);
+    if (active.persisted) {
+      this.notifyUndispatchedUserTurn(sessionId, item, 'failed');
+    } else {
+      this.discardQueuedMessage(sessionId, item);
+    }
+    this.discardReplayFollowers(sessionId, item);
+    this.emit(sessionId);
+    log.info('invalidated activity continuation discarded before dispatch', {
+      sessionId,
+      clientId: item.clientId,
+    });
+    this.scheduleDrain(sessionId, 'activity-continuation-invalidated');
     this.deps.onQueueEmptied?.(sessionId);
   }
 

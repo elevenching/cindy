@@ -7704,6 +7704,10 @@ describe('session-agent-switch handoff injection', () => {
       });
       if (scenario !== 'current') {
         await expect(send).rejects.toThrow(/activity continuation (owner request|review scope)/i);
+        await expect(send).rejects.toMatchObject({
+          code: 'PRECONDITION_FAILED',
+          reason: 'ACTIVITY_CONTINUATION_INVALIDATED',
+        });
         expect(session.send).not.toHaveBeenCalled();
         return;
       }
@@ -7716,7 +7720,11 @@ describe('session-agent-switch handoff injection', () => {
       expect(JSON.stringify(opts[AUTO_REVIEW_USER_INTENT])).not.toContain('请同时发布');
       expect(deps.readAgentBotContinuationReview).toHaveBeenCalledWith(scope, 'continuation');
       vi.mocked(deps.readAgentBotContinuationReview!).mockResolvedValue(undefined);
-      await expect(opts.beforeProviderStart?.()).rejects.toThrow('The activity continuation owner request changed.');
+      await expect(opts.beforeProviderStart?.()).rejects.toMatchObject({
+        code: 'PRECONDITION_FAILED',
+        reason: 'ACTIVITY_CONTINUATION_INVALIDATED',
+        message: expect.stringContaining('The activity continuation owner request changed.'),
+      });
     },
   );
 
