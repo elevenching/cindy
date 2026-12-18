@@ -108,12 +108,13 @@ async function checkpointState(
     publication?: { sessionId?: string; sourceRevision?: number };
     currentReply?: { sessionId?: string; sourceRevision?: number };
     checkpoint?: { sessionId?: string; settled?: boolean; routeBlocked?: boolean; ready?: boolean };
-    duplex?: { rootId?: string; laneSessionId?: string; activeAssignmentIds?: string[] };
+    duplex?: { rootId?: string; laneSessionId?: string; direct?: boolean; activeAssignmentIds?: string[] };
     assignmentInputId?: string;
     assignmentSenderId?: string;
     coordinatedContinuations?: string[];
     cancellation?: unknown;
     continuation?: unknown;
+    closeoutContinuation?: { authorization?: { laneSessionId?: string }; assignmentInputId?: string };
   };
   try {
     context = JSON.parse(row.context);
@@ -133,7 +134,10 @@ async function checkpointState(
   if (context.duplex?.rootId) {
     const parent = row.parentSessionId;
     if (canonical && parent === targetSessionId) return 'covered';
-    const pinnedLane = context.duplex.laneSessionId === targetSessionId;
+    const directCloseoutLane = context.duplex.direct === true
+      && context.closeoutContinuation?.authorization?.laneSessionId === targetSessionId
+      && context.closeoutContinuation.assignmentInputId === (context.duplex.activeAssignmentIds?.at(-1) ?? context.assignmentInputId);
+    const pinnedLane = context.duplex.laneSessionId === targetSessionId || directCloseoutLane;
     const linkedLane = Boolean(parent && localRecipient && row.canonicalSessionId === parent
       && row.recipientRole === 'thread' && row.recipientRoute === agentBotActivityRouteKey(parent, context.duplex.rootId));
     if (!linkedLane) return pinnedLane && originalRecipient === targetSessionId && currentExecution ? 'recipient-changed' : undefined;

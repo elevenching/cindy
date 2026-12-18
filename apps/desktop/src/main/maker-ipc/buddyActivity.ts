@@ -618,7 +618,7 @@ async function checkpointRecipientMatches(ports: ReceiptPorts, row: Row, target:
 
 function directResult(row: Row, ctx: ActivityContext): DirectResult | undefined {
   if (!ctx.duplex?.direct || !ctx.checkpoint?.ready || ctx.checkpoint.settled || ctx.cancellation || ctx.continuation
-    || row.completionDeliveredAt || !row.parentSessionId || !row.childSessionId || ctx.manualClosedAt) return;
+    || ctx.closeoutContinuation || row.completionDeliveredAt || !row.parentSessionId || !row.childSessionId || ctx.manualClosedAt) return;
   return {
     parent: row.parentSessionId, sessionId: row.childSessionId, rootId: ctx.duplex.rootId,
     activityId: activityKey(row), revision: row.runSequence, inputIds: ctx.duplex.inputIds, title: row.objective,
@@ -648,17 +648,26 @@ async function sendCheckpoint(ports: ReceiptPorts, row: Row): Promise<SendResult
   }
   if (context.duplex) {
     if (!context.checkpoint?.ready || ports.pending(executionId)) return { ok: true, targetSessionId: target };
-    if (context.duplex.direct) {
+    const closeoutContinuation = context.closeoutContinuation;
+    const directCloseout = Boolean(context.duplex.direct && closeoutContinuation
+      && closeoutContinuation.assignmentInputId === activeDuplexAssignments(context).at(-1));
+    if (context.duplex.direct && !directCloseout) {
       const result = directResult(row, context);
       if (!result || !ports.scheduleDirectReview) return fail('NOT_FOUND', 'Direct session result unavailable.');
       ports.scheduleDirectReview(result);
       return { ok: true, targetSessionId: target };
     }
-    const lane = parent && await ports.resolveDuplexLane?.(parent, context.duplex.rootId, context.duplex.laneSessionId);
-    if (!lane) return fail('NOT_FOUND', 'The original Agent Bot activity is unavailable.');
+    const requestedLane = context.duplex.direct
+      ? closeoutContinuation?.authorization.laneSessionId
+      : context.duplex.laneSessionId;
+    const lane = parent && await ports.resolveDuplexLane?.(parent, context.duplex.rootId, requestedLane);
+    if (!lane || (context.duplex.direct && lane !== requestedLane))
+      return fail('NOT_FOUND', 'The original Agent Bot activity is unavailable.');
     target = lane;
-    if (context.checkpoint.sessionId !== lane || context.duplex.laneSessionId !== lane) {
-      context = { ...context, duplex: { ...context.duplex, laneSessionId: lane },
+    if (context.checkpoint.sessionId !== lane
+      || (!context.duplex.direct && context.duplex.laneSessionId !== lane)) {
+      context = { ...context,
+        ...(context.duplex.direct ? {} : { duplex: { ...context.duplex, laneSessionId: lane } }),
         checkpoint: { ...context.checkpoint, sessionId: lane } };
       row = await updateActivity(ports, row, { contextRefsJson: JSON.stringify(context) }, false);
     }

@@ -3765,6 +3765,85 @@ it('retains the old report protocol for direct execution and marks missing repor
   expect(f.lane).not.toHaveBeenCalled();
 });
 
+async function directCloseoutFixture() {
+  const f = await directFixture();
+  const sendDuplexContinuation = vi.fn<NonNullable<Parameters<typeof f.service.appendDuplexGoals>[2]['sendDuplexContinuation']>>(async ({ childSessionId }) =>
+    ({ ok: true as const, targetSessionId: childSessionId }));
+  const resumeDuplexCloseout = vi.fn<NonNullable<typeof f.ports.resumeDuplexCloseout>>();
+  const ports = { ...f.ports, sendDuplexContinuation, resumeDuplexCloseout };
+  expect(await f.service.reportDirectReceipt(f.caller, 'lead', 'done', 'raw data', ports)).toBe(true);
+  await f.terminal();
+  const initial = f.review.mock.calls[0]![0];
+  expect(await f.service.resolveDirectResult(initial, '我核对好了。', ports)).toBe(true);
+  const delivered = mustRead(await f.service.run({ sessionId: f.task.sessionId }, { action: 'read' }, ports));
+  expect(delivered.phase).toBe('completed');
+  const authorization = { closeoutId: 'closeout-A', laneSessionId: 'lane-A', permissionMode: 'ask', sourceClientId: 'finish' };
+  expect(await f.service.appendDuplexGoals({
+    id: f.task.id, parentSessionId: 'lead', childSessionId: f.task.sessionId, rootId: 'A', inputIds: [], sourceClientId: 'finish',
+  }, 'Verify and finish the direct execution', ports, undefined, {
+    forceContinue: true, expectedRevision: delivered.revision, closeoutAuthorization: authorization,
+  })).toBe(true);
+  const continuationInputId = sendDuplexContinuation.mock.calls.at(-1)![0].clientId;
+  const assigned = mustRead(await f.service.run({ sessionId: f.task.sessionId, inputId: continuationInputId }, { action: 'read' }, ports));
+  return { f, ports, authorization, continuationInputId, assigned };
+}
+
+it('resumes closeout instead of publishing another direct delivery after a closeout continuation reports', async () => {
+  const { f, ports, authorization, continuationInputId, assigned } = await directCloseoutFixture();
+  expect(f.review).toHaveBeenCalledTimes(1);
+  expect(f.chat.size).toBe(1);
+  const reported = mustRead(await f.service.run({ sessionId: f.task.sessionId, inputId: continuationInputId }, {
+    action: 'report', activity_id: f.task.id, expected_revision: assigned.revision, phase: 'completed',
+    progress: '已核对交付和暂存', conclusion: '已核对交付结果', evidence: '核对交付物和暂存登记',
+  }, ports));
+  expect(reported.phase).toBe('reviewing');
+  await f.service.onTerminal({ sessionId: f.task.sessionId, inputId: continuationInputId,
+    senderSessionId: 'lead', outcome: 'completed', blocked: () => false }, ports);
+  const clientId = BUDDY_ACTIVITY_CHECKPOINT_PREFIX + f.task.id + ':' + reported.revision;
+  const coordination = { delegationId: 'activity:' + f.task.id, senderSessionId: f.task.sessionId, runSequence: reported.revision };
+  expect(ports.resumeDuplexCloseout).toHaveBeenCalledExactlyOnceWith({
+    authorization, parentSessionId: 'lead', rootId: 'A', activityId: f.task.id, clientId, coordination,
+  }, expect.any(Function));
+  expect(f.review).toHaveBeenCalledTimes(1);
+  expect(f.chat.size).toBe(1);
+  expect(f.input.has(clientId)).toBe(false);
+  expect(await readBuddyActivityCheckpoint(db, 'lane-A', clientId, coordination)).toBe('ready');
+  const closeoutPublish = vi.fn(async () => undefined);
+  const published = await createBuddyActivityService().run({
+    sessionId: 'lead', coordination, duplex: { rootId: 'A', inputIds: [], laneSessionId: 'lane-A' },
+  }, { action: 'publish', activity_id: f.task.id, expected_revision: reported.revision,
+    conclusion: 'Verified direct closeout', evidence: 'Verified delivery and temporary inventory' }, { ...ports, publish: closeoutPublish });
+  expect(published).toMatchObject({ ok: true, activity: { phase: 'completed', publicationReceipt: { state: 'delivered' } } });
+  expect(closeoutPublish).toHaveBeenCalledExactlyOnceWith('lead', `buddy-activity:result:${f.task.id}:1`,
+    'Verified direct closeout', expect.any(Function), 'A', { rootId: 'A', inputIds: ['A'] });
+  expect(f.chat.size).toBe(1);
+  expect(await readBuddyActivityCheckpoint(db, 'lane-A', clientId, coordination)).toBe('covered');
+});
+
+it.each(['failed report', 'native failure', 'missing report'] as const)(
+  'keeps direct closeout pending without another direct delivery after a %s', async scenario => {
+    const { f, ports, continuationInputId, assigned } = await directCloseoutFixture();
+    if (scenario === 'failed report') {
+      const failed = await f.service.run({ sessionId: f.task.sessionId, inputId: continuationInputId }, {
+        action: 'report', activity_id: f.task.id, expected_revision: assigned.revision,
+        phase: 'failed', progress: '收尾检查未通过',
+      }, ports);
+      expect(failed.ok).toBe(true);
+      await f.service.onTerminal({ sessionId: f.task.sessionId, inputId: continuationInputId,
+        senderSessionId: 'lead', outcome: 'completed', blocked: () => false }, ports);
+    } else {
+      await f.service.onTerminal({ sessionId: f.task.sessionId, inputId: continuationInputId,
+        senderSessionId: 'lead', outcome: scenario === 'native failure' ? 'failed' : 'completed', blocked: () => false }, ports);
+    }
+    expect(ports.resumeDuplexCloseout).not.toHaveBeenCalled();
+    expect(f.review).toHaveBeenCalledTimes(1);
+    expect(f.chat.size).toBe(1);
+    const checkpoint = [...f.input.entries()].find(([clientId]) => clientId.startsWith(BUDDY_ACTIVITY_CHECKPOINT_PREFIX + f.task.id + ':'));
+    expect(checkpoint?.[0]).toBe(BUDDY_ACTIVITY_CHECKPOINT_PREFIX + f.task.id + ':' + (assigned.revision + 1));
+    expect(checkpoint?.[1].sessionId).toBe('lane-A');
+  },
+);
+
 it('settles a held result and the second answer in a single recoverable publication', async () => {
   const f = await directFixture();
   const ports = { ...f.ports, directRootOpen: async () => true };
