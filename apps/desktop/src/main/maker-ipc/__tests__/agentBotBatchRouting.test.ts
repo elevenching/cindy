@@ -4,7 +4,7 @@ import path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createAgentBotDuplex, type AgentBotDuplexPorts, type AgentBotRoutingInput } from '../agentBotDuplex.js';
 import { failAgentBotRouting, retryAgentBotRouting } from '../agentBotLedger.js';
-import { createDirectReplyPreview, selectDirectTasks } from '../agentBotDirect.js';
+import { createDirectReplyPreview, directInstructions, selectDirectTasks } from '../agentBotDirect.js';
 import { AgentBotDecisionProblem } from '../agentBotDecision.js';
 import { AgentBotModelSwitchUnavailable, AgentBotRoutingUnavailable, createAgentBotRoutingRuntimePool } from '../agentBotRoutingRuntime.js';
 import { readParallelBuddyMeta, type ParallelBuddyMeta } from '../../../shared/buddyParallelDm.js';
@@ -51,14 +51,16 @@ async function classifier(...outputs: unknown[]) {
   const directory = await mkdtemp(path.join(tmpdir(), 'cindy-batch-'));
   directories.push(directory);
   const calls: string[] = [];
+  const prompts: (string | undefined)[] = [];
   const samples: unknown[] = [];
   const options = (clientId: string, text: string, extra: Partial<AgentBotRoutingOptions> = {}): AgentBotRoutingOptions => ({
     directory, scope: ['chat'], activities, input: { clientId, text }, signal: new AbortController().signal,
     assertCurrent: async () => {}, compactionObservable: true,
     messages: [], turns: [], sample: value => samples.push(value),
-    open: async ({ resume }, host) => ({
+    open: async ({ resume, instructions }, host) => ({
       id: 'fixture', resumed: Boolean(resume), close: async () => {},
       async call(_method, params) {
+        prompts.push(instructions);
         calls.push((params.parts as { text: string }[])[0]!.text);
         const output = outputs.shift() ?? { ...empty, reply: '你好' };
         host.emit({ type: 'text', data: typeof output === 'string' ? output : JSON.stringify(output) });
@@ -68,7 +70,7 @@ async function classifier(...outputs: unknown[]) {
     }),
     ...extra,
   });
-  return { options, calls, samples };
+  return { options, calls, samples, prompts };
 }
 
 it('continues the recommended implementation on the first decision even with an object-shaped message reference', async () => {
@@ -1141,6 +1143,67 @@ const sessionTools = {
   sessionId: 'main', assistant: { name: '小助理' }, projects: ['/work'],
   tasks: [{ sessionId: 'S', title: '运输', activityId: '运输', projectPath: '/work', phase: 'working', queued: 0, url: 'cindy://session/S' }],
 };
+
+it('routes a new deliverable, separate diagnosis, screenshot supplement and advice through the same direct prompt', async () => {
+  const start = (goal: string, source: string) => ({
+    reply: '我会处理。', targets: [{ new: { kind: 'project', goal }, send_to_session: { project_path: '/work' },
+      context: { activities: [source] } }],
+  });
+  const decisions = await classifier(start('重写知识文档', 'architecture'), start('调查执行失败', 'rewrite'),
+    { reply: '我会结合截图调查。', targets: [{ activityId: 'diagnosis', send_to_session: { target_session_id: 's-diagnosis' },
+      attachmentIds: ['input:1'] }] },
+    { reply: '要先迁移状态和授权职责。', targets: [] });
+  const history = [
+    ['architecture', '讨论会话架构', '可以简化活动，但需要迁移状态和授权职责。'],
+    ['rewrite', '重写知识文档', '重写失败，执行会话超时。'],
+    ['diagnosis', '调查执行失败', '正在排查执行超时。'],
+  ] as const;
+  const route = (count: number, id: string, text: string, screenshot = false) => {
+    const rows = history.slice(0, count);
+    return routeAgentBotInput(decisions.options(id, text, {
+      activities: rows.map(([id, goal]) => ({ id, goal, kind: 'project', pendingInputs: [] })),
+      sessionTools: { ...sessionTools, tasks: rows.map(([activityId, title, result]) => ({
+        ...sessionTools.tasks[0]!, activityId, title, sessionId: 's-' + activityId, result,
+        phase: activityId === 'rewrite' ? 'failed' : 'working',
+      })) },
+      messages: rows.flatMap(([root, goal, answer], index) => [
+        { id: root, position: index * 2 + 1, role: 'user' as const, rootIds: [root], text: goal },
+        { id: 'answer-' + root, position: index * 2 + 2, role: 'assistant' as const, rootIds: [root], text: answer },
+      ]),
+      ...(screenshot && { attachments: [{ id: 'input:1', name: 'error.png', type: 'image', available: true }] }),
+    }));
+  };
+  expect(await route(1, 'rewrite', '按刚才的讨论重写知识文档')).toMatchObject({
+    targets: [{ directSession: { projectPath: '/work' }, context: { messages: ['answer-architecture'] } }],
+  });
+  expect(await route(2, 'diagnosis', '调查下是什么问题？')).toMatchObject({
+    targets: [{ directSession: { projectPath: '/work' }, context: { activities: ['rewrite'], messages: ['answer-rewrite'] } }],
+  });
+  expect(await route(3, 'image', '调查下这个是什么错误，好像一直都有', true)).toMatchObject({
+    targets: [{ activityId: 'diagnosis', directSession: { sessionId: 's-diagnosis' }, attachmentIds: ['input:1'] }],
+  });
+  expect(await route(3, 'advice', '活动 是不是可以干掉了？')).toMatchObject({ targets: [], reply: '要先迁移状态和授权职责。' });
+  expect(decisions.prompts).toEqual(Array(4).fill(directInstructions));
+  expect(decisions.calls.map(call => JSON.parse(call).ownerMessage.lockedActivityId)).toEqual(Array(4).fill(undefined));
+});
+
+it('retains a locked destination and the exact authorized follow-up without inheriting unrelated evidence', async () => {
+  const text = '按刚才的方案修改并验证费用公式，不要提交。';
+  const decision = { reply: '我会修改并验证，不提交。', targets: [
+    { activityId: '运输', send_to_session: { target_session_id: 'S' }, context: { messages: ['prior', 'own'] } },
+  ] };
+  const fixture = await classifier(decision);
+  const options = fixture.options('fix', text, { sessionTools, input: { clientId: 'fix', text, activityRootId: '运输' },
+    messages: [
+      { id: 'prior', role: 'user', position: 1, text: '提交采购清单', rootIds: ['采购'] },
+      { id: 'own', role: 'assistant', position: 2, text: '建议更正重复结转公式。', rootIds: ['运输'] },
+    ] });
+  const result = await routeAgentBotInput(options);
+  expect(JSON.parse(fixture.calls[0]!).ownerMessage).toMatchObject({ text, lockedActivityId: '运输' });
+  expect(result).toEqual({ reply: decision.reply, moveInputIds: [], targets: [
+    { activityId: '运输', directSession: { sessionId: 'S' }, context: { activities: [], inputs: [] } },
+  ] });
+});
 
 it('settles a replaced chat question with the later user answer exactly once across replay', async () => {
   const f = await classifier({ decisions: [

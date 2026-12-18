@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createModelRequestIdentity, MODEL_REQUEST_SOURCE } from '@cindy/maker-core/tool-lifecycle';
 import type { GhostTurnUsageSegment } from '../../../shared/ghost.js';
+import { captureCodexTurnProgress, subscribeCodexTurnProgress } from '../codex-turn-progress.js';
 import { bindHttpModelRequest, captureModelResponse, ModelRequestUsageTurn, observeClaudeModelResponse, takeHttpModelRequest, WebSocketModelUsage } from '../model-request-usage.js';
 
 const scope = { threadId: 'main', turnId: 'turn' };
@@ -117,6 +118,29 @@ describe('request attribution at turn end', () => {
       requestHeaders: headers, responseHeaders: {},
       requestBody: Buffer.from('{}'),
     })).toBeNull();
+  });
+
+  it('binds WebSocket tool progress to a single response and the original subscriber', () => {
+    const socket = new WebSocketModelUsage();
+    const notify = vi.fn();
+    const unsubscribe = subscribeCodexTurnProgress('chat', notify);
+    const delta = { type: 'response.custom_tool_call_input.delta', delta: 'input' };
+    const frame = Buffer.from(JSON.stringify(delta));
+    const created = { type: 'response.created', response: { id: 'first' } };
+    const progress = captureCodexTurnProgress('chat', 'turn');
+    socket.begin(undefined, progress);
+    socket.receive(delta);
+    socket.receive(created);
+    expect(socket.expects(frame)).toBe(true);
+    socket.receive({ ...delta, response_id: 'other' });
+    socket.receive(delta);
+    expect(notify.mock.calls).toEqual([['turn']]);
+    socket.begin(undefined, progress);
+    socket.receive(delta);
+    expect(socket.expects(frame)).toBe(false);
+    unsubscribe();
+    progress?.(delta);
+    expect(notify).toHaveBeenCalledOnce();
   });
 
   it('requires a matching WebSocket creation and terminal event and discards overlapping attempts', () => {

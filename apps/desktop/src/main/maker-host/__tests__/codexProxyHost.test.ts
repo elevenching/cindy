@@ -11875,6 +11875,48 @@ it.each([
   }
 });
 
+it('reports only scoped tool generation on the foreground Responses stream', async () => {
+  const host = await freshCodexProxyHost();
+  const { subscribeCodexTurnProgress } = await import('../codex-turn-progress.js');
+  mockState.createAnthropicCompatProxy.mockResolvedValueOnce({ url: 'http://127.0.0.1:43211', dispose: vi.fn() });
+  await host.ensureCodexProxyReady();
+  host.registerComposed('session', 'root', '');
+  host.registerChildThread('root', 'child');
+  const proxy = mockState.createAnthropicCompatProxy.mock.calls[0]![0];
+  const progress = vi.fn();
+  const unsubscribe = subscribeCodexTurnProgress('session', progress);
+  let sequence = 0;
+  const stream = async (thread: string, kind = 'turn') => {
+    const requestHeaders = { 'thread-id': thread, 'x-codex-turn-metadata': JSON.stringify({
+      thread_id: thread, turn_id: 'current', request_kind: kind,
+    }) };
+    const ctx = { method: 'POST', url: '/v1/responses', reqId: ++sequence };
+    await proxy.routingTransform({}, { ...ctx, headers: requestHeaders });
+    const sink = proxy.responseObserver({ ...ctx, status: 200, requestHeaders, upstreamBase: 'https://example.test',
+      responseHeaders: { 'content-type': 'text/event-stream' }, requestBody: Buffer.from('{}') });
+    const send = (event: object) => sink?.onData?.(Buffer.from('data: ' + JSON.stringify(event) + '\n\n'));
+    send({ type: 'response.output_item.added', item: { type: 'custom_tool_call' } });
+    send({ type: 'response.output_item.added', item: { type: 'message' } });
+    send({ type: 'response.in_progress' });
+    send({ type: 'response.custom_tool_call_input.delta', delta: ' \u200B' });
+    send({ type: 'response.custom_tool_call_input.delta', delta: 'private' });
+    send({ type: 'response.function_call_arguments.delta', delta: 'private' });
+    sink?.onEnd?.();
+    for (const transform of proxy.transformRequest) transform.onRequestSettled?.(ctx.reqId);
+  };
+  try {
+    await stream('child');
+    await stream('root', 'review');
+    expect(progress).not.toHaveBeenCalled();
+    await stream('root');
+    expect(progress.mock.calls).toEqual([['current'], ['current'], ['current']]);
+  } finally {
+    unsubscribe();
+    host.unregister('session');
+    await host.disposeCodexProxy();
+  }
+});
+
 it('captures upstream capacity signals on WebSocket inbound frames and HTTP 503 responses without leaking bodies', async () => {
   const host = await freshCodexProxyHost();
   const { extractCodexUpstreamCapacitySignal } = await import('../codex-proxy-host.js');

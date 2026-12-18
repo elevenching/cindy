@@ -2,6 +2,7 @@ import type { ResponseObserver } from '@cindy/anthropic-compat-proxy';
 import { MODEL_REQUEST_SOURCE, type ModelRequestIdentity, type ModelRequestSource } from '@cindy/maker-core/tool-lifecycle';
 import type { GhostTurnUsageSegment } from '../../shared/ghost.js';
 import { createUsagePricingObserver, readResponseUsage } from './model-usage-pricing.js';
+import { mayContainCodexToolProgress } from './codex-turn-progress.js';
 
 type RecordResponse = (body: unknown) => void;
 type Scope = { threadId: string; turnId: string };
@@ -106,16 +107,17 @@ export function takeHttpModelRequest(headers: object) {
 }
 
 export class WebSocketModelUsage {
-  private pending?: { record: RecordResponse; responseId?: string };
+  private pending?: { record?: RecordResponse; progress?: (event: Record<string, unknown>) => void; responseId?: string };
   private outstanding = 0;
 
-  begin(record?: RecordResponse) {
+  begin(record?: RecordResponse, progress?: (event: Record<string, unknown>) => void) {
     this.outstanding++;
-    this.pending = record && this.outstanding === 1 ? { record } : undefined;
+    this.pending = (record || progress) && this.outstanding === 1 ? { record, progress } : undefined;
   }
 
   expects(message: Buffer) {
     return this.outstanding > 0 && ((!!this.pending && message.includes('"response.created"'))
+      || (!!this.pending?.progress && mayContainCodexToolProgress(message))
       || message.includes('"response.failed"') || message.includes('"response.cancelled"')
       || message.includes('"response.completed"') || message.includes('"response.incomplete"') || message.includes('"error"'));
   }
@@ -128,11 +130,12 @@ export class WebSocketModelUsage {
       else this.pending = undefined;
       return;
     }
+    if (pending?.responseId && (!event.response_id || event.response_id === pending.responseId)) pending.progress?.(event);
     const completed = event.type === 'response.completed' || event.type === 'response.incomplete';
     if (!completed && event.type !== 'response.failed' && event.type !== 'response.cancelled' && event.type !== 'error') return;
     this.outstanding = Math.max(0, this.outstanding - 1);
     this.pending = undefined;
-    if (completed && pending?.responseId && pending.responseId === id) pending.record(event);
+    if (completed && pending?.responseId && pending.responseId === id) pending.record?.(event);
   }
 }
 

@@ -35108,17 +35108,44 @@ describe('CodexAgent reconnect-stall watchdog', () => {
     vi.stubEnv('XDT_CODEX_IDLE_TIMEOUT_MS', '180000');
     try {
       const { handle, handlers, seen } = await startReconnectTurn(new CodexAgent(createDeps()), 'compaction-idle');
+      expect(handle.isModelWaitPaused?.()).toBe(false);
+      await vi.advanceTimersByTimeAsync(80_000);
       emitReconnect(handlers, 1);
       handlers.itemStarted?.({
         threadId: 'start-thread-id', turnId: 'turn-1',
         item: { id: 'compact-1', type: 'contextCompaction' },
       } as never);
-      await vi.advanceTimersByTimeAsync(180001);
+      expect(handle.isModelWaitPaused?.()).toBe(true);
+      await vi.advanceTimersByTimeAsync(179_999);
+      expect(seen.some(event => event.type === 'error' && (event.data as { isTerminal?: boolean }).isTerminal)).toBe(false);
+      await vi.advanceTimersByTimeAsync(2);
       expect(seen).toContainEqual(expect.objectContaining({
         type: 'error', data: expect.objectContaining({ reason: 'upstream_response_idle_timeout' }),
       }));
       expect(seen).not.toContainEqual(expect.objectContaining({
         type: 'error', data: expect.objectContaining({ reason: 'codex_history_oversized' }),
+      }));
+      await handle.close();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('resets the upstream silence deadline when automatic compaction completes', async () => {
+    vi.useFakeTimers();
+    vi.stubEnv('XDT_CODEX_IDLE_TIMEOUT_MS', '180000');
+    try {
+      const { handle, handlers, seen } = await startReconnectTurn(new CodexAgent(createDeps()), 'compaction-progress');
+      const params = { threadId: 'start-thread-id', turnId: 'turn-1', item: { id: 'auto', type: 'contextCompaction' } };
+      handlers.itemStarted?.(params as never);
+      await vi.advanceTimersByTimeAsync(179_780);
+      expect(handle.isModelWaitPaused?.()).toBe(true);
+      handlers.itemCompleted?.(params as never);
+      expect(handle.isModelWaitPaused?.()).toBe(false);
+      await vi.advanceTimersByTimeAsync(179_999);
+      expect(seen.some(event => event.type === 'compact_boundary')).toBe(true);
+      expect(seen.some(event => event.type === 'error')).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(seen).toContainEqual(expect.objectContaining({
+        type: 'error', data: expect.objectContaining({ reason: 'upstream_response_idle_timeout' }),
       }));
       await handle.close();
     } finally { vi.useRealTimers(); }

@@ -1156,6 +1156,98 @@ describe('Session turn stall watchdog', () => {
 });
 
 describe('Agent Bot idle turns', () => {
+  it('only accepts progress from the current turn and stops listening on terminal', async () => {
+    vi.useFakeTimers();
+    const stub = createStubHandle();
+    const session = createSession(stub, { agentKind: 'codex', turnStallMs: 45 * 60_000 });
+    const unsubscribe = vi.fn();
+    let progress!: (turnId: string) => void;
+    stub.handle.getCurrentTurnId = () => 'current';
+    try {
+      await session.send('work', { agentBotIdleTurn: {
+        timeoutMs: 90_000, subscribeProgress: notify => { progress = notify; return unsubscribe; },
+      } });
+      await vi.advanceTimersByTimeAsync(89_980);
+      progress('current');
+      await vi.advanceTimersByTimeAsync(89_000);
+      progress('previous');
+      await vi.advanceTimersByTimeAsync(999);
+      expect(stub.abort).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(stub.abort).toHaveBeenCalledOnce();
+      expect(unsubscribe).toHaveBeenCalledOnce();
+      expect(stub.handle.send).toHaveBeenCalledOnce();
+    } finally {
+      await session.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([false, true])('starts a full idle window on automatic compaction completion (observed start: %s)', async observed => {
+    vi.useFakeTimers();
+    const stub = createStubHandle();
+    const session = createSession(stub, { agentKind: 'codex', turnStallMs: 45 * 60_000 });
+    let compacting = false;
+    stub.handle.isModelWaitPaused = () => compacting;
+    try {
+      await session.send('work', { agentBotIdleTurn: { timeoutMs: 90_000 } });
+      await vi.advanceTimersByTimeAsync(80_000);
+      compacting = observed;
+      await vi.advanceTimersByTimeAsync(observed ? 189_780 : 9_780);
+      compacting = false;
+      stub.pushEvent({ source: 'codex', type: 'compact_boundary', data: { trigger: 'auto' } });
+      await vi.advanceTimersByTimeAsync(89_999);
+      expect(stub.abort).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(stub.abort).toHaveBeenCalledOnce();
+      expect(stub.handle.send).toHaveBeenCalledOnce();
+    } finally {
+      await session.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it('ignores an obsolete timeout when compaction ends during the background probe', async () => {
+    vi.useFakeTimers();
+    const stub = createStubHandle();
+    const session = createSession(stub, { agentKind: 'codex', turnStallMs: 45 * 60_000 });
+    let resolveProbe!: (busy: boolean) => void;
+    stub.handle.hasLiveBackgroundWork = vi.fn().mockImplementationOnce(() =>
+      new Promise<boolean>(resolve => { resolveProbe = resolve; })).mockResolvedValue(false);
+    try {
+      await session.send('work', { agentBotIdleTurn: { timeoutMs: 90_000 } });
+      await vi.advanceTimersByTimeAsync(90_000);
+      stub.pushEvent({ source: 'codex', type: 'compact_boundary', data: { trigger: 'auto' } });
+      await vi.advanceTimersByTimeAsync(0);
+      resolveProbe(false);
+      await vi.advanceTimersByTimeAsync(89_999);
+      expect(stub.abort).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(stub.abort).toHaveBeenCalledOnce();
+    } finally {
+      await session.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it('bounds an unfinished busy phase even when the provider never reports completion', async () => {
+    vi.useFakeTimers();
+    const stub = createStubHandle();
+    const session = createSession(stub, { agentKind: 'codex', turnStallMs: 180_000 });
+    stub.handle.isModelWaitPaused = () => true;
+    try {
+      await session.send('work', { agentBotIdleTurn: { timeoutMs: 90_000 } });
+      await vi.advanceTimersByTimeAsync(179_999);
+      expect(stub.abort).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(stub.abort).toHaveBeenCalledOnce();
+      expect(stub.handle.send).toHaveBeenCalledOnce();
+    } finally {
+      await session.close();
+      vi.useRealTimers();
+    }
+  });
+
   it.each([false, true])('terminates a stalled turn and preserves a settled checkpoint (settled: %s)', async settled => {
     vi.useFakeTimers();
     const stub = createStubHandle();

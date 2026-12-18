@@ -419,6 +419,13 @@ function prepareEvent(options: AgentBotRoutingOptions) {
           if (targets.length !== decision.targets.length || !decision.reply && !replay?.corrected)
             throw new Error('Direct dispatch needs a first reply and distinct targets.');
           target.directSession = direct;
+          if ('new' in target && target.context?.activities.length && !target.useQuote) {
+            const evidence = target.context.activities.flatMap(id => {
+              const reply = latestReplies.get(id);
+              return reply && reply !== options.input.replyToClientId ? [reply] : [];
+            });
+            if (evidence.length) target.context.messages = [...new Set([...target.context.messages ?? [], ...evidence])];
+          }
         }
       }
     }

@@ -32,6 +32,8 @@ describe('isTurnWatchdogLivenessEvent', () => {
     expect(isTurnWatchdogLivenessEvent({ type: 'status', data: { isRunning: true } })).toBe(false);
     expect(isTurnWatchdogLivenessEvent({ type: 'status', data: { isRunning: false } })).toBe(false);
     expect(isTurnWatchdogLivenessEvent({ type: 'account_usage', data: {} })).toBe(false);
+    expect(isTurnWatchdogLivenessEvent({ type: 'compact_boundary', data: { trigger: 'manual' } })).toBe(false);
+    expect(isTurnWatchdogLivenessEvent({ type: 'compact_boundary', turnScope: 'background', data: { trigger: 'auto' } })).toBe(false);
     expect(isTurnWatchdogLivenessEvent({
       type: 'text',
       data: { text: 'hi' },
@@ -48,6 +50,7 @@ describe('isTurnWatchdogLivenessEvent', () => {
     expect(isTurnWatchdogLivenessEvent({ type: 'agent_task_update', data: {} })).toBe(true);
     expect(isTurnWatchdogLivenessEvent({ type: 'image', data: {} })).toBe(true);
     expect(isTurnWatchdogLivenessEvent({ type: 'interaction_request', data: {} })).toBe(true);
+    expect(isTurnWatchdogLivenessEvent({ type: 'compact_boundary', data: { trigger: 'auto' } })).toBe(true);
   });
 
   it.each(['text', 'thinking'] as const)('requires substantive %s payloads', (type) => {

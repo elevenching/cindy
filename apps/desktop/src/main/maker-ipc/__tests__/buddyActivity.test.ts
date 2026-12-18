@@ -13,7 +13,7 @@ import { canUseActivityCheckpoint, canUseCanonicalBuddyCheckpoint, readBuddyActi
 import { agentBotAnswerId, readParallelBuddyMeta, type ParallelBuddyMeta } from '../../../shared/buddyParallelDm.js';
 import { restoreAutoReviewUserIntent } from '../autoReviewUserIntent.js';
 import { agentBotPublicationId, patchAgentBotTarget, readAgentBotCloseoutMaterial, readAgentBotContinuationOwnerText, readAgentBotControlSource, visibleDuplexGoals, readAgentBotActivityQuestionSource, readAgentBotBackground, readAgentBotDiscussionModel, readAgentBotEventIndex, reserveAgentBotAutomaticTurns, isAgentBotReceiptCurrent, readAgentBotGoalVersion, listAgentBotUnobservedPublications, readAgentBotRelayedEvidence, readActivityTurnPosts, settleAgentBotExecutionTarget, updateAgentBotInput } from '../agentBotLedger.js';
-import { AGENT_BOT_BACKGROUND_BUDGET, buildAgentBotActivityTurnEnvelope } from '../agentBotActivityPolicy.js';
+import { AGENT_BOT_BACKGROUND_BUDGET, agentBotExecutionRequest, buildAgentBotActivityTurnEnvelope } from '../agentBotActivityPolicy.js';
 import { readAgentBotRoute } from '../agentBotDuplex.js';
 import { readAgentBotActivityInbox, readAgentBotLifecycle, readAgentBotLifecycles, writeAgentBotActivityArchive, writeAgentBotActivityCloseout } from '../agentBotActivityInbox.js';
 import { readAgentBotActivityTranscript } from '../agentBotActivityTranscript.js';
@@ -167,6 +167,35 @@ it('reads a bounded visible main chat in order including the end of proposals an
   const explicit = await readAgentBotBackground(owner, { sessionId: 'lead', botId: 'bot', clearedAt: 10, quote,
     target: { rootId: 'first', state: 'running', useQuote: true, context: { activities: [], inputs: [], messages: ['proposal'] } } });
   expect(explicit).toMatchObject({ quote, messages: [] });
+});
+
+it('passes a selected public failure into a fresh direct investigation only as text evidence', async () => {
+  const insert = sqlite.prepare(`INSERT INTO messages(id,session_id,client_id,role,content,agent_meta,created_at)
+    VALUES (?,'lead',?,?,?,?,100)`);
+  const add = (id: string, rootId: string, role: string, text: string, extra = {}) => {
+    const buddyParallel = { state: 'completed', surface: 'agent-duplex', rootId, inputIds: [rootId] };
+    insert.run(id, id, role, JSON.stringify({ text, duplexAttachments: [{ id: 'old', name: 'old.png' }] }),
+      JSON.stringify({ buddyParallel, turnCompleted: true, ...extra }));
+  };
+  add('draft', 'draft', 'user', '重写文档并提交');
+  add('failure', 'draft', 'assistant', '重写失败，执行被中断，写入情况未知。');
+  add('private', 'draft', 'assistant', '私有执行报告', { botPrivateReply: true });
+  add('other-result', 'other', 'assistant', '其他活动的结果');
+  const context = { activities: ['draft'], inputs: [], messages: ['draft', 'failure', 'private', 'other-result'] };
+  const owner = { db, assertCurrent() {} };
+  const target = { rootId: 'investigate', state: 'running' as const, new: { kind: 'project' as const, goal: '调查中断' },
+    directSession: { projectPath: '/work' }, context };
+  const scope = { sessionId: 'lead', botId: 'bot', clearedAt: null };
+  const background = await readAgentBotBackground(owner, { ...scope, target });
+  expect(background?.messages).toEqual([{ id: 'failure', rootId: 'draft', role: 'assistant', createdAt: 100,
+    text: '重写失败，执行被中断，写入情况未知。' }]);
+  const text = '调查下是什么问题？';
+  const request = agentBotExecutionRequest([{ id: target.rootId, text, constraints: [] }], '', background?.messages);
+  expect(request).toMatchObject({ message: text, authoredText: text });
+  expect(request.context).toContain('重写失败，执行被中断，写入情况未知。');
+  expect(request.context).not.toMatch(/提交|私有|其他活动|old\.png/);
+  expect((await readAgentBotBackground(owner, { ...scope, target: { ...target, new: undefined,
+    directSession: { sessionId: 'existing' } } }))?.messages).toEqual([]);
 });
 
 it('reserves automatic turns per original delegation and keeps one discussion summary', async () => {
@@ -3635,6 +3664,22 @@ async function directFixture() {
   const terminal = () => f.service.onTerminal({ ...caller, senderSessionId: 'lead', outcome: 'completed', blocked: () => false }, ports);
   return { ...f, ports, review, lane, task, caller, terminal };
 }
+
+it.each([false, true])('preserves the idle timeout for direct review without resending accepted work (reported: %s)', async reported => {
+  const fixture = await directFixture();
+  const { task, caller, service, review } = fixture;
+  let pending = true;
+  const ports = { ...fixture.ports, pending: () => pending, getHeldTerminalReleaseGuard: async () => () => true };
+  if (reported) expect(await service.reportDirectReceipt(caller, 'lead', 'done', 'partial evidence', ports)).toBe(true);
+  await service.onTerminal({ ...caller, senderSessionId: 'lead', outcome: 'failed', idleTimeout: true, blocked: () => false }, ports);
+  expect(review).not.toHaveBeenCalled();
+  pending = false;
+  expect(await service.releaseHeldTerminal(task.sessionId, ports)).toBe(true);
+  expect(review).toHaveBeenCalledOnce();
+  expect(review.mock.calls[0]![0]).toMatchObject({ failed: true, idleTimeout: true, sessionId: task.sessionId });
+  expect(fixture.starts).toEqual([task.sessionId]);
+  expect(fixture.input.size).toBe(0);
+});
 
 it('binds direct work to its assistant, holds the private result across restart and delivers once', async () => {
   const f = await directFixture();

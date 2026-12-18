@@ -175,6 +175,7 @@ const TURN_WATCHDOG_LIVENESS_TYPES = new Set<AgentEventType>([
 
 export function isTurnWatchdogLivenessEvent(event: AgentEvent): boolean {
   if (event.turnScope === 'background') return false;
+  if (event.type === 'compact_boundary') return isRecord(event.data) && event.data.trigger === 'auto';
   if (event.type === 'text' || event.type === 'thinking') {
     const text = isRecord(event.data) ? event.data.text : undefined;
     return typeof text === 'string' && /[^\s\p{Cf}\p{Cc}]/u.test(text);

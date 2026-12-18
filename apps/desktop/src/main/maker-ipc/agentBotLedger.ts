@@ -789,11 +789,20 @@ export async function readAgentBotBackground(owner: Ledger, input: {
   }
   return { sessionId, goal: target?.new?.goal, quote, turns, ...(corrections.length && { corrections }),
     ...(conditions.length && { constraints: conditions }),
-    messages: selectedMessages.flatMap(id => {
+    messages: selectedMessages.flatMap<NonNullable<AgentBotBackground['messages']>[number]>(id => {
       const row = rows.get(id);
       if (!row || (row.role !== 'user' && row.role !== 'assistant')) return [];
       const meta = readParallelBuddyMeta(row.meta);
-      if (!target?.receiptTargetInputId && (row.role !== 'assistant' || meta || !isMainChatAnswer(id, row.replyTo))) return [];
+      if (!target?.receiptTargetInputId) {
+        if (row.role !== 'assistant') return [];
+        if (meta) {
+          if (!target?.new || !target.directSession || !('projectPath' in target.directSession)
+            || meta.surface !== 'agent-duplex' || meta.rootId === target.rootId || !validRequested.includes(meta.rootId)
+            || meta.targets && meta.targets.some(entry => entry.rootId !== meta.rootId)) return [];
+          return [{ id, role: row.role, text: extractPlainText(row.content), createdAt: row.createdAt, rootId: meta.rootId }];
+        }
+        if (!isMainChatAnswer(id, row.replyTo)) return [];
+      }
       if (row.role === 'user' && meta?.targets?.length) {
         const explicit = target?.context?.messageScopes?.find(scope => scope.id === id);
         const matched = meta.targets.filter(entry => explicit ? explicit.activityIds.includes(entry.rootId)

@@ -126,11 +126,11 @@ interface ActivityContext {
   cancellation?: ActivityCancellation;
   decisionAnswer?: { sourceInputId: string; answerInputId: string; started?: true };
   dismissedDecisionInputId?: string;
-  heldTerminal?: { inputId: string; activeInputId?: string; senderSessionId?: string; outputId?: string; outcome: Terminal['outcome'] };
+  heldTerminal?: Pick<Terminal, 'inputId' | 'activeInputId' | 'senderSessionId' | 'outputId' | 'outcome' | 'idleTimeout'>;
   assignmentSenderId?: string;
   continuation?: { inputId: string; senderSessionId: string; supplementInputIds?: string[]; coordinationKey?: string; resumeWorkers?: true };
   closeoutContinuation?: { authorization: CloseoutAuthorization; assignmentInputId: string };
-  checkpoint?: { sessionId: string; ready?: boolean; nativeFailure?: boolean; settled?: boolean; routeBlocked?: boolean; interrupted?: boolean; deferredForOwnerInput?: true };
+  checkpoint?: { sessionId: string; ready?: boolean; nativeFailure?: boolean; idleTimeout?: true; settled?: boolean; routeBlocked?: boolean; interrupted?: boolean; deferredForOwnerInput?: true };
   missingReceipt?: { inputId: string; outputId?: string; sessionId: string; nativeFailure?: boolean;
     needsAction?: boolean; actionDelivered?: boolean };
   publication?: { sessionId: string; text: string; sourceRevision: number; conclusion?: string; outputId?: string;
@@ -623,6 +623,7 @@ function directResult(row: Row, ctx: ActivityContext): DirectResult | undefined 
     parent: row.parentSessionId, sessionId: row.childSessionId, rootId: ctx.duplex.rootId,
     activityId: activityKey(row), revision: row.runSequence, inputIds: ctx.duplex.inputIds, title: row.objective,
     failed: Boolean(ctx.missingReceipt || ctx.checkpoint.nativeFailure || ctx.phase === 'failed'),
+    ...(ctx.checkpoint.idleTimeout && { idleTimeout: true }),
     conclusion: ctx.conclusion ?? row.resultSummary ?? undefined, evidence: ctx.evidence,
   };
 }
@@ -820,7 +821,7 @@ async function notifyMissingReceipt(ports: ReceiptPorts, row: Row) {
 }
 
 type Terminal = { sessionId: string; inputId: string; activeInputId?: string; outputId?: string;
-  senderSessionId?: string; coordination?: BotTaskCoordination;
+  senderSessionId?: string; coordination?: BotTaskCoordination; idleTimeout?: true;
   outcome: 'completed' | 'failed' | 'cancelled' | 'interrupted'; blocked(): boolean };
 
 export function createBuddyActivityService() {
@@ -1460,7 +1461,7 @@ export function createBuddyActivityService() {
   }
 
   async function finishExecutionWithoutReport(ports: ReceiptPorts, row: Row, ctx: ActivityContext,
-    input: Pick<Terminal, 'inputId' | 'outputId' | 'outcome'>) {
+    input: Pick<Terminal, 'inputId' | 'outputId' | 'outcome' | 'idleTimeout'>) {
     const target = row.parentSessionId;
     if (!target) return;
     const routeCurrent = await canonicalMatches(ports, row, target);
@@ -1479,7 +1480,7 @@ export function createBuddyActivityService() {
       assignmentInputId: ctx.duplex ? (ctx.assignmentInputId ?? referenceInputId) : input.inputId,
       heldTerminal: undefined, workerWait: undefined,
       reportHash: undefined, conclusion: undefined, evidence: undefined, missingReceipt,
-      checkpoint: needsAction ? undefined : { sessionId: target, ...(ctx.duplex && { ready: true }) },
+      checkpoint: needsAction ? undefined : { sessionId: target, ...(ctx.duplex && { ready: true, idleTimeout: input.idleTimeout }) },
     }, needsAction || (input.outcome !== 'completed' && input.outcome !== 'interrupted') ? 'failed' : 'reviewing', progress);
     if (needsAction) await notifyMissingReceipt(ports, current);
     else await sendCheckpoint(ports, current);
@@ -1559,15 +1560,17 @@ export function createBuddyActivityService() {
           if (!ctx.heldTerminal) {
             await updateActivity(ports, row, { contextRefsJson: JSON.stringify({ ...ctx, heldTerminal: {
               inputId: input.inputId, activeInputId: input.activeInputId, senderSessionId: input.senderSessionId, outputId: input.outputId,
-              outcome,
+              outcome, idleTimeout: input.idleTimeout,
             } }) }, false);
           }
           return;
         }
         const nativeFailure = Boolean(ctx.checkpoint.nativeFailure || outcome !== 'completed');
-        const ready = ctx.checkpoint.ready && !ctx.heldTerminal && Boolean(ctx.checkpoint.nativeFailure) === nativeFailure ? row
+        const idleTimeout = ctx.checkpoint.idleTimeout ?? input.idleTimeout;
+        const ready = ctx.checkpoint.ready && !ctx.heldTerminal && Boolean(ctx.checkpoint.nativeFailure) === nativeFailure
+          && ctx.checkpoint.idleTimeout === idleTimeout ? row
           : await updateActivity(ports, row, { contextRefsJson: JSON.stringify({
-            ...ctx, heldTerminal: undefined, checkpoint: { ...ctx.checkpoint, ready: true, nativeFailure },
+            ...ctx, heldTerminal: undefined, checkpoint: { ...ctx.checkpoint, ready: true, nativeFailure, idleTimeout },
           }), ...(outcome !== 'completed' && { resultSummary: t('bots.activity.executionOutcome.' + outcome) }) }, false);
         await sendCheckpoint(ports, ready);
         return;
@@ -1589,6 +1592,7 @@ export function createBuddyActivityService() {
         if (!ctx.heldTerminal) {
           await updateActivity(ports, row, { contextRefsJson: JSON.stringify({ ...ctx, heldTerminal: {
             inputId: input.inputId, activeInputId: input.activeInputId, senderSessionId: input.senderSessionId, outputId: input.outputId, outcome,
+            idleTimeout: input.idleTimeout,
           } }) }, false);
         }
         return;

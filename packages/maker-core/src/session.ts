@@ -270,6 +270,7 @@ function redactNestedStrings(value: unknown, onChange: () => void): unknown {
 
 export interface AgentBotIdleTurnPolicy {
   timeoutMs: number;
+  subscribeProgress?: (progress: (turnId: string) => void) => () => void;
   suppressError?: () => Promise<boolean>;
   hasWaitingInput?: () => boolean;
 }
@@ -542,6 +543,7 @@ export class Session {
   private turnStallSliceStartedAt = 0;
   private turnStallSlicePaused = false;
   private agentBotIdleTurn: (AgentBotIdleTurnPolicy & { generation: number }) | undefined;
+  private unsubscribeAgentBotProgress?: () => void;
   private currentTurnModelSilenceMs = 0;
   private canFailoverOnModelSilence: SendOptions['canFailoverOnModelSilence'];
   private modelSilenceWatchdogEpoch = 0;
@@ -1166,7 +1168,14 @@ export class Session {
       reservation.accepted = true;
       this.unacceptedSendGeneration = null;
       if (this.turnGeneration === reservedTurnGeneration && this.hasUnsettledTurn()) {
+        if (agentBotIdleTurn || this.agentBotIdleTurn) this.clearTurnStallWatchdog();
         this.agentBotIdleTurn = agentBotIdleTurn && { ...agentBotIdleTurn, generation: reservedTurnGeneration };
+        this.unsubscribeAgentBotProgress = agentBotIdleTurn?.subscribeProgress?.(turnId => {
+          if (this.agentBotIdleTurn?.generation !== reservedTurnGeneration || this.turnGeneration !== reservedTurnGeneration
+            || this.status !== 'active' || this.closePromise || turnId !== this.getCurrentTurnId()) return;
+          this.armTurnStallWatchdog();
+          this.armModelSilenceWatchdog();
+        });
         this.currentTurnModelSilenceMs = requestedModelSilenceMs;
         this.canFailoverOnModelSilence = requestedModelSilenceMs ? canFailoverOnModelSilence : undefined;
         this.armModelSilenceWatchdog();
@@ -3265,6 +3274,10 @@ export class Session {
   }
 
   private clearTurnStallWatchdog(refresh = false): void {
+    if (!refresh) {
+      this.unsubscribeAgentBotProgress?.();
+      this.unsubscribeAgentBotProgress = undefined;
+    }
     this.turnStallEpoch += 1;
     if (this.turnStallTimer) {
       clearTimeout(this.turnStallTimer);
@@ -3452,7 +3465,8 @@ export class Session {
         ? Math.max(this.turnStallMs, PERSISTENT_TURN_STALL_MS)
         : this.turnStallMs;
     const idlePolicy = this.agentBotIdleTurn?.generation === this.turnGeneration ? this.agentBotIdleTurn : undefined;
-    if (idlePolicy) nextArmedTurnStallMs = Math.min(nextArmedTurnStallMs, idlePolicy.timeoutMs);
+    const busy = !!idlePolicy && this.isModelSilencePaused();
+    if (idlePolicy && !busy) nextArmedTurnStallMs = Math.min(nextArmedTurnStallMs, idlePolicy.timeoutMs);
     for (const wait of this.projectImportWaits) {
       if (wait.generation !== this.turnGeneration || wait.deadline <= now) this.projectImportWaits.delete(wait);
       else nextArmedTurnStallMs = Math.max(nextArmedTurnStallMs, wait.deadline - now);
@@ -3474,7 +3488,7 @@ export class Session {
     if (
       this.turnStallTimer !== null
       && this.turnStallSliceStartedAt + this.turnStallSliceMs <= now + nextArmedTurnStallMs
-      && (!idlePolicy || this.turnStallSlicePaused === this.isModelSilencePaused())
+      && this.turnStallSlicePaused === busy
     ) {
       return;
     }
@@ -3504,7 +3518,7 @@ export class Session {
         this.armTurnStallWatchdog();
         return;
       }
-      if (policy && (this.turnStallSlicePaused || this.isModelSilencePaused())) {
+      if (policy && this.turnStallSlicePaused !== this.isModelSilencePaused()) {
         this.armTurnStallWatchdog();
         return;
       }
@@ -3515,7 +3529,7 @@ export class Session {
         this.turnStallRemainingMs -= Math.max(0, elapsed);
       }
       const expired = this.turnStallRemainingMs <= 0;
-      if (policy && (expired || policy.hasWaitingInput?.())) {
+      if (policy && (expired || !this.turnStallSlicePaused && policy.hasWaitingInput?.())) {
         void this.onAgentBotIdleTurn(policy, expired, epoch);
       } else if (expired) {
         this.onTurnStallTimeout();
@@ -3536,7 +3550,8 @@ export class Session {
   }
 
   private async onAgentBotIdleTurn(policy: NonNullable<Session['agentBotIdleTurn']>, expired: boolean, epoch: number): Promise<void> {
-    if (this.isModelSilencePaused()) {
+    const busy = this.turnStallSlicePaused;
+    if (busy !== this.isModelSilencePaused()) {
       this.armTurnStallWatchdog();
       return;
     }
@@ -3544,7 +3559,7 @@ export class Session {
     const quiet = !background && await policy.suppressError?.().catch(() => false);
     if (this.turnStallEpoch !== epoch || this.agentBotIdleTurn !== policy || this.turnGeneration !== policy.generation
       || this.status !== 'active' || this.closePromise || (!this.isTurnRunning() && !this.hasUnsettledTurn())) return;
-    if (background || this.isModelSilencePaused()) {
+    if (background || busy !== this.isModelSilencePaused()) {
       this.armTurnStallWatchdog();
       return;
     }
@@ -3556,7 +3571,9 @@ export class Session {
       this.fanOutEvent({
         type: 'error',
         data: {
-          message: 'This Agent Bot turn stopped after receiving no new output while idle. The accepted work was not repeated.',
+          message: `No new progress was detected for ${Math.ceil(this.armedTurnStallMs / 1000)} seconds${busy ? ' during an ongoing operation' : ''}. ` +
+            'Cindy interrupted this turn without resending the request. Check the last result before continuing.',
+          turnStallMs: this.armedTurnStallMs,
           isTerminal: true,
           reason: AGENT_BOT_IDLE_TIMEOUT_REASON,
         },

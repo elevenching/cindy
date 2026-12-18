@@ -166,6 +166,7 @@ import {
 import { agentBotCoordinator, discussionEvidence, readAgentBotDiscussionPost, readAgentBotNextWave,
   runAgentBotDiscussion, summarizeAgentBotParticipants, checkAgentBotParticipants } from './agentBotCollaboration.js';
 import { clearAgentBotCacheDiagnostics } from '../maker-host/agent-bot-cache-diagnostics.js';
+import { subscribeCodexTurnProgress } from '../maker-host/codex-turn-progress.js';
 import { publicReply, selectDirectTasks, type DirectResult } from './agentBotDirect.js';
 import { AgentBotModelSwitchUnavailable, createAgentBotRoutingRuntimePool } from './agentBotRoutingRuntime.js';
 import { resolveAgentBotMainChatRoute, type AgentBotDiscriminatorRoute } from './agentBotMainChatRoute.js';
@@ -18317,7 +18318,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           log.warn('Buddy checkpoint history terminal could not be recorded');
         }
       }
-      await buddyActivities.onTerminal({ sessionId: session.id, ...receipt, outcome, outputId, blocked }, buddyReceiptPorts(owner));
+      await buddyActivities.onTerminal({ sessionId: session.id, ...receipt, outcome, outputId, blocked,
+        ...(outcome === 'failed' && receipt.idleTimeoutRun && { idleTimeout: true }) }, buddyReceiptPorts(owner));
       if (receipt.idleTimeoutRun && receipt.senderSessionId && outcome === 'failed' && !blocked() && !hasFailedWrites(session.id)) {
         const senderSessionId = receipt.senderSessionId;
         await inputCoordinator.releaseIdleAgentBotRecovery(session.id, receipt.inputId, receipt.idleTimeoutRun, async next => {
@@ -31178,11 +31180,17 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if ((!checkpoint && !activityInput && !executionInput) || isSessionSharedTaskActive(sessionId)) return;
       const live = maker.getSession(sessionId);
       if (!live || live.remoteHostId || live.agentDeviceId) return;
+      const idlePolicy = {
+        timeoutMs: 90_000,
+        ...(live.agentKind === 'codex' && {
+          subscribeProgress: (progress: (turnId: string) => void) => subscribeCodexTurnProgress(sessionId, progress),
+        }),
+      };
       const owner = buddyActivityOwner();
       if (executionInput) {
         const bound = await isAgentBotExecutionAssignment(owner.db, sessionId, clientId);
         owner.assertCurrent();
-        return bound ? { timeoutMs: 90_000 } : undefined;
+        return bound ? idlePolicy : undefined;
       }
       const [link] = await owner.db.select({ route: botSessionLinks.routeKey }).from(botSessionLinks)
         .where(and(eq(botSessionLinks.sessionId, sessionId), eq(botSessionLinks.role, 'thread'),
@@ -31190,7 +31198,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       owner.assertCurrent();
       if (!parseAgentBotActivityRouteKey(link?.route)) return;
       return {
-        timeoutMs: 90_000,
+        ...idlePolicy,
         ...(checkpoint && coordination && {
           hasWaitingInput: () => inputCoordinator.hasQueuedItemWhere(sessionId,
             item => item.clientId.startsWith('agent-bot-activity-input:') && item.clientId !== clientId),

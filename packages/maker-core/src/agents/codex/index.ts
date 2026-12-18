@@ -12659,6 +12659,7 @@ assertRouteCurrent();
         if (params.item.type === 'contextCompaction' && !compactingTurnIds.has(params.turnId)) {
           compactingTurnIds.add(params.turnId);
           if (params.turnId === currentTurnId) {
+            armUpstreamIdle();
             clearReconnectStall();
             turnRetryTracker.reset();
           }
@@ -14927,6 +14928,11 @@ assertRouteCurrent();
 
       hasPendingHostOperation() {
         return manualCompact !== null;
+      },
+
+      isModelWaitPaused() {
+        return isTurnInFlight && currentTurnId !== null
+          && (compactingTurnIds.has(currentTurnId) || pendingToolItemIds.size > 0);
       },
 
       async hasLiveBackgroundWork() {

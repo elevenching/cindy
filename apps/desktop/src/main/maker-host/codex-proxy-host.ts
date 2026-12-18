@@ -2,6 +2,7 @@ import { clearAgentBotCacheDiagnostics, observeAgentBotCacheRequest } from './ag
 import { createCodexWebSocketRetryGuard } from './codex-websocket-retry-guard.js';
 import { createInlineImagePreprocessor } from './inlineImagePreprocessor.js';
 import { bindHttpModelRequest, captureModelResponse, takeHttpModelRequest, WebSocketModelUsage } from './model-request-usage.js';
+import { captureCodexTurnProgress, mayContainCodexToolProgress } from './codex-turn-progress.js';
 import { withCopilotForwardHeaders } from './copilot-account-url.js';
 
 import {
@@ -658,6 +659,9 @@ function createCodexResponseErrorObserver(): ResponseObserver {
     }
 
     if (ctx.status < 200 || ctx.status >= 300 || !isSse) return null;
+    const attempt = responsesAttemptByHeaders.get(request);
+    const progress = attempt?.turnId && !attempt.ambiguous
+      ? captureCodexTurnProgress(attempt.sessionId, attempt.turnId) : undefined;
     const utf8Decoder = new StringDecoder('utf8');
     let done = false;
     let pending = '';
@@ -665,6 +669,7 @@ function createCodexResponseErrorObserver(): ResponseObserver {
       if (done) return;
       if (
         !frame.includes('error')
+        && !(progress && mayContainCodexToolProgress(frame))
         && !frame.includes('response.failed')
         && !frame.includes('server_is_overloaded')
         && !frame.includes('server_overloaded')
@@ -674,6 +679,9 @@ function createCodexResponseErrorObserver(): ResponseObserver {
       }
       const evt = tryReadSseEvent(frame);
       if (!evt?.data) return;
+      if (progress && attempt?.turnId && getUnambiguousResponsesAttempt(attempt.sessionId, threadId, attempt.turnId) === attempt) {
+        progress(evt.data);
+      }
       const signal = extractCodexUpstreamCapacitySignal(evt.data, {
         retryAfterHeader: ctx.responseHeaders['retry-after'],
       });
@@ -4569,7 +4577,10 @@ async function createCodexProxyHandle(
         }
         if (!signal.aborted && isPlainObject(body)) {
           if (body.type === 'response.create') {
-            links.begin(recordUsage);
+            const sessionId = threadToSession.get(wsThreadId);
+            const turnId = sessionId && sessionToThread.get(sessionId) === wsThreadId && body.generate !== false
+              && !headerValue(ctx.headers, 'x-openai-subagent') && codexRequestTurn(wsThreadId, ctx.headers, body);
+            links.begin(recordUsage, sessionId && turnId ? captureCodexTurnProgress(sessionId, turnId) : undefined);
             cacheAttempt = undefined;
             if (body.generate !== false) {
               observation.sent(message.length, fitted, preparationStartedAt, fullReplay);
