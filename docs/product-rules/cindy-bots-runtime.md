@@ -31,7 +31,7 @@ Desktop 本机主力电脑上的普通伙伴主聊恢复官方串行发送，输
 
 ## Agent Bot 双全工工作模式
 
-Agent Bot 在一个主聊中按目标组织活动。主聊判别、活动单元、执行会话和可选子代理的职责与协作方式，见 [Agent Bot 的产品与架构](../../projects/cindy/knowledge/docs/architecture/agent-bot-full-duplex.md)。
+桌面 Agent Bot 的本人私聊由 System 1 直接调度普通任务的执行会话，再转述执行结果。活动记录保留目标和会话归属。既有在途委托、显式协作和收尾的交付路径，见 [Agent Bot 的产品与架构](../../projects/cindy/knowledge/docs/architecture/agent-bot-full-duplex.md)。
 
 ## 伙伴的任务与发送入口（个人 Dev）
 
