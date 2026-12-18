@@ -139,14 +139,13 @@ describe('AgentBotMainChatModelControl', () => {
     await waitFor(() => expect(editorProps.last?.value).toEqual([]));
   });
 
-  it('opens the activity model page from the main-chat switcher', async () => {
+  it('keeps the composer scoped to the main-chat model', async () => {
     render(<MemoryRouter initialEntries={['/bots/bot-a/session/s1?keep=1']}>
       <AgentBotMainChatModelControl botId="bot-a" />
       <LocationProbe />
     </MemoryRouter>);
     await waitFor(() => expect(editorProps.last?.disabled).toBe(false));
-    fireEvent.click(screen.getByText('Activity'));
-    await waitFor(() => expect(screen.getByTestId('location').textContent)
-      .toBe('/bots/bot-a/session/s1?keep=1&settings=1&settingsPage=model'));
+    expect(screen.queryByText('Activity')).toBeNull();
+    expect(screen.getByTestId('location').textContent).toBe('/bots/bot-a/session/s1?keep=1');
   });
 });

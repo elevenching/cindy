@@ -5,7 +5,7 @@ entryDocument: { location: scope, path: knowledge/docs/architecture/agent-bot-fu
 objects:
   - id: agent-bot-full-duplex
     title: Agent Bot
-    summary: 桌面主聊怎样判断意图、引用和跟进目标，如何从近况查看进展、执行会话与关联资料，以及旧 Activity 的迁移计划。
+    summary: 桌面主聊怎样判断意图、引用和跟进目标，如何在同一伙伴面板查看目标和任务，以及执行回报、收尾与历史恢复。
   - id: agent-bot-system-one-history
     title: System 1 会话历史与前缀缓存
     parent: agent-bot-full-duplex
@@ -16,7 +16,7 @@ artifacts:
     kind: document
     path: knowledge/docs/architecture/agent-bot-full-duplex.md
     objects: [agent-bot-full-duplex]
-    sources: [agent-bot-duplex-spec, duplex-direct, duplex-desktop, duplex-router, duplex-discriminator, duplex-reuse-policy, duplex-room, duplex-mirror, duplex-mobile, duplex-timeline, duplex-lane, duplex-workspace, duplex-project, duplex-review, duplex-host, duplex-control, duplex-routing-runtime, duplex-native-turn, duplex-tasks, duplex-attachments, duplex-idle, duplex-closeout]
+    sources: [agent-bot-duplex-spec, duplex-direct, duplex-goal-review, duplex-partner-panel, duplex-desktop, duplex-router, duplex-discriminator, duplex-reuse-policy, duplex-room, duplex-mirror, duplex-mobile, duplex-timeline, duplex-lane, duplex-workspace, duplex-project, duplex-review, duplex-host, duplex-control, duplex-routing-runtime, duplex-native-turn, duplex-tasks, duplex-attachments, duplex-idle, duplex-closeout]
   - id: agent-bot-system-one-history-document
     title: System 1 会话历史与前缀缓存
     kind: document
@@ -33,6 +33,16 @@ sources:
     kind: code
     scope: { kind: service, id: desktop }
     path: src/main/maker-ipc/agentBotDirect.ts
+  - id: duplex-goal-review
+    title: 目标复核与接续范围校验
+    kind: code
+    scope: { kind: service, id: desktop }
+    path: src/main/maker-ipc/agentBotGoalReview.ts
+  - id: duplex-partner-panel
+    title: 伙伴面板的目标与任务导航
+    kind: code
+    scope: { kind: service, id: desktop }
+    path: src/renderer/features/right-sidebar/plugins/bot-glance/BotGlanceTabBody.tsx
   - id: duplex-desktop
     title: 桌面主聊接入执行会话与异步回报
     kind: code
@@ -74,7 +84,7 @@ sources:
     scope: { kind: service, id: desktop }
     path: src/renderer/components/chat/MessageStream.tsx
   - id: duplex-lane
-    title: 活动会话创建与复用
+    title: 历史会话与普通话题兼容
     kind: code
     scope: { kind: service, id: desktop }
     path: src/main/localDb/ipc/bots.ts

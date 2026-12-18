@@ -14037,9 +14037,7 @@
       "ownModel": "Eigenes Modell",
       "managedInSettings": "Freund-Modelle werden unter Anbieter → Smartes Routing festgelegt.",
       "openSettings": "Einstellungen öffnen",
-      "mainChat": "Hauptchat",
-      "activity": "Aktivität",
-      "activityHint": "Das Modell für Aktivitäten. Das Hauptchat-Modell wechselst du unten im Eingabefeld."
+      "mainChat": "Hauptchat"
     },
     "modelChain": {
       "routeLabel": "Modellkandidat {{index}}"
@@ -16193,7 +16191,6 @@
       "goalProgress": "Fortschritt",
       "relatedSessions": "Zugehörige Aufgaben",
       "materials": "Zugehörige Dateien",
-      "backToGlance": "Zur Übersicht",
       "needsMe": "Meine Aufmerksamkeit",
       "followUp": "Später nachfassen",
       "allProjects": "Alle Projekte",

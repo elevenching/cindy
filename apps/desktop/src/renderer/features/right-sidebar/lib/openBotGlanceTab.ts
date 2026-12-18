@@ -28,7 +28,7 @@ import {
   subscribe as subscribeSidebarTabs,
 } from '../store';
 
-export type BotGlanceSubTab = 'overview' | 'channels' | 'memory';
+export type BotGlanceSubTab = 'goals' | 'overview' | 'channels' | 'memory';
 
 export interface BotGlanceTabState {
   botId: string;
@@ -40,18 +40,19 @@ export interface BotGlanceTabState {
   avatarColor?: string | null;
   cloudHome?: boolean;
   activeSubTab?: BotGlanceSubTab;
+  selectedGoalId?: string | null;
   selectedTaskId?: string | null;
   selectedTaskDeviceId?: string | null;
 }
 
-function hydrateSubTab(value: unknown): BotGlanceSubTab {
-  if (value === 'channels' || value === 'memory') return value;
-  return 'overview';
+function hydrateSubTab(value: unknown): BotGlanceSubTab | undefined {
+  if (value === 'goals' || value === 'channels' || value === 'memory' || value === 'overview') return value;
+  return undefined;
 }
 
 export function hydrateBotGlanceTabState(raw: unknown): BotGlanceTabState {
   if (!raw || typeof raw !== 'object') {
-    return { botId: '', activeSubTab: 'overview' };
+    return { botId: '' };
   }
   const obj = raw as Record<string, unknown>;
   return {
@@ -65,6 +66,7 @@ export function hydrateBotGlanceTabState(raw: unknown): BotGlanceTabState {
       typeof obj.avatarColor === 'string' || obj.avatarColor === null ? obj.avatarColor : undefined,
     cloudHome: typeof obj.cloudHome === 'boolean' ? obj.cloudHome : undefined,
     activeSubTab: hydrateSubTab(obj.activeSubTab),
+    selectedGoalId: typeof obj.selectedGoalId === 'string' && obj.selectedGoalId ? obj.selectedGoalId : null,
     selectedTaskId:
       typeof obj.selectedTaskId === 'string' && obj.selectedTaskId.length > 0
         ? obj.selectedTaskId
@@ -83,6 +85,7 @@ export interface OpenBotGlanceTabOptions {
     'id' | 'name' | 'templateId' | 'deviceId' | 'deviceName' | 'avatar' | 'avatarColor'
   >;
   cloudHome?: boolean;
+  selectedGoalId?: string | null;
   selectedTaskId?: string | null;
   selectedTaskDeviceId?: string | null;
   userInitiated?: boolean;
@@ -133,7 +136,8 @@ export async function openBotGlanceTab(opts: OpenBotGlanceTabOptions): Promise<s
       avatar: bot.avatar !== undefined ? bot.avatar : prev.avatar,
       avatarColor: bot.avatarColor !== undefined ? bot.avatarColor : prev.avatarColor,
       ...(cloudHome !== undefined ? { cloudHome } : {}),
-      activeSubTab: selectedTaskId !== undefined ? 'overview' : prev.activeSubTab,
+      activeSubTab: opts.selectedGoalId !== undefined ? 'goals' : selectedTaskId !== undefined ? 'overview' : prev.activeSubTab,
+      selectedGoalId: opts.selectedGoalId !== undefined ? opts.selectedGoalId : prev.selectedGoalId,
       selectedTaskId: nextTaskId,
       selectedTaskDeviceId: nextTaskDeviceId,
     };
@@ -303,7 +307,6 @@ export async function ensureBotGlanceOverviewTab(
     deviceName: bot.deviceName,
     avatar: bot.avatar,
     avatarColor: bot.avatarColor,
-    activeSubTab: 'overview',
     selectedTaskId: null,
     selectedTaskDeviceId: null,
   };
@@ -319,6 +322,7 @@ export async function toggleBotGlanceTab(opts: {
   >;
   cloudHome?: boolean;
   rightSidebarCollapsed: boolean;
+  agentBot?: boolean;
   visibleTabId?: string | null;
 }): Promise<void> {
   const { sessionId, bot, cloudHome, rightSidebarCollapsed, visibleTabId } = opts;
@@ -331,7 +335,7 @@ export async function toggleBotGlanceTab(opts: {
 
   if (!rightSidebarCollapsed && activeTab?.kind === 'bot-glance') {
     const state = hydrateBotGlanceTabState(activeTab.state);
-    if (state.selectedTaskId) {
+    if (state.selectedTaskId && (!state.activeSubTab || state.activeSubTab === 'overview')) {
       await patchTabState(sessionId, activeTab.id, (current) => ({
         ...hydrateBotGlanceTabState(current),
         selectedTaskId: null,
@@ -347,7 +351,7 @@ export async function toggleBotGlanceTab(opts: {
     sessionId,
     bot,
     cloudHome,
-    selectedTaskId: null,
+    ...(!opts.agentBot && { selectedTaskId: null }),
     isCurrent,
     userInitiated: true,
   });
@@ -376,13 +380,15 @@ export function useActiveBotGlanceTaskId(partnerSessionId: string | null | undef
       const glanceTab = bucket.tabs.find((tab) => tab.kind === 'bot-glance');
       if (!glanceTab) return null;
       const groupActive = getGroupActiveTabId(getTabGroup(glanceTab.id), partnerSessionId);
+      const state = hydrateBotGlanceTabState(glanceTab.state);
+      if (state.activeSubTab && state.activeSubTab !== 'overview') return null;
       if (groupActive) {
         if (groupActive !== glanceTab.id) return null;
-        return hydrateBotGlanceTabState(glanceTab.state).selectedTaskId ?? null;
+        return state.selectedTaskId ?? null;
       }
       const active = bucket.tabs.find((tab) => tab.id === bucket.activeTabId);
       if (active?.kind !== 'bot-glance') return null;
-      return hydrateBotGlanceTabState(active.state).selectedTaskId ?? null;
+      return state.selectedTaskId ?? null;
     },
     () => null,
   );

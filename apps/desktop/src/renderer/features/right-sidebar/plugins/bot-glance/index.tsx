@@ -15,7 +15,7 @@ function BotGlanceTabPillTitle({ state, t }: { state: BotGlanceTabState; t: TFun
   const hydrated = hydrateBotGlanceTabState(state);
   const profile = useBotProfiles().find(item => item.id === hydrated.botId);
   if (!hydrated.deviceId && profile?.capabilities?.workMode === 'agent-duplex') {
-    return <>{profile.name} {t('bots.activity.taskTab')}</>;
+    return <>{profile.name}</>;
   }
   return <>{hydrated.botName || t('bots.glance.tabTitle')}</>;
 }

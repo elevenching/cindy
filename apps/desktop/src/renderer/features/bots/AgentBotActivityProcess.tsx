@@ -32,7 +32,10 @@ import { clearAgentBotActivityTargetForRoot, setAgentBotActivityTarget } from '.
 import { formatTopicTabTitle, type DmThreadTabState } from './botGroupSidebarSession';
 import { useAgentBotActivities } from './useAgentBotActivities';
 
-export function AgentBotActivityProcess({ state, ctx, active = true, shellVisible = true }: TabKindBodyProps<DmThreadTabState>) {
+export function AgentBotActivityProcess({ state, ctx, active = true, shellVisible = true, onSelectGoal, onSelectTask }: TabKindBodyProps<DmThreadTabState> & {
+  onSelectGoal?: (id: string | null) => void;
+  onSelectTask?: (id: string) => void;
+}) {
   const { t } = useTranslation();
   const visible = active && shellVisible;
   const rightSidebarHost = useRightSidebarHost();
@@ -104,8 +107,8 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
     };
   }, [activity, activityDraftKey, companionName, conversation, inIndependentSidebar, openInMain, state.rootSessionId, t]);
   useEffect(() => {
-    if (visible && title && title !== state.title) ctx.patchState({ title });
-  }, [ctx, state.title, title, visible]);
+    if (!onSelectGoal && visible && title && title !== state.title) ctx.patchState({ title });
+  }, [ctx, onSelectGoal, state.title, title, visible]);
   useEffect(() => {
     if (!activity || activity.canSupplement) return;
     clearAgentBotActivityTargetForRoot(state.rootSessionId, activity.rootId);
@@ -143,6 +146,7 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
     openMainMessage(result.clientId, resultMessage);
   };
   const openTask = (selectedTaskId: string) => {
+    if (onSelectTask) return onSelectTask(selectedTaskId);
     const operation = isSidebarTabWindow()
       ? openInMain({ type: 'task', sessionId: selectedTaskId })
       : isSidebarWindow() || rightSidebarHost?.isDetached?.()
@@ -151,6 +155,7 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
     void operation.catch(() => toast.error(t('bots.dmThread.openFailed')));
   };
 
+  const showGoals = () => onSelectGoal ? onSelectGoal(null) : ctx.patchState({ activityList: true });
   const renderExecutionRow = (project: BuddyActivityView) => {
     const projectLabel = executionProjectLabel(project);
     const executionTitle = project.title || t('bots.activity.openSession');
@@ -190,13 +195,13 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
     <AgentBotActivityHeader activity={activity} heading={heading} pending={activityActions.pending}
       titleControl={<AgentBotActivitySwitcher botId={bot.id} botName={bot.name} sessionId={state.rootSessionId}
         currentRootId={activity.rootId} current={activity} heading={heading}
-        onSelect={item => ctx.patchState({
+        onSelect={item => onSelectGoal ? onSelectGoal(item.rootId) : ctx.patchState({
           rootClientId: item.rootId,
           title: formatTopicTabTitle(item.title),
           activityList: undefined,
         })}
-        onViewAll={() => ctx.patchState({ activityList: true })} />}
-      onBack={() => conversationOpen ? setConversationOpen(false) : ctx.patchState({ activityList: true })}
+        onViewAll={showGoals} />}
+      onBack={() => conversationOpen ? setConversationOpen(false) : showGoals()}
       onAction={action => void activityActions.change(activity, action)} onSupplement={supplement}
       onOpenSource={() => openMainMessage(activity.sourceClientId, originalMessage)}
       onOpenResult={openResult}

@@ -274,9 +274,9 @@ describe('openBotGlanceTab', () => {
     expect(createdId).toBe('bot-glance-partner-empty');
     expect(mocks.buckets.get('partner-empty')?.tabs[0]?.state).toMatchObject({
       botId: 'bot-1',
-      activeSubTab: 'overview',
       selectedTaskId: null,
     });
+    expect(mocks.buckets.get('partner-empty')?.tabs[0]?.state).not.toHaveProperty('activeSubTab');
     expect(mocks.setActiveGlobalTabId).not.toHaveBeenCalled();
     expect(mocks.requestRightSidebarVisibility).not.toHaveBeenCalled();
   });

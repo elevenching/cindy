@@ -6,6 +6,7 @@ import { createAgentBotDuplex, type AgentBotDuplexPorts, type AgentBotRoutingInp
 import { failAgentBotRouting, retryAgentBotRouting } from '../agentBotLedger.js';
 import { createDirectReplyPreview, directInstructions, selectDirectTasks } from '../agentBotDirect.js';
 import { AgentBotDecisionProblem } from '../agentBotDecision.js';
+import { readGoalCloseoutDecision } from '../agentBotGoalReview.js';
 import { AgentBotModelSwitchUnavailable, AgentBotRoutingUnavailable, createAgentBotRoutingRuntimePool } from '../agentBotRoutingRuntime.js';
 import { readParallelBuddyMeta, type ParallelBuddyMeta } from '../../../shared/buddyParallelDm.js';
 import { routeAgentBotBatch, routeAgentBotInput, type AgentBotRoutingOptions } from '../agentBotRoutingHistory.js';
@@ -1144,6 +1145,34 @@ const sessionTools = {
   tasks: [{ sessionId: 'S', title: '运输', activityId: '运输', projectPath: '/work', phase: 'working', queued: 0, url: 'cindy://session/S' }],
 };
 
+it('keeps work followed by closeout and collaborative participants on direct execution routes', async () => {
+  const fixture = await classifier({ reply: '开始修改并收尾。', targets: [{ activityId: '运输', afterDelivery: 'closeout',
+    send_to_session: { target_session_id: 'S' } }] }, { reply: '分别分析。', sharedRequest: true,
+    collaborationMode: 'round_robin', targets: ['甲', '乙'].map((speakerLabel, index) => ({
+      new: { kind: 'question', goal: speakerLabel }, speakerLabel, collaborationRole: index ? 'participant' : 'moderator',
+      send_to_session: { project_path: null },
+    })) });
+  expect(await routeAgentBotInput(fixture.options('finish', '继续修改并收尾', { sessionTools }))).toMatchObject({
+    targets: [{ activityId: '运输', directSession: { sessionId: 'S' }, afterDelivery: 'closeout' }],
+  });
+  expect(await routeAgentBotInput(fixture.options('group', '讨论运输方案', { sessionTools }))).toMatchObject({
+    targets: ['甲', '乙'].map(speakerLabel => ({ speakerLabel, directSession: { projectPath: null } })),
+  });
+});
+
+it('isolates a private review from user requests and refuses unauthorized follow-up work', async () => {
+  const review = { status: 'pending', summary: '等用户确认。' };
+  const fixture = await classifier({ targets: [], review });
+  const result = await routeAgentBotInput(fixture.options('review', '', { sessionTools,
+    goalReview: { rootId: '运输', instructions: '核对收尾' } }));
+  expect(JSON.parse(fixture.calls[0]!)).toMatchObject({ source: 'goal_review', rootId: '运输' });
+  expect(result).toMatchObject({ targets: [], reply: JSON.stringify(review) });
+  const follow = JSON.stringify({ status: 'continue', execution: 'S', summary: '补齐验收。' });
+  expect(() => readGoalCloseoutDecision(follow, [])).toThrow();
+  expect(readGoalCloseoutDecision(follow, ['S'])).toMatchObject({ execution: 'S' });
+  expect(() => readGoalCloseoutDecision(JSON.stringify({ ...review, retain: true }), ['S'])).toThrow();
+});
+
 it('routes a new deliverable, separate diagnosis, screenshot supplement and advice through the same direct prompt', async () => {
   const start = (goal: string, source: string) => ({
     reply: '我会处理。', targets: [{ new: { kind: 'project', goal }, send_to_session: { project_path: '/work' },
@@ -1545,6 +1574,16 @@ it('uses a goal reference only as evidence and can answer or update a different 
   expect(await decide('review', '另开会话复核运输')).toMatchObject({ targets: [
     { activityId: '运输', directSession: { projectPath: '/work' }, context: { messages: ['shipment'] } },
   ] });
+});
+
+it('requires explicit scope for the first execution of a historical goal and preserves the goal ID', async () => {
+  const first = { reply: '我会核实。', targets: [{ activityId: '采购' }] };
+  const scoped = { ...first, targets: [{ ...first.targets[0], send_to_session: { project_path: '/work' } }] };
+  const fixture = await classifier(first, scoped);
+  expect(await routeAgentBotInput(fixture.options('verify', '查项目里的采购逻辑', { sessionTools }))).toMatchObject({
+    targets: [{ activityId: '采购', directSession: { projectPath: '/work' } }],
+  });
+  expect(fixture.calls).toHaveLength(2);
 });
 
 it('limits continuation to the assigned session and keeps native steer opt-in', async () => {

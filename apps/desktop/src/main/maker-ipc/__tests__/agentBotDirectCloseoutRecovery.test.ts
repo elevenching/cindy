@@ -108,7 +108,8 @@ function mustRead<T extends { ok: boolean; activity?: unknown; message?: string;
   return response.activity as { id: string; sessionId: string; phase: string; revision: number; progress: string };
 }
 
-async function createRecoveryScenario(scenario: Scenario) {
+async function createRecoveryScenario(scenario: Scenario, hostOnly = false) {
+  const recipient = hostOnly ? 'lead' : LANE_ID;
   const service = createBuddyActivityService();
   const owner = { client: { drizzle: db } as unknown as DbClient, assertCurrent() {} };
   let messageSeq = 0;
@@ -189,9 +190,13 @@ async function createRecoveryScenario(scenario: Scenario) {
       recovery = (async () => {
         const [item] = await readAgentBotActivityInbox(db, { sessionId: 'lead', rootId: ROOT_ID },
           { botId: 'bot', clearedAt: null }, await service.listDuplexProjects('lead', ports, { rootId: ROOT_ID, exhaustive: true }), () => false);
-        const resumed = readCloseoutResumeReceipt(item, checkpoint.authorization, PERMISSION_MODE);
-        if (!resumed || item?.sessionId !== checkpoint.authorization.laneSessionId) throw new Error('closeout resume receipt was rejected');
-        if (await readBuddyActivityCheckpoint(db, checkpoint.authorization.laneSessionId, checkpoint.clientId, checkpoint.coordination) !== 'ready') {
+        const resumed = readCloseoutResumeReceipt({ ...item, sessionId: item.sessionId ?? 'lead' }, checkpoint.authorization, PERMISSION_MODE);
+        if (!resumed) throw new Error('closeout resume receipt was rejected');
+        if (hostOnly) {
+          expect(await readBuddyActivityCheckpoint(db, 'lead', checkpoint.clientId, checkpoint.coordination)).toBe('covered');
+          expect(await readBuddyActivityCheckpoint(db, 'lead', checkpoint.clientId, checkpoint.coordination, 'wrong')).toBe('covered');
+        }
+        if (await readBuddyActivityCheckpoint(db, recipient, checkpoint.clientId, checkpoint.coordination, ROOT_ID) !== 'ready') {
           throw new Error('closeout checkpoint was not ready');
         }
         const runtime = createAgentBotCloseoutRuntime({
@@ -209,9 +214,9 @@ async function createRecoveryScenario(scenario: Scenario) {
             replyToClientId?: string, duplexSources?: { rootId: string; inputIds: string[]; messageKind?: string }) =>
             await writePublish(sessionId, clientId, message, stillNeeded, replyToClientId, duplexSources, true),
         };
-        await service.run({ sessionId: 'lead', coordination: checkpoint.coordination, duplex: { rootId: ROOT_ID, inputIds: [], laneSessionId: LANE_ID } },
+        await service.run({ sessionId: 'lead', coordination: checkpoint.coordination, duplex: { rootId: ROOT_ID, inputIds: [], laneSessionId: recipient } },
           { action: 'read', activity_id: checkpoint.activityId }, checkpointPorts);
-        await service.run({ sessionId: 'lead', coordination: checkpoint.coordination, duplex: { rootId: ROOT_ID, inputIds: [], laneSessionId: LANE_ID } },
+        await service.run({ sessionId: 'lead', coordination: checkpoint.coordination, duplex: { rootId: ROOT_ID, inputIds: [], laneSessionId: recipient } },
           { action: 'publish', activity_id: checkpoint.activityId, expected_revision: checkpoint.coordination.runSequence,
             conclusion: 'Verified closeout result', evidence: 'Verified delivery and temporary inventory' }, checkpointPorts);
         const goalStatus = scenario === 'closeout incomplete' ? 'incomplete' : undefined;
@@ -256,9 +261,11 @@ async function createRecoveryScenario(scenario: Scenario) {
   expect(await service.resolveDirectResult({ ...initialDirect, parent: 'lead', sessionId: executionSession, rootId: ROOT_ID,
     activityId: task.id, title: '虚构核算收尾验证', inputIds: [ROOT_INPUT], conclusion: '虚构结果正确', evidence: '逐一核对虚构数据' }, '已核对完成，虚构结果正确。', ports)).toBe(true);
 
-  sqlite.prepare("INSERT INTO sessions(id,source,status,title) VALUES (?,'bot','active','虚构收尾会话')").run(LANE_ID);
-  sqlite.prepare("INSERT INTO bot_session_links(session_id,bot_id,role,archived_at,route_key) VALUES (?,'bot','thread',NULL,?)")
-    .run(LANE_ID, agentBotActivityRouteKey('lead', ROOT_ID));
+  if (!hostOnly) {
+    sqlite.prepare("INSERT INTO sessions(id,source,status,title) VALUES (?,'bot','active','虚构收尾会话')").run(LANE_ID);
+    sqlite.prepare("INSERT INTO bot_session_links(session_id,bot_id,role,archived_at,route_key) VALUES (?,'bot','thread',NULL,?)")
+      .run(LANE_ID, agentBotActivityRouteKey('lead', ROOT_ID));
+  }
   insertMessage('closeout-row', 'lead', CLOSEOUT_INPUT, 'user', { text: '收尾' },
     meta({ rootId: ROOT_ID, state: 'completed', intent: 'closeout_only' }), 30);
   const closeoutInputRowid = sqlite.prepare('SELECT rowid FROM messages WHERE client_id=?').pluck().get(CLOSEOUT_INPUT) as number;
@@ -266,7 +273,7 @@ async function createRecoveryScenario(scenario: Scenario) {
   const projects = await service.listDuplexProjects('lead', ports, { rootId: ROOT_ID, exhaustive: true });
   const [inboxItem] = await readAgentBotActivityInbox(db, { sessionId: 'lead', rootId: ROOT_ID },
     { botId: 'bot', clearedAt: null }, projects, () => false);
-  expect(inboxItem?.sessionId).toBe(LANE_ID);
+  expect(inboxItem?.sessionId).toBe(hostOnly ? null : LANE_ID);
   const closeoutId = 'closeout-direct-' + scenario.replace(/\s+/g, '-');
   const resultId = agentBotPublicationId(ROOT_ID, CLOSEOUT_INPUT, 'layered-closeout');
   const initialReceipt: AgentBotActivityCloseout = { updatedAt: inboxItem!.updatedAt!, inputRevision: inboxItem!.inputRevision!,
@@ -280,7 +287,7 @@ async function createRecoveryScenario(scenario: Scenario) {
   });
   expect(await initialRuntime.invoke({ action: 'inspect_closeout' }, () => undefined)).toMatchObject({ ok: true });
   const current = mustRead(await service.run({ sessionId: executionSession }, { action: 'read' }, ports));
-  const authorization = { closeoutId, laneSessionId: LANE_ID, permissionMode: PERMISSION_MODE, sourceClientId: CLOSEOUT_INPUT };
+  const authorization = { closeoutId, laneSessionId: recipient, permissionMode: PERMISSION_MODE, sourceClientId: CLOSEOUT_INPUT };
   expect(await initialRuntime.continueExecution(async markDispatched => {
     markDispatched();
     const accepted = await service.appendDuplexGoals({
@@ -335,6 +342,26 @@ async function createRecoveryScenario(scenario: Scenario) {
   return { service, ports, owner, task, executionSession, continuation, inboxItem, closeoutId, resultId,
     closeoutInputRowid, resumeCalls, checkpointSends, reviews, visibleAfterCloseout: () => visibleAssistantKindsAfter(closeoutInputRowid) };
 }
+
+it('resumes closeout through the host without a thread or duplicate main-chat delivery', async () => {
+  const flow = await createRecoveryScenario('duplicate report', true);
+  expect(flow.resumeCalls).toHaveLength(1);
+  expect(flow.checkpointSends).toHaveLength(0);
+  expect(flow.visibleAfterCloseout().map(item => item.kind)).toEqual(['closeout']);
+  expect(readRootMeta().agentBotCloseout).toMatchObject({ phase: 'completed' });
+  expect(sqlite.prepare("SELECT count(*) FROM bot_session_links WHERE role='thread'").pluck().get()).toBe(0);
+});
+
+it.each(['native failure', 'missing report', 'interruption', 'explicit failed report'] as const)(
+  'keeps host closeout pending and exposes one actionable notice after %s', async scenario => {
+    const flow = await createRecoveryScenario(scenario, true);
+    expect(flow.resumeCalls).toHaveLength(0);
+    expect(flow.checkpointSends).toHaveLength(0);
+    expect(flow.visibleAfterCloseout().map(item => item.kind)).toEqual(['attention']);
+    expect(readRootMeta().agentBotCloseout).toMatchObject({ phase: 'pending' });
+    expect(readRootMeta().agentBotArchivedAt).toBeUndefined();
+  },
+);
 
 it.each(['completed', 'duplicate report', 'closeout incomplete'] as const)(
   'completes a delayed direct closeout automatically with one formal receipt and no archive after %s', async scenario => {

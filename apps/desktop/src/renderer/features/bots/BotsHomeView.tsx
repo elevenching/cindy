@@ -729,17 +729,12 @@ export function BotSettings({
           <div data-testid="bot-model-controls" className="flex min-w-0 flex-col gap-3">
             <div data-testid="bot-primary-model-controls" className="flex min-w-0 flex-col gap-1.5">
               <span className="text-12 leading-[1.5] text-[var(--text-tertiary)]">
-                {capabilities.workMode === 'agent-duplex' ? t('bots.model.activity') : t('bots.model.primary')}
+                {t('bots.model.primary')}
                 <span aria-hidden="true"> · </span>
                 <span>{followsDefaultModel(capabilities) ? t('bots.model.followsDefault') : t('bots.model.ownModel')}</span>
               </span>
               {capabilities.workMode === 'agent-duplex' && !isRemote
-                ? <>
-                    <p className="text-11 leading-[1.5] text-[var(--text-tertiary)]">
-                      {t('bots.model.activityHint')}
-                    </p>
-                    <AgentBotModelControl botId={bot.id} />
-                  </>
+                ? <AgentBotModelControl botId={bot.id} />
                 : <BotModelChainEditor
                     hiddenVendors={hiddenVendors}
                     deviceId={target.deviceId}

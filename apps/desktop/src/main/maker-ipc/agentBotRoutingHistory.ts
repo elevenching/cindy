@@ -12,7 +12,7 @@ import { agentBotMessageId, agentBotNewActivityId, readAgentBotRoute, RebatchOwn
 import type { AgentBotTextRef, AgentBotReceiptSource } from '../../shared/buddyParallelDm.js';
 import { losesInstructionBoundary, resolveAssignment } from './agentBotAssignment.js';
 
-import { createDirectReplyPreview, directInstructions, normalizeDirectConstraints, publicReply, readDirectAction, readDirectReply, readSessionToOpen, type DirectTools, type DirectResult } from './agentBotDirect.js';
+import { createDirectReplyPreview, directInstructions, normalizeDirectConstraints, publicReply, readDirectAction, readDirectReply, readGoalReview, readSessionToOpen, type DirectTools, type DirectResult } from './agentBotDirect.js';
 
 const agentBotRoutingInstruction = [
   'Fast decision only. Never use tools, perform work or design a solution. Decide once per independent question. Use the latest evidence, including prior replies and receipts. Answer ALL known parts directly with no targets. If some need a fresh check or action, reply ONLY for the other parts and target just those requiring work. Do not repeat a delegated answer, announce dispatch or imply that asking if a fix is possible authorizes a fix. A report of a restart is evidence, not a request to restart. Example: when a changed environment requires fresh verification for one issue and the others already have reproducible causes, send the update and the first question only to the issue requiring verification. Answer readiness for all remaining issues in reply from those reports, without asking them again.',
@@ -262,6 +262,7 @@ export interface AgentBotRoutingOptions {
   previewReply?(inputId: string, text?: string): void;
   onDecision?(steer: () => void): () => void;
   executionResult?: { results: DirectResult[]; pending: string[] };
+  goalReview?: { rootId: string; instructions: string };
   directory: string;
   scope: readonly unknown[];
   input: AgentBotRoutingInput;
@@ -366,6 +367,7 @@ function prepareEvent(options: AgentBotRoutingOptions) {
     let raw: Record<string, unknown>;
     try {
       raw = agentBotDecisionObject(output);
+      if (options.goalReview) return readGoalReview(raw);
       if (options.executionResult) return readDirectReply(raw, options.executionResult);
       if (!receipt && options.sessionTools) normalizeDirectConstraints(raw, source);
       if (!receipt) prepareAgentBotAssignments(raw, options.input);
@@ -414,9 +416,10 @@ function prepareEvent(options: AgentBotRoutingOptions) {
         throw new AgentBotDecisionProblem('scope', 'Session target count changed.');
       for (const [i, target] of decision.targets.entries()) {
         const supplied = targets[i]?.send_to_session;
-        const dispatchPending = 'activityId' in target && !target.intent && !target.afterDelivery && openMap.get(target.activityId)?.dispatchPending;
+        const goal = 'activityId' in target && !target.intent ? openMap.get(target.activityId) : undefined;
+        const dispatchPending = goal?.dispatchPending && !target.afterDelivery;
         const direct = supplied === undefined && dispatchPending ? { current: true as const }
-          : readDirectAction(supplied, target, options.sessionTools);
+          : readDirectAction(supplied, target, options.sessionTools, Boolean(goal && !goal.projects?.length && !goal.dispatchPending));
         if (direct) {
           if (decision.moveInputIds.length) throw new AgentBotDecisionProblem('scope', 'A dispatch cannot move a different input.');
           if (targets.length !== decision.targets.length || !decision.reply && !replay?.corrected)
@@ -508,7 +511,9 @@ function prepareEvent(options: AgentBotRoutingOptions) {
       if (message.role === 'assistant') for (const id of message.rootIds) latestReplies.set(id, message.id);
     }
   }
-  const payload = options.executionResult ? {
+  const payload = options.goalReview ? {
+    source: 'goal_review', ...options.goalReview,
+  } : options.executionResult ? {
     source: 'execution_result', ...options.executionResult,
   } : {
     source: options.input.systemEvent ? 'system' : receipt ? 'activity_receipt' : options.pinnedActivityId ? 'system' : 'user',
@@ -580,7 +585,7 @@ function readBatchOutput(output: string, requests: AgentBotRoutingOptions[]): Ba
     if (row.supersededBy === undefined) continue;
     const later = rows.findIndex(item => item.eventId === row.supersededBy);
     const answer = rows[later];
-    const eligible = (event: AgentBotRoutingOptions) => event.sessionTools && !event.receipt && !event.executionResult
+    const eligible = (event: AgentBotRoutingOptions) => event.sessionTools && !event.receipt && !event.executionResult && !event.goalReview
       && !event.input.systemEvent && !event.pinnedActivityId && !event.input.activityRootId && !event.attachments?.length;
     if (later <= index || !answer || !eligible(requests[index]!) || !eligible(requests[later]!)
       || requests[index]!.sessionTools?.sessionId !== requests[later]!.sessionTools?.sessionId
@@ -790,7 +795,7 @@ async function routeWindow(requests: AgentBotRoutingOptions[], options: AgentBot
         const id = agentBotNewActivityId(inputId, offset);
         if (positions.length === goals.length) aliases.set('@' + (index + 1) + '.' + positions[offset], id);
         destinations.add(id);
-        created.push({ ...goal, id, pendingInputs: [] });
+        created.push({ ...goal, id, pendingInputs: [], dispatchPending: justDispatched.has(id) });
       }
     }
     if (rows) applyCorrections(rows, requests, routes, saved);
@@ -980,7 +985,7 @@ async function routeWindow(requests: AgentBotRoutingOptions[], options: AgentBot
       undefined,
       {
         preview: repair ? undefined : preview,
-        onDecision: requests.length === 1 && !repair && !options.executionResult && !options.input.systemEvent
+        onDecision: requests.length === 1 && !repair && !options.executionResult && !options.goalReview && !options.input.systemEvent
           && !options.input.activityRootId && !options.input.replyToClientId && !options.receipt ? options.onDecision : undefined,
         waitForCompaction: !options.takeCompaction,
         async beforeSend(runtime) {

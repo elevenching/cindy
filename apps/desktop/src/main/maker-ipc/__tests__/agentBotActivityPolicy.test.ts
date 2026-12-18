@@ -1,6 +1,6 @@
+import { goalCloseoutReview } from '../agentBotGoalReview.js';
 import { describe, expect, it } from 'vitest';
 import {
-  buildAgentBotActivityCloseoutEnvelope,
   buildAgentBotActivityTurnEnvelope,
   deriveActivityLifecycleStatus,
   projectPhaseToSummaryState,
@@ -303,68 +303,18 @@ describe('agentBotActivityPolicy', () => {
 });
 
 
-it('asks the activity to verify owned non-deliverables before handing runtime release back to the host', () => {
-  const prompt = buildAgentBotActivityCloseoutEnvelope({ trigger: 'button', activitySessionId: 'own-lane', projects: [] });
-  expect(prompt).toContain('"activitySessionId":"own-lane"');
-  expect(prompt).toContain('Cindy checks ownership, recycles eligible registered temporary files');
-  expect(prompt).toContain('including retries and abandoned attempts');
-  expect(prompt).toContain('simulator instances, browser tabs or profiles');
-  expect(prompt).toContain('actual resource owners');
-  expect(prompt).toContain('use continue on the original execution');
-  expect(prompt).toContain('unclear ownership, unmerged work');
-  expect(prompt).toContain('Do not attempt to stop your own runtime');
-});
-
-it('carries selected condition evidence into the closeout Agent without suggesting an unavailable post tool', () => {
-  const prompt = buildAgentBotActivityCloseoutEnvelope({
-    trigger: 'chat', projects: [], ownerText: '验收通过后收尾',
-    background: { sessionId: 'lead', turns: [], sources: [], quote: { id: 'proof', text: '已通过验收' } },
-  });
-  expect(prompt).toContain('已通过验收');
-  expect(prompt).toContain('Before changing anything, verify any condition');
-  expect(prompt).toContain('Continue one execution per turn');
-  expect(prompt).not.toContain('Use buddy_activity post');
-});
-
-it('tells lifecycle cleanup to ignore unfinished work, keep protected files and leave archival to the host', () => {
-  const prompt = buildAgentBotActivityCloseoutEnvelope({
-    trigger: 'chat', projects: [], ownerText: '把这个活动收尾、归档', lifecycleArchive: true,
-  });
-  expect(prompt).toContain('explicit lifecycle command');
-  expect(prompt).toContain('remaining work is already stopped and will be ignored');
-  expect(prompt).toContain('Lifecycle command override');
-  expect(prompt).toContain('do not wait for it or ask the owner about retaining work');
-  expect(prompt).toContain('Preserve deliverables and any dirty, unmerged, protected or unregistered files');
-  expect(prompt).toContain('"lifecycleArchive":true');
-  expect(prompt).toContain('The host will archive the activity, retain history and send the single final receipt.');
-  expect(prompt).toContain('User closeout request:\n把这个活动收尾、归档');
-});
-
-it('uses the unified closeout skill for the 24-hour idle goal review and asks for an explicit goal decision', () => {
-  const prompt = buildAgentBotActivityCloseoutEnvelope({
-    trigger: 'idle', projects: [], idleReview: true,
-  });
-  expect(prompt).toContain('Review this Agent Bot activity after 24 hours of inactivity');
-  expect(prompt).toContain('goal_status=completed');
-  expect(prompt).toContain('goal_status=incomplete');
-  expect(prompt).toContain('24-hour idle goal review');
-  expect(prompt).toContain('"idleReview":true');
-  expect(prompt).toContain('The activity has been idle for 24 hours.');
-  expect(prompt).not.toContain('The user clicked Finish Activity in the UI.');
-});
-
-it('tells a coordinated closeout activity to return its verified outcome to the coordinator', () => {
-  const prompt = buildAgentBotActivityCloseoutEnvelope({
-    trigger: 'button', projects: [], coordinatedBy: { coordinatorTitle: '盘点归档', instruction: '先处理纯聊天的活动' },
-  });
-  expect(prompt).toContain('as a coordinated sub-task');
-  expect(prompt).toContain('without publishing separate updates to the main chat');
-  expect(prompt).toContain('"coordinatedBy":{"coordinatorTitle":"盘点归档","instruction":"先处理纯聊天的活动"}');
-  expect(prompt).toContain('Coordinator instruction:\n先处理纯聊天的活动');
-  expect(prompt).toContain('The coordinating activity requested verified closeout of this activity.');
-  expect(prompt).not.toContain('The user clicked Finish Activity in the UI.');
-  expect(buildAgentBotActivityCloseoutEnvelope({ trigger: 'button', projects: [] }))
-    .toContain('The user clicked Finish Activity in the UI.');
+it('separates scheduled review from explicit archival and retains the conditions and evidence', () => {
+  const input = { goal: '验收', request: '验收通过后收尾', conditions: ['通过后'], continuable: [],
+    inventory: [], reports: [], background: { quote: { text: '已通过验收' } } };
+  const idle = goalCloseoutReview({ ...input, idle: true });
+  expect(idle).toContain('24 hours idle');
+  expect(idle).toContain('已通过验收');
+  expect(idle).toContain('验收通过后收尾');
+  expect(idle).not.toContain('Explicit lifecycle command');
+  const archive = goalCloseoutReview({ ...input, lifecycle: true, idle: false });
+  expect(archive).toContain('Explicit lifecycle command');
+  expect(archive).toContain('dirty or unmerged work');
+  expect(archive).not.toContain('buddy_activity');
 });
 
 it('gives a discussion speaker a distinct first round without assigning the summary or peer delivery', () => {

@@ -1,6 +1,5 @@
 import { useEffect, useId, useRef, useState, type ComponentProps } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useLocation, useNavigate } from 'react-router-dom';
 import { useOptionalDataOwnerGeneration } from '@/contexts/AuthContext';
 import { preloadLocalCatalogSnapshot, refreshLocalCatalogSnapshot, startLocalCatalogRecovery } from '@/lib/localCatalogSnapshot';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
@@ -15,13 +14,10 @@ export function AgentBotMainChatModelControl({ botId, disabled, composer }: {
   composer?: ComponentProps<typeof BotModelChainEditor>['composer'];
 }) {
   const { t } = useTranslation();
-  const navigate = useNavigate();
-  const location = useLocation();
   const scopeId = useId();
   const ownerGeneration = useOptionalDataOwnerGeneration();
   const [route, setRoute] = useState<BotModelRoute | null>(null);
   const [loaded, setLoaded] = useState(false);
-  const inSidebarWindow = isSidebarWindow();
   const saveQueue = useRef<Promise<void>>(Promise.resolve());
   const saveSeq = useRef(0);
   useEffect(() => {
@@ -68,12 +64,6 @@ export function AgentBotMainChatModelControl({ botId, disabled, composer }: {
       }
     });
   };
-  const openActivityModel = () => {
-    const search = new URLSearchParams(location.search);
-    search.set('settings', '1');
-    search.set('settingsPage', 'model');
-    navigate(`${location.pathname}?${search.toString()}`);
-  };
   const control = <BotModelChainEditor
     localOnly
     allowPluginEngines={false}
@@ -93,16 +83,6 @@ export function AgentBotMainChatModelControl({ botId, disabled, composer }: {
     <div className="flex min-w-0 max-w-full flex-wrap items-center gap-x-1 gap-y-0" role="group" aria-labelledby={scopeId}>
       <span id={scopeId} className="shrink-0 text-10 text-[var(--text-secondary)]">{t('bots.model.mainChat')}</span>
       <div className="min-w-0">{control}</div>
-      {inSidebarWindow ? null : (
-        <button
-          type="button"
-          onClick={openActivityModel}
-          className="shrink-0 whitespace-nowrap text-10 text-[var(--text-secondary)] underline decoration-dotted underline-offset-2 hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring-soft)]"
-          title={t('bots.model.activityHint')}
-        >
-          {t('bots.model.activity')}
-        </button>
-      )}
     </div>
   );
 }

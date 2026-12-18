@@ -3,6 +3,8 @@ import type { UiPageRuntime } from '../../ui-page/harness/types';
 import { useLocation } from 'react-router-dom';
 import { useRef, useState, useSyncExternalStore } from 'react';
 import { getBucket, subscribe } from '@/features/right-sidebar/store';
+import { BotGlanceTabBody } from '@/features/right-sidebar/plugins/bot-glance/BotGlanceTabBody';
+import type { BotGlanceTabState } from '@/features/right-sidebar/lib/openBotGlanceTab';
 import { RightSidebarHostProvider, type RightSidebarHostBridge } from '@/features/right-sidebar/lib/rightSidebarHostContext';
 import { BotSessionContentHeaderRegistration } from '../../../src/renderer/features/bots/BotSessionContentHeader';
 import { DetailTitleSwitcher } from '../../../src/renderer/features/bots/ExecutionPicker';
@@ -12,6 +14,16 @@ import { AgentBotActivitySwitcher } from '../../../src/renderer/features/bots/Ag
 import { AgentBotActivityListPage } from '../../../src/renderer/features/bots/AgentBotActivityListPage';
 import { AgentBotActivityReference } from '../../../src/renderer/features/bots/AgentBotActivityWorkspace';
 import type { AgentBotActivityArchiveRequest, AgentBotActivityItem, AgentBotActivityQuery } from '../../../src/shared/agentBotActivities';
+
+function PartnerPanelFixture() {
+  const [state, setState] = useState<BotGlanceTabState>({ botId: 'agent-panel', botName: '工作' });
+  return <div data-ui-page-subject data-testid="partner-panel" className="h-[620px] w-[360px] border border-[var(--border-default)]">
+    <BotGlanceTabBody state={state} ctx={{ sessionId: 'chat-1', tabId: 'partner', workdir: '', remoteHostId: null,
+      patchState: patch => setState(previous => ({ ...previous, ...patch as Partial<BotGlanceTabState> })),
+      onVisibilityChange() {}, setCloseInterceptor: () => () => {},
+    }} />
+  </div>;
+}
 
 function RouteProbe() {
   const location = useLocation();
@@ -193,7 +205,8 @@ mountPage({
         />
         <RouteProbe />
         <GlanceStateProbe sessionId="chat-1" />
-        {ctx.case === 'execution-header' ? <ExecutionTitleFixture /> :
+        {ctx.case === 'partner-panel' ? <PartnerPanelFixture /> :
+          ctx.case === 'execution-header' ? <ExecutionTitleFixture /> :
           ctx.case === 'activity-closeout-header' ? <ActivityHeaderFixture /> :
           ctx.case === 'activity-list' ? <ActivityListFixture /> : <div className="min-h-0 flex-1 p-6" data-ui-page-subject />}
       </AppFrame>

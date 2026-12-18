@@ -15,7 +15,7 @@ export default {
     'src/renderer/contexts/PrRefsContext': { partial: `export const usePrRefsForSession=()=>[]; export const usePrRefsForSessions=()=>[]; export const usePrStatuses=()=>({statuses:new Map(),successfulStatuses:new Map()}); const registerPrConsumer=()=>()=>{}; export const usePrActions=()=>({registerPrConsumer});` },
     'src/renderer/lib/sessionAttentionStore': { partial: `export const useSessionAttentionKind=()=>undefined;` },
     'src/renderer/features/bots/botStore': {
-      partial: `export const useBotProfiles=()=>[{id:'cindy-default',name:'Cindy',templateId:'cindy',status:'active',sessionId:'chat-1',sessions:[{id:'chat-1',role:'canonical'}]}];export const useBotUnreadCounts=()=>({});`,
+      partial: `export const useBotProfiles=()=>[{id:'cindy-default',name:'Cindy',templateId:'cindy',status:'active',sessionId:'chat-1',sessions:[{id:'chat-1',role:'canonical'}]},{id:'agent-panel',name:'工作',status:'active',sessions:[],capabilities:{workMode:'agent-duplex'}}];export const useBotUnreadCounts=()=>({});`,
     },
     'src/renderer/features/bots/useRemoteBots': { partial: `export const useRemoteCindyIds=()=>new Set(); export const useRemoteBots=()=>[]; export { useRemoteBots as readRemoteBots };` },
     'src/renderer/features/device-link/useDeviceLinkDeviceList':
@@ -34,7 +34,8 @@ export default {
     'header-remote': { about: 'Shared remote private-chat header retains its two permitted actions' },
     'header-no-session': { about: 'Private chat without a main session keeps settings and group entry' },
     'header-busy': { about: 'Actual pending group invitation disables only its own private-chat entry' },
-    'header-agent-bot': { about: 'Agent Bot uses one 近况 button for the partner overview' },
+    'header-agent-bot': { about: 'Agent Bot uses one partner panel button' },
+    'partner-panel': { about: 'Agent Bot defaults to goals and keeps the task list inside the same panel' },
     'execution-header': { about: 'Execution title opens the execution switcher in wide and narrow detail headers' },
     'activity-closeout-header': { about: 'Activity title opens the switcher and back returns to the activity list while actions stay in a narrow detail panel' },
     'activity-list': { about: 'Agent Bot activity tab full list, count and archive history' },
@@ -43,6 +44,22 @@ export default {
     if (page.url().includes('/bots/cindy-default')) await page.getByTestId('bot-session-content-header').waitFor();
   },
   async check(page, ui) {
+    if (ui.case === 'partner-panel') {
+      const panel = page.getByTestId('partner-panel');
+      const tabs = panel.getByRole('tablist');
+      const goals = tabs.getByTestId('bot-glance-subtab-goals');
+      const tasks = tabs.getByTestId('bot-glance-subtab-overview');
+      await panel.getByText('确认客户反馈的分类').waitFor();
+      assert.equal(await tabs.getByRole('tab').count(), 4);
+      assert.equal(await goals.getAttribute('aria-selected'), 'true');
+      await ui.capture('goals', { locator: panel });
+      await tasks.click();
+      assert.equal(await tasks.getAttribute('aria-selected'), 'true');
+      await ui.capture('tasks', { locator: panel });
+      await goals.click();
+      await panel.getByText('确认客户反馈的分类').waitFor();
+      return;
+    }
     if (ui.case === 'execution-header') {
       const wide = page.getByTestId('execution-header-922');
       const narrow = page.getByTestId('execution-header-320');

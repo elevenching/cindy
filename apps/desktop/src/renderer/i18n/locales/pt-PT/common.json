@@ -14155,9 +14155,7 @@
       "ownModel": "Modelo próprio",
       "managedInSettings": "Os modelos dos amigos são definidos em Fornecedores → Roteamento inteligente.",
       "openSettings": "Abrir definições",
-      "mainChat": "Chat principal",
-      "activity": "Atividade",
-      "activityHint": "O modelo usado pelas atividades. Troque o modelo do chat principal na parte inferior da caixa de introdução."
+      "mainChat": "Chat principal"
     },
     "modelChain": {
       "routeLabel": "Modelo candidato {{index}}"
@@ -16339,7 +16337,6 @@
       "goalProgress": "Progresso",
       "relatedSessions": "Tarefas relacionadas",
       "materials": "Ficheiros relacionados",
-      "backToGlance": "Voltar à vista geral",
       "needsMe": "Requer a minha atenção",
       "followUp": "Acompanhar depois",
       "allProjects": "Todos os projetos",

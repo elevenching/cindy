@@ -149,14 +149,30 @@ describe('rightSidebarTabs IPC', () => {
     await service.upsert({ id: 'topic', sessionId: 's1', kind: 'dm-thread', position: 6 });
     await service.setActive({ sessionId: 's1', id: 'selected' });
     const restored = await service.list({ sessionId: 's1' });
-    expect(restored.tabs.map(tab => tab.id)).toEqual(['selected', 'task', 'detached', 'topic']);
-    expect(restored.tabs[0].state).toMatchObject({ rootClientId: 'selected' });
+    expect(restored.tabs.map(tab => tab.id)).toEqual(['task', 'detached', 'topic']);
+    expect(restored.activeTabId).toBe('task');
+    expect(restored.tabs[0].state).toMatchObject({ activeSubTab: 'goals', selectedGoalId: 'selected' });
     await service.setActive({ sessionId: 's1', id: 'task' });
     const again = await service.list({ sessionId: 's1' });
     expect(again.activeTabId).toBe('task');
     expect(again.tabs.map(tab => tab.id)).toEqual(restored.tabs.map(tab => tab.id));
-    expect(again.tabs.map(tab => tab.position)).toEqual([0, 1, 2, 3]);
-    expect(await h.db!.select().from(rightSidebarTabs)).toHaveLength(4);
+    expect(again.tabs.map(tab => tab.position)).toEqual([0, 1, 2]);
+    expect(await h.db!.select().from(rightSidebarTabs)).toHaveLength(3);
+  });
+
+  it('leaves other conversations and partners outside the local goal panel', async () => {
+    const service = createRightSidebarTabsService({
+      getDb: () => h.db as unknown as ReturnType<typeof getDbClient>['drizzle'], changed: vi.fn(),
+    });
+    await service.upsert({ id: 'partner', sessionId: 's1', kind: 'bot-glance', state: { botId: 'local' }, position: 0 });
+    for (const [id, state] of Object.entries({
+      other: { botId: 'elsewhere' }, topic: { rootSessionId: 's2' }, remote: { deviceId: 'elsewhere' },
+    })) {
+      await service.upsert({ id, sessionId: 's1', kind: 'dm-thread', position: 1, state: { activity: true, ...state } });
+    }
+    const restored = await service.list({ sessionId: 's1' });
+    expect(restored.tabs).toHaveLength(4);
+    expect(restored.tabs.find(tab => tab.id === 'partner')?.state).toEqual({ botId: 'local' });
   });
 
   it('keeps the last visited activity when switching to a task before restore', async () => {
@@ -167,7 +183,8 @@ describe('rightSidebarTabs IPC', () => {
     });
     for (const id of ['recent', 'older', 'task']) {
       await service.upsert({ id, sessionId: 's1', position: 1,
-        kind: id === 'task' ? 'bot-glance' : 'dm-thread', state: { activity: id !== 'task' } });
+        kind: id === 'task' ? 'bot-glance' : 'dm-thread', state: id === 'task'
+          ? { selectedTaskId: 'execution' } : { activity: true, rootClientId: id } });
     }
     const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 5000);
     try {
@@ -177,7 +194,9 @@ describe('rightSidebarTabs IPC', () => {
       now.mockRestore();
     }
     const result = await service.list({ sessionId: 's1' });
-    expect(result.tabs.map(tab => tab.id)).toEqual(['recent', 'task']);
+    expect(result.tabs).toMatchObject([{ id: 'task', state: {
+      activeSubTab: 'overview', selectedGoalId: 'recent', selectedTaskId: 'execution',
+    } }]);
     expect(result.activeTabId).toBe('task');
   });
 

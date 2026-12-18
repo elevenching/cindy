@@ -47,8 +47,9 @@ type CheckpointDb = ReturnType<typeof getDbClient>['drizzle'];
 
 export async function readBuddyActivityCheckpoint(
   db: CheckpointDb, targetSessionId: string, clientId: string, receipt: BotTaskCoordination,
+  hostCloseoutRoot?: string,
 ) {
-  const state = await checkpointState(db, targetSessionId, clientId, receipt);
+  const state = await checkpointState(db, targetSessionId, clientId, receipt, hostCloseoutRoot);
   return state === 'continued' ? 'covered' as const : state;
 }
 
@@ -64,6 +65,7 @@ async function checkpointState(
   targetSessionId: string,
   clientId: string,
   receipt: BotTaskCoordination,
+  hostCloseoutRoot?: string,
 ): Promise<'continued' | 'covered' | 'ready' | 'recipient-changed' | undefined> {
   if (!receipt.delegationId.startsWith(BUDDY_ACTIVITY_ROW_PREFIX)
     || !Number.isSafeInteger(receipt.runSequence) || receipt.runSequence < 1) return;
@@ -133,14 +135,16 @@ async function checkpointState(
   const canonical = localRecipient && row.canonicalSessionId === targetSessionId && row.recipientRole === 'canonical';
   if (context.duplex?.rootId) {
     const parent = row.parentSessionId;
-    if (canonical && parent === targetSessionId) return 'covered';
     const directCloseoutLane = context.duplex.direct === true
       && context.closeoutContinuation?.authorization?.laneSessionId === targetSessionId
+      && !!context.closeoutContinuation.assignmentInputId
       && context.closeoutContinuation.assignmentInputId === (context.duplex.activeAssignmentIds?.at(-1) ?? context.assignmentInputId);
+    const hostCloseout = canonical && parent === targetSessionId && directCloseoutLane && hostCloseoutRoot === context.duplex.rootId;
+    if (canonical && parent === targetSessionId && !hostCloseout) return 'covered';
     const pinnedLane = context.duplex.laneSessionId === targetSessionId || directCloseoutLane;
     const linkedLane = Boolean(parent && localRecipient && row.canonicalSessionId === parent
       && row.recipientRole === 'thread' && row.recipientRoute === agentBotActivityRouteKey(parent, context.duplex.rootId));
-    if (!linkedLane) return pinnedLane && originalRecipient === targetSessionId && currentExecution ? 'recipient-changed' : undefined;
+    if (!linkedLane && !hostCloseout) return pinnedLane && originalRecipient === targetSessionId && currentExecution ? 'recipient-changed' : undefined;
     if (row.revision > receipt.runSequence) {
       if (pinnedLane
         && row.executionStatus === 'active' && row.status === 'running'

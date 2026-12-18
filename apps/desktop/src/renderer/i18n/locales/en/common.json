@@ -14036,9 +14036,7 @@
       "ownModel": "Own model",
       "managedInSettings": "Buddy models are set in Providers → Smart routing.",
       "openSettings": "Open settings",
-      "mainChat": "Main chat",
-      "activity": "Activity",
-      "activityHint": "The model used by activities. Switch the main-chat model at the bottom of the input box."
+      "mainChat": "Main chat"
     },
     "modelChain": {
       "routeLabel": "Model candidate {{index}}"
@@ -16192,7 +16190,6 @@
       "goalProgress": "Progress",
       "relatedSessions": "Related sessions",
       "materials": "Related files",
-      "backToGlance": "Back to overview",
       "needsMe": "Needs me",
       "followUp": "Follow up later",
       "allProjects": "All projects",

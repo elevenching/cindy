@@ -19,7 +19,7 @@ import { projectIdentityKeyForSession } from '@/features/cc-agent/lib/projectGro
 import { botTaskStatusLabelKey } from '../botTaskStatusLabel';
 import { parseQualifiedSessionRef } from '../botFollowScopes';
 import { useEffect, useState, useSyncExternalStore } from 'react';
-import { _resetStore, addTab, getBucket, patchTabState, subscribe as subscribeTabs } from '@/features/right-sidebar/store';
+import { _resetStore, addTab, getBucket, subscribe as subscribeTabs } from '@/features/right-sidebar/store';
 import { onRequestRightSidebarVisibility } from '@/features/right-sidebar/lib/sidebarCommands';
 import { isTabKindDetachable } from '@/features/right-sidebar/registry';
 import { buildSessionCreatedBy, parseSessionCreatedBy } from '../../../../shared/sessionOrigin';
@@ -180,6 +180,7 @@ vi.mock('@/features/cc-agent/hooks/useSessionDisplayRunningState', () => ({
   useSessionDisplayRunningState: () => ({ displayRunningSessionIds: h.runningIds }),
 }));
 vi.mock('@/lib/makerChatStore', () => ({
+  mapServerMessages: () => [],
   makerChatStore: {
     subscribeAll: () => () => {},
     getRunningSnapshot: () => h.runningSnapshot,
@@ -954,8 +955,7 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
       expect(screen.getByTestId('embedded-session-view').getAttribute('data-session-id')).toBe('task-b');
       expect(document.activeElement).toBe(draft);
       expect(draft.value).toBe('Unsaved B');
-      expect(getBucket(ctx.sessionId).tabs.find(tab => tab.kind === 'dm-thread')?.state)
-        .toMatchObject({ rootClientId: 'activity-b' });
+      expect(getBucket(ctx.sessionId).tabs).toMatchObject([{ kind: 'bot-glance', state: { selectedTaskId: 'task-b' } }]);
     } finally {
       h.duplex = false;
       vi.unstubAllGlobals();
@@ -986,13 +986,12 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
       await waitFor(() => expect(read).toHaveBeenCalledWith(expect.objectContaining({ executionSessionId: 'first' })));
       view.rerender(detail('second'));
       await act(async () => resolveOld([{ rootId: 'stale', title: 'Stale', projects: [project('first')] }]));
-      await waitFor(() => expect(getBucket('root-s1').tabs).toMatchObject([
-        { id: task.id }, { kind: 'dm-thread', state: { rootClientId: 'second-root', activity: true } },
-      ]));
+      const goal = await screen.findByText('bots.duplex.viewActivity · Second activity');
+      expect(getBucket('root-s1').tabs).toMatchObject([{ id: task.id }]);
       expect(getBucket('root-s1').activeTabId).toBe(task.id);
-      expect(screen.getByTestId('bot-glance-back').textContent).toContain('bots.activity.backToGlance');
-      fireEvent.click(screen.getByText('bots.duplex.viewActivity · Second activity'));
-      await waitFor(() => expect(getBucket('root-s1').activeTabId).toBe(getBucket('root-s1').tabs[1]?.id));
+      expect(screen.getByTestId('bot-glance-back').textContent).toContain('sharedTask.returnToTasks');
+      fireEvent.click(goal);
+      expect(h.patchState).toHaveBeenCalledWith({ activeSubTab: 'goals', selectedGoalId: 'second-root' });
     } finally {
       h.duplex = false;
       vi.unstubAllGlobals();
@@ -1015,17 +1014,16 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
     try {
       await addTab('root-s1', 'bot-glance', { botId: 'bot-1', selectedTaskId: 'task-b' });
       const detail = (botName?: string) => <BotGlanceTabBody ctx={ctx}
-        state={{ botId: 'bot-1', selectedTaskId: 'task-b', ...(botName ? { botName } : {}) }}
+        state={{ botId: 'bot-1', selectedGoalId: 'activity-y', selectedTaskId: 'task-b', ...(botName ? { botName } : {}) }}
         active shellVisible />;
       const view = render(detail());
-      await waitFor(() => expect(getBucket('root-s1').tabs.find(tab => tab.kind === 'dm-thread')?.state)
-        .toMatchObject({ rootClientId: 'activity-b', activity: true }));
-      const activityTab = getBucket('root-s1').tabs.find(tab => tab.kind === 'dm-thread')!;
-      await patchTabState('root-s1', activityTab.id, current => ({ ...current as object, rootClientId: 'activity-y' }));
+      await screen.findByText('bots.duplex.viewActivity · Activity B');
       view.rerender(detail('Cindy'));
-      await act(async () => { await Promise.resolve(); });
-      expect(getBucket('root-s1').tabs.find(tab => tab.kind === 'dm-thread')?.state)
-        .toMatchObject({ rootClientId: 'activity-y' });
+      fireEvent.click(screen.getByTestId('bot-glance-subtab-goals'));
+      expect(h.patchState).toHaveBeenLastCalledWith(expect.objectContaining({
+        selectedGoalId: 'activity-y', selectedTaskId: 'task-b', activeSubTab: 'goals',
+      }));
+      expect(getBucket('root-s1').tabs).toHaveLength(1);
     } finally {
       h.duplex = false;
       vi.unstubAllGlobals();

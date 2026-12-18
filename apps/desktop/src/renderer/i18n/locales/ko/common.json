@@ -13968,9 +13968,7 @@
       "ownModel": "별도 모델",
       "managedInSettings": "동반자 모델은 「제공자 → 스마트 라우팅」에서 한곳에 설정합니다.",
       "openSettings": "설정 열기",
-      "mainChat": "메인 채팅",
-      "activity": "활동",
-      "activityHint": "활동에 사용하는 모델입니다. 메인 채팅 모델은 입력창 하단에서 전환합니다."
+      "mainChat": "메인 채팅"
     },
     "modelChain": {
       "routeLabel": "모델 후보 {{index}}"
@@ -16112,7 +16110,6 @@
       "goalProgress": "진행 상황",
       "relatedSessions": "관련 작업",
       "materials": "관련 파일",
-      "backToGlance": "근황으로 돌아가기",
       "needsMe": "내 처리 필요",
       "followUp": "나중에 확인",
       "allProjects": "모든 프로젝트",

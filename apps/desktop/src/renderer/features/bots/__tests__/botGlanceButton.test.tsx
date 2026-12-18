@@ -121,7 +121,7 @@ describe('BotGlanceButton', () => {
     expect(overview.getAttribute('aria-label')).toContain('bots.duplex.active:1');
     fireEvent.click(overview);
     expect(h.toggle).toHaveBeenCalledExactlyOnceWith({
-      sessionId: 's1', bot: agent, cloudHome: false, rightSidebarCollapsed: false, visibleTabId: 'overview',
+      sessionId: 's1', bot: agent, cloudHome: false, rightSidebarCollapsed: false, visibleTabId: 'overview', agentBot: true,
     });
     expect(h.toggleActivity).not.toHaveBeenCalled();
     expect(screen.queryByTestId('bot-glance-popover')).toBeNull();

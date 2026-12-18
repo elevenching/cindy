@@ -94,7 +94,7 @@ vi.mock('@/lib/sidebarTabWindowState', () => ({
 
 import '../plugins';
 import { TabTitleLabel } from '../TabBar';
-import { _resetStore, getBucket, addTab, ensureHydrated, setActiveTab } from '../store';
+import { _resetStore, getBucket, addTab, ensureHydrated } from '../store';
 import { openBotGlanceTab } from '../lib/openBotGlanceTab';
 import {
   __resetGlobalTabsForTest,
@@ -477,9 +477,9 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
       botId: 'one', rootSessionId: 'main', rightSidebarCollapsed: true, visibleTabId: null,
     });
     const tab = getBucket('main').tabs[0]!;
-    expect(tab.kind).toBe('dm-thread');
-    expect(hydrateDmThreadTabState(tab.state)).toMatchObject({
-      botId: 'one', rootSessionId: 'main', rootClientId: '', activity: true, activityList: true,
+    expect(tab.kind).toBe('bot-glance');
+    expect(tab.state).toMatchObject({
+      botId: 'one', activeSubTab: 'goals', selectedGoalId: null,
     });
     expect(getBucket('main').activeTabId).toBe(tab.id);
     expect(mocks.visibilityRequests.at(-1)).toMatchObject({ visibility: 'open' });
@@ -494,18 +494,16 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
       kind: 'dm-thread',
       state: { botId: 'one', rootSessionId: 'main', rootClientId: '', activity: true, activityList: true },
     }, 'main')).toBe(dmThreadTopicKey('main', BOT_ACTIVITY_LIST_TOPIC, true));
-    await toggleBotActivityTab({
-      botId: 'one', rootSessionId: 'main', rightSidebarCollapsed: true, visibleTabId: null,
+    mocks.poppedOutByTopicKey.set(dmThreadTopicKey('main', BOT_ACTIVITY_LIST_TOPIC, true), 'old-window');
+    await toggleBotActivityTab({ botId: 'one', rootSessionId: 'main', rightSidebarCollapsed: false });
+    expect(mocks.focusTabWindow).toHaveBeenCalledWith('old-window', {
+      userInitiated: true, statePatch: { activityList: true, rootClientId: '' },
     });
-    const tab = getBucket('main').tabs[0]!;
-    mocks.poppedOutIds.add(tab.id);
-    await toggleBotActivityTab({
-      botId: 'one', rootSessionId: 'main', rightSidebarCollapsed: false, visibleTabId: tab.id,
+    expect(await openDmThreadTab({ botId: 'one', rootSessionId: 'main', rootClientId: 'goal', activity: true })).toBe('old-window');
+    expect(mocks.focusTabWindow).toHaveBeenLastCalledWith('old-window', {
+      userInitiated: true, statePatch: { rootClientId: 'goal', activityList: undefined },
     });
-    expect(mocks.visibilityRequests.filter(request => request.visibility === 'close')).toHaveLength(0);
-    expect(mocks.focusTabWindow).toHaveBeenLastCalledWith(tab.id, {
-      userInitiated: true, statePatch: { activityList: true },
-    });
+    expect(getBucket('main').tabs).toHaveLength(0);
   });
 
   it('returns an activity detail tab to the same list tab without creating another tab', async () => {
@@ -516,8 +514,8 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
       botId: 'one', rootSessionId: 'main', rightSidebarCollapsed: false, visibleTabId: tab,
     });
     expect(getBucket('main').tabs).toHaveLength(1);
-    expect(hydrateDmThreadTabState(getBucket('main').tabs[0]!.state)).toMatchObject({
-      rootClientId: 'a', activity: true, activityList: true,
+    expect(getBucket('main').tabs[0]!.state).toMatchObject({
+      activeSubTab: 'goals', selectedGoalId: null,
     });
     expect(mocks.visibilityRequests.at(-1)).toMatchObject({ visibility: 'open' });
   });
@@ -526,6 +524,7 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
     const scope = { botId: 'one', rootSessionId: 'main', activity: true as const };
     const activity = await openDmThreadTab({ ...scope, rootClientId: 'old' });
     const ipc = window.electronAPI.localDb.rightSidebarTabs;
+    await addTab('main', 'dm-thread', { rootClientId: 'topic' });
     const activated = Promise.withResolvers<void>();
     const started = Promise.withResolvers<void>();
     vi.mocked(ipc.setActive).mockImplementationOnce(async () => {
@@ -541,8 +540,8 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
     expect(getGroupActiveTabId('right', 'main')).toBe(activity);
     expect(getBucket('main').activeTabId).toBe(activity);
     expect(getBucket('main').tabs).toMatchObject([
-      { kind: 'dm-thread', state: { rootClientId: 'new' } },
-      { kind: 'bot-glance', state: { selectedTaskId: 'task' } },
+      { kind: 'bot-glance', state: { selectedTaskId: 'task', selectedGoalId: 'new', activeSubTab: 'goals' } },
+      { kind: 'dm-thread', state: { rootClientId: 'topic' } },
     ]);
   });
 
@@ -564,8 +563,8 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
     created.resolve();
     await Promise.all([first, background]);
     expect(getGroupActiveTabId('right', 'main')).toBe(global.id);
-    expect(getBucket('main').tabs).toMatchObject([{ state: { rootClientId: 'old' } }]);
-    expect(mocks.visibilityRequests).toHaveLength(0);
+    expect(getBucket('main').tabs).toMatchObject([{ state: { selectedGoalId: 'old' } }]);
+    expect(mocks.visibilityRequests).toHaveLength(1);
     expect(ipc.setActive).not.toHaveBeenCalled();
   });
 
@@ -575,54 +574,32 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
     const scope = { botId: 'one', rootSessionId: 'main' };
     const topic = await openDmThreadTab({ ...scope, rootClientId: 'topic' });
     const first = await openDmThreadTab({ ...scope, activity: true, rootClientId: 'a', title: 'First' });
-    const task = await addTab('main', 'bot-glance', { botId: 'one', selectedTaskId: 'work' });
-    const second = await openDmThreadTab({ ...scope, activity: true, rootClientId: 'b', background: () => true });
-    expect(second).toBe(first);
-    expect(getBucket('main').activeTabId).toBe(task.id);
+    const task = await openBotGlanceTab({ sessionId: 'main', bot: { id: 'one', name: '工作' }, selectedTaskId: 'work' });
+    expect(task).toBe(first);
+    await openDmThreadTab({ ...scope, activity: true, rootClientId: 'b', background: () => true });
+    expect(getBucket('main').activeTabId).toBe(task);
     await openDmThreadTab({ botId: 'two', rootSessionId: 'another', rootClientId: 'c', activity: true });
-    await openDmThreadTab({ ...scope, activity: true, rootClientId: 'a', background: () => false });
-    expect(getBucket('main').tabs.map(tab => tab.id)).toEqual([topic, first, task.id]);
-    expect(getBucket('main').tabs[1].state).toMatchObject({ ...scope, activity: true, rootClientId: 'a', title: 'First' });
+    expect(getBucket('main').tabs.map(tab => tab.id)).toEqual([topic, first]);
+    expect(getBucket('main').tabs[1].state).toMatchObject({ activeSubTab: 'overview', selectedGoalId: 'a', selectedTaskId: 'work' });
     expect(getBucket('another').tabs).toHaveLength(1);
     const labels = (sessionId: string) => <>{getBucket(sessionId).tabs.map(tab =>
       <span key={tab.id}><TabTitleLabel sessionId={sessionId} tab={tab} /></span>)}</>;
     const view = render(labels('main'));
-    expect(screen.getByText('工作 bots.activity.title')).toBeTruthy();
-    expect(screen.getByText('工作 bots.activity.taskTab')).toBeTruthy();
+    expect(screen.getByText('工作')).toBeTruthy();
     view.rerender(labels('another'));
-    expect(screen.queryByText('工作 bots.activity.taskTab')).toBeNull();
-    expect(screen.getByText('生活 bots.activity.title')).toBeTruthy();
-    view.rerender(labels('main'));
-    expect(screen.getByText('工作 bots.activity.taskTab')).toBeTruthy();
+    expect(screen.queryByText('工作')).toBeNull();
+    expect(screen.getByText('生活')).toBeTruthy();
     await openDmThreadTab({ ...scope, activity: true, rootClientId: 'b' });
     expect(getBucket('main').activeTabId).toBe(first);
-    expect(getBucket('main').tabs[1].state).toMatchObject({ rootClientId: 'b' });
+    expect(getBucket('main').tabs[1].state).toMatchObject({ activeSubTab: 'goals', selectedGoalId: 'b', selectedTaskId: 'work' });
   });
 
-  it('does not create or focus another activity behind a detached activity', async () => {
+  it('does not create an extra goal tab when a background parent arrives', async () => {
     const scope = { botId: 'one', rootSessionId: 'main', activity: true as const };
-    const id = await openDmThreadTab({ ...scope, rootClientId: 'a' });
-    mocks.poppedOutIds.add(id);
-    const opts = { ...scope, rootClientId: 'b', background: () => true };
-    await openDmThreadTab(opts);
-    mocks.inSidebarTabWindow = true;
-    await openDmThreadTab(opts);
-    expect(getBucket('main').tabs).toMatchObject([{ id, state: { rootClientId: 'a' } }]);
+    const task = await addTab('main', 'bot-glance', { botId: 'one', selectedTaskId: 'work' });
+    await openDmThreadTab({ ...scope, rootClientId: 'old', background: () => true });
+    expect(getBucket('main').tabs).toEqual([task]);
     expect(mocks.focusTabWindow).not.toHaveBeenCalled();
-  });
-
-  it('prefills an absent activity without taking focus and preserves an explicit list', async () => {
-    const scope = { botId: 'one', rootSessionId: 'main' };
-    const task = await addTab('main', 'bot-glance', { botId: 'one' });
-    const opts = { ...scope, activity: true as const, rootClientId: 'a', background: () => true };
-    const id = await openDmThreadTab(opts);
-    expect(getBucket('main').activeTabId).toBe(task.id);
-    expect(getBucket('main').tabs[1].state).toMatchObject({ rootClientId: 'a' });
-    await toggleBotActivityTab({ ...scope, rightSidebarCollapsed: false });
-    await setActiveTab('main', task.id);
-    expect(await openDmThreadTab({ ...opts, rootClientId: 'b' })).toBe(id);
-    expect(getBucket('main').tabs[1].state).toMatchObject({ activityList: true });
-    expect(getBucket('main').activeTabId).toBe(task.id);
   });
 
   it('opens, deduplicates, and focuses popped-out windows for companion DM topic tabs', async () => {

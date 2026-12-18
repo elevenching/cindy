@@ -13968,9 +13968,7 @@
       "ownModel": "個別のモデル",
       "managedInSettings": "仲間のモデルは「プロバイダー → スマートルーティング」でまとめて設定します。",
       "openSettings": "設定を開く",
-      "mainChat": "メインチャット",
-      "activity": "アクティビティ",
-      "activityHint": "アクティビティで使用するモデルです。メインチャットのモデルは入力欄の下部で切り替えます。"
+      "mainChat": "メインチャット"
     },
     "modelChain": {
       "routeLabel": "モデル候補 {{index}}"
@@ -16112,7 +16110,6 @@
       "goalProgress": "進捗",
       "relatedSessions": "関連タスク",
       "materials": "関連ファイル",
-      "backToGlance": "近況に戻る",
       "needsMe": "要対応",
       "followUp": "後で確認",
       "allProjects": "すべてのプロジェクト",

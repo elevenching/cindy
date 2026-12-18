@@ -14155,9 +14155,7 @@
       "ownModel": "Modèle propre",
       "managedInSettings": "Les modèles des amis se règlent dans Fournisseurs → Routage intelligent.",
       "openSettings": "Ouvrir les réglages",
-      "mainChat": "Chat principal",
-      "activity": "Activité",
-      "activityHint": "Le modèle utilisé par les activités. Changez le modèle du chat principal en bas de la zone de saisie."
+      "mainChat": "Chat principal"
     },
     "modelChain": {
       "routeLabel": "Modèle candidat {{index}}"
@@ -16339,7 +16337,6 @@
       "goalProgress": "Progression",
       "relatedSessions": "Tâches associées",
       "materials": "Fichiers associés",
-      "backToGlance": "Retour à l’aperçu",
       "needsMe": "À traiter",
       "followUp": "À suivre",
       "allProjects": "Tous les projets",

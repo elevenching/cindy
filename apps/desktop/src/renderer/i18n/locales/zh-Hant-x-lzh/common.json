@@ -13968,9 +13968,7 @@
       "ownModel": "單設之模型",
       "managedInSettings": "同伴之模型統設於「模型供方 → 智慧路由」。",
       "openSettings": "往設",
-      "mainChat": "主聊",
-      "activity": "事中之模",
-      "activityHint": "事所用之模。主聊之模於輸入框底切換。"
+      "mainChat": "主聊"
     },
     "modelChain": {
       "routeLabel": "模型候選 {{index}}"
@@ -16112,7 +16110,6 @@
       "goalProgress": "進度",
       "relatedSessions": "相關差事",
       "materials": "關聯資料",
-      "backToGlance": "返回近況",
       "needsMe": "需我處理",
       "followUp": "稍後跟進",
       "allProjects": "所有專案",

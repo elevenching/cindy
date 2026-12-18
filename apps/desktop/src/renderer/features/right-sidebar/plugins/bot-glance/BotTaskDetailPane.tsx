@@ -107,6 +107,7 @@ function BotTaskDetailSnoozeButton({
 }
 
 export interface BotTaskDetailPaneProps {
+  isAgentBot?: boolean;
   goal?: { title: string; open(): void };
   rootSessionId: string;
   bot: BotChatIdentity;
@@ -138,6 +139,7 @@ function workdirBasename(path: string | null | undefined): string | null {
 
 export function BotTaskDetailPane({
   goal,
+  isAgentBot,
   rootSessionId,
   bot,
   selectedTaskId,
@@ -447,7 +449,7 @@ export function BotTaskDetailPane({
   );
   const canCompleteOrRestore = Boolean(taskItem?.session && canToggleTaskArchive(taskItem.session));
   const isArchivedTask = taskItem?.session.status === 'archived';
-  const backLabel = t(goal ? 'bots.activity.backToGlance' : 'rightSidebar.backgroundTasks.back');
+  const backLabel = t(isAgentBot ? 'sharedTask.returnToTasks' : 'rightSidebar.backgroundTasks.back');
   const completeOrRestoreLabel = isArchivedTask
     ? t('ccAgent.sidebar.inbox.restore')
     : t('ccAgent.sidebar.inbox.complete');

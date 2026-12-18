@@ -610,7 +610,10 @@ async function canonicalMatches(ports: Pick<ReceiptPorts, 'db' | 'assertCurrent'
 }
 
 async function checkpointRecipientMatches(ports: ReceiptPorts, row: Row, target: string) {
-  const duplex = readContext(row).duplex;
+  const { duplex, closeoutContinuation } = readContext(row);
+  if (duplex?.direct && target === row.parentSessionId && closeoutContinuation?.authorization.laneSessionId === target) {
+    return Boolean(await ports.directRootOpen?.(target, duplex.rootId));
+  }
   return duplex && row.parentSessionId
     ? await ports.resolveDuplexLane?.(row.parentSessionId, duplex.rootId, target) === target
     : canonicalMatches(ports, row, target);
@@ -660,7 +663,9 @@ async function sendCheckpoint(ports: ReceiptPorts, row: Row): Promise<SendResult
     const requestedLane = context.duplex.direct
       ? closeoutContinuation?.authorization.laneSessionId
       : context.duplex.laneSessionId;
-    const lane = parent && await ports.resolveDuplexLane?.(parent, context.duplex.rootId, requestedLane);
+    const lane = parent && (directCloseout && requestedLane === parent
+      ? await ports.directRootOpen?.(parent, context.duplex.rootId) && parent
+      : await ports.resolveDuplexLane?.(parent, context.duplex.rootId, requestedLane));
     if (!lane || (context.duplex.direct && lane !== requestedLane))
       return fail('NOT_FOUND', 'The original Agent Bot activity is unavailable.');
     target = lane;
@@ -696,9 +701,19 @@ async function sendCheckpoint(ports: ReceiptPorts, row: Row): Promise<SendResult
           : `Buddy activity ${activityId} is ready for verification. Read its evidence and corroborate it with the execution session or Buildr. If sufficient, call buddy_activity publish with the exact revision and the one conclusion for the owner; otherwise continue the same execution session to obtain the missing proof.`;
   const clientId = `${BUDDY_ACTIVITY_CHECKPOINT_PREFIX}${activityId}:${row.runSequence}`;
   const coordination = { delegationId: row.id, runSequence: row.runSequence, senderSessionId: executionId };
-  const send = () => ports.send({ sessionId: target, ...(context.duplex && { silent: true as const }), message: context.duplex
+  const send = async (): Promise<SendResult> => {
+    if (context.duplex?.direct && target === parent) {
+      const current = await readById(ports.db, activityId);
+      if (!current || current.runSequence !== row.runSequence || !await checkpointRecipientMatches(ports, current, target)) {
+        return fail('CONFLICT', 'The closeout checkpoint changed.');
+      }
+      await settleUnresolvedDuplexCheckpoint(ports, current, readContext(current), clientId);
+      return { ok: true, targetSessionId: target };
+    }
+    return ports.send({ sessionId: target, ...(context.duplex && { silent: true as const }), message: context.duplex
       ? message + ' You own this activity’s goal. Handle partial evidence, recoverable interruptions and follow-ups here. Publish the verified conclusion with concrete evidence for this revision. If the report lacks evidence, check the execution independently and include what you verified in the evidence field. Ask the owner only if they need to decide, or use post for a verified milestone or actionable blocker.'
       : message, clientId, coordination });
+  };
   const continuation = context.closeoutContinuation;
   if (ports.resumeDuplexCloseout && parent && context.duplex && continuation
     && continuation.authorization.laneSessionId === target
@@ -778,7 +793,8 @@ async function settleUnresolvedDuplexCheckpoint(ports: ReceiptPorts, row: Row, c
     await defer();
     if (await hasPendingInput()) return;
   }
-  const retainReview = ctx.phase === 'reviewing' && checkpoint.ready && !checkpoint.nativeFailure
+  const hostReview = duplex.direct && checkpoint.sessionId === parent;
+  const retainReview = !hostReview && ctx.phase === 'reviewing' && checkpoint.ready && !checkpoint.nativeFailure
     && ctx.finishedReportAt !== undefined && Boolean(ctx.reportHash && ctx.conclusion);
   const text = (checkpoint.nativeFailure || ctx.phase === 'failed') && row.resultSummary
     ? row.resultSummary : t('bots.activity.missingReceipt');

@@ -544,7 +544,7 @@ export function BotGlanceButton({
     'cindy-button-frame relative flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition-colors enabled:[&:not([aria-disabled=true])]:hover:[--button-face-bg:var(--surface-hover)] enabled:[&:not([aria-disabled=true])]:active:[--button-face-bg:var(--surface-hover)] enabled:hover:text-[var(--text-primary)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
     active && '[--button-face-bg:var(--surface-hover)] text-[var(--text-primary)]',
   );
-  const title = t('bots.glance.open', { name: bot.name });
+  const title = isAgentBot ? bot.name : t('bots.glance.open', { name: bot.name });
   const label = activeCount ? `${title} · ${t('bots.duplex.active', { count: activeCount })}` : title;
   const icon = (
     <>
@@ -572,7 +572,7 @@ export function BotGlanceButton({
           aria-label={label}
           aria-pressed={panelActive}
           onClick={() => void toggleBotGlanceTab({
-            sessionId, bot, cloudHome, rightSidebarCollapsed, visibleTabId,
+            sessionId, bot, cloudHome, rightSidebarCollapsed, visibleTabId, ...(isAgentBot && { agentBot: true }),
           })}
           className={triggerClass(panelActive)}
           style={WINDOW_NO_DRAG_STYLE}
@@ -621,12 +621,12 @@ export function BotGlanceButton({
             onClose={() => setOpen(false)}
           />
         </Section>
-        <Activity bot={bot} onClose={() => setOpen(false)} />
         {isAgentBot && (
           <div className="px-2 pb-2">
             <BotActivityHistoryLink botId={bot.id} sessionId={sessionId} onClose={() => setOpen(false)} />
           </div>
         )}
+        <Activity bot={bot} onClose={() => setOpen(false)} />
       </PopoverContent>
     </Popover>
     {cloudHome ? <HomeSwitchConfirm bot={{ id: bot.id, name: bot.name }} state={homeSwitch} /> : null}

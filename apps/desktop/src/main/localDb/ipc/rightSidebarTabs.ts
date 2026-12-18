@@ -99,11 +99,38 @@ async function restoreTabs(
       .where(eq(rightSidebarTabs.sessionId, sessionId));
     tabs = tabs.map(tab => ({ ...tab, isActive: tab.id === latest.id }));
   }
-  const activities = tabs.filter(tab => isActivity(tab) && !isPoppedOut(tab.id));
-  if (activities.length < 2) return tabs;
-  const keep = activities.find(tab => tab.isActive) ?? activities.reduce((a, b) =>
-    a.updatedAt > b.updatedAt ? a : b);
+  const panel = tabs.find(tab => tab.kind === 'bot-glance');
+  if (panel && isPoppedOut(panel.id)) return tabs;
+  const previous = (panel?.state ?? {}) as Record<string, unknown>;
+  if (previous.deviceId) return tabs;
+  const activities = tabs.filter(tab => {
+    if (!isActivity(tab) || isPoppedOut(tab.id)) return false;
+    const legacy = tab.state as Record<string, unknown>;
+    return !legacy.deviceId && (!legacy.rootSessionId || legacy.rootSessionId === sessionId)
+      && (!previous.botId || !legacy.botId || previous.botId === legacy.botId);
+  });
+  if (!activities.length) return tabs;
+  const selected = activities.find(tab => tab.isActive) ?? activities.reduce((previous, next) =>
+    previous.updatedAt > next.updatedAt ? previous : next);
+  const legacy = selected.state as Record<string, unknown>;
+  if (activities.some(tab => {
+    const other = tab.state as Record<string, unknown>;
+    return other.botId && other.botId !== legacy.botId;
+  })) return tabs;
+  const keep = panel ?? selected;
+  const state = {
+    ...previous,
+    botId: previous.botId ?? legacy.botId,
+    activeSubTab: !panel || selected.isActive ? 'goals' : previous.activeSubTab ?? 'overview',
+    selectedGoalId: !selected.isActive && previous.selectedGoalId !== undefined ? previous.selectedGoalId
+      : !legacy.activityList && typeof legacy.rootClientId === 'string' ? legacy.rootClientId : null,
+  };
+  const updated = { ...keep, kind: 'bot-glance', state, isActive: selected.isActive || keep.isActive };
+  await db.update(rightSidebarTabs).set({ kind: updated.kind, state: serializeState(state), isActive: updated.isActive })
+    .where(and(eq(rightSidebarTabs.id, keep.id), eq(rightSidebarTabs.sessionId, sessionId)));
+  tabs = tabs.map(tab => tab === keep ? updated : tab);
   const redundant = activities.filter(tab => tab !== keep).map(tab => tab.id);
+  if (!redundant.length) return tabs;
   await db.delete(rightSidebarTabs).where(and(
     eq(rightSidebarTabs.sessionId, sessionId),
     eq(rightSidebarTabs.kind, 'dm-thread'),

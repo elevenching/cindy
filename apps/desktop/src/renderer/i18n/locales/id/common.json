@@ -14021,9 +14021,7 @@
       "ownModel": "Model sendiri",
       "managedInSettings": "Model rekan diatur di Penyedia → Perutean pintar.",
       "openSettings": "Buka pengaturan",
-      "mainChat": "Chat utama",
-      "activity": "Aktivitas",
-      "activityHint": "Model yang digunakan aktivitas. Ganti model chat utama di bagian bawah kotak input."
+      "mainChat": "Chat utama"
     },
     "modelChain": {
       "routeLabel": "Kandidat model {{index}}"
@@ -16173,7 +16171,6 @@
       "goalProgress": "Progres",
       "relatedSessions": "Tugas terkait",
       "materials": "File terkait",
-      "backToGlance": "Kembali ke ringkasan",
       "needsMe": "Perlu perhatian saya",
       "followUp": "Tindak lanjuti nanti",
       "allProjects": "Semua proyek",

@@ -13968,9 +13968,7 @@
       "ownModel": "单独设置的模型",
       "managedInSettings": "伙伴的模型在「模型供应商 → 智能路由」里统一设置。",
       "openSettings": "去设置",
-      "mainChat": "主聊",
-      "activity": "活动模型",
-      "activityHint": "活动使用的模型。主聊模型在输入框底部切换。"
+      "mainChat": "主聊"
     },
     "modelChain": {
       "routeLabel": "模型候选 {{index}}"
@@ -16112,7 +16110,6 @@
       "goalProgress": "进展",
       "relatedSessions": "关联会话",
       "materials": "关联资料",
-      "backToGlance": "返回近况",
       "needsMe": "需我处理",
       "followUp": "稍后跟进",
       "allProjects": "全部项目",

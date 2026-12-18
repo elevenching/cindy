@@ -992,6 +992,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
   const resetPartnerGlanceToOverview = (sessionId: string | null | undefined) => {
     beginSidebarSelection();
     if (!sessionId || sessionId !== selectedPartnerSessionId) return;
+    if (allBots.some(bot => canonicalBotSessionId(bot) === sessionId && bot.capabilities?.workMode === 'agent-duplex')) return;
     void resetBotGlanceToOverview(sessionId);
   };
   const renderNestedWorkingBadge = (_rowKey: string, fallback: ReactNode): ReactNode => fallback;

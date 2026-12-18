@@ -1,4 +1,5 @@
-import { beginSidebarSelection, captureSidebarSelection } from './sidebarSelection';
+import { hydrateBotGlanceTabState, openBotGlanceTab } from './openBotGlanceTab';
+import { beginSidebarSelection } from './sidebarSelection';
 import type { BotGroupThreadFilter } from '@cindy/maker-shared/botGroupPresentation';
 import {
   BOT_ACTIVITY_LIST_TOPIC,
@@ -300,42 +301,21 @@ export async function toggleBotActivityTab(opts: {
   await ensureSidebarTabWindowsStateReady();
   await ensureHydrated(sessionId);
   if (!selected()) return;
+  const popped = findPoppedOutTabIdByTopicKey(dmThreadTopicKey(sessionId, BOT_ACTIVITY_LIST_TOPIC, true));
+  if (popped) {
+    await focusPoppedOutTopicTab(popped, { activityList: true, rootClientId: '' });
+    return;
+  }
   const bucket = getBucket(sessionId);
   const activeTabId = opts.visibleTabId === undefined ? bucket.activeTabId : opts.visibleTabId;
-  const existing = bucket.tabs.find(tab => tab.kind === 'dm-thread'
-    && hydrateDmThreadTabState(tab.state).activity);
-  if (existing && hydrateDmThreadTabState(existing.state).activityList
-    && !opts.rightSidebarCollapsed && activeTabId === existing.id
-    && !isTabPoppedOut(existing.id)) {
+  const existing = bucket.tabs.find(tab => tab.kind === 'bot-glance');
+  const state = hydrateBotGlanceTabState(existing?.state);
+  if (existing && !opts.rightSidebarCollapsed && activeTabId === existing.id && !isTabPoppedOut(existing.id)
+    && state.activeSubTab === 'goals' && !state.selectedGoalId) {
     requestRightSidebarVisibility('close', { sessionId, userInitiated: true, partnerScope: true });
     return;
   }
-  if (!existing) {
-    const tab = await addTab(sessionId, 'dm-thread', {
-      botId: opts.botId, rootSessionId: sessionId, rootClientId: '', activity: true, activityList: true,
-    }, { activate: false });
-    if (!selected()) return;
-    await setActiveTab(sessionId, tab.id, { userInitiated: true });
-    if (!selected()) return;
-    revealSessionTab(sessionId, tab.id);
-    requestRightSidebarVisibility('open', { sessionId, userInitiated: true });
-    return;
-  }
-  if (isTabPoppedOut(existing.id)) {
-    await focusPoppedOutTopicTab(existing.id, { activityList: true });
-    return;
-  }
-  await patchTabState(sessionId, existing.id, current => ({
-    ...hydrateDmThreadTabState(current),
-    activityList: true,
-  }));
-  if (!selected()) return;
-  if (getBucket(sessionId).activeTabId !== existing.id) {
-    await setActiveTab(sessionId, existing.id, { userInitiated: true });
-    if (!selected()) return;
-  }
-  revealSessionTab(sessionId, existing.id);
-  requestRightSidebarVisibility('open', { sessionId, userInitiated: true });
+  await openBotGlanceTab({ sessionId, bot: { id: opts.botId, name: '' }, selectedGoalId: null, isCurrent: selected });
 }
 
 export async function openDmThreadTab(opts: {
@@ -348,74 +328,31 @@ export async function openDmThreadTab(opts: {
   background?: () => boolean;
   title?: string;
 }): Promise<string> {
-  if (opts.background && isSidebarTabWindow()) return '';
-  const selected = opts.background ? captureSidebarSelection() : beginSidebarSelection();
-  const current = () => selected() && (opts.background?.() ?? true);
+  if (opts.background) return '';
+  const current = beginSidebarSelection();
   const sessionId = opts.sidebarSessionId ?? opts.rootSessionId;
   const topicKey = dmThreadTopicKey(opts.rootSessionId, opts.rootClientId, opts.activity);
-  if (opts.activity) {
-    const listTab = findPoppedOutTabIdByTopicKey(
-      dmThreadTopicKey(opts.rootSessionId, BOT_ACTIVITY_LIST_TOPIC, true),
-    );
-    if (listTab) {
-      if (isSidebarTabWindow() && isTabHostedHere(listTab)) {
-        if (!opts.background) {
-          await patchTabState(sessionId, listTab, current => ({
-            ...hydrateDmThreadTabState(current),
-            rootClientId: opts.rootClientId,
-            ...(opts.title ? { title: opts.title } : {}),
-            activityList: undefined,
-          }));
-          requestRevealSessionTab(sessionId, listTab);
-        }
-        return listTab;
-      }
-      if (!opts.background) {
-        await focusPoppedOutTopicTab(listTab, {
-          rootClientId: opts.rootClientId,
-          ...(opts.title ? { title: opts.title } : {}),
-          activityList: undefined,
-        });
-      }
-      return listTab;
-    }
-  }
-  if (opts.activity && !isSidebarTabWindow()) {
-    const state = {
-      botId: opts.botId,
-      rootSessionId: sessionId,
-      rootClientId: opts.rootClientId,
-      activity: true as const,
-      ...(opts.title && { title: opts.title }),
-    };
-    await ensureSidebarTabWindowsStateReady();
-    await ensureHydrated(sessionId);
-    if (!current()) return '';
-    const popped = findPoppedOutTabIdByTopicKey(topicKey);
-    if (popped) {
-      if (!opts.background) await focusPoppedOutTopicTab(popped);
-      return popped;
-    }
-    const activities = getBucket(sessionId).tabs.filter(tab => tab.kind === 'dm-thread'
-      && hydrateDmThreadTabState(tab.state).activity);
-    if (opts.background && activities.length) return activities[0].id;
-    const existing = activities.find(tab => !isTabPoppedOut(tab.id));
-    const tab = existing ?? await addTab(sessionId, 'dm-thread', state, { activate: false });
-    if (existing && (hydrateDmThreadTabState(existing.state).rootClientId !== opts.rootClientId
-      || hydrateDmThreadTabState(existing.state).activityList)) {
-      await patchTabState(sessionId, existing.id, () => state);
-    }
-    if (!opts.background && current()) {
-      await setActiveTab(sessionId, tab.id);
-      if (!current()) return '';
-      revealSessionTab(sessionId, tab.id);
-      requestRightSidebarVisibility('open', { sessionId, userInitiated: true });
-    }
-    return tab.id;
-  }
-
   await ensureSidebarTabWindowsStateReady();
   if (!current()) return '';
+  if (opts.activity) {
+    const listTab = findPoppedOutTabIdByTopicKey(dmThreadTopicKey(opts.rootSessionId, BOT_ACTIVITY_LIST_TOPIC, true));
+    if (listTab) {
+      const patch = { rootClientId: opts.rootClientId, ...(opts.title ? { title: opts.title } : {}), activityList: undefined };
+      if (isSidebarTabWindow() && isTabHostedHere(listTab)) {
+        await patchTabState(sessionId, listTab, current => ({ ...hydrateDmThreadTabState(current), ...patch }));
+        requestRevealSessionTab(sessionId, listTab);
+      } else await focusPoppedOutTopicTab(listTab, patch);
+      return listTab;
+    }
+    const popped = findPoppedOutTabIdByTopicKey(topicKey);
+    if (popped) {
+      await focusPoppedOutTopicTab(popped);
+      return popped;
+    }
+    return openBotGlanceTab({ sessionId, bot: { id: opts.botId, name: '' },
+      selectedGoalId: opts.rootClientId || null, isCurrent: current });
+  }
+
   const poppedTabId = findPoppedOutTabIdByTopicKey(topicKey);
   if (poppedTabId) {
     if (isSidebarTabWindow() && isTabHostedHere(poppedTabId)) {
@@ -476,7 +413,6 @@ export async function openDmThreadTab(opts: {
     botId: opts.botId,
     rootSessionId: opts.rootSessionId,
     rootClientId: opts.rootClientId,
-    ...(opts.activity && { activity: true }),
     ...(opts.threadSessionId ? { threadSessionId: opts.threadSessionId } : {}),
     ...(opts.title ? { title: opts.title } : {}),
   };
