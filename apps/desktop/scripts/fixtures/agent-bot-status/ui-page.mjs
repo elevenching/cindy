@@ -20,8 +20,11 @@ export default {
         const goal = page.getByRole('button', { name: label + ' · 调整配送计划', exact: true });
         await goal.waitFor();
         assert.equal(await goal.count(), 1);
+        const footer = page.locator('[data-agent-bot-activity-footer]').filter({ has: goal });
+        assert.equal(await footer.evaluate(node => getComputedStyle(node).opacity), '0');
+        await page.locator('[data-bot-reply-bubble]').filter({ has: card }).hover();
+        await page.waitForFunction(node => getComputedStyle(node).opacity === '1', await footer.elementHandle());
         await goal.hover();
-        assert.equal(await goal.evaluate(node => getComputedStyle(node).opacity), '1');
       }
       await ui.capture('pending');
       await card.getByText('周四下午', { exact: true }).click();
