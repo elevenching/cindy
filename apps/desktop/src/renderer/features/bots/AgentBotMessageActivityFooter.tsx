@@ -7,6 +7,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { SHARE_EXCLUDE_ATTR } from '@/lib/shareConversationImage';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
+import { ChatBubble, CHAT_BUBBLE_COLUMN_CLASS } from '@/components/chat/ChatBubble';
 import { localizeSubscriptionAccountError } from '@cindy/maker-shared/error-redaction';
 import type { AgentBotActivityItem } from '../../../shared/agentBotActivities';
 import { agentBotRoutingIssues, parallelBuddyTargets, type AgentBotInputTarget, type ParallelBuddyMeta } from '../../../shared/buddyParallelDm';
@@ -50,8 +51,8 @@ function inputStatus(target: AgentBotInputTarget) {
   }
 }
 
-export function AgentBotReplyPreview({ botId, sessionId, inputId, typing }: {
-  botId: string; sessionId: string; inputId: string; typing?: boolean;
+export function AgentBotReplyPreview({ botId, sessionId, inputId, typing, avatar }: {
+  botId: string; sessionId: string; inputId: string; typing?: boolean; avatar?: ReactNode;
 }) {
   const { t } = useTranslation();
   const [text, setText] = useState<string>();
@@ -69,10 +70,34 @@ export function AgentBotReplyPreview({ botId, sessionId, inputId, typing }: {
     };
   }, [botId, sessionId, inputId]);
   if (!text && !typing) return null;
-  return <div role="status" aria-atomic="true" data-agent-bot-reply-preview={text ? '' : undefined} data-chat-copy-exclude
-    {...{ [SHARE_EXCLUDE_ATTR]: '' }}
-    className={cn('mt-3', text ? 'whitespace-pre-wrap break-words text-15 leading-relaxed text-foreground'
-      : 'select-none text-13 text-[var(--text-secondary)]')}>{text || t('bots.list.typing')}</div>;
+  const bubble = (
+    <div data-selection-quote-scope=""
+      className={cn('flex w-full flex-col items-start gap-1.5', 'group/message', 'chat-bubble-layout')}
+    >
+      <ChatBubble
+        role="status"
+        aria-atomic="true"
+        data-plugin-appearance-region
+        data-plugin-appearance-speaker="assistant"
+        data-bot-reply-bubble=""
+        data-agent-bot-reply-preview={text ? '' : undefined}
+        data-chat-copy-exclude
+        {...{ [SHARE_EXCLUDE_ATTR]: '' }}
+        className={cn(CHAT_BUBBLE_COLUMN_CLASS, 'w-fit')}
+      >
+        {text
+          ? <div className="whitespace-pre-wrap break-words">{text}</div>
+          : <span className="select-none text-13 text-[var(--text-secondary)]">{t('bots.list.typing')}</span>}
+      </ChatBubble>
+    </div>
+  );
+  const row = avatar
+    ? <div className="flex items-start gap-2.5">
+      <span className="mt-0.5 inline-flex shrink-0">{avatar}</span>
+      <div className="min-w-0 flex-1">{bubble}</div>
+    </div>
+    : bubble;
+  return <div className="mt-3">{row}</div>;
 }
 
 const activityFooterRevealClass = 'pointer-events-none opacity-0 transition-opacity duration-[var(--motion-fast)] ease-[var(--motion-ease-out)] focus-within:pointer-events-auto focus-within:opacity-100 group-hover/message:pointer-events-auto group-hover/message:opacity-100 motion-reduce:transition-none [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100';

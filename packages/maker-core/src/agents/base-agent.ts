@@ -1628,6 +1628,8 @@ export interface AgentSessionHandle {
 
   isModelWaitPaused?(): boolean;
 
+  subscribeTurnProgress?(listener: () => void): () => void;
+
   canResumeAfterClose?(): boolean;
 
   beginTurnContinuationWait?(continuationId?: number): TurnContinuationState | null;

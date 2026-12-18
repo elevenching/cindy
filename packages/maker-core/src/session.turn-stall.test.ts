@@ -1183,6 +1183,32 @@ describe('Agent Bot idle turns', () => {
     }
   });
 
+  it('accepts adapter turn progress as fresh idle activity', async () => {
+    vi.useFakeTimers();
+    const stub = createStubHandle();
+    const session = createSession(stub, { agentKind: 'claude-code', turnStallMs: 45 * 60_000 });
+    const unsubscribe = vi.fn();
+    let progress!: () => void;
+    stub.handle.subscribeTurnProgress = notify => {
+      progress = notify;
+      return unsubscribe;
+    };
+    try {
+      await session.send('work', { agentBotIdleTurn: { timeoutMs: 90_000 } });
+      await vi.advanceTimersByTimeAsync(80_000);
+      progress();
+      await vi.advanceTimersByTimeAsync(89_999);
+      expect(stub.abort).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(stub.abort).toHaveBeenCalledOnce();
+      expect(unsubscribe).toHaveBeenCalledOnce();
+      expect(stub.handle.send).toHaveBeenCalledOnce();
+    } finally {
+      await session.close();
+      vi.useRealTimers();
+    }
+  });
+
   it.each([false, true])('starts a full idle window on automatic compaction completion (observed start: %s)', async observed => {
     vi.useFakeTimers();
     const stub = createStubHandle();

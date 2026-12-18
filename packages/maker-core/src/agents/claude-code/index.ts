@@ -2999,7 +2999,9 @@ export class ClaudeCodeAgent extends BaseAgent {
       nextRequestPriceVariant: 'standard',
     };
     const runtimeState: RuntimeState = newRuntimeState();
+    let turnCompacting = false;
     const beginNewTurn = (priceVariant: 'standard' | 'priority' = mutableFastMode ? 'priority' : 'standard'): void => {
+      turnCompacting = false;
       turnState.subagentTasks?.clear();
       turnState.messageIdBySegment?.clear();
       usageTracker.beginTurn();
@@ -3045,6 +3047,26 @@ export class ClaudeCodeAgent extends BaseAgent {
     const bridgeStateActive = (): boolean =>
       queuedBridgeTurns > 0 || activeBridgeKind !== null || activeBridgeRewindResumeAt !== undefined;
     let q: Query;
+    const turnProgressListeners = new Set<() => void>();
+    function notifyTurnProgress(rawMsg: unknown): void {
+      if (!turnInFlight || turnProgressListeners.size === 0) return;
+      const msg = rawMsg as { type?: unknown; subtype?: unknown; status?: unknown } | null;
+      const type = msg?.type;
+      const subtype = msg?.subtype;
+      const progress = type === 'stream_event' || type === 'assistant' || type === 'user'
+        || type === 'tool_progress' || type === 'tool_use_summary'
+        || (type === 'system' && (subtype === 'api_retry' || subtype === 'compact_boundary'
+          || subtype === 'task_started' || subtype === 'task_progress' || subtype === 'task_notification'
+          || (subtype === 'status' && msg?.status === 'compacting')));
+      if (!progress) return;
+      for (const listener of [...turnProgressListeners]) {
+        try {
+          listener();
+        } catch (e) {
+          log.warn('turn progress listener threw', { error: String(e) });
+        }
+      }
+    }
     const modelUsageStartsAtZeroQueries = new WeakSet<Query>();
     const resumedStartupQueries = new WeakSet<Query>();
     function restoreBridgeAutoCompactSnapshot(reason: string): void {
@@ -5393,6 +5415,9 @@ export class ClaudeCodeAgent extends BaseAgent {
                 data: { status: 'Thinking', isRunning: true, providerInitiatedTurn: true },
               });
             }
+            if (rawType === 'system' && rawSubtype === 'status' && rawStatus === 'compacting') turnCompacting = true;
+            else if (rawType === 'result' || (rawType === 'system' && rawSubtype === 'compact_boundary')) turnCompacting = false;
+            notifyTurnProgress(rawMsg);
             noteUpstreamResponseActivity(typeof rawType === 'string' ? rawType : 'unknown');
             if (rawMsg) exitDiagnostics?.noteProtocol(turnState.generation, rawMsg);
             const shouldCorrelateResumeFailure =
@@ -6761,6 +6786,18 @@ export class ClaudeCodeAgent extends BaseAgent {
       findBackgroundTaskOutputFile(taskId: string) {
         if (closed) return undefined;
         return runningBackgroundTasks.get(taskId)?.outputFile ?? endedBackgroundTaskOutputFiles.get(taskId);
+      },
+
+      subscribeTurnProgress(listener) {
+        if (closed) return () => {};
+        turnProgressListeners.add(listener);
+        return () => {
+          turnProgressListeners.delete(listener);
+        };
+      },
+
+      isModelWaitPaused() {
+        return turnInFlight && turnCompacting;
       },
 
       countPendingWakeContinuations() {

@@ -1170,12 +1170,23 @@ export class Session {
       if (this.turnGeneration === reservedTurnGeneration && this.hasUnsettledTurn()) {
         if (agentBotIdleTurn || this.agentBotIdleTurn) this.clearTurnStallWatchdog();
         this.agentBotIdleTurn = agentBotIdleTurn && { ...agentBotIdleTurn, generation: reservedTurnGeneration };
-        this.unsubscribeAgentBotProgress = agentBotIdleTurn?.subscribeProgress?.(turnId => {
+        const onProgress = (turnId?: string) => {
           if (this.agentBotIdleTurn?.generation !== reservedTurnGeneration || this.turnGeneration !== reservedTurnGeneration
-            || this.status !== 'active' || this.closePromise || turnId !== this.getCurrentTurnId()) return;
+            || this.status !== 'active' || this.closePromise
+            || (turnId !== undefined && turnId !== this.getCurrentTurnId())) return;
           this.armTurnStallWatchdog();
           this.armModelSilenceWatchdog();
-        });
+        };
+        const unsubscribers: Array<() => void> = [];
+        const offPolicy = agentBotIdleTurn?.subscribeProgress?.(turnId => onProgress(turnId));
+        if (offPolicy) unsubscribers.push(offPolicy);
+        if (agentBotIdleTurn) {
+          const offHandle = this.handle.subscribeTurnProgress?.(() => onProgress());
+          if (offHandle) unsubscribers.push(offHandle);
+        }
+        this.unsubscribeAgentBotProgress = unsubscribers.length
+          ? () => { for (const unsubscribe of unsubscribers) unsubscribe(); }
+          : undefined;
         this.currentTurnModelSilenceMs = requestedModelSilenceMs;
         this.canFailoverOnModelSilence = requestedModelSilenceMs ? canFailoverOnModelSilence : undefined;
         this.armModelSilenceWatchdog();

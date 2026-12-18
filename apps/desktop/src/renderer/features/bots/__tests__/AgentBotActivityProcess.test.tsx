@@ -219,16 +219,18 @@ it('replaces the typing hint with a whole reply and returns to typing on a corre
   const stamp = { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation };
   const event = (text?: string) => ({ botId: 'a', replyPreview: { sessionId: 'main', inputId: 'one', text } });
   expect(screen.getByRole('status').textContent).toBe('bots.list.typing');
+  expect(screen.getByRole('status').matches('[data-bot-reply-bubble]')).toBe(true);
   expect(document.querySelector('[data-agent-bot-reply-preview]')).toBeNull();
   act(() => emit(event('两项都查完再答复。'), stamp));
   expect(screen.getByRole('status').textContent).toBe('两项都查完再答复。');
+  expect(screen.getByRole('status').matches('[data-bot-reply-bubble]')).toBe(true);
   act(() => emit(event(), stamp));
   expect(screen.getByRole('status').textContent).toBe('bots.list.typing');
   rerender(preview(false));
   expect(screen.queryByRole('status')).toBeNull();
 });
 
-it('shows a temporary plain reply only for the current local user, bot, session and input', () => {
+it('shows a temporary reply bubble only for the current local user, bot, session and input', () => {
   const off = vi.fn();
   const onChange = vi.fn((_listener: Parameters<typeof window.electronAPI.maker.onBuddyActivityChanged>[0]) => off);
   window.electronAPI.maker.onBuddyActivityChanged = onChange;
@@ -247,12 +249,24 @@ it('shows a temporary plain reply only for the current local user, bot, session 
   });
   expect(screen.queryByRole('status')).toBeNull();
   act(() => emit(event, stamp));
-  expect(screen.getByRole('status').textContent).toBe(replyPreview.text);
-  expect(screen.getByRole('status').querySelector('a')).toBeNull();
+  const status = screen.getByRole('status');
+  expect(status.textContent).toBe(replyPreview.text);
+  expect(status.matches('[data-bot-reply-bubble]')).toBe(true);
+  expect(status.className).toContain('rounded-xl');
+  expect(status.querySelector('a')).toBeNull();
   act(() => emit({ ...event, replyPreview: { ...replyPreview, text: undefined } }, stamp));
   expect(screen.queryByRole('status')).toBeNull();
   unmount();
   expect(off).toHaveBeenCalledTimes(1);
+});
+
+it('shows the assistant avatar beside the preview bubble', () => {
+  const onChange = vi.fn((_listener: Parameters<typeof window.electronAPI.maker.onBuddyActivityChanged>[0]) => () => {});
+  window.electronAPI.maker.onBuddyActivityChanged = onChange;
+  render(<AgentBotReplyPreview botId="a" sessionId="main" inputId="one" typing
+    avatar={<span data-testid="preview-avatar" />} />);
+  expect(screen.getByTestId('preview-avatar')).toBeTruthy();
+  expect(screen.getByRole('status').closest('.min-w-0.flex-1')).toBeTruthy();
 });
 
 it('retries a persisted routing failure using only its message and failure IDs', async () => {

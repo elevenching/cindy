@@ -3811,6 +3811,17 @@ export function MessageStream({
         : null,
     [simplifiedBotConversation, visibleMetadataItems, botUnreadBoundaryClientId, botContinuationKeys],
   );
+  const botFinalReplyInputIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const item of visibleRenderItems) {
+      if (item.type !== 'message') continue;
+      const message = item.message;
+      if (message.role !== 'assistant' || message.turnCompleted !== true || message.botPrivateReply) continue;
+      if (message.buddyParallel?.surface !== 'agent-duplex') continue;
+      for (const inputId of message.buddyParallel.inputIds ?? []) ids.add(inputId);
+    }
+    return ids;
+  }, [visibleRenderItems]);
   const liveBotAvatarKey = useMemo(
     () => (simplifiedBotConversation && liveAssistantAvatar
       ? latestBotAvatarItemKey(visibleMetadataItems, botContinuationKeys)
@@ -7304,6 +7315,8 @@ export function MessageStream({
                         }
                         localFileRefs={localFileRefs}
                         assistantAvatar={botAvatarFor(item.key)}
+                        liveAssistantAvatar={liveAssistantAvatar}
+                        botReplyFinalized={botFinalReplyInputIds.has(msg.clientId)}
                         simplifiedBotConversation={simplifiedBotConversation}
                         agentBotTimeline={agentBotTimeline}
                         starterOptionsLocked={Boolean(lastUserMessageClientId)}
@@ -7564,6 +7577,8 @@ const MessageItem = memo(function MessageItem({
   onReselectFailedModel,
   localFileRefs,
   assistantAvatar,
+  liveAssistantAvatar,
+  botReplyFinalized,
   simplifiedBotConversation,
   agentBotTimeline,
   starterOptionsLocked,
@@ -7604,6 +7619,8 @@ const MessageItem = memo(function MessageItem({
   onReselectFailedModel?: () => void;
   localFileRefs: readonly KnownLocalFileRef[];
   assistantAvatar?: ReactNode;
+  liveAssistantAvatar?: ReactNode;
+  botReplyFinalized?: boolean;
   simplifiedBotConversation?: boolean;
   agentBotTimeline?: boolean;
   starterOptionsLocked?: boolean;
@@ -7708,9 +7725,10 @@ const MessageItem = memo(function MessageItem({
             referencedGoalTitle={message.referencedGoalId ? activitySummaries?.get(message.referencedGoalId)?.title : undefined}
             replyQuote={message.replyQuote}
           />
-          {previewBotId && previewSessionId &&
+          {previewBotId && previewSessionId && !botReplyFinalized &&
             <AgentBotReplyPreview key={JSON.stringify([previewBotId, previewSessionId, message.clientId])}
               typing={Boolean(composing && isLastUserMessage)}
+              avatar={liveAssistantAvatar ?? assistantAvatar}
               botId={previewBotId} sessionId={previewSessionId} inputId={message.clientId} />}
           {message.buddyParallel?.surface === 'agent-duplex' && message.buddyParallel.targets?.length === 1 &&
             message.buddyParallel.targets[0]?.assignment?.text === message.content &&
