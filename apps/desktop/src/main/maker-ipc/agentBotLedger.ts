@@ -385,7 +385,8 @@ export async function readAgentBotContinuationOwnerText(owner: Ledger, scope: {
   if (target.directSession && scope.childSessionId && !target.intent && !target.afterDelivery) {
     return directContinuationText(target, original, sourceClientId, scope.childSessionId);
   }
-  if (target.intent !== 'closeout' && (!target.afterDelivery || target.afterDeliveryPermission !== scope.permissionMode)) return;
+  const explicitCloseout = target.intent === 'closeout' || target.intent === 'closeout_only';
+  if (!explicitCloseout && (!target.afterDelivery || target.afterDeliveryPermission !== scope.permissionMode)) return;
   if (!original.trim() || (target.part !== undefined && !original.includes(target.part))) return;
   return target.part ?? original;
 }

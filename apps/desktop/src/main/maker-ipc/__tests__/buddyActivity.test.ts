@@ -2183,6 +2183,12 @@ it('uses the same owner update for two sequential reports and closes out while k
     const initial = await report(execution.id, execution.sessionId, 'buddy-activity:dispatch:' + execution.id, execution.revision);
     projects.push(mustRead(await reviewResult(f.service, f, rootId, execution.id, initial.revision, 'Reviewed ' + key, ports)));
   }
+  const authoredText = '现在授权两个原执行完成项目收尾';
+  sqlite.prepare(`INSERT INTO messages(id,session_id,client_id,role,content,agent_meta,created_at)
+    VALUES ('finish','lead','finish','user',?,?,20)`).run(JSON.stringify({ text: authoredText, replyQuote: { clientId: 'result' } }), JSON.stringify({
+    buddyParallel: { surface: 'agent-duplex', rootId, state: 'completed',
+      targets: [{ rootId, state: 'completed', intent: 'closeout_only' }] },
+  }));
   for (const project of projects) {
     expect(await f.service.appendDuplexGoals({
       id: project.id, parentSessionId: 'lead', childSessionId: project.sessionId, rootId, inputIds: [], sourceClientId: 'finish',
@@ -2192,7 +2198,10 @@ it('uses the same owner update for two sequential reports and closes out while k
     const sent = sendDuplexContinuation.mock.calls.at(-1)![0];
     const inputId = sent.clientId;
     const ownerRequest = { parentSessionId: 'lead', childSessionId: project.sessionId, activityId: project.id,
-      rootId, sourceClientId: 'finish', permissionMode: 'ask', authoredText: '现在授权两个原执行完成项目收尾' };
+      rootId, sourceClientId: 'finish', permissionMode: 'ask', authoredText };
+    const ledger = { db, assertCurrent: () => undefined };
+    expect((await readAgentBotGoalVersion(ledger, 'lead', rootId))?.id).toBe(ownerRequest.sourceClientId);
+    expect(await readAgentBotContinuationOwnerText(ledger, { ...ownerRequest, clearedAt: null })).toBe(authoredText);
     const receipt = agentBotContinuationReviewReceipt({
       ...sent, activityId: sent.buddyActivity?.activityId, permissionMode: 'ask',
     }, ownerRequest);
@@ -3539,6 +3548,29 @@ it('limits direct continuation review to the latest authored part and its bound 
     sqlite.prepare("UPDATE messages SET agent_meta=? WHERE id='follow'").run(meta(patch));
     expect(await read()).toBeUndefined();
   }
+});
+
+it('rejects unrelated lifecycle commands and invalidated closeout instructions during continuation review', async () => {
+  const owner = { db, assertCurrent: () => undefined };
+  const scope = { parentSessionId: 'lead', rootId: 'a', sourceClientId: 'finish', permissionMode: 'ask', clearedAt: null };
+  const put = sqlite.prepare(`INSERT INTO messages(id,session_id,client_id,role,content,agent_meta,created_at)
+    VALUES (?, 'lead', ?, 'user', ?, ?, 20)`);
+  const meta = (intent: string) => JSON.stringify({
+    buddyParallel: { surface: 'agent-duplex', rootId: 'a', state: 'completed',
+      targets: [{ rootId: 'a', state: 'completed', intent, part: '收尾' }] },
+  });
+  const read = () => readAgentBotContinuationOwnerText(owner, scope);
+  put.run('finish', 'finish', JSON.stringify({ text: '这里收尾，另一项保留' }), meta('closeout_only'));
+  expect(await read()).toBe('收尾');
+  for (const intent of ['archive_only', 'cancel']) {
+    sqlite.prepare("UPDATE messages SET agent_meta = ? WHERE id = 'finish'").run(meta(intent));
+    expect(await read()).toBeUndefined();
+  }
+  sqlite.prepare("UPDATE messages SET agent_meta = ?, content = ? WHERE id = 'finish'")
+    .run(meta('closeout_only'), JSON.stringify({ text: '暂停' }));
+  expect(await read()).toBeUndefined();
+  put.run('later', 'later', JSON.stringify({ text: '取消' }), meta('cancel'));
+  expect((await readAgentBotGoalVersion(owner, 'lead', 'a'))?.id).toBe('later');
 });
 
 it('passes only the closeout target’s evidence and rejects missing selected attachments', async () => {
