@@ -16250,7 +16250,7 @@
       "routingFailure": {
         "format": "The model couldn’t produce a usable routing decision.",
         "target": "The intended activity is unclear or unavailable.",
-        "scope": "The requested action couldn’t be authorized.",
+        "scope": "Nothing was sent. Which activity should I continue, and what should I do next?",
         "routerModel": "The main-chat model is unavailable or has reached its usage limit.",
         "modelSwitch": "The model switch couldn’t be completed. Your request is saved—retry, or check the selected model and send again.",
         "unavailable": "Your request couldn’t be routed."

@@ -22159,6 +22159,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           }).catch(() => {});
         },
         onDecision: steer => agentBotDuplex.onDecision(sessionId, steer),
+        scopeClarification: t('bots.activity.routingFailure.scope'),
         onRepair: reason => log.info('Agent Bot decision repair', { reason }),
         onDecisionFailure: details => log.warn('Agent Bot decision rejected', details),
         participantModels: await participantModels(currentBuddy),

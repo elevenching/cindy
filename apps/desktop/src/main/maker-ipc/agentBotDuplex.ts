@@ -301,6 +301,8 @@ function normalizeLifecycleTarget(value: unknown): Record<string, unknown> {
   return target;
 }
 
+export class InvalidSharedRequest extends Error {}
+
 export function readAgentBotRoute(text: string | Record<string, unknown>, candidates: readonly ActivitySummary[], index?: RoutingContextIndex): Route {
   const parsedRoute = typeof text === 'string' ? agentBotDecisionObject(text) : text;
   const route = Array.isArray(parsedRoute.targets)
@@ -321,7 +323,7 @@ export function readAgentBotRoute(text: string | Record<string, unknown>, candid
     const shared = route.sharedRequest === true && multiple && index?.inputText && route.targets.every(target =>
       target?.new && target.part === undefined && (typeof target.speakerLabel === 'string' || index.allowDirect && target.send_to_session))
       ? index.inputText : undefined;
-    if (route.sharedRequest !== undefined && !shared) throw new Error('Invalid shared Agent Bot request.');
+    if (route.sharedRequest !== undefined && !shared) throw new InvalidSharedRequest('Invalid shared Agent Bot request.');
     if (route.groupScope !== undefined && route.groupScope !== 'all' && route.groupScope !== 'each') {
       throw new Error('Invalid Agent Bot group scope.');
     }

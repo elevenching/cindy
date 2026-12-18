@@ -16251,7 +16251,7 @@
       "routingFailure": {
         "format": "Das Modell konnte keine brauchbare Zuordnung erstellen.",
         "target": "Die gemeinte Aktivität ist unklar oder nicht verfügbar.",
-        "scope": "Die nötige Berechtigung für diese Aktion fehlt.",
+        "scope": "Es wurde nichts zugewiesen. Welche Aufgabe soll wie fortgesetzt werden?",
         "routerModel": "Das Modell des Hauptchats ist nicht verfügbar oder hat sein Nutzungslimit erreicht.",
         "modelSwitch": "Der Modellwechsel konnte nicht abgeschlossen werden. Deine Anfrage bleibt erhalten – versuche es erneut oder prüfe das gewählte Modell und sende noch einmal.",
         "unavailable": "Die Anfrage konnte nicht zugeordnet werden."

@@ -16397,7 +16397,7 @@
       "routingFailure": {
         "format": "El modelo no pudo generar una asignación válida.",
         "target": "La actividad de destino no está clara o no está disponible.",
-        "scope": "Falta la autorización necesaria para esta acción.",
+        "scope": "No se ha enviado nada. ¿Qué tarea quieres continuar y qué hay que hacer?",
         "routerModel": "El modelo del chat principal no está disponible o alcanzó su límite de uso.",
         "modelSwitch": "No se pudo completar el cambio de modelo. Tu solicitud se ha conservado: inténtalo de nuevo o revisa el modelo seleccionado y vuelve a enviarla.",
         "unavailable": "No se pudo asignar esta solicitud."

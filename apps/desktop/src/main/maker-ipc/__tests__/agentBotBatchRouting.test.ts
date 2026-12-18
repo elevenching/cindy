@@ -1145,6 +1145,37 @@ const sessionTools = {
   tasks: [{ sessionId: 'S', title: '运输', activityId: '运输', projectPath: '/work', phase: 'working', queued: 0, url: 'cindy://session/S' }],
 };
 
+it.each(['drop', 'reorder', 'invalid', 'flagOnly'])('asks without dispatch when shared existing work cannot be repaired (%s)', async change => {
+  const targets = activities.map(({ id }) => ({ activityId: id, send_to_session: { target_session_id: id } }));
+  const tools = { ...sessionTools, tasks: activities.map(({ id }) => ({ ...sessionTools.tasks[0]!, activityId: id, sessionId: id })) };
+  const first = { reply: '我会验证修复和原任务。', targets, sharedRequest: true };
+  const repair = change === 'invalid' ? first : { reply: '我会复验。',
+    targets: change === 'drop' ? targets.slice(0, 1) : change === 'reorder' ? targets.slice().reverse() : targets };
+  const f = await classifier(first, repair);
+  const clarification = '要继续哪项任务？';
+  const previewReply = vi.fn();
+  const h = queue();
+  const notice = vi.fn(async () => {});
+  h.ports.notice = notice;
+  h.ports.decide = input => routeAgentBotInput(f.options(input.clientId, input.text, { sessionTools: tools, scopeClarification: clarification, previewReply }));
+  await h.submit('restart', { text: '已经重启了' });
+  await vi.waitFor(() => expect(h.trace).toContain('skip restart'));
+  expect(h.trace).toEqual(['receive restart', 'skip restart']);
+  expect(notice).toHaveBeenCalledExactlyOnceWith(expect.anything(), { ...empty, clarification });
+  expect(f.calls).toHaveLength(2);
+  expect(JSON.parse(f.calls[1]!).repair).toContain('sharedRequest');
+  expect(previewReply).toHaveBeenLastCalledWith('restart');
+});
+
+it('preserves both existing destinations on a valid repair of explicitly separate assignments', async () => {
+  const targets = activities.map(({ id }) => ({ activityId: id, send_to_session: { target_session_id: id } }));
+  const tools = { ...sessionTools, tasks: activities.map(({ id }) => ({ ...sessionTools.tasks[0]!, activityId: id, sessionId: id })) };
+  const first = { reply: '分别核实。', targets, sharedRequest: true };
+  const f = await classifier(first, { reply: first.reply, targets: targets.map(target => ({ ...target, part: target.activityId + '核实' })) });
+  const route = await routeAgentBotInput(f.options('split', '采购核实，运输核实', { sessionTools: tools, scopeClarification: '要继续哪项任务？' }));
+  expect(route).toMatchObject({ targets: activities.map(({ id }) => ({ activityId: id, directSession: { sessionId: id } })) });
+});
+
 it('keeps work followed by closeout and collaborative participants on direct execution routes', async () => {
   const fixture = await classifier({ reply: '开始修改并收尾。', targets: [{ activityId: '运输', afterDelivery: 'closeout',
     send_to_session: { target_session_id: 'S' } }] }, { reply: '分别分析。', sharedRequest: true,

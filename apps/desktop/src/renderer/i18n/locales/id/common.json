@@ -16231,7 +16231,7 @@
       "routingFailure": {
         "format": "Model tidak dapat menghasilkan keputusan penugasan yang valid.",
         "target": "Aktivitas yang dimaksud tidak jelas atau tidak tersedia.",
-        "scope": "Tindakan ini memerlukan izin yang belum diberikan.",
+        "scope": "Belum ada yang dikirim. Tugas mana yang perlu dilanjutkan dan apa yang harus dilakukan?",
         "routerModel": "Model obrolan utama tidak tersedia atau telah mencapai batas penggunaan.",
         "modelSwitch": "Pergantian model belum selesai. Permintaan Anda telah disimpan — coba lagi atau periksa model yang dipilih lalu kirim ulang.",
         "unavailable": "Permintaan ini tidak dapat ditugaskan."

@@ -16397,7 +16397,7 @@
       "routingFailure": {
         "format": "Le modèle n’a pas pu produire une décision d’aiguillage exploitable.",
         "target": "L’activité visée est ambiguë ou indisponible.",
-        "scope": "L’autorisation nécessaire à cette action manque.",
+        "scope": "Rien n’a été envoyé. Quelle tâche faut-il poursuivre et que faut-il faire ?",
         "routerModel": "Le modèle de la conversation principale est indisponible ou a atteint sa limite d’utilisation.",
         "modelSwitch": "Le changement de modèle n’a pas pu aboutir. Votre demande est conservée : réessayez ou vérifiez le modèle sélectionné, puis renvoyez-la.",
         "unavailable": "Cette demande n’a pas pu être aiguillée."

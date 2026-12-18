@@ -16397,7 +16397,7 @@
       "routingFailure": {
         "format": "O modelo não conseguiu gerar uma decisão de encaminhamento válida.",
         "target": "A atividade de destino não está clara ou está indisponível.",
-        "scope": "Falta a autorização necessária para essa ação.",
+        "scope": "Nada foi enviado. Qual tarefa deve continuar e o que deve ser feito?",
         "routerModel": "O modelo da conversa principal está indisponível ou atingiu o limite de uso.",
         "modelSwitch": "Não foi possível concluir a troca de modelo. Sua solicitação foi salva — tente novamente ou verifique o modelo selecionado e envie de novo.",
         "unavailable": "Não foi possível encaminhar esta solicitação."
