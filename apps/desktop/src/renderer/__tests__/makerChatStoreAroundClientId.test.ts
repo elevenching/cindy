@@ -105,12 +105,13 @@ describe('makerChatStore loadAroundMessageClientId', () => {
   it('retains the explicit supplement separately from a quote and the routing placeholder', async () => {
     vi.mocked(aroundMessagesByClientIdFor).mockResolvedValueOnce([
       serverMessage({ clientId: 'supplement', content: JSON.stringify({
-        text: 'Add evidence', activityRootId: 'old-activity', replyQuote: { clientId: 'other', role: 'assistant', excerpt: 'Prior reply' },
+        text: 'Add evidence', activityRootId: 'old-activity', referencedGoalId: 'old-goal', replyQuote: { clientId: 'other', role: 'assistant', excerpt: 'Prior reply' },
       }), agentMeta: { buddyParallel: { rootId: 'supplement', state: 'accepted', surface: 'agent-duplex' } } }),
     ]);
     expect(await makerChatStore.loadAroundMessageClientId(SID, 'supplement', { radius: 10 })).toMatchObject({
       content: 'Add evidence',
       agentBotSupplementRootId: 'old-activity',
+      referencedGoalId: 'old-goal',
       replyQuote: { clientId: 'other' },
       buddyParallel: { rootId: 'supplement', state: 'accepted' },
     });

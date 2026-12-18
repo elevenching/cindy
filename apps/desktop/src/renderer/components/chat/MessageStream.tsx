@@ -3786,7 +3786,8 @@ export function MessageStream({
     const ids = new Set<string>();
     for (const item of visibleRenderItems) {
       if (item.type !== 'message' || !['user', 'assistant'].includes(item.message.role)) continue;
-      const { buddyParallel, clientId, agentBotSupplementRootId } = item.message;
+      const { buddyParallel, clientId, agentBotSupplementRootId, referencedGoalId } = item.message;
+      if (referencedGoalId) ids.add(referencedGoalId);
       if (buddyParallel?.surface !== 'agent-duplex') continue;
       for (const { rootId } of agentBotMessageActivityTargets(buddyParallel, clientId, agentBotSupplementRootId)) ids.add(rootId);
     }
@@ -7700,6 +7701,11 @@ const MessageItem = memo(function MessageItem({
                 canRetryRouting={!readOnly && !remoteHostId}
                 summaries={activitySummaries}
               />}
+            referencedGoalId={message.referencedGoalId}
+            referencedGoalMessageId={message.referencedGoalId
+              ? activitySummaries?.get(message.referencedGoalId)?.sourceClientId
+              : undefined}
+            referencedGoalTitle={message.referencedGoalId ? activitySummaries?.get(message.referencedGoalId)?.title : undefined}
             replyQuote={message.replyQuote}
           />
           {previewBotId && previewSessionId &&

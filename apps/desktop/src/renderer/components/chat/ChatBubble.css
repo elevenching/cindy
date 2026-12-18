@@ -40,10 +40,6 @@
   }
 }
 
-.chat-bubble-with-activity {
-  min-inline-size: min(100%, 10rem);
-}
-
 [data-testid="bot-group-self-bubble"] {
   --chat-bubble-px: 16px;
   --chat-bubble-py: 12px;

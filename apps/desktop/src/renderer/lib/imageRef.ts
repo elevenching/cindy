@@ -44,6 +44,7 @@ export interface UserMessageContent {
   sessionReferences?: PersistedSessionReferenceMetadata[];
   replyQuote?: ChatReplyQuote;
   activityRootId?: string;
+  referencedGoalId?: string;
   quotesEncoded?: boolean;
   pastedTextRanges?: PastedTextRange[];
   slashCommandRanges?: SlashCommandRange[];
@@ -133,6 +134,7 @@ export function parseUserContent(content: unknown): UserMessageContent {
         ...(agentReferences.length > 0 ? { agentReferences } : {}),
         ...(replyQuote ? { replyQuote } : {}),
         ...(typeof obj.activityRootId === 'string' && /^\S{1,256}$/.test(obj.activityRootId) ? { activityRootId: obj.activityRootId } : {}),
+        ...(typeof obj.referencedGoalId === 'string' && /^\S{1,256}$/.test(obj.referencedGoalId) ? { referencedGoalId: obj.referencedGoalId } : {}),
       };
     }
     return { text: JSON.stringify(content), images: [], files: [] };

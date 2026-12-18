@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from "@/cindy-brain/PluginUiContributions";
 
-import { act, cleanup, fireEvent, render } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
 import { Tooltip } from '@/components/ui/tooltip';
@@ -30,6 +30,7 @@ import type { ClipboardEvent, ReactNode } from 'react';
 import { handleAssistantCopy } from '@/lib/assistantSelectionCopy';
 import { AssistantMessage } from '../AssistantMessage';
 import { MarkdownRenderer } from '../MarkdownRenderer';
+import { BotChatQuoteProvider } from '@/features/bots/botChatQuoteContext';
 
 const LIST = '1. alpha\n2. beta [link](https://example.com), **bold**\n3. gamma';
 
@@ -146,5 +147,48 @@ describe('assistant reply copy', () => {
     const { prevented, setData } = await copy(renderPlain, wholeItem2);
     expect(prevented).toBe(false);
     expect(setData).not.toHaveBeenCalled();
+  });
+
+  it('keeps the activity target entry outside the assistant bubble in the action row', async () => {
+    let container!: HTMLElement;
+    await act(async () => {
+      ({ container } = render(
+        <MemoryRouter>
+          <Tooltip.Provider>
+            <ConfirmDialogProvider>
+              <BotChatQuoteProvider value={{
+                sessionId: 'lead-1',
+                agentBotId: 'bot-1',
+                names: { owner: 'Owner', companion: 'Bot' },
+                getMessage: () => undefined,
+                isFirstReplyFor: () => false,
+                showReplyTargets: false,
+                locate: () => {},
+              }}>
+                <AssistantMessage
+                  pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
+                  workingDir="/w"
+                  content="Done"
+                  currentSessionId="lead-1"
+                  messageClientId="assistant-1"
+                  agentBotActivityId="activity-1"
+                  agentBotSpeakerLabel="Task long title"
+                  showActionBar
+                  simplifiedBotConversation
+                />
+              </BotChatQuoteProvider>
+            </ConfirmDialogProvider>
+          </Tooltip.Provider>
+        </MemoryRouter>,
+      ));
+    });
+    const bubble = container.querySelector('[data-bot-reply-bubble]');
+    const target = screen.getByRole('button', { name: 'bots.duplex.viewActivity · Task long title' });
+    const copyButton = screen.getByRole('button', { name: 'chat.messageActionBar.copy' });
+    expect(bubble?.contains(target)).toBe(false);
+    let row = target.parentElement;
+    while (row && !row.contains(copyButton)) row = row.parentElement;
+    expect(row?.contains(bubble)).toBe(false);
+    expect(target.className).not.toContain('opacity-0');
   });
 });

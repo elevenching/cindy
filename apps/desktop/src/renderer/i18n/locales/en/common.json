@@ -16154,6 +16154,8 @@
     "duplex": {
       "supplement": "Add to activity",
       "supplementTo": "Reference · {{title}}",
+      "referenceMessageFallback": "Original message {{id}}",
+      "referenceUnavailable": "The referenced message is no longer available.",
       "supplementHere": "Add to this activity",
       "supplementInMain": "Reference",
       "inputFailed": "This reply did not finish.",

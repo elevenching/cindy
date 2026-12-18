@@ -1,6 +1,7 @@
 import { isHiddenPendingQueueClientId } from '@cindy/maker-shared/queue';
 
-type ChatTaskFocusListener = (sessionId: string, clientId: string, source?: 'history-search') => void;
+type ChatTaskFocusSource = 'history-search' | 'goal-reference';
+type ChatTaskFocusListener = (sessionId: string, clientId: string, source?: ChatTaskFocusSource) => void;
 
 export interface ChatTaskFocusSnapshot {
   messages: readonly { clientId: string }[];
@@ -21,7 +22,7 @@ export function hasChatTaskFocusTarget(
 
 const listeners = new Set<ChatTaskFocusListener>();
 
-export function requestChatTaskFocus(sessionId: string, clientId: string, source?: 'history-search'): void {
+export function requestChatTaskFocus(sessionId: string, clientId: string, source?: ChatTaskFocusSource): void {
   for (const listener of [...listeners]) {
     try {
       listener(sessionId, clientId, source);

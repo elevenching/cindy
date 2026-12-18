@@ -16301,6 +16301,8 @@
     "duplex": {
       "supplement": "Adicionar à atividade",
       "supplementTo": "Citar · {{title}}",
+      "referenceMessageFallback": "Mensagem original {{id}}",
+      "referenceUnavailable": "A mensagem referenciada já não está disponível.",
       "supplementHere": "Adicionar a esta atividade",
       "supplementInMain": "Citar",
       "inputFailed": "Esta resposta ficou por concluir.",

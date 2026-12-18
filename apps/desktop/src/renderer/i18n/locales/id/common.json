@@ -16135,6 +16135,8 @@
     "duplex": {
       "supplement": "Tambahkan ke aktivitas",
       "supplementTo": "Rujuk · {{title}}",
+      "referenceMessageFallback": "Pesan asli {{id}}",
+      "referenceUnavailable": "Pesan yang direferensikan sudah tidak tersedia.",
       "supplementHere": "Tambahkan ke aktivitas ini",
       "supplementInMain": "Rujuk",
       "inputFailed": "Balasan ini belum selesai.",

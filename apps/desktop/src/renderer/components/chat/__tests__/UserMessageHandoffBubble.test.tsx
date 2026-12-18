@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
 
@@ -8,8 +8,8 @@ vi.mock('react-i18next', async (original) => ({
   ...(await original<typeof import('react-i18next')>()),
   useTranslation: () => ({
     i18n: { language: 'zh-CN' },
-    t: (key: string, opts?: { name?: string }) =>
-      opts?.name ? `${key}:${opts.name}` : key,
+    t: (key: string, opts?: { name?: string; title?: string; id?: string }) =>
+      opts?.title ? `${key} ${opts.title}` : opts?.name ? `${key}:${opts.name}` : opts?.id ? `${key}:${opts.id}` : key,
   }),
 }));
 vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
@@ -23,6 +23,7 @@ import { parseUserContent } from '@/lib/imageRef';
 import { toMessageAutomationOrigin } from '@/lib/messageAutomationOrigin';
 import { UserMessage } from '../UserMessage';
 import { ChatSessionFileProvider } from '../ChatSessionFileContext';
+import { BotChatQuoteProvider, type BotChatQuoteValue } from '@/features/bots/botChatQuoteContext';
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -83,7 +84,7 @@ describe('UserMessage handoff bubble presentation', () => {
     expect(container.textContent).not.toContain('send_to_session');
   });
 
-  it('keeps the status footer under an attachment inside the bubble and actions outside', () => {
+  it('keeps the status footer outside the bubble in the same row as actions', () => {
     const imageUrl = 'cindy-media://blobs/' + 'e'.repeat(64) + '.png';
     const { container } = render(
       <MemoryRouter>
@@ -101,11 +102,89 @@ describe('UserMessage handoff bubble presentation', () => {
       { wrapper: Tooltip.Provider },
     );
     const bubble = container.querySelector('[data-user-message-bubble]');
-    const footer = bubble?.lastElementChild;
-    expect(footer?.hasAttribute('data-agent-bot-activity-footer')).toBe(true);
     expect(bubble?.contains(screen.getByAltText('attachment.png'))).toBe(true);
+    const footer = screen.getByText('Received');
+    expect(footer.hasAttribute('data-agent-bot-activity-footer')).toBe(true);
+    expect(bubble?.contains(footer)).toBe(false);
     const controls = container.querySelector('[data-user-msg-id] [data-chat-copy-exclude]');
     expect(controls).toBeTruthy();
-    expect(bubble?.contains(controls)).toBe(false);
+    const row = footer.parentElement?.parentElement;
+    expect(row?.contains(controls!)).toBe(true);
+  });
+
+  it('shows the explicit goal reference above the body and locates the original message', () => {
+    const locateGoalReference = vi.fn();
+    const original = { clientId: 'goal-original', role: 'user', content: '旧的原始请求' } as const;
+    const context: BotChatQuoteValue = {
+      sessionId: 'lead',
+      agentBotId: 'bot-1',
+      names: { owner: '你', companion: 'Cindy' },
+      getMessage: id => id === original.clientId ? original : undefined,
+      isFirstReplyFor: () => false,
+      showReplyTargets: false,
+      locate: vi.fn(),
+      locateGoalReference,
+    };
+    const { container } = render(
+      <MemoryRouter>
+        <BotChatQuoteProvider value={context}>
+          <UserMessage
+            pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
+            content="继续这件事"
+            workingDir=""
+            sessionId="lead"
+            messageClientId="reply-message"
+            simplifiedBotConversation
+            referencedGoalId={original.clientId}
+            referencedGoalTitle="整理旧目标"
+          />
+        </BotChatQuoteProvider>
+      </MemoryRouter>,
+      { wrapper: Tooltip.Provider },
+    );
+    const bubble = container.querySelector('[data-user-message-bubble]');
+    const reference = bubble?.querySelector<HTMLElement>(`[data-agent-bot-goal-reference="${original.clientId}"]`);
+    expect(reference).toBeTruthy();
+    const button = within(reference!).getByRole('button');
+    expect(button.textContent).toContain('bots.duplex.supplementTo 整理旧目标');
+    expect(button.getAttribute('title')).toBe('bots.duplex.supplementTo 整理旧目标');
+    expect(bubble?.textContent?.indexOf('bots.duplex.supplementTo')).toBeLessThan(
+      bubble?.textContent?.indexOf('继续这件事') ?? -1,
+    );
+    fireEvent.click(button);
+    expect(locateGoalReference).toHaveBeenCalledWith(original.clientId);
+  });
+
+  it('falls back to the original message excerpt or id when the goal title is unavailable', () => {
+    const context: BotChatQuoteValue = {
+      sessionId: 'lead',
+      agentBotId: 'bot-1',
+      names: { owner: '你', companion: 'Cindy' },
+      getMessage: id => id === 'available-original'
+        ? { clientId: id, role: 'user', content: '可读取的原消息内容' }
+        : undefined,
+      isFirstReplyFor: () => false,
+      showReplyTargets: false,
+      locate: vi.fn(),
+    };
+    const { container, rerender } = render(
+      <MemoryRouter>
+        <BotChatQuoteProvider value={context}>
+          <UserMessage pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} content="继续" workingDir=""
+            sessionId="lead" messageClientId="m1" simplifiedBotConversation referencedGoalId="available-original" />
+        </BotChatQuoteProvider>
+      </MemoryRouter>,
+      { wrapper: Tooltip.Provider },
+    );
+    expect(container.textContent).toContain('bots.duplex.supplementTo 可读取的原消息内容');
+    rerender(
+      <MemoryRouter>
+        <BotChatQuoteProvider value={context}>
+          <UserMessage pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} content="继续" workingDir=""
+            sessionId="lead" messageClientId="m2" simplifiedBotConversation referencedGoalId="missing-goal" />
+        </BotChatQuoteProvider>
+      </MemoryRouter>,
+    );
+    expect(container.textContent).toContain('bots.duplex.supplementTo bots.duplex.referenceMessageFallback:missing-goal');
   });
 });

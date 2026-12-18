@@ -97,6 +97,10 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
         else if (inIndependentSidebar) void openInMain({ type: 'message', messageClientId: id }).catch(() => toast.error(t('bots.dmThread.openFailed')));
         else requestChatTaskFocus(state.rootSessionId, id);
       },
+      locateGoalReference: id => {
+        if (inIndependentSidebar) void openInMain({ type: 'message', messageClientId: id }).catch(() => toast.error(t('bots.dmThread.openFailed')));
+        else requestChatTaskFocus(state.rootSessionId, id, 'goal-reference');
+      },
     };
   }, [activity, activityDraftKey, companionName, conversation, inIndependentSidebar, openInMain, state.rootSessionId, t]);
   useEffect(() => {

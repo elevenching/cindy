@@ -368,6 +368,17 @@ it('keeps host receipts hidden in the queue while the model text omits the trigg
     message: '[UI_ACTION_TRIGGER] continue', persistedContent: '[UI_ACTION_TRIGGER] continue',
   });
   expect(continueItem).not.toHaveProperty('agentOmitsTriggerPrefix');
+  const closeoutInstruction = 'Use the existing project closeout skill and verify the actual deliverables.';
+  const closeout = await build({
+    targetSessionId: 'lead', clientId: 'buddy-activity:continue:project:1', meta: {},
+    message: closeoutInstruction, persistedContent: `[UI_ACTION_TRIGGER]${closeoutInstruction}`,
+  });
+  expect(closeout).toMatchObject({
+    text: `[UI_ACTION_TRIGGER]${closeoutInstruction}`, persistedContent: `[UI_ACTION_TRIGGER]${closeoutInstruction}`,
+    agentOmitsTriggerPrefix: true, chatMessage: { content: `[UI_ACTION_TRIGGER]${closeoutInstruction}` },
+  });
+  expect(buildMakerUserMessage(closeout)).toMatchObject({ content: closeoutInstruction });
+  expect(sanitizeQueuedMessageForPersistence(closeout).persistedContent).toBe(`[UI_ACTION_TRIGGER]${closeoutInstruction}`);
 });
 
 it.each(['empty', 'user', 'worker', 'reserved', 'started', 'ended', 'unavailable'])('seals initial plans against persisted activity: %s', async state => {

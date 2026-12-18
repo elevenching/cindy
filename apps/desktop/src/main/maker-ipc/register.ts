@@ -18058,8 +18058,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return (await readInputDeliveryReceipts(child, [clientId], { readOnly: true }))
         .some(receipt => receipt.state === 'pending' || receipt.state === 'accepted');
     },
-    sendDuplexContinuation: async ({ parentSessionId, childSessionId, rootId, sourceClientId, clientId, message, files, buddyActivity, delivery }: {
-      delivery?: 'steer';
+    sendDuplexContinuation: async ({ parentSessionId, childSessionId, rootId, sourceClientId, clientId, message, files, buddyActivity, delivery, internalInstruction }: {
+      delivery?: 'steer'; internalInstruction?: true;
       parentSessionId: string; childSessionId: string; rootId?: string; sourceClientId?: string; clientId: string; message: string; files?: AgentInputQueuedMessage['files']; buddyActivity?: MessageSourceBuddyActivityReply;
     }) => {
       const profile = await readLocalBuddy(owner, parentSessionId);
@@ -18078,11 +18078,17 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (continuationOwnerRequest && !autoReviewUserText.activityContinuation) {
         return { ok: false as const, errorCode: 'PERMISSION_DENIED', message: 'The owner request does not match this continuation.' };
       }
+      const preparedMessage = rootId
+        ? await prepareAgentBotAssignment(owner, { parentSessionId, rootId, sessionId: childSessionId }, clientId, message, executionContext)
+        : message;
+      const persistedContent = internalInstruction
+        ? `${UI_ACTION_TRIGGER_PREFIX}${message}`
+        : rootId ? message : undefined;
       return sendToSessionInternal({
         targetSessionId: childSessionId, dispatcherSessionId: parentSessionId, dispatcherMessageClientId: sourceClientId ?? null, clientId, files,
         ...(buddyActivity ? { buddyActivity } : {}),
-        message: rootId ? await prepareAgentBotAssignment(owner, { parentSessionId, rootId, sessionId: childSessionId }, clientId, message, executionContext) : message,
-        ...(rootId && { persistedContent: message }),
+        message: preparedMessage,
+        ...(persistedContent !== undefined && { persistedContent }),
         delivery, forceQueue: true, resumeWithStoredPermissionMode: true, inheritTargetPlanMode: true,
         autoReviewUserText, reuseBuddyActivityExecution: true,
         assertDispatchCurrent: () => {

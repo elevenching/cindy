@@ -1,6 +1,7 @@
 import '@/styles/chatContentDirection.css';
 import { BotChatQuoteInBubble } from '@/features/bots/BotChatQuoteViews';
 import { useBotChatQuote } from '@/features/bots/botChatQuoteContext';
+import { AgentBotGoalReference, requestAgentBotGoalReferenceLocate } from '@/features/bots/AgentBotGoalReference';
 import { botReplyQuoteFor } from '@/features/bots/botDmQuote';
 import type { ChatReplyQuote } from '../../../shared/chatReplyQuote';
 import { BotDmThreadPreview } from '@/features/bots/BotDmThreadPreview';
@@ -152,6 +153,9 @@ interface UserMessageProps {
   pendingEditing?: boolean;
   pendingIndicator?: ReactNode;
   activityFooter?: ReactNode;
+  referencedGoalId?: string;
+  referencedGoalMessageId?: string;
+  referencedGoalTitle?: string;
   sharedAuthorName?: string;
   sharedAuthorMemberId?: string;
   sharedAuthorAccountId?: string;
@@ -694,6 +698,9 @@ export function UserMessage({
   pendingEditing,
   pendingIndicator,
   activityFooter,
+  referencedGoalId,
+  referencedGoalMessageId,
+  referencedGoalTitle,
   sharedAuthorName,
   sharedAuthorMemberId,
   sharedAuthorAccountId,
@@ -913,6 +920,27 @@ export function UserMessage({
         })
       : undefined;
   const botQuote = useBotChatQuote(simplifiedBotConversation ? sessionId : undefined);
+  const referencedGoalLocatorId = referencedGoalMessageId ?? referencedGoalId;
+  const referencedGoalOriginal = referencedGoalLocatorId ? botQuote?.getMessage(referencedGoalLocatorId) : undefined;
+  const referencedGoalExcerpt = referencedGoalOriginal
+    ? botReplyQuoteFor(referencedGoalOriginal)?.excerpt
+    : undefined;
+  const locateReferencedGoal = () => {
+    if (!referencedGoalId || !referencedGoalLocatorId) return;
+    if (botQuote?.locateGoalReference) botQuote.locateGoalReference(referencedGoalLocatorId);
+    else requestAgentBotGoalReferenceLocate(sessionId, referencedGoalLocatorId);
+  };
+  const referencedGoalBar = referencedGoalId ? (
+    <div className="mb-1.5 flex min-w-0 max-w-full">
+      <AgentBotGoalReference
+        goalId={referencedGoalId}
+        messageId={referencedGoalLocatorId}
+        title={referencedGoalTitle}
+        excerpt={referencedGoalExcerpt}
+        onLocate={locateReferencedGoal}
+      />
+    </div>
+  ) : null;
   const handleAddToChat = useCallback(() => {
     if (botQuote && messageClientId) {
       if (!botQuote.quote) return;
@@ -1421,48 +1449,55 @@ export function UserMessage({
             {!attachmentsInBubble && imageAttachmentNodes}
             {!attachmentsInBubble && fileAttachmentNodes}
             {editing && sessionId && messageClientId ? (
-              <UserMessageEditBox
-                sessionId={sessionId}
-                messageClientId={messageClientId}
-                initialText={copyBody}
-                initialSubmitText={editSubmitText}
-                images={images}
-                files={files}
-                workingDir={workingDir}
-                quotesEncoded={quotesEncoded}
-                agentReferences={agentReferences}
-                pastedTextRanges={pastedTextRanges}
-                slashCommandRanges={slashCommandRanges}
-                sessionRunning={sessionRunning}
-                isPendingPersist={isPendingPersist}
-                footer={activityFooter}
-                ownBubble={ownBubble}
-                onRequestStop={stopForEdit}
-                onCancel={exitEditing}
-                onSent={exitEditing}
-                {...(isBlocked
-                  ? {
-                      onCommitOverride: (submission) =>
-                        makerChatStore.resendBlockedMessage(
-                          sessionId,
-                          messageClientId,
-                          submission.text,
-                          {
-                            ...(submission.quotesEncoded ? { quotesEncoded: true } : {}),
-                            ...(submission.agentReferences?.length
-                              ? { agentReferences: submission.agentReferences }
-                              : {}),
-                            ...(submission.pastedTextRanges?.length
-                              ? { pastedTextRanges: submission.pastedTextRanges }
-                              : {}),
-                            ...(submission.slashCommandRanges !== undefined
-                              ? { slashCommandRanges: submission.slashCommandRanges }
-                              : {}),
-                          },
-                        ),
-                    }
-                  : {})}
-              />
+              <>
+                {referencedGoalBar}
+                <UserMessageEditBox
+                  sessionId={sessionId}
+                  messageClientId={messageClientId}
+                  initialText={copyBody}
+                  initialSubmitText={editSubmitText}
+                  images={images}
+                  files={files}
+                  workingDir={workingDir}
+                  quotesEncoded={quotesEncoded}
+                  agentReferences={agentReferences}
+                  pastedTextRanges={pastedTextRanges}
+                  slashCommandRanges={slashCommandRanges}
+                  sessionRunning={sessionRunning}
+                  isPendingPersist={isPendingPersist}
+                  ownBubble={ownBubble}
+                  onRequestStop={stopForEdit}
+                  onCancel={exitEditing}
+                  onSent={exitEditing}
+                  {...(isBlocked
+                    ? {
+                        onCommitOverride: (submission) =>
+                          makerChatStore.resendBlockedMessage(
+                            sessionId,
+                            messageClientId,
+                            submission.text,
+                            {
+                              ...(submission.quotesEncoded ? { quotesEncoded: true } : {}),
+                              ...(submission.agentReferences?.length
+                                ? { agentReferences: submission.agentReferences }
+                                : {}),
+                              ...(submission.pastedTextRanges?.length
+                                ? { pastedTextRanges: submission.pastedTextRanges }
+                                : {}),
+                              ...(submission.slashCommandRanges !== undefined
+                                ? { slashCommandRanges: submission.slashCommandRanges }
+                                : {}),
+                            },
+                          ),
+                      }
+                    : {})}
+                />
+                {activityFooter && (
+                  <div className="flex w-full min-w-0 items-center justify-end">
+                    {activityFooter}
+                  </div>
+                )}
+              </>
             ) : (
               <>
                 {(hasReplyQuote || inlineQuoteCount > 0 || displayBubbleBody.trim() || ghostChipDisplay || attachmentsInBubble) && (
@@ -1475,8 +1510,9 @@ export function UserMessage({
                     {...(inlineQuoteCount === 0 && !displayBubbleBody.trim() && !attachmentsInBubble
                       ? { [SHARE_SOURCE_ATTR]: '' }
                       : {})}
-                    className={cn("select-text", activityFooter && "chat-bubble-with-activity", pendingEditing && "opacity-40 transition-opacity motion-reduce:transition-none")}
+                    className={cn("select-text", pendingEditing && "opacity-40 transition-opacity motion-reduce:transition-none")}
                   >
+                    {referencedGoalBar}
                     {ghostChipDisplay && (
                       <GhostSummonCard
                         directive={ghostChipDisplay}
@@ -1674,7 +1710,6 @@ export function UserMessage({
                         {fileAttachmentNodes}
                       </div>
                     )}
-                    {activityFooter}
                   </ChatBubble>
                 )}
                 {ghostPillDisplay && (
@@ -1692,7 +1727,12 @@ export function UserMessage({
                   </div>
                 )}
                 {historyNotice}
-                {messageActions}
+                {activityFooter ? (
+                  <div className="flex w-full min-w-0 items-center gap-1">
+                    <div className="min-w-0 flex-1">{activityFooter}</div>
+                    {messageActions ? <div className="flex shrink-0 items-center">{messageActions}</div> : null}
+                  </div>
+                ) : messageActions}
                 {dmThread?.thread ? (
                   <BotDmThreadPreview align="right" thread={dmThread.thread} bot={dmThread.bot}
                     unread={dmThread.unread} onOpen={dmThread.open} />

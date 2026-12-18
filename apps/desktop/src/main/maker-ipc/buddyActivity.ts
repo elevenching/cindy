@@ -396,7 +396,7 @@ type ReceiptPorts = Pick<Ports, 'db' | 'assertCurrent' | 'notify' | 'pending' | 
   scheduleDirectReview?(result: DirectResult): void;
   directRootOpen?(parent: string, rootId: string): Promise<boolean>;
   scheduleDuplexSignal?(signal: DuplexExecutionSignal): void;
-  sendDuplexContinuation?(input: { delivery?: 'steer'; parentSessionId: string; childSessionId: string; rootId?: string; sourceClientId?: string; clientId: string; message: string; files?: AgentInputSerializedFile[]; buddyActivity?: MessageSourceBuddyActivityReply }): Promise<SendResult>;
+  sendDuplexContinuation?(input: { delivery?: 'steer'; internalInstruction?: true; parentSessionId: string; childSessionId: string; rootId?: string; sourceClientId?: string; clientId: string; message: string; files?: AgentInputSerializedFile[]; buddyActivity?: MessageSourceBuddyActivityReply }): Promise<SendResult>;
   sendStartupContinuation?(input: { parent: string; child: string; rootId?: string; clientId: string; message: string; buddyActivity?: MessageSourceBuddyActivityReply }): Promise<boolean>;
   readPersistedWorkerTerminal?(sessionId: string, inputId: string): Promise<'completed' | 'failed' | undefined>;
   readDuplexTerminal?(child: string, inputId: string): Promise<'completed' | 'failed' | undefined>;
@@ -1969,6 +1969,7 @@ export function createBuddyActivityService() {
       parentSessionId: intent.senderSessionId, childSessionId: row.childSessionId!, clientId: intent.inputId,
       ...(ctx.duplex && { rootId: ctx.duplex.rootId, sourceClientId: sourceClientId ?? ctx.parallelReplyToClientId }),
       message: text,
+      ...(closeoutAuthorization && { internalInstruction: true as const }),
       buddyActivity: assignmentReplyMeta(activityKey(row), ctx.kind, { activityExecution: true }),
       ...(files?.length && { files }),
     }).catch(() => fail('DELIVERY_UNCONFIRMED', 'Continuation delivery could not be confirmed.'));

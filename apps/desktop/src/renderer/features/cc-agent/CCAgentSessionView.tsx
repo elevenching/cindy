@@ -6750,6 +6750,7 @@ function CCAgentSessionContent({
       setPendingBotReplyQuote(quoteDraftKey, quote);
     },
     locate: (clientId) => requestChatTaskFocus(sessionId, clientId),
+    locateGoalReference: (goalId) => requestChatTaskFocus(sessionId, goalId, 'goal-reference'),
   } : null, [botChatIdentity, botQuoteNames, duplexBot, getQuoteMessage, quoteDraftKey, readOnly, remoteDeviceId, sessionId, showBotReplyTargets]);
   const openVoiceTask = useCallback((clientId: string) => {
     if (sessionId) requestChatTaskFocus(sessionId, clientId);

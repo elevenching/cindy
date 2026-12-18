@@ -2137,7 +2137,7 @@ it.each(['matching report', 'ordinary supplement', 'different lane', 'failed rep
   'scopes closeout resumption to the exact successful handoff after a %s', async scenario => {
     const f = fixture();
     const resumeDuplexCloseout = vi.fn<NonNullable<typeof f.ports.resumeDuplexCloseout>>();
-    const sendDuplexContinuation = vi.fn(async ({ childSessionId }: { childSessionId: string; clientId: string }) =>
+    const sendDuplexContinuation = vi.fn(async ({ childSessionId }: { childSessionId: string; clientId: string; internalInstruction?: true }) =>
       ({ ok: true as const, targetSessionId: childSessionId }));
     const ports = { ...f.ports, sendDuplexContinuation, resumeDuplexCloseout };
     const rootId = 'A';
@@ -2159,6 +2159,7 @@ it.each(['matching report', 'ordinary supplement', 'different lane', 'failed rep
     if (scenario === 'ordinary supplement') {
       await expect(f.service.appendDuplexGoals({ ...target, inputIds: ['new-goal'] }, 'Add new project work', ports, undefined,
         { expectedRevision: assigned.revision })).resolves.toBe(true);
+      expect(sendDuplexContinuation.mock.calls.at(-1)![0].internalInstruction).toBeUndefined();
     }
     const inputId = sendDuplexContinuation.mock.calls.at(-1)![0].clientId;
     const child = { ...execution, inputId };
@@ -2247,6 +2248,7 @@ it('uses the same owner update for two sequential reports and closes out while k
     })).toBe(true);
     const sent = sendDuplexContinuation.mock.calls.at(-1)![0];
     const inputId = sent.clientId;
+    expect(sent.internalInstruction).toBe(true);
     const ownerRequest = { parentSessionId: 'lead', childSessionId: project.sessionId, activityId: project.id,
       rootId, sourceClientId: 'finish', permissionMode: 'ask', authoredText };
     const ledger = { db, assertCurrent: () => undefined };

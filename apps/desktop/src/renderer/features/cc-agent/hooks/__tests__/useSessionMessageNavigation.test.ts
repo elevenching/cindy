@@ -98,6 +98,22 @@ it('leaves the section for an ordinary task focus and ignores an older pending s
   expect(error).not.toHaveBeenCalled();
 });
 
+it('locates a referenced goal message around history and reports when it is unavailable', async () => {
+  const load = vi.spyOn(makerChatStore, 'loadAroundMessageClientId')
+    .mockResolvedValueOnce({ ...target, clientId: 'referenced-goal' });
+  const error = vi.spyOn(toast, 'error').mockReturnValue('failed');
+  const snapshot = { ...makerChatStore.getSnapshot(sessionId), messages: [] };
+  vi.spyOn(makerChatStore, 'getSnapshot').mockReturnValue(snapshot);
+  const { result } = renderHook(() => useSessionMessageNavigation(sessionId, null, undefined, true));
+  await act(async () => { requestChatTaskFocus(sessionId, 'referenced-goal', 'goal-reference'); });
+  expect(load).toHaveBeenCalledWith(sessionId, 'referenced-goal', { radius: 60 });
+  expect(result.current.focusedMessageTarget?.clientId).toBe('referenced-goal');
+  expect(error).not.toHaveBeenCalled();
+  load.mockResolvedValueOnce(null);
+  await act(async () => { requestChatTaskFocus(sessionId, 'missing-goal', 'goal-reference'); });
+  expect(error).toHaveBeenCalledWith('The referenced message is no longer available.');
+});
+
 it('does not let a superseded route overwrite a newer history result or consume a replacement route', async () => {
   const { result, location, error, consume } = await readingSession();
   const missing = { ...jump, messageClientId: 'missing' };

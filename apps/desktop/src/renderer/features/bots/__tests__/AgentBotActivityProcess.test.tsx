@@ -950,6 +950,18 @@ it('retains completed activity links alongside queued, failed and unconfirmed in
   });
 });
 
+it('keeps a long target title visible, truncated and complete on hover', () => {
+  const title = 'Audit the complete execution history and close out every retained worktree carefully';
+  render(<AgentBotUserActivityFooter clientId="user-message" meta={{
+    rootId: 'long-target', state: 'completed', surface: 'agent-duplex',
+    targets: [{ rootId: 'long-target', state: 'completed', speakerLabel: title }],
+  }} botId="bot-1" sessionId="lead-1" />);
+  const button = screen.getByTitle('bots.duplex.viewActivity · ' + title);
+  expect(button.className).not.toContain('opacity-0');
+  expect(button.querySelector('span')?.className).toContain('truncate');
+  expect(button.textContent).toBe('bots.duplex.viewActivity · ' + title);
+});
+
 it('shows the localized failure reason beside a failed input status', () => {
   render(<AgentBotUserActivityFooter clientId="user-message" meta={{
     rootId: 'r-failed', state: 'failed', surface: 'agent-duplex',
@@ -971,6 +983,8 @@ it('folds silent dispatch and continuation into one trigger and opens each exact
     ],
   }} botId="bot-1" sessionId="lead-1" />);
   const trigger = screen.getByRole('button', { name: 'bots.duplex.viewActivities' });
+  expect(trigger.className).not.toContain('opacity-0');
+  expect(trigger.getAttribute('title')).toBe('bots.duplex.viewActivities\nFirst\nSecond');
   expect(screen.queryByRole('dialog')).toBeNull();
   for (const [title, label, rootClientId] of [['First', 'dispatched', 'first'], ['Second', 'continued', 'second']]) {
     fireEvent.click(trigger);

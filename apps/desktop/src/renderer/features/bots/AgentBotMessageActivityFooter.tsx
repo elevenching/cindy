@@ -80,12 +80,12 @@ function ActivityFooter({ children, align, wrap }: { children: ReactNode; align:
     data-agent-bot-activity-footer=""
     data-chat-copy-exclude
     {...{ [SHARE_EXCLUDE_ATTR]: '' }}
-    className={cn('mt-1 flex w-0 min-w-full select-none items-center gap-1 text-12 text-[var(--text-secondary)]',
+    className={cn('flex min-w-0 select-none items-center gap-1 text-12 text-[var(--text-secondary)]',
       wrap ? 'min-h-7 flex-wrap' : 'h-7', align === 'end' ? 'justify-end' : 'justify-start')}
   >{children}</div>;
 }
 
-const activityButtonClass = 'inline-flex h-full min-w-0 max-w-full items-center gap-1 rounded-md px-1 text-12 hover:text-foreground [@media(hover:hover)_and_(pointer:fine)]:opacity-0 group-hover/message:opacity-100 group-focus-within/message:opacity-100 focus-visible:opacity-100 aria-expanded:opacity-100 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]';
+const activityButtonClass = 'inline-flex h-full min-w-0 max-w-full items-center gap-1 rounded-md px-1 text-12 text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)] aria-expanded:bg-[var(--surface-hover)] aria-expanded:text-foreground';
 
 function ActivityLabel({ action, title }: { action: string; title?: string }) {
   return <>
@@ -176,6 +176,9 @@ export function AgentBotUserActivityFooter({ meta, clientId, supplementRootId, b
   const action = multi ? t('bots.duplex.viewActivities', { total: entries.length })
     : t(primary?.target.supplement ? 'bots.duplex.supplementActivity' : 'bots.duplex.viewActivity');
   const title = multi ? undefined : primary?.title;
+  const buttonTitle = multi
+    ? [action, ...entries.map((entry, index) => entry.title || (t('bots.activity.title') + ' ' + (index + 1)))].join('\n')
+    : title ? action + ' · ' + title : action;
   const open = (entry: typeof primary) => {
     if (!botId || !sessionId || !entry) return;
     void openActivity({ botId, sessionId }, entry.target.rootId, entry.title).catch(() => toast.error(t('bots.dmThread.openFailed')));
@@ -187,7 +190,7 @@ export function AgentBotUserActivityFooter({ meta, clientId, supplementRootId, b
         <button type="button" className={activityButtonClass}
           aria-haspopup={multi ? 'dialog' : undefined}
           aria-expanded={multi ? expanded : undefined}
-          title={title ? action + ' · ' + title : action}
+          title={buttonTitle}
           onClick={event => {
             if (multi) return;
             event.preventDefault();

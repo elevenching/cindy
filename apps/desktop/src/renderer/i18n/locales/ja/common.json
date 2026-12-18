@@ -16074,6 +16074,8 @@
     "duplex": {
       "supplement": "補足する",
       "supplementTo": "引用 · {{title}}",
+      "referenceMessageFallback": "元のメッセージ {{id}}",
+      "referenceUnavailable": "参照されたメッセージは利用できません。",
       "supplementHere": "このアクティビティに追記",
       "supplementInMain": "引用",
       "inputFailed": "今回の返信は完了しませんでした。",

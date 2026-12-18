@@ -16155,6 +16155,8 @@
     "duplex": {
       "supplement": "Aktivität ergänzen",
       "supplementTo": "Verweisen · {{title}}",
+      "referenceMessageFallback": "Ursprüngliche Nachricht {{id}}",
+      "referenceUnavailable": "Die referenzierte Nachricht ist nicht mehr verfügbar.",
       "supplementHere": "Zu dieser Aktivität ergänzen",
       "supplementInMain": "Verweisen",
       "inputFailed": "Diese Antwort wurde nicht abgeschlossen.",

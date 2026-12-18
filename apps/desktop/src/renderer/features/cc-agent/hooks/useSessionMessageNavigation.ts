@@ -81,6 +81,9 @@ export function useSessionMessageNavigation(
         return;
       }
       changeReadingLocation(null);
+      const missingKey = source === 'goal-reference'
+        ? 'bots.duplex.referenceUnavailable'
+        : 'ccAgent.search.jumpFailed';
       if (hasChatTaskFocusTarget(makerChatStore.getSnapshot(sessionId), clientId)) {
         requestFocusMessage(clientId);
         return;
@@ -93,7 +96,7 @@ export function useSessionMessageNavigation(
             requestFocusMessage(message?.clientId ?? clientId);
             return;
           }
-          toast.error(t('ccAgent.search.jumpFailed'));
+          toast.error(t(missingKey));
         })
         .catch((err) => {
           if (!current()) return;
@@ -102,7 +105,7 @@ export function useSessionMessageNavigation(
             return;
           }
           log.warn('Failed to load chat task focus context:', err);
-          toast.error(t('ccAgent.search.jumpFailed'));
+          toast.error(t(missingKey));
         });
     });
     return () => {

@@ -16074,6 +16074,8 @@
     "duplex": {
       "supplement": "補述",
       "supplementTo": "引用 · {{title}}",
+      "referenceMessageFallback": "原訊息 {{id}}",
+      "referenceUnavailable": "引用的原訊息已不可用",
       "supplementHere": "補於此事",
       "supplementInMain": "引用",
       "inputFailed": "此答未竟。",

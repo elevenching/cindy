@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
-import { CornerUpRight, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { openDmThreadTab } from '@/features/right-sidebar/lib/openTopicTab';
 import { toast } from '@/lib/toast';
+import { cn } from '@/lib/utils';
 import type { AgentBotActivityArchiveRequest, AgentBotActivityItem, AgentBotActivityQuery } from '../../../shared/agentBotActivities';
 import { formatTopicTabTitle } from './botGroupSidebarSession';
 import { clearAgentBotActivityTarget, clearAgentBotActivityTargetForRoot, useAgentBotActivityTarget } from './agentBotActivityTarget';
+import { AgentBotGoalReference, requestAgentBotGoalReferenceLocate } from './AgentBotGoalReference';
 import { useAgentBotActivities } from './useAgentBotActivities';
 
 export const agentBotActivityPhase = {
@@ -156,17 +157,30 @@ export function AgentBotActivityComposerTarget({ sessionId, botId }: { sessionId
     if (!botId || !target || !rows) return;
     if (!rows[0]?.canSupplement) clearAgentBotActivityTarget(target);
   }, [botId, rows, target]);
-  return target ? <AgentBotActivityReference title={rows?.[0]?.title || target.title} onClear={() => clearAgentBotActivityTarget(target)} /> : null;
+  const messageId = rows?.[0]?.sourceClientId ?? target?.rootId;
+  return target ? <AgentBotActivityReference
+    goalId={target.rootId}
+    messageId={messageId}
+    title={rows?.[0]?.title || target.title}
+    onLocate={() => messageId && requestAgentBotGoalReferenceLocate(sessionId, messageId)}
+    onClear={() => clearAgentBotActivityTarget(target)}
+  /> : null;
 }
 
-export function AgentBotActivityReference({ title, onClear }: { title: string; onClear?: () => void }) {
-  const { t } = useTranslation();
-  return <div className="flex min-h-7 min-w-0 items-center gap-2 px-2 text-12 text-[var(--text-secondary)]">
-    <CornerUpRight size={14} aria-hidden className="shrink-0" />
-    <span className="truncate" title={title}>{t('bots.duplex.supplementTo', { title })}</span>
-    {onClear && <button type="button" aria-label={t('bots.duplex.cancelSupplement')} onClick={onClear}
-      className="grid size-7 shrink-0 place-items-center rounded-lg hover:bg-[var(--surface-hover)]">
-      <X size={14} aria-hidden />
-    </button>}
-  </div>;
+export function AgentBotActivityReference({ goalId, messageId, title, onClear, onLocate, className }: {
+  goalId?: string;
+  messageId?: string;
+  title: string;
+  onClear?: () => void;
+  onLocate?: () => void;
+  className?: string;
+}) {
+  return <AgentBotGoalReference
+    goalId={goalId ?? title}
+    messageId={messageId}
+    title={title}
+    onLocate={onLocate}
+    onClear={onClear}
+    className={cn('px-2', className)}
+  />;
 }

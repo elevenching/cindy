@@ -15,6 +15,7 @@ export interface BotChatQuoteValue {
   showReplyTargets: boolean;
   quote?: (quote: ChatReplyQuote) => void;
   locate: (clientId: string) => void;
+  locateGoalReference?: (goalId: string) => void;
 }
 
 const BotChatQuoteContext = createContext<BotChatQuoteValue | null>(null);

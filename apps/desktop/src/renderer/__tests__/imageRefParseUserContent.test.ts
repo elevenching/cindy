@@ -121,6 +121,20 @@ describe('parseUserContent — string input', () => {
     });
   });
 
+  it('retains the explicit referenced goal separately from the supplement target', () => {
+    const raw = JSON.stringify({
+      text: '看下这个目标', images: [], files: [],
+      activityRootId: 'supplement-goal', referencedGoalId: 'referenced-goal',
+    });
+    expect(parseUserContent(raw)).toEqual({
+      text: '看下这个目标', images: [], files: [],
+      activityRootId: 'supplement-goal', referencedGoalId: 'referenced-goal',
+    });
+    expect(parseUserContent(JSON.stringify({ text: '忽略非法引用', referencedGoalId: '  ' }))).toEqual({
+      text: '忽略非法引用', images: [], files: [],
+    });
+  });
+
   it('parses a stringified {text, images, files} payload with empty files', () => {
     const raw = stringifyUserContent('still has file slot', [], []);
     expect(parseUserContent(raw)).toEqual({

@@ -305,6 +305,10 @@ export const AssistantMessage = memo(function AssistantMessage({
     />
   ) : null;
 
+  const activityReplyLink = currentSessionId && botQuote?.agentBotId && agentBotActivityId ? (
+    <AgentBotActivityReplyLink botId={botQuote.agentBotId} sessionId={currentSessionId} rootId={agentBotActivityId} speakerLabel={agentBotSpeakerLabel} />
+  ) : null;
+
   return (
     <div
       data-selection-quote-scope=""
@@ -316,8 +320,7 @@ export const AssistantMessage = memo(function AssistantMessage({
         data-plugin-appearance-speaker="assistant"
         bare={!botBubble}
         {...(botBubble ? { 'data-bot-reply-bubble': '' } : {})}
-        className={botBubble ? cn(CHAT_BUBBLE_COLUMN_CLASS, activityQuestion || hasRichAnswer(content) ? 'w-full' : 'w-fit',
-          currentSessionId && botQuote?.agentBotId && agentBotActivityId && 'chat-bubble-with-activity') : undefined}
+        className={botBubble ? cn(CHAT_BUBBLE_COLUMN_CLASS, activityQuestion || hasRichAnswer(content) ? 'w-full' : 'w-fit') : undefined}
       >
         {botBubble && botQuote && messageClientId ? (
           <BotChatReplyTarget message={{ clientId: messageClientId, replyToClientId }} agentBotReplySourceIds={agentBotReplySourceIds} agentBotActivityId={agentBotActivityId} context={botQuote} />
@@ -393,11 +396,13 @@ export const AssistantMessage = memo(function AssistantMessage({
             hostSessionId={currentSessionId} messageClientId={messageClientId} />
         ) : null}
         {modelMismatch && <ModelMismatchNotice mismatch={modelMismatch} />}
-        {currentSessionId && botQuote?.agentBotId && agentBotActivityId && (
-          <AgentBotActivityReplyLink botId={botQuote.agentBotId} sessionId={currentSessionId} rootId={agentBotActivityId} speakerLabel={agentBotSpeakerLabel} />
-        )}
       </ChatBubble>
-      {botBubble && actionBar}
+      {botBubble && (activityReplyLink || actionBar ? (
+        <div className="flex w-full min-w-0 items-center gap-1">
+          {activityReplyLink ? <div className="min-w-0 flex-1">{activityReplyLink}</div> : null}
+          {actionBar ? <div className="flex shrink-0 items-center">{actionBar}</div> : null}
+        </div>
+      ) : null)}
       {dmThread?.thread && !isStreaming ? (
         <BotDmThreadPreview thread={dmThread.thread} bot={dmThread.bot} unread={dmThread.unread} onOpen={dmThread.open} />
       ) : null}
@@ -427,7 +432,12 @@ export const AssistantMessage = memo(function AssistantMessage({
             data={{ ...card }} sessionId={currentSessionId} attached />)}
         </div>
       ) : null}
-      {!botBubble && actionBar}
+      {!botBubble && (activityReplyLink || actionBar ? (
+        <div className="flex w-full min-w-0 items-center gap-1">
+          {activityReplyLink ? <div className="min-w-0 flex-1">{activityReplyLink}</div> : null}
+          {actionBar ? <div className="flex shrink-0 items-center">{actionBar}</div> : null}
+        </div>
+      ) : null)}
     </div>
   );
 });
