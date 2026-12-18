@@ -62,6 +62,7 @@ export interface AgentBotActivityIdentity {
 
 export interface AgentBotInputTarget extends AgentBotActivityIdentity {
   goalUpdate?: { title: string; description: string };
+  executionNote?: { sessionId: string; progress: string; at: number };
   directSession?: { projectPath: string | null } | { sessionId: string; delivery?: 'steer' } | { current: true; delivery?: 'steer' };
   rootId: string;
   rootInputId?: string;

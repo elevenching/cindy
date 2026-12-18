@@ -4660,6 +4660,17 @@ describe('AgentInputCoordinator send transaction', () => {
     expect(h.coordinator.getAcceptedInputProvenance(sid)).toMatchObject({ clientId: 'human', authoredText: 'New direction', originKind: undefined });
   });
 
+  it('allows an owner file-only task message without granting privileged text actions or replaying retries', () => {
+    const { coordinator } = createHarness();
+    const item = makeItem('local', '', { autoReviewUserText: '', files: [
+      { id: 'photo', name: 'photo.png', path: '', ext: '.png', size: 8, category: 'image', mimeType: 'image/png' },
+    ] });
+    expect(coordinator.isExecutionChatInput(item)).toBe(true);
+    expect(coordinator.isExecutionChatInput({ ...item, retrySourceClientId: 'previous' })).toBe(false);
+    expect(coordinator.isExecutionChatInput({ ...item, silent: true })).toBe(false);
+    expect(coordinator.isExecutionChatInput({ ...item, autoReviewUserText: { kind: 'agent-request' } })).toBe(false);
+  });
+
   it.each([
     ['owner-typed text', {}, true],
     ['another task', { origin: { kind: 'session' as const, senderSessionId: 'other', displayText: 'update' } }, false],
@@ -4675,7 +4686,9 @@ describe('AgentInputCoordinator send transaction', () => {
     const h = createHarness(), sid = 'owner-authored-input';
     h.sendToAgent.mockImplementationOnce(async () => { h.setRunning(true); return sendSuccess(); });
     expect(h.coordinator.isActiveInputOwnerAuthored(sid)).toBe(false);
-    h.coordinator.enqueue(sid, { ...makeItem('input', 'Update Cindy'), autoReviewUserText: 'Update Cindy', ...patch } as AgentInputQueuedMessage);
+    const item = { ...makeItem('input', 'Update Cindy'), autoReviewUserText: 'Update Cindy', ...patch } as AgentInputQueuedMessage;
+    expect(h.coordinator.isExecutionChatInput(item)).toBe(expected);
+    h.coordinator.enqueue(sid, item);
     await flush();
     expect(h.coordinator.isActiveInputOwnerAuthored(sid)).toBe(expected);
     h.setRunning(false); h.coordinator.onTurnEvent(sid, 'done');

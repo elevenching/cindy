@@ -191,20 +191,20 @@ export async function readAgentBotActivityInbox(
   db: DbClient['drizzle'],
   query: AgentBotActivityQuery,
   bot: { botId: string; clearedAt: number | null },
-  projectRows: readonly { rootId: string; view: BuddyActivityView }[],
+  projectRows: readonly { rootId: string; view: BuddyActivityView; startedAt?: number; updatedAt?: number }[],
   pending: (sessionId: string) => boolean,
   activityRunning: (sessionId: string) => boolean = () => false,
   excludeInputId?: string,
   completeIndex = false,
 ): Promise<AgentBotActivityItem[]> {
-  const projects = new Map<string, BuddyActivityView[]>();
+  const projects = new Map<string, (typeof projectRows)[number][]>();
   for (const row of projectRows) {
     const existing = projects.get(row.rootId) ?? [];
-    existing.push(row.view);
+    existing.push(row);
     projects.set(row.rootId, existing);
   }
   const activeProjectIds = [...projects].filter(([, rows]) =>
-    rows.some(row => row.phase !== 'completed' && row.phase !== 'failed')).map(([id]) => id);
+    rows.some(row => row.view.phase !== 'completed' && row.view.phase !== 'failed')).map(([id]) => id);
 
   const root = duplexRoot;
   const state = duplexState;
@@ -220,7 +220,8 @@ export async function readAgentBotActivityInbox(
           and json_extract(source_target.value, '$.rootInputId') = ${legacySource.clientId})
       limit 1
     ) end`;
-  const updatedAt = sql<number>`max(${messages.createdAt})`;
+  const noteAt = sql<number>`coalesce(json_extract(duplex_target.value, '$.executionNote.at'), 0)`;
+  const updatedAt = sql<number>`max(max(${messages.createdAt}, ${noteAt}))`;
   const archiveTime = sql<number | null>`max(${archivedAt})`;
   const sortTime = query.archived ? archiveTime : updatedAt;
   const running = sql<number>`max(case when ${state} in ('accepted', 'running') then 1 else 0 end)`;
@@ -273,15 +274,19 @@ export async function readAgentBotActivityInbox(
   const sources = new Map(sourceRows.map(row => [row.root, row]));
   const goalTitle = sql<string | null>`json_extract(duplex_target.value, '$.goalUpdate.title')`;
   const failureReason = sql<string | null>`case when ${state} = 'failed' then json_extract(duplex_target.value, '$.failureReason') end`;
-  const updates = await db.select({ root, goalTitle, failureReason,
+  const updates = await db.select({ root, goalTitle, failureReason, noteAt,
+    noteSession: sql<string | null>`json_extract(duplex_target.value, '$.executionNote.sessionId')`,
+    progress: sql<string | null>`json_extract(duplex_target.value, '$.executionNote.progress')`,
     description: sql<string | null>`json_extract(duplex_target.value, '$.goalUpdate.description')` }).from(messages)
     .innerJoin(duplexTargets, sql`true`)
     .where(and(visibleInChat, inArray(root, ids), duplexSurface, excludeInputId ? ne(messages.clientId, excludeInputId) : undefined,
-      or(isNotNull(goalTitle), sql`length(trim(${failureReason})) > 0`)))
+      or(isNotNull(goalTitle), gt(noteAt, 0), sql`length(trim(${failureReason})) > 0`)))
     .orderBy(desc(messages.createdAt), desc(sql`${messages}.rowid`));
   const goals = new Map<string, { title: string; description: string }>();
+  const notes = new Map<string, typeof updates[number]>();
   const failureReasons = new Map<string, string>();
   for (const row of updates) {
+    if (row.noteSession && row.progress && !notes.has(row.noteSession)) notes.set(row.noteSession, row);
     if (row.goalTitle && row.description && !goals.has(row.root)) goals.set(row.root, { title: row.goalTitle, description: row.description });
     if (row.failureReason && !failureReasons.has(row.root)) failureReasons.set(row.root, row.failureReason);
   }
@@ -299,7 +304,7 @@ export async function readAgentBotActivityInbox(
         and coalesce(json_extract(duplex_target.value, '$.deliveredToActivity'), 0) = 0
         and coalesce(json_extract(duplex_target.value, '$.delegated'), 0) = 0)`))) : [];
   const executionIds = query.rootId
-    ? [...new Set((projects.get(rows[0]!.root) ?? []).flatMap(project => project.sessionId ? [project.sessionId] : []))]
+    ? [...new Set((projects.get(rows[0]!.root) ?? []).flatMap(({ view }) => view.sessionId ? [view.sessionId] : []))]
     : [];
   const executions = executionIds.length ? await db.select({ id: sessions.id, title: sessions.title })
     .from(sessions).where(and(inArray(sessions.id, executionIds), ne(sessions.status, 'deleted'))) : [];
@@ -307,9 +312,16 @@ export async function readAgentBotActivityInbox(
   return rows.map(row => {
     const source = sources.get(row.root);
     const lane = lanes.get(row.root);
-    const related = (projects.get(row.root) ?? []).map(project => {
+    const executionTimes: NonNullable<AgentBotActivityItem['executionTimes']> = {};
+    const related = (projects.get(row.root) ?? []).map(({ view: project, startedAt, updatedAt }) => {
       const title = project.sessionId ? executionTitles.get(project.sessionId) : undefined;
-      return title && title !== DEFAULT_DRAFT_SESSION_TITLE ? { ...project, title } : project;
+      const note = project.sessionId && notes.get(project.sessionId);
+      const latest = note && note.root === row.root && note.noteAt >= (updatedAt ?? row.updatedAt) ? note : undefined;
+      if (query.transcript && startedAt !== undefined && updatedAt !== undefined) {
+        executionTimes[project.id] = { startedAt, updatedAt: latest?.noteAt ?? updatedAt };
+      }
+      return { ...project, ...(title && title !== DEFAULT_DRAFT_SESSION_TITLE && { title }),
+        ...(latest && { progress: latest.progress }) };
     });
     const reviewing = related.some(project => project.phase === 'reviewing');
     const state: AgentBotActivityItem['state'] =
@@ -334,7 +346,7 @@ export async function readAgentBotActivityInbox(
       ...(row.archivedAt === null ? {} : { archivedAt: row.archivedAt }),
       ...(failureReason ? { failureReason } : {}),
       ...(query.rootId && { inputRevision: row.inputRevision }),
-      ...(query.transcript && { sourceClientId: row.sourceClientId, queuedInputs: queue?.count ?? 0 }),
+      ...(query.transcript && { sourceClientId: row.sourceClientId, queuedInputs: queue?.count ?? 0, executionTimes }),
       ...(source?.closeout && { closeout: readCloseout(source.closeout, row.updatedAt, row.inputRevision) }),
       ...(source?.lifecycle && readLifecycleSummary(source.lifecycle, row.root) && { lifecycle: readLifecycleSummary(source.lifecycle, row.root) }) };
   });

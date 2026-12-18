@@ -169,7 +169,8 @@ import { clearAgentBotCacheDiagnostics } from '../maker-host/agent-bot-cache-dia
 import { captureClaudeModelWait } from '../maker-host/claude-model-wait.js';
 import { subscribeCodexTurnProgress } from '../maker-host/codex-turn-progress.js';
 import { goalCloseoutReview, readGoalCloseoutDecision } from './agentBotGoalReview.js';
-import { publicReply, selectDirectTasks, type DirectResult } from './agentBotDirect.js';
+import { publicReply, selectDirectTasks, type DirectResult, type ExecutionEvent } from './agentBotDirect.js';
+import { createExecutionBridge, recentExecutionChats } from './agentBotExecutionBridgeCore.js';
 import { AgentBotModelSwitchUnavailable, createAgentBotRoutingRuntimePool } from './agentBotRoutingRuntime.js';
 import { resolveAgentBotMainChatRoute, type AgentBotDiscriminatorRoute } from './agentBotMainChatRoute.js';
 import { agentBotPreparation, routeAgentBotBatch, routeAgentBotInput, type AgentBotRoutingOptions } from './agentBotRoutingHistory.js';
@@ -18341,6 +18342,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       owner.assertCurrent();
       if (!await isAgentBotExecutionScope(owner.db, session.id)) return;
       owner.assertCurrent();
+      if (await executionBridge.finish(executionPorts(owner), session.id, receipt.inputId,
+        { outcome, outputId, activeInputId: receipt.activeInputId })) return;
       return buddyReceiptTerminal?.(session, receipt, outcome, outputId, Promise.resolve());
     }).catch(() => log.warn('Buddy activity turn terminal could not be reconciled'));
   };
@@ -20053,14 +20056,34 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     coordinationJobs.clear();
   });
 
-  async function reviewGoal(owner: BuddyOwner, parent: string, rootId: string, instructions: string, signal: AbortSignal): Promise<string> {
+  const executionBridge = createExecutionBridge(() => log.warn('Agent Bot execution conversation review deferred'));
+  const executionPorts = (owner: BuddyOwner): Parameters<typeof executionBridge.accept>[0] => ({
+    ...owner,
+    available: sessionId => !isSessionSharedTaskActive(sessionId),
+    review: ({ parent, rootId }, event) => reviewGoal(owner, parent, rootId,
+      'Review this already accepted execution conversation. No dispatch or lifecycle action.', coordinationController.signal, event),
+    publish: ({ parent, rootId, anchor }, publicationId, text, current) =>
+      owner.publish(parent, publicationId, text, current, undefined,
+        { rootId, inputIds: [anchor], origin: 'activity_post', messageKind: 'progress', turnId: publicationId }),
+  });
+
+  async function acceptExecutionChat(sessionId: string, item: AgentInputQueuedMessage) {
+    if (!inputCoordinator.isExecutionChatInput(item) || isAppSessionBoundaryPending() || !getCurrentDbClientSnapshot()) return;
+    const owner = buddyActivityOwner();
+    const ids = inputCoordinator.getActiveInputClientIds(sessionId);
+    await executionBridge.accept(executionPorts(owner), sessionId, item.clientId, ids)
+      .catch(() => log.warn('Agent Bot execution conversation input could not be recorded'));
+  }
+
+  async function reviewGoal(owner: BuddyOwner, parent: string, rootId: string, instructions: string, signal: AbortSignal,
+    conversation?: ExecutionEvent): Promise<string> {
     let answer: string | undefined;
     await agentBotDuplex.review(parent, async (reviewSignal, activities) => {
       const combined = AbortSignal.any([signal, reviewSignal]);
       combined.throwIfAborted();
       owner.assertCurrent();
       await submitBuddyParallelInput(parent, undefined, owner.assertCurrent, true, undefined, undefined,
-        [], undefined, undefined, undefined, undefined, { goal: { rootId, instructions }, signal: combined, activities,
+        [], undefined, undefined, undefined, undefined, { goal: { rootId, instructions, conversation }, signal: combined, activities,
           receive(text) { answer = text; } });
     });
     owner.assertCurrent();
@@ -22118,6 +22141,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       await assertRouting();
       const restorable = new Set(archived.map(item => item.rootId));
       const taskStatus = new Map(taskRows.filter(row => !isSessionSharedTaskActive(row.id)).map(row => [row.id, row.status]));
+      const selectedTasks = !includeTasks ? [] : selectDirectTasks(projects, taskStatus, current, restorable,
+        requestedRoots ?? new Set([input.activityRootId, input.referencedGoalId, resolvedQuotedId].filter((id): id is string => !!id)));
+      const conversations = await recentExecutionChats(owner, sessionId, selectedTasks.flatMap(({ project, archived }) =>
+        archived ? [] : [{ sessionId: project.sessionId, activityId: project.rootId }]));
       const scope = [sessionId, start.botId, start.session.clearedAt];
       const previews = new Map<string, symbol>();
       const showPreview = (inputId: string, text?: string) => {
@@ -22133,10 +22160,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         sessionTools: {
           sessionId, assistant: { name: currentBuddy.name, identity: currentBuddy.identity, memory: memory?.slice(0, 4000) },
           projects: catalog?.ok ? catalog.paths : [],
-          tasks: !includeTasks ? [] : selectDirectTasks(projects, taskStatus, current, restorable,
-            requestedRoots ?? new Set([input.activityRootId, input.referencedGoalId, resolvedQuotedId].filter((id): id is string => !!id))).map(({ project: p, archived }) => ({
+          tasks: selectedTasks.map(({ project: p, archived }) => ({
             archived,
-            activityId: p.rootId, sessionId: p.sessionId, title: p.goal, phase: p.view.phase,
+            conversation: conversations.get(p.sessionId),
+            activityId: p.rootId, sessionId: p.sessionId, title: inboxByRoot.get(p.rootId)?.title ?? p.goal, phase: p.view.phase,
             projectPath: p.view.projectPath ?? null, progress: p.view.progress?.slice(0, 240),
             result: (p.conclusion ?? (p.held ? p.directResult?.conclusion : undefined))?.slice(0, 600),
             queued: inputCoordinator.getPendingQueueLength(p.sessionId),
@@ -23084,7 +23111,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (!root) throw new Error('Goal unavailable.');
         const projects = await buddyActivities.listDuplexProjects(sessionId, ports, { exhaustive: true });
         const options = await prepareRouting([{ clientId: latest?.id ?? root.clientId, text: '' }, review.activities, signal], undefined, undefined, projects);
-        const key = createHash('sha256').update(JSON.stringify([rootId, instructions])).digest('hex');
+        const key = createHash('sha256').update(JSON.stringify(review.goal.conversation
+          ? [rootId, instructions, review.goal.conversation] : [rootId, instructions])).digest('hex');
         const decision = await routeAgentBotInput({ ...options, input: { clientId: 'goal-review:' + key, text: '' },
           attachments: [], goalReview: review.goal });
         signal.throwIfAborted();
@@ -23231,6 +23259,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   agentBotStartupRecoveryRunner = async () => {
     if (!app.isPackaged && process.env.XDT_SCHEDULER_PASSIVE === '1') return;
     const owner = buddyActivityOwner();
+    await executionBridge.recover(executionPorts(owner)).catch(() => log.warn('Agent Bot execution conversation recovery deferred'));
     await resumePendingAgentBotLifecycles(owner).catch(() => log.warn('Agent Bot lifecycle recovery deferred'));
     await recoverLayeredCloseoutReceipts(owner).catch(() => log.warn('Agent Bot layered closeout receipt recovery deferred'));
     const deliveredCloseouts = await owner.db.select({ parent: messages.sessionId, rootId: duplexRoot, inputId: messages.clientId })
@@ -24326,8 +24355,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         }
       }
       detail.materials = [...materials];
-      detail.executionTimes = Object.fromEntries(projects.map(project => [project.activityId,
-        { startedAt: project.startedAt, updatedAt: project.updatedAt }]));
       const page = await readAgentBotActivityTranscript(owner.db, {
         sessionId, rootId: detail.rootId, clearedAt: original.session.clearedAt, before,
       }, detail.projects.map(project => project.id));
@@ -32818,7 +32845,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     supersedeRetriedUserTurn,
     getLastAssistantTranscriptUuid,
     onSteerAccepted: async (sessionId, item) => {
-      if (!item.autoResume && !item.silent && item.origin?.kind !== 'scheduler') void touchSessionActivityInDb(sessionId);
+      if (!item.autoResume && !item.silent && item.origin?.kind !== 'scheduler') {
+        void touchSessionActivityInDb(sessionId);
+        await acceptExecutionChat(sessionId, item);
+      }
       void settleTaskActionInput(item).catch(() => undefined);
       orcaInterAgentDispatcher.discardQueuedOrcaInterAgentAcceptedCallback(item.clientId);
     },
@@ -32877,6 +32907,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       settleBuddyDecisionDispatch(sessionId, item, 'started');
       if (!item.autoResume && !item.silent && item.origin?.kind !== 'scheduler') {
         void touchSessionActivityInDb(sessionId, preVendorDispatchAt);
+        await acceptExecutionChat(sessionId, item);
       }
       void settleTaskActionInput(item).catch(() => undefined);
       if (item.autoResume === true && item.autoResumeInfo?.reason === USAGE_LIMIT_RESET_AUTO_RESUME_REASON) {

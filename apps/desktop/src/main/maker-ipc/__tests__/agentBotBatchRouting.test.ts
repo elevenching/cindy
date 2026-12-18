@@ -1760,6 +1760,34 @@ it('interrupts private synthesis for owner messages then revisits the result', a
   expect(h.trace.at(-1)).toBe('revised');
 });
 
+it('keeps task conversations in one private review stream and rejects redispatch', async () => {
+  const review = { disposition: 'silent', progress: '已核实金额' };
+  const fixture = await classifier({ targets: [], review }, { targets: [], review });
+  for (const source of ['execution_user_input', 'execution_result'] as const) {
+    const conversation = { source, sessionId: 'S', inputId: 'local', text: '直接核实', attachments: [],
+      ...(source === 'execution_result' && { outcome: 'completed' as const, answer: '153' }) };
+    const goalReview = { rootId: '运输', instructions: 'Review', conversation };
+    const route = await routeAgentBotInput(fixture.options(source, '', { sessionTools, goalReview }));
+    expect(route).toMatchObject({ targets: [], reply: JSON.stringify(review) });
+    expect(JSON.parse(fixture.calls.at(-1)!)).toMatchObject({ source, conversation });
+    const bad = { targets: [{ activityId: '运输', send_to_session: { target_session_id: 'S' } }], review };
+    const unsafe = await classifier(bad, bad);
+    await expect(routeAgentBotInput(unsafe.options('unsafe', '', { sessionTools, goalReview }))).rejects.toThrow();
+  }
+  expect(fixture.prompts).toEqual([directInstructions, directInstructions]);
+});
+
+it('can answer a follow-up from silent task context after a fresh start without sending work', async () => {
+  const conversation = { source: 'execution_result' as const, sessionId: 'S', inputId: 'local', text: '重新核对',
+    attachments: [], outcome: 'completed' as const, answer: '金额为 157，未上线' };
+  const fixture = await classifier({ targets: [], reply: '校正后是 157，尚未上线。' });
+  const route = await routeAgentBotInput(fixture.options('ask', '现在的金额是多少？', {
+    sessionTools: { ...sessionTools, tasks: [{ ...sessionTools.tasks[0]!, conversation }] },
+  }));
+  expect(JSON.parse(fixture.calls[0]!)).toMatchObject({ sessionTools: { tasks: [{ conversation }] } });
+  expect(route).toMatchObject({ targets: [], reply: '校正后是 157，尚未上线。' });
+});
+
 it('accepts private synthesis or a bounded wait but never gives receipts dispatch authority', async () => {
   const target = { new: { kind: 'project', goal: 'bad' }, send_to_session: { project_path: '/work' } };
   const result = { parent: 'main', activityId: 'a', rootId: 'a', sessionId: 'S', title: '运输',

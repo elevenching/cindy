@@ -1554,6 +1554,11 @@ export class AgentInputCoordinator {
     return this.activeInputHasOwnerAuthor(sessionId, false);
   }
 
+  isExecutionChatInput(item: AgentInputQueuedMessage): boolean {
+    return canKeepUnsentInput(item) && !item.silent && !item.replayOf && !item.supersedesUserClientId
+      && this.isOwnerTakeoverInput(item) && this.inputHasOwnerAuthor(item, false, false, !!item.files?.length);
+  }
+
   isActiveInputOwnerContinuation(sessionId: string): boolean {
     const item = this.states.get(sessionId)?.activeTurn?.item;
     const relayed = !!item && !item.directSessionRecovery && !item.sourcePlugin && !item.sharedTaskAuthor
@@ -1623,7 +1628,7 @@ export class AgentInputCoordinator {
   }
 
   private inputHasOwnerAuthor(item: AgentInputQueuedMessage | null | undefined, allowContinuation: boolean,
-    allowHostEnvelope = false): boolean {
+    allowHostEnvelope = false, allowAttachmentOnly = false): boolean {
     const originKind = (item?.origin as { kind?: unknown } | undefined)?.kind;
     if (!item || item.directSessionRecovery || (originKind !== undefined && originKind !== 'desktop')) return false;
     if (item.sourcePlugin || item.sharedTaskAuthor || item.botTaskCoordination || item.feishuGuestScope || item.peerInbox || item.channelGuestInput) return false;
@@ -1635,7 +1640,7 @@ export class AgentInputCoordinator {
       && !(continuation && item.originalSyntheticTrigger === 'continue')) return false;
     if (item.autoResume && !continuation) return false;
     const text = item.autoReviewUserText;
-    return typeof text === 'string' && !!text.trim() && !text.startsWith('[UI_ACTION_TRIGGER]');
+    return typeof text === 'string' && (allowAttachmentOnly || !!text.trim()) && !text.startsWith('[UI_ACTION_TRIGGER]');
   }
 
   getActiveInputClientIds(sessionId: string, vendorGeneration?: number): string[] {

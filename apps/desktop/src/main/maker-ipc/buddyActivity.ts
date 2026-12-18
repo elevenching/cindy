@@ -61,12 +61,18 @@ export async function readPersistedActivityTerminal(db: Db, sessionId: string, i
     .innerJoin(sessions, eq(sessions.id, messages.sessionId))
     .where(and(eq(messages.sessionId, sessionId), isNull(messages.rewindAt), isNull(sessions.remoteHostId),
       isNull(sessions.agentDeviceId), or(isNull(sessions.clearedAt), gt(messages.createdAt, sessions.clearedAt)),
-      gte(messages.createdAt, source.createdAt), terminal))
+      gte(messages.createdAt, source.createdAt), terminal,
+      sql`not exists (select 1 from ${messages} as local_input
+        where local_input.session_id = ${messages.sessionId}
+          and local_input.client_id = json_extract(${meta}, '$.replyToClientId')
+          and json_valid(local_input.agent_meta)
+          and json_extract(local_input.agent_meta, '$.agentBotExchange') is not null
+          and json_extract(local_input.agent_meta, '$.agentBotExchange.mixed') is null)`))
     .orderBy(desc(messages.createdAt), desc(messages.id)).limit(1);
   return row?.role === 'error' ? 'failed' : row ? 'completed' : undefined;
 }
 
-async function readExecutionAnswer(db: Db, sessionId: string, inputId: string, outputId?: string) {
+export async function readExecutionAnswer(db: Db, sessionId: string, inputId: string, outputId?: string, full = false) {
   const meta = sql`case when json_valid(${messages.agentMeta}) then ${messages.agentMeta} end`;
   const reply = sql`json_extract(${meta}, '$.replyToClientId')`;
   const [answer] = await db.select({ content: messages.content }).from(messages)
@@ -82,7 +88,7 @@ async function readExecutionAnswer(db: Db, sessionId: string, inputId: string, o
     .orderBy(desc(messages.createdAt), desc(messages.id)).limit(1);
   const text = answer && extractPlainText(answer.content).trim();
   if (!text) return;
-  return text.length <= 6000 ? text : `${text.slice(0, 2999)}\n…\n${text.slice(-2998)}`;
+  return full || text.length <= 6000 ? text : `${text.slice(0, 2999)}\n…\n${text.slice(-2998)}`;
 }
 
 type WorkerWait = {
@@ -444,6 +450,19 @@ async function readById(db: Db, id: string, includeClosed = false) {
 export async function isAgentBotExecutionScope(db: Db, sessionId: string) {
   const row = await childActivity(db, sessionId);
   return Boolean(row && readContext(row).duplex);
+}
+
+export async function readExecutionChatLink(db: Db, sessionId: string) {
+  const row = await childActivity(db, sessionId);
+  if (!row?.parentSessionId || row.acceptedAt === null || row.childSessionId !== sessionId) return;
+  const context = readContext(row);
+  if (!context.duplex?.direct || context.cancellation || context.manualClosedAt || context.closeoutContinuation
+    || (await getCanonical(db, row.parentSessionId))?.botId !== row.requestingBotId
+    || !await isAgentBotScopedTask(db, row.parentSessionId)) return;
+  return {
+    parent: row.parentSessionId, rootId: context.duplex.rootId, botId: row.requestingBotId,
+    assignments: row.completionDeliveredAt ? [] : activeDuplexAssignments(context),
+  };
 }
 
 export async function isAgentBotScopedTask(db: Db, sessionId: string): Promise<boolean> {

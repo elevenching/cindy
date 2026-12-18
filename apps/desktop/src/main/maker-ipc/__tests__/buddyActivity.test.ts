@@ -1,5 +1,7 @@
 import { agentBotDispatchedSessions, isAgentBotExecutionScope, isAgentBotScopedTask, isCurrentAgentBotContinuationReview, isCancelledActivityInput, readPersistedActivityTerminal } from '../buddyActivity.js';
 import { collectAgentBotStartupWork, startupTargetKey } from '../agentBotStartupRecovery.js';
+import { createExecutionBridge, recentExecutionChats } from '../agentBotExecutionBridgeCore.js';
+import { readExecutionDecision } from '../agentBotDirect.js';
 import { readSessionSenderMessageAnchor } from '../senderMessageAnchor.js';
 import { readFileSync } from 'node:fs';
 import Database from 'better-sqlite3';
@@ -38,7 +40,7 @@ beforeAll(() => {
   sqlite = new Database(':memory:');
   const read = (migration: string) => readFileSync(new URL('../../../../drizzle/' + migration, import.meta.url), 'utf8');
   sqlite.exec(`
-    CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT, status TEXT, remote_host_id TEXT, agent_device_id TEXT, title TEXT, cleared_at INTEGER, list_preview TEXT, list_preview_role TEXT, created_by_session TEXT);
+    CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT, status TEXT, remote_host_id TEXT, agent_device_id TEXT, title TEXT, cleared_at INTEGER, list_preview TEXT, list_preview_role TEXT, created_by_session TEXT, hidden_at INTEGER);
     CREATE TABLE messages (id TEXT PRIMARY KEY, session_id TEXT, client_id TEXT, role TEXT,
       content TEXT, agent_meta TEXT, tool_use_id TEXT, agent_kind TEXT, created_at INTEGER, rewind_at INTEGER, UNIQUE(session_id, client_id));
     CREATE TABLE bot_profiles (id TEXT PRIMARY KEY, canonical_session_id TEXT, status TEXT, current_version INTEGER DEFAULT 1);
@@ -3741,6 +3743,171 @@ it('steers a running execution with the selected attachment and rejects completi
   expect(await f.service.reportDirectReceipt(f.caller, 'lead', 'done', 'old', ports)).toBe(false);
   expect(await f.service.appendDuplexGoals(target, '按这张图', ports, files, { direct: true })).toBe(true);
   expect(send).toHaveBeenCalledTimes(1);
+});
+
+async function conversationFixture(mixed = false) {
+  const fixture = await directFixture();
+  const sessionId = fixture.task.sessionId;
+  sqlite.prepare('UPDATE sessions SET title = ? WHERE id = ?').run('核对金额', sessionId);
+  const save = sqlite.prepare(`INSERT OR IGNORE INTO messages(id,session_id,client_id,role,content,agent_meta,created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?)`);
+  const target = { rootId: 'A', state: mixed ? 'running' : 'completed' };
+  save.run('main', 'lead', 'A', 'user', '查金额', JSON.stringify({
+    buddyParallel: { ...target, surface: 'agent-duplex', targets: [target] },
+  }), 100);
+  if (!mixed) {
+    await fixture.service.reportDirectReceipt(fixture.caller, 'lead', 'done', '查到 153', fixture.ports);
+    await fixture.terminal();
+    expect(await fixture.service.resolveDirectResult(fixture.review.mock.calls[0]![0], '金额是 153。', fixture.ports)).toBe(true);
+  }
+  save.run('local', sessionId, 'local', 'user', JSON.stringify({ text: '校正金额，暂时不要上线',
+    files: [{ name: '明细.csv', path: '/private/path' }] }), null, 200);
+  const failed = vi.fn();
+  const bridge = createExecutionBridge(failed);
+  type Ports = Parameters<typeof bridge.accept>[0];
+  const ports = { db, client: { drizzle: db } as unknown as DbClient, assertCurrent() {}, notify: vi.fn(),
+    available: () => true, review: vi.fn<Ports['review']>().mockResolvedValue('{"disposition":"silent"}'),
+    publish: vi.fn<Ports['publish']>().mockResolvedValue(undefined) };
+  const accept = () => bridge.accept(ports, sessionId, 'local', mixed ? [fixture.caller.inputId, 'local'] : ['local']);
+  const finish = () => {
+    save.run('answer', sessionId, 'out', 'assistant', '已校正为 157，未上线', JSON.stringify({
+      replyToClientId: 'local', turnCompleted: true }), 300);
+    return bridge.finish(ports, sessionId, 'local', { activeInputId: 'local', outcome: 'completed', outputId: 'out' });
+  };
+  return { fixture, ports, bridge, sessionId, failed, accept, finish };
+}
+
+it('reviews a completed task’s local input and answer once, updates its goal and keeps a silent answer for later questions', async () => {
+  const { fixture, ports, bridge, sessionId, failed, accept, finish } = await conversationFixture();
+  ports.review.mockResolvedValueOnce(JSON.stringify({ disposition: 'silent',
+    goalUpdate: { title: '核实并校正金额', description: '核对原金额并按明细校正。' } }))
+    .mockResolvedValueOnce(JSON.stringify({ disposition: 'silent', progress: '已校正，未上线' }));
+  await accept();
+  expect(await finish()).toBe(true);
+  await bridge.idle(sessionId);
+  await accept();
+  await finish();
+  await bridge.recover(ports);
+  await bridge.idle(sessionId);
+  expect(failed).not.toHaveBeenCalled();
+  expect(ports.review.mock.calls.map(([, event]) => event.source)).toEqual(['execution_user_input', 'execution_result']);
+  expect(ports.review.mock.calls[0]?.[1]).toMatchObject({ text: '校正金额，暂时不要上线', attachments: [{ id: 'files:0', name: '明细.csv' }] });
+  expect(JSON.stringify(ports.review.mock.calls)).not.toContain('/private/path');
+  expect(ports.review.mock.calls[1]?.[1]).toMatchObject({ outcome: 'completed', answer: '已校正为 157，未上线' });
+  expect(ports.publish).not.toHaveBeenCalled();
+  expect(fixture.starts).toEqual([sessionId]);
+  expect(fixture.review).toHaveBeenCalledTimes(1);
+  const projects = await fixture.service.listDuplexProjects('lead', fixture.ports);
+  const items = await readAgentBotActivityInbox(db, { sessionId: 'lead', rootId: 'A', transcript: {} },
+    { botId: 'bot', clearedAt: null }, projects, () => false);
+  expect(items[0]).toMatchObject({ title: '核实并校正金额', description: '核对原金额并按明细校正。', projects: [{ progress: '已校正，未上线' }] });
+  expect(items[0]?.executionTimes?.[fixture.task.id]?.updatedAt).toBe(items[0]?.updatedAt);
+  const history = await recentExecutionChats(ports, 'lead', [{ sessionId, activityId: 'A' }]);
+  expect(history.get(sessionId)?.answer).toBe('已校正为 157，未上线');
+  expect((await recentExecutionChats(ports, 'other', [{ sessionId, activityId: 'A' }])).size).toBe(0);
+});
+
+it('waits for admission when a task turn completes immediately and keeps the two events ordered', async () => {
+  const { ports, bridge, sessionId, failed, accept, finish } = await conversationFixture();
+  const [, handled] = await Promise.all([accept(), finish()]);
+  expect(handled).toBe(true);
+  await bridge.idle(sessionId);
+  expect(failed).not.toHaveBeenCalled();
+  expect(ports.review.mock.calls.map(([, event]) => event.source)).toEqual(['execution_user_input', 'execution_result']);
+});
+
+it('recovers an exact final answer after a crash between persistence and the terminal callback', async () => {
+  const { ports, bridge, sessionId, failed, accept } = await conversationFixture();
+  await accept();
+  await bridge.idle(sessionId);
+  const save = sqlite.prepare('INSERT INTO messages(id,session_id,client_id,role,content,agent_meta,created_at) VALUES (?,?,?,?,?,?,?)');
+  save.run('older', sessionId, 'older', 'user', '原始委托', '{}', 150);
+  save.run('draft', sessionId, 'draft', 'assistant', '草稿', JSON.stringify({ replyToClientId: 'local', turnCompleted: false }), 300);
+  save.run('private', sessionId, 'private', 'assistant', '内部', JSON.stringify({
+    replyToClientId: 'local', turnCompleted: true, botPrivateReply: true }), 301);
+  const restarted = createExecutionBridge(failed);
+  await restarted.recover(ports);
+  await restarted.idle(sessionId);
+  expect(ports.review).toHaveBeenCalledOnce();
+  save.run('final', sessionId, 'final', 'assistant', '本轮已校正', JSON.stringify({ replyToClientId: 'local', turnCompleted: true }), 302);
+  await expect(readPersistedActivityTerminal(db, sessionId, 'older')).resolves.toBeUndefined();
+  save.run('foreign', sessionId, 'foreign', 'assistant', '另一个任务', JSON.stringify({ replyToClientId: 'else', turnCompleted: true }), 303);
+  await restarted.recover(ports);
+  await restarted.idle(sessionId);
+  expect(ports.review).toHaveBeenCalledTimes(2);
+  expect(ports.review.mock.calls[1]?.[1]).toMatchObject({ source: 'execution_result', answer: '本轮已校正' });
+  expect(failed).not.toHaveBeenCalled();
+});
+
+it('does not surface a task conversation to another user or after clearing its history', async () => {
+  const { ports, bridge, sessionId, accept, finish } = await conversationFixture();
+  await accept();
+  await bridge.idle(sessionId);
+  ports.available = () => false;
+  await finish();
+  await bridge.idle(sessionId);
+  expect(ports.review).toHaveBeenCalledOnce();
+  sqlite.prepare('UPDATE sessions SET cleared_at=350 WHERE id=?').run(sessionId);
+  expect((await recentExecutionChats(ports, 'lead', [{ sessionId, activityId: 'A' }])).size).toBe(0);
+});
+
+it('recovers a pending review after restart and publishes only the chosen reply', async () => {
+  const { ports, bridge, sessionId, failed, accept, finish } = await conversationFixture();
+  await accept();
+  await bridge.idle(sessionId);
+  ports.review.mockRejectedValueOnce(new Error('offline'));
+  await finish();
+  await bridge.idle(sessionId);
+  expect(failed).toHaveBeenCalledOnce();
+  const resumed = createExecutionBridge(failed);
+  ports.review.mockResolvedValueOnce(JSON.stringify({ disposition: 'publish', reply: '金额已校正，尚未上线。' }));
+  await resumed.recover(ports);
+  await resumed.idle(sessionId);
+  await resumed.recover(ports);
+  await resumed.idle(sessionId);
+  expect(ports.publish).toHaveBeenCalledExactlyOnceWith({ parent: 'lead', rootId: 'A', anchor: 'A' },
+    expect.stringContaining('agent-bot-publication:'), '金额已校正，尚未上线。', expect.any(Function));
+  expect(failed).toHaveBeenCalledOnce();
+});
+
+it('leaves the outcome of a steer within a main-chat assignment to the original receipt', async () => {
+  const { fixture, ports, bridge, sessionId, accept, finish } = await conversationFixture(true);
+  await accept();
+  expect(await finish()).toBe(false);
+  await bridge.idle(sessionId);
+  expect(ports.review.mock.calls.map(([, event]) => event.source)).toEqual(['execution_user_input']);
+  await fixture.service.onTerminal({ sessionId, inputId: 'local', activeInputId: 'local', outputId: 'out',
+    outcome: 'completed', blocked: () => false }, fixture.ports);
+  expect(fixture.review).toHaveBeenCalledOnce();
+  expect(fixture.review.mock.calls[0]?.[0]).toMatchObject({ unverifiedAnswer: '已校正为 157，未上线' });
+  expect(ports.publish).not.toHaveBeenCalled();
+});
+
+it('recovers a missed steer review even when the original assignment already handled its result', async () => {
+  const { ports, bridge, sessionId, failed, accept, finish } = await conversationFixture(true);
+  ports.review.mockRejectedValue(new Error('offline'));
+  await accept();
+  expect(await finish()).toBe(false);
+  await bridge.idle(sessionId);
+  ports.review.mockReset().mockResolvedValue('{"disposition":"silent"}');
+  const resumed = createExecutionBridge(failed);
+  await resumed.recover(ports);
+  await resumed.idle(sessionId);
+  expect(ports.review.mock.calls.map(([, event]) => event.source)).toEqual(['execution_user_input']);
+});
+
+it('discards a decision if the user archives the goal during review', async () => {
+  const { ports, bridge, sessionId, accept } = await conversationFixture();
+  ports.review.mockImplementationOnce(async () => {
+    sqlite.exec("UPDATE messages SET agent_meta=json_set(agent_meta,'$.agentBotArchivedAt',400) WHERE id='main'");
+    return JSON.stringify({ disposition: 'publish', reply: '过期回复', progress: '过期进展' });
+  });
+  await accept();
+  await bridge.idle(sessionId);
+  expect(ports.review).toHaveBeenCalledOnce();
+  expect(ports.publish).not.toHaveBeenCalled();
+  expect(ports.notify).not.toHaveBeenCalled();
+  expect(() => readExecutionDecision('{"disposition":"silent","send_to_session":{}}')).toThrow();
 });
 
 it.each(['output', 'reply', 'foreign', 'partial', 'private', 'reported'])('binds missing report evidence to the completed turn (%s)', async mode => {

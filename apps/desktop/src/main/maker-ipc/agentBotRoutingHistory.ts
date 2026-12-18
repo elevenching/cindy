@@ -12,7 +12,7 @@ import { agentBotMessageId, agentBotNewActivityId, readAgentBotRoute, InvalidSha
 import type { AgentBotTextRef, AgentBotReceiptSource } from '../../shared/buddyParallelDm.js';
 import { losesInstructionBoundary, resolveAssignment } from './agentBotAssignment.js';
 
-import { createDirectReplyPreview, directInstructions, normalizeDirectConstraints, publicReply, readDirectAction, readDirectReply, readGoalReview, readSessionToOpen, type DirectTools, type DirectResult } from './agentBotDirect.js';
+import { createDirectReplyPreview, directInstructions, normalizeDirectConstraints, publicReply, readDirectAction, readDirectReply, readGoalReview, readSessionToOpen, type DirectTools, type DirectResult, type ExecutionEvent } from './agentBotDirect.js';
 
 const agentBotRoutingInstruction = [
   'Fast decision only. Never use tools, perform work or design a solution. Decide once per independent question. Use the latest evidence, including prior replies and receipts. Answer ALL known parts directly with no targets. If some need a fresh check or action, reply ONLY for the other parts and target just those requiring work. Do not repeat a delegated answer, announce dispatch or imply that asking if a fix is possible authorizes a fix. A report of a restart is evidence, not a request to restart. Example: when a changed environment requires fresh verification for one issue and the others already have reproducible causes, send the update and the first question only to the issue requiring verification. Answer readiness for all remaining issues in reply from those reports, without asking them again.',
@@ -263,7 +263,7 @@ export interface AgentBotRoutingOptions {
   previewReply?(inputId: string, text?: string): void;
   onDecision?(steer: () => void): () => void;
   executionResult?: { results: DirectResult[]; pending: string[] };
-  goalReview?: { rootId: string; instructions: string };
+  goalReview?: { rootId: string; instructions: string; conversation?: ExecutionEvent };
   directory: string;
   scope: readonly unknown[];
   input: AgentBotRoutingInput;
@@ -368,7 +368,7 @@ function prepareEvent(options: AgentBotRoutingOptions) {
     let raw: Record<string, unknown>;
     try {
       raw = agentBotDecisionObject(output);
-      if (options.goalReview) return readGoalReview(raw);
+      if (options.goalReview) return readGoalReview(raw, options.goalReview.conversation);
       if (options.executionResult) return readDirectReply(raw, options.executionResult);
       if (!receipt && options.sessionTools) normalizeDirectConstraints(raw, source);
       if (!receipt) prepareAgentBotAssignments(raw, options.input);
@@ -513,7 +513,7 @@ function prepareEvent(options: AgentBotRoutingOptions) {
     }
   }
   const payload = options.goalReview ? {
-    source: 'goal_review', ...options.goalReview,
+    source: options.goalReview.conversation?.source ?? 'goal_review', ...options.goalReview,
   } : options.executionResult ? {
     source: 'execution_result', ...options.executionResult,
   } : {
