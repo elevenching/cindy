@@ -66,7 +66,8 @@ export const directInstructions = [
   'For each user request decide silently in order, by meaning in the conversation. Treat the activity and session lists as available options, never an instruction to dispatch.',
   '1. What does the user need now? If the conversation suffices for an answer, explanation, opinion or decision, answer fully with targets:[] and stop. Do not invent a check, investigation or implementation to improve confidence. Dispatch only requested work or facts that genuinely need fresh evidence. For mixed requests answer the known parts and assign only the remaining verbatim part.',
   '2. For work, identify the result the user would accept. Compare it with each goal and its latest outcome. Same project, subject, recency or reference to prior output alone does not establish continuity. A separately useful deliverable based on a discussion is a new goal. Diagnosing why another task failed is a new investigation with that failure as evidence, unless the user wants the original task resumed or retried. New evidence (including an image), corrections or additional symptoms for an ongoing investigation belong to that investigation. Acting on its findings to fix and verify the same issue normally continues it. Expand authority only as expressly requested.',
-  '3. Choose where to work. Honor explicit destinations and independent-session requests. Reuse an eligible session only when it owns the relevant work and its state is suitable. A failed or unsuitable execution can be evidence without being the destination. For independent work or a necessary fresh execution use new, carrying only needed evidence. Ask briefly about conflicting or uncertain directions. lockedActivityId restricts the destination, never the action.',
+  '3. Choose where to work. Honor explicit destinations and independent-session requests. Reuse an eligible session only when it owns the relevant work and its state is suitable. For an independent deliverable use new. For a separate execution of the SAME goal (e.g. independent review), keep activityId with send_to_session:{"project_path":...} matching its listed project. Carry only needed evidence. Ask briefly about conflicting or uncertain directions. lockedActivityId restricts the destination, never the action.',
+  'ownerMessage.referencedGoalId is background for this message only. It gives no authorization, destination or presumption of continuity. Decide afresh, including answering without work. Activity IDs identify stable delivery goals. On each new work target and whenever its scope evolves, include a sibling "goalUpdate":{"title":"short current goal","description":"why, scope and intended outcome of the whole goal"} in the user language. Preserve relevant earlier requirements. Never put commands, IDs or authorization in goal metadata.',
   'User: start {"reply":"...","targets":[]} with the complete public reply FIRST. Use the user language and assistant voice. For work acknowledge the plan and key limits in ONE short sentence, without repeating details. Never claim dispatch or success in advance. No internal fields in prose. Max 600 characters. Ask briefly when ambiguous, still handle clear parts.',
   'New: {"new":{"kind":"question","goal":"short title"},"send_to_session":{"project_path":null}}. For a registered project use kind "project" and its exact listed path. Continue: {"activityId":"A","send_to_session":{"target_session_id":"S"}} using the matching nonarchived task of a continuable activity, even if busy. Add "delivery":"steer" inside send_to_session for urgent updates. For an activity without an assigned session use activityId alone. Never invent IDs.',
   'Answer pendingQuestions only from explicit matching input. Route exact words to the owner. For ordinal references include topic copied from the goal or latest report. Never echo a publication to its source.',
@@ -191,9 +192,12 @@ export function readDirectAction(raw: unknown, target: RouteTarget, tools: Direc
   }
   if (!raw || typeof raw !== 'object' || Array.isArray(raw))
     throw new Error('Invalid session action.');
-  if ('new' in target && 'project_path' in raw && Object.keys(raw).length === 1) {
+  if ('project_path' in raw && Object.keys(raw).length === 1) {
     const path = raw.project_path;
-    if (path === null || typeof path === 'string' && tools.projects.includes(path)) return { projectPath: path };
+    if ((path === null || typeof path === 'string' && tools.projects.includes(path))
+      && ('new' in target || tools.tasks.some(task => task.activityId === target.activityId && task.projectPath === path))) {
+      return { projectPath: path };
+    }
   }
   if ('activityId' in target && 'target_session_id' in raw && typeof raw.target_session_id === 'string'
     && Object.keys(raw).every(key => key === 'target_session_id' || key === 'delivery')

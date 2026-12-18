@@ -226,7 +226,10 @@ async function readCheckpoint(file: string): Promise<Checkpoint> {
 }
 
 function activitySkeleton(activity: ActivitySummary, count: number) {
-  const pending = activity.pendingQuestions?.length ? { pendingQuestions: activity.pendingQuestions } : {};
+  const pending = {
+    ...(activity.pendingQuestions?.length && { pendingQuestions: activity.pendingQuestions }),
+    ...(activity.description && count <= 20 && { description: activity.description }),
+  };
   if (routingWindowEnabled) {
     const core = { ...pending, id: activity.id, goal: activity.goal.slice(0, 200), status: activity.status };
     if (count > 20) return core;
@@ -419,12 +422,22 @@ function prepareEvent(options: AgentBotRoutingOptions) {
           if (targets.length !== decision.targets.length || !decision.reply && !replay?.corrected)
             throw new Error('Direct dispatch needs a first reply and distinct targets.');
           target.directSession = direct;
-          if ('new' in target && target.context?.activities.length && !target.useQuote) {
-            const evidence = target.context.activities.flatMap(id => {
+          const update = targets[i]?.goalUpdate;
+          if (typeof update?.title === 'string' && typeof update.description === 'string') {
+            const title = update.title.replace(/\s+/g, ' ').trim().slice(0, 100);
+            const description = update.description.trim().slice(0, 800);
+            if (title && description) target.goalUpdate = { title, description };
+          }
+          if ('projectPath' in direct && !target.useQuote) {
+            const sources = 'new' in target ? target.context?.activities ?? [] : [target.activityId];
+            const evidence = sources.flatMap(id => {
               const reply = latestReplies.get(id);
               return reply && reply !== options.input.replyToClientId ? [reply] : [];
             });
-            if (evidence.length) target.context.messages = [...new Set([...target.context.messages ?? [], ...evidence])];
+            if (evidence.length) {
+              target.context ??= { activities: [], inputs: [] };
+              target.context.messages = [...new Set([...target.context.messages ?? [], ...evidence])];
+            }
           }
         }
       }
@@ -510,6 +523,8 @@ function prepareEvent(options: AgentBotRoutingOptions) {
       })) }),
       ownerMessage: {
         clientId: options.input.clientId,
+        ...(options.input.referencedGoalId && openMap.has(options.input.referencedGoalId)
+          && { referencedGoalId: options.input.referencedGoalId }),
         replyToClientId: options.input.replyToClientId,
         attachmentNames: options.input.attachmentNames,
         attachments: options.attachments?.length ? options.attachments : undefined,

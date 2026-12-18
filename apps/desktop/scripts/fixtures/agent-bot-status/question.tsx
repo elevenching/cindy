@@ -35,6 +35,11 @@ export const questionPage: PageDefinition = {
       },
     },
     maker: {
+      onBuddyActivityChanged: subscription('buddyActivityChanged'),
+      listAgentBotActivities: async () => [{
+        rootId: 'transport', title: '调整配送计划', state: 'waiting', sessionId, projects: [],
+        updatedAt: Date.now(), canSupplement: true,
+      }],
       getCapabilities: async () => ({ availableModels: [], hasFastMode: false, effortLevels: [], permissionModes: [] }),
       onInteractionRequest: subscription('request'), onInteractionDismissed: subscription('dismissed'),
       onEvent: subscription('event'), onStatusChanged: subscription('status'), onInputProjection: subscription('input'),

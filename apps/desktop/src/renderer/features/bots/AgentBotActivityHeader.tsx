@@ -17,7 +17,7 @@ import { BotTaskStatusIcon } from './BotTaskStatusIcon';
 
 const actionClass = 'inline-flex h-7 min-w-7 shrink-0 items-center justify-center gap-1 rounded-lg px-1.5 text-12 text-[var(--text-secondary)] transition-colors enabled:hover:bg-[var(--surface-hover)] enabled:hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:text-[var(--text-disabled)]';
 
-export function AgentBotActivityHeader({ activity, heading, pending, onAction, titleControl, onBack, onSupplement, executions, onOpenSource, onOpenResult }: {
+export function AgentBotActivityHeader({ activity, heading, pending, onAction, titleControl, onBack, onSupplement, onConversation, onOpenSource, onOpenResult }: {
   activity: AgentBotActivityItem;
   heading: string;
   pending?: string;
@@ -25,7 +25,7 @@ export function AgentBotActivityHeader({ activity, heading, pending, onAction, t
   titleControl?: ReactNode;
   onBack?: () => void;
   onSupplement(): void;
-  executions?: ReactNode;
+  onConversation?: () => void;
   onOpenSource(): void;
   onOpenResult(): void;
 }) {
@@ -45,7 +45,7 @@ export function AgentBotActivityHeader({ activity, heading, pending, onAction, t
   const failureReason = activity.state === 'failed' && activity.failureReason
     ? localizeSubscriptionAccountError(activity.failureReason, t, i18n?.resolvedLanguage ?? i18n?.language) ?? activity.failureReason
     : undefined;
-  const hasMenu = canClose || Boolean(activity.sourceClientId) || Boolean(result);
+  const hasMenu = canClose || Boolean(activity.sourceClientId || result || onConversation);
   return <header className="shrink-0 border-b border-[var(--border-default)] [container-type:inline-size]" data-testid="agent-bot-activity-header">
     <div className="flex min-h-10 min-w-0 items-center gap-1 px-2">
       {onBack && (
@@ -62,13 +62,12 @@ export function AgentBotActivityHeader({ activity, heading, pending, onAction, t
             <button type="button" aria-label={t('bots.duplex.supplementInMain')} disabled={disabled}
               onClick={onSupplement} className={actionClass}>
               <CornerUpRight size={14} aria-hidden />
-              <span className="hidden whitespace-nowrap [@container(min-width:440px)]:inline">
+              <span className="whitespace-nowrap">
                 {t('bots.duplex.supplementInMain')}
               </span>
             </button>
           </Tip>
         )}
-        {executions}
         {archived && (
           <button type="button" disabled={disabled} onClick={() => onAction('restore')}
             className="inline-flex h-7 shrink-0 items-center whitespace-nowrap rounded-lg border border-[var(--border-default)] bg-[var(--surface-elevated)] px-2 text-12 font-medium text-[var(--text-primary)] transition-colors enabled:hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:text-[var(--text-disabled)]">
@@ -90,6 +89,7 @@ export function AgentBotActivityHeader({ activity, heading, pending, onAction, t
               </button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
+              {onConversation && <DropdownMenuItem onSelect={onConversation}>{t('bots.activity.conversation')}</DropdownMenuItem>}
               {!archived && canClose && <DropdownMenuItem onSelect={() => onAction('archive')}>
                 {t('bots.activity.archive')}
               </DropdownMenuItem>}

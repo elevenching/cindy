@@ -21843,6 +21843,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const body = readAgentBotInputBody(previous.content);
       if (body.activityRootId) return;
       send = { clientId: retry.clientId, text: extractPlainText(previous.content),
+        referencedGoalId: body.referencedGoalId,
         replyToClientId: body.replyQuote?.clientId, attachmentNames: body.duplexAttachments?.map(file => file.name) };
     }
     const inputIdentity = agentBotAttachmentIdentity(sendFiles);
@@ -22043,7 +22044,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           id: rootId,
           kind: previous.kind,
           ...(previous.dispatchPending && { dispatchPending: true }),
-          goal: previous.goal ?? related.at(-1)?.goal ?? '',
+          goal: inboxByRoot.get(rootId)?.title || previous.goal || related.at(-1)?.goal || '',
+          description: inboxByRoot.get(rootId)?.description,
           status,
           pendingInputs: previous.pendingInputs ?? [],
           pendingQuestions: laneId && laneWaiting ? pendingActivityQuestions(laneId).map(item => item.question.slice(0, 500)) : undefined,
@@ -22140,7 +22142,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           sessionId, assistant: { name: currentBuddy.name, identity: currentBuddy.identity, memory: memory?.slice(0, 4000) },
           projects: catalog?.ok ? catalog.paths : [],
           tasks: !includeTasks ? [] : selectDirectTasks(projects, taskStatus, current, restorable,
-            requestedRoots ?? new Set([input.activityRootId ?? resolvedQuotedId ?? ''].filter(Boolean))).map(({ project: p, archived }) => ({
+            requestedRoots ?? new Set([input.activityRootId, input.referencedGoalId, resolvedQuotedId].filter((id): id is string => !!id))).map(({ project: p, archived }) => ({
             archived,
             activityId: p.rootId, sessionId: p.sessionId, title: p.goal, phase: p.view.phase,
             projectPath: p.view.projectPath ?? null, progress: p.view.progress?.slice(0, 240),
@@ -22240,6 +22242,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           const body = readAgentBotInputBody(row.content);
           const input = { clientId: id, text: extractPlainText(row.content), receipt: meta.receipt, systemEvent: meta.systemEvent, replyToClientId: body.replyQuote?.clientId,
             activityRootId: body.activityRootId,
+            referencedGoalId: body.referencedGoalId,
             attachmentNames: body.duplexAttachments?.map(file => file.name) };
           const selected = [];
           for (const target of parallelBuddyTargets(meta)) {
@@ -22360,6 +22363,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           if (previous.role !== 'user' || readParallelBuddyMeta(previous.agentMeta)?.surface !== 'agent-duplex'
             || extractPlainText(previous.content) !== input.text || previous.quoteId !== (input.replyToClientId ?? null)
             || body.activityRootId !== input.activityRootId
+            || body.referencedGoalId !== input.referencedGoalId
             || body.duplexAttachmentIdentity !== inputIdentity) {
             throwIpcError('PRECONDITION_FAILED', 'That message identity is already in use.');
           }
@@ -22369,6 +22373,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           return 'duplicate';
         }
         if (input.activityRootId) await requireOpenTarget(input.activityRootId);
+        if (input.referencedGoalId) await requireOpenTarget(input.referencedGoalId);
         const quote = input.replyToClientId ? await visibleMessage(input.replyToClientId) : undefined;
         if (input.replyToClientId && (!quote || (quote.role !== 'user' && quote.role !== 'assistant'))) {
           throwIpcError('PRECONDITION_FAILED', 'The quoted message is no longer available.');
@@ -22388,6 +22393,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const receipt = await createDbMessage(sessionId, {
           clientId: input.clientId, role: 'user', createdAt: sourceCreatedAt,
           content: { text: input.text, ...agentBotAttachmentBody(files, inputIdentity),
+            ...(input.referencedGoalId && { referencedGoalId: input.referencedGoalId }),
             ...(input.activityRootId && { activityRootId: input.activityRootId }), ...(quote && input.replyToClientId ? {
             replyQuote: { clientId: input.replyToClientId, role: quote.role,
               excerpt: (quotePart || extractPlainText(quote.content) || agentBotAttachmentSummary(quote.content)).slice(0, 480) },
@@ -22398,6 +22404,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           await assertCurrent();
           assertAdmissionCurrent?.();
           if (input.activityRootId) await requireOpenTarget(input.activityRootId);
+          if (input.referencedGoalId) await requireOpenTarget(input.referencedGoalId);
           if (input.replyToClientId && !await visibleMessage(input.replyToClientId)) {
             throwIpcError('PRECONDITION_FAILED', 'The quoted message is no longer available.');
           }
@@ -23291,6 +23298,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const input = payload as (Partial<ParallelBuddyInput> & { files?: unknown }) | null;
     if (!input || typeof input.clientId !== 'string' || !/^buddy-parallel:[a-f0-9-]{36}$/.test(input.clientId) ||
       typeof input.text !== 'string' || input.text.length > 32_000 ||
+      (input.referencedGoalId !== undefined && (input.activityRootId !== undefined || typeof input.referencedGoalId !== 'string' || !/^\S{1,256}$/.test(input.referencedGoalId))) ||
       (input.replyToClientId !== undefined && (typeof input.replyToClientId !== 'string' || input.replyToClientId.length > 1024)) ||
       (input.activityRootId !== undefined && (typeof input.activityRootId !== 'string' || !/^\S{1,256}$/.test(input.activityRootId)))) {
       throwIpcError('INVALID_PARAMS', 'Invalid parallel buddy input.');
@@ -23303,7 +23311,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     }
     if (!input.text.trim() && !files.length) throwIpcError('INVALID_PARAMS', 'Empty parallel buddy input.');
     await submitBuddyParallelInput(sessionId, { clientId: input.clientId, text: input.text, replyToClientId: input.replyToClientId,
-      activityRootId: input.activityRootId }, undefined, false, undefined, undefined, files);
+      activityRootId: input.activityRootId, referencedGoalId: input.referencedGoalId }, undefined, false, undefined, undefined, files);
   });
 
   setVoiceTaskDispatch(dispatchBotSessionMessage);
@@ -24276,6 +24284,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     id => nativeActivityQueues.has(id) || isSessionInTurn(id) || maker.getSession(id)?.isTurnRunning() === true);
     const detail = rows[0];
     if (detail && query.transcript) {
+      const materials = new Set<string>();
+      for (const project of projects) {
+        for (const file of parseArtifacts(project.outputArtifacts)) {
+          if (file.status === 'deleted') materials.delete(file.absolutePath);
+          else materials.add(file.absolutePath);
+        }
+      }
+      detail.materials = [...materials];
+      detail.executionTimes = Object.fromEntries(projects.map(project => [project.activityId,
+        { startedAt: project.startedAt, updatedAt: project.updatedAt }]));
       const page = await readAgentBotActivityTranscript(owner.db, {
         sessionId, rootId: detail.rootId, clearedAt: original.session.clearedAt, before,
       }, detail.projects.map(project => project.id));

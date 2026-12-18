@@ -50,6 +50,9 @@ export interface AgentBotActivityLifecycle {
 export interface AgentBotActivityItem {
   rootId: string;
   title: string;
+  description?: string;
+  materials?: string[];
+  executionTimes?: Record<string, { startedAt: number; updatedAt: number }>;
   sessionId: string | null;
   updatedAt: number;
   state: 'waiting' | 'running' | 'reviewing' | 'completed' | 'failed';

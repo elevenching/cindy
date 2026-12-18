@@ -156,7 +156,7 @@ export function AgentBotActivityComposerTarget({ sessionId, botId }: { sessionId
     if (!botId || !target || !rows) return;
     if (!rows[0]?.canSupplement) clearAgentBotActivityTarget(target);
   }, [botId, rows, target]);
-  return target ? <AgentBotActivityReference title={target.title} onClear={() => clearAgentBotActivityTarget(target)} /> : null;
+  return target ? <AgentBotActivityReference title={rows?.[0]?.title || target.title} onClear={() => clearAgentBotActivityTarget(target)} /> : null;
 }
 
 export function AgentBotActivityReference({ title, onClear }: { title: string; onClear?: () => void }) {

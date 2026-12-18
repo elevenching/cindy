@@ -194,6 +194,9 @@ it('passes a selected public failure into a fresh direct investigation only as t
   expect(request).toMatchObject({ message: text, authoredText: text });
   expect(request.context).toContain('重写失败，执行被中断，写入情况未知。');
   expect(request.context).not.toMatch(/提交|私有|其他活动|old\.png/);
+  const review = await readAgentBotBackground(owner, { ...scope, target: { ...target, rootId: 'draft', new: undefined,
+    context: { ...context, activities: [] } } });
+  expect(review?.messages).toEqual(background?.messages);
   expect((await readAgentBotBackground(owner, { ...scope, target: { ...target, new: undefined,
     directSession: { sessionId: 'existing' } } }))?.messages).toEqual([]);
 });
@@ -1548,6 +1551,24 @@ it('excludes unbound failed receipts and observations from activity roots withou
   const rows = await readAgentBotActivityInbox(db, { sessionId: 'lead' }, { botId: 'bot', clearedAt: null }, [], () => false);
   expect(rows.map(row => [row.rootId, row.state])).toEqual([['failed', 'failed'], ['real', 'completed']]);
   expect(rows[0]?.failureReason).toBe('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
+});
+
+it('keeps goal identity and scoped history when a later assignment revises its description', async () => {
+  const put = sqlite.prepare(`INSERT INTO messages (id, session_id, client_id, role, content, agent_meta, created_at)
+    VALUES (?, 'lead', ?, 'user', ?, ?, ?)`);
+  for (const [index, title] of ['调查中断', '修复中断', '验证修复'].entries()) {
+    const id = `step-${index}`;
+    put.run(id, id, JSON.stringify({ text: title }), JSON.stringify({ buddyParallel: {
+      rootId: 'step-0', state: 'completed', surface: 'agent-duplex', targets: [{ rootId: 'step-0', rootInputId: 'step-0',
+        state: 'completed', goalUpdate: { title, description: `范围 ${title}` } }],
+    } }), 10 + index);
+  }
+  const bot = { botId: 'bot', clearedAt: null };
+  const rows = await readAgentBotActivityInbox(db, { sessionId: 'lead' }, bot, [], () => false);
+  expect(rows).toMatchObject([{ rootId: 'step-0', title: '验证修复', description: '范围 验证修复' }]);
+  const detail = await readAgentBotActivityInbox(db, { sessionId: 'lead', rootId: 'step-0', transcript: {} }, bot, [], () => false);
+  expect(detail).toMatchObject([{ sourceClientId: 'step-0', title: '验证修复', description: '范围 验证修复' }]);
+  expect(await readAgentBotActivityInbox(db, { sessionId: 'lead' }, { ...bot, clearedAt: 10 }, [], () => false)).toEqual([]);
 });
 
 it('surfaces the latest failed supplement reason on the activity and clears it after retry', async () => {

@@ -1527,6 +1527,26 @@ it('finishes every isolated decision after a failed batch even when another user
   expect(h.trace.filter(item => item.startsWith('skip '))).toEqual(['skip busy', 'skip a', 'skip b', 'skip extra']);
 });
 
+it('uses a goal reference only as evidence and can answer or update a different goal', async () => {
+  const goalUpdate = { title: '修复运输延误', description: '根据排查结果调整运输计划并验证交付时间。' };
+  const model = await classifier({ reply: '依据现有记录可以判断。', targets: [] },
+    { reply: '我会调整计划。', targets: [{ activityId: '运输', goalUpdate, send_to_session: { target_session_id: 'S' } }] },
+    { reply: '我会单独复核。', targets: [{ activityId: '运输', send_to_session: { project_path: '/work' } }] });
+  const decide = (clientId: string, text: string) => routeAgentBotInput(model.options(clientId, text, {
+    sessionTools, input: { clientId, text, referencedGoalId: '采购' },
+    messages: [
+      { id: 'shipment', role: 'assistant', text: '已确定运输延误原因。', position: 1, rootIds: ['运输'] },
+      { id: 'order', role: 'assistant', text: '采购结论。', position: 2, rootIds: ['采购'] },
+    ],
+  }));
+  expect(await decide('answer', '现有信息够了吗？')).toMatchObject({ targets: [] });
+  expect(JSON.parse(model.calls[0]!).ownerMessage).toEqual({ clientId: 'answer', text: '现有信息够了吗？', referencedGoalId: '采购' });
+  expect(await decide('change', '修复运输延误')).toMatchObject({ targets: [{ activityId: '运输', goalUpdate, directSession: { sessionId: 'S' } }] });
+  expect(await decide('review', '另开会话复核运输')).toMatchObject({ targets: [
+    { activityId: '运输', directSession: { projectPath: '/work' }, context: { messages: ['shipment'] } },
+  ] });
+});
+
 it('limits continuation to the assigned session and keeps native steer opt-in', async () => {
   const f = await classifier({ reply: '我会补充给运输。', targets: [
     { activityId: '运输', send_to_session: { target_session_id: 'S', delivery: 'steer' } },

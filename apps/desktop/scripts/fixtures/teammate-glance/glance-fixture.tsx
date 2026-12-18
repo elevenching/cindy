@@ -6,7 +6,7 @@ import { getBucket, subscribe } from '@/features/right-sidebar/store';
 import { RightSidebarHostProvider, type RightSidebarHostBridge } from '@/features/right-sidebar/lib/rightSidebarHostContext';
 import { BotSessionContentHeaderRegistration } from '../../../src/renderer/features/bots/BotSessionContentHeader';
 import { DetailTitleSwitcher } from '../../../src/renderer/features/bots/ExecutionPicker';
-import { AgentBotActivityExecutionsButton } from '../../../src/renderer/features/bots/AgentBotActivityExecutionsButton';
+import { AgentBotGoalDetails } from '../../../src/renderer/features/bots/AgentBotGoalDetails';
 import { AgentBotActivityHeader } from '../../../src/renderer/features/bots/AgentBotActivityHeader';
 import { AgentBotActivitySwitcher } from '../../../src/renderer/features/bots/AgentBotActivitySwitcher';
 import { AgentBotActivityListPage } from '../../../src/renderer/features/bots/AgentBotActivityListPage';
@@ -80,6 +80,9 @@ function ActivityHeaderFixture() {
   const [mainReference, setMainReference] = useState('');
   const activity: AgentBotActivityItem = {
     title, rootId: 'original', sessionId: 'lane', updatedAt: 10, archivedAt,
+    description: '整理用户反馈并核对桌面任务切换的行为，确认每个伙伴都能保留自己的阅读位置。',
+    materials: ['/work/反馈整理.md'],
+    executionTimes: { first: { startedAt: Date.now() - 720000, updatedAt: Date.now() - 600000 } },
     state: 'completed', canSupplement: true, projects: [
       { id: 'first', title: '整理项目反馈', phase: 'completed', sessionId: 'task-1', revision: 1, progress: null, workbenchUrl: null },
       { id: 'second', title: '检查桌面端的活动导航和任务选择器', projectName: 'Cindy', phase: 'completed',
@@ -91,7 +94,7 @@ function ActivityHeaderFixture() {
   return <div className="flex w-full max-w-[920px] flex-wrap items-start gap-3" data-ui-page-subject>
     <div className="min-w-[280px] flex-1" data-testid="main-conversation-composer">
       <div className="rounded-xl border border-[var(--chat-input-border)] focus-within:border-[var(--chat-input-border-focus)]">
-        {!archivedAt && mainReference && <AgentBotActivityReference title={mainReference} />}
+        {!archivedAt && mainReference && <AgentBotActivityReference title={mainReference} onClear={() => setMainReference('')} />}
         <input ref={input} aria-label="主对话输入" className="m-2" />
       </div>
     </div>
@@ -109,13 +112,12 @@ function ActivityHeaderFixture() {
           setMainReference(title);
           input.current?.focus();
         }}
-        onOpenSource={() => undefined} onOpenResult={() => undefined}
-        executions={<AgentBotActivityExecutionsButton count={2} title="执行任务" />} />
+        onOpenSource={() => undefined} onOpenResult={() => undefined} />
+      <AgentBotGoalDetails sessionId="chat-1" activity={activity} messages={[]} loadingMore={false}
+        onOpenMessage={() => undefined} loadMore={async () => false}
+        renderSession={project => <div key={project.id}>{project.title}</div>} />
       <output hidden data-ui-page-control data-testid="view-all">{viewAll ? 'all' : ''}</output>
       <output hidden data-ui-page-control data-testid="activity-back">{back ? 'back' : ''}</output>
-      {!archivedAt && <div className="m-2 rounded-xl border border-[var(--chat-input-border)] focus-within:border-[var(--chat-input-border-focus)]">
-        <input aria-label="活动补充输入" className="m-2" />
-      </div>}
     </div>
   </div>;
 }
@@ -128,7 +130,7 @@ const archivedExample: AgentBotActivityItem = {
 
 const exampleActivities: AgentBotActivityItem[] = [
   { rootId: 'waiting', title: '确认客户反馈的分类', state: 'waiting', sessionId: null, updatedAt: fixtureNow - 60_000,
-    canSupplement: true, projects: [{ id: 'activity-project', title: '整理项目反馈', sessionId: 'task-1', phase: 'waiting',
+    canSupplement: true, projects: [{ id: 'activity-project', title: '整理项目反馈', projectName: 'Cindy', sessionId: 'task-1', phase: 'waiting',
       revision: 1, progress: null, workbenchUrl: null }] },
   { rootId: 'running', title: '核对发布日志', state: 'running', sessionId: null, updatedAt: fixtureNow - 120_000,
     canSupplement: true, projects: [] },

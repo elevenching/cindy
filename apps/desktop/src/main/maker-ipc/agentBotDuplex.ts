@@ -42,6 +42,7 @@ export function agentBotMergedReplyInstruction(inputs: readonly (Input & { part?
 }
 
 export interface ActivitySummary {
+  description?: string;
   dispatchPending?: boolean;
   id: string;
   kind: ActivityKind;
@@ -95,6 +96,7 @@ interface RoutingContextIndex {
 }
 
 export type RouteTarget = ({ activityId: string; intent?: AgentBotTargetIntent } | { new: NonNullable<AgentBotInputTarget['new']> }) & {
+  goalUpdate?: AgentBotInputTarget['goalUpdate'];
   directSession?: AgentBotInputTarget['directSession'];
   part?: string;
   assignment?: AgentBotInputTarget['assignment'];
@@ -590,7 +592,7 @@ export function agentBotNewActivityId(inputId: string, index: number) {
 }
 
 function canBatch(job: QueuedDecision) {
-  return !job.retryAlone && !job.input.replyToClientId && job.ports.decideBatch && !job.rootId && !job.targets
+  return !job.retryAlone && !job.input.replyToClientId && !job.input.referencedGoalId && job.ports.decideBatch && !job.rootId && !job.targets
     && (!job.input.activityRootId || job.observeOnly);
 }
 
@@ -1080,11 +1082,12 @@ export function createAgentBotDuplex(ownerBurstMs = 0) {
         inputs: [], running: false, sealed: false, version: 0, toolStarted: false,
       });
       const candidates = new Map(chat.activities);
-      if (!restoredTargets && !alreadyBound && input.activityRootId) {
+      const selectedId = input.activityRootId ?? input.referencedGoalId;
+      if (!restoredTargets && !alreadyBound && selectedId && (input.activityRootId || !candidates.has(selectedId))) {
         if (!ports.resolveTarget) throw new Error('The Agent Bot target is unavailable.');
-        const resolved = await ports.resolveTarget(input.activityRootId);
-        if (!candidates.has(input.activityRootId)) candidates.set(input.activityRootId, {
-          id: input.activityRootId, goal: resolved.goal, project: resolved.project, conclusion: resolved.conclusion,
+        const resolved = await ports.resolveTarget(selectedId);
+        if (!candidates.has(selectedId)) candidates.set(selectedId, {
+          id: selectedId, goal: resolved.goal, project: resolved.project, conclusion: resolved.conclusion,
           kind: resolved.project ? 'project' : 'question', pendingInputs: [], inputs: [],
           running: false, sealed: false, version: 0, toolStarted: false,
         });
@@ -1202,6 +1205,7 @@ export function createAgentBotDuplex(ownerBurstMs = 0) {
           ...(target.afterDelivery && { afterDelivery: target.afterDelivery }),
           ...(target.assignment && { assignment: target.assignment }),
           ...(target.directSession && { directSession: target.directSession }),
+          ...(target.goalUpdate && { goalUpdate: target.goalUpdate }),
           part: target.part, context: target.context, attachmentIds: target.attachmentIds, useQuote: target.useQuote,
           groupScope: grants.get(rootId)?.scope ?? target.groupScope,
           state: 'running',
@@ -1295,6 +1299,7 @@ export function createAgentBotDuplex(ownerBurstMs = 0) {
           await ports.settle(input, binding.rootId, 'failed');
           continue;
         }
+        if (binding.goalUpdate) target.goal = binding.goalUpdate.title;
         const currentHead = target.inputs[0];
         const incomingLifecycle = binding.intent === 'closeout' || binding.intent === 'archive_only';
         if (incomingLifecycle && !grant?.ifReady && !binding.context?.constraints?.length

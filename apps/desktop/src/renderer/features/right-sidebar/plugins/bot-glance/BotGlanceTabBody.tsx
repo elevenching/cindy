@@ -551,6 +551,10 @@ function BotGlanceTabBodyInner({
           <BotTaskDetailPane
             key={JSON.stringify([state.selectedTaskDeviceId, state.selectedTaskId])}
             rootSessionId={ctx.sessionId}
+            goal={executionId && activity ? { title: activity.title, open: () => {
+              void openDmThreadTab({ botId: liveBot.id, rootSessionId: ctx.sessionId, rootClientId: activity.rootId,
+                activity: true, title: activity.title }).catch(() => toast.error(t('bots.dmThread.openFailed')));
+            } } : undefined}
             bot={liveBot}
             selectedTaskId={state.selectedTaskId}
             selectedTaskDeviceId={state.selectedTaskDeviceId ?? null}

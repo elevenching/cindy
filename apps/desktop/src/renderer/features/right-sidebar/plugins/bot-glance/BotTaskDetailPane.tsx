@@ -9,6 +9,7 @@ import {
   GitPullRequest,
   Home,
   RotateCcw,
+  Target,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -106,6 +107,7 @@ function BotTaskDetailSnoozeButton({
 }
 
 export interface BotTaskDetailPaneProps {
+  goal?: { title: string; open(): void };
   rootSessionId: string;
   bot: BotChatIdentity;
   selectedTaskId: string;
@@ -135,6 +137,7 @@ function workdirBasename(path: string | null | undefined): string | null {
 }
 
 export function BotTaskDetailPane({
+  goal,
   rootSessionId,
   bot,
   selectedTaskId,
@@ -444,6 +447,7 @@ export function BotTaskDetailPane({
   );
   const canCompleteOrRestore = Boolean(taskItem?.session && canToggleTaskArchive(taskItem.session));
   const isArchivedTask = taskItem?.session.status === 'archived';
+  const backLabel = t(goal ? 'bots.activity.backToGlance' : 'rightSidebar.backgroundTasks.back');
   const completeOrRestoreLabel = isArchivedTask
     ? t('ccAgent.sidebar.inbox.restore')
     : t('ccAgent.sidebar.inbox.complete');
@@ -460,7 +464,7 @@ export function BotTaskDetailPane({
       >
         <div className="flex min-h-10 items-center justify-between gap-1.5 px-2.5">
           <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
-            <Tip text={t('rightSidebar.backgroundTasks.back')}>
+            <Tip text={backLabel}>
               <button
                 type="button"
                 data-testid="bot-glance-back"
@@ -468,7 +472,7 @@ export function BotTaskDetailPane({
                 className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-[var(--border-default)] bg-[var(--surface-elevated)] px-2 text-12 font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
               >
                 <ArrowLeft size={13} aria-hidden />
-                <span className="whitespace-nowrap">{t('rightSidebar.backgroundTasks.back')}</span>
+                <span className="whitespace-nowrap">{backLabel}</span>
               </button>
             </Tip>
 
@@ -650,6 +654,11 @@ export function BotTaskDetailPane({
           ) : null}
         </div>
 
+        {goal && <button type="button" onClick={goal.open} title={goal.title}
+          className="mt-1.5 flex max-w-full items-center gap-1 rounded-md text-12 text-[var(--text-secondary)] hover:text-foreground">
+          <Target size={13} className="shrink-0" aria-hidden />
+          <span className="truncate">{t('bots.duplex.viewActivity')} · {goal.title}</span>
+        </button>}
         {linkedWorkers.length > 0 || pullRequests.length > 0 ? (
           <div className="mt-2.5 flex flex-wrap items-center gap-1.5" data-testid="bot-detail-chips">
             {linkedWorkers.map((worker) => (

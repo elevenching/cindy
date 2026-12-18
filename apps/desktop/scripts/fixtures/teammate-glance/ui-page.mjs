@@ -78,15 +78,15 @@ export default {
       const closeout = header.getByRole('button', { name: await ui.t('bots.activity.closeoutRetry') });
       const supplement = header.getByRole('button', { name: await ui.t('bots.duplex.supplementInMain') });
       const more = header.getByRole('button', { name: await ui.t('ccAgent.sessionHeader.moreActions') });
-      const executions = header.getByRole('button', { name: /^执行任务 2$/ });
+      const executions = page.getByRole('region', { name: await ui.t('bots.activity.relatedSessions') });
       const reason = header.getByText(await ui.t('bots.activity.closeoutFailure.inspection'));
       await reason.waitFor({ state: 'visible' });
       await header.getByText(await ui.t('bots.activity.queuedSupplements', { count: 1 })).waitFor();
       const [titleBox, closeoutBox, supplementBox, executionsBox, moreBox, headerBox, reasonBox] = await Promise.all(
         [title, closeout, supplement, executions, more, header, reason].map(locator => locator.boundingBox()));
       assert.ok(titleBox.width >= 120);
-      assert.ok(supplementBox.x + supplementBox.width <= executionsBox.x);
-      assert.ok(executionsBox.x + executionsBox.width <= closeoutBox.x);
+      assert.ok(supplementBox.x + supplementBox.width <= closeoutBox.x);
+      assert.ok(executionsBox.y >= headerBox.y + headerBox.height);
       assert.ok(closeoutBox.x + closeoutBox.width <= moreBox.x);
       assert.ok(reasonBox.y >= closeoutBox.y + closeoutBox.height);
       assert.ok(moreBox.x + moreBox.width <= headerBox.x + headerBox.width);
@@ -107,10 +107,14 @@ export default {
       const [inputBox, referenceBox] = await Promise.all([input.boundingBox(), reference.boundingBox()]);
       assert.ok(referenceBox && inputBox && referenceBox.y < inputBox.y);
       assert.equal(await mainComposer.getByText(await ui.t('bots.duplex.supplementTo', { title: activityTitle }), { exact: true }).count(), 1);
-      assert.equal(await page.getByRole('textbox', { name: '活动补充输入' }).locator('..')
-        .getByText(await ui.t('bots.duplex.supplementTo', { title: activityTitle }), { exact: true }).count(), 0);
+      assert.equal(await page.getByRole('textbox').count(), 1);
+      await ui.capture('goal-details', { locator: header.locator('..') });
       await ui.capture('activity-closeout-header', { locator: header });
       await ui.capture('activity-supplement-reference', { locator: mainComposer });
+      await input.fill('保留这条草稿');
+      await mainComposer.getByRole('button', { name: await ui.t('bots.duplex.cancelSupplement') }).click();
+      assert.equal(await input.inputValue(), '保留这条草稿');
+      assert.equal(await reference.count(), 0);
       await more.click();
       const menu = page.getByRole('menu');
       await menu.getByRole('menuitem', { name: await ui.t('bots.activity.openSourceMessage') }).waitFor();

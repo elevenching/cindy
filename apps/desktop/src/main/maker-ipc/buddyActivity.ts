@@ -1861,6 +1861,8 @@ export function createBuddyActivityService() {
         conclusion: row.completionDeliveredAt ? ctx.publication?.conclusion ?? ctx.publication?.text : undefined,
         delivery: row.completionDeliveredAt ? { clientId: ctx.publication?.outputId ?? resultClientId(row), finishedAt: ctx.finishedReportAt } : undefined,
         outputArtifacts: row.outputArtifactsJson,
+        startedAt: row.acceptedAt ?? row.createdAt,
+        updatedAt: row.updatedAt,
         evidence: ctx.evidence,
         closeoutContinuation: ctx.closeoutContinuation?.authorization,
       };

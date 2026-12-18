@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { AgentBotGoalDetails } from './AgentBotGoalDetails';
 import { ExecutionWorkbench, executionProjectLabel } from './ExecutionPicker';
 import { useSessionLinkTarget } from '@/components/chat/SessionLinkChip';
 import { buildSessionDeepLink, buildSessionMessageDeepLink } from '@/lib/deepLink';
@@ -26,7 +26,6 @@ import { toast } from '@/lib/toast';
 import type { BuddyActivityView } from '../../../shared/buddyActivity';
 import type { SidebarActivityNavigation } from '../../../shared/sidebarTabWindow';
 import { useAgentBotActivityActions } from './AgentBotActivityWorkspace';
-import { AgentBotActivityExecutionsButton } from './AgentBotActivityExecutionsButton';
 import { AgentBotActivityHeader } from './AgentBotActivityHeader';
 import { AgentBotActivitySwitcher } from './AgentBotActivitySwitcher';
 import { clearAgentBotActivityTargetForRoot, setAgentBotActivityTarget } from './agentBotActivityTarget';
@@ -51,7 +50,7 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
   const { rows, failed, retry, loadMore, loadingMore } = useAgentBotActivities(
     state.botId, state.rootSessionId, state.rootClientId, visible, true,
   );
-  const [executionsOpen, setExecutionsOpen] = useState(false);
+  const [conversationOpen, setConversationOpen] = useState(false);
   const activity = rows?.[0];
   const mainConversation = useSessionLinkTarget(buildSessionDeepLink(state.rootSessionId, { deviceId: 'local' }));
   const result = activity?.transcript?.latestResult;
@@ -113,8 +112,8 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
     }
   }, [activity, state.rootSessionId]);
   useEffect(() => {
-    setExecutionsOpen(false);
-  }, [state.rootClientId, state.rootSessionId, visible]);
+    setConversationOpen(false);
+  }, [state.rootClientId, state.rootSessionId]);
   if (!visible) return null;
   if (!activity) return <div className="px-4 py-3 text-13 text-[var(--text-secondary)]" role="status">
     {t(failed ? 'bots.activity.loadFailed' : rows ? 'bots.dmThread.rootUnavailable' : 'bots.activity.loading')}
@@ -193,23 +192,14 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
           activityList: undefined,
         })}
         onViewAll={() => ctx.patchState({ activityList: true })} />}
-      onBack={() => ctx.patchState({ activityList: true })}
+      onBack={() => conversationOpen ? setConversationOpen(false) : ctx.patchState({ activityList: true })}
       onAction={action => void activityActions.change(activity, action)} onSupplement={supplement}
       onOpenSource={() => openMainMessage(activity.sourceClientId, originalMessage)}
       onOpenResult={openResult}
-      executions={activity.projects.length > 0 && <Popover open={executionsOpen} onOpenChange={setExecutionsOpen}>
-        <PopoverTrigger asChild>
-          <AgentBotActivityExecutionsButton count={activity.projects.length}
-            title={t('bots.activity.executionSessions')} />
-        </PopoverTrigger>
-        <PopoverContent align="end" aria-label={t('bots.activity.executionSessions')}
-          className="w-[min(23rem,var(--radix-popover-content-available-width))] border-[var(--border-default)] p-2">
-          <div className="flex max-h-[min(24rem,calc(var(--radix-popover-content-available-height)-1rem))] flex-col gap-1 overflow-y-auto">
-            {activity.projects.map(renderExecutionRow)}
-          </div>
-        </PopoverContent>
-      </Popover>} />
-    <div className="min-h-0 flex-1">
+      onConversation={conversationOpen ? undefined : () => setConversationOpen(true)} />
+    {!conversationOpen ? <AgentBotGoalDetails activity={activity} messages={conversation} sessionId={state.rootSessionId}
+      loadingMore={loadingMore} loadMore={loadMore} renderSession={renderExecutionRow}
+      onOpenMessage={openMainMessage} /> : <div className="min-h-0 flex-1">
       {activity.sessionId ? (
         <SessionRouteOriginGate sessionId={activity.sessionId} ownsWindowRoute={false} explicitDeviceId="local">
           <CCAgentSessionView key={activity.sessionId} sessionIdProp={activity.sessionId} compact compactToolbar
@@ -236,7 +226,7 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
             isLoadingMore={loadingMore} onLoadMore={loadMore} />
         </BotChatQuoteProvider>
       )}
-    </div>
+    </div>}
     {failed && <div className="flex shrink-0 items-center gap-2 border-t border-[var(--border-default)] px-2 py-1 text-12" role="status">
       {t('bots.activity.loadFailed')}
       <button type="button" className="underline" onClick={retry}>{t('bots.activity.retry')}</button>

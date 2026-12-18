@@ -17,7 +17,11 @@ export default {
       await card.getByText('周四下午', { exact: true }).waitFor();
       if (ui.case === 'activity-question') {
         assert.equal(await page.locator('[data-bot-reply-target="input"]').count(), 1);
-        assert.equal(await page.getByRole('button', { name: label, exact: true }).count(), 1);
+        const goal = page.getByRole('button', { name: label + ' · 调整配送计划', exact: true });
+        await goal.waitFor();
+        assert.equal(await goal.count(), 1);
+        await goal.hover();
+        assert.equal(await goal.evaluate(node => getComputedStyle(node).opacity), '1');
       }
       await ui.capture('pending');
       await card.getByText('周四下午', { exact: true }).click();
@@ -33,6 +37,16 @@ export default {
       if (key) assert.equal(await status.locator('span').textContent(), await ui.t('bots.duplex.' + key));
       const button = row.getByRole('button', { name: label, exact: true });
       assert.equal(await button.count(), ['bound', 'legacy'].includes(id) ? 1 : 0);
+      if (id === 'legacy') {
+        const before = await row.boundingBox();
+        assert.equal(await button.evaluate(node => getComputedStyle(node).opacity), '0');
+        await button.hover();
+        assert.equal(await button.evaluate(node => getComputedStyle(node).opacity), '1');
+        assert.equal((await row.boundingBox()).height, before.height);
+        await page.mouse.move(0, 0);
+        await button.focus();
+        assert.equal(await button.evaluate(node => getComputedStyle(node).opacity), '1');
+      }
     }
   },
 };

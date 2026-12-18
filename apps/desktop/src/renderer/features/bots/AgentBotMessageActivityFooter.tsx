@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { isDataOwnerPushStampCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
-import { AlertCircle, Check, ChevronDown, ListTree } from 'lucide-react';
+import { AlertCircle, Check, ChevronDown, Target } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
@@ -85,11 +85,11 @@ function ActivityFooter({ children, align, wrap }: { children: ReactNode; align:
   >{children}</div>;
 }
 
-const activityButtonClass = 'inline-flex h-full min-w-0 max-w-full items-center gap-1 rounded-md px-1 text-12 hover:text-foreground focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]';
+const activityButtonClass = 'inline-flex h-full min-w-0 max-w-full items-center gap-1 rounded-md px-1 text-12 hover:text-foreground [@media(hover:hover)_and_(pointer:fine)]:opacity-0 group-hover/message:opacity-100 group-focus-within/message:opacity-100 focus-visible:opacity-100 aria-expanded:opacity-100 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]';
 
 function ActivityLabel({ action, title }: { action: string; title?: string }) {
   return <>
-    <ListTree size={13} className="shrink-0" aria-hidden />
+    <Target size={13} className="shrink-0" aria-hidden />
     <span className="min-w-0 truncate">{title ? action + ' · ' + title : action}</span>
   </>;
 }

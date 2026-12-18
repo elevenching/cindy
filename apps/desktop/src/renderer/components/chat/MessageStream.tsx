@@ -3785,7 +3785,7 @@ export function MessageStream({
     if (!activityBotId) return undefined;
     const ids = new Set<string>();
     for (const item of visibleRenderItems) {
-      if (item.type !== 'message' || item.message.role !== 'user') continue;
+      if (item.type !== 'message' || !['user', 'assistant'].includes(item.message.role)) continue;
       const { buddyParallel, clientId, agentBotSupplementRootId } = item.message;
       if (buddyParallel?.surface !== 'agent-duplex') continue;
       for (const { rootId } of agentBotMessageActivityTargets(buddyParallel, clientId, agentBotSupplementRootId)) ids.add(rootId);
@@ -7786,7 +7786,7 @@ const MessageItem = memo(function MessageItem({
             messageClientId={message.clientId}
             replyToClientId={message.replyToClientId}
             agentBotActivityId={message.buddyParallel?.surface === 'agent-duplex' ? message.buddyParallel.rootId : undefined}
-            agentBotSpeakerLabel={message.buddyParallel?.speakerLabel}
+            agentBotSpeakerLabel={activitySummaries?.get(message.buddyParallel?.rootId ?? '')?.title || message.buddyParallel?.speakerLabel}
             agentBotReplySourceIds={message.buddyParallel?.surface === 'agent-duplex' ? message.buddyParallel.inputIds : undefined}
             activityQuestion={agentBotTimeline && message.buddyParallel?.surface === 'agent-duplex'
               && message.buddyParallel.messageKind === 'question' ? questionCard : undefined}

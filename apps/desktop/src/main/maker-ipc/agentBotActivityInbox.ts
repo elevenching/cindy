@@ -271,14 +271,18 @@ export async function readAgentBotActivityInbox(
     .innerJoin(duplexTargets, eq(duplexRootInput, messages.clientId))
     .where(and(visibleInChat, inArray(root, ids), duplexSurface));
   const sources = new Map(sourceRows.map(row => [row.root, row]));
-  const failureRows = await db.select({ root,
-    failureReason: sql<string | null>`json_extract(duplex_target.value, '$.failureReason')` }).from(messages)
+  const goalTitle = sql<string | null>`json_extract(duplex_target.value, '$.goalUpdate.title')`;
+  const failureReason = sql<string | null>`case when ${state} = 'failed' then json_extract(duplex_target.value, '$.failureReason') end`;
+  const updates = await db.select({ root, goalTitle, failureReason,
+    description: sql<string | null>`json_extract(duplex_target.value, '$.goalUpdate.description')` }).from(messages)
     .innerJoin(duplexTargets, sql`true`)
-    .where(and(visibleInChat, inArray(root, ids), duplexSurface, sql`${state} = 'failed'`,
-      sql`length(trim(coalesce(json_extract(duplex_target.value, '$.failureReason'), ''))) > 0`))
+    .where(and(visibleInChat, inArray(root, ids), duplexSurface, excludeInputId ? ne(messages.clientId, excludeInputId) : undefined,
+      or(isNotNull(goalTitle), sql`length(trim(${failureReason})) > 0`)))
     .orderBy(desc(messages.createdAt), desc(sql`${messages}.rowid`));
+  const goals = new Map<string, { title: string; description: string }>();
   const failureReasons = new Map<string, string>();
-  for (const row of failureRows) {
+  for (const row of updates) {
+    if (row.goalTitle && row.description && !goals.has(row.root)) goals.set(row.root, { title: row.goalTitle, description: row.description });
     if (row.failureReason && !failureReasons.has(row.root)) failureReasons.set(row.root, row.failureReason);
   }
   const links = await db.select({ route: botSessionLinks.routeKey, id: sessions.id, title: sessions.title })
@@ -319,9 +323,12 @@ export async function readAgentBotActivityInbox(
     const fallback = source?.goal
       || (source?.part?.trim() || extractPlainText(source?.content) || agentBotAttachmentSummary(source?.content))
         .replace(/\s+/g, ' ').trim().slice(0, 100);
-    const title = lane?.title && lane.title !== DEFAULT_DRAFT_SESSION_TITLE ? lane.title : fallback;
+    const goal = goals.get(row.root);
+    const title = goal?.title ?? (lane?.title && lane.title !== DEFAULT_DRAFT_SESSION_TITLE ? lane.title : fallback);
+    const description = goal?.description ?? (query.transcript && (source?.part?.trim() || extractPlainText(source?.content).trim()));
     const failureReason = state === 'failed' ? failureReasons.get(row.root) : undefined;
     return { rootId: row.root, title,
+      ...(description && { description }),
       sessionId: lane?.id ?? null, updatedAt: row.updatedAt, state,
       canSupplement: row.archivedAt === null && source?.root === row.root, projects: related, executionSessionCount: related.length,
       ...(row.archivedAt === null ? {} : { archivedAt: row.archivedAt }),

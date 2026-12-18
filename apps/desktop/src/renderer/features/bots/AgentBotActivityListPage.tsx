@@ -1,6 +1,8 @@
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Spinner } from '@/components/ui/spinner';
+import { SearchInput } from '@/components/ui/search-input';
+import { executionProjectLabel } from './ExecutionPicker';
 import { agentBotActivityVisualStatus } from '@/features/bots/agentBotActivityPresentation';
 import { BotRelativeTimestamp } from '@/features/bots/BotRelativeTimestamp';
 import { BotTaskStatusIcon } from '@/features/bots/BotTaskStatusIcon';
@@ -25,6 +27,7 @@ function ActivityListRow({ item, onOpen }: {
   const { t, i18n } = useTranslation();
   const title = item.title || t('bots.activity.title');
   const count = item.executionSessionCount ?? item.projects.length;
+  const projects = [...new Set(item.projects.map(executionProjectLabel).filter(Boolean))].join('、');
   const failureReason = item.state === 'failed' && item.failureReason
     ? localizeSubscriptionAccountError(item.failureReason, t, i18n?.resolvedLanguage ?? i18n?.language) ?? item.failureReason
     : undefined;
@@ -44,6 +47,7 @@ function ActivityListRow({ item, onOpen }: {
           {title}
         </span>
         <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-11 leading-[1.35] text-[var(--text-tertiary)]">
+          {projects && <><span className="min-w-0 truncate" title={projects}>{projects}</span><span aria-hidden>·</span></>}
           {lifecycleLabel && <>
             <span className={lifecycleFailed ? 'min-w-0 truncate text-[var(--error-fg)]' : 'shrink-0'}>{lifecycleLabel}</span>
             {(count > 0 || failureReason) && <span aria-hidden>·</span>}
@@ -93,20 +97,35 @@ export function AgentBotActivityListPage({ botId, sessionId, enabled, onOpen }: 
 }) {
   const { t } = useTranslation();
   const [archiveOpen, setArchiveOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const [project, setProject] = useState('');
   const expansion = useTaskInboxSectionExpansion();
   const activities = useAgentBotActivities(botId, sessionId, undefined, enabled);
   const history = useEarlierAgentBotActivities(sessionId, activities.rows ?? []);
   const archived = useAgentBotActivities(botId, sessionId, undefined, enabled, false, true);
   const archivedHistory = useEarlierAgentBotActivities(sessionId, archived.rows ?? [], true);
+  const options = new Map<string, string>();
+  for (const item of [...history.items, ...archivedHistory.items]) {
+    for (const execution of item.projects) {
+      const label = executionProjectLabel(execution);
+      if (label) options.set(execution.projectPath || label, label);
+    }
+  }
+  const matches = useMemo(() => {
+    const search = query.trim().toLocaleLowerCase();
+    return (item: AgentBotActivityItem) => (!project || item.projects.some(execution =>
+      (execution.projectPath || executionProjectLabel(execution)) === project)) && (!search ||
+      [item.title, ...item.projects.map(executionProjectLabel)].some(label => label?.toLocaleLowerCase().includes(search)));
+  }, [project, query]);
   const archivedRootIds = useMemo(
     () => new Set(archivedHistory.items.map(item => item.rootId)),
     [archivedHistory.items],
   );
   const items = useMemo(
     () => history.items
-      .filter(item => !archivedRootIds.has(item.rootId))
+      .filter(item => !archivedRootIds.has(item.rootId) && matches(item))
       .sort((left, right) => right.updatedAt - left.updatedAt),
-    [archivedRootIds, history.items],
+    [archivedRootIds, history.items, matches],
   );
   const activeRootIds = useMemo(
     () => new Set(history.items.map(item => item.rootId)),
@@ -114,9 +133,9 @@ export function AgentBotActivityListPage({ botId, sessionId, enabled, onOpen }: 
   );
   const archivedItems = useMemo(
     () => archivedHistory.items
-      .filter(item => !activeRootIds.has(item.rootId))
+      .filter(item => !activeRootIds.has(item.rootId) && matches(item))
       .sort((left, right) => (right.archivedAt ?? right.updatedAt) - (left.archivedAt ?? left.updatedAt)),
-    [activeRootIds, archivedHistory.items],
+    [activeRootIds, archivedHistory.items, matches],
   );
   const sections = useMemo(() => {
     const groups: Record<'waiting' | 'active' | 'failed' | 'completed', AgentBotActivityItem[]> = {
@@ -132,9 +151,9 @@ export function AgentBotActivityListPage({ botId, sessionId, enabled, onOpen }: 
       else groups.active.push(item);
     }
     return [
-      { id: 'waiting', label: t('bots.workspace.needsYou'), items: groups.waiting },
+      { id: 'waiting', label: t('bots.activity.needsMe'), items: groups.waiting },
       { id: 'active', label: t('bots.workspace.inProgress'), items: groups.active },
-      { id: 'failed', label: t('bots.activity.phase.failed'), items: groups.failed },
+      { id: 'failed', label: t('bots.activity.followUp'), items: groups.failed },
       { id: 'completed', label: t('bots.workspace.done'), items: groups.completed },
     ].filter(section => section.items.length > 0);
   }, [items, t]);
@@ -146,6 +165,17 @@ export function AgentBotActivityListPage({ botId, sessionId, enabled, onOpen }: 
   };
   return (
     <div data-testid="agent-activity-list-page" className="flex h-full min-h-0 w-full flex-col bg-[var(--surface)]">
+      <div className="flex items-center gap-2 px-3 pt-3">
+        <div className="min-w-0 flex-1">
+          <SearchInput value={query} onChange={setQuery} onClear={() => setQuery('')}
+            placeholder={t('bots.activity.search')} aria-label={t('bots.activity.search')} />
+        </div>
+        {(options.size > 0 || project) && <select className="h-8 max-w-[42%] rounded-lg bg-[var(--surface-chip)] px-2 text-12"
+          value={project} aria-label={t('bots.activity.allProjects')} onChange={event => setProject(event.target.value)}>
+          <option value="">{t('bots.activity.allProjects')}</option>
+          {[...options].map(([path, label]) => <option key={path} value={path} title={path}>{label}</option>)}
+        </select>}
+      </div>
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 py-2">
         <div className={taskInboxSectionsClassName}>
           {sections.map(section => (
@@ -160,13 +190,14 @@ export function AgentBotActivityListPage({ botId, sessionId, enabled, onOpen }: 
               {...preview}
             />
           ))}
-          {sections.length === 0 && <StatusLine failed={Boolean(activities.failed)}
-            loading={enabled && !activities.rows && !activities.failed} onRetry={activities.retry} />}
+          {sections.length === 0 && (activities.rows && !activities.failed && (query.trim() || project)
+            ? archivedItems.length === 0 && <p role="status" className="px-3 py-2 text-12 text-[var(--text-secondary)]">{t('bots.activity.noMatch')}</p>
+            : <StatusLine failed={Boolean(activities.failed)} loading={enabled && !activities.rows && !activities.failed} onRetry={activities.retry} />)}
           {history.canLoad && <SectionMore
             label={t(history.loading ? 'bots.activity.loading' : 'bots.glance.showMore')}
             disabled={history.loading}
             onClick={() => void history.loadOlder(history.items.length + LOAD_STEP)} />}
-          {(archivedItems.length > 0 || archived.failed) && (
+          {(archivedItems.length > 0 || archived.failed || archivedHistory.canLoad) && (
             <div className="mt-2 border-t border-[var(--border-default)] pt-1">
               <TaskInboxSectionList
                 id="archived"
@@ -183,7 +214,7 @@ export function AgentBotActivityListPage({ botId, sessionId, enabled, onOpen }: 
               {archiveOpen && archivedHistory.canLoad && <SectionMore
                 label={t(archivedHistory.loading ? 'bots.activity.loading' : 'bots.glance.showMore')}
                 disabled={archivedHistory.loading}
-                onClick={() => void archivedHistory.loadOlder(archivedItems.length + LOAD_STEP)} />}
+                onClick={() => void archivedHistory.loadOlder(archivedHistory.items.length + LOAD_STEP)} />}
             </div>
           )}
         </div>

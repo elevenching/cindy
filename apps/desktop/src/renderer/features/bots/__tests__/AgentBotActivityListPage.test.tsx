@@ -68,7 +68,7 @@ describe('AgentBotActivityListPage', () => {
     await screen.findByText('Waiting activity');
     const rows = screen.getAllByTestId('agent-activity-list-row');
     expect(rows.map(row => row.getAttribute('data-agent-activity-state'))).toEqual(['waiting', 'running', 'completed']);
-    expect(screen.getByTestId('agent-activity-section-waiting').textContent).toContain('bots.workspace.needsYou');
+    expect(screen.getByTestId('agent-activity-section-waiting').textContent).toContain('bots.activity.needsMe');
     expect(screen.getByTestId('agent-activity-section-active').textContent).toContain('bots.workspace.inProgress');
     expect(screen.getByTestId('agent-activity-section-completed').textContent).toContain('bots.workspace.done');
     expect(screen.getByText('bots.activity.executionSessionCount')).toBeTruthy();
@@ -96,6 +96,22 @@ describe('AgentBotActivityListPage', () => {
     expect(screen.getAllByTestId('agent-activity-list-row')).toHaveLength(4);
     fireEvent.click(archivedRow);
     expect(open).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ rootId: 'old', archivedAt: 6 }));
+  });
+
+  it('filters goals by both project and title without rendering descriptions', async () => {
+    const project = { ...active[1]!.projects[0]!, projectPath: '/work/cindy', projectName: 'Cindy' };
+    h.list.mockImplementation(async query => query.archived ? [] : [active[0]!, {
+      ...active[1]!, projects: [project], description: 'Private summary',
+    }]);
+    render(<AgentBotActivityListPage botId="bot-1" sessionId="main" enabled onOpen={vi.fn()} />);
+    fireEvent.change(await screen.findByRole('combobox'), { target: { value: '/work/cindy' } });
+    expect(screen.getByText('Waiting activity')).toBeTruthy();
+    expect(screen.queryByText('Running activity')).toBeNull();
+    expect(screen.queryByText('Private summary')).toBeNull();
+    fireEvent.change(screen.getByLabelText('bots.activity.search'), { target: { value: 'running' } });
+    expect(screen.getByText('bots.activity.noMatch')).toBeTruthy();
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: '' } });
+    expect(screen.getByText('Running activity')).toBeTruthy();
   });
 
   it('shows the localized failure reason on a failed activity row', async () => {

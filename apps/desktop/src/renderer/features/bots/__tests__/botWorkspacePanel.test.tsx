@@ -990,6 +990,9 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
         { id: task.id }, { kind: 'dm-thread', state: { rootClientId: 'second-root', activity: true } },
       ]));
       expect(getBucket('root-s1').activeTabId).toBe(task.id);
+      expect(screen.getByTestId('bot-glance-back').textContent).toContain('bots.activity.backToGlance');
+      fireEvent.click(screen.getByText('bots.duplex.viewActivity · Second activity'));
+      await waitFor(() => expect(getBucket('root-s1').activeTabId).toBe(getBucket('root-s1').tabs[1]?.id));
     } finally {
       h.duplex = false;
       vi.unstubAllGlobals();

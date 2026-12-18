@@ -5,6 +5,7 @@ export interface ParallelBuddyInput {
   text: string;
   replyToClientId?: string;
   activityRootId?: string;
+  referencedGoalId?: string;
   attachmentNames?: string[];
 }
 
@@ -60,6 +61,7 @@ export interface AgentBotActivityIdentity {
 }
 
 export interface AgentBotInputTarget extends AgentBotActivityIdentity {
+  goalUpdate?: { title: string; description: string };
   directSession?: { projectPath: string | null } | { sessionId: string; delivery?: 'steer' } | { current: true; delivery?: 'steer' };
   rootId: string;
   rootInputId?: string;

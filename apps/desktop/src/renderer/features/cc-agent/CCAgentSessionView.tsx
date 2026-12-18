@@ -5084,8 +5084,9 @@ function CCAgentSessionContent({
         }
         const quote = getPendingBotReplyQuote(quoteDraftKey);
         const target = duplexBot ? readAgentBotActivityTarget(targetSessionId) : null;
-        const activityRootId = activitySupplementActive ? activitySupplement!.rootId : target?.rootId;
-        const key = JSON.stringify([targetSessionId, quote?.clientId, activityRootId, message,
+        const activityRootId = activitySupplementActive ? activitySupplement!.rootId : undefined;
+        const referencedGoalId = activitySupplementActive ? undefined : target?.rootId;
+        const key = JSON.stringify([targetSessionId, quote?.clientId, activityRootId, referencedGoalId, message,
           files?.map(file => [file.id, file.name, file.path, file.url, file.annotationStrokes])]);
         const clientId = parallelInputAttempt.current?.key === key
           ? parallelInputAttempt.current.clientId : 'buddy-parallel:' + crypto.randomUUID();
@@ -5100,6 +5101,7 @@ function CCAgentSessionContent({
           await window.electronAPI.maker.input.sendParallelBuddy(targetSessionId, {
             clientId, text: message, ...(quote ? { replyToClientId: quote.clientId } : {}),
             ...(activityRootId && { activityRootId }),
+            ...(referencedGoalId && { referencedGoalId }),
             ...(prepared && { files: serializeAttachedFiles(prepared) }),
           });
           requestFollowLatest(targetSessionId, followGeneration);

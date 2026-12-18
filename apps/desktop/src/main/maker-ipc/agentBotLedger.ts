@@ -796,8 +796,8 @@ export async function readAgentBotBackground(owner: Ledger, input: {
       if (!target?.receiptTargetInputId) {
         if (row.role !== 'assistant') return [];
         if (meta) {
-          if (!target?.new || !target.directSession || !('projectPath' in target.directSession)
-            || meta.surface !== 'agent-duplex' || meta.rootId === target.rootId || !validRequested.includes(meta.rootId)
+          if (!target?.directSession || !('projectPath' in target.directSession) || meta.surface !== 'agent-duplex'
+            || (target.new ? meta.rootId === target.rootId || !validRequested.includes(meta.rootId) : meta.rootId !== target.rootId)
             || meta.targets && meta.targets.some(entry => entry.rootId !== meta.rootId)) return [];
           return [{ id, role: row.role, text: extractPlainText(row.content), createdAt: row.createdAt, rootId: meta.rootId }];
         }

@@ -1,4 +1,4 @@
-import { History } from 'lucide-react';
+import { Target } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { toggleBotActivityTab } from '@/features/right-sidebar/lib/openTopicTab';
 
@@ -18,7 +18,7 @@ export function BotActivityHistoryLink({ botId, sessionId, onClose }: {
         void toggleBotActivityTab({ botId, rootSessionId: sessionId, rightSidebarCollapsed: false, visibleTabId: null });
       }}
     >
-      <History size={14} aria-hidden />
+      <Target size={14} aria-hidden />
       {t('bots.activity.title')}
     </button>
   );
