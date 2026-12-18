@@ -148,7 +148,7 @@ export function MessageActionBar({
   const [focusWithin, setFocusWithin] = useState(false);
   const [rowHovered, setRowHovered] = useState(false);
   const barRootRef = useRef<HTMLDivElement | null>(null);
-  const barVisible = simplifiedBotConversation || menuOpen || forking || reactionAction?.open;
+  const barVisible = menuOpen || forking || reactionAction?.open;
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const copyMountedRef = useRef(false);
 
@@ -834,7 +834,7 @@ export function MessageActionBar({
         'transition-opacity duration-[var(--motion-enter)] ease-[var(--motion-ease-out)] motion-reduce:transition-none',
         barVisible
           ? 'opacity-100'
-          : 'opacity-0 pointer-events-none focus-within:opacity-100 focus-within:pointer-events-auto group-hover/message:opacity-100 group-hover/message:pointer-events-auto',
+          : 'opacity-0 pointer-events-none focus-within:opacity-100 focus-within:pointer-events-auto group-hover/message:opacity-100 group-hover/message:pointer-events-auto [@media(hover:none)]:opacity-100 [@media(hover:none)]:pointer-events-auto',
         moreInFlight && 'opacity-60 pointer-events-none',
       )}
     >

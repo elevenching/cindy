@@ -138,13 +138,14 @@ afterEach(() => {
 });
 
 describe('AgentBotGoalDetails', () => {
-  it('shows overview by default with goal, status, latest result, counts and previews', () => {
+  it('shows overview by default with goal, latest result, counts and previews without repeating status', () => {
     renderDetails();
     expect(screen.getByRole('tab', { name: /bots\.activity\.tabs\.overview/ }).getAttribute('aria-selected')).toBe('true');
     expect(screen.getByText(/结合截图核查集鲜生猪业务/)).toBeTruthy();
     expect(screen.getByText('bots.activity.overview.latestResult')).toBeTruthy();
     expect(screen.getByText('已完成修改并通过验证')).toBeTruthy();
-    expect(screen.getByText('bots.activity.phase.working')).toBeTruthy();
+    expect(screen.queryByText('bots.activity.phase.working')).toBeNull();
+    expect(screen.queryByText(/bots\.activity\.executionSessionCount/)).toBeNull();
     expect(screen.getByText('bots.activity.overview.keyProgress:3')).toBeTruthy();
     expect(document.getElementById('agent-bot-goal-tab-tasks')?.textContent).toContain('6');
     expect(document.getElementById('agent-bot-goal-tab-materials')?.textContent).toContain('7');
@@ -198,6 +199,8 @@ describe('AgentBotGoalDetails', () => {
     renderDetails();
     fireEvent.click(document.getElementById('agent-bot-goal-tab-progress')!);
     expect(screen.getByText('bots.activity.progress.count:5')).toBeTruthy();
+    expect(screen.getAllByRole('button', { name: /bots\.activity\.progress\.(today|yesterday)/ })[0]!.className).not.toContain('justify-between');
+    expect(screen.getAllByRole('button', { name: 'bots.activity.openSourceMessage' })[0]!.className).not.toContain('ml-auto');
     const dayHeads = screen.getAllByRole('button', { name: /bots\.activity\.progress\.(today|yesterday)/ });
     expect(dayHeads).toHaveLength(2);
     expect(dayHeads[0]!.textContent).toContain('bots.activity.progress.today');

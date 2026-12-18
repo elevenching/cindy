@@ -399,8 +399,8 @@ export const AssistantMessage = memo(function AssistantMessage({
       </ChatBubble>
       {botBubble && (activityReplyLink || actionBar ? (
         <div className="flex w-full min-w-0 items-center gap-1">
-          {activityReplyLink ? <div className="min-w-0 flex-1">{activityReplyLink}</div> : null}
           {actionBar ? <div className="flex shrink-0 items-center">{actionBar}</div> : null}
+          {activityReplyLink ? <div className="min-w-0 flex-1">{activityReplyLink}</div> : null}
         </div>
       ) : null)}
       {dmThread?.thread && !isStreaming ? (
@@ -434,8 +434,8 @@ export const AssistantMessage = memo(function AssistantMessage({
       ) : null}
       {!botBubble && (activityReplyLink || actionBar ? (
         <div className="flex w-full min-w-0 items-center gap-1">
-          {activityReplyLink ? <div className="min-w-0 flex-1">{activityReplyLink}</div> : null}
           {actionBar ? <div className="flex shrink-0 items-center">{actionBar}</div> : null}
+          {activityReplyLink ? <div className="min-w-0 flex-1">{activityReplyLink}</div> : null}
         </div>
       ) : null)}
     </div>

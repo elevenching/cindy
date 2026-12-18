@@ -149,7 +149,7 @@ describe('assistant reply copy', () => {
     expect(setData).not.toHaveBeenCalled();
   });
 
-  it('keeps the activity target entry outside the assistant bubble in the action row', async () => {
+  it('orders actions before the hover-revealed activity target outside the assistant bubble', async () => {
     let container!: HTMLElement;
     await act(async () => {
       ({ container } = render(
@@ -189,6 +189,9 @@ describe('assistant reply copy', () => {
     let row = target.parentElement;
     while (row && !row.contains(copyButton)) row = row.parentElement;
     expect(row?.contains(bubble)).toBe(false);
-    expect(target.className).not.toContain('opacity-0');
+    const footer = target.closest('[data-agent-bot-activity-footer]');
+    expect(footer?.className).toContain('opacity-0');
+    expect(footer?.className).toContain('group-hover/message:opacity-100');
+    expect(copyButton.compareDocumentPosition(target) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 });

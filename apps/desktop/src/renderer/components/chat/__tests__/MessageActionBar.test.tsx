@@ -478,14 +478,22 @@ describe('MessageActionBar', () => {
     expect(screen.queryByRole('button', { name: 'chat.messageActionBar.moreActions' })).toBeNull();
   });
 
-  it('refreshes the visible teammate timestamp on window focus without hover', () => {
+  it('reveals the teammate action bar on hover and refreshes its timestamp on focus', () => {
     vi.useFakeTimers();
     const createdAt = '2026-07-22T10:00:00Z';
     vi.setSystemTime(new Date(createdAt));
-    const view = render(<MessageActionBar pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
-      copyText="message body" align="left"  simplifiedBotConversation createdAt={createdAt} />);
+    const view = render(
+      <div className="group/message">
+        <MessageActionBar pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
+          copyText="message body" align="left"  simplifiedBotConversation createdAt={createdAt} />
+      </div>,
+    );
     try {
+      const actionBar = view.container.querySelector('.group\\/message > div');
+      expect(actionBar?.classList.contains('opacity-0')).toBe(true);
+      expect(actionBar?.className).toContain('group-hover/message:opacity-100');
       expect(view.container.querySelector('time')?.textContent).toBe('just now');
+      act(() => { fireEvent.pointerEnter(view.container.firstElementChild!); });
       vi.setSystemTime(new Date('2026-07-22T10:23:00Z'));
       act(() => window.dispatchEvent(new Event('focus')));
       expect(view.container.querySelector('time')?.textContent).toBe('23 minutes ago');
@@ -518,7 +526,7 @@ describe('MessageActionBar', () => {
     }
   });
 
-  it('keeps teammate actions visible, exposes Reply, and hides fork and usage', async () => {
+  it('keeps teammate actions hover-revealed, exposes Reply, and hides fork and usage', async () => {
     const onFork = vi.fn(async () => undefined);
     const onAddToChat = vi.fn();
     const onDelete = vi.fn(async () => undefined);
@@ -547,8 +555,9 @@ describe('MessageActionBar', () => {
     );
 
     const actionBar = container.firstElementChild;
-    expect(actionBar?.classList.contains('opacity-100')).toBe(true);
-    expect(actionBar?.classList.contains('pointer-events-none')).toBe(false);
+    expect(actionBar?.classList.contains('opacity-0')).toBe(true);
+    expect(actionBar?.classList.contains('pointer-events-none')).toBe(true);
+    expect(actionBar?.className).toContain('group-hover/message:opacity-100');
     expect(screen.queryByRole('button', { name: 'chat.messageActionBar.fork' })).toBeNull();
     expect(screen.queryByText('¥1.50')).toBeNull();
     expect(screen.queryByText('chat.messageActionBar.turnTokens')).toBeNull();

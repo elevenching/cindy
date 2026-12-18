@@ -38,14 +38,16 @@ export default {
       const button = row.getByRole('button', { name: label, exact: true });
       assert.equal(await button.count(), ['bound', 'legacy'].includes(id) ? 1 : 0);
       if (id === 'legacy') {
+        const footer = row.locator('[data-agent-bot-activity-footer]');
         const before = await row.boundingBox();
-        assert.equal(await button.evaluate(node => getComputedStyle(node).opacity), '0');
-        await button.hover();
-        assert.equal(await button.evaluate(node => getComputedStyle(node).opacity), '1');
+        assert.equal(await footer.evaluate(node => getComputedStyle(node).opacity), '0');
+        await row.hover();
+        await page.waitForFunction(el => getComputedStyle(el).opacity === '1', await footer.elementHandle());
         assert.equal((await row.boundingBox()).height, before.height);
         await page.mouse.move(0, 0);
+        await page.waitForFunction(el => getComputedStyle(el).opacity === '0', await footer.elementHandle());
         await button.focus();
-        assert.equal(await button.evaluate(node => getComputedStyle(node).opacity), '1');
+        await page.waitForFunction(el => getComputedStyle(el).opacity === '1', await footer.elementHandle());
       }
     }
   },

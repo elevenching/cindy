@@ -10,19 +10,16 @@ import type { ChatMessage } from '@/lib/makerChatStore';
 import type { AgentBotActivityItem } from '../../../shared/agentBotActivities';
 import type { BuddyActivityView } from '../../../shared/buddyActivity';
 import { BotRelativeTimestamp } from './BotRelativeTimestamp';
-import { BotTaskStatusIcon } from './BotTaskStatusIcon';
 import { AgentBotGoalMaterials } from './AgentBotGoalMaterials';
 import { AgentBotGoalProgress, type OpenGoalMessage } from './AgentBotGoalProgress';
 import { AgentBotGoalTasks } from './AgentBotGoalTasks';
 import { executionProjectLabel } from './ExecutionPicker';
-import { agentBotActivityVisualStatus } from './agentBotActivityPresentation';
 import {
   buildGoalProgressEntries,
   buildGoalTasks,
   collectGoalMaterialPaths,
   deriveGoalMaterials,
   goalDayKey,
-  goalStatePhase,
   latestGoalResult,
   type AgentBotGoalTab,
   type AgentBotMaterialFile,
@@ -90,18 +87,6 @@ export function AgentBotGoalDetails({
   const materialPaths = useMemo(() => collectGoalMaterialPaths(activity.materials, messages), [activity.materials, messages]);
   const materials = useMemo<AgentBotMaterialFile[]>(() => deriveGoalMaterials(materialPaths), [materialPaths]);
   const latestResult = useMemo(() => latestGoalResult(activity, entries), [activity, entries]);
-  const archived = activity.archivedAt !== undefined;
-  const lifecyclePhase = archived ? undefined : activity.lifecycle?.phase;
-  const lifecyclePending = lifecyclePhase !== undefined && ['pending', 'cleaning', 'archiving'].includes(lifecyclePhase);
-  const lifecycleFailed = lifecyclePhase === 'failed';
-  const statusLabel = archived
-    ? t('bots.activity.archivedStatusDetail', { phase: t(`bots.activity.phase.${goalStatePhase(activity.state)}`) })
-    : lifecycleFailed
-      ? t('bots.activity.lifecycleArchiveFailed')
-      : lifecyclePending
-        ? t('bots.activity.lifecyclePending')
-        : t(`bots.activity.phase.${goalStatePhase(activity.state)}`);
-  const executionCount = activity.executionSessionCount ?? activity.projects.length;
   const taskGroupCounts = useMemo(() => {
     const counts: Record<AgentBotTaskGroup, number> = { active: 0, attention: 0, done: 0 };
     for (const task of tasks) counts[task.group] += 1;
@@ -250,30 +235,21 @@ export function AgentBotGoalDetails({
               </section>
             )}
             <section className="rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] p-3.5">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--surface-chip)] px-2 py-0.5 text-11 font-medium text-[var(--text-primary)]">
-                  <BotTaskStatusIcon status={agentBotActivityVisualStatus[activity.state]} size={11} />
-                  {statusLabel}
-                </span>
-                {executionCount > 0 && (
-                  <span className="text-12 text-[var(--text-secondary-mid)]">
-                    {t('bots.activity.executionSessionCount', { count: executionCount })}
-                  </span>
+              <div className="flex items-center gap-2">
+                {latestResult && (
+                  <div className="flex items-center gap-1.5 text-11 font-semibold text-[var(--status-success)]">
+                    <Check size={12} aria-hidden />
+                    {t('bots.activity.overview.latestResult')}
+                  </div>
                 )}
                 <span className="ml-auto text-12 tabular-nums text-[var(--text-secondary-mid)]">
                   <BotRelativeTimestamp timestampAt={activity.updatedAt} working={activity.state === 'running'} />
                 </span>
               </div>
               {latestResult && (
-                <div className="mt-3">
-                  <div className="mb-1 flex items-center gap-1.5 text-11 font-semibold text-[var(--status-success)]">
-                    <Check size={12} aria-hidden />
-                    {t('bots.activity.overview.latestResult')}
-                  </div>
-                  <p className="line-clamp-3 break-words text-14 font-medium leading-[1.6] text-[var(--text-primary)]">
-                    {latestResult.summary}
-                  </p>
-                </div>
+                <p className="mt-1 line-clamp-3 break-words text-14 font-medium leading-[1.6] text-[var(--text-primary)]">
+                  {latestResult.summary}
+                </p>
               )}
               <div className="mt-3 flex flex-wrap gap-2">
                 {latestResult && (

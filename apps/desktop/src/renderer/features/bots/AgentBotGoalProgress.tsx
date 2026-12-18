@@ -60,7 +60,7 @@ function MessageLink({ sessionId, clientId, onOpen }: {
       onClick={() => onOpen(clientId, target)}
       title={t('bots.activity.openSourceMessage')}
       aria-label={t('bots.activity.openSourceMessage')}
-      className="ml-auto inline-flex size-7 shrink-0 items-center justify-center rounded-lg text-[var(--text-secondary-mid)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+      className="inline-flex size-7 shrink-0 items-center justify-center rounded-lg text-[var(--text-secondary-mid)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
     >
       <MessageSquare size={14} aria-hidden />
     </button>
@@ -252,7 +252,7 @@ export function AgentBotGoalProgress({
                   type="button"
                   aria-expanded={!collapsed}
                   onClick={() => onToggleDay(day.dayKey)}
-                  className="flex w-full items-center justify-between gap-2 border-b border-[var(--border-default)] px-0.5 py-2 text-left transition-colors hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+                  className="flex w-full items-center gap-1.5 border-b border-[var(--border-default)] px-0.5 py-2 text-left transition-colors hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
                 >
                   <span className="text-12 font-semibold text-[var(--text-primary)]">{formatDayLabel(day)}</span>
                   <span className="inline-flex items-center gap-1 text-12 tabular-nums text-[var(--text-secondary-mid)]">

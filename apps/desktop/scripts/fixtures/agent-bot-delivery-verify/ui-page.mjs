@@ -17,7 +17,7 @@ export const openGroupThreadListTab = async () => {};`,
   real: 'MessageStream, UserMessage, AssistantMessage, AgentBotUserActivityFooter, AgentBotGoalReference, AgentBotActivityReference, real translations and theme tokens',
   notCovered: 'Live IPC persistence, real activity tab rendering, and real model routing; covered by unit tests',
   cases: {
-    default: { about: 'Referenced goal above input and sent message, always-visible target entry below bubbles, long titles and click locating' },
+    default: { about: 'Referenced goal above input and sent message, hover-revealed action and target row below bubbles, long titles and click locating' },
     closeout: { about: 'Execution task conversation hides synthetic closeout instruction while keeping real user and result messages' },
   },
   async check(page, ui) {
@@ -57,7 +57,10 @@ export const openGroupThreadListTab = async () => {};`,
     const userBubble = userRow.locator('[data-user-message-bubble]');
     const userFooter = userRow.locator('[data-agent-bot-activity-footer]');
     assert.equal(await userBubble.locator('[data-agent-bot-activity-footer]').count(), 0, 'user target entry is outside the bubble');
-    assert.equal(await userFooter.evaluate(node => getComputedStyle(node).opacity), '1', 'user target entry is always visible');
+    assert.equal(await userFooter.evaluate(node => getComputedStyle(node).opacity), '0', 'user target entry hides until hover');
+    await userBubble.hover();
+    await page.waitForFunction(el => getComputedStyle(el).opacity === '1', await userFooter.elementHandle());
+    assert.equal(await userFooter.evaluate(node => getComputedStyle(node).opacity), '1', 'user target entry appears on bubble hover');
     const userBubbleBox = await userBubble.boundingBox();
     const userFooterBox = await userFooter.boundingBox();
     assert.ok(userBubbleBox && userFooterBox && userFooterBox.y >= userBubbleBox.y + userBubbleBox.height - 1, 'user target entry sits below the bubble');
@@ -73,19 +76,26 @@ export const openGroupThreadListTab = async () => {};`,
     assert.equal(userTargetStyle.whiteSpace, 'nowrap');
     assert.equal(userTargetStyle.clipped, true, 'long target title is truncated with ellipsis');
     const userActionRow = userFooter.locator('xpath=../..');
-    assert.ok(await userActionRow.getByRole('button', { name: await ui.t('chat.messageActionBar.copy') }).count() === 1, 'user target shares the action row');
+    const userCopy = userActionRow.getByRole('button', { name: await ui.t('chat.messageActionBar.copy') });
+    assert.ok(await userCopy.count() === 1, 'user target shares the action row');
+    assert.ok((await userCopy.boundingBox()).x < (await userTarget.boundingBox()).x, 'user actions sit before the target entry');
 
     const assistantBubble = page.locator('[data-bot-reply-bubble]');
     const assistantFooter = page.locator('[data-agent-bot-activity-footer]').last();
     assert.equal(await assistantBubble.locator('[data-agent-bot-activity-footer]').count(), 0, 'assistant target entry is outside the bubble');
-    assert.equal(await assistantFooter.evaluate(node => getComputedStyle(node).opacity), '1', 'assistant target entry is always visible');
+    assert.equal(await assistantFooter.evaluate(node => getComputedStyle(node).opacity), '0', 'assistant target entry hides until hover');
+    await assistantBubble.hover();
+    await page.waitForFunction(el => getComputedStyle(el).opacity === '1', await assistantFooter.elementHandle());
+    assert.equal(await assistantFooter.evaluate(node => getComputedStyle(node).opacity), '1', 'assistant target entry appears on bubble hover');
     const assistantBubbleBox = await assistantBubble.boundingBox();
     const assistantFooterBox = await assistantFooter.boundingBox();
     assert.ok(assistantBubbleBox && assistantFooterBox && assistantFooterBox.y >= assistantBubbleBox.y + assistantBubbleBox.height - 1, 'assistant target entry sits below the bubble');
     const assistantTarget = assistantFooter.getByRole('button', { name: new RegExp(label) });
     assert.equal(await assistantTarget.getAttribute('title'), label + ' · ' + longAssistantTitle);
     const assistantActionRow = assistantFooter.locator('xpath=../..');
-    assert.ok(await assistantActionRow.getByRole('button', { name: await ui.t('chat.messageActionBar.copy') }).count() === 1, 'assistant target shares the action row');
+    const assistantCopy = assistantActionRow.getByRole('button', { name: await ui.t('chat.messageActionBar.copy') });
+    assert.ok(await assistantCopy.count() === 1, 'assistant target shares the action row');
+    assert.ok((await assistantCopy.boundingBox()).x < (await assistantTarget.boundingBox()).x, 'assistant actions sit before the target entry');
     await ui.capture('main-chat');
 
     await composerButton.click();
@@ -98,9 +108,11 @@ export const openGroupThreadListTab = async () => {};`,
       return node && getComputedStyle(node).backgroundColor !== 'rgba(0, 0, 0, 0)';
     });
     await ui.capture('located');
+    await userBubble.hover();
     await userTarget.click();
     const openedUser = await page.evaluate(() => window.__openedActivity);
     assert.equal(openedUser?.rootClientId, 'owned-user-goal');
+    await assistantBubble.hover();
     await assistantTarget.click();
     const openedAssistant = await page.evaluate(() => window.__openedActivity);
     assert.equal(openedAssistant?.rootClientId, 'owned-assistant-goal');

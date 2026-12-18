@@ -75,13 +75,21 @@ export function AgentBotReplyPreview({ botId, sessionId, inputId, typing }: {
       : 'select-none text-13 text-[var(--text-secondary)]')}>{text || t('bots.list.typing')}</div>;
 }
 
-function ActivityFooter({ children, align, wrap }: { children: ReactNode; align: 'start' | 'end'; wrap?: boolean }) {
+const activityFooterRevealClass = 'pointer-events-none opacity-0 transition-opacity duration-[var(--motion-fast)] ease-[var(--motion-ease-out)] focus-within:pointer-events-auto focus-within:opacity-100 group-hover/message:pointer-events-auto group-hover/message:opacity-100 motion-reduce:transition-none [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100';
+
+function ActivityFooter({ children, align, wrap, revealOnHover }: {
+  children: ReactNode;
+  align: 'start' | 'end';
+  wrap?: boolean;
+  revealOnHover?: boolean;
+}) {
   return <div
     data-agent-bot-activity-footer=""
     data-chat-copy-exclude
     {...{ [SHARE_EXCLUDE_ATTR]: '' }}
     className={cn('flex min-w-0 select-none items-center gap-1 text-12 text-[var(--text-secondary)]',
-      wrap ? 'min-h-7 flex-wrap' : 'h-7', align === 'end' ? 'justify-end' : 'justify-start')}
+      wrap ? 'min-h-7 flex-wrap' : 'h-7', align === 'end' ? 'justify-end' : 'justify-start',
+      revealOnHover && activityFooterRevealClass)}
   >{children}</div>;
 }
 
@@ -99,7 +107,7 @@ export function AgentBotActivityReplyLink({ botId, sessionId, rootId, speakerLab
 }) {
   const { t } = useTranslation();
   const action = t('bots.duplex.viewActivity');
-  return <ActivityFooter align="start">
+  return <ActivityFooter align="start" revealOnHover>
     <button type="button" className={activityButtonClass}
       title={speakerLabel ? action + ' · ' + speakerLabel : action} onClick={() => {
         void openActivity({ botId, sessionId }, rootId).catch(() => toast.error(t('bots.dmThread.openFailed')));
@@ -184,7 +192,7 @@ export function AgentBotUserActivityFooter({ meta, clientId, supplementRootId, b
     void openActivity({ botId, sessionId }, entry.target.rootId, entry.title).catch(() => toast.error(t('bots.dmThread.openFailed')));
   };
 
-  return <ActivityFooter align="end">
+  return <ActivityFooter align="end" revealOnHover>
     {canOpen && <Popover open={multi && expanded} onOpenChange={setExpanded}>
       <PopoverTrigger asChild>
         <button type="button" className={activityButtonClass}
