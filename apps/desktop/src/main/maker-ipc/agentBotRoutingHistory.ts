@@ -8,11 +8,11 @@ import { beginAgentBotCacheDiagnostic } from '../maker-host/agent-bot-cache-diag
 import { writeAtomicJsonFile } from '../remote-agent/host/atomicJsonFile.js';
 import { AgentBotRoutingOpenTimeout, AgentBotRoutingUnavailable, openAgentBotRoutingRuntime } from './agentBotRoutingRuntime.js';
 import { AgentBotDecisionProblem, agentBotAssignmentCoverage, agentBotDecisionObject } from './agentBotDecision.js';
-import { agentBotMessageId, agentBotNewActivityId, readAgentBotRoute, runAgentBotModel, type ActivitySummary, type AgentBotRoutingInput, type AgentBotRoutingMessage, type AgentBotRoutingTurn, type Route } from './agentBotDuplex.js';
+import { agentBotMessageId, agentBotNewActivityId, readAgentBotRoute, RebatchOwnerInputs, runAgentBotModel, type ActivitySummary, type AgentBotRoutingInput, type AgentBotRoutingMessage, type AgentBotRoutingTurn, type Route } from './agentBotDuplex.js';
 import type { AgentBotTextRef, AgentBotReceiptSource } from '../../shared/buddyParallelDm.js';
 import { losesInstructionBoundary, resolveAssignment } from './agentBotAssignment.js';
 
-import { createDirectReplyPreview, directInstructions, publicReply, readDirectAction, readDirectReply, readSessionToOpen, type DirectTools, type DirectResult } from './agentBotDirect.js';
+import { createDirectReplyPreview, directInstructions, normalizeDirectConstraints, publicReply, readDirectAction, readDirectReply, readSessionToOpen, type DirectTools, type DirectResult } from './agentBotDirect.js';
 
 const agentBotRoutingInstruction = [
   'Fast decision only. Never use tools, perform work or design a solution. Decide once per independent question. Use the latest evidence, including prior replies and receipts. Answer ALL known parts directly with no targets. If some need a fresh check or action, reply ONLY for the other parts and target just those requiring work. Do not repeat a delegated answer, announce dispatch or imply that asking if a fix is possible authorizes a fix. A report of a restart is evidence, not a request to restart. Example: when a changed environment requires fresh verification for one issue and the others already have reproducible causes, send the update and the first question only to the issue requiring verification. Answer readiness for all remaining issues in reply from those reports, without asking them again.',
@@ -364,6 +364,7 @@ function prepareEvent(options: AgentBotRoutingOptions) {
     try {
       raw = agentBotDecisionObject(output);
       if (options.executionResult) return readDirectReply(raw, options.executionResult);
+      if (!receipt && options.sessionTools) normalizeDirectConstraints(raw, source);
       if (!receipt) prepareAgentBotAssignments(raw, options.input);
       decision = readAgentBotRoute(raw, allOpenActivities, {
         allowDirect: Boolean(options.sessionTools && !receipt), turns: options.turns ?? [], messages: options.messages, watermarks: options.watermarks,
@@ -985,6 +986,7 @@ async function routeWindow(requests: AgentBotRoutingOptions[], options: AgentBot
         },
       },
     ).catch(error => {
+      if (error instanceof RebatchOwnerInputs) throw error;
       if (!completed) options.sample?.({
         batchSize: requests.length, generation, attempt, openMs, modelMs: Math.round(performance.now() - began),
         failure: error instanceof AgentBotRoutingOpenTimeout ? 'open-timeout' : options.signal.aborted ? 'aborted'

@@ -353,8 +353,24 @@ export async function readAgentBotCloseoutMaterial(
   return { files, background, authoredText };
 }
 
+export function directContinuationText(target: AgentBotInputTarget, original: string, inputId: string, childSessionId: string) {
+  const direct = target.directSession;
+  if (!direct || target.intent || target.afterDelivery || target.new
+    || !('current' in direct ? direct.current === true : 'sessionId' in direct && direct.sessionId === childSessionId)) return;
+  const part = target.part ?? original;
+  if (!part.trim() || !original.includes(part)) return;
+  const clauses = [part];
+  for (const ref of target.context?.constraints ?? []) {
+    if (ref.inputId !== inputId || !Number.isSafeInteger(ref.start) || !Number.isSafeInteger(ref.end)
+      || ref.start < 0 || ref.start >= ref.end || ref.end > original.length) return;
+    clauses.push(original.slice(ref.start, ref.end));
+  }
+  return clauses.join('\n');
+}
+
 export async function readAgentBotContinuationOwnerText(owner: Ledger, scope: {
   parentSessionId: string; rootId: string; sourceClientId: string; permissionMode: string | null; clearedAt: number | null;
+  childSessionId?: string;
 }) {
   const { parentSessionId, rootId, sourceClientId, clearedAt } = scope;
   const [row] = await owner.db.select({ content: messages.content, meta: messages.agentMeta })
@@ -364,10 +380,12 @@ export async function readAgentBotContinuationOwnerText(owner: Ledger, scope: {
   const binding = readParallelBuddyMeta(row?.meta);
   const target = parallelBuddyTarget(binding, rootId);
   if (!row || !target || binding?.receipt || binding?.systemEvent
-    || (target.state !== 'running' && target.state !== 'completed')
-    || (target.intent !== 'closeout'
-      && (!target.afterDelivery || target.afterDeliveryPermission !== scope.permissionMode))) return;
+    || (target.state !== 'running' && target.state !== 'completed')) return;
   const original = extractPlainText(row.content);
+  if (target.directSession && scope.childSessionId && !target.intent && !target.afterDelivery) {
+    return directContinuationText(target, original, sourceClientId, scope.childSessionId);
+  }
+  if (target.intent !== 'closeout' && (!target.afterDelivery || target.afterDeliveryPermission !== scope.permissionMode)) return;
   if (!original.trim() || (target.part !== undefined && !original.includes(target.part))) return;
   return target.part ?? original;
 }

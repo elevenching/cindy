@@ -160,7 +160,7 @@ import {
 } from './agentBotAttachments.js';
 import {
   agentBotEvidenceTurnId, agentBotPublicationId, duplexMetaJson, duplexPaused, duplexRoot, duplexRootInput, duplexState, duplexSurface, duplexTargets, patchAgentBotTarget,
-  readActivityTurnPosts, visibleDuplexGoals, readAgentBotControlSource, readAgentBotCloseoutMaterial, readAgentBotContinuationOwnerText, readAgentBotActivityQuestionSource, readAgentBotActivityRoot, readAgentBotBackground, readAgentBotDiscussionModel, readAgentBotEventIndex, readAgentBotGoalVersion, readAgentBotRelayedEvidence, isAgentBotReceiptCurrent,
+  readActivityTurnPosts, visibleDuplexGoals, readAgentBotControlSource, readAgentBotCloseoutMaterial, directContinuationText, readAgentBotContinuationOwnerText, readAgentBotActivityQuestionSource, readAgentBotActivityRoot, readAgentBotBackground, readAgentBotDiscussionModel, readAgentBotEventIndex, readAgentBotGoalVersion, readAgentBotRelayedEvidence, isAgentBotReceiptCurrent,
   listAgentBotUnobservedPublications, reserveAgentBotAutomaticTurns, updateAgentBotInput, settleAgentBotExecutionTarget, failAgentBotRouting, retryAgentBotRouting,
 } from './agentBotLedger.js';
 import { agentBotCoordinator, discussionEvidence, readAgentBotDiscussionPost, readAgentBotNextWave,
@@ -22831,10 +22831,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             if (task && session?.status === 'active' && !session.remoteHostId && !session.agentDeviceId
               && !isSessionSharedTaskActive(task.sessionId)) {
               await requireBatch();
-              accepted = await buddyActivities.appendDuplexGoals({
-                id: task.activityId, parentSessionId: sessionId, childSessionId: task.sessionId,
-                rootId, inputIds, sourceClientId: source.clientId,
-              }, forward.message, ports, files, { direct: true, expectedRevision: task.view.revision, delivery: direct.delivery });
+              const binding = { parentSessionId: sessionId, childSessionId: task.sessionId, rootId, sourceClientId: source.clientId };
+              const authoredText = directContinuationText(goal.target, goal.ownerText, source.clientId, task.sessionId);
+              const continuation = authoredText && authoredText === forward.authoredText
+                ? buddyReceiptPorts(owner, forward.context, { ...binding, activityId: task.activityId, authoredText,
+                  permissionMode: start.session.permissionMode ?? null }) : ports;
+              accepted = await buddyActivities.appendDuplexGoals({ ...binding, id: task.activityId, inputIds },
+                forward.message, continuation, files, { direct: true, expectedRevision: task.view.revision, delivery: direct.delivery });
             }
           } else if (!direct.projectPath || await registeredTaskProject(direct.projectPath)) {
             const request = await captureRequest(sessionId, forward.message,

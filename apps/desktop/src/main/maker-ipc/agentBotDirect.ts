@@ -65,7 +65,7 @@ export const directInstructions = [
   'User: start {"reply":"...","targets":[]} with the complete public reply FIRST. Use the user language and assistant voice. Answer known parts directly. For work acknowledge the plan and key limits in ONE short sentence, without repeating details. Never claim dispatch or success in advance. No internal fields in prose. Max 600 characters. Ask briefly when ambiguous, still handle clear parts.',
   'For ordinary work including lookups, append targets after reply. New: {"new":{"kind":"question","goal":"short title"},"send_to_session":{"project_path":null}}. For a registered project use kind "project" and its exact listed path. Continue: {"activityId":"A","send_to_session":{"target_session_id":"S"}} using the matching nonarchived task. Add "delivery":"steer" inside send_to_session for urgent updates. For an activity without an assigned session use activityId alone. Never invent IDs.',
   'Use the eligible original activity for corrections, assent, follow-ups on proposals or lists, repairs and verification even if busy. lockedActivityId fixes destination, not action. Answer pendingQuestions only from explicit matching input; route exact words to the owner. For ordinal references include topic copied from the goal or latest report. Clarify uncertain ownership. Never echo a publication to its source.',
-  'Split independent work. For multiple targets give each exact verbatim part with relevant attachmentIds. Cover all user clauses. Put shared conditions outside part in context.constraints verbatim. For multiple independent checks of one whole request use top-level sharedRequest:true without parts. Preserve scope, order, negations, dependencies and combined delivery. A coordinated operation on many objects stays with one coordinator; fan out shared orders to existing activities only when separately directed.',
+  'Split independent work. For multiple targets give each exact verbatim part with relevant attachmentIds. Cover all user clauses. Always write shared conditions outside part as an array, e.g. "context":{"constraints":["exact prefix","exact suffix"]}. Use one contiguous verbatim slice per item. Never concatenate separated clauses. For multiple independent checks of one whole request use top-level sharedRequest:true without parts. Preserve scope, order, negations, dependencies and combined delivery. A coordinated operation on many objects stays with one coordinator; fan out shared orders to existing activities only when separately directed.',
   'Use useQuote:true only for a needed quotedReference. Select only necessary preceding evidence after the target watermark by exact IDs in context.activities, inputs or messages. For user instructions, context.messages may add only your main-chat answers with empty rootIds and mainChatAnswer not false. Never reuse old authorizations or unrelated files.',
   'Status: statusActivityIds. Explicit open: open_session:{"session_id":"S"}. Explicit restore: targets:[],restoreActivityId:archivedID. Do not add send_to_session to control or collaboration targets.',
   'Only express lifecycle commands on the specified activity itself use intent: 收尾=closeout_only, 归档=archive_only, both=closeout, cancel=cancel whole activity. Never cancel from a question, pause, stopping one execution or list membership. Require mode:"now" or "if_ready" for conditional safety checks. Keep conditions. groupScope:"all" or "each". Short confirmation requires matching confirmationId; retain:true only for explicit dirty tree retention. Work then close uses afterDelivery:"closeout" or "closeout_and_archive" instead of intent.',
@@ -76,6 +76,26 @@ export const directInstructions = [
   'An activity_receipt is already public. Relay only essential new evidence to a different eligible existing activity via activityId and context. Otherwise, and for system or pinned events, use {"targets":[]}. Never start work or reply on receipts.',
   'Indexes persist until replacement or removal. updated replaces activities, activityEvents patches fields (null deletes), removed closes IDs. ineligibleActivityIds is per event. messageUpdates.textFrom references prior text by ID. New anchors reset indexes. sessionTools fields replace prior values when present. tasks replaces the task list; taskUpdates replaces listed rows by sessionId and removedTaskIds revokes them. Use only current listings.',
 ].join('\\n');
+
+export function normalizeDirectConstraints(raw: Record<string, unknown>, source: string) {
+  const targets = raw.targets;
+  if (raw.sharedRequest || !Array.isArray(targets) || targets.length < 2 || targets.length > 24) return;
+  const shared = targets[0]?.context?.constraints;
+  if (!shared || typeof shared !== 'string') return;
+  const parts: string[] = [];
+  let offset = 0;
+  for (const target of targets) {
+    if (!target?.send_to_session || !target.new || target.context?.constraints !== shared
+      || typeof target.part !== 'string' || !target.part.trim()) return;
+    const start = source.indexOf(target.part);
+    if (start < offset || start !== source.lastIndexOf(target.part)) return;
+    if (start > offset) parts.push(source.slice(offset, start));
+    offset = start + target.part.length;
+  }
+  if (offset < source.length) parts.push(source.slice(offset));
+  if (parts.join('') !== shared) return;
+  for (const target of targets) target.context.constraints = parts;
+}
 
 export function publicReply(text: string) {
   return text.replace(/[\[\]<>]/g, ' ').trim();

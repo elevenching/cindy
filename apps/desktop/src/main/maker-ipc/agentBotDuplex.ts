@@ -4,7 +4,7 @@ import type { HostToolRun, LocalAgentRuntime } from '../local-agent/server.js';
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 import { AgentBotDecisionProblem, agentBotDecisionObject, type AgentBotAction, type AgentBotAuthority, type AgentBotControlGrant } from './agentBotDecision.js';
 import { redactLocalPathText } from './coldPiRehydrationFailure.js';
-import { AgentBotModelSwitchUnavailable, AgentBotRouterModelUnavailable, AgentBotRoutingUnavailable } from './agentBotRoutingRuntime.js';
+import { AgentBotModelSwitchUnavailable, AgentBotRouterModelUnavailable, AgentBotRoutingUnavailable, type AgentBotRoutingRuntime } from './agentBotRoutingRuntime.js';
 import type { AgentBotActivityIdentity, AgentBotCollaborationMode, AgentBotReceiptSource, AgentBotContextTurnRef, AgentBotInputTarget, AgentBotRouteContext, AgentBotRoutingIssue, AgentBotTargetIntent, ParallelBuddyInput, ParallelBuddyMeta } from '../../shared/buddyParallelDm.js';
 import type { AgentBotActivityArchiveResult, AgentBotActivityCloseout } from '../../shared/agentBotActivities.js';
 
@@ -594,6 +594,8 @@ function canBatch(job: QueuedDecision) {
     && (!job.input.activityRootId || job.observeOnly);
 }
 
+const decisionCharBudget = 48_000;
+
 function takeDecisions(queue: QueuedDecision[]) {
   const first = queue[0]!;
   const boundary = queue.findIndex(job => !canBatch(job));
@@ -608,7 +610,7 @@ function takeDecisions(queue: QueuedDecision[]) {
   let chars = 0;
   const add = (job: QueuedDecision) => {
     const length = job.input.text.length;
-    if (picked.size && (picked.size >= 8 || chars + length > 48_000)) return false;
+    if (picked.size && (picked.size >= 8 || chars + length > decisionCharBudget)) return false;
     chars += length;
     picked.add(job);
     return true;
@@ -627,6 +629,7 @@ function takeDecisions(queue: QueuedDecision[]) {
 }
 
 interface Chat {
+  activeOwner?: QueuedDecision;
   steer?: () => void;
   decisions: QueuedDecision[];
   yieldBackground?: () => void;
@@ -660,7 +663,13 @@ function routingFailureIssue(error: unknown): AgentBotRoutingIssue {
 }
 
 class DeferredObservation extends Error {}
-class RebatchOwnerInputs extends Error {}
+export class RebatchOwnerInputs extends Error {}
+
+function steerPendingOwner(chat: Chat) {
+  const next = chat.decisions[0];
+  if (!chat.applying && chat.activeOwner && next?.ownerDecision && canBatch(next)
+    && chat.activeOwner.input.text.length + next.input.text.length <= decisionCharBudget) chat.steer?.();
+}
 
 async function observeBackground<T>(chat: Chat, decide: (signal: AbortSignal) => Promise<T>) {
   const controller = new AbortController();
@@ -747,9 +756,9 @@ export function createAgentBotDuplex(ownerBurstMs = 0) {
     if (ownerDecision) {
       chat.routingCount++;
       chat.yieldBackground?.();
-      if (!chat.applying && !rootId && !targets && !input.replyToClientId && !input.activityRootId && !chat.decisions.length) chat.steer?.();
     }
     chat.decisions.push({ input, ports, rootId, targets, observeOnly, ownerDecision, queuedAt: performance.now() });
+    if (chat.decisions.length === 1) steerPendingOwner(chat);
     scheduleDecision(chat, ports);
   }
 
@@ -763,6 +772,7 @@ export function createAgentBotDuplex(ownerBurstMs = 0) {
         if (!chat.decisions.length || chat.controller.signal.aborted) return;
       }
       const batch = takeDecisions(chat.decisions);
+      if (batch.length === 1 && batch[0]?.ownerDecision && canBatch(batch[0])) chat.activeOwner = batch[0];
       try {
         await processDecisions(chat, batch);
       } catch (error) {
@@ -777,6 +787,7 @@ export function createAgentBotDuplex(ownerBurstMs = 0) {
         chat.decisions.unshift(...batch);
         scheduleDecision(chat, ports);
       } finally {
+        chat.activeOwner = undefined;
         for (const job of batch) if (job.ownerDecision) chat.routingCount--;
       }
     }).catch(ports.warn);
@@ -1376,6 +1387,7 @@ export function createAgentBotDuplex(ownerBurstMs = 0) {
     onDecision(sessionId: string, steer: () => void) {
       const chat = chatFor(sessionId);
       chat.steer = steer;
+      steerPendingOwner(chat);
       return () => { if (chat.steer === steer) chat.steer = undefined; };
     },
     async review(sessionId: string, run: (signal: AbortSignal, activities: ActivitySummary[]) => Promise<void>, inputIds: readonly string[] = []) {
@@ -1530,7 +1542,7 @@ export async function runAgentBotModel(
 ): Promise<string> {
   const stop = AbortSignal.any([signal, AbortSignal.timeout(180_000)]);
   stop.throwIfAborted();
-  let runtime: LocalAgentRuntime | undefined;
+  let runtime: AgentBotRoutingRuntime | undefined;
   let text = '';
   let ended = false;
   let releaseDecision: (() => void) | undefined;
@@ -1574,17 +1586,22 @@ export async function runAgentBotModel(
       invoke: invoke ?? (() => Promise.reject(new Error('The Agent Bot discriminator has no tools.'))),
     });
     stop.throwIfAborted();
-    await observe?.beforeSend(runtime);
-    stop.throwIfAborted();
-    void runtime.call('send', { parts: [{ type: 'text', text: prompt }] }).catch(() => settle(false));
+    let sent = false;
     releaseDecision = observe?.onDecision?.(() => {
       if (ended || rebatch || stop.aborted || !runtime) return;
       rebatch = true;
+      if (!sent) return runtime.prepareNextBatch?.();
       observe?.preview?.clear();
       grace = setTimeout(abort, BACKGROUND_USER_GRACE_MS);
       const text = JSON.stringify({ source: 'inbox', instruction: 'A new user message arrived. End this draft now with {}. Both inputs will follow together for one decision.' });
       void runtime.call('steer', { parts: [{ type: 'text', text }] }).catch(abort);
     });
+    if (rebatch) throw new RebatchOwnerInputs();
+    await observe?.beforeSend(runtime);
+    stop.throwIfAborted();
+    if (rebatch) throw new RebatchOwnerInputs();
+    sent = true;
+    void runtime.call('send', { parts: [{ type: 'text', text: prompt }] }).catch(() => settle(false));
     const success = await terminal;
     if (rebatch && !signal.aborted) throw new RebatchOwnerInputs();
     if (!success) throw new AgentBotRoutingUnavailable('Agent Bot model did not finish.');

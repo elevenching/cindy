@@ -11,6 +11,7 @@ import { settleBuddyActivityCurrentReply } from '../../localDb/worker/opHandlers
 import type { DbTransport } from '../../localDb/client/DbTransport.js';
 import { canUseActivityCheckpoint, canUseCanonicalBuddyCheckpoint, readBuddyActivityCheckpoint } from '../botTaskCoordination.js';
 import { agentBotAnswerId, readParallelBuddyMeta, type ParallelBuddyMeta } from '../../../shared/buddyParallelDm.js';
+import { restoreAutoReviewUserIntent } from '../autoReviewUserIntent.js';
 import { agentBotPublicationId, patchAgentBotTarget, readAgentBotCloseoutMaterial, readAgentBotContinuationOwnerText, readAgentBotControlSource, visibleDuplexGoals, readAgentBotActivityQuestionSource, readAgentBotBackground, readAgentBotDiscussionModel, readAgentBotEventIndex, reserveAgentBotAutomaticTurns, isAgentBotReceiptCurrent, readAgentBotGoalVersion, listAgentBotUnobservedPublications, readAgentBotRelayedEvidence, readActivityTurnPosts, settleAgentBotExecutionTarget, updateAgentBotInput } from '../agentBotLedger.js';
 import { AGENT_BOT_BACKGROUND_BUDGET, buildAgentBotActivityTurnEnvelope } from '../agentBotActivityPolicy.js';
 import { readAgentBotRoute } from '../agentBotDuplex.js';
@@ -3503,6 +3504,41 @@ it('recovers only the inherited restriction of a superseded clause for subsequen
   expect(await read()).toMatchObject([{ text: '运输改周四', constraints: ['不设提醒。'] }]);
   sqlite.prepare("UPDATE messages SET rewind_at=3 WHERE client_id='first'").run();
   await expect(read()).rejects.toThrow(/scope/);
+});
+
+it('limits direct continuation review to the latest authored part and its bound child', async () => {
+  const text = '核对补单。乙仓不变。只读。';
+  const target = { rootId: 'a', state: 'running', part: '核对补单。', directSession: { sessionId: 'child' },
+    context: { constraints: [{ inputId: 'follow', start: 10, end: 13 }] } };
+  const meta = (patch: object) => JSON.stringify({ buddyParallel: { surface: 'agent-duplex', rootId: 'a',
+    state: 'running', targets: [{ ...target, ...patch }, { rootId: 'b', state: 'running', part: '乙仓不变。' }] } });
+  sqlite.prepare(`INSERT INTO messages(id,session_id,client_id,role,content,agent_meta,created_at)
+    VALUES ('follow','lead','follow','user',?,?,10)`).run(JSON.stringify({ text }), meta({}));
+  const owner = { db, assertCurrent: () => {} };
+  const scope = { parentSessionId: 'lead', childSessionId: 'child', rootId: 'a', sourceClientId: 'follow',
+    permissionMode: 'auto', clearedAt: null };
+  const read = () => readAgentBotContinuationOwnerText(owner, scope);
+  const authoredText = await read();
+  expect(authoredText).toBe('核对补单。\n只读。');
+  const assignment = { ...scope, activityId: 'assignment' };
+  const receipt = agentBotContinuationReviewReceipt(assignment, { ...assignment, authoredText: authoredText! });
+  const earlier = '只读原单。';
+  const history = [{ role: 'user' as const, clientId: 'first', content: earlier,
+    agentMeta: { delivery: 'turn', autoReviewUserText: earlier } },
+  { role: 'user' as const, clientId: 'append', content: { text: '助手建议读取两仓。', files: ['补单.txt'] },
+    agentMeta: { delivery: 'turn', autoReviewUserText: receipt } }];
+  expect(restoreAutoReviewUserIntent(history)).toBe(earlier);
+  expect(restoreAutoReviewUserIntent(history, { clientId: 'append', content: { text: authoredText }, authoredText,
+    activityContinuation: assignment })).toMatchObject({ earlierUserMessages: [earlier], currentUserMessage: '核对补单。\n只读。' });
+  expect(await readAgentBotContinuationOwnerText(owner, { ...scope, childSessionId: 'other' })).toBeUndefined();
+  expect(await readAgentBotContinuationOwnerText(owner, { ...scope, clearedAt: 10 })).toBeUndefined();
+  sqlite.prepare("UPDATE messages SET agent_meta=? WHERE id='follow'").run(meta({ directSession: { current: true } }));
+  expect(await read()).toBe(authoredText);
+  for (const patch of [{ part: '读其它文件' }, { directSession: { projectPath: null } }, { state: 'failed' },
+    { context: { constraints: [{ inputId: 'other', start: 0, end: 3 }] } }]) {
+    sqlite.prepare("UPDATE messages SET agent_meta=? WHERE id='follow'").run(meta(patch));
+    expect(await read()).toBeUndefined();
+  }
 });
 
 it('passes only the closeout target’s evidence and rejects missing selected attachments', async () => {

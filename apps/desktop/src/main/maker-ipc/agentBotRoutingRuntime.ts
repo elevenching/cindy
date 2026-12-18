@@ -1,5 +1,7 @@
 import type { HostToolRun, LocalAgentRuntime } from '../local-agent/server.js';
 
+export type AgentBotRoutingRuntime = LocalAgentRuntime & { prepareNextBatch?(): void };
+
 type Open = (host: HostToolRun) => Promise<LocalAgentRuntime>;
 
 interface Lease {
@@ -62,6 +64,10 @@ export function createAgentBotRoutingRuntimePool() {
     }
     schedule(key, entry);
   };
+  const expirePrepared = (key: string, entry: Entry) => {
+    entry.timer = setTimeout(() => void close(key, entry), 60_000);
+    entry.timer.unref();
+  };
   const begin = async (key: string, open: Open, prepared?: Entry['prepared']) => {
     if (entries.size >= 4) {
       const idle = [...entries].filter(([, entry]) => !entry.active && entry !== pinned)
@@ -100,13 +106,10 @@ export function createAgentBotRoutingRuntimePool() {
       if (entries.has(key) || entries.size >= 4) return;
       const entry = await begin(key, open, { identity, resume });
       if (!entry) return;
-      if (!entry.active && entries.get(key) === entry) {
-        entry.timer = setTimeout(() => void close(key, entry), 60_000);
-        entry.timer.unref();
-      }
+      if (!entry.active && entries.get(key) === entry) expirePrepared(key, entry);
       await entry.opening;
     },
-    async open(key: string, resume: string | undefined, host: HostToolRun, open: Open, identity?: string): Promise<LocalAgentRuntime> {
+    async open(key: string, resume: string | undefined, host: HostToolRun, open: Open, identity?: string): Promise<AgentBotRoutingRuntime> {
       host.signal.throwIfAborted();
       let entry = entries.get(key);
       if (entry?.active) throw new Error('The Agent Bot discriminator is already in use.');
@@ -137,18 +140,28 @@ export function createAgentBotRoutingRuntimePool() {
         if (retry && !host.signal.aborted) return open(host);
         throw error;
       }
+      let unused = true;
+      let nextBatch = false;
       return {
         routingRuntime: prepared ? 'prepared' : warm ? 'pooled' : runtime.resumed ? 'resumed' : 'fresh',
         get id() { return runtime.id; },
         get resumed() { return Boolean(warm && resume) || runtime.resumed; },
-        call: (method, params) => runtime.call(method, params),
+        call(method, params) {
+          unused = false;
+          return runtime.call(method, params);
+        },
+        prepareNextBatch() { nextBatch = true; },
         waitForCompaction: async () => held.compacted,
         close: async () => {
           host.signal.removeEventListener('abort', abort);
           if (held.active !== active) return;
           held.active = undefined;
-          if (!active.completed || host.signal.aborted || entries.get(key) !== held) await close(key, held);
-          else retain(key, held);
+          if (host.signal.aborted || entries.get(key) !== held) return close(key, held);
+          if (nextBatch && unused && identity && !resume && !runtime.resumed && reusable(held, runtime.id)) {
+            held.prepared = { identity };
+            expirePrepared(key, held);
+          } else if (active.completed) retain(key, held);
+          else await close(key, held);
         },
       };
     },

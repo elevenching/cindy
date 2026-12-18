@@ -6,7 +6,7 @@ import { createAgentBotDuplex, type AgentBotDuplexPorts, type AgentBotRoutingInp
 import { failAgentBotRouting, retryAgentBotRouting } from '../agentBotLedger.js';
 import { createDirectReplyPreview, selectDirectTasks } from '../agentBotDirect.js';
 import { AgentBotDecisionProblem } from '../agentBotDecision.js';
-import { AgentBotModelSwitchUnavailable, AgentBotRoutingUnavailable } from '../agentBotRoutingRuntime.js';
+import { AgentBotModelSwitchUnavailable, AgentBotRoutingUnavailable, createAgentBotRoutingRuntimePool } from '../agentBotRoutingRuntime.js';
 import { readParallelBuddyMeta, type ParallelBuddyMeta } from '../../../shared/buddyParallelDm.js';
 import { routeAgentBotBatch, routeAgentBotInput, type AgentBotRoutingOptions } from '../agentBotRoutingHistory.js';
 import { beginAgentBotCacheDiagnostic, clearAgentBotCacheDiagnostics, observeAgentBotCacheRequest } from '../../maker-host/agent-bot-cache-diagnostics.js';
@@ -1354,6 +1354,26 @@ it('streams only top-level public fields for ordered user events across arbitrar
   expect(push).not.toHaveBeenCalled();
 });
 
+it('recovers exact shared conditions around distinct attachment assignments without a second model turn', async () => {
+  const text = '请并行核对。只读甲单，只读乙单。合并答复。';
+  const targets = ['只读甲单，', '只读乙单。'].map((part, i) => ({
+    new: { kind: 'question', goal: part }, part, send_to_session: { project_path: null },
+    attachmentIds: ['input:' + i], context: { constraints: '请并行核对。合并答复。' },
+  }));
+  const options = { sessionTools, attachments: targets.map((_, i) =>
+    ({ id: 'input:' + i, name: i + '.png', available: true, type: 'image' })) };
+  const f = await classifier({ reply: '我一起核对。', targets });
+  const result = await routeAgentBotInput(f.options('pair', text, options));
+  expect(f.calls).toHaveLength(1);
+  expect(result).toMatchObject({ targets: targets.map(t => ({ part: t.part, attachmentIds: t.attachmentIds,
+    context: { constraints: [{ inputId: 'pair', start: 0, end: 6 }, { inputId: 'pair', start: 16, end: 21 }] } })) });
+  for (const constraints of ['请并行核对。', '请并行核对。允许修改。', '请并行核对。只读甲单，合并答复。']) {
+    const invalid = { reply: '我一起核对。', targets: targets.map(t => ({ ...t, context: { constraints } })) };
+    const g = await classifier(invalid, invalid);
+    await expect(routeAgentBotInput(g.options('pair', text, options))).rejects.toThrow();
+  }
+});
+
 it.each([false, true])('answers once before both tasks and preserves attachment ownership, repair %s', async repair => {
   const h = queue();
   const previewReply = vi.fn();
@@ -1457,6 +1477,63 @@ it('limits continuation to the assigned session and keeps native steer opt-in', 
     await expect(routeAgentBotInput(invalid.options('bad', '运输提前一天', { sessionTools }))).rejects.toThrow();
   }
 });
+
+it('batches a correction admitted during cold open without sending the obsolete request', async () => {
+  const h = queue();
+  const f = await classifier();
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const previewReply = vi.fn();
+  const call = vi.fn();
+  const pool = createAgentBotRoutingRuntimePool();
+  const close = vi.fn(async () => {});
+  h.ports.decide = async input => routeAgentBotInput(f.options(input.clientId, input.text, {
+    sessionTools, previewReply, onDecision: steer => h.duplex.onDecision(h.ports.sessionId, steer),
+    open: async (_, host) => pool.open('chat', undefined, host, async active => {
+      entered.resolve();
+      await release.promise;
+      return { id: 'cold', resumed: false, close,
+        async call(method) {
+          call(method);
+          active.emit({ type: 'text', data: JSON.stringify({ ...empty, reply: 'stale' }) });
+          active.emit({ type: 'turn_end', data: { status: 'completed' } });
+        },
+      };
+    }, 'model'),
+  }));
+  await h.submit('old');
+  await entered.promise;
+  await h.submit('correction');
+  release.resolve();
+  await vi.waitFor(() => expect(h.trace).toContain('skip correction'));
+  const host = { signal: new AbortController().signal, emit: vi.fn(), invoke: vi.fn() };
+  const reused = await pool.open('chat', undefined, host, async () => { throw new Error('unexpected second startup'); }, 'model');
+  expect(reused.routingRuntime).toBe('prepared');
+  await reused.close();
+  expect(close).toHaveBeenCalledOnce();
+  expect(call).not.toHaveBeenCalled();
+  expect(previewReply).not.toHaveBeenCalled();
+  expect(h.batches).toEqual([['old', 'correction']]);
+  expect(h.trace.filter(item => item === 'skip old')).toHaveLength(1);
+});
+
+it.each([{ replyToClientId: 'other' }, { text: 'x'.repeat(48_000) }])(
+  'does not interrupt a cold decision for a message that cannot join it (%#)', async next => {
+    const h = queue();
+    const steer = vi.fn();
+    h.ports.decide = async input => {
+      if (input.clientId === 'first') {
+        await h.submit('next', next);
+        h.duplex.onDecision(h.ports.sessionId, steer)();
+      }
+      return empty;
+    };
+    await h.submit('first');
+    await vi.waitFor(() => expect(h.trace).toContain('skip next'));
+    expect(h.trace.filter(item => item.startsWith('skip '))).toEqual(['skip first', 'skip next']);
+    expect(steer).not.toHaveBeenCalled();
+  },
+);
 
 it.each([true, false])('reconsiders an unfinished draft with the new message once, steer available %s', async supported => {
   const h = queue();
