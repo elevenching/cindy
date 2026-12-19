@@ -18,10 +18,12 @@ it('refreshes execution titles even when a rename arrives during the initial rea
   const initialRead = new Promise<AgentBotActivityItem[]>(resolve => { finishInitialRead = resolve; });
   const read = vi.fn(() => Promise.resolve(rows('New live title'))).mockReturnValueOnce(initialRead);
   let patch!: (event: { sessionId: string; patch: { title: string } }) => void;
+  let project!: (event: { sessionId: string }) => void;
   const subscribe = () => () => {};
   vi.stubGlobal('electronAPI', {
     maker: {
       listAgentBotActivities: read, onBuddyActivityChanged: subscribe,
+      onInputProjection: (listener: typeof project) => { project = listener; return subscribe(); },
       onInteractionRequest: subscribe, onInteractionDismissed: subscribe,
     },
     localDb: {
@@ -44,6 +46,10 @@ it('refreshes execution titles even when a rename arrives during the initial rea
     patch({ sessionId: 'execution', patch: { title: 'Manually renamed' } });
     await act(async () => vi.runOnlyPendingTimersAsync());
     expect(hook.result.current.rows?.[0]?.projects[0]?.title).toBe('Manually renamed');
+    project({ sessionId: 'execution' });
+    project({ sessionId: 'execution' });
+    await act(async () => vi.runOnlyPendingTimersAsync());
+    expect(read).toHaveBeenCalledTimes(4);
   } finally {
     hook.unmount();
     vi.unstubAllGlobals();

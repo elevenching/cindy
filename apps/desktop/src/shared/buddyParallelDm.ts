@@ -27,12 +27,19 @@ export interface AgentBotTextRef {
   end: number;
 }
 
+export interface AgentBotUserQuote extends AgentBotTextRef {
+  kind: 'question' | 'deliverable' | 'constraint' | 'correction';
+  digest: string;
+  activityId?: string;
+}
+
 export interface AgentBotRouteContext {
   activities: string[];
   inputs: string[];
   turns?: AgentBotContextTurnRef[];
   replaces?: AgentBotTextRef[];
   constraints?: AgentBotTextRef[];
+  userQuotes?: AgentBotUserQuote[];
   messages?: string[];
   messageScopes?: { id: string; activityIds: string[] }[];
 }

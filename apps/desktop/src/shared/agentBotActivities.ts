@@ -23,7 +23,7 @@ export interface AgentBotActivityTranscript {
   messages: Message[];
   companionName: string;
   next: AgentBotActivityMessageCursor | null;
-  latestResult?: { clientId: string; summary: string };
+  latestResult?: { clientId: string; summary: string; sessionId?: string };
 }
 
 export type AgentBotLifecyclePhase = 'pending' | 'cleaning' | 'archiving' | 'failed' | 'archived';
@@ -52,7 +52,9 @@ export interface AgentBotActivityItem {
   title: string;
   description?: string;
   materials?: string[];
-  executionTimes?: Record<string, { startedAt: number; updatedAt: number }>;
+  executionTimes?: Record<string, { startedAt: number; updatedAt: number; resultClientId?: string }>;
+  executionResult?: { anchor: string; publicationId?: string; sessionId?: string; clientId?: string; summary?: string };
+  executionUpdated?: true;
   sessionId: string | null;
   updatedAt: number;
   state: 'waiting' | 'running' | 'reviewing' | 'completed' | 'failed';

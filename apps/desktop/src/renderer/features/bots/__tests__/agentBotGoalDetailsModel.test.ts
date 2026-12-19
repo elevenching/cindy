@@ -366,6 +366,25 @@ describe('agentBotGoalDetailsModel', () => {
     ]);
   });
 
+  it('keeps historical deliveries in the timeline and isolates task result IDs from main-chat IDs', () => {
+    const earlier = { id: 'cancel', clientId: 'cancel', kind: 'result' as const, at: 100, seq: 0,
+      key: true, long: false, content: '已取消', preview: '已取消' };
+    const activity = activityWith({ executionUpdated: true });
+    expect(latestGoalResult(activity, [earlier])).toBeNull();
+    activity.transcript = { companionName: 'Cindy', messages: [], next: null,
+      latestResult: { sessionId: 'execution', clientId: 'cancel', summary: '已交付方案' } };
+    expect(latestGoalResult(activity, [earlier])).toEqual({ clientId: 'cancel', summary: '已交付方案', entry: undefined });
+    activity.projects = [{ id: 'one', sessionId: 'execution', phase: 'completed', title: '独立设计',
+      progress: '已交付方案', revision: 1, workbenchUrl: null }];
+    activity.executionTimes = { one: { startedAt: 100, updatedAt: 200, resultClientId: 'cancel' } };
+    expect(buildGoalProgressEntries(activity, [], copy)[0]?.kind).toBe('result');
+    activity.executionTimes.one!.resultClientId = 'other';
+    expect(buildGoalProgressEntries(activity, [], copy)[0]?.kind).toBe('progress');
+    const progress = { clientId: 'update', role: 'assistant', buddyParallel: { messageKind: 'progress' } } as ChatMessage;
+    expect(isGoalResultMessage(progress)).toBe(false);
+    expect(isGoalResultMessage(progress, 'update')).toBe(true);
+  });
+
   it('picks the latest result summary only from transcript or semantic result entries', () => {
     const entries = buildGoalProgressEntries(activityWith(), messagesFixture(), copy);
     expect(latestGoalResult(activityWith({

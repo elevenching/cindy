@@ -1,36 +1,24 @@
-import { and, desc, eq, gt, inArray, isNull, ne, or, sql } from 'drizzle-orm';
-import { parallelBuddyTargets } from '../../shared/buddyParallelDm.js';
+import { and, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import type { DbClient } from '../localDb/client/DbClient.js';
 import { drizzleForWrite } from '../localDb/client/drizzleProxy.js';
 import { botDelegations, messages, sessions } from '../localDb/schema.js';
 import { readAgentBotArchiveTime, readAgentBotLifecycle } from './agentBotActivityInbox.js';
 import { readExecutionDecision, type ExecutionEvent } from './agentBotDirect.js';
-import { agentBotPublicationId, duplexMetaJson, readAgentBotActivityRoot, readAgentBotGoalVersion, updateAgentBotInput } from './agentBotLedger.js';
+import { agentBotPublicationId, duplexMetaJson, readAgentBotActivityRoot, readAgentBotGoalVersion } from './agentBotLedger.js';
 import { extractPlainText } from './agentHandoff.js';
-import { readExecutionAnswer, readExecutionChatLink } from './buddyActivity.js';
+import { readExecutionOutput, readExecutionChatLink } from './buddyActivity.js';
+import { exchange, visibleExecutionInput as visible, executionDigest, executionRequirements, type Exchange } from './agentBotExecutionFactsCore.js';
 
 type Owner = { db: DbClient['drizzle']; client: DbClient; assertCurrent(): void; notify(botId: string): void };
 type Address = { parent: string; rootId: string; anchor: string };
-type Exchange = Address & {
-  mixed?: true;
-  inputSeen?: true;
-  terminal?: { outcome: NonNullable<ExecutionEvent['outcome']>; outputId?: string; activeInputId: string };
-  resultSeen?: true;
-};
-
 type Ports = Owner & {
   available(sessionId: string): boolean;
   review(address: Address, event: ExecutionEvent): Promise<string>;
   publish(address: Address, publicationId: string, text: string, current: () => Promise<boolean>): Promise<void>;
 };
 
-const exchange = sql<string>`case when json_type(${duplexMetaJson}, '$.agentBotExchange') = 'object'
-  then json_extract(${duplexMetaJson}, '$.agentBotExchange') end`;
-const ready = sql`(${exchange} is not null and (json_extract(${exchange}, '$.inputSeen') is null or
+const ready = sql`(json_extract(${exchange}, '$.botId') is not null and (json_extract(${exchange}, '$.inputSeen') is null or
   (json_extract(${exchange}, '$.terminal') is not null and json_extract(${exchange}, '$.resultSeen') is null)))`;
-const visible = and(eq(messages.role, 'user'), isNull(messages.rewindAt), eq(sessions.status, 'active'), ne(sessions.source, 'shared'),
-  isNull(sessions.remoteHostId), isNull(sessions.agentDeviceId), isNull(sessions.hiddenAt),
-  or(isNull(sessions.clearedAt), gt(messages.createdAt, sessions.clearedAt)));
 
 function attachments(content: string) {
   if (!content.startsWith('{')) return [];
@@ -68,29 +56,48 @@ async function currentAddress(ports: Ports, sessionId: string) {
 async function eventFor(owner: Owner, row: { sessionId: string; clientId: string; content: string }, state: Exchange, result: boolean) {
   const terminal = result ? state.terminal : undefined;
   const answer = terminal?.outcome === 'completed'
-    ? await readExecutionAnswer(owner.db, row.sessionId, terminal.activeInputId, terminal.outputId, true)
+    ? await readExecutionOutput(owner.db, row.sessionId, terminal.activeInputId, terminal.outputId)
     : undefined;
   owner.assertCurrent();
-  return {
+  const event = {
     source: terminal ? 'execution_result' : 'execution_user_input', sessionId: row.sessionId, inputId: row.clientId,
     text: excerpt(extractPlainText(row.content), 24000), attachments: attachments(row.content),
-    ...(terminal && { outcome: terminal.outcome, answer: answer && excerpt(answer, 24000) }),
+    ...(state.mixed && { mixed: true as const }),
+    ...(terminal && { outcome: terminal.outcome, answer: answer && excerpt(answer.text, 24000), outputId: answer?.id }),
+    ...(result && { assessment: state.resultReview?.assessment ?? state.inputReview?.assessment }),
   } satisfies ExecutionEvent;
+  return { event, digest: answer ? executionDigest(answer.text) : undefined };
 }
 
-export async function recentExecutionChats(owner: Owner, parent: string, tasks: readonly { sessionId: string; activityId: string }[]) {
+export async function recentExecutionChats(owner: Owner & Partial<Pick<Ports, 'available'>>, parent: string,
+  tasks: readonly { sessionId: string; activityId: string }[]) {
   const recent = new Map<string, ExecutionEvent>();
   if (!tasks.length) return recent;
   const roots = new Map(tasks.map(task => [task.sessionId, task.activityId]));
-  const rows = await owner.db.select({ sessionId: messages.sessionId, clientId: messages.clientId, content: messages.content, exchange })
+  const rows = await owner.db.select({ sessionId: messages.sessionId, clientId: messages.clientId, content: messages.content, exchange,
+    position: sql<number>`max(${messages}.rowid)` })
     .from(messages).innerJoin(sessions, eq(sessions.id, messages.sessionId))
     .where(and(visible, inArray(messages.sessionId, [...roots.keys()]), sql`json_extract(${exchange}, '$.parent') = ${parent}`))
-    .orderBy(desc(messages.createdAt), desc(sql`${messages}.rowid`)).limit(12);
+    .groupBy(messages.sessionId);
   owner.assertCurrent();
   for (const row of rows) {
     const state: Exchange = JSON.parse(row.exchange);
-    if (recent.has(row.sessionId) || roots.get(row.sessionId) !== state.rootId) continue;
-    const event = await eventFor(owner, row, state, true);
+    if (owner.available?.(parent) === false || owner.available?.(row.sessionId) === false
+      || recent.has(row.sessionId) || roots.get(row.sessionId) !== state.rootId
+      || state.inputDigest && state.inputDigest !== executionDigest(row.content)) continue;
+    const link = await readExecutionChatLink(owner.db, row.sessionId);
+    if (!link || link.parent !== parent || link.rootId !== state.rootId || state.botId && state.botId !== link.botId
+      || state.delegationId && state.delegationId !== link.delegationId || state.revision !== undefined && state.revision !== link.revision
+      || (await readAgentBotGoalVersion(owner, parent, state.rootId))?.id !== state.anchor) continue;
+    const { event, digest } = await eventFor(owner, row, state, true);
+    if (state.resultReview && (state.resultReview.outputDigest !== digest || state.resultReview.outputId !== event.outputId)) continue;
+    const expected = state.resultReview?.requestDigest ?? state.inputReview?.requestDigest;
+    if (expected) {
+      const requests = await executionRequirements(owner, { ...link, anchor: state.anchor }, { ...link, ...row }).catch(() => undefined);
+      owner.assertCurrent();
+      if (!requests || executionDigest(JSON.stringify(requests)) !== expected) continue;
+    }
+    if (owner.available?.(parent) === false || owner.available?.(row.sessionId) === false) continue;
     recent.set(row.sessionId, { ...event, text: excerpt(event.text, 800), answer: event.answer && excerpt(event.answer, 1200) });
   }
   return recent;
@@ -99,8 +106,16 @@ export async function recentExecutionChats(owner: Owner, parent: string, tasks: 
 export function createExecutionBridge(onError: () => void) {
   const jobs = new Map<string, { dirty: boolean; done: Promise<void> }>();
   const admissions = new Map<string, Promise<void>>();
+  const retries = new Map<string, ReturnType<typeof setTimeout>>();
+  const owners = new WeakMap<DbClient, number>();
+  let sequence = 0;
+  const keyFor = (ports: Ports, sessionId: string) => {
+    if (!owners.has(ports.client)) owners.set(ports.client, ++sequence);
+    return JSON.stringify([owners.get(ports.client), sessionId]);
+  };
 
   async function reviewNext(ports: Ports, sessionId: string) {
+    ports.assertCurrent();
     const [row] = await ports.db.select({ id: messages.id, sessionId: messages.sessionId, clientId: messages.clientId,
       content: messages.content, exchange }).from(messages).innerJoin(sessions, eq(sessions.id, messages.sessionId))
       .where(and(visible, eq(messages.sessionId, sessionId), ready))
@@ -110,71 +125,129 @@ export function createExecutionBridge(onError: () => void) {
     const state: Exchange = JSON.parse(row.exchange);
     const result = !!state.inputSeen;
     const address = { parent: state.parent, rootId: state.rootId, anchor: state.anchor };
+    const seen = result ? '$.agentBotExchange.resultSeen' : '$.agentBotExchange.inputSeen';
+    const reviewPath = result ? '$.agentBotExchange.resultReview' : '$.agentBotExchange.inputReview';
+    const attemptPath = result ? '$.agentBotExchange.resultAttempts' : '$.agentBotExchange.inputAttempts';
+    const filter = and(eq(messages.id, row.id), eq(messages.sessionId, sessionId), eq(messages.clientId, row.clientId),
+      eq(messages.content, row.content), isNull(messages.rewindAt), sql`json_extract(${duplexMetaJson}, ${seen}) is null`, ready);
     const current = async () => {
       const link = await currentAddress(ports, sessionId);
-      if (!link || link.parent !== state.parent || link.rootId !== state.rootId || link.anchor !== state.anchor) return;
-      const [exists] = await ports.db.select({ id: messages.id }).from(messages).innerJoin(sessions, eq(sessions.id, messages.sessionId))
-        .where(and(visible, eq(messages.id, row.id), eq(messages.content, row.content), ready)).limit(1);
+      if (!link || link.parent !== state.parent || link.rootId !== state.rootId || link.anchor !== state.anchor
+        || state.botId && state.botId !== link.botId || state.delegationId && state.delegationId !== link.delegationId
+        || state.revision !== undefined && state.revision !== link.revision
+        || state.inputDigest && state.inputDigest !== executionDigest(row.content)) return;
+      const [latest] = await ports.db.select({ id: messages.id, content: messages.content, exchange }).from(messages).innerJoin(sessions, eq(sessions.id, messages.sessionId))
+        .where(and(visible, eq(messages.sessionId, sessionId), sql`${exchange} is not null`))
+        .orderBy(desc(sql`${messages}.rowid`)).limit(1);
       ports.assertCurrent();
-      return exists && link;
+      if (latest?.id !== row.id || latest.content !== row.content || !ports.available(sessionId) || !ports.available(state.parent)) return;
+      const present: Exchange = JSON.parse(latest.exchange);
+      if ((result ? present.resultSeen : present.inputSeen) || present.anchor !== state.anchor
+        || result && JSON.stringify(present.terminal) !== JSON.stringify(state.terminal)) return;
+      return link;
     };
-    if (await current()) {
-      const event = await eventFor(ports, row, state, result);
-      const decision = readExecutionDecision(await ports.review(address, event));
+    const update = async (patch: ReturnType<typeof sql>) => {
+      const [changed] = await drizzleForWrite(ports.client, ports.assertCurrent).update(messages)
+        .set({ agentMeta: patch }).where(filter).returning({ id: messages.id });
+      ports.assertCurrent();
+      return Boolean(changed);
+    };
+    try {
       const link = await current();
       if (link) {
-        if (decision.goalUpdate || decision.progress) {
-          const written = await updateAgentBotInput(ports, link.parent, link.anchor, meta => {
-            const targets = parallelBuddyTargets(meta);
-            if (!targets.some(target => target.rootId === link.rootId && !target.intent)) return;
-            return { ...meta, targets: targets.map(target => target.rootId !== link.rootId ? target : {
-              ...target, ...(decision.goalUpdate && { goalUpdate: decision.goalUpdate }),
-              ...(decision.progress && { executionNote: { sessionId, progress: decision.progress, at: Date.now() } }),
-            }) };
-          });
-          if (written) ports.notify(link.botId);
-        }
-        if (decision.reply) {
+        const { event, digest } = await eventFor(ports, row, state, result);
+        const previous = result ? state.resultReview : state.inputReview;
+        const turn = { sessionId, clientId: row.clientId, revision: link.revision, delegationId: link.delegationId };
+        const requests = await executionRequirements(ports, link, turn);
+        const requestDigest = executionDigest(JSON.stringify(requests));
+        if (!await current()) return true;
+        const decision = previous ?? readExecutionDecision(await ports.review(address, { ...event, requirements: requests }), event);
+        const valid = async () => {
+          if (previous && (previous.outputDigest !== digest || previous.outputId !== event.outputId
+            || previous.requestDigest !== requestDigest)) return false;
+          if (!await current() || executionDigest(JSON.stringify(await executionRequirements(ports, link, turn))) !== requestDigest) return false;
+          const latest = await eventFor(ports, row, state, result);
+          return latest.event.outputId === event.outputId && latest.digest === digest && Boolean(await current());
+        };
+        if (await valid()) {
           const id = agentBotPublicationId(link.rootId, row.id, event.source);
-          await ports.publish(address, id, decision.reply.trim(), async () => Boolean(await current()));
+          if (!previous) {
+            const review = { ...decision, at: Date.now(), outputId: event.outputId, outputDigest: digest, requestDigest,
+              ...(decision.reply && { publicationId: id }) };
+            if (!await update(sql`json_set(${duplexMetaJson}, ${reviewPath}, json(${JSON.stringify(review)}))`)) return true;
+            ports.notify(link.botId);
+          }
+          if (decision.reply && !state.mixed) {
+            const [existing] = await ports.db.select({ id: messages.id }).from(messages)
+              .where(and(eq(messages.sessionId, link.parent), eq(messages.clientId, id))).limit(1);
+            if (!existing && await valid()) await ports.publish(address, id, decision.reply.trim(), valid);
+          }
         }
       }
+      await update(sql`json_set(${duplexMetaJson}, ${seen}, json('true'))`);
+    } catch {
+      ports.assertCurrent();
+      onError();
+      const count = (result ? state.resultAttempts : state.inputAttempts) ?? 0;
+      if (count >= 2) {
+        await update(sql`json_set(${duplexMetaJson}, ${attemptPath}, 3, ${seen}, json('true'))`);
+        if (state.botId) ports.notify(state.botId);
+        return true;
+      }
+      if (await update(sql`json_set(${duplexMetaJson}, ${attemptPath}, ${count + 1})`)) {
+        const key = keyFor(ports, sessionId);
+        const timer = setTimeout(() => {
+          retries.delete(key);
+          void schedule(ports, sessionId);
+        }, count ? 5000 : 1000);
+        timer.unref?.();
+        retries.set(key, timer);
+      }
+      return false;
     }
-    const path = result ? '$.agentBotExchange.resultSeen' : '$.agentBotExchange.inputSeen';
-    await drizzleForWrite(ports.client, ports.assertCurrent).update(messages)
-      .set({ agentMeta: sql`json_set(${duplexMetaJson}, ${path}, json('true'))` })
-      .where(and(eq(messages.id, row.id), ready)).returning({ id: messages.id });
     return true;
   }
 
   function schedule(ports: Ports, sessionId: string) {
-    const job = jobs.get(sessionId);
+    const key = keyFor(ports, sessionId);
+    clearTimeout(retries.get(key));
+    retries.delete(key);
+    const job = jobs.get(key);
     if (job) { job.dirty = true; return job.done; }
     const next = { dirty: false, done: Promise.resolve() };
-    jobs.set(sessionId, next);
+    jobs.set(key, next);
     next.done = (async () => {
       do {
         next.dirty = false;
         while (await reviewNext(ports, sessionId)) ports.assertCurrent();
-      } while (next.dirty);
-    })().catch(onError).finally(() => jobs.delete(sessionId));
+      } while (next.dirty && !retries.has(key));
+    })().catch(onError).finally(() => jobs.delete(key));
     return next.done;
   }
 
   async function record(ports: Ports, sessionId: string, inputId: string, turnInputIds: readonly string[]) {
     const link = await currentAddress(ports, sessionId);
     if (!link || link.assignments.includes(inputId)) return;
+    const [input] = await ports.db.select({ content: messages.content }).from(messages)
+      .innerJoin(sessions, eq(sessions.id, messages.sessionId))
+      .where(and(visible, eq(messages.sessionId, sessionId), eq(messages.clientId, inputId))).limit(1);
+    if (!input) return;
     const state: Exchange = { parent: link.parent, rootId: link.rootId, anchor: link.anchor,
+      botId: link.botId, delegationId: link.delegationId, revision: link.revision,
+      inputDigest: executionDigest(input.content), at: Date.now(), turnInputIds: [...new Set([...turnInputIds, inputId])],
       ...(turnInputIds.some(id => link.assignments.includes(id)) && { mixed: true }) };
     const [changed] = await drizzleForWrite(ports.client, ports.assertCurrent).update(messages)
       .set({ agentMeta: sql`json_set(coalesce(${duplexMetaJson}, '{}'), '$.agentBotExchange', json(${JSON.stringify(state)}))` })
       .where(and(eq(messages.sessionId, sessionId), eq(messages.clientId, inputId), eq(messages.role, 'user'),
-        isNull(messages.rewindAt), isNull(exchange))).returning({ id: messages.id });
-    if (changed) void schedule(ports, sessionId);
+        eq(messages.content, input.content), isNull(messages.rewindAt), isNull(exchange))).returning({ id: messages.id });
+    if (changed) {
+      ports.notify(link.botId);
+      void schedule(ports, sessionId);
+    }
   }
 
   function accept(ports: Ports, sessionId: string, inputId: string, turnInputIds: readonly string[]) {
-    const key = JSON.stringify([sessionId, inputId]);
+    const key = JSON.stringify([keyFor(ports, sessionId), inputId]);
     const pending = admissions.get(key);
     if (pending) return pending;
     const work = record(ports, sessionId, inputId, turnInputIds).finally(() => admissions.delete(key));
@@ -183,19 +256,23 @@ export function createExecutionBridge(onError: () => void) {
   }
 
   async function finish(ports: Ports, sessionId: string, inputId: string, terminal: NonNullable<Exchange['terminal']>) {
-    await admissions.get(JSON.stringify([sessionId, inputId]));
+    await admissions.get(JSON.stringify([keyFor(ports, sessionId), inputId]));
     const filter = and(eq(messages.sessionId, sessionId), eq(messages.clientId, inputId),
       eq(messages.role, 'user'), isNull(messages.rewindAt), sql`${exchange} is not null`);
     const [row] = await ports.db.select({ exchange }).from(messages).where(filter).limit(1);
     ports.assertCurrent();
     if (!row) return false;
     const state: Exchange = JSON.parse(row.exchange);
+    if (terminal.activeInputId !== inputId && !state.turnInputIds?.includes(terminal.activeInputId)) return !state.mixed;
     if (!state.terminal) {
-      await drizzleForWrite(ports.client, ports.assertCurrent).update(messages)
-        .set({ agentMeta: sql`json_set(${duplexMetaJson}, '$.agentBotExchange.terminal', json(${JSON.stringify(terminal)}),
+      const [changed] = await drizzleForWrite(ports.client, ports.assertCurrent).update(messages)
+        .set({ agentMeta: sql`json_set(${duplexMetaJson}, '$.agentBotExchange.terminal', json(${JSON.stringify({ ...terminal, at: Date.now() })}),
           '$.agentBotExchange.resultSeen', json(${state.mixed ? 'true' : 'null'}))` })
         .where(and(filter, sql`json_extract(${exchange}, '$.terminal') is null`)).returning({ id: messages.id });
-      void schedule(ports, sessionId);
+      if (changed) {
+        if (state.botId && ports.available(sessionId)) ports.notify(state.botId);
+        void schedule(ports, sessionId);
+      }
     }
     return !state.mixed;
   }
@@ -204,19 +281,30 @@ export function createExecutionBridge(onError: () => void) {
     const rows = await ports.db.selectDistinct({ sessionId: messages.sessionId, inputId: messages.clientId, exchange }).from(botDelegations)
       .innerJoin(messages, eq(messages.sessionId, botDelegations.childSessionId))
       .innerJoin(sessions, eq(sessions.id, messages.sessionId))
-      .where(and(visible, or(ready, sql`${exchange} is not null and json_extract(${exchange}, '$.mixed') is null
+      .where(and(visible, or(ready, sql`json_extract(${exchange}, '$.botId') is not null and json_extract(${exchange}, '$.mixed') is null
         and json_extract(${exchange}, '$.terminal') is null`)));
     ports.assertCurrent();
     for (const { sessionId, inputId, exchange: raw } of rows) {
       const state: Exchange = JSON.parse(raw);
-      if (!state.terminal && !state.mixed && await readExecutionAnswer(ports.db, sessionId, inputId)) {
+      const link = await currentAddress(ports, sessionId);
+      if (!link || link.parent !== state.parent || link.rootId !== state.rootId || link.anchor !== state.anchor
+        || state.revision !== undefined && state.revision !== link.revision) continue;
+      const output = !state.terminal && !state.mixed && await readExecutionOutput(ports.db, sessionId, inputId);
+      if (output) {
         ports.assertCurrent();
-        await finish(ports, sessionId, inputId, { activeInputId: inputId, outcome: 'completed' });
-      } else if (!state.inputSeen || state.terminal) {
-        void schedule(ports, sessionId);
+        await finish(ports, sessionId, inputId, { activeInputId: inputId, outcome: 'completed', outputId: output.id });
+      } else {
+        ports.notify(link.botId);
+        if (!state.inputSeen || state.terminal) void schedule(ports, sessionId);
       }
     }
   }
 
-  return { accept, finish, recover, idle: (sessionId: string) => jobs.get(sessionId)?.done };
+  async function notifyQueue(ports: Ports, sessionId: string) {
+    const link = await currentAddress(ports, sessionId);
+    if (link) ports.notify(link.botId);
+  }
+
+  return { accept, finish, recover, notifyQueue, idle: (sessionId: string) => Promise.all([...jobs]
+    .filter(([key]) => JSON.parse(key)[1] === sessionId).map(([, job]) => job.done)) };
 }

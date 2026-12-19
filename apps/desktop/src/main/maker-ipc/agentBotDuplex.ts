@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { bindUserQuotes, InvalidUserQuote } from './agentBotUserQuotesCore.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { HostToolRun, LocalAgentRuntime } from '../local-agent/server.js';
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
@@ -72,7 +73,9 @@ export interface AgentBotRoutingMessage {
   text: string;
   rootIds: readonly string[];
   mainChatAnswer?: boolean;
-  parts?: readonly { activityId: string; part?: string }[];
+  answersUserId?: string;
+  quotable?: true;
+  parts?: readonly { activityId: string; part?: string; conditions?: { start: number; end: number }[] }[];
   replyToClientId?: string;
   attachmentNames?: readonly string[];
   confirmations?: readonly { id: string; activityId: string; action: AgentBotTargetIntent; retain?: boolean }[];
@@ -214,7 +217,17 @@ function readContext(value: unknown, ownActivity: string | undefined, index: Rou
       refs.push({ inputId: index.inputId, start, end: start + text.length });
     }
   }
-  const shared = refs.length ? { constraints: refs } : {};
+  const needsQuotes = context && 'needsUserQuotes' in context ? context.needsUserQuotes : undefined;
+  if (needsQuotes !== undefined && (typeof needsQuotes !== 'boolean' || !needsQuotes && context?.userQuotes !== undefined)) {
+    throw new InvalidUserQuote();
+  }
+  if ((needsQuotes || context?.userQuotes !== undefined) && (!index?.messages || index.receiptEvidence)) throw new InvalidUserQuote();
+  const shared = {
+    ...(refs.length && { constraints: refs }),
+    ...((needsQuotes || context?.userQuotes !== undefined) && {
+      userQuotes: bindUserQuotes(context?.userQuotes, index!.messages!, index!.inputId),
+    }),
+  };
   const turns = (index?.turns ?? []).filter(turn => turn.inputId !== index?.inputId);
   const readIds = (ids: unknown, valid: ReadonlySet<string>, messages = false) => {
     if (ids === undefined) return [];
@@ -383,13 +396,17 @@ export function readAgentBotRoute(text: string | Record<string, unknown>, candid
         throw new AgentBotDecisionProblem('target', 'Agent Bot decision did not name a distinct available activity.');
       }
       const intent = readIntent(target.intent);
+      const context = readContext(target.context, id, index, wholeAssignment, target.useQuote === true);
+      if (intent && context.userQuotes) {
+        throw new AgentBotDecisionProblem('scope', 'Historical user wording cannot authorize a control.');
+      }
       if (ids.has(id)) {
         const original = (route.targets as Record<string, unknown>[]).find(item => item.activityId === id);
         if (JSON.stringify(original) !== JSON.stringify(target)) throw new Error('Conflicting assignments for the same activity.');
         return [];
       }
       ids.add(id);
-      return [{ activityId: id, ...(intent && { intent }), ...(groupScope && { groupScope }), ...attachments, part: part as string | undefined, context: readContext(target.context, id, index, wholeAssignment, target.useQuote === true) }];
+      return [{ activityId: id, ...(intent && { intent }), ...(groupScope && { groupScope }), ...attachments, part: part as string | undefined, context }];
     });
     const moveInputIds = readMoves(route.moveInputIds);
     if (moveInputIds.length && (multiple || targets.length !== 1 || !('activityId' in targets[0]!))) {
@@ -1330,7 +1347,7 @@ export function createAgentBotDuplex(ownerBurstMs = 0) {
             const movable = activity.inputs.filter(entry => !entry.input.receipt && !entry.input.activityRootId
               && !entry.input.replyToClientId && !entry.input.attachmentNames?.length && !entry.target?.part && !entry.target?.assignment
               && !entry.target?.directSession && !entry.target?.intent && !entry.target?.afterDelivery && !entry.target?.correlationId && !entry.target?.attachmentIds
-              && !entry.target?.context?.constraints?.length && !entry.target?.context?.messages?.length
+              && !entry.target?.context?.constraints?.length && !entry.target?.context?.messages?.length && !entry.target?.context?.userQuotes?.length
               && moves.includes(entry.input.clientId));
             for (const entry of movable) {
               activity.inputs = activity.inputs.filter(value => value !== entry);

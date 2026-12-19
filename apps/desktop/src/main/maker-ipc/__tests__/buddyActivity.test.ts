@@ -15,7 +15,7 @@ import { canUseActivityCheckpoint, canUseCanonicalBuddyCheckpoint, readBuddyActi
 import { agentBotAnswerId, readParallelBuddyMeta, type ParallelBuddyMeta } from '../../../shared/buddyParallelDm.js';
 import { restoreAutoReviewUserIntent } from '../autoReviewUserIntent.js';
 import { agentBotPublicationId, patchAgentBotTarget, readAgentBotCloseoutMaterial, readAgentBotContinuationOwnerText, readAgentBotControlSource, visibleDuplexGoals, readAgentBotActivityQuestionSource, readAgentBotBackground, readAgentBotDiscussionModel, readAgentBotEventIndex, reserveAgentBotAutomaticTurns, isAgentBotReceiptCurrent, readAgentBotGoalVersion, listAgentBotUnobservedPublications, readAgentBotRelayedEvidence, readActivityTurnPosts, settleAgentBotExecutionTarget, updateAgentBotInput } from '../agentBotLedger.js';
-import { AGENT_BOT_BACKGROUND_BUDGET, agentBotExecutionRequest, buildAgentBotActivityTurnEnvelope } from '../agentBotActivityPolicy.js';
+import { AGENT_BOT_BACKGROUND_BUDGET, agentBotAssignmentMessage, agentBotExecutionRequest, buildAgentBotActivityTurnEnvelope } from '../agentBotActivityPolicy.js';
 import { readAgentBotRoute } from '../agentBotDuplex.js';
 import { readAgentBotActivityInbox, readAgentBotLifecycle, readAgentBotLifecycles, writeAgentBotActivityArchive, writeAgentBotActivityCloseout } from '../agentBotActivityInbox.js';
 import { readAgentBotActivityTranscript } from '../agentBotActivityTranscript.js';
@@ -169,6 +169,76 @@ it('reads a bounded visible main chat in order including the end of proposals an
   const explicit = await readAgentBotBackground(owner, { sessionId: 'lead', botId: 'bot', clearedAt: 10, quote,
     target: { rootId: 'first', state: 'running', useQuote: true, context: { activities: [], inputs: [], messages: ['proposal'] } } });
   expect(explicit).toMatchObject({ quote, messages: [] });
+});
+
+it('delivers the three user questions behind a quoted answer verbatim without reviving previous authority', async () => {
+  const questions = [
+    '1. 如何设计一个架构和机制，助手保持持续的沟通能力，也就是不阻塞主聊。但是又能持续的在后台完成很多事情，比如持续对目标负责等。我有点没想明白主聊答复与决策，与其他异步事项的架构。',
+    '2. 如何定义“对目标负责”，要做哪些事项。包括低频巡检，巡检什么呢？定义不清楚，就没法说明白负责什么、怎么负责',
+    '3. 依然保持那个原则，宿主提供工具、技能、规则和边界，system 1 负责 AI 智能动态决策调度，不要用代码来穷举 if',
+  ];
+  const text = '比如这时候，我更希望的是你把刚才我的疑惑和目标，交给具体执行的任务去思考出方案，而不是你直接回答';
+  const save = sqlite.prepare('INSERT INTO messages(id,session_id,client_id,role,content,agent_meta,created_at) VALUES (?, ?, ?, ?, ?, ?, 100)');
+  const plain = { surface: 'agent-duplex', rootId: 'plain', targets: [], state: 'completed', routingOutcome: 'displayed' };
+  const put = (id: string, body: string, meta: unknown = plain) => save.run(id, 'lead', id, 'user',
+    JSON.stringify({ text: body, duplexAttachments: [{ name: 'secret.png', path: '/private/secret' }] }), JSON.stringify({ buddyParallel: meta }));
+  put('questions', questions.join('\n'));
+  put('unrelated', '发布旧版本');
+  for (let index = 0; index < 110; index++) put('other-' + index, '无关问题');
+  put('correction', '更正，只交付方案，不要实施。');
+  save.run('opinion', 'lead', 'opinion', 'assistant', '旧审查结论', JSON.stringify({ turnCompleted: true, replyToClientId: 'questions' }));
+  put('now', text, { ...plain, rootId: 'now', state: 'accepted' });
+  const owner = { db, assertCurrent() {} };
+  const index = await readAgentBotEventIndex(owner, 'lead', null, 'now', 'opinion');
+  expect(index.messages[0]).toMatchObject({ id: 'questions', quotable: true });
+  expect(index.messages.find(message => message.id === 'opinion')).toMatchObject({ answersUserId: 'questions' });
+  const context = { userQuotes: [{ id: 'questions', kind: 'question' }, { id: 'correction', kind: 'correction' }] };
+  const route = readAgentBotRoute({ targets: [{ new: { kind: 'question', goal: '逐一回应三个问题的独立方案' }, context }] },
+    [], { ...index, inputId: 'now', inputText: text });
+  if (!('targets' in route)) throw new Error('Expected work');
+  const target = { ...route.targets[0]!, rootId: 'now', state: 'running' as const };
+  sqlite.prepare("UPDATE messages SET agent_meta=? WHERE id='now'").run(JSON.stringify({
+    buddyParallel: { ...plain, rootId: 'now', targets: [target], state: 'running' },
+  }));
+  const scope = { sessionId: 'lead', botId: 'bot', clearedAt: null, target, inputId: 'now' };
+  const background = await readAgentBotBackground(owner, scope);
+  const goals = await visibleDuplexGoals(owner, 'lead', 'now');
+  const request = agentBotExecutionRequest(goals, '', [{ id: 'opinion', role: 'assistant', text: '旧审查结论' },
+    { id: 'questions', role: 'user', text: questions.join('\n') }], background?.originals);
+  const modelInput = agentBotAssignmentMessage(request.message, request.context);
+  expect(request).toMatchObject({ authoredText: text, message: text });
+  for (const phrase of [...questions, '更正，只交付方案，不要实施。', '逐一回应三个问题的独立方案',
+    '"sessionId":"lead"', '"inputId":"questions"', 'assistant> 旧审查结论', 'read-only']) expect(modelInput).toContain(phrase);
+  expect(modelInput).not.toMatch(/secret|发布旧版本/);
+  expect(modelInput.split(questions[0]!)).toHaveLength(2);
+  const continuation = agentBotExecutionRequest(goals, '', [], background?.originals, target.context?.userQuotes?.slice(0, 1));
+  expect(continuation.context).not.toContain(questions[0]);
+  expect(continuation.context).toContain('更正，只交付方案，不要实施。');
+  await expect(readAgentBotBackground(owner, { ...scope, botId: 'other-bot' })).rejects.toThrow();
+  sqlite.exec("UPDATE messages SET content='被替换' WHERE id='correction'");
+  await expect(readAgentBotBackground(owner, scope)).rejects.toThrow();
+  sqlite.exec("UPDATE messages SET rewind_at=101 WHERE id='questions'");
+  await expect(readAgentBotBackground(owner, scope)).rejects.toThrow();
+});
+
+it('restricts historical split text to the selected assignment and its shared limits', () => {
+  const source = { role: 'user' as const, id: 'source', position: 1, rootIds: ['A', 'B'], quotable: true as const,
+    text: '仅讨论。设计甲。实施乙。', parts: [{ activityId: 'A', part: '设计甲。', conditions: [{ start: 0, end: 4 }] },
+      { activityId: 'B', part: '实施乙。' }] };
+  const bind = (userQuotes: unknown, messages = [source]) => readAgentBotRoute({
+    targets: [{ new: { kind: 'question', goal: '方案' }, context: { userQuotes } }],
+  }, [], { messages, turns: [], inputId: 'now', inputText: '独立思考' });
+  const question = { id: 'source', kind: 'question' };
+  expect(bind([{ ...question, activityId: 'A' }])).toMatchObject({ targets: [{ context: { userQuotes: [
+    { start: 0, end: 4, kind: 'constraint' }, { start: 4, end: 8, kind: 'question' },
+  ] } }] });
+  for (const invalid of [question, { ...question, activityId: 'X' }, { ...question, text: '实施乙。', activityId: 'A' },
+    { ...question, start: -1 }, { ...question, id: 'foreign' }]) expect(() => bind([invalid])).toThrow();
+  const original = { ...source, parts: [], text: '不要实施。不要实施。' };
+  expect(() => bind([{ ...question, text: '实施。' }], [original])).toThrow();
+  expect(() => bind([{ ...question, text: '实施。' }], [{ ...original, text: '不要实施。' }])).toThrow();
+  expect(() => bind([question], [{ ...original, text: '文'.repeat(48000) + '不要实施。' }])).toThrow();
+  expect(() => bind([question, { ...question, id: 'older' }], [original, { ...original, id: 'older', position: 0 }])).toThrow();
 });
 
 it('passes a selected public failure into a fresh direct investigation only as text evidence', async () => {
@@ -3773,22 +3843,29 @@ it('steers a running execution with the selected attachment and rejects completi
   expect(send).toHaveBeenCalledTimes(1);
 });
 
-async function conversationFixture(mixed = false) {
+const execution = { available: () => true, active: () => false, queued: () => false };
+
+async function conversationFixture(mixed = false, stopped = false) {
   const fixture = await directFixture();
   const sessionId = fixture.task.sessionId;
   sqlite.prepare('UPDATE sessions SET title = ? WHERE id = ?').run('核对金额', sessionId);
   const save = sqlite.prepare(`INSERT OR IGNORE INTO messages(id,session_id,client_id,role,content,agent_meta,created_at)
     VALUES (?, ?, ?, ?, ?, ?, ?)`);
-  const target = { rootId: 'A', state: mixed ? 'running' : 'completed' };
+  const target = { rootId: 'A', state: mixed ? 'running' : stopped ? 'failed' : 'completed' };
   save.run('main', 'lead', 'A', 'user', '查金额', JSON.stringify({
     buddyParallel: { ...target, surface: 'agent-duplex', targets: [target] },
   }), 100);
-  if (!mixed) {
+  if (stopped) {
+    await fixture.service.onTerminal({ ...fixture.caller, senderSessionId: 'lead', outcome: 'cancelled', blocked: () => false }, fixture.ports);
+    expect(await fixture.service.resolveDirectResult(fixture.review.mock.calls[0]![0], '本轮已取消', fixture.ports)).toBe(true);
+    save.run('cancel', 'lead', 'cancel', 'assistant', '本轮已取消', JSON.stringify({ turnCompleted: true,
+      buddyParallel: { ...target, surface: 'agent-duplex', inputIds: ['A'], messageKind: 'delivery' } }), 101);
+  } else if (!mixed) {
     await fixture.service.reportDirectReceipt(fixture.caller, 'lead', 'done', '查到 153', fixture.ports);
     await fixture.terminal();
     expect(await fixture.service.resolveDirectResult(fixture.review.mock.calls[0]![0], '金额是 153。', fixture.ports)).toBe(true);
   }
-  save.run('local', sessionId, 'local', 'user', JSON.stringify({ text: '校正金额，暂时不要上线',
+  save.run('local', sessionId, 'local', 'user', JSON.stringify({ text: stopped ? '继续' : '校正金额，暂时不要上线',
     files: [{ name: '明细.csv', path: '/private/path' }] }), null, 200);
   const failed = vi.fn();
   const bridge = createExecutionBridge(failed);
@@ -3802,8 +3879,305 @@ async function conversationFixture(mixed = false) {
       replyToClientId: 'local', turnCompleted: true }), 300);
     return bridge.finish(ports, sessionId, 'local', { activeInputId: 'local', outcome: 'completed', outputId: 'out' });
   };
-  return { fixture, ports, bridge, sessionId, failed, accept, finish };
+  const projects = () => fixture.service.listDuplexProjects('lead', fixture.ports);
+  const inbox = async (active = false, waiting = false, queued = false) => {
+    const [item] = await readAgentBotActivityInbox(db, { sessionId: 'lead', rootId: 'A', transcript: {} },
+      { botId: 'bot', clearedAt: null, execution: { ...execution, active: () => active, queued: () => queued } },
+      await projects(), () => waiting);
+    return item!;
+  };
+  const transcript = async () => {
+    const { executionUpdated, executionResult } = await inbox();
+    return readAgentBotActivityTranscript(db, { sessionId: 'lead', rootId: 'A', clearedAt: null,
+      executionUpdated, executionResult }, [fixture.task.id]);
+  };
+  return { fixture, ports, bridge, sessionId, failed, accept, finish, inbox, transcript, save, projects };
 }
+
+const continuing = JSON.stringify({ disposition: 'silent', assessment: { relation: 'same', evidence: ['local'] } });
+const delivered = JSON.stringify({ disposition: 'silent', assessment: { relation: 'same',
+  evidence: ['local', 'out'], fulfillment: 'met', summary: '已给出核对方案' } });
+
+it.each([true, false])('projects a stopped delegation through queue, running, user decision and verified completion (silent %s)', async silent => {
+  const { ports, bridge, accept, finish, sessionId, inbox, transcript, save, projects, fixture } = await conversationFixture(false, true);
+  expect(await inbox()).toMatchObject({ state: 'failed', projects: [{ phase: 'failed' }] });
+  expect((await transcript()).latestResult?.clientId).toBe('cancel');
+  expect(await inbox(false, false, true)).toMatchObject({ state: 'failed', projects: [{ phase: 'queued' }] });
+  const gate = Promise.withResolvers<string>();
+  ports.review.mockReturnValueOnce(gate.promise).mockResolvedValueOnce(silent ? delivered : JSON.stringify({
+    ...JSON.parse(delivered), disposition: 'publish', reply: '方案已给出。' }));
+  ports.publish.mockImplementation(async ({ rootId, anchor }, id, text, current) => {
+    expect(await current()).toBe(true);
+    save.run(id, 'lead', id, 'assistant', text, JSON.stringify({ turnCompleted: true, buddyParallel: {
+      rootId, surface: 'agent-duplex', inputIds: [anchor], messageKind: 'progress', state: 'completed' } }), 400);
+  });
+  await accept();
+  expect(ports.notify).toHaveBeenCalledWith('bot');
+  expect(await inbox(true)).toMatchObject({ state: 'reviewing', projects: [{ phase: 'working', progress: null }] });
+  gate.resolve(continuing);
+  await bridge.idle(sessionId);
+  expect(await inbox(true)).toMatchObject({ state: 'running', projects: [{ phase: 'working' }] });
+  expect(await inbox(true, true)).toMatchObject({ state: 'waiting', projects: [{ phase: 'waiting' }] });
+  expect((await inbox()).state).toBe('reviewing');
+  for (let index = 0; index < 44; index++) {
+    const rootId = 'newer' + index;
+    save.run(rootId, 'lead', rootId, 'user', '其他任务', JSON.stringify({ buddyParallel:
+      { rootId, surface: 'agent-duplex', state: 'completed' } }), Date.now() + index);
+  }
+  const page = await readAgentBotActivityInbox(db, { sessionId: 'lead' },
+    { botId: 'bot', clearedAt: null, execution: { ...execution, active: () => true } },
+    { active: [], loadPage: projects }, () => false);
+  expect(page[0]).toMatchObject({ rootId: 'A', state: 'running' });
+  await finish();
+  await bridge.idle(sessionId);
+  await finish();
+  await bridge.recover(ports);
+  await bridge.idle(sessionId);
+  expect(ports.review).toHaveBeenCalledTimes(2);
+  expect(ports.review.mock.calls[1]?.[1].requirements).toEqual([{ inputId: 'A', text: '查金额', constraints: [] }]);
+  expect(ports.publish).toHaveBeenCalledTimes(silent ? 0 : 1);
+  expect(await inbox()).toMatchObject({ state: 'completed', projects: [{ phase: 'completed', progress: '已给出核对方案' }] });
+  expect((await projects())[0]?.view.phase).toBe('failed');
+  expect(fixture.starts).toEqual([sessionId]);
+  const history = await transcript();
+  expect(history.rows.map(row => row.clientId)).toContain('cancel');
+  expect(history.latestResult).toEqual(silent ? { sessionId, clientId: 'out', summary: '已给出核对方案' }
+    : { clientId: ports.publish.mock.calls[0]![1], summary: '方案已给出。' });
+  expect(JSON.stringify(history)).not.toContain('已校正为 157');
+  const recent = await recentExecutionChats(ports, 'lead', [{ sessionId, activityId: 'A' }]);
+  expect(recent.get(sessionId)).toMatchObject({ text: '继续', outputId: 'out', assessment: { fulfillment: 'met' } });
+  sqlite.exec("UPDATE messages SET rewind_at=500 WHERE id='answer'");
+  expect((await inbox()).state).toBe('reviewing');
+  expect((await transcript()).latestResult).toBeUndefined();
+});
+
+it('retains the verified goal while a later independent question is queued, answered or withdrawn', async () => {
+  const { ports, bridge, accept, finish, sessionId, inbox, transcript, save } = await conversationFixture(false, true);
+  ports.review.mockResolvedValueOnce(continuing).mockResolvedValueOnce(delivered).mockResolvedValue(JSON.stringify({
+    disposition: 'silent', assessment: { relation: 'background', evidence: ['unrelated'] },
+  }));
+  await accept();
+  await finish();
+  await bridge.idle(sessionId);
+  expect(await inbox(false, false, true)).toMatchObject({ state: 'completed', projects: [{ phase: 'queued' }],
+    executionResult: { clientId: 'out' } });
+  save.run('unrelated', sessionId, 'unrelated', 'user', '临时问个其他问题', null, 301);
+  await bridge.accept(ports, sessionId, 'unrelated', ['unrelated']);
+  await bridge.idle(sessionId);
+  expect(await inbox(true)).toMatchObject({ state: 'completed', projects: [{ phase: 'working' }] });
+  save.run('other', sessionId, 'other', 'assistant', '临时回复', JSON.stringify({ replyToClientId: 'unrelated', turnCompleted: true }), 302);
+  await bridge.finish(ports, sessionId, 'unrelated', { activeInputId: 'unrelated', outcome: 'completed', outputId: 'other' });
+  await bridge.idle(sessionId);
+  expect((await transcript()).latestResult?.clientId).toBe('out');
+  sqlite.exec("UPDATE messages SET rewind_at=303 WHERE id='unrelated'");
+  expect((await transcript()).latestResult?.clientId).toBe('out');
+  sqlite.exec("UPDATE messages SET content='新的要求' WHERE id='main'");
+  expect(await inbox()).toMatchObject({ state: 'reviewing' });
+  expect((await transcript()).latestResult).toBeUndefined();
+  expect((await recentExecutionChats(ports, 'lead', [{ sessionId, activityId: 'A' }])).size).toBe(0);
+});
+
+it('isolates interleaved sessions and retains a sibling blocker when only one result meets its requirements', async () => {
+  const { ports, bridge, accept, finish, sessionId, inbox, transcript, save, fixture } = await conversationFixture(false, true);
+  const sibling = mustRead(await fixture.service.run({ sessionId: 'lead', requestId: 'second', parallelReplyToClientId: 'A',
+    duplex: { rootId: 'A', inputIds: ['A'], direct: true } },
+  { action: 'dispatch', key: 'second', title: '独立复查', message: '再复查一次' }, fixture.ports));
+  sqlite.prepare('UPDATE sessions SET title = ? WHERE id = ?').run('独立复查', sibling.sessionId);
+  const caller = { sessionId: sibling.sessionId, inputId: 'buddy-activity:dispatch:' + sibling.id };
+  await fixture.service.onTerminal({ ...caller, senderSessionId: 'lead', outcome: 'cancelled', blocked: () => false }, fixture.ports);
+  expect(await fixture.service.resolveDirectResult(fixture.review.mock.calls.at(-1)![0], '复查取消', fixture.ports)).toBe(true);
+  save.run('second-input', sibling.sessionId, 'second-input', 'user', '继续', null, 200);
+  ports.review.mockImplementation(async (_, event) => {
+    if (event.sessionId === sessionId) return event.outcome ? delivered : continuing;
+    return JSON.stringify({ disposition: 'silent', assessment: { relation: 'same', evidence: ['second-input'],
+      ...(event.outcome && { fulfillment: 'needs_user', summary: '仍缺复查凭证' }) } });
+  });
+  await Promise.all([accept(), bridge.accept(ports, sibling.sessionId, 'second-input', ['second-input'])]);
+  await bridge.finish(ports, sibling.sessionId, 'second-input', { activeInputId: 'second-input', outcome: 'completed' });
+  await finish();
+  await Promise.all([bridge.idle(sessionId), bridge.idle(sibling.sessionId)]);
+  const detail = await inbox();
+  expect(detail.projects).toEqual(expect.arrayContaining([
+    expect.objectContaining({ sessionId, phase: 'completed', progress: '已给出核对方案' }),
+    expect.objectContaining({ sessionId: sibling.sessionId, phase: 'completed', progress: '仍缺复查凭证' }),
+  ]));
+  expect(detail.state).toBe('waiting');
+  expect((await transcript()).latestResult).toBeUndefined();
+  expect(ports.publish).not.toHaveBeenCalled();
+  expect(fixture.starts).toHaveLength(2);
+  expect(fixture.closeouts).toEqual([]);
+});
+
+it('includes earlier same-goal corrections in a later review and drops a judgment if their source is withdrawn', async () => {
+  const { ports, bridge, accept, sessionId, inbox, save } = await conversationFixture();
+  ports.review.mockResolvedValueOnce(continuing).mockResolvedValueOnce(JSON.stringify({ disposition: 'silent',
+    assessment: { relation: 'same', evidence: ['local'], fulfillment: 'partial', summary: '只核对，暂不上线' } }))
+    .mockResolvedValueOnce(continuing.replace('local', 'next')).mockResolvedValueOnce(delivered.replace('local', 'next'));
+  await accept();
+  await bridge.finish(ports, sessionId, 'local', { activeInputId: 'local', outcome: 'cancelled' });
+  await bridge.idle(sessionId);
+  save.run('next', sessionId, 'next', 'user', '继续', null, 201);
+  await bridge.accept(ports, sessionId, 'next', ['next']);
+  save.run('answer', sessionId, 'out', 'assistant', '新的方案', JSON.stringify({ replyToClientId: 'next', turnCompleted: true }), 302);
+  await bridge.finish(ports, sessionId, 'next', { activeInputId: 'next', outcome: 'completed', outputId: 'out' });
+  await bridge.idle(sessionId);
+  expect(ports.review.mock.calls.at(-1)?.[1].requirements).toEqual([
+    { inputId: 'A', text: '查金额', constraints: [] },
+    { sessionId, inputId: 'local', text: '校正金额，暂时不要上线', constraints: [] },
+  ]);
+  expect(await inbox()).toMatchObject({ state: 'completed', executionResult: { clientId: 'out' } });
+  sqlite.exec("UPDATE messages SET rewind_at=303 WHERE id='local'");
+  expect((await inbox()).state).toBe('reviewing');
+  expect((await inbox()).executionResult).toBeUndefined();
+});
+
+it('keeps an unrelated chat out of the failed goal and rejects invented evidence, controls and unfinished answers', async () => {
+  const { ports, bridge, accept, finish, sessionId, inbox, transcript } = await conversationFixture(false, true);
+  ports.review.mockResolvedValue('{"disposition":"silent","assessment":{"relation":"background","evidence":["local"]}}');
+  await accept();
+  await bridge.idle(sessionId);
+  expect(await inbox(true)).toMatchObject({ state: 'failed', projects: [{ phase: 'working' }] });
+  await finish();
+  await bridge.idle(sessionId);
+  expect(await inbox()).toMatchObject({ state: 'failed', projects: [{ phase: 'completed' }] });
+  expect((await transcript()).latestResult?.clientId).toBe('cancel');
+  const event = ports.review.mock.calls[1]![1];
+  expect(() => readExecutionDecision(delivered, { ...event, outputId: 'other' })).toThrow();
+  expect(() => readExecutionDecision(delivered, { ...event, outcome: 'cancelled' })).toThrow();
+  expect(() => readExecutionDecision(delivered, { ...event, answer: undefined })).toThrow();
+  expect(() => readExecutionDecision(JSON.stringify({ ...JSON.parse(delivered), intent: 'closeout' }), event)).toThrow();
+  expect(() => readExecutionDecision(delivered.replace('"relation"', '"rootId":"other","relation"'), event)).toThrow();
+});
+
+it.each(['failed', 'cancelled', 'completed'] as const)('keeps a missing deliverable separate from a %s turn', async outcome => {
+  const { ports, bridge, accept, sessionId, inbox, transcript } = await conversationFixture(false, true);
+  ports.review.mockResolvedValueOnce(continuing).mockResolvedValueOnce(JSON.stringify({ disposition: 'silent',
+    assessment: { relation: 'same', fulfillment: 'partial', summary: '还缺验收', evidence: ['local'] } }));
+  await accept();
+  await bridge.finish(ports, sessionId, 'local', { activeInputId: 'local', outcome });
+  await bridge.idle(sessionId);
+  expect(await inbox()).toMatchObject({ state: outcome === 'completed' ? 'reviewing' : 'failed', projects: [{
+    phase: outcome === 'completed' ? 'completed' : 'failed', ...(outcome === 'cancelled' && { cancellation: 'stopped' }),
+  }] });
+  expect((await transcript()).latestResult).toBeUndefined();
+});
+
+it('ignores a stale review and a late completion for identical consecutive user wording', async () => {
+  const { ports, bridge, accept, sessionId, inbox, finish, save } = await conversationFixture(false, true);
+  const gate = Promise.withResolvers<string>();
+  const reviewing = Promise.withResolvers<void>();
+  ports.review.mockImplementationOnce(async () => { reviewing.resolve(); return gate.promise; })
+    .mockResolvedValueOnce(continuing.replace('local', 'again'));
+  await accept();
+  await reviewing.promise;
+  save.run('again', sessionId, 'again', 'user', '继续', null, 199);
+  await bridge.accept(ports, sessionId, 'again', ['again']);
+  gate.resolve('{"disposition":"publish","reply":"过期答复"}');
+  await finish();
+  await bridge.idle(sessionId);
+  expect(ports.publish).not.toHaveBeenCalled();
+  expect(ports.review.mock.calls.map(([, event]) => event.inputId)).toEqual(['local', 'again']);
+  expect(await inbox(true)).toMatchObject({ state: 'running', projects: [{ phase: 'working' }] });
+  expect((await recentExecutionChats(ports, 'lead', [{ sessionId, activityId: 'A' }])).get(sessionId)?.inputId).toBe('again');
+});
+
+it('retries only the unfinished decision twice, then leaves the completed turn under review', async () => {
+  vi.useFakeTimers();
+  try {
+    const { ports, bridge, accept, finish, sessionId, inbox, fixture } = await conversationFixture(false, true);
+    ports.review.mockResolvedValueOnce(continuing).mockRejectedValue(new Error('offline'));
+    await accept();
+    await bridge.idle(sessionId);
+    await finish();
+    await bridge.idle(sessionId);
+    await vi.advanceTimersByTimeAsync(999);
+    expect(ports.review).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    await bridge.idle(sessionId);
+    await vi.advanceTimersByTimeAsync(5000);
+    await bridge.idle(sessionId);
+    await bridge.recover(ports);
+    await bridge.idle(sessionId);
+    expect(ports.review.mock.calls.map(([, event]) => event.source)).toEqual([
+      'execution_user_input', 'execution_result', 'execution_result', 'execution_result',
+    ]);
+    expect(ports.publish).not.toHaveBeenCalled();
+    expect(fixture.starts).toEqual([sessionId]);
+    expect(await inbox()).toMatchObject({ state: 'reviewing', projects: [{ phase: 'completed' }] });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each([true, false])('reconciles a saved publication after restart without a second decision (persisted %s)', async persisted => {
+  vi.useFakeTimers();
+  try {
+    const { ports, bridge, accept, finish, sessionId, save, failed, inbox } = await conversationFixture(false, true);
+    ports.review.mockResolvedValueOnce(continuing).mockResolvedValueOnce(JSON.stringify({
+      ...JSON.parse(delivered), disposition: 'publish', reply: '结果已核对。' }));
+    ports.publish.mockImplementationOnce(async (_, id, text) => {
+      if (persisted) save.run(id, 'lead', id, 'assistant', text, JSON.stringify({ turnCompleted: true,
+        buddyParallel: { rootId: 'A', surface: 'agent-duplex', messageKind: 'progress', inputIds: ['A'] } }), 400);
+      throw new Error('lost acknowledgement');
+    });
+    await accept();
+    await finish();
+    await bridge.idle(sessionId);
+    const restart = createExecutionBridge(failed);
+    await restart.recover(ports);
+    await restart.idle(sessionId);
+    await vi.advanceTimersByTimeAsync(6000);
+    await bridge.idle(sessionId);
+    expect(ports.review).toHaveBeenCalledTimes(2);
+    expect(ports.publish).toHaveBeenCalledTimes(persisted ? 1 : 2);
+    expect(new Set(ports.publish.mock.calls.map(call => call[1])).size).toBe(1);
+    expect((await inbox()).state).toBe('completed');
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each(['account', 'revision', 'goal', 'private', 'output'] as const)('revokes pending evidence when %s changes', async change => {
+  const { ports, bridge, accept, finish, sessionId, inbox, save } = await conversationFixture(false, true);
+  let current = true;
+  ports.assertCurrent = () => { if (!current) throw new Error('account changed'); };
+  ports.review.mockResolvedValueOnce(continuing).mockImplementationOnce(async () => {
+    if (change === 'account') current = false;
+    if (change === 'revision') sqlite.exec('UPDATE bot_delegations SET run_sequence=run_sequence+1');
+    if (change === 'goal') save.run('stop', 'lead', 'stop', 'user', '取消目标', JSON.stringify({ buddyParallel: {
+      surface: 'agent-duplex', rootId: 'A', state: 'completed', targets: [{ rootId: 'A', intent: 'cancel', state: 'completed' }],
+    } }), 301);
+    if (change === 'private') sqlite.exec("UPDATE messages SET agent_meta=json_set(agent_meta,'$.botPrivateReply',1) WHERE id='answer'");
+    if (change === 'output') sqlite.exec("UPDATE messages SET content='替换后的成果' WHERE id='answer'");
+    return JSON.stringify({ ...JSON.parse(delivered), disposition: 'publish', reply: '已完成。' });
+  });
+  await accept();
+  await finish();
+  await bridge.idle(sessionId);
+  expect(ports.review).toHaveBeenCalledTimes(2);
+  expect(ports.publish).not.toHaveBeenCalled();
+  expect((await inbox()).executionResult).toBeUndefined();
+});
+
+it('recovers only a provable legacy progress link and keeps a missing assessment unverified', async () => {
+  const { save, sessionId, inbox, transcript, ports, bridge } = await conversationFixture(false, true);
+  const state = { parent: 'lead', rootId: 'A', anchor: 'A', inputSeen: true, resultSeen: true,
+    terminal: { activeInputId: 'local', outcome: 'completed', outputId: 'out' } };
+  sqlite.prepare("UPDATE messages SET agent_meta=? WHERE id='local'").run(JSON.stringify({ agentBotExchange: state }));
+  save.run('final', sessionId, 'out', 'assistant', '完整方案', JSON.stringify({ replyToClientId: 'local', turnCompleted: true }), 300);
+  const post = (id: string) => save.run(id, 'lead', id, 'assistant', '设计已完成', JSON.stringify({
+    turnCompleted: true, buddyParallel: { rootId: 'A', surface: 'agent-duplex', messageKind: 'progress', inputIds: ['A'] },
+  }), 400);
+  post('other-progress');
+  expect((await transcript()).latestResult).toBeUndefined();
+  const id = agentBotPublicationId('A', 'local', 'execution_result');
+  post(id);
+  await bridge.recover(ports);
+  expect(await inbox()).toMatchObject({ state: 'reviewing', projects: [{ phase: 'completed' }] });
+  expect((await transcript()).latestResult?.clientId).toBe(id);
+  expect(ports.review).not.toHaveBeenCalled();
+  expect(ports.publish).not.toHaveBeenCalled();
+});
 
 it('reviews a completed task’s local input and answer once, updates its goal and keeps a silent answer for later questions', async () => {
   const { fixture, ports, bridge, sessionId, failed, accept, finish } = await conversationFixture();
@@ -3827,7 +4201,7 @@ it('reviews a completed task’s local input and answer once, updates its goal a
   expect(fixture.review).toHaveBeenCalledTimes(1);
   const projects = await fixture.service.listDuplexProjects('lead', fixture.ports);
   const items = await readAgentBotActivityInbox(db, { sessionId: 'lead', rootId: 'A', transcript: {} },
-    { botId: 'bot', clearedAt: null }, projects, () => false);
+    { botId: 'bot', clearedAt: null, execution }, projects, () => false);
   expect(items[0]).toMatchObject({ title: '核实并校正金额', description: '核对原金额并按明细校正。', projects: [{ progress: '已校正，未上线' }] });
   expect(items[0]?.executionTimes?.[fixture.task.id]?.updatedAt).toBe(items[0]?.updatedAt);
   const history = await recentExecutionChats(ports, 'lead', [{ sessionId, activityId: 'A' }]);
@@ -3934,7 +4308,7 @@ it('discards a decision if the user archives the goal during review', async () =
   await bridge.idle(sessionId);
   expect(ports.review).toHaveBeenCalledOnce();
   expect(ports.publish).not.toHaveBeenCalled();
-  expect(ports.notify).not.toHaveBeenCalled();
+  expect(ports.notify).toHaveBeenCalledExactlyOnceWith('bot');
   expect(() => readExecutionDecision('{"disposition":"silent","send_to_session":{}}')).toThrow();
 });
 

@@ -145,20 +145,37 @@ const codePreviewMessages: ChatMessage[] = [
   } as ChatMessage,
 ];
 
+const resumedMessages: ChatMessage[] = [
+  { clientId: 'request', role: 'user', content: '请独立思考三个问题，只给出方案。', createdAt: new Date(yesterday).toISOString() } as ChatMessage,
+  { clientId: 'previous', role: 'assistant', content: '上轮已取消。', createdAt: new Date(yesterday + 60_000).toISOString(),
+    buddyParallel: { rootId: 'root-1', state: 'failed', surface: 'agent-duplex', messageKind: 'delivery' } } as ChatMessage,
+];
+
 function DetailFixture() {
   const { t } = useTranslation();
   const progressOnly = ctx.case === 'progress-only';
   const codePreview = ctx.case === 'code-preview';
+  const silent = ctx.case === 'resumed-silent';
+  const resumed = silent || ctx.case === 'resumed-running';
   const [extraMessages, setExtraMessages] = useState<ChatMessage[]>([]);
   const [hasMore, setHasMore] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [opened, setOpened] = useState('');
-  const messages = progressOnly
+  const messages = resumed ? resumedMessages : progressOnly
     ? progressOnlyMessages
     : codePreview
       ? codePreviewMessages
       : [...initialMessages, ...extraMessages];
-  const activity: AgentBotActivityItem = {
+  const summary = '已逐项说明三个问题，并给出两种可选方案。';
+  const activity: AgentBotActivityItem = resumed ? {
+    rootId: 'root-1', title: '主聊与后台任务协作方案', description: '独立思考三个问题，只交付设计方案。',
+    sessionId: 'lead-1', updatedAt: today, state: silent ? 'completed' : 'running', canSupplement: true,
+    executionUpdated: true, executionTimes: { 'job-1': { startedAt: yesterday, updatedAt: today, ...(silent && { resultClientId: 'answer' }) } },
+    projects: [{ id: 'job-1', sessionId: 'exec-1', title: '逐项分析与设计', phase: silent ? 'completed' : 'working',
+      progress: silent ? summary : null, revision: 1, workbenchUrl: null }],
+    transcript: { companionName: 'Cindy', next: null, messages: [],
+      ...(silent && { latestResult: { sessionId: 'exec-1', clientId: 'answer', summary } }) },
+  } : {
     rootId: 'root-1',
     title: '新希望猪源同步过滤无查看权限的数据',
     description: '结合截图核查集鲜生猪业务中新希望猪源的查看权限与同步逻辑，跳过无查看权限的猪源，确保有权限的猪源正常同步并完成验证。',
@@ -190,7 +207,7 @@ function DetailFixture() {
     },
   };
   const loadMore = async () => {
-    if (loadingMore || progressOnly || codePreview) return false;
+    if (loadingMore || progressOnly || codePreview || resumed) return false;
     setLoadingMore(true);
     await new Promise(resolve => setTimeout(resolve, 80));
     setExtraMessages(olderMessages);

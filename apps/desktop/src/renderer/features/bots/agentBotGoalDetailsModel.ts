@@ -197,7 +197,7 @@ export function buildGoalProgressEntries(
     if (!raw) return [];
     return [{ message, raw, at: Date.parse(message.createdAt ?? '') || 0 }];
   });
-  const latestResultId = activity.transcript?.latestResult?.clientId;
+  const latestResultId = activity.transcript?.latestResult?.sessionId ? undefined : activity.transcript?.latestResult?.clientId;
   let seq = 0;
   for (const { message, raw, at } of prepared) {
     seq += 1;
@@ -238,6 +238,9 @@ export function buildGoalProgressEntries(
     if (!times) continue;
     const phase = copy.phase(project.phase);
     const progress = project.progress?.trim() ?? '';
+    const result = activity.transcript?.latestResult;
+    const delivered = project.phase === 'completed' && result?.sessionId === project.sessionId
+      && times.resultClientId && times.resultClientId === result?.clientId;
     const title = project.title?.trim() || copy.openSession;
     const content = [phase, progress && progress !== phase ? progress : ''].filter(Boolean).join('\n\n');
     const preview = markdownToPreview(content);
@@ -246,7 +249,7 @@ export function buildGoalProgressEntries(
       id: `execution:${project.id}`,
       at: times.updatedAt,
       seq,
-      kind: 'progress',
+      kind: delivered ? 'result' : 'progress',
       key: true,
       long: isLongEntry(content, preview),
       preview,
@@ -460,10 +463,10 @@ export function latestGoalResult(
 ): { clientId?: string; summary: string; entry?: AgentBotProgressEntry } | null {
   const latestClientId = activity.transcript?.latestResult?.clientId;
   const latestSummary = activity.transcript?.latestResult?.summary?.trim() ?? '';
-  const matched = latestClientId
+  const matched = latestClientId && !activity.transcript?.latestResult?.sessionId
     ? entries.find(item => item.clientId === latestClientId)
     : undefined;
-  const fallback = latestClientId ? undefined : entries.find(item => item.kind === 'result');
+  const fallback = latestClientId || activity.executionUpdated ? undefined : entries.find(item => item.kind === 'result');
   const entry = matched ?? fallback;
   const summary = latestSummary || entry?.preview.trim() || '';
   if (!summary) return null;

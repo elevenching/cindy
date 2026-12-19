@@ -1,6 +1,6 @@
 import { and, desc, eq, exists, getTableColumns, gt, inArray, isNull, lt, notInArray, or, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/sqlite-core';
-import type { AgentBotActivityMessageCursor } from '../../shared/agentBotActivities.js';
+import type { AgentBotActivityItem, AgentBotActivityMessageCursor } from '../../shared/agentBotActivities.js';
 import { parallelBuddyTarget, readParallelBuddyMeta, type ParallelBuddyMeta } from '../../shared/buddyParallelDm.js';
 import type { DbClient } from '../localDb/client/DbClient.js';
 import { messages } from '../localDb/schema.js';
@@ -135,7 +135,8 @@ function projectActivityTranscriptRow<T extends { role: string; content: string;
 
 export async function readAgentBotActivityTranscript(
   db: DbClient['drizzle'],
-  input: { sessionId: string; rootId: string; clearedAt: number | null; before?: AgentBotActivityMessageCursor },
+  input: { sessionId: string; rootId: string; clearedAt: number | null; before?: AgentBotActivityMessageCursor;
+    executionResult?: AgentBotActivityItem['executionResult']; executionUpdated?: boolean },
   legacyProjectIds: readonly string[],
 ) {
   const { sessionId, rootId, clearedAt, before } = input;
@@ -166,6 +167,7 @@ export async function readAgentBotActivityTranscript(
         where ${notInArray(sql`activity_source.value`, boundInputs)})`),
     legacyPublication && and(isNull(publicationRoot), inArray(source, boundInputs), legacyPublication)));
   const publicationKind = sql`json_extract(${duplexMetaJson}, '$.buddyParallel.messageKind')`;
+  const execution = input.executionResult;
   const [rows, results] = await Promise.all([
     db.select({ ...getTableColumns(messages), rowid }).from(messages).where(and(visible, exists(boundRoot),
       or(and(eq(messages.role, 'user'), inArray(messages.clientId, boundInputs),
@@ -175,7 +177,10 @@ export async function readAgentBotActivityTranscript(
     )).orderBy(desc(messages.createdAt), desc(rowid)).limit(PAGE_SIZE + 1),
     before ? [] : db.select({ clientId: messages.clientId, content: messages.content }).from(messages)
       .where(and(visible, exists(boundRoot), publishedReply,
-        or(inArray(publicationKind, ['delivery', 'closeout']), and(isNull(publicationKind),
+        input.executionUpdated ? execution?.publicationId ? and(eq(messages.clientId, execution.publicationId),
+          eq(publicationRoot, rootId), eq(publicationKind, 'progress'),
+          sql`json_extract(${publicationInputs}, '$[0]') = ${execution.anchor}`) : sql`false`
+        : or(inArray(publicationKind, ['delivery', 'closeout']), and(isNull(publicationKind),
           or(eq(publicationRoot, rootId), sql`${messages.clientId} like 'buddy-activity:result:%'`)))))
       .orderBy(desc(messages.createdAt), desc(rowid)).limit(1),
   ]);
@@ -203,8 +208,10 @@ export async function readAgentBotActivityTranscript(
   const availableIds = new Map(available.flatMap(row => row.clientId ? [[row.clientId, row.agentMeta] as const] : []));
   return {
     rows: page.reverse().map(row => projectActivityTranscriptRow(row, rootId, availableIds)),
-    latestResult: result && { clientId: result.clientId,
-      summary: (extractMessagePreview(result.content, 'assistant') ?? '').replace(/\s+/g, ' ').trim().slice(0, 220) },
+    latestResult: result ? { clientId: result.clientId,
+      summary: (extractMessagePreview(result.content, 'assistant') ?? '').replace(/\s+/g, ' ').trim().slice(0, 220) }
+      : !before && execution?.sessionId && execution.clientId && execution.summary
+        ? { sessionId: execution.sessionId, clientId: execution.clientId, summary: execution.summary } : undefined,
     unavailableQuotes: new Set(quotes.filter(id => !availableIds.has(id))),
     next: rows.length > PAGE_SIZE && oldest ? { createdAt: oldest.createdAt, rowid: oldest.rowid } : null,
   };

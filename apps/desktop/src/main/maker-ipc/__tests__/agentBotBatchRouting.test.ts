@@ -1247,6 +1247,46 @@ it('routes a new deliverable, separate diagnosis, screenshot supplement and advi
   expect(decisions.calls.map(call => JSON.parse(call).ownerMessage.lockedActivityId)).toEqual(Array(4).fill(undefined));
 });
 
+it('requires a choice about linked user originals beyond the history window without changing the dispatch', async () => {
+  const decision = { reply: '交给原任务独立思考。', targets: [{ activityId: '运输', send_to_session: { target_session_id: 'S' } }] };
+  const original = { id: 'original', role: 'user' as const, text: '如何运输？', rootIds: [], position: 1, quotable: true as const };
+  const opinion = { id: 'opinion', role: 'assistant' as const, text: '建议用火车', rootIds: [], position: 2, answersUserId: 'original' };
+  const messages = [original, opinion, ...Array.from({ length: 110 }, (_, index) => ({
+    id: 'other-' + index, role: 'assistant' as const, text: '其他回答', rootIds: [], position: index + 3,
+  }))];
+  const makeRequest = (fixture: Awaited<ReturnType<typeof classifier>>) =>
+    fixture.options('new', '请交给任务', { messages, quotedMessage: opinion, sessionTools });
+  const repair = await classifier(decision, { bindings: [{ eventId: 1, target: 1, userQuotes: [{ id: 'original', kind: 'question' }] }] });
+  expect(await routeAgentBotInput(makeRequest(repair))).toMatchObject({ targets: [{
+    directSession: { sessionId: 'S' }, context: { userQuotes: [{ inputId: 'original' }] },
+  }] });
+  expect(JSON.parse(repair.calls[0]!).messageUpdates).toContainEqual(original);
+  const resumed = await classifier({ reply: '收到。', targets: [] }, decision,
+    { bindings: [{ eventId: 1, target: 1, userQuotes: [{ id: 'original', kind: 'question' }] }] });
+  await routeAgentBotInput(resumed.options('before', '你好', { messages: messages.slice(2), sessionTools }));
+  await routeAgentBotInput(makeRequest(resumed));
+  expect(resumed.samples[1]).toMatchObject({ resumed: true });
+  expect(JSON.parse(resumed.calls[1]!).messageUpdates).toEqual([original]);
+  const standalone = await classifier(decision, { bindings: [{ eventId: 1, target: 1, needsUserQuotes: false }] });
+  expect(await routeAgentBotInput(makeRequest(standalone))).toMatchObject({ targets: [{ directSession: { sessionId: 'S' } }] });
+});
+
+it('repairs only missing user wording behind an assistant quote and asks when the question remains ambiguous', async () => {
+  const decision = { reply: '交给原任务独立思考。', targets: [{ activityId: '运输', send_to_session: { target_session_id: 'S' },
+    context: { needsUserQuotes: true, userQuotes: [{ id: 'opinion', kind: 'question' }] } }] };
+  const messages = [
+    { id: 'original', role: 'user' as const, text: '如何运输？', rootIds: [], position: 1, quotable: true as const },
+    { id: 'opinion', role: 'assistant' as const, text: '建议用火车', rootIds: [], position: 2 },
+  ];
+  const repair = await classifier(decision, { bindings: [{ eventId: 1, target: 1, userQuotes: [{ id: 'original', kind: 'question' }] }] });
+  const result = await routeAgentBotInput(repair.options('new', '把我的疑问交给任务', { messages, sessionTools }));
+  expect(result).toMatchObject({ targets: [{ directSession: { sessionId: 'S' }, context: {
+    userQuotes: [{ inputId: 'original', start: 0, end: 5 }], activities: [] } }] });
+  const missing = await classifier(decision, { clarification: '要交给任务的是哪一个运输问题？' });
+  expect(await routeAgentBotInput(missing.options('new', '把我的疑问交给任务', { messages, sessionTools })))
+    .toMatchObject({ targets: [], clarification: '要交给任务的是哪一个运输问题？' });
+});
+
 it('retains a locked destination and the exact authorized follow-up without inheriting unrelated evidence', async () => {
   const text = '按刚才的方案修改并验证费用公式，不要提交。';
   const decision = { reply: '我会修改并验证，不提交。', targets: [

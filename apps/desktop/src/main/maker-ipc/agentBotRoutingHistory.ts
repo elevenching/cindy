@@ -11,10 +11,12 @@ import { AgentBotDecisionProblem, agentBotAssignmentCoverage, agentBotDecisionOb
 import { agentBotMessageId, agentBotNewActivityId, readAgentBotRoute, InvalidSharedRequest, RebatchOwnerInputs, runAgentBotModel, type ActivitySummary, type AgentBotRoutingInput, type AgentBotRoutingMessage, type AgentBotRoutingTurn, type Route } from './agentBotDuplex.js';
 import type { AgentBotTextRef, AgentBotReceiptSource } from '../../shared/buddyParallelDm.js';
 import { losesInstructionBoundary, resolveAssignment } from './agentBotAssignment.js';
+import { InvalidUserQuote, userQuoteInstructions } from './agentBotUserQuotesCore.js';
 
 import { createDirectReplyPreview, directInstructions, normalizeDirectConstraints, publicReply, readDirectAction, readDirectReply, readGoalReview, readSessionToOpen, type DirectTools, type DirectResult, type ExecutionEvent } from './agentBotDirect.js';
 
 const agentBotRoutingInstruction = [
+  userQuoteInstructions,
   'Fast decision only. Never use tools, perform work or design a solution. Decide once per independent question. Use the latest evidence, including prior replies and receipts. Answer ALL known parts directly with no targets. If some need a fresh check or action, reply ONLY for the other parts and target just those requiring work. Do not repeat a delegated answer, announce dispatch or imply that asking if a fix is possible authorizes a fix. A report of a restart is evidence, not a request to restart. Example: when a changed environment requires fresh verification for one issue and the others already have reproducible causes, send the update and the first question only to the issue requiring verification. Answer readiness for all remaining issues in reply from those reports, without asking them again.',
   'Resolve references against the preceding exchange. A renewed progress question about several separately owned issues can require a fresh update from each. If ambiguous ask for clarification instead of guessing. For each existing target addressed by ordinal or shared reference, give topic: a short exact noun phrase copied from its goal or its own latest report, without verbs, advice or steps. Never change part. The host resolves the reference. Do not include a multi-issue summary as background merely to explain a pronoun. Include only indispensable evidence. Preserve negatives, conditions, ordering and delivery scope.',
   'A receipt is already visible. Match it to the originating request. Relay only new evidence needed by another existing activity for a pending dependency or requested synthesis. Otherwise stay silent. On the next user question synthesize already known results without polling again.',
@@ -400,6 +402,12 @@ function prepareEvent(options: AgentBotRoutingOptions) {
       }
       return decision;
     }
+    if (options.sessionTools && quotedRow?.role === 'assistant' && options.messages?.some(message =>
+      message.quotable && (message.id === quotedRow.answersUserId || options.quotedInputIds?.includes(message.id)))
+      && decision.targets.some((target, index) => !('intent' in target && target.intent)
+        && !target.context?.userQuotes && Array.isArray(raw.targets) && raw.targets[index]?.context?.needsUserQuotes !== false)) {
+      throw new InvalidUserQuote();
+    }
     const empty = !decision.targets.length && !decision.reply && !decision.clarification && !decision.statusActivityIds?.length
       && !decision.restoreActivityId;
     if (!replay?.corrected && (empty || raw.noAction === true)) throw new AgentBotDecisionProblem('coverage', 'Missing or conflicting Agent Bot disposition.');
@@ -512,8 +520,10 @@ function prepareEvent(options: AgentBotRoutingOptions) {
       if (message.role === 'assistant') for (const id of message.rootIds) latestReplies.set(id, message.id);
     }
   }
+  const reviewed = options.goalReview?.conversation && openMap.get(options.goalReview.rootId);
   const payload = options.goalReview ? {
     source: options.goalReview.conversation?.source ?? 'goal_review', ...options.goalReview,
+    ...(reviewed && { relatedTasks: reviewed.projects, latestGoal: reviewed.description ?? reviewed.goal }),
   } : options.executionResult ? {
     source: 'execution_result', ...options.executionResult,
   } : {
@@ -701,10 +711,22 @@ async function routeWindow(requests: AgentBotRoutingOptions[], options: AgentBot
   const windowFrom = routingWindowEnabled && options.messages
     ? size === 0 ? Number.MAX_SAFE_INTEGER : indexedMessages.length === size ? indexedMessages[0]!.position : 0
     : undefined;
+  const originals = new Map<string, AgentBotRoutingMessage>();
   const scoped = requests.map(item => {
     const quote = item.quotedMessage?.id ?? item.input.replyToClientId;
-    const messages = item.messages?.filter(message => !inputIds.has(message.id)
-      && (windowIds.has(message.id) || message.id === quote));
+    const quoted = quote && item.messages?.find(message => message.id === quote);
+    const sources = new Set(item.quotedInputIds);
+    if (quoted && quoted.answersUserId) sources.add(quoted.answersUserId);
+    const messages = item.messages?.filter(message => {
+      if (inputIds.has(message.id)) return false;
+      if (windowIds.has(message.id)) return true;
+      if (size && message.quotable && (message.id === quote || sources.has(message.id))) {
+        const { replyToClientId: _reply, ...source } = message;
+        originals.set(message.id, source);
+        return true;
+      }
+      return message.id === quote && !message.quotable;
+    });
     const turns = item.turns?.filter(turn => !inputIds.has(turn.inputId)
       && (!windowFrom || windowIds.has(turn.inputId)));
     return { ...item, messages, turns: routingWindowEnabled ? turns?.slice(-30) : turns };
@@ -835,11 +857,13 @@ async function routeWindow(requests: AgentBotRoutingOptions[], options: AgentBot
   const turnKey = (turn: { rootId: string; inputId: string }) => JSON.stringify([turn.rootId, turn.inputId]);
   const offeredTurns = Object.fromEntries(indexedTurns.map(turn => [turnKey(turn), digest(turn)]));
   const visibleInputIds = options.messages?.filter(message => inputIds.has(message.id)).map(message => message.id);
-  const positions = windowFrom === undefined ? undefined : Object.fromEntries((options.messages ?? [])
-    .filter(message => windowIds.has(message.id) || inputIds.has(message.id)).map(message => [message.id, message.position]));
+  const offeredHistory = [...originals.values(), ...indexedMessages];
+  const positions = windowFrom === undefined ? undefined : Object.fromEntries([
+    ...offeredHistory, ...(options.messages ?? []).filter(message => inputIds.has(message.id)),
+  ].map(message => [message.id, message.position]));
   const missing = (id: string) => !Object.hasOwn(offeredMessages, id) && !visibleInputIds?.includes(id)
     && (legacyIds ? !legacyIds.has(id) : windowFrom === undefined || (state.positions?.[id] ?? Infinity) >= windowFrom);
-  const offeredMessages = Object.fromEntries(indexedMessages.map(message => [message.id, digest(message)]));
+  const offeredMessages = Object.fromEntries(offeredHistory.map(message => [message.id, digest(message)]));
   const participantIndex = digest([options.participantModels, options.archived]);
   const offered = Object.fromEntries(allOpenActivities.map(activity => [activity.id, digest(activitySkeleton(activity, allOpenActivities.length))]));
   const offeredCore = Object.fromEntries(allOpenActivities.map(activity => [activity.id, digest({ id: activity.id, kind: activity.kind, goal: activity.goal })]));
@@ -931,7 +955,7 @@ async function routeWindow(requests: AgentBotRoutingOptions[], options: AgentBot
     ]);
     const receipts = new Map(requests.filter(item => item.receipt).map(item =>
       [item.receipt!.messageId, item.input.text]));
-    const messageUpdates = indexedMessages
+    const messageUpdates = offeredHistory
       .filter(message => fullAnchor || state.offeredMessages?.[message.id] !== offeredMessages[message.id])
       .map(message => {
         if ((message.text && receipts.get(message.id) === message.text)
@@ -1055,18 +1079,22 @@ async function routeWindow(requests: AgentBotRoutingOptions[], options: AgentBot
   const parseOrRepair = async (output: string) => {
     let reason: AgentBotDecisionProblem['reason'];
     let invalidShared: boolean;
+    let invalidQuote: boolean;
     try {
       return parse(output);
     } catch (error) {
       options.signal.throwIfAborted();
       invalidShared = error instanceof InvalidSharedRequest;
+      invalidQuote = error instanceof InvalidUserQuote;
       reason = error instanceof AgentBotDecisionProblem ? error.reason : 'format';
       if (reason === 'evidence' || reason === 'scope') {
         await resetCleanCheckpoint();
         throw decisionFailure(error, output, 'initial');
       }
     }
-    repair = {
+    repair = invalidQuote
+      ? 'Repair only context.userQuotes. Return {"bindings":[{"eventId":1,"target":1,"userQuotes":[{"id":"user input ID","kind":"question"}]}]} using one-based positions. Include all relevant original user wording and corrections in order. Only for an omitted decision on a standalone request you may instead bind needsUserQuotes:false. If ambiguous return {"clarification":"ask only for the missing wording"}.'
+      : {
       assignment: 'Use verbatim slices. Repeat shared clauses on the applicable activities. For a shared discussion with only new targets use sharedRequest:true and omit parts.',
       coverage: 'A user message has no usable outcome. To continue the agreed work, return {"targets":[{"activityId":"<existing ID>"}]}. Otherwise answer, clarify, show status or assign the requested work. Omit unnecessary fields.',
       reference: 'Reference repair only. A selected prior user message has multiple parts. For every target using it select the required original parts. Return only {"bindings":[{"eventId":1,"target":1,"id":"original message ID","activityIds":["source activity ID"]}]}. Use one-based event and target positions, eventId 1 for a single event. Use only the selected message IDs and their part activity IDs. Do not reconsider the decision.',
@@ -1082,7 +1110,13 @@ async function routeWindow(requests: AgentBotRoutingOptions[], options: AgentBot
     let corrected: string | undefined;
     try {
       corrected = await runWithResumeFallback();
-      const parsed = parse(reason === 'reference' ? bindMessageScopes(output, corrected, scoped) : corrected);
+      if (invalidQuote && requests.length === 1) {
+        const { clarification } = agentBotDecisionObject(corrected);
+        if (typeof clarification === 'string' && clarification.trim() && clarification.length <= 600) {
+          return { routes: [{ targets: [], moveInputIds: [], clarification: publicReply(clarification) }], saved: [] };
+        }
+      }
+      const parsed = parse(reason === 'reference' ? bindMessageScopes(output, corrected, scoped, invalidQuote) : corrected);
       if (reason !== 'reference') assertRepairScope(output, parsed.routes, requests);
       const route = parsed.routes[0];
       if (invalidShared && requests.length === 1 && route && 'targets' in route && route.targets.length > 1
@@ -1094,7 +1128,7 @@ async function routeWindow(requests: AgentBotRoutingOptions[], options: AgentBot
       await resetCleanCheckpoint();
       if (corrected === undefined || options.signal.aborted) throw retryError;
       const failure = decisionFailure(retryError, corrected, 'repair', reason === 'reference' || reason === 'target' ? reason : 'format');
-      if (invalidShared && requests.length === 1 && events[0]?.payload.source === 'user' && options.scopeClarification) {
+      if ((invalidQuote || invalidShared) && requests.length === 1 && events[0]?.payload.source === 'user' && options.scopeClarification) {
         return { routes: [{ targets: [], moveInputIds: [], clarification: options.scopeClarification }], saved: [] };
       }
       throw failure;
@@ -1112,12 +1146,27 @@ async function routeWindow(requests: AgentBotRoutingOptions[], options: AgentBot
   }
 }
 
-function bindMessageScopes(original: string, correction: string, requests: AgentBotRoutingOptions[]): string {
+function bindMessageScopes(original: string, correction: string, requests: AgentBotRoutingOptions[], userQuotes: boolean): string {
   const value = agentBotDecisionObject(original);
   const rows = requests.length === 1 ? [value] : value.decisions;
   const { bindings } = agentBotDecisionObject(correction);
   if (!Array.isArray(rows) || !Array.isArray(bindings) || !bindings.length) throw new Error('Missing source activity bindings.');
   for (const binding of bindings) {
+    if (userQuotes) {
+      const targets = rows[binding?.eventId - 1]?.targets;
+      const target = targets?.[binding?.target - 1];
+      if (!Number.isInteger(binding?.eventId) || !Number.isInteger(binding.target)
+        || !Array.isArray(targets) || !target || target.intent) {
+        throw new InvalidUserQuote();
+      }
+      const context = target.context ??= {};
+      if (binding.needsUserQuotes === false && context.needsUserQuotes === undefined && context.userQuotes === undefined) {
+        context.needsUserQuotes = false;
+      } else if (Array.isArray(binding.userQuotes)) {
+        context.userQuotes = binding.userQuotes;
+      } else throw new InvalidUserQuote();
+      continue;
+    }
     if (!Number.isInteger(binding?.eventId) || !Number.isInteger(binding.target) || !Array.isArray(binding.activityIds)
       || !binding.activityIds.length || typeof binding.id !== 'string') throw new Error('Invalid source activity binding.');
     const request = requests[binding.eventId - 1];

@@ -11,6 +11,7 @@ import { projectPhaseToSummaryState } from './agentBotActivityPolicy.js';
 import { agentBotAttachmentSummary } from './agentBotAttachments.js';
 import { duplexMetaJson, duplexPaused, duplexRoot, duplexRootInput, duplexState, duplexSurface, duplexTargets } from './agentBotLedger.js';
 import { extractPlainText } from './agentHandoff.js';
+import { projectExecution, readExecutionFacts, type ExecutionRuntime } from './agentBotExecutionFactsCore.js';
 
 const rootMessage = alias(messages, 'activity_root');
 const legacySource = alias(messages, 'legacy_activity_source');
@@ -192,7 +193,7 @@ type InboxProjects = readonly { rootId: string; view: BuddyActivityView; started
 export async function readAgentBotActivityInbox(
   db: DbClient['drizzle'],
   query: AgentBotActivityQuery,
-  bot: { botId: string; clearedAt: number | null },
+  bot: { botId: string; clearedAt: number | null; execution?: ExecutionRuntime },
   projectRows: InboxProjects | { active: InboxProjects; loadPage: (roots: string[]) => Promise<InboxProjects> },
   pending: (sessionId: string) => boolean,
   activityRunning: (sessionId: string) => boolean = () => false,
@@ -200,8 +201,15 @@ export async function readAgentBotActivityInbox(
   completeIndex = false,
 ): Promise<AgentBotActivityItem[]> {
   const candidates = 'active' in projectRows ? projectRows.active : projectRows;
-  const activeProjectIds = [...new Set(candidates.filter(row =>
-    row.view.phase !== 'completed' && row.view.phase !== 'failed').map(row => row.rootId))];
+  const facts = await readExecutionFacts(db, query.sessionId, bot, pending, query.rootId ? [query.rootId] : query.rootIds);
+  const active = new Set(candidates.filter(row =>
+    row.view.phase !== 'completed' && row.view.phase !== 'failed').map(row => row.rootId));
+  const times = new Map<string, number>();
+  for (const { task, goal } of facts.values()) {
+    if (['working', 'waiting', 'queued'].includes(task.phase)) active.add(task.rootId);
+    if (goal) times.set(goal.rootId, Math.max(times.get(goal.rootId) ?? 0, goal.at));
+  }
+  const activeProjectIds = [...active];
 
   const root = duplexRoot;
   const state = duplexState;
@@ -218,7 +226,10 @@ export async function readAgentBotActivityInbox(
       limit 1
     ) end`;
   const noteAt = sql<number>`coalesce(json_extract(duplex_target.value, '$.executionNote.at'), 0)`;
-  const updatedAt = sql<number>`max(max(${messages.createdAt}, ${noteAt}))`;
+  const executionAt = times.size ? sql`coalesce((select value from json_each(${JSON.stringify(Object.fromEntries(times))})
+    where key = ${root}), 0)` : sql`0`;
+  const delegationUpdatedAt = sql<number>`max(max(${messages.createdAt}, ${noteAt}))`;
+  const updatedAt = sql<number>`max(${delegationUpdatedAt}, ${executionAt})`;
   const archiveTime = sql<number | null>`max(${archivedAt})`;
   const sortTime = query.archived ? archiveTime : updatedAt;
   const running = sql<number>`max(case when ${state} in ('accepted', 'running') then 1 else 0 end)`;
@@ -231,7 +242,7 @@ export async function readAgentBotActivityInbox(
   const visibleInChat = and(eq(messages.sessionId, query.sessionId), eq(messages.role, 'user'),
     isNull(messages.rewindAt), bot.clearedAt === null ? undefined : gt(messages.createdAt, bot.clearedAt));
   const inputRevision = sql<string>`max(${messages}.rowid) || ':' || count(*)`;
-  const rows = await db.select({ root, updatedAt, running, pendingDispatch, settled, failed, paused, archivedAt: archiveTime, inputRevision,
+  const rows = await db.select({ root, updatedAt, delegationUpdatedAt, running, pendingDispatch, settled, failed, paused, archivedAt: archiveTime, inputRevision,
     ...(query.transcript && { sourceClientId }) }).from(messages)
     .innerJoin(duplexTargets, sql`true`)
     .leftJoin(rootMessage, and(eq(rootMessage.sessionId, messages.sessionId), eq(rootMessage.clientId, sql`coalesce(${legacyRootInput}, ${duplexRootInput})`),
@@ -258,6 +269,11 @@ export async function readAgentBotActivityInbox(
   if (!rows.length) return [];
   const ids = rows.map(row => row.root);
   const page = 'active' in projectRows ? await projectRows.loadPage(ids) : projectRows;
+  const visibleRoots = new Set(rows.filter(row => row.archivedAt === null).map(row => row.root));
+  await Promise.all(page.map(({ view, rootId }) => {
+    const entry = view.sessionId && visibleRoots.has(rootId) ? facts.get(view.sessionId) : undefined;
+    if (entry?.task.rootId === rootId) return entry.verify?.();
+  }));
   const projects = new Map<string, InboxProjects[number][]>();
   for (const row of page) {
     const existing = projects.get(row.rootId) ?? [];
@@ -316,42 +332,60 @@ export async function readAgentBotActivityInbox(
   return rows.map(row => {
     const source = sources.get(row.root);
     const lane = lanes.get(row.root);
+    const execution = (sessionId: string | null) => {
+      const fact = sessionId && facts.get(sessionId);
+      return fact && fact.task.rootId === row.root && row.archivedAt === null ? fact : undefined;
+    };
     const executionTimes: NonNullable<AgentBotActivityItem['executionTimes']> = {};
     const related = (projects.get(row.root) ?? []).map(({ view: project, startedAt, updatedAt }) => {
       const title = project.sessionId ? executionTitles.get(project.sessionId) : undefined;
       const note = project.sessionId && notes.get(project.sessionId);
       const latest = note && note.root === row.root && note.noteAt >= (updatedAt ?? row.updatedAt) ? note : undefined;
+      const task = execution(project.sessionId)?.task;
       if (query.transcript && startedAt !== undefined && updatedAt !== undefined) {
-        executionTimes[project.id] = { startedAt, updatedAt: latest?.noteAt ?? updatedAt };
+        executionTimes[project.id] = { startedAt, updatedAt: task?.at || latest?.noteAt || updatedAt,
+          ...(task?.result?.clientId && { resultClientId: task.result.clientId }) };
       }
-      return { ...project, ...(title && title !== DEFAULT_DRAFT_SESSION_TITLE && { title }),
-        ...(latest && { progress: latest.progress }) };
+      return projectExecution({ ...project, ...(title && title !== DEFAULT_DRAFT_SESSION_TITLE && { title }),
+        ...(latest && { progress: latest.progress }) }, task);
     });
-    const reviewing = related.some(project => project.phase === 'reviewing');
+    const judgments = related.flatMap(project => execution(project.sessionId)?.goal ?? [])
+      .sort((left, right) => right.position - left.position);
+    const original = projects.get(row.root) ?? [];
+    const phases = original.map(({ view }) => execution(view.sessionId)?.goal?.state ?? view.phase);
+    const reviewing = phases.includes('reviewing');
     const state: AgentBotActivityItem['state'] =
-      related.some(project => project.phase === 'waiting') || (lane && pending(lane.id)) ? 'waiting'
-        : (reviewing ? row.pendingDispatch : row.running) || (lane && activityRunning(lane.id)) || related.some(project =>
-          projectPhaseToSummaryState(project.phase) === 'running'
-          || (project.phase === 'reviewing' && project.sessionId && activityRunning(project.sessionId))) ? 'running'
+      phases.includes('waiting') || (lane && pending(lane.id)) ? 'waiting'
+        : (reviewing ? row.pendingDispatch : row.running) || (lane && activityRunning(lane.id)) || phases.some(phase =>
+          phase === 'running' || projectPhaseToSummaryState(phase) === 'running') || original.some(({ view }) =>
+          view.phase === 'reviewing' && view.sessionId && !execution(view.sessionId) && activityRunning(view.sessionId)) ? 'running'
+        : judgments.length && phases.includes('failed') ? 'failed'
         : reviewing ? 'reviewing'
+        : judgments.length ? 'completed'
         : row.paused > row.settled && row.paused >= row.failed ? 'waiting'
-        : row.failed > row.settled || related.some(project => project.phase === 'failed') ? 'failed' : 'completed';
+        : row.failed > row.settled || phases.includes('failed') ? 'failed' : 'completed';
     const fallback = source?.goal
       || (source?.part?.trim() || extractPlainText(source?.content) || agentBotAttachmentSummary(source?.content))
         .replace(/\s+/g, ' ').trim().slice(0, 100);
-    const goal = goals.get(row.root);
+    const goal = judgments.find(item => item.goal)?.goal ?? goals.get(row.root);
     const title = goal?.title ?? (lane?.title && lane.title !== DEFAULT_DRAFT_SESSION_TITLE ? lane.title : fallback);
     const description = goal?.description ?? (query.transcript && (source?.part?.trim() || extractPlainText(source?.content).trim()));
-    const failureReason = state === 'failed' ? failureReasons.get(row.root) : undefined;
+    const failureReason = state === 'failed' ? judgments.length
+      ? judgments.find(item => item.state === 'failed')?.progress
+        ?? original.find(({ view }) => view.phase === 'failed' && !execution(view.sessionId)?.goal)?.view.progress
+      : failureReasons.get(row.root) : undefined;
     return { rootId: row.root, title,
       ...(description && { description }),
       sessionId: lane?.id ?? null, updatedAt: row.updatedAt, state,
+      ...(judgments.length && { executionUpdated: true as const }),
+      ...(judgments[0]?.result && (state === 'completed' || !judgments[0].result.sessionId)
+        && { executionResult: judgments[0].result }),
       canSupplement: row.archivedAt === null && source?.root === row.root, projects: related, executionSessionCount: related.length,
       ...(row.archivedAt === null ? {} : { archivedAt: row.archivedAt }),
       ...(failureReason ? { failureReason } : {}),
       ...(query.rootId && { inputRevision: row.inputRevision }),
       ...(query.transcript && { sourceClientId: row.sourceClientId, queuedInputs: queue?.count ?? 0, executionTimes }),
-      ...(source?.closeout && { closeout: readCloseout(source.closeout, row.updatedAt, row.inputRevision) }),
+      ...(source?.closeout && { closeout: readCloseout(source.closeout, row.delegationUpdatedAt, row.inputRevision) }),
       ...(source?.lifecycle && readLifecycleSummary(source.lifecycle, row.root) && { lifecycle: readLifecycleSummary(source.lifecycle, row.root) }) };
   });
 }

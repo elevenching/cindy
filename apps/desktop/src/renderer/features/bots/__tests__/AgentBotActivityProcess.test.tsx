@@ -476,6 +476,20 @@ describe('AgentBotActivityProcess', () => {
     expect(h.navigateActivity).not.toHaveBeenCalled();
   });
 
+  it('opens the execution for a silent result without looking up a main-chat bubble', async () => {
+    h.rows = [{ rootId: 'root-1', title: 'Review', sessionId: null, updatedAt: 120, state: 'completed',
+      canSupplement: true, executionUpdated: true, projects: [{ id: 'task', title: 'Review', phase: 'completed',
+        progress: 'Done', sessionId: 'execution', workbenchUrl: null, revision: 1 }],
+      transcript: { companionName: 'Cindy', messages: [], next: null,
+        latestResult: { sessionId: 'execution', clientId: 'answer', summary: 'Independent design' } } }];
+    const select = vi.fn();
+    render(<AgentBotActivityProcess state={tabState} ctx={tabCtx} onSelectTask={select} />);
+    openHeaderMenu();
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.activity.openDeliveredResult' }));
+    expect(select).toHaveBeenCalledWith('execution');
+    expect(h.openMainMessage).not.toHaveBeenCalled();
+  });
+
   it('shows pending inputs and opens existing results despite a failed follow-up', async () => {
     h.rows = [{ rootId: 'root-1', title: 'Review', sessionId: 'lane-session', updatedAt: 120, state: 'failed',
       canSupplement: true, queuedInputs: 2, sourceClientId: 'original', projects: [{

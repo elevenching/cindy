@@ -73,22 +73,28 @@ export async function readPersistedActivityTerminal(db: Db, sessionId: string, i
 }
 
 export async function readExecutionAnswer(db: Db, sessionId: string, inputId: string, outputId?: string, full = false) {
+  const text = (await readExecutionOutput(db, sessionId, inputId, outputId, true))?.text;
+  if (!text) return;
+  return full || text.length <= 6000 ? text : `${text.slice(0, 2999)}\n…\n${text.slice(-2998)}`;
+}
+
+export async function readExecutionOutput(db: Db, sessionId: string, inputId: string, outputId?: string, assignment = false) {
   const meta = sql`case when json_valid(${messages.agentMeta}) then ${messages.agentMeta} end`;
   const reply = sql`json_extract(${meta}, '$.replyToClientId')`;
-  const [answer] = await db.select({ content: messages.content }).from(messages)
+  const [answer] = await db.select({ id: messages.id, clientId: messages.clientId, content: messages.content }).from(messages)
     .innerJoin(sessions, eq(sessions.id, messages.sessionId))
     .where(and(eq(messages.sessionId, sessionId), eq(messages.role, 'assistant'), isNull(messages.rewindAt),
       isNull(sessions.remoteHostId), isNull(sessions.agentDeviceId),
+      assignment ? undefined : and(eq(sessions.status, 'active'), isNull(sessions.hiddenAt), ne(sessions.source, 'shared')),
       or(isNull(sessions.clearedAt), gt(messages.createdAt, sessions.clearedAt)),
       sql`coalesce(json_extract(${meta}, '$.botPrivateReply'), 0) = 0
         AND coalesce(json_extract(${meta}, '$.assistantPhase'), 'final_answer') = 'final_answer'
-        AND coalesce(json_extract(${meta}, '$.turnCompleted'), ${outputId ? 1 : 0}) = 1`,
+        AND coalesce(json_extract(${meta}, '$.turnCompleted'), ${assignment && outputId ? 1 : 0}) = 1`,
       outputId ? and(or(eq(messages.id, outputId), eq(messages.clientId, outputId)),
         sql`(${reply} is null or ${reply} = ${inputId})`) : sql`${reply} = ${inputId}`))
-    .orderBy(desc(messages.createdAt), desc(messages.id)).limit(1);
+    .orderBy(...(assignment ? [desc(messages.createdAt), desc(messages.id)] : [desc(sql`${messages}.rowid`)])).limit(1);
   const text = answer && extractPlainText(answer.content).trim();
-  if (!text) return;
-  return full || text.length <= 6000 ? text : `${text.slice(0, 2999)}\n…\n${text.slice(-2998)}`;
+  if (text) return { id: answer.clientId ?? answer.id, text };
 }
 
 type WorkerWait = {
@@ -461,6 +467,7 @@ export async function readExecutionChatLink(db: Db, sessionId: string) {
     || !await isAgentBotScopedTask(db, row.parentSessionId)) return;
   return {
     parent: row.parentSessionId, rootId: context.duplex.rootId, botId: row.requestingBotId,
+    revision: row.runSequence, delegationId: row.id,
     assignments: row.completionDeliveredAt ? [] : activeDuplexAssignments(context),
   };
 }

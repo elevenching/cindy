@@ -1,4 +1,5 @@
 import { assignmentEvidence } from './agentBotAssignment.js';
+import { bindUserQuotes, InvalidUserQuote } from './agentBotUserQuotesCore.js';
 import { routingHistoryLimit, routingWindowEnabled } from './agentBotRoutingWindow.js';
 import { createHash } from 'node:crypto';
 import { isSyntheticTriggerContent } from '@cindy/maker-shared/synthetic-trigger';
@@ -15,7 +16,7 @@ import { AGENT_BOT_AUTOMATIC_ROUNDS, AGENT_BOT_AUTOMATIC_TURNS } from './agentBo
 import { answeredAsyncQuestionRequestId } from '@cindy/maker-shared/interaction';
 import { isAgentBotActivityInputId } from '../../shared/agentBotActivities.js';
 import { BUDDY_ACTIVITY_CHECKPOINT_PREFIX, BUDDY_ACTIVITY_ROW_PREFIX, isBuddyActivityCheckpoint } from '../../shared/buddyActivity.js';
-import { botDelegations, botSessionLinks, messages, sessions } from '../localDb/schema.js';
+import { botDelegations, botProfiles, botSessionLinks, messages, sessions } from '../localDb/schema.js';
 import { agentBotMaterialScope, agentBotQuoteFiles, readAgentBotInputBody, scopedAgentBotQuote, selectAgentBotAttachments } from './agentBotAttachments.js';
 import type { AgentBotBackground, AgentBotBackgroundSource } from './agentBotActivityPolicy.js';
 import type { AgentBotRoutingMessage, AgentBotRoutingTurn } from './agentBotDuplex.js';
@@ -343,7 +344,7 @@ export async function readAgentBotCloseoutMaterial(
   ];
   if (material.attachmentIds && material.attachmentIds.length !== files.length) return;
   const background = await readAgentBotBackground(owner, {
-    sessionId, botId: scope.botId, clearedAt, target,
+    sessionId, botId: scope.botId, clearedAt, target, inputId,
     ...(material.useQuote && quoteId && quote && {
       quote: { id: quoteId, createdAt: quote.createdAt, text: quoteScope?.part || extractPlainText(quote.content) },
     }),
@@ -522,6 +523,20 @@ const mainChatMessage = sql`coalesce(json_extract(${duplexMetaJson}, '$.botPriva
     and coalesce(json_extract(${duplexMetaJson}, '$.assistantPhase'), '') <> 'analysis'))`;
 const mainChatId = sql<string>`coalesce(${messages.clientId}, ${messages.id})`;
 
+function userSource(id: string, content: string, meta?: ParallelBuddyMeta) {
+  const targets = meta ? parallelBuddyTargets(meta) : [];
+  const quotable = meta?.surface === 'agent-duplex' && !meta.systemEvent && !meta.receipt
+    && meta.state !== 'accepted' && !isAgentBotActivityInputId(id) && !isSyntheticTriggerContent(content)
+    && Boolean(extractPlainText(content).trim());
+  return {
+    ...(quotable && { quotable: true as const }),
+    ...((targets.length > 1 || targets[0]?.part) && { parts: targets.map(target => ({
+      activityId: target.rootId, part: target.part,
+      conditions: target.context?.constraints?.filter(ref => ref.inputId === id).map(({ start, end }) => ({ start, end })),
+    })) }),
+  };
+}
+
 export async function readAgentBotEventIndex(owner: Ledger, sessionId: string, clearedAt: number | null, inputId: string, quoteId?: string) {
   const position = sql<number>`${messages}.rowid`;
   const current = owner.db.select({ position }).from(messages)
@@ -549,7 +564,18 @@ export async function readAgentBotEventIndex(owner: Ledger, sessionId: string, c
       if (quote && (quote.role !== 'user' || readParallelBuddyMeta(quote.meta)?.surface === 'agent-duplex'
         || !isSyntheticTriggerContent(quote.content))) result.push(quote);
     }
-    return result.reverse();
+    const quoted = quoteId && result.find(row => row.id === quoteId);
+    if (quoted && quoted.role === 'assistant') {
+      const ids = new Set(readParallelBuddyMeta(quoted.meta)?.inputIds ?? []);
+      if (quoted.replyTo) ids.add(quoted.replyTo);
+      const missing = [...ids].filter(id => !result.some(row => row.id === id));
+      if (missing.length && missing.length <= 32) {
+        const originals = await query().where(and(visible, mainChatMessage, eq(messages.role, 'user'),
+          sql`${position} < ${quoted.position}`, inArray(mainChatId, missing)));
+        result.push(...originals.filter(row => userSource(row.id, row.content, readParallelBuddyMeta(row.meta)).quotable));
+      }
+    }
+    return result.sort((left, right) => left.position - right.position);
   };
   const [rows, delivered] = await Promise.all([
     recent(),
@@ -561,6 +587,7 @@ export async function readAgentBotEventIndex(owner: Ledger, sessionId: string, c
   ]);
   owner.assertCurrent();
   const watermarks = new Map(delivered.map(entry => [entry.rootId, entry.position]));
+  const userIds = new Set(rows.filter(row => row.role === 'user').map(row => row.id));
   const indexed = rows.flatMap(row => {
     const meta = readParallelBuddyMeta(row.meta);
     if (!row.id || (row.role !== 'user' && row.role !== 'assistant')) return [];
@@ -573,10 +600,9 @@ export async function readAgentBotEventIndex(owner: Ledger, sessionId: string, c
     const replyToClientId = body?.replyQuote?.clientId ?? row.replyTo;
     const text = extractPlainText(row.content) || attachmentNames?.join(', ') || '';
     return [{ id: row.id, role: row.role, position: row.position, rootIds: targets.map(target => target.rootId), text,
+      ...(row.role === 'assistant' && replyToClientId && userIds.has(replyToClientId) && { answersUserId: replyToClientId }),
       ...(row.role === 'assistant' && !meta && !isMainChatAnswer(row.id, row.replyTo) && { mainChatAnswer: false }),
-      ...(row.role === 'user' && targets.length > 1 && {
-        parts: targets.map(target => ({ activityId: target.rootId, part: target.part })),
-      }),
+      ...(row.role === 'user' && userSource(row.id, row.content, meta)),
       ...(confirmations.length && { confirmations }), ...(replyToClientId && { replyToClientId }), ...(attachmentNames?.length && { attachmentNames }) }] satisfies AgentBotRoutingMessage[];
   });
   const legacyVisibleIds = async () => {
@@ -683,6 +709,7 @@ export async function visibleDuplexGoals(owner: Ledger, sessionId: string, rootI
 export async function readAgentBotBackground(owner: Ledger, input: {
   sessionId: string;
   botId: string;
+  inputId?: string;
   clearedAt: number | null;
   target?: AgentBotInputTarget;
   quote?: AgentBotBackground['quote'];
@@ -713,16 +740,18 @@ export async function readAgentBotBackground(owner: Ledger, input: {
   const selectedMessages = [...new Set(target?.context?.messages)].filter(id => id !== quote?.id);
   const replaces = target?.context?.replaces ?? [];
   const constraints = target?.context?.constraints ?? [];
+  const userQuotes = target?.context?.userQuotes ?? [];
   if (!target?.new && !selected.length && !selectedMessages.length && !requestedActivities.length && !quote
-    && !replaces.length && !constraints.length) return;
+    && !replaces.length && !constraints.length && !userQuotes.length) return;
   const ids = [...new Set([
     ...selectedMessages, ...replaces.map(ref => ref.inputId), ...constraints.map(ref => ref.inputId),
+    ...userQuotes.map(ref => ref.inputId),
     ...selected.flatMap(turn => turn.answerId ? [turn.inputId, turn.answerId] : [turn.inputId]),
   ])];
-  const rows = new Map<string, { role: string; content: string; meta: unknown; createdAt: number; replyTo: string | null }>();
+  const rows = new Map<string, { role: string; content: string; meta: unknown; position: number; createdAt: number; replyTo: string | null }>();
   for (let i = 0; i < ids.length; i += 400) {
     const batch = await owner.db.select({ id: mainChatId, role: messages.role, content: messages.content,
-      meta: messages.agentMeta, createdAt: messages.createdAt,
+      meta: messages.agentMeta, createdAt: messages.createdAt, position: sql<number>`${messages}.rowid`,
       replyTo: sql<string | null>`json_extract(${duplexMetaJson}, '$.replyToClientId')` })
       .from(messages).where(and(visibleMessageFilter(sessionId, input.clearedAt), mainChatMessage,
         inArray(mainChatId, ids.slice(i, i + 400))));
@@ -732,6 +761,43 @@ export async function readAgentBotBackground(owner: Ledger, input: {
         && isSyntheticTriggerContent(row.content))) continue;
       rows.set(row.id, row);
     }
+  }
+  const originals: NonNullable<AgentBotBackground['originals']>[number][] = [];
+  if (userQuotes.length) {
+    if (!input.inputId || !target || target.intent || target.receiptTargetInputId) throw new InvalidUserQuote();
+    const [current] = await owner.db.select({ position: sql<number>`${messages}.rowid`, meta: messages.agentMeta })
+      .from(messages).innerJoin(sessions, eq(sessions.id, messages.sessionId))
+      .innerJoin(botSessionLinks, eq(botSessionLinks.sessionId, sessions.id))
+      .innerJoin(botProfiles, eq(botProfiles.id, botSessionLinks.botId))
+      .where(and(visibleMessageFilter(sessionId, input.clearedAt), mainChatMessage, duplexSurface,
+        eq(messages.clientId, input.inputId), eq(messages.role, 'user'), eq(sessions.source, 'bot'),
+        eq(sessions.status, 'active'), isNull(sessions.hiddenAt), isNull(sessions.remoteHostId), isNull(sessions.agentDeviceId),
+        sql`${sessions.clearedAt} is ${input.clearedAt}`, eq(botSessionLinks.botId, input.botId),
+        eq(botSessionLinks.role, 'canonical'), isNull(botSessionLinks.archivedAt),
+        eq(botProfiles.canonicalSessionId, sessionId), eq(botProfiles.status, 'active'))).limit(1);
+    owner.assertCurrent();
+    const binding = parallelBuddyTarget(readParallelBuddyMeta(current?.meta), target.rootId);
+    if (!current || !binding || binding.intent || JSON.stringify(binding.context?.userQuotes) !== JSON.stringify(userQuotes)) {
+      throw new InvalidUserQuote();
+    }
+    const sources: AgentBotRoutingMessage[] = [];
+    const seen = new Set<string>();
+    const raw = userQuotes.flatMap<unknown>(ref => {
+      const source = rows.get(ref.inputId);
+      if (!source || source.role !== 'user' || source.position >= current.position) throw new InvalidUserQuote();
+      const text = extractPlainText(source.content);
+      const info = userSource(ref.inputId, source.content, readParallelBuddyMeta(source.meta));
+      if (!seen.has(ref.inputId)) {
+        sources.push({ id: ref.inputId, role: 'user', rootIds: [], position: source.position, text, ...info });
+        seen.add(ref.inputId);
+      }
+      const slice = text.slice(ref.start, ref.end);
+      originals.push({ ...ref, sessionId, text: slice });
+      if (!ref.activityId) return [{ id: ref.inputId, kind: ref.kind, text: slice }];
+      const part = info.parts?.find(item => item.activityId === ref.activityId);
+      return part?.part === slice ? [{ id: ref.inputId, kind: ref.kind, activityId: ref.activityId }] : [];
+    });
+    if (JSON.stringify(bindUserQuotes(raw, sources, input.inputId)) !== JSON.stringify(userQuotes)) throw new InvalidUserQuote();
   }
   const turns = selected.flatMap(ref => {
     const source = rows.get(ref.inputId);
@@ -788,6 +854,7 @@ export async function readAgentBotBackground(owner: Ledger, input: {
     throw new Error('Agent Bot assignment conditions are no longer available.');
   }
   return { sessionId, goal: target?.new?.goal, quote, turns, ...(corrections.length && { corrections }),
+    ...(originals.length && { originals }),
     ...(conditions.length && { constraints: conditions }),
     messages: selectedMessages.flatMap<NonNullable<AgentBotBackground['messages']>[number]>(id => {
       const row = rows.get(id);

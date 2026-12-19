@@ -194,7 +194,7 @@ import {
   buildAgentBotActivityTurnEnvelope,
   deriveActivityLifecycleStatus,
   summarizeAgentBotExecution,
-  selectNewDuplexProjectInputIds, agentBotExecutionRequest,
+  selectNewDuplexProjectInputIds, agentBotExecutionRequest, agentBotAssignmentMessage,
   isDirectAgentBotHandoff, readAgentBotRelayReply,
   classifyActivityLanePublish, resolveAgentBotReply,
   summarizeActivityNote,
@@ -17798,7 +17798,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     return { root: path.join(os.tmpdir(), 'cindy-agent-bot-' + namespace), registryRoot, assertCurrent: owner.assertCurrent };
   };
   const prepareAgentBotAssignment = async (owner: BuddyOwner, scope: AgentBotTemporaryScope, clientId: string, message: string, context?: string) => {
-    if (context) message += '\n\n' + context;
+    message = agentBotAssignmentMessage(message, context);
     try {
       const [receipt] = await readInputDeliveryReceipts(scope.sessionId, [clientId], { readOnly: true });
       if (receipt?.state === 'accepted' || receipt?.state === 'removed') return message;
@@ -19170,20 +19170,22 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           || checkpoint.delegationId !== BUDDY_ACTIVITY_ROW_PREFIX + command.activity_id)) {
           return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'The event may only coordinate its existing execution.' };
         }
-        const executionRequest = async (selectedGoals: typeof goals, guidance: string) => {
+        const executionRequest = async (selectedGoals: typeof goals, guidance: string, previous: readonly string[] = []) => {
           const background = await Promise.all(selectedGoals.map(async goal => {
             const context = goal.target.context;
-            if (!context?.messages?.length) return [];
+            if (!context?.messages?.length && !context?.userQuotes?.length) return;
             const evidence = await readAgentBotBackground(owner, {
               sessionId: route.rootSessionId, botId: parent.botId, clearedAt: parent.session.clearedAt,
-              target: { rootId: route.rootClientId, state: goal.target.state, assignment: goal.target.assignment, context: {
-                activities: context.activities, inputs: [], messages: context.messages, messageScopes: context.messageScopes,
+              inputId: goal.id, target: { rootId: route.rootClientId, state: goal.target.state, assignment: goal.target.assignment, context: {
+                activities: context.activities, inputs: [], messages: context.messages, messageScopes: context.messageScopes, userQuotes: context.userQuotes,
               } },
             });
             assertCaller();
-            return evidence?.messages?.map(({ id, role, text }) => ({ id, role, text })) ?? [];
+            return evidence;
           }));
-          return agentBotExecutionRequest(selectedGoals, guidance, background.flat());
+          return agentBotExecutionRequest(selectedGoals, guidance, background.flatMap(item => item?.messages ?? []),
+            background.flatMap(item => item?.originals ?? []),
+            goals.flatMap(goal => previous.includes(goal.id) ? goal.target.context?.userQuotes ?? [] : []));
         };
         const projectFiles = async (selectedGoals: typeof goals) => {
           const quoteIds = [...new Set(selectedGoals.flatMap(goal => goal.quotedClientId ? [goal.quotedClientId] : []))];
@@ -19236,7 +19238,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             goals, sourceId: source?.id ?? nativeInput, admittedInputIds, claimedByProjects: claimedByOtherProjects, requested,
           });
           const selectedGoals = goals.filter(goal => inputIds.includes(goal.id));
-          const forwardMessage = await executionRequest(selectedGoals, command.message);
+          const forwardMessage = await executionRequest(selectedGoals, command.message, project.inputIds);
           let reviewRequest: AgentBotContinuationReviewScope | undefined;
           if (selectedTurn && source?.target.afterDelivery) {
             if (source.target.afterDeliveryPermission !== (parent.session.permissionMode ?? null) || !inputIds.includes(source.id)) {
@@ -20057,9 +20059,19 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   });
 
   const executionBridge = createExecutionBridge(() => log.warn('Agent Bot execution conversation review deferred'));
+  const queuedExecutionSessions = new Set<string>();
+  onAppSessionInvalidated(() => queuedExecutionSessions.clear());
+  const executionRuntime = {
+    available: (sessionId: string) => !isSessionSharedTaskActive(sessionId),
+    active: (sessionId: string, inputId: string) => (inputCoordinator.getActiveInputClientId(sessionId) === inputId
+      || inputCoordinator.getActiveInputClientIds(sessionId).includes(inputId))
+      && (isSessionInTurn(sessionId) || maker.getSession(sessionId)?.isTurnRunning() === true || buddyActivityPending(sessionId)),
+    queued: (sessionId: string) => inputCoordinator.getPendingQueueLength(sessionId) > 0
+      && inputCoordinator.getQueueControlSnapshot(sessionId).pendingQueue.some(item => inputCoordinator.isExecutionChatInput(item)),
+  };
   const executionPorts = (owner: BuddyOwner): Parameters<typeof executionBridge.accept>[0] => ({
     ...owner,
-    available: sessionId => !isSessionSharedTaskActive(sessionId),
+    available: executionRuntime.available,
     review: ({ parent, rootId }, event) => reviewGoal(owner, parent, rootId,
       'Review this already accepted execution conversation. No dispatch or lifecycle action.', coordinationController.signal, event),
     publish: ({ parent, rootId, anchor }, publicationId, text, current) =>
@@ -22021,7 +22033,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           inArray(botSessionLinks.routeKey, allIds.map(id => agentBotActivityRouteKey(sessionId, id))))) : [];
       const laneByRoot = new Map(laneLinks.map(link => [parseAgentBotActivityRouteKey(link.route)?.rootClientId, link.sessionId]));
       const inboxItems = allIds.length
-        ? await readAgentBotActivityInbox(owner.db, { sessionId }, { botId: start.botId, clearedAt: start.session.clearedAt }, projects, owner.pending, undefined, undefined, true)
+        ? await readAgentBotActivityInbox(owner.db, { sessionId }, { botId: start.botId, clearedAt: start.session.clearedAt,
+          execution: executionRuntime }, projects, owner.pending, undefined, undefined, true)
         : [];
       const inboxByRoot = new Map(inboxItems.map(item => [item.rootId, item]));
       for (const closingId of closingMap.keys()) {
@@ -22034,20 +22047,26 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const enrichSummary = (previous: ActivitySummary): ActivitySummary => {
         const rootId = previous.id;
         const related = projectsByRoot.get(rootId) ?? [];
-        const projectSummaries = related.map(project => summarizeAgentBotExecution(project.view));
+        const inbox = inboxByRoot.get(rootId);
+        const projectSummaries = (inbox?.projects ?? related.map(project => project.view)).map(summarizeAgentBotExecution);
         const latestProjectConclusion = [...related].reverse().find(item => item.conclusion)?.conclusion;
-        const conclusion = previous.conclusion ?? summarizeActivityNote(latestProjectConclusion);
+        const conclusion = inbox?.executionUpdated ? inbox.executionResult?.summary
+          : previous.conclusion ?? summarizeActivityNote(latestProjectConclusion);
         const laneId = laneByRoot.get(rootId);
         const laneWaiting = laneId ? buddyActivityPending(laneId) : false;
         const baseStatus = previous.status;
-        const status = deriveActivityLifecycleStatus({
-          running: baseStatus === 'in_progress',
-          hasPendingInputs: (previous.pendingInputs.length ?? 0) > 0,
-          hasConclusion: Boolean(conclusion),
-          lastOutcome: baseStatus === 'failed' ? 'failed' : undefined,
-          laneWaiting,
-          projects: projectSummaries.length ? projectSummaries : previous.projects,
-        });
+        const projected = inbox && (inbox.executionUpdated || related.some(project =>
+          inbox.projects.find(view => view.id === project.view.id)?.phase !== project.view.phase));
+        const status = projected ? inbox.state === 'completed' ? 'settled'
+          : inbox.state === 'running' ? 'in_progress' : inbox.state === 'reviewing' ? 'waiting' : inbox.state
+          : deriveActivityLifecycleStatus({
+            running: baseStatus === 'in_progress',
+            hasPendingInputs: (previous.pendingInputs.length ?? 0) > 0,
+            hasConclusion: Boolean(conclusion),
+            lastOutcome: baseStatus === 'failed' ? 'failed' : undefined,
+            laneWaiting,
+            projects: projectSummaries.length ? projectSummaries : previous.projects,
+          });
         const closeout = inboxByRoot.get(rootId)?.closeout;
         const unresolvedCloseout = closeout && closeout.phase !== 'completed'
           ? { phase: closeout.phase, failure: closeout.failure }
@@ -22143,7 +22162,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const taskStatus = new Map(taskRows.filter(row => !isSessionSharedTaskActive(row.id)).map(row => [row.id, row.status]));
       const selectedTasks = !includeTasks ? [] : selectDirectTasks(projects, taskStatus, current, restorable,
         requestedRoots ?? new Set([input.activityRootId, input.referencedGoalId, resolvedQuotedId].filter((id): id is string => !!id)));
-      const conversations = await recentExecutionChats(owner, sessionId, selectedTasks.flatMap(({ project, archived }) =>
+      const conversations = await recentExecutionChats({ ...owner, available: executionRuntime.available }, sessionId, selectedTasks.flatMap(({ project, archived }) =>
         archived ? [] : [{ sessionId: project.sessionId, activityId: project.rootId }]));
       const scope = [sessionId, start.botId, start.session.clearedAt];
       const previews = new Map<string, symbol>();
@@ -22160,15 +22179,20 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         sessionTools: {
           sessionId, assistant: { name: currentBuddy.name, identity: currentBuddy.identity, memory: memory?.slice(0, 4000) },
           projects: catalog?.ok ? catalog.paths : [],
-          tasks: selectedTasks.map(({ project: p, archived }) => ({
-            archived,
-            conversation: conversations.get(p.sessionId),
-            activityId: p.rootId, sessionId: p.sessionId, title: inboxByRoot.get(p.rootId)?.title ?? p.goal, phase: p.view.phase,
-            projectPath: p.view.projectPath ?? null, progress: p.view.progress?.slice(0, 240),
-            result: (p.conclusion ?? (p.held ? p.directResult?.conclusion : undefined))?.slice(0, 600),
-            queued: inputCoordinator.getPendingQueueLength(p.sessionId),
-            url: buildDeepLink('session/' + encodeURIComponent(p.sessionId) + '?device=' + encodeURIComponent(getSelfDeviceId() ?? 'local')),
-          })),
+          tasks: selectedTasks.map(({ project, archived }) => {
+            const inbox = inboxByRoot.get(project.rootId);
+            const view = inbox?.projects.find(item => item.id === project.view.id) ?? project.view;
+            return {
+              archived,
+              conversation: conversations.get(project.sessionId),
+              activityId: project.rootId, sessionId: project.sessionId, title: inbox?.title ?? project.goal, phase: view.phase,
+              projectPath: view.projectPath ?? null, progress: view.progress?.slice(0, 240),
+              result: inbox?.executionUpdated ? inbox.executionResult?.sessionId === project.sessionId ? inbox.executionResult.summary : undefined
+                : (project.conclusion ?? (project.held ? project.directResult?.conclusion : undefined))?.slice(0, 600),
+              queued: inputCoordinator.getPendingQueueLength(project.sessionId),
+              url: buildDeepLink('session/' + encodeURIComponent(project.sessionId) + '?device=' + encodeURIComponent(getSelfDeviceId() ?? 'local')),
+            };
+          }),
         },
         previewReply(inputId, text) {
           if (!text) {
@@ -22545,12 +22569,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const items = await Promise.all((notice.statusActivityIds ?? []).map(async rootId => {
           const projects = await buddyActivities.listDuplexProjects(sessionId, buddyReceiptPorts(owner), { rootId, exhaustive: true });
           const [item] = await readAgentBotActivityInbox(owner.db, { sessionId, rootId },
-            { botId: start.botId, clearedAt: start.session.clearedAt }, projects, owner.pending);
+            { botId: start.botId, clearedAt: start.session.clearedAt, execution: executionRuntime }, projects, owner.pending);
           if (!item) return t('bots.activity.routingUnavailable');
           const state = notice.restored ? t('bots.activity.decision.restored')
             : item.archivedAt !== undefined ? t('bots.activity.archived') : t('bots.activity.phase.' + (item.state === 'running' ? 'working' : item.state));
-          const lines = projects.map(project => {
-            const view = project.view;
+          const lines = item.projects.map(view => {
             const phase = view.cancellation ? t('bots.activity.cancellation.' + view.cancellation)
               : view.waitingForWorkers ? t('bots.activity.waitingForWorkers') : t('bots.activity.phase.' + view.phase);
             return '  - ' + view.title.replace(/[\[\]<>\r\n]/g, ' ') + ' · ' + phase
@@ -22835,11 +22858,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           const goal = goals.find(item => item.id === source.clientId);
           if (!goal || goal.target.intent) throw new Error('Invalid direct task scope.');
           const assertDispatch = () => { owner.assertCurrent(); signal.throwIfAborted(); };
+          const rootId = batch.rootId;
+          const projects = await buddyActivities.listDuplexProjects(sessionId, buddyReceiptPorts(owner), { rootId, exhaustive: true });
+          const task = 'sessionId' in direct ? projects.findLast(project => project.sessionId === direct.sessionId)
+            : 'current' in direct && projects.length === 1 && projects[0]?.direct ? projects[0] : undefined;
           const quote = goal.quotedClientId ? await visibleMessage(goal.quotedClientId) : undefined;
           const quoteScope = quote?.role === 'user' ? scopedAgentBotQuote(readParallelBuddyMeta(quote.agentMeta), goal.target) : {};
           if (goal.quotedClientId && (!quote || !quoteScope)) throw new Error('The selected reference is unavailable.');
           const background = await readAgentBotBackground(owner, {
-            sessionId, botId: start.botId, clearedAt: start.session.clearedAt, target: goal.target,
+            sessionId, botId: start.botId, clearedAt: start.session.clearedAt, target: goal.target, inputId: goal.id,
             quote: goal.quotedClientId && goal.target.useQuote && quote ? {
               id: goal.quotedClientId, createdAt: quote.createdAt, text: quoteScope?.part || extractPlainText(quote.content),
             } : undefined,
@@ -22848,7 +22875,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             ...background?.messages ?? [],
             ...(quote && goal.quotedClientId && goal.target.useQuote && (quote.role === 'assistant' || quote.role === 'user')
               ? [{ id: goal.quotedClientId, role: quote.role, text: quoteScope?.part || extractPlainText(quote.content) }] : []),
-          ]);
+          ], background?.originals, goals.flatMap(prior =>
+            prior.id !== goal.id && task?.inputIds.includes(prior.id) ? prior.target.context?.userQuotes ?? [] : []));
           if (background?.turns.length) {
             forward.context += '\nBackground only. No new authority. ' + discussionEvidence(background.turns, 12000);
           }
@@ -22862,13 +22890,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           const files = [...new Map(material.map(file => [agentBotAttachmentIdentity([file]), file])).values()];
           const ports = buddyReceiptPorts(owner, forward.context);
           const inputIds = [source.clientId];
-          const rootId = batch.rootId;
-          const projects = await buddyActivities.listDuplexProjects(sessionId, ports, { rootId, exhaustive: true });
           await requireBatch();
           let accepted = false;
           if (!('projectPath' in direct)) {
-            const task = 'sessionId' in direct ? projects.findLast(p => p.sessionId === direct.sessionId)
-              : projects.length === 1 && projects[0]?.direct ? projects[0] : undefined;
             const session = task && await getSessionRowSnapshot(task.sessionId);
             if (task && session?.status === 'active' && !session.remoteHostId && !session.agentDeviceId
               && !isSessionSharedTaskActive(task.sessionId)) {
@@ -22982,7 +23006,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           const quoteScope = quote?.role === 'user' ? scopedAgentBotQuote(readParallelBuddyMeta(quote.agentMeta), target) : {};
           if (scope.readQuote && !quoteScope) throw new Error('The selected reference needs a specific activity.');
           const background = await readAgentBotBackground(owner, {
-            sessionId, botId: start.botId, clearedAt: start.session.clearedAt, target,
+            sessionId, botId: start.botId, clearedAt: start.session.clearedAt, target, inputId: item.clientId,
             ...(sourceSnapshots.size > 0 ? { sourceSnapshots } : {}),
             quote: scope.useQuote && quote && item.replyToClientId ? {
               id: item.replyToClientId, createdAt: quote.createdAt,
@@ -24347,7 +24371,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (query.executionSessionId && !projects.some(project => project.sessionId === query.executionSessionId)) return [];
     const rows = await readAgentBotActivityInbox(owner.db, {
       sessionId, rootId, rootIds: query.rootIds, olderThan: query.olderThan, archived: query.archived, transcript: query.transcript,
-    }, { botId: original.botId, clearedAt: original.session.clearedAt }, paginated ? {
+    }, { botId: original.botId, clearedAt: original.session.clearedAt, execution: executionRuntime }, paginated ? {
       active: projects,
       loadPage: rootIds => buddyActivities.listDuplexProjects(sessionId, ports, { rootIds, exhaustive: true }),
     } : projects, owner.pending,
@@ -24364,6 +24388,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       detail.materials = [...materials];
       const page = await readAgentBotActivityTranscript(owner.db, {
         sessionId, rootId: detail.rootId, clearedAt: original.session.clearedAt, before,
+        executionResult: detail.executionResult, executionUpdated: detail.executionUpdated,
       }, detail.projects.map(project => project.id));
       owner.assertCurrent();
       const restored = await restoreTaskImageRows(owner.client, page.rows);
@@ -24409,13 +24434,18 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (!original.duplex) return 'changed';
     if (action === 'closeout') {
       return agentBotDuplex.dispatchCloseout(sessionId, rootId, async () => {
-        const { item } = await loadActivityCloseout(owner, sessionId, rootId, original);
-        if (!item || item.archivedAt !== undefined || item.updatedAt !== updatedAt) return { mode: 'done', result: 'changed' };
+        const { item, projects } = await loadActivityCloseout(owner, sessionId, rootId, original);
+        if (!item || item.archivedAt !== undefined) return { mode: 'done', result: 'changed' };
+        const [displayed] = await readAgentBotActivityInbox(owner.db, { sessionId, rootId },
+          { botId: original.botId, clearedAt: original.session.clearedAt, execution: executionRuntime }, projects, owner.pending);
+        owner.assertCurrent();
+        if (displayed?.updatedAt !== updatedAt || displayed.inputRevision !== item.inputRevision
+          || displayed.archivedAt !== undefined) return { mode: 'done', result: 'changed' };
         const replyId = agentBotPublicationId(rootId, item.inputRevision ?? String(updatedAt), 'button-closeout');
         return { mode: 'agent', start: async (signal, waitForRouting) => {
           try {
             return await publishActivityCloseout({ owner, start: original, sessionId, rootId, signal,
-              intent: 'closeout_only', updatedAt }, replyId, waitForRouting);
+              intent: 'closeout_only', updatedAt: item.updatedAt }, replyId, waitForRouting);
           } catch (error) {
             if (!signal.aborted) {
               const root = await readAgentBotActivityRoot(owner.db, sessionId, rootId);
@@ -33154,6 +33184,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         gatewayCodexRestartHolder?.isSessionRestarting(sessionId) === true,
     }),
     emitProjection: (projection) => {
+      const queued = executionRuntime.queued(projection.sessionId);
+      if (queued !== queuedExecutionSessions.has(projection.sessionId)) {
+        if (queued) queuedExecutionSessions.add(projection.sessionId);
+        else queuedExecutionSessions.delete(projection.sessionId);
+        if (!isAppSessionBoundaryPending() && getCurrentDbClientSnapshot()) {
+          void executionBridge.notifyQueue(executionPorts(buddyActivityOwner()), projection.sessionId)
+            .catch(() => log.warn('Agent Bot queue refresh deferred'));
+        }
+      }
       const savedWait = savedUsageLimitWaits.get(projection.sessionId);
       if (savedWait && savedWait.token > 0 &&
         !inputCoordinator.leaseUsageLimitRecovery(projection.sessionId, savedWait.token)) {

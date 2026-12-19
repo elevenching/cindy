@@ -10,10 +10,33 @@ export default {
     default: { about: '420px Agent Bot goal detail panel with overview, progress, files and tasks' },
     'progress-only': { about: 'No delivered result exists: ordinary checking progress is not presented as a result' },
     'code-preview': { about: 'Code-only long message keeps a non-empty preview with identifiers intact' },
+    'resumed-running': { about: 'An earlier cancellation stays in the timeline while the linked task runs' },
+    'resumed-silent': { about: 'A silent result opens the linked task answer and keeps the original cancellation in history' },
   },
   async check(page, ui) {
     const panel = page.getByTestId('goal-panel');
     await page.getByTestId('agent-bot-goal-details').waitFor();
+    if (ui.case === 'resumed-running' || ui.case === 'resumed-silent') {
+      const silent = ui.case === 'resumed-silent';
+      const overview = page.getByTestId('agent-bot-goal-overview');
+      await overview.waitFor();
+      assert.ok(!(await overview.innerText()).includes('上轮已取消'));
+      assert.equal(await overview.getByText(await ui.t('bots.activity.overview.latestResult')).count(), silent ? 1 : 0);
+      const task = overview.getByTitle('逐项分析与设计');
+      assert.ok((await task.innerText()).includes(await ui.t(silent ? 'bots.activity.phase.completed' : 'bots.activity.phase.working')));
+      if (silent) {
+        assert.ok((await overview.innerText()).includes('两种可选方案'));
+        await overview.getByRole('button', { name: await ui.t('bots.activity.overview.viewResult') }).click();
+        assert.equal(await page.getByTestId('opened').textContent(), 'result');
+      }
+      await ui.capture('resumed-overview', { locator: panel });
+      await page.locator('#agent-bot-goal-tab-progress').click();
+      await page.locator('[data-progress-entry="message:previous"]').getByText('上轮已取消。').first().waitFor();
+      const entry = page.locator('[data-progress-entry="execution:job-1"]');
+      assert.ok((await entry.innerText()).includes(await ui.t(silent ? 'bots.activity.progress.kind.result' : 'bots.activity.progress.kind.progress')));
+      await ui.capture('resumed-history', { locator: panel });
+      return;
+    }
     if (ui.case === 'progress-only') {
       await page.getByTestId('agent-bot-goal-overview').waitFor();
       assert.equal(await page.getByText(await ui.t('bots.activity.overview.latestResult')).count(), 0);

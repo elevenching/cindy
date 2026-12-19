@@ -97,11 +97,11 @@ export function useAgentBotActivities(botId: string, sessionId: string, target?:
       schedule();
     };
     const offDeleted = events.localDb.messages.onDeleted((payload, stamp) => {
-      if (payload.sessionId === sessionId && isDataOwnerPushCurrent(stamp)) invalidateTranscript();
+      if ((payload.sessionId === sessionId || linkedSessions.has(payload.sessionId)) && isDataOwnerPushCurrent(stamp)) invalidateTranscript();
     });
     const offPatched = events.localDb.sessionsPush?.onPatched(({ sessionId: id, patch }, stamp) => {
       if (!isDataOwnerPushCurrent(stamp)) return;
-      if (id === sessionId && ('clearedAt' in patch || 'status' in patch)) invalidateTranscript();
+      if ((id === sessionId || linkedSessions.has(id)) && ('clearedAt' in patch || 'status' in patch)) invalidateTranscript();
       else if ('title' in patch || 'status' in patch) {
         if (id === sessionId || linkedSessions.has(id)) schedule();
         else if (reading) updatedDuringRead.add(id);
@@ -120,6 +120,7 @@ export function useAgentBotActivities(botId: string, sessionId: string, target?:
     };
     const offInteraction = events.maker.onInteractionRequest(onInteraction);
     const offDismissed = events.maker.onInteractionDismissed(onInteraction);
+    const offInput = events.maker.onInputProjection?.(onInteraction);
     window.addEventListener('focus', schedule);
     void read();
     return () => {
@@ -131,6 +132,7 @@ export function useAgentBotActivities(botId: string, sessionId: string, target?:
       offPatched?.();
       offInteraction();
       offDismissed();
+      offInput?.();
       window.removeEventListener('focus', schedule);
     };
   }, [archived, botId, enabled, executionSessionId, includeTranscript, key, owner, pageCount, retry, rootId, rootIdsKey, sessionId, summaryScope, visible]);
