@@ -13702,6 +13702,7 @@
       "activityNameJoinerLast": ", y ",
       "activity": {
         "discussionLimit": "La discusión automática se ha pausado. Indica cómo continuar.",
+        "followUpPaused": "He pausado el seguimiento de este objetivo para no repetir pasos. Cuando quieras continuar, dime qué hago a continuación.",
         "companion": "la respuesta de un amigo",
         "companionOne": "la respuesta de {{names}}",
         "companionOther": "las respuestas de {{names}}",

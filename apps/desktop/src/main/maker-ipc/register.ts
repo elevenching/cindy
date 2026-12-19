@@ -162,6 +162,7 @@ import {
   agentBotEvidenceTurnId, agentBotPublicationId, duplexMetaJson, duplexPaused, duplexRoot, duplexRootInput, duplexState, duplexSurface, duplexTargets, patchAgentBotTarget,
   readActivityTurnPosts, visibleDuplexGoals, readAgentBotControlSource, readAgentBotCloseoutMaterial, directContinuationText, readAgentBotContinuationOwnerText, readAgentBotActivityQuestionSource, readAgentBotActivityRoot, readAgentBotBackground, readAgentBotDiscussionModel, readAgentBotEventIndex, readAgentBotGoalVersion, readAgentBotRelayedEvidence, isAgentBotReceiptCurrent,
   listAgentBotUnobservedPublications, reserveAgentBotAutomaticTurns, updateAgentBotInput, settleAgentBotExecutionTarget, failAgentBotRouting, retryAgentBotRouting,
+  deliveryCovers, deliveryScopes, deliveryRoot, deliveryInputs, deliveryInput,
 } from './agentBotLedger.js';
 import { agentBotCoordinator, discussionEvidence, readAgentBotDiscussionPost, readAgentBotNextWave,
   runAgentBotDiscussion, summarizeAgentBotParticipants, checkAgentBotParticipants } from './agentBotCollaboration.js';
@@ -170,7 +171,8 @@ import { captureClaudeModelWait } from '../maker-host/claude-model-wait.js';
 import { subscribeCodexTurnProgress } from '../maker-host/codex-turn-progress.js';
 import { goalCloseoutReview, readGoalCloseoutDecision } from './agentBotGoalReview.js';
 import { publicReply, selectDirectTasks, type DirectResult, type ExecutionEvent } from './agentBotDirect.js';
-import { createExecutionBridge, recentExecutionChats } from './agentBotExecutionBridgeCore.js';
+import { createExecutionBridge, pauseExecutionGoal, recentExecutionChats } from './agentBotExecutionBridgeCore.js';
+import { bindGoal, canBindGoal, deliverySourcesVisible, followUpAgentBotGoals } from './agentBotGoalFollowUpCore.js';
 import { AgentBotModelSwitchUnavailable, createAgentBotRoutingRuntimePool } from './agentBotRoutingRuntime.js';
 import { resolveAgentBotMainChatRoute, type AgentBotDiscriminatorRoute } from './agentBotMainChatRoute.js';
 import { agentBotPreparation, routeAgentBotBatch, routeAgentBotInput, type AgentBotRoutingOptions } from './agentBotRoutingHistory.js';
@@ -5415,29 +5417,14 @@ function buddyActivityOwner() {
     publish: async (sessionId: string, clientId: string, message: string,
       stillNeeded?: () => boolean | Promise<boolean>, replyToClientId?: string,
       duplexSources?: { rootId: string; inputIds: string[]; messageKind?: AgentBotMessageKind;
+        coveredGoals?: ParallelBuddyMeta['coveredGoals'];
         speakerLabel?: string; correlationId?: string; origin?: ParallelBuddyMeta['origin']; mentions?: string[]; turnId?: string; hopCount?: number; maxHops?: number; agrees?: boolean; hasNewInformation?: boolean; receiptDepth?: number; receiptOwnerInputId?: string; receiptOriginRootId?: string; receiptSourceInputId?: string },
       questionSource?: AgentMeta['buddyActivityQuestionSource'],
       internal?: true,
       allowArchivedRoot = false,
     ) => {
-      const quoteRemainsVisible = async () => {
-        const sourceIds = duplexSources?.inputIds ?? (replyToClientId ? [replyToClientId] : []);
-        if (duplexSources) {
-          const root = await readAgentBotActivityRoot(snapshot!.client.drizzle, sessionId, duplexSources.rootId);
-          if (!root || (!allowArchivedRoot && readAgentBotArchiveTime(root.agentMeta, duplexSources.rootId) !== null)) return false;
-        }
-        if (!sourceIds.length) return true;
-        const sources = await snapshot!.client.drizzle.select({ meta: messages.agentMeta }).from(messages)
-          .innerJoin(sessions, eq(messages.sessionId, sessions.id))
-          .where(and(eq(messages.sessionId, sessionId), inArray(messages.clientId, sourceIds),
-            eq(messages.role, 'user'), isNull(messages.rewindAt),
-            or(isNull(sessions.clearedAt), gt(messages.createdAt, sessions.clearedAt))));
-        assertCurrent();
-        return sources.length === sourceIds.length && sources.every(source => {
-          const binding = readParallelBuddyMeta(source.meta);
-          return !!binding && (!duplexSources || (binding.surface === 'agent-duplex' && parallelBuddyTarget(binding, duplexSources.rootId)));
-        });
-      };
+      const quoteRemainsVisible = () => deliverySourcesVisible({ db: snapshot!.client.drizzle, assertCurrent },
+        sessionId, replyToClientId, duplexSources, allowArchivedRoot);
       const beforePublish = async () => {
         assertCurrent();
         if (stillNeeded && !await stillNeeded()) throw new Error('Buddy activity delivery is no longer current.');
@@ -8063,9 +8050,9 @@ export function setGoalStopObserver(
 
 async function pauseGoalBeforeExplicitStop(sessionId: string): Promise<void> {
   const observer = goalStopObserver;
-  if (!observer) return;
   try {
-    await Promise.resolve(observer(sessionId));
+    await Promise.all([observer?.(sessionId), getCurrentDbClientSnapshot() && !isAppSessionBoundaryPending()
+      ? pauseExecutionGoal(buddyActivityOwner(), sessionId) : undefined]);
   } catch (err) {
     log.error('goal pause persistence failed during explicit stop', {
       sessionId,
@@ -17908,7 +17895,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   const scheduledDirect = new Set<string>();
   let reviewDirect: (result: DirectResult, assertOwner: () => void) => Promise<void>;
   const buddyReceiptPorts = (owner: ReturnType<typeof buddyActivityOwner>, executionContext?: string,
-    continuationOwnerRequest?: AgentBotContinuationReviewScope) => ({
+    continuationOwnerRequest?: AgentBotContinuationReviewScope, followUpGuard?: () => void) => ({
     ...owner,
     closeout: buddyActivityCloseout(owner),
     directRootOpen: async (parent: string, rootId: string) => {
@@ -17933,7 +17920,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           .where(and(eq(messages.sessionId, parent), eq(messages.clientId, sources.inputIds[0]!),
             eq(messages.role, 'user'), isNull(messages.rewindAt))).limit(1);
         const target = parallelBuddyTarget(readParallelBuddyMeta(row?.meta), sources.rootId);
-        if (target?.afterDeliveryPending || target?.collaborationMode === 'round_robin'
+        if ((target?.afterDeliveryPending && !target.followUp?.attempts?.length) || target?.collaborationMode === 'round_robin'
           || target?.collaborationMode === 'compete_and_review') args[7] = true;
       }
       return owner.publish(...args);
@@ -18083,6 +18070,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         autoReviewUserText, reuseBuddyActivityExecution: true,
         assertDispatchCurrent: () => {
           owner.assertCurrent();
+          followUpGuard?.();
           const live = maker.getSession(childSessionId);
           if (isSessionSharedTaskActive(childSessionId) || inputCoordinator.isExecutionPaused(childSessionId)
             || live?.remoteHostId || live?.agentDeviceId || isCompanionShadowed(profile.botId)
@@ -19989,9 +19977,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         clearedAt === null ? undefined : gt(messages.createdAt, clearedAt), duplexSurface,
         sql`json_extract(${duplexMetaJson}, '$.turnCompleted') = 1
           and json_extract(${duplexMetaJson}, '$.botPrivateReply') = 1
-          and json_extract(${duplexMetaJson}, '$.buddyParallel.rootId') = ${rootId}
           and json_extract(${duplexMetaJson}, '$.buddyParallel.messageKind') = 'delivery'
-          and exists (select 1 from json_each(${duplexMetaJson}, '$.buddyParallel.inputIds') where value = ${inputId})`))
+          and ${deliveryCovers(rootId, inputId)}`))
       .orderBy(messages.createdAt, messages.id);
     owner.assertCurrent();
     return [...new Set(rows.map(row => extractPlainText(row.content).trim()).filter(Boolean))].join('\n\n');
@@ -20692,7 +20679,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         .where(and(eq(messages.sessionId, parent), eq(messages.clientId, sourceId), eq(messages.role, 'user'),
           isNull(messages.rewindAt), start.session.clearedAt === null ? undefined : gt(messages.createdAt, start.session.clearedAt))).limit(1);
       const binding = parallelBuddyTarget(readParallelBuddyMeta(row?.meta), rootId);
-      if (!binding?.afterDeliveryPending || (binding.state !== 'completed' && binding.state !== 'failed')) return false;
+      if (!binding?.afterDeliveryPending || binding.followUp?.state === 'paused'
+        || (binding.state !== 'completed' && binding.state !== 'failed')) return false;
       const load = await loadActivityCloseout(owner, parent, rootId, start);
       const prior = load.item?.closeout;
       const retryKey = agentBotPublicationId(rootId, sourceId, 'layered-closeout-window-recovery');
@@ -21343,7 +21331,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     owner: BuddyOwner, parent: string, item: AgentBotActivityItem,
     profile: Awaited<ReturnType<typeof readLocalBuddy>>, cutoff: number,
   ) => {
-    if (item.archivedAt !== undefined) return 'skipped' as const;
+    if (item.archivedAt !== undefined || item.followUp && ['waiting', 'paused', 'unconfirmed'].includes(item.followUp.state)) return 'skipped' as const;
     if (item.closeout?.phase === 'completed' && item.closeout.goalStatus === 'incomplete') return 'skipped' as const;
     if (item.closeout?.phase === 'completed' && item.closeout.goalStatus === 'completed') {
       const outcome = await archiveActivityForLifecycle(owner, profile, parent, item.rootId, {
@@ -21358,7 +21346,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         || taskProtectionForBuddyArchive(parent, cutoff) !== 'clear'
         || !latest || latest.archivedAt !== undefined || latest.updatedAt > cutoff
         || latest.updatedAt !== item.updatedAt || latest.inputRevision !== item.inputRevision
-        || latest.state === 'running'
+        || latest.state === 'running' || latest.followUp?.revision !== item.followUp?.revision
         || (latest.closeout?.phase === 'completed' && latest.closeout.goalStatus === 'incomplete')) {
         return { mode: 'done' as const, result: 'changed' as const };
       }
@@ -21826,7 +21814,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         .where(and(eq(messages.sessionId, sessionId), eq(messages.role, 'assistant'), isNull(messages.rewindAt),
           start.session.clearedAt === null ? undefined : gt(messages.createdAt, start.session.clearedAt),
           sql`json_extract(${meta}, '$.buddyParallel.surface') = 'agent-duplex'
-              and json_extract(${meta}, '$.buddyParallel.rootId') = ${rootClientId}
+              and (json_extract(${meta}, '$.buddyParallel.rootId') = ${rootClientId}
+                or exists (select 1 from json_each(${meta}, '$.buddyParallel.coveredGoals')
+                  where json_extract(value, '$.rootId') = ${rootClientId}))
               and coalesce(json_extract(${meta}, '$.buddyParallel.messageKind'), 'delivery') = 'delivery'
               and json_extract(${meta}, '$.turnCompleted') = 1`))
         .orderBy(desc(messages.createdAt), desc(messages.id)).limit(1);
@@ -22055,7 +22045,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const laneId = laneByRoot.get(rootId);
         const laneWaiting = laneId ? buddyActivityPending(laneId) : false;
         const baseStatus = previous.status;
-        const projected = inbox && (inbox.executionUpdated || related.some(project =>
+        const projected = inbox && (inbox.executionUpdated || inbox.followUp && inbox.followUp.state !== 'active' || related.some(project =>
           inbox.projects.find(view => view.id === project.view.id)?.phase !== project.view.phase));
         const status = projected ? inbox.state === 'completed' ? 'settled'
           : inbox.state === 'running' ? 'in_progress' : inbox.state === 'reviewing' ? 'waiting' : inbox.state
@@ -22076,6 +22066,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         return {
           id: rootId,
           kind: previous.kind,
+          followUp: inbox?.followUp,
           ...(previous.dispatchPending && { dispatchPending: true }),
           goal: inboxByRoot.get(rootId)?.title || previous.goal || related.at(-1)?.goal || '',
           description: inboxByRoot.get(rootId)?.description,
@@ -22145,8 +22136,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         ...(sourceActivityTitle ? { sourceActivityTitle } : {}),
         ...(sourceActivityState ? { sourceActivityState } : {}),
       } : undefined;
-      const includeTasks = !reviewedProjects && (batchSources ? batchSources.includes('user')
-        : !input.receipt && !input.systemEvent && !quotedContext?.pinnedActivityId);
+      const includeTasks = !reviewedProjects && (batchSources ? batchSources.some(source => source !== 'system')
+        : !input.systemEvent && !quotedContext?.pinnedActivityId);
       const eligibleIds = includeTasks ? [...new Set(projects.map(task => task.sessionId))] : [];
       const [catalog, memory, archived, taskRows] = await Promise.all([
         includeTasks ? listVisibleRegisteredProjectPaths().catch(() => undefined) : undefined,
@@ -22186,6 +22177,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               archived,
               conversation: conversations.get(project.sessionId),
               activityId: project.rootId, sessionId: project.sessionId, title: inbox?.title ?? project.goal, phase: view.phase,
+              revision: project.view.revision,
               projectPath: view.projectPath ?? null, progress: view.progress?.slice(0, 240),
               result: inbox?.executionUpdated ? inbox.executionResult?.sessionId === project.sessionId ? inbox.executionResult.summary : undefined
                 : (project.conclusion ?? (project.held ? project.directResult?.conclusion : undefined))?.slice(0, 600),
@@ -22266,10 +22258,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         await assertCurrent();
         if (!send) assertAdmissionCurrent?.();
         const ids = rows.flatMap(row => row.id ? [row.id] : []);
-        const published = ids.length ? await owner.db.select({ id: sql<string>`goal.value`,
-          rootId: sql<string>`json_extract(${json}, '$.buddyParallel.rootId')` }).from(messages)
-          .innerJoin(sql`json_each(${json}, '$.buddyParallel.inputIds') AS goal`,
-            inArray(sql<string>`goal.value`, ids))
+        const published = ids.length ? await owner.db.select({ id: deliveryInput, rootId: deliveryRoot }).from(messages)
+          .innerJoin(deliveryScopes, sql`true`).innerJoin(deliveryInputs, inArray(deliveryInput, ids))
           .where(and(eq(messages.sessionId, sessionId), eq(messages.role, 'assistant'), isNull(messages.rewindAt),
             start.session.clearedAt === null ? undefined : gt(messages.createdAt, start.session.clearedAt),
             sql`json_extract(${json}, '$.buddyParallel.surface') = 'agent-duplex'
@@ -22520,6 +22510,26 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         return routeAgentBotBatch([...options, last]);
       },
       observeRouting: metrics => log.debug('Agent Bot routing timing', metrics),
+      followUp: (input, changes, current) => followUpAgentBotGoals(owner, buddyActivities, input, changes, {
+        sessionId, botId: start.botId, clearedAt: start.session.clearedAt, permission: start.session.permissionMode ?? null,
+        assertCurrent, registered: async path => Boolean(await registeredTaskProject(path)), busy: closeoutSessionBusy,
+        available: rootId => current() && !isCompanionShadowed(start.botId) && !runningCloseouts.has(closeoutKey(start.botId, sessionId, rootId)),
+        receipts: (context, check) => buddyReceiptPorts(owner, context, undefined, check),
+        prepareDispatch: async ({ requestedModel, allowFallback, rootId, anchor, context, check, message, files }) => {
+          const model = requestedModel ? await participantRoute(start, requestedModel) : undefined;
+          if (requestedModel && !model && !allowFallback) return;
+          return {
+            dispatch: (command, id, _assignment, bind, replyMeta) => dispatchBuddyProject(owner, sessionId, check,
+              { message, autoReviewUserText: { kind: 'agent-request' } }, command, id, bind, false, files,
+              { rootId, sourceClientId: anchor, context, model }, replyMeta),
+            dispatchWasAccepted: id => buddyDispatchWasAccepted(id, check),
+          };
+        },
+        limited: ({ rootId, anchor, summary }, available) => owner.publish(sessionId, agentBotPublicationId(rootId, anchor, 'follow-up-limit'),
+          [summary, t('bots.activity.followUpPaused')].join('\n\n'), available, anchor,
+          { rootId, inputIds: [anchor], messageKind: 'attention', origin: 'activity_post', receiptDepth: 1 }),
+        warn: () => log.warn('Agent Bot goal follow-up deferred'),
+      }),
       reserveReceipt: async (input, targets) => {
         const receipt = input.receipt;
         if (!receipt?.ownerInputId || !await isAgentBotReceiptCurrent(owner, sessionId, receipt)) return false;
@@ -22645,6 +22655,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           const checked = await Promise.all(choices.map(async target => {
             if (target.new) return { target };
             const root = await readAgentBotActivityRoot(owner.db, sessionId, target.rootId);
+            if (!input.receipt && !input.systemEvent && !await canBindGoal(owner, sessionId, target)) {
+              throw new AgentBotDecisionProblem('scope', 'The goal was paused before dispatch.');
+            }
             const archived = root && readAgentBotArchiveTime(root.agentMeta, target.rootId) !== null;
             const closing = batchCandidates?.get(target.rootId) === 'closing'
               || (!input.activityRootId && runningCloseouts.has(closeoutKey(start.botId, sessionId, target.rootId)));
@@ -22663,7 +22676,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             throw new Error('Some members of the complete group are unavailable.');
           }
           targets = checked.flatMap(entry => entry.target ? [entry.target] : []).map(target =>
-            target.afterDelivery ? { ...target, afterDeliveryPending: true as const, afterDeliveryPermission: start.session.permissionMode ?? null } : target);
+            bindGoal(target, !input.receipt && !input.systemEvent, start.session.permissionMode ?? null));
           skipped.push(...checked.flatMap(entry => entry.skipped ? [entry.skipped] : []));
           rootId = targets[0]?.rootId ?? input.clientId;
         }
@@ -23268,6 +23281,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       clientId: meta.routeReceipt, text: UI_ACTION_TRIGGER_PREFIX + text,
     }, assertPublicationOwner, true, undefined, undefined, [], {
       messageId: publicationId, rootId: meta.rootId, depth: (meta.receiptDepth ?? 0) + 1,
+      ...(meta.coveredGoals && { coveredRootIds: meta.coveredGoals.map(goal => goal.rootId) }),
       ownerInputId, originRootId, sourceInputId, messageKind: meta.messageKind, ...(observeOnly && { observeOnly: true as const }),
     });
   };

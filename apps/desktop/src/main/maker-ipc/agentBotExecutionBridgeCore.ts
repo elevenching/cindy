@@ -7,6 +7,7 @@ import { readExecutionDecision, type ExecutionEvent } from './agentBotDirect.js'
 import { agentBotPublicationId, duplexMetaJson, readAgentBotActivityRoot, readAgentBotGoalVersion } from './agentBotLedger.js';
 import { extractPlainText } from './agentHandoff.js';
 import { readExecutionOutput, readExecutionChatLink } from './buddyActivity.js';
+import { interruptGoalFollowUp, pauseGoalFollowUp, recordExecutionFollowUp } from './agentBotGoalFollowUpCore.js';
 import { exchange, visibleExecutionInput as visible, executionDigest, executionRequirements, type Exchange } from './agentBotExecutionFactsCore.js';
 
 type Owner = { db: DbClient['drizzle']; client: DbClient; assertCurrent(): void; notify(botId: string): void };
@@ -51,6 +52,13 @@ async function currentAddress(ports: Ports, sessionId: string) {
   if (!version?.id || version.intent || version.manualClosedAt != null || !ports.available(sessionId)
     || !ports.available(link.parent)) return;
   return { ...link, anchor: version.id };
+}
+
+export async function pauseExecutionGoal(ports: Pick<Ports, 'db' | 'client' | 'assertCurrent' | 'notify'>, sessionId: string) {
+  const link = await readExecutionChatLink(ports.db, sessionId);
+  if (!link) return;
+  const latest = await readAgentBotGoalVersion(ports, link.parent, link.rootId);
+  if (latest?.id && !latest.intent && await pauseGoalFollowUp(ports, { ...link, anchor: latest.id })) ports.notify(link.botId);
 }
 
 async function eventFor(owner: Owner, row: { sessionId: string; clientId: string; content: string }, state: Exchange, result: boolean) {
@@ -177,6 +185,13 @@ export function createExecutionBridge(onError: () => void) {
             if (!await update(sql`json_set(${duplexMetaJson}, ${reviewPath}, json(${JSON.stringify(review)}))`)) return true;
             ports.notify(link.botId);
           }
+          if (decision.assessment?.relation === 'same' && (!state.mixed || decision.control === 'pause') && state.at) {
+            const fulfillment = decision.assessment.fulfillment;
+            const status = decision.control === 'pause' || fulfillment === 'needs_user' ? 'paused'
+              : fulfillment === 'met' ? 'met' : fulfillment === 'partial' ? 'waiting' : 'active';
+            if (await recordExecutionFollowUp(ports, address, { sessionId, inputId: row.clientId, at: state.at },
+              status, decision.assessment.summary ?? decision.progress, decision.control === 'resume')) ports.notify(link.botId);
+          }
           if (decision.reply && !state.mixed) {
             const [existing] = await ports.db.select({ id: messages.id }).from(messages)
               .where(and(eq(messages.sessionId, link.parent), eq(messages.clientId, id))).limit(1);
@@ -241,6 +256,7 @@ export function createExecutionBridge(onError: () => void) {
       .where(and(eq(messages.sessionId, sessionId), eq(messages.clientId, inputId), eq(messages.role, 'user'),
         eq(messages.content, input.content), isNull(messages.rewindAt), isNull(exchange))).returning({ id: messages.id });
     if (changed) {
+      interruptGoalFollowUp(ports, link);
       ports.notify(link.botId);
       void schedule(ports, sessionId);
     }

@@ -1,6 +1,8 @@
 import { agentBotDispatchedSessions, isAgentBotExecutionScope, isAgentBotScopedTask, isCurrentAgentBotContinuationReview, isCancelledActivityInput, readPersistedActivityTerminal } from '../buddyActivity.js';
 import { collectAgentBotStartupWork, startupTargetKey } from '../agentBotStartupRecovery.js';
-import { createExecutionBridge, recentExecutionChats } from '../agentBotExecutionBridgeCore.js';
+import { createExecutionBridge, pauseExecutionGoal, recentExecutionChats } from '../agentBotExecutionBridgeCore.js';
+import { applyGoalFollowUp, bindGoal, canBindGoal, followUpAgentBotGoals, pauseGoalFollowUp, recordExecutionFollowUp } from '../agentBotGoalFollowUpCore.js';
+import { AGENT_BOT_AUTOMATIC_TURNS } from '../agentBotCollaboration.js';
 import { readExecutionDecision } from '../agentBotDirect.js';
 import { readSessionSenderMessageAnchor } from '../senderMessageAnchor.js';
 import { readFileSync } from 'node:fs';
@@ -271,6 +273,93 @@ it('passes a selected public failure into a fresh direct investigation only as t
   expect(review?.messages).toEqual(background?.messages);
   expect((await readAgentBotBackground(owner, { ...scope, target: { ...target, new: undefined,
     directSession: { sessionId: 'existing' } } }))?.messages).toEqual([]);
+});
+
+function followUpFixture() {
+  const owner = { db, client: { drizzle: db } as unknown as DbClient, assertCurrent() {} };
+  const insert = sqlite.prepare(`INSERT INTO messages(id,session_id,client_id,role,content,agent_meta,created_at)
+    VALUES (?,'lead',?,?,?,?,100)`);
+  const add = (id: string, rootId: string) => insert.run(id, id, 'user', '核对交付', JSON.stringify({
+    buddyParallel: { rootId, surface: 'agent-duplex', state: 'completed', targets: [
+      { rootId, rootInputId: rootId, state: 'completed', directSession: { projectPath: '/work' },
+        followUp: { permission: 'default', state: 'active', revision: 0 } },
+    ] },
+  }));
+  add('A', 'A');
+  add('B', 'B');
+  const event = (id: string, rootId = 'A', evidence = id) => {
+    const eventId = 'receipt-' + id;
+    insert.run(id, id, 'assistant', evidence, JSON.stringify({ turnCompleted: true,
+      buddyParallel: { rootId, surface: 'agent-duplex', state: 'completed', messageKind: 'delivery', inputIds: [rootId], routeReceipt: eventId } }));
+    return { eventId, evidence, permission: 'default', receipt: { messageId: id, rootId, sourceInputId: rootId,
+      originRootId: rootId, ownerInputId: rootId, depth: 1 } };
+  };
+  const read = async () => (await readAgentBotActivityInbox(db, { sessionId: 'lead', rootId: 'A' },
+    { botId: 'bot', clearedAt: null }, [], () => false))[0]!;
+  const decision = { rootId: 'A', anchor: 'A', revision: 0, summary: '核对远端', sessionId: 'S', action: 'continue' as const };
+  const ports = { current: () => true, dispatch: vi.fn(async () => true), limited: vi.fn(async () => {}) };
+  return { owner, event, add, read, decision, ports };
+}
+
+it('allows multiple steps and new sessions but never resets the shared budget on restart or fresh receipts', async () => {
+  const { owner, event, read, decision, ports } = followUpFixture();
+  for (let index = 0; index <= AGENT_BOT_AUTOMATIC_TURNS; index++) {
+    const current = { ...decision, revision: (await read()).followUp!.revision, newSession: true as const };
+    const trigger = event(`result-${index}`);
+    const reopened = { ...owner, client: { drizzle: db } as unknown as DbClient };
+    await applyGoalFollowUp(reopened, 'lead', current, trigger, ports);
+    await applyGoalFollowUp(owner, 'lead', current, trigger, ports);
+  }
+  expect(ports.dispatch).toHaveBeenCalledTimes(AGENT_BOT_AUTOMATIC_TURNS);
+  expect(ports.limited).toHaveBeenCalledOnce();
+  expect(await read()).toMatchObject({ state: 'waiting', followUp: { state: 'paused' } });
+});
+
+it('distinguishes a changed prerequisite from a pause and ignores late decisions and stale execution resumption', async () => {
+  const { owner, event, read, decision, ports } = followUpFixture();
+  const address = { parent: 'lead', rootId: 'A', anchor: 'A' };
+  const outdated = event('earlier');
+  await applyGoalFollowUp(owner, 'lead', { ...decision, action: 'waiting' }, event('waiting'), ports);
+  expect(await read()).toMatchObject({ state: 'reviewing', followUp: { state: 'waiting' } });
+  await applyGoalFollowUp(owner, 'lead', { ...decision, revision: 1 }, outdated, ports);
+  expect(ports.dispatch).not.toHaveBeenCalled();
+  await applyGoalFollowUp(owner, 'lead', { ...decision, revision: 1 }, event('ready', 'B'), ports);
+  expect(ports.dispatch).toHaveBeenCalledOnce();
+  const late = event('late');
+  const stale = { ...decision, revision: (await read()).followUp!.revision };
+  await pauseGoalFollowUp(owner, address);
+  await applyGoalFollowUp(owner, 'lead', stale, late, ports);
+  await recordExecutionFollowUp(owner, address, { sessionId: 'S', inputId: 'old', at: 1 }, 'active', undefined, true);
+  expect((await read()).followUp?.state).toBe('paused');
+  expect(ports.dispatch).toHaveBeenCalledOnce();
+  await recordExecutionFollowUp(owner, address, { sessionId: 'S', inputId: 'next', at: Date.now() + 1 }, 'active', undefined, true);
+  expect((await read()).followUp?.state).toBe('active');
+});
+
+it('does not retry an unconfirmed action, repeat evidence, or race a stop during dispatch', async () => {
+  const { owner, event, read, decision, ports } = followUpFixture();
+  const initial = event('initial');
+  await applyGoalFollowUp(owner, 'lead', decision, { ...initial, permission: 'other' }, ports);
+  expect(ports.dispatch).not.toHaveBeenCalled();
+  const address = { parent: 'lead', rootId: 'A', anchor: 'A' };
+  await applyGoalFollowUp(owner, 'lead', decision, initial, {
+    ...ports, dispatch: async (signal, valid) => {
+      await pauseGoalFollowUp(owner, address);
+      expect(signal.aborted).toBe(true);
+      return valid();
+    },
+  });
+  expect((await read()).followUp?.state).toBe('paused');
+  const resume = async (at: number) => recordExecutionFollowUp(owner, address, { sessionId: 'S', inputId: 'new', at }, 'active', undefined, true);
+  await resume(Date.now() + 1);
+  await applyGoalFollowUp(owner, 'lead', { ...decision, revision: (await read()).followUp!.revision }, event('copy', 'A', 'initial'), ports);
+  expect(ports.limited).toHaveBeenCalledOnce();
+  await resume(Date.now() + 2);
+  ports.dispatch.mockResolvedValue(false);
+  await applyGoalFollowUp(owner, 'lead', { ...decision, revision: (await read()).followUp!.revision }, event('new-result'), ports);
+  expect((await read()).followUp?.state).toBe('unconfirmed');
+  await applyGoalFollowUp(owner, 'lead', { ...decision, revision: (await read()).followUp!.revision }, event('another'), ports);
+  expect(ports.dispatch).toHaveBeenCalledOnce();
 });
 
 it('reserves automatic turns per original delegation and keeps one discussion summary', async () => {
@@ -3800,6 +3889,8 @@ it.each([false, true])('preserves the idle timeout for direct review without res
   expect(await service.releaseHeldTerminal(task.sessionId, ports)).toBe(true);
   expect(review).toHaveBeenCalledOnce();
   expect(review.mock.calls[0]![0]).toMatchObject({ failed: true, idleTimeout: true, sessionId: task.sessionId });
+  await service.resolveDirectResult(review.mock.calls[0]![0], '结果待核实', ports);
+  expect((await service.listDuplexProjects('lead', ports))[0]?.delivery?.uncertain).toBe(true);
   expect(fixture.starts).toEqual([task.sessionId]);
   expect(fixture.input.size).toBe(0);
 });
@@ -3897,6 +3988,62 @@ async function conversationFixture(mixed = false, stopped = false) {
 const continuing = JSON.stringify({ disposition: 'silent', assessment: { relation: 'same', evidence: ['local'] } });
 const delivered = JSON.stringify({ disposition: 'silent', assessment: { relation: 'same',
   evidence: ['local', 'out'], fulfillment: 'met', summary: '已给出核对方案' } });
+
+it.each([true, false])('keeps an explicit stop until a scoped user resume in the task (resume %s)', async resume => {
+  const { ports, bridge, accept, finish, sessionId, inbox } = await conversationFixture();
+  const work = { rootId: 'A', state: 'running' as const, directSession: { sessionId } };
+  await updateAgentBotInput(ports, 'lead', 'A', meta => ({ ...meta, targets: [bindGoal({ ...work, state: 'completed' }, true, null)] }));
+  await pauseExecutionGoal(ports, sessionId);
+  expect((await inbox()).followUp?.state).toBe('paused');
+  expect(await canBindGoal(ports, 'lead', work)).toBe(false);
+  expect(await canBindGoal(ports, 'lead', { ...work, resumeFrom: { anchor: 'A', revision: 1 } })).toBe(true);
+  ports.review.mockResolvedValueOnce(resume ? JSON.stringify({ ...JSON.parse(continuing), control: 'resume' }) : continuing)
+    .mockResolvedValueOnce(JSON.stringify({ disposition: 'silent', assessment: {
+      relation: 'same', evidence: ['local'], fulfillment: 'needs_user', summary: '等待用户确认' } }));
+  await accept();
+  await bridge.idle(sessionId);
+  expect((await inbox()).followUp?.state).toBe(resume ? 'active' : 'paused');
+  await finish();
+  await bridge.idle(sessionId);
+  expect((await inbox()).followUp?.state).toBe('paused');
+  expect(ports.publish).not.toHaveBeenCalled();
+});
+
+it.each([true, false])('continues only the unfinished original work through a real delegation (new session %s)', async newSession => {
+  const { owner, event, read, decision } = followUpFixture();
+  const { service, ports, caller, task, terminal, review, starts } = await directFixture();
+  await service.reportDirectReceipt(caller, 'lead', 'done', '本地检查通过，缺远端', ports);
+  await terminal();
+  await service.resolveDirectResult(review.mock.calls[0]![0], '等待前置提交', ports);
+  const [project] = await service.listDuplexProjects('lead', ports);
+  const send = vi.fn(async () => ({ ok: true as const, targetSessionId: task.sessionId }));
+  const host: Parameters<typeof followUpAgentBotGoals>[4] = {
+    sessionId: 'lead', botId: 'bot', clearedAt: null, permission: 'default',
+    assertCurrent: async () => {}, available: () => true, busy: () => false, registered: async () => true,
+    receipts: () => ({ ...ports, sendDuplexContinuation: send }),
+    prepareDispatch: async request => {
+      expect(request.context).toContain('核对远端');
+      expect(request.message).toContain('核对交付');
+      return ports;
+    },
+    limited: vi.fn(), warn: vi.fn(),
+  };
+  const trigger = async (id: string, rootId: string, action: 'waiting' | 'continue') => {
+    const { eventId, receipt } = event(id, rootId);
+    const change = { ...decision, action, revision: (await read()).followUp!.revision, sessionId: task.sessionId,
+      taskRevision: project!.view.revision, ...(newSession && { newSession: true as const }) };
+    await followUpAgentBotGoals(owner, service, { clientId: eventId, receipt: { ...receipt, messageKind: 'delivery' } }, [change], host);
+  };
+  await trigger('wait', 'A', 'waiting');
+  await trigger('ready', 'B', 'continue');
+  expect(host.warn).not.toHaveBeenCalled();
+  expect((await read()).followUp?.state).toBe('active');
+  expect(starts).toHaveLength(newSession ? 2 : 1);
+  expect(send).toHaveBeenCalledTimes(newSession ? 0 : 1);
+  const latest = (await service.listDuplexProjects('lead', ports)).at(-1)!;
+  expect(latest).toMatchObject({ direct: true, rootId: 'A', inputIds: ['A'] });
+  expect(latest.delivery).toBeUndefined();
+});
 
 it.each([true, false])('projects a stopped delegation through queue, running, user decision and verified completion (silent %s)', async silent => {
   const { ports, bridge, accept, finish, sessionId, inbox, transcript, save, projects, fixture } = await conversationFixture(false, true);
@@ -4433,7 +4580,7 @@ it.each(['failed report', 'native failure', 'missing report'] as const)(
 
 it('settles a held result and the second answer in a single recoverable publication', async () => {
   const f = await directFixture();
-  const ports = { ...f.ports, directRootOpen: async () => true };
+  const ports = { ...f.ports, publish: vi.fn(f.ports.publish), directRootOpen: async () => true };
   const second = mustRead(await f.service.run({ sessionId: 'lead', requestId: 'A2', parallelReplyToClientId: 'A',
     duplex: { rootId: 'B', inputIds: ['A'], direct: true } },
   { action: 'dispatch', key: 'direct', title: '第二项', message: '核对另一项', project_path: '/work' }, ports));
@@ -4454,6 +4601,28 @@ it('settles a held result and the second answer in a single recoverable publicat
   expect(projects.map(p => p.delivery?.clientId)).toEqual([deliveryId, deliveryId]);
   expect(f.chat.size).toBe(1);
   expect(projects.find(p => p.rootId === 'B')?.view.phase).toBe('failed');
+  const published = ports.publish.mock.calls[0]![5];
+  expect(published).toMatchObject({ rootId: 'B', inputIds: ['A'], coveredGoals: [{ rootId: 'A', inputIds: ['A'] }] });
+  const save = sqlite.prepare(`INSERT INTO messages(id,session_id,client_id,role,content,agent_meta,created_at)
+    VALUES (?,'lead',?,?,?,?,?)`);
+  const common = { surface: 'agent-duplex', state: 'running', rootId: 'A' };
+  save.run('initial', 'A', 'user', '一起核对', JSON.stringify({ buddyParallel: { ...common,
+    targets: ['A', 'B'].map(rootId => ({ rootId, rootInputId: 'A', state: 'running' })) } }), 100);
+  save.run('published', deliveryId, 'assistant', '合并答复', JSON.stringify({ turnCompleted: true,
+    buddyParallel: { ...common, ...published, state: 'completed', messageKind: 'delivery' } }), 200);
+  const owner = { db, assertCurrent() {} };
+  const recover = () => collectAgentBotStartupWork(owner, 300, new Map(),
+    { reconcile: async () => {}, hasAnswer: async () => false, isShadowed: () => false });
+  const startup = await recover();
+  const index = await readAgentBotEventIndex(owner, 'lead', null, deliveryId!);
+  for (const rootId of ['A', 'B']) {
+    expect(startup.finished.get('lead')?.has(startupTargetKey('A', rootId))).toBe(true);
+    expect(index.turns.find(turn => turn.rootId === rootId)?.answerId).toBe(deliveryId);
+    const detail = await readAgentBotActivityTranscript(db, { sessionId: 'lead', rootId, clearedAt: null }, []);
+    expect(detail.latestResult?.clientId).toBe(deliveryId);
+  }
+  sqlite.exec("UPDATE messages SET rewind_at=250 WHERE id='published'");
+  expect((await recover()).finished.size).toBe(0);
   expect(await f.service.resolveDirectResult(first, '重复', ports)).toBe(false);
   expect(f.lane).not.toHaveBeenCalled();
 });

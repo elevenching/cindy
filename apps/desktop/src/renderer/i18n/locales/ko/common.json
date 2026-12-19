@@ -13519,6 +13519,7 @@
       "activityNameJoinerLast": ", ",
       "activity": {
         "discussionLimit": "자동 토론이 일시 중지되었습니다. 계속하려면 방향을 알려 주세요.",
+        "followUpPaused": "같은 작업을 반복하지 않도록 이 목표에 대한 작업을 일시 중지했어요. 계속하려면 다음에 무엇을 할지 알려 주세요.",
         "companion": "동반자의 답장이",
         "companionOne": "동반자 {{names}}의 답장이",
         "companionOther": "동반자 {{names}}의 답장이",

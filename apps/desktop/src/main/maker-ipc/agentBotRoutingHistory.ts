@@ -14,6 +14,7 @@ import { losesInstructionBoundary, resolveAssignment } from './agentBotAssignmen
 import { InvalidUserQuote, userQuoteInstructions } from './agentBotUserQuotesCore.js';
 
 import { createDirectReplyPreview, directInstructions, normalizeDirectConstraints, publicReply, readDirectAction, readDirectReply, readGoalReview, readSessionToOpen, type DirectTools, type DirectResult, type ExecutionEvent } from './agentBotDirect.js';
+import { readGoalFollowUps } from './agentBotGoalFollowUpCore.js';
 
 const agentBotRoutingInstruction = [
   userQuoteInstructions,
@@ -229,6 +230,7 @@ async function readCheckpoint(file: string): Promise<Checkpoint> {
 
 function activitySkeleton(activity: ActivitySummary, count: number) {
   const pending = {
+    ...(activity.followUp && { followUp: activity.followUp }),
     ...(activity.pendingQuestions?.length && { pendingQuestions: activity.pendingQuestions }),
     ...(activity.description && count <= 20 && { description: activity.description }),
   };
@@ -392,7 +394,9 @@ function prepareEvent(options: AgentBotRoutingOptions) {
       if (invalidContext || receipt.observeOnly || !('targets' in decision) || decision.statusActivityIds || decision.clarification || decision.reply
         || decision.moveInputIds.length || decision.targets.some(target => !('activityId' in target)
           || target.intent || target.afterDelivery || target.part || target.useQuote || target.attachmentIds)) return noAction;
-      return { targets: decision.targets.filter(target => 'activityId' in target && appendableIds.has(target.activityId)), moveInputIds: [] };
+      const followUps = readGoalFollowUps(raw.followUps, openMap, options.sessionTools, receipt);
+      return { targets: decision.targets.filter(target => 'activityId' in target && appendableIds.has(target.activityId)), moveInputIds: [],
+        ...(followUps.length && { followUps }) };
     }
     if (invalidContext) throw new AgentBotDecisionProblem('evidence', 'Selected Agent Bot evidence is unavailable.');
     if (!('targets' in decision)) {
@@ -416,6 +420,12 @@ function prepareEvent(options: AgentBotRoutingOptions) {
       throw new Error('Invalid locked activity.');
     }
     if (options.sessionTools && !receipt && Array.isArray(raw.targets)) {
+      const followUps = readGoalFollowUps(raw.followUps, openMap, options.sessionTools);
+      if (followUps.some(change => change.action === 'paused' && decision.targets.some(target =>
+        'activityId' in target && !target.intent && target.activityId === change.rootId))) {
+        throw new AgentBotDecisionProblem('scope', 'Cannot both pause and dispatch the same goal.');
+      }
+      if (followUps.length && !locked && !decision.restoreActivityId) decision.followUps = followUps;
       if (raw.open_session !== undefined) {
         if (!decision.reply || decision.restoreActivityId) throw new Error('Opening a session needs a reply.');
         decision.openSessionId = readSessionToOpen(raw.open_session, options.sessionTools, locked);
@@ -426,6 +436,12 @@ function prepareEvent(options: AgentBotRoutingOptions) {
       for (const [i, target] of decision.targets.entries()) {
         const supplied = targets[i]?.send_to_session;
         const goal = 'activityId' in target && !target.intent ? openMap.get(target.activityId) : undefined;
+        if (goal?.followUp?.state === 'paused') {
+          if (targets[i]?.resume !== true) {
+            throw new AgentBotDecisionProblem('scope', 'A paused goal requires an explicit user request to resume in the requested scope. Set resume:true only for that request.');
+          }
+          target.resumeFrom = { anchor: goal.followUp.anchor, revision: goal.followUp.revision };
+        }
         const dispatchPending = goal?.dispatchPending && !target.afterDelivery;
         const direct = supplied === undefined && dispatchPending ? { current: true as const }
           : readDirectAction(supplied, target, options.sessionTools, Boolean(goal && !goal.projects?.length && !goal.dispatchPending));

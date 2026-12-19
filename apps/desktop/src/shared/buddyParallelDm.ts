@@ -68,6 +68,17 @@ export interface AgentBotActivityIdentity {
 }
 
 export interface AgentBotInputTarget extends AgentBotActivityIdentity {
+  resumeFrom?: { anchor: string; revision: number };
+  followUp?: {
+    state: 'active' | 'waiting' | 'paused' | 'met' | 'unconfirmed';
+    permission: string | null;
+    revision: number;
+    lastPosition?: number;
+    pausedAt?: number;
+    summary?: string;
+    attempts?: { event: string; evidence: string }[];
+    execution?: { sessionId: string; inputId: string; at: number };
+  };
   goalUpdate?: { title: string; description: string };
   executionNote?: { sessionId: string; progress: string; at: number };
   directSession?: { projectPath: string | null } | { sessionId: string; delivery?: 'steer' } | { current: true; delivery?: 'steer' };
@@ -100,6 +111,7 @@ export interface AgentBotInputTarget extends AgentBotActivityIdentity {
 
 export interface AgentBotReceiptSource {
   messageId: string;
+  coveredRootIds?: string[];
   rootId: string;
   depth: number;
   ownerInputId?: string;
@@ -111,6 +123,7 @@ export interface AgentBotReceiptSource {
 
 export interface ParallelBuddyMeta extends AgentBotActivityIdentity {
   rootId: string;
+  coveredGoals?: { rootId: string; inputIds: string[] }[];
   messageKind?: AgentBotMessageKind;
   origin?: 'owner_input' | 'execution_signal' | 'activity_post';
   receipt?: AgentBotReceiptSource;
@@ -147,10 +160,16 @@ export function readParallelBuddyMeta(value: unknown): ParallelBuddyMeta | undef
   const meta = (value as { buddyParallel?: ParallelBuddyMeta } | null)?.buddyParallel;
   if (typeof meta?.rootId !== 'string' ||
       !['accepted', 'running', 'completed', 'failed', 'interrupted'].includes(meta.state)) return undefined;
+  if (meta.coveredGoals !== undefined && (!Array.isArray(meta.coveredGoals)
+    || meta.coveredGoals.some(goal => typeof goal?.rootId !== 'string' || !Array.isArray(goal.inputIds)
+      || goal.inputIds.some(id => typeof id !== 'string')))) return undefined;
   return meta;
 }
 
 export function parallelBuddyTargets(meta: ParallelBuddyMeta): readonly AgentBotInputTarget[] {
+  if (!meta.targets && meta.inputIds && meta.coveredGoals?.length) {
+    return [...new Set([meta.rootId, ...meta.coveredGoals.map(goal => goal.rootId)])].map(rootId => ({ rootId, state: meta.state }));
+  }
   return meta.targets ?? [{
     rootId: meta.rootId,
     state: meta.state,

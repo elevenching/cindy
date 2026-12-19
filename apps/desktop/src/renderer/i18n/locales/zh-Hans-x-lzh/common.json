@@ -13519,6 +13519,7 @@
       "activityNameJoinerLast": "、",
       "activity": {
         "discussionLimit": "自议已止，可示其所向而续。",
+        "followUpPaused": "恐重行其事，暂止于此。欲续，告我下步所为。",
         "companion": "同伴之回复",
         "companionOne": "同伴 {{names}} 之回复",
         "companionOther": "同伴 {{names}} 之回复",

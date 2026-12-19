@@ -166,7 +166,7 @@ interface ActivityContext {
   missingReceipt?: { inputId: string; outputId?: string; sessionId: string; nativeFailure?: boolean;
     needsAction?: boolean; actionDelivered?: boolean; unverifiedAnswer?: string };
   publication?: { sessionId: string; text: string; sourceRevision: number; conclusion?: string; outputId?: string;
-    failed?: boolean; includes?: { id: string; revision: number }[];
+    failed?: boolean; uncertain?: boolean; includes?: { id: string; revision: number; rootId?: string; inputIds?: string[] }[];
     replyToClientId?: string; turnId?: string };
   currentReply?: BuddyActivityCurrentReply & { sessionId: string; text: string; conclusion: string; sourceRevision: number };
 }
@@ -392,7 +392,8 @@ interface Ports {
   resumeDuplexCloseout?(checkpoint: DuplexCloseoutCheckpoint, sendOrdinaryCheckpoint: () => Promise<SendResult>): void;
   publish(sessionId: string, clientId: string, message: string,
     stillNeeded?: () => boolean | Promise<boolean>, replyToClientId?: string,
-    duplexSources?: { rootId: string; inputIds: string[]; messageKind?: AgentBotMessageKind; turnId?: string },
+    duplexSources?: { rootId: string; inputIds: string[]; messageKind?: AgentBotMessageKind; turnId?: string;
+      coveredGoals?: { rootId: string; inputIds: string[] }[] },
     questionSource?: BuddyActivityQuestionSource): Promise<void>;
   closeout?(input: { sessionId: string; parentSessionId: string; finishedReportAt: number; botId: string }): void;
 }
@@ -794,8 +795,11 @@ async function deliverResult(ports: ReceiptPorts, row: Row) {
     return fail('NOT_FOUND', 'The intended recipient of this result is unavailable.');
   const verifiedRecipient = () => canonicalMatches(ports, row, publication.sessionId);
   if (duplex) {
+    const coveredGoals = publication.includes?.flatMap(item => item.rootId && item.inputIds?.length
+      ? [{ rootId: item.rootId, inputIds: item.inputIds }] : []);
     await ports.publish(publication.sessionId, resultClientId(row), publication.text,
       verifiedRecipient, parallelReplyToClientId, { rootId: duplex.rootId, inputIds: duplex.inputIds,
+        ...(coveredGoals?.length && { coveredGoals }),
         ...(publication.turnId && { turnId: publication.turnId }) });
   } else {
     await ports.publish(publication.sessionId, resultClientId(row), publication.text, verifiedRecipient, parallelReplyToClientId);
@@ -811,7 +815,8 @@ async function deliverResult(ports: ReceiptPorts, row: Row) {
     await updateActivity(ports, pending, { status: 'completed', completedAt: Date.now(), completionDeliveredAt: Date.now(),
       contextRefsJson: JSON.stringify({ ...ctx, phase: 'completed', directHeld: undefined, checkpoint: undefined,
         publication: { sessionId: held.parent, text: publication.text, conclusion: ctx.conclusion, sourceRevision: held.revision,
-          failed: held.failed, outputId: resultClientId(row) } }) });
+          failed: held.failed, uncertain: Boolean(ctx.missingReceipt || ctx.checkpoint?.nativeFailure || ctx.checkpoint?.idleTimeout),
+          outputId: resultClientId(row) } }) });
     await ports.settleDuplexTargets?.(held.parent, held.rootId, held.inputIds);
   }
   const delivered = await updateActivity(ports, row, { completionDeliveredAt: Date.now() });
@@ -1929,6 +1934,7 @@ export function createBuddyActivityService() {
       }
       return {
         rootId: goals.rootId,
+        projectScope: ctx.projectPath ?? null,
         direct: Boolean(ctx.duplex?.direct),
         directResult: directResult(row, ctx),
         held: ctx.directHeld === true,
@@ -1939,7 +1945,8 @@ export function createBuddyActivityService() {
         sessionId: childSessionId,
         inputIds: goals.inputIds,
         conclusion: row.completionDeliveredAt ? ctx.publication?.conclusion ?? ctx.publication?.text : undefined,
-        delivery: row.completionDeliveredAt ? { clientId: ctx.publication?.outputId ?? resultClientId(row), finishedAt: ctx.finishedReportAt } : undefined,
+        delivery: row.completionDeliveredAt ? { clientId: ctx.publication?.outputId ?? resultClientId(row), finishedAt: ctx.finishedReportAt,
+          ...(ctx.publication?.uncertain && { uncertain: true }) } : undefined,
         outputArtifacts: row.outputArtifactsJson,
         startedAt: row.acceptedAt ?? row.createdAt,
         updatedAt: row.updatedAt,
@@ -2177,7 +2184,9 @@ export function createBuddyActivityService() {
       const completed = await moveActivity(ports, row, {
         ...ctx, directHeld: undefined, checkpoint: undefined, missingReceipt: undefined,
         publication: { sessionId: result.parent, text: reply, conclusion: ctx.conclusion, sourceRevision: result.revision,
-          failed: result.failed, includes: included.map(item => ({ id: item.activityId, revision: item.revision })) },
+          uncertain: Boolean(ctx.missingReceipt || ctx.checkpoint?.nativeFailure || ctx.checkpoint?.idleTimeout),
+          failed: result.failed, includes: included.map(item => ({ id: item.activityId, revision: item.revision,
+            rootId: item.rootId, inputIds: item.inputIds })) },
       }, 'completed');
       return (await deliverResult(ports, completed)).ok;
     });

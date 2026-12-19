@@ -13570,6 +13570,7 @@
       "activityNameJoinerLast": ", dan ",
       "activity": {
         "discussionLimit": "Diskusi otomatis dijeda. Beri arahan untuk melanjutkan.",
+        "followUpPaused": "Saya menjeda tindak lanjut tujuan ini agar tidak mengulangi langkah yang sama. Saat ingin melanjutkan, beri tahu saya langkah berikutnya.",
         "companion": "balasan Rekan",
         "companionOne": "balasan {{names}}",
         "companionOther": "balasan {{names}}",

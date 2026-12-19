@@ -34,6 +34,18 @@ export const duplexPaused = sql<number>`json_extract(duplex_target.value, '$.pau
 
 export const duplexRootInput = sql<string>`coalesce(json_extract(duplex_target.value, '$.rootInputId'), ${duplexRoot})`;
 
+export const deliveryScopes = sql`json_each(json_insert(coalesce(json_extract(${duplexMetaJson},
+  '$.buddyParallel.coveredGoals'), '[]'), '$[#]', json_object('rootId', json_extract(${duplexMetaJson}, '$.buddyParallel.rootId'),
+  'inputIds', json_extract(${duplexMetaJson}, '$.buddyParallel.inputIds')))) as delivery_scope`;
+export const deliveryRoot = sql<string>`json_extract(delivery_scope.value, '$.rootId')`;
+export const deliveryInputs = sql`json_each(delivery_scope.value, '$.inputIds') as delivery_input`;
+export const deliveryInput = sql<string>`delivery_input.value`;
+
+export function deliveryCovers(rootId: string, inputId: string) {
+  return sql`exists (select 1 from ${deliveryScopes} join ${deliveryInputs}
+    where ${deliveryRoot} = ${rootId} and ${deliveryInput} = ${inputId})`;
+}
+
 export async function hasPendingAgentBotOwnerInput(owner: Ledger, sessionId: string, rootId: string, coveredInputs: readonly string[]) {
   const [row] = await owner.db.select({ id: messages.id }).from(messages)
     .innerJoin(sessions, eq(sessions.id, messages.sessionId))
@@ -285,7 +297,7 @@ export async function readAgentBotControlSource(
   if (!row || !binding || !roots.length) return;
   const target = roots.length === 1 ? parallelBuddyTarget(binding, roots[0]!) : undefined;
   if (delivered) {
-    if (!target?.afterDelivery || target.intent
+    if (!target?.afterDelivery || target.intent || target.followUp?.state === 'paused' || target.followUp?.state === 'unconfirmed'
       || target.state !== 'completed' || target.afterDeliveryPermission !== delivered.permissionMode) return;
   } else if (!['accepted', 'running'].includes(binding.state)
     || binding.targets && roots.some(id => parallelBuddyTarget(binding, id)?.state !== 'running')) return;
@@ -629,7 +641,9 @@ export function indexAgentBotTurns(rows: readonly {
     const meta = readParallelBuddyMeta(row.meta);
     if (row.role !== 'assistant' || !meta || !row.id) continue;
     const answer = { answerId: row.id, answerExcerpt: extractPlainText(row.content) };
-    for (const inputId of meta.inputIds ?? []) answers.set(key(meta.rootId, inputId), answer);
+    for (const scope of [meta, ...meta.coveredGoals ?? []]) {
+      for (const inputId of scope.inputIds ?? []) answers.set(key(scope.rootId, inputId), answer);
+    }
   }
   return rows.flatMap(row => {
     const meta = readParallelBuddyMeta(row.meta);

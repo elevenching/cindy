@@ -5,7 +5,7 @@ import { parallelBuddyTargets, readParallelBuddyMeta } from '../../shared/buddyP
 import { agentBotActivityRouteKey } from '../../shared/botDmThread.js';
 import { extractPlainText } from './agentHandoff.js';
 import { agentBotAttachmentSummary } from './agentBotAttachments.js';
-import { agentBotEvidenceTurnId } from './agentBotLedger.js';
+import { agentBotEvidenceTurnId, deliveryCovers } from './agentBotLedger.js';
 
 export const startupTargetKey = (inputId: string, rootId: string) => JSON.stringify([inputId, rootId]);
 
@@ -63,10 +63,9 @@ export async function collectAgentBotStartupWork(
         .where(and(eq(messages.sessionId, input.parent), eq(messages.role, 'assistant'), isNull(messages.rewindAt),
           or(isNull(sessions.clearedAt), gt(messages.createdAt, sessions.clearedAt)),
           sql`json_extract(${raw}, '$.buddyParallel.surface') = 'agent-duplex'
-            and json_extract(${raw}, '$.buddyParallel.rootId') = ${target.rootId}
             and json_extract(${raw}, '$.turnCompleted') = 1
             and coalesce(json_extract(${raw}, '$.buddyParallel.messageKind'), 'delivery') = 'delivery'
-            and exists (select 1 from json_each(${raw}, '$.buddyParallel.inputIds') ids where ids.value = ${input.id})`))
+            and ${deliveryCovers(target.rootId, input.id)}`))
         .limit(1);
       const answer = !published && !target.intent && lane && await hasAnswer(lane.id,
         meta.receipt ? agentBotEvidenceTurnId(target.rootId, input.id, 'review')

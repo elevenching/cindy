@@ -294,18 +294,29 @@ export async function readAgentBotActivityInbox(
   const sources = new Map(sourceRows.map(row => [row.root, row]));
   const goalTitle = sql<string | null>`json_extract(duplex_target.value, '$.goalUpdate.title')`;
   const failureReason = sql<string | null>`case when ${state} = 'failed' then json_extract(duplex_target.value, '$.failureReason') end`;
-  const updates = await db.select({ root, goalTitle, failureReason, noteAt,
+  const followUp = sql<string | null>`case when json_type(duplex_target.value, '$.followUp') = 'object'
+    then json_extract(duplex_target.value, '$.followUp') end`;
+  const updates = await db.select({ root, goalTitle, failureReason, noteAt, followUp, anchor: messages.clientId,
+    owner: sql<number>`json_extract(${duplexMetaJson}, '$.buddyParallel.receipt') is null
+      and json_extract(${duplexMetaJson}, '$.buddyParallel.systemEvent') is null`,
     noteSession: sql<string | null>`json_extract(duplex_target.value, '$.executionNote.sessionId')`,
     progress: sql<string | null>`json_extract(duplex_target.value, '$.executionNote.progress')`,
     description: sql<string | null>`json_extract(duplex_target.value, '$.goalUpdate.description')` }).from(messages)
     .innerJoin(duplexTargets, sql`true`)
     .where(and(visibleInChat, inArray(root, ids), duplexSurface, excludeInputId ? ne(messages.clientId, excludeInputId) : undefined,
-      or(isNotNull(goalTitle), gt(noteAt, 0), sql`length(trim(${failureReason})) > 0`)))
+      or(isNotNull(goalTitle), gt(noteAt, 0), sql`length(trim(${failureReason})) > 0`,
+        sql`json_extract(duplex_target.value, '$.directSession') is not null or json_extract(duplex_target.value, '$.intent') is not null`)))
     .orderBy(desc(messages.createdAt), desc(sql`${messages}.rowid`));
   const goals = new Map<string, { title: string; description: string }>();
   const notes = new Map<string, typeof updates[number]>();
   const failureReasons = new Map<string, string>();
+  const tracking = new Map<string, AgentBotActivityItem['followUp']>();
   for (const row of updates) {
+    if (row.owner && row.anchor && !tracking.has(row.root)) {
+      const record = row.followUp && JSON.parse(row.followUp);
+      tracking.set(row.root, record ? { anchor: row.anchor, revision: record.revision, state: record.state,
+        ...(record.summary && { summary: record.summary }) } : undefined);
+    }
     if (row.noteSession && row.progress && !notes.has(row.noteSession)) notes.set(row.noteSession, row);
     if (row.goalTitle && row.description && !goals.has(row.root)) goals.set(row.root, { title: row.goalTitle, description: row.description });
     if (row.failureReason && !failureReasons.has(row.root)) failureReasons.set(row.root, row.failureReason);
@@ -354,11 +365,13 @@ export async function readAgentBotActivityInbox(
     const original = projects.get(row.root) ?? [];
     const phases = original.map(({ view }) => execution(view.sessionId)?.goal?.state ?? view.phase);
     const reviewing = phases.includes('reviewing');
+    const followUp = row.archivedAt === null ? tracking.get(row.root) : undefined;
     const state: AgentBotActivityItem['state'] =
-      phases.includes('waiting') || (lane && pending(lane.id)) ? 'waiting'
+      followUp?.state === 'paused' || followUp?.state === 'unconfirmed' || phases.includes('waiting') || (lane && pending(lane.id)) ? 'waiting'
         : (reviewing ? row.pendingDispatch : row.running) || (lane && activityRunning(lane.id)) || phases.some(phase =>
           phase === 'running' || projectPhaseToSummaryState(phase) === 'running') || original.some(({ view }) =>
           view.phase === 'reviewing' && view.sessionId && !execution(view.sessionId) && activityRunning(view.sessionId)) ? 'running'
+        : followUp?.state === 'waiting' ? 'reviewing'
         : judgments.length && phases.includes('failed') ? 'failed'
         : reviewing ? 'reviewing'
         : judgments.length ? 'completed'
@@ -375,6 +388,7 @@ export async function readAgentBotActivityInbox(
         ?? original.find(({ view }) => view.phase === 'failed' && !execution(view.sessionId)?.goal)?.view.progress
       : failureReasons.get(row.root) : undefined;
     return { rootId: row.root, title,
+      ...(followUp && { followUp }),
       ...(description && { description }),
       sessionId: lane?.id ?? null, updatedAt: row.updatedAt, state,
       ...(judgments.length && { executionUpdated: true as const }),

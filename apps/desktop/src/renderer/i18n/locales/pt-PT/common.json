@@ -13702,6 +13702,7 @@
       "activityNameJoinerLast": " e ",
       "activity": {
         "discussionLimit": "A discussão automática foi interrompida. Indique como continuar.",
+        "followUpPaused": "Suspendi o acompanhamento deste objetivo para evitar repetir passos. Quando quiser continuar, indique o próximo passo.",
         "companion": "a resposta de um amigo",
         "companionOne": "a resposta de {{names}}",
         "companionOther": "as respostas de {{names}}",

@@ -7,7 +7,8 @@ import { AgentBotDecisionProblem, agentBotDecisionObject, type AgentBotAction, t
 import { redactLocalPathText } from './coldPiRehydrationFailure.js';
 import { AgentBotModelSwitchUnavailable, AgentBotRouterModelUnavailable, AgentBotRoutingUnavailable, type AgentBotRoutingRuntime } from './agentBotRoutingRuntime.js';
 import type { AgentBotActivityIdentity, AgentBotCollaborationMode, AgentBotReceiptSource, AgentBotContextTurnRef, AgentBotInputTarget, AgentBotRouteContext, AgentBotRoutingIssue, AgentBotTargetIntent, ParallelBuddyInput, ParallelBuddyMeta } from '../../shared/buddyParallelDm.js';
-import type { AgentBotActivityArchiveResult, AgentBotActivityCloseout } from '../../shared/agentBotActivities.js';
+import type { AgentBotActivityArchiveResult, AgentBotActivityCloseout, AgentBotActivityItem } from '../../shared/agentBotActivities.js';
+import type { GoalFollowUp } from './agentBotGoalFollowUpCore.js';
 
 import {
   deriveActivityLifecycleStatus,
@@ -43,6 +44,7 @@ export function agentBotMergedReplyInstruction(inputs: readonly (Input & { part?
 }
 
 export interface ActivitySummary {
+  followUp?: AgentBotActivityItem['followUp'];
   description?: string;
   dispatchPending?: boolean;
   id: string;
@@ -99,6 +101,7 @@ interface RoutingContextIndex {
 }
 
 export type RouteTarget = ({ activityId: string; intent?: AgentBotTargetIntent } | { new: NonNullable<AgentBotInputTarget['new']> }) & {
+  resumeFrom?: AgentBotInputTarget['resumeFrom'];
   goalUpdate?: AgentBotInputTarget['goalUpdate'];
   directSession?: AgentBotInputTarget['directSession'];
   part?: string;
@@ -110,6 +113,7 @@ export type RouteTarget = ({ activityId: string; intent?: AgentBotTargetIntent }
 } & AgentBotActivityIdentity & AgentBotAuthority;
 
 export interface RouteNotice {
+  followUps?: GoalFollowUp[];
   openSessionId?: string;
   hold?: boolean;
   reply?: string;
@@ -575,6 +579,7 @@ export interface AgentBotDuplexPorts {
   duplicateLifecycleNotice?(input: Input, rootId: string): Promise<void>;
   skip?(input: Input, outcome?: 'displayed' | 'clarifying'): Promise<void>;
   reserveReceipt?(input: Input, targets: readonly AgentBotInputTarget[]): Promise<boolean | AgentBotInputTarget[]>;
+  followUp?(input: Input, decisions: GoalFollowUp[], current: () => boolean): Promise<void>;
   bind(input: Input, rootId: string, targets?: AgentBotInputTarget[], batchCandidates?: ReadonlyMap<string, 'available' | 'closing'>): Promise<void | AgentBotInputTarget[]>;
   run(batch: AgentBotDuplexRun, signal: AbortSignal): Promise<string | AgentBotRunReplyObject>;
   publish(rootId: string, inputs: Input[], text: string, statusOnly?: true): Promise<{
@@ -836,7 +841,21 @@ export function createAgentBotDuplex(ownerBurstMs = 0) {
       try {
         const results = batch.some(job => job.ownerDecision) ? await decide(signal) : await observeBackground(chat, decide);
         if (results.length !== batch.length) throw new Error('Incomplete Agent Bot batch.');
-        decisions = results;
+        const userTargets = new Set<string>();
+        const latest = new Map<string, GoalFollowUp>();
+        for (const [index, result] of results.entries()) {
+          if (!('targets' in result)) continue;
+          if (batch[index]?.ownerDecision) {
+            for (const target of result.targets) if ('activityId' in target) userTargets.add(target.activityId);
+          }
+          for (const change of result.followUps ?? []) {
+            if (latest.get(change.rootId)?.action !== 'paused') latest.set(change.rootId, change);
+          }
+        }
+        decisions = results.map(result => 'targets' in result && result.followUps ? {
+          ...result, followUps: result.followUps.filter(change => latest.get(change.rootId) === change
+            && (change.action === 'paused' || !userTargets.has(change.rootId))),
+        } : result);
       } catch (error) {
         if (signal.aborted) return;
         if (error instanceof DeferredObservation && !batch.some(job => job.retriedBackground)) throw error;
@@ -1224,6 +1243,7 @@ export function createAgentBotDuplex(ownerBurstMs = 0) {
           ...(target.afterDelivery && { afterDelivery: target.afterDelivery }),
           ...(target.assignment && { assignment: target.assignment }),
           ...(target.directSession && { directSession: target.directSession }),
+          ...(target.resumeFrom && { resumeFrom: target.resumeFrom }),
           ...(target.goalUpdate && { goalUpdate: target.goalUpdate }),
           part: target.part, context: target.context, attachmentIds: target.attachmentIds, useQuote: target.useQuote,
           groupScope: grants.get(rootId)?.scope ?? target.groupScope,
@@ -1240,6 +1260,12 @@ export function createAgentBotDuplex(ownerBurstMs = 0) {
         }
         await ports.waitUntilReady(signal);
         signal.throwIfAborted();
+        if ('targets' in decision && decision.followUps?.length && !input.systemEvent && !pinnedRoot) {
+          const changes = decision.followUps.filter(change => !routes.some(route =>
+            'activityId' in route && route.activityId === change.rootId) && (!retryAlone || change.action !== 'continue'));
+          if (changes.length) await ports.followUp?.(input, changes, () => !signal.aborted
+            && !chat.decisions.some(job => job.ownerDecision)).catch(ports.warn);
+        }
         if (input.receipt && targets.length) {
           const reserved = await ports.reserveReceipt?.(input, targets);
           targets = Array.isArray(reserved) ? reserved : reserved ? targets : [];

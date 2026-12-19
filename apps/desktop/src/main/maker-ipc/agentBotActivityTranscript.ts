@@ -165,6 +165,11 @@ export async function readAgentBotActivityTranscript(
       or(isNull(source), inArray(source, boundInputs)),
       sql`not exists (select 1 from json_each(${publicationInputs}) as activity_source
         where ${notInArray(sql`activity_source.value`, boundInputs)})`),
+    and(duplexSurface, sql`exists (select 1 from json_each(${duplexMetaJson}, '$.buddyParallel.coveredGoals') as covered
+      where json_extract(covered.value, '$.rootId') = ${rootId}
+        and json_array_length(covered.value, '$.inputIds') > 0
+        and not exists (select 1 from json_each(covered.value, '$.inputIds') as covered_input
+          where ${notInArray(sql`covered_input.value`, boundInputs)}))`),
     legacyPublication && and(isNull(publicationRoot), inArray(source, boundInputs), legacyPublication)));
   const publicationKind = sql`json_extract(${duplexMetaJson}, '$.buddyParallel.messageKind')`;
   const execution = input.executionResult;

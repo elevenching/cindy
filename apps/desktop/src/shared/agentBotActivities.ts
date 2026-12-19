@@ -49,6 +49,7 @@ export interface AgentBotActivityLifecycle {
 
 export interface AgentBotActivityItem {
   rootId: string;
+  followUp?: { anchor: string; revision: number; state: 'active' | 'waiting' | 'paused' | 'met' | 'unconfirmed'; summary?: string };
   title: string;
   description?: string;
   materials?: string[];

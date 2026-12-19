@@ -13585,6 +13585,7 @@
       "activityNameJoinerLast": ", and ",
       "activity": {
         "discussionLimit": "Automatic discussion paused. Add direction to continue.",
+        "followUpPaused": "I paused work on this goal to avoid repeating steps. Tell me what to do next when you’re ready.",
         "companion": "a buddy's reply",
         "companionOne": "{{names}}'s reply",
         "companionOther": "{{names}}'s replies",

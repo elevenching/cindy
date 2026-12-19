@@ -13519,6 +13519,7 @@
       "activityNameJoinerLast": "、",
       "activity": {
         "discussionLimit": "自動討論を一時停止しました。続けるには方向性を示してください。",
+        "followUpPaused": "同じ作業の繰り返しを避けるため、この目標への対応を一時停止しました。再開するときは、次に何をするか教えてください。",
         "companion": "仲間の返信",
         "companionOne": "仲間 {{names}}の返信",
         "companionOther": "仲間 {{names}}の返信",

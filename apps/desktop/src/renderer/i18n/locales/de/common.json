@@ -13586,6 +13586,7 @@
       "activityNameJoinerLast": " und ",
       "activity": {
         "discussionLimit": "Die automatische Diskussion wurde pausiert. Gib eine Richtung vor, um fortzufahren.",
+        "followUpPaused": "Ich habe die Arbeit an diesem Ziel pausiert, um Schritte nicht zu wiederholen. Sag mir, wie es weitergehen soll, wenn du bereit bist.",
         "companion": "die Antwort eines Freundes",
         "companionOne": "die Antwort von {{names}}",
         "companionOther": "die Antworten von {{names}}",

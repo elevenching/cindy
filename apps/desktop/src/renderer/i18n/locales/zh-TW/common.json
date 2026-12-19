@@ -13519,6 +13519,7 @@
       "activityNameJoinerLast": "、",
       "activity": {
         "discussionLimit": "自動討論已暫停。你可以補充方向後繼續。",
+        "followUpPaused": "為避免重複執行，我已暫停跟進這個目標。需要繼續時，告訴我下一步要做什麼。",
         "companion": "夥伴的回覆",
         "companionOne": "夥伴 {{names}} 的回覆",
         "companionOther": "夥伴 {{names}} 的回覆",

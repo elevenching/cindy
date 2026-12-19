@@ -1145,6 +1145,86 @@ const sessionTools = {
   tasks: [{ sessionId: 'S', title: '运输', activityId: '运输', projectPath: '/work', phase: 'working', queued: 0, url: 'cindy://session/S' }],
 };
 
+it('keeps follow-up proposals distinct from receipt routing and binds them to current finished work', async () => {
+  const tasks = ['甲', '乙', '丙', '丁'].map(activityId => ({
+    ...sessionTools.tasks[0]!, activityId, sessionId: `task-${activityId}`, phase: 'completed',
+  }));
+  const goals = tasks.map(({ activityId }) => ({
+    id: activityId, kind: 'project' as const, goal: activityId, pendingInputs: [],
+    followUp: { anchor: 'initial', revision: 7, state: activityId === '丙' ? 'paused' as const : 'waiting' as const },
+  }));
+  const followUps = tasks.map(({ activityId, sessionId }) => ({
+    activityId, sessionId: activityId === '丁' ? 'task-甲' : sessionId, action: 'continue', summary: '前置提交已推送，核对交付',
+    ...(activityId === '乙' && { newSession: true }),
+  }));
+  const receipt = { rootId: '甲', messageId: 'answer', depth: 1 };
+  const fixture = await classifier({ targets: [], followUps }, { targets: [], followUps });
+  const options = { activities: goals, sessionTools: { ...sessionTools, tasks }, receipt };
+  const result = await routeAgentBotInput(fixture.options('event', '交付进度', options));
+  expect(result).toMatchObject({ targets: [], followUps: [
+    { rootId: '甲', anchor: 'initial', revision: 7, sessionId: 'task-甲' },
+    { rootId: '乙', anchor: 'initial', revision: 7, sessionId: 'task-乙', newSession: true },
+  ] });
+  expect(await routeAgentBotInput(fixture.options('observe', '进展', {
+    ...options, receipt: { ...receipt, observeOnly: true },
+  }))).toEqual(empty);
+});
+
+it('applies follow-up decisions on the receipt queue even without legacy targets', async () => {
+  const fixture = queue();
+  const changes = ['采购', '运输'].map(rootId => ({
+    rootId, action: 'continue' as const, summary: '核对交付', sessionId: rootId, anchor: '原始要求', revision: 1,
+  }));
+  fixture.ports.decide = async () => ({ ...empty, followUps: changes });
+  fixture.ports.followUp = async (input, decisions, current) => {
+    if (current()) fixture.trace.push(input.clientId + ' ' + decisions.map(item => item.rootId).join(' '));
+  };
+  await fixture.receipt('result');
+  await vi.waitFor(() => expect(fixture.trace).toContain('skip result'));
+  expect(fixture.trace).toEqual(['receive result', 'result 采购 运输', 'skip result']);
+});
+
+it('applies a same-batch user pause before automatic dispatch while leaving independent work alone', async () => {
+  const fixture = queue();
+  const change = { rootId: '运输', summary: '等提交', sessionId: 'S', anchor: 'request', revision: 1 };
+  const applied: string[] = [];
+  fixture.ports.decideBatch = async () => [
+    { ...empty, followUps: [{ ...change, action: 'waiting' }] },
+    { ...empty, followUps: [{ ...change, action: 'continue' }, { ...change, rootId: '采购', action: 'continue' }] },
+    { ...empty, reply: '已暂停运输', followUps: [{ ...change, action: 'paused' }] },
+  ];
+  fixture.ports.followUp = async (_, changes) => {
+    applied.push(...changes.map(item => item.rootId + ' ' + item.action));
+  };
+  await fixture.start();
+  await fixture.receipt('waiting');
+  await fixture.receipt('ready');
+  await fixture.submit('pause');
+  fixture.release.resolve();
+  await vi.waitFor(() => expect(fixture.trace).toContain('skip pause'));
+  expect(applied).toEqual(['采购 continue', '运输 paused']);
+});
+
+it('records a pause without dispatch and requires explicit resumption on the user work target', async () => {
+  const goal = { id: '运输', kind: 'project' as const, goal: '运输', pendingInputs: [],
+    followUp: { anchor: 'original', revision: 0, state: 'active' as const } };
+  const followUps = [{ activityId: '运输', action: 'paused', summary: '等我决定' }];
+  const fixture = await classifier({ targets: [], reply: '已暂停', followUps });
+  expect(await routeAgentBotInput(fixture.options('pause', '运输先别做', { activities: [goal], sessionTools })))
+    .toMatchObject({ targets: [], followUps: [{ rootId: '运输', action: 'paused' }] });
+  const options = { sessionTools, activities: [{ ...goal, followUp: { ...goal.followUp, state: 'paused' as const } }] };
+  const target = { activityId: '运输', send_to_session: { target_session_id: 'S' } };
+  const proposed = { targets: [target], reply: '我会接着核对' };
+  const conflict = { ...proposed, followUps };
+  const contradictory = await classifier(conflict, conflict);
+  await expect(routeAgentBotInput(contradictory.options('pause', '先停下', { activities: [goal], sessionTools }))).rejects.toThrow();
+  const repair = await classifier(proposed, proposed);
+  await expect(routeAgentBotInput(repair.options('status', '进展呢', options))).rejects.toThrow();
+  const resume = await classifier({ ...proposed, targets: [{ ...target, resume: true }] });
+  expect(await routeAgentBotInput(resume.options('resume', '继续核对', options)))
+    .toMatchObject({ targets: [{ activityId: '运输', directSession: { sessionId: 'S' } }] });
+});
+
 it.each(['drop', 'reorder', 'invalid', 'flagOnly'])('asks without dispatch when shared existing work cannot be repaired (%s)', async change => {
   const targets = activities.map(({ id }) => ({ activityId: id, send_to_session: { target_session_id: id } }));
   const tools = { ...sessionTools, tasks: activities.map(({ id }) => ({ ...sessionTools.tasks[0]!, activityId: id, sessionId: id })) };

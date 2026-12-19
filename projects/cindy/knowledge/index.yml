@@ -16,13 +16,13 @@ artifacts:
     kind: document
     path: knowledge/docs/architecture/agent-bot-full-duplex.md
     objects: [agent-bot-full-duplex]
-    sources: [agent-bot-duplex-spec, duplex-direct, duplex-goal-review, duplex-partner-panel, duplex-desktop, duplex-router, duplex-discriminator, duplex-reuse-policy, duplex-room, duplex-mirror, duplex-mobile, duplex-timeline, duplex-lane, duplex-workspace, duplex-project, duplex-review, duplex-host, duplex-control, duplex-routing-runtime, duplex-native-turn, duplex-tasks, duplex-attachments, duplex-idle, duplex-closeout]
+    sources: [agent-bot-duplex-spec, duplex-direct, duplex-goal-review, duplex-goal-follow-up, duplex-partner-panel, duplex-desktop, duplex-router, duplex-discriminator, duplex-reuse-policy, duplex-room, duplex-mirror, duplex-mobile, duplex-timeline, duplex-lane, duplex-workspace, duplex-project, duplex-review, duplex-host, duplex-control, duplex-routing-runtime, duplex-native-turn, duplex-tasks, duplex-attachments, duplex-idle, duplex-closeout]
   - id: agent-bot-system-one-history-document
     title: System 1 会话历史与前缀缓存
     kind: document
     path: knowledge/docs/architecture/agent-bot-system-one-history.md
     objects: [agent-bot-system-one-history]
-    sources: [agent-bot-duplex-spec, duplex-direct, duplex-desktop, duplex-discriminator, duplex-host, duplex-router, duplex-routing-runtime, duplex-model-runtime, duplex-cache-diagnostics, duplex-reuse-policy, duplex-tasks]
+    sources: [agent-bot-duplex-spec, duplex-direct, duplex-goal-follow-up, duplex-desktop, duplex-discriminator, duplex-host, duplex-router, duplex-routing-runtime, duplex-model-runtime, duplex-cache-diagnostics, duplex-reuse-policy, duplex-tasks]
 sources:
   - id: agent-bot-duplex-spec
     title: Agent Bot 双全工产品契约
@@ -38,6 +38,11 @@ sources:
     kind: code
     scope: { kind: service, id: desktop }
     path: src/main/maker-ipc/agentBotGoalReview.ts
+  - id: duplex-goal-follow-up
+    title: 目标的事件跟进、暂停与续办校验
+    kind: code
+    scope: { kind: service, id: desktop }
+    path: src/main/maker-ipc/agentBotGoalFollowUpCore.ts
   - id: duplex-partner-panel
     title: 伙伴面板的目标与任务导航
     kind: code
