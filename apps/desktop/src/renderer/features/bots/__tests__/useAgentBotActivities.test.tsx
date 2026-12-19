@@ -84,3 +84,42 @@ it.each(['lane', null])('restores earlier pages only for the activity being read
     vi.unstubAllGlobals();
   }
 });
+
+it.each(['list', 'summary', 'detail'])('refreshes %s when a direct execution asks or dismisses a question', async surface => {
+  vi.useFakeTimers();
+  const rows = (state: 'running' | 'waiting'): AgentBotActivityItem[] => [{
+    rootId: 'root', title: 'Goal', sessionId: null, updatedAt: 1, state, canSupplement: true,
+    projects: [{ id: 'project', title: 'Task', sessionId: 'execution', phase: state === 'waiting' ? 'waiting' : 'working',
+      progress: null, workbenchUrl: null, revision: 1 }],
+  }];
+  const read = vi.fn().mockResolvedValueOnce(rows('running')).mockResolvedValueOnce(rows('waiting')).mockResolvedValue(rows('running'));
+  const subscribe = () => () => {};
+  let request!: (event: { sessionId: string }) => void;
+  let dismiss!: typeof request;
+  vi.stubGlobal('electronAPI', {
+    maker: {
+      listAgentBotActivities: read, onBuddyActivityChanged: subscribe,
+      onInteractionRequest: (callback: typeof request) => { request = callback; return subscribe(); },
+      onInteractionDismissed: (callback: typeof dismiss) => { dismiss = callback; return subscribe(); },
+    },
+    localDb: { messages: { onCreated: subscribe, onDeleted: subscribe } },
+  });
+  const hook = renderHook(() => useAgentBotActivities('bot', 'lead', surface === 'detail' ? 'root' : undefined,
+    true, surface === 'detail', false, surface === 'summary' ? JSON.stringify(['root']) : undefined));
+  try {
+    request({ sessionId: 'execution' });
+    await act(async () => {});
+    await act(async () => vi.runOnlyPendingTimersAsync());
+    expect(hook.result.current.rows?.[0]?.state).toBe('waiting');
+    dismiss({ sessionId: 'other' });
+    await act(async () => vi.runOnlyPendingTimersAsync());
+    expect(read).toHaveBeenCalledTimes(2);
+    dismiss({ sessionId: 'execution' });
+    await act(async () => vi.runOnlyPendingTimersAsync());
+    expect(hook.result.current.rows?.[0]?.state).toBe('running');
+  } finally {
+    hook.unmount();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  }
+});

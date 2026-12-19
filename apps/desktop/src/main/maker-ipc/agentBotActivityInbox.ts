@@ -187,24 +187,21 @@ export function writeAgentBotActivityCloseout(
     final?.beforeWrite, final && closeoutGuard(sessionId, rootId, final));
 }
 
+type InboxProjects = readonly { rootId: string; view: BuddyActivityView; startedAt?: number; updatedAt?: number }[];
+
 export async function readAgentBotActivityInbox(
   db: DbClient['drizzle'],
   query: AgentBotActivityQuery,
   bot: { botId: string; clearedAt: number | null },
-  projectRows: readonly { rootId: string; view: BuddyActivityView; startedAt?: number; updatedAt?: number }[],
+  projectRows: InboxProjects | { active: InboxProjects; loadPage: (roots: string[]) => Promise<InboxProjects> },
   pending: (sessionId: string) => boolean,
   activityRunning: (sessionId: string) => boolean = () => false,
   excludeInputId?: string,
   completeIndex = false,
 ): Promise<AgentBotActivityItem[]> {
-  const projects = new Map<string, (typeof projectRows)[number][]>();
-  for (const row of projectRows) {
-    const existing = projects.get(row.rootId) ?? [];
-    existing.push(row);
-    projects.set(row.rootId, existing);
-  }
-  const activeProjectIds = [...projects].filter(([, rows]) =>
-    rows.some(row => row.view.phase !== 'completed' && row.view.phase !== 'failed')).map(([id]) => id);
+  const candidates = 'active' in projectRows ? projectRows.active : projectRows;
+  const activeProjectIds = [...new Set(candidates.filter(row =>
+    row.view.phase !== 'completed' && row.view.phase !== 'failed').map(row => row.rootId))];
 
   const root = duplexRoot;
   const state = duplexState;
@@ -260,6 +257,13 @@ export async function readAgentBotActivityInbox(
     .limit(query.rootId ? 1 : query.rootIds?.length ?? (completeIndex ? -1 : 40));
   if (!rows.length) return [];
   const ids = rows.map(row => row.root);
+  const page = 'active' in projectRows ? await projectRows.loadPage(ids) : projectRows;
+  const projects = new Map<string, InboxProjects[number][]>();
+  for (const row of page) {
+    const existing = projects.get(row.rootId) ?? [];
+    existing.push(row);
+    projects.set(row.rootId, existing);
+  }
   const sourceRows = await db.select({ id: messages.clientId, content: messages.content, root,
     closeout: sql<string | null>`json_extract(${duplexMetaJson},
       case when ${duplexRootInput} = ${root} then '$.agentBotCloseout'

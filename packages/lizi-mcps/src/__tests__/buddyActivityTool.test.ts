@@ -10,12 +10,19 @@ function setup() {
   const context = { agentKind: 'codex', workingDir: '/tmp', sessionId: 'lane' };
   const execute = vi.fn(async () => ({ ok: true, staged: true }));
   registerBuddyActivityTool(registry, () => context, execute);
-  return { execute, context, invoke: (args: Record<string, unknown>) => registry.call('buddy_activity', args) };
+  return { registry, execute, context, invoke: (args: Record<string, unknown>) => registry.call('buddy_activity', args) };
 }
 
 const binding = { activity_id: '11111111-1111-4111-a111-111111111111', expected_revision: 7 };
 
 describe('Agent Bot activity commands', () => {
+  it('distinguishes direct execution reports from coordination permissions', () => {
+    const description = setup().registry.get('buddy_activity')?.description;
+    expect(description).toContain('主聊直接协调执行会话');
+    expect(description).toContain('orchestration.controls');
+    expect(description).not.toContain('活动单元');
+  });
+
   it.each([
     { action: 'inspect_closeout' },
     { action: 'request_control', intent: 'closeout' },

@@ -1666,6 +1666,34 @@ it('projects only this chat’s surviving activity, with project decisions and t
   expect(history.map(row => [row.rootId, row.state])).toEqual([['a', 'completed']]);
 });
 
+it('keeps direct tasks on older pages and in archives beyond the latest hundred executions', async () => {
+  const { service, ports } = fixture();
+  const add = sqlite.prepare(`INSERT INTO bot_delegations(id,requesting_bot_id,parent_session_id,child_session_id,
+    objective,status,completion_delivered_at,created_at,updated_at,accepted_at,context_refs_json)
+    VALUES (?,'bot','lead',?,'Task','completed',?,?,?,1,?)`);
+  const message = sqlite.prepare(`INSERT INTO messages(id,session_id,client_id,role,content,agent_meta,created_at)
+    VALUES (?,'lead',?,'user','{}',?,?)`);
+  for (let i = 1; i <= 102; i++) {
+    const rootId = 'goal-' + i;
+    const id = 'execution-' + i;
+    sqlite.prepare("INSERT INTO sessions(id,source,status) VALUES (?,'desktop','active')").run(id);
+    add.run('activity:' + id, id, i, i, i, JSON.stringify({ version: 1, phase: 'completed',
+      duplex: { direct: true, rootId, inputIds: [rootId] } }));
+    message.run(rootId, rootId, JSON.stringify({ buddyParallel: { rootId, state: 'completed', surface: 'agent-duplex' } }), i);
+  }
+  const loadPage = (rootIds: string[]) => service.listDuplexProjects('lead', ports, { rootIds, exhaustive: true });
+  const active = await service.listDuplexProjects('lead', ports, { undelivered: true, exhaustive: true });
+  expect(active).toEqual([]);
+  expect(await loadPage(['goal-1', 'goal-2'])).toHaveLength(2);
+  const read = (query: Omit<Parameters<typeof readAgentBotActivityInbox>[1], 'sessionId'>) =>
+    readAgentBotActivityInbox(db, { sessionId: 'lead', ...query }, { botId: 'bot', clearedAt: null }, { active, loadPage }, () => false);
+  const first = { rootId: 'goal-1', sessionId: null, executionSessionCount: 1, projects: [{ sessionId: 'execution-1' }] };
+  expect(await read({ olderThan: { rootId: 'goal-2', updatedAt: 2 } })).toMatchObject([first]);
+  const owner = { client: { drizzle: db } as unknown as DbClient, assertCurrent() {} };
+  expect(await writeAgentBotActivityArchive(owner, 'lead', 'goal-1', 103)).toBe(true);
+  expect(await read({ archived: true })).toMatchObject([first]);
+});
+
 it('archives an exact root across inbox reads while keeping old messages, lanes and project links', async () => {
   sqlite.exec(`INSERT INTO sessions(id,source,status,title) VALUES ('lane','bot','active','Original lane');
     INSERT INTO bot_session_links(session_id,bot_id,role,route_key) VALUES

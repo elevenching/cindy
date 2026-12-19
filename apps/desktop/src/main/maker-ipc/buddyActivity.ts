@@ -1878,20 +1878,23 @@ export function createBuddyActivityService() {
     };
   }
 
-  async function listDuplexProjects(parent: string, ports: ReceiptPorts, view?: { rootId?: string; executionSessionId?: string; exhaustive?: boolean }) {
+  async function listDuplexProjects(parent: string, ports: ReceiptPorts, view?: { rootId?: string; rootIds?: readonly string[]; undelivered?: boolean; executionSessionId?: string; exhaustive?: boolean }) {
     const canonical = await getCanonical(ports.db, parent);
     ports.assertCurrent();
     if (!canonical) return [];
+    const roots = view?.rootId ? [view.rootId] : view?.rootIds;
+    const projectRoot = sql`coalesce(json_extract(${botDelegations.contextRefsJson}, '$.duplex.rootId'), (
+      select json_extract(${duplexMetaJson}, '$.buddyParallel.rootId') from ${messages}
+      where ${messages.sessionId} = ${parent} and ${messages.role} = 'user' and ${messages.rewindAt} is null
+        and ${messages.clientId} = json_extract(${botDelegations.contextRefsJson}, '$.parallelReplyToClientId')
+        and ${duplexSurface}
+    ))`;
     const rows = await ports.db.select().from(botDelegations).where(and(activityRows,
       eq(botDelegations.requestingBotId, canonical.botId), eq(botDelegations.parentSessionId, parent),
       isNotNull(botDelegations.childSessionId), isNotNull(botDelegations.acceptedAt),
       view?.executionSessionId ? eq(botDelegations.childSessionId, view.executionSessionId) : undefined,
-      view?.rootId ? sql`coalesce(json_extract(${botDelegations.contextRefsJson}, '$.duplex.rootId'), (
-        select json_extract(${duplexMetaJson}, '$.buddyParallel.rootId') from ${messages}
-        where ${messages.sessionId} = ${parent} and ${messages.role} = 'user' and ${messages.rewindAt} is null
-          and ${messages.clientId} = json_extract(${botDelegations.contextRefsJson}, '$.parallelReplyToClientId')
-          and ${duplexSurface}
-      )) = ${view.rootId}` : undefined))
+      view?.undelivered ? isNull(botDelegations.completionDeliveredAt) : undefined,
+      roots ? inArray(projectRoot, [...roots]) : undefined))
       .orderBy(desc(botDelegations.updatedAt), desc(botDelegations.id)).limit(view?.exhaustive ? -1 : view ? 100 : 48);
     ports.assertCurrent();
     const matched: { row: Row; ctx: ActivityContext; goals: { rootId: string; inputIds: string[] }; childSessionId: string }[] = [];
@@ -1899,7 +1902,7 @@ export function createBuddyActivityService() {
       const ctx = readContext(row);
       const goals = ctx.duplex ?? (ctx.parallelReplyToClientId
         ? await ports.restoreDuplexGoals?.(parent, ctx.parallelReplyToClientId) : undefined);
-      if (!goals || !row.childSessionId || (view?.rootId && goals.rootId !== view.rootId)) continue;
+      if (!goals || !row.childSessionId || (roots && !roots.includes(goals.rootId))) continue;
       matched.push({ row, ctx, goals, childSessionId: row.childSessionId });
     }
     const metaMap = matched.length && ports.resolveProjectMeta

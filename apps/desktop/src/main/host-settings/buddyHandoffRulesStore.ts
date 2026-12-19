@@ -97,7 +97,7 @@ export function startDesktopBuddyHandoffRulesSync(): void {
 const handoffRulesSection = {
   id: 'teammate-handoff-rules',
   title: '伙伴交接规则',
-  description: '当前账号下所有伙伴与 Agent Bot 活动单元共用的任务交接约定（下一轮生效，进行中的回合保持原规则）。',
+  description: '当前账号下所有伙伴与 Agent Bot 主聊共用的任务交接约定（下一轮生效，进行中的回合保持原规则）。',
   effective: 'next-turn',
   schema: z.strictObject({ rules: z.string().max(BUDDY_HANDOFF_RULES_MAX_LENGTH).optional() }),
   read: async () => {

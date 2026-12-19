@@ -24,8 +24,7 @@ export function useAgentBotActivities(botId: string, sessionId: string, target?:
     let timer: ReturnType<typeof setTimeout> | undefined;
     let reading = false;
     let dirty = false;
-    const activitySessions = new Set<string>();
-    const executionSessions = new Set<string>();
+    const linkedSessions = new Set<string>();
     const updatedDuringRead = new Set<string>();
     const usable = () => current && isDataOwnerGenerationCurrent(owner);
     const query: AgentBotActivityQuery = { sessionId, botId, rootId, ...(executionSessionId && { executionSessionId }), ...(includeTranscript && { transcript: {} }), ...(archived && { archived }) };
@@ -66,15 +65,12 @@ export function useAgentBotActivities(botId: string, sessionId: string, target?:
           rememberActivityPages(scrollKey, loadedPages);
           detail.transcript = { ...detail.transcript, next, messages: pages.reverse().flat() };
         }
-        activitySessions.clear();
-        executionSessions.clear();
+        linkedSessions.clear();
         for (const row of rows) {
-          if (row.sessionId) activitySessions.add(row.sessionId);
-          if (includeTranscript || executionSessionId) {
-            for (const project of row.projects) if (project.sessionId) executionSessions.add(project.sessionId);
-          }
+          if (row.sessionId) linkedSessions.add(row.sessionId);
+          for (const project of row.projects) if (project.sessionId) linkedSessions.add(project.sessionId);
         }
-        if ([...updatedDuringRead].some(id => activitySessions.has(id) || executionSessions.has(id))) dirty = true;
+        if ([...updatedDuringRead].some(id => linkedSessions.has(id))) dirty = true;
         setSnapshot({ key, summaryScope, rows, pageCount: loadedPages });
       } catch {
         if (usable()) setSnapshot(previous => (previous?.key === key && (includeTranscript || executionSessionId))
@@ -107,7 +103,7 @@ export function useAgentBotActivities(botId: string, sessionId: string, target?:
       if (!isDataOwnerPushCurrent(stamp)) return;
       if (id === sessionId && ('clearedAt' in patch || 'status' in patch)) invalidateTranscript();
       else if ('title' in patch || 'status' in patch) {
-        if (id === sessionId || activitySessions.has(id) || executionSessions.has(id)) schedule();
+        if (id === sessionId || linkedSessions.has(id)) schedule();
         else if (reading) updatedDuringRead.add(id);
       }
     });
@@ -118,7 +114,9 @@ export function useAgentBotActivities(botId: string, sessionId: string, target?:
     });
     const onInteraction = (payload: unknown) => {
       const id = (payload as { sessionId?: unknown } | null)?.sessionId;
-      if (typeof id === 'string' && activitySessions.has(id)) schedule();
+      if (typeof id !== 'string') return;
+      if (linkedSessions.has(id)) schedule();
+      else if (reading) updatedDuringRead.add(id);
     };
     const offInteraction = events.maker.onInteractionRequest(onInteraction);
     const offDismissed = events.maker.onInteractionDismissed(onInteraction);

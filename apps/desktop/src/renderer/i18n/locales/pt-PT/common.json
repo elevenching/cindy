@@ -11991,7 +11991,7 @@
     },
     "buddyHandoffRules": {
       "title": "Regras de entrega de Amigo",
-      "description": "Convenções da conta partilhadas pela Cindy, unidades de atividade do Agent Bot e novos Amigos. Aplicadas no próximo turno; turnos em curso mantêm as regras anteriores.",
+      "description": "Convenções da conta partilhadas pela Cindy, Agent Bot e novos Amigos. Aplicadas no próximo turno; turnos em curso mantêm as regras anteriores.",
       "placeholder": "Introduza aqui os complementos de entrega da conta (como manter o seu pedido literal ou escrever apenas o estado atual nas bancadas Buildr).\n\n· A Skill oficial hand-off fornece o fluxo predefinido; adicione aqui apenas complementos partilhados entre Amigos.\n· Fluxos próprios de cada projeto e regras específicas de um Amigo mantêm-se nos respetivos locais.",
       "ariaLabel": "Regras de entrega de Amigo",
       "save": "Guardar",

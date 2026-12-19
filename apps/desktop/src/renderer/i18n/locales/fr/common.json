@@ -11991,7 +11991,7 @@
     },
     "buddyHandoffRules": {
       "title": "Règles de relais d’Ami",
-      "description": "Conventions du compte partagées par Cindy, les unités d’activité Agent Bot et les nouveaux Amis. Appliquées au prochain tour ; les tours en cours conservent leurs règles précédentes.",
+      "description": "Conventions du compte partagées par Cindy, Agent Bot et les nouveaux Amis. Appliquées au prochain tour ; les tours en cours conservent leurs règles précédentes.",
       "placeholder": "Saisissez ici les compléments de relais du compte (par exemple transmettre vos demandes mot pour mot ou n’écrire que l’état actuel dans les établis Buildr).\n\n· Le skill officiel hand-off fournit le flux par défaut ; ajoutez ici uniquement les compléments partagés entre Amis.\n· Les processus propres à chaque projet et les règles spécifiques d’un Ami restent inchangés.",
       "ariaLabel": "Règles de relais d’Ami",
       "save": "Enregistrer",

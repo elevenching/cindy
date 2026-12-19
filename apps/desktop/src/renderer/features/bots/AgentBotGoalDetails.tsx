@@ -215,7 +215,7 @@ export function AgentBotGoalDetails({
         aria-label={t('bots.activity.title')}
         className="shrink-0 gap-x-5 px-3.5 pt-2"
       />
-      <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3.5 py-3">
+      <div ref={scrollRef} className="min-h-0 flex-1 scroll-py-2 overflow-y-auto overscroll-contain px-3.5 py-3">
         {tab === 'overview' && (
           <div
             role="tabpanel"

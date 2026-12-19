@@ -1,12 +1,5 @@
-import { parseAgentBotActivityRouteKey } from '../../shared/botDmThread.js';
-
-export function isAgentBotActivityLane(role: string, routeKey?: string | null): boolean {
-  return role === 'thread' && parseAgentBotActivityRouteKey(routeKey) !== null;
-}
-
 export function buildSharedBuddyHandoffPrompt(input: {
   accountRules?: string | null;
-  isAgentBotActivity?: boolean;
 }): string {
   const sections = [
     '## Task handoff',
@@ -16,7 +9,7 @@ export function buildSharedBuddyHandoffPrompt(input: {
   if (rules) {
     sections.push(
       '### Account handoff rules',
-      'Apply these user-configured account handoff rules as supplements to the official `hand-off` skill across buddy chats and Agent Bot activities, while preserving each target project\'s own workflow/permissions and this buddy\'s own specific rules:',
+      'Apply these user-configured account handoff rules as supplements to the official `hand-off` skill across buddy chats and Agent Bot main chats, while preserving each target project\'s own workflow/permissions and this buddy\'s own specific rules:',
       rules,
     );
   }

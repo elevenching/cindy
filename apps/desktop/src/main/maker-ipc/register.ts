@@ -24339,11 +24339,18 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (roots.size !== 1) return [];
       rootId = matches[0].rootId;
     }
-    const projects = await buddyActivities.listDuplexProjects(sessionId, buddyReceiptPorts(owner), { rootId, exhaustive: !!rootId });
+    const ports = buddyReceiptPorts(owner);
+    const paginated = !rootId && !query.rootIds;
+    const projects = paginated && query.archived ? [] : await buddyActivities.listDuplexProjects(sessionId, ports, {
+      rootId, rootIds: query.rootIds, undelivered: paginated, exhaustive: true,
+    });
     if (query.executionSessionId && !projects.some(project => project.sessionId === query.executionSessionId)) return [];
     const rows = await readAgentBotActivityInbox(owner.db, {
       sessionId, rootId, rootIds: query.rootIds, olderThan: query.olderThan, archived: query.archived, transcript: query.transcript,
-    }, { botId: original.botId, clearedAt: original.session.clearedAt }, projects, owner.pending,
+    }, { botId: original.botId, clearedAt: original.session.clearedAt }, paginated ? {
+      active: projects,
+      loadPage: rootIds => buddyActivities.listDuplexProjects(sessionId, ports, { rootIds, exhaustive: true }),
+    } : projects, owner.pending,
     id => nativeActivityQueues.has(id) || isSessionInTurn(id) || maker.getSession(id)?.isTurnRunning() === true);
     const detail = rows[0];
     if (detail && query.transcript) {

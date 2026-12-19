@@ -7,7 +7,7 @@ import {
 } from '../../shared/botGroupChat.js';
 import type { GroupBotSettings } from '../../shared/groupBotSettings.js';
 import { buildTeammateGuide as buildBotCapabilityContextPrompt } from './teammateGuide.js';
-import { buildSharedBuddyHandoffPrompt, isAgentBotActivityLane } from './buddyHandoffPolicy.js';
+import { buildSharedBuddyHandoffPrompt } from './buddyHandoffPolicy.js';
 import { and, desc, eq, inArray, or } from 'drizzle-orm';
 import { buildBotMemoryScopeKey, resolveMemoryScopeKey } from '@cindy/maker-core';
 import { createHash, randomUUID } from 'node:crypto';
@@ -960,7 +960,6 @@ export async function hydrateBotProfileRuntime(
   const accountHandoffRules = sharedHandoffEligible && !isGuestGroupLane
     ? deps.readAccountHandoffRules?.()
     : undefined;
-  const isAgentBotActivity = isAgentBotActivityLane(row.role, row.routeKey);
   const cindyAvailable = !opts.remoteHostId || opts.agentKind === 'pi';
   const promptCapabilities: BotPromptCapabilitySignals = {
     toolsets: resolvedToolsets,
@@ -1065,7 +1064,7 @@ export async function hydrateBotProfileRuntime(
           pluginAuthorizationCardsEnabled: opts.remoteHostId == null })]
         : []),
       ...(sharedHandoffEligible
-        ? [buildSharedBuddyHandoffPrompt({ accountRules: accountHandoffRules, isAgentBotActivity })]
+        ? [buildSharedBuddyHandoffPrompt({ accountRules: accountHandoffRules })]
         : []),
       ...(privateChat ? [
         helperAvailable
