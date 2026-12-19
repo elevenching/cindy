@@ -1352,8 +1352,11 @@ it('restores task listings after a private result starts a fresh context', async
   });
 });
 
-it('keeps authored links intact in the public reply and its streaming preview', () => {
-  const reply = '**结论** [依据](https://example.org/a_(b)?v=2#details) [全文](/repo/方案.md) [附录](artifacts/a.md) [定位](#details)';
+it.each([
+  '**结论** [依据](https://example.org/a_(b)?v=2#details) [全文](/repo/方案.md) [附录](artifacts/a.md) [定位](#details)',
+  '[预览完整设计稿](file:///Users/demo/workspaces/cindy/artifacts/system-one-goal-follow-up-2026-12-19.md)',
+  '[本机文件](file:///C:/My%20Documents/设计稿.md)',
+])('keeps authored links intact in the public reply and its streaming preview: %s', reply => {
   const push = vi.fn();
   const preview = createDirectReplyPreview(['a'], push);
   const decision = JSON.stringify({ reply, targets: [{ context: { constraints: 'private' } }] });
@@ -1365,6 +1368,8 @@ it('keeps authored links intact in the public reply and its streaming preview', 
 it('preserves only normal link brackets alongside internal markers, images and malformed links', () => {
   const link = '[设计](./design.md)';
   for (const other of ['[SILENT]', '<private>', '[UI_ACTION_TRIGGER](a.md)', '![图](a.png)', '[脚本](javascript:alert(1))',
+    '[共享](file://nas/share/a.md)', '[共享](file:////nas/share/a.md)', '[共享](file:///%2Fnas/share/a.md)',
+    '[共享](file:///\\nas/share/a.md)', '[共享](file:///%5Cnas/share/a.md)', '[相对](file:note.md)',
     '[操作](cindy://action)', '[自定义](x://action)', '[未完](file', '[图片](data:image/png;base64,AA)', '[脚本](javascript&colon;alert)']) {
     const result = publicReply(link + ' ' + other);
     expect(result.startsWith(link)).toBe(true);

@@ -137,7 +137,8 @@ export function publicReply(text: string) {
       if (!label || /^(?:UI_ACTION_TRIGGER|SILENT|Input handoff ended)$/i.test(label.trim())) return;
       const href = node.url.trim();
       if (!href || href.startsWith('//')) return;
-      if (/^[a-z][\w+.-]*:/i.test(href) && !/^(?:https?:\/\/|[a-z]:[\\/](?![\\/]))/i.test(href)) return;
+      const localFile = href.startsWith('file:///') && !/^(?:[\\/]|%2f|%5c|$)/i.test(href.slice('file:///'.length));
+      if (!localFile && /^[a-z][\w+.-]*:/i.test(href) && !/^(?:https?:\/\/|[a-z]:[\\/](?![\\/]))/i.test(href)) return;
       brackets.add(start);
       brackets.add(start + label.length + 1);
     });
