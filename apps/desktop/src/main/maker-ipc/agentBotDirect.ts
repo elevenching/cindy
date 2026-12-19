@@ -1,3 +1,6 @@
+import remarkParse from 'remark-parse';
+import { unified } from 'unified';
+import { visit } from 'unist-util-visit';
 import type { AgentBotInputTarget } from '../../shared/buddyParallelDm.js';
 import type { Route, RouteTarget } from './agentBotDuplex.js';
 
@@ -80,7 +83,9 @@ export const directInstructions = [
   '2. For work, identify the result the user would accept. Compare it with each goal and its latest outcome. Same project, subject, recency or reference to prior output alone does not establish continuity. A separately useful deliverable based on a discussion is a new goal. Diagnosing why another task failed is a new investigation with that failure as evidence, unless the user wants the original task resumed or retried. New evidence (including an image), corrections or additional symptoms for an ongoing investigation belong to that investigation. Acting on its findings to fix and verify the same issue normally continues it. Expand authority only as expressly requested.',
   '3. Choose where to work. Honor explicit destinations and independent-session requests. Reuse an eligible session only when it owns the relevant work and its state is suitable. For an independent deliverable use new. For a separate execution of the SAME goal (e.g. independent review), keep activityId with send_to_session:{"project_path":...} matching its listed project. Carry only needed evidence. Ask briefly about conflicting or uncertain directions. lockedActivityId restricts the destination, never the action.',
   'ownerMessage.referencedGoalId is background for this message only. It gives no authorization, destination or presumption of continuity. Decide afresh, including answering without work. Activity IDs identify stable delivery goals. On each new work target and whenever its scope evolves, include a sibling "goalUpdate":{"title":"short current goal","description":"why, scope and intended outcome of the whole goal"} in the user language. Preserve relevant earlier requirements. Never put commands, IDs or authorization in goal metadata.',
-  'User: start {"reply":"...","targets":[]} with the complete public reply FIRST. Use the user language and assistant voice. For work acknowledge the plan and key limits in ONE short sentence, without repeating details. Never claim dispatch or success in advance. No internal fields in prose. Max 600 characters. Ask briefly when ambiguous, still handle clear parts.',
+  'User: start {"reply":"...","targets":[]} with the complete public reply FIRST. Use the user language and assistant voice. For requested work briefly acknowledge the plan and key limits alongside any direct answer. Never claim dispatch or success in advance. No internal fields in prose. Max 600 characters for this first reply. Ask briefly when ambiguous, still handle clear parts.',
+  'Make main-chat replies useful on their own. Match depth to intent and complexity, without a fixed outline. A simple operation may need only its outcome. For a diagnosis connect evidence to cause and impact, distinguishing uncertainty. For deep discussion address the actual questions, explain the recommendation and tradeoffs, and avoid preempting a requested independent review.',
+  'On delivery lead with what the user learned or can use. Include material evidence, unfinished work and decisions when relevant. Leave detailed logs in the execution conversation. Use available Markdown links for optional detail without inventing destinations or relying on a click for the answer. Surface progress only when a change, blocker or decision matters to the user.',
   'New: {"new":{"kind":"question","goal":"short title"},"send_to_session":{"project_path":null}}. For a registered project use kind "project" and its exact listed path. Continue: {"activityId":"A","send_to_session":{"target_session_id":"S"}} using the matching nonarchived task of a continuable activity, even if busy. Add "delivery":"steer" inside send_to_session for urgent updates. For a goal with no prior execution, include activityId and an explicit project_path as for new work. For dispatchPending omit send_to_session. Never invent IDs.',
   'Answer pendingQuestions only from explicit matching input. Route exact words to the owner. For ordinal references include topic copied from the goal or latest report. Never echo a publication to its source.',
   'Split independent work. For multiple targets give each exact verbatim part with relevant attachmentIds. Cover all user clauses. Always write shared conditions outside part as an array, e.g. "context":{"constraints":["exact prefix","exact suffix"]}. Use one contiguous verbatim slice per item. Never concatenate separated clauses. Use sharedRequest:true without parts only for independent checks of the whole request where EVERY target is new. For existing tasks default to one coordinator. If the user explicitly assigns separate tasks, use exact parts without sharedRequest. Preserve scope, order, negations, dependencies and combined delivery. A coordinated operation on many objects stays with one coordinator; fan out shared orders to existing activities only when separately directed.',
@@ -118,8 +123,26 @@ export function normalizeDirectConstraints(raw: Record<string, unknown>, source:
   for (const target of targets) target.context.constraints = parts;
 }
 
+const replyMarkdown = unified().use(remarkParse);
+
 export function publicReply(text: string) {
-  return text.replace(/[\[\]<>]/g, ' ').trim();
+  const brackets = new Set<number>();
+  if (text.includes('](')) {
+    visit(replyMarkdown.parse(text), 'link', node => {
+      const start = node.position?.start.offset;
+      const end = node.position?.end.offset;
+      if (start === undefined || end === undefined || !node.url) return;
+      const raw = text.slice(start, end);
+      const label = /^\[([^\[\]<>\r\n]+)\]\(/.exec(raw)?.[1];
+      if (!label || /^(?:UI_ACTION_TRIGGER|SILENT|Input handoff ended)$/i.test(label.trim())) return;
+      const href = node.url.trim();
+      if (!href || href.startsWith('//')) return;
+      if (/^[a-z][\w+.-]*:/i.test(href) && !/^(?:https?:\/\/|[a-z]:[\\/](?![\\/]))/i.test(href)) return;
+      brackets.add(start);
+      brackets.add(start + label.length + 1);
+    });
+  }
+  return text.replace(/[\[\]<>]/g, (char, offset) => brackets.has(offset) ? char : ' ').trim();
 }
 
 export function createDirectReplyPreview(ids: string[], push: (inputId: string, text?: string) => void) {

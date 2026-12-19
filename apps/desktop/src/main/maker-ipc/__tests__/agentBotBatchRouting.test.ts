@@ -4,7 +4,7 @@ import path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createAgentBotDuplex, type AgentBotDuplexPorts, type AgentBotRoutingInput } from '../agentBotDuplex.js';
 import { failAgentBotRouting, retryAgentBotRouting } from '../agentBotLedger.js';
-import { createDirectReplyPreview, directInstructions, selectDirectTasks } from '../agentBotDirect.js';
+import { createDirectReplyPreview, directInstructions, publicReply, selectDirectTasks } from '../agentBotDirect.js';
 import { AgentBotDecisionProblem } from '../agentBotDecision.js';
 import { readGoalCloseoutDecision } from '../agentBotGoalReview.js';
 import { AgentBotModelSwitchUnavailable, AgentBotRoutingUnavailable, createAgentBotRoutingRuntimePool } from '../agentBotRoutingRuntime.js';
@@ -1350,6 +1350,26 @@ it('restores task listings after a private result starts a fresh context', async
   expect(JSON.parse(f.calls[2]!).sessionTools).toEqual({
     sessionId: 'main', projects: sessionTools.projects, tasks: sessionTools.tasks,
   });
+});
+
+it('keeps authored links intact in the public reply and its streaming preview', () => {
+  const reply = '**结论** [依据](https://example.org/a_(b)?v=2#details) [全文](/repo/方案.md) [附录](artifacts/a.md) [定位](#details)';
+  const push = vi.fn();
+  const preview = createDirectReplyPreview(['a'], push);
+  const decision = JSON.stringify({ reply, targets: [{ context: { constraints: 'private' } }] });
+  for (let end = 1; end <= decision.length; end++) preview.update(decision.slice(0, end));
+  expect(push.mock.calls).toEqual([['a', reply]]);
+  expect(publicReply(reply)).toBe(reply);
+});
+
+it('preserves only normal link brackets alongside internal markers, images and malformed links', () => {
+  const link = '[设计](./design.md)';
+  for (const other of ['[SILENT]', '<private>', '[UI_ACTION_TRIGGER](a.md)', '![图](a.png)', '[脚本](javascript:alert(1))',
+    '[操作](cindy://action)', '[自定义](x://action)', '[未完](file', '[图片](data:image/png;base64,AA)', '[脚本](javascript&colon;alert)']) {
+    const result = publicReply(link + ' ' + other);
+    expect(result.startsWith(link)).toBe(true);
+    expect(result.slice(link.length)).not.toMatch(/[\[\]<>]/);
+  }
 });
 
 it('exposes only the finished public reply before a direct decision can bind or dispatch', async () => {
