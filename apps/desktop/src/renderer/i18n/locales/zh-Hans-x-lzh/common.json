@@ -16070,6 +16070,7 @@
       "metaGoal": "所期"
     },
     "duplex": {
+      "generatingReply": "方作答…",
       "supplement": "补述",
       "supplementTo": "引用 · {{title}}",
       "referenceMessageFallback": "原消息 {{id}}",

@@ -16070,6 +16070,7 @@
       "metaGoal": "目標"
     },
     "duplex": {
+      "generatingReply": "返信を生成中…",
       "supplement": "補足する",
       "supplementTo": "引用 · {{title}}",
       "referenceMessageFallback": "元のメッセージ {{id}}",

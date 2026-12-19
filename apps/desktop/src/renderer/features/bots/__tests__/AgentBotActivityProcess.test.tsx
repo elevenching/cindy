@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TabKindBodyProps } from '@/features/right-sidebar/types';
 import type { AgentBotActivityItem } from '../../../../shared/agentBotActivities';
@@ -8,8 +8,7 @@ import type { DmThreadTabState } from '../botGroupSidebarSession';
 import { AgentBotActivityProcess } from '../AgentBotActivityProcess';
 import { mergeAgentBotActivityMessages } from '../agentBotActivityMessages';
 import { BUDDY_ACTIVITY_CHECKPOINT_PREFIX } from '../../../../shared/buddyActivity';
-import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
-import { AgentBotReplyPreview, AgentBotUserActivityFooter, AgentBotActivityReplyLink } from '../AgentBotMessageActivityFooter';
+import { AgentBotUserActivityFooter, AgentBotActivityReplyLink } from '../AgentBotMessageActivityFooter';
 import { BotChatQuoteProvider, useBotChatQuote, type BotChatQuoteValue } from '../botChatQuoteContext';
 import { BotChatReplyTarget } from '../BotChatQuoteViews';
 import { getPendingBotReplyQuote, setPendingBotReplyQuote } from '../botDmQuote';
@@ -207,66 +206,6 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
-});
-
-it('replaces the typing hint with a whole reply and returns to typing on a correction', () => {
-  const onChange = vi.fn((_listener: Parameters<typeof window.electronAPI.maker.onBuddyActivityChanged>[0]) => () => {});
-  window.electronAPI.maker.onBuddyActivityChanged = onChange;
-  const preview = (typing: boolean) => <AgentBotReplyPreview botId="a" sessionId="main" inputId="one" typing={typing} />;
-  const { rerender } = render(preview(true));
-  const emit = onChange.mock.calls[0]![0];
-  const owner = getDataOwnerGeneration();
-  const stamp = { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation };
-  const event = (text?: string) => ({ botId: 'a', replyPreview: { sessionId: 'main', inputId: 'one', text } });
-  expect(screen.getByRole('status').textContent).toBe('bots.list.typing');
-  expect(screen.getByRole('status').matches('[data-bot-reply-bubble]')).toBe(true);
-  expect(document.querySelector('[data-agent-bot-reply-preview]')).toBeNull();
-  act(() => emit(event('两项都查完再答复。'), stamp));
-  expect(screen.getByRole('status').textContent).toBe('两项都查完再答复。');
-  expect(screen.getByRole('status').matches('[data-bot-reply-bubble]')).toBe(true);
-  act(() => emit(event(), stamp));
-  expect(screen.getByRole('status').textContent).toBe('bots.list.typing');
-  rerender(preview(false));
-  expect(screen.queryByRole('status')).toBeNull();
-});
-
-it('shows a temporary reply bubble only for the current local user, bot, session and input', () => {
-  const off = vi.fn();
-  const onChange = vi.fn((_listener: Parameters<typeof window.electronAPI.maker.onBuddyActivityChanged>[0]) => off);
-  window.electronAPI.maker.onBuddyActivityChanged = onChange;
-  const { unmount } = render(<AgentBotReplyPreview botId="a" sessionId="main" inputId="one" />);
-  const emit = onChange.mock.calls[0]![0];
-  const owner = getDataOwnerGeneration();
-  const stamp = { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation };
-  const replyPreview = { sessionId: 'main', inputId: 'one', text: '<a>检查</a>' };
-  const event = { botId: 'a', replyPreview };
-  act(() => {
-    emit(event);
-    emit(event, { ...stamp, ownerGeneration: stamp.ownerGeneration + 1 });
-    emit({ ...event, botId: 'other' }, stamp);
-    emit({ ...event, replyPreview: { ...replyPreview, sessionId: 'other' } }, stamp);
-    emit({ ...event, replyPreview: { ...replyPreview, inputId: 'other' } }, stamp);
-  });
-  expect(screen.queryByRole('status')).toBeNull();
-  act(() => emit(event, stamp));
-  const status = screen.getByRole('status');
-  expect(status.textContent).toBe(replyPreview.text);
-  expect(status.matches('[data-bot-reply-bubble]')).toBe(true);
-  expect(status.className).toContain('rounded-xl');
-  expect(status.querySelector('a')).toBeNull();
-  act(() => emit({ ...event, replyPreview: { ...replyPreview, text: undefined } }, stamp));
-  expect(screen.queryByRole('status')).toBeNull();
-  unmount();
-  expect(off).toHaveBeenCalledTimes(1);
-});
-
-it('shows the assistant avatar beside the preview bubble', () => {
-  const onChange = vi.fn((_listener: Parameters<typeof window.electronAPI.maker.onBuddyActivityChanged>[0]) => () => {});
-  window.electronAPI.maker.onBuddyActivityChanged = onChange;
-  render(<AgentBotReplyPreview botId="a" sessionId="main" inputId="one" typing
-    avatar={<span data-testid="preview-avatar" />} />);
-  expect(screen.getByTestId('preview-avatar')).toBeTruthy();
-  expect(screen.getByRole('status').closest('.min-w-0.flex-1')).toBeTruthy();
 });
 
 it('retries a persisted routing failure using only its message and failure IDs', async () => {
@@ -964,7 +903,7 @@ it('retains completed activity links alongside queued, failed and unconfirmed in
   });
 });
 
-it('keeps a long target title visible, truncated and complete on hover', () => {
+it('shows only the target icon and exposes the full title on hover and to screen readers', () => {
   const title = 'Audit the complete execution history and close out every retained worktree carefully';
   render(<AgentBotUserActivityFooter clientId="user-message" meta={{
     rootId: 'long-target', state: 'completed', surface: 'agent-duplex',
@@ -972,8 +911,9 @@ it('keeps a long target title visible, truncated and complete on hover', () => {
   }} botId="bot-1" sessionId="lead-1" />);
   const button = screen.getByTitle('bots.duplex.viewActivity · ' + title);
   expect(button.className).not.toContain('opacity-0');
-  expect(button.querySelector('span')?.className).toContain('truncate');
-  expect(button.textContent).toBe('bots.duplex.viewActivity · ' + title);
+  expect(button.querySelector('svg')).toBeTruthy();
+  expect(button.textContent).toBe('');
+  expect(button.getAttribute('aria-label')).toBe('bots.duplex.viewActivity · ' + title);
 });
 
 it('shows the localized failure reason beside a failed input status', () => {

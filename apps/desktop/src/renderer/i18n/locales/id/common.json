@@ -16131,6 +16131,7 @@
       "summaryDone_one": "{{count}} selesai"
     },
     "duplex": {
+      "generatingReply": "Menyiapkan balasan…",
       "supplement": "Tambahkan ke aktivitas",
       "supplementTo": "Rujuk · {{title}}",
       "referenceMessageFallback": "Pesan asli {{id}}",

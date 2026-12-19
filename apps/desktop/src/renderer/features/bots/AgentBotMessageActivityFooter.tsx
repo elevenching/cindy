@@ -1,13 +1,11 @@
-import { useEffect, useState, type ReactNode } from 'react';
-import { isDataOwnerPushStampCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
-import { AlertCircle, Check, ChevronDown, Target } from 'lucide-react';
+import { useState, type ReactNode } from 'react';
+import { AlertCircle, Check, Target } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { SHARE_EXCLUDE_ATTR } from '@/lib/shareConversationImage';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
-import { ChatBubble, CHAT_BUBBLE_COLUMN_CLASS } from '@/components/chat/ChatBubble';
 import { localizeSubscriptionAccountError } from '@cindy/maker-shared/error-redaction';
 import type { AgentBotActivityItem } from '../../../shared/agentBotActivities';
 import { agentBotRoutingIssues, parallelBuddyTargets, type AgentBotInputTarget, type ParallelBuddyMeta } from '../../../shared/buddyParallelDm';
@@ -51,53 +49,10 @@ function inputStatus(target: AgentBotInputTarget) {
   }
 }
 
-export function AgentBotReplyPreview({ botId, sessionId, inputId, typing, avatar }: {
-  botId: string; sessionId: string; inputId: string; typing?: boolean; avatar?: ReactNode;
-}) {
+export function AgentBotReplyPending() {
   const { t } = useTranslation();
-  const [text, setText] = useState<string>();
-  useEffect(() => {
-    const offOwner = subscribeDataOwnerGeneration(() => setText(undefined));
-    const off = window.electronAPI?.maker?.onBuddyActivityChanged?.((event, stamp) => {
-      const preview = event.replyPreview;
-      if (!preview || event.botId !== botId || preview.sessionId !== sessionId || preview.inputId !== inputId
-        || !isDataOwnerPushStampCurrent(stamp)) return;
-      setText(preview.text);
-    });
-    return () => {
-      offOwner();
-      off?.();
-    };
-  }, [botId, sessionId, inputId]);
-  if (!text && !typing) return null;
-  const bubble = (
-    <div data-selection-quote-scope=""
-      className={cn('flex w-full flex-col items-start gap-1.5', 'group/message', 'chat-bubble-layout')}
-    >
-      <ChatBubble
-        role="status"
-        aria-atomic="true"
-        data-plugin-appearance-region
-        data-plugin-appearance-speaker="assistant"
-        data-bot-reply-bubble=""
-        data-agent-bot-reply-preview={text ? '' : undefined}
-        data-chat-copy-exclude
-        {...{ [SHARE_EXCLUDE_ATTR]: '' }}
-        className={cn(CHAT_BUBBLE_COLUMN_CLASS, 'w-fit')}
-      >
-        {text
-          ? <div className="whitespace-pre-wrap break-words">{text}</div>
-          : <span className="select-none text-13 text-[var(--text-secondary)]">{t('bots.list.typing')}</span>}
-      </ChatBubble>
-    </div>
-  );
-  const row = avatar
-    ? <div className="flex items-start gap-2.5">
-      <span className="mt-0.5 inline-flex shrink-0">{avatar}</span>
-      <div className="min-w-0 flex-1">{bubble}</div>
-    </div>
-    : bubble;
-  return <div className="mt-3">{row}</div>;
+  return <div role="status" data-agent-bot-pending-reply="" data-chat-copy-exclude {...{ [SHARE_EXCLUDE_ATTR]: '' }}
+    className="mt-3.5 select-none text-13 text-[var(--text-secondary)]">{t('bots.duplex.generatingReply')}</div>;
 }
 
 const activityFooterRevealClass = 'pointer-events-none opacity-0 transition-opacity duration-[var(--motion-fast)] ease-[var(--motion-ease-out)] focus-within:pointer-events-auto focus-within:opacity-100 group-hover/message:pointer-events-auto group-hover/message:opacity-100 motion-reduce:transition-none [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100';
@@ -118,26 +73,20 @@ function ActivityFooter({ children, align, wrap, revealOnHover }: {
   >{children}</div>;
 }
 
-const activityButtonClass = 'inline-flex h-full min-w-0 max-w-full items-center gap-1 rounded-md px-1 text-12 text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)] aria-expanded:bg-[var(--surface-hover)] aria-expanded:text-foreground';
-
-function ActivityLabel({ action, title }: { action: string; title?: string }) {
-  return <>
-    <Target size={13} className="shrink-0" aria-hidden />
-    <span className="min-w-0 truncate">{title ? action + ' · ' + title : action}</span>
-  </>;
-}
+const activityButtonClass = 'inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)] aria-expanded:bg-[var(--surface-hover)] aria-expanded:text-foreground';
 
 export function AgentBotActivityReplyLink({ botId, sessionId, rootId, speakerLabel }: {
   botId: string; sessionId: string; rootId: string; speakerLabel?: string;
 }) {
   const { t } = useTranslation();
   const action = t('bots.duplex.viewActivity');
+  const label = speakerLabel ? action + ' · ' + speakerLabel : action;
   return <ActivityFooter align="start" revealOnHover>
     <button type="button" className={activityButtonClass}
-      title={speakerLabel ? action + ' · ' + speakerLabel : action} onClick={() => {
+      aria-label={label} title={label} onClick={() => {
         void openActivity({ botId, sessionId }, rootId).catch(() => toast.error(t('bots.dmThread.openFailed')));
       }}>
-      <ActivityLabel action={action} title={speakerLabel} />
+      <Target size={14} aria-hidden />
     </button>
   </ActivityFooter>;
 }
@@ -223,14 +172,14 @@ export function AgentBotUserActivityFooter({ meta, clientId, supplementRootId, b
         <button type="button" className={activityButtonClass}
           aria-haspopup={multi ? 'dialog' : undefined}
           aria-expanded={multi ? expanded : undefined}
+          aria-label={multi ? action : buttonTitle}
           title={buttonTitle}
           onClick={event => {
             if (multi) return;
             event.preventDefault();
             open(primary);
           }}>
-          <ActivityLabel action={action} title={title} />
-          {multi && <ChevronDown size={12} aria-hidden className="shrink-0" />}
+          <Target size={14} aria-hidden />
         </button>
       </PopoverTrigger>
       {multi && <PopoverContent align="end" aria-label={action}

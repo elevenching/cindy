@@ -19,8 +19,53 @@ export const openGroupThreadListTab = async () => {};`,
   cases: {
     default: { about: 'Referenced goal above input and sent message, hover-revealed action and target row below bubbles, long titles and click locating' },
     closeout: { about: 'Execution task conversation hides synthetic closeout instruction while keeping real user and result messages' },
+    'pending-reply': { about: 'Only confirmed replies appear and late goals preserve both action rows' },
   },
   async check(page, ui) {
+    if (ui.case === 'pending-reply') {
+      const pendingInputId = 'buddy-parallel:22222222-2222-2222-2222-222222222222';
+      const pending = page.locator('[data-agent-bot-pending-reply]');
+      const bubble = page.locator('[data-bot-reply-bubble]');
+      const quote = page.locator('[data-bot-reply-target]');
+      await pending.waitFor();
+      await page.evaluate(() => window.__emitPendingReplyPreview('未确认'));
+      await ui.capture('waiting');
+      assert.equal(await pending.textContent(), await ui.t('bots.duplex.generatingReply'));
+      assert.equal(await bubble.count(), 0);
+      assert.equal(await quote.count(), 0);
+      assert.equal(await page.getByText('未确认').count(), 0);
+      await page.evaluate(() => window.__finishPendingReply());
+      await bubble.waitFor();
+      assert.equal(await pending.count(), 0);
+      assert.equal(await quote.getAttribute('data-bot-reply-target'), pendingInputId);
+      assert.ok((await bubble.innerText()).includes('我会先核对。'));
+      const user = page.locator(`[data-message-client-id="${pendingInputId}"]`);
+      const reply = page.locator(`[data-message-client-id="buddy-parallel-answer:${pendingInputId}"]`);
+      const positions = async row => {
+        const boxes = [];
+        for (const key of ['copy', 'reply', 'moreActions']) {
+          const button = row.getByRole('button', { name: await ui.t('chat.messageActionBar.' + key), exact: true });
+          boxes.push(await button.boundingBox({ timeout: 3000 }));
+        }
+        return boxes;
+      };
+      await bubble.hover();
+      await ui.capture('confirmed');
+      const userBoxes = await positions(user);
+      const replyBoxes = await positions(reply);
+      const target = reply.locator('[data-agent-bot-activity-footer] button');
+      assert.equal(await target.count(), 0);
+      await page.evaluate(() => window.__launchGoal());
+      await target.waitFor();
+      await ui.capture('goal');
+      assert.deepEqual(await positions(user), userBoxes);
+      assert.deepEqual(await positions(reply), replyBoxes);
+      assert.ok((await target.boundingBox()).x >= replyBoxes[2].x + replyBoxes[2].width);
+      assert.ok((await user.locator('[data-agent-bot-activity-footer] button').boundingBox()).x < userBoxes[0].x);
+      await target.click();
+      assert.equal(await page.evaluate(() => window.__openedActivity?.rootClientId), 'async-goal');
+      return;
+    }
     if (ui.case === 'closeout') {
       await page.locator('[data-message-client-id="normal-user"]').waitFor();
       assert.ok((await page.locator('[data-message-client-id="normal-user"]').innerText()).includes('请核验并交付'));
@@ -66,19 +111,12 @@ export const openGroupThreadListTab = async () => {};`,
     assert.ok(userBubbleBox && userFooterBox && userFooterBox.y >= userBubbleBox.y + userBubbleBox.height - 1, 'user target entry sits below the bubble');
     const userTarget = userFooter.getByRole('button', { name: new RegExp(label) });
     assert.equal(await userTarget.getAttribute('title'), label + ' · ' + longOwnedTitle, 'user target exposes full long title on hover');
-    const userTargetLabel = userTarget.locator('span');
-    const userTargetStyle = await userTargetLabel.evaluate(node => {
-      const style = getComputedStyle(node);
-      return { overflow: style.overflow, textOverflow: style.textOverflow, whiteSpace: style.whiteSpace, clipped: node.scrollWidth > node.clientWidth };
-    });
-    assert.equal(userTargetStyle.overflow, 'hidden');
-    assert.equal(userTargetStyle.textOverflow, 'ellipsis');
-    assert.equal(userTargetStyle.whiteSpace, 'nowrap');
-    assert.equal(userTargetStyle.clipped, true, 'long target title is truncated with ellipsis');
+    assert.equal(await userTarget.innerText(), '');
+    assert.equal(await userTarget.locator('svg').count(), 1);
     const userActionRow = userFooter.locator('xpath=../..');
     const userCopy = userActionRow.getByRole('button', { name: await ui.t('chat.messageActionBar.copy') });
     assert.ok(await userCopy.count() === 1, 'user target shares the action row');
-    assert.ok((await userCopy.boundingBox()).x < (await userTarget.boundingBox()).x, 'user actions sit before the target entry');
+    assert.ok((await userCopy.boundingBox()).x > (await userTarget.boundingBox()).x, 'user actions follow the target entry');
 
     const assistantBubble = page.locator('[data-bot-reply-bubble]');
     const assistantFooter = page.locator('[data-agent-bot-activity-footer]').last();
@@ -91,6 +129,8 @@ export const openGroupThreadListTab = async () => {};`,
     const assistantFooterBox = await assistantFooter.boundingBox();
     assert.ok(assistantBubbleBox && assistantFooterBox && assistantFooterBox.y >= assistantBubbleBox.y + assistantBubbleBox.height - 1, 'assistant target entry sits below the bubble');
     const assistantTarget = assistantFooter.getByRole('button', { name: new RegExp(label) });
+    assert.equal(await assistantTarget.innerText(), '');
+    assert.equal(await assistantTarget.locator('svg').count(), 1);
     assert.equal(await assistantTarget.getAttribute('title'), label + ' · ' + longAssistantTitle);
     const assistantActionRow = assistantFooter.locator('xpath=../..');
     const assistantCopy = assistantActionRow.getByRole('button', { name: await ui.t('chat.messageActionBar.copy') });

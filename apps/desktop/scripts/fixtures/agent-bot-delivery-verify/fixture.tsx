@@ -1,7 +1,9 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { MessageStream } from '@/components/chat/MessageStream';
 import { BotChatQuoteProvider, type BotChatQuoteValue } from '@/features/bots/botChatQuoteContext';
 import { AgentBotActivityReference } from '@/features/bots/AgentBotActivityWorkspace';
+import { BotAvatar } from '@/features/bots/BotAvatar';
+import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { makerChatStore, mapServerMessages, type ChatMessage } from '@/lib/makerChatStore';
 import type { Message } from '@/lib/ccAgent.types';
 import type { AgentBotActivityItem } from '../../../src/shared/agentBotActivities';
@@ -14,6 +16,7 @@ const longGoalTitle = '排查旧目标归档链路并补齐全部历史记录的
 const longOwnedTitle = '整理旧目标并保留全部交付文件、未合并工作树与待复核记录，等待确认后再统一归档并核对所有关联目标与历史消息';
 const longAssistantTitle = '核验执行结果并整理当前归属目标与后续跟进事项，保留所有交付证据和临时资源清单以及尚未完成的确认流程与归档准备记录';
 const goalTitle = '整理旧目标';
+const pendingInputId = 'buddy-parallel:22222222-2222-2222-2222-222222222222';
 
 const mainMessages: ChatMessage[] = [
   {
@@ -80,6 +83,30 @@ const activityRows: AgentBotActivityItem[] = [
     state: 'completed', canSupplement: false, projects: [],
   },
 ];
+
+const pendingUserRow: ChatMessage = {
+  clientId: pendingInputId, role: 'user', content: '查一下旧目标状态', createdAt: '2026-12-18T03:00:00.000Z',
+  buddyParallel: {
+    rootId: pendingInputId, surface: 'agent-duplex', state: 'accepted', routingOutcome: 'classifying',
+    targets: [{ rootId: pendingInputId, state: 'accepted' }],
+  },
+};
+const pendingFinalRow: ChatMessage = {
+  clientId: `buddy-parallel-answer:${pendingInputId}`, role: 'assistant', content: '我会先核对。',
+  createdAt: '2026-12-18T03:00:01.000Z', turnCompleted: true,
+  replyToClientId: pendingInputId,
+};
+const launchedUserRow: ChatMessage = {
+  ...pendingUserRow,
+  buddyParallel: {
+    rootId: 'async-goal', surface: 'agent-duplex', state: 'running', routingOutcome: 'routed',
+    targets: [{ rootId: 'async-goal', state: 'running', new: { kind: 'project', goal: goalTitle } }],
+  },
+};
+const pendingActivityRow: AgentBotActivityItem = {
+  rootId: 'async-goal', title: goalTitle, sourceClientId: pendingInputId, sessionId: null, updatedAt: 1,
+  state: 'running', canSupplement: true, projects: [],
+};
 
 function recordFocus(clientId: string, setFocus: (value: { id: string; request: number }) => void) {
   (window as unknown as Record<string, unknown>).__locatedGoal = clientId;
@@ -161,6 +188,62 @@ function CloseoutChat() {
   );
 }
 
+function PendingReplyChat() {
+  const [messages, setMessages] = useState<ChatMessage[]>([pendingUserRow]);
+  useEffect(() => {
+    const runtime = window as unknown as { __finishPendingReply?: () => void; __launchGoal?: () => void };
+    runtime.__finishPendingReply = () => setMessages([pendingUserRow, pendingFinalRow]);
+    runtime.__launchGoal = () => setMessages([launchedUserRow, pendingFinalRow]);
+    return () => { delete runtime.__finishPendingReply; delete runtime.__launchGoal; };
+  }, []);
+  const quoteContext = useMemo<BotChatQuoteValue>(() => ({
+    sessionId,
+    agentBotId: 'bot',
+    names: { owner: '你', companion: '工作' },
+    getMessage: id => messages.find(message => message.clientId === id),
+    isFirstReplyFor: () => true,
+    showReplyTargets: false,
+    quote: () => {},
+    locate: () => {},
+    locateGoalReference: () => {},
+  }), [messages]);
+  const avatar = useMemo(() => (
+    <BotAvatar bot={{ id: 'fixture', name: '工作', avatar: 'cindy://avatar/preset/cindy' }} size="sm" />
+  ), []);
+  return (
+    <div className="flex h-screen min-w-0 flex-col bg-[var(--surface)]" data-ui-page-subject>
+      <div className="min-h-0 flex-1 overflow-hidden">
+        <BotChatQuoteProvider value={quoteContext}>
+          <MessageStream
+            sessionId={sessionId}
+            workingDir="/fixture"
+            historyLoaded
+            simplifiedBotConversation
+            agentBotTimeline
+            messages={messages}
+            assistantAvatar={avatar}
+            bottomPadding={20}
+          />
+        </BotChatQuoteProvider>
+      </div>
+    </div>
+  );
+}
+
+const buddyActivityListeners = new Set<(...args: unknown[]) => void>();
+
+function emitPendingReplyPreview(text?: string) {
+  const owner = getDataOwnerGeneration();
+  const event = {
+    botId: 'bot',
+    replyPreview: { sessionId, inputId: pendingInputId, ...(text !== undefined ? { text } : {}) },
+  };
+  const stamp = { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation };
+  for (const listener of buddyActivityListeners) listener(event, stamp);
+}
+(window as unknown as { __emitPendingReplyPreview?: typeof emitPendingReplyPreview })
+  .__emitPendingReplyPreview = emitPendingReplyPreview;
+
 void mountPage({
   route: '/cc-agent/fixture-main',
   host: {
@@ -178,11 +261,12 @@ void mountPage({
         fork: { supported: true }, rewind: { supported: true },
       }),
       listAgentBotActivities: async (query: { rootId?: string; rootIds?: string[]; sessionId: string }) => {
-        if (query.rootId) return activityRows.filter(row => row.rootId === query.rootId);
-        if (query.rootIds) return activityRows.filter(row => query.rootIds!.includes(row.rootId));
-        return activityRows;
+        const rows = ctx.case === 'pending-reply' ? [pendingActivityRow] : activityRows;
+        if (query.rootId) return rows.filter(row => row.rootId === query.rootId);
+        if (query.rootIds) return rows.filter(row => query.rootIds!.includes(row.rootId));
+        return rows;
       },
-      onBuddyActivityChanged: subscription('buddyActivityChanged'),
+      onBuddyActivityChanged: (listener: (...args: unknown[]) => void) => { buddyActivityListeners.add(listener); return () => { buddyActivityListeners.delete(listener); }; },
       onInteractionRequest: subscription('interactionRequest'),
       onInteractionDismissed: subscription('interactionDismissed'),
       onEvent: subscription('event'),
@@ -193,6 +277,6 @@ void mountPage({
   },
   render: () => {
     makerChatStore.initGlobalListeners({ ownsRemoteAuthRetry: false });
-    return ctx.case === 'closeout' ? <CloseoutChat /> : <MainChat />;
+    return ctx.case === 'closeout' ? <CloseoutChat /> : ctx.case === 'pending-reply' ? <PendingReplyChat /> : <MainChat />;
   },
 });

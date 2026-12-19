@@ -16070,6 +16070,7 @@
       "metaGoal": "目標"
     },
     "duplex": {
+      "generatingReply": "正在輸出…",
       "supplement": "補充",
       "supplementTo": "引用 · {{title}}",
       "referenceMessageFallback": "原訊息 {{id}}",

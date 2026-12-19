@@ -16151,6 +16151,7 @@
       "metaGoal": "Ziel"
     },
     "duplex": {
+      "generatingReply": "Antwort wird erstellt…",
       "supplement": "Aktivität ergänzen",
       "supplementTo": "Verweisen · {{title}}",
       "referenceMessageFallback": "Ursprüngliche Nachricht {{id}}",

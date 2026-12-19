@@ -16150,6 +16150,7 @@
       "metaGoal": "Goal"
     },
     "duplex": {
+      "generatingReply": "Generating reply…",
       "supplement": "Add to activity",
       "supplementTo": "Reference · {{title}}",
       "referenceMessageFallback": "Original message {{id}}",

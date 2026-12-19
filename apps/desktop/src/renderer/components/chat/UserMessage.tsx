@@ -1729,8 +1729,8 @@ export function UserMessage({
                 {historyNotice}
                 {activityFooter ? (
                   <div className="flex w-full min-w-0 items-center justify-end gap-1">
-                    {messageActions ? <div className="flex shrink-0 items-center">{messageActions}</div> : null}
                     <div className="min-w-0">{activityFooter}</div>
+                    {messageActions ? <div className="flex shrink-0 items-center">{messageActions}</div> : null}
                   </div>
                 ) : messageActions}
                 {dmThread?.thread ? (

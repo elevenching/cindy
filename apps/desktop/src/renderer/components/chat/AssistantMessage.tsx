@@ -124,6 +124,7 @@ interface AssistantMessageProps {
   replyToClientId?: string;
   agentBotActivityId?: string;
   agentBotSpeakerLabel?: string;
+  launchedGoals?: readonly { rootId: string; title?: string }[];
   agentBotReplySourceIds?: readonly string[];
   activityQuestion?: ReactNode;
   agentKind?: RendererAgentKind | 'acp';
@@ -168,6 +169,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   replyToClientId,
   agentBotActivityId,
   agentBotSpeakerLabel,
+  launchedGoals,
   agentBotReplySourceIds,
   activityQuestion,
   agentKind,
@@ -305,8 +307,14 @@ export const AssistantMessage = memo(function AssistantMessage({
     />
   ) : null;
 
-  const activityReplyLink = currentSessionId && botQuote?.agentBotId && agentBotActivityId ? (
-    <AgentBotActivityReplyLink botId={botQuote.agentBotId} sessionId={currentSessionId} rootId={agentBotActivityId} speakerLabel={agentBotSpeakerLabel} />
+  const activityBotId = botQuote?.agentBotId;
+  const activityReplyLink = currentSessionId && activityBotId && agentBotActivityId ? (
+    <AgentBotActivityReplyLink botId={activityBotId} sessionId={currentSessionId} rootId={agentBotActivityId} speakerLabel={agentBotSpeakerLabel} />
+  ) : currentSessionId && activityBotId && launchedGoals?.length ? (
+    <div className="flex min-w-0 items-center gap-1">
+      {launchedGoals.map(goal => <AgentBotActivityReplyLink key={goal.rootId} botId={activityBotId}
+        sessionId={currentSessionId} rootId={goal.rootId} speakerLabel={goal.title} />)}
+    </div>
   ) : null;
 
   return (

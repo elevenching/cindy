@@ -70,7 +70,13 @@ beforeEach(async () => {
   await i18n.changeLanguage('en');
   vi.mocked(aroundClientId).mockReset();
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
-  vi.stubGlobal('electronAPI', { onSelectionContextMenuAddToChat: () => () => {} });
+  const subscribe = () => () => {};
+  vi.stubGlobal('electronAPI', {
+    onSelectionContextMenuAddToChat: subscribe,
+    maker: { listAgentBotActivities: async () => [], onBuddyActivityChanged: subscribe,
+      onInteractionRequest: subscribe, onInteractionDismissed: subscribe },
+    localDb: { messages: { onCreated: subscribe, onDeleted: subscribe } },
+  });
 });
 
 afterEach(() => {
@@ -118,6 +124,7 @@ it.each([
   vi.stubGlobal('electronAPI', {
     ...window.electronAPI,
     maker: {
+      ...window.electronAPI.maker,
       getPendingInteractions, resolveInteraction,
       onEvent: vi.fn(() => () => {}),
       onInteractionRequest: vi.fn(() => () => {}),

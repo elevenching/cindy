@@ -58,7 +58,7 @@ import { isCindyMakeCompletionMessage, isCindyMakePreparationMessage } from '@/l
 import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { flushSync } from 'react-dom';
 import { GitFork } from 'lucide-react';
-import { agentBotMessageActivityTargets, AgentBotReplyPreview, AgentBotUserActivityFooter } from '@/features/bots/AgentBotMessageActivityFooter';
+import { agentBotMessageActivityTargets, AgentBotReplyPending, AgentBotUserActivityFooter } from '@/features/bots/AgentBotMessageActivityFooter';
 import { useAgentBotActivities } from '@/features/bots/useAgentBotActivities';
 import type { AgentBotActivityItem } from '../../../shared/agentBotActivities';
 import { SelectionQuoteButton } from './SelectionQuoteButton';
@@ -3811,16 +3811,30 @@ export function MessageStream({
         : null,
     [simplifiedBotConversation, visibleMetadataItems, botUnreadBoundaryClientId, botContinuationKeys],
   );
-  const botFinalReplyInputIds = useMemo(() => {
+  const { botFinalReplyInputIds, launchedGoals } = useMemo(() => {
+    const launchedGoals = new Map<string, ChatMessage['buddyParallel']>();
+    const inputs = new Map<string, NonNullable<ChatMessage['buddyParallel']>>();
     const ids = new Set<string>();
     for (const item of visibleRenderItems) {
       if (item.type !== 'message') continue;
       const message = item.message;
+      if (message.role === 'user' && message.buddyParallel?.surface === 'agent-duplex'
+        && message.buddyParallel.targets?.some(target => target.new)) {
+        inputs.set(message.clientId, message.buddyParallel);
+      }
       if (message.role !== 'assistant' || message.turnCompleted !== true || message.botPrivateReply) continue;
+      if (message.replyToClientId) {
+        const source = inputs.get(message.replyToClientId);
+        if (!message.buddyParallel && source) {
+          launchedGoals.set(message.clientId, source);
+          inputs.delete(message.replyToClientId);
+        }
+        ids.add(message.replyToClientId);
+      }
       if (message.buddyParallel?.surface !== 'agent-duplex') continue;
       for (const inputId of message.buddyParallel.inputIds ?? []) ids.add(inputId);
     }
-    return ids;
+    return { botFinalReplyInputIds: ids, launchedGoals };
   }, [visibleRenderItems]);
   const liveBotAvatarKey = useMemo(
     () => (simplifiedBotConversation && liveAssistantAvatar
@@ -7315,7 +7329,7 @@ export function MessageStream({
                         }
                         localFileRefs={localFileRefs}
                         assistantAvatar={botAvatarFor(item.key)}
-                        liveAssistantAvatar={liveAssistantAvatar}
+                        launchedGoals={launchedGoals.get(msg.clientId)}
                         botReplyFinalized={botFinalReplyInputIds.has(msg.clientId)}
                         simplifiedBotConversation={simplifiedBotConversation}
                         agentBotTimeline={agentBotTimeline}
@@ -7577,7 +7591,7 @@ const MessageItem = memo(function MessageItem({
   onReselectFailedModel,
   localFileRefs,
   assistantAvatar,
-  liveAssistantAvatar,
+  launchedGoals,
   botReplyFinalized,
   simplifiedBotConversation,
   agentBotTimeline,
@@ -7619,7 +7633,7 @@ const MessageItem = memo(function MessageItem({
   onReselectFailedModel?: () => void;
   localFileRefs: readonly KnownLocalFileRef[];
   assistantAvatar?: ReactNode;
-  liveAssistantAvatar?: ReactNode;
+  launchedGoals?: ChatMessage['buddyParallel'];
   botReplyFinalized?: boolean;
   simplifiedBotConversation?: boolean;
   agentBotTimeline?: boolean;
@@ -7668,10 +7682,8 @@ const MessageItem = memo(function MessageItem({
   if (message.isSyntheticTrigger) return null;
   switch (message.role) {
     case 'user': {
-      const previewSessionId = messageSessionId ?? sessionId;
-      const previewBotId = message.buddyParallel?.surface === 'agent-duplex' && message.buddyParallel.state === 'accepted'
-        && !remoteHostId && previewSessionId ? botQuote?.agentBotId : undefined;
-      const composing = previewBotId && message.buddyParallel?.routingOutcome === 'classifying';
+      const composing = botQuote?.agentBotId && !remoteHostId && message.buddyParallel?.surface === 'agent-duplex'
+        && message.buddyParallel.state === 'accepted' && message.buddyParallel.routingOutcome === 'classifying';
       return (
         <>
           <UserMessage
@@ -7725,11 +7737,7 @@ const MessageItem = memo(function MessageItem({
             referencedGoalTitle={message.referencedGoalId ? activitySummaries?.get(message.referencedGoalId)?.title : undefined}
             replyQuote={message.replyQuote}
           />
-          {previewBotId && previewSessionId && !botReplyFinalized &&
-            <AgentBotReplyPreview key={JSON.stringify([previewBotId, previewSessionId, message.clientId])}
-              typing={Boolean(composing && isLastUserMessage)}
-              avatar={liveAssistantAvatar ?? assistantAvatar}
-              botId={previewBotId} sessionId={previewSessionId} inputId={message.clientId} />}
+          {composing && isLastUserMessage && !botReplyFinalized && <AgentBotReplyPending />}
           {message.buddyParallel?.surface === 'agent-duplex' && message.buddyParallel.targets?.length === 1 &&
             message.buddyParallel.targets[0]?.assignment?.text === message.content &&
             <AssignmentSource original={message.buddyParallel.targets[0].assignment.original} />}
@@ -7810,6 +7818,9 @@ const MessageItem = memo(function MessageItem({
             messageClientId={message.clientId}
             replyToClientId={message.replyToClientId}
             agentBotActivityId={message.buddyParallel?.surface === 'agent-duplex' ? message.buddyParallel.rootId : undefined}
+            launchedGoals={launchedGoals && agentBotMessageActivityTargets(launchedGoals, message.replyToClientId ?? '')
+              .filter(target => target.new)
+              .map(target => ({ rootId: target.rootId, title: activitySummaries?.get(target.rootId)?.title || target.new?.goal }))}
             agentBotSpeakerLabel={activitySummaries?.get(message.buddyParallel?.rootId ?? '')?.title || message.buddyParallel?.speakerLabel}
             agentBotReplySourceIds={message.buddyParallel?.surface === 'agent-duplex' ? message.buddyParallel.inputIds : undefined}
             activityQuestion={agentBotTimeline && message.buddyParallel?.surface === 'agent-duplex'
