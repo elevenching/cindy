@@ -83,7 +83,7 @@ export function AgentBotActivityReplyLink({ botId, sessionId, rootId, speakerLab
   const action = t('bots.duplex.viewActivity');
   const label = speakerLabel ? action + ' · ' + speakerLabel : action;
   return <ActivityFooter align="start" revealOnHover>
-    <button type="button" className={activityIconButtonClass}
+    <button type="button" className={speakerLabel ? activityTitleButtonClass : activityIconButtonClass}
       aria-label={label} title={label} onClick={() => {
         void openActivity({ botId, sessionId }, rootId).catch(() => toast.error(t('bots.dmThread.openFailed')));
       }}>

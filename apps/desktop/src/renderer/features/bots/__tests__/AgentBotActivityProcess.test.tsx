@@ -1024,6 +1024,16 @@ it('shows the original quote once per activity and keeps its speaker navigation 
   expect(screen.getByRole('button', { name: /Performance/ })).toBeTruthy();
 });
 
+it('sizes the reply link button for its speaker title instead of the icon-only width', () => {
+  const title = '修复回答回报链路残留问题并收尾归档';
+  render(<AgentBotActivityReplyLink sessionId="lead-1" botId="bot-1" rootId="a" speakerLabel={title} />);
+  const button = screen.getByRole('button', { name: 'bots.duplex.viewActivity · ' + title });
+  expect(button.className).toContain('max-w-');
+  expect(button.className).toContain('px-2');
+  expect(button.className).not.toContain('w-6');
+  expect(button.textContent).toBe(title);
+});
+
 it('quotes only each activity’s own verbatim part slice in BotChatReplyTarget while keeping attachments and locate target', () => {
   const part1 = '1. Audit A closeout';
   const part2 = '2. Check supplement disappearance';
