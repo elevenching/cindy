@@ -154,7 +154,8 @@ function readMoves(value: unknown): string[] {
 
 function readAuthority(target: Record<string, unknown>): AgentBotAuthority & Pick<RouteTarget, 'afterDelivery'> {
   const { intent, mode, afterDelivery, confirmationId, retain } = target;
-  if (intent === undefined && afterDelivery === undefined) return {};
+  if (intent === undefined && mode === undefined && afterDelivery === undefined
+    && confirmationId === undefined && retain === undefined) return {};
   if ((afterDelivery !== undefined && ((afterDelivery !== 'closeout' && afterDelivery !== 'closeout_and_archive') || intent !== undefined))
     || (intent === undefined && (mode !== undefined || confirmationId !== undefined || retain !== undefined))
     || (intent !== undefined && mode !== 'now' && !(mode === 'if_ready' && (intent === 'closeout' || intent === 'closeout_only' || intent === 'archive_only')))) {
@@ -1234,15 +1235,21 @@ export function createAgentBotDuplex(ownerBurstMs = 0) {
           const mixed = routes.length > actions.length;
           const approved = input.receipt || input.systemEvent || moves.length ? []
             : await ports.authorize?.(input, actions, signal, mixed) ?? [];
-          const all = routes.some(target => target.groupScope === 'all') || approved.some(grant => grant.scope === 'all');
+          const archivedGrants = new Set(approved.filter(grant => grant.alreadyArchived).map(grant => grant.id));
+          const all = routes.some(target => target.groupScope === 'all')
+            || approved.some(grant => !grant.alreadyArchived && grant.scope === 'all');
           if (approved.length !== actions.length || actions.some(action => !approved.some(grant =>
             grant.id === action.id && grant.action === action.action && !grant.executionId))
-            || (all && actions.some(action => !appendableCandidates.has(action.id)))) {
+            || (all && actions.some(action => !archivedGrants.has(action.id) && !appendableCandidates.has(action.id)))) {
             routes = routes.filter(target => !('activityId' in target) || !target.intent);
             notice = { ...notice, reply: undefined, issue: 'scope' };
             moves = [];
           } else {
-            for (const grant of approved) grants.set(grant.id, { ...grant, scope: all ? 'all' : 'each' });
+            if (archivedGrants.size) await ports.archivedNotice?.(input, [...archivedGrants][0]!).catch(ports.warn);
+            for (const grant of approved) {
+              if (!grant.alreadyArchived) grants.set(grant.id, { ...grant, scope: all ? 'all' : 'each' });
+            }
+            routes = routes.filter(target => !('activityId' in target) || !archivedGrants.has(target.activityId));
           }
         }
         if (notice && !routes.length) {

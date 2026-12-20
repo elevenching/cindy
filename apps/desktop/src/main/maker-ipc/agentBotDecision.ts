@@ -38,6 +38,7 @@ export interface AgentBotControlGrant {
   action: AgentBotControl;
   executionId?: string;
   revision?: string;
+  alreadyArchived?: true;
   requiresConfirmation?: true;
   confirmationId?: string;
   ifReady: boolean;
@@ -90,7 +91,9 @@ export function authorizeAgentBotActions(input: AgentBotControlFacts): AgentBotC
   const grants: AgentBotControlGrant[] = [];
   for (const item of requested) {
     const candidate = candidates.find(entry => entry.id === item.id);
-    if (!candidate || Boolean(candidate.archived) !== (item.action === 'restore')
+    const alreadyArchived = Boolean(candidate?.archived)
+      && (item.action === 'closeout' || item.action === 'closeout_only' || item.action === 'archive_only');
+    if (!candidate || (!alreadyArchived && Boolean(candidate.archived) !== (item.action === 'restore'))
       || (input.pinned && input.pinned !== item.id)
       || (item.groupScope ?? 'each') !== scope
       || (item.part !== undefined && (!item.part.trim() || !input.text.includes(item.part)
@@ -105,6 +108,7 @@ export function authorizeAgentBotActions(input: AgentBotControlFacts): AgentBotC
         || (item.retain && (!confirmation.retain || (item.action !== 'closeout' && item.action !== 'closeout_only')))) return [];
     }
     grants.push({ id: item.id, action: item.action, executionId: item.executionId,
+      ...(alreadyArchived && { alreadyArchived: true as const }),
       ...(item.confirmationId && { requiresConfirmation: true as const, confirmationId: item.confirmationId }),
       ifReady: item.mode === 'if_ready', retain: item.retain === true, scope });
   }

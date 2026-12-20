@@ -20,6 +20,21 @@ it('validates authority and exact source without guessing the meaning of the wor
   expect(authorizeAgentBotActions({ ...facts, requested: [{ id: 'B', action: 'cancel' }] })).toEqual([]);
 });
 
+it('treats lifecycle operations on an archived target as an idempotent result', () => {
+  const result = authorizeAgentBotActions({
+    text: '把当前目标收尾，之前的目标也收尾',
+    candidates: [{ id: 'current' }, { id: 'archived', archived: true }],
+    requested: [
+      { id: 'current', action: 'closeout', mode: 'now' },
+      { id: 'archived', action: 'closeout', mode: 'now' },
+    ],
+  });
+  expect(result).toMatchObject([
+    { id: 'current', action: 'closeout' },
+    { id: 'archived', action: 'closeout', alreadyArchived: true },
+  ]);
+});
+
 it('requires a current matching confirmation and explicit retention', () => {
   const confirmation = { id: 'A', action: 'closeout' as const, publicationId: 'question', retain: true };
   const input = { ...facts, text: '就这么办', requested: [{ ...requested[0]!, confirmationId: 'question', retain: true as const }] };

@@ -266,6 +266,33 @@ describe('Agent Bot private timeline', () => {
     expect(await published).toBe('Closeout checked');
   });
 
+  it('skips an already archived lifecycle target while continuing an open target', async () => {
+    const h = harness(new Map());
+    h.port.restoreActivities = async () => [{ id: 'current', goal: 'Current activity' }, { id: 'archived', goal: 'Archived activity' }];
+    h.port.decide = async () => ({
+      targets: [
+        { activityId: 'current', intent: 'closeout' },
+        { activityId: 'archived', intent: 'closeout' },
+      ],
+      moveInputIds: [],
+    });
+    h.port.authorize = async (_input, actions) => actions.map(({ id, action }) => ({
+      id, action, ifReady: false, retain: false, scope: 'each',
+      ...(id === 'archived' && { alreadyArchived: true as const }),
+    }));
+    const archivedNotice = vi.fn(async () => {});
+    h.port.archivedNotice = archivedNotice;
+    const run = h.stage('request');
+    const published = h.expectPublication('request');
+    await h.send('request');
+    const selected = await run.started;
+    expect(selected.rootId).toBe('current');
+    expect(selected.closeoutIntent).toBe('closeout');
+    expect(archivedNotice).toHaveBeenCalledWith(expect.objectContaining({ clientId: 'request' }), 'archived');
+    run.finish('Current closeout completed');
+    await expect(published).resolves.toBe('Current closeout completed');
+  });
+
   it('allows a manual finish during a running turn and drops its late answer', async () => {
     const h = harness(new Map<string, Route>([['A', project]]));
     const active = h.stage('A');

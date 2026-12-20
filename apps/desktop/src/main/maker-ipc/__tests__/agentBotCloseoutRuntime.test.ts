@@ -156,13 +156,14 @@ it('only reports release after Maker removes the exact runtime and supports retr
   expect(maker.closeSessionIfCurrent).toHaveBeenLastCalledWith(live, 'runtime-refresh', { onlyIfIdle: false, teardown });
 });
 
-it('rejects an incomplete group and allows the exact set only when every target is current', () => {
+it('allows a closeout group when an already archived target is included', () => {
   const input = { text: '把前面两个活动收尾', candidates: [{ id: 'a' }, { id: 'b' }],
     requested: [{ id: 'a', action: 'closeout' as const, groupScope: 'all' as const }] };
   expect(authorizeAgentBotActions(input)).toEqual([]);
   const requested = [...input.requested, { ...input.requested[0]!, id: 'b' }];
   expect(authorizeAgentBotActions({ ...input, requested })).toMatchObject([{ id: 'a' }, { id: 'b' }]);
-  expect(authorizeAgentBotActions({ ...input, requested, candidates: [{ id: 'a' }, { id: 'b', archived: true }] })).toEqual([]);
+  expect(authorizeAgentBotActions({ ...input, requested, candidates: [{ id: 'a' }, { id: 'b', archived: true }] }))
+    .toMatchObject([{ id: 'a' }, { id: 'b', alreadyArchived: true }]);
 });
 
 it('keeps a conditional inspection read-only and stages an Agent decision even without related executions', async () => {
