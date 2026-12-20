@@ -1119,7 +1119,7 @@ async function routeWindow(requests: AgentBotRoutingOptions[], options: AgentBot
       coverage: 'A user message has no usable outcome. To continue the agreed work, return {"targets":[{"activityId":"<existing ID>"}]}. Otherwise answer, clarify, show status or assign the requested work. Omit unnecessary fields.',
       reference: 'Reference repair only. A selected prior user message has multiple parts. For every target using it select the required original parts. Return only {"bindings":[{"eventId":1,"target":1,"id":"original message ID","activityIds":["source activity ID"]}]}. Use one-based event and target positions, eventId 1 for a single event. Use only the selected message IDs and their part activity IDs. Do not reconsider the decision.',
       format: invalidShared ? 'Invalid sharedRequest. It requires multiple new targets without parts, each with a speakerLabel or direct dispatch. Never change, drop or reorder destinations. For explicitly separate existing tasks omit sharedRequest and supply each exact verbatim part.'
-        : 'Fix the JSON, event order, target IDs, roles, distinct verbatim parts and constraints. An ordinary continuation needs just activityId. Every intent requires mode now (explicit) or if_ready (conditional closeout only); never combine intent with afterDelivery and never use afterDelivery archive_only. Preserve the existing target or its lockedActivityId and the original wording. Use only available references.',
+        : 'Fix the JSON, event order, target IDs, roles, distinct verbatim parts and constraints. An ordinary continuation needs just activityId. Every direct session dispatch must retain a non-empty first reply for the main chat. Every intent requires mode now (explicit) or if_ready (conditional closeout only); never combine intent with afterDelivery and never use afterDelivery archive_only. Preserve the existing target or its lockedActivityId and the original wording. Use only available references.',
     }[reason === 'target' ? 'format' : reason];
     if (requests.length > 1 && options.sessionTools && (reason === 'format' || reason === 'coverage')) {
       repair += ' Return {"decisions":[...]} with one row per event. For a replaced plain question use {"eventId":1,"targets":[],"supersededBy":2} only when a later user event 2 has the complete direct reply and no actions.';
@@ -1137,7 +1137,9 @@ async function routeWindow(requests: AgentBotRoutingOptions[], options: AgentBot
         }
       }
       const parsed = parse(reason === 'reference' ? bindMessageScopes(output, corrected, scoped, invalidQuote) : corrected);
-      if (reason !== 'reference') assertRepairScope(output, parsed.routes, requests);
+      if (reason !== 'reference') {
+        assertRepairScope(output, parsed.routes, requests, reason === 'target');
+      }
       const route = parsed.routes[0];
       if (invalidShared && requests.length === 1 && route && 'targets' in route && route.targets.length > 1
         && route.targets.some(target => 'activityId' in target && !target.part)) {
@@ -1204,7 +1206,12 @@ function bindMessageScopes(original: string, correction: string, requests: Agent
   return JSON.stringify(value);
 }
 
-function assertRepairScope(original: string, routes: Route[], requests: AgentBotRoutingOptions[]) {
+function assertRepairScope(
+  original: string,
+  routes: Route[],
+  requests: AgentBotRoutingOptions[],
+  allowFreshTarget: boolean,
+) {
   let rows: BatchRow[] | undefined;
   try {
     rows = requests.length === 1 ? [agentBotDecisionObject(original) as BatchRow]
@@ -1238,8 +1245,18 @@ function assertRepairScope(original: string, routes: Route[], requests: AgentBot
         : undefined;
       return prior === current;
     });
-    if (changesPlan || ('targets' in route && route.restoreActivityId) || ('moveInputIds' in route && route.moveInputIds.length)
-      || !preservesOperation) {
+    const freshTargetFallback = allowFreshTarget
+      && !requests[index]?.input.activityRootId
+      && Boolean(requests[index]?.input.text.trim())
+      && targets.length > 0
+      && targets.every(target => 'new' in target)
+      && Array.isArray(previous)
+      && previous.length > 0
+      && previous.every(target => target && typeof target === 'object' && typeof target.activityId === 'string');
+    if ((!freshTargetFallback && changesPlan)
+      || ('targets' in route && route.restoreActivityId)
+      || ('moveInputIds' in route && route.moveInputIds.length)
+      || (!freshTargetFallback && !preservesOperation)) {
       throw new AgentBotDecisionProblem('scope', 'A repair cannot change destinations or authorize an operation.');
     }
   }

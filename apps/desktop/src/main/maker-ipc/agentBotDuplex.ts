@@ -222,15 +222,30 @@ function readContext(value: unknown, ownActivity: string | undefined, index: Rou
       refs.push({ inputId: index.inputId, start, end: start + text.length });
     }
   }
-  const needsQuotes = context && 'needsUserQuotes' in context ? context.needsUserQuotes : undefined;
+  const rawUserQuotes: unknown = context?.userQuotes;
+  const userQuotes = Array.isArray(rawUserQuotes) && index?.inputId
+    ? rawUserQuotes.filter(item => {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) return true;
+      const id = (item as Record<string, unknown>).id;
+      return id !== index.inputId && id !== 'ownerMessage' && id !== 'ownerMessage.clientId';
+    })
+    : rawUserQuotes;
+  const selfQuotesOnly = Array.isArray(rawUserQuotes) && rawUserQuotes.length > 0
+    && Array.isArray(userQuotes) && userQuotes.length === 0;
+  const quoteSelectionProvided = userQuotes !== undefined
+    && (!Array.isArray(userQuotes) || userQuotes.length > 0);
+  const declaredNeedsQuotes = context && 'needsUserQuotes' in context ? context.needsUserQuotes : undefined;
+  const needsQuotes = selfQuotesOnly && declaredNeedsQuotes !== false ? undefined : declaredNeedsQuotes;
   if (needsQuotes !== undefined && (typeof needsQuotes !== 'boolean' || !needsQuotes && context?.userQuotes !== undefined)) {
     throw new InvalidUserQuote();
   }
-  if ((needsQuotes || context?.userQuotes !== undefined) && (!index?.messages || index.receiptEvidence)) throw new InvalidUserQuote();
+  if ((needsQuotes || quoteSelectionProvided) && (!index?.messages || index.receiptEvidence)) {
+    throw new InvalidUserQuote();
+  }
   const shared = {
     ...(refs.length && { constraints: refs }),
-    ...((needsQuotes || context?.userQuotes !== undefined) && {
-      userQuotes: bindUserQuotes(context?.userQuotes, index!.messages!, index!.inputId),
+    ...((needsQuotes || quoteSelectionProvided) && {
+      userQuotes: bindUserQuotes(userQuotes, index!.messages!, index!.inputId),
     }),
   };
   const turns = (index?.turns ?? []).filter(turn => turn.inputId !== index?.inputId);

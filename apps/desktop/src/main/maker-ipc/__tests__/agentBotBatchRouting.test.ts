@@ -4,7 +4,7 @@ import path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createAgentBotDuplex, type AgentBotDuplexPorts, type AgentBotRoutingInput } from '../agentBotDuplex.js';
 import { failAgentBotRouting, retryAgentBotRouting } from '../agentBotLedger.js';
-import { createDirectReplyPreview, directInstructions, publicReply, selectDirectTasks } from '../agentBotDirect.js';
+import { createDirectReplyPreview, directInstructions, directResultFallbackText, publicReply, selectDirectTasks } from '../agentBotDirect.js';
 import { AgentBotDecisionProblem } from '../agentBotDecision.js';
 import { readGoalCloseoutDecision } from '../agentBotGoalReview.js';
 import { AgentBotModelSwitchUnavailable, AgentBotRoutingUnavailable, createAgentBotRoutingRuntimePool } from '../agentBotRoutingRuntime.js';
@@ -37,6 +37,17 @@ it('keeps restored history behind open tasks and uses only the latest eligible a
   expect(tasks.map(({ project, archived }) => [project.rootId, archived])).toEqual([
     ['new', false], ['open', false], ['archived', true], ['closed', true],
   ]);
+});
+
+it('uses a formal direct conclusion before unverified execution text in the fallback', () => {
+  expect(directResultFallbackText({
+    conclusion: '目标已经完成，验证通过。',
+    unverifiedAnswer: '请提供需要修复的原始 JSON。',
+    evidence: '旧的执行证据',
+  }, '暂无法确认这次执行的结果。')).toBe('目标已经完成，验证通过。');
+  expect(directResultFallbackText({
+    unverifiedAnswer: '执行会话最后答复',
+  }, '暂无法确认这次执行的结果。')).toBe('暂无法确认这次执行的结果。\n\n执行会话最后答复');
 });
 
 const directories: string[] = [];
@@ -1351,6 +1362,117 @@ it('requires a choice about linked user originals beyond the history window with
   expect(await routeAgentBotInput(makeRequest(standalone))).toMatchObject({ targets: [{ directSession: { sessionId: 'S' } }] });
 });
 
+it('drops a current-message self quote and keeps a standalone direct dispatch', async () => {
+  const f = await classifier({
+    reply: '我会核查当前功能验证伙伴。',
+    targets: [{
+      part: '查一下，现在还有很多用于功能验证的伙伴没有清理删除',
+      goalUpdate: { title: '核查功能验证伙伴', description: '盘点并清理无用的功能验证伙伴。' },
+      context: {
+        needsUserQuotes: true,
+        userQuotes: [
+          { id: 'ownerMessage', kind: 'question', text: '查一下，现在还有很多用于功能验证的伙伴没有清理删除' },
+          { id: 'ownerMessage.clientId', kind: 'question', text: '查一下，现在还有很多用于功能验证的伙伴没有清理删除' },
+        ],
+      },
+      new: { kind: 'project', goal: '核查功能验证伙伴' },
+      send_to_session: { project_path: '/work' },
+    }],
+  });
+  const result = await routeAgentBotInput(f.options(
+    'mobile-input',
+    '查一下，现在还有很多用于功能验证的伙伴没有清理删除',
+    { sessionTools: { ...sessionTools, projects: ['/work'] } },
+  ));
+  expect(result).toMatchObject({
+    reply: '我会核查当前功能验证伙伴。',
+    targets: [{ directSession: { projectPath: '/work' } }],
+  });
+  expect(result).not.toHaveProperty('targets.0.context.userQuotes');
+});
+
+it('drops the current input ID when a model mixes it with a valid historical quote', async () => {
+  const f = await classifier({
+    reply: '我会沿用之前的问题继续核查。',
+    targets: [{
+      activityId: '运输',
+      send_to_session: { target_session_id: 'S' },
+      context: {
+        needsUserQuotes: true,
+        userQuotes: [
+          { id: 'current', kind: 'question' },
+          { id: 'original', kind: 'question' },
+        ],
+      },
+    }],
+  });
+  const result = await routeAgentBotInput(f.options('current', '继续核查', {
+    sessionTools,
+    messages: [
+      { id: 'original', role: 'user', text: '之前的问题', rootIds: [], position: 1, quotable: true },
+    ],
+  }));
+  expect(result).toMatchObject({
+    targets: [{ context: { userQuotes: [{ inputId: 'original' }] } }],
+  });
+});
+
+it('accepts a repair after an invalid direct-dispatch target quoted the current input', async () => {
+  const text = '我是让你根据最新代码审查';
+  const f = await classifier(
+    {
+      reply: '我会基于最新代码重新审查。',
+      targets: [{
+        activityId: '@1.1',
+        new: { kind: 'question', goal: '基于最新代码审查' },
+        send_to_session: { project_path: '/work' },
+        context: {
+          needsUserQuotes: true,
+          userQuotes: [{ id: 'current', kind: 'question', text }],
+        },
+      }],
+    },
+    {
+      reply: '我会基于最新代码重新审查。',
+      targets: [{
+        new: { kind: 'question', goal: '基于最新代码审查' },
+        send_to_session: { project_path: '/work' },
+        context: {
+          needsUserQuotes: true,
+          userQuotes: [{ id: 'current', kind: 'question', text }],
+        },
+      }],
+    },
+  );
+  const result = await routeAgentBotInput(f.options('current', text, { sessionTools }));
+  expect(result).toMatchObject({
+    reply: '我会基于最新代码重新审查。',
+    targets: [{ new: { goal: '基于最新代码审查' }, directSession: { projectPath: '/work' } }],
+  });
+  expect(result).not.toHaveProperty('targets.0.context.userQuotes');
+  expect(f.calls).toHaveLength(2);
+});
+
+it('rebuilds an unavailable activity reference as a fresh goal during target repair', async () => {
+  const text = '我是让你根据最新代码审查';
+  const f = await classifier(
+    { targets: [{ activityId: '运输' }] },
+    { reply: '我会基于最新代码重新审查。', targets: [{
+      new: { kind: 'question', goal: '基于最新代码审查' },
+      send_to_session: { project_path: '/work' },
+    }] },
+  );
+  const result = await routeAgentBotInput(f.options('current', text, {
+    sessionTools,
+    appendableActivityIds: new Set(),
+  }));
+  expect(result).toMatchObject({
+    reply: '我会基于最新代码重新审查。',
+    targets: [{ new: { goal: '基于最新代码审查' } }],
+  });
+  expect(f.calls).toHaveLength(2);
+});
+
 it('repairs only missing user wording behind an assistant quote and asks when the question remains ambiguous', async () => {
   const decision = { reply: '交给原任务独立思考。', targets: [{ activityId: '运输', send_to_session: { target_session_id: 'S' },
     context: { needsUserQuotes: true, userQuotes: [{ id: 'opinion', kind: 'question' }] } }] };
@@ -1946,7 +2068,7 @@ it('accepts private synthesis or a bounded wait but never gives receipts dispatc
     expect(previewReply).not.toHaveBeenCalled();
     expect(JSON.parse(f.calls[0]!)).toMatchObject({ source: 'execution_result', results: [result] });
   }
-  for (const output of [{ targets: [target], reply: 'bad' }, { targets: [], hold: true }, { targets: [], reply: result.conclusion }]) {
+  for (const output of [{ targets: [target], reply: 'bad' }, { targets: [], hold: true }]) {
     const f = await classifier(output, output);
     await expect(routeAgentBotInput(f.options('review', '', { sessionTools, executionResult: { pending: [], results: [result] } }))).rejects.toThrow();
   }
