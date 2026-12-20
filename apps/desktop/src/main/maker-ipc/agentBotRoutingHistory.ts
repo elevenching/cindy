@@ -588,6 +588,39 @@ function prepareEvent(options: AgentBotRoutingOptions) {
   return { payload, parse, allOpenActivities, closingActivities, candidateIds, backgroundRootIds, appendableIds };
 }
 
+function hasExplicitActivityControl(text: string) {
+  return /(?:收尾|归档|取消|停止|暂停|恢复|关闭|close\s*out|archive|cancel|stop|pause|resume|restore)/iu.test(text);
+}
+
+function hasActivityReference(output: string) {
+  try {
+    const route = agentBotDecisionObject(output);
+    return Array.isArray(route.targets) && route.targets.some(target =>
+      target && typeof target === 'object' && !Array.isArray(target) && typeof target.activityId === 'string');
+  } catch {
+    return false;
+  }
+}
+
+function freshQuestionFallback(options: AgentBotRoutingOptions, outputs: readonly string[]): Route | undefined {
+  const { input } = options;
+  if (input.activityRootId || input.receipt || input.systemEvent || !input.text.trim()
+    || options.quotedClosingActivityId || options.quotedArchivedActivityId
+    || options.quotedMessage?.sourceActivityState === 'closing' || options.quotedMessage?.sourceActivityState === 'archived'
+    || hasExplicitActivityControl(input.text) || !outputs.some(hasActivityReference)) return undefined;
+  const goal = input.text.replace(/\s+/gu, ' ').trim().slice(0, 240);
+  if (!goal) return undefined;
+  const attachmentIds = options.attachments?.filter(attachment => attachment.available).map(attachment => attachment.id);
+  return {
+    targets: [{
+      new: { kind: 'question', goal },
+      ...(attachmentIds?.length ? { attachmentIds: [...new Set(attachmentIds)] } : {}),
+      ...(input.replyToClientId ? { useQuote: true } : {}),
+    }],
+    moveInputIds: [],
+  };
+}
+
 type BatchTarget = { context?: { messages?: unknown; inputs?: unknown; constraints?: unknown }; part?: string; activityId?: string; supersededBy?: string | number; new?: unknown; intent?: unknown; afterDelivery?: unknown };
 type BatchRow = { eventId: string | number; targets: BatchTarget[]; supersededBy?: string | number; reply?: unknown; restoreActivityId?: unknown; moveInputIds?: unknown[] };
 
@@ -1126,9 +1159,10 @@ async function routeWindow(requests: AgentBotRoutingOptions[], options: AgentBot
       assignment: 'Use verbatim slices. Repeat shared clauses on the applicable activities. For a shared discussion with only new targets use sharedRequest:true and omit parts.',
       coverage: 'A user message has no usable outcome. To continue the agreed work, return {"targets":[{"activityId":"<existing ID>"}]}. Otherwise answer, clarify, show status or assign the requested work. Omit unnecessary fields.',
       reference: 'Reference repair only. A selected prior user message has multiple parts. For every target using it select the required original parts. Return only {"bindings":[{"eventId":1,"target":1,"id":"original message ID","activityIds":["source activity ID"]}]}. Use one-based event and target positions, eventId 1 for a single event. Use only the selected message IDs and their part activity IDs. Do not reconsider the decision.',
+      target: 'The previous output referenced an unavailable activity. Do not reuse or preserve that activity ID. For an ordinary user question, return either {"targets":[],"reply":"..."} when the answer is already available, or one fresh {"targets":[{"new":{"kind":"question","goal":"..."}}]} target. Preserve available attachmentIds and useQuote when needed. Never invent an activityId. For an explicit lifecycle or control operation, ask for clarification instead of changing its destination.',
       format: invalidShared ? 'Invalid sharedRequest. It requires multiple new targets without parts, each with a speakerLabel or direct dispatch. Never change, drop or reorder destinations. For explicitly separate existing tasks omit sharedRequest and supply each exact verbatim part.'
         : 'Fix the JSON, event order, target IDs, roles, distinct verbatim parts and constraints. An ordinary continuation needs just activityId. Every direct session dispatch must retain a non-empty first reply for the main chat. Every intent requires mode now (explicit) or if_ready (conditional closeout only); never combine intent with afterDelivery and never use afterDelivery archive_only. Preserve the existing target or its lockedActivityId and the original wording. Use only available references.',
-    }[reason === 'target' ? 'format' : reason];
+    }[reason === 'target' ? 'target' : reason];
     if (requests.length > 1 && options.sessionTools && (reason === 'format' || reason === 'coverage')) {
       repair += ' Return {"decisions":[...]} with one row per event. For a replaced plain question use {"eventId":1,"targets":[],"supersededBy":2} only when a later user event 2 has the complete direct reply and no actions.';
     }
@@ -1160,6 +1194,10 @@ async function routeWindow(requests: AgentBotRoutingOptions[], options: AgentBot
     } catch (retryError) {
       await resetCleanCheckpoint();
       if (corrected === undefined || options.signal.aborted) throw retryError;
+      const freshFallback = reason === 'target' && requests.length === 1
+        ? freshQuestionFallback(requests[0]!, [output, corrected])
+        : undefined;
+      if (freshFallback) return { routes: [freshFallback], saved: [] };
       const failure = decisionFailure(retryError, corrected, 'repair', reason === 'reference' || reason === 'target' ? reason : 'format');
       if ((invalidQuote || invalidShared) && requests.length === 1 && events[0]?.payload.source === 'user' && options.scopeClarification) {
         return { routes: [{ targets: [], moveInputIds: [], clarification: options.scopeClarification }], saved: [] };

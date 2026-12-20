@@ -1480,6 +1480,37 @@ it('rebuilds an unavailable activity reference as a fresh goal during target rep
   expect(f.calls).toHaveLength(2);
 });
 
+it('creates a fresh question with the original attachment when target repair repeats an unavailable activity', async () => {
+  const text = '查一下之前的答复规则和相关代码，解释为什么会出现这个问题';
+  const f = await classifier(
+    { targets: [{ activityId: 'missing-activity' }] },
+    { targets: [{ activityId: 'missing-activity' }] },
+  );
+  const result = await routeAgentBotInput(f.options('current', text, {
+    sessionTools,
+    activities: [{ id: 'other', kind: 'question', goal: '其他问题', pendingInputs: [] }],
+    appendableActivityIds: new Set(['other']),
+    attachments: [{ id: 'input:screenshot', name: 'screenshot.png', type: 'image/png', available: true }],
+  }));
+  expect(result).toMatchObject({
+    targets: [{ new: { kind: 'question', goal: text }, attachmentIds: ['input:screenshot'] }],
+  });
+  expect(JSON.parse(f.calls[1]!).repair).toContain('Do not reuse or preserve that activity ID');
+  expect(f.calls).toHaveLength(2);
+});
+
+it('does not turn an unavailable lifecycle command into a fresh question', async () => {
+  const f = await classifier(
+    { targets: [{ activityId: 'missing-activity', intent: 'archive_only' }] },
+    { targets: [{ activityId: 'missing-activity', intent: 'archive_only' }] },
+  );
+  await expect(routeAgentBotInput(f.options('archive', '把这个活动归档', {
+    sessionTools,
+    activities: [{ id: 'other', kind: 'question', goal: '其他问题', pendingInputs: [] }],
+    appendableActivityIds: new Set(['other']),
+  }))).rejects.toThrow();
+});
+
 it('repairs only missing user wording behind an assistant quote and asks when the question remains ambiguous', async () => {
   const decision = { reply: '交给原任务独立思考。', targets: [{ activityId: '运输', send_to_session: { target_session_id: 'S' },
     context: { needsUserQuotes: true, userQuotes: [{ id: 'opinion', kind: 'question' }] } }] };
