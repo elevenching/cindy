@@ -68,12 +68,13 @@ function ActivityFooter({ children, align, wrap, revealOnHover }: {
     data-chat-copy-exclude
     {...{ [SHARE_EXCLUDE_ATTR]: '' }}
     className={cn('flex min-w-0 select-none items-center gap-1 text-12 text-[var(--text-secondary)]',
-      wrap ? 'min-h-7 flex-wrap' : 'h-7', align === 'end' ? 'justify-end' : 'justify-start',
+      wrap ? 'min-h-6 flex-wrap' : 'h-6', align === 'end' ? 'justify-end' : 'justify-start',
       revealOnHover && activityFooterRevealClass)}
   >{children}</div>;
 }
 
-const activityButtonClass = 'inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)] aria-expanded:bg-[var(--surface-hover)] aria-expanded:text-foreground';
+const activityIconButtonClass = 'inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)] aria-expanded:bg-[var(--surface-hover)] aria-expanded:text-foreground';
+const activityTitleButtonClass = 'inline-flex h-6 min-w-0 max-w-[min(40rem,70vw)] items-center justify-start gap-1.5 rounded-md px-2 text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)] aria-expanded:bg-[var(--surface-hover)] aria-expanded:text-foreground';
 
 export function AgentBotActivityReplyLink({ botId, sessionId, rootId, speakerLabel }: {
   botId: string; sessionId: string; rootId: string; speakerLabel?: string;
@@ -82,13 +83,13 @@ export function AgentBotActivityReplyLink({ botId, sessionId, rootId, speakerLab
   const action = t('bots.duplex.viewActivity');
   const label = speakerLabel ? action + ' · ' + speakerLabel : action;
   return <ActivityFooter align="start" revealOnHover>
-    <button type="button" className={activityButtonClass}
+    <button type="button" className={activityIconButtonClass}
       aria-label={label} title={label} onClick={() => {
         void openActivity({ botId, sessionId }, rootId).catch(() => toast.error(t('bots.dmThread.openFailed')));
       }}>
       <Target size={14} aria-hidden />
+      {speakerLabel && <span className="min-w-0 max-w-[min(28rem,60vw)] truncate text-left" title={speakerLabel}>{speakerLabel}</span>}
     </button>
-    {speakerLabel && <span className="min-w-0 max-w-[min(28rem,60vw)] truncate" title={speakerLabel}>{speakerLabel}</span>}
   </ActivityFooter>;
 }
 
@@ -146,7 +147,7 @@ export function AgentBotUserActivityFooter({ meta, clientId, supplementRootId, b
     failed ? 'bots.duplex.inputFailed'
       : interrupted ? 'bots.duplex.unconfirmed'
       : meta.state === 'accepted' && meta.routingOutcome === 'classifying' ? 'bots.duplex.processing'
-      : meta.state === 'accepted' || !primary || !botId || !sessionId ? 'bots.duplex.received'
+      : !primary || !botId || !sessionId ? undefined
       : primary.archived && !multi ? 'bots.activity.archived'
       : undefined
   );
@@ -170,7 +171,7 @@ export function AgentBotUserActivityFooter({ meta, clientId, supplementRootId, b
   return <ActivityFooter align="end" revealOnHover>
     {canOpen && <Popover open={multi && expanded} onOpenChange={setExpanded}>
       <PopoverTrigger asChild>
-        <button type="button" className={activityButtonClass}
+        <button type="button" className={title ? activityTitleButtonClass : activityIconButtonClass}
           aria-haspopup={multi ? 'dialog' : undefined}
           aria-expanded={multi ? expanded : undefined}
           aria-label={multi ? action : buttonTitle}
@@ -202,7 +203,6 @@ export function AgentBotUserActivityFooter({ meta, clientId, supplementRootId, b
       </PopoverContent>}
     </Popover>}
     {status && <span role="status" data-agent-bot-input-status={abnormal?.target.state ?? meta.state}
-      data-agent-bot-received={status === 'bots.duplex.received' ? '' : undefined}
       title={failureReason ? t(status) + ' · ' + failureReason : t(status)}
       className={cn('flex min-w-0 items-center gap-1 whitespace-nowrap', canOpen && 'max-w-[40%]')}>
       {StatusIcon && <StatusIcon size={13} aria-hidden className={cn('shrink-0', failed && 'text-[var(--error-fg)]')} />}

@@ -925,10 +925,13 @@ it('shows only the target icon and exposes the full title on hover and to screen
   }} botId="bot-1" sessionId="lead-1" />);
   const button = screen.getByTitle('bots.duplex.viewActivity · ' + title);
   expect(button.className).not.toContain('opacity-0');
+  expect(button.className).not.toContain('w-8');
+  expect(button.className).toContain('max-w-');
   expect(button.querySelector('svg')).toBeTruthy();
   expect(button.textContent).toBe(title);
   expect(button.getAttribute('aria-label')).toBe('bots.duplex.viewActivity · ' + title);
   expect(screen.getByText(title)).toBeTruthy();
+  expect(screen.getByText(title).closest('button')).toBe(button);
 });
 
 it('shows the localized failure reason beside a failed input status', () => {
@@ -973,7 +976,6 @@ it('keeps the same supplement footer and button through routing, completion and 
   const result = render(<AgentBotUserActivityFooter {...props} meta={base} />);
   const footer = result.container.querySelector('[data-agent-bot-activity-footer]');
   const button = screen.getByRole('button', { name: 'bots.duplex.supplementActivity' });
-  expect(screen.getByText('bots.duplex.received')).toBeTruthy();
   const older = { rootId: 'older', title: 'Original goal', sessionId: 'older-lane', state: 'completed', updatedAt: 10,
     canSupplement: false, archivedAt: 10, projects: [] } as const;
   result.rerender(<AgentBotUserActivityFooter {...props} meta={{ ...base, state: 'completed',
@@ -1196,8 +1198,8 @@ it('shows a failed or interrupted unassigned input without linking a fictional a
     <AgentBotUserActivityFooter clientId="user-message" meta={{ rootId: 'direct', state: 'completed', surface: 'agent-duplex', targets: [] }}
       botId="bot-1" sessionId="lead-1" />
   </>);
-  expect(view.container.querySelectorAll('[data-agent-bot-input-status]')).toHaveLength(3);
-  expect(screen.getByText('bots.duplex.received')).toBeTruthy();
+  expect(view.container.querySelectorAll('[data-agent-bot-input-status]')).toHaveLength(2);
+  expect(screen.queryByText('bots.duplex.received')).toBeNull();
   expect(screen.getByText('bots.duplex.inputFailed')).toBeTruthy();
   expect(screen.getByText('bots.duplex.unconfirmed')).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'bots.duplex.viewActivity' })).toBeNull();

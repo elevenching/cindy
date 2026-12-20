@@ -131,6 +131,7 @@ export const openGroupThreadListTab = async () => {};`,
     const assistantTarget = assistantFooter.getByRole('button', { name: new RegExp(label) });
     assert.equal((await assistantTarget.innerText()).includes(longAssistantTitle), true);
     assert.equal(await assistantTarget.locator('svg').count(), 1);
+    assert.equal(await assistantTarget.locator('span').count(), 1);
     assert.equal(await assistantTarget.getAttribute('title'), label + ' · ' + longAssistantTitle);
     const assistantActionRow = assistantFooter.locator('xpath=../..');
     const assistantCopy = assistantActionRow.getByRole('button', { name: await ui.t('chat.messageActionBar.copy') });
