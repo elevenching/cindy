@@ -183,7 +183,7 @@ import { readAgentBotArchiveTime, readAgentBotActivityInbox, readAgentBotLifecyc
 import { createAgentBotLifecycleCoordinator, AgentBotLifecycleInterrupted, type AgentBotLifecyclePorts, type AgentBotLifecycleRequest, type AgentBotLifecycleResult } from './agentBotLifecycle.js';
 import { isAgentBotActivityInputId, MAX_AGENT_BOT_ACTIVITY_QUERY_ROOTS, type AgentBotActivityArchiveResult, type AgentBotActivityCloseout, type AgentBotActivityItem, type AgentBotActivityLifecycle, type AgentBotActivityQuery, type AgentBotCloseoutItem } from '../../shared/agentBotActivities.js';
 import { AgentBotCloseoutBlocked, hasExternalCloseoutSend, inspectCloseoutWorktree, mergeAgentBotCloseoutText, reconcileAgentBotCloseoutTemporaries, releaseAgentBotActivityRuntime, verifyCloseoutRecycle } from './agentBotActivityCloseout.js';
-import { canRetryWindowBlockedCloseout, closeoutInventoryBlockers, createAgentBotCloseoutRuntime, isCloseoutCommand, readCloseoutResumeReceipt, recoverStagedActivityCloseout, type CloseoutExecution } from './agentBotCloseoutRuntime.js';
+import { canRetryWindowBlockedCloseout, closeoutInventoryBlockers, closeoutProjectsForRoot, createAgentBotCloseoutRuntime, isCloseoutCommand, readCloseoutResumeReceipt, recoverStagedActivityCloseout, type CloseoutExecution } from './agentBotCloseoutRuntime.js';
 import { hasAgentBotTemporary, hasAgentBotTemporaryContents, inspectAgentBotTemporary, recycleAgentBotTemporary, withAgentBotTemporaryAssignment, type AgentBotTemporaryScope } from './agentBotActivityTemporary.js';
 import { listRecycleRecordsWithHistory, worktreeGeneration } from '../worktree/recycleJournal.js';
 import { recyclePolicy } from '../worktree/recyclePolicy.js';
@@ -18574,7 +18574,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const { owner, sessionId, rootId, botId, clearedAt, lane, ownInput, title, allowRetain, load, assertCurrent } = args;
     const currentProjects = async (checkLane = true) => {
       await assertCurrent(checkLane);
-      const projects = await load.listProjects();
+      const projects = closeoutProjectsForRoot(await load.listProjects(), rootId);
       if (closeoutProjectVersions(projects) !== closeoutProjectVersions(load.projects)) throw new AgentBotCloseoutBlocked('changed');
       return projects;
     };

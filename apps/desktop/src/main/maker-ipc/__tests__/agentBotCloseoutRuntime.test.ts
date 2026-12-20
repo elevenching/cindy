@@ -1,9 +1,14 @@
 import { authorizeAgentBotActions } from '../agentBotDecision.js';
 import { expect, it, vi } from 'vitest';
-import { canRetryWindowBlockedCloseout, closeoutInventoryBlockers, createAgentBotCloseoutRuntime, readCloseoutResumeReceipt, recoverStagedActivityCloseout, type CloseoutExecution } from '../agentBotCloseoutRuntime.js';
+import { canRetryWindowBlockedCloseout, closeoutInventoryBlockers, closeoutProjectsForRoot, createAgentBotCloseoutRuntime, readCloseoutResumeReceipt, recoverStagedActivityCloseout, type CloseoutExecution } from '../agentBotCloseoutRuntime.js';
 import { patchAgentBotTarget } from '../agentBotLedger.js';
 import type { Session } from '@cindy/maker-core';
 import { mergeAgentBotCloseoutText, releaseAgentBotActivityRuntime } from '../agentBotActivityCloseout.js';
+
+it('keeps closeout projects scoped to the requested activity root', () => {
+  const projects = [{ rootId: 'current', sessionId: 'own' }, { rootId: 'other', sessionId: 'foreign' }];
+  expect(closeoutProjectsForRoot(projects, 'current')).toEqual([projects[0]]);
+});
 
 it('keeps a verified result once and preserves a distinct closeout blocker', () => {
   const delivery = '17 × 9 = 153.';

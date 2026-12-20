@@ -61,6 +61,10 @@ export interface CloseoutInventory {
   temporary: CloseoutTemporary[];
 }
 
+export function closeoutProjectsForRoot<T extends { rootId: string }>(projects: readonly T[], rootId: string): T[] {
+  return projects.filter(project => project.rootId === rootId);
+}
+
 export function closeoutInventoryBlockers(inventory: CloseoutInventory, items: AgentBotCloseoutItem[], hostWillRecycle = false) {
   const blockers = inventory.executions.flatMap(({ result, sessionId, busy }) =>
     busy || result.state === 'pending' ? [{ sessionId, reason: busy ? 'busy' : result.reason ?? 'unverified' }] : []);
