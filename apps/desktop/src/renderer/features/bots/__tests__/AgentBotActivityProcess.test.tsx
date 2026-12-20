@@ -926,8 +926,9 @@ it('shows only the target icon and exposes the full title on hover and to screen
   const button = screen.getByTitle('bots.duplex.viewActivity · ' + title);
   expect(button.className).not.toContain('opacity-0');
   expect(button.querySelector('svg')).toBeTruthy();
-  expect(button.textContent).toBe('');
+  expect(button.textContent).toBe(title);
   expect(button.getAttribute('aria-label')).toBe('bots.duplex.viewActivity · ' + title);
+  expect(screen.getByText(title)).toBeTruthy();
 });
 
 it('shows the localized failure reason beside a failed input status', () => {

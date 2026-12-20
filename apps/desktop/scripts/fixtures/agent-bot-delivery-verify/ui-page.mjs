@@ -111,7 +111,7 @@ export const openGroupThreadListTab = async () => {};`,
     assert.ok(userBubbleBox && userFooterBox && userFooterBox.y >= userBubbleBox.y + userBubbleBox.height - 1, 'user target entry sits below the bubble');
     const userTarget = userFooter.getByRole('button', { name: new RegExp(label) });
     assert.equal(await userTarget.getAttribute('title'), label + ' · ' + longOwnedTitle, 'user target exposes full long title on hover');
-    assert.equal(await userTarget.innerText(), '');
+    assert.equal((await userTarget.innerText()).includes(longOwnedTitle), true);
     assert.equal(await userTarget.locator('svg').count(), 1);
     const userActionRow = userFooter.locator('xpath=../..');
     const userCopy = userActionRow.getByRole('button', { name: await ui.t('chat.messageActionBar.copy') });
@@ -129,7 +129,7 @@ export const openGroupThreadListTab = async () => {};`,
     const assistantFooterBox = await assistantFooter.boundingBox();
     assert.ok(assistantBubbleBox && assistantFooterBox && assistantFooterBox.y >= assistantBubbleBox.y + assistantBubbleBox.height - 1, 'assistant target entry sits below the bubble');
     const assistantTarget = assistantFooter.getByRole('button', { name: new RegExp(label) });
-    assert.equal(await assistantTarget.innerText(), '');
+    assert.equal((await assistantTarget.innerText()).includes(longAssistantTitle), true);
     assert.equal(await assistantTarget.locator('svg').count(), 1);
     assert.equal(await assistantTarget.getAttribute('title'), label + ' · ' + longAssistantTitle);
     const assistantActionRow = assistantFooter.locator('xpath=../..');

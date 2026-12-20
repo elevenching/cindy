@@ -88,6 +88,7 @@ export function AgentBotActivityReplyLink({ botId, sessionId, rootId, speakerLab
       }}>
       <Target size={14} aria-hidden />
     </button>
+    {speakerLabel && <span className="min-w-0 max-w-[min(28rem,60vw)] truncate" title={speakerLabel}>{speakerLabel}</span>}
   </ActivityFooter>;
 }
 
@@ -180,6 +181,7 @@ export function AgentBotUserActivityFooter({ meta, clientId, supplementRootId, b
             open(primary);
           }}>
           <Target size={14} aria-hidden />
+          {title && <span className="min-w-0 max-w-[min(28rem,60vw)] truncate text-left" title={title}>{title}</span>}
         </button>
       </PopoverTrigger>
       {multi && <PopoverContent align="end" aria-label={action}
