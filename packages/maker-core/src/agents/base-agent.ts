@@ -1628,6 +1628,8 @@ export interface AgentSessionHandle {
 
   isModelWaitPaused?(): boolean;
 
+  isModelRequestPending?(): boolean;
+
   subscribeTurnProgress?(listener: () => void): () => void;
 
   canResumeAfterClose?(): boolean;

@@ -2416,6 +2416,14 @@ export class Session {
     return this.handle.getCurrentTurnId?.() ?? null;
   }
 
+  isModelRequestPending(): boolean {
+    return this.handle.isModelRequestPending?.() === true;
+  }
+
+  subscribeTurnProgress(listener: () => void): () => void {
+    return this.handle.subscribeTurnProgress?.(listener) ?? (() => undefined);
+  }
+
   getCurrentTurnOrigin(): SendOrigin | null {
     return this.currentTurnOrigin;
   }

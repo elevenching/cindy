@@ -31328,6 +31328,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         ...(live.agentKind === 'codex' && {
           subscribeProgress: (progress: (turnId: string) => void) => subscribeCodexTurnProgress(sessionId, progress),
         }),
+        ...(live.agentKind === 'acp' && {
+          isModelRequestPending: () => live.isModelRequestPending(),
+          subscribeProgress: (progress: (turnId: string) => void) => live.subscribeTurnProgress(() => {
+            const turnId = live.getCurrentTurnId();
+            if (turnId) progress(turnId);
+          }),
+        }),
       };
       const owner = buddyActivityOwner();
       if (executionInput) {

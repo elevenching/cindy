@@ -1111,6 +1111,38 @@ it('accepts a recovered result only for the interrupted assignment and settles i
     .toEqual([['buddy-activity:result:' + initial.id, { sessionId: 'lead', message: 'Existing result' }]]);
 });
 
+it('accepts the original assignment after an idle-timeout resume and delivers its latest receipt', async () => {
+  const f = fixture();
+  const ports = { ...f.ports, readInputReceipt: async (_session: string, inputId: string) =>
+    f.input.has(inputId) ? 'accepted' : undefined };
+  const initial = mustRead(await f.service.run({ sessionId: 'lead', requestId: 'A', parallelReplyToClientId: 'A',
+    duplex: { rootId: 'A', inputIds: ['A'] } },
+  { action: 'dispatch', key: 'idle-resume', title: 'Goal', message: 'Read A' }, ports));
+  const inputId = `buddy-activity:dispatch:${initial.id}`;
+  await f.service.onTerminal({
+    sessionId: initial.sessionId, inputId, activeInputId: inputId, senderSessionId: 'lead',
+    outcome: 'interrupted', idleTimeout: true, blocked: () => false,
+  }, ports);
+  const interrupted = mustRead(await f.service.run({ sessionId: initial.sessionId }, { action: 'read' }, ports));
+  expect(interrupted).toMatchObject({ phase: 'reviewing' });
+
+  const execution = { sessionId: initial.sessionId, inputId, activeInputId: inputId, turnInputIds: [inputId] };
+  const verifying = mustRead(await f.service.run(execution, {
+    action: 'report', activity_id: initial.id, expected_revision: interrupted.revision,
+    phase: 'verifying', progress: 'Checking the resumed result',
+  }, ports));
+  const completed = mustRead(await f.service.run(execution, {
+    action: 'report', activity_id: initial.id, expected_revision: verifying.revision,
+    phase: 'completed', progress: 'Verified', conclusion: 'Resumed result', evidence: 'Passing check',
+  }, ports));
+  await f.service.onTerminal({ ...execution, senderSessionId: 'lead', outcome: 'completed', blocked: () => false }, ports);
+  await expect(reviewResult(f.service, f, 'A', initial.id, completed.revision, 'Resumed result', ports))
+    .resolves.toMatchObject({ ok: true });
+  expect([...f.chat.entries()]).toEqual([
+    ['buddy-activity:result:' + initial.id, { sessionId: 'lead', message: 'Resumed result' }],
+  ]);
+});
+
 it('keeps the async question current until its exact answer continues and delivers the original activity', async () => {
   const f = fixture();
   let pending = true;

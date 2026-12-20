@@ -1051,6 +1051,7 @@ export class AcpSession {
   private readonly interactionControllers = new Set<AbortController>();
   private waitingForInteractionAnswer = 0;
   private readonly capabilityListeners = new Set<(capabilities: Capabilities) => void>();
+  private readonly turnProgressListeners = new Set<() => void>();
   private configOptions: AcpConfigOption[];
   private reportedContextWindow: number | undefined;
   private reportedSelection = '';
@@ -1221,6 +1222,15 @@ export class AcpSession {
 
   hasAcceptedMcpServer(name: string): boolean {
     return this.acceptedMcpServers.includes(name);
+  }
+
+  isModelRequestPending(): boolean {
+    return this.turn !== null && !this.turn.settled && !this.turn.compaction && !this.ended;
+  }
+
+  subscribeTurnProgress(listener: () => void): () => void {
+    this.turnProgressListeners.add(listener);
+    return () => this.turnProgressListeners.delete(listener);
   }
 
   get capabilities(): Capabilities {
@@ -2072,6 +2082,15 @@ export class AcpSession {
           this.stopForHostToolsOnlyViolation();
         }
         if (replay || this.closing || params.sessionId !== this.id) return;
+      }
+    }
+    if (!replay && this.turn && !this.turn.compaction && !STATE_UPDATES.has(update.sessionUpdate)) {
+      for (const listener of [...this.turnProgressListeners]) {
+        try {
+          listener();
+        } catch (error) {
+          this.logger?.warn('acp: turn progress listener failed', { error: String(error) });
+        }
       }
     }
     if (replay && update.sessionUpdate === 'subagent_update') {

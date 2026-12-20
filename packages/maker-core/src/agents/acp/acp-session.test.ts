@@ -235,6 +235,27 @@ async function open(agent: FakeAgent, extra: Partial<OpenAcpSessionOptions> = {}
   return { session, events, ended };
 }
 
+it('exposes pending model state and ACP turn progress to the host watchdog', async () => {
+  const agent = createFakeAgent();
+  const { session } = await open(agent);
+  const progress = vi.fn();
+  const unsubscribe = session.subscribeTurnProgress(progress);
+  try {
+    const sending = session.send({ type: 'user', content: 'long model work' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    expect(session.isModelRequestPending()).toBe(true);
+    agent.update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'thinking' } });
+    await vi.waitFor(() => expect(progress).toHaveBeenCalledOnce());
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await sending;
+    await vi.waitFor(() => expect(session.isTurnRunning()).toBe(false));
+    expect(session.isModelRequestPending()).toBe(false);
+  } finally {
+    unsubscribe();
+    await session.close();
+  }
+});
+
 const restrictedDirectoryRefresh = [
   '<cindy-directory-grants-update>',
   'Updated task permissions and directory grants replace all earlier declarations.',

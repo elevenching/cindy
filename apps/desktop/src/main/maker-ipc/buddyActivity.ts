@@ -1343,7 +1343,16 @@ export function createBuddyActivityService() {
       const assignments = activeDuplexAssignments(ctx);
       const latestAssignment = assignments.at(-1);
       const recovered = ctx.duplex && caller.activeInputId !== caller.inputId ? caller.activeInputId : undefined;
-      const interrupted = Boolean(recovered && caller.inputId === interruptedDuplexAssignment(row, ctx));
+      const interruptedAssignment = interruptedDuplexAssignment(row, ctx);
+      const resumedInterruptedAssignment = Boolean(
+        ctx.duplex && caller.inputId && caller.inputId === interruptedAssignment
+          && ctx.checkpoint?.ready && ctx.checkpoint.idleTimeout
+          && ctx.missingReceipt?.inputId === caller.inputId
+          && caller.turnInputIds?.includes(caller.inputId),
+      );
+      const interrupted = Boolean(
+        (recovered && caller.inputId === interruptedAssignment) || resumedInterruptedAssignment,
+      );
       const collectingPhase = ctx.phase === 'reviewing' || ctx.phase === 'failed';
       const canReport = ctx.phase !== 'completed' && (!collectingPhase || interrupted);
       const replacingRecoveredTurn = ctx.recoveredInputId && ctx.recoveredInputId !== recovered && caller.inputId === latestAssignment;
