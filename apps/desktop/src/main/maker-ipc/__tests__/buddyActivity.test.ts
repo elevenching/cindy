@@ -2838,6 +2838,29 @@ it('keeps the latest delivered result separate from status replies and counts on
   expect(page.latestResult).toEqual({ clientId: 'delivered', summary: 'Original result' });
 });
 
+it('includes an owner status reply in the goal transcript without a bound target query', async () => {
+  const put = sqlite.prepare(`INSERT INTO messages (id, session_id, client_id, role, content, agent_meta, created_at)
+    VALUES (?, 'lead', ?, ?, ?, ?, ?)`);
+  put.run('goal', 'goal', 'user', JSON.stringify({ text: 'Run review' }), JSON.stringify({
+    buddyParallel: { rootId: 'goal', state: 'completed', surface: 'agent-duplex' },
+  }), 10);
+  put.run('question', 'question', 'user', JSON.stringify({ text: '进展如何' }), JSON.stringify({
+    buddyParallel: { rootId: 'question', state: 'completed', surface: 'agent-duplex', targets: [], routingOutcome: 'displayed' },
+  }), 11);
+  put.run('status-reply', 'status-reply', 'assistant', JSON.stringify('还在整理结论。'), JSON.stringify({
+    turnCompleted: true, assistantPhase: 'final_answer', replyToClientId: 'question',
+    buddyParallel: { rootId: 'goal', inputIds: ['question'], messageKind: 'attention', origin: 'owner_input',
+      surface: 'agent-duplex', state: 'completed' },
+  }), 12);
+  put.run('other-reply', 'other-reply', 'assistant', JSON.stringify('别的目标'), JSON.stringify({
+    turnCompleted: true, assistantPhase: 'final_answer', replyToClientId: 'question',
+    buddyParallel: { rootId: 'other', inputIds: ['question'], messageKind: 'attention', origin: 'owner_input',
+      surface: 'agent-duplex', state: 'completed' },
+  }), 13);
+  const page = await readAgentBotActivityTranscript(db, { sessionId: 'lead', rootId: 'goal', clearedAt: null }, []);
+  expect(page.rows.map(row => row.clientId)).toEqual(['goal', 'status-reply']);
+});
+
 it('keeps verifying during a supplement and associates the completion with its exact assignment', async () => {
   const f = fixture();
   const signal = vi.fn();

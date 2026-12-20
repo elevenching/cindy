@@ -86,8 +86,7 @@ export function directResultFallbackText(result: Pick<DirectResult, 'conclusion'
   unconfirmed: string): string {
   const conclusion = result.conclusion?.trim();
   if (conclusion) return conclusion;
-  const evidence = result.unverifiedAnswer?.trim() || result.evidence?.trim();
-  return [unconfirmed, evidence].filter(Boolean).join('\n\n');
+  return unconfirmed;
 }
 
 export const directInstructions = [

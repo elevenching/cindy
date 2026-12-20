@@ -190,7 +190,7 @@ import { recyclePolicy } from '../worktree/recyclePolicy.js';
 import { restoreTaskImageRows } from '../cindy-media/taskImageDelivery.js';
 import { readAgentBotActivityTranscript } from './agentBotActivityTranscript.js';
 import { AgentBotDecisionProblem, agentBotDeliveryReady, authorizeAgentBotActions, type AgentBotAction, type AgentBotControlFacts, type AgentBotControlGrant } from './agentBotDecision.js';
-import { type AgentBotDecisionRequest, agentBotMergedReplyInstruction, runAgentBotModel, createAgentBotDuplex, waitForAgentBotBarrier, type ActivitySummary } from './agentBotDuplex.js';
+import { type AgentBotDecisionRequest, agentBotMergedReplyInstruction, runAgentBotModel, createAgentBotDuplex, waitForAgentBotBarrier, type ActivitySummary, type AgentBotNoticeSources } from './agentBotDuplex.js';
 import {
   agentBotCloseoutRequest,
   buildAgentBotActivityTurnEnvelope,
@@ -5418,6 +5418,8 @@ function buddyActivityOwner() {
       stillNeeded?: () => boolean | Promise<boolean>, replyToClientId?: string,
       duplexSources?: { rootId: string; inputIds: string[]; messageKind?: AgentBotMessageKind;
         coveredGoals?: ParallelBuddyMeta['coveredGoals'];
+        routeReceipt?: boolean;
+        ownerNotice?: boolean;
         speakerLabel?: string; correlationId?: string; origin?: ParallelBuddyMeta['origin']; mentions?: string[]; turnId?: string; hopCount?: number; maxHops?: number; agrees?: boolean; hasNewInformation?: boolean; receiptDepth?: number; receiptOwnerInputId?: string; receiptOriginRootId?: string; receiptSourceInputId?: string },
       questionSource?: AgentMeta['buddyActivityQuestionSource'],
       internal?: true,
@@ -5438,14 +5440,16 @@ function buddyActivityOwner() {
       }
       await beforePublish();
       const root = duplexSources && await readAgentBotActivityRoot(snapshot!.client.drizzle, sessionId, duplexSources.rootId);
+      const publicationSources = duplexSources && (({ routeReceipt: _routeReceipt, ownerNotice: _ownerNotice, ...sources }) => sources)(duplexSources);
       const receipt = await createDbMessage(sessionId, {
         clientId, role: 'assistant', content: message, agentMeta: {
           turnCompleted: true, assistantPhase: 'final_answer',
           ...(internal && { botPrivateReply: true }),
           ...(questionSource ? { buddyActivityQuestionSource: questionSource } : {}),
           ...(replyToClientId ? { replyToClientId } : {}),
-          ...(duplexSources ? { buddyParallel: { speakerLabel: root?.target.speakerLabel, correlationId: root?.target.correlationId,
-            ...duplexSources, ...(!internal && !allowArchivedRoot && { routeReceipt: agentBotPublicationId(duplexSources.rootId, clientId, 'receipt') }),
+          ...(publicationSources ? { buddyParallel: { speakerLabel: root?.target.speakerLabel, correlationId: root?.target.correlationId,
+            ...publicationSources, ...(!internal && !allowArchivedRoot && duplexSources!.routeReceipt !== false
+              && { routeReceipt: agentBotPublicationId(publicationSources.rootId, clientId, 'receipt') }),
             messageKind: duplexSources.messageKind ?? 'delivery', surface: 'agent-duplex' as const, state: 'completed' as const } } : {}),
         },
       }, { broadcastOwnerScope: scope, beforePublish });
@@ -22574,7 +22578,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           async () => { await assertCurrent(); return true; }, input.clientId)
           .catch(() => log.warn('Agent Bot lifecycle duplicate notice deferred'));
       },
-      notice: async (input, notice) => {
+      notice: async (input, notice, sources?: AgentBotNoticeSources) => {
         await assertCurrent();
         const items = await Promise.all((notice.statusActivityIds ?? []).map(async rootId => {
           const projects = await buddyActivities.listDuplexProjects(sessionId, buddyReceiptPorts(owner), { rootId, exhaustive: true });
@@ -22597,7 +22601,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const issue = notice.issue && t('bots.activity.decision.' + notice.issue);
         const text = [...items, issue, clarification, reply].filter(Boolean).join('\n\n');
         if (text) await owner.publish(sessionId, agentBotPublicationId(input.clientId, input.clientId, items.length ? 'status' : reply ? 'reply' : 'clarification'),
-          text, async () => { await assertCurrent(); return true; }, input.clientId);
+          text, async () => { await assertCurrent(); return true; }, input.clientId, sources && {
+            ...sources, routeReceipt: false, messageKind: items.length ? 'attention' : 'chat', origin: 'owner_input',
+          });
         if (notice.openSessionId && !input.receipt && !input.systemEvent) {
           const id = notice.openSessionId;
           const owned = await buddyActivities.listDuplexProjects(sessionId, buddyReceiptPorts(owner), { executionSessionId: id, exhaustive: true });

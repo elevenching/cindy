@@ -124,6 +124,49 @@ describe('Agent Bot private timeline', () => {
     await nextDone;
   });
 
+  it('attaches an immediate route reply to every selected activity', async () => {
+    const h = harness(new Map<string, Route>([['request', {
+      targets: [{ new: { kind: 'question', goal: '查平台' } }],
+      moveInputIds: [],
+      reply: '我先帮你核对平台。',
+    }]]));
+    const notice = vi.fn(async (..._args: Parameters<NonNullable<AgentBotDuplexPorts['notice']>>) => {});
+    h.port.notice = notice;
+    await h.send('request');
+    await vi.waitFor(() => expect(notice).toHaveBeenCalledOnce());
+    expect(notice.mock.calls[0]?.[2]).toEqual({
+      rootId: 'request',
+      inputIds: ['request'],
+    });
+  });
+
+  it('associates a status-only notice with the referenced activities', async () => {
+    const h = harness(new Map<string, Route>([['status', {
+      targets: [], moveInputIds: [], statusActivityIds: ['first', 'second'], reply: '还在查。',
+    }]]));
+    const notice = vi.fn(async (..._args: Parameters<NonNullable<AgentBotDuplexPorts['notice']>>) => {});
+    h.port.notice = notice;
+    h.port.skip = vi.fn(async () => {});
+    await h.send('status');
+    await vi.waitFor(() => expect(notice).toHaveBeenCalledOnce());
+    expect(notice.mock.calls[0]?.[2]).toEqual({
+      rootId: 'first', inputIds: ['status'], ownerNotice: true,
+      coveredGoals: [{ rootId: 'second', inputIds: ['status'] }],
+    });
+  });
+
+  it('keeps an immediate notice when binding skips every selected target', async () => {
+    const h = harness(new Map<string, Route>([['request', {
+      targets: [{ new: { kind: 'question', goal: '查平台' } }], moveInputIds: [], reply: '我先帮你核对平台。',
+    }]]));
+    const notice = vi.fn(async (..._args: Parameters<NonNullable<AgentBotDuplexPorts['notice']>>) => {});
+    h.port.notice = notice;
+    h.port.bind = async () => [];
+    await h.send('request');
+    await vi.waitFor(() => expect(notice).toHaveBeenCalledOnce());
+    expect(notice.mock.calls[0]?.[2]).toBeUndefined();
+  });
+
   it.each([
     ['请开独立活动「验收双模型只读审查」。', '验收双模型只读审查', 694],
     ['新建独立活动「双审复验」。', '双审复验', 297],

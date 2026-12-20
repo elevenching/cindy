@@ -21,12 +21,13 @@ type DispatchPorts = Pick<Parameters<Service['run']>[2], 'dispatch' | 'dispatchW
 type Goal = Awaited<ReturnType<typeof visibleDuplexGoals>>[number];
 
 export async function deliverySourcesVisible(owner: Pick<Owner, 'db' | 'assertCurrent'>, sessionId: string,
-  replyTo: string | undefined, sources: { rootId: string; inputIds: string[]; coveredGoals?: ParallelBuddyMeta['coveredGoals'] } | undefined,
-  allowArchivedRoot: boolean) {
+  replyTo: string | undefined, sources: { rootId: string; inputIds: string[]; coveredGoals?: ParallelBuddyMeta['coveredGoals'];
+    ownerNotice?: boolean } | undefined, allowArchivedRoot: boolean) {
   const scopes = sources ? [sources, ...sources.coveredGoals ?? []] : [];
   for (const scope of scopes) {
     const root = await readAgentBotActivityRoot(owner.db, sessionId, scope.rootId);
-    if (!root || ((!allowArchivedRoot || scope !== sources) && readAgentBotArchiveTime(root.agentMeta, scope.rootId) !== null)) return false;
+    if (!root || (!sources?.ownerNotice && (!allowArchivedRoot || scope !== sources)
+      && readAgentBotArchiveTime(root.agentMeta, scope.rootId) !== null)) return false;
   }
   const ids = sources ? [...new Set(scopes.flatMap(scope => scope.inputIds))] : replyTo ? [replyTo] : [];
   if (!ids.length) return true;
@@ -36,6 +37,7 @@ export async function deliverySourcesVisible(owner: Pick<Owner, 'db' | 'assertCu
       isNull(messages.rewindAt), or(isNull(sessions.clearedAt), gt(messages.createdAt, sessions.clearedAt))));
   owner.assertCurrent();
   return rows.length === ids.length && rows.every(row => {
+    if (sources?.ownerNotice) return true;
     const binding = readParallelBuddyMeta(row.meta);
     return !!binding && (!sources || binding.surface === 'agent-duplex' && scopes.every(scope =>
       !scope.inputIds.includes(row.id!) || parallelBuddyTarget(binding, scope.rootId)));

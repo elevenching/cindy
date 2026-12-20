@@ -293,13 +293,21 @@ describe('AgentBotActivityProcess', () => {
       clientId: 'lane-prose', role: 'assistant', content: 'Duplicate prose', botPrivateReply: true,
       createdAt: '2026-12-08T10:00:00.000Z',
     };
+    const laneFinal: ChatMessage = {
+      clientId: 'lane-final', role: 'assistant', content: 'Lane final answer', botPrivateReply: true, turnCompleted: true,
+      createdAt: '2026-12-08T10:00:00.500Z',
+    };
+    const laneDuplicate: ChatMessage = {
+      clientId: 'lane-duplicate', role: 'assistant', content: 'Final answer', botPrivateReply: true, turnCompleted: true,
+      createdAt: '2026-12-08T10:00:00.600Z',
+    };
     const errMsg: ChatMessage = {
       clientId: 'err-1', role: 'error', content: 'Timed out', createdAt: '2026-12-08T10:00:00.000Z',
     };
 
     const merged = mergeAgentBotActivityMessages(
       [convAssistant, convUser],
-      [laneUser, thinking, toolUse, toolResult, handoff, sysCard, lanePlainProse, errMsg, { ...convUser }],
+      [laneUser, thinking, toolUse, toolResult, handoff, sysCard, lanePlainProse, laneFinal, laneDuplicate, errMsg, { ...convUser }],
     );
 
     expect(merged.map(m => m.clientId)).toEqual([
@@ -311,6 +319,7 @@ describe('AgentBotActivityProcess', () => {
       'conv-a1',
       'sys-1',
       'err-1',
+      'lane-final',
     ]);
   });
 

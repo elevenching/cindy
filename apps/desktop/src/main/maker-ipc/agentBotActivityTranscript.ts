@@ -158,6 +158,10 @@ export async function readAgentBotActivityTranscript(
     legacyProjectIds.map(id => 'buddy-activity:result:' + id)), ...legacyPrefixes.map(prefix =>
     sql`substr(${messages.clientId}, 1, ${prefix.length}) = ${prefix}`)) : undefined;
   const rowid = sql<number>`${messages}.rowid`;
+  const publicationKind = sql`json_extract(${duplexMetaJson}, '$.buddyParallel.messageKind')`;
+  const ownerNoticeReply = and(duplexSurface,
+    sql`json_extract(${duplexMetaJson}, '$.buddyParallel.origin') = 'owner_input'`,
+    sql`${publicationKind} in ('attention', 'chat')`);
   const publishedReply = and(eq(messages.role, 'assistant'),
     sql`json_extract(${duplexMetaJson}, '$.turnCompleted') = 1`,
     sql`coalesce(json_extract(${duplexMetaJson}, '$.botPrivateReply'), 0) != 1`,
@@ -170,8 +174,10 @@ export async function readAgentBotActivityTranscript(
         and json_array_length(covered.value, '$.inputIds') > 0
         and not exists (select 1 from json_each(covered.value, '$.inputIds') as covered_input
           where ${notInArray(sql`covered_input.value`, boundInputs)}))`),
+    and(ownerNoticeReply, eq(publicationRoot, rootId)),
+    and(ownerNoticeReply, sql`exists (select 1 from json_each(${duplexMetaJson}, '$.buddyParallel.coveredGoals') as owner_covered
+      where json_extract(owner_covered.value, '$.rootId') = ${rootId})`),
     legacyPublication && and(isNull(publicationRoot), inArray(source, boundInputs), legacyPublication)));
-  const publicationKind = sql`json_extract(${duplexMetaJson}, '$.buddyParallel.messageKind')`;
   const execution = input.executionResult;
   const [rows, results] = await Promise.all([
     db.select({ ...getTableColumns(messages), rowid }).from(messages).where(and(visible, exists(boundRoot),

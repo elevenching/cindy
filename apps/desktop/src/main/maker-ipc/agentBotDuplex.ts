@@ -124,6 +124,13 @@ export interface RouteNotice {
   issue?: 'scope' | 'review' | 'unavailable' | 'routerModel' | 'delivery' | 'evidence' | 'unsupportedModel' | 'budget';
 }
 
+export interface AgentBotNoticeSources {
+  rootId: string;
+  inputIds: string[];
+  coveredGoals?: ParallelBuddyMeta['coveredGoals'];
+  ownerNotice?: boolean;
+}
+
 export type Route =
   | ({ targets: RouteTarget[]; moveInputIds: string[] } & RouteNotice)
   | { kind: ActivityKind; goal: string }
@@ -341,6 +348,12 @@ export function readAgentBotRoute(text: string | Record<string, unknown>, candid
   const route = Array.isArray(parsedRoute.targets)
     ? { ...parsedRoute, targets: parsedRoute.targets.map(target => normalizeLifecycleTarget(target)) }
     : parsedRoute;
+  if (!Object.hasOwn(route, 'targets') && !Object.hasOwn(route, 'kind') && !Object.hasOwn(route, 'activityId')
+    && !Object.hasOwn(route, 'intent') && typeof route.reply === 'string') {
+    const reply = route.reply.trim();
+    if (!reply || reply.length > 600) throw new Error('Invalid Agent Bot reply.');
+    return { targets: [], moveInputIds: [], reply };
+  }
   const eligible = (id: string) => candidates.some(activity => activity.id === id && !activity.closeoutInProgress)
     && (index?.appendableActivityIds?.has(id) ?? true);
   if (Object.hasOwn(route, 'targets')) {
@@ -590,7 +603,7 @@ export interface AgentBotDuplexPorts {
   restore?(input: Input, grant: AgentBotControlGrant): Promise<boolean>;
   current?(input: Input, grant: AgentBotControlGrant): Promise<boolean>;
   restoreCloseout?(input: Input, rootId: string): Promise<AgentBotControlGrant | undefined>;
-  notice?(input: Input, notice: RouteNotice): Promise<void>;
+  notice?(input: Input, notice: RouteNotice, sources?: AgentBotNoticeSources): Promise<void>;
   archivedNotice?(input: Input, rootId: string): Promise<void>;
   duplicateLifecycleNotice?(input: Input, rootId: string): Promise<void>;
   skip?(input: Input, outcome?: 'displayed' | 'clarifying'): Promise<void>;
@@ -1234,7 +1247,18 @@ export function createAgentBotDuplex(ownerBurstMs = 0) {
         }
         if (notice && !routes.length) {
           canRetryRouting = false;
-          await ports.notice?.(input, notice).catch(error => {
+          const statusSources: AgentBotNoticeSources | undefined = notice.statusActivityIds?.length
+            ? {
+              rootId: notice.statusActivityIds[0]!, inputIds: [input.clientId], ownerNotice: true,
+              ...(notice.statusActivityIds.length > 1 && {
+                coveredGoals: notice.statusActivityIds.slice(1).map(rootId => ({ rootId, inputIds: [input.clientId] })),
+              }),
+            }
+            : undefined;
+          const deliver = (statusSources
+            ? ports.notice?.(input, notice, statusSources)
+            : ports.notice?.(input, notice)) ?? Promise.resolve();
+          await deliver.catch(error => {
             if (!routes.length) throw error;
             ports.warn(error);
           });
@@ -1302,9 +1326,18 @@ export function createAgentBotDuplex(ownerBurstMs = 0) {
           if (notice) {
             const reply = notice.reply;
             if (reply || notice.issue || notice.statusActivityIds || notice.clarification !== undefined) {
-              await ports.notice?.(input, { reply, statusActivityIds: notice.statusActivityIds, clarification: notice.clarification,
+              const sources: AgentBotNoticeSources | undefined = targets[0] ? {
+                rootId: targets[0].rootId,
+                inputIds: [input.clientId],
+                ...(targets.length > 1 && {
+                  coveredGoals: targets.slice(1).map(target => ({ rootId: target.rootId, inputIds: [input.clientId] })),
+                }),
+              } : undefined;
+              const payload = { reply, statusActivityIds: notice.statusActivityIds, clarification: notice.clarification,
                 ...(notice.openSessionId && { openSessionId: notice.openSessionId }),
-                ...(notice.issue && { issue: notice.issue }) }).catch(ports.warn);
+                ...(notice.issue && { issue: notice.issue }) };
+              const deliver = (sources ? ports.notice?.(input, payload, sources) : ports.notice?.(input, payload)) ?? Promise.resolve();
+              await deliver.catch(ports.warn);
             }
           }
         }

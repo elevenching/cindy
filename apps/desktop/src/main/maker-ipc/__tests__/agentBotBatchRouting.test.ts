@@ -47,7 +47,14 @@ it('uses a formal direct conclusion before unverified execution text in the fall
   }, '暂无法确认这次执行的结果。')).toBe('目标已经完成，验证通过。');
   expect(directResultFallbackText({
     unverifiedAnswer: '执行会话最后答复',
-  }, '暂无法确认这次执行的结果。')).toBe('暂无法确认这次执行的结果。\n\n执行会话最后答复');
+  }, '暂无法确认这次执行的结果。')).toBe('暂无法确认这次执行的结果。');
+});
+
+it('accepts a direct reply when the router omits an empty targets array', async () => {
+  const f = await classifier({ reply: '这条消息可以直接回答。' });
+  await expect(routeAgentBotInput(f.options('reply-only', '解释一下'))).resolves.toMatchObject({
+    targets: [], reply: '这条消息可以直接回答。',
+  });
 });
 
 const directories: string[] = [];
@@ -1696,6 +1703,16 @@ it('hands off to a corrected final answer without clearing the bubble or exposin
   expect(await routeAgentBotInput(options)).toEqual(result);
   expect(f.calls).toHaveLength(2);
   expect(previewReply.mock.calls).toEqual([['broken', '先查草稿。']]);
+  expect(JSON.parse(f.calls[1]!).repair).toContain('{"reply":"先查草稿。","targets":');
+});
+
+it('keeps a direct answer when only the empty target list is truncated', async () => {
+  const previewReply = vi.fn();
+  const f = await classifier('{"reply":"这条消息直接回答。","targets":[]', '请提供需要修复的原始 JSON。');
+  await expect(routeAgentBotInput(f.options('truncated', '解释一下', { sessionTools, previewReply }))).resolves.toMatchObject({
+    targets: [], reply: '这条消息直接回答。',
+  });
+  expect(previewReply.mock.calls).toEqual([['truncated', '这条消息直接回答。']]);
 });
 
 it.each(['invalid', 'forbidden', 'cancelled'])('clears the reply once when repair ends with %s', async failure => {
@@ -2072,6 +2089,23 @@ it('accepts private synthesis or a bounded wait but never gives receipts dispatc
     const f = await classifier(output, output);
     await expect(routeAgentBotInput(f.options('review', '', { sessionTools, executionResult: { pending: [], results: [result] } }))).rejects.toThrow();
   }
+});
+
+it('repairs an invalid execution result reply with the result schema', async () => {
+  const result = { parent: 'main', activityId: 'a', rootId: 'a', sessionId: 'S', title: '运输',
+    revision: 3, failed: false, inputIds: ['a'], conclusion: '第一批周四交' };
+  const f = await classifier(
+    { review: { disposition: 'publish', reply: '周四交。' } },
+    { targets: [], reply: '周四交。' },
+  );
+  const route = await routeAgentBotInput(f.options('review', '', {
+    sessionTools, executionResult: { pending: [], results: [result] },
+  }));
+  expect(route).toMatchObject({ targets: [], reply: '周四交。' });
+  expect(f.calls).toHaveLength(2);
+  const repair = JSON.parse(f.calls[1]!).repair as string;
+  expect(repair).toContain('{"targets":[],"reply":"..."}');
+  expect(repair).toContain('<router-output>');
 });
 
 it('opens only a task in the trusted assistant snapshot and never acts on a receipt', async () => {

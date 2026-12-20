@@ -5,9 +5,13 @@ function isLegacyActivityReviewRow(message: ChatMessage): boolean {
   return message.replyToClientId?.startsWith('agent-bot-activity-review:') === true;
 }
 
-function isIncludedLaneMessage(message: ChatMessage): boolean {
+function isIncludedLaneMessage(message: ChatMessage, conversationAssistant: ReadonlySet<string>): boolean {
   if (message.systemCardType) return true;
-  if (message.role === 'user' || message.role === 'assistant') return false;
+  if (message.role === 'assistant') {
+    const text = message.content?.trim();
+    return message.turnCompleted === true && Boolean(text) && !conversationAssistant.has(text);
+  }
+  if (message.role === 'user') return false;
   if (message.role === 'tool_use' && message.toolName === 'update_plan' && isBuddyActivityCheckpoint(message.replyToClientId)) {
     return false;
   }
@@ -35,6 +39,10 @@ export function mergeAgentBotActivityMessages(
   lane: readonly ChatMessage[],
 ): ChatMessage[] {
   const seen = new Set(conversation.map(message => message.clientId));
+  const conversationAssistant = new Set(conversation.flatMap(message => {
+    const text = message.role === 'assistant' ? message.content?.trim() : undefined;
+    return text ? [text] : [];
+  }));
   const nativeQuestions = new Map(lane.filter(message => message.role === 'ask_user')
     .map(message => [message.clientId, message.askUserRequestId]));
   const entries = [
@@ -42,7 +50,7 @@ export function mergeAgentBotActivityMessages(
       const source = message.buddyActivityQuestionSource;
       return !source || nativeQuestions.get(source.messageClientId) !== source.requestId;
     }).map((message, index) => ({ message, source: 'conversation' as const, index })),
-    ...lane.filter(message => !seen.has(message.clientId) && isIncludedLaneMessage(message))
+    ...lane.filter(message => !seen.has(message.clientId) && isIncludedLaneMessage(message, conversationAssistant))
       .map((message, index) => ({ message, source: 'lane' as const, index: conversation.length + index })),
   ];
   entries.sort((left, right) => {
