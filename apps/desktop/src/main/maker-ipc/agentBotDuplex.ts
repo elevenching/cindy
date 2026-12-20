@@ -147,6 +147,7 @@ function readMoves(value: unknown): string[] {
 
 function readAuthority(target: Record<string, unknown>): AgentBotAuthority & Pick<RouteTarget, 'afterDelivery'> {
   const { intent, mode, afterDelivery, confirmationId, retain } = target;
+  if (intent === undefined && afterDelivery === undefined) return {};
   if ((afterDelivery !== undefined && ((afterDelivery !== 'closeout' && afterDelivery !== 'closeout_and_archive') || intent !== undefined))
     || (intent === undefined && (mode !== undefined || confirmationId !== undefined || retain !== undefined))
     || (intent !== undefined && mode !== 'now' && !(mode === 'if_ready' && (intent === 'closeout' || intent === 'closeout_only' || intent === 'archive_only')))) {

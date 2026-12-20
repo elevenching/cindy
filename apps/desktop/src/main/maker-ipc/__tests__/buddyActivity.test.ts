@@ -4196,6 +4196,25 @@ it('keeps an unrelated chat out of the failed goal and rejects invented evidence
   expect(() => readExecutionDecision(delivered.replace('"relation"', '"rootId":"other","relation"'), event)).toThrow();
 });
 
+it('accepts the supported execution review aliases while rejecting unrelated fields', () => {
+  const event = {
+    source: 'execution_result' as const, sessionId: 'execution', inputId: 'input',
+    text: '完成核对', attachments: [], outcome: 'completed' as const, answer: '金额是 153',
+    outputId: 'output',
+  };
+  expect(readExecutionDecision(JSON.stringify({
+    review: { action: 'publish', text: '金额是 153。' },
+  }), event)).toEqual({ disposition: 'publish', reply: '金额是 153。' });
+  expect(readExecutionDecision(JSON.stringify({
+    action: 'silent', assessment: {
+      relation: 'same', evidence: ['input', 'output'], fulfillment: 'partial', summary: '已核对金额，仍需后续处理',
+    },
+  }), event)).toMatchObject({ disposition: 'silent', assessment: { relation: 'same' } });
+  expect(() => readExecutionDecision(JSON.stringify({
+    review: { action: 'publish', text: '金额是 153。', send_to_session: {} },
+  }), event)).toThrow();
+});
+
 it.each(['failed', 'cancelled', 'completed'] as const)('keeps a missing deliverable separate from a %s turn', async outcome => {
   const { ports, bridge, accept, sessionId, inbox, transcript } = await conversationFixture(false, true);
   ports.review.mockResolvedValueOnce(continuing).mockResolvedValueOnce(JSON.stringify({ disposition: 'silent',

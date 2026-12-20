@@ -513,6 +513,55 @@ it('isolates closing activities and status inquiries into new read-only question
   }
 });
 
+it('allows an explicit resume of a paused goal through its assigned execution session', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-routing-resume-'));
+  const payloads: string[] = [];
+  const output = JSON.stringify({
+    targets: [{
+      activityId: 'paused-root',
+      send_to_session: { target_session_id: 'execution', resume: true },
+    }],
+    reply: '按你的要求继续处理。',
+  });
+  const open = async (_route: { resume?: string }, host: HostToolRun) => ({
+    id: 'disc-resume',
+    resumed: Boolean(_route.resume),
+    close: async () => {},
+    async call(_method: string, input: Record<string, unknown>) {
+      payloads.push((input.parts as { text: string }[])[0]!.text);
+      host.emit({ type: 'text', data: output });
+      host.emit({ type: 'turn_end', data: { status: 'completed' } });
+    },
+  });
+  try {
+    const routed = await routeAgentBotInput({
+      directory, open, scope: ['lead'], signal: new AbortController().signal,
+      assertCurrent: async () => {}, activities: [{
+        id: 'paused-root', kind: 'project', goal: '完成交付', pendingInputs: [],
+        followUp: { state: 'paused', anchor: 'goal-input', revision: 4 },
+      }],
+      sessionTools: {
+        assistant: { name: 'Cindy' }, sessionId: 'lead', projects: ['/work'],
+        tasks: [{
+          activityId: 'paused-root', revision: 3, sessionId: 'execution', title: '执行',
+          phase: 'completed', projectPath: '/work', queued: 0, url: 'cindy://session/execution',
+        }],
+      },
+      input: { clientId: 'resume-1', text: '恢复这个目标，继续处理' },
+    });
+    expect(routed).toMatchObject({
+      targets: [{
+        activityId: 'paused-root',
+        directSession: { sessionId: 'execution' },
+        resumeFrom: { anchor: 'goal-input', revision: 4 },
+      }],
+    });
+    expect(payloads).toHaveLength(1);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 it('retains the open ledger across pinned and receipt turns, then reanchors after compaction', async () => {
   const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-routing-reanchor-'));
   const payloads: Array<Record<string, unknown>> = [];

@@ -45,10 +45,38 @@ export interface AgentBotControlGrant {
   scope: 'each' | 'all';
 }
 
+function jsonObjectSource(text: string) {
+  const source = text.trim().replace(/^\uFEFF/u, '');
+  const fenced = /^`{3}(?:json)?\s*([\s\S]*?)\s*`{3}$/i.exec(source);
+  if (fenced) return fenced[1]!;
+  const start = source.indexOf('{');
+  if (start < 0) return source;
+  let depth = 0;
+  let quoted = false;
+  let escaped = false;
+  for (let index = start; index < source.length; index++) {
+    const char = source[index]!;
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (quoted && char === '\\') {
+      escaped = true;
+      continue;
+    }
+    if (char === '"') {
+      quoted = !quoted;
+      continue;
+    }
+    if (quoted) continue;
+    if (char === '{') depth++;
+    if (char === '}' && --depth === 0) return source.slice(start, index + 1);
+  }
+  return source;
+}
+
 export function agentBotDecisionObject(text: string): Record<string, unknown> {
-  const source = text.trim();
-  const fenced = /^\x60{3}(?:json)?\s*([\s\S]*?)\s*\x60{3}$/i.exec(source);
-  const value: unknown = JSON.parse(fenced?.[1] ?? source);
+  const value: unknown = JSON.parse(jsonObjectSource(text));
   if (!value || Array.isArray(value) || typeof value !== 'object') throw new Error('Expected a structured decision.');
   return value as Record<string, unknown>;
 }

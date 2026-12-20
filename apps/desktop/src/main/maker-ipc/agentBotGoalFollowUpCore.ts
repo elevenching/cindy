@@ -79,22 +79,43 @@ export function readGoalFollowUps(raw: unknown, goals: ReadonlyMap<string, Activ
   if (!tools || !Array.isArray(raw) || receipt?.observeOnly) return [];
   const decisions: GoalFollowUp[] = [];
   for (const item of raw) {
-    const goal = goals.get(item?.activityId);
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const value = item as Record<string, unknown>;
+    if (Object.keys(value).some(key => ![
+      'action', 'activityId', 'executionSessionId', 'goalId', 'newSession', 'new_session', 'progress',
+      'reason', 'rootId', 'sessionId', 'status', 'summary',
+    ].includes(key))) continue;
+    const rootId = typeof value.activityId === 'string' ? value.activityId
+      : typeof value.goalId === 'string' ? value.goalId : typeof value.rootId === 'string' ? value.rootId : undefined;
+    const actionValue = value.action ?? value.status;
+    const normalizedAction = actionValue === 'resume' ? 'continue'
+      : actionValue === 'done' || actionValue === 'completed' ? 'met'
+      : actionValue === 'blocked' ? 'waiting'
+      : actionValue;
+    if (!['waiting', 'paused', 'met', 'continue'].includes(normalizedAction as string)) continue;
+    const action = normalizedAction as GoalFollowUp['action'];
+    const sessionId = typeof value.sessionId === 'string' ? value.sessionId
+      : typeof value.executionSessionId === 'string' ? value.executionSessionId : undefined;
+    const summary = typeof value.summary === 'string' ? value.summary
+      : typeof value.reason === 'string' ? value.reason
+      : typeof value.progress === 'string' ? value.progress : undefined;
+    const goal = rootId ? goals.get(rootId) : undefined;
     const tracking = goal?.followUp;
     if (!goal || !tracking || goal.closeoutInProgress || decisions.some(row => row.rootId === goal.id)
-      || typeof item.summary !== 'string' || !item.summary.trim() || item.summary.length > 600
-      || !['waiting', 'paused', 'met', 'continue'].includes(item.action)
-      || Object.keys(item).some(key => !['activityId', 'action', 'summary', 'sessionId', 'newSession'].includes(key))) continue;
+      || typeof summary !== 'string' || !summary.trim() || summary.length > 600
+      || !['waiting', 'paused', 'met', 'continue'].includes(action)) continue;
     if (tracking.state === 'paused' || tracking.state === 'met'
-      || tracking.state === 'unconfirmed' && (receipt || item.action !== 'paused')) continue;
-    if (!receipt && item.action !== 'paused' && (tracking.state !== 'waiting' || item.action !== 'continue')) continue;
-    const task = tools.tasks.find(row => row.activityId === goal.id && row.sessionId === item.sessionId);
-    if (item.action === 'continue') {
-      if (item.newSession !== undefined && item.newSession !== true || goal.pendingQuestions?.length || !task
+      || tracking.state === 'unconfirmed' && (receipt || action !== 'paused')) continue;
+    if (!receipt && action !== 'paused' && (tracking.state !== 'waiting' || action !== 'continue')) continue;
+    const task = tools.tasks.find(row => row.activityId === goal.id && row.sessionId === sessionId);
+    const newSession = value.newSession === true || value.new_session === true;
+    if (action === 'continue') {
+      if ((value.newSession !== undefined && value.newSession !== true
+        || value.new_session !== undefined && value.new_session !== true) || goal.pendingQuestions?.length || !task
         || task.archived || task.queued || (task.phase !== 'completed' && task.phase !== 'failed')) continue;
-    } else if (item.sessionId !== undefined || item.newSession !== undefined) continue;
-    decisions.push({ rootId: goal.id, anchor: tracking.anchor, revision: tracking.revision, action: item.action,
-      summary: item.summary.trim(), ...(task && { sessionId: task.sessionId, taskRevision: task.revision }), ...(item.newSession && { newSession: true }) });
+    } else if (sessionId !== undefined || value.newSession !== undefined || value.new_session !== undefined) continue;
+    decisions.push({ rootId: goal.id, anchor: tracking.anchor, revision: tracking.revision, action,
+      summary: summary.trim(), ...(task && { sessionId: task.sessionId, taskRevision: task.revision }), ...(newSession && { newSession: true }) });
   }
   return decisions;
 }

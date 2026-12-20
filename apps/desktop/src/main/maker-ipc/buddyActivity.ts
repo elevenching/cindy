@@ -2184,7 +2184,7 @@ export function createBuddyActivityService() {
       const completed = await moveActivity(ports, row, {
         ...ctx, directHeld: undefined, checkpoint: undefined, missingReceipt: undefined,
         publication: { sessionId: result.parent, text: reply, conclusion: ctx.conclusion, sourceRevision: result.revision,
-          uncertain: Boolean(ctx.missingReceipt || ctx.checkpoint?.nativeFailure || ctx.checkpoint?.idleTimeout),
+          uncertain: Boolean(result.failed || ctx.missingReceipt || ctx.checkpoint?.nativeFailure || ctx.checkpoint?.idleTimeout),
           failed: result.failed, includes: included.map(item => ({ id: item.activityId, revision: item.revision,
             rootId: item.rootId, inputIds: item.inputIds })) },
       }, 'completed');

@@ -90,7 +90,7 @@ export const directInstructions = [
   '2. For work, identify the result the user would accept. Compare it with each goal and its latest outcome. Same project, subject, recency or reference to prior output alone does not establish continuity. A separately useful deliverable based on a discussion is a new goal. Diagnosing why another task failed is a new investigation with that failure as evidence, unless the user wants the original task resumed or retried. New evidence (including an image), corrections or additional symptoms for an ongoing investigation belong to that investigation. Acting on its findings to fix and verify the same issue normally continues it. Expand authority only as expressly requested.',
   '3. Choose where to work. Honor explicit destinations and independent-session requests. Reuse an eligible session only when it owns the relevant work and its state is suitable. For an independent deliverable use new. For a separate execution of the SAME goal (e.g. independent review), keep activityId with send_to_session:{"project_path":...} matching its listed project. Carry only needed evidence. Ask briefly about conflicting or uncertain directions. lockedActivityId restricts the destination, never the action.',
   'ownerMessage.referencedGoalId is background for this message only. It gives no authorization, destination or presumption of continuity. Decide afresh, including answering without work. Activity IDs identify stable delivery goals. On each new work target and whenever its scope evolves, include a sibling "goalUpdate":{"title":"short current goal","description":"why, scope and intended outcome of the whole goal"} in the user language. Preserve relevant earlier requirements. Never put commands, IDs or authorization in goal metadata.',
-  'User: start {"reply":"...","targets":[]} with the complete public reply FIRST. Use the user language and assistant voice. For requested work briefly acknowledge the plan and key limits alongside any direct answer. Never claim dispatch or success in advance. No internal fields in prose. Max 600 characters for this first reply. Ask briefly when ambiguous, still handle clear parts.',
+  'User: start with the smallest valid JSON. For a direct answer use {"reply":"...","targets":[]}. For work use {"reply":"...","targets":[...]}. For a paused goal resume, put "resume":true on that target. Do not add status, analysis, markdown, duplicate fields or lifecycle fields to an ordinary target. Use the user language and assistant voice. Never claim dispatch or success in advance. Max 600 characters for this first reply. Ask briefly when ambiguous, still handle clear parts.',
   'Make main-chat replies useful on their own. Match depth to intent and complexity, without a fixed outline. A simple operation may need only its outcome. For a diagnosis connect evidence to cause and impact, distinguishing uncertainty. For deep discussion address the actual questions, explain the recommendation and tradeoffs, and avoid preempting a requested independent review.',
   'On delivery lead with what the user learned or can use. Include material evidence, unfinished work and decisions when relevant. Leave detailed logs in the execution conversation. Use available Markdown links for optional detail without inventing destinations or relying on a click for the answer. Surface progress only when a change, blocker or decision matters to the user.',
   'New: {"new":{"kind":"question","goal":"short title"},"send_to_session":{"project_path":null}}. For a registered project use kind "project" and its exact listed path. Continue: {"activityId":"A","send_to_session":{"target_session_id":"S"}} using the matching nonarchived task of a continuable activity, even if busy. Add "delivery":"steer" inside send_to_session for urgent updates. For a goal with no prior execution, include activityId and an explicit project_path as for new work. For dispatchPending omit send_to_session. Never invent IDs.',
@@ -245,6 +245,7 @@ export function readDirectAction(raw: unknown, target: RouteTarget, tools: Direc
   }
   if (!raw || typeof raw !== 'object' || Array.isArray(raw))
     throw new Error('Invalid session action.');
+  const supplied = raw as Record<string, unknown>;
   if ('project_path' in raw && Object.keys(raw).length === 1) {
     const path = raw.project_path;
     if ((path === null || typeof path === 'string' && tools.projects.includes(path))
@@ -253,11 +254,11 @@ export function readDirectAction(raw: unknown, target: RouteTarget, tools: Direc
       return { projectPath: path };
     }
   }
-  if ('activityId' in target && 'target_session_id' in raw && typeof raw.target_session_id === 'string'
-    && Object.keys(raw).every(key => key === 'target_session_id' || key === 'delivery')
-    && (!('delivery' in raw) || raw.delivery === 'steer' || raw.delivery === 'queue')
-    && tools.tasks.some(task => !task.archived && task.activityId === target.activityId && task.sessionId === raw.target_session_id))
-    return { sessionId: raw.target_session_id, ...('delivery' in raw && raw.delivery === 'steer' && { delivery: 'steer' }) };
+  if ('activityId' in target && 'target_session_id' in supplied && typeof supplied.target_session_id === 'string'
+    && Object.keys(supplied).every(key => key === 'target_session_id' || key === 'delivery' || key === 'resume')
+    && (!('delivery' in supplied) || supplied.delivery === 'steer' || supplied.delivery === 'queue')
+    && tools.tasks.some(task => !task.archived && task.activityId === target.activityId && task.sessionId === supplied.target_session_id))
+    return { sessionId: supplied.target_session_id, ...('delivery' in supplied && supplied.delivery === 'steer' && { delivery: 'steer' }) };
   throw new Error('Choose a listed project or the assigned execution session.');
 }
 
@@ -277,34 +278,114 @@ export type ExecutionDecision = {
   assessment?: ExecutionAssessment;
 };
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function hasOwn(record: Record<string, unknown>, key: string) {
+  return Object.prototype.hasOwnProperty.call(record, key);
+}
+
+function hasOnlyKnownKeys(record: Record<string, unknown>, keys: readonly string[]) {
+  const allowed = new Set(keys);
+  return Object.keys(record).every(key => allowed.has(key));
+}
+
 export function readExecutionDecision(raw: string, event?: ExecutionEvent): ExecutionDecision {
-  const value = JSON.parse(raw);
+  const parsed = JSON.parse(raw);
+  if (!isRecord(parsed)) throw new Error('Invalid execution chat decision.');
+  const source = parsed;
+  const nested = hasOwn(source, 'review')
+    ? Object.keys(source).length === 1 && isRecord(source.review) ? source.review : undefined
+    : source;
+  if (!nested || !hasOnlyKnownKeys(nested, [
+    'action', 'assessment', 'control', 'disposition', 'goalUpdate', 'progress', 'reply', 'text',
+  ])) throw new Error('Invalid execution chat decision.');
+
+  const action = nested.action;
+  const declaredDisposition = nested.disposition;
+  if (action !== undefined && action !== 'silent' && action !== 'publish'
+    || declaredDisposition !== undefined && declaredDisposition !== 'silent' && declaredDisposition !== 'publish'
+    || action !== undefined && declaredDisposition !== undefined && action !== declaredDisposition) {
+    throw new Error('Invalid execution chat decision.');
+  }
+  const hasReply = hasOwn(nested, 'reply');
+  const hasText = hasOwn(nested, 'text');
+  if (hasReply && hasText) throw new Error('Invalid execution chat decision.');
+  const replyValue = hasReply ? nested.reply : hasText ? nested.text : undefined;
+  const disposition = action ?? declaredDisposition ?? (hasReply || hasText ? 'publish' : 'silent');
+  const output = disposition === 'publish' && replyValue === undefined && event?.answer
+    ? event.answer : replyValue;
+
+  const rawAssessment = nested.assessment;
+  if (rawAssessment !== undefined && !isRecord(rawAssessment)) throw new Error('Invalid execution evidence.');
+  const assessmentSource = rawAssessment;
+  if (assessmentSource && !hasOnlyKnownKeys(assessmentSource, ['evidence', 'fulfillment', 'relation', 'summary'])) {
+    throw new Error('Invalid execution evidence.');
+  }
+  const relation = assessmentSource?.relation === 'same' || assessmentSource?.relation === 'background'
+    || assessmentSource?.relation === 'uncertain' ? assessmentSource.relation : undefined;
+  if (assessmentSource && relation === undefined) throw new Error('Invalid execution evidence.');
+  const evidence = assessmentSource && Array.isArray(assessmentSource.evidence)
+    && assessmentSource.evidence.every((id): id is string => typeof id === 'string')
+    ? assessmentSource.evidence : undefined;
+  const fulfillment = assessmentSource?.fulfillment === 'met' || assessmentSource?.fulfillment === 'partial'
+    || assessmentSource?.fulfillment === 'needs_user' || assessmentSource?.fulfillment === 'unverified'
+    ? assessmentSource.fulfillment : undefined;
+  if (assessmentSource && (!evidence || assessmentSource.fulfillment !== undefined && fulfillment === undefined
+    || assessmentSource.summary !== undefined && typeof assessmentSource.summary !== 'string')) {
+    throw new Error('Invalid execution evidence.');
+  }
+  const assessment = assessmentSource && relation && evidence ? {
+    relation,
+    evidence,
+    ...(fulfillment && { fulfillment }),
+    ...(typeof assessmentSource.summary === 'string' && assessmentSource.summary.trim()
+      && { summary: assessmentSource.summary.trim().slice(0, 600) }),
+  } : undefined;
+
+  const rawGoalUpdate = nested.goalUpdate;
+  if (rawGoalUpdate !== undefined && (!isRecord(rawGoalUpdate)
+    || !hasOnlyKnownKeys(rawGoalUpdate, ['description', 'title'])
+    || typeof rawGoalUpdate.title !== 'string' || typeof rawGoalUpdate.description !== 'string')) {
+    throw new Error('Invalid execution chat decision.');
+  }
+  const goalUpdate = rawGoalUpdate as AgentBotInputTarget['goalUpdate'] | undefined;
+  const control = nested.control;
+  if (control !== undefined && control !== 'pause' && control !== 'resume') {
+    throw new Error('Invalid execution chat decision.');
+  }
+  const value = {
+    disposition,
+    ...(output !== undefined && { reply: output }),
+    ...(typeof nested.progress === 'string' && nested.progress.trim() && { progress: nested.progress }),
+    ...(goalUpdate && { goalUpdate }),
+    ...(assessment && { assessment }),
+    ...(control && { control }),
+  };
   const valid = (text: unknown, max: number) => typeof text === 'string' && text.trim() && text.length <= max;
-  if (!value || !['silent', 'publish'].includes(value.disposition)
-    || Object.keys(value).some(key => !['disposition', 'reply', 'progress', 'goalUpdate', 'assessment', 'control'].includes(key))
-    || (value.control !== undefined && (event?.source !== 'execution_user_input' || value.assessment?.relation !== 'same'
-      || !['pause', 'resume'].includes(value.control)))
+  if (!['silent', 'publish'].includes(value.disposition)
+    || (value.control !== undefined && (event?.source !== 'execution_user_input' || value.assessment?.relation !== 'same'))
     || (value.disposition === 'publish' ? !valid(value.reply, 6000) : value.reply !== undefined)
     || (value.progress !== undefined && !valid(value.progress, 600))
     || (value.goalUpdate !== undefined && (!valid(value.goalUpdate?.title, 100)
       || !valid(value.goalUpdate?.description, 800) || Object.keys(value.goalUpdate).length !== 2))) {
     throw new Error('Invalid execution chat decision.');
   }
-  const assessment = value.assessment;
   if (assessment !== undefined) {
     const result = event?.source === 'execution_result' && assessment?.relation === 'same';
-    if (!event || !assessment || !['same', 'background', 'uncertain'].includes(assessment.relation)
-      || Object.keys(assessment).some(key => !['relation', 'evidence', 'fulfillment', 'summary'].includes(key))
-      || !Array.isArray(assessment.evidence) || !assessment.evidence.includes(event.inputId)
+    const outputId = event?.outputId;
+    if (!event || !['same', 'background', 'uncertain'].includes(assessment.relation)
+      || !assessment.evidence.includes(event.inputId)
       || assessment.evidence.length !== new Set(assessment.evidence).size
-      || assessment.evidence.some((id: unknown) => id !== event.inputId && (!event.outputId || id !== event.outputId))
+      || assessment.evidence.some((id: string) => id !== event.inputId && (!outputId || id !== outputId))
       || (assessment.relation !== 'same' && (value.goalUpdate || value.progress))
-      || (result ? !['met', 'partial', 'needs_user', 'unverified'].includes(assessment.fulfillment) || !valid(assessment.summary, 600)
+      || (result ? !['met', 'partial', 'needs_user', 'unverified'].includes(assessment.fulfillment ?? '') || !valid(assessment.summary, 600)
         : assessment.fulfillment !== undefined || assessment.summary !== undefined)
-      || (assessment.fulfillment === 'met' && (event.outcome !== 'completed' || !event.answer || !event.outputId
-        || !assessment.evidence.includes(event.outputId)))) throw new Error('Invalid execution evidence.');
+      || (assessment.fulfillment === 'met' && (event.outcome !== 'completed' || !event.answer || !outputId
+        || !assessment.evidence.includes(outputId)))) throw new Error('Invalid execution evidence.');
   }
-  return value;
+  return value as ExecutionDecision;
 }
 
 export function readGoalReview(value: Record<string, unknown>, conversation?: ExecutionEvent) {
@@ -320,14 +401,17 @@ export function readGoalReview(value: Record<string, unknown>, conversation?: Ex
 }
 
 export function readDirectReply(value: Record<string, unknown>, execution: { pending: string[]; results: DirectResult[] }) {
-  if (!Array.isArray(value.targets) || value.targets.length || Object.keys(value).some(key => !['targets', 'reply', 'hold'].includes(key)))
+  if (!hasOnlyKnownKeys(value, ['hold', 'reply', 'targets', 'text'])
+    || value.targets !== undefined && !Array.isArray(value.targets)
+    || value.hold !== undefined && typeof value.hold !== 'boolean'
+    || hasOwn(value, 'reply') && hasOwn(value, 'text')) {
     throw new Error('A result cannot authorize new actions.');
-  if (value.hold === true && execution.pending.length && value.reply === undefined) return { targets: [], moveInputIds: [], hold: true };
-  if (value.hold !== undefined || typeof value.reply !== 'string' || !value.reply.trim() || value.reply.length > 6000)
-    throw new Error('Expected a concise assistant reply.');
-  const reply = value.reply.trim();
-  if (execution.results.some(result => [result.conclusion, result.evidence].some(text => text?.trim() === reply))) {
-    throw new Error('Summarize the private report in the assistant’s own words.');
   }
-  return { targets: [], moveInputIds: [], reply };
+  const targets = Array.isArray(value.targets) ? value.targets : [];
+  const replyValue = hasOwn(value, 'reply') ? value.reply : value.text;
+  if (targets.length) throw new Error('A result cannot authorize new actions.');
+  if (value.hold === true && execution.pending.length && replyValue === undefined) return { targets: [], moveInputIds: [], hold: true };
+  if (value.hold !== undefined && value.hold !== false || typeof replyValue !== 'string' || !replyValue.trim() || replyValue.length > 6000)
+    throw new Error('Expected a concise assistant reply.');
+  return { targets: [], moveInputIds: [], reply: replyValue.trim() };
 }

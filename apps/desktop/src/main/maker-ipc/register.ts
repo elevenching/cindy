@@ -23196,11 +23196,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           const current = await buddyActivities.listDuplexProjects(sessionId, ports, { rootId: result.rootId, exhaustive: true });
           return !signal.aborted && current.some(p => p.activityId === result.activityId && p.directResult?.revision === result.revision);
         };
-        if (await stillPending()) await owner.publish(sessionId,
-          agentBotPublicationId(result.rootId, String(result.revision), 'review-pending-' + result.activityId),
-          t('bots.duplex.unconfirmed'), stillPending, result.inputIds.at(-1));
-        throw error;
+        if (await stillPending()) {
+          const evidence = result.unverifiedAnswer ?? result.conclusion ?? result.evidence;
+          const fallback = [t('bots.duplex.unconfirmed'), evidence?.trim()].filter(Boolean).join('\n\n');
+          if (!await buddyActivities.resolveDirectResult(result, fallback, ports, held, signal)) throw error;
+        }
+        return undefined;
       });
+      if (!decision) return;
       signal.throwIfAborted();
       await assertCurrent();
       signal.throwIfAborted();

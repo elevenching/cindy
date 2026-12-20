@@ -437,7 +437,11 @@ function prepareEvent(options: AgentBotRoutingOptions) {
         const supplied = targets[i]?.send_to_session;
         const goal = 'activityId' in target && !target.intent ? openMap.get(target.activityId) : undefined;
         if (goal?.followUp?.state === 'paused') {
-          if (targets[i]?.resume !== true) {
+          const resumeRequested = targets[i]?.resume === true
+            || supplied && typeof supplied === 'object' && !Array.isArray(supplied) && 'resume' in supplied
+              && supplied.resume === true
+            || raw.resume === true;
+          if (!resumeRequested) {
             throw new AgentBotDecisionProblem('scope', 'A paused goal requires an explicit user request to resume in the requested scope. Set resume:true only for that request.');
           }
           target.resumeFrom = { anchor: goal.followUp.anchor, revision: goal.followUp.revision };
