@@ -162,7 +162,7 @@ import {
   agentBotEvidenceTurnId, agentBotPublicationId, duplexMetaJson, duplexPaused, duplexRoot, duplexRootInput, duplexState, duplexSurface, duplexTargets, patchAgentBotTarget,
   readActivityTurnPosts, visibleDuplexGoals, readAgentBotControlSource, readAgentBotCloseoutMaterial, directContinuationText, readAgentBotContinuationOwnerText, readAgentBotActivityQuestionSource, readAgentBotActivityRoot, readAgentBotBackground, readAgentBotDiscussionModel, readAgentBotEventIndex, readAgentBotGoalVersion, readAgentBotRelayedEvidence, isAgentBotReceiptCurrent,
   listAgentBotUnobservedPublications, reserveAgentBotAutomaticTurns, updateAgentBotInput, settleAgentBotExecutionTarget, failAgentBotRouting, retryAgentBotRouting,
-  deliveryCovers, deliveryScopes, deliveryRoot, deliveryInputs, deliveryInput,
+  deliveryCovers, deliveryScopes, deliveryRoot, deliveryInputs, deliveryInput, resolveAgentBotQuoteChain,
 } from './agentBotLedger.js';
 import { agentBotCoordinator, discussionEvidence, readAgentBotDiscussionPost, readAgentBotNextWave,
   runAgentBotDiscussion, summarizeAgentBotParticipants, checkAgentBotParticipants } from './agentBotCollaboration.js';
@@ -22362,16 +22362,23 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       },
       resolveQuotedActivity: async input => {
         if (!input.replyToClientId) return undefined;
-        const quote = await visibleMessage(input.replyToClientId);
-        const quoteBinding = readParallelBuddyMeta(quote?.agentMeta)
-          ?? (quote?.replyId ? readParallelBuddyMeta((await visibleMessage(quote.replyId))?.agentMeta) : undefined);
-        if (quoteBinding?.surface !== 'agent-duplex' || !quoteBinding.rootId) return undefined;
-        let rootRow;
-        try {
-          rootRow = await readTarget(quoteBinding.rootId);
-        } catch {
-          return undefined;
+        let resolved: { quoteBinding: ParallelBuddyMeta; rootRow: Awaited<ReturnType<typeof readTarget>> } | undefined;
+        const chain = await resolveAgentBotQuoteChain(input.replyToClientId, async clientId => {
+          const row = await visibleMessage(clientId);
+          return row && { role: row.role, quoteId: row.quoteId, replyId: row.replyId };
+        });
+        for (const clientId of chain) {
+          const quoteBinding = readParallelBuddyMeta((await visibleMessage(clientId))?.agentMeta);
+          if (quoteBinding?.surface !== 'agent-duplex' || !quoteBinding.rootId) continue;
+          try {
+            resolved = { quoteBinding, rootRow: await readTarget(quoteBinding.rootId) };
+            break;
+          } catch {
+            continue;
+          }
         }
+        if (!resolved) return undefined;
+        const { quoteBinding, rootRow } = resolved;
         const [lane] = await owner.db.select({ sessionId: sessions.id, title: sessions.title })
           .from(botSessionLinks).innerJoin(sessions, eq(sessions.id, botSessionLinks.sessionId))
           .where(and(eq(botSessionLinks.botId, start.botId), eq(botSessionLinks.role, 'thread'),

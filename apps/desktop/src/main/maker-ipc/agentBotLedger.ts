@@ -41,6 +41,35 @@ export const deliveryRoot = sql<string>`json_extract(delivery_scope.value, '$.ro
 export const deliveryInputs = sql`json_each(delivery_scope.value, '$.inputIds') as delivery_input`;
 export const deliveryInput = sql<string>`delivery_input.value`;
 
+export async function resolveAgentBotQuoteChain(
+  startId: string | undefined,
+  read: (id: string) => Promise<{
+    role: string;
+    quoteId?: string | null;
+    replyId?: string | null;
+  } | undefined>,
+) {
+  if (!startId) return [];
+  const pending = [startId];
+  const seen = new Set<string>();
+  const chain: string[] = [];
+  while (pending.length) {
+    const id = pending.shift()!;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    chain.push(id);
+    const row = await read(id);
+    if (!row) continue;
+    const linked = row.role === 'user'
+      ? [row.quoteId, row.replyId]
+      : [row.replyId, row.quoteId];
+    for (const linkedId of linked) {
+      if (linkedId && !seen.has(linkedId)) pending.push(linkedId);
+    }
+  }
+  return chain;
+}
+
 export function deliveryCovers(rootId: string, inputId: string) {
   return sql`exists (select 1 from ${deliveryScopes} join ${deliveryInputs}
     where ${deliveryRoot} = ${rootId} and ${deliveryInput} = ${inputId})`;
