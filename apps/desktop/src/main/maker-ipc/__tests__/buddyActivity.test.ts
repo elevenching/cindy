@@ -4496,6 +4496,24 @@ it.each(['output', 'reply', 'foreign', 'partial', 'private', 'reported'])('binds
   if (mode === 'reported') expect(result.conclusion).toBe('正式结论');
 });
 
+it('keeps a formal conclusion when a missing-report marker also remains', async () => {
+  const f = await directFixture();
+  const insert = sqlite.prepare(`INSERT INTO messages(id,session_id,client_id,role,content,agent_meta,created_at)
+    VALUES (?, ?, ?, 'assistant', ?, ?, ?)`);
+  insert.run('answer', f.task.sessionId, 'out', JSON.stringify([{ type: 'text', text: '金额 153' }]),
+    JSON.stringify({ replyToClientId: f.caller.inputId, turnCompleted: true }), 100);
+  await f.terminal();
+  sqlite.prepare(`UPDATE bot_delegations SET context_refs_json = json_set(
+    context_refs_json, '$.conclusion', ?, '$.evidence', ?) WHERE child_session_id = ?`)
+    .run('正式结论', '已核对文件', f.task.sessionId);
+  await f.service.onTerminal({ ...f.caller, senderSessionId: 'lead', outcome: 'completed', blocked: () => false }, f.ports);
+  expect(f.review.mock.calls.at(-1)?.[0]).toMatchObject({
+    unverifiedAnswer: '金额 153',
+    conclusion: '正式结论',
+    evidence: '已核对文件',
+  });
+});
+
 it('retains the old report protocol for direct execution and marks missing reports as unverified', async () => {
   const f = await directFixture();
   await f.terminal();

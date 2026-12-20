@@ -170,7 +170,7 @@ import { clearAgentBotCacheDiagnostics } from '../maker-host/agent-bot-cache-dia
 import { captureClaudeModelWait } from '../maker-host/claude-model-wait.js';
 import { subscribeCodexTurnProgress } from '../maker-host/codex-turn-progress.js';
 import { goalCloseoutReview, readGoalCloseoutDecision } from './agentBotGoalReview.js';
-import { publicReply, selectDirectTasks, type DirectResult, type ExecutionEvent } from './agentBotDirect.js';
+import { directResultFallbackText, publicReply, selectDirectTasks, type DirectResult, type ExecutionEvent } from './agentBotDirect.js';
 import { createExecutionBridge, pauseExecutionGoal, recentExecutionChats } from './agentBotExecutionBridgeCore.js';
 import { bindGoal, canBindGoal, deliverySourcesVisible, followUpAgentBotGoals } from './agentBotGoalFollowUpCore.js';
 import { AgentBotModelSwitchUnavailable, createAgentBotRoutingRuntimePool } from './agentBotRoutingRuntime.js';
@@ -23197,9 +23197,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           return !signal.aborted && current.some(p => p.activityId === result.activityId && p.directResult?.revision === result.revision);
         };
         if (await stillPending()) {
-          const evidence = result.unverifiedAnswer ?? result.conclusion ?? result.evidence;
-          const fallback = [t('bots.duplex.unconfirmed'), evidence?.trim()].filter(Boolean).join('\n\n');
-          if (!await buddyActivities.resolveDirectResult(result, fallback, ports, held, signal)) throw error;
+          const current = await buddyActivities.listDuplexProjects(sessionId, ports, { rootId: result.rootId, exhaustive: true });
+          const currentResult = current.find(item => item.activityId === result.activityId)?.directResult ?? result;
+          const fallback = directResultFallbackText(currentResult, t('bots.duplex.unconfirmed'));
+          if (!await buddyActivities.resolveDirectResult(currentResult, fallback, ports, held, signal)) throw error;
         }
         return undefined;
       });

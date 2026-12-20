@@ -669,13 +669,15 @@ async function checkpointRecipientMatches(ports: ReceiptPorts, row: Row, target:
 function directResult(row: Row, ctx: ActivityContext): DirectResult | undefined {
   if (!ctx.duplex?.direct || !ctx.checkpoint?.ready || ctx.checkpoint.settled || ctx.cancellation || ctx.continuation
     || ctx.closeoutContinuation || row.completionDeliveredAt || !row.parentSessionId || !row.childSessionId || ctx.manualClosedAt) return;
+  const conclusion = ctx.conclusion ?? row.resultSummary ?? undefined;
   return {
     parent: row.parentSessionId, sessionId: row.childSessionId, rootId: ctx.duplex.rootId,
     activityId: activityKey(row), revision: row.runSequence, inputIds: ctx.duplex.inputIds, title: row.objective,
     failed: Boolean(ctx.missingReceipt || ctx.checkpoint.nativeFailure || ctx.phase === 'failed'),
     ...(ctx.checkpoint.idleTimeout && { idleTimeout: true }),
-    ...(ctx.missingReceipt?.unverifiedAnswer ? { unverifiedAnswer: ctx.missingReceipt.unverifiedAnswer }
-      : { conclusion: ctx.conclusion ?? row.resultSummary ?? undefined, evidence: ctx.evidence }),
+    ...(ctx.missingReceipt?.unverifiedAnswer ? { unverifiedAnswer: ctx.missingReceipt.unverifiedAnswer } : {}),
+    ...(conclusion ? { conclusion } : {}),
+    ...(ctx.evidence ? { evidence: ctx.evidence } : {}),
   };
 }
 
