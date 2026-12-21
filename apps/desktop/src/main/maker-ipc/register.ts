@@ -20620,16 +20620,46 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         clearedAt: profile.session.clearedAt, allowRetain: true, manualFinish: true, load, assertCurrent });
       const ready: string[] = [];
       const protectedIds = new Set<string>();
+      const closeoutProtectedIds = new Set(
+        (item.closeout?.items ?? [])
+          .filter(entry => !entry.resource && entry.state === 'retained' && entry.reason === 'protected')
+          .map(entry => entry.sessionId),
+      );
+      const archivePorts = buddyArchivePorts(owner, 'closeout');
       const recycleScope = captureSessionRecycleScope();
       const recyclable = new Set<string>();
       const alreadyArchived: string[] = [];
       for (const id of ids) {
         await assertCurrent();
         const [row] = await owner.db.select({ status: sessions.status, source: sessions.source,
-          remote: sessions.remoteHostId, device: sessions.agentDeviceId }).from(sessions).where(eq(sessions.id, id)).limit(1);
+          remote: sessions.remoteHostId, device: sessions.agentDeviceId, worktreePath: sessions.worktreePath })
+          .from(sessions).where(eq(sessions.id, id)).limit(1);
         if (!row) return { ok: false, reason: 'changed' };
         if (row.status === 'archived') { alreadyArchived.push(id); continue; }
-        if (row.remote || row.device) {
+        const isLane = id === lane;
+        const projectsForSession = isLane ? [] : load.projects.filter(project => project.sessionId === id);
+        const finishedReportAt = projectsForSession.length
+          ? Math.max(...projectsForSession.map(project => project.delivery?.finishedAt ?? 0))
+          : 0;
+        let isProtected = Boolean(row.remote || row.device)
+          || closeoutProtectedIds.has(id)
+          || (!isLane && (row.source !== 'desktop' || isSessionSharedTaskActive(id)));
+        if (!isProtected && !isLane && finishedReportAt > 0) {
+          const meta = worktreeStore.get(id);
+          const cleanupPorts = !row.worktreePath && !meta ? {
+            ...archivePorts,
+            protectionDetail: (session: string, finishedAt: number) => {
+              const protection = taskProtectionDetailForBuddyArchive(session, finishedAt, 'closeout');
+              return protection === 'window_unready' ? 'clear' as const : protection;
+            },
+          } : archivePorts;
+          const readiness = await inspectDeliveredBuddyArchiveDetail(
+            { sessionId: id, parentSessionId: parent, botId, finishedReportAt },
+            cleanupPorts,
+          ).catch(() => undefined);
+          if (readiness?.state === 'ineligible') isProtected = true;
+        }
+        if (isProtected) {
           protectedIds.add(id);
           continue;
         }
@@ -20652,6 +20682,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (maker.getSession(id)) return { ok: false, reason: 'busy' };
         if (hasFailedWrites(id)) return { ok: false, reason: 'unverified' };
       }
+      const protectedSessions = [...protectedIds].filter(id => id !== lane);
       const commit = async (): Promise<LifecycleHostArchiveResult> => {
         await assertCurrent();
         const root = await readAgentBotActivityRoot(owner.db, parent, rootId);
@@ -20660,7 +20691,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         try {
           const archived = await owner.client.tx('agentBot.archiveIdle', {
             parent, botId, rootId, rootInputId: root.clientId, rootMeta: root.agentMeta,
-            clearedAt: profile.session.clearedAt, cutoff: Date.now(), manual: true, finishSessions: ready, closeoutRevision,
+            clearedAt: profile.session.clearedAt, cutoff: Date.now(), manual: true, finishSessions: ready,
+            ...(protectedSessions.length && { protectedSessions }), closeoutRevision,
             ...(request.trigger !== 'recovery' && request.trigger !== 'button' && { deferInputSettle: true as const }),
             ...(request.sourceMessageId && { completeInputIds: [request.sourceMessageId] }),
             lane: lane && !protectedIds.has(lane) ? { id: lane, route: agentBotActivityRouteKey(parent, rootId) } : null, executions: [],

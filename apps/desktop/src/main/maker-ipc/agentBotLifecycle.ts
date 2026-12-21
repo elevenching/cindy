@@ -74,7 +74,7 @@ export function archiveLifecyclePrecondition(input: {
   if (input.projects.length === 0 && !input.closeout) return;
   if (input.closeout?.phase !== 'completed' || input.closeout.goalStatus === 'incomplete'
     || (input.closeout?.items ?? []).some(item => item.state === 'pending')) return 'closeout_required';
-  const activeProject = (phase: string) => phase === 'running' || phase === 'working' || phase === 'waiting' || phase === 'reviewing';
+  const activeProject = (phase: string) => phase !== 'completed' && phase !== 'failed';
   if (input.projects.some(project => activeProject(project.phase)
     || (input.closeout?.goalStatus !== 'completed' && (project.phase !== 'completed' || !project.finishedAt)))) {
     return 'closeout_required';

@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { expect, it, vi } from 'vitest';
@@ -187,6 +187,33 @@ it('detects a project closeout skill and falls back to built-in core rules witho
     expect(projectPrompt).toContain('`task-finish`');
     expect(projectPrompt).toContain(path.resolve(skillPath));
     expect(projectPrompt).not.toContain('Core closeout rules:');
+
+    const outside = await mkdtemp(path.join(tmpdir(), 'agent-bot-closeout-outside-'));
+    const linkedDir = await mkdtemp(path.join(tmpdir(), 'agent-bot-closeout-symlink-'));
+    try {
+      const targetInside = path.join(linkedDir, 'shared', 'task-finish.md');
+      await mkdir(path.dirname(targetInside), { recursive: true });
+      await writeFile(targetInside, '# shared\n');
+      const insideLink = path.join(linkedDir, '.agents', 'skills', 'task-finish', 'SKILL.md');
+      await mkdir(path.dirname(insideLink), { recursive: true });
+      await symlink(targetInside, insideLink);
+      expect(await detectProjectCloseoutSkill(linkedDir)).toEqual({ name: 'task-finish', path: path.resolve(insideLink) });
+
+      const targetOutside = path.join(outside, 'SKILL.md');
+      await writeFile(targetOutside, '# outside\n');
+      const outsideLinkDir = await mkdtemp(path.join(tmpdir(), 'agent-bot-closeout-escape-'));
+      try {
+        const escapeLink = path.join(outsideLinkDir, '.agents', 'skills', 'task-finish', 'SKILL.md');
+        await mkdir(path.dirname(escapeLink), { recursive: true });
+        await symlink(targetOutside, escapeLink);
+        expect(await detectProjectCloseoutSkill(outsideLinkDir)).toBeUndefined();
+      } finally {
+        await rm(outsideLinkDir, { recursive: true, force: true });
+      }
+    } finally {
+      await rm(outside, { recursive: true, force: true });
+      await rm(linkedDir, { recursive: true, force: true });
+    }
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { lstat } from 'node:fs/promises';
+import { lstat, realpath, stat } from 'node:fs/promises';
 import { isAbsolute, relative, resolve } from 'node:path';
 import type { Maker, Session } from '@cindy/maker-core';
 import type { AgentBotActivityItem, AgentBotActivityArchiveResult, AgentBotActivityCloseout, AgentBotCloseoutItem } from '../../shared/agentBotActivities.js';
@@ -201,13 +201,22 @@ const PROJECT_CLOSEOUT_SKILL_CANDIDATES: readonly DetectedCloseoutSkill[] = [
 export async function detectProjectCloseoutSkill(projectPath: string | null | undefined): Promise<DetectedCloseoutSkill | undefined> {
   if (!projectPath || !isAbsolute(projectPath)) return undefined;
   const root = resolve(projectPath);
+  let rootReal: string;
+  try {
+    rootReal = await realpath(root);
+  } catch {
+    return undefined;
+  }
   for (const candidate of PROJECT_CLOSEOUT_SKILL_CANDIDATES) {
     const absPath = resolve(root, candidate.path);
     const rel = relative(root, absPath);
     if (!rel || rel.startsWith('..') || isAbsolute(rel)) continue;
     try {
-      const stat = await lstat(absPath);
-      if (stat.isFile()) return { name: candidate.name, path: absPath };
+      const realTarget = await realpath(absPath);
+      const realRel = relative(rootReal, realTarget);
+      if (!realRel || realRel.startsWith('..') || isAbsolute(realRel)) continue;
+      const info = await stat(realTarget);
+      if (info.isFile()) return { name: candidate.name, path: absPath };
     } catch {
     }
   }

@@ -16,6 +16,10 @@ it('requires a completed closeout before archive-only lifecycle control for work
   expect(archiveLifecyclePrecondition({ ...withProject, closeout: { phase: 'completed', goalStatus: 'completed', items: [] } })).toBeUndefined();
   expect(archiveLifecyclePrecondition({ intent: 'archive_only', projects: [{ phase: 'working', finishedAt: 10 }],
     closeout: { phase: 'completed', goalStatus: 'completed', items: [] } })).toBe('closeout_required');
+  for (const phase of ['queued', 'verifying', 'retrying']) {
+    expect(archiveLifecyclePrecondition({ intent: 'archive_only', projects: [{ phase }],
+      closeout: { phase: 'completed', goalStatus: 'completed', items: [] } })).toBe('closeout_required');
+  }
   expect(archiveLifecyclePrecondition({ intent: 'archive_only', projects: [{ phase: 'failed' }],
     closeout: { phase: 'completed', goalStatus: 'completed', items: [] } })).toBeUndefined();
   expect(archiveLifecyclePrecondition({ intent: 'archive_only', projects: [{ phase: 'failed' }],

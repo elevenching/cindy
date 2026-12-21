@@ -11,6 +11,7 @@ export interface AgentBotIdleArchiveArgs {
   cutoff: number;
   manual?: true;
   finishSessions?: string[];
+  protectedSessions?: string[];
   closeoutRevision?: string;
   deferInputSettle?: true;
   completeInputIds?: string[];
@@ -146,6 +147,7 @@ export function archiveIdleAgentBotActivity(
           AND json_extract(case when json_valid(context_refs_json) then context_refs_json end, '$.duplex.rootId') = ?`)
         .run(now, parent, botId, rootId);
       const ready = new Set(args.finishSessions);
+      const protectedSet = new Set(args.protectedSessions);
       const owned = db.prepare(`SELECT 1 FROM bot_delegations b WHERE ${executionIdSql} = ? GROUP BY 1 HAVING count(*) = 1`);
       const close = db.prepare(`UPDATE sessions SET status = 'archived', archived_at = ?
         WHERE id = ? AND status = 'active' AND source = ? AND remote_host_id IS NULL AND agent_device_id IS NULL
@@ -158,11 +160,14 @@ export function archiveIdleAgentBotActivity(
           AND json_extract(case when json_valid(child.created_by_session) then child.created_by_session end, '$.sessionId') = sessions.id)`);
       const closed: string[] = [];
       const retainedSession = db.prepare("SELECT 1 FROM sessions WHERE id = ? AND (status = 'archived' OR remote_host_id IS NOT NULL OR agent_device_id IS NOT NULL)");
+      const retainedExecution = db.prepare(`SELECT 1 FROM sessions WHERE id = ?
+        AND (status = 'archived' OR remote_host_id IS NOT NULL OR agent_device_id IS NOT NULL OR source <> 'desktop'
+          OR EXISTS (SELECT 1 FROM shared_task_events WHERE session_id = sessions.id AND kind = 'authority' AND terminal = 0))`);
       const archivedSession = db.prepare("SELECT 1 FROM sessions WHERE id = ? AND status = 'archived'");
       for (const id of new Set(related)) {
         if (id === parent) continue;
-        if (!ready.has(id)) {
-          if (retainedSession.get(id)) continue;
+        if (protectedSet.has(id) || !ready.has(id)) {
+          if (protectedSet.has(id) || retainedExecution.get(id)) continue;
           throw new Error('Agent Bot archive session is not ready.');
         }
         if (!owned.get(id)) throw new Error('Agent Bot archive session is no longer owned.');
@@ -170,8 +175,8 @@ export function archiveIdleAgentBotActivity(
         else if (!archivedSession.get(id)) throw new Error('Agent Bot archive session changed.');
       }
       if (lane) {
-        if (!ready.has(lane.id)) {
-          if (!retainedSession.get(lane.id)) throw new Error('Agent Bot archive session is not ready.');
+        if (protectedSet.has(lane.id) || !ready.has(lane.id)) {
+          if (!protectedSet.has(lane.id) && !retainedSession.get(lane.id)) throw new Error('Agent Bot archive session is not ready.');
         } else if (close.run(now, lane.id, 'bot').changes) closed.push(lane.id);
         else if (!archivedSession.get(lane.id)) throw new Error('Agent Bot archive session changed.');
       }
