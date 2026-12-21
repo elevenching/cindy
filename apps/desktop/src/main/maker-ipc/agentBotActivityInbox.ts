@@ -366,27 +366,33 @@ export async function readAgentBotActivityInbox(
     const phases = original.map(({ view }) => execution(view.sessionId)?.goal?.state ?? view.phase);
     const reviewing = phases.includes('reviewing');
     const followUp = row.archivedAt === null ? tracking.get(row.root) : undefined;
+    const closeout = source?.closeout ? readCloseout(source.closeout, row.delegationUpdatedAt, row.inputRevision) : undefined;
+    const lifecycle = source?.lifecycle ? readLifecycleSummary(source.lifecycle, row.root) : undefined;
+    const closeoutCompleted = closeout?.phase === 'completed' && closeout.goalStatus !== 'incomplete';
+    const lifecycleFailed = lifecycle?.phase === 'failed';
     const state: AgentBotActivityItem['state'] =
       followUp?.state === 'paused' || followUp?.state === 'unconfirmed' || phases.includes('waiting') || (lane && pending(lane.id)) ? 'waiting'
         : (reviewing ? row.pendingDispatch : row.running) || (lane && activityRunning(lane.id)) || phases.some(phase =>
           phase === 'running' || projectPhaseToSummaryState(phase) === 'running') || original.some(({ view }) =>
           view.phase === 'reviewing' && view.sessionId && !execution(view.sessionId) && activityRunning(view.sessionId)) ? 'running'
         : followUp?.state === 'waiting' ? 'reviewing'
-        : judgments.length && phases.includes('failed') ? 'failed'
+        : lifecycleFailed || judgments.length && phases.includes('failed') && !closeoutCompleted ? 'failed'
         : reviewing ? 'reviewing'
         : judgments.length ? 'completed'
         : row.paused > row.settled && row.paused >= row.failed ? 'waiting'
-        : row.failed > row.settled || phases.includes('failed') ? 'failed' : 'completed';
+        : (row.failed > row.settled || phases.includes('failed')) && !closeoutCompleted ? 'failed' : 'completed';
     const fallback = source?.goal
       || (source?.part?.trim() || extractPlainText(source?.content) || agentBotAttachmentSummary(source?.content))
         .replace(/\s+/g, ' ').trim().slice(0, 100);
     const goal = judgments.find(item => item.goal)?.goal ?? goals.get(row.root);
     const title = goal?.title ?? (lane?.title && lane.title !== DEFAULT_DRAFT_SESSION_TITLE ? lane.title : fallback);
     const description = goal?.description ?? (query.transcript && (source?.part?.trim() || extractPlainText(source?.content).trim()));
-    const failureReason = state === 'failed' ? judgments.length
-      ? judgments.find(item => item.state === 'failed')?.progress
-        ?? original.find(({ view }) => view.phase === 'failed' && !execution(view.sessionId)?.goal)?.view.progress
-      : failureReasons.get(row.root) : undefined;
+    const failureReason = state === 'failed' ? lifecycleFailed
+      ? lifecycle?.error ?? failureReasons.get(row.root)
+      : judgments.length
+        ? judgments.find(item => item.state === 'failed')?.progress
+          ?? original.find(({ view }) => view.phase === 'failed' && !execution(view.sessionId)?.goal)?.view.progress
+        : failureReasons.get(row.root) : undefined;
     return { rootId: row.root, title,
       ...(followUp && { followUp }),
       ...(description && { description }),
@@ -399,8 +405,8 @@ export async function readAgentBotActivityInbox(
       ...(failureReason ? { failureReason } : {}),
       ...(query.rootId && { inputRevision: row.inputRevision }),
       ...(query.transcript && { sourceClientId: row.sourceClientId, queuedInputs: queue?.count ?? 0, executionTimes }),
-      ...(source?.closeout && { closeout: readCloseout(source.closeout, row.delegationUpdatedAt, row.inputRevision) }),
-      ...(source?.lifecycle && readLifecycleSummary(source.lifecycle, row.root) && { lifecycle: readLifecycleSummary(source.lifecycle, row.root) }) };
+      ...(closeout && { closeout }),
+      ...(lifecycle && { lifecycle }) };
   });
 }
 

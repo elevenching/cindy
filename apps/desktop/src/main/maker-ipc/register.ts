@@ -181,7 +181,7 @@ import { createNativeActivityTurnWaiters, NativeActivityIdleTimeout, publishRetr
 import { createAgentBotIdleArchiveScheduler } from './agentBotIdleArchive.js';
 import { cleanupSessionRuntimeForTerminalStatus } from '../localDb/sessionRuntimeCleanup.js';
 import { readAgentBotArchiveTime, readAgentBotActivityInbox, readAgentBotLifecycle, readAgentBotLifecycles, writeAgentBotActivityCloseout, writeAgentBotActivityLifecycle } from './agentBotActivityInbox.js';
-import { createAgentBotLifecycleCoordinator, AgentBotLifecycleInterrupted, type AgentBotLifecyclePorts, type AgentBotLifecycleRequest, type AgentBotLifecycleResult } from './agentBotLifecycle.js';
+import { archiveLifecyclePrecondition, createAgentBotLifecycleCoordinator, AgentBotLifecycleInterrupted, type AgentBotLifecyclePorts, type AgentBotLifecycleRequest, type AgentBotLifecycleResult } from './agentBotLifecycle.js';
 import { isAgentBotActivityInputId, MAX_AGENT_BOT_ACTIVITY_QUERY_ROOTS, type AgentBotActivityArchiveResult, type AgentBotActivityCloseout, type AgentBotActivityItem, type AgentBotActivityLifecycle, type AgentBotActivityQuery, type AgentBotCloseoutItem } from '../../shared/agentBotActivities.js';
 import { AgentBotCloseoutBlocked, classifyCloseoutExecutionResult, hasExternalCloseoutSend, inspectCloseoutWorktree, mergeAgentBotCloseoutText, reconcileAgentBotCloseoutTemporaries, releaseAgentBotActivityRuntime, verifyCloseoutRecycle } from './agentBotActivityCloseout.js';
 import { canRetryWindowBlockedCloseout, closeoutInventoryBlockers, closeoutProjectsForRoot, createAgentBotCloseoutRuntime, isCloseoutCommand, readCloseoutResumeReceipt, recoverStagedActivityCloseout, type CloseoutExecution, type CloseoutInventory } from './agentBotCloseoutRuntime.js';
@@ -20552,6 +20552,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const item = load.item;
     if (!item || !profile.duplex) return { ok: false, reason: 'changed' };
     if (item.archivedAt !== undefined) return { ok: true, sessions: [] };
+    const closeoutBlocker = archiveLifecyclePrecondition({
+      intent: request.intent, closeoutRevision, closeout: item.closeout,
+      projects: load.projects.map(project => ({ phase: project.view.phase, finishedAt: project.delivery?.finishedAt })),
+    });
+    if (closeoutBlocker) return { ok: false, reason: closeoutBlocker };
     const lane = item.sessionId ?? null;
     const key = cancellationRootKey(parent, rootId);
     if (cancellingActivityRoots.has(key)) return { ok: false, reason: 'busy' };
@@ -20586,6 +20591,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const resources = buildCloseoutResources({ owner, sessionId: parent, rootId, botId, lane, title: item.title,
         clearedAt: profile.session.clearedAt, allowRetain: true, manualFinish: true, load, assertCurrent });
       const ready: string[] = [];
+      const protectedIds = new Set<string>();
       const recycleScope = captureSessionRecycleScope();
       const recyclable = new Set<string>();
       const alreadyArchived: string[] = [];
@@ -20595,7 +20601,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           remote: sessions.remoteHostId, device: sessions.agentDeviceId }).from(sessions).where(eq(sessions.id, id)).limit(1);
         if (!row) return { ok: false, reason: 'changed' };
         if (row.status === 'archived') { alreadyArchived.push(id); continue; }
-        if (row.remote || row.device) return { ok: false, reason: 'protected' };
+        if (row.remote || row.device) {
+          protectedIds.add(id);
+          continue;
+        }
         if (await resources.executionBusy(id).catch(() => true)) return { ok: false, reason: 'busy' };
         const release = await resources.releaseRuntime(id, AbortSignal.timeout(5000)).catch(() => 'protected');
         if (release && release !== 'absent') return { ok: false, reason: release };
@@ -20626,7 +20635,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             clearedAt: profile.session.clearedAt, cutoff: Date.now(), manual: true, finishSessions: ready, closeoutRevision,
             ...(request.trigger !== 'recovery' && request.trigger !== 'button' && { deferInputSettle: true as const }),
             ...(request.sourceMessageId && { completeInputIds: [request.sourceMessageId] }),
-            lane: lane ? { id: lane, route: agentBotActivityRouteKey(parent, rootId) } : null, executions: [],
+            lane: lane && !protectedIds.has(lane) ? { id: lane, route: agentBotActivityRouteKey(parent, rootId) } : null, executions: [],
           }, undefined, () => {
             try {
               owner.assertCurrent();
@@ -20999,7 +21008,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       failureText(_context, _record, reason) {
         if (reason === 'receipt') return t('bots.activity.lifecycleReceiptFailed');
         const detail = reason === 'busy' ? t('bots.activity.archiveBusy')
-          : reason === 'changed' ? t('bots.activity.archiveChanged') : '';
+          : reason === 'changed' ? t('bots.activity.archiveChanged')
+            : reason === 'closeout_required' ? t('bots.activity.closeoutPending') : '';
         return [t('bots.activity.lifecycleArchiveFailed'), detail].filter(Boolean).join('\n\n');
       },
     };

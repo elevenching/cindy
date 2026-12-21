@@ -1786,6 +1786,31 @@ it('surfaces the latest failed supplement reason on the activity and clears it a
   expect(retried[0]).not.toHaveProperty('failureReason');
 });
 
+it('lets a completed closeout receipt supersede historical failed activity state', async () => {
+  const put = sqlite.prepare(`INSERT INTO messages (id, session_id, client_id, role, content, agent_meta, created_at)
+    VALUES (?, 'lead', ?, 'user', ?, ?, ?)`);
+  const rootMeta: ParallelBuddyMeta = { rootId: 'root', state: 'completed', surface: 'agent-duplex',
+    targets: [{ rootId: 'root', state: 'completed' }] };
+  put.run('root-row', 'root', JSON.stringify({ text: 'Root work' }), JSON.stringify({ buddyParallel: rootMeta }), 10);
+  put.run('failed-row', 'failed-row', JSON.stringify({ text: 'A failed retry' }), JSON.stringify({ buddyParallel: {
+    rootId: 'root', state: 'failed', surface: 'agent-duplex',
+    targets: [{ rootId: 'root', rootInputId: 'root', state: 'failed', failureReason: 'historical failure' }],
+  } satisfies ParallelBuddyMeta }), 20);
+  const owner = { client: { drizzle: db } as unknown as DbClient, assertCurrent() {} };
+  const [before] = await readAgentBotActivityInbox(db, { sessionId: 'lead', rootId: 'root' },
+    { botId: 'bot', clearedAt: null }, [], () => false);
+  expect(before).toMatchObject({ state: 'failed', failureReason: 'historical failure' });
+  const receipt: AgentBotActivityCloseout = {
+    id: 'closeout-success', updatedAt: before!.updatedAt, inputRevision: before!.inputRevision!,
+    phase: 'completed', goalStatus: 'completed', items: [], summary: '收尾已完成',
+  };
+  expect(await writeAgentBotActivityCloseout(owner, 'lead', 'root', receipt)).toBe(true);
+  const after = await readAgentBotActivityInbox(db, { sessionId: 'lead', rootId: 'root' },
+    { botId: 'bot', clearedAt: null }, [], () => false);
+  expect(after[0]).toMatchObject({ state: 'completed', closeout: receipt });
+  expect(after[0]).not.toHaveProperty('failureReason');
+});
+
 it('stores a failure reason on a failed target and clears it when the target is retried', () => {
   const failed = patchAgentBotTarget({ rootId: 'r', state: 'running', surface: 'agent-duplex' }, 'r', {
     state: 'failed', failureReason: '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable',

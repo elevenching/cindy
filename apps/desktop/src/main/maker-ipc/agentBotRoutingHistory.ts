@@ -59,6 +59,17 @@ function digest(value: unknown): string {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex');
 }
 
+type ExplicitGoalLifecycleIntent = 'closeout_only' | 'archive_only' | 'closeout';
+
+function readExplicitGoalLifecycleIntent(text: string): ExplicitGoalLifecycleIntent | undefined {
+  const compact = text.trim().replace(/[，。！？、；：,.!?;:]/g, '');
+  if (!compact || compact.length > 40 || ['吗', '么', '是否', '能否', '如果', '讨论', '怎么', '为何', '不要', '别', '暂不', '以后'].some(token => compact.includes(token))) return;
+  const closeout = compact.includes('收尾');
+  const archive = compact.includes('归档');
+  if (!closeout && !archive) return;
+  return closeout ? archive ? 'closeout' : 'closeout_only' : 'archive_only';
+}
+
 type ToolIndex = {
   assistant: string;
   projects?: string;
@@ -902,6 +913,7 @@ async function routeWindow(requests: AgentBotRoutingOptions[], options: AgentBot
   let sendCheckpointed = false;
   let nextReanchor = false;
   let repair: string | undefined;
+  let lifecycleRetry = false;
   let attempt = 0;
   let activeProposalBuffer: ReturnType<typeof createAgentBotTurnProposalBuffer> | undefined;
   const toolTurnEnabled = Boolean(options.useMainChatTools && requests.length === 1 && options.sessionTools
@@ -978,6 +990,7 @@ async function routeWindow(requests: AgentBotRoutingOptions[], options: AgentBot
       hasRepair: Boolean(repair),
       hasQuotableUserHistory: Boolean(options.messages?.some(message => message.role === 'user' && message.quotable)),
       useMainChatTools: Boolean(activeProposalBuffer),
+      lifecycleRetry,
     });
     const payload = JSON.stringify(repair && !fullAnchor ? { repair } : {
       updated,
@@ -1177,6 +1190,24 @@ async function routeWindow(requests: AgentBotRoutingOptions[], options: AgentBot
       return committing;
     }
     if (activeProposalBuffer && !initialOutput.trim().startsWith('{')) {
+      const quotedGoalId = options.quotedActivityId ?? options.quotedMessage?.sourceActivityId;
+      const quotedGoal = quotedGoalId && allOpenActivities.find(activity => activity.id === quotedGoalId);
+      const lifecycleIntent = quotedGoal && !quotedGoal.closeoutInProgress
+        && readExplicitGoalLifecycleIntent(options.input.text);
+      if (lifecycleIntent) {
+        lifecycleRetry = true;
+        const retriedOutput = await runWithResumeFallback();
+        if (activeProposalBuffer?.hasProposals()) {
+          const compiled = activeProposalBuffer.compile(retriedOutput);
+          committing = [compiled];
+          return committing;
+        }
+        if (retriedOutput.trim().startsWith('{')) {
+          const parsed = await parseOrRepair(retriedOutput);
+          committing = parsed.routes;
+          return committing;
+        }
+      }
       const source = events[0]?.payload.source;
       if (source === 'activity_receipt') {
         committing = [{ targets: [], moveInputIds: [] }];

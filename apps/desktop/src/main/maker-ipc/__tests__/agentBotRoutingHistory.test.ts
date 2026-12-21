@@ -43,6 +43,75 @@ it('routes explicit single-activity closeout commands through the model instead 
   }
 });
 
+it('retries one quoted lifecycle command with the control tool when the first model turn omitted the tool call', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-routing-closeout-retry-'));
+  let calls = 0;
+  const payloads: string[] = [];
+  const open = vi.fn(async (_route: { instructions?: string }, host: HostToolRun) => ({
+    id: 'router-closeout-retry', resumed: calls > 0, close: async () => {},
+    async call(_method: string, input: { parts: { text: string }[] }) {
+      payloads.push(input.parts[0]!.text);
+      calls++;
+      if (calls === 1) {
+        host.emit({ type: 'text', data: '这项操作的对象或授权条件还没核实，已暂停。' });
+      } else {
+        await host.invoke('control_goal', { action: 'closeout', goal_id: 'activity-a', mode: 'now' });
+        host.emit({ type: 'text', data: '已发起收尾归档。' });
+      }
+      host.emit({ type: 'turn_end', data: { status: 'completed' } });
+    },
+  }));
+  const sessionTools = { sessionId: 'main', assistant: { name: 'Cindy' }, projects: [], tasks: [] };
+  try {
+    const route = await routeAgentBotInput({
+      directory, open, scope: ['lead', 'closeout-retry'], signal: new AbortController().signal,
+      assertCurrent: async () => {}, sessionTools, useMainChatTools: true,
+      activities: [{ id: 'activity-a', kind: 'project', goal: '完成一个任务', status: 'settled', pendingInputs: [] }],
+      quotedActivityId: 'activity-a',
+      quotedMessage: { id: 'quoted-result', text: '完成一个任务', sourceActivityId: 'activity-a', sourceActivityState: 'open' },
+      input: { clientId: 'closeout-retry-0', text: '收尾归档', replyToClientId: 'quoted-result' },
+    });
+    expect(route).toEqual({
+      reply: '已发起收尾归档。',
+      targets: [{ activityId: 'activity-a', intent: 'closeout', mode: 'now' }],
+      moveInputIds: [],
+    });
+    expect(open).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(payloads[1]!).eventRules).toContain(
+      'The owner gave one explicit lifecycle command for the single quoted open goal, but the previous response omitted the required tool call. Call control_goal exactly once for the quotedReference.sourceActivityId using the matching action (closeout_only, archive_only, or closeout) and mode:"now". Do not answer with a clarification before the tool call. The host will perform the real authorization and precondition checks.',
+    );
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it('does not retry a quoted lifecycle question or discussion', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-routing-closeout-no-retry-'));
+  const open = vi.fn(async (_route: unknown, host: HostToolRun) => ({
+    id: 'router-closeout-no-retry', resumed: false, close: async () => {},
+    async call() {
+      host.emit({ type: 'text', data: '{"targets":[],"reply":"我先说明当前状态。"}' });
+      host.emit({ type: 'turn_end', data: { status: 'completed' } });
+    },
+  }));
+  const sessionTools = { sessionId: 'main', assistant: { name: 'Cindy' }, projects: [], tasks: [] };
+  try {
+    for (const [index, text] of ['这个目标收尾了吗？', '讨论一下这个目标的收尾流程'].entries()) {
+      await routeAgentBotInput({
+        directory, open, scope: ['lead', 'closeout-no-retry', index], signal: new AbortController().signal,
+        assertCurrent: async () => {}, sessionTools, useMainChatTools: true,
+        activities: [{ id: 'activity-a', kind: 'project', goal: '完成一个任务', status: 'settled', pendingInputs: [] }],
+        quotedActivityId: 'activity-a',
+        quotedMessage: { id: `quoted-${index}`, text: '完成一个任务', sourceActivityId: 'activity-a', sourceActivityState: 'open' },
+        input: { clientId: `closeout-no-retry-${index}`, text, replyToClientId: `quoted-${index}` },
+      });
+    }
+    expect(open).toHaveBeenCalledTimes(2);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 it('keeps closeout routing model-driven for multiple activities, questions, negations, conditionals, or discussions', async () => {
   const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-routing-closeout-multiple-'));
   const open = vi.fn(async (_route: unknown, host: HostToolRun) => ({

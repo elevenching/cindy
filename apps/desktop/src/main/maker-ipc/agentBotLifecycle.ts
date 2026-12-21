@@ -64,6 +64,18 @@ export interface AgentBotLifecycleResult {
 
 const RESUMABLE = new Set(['pending', 'cleaning', 'archiving']);
 
+export function archiveLifecyclePrecondition(input: {
+  intent: 'archive_only' | 'closeout';
+  closeoutRevision?: string;
+  closeout?: { phase: string; goalStatus?: 'completed' | 'incomplete'; items: readonly { state: string }[] };
+  projects: readonly { phase: string; finishedAt?: number | null }[];
+}): string | undefined {
+  if (input.intent !== 'archive_only' || input.closeoutRevision) return;
+  if (input.closeout?.phase !== 'completed' || input.closeout.goalStatus === 'incomplete'
+    || input.projects.some(project => project.phase !== 'completed' || !project.finishedAt)
+    || (input.closeout?.items ?? []).some(item => item.state === 'pending')) return 'closeout_required';
+}
+
 export function createAgentBotLifecycleCoordinator(ports: AgentBotLifecyclePorts) {
   const running = new Map<string, Promise<AgentBotLifecycleResult>>();
 

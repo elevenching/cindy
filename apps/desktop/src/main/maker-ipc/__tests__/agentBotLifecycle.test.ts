@@ -1,9 +1,21 @@
 import { expect, it } from 'vitest';
 import {
-  AgentBotLifecycleInterrupted, createAgentBotLifecycleCoordinator,
+  AgentBotLifecycleInterrupted, archiveLifecyclePrecondition, createAgentBotLifecycleCoordinator,
   type AgentBotLifecycleContext, type AgentBotLifecyclePorts, type AgentBotLifecycleRequest,
 } from '../agentBotLifecycle.js';
 import type { AgentBotActivityLifecycle } from '../../../shared/agentBotActivities.js';
+
+it('requires a completed closeout before archive-only lifecycle control', () => {
+  const base = { intent: 'archive_only' as const, projects: [] as { phase: string; finishedAt?: number }[] };
+  expect(archiveLifecyclePrecondition(base)).toBe('closeout_required');
+  expect(archiveLifecyclePrecondition({ ...base, closeout: { phase: 'pending', items: [] } })).toBe('closeout_required');
+  expect(archiveLifecyclePrecondition({ ...base, closeout: { phase: 'completed', goalStatus: 'incomplete', items: [] } })).toBe('closeout_required');
+  expect(archiveLifecyclePrecondition({ ...base, closeout: { phase: 'completed', items: [{ state: 'pending' }] } })).toBe('closeout_required');
+  expect(archiveLifecyclePrecondition({ ...base, closeout: { phase: 'completed', items: [] }, projects: [{ phase: 'working', finishedAt: 10 }] })).toBe('closeout_required');
+  expect(archiveLifecyclePrecondition({ ...base, closeout: { phase: 'completed', goalStatus: 'completed', items: [] } })).toBeUndefined();
+  expect(archiveLifecyclePrecondition({ ...base, closeoutRevision: '10:2' })).toBeUndefined();
+  expect(archiveLifecyclePrecondition({ intent: 'closeout', projects: [] })).toBeUndefined();
+});
 
 function fixture(options: {
   archived?: boolean; lifecycle?: AgentBotActivityLifecycle; archive?: 'ok' | 'busy' | 'verify-fail';
