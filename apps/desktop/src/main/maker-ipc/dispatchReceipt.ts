@@ -5,6 +5,18 @@ export type DispatchReceiptStatus = 'done' | 'failed' | 'blocked';
 
 export const DISPATCH_RECEIPT_STATUSES: readonly DispatchReceiptStatus[] = ['done', 'failed', 'blocked'];
 
+export type SendToSessionOutcome = 'accepted' | 'queued' | 'started' | 'failed' | 'unknown';
+
+export function sendToSessionOutcomeText(outcome: SendToSessionOutcome): string {
+  switch (outcome) {
+    case 'accepted': return '任务已受理，尚未证明已经开始执行。';
+    case 'queued': return '任务已排队，尚未证明已经开始执行。';
+    case 'started': return '任务已开始执行，结果尚未完成。';
+    case 'failed': return '任务派发失败，未能确认执行。';
+    case 'unknown': return '任务投递结果未知，可能已经入队，暂不能确认是否开始。';
+  }
+}
+
 const RECEIPT_ROUTE_ARG_KEYS: ReadonlySet<string> = new Set([
   'target_session_id',
   'message',

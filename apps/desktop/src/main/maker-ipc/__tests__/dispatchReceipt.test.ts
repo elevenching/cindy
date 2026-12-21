@@ -4,6 +4,7 @@ import {
   dispatchReplyTargetOf,
   isReceiptRouteEligibleArgs,
   resolveSendToSessionDispatchReceipt,
+  sendToSessionOutcomeText,
 } from '../dispatchReceipt.js';
 import { sessionQueueOriginForDispatcher } from '../sessionControlService.js';
 import { queuedTurnBatchSource } from '../queuedTurnBatch.js';
@@ -27,6 +28,16 @@ function dispatched(origin: Partial<SessionOrigin> = {}, extra: Partial<AgentInp
 }
 
 describe('dispatch reply target', () => {
+  it.each([
+    ['accepted', '任务已受理，尚未证明已经开始执行。'],
+    ['queued', '任务已排队，尚未证明已经开始执行。'],
+    ['started', '任务已开始执行，结果尚未完成。'],
+    ['failed', '任务派发失败，未能确认执行。'],
+    ['unknown', '任务投递结果未知，可能已经入队，暂不能确认是否开始。'],
+  ] as const)('keeps main-chat wording bounded for %s', (outcome, text) => {
+    expect(sendToSessionOutcomeText(outcome)).toBe(text);
+    expect(text).not.toContain('已完成');
+  });
   it('names the local task that dispatched the active input', () => {
     expect(dispatchReplyTargetOf(dispatched())).toBe('dispatcher');
     expect(dispatchReplyTargetOf(dispatched({ senderBotId: 'bot', senderBotName: 'Group' }))).toBe('dispatcher');

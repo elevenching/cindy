@@ -40,6 +40,7 @@
 | [远程连接与手机端适配](remote-and-mobile-adaptation.md) | 修改 device-link 重试/超时/断链恢复或跨设备执行路径之前 | 路径 |
 | [仓库结构与核心入口速查](repo-map.md) | 首次定位模块归属、跨端入口或不确定改动影响面之前 | 主题 |
 | [服务器通道调用审查](server-channel-review.md) | 新增或修改直接/间接的服务器请求、订阅、推送、同步、轮询或重试之前 | 路径 |
+| [Agent Bot 定义](../product-rules/agent-bot-definition.md) | 修改 Agent Bot 定义、任务归属、主聊派发或执行回执表达之前 | 路径 |
 | [伙伴工具装配](../product-rules/cindy-bots-runtime.md) | 修改伙伴的 MCP 挂载、工具权限、Codex 能力路由或 IM 连接之前 | 路径 |
 | [Cindy 记忆（普通任务的长期记忆）](../product-rules/cindy-memory.md) | 改动 Cindy 记忆的作用域、索引、写入与读取工具、记忆页或保存回执前。 | 路径 |
 | [Cindy 核心产品原则](../product-rules/core-product-principles.md) | 新增或调整产品功能、判断能力应进入 Core / Skill / 插件、设计人机交互或多端体验之前 | 主题 |
@@ -77,6 +78,7 @@
 | [托管听写润色提示词兼容](protocol-compatibility/voice-refinement-prompt.md) | `packages/voice-input-core/src/DictationRefiner.ts`<br>`scripts/check-voice-refinement-compat.mjs` |
 | [远程连接与手机端适配](remote-and-mobile-adaptation.md) | `packages/{device-link,remote-file-service,maker-remote-ssh}/**`<br>`apps/desktop/src/main/device-link/**`<br>`apps/mobile/src/device-link/**`<br>`apps/harmony/entry/src/main/ets/services/{workspace,homeDevices,groupChats,companions,roomActions}.js` |
 | [服务器通道调用审查](server-channel-review.md) | `packages/{device-link,device-link-relay,heartbeat-client}/**`<br>`apps/desktop/src/main/{heartbeatService,clientEndpointsService,serverApiClient*}.ts`<br>`apps/desktop/src/main/companion-cloud/**`<br>`apps/harmony/entry/src/main/ets/services/{platform,workspace,homeDevices,groupChats,companions,roomActions,nativeEntry}.js` |
+| [Agent Bot 定义](../product-rules/agent-bot-definition.md) | `apps/desktop/src/main/maker-ipc/agentBotDirect.ts`<br>`apps/desktop/src/main/maker-ipc/botSystemPrompt.ts`<br>`apps/desktop/src/main/maker-ipc/teammateGuide.ts`<br>`apps/desktop/src/main/maker-ipc/dispatchReceipt.ts` |
 | [伙伴工具装配](../product-rules/cindy-bots-runtime.md) | `packages/maker-core/src/agents/codex/capability-routing.ts`<br>`apps/desktop/src/main/maker-host/**/{botMcpCatalog,botToolsetAvailability}*` |
 | [Cindy 记忆（普通任务的长期记忆）](../product-rules/cindy-memory.md) | `packages/maker-core/src/memory/**`<br>`packages/lizi-mcps/src/memory/**`<br>`apps/desktop/src/main/maker-ipc/makerMemoryEntriesService.ts`<br>`apps/desktop/src/renderer/components/memory/**` |
 | [代输入与续接](../product-rules/input-handoff.md) | `apps/desktop/src/main/input-handoff/**`<br>`apps/desktop/src/renderer/features/input-handoff/**`<br>`apps/mobile/src/inputHandoff/**`<br>`packages/device-link/src/**/inputHandoff*` |

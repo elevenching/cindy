@@ -57,6 +57,20 @@ it('accepts a direct reply when the router omits an empty targets array', async 
   });
 });
 
+it('keeps workspace ownership and dispatch receipt limits in the main-chat rules', () => {
+  expect(directInstructions).toContain('Project read-only queries use the selected project workspace without a worktree.');
+  expect(directInstructions).toContain('Persistent changes to code, documents, configuration or rules first determine ownership, then create or reuse an independent worktree and write only there.');
+  expect(directInstructions).toContain('None of these receipts proves completion.');
+});
+
+it('keeps the five Agent Bot responsibilities and workspace boundary in the routing rules', () => {
+  expect(directInstructions).toContain('model, assistant rules, goal management, task management through execution sessions, and other tools and skills');
+  expect(directInstructions).toContain('The main-chat workspace is only for conversation and dispatch.');
+  expect(directInstructions).toContain('only the current user instruction defines this execution scope');
+  expect(directInstructions).toContain('Never use the main-chat workspace as a project workspace.');
+  expect(directInstructions).toContain('Never say that work started or finished before the real task receipt says so.');
+});
+
 const directories: string[] = [];
 const activities = ['采购', '运输'].map(id => ({ id, kind: 'question' as const, goal: id, pendingInputs: [] }));
 const empty = { targets: [], moveInputIds: [] };
