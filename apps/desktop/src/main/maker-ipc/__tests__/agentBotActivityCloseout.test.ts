@@ -1,6 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import type { AgentBotActivityCloseout, AgentBotCloseoutItem } from '../../../shared/agentBotActivities.js';
-import { AgentBotCloseoutBlocked, finishAgentBotActivity, hasExternalCloseoutSend } from '../agentBotActivityCloseout.js';
+import { AgentBotCloseoutBlocked, classifyCloseoutExecutionResult, finishAgentBotActivity, hasExternalCloseoutSend } from '../agentBotActivityCloseout.js';
+import { closeoutInventoryBlockers } from '../agentBotCloseoutRuntime.js';
 import { hasSendToSessionLock, withSendToSessionLock } from '../sendToSessionLock.js';
 
 const activity = { updatedAt: 10, inputRevision: '1:1' };
@@ -75,4 +76,62 @@ it('records specific occupied resources and starts a fresh receipt after a suppl
   expect(await finishAgentBotActivity({ ...activity, inputRevision: '2:2' }, previous, ports)).toBe('ok');
   expect(receipts.at(-1)?.id).not.toBe(previous.id);
   expect(receipts.at(-1)?.items).toMatchObject([{ state: 'recycled' }]);
+});
+
+it('retains a protected execution without blocking closeout while still blocking busy or undelivered executions', () => {
+  const entry = { sessionId: 'taken-over', title: 'Taken over execution' };
+  const retained = classifyCloseoutExecutionResult({
+    entry,
+    fallbackBusy: false,
+    delivered: true,
+    protectedFromArchive: true,
+    needsProjectCleanup: true,
+    worktreeKeepReason: 'files',
+    removed: false,
+    status: 'active',
+  });
+  expect(retained).toEqual({ ...entry, state: 'retained', reason: 'protected' });
+  expect(closeoutInventoryBlockers({
+    executions: [{
+      ...entry,
+      activities: [{ id: 'a', kind: 'project', phase: 'completed', revision: 1, deliveryVisible: true }],
+      status: 'active',
+      busy: false,
+      protected: true,
+      worktree: { status: 'protected', keepReason: 'protected', branch: 'feat', sourceBranch: 'dev' },
+      result: retained,
+    }],
+    temporary: [],
+  }, [])).toEqual([]);
+
+  expect(classifyCloseoutExecutionResult({
+    entry,
+    fallbackBusy: true,
+    delivered: true,
+    protectedFromArchive: true,
+    needsProjectCleanup: false,
+    removed: false,
+    status: 'active',
+  })).toEqual({ ...entry, state: 'pending', reason: 'busy' });
+
+  expect(classifyCloseoutExecutionResult({
+    entry,
+    fallbackBusy: false,
+    delivered: false,
+    protectedFromArchive: true,
+    needsProjectCleanup: false,
+    removed: false,
+    status: 'active',
+  })).toEqual({ ...entry, state: 'pending', reason: 'delivery' });
+
+  expect(classifyCloseoutExecutionResult({
+    entry,
+    deferredReason: 'viewed',
+    fallbackBusy: false,
+    delivered: true,
+    protectedFromArchive: false,
+    needsProjectCleanup: false,
+    removed: false,
+    status: 'active',
+  })).toEqual({ ...entry, state: 'pending', reason: 'viewed' });
 });

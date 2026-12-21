@@ -182,7 +182,7 @@ import { cleanupSessionRuntimeForTerminalStatus } from '../localDb/sessionRuntim
 import { readAgentBotArchiveTime, readAgentBotActivityInbox, readAgentBotLifecycle, readAgentBotLifecycles, writeAgentBotActivityCloseout, writeAgentBotActivityLifecycle } from './agentBotActivityInbox.js';
 import { createAgentBotLifecycleCoordinator, AgentBotLifecycleInterrupted, type AgentBotLifecyclePorts, type AgentBotLifecycleRequest, type AgentBotLifecycleResult } from './agentBotLifecycle.js';
 import { isAgentBotActivityInputId, MAX_AGENT_BOT_ACTIVITY_QUERY_ROOTS, type AgentBotActivityArchiveResult, type AgentBotActivityCloseout, type AgentBotActivityItem, type AgentBotActivityLifecycle, type AgentBotActivityQuery, type AgentBotCloseoutItem } from '../../shared/agentBotActivities.js';
-import { AgentBotCloseoutBlocked, hasExternalCloseoutSend, inspectCloseoutWorktree, mergeAgentBotCloseoutText, reconcileAgentBotCloseoutTemporaries, releaseAgentBotActivityRuntime, verifyCloseoutRecycle } from './agentBotActivityCloseout.js';
+import { AgentBotCloseoutBlocked, classifyCloseoutExecutionResult, hasExternalCloseoutSend, inspectCloseoutWorktree, mergeAgentBotCloseoutText, reconcileAgentBotCloseoutTemporaries, releaseAgentBotActivityRuntime, verifyCloseoutRecycle } from './agentBotActivityCloseout.js';
 import { canRetryWindowBlockedCloseout, closeoutInventoryBlockers, closeoutProjectsForRoot, createAgentBotCloseoutRuntime, isCloseoutCommand, readCloseoutResumeReceipt, recoverStagedActivityCloseout, type CloseoutExecution } from './agentBotCloseoutRuntime.js';
 import { hasAgentBotTemporary, hasAgentBotTemporaryContents, inspectAgentBotTemporary, recycleAgentBotTemporary, withAgentBotTemporaryAssignment, type AgentBotTemporaryScope } from './agentBotActivityTemporary.js';
 import { listRecycleRecordsWithHistory, worktreeGeneration } from '../worktree/recycleJournal.js';
@@ -18633,7 +18633,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         ? await inspectDeliveredBuddyArchiveDetail({ sessionId: id, parentSessionId: sessionId, botId, finishedReportAt }, cleanupPorts)
         : undefined;
       const deferredReason = readiness?.state === 'deferred' ? readiness.reason : undefined;
-      const fallbackBusy = readiness
+      const fallbackBusy = readiness && readiness.state !== 'ineligible'
         ? false
         : Boolean(row && !row.remote && !row.device && await busy(id));
       const archiveDeferred = deferredReason !== undefined || fallbackBusy;
@@ -18661,11 +18661,17 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         || ((allowRetain || args.retainedExecutions?.has(id)) &&
           (worktree.status === 'dirty_files' || worktree.status === 'unmerged_branch'));
       const needsProjectCleanup = !['none', 'removed'].includes(worktree.status) && !preserved;
-      const reason: AgentBotCloseoutItem['reason'] = deferredReason ?? (fallbackBusy ? 'busy' : !delivered ? 'delivery'
-        : protectedFromArchive ? 'protected' : needsProjectCleanup
-          ? ('keepReason' in worktree ? worktree.keepReason : 'recycle') : undefined);
-      const result: AgentBotCloseoutItem = reason ? { ...entry, state: 'pending', reason }
-        : { ...entry, state: removed ? 'recycled' : row?.status === 'archived' ? 'archived' : 'retained' };
+      const result: AgentBotCloseoutItem = classifyCloseoutExecutionResult({
+        entry,
+        deferredReason,
+        fallbackBusy,
+        delivered,
+        protectedFromArchive,
+        needsProjectCleanup,
+        worktreeKeepReason: 'keepReason' in worktree ? worktree.keepReason : undefined,
+        removed,
+        status: row?.status,
+      });
       return {
         execution: { ...entry, activities, busy: executionBusy, protected: protectedFromArchive, status: row?.status ?? null,
           worktree, result } satisfies CloseoutExecution,
@@ -20035,7 +20041,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (text && args.afterDelivery && sourceId && completed && (!archive || archived)) {
         await settleDeliveredCloseout(owner, sessionId, rootId, sourceId);
       }
-      return { archived, completed: completed && (!archive || archived) };
+      const isCompleted = completed && (!archive || archived);
+      const failureReason = isCompleted ? undefined
+        : closeoutItem?.closeout?.failure ? t(`bots.activity.closeoutFailure.${closeoutItem.closeout.failure}`)
+          : closeoutItem?.closeout?.phase === 'pending' ? t('bots.activity.closeoutPending')
+            : t('bots.activity.closeoutFailed');
+      return { archived, completed: isCompleted, ...(failureReason ? { failureReason } : {}) };
     } finally {
       result.release();
     }
@@ -22860,7 +22871,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             }, agentBotPublicationId(batch.rootId, source.clientId, 'layered-closeout'), undefined,
             batch.closeoutIntent === 'closeout');
             return { publicationHandled: true as const, outcome: closeout.completed || closeout.pending
-              ? 'completed' as const : 'failed' as const, archived: closeout.archived };
+              ? 'completed' as const : 'failed' as const, archived: closeout.archived,
+              ...(closeout.completed || closeout.pending ? {} : {
+                failureReason: ('failureReason' in closeout ? closeout.failureReason : undefined) ?? t('bots.activity.closeoutFailed'),
+              }) };
           } catch (error) {
             if (!(error instanceof AgentBotCloseoutBlocked)) throw error;
             return t(error.reason === 'busy' ? 'bots.activity.archiveBusy' : 'bots.activity.archiveChanged');

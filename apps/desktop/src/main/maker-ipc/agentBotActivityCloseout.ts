@@ -12,6 +12,29 @@ export function hasExternalCloseoutSend(sessionId: string): boolean {
   return hasSendToSessionLock(sessionId) && !isSendToSessionLockHeldByCurrentCall(sessionId);
 }
 
+export interface CloseoutExecutionClassificationInput {
+  entry: Pick<AgentBotCloseoutItem, 'sessionId' | 'title'>;
+  deferredReason?: AgentBotCloseoutItem['reason'];
+  fallbackBusy: boolean;
+  delivered: boolean;
+  protectedFromArchive: boolean;
+  needsProjectCleanup: boolean;
+  worktreeKeepReason?: AgentBotCloseoutItem['reason'];
+  removed: boolean;
+  status: string | null | undefined;
+}
+
+export function classifyCloseoutExecutionResult(input: CloseoutExecutionClassificationInput): AgentBotCloseoutItem {
+  const pendingReason: AgentBotCloseoutItem['reason'] = input.deferredReason
+    ?? (input.fallbackBusy ? 'busy'
+      : !input.delivered ? 'delivery'
+        : input.protectedFromArchive ? undefined
+          : input.needsProjectCleanup ? (input.worktreeKeepReason ?? 'recycle') : undefined);
+  if (pendingReason) return { ...input.entry, state: 'pending', reason: pendingReason };
+  if (input.protectedFromArchive) return { ...input.entry, state: 'retained', reason: 'protected' };
+  return { ...input.entry, state: input.removed ? 'recycled' : input.status === 'archived' ? 'archived' : 'retained' };
+}
+
 export function mergeAgentBotCloseoutText(work: string, closeout: string): string {
   const delivery = work.trim();
   const report = closeout.trim();

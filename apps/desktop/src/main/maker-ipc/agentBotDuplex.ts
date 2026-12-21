@@ -1008,7 +1008,7 @@ export function createAgentBotDuplex(ownerBurstMs = 0) {
         if (typeof reply === 'object' && reply.publicationHandled) {
           handledArchive = reply.archived === true;
           result = reply.outcome === 'failed' ? 'failed' : 'completed';
-          if (result === 'failed') failureReason = reply.failureReason ?? 'Agent Bot activity could not finish';
+          if (result === 'failed') failureReason = reply.failureReason;
           if (reply.conclusion) activity.conclusion = reply.conclusion;
           delegated = reply.dispatched === true;
         } else {

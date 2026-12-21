@@ -1496,6 +1496,23 @@ describe('host-handled lifecycle runs', () => {
     h.duplex.abortAll();
   });
 
+  it('does not leak a hardcoded English failure reason when a handled closeout fails without one', async () => {
+    const h = harness(new Map());
+    h.port.restoreActivities = async () => [{ id: 'A', goal: 'A' }];
+    h.port.resolveTarget = async () => ({ goal: 'A' });
+    h.port.decide = async () => readAgentBotRoute('{"targets":[{"activityId":"A","intent":"closeout_only","mode":"now"}]}',
+      [{ id: 'A', goal: 'A', kind: 'question', pendingInputs: [] }]);
+    h.port.run = async () => ({
+      publicationHandled: true, outcome: 'failed', archived: false, conclusion: '',
+    });
+    const settle = vi.spyOn(h.port, 'settle');
+    const settled = h.expectSettlement('cmd-no-reason');
+    await h.duplex.submit({ clientId: 'cmd-no-reason', text: '收尾', activityRootId: 'A' }, h.port);
+    await expect(settled).resolves.toBe('failed');
+    expect(settle).toHaveBeenCalledWith(expect.objectContaining({ clientId: 'cmd-no-reason' }), 'A', 'failed', false);
+    h.duplex.abortAll();
+  });
+
   it('merges a duplicate lifecycle command that arrives while the first is running', async () => {
     const h = harness(new Map());
     h.port.restoreActivities = async () => [{ id: 'A', goal: 'A' }];

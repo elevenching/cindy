@@ -8,40 +8,153 @@ import { createNativeActivityTurnWaiters, publishRetriedNativeActivityReply } fr
 import type { HostToolRun } from '../../local-agent/server.js';
 import { observeAgentBotCacheRequest } from '../../maker-host/agent-bot-cache-diagnostics.js';
 
-it('routes an explicit closeout directly when exactly one idle activity is available', async () => {
+it('routes explicit closeout commands directly in both routing modes when exactly one idle activity is available', async () => {
   const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-routing-closeout-direct-'));
   const open = vi.fn(async () => { throw new Error('routing model should not be opened'); });
+  const sessionTools = {
+    sessionId: 'main',
+    assistant: { name: 'Cindy' },
+    projects: [],
+    tasks: [],
+  };
   try {
-    const route = await routeAgentBotInput({
-      directory, open, scope: ['lead'], signal: new AbortController().signal, assertCurrent: async () => {},
-      activities: [{ id: 'activity-a', kind: 'project', goal: '完成一个任务', status: 'settled', pendingInputs: [] }],
-      input: { clientId: 'closeout-1', text: '那就收尾' },
-    });
-    expect(route).toEqual({ targets: [{ activityId: 'activity-a', intent: 'closeout', mode: 'now', part: '那就收尾' }], moveInputIds: [] });
+    const cases: Array<[string, 'closeout' | 'closeout_only' | 'archive_only']> = [
+      ['那就收尾', 'closeout_only'],
+      ['收尾', 'closeout_only'],
+      ['帮我把这个目标收尾吧', 'closeout_only'],
+      ['收尾并归档', 'closeout'],
+      ['收尾、归档', 'closeout'],
+      ['仅归档', 'archive_only'],
+      ['archive only', 'archive_only'],
+    ];
+    for (const [index, [text, intent]] of cases.entries()) {
+      const route = await routeAgentBotInput({
+        directory, open, scope: ['lead', index], signal: new AbortController().signal, assertCurrent: async () => {},
+        sessionTools,
+        activities: [{ id: 'activity-a', kind: 'project', goal: '完成一个任务', status: 'settled', pendingInputs: [] }],
+        input: { clientId: `closeout-${index}`, text },
+      });
+      expect(route).toEqual({ targets: [{ activityId: 'activity-a', intent, mode: 'now', part: text }], moveInputIds: [] });
+    }
     expect(open).not.toHaveBeenCalled();
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
 });
 
-it('keeps closeout routing model-driven when more than one activity is available', async () => {
+it('keeps closeout routing model-driven for multiple activities, questions, negations, conditionals, or discussions', async () => {
   const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-routing-closeout-multiple-'));
   const open = vi.fn(async (_route: unknown, host: HostToolRun) => ({
     id: 'router', resumed: false, close: async () => {},
     async call() {
-      host.emit({ type: 'text', data: '{"targets":[],"reply":"请指定要收尾的任务"}' });
+      host.emit({ type: 'text', data: '{"targets":[],"reply":"请指定要收尾的目标"}' });
       host.emit({ type: 'turn_end', data: { status: 'completed' } });
     },
   }));
+  const sessionTools = { sessionId: 'main', assistant: { name: 'Cindy' }, projects: [], tasks: [] };
   try {
     await expect(routeAgentBotInput({
-      directory, open, scope: ['lead'], signal: new AbortController().signal, assertCurrent: async () => {},
+      directory, open, scope: ['lead', 'multi'], signal: new AbortController().signal, assertCurrent: async () => {},
+      sessionTools,
       activities: [
         { id: 'activity-a', kind: 'project', goal: '任务 A', status: 'settled', pendingInputs: [] },
-        { id: 'activity-b', kind: 'project', goal: '任务 B', status: 'settled', pendingInputs: [] },
-      ], input: { clientId: 'closeout-2', text: '那就收尾' },
-    })).resolves.toMatchObject({ targets: [], reply: '请指定要收尾的任务' });
+        { id: 'activity-b', kind: 'project', goal: '任务 B', status: 'in_progress', pendingInputs: [] },
+      ], input: { clientId: 'closeout-multi', text: '那就收尾' },
+    })).resolves.toMatchObject({ targets: [], reply: '请指定要收尾的目标' });
+    const nonCommands = [
+      '这个目标收尾了吗？',
+      '收尾吗？',
+      '不要收尾',
+      '如果可以就收尾',
+      '讨论一下活动收尾流程',
+      '修完再收尾',
+    ];
+    for (const [index, text] of nonCommands.entries()) {
+      await routeAgentBotInput({
+        directory, open, scope: ['lead', 'non', index], signal: new AbortController().signal, assertCurrent: async () => {},
+        sessionTools,
+        activities: [{ id: 'activity-a', kind: 'project', goal: '任务 A', status: 'settled', pendingInputs: [] }],
+        input: { clientId: `non-closeout-${index}`, text },
+      });
+    }
+    expect(open).toHaveBeenCalledTimes(1 + nonCommands.length);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it('allows a single control intent alongside a reply to a question without part-splitting deadlock', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-routing-control-question-'));
+  const sessionTools = { sessionId: 'main', assistant: { name: 'Cindy' }, projects: [], tasks: [] };
+  const rules: Array<string | undefined> = [];
+  const open = vi.fn(async (durable: { instructions?: string }, host: HostToolRun) => {
+    rules.push(durable.instructions);
+    return {
+      id: 'router', resumed: false, close: async () => {},
+      async call() {
+        host.emit({
+          type: 'text',
+          data: '{"reply":"已经核对完成，现在收尾。","targets":[{"activityId":"activity-a","intent":"closeout_only","mode":"now"}]}',
+        });
+        host.emit({ type: 'turn_end', data: { status: 'completed' } });
+      },
+    };
+  });
+  try {
+    const route = await routeAgentBotInput({
+      directory, open, scope: ['lead'], signal: new AbortController().signal, assertCurrent: async () => {},
+      sessionTools,
+      activities: [{ id: 'activity-a', kind: 'project', goal: '任务 A', status: 'settled', pendingInputs: [] }],
+      input: { clientId: 'control-q', text: '好了没？先收尾' },
+    });
+    expect(route).toEqual({
+      reply: '已经核对完成，现在收尾。',
+      targets: [{ activityId: 'activity-a', intent: 'closeout_only', mode: 'now', part: undefined, context: { activities: [], inputs: [] } }],
+      moveInputIds: [],
+    });
+    expect(rules[0]).toContain('目标');
+    expect(rules[0]).toContain('activity');
     expect(open).toHaveBeenCalledTimes(1);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it('includes the concrete validation error and single-object reminder in routing repair prompts', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-routing-repair-detail-'));
+  const sends: string[] = [];
+  const rules: Array<string | undefined> = [];
+  let attempt = 0;
+  const open = vi.fn(async (durable: { instructions?: string }, host: HostToolRun) => {
+    rules.push(durable.instructions);
+    return {
+      id: 'router', resumed: false, close: async () => {},
+      async call(_method: string, input: Record<string, unknown>) {
+        sends.push((input.parts as { text: string }[])[0]!.text);
+        attempt += 1;
+        const output = attempt === 1
+          ? '{"reply":"先看一下。","targets":[{"activityId":"activity-a"}]}'
+          : '{"reply":"先看一下。","targets":[{"activityId":"activity-a","part":"再查一下"}]}';
+        host.emit({ type: 'text', data: output });
+        host.emit({ type: 'turn_end', data: { status: 'completed' } });
+      },
+    };
+  });
+  try {
+    const route = await routeAgentBotInput({
+      directory, open, scope: ['lead'], signal: new AbortController().signal, assertCurrent: async () => {},
+      activities: [{ id: 'activity-a', kind: 'project', goal: '任务 A', status: 'settled', pendingInputs: [] }],
+      input: { clientId: 'repair-1', text: '怎么样了？再查一下' },
+    });
+    expect(route).toMatchObject({
+      reply: '先看一下。',
+      targets: [{ activityId: 'activity-a', part: '再查一下' }],
+    });
+    expect(rules[0]).toContain('目标');
+    expect(rules[0]).toContain('activity');
+    expect(sends).toHaveLength(2);
+    expect(JSON.parse(sends[1]!).repair).toContain('Validation error: Separate each delegated slice from the directly answered question.');
+    expect(JSON.parse(sends[1]!).repair).toContain('never a {"decisions":[...]} wrapper');
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
