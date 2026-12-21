@@ -8,6 +8,45 @@ import { createNativeActivityTurnWaiters, publishRetriedNativeActivityReply } fr
 import type { HostToolRun } from '../../local-agent/server.js';
 import { observeAgentBotCacheRequest } from '../../maker-host/agent-bot-cache-diagnostics.js';
 
+it('routes an explicit closeout directly when exactly one idle activity is available', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-routing-closeout-direct-'));
+  const open = vi.fn(async () => { throw new Error('routing model should not be opened'); });
+  try {
+    const route = await routeAgentBotInput({
+      directory, open, scope: ['lead'], signal: new AbortController().signal, assertCurrent: async () => {},
+      activities: [{ id: 'activity-a', kind: 'project', goal: '完成一个任务', status: 'settled', pendingInputs: [] }],
+      input: { clientId: 'closeout-1', text: '那就收尾' },
+    });
+    expect(route).toEqual({ targets: [{ activityId: 'activity-a', intent: 'closeout', mode: 'now', part: '那就收尾' }], moveInputIds: [] });
+    expect(open).not.toHaveBeenCalled();
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it('keeps closeout routing model-driven when more than one activity is available', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-routing-closeout-multiple-'));
+  const open = vi.fn(async (_route: unknown, host: HostToolRun) => ({
+    id: 'router', resumed: false, close: async () => {},
+    async call() {
+      host.emit({ type: 'text', data: '{"targets":[],"reply":"请指定要收尾的任务"}' });
+      host.emit({ type: 'turn_end', data: { status: 'completed' } });
+    },
+  }));
+  try {
+    await expect(routeAgentBotInput({
+      directory, open, scope: ['lead'], signal: new AbortController().signal, assertCurrent: async () => {},
+      activities: [
+        { id: 'activity-a', kind: 'project', goal: '任务 A', status: 'settled', pendingInputs: [] },
+        { id: 'activity-b', kind: 'project', goal: '任务 B', status: 'settled', pendingInputs: [] },
+      ], input: { clientId: 'closeout-2', text: '那就收尾' },
+    })).resolves.toMatchObject({ targets: [], reply: '请指定要收尾的任务' });
+    expect(open).toHaveBeenCalledTimes(1);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 it('resumes one discriminator and appends only a new input and changed activity data', async () => {
   const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-routing-'));
   const sends: string[] = [];

@@ -588,6 +588,28 @@ function prepareEvent(options: AgentBotRoutingOptions) {
   return { payload, parse, allOpenActivities, closingActivities, candidateIds, backgroundRootIds, appendableIds };
 }
 
+function readDeterministicCloseoutIntent(text: string): 'closeout' | 'archive_only' | undefined {
+  const normalized = text.replace(/[\s，。！？!?,.、]+/gu, '').toLowerCase();
+  if (!normalized || /(?:怎么|如何|什么|为什么|为何|能否|可以不可以|失败|出错|状态|进展|检查|看看|解释|说明|这里|不是|特指|多个|这些|活动|批量|先把|指令)/u.test(normalized)) return undefined;
+  const closeout = /(?:收尾|结束任务|结束这个任务|closeout|finish(?:thetask|thistask)?|wrapup)/u.test(normalized);
+  const archive = /(?:归档|仅归档|archive|archiveonly)/u.test(normalized);
+  if (closeout) return 'closeout';
+  if (archive) return 'archive_only';
+  return undefined;
+}
+
+function deterministicCloseoutRoute(request: AgentBotRoutingOptions, event: ReturnType<typeof prepareEvent>): Route | undefined {
+  if (request.input.systemEvent || request.receipt || request.pinnedActivityId || request.input.activityRootId
+    || request.sessionTools || !request.input.text.trim()) return undefined;
+  const intent = readDeterministicCloseoutIntent(request.input.text);
+  if (!intent) return undefined;
+  const candidates = event.allOpenActivities.filter(activity => event.appendableIds.has(activity.id)
+    && !activity.closeoutInProgress && activity.status !== 'in_progress'
+    && !activity.projects?.some(project => project.state === 'running'));
+  if (candidates.length !== 1) return undefined;
+  return { targets: [{ activityId: candidates[0]!.id, intent, mode: 'now', part: request.input.text }], moveInputIds: [] };
+}
+
 function hasExplicitActivityControl(text: string) {
   return /(?:收尾|归档|取消|停止|暂停|恢复|关闭|close\s*out|archive|cancel|stop|pause|resume|restore)/iu.test(text);
 }
@@ -888,6 +910,10 @@ async function routeWindow(requests: AgentBotRoutingOptions[], options: AgentBot
     return { routes, saved };
   };
   await options.assertCurrent();
+  if (requests.length === 1) {
+    const deterministic = deterministicCloseoutRoute(requests[0]!, events[0]!);
+    if (deterministic) return [deterministic];
+  }
   let resetCorruptSettled = false;
   const previous = state.instructionHash === routingInstructionHash ? state.settledBatch ?? (state.settled ? [state.settled] : []) : [];
   const matched = requests.map(request => previous.find(item => item.inputId === request.input.clientId));
