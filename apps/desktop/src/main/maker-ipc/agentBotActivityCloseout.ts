@@ -35,6 +35,20 @@ export function classifyCloseoutExecutionResult(input: CloseoutExecutionClassifi
   return { ...input.entry, state: input.removed ? 'recycled' : input.status === 'archived' ? 'archived' : 'retained' };
 }
 
+export function reconcileCloseoutItemsAfterArchive(
+  items: readonly AgentBotCloseoutItem[],
+  archivedSessionIds: ReadonlySet<string>,
+): AgentBotCloseoutItem[] {
+  if (!archivedSessionIds.size) return [...items];
+  return items.map(entry => {
+    if (entry.resource || entry.state !== 'retained' || entry.reason === 'protected' || !archivedSessionIds.has(entry.sessionId)) {
+      return entry;
+    }
+    const { reason: _reason, ...rest } = entry;
+    return { ...rest, state: 'archived' };
+  });
+}
+
 export function mergeAgentBotCloseoutText(work: string, closeout: string): string {
   const delivery = work.trim();
   const report = closeout.trim();

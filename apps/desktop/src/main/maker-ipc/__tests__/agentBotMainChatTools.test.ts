@@ -242,4 +242,24 @@ describe('routeAgentBotInput with useMainChatTools', () => {
       await rm(directory, { recursive: true, force: true });
     }
   });
+
+  it('unwraps JSON reply envelopes and drops empty/invalid JSON envelopes when compiling tool replies', async () => {
+    const buffer = createAgentBotTurnProposalBuffer({
+      inputId: 'u-4',
+      inputText: '收尾归档',
+      activities: [{ id: 'goal-a', kind: 'project', goal: 'Fix bug A', status: 'settled', pendingInputs: [] }],
+      appendableGoalIds: new Set(['goal-a']),
+      sessionTools: baseTools,
+    });
+    expect(await buffer.invoke('control_goal', { action: 'closeout', goal_id: 'goal-a', mode: 'now' }))
+      .toMatchObject({ ok: true, staged: true });
+    expect(buffer.compile('{"reply":"已对你引用的目标发起收尾归档。","targets":[]}'))
+      .toMatchObject({ reply: '已对你引用的目标发起收尾归档。' });
+    expect(buffer.compile('```json\n{"reply":"已发起。","targets":[]}\n```'))
+      .toMatchObject({ reply: '已发起。' });
+    expect(buffer.compile('{"targets":[]}')).not.toHaveProperty('reply');
+    expect(buffer.compile('{"reply":')).not.toHaveProperty('reply');
+    expect(buffer.compile('普通文本说明，内含 {"a":1}。'))
+      .toMatchObject({ reply: '普通文本说明，内含 {"a":1}。' });
+  });
 });

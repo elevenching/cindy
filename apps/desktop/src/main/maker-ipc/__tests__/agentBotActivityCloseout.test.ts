@@ -11,6 +11,7 @@ import {
   detectProjectCloseoutSkill,
   finishAgentBotActivity,
   hasExternalCloseoutSend,
+  reconcileCloseoutItemsAfterArchive,
 } from '../agentBotActivityCloseout.js';
 import { closeoutInventoryBlockers } from '../agentBotCloseoutRuntime.js';
 import { hasSendToSessionLock, withSendToSessionLock } from '../sendToSessionLock.js';
@@ -217,4 +218,22 @@ it('detects a project closeout skill and falls back to built-in core rules witho
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+it('updates retained execution items to archived after archival while keeping protected and resource entries intact', () => {
+  const items: AgentBotCloseoutItem[] = [
+    { sessionId: 'protected', title: 'Protected session', state: 'retained', reason: 'protected' },
+    { sessionId: 'normal', title: 'Normal session', state: 'retained' },
+    { sessionId: 'still-open', title: 'Still open session', state: 'retained' },
+    { sessionId: 'normal', resource: 'runtime', title: 'Normal session', state: 'absent' },
+    { sessionId: 'normal', resource: 'temporary', title: 'Normal temp', state: 'recycled' },
+  ];
+  expect(reconcileCloseoutItemsAfterArchive(items, new Set(['protected', 'normal']))).toEqual([
+    { sessionId: 'protected', title: 'Protected session', state: 'retained', reason: 'protected' },
+    { sessionId: 'normal', title: 'Normal session', state: 'archived' },
+    { sessionId: 'still-open', title: 'Still open session', state: 'retained' },
+    { sessionId: 'normal', resource: 'runtime', title: 'Normal session', state: 'absent' },
+    { sessionId: 'normal', resource: 'temporary', title: 'Normal temp', state: 'recycled' },
+  ]);
+  expect(reconcileCloseoutItemsAfterArchive(items, new Set())).toEqual(items);
 });

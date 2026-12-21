@@ -3,6 +3,7 @@ import type { AgentBotMainChatToolName } from '../../shared/agentBotMainChatTool
 import type { LocalAgentOpen } from '../local-agent/server.js';
 import type { ActivitySummary, AgentBotRoutingMessage, Route, RouteTarget } from './agentBotDuplex.js';
 import type { DirectTools } from './agentBotDirect.js';
+import { agentBotDecisionObject, isJsonObjectOutput } from './agentBotDecision.js';
 import { readGoalFollowUps, type GoalFollowUp } from './agentBotGoalFollowUpCore.js';
 
 export type AgentBotToolSpec = LocalAgentOpen['tools'][number];
@@ -166,6 +167,18 @@ function trimText(value: unknown, max: number): string | undefined {
   if (typeof value !== 'string') return undefined;
   const trimmed = value.trim();
   return trimmed && trimmed.length <= max ? trimmed : undefined;
+}
+
+function extractCompiledReply(replyText: string): string | undefined {
+  const trimmed = replyText.trim();
+  if (!trimmed) return undefined;
+  if (!isJsonObjectOutput(trimmed)) return trimmed;
+  try {
+    const parsed = agentBotDecisionObject(trimmed);
+    return typeof parsed.reply === 'string' && parsed.reply.trim() ? parsed.reply.trim() : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function exactRefs(source: string, clauses: readonly string[] | undefined): AgentBotTextRef[] | undefined {
@@ -579,7 +592,7 @@ export function createAgentBotTurnProposalBuffer(context: MainChatToolContext) {
     invoke,
     hasProposals: () => proposalCount > 0,
     compile(replyText: string): Route {
-      const reply = replyText.trim() || undefined;
+      const reply = extractCompiledReply(replyText);
       for (const target of targets) {
         if ('activityId' in target && !target.goalUpdate && stagedGoalUpdates.has(target.activityId)) {
           target.goalUpdate = stagedGoalUpdates.get(target.activityId);
