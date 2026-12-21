@@ -5,24 +5,24 @@ entryDocument: { location: scope, path: knowledge/docs/architecture/agent-bot-fu
 objects:
   - id: agent-bot
     title: Agent Bot
-    summary: Agent Bot 由模型、助手规则、目标、任务、其他工具与技能五项组成。
+    summary: Agent Bot 由模型、助手规则、目标、任务、其他工具与技能五项组成，并规定工作目录、回执、任务内对话与目标跟进边界。
   - id: agent-bot-history
-    title: Agent Bot 历史实现说明
+    title: 主聊助手会话历史与前缀缓存
     parent: agent-bot
-    summary: 仅保留旧实现内部名称的历史说明，不属于权威产品结构。
+    summary: 说明主聊调度会话的历史保存、前缀缓存、重启恢复与等待排查；保留 System 1 作为旧实现内部名称，不属于产品结构。
 artifacts:
   - id: agent-bot-authority
     title: Agent Bot 的产品结构
     kind: document
     path: knowledge/docs/architecture/agent-bot-full-duplex.md
     objects: [agent-bot]
-    sources: [agent-bot-duplex-spec, duplex-direct, duplex-goal-review, duplex-goal-follow-up, duplex-partner-panel, duplex-desktop, duplex-router, duplex-discriminator, duplex-reuse-policy, duplex-room, duplex-mirror, duplex-mobile, duplex-timeline, duplex-lane, duplex-workspace, duplex-project, duplex-review, duplex-host, duplex-control, duplex-routing-runtime, duplex-native-turn, duplex-tasks, duplex-attachments, duplex-idle, duplex-closeout]
+    sources: [agent-bot-duplex-spec, duplex-direct, duplex-dispatch-receipt, duplex-user-quotes, duplex-execution-bridge, duplex-goal-review, duplex-goal-follow-up, duplex-partner-panel, duplex-desktop, duplex-router, duplex-discriminator, duplex-reuse-policy, duplex-room, duplex-mirror, duplex-mobile, duplex-timeline, duplex-lane, duplex-workspace, duplex-project, duplex-review, duplex-host, duplex-control, duplex-routing-runtime, duplex-native-turn, duplex-tasks, duplex-attachments, duplex-idle, duplex-closeout]
   - id: agent-bot-history-document
-    title: Agent Bot 历史实现说明
+    title: 主聊助手会话历史与前缀缓存
     kind: document
     path: knowledge/docs/architecture/agent-bot-system-one-history.md
     objects: [agent-bot-history]
-    sources: [agent-bot-duplex-spec, duplex-direct, duplex-goal-follow-up, duplex-desktop, duplex-discriminator, duplex-host, duplex-router, duplex-routing-runtime, duplex-model-runtime, duplex-cache-diagnostics, duplex-reuse-policy, duplex-tasks]
+    sources: [agent-bot-duplex-spec, duplex-direct, duplex-execution-bridge, duplex-goal-follow-up, duplex-desktop, duplex-discriminator, duplex-host, duplex-router, duplex-routing-runtime, duplex-model-runtime, duplex-cache-diagnostics, duplex-reuse-policy, duplex-tasks]
 relations:
   - { from: agent-bot-authority, to: agent-bot-history-document, kind: guides }
 sources:
@@ -35,6 +35,21 @@ sources:
     kind: code
     scope: { kind: service, id: desktop }
     path: src/main/maker-ipc/agentBotDirect.ts
+  - id: duplex-dispatch-receipt
+    title: 派发回执状态与真实措辞
+    kind: code
+    scope: { kind: service, id: desktop }
+    path: src/main/maker-ipc/dispatchReceipt.ts
+  - id: duplex-user-quotes
+    title: 历史用户原句引用绑定与校验
+    kind: code
+    scope: { kind: service, id: desktop }
+    path: src/main/maker-ipc/agentBotUserQuotesCore.ts
+  - id: duplex-execution-bridge
+    title: 任务内直接对话同步与复核
+    kind: code
+    scope: { kind: service, id: desktop }
+    path: src/main/maker-ipc/agentBotExecutionBridgeCore.ts
   - id: duplex-goal-review
     title: 目标复核与接续范围校验
     kind: code
