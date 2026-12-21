@@ -7,7 +7,7 @@ import type { HostToolRun, LocalAgentRuntime } from '../local-agent/server.js';
 import { beginAgentBotCacheDiagnostic } from '../maker-host/agent-bot-cache-diagnostics.js';
 import { writeAtomicJsonFile } from '../remote-agent/host/atomicJsonFile.js';
 import { AgentBotRoutingOpenTimeout, AgentBotRoutingUnavailable, openAgentBotRoutingRuntime } from './agentBotRoutingRuntime.js';
-import { AgentBotDecisionProblem, agentBotAssignmentCoverage, agentBotDecisionObject } from './agentBotDecision.js';
+import { AgentBotDecisionProblem, agentBotAssignmentCoverage, agentBotDecisionObject, isJsonObjectOutput } from './agentBotDecision.js';
 import { agentBotMessageId, agentBotNewActivityId, readAgentBotRoute, InvalidSharedRequest, RebatchOwnerInputs, runAgentBotModel, type ActivitySummary, type AgentBotRoutingInput, type AgentBotRoutingMessage, type AgentBotRoutingTurn, type Route } from './agentBotDuplex.js';
 import type { AgentBotTextRef, AgentBotReceiptSource } from '../../shared/buddyParallelDm.js';
 import { losesInstructionBoundary, resolveAssignment } from './agentBotAssignment.js';
@@ -61,9 +61,20 @@ function digest(value: unknown): string {
 
 type ExplicitGoalLifecycleIntent = 'closeout_only' | 'archive_only' | 'closeout';
 
+const NON_LIFECYCLE_COMMAND_TOKENS = [
+  '吗', '么', '是否', '能否', '能不能', '要不要', '需不需要', '可以吗', '行吗',
+  '如果', '若', '要是', '假设', '讨论', '怎么', '如何', '为何', '为什么',
+  '不要', '别', '不收尾', '不归档', '没收尾', '未收尾', '没归档', '未归档',
+  '无需收尾', '无需归档', '不必收尾', '不必归档', '不用收尾', '不用归档',
+  '不能收尾', '不能归档', '暂不', '暂缓', '稍后', '以后', '再收尾', '再归档',
+  '进度', '状态', '情况', '怎么样',
+];
+
 function readExplicitGoalLifecycleIntent(text: string): ExplicitGoalLifecycleIntent | undefined {
-  const compact = text.trim().replace(/[，。！？、；：,.!?;:]/g, '');
-  if (!compact || compact.length > 40 || ['吗', '么', '是否', '能否', '如果', '讨论', '怎么', '为何', '不要', '别', '暂不', '以后'].some(token => compact.includes(token))) return;
+  const trimmed = text.trim();
+  if (!trimmed || /[？?]/u.test(trimmed)) return;
+  const compact = trimmed.replace(/[，。！、；：,.!;:\s]/g, '');
+  if (!compact || compact.length > 40 || NON_LIFECYCLE_COMMAND_TOKENS.some(token => compact.includes(token))) return;
   const closeout = compact.includes('收尾');
   const archive = compact.includes('归档');
   if (!closeout && !archive) return;
@@ -1205,42 +1216,39 @@ async function routeWindow(requests: AgentBotRoutingOptions[], options: AgentBot
   };
   let committing: Route[] = [];
   try {
-    const initialOutput = await runWithResumeFallback();
+    let modelOutput = await runWithResumeFallback();
     if (activeProposalBuffer?.hasProposals()) {
-      const compiled = activeProposalBuffer.compile(initialOutput);
+      const compiled = activeProposalBuffer.compile(modelOutput);
       committing = [compiled];
       return committing;
     }
     const lifecycleTarget = readLifecycleTargetId(options, allOpenActivities);
     const lifecycleIntent = lifecycleTarget && readExplicitGoalLifecycleIntent(options.input.text);
     if (lifecycleTarget && lifecycleIntent
-      && !hasLifecycleControlDecision(initialOutput, lifecycleTarget, lifecycleIntent)) {
+      && !hasLifecycleControlDecision(modelOutput, lifecycleTarget, lifecycleIntent)) {
       lifecycleRetry = true;
-      const retriedOutput = await runWithResumeFallback();
+      sendCheckpointed = false;
+      nextReanchor = false;
+      modelOutput = await runWithResumeFallback();
       if (activeProposalBuffer?.hasProposals()) {
-        const compiled = activeProposalBuffer.compile(retriedOutput);
+        const compiled = activeProposalBuffer.compile(modelOutput);
         committing = [compiled];
         return committing;
       }
-      if (retriedOutput.trim().startsWith('{')) {
-        const parsed = await parseOrRepair(retriedOutput);
-        committing = parsed.routes;
-        return committing;
-      }
     }
-    if (activeProposalBuffer && !initialOutput.trim().startsWith('{')) {
+    if (activeProposalBuffer && !isJsonObjectOutput(modelOutput)) {
       const source = events[0]?.payload.source;
       if (source === 'activity_receipt') {
         committing = [{ targets: [], moveInputIds: [] }];
         return committing;
       }
-      const reply = source === 'user' ? publicReply(initialOutput) : '';
+      const reply = source === 'user' ? publicReply(modelOutput) : '';
       if (reply) {
         committing = [{ targets: [], moveInputIds: [], reply }];
         return committing;
       }
     }
-    const parsed = await parseOrRepair(initialOutput);
+    const parsed = await parseOrRepair(modelOutput);
     if (parsed.saved.length) await store({ settled: parsed.saved.at(-1), ...(parsed.saved.length > 1 && { settledBatch: parsed.saved }),
       ...(nextReanchor ? { reanchorNextTurn: true } : {}) });
     committing = parsed.routes;

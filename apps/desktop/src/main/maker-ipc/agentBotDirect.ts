@@ -125,7 +125,9 @@ export function buildDirectEventRules(input: {
   }
   if (input.lifecycleRetry) {
     rules.push(
-      'The owner gave one explicit lifecycle command for the single explicitly referenced or quoted open goal, but the previous response omitted the required control action. Call control_goal exactly once for ownerMessage.referencedGoalId or quotedReference.sourceActivityId, using the matching action (closeout_only, archive_only, or closeout) and mode:"now". Do not answer with a clarification before the control call. The host will perform the real authorization and precondition checks.',
+      input.useMainChatTools
+        ? 'The owner gave one explicit lifecycle command for the single explicitly referenced or quoted open goal, but the previous response omitted the required control action. Call control_goal exactly once for ownerMessage.referencedGoalId or quotedReference.sourceActivityId, using the matching action (closeout_only, archive_only, or closeout) and mode:"now". Do not answer with a clarification before the control call. The host will perform the real authorization and precondition checks.'
+        : 'The owner gave one explicit lifecycle command for the single explicitly referenced or quoted open goal, but the previous response omitted the required control action. Return minified JSON with targets:[{"activityId":"<ownerMessage.referencedGoalId or quotedReference.sourceActivityId>","intent":"closeout_only|archive_only|closeout","mode":"now"}] using the matching intent. Do not answer with a clarification before emitting the control target. The host will perform the real authorization and precondition checks.',
     );
   }
   if (input.hasQuotableUserHistory && sourceSet.has('user')) rules.push(userQuoteInstructions);

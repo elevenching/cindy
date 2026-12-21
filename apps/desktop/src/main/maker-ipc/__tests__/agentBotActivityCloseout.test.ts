@@ -1,6 +1,17 @@
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { expect, it, vi } from 'vitest';
 import type { AgentBotActivityCloseout, AgentBotCloseoutItem } from '../../../shared/agentBotActivities.js';
-import { AgentBotCloseoutBlocked, classifyCloseoutExecutionResult, finishAgentBotActivity, hasExternalCloseoutSend } from '../agentBotActivityCloseout.js';
+import {
+  AgentBotCloseoutBlocked,
+  buildAgentBotCloseoutContinuationPrompt,
+  classifyCloseoutExecutionResult,
+  closeoutCoreRulesFromSkill,
+  detectProjectCloseoutSkill,
+  finishAgentBotActivity,
+  hasExternalCloseoutSend,
+} from '../agentBotActivityCloseout.js';
 import { closeoutInventoryBlockers } from '../agentBotCloseoutRuntime.js';
 import { hasSendToSessionLock, withSendToSessionLock } from '../sendToSessionLock.js';
 
@@ -134,4 +145,49 @@ it('retains a protected execution without blocking closeout while still blocking
     removed: false,
     status: 'active',
   })).toEqual({ ...entry, state: 'pending', reason: 'viewed' });
+});
+
+it('detects a project closeout skill and falls back to built-in core rules without idle-only instructions', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'agent-bot-closeout-skill-'));
+  const fallbackSkill = [
+    '---',
+    'name: activity-closeout',
+    '---',
+    'Core closeout rules:',
+    '- Verify deliverables before cleanup.',
+    '',
+    '## Execution session idle review',
+    'Call session_closeout once.',
+  ].join('\n');
+  try {
+    expect(await detectProjectCloseoutSkill(dir)).toBeUndefined();
+    expect(closeoutCoreRulesFromSkill(fallbackSkill)).toBe('Core closeout rules:\n- Verify deliverables before cleanup.');
+    const fallbackPrompt = buildAgentBotCloseoutContinuationPrompt({
+      projectPath: dir,
+      fallbackSkill,
+      ownerText: '收尾',
+      ownerMessage: '收尾',
+    });
+    expect(fallbackPrompt).toContain('Verify deliverables before cleanup.');
+    expect(fallbackPrompt).not.toContain('session_closeout');
+    expect(fallbackPrompt).toContain('Owner request: 收尾');
+
+    const skillPath = path.join(dir, '.agents', 'skills', 'task-finish', 'SKILL.md');
+    await mkdir(path.dirname(skillPath), { recursive: true });
+    await writeFile(skillPath, '# task-finish\n');
+    const detected = await detectProjectCloseoutSkill(dir);
+    expect(detected).toEqual({ name: 'task-finish', path: path.resolve(skillPath) });
+    const projectPrompt = buildAgentBotCloseoutContinuationPrompt({
+      projectPath: dir,
+      detectedSkill: detected,
+      fallbackSkill,
+      ownerText: '收尾归档',
+      ownerMessage: '收尾归档',
+    });
+    expect(projectPrompt).toContain('`task-finish`');
+    expect(projectPrompt).toContain(path.resolve(skillPath));
+    expect(projectPrompt).not.toContain('Core closeout rules:');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });

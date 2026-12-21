@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { agentBotAssignmentCoverage, agentBotDeliveryReady, authorizeAgentBotActions, type AgentBotAction } from '../agentBotDecision.js';
+import { agentBotAssignmentCoverage, agentBotDeliveryReady, authorizeAgentBotActions, explainAgentBotActionRejection, isJsonObjectOutput, type AgentBotAction } from '../agentBotDecision.js';
 import { readAgentBotRoute } from '../agentBotDuplex.js';
 
 const candidates = [{ id: 'A', executionIds: ['one', 'two'] }, { id: 'B', archived: true }];
@@ -95,4 +95,15 @@ it('requires complete verbatim assignments', () => {
   expect(agentBotAssignmentCoverage('采购核价，运输改期', [
     { activityId: 'A', part: '采购核价' }, { activityId: 'B', part: '运输改期' },
   ])).toBe(true);
+});
+
+it('explains authorization rejections and detects plain or fenced JSON objects', () => {
+  expect(explainAgentBotActionRejection(facts)).toBeUndefined();
+  expect(explainAgentBotActionRejection({ ...facts, pinned: 'B' })).toBe('pinned_mismatch');
+  expect(explainAgentBotActionRejection({ ...facts, requested: [{ ...requested[0]!, part: '收尾吧' }] })).toBe('part_mismatch');
+  expect(explainAgentBotActionRejection({ ...facts, candidates: [] })).toBe('candidate_missing');
+  expect(explainAgentBotActionRejection({ ...facts, requested: [{ id: 'A', action: 'closeout', confirmationId: 'c1' }] })).toBe('confirmation_mismatch');
+  expect(isJsonObjectOutput('{"targets":[]}')).toBe(true);
+  expect(isJsonObjectOutput('```json\n{"targets":[]}\n```')).toBe(true);
+  expect(isJsonObjectOutput('这项操作的对象或授权条件还没核实，已暂停。')).toBe(false);
 });

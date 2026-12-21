@@ -85,7 +85,7 @@ it('retries one quoted lifecycle command with the control tool when the first mo
   }
 });
 
-it('retries a referenced lifecycle command after a JSON no-action response on the non-tool router path', async () => {
+it('retries a referenced lifecycle command after a JSON no-action response on the non-tool router path and persists settled checkpoint', async () => {
   const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-routing-referenced-closeout-retry-'));
   let calls = 0;
   const payloads: string[] = [];
@@ -96,7 +96,9 @@ it('retries a referenced lifecycle command after a JSON no-action response on th
       calls++;
       host.emit({ type: 'text', data: calls === 1
         ? '{"reply":"这项操作的对象或授权条件还没核实，已暂停。","targets":[]}'
-        : '{"reply":"已发起收尾归档。","targets":[{"activityId":"activity-a","intent":"closeout","mode":"now"}]}' });
+        : calls === 2
+          ? '```json\n{"reply":"已发起收尾归档。","targets":[{"activityId":"activity-a","intent":"closeout","mode":"now"}]}\n```'
+          : '{"reply":"好的。","targets":[]}' });
       host.emit({ type: 'turn_end', data: { status: 'completed' } });
     },
   }));
@@ -113,15 +115,87 @@ it('retries a referenced lifecycle command after a JSON no-action response on th
       moveInputIds: [],
     });
     expect(open).toHaveBeenCalledTimes(2);
-    expect(JSON.parse(payloads[1]!).eventRules[0]).toContain(
-      'The owner gave one explicit lifecycle command for the single explicitly referenced or quoted open goal, but the previous response omitted the required control action.',
-    );
+    const retryRules = JSON.parse(payloads[1]!).eventRules[0] as string;
+    expect(retryRules).toContain('Return minified JSON with targets:');
+    expect(retryRules).not.toContain('Call control_goal');
+
+    await routeAgentBotInput({
+      directory, open, scope: ['lead', 'referenced-closeout-retry'], signal: new AbortController().signal,
+      assertCurrent: async () => {},
+      activities: [{ id: 'activity-a', kind: 'project', goal: '完成一个任务', status: 'settled', pendingInputs: [] }],
+      input: { clientId: 'referenced-closeout-next', text: '谢谢' },
+    });
+    expect(JSON.parse(payloads[2]!)).not.toHaveProperty('priorInputOutcomeUnknown');
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
 });
 
-it('does not retry a quoted lifecycle question or discussion', async () => {
+it('uses the plain-text retried response instead of discarding it on the tool path', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-routing-closeout-retry-plain-'));
+  let calls = 0;
+  const open = vi.fn(async (_route: unknown, host: HostToolRun) => ({
+    id: 'router-closeout-retry-plain', resumed: calls > 0, close: async () => {},
+    async call() {
+      calls++;
+      host.emit({ type: 'text', data: calls === 1 ? '首次回复。' : '重试后的明确说明。' });
+      host.emit({ type: 'turn_end', data: { status: 'completed' } });
+    },
+  }));
+  const sessionTools = { sessionId: 'main', assistant: { name: 'Cindy' }, projects: [], tasks: [] };
+  try {
+    const route = await routeAgentBotInput({
+      directory, open, scope: ['lead', 'closeout-retry-plain'], signal: new AbortController().signal,
+      assertCurrent: async () => {}, sessionTools, useMainChatTools: true,
+      activities: [{ id: 'activity-a', kind: 'project', goal: '完成一个任务', status: 'settled', pendingInputs: [] }],
+      input: { clientId: 'closeout-retry-plain-0', text: '收尾归档', referencedGoalId: 'activity-a' },
+    });
+    expect(open).toHaveBeenCalledTimes(2);
+    expect(route).toMatchObject({ targets: [], reply: '重试后的明确说明。' });
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it('retries on the tool path when a referenced lifecycle command first returns JSON targets:[]', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-routing-closeout-retry-tool-json-'));
+  let calls = 0;
+  const payloads: string[] = [];
+  const open = vi.fn(async (_route: unknown, host: HostToolRun) => ({
+    id: 'router-closeout-retry-tool-json', resumed: calls > 0, close: async () => {},
+    async call(_method: string, input: { parts: { text: string }[] }) {
+      payloads.push(input.parts[0]!.text);
+      calls++;
+      if (calls === 1) {
+        host.emit({ type: 'text', data: '{"reply":"这项操作的对象或授权条件还没核实，已暂停。","targets":[]}' });
+      } else {
+        await host.invoke('control_goal', { action: 'closeout', goal_id: 'activity-a', mode: 'now' });
+        host.emit({ type: 'text', data: '已发起收尾归档。' });
+      }
+      host.emit({ type: 'turn_end', data: { status: 'completed' } });
+    },
+  }));
+  const sessionTools = { sessionId: 'main', assistant: { name: 'Cindy' }, projects: [], tasks: [] };
+  try {
+    const route = await routeAgentBotInput({
+      directory, open, scope: ['lead', 'closeout-retry-tool-json'], signal: new AbortController().signal,
+      assertCurrent: async () => {}, sessionTools, useMainChatTools: true,
+      activities: [{ id: 'activity-a', kind: 'project', goal: '完成一个任务', status: 'settled', pendingInputs: [] }],
+      input: { clientId: 'closeout-retry-tool-json-0', text: '收尾归档', referencedGoalId: 'activity-a' },
+    });
+    expect(open).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(payloads[1]!).eventRules.join('\n')).toContain('Call control_goal exactly once');
+    expect(route).toEqual({
+      reply: '已发起收尾归档。',
+      targets: [{ activityId: 'activity-a', intent: 'closeout', mode: 'now' }],
+      moveInputIds: [],
+    });
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it('does not retry a referenced lifecycle question, negation, conditional, or status query', async () => {
   const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-routing-closeout-no-retry-'));
   const open = vi.fn(async (_route: unknown, host: HostToolRun) => ({
     id: 'router-closeout-no-retry', resumed: false, close: async () => {},
@@ -131,18 +205,27 @@ it('does not retry a quoted lifecycle question or discussion', async () => {
     },
   }));
   const sessionTools = { sessionId: 'main', assistant: { name: 'Cindy' }, projects: [], tasks: [] };
+  const nonCommands = [
+    '这个目标收尾了吗？',
+    '讨论一下这个目标的收尾流程',
+    '收尾？',
+    '归档?',
+    '不收尾',
+    '未收尾',
+    '修完再收尾',
+    '为什么收尾',
+    '收尾进度',
+  ];
   try {
-    for (const [index, text] of ['这个目标收尾了吗？', '讨论一下这个目标的收尾流程'].entries()) {
+    for (const [index, text] of nonCommands.entries()) {
       await routeAgentBotInput({
         directory, open, scope: ['lead', 'closeout-no-retry', index], signal: new AbortController().signal,
         assertCurrent: async () => {}, sessionTools, useMainChatTools: true,
         activities: [{ id: 'activity-a', kind: 'project', goal: '完成一个任务', status: 'settled', pendingInputs: [] }],
-        quotedActivityId: 'activity-a',
-        quotedMessage: { id: `quoted-${index}`, text: '完成一个任务', sourceActivityId: 'activity-a', sourceActivityState: 'open' },
-        input: { clientId: `closeout-no-retry-${index}`, text, replyToClientId: `quoted-${index}` },
+        input: { clientId: `closeout-no-retry-${index}`, text, referencedGoalId: 'activity-a' },
       });
     }
-    expect(open).toHaveBeenCalledTimes(2);
+    expect(open).toHaveBeenCalledTimes(nonCommands.length);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

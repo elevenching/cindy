@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { lstat } from 'node:fs/promises';
-import { isAbsolute, relative } from 'node:path';
+import { isAbsolute, relative, resolve } from 'node:path';
 import type { Maker, Session } from '@cindy/maker-core';
 import type { AgentBotActivityItem, AgentBotActivityArchiveResult, AgentBotActivityCloseout, AgentBotCloseoutItem } from '../../shared/agentBotActivities.js';
 import { gitExec, GitExecError } from '../worktree/gitExec.js';
@@ -182,6 +182,70 @@ export async function keepCloseoutWorktree(
   meta: WorktreeMeta, deliverables: readonly string[],
 ): Promise<AgentBotCloseoutItem['reason'] | undefined> {
   return (await inspectCloseoutWorktree(meta, deliverables)).keepReason;
+}
+
+export interface DetectedCloseoutSkill {
+  name: string;
+  path: string;
+}
+
+const PROJECT_CLOSEOUT_SKILL_CANDIDATES: readonly DetectedCloseoutSkill[] = [
+  { name: 'task-finish', path: '.agents/skills/task-finish/SKILL.md' },
+  { name: 'task-finish', path: '.claude/skills/task-finish/SKILL.md' },
+  { name: 'closeout', path: '.agents/skills/closeout/SKILL.md' },
+  { name: 'closeout', path: '.claude/skills/closeout/SKILL.md' },
+  { name: 'cindy-delivery-closeout', path: '.agents/skills/cindy-delivery-closeout/SKILL.md' },
+  { name: 'task-finish', path: 'skills/task-finish/SKILL.md' },
+];
+
+export async function detectProjectCloseoutSkill(projectPath: string | null | undefined): Promise<DetectedCloseoutSkill | undefined> {
+  if (!projectPath || !isAbsolute(projectPath)) return undefined;
+  const root = resolve(projectPath);
+  for (const candidate of PROJECT_CLOSEOUT_SKILL_CANDIDATES) {
+    const absPath = resolve(root, candidate.path);
+    const rel = relative(root, absPath);
+    if (!rel || rel.startsWith('..') || isAbsolute(rel)) continue;
+    try {
+      const stat = await lstat(absPath);
+      if (stat.isFile()) return { name: candidate.name, path: absPath };
+    } catch {
+    }
+  }
+  return undefined;
+}
+
+export function closeoutCoreRulesFromSkill(raw: string): string {
+  const withoutFrontmatter = raw.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n*/u, '').trim();
+  const idleSectionIndex = withoutFrontmatter.indexOf('## Execution session idle review');
+  return (idleSectionIndex >= 0 ? withoutFrontmatter.slice(0, idleSectionIndex) : withoutFrontmatter).trim();
+}
+
+export function buildAgentBotCloseoutContinuationPrompt(input: {
+  projectPath?: string | null;
+  detectedSkill?: DetectedCloseoutSkill;
+  fallbackSkill: string;
+  ownerText?: string;
+  ownerMessage?: string;
+}): string {
+  const sections: string[] = [];
+  if (input.detectedSkill) {
+    sections.push(
+      `Read and follow the project closeout skill \`${input.detectedSkill.name}\` (${input.detectedSkill.path}). Complete only delivery, task updates and project cleanup authorized by the current user request and project rules. Confirm conditions first and reuse verified results. Keep existing permission and approval flows.`,
+    );
+  } else {
+    const coreRules = closeoutCoreRulesFromSkill(input.fallbackSkill);
+    sections.push(
+      input.projectPath
+        ? 'No project-specific closeout skill was found. Run the built-in closeout rules below within the user’s authorization.'
+        : 'Verify delivery and run the built-in closeout rules below only for the current execution and resources it owns within the user’s authorization.',
+    );
+    if (coreRules) sections.push(coreRules);
+  }
+  sections.push(
+    'Leave the current session, its Cindy-managed worktree and activity temporary registration to the host. Report a verifiable closeout receipt stating what was verified, cleaned or released, and anything unresolved or retained with reasons.',
+  );
+  if (input.ownerText && input.ownerMessage) sections.push('Owner request: ' + input.ownerMessage);
+  return sections.join('\n\n');
 }
 
 export async function verifyCloseoutRecycle(record: WorktreeRecycleRecord): Promise<boolean> {

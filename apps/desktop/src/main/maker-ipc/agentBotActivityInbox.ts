@@ -241,8 +241,11 @@ export async function readAgentBotActivityInbox(
   const failed = sql<number>`max(case when ${state} in ('failed', 'interrupted') then ${messages.createdAt} else 0 end)`;
   const visibleInChat = and(eq(messages.sessionId, query.sessionId), eq(messages.role, 'user'),
     isNull(messages.rewindAt), bot.clearedAt === null ? undefined : gt(messages.createdAt, bot.clearedAt));
+  const isWorkTarget = sql`json_extract(duplex_target.value, '$.intent') is null`;
+  const lastWorkRowid = sql<number>`coalesce(max(case when ${isWorkTarget} then ${messages}.rowid else 0 end), 0)`;
+  const lastWorkAt = sql<number>`coalesce(max(case when ${isWorkTarget} then max(${messages.createdAt}, ${noteAt}) else 0 end), 0)`;
   const inputRevision = sql<string>`max(${messages}.rowid) || ':' || count(*)`;
-  const rows = await db.select({ root, updatedAt, delegationUpdatedAt, running, pendingDispatch, settled, failed, paused, archivedAt: archiveTime, inputRevision,
+  const rows = await db.select({ root, updatedAt, delegationUpdatedAt, lastWorkRowid, lastWorkAt, running, pendingDispatch, settled, failed, paused, archivedAt: archiveTime, inputRevision,
     ...(query.transcript && { sourceClientId }) }).from(messages)
     .innerJoin(duplexTargets, sql`true`)
     .leftJoin(rootMessage, and(eq(rootMessage.sessionId, messages.sessionId), eq(rootMessage.clientId, sql`coalesce(${legacyRootInput}, ${duplexRootInput})`),
@@ -366,7 +369,9 @@ export async function readAgentBotActivityInbox(
     const phases = original.map(({ view }) => execution(view.sessionId)?.goal?.state ?? view.phase);
     const reviewing = phases.includes('reviewing');
     const followUp = row.archivedAt === null ? tracking.get(row.root) : undefined;
-    const closeout = source?.closeout ? readCloseout(source.closeout, row.delegationUpdatedAt, row.inputRevision) : undefined;
+    const closeout = source?.closeout
+      ? readCloseout(source.closeout, row.delegationUpdatedAt, row.inputRevision, row.lastWorkRowid, row.lastWorkAt)
+      : undefined;
     const lifecycle = source?.lifecycle ? readLifecycleSummary(source.lifecycle, row.root) : undefined;
     const closeoutCompleted = closeout?.phase === 'completed' && closeout.goalStatus !== 'incomplete';
     const lifecycleFailed = lifecycle?.phase === 'failed';
@@ -416,11 +421,23 @@ function readLifecycleSummary(raw: string, rootId: string) {
     ...(record.error ? { error: record.error } : {}) };
 }
 
-function readCloseout(raw: string, updatedAt: number, inputRevision: string): AgentBotActivityCloseout | undefined {
+function readCloseout(
+  raw: string,
+  updatedAt: number,
+  inputRevision: string,
+  lastWorkRowid?: number,
+  lastWorkAt?: number,
+): AgentBotActivityCloseout | undefined {
   try {
     const value = JSON.parse(raw) as AgentBotActivityCloseout | null;
-    if (value?.updatedAt === updatedAt && value.inputRevision === inputRevision &&
-      typeof value.id === 'string' && Array.isArray(value.items)) return value;
+    if (!value || typeof value.id !== 'string' || !Array.isArray(value.items)) return;
+    if (value.updatedAt === updatedAt && value.inputRevision === inputRevision) return value;
+    if (value.phase === 'completed' && typeof value.inputRevision === 'string' && lastWorkRowid !== undefined && lastWorkAt !== undefined) {
+      const savedRowid = Number(value.inputRevision.split(':')[0]);
+      if (Number.isFinite(savedRowid) && savedRowid > 0 && lastWorkRowid <= savedRowid && lastWorkAt <= value.updatedAt) {
+        return value;
+      }
+    }
   } catch {
   }
 }

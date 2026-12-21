@@ -76,43 +76,70 @@ function jsonObjectSource(text: string) {
   return source;
 }
 
+export function isJsonObjectOutput(text: string): boolean {
+  const source = text.trim().replace(/^\uFEFF/u, '');
+  return source.startsWith('{') || /^`{3}(?:json)?\s*\{/i.test(source);
+}
+
 export function agentBotDecisionObject(text: string): Record<string, unknown> {
   const value: unknown = JSON.parse(jsonObjectSource(text));
   if (!value || Array.isArray(value) || typeof value !== 'object') throw new Error('Expected a structured decision.');
   return value as Record<string, unknown>;
 }
 
-export function authorizeAgentBotActions(input: AgentBotControlFacts): AgentBotControlGrant[] {
+function evaluateAgentBotActions(input: AgentBotControlFacts): { grants: AgentBotControlGrant[]; reason?: string } {
   const { requested, candidates, confirmation } = input;
-  if (!requested.length || requested.length > 24 || !input.text.trim()
-    || new Set(requested.map(item => item.id)).size !== requested.length) return [];
+  if (!requested.length || requested.length > 24) return { grants: [], reason: 'requested_count' };
+  if (!input.text.trim()) return { grants: [], reason: 'empty_text' };
+  if (new Set(requested.map(item => item.id)).size !== requested.length) return { grants: [], reason: 'duplicate_target' };
   const scope = requested[0]!.groupScope ?? 'each';
-  if (scope === 'all' && requested.length < 2) return [];
+  if (scope === 'all' && requested.length < 2) return { grants: [], reason: 'group_scope_size' };
   const grants: AgentBotControlGrant[] = [];
   for (const item of requested) {
     const candidate = candidates.find(entry => entry.id === item.id);
-    const alreadyArchived = Boolean(candidate?.archived)
+    if (!candidate) return { grants: [], reason: 'candidate_missing' };
+    const alreadyArchived = Boolean(candidate.archived)
       && (item.action === 'closeout' || item.action === 'closeout_only' || item.action === 'archive_only');
-    if (!candidate || (!alreadyArchived && Boolean(candidate.archived) !== (item.action === 'restore'))
-      || (input.pinned && input.pinned !== item.id)
-      || (item.groupScope ?? 'each') !== scope
-      || (item.part !== undefined && (!item.part.trim() || !input.text.includes(item.part)
-        || (!input.mixed && requested.length === 1 && item.part.trim() !== input.text.trim())))
-      || item.conditions?.some(condition => !condition.trim() || !input.text.includes(condition))
-      || (item.action === 'cancel_execution' ? !item.executionId || !candidate.executionIds?.includes(item.executionId)
-        : item.executionId !== undefined)
-      || (item.mode === 'if_ready' && item.action !== 'closeout' && item.action !== 'closeout_only' && item.action !== 'archive_only')) return [];
+    if (!alreadyArchived && Boolean(candidate.archived) !== (item.action === 'restore')) {
+      return { grants: [], reason: 'archive_state_mismatch' };
+    }
+    if (input.pinned && input.pinned !== item.id) return { grants: [], reason: 'pinned_mismatch' };
+    if ((item.groupScope ?? 'each') !== scope) return { grants: [], reason: 'group_scope_mismatch' };
+    if (item.part !== undefined && (!item.part.trim() || !input.text.includes(item.part)
+      || (!input.mixed && requested.length === 1 && item.part.trim() !== input.text.trim()))) {
+      return { grants: [], reason: 'part_mismatch' };
+    }
+    if (item.conditions?.some(condition => !condition.trim() || !input.text.includes(condition))) {
+      return { grants: [], reason: 'condition_mismatch' };
+    }
+    if (item.action === 'cancel_execution' ? !item.executionId || !candidate.executionIds?.includes(item.executionId)
+      : item.executionId !== undefined) {
+      return { grants: [], reason: 'execution_mismatch' };
+    }
+    if (item.mode === 'if_ready' && item.action !== 'closeout' && item.action !== 'closeout_only' && item.action !== 'archive_only') {
+      return { grants: [], reason: 'mode_mismatch' };
+    }
     if (item.confirmationId !== undefined || item.retain) {
       if (!confirmation || requested.length !== 1 || item.confirmationId !== confirmation.publicationId
         || confirmation.id !== item.id || confirmation.action !== item.action
-        || (item.retain && (!confirmation.retain || (item.action !== 'closeout' && item.action !== 'closeout_only')))) return [];
+        || (item.retain && (!confirmation.retain || (item.action !== 'closeout' && item.action !== 'closeout_only')))) {
+        return { grants: [], reason: 'confirmation_mismatch' };
+      }
     }
     grants.push({ id: item.id, action: item.action, executionId: item.executionId,
       ...(alreadyArchived && { alreadyArchived: true as const }),
       ...(item.confirmationId && { requiresConfirmation: true as const, confirmationId: item.confirmationId }),
       ifReady: item.mode === 'if_ready', retain: item.retain === true, scope });
   }
-  return grants;
+  return { grants };
+}
+
+export function explainAgentBotActionRejection(input: AgentBotControlFacts): string | undefined {
+  return evaluateAgentBotActions(input).reason;
+}
+
+export function authorizeAgentBotActions(input: AgentBotControlFacts): AgentBotControlGrant[] {
+  return evaluateAgentBotActions(input).grants;
 }
 
 export function agentBotDeliveryReady(inputId: string, projects: readonly {

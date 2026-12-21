@@ -1809,6 +1809,23 @@ it('lets a completed closeout receipt supersede historical failed activity state
     { botId: 'bot', clearedAt: null }, [], () => false);
   expect(after[0]).toMatchObject({ state: 'completed', closeout: receipt });
   expect(after[0]).not.toHaveProperty('failureReason');
+
+  put.run('archive-cmd', 'archive-cmd', JSON.stringify({ text: '归档' }), JSON.stringify({ buddyParallel: {
+    rootId: 'root', state: 'completed', surface: 'agent-duplex',
+    targets: [{ rootId: 'root', rootInputId: 'root', state: 'completed', intent: 'archive_only' }],
+  } satisfies ParallelBuddyMeta }), 30);
+  const afterArchiveCmd = await readAgentBotActivityInbox(db, { sessionId: 'lead', rootId: 'root' },
+    { botId: 'bot', clearedAt: null }, [], () => false);
+  expect(afterArchiveCmd[0]).toMatchObject({ state: 'completed', closeout: receipt });
+  expect(afterArchiveCmd[0]).not.toHaveProperty('failureReason');
+
+  put.run('new-work', 'new-work', JSON.stringify({ text: '再改一下' }), JSON.stringify({ buddyParallel: {
+    rootId: 'root', state: 'completed', surface: 'agent-duplex',
+    targets: [{ rootId: 'root', rootInputId: 'root', state: 'completed' }],
+  } satisfies ParallelBuddyMeta }), 40);
+  const afterNewWork = await readAgentBotActivityInbox(db, { sessionId: 'lead', rootId: 'root' },
+    { botId: 'bot', clearedAt: null }, [], () => false);
+  expect(afterNewWork[0]?.closeout).toBeUndefined();
 });
 
 it('stores a failure reason on a failed target and clears it when the target is retried', () => {

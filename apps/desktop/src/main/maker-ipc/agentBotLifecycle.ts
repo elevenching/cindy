@@ -71,9 +71,14 @@ export function archiveLifecyclePrecondition(input: {
   projects: readonly { phase: string; finishedAt?: number | null }[];
 }): string | undefined {
   if (input.intent !== 'archive_only' || input.closeoutRevision) return;
+  if (input.projects.length === 0 && !input.closeout) return;
   if (input.closeout?.phase !== 'completed' || input.closeout.goalStatus === 'incomplete'
-    || input.projects.some(project => project.phase !== 'completed' || !project.finishedAt)
     || (input.closeout?.items ?? []).some(item => item.state === 'pending')) return 'closeout_required';
+  const activeProject = (phase: string) => phase === 'running' || phase === 'working' || phase === 'waiting' || phase === 'reviewing';
+  if (input.projects.some(project => activeProject(project.phase)
+    || (input.closeout?.goalStatus !== 'completed' && (project.phase !== 'completed' || !project.finishedAt)))) {
+    return 'closeout_required';
+  }
 }
 
 export function createAgentBotLifecycleCoordinator(ports: AgentBotLifecyclePorts) {

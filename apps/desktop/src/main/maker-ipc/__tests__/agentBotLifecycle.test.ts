@@ -5,15 +5,22 @@ import {
 } from '../agentBotLifecycle.js';
 import type { AgentBotActivityLifecycle } from '../../../shared/agentBotActivities.js';
 
-it('requires a completed closeout before archive-only lifecycle control', () => {
-  const base = { intent: 'archive_only' as const, projects: [] as { phase: string; finishedAt?: number }[] };
-  expect(archiveLifecyclePrecondition(base)).toBe('closeout_required');
-  expect(archiveLifecyclePrecondition({ ...base, closeout: { phase: 'pending', items: [] } })).toBe('closeout_required');
-  expect(archiveLifecyclePrecondition({ ...base, closeout: { phase: 'completed', goalStatus: 'incomplete', items: [] } })).toBe('closeout_required');
-  expect(archiveLifecyclePrecondition({ ...base, closeout: { phase: 'completed', items: [{ state: 'pending' }] } })).toBe('closeout_required');
-  expect(archiveLifecyclePrecondition({ ...base, closeout: { phase: 'completed', items: [] }, projects: [{ phase: 'working', finishedAt: 10 }] })).toBe('closeout_required');
-  expect(archiveLifecyclePrecondition({ ...base, closeout: { phase: 'completed', goalStatus: 'completed', items: [] } })).toBeUndefined();
-  expect(archiveLifecyclePrecondition({ ...base, closeoutRevision: '10:2' })).toBeUndefined();
+it('requires a completed closeout before archive-only lifecycle control for work goals and allows pure Q&A goals', () => {
+  const pureQa = { intent: 'archive_only' as const, projects: [] as { phase: string; finishedAt?: number }[] };
+  expect(archiveLifecyclePrecondition(pureQa)).toBeUndefined();
+  expect(archiveLifecyclePrecondition({ ...pureQa, closeout: { phase: 'pending', items: [] } })).toBe('closeout_required');
+  expect(archiveLifecyclePrecondition({ ...pureQa, closeout: { phase: 'completed', goalStatus: 'incomplete', items: [] } })).toBe('closeout_required');
+  expect(archiveLifecyclePrecondition({ ...pureQa, closeout: { phase: 'completed', items: [{ state: 'pending' }] } })).toBe('closeout_required');
+  const withProject = { intent: 'archive_only' as const, projects: [{ phase: 'completed', finishedAt: 10 }] };
+  expect(archiveLifecyclePrecondition(withProject)).toBe('closeout_required');
+  expect(archiveLifecyclePrecondition({ ...withProject, closeout: { phase: 'completed', goalStatus: 'completed', items: [] } })).toBeUndefined();
+  expect(archiveLifecyclePrecondition({ intent: 'archive_only', projects: [{ phase: 'working', finishedAt: 10 }],
+    closeout: { phase: 'completed', goalStatus: 'completed', items: [] } })).toBe('closeout_required');
+  expect(archiveLifecyclePrecondition({ intent: 'archive_only', projects: [{ phase: 'failed' }],
+    closeout: { phase: 'completed', goalStatus: 'completed', items: [] } })).toBeUndefined();
+  expect(archiveLifecyclePrecondition({ intent: 'archive_only', projects: [{ phase: 'failed' }],
+    closeout: { phase: 'completed', items: [] } })).toBe('closeout_required');
+  expect(archiveLifecyclePrecondition({ ...withProject, closeoutRevision: '10:2' })).toBeUndefined();
   expect(archiveLifecyclePrecondition({ intent: 'closeout', projects: [] })).toBeUndefined();
 });
 

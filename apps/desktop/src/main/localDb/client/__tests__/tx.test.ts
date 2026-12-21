@@ -551,6 +551,46 @@ describe('db worker tx handlers', () => {
     }, { useInlineWorker });
   });
 
+  it.each([false, true])('archives an activity while preserving an active protected execution session (inline=%s)', async useInlineWorker => {
+    await withClient(async client => {
+      await client.exec('ALTER TABLE sessions ADD COLUMN last_activity_at INTEGER');
+      await client.exec('ALTER TABLE sessions ADD COLUMN hidden_at INTEGER');
+      await client.exec('ALTER TABLE sessions ADD COLUMN worktree_path TEXT');
+      await client.exec('ALTER TABLE sessions ADD COLUMN created_by_session TEXT');
+      await client.exec('CREATE TABLE schedules (target_session_id TEXT, status TEXT)');
+      await client.exec('CREATE TABLE session_goals (session_id TEXT, status TEXT)');
+      await client.exec('CREATE TABLE agent_input_queue_snapshots (session_id TEXT, payload TEXT)');
+      await client.exec('CREATE TABLE bot_session_links (session_id TEXT, bot_id TEXT, role TEXT, archived_at INTEGER, profile_version INTEGER, route_key TEXT)');
+      await client.exec('CREATE TABLE bot_profiles (id TEXT, canonical_session_id TEXT, status TEXT)');
+      await client.exec('CREATE TABLE bot_profile_versions (bot_id TEXT, version INTEGER, capabilities_json TEXT)');
+      await client.exec(`CREATE TABLE bot_delegations (id TEXT PRIMARY KEY, child_session_id TEXT, parent_session_id TEXT,
+        requesting_bot_id TEXT, created_at INTEGER, status TEXT, completion_delivered_at INTEGER, context_refs_json TEXT)`);
+      await seedSession(client, 'lead', { status: 'active' });
+      await seedSession(client, 'protected-exec', { status: 'active' });
+      await seedSession(client, 'lane', { status: 'active' });
+      await client.exec("UPDATE sessions SET remote_host_id = 'remote-box' WHERE id = 'protected-exec'");
+      await client.exec("UPDATE sessions SET source = 'bot', last_activity_at = 180 WHERE id = 'lane'");
+      await client.exec("INSERT INTO bot_profiles VALUES ('bot', 'lead', 'active')");
+      await client.exec("INSERT INTO bot_session_links VALUES ('lead', 'bot', 'canonical', NULL, 1, NULL)");
+      await client.exec("INSERT INTO bot_session_links VALUES ('lane', 'bot', 'thread', NULL, 1, 'route')");
+      await client.exec("INSERT INTO bot_profile_versions VALUES ('bot', 1, ?)", ['{"workMode":"agent-duplex"}']);
+      const rootMeta = JSON.stringify({ buddyParallel: { rootId: 'root', state: 'completed', surface: 'agent-duplex' } });
+      await client.exec("INSERT INTO messages (id, session_id, client_id, role, content, created_at, agent_meta) VALUES ('input', 'lead', 'root', 'user', 'request', 50, ?)", [rootMeta]);
+      await client.exec("INSERT INTO bot_delegations VALUES ('activity:protected', 'protected-exec', 'lead', 'bot', 1, 'completed', 105, ?)",
+        [JSON.stringify({ phase: 'completed', finishedReportAt: 100, duplex: { rootId: 'root' } })]);
+      const result = await client.tx<{ archived: boolean; sessions: string[] }>('agentBot.archiveIdle', {
+        parent: 'lead', botId: 'bot', rootId: 'root', rootInputId: 'root', rootMeta, clearedAt: null,
+        lane: { id: 'lane', route: 'route' }, cutoff: Date.now(), manual: true as const,
+        finishSessions: ['lane'], executions: [],
+      });
+      expect(result).toMatchObject({ archived: true, sessions: ['lane'] });
+      expect(await client.queryOne("SELECT status FROM sessions WHERE id = 'protected-exec'")).toEqual({ status: 'active' });
+      expect(await client.queryOne("SELECT status FROM sessions WHERE id = 'lane'")).toEqual({ status: 'archived' });
+      expect(await client.queryOne("SELECT json_extract(agent_meta, '$.agentBotArchivedAt') AS archived FROM messages WHERE id = 'input'"))
+        .toEqual({ archived: expect.any(Number) });
+    }, { useInlineWorker });
+  });
+
   it.each([false, true])('atomically archives an idle Agent Bot activity and its exclusive execution (inline=%s)', async useInlineWorker => {
     await withClient(async client => {
       await client.exec('ALTER TABLE sessions ADD COLUMN last_activity_at INTEGER');

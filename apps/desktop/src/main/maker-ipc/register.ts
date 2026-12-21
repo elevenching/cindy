@@ -183,14 +183,14 @@ import { cleanupSessionRuntimeForTerminalStatus } from '../localDb/sessionRuntim
 import { readAgentBotArchiveTime, readAgentBotActivityInbox, readAgentBotLifecycle, readAgentBotLifecycles, writeAgentBotActivityCloseout, writeAgentBotActivityLifecycle } from './agentBotActivityInbox.js';
 import { archiveLifecyclePrecondition, createAgentBotLifecycleCoordinator, AgentBotLifecycleInterrupted, type AgentBotLifecyclePorts, type AgentBotLifecycleRequest, type AgentBotLifecycleResult } from './agentBotLifecycle.js';
 import { isAgentBotActivityInputId, MAX_AGENT_BOT_ACTIVITY_QUERY_ROOTS, type AgentBotActivityArchiveResult, type AgentBotActivityCloseout, type AgentBotActivityItem, type AgentBotActivityLifecycle, type AgentBotActivityQuery, type AgentBotCloseoutItem } from '../../shared/agentBotActivities.js';
-import { AgentBotCloseoutBlocked, classifyCloseoutExecutionResult, hasExternalCloseoutSend, inspectCloseoutWorktree, mergeAgentBotCloseoutText, reconcileAgentBotCloseoutTemporaries, releaseAgentBotActivityRuntime, verifyCloseoutRecycle } from './agentBotActivityCloseout.js';
+import { AgentBotCloseoutBlocked, buildAgentBotCloseoutContinuationPrompt, classifyCloseoutExecutionResult, detectProjectCloseoutSkill, hasExternalCloseoutSend, inspectCloseoutWorktree, mergeAgentBotCloseoutText, reconcileAgentBotCloseoutTemporaries, releaseAgentBotActivityRuntime, verifyCloseoutRecycle } from './agentBotActivityCloseout.js';
 import { canRetryWindowBlockedCloseout, closeoutInventoryBlockers, closeoutProjectsForRoot, createAgentBotCloseoutRuntime, isCloseoutCommand, readCloseoutResumeReceipt, recoverStagedActivityCloseout, type CloseoutExecution, type CloseoutInventory } from './agentBotCloseoutRuntime.js';
 import { hasAgentBotTemporary, hasAgentBotTemporaryContents, inspectAgentBotTemporary, recycleAgentBotTemporary, withAgentBotTemporaryAssignment, type AgentBotTemporaryScope } from './agentBotActivityTemporary.js';
 import { listRecycleRecordsWithHistory, worktreeGeneration } from '../worktree/recycleJournal.js';
 import { recyclePolicy } from '../worktree/recyclePolicy.js';
 import { restoreTaskImageRows } from '../cindy-media/taskImageDelivery.js';
 import { readAgentBotActivityTranscript } from './agentBotActivityTranscript.js';
-import { AgentBotDecisionProblem, agentBotDeliveryReady, authorizeAgentBotActions, type AgentBotAction, type AgentBotControlFacts, type AgentBotControlGrant } from './agentBotDecision.js';
+import { AgentBotDecisionProblem, agentBotDeliveryReady, authorizeAgentBotActions, explainAgentBotActionRejection, type AgentBotAction, type AgentBotControlFacts, type AgentBotControlGrant } from './agentBotDecision.js';
 import { type AgentBotDecisionRequest, agentBotMergedReplyInstruction, runAgentBotModel, createAgentBotDuplex, waitForAgentBotBarrier, type ActivitySummary, type AgentBotNoticeSources } from './agentBotDuplex.js';
 import {
   agentBotCloseoutRequest,
@@ -18487,13 +18487,30 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   const authorizeCurrentControl = async (owner: BuddyOwner, sessionId: string, input: ParallelBuddyInput,
     requested: AgentBotAction[], signal: AbortSignal, mixed = false) => {
+    const deny = (reason: string, extra?: Record<string, unknown>) => {
+      log.warn('Agent Bot control authorization denied', {
+        reason,
+        rootsCount: requested.length,
+        actions: requested.map(item => item.action),
+        mixed,
+        ...extra,
+      });
+      return [] as ReturnType<typeof authorizeAgentBotActions>;
+    };
     const original = await readLocalBuddy(owner, sessionId);
     const { clearedAt } = original.session;
-    if (!original.duplex || original.session.planModeEnabled || original.session.permissionMode === 'plan') return [];
+    if (!original.duplex || original.session.planModeEnabled || original.session.permissionMode === 'plan') {
+      return deny('not_duplex_or_plan', {
+        duplex: original.duplex,
+        planModeEnabled: Boolean(original.session.planModeEnabled),
+        permissionMode: original.session.permissionMode ?? null,
+      });
+    }
     const roots = requested.map(item => item.id);
     const read = () => readAgentBotControlSource(owner, sessionId, clearedAt, input.clientId, roots);
     const source = await read();
-    if (!source || source.text !== input.text) return [];
+    if (!source) return deny('source_missing');
+    if (source.text !== input.text) return deny('source_text_mismatch');
     const candidates = new Map<string, AgentBotControlFacts['candidates'][number]>();
     const revisions = new Map<string, string>();
     const snapshot = async (rootId: string) => {
@@ -18505,22 +18522,32 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     };
     for (const root of roots) {
       const version = await snapshot(root);
-      if (!version) return [];
+      if (!version) return deny('activity_missing');
       revisions.set(root, version);
     }
     const confirmation = source.pending && source.question && source.pending.revision === revisions.get(roots[0]!)
       ? { id: roots[0]!, action: source.pending.action, publicationId: source.pending.publicationId, retain: source.pending.retain } : undefined;
     signal.throwIfAborted();
-    const grants = authorizeAgentBotActions({
+    const facts: AgentBotControlFacts = {
       text: source.text, pinned: source.pinned, requested, candidates: [...candidates.values()], mixed, confirmation,
-    });
-    if (!grants.length) return [];
+    };
+    const grants = authorizeAgentBotActions(facts);
+    if (!grants.length) return deny('policy_denied', { policyReason: explainAgentBotActionRejection(facts) });
     const latest = await readLocalBuddy(owner, sessionId);
     if (!latest.duplex || latest.botId !== original.botId || latest.session.clearedAt !== clearedAt
-      || latest.session.planModeEnabled || latest.session.permissionMode !== original.session.permissionMode) return [];
-    for (const root of roots) if (revisions.get(root) !== await snapshot(root)) return [];
+      || latest.session.planModeEnabled || latest.session.permissionMode !== original.session.permissionMode) {
+      return deny('session_changed', {
+        duplex: latest.duplex,
+        permissionModeChanged: latest.session.permissionMode !== original.session.permissionMode,
+      });
+    }
+    for (const root of roots) {
+      if (revisions.get(root) !== await snapshot(root)) return deny('revision_changed');
+    }
     const current = await read();
-    if (!current || current.text !== source.text || current.pending?.publicationId !== source.pending?.publicationId) return [];
+    if (!current || current.text !== source.text || current.pending?.publicationId !== source.pending?.publicationId) {
+      return deny('source_changed');
+    }
     signal.throwIfAborted();
     return grants.map(grant => ({ ...grant, revision: revisions.get(grant.id)!,
       ...(grant.requiresConfirmation && { confirmationId: current.pending?.publicationId }) }));
@@ -19868,13 +19895,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           if (!['completed', 'failed'].includes(project.view.phase) || await resources.executionBusy(project.sessionId)) {
             return { ok: false, errorCode: 'CONFLICT', message: 'The execution is still working or awaiting a response.' };
           }
-          const forwarded = [
-            project.view.projectPath
-              ? 'Use the existing project closeout skill, such as task-finish, when available. Complete only delivery, task updates and project cleanup authorized by the current user request and project rules. Confirm conditions first and reuse verified results. Keep existing permission and approval flows.'
-              : 'Verify delivery and close out only the current execution and resources it owns within the user’s authorization.',
-            'If no dedicated skill applies, verify the actual deliverables and inventory the whole work including retries. Clean only identified disposable resources through their owner and verify removal. Preserve outputs, shared resources and uncommitted or unintegrated work. Report anything unresolved. Leave the current session, its Cindy-managed worktree and activity temporary registration to the host.',
-            closeoutOwnerText ? 'Owner request: ' + closeoutMessage : '',
-          ].filter(Boolean).join('\n\n');
+          const detectedSkill = await detectProjectCloseoutSkill(project.view.projectPath);
+          const forwarded = buildAgentBotCloseoutContinuationPrompt({
+            projectPath: project.view.projectPath,
+            detectedSkill,
+            fallbackSkill: unifiedCloseoutSkill,
+            ownerText: closeoutOwnerText,
+            ownerMessage: closeoutMessage,
+          });
           await assertCurrent();
           assertCaller();
           if (!receiptWritten) await persist(runtime.receipt());
