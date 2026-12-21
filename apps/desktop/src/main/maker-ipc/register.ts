@@ -183,7 +183,7 @@ import { readAgentBotArchiveTime, readAgentBotActivityInbox, readAgentBotLifecyc
 import { createAgentBotLifecycleCoordinator, AgentBotLifecycleInterrupted, type AgentBotLifecyclePorts, type AgentBotLifecycleRequest, type AgentBotLifecycleResult } from './agentBotLifecycle.js';
 import { isAgentBotActivityInputId, MAX_AGENT_BOT_ACTIVITY_QUERY_ROOTS, type AgentBotActivityArchiveResult, type AgentBotActivityCloseout, type AgentBotActivityItem, type AgentBotActivityLifecycle, type AgentBotActivityQuery, type AgentBotCloseoutItem } from '../../shared/agentBotActivities.js';
 import { AgentBotCloseoutBlocked, classifyCloseoutExecutionResult, hasExternalCloseoutSend, inspectCloseoutWorktree, mergeAgentBotCloseoutText, reconcileAgentBotCloseoutTemporaries, releaseAgentBotActivityRuntime, verifyCloseoutRecycle } from './agentBotActivityCloseout.js';
-import { canRetryWindowBlockedCloseout, closeoutInventoryBlockers, closeoutProjectsForRoot, createAgentBotCloseoutRuntime, isCloseoutCommand, readCloseoutResumeReceipt, recoverStagedActivityCloseout, type CloseoutExecution } from './agentBotCloseoutRuntime.js';
+import { canRetryWindowBlockedCloseout, closeoutInventoryBlockers, closeoutProjectsForRoot, createAgentBotCloseoutRuntime, isCloseoutCommand, readCloseoutResumeReceipt, recoverStagedActivityCloseout, type CloseoutExecution, type CloseoutInventory } from './agentBotCloseoutRuntime.js';
 import { hasAgentBotTemporary, hasAgentBotTemporaryContents, inspectAgentBotTemporary, recycleAgentBotTemporary, withAgentBotTemporaryAssignment, type AgentBotTemporaryScope } from './agentBotActivityTemporary.js';
 import { listRecycleRecordsWithHistory, worktreeGeneration } from '../worktree/recycleJournal.js';
 import { recyclePolicy } from '../worktree/recyclePolicy.js';
@@ -194,6 +194,7 @@ import { type AgentBotDecisionRequest, agentBotMergedReplyInstruction, runAgentB
 import {
   agentBotCloseoutRequest,
   buildAgentBotActivityTurnEnvelope,
+  buildAgentBotEvidenceReviewEnvelope,
   deriveActivityLifecycleStatus,
   summarizeAgentBotExecution,
   selectNewDuplexProjectInputIds, agentBotExecutionRequest, agentBotAssignmentMessage,
@@ -19905,12 +19906,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           ? load.projects.filter(project => !project.closeoutContinuation && ['completed', 'failed'].includes(project.view.phase)) : [];
         const ids = continuable.map(project => project.activityId);
         const requests = (await visibleDuplexGoals(owner, sessionId, rootId)).filter(goal => !goal.target.intent);
+        const blockers = closeoutInventoryBlockers(inspection.closeout as CloseoutInventory, runtime.receipt().items, true);
         const prompt = goalCloseoutReview({
           originalRequests: requests.slice(-16).map(goal => [goal.text, ...goal.constraints].join('\n').slice(0, 2000)),
           lifecycle: args.lifecycle, retainApproved: allowRetain, coordinatedBy: args.coordinatedBy,
           previous: previous && { phase: previous.phase, summary: previous.summary, retainedNote: previous.retainedNote },
           goal: item.description || item.title, request: closeoutMessage,
           conditions: args.conditions, continuable: ids, idle: args.idleReview === true, inventory: inspection.closeout,
+          hostWillRecycle: true, blockers,
           reports: load.projects.map(project => ({ id: project.activityId, title: project.view.title, phase: project.view.phase,
             conclusion: project.conclusion?.slice(0, 2500), evidence: project.evidence?.slice(0, 1500) })),
           checkpoint: report?.activity, background: material ? material.background : undefined });
@@ -22763,8 +22766,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             && automatic.receipt.sourceInputId === target.receiptTargetInputId
             ? await readAgentBotRelayedEvidence(owner, sessionId, automatic.receipt.rootId, automatic.receipt.messageId,
               { version: target.receiptTargetInputId, receiver: batch.rootId }) : undefined;
-          const envelope = buildAgentBotActivityTurnEnvelope({
-            isInitialTurn: Boolean(target.new), explicitPointer: null, projects: [], background, part: target.part, relayedEvidence,
+          const envelope = buildAgentBotEvidenceReviewEnvelope({
+            background, part: target.part, relayedEvidence,
             ownerText: 'Activity receipt for read-only coordination: ' + extractPlainText(source.content),
           });
           const turnId = agentBotEvidenceTurnId(batch.rootId, automatic.clientId, 'review');

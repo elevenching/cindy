@@ -2,6 +2,7 @@ import { goalCloseoutReview } from '../agentBotGoalReview.js';
 import { describe, expect, it } from 'vitest';
 import {
   buildAgentBotActivityTurnEnvelope,
+  buildAgentBotEvidenceReviewEnvelope,
   deriveActivityLifecycleStatus,
   projectPhaseToSummaryState,
   selectNewDuplexProjectInputIds, agentBotExecutionRequest,
@@ -315,6 +316,33 @@ it('separates scheduled review from explicit archival and retains the conditions
   expect(archive).toContain('Explicit lifecycle command');
   expect(archive).toContain('dirty or unmerged work');
   expect(archive).not.toContain('buddy_activity');
+  const protectedAndTemp = goalCloseoutReview({
+    ...input,
+    idle: false,
+    hostWillRecycle: true,
+    blockers: [],
+    inventory: {
+      executions: [{ sessionId: 's1', busy: false, protected: true, result: { state: 'retained', reason: 'protected' } }],
+      temporary: [{ sessionId: 's1', hasRegistered: true }],
+    },
+  });
+  expect(protectedAndTemp).toContain('result.state="retained"');
+  expect(protectedAndTemp).toContain('result.reason="protected"');
+  expect(protectedAndTemp).toContain('hostWillRecycle');
+  expect(protectedAndTemp).toContain('"blockers":[]');
+});
+
+it('builds a read-only evidence review envelope without injecting execution session tool policy', () => {
+  const envelope = buildAgentBotEvidenceReviewEnvelope({
+    part: '核对最新回执',
+    relayedEvidence: [{ messageId: 'm-1', sourceActivityId: 'a-1', text: '测试已通过' }],
+    ownerText: 'Activity receipt for read-only coordination: 完成',
+  });
+  expect(envelope).not.toContain('Activity execution protocol:');
+  expect(envelope).not.toContain('buddy_activity');
+  expect(envelope).not.toContain('coordinate_activities');
+  expect(envelope).toContain('测试已通过');
+  expect(envelope).toContain('核对最新回执');
 });
 
 it('gives a discussion speaker a distinct first round without assigning the summary or peer delivery', () => {

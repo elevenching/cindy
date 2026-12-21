@@ -193,7 +193,7 @@ it('resumes one discriminator and appends only a new input and changed activity 
       observation: 'reported', prefix: 'preserved', cachedTokens: 0,
     }) }));
     expect(observeAgentBotCacheRequest('native-discriminator', 'http', 'http://localhost/v1', Buffer.from('{}'))).toBeUndefined();
-    expect(rules[0]).toContain('Return exactly one JSON object');
+    expect(rules[0]).toContain('Return minified JSON only');
     expect(rules[1]).toBe(rules[0]);
     expect(JSON.parse(sends[0]!).ownerMessage.text).toBe('first input');
     expect(sends[0]).toContain('Previously tracked');
@@ -238,7 +238,7 @@ it('retries an omitted group mode, preserves the decision on replay, and never s
     expect(await routeAgentBotInput(options)).toEqual(parsed);
     expect(sends).toHaveLength(2);
     expect(rules[1]).toBe(rules[0]);
-    expect(rules[1]).toContain('host waits for a discussion wave');
+    expect(rules[1]).toContain('collaborationMode:"round_robin"');
     const fromReceipt = await routeAgentBotInput({ ...options, input: { clientId: 'receipt', text: 'A result' },
       receipt: { ownerInputId: 'cohort', rootId: 'source', messageId: 'publication', depth: 1 } });
     expect(fromReceipt).toEqual({ targets: [], moveInputIds: [] });
@@ -349,8 +349,8 @@ it('rebuilds a legacy discriminator once to move the routing rules into the syst
     await routeAgentBotInput({ ...common, input: { clientId: 'C2', text: 'Another follow-up' } });
 
     expect(resumes).toEqual([undefined, 'native-discriminator']);
-    expect(rules[0]).toContain('A reference alone does not select its source');
-    expect(rules[0]).toContain('Split only results the user can accept independently');
+    expect(rules[0]).toContain('For a new task relying on a prior result, include "context":{"activities":["source activity ID"]}');
+    expect(rules[0]).toContain('Split independent work');
     expect(sends[0]).toContain('"status":"settled"');
     expect(sends[0]).toContain('"projects":[{"phase":"completed"}]');
     expect(sends[0]).not.toMatch(/turnCount|roundCount/i);
@@ -448,7 +448,7 @@ it('repairs a malformed activity reference in the native session and never persi
 
     expect(calls.map(c => c.resume)).toEqual([undefined, 'discriminator-1', 'discriminator-2']);
     expect(calls[2]!.instructions).toBe(calls[0]!.instructions);
-    expect(calls[2]!.instructions).toContain('{activityId, intent?');
+    expect(calls[2]!.instructions).toContain('Only express lifecycle commands on the specified activity itself use intent');
     expect(JSON.parse(calls[1]!.text).ownerMessage.text).toBe('Check tasks');
     expect(Object.keys(JSON.parse(calls[2]!.text))).toEqual(['repair']);
     expect(recovered).toMatchObject({ targets: [{ new: { kind: 'question', goal: 'Check tasks' } }] });
@@ -629,8 +629,8 @@ it('isolates closing activities and status inquiries into new read-only question
       quotedClosingActivityId: 'closing-root',
       input: { clientId: 'inq-1', text: '查一下，这个收尾到底在收什么？', replyToClientId: 'msg-1' },
     });
-    expect(rules[0]).toContain('Show known status directly');
-    expect(rules[0]).toContain('For a deeper read-only investigation');
+    expect(rules[0]).toContain('Status: statusActivityIds');
+    expect(rules[0]).toContain('Diagnosing why another task failed is a new investigation');
     const payload = JSON.parse(sends[0]!.split('\n').at(-1)!) as {
       closingActivities?: typeof closingActivities;
       explicitReplyActivity?: string;
@@ -930,8 +930,8 @@ it('rebuilds stale discriminator checkpoints with outcome-based grouping instruc
     });
     expect(calls).toHaveLength(1);
     expect(calls[0]!.resume).toBeUndefined();
-    expect(calls[0]!.instructions).toContain('independently acceptable results');
-    expect(calls[0]!.instructions).toContain('Split only results the user can accept independently');
+    expect(calls[0]!.instructions).toContain('identify the result the user would accept');
+    expect(calls[0]!.instructions).toContain('Split independent work');
     expect(routed).toMatchObject({
       targets: [
         { new: { kind: 'question', goal: '审查活动 A 收尾是否完善' }, part: group1, collaborationMode: 'independent' },
@@ -1406,11 +1406,9 @@ it('keeps one responsible activity for a batch cleanup follow-up and states goal
       },
     });
     const system = rules[0] ?? '';
-    expect(system).toContain('First judge goal continuity and ownership');
-    expect(system).toContain('Distinguish work goal from operation objects');
-    expect(system).toContain('the number of target objects does not determine the number of activities');
-    expect(system).toContain('an ordinary continuation with no control intent');
-    expect(system).toContain('not when continuing a coordinating activity that will manage other activities as its target objects');
+    expect(system).toContain('A coordinated operation on many objects stays with one coordinator');
+    expect(system).toContain('For existing tasks default to one coordinator');
+    expect(system).toContain('fan out shared orders to existing activities only when separately directed');
     expect(system).not.toContain('A shared clause can go verbatim to several existing activities in the same turn');
     expect(result).toMatchObject({ targets: [{ activityId: 'audit' }] });
   } finally {

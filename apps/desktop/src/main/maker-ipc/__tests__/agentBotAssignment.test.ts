@@ -23,7 +23,7 @@ async function replay(text: string, output: object) {
       open: async ({ resume, instructions }, host) => ({
         id: 'test', resumed: Boolean(resume), close: async () => {},
         async call(_method, params) {
-          expect(instructions).toContain('Never use tools');
+          expect(instructions).toContain('No tool loops');
           const input = JSON.parse((params.parts as { text: string }[])[0]!.text);
           if (!input.repair) expect(input.ownerMessage.text).toBe(text);
           host.emit({ type: 'text', data: JSON.stringify(output) });
