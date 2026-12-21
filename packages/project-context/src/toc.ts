@@ -5,7 +5,7 @@ import matter from 'gray-matter';
 import { CONTEXT_DIR, type ResolvedPaths } from './config.js';
 import { readManifest } from './manifest.js';
 
-const MAX_TOC_BYTES = 10 * 1024;
+const MAX_TOC_BYTES = 10 * 1024 * 1024;
 const SUMMARY_MAX_CHARS = 240;
 
 export interface RenderTocResult {
