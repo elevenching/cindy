@@ -349,7 +349,7 @@ it('rebuilds a legacy discriminator once to move the routing rules into the syst
     await routeAgentBotInput({ ...common, input: { clientId: 'C2', text: 'Another follow-up' } });
 
     expect(resumes).toEqual([undefined, 'native-discriminator']);
-    expect(rules[0]).toContain('For a new task relying on a prior result, include "context":{"activities":["source activity ID"]}');
+    expect(rules[0]).toContain('For prior results include "context":{"activities":["ID"]}');
     expect(rules[0]).toContain('Split independent work');
     expect(sends[0]).toContain('"status":"settled"');
     expect(sends[0]).toContain('"projects":[{"phase":"completed"}]');

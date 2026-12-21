@@ -13,7 +13,7 @@ import type { AgentBotTextRef, AgentBotReceiptSource } from '../../shared/buddyP
 import { losesInstructionBoundary, resolveAssignment } from './agentBotAssignment.js';
 import { InvalidUserQuote } from './agentBotUserQuotesCore.js';
 
-import { createDirectReplyPreview, directInstructions, normalizeDirectConstraints, publicReply, readDirectAction, readDirectReply, readGoalReview, readSessionToOpen, type DirectTools, type DirectResult, type ExecutionEvent } from './agentBotDirect.js';
+import { buildDirectEventRules, createDirectReplyPreview, directInstructions, normalizeDirectConstraints, publicReply, readDirectAction, readDirectReply, readGoalReview, readSessionToOpen, type DirectTools, type DirectResult, type ExecutionEvent } from './agentBotDirect.js';
 import { readGoalFollowUps } from './agentBotGoalFollowUpCore.js';
 
 const directPrompt = directInstructions;
@@ -1028,8 +1028,15 @@ async function routeWindow(requests: AgentBotRoutingOptions[], options: AgentBot
         events.some(event => event.payload.source === 'user'))
       : undefined;
     if (tools) toolIndex = tools.index;
+    const eventRules = buildDirectEventRules({
+      sources: events.map(entry => entry.payload.source),
+      hasBatch: requests.length > 1,
+      hasRepair: Boolean(repair),
+      hasQuotableUserHistory: Boolean(options.messages?.some(message => message.role === 'user' && message.quotable)),
+    });
     const payload = JSON.stringify(repair && !fullAnchor ? { repair } : {
       updated,
+      ...(eventRules.length && { eventRules }),
       ...(tools && Object.keys(tools.payload).length && { sessionTools: tools.payload }),
       ...((fullAnchor || state.participantIndex !== participantIndex) && {
         participantModels: options.participantModels, restorableActivities: options.archived,

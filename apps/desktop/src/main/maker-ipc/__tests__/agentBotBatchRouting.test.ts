@@ -4,7 +4,7 @@ import path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createAgentBotDuplex, type AgentBotDuplexPorts, type AgentBotRoutingInput } from '../agentBotDuplex.js';
 import { failAgentBotRouting, retryAgentBotRouting } from '../agentBotLedger.js';
-import { createDirectReplyPreview, directInstructions, directResultFallbackText, publicReply, selectDirectTasks } from '../agentBotDirect.js';
+import { buildDirectEventRules, createDirectReplyPreview, directInstructions, directResultFallbackText, publicReply, selectDirectTasks } from '../agentBotDirect.js';
 import { AgentBotDecisionProblem } from '../agentBotDecision.js';
 import { readGoalCloseoutDecision } from '../agentBotGoalReview.js';
 import { AgentBotModelSwitchUnavailable, AgentBotRoutingUnavailable, createAgentBotRoutingRuntimePool } from '../agentBotRoutingRuntime.js';
@@ -69,6 +69,18 @@ it('keeps the five Agent Bot responsibilities and workspace boundary in the rout
   expect(directInstructions).toContain('only the current user instruction defines this execution scope');
   expect(directInstructions).toContain('Never use the main-chat workspace as a project workspace.');
   expect(directInstructions).toContain('Never say that work started or finished before the real task receipt says so.');
+});
+
+it('keeps directInstructions compact and loads low-frequency rules only per event', () => {
+  expect(Buffer.byteLength(directInstructions, 'utf8')).toBeLessThanOrEqual(6500);
+  expect(directInstructions).not.toContain('unverifiedAnswer');
+  expect(directInstructions).not.toContain('execution_user_input');
+  expect(directInstructions).not.toContain('Private goal_review');
+  expect(buildDirectEventRules({ sources: ['user'], hasBatch: false, hasRepair: false, hasQuotableUserHistory: false })).toEqual([]);
+  expect(buildDirectEventRules({ sources: ['goal_review'], hasBatch: false, hasRepair: false, hasQuotableUserHistory: false }).join('\n')).toContain('Private goal_review');
+  expect(buildDirectEventRules({ sources: ['execution_result'], hasBatch: false, hasRepair: false, hasQuotableUserHistory: false }).join('\n')).toContain('unverifiedAnswer');
+  expect(buildDirectEventRules({ sources: ['activity_receipt'], hasBatch: false, hasRepair: false, hasQuotableUserHistory: false }).join('\n')).toContain('followUps');
+  expect(buildDirectEventRules({ sources: ['user'], hasBatch: true, hasRepair: true, hasQuotableUserHistory: true }).length).toBe(3);
 });
 
 const directories: string[] = [];

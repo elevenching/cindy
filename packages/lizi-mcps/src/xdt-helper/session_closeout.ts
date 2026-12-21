@@ -25,9 +25,8 @@ export function registerSessionCloseoutTool(
     name: 'session_closeout',
     category: 'control',
     description: [
-      'Report the result of the 24-hour idle closeout review for the current execution session.',
-      'Verify the original user goal and intent against the conversation and actual evidence before deciding. Clean only non-deliverable intermediate artifacts, temporary files, debug processes, and resources you own that are safe to discard; preserve deliverables, shared or protected resources, and uncommitted or unmerged work.',
-      'Pass goal_status=completed only when the goal is verified complete and cleanup is done; pass goal_status=incomplete when further follow-up is needed. Include a concise summary and any retained_note explaining preserved resources or remaining work. Cindy archives the session after a completed decision when it is safe, or keeps it open for follow-up; do not archive or delete the session yourself.',
+      'Report the 24-hour idle closeout review result for this execution session (see idle closeout skill for verification and cleanup rules).',
+      'Pass goal_status=completed after safe cleanup, or incomplete with retained_note to keep the session open. Do not archive or delete the session yourself.',
       '失败码: UNSUPPORTED_CAPABILITY / HOST_NOT_READY / INVALID_ARGS / CONFLICT。',
     ].join('\n'),
     inputShape: {

@@ -64,11 +64,7 @@ describe('ordinary buddy dispatched session idle closeout', () => {
     expect(prompt).toContain('This session has been idle for 24 hours');
     expect(prompt).toContain('goal_status=completed');
     expect(prompt).toContain('goal_status=incomplete');
-    expect(prompt).toContain('Decide the goal outcome before cleaning anything');
-    expect(prompt).toContain('If the goal is not complete');
-    expect(prompt).toContain('preserve the session and all resources needed for follow-up');
-    expect(prompt).toContain('perform no destructive cleanup');
-    expect(prompt).toContain('Only when the original goal and intent are verified complete');
+    expect(prompt).toContain('preserve the session and every resource needed to continue follow-up');
     expect(prompt).toContain('Preserve deliverables, shared or protected resources');
     expect(prompt).toContain('Do not archive or delete this session yourself');
     expect(prompt).not.toContain('buddy_activity');

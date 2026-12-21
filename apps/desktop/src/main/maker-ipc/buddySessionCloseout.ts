@@ -93,12 +93,7 @@ export function selectExecutionSessionCloseoutSkill(skill: string): string {
 
 export function buildBuddySessionCloseoutPrompt(skill: string): string {
   return [
-    'This session has been idle for 24 hours. Apply the unified closeout skill below to review the original user goal and intent for this session.',
-    'This is an execution-session idle review; apply only the execution-session rules included below.',
-    'Verify completion against the conversation and actual evidence; do not assume the goal is complete just because work stopped.',
-    'Decide the goal outcome before cleaning anything. If the goal is not complete, cannot be verified, or still needs follow-up, preserve the session and all resources needed for follow-up, perform no destructive cleanup, and report `goal_status=incomplete` with a retained note.',
-    'Only when the original goal and intent are verified complete may you clean non-deliverable intermediate artifacts and resources that belong to this work and are safe to discard. Preserve deliverables, shared or protected resources, and uncommitted or unmerged work.',
-    'Finish by calling `session_closeout` exactly once with `goal_status=completed` after cleanup, or `goal_status=incomplete` with the retained boundary, together with a concise summary and any retained note. Do not archive or delete this session yourself.',
+    'This session has been idle for 24 hours. Follow the execution-session closeout rules below to decide `goal_status=completed` or `goal_status=incomplete`, clean safe disposable artifacts only when complete, and call `session_closeout` exactly once. Do not archive or delete this session yourself.',
     '',
     selectExecutionSessionCloseoutSkill(skill),
   ].join('\n');

@@ -11888,7 +11888,7 @@
     },
     "buddyHandoffRules": {
       "title": "Buddy handoff rules",
-      "description": "Account-wide conventions shared by Cindy, Agent Bot, and newly created buddies. Applied on the next turn; running turns keep their prior rules.",
+      "description": "Account-wide conventions applied only to ordinary buddies (excluding Agent Bot main chats). Applied on the next turn; running turns keep their prior rules.",
       "placeholder": "Enter account-wide handoff supplements here (such as keeping your original wording verbatim, or writing current-state snapshots only to Buildr workbenches).\n\n· The official hand-off skill provides the default workflow; add only cross-buddy supplements here.\n· Target project workflows and individual buddy rules remain in their own files.",
       "ariaLabel": "Buddy handoff rules",
       "save": "Save",
