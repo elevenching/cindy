@@ -78,7 +78,43 @@ it('retries one quoted lifecycle command with the control tool when the first mo
     });
     expect(open).toHaveBeenCalledTimes(2);
     expect(JSON.parse(payloads[1]!).eventRules).toContain(
-      'The owner gave one explicit lifecycle command for the single quoted open goal, but the previous response omitted the required tool call. Call control_goal exactly once for the quotedReference.sourceActivityId using the matching action (closeout_only, archive_only, or closeout) and mode:"now". Do not answer with a clarification before the tool call. The host will perform the real authorization and precondition checks.',
+      'The owner gave one explicit lifecycle command for the single explicitly referenced or quoted open goal, but the previous response omitted the required control action. Call control_goal exactly once for ownerMessage.referencedGoalId or quotedReference.sourceActivityId, using the matching action (closeout_only, archive_only, or closeout) and mode:"now". Do not answer with a clarification before the control call. The host will perform the real authorization and precondition checks.',
+    );
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it('retries a referenced lifecycle command after a JSON no-action response on the non-tool router path', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-routing-referenced-closeout-retry-'));
+  let calls = 0;
+  const payloads: string[] = [];
+  const open = vi.fn(async (_route: unknown, host: HostToolRun) => ({
+    id: 'router-referenced-closeout-retry', resumed: calls > 0, close: async () => {},
+    async call(_method: string, input: { parts: { text: string }[] }) {
+      payloads.push(input.parts[0]!.text);
+      calls++;
+      host.emit({ type: 'text', data: calls === 1
+        ? '{"reply":"这项操作的对象或授权条件还没核实，已暂停。","targets":[]}'
+        : '{"reply":"已发起收尾归档。","targets":[{"activityId":"activity-a","intent":"closeout","mode":"now"}]}' });
+      host.emit({ type: 'turn_end', data: { status: 'completed' } });
+    },
+  }));
+  try {
+    const route = await routeAgentBotInput({
+      directory, open, scope: ['lead', 'referenced-closeout-retry'], signal: new AbortController().signal,
+      assertCurrent: async () => {},
+      activities: [{ id: 'activity-a', kind: 'project', goal: '完成一个任务', status: 'settled', pendingInputs: [] }],
+      input: { clientId: 'referenced-closeout-retry-0', text: '收尾归档', referencedGoalId: 'activity-a' },
+    });
+    expect(route).toEqual({
+      reply: '已发起收尾归档。',
+      targets: [{ activityId: 'activity-a', intent: 'closeout', mode: 'now', part: undefined, context: { activities: [], inputs: [] } }],
+      moveInputIds: [],
+    });
+    expect(open).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(payloads[1]!).eventRules[0]).toContain(
+      'The owner gave one explicit lifecycle command for the single explicitly referenced or quoted open goal, but the previous response omitted the required control action.',
     );
   } finally {
     await rm(directory, { recursive: true, force: true });

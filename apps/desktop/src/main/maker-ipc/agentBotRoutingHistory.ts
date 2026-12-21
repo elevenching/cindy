@@ -70,6 +70,28 @@ function readExplicitGoalLifecycleIntent(text: string): ExplicitGoalLifecycleInt
   return closeout ? archive ? 'closeout' : 'closeout_only' : 'archive_only';
 }
 
+function readLifecycleTargetId(options: Pick<AgentBotRoutingOptions, 'input' | 'quotedActivityId' | 'quotedMessage'>,
+  activities: readonly ActivitySummary[]) {
+  const ids = [...new Set([
+    options.input.referencedGoalId,
+    options.quotedActivityId,
+    options.quotedMessage?.sourceActivityId,
+  ].filter((id): id is string => Boolean(id)))];
+  if (ids.length !== 1) return;
+  const activity = activities.find(item => item.id === ids[0]);
+  return activity && !activity.closeoutInProgress ? ids[0] : undefined;
+}
+
+function hasLifecycleControlDecision(output: string, targetId: string, intent: ExplicitGoalLifecycleIntent) {
+  try {
+    const value = agentBotDecisionObject(output);
+    return Array.isArray(value.targets) && value.targets.some(target => target?.activityId === targetId
+      && target.intent === intent && target.mode === 'now');
+  } catch {
+    return false;
+  }
+}
+
 type ToolIndex = {
   assistant: string;
   projects?: string;
@@ -1189,25 +1211,24 @@ async function routeWindow(requests: AgentBotRoutingOptions[], options: AgentBot
       committing = [compiled];
       return committing;
     }
-    if (activeProposalBuffer && !initialOutput.trim().startsWith('{')) {
-      const quotedGoalId = options.quotedActivityId ?? options.quotedMessage?.sourceActivityId;
-      const quotedGoal = quotedGoalId && allOpenActivities.find(activity => activity.id === quotedGoalId);
-      const lifecycleIntent = quotedGoal && !quotedGoal.closeoutInProgress
-        && readExplicitGoalLifecycleIntent(options.input.text);
-      if (lifecycleIntent) {
-        lifecycleRetry = true;
-        const retriedOutput = await runWithResumeFallback();
-        if (activeProposalBuffer?.hasProposals()) {
-          const compiled = activeProposalBuffer.compile(retriedOutput);
-          committing = [compiled];
-          return committing;
-        }
-        if (retriedOutput.trim().startsWith('{')) {
-          const parsed = await parseOrRepair(retriedOutput);
-          committing = parsed.routes;
-          return committing;
-        }
+    const lifecycleTarget = readLifecycleTargetId(options, allOpenActivities);
+    const lifecycleIntent = lifecycleTarget && readExplicitGoalLifecycleIntent(options.input.text);
+    if (lifecycleTarget && lifecycleIntent
+      && !hasLifecycleControlDecision(initialOutput, lifecycleTarget, lifecycleIntent)) {
+      lifecycleRetry = true;
+      const retriedOutput = await runWithResumeFallback();
+      if (activeProposalBuffer?.hasProposals()) {
+        const compiled = activeProposalBuffer.compile(retriedOutput);
+        committing = [compiled];
+        return committing;
       }
+      if (retriedOutput.trim().startsWith('{')) {
+        const parsed = await parseOrRepair(retriedOutput);
+        committing = parsed.routes;
+        return committing;
+      }
+    }
+    if (activeProposalBuffer && !initialOutput.trim().startsWith('{')) {
       const source = events[0]?.payload.source;
       if (source === 'activity_receipt') {
         committing = [{ targets: [], moveInputIds: [] }];
