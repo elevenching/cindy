@@ -1260,6 +1260,7 @@ export interface LocalAgentClient {
   token: string;
   hostToolsOnly: boolean;
   pureSystemPrompt?: boolean;
+  allowClientMcp?: boolean;
   isolatedPluginEngine?: { toolNames: readonly string[]; emptyUrl: string };
   mcpName?: string;
   storageDirectory?: string;

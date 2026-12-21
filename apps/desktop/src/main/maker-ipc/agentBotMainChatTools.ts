@@ -1,0 +1,599 @@
+import type { AgentBotInputTarget, AgentBotTargetIntent, AgentBotTextRef } from '../../shared/buddyParallelDm.js';
+import type { AgentBotMainChatToolName } from '../../shared/agentBotMainChatTools.js';
+import type { LocalAgentOpen } from '../local-agent/server.js';
+import type { ActivitySummary, AgentBotRoutingMessage, Route, RouteTarget } from './agentBotDuplex.js';
+import type { DirectTools } from './agentBotDirect.js';
+import { readGoalFollowUps, type GoalFollowUp } from './agentBotGoalFollowUpCore.js';
+
+export type AgentBotToolSpec = LocalAgentOpen['tools'][number];
+
+export const AGENT_BOT_MAIN_CHAT_TOOL_SPECS: readonly AgentBotToolSpec[] = [
+  {
+    name: 'manage_goal' satisfies AgentBotMainChatToolName,
+    description: 'Stage creating or updating a goal definition (title, description, kind). Host enforces ownership and commits only after the turn completes.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['action', 'title', 'description'],
+      properties: {
+        action: { type: 'string', enum: ['create', 'update'] },
+        goal_id: { type: 'string', description: 'Existing goal ID when action is update.' },
+        kind: { type: 'string', enum: ['question', 'project'], description: 'Required for create.' },
+        title: { type: 'string', maxLength: 100 },
+        description: { type: 'string', maxLength: 800 },
+      },
+    },
+  },
+  {
+    name: 'dispatch_task' satisfies AgentBotMainChatToolName,
+    description: 'Stage starting a new execution task or continuing an existing task under a goal. Host checks project allowlist, task ownership, paused-goal resume requirement, worktree policy and commits atomically on turn completion.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        goal_id: { type: 'string', description: 'Existing goal ID to continue or attach to.' },
+        new_goal: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['kind', 'title'],
+          properties: {
+            kind: { type: 'string', enum: ['question', 'project'] },
+            title: { type: 'string', maxLength: 100 },
+            description: { type: 'string', maxLength: 800 },
+          },
+        },
+        task_id: { type: 'string', description: 'Existing non-archived task session ID belonging to goal_id.' },
+        project_path: { type: ['string', 'null'], description: 'Registered project path for new execution, or null for standalone.' },
+        delivery: { type: 'string', enum: ['queue', 'steer'] },
+        resume: { type: 'boolean', description: 'Set true only on explicit user resumption of a paused goal.' },
+        after_delivery: { type: 'string', enum: ['closeout', 'closeout_and_archive'] },
+        part: { type: 'string', description: 'Verbatim slice of the current user message when splitting multiple independent tasks.' },
+        constraints: { type: 'array', items: { type: 'string' }, description: 'Exact verbatim shared constraints outside part.' },
+        context_goal_ids: { type: 'array', items: { type: 'string' } },
+        context_message_ids: { type: 'array', items: { type: 'string' } },
+        attachment_ids: { type: 'array', items: { type: 'string' } },
+        use_quote: { type: 'boolean' },
+        shared_request: { type: 'boolean' },
+        collaboration_mode: { type: 'string', enum: ['independent', 'round_robin', 'compete_and_review'] },
+        collaboration_role: { type: 'string', enum: ['participant', 'moderator', 'reviewer'] },
+        speaker_label: { type: 'string' },
+        requested_model: { type: 'string' },
+        allow_model_fallback: { type: 'boolean' },
+      },
+    },
+  },
+  {
+    name: 'read_reference' satisfies AgentBotMainChatToolName,
+    description: 'Read-only lookup of a goal summary, task status, message text or quoted reference by exact ID.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['kind', 'id'],
+      properties: {
+        kind: { type: 'string', enum: ['goal', 'task', 'message'] },
+        id: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'control_goal' satisfies AgentBotMainChatToolName,
+    description: 'Stage an explicit goal lifecycle control (closeout_only, closeout, archive_only, cancel, restore or status lookup). Requires explicit user authorization and commits only after the turn completes.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['action', 'goal_id'],
+      properties: {
+        action: { type: 'string', enum: ['closeout_only', 'closeout', 'archive_only', 'cancel', 'restore', 'status'] },
+        goal_id: { type: 'string' },
+        mode: { type: 'string', enum: ['now', 'if_ready'] },
+        group_scope: { type: 'string', enum: ['all', 'each'] },
+        confirmation_id: { type: 'string' },
+        retain: { type: 'boolean' },
+        part: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'open_task' satisfies AgentBotMainChatToolName,
+    description: 'Stage opening an existing task session in the UI.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['task_id'],
+      properties: {
+        task_id: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'submit_follow_ups' satisfies AgentBotMainChatToolName,
+    description: 'Stage post-delivery goal follow-up statuses (met, waiting, paused, continue) for covered goals. Enforces paused-goal protection and task ownership.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['follow_ups'],
+      properties: {
+        follow_ups: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 24,
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['goal_id', 'action', 'summary'],
+            properties: {
+              goal_id: { type: 'string' },
+              action: { type: 'string', enum: ['met', 'waiting', 'paused', 'continue'] },
+              task_id: { type: 'string' },
+              new_session: { type: 'boolean' },
+              summary: { type: 'string', maxLength: 600 },
+            },
+          },
+        },
+      },
+    },
+  },
+];
+
+export interface MainChatToolContext {
+  inputId: string;
+  inputText: string;
+  lockedGoalId?: string;
+  receipt?: boolean;
+  observeOnly?: boolean;
+  quotedMessageId?: string;
+  activities: readonly ActivitySummary[];
+  appendableGoalIds: ReadonlySet<string>;
+  archivedGoals?: readonly { id: string; title: string }[];
+  messages?: readonly AgentBotRoutingMessage[];
+  attachmentIds?: ReadonlySet<string>;
+  participantModels?: readonly string[];
+  sessionTools: DirectTools;
+  followUpReceipt?: import('../../shared/buddyParallelDm.js').AgentBotReceiptSource;
+}
+
+type ToolResult =
+  | { ok: true; staged?: true; duplicate?: true; proposal_id?: string; data?: Record<string, unknown> }
+  | { ok: false; error_code: string; reason: string };
+
+type StagedGoalUpdate = { title: string; description: string };
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function trimText(value: unknown, max: number): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed && trimmed.length <= max ? trimmed : undefined;
+}
+
+function exactRefs(source: string, clauses: readonly string[] | undefined): AgentBotTextRef[] | undefined {
+  if (!clauses?.length) return undefined;
+  const refs: AgentBotTextRef[] = [];
+  for (const clause of clauses) {
+    const text = clause.trim();
+    const start = source.indexOf(text);
+    if (!text || start < 0 || start !== source.lastIndexOf(text)) return undefined;
+    refs.push({ inputId: '', start, end: start + text.length });
+  }
+  return refs;
+}
+
+export function createAgentBotTurnProposalBuffer(context: MainChatToolContext) {
+  const goalMap = new Map(context.activities.map(item => [item.id, item]));
+  const archivedMap = new Map((context.archivedGoals ?? []).map(item => [item.id, item]));
+  const messageMap = new Map((context.messages ?? []).map(item => [item.id, item]));
+  const targets: RouteTarget[] = [];
+  const statusGoalIds = new Set<string>();
+  const stagedGoalUpdates = new Map<string, StagedGoalUpdate>();
+  const stagedFollowUps: GoalFollowUp[] = [];
+  const dedupKeys = new Set<string>();
+  let restoreGoalId: string | undefined;
+  let openTaskId: string | undefined;
+  let proposalCount = 0;
+
+  const reject = (error_code: string, reason: string): ToolResult => ({ ok: false, error_code, reason });
+  const stage = (key: string, apply: () => void): ToolResult => {
+    if (dedupKeys.has(key)) return { ok: true, staged: true, duplicate: true };
+    dedupKeys.add(key);
+    proposalCount++;
+    const proposal_id = `proposal-${proposalCount}`;
+    apply();
+    return { ok: true, staged: true, proposal_id };
+  };
+
+  const invoke = async (name: string, rawArgs: Record<string, unknown>): Promise<ToolResult> => {
+    if (!isRecord(rawArgs)) return reject('INVALID_ARGS', 'Arguments must be an object.');
+
+    if (name === 'read_reference') {
+      const kind = rawArgs.kind;
+      const id = trimText(rawArgs.id, 256);
+      if (!id || (kind !== 'goal' && kind !== 'task' && kind !== 'message')) {
+        return reject('INVALID_ARGS', 'Provide kind (goal|task|message) and id.');
+      }
+      if (kind === 'goal') {
+        const goal = goalMap.get(id);
+        if (goal) {
+          return {
+            ok: true,
+            data: {
+              goal_id: goal.id,
+              kind: goal.kind,
+              title: goal.goal,
+              status: goal.status ?? 'open',
+              conclusion: goal.conclusion,
+              paused: goal.followUp?.state === 'paused',
+              pending_questions: goal.pendingQuestions,
+              tasks: context.sessionTools.tasks
+                .filter(task => task.activityId === goal.id)
+                .map(task => ({ task_id: task.sessionId, title: task.title, phase: task.phase, project_path: task.projectPath, archived: Boolean(task.archived) })),
+            },
+          };
+        }
+        const archived = archivedMap.get(id);
+        if (archived) return { ok: true, data: { goal_id: archived.id, title: archived.title, status: 'archived' } };
+        return reject('NOT_FOUND', 'Goal ID not found.');
+      }
+      if (kind === 'task') {
+        const task = context.sessionTools.tasks.find(entry => entry.sessionId === id);
+        if (!task) return reject('NOT_FOUND', 'Task ID not found.');
+        return {
+          ok: true,
+          data: {
+            task_id: task.sessionId,
+            goal_id: task.activityId,
+            title: task.title,
+            phase: task.phase,
+            project_path: task.projectPath,
+            progress: task.progress,
+            result: task.result,
+            queued: task.queued,
+            archived: Boolean(task.archived),
+          },
+        };
+      }
+      const message = messageMap.get(id);
+      if (!message) return reject('NOT_FOUND', 'Message ID not found.');
+      return {
+        ok: true,
+        data: {
+          message_id: message.id,
+          role: message.role,
+          text: message.text,
+          goal_ids: message.rootIds,
+          quotable: Boolean(message.quotable),
+        },
+      };
+    }
+
+    if (context.observeOnly) {
+      return reject('PERMISSION_DENIED', 'Observe-only events cannot stage state changes.');
+    }
+
+    if (name === 'manage_goal') {
+      if (context.receipt) return reject('PERMISSION_DENIED', 'Receipts cannot create or edit goals.');
+      const action = rawArgs.action;
+      const title = trimText(rawArgs.title, 100);
+      const description = trimText(rawArgs.description, 800);
+      if (!title || !description || (action !== 'create' && action !== 'update')) {
+        return reject('INVALID_ARGS', 'Provide action (create|update), title and description.');
+      }
+      if (action === 'update') {
+        const goalId = trimText(rawArgs.goal_id, 256);
+        if (!goalId || !goalMap.has(goalId)) return reject('NOT_FOUND', 'Unknown goal_id for update.');
+        if (context.lockedGoalId && goalId !== context.lockedGoalId) {
+          return reject('PERMISSION_DENIED', 'Locked to a different goal.');
+        }
+        return stage(`goal:update:${goalId}:${title}:${description}`, () => {
+          stagedGoalUpdates.set(goalId, { title, description });
+        });
+      }
+      const kind = rawArgs.kind;
+      if (kind !== 'question' && kind !== 'project') {
+        return reject('INVALID_ARGS', 'Provide kind (question|project) when creating a goal.');
+      }
+      if (context.lockedGoalId) return reject('PERMISSION_DENIED', 'Cannot create a new goal on a locked turn.');
+      return stage(`goal:create:${kind}:${title}`, () => {
+        stagedGoalUpdates.set(`__new__:${title}`, { title, description });
+      });
+    }
+
+    if (name === 'open_task') {
+      if (context.receipt) return reject('PERMISSION_DENIED', 'Receipts cannot open tasks.');
+      const taskId = trimText(rawArgs.task_id, 256);
+      const task = taskId ? context.sessionTools.tasks.find(entry => entry.sessionId === taskId) : undefined;
+      if (!task || (context.lockedGoalId && task.activityId !== context.lockedGoalId)) {
+        return reject('NOT_FOUND', 'Task ID is unavailable in this scope.');
+      }
+      if (restoreGoalId) return reject('CONFLICT', 'Cannot open a task while restoring a goal.');
+      return stage(`open:${task.sessionId}`, () => {
+        openTaskId = task.sessionId;
+      });
+    }
+
+    if (name === 'control_goal') {
+      if (context.receipt) return reject('PERMISSION_DENIED', 'Receipts cannot issue lifecycle controls.');
+      const action = rawArgs.action;
+      const goalId = trimText(rawArgs.goal_id, 256);
+      if (!goalId) return reject('INVALID_ARGS', 'Provide goal_id.');
+      if (context.lockedGoalId && goalId !== context.lockedGoalId) {
+        return reject('PERMISSION_DENIED', 'Locked to a different goal.');
+      }
+      if (action === 'status') {
+        if (!goalMap.has(goalId)) return reject('NOT_FOUND', 'Goal ID not found.');
+        return stage(`status:${goalId}`, () => {
+          statusGoalIds.add(goalId);
+        });
+      }
+      if (action === 'restore') {
+        if (!archivedMap.has(goalId)) return reject('NOT_FOUND', 'Goal ID is not in restorable archived goals.');
+        if (targets.length || openTaskId) return reject('CONFLICT', 'Restore must be the sole action in this turn.');
+        return stage(`restore:${goalId}`, () => {
+          restoreGoalId = goalId;
+        });
+      }
+      if (action !== 'closeout_only' && action !== 'closeout' && action !== 'archive_only' && action !== 'cancel') {
+        return reject('INVALID_ARGS', 'Unsupported control action.');
+      }
+      const goal = goalMap.get(goalId);
+      if (!goal || !context.appendableGoalIds.has(goalId)) {
+        return reject('CONFLICT', 'Goal is unavailable or currently closing out.');
+      }
+      if (goal.closeoutInProgress) {
+        return reject('CONFLICT', 'Goal closeout is already in progress.');
+      }
+      const mode = rawArgs.mode === 'if_ready' ? 'if_ready' : 'now';
+      const retain = rawArgs.retain === true;
+      const confirmationId = trimText(rawArgs.confirmation_id, 256);
+      if (retain && !confirmationId) {
+        return reject('INVALID_ARGS', 'retain=true requires a matching confirmation_id.');
+      }
+      const intent: AgentBotTargetIntent = action;
+      const part = trimText(rawArgs.part, 4000);
+      if (part && !context.inputText.includes(part)) {
+        return reject('INVALID_ARGS', 'part must appear verbatim in the current user message.');
+      }
+      const target: RouteTarget = {
+        activityId: goalId,
+        intent,
+        mode,
+        ...(rawArgs.group_scope === 'all' || rawArgs.group_scope === 'each' ? { groupScope: rawArgs.group_scope } : {}),
+        ...(confirmationId && { confirmationId }),
+        ...(retain && { retain: true }),
+        ...(part && { part }),
+      };
+      return stage(`control:${goalId}:${action}:${mode}:${part ?? ''}`, () => {
+        targets.push(target);
+      });
+    }
+
+    if (name === 'dispatch_task') {
+      const goalId = trimText(rawArgs.goal_id, 256);
+      const newGoal = isRecord(rawArgs.new_goal) ? rawArgs.new_goal : undefined;
+      if (Boolean(goalId) === Boolean(newGoal)) {
+        return reject('INVALID_ARGS', 'Provide either goal_id or new_goal, not both.');
+      }
+      if (context.receipt) {
+        if (!goalId || newGoal || rawArgs.after_delivery !== undefined || rawArgs.task_id !== undefined
+          || rawArgs.project_path !== undefined || !context.appendableGoalIds.has(goalId)) {
+          return reject('PERMISSION_DENIED', 'Receipts can only relay read-only context to a different eligible goal.');
+        }
+        const ctxGoalIds = Array.isArray(rawArgs.context_goal_ids) ? rawArgs.context_goal_ids.filter((v): v is string => typeof v === 'string') : [];
+        const ctxMsgIds = Array.isArray(rawArgs.context_message_ids) ? rawArgs.context_message_ids.filter((v): v is string => typeof v === 'string') : [];
+        return stage(`relay:${goalId}:${ctxGoalIds.join(',')}:${ctxMsgIds.join(',')}`, () => {
+          targets.push({ activityId: goalId, context: { activities: ctxGoalIds, inputs: [], ...(ctxMsgIds.length && { messages: ctxMsgIds }) } });
+        });
+      }
+      if (restoreGoalId) return reject('CONFLICT', 'Cannot dispatch while restoring a goal.');
+      if (goalId && context.lockedGoalId && goalId !== context.lockedGoalId) {
+        return reject('PERMISSION_DENIED', 'Locked to a different goal.');
+      }
+      if (newGoal && context.lockedGoalId) {
+        return reject('PERMISSION_DENIED', 'Cannot create a new goal on a locked turn.');
+      }
+      const part = trimText(rawArgs.part, 8000);
+      if (part && !context.inputText.includes(part)) {
+        return reject('INVALID_ARGS', 'part must appear verbatim in the current user message.');
+      }
+      const constraintsRaw = Array.isArray(rawArgs.constraints)
+        ? rawArgs.constraints.filter((v): v is string => typeof v === 'string') : undefined;
+      const constraintRefs = exactRefs(context.inputText, constraintsRaw)?.map(ref => ({ ...ref, inputId: context.inputId }));
+      if (constraintsRaw?.length && !constraintRefs) {
+        return reject('INVALID_ARGS', 'Each constraint must be a unique verbatim slice of the current user message.');
+      }
+      const attachmentIds = Array.isArray(rawArgs.attachment_ids)
+        ? rawArgs.attachment_ids.filter((v): v is string => typeof v === 'string') : undefined;
+      if (attachmentIds?.some(id => !context.attachmentIds?.has(id))) {
+        return reject('INVALID_ARGS', 'Attachment ID is not available for this message.');
+      }
+      const requestedModel = trimText(rawArgs.requested_model, 160);
+      if (requestedModel && context.participantModels && !context.participantModels.includes(requestedModel)) {
+        return reject('INVALID_ARGS', 'Requested model is not in the available participantModels list.');
+      }
+      const afterDelivery = rawArgs.after_delivery === 'closeout' || rawArgs.after_delivery === 'closeout_and_archive'
+        ? rawArgs.after_delivery : undefined;
+      const ctxGoalIds = Array.isArray(rawArgs.context_goal_ids) ? rawArgs.context_goal_ids.filter((v): v is string => typeof v === 'string') : [];
+      const ctxMsgIds = Array.isArray(rawArgs.context_message_ids) ? rawArgs.context_message_ids.filter((v): v is string => typeof v === 'string') : [];
+      if (ctxMsgIds.some(id => !messageMap.has(id))) {
+        return reject('NOT_FOUND', 'One or more context_message_ids are unavailable.');
+      }
+      if (ctxGoalIds.some(id => !goalMap.has(id) && !archivedMap.has(id))) {
+        return reject('NOT_FOUND', 'One or more context_goal_ids are unavailable.');
+      }
+      const collaborationMode: 'independent' | 'round_robin' | 'compete_and_review' | undefined =
+        rawArgs.collaboration_mode === 'independent'
+        || rawArgs.collaboration_mode === 'round_robin'
+        || rawArgs.collaboration_mode === 'compete_and_review'
+          ? rawArgs.collaboration_mode : undefined;
+      const collaborationRole: 'participant' | 'moderator' | 'reviewer' | undefined =
+        rawArgs.collaboration_role === 'participant'
+        || rawArgs.collaboration_role === 'moderator'
+        || rawArgs.collaboration_role === 'reviewer'
+          ? rawArgs.collaboration_role : undefined;
+      const speakerLabel = trimText(rawArgs.speaker_label, 64);
+      const identity: {
+        collaborationMode?: 'independent' | 'round_robin' | 'compete_and_review';
+        collaborationRole?: 'participant' | 'moderator' | 'reviewer';
+        speakerLabel?: string;
+        requestedModel?: string;
+        allowModelFallback?: true;
+      } = {
+        ...(collaborationMode && { collaborationMode }),
+        ...(collaborationRole && { collaborationRole }),
+        ...(speakerLabel && { speakerLabel }),
+        ...(requestedModel && { requestedModel }),
+        ...(rawArgs.allow_model_fallback === true && { allowModelFallback: true }),
+      };
+
+      let directSession: AgentBotInputTarget['directSession'];
+      let goalUpdate: AgentBotInputTarget['goalUpdate'];
+      let resumeFrom: AgentBotInputTarget['resumeFrom'];
+
+      if (newGoal) {
+        const kind = newGoal.kind;
+        const title = trimText(newGoal.title, 100);
+        if ((kind !== 'question' && kind !== 'project') || !title) {
+          return reject('INVALID_ARGS', 'new_goal requires kind (question|project) and title.');
+        }
+        const projectPath = rawArgs.project_path === undefined ? (kind === 'question' ? null : undefined) : rawArgs.project_path;
+        if (projectPath === undefined || (projectPath !== null && (typeof projectPath !== 'string' || !context.sessionTools.projects.includes(projectPath)))) {
+          return reject('INVALID_ARGS', 'New work requires project_path=null or an exact listed registered project path.');
+        }
+        directSession = { projectPath };
+        const staged = stagedGoalUpdates.get(`__new__:${title}`);
+        const desc = trimText(newGoal.description, 800) ?? staged?.description ?? title;
+        goalUpdate = { title: staged?.title ?? title, description: desc };
+        const target: RouteTarget = {
+          new: { kind, goal: title },
+          directSession,
+          goalUpdate,
+          ...(part && { part }),
+          ...(attachmentIds?.length && { attachmentIds }),
+          ...(rawArgs.use_quote === true && context.quotedMessageId && { useQuote: true }),
+          ...(afterDelivery && { afterDelivery }),
+          ...((ctxGoalIds.length || ctxMsgIds.length || constraintRefs?.length) && {
+            context: {
+              activities: ctxGoalIds,
+              inputs: [],
+              ...(ctxMsgIds.length && { messages: ctxMsgIds }),
+              ...(constraintRefs?.length && { constraints: constraintRefs }),
+            },
+          }),
+          ...identity,
+        };
+        return stage(`dispatch:new:${kind}:${title}:${part ?? ''}:${projectPath ?? 'standalone'}`, () => {
+          targets.push(target);
+        });
+      }
+
+      const goal = goalMap.get(goalId!);
+      if (!goal || !context.appendableGoalIds.has(goalId!)) {
+        return reject('CONFLICT', 'Goal is unavailable or currently closing out.');
+      }
+      if (goal.followUp?.state === 'paused') {
+        if (rawArgs.resume !== true) {
+          return reject('PAUSED_GOAL', 'Goal is paused. Set resume=true only for an explicit user resumption request.');
+        }
+        resumeFrom = { anchor: goal.followUp.anchor, revision: goal.followUp.revision };
+      }
+      const taskId = trimText(rawArgs.task_id, 256);
+      const delivery = rawArgs.delivery === 'steer' ? 'steer' : undefined;
+      if (taskId) {
+        const task = context.sessionTools.tasks.find(entry => !entry.archived && entry.activityId === goal.id && entry.sessionId === taskId);
+        if (!task) return reject('NOT_FOUND', 'task_id is not an active task owned by goal_id.');
+        directSession = { sessionId: task.sessionId, ...(delivery && { delivery }) };
+      } else if (rawArgs.project_path !== undefined) {
+        const projectPath = rawArgs.project_path;
+        if (projectPath !== null && (typeof projectPath !== 'string' || !context.sessionTools.projects.includes(projectPath))) {
+          return reject('INVALID_ARGS', 'project_path must be null or an exact listed registered project path.');
+        }
+        directSession = { projectPath };
+      } else {
+        const matches = context.sessionTools.tasks.filter(entry => entry.activityId === goal.id && !entry.archived);
+        if (matches.length === 1) {
+          directSession = { sessionId: matches[0]!.sessionId, ...(delivery && { delivery }) };
+        } else if (goal.dispatchPending && !afterDelivery) {
+          directSession = { current: true };
+        } else {
+          return reject('INVALID_ARGS', 'Specify task_id or an explicit project_path for this goal.');
+        }
+      }
+      goalUpdate = stagedGoalUpdates.get(goal.id);
+      const target: RouteTarget = {
+        activityId: goal.id,
+        directSession,
+        ...(resumeFrom && { resumeFrom }),
+        ...(goalUpdate && { goalUpdate }),
+        ...(part && { part }),
+        ...(attachmentIds?.length && { attachmentIds }),
+        ...(rawArgs.use_quote === true && context.quotedMessageId && { useQuote: true }),
+        ...(afterDelivery && { afterDelivery }),
+        ...((ctxGoalIds.length || ctxMsgIds.length || constraintRefs?.length) && {
+          context: {
+            activities: ctxGoalIds,
+            inputs: [],
+            ...(ctxMsgIds.length && { messages: ctxMsgIds }),
+            ...(constraintRefs?.length && { constraints: constraintRefs }),
+          },
+        }),
+        ...identity,
+      };
+      return stage(`dispatch:goal:${goal.id}:${taskId ?? ''}:${part ?? ''}:${afterDelivery ?? ''}`, () => {
+        targets.push(target);
+      });
+    }
+
+    if (name === 'submit_follow_ups') {
+      if (context.lockedGoalId || restoreGoalId) {
+        return reject('PERMISSION_DENIED', 'Follow-ups cannot run on locked or restore turns.');
+      }
+      const rows = Array.isArray(rawArgs.follow_ups) ? rawArgs.follow_ups : undefined;
+      if (!rows?.length) return reject('INVALID_ARGS', 'Provide a non-empty follow_ups array.');
+      const mapped = rows.map(row => isRecord(row) ? {
+        goalId: row.goal_id,
+        action: row.action,
+        sessionId: row.task_id,
+        newSession: row.new_session,
+        summary: row.summary,
+      } : row);
+      const accepted = readGoalFollowUps(mapped, goalMap, context.sessionTools, context.followUpReceipt);
+      if (!accepted.length) {
+        return reject('CONFLICT', 'No follow-up entries passed goal state, pause or task ownership checks.');
+      }
+      if (accepted.some(change => change.action === 'paused' && targets.some(target =>
+        'activityId' in target && !target.intent && target.activityId === change.rootId))) {
+        return reject('CONFLICT', 'Cannot both pause and dispatch the same goal.');
+      }
+      return stage(`follow_ups:${accepted.map(item => `${item.rootId}:${item.action}:${item.sessionId ?? ''}`).join('|')}`, () => {
+        for (const item of accepted) {
+          if (!stagedFollowUps.some(existing => existing.rootId === item.rootId)) stagedFollowUps.push(item);
+        }
+      });
+    }
+
+    return reject('TOOL_UNAVAILABLE', `Unknown Agent Bot main-chat tool: ${name}`);
+  };
+
+  return {
+    invoke,
+    hasProposals: () => proposalCount > 0,
+    compile(replyText: string): Route {
+      const reply = replyText.trim() || undefined;
+      for (const target of targets) {
+        if ('activityId' in target && !target.goalUpdate && stagedGoalUpdates.has(target.activityId)) {
+          target.goalUpdate = stagedGoalUpdates.get(target.activityId);
+        }
+      }
+      return {
+        targets: [...targets],
+        moveInputIds: [],
+        ...(reply && !context.receipt && { reply }),
+        ...(statusGoalIds.size > 0 && { statusActivityIds: [...statusGoalIds] }),
+        ...(restoreGoalId && { restoreActivityId: restoreGoalId }),
+        ...(openTaskId && { openSessionId: openTaskId }),
+        ...(stagedFollowUps.length > 0 && { followUps: [...stagedFollowUps] }),
+      };
+    },
+  };
+}

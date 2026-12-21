@@ -140,6 +140,37 @@ describe('local application authorization and lifecycle', () => {
     }
   });
 
+  it('allows only allowlisted atomic tools on durableDiscriminator and rejects arbitrary tools or ACP', async () => {
+    const f = await fixture();
+    const controller = new AbortController();
+    const host = { signal: controller.signal, emit: vi.fn(), invoke: vi.fn(async () => ({ ok: true })) };
+    const allowed = await f.server().openHostRun({
+      isolationKey: 'agent-bot-discriminator',
+      mcpName: 'buddy',
+      cwd: f.directory,
+      model,
+      tools: [{ name: 'read_reference', description: '', parameters: { type: 'object' } }],
+      durableDiscriminator: { key: 'b'.repeat(64) },
+    }, host);
+    await allowed.close();
+    await expect(f.server().openHostRun({
+      isolationKey: 'agent-bot-discriminator',
+      mcpName: 'buddy',
+      cwd: f.directory,
+      model,
+      tools: [{ name: 'shell', description: '', parameters: { type: 'object' } }],
+      durableDiscriminator: { key: 'c'.repeat(64) },
+    }, host)).rejects.toThrow(/allow|cannot open/i);
+    await expect(f.server().openHostRun({
+      isolationKey: 'agent-bot-discriminator',
+      mcpName: 'buddy',
+      cwd: f.directory,
+      model: { ...model, engine: 'acp' },
+      tools: [{ name: 'read_reference', description: '', parameters: { type: 'object' } }],
+      durableDiscriminator: { key: 'd'.repeat(64) },
+    }, host)).rejects.toThrow(/cannot open/i);
+  });
+
   it('exposes only the Main-owned tools and revokes them on isolated-run abort', async () => {
     const f = await fixture();
     const controller = new AbortController();

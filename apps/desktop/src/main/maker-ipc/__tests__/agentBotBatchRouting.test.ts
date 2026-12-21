@@ -1506,21 +1506,18 @@ it('rebuilds an unavailable activity reference as a fresh goal during target rep
   expect(f.calls).toHaveLength(2);
 });
 
-it('creates a fresh question with the original attachment when target repair repeats an unavailable activity', async () => {
+it('rejects repeated unavailable activity references instead of silently inventing a fresh question', async () => {
   const text = '查一下之前的答复规则和相关代码，解释为什么会出现这个问题';
   const f = await classifier(
     { targets: [{ activityId: 'missing-activity' }] },
     { targets: [{ activityId: 'missing-activity' }] },
   );
-  const result = await routeAgentBotInput(f.options('current', text, {
+  await expect(routeAgentBotInput(f.options('current', text, {
     sessionTools,
     activities: [{ id: 'other', kind: 'question', goal: '其他问题', pendingInputs: [] }],
     appendableActivityIds: new Set(['other']),
     attachments: [{ id: 'input:screenshot', name: 'screenshot.png', type: 'image/png', available: true }],
-  }));
-  expect(result).toMatchObject({
-    targets: [{ new: { kind: 'question', goal: text }, attachmentIds: ['input:screenshot'] }],
-  });
+  }))).rejects.toThrow(/available activity/i);
   expect(JSON.parse(f.calls[1]!).repair).toContain('Do not reuse or preserve that activity ID');
   expect(f.calls).toHaveLength(2);
 });

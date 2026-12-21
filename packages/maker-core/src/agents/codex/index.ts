@@ -5748,7 +5748,7 @@ assertRouteCurrent();
     };
     const readSessionMcpConfig = (vendorOptionsOverride?: Record<string, unknown>): Record<string, unknown> => {
       const client = opts[LOCAL_AGENT_CLIENT];
-      if (client) return client.pureSystemPrompt ? {} : {
+      if (client) return client.pureSystemPrompt && !client.allowClientMcp ? {} : {
         [`mcp_servers.${client.mcpName ?? 'client'}.url`]: client.url,
         [`mcp_servers.${client.mcpName ?? 'client'}.http_headers`]: { Authorization: `Bearer ${client.token}` },
         [`mcp_servers.${client.mcpName ?? 'client'}.enabled`]: true,

@@ -12,6 +12,7 @@ import {
   type UserMessage,
 } from '@cindy/maker-core';
 import { LocalAgentError, type LocalAgentOpen, type LocalAgentRuntime } from './server.js';
+import { isAllowedDurableDiscriminatorTools } from '../../shared/agentBotMainChatTools.js';
 import { LOCAL_AGENT_ROUTE } from './catalog.js';
 import { localAgentResumeId, readLocalAgentResumeId, type LocalAgentExecutionRoute, type LocalAgentRouteResolver } from './groupRoute.js';
 import type { LocalAgentLoadTracker } from './load.js';
@@ -237,9 +238,9 @@ export async function openLocalAgentRuntime(
     throw new LocalAgentError('UNSUPPORTED_ACCESS', 'This ACP session needs local host-only isolation.');
   }
   const durable = input.durableDiscriminator;
-  if (durable && (!input.hostOwned || input.access !== 'none' || input.tools.length
+  if (durable && (!input.hostOwned || input.access !== 'none' || !isAllowedDurableDiscriminatorTools(input.tools)
     || !/^[a-f0-9]{64}$/.test(durable.key))) {
-    throw new LocalAgentError('UNSUPPORTED_ACCESS', 'The discriminator must use the host-only zero-tool capability.');
+    throw new LocalAgentError('UNSUPPORTED_ACCESS', 'The discriminator must use the host-only allowlisted tool capability.');
   }
   let resumeBinding: ReturnType<typeof readLocalAgentResumeId>;
   try { resumeBinding = input.ephemeral ? {} : readLocalAgentResumeId(input.resume); }
@@ -361,7 +362,7 @@ export async function openLocalAgentRuntime(
         url: bridge.url,
         token: bridge.token,
         hostToolsOnly: input.access === 'none',
-        ...(durable ? { pureSystemPrompt: true } : {}),
+        ...(durable ? { pureSystemPrompt: true, ...(input.tools.length > 0 ? { allowClientMcp: true } : {}) } : {}),
         ...(input.hostOwned && engine === 'acp' ? {
           isolatedPluginEngine: { toolNames: input.tools.map(tool => tool.name), emptyUrl: bridge.url + '/empty' },
         } : {}),

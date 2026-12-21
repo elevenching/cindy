@@ -5,6 +5,7 @@ import path from 'node:path';
 import type { LocalAgentModel } from './catalog.js';
 import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile.js';
 import type { LocalAgentInstanceInfo } from '../../shared/localAgent.js';
+import { isAllowedDurableDiscriminatorTools } from '../../shared/agentBotMainChatTools.js';
 
 const MAX_BODY = 16 * 1024 * 1024;
 const MAX_EVENTS = 8 * 1024 * 1024;
@@ -697,8 +698,8 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
   ): Promise<LocalAgentRuntime> {
     host.signal.throwIfAborted();
     const durable = input.durableDiscriminator;
-    if (durable && (!/^[a-f0-9]{64}$/.test(durable.key) || input.tools.length > 0 || input.model.engine === 'acp')) {
-      throw new LocalAgentError('UNSUPPORTED_ACCESS', 'The model cannot open this durable zero-tool conversation.');
+    if (durable && (!/^[a-f0-9]{64}$/.test(durable.key) || !isAllowedDurableDiscriminatorTools(input.tools) || input.model.engine === 'acp')) {
+      throw new LocalAgentError('UNSUPPORTED_ACCESS', 'The model cannot open this durable discriminator conversation with those tools.');
     }
     if (durable && durableDiscriminators.has(durable.key)) {
       throw new LocalAgentError('SESSION_UNAVAILABLE', 'The discriminator conversation is already in use.');

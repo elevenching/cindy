@@ -8,9 +8,16 @@ import { createNativeActivityTurnWaiters, publishRetriedNativeActivityReply } fr
 import type { HostToolRun } from '../../local-agent/server.js';
 import { observeAgentBotCacheRequest } from '../../maker-host/agent-bot-cache-diagnostics.js';
 
-it('routes explicit closeout commands directly in both routing modes when exactly one idle activity is available', async () => {
-  const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-routing-closeout-direct-'));
-  const open = vi.fn(async () => { throw new Error('routing model should not be opened'); });
+it('routes explicit single-activity closeout commands through the model instead of a regex shortcut', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-routing-closeout-model-'));
+  const open = vi.fn(async (_route: unknown, host: HostToolRun) => ({
+    id: 'router-closeout', resumed: false, close: async () => {},
+    async call() {
+      await host.invoke('control_goal', { action: 'closeout_only', goal_id: 'activity-a', mode: 'now' });
+      host.emit({ type: 'text', data: '已发起收尾。' });
+      host.emit({ type: 'turn_end', data: { status: 'completed' } });
+    },
+  }));
   const sessionTools = {
     sessionId: 'main',
     assistant: { name: 'Cindy' },
@@ -18,25 +25,19 @@ it('routes explicit closeout commands directly in both routing modes when exactl
     tasks: [],
   };
   try {
-    const cases: Array<[string, 'closeout' | 'closeout_only' | 'archive_only']> = [
-      ['那就收尾', 'closeout_only'],
-      ['收尾', 'closeout_only'],
-      ['帮我把这个目标收尾吧', 'closeout_only'],
-      ['收尾并归档', 'closeout'],
-      ['收尾、归档', 'closeout'],
-      ['仅归档', 'archive_only'],
-      ['archive only', 'archive_only'],
-    ];
-    for (const [index, [text, intent]] of cases.entries()) {
-      const route = await routeAgentBotInput({
-        directory, open, scope: ['lead', index], signal: new AbortController().signal, assertCurrent: async () => {},
-        sessionTools,
-        activities: [{ id: 'activity-a', kind: 'project', goal: '完成一个任务', status: 'settled', pendingInputs: [] }],
-        input: { clientId: `closeout-${index}`, text },
-      });
-      expect(route).toEqual({ targets: [{ activityId: 'activity-a', intent, mode: 'now', part: text }], moveInputIds: [] });
-    }
-    expect(open).not.toHaveBeenCalled();
+    const route = await routeAgentBotInput({
+      directory, open, scope: ['lead', 'closeout-model'], signal: new AbortController().signal, assertCurrent: async () => {},
+      sessionTools,
+      useMainChatTools: true,
+      activities: [{ id: 'activity-a', kind: 'project', goal: '完成一个任务', status: 'settled', pendingInputs: [] }],
+      input: { clientId: 'closeout-0', text: '那就收尾' },
+    });
+    expect(route).toEqual({
+      reply: '已发起收尾。',
+      targets: [{ activityId: 'activity-a', intent: 'closeout_only', mode: 'now' }],
+      moveInputIds: [],
+    });
+    expect(open).toHaveBeenCalledTimes(1);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

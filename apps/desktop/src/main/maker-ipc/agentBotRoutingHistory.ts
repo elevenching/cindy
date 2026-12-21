@@ -14,6 +14,7 @@ import { losesInstructionBoundary, resolveAssignment } from './agentBotAssignmen
 import { InvalidUserQuote } from './agentBotUserQuotesCore.js';
 
 import { buildDirectEventRules, createDirectReplyPreview, directInstructions, normalizeDirectConstraints, publicReply, readDirectAction, readDirectReply, readGoalReview, readSessionToOpen, type DirectTools, type DirectResult, type ExecutionEvent } from './agentBotDirect.js';
+import { createAgentBotTurnProposalBuffer } from './agentBotMainChatTools.js';
 import { readGoalFollowUps } from './agentBotGoalFollowUpCore.js';
 
 const directPrompt = directInstructions;
@@ -215,6 +216,7 @@ function activitySkeleton(activity: ActivitySummary, count: number) {
 
 export interface AgentBotRoutingOptions {
   sessionTools?: DirectTools;
+  useMainChatTools?: boolean;
   scopeClarification?: string;
   previewReply?(inputId: string, text?: string): void;
   onDecision?(steer: () => void): () => void;
@@ -542,81 +544,6 @@ function prepareEvent(options: AgentBotRoutingOptions) {
   return { payload, parse, allOpenActivities, closingActivities, candidateIds, backgroundRootIds, appendableIds };
 }
 
-const deterministicCloseoutRejectPattern = /[?？吗呢么]|是不是|能不能|可不可以|要不要|行不行|好了没|了没|是否|怎么|如何|什么|为什么|为何|如果|假如|要是|若|先别|不要|别|暂不|不必|无需|禁止|失败|出错|报错|状态|进展|检查|看看|解释|说明|讨论|问题|规则|流程|死锁|这里|不是|特指|多个|这些|那些|两个|几个|都|全部|所有|活动|批量|先把|然后|之后|修完|改完|做完|完再|指令|\b(?:why|how|what|when|where|can|could|should|would|is|are|if|unless|don't|do not|never|not|all|both|multiple|activities|status|error|fail|failed|after|then)\b/iu;
-const deterministicCloseoutPrefixPattern = /^(?:那(?:就|先)?|好(?:的|吧)?[，,、\s]*|行[，,、\s]*|嗯[，,、\s]*|请|帮我|帮忙|麻烦(?:你)?|直接|现在)[，,、\s]*/u;
-
-function readDeterministicCloseoutIntent(text: string): 'closeout' | 'closeout_only' | 'archive_only' | undefined {
-  const trimmed = text.trim();
-  if (!trimmed || trimmed.length > 40 || deterministicCloseoutRejectPattern.test(trimmed)) return undefined;
-  let core = trimmed.replace(/^[，,。.！!、\s]+|[，,。.！!、\s]+$/gu, '');
-  while (deterministicCloseoutPrefixPattern.test(core)) {
-    core = core.replace(deterministicCloseoutPrefixPattern, '');
-  }
-  core = core
-    .replace(/^(?:把(?:这个|当前|该|它|上面)?(?:目标|任务)?|将(?:这个|当前|该|它|上面)?(?:目标|任务)?)\s*/u, '')
-    .replace(/\s*(?:吧|一下|下|掉|了|谢谢|呀|啊)+$/gu, '')
-    .replace(/\s+/gu, ' ')
-    .trim()
-    .toLowerCase();
-  if (/^(?:(?:先)?收尾(?:并|、|和|及|后|再|，|,|\s)*归档|close\s*out\s+and\s+archive|finish\s+(?:(?:the|this)\s+task\s+)?and\s+archive)$/iu.test(core)) {
-    return 'closeout';
-  }
-  if (/^(?:(?:先)?收尾|结束(?:这个|当前)?任务|close\s*out(?:\s+(?:the|this)\s+task)?|finish(?:\s+(?:the|this)\s+task)?|wrap\s*up(?:\s+(?:the|this)\s+task)?)$/iu.test(core)) {
-    return 'closeout_only';
-  }
-  if (/^(?:(?:仅|只)?归档|archive(?:\s+only|\s+(?:the|this)\s+task)?)$/iu.test(core)) {
-    return 'archive_only';
-  }
-  return undefined;
-}
-
-function deterministicCloseoutRoute(request: AgentBotRoutingOptions, event: ReturnType<typeof prepareEvent>): Route | undefined {
-  if (request.input.systemEvent || request.receipt || request.pinnedActivityId || request.input.activityRootId
-    || request.executionResult || request.goalReview || request.attachments?.length
-    || request.input.replyToClientId || request.quotedMessage || !request.input.text.trim()) return undefined;
-  const intent = readDeterministicCloseoutIntent(request.input.text);
-  if (!intent) return undefined;
-  if (event.allOpenActivities.length !== 1) return undefined;
-  const target = event.allOpenActivities[0]!;
-  if (!event.appendableIds.has(target.id) || target.closeoutInProgress || target.status === 'in_progress'
-    || target.pendingQuestions?.length || target.projects?.some(project => project.state === 'running')) return undefined;
-  if (request.input.referencedGoalId && request.input.referencedGoalId !== target.id) return undefined;
-  return { targets: [{ activityId: target.id, intent, mode: 'now', part: request.input.text }], moveInputIds: [] };
-}
-
-function hasExplicitActivityControl(text: string) {
-  return /(?:收尾|归档|取消|停止|暂停|恢复|关闭|close\s*out|archive|cancel|stop|pause|resume|restore)/iu.test(text);
-}
-
-function hasActivityReference(output: string) {
-  try {
-    const route = agentBotDecisionObject(output);
-    return Array.isArray(route.targets) && route.targets.some(target =>
-      target && typeof target === 'object' && !Array.isArray(target) && typeof target.activityId === 'string');
-  } catch {
-    return false;
-  }
-}
-
-function freshQuestionFallback(options: AgentBotRoutingOptions, outputs: readonly string[]): Route | undefined {
-  const { input } = options;
-  if (input.activityRootId || input.receipt || input.systemEvent || !input.text.trim()
-    || options.quotedClosingActivityId || options.quotedArchivedActivityId
-    || options.quotedMessage?.sourceActivityState === 'closing' || options.quotedMessage?.sourceActivityState === 'archived'
-    || hasExplicitActivityControl(input.text) || !outputs.some(hasActivityReference)) return undefined;
-  const goal = input.text.replace(/\s+/gu, ' ').trim().slice(0, 240);
-  if (!goal) return undefined;
-  const attachmentIds = options.attachments?.filter(attachment => attachment.available).map(attachment => attachment.id);
-  return {
-    targets: [{
-      new: { kind: 'question', goal },
-      ...(attachmentIds?.length ? { attachmentIds: [...new Set(attachmentIds)] } : {}),
-      ...(input.replyToClientId ? { useQuote: true } : {}),
-    }],
-    moveInputIds: [],
-  };
-}
-
 type BatchTarget = { context?: { messages?: unknown; inputs?: unknown; constraints?: unknown }; part?: string; activityId?: string; supersededBy?: string | number; new?: unknown; intent?: unknown; afterDelivery?: unknown };
 type BatchRow = { eventId: string | number; targets: BatchTarget[]; supersededBy?: string | number; reply?: unknown; restoreActivityId?: unknown; moveInputIds?: unknown[] };
 
@@ -754,7 +681,7 @@ async function routeWindow(requests: AgentBotRoutingOptions[], options: AgentBot
   file: string, key: string, nativeKey: string, inputIds: Set<string>, size: number,
   legacyIds: ReadonlySet<string> | undefined, takeCompaction: () => boolean): Promise<Route[]> {
   const instructions = directPrompt;
-  const routingInstructionHash = digest(instructions);
+  const routingInstructionHash = digest(options.useMainChatTools ? [instructions, 'main-chat-tools-v1'] : instructions);
   const indexedMessages = messageWindow(options.messages ?? [], inputIds, size);
   const windowIds = new Set(indexedMessages.map(message => message.id));
   const windowFrom = routingWindowEnabled && options.messages
@@ -884,10 +811,6 @@ async function routeWindow(requests: AgentBotRoutingOptions[], options: AgentBot
     return { routes, saved };
   };
   await options.assertCurrent();
-  if (requests.length === 1) {
-    const deterministic = deterministicCloseoutRoute(requests[0]!, events[0]!);
-    if (deterministic) return [deterministic];
-  }
   let resetCorruptSettled = false;
   const previous = state.instructionHash === routingInstructionHash ? state.settledBatch ?? (state.settled ? [state.settled] : []) : [];
   const matched = requests.map(request => previous.find(item => item.inputId === request.input.clientId));
@@ -980,9 +903,30 @@ async function routeWindow(requests: AgentBotRoutingOptions[], options: AgentBot
   let nextReanchor = false;
   let repair: string | undefined;
   let attempt = 0;
+  let activeProposalBuffer: ReturnType<typeof createAgentBotTurnProposalBuffer> | undefined;
+  const toolTurnEnabled = Boolean(options.useMainChatTools && requests.length === 1 && options.sessionTools
+    && !options.goalReview && !options.executionResult && !options.input.systemEvent && !options.pinnedActivityId);
   const run = () => {
     attempt++;
     const reanchoring = Boolean(resume && ((attempt === 1 ? takeCompaction() : options.takeCompaction?.(nativeKey)) || state.reanchorNextTurn));
+    activeProposalBuffer = toolTurnEnabled && !repair && options.sessionTools
+      ? createAgentBotTurnProposalBuffer({
+        inputId: options.input.clientId,
+        inputText: options.input.text,
+        lockedGoalId: options.input.activityRootId,
+        receipt: Boolean(options.receipt),
+        observeOnly: Boolean(options.receipt?.observeOnly),
+        quotedMessageId: options.quotedMessage?.id ?? options.input.replyToClientId,
+        activities: events[0]!.allOpenActivities,
+        appendableGoalIds: events[0]!.appendableIds,
+        archivedGoals: options.archived,
+        messages: options.messages,
+        attachmentIds: new Set(options.attachments?.filter(item => item.available).map(item => item.id)),
+        participantModels: options.participantModels,
+        sessionTools: options.sessionTools,
+        followUpReceipt: options.receipt,
+      })
+      : undefined;
     const fullAnchor = !resume || reanchoring;
     if (routingWindowEnabled && !fullAnchor && !repair && state.windowSize && size > state.windowSize
       && indexedMessages.length > state.windowSize) throw new AnchorOverflow();
@@ -1033,6 +977,7 @@ async function routeWindow(requests: AgentBotRoutingOptions[], options: AgentBot
       hasBatch: requests.length > 1,
       hasRepair: Boolean(repair),
       hasQuotableUserHistory: Boolean(options.messages?.some(message => message.role === 'user' && message.quotable)),
+      useMainChatTools: Boolean(activeProposalBuffer),
     });
     const payload = JSON.stringify(repair && !fullAnchor ? { repair } : {
       updated,
@@ -1073,7 +1018,7 @@ async function routeWindow(requests: AgentBotRoutingOptions[], options: AgentBot
         host, options.openTimeoutMs && options.openTimeoutMs * Math.min(attempt, 2)),
       payload,
       options.signal,
-      undefined,
+      activeProposalBuffer?.invoke,
       {
         preview: repair ? undefined : preview,
         onDecision: requests.length === 1 && !repair && !options.executionResult && !options.goalReview && !options.input.systemEvent
@@ -1211,10 +1156,6 @@ async function routeWindow(requests: AgentBotRoutingOptions[], options: AgentBot
     } catch (retryError) {
       await resetCleanCheckpoint();
       if (corrected === undefined || options.signal.aborted) throw retryError;
-      const freshFallback = reason === 'target' && requests.length === 1
-        ? freshQuestionFallback(requests[0]!, [output, corrected])
-        : undefined;
-      if (freshFallback) return { routes: [freshFallback], saved: [] };
       const failure = decisionFailure(retryError, corrected, 'repair', reason === 'reference' || reason === 'target' ? reason : 'format');
       if ((invalidQuote || invalidShared) && requests.length === 1 && events[0]?.payload.source === 'user' && options.scopeClarification) {
         return { routes: [{ targets: [], moveInputIds: [], clarification: options.scopeClarification }], saved: [] };
@@ -1229,7 +1170,25 @@ async function routeWindow(requests: AgentBotRoutingOptions[], options: AgentBot
   };
   let committing: Route[] = [];
   try {
-    const parsed = await parseOrRepair(await runWithResumeFallback());
+    const initialOutput = await runWithResumeFallback();
+    if (activeProposalBuffer?.hasProposals()) {
+      const compiled = activeProposalBuffer.compile(initialOutput);
+      committing = [compiled];
+      return committing;
+    }
+    if (activeProposalBuffer && !initialOutput.trim().startsWith('{')) {
+      const source = events[0]?.payload.source;
+      if (source === 'activity_receipt') {
+        committing = [{ targets: [], moveInputIds: [] }];
+        return committing;
+      }
+      const reply = source === 'user' ? publicReply(initialOutput) : '';
+      if (reply) {
+        committing = [{ targets: [], moveInputIds: [], reply }];
+        return committing;
+      }
+    }
+    const parsed = await parseOrRepair(initialOutput);
     if (parsed.saved.length) await store({ settled: parsed.saved.at(-1), ...(parsed.saved.length > 1 && { settledBatch: parsed.saved }),
       ...(nextReanchor ? { reanchorNextTurn: true } : {}) });
     committing = parsed.routes;

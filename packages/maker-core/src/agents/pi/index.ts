@@ -3431,7 +3431,8 @@ export class PiAgent extends BaseAgent {
     const mcpReadyStartedAt = Date.now();
     let mcpReadyStatus: 'ok' | 'degraded' | 'skipped' = 'skipped';
     const pureSystemPrompt = opts[LOCAL_AGENT_CLIENT]?.pureSystemPrompt === true;
-    if (opts[LOCAL_AGENT_CLIENT] && !pureSystemPrompt) {
+    const allowClientMcp = opts[LOCAL_AGENT_CLIENT]?.allowClientMcp === true;
+    if (opts[LOCAL_AGENT_CLIENT] && (!pureSystemPrompt || allowClientMcp)) {
       const client = opts[LOCAL_AGENT_CLIENT]!;
       mcpBridge = { token: client.token, servers: [{ name: client.mcpName ?? 'client', url: client.url }] };
       registeredMcpServerNames.add(client.mcpName ?? 'client');
@@ -5215,6 +5216,7 @@ export class PiAgent extends BaseAgent {
         ...(mcpBridge && mcpBridge.servers.length > 0 ? { [PI_MCP_BRIDGE_ENV]: JSON.stringify(mcpBridge) } : {}),
         CINDY_LOCAL_HOST_TOOLS_ONLY: opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly ? '1' : '',
         CINDY_PI_PURE_SYSTEM_PROMPT: pureSystemPrompt ? '1' : '',
+        CINDY_PI_ALLOW_CLIENT_MCP: pureSystemPrompt && allowClientMcp ? '1' : '',
       };
       for (const key of Object.keys(spawnEnv)) {
         const normalizedKey = key.toLowerCase();

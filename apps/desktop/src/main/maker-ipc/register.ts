@@ -171,6 +171,7 @@ import { captureClaudeModelWait } from '../maker-host/claude-model-wait.js';
 import { subscribeCodexTurnProgress } from '../maker-host/codex-turn-progress.js';
 import { goalCloseoutReview, readGoalCloseoutDecision } from './agentBotGoalReview.js';
 import { directResultFallbackText, publicReply, selectDirectTasks, type DirectResult, type ExecutionEvent } from './agentBotDirect.js';
+import { AGENT_BOT_MAIN_CHAT_TOOL_SPECS } from './agentBotMainChatTools.js';
 import { createExecutionBridge, pauseExecutionGoal, recentExecutionChats } from './agentBotExecutionBridgeCore.js';
 import { bindGoal, canBindGoal, deliverySourcesVisible, followUpAgentBotGoals } from './agentBotGoalFollowUpCore.js';
 import { AgentBotModelSwitchUnavailable, createAgentBotRoutingRuntimePool } from './agentBotRoutingRuntime.js';
@@ -20411,7 +20412,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       isolationKey: 'agent-bot-discriminator', mcpName: 'buddy', cwd: ownerScopedUserDataPath('local-agent'),
       model: { id: nativeRoute.model, label: nativeRoute.model, provider: nativeRoute.providerId,
         model: nativeRoute.model, engine: nativeRoute.agentKind, efforts: [nativeRoute.effort], images: false, isDefault: false },
-      effort: nativeRoute.effort, tools: [], instructions, durableDiscriminator,
+      effort: nativeRoute.effort, tools: nativeRoute.agentKind === 'acp' ? [] : [...AGENT_BOT_MAIN_CHAT_TOOL_SPECS], instructions, durableDiscriminator,
     }, host);
     return { nativeRoute, auxiliary, model, modelIdentity: JSON.stringify([...model, nativeRoute.effort]), openRoutingModel };
   };
@@ -22185,6 +22186,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         directory: ownerScopedUserDataPath('agent-bot-discriminators'),
         scope, legacyScope: [...scope, ...model], modelIdentity, ...eventIndex,
         attachments: [...inputAttachments, ...quoteAttachments],
+        useMainChatTools: nativeRoute.agentKind !== 'acp',
         sessionTools: {
           sessionId, assistant: { name: currentBuddy.name, identity: currentBuddy.identity, memory: memory?.slice(0, 4000) },
           projects: catalog?.ok ? catalog.paths : [],

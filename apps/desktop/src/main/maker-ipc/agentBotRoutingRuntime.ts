@@ -81,7 +81,11 @@ export function createAgentBotRoutingRuntimePool() {
       controller, prepared, compacted: false, created: Date.now(), touched: Date.now(),
       opening: Promise.resolve().then(() => open({
         signal: controller.signal,
-        invoke: () => Promise.reject(new Error('The Agent Bot discriminator has no tools.')),
+        invoke: (name, args) => {
+          const active = entry.active;
+          if (!active) return Promise.reject(new Error('No active Agent Bot routing turn.'));
+          return active.host.invoke(name, args);
+        },
         emit: event => {
           const { type, data } = (event ?? {}) as { type?: string; data?: { status?: string } };
           const active = entry.active;

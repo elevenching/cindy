@@ -1840,7 +1840,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       const client = opts[LOCAL_AGENT_CLIENT];
       if (client && (!hosted || client.hostToolsOnly)) {
         appliedHostMcpServers = new Map();
-        if (client.pureSystemPrompt) {
+        if (client.pureSystemPrompt && !client.allowClientMcp) {
           hostMcpServerNames = new Set();
           registeredMcpServerNames = hostMcpServerNames;
           nonHarnessMcpServerNames = hostMcpServerNames;

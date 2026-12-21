@@ -113,9 +113,15 @@ export function buildDirectEventRules(input: {
   hasBatch: boolean;
   hasRepair: boolean;
   hasQuotableUserHistory: boolean;
+  useMainChatTools?: boolean;
 }): string[] {
   const rules: string[] = [];
   const sourceSet = new Set(input.sources);
+  if (input.useMainChatTools && !input.hasBatch && !sourceSet.has('goal_review') && !sourceSet.has('execution_user_input') && !sourceSet.has('execution_result')) {
+    rules.push(
+      'Atomic host tools are enabled (use goal_id/task_id; never expose internal terms "活动"/"activity"). Answer directly in plain text with 0 tool calls when the conversation suffices. When acting, call 1 or N tools concurrently (read_reference, manage_goal, dispatch_task, control_goal, open_task, submit_follow_ups). Mutating calls are staged and committed atomically only when the turn completes; rejections return error_code/reason so you can correct in-turn.',
+    );
+  }
   if (input.hasQuotableUserHistory && sourceSet.has('user')) rules.push(userQuoteInstructions);
   if (input.hasBatch) {
     rules.push(
