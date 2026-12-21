@@ -2406,6 +2406,7 @@ describe('plugin engine automatic compaction through the production event pipeli
       expect(forwarded().some(value => value.type === 'done')).toBe(false);
 
       expect(writes).toHaveLength(0);
+      agentUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Refactor complete.' } });
       prompts[0]!({ stopReason: 'end_turn' });
       await vi.waitFor(() => expect(forwarded().filter(value => value.type === 'done')).toHaveLength(1));
       await microtasks();

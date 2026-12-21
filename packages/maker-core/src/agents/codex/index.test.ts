@@ -24393,6 +24393,89 @@ describe('CodexAgent final assistant result', () => {
   });
 });
 
+describe('CodexAgent silent stop', () => {
+  it('marks completed turns without assistant text as silentStop and keeps text replies unflagged', async () => {
+    const agent = new CodexAgent(createDeps());
+    let turnSeq = 0;
+    const host = installFakeHost(agent, (method) => {
+      if (method === Method.TurnStart) {
+        turnSeq += 1;
+        return { turn: { id: `turn-silent-${turnSeq}` } };
+      }
+      return undefined;
+    });
+    const handle = await agent.startSession({
+      sessionId: 'session-silent-stop',
+      model: 'gpt-5.6-sol',
+      workingDir: '/repo',
+    });
+    const handlers = host.getThreadHandlers();
+    if (!handlers?.itemCompleted || !handlers.turnCompleted) {
+      throw new Error('expected item and turn handlers');
+    }
+    const events: AgentEvent[] = [];
+    void (async () => {
+      for await (const event of handle.events()) events.push(event);
+    })();
+
+    await handle.send({ type: 'user', content: 'run the tool' });
+    handlers.itemCompleted({
+      threadId: 'start-thread-id',
+      turnId: 'turn-silent-1',
+      item: { id: 'tool-1', type: 'mcpToolCall', server: 'cindy_helper', tool: 'call_tool', status: 'completed' },
+    });
+    handlers.turnCompleted({
+      threadId: 'start-thread-id',
+      turn: { id: 'turn-silent-1', status: 'completed' },
+    });
+    await waitForExpectation(() => {
+      expect(events.filter((event) => event.type === 'done')).toHaveLength(1);
+    });
+    expect(events.find((event) => event.type === 'done')?.data).toMatchObject({
+      result: '',
+      silentStop: true,
+      raw: { id: 'turn-silent-1', status: 'completed' },
+    });
+
+    await handle.send({ type: 'user', content: 'answer this' });
+    handlers.itemCompleted({
+      threadId: 'start-thread-id',
+      turnId: 'turn-silent-2',
+      item: { id: 'answer-2', type: 'agentMessage', text: 'Here is the answer.' },
+    });
+    handlers.turnCompleted({
+      threadId: 'start-thread-id',
+      turn: { id: 'turn-silent-2', status: 'completed' },
+    });
+    await waitForExpectation(() => {
+      expect(events.filter((event) => event.type === 'done')).toHaveLength(2);
+    });
+    const answeredDone = events.filter((event) => event.type === 'done')[1];
+    expect(answeredDone?.data).toMatchObject({ result: 'Here is the answer.' });
+    expect(answeredDone?.data).not.toHaveProperty('silentStop');
+
+    await handle.send({ type: 'user', content: 'empty reply' });
+    handlers.itemCompleted({
+      threadId: 'start-thread-id',
+      turnId: 'turn-silent-3',
+      item: { id: 'empty-3', type: 'agentMessage', text: '', phase: 'final_answer' },
+    });
+    handlers.turnCompleted({
+      threadId: 'start-thread-id',
+      turn: { id: 'turn-silent-3', status: 'completed' },
+    });
+    await waitForExpectation(() => {
+      expect(events.filter((event) => event.type === 'done')).toHaveLength(3);
+    });
+    expect(events.filter((event) => event.type === 'done')[2]?.data).toMatchObject({
+      result: '',
+      silentStop: true,
+    });
+
+    await handle.close();
+  });
+});
+
 describe('CodexAgent yield continuation', () => {
   async function collectYieldEvents(handle: AgentSessionHandle): Promise<AgentEvent[]> {
     const events: AgentEvent[] = [];

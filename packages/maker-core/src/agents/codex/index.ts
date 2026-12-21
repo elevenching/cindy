@@ -11712,6 +11712,18 @@ assertRouteCurrent();
         if (interactionContinuation && interactionCanFinish(interactionContinuation)) {
           retireInteractionClaim(interactionContinuation, false);
         }
+        const turnPlan = latestPlanByTurn.get(turn.id) ?? null;
+        const silentStop = turn.status === 'completed'
+          && finalAssistantText.trim().length === 0
+          && !turnPlan && !yieldClaim && !interactionContinuation;
+        if (silentStop) {
+          log.warn('codex turn ended without a user-facing assistant reply', {
+            turnId: turn.id,
+            status: turn.status,
+            inputTokens: lastTurnTokenUsage?.inputTokens ?? null,
+            outputTokens: lastTurnTokenUsage?.outputTokens ?? null,
+          });
+        }
         const idleStatusEvent: AgentEvent = {
           type: 'status',
           data: {
@@ -11726,10 +11738,11 @@ assertRouteCurrent();
           data: {
             type: 'codex/event/task_complete',
             result: finalAssistantText,
+            ...(silentStop ? { silentStop: true } : {}),
             usage: codexDoneUsage,
             requestUsage: usageTracker.getRequestMetering(),
             raw: turn,
-            plan: latestPlanByTurn.get(turn.id) ?? null,
+            plan: turnPlan,
           },
           source: 'codex',
           agentMeta: nativeForkAnchorAgentMeta(threadId, turn.id),

@@ -423,13 +423,18 @@ export class AcpUpdateTranslator {
     if (denialSummary) {
       events.push({ type: 'text', data: { text: denialSummary, isFinal: true, isFullText: true } });
     }
+    const finalResult = denialSummary ?? (outcome.stopReason === 'cancelled' ? '' : result);
+    const silentStop = outcome.stopReason !== 'cancelled'
+      && finalResult.trim().length === 0
+      && this.tools.size === 0;
     events.push({
       type: 'done',
       data: {
         type: 'acp/prompt_end',
         status: outcome.stopReason === 'cancelled' ? 'cancelled' : 'completed',
-        result: denialSummary ?? (outcome.stopReason === 'cancelled' ? '' : result),
+        result: finalResult,
         stopReason: outcome.stopReason,
+        ...(silentStop ? { silentStop: true } : {}),
         ...receipt,
         ...timing,
         ...(outcome.contextSnapshot && { contextSnapshot: outcome.contextSnapshot }),

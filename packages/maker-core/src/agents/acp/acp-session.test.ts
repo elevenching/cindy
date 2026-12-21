@@ -842,6 +842,49 @@ describe('AcpSession turns', () => {
   const modelOptions = (price: typeof quote) => [{ id: 'model', name: 'Model', category: 'model', type: 'select',
     currentValue: 'quoted', options: [{ value: 'quoted', name: 'Quoted', _meta: { cindy: { referencePrice: price } } }],
   }];
+  it('marks completed turns without assistant text as silentStop', async () => {
+    const agent = createFakeAgent();
+    const { session, events } = await open(agent);
+    await session.send({ type: 'user', content: 'run the tool' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.update({ sessionUpdate: 'tool_call', toolCallId: 'tool-1', title: 'Read file', kind: 'read', status: 'in_progress' });
+    agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'tool-1', status: 'completed' });
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.filter(event => event.type === 'done')).toHaveLength(1));
+    expect(events.filter(event => event.type === 'done')[0]?.data).toMatchObject({
+      status: 'completed',
+      result: '',
+      stopReason: 'end_turn',
+      silentStop: true,
+    });
+
+    await session.send({ type: 'user', content: 'answer this' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+    agent.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Here is the answer.' } });
+    agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.filter(event => event.type === 'done')).toHaveLength(2));
+    const answeredDone = events.filter(event => event.type === 'done')[1];
+    expect(answeredDone?.data).toMatchObject({ status: 'completed', result: 'Here is the answer.' });
+    expect(answeredDone?.data).not.toHaveProperty('silentStop');
+
+    await session.send({ type: 'user', content: 'cancel this' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(3));
+    agent.prompts[2]!.settle.resolve({ stopReason: 'cancelled' });
+    await vi.waitFor(() => expect(events.filter(event => event.type === 'done')).toHaveLength(3));
+    const cancelledDone = events.filter(event => event.type === 'done')[2];
+    expect(cancelledDone?.data).toMatchObject({ status: 'cancelled', result: '' });
+    expect(cancelledDone?.data).not.toHaveProperty('silentStop');
+
+    await session.send({ type: 'user', content: 'background tool' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(4));
+    agent.update({ sessionUpdate: 'tool_call', toolCallId: 'tool-2', title: 'Build', kind: 'execute', status: 'in_progress' });
+    agent.prompts[3]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.filter(event => event.type === 'done')).toHaveLength(4));
+    const openToolDone = events.filter(event => event.type === 'done')[3];
+    expect(openToolDone?.data).toMatchObject({ status: 'completed', result: '' });
+    expect(openToolDone?.data).not.toHaveProperty('silentStop');
+    await session.close();
+  });
   it.each([
     { name: 'both prompts report usage', resumedUsage: { inputTokens: 50, outputTokens: 6, cachedReadTokens: 8, cachedWriteTokens: 1 },
       expected: { inputTokens: 60, outputTokens: 9, cacheReadTokens: 12, cacheCreationTokens: 3 } },
