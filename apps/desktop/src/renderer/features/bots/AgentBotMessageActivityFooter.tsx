@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react';
-import { AlertCircle, Check, Target } from 'lucide-react';
+import { Target } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
@@ -156,7 +156,6 @@ export function AgentBotUserActivityFooter({ meta, clientId, supplementRootId, b
     ? localizeSubscriptionAccountError(rawFailureReason, t, language) ?? rawFailureReason
     : undefined;
   const canOpen = Boolean(botId && sessionId && primary);
-  const StatusIcon = failed || interrupted ? AlertCircle : status === 'bots.duplex.received' ? Check : null;
   const action = multi ? t('bots.duplex.viewActivities', { total: entries.length })
     : t(primary?.target.supplement ? 'bots.duplex.supplementActivity' : 'bots.duplex.viewActivity');
   const title = multi ? undefined : primary?.title;
@@ -180,6 +179,7 @@ export function AgentBotUserActivityFooter({ meta, clientId, supplementRootId, b
             if (multi) return;
             event.preventDefault();
             open(primary);
+            event.currentTarget.blur();
           }}>
           <Target size={14} aria-hidden />
           {title && <span className="min-w-0 max-w-[min(28rem,60vw)] truncate text-left" title={title}>{title}</span>}
@@ -190,7 +190,7 @@ export function AgentBotUserActivityFooter({ meta, clientId, supplementRootId, b
         {entries.map((entry, index) => (
           <button key={entry.target.rootId} type="button"
             className="flex w-full flex-col gap-0.5 rounded-lg px-2 py-1.5 text-left hover:bg-[var(--surface-hover)] focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]"
-            onClick={() => { setExpanded(false); open(entry); }}>
+            onClick={event => { setExpanded(false); open(entry); event.currentTarget.blur(); }}>
             <span className="break-words text-13">{entry.title || (t('bots.activity.title') + ' ' + (index + 1))}</span>
             <span className={cn('text-12', entry.failureReason ? 'text-[var(--error-fg)]' : 'text-[var(--text-secondary)]')}>{[
               entry.target.supplement ? t('bots.duplex.supplementActivity') : null,
@@ -202,12 +202,6 @@ export function AgentBotUserActivityFooter({ meta, clientId, supplementRootId, b
         ))}
       </PopoverContent>}
     </Popover>}
-    {status && <span role="status" data-agent-bot-input-status={abnormal?.target.state ?? meta.state}
-      title={failureReason ? t(status) + ' · ' + failureReason : t(status)}
-      className={cn('flex min-w-0 items-center gap-1 whitespace-nowrap', canOpen && 'max-w-[40%]')}>
-      {StatusIcon && <StatusIcon size={13} aria-hidden className={cn('shrink-0', failed && 'text-[var(--error-fg)]')} />}
-      <span className="truncate">{t(status)}</span>
-    </span>}
     {failureReason && <span data-agent-bot-failure-reason title={failureReason}
       className="min-w-0 max-w-[55%] truncate text-11 text-[var(--error-fg)]">{failureReason}</span>}
   </ActivityFooter>;

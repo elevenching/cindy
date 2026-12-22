@@ -220,7 +220,7 @@ it('retries a persisted routing failure using only its message and failure IDs',
   rerender(<AgentBotUserActivityFooter clientId="original" sessionId="main" canRetryRouting
     meta={{ rootId: 'original', surface: 'agent-duplex', state: 'accepted', routingOutcome: 'classifying' }} />);
   expect(screen.queryByRole('button', { name: 'bots.retry' })).toBeNull();
-  expect(screen.getByRole('status').textContent).toBe('bots.duplex.processing');
+  expect(screen.queryByRole('status')).toBeNull();
 });
 
 it('shows a distinct retryable status when a model switch cannot complete', async () => {
@@ -908,10 +908,10 @@ it('retains completed activity links alongside queued, failed and unconfirmed in
       />
     </>,
   );
-  expect(view.container.querySelectorAll('[data-agent-bot-input-status]')).toHaveLength(3);
-  expect(screen.getByText('bots.activity.phase.queued')).toBeTruthy();
-  expect(screen.getByText('bots.duplex.inputFailed')).toBeTruthy();
-  expect(screen.getByText('bots.duplex.unconfirmed')).toBeTruthy();
+  expect(view.container.querySelectorAll('[data-agent-bot-input-status]')).toHaveLength(0);
+  expect(screen.queryByText('bots.activity.phase.queued')).toBeNull();
+  expect(screen.queryByText('bots.duplex.inputFailed')).toBeNull();
+  expect(screen.queryByText('bots.duplex.unconfirmed')).toBeNull();
   const links = screen.getAllByRole('button', { name: 'bots.duplex.viewActivity' });
   expect(links).toHaveLength(3);
   fireEvent.click(links[0]!);
@@ -943,13 +943,23 @@ it('shows only the target icon and exposes the full title on hover and to screen
   expect(screen.getByText(title).closest('button')).toBe(button);
 });
 
-it('shows the localized failure reason beside a failed input status', () => {
+it('releases focus after opening a target so the hover footer can hide again', () => {
+  render(<AgentBotUserActivityFooter clientId="user-message" meta={{
+    rootId: 'target', state: 'completed', surface: 'agent-duplex',
+    targets: [{ rootId: 'target', state: 'completed', speakerLabel: 'Target' }],
+  }} botId="bot-1" sessionId="lead-1" />);
+  const button = screen.getByRole('button', { name: 'bots.duplex.viewActivity · Target' });
+  fireEvent.click(button);
+  expect(document.activeElement).not.toBe(button);
+});
+
+it('shows the localized failure reason without an input status label', () => {
   render(<AgentBotUserActivityFooter clientId="user-message" meta={{
     rootId: 'r-failed', state: 'failed', surface: 'agent-duplex',
     targets: [{ rootId: 'r-failed', state: 'failed',
       failureReason: '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable' }],
   }} botId="bot-1" sessionId="lead-1" />);
-  expect(screen.getByText('bots.duplex.inputFailed')).toBeTruthy();
+  expect(screen.queryByText('bots.duplex.inputFailed')).toBeNull();
   const reason = document.querySelector('[data-agent-bot-failure-reason]');
   expect(reason?.textContent).toBe('chat.subscriptionAccountError.unavailable');
   expect(reason?.getAttribute('title')).toBe('chat.subscriptionAccountError.unavailable');
@@ -992,7 +1002,7 @@ it('keeps the same supplement footer and button through routing, completion and 
     summaries={new Map([['older', { ...older, projects: [] }]])} />);
   expect(result.container.querySelector('[data-agent-bot-activity-footer]')).toBe(footer);
   expect(screen.getByRole('button', { name: 'bots.duplex.supplementActivity · Original goal' })).toBe(button);
-  expect(screen.getByText('bots.activity.archived')).toBeTruthy();
+  expect(screen.queryByText('bots.activity.archived')).toBeNull();
   expect(footer?.hasAttribute('data-chat-copy-exclude')).toBe(true);
   fireEvent.click(button);
   expect(h.openDmThreadTab).toHaveBeenLastCalledWith(expect.objectContaining({ rootClientId: 'older', title: 'Original goal' }));
@@ -1117,7 +1127,7 @@ it('quotes only each activity’s own verbatim part slice in BotChatReplyTarget 
   imageView.unmount();
 });
 
-it('renders a single status entry without sibling labels when transcript metadata scopes buddyParallel targets', () => {
+it('renders the target without an input status label when transcript metadata scopes buddyParallel targets', () => {
   const view = render(
     <AgentBotUserActivityFooter clientId="user-message"
       meta={{
@@ -1139,8 +1149,8 @@ it('renders a single status entry without sibling labels when transcript metadat
       }}
     />,
   );
-  expect(view.container.querySelectorAll('[data-agent-bot-input-status]')).toHaveLength(1);
-  expect(screen.getByText('bots.duplex.dispatched')).toBeTruthy();
+  expect(view.container.querySelectorAll('[data-agent-bot-input-status]')).toHaveLength(0);
+  expect(screen.queryByText('bots.duplex.dispatched')).toBeNull();
   expect(screen.queryByText('Goal 2')).toBeNull();
 });
 
@@ -1217,9 +1227,9 @@ it('shows a failed or interrupted unassigned input without linking a fictional a
     <AgentBotUserActivityFooter clientId="user-message" meta={{ rootId: 'direct', state: 'completed', surface: 'agent-duplex', targets: [] }}
       botId="bot-1" sessionId="lead-1" />
   </>);
-  expect(view.container.querySelectorAll('[data-agent-bot-input-status]')).toHaveLength(2);
+  expect(view.container.querySelectorAll('[data-agent-bot-input-status]')).toHaveLength(0);
   expect(screen.queryByText('bots.duplex.received')).toBeNull();
-  expect(screen.getByText('bots.duplex.inputFailed')).toBeTruthy();
-  expect(screen.getByText('bots.duplex.unconfirmed')).toBeTruthy();
+  expect(screen.queryByText('bots.duplex.inputFailed')).toBeNull();
+  expect(screen.queryByText('bots.duplex.unconfirmed')).toBeNull();
   expect(screen.queryByRole('button', { name: 'bots.duplex.viewActivity' })).toBeNull();
 });
