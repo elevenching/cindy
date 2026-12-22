@@ -359,6 +359,18 @@ describe('routeAgentBotInput with useMainChatTools', () => {
     expect(directToolInstructions).toContain('cindy-actions');
     expect(directToolInstructions).toContain('read_reference');
     expect(directToolInstructions).toContain('Never call write actions as MCP tools');
+    expect(directToolInstructions).toContain('Never put a reply field inside action objects');
+    expect(directToolInstructions).toContain('"new_goal":{"kind":"question"|"project","title":"...","description":"..."}');
+    expect(directToolInstructions).toContain('"project_path":null|listedPath');
+    expect(directToolInstructions).toContain('"mode":"now"|"if_ready"');
+    expect(directToolInstructions).toContain('"follow_ups":[{"goal_id":"...","action":"met"|"waiting"|"paused"|"continue","summary":"..."}]');
+    expect(directToolInstructions).toContain('manage_goal uses {"tool":"manage_goal"');
+    expect(directToolInstructions).toContain('open_task uses {"tool":"open_task","task_id":"..."}');
+    expect(directToolInstructions).toContain('When emitting dispatch_task, include a concise, non-empty reply');
+    expect(directToolInstructions).toContain('Action dispatch_task starts new work');
+    expect(directToolInstructions).toContain('When eventRules specifies a structured contract');
+    expect(directToolInstructions).toContain('Make replies self-contained and proportional to complexity.');
+    expect(directToolInstructions).toContain('Indexes persist until replaced/removed:');
     expect(directInstructions).toContain('Return minified JSON only');
     expect(directInstructions).toContain('No tool loops');
     expect(directInstructions).toContain('max 600 chars');
