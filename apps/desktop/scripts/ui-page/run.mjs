@@ -7,6 +7,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { execFile, execFileSync } from 'node:child_process';
+import { once } from 'node:events';
 import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium, _electron } from 'playwright-core';
@@ -28,6 +29,31 @@ const git = (args) =>
     stdio: ['ignore', 'pipe', 'pipe'],
     maxBuffer: 64 * 1024 * 1024,
   });
+
+function retireOnSharedContextAccess(page, owner) {
+  for (const name of ['context', 'clock', 'request']) {
+    const descriptor = Object.getOwnPropertyDescriptor(page, name);
+    if (descriptor && (!descriptor.configurable || !descriptor.writable)) {
+      owner.retire = true;
+      continue;
+    }
+    const original = page[name];
+    Object.defineProperty(page, name, {
+      configurable: true,
+      enumerable: descriptor?.enumerable ?? false,
+      get() {
+        owner.retire = true;
+        if (descriptor) Object.defineProperty(page, name, descriptor);
+        else delete page[name];
+        return original;
+      },
+      set(value) {
+        owner.retire = true;
+        Object.defineProperty(page, name, { value, writable: true, enumerable: true, configurable: true });
+      },
+    });
+  }
+}
 
 const bundlePrefix = (bundle) => `/b/${bundle.bundleDigest.slice(0, 16)}`;
 
@@ -490,15 +516,22 @@ export async function runPlan(plan, options, externalSignal) {
           await launching?.catch(() => {});
           if (app) {
             const child = app.process();
-            const force = setTimeout(() => {
-              if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
-            }, 4000);
-            try {
-              await app.close();
-            } finally {
-              clearTimeout(force);
+            const running = () => child.exitCode === null && child.signalCode === null;
+            if (running()) {
+              const exited = once(child, 'exit');
+              exited.catch(() => {});
+              const force = setTimeout(() => {
+                if (running()) child.kill('SIGKILL');
+              }, 4000);
+              const closing = app.close();
+              closing.catch(() => {});
+              try {
+                await Promise.race([closing, exited]);
+              } finally {
+                if (running()) await exited;
+                clearTimeout(force);
+              }
             }
-            assert(child.exitCode !== null || child.signalCode !== null, 'Electron still running');
           } else if (browser) await browser.close();
           summary.cleanup.runtimeClosed = true;
         })());
@@ -588,43 +621,6 @@ export async function runPlan(plan, options, externalSignal) {
     if (options.compare) summary.compare = { ref: options.compare };
 
     let electronExecutablePromise;
-    let electronContextDirty = false;
-    const watchedTargets = new WeakSet();
-    const markDirtyOnCall = (target, methods) => {
-      if (!target || typeof target !== 'object' || watchedTargets.has(target)) return;
-      watchedTargets.add(target);
-      for (const method of methods) {
-        const original = target[method];
-        if (typeof original !== 'function') continue;
-        target[method] = function (...args) {
-          electronContextDirty = true;
-          return original.apply(this, args);
-        };
-      }
-    };
-    const watchElectronPage = (page) => {
-      page.on('requestfailed', (request) => {
-        if (new URL(request.url()).origin !== origin) current.blocked.push(request.url());
-      });
-      markDirtyOnCall(page.clock, ['install']);
-      const ctx = page.context();
-      markDirtyOnCall(ctx, [
-        'addInitScript',
-        'route',
-        'routeWebSocket',
-        'unroute',
-        'exposeFunction',
-        'exposeBinding',
-        'grantPermissions',
-        'clearPermissions',
-        'setExtraHTTPHeaders',
-        'addCookies',
-        'clearCookies',
-        'setOffline',
-        'setGeolocation',
-      ]);
-      markDirtyOnCall(ctx.clock, ['install']);
-    };
 
     const launchRuntime = (size) => measure('launchMs', async () => {
       const launchTimeout = Math.max(options.timeout, 15_000);
@@ -669,9 +665,8 @@ export async function runPlan(plan, options, externalSignal) {
               if (!ownListeners.get(name).includes(listener)) process.off(name, listener);
         }
         controller.signal.throwIfAborted();
-        electronContextDirty = false;
-        electronPage = await app.firstWindow({ timeout: launchTimeout });
-        watchElectronPage(electronPage);
+        electronPage = await app.firstWindow({ timeout: options.timeout });
+        summary.electronLaunches = (summary.electronLaunches ?? 0) + 1;
         summary.versions = await app.evaluate(() => ({
           electron: process.versions.electron,
           chrome: process.versions.chrome,
@@ -691,59 +686,31 @@ export async function runPlan(plan, options, externalSignal) {
     });
     await launchRuntime(plan.pages[0].variants[0].viewport);
 
-    let usedElectronWindow = false;
+    const maxSessionPartitions = 16;
+    let runtime = { windowsUsed: 0, retire: false };
     const freshElectronPage = async (size) => {
-      let relaunched = !usedElectronWindow;
-      if (usedElectronWindow) {
-        const needsRelaunch =
-          electronContextDirty ||
-          !app ||
-          app.process().exitCode !== null ||
-          !electronPage ||
-          electronPage.isClosed();
-        if (needsRelaunch) {
-          await measure('closeMs', stopRuntime);
-          app = undefined;
-          electronPage = undefined;
-          stopping = undefined;
-          await launchRuntime(size);
-          relaunched = true;
-        } else {
-          const nextWindow = app.waitForEvent('window', { timeout: options.timeout });
-          try {
-            await app.evaluate(({ app: electronApp }, viewport) => {
-              electronApp.emit('ui-check:create-window', viewport);
-            }, size);
-            electronPage = await nextWindow;
-          } catch (error) {
-            nextWindow.catch(() => {});
-            throw error;
-          }
-          watchElectronPage(electronPage);
-          await app.evaluate(async ({ BrowserWindow, session }, viewport) => {
-            const active =
-              globalThis.__uiCheckActiveWindow ?? BrowserWindow.getAllWindows().at(-1);
-            const closing = [];
-            for (const win of BrowserWindow.getAllWindows()) {
-              if (win === active || win.isDestroyed()) continue;
-              closing.push(new Promise((resolve) => win.once('closed', resolve)));
-              win.destroy();
-            }
-            await Promise.all(closing);
-            const ownSession = session.fromPartition('ui-check');
-            await ownSession.clearStorageData();
-            await ownSession.clearCache();
-            active.setContentSize(viewport.width, viewport.height);
-          }, size);
-        }
+      if (runtime.retire || runtime.windowsUsed >= maxSessionPartitions || !electronPage || electronPage.isClosed()) {
+        await measure('closeMs', stopRuntime);
+        app = undefined;
+        electronPage = undefined;
+        stopping = undefined;
+        await launchRuntime(size);
+        runtime = { windowsUsed: 0, retire: false };
+      } else if (runtime.windowsUsed) {
+        electronPage = undefined;
+        [electronPage] = await Promise.all([
+          app.waitForEvent('window', { timeout: options.timeout }),
+          app.evaluate(({ app }, viewport) => {
+            if (!app.emit('ui-check:replace-window', viewport))
+              throw new Error('Missing UI window factory');
+          }, size),
+        ]);
+        controller.signal.throwIfAborted();
       }
-      usedElectronWindow = true;
-      if (relaunched) {
-        await app.evaluate(({ BrowserWindow }, viewport) => {
-          const active = globalThis.__uiCheckActiveWindow ?? BrowserWindow.getAllWindows()[0];
-          active.setContentSize(viewport.width, viewport.height);
-        }, size);
-      }
+      runtime.windowsUsed++;
+      await app.evaluate(({ BrowserWindow }, viewport) => {
+        BrowserWindow.getAllWindows()[0].setContentSize(viewport.width, viewport.height);
+      }, size);
       return electronPage;
     };
 
@@ -771,6 +738,11 @@ export async function runPlan(plan, options, externalSignal) {
       };
       page.on('pageerror', onError);
       page.on('console', onConsole);
+      const blocked = [];
+      const onRequestFailed = (request) => {
+        if (new URL(request.url()).origin !== origin) blocked.push(request.url());
+      };
+      if (app) page.on('requestfailed', onRequestFailed);
       Object.assign(opened, {
         page,
         context,
@@ -778,11 +750,12 @@ export async function runPlan(plan, options, externalSignal) {
         detach: () => {
           page.off('pageerror', onError);
           page.off('console', onConsole);
+          page.off('requestfailed', onRequestFailed);
         },
       });
       if (app) await writeBundle(path.join(scratch, 'bundle'), bundle);
       current.bundle = bundle;
-      current.blocked = [];
+      current.blocked = blocked;
       current.context = {
         page: variant.page,
         case: variant.case,
@@ -814,6 +787,9 @@ export async function runPlan(plan, options, externalSignal) {
         });
       const startupError = await page.evaluate(() => document.documentElement.dataset.uiPageError);
       if (startupError) throw new Error(`page failed to start: ${startupError}`);
+      if (app && options.mode !== 'preview') {
+        retireOnSharedContextAccess(page, runtime);
+      }
       await definition.ready?.(page);
       await page.evaluate(async () => {
         await document.fonts.ready;
@@ -851,6 +827,7 @@ export async function runPlan(plan, options, externalSignal) {
       };
       let opened;
       let timer;
+      let onAbort;
       let work;
       let timedOut = false;
       let interrupted = false;
@@ -980,7 +957,6 @@ export async function runPlan(plan, options, externalSignal) {
             if (role === 'after') await definition.check?.call(definition, page, ui);
             else
               await definition.check?.call(definition, page, ui).catch((error) => {
-                if (app) electronContextDirty = true;
                 result.warnings.push(
                   `check on ${options.compare} stopped: ${String(error.message).split('\n')[0]}`,
                 );
@@ -1006,20 +982,24 @@ export async function runPlan(plan, options, externalSignal) {
               reject(error);
               if (launching || (app && !electronPage)) controller.abort(error);
               else if (opened?.context) void opened.context.close().catch(() => {});
-              else if (app)
+              else if (app) {
+                const timedOutApp = app;
                 void Promise.race([
                   electronPage.goto('about:blank'),
                   delay(3000).then(() => Promise.reject(new Error('renderer hung'))),
-                ]).catch(() => stopRuntime().catch(() => {}));
+                ]).catch(() => {
+                  if (app === timedOutApp) return stopRuntime().catch(() => {});
+                });
+              }
             }, timeout);
           }),
           new Promise((_, reject) => {
-            const stop = () => {
+            onAbort = () => {
               interrupted = true;
               reject(controller.signal.reason);
             };
-            if (controller.signal.aborted) stop();
-            controller.signal.addEventListener('abort', stop, { once: true });
+            if (controller.signal.aborted) onAbort();
+            else controller.signal.addEventListener('abort', onAbort, { once: true });
           }),
         ]);
         mergeAudits();
@@ -1043,6 +1023,7 @@ export async function runPlan(plan, options, externalSignal) {
         result.status = role === 'before' ? 'before-failed' : 'failed';
       } finally {
         clearTimeout(timer);
+        controller.signal.removeEventListener('abort', onAbort);
         if (timedOut || interrupted) {
           const settled = await Promise.race([
             work.then(
@@ -1061,20 +1042,7 @@ export async function runPlan(plan, options, externalSignal) {
             controller.abort(error);
           }
         }
-        if (
-          app &&
-          (timedOut ||
-            interrupted ||
-            result.status === 'failed' ||
-            result.status === 'before-failed' ||
-            result.errors.length > 0 ||
-            (opened?.errors?.length ?? 0) > 0 ||
-            !electronPage ||
-            electronPage.isClosed() ||
-            app.process().exitCode !== null)
-        ) {
-          electronContextDirty = true;
-        }
+        if (app && result.status !== 'passed' && result.status !== 'captured') runtime.retire = true;
         opened?.detach?.();
         if (opened?.context) await opened.context.close().catch(() => {});
         result.timings.totalMs = Math.round(performance.now() - started);
@@ -1166,7 +1134,7 @@ export async function runPlan(plan, options, externalSignal) {
               ];
             }),
           });
-          if (app && app.process().exitCode !== null)
+          if (app && (app.process().exitCode !== null || app.process().signalCode !== null))
             throw new Error('Electron exited during the run');
         }
       }

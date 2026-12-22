@@ -62,7 +62,7 @@ describe('NewMakerDraftRoute worktree send flow', () => {
     expect(restoreHelper).toBeGreaterThan(-1);
     expect(saveDraft).toBeGreaterThan(failedCard);
     expect(restoreText).toBeGreaterThan(restoreHelper);
-    const draftSnapshot = source.lastIndexOf('const preNavDraftDoc = ', restoreHelper);
+    const draftSnapshot = source.lastIndexOf('const sourceDraft = submission.draft;', restoreHelper);
     expect(draftSnapshot).toBeGreaterThan(-1);
     expect(draftSnapshot).toBeLessThan(restoreHelper);
     expect(source.slice(draftSnapshot, restoreHelper)).toContain(

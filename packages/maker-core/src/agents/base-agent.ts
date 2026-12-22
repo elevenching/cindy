@@ -35,7 +35,7 @@ import type {
 } from '../types/capabilities.js';
 import type { CapabilityRoutingPolicy } from '../types/capability-routing.js';
 import { NotSupportedError } from '../types/capabilities.js';
-import type { AgentCredentialMode, AuthLoginOptions } from '../interfaces/auth-adapter.js';
+import type { AgentCredentialMode, AuthLoginOptions, CodexAccountReadRetryIdentity } from '../interfaces/auth-adapter.js';
 import { NATIVE_SUBSCRIPTION_ACCOUNT, type NativeSubscriptionAccount } from '../interfaces/auth-adapter.js';
 import type {
   MemoryStatus,
@@ -229,6 +229,7 @@ export type PiGatewayModelSpec = Pick<
 >;
 
 export interface PiNativeProviderSpec {
+  nativeAuth?: { file: string; assertCurrent(): void; persistSessionAuth?(sessionFile: string): void };
   adapterProvider?: string;
   id: string;
   sourceProviderId?: string;
@@ -1562,6 +1563,7 @@ export type AgentMcpSyncResult =
   | { status: 'unsupported' };
 
 export interface AgentSessionHandle {
+  revalidateCodexAccountReadRetry?(identity: CodexAccountReadRetryIdentity): Promise<() => void>;
   setSubscriptionTurnGuard?(admit: () => AbortSignal | undefined): void;
   guardRemoteRunForArchive?(runId: string, phase: 'check' | 'seal'): boolean;
   readonly appliedHostedStartupSelection?: AppliedRemoteRuntimeSelection;
@@ -1709,9 +1711,11 @@ export interface AgentSessionHandle {
   flushPendingAutoCompact?(timeoutMs?: number, signal?: AbortSignal): Promise<boolean>;
 
   getSessionTree?(): Promise<SessionTreeSnapshot>;
+  readonly navigationDispatchGuard?: boolean;
   navigateSessionTree?(
     entryId: string,
     options?: NavigateSessionTreeOptions,
+    beforeDispatch?: () => void,
   ): Promise<NavigateSessionTreeResult>;
 
   setFastMode?(enabled: boolean | 'ultrafast'): Promise<void>;

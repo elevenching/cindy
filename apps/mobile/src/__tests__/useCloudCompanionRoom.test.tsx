@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 vi.mock('@/session/durableOutboxFiles', () => ({ durableOutboxUploadUri: vi.fn(), removeOutboxFiles: vi.fn() }));
 vi.mock('@/session/nativeBackgroundUpload', () => ({ acknowledgeNativeBackgroundUpload: vi.fn(), cancelNativeBackgroundUpload: vi.fn() }));
-const h = vi.hoisted(() => ({ owner: 'owner:1:global', current: true, directSend: vi.fn(), endpoint: vi.fn(), posted: vi.fn(), addOutbox: vi.fn(), companionRoom: vi.fn(), history: vi.fn(), media: vi.fn(), disk: new Map<string, string>(), appStateListeners: new Set<(state: string) => void>() }));
+const h = vi.hoisted(() => ({ owner: 'owner:1:global', current: true, directSend: vi.fn(), endpoint: vi.fn(), posted: vi.fn(), addOutbox: vi.fn(), companionRoom: vi.fn(), companionClearBoundary: vi.fn(), history: vi.fn(), media: vi.fn(), disk: new Map<string, string>(), appStateListeners: new Set<(state: string) => void>() }));
 vi.mock('@/session/historyDiskStoreExpo', () => ({ createHistoryDiskIO: () => ({
   read: async (key: string) => h.disk.get(key) ?? null,
   write: async (key: string, value: string) => { h.disk.set(key, value); },
@@ -28,7 +28,7 @@ const emptyOutbox: never[] = [];
 vi.mock('@/chat/useChatServer', async () => {
   const { useMemo } = await import('react');
   return { useChatClient: () => useMemo(() => ({ owner: h.owner, enabled: true, current: () => h.current, endpoint: h.endpoint, subscribePosted: h.posted,
-    client: { agentBotDirectSend: h.directSend, companionRoom: h.companionRoom, history: h.history, media: h.media } }), [h.owner]) };
+    client: { agentBotDirectSend: h.directSend, companionRoom: h.companionRoom, companionClearBoundary: h.companionClearBoundary, history: h.history, media: h.media } }), [h.owner]) };
 });
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { clearHistoryDisk } from '@/session/remoteHistoryDiskCache';
@@ -47,7 +47,7 @@ beforeEach(async () => {
   setMobileAuthOwner(null); peekCloudConversation('actor'); await clearHistoryDisk(); setMobileAuthOwner('owner');
   vi.resetAllMocks(); h.owner = 'owner:1:global'; h.current = true; h.appStateListeners.clear();
   h.directSend.mockResolvedValue(false); h.endpoint.mockRejectedValue(new Error('offline'));
-  h.companionRoom.mockResolvedValue(ROOM); h.history.mockResolvedValue({ messages: [], before: null });
+  h.companionRoom.mockResolvedValue(ROOM); h.companionClearBoundary.mockResolvedValue(null); h.history.mockResolvedValue({ messages: [], before: null });
   root = createRoot(document.createElement('div'));
 });
 afterEach(() => act(() => root.unmount()));
@@ -193,4 +193,52 @@ it('uses a stable direct-room outbox operation and protects it across owner chan
   h.current = false;
   await expect(result.send({ clientId: 'phone-send-2', text: 'Wrong account' })).rejects.toThrow('CHAT_SEND_UNAVAILABLE');
   expect(h.addOutbox).toHaveBeenCalledTimes(1);
+});
+
+it('filters pre-clear cloud messages on reload and loadOlder, clamps before, and persists clearedAtMs', async () => {
+  const clearAt = Date.parse('2026-08-10T00:10:00Z');
+  const msg = (id: string, seq: string, createdAt: string) => ({
+    id,
+    seq,
+    createdAt,
+    authorId: 'actor',
+    content: [{ type: 'text', text: id }],
+  });
+  h.companionClearBoundary.mockResolvedValueOnce(clearAt);
+  h.history.mockResolvedValueOnce({
+    messages: [
+      msg('m3', '3', '2026-08-10T00:20:00Z'),
+      msg('m2', '2', '2026-08-10T00:15:00Z'),
+    ],
+    before: '2',
+    historyRevision: 'A',
+  });
+  await render();
+  expect(result.messages.map(m => m.id)).toEqual(['m3', 'm2']);
+  expect(result.before).toBe('2');
+  expect(peekCloudConversation('actor')?.clearedAtMs).toBe(clearAt);
+
+  h.history.mockResolvedValueOnce({
+    messages: [
+      msg('m1', '1', '2026-08-10T00:12:00Z'),
+      msg('m0', '0', '2026-08-10T00:10:00Z'),
+    ],
+    before: '0',
+    historyRevision: 'A',
+  });
+  await act(async () => { await result.loadOlder(); });
+  expect(result.messages.map(m => m.id)).toEqual(['m3', 'm2', 'm1']);
+  expect(result.before).toBeNull();
+
+  const laterClear = Date.parse('2026-08-10T00:16:00Z');
+  h.companionClearBoundary.mockResolvedValueOnce(laterClear);
+  h.history.mockResolvedValueOnce({
+    messages: [msg('m4', '4', '2026-08-10T00:25:00Z')],
+    before: '4',
+    historyRevision: 'A',
+  });
+  await act(async () => { await result.reload(); });
+  expect(result.messages.map(m => m.id)).toEqual(['m4', 'm3']);
+  expect(result.before).toBeNull();
+  expect(peekCloudConversation('actor')?.clearedAtMs).toBe(laterClear);
 });

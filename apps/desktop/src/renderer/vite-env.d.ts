@@ -850,6 +850,7 @@ interface CCAgentStreamEvent {
   agentMeta?: import('@/lib/ccAgent.types').AgentMeta;
   /** Host-owned SDK boundary claim; claimed done/status events are not product completion. */
   turnContinuationId?: number;
+  hostTurn?: { runtime: string; seq: number };
   /** Idle/host compact is not a product turn; must not finalize live streaming. */
   turnScope?: 'turn' | 'background';
   /**
@@ -1306,6 +1307,12 @@ interface ElectronAPI {
   };
 
   hostClientMode?: boolean;
+  firstServiceConnection?: boolean;
+  unattendedService?: {
+    readonly active: boolean;
+    openAssistant(): Promise<'opened' | 'unavailable'>;
+  };
+  readonly mcpAppRetentionV2?: boolean;
   hostConnection?: import('@cindy/maker-shared/host-event-stream').HostConnectionApi;
   performanceTrace: import('../shared/performanceTrace').PerformanceTraceAPI;
   localAgent: import('../shared/localAgent').LocalAgentSettingsApi;
@@ -1946,6 +1953,9 @@ interface ElectronAPI {
         iconDataUrl?: string;
         sessionId: string;
         url: string;
+        reuseExisting?: true;
+        slot?: string;
+        reload?: true;
       }) => void,
     ) => () => void;
     /**
@@ -2394,6 +2404,7 @@ interface ElectronAPI {
     setDetached: (
       detached: boolean,
       handoff?: import('../shared/rightSidebarWindow').RsbWindowTabHandoff,
+      phase?: import('../shared/sidebarTabWindow').SidebarReturnPhase,
     ) => Promise<{ detached: boolean; lastOpen: boolean; open: boolean }>;
     /** 子窗口 mount 时拉主窗上报的渲染上下文(main 缓存的最后一份)。 */
     getContext: () => Promise<{
@@ -2488,7 +2499,7 @@ interface ElectronAPI {
     focus: (
       tabId: string,
       options?: import('../shared/sidebarTabWindow').SidebarTabWindowFocusOptions,
-    ) => Promise<void>;
+    ) => Promise<import('../shared/sidebarTabWindow').SidebarTabWindowFocusResult | void>;
     closeForTab: (tabId: string) => Promise<void>;
     /** 主窗口:把弹在独立窗口里的全局页签交回侧栏(任务页签不支持)。 */
     returnTab?: (tabId: string) => Promise<boolean>;
@@ -2584,6 +2595,7 @@ interface ElectronAPI {
   ccSetDebugNet: (enabled: boolean) => Promise<{ ok: true }>;
   /** 网关凭据自动下发(model-access,类型见 shared/modelAccess.ts)。 */
   modelAccess: {
+    getByokGroupQuota: () => Promise<import('../shared/modelAccess').ByokGroupQuotaSnapshot | null>;
     getByokStatus: () => Promise<import('../shared/modelAccess').ByokStatus>;
     retryByok: (pluginId?: string) => Promise<import('../shared/modelAccess').ByokRetryStatus>;
     getStatus: () => Promise<ModelAccessStatusPayload>;
@@ -3705,7 +3717,7 @@ interface ElectronAPI {
         | { type: 'installed-plugin'; ghostId?: string }
         | { type: 'ask'; plugin?: string; namespace?: string | null; prompt?: string }
         | { type: 'gift-card'; code: string }
-        | { type: 'settings-navigation'; target: import('@cindy/maker-shared/settings-navigation').SettingsNavigationTarget; orgImConnect?: 'wecom' }
+        | { type: 'settings-navigation'; target: import('@cindy/maker-shared/settings-navigation').SettingsNavigationTarget; orgImConnect?: 'wecom' | 'dingtalk' }
         | { type: 'plugin-engine-settings'; engineKey: string }
         | { type: 'device-management' }
         | { type: 'settings'; tab: 'voice-input' | 'providers' | 'billing' | 'remote-control' | 'builtin-tools' | 'im-bot' | 'model-groups'; focusDeviceId?: string; connect?: string; intent?: 'topup'; imGroup?: 'cindy' | 'personal'; imApp?: 'wechat' | 'feishu' | 'telegram' | 'slack' | 'discord' | 'wecom' | 'dingtalk' | 'x' },
@@ -3736,7 +3748,7 @@ interface ElectronAPI {
     | { type: 'installed-plugin'; ghostId?: string }
     | { type: 'ask'; plugin?: string; namespace?: string | null; prompt?: string }
     | { type: 'gift-card'; code: string }
-    | { type: 'settings-navigation'; target: import('@cindy/maker-shared/settings-navigation').SettingsNavigationTarget; orgImConnect?: 'wecom' }
+    | { type: 'settings-navigation'; target: import('@cindy/maker-shared/settings-navigation').SettingsNavigationTarget; orgImConnect?: 'wecom' | 'dingtalk' }
     | { type: 'plugin-engine-settings'; engineKey: string }
     | { type: 'device-management' }
     | { type: 'settings'; tab: 'voice-input' | 'providers' | 'billing' | 'remote-control' | 'builtin-tools' | 'im-bot' | 'model-groups'; focusDeviceId?: string; connect?: string; intent?: 'topup'; imGroup?: 'cindy' | 'personal'; imApp?: 'wechat' | 'feishu' | 'telegram' | 'slack' | 'discord' | 'wecom' | 'dingtalk' | 'x' }
@@ -4662,6 +4674,7 @@ interface ElectronAPI {
     scan: (params: { draftUrls: string[]; scope?: 'remote-media' }) => Promise<{
       success: boolean;
       error?: string;
+      protectionComplete?: boolean;
       zeroRef: { count: number; bytes: number; hashes: string[]; protectedCount: number };
       cache: {
         totalBytes: number;
@@ -4815,6 +4828,8 @@ interface ElectronAPI {
    *  that fired before the renderer had a chance to subscribe). */
   getFullscreenState: () => Promise<boolean>;
   toggleFullscreen: () => Promise<boolean>;
+
+  onWallpaperOcclusionChange?: (callback: (occluded: boolean) => void) => () => void;
 
   /** 窗口是否对用户不可见(最小化 / hide)。装饰动画闸门用它兜底 ——
    *  backgroundThrottling 关闭时 document.visibilityState 会一直停在 visible。 */
@@ -5234,7 +5249,7 @@ interface ElectronAPI {
     }>;
     syncCodexAuth: (id: string) => Promise<{
       ok: true;
-      daemonRestart: { ok: true } | { ok: false; reason: 'pkill_failed'; detail?: string };
+      daemonRestart: { ok: true; deferred?: true } | { ok: false; reason: 'pkill_failed'; detail?: string };
     }>;
     // SSH key setup wizard
     listLocalKeys: () => Promise<{ keys: LocalSshKeyInfo[] }>;
@@ -5382,7 +5397,7 @@ interface ElectronAPI {
       enabled: boolean,
     ) => Promise<{ hook: import('../shared/hookControlIpc').SlackHookView }>;
     setProviderEnabled: (
-      provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom',
+      provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk',
       enabled: boolean,
     ) => Promise<{ hook: import('../shared/hookControlIpc').SlackHookView }>;
     /** 把一个本机目录加进项目列表(侧栏与 IM 机器人共用)。 */
@@ -5394,12 +5409,12 @@ interface ElectronAPI {
       Promise<{ hook: import('../shared/hookControlIpc').SlackHookView }>;
     /** 官方渠道交给哪位伙伴(可选：旧 preload 没有), 与调用方上次看到的值比较后写入。 */
     setProviderCompanion?: (
-      provider: 'slack' | 'telegram' | 'feishu' | 'discord' | 'x' | 'wecom',
+      provider: 'slack' | 'telegram' | 'feishu' | 'discord' | 'x' | 'wecom' | 'dingtalk',
       botId: string | null,
       expectedBotId: string | null,
     ) => Promise<{ hook: import('../shared/hookControlIpc').SlackHookView }>;
     setProviderDefaultWorkspace: (
-      provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom',
+      provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk',
       alias: string | null,
     ) => Promise<{ hook: import('../shared/hookControlIpc').SlackHookView }>;
     bindRevoke: () => Promise<{ ok: true }>;
@@ -5417,22 +5432,22 @@ interface ElectronAPI {
     ) => Promise<{ hook: import('../shared/hookControlIpc').SlackHookView }>;
     cancelPendingBind: () => Promise<{ hook: import('../shared/hookControlIpc').SlackHookView }>;
     providerBindStart: (
-      provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom',
+      provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk',
       scopeId?: string,
     ) => Promise<{ hook: import('../shared/hookControlIpc').SlackHookView }>;
     providerBindCancel: (
-      provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom',
+      provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk',
     ) => Promise<{ hook: import('../shared/hookControlIpc').SlackHookView }>;
     providerBindSelect: (
-      provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom',
+      provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk',
       bindingId?: string,
     ) => Promise<{ hook: import('../shared/hookControlIpc').SlackHookView }>;
     providerBindRevoke: (
-      provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom',
+      provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk',
       bindingId?: string,
     ) => Promise<{ hook: import('../shared/hookControlIpc').SlackHookView }>;
     openProviderAction: (
-      provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom',
+      provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk',
       action: import('../shared/hookControlIpc').ProviderOpenAction,
       scopeId?: string,
     ) => Promise<{ ok: true }>;
@@ -5446,6 +5461,9 @@ interface ElectronAPI {
     onSharedProjectPrefsChanged: (
       cb: (view: import('../shared/hookControlIpc').SharedProjectPrefsView) => void,
     ) => () => void;
+    listFeishuGroups?: (appId: string) => Promise<{ groups: import('../shared/feishuGroupSettings').FeishuMentionedGroup[]; hook?: import('../shared/hookControlIpc').SlackHookView }>;
+    setFeishuGroupSettings?: (appId: string, settings: import('../shared/feishuGroupSettings').FeishuGroupSettings) =>
+      Promise<{ hook: import('../shared/hookControlIpc').SlackHookView }>;
     getTelegramBehavior: (bindingId: string) => Promise<{
       behavior: import('../shared/hookControlIpc').TelegramHookBehaviorState;
     }>;
@@ -5805,6 +5823,9 @@ interface ElectronAPI {
       schedule: (
         input: import('../shared/localDbMaintenance').DbSlimmingScheduleInput,
       ) => Promise<import('../shared/localDbMaintenance').DbSlimmingScheduleResult>;
+      restartOutcome: (
+        attempt: string,
+      ) => Promise<import('../shared/localDbMaintenance').DbSlimmingRestartOutcomeResult>;
       getLastResult: () => Promise<import('../shared/localDbMaintenance').DbSlimmingResult | null>;
       openLastBackupDirectory: () => Promise<{ opened: boolean }>;
       getStartupProgress: () => Promise<
@@ -5968,7 +5989,12 @@ interface ElectronAPI {
         cancel: (
           botId: string,
         ) => Promise<import('../shared/workspaceMigration').WorkspaceMigrationStatus>;
-        restart: (botId: string) => Promise<{ relaunching: boolean }>;
+        restart: (
+          botId: string,
+        ) => Promise<import('../shared/workspaceMigration').WorkspaceMigrationRestartResult>;
+        restartOutcome: (
+          attempt: string,
+        ) => Promise<import('../shared/workspaceMigration').WorkspaceMigrationRestartOutcomeResult>;
         getStartupProgress: () => Promise<
           import('../shared/workspaceMigration').WorkspaceMigrationStartupProgress | null
         >;
@@ -6365,6 +6391,10 @@ interface ElectronAPI {
         sessionId: string,
         opts?: { limit?: number; before?: string; beforeTs?: number },
       ) => Promise<import('@/lib/ccAgent.types').Message[]>;
+      navIndex: (
+        sessionId: string,
+        opts?: import('../shared/messageNavIndex').NavIndexPageOptions,
+      ) => Promise<import('../shared/messageNavIndex').NavIndexPageResult>;
       estimatedSessionValue: (sessionId: string, options?: { includeBreakdown?: boolean; clientId?: string }) => Promise<{
         costBreakdown?: import('@cindy/maker-shared/usage-cost-details').UsageCostRow[];
         totalValueMoney?: import('../shared/regionalMoney').RegionalMoney | null;
@@ -6567,6 +6597,7 @@ interface ElectronAPI {
       defaultPath?: string;
       writableGrantScope?: string;
       projectGrantScope?: string;
+      sessionShareDraftId?: string;
     }) => Promise<{
       success: boolean;
       path: string | null;
@@ -6953,7 +6984,7 @@ interface ElectronAPI {
     /** 通用 OAuth 供应商（目录 auth.oauth 描述符驱动）登录 / 登出 / 取消。 */
     providerOAuthLogin: (
       providerId: string,
-      options?: { ownerId?: string; method?: 'browser' | 'device' },
+      options?: { ownerId?: string; method?: 'browser' | 'device' | 'local' },
     ) => Promise<{ ok: boolean; reason?: string }>;
     providerOAuthLogout: (
       providerId: string,
@@ -7659,7 +7690,7 @@ interface ElectronAPI {
       setHold: (
         sessionId: string,
         clientId: string | null,
-        opts?: { expectedClearBoundaryMs?: number | null },
+        opts?: { expectedClearBoundaryMs?: number | null; releaseClientId?: string },
       ) => Promise<import('../shared/agentInputQueue').AgentInputProjection>;
       clearSession: (
         sessionId: string,

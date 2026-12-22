@@ -56,6 +56,19 @@ it('routes detached file previews and thumbnails through their dedicated IPCs', 
   ]);
 });
 
+it('lists last-turn changes in detached reviews without exposing mutations', async () => {
+  await import('../../../preload/sidebarWindowPreload');
+  const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];
+  expect(api.maker.listTurnChangeSets).toBeTypeOf('function');
+  const rows = [{ id: 'turn-1', anchorClientId: 'user-1' }];
+  bridge.invoke.mockClear().mockResolvedValueOnce(rows);
+  await expect(api.maker.listTurnChangeSets('session-1')).resolves.toBe(rows);
+  expect(bridge.invoke).toHaveBeenCalledExactlyOnceWith('maker:turn-change-sets:list', 'session-1');
+  expect(api.maker.applyTurnChangeSet).toBeUndefined();
+  bridge.invoke.mockRejectedValueOnce(new Error('read failed'));
+  await expect(api.maker.listTurnChangeSets('session-1')).rejects.toThrow('read failed');
+});
+
 it('reads indexed thread pages through the detached sidebar preload', async () => {
   await import('../../../preload/sidebarWindowPreload');
   const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];
@@ -233,6 +246,24 @@ it('streams inline dictation through the detached window without granting global
   for (const key of ['setGlobalShortcut', 'pasteIntoFocusedTarget', 'setModelSelection', 'getHistory', 'migrateLegacyRendererData']) {
     expect(voice).not.toHaveProperty(key);
   }
+});
+
+it('lets the detached tab composer dictate through the voice input bridge', async () => {
+  await import('../../../preload/sidebarWindowPreload');
+  const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];
+  const receive = vi.fn();
+  const release = api.voiceInput.onEvent(receive);
+  const [, deliver] = bridge.on.mock.calls.findLast(([channel]) => channel === 'voice-input:event')!;
+  bridge.invoke.mockClear().mockResolvedValueOnce({ ok: true, runId: 'run-1' });
+  await expect(api.voiceInput.start({ recordingId: 'rec-1' })).resolves.toEqual({ ok: true, runId: 'run-1' });
+  expect(bridge.invoke).toHaveBeenCalledExactlyOnceWith('voice-input:start', { recordingId: 'rec-1' });
+  const pcm16k = new ArrayBuffer(8);
+  api.voiceInput.appendAudio({ pcm16k });
+  expect(bridge.send).toHaveBeenCalledWith('voice-input:audio', { pcm16k });
+  deliver({}, { type: 'transcript', runId: 'run-1' });
+  expect(receive).toHaveBeenCalledExactlyOnceWith({ type: 'transcript', runId: 'run-1' }, undefined);
+  release();
+  expect(bridge.removeListener).toHaveBeenCalledWith('voice-input:event', deliver);
 });
 
 let source = '';
@@ -526,7 +557,7 @@ describe('sidebar nested namespace contract', () => {
     );
     expect(exposedNestedKeys(localDbBody, 'messages')).toEqual(
       expect.arrayContaining([
-        'list', 'around', 'aroundClientId', 'estimatedSessionValue',
+        'list', 'around', 'aroundClientId', 'navIndex', 'estimatedSessionValue',
         'onCreated', 'onDeleted', 'onErrorPersisted',
       ]),
     );
@@ -542,7 +573,7 @@ describe('sidebar nested namespace contract', () => {
   });
   it('maker capability contract', () => {
     expect(makerKeys).toEqual(expect.arrayContaining([
-      'getTurnChangeSets', 'getWorkflowProgress', 'listSessionBackgroundTasks', 'stopAgentTask',
+      'listTurnChangeSets', 'getTurnChangeSets', 'getWorkflowProgress', 'listSessionBackgroundTasks', 'stopAgentTask',
       'getPendingInteractions', 'listBotGroups', 'getBotGroup', 'stopBotGroupRound',
       'onBotGroupChanged', 'chatServer', 'send', 'input',
     ]));

@@ -199,7 +199,7 @@ export function PinnedPlanPanel({
       <TodoListCard
         key={insertion.key}
         todos={insertion.todos}
-        animated={animated}
+        animated={animated && !retired}
         maxWidth={width}
         onDismiss={() => setDismissedSnapshotIdentity(snapshotIdentity)}
       />

@@ -27,6 +27,7 @@ import { cloudRemoteBots, withoutShadowedBots } from './companionCloudPresentati
 import { useCompanionCloud } from './companionCloudStore';
 import { useBotProfiles } from './botStore';
 import { useRemoteBots } from './useRemoteBots';
+import { settleUserSidebarOpen } from '@/features/right-sidebar/lib/sidebarTabLimit';
 
 export interface BotTaskSessionRef {
   row: BotDelegationView | null;
@@ -193,13 +194,13 @@ export function useBotTaskSession(card: BotCollaborationMeta, sessionId?: string
       parentSessionId &&
       parentPartner
     ) {
-      void openBotGlanceTab({
+      void settleUserSidebarOpen(openBotGlanceTab({
         sessionId: parentSessionId,
         bot: parentPartner,
         selectedTaskId: targetId,
         selectedTaskDeviceId: session ? session.deviceLinkDeviceId ?? null : sourceDevice ?? null,
         userInitiated: true,
-      });
+      }));
       return;
     }
     const current = beginSidebarSelection();

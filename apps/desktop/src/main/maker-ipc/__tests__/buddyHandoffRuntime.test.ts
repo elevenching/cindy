@@ -137,6 +137,7 @@ describe('converged buddy handoff skill and account rules across all entry point
       id,
       instanceId: `inst-${id}`,
       isTurnRunning: () => false,
+      getTurnControlSnapshot: () => ({ active: false }),
       listBackgroundTasks: () => [],
     });
 
@@ -161,6 +162,7 @@ describe('converged buddy handoff skill and account rules across all entry point
       id: 'sess-running',
       instanceId: 'inst-running',
       isTurnRunning: () => true,
+      getTurnControlSnapshot: () => ({ active: false }),
       listBackgroundTasks: () => [],
     }, {
       coordinator,

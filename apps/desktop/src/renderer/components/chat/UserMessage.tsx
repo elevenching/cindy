@@ -156,6 +156,7 @@ interface UserMessageProps {
   referencedGoalId?: string;
   referencedGoalMessageId?: string;
   referencedGoalTitle?: string;
+  pendingAttachmentNames?: readonly string[];
   sharedAuthorName?: string;
   sharedAuthorMemberId?: string;
   sharedAuthorAccountId?: string;
@@ -701,6 +702,7 @@ export function UserMessage({
   referencedGoalId,
   referencedGoalMessageId,
   referencedGoalTitle,
+  pendingAttachmentNames,
   sharedAuthorName,
   sharedAuthorMemberId,
   sharedAuthorAccountId,
@@ -774,6 +776,7 @@ export function UserMessage({
 
   const hasImages = images && images.length > 0;
   const hasFiles = files && files.length > 0;
+  const hasFileChips = hasFiles || Boolean(pendingAttachmentNames?.length);
   const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
   const [textLightboxFile, setTextLightboxFile] = useState<{
     path: string;
@@ -1090,7 +1093,7 @@ export function UserMessage({
   const showAutomationPluginBody = collapsedAutomationRequest && automationExpanded && !!pluginBodyOptions;
   const automationBodyClass = 'chat-content-text w-full select-text whitespace-pre-wrap text-12 leading-[1.55] text-[var(--text-secondary)] [overflow-wrap:anywhere]';
   const attachmentsInBubble =
-    simplifiedBotConversation && !editing && !orcaCommunication && !hookSource && !botLetter && !collapsedAutomationRequest && (hasImages || hasFiles);
+    simplifiedBotConversation && !editing && !orcaCommunication && !hookSource && !botLetter && !collapsedAutomationRequest && (hasImages || hasFileChips);
   const hasReplyQuote = Boolean(replyQuote && botQuote);
   const bubbleActions = simplifiedBotConversation && !editing && !orcaCommunication && !hookSource && !botLetter && !collapsedAutomationRequest
     && Boolean(hasReplyQuote || inlineQuoteCount > 0 || displayBubbleBody.trim() || ghostChipDisplay || attachmentsInBubble);
@@ -1173,14 +1176,19 @@ export function UserMessage({
       : null;
 
   const fileAttachmentNodes =
-    !orcaCommunication && hasFiles ? (
+    !orcaCommunication && hasFileChips ? (
       <div
         className={cn(
           'flex flex-wrap items-end gap-1.5',
           hookSource || botLetter || collapsedAutomationRequest || attachmentsInBubble ? 'justify-start' : 'justify-end',
         )}
       >
-        {files.map((f, idx) => (
+        {pendingAttachmentNames?.map((name, idx) => (
+          <Badge key={idx} size="md" className="max-w-[min(280px,100%)]" icon={<FileTypeIcon name={name} size={14} />}>
+            <span className="truncate" title={name}>{name}</span>
+          </Badge>
+        ))}
+        {files?.map((f, idx) => (
           <UserAttachmentChip
             key={`file-${idx}-${f.path}`}
             file={f}

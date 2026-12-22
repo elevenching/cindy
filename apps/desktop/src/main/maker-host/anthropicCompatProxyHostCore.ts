@@ -19,6 +19,7 @@ import {
   createXaiModelInputRecoveryRule,
   createXaiModelInputSanitizeTransform,
   createAnthropicEffortCompatibilityRule,
+  createAnthropicThinkingTypeCompatibilityRule,
   dedupeDuplicateToolUseIds,
   repairToolExchangeAdjacency,
   sanitizeXaiModelInputFromBody,
@@ -1219,6 +1220,7 @@ async function startAnthropicCompatProxy(generation: number): Promise<void> {
         createXaiModelInputRecoveryRule({
           onRetry: (threadId, model) => xaiModelInputStripController.markActive(threadId, model),
         }),
+        createAnthropicThinkingTypeCompatibilityRule(),
         createAnthropicEffortCompatibilityRule(),
         createAnthropicContextManagementRecoveryRule(),
       ],

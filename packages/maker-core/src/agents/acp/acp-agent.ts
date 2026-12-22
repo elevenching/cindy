@@ -129,6 +129,7 @@ export interface AcpEndpointConnectOptions {
   guestWorkspace?: boolean;
   hostToolsOnly?: boolean;
   accountDir?: string;
+  workingDir?: string;
   hostModelRoute?: { providerId: string; model?: string; effort?: Effort };
   sessionId?: string;
 }
@@ -532,11 +533,15 @@ export class AcpAgent extends BaseAgent {
     const libraryRoot = reviewMode || hosted || isolatedClient ? undefined : opts[LIBRARY_READ_ROOT];
     const account = opts[NATIVE_SUBSCRIPTION_ACCOUNT];
     const accountDir = account && !account.defaultProfile && account.configDir ? account.configDir : undefined;
+    const localWorkingDir = !hosted && !application && !reviewMode && opts.workingDir && opts.workingDir.trim().length > 0
+      ? opts.workingDir
+      : undefined;
     const connectOptions: AcpEndpointConnectOptions = {
       ...(hosted || isolatedClient ? { remoteWorkspace: true } : {}),
       ...(hosted?.guest || isolatedClient ? { guestWorkspace: true } : {}),
       ...(application ? { hostToolsOnly: true } : {}),
       ...(accountDir ? { accountDir } : {}),
+      ...(localWorkingDir ? { workingDir: localWorkingDir } : {}),
       ...(hostProviderId ? { hostModelRoute: {
         providerId: hostProviderId,
         ...(opts.model ? { model: opts.model } : {}),

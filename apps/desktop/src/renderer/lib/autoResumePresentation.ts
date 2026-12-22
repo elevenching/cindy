@@ -77,7 +77,7 @@ export function readAutoResumeInfo(data?: Record<string, unknown>): AutoResumeCa
   };
 }
 
-const AGENT_SWITCH_CAUSES: readonly AutoResumeAgentSwitchCause[] = ['usage-limit', 'auth', 'unavailable', 'overload', 'timeout', 'failed'];
+const AGENT_SWITCH_CAUSES: readonly AutoResumeAgentSwitchCause[] = ['usage-limit', 'auth', 'source-unavailable', 'unavailable', 'overload', 'timeout', 'failed'];
 
 function readAgentSwitch(value: unknown, reason?: unknown): AutoResumeAgentSwitch | null {
   if (!value || typeof value !== 'object') return null;

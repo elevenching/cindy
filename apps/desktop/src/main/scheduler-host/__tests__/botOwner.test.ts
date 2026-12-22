@@ -730,6 +730,7 @@ describe('scheduled bot ownership store, resolver, reconciler, and runner integr
         createMessage: vi.fn(async () => undefined as never),
         rewindPersistedUserMessageAfterClear: vi.fn(async () => undefined),
         getSessionRowSnapshot: vi.fn(async () => null),
+        getLocalCodexRuntime: () => ({}),
         getSessionFsSnapshot: vi.fn(async () => null),
         touchUserSendInDb: vi.fn(async () => undefined),
         wireSessionToIpc: vi.fn(),

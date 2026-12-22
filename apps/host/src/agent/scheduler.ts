@@ -13,6 +13,7 @@ import {
 import type { GroupChatAgentService } from '../../../desktop/src/main/maker-ipc/chatServerAgentTools.js';
 import type { AgentKind, ProviderView } from '@cindy/model-providers';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import path from 'node:path';
 import { formatScheduleUnsupportedMessage } from '@cindy/maker-shared/schedule-errors';
 import type { SchedulerMcpDeps } from '@cindy/mcps';
 import { BUILTIN_TEMPLATES, type CreateScheduleInput, type Schedule, type ScheduleRunner, type SchedulerEvent } from '@cindy/maker-scheduler';
@@ -29,7 +30,7 @@ import { withTeammateHomeGuard, type TeammateProjectHomeCheck } from '../../../d
 import { FeishuScheduleStorage as DrizzleScheduleStorage } from '../../../desktop/src/main/scheduler-host/feishuScheduleStorage.js';
 import { projectForNewTask } from '../../../desktop/src/main/mcp-integrations/projectManagementCore.js';
 import { createFromScheduleTemplate, createScheduleGroupDeliveryWindowOperations, createScheduleOperations, rewrapSchedulerError, subscribeSchedulerEvents, type ScheduleServices } from '../../../desktop/src/main/maker-ipc/scheduleOperationsCore.js';
-import { resolveSessionRuntimeAxes } from '../../../desktop/src/main/maker-ipc/sessionRuntimeControl.js';
+import { getSessionRuntimeStartOverride, resolveSessionRuntimeAxes } from '../../../desktop/src/main/maker-ipc/sessionRuntimeControl.js';
 import { resolveScheduledModelSelection, type ScheduledModelSelection } from '../../../desktop/src/main/maker-ipc/scheduledModelSelection.js';
 import { buildAiModelGroupDiscovery } from '../../../desktop/src/main/model-groups/aiDiscovery.js';
 import { getModelGroupStartBridge } from '../../../desktop/src/main/model-groups/startBridge.js';
@@ -160,7 +161,7 @@ function scheduleUnavailableMessage(schedule: Pick<CreateScheduleInput, 'agentDe
     capability === 'sessions.dispatch' || capability === 'settings.read' || capability === 'usage.read'))
     return unsupportedScheduleMessage('Desktop-only script capabilities');
   if (schedule.preRunPlugin || schedule.primaryHostKey) return unsupportedScheduleMessage('plugin-owned tasks');
-  if (schedule.prTrigger || schedule.webhookTrigger || schedule.source === 'bot')
+  if (schedule.prTrigger || (schedule.webhookTrigger && schedule.webhookTrigger.source?.preset !== 'plugin') || schedule.source === 'bot')
     return unsupportedScheduleMessage('event triggers or teammate routines');
   if (schedule.source !== 'project' && schedule.notify?.desktop) return formatScheduleUnsupportedMessage('desktop-notifications');
   if (schedule.notify?.feishu || schedule.notify?.wecomGroup) return unsupportedScheduleMessage('notifications');
@@ -168,6 +169,7 @@ function scheduleUnavailableMessage(schedule: Pick<CreateScheduleInput, 'agentDe
 
 export function createHostScheduler(ports: HostSchedulerPorts) {
   let stopping = true;
+  const startedListeners = new Set<() => void>();
   const projects = ports.teammateProjects;
   const importingCompanionAutomation = new AsyncLocalStorage<boolean>();
   const fireProviders = new AsyncLocalStorage<{ views?: Promise<ProviderView[]> }>();
@@ -468,6 +470,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
             return ports.touchUserSendInDb(...args);
           },
           getSessionRowSnapshot,
+          getLocalCodexRuntime: sessionId => getSessionRuntimeStartOverride(sessionId, 'codex'),
           getSessionFsSnapshot,
           wireSessionToIpc: ports.wireSessionToIpc,
           isSessionInTurn: ports.isSessionInTurn,
@@ -603,6 +606,9 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
         if (!stopping) ports.publish(event);
       });
       ports.publish({ type: 'ready' });
+      for (const listener of [...startedListeners]) {
+        try { listener(); } catch { }
+      }
       if (ports.profileHold()) return;
       void scheduler.list()
         .then((all) =>
@@ -815,6 +821,17 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
       assertActive();
       return host.getProjectAutomationLoader().migrateProjectSchedules(...args);
     },
+    async assertCompanionProjectSchedulesMovable(dir: string) {
+      assertActive();
+      const key = (value: string) => process.platform === 'win32' ? path.resolve(value).toLowerCase() : path.resolve(value);
+      for (const schedule of await host.getScheduleStorage().list()) {
+        if (!schedule.workingDir || key(schedule.workingDir) !== key(dir)) continue;
+        if (!projects && schedule.source === 'project')
+          throwIpcError('INVALID_PARAMS', unsupportedScheduleMessage('project automations'));
+        assertSupportedSchedule(schedule);
+      }
+      assertActive();
+    },
     companionAutomationLoader() {
       const loader = host.getProjectAutomationLoader();
       return {
@@ -938,6 +955,10 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
       });
     },
     beginStop() { stopping = true; },
+    onStarted(listener: () => void) {
+      startedListeners.add(listener);
+      return () => { startedListeners.delete(listener); };
+    },
     maintenanceActiveCount: () => host.getSchedulerIfInitialized()?.listInflightRunIds().length ?? null,
     hasInflightRunForSession: (sessionId: string, excludeRunId?: string) =>
       hasInflightRunForSession(sessionId, excludeRunId),
@@ -957,6 +978,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
         supportsScheduleLocalModelSelection: ready,
         supportsScheduleModelGroup: ready,
         supportsScheduleGroupDelivery: ready,
+        supportsSchedulePluginEventTrigger: ready,
         supportsScheduleDesktopNotification,
       };
     },

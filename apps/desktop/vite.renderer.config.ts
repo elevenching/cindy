@@ -1,5 +1,6 @@
 import { defineConfig, loadEnv, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
+import { mainAsciiPlugin } from './main-ascii';
 import { zodLocaleSideEffectsPlugin } from './zod-locale-side-effects';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -287,6 +288,7 @@ export default defineConfig(({ command, mode }) => {
     ...base,
     plugins: [
       ...rendererConfig.plugins,
+      mode === 'production' && mainAsciiPlugin('renderer'),
       ...(['darwin', 'mas'].includes(requestedTargetPlatform())
         ? []
         : [omitDockPreviewAssetsPlugin()]),

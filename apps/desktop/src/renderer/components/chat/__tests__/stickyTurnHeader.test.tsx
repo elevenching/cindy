@@ -271,6 +271,7 @@ describe('MessageStream TurnStatusRow and StickyTurnHeader', () => {
             workingDir="/tmp/project"
             historyLoaded
             isSessionStreaming
+            isPlanTurnWorking={false}
             messages={makeMessages({ streaming: true })}
             turnExecution={turnExecution}
             turnClock={clockRunning}
@@ -338,6 +339,7 @@ describe('MessageStream TurnStatusRow and StickyTurnHeader', () => {
               workingDir="/tmp/project"
               historyLoaded
               isSessionStreaming
+              isPlanTurnWorking={false}
               messages={makeMessages({ userContent: longPrompt, streaming: true })}
               turnExecution={turnExecution}
               turnClock={{
@@ -461,6 +463,7 @@ describe('MessageStream TurnStatusRow and StickyTurnHeader', () => {
           workingDir="/tmp/project"
           historyLoaded
           isSessionStreaming
+          isPlanTurnWorking={false}
           messages={makeMessages({ streaming: false }).filter(({ role }) => role === 'user' || role === 'assistant')}
           turnExecution={turnExecution}
         />
@@ -510,6 +513,7 @@ describe('MessageStream TurnStatusRow and StickyTurnHeader', () => {
             historyLoaded
             simplifiedBotConversation
             isSessionStreaming
+            isPlanTurnWorking={false}
             messages={makeMessages({ streaming: true })}
             turnExecution={turnExecution}
             turnClock={{
