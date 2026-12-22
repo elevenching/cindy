@@ -46,8 +46,8 @@ export const AGENT_BOT_MAIN_CHAT_TOOL_SPECS: readonly AgentBotToolSpec[] = [
             description: { type: 'string', maxLength: 800 },
           },
         },
-        task_id: { type: 'string', description: 'Existing non-archived task session ID belonging to goal_id.' },
-        project_path: { type: ['string', 'null'], description: 'Registered project path for new execution, or null for standalone.' },
+        task_id: { type: 'string', description: 'Existing non-archived task session ID belonging to goal_id; omit when opening a new independent execution session under goal_id with project_path.' },
+        project_path: { type: ['string', 'null'], description: 'Registered project path for new execution (under new_goal or as a new independent session under goal_id when task_id is omitted), or null for standalone.' },
         delivery: { type: 'string', enum: ['queue', 'steer'] },
         resume: { type: 'boolean', description: 'Set true only on explicit user resumption of a paused goal.' },
         after_delivery: {

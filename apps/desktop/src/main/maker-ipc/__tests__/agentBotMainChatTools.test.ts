@@ -361,7 +361,16 @@ describe('routeAgentBotInput with useMainChatTools', () => {
     expect(directToolInstructions).toContain('Never call write actions as MCP tools');
     expect(directToolInstructions).toContain('Never put a reply field inside action objects');
     expect(directToolInstructions).toContain('"new_goal":{"kind":"question"|"project","title":"...","description":"..."}');
+    expect(directToolInstructions).toContain('new session in existing goal uses {"tool":"dispatch_task","goal_id":"...","project_path":null|listedPath}');
+    expect(directToolInstructions).toContain('open a new execution session under that goal');
+    expect(directToolInstructions).toContain('Create a new goal only for a new deliverable, a failure diagnosis, or when no matching goal exists.');
+    expect(directToolInstructions).toContain('omitting task_id');
     expect(directToolInstructions).toContain('"project_path":null|listedPath');
+    const dispatchSpec = AGENT_BOT_MAIN_CHAT_TOOL_SPECS.find(spec => spec.name === 'dispatch_task');
+    const dispatchProps = (dispatchSpec?.parameters as { properties?: Record<string, { description?: string }> }).properties;
+    expect(dispatchProps?.task_id?.description).toContain('omit when opening a new independent execution session under goal_id');
+    expect(dispatchProps?.project_path?.description).toContain('new independent session under goal_id when task_id is omitted');
+    expect(directInstructions).toContain('open a new execution session under that goal');
     expect(directToolInstructions).toContain('"mode":"now"|"if_ready"');
     expect(directToolInstructions).toContain('"follow_ups":[{"goal_id":"...","action":"met"|"waiting"|"paused"|"continue","summary":"..."}]');
     expect(directToolInstructions).toContain('manage_goal uses {"tool":"manage_goal"');
@@ -888,6 +897,157 @@ describe('single-turn embedded cindy-actions protocol', () => {
         reply: '已发起收尾归档。',
         targets: [{ activityId: 'goal-a', intent: 'closeout', mode: 'now' }],
         moveInputIds: [],
+      });
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('opens a new independent session under an existing goal when task_id is omitted and enforces boundaries', async () => {
+    const buffer = makeBuffer({ inputText: '独立审查下这个目标的实现' });
+    expect(await buffer.invoke('dispatch_task', { goal_id: 'goal-a', project_path: '/unknown' }))
+      .toMatchObject({ ok: false, error_code: 'INVALID_ARGS' });
+    expect(await buffer.invoke('dispatch_task', { goal_id: 'goal-paused', project_path: '/repo/app' }))
+      .toMatchObject({ ok: false, error_code: 'PAUSED_GOAL' });
+
+    const locked = makeBuffer({ inputText: '独立审查', lockedGoalId: 'goal-paused' });
+    expect(await locked.invoke('dispatch_task', { goal_id: 'goal-a', project_path: '/repo/app' }))
+      .toMatchObject({ ok: false, error_code: 'PERMISSION_DENIED' });
+
+    const observe = makeBuffer({ inputText: '独立审查', receipt: true, observeOnly: true });
+    expect(await observe.invoke('dispatch_task', { goal_id: 'goal-a', project_path: '/repo/app' }))
+      .toMatchObject({ ok: false, error_code: 'PERMISSION_DENIED' });
+
+    const staged = await buffer.invoke('dispatch_task', { goal_id: 'goal-a', project_path: '/repo/app' });
+    expect(staged).toMatchObject({ ok: true, staged: true });
+    expect(buffer.compile('我会在原目标下新开只读执行会话做独立审查。')).toEqual({
+      reply: '我会在原目标下新开只读执行会话做独立审查。',
+      moveInputIds: [],
+      targets: [{ activityId: 'goal-a', directSession: { projectPath: '/repo/app' } }],
+    });
+
+    const embeddedBuffer = makeBuffer({ inputText: '独立审查下这个目标的实现' });
+    const embeddedOutput = '我会在原目标下新开只读执行会话做独立审查。\n\n```cindy-actions\n' + JSON.stringify({
+      actions: [{ tool: 'dispatch_task', goal_id: 'goal-a', project_path: '/repo/app' }],
+    }) + '\n```';
+    const embedded = await evaluateEmbeddedAgentBotActions(embeddedOutput, embeddedBuffer);
+    expect(embedded.failures).toEqual([]);
+    expect(embedded.route).toEqual({
+      reply: '我会在原目标下新开只读执行会话做独立审查。',
+      moveInputIds: [],
+      targets: [{ activityId: 'goal-a', directSession: { projectPath: '/repo/app' } }],
+    });
+  });
+
+  it('allows new_goal when quoting a pure main-chat reply and keeps quoted open goal non-binding', async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-quote-goal-'));
+    try {
+      const noGoalRoute = await routeAgentBotInput({
+        directory,
+        scope: ['main', 'bot', 'quote-plain'],
+        signal: new AbortController().signal,
+        assertCurrent: async () => {},
+        sessionTools: baseTools,
+        useMainChatTools: true,
+        messages: [{ id: 'plain-a', role: 'assistant', position: 0, text: '讨论结论', rootIds: [] }],
+        activities: [{ id: 'goal-a', kind: 'project', goal: 'Fix bug A', status: 'settled', pendingInputs: [] }],
+        quotedMessage: { id: 'plain-a', text: '讨论结论' },
+        input: { clientId: 'qp-1', text: '审查下这个实现', replyToClientId: 'plain-a' },
+        open: async (_durable, host: HostToolRun) => ({
+          id: 'router-qp',
+          resumed: false,
+          close: async () => {},
+          async call() {
+            host.emit({
+              type: 'text',
+              data: '我会新建只读审查目标。\n\n```cindy-actions\n' + JSON.stringify({
+                actions: [{
+                  tool: 'dispatch_task',
+                  new_goal: { kind: 'question', title: '审查实现', description: '只读审查' },
+                  project_path: '/repo/app',
+                }],
+              }) + '\n```',
+            });
+            host.emit({ type: 'turn_end', data: { status: 'completed' } });
+          },
+        }),
+      });
+      expect(noGoalRoute).toMatchObject({
+        reply: '我会新建只读审查目标。',
+        targets: [{
+          new: { kind: 'question', goal: '审查实现' },
+          directSession: { projectPath: '/repo/app' },
+        }],
+      });
+
+      const sameGoalRoute = await routeAgentBotInput({
+        directory,
+        scope: ['main', 'bot', 'quote-open'],
+        signal: new AbortController().signal,
+        assertCurrent: async () => {},
+        sessionTools: baseTools,
+        useMainChatTools: true,
+        quotedActivityId: 'goal-a',
+        quotedMessage: { id: 'ga-1', text: '实现已完成', sourceActivityId: 'goal-a', sourceActivityState: 'open' },
+        activities: [{ id: 'goal-a', kind: 'project', goal: 'Fix bug A', status: 'settled', pendingInputs: [] }],
+        input: { clientId: 'qo-1', text: '独立审查下这个目标的实现', replyToClientId: 'ga-1' },
+        open: async (_durable, host: HostToolRun) => ({
+          id: 'router-qo',
+          resumed: false,
+          close: async () => {},
+          async call() {
+            host.emit({
+              type: 'text',
+              data: '我会在原目标下新开只读审查会话。\n\n```cindy-actions\n' + JSON.stringify({
+                actions: [{ tool: 'dispatch_task', goal_id: 'goal-a', project_path: '/repo/app' }],
+              }) + '\n```',
+            });
+            host.emit({ type: 'turn_end', data: { status: 'completed' } });
+          },
+        }),
+      });
+      expect(sameGoalRoute).toEqual({
+        reply: '我会在原目标下新开只读审查会话。',
+        moveInputIds: [],
+        targets: [{ activityId: 'goal-a', directSession: { projectPath: '/repo/app' } }],
+      });
+
+      const independentFromQuote = await routeAgentBotInput({
+        directory,
+        scope: ['main', 'bot', 'quote-independent'],
+        signal: new AbortController().signal,
+        assertCurrent: async () => {},
+        sessionTools: baseTools,
+        useMainChatTools: true,
+        quotedActivityId: 'goal-a',
+        quotedMessage: { id: 'ga-1', text: '实现已完成', sourceActivityId: 'goal-a', sourceActivityState: 'open' },
+        activities: [{ id: 'goal-a', kind: 'project', goal: 'Fix bug A', status: 'settled', pendingInputs: [] }],
+        input: { clientId: 'qi-1', text: '另外排查一下另一个任务为什么失败', replyToClientId: 'ga-1' },
+        open: async (_durable, host: HostToolRun) => ({
+          id: 'router-qi',
+          resumed: false,
+          close: async () => {},
+          async call() {
+            host.emit({
+              type: 'text',
+              data: '我会新建排查目标。\n\n```cindy-actions\n' + JSON.stringify({
+                actions: [{
+                  tool: 'dispatch_task',
+                  new_goal: { kind: 'question', title: '排查另一任务失败原因', description: '只读排查' },
+                  project_path: '/repo/app',
+                }],
+              }) + '\n```',
+            });
+            host.emit({ type: 'turn_end', data: { status: 'completed' } });
+          },
+        }),
+      });
+      expect(independentFromQuote).toMatchObject({
+        reply: '我会新建排查目标。',
+        targets: [{
+          new: { kind: 'question', goal: '排查另一任务失败原因' },
+          directSession: { projectPath: '/repo/app' },
+        }],
       });
     } finally {
       await rm(directory, { recursive: true, force: true });
