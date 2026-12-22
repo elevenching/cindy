@@ -3,60 +3,85 @@ import { describe, expect, it, vi } from 'vitest';
 import { AgentBotRouterModelUnavailable } from '../agentBotRoutingRuntime';
 import { resolveAgentBotMainChatRoute, resolveAgentBotModelImageSupport } from '../agentBotMainChatRoute';
 
-const configured = {
-  harness: 'codex' as const,
+const selected = {
+  agentKind: 'codex' as const,
   providerId: 'openai',
   model: 'gpt-5.6-sol',
   effort: 'low',
-  fastMode: false as const,
+  fastMode: false,
 };
 const message = (model: string) => `Main-chat model ${model} is unavailable.`;
+const noPlugin = vi.fn().mockResolvedValue(null);
 
 describe('resolveAgentBotMainChatRoute', () => {
-  it('leaves the default logic untouched when no main-chat model is configured', async () => {
-    const resolve = vi.fn();
-    expect(await resolveAgentBotMainChatRoute({ configured: null, resolve, unavailableMessage: message })).toBeNull();
-    expect(resolve).not.toHaveBeenCalled();
-  });
-
-  it('resolves the configured local model and keeps its effort', async () => {
-    const resolve = vi.fn().mockResolvedValue({
+  it('resolves the model selected for the main chat without any fallback', async () => {
+    const resolveBuiltin = vi.fn().mockResolvedValue({
+      agentKind: 'codex', providerId: 'openai', model: 'gpt-5.6-sol', effort: 'low', fastMode: false,
+    });
+    expect(await resolveAgentBotMainChatRoute({
+      selected, resolveBuiltin, resolvePlugin: noPlugin, unavailableMessage: message,
+    })).toEqual({
       agentKind: 'codex', providerId: 'openai', model: 'gpt-5.6-sol', effort: 'low',
     });
-    expect(await resolveAgentBotMainChatRoute({ configured, resolve, unavailableMessage: message })).toEqual({
-      agentKind: 'codex', providerId: 'openai', model: 'gpt-5.6-sol', effort: 'low',
-    });
-    expect(resolve).toHaveBeenCalledWith({
+    expect(resolveBuiltin).toHaveBeenCalledWith({
       agentKind: 'codex', model: 'gpt-5.6-sol', providerId: 'openai', effort: 'low',
     });
+    expect(noPlugin).not.toHaveBeenCalled();
   });
 
-  it('never silently substitutes another model', async () => {
-    const resolve = vi.fn().mockResolvedValue({
+  it('uses the selected plugin engine model through its own resolver', async () => {
+    const resolveBuiltin = vi.fn();
+    const resolvePlugin = vi.fn().mockResolvedValue({
+      providerId: 'acp-plugin:demo:agy', model: 'deepseek-flash', effort: 'high',
+    });
+    expect(await resolveAgentBotMainChatRoute({
+      selected: {
+        agentKind: 'acp', providerId: 'acp-plugin:demo:agy', model: 'deepseek-flash', effort: 'high',
+      },
+      resolveBuiltin,
+      resolvePlugin,
+      unavailableMessage: message,
+    })).toEqual({
+      agentKind: 'acp', providerId: 'acp-plugin:demo:agy', model: 'deepseek-flash', effort: 'high',
+    });
+    expect(resolvePlugin).toHaveBeenCalledWith({
+      model: 'deepseek-flash', providerId: 'acp-plugin:demo:agy', effort: 'high',
+    });
+    expect(resolveBuiltin).not.toHaveBeenCalled();
+  });
+
+  it('fails clearly instead of substituting another model', async () => {
+    const resolveBuiltin = vi.fn().mockResolvedValue({
       agentKind: 'codex', providerId: 'openai', model: 'another-model', effort: '',
     });
-    await expect(resolveAgentBotMainChatRoute({ configured, resolve, unavailableMessage: message }))
-      .rejects.toBeInstanceOf(AgentBotRouterModelUnavailable);
-    resolve.mockResolvedValue({ agentKind: 'codex', providerId: null, model: 'gpt-5.6-sol', effort: '' });
-    await expect(resolveAgentBotMainChatRoute({ configured, resolve, unavailableMessage: message }))
-      .rejects.toMatchObject({
-        model: 'gpt-5.6-sol',
-        clarification: 'Main-chat model gpt-5.6-sol is unavailable.',
-      });
-    resolve.mockRejectedValue(new Error('missing'));
-    await expect(resolveAgentBotMainChatRoute({ configured, resolve, unavailableMessage: message }))
-      .rejects.toBeInstanceOf(AgentBotRouterModelUnavailable);
+    await expect(resolveAgentBotMainChatRoute({
+      selected, resolveBuiltin, resolvePlugin: noPlugin, unavailableMessage: message,
+    })).rejects.toBeInstanceOf(AgentBotRouterModelUnavailable);
+    resolveBuiltin.mockResolvedValue({ agentKind: 'codex', providerId: null, model: 'gpt-5.6-sol', effort: '' });
+    await expect(resolveAgentBotMainChatRoute({
+      selected, resolveBuiltin, resolvePlugin: noPlugin, unavailableMessage: message,
+    })).rejects.toMatchObject({
+      model: 'gpt-5.6-sol',
+      clarification: 'Main-chat model gpt-5.6-sol is unavailable.',
+    });
+    resolveBuiltin.mockRejectedValue(new Error('missing'));
+    await expect(resolveAgentBotMainChatRoute({
+      selected, resolveBuiltin, resolvePlugin: noPlugin, unavailableMessage: message,
+    })).rejects.toBeInstanceOf(AgentBotRouterModelUnavailable);
   });
 
-  it('rejects ACP or remote routes even if they were written by an older build', async () => {
-    const resolve = vi.fn();
+  it('rejects an empty selection or unavailable plugin engine model', async () => {
+    const resolveBuiltin = vi.fn();
     await expect(resolveAgentBotMainChatRoute({
-      configured: { ...configured, harness: 'acp', providerId: 'plugin:demo' }, resolve, unavailableMessage: message,
+      selected: null, resolveBuiltin, resolvePlugin: noPlugin, unavailableMessage: message,
     })).rejects.toBeInstanceOf(AgentBotRouterModelUnavailable);
     await expect(resolveAgentBotMainChatRoute({
-      configured: { ...configured, agentDeviceId: 'device-b' }, resolve, unavailableMessage: message,
+      selected: { agentKind: 'acp', providerId: 'acp-plugin:demo:agy', model: 'gone', effort: '' },
+      resolveBuiltin,
+      resolvePlugin: vi.fn().mockResolvedValue(null),
+      unavailableMessage: message,
     })).rejects.toBeInstanceOf(AgentBotRouterModelUnavailable);
-    expect(resolve).not.toHaveBeenCalled();
+    expect(resolveBuiltin).not.toHaveBeenCalled();
   });
 });
 
@@ -91,5 +116,6 @@ describe('resolveAgentBotModelImageSupport', () => {
     expect(resolveAgentBotModelImageSupport(providers as never, { agentKind: 'codex', providerId: 'openai', model: 'overridden-on' })).toBe(true);
     expect(resolveAgentBotModelImageSupport(providers as never, { agentKind: 'codex', providerId: 'openai', model: 'unknown' })).toBe(false);
     expect(resolveAgentBotModelImageSupport(providers as never, { agentKind: 'claude-code', providerId: 'magpie', model: 'removed-model' })).toBe(false);
+    expect(resolveAgentBotModelImageSupport(providers as never, { agentKind: 'acp', providerId: 'acp-plugin:demo:agy', model: 'vision-model' })).toBe(false);
   });
 });

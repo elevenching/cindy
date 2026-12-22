@@ -16541,7 +16541,7 @@
         "budget": "Discussion limit reached. Here are the results so far.",
         "retain": "Keep these worktrees and unmerged changes, archive the linked sessions and finish the activity?",
         "restored": "Activity restored.",
-        "routerModelDetail": "“{{model}}” is unavailable. Choose another model or return to following the default, then try again.",
+        "routerModelDetail": "“{{model}}” is unavailable. Choose another main-chat model and try again.",
         "routerModel": "The main-chat model is unavailable. Your message was saved and no work was assigned."
       },
       "routingFailure": {

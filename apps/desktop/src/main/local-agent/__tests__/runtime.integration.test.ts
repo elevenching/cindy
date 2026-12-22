@@ -71,10 +71,11 @@ async function fixture(options: {
   visible?: boolean;
   hostOwned?: true;
   access?: 'none' | 'full';
-  engine?: 'claude-code' | 'pi' | 'codex';
+  engine?: 'claude-code' | 'pi' | 'codex' | 'acp';
   route?: { deviceId: string; providerId: string };
   resolveRoute?: LocalAgentRouteResolver;
   resume?: string;
+  durableDiscriminator?: { key: string; resume?: string };
   ephemeral?: boolean;
   trackLoad?: Parameters<typeof openLocalAgentRuntime>[6];
 } = {}) {
@@ -116,6 +117,7 @@ async function fixture(options: {
       hostOwned: options.hostOwned,
       tools: [],
       resume: options.resume,
+      durableDiscriminator: options.durableDiscriminator,
       ephemeral: options.ephemeral,
       ...(options.visible ? { visibleSession: { title: 'TapTap', clientId: 'com.taptap.pc' } } : {}),
     },
@@ -138,6 +140,27 @@ async function inputFiles(directory: string) {
   return (await Promise.all(inputs.map((name) => fs.readdir(path.join(root, name))))).flat();
 }
 const message = { parts: [{ type: 'text', text: 'hello' }], effort: 'high' };
+
+it('opens a fresh host-owned ACP durable discriminator with isolated plugin tools and refuses resume', async () => {
+  const f = await fixture({
+    engine: 'acp', hostOwned: true, durableDiscriminator: { key: 'a'.repeat(64) },
+  });
+  const [kind, opts] = f.maker.startLocalAgentSession.mock.calls[0];
+  expect(kind).toBe('acp');
+  expect(opts.workingDir).toContain(`discriminator-${'a'.repeat(64)}`);
+  expect(opts[LOCAL_AGENT_CLIENT]).toMatchObject({
+    pureSystemPrompt: true,
+    hostToolsOnly: true,
+    isolatedPluginEngine: { toolNames: [], emptyUrl: expect.stringContaining('/empty') },
+  });
+  await fixture({
+    engine: 'acp', hostOwned: true, resume: 'native-session',
+    durableDiscriminator: { key: 'b'.repeat(64), resume: 'native-session' },
+  }).catch((error: { code?: string }) => {
+    expect(error.code).toBe('UNSUPPORTED_ACCESS');
+    return null;
+  }).then(result => expect(result).toBeNull());
+});
 
 it('starts host-owned work locally with a disposable native workspace', async () => {
   const fixtureRun = await fixture({ engine: 'codex', hostOwned: true });

@@ -16689,7 +16689,7 @@
         "budget": "Limite de discussion atteinte. Voici les résultats disponibles.",
         "retain": "Conserver ces arbres de travail et les modifications non fusionnées, archiver les sessions liées et terminer l’activité ?",
         "restored": "Activité restaurée.",
-        "routerModelDetail": "« {{model}} » n’est pas disponible. Choisissez un autre modèle ou revenez au modèle par défaut, puis réessayez.",
+        "routerModelDetail": "« {{model}} » n’est pas disponible. Choisissez un autre modèle de conversation principale, puis réessayez.",
         "routerModel": "Le modèle du chat principal n’est pas disponible. Votre message a été enregistré et aucune tâche n’a été attribuée."
       },
       "routingFailure": {

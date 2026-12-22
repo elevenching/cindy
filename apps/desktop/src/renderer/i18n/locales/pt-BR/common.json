@@ -16689,7 +16689,7 @@
         "budget": "Limite da discussão atingido. Veja os resultados até agora.",
         "retain": "Manter estas árvores de trabalho e as alterações não mescladas, arquivar as sessões vinculadas e concluir a atividade?",
         "restored": "Atividade restaurada.",
-        "routerModelDetail": "“{{model}}” não está disponível. Escolha outro modelo ou volte a seguir o padrão e tente novamente.",
+        "routerModelDetail": "“{{model}}” não está disponível. Escolha outro modelo do chat principal e tente novamente.",
         "routerModel": "O modelo do chat principal não está disponível. Sua mensagem foi salva e nenhum trabalho foi atribuído."
       },
       "routingFailure": {

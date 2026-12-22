@@ -16521,7 +16521,7 @@
         "budget": "Batas diskusi tercapai. Berikut hasil sementara.",
         "retain": "Simpan pohon kerja dan perubahan yang belum digabungkan ini, arsipkan sesi terkait, lalu selesaikan aktivitas?",
         "restored": "Aktivitas dipulihkan.",
-        "routerModelDetail": "“{{model}}” tidak tersedia. Pilih model lain atau kembali mengikuti default, lalu coba lagi.",
+        "routerModelDetail": "“{{model}}” tidak tersedia. Pilih model obrolan utama lain, lalu coba lagi.",
         "routerModel": "Model chat utama tidak tersedia. Pesanmu disimpan dan tidak ada pekerjaan yang ditugaskan."
       },
       "routingFailure": {

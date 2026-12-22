@@ -7,6 +7,7 @@ import { registerBotReadStateIpc } from '../../maker-ipc/botReadStateIpc.js';
 import { botLinkedProjectAccess } from '../../maker-ipc/botLinkedProjects.js';
 import { listBotSkillsForBot } from '../../maker-ipc/botSkillService.js';
 import { provisionDefaultBot } from '../../maker-ipc/botDefaultProvisioning.js';
+import { migrateAgentBotMainChatModel } from '../../maker-ipc/agentBotMainChatModelMigration.js';
 import { BOT_TEMPLATE_PRESET_AVATARS, CINDY_DEFAULT_IDENTITY } from '../../../shared/botTemplatePreset.js';
 import { companionHomes, inactiveCompanionCopyIds } from '../../companion-cloud/homes.js';
 import { watchCompanionRemoteSessionProjection } from '../../companion-cloud/remoteSessionProjection.js';
@@ -66,11 +67,6 @@ import {
   resetBotDispatchModelSettings,
   writeBotDispatchModelSettings,
 } from '../../maker-host/bot-dispatch-model-settings-store.js';
-import {
-  readBotRouterModel,
-  resetBotRouterModel,
-  writeBotRouterModel,
-} from '../../maker-host/agent-bot-router-model-settings-store.js';
 import { parseBotFollowUpBehavior } from '../../../shared/botChatSettings.js';
 import { sessionToCamel } from '../mapper.js';
 import { normalizeBotToolCapabilities } from '../../../shared/botCapabilitySelection.js';
@@ -547,6 +543,22 @@ function readBotInvitationLocale(value: unknown): SupportedLocale {
     : getResolvedMainLocale();
 }
 
+async function migrateAgentBotMainChatModelForList(
+  owner: ReturnType<typeof captureBotOperationOwner>,
+): Promise<void> {
+  try {
+    await migrateAgentBotMainChatModel({
+      ownerRoot: owner.userDataDir,
+      assertCurrent: owner.assertCurrent,
+      onProfileChanged: botId => broadcastBotProfileChanged({ botId, change: 'updated' }),
+      onSessionPatched: (sessionId, patch) => broadcastSessionPatched(sessionId, patch),
+    });
+  } catch (error) {
+    owner.assertCurrent();
+    log.warn('Agent Bot main-chat model migration deferred', { error: error instanceof Error ? error.message : String(error) });
+  }
+}
+
 async function provisionDefaultBotForList(
   client: ReturnType<typeof getDbClient>,
   owner: ReturnType<typeof captureBotOperationOwner>,
@@ -569,6 +581,7 @@ async function provisionDefaultBotForList(
     log.warn('initial companion deferred', { error: error instanceof Error ? error.name : typeof error });
   }
   owner.assertCurrent();
+  await migrateAgentBotMainChatModelForList(owner);
 }
 
 export async function listBotRemoteResourceSources(): Promise<BotRemoteResourceSource[]> {
@@ -980,43 +993,6 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
     } catch {
       owner.assertCurrent();
       throwIpcError('INTERNAL', 'Could not restore buddy dispatch model defaults');
-    }
-  });
-
-  ipcMain.handle('local-db:bots:router-model-get', async (event, raw: unknown) => {
-    assertTrustedAppRendererEvent(event);
-    const body = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
-    const botId = readText(body.botId, 'botId', 128, true);
-    return { route: readBotRouterModel(botId) };
-  });
-
-  ipcMain.handle('local-db:bots:router-model-set', async (event, raw: unknown) => {
-    assertTrustedAppRendererEvent(event);
-    const body = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
-    const botId = readText(body.botId, 'botId', 128, true);
-    const owner = captureBotOperationOwner();
-    try {
-      const route = await writeBotRouterModel(botId, body.route, { assertWritable: owner.assertCurrent });
-      owner.assertCurrent();
-      return { route };
-    } catch (error) {
-      owner.assertCurrent();
-      throwIpcError('INVALID_PARAMS', error instanceof Error ? error.message : 'Invalid main-chat model');
-    }
-  });
-
-  ipcMain.handle('local-db:bots:router-model-reset', async (event, raw: unknown) => {
-    assertTrustedAppRendererEvent(event);
-    const body = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
-    const botId = readText(body.botId, 'botId', 128, true);
-    const owner = captureBotOperationOwner();
-    try {
-      await resetBotRouterModel(botId, { assertWritable: owner.assertCurrent });
-      owner.assertCurrent();
-      return { route: null };
-    } catch {
-      owner.assertCurrent();
-      throwIpcError('INTERNAL', 'Could not restore the main-chat model default');
     }
   });
 

@@ -16460,7 +16460,7 @@
         "budget": "本轮讨论已到上限，以下是现有结果。",
         "retain": "要保留以下 worktree 及未合入的改动，同时归档关联任务并继续收尾吗？",
         "restored": "已恢复目标。",
-        "routerModelDetail": "「{{model}}」不可用。请重选，或恢复跟随默认后重试。",
+        "routerModelDetail": "「{{model}}」不可用。请重新选择主聊模型后重试。",
         "routerModel": "主聊模型当前不可用，消息已保留、未派发。"
       },
       "routingFailure": {

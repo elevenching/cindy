@@ -247,6 +247,7 @@ export interface AgentBotRoutingOptions {
   quotedArchivedActivityId?: string;
   quotedInputIds?: string[];
   modelIdentity?: string;
+  resumable?: boolean;
   legacyScope?: readonly unknown[];
   turns?: readonly AgentBotRoutingTurn[];
   messages?: readonly AgentBotRoutingMessage[];
@@ -1043,7 +1044,8 @@ async function routeWindow(
   const recentText = Object.fromEntries(requests.map(request => [request.receipt?.messageId ?? request.input.clientId,
     digest(request.input.text)]));
   const systemSlotActive = state.instructionSlot === 'system' && state.instructionHash === routingInstructionHash;
-  let resume = !resetCorruptSettled && systemSlotActive && state.modelIdentity === options.modelIdentity
+  const resumable = options.resumable !== false;
+  let resume = resumable && !resetCorruptSettled && systemSlotActive && state.modelIdentity === options.modelIdentity
     ? state.resume
     : undefined;
   let generation = state.generation ?? 0;
@@ -1212,21 +1214,23 @@ async function routeWindow(
         async beforeSend(runtime) {
           openMs = Math.round(performance.now() - began);
           if (resume && !runtime.resumed) throw new RoutingResumeUnavailable();
-          resume = runtime.id || resume;
+          if (resumable) resume = runtime.id || resume;
           await store({
             pending: options.input.clientId,
             ...(requests.length > 1 && { pendingBatch: [...inputIds] }),
             ...(state.reanchorNextTurn ? { reanchorNextTurn: true } : {}),
           });
           sendCheckpointed = true;
-          if (options.observeCodexCache) {
+          if (options.observeCodexCache && resume) {
             const { native } = readLocalAgentResumeId(resume);
             if (native) cacheDiagnostic = beginAgentBotCacheDiagnostic(native);
           }
         },
         async complete(runtime, meta) {
-          resume = runtime.id || resume;
-          if (!resume) throw new Error('The Agent Bot discriminator has no durable native identity.');
+          if (resumable) {
+            resume = runtime.id || resume;
+            if (!resume) throw new Error('The Agent Bot discriminator has no durable native identity.');
+          } else resume = undefined;
           nextReanchor = meta.compacted;
           completed = true;
           options.sample?.({

@@ -16542,7 +16542,7 @@
         "budget": "Diskussionslimit erreicht. Hier sind die bisherigen Ergebnisse.",
         "retain": "Diese Worktrees und nicht zusammengeführten Änderungen behalten, verknüpfte Sitzungen archivieren und die Aktivität abschließen?",
         "restored": "Aktivität wiederhergestellt.",
-        "routerModelDetail": "„{{model}}“ ist nicht verfügbar. Wähle ein anderes Modell oder kehre zur Standardauswahl zurück und versuche es erneut.",
+        "routerModelDetail": "„{{model}}“ ist nicht verfügbar. Wähle ein anderes Hauptchat-Modell und versuche es erneut.",
         "routerModel": "Das Hauptchat-Modell ist nicht verfügbar. Deine Nachricht wurde gespeichert und keine Aufgabe zugewiesen."
       },
       "routingFailure": {

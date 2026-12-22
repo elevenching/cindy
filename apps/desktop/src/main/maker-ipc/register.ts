@@ -174,8 +174,8 @@ import { directResultFallbackText, publicReply, selectDirectTasks, type DirectRe
 import { AGENT_BOT_MAIN_CHAT_READ_TOOL_SPECS, formatAgentBotActionFailureLine } from './agentBotMainChatTools.js';
 import { createExecutionBridge, pauseExecutionGoal, recentExecutionChats } from './agentBotExecutionBridgeCore.js';
 import { bindGoal, canBindGoal, deliverySourcesVisible, followUpAgentBotGoals } from './agentBotGoalFollowUpCore.js';
-import { AgentBotModelSwitchUnavailable, createAgentBotRoutingRuntimePool } from './agentBotRoutingRuntime.js';
-import { resolveAgentBotMainChatRoute, resolveAgentBotModelImageSupport, type AgentBotDiscriminatorRoute } from './agentBotMainChatRoute.js';
+import { createAgentBotRoutingRuntimePool } from './agentBotRoutingRuntime.js';
+import { resolveAgentBotMainChatRoute, resolveAgentBotModelImageSupport, type AgentBotMainChatSelection } from './agentBotMainChatRoute.js';
 import { agentBotPreparation, routeAgentBotBatch, routeAgentBotInput, type AgentBotRoutingOptions } from './agentBotRoutingHistory.js';
 import { createNativeActivityTurnWaiters, NativeActivityIdleTimeout, publishRetriedNativeActivityReply } from './agentBotNativeTurn.js';
 import { createAgentBotIdleArchiveScheduler } from './agentBotIdleArchive.js';
@@ -1052,7 +1052,6 @@ import {
   stagedCindyAutoSwitch,
 } from './cindyAutoRouteFollow.js';
 import { readEffectiveBotModelChain, readEffectiveBotModelSelection, readEffectiveBotPrimaryRoute, setBotModelGroupPreview } from '../maker-host/bot-model-chain-settings-store.js';
-import { readBotRouterModel } from '../maker-host/agent-bot-router-model-settings-store.js';
 import { readEffectiveBotDispatchRoute } from '../maker-host/bot-dispatch-model-settings-store.js';
 import { resolveBuddyDispatchSendParams } from './buddyDispatchModelRoute.js';
 import type { BotModelGroupPick } from '../maker-host/bot-model-chain-settingsCore.js';
@@ -1132,7 +1131,7 @@ import { readBotNotificationIdentity, readSessionNotificationPreview } from '../
 import { botGroupFolderPath, createBotGroupWorkDir } from './botGroupWorkDir.js';
 import { createBotGroupAttachmentStore } from './botGroupAttachments.js';
 import { requestUtilityText } from '../utility-model/oneShotCandidates.js';
-import { getEffectiveAuxiliaryModelChain, getEffectiveAuxiliaryModelChainSnapshot, getEffectiveAuxiliaryModelRefs } from '../utility-model/resolveAuxiliaryModelChain.js';
+import { getEffectiveAuxiliaryModelChainSnapshot, getEffectiveAuxiliaryModelRefs } from '../utility-model/resolveAuxiliaryModelChain.js';
 import {
   auxiliaryChainSessionCandidates,
   pluginTaskRouteAttempts,
@@ -1149,7 +1148,8 @@ import { listPrRefs } from '../git-context/prRefsStore.js';
 import { gitExec } from '../worktree/gitExec.js';
 import { BOT_GROUP_CLIENT_ID_PREFIX, botGroupAllLanesRouteKeyPrefix, botGroupLaneRouteKey, botGroupLiveTaskStateOfPhase, isBotGroupInTaskClientId, isReadOnlyProjectGroupLane, parseBotGroupIdFromRouteKey } from '../../shared/botGroupChat.js';
 import { syncBotLanePermission, syncBotLinkedLanePermissions } from './botPermissionSync.js';
-import { ensureBotGroupLaneSession, sendBotProfileChangedToWindows } from '../localDb/ipc/bots.js';
+import { broadcastBotProfileChanged, ensureBotGroupLaneSession, sendBotProfileChangedToWindows } from '../localDb/ipc/bots.js';
+import { migrateAgentBotMainChatModel } from './agentBotMainChatModelMigration.js';
 import { agentBotActivityRouteKey, parseAgentBotActivityRouteKey } from '../../shared/botDmThread.js';
 import {
   createGroupBotSettingsService,
@@ -17918,28 +17918,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     }
     return row;
   };
-  const localBuddyModel = (sessionId: string, start: Awaited<ReturnType<typeof readLocalBuddy>>) => {
-    const agentKind = start.session.agentKind === 'cc' ? 'claude-code' : start.session.agentKind;
-    if (agentKind !== 'codex' && agentKind !== 'claude-code' && agentKind !== 'pi' && agentKind !== 'acp') {
-      throwIpcError('PRECONDITION_FAILED', 'This engine cannot start an isolated buddy execution.');
-    }
-    const chosenProvider = start.session.providerId ?? getSessionProvider(sessionId);
-    if (!chosenProvider) throwIpcError('PRECONDITION_FAILED', 'The selected buddy model has no verified provider.');
-    const ensureEngineAvailable = () => {
-      if (agentKind !== 'acp') return;
-      const harnesses = getPluginHarnessRegistry().list();
-      const key = pluginEngineKeyFromProviderId(chosenProvider)?.replace(/~[a-z0-9]{8}$/, '');
-      if (!harnesses.some(harness => harness.key === key && harness.remoteWorkspace && harness.guestWorkspace)) {
-        throwIpcError('PRECONDITION_FAILED', 'This plugin engine does not provide isolated execution.');
-      }
-      admitPluginEngineSession({
-        agentKind: agentKind as Parameters<typeof admitPluginEngineSession>[0]['agentKind'],
-        model: start.session.model, providerId: chosenProvider, effort: start.session.effort,
-      }, harnesses, pluginEngineModelsOf, pluginEngineSettingsOf);
-    };
-    return { agentKind: agentKind as 'acp' | 'claude-code' | 'codex' | 'pi', chosenProvider, ensureEngineAvailable } as const;
-  };
-
   type BuddyOwner = ReturnType<typeof buddyActivityOwner>;
   const participantModels = async (profile: Awaited<ReturnType<typeof readLocalBuddy>>) => {
     const { agentKind, model, providerId } = profile.session;
@@ -18538,6 +18516,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (!snapshot || recoveringBuddyOwner === snapshot || isAppSessionBoundaryPending()) return;
     const owner = buddyActivityOwner();
     recoveringBuddyOwner = snapshot;
+    void migrateAgentBotMainChatModel({
+      ownerRoot: ownerScopedUserDataPath(),
+      assertCurrent: owner.assertCurrent,
+      onProfileChanged: botId => broadcastBotProfileChanged({ botId, change: 'updated' }),
+      onSessionPatched: (sessionId, patch) => broadcastSessionPatched(sessionId, patch),
+    }).catch(() => {
+      if (getCurrentDbClientSnapshot() === snapshot && !isAppSessionBoundaryPending()) {
+        log.warn('Agent Bot main-chat model migration deferred');
+      }
+    });
     void Promise.allSettled([
       buddyActivities.recoverDelivery(buddyReceiptPorts(owner),
         () => log.warn('Buddy activity delivery could not be recovered')),
@@ -20619,61 +20607,69 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     });
   };
 
-  const agentBotDiscriminatorRoute = async () => {
-    const chain = getEffectiveAuxiliaryModelChain();
-    const options = pluginTaskRouteAttempts(auxiliaryChainSessionCandidates(chain.refs));
-    for (const { candidate, effort } of options) {
-      try {
-        const route = await resolveSessionExecution({ ...candidate, ...(effort ? { effort } : {}) });
-        if (route.providerId && (route.agentKind === 'codex' || route.agentKind === 'claude-code' || route.agentKind === 'pi')) {
-          return { ...route, agentKind: route.agentKind, providerId: route.providerId, effort: route.effort ?? '' };
-        }
-      } catch {
-      }
+  const resolveAgentBotPluginRoute = async (selection: {
+    model: string;
+    providerId: string;
+    effort?: string;
+  }): Promise<{ providerId: string; model: string; effort: string } | null> => {
+    const harnesses = getPluginHarnessRegistry().list();
+    const key = pluginEngineKeyFromProviderId(selection.providerId)?.replace(/~[a-z0-9]{8}$/, '');
+    const harness = key ? harnesses.find(item => item.key === key) : undefined;
+    if (!harness?.remoteWorkspace || !harness.guestWorkspace) return null;
+    try {
+      const admitted = admitPluginEngineSession({
+        agentKind: 'acp',
+        model: selection.model,
+        providerId: selection.providerId,
+        effort: selection.effort ?? '',
+        fastMode: false,
+      }, harnesses, pluginEngineModelsOf, pluginEngineSettingsOf, undefined, readModelDisableOverrides());
+      return {
+        providerId: selection.providerId,
+        model: admitted.model ?? selection.model,
+        effort: admitted.effort ?? '',
+      };
+    } catch {
+      return null;
     }
-    if (chain.source === 'auto') {
-      const route = await resolveSessionExecution({}).catch(() => null);
-      if (route?.providerId && route.providerId !== 'xd'
-        && (route.agentKind === 'codex' || route.agentKind === 'claude-code' || route.agentKind === 'pi')) {
-        return { ...route, agentKind: route.agentKind, providerId: route.providerId, effort: route.effort ?? '' };
-      }
-      const { availability } = await getProviderRoutingContext();
-      for (const agentKind of ['codex', 'claude-code', 'pi'] as const) {
-        const source = availability[agentKind].find(provider => provider.id !== 'xd' && provider.models.length);
-        if (!source) continue;
-        const route = await resolveSessionExecution({
-          agentKind, model: source.models[0], providerId: source.id,
-        }, null).catch(() => null);
-        if (route?.providerId) return { ...route, agentKind, providerId: route.providerId, effort: route.effort ?? '' };
-      }
-    }
-    throw Object.assign(new Error('No configured local model can classify Agent Bot messages.'), { code: 'AGENT_BOT_AUXILIARY_UNAVAILABLE' });
+  };
+
+  const readAgentBotMainChatSelection = async (
+    sessionId: string,
+    currentBuddy: Awaited<ReturnType<typeof readLocalBuddy>>,
+  ): Promise<AgentBotMainChatSelection> => {
+    const fallback: AgentBotMainChatSelection = {
+      agentKind: dbToMakerEngineKind(currentBuddy.session.agentKind),
+      model: currentBuddy.session.model,
+      providerId: currentBuddy.session.providerId ?? getSessionProvider(sessionId) ?? null,
+      effort: currentBuddy.session.effort ?? '',
+      fastMode: currentBuddy.session.fastMode ?? false,
+    };
+    const profiles = await readSessionRuntimeProfiles(sessionId).catch(() => null)
+      ?? await readAcpSessionRuntimeProfiles(
+        sessionId, id => maker.getSession(id), agentSwitchPending.get(sessionId),
+      ).catch(() => null);
+    const effective = profiles?.effective;
+    if (!effective) return fallback;
+    return {
+      agentKind: effective.agentKind,
+      model: effective.model || fallback.model,
+      providerId: effective.providerId ?? fallback.providerId,
+      effort: effective.effort ?? fallback.effort,
+      fastMode: effective.fastMode ?? fallback.fastMode,
+    };
   };
 
   const agentBotDuplex = createAgentBotDuplex(60);
   const routingRuntimePool = createAgentBotRoutingRuntimePool();
   const resolveRoutingModel = async (sessionId: string, currentBuddy: Awaited<ReturnType<typeof readLocalBuddy>>) => {
-    const mainChatRoute = await resolveAgentBotMainChatRoute({
-      configured: readBotRouterModel(currentBuddy.botId),
-      resolve: selection => resolveSessionExecution(selection, null),
+    const selected = await readAgentBotMainChatSelection(sessionId, currentBuddy);
+    const nativeRoute = await resolveAgentBotMainChatRoute({
+      selected,
+      resolveBuiltin: selection => resolveSessionExecution(selection, null),
+      resolvePlugin: resolveAgentBotPluginRoute,
       unavailableMessage: model => t('bots.activity.decision.routerModelDetail').replace('{{model}}', model),
     });
-    let nativeRoute: AgentBotDiscriminatorRoute;
-    let auxiliary: ReturnType<typeof getEffectiveAuxiliaryModelChainSnapshot> | undefined;
-    if (mainChatRoute) {
-      nativeRoute = mainChatRoute;
-    } else {
-      const { agentKind, chosenProvider } = localBuddyModel(sessionId, currentBuddy);
-      if (agentKind === 'acp' || process.env.CINDY_AGENT_BOT_ROUTING === 'auxiliary') {
-        auxiliary = getEffectiveAuxiliaryModelChainSnapshot();
-        nativeRoute = await agentBotDiscriminatorRoute();
-      } else {
-        const chatModel = currentBuddy.session.model;
-        const light = agentKind === 'codex' && process.env.CINDY_AGENT_BOT_ROUTING === 'light'
-          && maker.getCapabilities(agentKind).availableModels.some(item => item.id === chatModel && item.efforts?.includes('low'));
-        nativeRoute = { agentKind, providerId: chosenProvider, model: chatModel, effort: light ? 'low' : currentBuddy.session.effort };
-      }
-    }
     const providers = await getDesktopProviderService({ allowSideEffects: false })
       .listProviders({ allowSideEffects: false, snapshotOnly: true })
       .catch(() => []);
@@ -20683,10 +20679,17 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       host: Parameters<typeof openCindyHostToolRun>[1]) => openCindyHostToolRun({
       isolationKey: 'agent-bot-discriminator', mcpName: 'buddy', cwd: ownerScopedUserDataPath('local-agent'),
       model: { id: nativeRoute.model, label: nativeRoute.model, provider: nativeRoute.providerId,
-        model: nativeRoute.model, engine: nativeRoute.agentKind, efforts: [nativeRoute.effort], images: supportsImages, isDefault: false },
+        model: nativeRoute.model, engine: nativeRoute.agentKind, efforts: nativeRoute.effort ? [nativeRoute.effort] : [], images: supportsImages, isDefault: false },
       effort: nativeRoute.effort, tools: [...AGENT_BOT_MAIN_CHAT_READ_TOOL_SPECS], instructions, durableDiscriminator,
     }, host);
-    return { nativeRoute, auxiliary, model, supportsImages, modelIdentity: JSON.stringify([...model, nativeRoute.effort, supportsImages]), openRoutingModel };
+    return {
+      nativeRoute,
+      model,
+      supportsImages,
+      modelIdentity: JSON.stringify([...model, nativeRoute.effort, supportsImages]),
+      resumable: nativeRoute.agentKind !== 'acp',
+      openRoutingModel,
+    };
   };
   const prepareAgentBotChat = async (sessionId: string) => {
     const owner = buddyActivityOwner();
@@ -22436,19 +22439,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const quotedActivityId = resolvedQuotedId && current.has(resolvedQuotedId) && !quotedClosingActivityId
         ? resolvedQuotedId
         : undefined;
-      try {
-        await reconcileBotModelRoute(sessionId);
-      } catch (error) {
-        throw new AgentBotModelSwitchUnavailable(error);
-      }
       await assertCurrent();
       const currentBuddy = await currentLink();
-      const { nativeRoute, auxiliary, model, supportsImages, modelIdentity, openRoutingModel } = await resolveRoutingModel(sessionId, currentBuddy);
+      const { nativeRoute, model, supportsImages, modelIdentity, resumable, openRoutingModel } = await resolveRoutingModel(sessionId, currentBuddy);
       const assertRouting = async () => {
         await assertCurrent();
-        if (auxiliary && auxiliary !== getEffectiveAuxiliaryModelChainSnapshot()) {
-          throw new Error('The configured Agent Bot auxiliary model changed.');
-        }
       };
       const currentInput = await visibleMessage(input.clientId);
       const resolveAttachment = (url: string) => url.startsWith('cindy-media://')
@@ -22511,7 +22506,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       };
       return {
         directory: ownerScopedUserDataPath('agent-bot-discriminators'),
-        scope, legacyScope: [...scope, ...model], modelIdentity, ...eventIndex,
+        scope, legacyScope: [...scope, ...model], modelIdentity, resumable, ...eventIndex,
         attachments: [...inputVision.attachments, ...quoteVision.attachments],
         visionImages: [...inputVision.visionImages, ...quoteVision.visionImages],
         visionEnabled: supportsImages,
@@ -28874,11 +28869,22 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           owner.assertCurrent();
         }
       }
+      const capabilities = (() => {
+        try {
+          const parsed = JSON.parse(row.capabilitiesJson);
+          return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : {};
+        } catch {
+          return {};
+        }
+      })();
+      const canonicalDuplex = row.role === 'canonical' && capabilities.workMode === 'agent-duplex';
       const laneRoute = participant ?? (options?.ignorePluginImOverride ? null : readPluginImLaneModelOverride(row.botId, sessionId, row.routeKey))
         ?? (groupRoute ? groupBotModelRoute(groupRoute) : null);
-      const selection = laneRoute
-        ? { chain: [laneRoute], followsCindyDefault: false }
-        : await readEffectiveBotModelSelection(JSON.parse(row.capabilitiesJson));
+      const selection = canonicalDuplex
+        ? { chain: [], followsCindyDefault: false }
+        : laneRoute
+          ? { chain: [laneRoute], followsCindyDefault: false }
+          : await readEffectiveBotModelSelection(capabilities);
       const control = getSessionRuntimeControlSnapshot(sessionId);
       const intent = agentSwitchPending.get(sessionId);
       const live = maker.getSession(sessionId);
@@ -28902,8 +28908,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           effort: (!isPluginEngine && live ? getSessionEffort(sessionId) : row.effort) ?? null,
           fastMode: isPluginEngine ? false : (live ? getSessionFastMode(sessionId) : (row.fastMode ?? false)),
         },
-        hasRuntimeOverride: control.effectiveOverride !== null || control.pending !== null || !!intent,
-        hasTaskChoice: (!!intent && intent.configStaged !== true && !intent.localAutomationSwitch)
+        hasRuntimeOverride: canonicalDuplex || control.effectiveOverride !== null || control.pending !== null || !!intent,
+        hasTaskChoice: canonicalDuplex || (!!intent && intent.configStaged !== true && !intent.localAutomationSwitch)
           || control.pending?.source === 'agent',
         next: intent ? { agentDeviceId: intent.targetAgentDeviceId === undefined ? row.agentDeviceId : intent.targetAgentDeviceId, agentKind: intent.targetAgentKind, model: intent.model,
           providerId: intent.providerId ?? null, effort: intent.effort ?? null, fastMode: intent.fastMode ?? false }

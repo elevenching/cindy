@@ -1733,3 +1733,35 @@ it('reproduces two-turn two-screenshot dispatch with explicit attachmentSources 
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+it('opens a fresh discriminator with a full anchor when the selected model cannot resume', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-routing-nonresumable-'));
+  const opens: Array<string | undefined> = [];
+  const sends: string[] = [];
+  const open = async ({ resume }: { resume?: string }, host: HostToolRun) => {
+    opens.push(resume);
+    return {
+      id: 'fresh-every-turn', resumed: false, close: async () => {},
+      async call(_method: string, input: Record<string, unknown>) {
+        sends.push((input.parts as { text: string }[])[0]!.text);
+        host.emit({ type: 'text', data: 'direct reply' });
+        host.emit({ type: 'turn_end', data: { status: 'completed' } });
+      },
+    };
+  };
+  try {
+    const options = {
+      directory, open, resumable: false, scope: ['lead', 'acp-bot'],
+      signal: new AbortController().signal, assertCurrent: async () => {},
+      activities: [],
+    };
+    await routeAgentBotInput({ ...options, input: { clientId: 'A', text: 'first input' } });
+    await routeAgentBotInput({ ...options, input: { clientId: 'B', text: 'second input' } });
+    expect(opens).toEqual([undefined, undefined]);
+    expect(sends).toHaveLength(2);
+    expect(JSON.parse(sends[0]!).ownerMessage.text).toBe('first input');
+    expect(JSON.parse(sends[1]!).ownerMessage.text).toBe('second input');
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});

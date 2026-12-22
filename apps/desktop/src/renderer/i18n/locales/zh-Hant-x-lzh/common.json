@@ -16460,7 +16460,7 @@
         "budget": "議至限，謹陳所得。",
         "retain": "留以下 worktree 與未合之改，歸檔所聯差事而續收尾乎？",
         "restored": "此事已復。",
-        "routerModelDetail": "「{{model}}」不可用。請重擇，或恢復隨預設而後試。",
+        "routerModelDetail": "「{{model}}」不可用。請重擇主聊之模而後試。",
         "routerModel": "主聊之模今不可用，訊已存、事未遣。"
       },
       "routingFailure": {

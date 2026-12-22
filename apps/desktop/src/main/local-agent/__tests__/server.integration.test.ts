@@ -145,7 +145,7 @@ describe('local application authorization and lifecycle', () => {
     }
   });
 
-  it('allows only allowlisted atomic tools on durableDiscriminator and rejects arbitrary tools or ACP', async () => {
+  it('allows only allowlisted atomic tools on durableDiscriminator, accepts fresh ACP, and rejects arbitrary tools or resumed ACP', async () => {
     const f = await fixture();
     const controller = new AbortController();
     const host = { signal: controller.signal, emit: vi.fn(), invoke: vi.fn(async () => ({ ok: true })) };
@@ -166,13 +166,22 @@ describe('local application authorization and lifecycle', () => {
       tools: [{ name: 'shell', description: '', parameters: { type: 'object' } }],
       durableDiscriminator: { key: 'c'.repeat(64) },
     }, host)).rejects.toThrow(/allow|cannot open/i);
-    await expect(f.server().openHostRun({
+    const acp = await f.server().openHostRun({
       isolationKey: 'agent-bot-discriminator',
       mcpName: 'buddy',
       cwd: f.directory,
       model: { ...model, engine: 'acp' },
       tools: [{ name: 'read_reference', description: '', parameters: { type: 'object' } }],
       durableDiscriminator: { key: 'd'.repeat(64) },
+    }, host);
+    await acp.close();
+    await expect(f.server().openHostRun({
+      isolationKey: 'agent-bot-discriminator',
+      mcpName: 'buddy',
+      cwd: f.directory,
+      model: { ...model, engine: 'acp' },
+      tools: [{ name: 'read_reference', description: '', parameters: { type: 'object' } }],
+      durableDiscriminator: { key: 'e'.repeat(64), resume: 'native-session' },
     }, host)).rejects.toThrow(/cannot open/i);
   });
 

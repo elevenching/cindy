@@ -1,5 +1,4 @@
 import { AgentBotModelControl } from '../bots/AgentBotModelControl';
-import { AgentBotMainChatModelControl } from '../bots/AgentBotMainChatModelControl';
 import { extendSessionHistoryLocation, locateSessionHistoryHit, type SessionHistoryLocation } from './lib/sessionHistoryLocation';
 import { useSessionMessageNavigation } from './hooks/useSessionMessageNavigation';
 import { SessionHistorySearch } from './SessionHistorySearch';
@@ -7965,33 +7964,20 @@ function CCAgentSessionContent({
                     ? () => setProjectSettingsOpen(true) : undefined}
                   sessionModelPickRef={sessionModelPickRef}
                   duplexInbox={Boolean(duplexBot || activitySupplementActive)}
-                  modelControl={(duplexBot || activitySupplementActive) && !remoteDeviceId && botChatIdentity
-                    ? activitySupplementActive
-                      ? <AgentBotModelControl botId={botChatIdentity.id} disabled={readOnly || sessionHandoffPreparing}
-                          showScope
-                          composer={{
-                            appliedGroupId: effectiveManagedBinding?.pendingSwitch ? undefined : effectiveManagedBinding?.selection.id,
-                            dense: isCompactRail,
-                            runtime: session?.model ? {
-                              harness: pluginEngineTask ? 'acp' : displayAgentKind === 'claude-code' ? 'claude' : displayAgentKind,
-                              providerId: session.providerId ?? null,
-                              model: session.model,
-                              effort: session.effort ?? '',
-                              fastMode: false,
-                            } : undefined,
-                          }} />
-                      : <AgentBotMainChatModelControl botId={botChatIdentity.id}
-                          disabled={readOnly || sessionHandoffPreparing}
-                          composer={{
-                            dense: isCompactRail,
-                            runtime: session?.model ? {
-                              harness: pluginEngineTask ? 'acp' : displayAgentKind === 'claude-code' ? 'claude' : displayAgentKind,
-                              providerId: session.providerId ?? null,
-                              model: session.model,
-                              effort: session.effort ?? '',
-                              fastMode: false,
-                            } : undefined,
-                          }} />
+                  modelControl={activitySupplementActive && !remoteDeviceId && botChatIdentity
+                    ? <AgentBotModelControl botId={botChatIdentity.id} disabled={readOnly || sessionHandoffPreparing}
+                        showScope
+                        composer={{
+                          appliedGroupId: effectiveManagedBinding?.pendingSwitch ? undefined : effectiveManagedBinding?.selection.id,
+                          dense: isCompactRail,
+                          runtime: session?.model ? {
+                            harness: pluginEngineTask ? 'acp' : displayAgentKind === 'claude-code' ? 'claude' : displayAgentKind,
+                            providerId: session.providerId ?? null,
+                            model: session.model,
+                            effort: session.effort ?? '',
+                            fastMode: false,
+                          } : undefined,
+                        }} />
                     : undefined}
                   {...(taskModelGroups ? { modelGroups: taskModelGroups } : {})}
                   readModelGroupDevices={modelGroupsInTask && viewVisible && modelGroupsTaskDeviceId ? deviceTaskModelGroups.read : undefined}

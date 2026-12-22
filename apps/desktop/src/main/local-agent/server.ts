@@ -753,7 +753,8 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
   ): Promise<LocalAgentRuntime> {
     host.signal.throwIfAborted();
     const durable = input.durableDiscriminator;
-    if (durable && (!/^[a-f0-9]{64}$/.test(durable.key) || !isAllowedDurableDiscriminatorTools(input.tools) || input.model.engine === 'acp')) {
+    if (durable && (!/^[a-f0-9]{64}$/.test(durable.key) || !isAllowedDurableDiscriminatorTools(input.tools)
+      || (input.model.engine === 'acp' && durable.resume))) {
       throw new LocalAgentError('UNSUPPORTED_ACCESS', 'The model cannot open this durable discriminator conversation with those tools.');
     }
     if (durable && durableDiscriminators.has(durable.key)) {
