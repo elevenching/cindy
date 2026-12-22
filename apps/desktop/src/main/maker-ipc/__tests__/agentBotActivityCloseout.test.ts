@@ -37,6 +37,37 @@ it('keeps dirty files visible when closeout has no managed worktree', async () =
   }
 });
 
+it('ignores gitignored runtime files while still reporting uncommitted and untracked files in the main workspace', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'agent-bot-main-workspace-ignored-'));
+  try {
+    await execFile('git', ['init', '-q', dir]);
+    await execFile('git', ['-C', dir, 'config', 'user.email', 'test@example.com']);
+    await execFile('git', ['-C', dir, 'config', 'user.name', 'Test User']);
+    await writeFile(path.join(dir, '.gitignore'), '.cindy/memory/\nignored.log\n');
+    await writeFile(path.join(dir, 'tracked.txt'), 'v1\n');
+    await execFile('git', ['-C', dir, 'add', '.gitignore', 'tracked.txt']);
+    await execFile('git', ['-C', dir, 'commit', '-q', '-m', 'init']);
+
+    await mkdir(path.join(dir, '.cindy', 'memory'), { recursive: true });
+    await writeFile(path.join(dir, '.cindy', 'memory', 'index.md'), 'runtime');
+    await writeFile(path.join(dir, 'ignored.log'), 'log');
+
+    await expect(inspectCloseoutMainWorkspace(dir)).resolves.toEqual({ status: 'none' });
+
+    await writeFile(path.join(dir, 'draft.txt'), 'draft');
+    await writeFile(path.join(dir, 'tracked.txt'), 'v2\n');
+
+    await expect(inspectCloseoutMainWorkspace(dir)).resolves.toMatchObject({
+      status: 'dirty_files',
+      keepReason: 'files',
+      dirtyCount: 2,
+      dirtySample: [' M tracked.txt', '?? draft.txt'],
+    });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 it('keeps an empty activity visible until the original closeout result is confirmed', async () => {
   const receipts: AgentBotActivityCloseout[] = [];
   const persist = async (receipt: AgentBotActivityCloseout) => { receipts.push(receipt); };

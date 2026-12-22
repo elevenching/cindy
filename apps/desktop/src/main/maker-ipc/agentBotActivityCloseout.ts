@@ -208,7 +208,7 @@ export async function inspectCloseoutMainWorkspace(workspacePath: string): Promi
     return { status: 'none' };
   }
   try {
-    const status = await gitExec(['status', '--porcelain=v1', '--untracked-files=all', '--ignored=matching'], workspacePath, readGit);
+    const status = await gitExec(['status', '--porcelain=v1', '--untracked-files=all'], workspacePath, readGit);
     const dirtyLines = status.stdout.split(/\r?\n/).map(line => line.trimEnd()).filter(Boolean);
     if (!dirtyLines.length) return { status: 'none' };
     return {
