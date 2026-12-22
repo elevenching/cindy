@@ -10,8 +10,10 @@ import {
 } from '../../../shared/agentBotMainChatTools.js';
 import type { HostToolRun } from '../../local-agent/server.js';
 import { AGENT_BOT_MAIN_CHAT_TOOL_SPECS, createAgentBotTurnProposalBuffer } from '../agentBotMainChatTools.js';
-import { routeAgentBotInput } from '../agentBotRoutingHistory.js';
-import { RebatchOwnerInputs } from '../agentBotDuplex.js';
+import { buildDirectInstructions, directInstructions, directToolInstructions } from '../agentBotDirect.js';
+import { readAgentBotRoute, RebatchOwnerInputs } from '../agentBotDuplex.js';
+import { agentBotPreparation, routeAgentBotInput } from '../agentBotRoutingHistory.js';
+import { unwrapPlainJsonReplyEnvelope } from '../agentBotDecision.js';
 
 const baseTools = {
   sessionId: 'main-chat',
@@ -261,5 +263,323 @@ describe('routeAgentBotInput with useMainChatTools', () => {
     expect(buffer.compile('{"reply":')).not.toHaveProperty('reply');
     expect(buffer.compile('普通文本说明，内含 {"a":1}。'))
       .toMatchObject({ reply: '普通文本说明，内含 {"a":1}。' });
+  });
+
+  it('rejects conditional, questioning, or omitted-mode closeout and after_delivery defaults', async () => {
+    const conditional = '需要重启验证吗？如果不需要，没问题就关闭目标';
+    const buffer = makeBuffer({ inputText: conditional });
+    expect(await buffer.invoke('dispatch_task', {
+      goal_id: 'goal-a', task_id: 'task-1', after_delivery: 'closeout',
+    })).toMatchObject({ ok: false, error_code: 'INVALID_ARGS' });
+    expect(await buffer.invoke('dispatch_task', {
+      goal_id: 'goal-a', task_id: 'task-1', after_delivery: 'closeout_and_archive',
+    })).toMatchObject({ ok: false, error_code: 'INVALID_ARGS' });
+    expect(await buffer.invoke('control_goal', {
+      action: 'closeout', goal_id: 'goal-a',
+    })).toMatchObject({ ok: false, error_code: 'INVALID_ARGS' });
+    expect(await buffer.invoke('control_goal', {
+      action: 'closeout', goal_id: 'goal-a', mode: 'now',
+    })).toMatchObject({ ok: false, error_code: 'INVALID_ARGS' });
+    expect(await buffer.invoke('control_goal', {
+      action: 'cancel', goal_id: 'goal-a', mode: 'if_ready',
+    })).toMatchObject({ ok: false, error_code: 'INVALID_ARGS' });
+    expect(await buffer.invoke('dispatch_task', {
+      goal_id: 'goal-a', task_id: 'task-1',
+    })).toMatchObject({ ok: true, staged: true });
+    expect(buffer.compile('我先说明验证需要，等你确认后再决定是否关闭目标。')).toMatchObject({
+      targets: [{ activityId: 'goal-a', directSession: { sessionId: 'task-1' } }],
+    });
+    const compiled = buffer.compile('ok');
+    expect('targets' in compiled && compiled.targets[0]).not.toHaveProperty('afterDelivery');
+  });
+
+  it('allows explicit unconditional single-goal closeout and archive via control_goal', async () => {
+    const buffer = makeBuffer({ inputText: '收尾归档' });
+    expect(await buffer.invoke('control_goal', {
+      action: 'closeout', goal_id: 'goal-a', mode: 'now',
+    })).toMatchObject({ ok: true, staged: true });
+    expect(buffer.compile('已对你引用的目标发起收尾归档。')).toEqual({
+      reply: '已对你引用的目标发起收尾归档。',
+      targets: [{ activityId: 'goal-a', intent: 'closeout', mode: 'now' }],
+      moveInputIds: [],
+    });
+  });
+
+  it('unwraps >600-char plain JSON envelopes safely and refuses non-empty targets or action fields', () => {
+    const longReply = '原因如下：'.padEnd(900, '说明');
+    expect(unwrapPlainJsonReplyEnvelope(JSON.stringify({ reply: longReply, targets: [] }))).toBe(longReply);
+    expect(unwrapPlainJsonReplyEnvelope('```json\n' + JSON.stringify({ reply: longReply, targets: [] }) + '\n```')).toBe(longReply);
+    expect(unwrapPlainJsonReplyEnvelope(JSON.stringify({ reply: 'hi' }))).toBe('hi');
+    expect(unwrapPlainJsonReplyEnvelope(JSON.stringify({ reply: 'hi', targets: [{ activityId: 'goal-a' }] }))).toBeUndefined();
+    expect(unwrapPlainJsonReplyEnvelope(JSON.stringify({ reply: 'hi', targets: [], open_session: { session_id: 'task-1' } }))).toBeUndefined();
+    expect(unwrapPlainJsonReplyEnvelope(JSON.stringify({ reply: 'hi', targets: [], restoreActivityId: 'goal-old' }))).toBeUndefined();
+    expect(unwrapPlainJsonReplyEnvelope(JSON.stringify({ reply: 'hi', targets: [] }) + ' {"targets":[{"activityId":"goal-a"}]}')).toBeUndefined();
+    expect(readAgentBotRoute({ reply: longReply, targets: [] }, [])).toMatchObject({ targets: [], reply: longReply });
+    expect(readAgentBotRoute({ reply: longReply }, [])).toMatchObject({ targets: [], reply: longReply });
+    expect(() => readAgentBotRoute({
+      reply: 'x'.repeat(601),
+      targets: [{ new: { kind: 'question', goal: 'Test' } }],
+    }, [])).toThrow(/length/i);
+  });
+
+  it('decouples tool-mode instructions from legacy JSON-only instructions', () => {
+    expect(buildDirectInstructions(true)).toBe(directToolInstructions);
+    expect(buildDirectInstructions(false)).toBe(directInstructions);
+    expect(directToolInstructions).not.toContain('Return minified JSON only');
+    expect(directToolInstructions).not.toContain('No tool loops');
+    expect(directToolInstructions).not.toContain('max 600 chars');
+    expect(directToolInstructions).not.toContain('send_to_session');
+    expect(directToolInstructions).not.toContain('goalUpdate');
+    expect(directToolInstructions).not.toContain('Private goal_review');
+    expect(directToolInstructions).toContain('dispatch_task');
+    expect(directToolInstructions).toContain('control_goal');
+    expect(directInstructions).toContain('Return minified JSON only');
+    expect(directInstructions).toContain('No tool loops');
+    expect(directInstructions).toContain('max 600 chars');
+  });
+
+  it('returns long plain text and unwrapped JSON envelopes for the screenshot two-question prompt without repair', async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-tools-long-'));
+    const longExplanation = '出现两条回复是因为旧协议同时要求 JSON 和工具模式，导致失败通知把上一条交付原文再次拼接。规则需要拆分提示词并放开纯答复长度限制。'.repeat(12);
+    const question = '为什么会有两条回复，是什么 bug？所以规则要做什么优化？';
+    const outputs = [
+      longExplanation,
+      JSON.stringify({ reply: longExplanation, targets: [] }),
+      '```json\n' + JSON.stringify({ reply: longExplanation, targets: [] }) + '\n```',
+    ];
+    try {
+      for (const [index, output] of outputs.entries()) {
+        const onRepair = vi.fn();
+        const onDecisionFailure = vi.fn();
+        const route = await routeAgentBotInput({
+          directory,
+          scope: ['main', 'bot', 'long', index],
+          signal: new AbortController().signal,
+          assertCurrent: async () => {},
+          sessionTools: baseTools,
+          useMainChatTools: true,
+          onRepair,
+          onDecisionFailure,
+          activities: [{ id: 'goal-a', kind: 'project', goal: 'Fix bug A', status: 'settled', pendingInputs: [] }],
+          input: { clientId: `u-long-${index}`, text: question },
+          open: async (_durable, host: HostToolRun) => ({
+            id: `router-long-${index}`,
+            resumed: false,
+            close: async () => {},
+            async call() {
+              host.emit({ type: 'text', data: output });
+              host.emit({ type: 'turn_end', data: { status: 'completed' } });
+            },
+          }),
+        });
+        expect(route).toEqual({ targets: [], moveInputIds: [], reply: longExplanation });
+        expect(onRepair).not.toHaveBeenCalled();
+        expect(onDecisionFailure).not.toHaveBeenCalled();
+      }
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('still validates non-empty targets and action envelopes instead of bypassing authorization', async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-tools-no-bypass-'));
+    const onDecisionFailure = vi.fn();
+    try {
+      await expect(routeAgentBotInput({
+        directory,
+        scope: ['main', 'bot', 'no-bypass'],
+        signal: new AbortController().signal,
+        assertCurrent: async () => {},
+        sessionTools: baseTools,
+        useMainChatTools: true,
+        onDecisionFailure,
+        activities: [{ id: 'goal-a', kind: 'project', goal: 'Fix bug A', status: 'settled', pendingInputs: [] }],
+        input: { clientId: 'u-nb-1', text: '看看这个目标' },
+        open: async (_durable, host: HostToolRun) => ({
+          id: 'router-nb-1',
+          resumed: false,
+          close: async () => {},
+          async call() {
+            host.emit({
+              type: 'text',
+              data: JSON.stringify({
+                reply: '已执行。',
+                targets: [{ activityId: 'goal-a', intent: 'closeout' }],
+              }),
+            });
+            host.emit({ type: 'turn_end', data: { status: 'completed' } });
+          },
+        }),
+      })).rejects.toThrow();
+      expect(onDecisionFailure).toHaveBeenCalled();
+      expect(onDecisionFailure.mock.calls[0]?.[0]).toMatchObject({
+        reason: 'format',
+        stage: 'repair',
+        errorKind: 'schema_validation',
+      });
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('clears pending across alternating direct replies, unwrapped JSON envelopes, and tool calls so resume persists without priorInputOutcomeUnknown', async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-tools-pending-'));
+    const payloads: string[] = [];
+    const resumedFlags: boolean[] = [];
+    const instructionsSeen: (string | undefined)[] = [];
+    let turn = 0;
+    const longReply = '详细解释：'.padEnd(750, '内容');
+    try {
+      const callTurn = (clientId: string, text: string) => routeAgentBotInput({
+        directory,
+        scope: ['main', 'bot', 'pending'],
+        signal: new AbortController().signal,
+        assertCurrent: async () => {},
+        sessionTools: baseTools,
+        useMainChatTools: true,
+        activities: [{ id: 'goal-a', kind: 'project', goal: 'Fix bug A', status: 'settled', pendingInputs: [] }],
+        input: { clientId, text },
+        open: async (durable, host: HostToolRun) => {
+          instructionsSeen.push(durable.instructions);
+          resumedFlags.push(Boolean(durable.resume));
+          return {
+            id: 'router-pending',
+            resumed: Boolean(durable.resume),
+            close: async () => {},
+            async call(_method, params) {
+              payloads.push((params.parts as { text: string }[])[0]!.text);
+              turn++;
+              if (turn === 1) {
+                host.emit({ type: 'text', data: longReply });
+              } else if (turn === 2) {
+                await host.invoke('dispatch_task', { goal_id: 'goal-a', task_id: 'task-1' });
+                host.emit({ type: 'text', data: longReply });
+              } else {
+                host.emit({ type: 'text', data: JSON.stringify({ reply: longReply, targets: [] }) });
+              }
+              host.emit({ type: 'turn_end', data: { status: 'completed' } });
+            },
+          };
+        },
+      });
+
+      const r1 = await callTurn('t-1', '先解释一下');
+      expect(r1).toEqual({ targets: [], moveInputIds: [], reply: longReply });
+      const r2 = await callTurn('t-2', '一边解释一边继续修 bug A');
+      expect(r2).toMatchObject({
+        reply: longReply,
+        targets: [{ activityId: 'goal-a', directSession: { sessionId: 'task-1' } }],
+      });
+      const r3 = await callTurn('t-3', '再解释一次');
+      expect(r3).toEqual({ targets: [], moveInputIds: [], reply: longReply });
+
+      expect(resumedFlags).toEqual([false, true, true]);
+      for (const payload of payloads) {
+        expect(JSON.parse(payload)).not.toHaveProperty('priorInputOutcomeUnknown');
+      }
+      for (const inst of instructionsSeen) {
+        expect(inst).toBe(directToolInstructions);
+      }
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('guides tool-mode format repair toward plain Markdown or tools without saying Fix the JSON', async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-tools-repair-prompt-'));
+    const repairPayloads: string[] = [];
+    let attempt = 0;
+    try {
+      const route = await routeAgentBotInput({
+        directory,
+        scope: ['main', 'bot', 'repair-prompt'],
+        signal: new AbortController().signal,
+        assertCurrent: async () => {},
+        sessionTools: baseTools,
+        useMainChatTools: true,
+        activities: [{ id: 'goal-a', kind: 'project', goal: 'Fix bug A', status: 'settled', pendingInputs: [] }],
+        input: { clientId: 'u-rep-1', text: '解释一下' },
+        open: async (_durable, host: HostToolRun) => ({
+          id: 'router-rep-1',
+          resumed: attempt > 0,
+          close: async () => {},
+          async call(_method, params) {
+            const text = (params.parts as { text: string }[])[0]!.text;
+            attempt++;
+            if (attempt === 1) {
+              host.emit({ type: 'text', data: '{"reply":"半截输出' });
+            } else {
+              repairPayloads.push(text);
+              host.emit({ type: 'text', data: '直接用自然语言完整回复你。' });
+            }
+            host.emit({ type: 'turn_end', data: { status: 'completed' } });
+          },
+        }),
+      });
+      expect(route).toEqual({ targets: [], moveInputIds: [], reply: '直接用自然语言完整回复你。' });
+      const repair = JSON.parse(repairPayloads[0]!).repair as string;
+      expect(repair).not.toContain('Fix the JSON');
+      expect(repair).toContain('natural Markdown text');
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('rotates stale main-chat-tools-v1 checkpoints when routingInstructionHash changes', async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-tools-hash-refresh-'));
+    const { readdir, writeFile } = await import('node:fs/promises');
+    const seenResumes: (string | undefined)[] = [];
+    const seenInstructions: (string | undefined)[] = [];
+    try {
+      const open = async (durable: { resume?: string; instructions?: string }, host: HostToolRun) => {
+        seenResumes.push(durable.resume);
+        seenInstructions.push(durable.instructions);
+        return {
+          id: 'router-fresh',
+          resumed: Boolean(durable.resume),
+          close: async () => {},
+          async call() {
+            host.emit({ type: 'text', data: '新会话回答。' });
+            host.emit({ type: 'turn_end', data: { status: 'completed' } });
+          },
+        };
+      };
+      await routeAgentBotInput({
+        directory,
+        scope: ['main', 'bot', 'hash'],
+        signal: new AbortController().signal,
+        assertCurrent: async () => {},
+        sessionTools: baseTools,
+        useMainChatTools: true,
+        activities: [],
+        input: { clientId: 'h-1', text: 'hello' },
+        open,
+      });
+      const files = await readdir(directory);
+      expect(files.length).toBe(1);
+      const cpPath = path.join(directory, files[0]!);
+      const { readFile } = await import('node:fs/promises');
+      const cp = JSON.parse(await readFile(cpPath, 'utf8'));
+      await writeFile(cpPath, JSON.stringify({ ...cp, instructionHash: 'stale-v1-hash', resume: 'old-json-polluted' }));
+      await routeAgentBotInput({
+        directory,
+        scope: ['main', 'bot', 'hash'],
+        signal: new AbortController().signal,
+        assertCurrent: async () => {},
+        sessionTools: baseTools,
+        useMainChatTools: true,
+        activities: [],
+        input: { clientId: 'h-2', text: 'hello again' },
+        open,
+      });
+      expect(seenResumes).toEqual([undefined, undefined]);
+      expect(seenInstructions).toEqual([directToolInstructions, directToolInstructions]);
+      expect(await agentBotPreparation(directory, ['main', 'bot', 'hash'], undefined as never, true))
+        .toMatchObject({ resume: 'router-fresh', instructions: directToolInstructions });
+      expect(await agentBotPreparation(directory, ['main', 'bot', 'hash'], undefined as never, false))
+        .toBeUndefined();
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
   });
 });

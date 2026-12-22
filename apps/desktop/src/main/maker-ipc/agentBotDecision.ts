@@ -76,9 +76,56 @@ function jsonObjectSource(text: string) {
   return source;
 }
 
+export const MAX_AGENT_BOT_DIRECT_REPLY_CHARS = 65_536;
+
 export function isJsonObjectOutput(text: string): boolean {
   const source = text.trim().replace(/^\uFEFF/u, '');
   return source.startsWith('{') || /^`{3}(?:json)?\s*\{/i.test(source);
+}
+
+export function unwrapPlainJsonReplyEnvelope(text: string): string | undefined {
+  if (!isJsonObjectOutput(text)) return undefined;
+  const source = text.trim().replace(/^\uFEFF/u, '');
+  const fenced = /^`{3}(?:json)?\s*([\s\S]*?)\s*`{3}$/i.exec(source);
+  const candidate = fenced ? fenced[1]! : source;
+  let value: unknown;
+  try {
+    value = JSON.parse(candidate);
+  } catch {
+    return undefined;
+  }
+  if (!value || Array.isArray(value) || typeof value !== 'object') return undefined;
+  const record = value as Record<string, unknown>;
+  const keys = Object.keys(record);
+  if (!keys.every(key => key === 'reply' || key === 'targets')) return undefined;
+  if (Object.hasOwn(record, 'targets') && (!Array.isArray(record.targets) || record.targets.length > 0)) {
+    return undefined;
+  }
+  if (typeof record.reply !== 'string') return undefined;
+  const reply = record.reply.trim();
+  if (!reply || reply.length > MAX_AGENT_BOT_DIRECT_REPLY_CHARS) return undefined;
+  return reply;
+}
+
+const CLOSEOUT_REFUSAL_RE = /(?:不要|不得|不必|无需|暂不|禁止|先别|do not|never)\s*(?:直接)?(?:收尾|关闭|关掉|close\s*out)/iu;
+const ARCHIVE_REFUSAL_RE = /(?:不要|不得|不必|无需|暂不|禁止|先别|do not|never)\s*(?:直接)?(?:归档|archive)/iu;
+const CLOSEOUT_QUESTION_CLAUSE_RE = /[^。！!\n]*(?:收尾|关闭|关掉|归档|close\s*out|archive)[^。！!\n]*[？?]/iu;
+const CONDITIONAL_CLOSEOUT_CLAUSE_RE = /(?:如果|若|要是|倘若|假如|假设|只要|一旦)\s*[^。！!\n]{0,30}(?:就|则|再)?\s*(?:关闭|关掉|收尾|归档|结束|close\s*out|archive|close)/iu;
+const CONDITIONAL_APPROVAL_CLOSEOUT_RE = /(?:没问题|可以|ok|行|无误)(?:的话)?(?:就|再)\s*(?:关闭|关掉|收尾|归档|结束|close\s*out|archive|close)/iu;
+const ENGLISH_CONDITIONAL_CLOSEOUT_RE = /\bif\b[^.!\n]{0,40}\b(?:close\s*out|archive|close)\b/iu;
+
+export function isCloseoutRefused(text: string, includeArchive = false): boolean {
+  return /[?？]$/u.test(text.trim())
+    || CLOSEOUT_REFUSAL_RE.test(text)
+    || (includeArchive && ARCHIVE_REFUSAL_RE.test(text));
+}
+
+export function isUnconditionalCloseoutBlocked(text: string, includeArchive = false): boolean {
+  return isCloseoutRefused(text, includeArchive)
+    || CLOSEOUT_QUESTION_CLAUSE_RE.test(text)
+    || CONDITIONAL_CLOSEOUT_CLAUSE_RE.test(text)
+    || CONDITIONAL_APPROVAL_CLOSEOUT_RE.test(text)
+    || ENGLISH_CONDITIONAL_CLOSEOUT_RE.test(text);
 }
 
 export function agentBotDecisionObject(text: string): Record<string, unknown> {

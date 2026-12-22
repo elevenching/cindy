@@ -7,22 +7,22 @@ import type { HostToolRun, LocalAgentRuntime } from '../local-agent/server.js';
 import { beginAgentBotCacheDiagnostic } from '../maker-host/agent-bot-cache-diagnostics.js';
 import { writeAtomicJsonFile } from '../remote-agent/host/atomicJsonFile.js';
 import { AgentBotRoutingOpenTimeout, AgentBotRoutingUnavailable, openAgentBotRoutingRuntime } from './agentBotRoutingRuntime.js';
-import { AgentBotDecisionProblem, agentBotAssignmentCoverage, agentBotDecisionObject, isJsonObjectOutput } from './agentBotDecision.js';
+import { AgentBotDecisionProblem, agentBotAssignmentCoverage, agentBotDecisionObject, isJsonObjectOutput, isUnconditionalCloseoutBlocked, unwrapPlainJsonReplyEnvelope } from './agentBotDecision.js';
 import { agentBotMessageId, agentBotNewActivityId, readAgentBotRoute, InvalidSharedRequest, RebatchOwnerInputs, runAgentBotModel, type ActivitySummary, type AgentBotRoutingInput, type AgentBotRoutingMessage, type AgentBotRoutingTurn, type Route } from './agentBotDuplex.js';
 import type { AgentBotTextRef, AgentBotReceiptSource } from '../../shared/buddyParallelDm.js';
 import { losesInstructionBoundary, resolveAssignment } from './agentBotAssignment.js';
 import { InvalidUserQuote } from './agentBotUserQuotesCore.js';
 
-import { buildDirectEventRules, createDirectReplyPreview, directInstructions, normalizeDirectConstraints, publicReply, readDirectAction, readDirectReply, readGoalReview, readSessionToOpen, type DirectTools, type DirectResult, type ExecutionEvent } from './agentBotDirect.js';
+import { buildDirectEventRules, buildDirectInstructions, createDirectReplyPreview, normalizeDirectConstraints, publicReply, readDirectAction, readDirectReply, readGoalReview, readSessionToOpen, type DirectTools, type DirectResult, type ExecutionEvent } from './agentBotDirect.js';
 import { createAgentBotTurnProposalBuffer } from './agentBotMainChatTools.js';
 import { readGoalFollowUps } from './agentBotGoalFollowUpCore.js';
 
-const directPrompt = directInstructions;
 type CacheDiagnostic = ReturnType<typeof beginAgentBotCacheDiagnostic>;
 
 type SettledDecision = {
   inputId: string;
   output: string;
+  route?: Route;
   corrections?: { activityId: string; ref: AgentBotTextRef; constraints?: AgentBotTextRef[] }[];
   corrected?: true;
 };
@@ -298,6 +298,8 @@ export interface AgentBotRoutingOptions {
     stage: 'initial' | 'repair';
     outputChars: number;
     outputShape: 'empty' | 'object' | 'fenced' | 'other';
+    errorKind?: string;
+    replyChars?: number;
   }): void;
   onRepair?(reason: AgentBotDecisionProblem['reason']): void;
   archived?: readonly { id: string; title: string }[];
@@ -485,9 +487,7 @@ function prepareEvent(options: AgentBotRoutingOptions) {
     for (const target of decision.targets) {
       const part = target.part?.trim();
       const existing = 'activityId' in target;
-      if (target.afterDelivery && (/[?？]$/u.test(part || whole)
-        || /(?:不要|不得|不必|无需|暂不|禁止|先别|do not|never)\s*(?:直接)?(?:收尾|close out)/iu.test(part || whole)
-        || target.afterDelivery === 'closeout_and_archive' && /(?:不要|不得|不必|无需|暂不|禁止|先别|do not|never)\s*(?:归档|archive)/iu.test(part || whole))) {
+      if (target.afterDelivery && isUnconditionalCloseoutBlocked(part || whole, target.afterDelivery === 'closeout_and_archive')) {
         throw new AgentBotDecisionProblem('scope', 'A question or refusal cannot grant closeout.');
       }
       if ((batch && scoped && (!part || part === whole))
@@ -667,13 +667,25 @@ function applyCorrections(rows: BatchRow[], requests: AgentBotRoutingOptions[], 
   }
 }
 
-export async function agentBotPreparation(directory: string, scope: readonly unknown[], modelIdentity: string) {
+function resolveDirectRoutingPrompt(useMainChatTools?: boolean) {
+  const instructions = buildDirectInstructions(Boolean(useMainChatTools));
+  const instructionHash = digest(useMainChatTools ? [instructions, 'main-chat-tools-v2'] : instructions);
+  return { instructions, instructionHash };
+}
+
+export async function agentBotPreparation(
+  directory: string,
+  scope: readonly unknown[],
+  modelIdentity: string,
+  useMainChatTools = false,
+) {
+  const { instructions, instructionHash } = resolveDirectRoutingPrompt(useMainChatTools);
   const key = digest(scope);
   const state = await readCheckpoint(path.join(directory, key + '.json'));
   if (state.pending) return;
-  if (state.resume && (state.instructionSlot !== 'system' || state.instructionHash !== digest(directPrompt)
+  if (state.resume && (state.instructionSlot !== 'system' || state.instructionHash !== instructionHash
     || state.modelIdentity !== modelIdentity)) return;
-  return { key: state.nativeKey ?? key, resume: state.resume, instructions: directPrompt };
+  return { key: state.nativeKey ?? key, resume: state.resume, instructions };
 }
 
 export async function routeAgentBotInput(options: AgentBotRoutingOptions): Promise<Route> {
@@ -724,8 +736,7 @@ class AnchorOverflow extends Error {
 async function routeWindow(requests: AgentBotRoutingOptions[], options: AgentBotRoutingOptions, state: Checkpoint,
   file: string, key: string, nativeKey: string, inputIds: Set<string>, size: number,
   legacyIds: ReadonlySet<string> | undefined, takeCompaction: () => boolean): Promise<Route[]> {
-  const instructions = directPrompt;
-  const routingInstructionHash = digest(options.useMainChatTools ? [instructions, 'main-chat-tools-v1'] : instructions);
+  const { instructions, instructionHash: routingInstructionHash } = resolveDirectRoutingPrompt(options.useMainChatTools);
   const indexedMessages = messageWindow(options.messages ?? [], inputIds, size);
   const windowIds = new Set(indexedMessages.map(message => message.id));
   const windowFrom = routingWindowEnabled && options.messages
@@ -862,7 +873,14 @@ async function routeWindow(requests: AgentBotRoutingOptions[], options: AgentBot
     if (!matched.every(Boolean)) throw new Error('Replay settled Agent Bot decisions separately.');
     try {
       const replay = matched as SettledDecision[];
-      if (requests.length === 1) return parse(replay[0]!.output, replay).routes;
+      if (requests.length === 1) {
+        const storedRoute = replay[0]!.route;
+        if (storedRoute && typeof storedRoute === 'object'
+          && (('targets' in storedRoute && Array.isArray(storedRoute.targets)) || 'kind' in storedRoute)) {
+          return [storedRoute];
+        }
+        return parse(replay[0]!.output, replay).routes;
+      }
       const results = replay.map(item => ({ ...JSON.parse(item.output), eventId: item.inputId }));
       return parse(JSON.stringify({ decisions: results }), replay).routes;
     } catch {
@@ -954,7 +972,7 @@ async function routeWindow(requests: AgentBotRoutingOptions[], options: AgentBot
   const run = () => {
     attempt++;
     const reanchoring = Boolean(resume && ((attempt === 1 ? takeCompaction() : options.takeCompaction?.(nativeKey)) || state.reanchorNextTurn));
-    activeProposalBuffer = toolTurnEnabled && !repair && options.sessionTools
+    activeProposalBuffer = toolTurnEnabled && options.sessionTools
       ? createAgentBotTurnProposalBuffer({
         inputId: options.input.clientId,
         inputText: options.input.text,
@@ -1121,12 +1139,39 @@ async function routeWindow(requests: AgentBotRoutingOptions[], options: AgentBot
       return run();
     }
   };
+  const classifyErrorKind = (error: unknown, reason: AgentBotDecisionProblem['reason']) => {
+    if (error instanceof SyntaxError) return 'json_syntax';
+    if (error instanceof InvalidSharedRequest) return 'invalid_shared_request';
+    if (error instanceof InvalidUserQuote) return 'invalid_user_quote';
+    const message = error instanceof Error ? error.message : '';
+    if (/Invalid Agent Bot reply length/i.test(message)) return 'reply_too_long';
+    if (/Invalid Agent Bot reply/i.test(message)) return 'invalid_reply';
+    if (reason === 'coverage') return 'missing_disposition';
+    if (reason === 'target') return 'invalid_target';
+    if (reason === 'scope') return 'invalid_scope';
+    if (reason === 'evidence') return 'invalid_evidence';
+    if (reason === 'reference') return 'invalid_reference';
+    if (reason === 'assignment') return 'invalid_assignment';
+    return 'schema_validation';
+  };
+  const readReplyChars = (output: string): number | undefined => {
+    if (!isJsonObjectOutput(output)) return undefined;
+    try {
+      const parsed = agentBotDecisionObject(output);
+      return typeof parsed.reply === 'string' ? parsed.reply.length : undefined;
+    } catch {
+      return undefined;
+    }
+  };
   const decisionFailure = (error: unknown, output: string, stage: 'initial' | 'repair',
     fallback: AgentBotDecisionProblem['reason'] = 'format') => {
     const reason = error instanceof AgentBotDecisionProblem ? error.reason : fallback;
+    const errorKind = classifyErrorKind(error, reason);
+    const replyChars = readReplyChars(output);
     const start = output.trimStart();
     options.onDecisionFailure?.({
-      reason, stage, outputChars: output.length,
+      reason, stage, outputChars: output.length, errorKind,
+      ...(replyChars !== undefined && { replyChars }),
       outputShape: !start ? 'empty' : start.startsWith('{') ? 'object' : /^\x60{3}/.test(start) ? 'fenced' : 'other',
     });
     return error instanceof AgentBotDecisionProblem ? error
@@ -1135,6 +1180,7 @@ async function routeWindow(requests: AgentBotRoutingOptions[], options: AgentBot
   };
   const parseOrRepair = async (output: string) => {
     let reason: AgentBotDecisionProblem['reason'];
+    let errorKind: string;
     let invalidShared: boolean;
     let invalidQuote: boolean;
     let validationError = '';
@@ -1148,11 +1194,23 @@ async function routeWindow(requests: AgentBotRoutingOptions[], options: AgentBot
         ? error.message.replace(/\s+/g, ' ').trim().slice(0, 240)
         : '';
       reason = error instanceof AgentBotDecisionProblem ? error.reason : 'format';
+      errorKind = classifyErrorKind(error, reason);
       if (reason === 'evidence' || reason === 'scope') {
         await resetCleanCheckpoint();
         throw decisionFailure(error, output, 'initial');
       }
     }
+    const toolFormatRepair = toolTurnEnabled
+      ? errorKind === 'reply_too_long'
+        ? 'Your previous reply exceeded the allowed length limit. Shorten the reply and answer directly in natural Markdown text (or call the appropriate atomic host tool only if an action is needed).'
+        : errorKind === 'json_syntax' || errorKind === 'invalid_reply'
+          ? 'You do not need to return a JSON envelope. Answer directly in natural Markdown text when no action is needed, or invoke the appropriate atomic host tool (dispatch_task, manage_goal, control_goal, open_task, submit_follow_ups) when acting.'
+          : 'Your previous output failed validation. If no goal/task action is needed, answer directly in natural Markdown text. Otherwise invoke the appropriate atomic host tool with valid arguments and preserve the existing target, scope, and original wording.'
+      : errorKind === 'reply_too_long'
+        ? 'The reply field exceeded the maximum allowed length. Shorten only the reply field while keeping targets, IDs, roles, and controls unchanged. Return a single minified JSON object.'
+        : errorKind === 'json_syntax'
+          ? 'The previous output was not valid JSON. Return a single valid minified JSON object matching the schema, preserving any intended answer or target without adding controls.'
+          : 'Fix the JSON, event order, target IDs, roles, distinct verbatim parts and constraints. An ordinary continuation needs just activityId. Every direct session dispatch must retain a non-empty first reply for the main chat. Every intent requires mode now (explicit) or if_ready (conditional closeout only); never combine intent with afterDelivery and never use afterDelivery archive_only. Preserve the existing target or its lockedActivityId and the original wording. Use only available references.';
     repair = options.executionResult
       ? 'Return only minified JSON for this execution result review: {"targets":[],"reply":"..."} with targets as an empty array and a concise user-facing summary in your own words. While other results are pending you may instead return {"targets":[],"hold":true} without reply. Never include review, disposition, hold with reply, or any other field.'
       : invalidQuote
@@ -1163,12 +1221,12 @@ async function routeWindow(requests: AgentBotRoutingOptions[], options: AgentBot
       reference: 'Reference repair only. A selected prior user message has multiple parts. For every target using it select the required original parts. Return only {"bindings":[{"eventId":1,"target":1,"id":"original message ID","activityIds":["source activity ID"]}]}. Use one-based event and target positions, eventId 1 for a single event. Use only the selected message IDs and their part activity IDs. Do not reconsider the decision.',
       target: 'The previous output referenced an unavailable activity. Do not reuse or preserve that activity ID. For an ordinary user question, return either {"targets":[],"reply":"..."} when the answer is already available, or one fresh {"targets":[{"new":{"kind":"question","goal":"..."}}]} target. Preserve available attachmentIds and useQuote when needed. Never invent an activityId. For an explicit lifecycle or control operation, ask for clarification instead of changing its destination.',
       format: invalidShared ? 'Invalid sharedRequest. It requires multiple new targets without parts, each with a speakerLabel or direct dispatch. Never change, drop or reorder destinations. For explicitly separate existing tasks omit sharedRequest and supply each exact verbatim part.'
-        : 'Fix the JSON, event order, target IDs, roles, distinct verbatim parts and constraints. An ordinary continuation needs just activityId. Every direct session dispatch must retain a non-empty first reply for the main chat. Every intent requires mode now (explicit) or if_ready (conditional closeout only); never combine intent with afterDelivery and never use afterDelivery archive_only. Preserve the existing target or its lockedActivityId and the original wording. Use only available references.',
+        : toolFormatRepair,
     }[reason === 'target' ? 'target' : reason];
     if (validationError) {
       repair += `\nValidation error: ${validationError}`;
     }
-    if (requests.length === 1 && !invalidQuote && reason !== 'reference') {
+    if (requests.length === 1 && !toolTurnEnabled && !invalidQuote && reason !== 'reference') {
       repair += ' Return a single JSON object, never a {"decisions":[...]} wrapper.';
     }
     if (requests.length > 1 && options.sessionTools && (reason === 'format' || reason === 'coverage')) {
@@ -1183,6 +1241,28 @@ async function routeWindow(requests: AgentBotRoutingOptions[], options: AgentBot
     let corrected: string | undefined;
     try {
       corrected = await runWithResumeFallback();
+      if (activeProposalBuffer?.hasProposals()) {
+        const compiled = activeProposalBuffer.compile(corrected);
+        assertRepairScope(output, [compiled], requests, reason === 'target');
+        return { routes: [compiled], saved: [{ inputId: options.input.clientId, output: '', route: compiled }] };
+      }
+      if (activeProposalBuffer) {
+        const source = events[0]?.payload.source;
+        const unwrapped = isJsonObjectOutput(corrected)
+          ? unwrapPlainJsonReplyEnvelope(corrected)
+          : corrected;
+        if (unwrapped !== undefined) {
+          if (source === 'activity_receipt') {
+            const route: Route = { targets: [], moveInputIds: [] };
+            return { routes: [route], saved: [{ inputId: options.input.clientId, output: '{"targets":[]}', route }] };
+          }
+          const reply = source === 'user' ? publicReply(unwrapped) : '';
+          if (reply) {
+            const route: Route = { targets: [], moveInputIds: [], reply };
+            return { routes: [route], saved: [{ inputId: options.input.clientId, output: JSON.stringify({ targets: [], reply }), route }] };
+          }
+        }
+      }
       if (invalidQuote && requests.length === 1) {
         const { clarification } = agentBotDecisionObject(corrected);
         if (typeof clarification === 'string' && clarification.trim() && clarification.length <= 600) {
@@ -1219,6 +1299,10 @@ async function routeWindow(requests: AgentBotRoutingOptions[], options: AgentBot
     let modelOutput = await runWithResumeFallback();
     if (activeProposalBuffer?.hasProposals()) {
       const compiled = activeProposalBuffer.compile(modelOutput);
+      await store({
+        settled: { inputId: options.input.clientId, output: '', route: compiled },
+        ...(nextReanchor ? { reanchorNextTurn: true } : {}),
+      });
       committing = [compiled];
       return committing;
     }
@@ -1232,20 +1316,39 @@ async function routeWindow(requests: AgentBotRoutingOptions[], options: AgentBot
       modelOutput = await runWithResumeFallback();
       if (activeProposalBuffer?.hasProposals()) {
         const compiled = activeProposalBuffer.compile(modelOutput);
+        await store({
+          settled: { inputId: options.input.clientId, output: '', route: compiled },
+          ...(nextReanchor ? { reanchorNextTurn: true } : {}),
+        });
         committing = [compiled];
         return committing;
       }
     }
-    if (activeProposalBuffer && !isJsonObjectOutput(modelOutput)) {
+    if (activeProposalBuffer) {
       const source = events[0]?.payload.source;
-      if (source === 'activity_receipt') {
-        committing = [{ targets: [], moveInputIds: [] }];
-        return committing;
-      }
-      const reply = source === 'user' ? publicReply(modelOutput) : '';
-      if (reply) {
-        committing = [{ targets: [], moveInputIds: [], reply }];
-        return committing;
+      const unwrapped = isJsonObjectOutput(modelOutput)
+        ? unwrapPlainJsonReplyEnvelope(modelOutput)
+        : modelOutput;
+      if (unwrapped !== undefined) {
+        if (source === 'activity_receipt') {
+          const route: Route = { targets: [], moveInputIds: [] };
+          await store({
+            settled: { inputId: options.input.clientId, output: '{"targets":[]}', route },
+            ...(nextReanchor ? { reanchorNextTurn: true } : {}),
+          });
+          committing = [route];
+          return committing;
+        }
+        const reply = source === 'user' ? publicReply(unwrapped) : '';
+        if (reply) {
+          const route: Route = { targets: [], moveInputIds: [], reply };
+          await store({
+            settled: { inputId: options.input.clientId, output: JSON.stringify({ targets: [], reply }), route },
+            ...(nextReanchor ? { reanchorNextTurn: true } : {}),
+          });
+          committing = [route];
+          return committing;
+        }
       }
     }
     const parsed = await parseOrRepair(modelOutput);

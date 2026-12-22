@@ -3,7 +3,7 @@ import type { AgentBotMainChatToolName } from '../../shared/agentBotMainChatTool
 import type { LocalAgentOpen } from '../local-agent/server.js';
 import type { ActivitySummary, AgentBotRoutingMessage, Route, RouteTarget } from './agentBotDuplex.js';
 import type { DirectTools } from './agentBotDirect.js';
-import { agentBotDecisionObject, isJsonObjectOutput } from './agentBotDecision.js';
+import { agentBotDecisionObject, isCloseoutRefused, isJsonObjectOutput, isUnconditionalCloseoutBlocked } from './agentBotDecision.js';
 import { readGoalFollowUps, type GoalFollowUp } from './agentBotGoalFollowUpCore.js';
 
 export type AgentBotToolSpec = LocalAgentOpen['tools'][number];
@@ -47,7 +47,11 @@ export const AGENT_BOT_MAIN_CHAT_TOOL_SPECS: readonly AgentBotToolSpec[] = [
         project_path: { type: ['string', 'null'], description: 'Registered project path for new execution, or null for standalone.' },
         delivery: { type: 'string', enum: ['queue', 'steer'] },
         resume: { type: 'boolean', description: 'Set true only on explicit user resumption of a paused goal.' },
-        after_delivery: { type: 'string', enum: ['closeout', 'closeout_and_archive'] },
+        after_delivery: {
+          type: 'string',
+          enum: ['closeout', 'closeout_and_archive'],
+          description: 'Set only for an unambiguous, unconditional owner instruction to close out after delivery. Omit for questions, negations, or conditional phrasing.',
+        },
         part: { type: 'string', description: 'Verbatim slice of the current user message when splitting multiple independent tasks.' },
         constraints: { type: 'array', items: { type: 'string' }, description: 'Exact verbatim shared constraints outside part.' },
         context_goal_ids: { type: 'array', items: { type: 'string' } },
@@ -86,7 +90,11 @@ export const AGENT_BOT_MAIN_CHAT_TOOL_SPECS: readonly AgentBotToolSpec[] = [
       properties: {
         action: { type: 'string', enum: ['closeout_only', 'closeout', 'archive_only', 'cancel', 'restore', 'status'] },
         goal_id: { type: 'string' },
-        mode: { type: 'string', enum: ['now', 'if_ready'] },
+        mode: {
+          type: 'string',
+          enum: ['now', 'if_ready'],
+          description: 'Required for lifecycle controls. Use "now" only for unambiguous immediate commands, "if_ready" only for explicit conditional closeout once work is ready; never default conditional or questioning phrasing to "now".',
+        },
         group_scope: { type: 'string', enum: ['all', 'each'] },
         confirmation_id: { type: 'string' },
         retain: { type: 'boolean' },
@@ -356,7 +364,13 @@ export function createAgentBotTurnProposalBuffer(context: MainChatToolContext) {
       if (goal.closeoutInProgress) {
         return reject('CONFLICT', 'Goal closeout is already in progress.');
       }
-      const mode = rawArgs.mode === 'if_ready' ? 'if_ready' : 'now';
+      if (rawArgs.mode !== 'now' && rawArgs.mode !== 'if_ready') {
+        return reject('INVALID_ARGS', 'Explicitly specify mode: "now" for an unambiguous immediate command, or "if_ready" for conditional closeout.');
+      }
+      const mode = rawArgs.mode;
+      if (action === 'cancel' && mode === 'if_ready') {
+        return reject('INVALID_ARGS', 'cancel requires mode="now".');
+      }
       const retain = rawArgs.retain === true;
       const confirmationId = trimText(rawArgs.confirmation_id, 256);
       if (retain && !confirmationId) {
@@ -366,6 +380,11 @@ export function createAgentBotTurnProposalBuffer(context: MainChatToolContext) {
       const part = trimText(rawArgs.part, 4000);
       if (part && !context.inputText.includes(part)) {
         return reject('INVALID_ARGS', 'part must appear verbatim in the current user message.');
+      }
+      const controlText = part ?? context.inputText;
+      const includesArchive = action === 'archive_only' || action === 'closeout';
+      if (mode === 'now' ? isUnconditionalCloseoutBlocked(controlText, includesArchive) : isCloseoutRefused(controlText, includesArchive)) {
+        return reject('INVALID_ARGS', 'Conditional, questioning, or negated phrasing cannot trigger this control mode. Clarify with the user instead.');
       }
       const target: RouteTarget = {
         activityId: goalId,
@@ -424,8 +443,14 @@ export function createAgentBotTurnProposalBuffer(context: MainChatToolContext) {
       if (requestedModel && context.participantModels && !context.participantModels.includes(requestedModel)) {
         return reject('INVALID_ARGS', 'Requested model is not in the available participantModels list.');
       }
+      if (rawArgs.after_delivery !== undefined && rawArgs.after_delivery !== 'closeout' && rawArgs.after_delivery !== 'closeout_and_archive') {
+        return reject('INVALID_ARGS', 'after_delivery must be "closeout" or "closeout_and_archive".');
+      }
       const afterDelivery = rawArgs.after_delivery === 'closeout' || rawArgs.after_delivery === 'closeout_and_archive'
         ? rawArgs.after_delivery : undefined;
+      if (afterDelivery && isUnconditionalCloseoutBlocked(part ?? context.inputText, afterDelivery === 'closeout_and_archive')) {
+        return reject('INVALID_ARGS', 'Conditional, questioning, or negated phrasing cannot set after_delivery. Omit after_delivery or ask for confirmation first.');
+      }
       const ctxGoalIds = Array.isArray(rawArgs.context_goal_ids) ? rawArgs.context_goal_ids.filter((v): v is string => typeof v === 'string') : [];
       const ctxMsgIds = Array.isArray(rawArgs.context_message_ids) ? rawArgs.context_message_ids.filter((v): v is string => typeof v === 'string') : [];
       if (ctxMsgIds.some(id => !messageMap.has(id))) {

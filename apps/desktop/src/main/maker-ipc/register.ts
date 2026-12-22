@@ -183,7 +183,7 @@ import { cleanupSessionRuntimeForTerminalStatus } from '../localDb/sessionRuntim
 import { readAgentBotArchiveTime, readAgentBotActivityInbox, readAgentBotLifecycle, readAgentBotLifecycles, writeAgentBotActivityCloseout, writeAgentBotActivityLifecycle } from './agentBotActivityInbox.js';
 import { archiveLifecyclePrecondition, createAgentBotLifecycleCoordinator, AgentBotLifecycleInterrupted, type AgentBotLifecyclePorts, type AgentBotLifecycleRequest, type AgentBotLifecycleResult } from './agentBotLifecycle.js';
 import { isAgentBotActivityInputId, MAX_AGENT_BOT_ACTIVITY_QUERY_ROOTS, type AgentBotActivityArchiveResult, type AgentBotActivityCloseout, type AgentBotActivityItem, type AgentBotActivityLifecycle, type AgentBotActivityQuery, type AgentBotCloseoutItem } from '../../shared/agentBotActivities.js';
-import { AgentBotCloseoutBlocked, buildAgentBotCloseoutContinuationPrompt, classifyCloseoutExecutionResult, detectProjectCloseoutSkill, hasExternalCloseoutSend, inspectCloseoutWorktree, mergeAgentBotCloseoutText, reconcileAgentBotCloseoutTemporaries, reconcileCloseoutItemsAfterArchive, releaseAgentBotActivityRuntime, verifyCloseoutRecycle } from './agentBotActivityCloseout.js';
+import { AgentBotCloseoutBlocked, buildAgentBotCloseoutContinuationPrompt, classifyCloseoutExecutionResult, detectProjectCloseoutSkill, formatDeliveredCloseoutNotice, hasExternalCloseoutSend, inspectCloseoutWorktree, mergeAgentBotCloseoutText, reconcileAgentBotCloseoutTemporaries, reconcileCloseoutItemsAfterArchive, releaseAgentBotActivityRuntime, verifyCloseoutRecycle } from './agentBotActivityCloseout.js';
 import { canRetryWindowBlockedCloseout, closeoutInventoryBlockers, closeoutProjectsForRoot, createAgentBotCloseoutRuntime, isCloseoutCommand, readCloseoutResumeReceipt, recoverStagedActivityCloseout, type CloseoutExecution, type CloseoutInventory } from './agentBotCloseoutRuntime.js';
 import { hasAgentBotTemporary, hasAgentBotTemporaryContents, inspectAgentBotTemporary, recycleAgentBotTemporary, withAgentBotTemporaryAssignment, type AgentBotTemporaryScope } from './agentBotActivityTemporary.js';
 import { listRecycleRecordsWithHistory, worktreeGeneration } from '../worktree/recycleJournal.js';
@@ -20073,10 +20073,18 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const closeoutBody = archived && closeoutItem?.closeout
         ? formatCloseoutResult(closeoutItem.closeout, closeoutItem.sessionId, closeoutItem.title, archivedSessionIds)
         : completed || !result.ready ? result.text : '';
-      const text = [mergeAgentBotCloseoutText(workResult, closeoutBody),
-        !completed && (result.ready || !result.text.trim()) ? t('bots.activity.closeoutFailed') : '',
-        completed && archiveAttempted ? t(archived ? 'bots.activity.lifecycleArchived' : 'bots.activity.lifecycleArchiveFailed') : '',
-      ].filter(Boolean).join('\n\n');
+      const failureText = result.ready || !result.text.trim()
+        ? (closeoutItem?.closeout?.failure
+          ? t(`bots.activity.closeoutFailure.${closeoutItem.closeout.failure}`)
+          : t('bots.activity.closeoutFailed'))
+        : result.text.trim();
+      const text = completed
+        ? [mergeAgentBotCloseoutText(workResult, closeoutBody),
+          archiveAttempted ? t(archived ? 'bots.activity.lifecycleArchived' : 'bots.activity.lifecycleArchiveFailed') : '',
+        ].filter(Boolean).join('\n\n')
+        : args.afterDelivery
+          ? formatDeliveredCloseoutNotice('', failureText, false)
+          : mergeAgentBotCloseoutText(workResult, failureText);
       if (text) await owner.publish(sessionId, replyId, text, async () => {
         signal.throwIfAborted();
         const latest = await readLocalBuddy(owner, sessionId);
@@ -20465,7 +20473,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (nativeRoute.agentKind !== 'codex') return;
     owner.assertCurrent();
     const target = await agentBotPreparation(ownerScopedUserDataPath('agent-bot-discriminators'),
-      [sessionId, buddy.botId, buddy.session.clearedAt], modelIdentity);
+      [sessionId, buddy.botId, buddy.session.clearedAt], modelIdentity, true);
     if (!target) return;
     owner.assertCurrent();
     await routingRuntimePool.prepare(target.key, target.resume, modelIdentity, host => {
@@ -20800,10 +20808,18 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const archive = binding.afterDelivery === 'closeout_and_archive';
       const stagedInputId = 'agent-bot-activity-closeout:' + agentBotPublicationId(rootId, sourceId,
         retryWindow ? 'closeout-window-recovery' : 'closeout');
-      const report = async (archived: boolean, isAlreadyArchived = archived) => {
+      const report = async (archived: boolean, isAlreadyArchived = archived, reason?: string) => {
         if (signal.aborted || await alreadyPublished()) return;
+        const failureCode = load.item?.closeout?.stagedInputId === stagedInputId
+          ? load.item.closeout.failure
+          : undefined;
+        const notice = archived
+          ? t('bots.activity.lifecycleArchived')
+          : reason || (failureCode
+            ? t(`bots.activity.closeoutFailure.${failureCode}`)
+            : t('bots.activity.closeoutFailed'));
         await owner.publish(parent, key,
-          [work, t(archived ? 'bots.activity.lifecycleArchived' : 'bots.activity.closeoutFailed')].join('\n\n'),
+          formatDeliveredCloseoutNotice(work, notice, archived),
           async () => { owner.assertCurrent(); return !signal.aborted; }, sourceId,
           { rootId, inputIds: [sourceId], messageKind: archived ? 'closeout' : 'attention' }, undefined, undefined, isAlreadyArchived);
         if (archived) await settleDeliveredCloseout(owner, parent, rootId, sourceId);

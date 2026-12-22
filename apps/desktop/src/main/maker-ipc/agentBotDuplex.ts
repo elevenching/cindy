@@ -3,7 +3,7 @@ import { bindUserQuotes, InvalidUserQuote } from './agentBotUserQuotesCore.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { HostToolRun, LocalAgentRuntime } from '../local-agent/server.js';
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
-import { AgentBotDecisionProblem, agentBotDecisionObject, type AgentBotAction, type AgentBotAuthority, type AgentBotControlGrant } from './agentBotDecision.js';
+import { AgentBotDecisionProblem, MAX_AGENT_BOT_DIRECT_REPLY_CHARS, agentBotDecisionObject, type AgentBotAction, type AgentBotAuthority, type AgentBotControlGrant } from './agentBotDecision.js';
 import { redactLocalPathText } from './coldPiRehydrationFailure.js';
 import { AgentBotModelSwitchUnavailable, AgentBotRouterModelUnavailable, AgentBotRoutingUnavailable, type AgentBotRoutingRuntime } from './agentBotRoutingRuntime.js';
 import type { AgentBotActivityIdentity, AgentBotCollaborationMode, AgentBotReceiptSource, AgentBotContextTurnRef, AgentBotInputTarget, AgentBotRouteContext, AgentBotRoutingIssue, AgentBotTargetIntent, ParallelBuddyInput, ParallelBuddyMeta } from '../../shared/buddyParallelDm.js';
@@ -352,7 +352,11 @@ export function readAgentBotRoute(text: string | Record<string, unknown>, candid
   if (!Object.hasOwn(route, 'targets') && !Object.hasOwn(route, 'kind') && !Object.hasOwn(route, 'activityId')
     && !Object.hasOwn(route, 'intent') && typeof route.reply === 'string') {
     const reply = route.reply.trim();
-    if (!reply || reply.length > 600) throw new Error('Invalid Agent Bot reply.');
+    if (!reply || reply.length > MAX_AGENT_BOT_DIRECT_REPLY_CHARS) {
+      throw new Error(reply.length > MAX_AGENT_BOT_DIRECT_REPLY_CHARS
+        ? `Invalid Agent Bot reply length (exceeds ${MAX_AGENT_BOT_DIRECT_REPLY_CHARS} chars).`
+        : 'Invalid Agent Bot reply.');
+    }
     return { targets: [], moveInputIds: [], reply };
   }
   const eligible = (id: string) => candidates.some(activity => activity.id === id && !activity.closeoutInProgress)
@@ -477,8 +481,17 @@ export function readAgentBotRoute(text: string | Record<string, unknown>, candid
       throw new AgentBotDecisionProblem('target', 'Invalid Agent Bot status targets.');
     }
     const reply = typeof route.reply === 'number' && Number.isFinite(route.reply) ? String(route.reply) : route.reply;
-    if (reply !== undefined && (typeof reply !== 'string' || !reply.trim() || reply.length > 600)) {
-      throw new Error('Invalid Agent Bot reply.');
+    const hasAction = targets.length > 0
+      || moveInputIds.length > 0
+      || (Array.isArray(statusIds) && statusIds.length > 0)
+      || restoreActivityId !== undefined
+      || route.open_session !== undefined
+      || (Array.isArray(route.followUps) && route.followUps.length > 0);
+    const replyLimit = hasAction ? 600 : MAX_AGENT_BOT_DIRECT_REPLY_CHARS;
+    if (reply !== undefined && (typeof reply !== 'string' || !reply.trim() || reply.length > replyLimit)) {
+      throw new Error(typeof reply === 'string' && reply.length > replyLimit
+        ? `Invalid Agent Bot reply length (exceeds ${replyLimit} chars).`
+        : 'Invalid Agent Bot reply.');
     }
     const clarification = route.clarification;
     if (clarification !== undefined && (typeof clarification !== 'string' || !clarification.trim() || clarification.length > 300)) {

@@ -3,7 +3,7 @@ import { expect, it, vi } from 'vitest';
 import { canRetryWindowBlockedCloseout, closeoutInventoryBlockers, closeoutProjectsForRoot, createAgentBotCloseoutRuntime, readCloseoutResumeReceipt, recoverStagedActivityCloseout, type CloseoutExecution } from '../agentBotCloseoutRuntime.js';
 import { patchAgentBotTarget } from '../agentBotLedger.js';
 import type { Session } from '@cindy/maker-core';
-import { mergeAgentBotCloseoutText, releaseAgentBotActivityRuntime } from '../agentBotActivityCloseout.js';
+import { formatDeliveredCloseoutNotice, mergeAgentBotCloseoutText, releaseAgentBotActivityRuntime } from '../agentBotActivityCloseout.js';
 
 it('keeps closeout projects scoped to the requested activity root', () => {
   const projects = [{ rootId: 'current', sessionId: 'own' }, { rootId: 'other', sessionId: 'foreign' }];
@@ -16,6 +16,12 @@ it('keeps a verified result once and preserves a distinct closeout blocker', () 
   expect(mergeAgentBotCloseoutText(delivery, delivery)).toBe(delivery);
   expect(mergeAgentBotCloseoutText(delivery, blocker)).toBe(delivery + '\n\n' + blocker);
   expect(mergeAgentBotCloseoutText(delivery, delivery + '\n\n' + blocker)).toBe(delivery + '\n\n' + blocker);
+});
+
+it('does not repeat the prior delivery text on delivered closeout failure notices', () => {
+  const delivery = '已核对完成：两条回复的根因如下。';
+  expect(formatDeliveredCloseoutNotice(delivery, '未能完成目标收尾', false)).toBe('未能完成目标收尾');
+  expect(formatDeliveredCloseoutNotice(delivery, '已归档。', true)).toBe(delivery + '\n\n已归档。');
 });
 
 it('recovers an unstaged window blocker only for the same input and activity revision', () => {

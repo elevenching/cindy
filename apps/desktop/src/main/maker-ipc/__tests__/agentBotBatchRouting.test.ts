@@ -1015,7 +1015,7 @@ it('keeps an invalid decision retryable across restart and dispatches the origin
   await h.duplex.submit(original, h.ports);
   await vi.waitFor(() => expect(meta).toMatchObject({ state: 'failed', targets: [], routingFailure: { issue: 'format' } }));
   expect(onDecisionFailure.mock.calls).toEqual([[{
-    reason: 'format', stage: 'repair', outputShape: 'other', outputChars: invalid.length,
+    reason: 'format', stage: 'repair', outputShape: 'other', outputChars: invalid.length, errorKind: 'json_syntax',
   }]]);
   expect(h.trace).toEqual(['receive update']);
 
@@ -1809,10 +1809,13 @@ it('streams only top-level public fields for ordered user events across arbitrar
   push.mockClear();
   createDirectReplyPreview(['b', 'a'], push).update(result.replace('"eventId":1', '"eventId":2'));
   for (const text of ['{"reply":"unfinished', '{"reply":"\\x"', '{"targets":[{"reply":"private"}]}',
-    '{"reply":"' + 'x'.repeat(601) + '"}', 'prefix {"reply":"private"}']) {
+    '{"reply":"' + 'x'.repeat(65_537) + '"}', 'prefix {"reply":"private"}']) {
     createDirectReplyPreview(['a'], push).update(text);
   }
   expect(push).not.toHaveBeenCalled();
+  const longReply = '长'.repeat(5000);
+  createDirectReplyPreview(['a'], push).update(JSON.stringify({ reply: longReply, targets: [] }));
+  expect(push).toHaveBeenCalledWith('a', longReply);
 });
 
 it('recovers exact shared conditions around distinct attachment assignments without a second model turn', async () => {
