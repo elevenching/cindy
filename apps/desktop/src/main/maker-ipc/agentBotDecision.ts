@@ -10,7 +10,7 @@ export class AgentBotDecisionProblem extends Error {
 export type AgentBotControl = AgentBotTargetIntent | 'restore' | 'cancel_execution';
 
 export interface AgentBotAuthority {
-  mode?: 'now' | 'if_ready';
+  mode?: 'now';
   confirmationId?: string;
   retain?: true;
   groupScope?: 'each' | 'all';
@@ -41,7 +41,6 @@ export interface AgentBotControlGrant {
   alreadyArchived?: true;
   requiresConfirmation?: true;
   confirmationId?: string;
-  ifReady: boolean;
   retain: boolean;
   scope: 'each' | 'all';
 }
@@ -163,9 +162,6 @@ function evaluateAgentBotActions(input: AgentBotControlFacts): { grants: AgentBo
       : item.executionId !== undefined) {
       return { grants: [], reason: 'execution_mismatch' };
     }
-    if (item.mode === 'if_ready' && item.action !== 'closeout' && item.action !== 'closeout_only' && item.action !== 'archive_only') {
-      return { grants: [], reason: 'mode_mismatch' };
-    }
     if (item.confirmationId !== undefined || item.retain) {
       if (!confirmation || requested.length !== 1 || item.confirmationId !== confirmation.publicationId
         || confirmation.id !== item.id || confirmation.action !== item.action
@@ -176,7 +172,7 @@ function evaluateAgentBotActions(input: AgentBotControlFacts): { grants: AgentBo
     grants.push({ id: item.id, action: item.action, executionId: item.executionId,
       ...(alreadyArchived && { alreadyArchived: true as const }),
       ...(item.confirmationId && { requiresConfirmation: true as const, confirmationId: item.confirmationId }),
-      ifReady: item.mode === 'if_ready', retain: item.retain === true, scope });
+      retain: item.retain === true, scope });
   }
   return { grants };
 }

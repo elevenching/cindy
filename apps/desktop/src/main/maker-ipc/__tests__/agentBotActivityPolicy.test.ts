@@ -166,6 +166,10 @@ describe('agentBotActivityPolicy', () => {
     expect(implementation.context).not.toContain('proposal');
     expect(buildAgentBotActivityTurnEnvelope({ isInitialTurn: false, explicitPointer: null, projects: [],
       ownerText, afterDelivery: 'closeout' })).toContain('Review the whole requested outcome before publishing');
+    const activityPolicy = buildAgentBotActivityTurnEnvelope({ isInitialTurn: true, explicitPointer: null, projects: [], ownerText: '' });
+    expect(activityPolicy).toContain('Base lifecycle decisions on the latest evidence');
+    expect(activityPolicy).toContain('issue the lifecycle tool silently');
+    expect(activityPolicy).not.toContain('conditional instruction to finish if safe');
   });
 
   it('keeps routine delegated replies in the activity and allows explicit owner-facing updates', () => {

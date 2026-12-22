@@ -7,7 +7,7 @@ import type { LocalAgentOpen } from '../local-agent/server.js';
 import type { ActivitySummary, AgentBotActionFailure, AgentBotRoutingMessage, Route, RouteTarget } from './agentBotDuplex.js';
 import { publicReply } from './agentBotDirect.js';
 import type { DirectTools } from './agentBotDirect.js';
-import { agentBotDecisionObject, isCloseoutRefused, isJsonObjectOutput, isUnconditionalCloseoutBlocked } from './agentBotDecision.js';
+import { agentBotDecisionObject, isJsonObjectOutput, isUnconditionalCloseoutBlocked } from './agentBotDecision.js';
 import { losesInstructionBoundary } from './agentBotAssignment.js';
 import { readGoalFollowUps, type GoalFollowUp } from './agentBotGoalFollowUpCore.js';
 
@@ -103,8 +103,8 @@ export const AGENT_BOT_MAIN_CHAT_TOOL_SPECS: readonly AgentBotToolSpec[] = [
         goal_id: { type: 'string' },
         mode: {
           type: 'string',
-          enum: ['now', 'if_ready'],
-          description: 'Required for lifecycle controls. Use "now" only for unambiguous immediate commands, "if_ready" only for explicit conditional closeout once work is ready; never default conditional or questioning phrasing to "now".',
+          enum: ['now'],
+          description: 'Required for lifecycle controls. Emit it only after the available evidence supports the requested closeout, archive or cancellation.',
         },
         group_scope: { type: 'string', enum: ['all', 'each'] },
         confirmation_id: { type: 'string' },
@@ -718,13 +718,10 @@ export function createAgentBotTurnProposalBuffer(context: MainChatToolContext) {
       if (goal.closeoutInProgress) {
         return reject('CONFLICT', 'Goal closeout is already in progress.');
       }
-      if (rawArgs.mode !== 'now' && rawArgs.mode !== 'if_ready') {
-        return reject('INVALID_ARGS', 'Explicitly specify mode: "now" for an unambiguous immediate command, or "if_ready" for conditional closeout.');
+      if (rawArgs.mode !== 'now') {
+        return reject('INVALID_ARGS', 'Explicitly specify mode: "now" after the available evidence supports this lifecycle action.');
       }
       const mode = rawArgs.mode;
-      if (action === 'cancel' && mode === 'if_ready') {
-        return reject('INVALID_ARGS', 'cancel requires mode="now".');
-      }
       const retain = rawArgs.retain === true;
       const confirmationId = trimText(rawArgs.confirmation_id, 256);
       if (retain && !confirmationId) {
@@ -737,8 +734,8 @@ export function createAgentBotTurnProposalBuffer(context: MainChatToolContext) {
       }
       const controlText = part ?? context.inputText;
       const includesArchive = action === 'archive_only' || action === 'closeout';
-      if (mode === 'now' ? isUnconditionalCloseoutBlocked(controlText, includesArchive) : isCloseoutRefused(controlText, includesArchive)) {
-        return reject('INVALID_ARGS', 'Conditional, questioning, or negated phrasing cannot trigger this control mode. Clarify with the user instead.');
+      if (isUnconditionalCloseoutBlocked(controlText, includesArchive)) {
+        return reject('INVALID_ARGS', 'Conditional, questioning, or negated phrasing cannot trigger this control. Clarify with the user or verify the goal first.');
       }
       const target: RouteTarget = {
         activityId: goalId,

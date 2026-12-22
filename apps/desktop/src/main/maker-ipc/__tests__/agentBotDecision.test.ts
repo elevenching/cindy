@@ -3,11 +3,11 @@ import { agentBotAssignmentCoverage, agentBotDeliveryReady, authorizeAgentBotAct
 import { readAgentBotRoute } from '../agentBotDuplex.js';
 
 const candidates = [{ id: 'A', executionIds: ['one', 'two'] }, { id: 'B', archived: true }];
-const requested: AgentBotAction[] = [{ id: 'A', action: 'closeout', mode: 'if_ready' }];
+const requested: AgentBotAction[] = [{ id: 'A', action: 'closeout', mode: 'now' }];
 const facts = { candidates, requested, text: '查一下这个任务是否可以收尾了，能收尾就收尾吧' };
 
 it('validates authority and exact source without guessing the meaning of the wording', () => {
-  expect(authorizeAgentBotActions(facts)).toMatchObject([{ id: 'A', action: 'closeout', ifReady: true }]);
+  expect(authorizeAgentBotActions(facts)).toMatchObject([{ id: 'A', action: 'closeout' }]);
   expect(authorizeAgentBotActions({ ...facts, text: '继续'.repeat(25_000) + facts.text, requested: [] })).toEqual([]);
   expect(authorizeAgentBotActions({ ...facts, text: ' '.repeat(20) })).toEqual([]);
   expect(authorizeAgentBotActions({ ...facts, requested: [...requested, ...requested] })).toEqual([]);
@@ -70,7 +70,7 @@ it('keeps later closeout separate from a present operation, including on stale a
   const read = (target: object) => readAgentBotRoute(JSON.stringify({ targets: [{ activityId: 'A', ...target }] }),
     [{ id: 'A', goal: '方案', pendingInputs: [], kind: 'question' }]);
   expect(read({ afterDelivery: 'closeout' })).toMatchObject({ targets: [{ activityId: 'A', afterDelivery: 'closeout' }] });
-  expect(read({ intent: 'closeout', mode: 'if_ready' })).toMatchObject({ targets: [{ activityId: 'A', intent: 'closeout', mode: 'if_ready' }] });
+  expect(() => read({ intent: 'closeout', mode: 'later' })).toThrow();
   expect(read({ intent: 'closeout', mode: 'now', afterDelivery: 'archive_only' }))
     .toMatchObject({ targets: [{ activityId: 'A', intent: 'closeout', mode: 'now' }] });
   expect(read({ intent: 'closeout_only', mode: 'now' })).toMatchObject({ targets: [{ intent: 'closeout_only' }] });
@@ -78,7 +78,7 @@ it('keeps later closeout separate from a present operation, including on stale a
   expect(read({ afterDelivery: 'closeout_and_archive' })).toMatchObject({ targets: [{ afterDelivery: 'closeout_and_archive' }] });
   expect(() => read({ intent: 'archive_only', mode: 'now', afterDelivery: 'closeout' })).toThrow();
   expect(() => read({ afterDelivery: 'archive_only' })).toThrow();
-  for (const target of [{ intent: 'closeout' }, { intent: 'cancel', mode: 'if_ready' }, { afterDelivery: 'cancel' },
+  for (const target of [{ intent: 'closeout' }, { intent: 'cancel', mode: 'later' }, { afterDelivery: 'cancel' },
     { retain: true }, { mode: 'now' }]) {
     expect(() => read(target)).toThrow();
   }

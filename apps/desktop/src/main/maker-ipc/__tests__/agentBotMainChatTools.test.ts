@@ -305,7 +305,7 @@ describe('routeAgentBotInput with useMainChatTools', () => {
       action: 'closeout', goal_id: 'goal-a', mode: 'now',
     })).toMatchObject({ ok: false, error_code: 'INVALID_ARGS' });
     expect(await buffer.invoke('control_goal', {
-      action: 'cancel', goal_id: 'goal-a', mode: 'if_ready',
+      action: 'cancel', goal_id: 'goal-a', mode: 'later',
     })).toMatchObject({ ok: false, error_code: 'INVALID_ARGS' });
     expect(await buffer.invoke('dispatch_task', {
       goal_id: 'goal-a', task_id: 'task-1',
@@ -372,7 +372,8 @@ describe('routeAgentBotInput with useMainChatTools', () => {
     expect(dispatchProps?.task_id?.description).toContain('omit when opening a new independent execution session under goal_id');
     expect(dispatchProps?.project_path?.description).toContain('new independent session under goal_id when task_id is omitted');
     expect(directInstructions).toContain('open a new execution session under that goal');
-    expect(directToolInstructions).toContain('"mode":"now"|"if_ready"');
+    expect(directToolInstructions).toContain('"mode":"now"');
+    expect(directToolInstructions).not.toContain('conditional closeout');
     expect(directToolInstructions).toContain('"follow_ups":[{"goal_id":"...","action":"met"|"waiting"|"paused"|"continue","summary":"..."}]');
     expect(directToolInstructions).toContain('manage_goal uses {"tool":"manage_goal"');
     expect(directToolInstructions).toContain('open_task uses {"tool":"open_task","task_id":"..."}');

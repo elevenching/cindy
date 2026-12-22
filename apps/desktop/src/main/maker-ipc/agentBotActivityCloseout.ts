@@ -198,6 +198,28 @@ export async function inspectCloseoutWorktree(
   }
 }
 
+export async function inspectCloseoutMainWorkspace(workspacePath: string): Promise<CloseoutWorktreeInspection | { status: 'none' }> {
+  let branch = 'HEAD';
+  try {
+    await gitExec(['rev-parse', '--show-toplevel'], workspacePath, readGit);
+    const branchResult = await gitExec(['branch', '--show-current'], workspacePath, readGit);
+    branch = branchResult.stdout.trim() || branch;
+  } catch {
+    return { status: 'none' };
+  }
+  try {
+    const status = await gitExec(['status', '--porcelain=v1', '--untracked-files=all', '--ignored=matching'], workspacePath, readGit);
+    const dirtyLines = status.stdout.split(/\r?\n/).map(line => line.trimEnd()).filter(Boolean);
+    if (!dirtyLines.length) return { status: 'none' };
+    return {
+      status: 'dirty_files', keepReason: 'files', branch, sourceBranch: branch,
+      dirtyCount: dirtyLines.length, dirtySample: dirtyLines.slice(0, 5),
+    };
+  } catch {
+    return { status: 'unverified', keepReason: 'unverified', branch, sourceBranch: branch };
+  }
+}
+
 export async function keepCloseoutWorktree(
   meta: WorktreeMeta, deliverables: readonly string[],
 ): Promise<AgentBotCloseoutItem['reason'] | undefined> {

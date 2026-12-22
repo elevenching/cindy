@@ -42,7 +42,7 @@ function harness(decisions: Map<string, Route>) {
       return decision;
     },
     authorize: async (_input, actions) => actions.map(({ id, action }) => ({
-      id, action, ifReady: false, retain: false, scope: 'each',
+      id, action, retain: false, scope: 'each',
     })),
     current: async () => true,
     async bind(input, id) {
@@ -277,7 +277,7 @@ describe('Agent Bot private timeline', () => {
       moveInputIds: [],
     });
     h.port.authorize = async (_input, actions) => actions.map(({ id, action }) => ({
-      id, action, ifReady: false, retain: false, scope: 'each',
+      id, action, retain: false, scope: 'each',
       ...(id === 'archived' && { alreadyArchived: true as const }),
     }));
     const archivedNotice = vi.fn(async () => {});
@@ -313,7 +313,7 @@ describe('Agent Bot private timeline', () => {
     const activity = { id: 'question', goal: 'Question', kind: 'question' as const, pendingInputs: [] };
     expect(readAgentBotRoute('{"targets":[{"activityId":"question","intent":"archive_only","mode":"now"}]}', [activity]))
       .toMatchObject({ targets: [{ activityId: 'question', intent: 'archive_only' }] });
-    expect(() => readAgentBotRoute('{"targets":[{"new":{"kind":"question","goal":"test"},"intent":"closeout","mode":"if_ready"}]}', [activity]))
+    expect(() => readAgentBotRoute('{"targets":[{"new":{"kind":"question","goal":"test"},"intent":"closeout","mode":"now"}]}', [activity]))
       .toThrow('Invalid new Agent Bot target');
   });
 
@@ -1305,7 +1305,7 @@ it.each(['all', 'each'] as const)('checks every action scope after binding a mul
   }]]));
   h.port.restoreActivities = async () => [{ id: 'A', goal: '采购' }, { id: 'B', goal: '运输' }];
   h.port.authorize = async (_input, actions) => actions.map(({ id, action }) => ({
-    id, action, ifReady: false, retain: false, scope,
+    id, action, retain: false, scope,
   }));
   h.port.current = async (_input, grant) => grant.id === 'A';
   const handled: string[] = [];
@@ -1365,7 +1365,7 @@ it('checks the entire group before committing any cancellation and then dispatch
   }]]));
   h.port.restoreActivities = async () => [{ id: 'A', goal: '采购' }, { id: 'B', goal: '运输' }];
   h.port.authorize = async (_input, actions) => actions.map(({ id, action }) => ({
-    id, action, ifReady: false, retain: false, scope: 'all',
+    id, action, retain: false, scope: 'all',
   }));
   const started = deferred<boolean>();
   const last = deferred<boolean>();
@@ -1388,7 +1388,7 @@ it('checks the entire group before committing any cancellation and then dispatch
 it('restores only a closeout whose saved handoff the host can verify', async () => {
   const h = harness(new Map());
   const input = { clientId: 'finish', text: '收尾', activityRootId: 'A' };
-  const grant = { id: 'A', action: 'closeout' as const, scope: 'each' as const, revision: 'unchanged', ifReady: true, retain: false };
+  const grant = { id: 'A', action: 'closeout' as const, scope: 'each' as const, revision: 'unchanged', retain: false };
   h.port.restoreActivities = async () => [{ id: 'A', goal: '采购' }];
   h.port.restorePending = async () => [{ input, targets: [{ rootId: 'A', intent: 'closeout', state: 'running' }] }];
   h.port.restoreCloseout = vi.fn(async () => grant);
@@ -1432,7 +1432,6 @@ describe('host-handled lifecycle runs', () => {
     h.port.decide = decide;
     const run = vi.fn<AgentBotDuplexPorts['run']>(async batch => {
       expect(batch.closeoutIntent).toBe('closeout');
-      expect(batch.grant?.ifReady).toBe(false);
       return { publicationHandled: true, outcome: 'completed', archived: true, conclusion: '已收尾并归档' };
     });
     h.port.run = run;
@@ -1460,7 +1459,6 @@ describe('host-handled lifecycle runs', () => {
     const run = vi.fn<AgentBotDuplexPorts['run']>(async batch => {
       expect(batch.rootId).toBe('A');
       expect(batch.closeoutIntent).toBe('closeout');
-      expect(batch.grant?.ifReady).toBe(false);
       expect(batch.inputs.map(input => input.text)).toEqual(['收尾、归档']);
       return { publicationHandled: true, outcome: 'completed', archived: true, conclusion: '已收尾并归档' };
     });

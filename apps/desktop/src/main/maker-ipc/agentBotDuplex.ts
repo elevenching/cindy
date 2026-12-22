@@ -169,7 +169,7 @@ function readAuthority(target: Record<string, unknown>): AgentBotAuthority & Pic
     && confirmationId === undefined && retain === undefined) return {};
   if ((afterDelivery !== undefined && ((afterDelivery !== 'closeout' && afterDelivery !== 'closeout_and_archive') || intent !== undefined))
     || (intent === undefined && (mode !== undefined || confirmationId !== undefined || retain !== undefined))
-    || (intent !== undefined && mode !== 'now' && !(mode === 'if_ready' && (intent === 'closeout' || intent === 'closeout_only' || intent === 'archive_only')))) {
+    || (intent !== undefined && mode !== 'now')) {
     throw new AgentBotDecisionProblem('format', 'Invalid Agent Bot operation boundary.');
   }
   if ((confirmationId !== undefined && (typeof confirmationId !== 'string' || !confirmationId.trim()))
@@ -177,7 +177,7 @@ function readAuthority(target: Record<string, unknown>): AgentBotAuthority & Pic
     throw new AgentBotDecisionProblem('scope', 'Invalid Agent Bot operation boundary.');
   }
   return {
-    ...(mode === 'now' || mode === 'if_ready' ? { mode } : {}),
+    ...(mode === 'now' ? { mode } : {}),
     ...(typeof confirmationId === 'string' && { confirmationId }),
     ...(retain && { retain: true as const }),
     ...(afterDelivery && { afterDelivery: afterDelivery as RouteTarget['afterDelivery'] }),
@@ -1435,15 +1435,15 @@ export function createAgentBotDuplex(ownerBurstMs = 0) {
         if (binding.goalUpdate) target.goal = binding.goalUpdate.title;
         const currentHead = target.inputs[0];
         const incomingLifecycle = binding.intent === 'closeout' || binding.intent === 'archive_only';
-        if (incomingLifecycle && !grant?.ifReady && !binding.context?.constraints?.length
-          && currentHead?.grant && !currentHead.grant.ifReady
+        if (incomingLifecycle && !binding.context?.constraints?.length
+          && currentHead?.grant
           && !currentHead.target?.context?.constraints?.length
           && (currentHead.target?.intent === 'closeout' || currentHead.target?.intent === binding.intent)) {
           await ports.duplicateLifecycleNotice?.(input, target.id).catch(ports.warn);
           await ports.settle(input, target.id, 'completed');
           continue;
         }
-        if (binding.intent === 'cancel' || (binding.intent === 'archive_only' && !grant?.ifReady && !binding.context?.constraints?.length)) {
+        if (binding.intent === 'cancel' || (binding.intent === 'archive_only' && !binding.context?.constraints?.length)) {
           target.runAbort?.abort();
           const withdrawn = target.inputs.splice(0);
           target.version++;

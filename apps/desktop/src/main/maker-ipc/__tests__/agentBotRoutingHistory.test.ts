@@ -1331,7 +1331,7 @@ it('routes the same owner instruction to multiple existing activities across int
         });
       }
     }
-    const targets = [{ activityId: 'A', intent: 'closeout', mode: 'if_ready' }, { activityId: 'B', intent: 'closeout', mode: 'if_ready' }];
+    const targets = [{ activityId: 'A', intent: 'closeout', mode: 'now' }, { activityId: 'B', intent: 'closeout', mode: 'now' }];
     expect(await classify('确认上条问题', { targets: [], clarification: '要接着处理哪一项？' }, 'quote'))
       .toMatchObject({ targets: [], clarification: '要接着处理哪一项？' });
     expect(await classify('能收的都收尾', {

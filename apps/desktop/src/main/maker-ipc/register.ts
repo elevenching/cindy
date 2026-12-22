@@ -183,7 +183,7 @@ import { cleanupSessionRuntimeForTerminalStatus } from '../localDb/sessionRuntim
 import { readAgentBotArchiveTime, readAgentBotActivityInbox, readAgentBotLifecycle, readAgentBotLifecycles, writeAgentBotActivityCloseout, writeAgentBotActivityLifecycle } from './agentBotActivityInbox.js';
 import { archiveLifecyclePrecondition, createAgentBotLifecycleCoordinator, AgentBotLifecycleInterrupted, type AgentBotLifecyclePorts, type AgentBotLifecycleRequest, type AgentBotLifecycleResult } from './agentBotLifecycle.js';
 import { isAgentBotActivityInputId, MAX_AGENT_BOT_ACTIVITY_QUERY_ROOTS, type AgentBotActivityArchiveResult, type AgentBotActivityCloseout, type AgentBotActivityItem, type AgentBotActivityLifecycle, type AgentBotActivityQuery, type AgentBotCloseoutItem } from '../../shared/agentBotActivities.js';
-import { AgentBotCloseoutBlocked, buildAgentBotCloseoutContinuationPrompt, classifyCloseoutExecutionResult, detectProjectCloseoutSkill, formatDeliveredCloseoutNotice, hasExternalCloseoutSend, inspectCloseoutWorktree, mergeAgentBotCloseoutText, reconcileAgentBotCloseoutTemporaries, reconcileCloseoutItemsAfterArchive, releaseAgentBotActivityRuntime, verifyCloseoutRecycle } from './agentBotActivityCloseout.js';
+import { AgentBotCloseoutBlocked, buildAgentBotCloseoutContinuationPrompt, classifyCloseoutExecutionResult, detectProjectCloseoutSkill, formatDeliveredCloseoutNotice, hasExternalCloseoutSend, inspectCloseoutMainWorkspace, inspectCloseoutWorktree, mergeAgentBotCloseoutText, reconcileAgentBotCloseoutTemporaries, reconcileCloseoutItemsAfterArchive, releaseAgentBotActivityRuntime, verifyCloseoutRecycle } from './agentBotActivityCloseout.js';
 import { canRetryWindowBlockedCloseout, closeoutInventoryBlockers, closeoutProjectsForRoot, createAgentBotCloseoutRuntime, isCloseoutCommand, readCloseoutResumeReceipt, recoverStagedActivityCloseout, type CloseoutExecution, type CloseoutInventory } from './agentBotCloseoutRuntime.js';
 import { hasAgentBotTemporary, hasAgentBotTemporaryContents, inspectAgentBotTemporary, recycleAgentBotTemporary, withAgentBotTemporaryAssignment, type AgentBotTemporaryScope } from './agentBotActivityTemporary.js';
 import { listRecycleRecordsWithHistory, worktreeGeneration } from '../worktree/recycleJournal.js';
@@ -18795,7 +18795,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const executionRow = async (id: string) => {
       const [row] = await owner.db.select({
         status: sessions.status, source: sessions.source, remote: sessions.remoteHostId,
-        device: sessions.agentDeviceId, worktreePath: sessions.worktreePath,
+        device: sessions.agentDeviceId, workingDir: sessions.workingDir, worktreePath: sessions.worktreePath,
       }).from(sessions).where(eq(sessions.id, id)).limit(1);
       owner.assertCurrent();
       return row;
@@ -18856,11 +18856,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const record = journal?.filter(record => record.meta.sessionId === id
         && (!meta || worktreeGeneration(meta) === record.generation)).sort((a, b) => b.requestedAt.localeCompare(a.requestedAt))[0];
       const removed = Boolean(record && await verifyCloseoutRecycle(record));
+      const mainWorkspace = !protectedExecution && !row?.worktreePath && !meta && row?.workingDir
+        ? await inspectCloseoutMainWorkspace(row.workingDir)
+        : undefined;
       const worktree: CloseoutExecution['worktree'] = removed ? { status: 'removed' }
         : record && !['restored', 'restoring'].includes(record.phase) && recyclePolicy(record).state !== 'kept'
           ? { status: 'recycling' }
           : meta ? await inspectCloseoutWorktree(meta, files)
-            : { status: row?.worktreePath || record || !journal ? 'unverified' : 'none' };
+            : mainWorkspace ?? { status: row?.worktreePath || record || !journal ? 'unverified' : 'none' };
       const preserved = worktree.status === 'deliverable_inside'
         || ((allowRetain || args.retainedExecutions?.has(id)) &&
           (worktree.status === 'dirty_files' || worktree.status === 'unmerged_branch'));
@@ -19876,8 +19879,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         ...(args.resultId && { resultId: args.resultId, resultSourceId: sourceId, archiveAfterCloseout: args.archiveAfterCloseout }),
         ...(args.idleReview && { idleReview: true as const }),
         ...(approvedRetention && { preserveDirtyWorktrees: true }) });
-    const conditionalCheck = !sameRequest && !checkpoint
-      && (args.grant?.ifReady === true || Boolean(args.conditions?.length));
+    const conditionalCheck = !sameRequest && !checkpoint && Boolean(args.conditions?.length);
     let receiptWritten = false;
     const persist = async (value: AgentBotActivityCloseout) => {
       await assertScope();
@@ -21060,7 +21062,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             return await publishActivityCloseout({
               owner, start, sessionId: parent, rootId, sourceId, ownerText: source.text, part: source.target?.part,
               assignment: source.target?.assignment, signal: turnSignal, afterDelivery: true, intent: 'closeout_only', recoveredInputId: retryWindow ? stagedInputId : undefined,
-              grant: { id: rootId, action: 'closeout_only', scope: 'each', ifReady: Boolean(conditions.length), retain: false,
+              grant: { id: rootId, action: 'closeout_only', scope: 'each', retain: false,
                 revision: controlVersion(latest.projects, latest.item.archivedAt) },
               conditions: conditions.map(ref => source.text.slice(ref.start, ref.end)),
             }, key, waitForRouting, archive, work);
@@ -21204,7 +21206,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             owner, start: current, sessionId: parent, rootId, signal,
             sourceId: context.request.sourceMessageId, ownerText: context.record.ownerText,
             intent: 'closeout', lifecycle: true,
-            grant: { id: rootId, action: 'closeout', ifReady: false, retain: true, scope: 'each' },
+            grant: { id: rootId, action: 'closeout', retain: true, scope: 'each' },
           });
           let done = false;
           try {
@@ -22790,7 +22792,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           || (receipt.stagedInputId !== inputId && (!item.sessionId || !await readNativeActivityAnswer(owner, item.sessionId, inputId)))) return;
         const target = parallelBuddyTarget(readParallelBuddyMeta((await visibleMessage(input.clientId))?.agentMeta), rootId);
         if (target?.intent !== 'closeout_only' && target?.intent !== 'closeout') return;
-        return { action: target.intent, id: rootId, scope: 'each', revision: controlVersion(projects), ifReady: true, retain: false };
+        return { action: target.intent, id: rootId, scope: 'each', revision: controlVersion(projects), retain: false };
       },
       current: async (input, grant) => {
         await assertCurrent();
@@ -23153,7 +23155,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           const source = batch.inputs[0]!;
           const binding = parallelBuddyTarget(readParallelBuddyMeta((await visibleMessage(source.clientId))?.agentMeta), batch.rootId);
           const constraints = binding?.context?.constraints;
-          const conditional = Boolean(batch.grant?.ifReady || constraints?.length);
+          const conditional = Boolean(constraints?.length);
           if (!batch.grant || batch.grant.action !== batch.closeoutIntent || batch.grant.id !== batch.rootId
             || (conditional && !await duplexPorts.current?.(source, batch.grant))) {
             return { statusText: t('bots.activity.decision.scope') };
@@ -23458,7 +23460,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           if (selection.control) {
             const intent = selection.control.action;
             const [grant] = await authorizeCurrentControl(owner, sessionId, item, [{ id: batch.rootId, ...selection.control,
-              mode: intent === 'closeout' || intent === 'closeout_only' ? 'if_ready' : 'now' }], signal);
+              mode: 'now' }], signal);
             await requireBatch();
             if (!grant || !await duplexPorts.current?.(item, grant)) {
               return { statusText: t('bots.activity.decision.scope') };

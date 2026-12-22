@@ -1,6 +1,8 @@
 import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { execFile as execFileCallback } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import { expect, it, vi } from 'vitest';
 import type { AgentBotActivityCloseout, AgentBotCloseoutItem } from '../../../shared/agentBotActivities.js';
 import {
@@ -11,12 +13,29 @@ import {
   detectProjectCloseoutSkill,
   finishAgentBotActivity,
   hasExternalCloseoutSend,
+  inspectCloseoutMainWorkspace,
   reconcileCloseoutItemsAfterArchive,
 } from '../agentBotActivityCloseout.js';
 import { closeoutInventoryBlockers } from '../agentBotCloseoutRuntime.js';
 import { hasSendToSessionLock, withSendToSessionLock } from '../sendToSessionLock.js';
 
 const activity = { updatedAt: 10, inputRevision: '1:1' };
+const execFile = promisify(execFileCallback);
+
+it('keeps dirty files visible when closeout has no managed worktree', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'agent-bot-main-workspace-'));
+  try {
+    await execFile('git', ['init', '-q', dir]);
+    await writeFile(path.join(dir, 'draft.txt'), 'draft');
+    await expect(inspectCloseoutMainWorkspace(dir)).resolves.toMatchObject({
+      status: 'dirty_files',
+      keepReason: 'files',
+      dirtyCount: 1,
+    });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
 
 it('keeps an empty activity visible until the original closeout result is confirmed', async () => {
   const receipts: AgentBotActivityCloseout[] = [];
