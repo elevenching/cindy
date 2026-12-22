@@ -81,35 +81,6 @@ function jsonObjectSource(text: string) {
   return source;
 }
 
-export function isJsonObjectOutput(text: string): boolean {
-  const source = text.trim().replace(/^\uFEFF/u, '');
-  return source.startsWith('{') || /^`{3}(?:json)?\s*\{/i.test(source);
-}
-
-export function unwrapPlainJsonReplyEnvelope(text: string): string | undefined {
-  if (!isJsonObjectOutput(text)) return undefined;
-  const source = text.trim().replace(/^\uFEFF/u, '');
-  const fenced = /^`{3}(?:json)?\s*([\s\S]*?)\s*`{3}$/i.exec(source);
-  const candidate = fenced ? fenced[1]! : source;
-  let value: unknown;
-  try {
-    value = JSON.parse(candidate);
-  } catch {
-    return undefined;
-  }
-  if (!value || Array.isArray(value) || typeof value !== 'object') return undefined;
-  const record = value as Record<string, unknown>;
-  const keys = Object.keys(record);
-  if (!keys.every(key => key === 'reply' || key === 'targets')) return undefined;
-  if (Object.hasOwn(record, 'targets') && (!Array.isArray(record.targets) || record.targets.length > 0)) {
-    return undefined;
-  }
-  if (typeof record.reply !== 'string') return undefined;
-  const reply = record.reply.trim();
-  if (!reply || reply.length > MAX_AGENT_BOT_DIRECT_REPLY_CHARS) return undefined;
-  return reply;
-}
-
 const CLOSEOUT_REFUSAL_RE = /(?:不要|不得|不必|无需|暂不|禁止|先别|do not|never)\s*(?:直接)?(?:收尾|关闭|关掉|close\s*out)/iu;
 const ARCHIVE_REFUSAL_RE = /(?:不要|不得|不必|无需|暂不|禁止|先别|do not|never)\s*(?:直接)?(?:归档|archive)/iu;
 const CLOSEOUT_QUESTION_CLAUSE_RE = /[^。！!\n]*(?:收尾|关闭|关掉|归档|close\s*out|archive)[^。！!\n]*[？?]/iu;

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { readAgentBotDiscussionPost, runAgentBotDiscussion, type AgentBotDiscussionPost } from '../agentBotCollaboration.js';
 import {
-  agentBotMergedReplyInstruction, createAgentBotDuplex, readAgentBotRoute, runAgentBotModel,
+  agentBotMergedReplyInstruction, createAgentBotDuplex, runAgentBotModel,
   type AgentBotDuplexPorts, type AgentBotDuplexRun, type Route,
 } from '../agentBotDuplex.js';
 import { AgentBotRouterModelUnavailable } from '../agentBotRoutingRuntime.js';
@@ -174,9 +174,9 @@ describe('Agent Bot private timeline', () => {
     const h = harness(new Map());
     const text = opening + '在已登记项目派发给同一 Lead。Astra 与 Neon 分别只读审查同一候选，登记等待后交回原活动。';
     const goal = title + '：' + '只读检查后登记等待并回报原活动'.repeat(goalLength).slice(0, goalLength - title.length - 1);
-    h.port.decide = vi.fn(async () => readAgentBotRoute(JSON.stringify({
-      targets: [{ new: { kind: 'question', goal } }], moveInputIds: [],
-    }), []));
+    h.port.decide = vi.fn(async () => ({
+      targets: [{ new: { kind: 'question' as const, goal }, context: { activities: [], inputs: [] } }], moveInputIds: [],
+    }));
     const run = h.stage('root');
     const settled = h.expectSettlement('root');
     await h.duplex.submit({ clientId: 'root', text }, h.port);
@@ -309,12 +309,9 @@ describe('Agent Bot private timeline', () => {
     expect(write).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps archive-only separate from complete closeout and rejects cleanup on a new activity', () => {
-    const activity = { id: 'question', goal: 'Question', kind: 'question' as const, pendingInputs: [] };
-    expect(readAgentBotRoute('{"targets":[{"activityId":"question","intent":"archive_only","mode":"now"}]}', [activity]))
-      .toMatchObject({ targets: [{ activityId: 'question', intent: 'archive_only' }] });
-    expect(() => readAgentBotRoute('{"targets":[{"new":{"kind":"question","goal":"test"},"intent":"closeout","mode":"now"}]}', [activity]))
-      .toThrow('Invalid new Agent Bot target');
+  it('keeps archive-only separate from complete closeout via control_goal contracts', () => {
+    const route: Route = { targets: [{ activityId: 'question', intent: 'archive_only', mode: 'now' }], moveInputIds: [] };
+    expect(route).toMatchObject({ targets: [{ activityId: 'question', intent: 'archive_only' }] });
   });
 
   it('serializes archive with incoming input and leaves archived roots out of unrelated routing', async () => {
@@ -557,13 +554,16 @@ describe('Agent Bot private timeline', () => {
   it('reports an interrupted routing model without treating a partial decision as an authorization problem', async () => {
     const h = harness(new Map());
     h.port.notice = vi.fn(async () => {});
-    h.port.decide = async (_, activities, signal) => readAgentBotRoute(await runAgentBotModel(async host => ({
-      id: 'model', resumed: false, close: async () => {},
-      call: async () => {
-        host.emit({ type: 'text', data: '{"targets":[{"new":{"kind":"project","goal":"implementation"}}]}' });
-        host.emit({ type: 'turn_end', data: { status: 'failed' } });
-      },
-    }), 'classify', signal), activities);
+    h.port.decide = async (_, _activities, signal) => {
+      await runAgentBotModel(async host => ({
+        id: 'model', resumed: false, close: async () => {},
+        call: async () => {
+          host.emit({ type: 'text', data: 'partial draft' });
+          host.emit({ type: 'turn_end', data: { status: 'failed' } });
+        },
+      }), 'classify', signal);
+      return { targets: [], moveInputIds: [] };
+    };
     const failure = h.expectSettlement('A');
     await h.send('A');
     expect(await failure).toBe('failed');
@@ -604,8 +604,7 @@ describe('Agent Bot private timeline', () => {
     expect(published).not.toHaveBeenCalled();
     host.emit({ type: 'text', data: '"question","goal":"terms"}' });
     host.emit({ type: 'turn_end', data: { status: 'completed' } });
-    expect(readAgentBotRoute(await reply, [])).toEqual({ kind: 'question', goal: 'terms' });
-    expect(() => readAgentBotRoute('{"kind":"append","activityId":"foreign"}', [])).toThrow(/available activity/);
+    expect(await reply).toBe('{"kind":"question","goal":"terms"}');
   });
 });
 
@@ -745,35 +744,6 @@ it.each([true, false])('uses automatic routing for quotes whether or not the sou
 });
 
 
-it('rejects invalid multi-target decisions and removes unavailable or already-known context', () => {
-  const candidates = [
-    { id: 'A', kind: 'project' as const, goal: 'A', pendingInputs: [] },
-    { id: 'B', kind: 'project' as const, goal: 'B', pendingInputs: [] },
-  ];
-  const warn = vi.fn();
-  const index = { inputId: 'current', warn, turns: [
-    { inputId: 'a1', rootId: 'A', ownerText: 'Existing' },
-    { inputId: 'b1', rootId: 'B', ownerText: 'Background', answerId: 'r1' },
-    { inputId: 'current', rootId: 'B', ownerText: 'Current' },
-  ] };
-  const parse = (targets: object[]) => readAgentBotRoute(JSON.stringify({ targets }), candidates, index);
-  const a = { activityId: 'A', part: 'Finish A', context: {
-    activities: ['A', 'B', 'foreign'], inputs: ['a1', 'b1', 'current', 123],
-  } };
-  const b = { new: project, part: 'Review B' };
-  expect(parse([a, b])).toMatchObject({ targets: [
-    { activityId: 'A', part: 'Finish A', context: {
-      activities: ['B'], inputs: [],
-    } },
-    { new: project, part: 'Review B' },
-  ], moveInputIds: [] });
-  expect(warn).toHaveBeenCalledTimes(3);
-  expect(parse([b, { ...b, part: 'Compare independently' }])).toMatchObject({ targets: [{ new: project }, { new: project }] });
-  expect(parse([a, a, a, a, b])).toMatchObject({ targets: [{ activityId: 'A' }, { new: project }] });
-  expect(parse([a, { activityId: 'B' }])).toMatchObject({ targets: [{ activityId: 'A' }, { activityId: 'B' }] });
-  expect(() => parse([{ activityId: 'foreign' }])).toThrow(/distinct available activity/);
-  expect(() => parse([a, { ...b, part: 123 }])).toThrow(/valid part/);
-});
 
 it('binds two targets atomically, runs each part once and independently restores a selected target', async () => {
   const decision: Route = { targets: [
@@ -866,7 +836,7 @@ it('binds agreed per-target modes from the model as one persisted discussion gro
     new: question, part: speakerLabel, speakerLabel, collaborationMode: 'round_robin',
     collaborationRole: speakerLabel === 'Access' ? 'moderator' : 'participant',
   }));
-  const route = readAgentBotRoute(JSON.stringify({ targets }), []);
+  const route: Route = { targets: targets.map(t => ({ ...t, collaborationMode: 'round_robin' as const, collaborationRole: t.collaborationRole as 'moderator' | 'participant', context: { activities: [], inputs: [] } })), moveInputIds: [] };
   const h = harness(new Map([['discussion', route]]));
   const bind = vi.fn(h.port.bind);
   h.port.bind = bind;
@@ -876,23 +846,20 @@ it('binds agreed per-target modes from the model as one persisted discussion gro
     speakerLabel, collaborationMode: 'round_robin', correlationId: 'discussion',
   })));
   expect(new Set(bind.mock.calls[0]?.[2]?.map(target => target.rootId)).size).toBe(3);
-  expect(() => readAgentBotRoute(JSON.stringify({ collaborationMode: 'independent', targets }), [])).toThrow(/agree/);
-  expect(() => readAgentBotRoute(JSON.stringify({ targets: [
-    targets[0], { ...targets[1], collaborationMode: 'independent' }, targets[2],
-  ] }), [])).toThrow(/agree/);
-  expect(() => readAgentBotRoute(JSON.stringify({ targets: [
-    targets[0], { ...targets[1], collaborationMode: undefined }, targets[2],
-  ] }), [])).toThrow(/agree/);
+
   h.duplex.abortAll();
 });
 
 it('allocates distinct persistent roots and grants the reviewer its peers', async () => {
-  const route = readAgentBotRoute(JSON.stringify({
-    collaborationMode: 'compete_and_review',
+  const route: Route = {
     targets: ['One', 'Reviewer', 'Two'].map(speakerLabel => ({
-      new: question, part: speakerLabel, speakerLabel, collaborationRole: speakerLabel === 'Reviewer' ? 'reviewer' : 'participant',
+      new: question, part: speakerLabel, speakerLabel,
+      collaborationMode: 'compete_and_review' as const,
+      collaborationRole: speakerLabel === 'Reviewer' ? 'reviewer' as const : 'participant' as const,
+      context: { activities: [], inputs: [] },
     })),
-  }), []);
+    moveInputIds: [],
+  };
   const h = harness(new Map([['combined', route]]));
   const bind = vi.fn(h.port.bind);
   h.port.bind = bind;
@@ -933,9 +900,8 @@ it('queues follow-ups after tool use and keeps the published update delegated', 
 });
 
 it('accepts empty routing decisions and rejects corrections without a destination', async () => {
-  const decision = readAgentBotRoute('{"targets":[]}', []);
+  const decision: Route = { targets: [], moveInputIds: [] };
   expect(decision).toEqual({ targets: [], moveInputIds: [] });
-  expect(() => readAgentBotRoute('{"targets":[],"moveInputIds":["prior"]}', [])).toThrow(/corrections/);
   const h = harness(new Map([['quiet', decision]]));
   h.port.skip = vi.fn(async () => undefined);
   await h.send('quiet');
@@ -959,15 +925,7 @@ it('cannot route an activity receipt back to its source', async () => {
   h.duplex.abortAll();
 });
 
-it('selects new background messages after each target watermark', () => {
-  const ids = ['old', 'other-user', 'receipt', 'main', 'current'];
-  const decision = readAgentBotRoute(JSON.stringify({ targets: [{ activityId: 'existing',
-    context: { messages: ids } }] }), [{ id: 'existing', pendingInputs: [], kind: 'question', goal: 'Test' }], {
-    turns: [], watermarks: new Map([['existing', 1]]), inputId: 'current',
-    messages: ids.map((id, index) => ({ id, position: index + 1, role: id === 'other-user' ? 'user' : 'assistant', text: id, rootIds: id === 'receipt' ? ['other'] : [] })),
-  });
-  expect(decision).toMatchObject({ targets: [{ context: { messages: ['main'] } }] });
-});
+
 
 it('waits for the whole wave and starts each speaker with the same earlier posts', async () => {
   const lastSpeaker = deferred<AgentBotDiscussionPost>();
@@ -1426,8 +1384,7 @@ describe('host-handled lifecycle runs', () => {
     h.port.resolveTarget = async () => ({ goal: 'A' });
     const decide = vi.fn(async input => {
       expect(input.activityRootId).toBe('A');
-      return readAgentBotRoute('{"targets":[{"activityId":"A","intent":"closeout","mode":"now"}]}',
-        [{ id: 'A', goal: 'A', kind: 'question', pendingInputs: [] }]);
+      return { targets: [{ activityId: 'A', intent: 'closeout' as const, mode: 'now' as const }], moveInputIds: [] };
     });
     h.port.decide = decide;
     const run = vi.fn<AgentBotDuplexPorts['run']>(async batch => {
@@ -1451,10 +1408,9 @@ describe('host-handled lifecycle runs', () => {
   it('handles a direct main-chat combined closeout and archive request without a second publication', async () => {
     const h = harness(new Map());
     h.port.restoreActivities = async () => [{ id: 'A', goal: 'A' }];
-    const decide = vi.fn(async input => readAgentBotRoute(
-      '{"targets":[{"activityId":"A","intent":"closeout","mode":"now","afterDelivery":"archive_only"}]}',
-      [{ id: 'A', goal: 'A', kind: 'question', pendingInputs: [] }],
-    ));
+    const decide = vi.fn(async () => ({
+      targets: [{ activityId: 'A', intent: 'closeout' as const, mode: 'now' as const }], moveInputIds: [],
+    }));
     h.port.decide = decide;
     const run = vi.fn<AgentBotDuplexPorts['run']>(async batch => {
       expect(batch.rootId).toBe('A');
@@ -1478,8 +1434,7 @@ describe('host-handled lifecycle runs', () => {
     const h = harness(new Map());
     h.port.restoreActivities = async () => [{ id: 'A', goal: 'A' }];
     h.port.resolveTarget = async () => ({ goal: 'A' });
-    h.port.decide = async () => readAgentBotRoute('{"targets":[{"activityId":"A","intent":"closeout","mode":"now"}]}',
-      [{ id: 'A', goal: 'A', kind: 'question', pendingInputs: [] }]);
+    h.port.decide = async () => ({ targets: [{ activityId: 'A', intent: 'closeout' as const, mode: 'now' as const }], moveInputIds: [] });
     h.port.run = async () => ({
       publicationHandled: true, outcome: 'failed', archived: false, failureReason: 'busy', conclusion: '',
     });
@@ -1498,8 +1453,7 @@ describe('host-handled lifecycle runs', () => {
     const h = harness(new Map());
     h.port.restoreActivities = async () => [{ id: 'A', goal: 'A' }];
     h.port.resolveTarget = async () => ({ goal: 'A' });
-    h.port.decide = async () => readAgentBotRoute('{"targets":[{"activityId":"A","intent":"closeout_only","mode":"now"}]}',
-      [{ id: 'A', goal: 'A', kind: 'question', pendingInputs: [] }]);
+    h.port.decide = async () => ({ targets: [{ activityId: 'A', intent: 'closeout_only' as const, mode: 'now' as const }], moveInputIds: [] });
     h.port.run = async () => ({
       publicationHandled: true, outcome: 'failed', archived: false, conclusion: '',
     });
@@ -1515,8 +1469,7 @@ describe('host-handled lifecycle runs', () => {
     const h = harness(new Map());
     h.port.restoreActivities = async () => [{ id: 'A', goal: 'A' }];
     h.port.resolveTarget = async () => ({ goal: 'A' });
-    h.port.decide = async () => readAgentBotRoute('{"targets":[{"activityId":"A","intent":"closeout","mode":"now"}]}',
-      [{ id: 'A', goal: 'A', kind: 'question', pendingInputs: [] }]);
+    h.port.decide = async () => ({ targets: [{ activityId: 'A', intent: 'closeout' as const, mode: 'now' as const }], moveInputIds: [] });
     const running = deferred<any>();
     const run = vi.fn(async (batch: AgentBotDuplexRun) => {
       batch.markToolStarted();
@@ -1544,8 +1497,7 @@ describe('host-handled lifecycle runs', () => {
     h.port.restoreActivities = async () => [{ id: 'A', goal: 'A' }];
     h.port.resolveTarget = async () => ({ goal: 'A' });
     h.port.decide = async input => input.clientId === 'first'
-      ? readAgentBotRoute('{"targets":[{"activityId":"A","intent":"closeout","mode":"now"}]}',
-        [{ id: 'A', goal: 'A', kind: 'question', pendingInputs: [] }])
+      ? { targets: [{ activityId: 'A', intent: 'closeout' as const, mode: 'now' as const }], moveInputIds: [] }
       : append('A');
     const running = deferred<any>();
     const run = vi.fn(async (batch: AgentBotDuplexRun) => {

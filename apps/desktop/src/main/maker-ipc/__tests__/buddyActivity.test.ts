@@ -18,7 +18,7 @@ import { agentBotAnswerId, readParallelBuddyMeta, type ParallelBuddyMeta } from 
 import { restoreAutoReviewUserIntent } from '../autoReviewUserIntent.js';
 import { agentBotPublicationId, patchAgentBotTarget, readAgentBotCloseoutMaterial, readAgentBotContinuationOwnerText, readAgentBotControlSource, visibleDuplexGoals, readAgentBotActivityQuestionSource, readAgentBotBackground, readAgentBotDiscussionModel, readAgentBotEventIndex, reserveAgentBotAutomaticTurns, isAgentBotReceiptCurrent, readAgentBotGoalVersion, listAgentBotUnobservedPublications, readAgentBotRelayedEvidence, readActivityTurnPosts, settleAgentBotExecutionTarget, updateAgentBotInput } from '../agentBotLedger.js';
 import { AGENT_BOT_BACKGROUND_BUDGET, agentBotAssignmentMessage, agentBotExecutionRequest, buildAgentBotActivityTurnEnvelope } from '../agentBotActivityPolicy.js';
-import { readAgentBotRoute } from '../agentBotDuplex.js';
+import { bindUserQuotes } from '../agentBotUserQuotesCore.js';
 import { readAgentBotActivityInbox, readAgentBotLifecycle, readAgentBotLifecycles, writeAgentBotActivityArchive, writeAgentBotActivityCloseout } from '../agentBotActivityInbox.js';
 import { readAgentBotActivityTranscript } from '../agentBotActivityTranscript.js';
 import { AgentBotCloseoutBlocked, finishAgentBotActivity, hasExternalCloseoutSend } from '../agentBotActivityCloseout.js';
@@ -194,11 +194,13 @@ it('delivers the three user questions behind a quoted answer verbatim without re
   const index = await readAgentBotEventIndex(owner, 'lead', null, 'now', 'opinion');
   expect(index.messages[0]).toMatchObject({ id: 'questions', quotable: true });
   expect(index.messages.find(message => message.id === 'opinion')).toMatchObject({ answersUserId: 'questions' });
-  const context = { userQuotes: [{ id: 'questions', kind: 'question' }, { id: 'correction', kind: 'correction' }] };
-  const route = readAgentBotRoute({ targets: [{ new: { kind: 'question', goal: '逐一回应三个问题的独立方案' }, context }] },
-    [], { ...index, inputId: 'now', inputText: text });
-  if (!('targets' in route)) throw new Error('Expected work');
-  const target = { ...route.targets[0]!, rootId: 'now', state: 'running' as const };
+  const userQuotes = bindUserQuotes([{ id: 'questions', kind: 'question' }, { id: 'correction', kind: 'correction' }], index.messages, 'now');
+  const target = {
+    rootId: 'now',
+    state: 'running' as const,
+    new: { kind: 'question' as const, goal: '逐一回应三个问题的独立方案' },
+    context: { activities: [], inputs: [], userQuotes },
+  };
   sqlite.prepare("UPDATE messages SET agent_meta=? WHERE id='now'").run(JSON.stringify({
     buddyParallel: { ...plain, rootId: 'now', targets: [target], state: 'running' },
   }));
@@ -227,13 +229,11 @@ it('restricts historical split text to the selected assignment and its shared li
   const source = { role: 'user' as const, id: 'source', position: 1, rootIds: ['A', 'B'], quotable: true as const,
     text: '仅讨论。设计甲。实施乙。', parts: [{ activityId: 'A', part: '设计甲。', conditions: [{ start: 0, end: 4 }] },
       { activityId: 'B', part: '实施乙。' }] };
-  const bind = (userQuotes: unknown, messages = [source]) => readAgentBotRoute({
-    targets: [{ new: { kind: 'question', goal: '方案' }, context: { userQuotes } }],
-  }, [], { messages, turns: [], inputId: 'now', inputText: '独立思考' });
+  const bind = (userQuotes: unknown, messages = [source]) => bindUserQuotes(userQuotes, messages, 'now');
   const question = { id: 'source', kind: 'question' };
-  expect(bind([{ ...question, activityId: 'A' }])).toMatchObject({ targets: [{ context: { userQuotes: [
+  expect(bind([{ ...question, activityId: 'A' }])).toMatchObject([
     { start: 0, end: 4, kind: 'constraint' }, { start: 4, end: 8, kind: 'question' },
-  ] } }] });
+  ]);
   for (const invalid of [question, { ...question, activityId: 'X' }, { ...question, text: '实施乙。', activityId: 'A' },
     { ...question, start: -1 }, { ...question, id: 'foreign' }]) expect(() => bind([invalid])).toThrow();
   const original = { ...source, parts: [], text: '不要实施。不要实施。' };
@@ -2686,13 +2686,14 @@ it('retains the source activity pointer without copying prior turns or attachmen
   const ledger = { db, assertCurrent: () => {} };
   const { turns } = await readAgentBotEventIndex(ledger, 'lead', 10, 'reply-second');
   const goal = '根据评估结果，独立验证卡片入口';
-  const decision = readAgentBotRoute(JSON.stringify({ targets: [{ new: { kind: 'question', goal },
-    context: { activities: [rootId], inputs: ['foreign', 'rewound', 'cleared'] } }] }), [], { turns, inputId: newId });
-  if (!('targets' in decision)) throw new Error('Expected target list');
-  const selected = decision.targets[0]!;
-  if (!('new' in selected)) throw new Error('Expected new activity');
+  const binding = {
+    rootId: newId,
+    state: 'running' as const,
+    new: { kind: 'question' as const, goal },
+    context: { activities: [rootId], inputs: [] },
+  };
+  const selected = binding;
   expect(selected.context?.inputs).toEqual([]);
-  const binding = { rootId: newId, state: 'running' as const, new: selected.new, context: selected.context };
   const target = JSON.parse(JSON.stringify(binding)) as typeof binding;
   put.run('8', 'lead', 'later', 'user', JSON.stringify({ text: 'Later unrelated turn' }), JSON.stringify({ buddyParallel: meta }), 32, null);
   const background = await readAgentBotBackground(ledger, { sessionId: 'lead', botId: 'bot', clearedAt: 10, target });

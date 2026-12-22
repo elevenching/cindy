@@ -20663,7 +20663,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (nativeRoute.agentKind !== 'codex') return;
     owner.assertCurrent();
     const target = await agentBotPreparation(ownerScopedUserDataPath('agent-bot-discriminators'),
-      [sessionId, buddy.botId, buddy.session.clearedAt], modelIdentity, true);
+      [sessionId, buddy.botId, buddy.session.clearedAt], modelIdentity);
     if (!target) return;
     owner.assertCurrent();
     await routingRuntimePool.prepare(target.key, target.resume, modelIdentity, host => {
@@ -22477,7 +22477,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         directory: ownerScopedUserDataPath('agent-bot-discriminators'),
         scope, legacyScope: [...scope, ...model], modelIdentity, ...eventIndex,
         attachments: [...inputAttachments, ...quoteAttachments],
-        useMainChatTools: true,
         sessionTools: {
           sessionId, assistant: { name: currentBuddy.name, identity: currentBuddy.identity, memory: memory?.slice(0, 4000) },
           projects: catalog?.ok ? catalog.paths : [],

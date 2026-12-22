@@ -4,12 +4,13 @@ import {
   AGENT_BOT_MAIN_CHAT_READ_TOOL_NAMES,
 } from '../../../shared/agentBotMainChatTools.js';
 import {
+  AGENT_BOT_INTERNAL_EVENT_ACTION_TOOL_NAMES,
+  AGENT_BOT_INTERNAL_EVENT_TOOL_SPECS,
   AGENT_BOT_MAIN_CHAT_ACTION_TOOL_SPECS,
   AGENT_BOT_MAIN_CHAT_READ_TOOL_SPECS,
   AGENT_BOT_MAIN_CHAT_TOOL_SPECS,
   EVENT_CONTRACT_BLOCKS,
   EVENT_CONTRACT_BUDGET_BYTES,
-  LEGACY_JSON_PROMPT_BUDGET_BYTES,
   MAIN_CHAT_PROMPT_BUDGET_BYTES,
   MAX_AGENT_BOT_CONSTRAINTS,
   MAX_AGENT_BOT_EMBEDDED_ACTIONS,
@@ -19,29 +20,38 @@ import {
   assembleMainChatRoutingPrompt,
   assembleRepairInstruction,
   computeInstructionHash,
+  formatCindyActionsFence,
   isInternalRoutingEvent,
-  legacyJsonAssistantInstructions,
   listActionSchemaFields,
+  looksLikeRawJsonEnvelope,
   mainChatAssistantInstructions,
+  parseEmbeddedActionsPayload,
   renderActionSchemaSummary,
+  renderInternalEventSchemaLine,
   splitEmbeddedAgentBotActions,
   stripEmbeddedActionsPreview,
 } from '../agent-bot-rules/index.js';
 
-describe('agent-bot-rules single-source contracts and budgets', () => {
-  it('keeps main-chat, legacy JSON, and event contract prompts within UTF-8 byte budgets', () => {
+describe('agent-bot-rules unified single-protocol contracts and budgets', () => {
+  it('keeps main-chat and event contract prompts within UTF-8 byte budgets', () => {
     expect(Buffer.byteLength(mainChatAssistantInstructions, 'utf8')).toBeLessThanOrEqual(MAIN_CHAT_PROMPT_BUDGET_BYTES);
-    expect(Buffer.byteLength(legacyJsonAssistantInstructions, 'utf8')).toBeLessThanOrEqual(LEGACY_JSON_PROMPT_BUDGET_BYTES);
     for (const [, block] of Object.entries(EVENT_CONTRACT_BLOCKS)) {
       expect(Buffer.byteLength(block, 'utf8')).toBeLessThanOrEqual(EVENT_CONTRACT_BUDGET_BYTES);
+      expect(block).not.toContain('Return minified JSON only');
+      expect(block).not.toContain('Return {"targets":[]}');
     }
+    expect(mainChatAssistantInstructions).not.toContain('Return minified JSON only');
+    expect(mainChatAssistantInstructions).not.toContain('No tool loops');
+    expect(mainChatAssistantInstructions).not.toContain('max 600 chars');
+    expect(mainChatAssistantInstructions).not.toContain('send_to_session');
   });
 
-  it('derives the model-facing action schema summary from tool specs without drift', () => {
+  it('derives both main-chat and internal event schema summaries from single-source specs', () => {
     const summary = renderActionSchemaSummary();
     expect(mainChatAssistantInstructions).toContain(summary);
     expect(AGENT_BOT_MAIN_CHAT_READ_TOOL_SPECS.map(spec => spec.name)).toEqual([...AGENT_BOT_MAIN_CHAT_READ_TOOL_NAMES]);
     expect(AGENT_BOT_MAIN_CHAT_ACTION_TOOL_SPECS.map(spec => spec.name)).toEqual([...AGENT_BOT_MAIN_CHAT_ACTION_TOOL_NAMES]);
+    expect(AGENT_BOT_INTERNAL_EVENT_TOOL_SPECS.map(spec => spec.name)).toEqual([...AGENT_BOT_INTERNAL_EVENT_ACTION_TOOL_NAMES]);
     expect(MAX_AGENT_BOT_EMBEDDED_ACTIONS).toBe(MAX_AGENT_BOT_TARGETS);
     expect(MAX_AGENT_BOT_FOLLOW_UPS).toBe(MAX_AGENT_BOT_TARGETS);
 
@@ -51,6 +61,9 @@ describe('agent-bot-rules single-source contracts and budgets', () => {
         expect(summary).toMatch(new RegExp(`\\b${field}\\??:`));
       }
     }
+    expect(EVENT_CONTRACT_BLOCKS.batch).toContain(renderInternalEventSchemaLine('batch_decision'));
+    expect(EVENT_CONTRACT_BLOCKS.executionConversation).toContain(renderInternalEventSchemaLine('submit_review'));
+    expect(EVENT_CONTRACT_BLOCKS.executionResult).toContain('hold_result');
 
     const dispatchSpec = AGENT_BOT_MAIN_CHAT_TOOL_SPECS.find(spec => spec.name === 'dispatch_task');
     const dispatchProps = (dispatchSpec?.parameters as { properties?: Record<string, { maxItems?: number; enum?: string[] }> }).properties;
@@ -61,23 +74,18 @@ describe('agent-bot-rules single-source contracts and budgets', () => {
     const controlSpec = AGENT_BOT_MAIN_CHAT_TOOL_SPECS.find(spec => spec.name === 'control_goal');
     const controlProps = (controlSpec?.parameters as { properties?: Record<string, { enum?: string[] }> }).properties;
     expect(controlProps?.mode?.enum).toEqual(['now']);
-    for (const action of controlProps?.action?.enum ?? []) {
-      expect(summary).toContain(JSON.stringify(action));
-    }
   });
 
-  it('keeps main-chat single-turn rules mutually exclusive with internal event contracts', () => {
+  it('keeps main-chat single-turn rules strictly mutually exclusive with every internal event contract', () => {
     const mainChatRules = assembleEventRules({
       sources: ['user'],
       hasBatch: false,
       hasRepair: false,
-      hasQuotableUserHistory: false,
-      useMainChatTools: true,
     });
     expect(isInternalRoutingEvent({ sources: ['user'], hasBatch: false })).toBe(false);
     expect(mainChatRules).toEqual([EVENT_CONTRACT_BLOCKS.mainChatSingleTurn]);
 
-    const internalMatrix: { sources: string[]; hasBatch: boolean; mustContain: string[]; mustExclude: string[] }[] = [
+    const internalMatrix: { sources: string[]; hasBatch: boolean; hasConversation?: boolean; mustContain: string[]; mustExclude: string[] }[] = [
       {
         sources: ['user'],
         hasBatch: true,
@@ -93,14 +101,22 @@ describe('agent-bot-rules single-source contracts and budgets', () => {
       {
         sources: ['execution_user_input'],
         hasBatch: false,
-        mustContain: [EVENT_CONTRACT_BLOCKS.executionConversation, EVENT_CONTRACT_BLOCKS.executionResult],
-        mustExclude: [EVENT_CONTRACT_BLOCKS.mainChatSingleTurn],
+        mustContain: [EVENT_CONTRACT_BLOCKS.executionConversation],
+        mustExclude: [EVENT_CONTRACT_BLOCKS.mainChatSingleTurn, EVENT_CONTRACT_BLOCKS.executionResult],
       },
       {
         sources: ['execution_result'],
         hasBatch: false,
-        mustContain: [EVENT_CONTRACT_BLOCKS.executionConversation, EVENT_CONTRACT_BLOCKS.executionResult],
-        mustExclude: [EVENT_CONTRACT_BLOCKS.mainChatSingleTurn],
+        hasConversation: true,
+        mustContain: [EVENT_CONTRACT_BLOCKS.executionConversation],
+        mustExclude: [EVENT_CONTRACT_BLOCKS.mainChatSingleTurn, EVENT_CONTRACT_BLOCKS.executionResult],
+      },
+      {
+        sources: ['execution_result'],
+        hasBatch: false,
+        hasConversation: false,
+        mustContain: [EVENT_CONTRACT_BLOCKS.executionResult],
+        mustExclude: [EVENT_CONTRACT_BLOCKS.mainChatSingleTurn, EVENT_CONTRACT_BLOCKS.executionConversation],
       },
       {
         sources: ['activity_receipt'],
@@ -140,101 +156,98 @@ describe('agent-bot-rules single-source contracts and budgets', () => {
         sources: row.sources,
         hasBatch: row.hasBatch,
         hasRepair: false,
-        hasQuotableUserHistory: false,
-        useMainChatTools: true,
+        hasConversation: row.hasConversation,
       });
       for (const expected of row.mustContain) expect(rules).toContain(expected);
       for (const forbidden of row.mustExclude) expect(rules).not.toContain(forbidden);
     }
 
-    const legacyLifecycle = assembleEventRules({
+    expect(assembleEventRules({
       sources: ['user'],
       hasBatch: false,
       hasRepair: false,
-      hasQuotableUserHistory: false,
-      useMainChatTools: false,
       lifecycleRetry: true,
-    });
-    expect(legacyLifecycle).toEqual([EVENT_CONTRACT_BLOCKS.lifecycleRetryLegacy]);
-    const mainLifecycle = assembleEventRules({
-      sources: ['user'],
-      hasBatch: false,
-      hasRepair: false,
-      hasQuotableUserHistory: false,
-      useMainChatTools: true,
-      lifecycleRetry: true,
-    });
-    expect(mainLifecycle).toEqual([EVENT_CONTRACT_BLOCKS.mainChatSingleTurn, EVENT_CONTRACT_BLOCKS.lifecycleRetryMainChat]);
+    })).toEqual([EVENT_CONTRACT_BLOCKS.mainChatSingleTurn, EVENT_CONTRACT_BLOCKS.lifecycleRetry]);
   });
 
-  it('computes instructionHash automatically from assembled prompt content', () => {
-    const mainPrompt = assembleMainChatRoutingPrompt({ useMainChatTools: true });
-    const legacyPrompt = assembleMainChatRoutingPrompt({ useMainChatTools: false });
-    expect(mainPrompt.mode).toBe('main-chat');
-    expect(legacyPrompt.mode).toBe('legacy-json');
-    expect(mainPrompt.instructionHash).toBe(computeInstructionHash(mainPrompt.instructions));
-    expect(legacyPrompt.instructionHash).toBe(computeInstructionHash(legacyPrompt.instructions));
-    expect(mainPrompt.instructionHash).not.toBe(legacyPrompt.instructionHash);
-    expect(computeInstructionHash(mainPrompt.instructions + '!')).not.toBe(mainPrompt.instructionHash);
-    expect(mainPrompt.instructionHash).toMatch(/^[0-9a-f]{64}$/);
+  it('computes instructionHash automatically from unified prompt content', () => {
+    const prompt = assembleMainChatRoutingPrompt();
+    expect(prompt.instructions).toBe(mainChatAssistantInstructions);
+    expect(prompt.instructionHash).toBe(computeInstructionHash(prompt.instructions));
+    expect(computeInstructionHash(prompt.instructions + '!')).not.toBe(prompt.instructionHash);
+    expect(prompt.instructionHash).toMatch(/^[0-9a-f]{64}$/);
   });
 
-  it('shares one canonical fence parser and preview stripper for embedded cindy-actions', () => {
-    expect(splitEmbeddedAgentBotActions('普通答复')).toEqual({
-      replyText: '普通答复',
-      hasActionsFence: false,
-    });
-    expect(splitEmbeddedAgentBotActions('\uFEFF答复\n\n```cindy-actions\n{"actions":[]}\n```')).toEqual({
-      replyText: '答复',
-      actionsJson: '{"actions":[]}',
-      hasActionsFence: true,
-    });
-    expect(splitEmbeddedAgentBotActions('答复\n\n```cindy-actions\n{"actions":[]}')).toMatchObject({
+  it('shares canonical fence parsing, formatting, preview stripping, and raw JSON detection', () => {
+    const fenced = '答复\n\n' + formatCindyActionsFence([{ tool: 'open_task', task_id: 't1' }]);
+    expect(splitEmbeddedAgentBotActions('普通答复')).toEqual({ replyText: '普通答复', hasActionsFence: false });
+    expect(parseEmbeddedActionsPayload('\uFEFF' + fenced)).toEqual({
       replyText: '答复',
       hasActionsFence: true,
-      malformedFence: true,
+      actions: [{ tool: 'open_task', task_id: 't1' }],
     });
-    expect(splitEmbeddedAgentBotActions('答复\n\n```cindy-actions\n{"actions":[]}\n```\nextra')).toMatchObject({
-      replyText: '答复',
+    expect(parseEmbeddedActionsPayload('答复\n\n```cindy-actions\n{"actions":[]}')).toMatchObject({
       hasActionsFence: true,
-      malformedFence: true,
+      error: expect.stringContaining('could not be parsed'),
+    });
+    expect(parseEmbeddedActionsPayload('答复\n\n```cindy-actions\n{"actions":[]}\n```\nextra')).toMatchObject({
+      hasActionsFence: true,
+      error: expect.stringContaining('could not be parsed'),
     });
     expect(stripEmbeddedActionsPreview('你好\n```cindy-')).toBe('你好');
     expect(stripEmbeddedActionsPreview('你好\n\n```cindy-actions\n{"actions":[')).toBe('你好');
     expect(stripEmbeddedActionsPreview('你好\n```ts\nconst x = 1;')).toBe('你好\n```ts\nconst x = 1;');
+    expect(looksLikeRawJsonEnvelope('{"reply":"hi","targets":[]}')).toBe(true);
+    expect(looksLikeRawJsonEnvelope('```json\n{"reply":"hi"}\n```')).toBe(true);
+    expect(looksLikeRawJsonEnvelope('普通 Markdown 答复')).toBe(false);
   });
 
-  it('assembles repair prompts including Markdown-preserving execution_result repairs', () => {
+  it('assembles unified repair prompts for every event kind without legacy JSON envelopes', () => {
     const draft = '结论：**完成**\n\n- A\n- `code`';
     const resultRepair = assembleRepairInstruction({
+      kind: 'execution_result',
       reason: 'format',
       errorKind: 'json_syntax',
-      toolTurnEnabled: true,
-      isExecutionResult: true,
-      invalidShared: false,
-      invalidQuote: false,
-      batchSize: 1,
-      hasSessionTools: true,
       rawOutput: draft,
     });
-    expect(resultRepair).toContain("preserve the draft's natural Markdown formatting");
-    expect(resultRepair).toContain('\\n\\n');
+    expect(resultRepair).toContain('directly as natural Markdown text');
+    expect(resultRepair).toContain('hold_result');
+    expect(resultRepair).not.toContain('{"targets":[]}');
     expect(resultRepair).toContain(draft);
 
-    const toolRepair = assembleRepairInstruction({
+    const reviewRepair = assembleRepairInstruction({
+      kind: 'goal_review',
       reason: 'format',
       errorKind: 'json_syntax',
-      toolTurnEnabled: true,
-      isExecutionResult: false,
-      invalidShared: false,
-      invalidQuote: false,
-      batchSize: 1,
-      hasSessionTools: true,
-      validationError: 'bad field',
-      rawOutput: '{',
+      rawOutput: '{"targets":[]}',
     });
-    expect(toolRepair).toContain('natural Markdown text');
-    expect(toolRepair).toContain('Validation error: bad field');
-    expect(toolRepair).not.toContain('never a {"decisions":[...]} wrapper');
+    expect(reviewRepair).toContain('submit_review');
+    expect(reviewRepair).toContain('cindy-actions');
+
+    const batchRepair = assembleRepairInstruction({
+      kind: 'batch',
+      reason: 'format',
+      errorKind: 'json_syntax',
+      rawOutput: '{"decisions":[]}',
+    });
+    expect(batchRepair).toContain('batch_decision');
+    expect(batchRepair).toContain('cindy-actions');
+
+    const receiptRepair = assembleRepairInstruction({
+      kind: 'activity_receipt',
+      reason: 'format',
+      errorKind: 'json_syntax',
+      rawOutput: 'bad',
+    });
+    expect(receiptRepair).toContain('submit_follow_ups');
+    expect(receiptRepair).toContain('Output no reply text');
+
+    const systemRepair = assembleRepairInstruction({
+      kind: 'system',
+      reason: 'scope',
+      errorKind: 'invalid_scope',
+      rawOutput: 'bad',
+    });
+    expect(systemRepair).toContain('System event cannot reply or execute actions');
   });
 });

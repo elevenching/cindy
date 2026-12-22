@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
-import { agentBotAssignmentCoverage, agentBotDeliveryReady, authorizeAgentBotActions, explainAgentBotActionRejection, isJsonObjectOutput, type AgentBotAction } from '../agentBotDecision.js';
-import { readAgentBotRoute } from '../agentBotDuplex.js';
+import { agentBotAssignmentCoverage, agentBotDeliveryReady, authorizeAgentBotActions, explainAgentBotActionRejection, type AgentBotAction } from '../agentBotDecision.js';
+import { createAgentBotTurnProposalBuffer } from '../agentBotMainChatTools.js';
 
 const candidates = [{ id: 'A', executionIds: ['one', 'two'] }, { id: 'B', archived: true }];
 const requested: AgentBotAction[] = [{ id: 'A', action: 'closeout', mode: 'now' }];
@@ -66,28 +66,39 @@ it('allows an execution operation only for one selected execution of this activi
   expect(authorizeAgentBotActions({ ...facts, requested: [{ id: 'A', action: 'cancel', executionId: 'two' }] })).toEqual([]);
 });
 
-it('keeps later closeout separate from a present operation, including on stale and ambiguous responses', () => {
-  const read = (target: object) => readAgentBotRoute(JSON.stringify({ targets: [{ activityId: 'A', ...target }] }),
-    [{ id: 'A', goal: '方案', pendingInputs: [], kind: 'question' }]);
-  expect(read({ afterDelivery: 'closeout' })).toMatchObject({ targets: [{ activityId: 'A', afterDelivery: 'closeout' }] });
-  expect(() => read({ intent: 'closeout', mode: 'later' })).toThrow();
-  expect(read({ intent: 'closeout', mode: 'now', afterDelivery: 'archive_only' }))
-    .toMatchObject({ targets: [{ activityId: 'A', intent: 'closeout', mode: 'now' }] });
-  expect(read({ intent: 'closeout_only', mode: 'now' })).toMatchObject({ targets: [{ intent: 'closeout_only' }] });
-  expect(read({ intent: 'archive_only', mode: 'now' })).toMatchObject({ targets: [{ intent: 'archive_only' }] });
-  expect(read({ afterDelivery: 'closeout_and_archive' })).toMatchObject({ targets: [{ afterDelivery: 'closeout_and_archive' }] });
-  expect(() => read({ intent: 'archive_only', mode: 'now', afterDelivery: 'closeout' })).toThrow();
-  expect(() => read({ afterDelivery: 'archive_only' })).toThrow();
-  for (const target of [{ intent: 'closeout' }, { intent: 'cancel', mode: 'later' }, { afterDelivery: 'cancel' },
-    { retain: true }, { mode: 'now' }]) {
-    expect(() => read(target)).toThrow();
-  }
-  try {
-    read({ intent: 'closeout' });
-    expect.unreachable();
-  } catch (error) {
-    expect(error).toMatchObject({ reason: 'format' });
-  }
+it('keeps later closeout separate from a present operation, including on stale and ambiguous responses', async () => {
+  const makeBuffer = () => createAgentBotTurnProposalBuffer({
+    inputId: 'in-1',
+    inputText: '收尾并归档',
+    activities: [{ id: 'A', goal: '方案', pendingInputs: [], kind: 'question' }],
+    appendableGoalIds: new Set(['A']),
+    sessionTools: {
+      assistant: { name: 'Cindy' },
+      sessionId: 'main',
+      projects: [],
+      tasks: [{ activityId: 'A', sessionId: 'S', title: '方案', phase: 'completed', projectPath: null, queued: 0, url: 'cindy://session/S' }],
+    },
+  });
+  expect(await makeBuffer().invoke('dispatch_task', { goal_id: 'A', task_id: 'S', after_delivery: 'closeout' }))
+    .toMatchObject({ ok: true, staged: true });
+  expect(await makeBuffer().invoke('dispatch_task', { goal_id: 'A', task_id: 'S', after_delivery: 'closeout_and_archive' }))
+    .toMatchObject({ ok: true, staged: true });
+  expect(await makeBuffer().invoke('dispatch_task', { goal_id: 'A', task_id: 'S', after_delivery: 'archive_only' }))
+    .toMatchObject({ ok: false, error_code: 'INVALID_ARGS' });
+  expect(await makeBuffer().invoke('dispatch_task', { goal_id: 'A', task_id: 'S', after_delivery: 'cancel' }))
+    .toMatchObject({ ok: false, error_code: 'INVALID_ARGS' });
+  expect(await makeBuffer().invoke('control_goal', { goal_id: 'A', action: 'closeout_only', mode: 'now' }))
+    .toMatchObject({ ok: true, staged: true });
+  expect(await makeBuffer().invoke('control_goal', { goal_id: 'A', action: 'archive_only', mode: 'now' }))
+    .toMatchObject({ ok: true, staged: true });
+  expect(await makeBuffer().invoke('control_goal', { goal_id: 'A', action: 'closeout', mode: 'later' }))
+    .toMatchObject({ ok: false, error_code: 'INVALID_ARGS' });
+  expect(await makeBuffer().invoke('control_goal', { goal_id: 'A', action: 'closeout' }))
+    .toMatchObject({ ok: false, error_code: 'INVALID_ARGS' });
+  expect(await makeBuffer().invoke('control_goal', { goal_id: 'A', action: 'cancel', mode: 'later' }))
+    .toMatchObject({ ok: false, error_code: 'INVALID_ARGS' });
+  expect(await makeBuffer().invoke('control_goal', { goal_id: 'A', action: 'closeout', mode: 'now', retain: true }))
+    .toMatchObject({ ok: false, error_code: 'INVALID_ARGS' });
 });
 
 it('requires complete verbatim assignments', () => {
@@ -97,13 +108,10 @@ it('requires complete verbatim assignments', () => {
   ])).toBe(true);
 });
 
-it('explains authorization rejections and detects plain or fenced JSON objects', () => {
+it('explains authorization rejections', () => {
   expect(explainAgentBotActionRejection(facts)).toBeUndefined();
   expect(explainAgentBotActionRejection({ ...facts, pinned: 'B' })).toBe('pinned_mismatch');
   expect(explainAgentBotActionRejection({ ...facts, requested: [{ ...requested[0]!, part: '收尾吧' }] })).toBe('part_mismatch');
   expect(explainAgentBotActionRejection({ ...facts, candidates: [] })).toBe('candidate_missing');
   expect(explainAgentBotActionRejection({ ...facts, requested: [{ id: 'A', action: 'closeout', confirmationId: 'c1' }] })).toBe('confirmation_mismatch');
-  expect(isJsonObjectOutput('{"targets":[]}')).toBe(true);
-  expect(isJsonObjectOutput('```json\n{"targets":[]}\n```')).toBe(true);
-  expect(isJsonObjectOutput('这项操作的对象或授权条件还没核实，已暂停。')).toBe(false);
 });

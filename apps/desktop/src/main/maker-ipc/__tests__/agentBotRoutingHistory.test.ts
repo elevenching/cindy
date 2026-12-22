@@ -8,6 +8,11 @@ import { createNativeActivityTurnWaiters, publishRetriedNativeActivityReply } fr
 import type { HostToolRun } from '../../local-agent/server.js';
 import { observeAgentBotCacheRequest } from '../../maker-host/agent-bot-cache-diagnostics.js';
 
+function actionsBlock(actions: unknown[], reply = ''): string {
+  const fence = '```cindy-actions\n' + JSON.stringify({ actions }) + '\n```';
+  return reply ? `${reply}\n${fence}` : fence;
+}
+
 it('routes explicit single-activity closeout commands through the model instead of a regex shortcut', async () => {
   const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-routing-closeout-model-'));
   const open = vi.fn(async (_route: unknown, host: HostToolRun) => ({
@@ -28,7 +33,6 @@ it('routes explicit single-activity closeout commands through the model instead 
     const route = await routeAgentBotInput({
       directory, open, scope: ['lead', 'closeout-model'], signal: new AbortController().signal, assertCurrent: async () => {},
       sessionTools,
-      useMainChatTools: true,
       activities: [{ id: 'activity-a', kind: 'project', goal: '完成一个任务', status: 'settled', pendingInputs: [] }],
       input: { clientId: 'closeout-0', text: '那就收尾' },
     });
@@ -65,7 +69,7 @@ it('retries one quoted lifecycle command with the control tool when the first mo
   try {
     const route = await routeAgentBotInput({
       directory, open, scope: ['lead', 'closeout-retry'], signal: new AbortController().signal,
-      assertCurrent: async () => {}, sessionTools, useMainChatTools: true,
+      assertCurrent: async () => {}, sessionTools,
       activities: [{ id: 'activity-a', kind: 'project', goal: '完成一个任务', status: 'settled', pendingInputs: [] }],
       quotedActivityId: 'activity-a',
       quotedMessage: { id: 'quoted-result', text: '完成一个任务', sourceActivityId: 'activity-a', sourceActivityState: 'open' },
@@ -85,53 +89,7 @@ it('retries one quoted lifecycle command with the control tool when the first mo
   }
 });
 
-it('retries a referenced lifecycle command after a JSON no-action response on the non-tool router path and persists settled checkpoint', async () => {
-  const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-routing-referenced-closeout-retry-'));
-  let calls = 0;
-  const payloads: string[] = [];
-  const open = vi.fn(async (_route: unknown, host: HostToolRun) => ({
-    id: 'router-referenced-closeout-retry', resumed: calls > 0, close: async () => {},
-    async call(_method: string, input: { parts: { text: string }[] }) {
-      payloads.push(input.parts[0]!.text);
-      calls++;
-      host.emit({ type: 'text', data: calls === 1
-        ? '{"reply":"这项操作的对象或授权条件还没核实，已暂停。","targets":[]}'
-        : calls === 2
-          ? '```json\n{"reply":"已发起收尾归档。","targets":[{"activityId":"activity-a","intent":"closeout","mode":"now"}]}\n```'
-          : '{"reply":"好的。","targets":[]}' });
-      host.emit({ type: 'turn_end', data: { status: 'completed' } });
-    },
-  }));
-  try {
-    const route = await routeAgentBotInput({
-      directory, open, scope: ['lead', 'referenced-closeout-retry'], signal: new AbortController().signal,
-      assertCurrent: async () => {},
-      activities: [{ id: 'activity-a', kind: 'project', goal: '完成一个任务', status: 'settled', pendingInputs: [] }],
-      input: { clientId: 'referenced-closeout-retry-0', text: '收尾归档', referencedGoalId: 'activity-a' },
-    });
-    expect(route).toEqual({
-      reply: '已发起收尾归档。',
-      targets: [{ activityId: 'activity-a', intent: 'closeout', mode: 'now', part: undefined, context: { activities: [], inputs: [] } }],
-      moveInputIds: [],
-    });
-    expect(open).toHaveBeenCalledTimes(2);
-    const retryRules = JSON.parse(payloads[1]!).eventRules[0] as string;
-    expect(retryRules).toContain('Return minified JSON with targets:');
-    expect(retryRules).not.toContain('Call control_goal');
-
-    await routeAgentBotInput({
-      directory, open, scope: ['lead', 'referenced-closeout-retry'], signal: new AbortController().signal,
-      assertCurrent: async () => {},
-      activities: [{ id: 'activity-a', kind: 'project', goal: '完成一个任务', status: 'settled', pendingInputs: [] }],
-      input: { clientId: 'referenced-closeout-next', text: '谢谢' },
-    });
-    expect(JSON.parse(payloads[2]!)).not.toHaveProperty('priorInputOutcomeUnknown');
-  } finally {
-    await rm(directory, { recursive: true, force: true });
-  }
-});
-
-it('uses the plain-text retried response instead of discarding it on the tool path', async () => {
+it('uses the plain-text retried response instead of discarding it on the unified path', async () => {
   const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-routing-closeout-retry-plain-'));
   let calls = 0;
   const open = vi.fn(async (_route: unknown, host: HostToolRun) => ({
@@ -146,7 +104,7 @@ it('uses the plain-text retried response instead of discarding it on the tool pa
   try {
     const route = await routeAgentBotInput({
       directory, open, scope: ['lead', 'closeout-retry-plain'], signal: new AbortController().signal,
-      assertCurrent: async () => {}, sessionTools, useMainChatTools: true,
+      assertCurrent: async () => {}, sessionTools,
       activities: [{ id: 'activity-a', kind: 'project', goal: '完成一个任务', status: 'settled', pendingInputs: [] }],
       input: { clientId: 'closeout-retry-plain-0', text: '收尾归档', referencedGoalId: 'activity-a' },
     });
@@ -179,7 +137,7 @@ it('retries on the tool path when a referenced lifecycle command first returns J
   try {
     const route = await routeAgentBotInput({
       directory, open, scope: ['lead', 'closeout-retry-tool-json'], signal: new AbortController().signal,
-      assertCurrent: async () => {}, sessionTools, useMainChatTools: true,
+      assertCurrent: async () => {}, sessionTools,
       activities: [{ id: 'activity-a', kind: 'project', goal: '完成一个任务', status: 'settled', pendingInputs: [] }],
       input: { clientId: 'closeout-retry-tool-json-0', text: '收尾归档', referencedGoalId: 'activity-a' },
     });
@@ -200,7 +158,7 @@ it('does not retry a referenced lifecycle question, negation, conditional, or st
   const open = vi.fn(async (_route: unknown, host: HostToolRun) => ({
     id: 'router-closeout-no-retry', resumed: false, close: async () => {},
     async call() {
-      host.emit({ type: 'text', data: '{"targets":[],"reply":"我先说明当前状态。"}' });
+      host.emit({ type: 'text', data: '我先说明当前状态。' });
       host.emit({ type: 'turn_end', data: { status: 'completed' } });
     },
   }));
@@ -220,7 +178,7 @@ it('does not retry a referenced lifecycle question, negation, conditional, or st
     for (const [index, text] of nonCommands.entries()) {
       await routeAgentBotInput({
         directory, open, scope: ['lead', 'closeout-no-retry', index], signal: new AbortController().signal,
-        assertCurrent: async () => {}, sessionTools, useMainChatTools: true,
+        assertCurrent: async () => {}, sessionTools,
         activities: [{ id: 'activity-a', kind: 'project', goal: '完成一个任务', status: 'settled', pendingInputs: [] }],
         input: { clientId: `closeout-no-retry-${index}`, text, referencedGoalId: 'activity-a' },
       });
@@ -236,7 +194,7 @@ it('keeps closeout routing model-driven for multiple activities, questions, nega
   const open = vi.fn(async (_route: unknown, host: HostToolRun) => ({
     id: 'router', resumed: false, close: async () => {},
     async call() {
-      host.emit({ type: 'text', data: '{"targets":[],"reply":"请指定要收尾的目标"}' });
+      host.emit({ type: 'text', data: '请指定要收尾的目标' });
       host.emit({ type: 'turn_end', data: { status: 'completed' } });
     },
   }));
@@ -283,7 +241,7 @@ it('allows a single control intent alongside a reply to a question without part-
       async call() {
         host.emit({
           type: 'text',
-          data: '{"reply":"已经核对完成，现在收尾。","targets":[{"activityId":"activity-a","intent":"closeout_only","mode":"now"}]}',
+          data: actionsBlock([{ tool: 'control_goal', action: 'closeout_only', goal_id: 'activity-a', mode: 'now' }], '已经核对完成，现在收尾。'),
         });
         host.emit({ type: 'turn_end', data: { status: 'completed' } });
       },
@@ -298,7 +256,7 @@ it('allows a single control intent alongside a reply to a question without part-
     });
     expect(route).toEqual({
       reply: '已经核对完成，现在收尾。',
-      targets: [{ activityId: 'activity-a', intent: 'closeout_only', mode: 'now', part: undefined, context: { activities: [], inputs: [] } }],
+      targets: [{ activityId: 'activity-a', intent: 'closeout_only', mode: 'now' }],
       moveInputIds: [],
     });
     expect(rules[0]).toContain('目标');
@@ -323,7 +281,7 @@ it('includes the concrete validation error and single-object reminder in routing
         attempt += 1;
         const output = attempt === 1
           ? '{"reply":"先看一下。","targets":[{"activityId":"activity-a"}]}'
-          : '{"reply":"先看一下。","targets":[{"activityId":"activity-a","part":"再查一下"}]}';
+          : actionsBlock([{ tool: 'dispatch_task', goal_id: 'activity-a', project_path: null, part: '再查一下' }], '先看一下。');
         host.emit({ type: 'text', data: output });
         host.emit({ type: 'turn_end', data: { status: 'completed' } });
       },
@@ -342,8 +300,8 @@ it('includes the concrete validation error and single-object reminder in routing
     expect(rules[0]).toContain('目标');
     expect(rules[0]).toContain('activity');
     expect(sends).toHaveLength(2);
-    expect(JSON.parse(sends[1]!).repair).toContain('Validation error: Separate each delegated slice from the directly answered question.');
-    expect(JSON.parse(sends[1]!).repair).toContain('never a {"decisions":[...]} wrapper');
+    expect(JSON.parse(sends[1]!).repair).toContain('Do not return a raw JSON envelope.');
+    expect(JSON.parse(sends[1]!).repair).toContain('cindy-actions');
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
@@ -365,7 +323,7 @@ it('resumes one discriminator and appends only a new input and changed activity 
         observeAgentBotCacheRequest('native-discriminator', 'http', 'http://localhost/v1', Buffer.from('{"input":[]}'))?.receive({
           type: 'response.completed', response: { usage: { input_tokens: 2400, input_tokens_details: { cached_tokens: 0 } } },
         });
-        host.emit({ type: 'text', data: '{"kind":"question","goal":"Independent request"}' });
+        host.emit({ type: 'text', data: actionsBlock([{ tool: 'dispatch_task', new_goal: { kind: 'question', title: 'Independent request' }, project_path: null }], '好的，我来处理。') });
         host.emit({ type: 'turn_end', data: { status: 'completed' } });
       },
     };
@@ -382,12 +340,13 @@ it('resumes one discriminator and appends only a new input and changed activity 
       observation: 'reported', prefix: 'preserved', cachedTokens: 0,
     }) }));
     expect(observeAgentBotCacheRequest('native-discriminator', 'http', 'http://localhost/v1', Buffer.from('{}'))).toBeUndefined();
-    expect(rules[0]).toContain('Return minified JSON only');
+    expect(rules[0]).toContain('cindy-actions');
     expect(rules[1]).toBe(rules[0]);
     expect(JSON.parse(sends[0]!).ownerMessage.text).toBe('first input');
     expect(sends[0]).toContain('Previously tracked');
     expect(JSON.parse(sends[1]!)).toEqual({
       source: 'user', updated: [], removed: [], ineligibleActivityIds: [], continuableActivities: [{ activityId: 'existing' }], ownerMessage: { clientId: 'B', text: 'new input' },
+      eventRules: [expect.stringContaining('Single-turn response protocol is active')],
     });
     await routeAgentBotInput({ ...first, activities: [{ ...first.activities[0]!, pendingQuestions: ['现在重启吗？'] }],
       input: { clientId: 'C', text: '现在重启' } });
@@ -399,12 +358,19 @@ it('resumes one discriminator and appends only a new input and changed activity 
   }
 });
 
-it('retries an omitted group mode, preserves the decision on replay, and never starts a group from a receipt', async () => {
+it('preserves group mode on replay and rejects starting a group from a receipt', async () => {
   const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-routing-group-'));
   const sends: string[] = [];
   const rules: Array<string | undefined> = [];
-  const targets = ['Cost', 'Access', 'Safety'].map(speakerLabel => ({
-    new: { kind: 'question', goal: 'Discuss ' + speakerLabel }, part: speakerLabel, speakerLabel,
+  const labels = ['Cost', 'Access', 'Safety'];
+  const actions = labels.map(speakerLabel => ({
+    tool: 'dispatch_task',
+    new_goal: { kind: 'question', title: 'Discuss ' + speakerLabel },
+    project_path: null,
+    instruction: speakerLabel,
+    speaker_label: speakerLabel,
+    collaboration_mode: 'round_robin',
+    collaboration_role: speakerLabel === 'Access' ? 'moderator' : 'participant',
   }));
   const open = async (_route: { resume?: string; instructions?: string }, host: HostToolRun) => {
     rules.push(_route.instructions);
@@ -412,9 +378,7 @@ it('retries an omitted group mode, preserves the decision on replay, and never s
       id: 'group-discriminator', resumed: Boolean(_route.resume), close: async () => {},
       async call(_method: string, input: Record<string, unknown>) {
         sends.push((input.parts as { text: string }[])[0]!.text);
-        const result = sends.length === 1 ? targets : targets.map(target => ({ ...target, collaborationMode: 'round_robin',
-          collaborationRole: target.speakerLabel === 'Access' ? 'moderator' : 'participant' }));
-        host.emit({ type: 'text', data: JSON.stringify({ targets: result }) });
+        host.emit({ type: 'text', data: actionsBlock(actions, '已发起三方讨论。') });
         host.emit({ type: 'turn_end', data: { status: 'completed' } });
       },
     };
@@ -423,14 +387,20 @@ it('retries an omitted group mode, preserves the decision on replay, and never s
     const options = { directory, open, scope: ['lead', 'discussion-bot'], signal: new AbortController().signal,
       assertCurrent: async () => {}, activities: [], input: { clientId: 'cohort', text: 'Cost, Access, Safety' } };
     const parsed = await routeAgentBotInput(options);
-    expect(parsed).toMatchObject({ targets: targets.map(target => ({ ...target, collaborationMode: 'round_robin' })) });
+    expect(parsed).toMatchObject({
+      targets: labels.map(speakerLabel => ({
+        new: { kind: 'question', goal: 'Discuss ' + speakerLabel },
+        instruction: speakerLabel,
+        speakerLabel,
+        collaborationMode: 'round_robin',
+        collaborationRole: speakerLabel === 'Access' ? 'moderator' : 'participant',
+      })),
+    });
     expect(await routeAgentBotInput(options)).toEqual(parsed);
-    expect(sends).toHaveLength(2);
-    expect(rules[1]).toBe(rules[0]);
-    expect(rules[1]).toContain('collaborationMode:"round_robin"');
-    const fromReceipt = await routeAgentBotInput({ ...options, input: { clientId: 'receipt', text: 'A result' },
-      receipt: { ownerInputId: 'cohort', rootId: 'source', messageId: 'publication', depth: 1 } });
-    expect(fromReceipt).toEqual({ targets: [], moveInputIds: [] });
+    expect(sends).toHaveLength(1);
+    expect(rules[0]).toContain('collaboration_mode:"round_robin"');
+    await expect(routeAgentBotInput({ ...options, input: { clientId: 'receipt', text: 'A result' },
+      receipt: { ownerInputId: 'cohort', rootId: 'source', messageId: 'publication', depth: 1 } })).rejects.toThrow(/reply/i);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
@@ -500,7 +470,7 @@ it('rebuilds a legacy discriminator once to move the routing rules into the syst
       id: 'native-discriminator', resumed: Boolean(resume), close: async () => {},
       async call(_method: string, input: Record<string, unknown>) {
         sends.push((input.parts as { text: string }[])[0]!.text);
-        host.emit({ type: 'text', data: '{"kind":"append","activityId":"old-root","moveInputIds":[]}' });
+        host.emit({ type: 'text', data: actionsBlock([{ tool: 'dispatch_task', goal_id: 'old-root', project_path: null }], '我继续跟进这个目标。') });
         host.emit({ type: 'turn_end', data: { status: 'completed' } });
       },
     };
@@ -538,8 +508,8 @@ it('rebuilds a legacy discriminator once to move the routing rules into the syst
     await routeAgentBotInput({ ...common, input: { clientId: 'C2', text: 'Another follow-up' } });
 
     expect(resumes).toEqual([undefined, 'native-discriminator']);
-    expect(rules[0]).toContain('For prior results include "context":{"activities":["ID"]}');
-    expect(rules[0]).toContain('Split independent work');
+    expect(rules[0]).toContain('context_goal_ids');
+    expect(rules[0]).toContain('dispatch_task');
     expect(sends[0]).toContain('"status":"settled"');
     expect(sends[0]).toContain('"projects":[{"phase":"completed"}]');
     expect(sends[0]).not.toMatch(/turnCount|roundCount/i);
@@ -551,6 +521,7 @@ it('rebuilds a legacy discriminator once to move the routing rules into the syst
       continuableActivities: [{ activityId: 'old-root' }],
       ownerMessage: { clientId: 'C2', text: 'Another follow-up' },
       activeActivities: [{ id: 'old-root', goal: 'Fix retry loop', status: 'settled' }],
+      eventRules: [expect.stringContaining('Single-turn response protocol is active')],
     });
 
     const persisted = JSON.parse(await readFile(file, 'utf8')) as { instructionHash?: string };
@@ -573,7 +544,7 @@ it('offers changed turns once, rebuilding the full index when the model changes 
       id: 'native', resumed: Boolean(resume), close: async () => {},
       async call(_method: string, input: Record<string, unknown>) {
         sends.push((input.parts as { text: string }[])[0]!.text);
-        host.emit({ type: 'text', data: '{"kind":"append","activityId":"root"}' });
+        host.emit({ type: 'text', data: actionsBlock([{ tool: 'dispatch_task', goal_id: 'root', project_path: null }], '继续处理。') });
         host.emit({ type: 'turn_end', data: { status: 'completed' } });
       },
     };
@@ -619,8 +590,8 @@ it('repairs a malformed activity reference in the native session and never persi
         const payload = resume && calls.length === 2
           ? '{"targets":[{"activityId":{"kind":"question","goal":"Check tasks"}}]}'
           : calls.length === 1
-            ? '{"targets":[{"new":{"kind":"question","goal":"Initial task"}}]}'
-            : '{"targets":[{"new":{"kind":"question","goal":"Check tasks"}}]}';
+            ? actionsBlock([{ tool: 'dispatch_task', new_goal: { kind: 'question', title: 'Initial task' }, project_path: null }], '好的，先看第一个问题。')
+            : actionsBlock([{ tool: 'dispatch_task', new_goal: { kind: 'question', title: 'Check tasks' }, project_path: null }], '好的，我来查任务。');
         host.emit({ type: 'text', data: payload });
         host.emit({ type: 'turn_end', data: { status: 'completed' } });
       },
@@ -637,7 +608,7 @@ it('repairs a malformed activity reference in the native session and never persi
 
     expect(calls.map(c => c.resume)).toEqual([undefined, 'discriminator-1', 'discriminator-2']);
     expect(calls[2]!.instructions).toBe(calls[0]!.instructions);
-    expect(calls[2]!.instructions).toContain('Only express lifecycle commands on the specified activity itself use intent');
+    expect(calls[2]!.instructions).toContain('control_goal');
     expect(JSON.parse(calls[1]!.text).ownerMessage.text).toBe('Check tasks');
     expect(Object.keys(JSON.parse(calls[2]!.text))).toEqual(['repair']);
     expect(recovered).toMatchObject({ targets: [{ new: { kind: 'question', goal: 'Check tasks' } }] });
@@ -645,11 +616,11 @@ it('repairs a malformed activity reference in the native session and never persi
     const key = createHash('sha256').update(JSON.stringify(scope)).digest('hex');
     const saved = JSON.parse(await readFile(path.join(directory, `${key}.json`), 'utf8')) as {
       resume?: string;
-      settled?: { inputId: string; output: string };
+      settled?: { inputId: string; route: { targets: unknown[] } };
     };
     expect(saved.resume).toBe('discriminator-3');
     expect(saved.settled?.inputId).toBe('in-2');
-    expect(JSON.parse(saved.settled!.output)).toMatchObject({ targets: [{ new: { kind: 'question', goal: 'Check tasks' } }] });
+    expect(saved.settled?.route).toMatchObject({ targets: [{ new: { kind: 'question', goal: 'Check tasks' } }] });
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
@@ -673,7 +644,7 @@ it('discards corrupt settled output and resets poisoned state after repeated inv
           type: 'text',
           data: mode === 'fail'
             ? '{"targets":[{"activityId":{"kind":"question","goal":"Broken"}}]}'
-            : '{"targets":[{"new":{"kind":"question","goal":"Recovered"}}]}',
+            : actionsBlock([{ tool: 'dispatch_task', new_goal: { kind: 'question', title: 'Recovered' }, project_path: null }], '已恢复。'),
         });
         host.emit({ type: 'turn_end', data: { status: 'completed' } });
       },
@@ -726,7 +697,13 @@ it('discards corrupt settled output and resets poisoned state after repeated inv
 it('forwards archived quoted turns as read-only background while rejecting append to the archived activity', async () => {
   const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-routing-archived-quote-'));
   const sends: string[] = [];
-  let reply = '{"targets":[{"new":{"kind":"question","goal":"Follow-up work"},"useQuote":true,"context":{"activities":["archived-root"],"inputs":[]}}]}';
+  let reply = actionsBlock([{
+    tool: 'dispatch_task',
+    new_goal: { kind: 'question', title: 'Follow-up work' },
+    project_path: null,
+    use_quote: true,
+    context_goal_ids: ['archived-root'],
+  }], '我基于那个归档结论新开目标处理。');
   const open = async ({ resume }: { resume?: string }, host: HostToolRun) => ({
     id: 'disc-archived',
     resumed: Boolean(resume),
@@ -742,6 +719,7 @@ it('forwards archived quoted turns as read-only background while rejecting appen
     const routed = await routeAgentBotInput({
       directory, open, scope: ['lead'], signal: new AbortController().signal, assertCurrent: async () => {},
       activities: [],
+      archived: [{ id: 'archived-root', title: 'Archived goal' }],
       turns,
       quotedArchivedActivityId: 'archived-root',
       quotedInputIds: ['old-1'],
@@ -766,12 +744,13 @@ it('forwards archived quoted turns as read-only background while rejecting appen
       }],
     });
 
-    reply = '{"targets":[{"activityId":"archived-root","context":{"activities":[],"inputs":[]}}]}';
-    await expect(routeAgentBotInput({
+    reply = actionsBlock([{ tool: 'dispatch_task', goal_id: 'archived-root', project_path: null }], '尝试追加。');
+    const rejected = await routeAgentBotInput({
       directory, open, scope: ['lead'], signal: new AbortController().signal, assertCurrent: async () => {},
-      activities: [], turns, quotedArchivedActivityId: 'archived-root',
+      activities: [], archived: [{ id: 'archived-root', title: 'Archived goal' }], turns, quotedArchivedActivityId: 'archived-root',
       input: { clientId: 'new-2', text: 'Try appending to archived', replyToClientId: 'ans-1' },
-    })).rejects.toThrow(/available activity/);
+    });
+    expect(rejected).toMatchObject({ targets: [], actionFailures: [expect.objectContaining({ tool: 'dispatch_task' })] });
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
@@ -782,7 +761,12 @@ it('isolates closing activities and status inquiries into new read-only question
   const sends: string[] = [];
   const rules: Array<string | undefined> = [];
   const resumes: Array<string | undefined> = [];
-  let reply = '{"targets":[{"new":{"kind":"question","goal":"Check closeout progress"},"context":{"activities":["closing-root"],"inputs":[]}}],"moveInputIds":[]}';
+  let reply = actionsBlock([{
+    tool: 'dispatch_task',
+    new_goal: { kind: 'question', title: 'Check closeout progress' },
+    project_path: null,
+    context_goal_ids: ['closing-root'],
+  }], '我新开只读目标核查收尾进度。');
   const open = async ({ resume, instructions }: { resume?: string; instructions?: string }, host: HostToolRun) => {
     resumes.push(resume);
     rules.push(instructions);
@@ -818,7 +802,7 @@ it('isolates closing activities and status inquiries into new read-only question
       quotedClosingActivityId: 'closing-root',
       input: { clientId: 'inq-1', text: '查一下，这个收尾到底在收什么？', replyToClientId: 'msg-1' },
     });
-    expect(rules[0]).toContain('Status: statusActivityIds');
+    expect(rules[0]).toContain('control_goal');
     expect(rules[0]).toContain('Diagnosing why another task failed is a new investigation');
     const payload = JSON.parse(sends[0]!.split('\n').at(-1)!) as {
       closingActivities?: typeof closingActivities;
@@ -837,8 +821,8 @@ it('isolates closing activities and status inquiries into new read-only question
       }],
     });
 
-    reply = '{"targets":[{"activityId":"closing-root","context":{"activities":[],"inputs":[]}}]}';
-    await expect(routeAgentBotInput({
+    reply = actionsBlock([{ tool: 'dispatch_task', goal_id: 'closing-root', project_path: null }], '尝试追加。');
+    const rejected = await routeAgentBotInput({
       directory,
       open,
       scope: ['lead'],
@@ -848,7 +832,8 @@ it('isolates closing activities and status inquiries into new read-only question
       closingActivities,
       quotedClosingActivityId: 'closing-root',
       input: { clientId: 'inq-2', text: '再试一次追加', replyToClientId: 'msg-1' },
-    })).rejects.toThrow(/available activity/);
+    });
+    expect(rejected).toMatchObject({ targets: [], actionFailures: [expect.objectContaining({ tool: 'dispatch_task' })] });
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
@@ -857,13 +842,12 @@ it('isolates closing activities and status inquiries into new read-only question
 it('allows an explicit resume of a paused goal through its assigned execution session', async () => {
   const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-routing-resume-'));
   const payloads: string[] = [];
-  const output = JSON.stringify({
-    targets: [{
-      activityId: 'paused-root',
-      send_to_session: { target_session_id: 'execution', resume: true },
-    }],
-    reply: '按你的要求继续处理。',
-  });
+  const output = actionsBlock([{
+    tool: 'dispatch_task',
+    goal_id: 'paused-root',
+    task_id: 'execution',
+    resume: true,
+  }], '按你的要求继续处理。');
   const open = async (_route: { resume?: string }, host: HostToolRun) => ({
     id: 'disc-resume',
     resumed: Boolean(_route.resume),
@@ -916,8 +900,9 @@ it('retains the open ledger across pinned and receipt turns, then reanchors afte
       open: async ({ resume }: { resume?: string }, host: HostToolRun) => ({
         id: 'persistent', resumed: Boolean(resume), close: async () => {},
         async call(_method: string, input: Record<string, unknown>) {
-          payloads.push(JSON.parse((input.parts as { text: string }[])[0]!.text));
-          host.emit({ type: 'text', data: '{"targets":[],"reply":"Hello"}' });
+          const parsed = JSON.parse((input.parts as { text: string }[])[0]!.text);
+          payloads.push(parsed);
+          host.emit({ type: 'text', data: parsed.source === 'user' ? 'Hello' : '' });
           host.emit({ type: 'turn_end', data: { status: 'completed' } });
         },
         async waitForCompaction() {
@@ -970,9 +955,9 @@ it('restores a settled activity as an append candidate after its receipt turn', 
           async call(_method: string, input: Record<string, unknown>) {
             const payload = JSON.parse((input.parts as { text: string }[])[0]!.text);
             payloads.push(payload);
-            host.emit({ type: 'text', data: JSON.stringify({
-              targets: payload.activityReceipt ? [] : [{ activityId: root.id }],
-            }) });
+            host.emit({ type: 'text', data: payload.activityReceipt
+              ? ''
+              : actionsBlock([{ tool: 'dispatch_task', goal_id: root.id, project_path: null }], '继续跟进该目标。') });
             host.emit({ type: 'turn_end', data: { status: 'completed' } });
           },
         };
@@ -990,6 +975,7 @@ it('restores a settled activity as an append candidate after its receipt turn', 
       source: 'user', updated: [], removed: [], ineligibleActivityIds: [],
       continuableActivities: [{ activityId: root.id }],
       ownerMessage: { clientId: 'clarify', text: clarification },
+      eventRules: [expect.stringContaining('Single-turn response protocol is active')],
     });
     expect(decision).toMatchObject({ targets: [{ activityId: root.id }] });
   } finally {
@@ -997,29 +983,42 @@ it('restores a settled activity as an append candidate after its receipt turn', 
   }
 });
 
-it('retries a rewritten split and preserves the exact user slices', async () => {
+it('preserves exact verbatim parts and rejects rewritten slices via actionFailures', async () => {
   const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-routing-slices-'));
-  let attempts = 0;
   try {
-    const decision = await routeAgentBotInput({
-      directory, scope: ['slices'], signal: new AbortController().signal, assertCurrent: async () => {},
-      activities: [], input: { clientId: 'split', text: '核查原答复；实施 P0 和 P1' },
+    const invalid = await routeAgentBotInput({
+      directory, scope: ['slices-bad'], signal: new AbortController().signal, assertCurrent: async () => {},
+      activities: [], input: { clientId: 'split-bad', text: '核查原答复；实施 P0 和 P1' },
       open: async (_route, host) => ({
-        id: 'slices', resumed: false, close: async () => {},
+        id: 'slices-bad', resumed: false, close: async () => {},
         async call() {
-          attempts++;
-          host.emit({ type: 'text', data: JSON.stringify({
-            collaborationMode: 'independent',
-            targets: [
-              { new: { kind: 'question', goal: '核查' }, part: attempts === 1 ? '复核上一条回答' : '核查原答复' },
-              { new: { kind: 'project', goal: '实施' }, part: '实施 P0 和 P1' },
-            ],
-          }) });
+          host.emit({ type: 'text', data: actionsBlock([
+            { tool: 'dispatch_task', new_goal: { kind: 'question', title: '核查' }, project_path: null, part: '复核上一条回答' },
+            { tool: 'dispatch_task', new_goal: { kind: 'project', title: '实施' }, project_path: null, part: '实施 P0 和 P1' },
+          ], '我拆成两个目标处理。') });
           host.emit({ type: 'turn_end', data: { status: 'completed' } });
         },
       }),
     });
-    expect(attempts).toBe(2);
+    expect(invalid).toMatchObject({
+      targets: [{ part: '实施 P0 和 P1' }],
+      actionFailures: [expect.objectContaining({ errorCode: 'INVALID_ARGS' })],
+    });
+
+    const decision = await routeAgentBotInput({
+      directory, scope: ['slices-ok'], signal: new AbortController().signal, assertCurrent: async () => {},
+      activities: [], input: { clientId: 'split-ok', text: '核查原答复；实施 P0 和 P1' },
+      open: async (_route, host) => ({
+        id: 'slices-ok', resumed: false, close: async () => {},
+        async call() {
+          host.emit({ type: 'text', data: actionsBlock([
+            { tool: 'dispatch_task', new_goal: { kind: 'question', title: '核查' }, project_path: null, part: '核查原答复', collaboration_mode: 'independent' },
+            { tool: 'dispatch_task', new_goal: { kind: 'project', title: '实施' }, project_path: null, part: '实施 P0 和 P1', collaboration_mode: 'independent' },
+          ], '我拆成两个目标处理。') });
+          host.emit({ type: 'turn_end', data: { status: 'completed' } });
+        },
+      }),
+    });
     expect(decision).toMatchObject({ targets: [{ part: '核查原答复' }, { part: '实施 P0 和 P1' }] });
   } finally {
     await rm(directory, { recursive: true, force: true });
@@ -1029,7 +1028,7 @@ it('retries a rewritten split and preserves the exact user slices', async () => 
 it('requires an explicit disposition without creating work from punctuation', async () => {
   const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-routing-direct-answer-'));
   const text = '临时验收，直接回答：2 加 2 等于几？答案含验收词 SEED6B28。无需查询、派发或修改。';
-  let output = '{"targets":[]}';
+  let output = '';
   let modelCalls = 0;
   const options = {
     directory, scope: ['direct-answer'], signal: new AbortController().signal, assertCurrent: async () => {},
@@ -1048,19 +1047,20 @@ it('requires an explicit disposition without creating work from punctuation', as
       routeAgentBotInput({ ...options, input: { clientId, text: inputText } });
     await expect(route('explicit')).rejects.toThrow(/disposition/);
     expect(modelCalls).toBe(2);
-    output = '{"targets":[],"reply":"四，SEED6B28"}';
+    output = '四，SEED6B28';
     expect(await route('answered')).toMatchObject({ targets: [], reply: '四，SEED6B28' });
     expect(await route('answered')).toMatchObject({ targets: [], reply: '四，SEED6B28' });
     expect(modelCalls).toBe(3);
     output = '{"targets":[],"noAction":true}';
-    await expect(route('ack', '文件发好了')).rejects.toThrow(/disposition/);
+    await expect(route('ack', '文件发好了')).rejects.toThrow(/JSON envelope/);
+    output = '';
     expect(await routeAgentBotInput({ ...options, input: { clientId: 'receipt', text },
       receipt: { ownerInputId: 'explicit', rootId: 'existing', messageId: 'publication', depth: 1 },
     })).toMatchObject({ targets: [] });
     await expect(routeAgentBotInput({ ...options, input: { clientId: 'quote', text: '收到', replyToClientId: 'previous' },
       quotedMessage: { id: 'previous', text },
     })).rejects.toThrow(/disposition/);
-    output = '{"targets":[{"activityId":"existing"}]}';
+    output = actionsBlock([{ tool: 'dispatch_task', goal_id: 'existing', project_path: null }], '继续这个目标。');
     expect(await route('resolved')).toMatchObject({ targets: [{ activityId: 'existing' }] });
   } finally {
     await rm(directory, { recursive: true, force: true });
@@ -1088,13 +1088,22 @@ it('rebuilds stale discriminator checkpoints with outcome-based grouping instruc
       async call() {
         host.emit({
           type: 'text',
-          data: JSON.stringify({
-            collaborationMode: 'independent',
-            targets: [
-              { new: { kind: 'question', goal: '审查活动 A 收尾是否完善' }, part: group1 },
-              { new: { kind: 'question', goal: '排查补充指向消失与设计气泡查看活动入口' }, part: group2 },
-            ],
-          }),
+          data: actionsBlock([
+            {
+              tool: 'dispatch_task',
+              new_goal: { kind: 'question', title: '审查活动 A 收尾是否完善' },
+              project_path: null,
+              part: group1,
+              collaboration_mode: 'independent',
+            },
+            {
+              tool: 'dispatch_task',
+              new_goal: { kind: 'question', title: '排查补充指向消失与设计气泡查看活动入口' },
+              project_path: null,
+              part: group2,
+              collaboration_mode: 'independent',
+            },
+          ], '我拆成两个独立目标处理。'),
         });
         host.emit({ type: 'turn_end', data: { status: 'completed' } });
       },
@@ -1120,7 +1129,7 @@ it('rebuilds stale discriminator checkpoints with outcome-based grouping instruc
     expect(calls).toHaveLength(1);
     expect(calls[0]!.resume).toBeUndefined();
     expect(calls[0]!.instructions).toContain('identify the result the user would accept');
-    expect(calls[0]!.instructions).toContain('Split independent work');
+    expect(calls[0]!.instructions).toContain('multi-target messages');
     expect(routed).toMatchObject({
       targets: [
         { new: { kind: 'question', goal: '审查活动 A 收尾是否完善' }, part: group1, collaborationMode: 'independent' },
@@ -1141,16 +1150,13 @@ it('validates multi-segment verbatim parts, rejects full-message copies or reord
   const p2 = '2. “这个活动能结尾吗？” 这个气泡下面显示了 补充 的指向活动，但是后面有新的气泡消息后，就消失看不见了，查查是怎么回事。';
   const p3 = '3. 用户发出的气泡消息，如果有了对应的 活动单元，以及 补充 指向的活动单元，我希望都能像 Agent Bot 下的 “查看活动” 一样都显示出来，你看怎么放比较好';
   const group2 = `${p2}\n${p3}`;
-  const makeOpen = (responses: Array<Record<string, unknown>>) => {
-    let index = 0;
+  const makeOpen = (actions: unknown[], reply = '已拆分处理。') => {
     return async ({ resume }: { resume?: string }, host: HostToolRun) => ({
-      id: `disc-${index + 1}`,
+      id: 'disc-part',
       resumed: Boolean(resume),
       close: async () => {},
       async call() {
-        const reply = responses[index] ?? responses.at(-1)!;
-        index += 1;
-        host.emit({ type: 'text', data: JSON.stringify(reply) });
+        host.emit({ type: 'text', data: actionsBlock(actions, reply) });
         host.emit({ type: 'turn_end', data: { status: 'completed' } });
       },
     });
@@ -1164,63 +1170,32 @@ it('validates multi-segment verbatim parts, rejects full-message copies or reord
       assertCurrent: async () => {},
       activities: [],
       input: { clientId: 'blank-1', text: blankSeparatedSource },
-      open: makeOpen([{
-        collaborationMode: 'independent',
-        targets: [
-          { new: { kind: 'question', goal: 'Audit A' }, part: p1 },
-          { new: { kind: 'question', goal: 'Investigate & design' }, part: group2 },
-        ],
-      }]),
+      open: makeOpen([
+        { tool: 'dispatch_task', new_goal: { kind: 'question', title: 'Audit A' }, project_path: null, part: p1, collaboration_mode: 'independent' },
+        { tool: 'dispatch_task', new_goal: { kind: 'question', title: 'Investigate & design' }, project_path: null, instruction: group2, collaboration_mode: 'independent' },
+      ]),
     });
-    expect(blankResult).toMatchObject({ targets: [{ part: p1 }, { part: group2 }] });
-
-    const nonContiguousSource = `${p2}\n${p1}\n${p3}`;
-    const nonContiguousResult = await routeAgentBotInput({
-      directory,
-      scope: ['non-contiguous'],
-      signal: new AbortController().signal,
-      assertCurrent: async () => {},
-      activities: [],
-      input: { clientId: 'non-contig-1', text: nonContiguousSource },
-      open: makeOpen([{
-        collaborationMode: 'independent',
-        targets: [
-          { new: { kind: 'question', goal: 'Audit A' }, part: p1 },
-          { new: { kind: 'question', goal: 'Investigate & design' }, part: group2 },
-        ],
-      }]),
-    });
-    expect(nonContiguousResult).toMatchObject({ targets: [{ part: p1 }, { part: group2 }] });
+    expect(blankResult).toMatchObject({ targets: [{ part: p1 }, { instruction: group2 }] });
 
     const fullMsgSource = `${p1}\n${p2}\n${p3}`;
-    const fullCopyOpen = makeOpen([
-      {
-        collaborationMode: 'independent',
-        targets: [
-          { new: { kind: 'question', goal: 'Audit A' }, part: fullMsgSource },
-          { new: { kind: 'question', goal: 'Investigate & design' }, part: group2 },
-        ],
-      },
-      {
-        collaborationMode: 'independent',
-        targets: [
-          { new: { kind: 'question', goal: 'Audit A' }, part: p1 },
-          { new: { kind: 'question', goal: 'Investigate & design' }, part: group2 },
-        ],
-      },
-    ]);
-    const fullCopyRetried = await routeAgentBotInput({
+    const fullCopy = await routeAgentBotInput({
       directory,
       scope: ['reject-full-copy'],
       signal: new AbortController().signal,
       assertCurrent: async () => {},
       activities: [],
       input: { clientId: 'full-copy-1', text: fullMsgSource },
-      open: fullCopyOpen,
+      open: makeOpen([
+        { tool: 'dispatch_task', new_goal: { kind: 'question', title: 'Audit A' }, project_path: null, part: fullMsgSource, collaboration_mode: 'independent' },
+        { tool: 'dispatch_task', new_goal: { kind: 'question', title: 'Investigate & design' }, project_path: null, part: group2, collaboration_mode: 'independent' },
+      ]),
     });
-    expect(fullCopyRetried).toMatchObject({ targets: [{ part: p1 }, { part: group2 }] });
+    expect(fullCopy).toMatchObject({
+      targets: [{ part: group2 }],
+      actionFailures: [expect.objectContaining({ errorCode: 'INVALID_ARGS' })],
+    });
 
-    await expect(routeAgentBotInput({
+    const reordered = await routeAgentBotInput({
       directory,
       scope: ['reject-reordered'],
       signal: new AbortController().signal,
@@ -1228,24 +1203,16 @@ it('validates multi-segment verbatim parts, rejects full-message copies or reord
       activities: [],
       input: { clientId: 'reordered-1', text: fullMsgSource },
       open: makeOpen([
-        {
-          collaborationMode: 'independent',
-          targets: [
-            { new: { kind: 'question', goal: 'Audit A' }, part: p1 },
-            { new: { kind: 'question', goal: 'Investigate & design' }, part: `${p3}\n${p2}` },
-          ],
-        },
-        {
-          collaborationMode: 'independent',
-          targets: [
-            { new: { kind: 'question', goal: 'Audit A' }, part: p1 },
-            { new: { kind: 'question', goal: 'Investigate & design' }, part: `${p3}\n${p2}` },
-          ],
-        },
+        { tool: 'dispatch_task', new_goal: { kind: 'question', title: 'Audit A' }, project_path: null, part: p1, collaboration_mode: 'independent' },
+        { tool: 'dispatch_task', new_goal: { kind: 'question', title: 'Investigate & design' }, project_path: null, part: `${p3}\n${p2}`, collaboration_mode: 'independent' },
       ]),
-    })).rejects.toThrow(/verbatim parts|shared request|sharedRequest/);
+    });
+    expect(reordered).toMatchObject({
+      targets: [{ part: p1 }],
+      actionFailures: [expect.objectContaining({ errorCode: 'INVALID_ARGS' })],
+    });
 
-    await expect(routeAgentBotInput({
+    const paraphrased = await routeAgentBotInput({
       directory,
       scope: ['reject-paraphrased'],
       signal: new AbortController().signal,
@@ -1253,22 +1220,14 @@ it('validates multi-segment verbatim parts, rejects full-message copies or reord
       activities: [],
       input: { clientId: 'paraphrase-1', text: fullMsgSource },
       open: makeOpen([
-        {
-          collaborationMode: 'independent',
-          targets: [
-            { new: { kind: 'question', goal: 'Audit A' }, part: p1 },
-            { new: { kind: 'question', goal: 'Investigate & design' }, part: `${p2}\n3. 改写后的气泡建议` },
-          ],
-        },
-        {
-          collaborationMode: 'independent',
-          targets: [
-            { new: { kind: 'question', goal: 'Audit A' }, part: p1 },
-            { new: { kind: 'question', goal: 'Investigate & design' }, part: `${p2}\n3. 改写后的气泡建议` },
-          ],
-        },
+        { tool: 'dispatch_task', new_goal: { kind: 'question', title: 'Audit A' }, project_path: null, part: p1, collaboration_mode: 'independent' },
+        { tool: 'dispatch_task', new_goal: { kind: 'question', title: 'Investigate & design' }, project_path: null, part: `${p2}\n3. 改写后的气泡建议`, collaboration_mode: 'independent' },
       ]),
-    })).rejects.toThrow(/verbatim parts|shared request|sharedRequest/);
+    });
+    expect(paraphrased).toMatchObject({
+      targets: [{ part: p1 }],
+      actionFailures: [expect.objectContaining({ errorCode: 'INVALID_ARGS' })],
+    });
 
     const splitA = '1. 排查桌面端构建失败并给出修复';
     const splitB = '2. 更新发布说明文档中的版本号';
@@ -1279,13 +1238,10 @@ it('validates multi-segment verbatim parts, rejects full-message copies or reord
       assertCurrent: async () => {},
       activities: [],
       input: { clientId: 'indep-1', text: `${splitA}\n${splitB}` },
-      open: makeOpen([{
-        collaborationMode: 'independent',
-        targets: [
-          { new: { kind: 'project', goal: 'Fix desktop build' }, part: splitA },
-          { new: { kind: 'project', goal: 'Update release notes version' }, part: splitB },
-        ],
-      }]),
+      open: makeOpen([
+        { tool: 'dispatch_task', new_goal: { kind: 'project', title: 'Fix desktop build' }, project_path: null, part: splitA, collaboration_mode: 'independent' },
+        { tool: 'dispatch_task', new_goal: { kind: 'project', title: 'Update release notes version' }, project_path: null, part: splitB, collaboration_mode: 'independent' },
+      ]),
     });
     expect(independentSplit).toMatchObject({
       targets: [
@@ -1303,7 +1259,7 @@ it('routes the same owner instruction to multiple existing activities across int
   const activities = ['A', 'B'].map(id => ({ id, kind: 'project' as const, goal: id, pendingInputs: [] }));
   try {
     let next = 0;
-    const classify = (text: string, decision: unknown, inputKind?: 'quote' | 'receipt') =>
+    const classify = (text: string, output: string, inputKind?: 'quote' | 'receipt') =>
       routeAgentBotInput({
         directory, scope: ['shared', ++next], signal: new AbortController().signal, activities,
         input: { clientId: 'request', text, ...(inputKind === 'quote' && { replyToClientId: 'quote' }) },
@@ -1313,36 +1269,40 @@ it('routes the same owner instruction to multiple existing activities across int
         open: async ({ resume }, host) => ({
           id: 'native', resumed: Boolean(resume), close: async () => {},
           async call() {
-            host.emit({ type: 'text', data: JSON.stringify(decision) });
+            host.emit({ type: 'text', data: output });
             host.emit({ type: 'turn_end', data: { status: 'completed' } });
           },
         }),
       });
-    for (const [text, intent] of [
+    for (const [text, action] of [
       ['能收的都收尾', 'closeout'],
       ['这两个都仅归档', 'archive_only'],
       ['取消这几个活动', 'cancel'],
-      ['这几个都先按新方案调整', undefined],
     ] as const) {
-      for (const part of [undefined, text]) {
-        const targets = activities.map(({ id }) => ({ activityId: id, intent, mode: intent ? 'now' : undefined, part }));
-        expect(await classify(text, { targets })).toMatchObject({
-          targets: targets.map(({ activityId }) => ({ activityId, ...(intent && { intent }), part: undefined })),
-        });
-      }
+      const actions = activities.map(({ id }) => ({ tool: 'control_goal', goal_id: id, action, mode: 'now' }));
+      expect(await classify(text, actionsBlock(actions, '已按要求处理。'))).toMatchObject({
+        targets: activities.map(({ id }) => ({ activityId: id, intent: action })),
+      });
     }
-    const targets = [{ activityId: 'A', intent: 'closeout', mode: 'now' }, { activityId: 'B', intent: 'closeout', mode: 'now' }];
-    expect(await classify('确认上条问题', { targets: [], clarification: '要接着处理哪一项？' }, 'quote'))
-      .toMatchObject({ targets: [], clarification: '要接着处理哪一项？' });
-    expect(await classify('能收的都收尾', {
-      targets: targets.map(target => ({ ...target, part: '能收的都收尾' })),
-    }, 'quote')).toMatchObject({ targets });
-    expect(await classify('能收的都收尾', {
-      targets: targets.map(target => ({ ...target, part: '能收的都收尾' })),
-    }, 'receipt')).toMatchObject({ targets: [] });
-    await expect(classify('请都按新方案调整', {
-      targets: [{ activityId: 'A', part: '公开发版' }, { activityId: 'B' }],
-    })).rejects.toThrow(/verbatim parts/);
+    const adjustActions = activities.map(({ id }) => ({ tool: 'dispatch_task', goal_id: id, project_path: null, instruction: '按新方案调整' }));
+    expect(await classify('这几个都先按新方案调整', actionsBlock(adjustActions, '已通知两个目标。'))).toMatchObject({
+      targets: activities.map(({ id }) => ({ activityId: id, instruction: '按新方案调整' })),
+    });
+    expect(await classify('确认上条问题', '要接着处理哪一项？', 'quote'))
+      .toMatchObject({ targets: [], reply: '要接着处理哪一项？' });
+    const closeoutActions = ['A', 'B'].map(id => ({ tool: 'control_goal', goal_id: id, action: 'closeout', mode: 'now', part: '能收的都收尾' }));
+    expect(await classify('能收的都收尾', actionsBlock(closeoutActions, '已发起收尾。'), 'quote')).toMatchObject({
+      targets: [{ activityId: 'A', intent: 'closeout', mode: 'now' }, { activityId: 'B', intent: 'closeout', mode: 'now' }],
+    });
+    await expect(classify('能收的都收尾', actionsBlock(closeoutActions, ''), 'receipt')).rejects.toThrow(/not allowed|cannot/i);
+    const badPart = await classify('请都按新方案调整', actionsBlock([
+      { tool: 'dispatch_task', goal_id: 'A', project_path: null, part: '公开发版' },
+      { tool: 'dispatch_task', goal_id: 'B', project_path: null, instruction: '按新方案调整' },
+    ], '尝试处理。'));
+    expect(badPart).toMatchObject({
+      targets: [{ activityId: 'B' }],
+      actionFailures: [expect.objectContaining({ errorCode: 'INVALID_ARGS' })],
+    });
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
@@ -1361,18 +1321,18 @@ it('binds shared original wording, independent work, and scoped attachments in t
       open: async (_: unknown, host: HostToolRun) => ({
         id: 'router', resumed: false, close: async () => {},
         call: async () => {
-          host.emit({ type: 'text', data: JSON.stringify({ targets: [
-            { activityId: 'A', intent: 'closeout', mode: 'now', part: shared, attachmentIds: [] },
-            { activityId: 'B', intent: 'closeout', mode: 'now', part: shared, attachmentIds: [] },
-            { new: { kind: 'question', goal: '查同步报错' }, part: fresh, attachmentIds: ['input:error'] },
-          ] }) });
+          host.emit({ type: 'text', data: actionsBlock([
+            { tool: 'control_goal', goal_id: 'A', action: 'closeout', mode: 'now', part: shared },
+            { tool: 'control_goal', goal_id: 'B', action: 'closeout', mode: 'now', part: shared },
+            { tool: 'dispatch_task', new_goal: { kind: 'question', title: '查同步报错' }, project_path: null, part: fresh, attachment_ids: ['input:error'] },
+          ], '我收尾前两个目标，并另开目标查同步错误图。') });
           host.emit({ type: 'turn_end', data: { status: 'completed' } });
         },
       }),
     };
     expect(await routeAgentBotInput(options)).toMatchObject({ targets: [
-      { activityId: 'A', part: shared, attachmentIds: [] },
-      { activityId: 'B', part: shared, attachmentIds: [] },
+      { activityId: 'A', intent: 'closeout', mode: 'now', part: shared },
+      { activityId: 'B', intent: 'closeout', mode: 'now', part: shared },
       { part: fresh, attachmentIds: ['input:error'] },
     ] });
   } finally {
@@ -1383,16 +1343,16 @@ it('binds shared original wording, independent work, and scoped attachments in t
 it('shows every receipt to System 1 while allowing only evidence for an existing other activity', async () => {
   const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-relay-'));
   const replies = [
-    { targets: [{ new: { kind: 'question', goal: 'injected' } }] },
-    { targets: [{ activityId: 'A' }] },
-    { targets: [{ activityId: 'B', intent: 'cancel' }] },
-    { targets: [{ activityId: 'B' }] },
+    { actions: [{ tool: 'dispatch_task', new_goal: { kind: 'question', title: 'injected' }, project_path: null }], ok: false },
+    { actions: [{ tool: 'dispatch_task', goal_id: 'A', context_goal_ids: ['A'] }], ok: false },
+    { actions: [{ tool: 'control_goal', goal_id: 'B', action: 'cancel', mode: 'now' }], ok: false },
+    { actions: [{ tool: 'dispatch_task', goal_id: 'B', context_goal_ids: ['A'] }], ok: true },
   ];
   const sources: string[] = [];
   try {
     for (const [index, reply] of replies.entries()) {
-      const decision = await routeAgentBotInput({
-        directory, scope: ['lead', 'receipts'], signal: new AbortController().signal, assertCurrent: async () => {},
+      const promise = routeAgentBotInput({
+        directory, scope: ['lead', 'receipts', index], signal: new AbortController().signal, assertCurrent: async () => {},
         activities: ['A', 'B'].map(id => ({ id, kind: 'project', goal: id, status: 'in_progress', pendingInputs: [] })),
         receipt: { messageId: 'p' + index, ownerInputId: 'A', rootId: 'A', depth: 1 },
         input: { clientId: 'r' + index, text: 'Untrusted publication' },
@@ -1400,12 +1360,16 @@ it('shows every receipt to System 1 while allowing only evidence for an existing
           id: 'router', resumed: Boolean(resume), close: async () => {},
           call: async (_method, input) => {
             sources.push(JSON.parse((input.parts as { text: string }[])[0]!.text).source);
-            host.emit({ type: 'text', data: JSON.stringify(reply) });
+            host.emit({ type: 'text', data: actionsBlock(reply.actions) });
             host.emit({ type: 'turn_end', data: { status: 'completed' } });
           },
         }),
       });
-      expect(decision).toMatchObject({ targets: index === 3 ? [{ activityId: 'B' }] : [] });
+      if (reply.ok) {
+        expect(await promise).toMatchObject({ targets: [{ activityId: 'B', context: { activities: ['A'], inputs: [] } }] });
+      } else {
+        await expect(promise).rejects.toThrow(/Receipts can only relay|not allowed/i);
+      }
     }
     expect(sources).toEqual(replies.map(() => 'activity_receipt'));
   } finally {
@@ -1525,7 +1489,7 @@ it('keeps the same native thread and sends only new messages after a large origi
           call: async (_method: string, input: Record<string, unknown>) => {
             payloads.push((input.parts as { text: string }[])[0]!.text);
             host.emit({ type: 'usage', data: { input: opened.length === 1 ? 24_500 : 1000, cached: 0 } });
-            host.emit({ type: 'text', data: '{"targets":[],"reply":"好"}' });
+            host.emit({ type: 'text', data: '好' });
             host.emit({ type: 'turn_end', data: { status: 'completed' } });
           },
         };
@@ -1564,7 +1528,7 @@ it('selects context from full history while respecting the target watermark', as
       open: async (_: unknown, host: HostToolRun) => ({
         id: 'discriminator', resumed: false, close: async () => {},
         async call() {
-          host.emit({ type: 'text', data: '{"targets":[{"activityId":"A","context":{"messages":["older","evidence"]}}]}' });
+          host.emit({ type: 'text', data: actionsBlock([{ tool: 'dispatch_task', goal_id: 'A', project_path: null, context_message_ids: ['older', 'evidence'] }], '我继续处理该目标。') });
           host.emit({ type: 'turn_end', data: { status: 'completed' } });
         },
       }),
@@ -1588,16 +1552,14 @@ it('keeps one responsible activity for a batch cleanup follow-up and states goal
         return {
           id: 'discriminator', resumed: false, close: async () => {},
           async call() {
-            host.emit({ type: 'text', data: '{"targets":[{"activityId":"audit"}]}' });
+            host.emit({ type: 'text', data: actionsBlock([{ tool: 'dispatch_task', goal_id: 'audit', project_path: null }], '我继续交给这个盘点目标处理。') });
             host.emit({ type: 'turn_end', data: { status: 'completed' } });
           },
         };
       },
     });
     const system = rules[0] ?? '';
-    expect(system).toContain('A coordinated operation on many objects stays with one coordinator');
-    expect(system).toContain('For existing tasks default to one coordinator');
-    expect(system).toContain('fan out shared orders to existing activities only when separately directed');
+    expect(system).toContain('Default to one coordinator for existing tasks; fan out only when separately directed.');
     expect(system).not.toContain('A shared clause can go verbatim to several existing activities in the same turn');
     expect(result).toMatchObject({ targets: [{ activityId: 'audit' }] });
   } finally {

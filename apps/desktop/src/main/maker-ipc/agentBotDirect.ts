@@ -2,12 +2,12 @@ import remarkParse from 'remark-parse';
 import { unified } from 'unified';
 import { visit } from 'unist-util-visit';
 import type { AgentBotInputTarget } from '../../shared/buddyParallelDm.js';
-import type { Route, RouteTarget } from './agentBotDuplex.js';
+import type { Route } from './agentBotDuplex.js';
 import {
   MAX_AGENT_BOT_DIRECT_REPLY_CHARS,
+  MAX_AGENT_BOT_EXECUTION_RESULT_REPLY_CHARS,
   assembleEventRules,
-  assembleMainChatRoutingPrompt,
-  legacyJsonAssistantInstructions,
+  looksLikeRawJsonEnvelope,
   mainChatAssistantInstructions,
   stripEmbeddedActionsPreview,
 } from './agent-bot-rules/index.js';
@@ -96,43 +96,16 @@ export function directResultFallbackText(result: Pick<DirectResult, 'conclusion'
   return unconfirmed;
 }
 
-export const directInstructions = legacyJsonAssistantInstructions;
-
 export const directToolInstructions = mainChatAssistantInstructions;
-
-export function buildDirectInstructions(useMainChatTools?: boolean): string {
-  return assembleMainChatRoutingPrompt({ useMainChatTools }).instructions;
-}
 
 export function buildDirectEventRules(input: {
   sources: readonly string[];
   hasBatch: boolean;
   hasRepair: boolean;
-  hasQuotableUserHistory: boolean;
-  useMainChatTools?: boolean;
+  hasConversation?: boolean;
   lifecycleRetry?: boolean;
 }): string[] {
   return assembleEventRules(input);
-}
-
-export function normalizeDirectConstraints(raw: Record<string, unknown>, source: string) {
-  const targets = raw.targets;
-  if (raw.sharedRequest || !Array.isArray(targets) || targets.length < 2 || targets.length > 24) return;
-  const shared = targets[0]?.context?.constraints;
-  if (!shared || typeof shared !== 'string') return;
-  const parts: string[] = [];
-  let offset = 0;
-  for (const target of targets) {
-    if (!target?.send_to_session || !target.new || target.context?.constraints !== shared
-      || typeof target.part !== 'string' || !target.part.trim()) return;
-    const start = source.indexOf(target.part);
-    if (start < offset || start !== source.lastIndexOf(target.part)) return;
-    if (start > offset) parts.push(source.slice(offset, start));
-    offset = start + target.part.length;
-  }
-  if (offset < source.length) parts.push(source.slice(offset));
-  if (parts.join('') !== shared) return;
-  for (const target of targets) target.context.constraints = parts;
 }
 
 const replyMarkdown = unified().use(remarkParse);
@@ -161,120 +134,30 @@ export function publicReply(text: string) {
 export function createDirectReplyPreview(
   ids: string[],
   push: (inputId: string, text?: string) => void,
-  options?: { stripEmbeddedActions?: boolean },
 ) {
-  const stripEmbeddedActions = Boolean(options?.stripEmbeddedActions && ids.length === 1);
-  const shown = new Set<number>();
-  let index = 0;
-  let offset = 0;
-  let depth = 0;
-  let quoted = false;
-  let escaped = false;
+  const single = ids.length === 1;
+  let shown = false;
   let finished = false;
   return {
     update(text: string) {
-      if (finished || text.length > MAX_AGENT_BOT_DIRECT_REPLY_CHARS) return;
-      if (stripEmbeddedActions) {
-        const leading = text.trimStart().replace(/^\uFEFF/u, '');
-        if (!leading || leading.startsWith('{') || /^`{3}(?:json)?\s*\{/i.test(leading)) return;
-        const stripped = stripEmbeddedActionsPreview(text);
-        if (!stripped) return;
-        const reply = publicReply(stripped);
-        if (!reply || reply.length > MAX_AGENT_BOT_DIRECT_REPLY_CHARS) return;
-        shown.add(0);
-        push(ids[0]!, reply);
-        return;
-      }
-      if (ids.length > 1 && !offset) {
-        const head = /^\s*\{\s*"decisions"\s*:\s*\[\s*/.exec(text);
-        if (!head) return;
-        offset = head[0].length;
-      }
-      while (index < ids.length) {
-        if (!depth) {
-          const part = text.slice(offset);
-          const prefix = index ? /^\s*,\s*/.exec(part)?.[0] : '';
-          if (prefix === undefined) return;
-          const row = ids.length > 1
-            ? /^\s*\{\s*"eventId"\s*:\s*(\d+)\s*,\s*/.exec(part.slice(prefix.length))
-            : /^\s*\{\s*/.exec(part);
-          if (!row || ids.length > 1 && row[1] !== String(index + 1)) return;
-          const field = /^"reply"\s*:\s*("(?:[^"\\]|\\.)*")\s*(?=[,}]|$)/.exec(part.slice(prefix.length + row[0].length));
-          if (!field) return;
-          let reply: string;
-          try { reply = publicReply(JSON.parse(field[1]!)); } catch { return; }
-          if (!reply || reply.length > MAX_AGENT_BOT_DIRECT_REPLY_CHARS) return;
-          shown.add(index);
-          push(ids[index]!, reply);
-          if (index + 1 === ids.length) {
-            finished = true;
-            return;
-          }
-          offset += prefix.length + row[0].length + field[0].length;
-          depth = 1;
-        }
-        while (offset < text.length && depth) {
-          const char = text[offset++]!;
-          if (escaped) escaped = false;
-          else if (quoted && char === '\\') escaped = true;
-          else if (char === '"') quoted = !quoted;
-          else if (!quoted && char === '{') depth++;
-          else if (!quoted && char === '}') depth--;
-        }
-        if (depth) return;
-        index++;
-      }
+      if (finished || !single || text.length > MAX_AGENT_BOT_DIRECT_REPLY_CHARS) return;
+      if (!text.trim() || looksLikeRawJsonEnvelope(text)) return;
+      const stripped = stripEmbeddedActionsPreview(text);
+      if (!stripped) return;
+      const reply = publicReply(stripped);
+      if (!reply || reply.length > MAX_AGENT_BOT_DIRECT_REPLY_CHARS) return;
+      shown = true;
+      push(ids[0]!, reply);
     },
     clear(committing: Route[] = []) {
       finished = true;
-      for (const position of shown) {
-        const route = committing[position];
-        if (!route || !('targets' in route) || !route.reply || !publicReply(route.reply)) push(ids[position]!);
+      if (shown && single) {
+        const route = committing[0];
+        if (!route || !('targets' in route) || !route.reply || !publicReply(route.reply)) push(ids[0]!);
       }
-      shown.clear();
+      shown = false;
     },
   };
-}
-
-export function readSessionToOpen(action: unknown, tools: DirectTools, locked?: string) {
-  if (!action || typeof action !== 'object' || !('session_id' in action) || typeof action.session_id !== 'string'
-    || Object.keys(action).length !== 1 || !tools.tasks.some(task => task.sessionId === action.session_id
-      && (!locked || task.activityId === locked))) throw new Error('Invalid task to open.');
-  return action.session_id;
-}
-
-export function readDirectAction(raw: unknown, target: RouteTarget, tools: DirectTools, unassigned = false): AgentBotInputTarget['directSession'] {
-  if ('activityId' in target && target.intent) {
-    if (raw !== undefined) throw new Error('Session dispatch cannot include a control.');
-    return;
-  }
-  if (raw === undefined) {
-    if ('new' in target && target.new.kind === 'question' && (target.speakerLabel || target.requestedModel || target.afterDelivery)) {
-      return { projectPath: null };
-    }
-    if ('new' in target) throw new Error('Choose a session for ordinary work.');
-    const matches = tools.tasks.filter(task => task.activityId === target.activityId && !task.archived);
-    if (matches.length === 1) return { sessionId: matches[0]!.sessionId };
-    if (matches.length > 1) throw new Error('Choose one assigned session.');
-    throw new Error('An unassigned goal needs an explicit project scope.');
-  }
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw))
-    throw new Error('Invalid session action.');
-  const supplied = raw as Record<string, unknown>;
-  if ('project_path' in raw && Object.keys(raw).length === 1) {
-    const path = raw.project_path;
-    if ((path === null || typeof path === 'string' && tools.projects.includes(path))
-      && ('new' in target || (unassigned && !tools.tasks.some(task => task.activityId === target.activityId))
-        || tools.tasks.some(task => task.activityId === target.activityId && task.projectPath === path))) {
-      return { projectPath: path };
-    }
-  }
-  if ('activityId' in target && 'target_session_id' in supplied && typeof supplied.target_session_id === 'string'
-    && Object.keys(supplied).every(key => key === 'target_session_id' || key === 'delivery' || key === 'resume')
-    && (!('delivery' in supplied) || supplied.delivery === 'steer' || supplied.delivery === 'queue')
-    && tools.tasks.some(task => !task.archived && task.activityId === target.activityId && task.sessionId === supplied.target_session_id))
-    return { sessionId: supplied.target_session_id, ...('delivery' in supplied && supplied.delivery === 'steer' && { delivery: 'steer' }) };
-  throw new Error('Choose a listed project or the assigned execution session.');
 }
 
 export type ExecutionAssessment = {
@@ -381,7 +264,7 @@ export function readExecutionDecision(raw: string, event?: ExecutionEvent): Exec
   const valid = (text: unknown, max: number) => typeof text === 'string' && text.trim() && text.length <= max;
   if (!['silent', 'publish'].includes(value.disposition)
     || (value.control !== undefined && (event?.source !== 'execution_user_input' || value.assessment?.relation !== 'same'))
-    || (value.disposition === 'publish' ? !valid(value.reply, 6000) : value.reply !== undefined)
+    || (value.disposition === 'publish' ? !valid(value.reply, MAX_AGENT_BOT_EXECUTION_RESULT_REPLY_CHARS) : value.reply !== undefined)
     || (value.progress !== undefined && !valid(value.progress, 600))
     || (value.goalUpdate !== undefined && (!valid(value.goalUpdate?.title, 100)
       || !valid(value.goalUpdate?.description, 800) || Object.keys(value.goalUpdate).length !== 2))) {
@@ -401,32 +284,4 @@ export function readExecutionDecision(raw: string, event?: ExecutionEvent): Exec
         || !assessment.evidence.includes(outputId)))) throw new Error('Invalid execution evidence.');
   }
   return value as ExecutionDecision;
-}
-
-export function readGoalReview(value: Record<string, unknown>, conversation?: ExecutionEvent) {
-  const review = value.review;
-  if (!Array.isArray(value.targets) || value.targets.length || Object.keys(value).some(key => key !== 'targets' && key !== 'review')
-    || !(typeof review === 'string' || review && typeof review === 'object' && !Array.isArray(review))) {
-    throw new Error('Goal review cannot dispatch work.');
-  }
-  const reply = typeof review === 'string' ? review.trim() : JSON.stringify(review);
-  if (!reply || reply.length > 12000) throw new Error('Invalid goal review.');
-  if (conversation) readExecutionDecision(reply, conversation);
-  return { targets: [], moveInputIds: [], reply };
-}
-
-export function readDirectReply(value: Record<string, unknown>, execution: { pending: string[]; results: DirectResult[] }) {
-  if (!hasOnlyKnownKeys(value, ['hold', 'reply', 'targets', 'text'])
-    || value.targets !== undefined && !Array.isArray(value.targets)
-    || value.hold !== undefined && typeof value.hold !== 'boolean'
-    || hasOwn(value, 'reply') && hasOwn(value, 'text')) {
-    throw new Error('A result cannot authorize new actions.');
-  }
-  const targets = Array.isArray(value.targets) ? value.targets : [];
-  const replyValue = hasOwn(value, 'reply') ? value.reply : value.text;
-  if (targets.length) throw new Error('A result cannot authorize new actions.');
-  if (value.hold === true && execution.pending.length && replyValue === undefined) return { targets: [], moveInputIds: [], hold: true };
-  if (value.hold !== undefined && value.hold !== false || typeof replyValue !== 'string' || !replyValue.trim() || replyValue.length > 6000)
-    throw new Error('Expected a concise assistant reply.');
-  return { targets: [], moveInputIds: [], reply: replyValue.trim() };
 }

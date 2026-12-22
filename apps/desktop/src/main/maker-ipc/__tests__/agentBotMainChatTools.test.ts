@@ -19,14 +19,11 @@ import {
   splitEmbeddedAgentBotActions,
 } from '../agentBotMainChatTools.js';
 import {
-  buildDirectInstructions,
   createDirectReplyPreview,
-  directInstructions,
   directToolInstructions,
 } from '../agentBotDirect.js';
-import { createAgentBotDuplex, readAgentBotRoute, RebatchOwnerInputs, type AgentBotDuplexPorts } from '../agentBotDuplex.js';
+import { createAgentBotDuplex, RebatchOwnerInputs, type AgentBotDuplexPorts } from '../agentBotDuplex.js';
 import { agentBotPreparation, routeAgentBotInput } from '../agentBotRoutingHistory.js';
-import { unwrapPlainJsonReplyEnvelope } from '../agentBotDecision.js';
 import { directContinuationText, resolveAgentBotTargetText } from '../agentBotLedger.js';
 
 const baseTools = {
@@ -168,7 +165,6 @@ describe('routeAgentBotInput with useMainChatTools', () => {
         signal: new AbortController().signal,
         assertCurrent: async () => {},
         sessionTools: baseTools,
-        useMainChatTools: true,
         onRepair,
         activities: [{ id: 'goal-a', kind: 'project', goal: 'Fix bug A', status: 'settled', pendingInputs: [] }],
         input: { clientId: 'u-1', text: '现在是什么状态？' },
@@ -199,7 +195,6 @@ describe('routeAgentBotInput with useMainChatTools', () => {
         signal: new AbortController().signal,
         assertCurrent: async () => {},
         sessionTools: baseTools,
-        useMainChatTools: true,
         onRepair,
         activities: [{ id: 'goal-a', kind: 'project', goal: 'Fix bug A', status: 'settled', pendingInputs: [] }],
         input: { clientId: 'u-2', text: '继续修 bug A 并另查文档' },
@@ -244,7 +239,6 @@ describe('routeAgentBotInput with useMainChatTools', () => {
         signal: new AbortController().signal,
         assertCurrent: async () => {},
         sessionTools: baseTools,
-        useMainChatTools: true,
         onDecision: steer => {
           triggerSteer = steer;
           return () => {};
@@ -269,7 +263,7 @@ describe('routeAgentBotInput with useMainChatTools', () => {
     }
   });
 
-  it('unwraps JSON reply envelopes and drops empty/invalid JSON envelopes when compiling tool replies', async () => {
+  it('rejects raw JSON reply envelopes instead of silently unwrapping them when compiling tool replies', async () => {
     const buffer = createAgentBotTurnProposalBuffer({
       inputId: 'u-4',
       inputText: '收尾归档',
@@ -279,10 +273,10 @@ describe('routeAgentBotInput with useMainChatTools', () => {
     });
     expect(await buffer.invoke('control_goal', { action: 'closeout', goal_id: 'goal-a', mode: 'now' }))
       .toMatchObject({ ok: true, staged: true });
-    expect(buffer.compile('{"reply":"已对你引用的目标发起收尾归档。","targets":[]}'))
+    expect(buffer.compile('已对你引用的目标发起收尾归档。'))
       .toMatchObject({ reply: '已对你引用的目标发起收尾归档。' });
-    expect(buffer.compile('```json\n{"reply":"已发起。","targets":[]}\n```'))
-      .toMatchObject({ reply: '已发起。' });
+    expect(buffer.compile('{"reply":"已对你引用的目标发起收尾归档。","targets":[]}')).not.toHaveProperty('reply');
+    expect(buffer.compile('```json\n{"reply":"已发起。","targets":[]}\n```')).not.toHaveProperty('reply');
     expect(buffer.compile('{"targets":[]}')).not.toHaveProperty('reply');
     expect(buffer.compile('{"reply":')).not.toHaveProperty('reply');
     expect(buffer.compile('普通文本说明，内含 {"a":1}。'))
@@ -329,26 +323,7 @@ describe('routeAgentBotInput with useMainChatTools', () => {
     });
   });
 
-  it('unwraps >600-char plain JSON envelopes safely and refuses non-empty targets or action fields', () => {
-    const longReply = '原因如下：'.padEnd(900, '说明');
-    expect(unwrapPlainJsonReplyEnvelope(JSON.stringify({ reply: longReply, targets: [] }))).toBe(longReply);
-    expect(unwrapPlainJsonReplyEnvelope('```json\n' + JSON.stringify({ reply: longReply, targets: [] }) + '\n```')).toBe(longReply);
-    expect(unwrapPlainJsonReplyEnvelope(JSON.stringify({ reply: 'hi' }))).toBe('hi');
-    expect(unwrapPlainJsonReplyEnvelope(JSON.stringify({ reply: 'hi', targets: [{ activityId: 'goal-a' }] }))).toBeUndefined();
-    expect(unwrapPlainJsonReplyEnvelope(JSON.stringify({ reply: 'hi', targets: [], open_session: { session_id: 'task-1' } }))).toBeUndefined();
-    expect(unwrapPlainJsonReplyEnvelope(JSON.stringify({ reply: 'hi', targets: [], restoreActivityId: 'goal-old' }))).toBeUndefined();
-    expect(unwrapPlainJsonReplyEnvelope(JSON.stringify({ reply: 'hi', targets: [] }) + ' {"targets":[{"activityId":"goal-a"}]}')).toBeUndefined();
-    expect(readAgentBotRoute({ reply: longReply, targets: [] }, [])).toMatchObject({ targets: [], reply: longReply });
-    expect(readAgentBotRoute({ reply: longReply }, [])).toMatchObject({ targets: [], reply: longReply });
-    expect(() => readAgentBotRoute({
-      reply: 'x'.repeat(601),
-      targets: [{ new: { kind: 'question', goal: 'Test' } }],
-    }, [])).toThrow(/length/i);
-  });
-
-  it('decouples tool-mode instructions from legacy JSON-only instructions', () => {
-    expect(buildDirectInstructions(true)).toBe(directToolInstructions);
-    expect(buildDirectInstructions(false)).toBe(directInstructions);
+  it('keeps main-chat instructions strictly free of legacy JSON-only directives', () => {
     expect(directToolInstructions).not.toContain('Return minified JSON only');
     expect(directToolInstructions).not.toContain('No tool loops');
     expect(directToolInstructions).not.toContain('max 600 chars');
@@ -375,50 +350,60 @@ describe('routeAgentBotInput with useMainChatTools', () => {
     const dispatchProps = (dispatchSpec?.parameters as { properties?: Record<string, { description?: string }> }).properties;
     expect(dispatchProps?.task_id?.description).toContain('omit when opening a new independent execution session under goal_id');
     expect(dispatchProps?.project_path?.description).toContain('new independent session under goal_id when task_id is omitted');
-    expect(directInstructions).toContain('open a new execution session under that goal');
-    expect(directInstructions).toContain('Return minified JSON only');
-    expect(directInstructions).toContain('No tool loops');
-    expect(directInstructions).toContain('max 600 chars');
   });
 
-  it('returns long plain text and unwrapped JSON envelopes for the screenshot two-question prompt without repair', async () => {
+  it('returns long plain text without repair and repairs raw JSON envelopes instead of silently unwrapping', async () => {
     const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-tools-long-'));
     const longExplanation = '出现两条回复是因为旧协议同时要求 JSON 和工具模式，导致失败通知把上一条交付原文再次拼接。规则需要拆分提示词并放开纯答复长度限制。'.repeat(12);
     const question = '为什么会有两条回复，是什么 bug？所以规则要做什么优化？';
-    const outputs = [
-      longExplanation,
-      JSON.stringify({ reply: longExplanation, targets: [] }),
-      '```json\n' + JSON.stringify({ reply: longExplanation, targets: [] }) + '\n```',
-    ];
     try {
-      for (const [index, output] of outputs.entries()) {
-        const onRepair = vi.fn();
-        const onDecisionFailure = vi.fn();
-        const route = await routeAgentBotInput({
-          directory,
-          scope: ['main', 'bot', 'long', index],
-          signal: new AbortController().signal,
-          assertCurrent: async () => {},
-          sessionTools: baseTools,
-          useMainChatTools: true,
-          onRepair,
-          onDecisionFailure,
-          activities: [{ id: 'goal-a', kind: 'project', goal: 'Fix bug A', status: 'settled', pendingInputs: [] }],
-          input: { clientId: `u-long-${index}`, text: question },
-          open: async (_durable, host: HostToolRun) => ({
-            id: `router-long-${index}`,
-            resumed: false,
-            close: async () => {},
-            async call() {
-              host.emit({ type: 'text', data: output });
-              host.emit({ type: 'turn_end', data: { status: 'completed' } });
-            },
-          }),
-        });
-        expect(route).toEqual({ targets: [], moveInputIds: [], reply: longExplanation });
-        expect(onRepair).not.toHaveBeenCalled();
-        expect(onDecisionFailure).not.toHaveBeenCalled();
-      }
+      const onRepairPlain = vi.fn();
+      const plainRoute = await routeAgentBotInput({
+        directory,
+        scope: ['main', 'bot', 'long', 'plain'],
+        signal: new AbortController().signal,
+        assertCurrent: async () => {},
+        sessionTools: baseTools,
+        onRepair: onRepairPlain,
+        activities: [{ id: 'goal-a', kind: 'project', goal: 'Fix bug A', status: 'settled', pendingInputs: [] }],
+        input: { clientId: 'u-long-plain', text: question },
+        open: async (_durable, host: HostToolRun) => ({
+          id: 'router-long-plain',
+          resumed: false,
+          close: async () => {},
+          async call() {
+            host.emit({ type: 'text', data: longExplanation });
+            host.emit({ type: 'turn_end', data: { status: 'completed' } });
+          },
+        }),
+      });
+      expect(plainRoute).toEqual({ targets: [], moveInputIds: [], reply: longExplanation });
+      expect(onRepairPlain).not.toHaveBeenCalled();
+
+      const onRepairJson = vi.fn();
+      let calls = 0;
+      const repairedRoute = await routeAgentBotInput({
+        directory,
+        scope: ['main', 'bot', 'long', 'json'],
+        signal: new AbortController().signal,
+        assertCurrent: async () => {},
+        sessionTools: baseTools,
+        onRepair: onRepairJson,
+        activities: [{ id: 'goal-a', kind: 'project', goal: 'Fix bug A', status: 'settled', pendingInputs: [] }],
+        input: { clientId: 'u-long-json', text: question },
+        open: async (_durable, host: HostToolRun) => ({
+          id: 'router-long-json',
+          resumed: calls > 0,
+          close: async () => {},
+          async call() {
+            calls += 1;
+            host.emit({ type: 'text', data: calls === 1 ? JSON.stringify({ reply: longExplanation, targets: [] }) : longExplanation });
+            host.emit({ type: 'turn_end', data: { status: 'completed' } });
+          },
+        }),
+      });
+      expect(repairedRoute).toEqual({ targets: [], moveInputIds: [], reply: longExplanation });
+      expect(onRepairJson).toHaveBeenCalledTimes(1);
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
@@ -434,7 +419,6 @@ describe('routeAgentBotInput with useMainChatTools', () => {
         signal: new AbortController().signal,
         assertCurrent: async () => {},
         sessionTools: baseTools,
-        useMainChatTools: true,
         onDecisionFailure,
         activities: [{ id: 'goal-a', kind: 'project', goal: 'Fix bug A', status: 'settled', pendingInputs: [] }],
         input: { clientId: 'u-nb-1', text: '看看这个目标' },
@@ -458,7 +442,7 @@ describe('routeAgentBotInput with useMainChatTools', () => {
       expect(onDecisionFailure.mock.calls[0]?.[0]).toMatchObject({
         reason: 'format',
         stage: 'repair',
-        errorKind: 'schema_validation',
+        errorKind: 'json_syntax',
       });
     } finally {
       await rm(directory, { recursive: true, force: true });
@@ -479,7 +463,6 @@ describe('routeAgentBotInput with useMainChatTools', () => {
         signal: new AbortController().signal,
         assertCurrent: async () => {},
         sessionTools: baseTools,
-        useMainChatTools: true,
         activities: [{ id: 'goal-a', kind: 'project', goal: 'Fix bug A', status: 'settled', pendingInputs: [] }],
         input: { clientId, text },
         open: async (durable, host: HostToolRun) => {
@@ -498,7 +481,7 @@ describe('routeAgentBotInput with useMainChatTools', () => {
                 await host.invoke('dispatch_task', { goal_id: 'goal-a', task_id: 'task-1' });
                 host.emit({ type: 'text', data: longReply });
               } else {
-                host.emit({ type: 'text', data: JSON.stringify({ reply: longReply, targets: [] }) });
+                host.emit({ type: 'text', data: longReply });
               }
               host.emit({ type: 'turn_end', data: { status: 'completed' } });
             },
@@ -539,7 +522,6 @@ describe('routeAgentBotInput with useMainChatTools', () => {
         signal: new AbortController().signal,
         assertCurrent: async () => {},
         sessionTools: baseTools,
-        useMainChatTools: true,
         activities: [{ id: 'goal-a', kind: 'project', goal: 'Fix bug A', status: 'settled', pendingInputs: [] }],
         input: { clientId: 'u-rep-1', text: '解释一下' },
         open: async (_durable, host: HostToolRun) => ({
@@ -593,7 +575,6 @@ describe('routeAgentBotInput with useMainChatTools', () => {
         signal: new AbortController().signal,
         assertCurrent: async () => {},
         sessionTools: baseTools,
-        useMainChatTools: true,
         activities: [],
         input: { clientId: 'h-1', text: 'hello' },
         open,
@@ -610,17 +591,14 @@ describe('routeAgentBotInput with useMainChatTools', () => {
         signal: new AbortController().signal,
         assertCurrent: async () => {},
         sessionTools: baseTools,
-        useMainChatTools: true,
         activities: [],
         input: { clientId: 'h-2', text: 'hello again' },
         open,
       });
       expect(seenResumes).toEqual([undefined, undefined]);
       expect(seenInstructions).toEqual([directToolInstructions, directToolInstructions]);
-      expect(await agentBotPreparation(directory, ['main', 'bot', 'hash'], undefined as never, true))
+      expect(await agentBotPreparation(directory, ['main', 'bot', 'hash'], undefined as never))
         .toMatchObject({ resume: 'router-fresh', instructions: directToolInstructions });
-      expect(await agentBotPreparation(directory, ['main', 'bot', 'hash'], undefined as never, false))
-        .toBeUndefined();
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
@@ -633,7 +611,6 @@ describe('single-turn embedded cindy-actions protocol', () => {
     const preview = createDirectReplyPreview(
       ['u-stream'],
       (_id, text) => updates.push(text),
-      { stripEmbeddedActions: true },
     );
     preview.update('我已安排继续修复');
     preview.update('我已安排继续修复。\n\n```cind');
@@ -675,7 +652,6 @@ describe('single-turn embedded cindy-actions protocol', () => {
         signal: new AbortController().signal,
         assertCurrent: async () => {},
         sessionTools: baseTools,
-        useMainChatTools: true,
         onRepair,
         previewReply: (_id, text) => previews.push(text),
         activities: [{ id: 'goal-a', kind: 'project', goal: 'Fix bug A', status: 'settled', pendingInputs: [] }],
@@ -728,7 +704,6 @@ describe('single-turn embedded cindy-actions protocol', () => {
         signal: new AbortController().signal,
         assertCurrent: async () => {},
         sessionTools: baseTools,
-        useMainChatTools: true,
         onRepair,
         activities: [
           { id: 'goal-a', kind: 'project', goal: 'Fix bug A', status: 'settled', pendingInputs: [] },
@@ -755,7 +730,6 @@ describe('single-turn embedded cindy-actions protocol', () => {
         signal: new AbortController().signal,
         assertCurrent: async () => {},
         sessionTools: baseTools,
-        useMainChatTools: true,
         onRepair,
         activities: [],
         input: { clientId: 'sf-2', text: '继续' },
@@ -805,7 +779,6 @@ describe('single-turn embedded cindy-actions protocol', () => {
         signal: new AbortController().signal,
         assertCurrent: async () => {},
         sessionTools: baseTools,
-        useMainChatTools: true,
         messages: [{ id: 'msg-1', role: 'user', position: 0, text: '原始问题内容', rootIds: ['goal-a'], quotable: true }],
         activities: [{ id: 'goal-a', kind: 'project', goal: 'Fix bug A', status: 'settled', pendingInputs: [] }],
         input: { clientId: 'rr-1', text: '之前我问了什么？' },
@@ -881,7 +854,6 @@ describe('single-turn embedded cindy-actions protocol', () => {
         signal: new AbortController().signal,
         assertCurrent: async () => {},
         sessionTools: baseTools,
-        useMainChatTools: true,
         quotedActivityId: 'goal-a',
         quotedMessage: { id: 'q-1', text: '完成', sourceActivityId: 'goal-a', sourceActivityState: 'open' },
         activities: [{ id: 'goal-a', kind: 'project', goal: 'Fix bug A', status: 'settled', pendingInputs: [] }],
@@ -944,7 +916,6 @@ describe('single-turn embedded cindy-actions protocol', () => {
         signal: new AbortController().signal,
         assertCurrent: async () => {},
         sessionTools: baseTools,
-        useMainChatTools: true,
         messages: [{ id: 'plain-a', role: 'assistant', position: 0, text: '讨论结论', rootIds: [] }],
         activities: [{ id: 'goal-a', kind: 'project', goal: 'Fix bug A', status: 'settled', pendingInputs: [] }],
         quotedMessage: { id: 'plain-a', text: '讨论结论' },
@@ -982,7 +953,6 @@ describe('single-turn embedded cindy-actions protocol', () => {
         signal: new AbortController().signal,
         assertCurrent: async () => {},
         sessionTools: baseTools,
-        useMainChatTools: true,
         quotedActivityId: 'goal-a',
         quotedMessage: { id: 'ga-1', text: '实现已完成', sourceActivityId: 'goal-a', sourceActivityState: 'open' },
         activities: [{ id: 'goal-a', kind: 'project', goal: 'Fix bug A', status: 'settled', pendingInputs: [] }],
@@ -1014,7 +984,6 @@ describe('single-turn embedded cindy-actions protocol', () => {
         signal: new AbortController().signal,
         assertCurrent: async () => {},
         sessionTools: baseTools,
-        useMainChatTools: true,
         quotedActivityId: 'goal-a',
         quotedMessage: { id: 'ga-1', text: '实现已完成', sourceActivityId: 'goal-a', sourceActivityState: 'open' },
         activities: [{ id: 'goal-a', kind: 'project', goal: 'Fix bug A', status: 'settled', pendingInputs: [] }],

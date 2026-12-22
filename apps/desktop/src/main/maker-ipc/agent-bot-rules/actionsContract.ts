@@ -7,6 +7,14 @@ import type { LocalAgentOpen } from '../../local-agent/server.js';
 
 export type AgentBotToolSpec = LocalAgentOpen['tools'][number];
 
+export const AGENT_BOT_INTERNAL_EVENT_ACTION_TOOL_NAMES = [
+  'batch_decision',
+  'submit_review',
+  'hold_result',
+] as const;
+
+export type AgentBotInternalEventToolName = typeof AGENT_BOT_INTERNAL_EVENT_ACTION_TOOL_NAMES[number];
+
 export const MAX_AGENT_BOT_TARGETS = 24;
 export const MAX_AGENT_BOT_EMBEDDED_ACTIONS = MAX_AGENT_BOT_TARGETS;
 export const MAX_AGENT_BOT_FOLLOW_UPS = MAX_AGENT_BOT_TARGETS;
@@ -18,11 +26,18 @@ export const MAX_AGENT_BOT_CONSTRAINT_CHARS = 800;
 export const MAX_AGENT_BOT_SUMMARY_CHARS = 600;
 export const MAX_AGENT_BOT_ID_CHARS = 256;
 export const MAX_AGENT_BOT_DIRECT_REPLY_CHARS = 65_536;
+export const MAX_AGENT_BOT_EXECUTION_RESULT_REPLY_CHARS = 6_000;
+export const MAX_AGENT_BOT_GOAL_REVIEW_CHARS = 12_000;
 
 export const AGENT_BOT_ACTIONS_FENCE_NAME = 'cindy-actions';
 export const ACTIONS_FENCE_START_RE = /(?:^|\r?\n)`{3}cindy-actions[ \t]*\r?\n/i;
 export const ACTIONS_FENCE_CLOSE_RE = /(?:^|\r?\n)`{3}[ \t]*(?:\r?\n|$)/;
 export const ACTIONS_FENCE_PARTIAL_RE = /(?:^|\r?\n)(`{1,3}(?:c(?:i(?:n(?:d(?:y(?:-(?:a(?:c(?:t(?:i(?:o(?:n(?:s)?)?)?)?)?)?)?)?)?)?)?)?)?[ \t]*)$/i;
+const RAW_JSON_ENVELOPE_RE = /^\uFEFF?\s*(?:\{|`{3}(?:json)?\s*\{)/i;
+
+export function looksLikeRawJsonEnvelope(text: string): boolean {
+  return RAW_JSON_ENVELOPE_RE.test(text);
+}
 
 export const AGENT_BOT_MAIN_CHAT_TOOL_SPECS: readonly AgentBotToolSpec[] = [
   {
@@ -179,8 +194,72 @@ export const AGENT_BOT_MAIN_CHAT_TOOL_SPECS: readonly AgentBotToolSpec[] = [
   },
 ];
 
+export const AGENT_BOT_INTERNAL_EVENT_TOOL_SPECS: readonly AgentBotToolSpec[] = [
+  {
+    name: 'batch_decision' satisfies AgentBotInternalEventToolName,
+    description: 'Per-event decision entry inside a batch turn.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['event_id'],
+      properties: {
+        event_id: { type: ['integer', 'string'] },
+        reply: { type: 'string', maxLength: MAX_AGENT_BOT_DIRECT_REPLY_CHARS },
+        actions: { type: 'array', maxItems: MAX_AGENT_BOT_EMBEDDED_ACTIONS },
+        superseded_by: { type: ['integer', 'string'] },
+      },
+    },
+  },
+  {
+    name: 'submit_review' satisfies AgentBotInternalEventToolName,
+    description: 'Private goal review or execution conversation assessment without dispatch authority.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        review: { type: ['string', 'object'] },
+        disposition: { type: 'string', enum: ['silent', 'publish'] },
+        reply: { type: 'string', maxLength: MAX_AGENT_BOT_EXECUTION_RESULT_REPLY_CHARS },
+        progress: { type: 'string', maxLength: MAX_AGENT_BOT_SUMMARY_CHARS },
+        goalUpdate: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['title', 'description'],
+          properties: {
+            title: { type: 'string', maxLength: MAX_AGENT_BOT_GOAL_TITLE_CHARS },
+            description: { type: 'string', maxLength: MAX_AGENT_BOT_GOAL_DESCRIPTION_CHARS },
+          },
+        },
+        assessment: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['relation', 'evidence'],
+          properties: {
+            relation: { type: 'string', enum: ['same', 'background', 'uncertain'] },
+            evidence: { type: 'array', items: { type: 'string' } },
+            fulfillment: { type: 'string', enum: ['met', 'partial', 'needs_user', 'unverified'] },
+            summary: { type: 'string', maxLength: MAX_AGENT_BOT_SUMMARY_CHARS },
+          },
+        },
+        control: { type: 'string', enum: ['pause', 'resume'] },
+      },
+    },
+  },
+  {
+    name: 'hold_result' satisfies AgentBotInternalEventToolName,
+    description: 'Defer publishing an execution result while sibling results are still pending.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {},
+    },
+  },
+];
+
 const READ_TOOL_NAME_SET = new Set<string>(AGENT_BOT_MAIN_CHAT_READ_TOOL_NAMES);
 export const ACTION_TOOL_NAME_SET = new Set<string>(AGENT_BOT_MAIN_CHAT_ACTION_TOOL_NAMES);
+export const INTERNAL_EVENT_TOOL_NAME_SET = new Set<string>(AGENT_BOT_INTERNAL_EVENT_ACTION_TOOL_NAMES);
+export const RECEIPT_ALLOWED_TOOL_NAME_SET = new Set<string>(['submit_follow_ups', 'dispatch_task']);
 
 export const AGENT_BOT_MAIN_CHAT_READ_TOOL_SPECS: readonly AgentBotToolSpec[] = AGENT_BOT_MAIN_CHAT_TOOL_SPECS.filter(
   spec => READ_TOOL_NAME_SET.has(spec.name),
@@ -192,6 +271,10 @@ export const AGENT_BOT_MAIN_CHAT_ACTION_TOOL_SPECS: readonly AgentBotToolSpec[] 
 
 export const TOOL_SPEC_MAP = new Map<string, AgentBotToolSpec>(
   AGENT_BOT_MAIN_CHAT_TOOL_SPECS.map(spec => [spec.name, spec]),
+);
+
+export const INTERNAL_TOOL_SPEC_MAP = new Map<string, AgentBotToolSpec>(
+  AGENT_BOT_INTERNAL_EVENT_TOOL_SPECS.map(spec => [spec.name, spec]),
 );
 
 export type JsonSchemaObject = {
@@ -215,6 +298,10 @@ function renderSchemaType(schema: JsonSchemaObject): string {
     const bound = schema.maxItems !== undefined ? `<=${schema.maxItems}` : '';
     return `${renderSchemaType(schema.items)}[]${bound}`;
   }
+  if (schema.type === 'array') {
+    const bound = schema.maxItems !== undefined ? `<=${schema.maxItems}` : '';
+    return `array${bound}`;
+  }
   if (schema.type === 'object' && schema.properties) {
     const required = new Set(schema.required ?? []);
     const entries = Object.entries(schema.properties).map(([key, prop]) => {
@@ -224,12 +311,14 @@ function renderSchemaType(schema: JsonSchemaObject): string {
     return `{${entries.join(', ')}}`;
   }
   const typeLabel = Array.isArray(schema.type)
-    ? schema.type.map(item => (item === 'string' ? 'str' : item === 'boolean' ? 'bool' : item)).join('|')
+    ? schema.type.map(item => (item === 'string' ? 'str' : item === 'boolean' ? 'bool' : item === 'integer' ? 'int' : item)).join('|')
     : schema.type === 'string'
       ? 'str'
       : schema.type === 'boolean'
         ? 'bool'
-        : String(schema.type ?? 'any');
+        : schema.type === 'integer'
+          ? 'int'
+          : String(schema.type ?? 'any');
   if (schema.type === 'string' && schema.maxLength !== undefined) {
     return `${typeLabel}<=${schema.maxLength}`;
   }
@@ -242,6 +331,11 @@ export function renderActionSchemaLine(spec: AgentBotToolSpec): string {
 
 export function renderActionSchemaSummary(): string {
   return AGENT_BOT_MAIN_CHAT_ACTION_TOOL_SPECS.map(renderActionSchemaLine).join('; ');
+}
+
+export function renderInternalEventSchemaLine(toolName: AgentBotInternalEventToolName): string {
+  const spec = INTERNAL_TOOL_SPEC_MAP.get(toolName);
+  return spec ? renderActionSchemaLine(spec) : toolName;
 }
 
 export function listActionSchemaFields(toolName: AgentBotMainChatToolName): string[] {
@@ -287,4 +381,44 @@ export function stripEmbeddedActionsPreview(text: string): string {
   const trailingPartial = ACTIONS_FENCE_PARTIAL_RE.exec(source);
   if (trailingPartial) return source.slice(0, trailingPartial.index).trim();
   return source.trim();
+}
+
+export function parseEmbeddedActionsPayload(text: string): {
+  replyText: string;
+  hasActionsFence: boolean;
+  actions?: unknown[];
+  error?: string;
+} {
+  const split = splitEmbeddedAgentBotActions(text);
+  if (!split.hasActionsFence) {
+    return { replyText: split.replyText, hasActionsFence: false };
+  }
+  if (split.malformedFence || !split.actionsJson) {
+    return { replyText: split.replyText, hasActionsFence: true, error: 'The embedded action block could not be parsed.' };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(split.actionsJson);
+  } catch {
+    return { replyText: split.replyText, hasActionsFence: true, error: 'The embedded action block is not valid JSON.' };
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { replyText: split.replyText, hasActionsFence: true, error: 'Expected an object with an actions array.' };
+  }
+  const actions = (parsed as { actions?: unknown }).actions;
+  if (!Array.isArray(actions)) {
+    return { replyText: split.replyText, hasActionsFence: true, error: 'Expected an object with an actions array.' };
+  }
+  if (actions.length > MAX_AGENT_BOT_EMBEDDED_ACTIONS) {
+    return {
+      replyText: split.replyText,
+      hasActionsFence: true,
+      error: `Too many actions (max ${MAX_AGENT_BOT_EMBEDDED_ACTIONS}).`,
+    };
+  }
+  return { replyText: split.replyText, hasActionsFence: true, actions };
+}
+
+export function formatCindyActionsFence(actions: readonly Record<string, unknown>[]): string {
+  return `\`\`\`${AGENT_BOT_ACTIONS_FENCE_NAME}\n${JSON.stringify({ actions })}\n\`\`\``;
 }
