@@ -16622,6 +16622,22 @@
           "control_goal": "Goal action",
           "open_task": "Open execution",
           "submit_follow_ups": "Follow-up update"
+        },
+        "reasons": {
+          "goalNotFound": "대상 목표를 찾을 수 없습니다. ID가 잘못되었을 수 있습니다. 다시 시도하거나 새 목표를 만드세요.",
+          "goalUnavailable": "이 목표는 현재 사용할 수 없거나 마무리 중입니다.",
+          "goalClosing": "이 목표는 이미 마무리 중입니다. 완료될 때까지 기다려 주세요.",
+          "goalPaused": "이 목표는 일시 중지되었습니다. 계속하려면 재개를 명확히 요청하세요.",
+          "goalNotRestorable": "이 목표는 복원 가능한 보관함에 없습니다.",
+          "taskNotFound": "실행 작업을 찾을 수 없습니다. 새로 고침 후 다시 시도하세요."
+        },
+        "codes": {
+          "NOT_FOUND": "요청한 목표 또는 실행 작업을 찾을 수 없습니다.",
+          "CONFLICT": "현재 상태와 충돌하여 실행할 수 없습니다.",
+          "PAUSED_GOAL": "이 목표는 일시 중지되었습니다. 계속하려면 재개를 명확히 요청하세요.",
+          "INVALID_ARGS": "작업 인수가 유효하지 않거나 불완전합니다.",
+          "PERMISSION_DENIED": "현재 상황에서는 이 작업을 수행할 수 없습니다.",
+          "TOOL_UNAVAILABLE": "이 작업은 현재 사용할 수 없습니다."
         }
       }
     },

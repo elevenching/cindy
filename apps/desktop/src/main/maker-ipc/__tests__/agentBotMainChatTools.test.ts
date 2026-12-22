@@ -16,6 +16,7 @@ import {
   AGENT_BOT_MAIN_CHAT_TOOL_SPECS,
   createAgentBotTurnProposalBuffer,
   evaluateEmbeddedAgentBotActions,
+  formatAgentBotActionFailureLine,
   splitEmbeddedAgentBotActions,
 } from '../agentBotMainChatTools.js';
 import {
@@ -768,6 +769,55 @@ describe('single-turn embedded cindy-actions protocol', () => {
     ]);
     expect(result.route).toMatchObject({ reply: '我先说明验证需求，暂不关闭。', targets: [] });
     expect(splitEmbeddedAgentBotActions('普通回答').hasActionsFence).toBe(false);
+  });
+
+  it('distinguishes unknown goal_id (NOT_FOUND) from non-appendable goals (CONFLICT) and formats localized failure lines', async () => {
+    const buffer = makeBuffer({
+      inputText: '继续修这个问题',
+      attachmentIds: new Set(),
+      activities: [
+        { id: 'activity-8a558aea2dc122d3cce3bc873c4276a58a1f17f4', kind: 'project', goal: 'Fix', status: 'settled', pendingInputs: [] },
+        { id: 'goal-closing', kind: 'project', goal: 'Closing', status: 'settled', pendingInputs: [], closeoutInProgress: true },
+      ],
+      appendableGoalIds: new Set(['activity-8a558aea2dc122d3cce3bc873c4276a58a1f17f4']),
+    });
+    const output = '处理中。\n\n```cindy-actions\n' + JSON.stringify({
+      actions: [
+        { tool: 'dispatch_task', goal_id: 'activity-8a558aea-2dc122d3cce3bc873c4276a58a1f17f4', project_path: '/repo/app', instruction: '继续修这个问题' },
+        { tool: 'dispatch_task', goal_id: 'goal-closing', project_path: '/repo/app', instruction: '继续修这个问题' },
+        { tool: 'control_goal', action: 'closeout', goal_id: 'activity-missing', mode: 'now' },
+        { tool: 'control_goal', action: 'closeout', goal_id: 'goal-closing', mode: 'now' },
+      ],
+    }) + '\n```';
+    const result = await evaluateEmbeddedAgentBotActions(output, buffer);
+    expect(result.failures).toMatchObject([
+      { tool: 'dispatch_task', goalId: 'activity-8a558aea-2dc122d3cce3bc873c4276a58a1f17f4', errorCode: 'NOT_FOUND' },
+      { tool: 'dispatch_task', goalId: 'goal-closing', errorCode: 'CONFLICT' },
+      { tool: 'control_goal', goalId: 'activity-missing', errorCode: 'NOT_FOUND' },
+      { tool: 'control_goal', goalId: 'goal-closing', errorCode: 'CONFLICT' },
+    ]);
+    expect(result.failures[0]!.reason).toContain('Unknown goal_id: activity-8a558aea-2dc122d3cce3bc873c4276a58a1f17f4');
+    expect(result.failures[1]!.reason).toBe('Goal is unavailable or currently closing out.');
+
+    const dict: Record<string, string> = {
+      'bots.activity.actionFailure.tools.dispatch_task': '任务派发',
+      'bots.activity.actionFailure.reasons.goalNotFound': '未找到对应目标，可能是目标编号有误；请重试或让我新建目标',
+      'bots.activity.actionFailure.reasons.goalUnavailable': '目标当前不可用或正在收尾中，暂无法继续操作',
+      'bots.activity.actionFailure.codes.INVALID_ARGS': '动作参数不完整或不符合要求，未能执行',
+    };
+    const t = (key: string) => dict[key] ?? key;
+    expect(formatAgentBotActionFailureLine(result.failures[0]!, t))
+      .toBe('- 任务派发 · 未找到对应目标，可能是目标编号有误；请重试或让我新建目标');
+    expect(formatAgentBotActionFailureLine(result.failures[1]!, t))
+      .toBe('- 任务派发 · 目标当前不可用或正在收尾中，暂无法继续操作');
+    expect(formatAgentBotActionFailureLine(
+      { tool: 'dispatch_task', errorCode: 'INVALID_ARGS', reason: 'Raw internal validation detail.' },
+      t,
+    )).toBe('- 任务派发 · 动作参数不完整或不符合要求，未能执行');
+    expect(formatAgentBotActionFailureLine(
+      { tool: 'dispatch_task', errorCode: 'UNKNOWN_CODE', reason: 'Custom fallback reason' },
+      t,
+    )).toBe('- 任务派发 · Custom fallback reason');
   });
 
   it('keeps read_reference available via MCP tool loop when the model genuinely needs lookup', async () => {

@@ -16853,6 +16853,22 @@
           "control_goal": "Goal action",
           "open_task": "Open execution",
           "submit_follow_ups": "Follow-up update"
+        },
+        "reasons": {
+          "goalNotFound": "Meta não encontrada. O ID pode estar incorreto; tente novamente ou peça para criar uma nova meta.",
+          "goalUnavailable": "Esta meta está indisponível ou em processo de encerramento.",
+          "goalClosing": "Esta meta já está sendo encerrada. Aguarde a conclusão.",
+          "goalPaused": "Esta meta está pausada. Peça explicitamente para retomá-la.",
+          "goalNotRestorable": "Esta meta não está no arquivo restaurável.",
+          "taskNotFound": "Tarefa de execução não encontrada. Atualize e tente novamente."
+        },
+        "codes": {
+          "NOT_FOUND": "A meta ou tarefa solicitada não foi encontrada.",
+          "CONFLICT": "Esta ação conflita com o estado atual.",
+          "PAUSED_GOAL": "Esta meta está pausada. Peça explicitamente para retomá-la.",
+          "INVALID_ARGS": "Argumentos de ação inválidos ou incompletos.",
+          "PERMISSION_DENIED": "Esta ação não é permitida no contexto atual.",
+          "TOOL_UNAVAILABLE": "Esta ação não está disponível no momento."
         }
       }
     },

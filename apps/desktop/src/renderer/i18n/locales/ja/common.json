@@ -16622,6 +16622,22 @@
           "control_goal": "Goal action",
           "open_task": "Open execution",
           "submit_follow_ups": "Follow-up update"
+        },
+        "reasons": {
+          "goalNotFound": "対象の目標が見つかりません。IDが誤っている可能性があります。再試行するか新しい目標を作成してください。",
+          "goalUnavailable": "この目標は現在利用できないか、クローズ処理中です。",
+          "goalClosing": "この目標はすでにクローズ処理中です。完了までお待ちください。",
+          "goalPaused": "この目標は一時停止中です。続行するには再開を明示してください。",
+          "goalNotRestorable": "この目標は復元可能なアーカイブに含まれていません。",
+          "taskNotFound": "対象の実行タスクが見つかりません。更新してから再試行してください。"
+        },
+        "codes": {
+          "NOT_FOUND": "指定された目標または実行タスクが見つかりません。",
+          "CONFLICT": "現在の状態と競合するため実行できません。",
+          "PAUSED_GOAL": "この目標は一時停止中です。続行するには再開を明示してください。",
+          "INVALID_ARGS": "アクションの引数が無効または不完全です。",
+          "PERMISSION_DENIED": "現在の状況ではこの操作は許可されていません。",
+          "TOOL_UNAVAILABLE": "このアクションは現在利用できません。"
         }
       }
     },

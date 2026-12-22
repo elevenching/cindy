@@ -171,7 +171,7 @@ import { captureClaudeModelWait } from '../maker-host/claude-model-wait.js';
 import { subscribeCodexTurnProgress } from '../maker-host/codex-turn-progress.js';
 import { goalCloseoutReview, readGoalCloseoutDecision } from './agentBotGoalReview.js';
 import { directResultFallbackText, publicReply, selectDirectTasks, type DirectResult, type ExecutionEvent } from './agentBotDirect.js';
-import { AGENT_BOT_MAIN_CHAT_READ_TOOL_SPECS } from './agentBotMainChatTools.js';
+import { AGENT_BOT_MAIN_CHAT_READ_TOOL_SPECS, formatAgentBotActionFailureLine } from './agentBotMainChatTools.js';
 import { createExecutionBridge, pauseExecutionGoal, recentExecutionChats } from './agentBotExecutionBridgeCore.js';
 import { bindGoal, canBindGoal, deliverySourcesVisible, followUpAgentBotGoals } from './agentBotGoalFollowUpCore.js';
 import { AgentBotModelSwitchUnavailable, createAgentBotRoutingRuntimePool } from './agentBotRoutingRuntime.js';
@@ -22955,17 +22955,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           || t('bots.activity.routingUnavailable');
         const reply = notice.reply && publicReply(notice.reply);
         const issue = notice.issue && t('bots.activity.decision.' + notice.issue);
-        const formatActionFailureLine = (failure: NonNullable<typeof notice.actionFailures>[number]) => {
-          const toolLabelKey = 'bots.activity.actionFailure.tools.' + failure.tool;
-          const translatedTool = t(toolLabelKey);
-          const toolLabel = translatedTool === toolLabelKey ? failure.tool : translatedTool;
-          const reason = failure.reason.replace(/[\[\]<>\r\n]/g, ' ').trim().slice(0, 240);
-          return `- ${toolLabel} · ${reason}`;
-        };
         const actionFailureText = notice.actionFailures?.length
           ? [
             t('bots.activity.actionFailure.heading'),
-            ...notice.actionFailures.map(formatActionFailureLine),
+            ...notice.actionFailures.map(failure => formatAgentBotActionFailureLine(failure, t)),
           ].join('\n')
           : '';
         const secondaryText = [...items, issue, actionFailureText, clarification].filter(Boolean).join('\n\n');

@@ -16853,6 +16853,22 @@
           "control_goal": "Goal action",
           "open_task": "Open execution",
           "submit_follow_ups": "Follow-up update"
+        },
+        "reasons": {
+          "goalNotFound": "No se encontró el objetivo. El ID puede ser incorrecto; reintenta o pide crear uno nuevo.",
+          "goalUnavailable": "Este objetivo no está disponible o se está cerrando actualmente.",
+          "goalClosing": "Este objetivo ya se está cerrando. Espera a que finalice el cierre.",
+          "goalPaused": "Este objetivo está en pausa. Pide explícitamente reanudarlo para continuar.",
+          "goalNotRestorable": "Este objetivo no está en el archivo restaurable.",
+          "taskNotFound": "No se encontró la tarea de ejecución. Actualiza y vuelve a intentarlo."
+        },
+        "codes": {
+          "NOT_FOUND": "No se encontró el objetivo o la tarea solicitados.",
+          "CONFLICT": "Esta acción entra en conflicto con el estado actual.",
+          "PAUSED_GOAL": "Este objetivo está en pausa. Pide explícitamente reanudarlo para continuar.",
+          "INVALID_ARGS": "Argumentos de acción inválidos o incompletos.",
+          "PERMISSION_DENIED": "Esta acción no está permitida en el contexto actual.",
+          "TOOL_UNAVAILABLE": "Esta acción no está disponible actualmente."
         }
       }
     },

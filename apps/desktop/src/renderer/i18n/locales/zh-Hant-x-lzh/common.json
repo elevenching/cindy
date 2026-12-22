@@ -16622,6 +16622,22 @@
           "control_goal": "目標操作",
           "open_task": "打開任務",
           "submit_follow_ups": "跟進狀態更新"
+        },
+        "reasons": {
+          "goalNotFound": "未得所指目標，或編號有誤；可重試或另立新目標",
+          "goalUnavailable": "目標今不可用，或方在收束中，暫難繼行",
+          "goalClosing": "目標方在收束，請待其竟",
+          "goalPaused": "目標已暫停，若欲續行，請明言恢復",
+          "goalNotRestorable": "此目標不在可復之歸檔中",
+          "taskNotFound": "未得對應執行任務，請重新整理後重試"
+        },
+        "codes": {
+          "NOT_FOUND": "未得所指之物，請核目標或任務尚有效否",
+          "CONFLICT": "今狀相抵，暫難行此操作",
+          "PAUSED_GOAL": "目標已暫停，若欲續行，請明言恢復",
+          "INVALID_ARGS": "參數未備或不合式，未能執行",
+          "PERMISSION_DENIED": "此景不容行此操作",
+          "TOOL_UNAVAILABLE": "此動作今不可用"
         }
       }
     },

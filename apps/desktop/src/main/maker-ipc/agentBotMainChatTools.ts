@@ -33,6 +33,45 @@ export {
   type SplitEmbeddedActionsResult,
 };
 
+const ACTION_FAILURE_REASON_KEYS: ReadonlyArray<readonly [string, string]> = [
+  ['Unknown goal_id', 'bots.activity.actionFailure.reasons.goalNotFound'],
+  ['Goal ID not found.', 'bots.activity.actionFailure.reasons.goalNotFound'],
+  ['Goal is unavailable or currently closing out.', 'bots.activity.actionFailure.reasons.goalUnavailable'],
+  ['Goal closeout is already in progress.', 'bots.activity.actionFailure.reasons.goalClosing'],
+  ['Goal is paused.', 'bots.activity.actionFailure.reasons.goalPaused'],
+  ['Goal ID is not in restorable archived goals.', 'bots.activity.actionFailure.reasons.goalNotRestorable'],
+  ['Task ID', 'bots.activity.actionFailure.reasons.taskNotFound'],
+  ['task_id is not an active task owned by goal_id.', 'bots.activity.actionFailure.reasons.taskNotFound'],
+];
+
+const ACTION_FAILURE_CODE_KEYS: Readonly<Record<string, string>> = {
+  NOT_FOUND: 'bots.activity.actionFailure.codes.NOT_FOUND',
+  CONFLICT: 'bots.activity.actionFailure.codes.CONFLICT',
+  PAUSED_GOAL: 'bots.activity.actionFailure.codes.PAUSED_GOAL',
+  INVALID_ARGS: 'bots.activity.actionFailure.codes.INVALID_ARGS',
+  PERMISSION_DENIED: 'bots.activity.actionFailure.codes.PERMISSION_DENIED',
+  TOOL_UNAVAILABLE: 'bots.activity.actionFailure.codes.TOOL_UNAVAILABLE',
+};
+
+function translateKeyOrFallback(t: (key: string) => string, key: string | undefined): string | undefined {
+  if (!key) return undefined;
+  const translated = t(key);
+  return translated === key ? undefined : translated;
+}
+
+export function formatAgentBotActionFailureLine(
+  failure: AgentBotActionFailure,
+  t: (key: string) => string,
+): string {
+  const toolLabel = translateKeyOrFallback(t, `bots.activity.actionFailure.tools.${failure.tool}`) ?? failure.tool;
+  const sanitized = failure.reason.replace(/[\[\]<>\r\n]/g, ' ').trim().slice(0, 240);
+  const matchedReasonKey = ACTION_FAILURE_REASON_KEYS.find(([prefix]) => sanitized.startsWith(prefix))?.[1];
+  const reason = translateKeyOrFallback(t, matchedReasonKey)
+    ?? translateKeyOrFallback(t, ACTION_FAILURE_CODE_KEYS[failure.errorCode])
+    ?? sanitized;
+  return `- ${toolLabel} · ${reason}`;
+}
+
 function matchesJsonSchemaType(value: unknown, expected: string): boolean {
   if (expected === 'null') return value === null;
   if (expected === 'array') return Array.isArray(value);
@@ -514,7 +553,10 @@ export function createAgentBotTurnProposalBuffer(context: MainChatToolContext) {
         return reject('INVALID_ARGS', 'Unsupported control action.');
       }
       const goal = goalMap.get(goalId);
-      if (!goal || !context.appendableGoalIds.has(goalId)) {
+      if (!goal) {
+        return reject('NOT_FOUND', `Unknown goal_id: ${goalId}. Verify the exact goal_id from the current list or read_reference.`);
+      }
+      if (!context.appendableGoalIds.has(goalId)) {
         return reject('CONFLICT', 'Goal is unavailable or currently closing out.');
       }
       if (goal.closeoutInProgress) {
@@ -715,7 +757,10 @@ export function createAgentBotTurnProposalBuffer(context: MainChatToolContext) {
       }
 
       const goal = goalMap.get(goalId!);
-      if (!goal || !context.appendableGoalIds.has(goalId!)) {
+      if (!goal) {
+        return reject('NOT_FOUND', `Unknown goal_id: ${goalId}. Verify the exact goal_id from the current list or read_reference.`);
+      }
+      if (!context.appendableGoalIds.has(goalId!)) {
         return reject('CONFLICT', 'Goal is unavailable or currently closing out.');
       }
       if (goal.followUp?.state === 'paused') {

@@ -16704,6 +16704,22 @@
           "control_goal": "Goal action",
           "open_task": "Open execution",
           "submit_follow_ups": "Follow-up update"
+        },
+        "reasons": {
+          "goalNotFound": "Goal not found. The goal ID may be wrong; retry or ask to create a new goal.",
+          "goalUnavailable": "This goal is unavailable or currently closing out.",
+          "goalClosing": "This goal is already closing out. Wait for closeout to finish.",
+          "goalPaused": "This goal is paused. Explicitly ask to resume it to continue.",
+          "goalNotRestorable": "This goal is not in the restorable archive.",
+          "taskNotFound": "Execution task not found. Refresh and try again."
+        },
+        "codes": {
+          "NOT_FOUND": "The requested target or execution task could not be found.",
+          "CONFLICT": "This action conflicts with the current state and could not be executed.",
+          "PAUSED_GOAL": "This goal is paused. Explicitly ask to resume it to continue.",
+          "INVALID_ARGS": "Invalid or incomplete action arguments.",
+          "PERMISSION_DENIED": "This action is not allowed in the current context.",
+          "TOOL_UNAVAILABLE": "This action is currently unavailable."
         }
       }
     },

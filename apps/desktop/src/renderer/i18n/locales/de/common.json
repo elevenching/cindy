@@ -16705,6 +16705,22 @@
           "control_goal": "Goal action",
           "open_task": "Open execution",
           "submit_follow_ups": "Follow-up update"
+        },
+        "reasons": {
+          "goalNotFound": "Ziel nicht gefunden. Die Ziel-ID ist möglicherweise falsch; versuche es erneut oder erstelle ein neues Ziel.",
+          "goalUnavailable": "Dieses Ziel ist derzeit nicht verfügbar oder wird gerade abgeschlossen.",
+          "goalClosing": "Dieses Ziel wird bereits abgeschlossen. Warte, bis der Abschluss beendet ist.",
+          "goalPaused": "Dieses Ziel ist pausiert. Bitte ausdrücklich um Fortsetzung.",
+          "goalNotRestorable": "Dieses Ziel befindet sich nicht im wiederherstellbaren Archiv.",
+          "taskNotFound": "Ausführungsaufgabe nicht gefunden. Aktualisiere und versuche es erneut."
+        },
+        "codes": {
+          "NOT_FOUND": "Das angeforderte Ziel oder die Aufgabe wurde nicht gefunden.",
+          "CONFLICT": "Diese Aktion steht im Konflikt mit dem aktuellen Status.",
+          "PAUSED_GOAL": "Dieses Ziel ist pausiert. Bitte ausdrücklich um Fortsetzung.",
+          "INVALID_ARGS": "Ungültige oder unvollständige Aktionsargumente.",
+          "PERMISSION_DENIED": "Diese Aktion ist im aktuellen Kontext nicht erlaubt.",
+          "TOOL_UNAVAILABLE": "Diese Aktion ist derzeit nicht verfügbar."
         }
       }
     },

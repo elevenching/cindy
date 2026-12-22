@@ -1044,6 +1044,15 @@ it('sizes the reply link button for its speaker title instead of the icon-only w
   expect(button.textContent).toBe(title);
 });
 
+it('releases focus after opening a target from the reply link so the hover footer can hide again', () => {
+  render(<AgentBotActivityReplyLink sessionId="lead-1" botId="bot-1" rootId="a" speakerLabel="Target" />);
+  const button = screen.getByRole('button', { name: 'bots.duplex.viewActivity · Target' });
+  button.focus();
+  expect(document.activeElement).toBe(button);
+  fireEvent.click(button);
+  expect(document.activeElement).not.toBe(button);
+});
+
 it('quotes only each activity’s own verbatim part slice in BotChatReplyTarget while keeping attachments and locate target', () => {
   const part1 = '1. Audit A closeout';
   const part2 = '2. Check supplement disappearance';

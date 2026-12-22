@@ -84,8 +84,9 @@ export function AgentBotActivityReplyLink({ botId, sessionId, rootId, speakerLab
   const label = speakerLabel ? action + ' · ' + speakerLabel : action;
   return <ActivityFooter align="start" revealOnHover>
     <button type="button" className={speakerLabel ? activityTitleButtonClass : activityIconButtonClass}
-      aria-label={label} title={label} onClick={() => {
+      aria-label={label} title={label} onClick={event => {
         void openActivity({ botId, sessionId }, rootId).catch(() => toast.error(t('bots.dmThread.openFailed')));
+        event.currentTarget.blur();
       }}>
       <Target size={14} aria-hidden />
       {speakerLabel && <span className="min-w-0 max-w-[min(28rem,60vw)] truncate text-left" title={speakerLabel}>{speakerLabel}</span>}

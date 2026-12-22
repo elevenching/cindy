@@ -16683,6 +16683,22 @@
           "control_goal": "Goal action",
           "open_task": "Open execution",
           "submit_follow_ups": "Follow-up update"
+        },
+        "reasons": {
+          "goalNotFound": "Target tidak ditemukan. ID target mungkin salah; coba lagi atau buat target baru.",
+          "goalUnavailable": "Target ini sedang tidak tersedia atau sedang ditutup.",
+          "goalClosing": "Target ini sedang dalam proses penutupan. Tunggu hingga selesai.",
+          "goalPaused": "Target ini dijeda. Minta secara eksplisit untuk melanjutkannya.",
+          "goalNotRestorable": "Target ini tidak berada di arsip yang dapat dipulihkan.",
+          "taskNotFound": "Tugas eksekusi tidak ditemukan. Muat ulang dan coba lagi."
+        },
+        "codes": {
+          "NOT_FOUND": "Target atau tugas yang diminta tidak ditemukan.",
+          "CONFLICT": "Tindakan ini bertentangan dengan status saat ini.",
+          "PAUSED_GOAL": "Target ini dijeda. Minta secara eksplisit untuk melanjutkannya.",
+          "INVALID_ARGS": "Argumen tindakan tidak valid atau tidak lengkap.",
+          "PERMISSION_DENIED": "Tindakan ini tidak diizinkan dalam konteks saat ini.",
+          "TOOL_UNAVAILABLE": "Tindakan ini saat ini tidak tersedia."
         }
       }
     },
