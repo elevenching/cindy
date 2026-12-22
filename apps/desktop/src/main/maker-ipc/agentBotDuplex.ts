@@ -104,7 +104,9 @@ export type RouteTarget = ({ activityId: string; intent?: AgentBotTargetIntent }
   resumeFrom?: AgentBotInputTarget['resumeFrom'];
   goalUpdate?: AgentBotInputTarget['goalUpdate'];
   directSession?: AgentBotInputTarget['directSession'];
+  instruction?: string;
   part?: string;
+  sharedRequest?: true;
   assignment?: AgentBotInputTarget['assignment'];
   context?: AgentBotRouteContext;
   attachmentIds?: string[];
@@ -786,7 +788,7 @@ function summarizeActivity(activity: Activity): ActivitySummary {
       projects: activity.projects,
     }),
     ...(activity.inputs.some(entry => entry.target?.directSession && entry.target.new) && { dispatchPending: true }),
-    pendingInputs: activity.sealed || activity.toolStarted ? [] : activity.inputs.filter(entry => !entry.target?.part && !entry.target?.assignment).map(({ input }) => ({
+    pendingInputs: activity.sealed || activity.toolStarted ? [] : activity.inputs.filter(entry => !entry.target?.instruction && !entry.target?.part && !entry.target?.assignment).map(({ input }) => ({
       id: input.clientId, text: input.text || input.attachmentNames?.join(', ') || '',
     })),
     conclusion: note,
@@ -981,10 +983,13 @@ export function createAgentBotDuplex(ownerBurstMs = 0) {
       const split = headIntent || activity.inputs[0]?.target?.directSession || activity.inputs[0]?.input.receipt
         ? 1
         : activity.inputs.findIndex(entry => Boolean(entry.input.receipt || entry.target?.directSession || entry.target?.intent || entry.target?.afterDelivery
-          || entry.decisionGroup !== group || entry.target?.assignment || (!group && entry.target?.part)));
+          || entry.decisionGroup !== group || entry.target?.assignment || (!group && (entry.target?.instruction || entry.target?.part))));
       const batch = activity.inputs.slice(0, activity.inputs[0]?.target?.afterDelivery || activity.inputs[0]?.target?.assignment ? 1 : split === -1 ? undefined : Math.max(1, split));
       const { ports } = batch[batch.length - 1]!;
-      const inputs = batch.map(({ input, target }) => target?.part ? { ...input, part: target.part } : input);
+      const inputs = batch.map(({ input, target }) => {
+        const text = target?.instruction?.trim() || target?.part;
+        return text ? { ...input, part: text } : input;
+      });
       const version = activity.version;
       activity.toolStarted = false;
       if (headIntent) activity.closing = true;
@@ -1316,6 +1321,8 @@ export function createAgentBotDuplex(ownerBurstMs = 0) {
           ...(target.directSession && { directSession: target.directSession }),
           ...(target.resumeFrom && { resumeFrom: target.resumeFrom }),
           ...(target.goalUpdate && { goalUpdate: target.goalUpdate }),
+          ...(target.instruction && { instruction: target.instruction }),
+          ...(target.sharedRequest && { sharedRequest: true }),
           part: target.part, context: target.context, attachmentIds: target.attachmentIds, useQuote: target.useQuote,
           groupScope: grants.get(rootId)?.scope ?? target.groupScope,
           state: 'running',
@@ -1452,7 +1459,7 @@ export function createAgentBotDuplex(ownerBurstMs = 0) {
           for (const activity of chat.activities.values()) {
             if (activity === target || activity.sealed || activity.toolStarted || activity.project) continue;
             const movable = activity.inputs.filter(entry => !entry.input.receipt && !entry.input.activityRootId
-              && !entry.input.replyToClientId && !entry.input.attachmentNames?.length && !entry.target?.part && !entry.target?.assignment
+              && !entry.input.replyToClientId && !entry.input.attachmentNames?.length && !entry.target?.instruction && !entry.target?.part && !entry.target?.assignment
               && !entry.target?.directSession && !entry.target?.intent && !entry.target?.afterDelivery && !entry.target?.correlationId && !entry.target?.attachmentIds
               && !entry.target?.context?.constraints?.length && !entry.target?.context?.messages?.length && !entry.target?.context?.userQuotes?.length
               && moves.includes(entry.input.clientId));

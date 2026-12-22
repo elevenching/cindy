@@ -7,6 +7,7 @@ import type { LocalAgentOpen } from '../local-agent/server.js';
 import type { ActivitySummary, AgentBotActionFailure, AgentBotRoutingMessage, Route, RouteTarget } from './agentBotDuplex.js';
 import type { DirectTools } from './agentBotDirect.js';
 import { agentBotDecisionObject, isCloseoutRefused, isJsonObjectOutput, isUnconditionalCloseoutBlocked } from './agentBotDecision.js';
+import { losesInstructionBoundary } from './agentBotAssignment.js';
 import { readGoalFollowUps, type GoalFollowUp } from './agentBotGoalFollowUpCore.js';
 
 export type AgentBotToolSpec = LocalAgentOpen['tools'][number];
@@ -55,13 +56,19 @@ export const AGENT_BOT_MAIN_CHAT_TOOL_SPECS: readonly AgentBotToolSpec[] = [
           enum: ['closeout', 'closeout_and_archive'],
           description: 'Set only for an unambiguous, unconditional owner instruction to close out after delivery. Omit for questions, negations, or conditional phrasing.',
         },
-        part: { type: 'string', description: 'Verbatim slice of the current user message when splitting multiple independent tasks.' },
-        constraints: { type: 'array', items: { type: 'string' }, description: 'Exact verbatim shared constraints outside part.' },
-        context_goal_ids: { type: 'array', items: { type: 'string' } },
-        context_message_ids: { type: 'array', items: { type: 'string' } },
-        attachment_ids: { type: 'array', items: { type: 'string' } },
+        instruction: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 8000,
+          description: 'Faithful task-specific instruction decomposed from the user intent. Required for each dispatch_task when splitting a single user message into multiple targets (unless shared_request=true for new goals). Include only what belongs to this target; do not infer, expand scope, add requirements, or mix sibling instructions.',
+        },
+        part: { type: 'string', minLength: 1, maxLength: 8000, description: 'Legacy verbatim slice of the current user message when splitting multiple independent tasks; prefer instruction for intent-based decomposition.' },
+        constraints: { type: 'array', maxItems: 8, items: { type: 'string', minLength: 1, maxLength: 800 }, description: 'Exact unique verbatim shared constraints from the current user message, passed separately as a string array (never a plain string or paraphrased summary).' },
+        context_goal_ids: { type: 'array', items: { type: 'string', minLength: 1, maxLength: 256 } },
+        context_message_ids: { type: 'array', items: { type: 'string', minLength: 1, maxLength: 256 } },
+        attachment_ids: { type: 'array', items: { type: 'string', minLength: 1, maxLength: 256 } },
         use_quote: { type: 'boolean' },
-        shared_request: { type: 'boolean' },
+        shared_request: { type: 'boolean', description: 'Set true only when multiple new_goal dispatch_task actions intentionally share the full user request without instruction or part.' },
         collaboration_mode: { type: 'string', enum: ['independent', 'round_robin', 'compete_and_review'] },
         collaboration_role: { type: 'string', enum: ['participant', 'moderator', 'reviewer'] },
         speaker_label: { type: 'string' },
@@ -152,8 +159,90 @@ export const AGENT_BOT_MAIN_CHAT_READ_TOOL_SPECS: readonly AgentBotToolSpec[] = 
 );
 
 const ACTION_TOOL_NAME_SET = new Set<string>(AGENT_BOT_MAIN_CHAT_ACTION_TOOL_NAMES);
+const TOOL_SPEC_MAP = new Map<string, AgentBotToolSpec>(
+  AGENT_BOT_MAIN_CHAT_TOOL_SPECS.map(spec => [spec.name, spec]),
+);
 const ACTIONS_FENCE_START_RE = /(?:^|\r?\n)`{3}cindy-actions[ \t]*\r?\n/i;
 const MAX_EMBEDDED_ACTIONS = 24;
+
+type JsonSchemaObject = {
+  type?: string | readonly string[];
+  enum?: readonly unknown[];
+  minLength?: number;
+  maxLength?: number;
+  minItems?: number;
+  maxItems?: number;
+  items?: JsonSchemaObject;
+  required?: readonly string[];
+  properties?: Readonly<Record<string, JsonSchemaObject>>;
+  additionalProperties?: boolean;
+};
+
+function matchesJsonSchemaType(value: unknown, expected: string): boolean {
+  if (expected === 'null') return value === null;
+  if (expected === 'array') return Array.isArray(value);
+  if (expected === 'object') return isRecord(value);
+  if (expected === 'integer') return typeof value === 'number' && Number.isInteger(value);
+  return typeof value === expected;
+}
+
+function validateJsonSchema(value: unknown, schema: JsonSchemaObject, label: string): string | undefined {
+  if (schema.type !== undefined) {
+    const allowed = Array.isArray(schema.type) ? schema.type : [schema.type];
+    if (!allowed.some(expected => matchesJsonSchemaType(value, expected))) {
+      return `${label} must be of type ${allowed.join('|')}.`;
+    }
+  }
+  if (schema.enum && !schema.enum.includes(value)) {
+    return `${label} must be one of: ${schema.enum.map(item => JSON.stringify(item)).join(', ')}.`;
+  }
+  if (typeof value === 'string') {
+    if (schema.minLength !== undefined && value.length < schema.minLength) {
+      return `${label} must be at least ${schema.minLength} characters.`;
+    }
+    if (schema.maxLength !== undefined && value.length > schema.maxLength) {
+      return `${label} must be at most ${schema.maxLength} characters.`;
+    }
+  }
+  if (Array.isArray(value)) {
+    if (schema.minItems !== undefined && value.length < schema.minItems) {
+      return `${label} must contain at least ${schema.minItems} item(s).`;
+    }
+    if (schema.maxItems !== undefined && value.length > schema.maxItems) {
+      return `${label} must contain at most ${schema.maxItems} item(s).`;
+    }
+    if (schema.items) {
+      for (let i = 0; i < value.length; i += 1) {
+        const error = validateJsonSchema(value[i], schema.items, `${label}[${i}]`);
+        if (error) return error;
+      }
+    }
+  }
+  if (isRecord(value)) {
+    if (schema.required) {
+      for (const field of schema.required) {
+        if (!Object.hasOwn(value, field) || value[field] === undefined) {
+          return `${label}.${field} is required.`;
+        }
+      }
+    }
+    if (schema.properties) {
+      for (const [key, propValue] of Object.entries(value)) {
+        if (propValue === undefined) continue;
+        const propSchema = schema.properties[key];
+        if (!propSchema) {
+          if (schema.additionalProperties === false) {
+            return `Unexpected property "${label}.${key}".`;
+          }
+          continue;
+        }
+        const error = validateJsonSchema(propValue, propSchema, `${label}.${key}`);
+        if (error) return error;
+      }
+    }
+  }
+  return undefined;
+}
 
 export interface SplitEmbeddedActionsResult {
   replyText: string;
@@ -256,6 +345,23 @@ export async function evaluateEmbeddedAgentBotActions(
       route: { ...('targets' in compiled ? compiled : { targets: [], moveInputIds: [] }), actionFailures: failures },
     };
   }
+  const dispatchEntries = actions.filter((entry): entry is Record<string, unknown> =>
+    isRecord(entry) && entry.tool === 'dispatch_task');
+  const multiDispatch = dispatchEntries.length > 1;
+  const inputTextTrimmed = buffer.inputText.trim();
+  const isReceipt = buffer.isReceipt();
+  const hasAttachments = buffer.hasAttachments();
+  const allSharedNew = multiDispatch && !isReceipt && dispatchEntries.every(entry =>
+    entry.shared_request === true
+    && isRecord(entry.new_goal)
+    && entry.goal_id === undefined
+    && entry.instruction === undefined
+    && entry.part === undefined);
+  const hasAnyScopedDispatch = multiDispatch && !isReceipt && dispatchEntries.some(entry => {
+    const chosen = trimText(entry.instruction, 8000) ?? trimText(entry.part, 8000);
+    return Boolean(chosen && chosen !== inputTextTrimmed);
+  });
+
   for (const entry of actions) {
     if (!isRecord(entry) || typeof entry.tool !== 'string') {
       failures.push({
@@ -276,7 +382,78 @@ export async function evaluateEmbeddedAgentBotActions(
     }
     const goalId = trimText(rawArgs.goal_id, 256);
     const taskId = trimText(rawArgs.task_id, 256);
-    const result = await buffer.invoke(tool, rawArgs);
+    if (tool === 'dispatch_task' && !isReceipt) {
+      const spec = TOOL_SPEC_MAP.get(tool);
+      const schemaError = spec ? validateJsonSchema(rawArgs, spec.parameters as JsonSchemaObject, tool) : undefined;
+      if (schemaError) {
+        failures.push({
+          tool,
+          ...(goalId && { goalId }),
+          ...(taskId && { taskId }),
+          errorCode: 'INVALID_ARGS',
+          reason: schemaError,
+        });
+        continue;
+      }
+      if (rawArgs.shared_request === true && !allSharedNew) {
+        failures.push({
+          tool,
+          ...(goalId && { goalId }),
+          ...(taskId && { taskId }),
+          errorCode: 'INVALID_ARGS',
+          reason: 'shared_request=true is only allowed when multiple dispatch_task actions all create new goals without instruction or part.',
+        });
+        continue;
+      }
+      if (multiDispatch) {
+        if (hasAttachments && rawArgs.attachment_ids === undefined) {
+          failures.push({
+            tool,
+            ...(goalId && { goalId }),
+            ...(taskId && { taskId }),
+            errorCode: 'INVALID_ARGS',
+            reason: 'Split dispatch_task actions on a message with attachments must explicitly specify attachment_ids (use [] if none are needed).',
+          });
+          continue;
+        }
+        if (!allSharedNew) {
+          const instructionText = trimText(rawArgs.instruction, 8000);
+          const partText = trimText(rawArgs.part, 8000);
+          const chosen = instructionText ?? partText;
+          if (!chosen) {
+            failures.push({
+              tool,
+              ...(goalId && { goalId }),
+              ...(taskId && { taskId }),
+              errorCode: 'INVALID_ARGS',
+              reason: 'Multiple dispatch_task actions in one message require each action to supply its own instruction (or verbatim part), unless shared_request=true for new goals.',
+            });
+            continue;
+          }
+          if (isRecord(rawArgs.new_goal) && chosen === inputTextTrimmed) {
+            failures.push({
+              tool,
+              ...(goalId && { goalId }),
+              ...(taskId && { taskId }),
+              errorCode: 'INVALID_ARGS',
+              reason: 'New goals in a multi-target message must supply a task-specific instruction or set shared_request=true.',
+            });
+            continue;
+          }
+          if (!isRecord(rawArgs.new_goal) && hasAnyScopedDispatch && chosen === inputTextTrimmed) {
+            failures.push({
+              tool,
+              ...(goalId && { goalId }),
+              ...(taskId && { taskId }),
+              errorCode: 'INVALID_ARGS',
+              reason: 'Each task in a split multi-target message must supply its own instruction instead of the full original message.',
+            });
+            continue;
+          }
+        }
+      }
+    }
+    const result = await buffer.invoke(tool, rawArgs, allSharedNew && tool === 'dispatch_task' ? { sharedRequestValidated: true } : undefined);
     if (!result.ok) {
       failures.push({
         tool,
@@ -375,8 +552,17 @@ export function createAgentBotTurnProposalBuffer(context: MainChatToolContext) {
     return { ok: true, staged: true, proposal_id };
   };
 
-  const invoke = async (name: string, rawArgs: Record<string, unknown>): Promise<ToolResult> => {
+  const invoke = async (
+    name: string,
+    rawArgs: Record<string, unknown>,
+    invokeOptions?: { sharedRequestValidated?: boolean },
+  ): Promise<ToolResult> => {
     if (!isRecord(rawArgs)) return reject('INVALID_ARGS', 'Arguments must be an object.');
+    const spec = TOOL_SPEC_MAP.get(name);
+    if (spec) {
+      const schemaError = validateJsonSchema(rawArgs, spec.parameters as JsonSchemaObject, name);
+      if (schemaError) return reject('INVALID_ARGS', schemaError);
+    }
 
     if (name === 'read_reference') {
       const kind = rawArgs.kind;
@@ -575,18 +761,27 @@ export function createAgentBotTurnProposalBuffer(context: MainChatToolContext) {
       if (newGoal && context.lockedGoalId) {
         return reject('PERMISSION_DENIED', 'Cannot create a new goal on a locked turn.');
       }
-      const part = trimText(rawArgs.part, 8000);
-      if (part && !context.inputText.includes(part)) {
-        return reject('INVALID_ARGS', 'part must appear verbatim in the current user message.');
+      const instruction = trimText(rawArgs.instruction, 8000);
+      if (rawArgs.instruction !== undefined && !instruction) {
+        return reject('INVALID_ARGS', 'instruction must be a non-empty string.');
       }
-      const constraintsRaw = Array.isArray(rawArgs.constraints)
-        ? rawArgs.constraints.filter((v): v is string => typeof v === 'string') : undefined;
+      const part = trimText(rawArgs.part, 8000);
+      if (rawArgs.part !== undefined && !part) {
+        return reject('INVALID_ARGS', 'part must be a non-empty verbatim slice of the current user message.');
+      }
+      if (part && (!context.inputText.includes(part) || losesInstructionBoundary(context.inputText, part))) {
+        return reject('INVALID_ARGS', 'part must appear verbatim in the current user message without breaking its instruction boundary.');
+      }
+      if (rawArgs.shared_request === true && !invokeOptions?.sharedRequestValidated) {
+        return reject('INVALID_ARGS', 'shared_request=true is only allowed when multiple dispatch_task actions all create new goals without instruction or part.');
+      }
+      const sharedRequest = rawArgs.shared_request === true && invokeOptions?.sharedRequestValidated ? true : undefined;
+      const constraintsRaw = rawArgs.constraints as string[] | undefined;
       const constraintRefs = exactRefs(context.inputText, constraintsRaw)?.map(ref => ({ ...ref, inputId: context.inputId }));
       if (constraintsRaw?.length && !constraintRefs) {
         return reject('INVALID_ARGS', 'Each constraint must be a unique verbatim slice of the current user message.');
       }
-      const attachmentIds = Array.isArray(rawArgs.attachment_ids)
-        ? rawArgs.attachment_ids.filter((v): v is string => typeof v === 'string') : undefined;
+      const attachmentIds = rawArgs.attachment_ids as string[] | undefined;
       if (attachmentIds?.some(id => !context.attachmentIds?.has(id))) {
         return reject('INVALID_ARGS', 'Attachment ID is not available for this message.');
       }
@@ -599,11 +794,12 @@ export function createAgentBotTurnProposalBuffer(context: MainChatToolContext) {
       }
       const afterDelivery = rawArgs.after_delivery === 'closeout' || rawArgs.after_delivery === 'closeout_and_archive'
         ? rawArgs.after_delivery : undefined;
-      if (afterDelivery && isUnconditionalCloseoutBlocked(part ?? context.inputText, afterDelivery === 'closeout_and_archive')) {
+      if (afterDelivery && (isUnconditionalCloseoutBlocked(part ?? context.inputText, afterDelivery === 'closeout_and_archive')
+        || (instruction && isUnconditionalCloseoutBlocked(instruction, afterDelivery === 'closeout_and_archive')))) {
         return reject('INVALID_ARGS', 'Conditional, questioning, or negated phrasing cannot set after_delivery. Omit after_delivery or ask for confirmation first.');
       }
-      const ctxGoalIds = Array.isArray(rawArgs.context_goal_ids) ? rawArgs.context_goal_ids.filter((v): v is string => typeof v === 'string') : [];
-      const ctxMsgIds = Array.isArray(rawArgs.context_message_ids) ? rawArgs.context_message_ids.filter((v): v is string => typeof v === 'string') : [];
+      const ctxGoalIds = (rawArgs.context_goal_ids as string[] | undefined) ?? [];
+      const ctxMsgIds = (rawArgs.context_message_ids as string[] | undefined) ?? [];
       if (ctxMsgIds.some(id => !messageMap.has(id))) {
         return reject('NOT_FOUND', 'One or more context_message_ids are unavailable.');
       }
@@ -657,8 +853,10 @@ export function createAgentBotTurnProposalBuffer(context: MainChatToolContext) {
           new: { kind, goal: title },
           directSession,
           goalUpdate,
+          ...(instruction && { instruction }),
           ...(part && { part }),
-          ...(attachmentIds?.length && { attachmentIds }),
+          ...(sharedRequest && { sharedRequest: true }),
+          ...(attachmentIds !== undefined && { attachmentIds }),
           ...(rawArgs.use_quote === true && context.quotedMessageId && { useQuote: true }),
           ...(afterDelivery && { afterDelivery }),
           ...((ctxGoalIds.length || ctxMsgIds.length || constraintRefs?.length) && {
@@ -671,7 +869,7 @@ export function createAgentBotTurnProposalBuffer(context: MainChatToolContext) {
           }),
           ...identity,
         };
-        return stage(`dispatch:new:${kind}:${title}:${part ?? ''}:${projectPath ?? 'standalone'}`, () => {
+        return stage(`dispatch:new:${kind}:${title}:${instruction ?? part ?? ''}:${projectPath ?? 'standalone'}`, () => {
           targets.push(target);
         });
       }
@@ -714,8 +912,9 @@ export function createAgentBotTurnProposalBuffer(context: MainChatToolContext) {
         directSession,
         ...(resumeFrom && { resumeFrom }),
         ...(goalUpdate && { goalUpdate }),
+        ...(instruction && { instruction }),
         ...(part && { part }),
-        ...(attachmentIds?.length && { attachmentIds }),
+        ...(attachmentIds !== undefined && { attachmentIds }),
         ...(rawArgs.use_quote === true && context.quotedMessageId && { useQuote: true }),
         ...(afterDelivery && { afterDelivery }),
         ...((ctxGoalIds.length || ctxMsgIds.length || constraintRefs?.length) && {
@@ -728,7 +927,7 @@ export function createAgentBotTurnProposalBuffer(context: MainChatToolContext) {
         }),
         ...identity,
       };
-      return stage(`dispatch:goal:${goal.id}:${taskId ?? ''}:${part ?? ''}:${afterDelivery ?? ''}`, () => {
+      return stage(`dispatch:goal:${goal.id}:${taskId ?? ''}:${instruction ?? part ?? ''}:${afterDelivery ?? ''}`, () => {
         targets.push(target);
       });
     }
@@ -766,6 +965,9 @@ export function createAgentBotTurnProposalBuffer(context: MainChatToolContext) {
 
   return {
     invoke,
+    inputText: context.inputText,
+    isReceipt: () => Boolean(context.receipt),
+    hasAttachments: () => Boolean(context.attachmentIds?.size),
     hasProposals: () => proposalCount > 0,
     compile(replyText: string): Route {
       const reply = extractCompiledReply(replyText);

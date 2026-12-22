@@ -689,7 +689,7 @@ function applyCorrections(rows: BatchRow[], requests: AgentBotRoutingOptions[], 
 
 function resolveDirectRoutingPrompt(useMainChatTools?: boolean) {
   const instructions = buildDirectInstructions(Boolean(useMainChatTools));
-  const instructionHash = digest(useMainChatTools ? [instructions, 'main-chat-tools-v4'] : instructions);
+  const instructionHash = digest(useMainChatTools ? [instructions, 'main-chat-tools-v5'] : instructions);
   return { instructions, instructionHash };
 }
 

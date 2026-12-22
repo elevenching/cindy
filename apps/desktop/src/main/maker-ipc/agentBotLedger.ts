@@ -391,16 +391,41 @@ export async function readAgentBotCloseoutMaterial(
     }),
   });
   const original = extractPlainText(source.content);
-  const authoredText = target.part === undefined || original.includes(target.part) ? target.part ?? original : undefined;
+  const mixed = (binding?.targets?.length ?? 0) > 1;
+  const authoredText = resolveAgentBotTargetText(target, original, mixed);
   return { files, background, authoredText };
 }
 
-export function directContinuationText(target: AgentBotInputTarget, original: string, inputId: string, childSessionId: string) {
+export function resolveAgentBotTargetText(
+  target: Pick<AgentBotInputTarget, 'instruction' | 'part' | 'sharedRequest'>,
+  original: string,
+  mixed: boolean,
+): string | undefined {
+  if (typeof target.instruction === 'string') {
+    const trimmed = target.instruction.trim();
+    return trimmed || undefined;
+  }
+  if (target.part !== undefined) {
+    return original.includes(target.part) && target.part.trim() ? target.part : undefined;
+  }
+  if (target.sharedRequest || !mixed) {
+    return original;
+  }
+  return undefined;
+}
+
+export function directContinuationText(
+  target: AgentBotInputTarget,
+  original: string,
+  inputId: string,
+  childSessionId: string,
+  options?: { mixed?: boolean },
+) {
   const direct = target.directSession;
   if (!direct || target.intent || target.afterDelivery || target.new
     || !('current' in direct ? direct.current === true : 'sessionId' in direct && direct.sessionId === childSessionId)) return;
-  const part = target.part ?? original;
-  if (!part.trim() || !original.includes(part)) return;
+  const part = resolveAgentBotTargetText(target, original, Boolean(options?.mixed));
+  if (!part?.trim()) return;
   const clauses = [part];
   for (const ref of target.context?.constraints ?? []) {
     if (ref.inputId !== inputId || !Number.isSafeInteger(ref.start) || !Number.isSafeInteger(ref.end)
@@ -424,13 +449,14 @@ export async function readAgentBotContinuationOwnerText(owner: Ledger, scope: {
   if (!row || !target || binding?.receipt || binding?.systemEvent
     || (target.state !== 'running' && target.state !== 'completed')) return;
   const original = extractPlainText(row.content);
+  const mixed = (binding?.targets?.length ?? 0) > 1;
   if (target.directSession && scope.childSessionId && !target.intent && !target.afterDelivery) {
-    return directContinuationText(target, original, sourceClientId, scope.childSessionId);
+    return directContinuationText(target, original, sourceClientId, scope.childSessionId, { mixed });
   }
   const explicitCloseout = target.intent === 'closeout' || target.intent === 'closeout_only';
   if (!explicitCloseout && (!target.afterDelivery || target.afterDeliveryPermission !== scope.permissionMode)) return;
-  if (!original.trim() || (target.part !== undefined && !original.includes(target.part))) return;
-  return target.part ?? original;
+  if (!original.trim()) return;
+  return resolveAgentBotTargetText(target, original, mixed);
 }
 
 export async function readAgentBotGoalVersion(
@@ -571,8 +597,9 @@ function userSource(id: string, content: string, meta?: ParallelBuddyMeta) {
     && Boolean(extractPlainText(content).trim());
   return {
     ...(quotable && { quotable: true as const }),
-    ...((targets.length > 1 || targets[0]?.part) && { parts: targets.map(target => ({
-      activityId: target.rootId, part: target.part,
+    ...((targets.length > 1 || targets[0]?.part || targets[0]?.instruction) && { parts: targets.map(target => ({
+      activityId: target.rootId,
+      part: target.instruction?.trim() || target.part,
       conditions: target.context?.constraints?.filter(ref => ref.inputId === id).map(({ start, end }) => ({ start, end })),
     })) }),
   };
@@ -684,7 +711,8 @@ export function indexAgentBotTurns(rows: readonly {
       .map(target => ({
         rootId: target.rootId,
         inputId,
-        ownerText: target.part?.trim() || fullText,
+        ownerText: target.instruction?.trim() || target.part?.trim()
+          || ((meta.targets?.length ?? 0) > 1 && !target.sharedRequest ? '' : fullText),
         ...answers.get(key(target.rootId, inputId)),
       }));
   });
@@ -732,8 +760,11 @@ export async function visibleDuplexGoals(owner: Ledger, sessionId: string, rootI
         }
         return text.slice(ref.start, ref.end);
       });
-      return [{ id: row.id, text: target.part ?? ownerText, ownerText, constraints, target,
-        pinned: body.activityRootId === rootId, mixed: (binding.targets?.length ?? 0) > 1, primaryRootId: binding.rootId, state: row.state,
+      const mixed = (binding?.targets?.length ?? 0) > 1;
+      const resolvedText = resolveAgentBotTargetText(target, ownerText, mixed);
+      return [{ id: row.id, text: resolvedText ?? '', ownerText, constraints, target,
+        ...(resolvedText === undefined && { missingInstruction: true as const }),
+        pinned: body.activityRootId === rootId, mixed, primaryRootId: binding.rootId, state: row.state,
         startupContinuationId: target.startupContinuationId, quotedClientId: readQuote ? body.replyQuote?.clientId : undefined,
         files: selectAgentBotAttachments(row.content, attachmentIds, 'input') }];
     });
@@ -852,7 +883,8 @@ export async function readAgentBotBackground(owner: Ledger, input: {
     const answerMeta = readParallelBuddyMeta(answer?.meta);
     const final = answer?.role === 'assistant' && answerMeta?.rootId === ref.rootId
       && answerMeta.inputIds?.includes(ref.inputId) ? answer : undefined;
-    return [{ rootId: ref.rootId, inputId: ref.inputId, ownerText: sourceTarget.part?.trim() || extractPlainText(source.content), createdAt: source.createdAt,
+    return [{ rootId: ref.rootId, inputId: ref.inputId, ownerText: sourceTarget.instruction?.trim() || sourceTarget.part?.trim()
+        || ((readParallelBuddyMeta(source.meta)?.targets?.length ?? 0) > 1 && !sourceTarget.sharedRequest ? '' : extractPlainText(source.content)), createdAt: source.createdAt,
       attachments: selectAgentBotAttachments(source.content, agentBotMaterialScope(readParallelBuddyMeta(source.meta)!, sourceTarget).attachmentIds, 'input').map(({ id, name, url }) => ({ id, name, url })),
       ...(final && { answerId: ref.answerId, answer: extractPlainText(final.content), answerCreatedAt: final.createdAt }) }];
   });
@@ -920,7 +952,8 @@ export async function readAgentBotBackground(owner: Ledger, input: {
         if (explicit && matched.length !== explicit.activityIds.length) throw new Error('A selected main chat assignment changed.');
         return matched.map(entry => ({
           id, role: 'user' as const, createdAt: row.createdAt,
-          text: entry.part?.trim() || extractPlainText(row.content),
+          text: entry.instruction?.trim() || entry.part?.trim()
+            || (meta.targets!.length > 1 && !entry.sharedRequest ? '' : extractPlainText(row.content)),
           rootId: entry.rootId,
           attachments: selectAgentBotAttachments(row.content, agentBotMaterialScope(meta, entry).attachmentIds, 'input')
             .map(({ id, name, url }) => ({ id, name, url })),

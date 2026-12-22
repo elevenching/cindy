@@ -22206,7 +22206,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (!target) throw new Error('The reply lost its input.');
         const posts = await readActivityTurnPosts(owner, sessionId, rootId, input.clientId);
         const unfinished = projects.filter(project => !project.delivery && project.inputIds.includes(input.clientId));
-        return { id: input.clientId, text: target.part ?? input.text, target, silent: target.silent,
+        return { id: input.clientId, text: target.instruction?.trim() || (target.part ?? input.text), target, silent: target.silent,
           duplicate: posts.some(post => !post.formalDelivery && post.content === text),
           formalDeliveryPosted: !target.pendingControl && posts.some(post => post.formalDelivery === 1),
           delegated: unfinished.some(project => project.view.phase !== 'failed'),
@@ -23203,6 +23203,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           const goals = await visibleDuplexGoals(owner, sessionId, batch.rootId);
           const goal = goals.find(item => item.id === source.clientId);
           if (!goal || goal.target.intent) throw new Error('Invalid direct task scope.');
+          if (goal.missingInstruction) {
+            return { statusText: t('bots.duplex.unconfirmed') };
+          }
           const assertDispatch = () => { owner.assertCurrent(); signal.throwIfAborted(); };
           const rootId = batch.rootId;
           const projects = await buddyActivities.listDuplexProjects(sessionId, buddyReceiptPorts(owner), { rootId, exhaustive: true });
@@ -23244,7 +23247,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               && !isSessionSharedTaskActive(task.sessionId)) {
               await requireBatch();
               const binding = { parentSessionId: sessionId, childSessionId: task.sessionId, rootId, sourceClientId: source.clientId };
-              const authoredText = directContinuationText(goal.target, goal.ownerText, source.clientId, task.sessionId);
+              const authoredText = directContinuationText(goal.target, goal.ownerText, source.clientId, task.sessionId, { mixed: goal.mixed });
               const continuation = authoredText && authoredText === forward.authoredText
                 ? buddyReceiptPorts(owner, forward.context, { ...binding, activityId: task.activityId, authoredText,
                   permissionMode: start.session.permissionMode ?? null }) : ports;
@@ -23383,7 +23386,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             ownerText: item.text,
           });
           const request = await captureRequest(sessionId, envelope,
-            { clientId: item.clientId, authoredText: [target?.part ?? item.text,
+            { clientId: item.clientId, authoredText: [target?.instruction?.trim() || (target?.part ?? item.text),
               ...background?.constraints?.map(entry => entry.text) ?? []].join('\n') }, async () => [], true, true);
           const sourceId = 'agent-bot-activity-input:' + item.clientId;
           const files = [

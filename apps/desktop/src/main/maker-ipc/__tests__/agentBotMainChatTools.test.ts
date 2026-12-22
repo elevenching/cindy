@@ -27,6 +27,7 @@ import {
 import { createAgentBotDuplex, readAgentBotRoute, RebatchOwnerInputs, type AgentBotDuplexPorts } from '../agentBotDuplex.js';
 import { agentBotPreparation, routeAgentBotInput } from '../agentBotRoutingHistory.js';
 import { unwrapPlainJsonReplyEnvelope } from '../agentBotDecision.js';
+import { directContinuationText, resolveAgentBotTargetText } from '../agentBotLedger.js';
 
 const baseTools = {
   sessionId: 'main-chat',
@@ -1052,5 +1053,259 @@ describe('single-turn embedded cindy-actions protocol', () => {
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
+  });
+
+  it('decomposes multi-target instructions faithfully and passes assistant context without leaking sibling text', async () => {
+    const rawUserText = '「按需转入任务工作树」按推荐来。\n后面这个目标，按推荐步骤处理。';
+    const worktreeGoalId = 'buddy-parallel:f87aef29-9b0a-4c82-852f-ec75c06c869c';
+    const worktreeTaskId = 'ed4d47d9-4ac9-57bd-ac63-6c2577f5a39f';
+    const planAGoalId = 'buddy-parallel:469ec3f1-0d56-48ed-86f1-950414fc8c3e';
+    const planATaskId = '057854ef-beaf-5ea3-a2a4-6c2a8f5125c7';
+    const priorAssistantId = 'agent-bot-publication:472ebd9b';
+
+    const buffer = createAgentBotTurnProposalBuffer({
+      inputId: 'buddy-parallel:8a225d7c',
+      inputText: rawUserText,
+      activities: [
+        { id: worktreeGoalId, kind: 'project', goal: '提供按需转入任务工作树的规则与工具', status: 'settled', pendingInputs: [] },
+        { id: planAGoalId, kind: 'project', goal: '审查单次回复加动作指令的实现并给出后续修改清单', status: 'settled', pendingInputs: [] },
+      ],
+      appendableGoalIds: new Set([worktreeGoalId, planAGoalId]),
+      messages: [
+        {
+          id: priorAssistantId,
+          role: 'assistant',
+          position: 1,
+          text: '1. 先补两处实现缺口；2. 重启验收；3. 后续改造。另外按需转入任务工作树等你确认。',
+          rootIds: [],
+        },
+      ],
+      sessionTools: {
+        assistant: { name: '工作' },
+        sessionId: 'lead-work',
+        projects: ['/repo/cindy'],
+        tasks: [
+          { activityId: worktreeGoalId, sessionId: worktreeTaskId, title: '工作树', phase: 'reviewing', projectPath: '/repo/cindy', queued: 0, url: 'cindy://session/' + worktreeTaskId },
+          { activityId: planAGoalId, sessionId: planATaskId, title: '方案A', phase: 'reviewing', projectPath: '/repo/cindy', queued: 0, url: 'cindy://session/' + planATaskId },
+        ],
+      },
+    });
+
+    const output = '好的，两件事已分别安排。\n\n```cindy-actions\n' + JSON.stringify({
+      actions: [
+        {
+          tool: 'dispatch_task',
+          goal_id: worktreeGoalId,
+          task_id: worktreeTaskId,
+          instruction: '「按需转入任务工作树」按推荐来。',
+        },
+        {
+          tool: 'dispatch_task',
+          goal_id: planAGoalId,
+          task_id: planATaskId,
+          instruction: '方案 A 后续，按推荐步骤处理。',
+          context_message_ids: [priorAssistantId],
+        },
+      ],
+    }) + '\n```';
+
+    const evaluated = await evaluateEmbeddedAgentBotActions(output, buffer);
+    expect(evaluated.failures).toEqual([]);
+    expect(evaluated.route).toMatchObject({
+      reply: '好的，两件事已分别安排。',
+      targets: [
+        {
+          activityId: worktreeGoalId,
+          directSession: { sessionId: worktreeTaskId },
+          instruction: '「按需转入任务工作树」按推荐来。',
+        },
+        {
+          activityId: planAGoalId,
+          directSession: { sessionId: planATaskId },
+          instruction: '方案 A 后续，按推荐步骤处理。',
+          context: { activities: [], inputs: [], messages: [priorAssistantId] },
+        },
+      ],
+    });
+    const targets = evaluated.route && 'targets' in evaluated.route ? evaluated.route.targets : [];
+    const task1Text = directContinuationText(
+      { ...targets[0]!, rootId: worktreeGoalId, state: 'running' },
+      rawUserText,
+      'buddy-parallel:8a225d7c',
+      worktreeTaskId,
+      { mixed: true },
+    );
+    const task2Text = directContinuationText(
+      { ...targets[1]!, rootId: planAGoalId, state: 'running' },
+      rawUserText,
+      'buddy-parallel:8a225d7c',
+      planATaskId,
+      { mixed: true },
+    );
+    expect(task1Text).toBe('「按需转入任务工作树」按推荐来。');
+    expect(task1Text).not.toContain('后面这个目标');
+    expect(task1Text).not.toBe(rawUserText);
+    expect(task2Text).toBe('方案 A 后续，按推荐步骤处理。');
+    expect(task2Text).not.toContain('按需转入任务工作树');
+    expect(task2Text).not.toBe(rawUserText);
+  });
+
+  it('rejects wrong-type constraints, unknown fields, and over-limit follow_ups in cindy-actions without silent drop', async () => {
+    const buffer = makeBuffer({ inputText: '「按需转入任务工作树」按推荐来。\n后面这个目标，按推荐步骤处理。\n先不改数据库。' });
+    const tooManyFollowUps = Array.from({ length: 25 }, (_, index) => ({
+      goal_id: `goal-${index}`,
+      action: 'waiting',
+      summary: `等待 ${index}`,
+    }));
+    const output = '已收到，正在核验。\n\n```cindy-actions\n' + JSON.stringify({
+      actions: [
+        { tool: 'dispatch_task', goal_id: 'goal-a', task_id: 'task-1', instruction: '处理目标 A', constraints: '改为字符串应被拒绝' },
+        { tool: 'dispatch_task', goal_id: 'goal-a', task_id: 'task-1', instruction: '处理目标 A', constraints: [123] },
+        { tool: 'dispatch_task', goal_id: 'goal-a', task_id: 'task-1', instruction: '处理目标 A', bogus_field: true },
+        { tool: 'manage_goal', action: 'update', goal_id: 'goal-a', title: 'T', description: 'D', extra: 1 },
+        { tool: 'open_task', task_id: 'task-1', extra: true },
+        { tool: 'submit_follow_ups', follow_ups: tooManyFollowUps },
+      ],
+    }) + '\n```';
+
+    const evaluated = await evaluateEmbeddedAgentBotActions(output, buffer);
+    expect(evaluated.route).toMatchObject({
+      reply: '已收到，正在核验。',
+      targets: [],
+    });
+    expect(evaluated.failures).toMatchObject([
+      { tool: 'dispatch_task', goalId: 'goal-a', errorCode: 'INVALID_ARGS', reason: expect.stringContaining('constraints') },
+      { tool: 'dispatch_task', goalId: 'goal-a', errorCode: 'INVALID_ARGS', reason: expect.stringContaining('constraints[0]') },
+      { tool: 'dispatch_task', goalId: 'goal-a', errorCode: 'INVALID_ARGS', reason: expect.stringContaining('bogus_field') },
+      { tool: 'manage_goal', goalId: 'goal-a', errorCode: 'INVALID_ARGS', reason: expect.stringContaining('extra') },
+      { tool: 'open_task', taskId: 'task-1', errorCode: 'INVALID_ARGS', reason: expect.stringContaining('extra') },
+      { tool: 'submit_follow_ups', errorCode: 'INVALID_ARGS', reason: expect.stringContaining('at most 24') },
+    ]);
+  });
+
+  it('rejects unsplit multi-target dispatch_task actions, invalid shared_request, and missing attachment_ids', async () => {
+    const rawUserText = '「按需转入任务工作树」按推荐来。\n后面这个目标，按推荐步骤处理。';
+    const unsplitBuffer = makeBuffer({ inputText: rawUserText, attachmentIds: new Set() });
+    const unsplitOutput = '好的。\n\n```cindy-actions\n' + JSON.stringify({
+      actions: [
+        { tool: 'dispatch_task', goal_id: 'goal-a', task_id: 'task-1' },
+        { tool: 'dispatch_task', goal_id: 'goal-paused', task_id: 'task-2', resume: true },
+      ],
+    }) + '\n```';
+    const unsplit = await evaluateEmbeddedAgentBotActions(unsplitOutput, unsplitBuffer);
+    expect(unsplit.route).toMatchObject({ reply: '好的。', targets: [] });
+    expect(unsplit.failures).toMatchObject([
+      { tool: 'dispatch_task', goalId: 'goal-a', errorCode: 'INVALID_ARGS' },
+      { tool: 'dispatch_task', goalId: 'goal-paused', errorCode: 'INVALID_ARGS' },
+    ]);
+
+    const halfSplitBuffer = makeBuffer({ inputText: rawUserText, attachmentIds: new Set() });
+    const halfSplit = await evaluateEmbeddedAgentBotActions('好的。\n\n```cindy-actions\n' + JSON.stringify({
+      actions: [
+        { tool: 'dispatch_task', goal_id: 'goal-a', task_id: 'task-1', instruction: '处理工作树' },
+        { tool: 'dispatch_task', goal_id: 'goal-paused', task_id: 'task-2', resume: true, instruction: rawUserText },
+      ],
+    }) + '\n```', halfSplitBuffer);
+    expect(halfSplit.failures).toMatchObject([
+      { tool: 'dispatch_task', goalId: 'goal-paused', errorCode: 'INVALID_ARGS' },
+    ]);
+    expect(halfSplit.route && 'targets' in halfSplit.route ? halfSplit.route.targets : []).toHaveLength(1);
+
+    const singleSharedBuffer = makeBuffer({ inputText: '审查这个问题', attachmentIds: new Set() });
+    const singleShared = await evaluateEmbeddedAgentBotActions('好的。\n\n```cindy-actions\n' + JSON.stringify({
+      actions: [{ tool: 'dispatch_task', new_goal: { kind: 'question', title: 'Review' }, project_path: null, shared_request: true }],
+    }) + '\n```', singleSharedBuffer);
+    expect(singleShared.failures).toMatchObject([{ tool: 'dispatch_task', errorCode: 'INVALID_ARGS' }]);
+
+    const validSharedBuffer = makeBuffer({ inputText: '分别从两个视角审查方案', attachmentIds: new Set() });
+    const validShared = await evaluateEmbeddedAgentBotActions('已发起并行审查。\n\n```cindy-actions\n' + JSON.stringify({
+      actions: [
+        { tool: 'dispatch_task', new_goal: { kind: 'question', title: '视角一' }, project_path: null, shared_request: true },
+        { tool: 'dispatch_task', new_goal: { kind: 'question', title: '视角二' }, project_path: null, shared_request: true },
+      ],
+    }) + '\n```', validSharedBuffer);
+    expect(validShared.failures).toEqual([]);
+    expect(validShared.route).toMatchObject({
+      targets: [
+        { new: { kind: 'question', goal: '视角一' }, sharedRequest: true },
+        { new: { kind: 'question', goal: '视角二' }, sharedRequest: true },
+      ],
+    });
+
+    const attachmentBuffer = createAgentBotTurnProposalBuffer({
+      inputId: 'att-split-1',
+      inputText: rawUserText,
+      attachmentIds: new Set(['att-1', 'att-2']),
+      activities: [
+        { id: 'goal-a', kind: 'project', goal: 'Goal A', status: 'settled', pendingInputs: [] },
+        { id: 'goal-b', kind: 'project', goal: 'Goal B', status: 'settled', pendingInputs: [] },
+      ],
+      appendableGoalIds: new Set(['goal-a', 'goal-b']),
+      sessionTools: {
+        ...baseTools,
+        tasks: [
+          { activityId: 'goal-a', sessionId: 'task-1', title: 'T1', phase: 'reviewing', projectPath: '/repo/app', queued: 0, url: 'cindy://session/task-1' },
+          { activityId: 'goal-b', sessionId: 'task-2', title: 'T2', phase: 'reviewing', projectPath: '/repo/app', queued: 0, url: 'cindy://session/task-2' },
+        ],
+      },
+    });
+    const attResult = await evaluateEmbeddedAgentBotActions('好的。\n\n```cindy-actions\n' + JSON.stringify({
+      actions: [
+        { tool: 'dispatch_task', goal_id: 'goal-a', task_id: 'task-1', instruction: '处理工作树', attachment_ids: ['att-1'] },
+        { tool: 'dispatch_task', goal_id: 'goal-b', task_id: 'task-2', instruction: '处理方案 A 后续' },
+      ],
+    }) + '\n```', attachmentBuffer);
+    expect(attResult.failures).toMatchObject([
+      { tool: 'dispatch_task', goalId: 'goal-b', errorCode: 'INVALID_ARGS', reason: expect.stringContaining('attachment_ids') },
+    ]);
+    expect(attResult.route && 'targets' in attResult.route ? attResult.route.targets : []).toHaveLength(1);
+  });
+
+  it('rejects legacy part slices that break instruction boundaries and fails closed in host continuation helpers', async () => {
+    const boundaryBuffer = makeBuffer({ inputText: '不要关闭目标' });
+    expect(await boundaryBuffer.invoke('dispatch_task', {
+      goal_id: 'goal-a',
+      task_id: 'task-1',
+      part: '关闭目标',
+    })).toMatchObject({ ok: false, error_code: 'INVALID_ARGS' });
+
+    const singleBuffer = makeBuffer({ inputText: '只处理这一个目标' });
+    expect(await singleBuffer.invoke('dispatch_task', {
+      goal_id: 'goal-a',
+      task_id: 'task-1',
+    })).toMatchObject({ ok: true, staged: true });
+
+    const original = '「按需转入任务工作树」按推荐来。\n后面这个目标，按推荐步骤处理。\n先不改数据库。';
+    const constraintStart = original.indexOf('先不改数据库。');
+    expect(resolveAgentBotTargetText({ rootId: 'goal-a', state: 'running' } as never, original, true)).toBeUndefined();
+    expect(resolveAgentBotTargetText({ rootId: 'goal-a', state: 'running' } as never, original, false)).toBe(original);
+    expect(resolveAgentBotTargetText({ rootId: 'goal-a', state: 'running', sharedRequest: true } as never, original, true)).toBe(original);
+    expect(directContinuationText(
+      { rootId: 'goal-a', state: 'running', directSession: { sessionId: 'task-1' } },
+      original,
+      'in-1',
+      'task-1',
+      { mixed: true },
+    )).toBeUndefined();
+    expect(directContinuationText(
+      {
+        rootId: 'goal-a',
+        state: 'running',
+        directSession: { sessionId: 'task-1' },
+        instruction: '方案 A 后续，按推荐步骤处理。',
+        context: { activities: [], inputs: [], constraints: [{ inputId: 'in-1', start: constraintStart, end: constraintStart + '先不改数据库。'.length }] },
+      },
+      original,
+      'in-1',
+      'task-1',
+      { mixed: true },
+    )).toBe('方案 A 后续，按推荐步骤处理。\n先不改数据库。');
+
+    expect(directToolInstructions).toContain('instruction');
+    expect(directToolInstructions).toContain('context_message_ids');
+    expect(directToolInstructions).toContain('shared_request');
+    expect(directToolInstructions).toContain('attachment_ids');
+    expect(directToolInstructions).toContain('use_quote');
+    expect(directToolInstructions).toContain('do not infer, expand scope');
   });
 });
