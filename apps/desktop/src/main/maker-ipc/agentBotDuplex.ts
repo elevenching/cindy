@@ -75,7 +75,6 @@ export interface AgentBotRoutingMessage {
   text: string;
   rootIds: readonly string[];
   mainChatAnswer?: boolean;
-  isPrivate?: true;
   answersUserId?: string;
   quotable?: true;
   parts?: readonly { activityId: string; part?: string; conditions?: { start: number; end: number }[] }[];

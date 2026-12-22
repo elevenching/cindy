@@ -42,7 +42,6 @@ export interface AgentBotRouteContext {
   userQuotes?: AgentBotUserQuote[];
   messages?: string[];
   messageScopes?: { id: string; activityIds: string[] }[];
-  messageExcerpts?: { id: string; start: number; end: number }[];
 }
 
 export interface AgentBotContextTurnRef {

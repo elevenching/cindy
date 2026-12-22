@@ -1322,134 +1322,29 @@ describe('single-turn embedded cindy-actions protocol', () => {
     expect(directToolInstructions).toContain('attachment_ids');
     expect(directToolInstructions).toContain('use_quote');
     expect(directToolInstructions).toContain('do not infer, expand scope');
-    expect(directToolInstructions).toContain('DO NOT copy or expand those steps into instruction');
+    expect(directToolInstructions).toContain('self-contained faithful instruction');
+    expect(directToolInstructions).toContain('context_message_ids is optional read-only background');
   });
 
-  it('keeps anaphoric continuation instructions short, isolates multi-goal context_excerpts, and surfaces referencableAssistantMessages', async () => {
-    const rawUserText = '「[复测-A] 甲」按推荐步骤处理。\n后面这个测试目标，也按推荐步骤处理。';
-    const summaryId = 'buddy-activity:result:a00240ff-94dd-5153-aa60-f3b6156cc181';
-    const lineA = '1. [复测-A] 甲：推荐步骤为回复 GAMMA-OK，不做其他操作。';
-    const lineB = '2. [复测-B] 乙：推荐步骤为回复 DELTA-OK，不做其他操作。';
-    const summaryText = lineA + '\n' + lineB;
-    const startA = summaryText.indexOf(lineA);
-    const startB = summaryText.indexOf(lineB);
-    const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-ref-candidates-'));
-    const capturedPayloads: Record<string, unknown>[] = [];
-    try {
-      const route = await routeAgentBotInput({
-        directory,
-        scope: ['main', 'bot', 'ref-candidates'],
-        signal: new AbortController().signal,
-        assertCurrent: async () => {},
-        sessionTools: {
-          assistant: { name: '工作' },
-          sessionId: 'lead-work',
-          projects: [],
-          tasks: [
-            { activityId: 'goal-a', sessionId: 'task-a', title: '甲', phase: 'completed', projectPath: null, queued: 0, url: 'cindy://session/task-a' },
-            { activityId: 'goal-b', sessionId: 'task-b', title: '乙', phase: 'completed', projectPath: null, queued: 0, url: 'cindy://session/task-b' },
-          ],
-        },
-        useMainChatTools: true,
-        activities: [
-          { id: 'goal-a', kind: 'question', goal: '[复测-A] 甲', status: 'settled', pendingInputs: [] },
-          { id: 'goal-b', kind: 'question', goal: '[复测-B] 乙', status: 'settled', pendingInputs: [] },
-        ],
-        messages: [
-          { id: 'user-setup', role: 'user', position: 1, text: '创建甲和乙', rootIds: ['goal-a', 'goal-b'], quotable: true },
-          { id: 'private-msg', role: 'assistant', position: 2, text: '私有思考', rootIds: ['goal-a'], isPrivate: true },
-          { id: 'other-msg', role: 'assistant', position: 3, text: '无关目标结果', rootIds: ['goal-other'] },
-          { id: summaryId, role: 'assistant', position: 4, text: summaryText, rootIds: ['goal-a', 'goal-b'] },
-        ],
-        input: { clientId: 'anaphora-1', text: rawUserText },
-        open: async (_durable, host: HostToolRun) => ({
-          id: 'router-ref-candidates',
-          resumed: false,
-          close: async () => {},
-          async call(method, params) {
-            if (method === 'send') {
-              const raw = (params.parts as { text: string }[])[0]!.text;
-              capturedPayloads.push(JSON.parse(raw) as Record<string, unknown>);
-            }
-            host.emit({
-              type: 'text',
-              data: '已分别交回各自任务执行。\n\n```cindy-actions\n' + JSON.stringify({
-                actions: [
-                  {
-                    tool: 'dispatch_task',
-                    goal_id: 'goal-a',
-                    task_id: 'task-a',
-                    instruction: '「[复测-A] 甲」按推荐步骤处理。',
-                    context_message_ids: [summaryId],
-                    context_excerpts: [{ message_id: summaryId, excerpt: lineA }],
-                  },
-                  {
-                    tool: 'dispatch_task',
-                    goal_id: 'goal-b',
-                    task_id: 'task-b',
-                    instruction: '按上一步推荐的步骤处理。',
-                    context_message_ids: [summaryId],
-                    context_excerpts: [{ message_id: summaryId, excerpt: lineB }],
-                  },
-                ],
-              }) + '\n```',
-            });
-            host.emit({ type: 'turn_end', data: { status: 'completed' } });
-          },
-        }),
-      });
-      const refs = capturedPayloads[0]?.referencableAssistantMessages as { id: string; requiresExcerpt?: boolean; rootIds?: string[] }[];
-      expect(refs).toEqual([
-        { id: summaryId, rootIds: ['goal-a', 'goal-b'], requiresExcerpt: true, preview: summaryText.slice(0, 200) },
-        { id: 'other-msg', rootIds: ['goal-other'], preview: '无关目标结果' },
-      ]);
-      expect(route).toMatchObject({
-        reply: '已分别交回各自任务执行。',
-        targets: [
-          {
-            activityId: 'goal-a',
-            instruction: '「[复测-A] 甲」按推荐步骤处理。',
-            context: {
-              messages: [summaryId],
-              messageExcerpts: [{ id: summaryId, start: startA, end: startA + lineA.length }],
-            },
-          },
-          {
-            activityId: 'goal-b',
-            instruction: '按上一步推荐的步骤处理。',
-            context: {
-              messages: [summaryId],
-              messageExcerpts: [{ id: summaryId, start: startB, end: startB + lineB.length }],
-            },
-          },
-        ],
-      });
-      expect('actionFailures' in route && route.actionFailures).toBeFalsy();
-      expect(directToolInstructions).toContain('referencableAssistantMessages');
-      expect(directToolInstructions).toContain('context_excerpts');
-    } finally {
-      await rm(directory, { recursive: true, force: true });
-    }
-  });
-
-  it('rejects user, private, unrelated, missing, unexcerpted multi-goal, duplicate-excerpt, and non-verbatim context_message_ids without silent drop', async () => {
-    const summaryId = 'buddy-activity:result:summary';
-    const lineA = 'A 的步骤：GAMMA-OK';
-    const lineB = 'B 的步骤：DELTA-OK';
-    const summaryText = lineA + '\n' + lineB;
-    const makeCtx = () => createAgentBotTurnProposalBuffer({
-      inputId: 'bad-ctx-1',
-      inputText: '甲按推荐处理。\n乙按推荐处理。',
+  it('allows self-contained per-target instructions for anaphoric continuations without requiring context_message_ids', async () => {
+    const rawUserText = '「[验收测试-A] 多指令拆解甲」按推荐来。\n后面这个测试目标，按推荐步骤处理。';
+    const summaryId = 'buddy-activity:result:a9730587-3968-51b0-acef-ca58bed6361d';
+    const buffer = createAgentBotTurnProposalBuffer({
+      inputId: 'buddy-parallel:4e72e020',
+      inputText: rawUserText,
       activities: [
-        { id: 'goal-a', kind: 'question', goal: '甲', status: 'settled', pendingInputs: [] },
-        { id: 'goal-b', kind: 'question', goal: '乙', status: 'settled', pendingInputs: [] },
+        { id: 'goal-a', kind: 'question', goal: '[验收测试-A] 多指令拆解甲', status: 'settled', pendingInputs: [] },
+        { id: 'goal-b', kind: 'question', goal: '[验收测试-B] 多指令拆解乙', status: 'settled', pendingInputs: [] },
       ],
       appendableGoalIds: new Set(['goal-a', 'goal-b']),
       messages: [
-        { id: 'user-msg', role: 'user', position: 1, text: '用户原话', rootIds: ['goal-a'], quotable: true },
-        { id: 'private-msg', role: 'assistant', position: 2, text: '私有思考', rootIds: ['goal-a'], isPrivate: true },
-        { id: 'other-msg', role: 'assistant', position: 3, text: '无关目标结果', rootIds: ['goal-other'] },
-        { id: summaryId, role: 'assistant', position: 4, text: summaryText, rootIds: ['goal-a', 'goal-b'] },
+        {
+          id: summaryId,
+          role: 'assistant',
+          position: 10,
+          text: '1. [验收测试-A] 推荐步骤：回复 ALPHA-OK。\n2. [验收测试-B] 推荐步骤：回复 BETA-OK。',
+          rootIds: ['goal-a', 'goal-b'],
+        },
       ],
       sessionTools: {
         assistant: { name: '工作' },
@@ -1461,37 +1356,26 @@ describe('single-turn embedded cindy-actions protocol', () => {
         ],
       },
     });
-
-    const singleChecks = await evaluateEmbeddedAgentBotActions('答复保留。\n\n```cindy-actions\n' + JSON.stringify({
+    const evaluated = await evaluateEmbeddedAgentBotActions('已分别安排。\n\n```cindy-actions\n' + JSON.stringify({
       actions: [
-        { tool: 'dispatch_task', goal_id: 'goal-a', task_id: 'task-a', instruction: '甲按推荐处理。', context_message_ids: ['user-msg'] },
-        { tool: 'dispatch_task', goal_id: 'goal-a', task_id: 'task-a', instruction: '甲按推荐处理。', context_message_ids: ['private-msg'] },
-        { tool: 'dispatch_task', goal_id: 'goal-a', task_id: 'task-a', instruction: '甲按推荐处理。', context_message_ids: ['other-msg'] },
-        { tool: 'dispatch_task', goal_id: 'goal-a', task_id: 'task-a', instruction: '甲按推荐处理。', context_message_ids: ['missing-id'] },
-        { tool: 'dispatch_task', goal_id: 'goal-a', task_id: 'task-a', instruction: '甲按推荐处理。', context_message_ids: [summaryId] },
-        { tool: 'dispatch_task', goal_id: 'goal-a', task_id: 'task-a', instruction: '甲按推荐处理。', context_message_ids: [summaryId], context_excerpts: [{ message_id: summaryId, excerpt: '不在原文里的内容' }] },
+        { tool: 'dispatch_task', goal_id: 'goal-a', task_id: 'task-a', instruction: '用户已确认按推荐步骤处理：回复测试暗号 ALPHA-OK，不做其他操作。' },
+        { tool: 'dispatch_task', goal_id: 'goal-b', task_id: 'task-b', instruction: '用户已确认按推荐步骤处理：回复测试暗号 BETA-OK，不做其他操作。' },
       ],
-    }) + '\n```', makeCtx());
-    expect(singleChecks.route).toMatchObject({ reply: '答复保留。', targets: [] });
-    expect(singleChecks.failures.map(f => f.errorCode)).toEqual([
-      'INVALID_ARGS',
-      'PERMISSION_DENIED',
-      'PERMISSION_DENIED',
-      'NOT_FOUND',
-      'INVALID_ARGS',
-      'INVALID_ARGS',
-    ]);
-
-    const duplicateExcerpts = await evaluateEmbeddedAgentBotActions('答复保留。\n\n```cindy-actions\n' + JSON.stringify({
-      actions: [
-        { tool: 'dispatch_task', goal_id: 'goal-a', task_id: 'task-a', instruction: '甲按推荐处理。', context_message_ids: [summaryId], context_excerpts: [{ message_id: summaryId, excerpt: summaryText }] },
-        { tool: 'dispatch_task', goal_id: 'goal-b', task_id: 'task-b', instruction: '乙按推荐处理。', context_message_ids: [summaryId], context_excerpts: [{ message_id: summaryId, excerpt: summaryText }] },
+    }) + '\n```', buffer);
+    expect(evaluated.failures).toEqual([]);
+    expect(evaluated.route).toMatchObject({
+      targets: [
+        { activityId: 'goal-a', instruction: '用户已确认按推荐步骤处理：回复测试暗号 ALPHA-OK，不做其他操作。' },
+        { activityId: 'goal-b', instruction: '用户已确认按推荐步骤处理：回复测试暗号 BETA-OK，不做其他操作。' },
       ],
-    }) + '\n```', makeCtx());
-    expect(duplicateExcerpts.route).toMatchObject({ reply: '答复保留。', targets: [] });
-    expect(duplicateExcerpts.failures).toMatchObject([
-      { tool: 'dispatch_task', goalId: 'goal-a', errorCode: 'INVALID_ARGS' },
-      { tool: 'dispatch_task', goalId: 'goal-b', errorCode: 'INVALID_ARGS' },
-    ]);
+    });
+    expect(evaluated.route && 'targets' in evaluated.route ? evaluated.route.targets : []).toHaveLength(2);
+    const targetTexts = evaluated.route && 'targets' in evaluated.route
+      ? evaluated.route.targets.map(target => target.instruction ?? '')
+      : [];
+    expect(targetTexts[0]).not.toContain('BETA-OK');
+    expect(targetTexts[1]).not.toContain('ALPHA-OK');
+    expect(targetTexts[0]).not.toBe(rawUserText);
+    expect(targetTexts[1]).not.toBe(rawUserText);
   });
 });
