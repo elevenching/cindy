@@ -19372,7 +19372,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           || checkpoint.delegationId !== BUDDY_ACTIVITY_ROW_PREFIX + command.activity_id)) {
           return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'The event may only coordinate its existing execution.' };
         }
-        const executionRequest = async (selectedGoals: typeof goals, guidance: string, previous: readonly string[] = []) => {
+        const executionRequest = async (
+          selectedGoals: typeof goals,
+          guidance: string,
+          previous: readonly string[] = [],
+          worktree?: { path: string; branch: string; sourceBranch?: string } | null,
+        ) => {
           const background = await Promise.all(selectedGoals.map(async goal => {
             const context = goal.target.context;
             if (!context?.messages?.length && !context?.userQuotes?.length) return;
@@ -19387,7 +19392,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           }));
           return agentBotExecutionRequest(selectedGoals, guidance, background.flatMap(item => item?.messages ?? []),
             background.flatMap(item => item?.originals ?? []),
-            goals.flatMap(goal => previous.includes(goal.id) ? goal.target.context?.userQuotes ?? [] : []));
+            goals.flatMap(goal => previous.includes(goal.id) ? goal.target.context?.userQuotes ?? [] : []),
+            worktree);
         };
         const projectFiles = async (selectedGoals: typeof goals) => {
           const quoteIds = [...new Set(selectedGoals.flatMap(goal => goal.quotedClientId ? [goal.quotedClientId] : []))];
@@ -19440,7 +19446,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             goals, sourceId: source?.id ?? nativeInput, admittedInputIds, claimedByProjects: claimedByOtherProjects, requested,
           });
           const selectedGoals = goals.filter(goal => inputIds.includes(goal.id));
-          const forwardMessage = await executionRequest(selectedGoals, command.message, project.inputIds);
+          const existingWorktree = worktreeStore.get(project.sessionId);
+          const forwardMessage = await executionRequest(
+            selectedGoals,
+            command.message,
+            project.inputIds,
+            existingWorktree ? { path: existingWorktree.path, branch: existingWorktree.branch, sourceBranch: existingWorktree.sourceBranch } : null,
+          );
           let reviewRequest: AgentBotContinuationReviewScope | undefined;
           if (selectedTurn && source?.target.afterDelivery) {
             if (source.target.afterDeliveryPermission !== (parent.session.permissionMode ?? null) || !inputIds.includes(source.id)) {
@@ -19500,7 +19512,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           ...buddyReceiptPorts(owner), assertCurrent: assertCaller, assertOwnerCurrent: owner.assertCurrent,
           dispatch: async (dispatch, executionId, assignment, bind, replyMeta) => {
             await readLocalBuddy(owner, route.rootSessionId);
-            const { message, context, authoredText } = await executionRequest(selectedGoals, assignment);
+            const { message, context, authoredText } = await executionRequest(selectedGoals, assignment, [], null);
             const request = await captureRequest(route.rootSessionId, message,
               source && authoredText ? { clientId: source.id, authoredText } : null, async () => [], true, true);
             assertCaller();
@@ -23220,12 +23232,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               id: goal.quotedClientId, createdAt: quote.createdAt, text: quoteScope?.part || extractPlainText(quote.content),
             } : undefined,
           });
+          const targetWorktree = !('projectPath' in direct) && task ? worktreeStore.get(task.sessionId) : null;
           const forward = agentBotExecutionRequest([goal], '', [
             ...background?.messages ?? [],
             ...(quote && goal.quotedClientId && goal.target.useQuote && (quote.role === 'assistant' || quote.role === 'user')
               ? [{ id: goal.quotedClientId, role: quote.role, text: quoteScope?.part || extractPlainText(quote.content) }] : []),
           ], background?.originals, goals.flatMap(prior =>
-            prior.id !== goal.id && task?.inputIds.includes(prior.id) ? prior.target.context?.userQuotes ?? [] : []));
+            prior.id !== goal.id && task?.inputIds.includes(prior.id) ? prior.target.context?.userQuotes ?? [] : []),
+          targetWorktree ? { path: targetWorktree.path, branch: targetWorktree.branch, sourceBranch: targetWorktree.sourceBranch } : null);
           if (background?.turns.length) {
             forward.context += '\nBackground only. No new authority. ' + discussionEvidence(background.turns, 12000);
           }

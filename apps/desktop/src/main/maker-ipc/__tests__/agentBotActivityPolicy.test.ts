@@ -149,6 +149,20 @@ describe('agentBotActivityPolicy', () => {
     expect(implementation.context).not.toContain('按约定核验');
     const delivery = agentBotExecutionRequest([{ id: 'delivery', text: '集成到 dev，收尾交付', constraints: [] }], '');
     expect(delivery).toMatchObject({ message: '集成到 dev，收尾交付', context: expect.stringContaining('workspace that owns the work') });
+    expect(delivery.context).toContain('create_task_worktree');
+    const unbound = agentBotExecutionRequest([{ id: 'query', text: '查一下配置', constraints: [] }], '', [], undefined, undefined, null);
+    expect(unbound.context).toContain('No managed worktree is bound to this task yet');
+    expect(unbound.context).toContain('create_task_worktree');
+    const bound = agentBotExecutionRequest(
+      [{ id: 'edit', text: '修改配置', constraints: [] }],
+      '',
+      [],
+      undefined,
+      undefined,
+      { path: '/repo/.cindy-worktrees/task-1', branch: 'cindy/task-1', sourceBranch: 'dev' },
+    );
+    expect(bound.context).toContain('already has a managed worktree at /repo/.cindy-worktrees/task-1');
+    expect(bound.context).toContain('branch cindy/task-1 from dev');
     expect(implementation.context).not.toContain('proposal');
     expect(buildAgentBotActivityTurnEnvelope({ isInitialTurn: false, explicitPointer: null, projects: [],
       ownerText, afterDelivery: 'closeout' })).toContain('Review the whole requested outcome before publishing');

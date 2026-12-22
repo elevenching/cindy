@@ -32,7 +32,7 @@ export const AGENT_BOT_MAIN_CHAT_TOOL_SPECS: readonly AgentBotToolSpec[] = [
   },
   {
     name: 'dispatch_task' satisfies AgentBotMainChatToolName,
-    description: 'Stage starting a new execution task or continuing an existing task under a goal. Host checks project allowlist, task ownership, paused-goal resume requirement, worktree policy and commits atomically on turn completion.',
+    description: 'Stage starting a new execution task or continuing an existing task under a goal. Host checks project allowlist, task ownership, and paused-goal resume requirement, and commits atomically on turn completion; execution sessions query in the project workspace and switch to a managed worktree before persistent writes.',
     parameters: {
       type: 'object',
       additionalProperties: false,

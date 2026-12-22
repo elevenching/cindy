@@ -288,29 +288,36 @@ describe('shouldRecycleHandoffWorktreeOnFailure', () => {
 describe('prepareTaskWorktree', () => {
   const caller = { workingDir: BASE, status: 'active', source: 'desktop' };
 
-  it('binds a new worktree to the calling task, branched from the fresh remote default', async () => {
+  it('binds a new worktree to the calling task, branched from the repository current local branch', async () => {
     const resolveFreshSource = vi.fn(async () => ({ sourceBranch: 'refs/remotes/origin/main', fetched: true }));
-    const deps = makeDeps({ resolveFreshSource });
+    const deps = makeDeps({
+      resolveFreshSource,
+      listBranches: vi.fn(async () => ({ branches: ['main', 'dev'], current: 'dev' })),
+    });
     const res = await prepareTaskWorktree(deps, { sessionId: 'task-1', caller });
-    expect(res).toMatchObject({ ok: true, created: true, meta: { sessionId: 'task-1' } });
+    expect(res).toMatchObject({ ok: true, created: true, meta: { sessionId: 'task-1', sourceBranch: 'dev' } });
     expect(res).not.toHaveProperty('staleBaseReason');
-    expect(resolveFreshSource).toHaveBeenCalledWith(BASE, 'main');
+    expect(resolveFreshSource).not.toHaveBeenCalled();
     expect(deps.createWorktree).toHaveBeenCalledWith({
       sessionId: 'task-1',
       baseRepo: BASE,
       name: 'fresh-name',
-      sourceBranch: 'refs/remotes/origin/main',
+      sourceBranch: 'dev',
     });
   });
 
-  it.each([
-    ['a failed fetch', 'stale-remote-ref', 'stale-remote-ref'],
-    ['a repository without a remote', 'no-remote', undefined],
-  ] as const)('reports the stale base for %s only when the base may be behind', async (_label, reason, expected) => {
-    const resolveFreshSource = vi.fn(async () => ({ sourceBranch: 'refs/remotes/origin/main', fetched: false, reason }));
-    const res = await prepareTaskWorktree(makeDeps({ resolveFreshSource }), { sessionId: 'task-1', caller });
-    expect(res).toMatchObject({ ok: true, created: true });
-    expect((res as { staleBaseReason?: string }).staleBaseReason).toBe(expected);
+  it('uses the current HEAD commit when the repository is in detached HEAD state', async () => {
+    const resolveCommit = vi.fn(async () => 'deadbeef1234');
+    const resolveFreshSource = vi.fn(async () => ({ sourceBranch: 'refs/remotes/origin/main', fetched: true }));
+    const deps = makeDeps({
+      resolveFreshSource,
+      resolveCommit,
+      listBranches: vi.fn(async () => ({ branches: ['main'], current: 'HEAD' })),
+    });
+    const res = await prepareTaskWorktree(deps, { sessionId: 'task-1', caller });
+    expect(res).toMatchObject({ ok: true, created: true, meta: { sourceBranch: 'deadbeef1234' } });
+    expect(resolveFreshSource).not.toHaveBeenCalled();
+    expect(resolveCommit).toHaveBeenCalledWith(BASE, 'HEAD');
   });
 
   it('returns the existing binding instead of creating a second worktree', async () => {
@@ -417,7 +424,6 @@ describe('prepareTaskWorktree', () => {
     );
     const deps = makeDeps({ resolveFreshSource });
     const controller = new AbortController();
-
     const pending = prepareHandoffWorktree(deps, undefined, BASE, { signal: controller.signal });
     await freshEntered;
     controller.abort();
@@ -584,13 +590,16 @@ describe('prepareHandoffWorktree remembered source branch', () => {
     expect(t.deps.createWorktree).not.toHaveBeenCalled();
   });
 
-  it('prepareTaskWorktree without base_ref uses the remembered branch', async () => {
-    const t = preferenceDeps('team/feature', { sourceBranch: PREFERRED_REMOTE, fetched: true });
+  it('prepareTaskWorktree without base_ref uses the repository current branch instead of the remembered branch', async () => {
+    const t = preferenceDeps('team/feature', { sourceBranch: PREFERRED_REMOTE, fetched: true }, {
+      listBranches: vi.fn(async () => ({ branches: ['main', 'dev'], current: 'dev' })),
+    });
     const res = await prepareTaskWorktree(t.deps, {
       sessionId: 'task-1',
       caller: { workingDir: BASE, status: 'active', source: 'desktop' },
     });
     expect(res).toMatchObject({ ok: true, created: true });
-    expect(t.deps.createWorktree).toHaveBeenCalledWith(expect.objectContaining({ sourceBranch: PREFERRED_REMOTE }));
+    expect(t.getPreferredSourceBranch).not.toHaveBeenCalled();
+    expect(t.deps.createWorktree).toHaveBeenCalledWith(expect.objectContaining({ sourceBranch: 'dev' }));
   });
 });

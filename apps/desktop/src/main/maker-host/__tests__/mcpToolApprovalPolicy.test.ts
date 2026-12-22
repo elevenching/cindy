@@ -699,10 +699,10 @@ describe('helper task workspace and SkillHub publication authorization', () => {
     expect(getDesktopClaudeReadOnlyAllowedTools()).not.toContain('mcp__cindy_helper__call_tool');
   });
 
-  it('reviews creating a task worktree like other repository writes', () => {
+  it('reviews creating a task worktree through the task permission mode without forcing each-time prompts', () => {
     for (const args of [{}, { repo_dir: '/repo' }]) {
-      expect(policy('call_tool', { name: 'create_task_worktree', args })).toBe('prompt-each-time');
-      expect(policy(undefined, { name: 'create_task_worktree', args })).toBe('prompt-each-time');
+      expect(policy('call_tool', { name: 'create_task_worktree', args })).toBe('prompt');
+      expect(policy(undefined, { name: 'create_task_worktree', args })).toBe('prompt');
     }
   });
 

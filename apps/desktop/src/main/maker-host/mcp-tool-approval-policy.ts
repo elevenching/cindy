@@ -298,8 +298,11 @@ export function getDesktopMcpToolApprovalPolicy(
     if (action && TASK_ACTION_TOOLS.has(action)) return 'prompt-each-time';
     if (toolName === 'call_tool' && (!innerName || !args)) return 'prompt-each-time';
     if (action === 'schedule_set_pre_run_hook') return 'prompt-each-time';
-    if (action === 'move_session' || action === 'publish_skill' || action === 'create_task_worktree') {
+    if (action === 'move_session' || action === 'publish_skill') {
       return 'prompt-each-time';
+    }
+    if (action === 'create_task_worktree') {
+      return 'prompt';
     }
     if (action === 'manage_session_prs' && args?.action !== 'list') return 'prompt-each-time';
     if (action === 'move_teammate_home') return 'prompt-each-time';

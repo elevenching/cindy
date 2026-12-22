@@ -232,6 +232,7 @@ export async function prepareHandoffWorktree(
   workingDir: string,
   options?: {
     sourceRef?: string;
+    defaultToCurrentBranch?: true;
     onDemand?: true;
     agentKind?: string;
     sparseProfile?: string;
@@ -292,6 +293,19 @@ export async function prepareHandoffWorktree(
         : ({ aborted: false, value: null } as const);
       if (headSha.aborted) return { ok: false, message: 'Worktree creation aborted' };
       sourceBranch = headSha.value ?? dispatcherWorktree.branch;
+    }
+  } else if (options?.defaultToCurrentBranch) {
+    const branchStep = await raceWithAbort(deps.listBranches(baseRepo), options?.signal);
+    if (branchStep.aborted) return { ok: false, message: 'Worktree creation aborted' };
+    const { current } = branchStep.value;
+    if (current && current !== 'HEAD') {
+      sourceBranch = current;
+    } else {
+      const headSha = deps.resolveCommit
+        ? await raceWithAbort(deps.resolveCommit(baseRepo, 'HEAD'), options?.signal)
+        : ({ aborted: false, value: null } as const);
+      if (headSha.aborted) return { ok: false, message: 'Worktree creation aborted' };
+      sourceBranch = headSha.value ?? 'HEAD';
     }
   } else {
     const preferredStep = await raceWithAbort(
@@ -382,7 +396,7 @@ export async function prepareTaskWorktree(
     { ...deps, createId: () => sessionId },
     undefined,
     directory,
-    baseRef ? { sourceRef: baseRef } : undefined,
+    baseRef ? { sourceRef: baseRef } : { defaultToCurrentBranch: true },
   );
   if (!prepared.ok) {
     return {
