@@ -361,6 +361,21 @@ export async function evaluateEmbeddedAgentBotActions(
     const chosen = trimText(entry.instruction, 8000) ?? trimText(entry.part, 8000);
     return Boolean(chosen && chosen !== inputTextTrimmed);
   });
+  if (allowReply && !split.replyText && actions.some(entry =>
+    isRecord(entry) && typeof entry.tool === 'string' && ACTION_TOOL_NAME_SET.has(entry.tool))) {
+    failures.push({
+      tool: 'actions',
+      errorCode: 'INVALID_ARGS',
+      reason: 'Write actions require a non-empty natural-language reply.',
+    });
+    const compiled = buffer.compile('');
+    return {
+      hasActionsFence: true,
+      replyText: split.replyText,
+      failures,
+      route: { ...('targets' in compiled ? compiled : { targets: [], moveInputIds: [] }), actionFailures: failures },
+    };
+  }
 
   for (const entry of actions) {
     if (!isRecord(entry) || typeof entry.tool !== 'string') {
