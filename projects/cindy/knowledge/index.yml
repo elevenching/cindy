@@ -5,24 +5,24 @@ entryDocument: { location: scope, path: knowledge/docs/architecture/agent-bot-fu
 objects:
   - id: agent-bot
     title: Agent Bot
-    summary: Agent Bot 由模型、助手规则、目标、任务、其他工具与技能五项组成，并规定工作目录、回执、任务内对话与目标跟进边界。
+    summary: Agent Bot 由模型、助手规则、目标、任务、其他工具与技能五项组成，并规定同轮回复与受限管理能力、工作目录、回执、任务内对话、目标跟进与收尾归档闭环。
   - id: agent-bot-history
     title: 主聊助手会话历史与前缀缓存
     parent: agent-bot
-    summary: 说明主聊调度会话的历史保存、前缀缓存、重启恢复与等待排查；保留 System 1 作为旧实现内部名称，不属于产品结构。
+    summary: 说明主聊调度会话的历史保存、前缀缓存、结算持久化、重启恢复、等待排查与空回复保护；保留 System 1 作为旧实现内部名称，不属于产品结构。
 artifacts:
   - id: agent-bot-authority
     title: Agent Bot 的产品结构
     kind: document
     path: knowledge/docs/architecture/agent-bot-full-duplex.md
     objects: [agent-bot]
-    sources: [agent-bot-duplex-spec, duplex-direct, duplex-dispatch-receipt, duplex-user-quotes, duplex-execution-bridge, duplex-goal-review, duplex-goal-follow-up, duplex-partner-panel, duplex-desktop, duplex-router, duplex-discriminator, duplex-reuse-policy, duplex-room, duplex-mirror, duplex-mobile, duplex-timeline, duplex-lane, duplex-workspace, duplex-project, duplex-review, duplex-host, duplex-control, duplex-routing-runtime, duplex-native-turn, duplex-tasks, duplex-attachments, duplex-idle, duplex-closeout]
+    sources: [agent-bot-duplex-spec, duplex-direct, duplex-dispatch-receipt, duplex-user-quotes, duplex-execution-bridge, duplex-goal-review, duplex-goal-follow-up, duplex-partner-panel, duplex-goal-header, duplex-goal-progress, duplex-desktop, duplex-router, duplex-discriminator, duplex-main-chat-tools, duplex-main-chat-tools-shared, duplex-reuse-policy, duplex-room, duplex-mirror, duplex-mobile, duplex-timeline, duplex-lane, duplex-workspace, duplex-project, duplex-review, duplex-host, duplex-control, duplex-routing-runtime, duplex-native-turn, duplex-tasks, duplex-attachments, duplex-idle, duplex-closeout, duplex-activity-closeout, duplex-closeout-skill, duplex-lifecycle, duplex-activity-inbox, duplex-archive-tx]
   - id: agent-bot-history-document
     title: 主聊助手会话历史与前缀缓存
     kind: document
     path: knowledge/docs/architecture/agent-bot-system-one-history.md
     objects: [agent-bot-history]
-    sources: [agent-bot-duplex-spec, duplex-direct, duplex-execution-bridge, duplex-goal-follow-up, duplex-desktop, duplex-discriminator, duplex-host, duplex-router, duplex-routing-runtime, duplex-model-runtime, duplex-cache-diagnostics, duplex-reuse-policy, duplex-tasks]
+    sources: [agent-bot-duplex-spec, duplex-direct, duplex-execution-bridge, duplex-goal-follow-up, duplex-desktop, duplex-discriminator, duplex-main-chat-tools, duplex-main-chat-tools-shared, duplex-host, duplex-router, duplex-routing-runtime, duplex-model-runtime, duplex-cache-diagnostics, duplex-reuse-policy, duplex-tasks]
 relations:
   - { from: agent-bot-authority, to: agent-bot-history-document, kind: guides }
 sources:
@@ -175,3 +175,48 @@ sources:
     kind: code
     scope: { kind: service, id: desktop }
     path: src/main/maker-ipc/buddySessionCloseout.ts
+  - id: duplex-main-chat-tools
+    title: 主聊原子管理动作的校验、暂存与编译
+    kind: code
+    scope: { kind: service, id: desktop }
+    path: src/main/maker-ipc/agentBotMainChatTools.ts
+  - id: duplex-main-chat-tools-shared
+    title: 主聊原子工具白名单与旧过渡线程冻结
+    kind: code
+    scope: { kind: service, id: desktop }
+    path: src/shared/agentBotMainChatTools.ts
+  - id: duplex-activity-closeout
+    title: 目标收尾技能探测、回执校正与失败通知
+    kind: code
+    scope: { kind: service, id: desktop }
+    path: src/main/maker-ipc/agentBotActivityCloseout.ts
+  - id: duplex-closeout-skill
+    title: 内置收尾规则与闲置复核说明
+    kind: spec
+    scope: { kind: service, id: desktop }
+    path: src/main/maker-ipc/activity-closeout/SKILL.md
+  - id: duplex-lifecycle
+    title: 归档前置条件与目标生命周期协调
+    kind: code
+    scope: { kind: service, id: desktop }
+    path: src/main/maker-ipc/agentBotLifecycle.ts
+  - id: duplex-activity-inbox
+    title: 目标状态投影与已完成收尾回执保留
+    kind: code
+    scope: { kind: service, id: desktop }
+    path: src/main/maker-ipc/agentBotActivityInbox.ts
+  - id: duplex-archive-tx
+    title: 归档事务与受保护执行会话保留
+    kind: code
+    scope: { kind: service, id: desktop }
+    path: src/main/localDb/worker/opHandlers/agentBotIdleArchiveTx.ts
+  - id: duplex-goal-header
+    title: 目标详情头部状态展示
+    kind: code
+    scope: { kind: service, id: desktop }
+    path: src/renderer/features/bots/AgentBotActivityHeader.tsx
+  - id: duplex-goal-progress
+    title: 目标收尾与归档进度展示
+    kind: code
+    scope: { kind: service, id: desktop }
+    path: src/renderer/features/bots/AgentBotActivityWorkspace.tsx
