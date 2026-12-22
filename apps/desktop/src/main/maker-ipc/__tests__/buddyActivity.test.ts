@@ -4760,3 +4760,101 @@ it('settles a held result and the second answer in a single recoverable publicat
   expect(await f.service.resolveDirectResult(first, '重复', ports)).toBe(false);
   expect(f.lane).not.toHaveBeenCalled();
 });
+
+it('allows multi-target closeout control commands without per-target instruction while keeping non-intent dispatch fail-closed', async () => {
+  const closeoutText = '验收已完成，请把甲和乙两个测试目标收尾并归档，不要动其他目标。';
+  const insert = sqlite.prepare(`INSERT INTO messages(id,session_id,client_id,role,content,agent_meta,created_at)
+    VALUES (?,'lead',?,?,?,?,?)`);
+  insert.run('close-dual', 'close-dual', 'user', JSON.stringify({ text: closeoutText }), JSON.stringify({
+    buddyParallel: {
+      rootId: 'goal-a',
+      surface: 'agent-duplex',
+      state: 'running',
+      targets: [
+        { rootId: 'goal-a', intent: 'closeout', groupScope: 'each', state: 'running' },
+        { rootId: 'goal-b', intent: 'closeout', groupScope: 'each', state: 'running' },
+      ],
+    },
+  }), 100);
+  insert.run('dispatch-dual-unsplit', 'dispatch-dual-unsplit', 'user', JSON.stringify({ text: '甲按推荐来\n乙按推荐来' }), JSON.stringify({
+    buddyParallel: {
+      rootId: 'goal-a',
+      surface: 'agent-duplex',
+      state: 'running',
+      targets: [
+        { rootId: 'goal-a', directSession: { sessionId: 'task-a' }, state: 'running' },
+        { rootId: 'goal-b', directSession: { sessionId: 'task-b' }, state: 'running' },
+      ],
+    },
+  }), 200);
+  const owner = { db, assertCurrent() {} };
+  for (const rootId of ['goal-a', 'goal-b']) {
+    const material = await readAgentBotCloseoutMaterial(owner, {
+      sessionId: 'lead', botId: 'bot', clearedAt: null, inputId: 'close-dual', rootId,
+    });
+    expect(material?.authoredText).toBe(closeoutText);
+    const continuation = await readAgentBotContinuationOwnerText(owner, {
+      parentSessionId: 'lead', rootId, sourceClientId: 'close-dual', permissionMode: 'default', clearedAt: null,
+    });
+    expect(continuation).toBe(closeoutText);
+  }
+  const blocked = await readAgentBotCloseoutMaterial(owner, {
+    sessionId: 'lead', botId: 'bot', clearedAt: null, inputId: 'dispatch-dual-unsplit', rootId: 'goal-a',
+  });
+  expect(blocked?.authoredText).toBeUndefined();
+});
+
+it('delivers explicitly referenced buddyParallel assistant summaries as read-only context on existing-task continuations without leaking private or unrelated goals', async () => {
+  const summaryId = 'buddy-activity:result:task-b';
+  const summaryText = '1. [验收测试-A] 推荐步骤：回复 ALPHA-OK。\n2. [验收测试-B] 推荐步骤：回复 BETA-OK。';
+  const insert = sqlite.prepare(`INSERT INTO messages(id,session_id,client_id,role,content,agent_meta,created_at)
+    VALUES (?,'lead',?,?,?,?,?)`);
+  insert.run(summaryId, summaryId, 'assistant', summaryText, JSON.stringify({
+    turnCompleted: true,
+    buddyParallel: {
+      rootId: 'goal-b',
+      surface: 'agent-duplex',
+      state: 'completed',
+      messageKind: 'delivery',
+      coveredGoals: [{ rootId: 'goal-a', inputIds: ['setup'] }],
+    },
+  }), 100);
+  insert.run('private-b', 'private-b', 'assistant', '私有内部思考', JSON.stringify({
+    botPrivateReply: true,
+    buddyParallel: { rootId: 'goal-b', surface: 'agent-duplex', state: 'completed' },
+  }), 110);
+  insert.run('other-goal', 'other-goal', 'assistant', '无关目标的结果', JSON.stringify({
+    turnCompleted: true,
+    buddyParallel: { rootId: 'goal-other', surface: 'agent-duplex', state: 'completed' },
+  }), 120);
+  const owner = { db, assertCurrent() {} };
+  for (const [rootId, sessionId, instruction] of [
+    ['goal-a', 'task-a', '按上一步推荐的步骤处理。'],
+    ['goal-b', 'task-b', '后面这个测试目标，按上一步推荐的步骤处理。'],
+  ] as const) {
+    const background = await readAgentBotBackground(owner, {
+      sessionId: 'lead',
+      botId: 'bot',
+      clearedAt: null,
+      target: {
+        rootId,
+        state: 'running',
+        directSession: { sessionId },
+        instruction,
+        context: { activities: [], inputs: [], messages: [summaryId, 'private-b', 'other-goal'] },
+      },
+    });
+    expect(background?.messages).toEqual([
+      { id: summaryId, rootId: 'goal-b', role: 'assistant', createdAt: 100, text: summaryText },
+    ]);
+    const request = agentBotExecutionRequest([{ id: rootId, text: instruction, constraints: [] }], '', background?.messages);
+    expect(request.message).toBe(instruction);
+    expect(request.message).not.toContain('ALPHA-OK');
+    expect(request.message).not.toContain('BETA-OK');
+    expect(request.context).toContain('Reference only.');
+    expect(request.context).toContain('assistant> 1. [验收测试-A] 推荐步骤：回复 ALPHA-OK。');
+    expect(request.context).toContain('> 2. [验收测试-B] 推荐步骤：回复 BETA-OK。');
+    expect(request.context).not.toContain('私有内部思考');
+    expect(request.context).not.toContain('无关目标的结果');
+  }
+});

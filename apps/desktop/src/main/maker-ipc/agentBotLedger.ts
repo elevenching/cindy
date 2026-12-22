@@ -397,7 +397,7 @@ export async function readAgentBotCloseoutMaterial(
 }
 
 export function resolveAgentBotTargetText(
-  target: Pick<AgentBotInputTarget, 'instruction' | 'part' | 'sharedRequest'>,
+  target: Pick<AgentBotInputTarget, 'instruction' | 'part' | 'sharedRequest' | 'intent'>,
   original: string,
   mixed: boolean,
 ): string | undefined {
@@ -408,7 +408,7 @@ export function resolveAgentBotTargetText(
   if (target.part !== undefined) {
     return original.includes(target.part) && target.part.trim() ? target.part : undefined;
   }
-  if (target.sharedRequest || !mixed) {
+  if (target.sharedRequest || target.intent || !mixed) {
     return original;
   }
   return undefined;
@@ -938,9 +938,21 @@ export async function readAgentBotBackground(owner: Ledger, input: {
       if (!target?.receiptTargetInputId) {
         if (row.role !== 'assistant') return [];
         if (meta) {
-          if (!target?.directSession || !('projectPath' in target.directSession) || meta.surface !== 'agent-duplex'
-            || (target.new ? meta.rootId === target.rootId || !validRequested.includes(meta.rootId) : meta.rootId !== target.rootId)
-            || meta.targets && meta.targets.some(entry => entry.rootId !== meta.rootId)) return [];
+          const parsedMeta = typeof row.meta === 'string'
+            ? (() => { try { return JSON.parse(row.meta) as { botPrivateReply?: unknown }; } catch { return undefined; } })()
+            : (row.meta as { botPrivateReply?: unknown } | null);
+          const isPrivate = Boolean(parsedMeta?.botPrivateReply);
+          const coversGoal = Boolean(target && (meta.rootId === target.rootId
+            || meta.coveredGoals?.some(covered => covered.rootId === target.rootId)));
+          const allowedTarget = target?.new
+            ? meta.rootId !== target.rootId && validRequested.includes(meta.rootId)
+            : coversGoal;
+          const directAllowed = Boolean(target?.directSession && (
+            'projectPath' in target.directSession || !target.new
+          ));
+          if (!directAllowed || isPrivate || meta.receipt || meta.surface !== 'agent-duplex'
+            || !allowedTarget
+            || meta.targets && meta.targets.some(entry => entry.rootId !== target?.rootId)) return [];
           return [{ id, role: row.role, text: extractPlainText(row.content), createdAt: row.createdAt, rootId: meta.rootId }];
         }
         if (!isMainChatAnswer(id, row.replyTo)) return [];

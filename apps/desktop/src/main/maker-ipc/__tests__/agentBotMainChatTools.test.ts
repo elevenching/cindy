@@ -1321,5 +1321,51 @@ describe('single-turn embedded cindy-actions protocol', () => {
     expect(directToolInstructions).toContain('attachment_ids');
     expect(directToolInstructions).toContain('use_quote');
     expect(directToolInstructions).toContain('do not infer, expand scope');
+    expect(directToolInstructions).toContain('DO NOT copy or expand those steps into instruction');
+  });
+
+  it('keeps anaphoric continuation instructions short and attaches prior assistant message ID via context_message_ids', async () => {
+    const rawUserText = '「[验收测试-A] 多指令拆解甲」按推荐来。\n后面这个测试目标，按推荐步骤处理。';
+    const summaryId = 'buddy-activity:result:a9730587-3968-51b0-acef-ca58bed6361d';
+    const buffer = createAgentBotTurnProposalBuffer({
+      inputId: 'buddy-parallel:4e72e020',
+      inputText: rawUserText,
+      activities: [
+        { id: 'goal-a', kind: 'question', goal: '[验收测试-A] 多指令拆解甲', status: 'settled', pendingInputs: [] },
+        { id: 'goal-b', kind: 'question', goal: '[验收测试-B] 多指令拆解乙', status: 'settled', pendingInputs: [] },
+      ],
+      appendableGoalIds: new Set(['goal-a', 'goal-b']),
+      messages: [
+        {
+          id: summaryId,
+          role: 'assistant',
+          position: 10,
+          text: '1. [验收测试-A] 推荐步骤：回复 ALPHA-OK。\n2. [验收测试-B] 推荐步骤：回复 BETA-OK。',
+          rootIds: ['goal-a', 'goal-b'],
+        },
+      ],
+      sessionTools: {
+        assistant: { name: '工作' },
+        sessionId: 'lead-work',
+        projects: [],
+        tasks: [
+          { activityId: 'goal-a', sessionId: 'task-a', title: '甲', phase: 'completed', projectPath: null, queued: 0, url: 'cindy://session/task-a' },
+          { activityId: 'goal-b', sessionId: 'task-b', title: '乙', phase: 'completed', projectPath: null, queued: 0, url: 'cindy://session/task-b' },
+        ],
+      },
+    });
+    const evaluated = await evaluateEmbeddedAgentBotActions('已分别安排。\n\n```cindy-actions\n' + JSON.stringify({
+      actions: [
+        { tool: 'dispatch_task', goal_id: 'goal-a', task_id: 'task-a', instruction: '「[验收测试-A] 多指令拆解甲」按推荐来。', context_message_ids: [summaryId] },
+        { tool: 'dispatch_task', goal_id: 'goal-b', task_id: 'task-b', instruction: '按上一步推荐的步骤处理。', context_message_ids: [summaryId] },
+      ],
+    }) + '\n```', buffer);
+    expect(evaluated.failures).toEqual([]);
+    expect(evaluated.route).toMatchObject({
+      targets: [
+        { activityId: 'goal-a', instruction: '「[验收测试-A] 多指令拆解甲」按推荐来。', context: { messages: [summaryId] } },
+        { activityId: 'goal-b', instruction: '按上一步推荐的步骤处理。', context: { messages: [summaryId] } },
+      ],
+    });
   });
 });
