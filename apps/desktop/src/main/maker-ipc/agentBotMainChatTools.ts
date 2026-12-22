@@ -66,7 +66,25 @@ export const AGENT_BOT_MAIN_CHAT_TOOL_SPECS: readonly AgentBotToolSpec[] = [
         part: { type: 'string', minLength: 1, maxLength: 8000, description: 'Legacy verbatim slice of the current user message when splitting multiple independent tasks; prefer instruction for intent-based decomposition.' },
         constraints: { type: 'array', maxItems: 8, items: { type: 'string', minLength: 1, maxLength: 800 }, description: 'Exact unique verbatim shared constraints from the current user message, passed separately as a string array (never a plain string or paraphrased summary).' },
         context_goal_ids: { type: 'array', items: { type: 'string', minLength: 1, maxLength: 256 } },
-        context_message_ids: { type: 'array', items: { type: 'string', minLength: 1, maxLength: 256 } },
+        context_message_ids: {
+          type: 'array',
+          items: { type: 'string', minLength: 1, maxLength: 256 },
+          description: 'Public referencable assistant message IDs from referencableAssistantMessages only (never user, private, or unrelated goal messages).',
+        },
+        context_excerpts: {
+          type: 'array',
+          maxItems: 8,
+          description: 'Required per-target exact verbatim excerpts when referencing a multi-goal assistant message (requiresExcerpt:true) or when multiple dispatch_task actions reference the same assistant message.',
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['message_id', 'excerpt'],
+            properties: {
+              message_id: { type: 'string', minLength: 1, maxLength: 256 },
+              excerpt: { type: 'string', minLength: 1, maxLength: 2000 },
+            },
+          },
+        },
         attachment_ids: { type: 'array', items: { type: 'string', minLength: 1, maxLength: 256 } },
         use_quote: { type: 'boolean' },
         shared_request: { type: 'boolean', description: 'Set true only when multiple new_goal dispatch_task actions intentionally share the full user request without instruction or part.' },
@@ -362,6 +380,25 @@ export async function evaluateEmbeddedAgentBotActions(
     const chosen = trimText(entry.instruction, 8000) ?? trimText(entry.part, 8000);
     return Boolean(chosen && chosen !== inputTextTrimmed);
   });
+  const sharedContextRefs = new Map<string, { entry: Record<string, unknown>; excerpt?: string }[]>();
+  if (multiDispatch && !isReceipt) {
+    for (const entry of dispatchEntries) {
+      if (!Array.isArray(entry.context_message_ids)) continue;
+      const excerptRows = Array.isArray(entry.context_excerpts) ? entry.context_excerpts : [];
+      const excerptMap = new Map<string, string>();
+      for (const row of excerptRows) {
+        if (isRecord(row) && typeof row.message_id === 'string' && typeof row.excerpt === 'string') {
+          excerptMap.set(row.message_id, row.excerpt.trim());
+        }
+      }
+      for (const rawId of entry.context_message_ids) {
+        if (typeof rawId !== 'string') continue;
+        const list = sharedContextRefs.get(rawId) ?? [];
+        list.push({ entry, excerpt: excerptMap.get(rawId) });
+        sharedContextRefs.set(rawId, list);
+      }
+    }
+  }
   const visibleReply = allowReply ? extractCompiledReply(split.replyText) : undefined;
   if (allowReply && (!visibleReply || !publicReply(visibleReply)) && actions.some(entry =>
     isRecord(entry) && typeof entry.tool === 'string' && ACTION_TOOL_NAME_SET.has(entry.tool))) {
@@ -464,6 +501,33 @@ export async function evaluateEmbeddedAgentBotActions(
               ...(taskId && { taskId }),
               errorCode: 'INVALID_ARGS',
               reason: 'Each task in a split multi-target message must supply its own instruction instead of the full original message.',
+            });
+            continue;
+          }
+        }
+        if (Array.isArray(rawArgs.context_message_ids)) {
+          let sharedError: string | undefined;
+          for (const rawId of rawArgs.context_message_ids) {
+            if (typeof rawId !== 'string') continue;
+            const refs = sharedContextRefs.get(rawId);
+            if (!refs || refs.length < 2) continue;
+            const own = refs.find(item => item.entry === entry);
+            if (!own?.excerpt) {
+              sharedError = `Shared context_message_ids "${rawId}" across multiple dispatch_task actions requires a target-specific excerpt in context_excerpts.`;
+              break;
+            }
+            if (refs.some(item => item.entry !== entry && item.excerpt === own.excerpt)) {
+              sharedError = `Shared context_message_ids "${rawId}" across multiple dispatch_task actions requires distinct target-specific excerpts in context_excerpts.`;
+              break;
+            }
+          }
+          if (sharedError) {
+            failures.push({
+              tool,
+              ...(goalId && { goalId }),
+              ...(taskId && { taskId }),
+              errorCode: 'INVALID_ARGS',
+              reason: sharedError,
             });
             continue;
           }
@@ -814,11 +878,55 @@ export function createAgentBotTurnProposalBuffer(context: MainChatToolContext) {
       }
       const ctxGoalIds = (rawArgs.context_goal_ids as string[] | undefined) ?? [];
       const ctxMsgIds = (rawArgs.context_message_ids as string[] | undefined) ?? [];
-      if (ctxMsgIds.some(id => !messageMap.has(id))) {
-        return reject('NOT_FOUND', 'One or more context_message_ids are unavailable.');
-      }
       if (ctxGoalIds.some(id => !goalMap.has(id) && !archivedMap.has(id))) {
         return reject('NOT_FOUND', 'One or more context_goal_ids are unavailable.');
+      }
+      const rawExcerpts = (rawArgs.context_excerpts as { message_id: string; excerpt: string }[] | undefined) ?? [];
+      const excerptById = new Map<string, string>();
+      for (const item of rawExcerpts) {
+        if (!ctxMsgIds.includes(item.message_id)) {
+          return reject('INVALID_ARGS', `context_excerpts message_id "${item.message_id}" must also appear in context_message_ids.`);
+        }
+        if (excerptById.has(item.message_id)) {
+          return reject('INVALID_ARGS', `Duplicate context_excerpts entry for message_id "${item.message_id}".`);
+        }
+        const trimmed = item.excerpt.trim();
+        if (!trimmed) {
+          return reject('INVALID_ARGS', `context_excerpts excerpt for "${item.message_id}" must be non-empty.`);
+        }
+        excerptById.set(item.message_id, trimmed);
+      }
+      const messageExcerpts: { id: string; start: number; end: number }[] = [];
+      for (const id of ctxMsgIds) {
+        const msg = messageMap.get(id);
+        if (!msg) {
+          return reject('NOT_FOUND', `context_message_ids entry "${id}" does not exist.`);
+        }
+        if (msg.role !== 'assistant') {
+          return reject('INVALID_ARGS', `context_message_ids entry "${id}" is a user message; reference a public assistant message from referencableAssistantMessages instead.`);
+        }
+        if (msg.isPrivate) {
+          return reject('PERMISSION_DENIED', `context_message_ids entry "${id}" is a private message and cannot be passed as context.`);
+        }
+        if (msg.mainChatAnswer === false) {
+          return reject('INVALID_ARGS', `context_message_ids entry "${id}" is not a public referencable assistant message.`);
+        }
+        const goalRelevant = msg.rootIds.length === 0
+          || (newGoal ? msg.rootIds.some(rid => ctxGoalIds.includes(rid)) : Boolean(goalId && msg.rootIds.includes(goalId)));
+        if (!goalRelevant) {
+          return reject('PERMISSION_DENIED', `context_message_ids entry "${id}" belongs to an unrelated goal.`);
+        }
+        const chosenExcerpt = excerptById.get(id);
+        if (msg.rootIds.length > 1 && !chosenExcerpt) {
+          return reject('INVALID_ARGS', `Multi-goal assistant message "${id}" requires a target-specific verbatim excerpt in context_excerpts.`);
+        }
+        if (chosenExcerpt) {
+          const start = msg.text.indexOf(chosenExcerpt);
+          if (start < 0) {
+            return reject('INVALID_ARGS', `context_excerpts excerpt for "${id}" must appear verbatim in that assistant message.`);
+          }
+          messageExcerpts.push({ id, start, end: start + chosenExcerpt.length });
+        }
       }
       const collaborationMode: 'independent' | 'round_robin' | 'compete_and_review' | undefined =
         rawArgs.collaboration_mode === 'independent'
@@ -878,6 +986,7 @@ export function createAgentBotTurnProposalBuffer(context: MainChatToolContext) {
               activities: ctxGoalIds,
               inputs: [],
               ...(ctxMsgIds.length && { messages: ctxMsgIds }),
+              ...(messageExcerpts.length && { messageExcerpts }),
               ...(constraintRefs?.length && { constraints: constraintRefs }),
             },
           }),
@@ -936,6 +1045,7 @@ export function createAgentBotTurnProposalBuffer(context: MainChatToolContext) {
             activities: ctxGoalIds,
             inputs: [],
             ...(ctxMsgIds.length && { messages: ctxMsgIds }),
+            ...(messageExcerpts.length && { messageExcerpts }),
             ...(constraintRefs?.length && { constraints: constraintRefs }),
           },
         }),

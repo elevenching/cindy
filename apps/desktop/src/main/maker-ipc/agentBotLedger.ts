@@ -937,6 +937,16 @@ export async function readAgentBotBackground(owner: Ledger, input: {
       const meta = readParallelBuddyMeta(row.meta);
       if (!target?.receiptTargetInputId) {
         if (row.role !== 'assistant') return [];
+        const fullText = extractPlainText(row.content);
+        const excerpt = target?.context?.messageExcerpts?.find(entry => entry.id === id);
+        const sliceExcerpt = () => {
+          if (!excerpt) return fullText;
+          if (!Number.isSafeInteger(excerpt.start) || !Number.isSafeInteger(excerpt.end)
+            || excerpt.start < 0 || excerpt.start >= excerpt.end || excerpt.end > fullText.length) {
+            return undefined;
+          }
+          return fullText.slice(excerpt.start, excerpt.end);
+        };
         if (meta) {
           const parsedMeta = typeof row.meta === 'string'
             ? (() => { try { return JSON.parse(row.meta) as { botPrivateReply?: unknown }; } catch { return undefined; } })()
@@ -953,9 +963,16 @@ export async function readAgentBotBackground(owner: Ledger, input: {
           if (!directAllowed || isPrivate || meta.receipt || meta.surface !== 'agent-duplex'
             || !allowedTarget
             || meta.targets && meta.targets.some(entry => entry.rootId !== target?.rootId)) return [];
-          return [{ id, role: row.role, text: extractPlainText(row.content), createdAt: row.createdAt, rootId: meta.rootId }];
+          const isMultiGoal = Boolean(meta.coveredGoals?.length || (meta.targets?.length ?? 0) > 1);
+          if (isMultiGoal && !excerpt) return [];
+          const text = sliceExcerpt();
+          if (text === undefined) return [];
+          return [{ id, role: row.role, text, createdAt: row.createdAt, rootId: meta.rootId }];
         }
         if (!isMainChatAnswer(id, row.replyTo)) return [];
+        const text = sliceExcerpt();
+        if (text === undefined) return [];
+        return [{ id, role: row.role, text, createdAt: row.createdAt, rootId: undefined }];
       }
       if (row.role === 'user' && meta?.targets?.length) {
         const explicit = target?.context?.messageScopes?.find(scope => scope.id === id);

@@ -560,6 +560,18 @@ function prepareEvent(options: AgentBotRoutingOptions) {
       if (message.role === 'assistant') for (const id of message.rootIds) latestReplies.set(id, message.id);
     }
   }
+  const referencableAssistantMessages = !receipt && !options.input.systemEvent && !options.pinnedActivityId
+    ? (options.messages ?? [])
+      .filter(message => message.role === 'assistant' && !message.isPrivate && message.mainChatAnswer !== false && Boolean(message.text.trim()))
+      .slice(-6)
+      .reverse()
+      .map(message => ({
+        id: message.id,
+        ...(message.rootIds.length > 0 && { rootIds: message.rootIds }),
+        ...(message.rootIds.length > 1 && { requiresExcerpt: true }),
+        preview: message.text.slice(0, 200),
+      }))
+    : [];
   const reviewed = options.goalReview?.conversation && openMap.get(options.goalReview.rootId);
   const payload = options.goalReview ? {
     source: options.goalReview.conversation?.source ?? 'goal_review', ...options.goalReview,
@@ -577,6 +589,7 @@ function prepareEvent(options: AgentBotRoutingOptions) {
       ...(!options.pinnedActivityId && { continuableActivities: Array.from(appendableIds, activityId => ({
         activityId, latestReplyId: latestReplies.get(activityId),
       })) }),
+      ...(referencableAssistantMessages.length > 0 && { referencableAssistantMessages }),
       ownerMessage: {
         clientId: options.input.clientId,
         ...(options.input.referencedGoalId && openMap.has(options.input.referencedGoalId)
@@ -689,7 +702,7 @@ function applyCorrections(rows: BatchRow[], requests: AgentBotRoutingOptions[], 
 
 function resolveDirectRoutingPrompt(useMainChatTools?: boolean) {
   const instructions = buildDirectInstructions(Boolean(useMainChatTools));
-  const instructionHash = digest(useMainChatTools ? [instructions, 'main-chat-tools-v6'] : instructions);
+  const instructionHash = digest(useMainChatTools ? [instructions, 'main-chat-tools-v7'] : instructions);
   return { instructions, instructionHash };
 }
 

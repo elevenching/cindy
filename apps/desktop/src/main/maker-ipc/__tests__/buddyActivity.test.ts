@@ -4804,9 +4804,13 @@ it('allows multi-target closeout control commands without per-target instruction
   expect(blocked?.authoredText).toBeUndefined();
 });
 
-it('delivers explicitly referenced buddyParallel assistant summaries as read-only context on existing-task continuations without leaking private or unrelated goals', async () => {
+it('delivers target-specific excerpts from multi-goal buddyParallel assistant summaries as read-only context and fails closed without excerpts or on private/unrelated goals', async () => {
   const summaryId = 'buddy-activity:result:task-b';
-  const summaryText = '1. [验收测试-A] 推荐步骤：回复 ALPHA-OK。\n2. [验收测试-B] 推荐步骤：回复 BETA-OK。';
+  const lineA = '1. [复测-A] 甲：推荐步骤为回复 GAMMA-OK，不做其他操作。';
+  const lineB = '2. [复测-B] 乙：推荐步骤为回复 DELTA-OK，不做其他操作。';
+  const summaryText = lineA + '\n' + lineB;
+  const startA = summaryText.indexOf(lineA);
+  const startB = summaryText.indexOf(lineB);
   const insert = sqlite.prepare(`INSERT INTO messages(id,session_id,client_id,role,content,agent_meta,created_at)
     VALUES (?,'lead',?,?,?,?,?)`);
   insert.run(summaryId, summaryId, 'assistant', summaryText, JSON.stringify({
@@ -4828,9 +4832,24 @@ it('delivers explicitly referenced buddyParallel assistant summaries as read-onl
     buddyParallel: { rootId: 'goal-other', surface: 'agent-duplex', state: 'completed' },
   }), 120);
   const owner = { db, assertCurrent() {} };
-  for (const [rootId, sessionId, instruction] of [
-    ['goal-a', 'task-a', '按上一步推荐的步骤处理。'],
-    ['goal-b', 'task-b', '后面这个测试目标，按上一步推荐的步骤处理。'],
+
+  const missingExcerpt = await readAgentBotBackground(owner, {
+    sessionId: 'lead',
+    botId: 'bot',
+    clearedAt: null,
+    target: {
+      rootId: 'goal-a',
+      state: 'running',
+      directSession: { sessionId: 'task-a' },
+      instruction: '按上一步推荐的步骤处理。',
+      context: { activities: [], inputs: [], messages: [summaryId, 'private-b', 'other-goal'] },
+    },
+  });
+  expect(missingExcerpt?.messages).toEqual([]);
+
+  for (const [rootId, sessionId, instruction, start, ownLine, siblingToken] of [
+    ['goal-a', 'task-a', '「[复测-A] 甲」按推荐步骤处理。', startA, lineA, 'DELTA-OK'],
+    ['goal-b', 'task-b', '按上一步推荐的步骤处理。', startB, lineB, 'GAMMA-OK'],
   ] as const) {
     const background = await readAgentBotBackground(owner, {
       sessionId: 'lead',
@@ -4841,19 +4860,24 @@ it('delivers explicitly referenced buddyParallel assistant summaries as read-onl
         state: 'running',
         directSession: { sessionId },
         instruction,
-        context: { activities: [], inputs: [], messages: [summaryId, 'private-b', 'other-goal'] },
+        context: {
+          activities: [],
+          inputs: [],
+          messages: [summaryId, 'private-b', 'other-goal'],
+          messageExcerpts: [{ id: summaryId, start, end: start + ownLine.length }],
+        },
       },
     });
     expect(background?.messages).toEqual([
-      { id: summaryId, rootId: 'goal-b', role: 'assistant', createdAt: 100, text: summaryText },
+      { id: summaryId, rootId: 'goal-b', role: 'assistant', createdAt: 100, text: ownLine },
     ]);
     const request = agentBotExecutionRequest([{ id: rootId, text: instruction, constraints: [] }], '', background?.messages);
     expect(request.message).toBe(instruction);
-    expect(request.message).not.toContain('ALPHA-OK');
-    expect(request.message).not.toContain('BETA-OK');
+    expect(request.message).not.toContain('GAMMA-OK');
+    expect(request.message).not.toContain('DELTA-OK');
     expect(request.context).toContain('Reference only.');
-    expect(request.context).toContain('assistant> 1. [验收测试-A] 推荐步骤：回复 ALPHA-OK。');
-    expect(request.context).toContain('> 2. [验收测试-B] 推荐步骤：回复 BETA-OK。');
+    expect(request.context).toContain(ownLine);
+    expect(request.context).not.toContain(siblingToken);
     expect(request.context).not.toContain('私有内部思考');
     expect(request.context).not.toContain('无关目标的结果');
   }
