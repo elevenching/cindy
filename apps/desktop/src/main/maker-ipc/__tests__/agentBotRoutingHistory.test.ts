@@ -1601,3 +1601,135 @@ it('pins only the last completed discriminator, replaces unhealthy handles and r
     vi.useRealTimers();
   }
 });
+
+it('forwards current-turn vision image blocks without re-sending them on incremental repair turns, and exposes visionDelivered metadata', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-routing-vision-'));
+  const sentCalls: Array<{ parts?: Array<{ type: string; text?: string; mimeType?: string; data?: string }> }> = [];
+  let turn = 0;
+  try {
+    const result = await routeAgentBotInput({
+      directory,
+      scope: ['lead', 'vision-block'],
+      signal: new AbortController().signal,
+      assertCurrent: async () => {},
+      input: { clientId: 'turn-img', text: '截图里红字写的啥？', attachmentNames: ['clipboard-1.png'] },
+      attachments: [{ id: 'input:clip-1', name: 'clipboard-1.png', type: 'image/png', available: true, visionDelivered: true }],
+      visionImages: [{ mimeType: 'image/png', data: 'aW1hZ2U=' }],
+      visionEnabled: true,
+      activities: [],
+      open: async (_durable, host: HostToolRun) => ({
+        id: 'disc-vision',
+        resumed: turn > 0,
+        close: async () => {},
+        async call(method, params) {
+          if (method === 'send') {
+            sentCalls.push(params as { parts?: Array<{ type: string; text?: string; mimeType?: string; data?: string }> });
+            turn += 1;
+            const out = turn === 1 ? '{"reply":"oops","targets":[]}' : '红字写着：Attachment ID is not available for this message.';
+            host.emit({ type: 'text', data: out });
+            host.emit({ type: 'turn_end', data: { status: 'completed' } });
+          }
+        },
+      }),
+    });
+    expect(result).toMatchObject({ reply: '红字写着：Attachment ID is not available for this message.', targets: [] });
+    expect(sentCalls).toHaveLength(2);
+    expect(sentCalls[0]?.parts?.[1]).toEqual({ type: 'image', mimeType: 'image/png', data: 'aW1hZ2U=' });
+    expect(JSON.parse(sentCalls[0]?.parts?.[0]?.text ?? '{}').ownerMessage.attachments).toEqual([
+      { id: 'input:clip-1', name: 'clipboard-1.png', type: 'image/png', available: true, visionDelivered: true },
+    ]);
+    expect(sentCalls[1]?.parts).toHaveLength(1);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it('reproduces two-turn two-screenshot dispatch with explicit attachmentSources and keeps non-vision fallback metadata honest', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-routing-two-shots-'));
+  let capturedPayload = '';
+  try {
+    const result = await routeAgentBotInput({
+      directory,
+      scope: ['lead', 'two-shots'],
+      signal: new AbortController().signal,
+      assertCurrent: async () => {},
+      input: { clientId: 'turn-3', text: '你看不到截图吗？', attachmentNames: ['clipboard-2.png'] },
+      attachments: [{
+        id: 'input:clip-2',
+        name: 'clipboard-2.png',
+        type: 'image/png',
+        available: true,
+        visionDelivered: false,
+        visionUnavailableReason: 'model_no_image',
+      }],
+      visionImages: [],
+      visionEnabled: false,
+      messages: [
+        {
+          id: 'turn-1',
+          role: 'user',
+          position: 10,
+          rootIds: [],
+          text: '这又是为啥？',
+          quotable: true,
+          attachmentNames: ['clipboard-1.png'],
+          attachments: [{ id: 'input:clip-1', name: 'clipboard-1.png', type: 'image/png', available: true }],
+        },
+        {
+          id: 'turn-0',
+          role: 'user',
+          position: 5,
+          rootIds: [],
+          text: '无关图',
+          quotable: true,
+          attachmentNames: ['other.png'],
+          attachments: [{ id: 'input:other', name: 'other.png', type: 'image/png', available: true }],
+        },
+      ],
+      activities: [],
+      open: async (_durable, host: HostToolRun) => ({
+        id: 'disc-two-shots',
+        resumed: false,
+        close: async () => {},
+        async call(_method, params) {
+          capturedPayload = (params as { parts?: Array<{ text?: string }> }).parts?.[0]?.text ?? '';
+          host.emit({
+            type: 'text',
+            data: actionsBlock([{
+              tool: 'dispatch_task',
+              new_goal: { kind: 'question', title: '读取截图中的红色报错文字' },
+              project_path: null,
+              attachment_ids: ['input:clip-2', 'input:clip-1'],
+              instruction: '逐字读取这两张截图中的红色报错文字。',
+            }], '主聊当前模型看不到图片，我把这两张截图交给执行会话读图。'),
+          });
+          host.emit({ type: 'turn_end', data: { status: 'completed' } });
+        },
+      }),
+    });
+    const parsedPayload = JSON.parse(capturedPayload);
+    expect(parsedPayload.ownerMessage.attachments).toEqual([
+      {
+        id: 'input:clip-2',
+        name: 'clipboard-2.png',
+        type: 'image/png',
+        available: true,
+        visionDelivered: false,
+        visionUnavailableReason: 'model_no_image',
+      },
+    ]);
+    expect(parsedPayload.messageUpdates.find((m: { id: string }) => m.id === 'turn-1')?.attachments).toEqual([
+      { id: 'input:clip-1', name: 'clipboard-1.png', type: 'image/png', available: true },
+    ]);
+    expect(result).toMatchObject({
+      targets: [{
+        new: { kind: 'question', goal: '读取截图中的红色报错文字' },
+        attachmentIds: ['input:clip-2', 'input:clip-1'],
+        attachmentSources: { 'input:clip-1': 'turn-1' },
+      }],
+    });
+    expect(result && 'targets' in result ? result.targets[0]?.attachmentIds : []).not.toContain('input:other');
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});

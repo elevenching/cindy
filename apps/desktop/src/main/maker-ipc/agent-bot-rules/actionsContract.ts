@@ -19,6 +19,7 @@ export const MAX_AGENT_BOT_TARGETS = 24;
 export const MAX_AGENT_BOT_EMBEDDED_ACTIONS = MAX_AGENT_BOT_TARGETS;
 export const MAX_AGENT_BOT_FOLLOW_UPS = MAX_AGENT_BOT_TARGETS;
 export const MAX_AGENT_BOT_CONSTRAINTS = 8;
+export const MAX_AGENT_BOT_ATTACHMENTS = 32;
 export const MAX_AGENT_BOT_INSTRUCTION_CHARS = 8_000;
 export const MAX_AGENT_BOT_GOAL_TITLE_CHARS = 100;
 export const MAX_AGENT_BOT_GOAL_DESCRIPTION_CHARS = 800;
@@ -103,7 +104,12 @@ export const AGENT_BOT_MAIN_CHAT_TOOL_SPECS: readonly AgentBotToolSpec[] = [
         },
         context_goal_ids: { type: 'array', items: { type: 'string', minLength: 1, maxLength: MAX_AGENT_BOT_ID_CHARS } },
         context_message_ids: { type: 'array', items: { type: 'string', minLength: 1, maxLength: MAX_AGENT_BOT_ID_CHARS } },
-        attachment_ids: { type: 'array', items: { type: 'string', minLength: 1, maxLength: MAX_AGENT_BOT_ID_CHARS } },
+        attachment_ids: {
+          type: 'array',
+          maxItems: MAX_AGENT_BOT_ATTACHMENTS,
+          items: { type: 'string', minLength: 1, maxLength: MAX_AGENT_BOT_ID_CHARS },
+          description: 'Explicit attachment IDs to forward (input:<id> from current or earlier visible user messages, or quote:<id> from quotedReference). Pass [] when no attachment applies.',
+        },
         use_quote: { type: 'boolean' },
         shared_request: {
           type: 'boolean',

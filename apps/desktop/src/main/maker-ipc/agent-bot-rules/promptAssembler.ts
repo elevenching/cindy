@@ -10,7 +10,7 @@ import {
   WORKSPACE_AND_RECEIPT_PRINCIPLES,
 } from './promptBlocks.js';
 
-export const MAIN_CHAT_PROMPT_BUDGET_BYTES = 8_200;
+export const MAIN_CHAT_PROMPT_BUDGET_BYTES = 8_600;
 export const EVENT_CONTRACT_BUDGET_BYTES = 2_000;
 
 export const mainChatAssistantInstructions = [

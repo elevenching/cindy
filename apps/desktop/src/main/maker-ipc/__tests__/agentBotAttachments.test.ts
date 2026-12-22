@@ -8,8 +8,10 @@ import {
   agentBotAttachmentIdentity,
   agentBotAttachmentSummary, agentBotMaterialScope, agentBotQuoteFiles,
   prepareAgentBotSendFiles,
+  prepareAgentBotVisionAttachments,
   readAgentBotInputBody,
   readAgentBotSendFiles,
+  selectAgentBotAttachmentsFromSources,
 } from '../agentBotAttachments.js';
 
 const imageUrl = 'cindy-media://blobs/screenshot.png';
@@ -93,5 +95,107 @@ describe('Agent Bot owner attachments', () => {
     } finally {
       await rm(directory, { force: true, recursive: true });
     }
+  });
+
+  it('delivers clipboard PNG bytes when vision is enabled and reports explicit reasons when unavailable', async () => {
+    const directory = await mkdtemp(path.join(os.tmpdir(), 'agent-bot-vision-'));
+    try {
+      const pngBytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3, 4]);
+      const clipPath = path.join(directory, 'clipboard-1.png');
+      const svgPath = path.join(directory, 'vector.svg');
+      const largePath = path.join(directory, 'large.png');
+      const pdfPath = path.join(directory, 'doc.pdf');
+      await writeFile(clipPath, pngBytes);
+      await writeFile(svgPath, '<svg/>');
+      await writeFile(largePath, Buffer.alloc(64));
+      await writeFile(pdfPath, 'pdf');
+
+      const map: Record<string, string> = {
+        'cindy-media://blobs/clip.png': clipPath,
+        'cindy-media://blobs/missing.png': path.join(directory, 'missing.png'),
+        'cindy-media://blobs/vector.svg': svgPath,
+        'cindy-media://blobs/large.png': largePath,
+      };
+      const content = JSON.stringify({
+        duplexAttachments: [
+          { id: 'clip', name: 'clipboard-1.png', category: 'image', ext: '.png', path: '', mimeType: 'image/png', size: pngBytes.length, url: 'cindy-media://blobs/clip.png' },
+          { id: 'missing', name: 'missing.png', category: 'image', ext: '.png', path: '', mimeType: 'image/png', size: 10, url: 'cindy-media://blobs/missing.png' },
+          { id: 'svg', name: 'vector.svg', category: 'image', ext: '.svg', path: '', mimeType: 'image/svg+xml', size: 6, url: 'cindy-media://blobs/vector.svg' },
+          { id: 'large', name: 'large.png', category: 'image', ext: '.png', path: '', mimeType: 'image/png', size: 64, url: 'cindy-media://blobs/large.png' },
+          { id: 'pdf', name: 'doc.pdf', category: 'pdf', ext: '.pdf', path: pdfPath, mimeType: 'application/pdf', size: 3 },
+        ],
+      });
+
+      const visionOn = await prepareAgentBotVisionAttachments(content, 'input', url => map[url] ?? '', {
+        visionEnabled: true,
+        maxBytes: 32,
+      });
+      expect(visionOn.visionImages).toEqual([{ mimeType: 'image/png', data: pngBytes.toString('base64') }]);
+      expect(visionOn.attachments).toEqual([
+        { id: 'input:clip', name: 'clipboard-1.png', type: 'image/png', available: true, visionDelivered: true },
+        { id: 'input:missing', name: 'missing.png', type: 'image/png', available: false, visionDelivered: false, visionUnavailableReason: 'blob_missing' },
+        { id: 'input:svg', name: 'vector.svg', type: 'image/svg+xml', available: true, visionDelivered: false, visionUnavailableReason: 'unsupported_format' },
+        { id: 'input:large', name: 'large.png', type: 'image/png', available: true, visionDelivered: false, visionUnavailableReason: 'too_large' },
+        { id: 'input:pdf', name: 'doc.pdf', type: 'application/pdf', available: true },
+      ]);
+
+      const visionOff = await prepareAgentBotVisionAttachments(content, 'input', url => map[url] ?? '', {
+        visionEnabled: false,
+      });
+      expect(visionOff.visionImages).toEqual([]);
+      expect(visionOff.attachments[0]).toEqual({
+        id: 'input:clip', name: 'clipboard-1.png', type: 'image/png', available: true, visionDelivered: false, visionUnavailableReason: 'model_no_image',
+      });
+
+      const readFailed = await prepareAgentBotVisionAttachments(content, 'input', url => map[url] ?? '', {
+        visionEnabled: true,
+        readBytes: async () => { throw new Error('disk read error'); },
+      });
+      expect(readFailed.visionImages).toEqual([]);
+      expect(readFailed.attachments[0]).toMatchObject({ visionDelivered: false, visionUnavailableReason: 'read_failed' });
+
+      const capped = await prepareAgentBotVisionAttachments(content, 'input', url => map[url] ?? '', {
+        visionEnabled: true,
+        maxImages: 0,
+      });
+      expect(capped.visionImages).toEqual([]);
+      expect(capped.attachments[0]).toMatchObject({ visionDelivered: false, visionUnavailableReason: 'too_many_images' });
+    } finally {
+      await rm(directory, { force: true, recursive: true });
+    }
+  });
+
+  it('resolves multi-turn attachmentSources without broadcasting unrelated files and reports missing IDs', () => {
+    const fileA = { id: 'clip-a', name: 'clipboard-a.png', category: 'image' as const, ext: '.png', path: '', mimeType: 'image/png', size: 10, url: 'cindy-media://blobs/a.png' };
+    const fileB = { id: 'clip-b', name: 'clipboard-b.png', category: 'image' as const, ext: '.png', path: '', mimeType: 'image/png', size: 11, url: 'cindy-media://blobs/b.png' };
+    const unrelated = { id: 'clip-x', name: 'clipboard-x.png', category: 'image' as const, ext: '.png', path: '', mimeType: 'image/png', size: 12, url: 'cindy-media://blobs/x.png' };
+    const meta = { rootId: 'goal-1', state: 'running' as const, surface: 'agent-duplex' as const };
+    const target = {
+      rootId: 'goal-1',
+      state: 'running' as const,
+      attachmentIds: ['input:clip-b', 'input:clip-a'],
+      attachmentSources: { 'input:clip-a': 'turn-1' },
+    };
+    const resolved = selectAgentBotAttachmentsFromSources({
+      currentContent: JSON.stringify({ duplexAttachments: [fileB] }),
+      currentInputId: 'turn-3',
+      historicalByMessageId: new Map([['turn-1', JSON.stringify({ duplexAttachments: [fileA, unrelated] })]]),
+    }, target, meta);
+    expect(resolved.missingIds).toEqual([]);
+    expect(resolved.files.map(f => f.id)).toEqual(['clip-b', 'clip-a']);
+
+    const missing = selectAgentBotAttachmentsFromSources({
+      currentContent: JSON.stringify({ duplexAttachments: [fileB] }),
+      currentInputId: 'turn-3',
+      historicalByMessageId: new Map(),
+    }, { ...target, attachmentIds: ['input:clip-b', 'input:clip-a', 'input:forged'] }, meta);
+    expect(missing.missingIds).toEqual(['input:clip-a', 'input:forged']);
+
+    const legacy = selectAgentBotAttachmentsFromSources({
+      currentContent: JSON.stringify({ duplexAttachments: [fileB] }),
+      currentInputId: 'turn-3',
+    }, { rootId: 'goal-1', state: 'running', attachmentIds: ['input:clip-b'] }, meta);
+    expect(legacy.missingIds).toEqual([]);
+    expect(legacy.files.map(f => f.id)).toEqual(['clip-b']);
   });
 });

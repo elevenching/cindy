@@ -17,7 +17,15 @@ import { answeredAsyncQuestionRequestId } from '@cindy/maker-shared/interaction'
 import { isAgentBotActivityInputId } from '../../shared/agentBotActivities.js';
 import { BUDDY_ACTIVITY_CHECKPOINT_PREFIX, BUDDY_ACTIVITY_ROW_PREFIX, isBuddyActivityCheckpoint } from '../../shared/buddyActivity.js';
 import { botDelegations, botProfiles, botSessionLinks, messages, sessions } from '../localDb/schema.js';
-import { agentBotMaterialScope, agentBotQuoteFiles, readAgentBotInputBody, scopedAgentBotQuote, selectAgentBotAttachments } from './agentBotAttachments.js';
+import {
+  agentBotMaterialScope,
+  agentBotQuoteFiles,
+  describeAgentBotAttachments,
+  readAgentBotInputBody,
+  scopedAgentBotQuote,
+  selectAgentBotAttachments,
+  selectAgentBotAttachmentsFromSources,
+} from './agentBotAttachments.js';
 import type { AgentBotBackground, AgentBotBackgroundSource } from './agentBotActivityPolicy.js';
 import type { AgentBotRoutingMessage, AgentBotRoutingTurn } from './agentBotDuplex.js';
 import { extractPlainText } from './agentHandoff.js';
@@ -379,11 +387,27 @@ export async function readAgentBotCloseoutMaterial(
   const quoteBinding = readParallelBuddyMeta(quote?.meta);
   const quoteScope = quote?.role === 'user' ? scopedAgentBotQuote(quoteBinding, target) : {};
   if (material.readQuote && (!quote || !quoteScope)) return;
-  const files = [
-    ...selectAgentBotAttachments(source.content, material.attachmentIds, 'input'),
-    ...agentBotQuoteFiles(quote?.content, quoteBinding, target),
-  ];
-  if (material.attachmentIds && material.attachmentIds.length !== files.length) return;
+  const historicalIds = [...new Set(Object.values(target.attachmentSources ?? {}).filter(id => id !== inputId))];
+  const historicalByMessageId = new Map<string, string | undefined>();
+  if (historicalIds.length) {
+    const historicalRows = await owner.db.select({ id: messages.clientId, content: messages.content, role: messages.role })
+      .from(messages)
+      .where(and(visibleMessageFilter(sessionId, clearedAt), duplexSurface, eq(messages.role, 'user'),
+        inArray(messages.clientId, historicalIds)));
+    owner.assertCurrent();
+    for (const item of historicalRows) {
+      if (item.id) historicalByMessageId.set(item.id, item.content);
+    }
+  }
+  const resolved = selectAgentBotAttachmentsFromSources({
+    currentContent: source.content,
+    currentInputId: inputId,
+    quoteContent: quote?.content,
+    quoteMeta: quoteBinding,
+    historicalByMessageId,
+  }, target, binding);
+  if (resolved.missingIds.length > 0) return;
+  const files = resolved.files;
   const background = await readAgentBotBackground(owner, {
     sessionId, botId: scope.botId, clearedAt, target, inputId,
     ...(material.useQuote && quoteId && quote && {
@@ -605,7 +629,14 @@ function userSource(id: string, content: string, meta?: ParallelBuddyMeta) {
   };
 }
 
-export async function readAgentBotEventIndex(owner: Ledger, sessionId: string, clearedAt: number | null, inputId: string, quoteId?: string) {
+export async function readAgentBotEventIndex(
+  owner: Ledger,
+  sessionId: string,
+  clearedAt: number | null,
+  inputId: string,
+  quoteId?: string,
+  resolveAttachment?: (url: string) => string,
+) {
   const position = sql<number>`${messages}.rowid`;
   const current = owner.db.select({ position }).from(messages)
     .where(and(visibleMessageFilter(sessionId, clearedAt), eq(messages.clientId, inputId))).limit(1);
@@ -656,7 +687,7 @@ export async function readAgentBotEventIndex(owner: Ledger, sessionId: string, c
   owner.assertCurrent();
   const watermarks = new Map(delivered.map(entry => [entry.rootId, entry.position]));
   const userIds = new Set(rows.filter(row => row.role === 'user').map(row => row.id));
-  const indexed = rows.flatMap(row => {
+  const indexed = await Promise.all(rows.map(async row => {
     const meta = readParallelBuddyMeta(row.meta);
     if (!row.id || (row.role !== 'user' && row.role !== 'assistant')) return [];
     const targets = meta?.surface === 'agent-duplex' ? parallelBuddyTargets(meta).filter(target => target.state !== 'accepted') : [];
@@ -665,20 +696,28 @@ export async function readAgentBotEventIndex(owner: Ledger, sessionId: string, c
       activityId: target.rootId, action: target.pendingControl.action, retain: target.pendingControl.retain }] : []);
     const body = row.role === 'user' ? readAgentBotInputBody(row.content) : undefined;
     const attachmentNames = body?.duplexAttachments?.map(file => file.name);
+    const attachments = resolveAttachment && row.role === 'user' && meta?.surface === 'agent-duplex' && body?.duplexAttachments?.length
+      ? await describeAgentBotAttachments(row.content, 'input', resolveAttachment)
+      : undefined;
     const replyToClientId = body?.replyQuote?.clientId ?? row.replyTo;
     const text = extractPlainText(row.content) || attachmentNames?.join(', ') || '';
     return [{ id: row.id, role: row.role, position: row.position, rootIds: targets.map(target => target.rootId), text,
       ...(row.role === 'assistant' && replyToClientId && userIds.has(replyToClientId) && { answersUserId: replyToClientId }),
       ...(row.role === 'assistant' && !meta && !isMainChatAnswer(row.id, row.replyTo) && { mainChatAnswer: false }),
       ...(row.role === 'user' && userSource(row.id, row.content, meta)),
-      ...(confirmations.length && { confirmations }), ...(replyToClientId && { replyToClientId }), ...(attachmentNames?.length && { attachmentNames }) }] satisfies AgentBotRoutingMessage[];
-  });
+      ...(confirmations.length && { confirmations }),
+      ...(replyToClientId && { replyToClientId }),
+      ...(attachmentNames?.length && { attachmentNames }),
+      ...(attachments?.length && { attachments }) }] satisfies AgentBotRoutingMessage[];
+  }));
+  owner.assertCurrent();
+  const indexedFlat = indexed.flat();
   const legacyVisibleIds = async () => {
     const ids = await owner.db.select({ id: mainChatId }).from(messages).where(and(visible, mainChatMessage));
     owner.assertCurrent();
     return new Set(ids.map(row => row.id));
   };
-  return { messages: indexed, watermarks, legacyVisibleIds,
+  return { messages: indexedFlat, watermarks, legacyVisibleIds,
     turns: indexAgentBotTurns(rows, routingWindowEnabled && rows.length >= routingHistoryLimit) };
 }
 
@@ -731,7 +770,9 @@ export async function visibleDuplexGoals(owner: Ledger, sessionId: string, rootI
   const project = async (rows: Awaited<ReturnType<typeof page>>) => {
     const earlierIds = [...new Set(rows.flatMap(row => {
       const target = parallelBuddyTarget(readParallelBuddyMeta(row.agentMeta), rootId);
-      return target?.context?.replaces?.map(ref => ref.inputId) ?? [];
+      const replaceIds = target?.context?.replaces?.map(ref => ref.inputId) ?? [];
+      const attachmentSourceIds = Object.values(target?.attachmentSources ?? {});
+      return [...replaceIds, ...attachmentSourceIds];
     }))];
     const earlier = earlierIds.length ? await owner.db.select({
       position: sql<number>`${messages}.rowid`, id: messages.clientId, content: messages.content, meta: messages.agentMeta,
@@ -741,6 +782,9 @@ export async function visibleDuplexGoals(owner: Ledger, sessionId: string, rootI
         inArray(messages.clientId, earlierIds))) : [];
     owner.assertCurrent();
     const previous = new Map(earlier.map(source => [source.id, source]));
+    const historicalByMessageId = new Map<string, string | undefined>(
+      earlier.flatMap(source => (source.id ? [[source.id, source.content] as const] : [])),
+    );
     return rows.flatMap(row => {
       const binding = readParallelBuddyMeta(row.agentMeta);
       const target = parallelBuddyTarget(binding, rootId);
@@ -762,11 +806,18 @@ export async function visibleDuplexGoals(owner: Ledger, sessionId: string, rootI
       });
       const mixed = (binding?.targets?.length ?? 0) > 1;
       const resolvedText = resolveAgentBotTargetText(target, ownerText, mixed);
+      const inputAttachmentIds = attachmentIds?.filter(id => id.startsWith('input:'));
+      const resolvedAttachments = selectAgentBotAttachmentsFromSources({
+        currentContent: row.content,
+        currentInputId: row.id,
+        historicalByMessageId,
+      }, inputAttachmentIds !== undefined ? { ...target, attachmentIds: inputAttachmentIds } : target, binding);
       return [{ id: row.id, text: resolvedText ?? '', ownerText, constraints, target,
         ...(resolvedText === undefined && { missingInstruction: true as const }),
         pinned: body.activityRootId === rootId, mixed, primaryRootId: binding.rootId, state: row.state,
         startupContinuationId: target.startupContinuationId, quotedClientId: readQuote ? body.replyQuote?.clientId : undefined,
-        files: selectAgentBotAttachments(row.content, attachmentIds, 'input') }];
+        files: resolvedAttachments.files,
+        ...(resolvedAttachments.missingIds.length > 0 && { missingAttachmentIds: resolvedAttachments.missingIds }) }];
     });
   };
   const goals: Awaited<ReturnType<typeof project>> = [];

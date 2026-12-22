@@ -8,6 +8,7 @@ import { AgentBotModelSwitchUnavailable, AgentBotRouterModelUnavailable, AgentBo
 import type { AgentBotActivityIdentity, AgentBotReceiptSource, AgentBotContextTurnRef, AgentBotInputTarget, AgentBotRouteContext, AgentBotRoutingIssue, AgentBotTargetIntent, ParallelBuddyInput, ParallelBuddyMeta } from '../../shared/buddyParallelDm.js';
 import type { AgentBotActivityArchiveResult, AgentBotActivityCloseout, AgentBotActivityItem } from '../../shared/agentBotActivities.js';
 import type { GoalFollowUp } from './agentBotGoalFollowUpCore.js';
+import type { AgentBotAttachmentMeta, AgentBotVisionImage } from './agentBotAttachments.js';
 
 import {
   deriveActivityLifecycleStatus,
@@ -79,6 +80,7 @@ export interface AgentBotRoutingMessage {
   parts?: readonly { activityId: string; part?: string; conditions?: { start: number; end: number }[] }[];
   replyToClientId?: string;
   attachmentNames?: readonly string[];
+  attachments?: readonly AgentBotAttachmentMeta[];
   confirmations?: readonly { id: string; activityId: string; action: AgentBotTargetIntent; retain?: boolean }[];
 }
 
@@ -92,6 +94,7 @@ export type RouteTarget = ({ activityId: string; intent?: AgentBotTargetIntent }
   assignment?: AgentBotInputTarget['assignment'];
   context?: AgentBotRouteContext;
   attachmentIds?: string[];
+  attachmentSources?: Record<string, string>;
   useQuote?: boolean;
   afterDelivery?: AgentBotInputTarget['afterDelivery'];
 } & AgentBotActivityIdentity & AgentBotAuthority;
@@ -923,7 +926,9 @@ export function createAgentBotDuplex(ownerBurstMs = 0) {
           ...(target.goalUpdate && { goalUpdate: target.goalUpdate }),
           ...(target.instruction && { instruction: target.instruction }),
           ...(target.sharedRequest && { sharedRequest: true }),
-          part: target.part, context: target.context, attachmentIds: target.attachmentIds, useQuote: target.useQuote,
+          part: target.part, context: target.context, attachmentIds: target.attachmentIds,
+          ...(target.attachmentSources && { attachmentSources: target.attachmentSources }),
+          useQuote: target.useQuote,
           groupScope: grants.get(rootId)?.scope ?? target.groupScope,
           state: 'running',
           };
@@ -1271,6 +1276,7 @@ export async function runAgentBotModel(
   signal: AbortSignal,
   invoke?: HostToolRun['invoke'],
   observe?: {
+    images?: readonly AgentBotVisionImage[];
     preview?: { update(text: string): void; clear(): void };
     onDecision?(steer: () => void): () => void;
     beforeSend(runtime: LocalAgentRuntime): Promise<void>;
@@ -1339,7 +1345,11 @@ export async function runAgentBotModel(
     stop.throwIfAborted();
     if (rebatch) throw new RebatchOwnerInputs();
     sent = true;
-    void runtime.call('send', { parts: [{ type: 'text', text: prompt }] }).catch(() => settle(false));
+    const parts: Array<{ type: 'text'; text: string } | { type: 'image'; mimeType: string; data: string }> = [
+      { type: 'text', text: prompt },
+      ...(observe?.images ?? []).map(image => ({ type: 'image' as const, mimeType: image.mimeType, data: image.data })),
+    ];
+    void runtime.call('send', { parts }).catch(() => settle(false));
     const success = await terminal;
     if (rebatch && !signal.aborted) throw new RebatchOwnerInputs();
     if (!success) throw new AgentBotRoutingUnavailable('Agent Bot model did not finish.');

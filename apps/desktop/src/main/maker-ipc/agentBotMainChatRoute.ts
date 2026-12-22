@@ -1,3 +1,4 @@
+import type { ProviderView } from '@cindy/model-providers';
 import type { BotModelRoute } from '../../shared/botModelChain.js';
 import { AgentBotRouterModelUnavailable } from './agentBotRoutingRuntime.js';
 import type { SendToSessionExecutionConfig } from './sendToSessionExecutionConfig.js';
@@ -8,6 +9,17 @@ export type AgentBotDiscriminatorRoute = {
   model: string;
   effort: string;
 };
+
+export function resolveAgentBotModelImageSupport(
+  providers: readonly Pick<ProviderView, 'id' | 'removed' | 'models'>[],
+  route: Pick<AgentBotDiscriminatorRoute, 'agentKind' | 'providerId' | 'model'>,
+): boolean {
+  const provider = providers.find(item => item.id === route.providerId && !item.removed);
+  const model = provider?.models?.[route.agentKind]?.find(item => item.id === route.model);
+  if (!model) return false;
+  if (model.supportsImageInput !== undefined) return model.supportsImageInput === true;
+  return model.modalities?.input?.includes('image') === true;
+}
 
 export async function resolveAgentBotMainChatRoute(options: {
   configured: BotModelRoute | null;

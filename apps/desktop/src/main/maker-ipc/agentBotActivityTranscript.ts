@@ -108,11 +108,12 @@ function projectActivityTranscriptRow<T extends { role: string; content: string;
     ?? (typeof target.part === 'string' && target.part.trim() ? target.part : undefined);
   let content = part ? projectSlicedUserContent(row.content, part) : row.content;
   const scope = agentBotMaterialScope(meta, target);
+  const hasCrossTurnSources = Boolean(target.attachmentSources && Object.keys(target.attachmentSources).length > 0);
   if (scope.attachmentIds || content.includes('"replyQuote"')) {
     try {
       const body = JSON.parse(content);
       if (body && typeof body === 'object' && !Array.isArray(body)) {
-        if (scope.attachmentIds) {
+        if (scope.attachmentIds && !hasCrossTurnSources) {
           delete body.duplexAttachments;
           delete body.duplexAttachmentIdentity;
           delete body.files;

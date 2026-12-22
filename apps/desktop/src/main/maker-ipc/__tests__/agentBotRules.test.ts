@@ -44,6 +44,8 @@ describe('agent-bot-rules unified single-protocol contracts and budgets', () => 
     expect(mainChatAssistantInstructions).not.toContain('No tool loops');
     expect(mainChatAssistantInstructions).not.toContain('max 600 chars');
     expect(mainChatAssistantInstructions).not.toContain('send_to_session');
+    expect(mainChatAssistantInstructions).toContain('visionDelivered');
+    expect(mainChatAssistantInstructions).toContain('messageUpdates[].attachments[]');
   });
 
   it('derives both main-chat and internal event schema summaries from single-source specs', () => {

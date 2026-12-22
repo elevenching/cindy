@@ -155,7 +155,7 @@ import { buildBotProfilePrompt } from './botProfileRuntime.js';
 import { buildDeepLink } from '../../shared/deepLinkSchemes.js';
 import {
   agentBotAttachmentBody, agentBotAttachmentIdentity, agentBotAttachmentSummary, prepareAgentBotSendFiles,
-  describeAgentBotAttachments, readAgentBotInputBody, readAgentBotSendFiles, selectAgentBotAttachments,
+  prepareAgentBotVisionAttachments, readAgentBotInputBody, readAgentBotSendFiles, selectAgentBotAttachmentsFromSources,
   agentBotMaterialScope, agentBotQuoteFiles, scopedAgentBotQuote,
 } from './agentBotAttachments.js';
 import {
@@ -175,7 +175,7 @@ import { AGENT_BOT_MAIN_CHAT_READ_TOOL_SPECS } from './agentBotMainChatTools.js'
 import { createExecutionBridge, pauseExecutionGoal, recentExecutionChats } from './agentBotExecutionBridgeCore.js';
 import { bindGoal, canBindGoal, deliverySourcesVisible, followUpAgentBotGoals } from './agentBotGoalFollowUpCore.js';
 import { AgentBotModelSwitchUnavailable, createAgentBotRoutingRuntimePool } from './agentBotRoutingRuntime.js';
-import { resolveAgentBotMainChatRoute, type AgentBotDiscriminatorRoute } from './agentBotMainChatRoute.js';
+import { resolveAgentBotMainChatRoute, resolveAgentBotModelImageSupport, type AgentBotDiscriminatorRoute } from './agentBotMainChatRoute.js';
 import { agentBotPreparation, routeAgentBotBatch, routeAgentBotInput, type AgentBotRoutingOptions } from './agentBotRoutingHistory.js';
 import { createNativeActivityTurnWaiters, NativeActivityIdleTimeout, publishRetriedNativeActivityReply } from './agentBotNativeTurn.js';
 import { createAgentBotIdleArchiveScheduler } from './agentBotIdleArchive.js';
@@ -20645,15 +20645,19 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         nativeRoute = { agentKind, providerId: chosenProvider, model: chatModel, effort: light ? 'low' : currentBuddy.session.effort };
       }
     }
+    const providers = await getDesktopProviderService({ allowSideEffects: false })
+      .listProviders({ allowSideEffects: false, snapshotOnly: true })
+      .catch(() => []);
+    const supportsImages = resolveAgentBotModelImageSupport(providers, nativeRoute);
     const model = [nativeRoute.agentKind, nativeRoute.providerId, nativeRoute.model];
     const openRoutingModel = ({ instructions, ...durableDiscriminator }: { key: string; resume?: string; instructions?: string },
       host: Parameters<typeof openCindyHostToolRun>[1]) => openCindyHostToolRun({
       isolationKey: 'agent-bot-discriminator', mcpName: 'buddy', cwd: ownerScopedUserDataPath('local-agent'),
       model: { id: nativeRoute.model, label: nativeRoute.model, provider: nativeRoute.providerId,
-        model: nativeRoute.model, engine: nativeRoute.agentKind, efforts: [nativeRoute.effort], images: false, isDefault: false },
+        model: nativeRoute.model, engine: nativeRoute.agentKind, efforts: [nativeRoute.effort], images: supportsImages, isDefault: false },
       effort: nativeRoute.effort, tools: [...AGENT_BOT_MAIN_CHAT_READ_TOOL_SPECS], instructions, durableDiscriminator,
     }, host);
-    return { nativeRoute, auxiliary, model, modelIdentity: JSON.stringify([...model, nativeRoute.effort]), openRoutingModel };
+    return { nativeRoute, auxiliary, model, supportsImages, modelIdentity: JSON.stringify([...model, nativeRoute.effort, supportsImages]), openRoutingModel };
   };
   const prepareAgentBotChat = async (sessionId: string) => {
     const owner = buddyActivityOwner();
@@ -22410,7 +22414,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       }
       await assertCurrent();
       const currentBuddy = await currentLink();
-      const { nativeRoute, auxiliary, model, modelIdentity, openRoutingModel } = await resolveRoutingModel(sessionId, currentBuddy);
+      const { nativeRoute, auxiliary, model, supportsImages, modelIdentity, openRoutingModel } = await resolveRoutingModel(sessionId, currentBuddy);
       const assertRouting = async () => {
         await assertCurrent();
         if (auxiliary && auxiliary !== getEffectiveAuxiliaryModelChainSnapshot()) {
@@ -22420,11 +22424,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const currentInput = await visibleMessage(input.clientId);
       const resolveAttachment = (url: string) => url.startsWith('cindy-media://')
         ? resolveCindyMediaUrl(url).absPath : imageCacheStore.resolveSafe(url).absPath;
-      const [eventIndex, inputAttachments, quoteAttachments] = await Promise.all([
-        readAgentBotEventIndex(owner, sessionId, start.session.clearedAt, input.clientId, input.replyToClientId),
-        describeAgentBotAttachments(currentInput?.content, 'input', resolveAttachment),
-        describeAgentBotAttachments(quote?.content, 'quote', resolveAttachment),
+      const [eventIndex, inputVision] = await Promise.all([
+        readAgentBotEventIndex(owner, sessionId, start.session.clearedAt, input.clientId, input.replyToClientId, resolveAttachment),
+        prepareAgentBotVisionAttachments(currentInput?.content, 'input', resolveAttachment, { visionEnabled: supportsImages }),
       ]);
+      const quoteVision = await prepareAgentBotVisionAttachments(quote?.content, 'quote', resolveAttachment, {
+        visionEnabled: supportsImages,
+        existingCount: inputVision.visionImages.length,
+      });
       const allOpenActivities = [...current.values(), ...closingMap.values()];
       const appendableIds = quotedContext?.pinnedActivityId
         ? undefined
@@ -22476,7 +22483,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return {
         directory: ownerScopedUserDataPath('agent-bot-discriminators'),
         scope, legacyScope: [...scope, ...model], modelIdentity, ...eventIndex,
-        attachments: [...inputAttachments, ...quoteAttachments],
+        attachments: [...inputVision.attachments, ...quoteVision.attachments],
+        visionImages: [...inputVision.visionImages, ...quoteVision.visionImages],
+        visionEnabled: supportsImages,
         sessionTools: {
           sessionId, assistant: { name: currentBuddy.name, identity: currentBuddy.identity, memory: memory?.slice(0, 4000) },
           projects: catalog?.ok ? catalog.paths : [],
@@ -22812,13 +22821,18 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           const [input, , , , context] = request;
           if (input.replyToClientId) return prepareRouting(request, sources, requestedRoots);
           const row = await visibleMessage(input.clientId);
-          const [index, attachments] = await Promise.all([
-            readAgentBotEventIndex(owner, sessionId, start.session.clearedAt, input.clientId, input.replyToClientId),
-            describeAgentBotAttachments(row?.content, 'input', url => url.startsWith('cindy-media://')
-              ? resolveCindyMediaUrl(url).absPath : imageCacheStore.resolveSafe(url).absPath),
+          const resolveAttachment = (url: string) => url.startsWith('cindy-media://')
+            ? resolveCindyMediaUrl(url).absPath : imageCacheStore.resolveSafe(url).absPath;
+          const [index, inputVision] = await Promise.all([
+            readAgentBotEventIndex(owner, sessionId, start.session.clearedAt, input.clientId, input.replyToClientId, resolveAttachment),
+            prepareAgentBotVisionAttachments(row?.content, 'input', resolveAttachment, {
+              visionEnabled: last.visionEnabled === true,
+            }),
           ]);
           return {
-            ...last, ...index, input, receipt: input.receipt, attachments,
+            ...last, ...index, input, receipt: input.receipt,
+            attachments: inputVision.attachments,
+            visionImages: inputVision.visionImages,
             quotedMessage: undefined, quotedActivityId: undefined, quotedClosingActivityId: undefined,
             quotedArchivedActivityId: undefined, quotedInputIds: undefined,
             pinnedActivityId: context?.pinnedActivityId, appendableActivityIds: context?.appendableActivityIds,
@@ -23251,7 +23265,17 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               forward.context += '\nGive only your own independent contribution. Cindy coordinates the participants and final answer.';
             }
           }
-          const material = [...goal.files, ...agentBotQuoteFiles(quote?.content, readParallelBuddyMeta(quote?.agentMeta), goal.target)];
+          if (goal.missingAttachmentIds?.length) {
+            throw new Error(`Selected attachments unavailable: ${goal.missingAttachmentIds.join(', ')}.`);
+          }
+          const quoteMeta = readParallelBuddyMeta(quote?.agentMeta);
+          const quoteFiles = agentBotQuoteFiles(quote?.content, quoteMeta, goal.target);
+          const requestedQuoteIds = goal.target.attachmentIds?.filter(id => id.startsWith('quote:')) ?? [];
+          const missingQuoteIds = requestedQuoteIds.filter(id => !quoteFiles.some(file => 'quote:' + file.id === id));
+          if (missingQuoteIds.length) {
+            throw new Error(`Selected attachments unavailable: ${missingQuoteIds.join(', ')}.`);
+          }
+          const material = [...goal.files, ...quoteFiles];
           const files = [...new Map(material.map(file => [agentBotAttachmentIdentity([file]), file])).values()];
           const ports = buddyReceiptPorts(owner, forward.context);
           const inputIds = [source.clientId];
@@ -23405,11 +23429,25 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             { clientId: item.clientId, authoredText: [target?.instruction?.trim() || (target?.part ?? item.text),
               ...background?.constraints?.map(entry => entry.text) ?? []].join('\n') }, async () => [], true, true);
           const sourceId = 'agent-bot-activity-input:' + item.clientId;
-          const files = [
-            ...selectAgentBotAttachments(previous?.content, scope.attachmentIds, 'input'),
-            ...agentBotQuoteFiles(quote?.content, readParallelBuddyMeta(quote?.agentMeta), target),
-          ];
-          if (scope.attachmentIds && files.length !== scope.attachmentIds.length) throw new Error('Selected attachments changed.');
+          const historicalSourceIds = [...new Set(Object.values(target.attachmentSources ?? {}).filter(id => id !== item.clientId))];
+          const historicalByMessageId = new Map<string, string | undefined>();
+          for (const histId of historicalSourceIds) {
+            const histRow = await visibleMessage(histId);
+            if (histRow?.role === 'user' && readParallelBuddyMeta(histRow.agentMeta)?.surface === 'agent-duplex') {
+              historicalByMessageId.set(histId, histRow.content);
+            }
+          }
+          const resolvedFiles = selectAgentBotAttachmentsFromSources({
+            currentContent: previous?.content,
+            currentInputId: item.clientId,
+            quoteContent: quote?.content,
+            quoteMeta: readParallelBuddyMeta(quote?.agentMeta),
+            historicalByMessageId,
+          }, target, binding);
+          if (resolvedFiles.missingIds.length > 0) {
+            throw new Error(`Selected attachments unavailable: ${resolvedFiles.missingIds.join(', ')}.`);
+          }
+          const files = resolvedFiles.files;
           let clientId = target.startupContinuationId ?? sourceId;
           let message = target?.startupContinuationId ? CONTINUE_AFTER_APP_EXIT_PROMPT + '\n\n' + request.message : request.message;
           const resume = startupInputs?.get(startupTargetKey(item.clientId, batch.rootId))?.resume === true;

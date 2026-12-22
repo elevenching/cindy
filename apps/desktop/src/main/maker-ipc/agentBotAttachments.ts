@@ -1,13 +1,39 @@
 import { createHash } from 'node:crypto';
-import { stat } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { sanitizeAnnotationRegions } from '@cindy/maker-shared/image-annotation';
 import type { AgentInputSerializedFile } from '../../shared/agentInputQueue.js';
 import { parallelBuddyTarget, type AgentBotInputTarget, type ParallelBuddyMeta } from '../../shared/buddyParallelDm.js';
 import { isDangerousAttachmentName } from '../../shared/attachmentSafety.js';
 
-const MAX_ATTACHMENTS = 32;
+export const MAX_AGENT_BOT_ATTACHMENTS = 32;
+const MAX_ATTACHMENTS = MAX_AGENT_BOT_ATTACHMENTS;
 const MAX_INLINE_LENGTH = 32 * 1024 * 1024;
+export const MAX_AGENT_BOT_VISION_IMAGE_BYTES = 10 * 1024 * 1024;
+export const MAX_AGENT_BOT_VISION_IMAGES = 8;
+const SUPPORTED_VISION_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+
+export type AgentBotVisionUnavailableReason =
+  | 'model_no_image'
+  | 'blob_missing'
+  | 'unsupported_format'
+  | 'too_large'
+  | 'too_many_images'
+  | 'read_failed';
+
+export interface AgentBotAttachmentMeta {
+  id: string;
+  name: string;
+  type: string;
+  available: boolean;
+  visionDelivered?: boolean;
+  visionUnavailableReason?: AgentBotVisionUnavailableReason;
+}
+
+export interface AgentBotVisionImage {
+  mimeType: 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif';
+  data: string;
+}
 
 export function readAgentBotSendFiles(value: unknown): AgentInputSerializedFile[] {
   if (value === undefined) return [];
@@ -134,7 +160,62 @@ export function agentBotQuoteFiles(content: string | undefined, meta: ParallelBu
   return selectAgentBotAttachments(content, ids.filter(id => !scope.attachmentIds || scope.attachmentIds.includes(id)), 'quote');
 }
 
-export async function describeAgentBotAttachments(content: string | undefined, origin: 'input' | 'quote', resolve: (url: string) => string) {
+export function selectAgentBotAttachmentsFromSources(
+  sources: {
+    currentContent?: string;
+    currentInputId?: string;
+    quoteContent?: string;
+    quoteMeta?: ParallelBuddyMeta;
+    historicalByMessageId?: ReadonlyMap<string, string | undefined>;
+  },
+  target: AgentBotInputTarget,
+  meta: ParallelBuddyMeta,
+): { files: AgentInputSerializedFile[]; missingIds: string[] } {
+  const scope = agentBotMaterialScope(meta, target);
+  if (!scope.attachmentIds) {
+    return { files: selectAgentBotAttachments(sources.currentContent, undefined, 'input'), missingIds: [] };
+  }
+  const files: AgentInputSerializedFile[] = [];
+  const missingIds: string[] = [];
+  const seen = new Set<string>();
+  const quoteScope = sources.quoteMeta?.surface === 'agent-duplex'
+    ? scopedAgentBotQuote(sources.quoteMeta, target)
+    : undefined;
+  for (const id of scope.attachmentIds) {
+    if (seen.has(id)) continue;
+    seen.add(id);
+    if (id.startsWith('quote:')) {
+      if (!quoteScope || (quoteScope.attachmentIds && !quoteScope.attachmentIds.includes(id))) {
+        missingIds.push(id);
+        continue;
+      }
+      const matched = selectAgentBotAttachments(sources.quoteContent, [id], 'quote');
+      if (!matched.length) missingIds.push(id);
+      else files.push(...matched);
+      continue;
+    }
+    if (id.startsWith('input:')) {
+      const sourceMessageId = target.attachmentSources?.[id];
+      const useHistorical = Boolean(sourceMessageId && sourceMessageId !== sources.currentInputId);
+      const sourceContent = useHistorical
+        ? sources.historicalByMessageId?.get(sourceMessageId!)
+        : sources.currentContent;
+      const matched = selectAgentBotAttachments(sourceContent, [id], 'input');
+      if (!matched.length) missingIds.push(id);
+      else files.push(...matched);
+      continue;
+    }
+    missingIds.push(id);
+  }
+  const deduped = [...new Map(files.map(file => [agentBotAttachmentIdentity([file]) ?? file.id, file])).values()];
+  return { files: deduped, missingIds };
+}
+
+export async function describeAgentBotAttachments(
+  content: string | undefined,
+  origin: 'input' | 'quote',
+  resolve: (url: string) => string,
+): Promise<AgentBotAttachmentMeta[]> {
   return Promise.all(selectAgentBotAttachments(content, undefined, origin).map(async file => {
     let available = false;
     try {
@@ -144,4 +225,86 @@ export async function describeAgentBotAttachments(content: string | undefined, o
     }
     return { id: origin + ':' + file.id, name: file.name, type: file.mimeType, available };
   }));
+}
+
+export async function prepareAgentBotVisionAttachments(
+  content: string | undefined,
+  origin: 'input' | 'quote',
+  resolve: (url: string) => string,
+  options: {
+    visionEnabled: boolean;
+    maxImages?: number;
+    maxBytes?: number;
+    existingCount?: number;
+    readBytes?: (filePath: string) => Promise<Buffer>;
+  },
+): Promise<{ attachments: AgentBotAttachmentMeta[]; visionImages: AgentBotVisionImage[] }> {
+  const maxImages = options.maxImages ?? MAX_AGENT_BOT_VISION_IMAGES;
+  const maxBytes = options.maxBytes ?? MAX_AGENT_BOT_VISION_IMAGE_BYTES;
+  const readBytes = options.readBytes ?? (filePath => readFile(filePath));
+  const files = selectAgentBotAttachments(content, undefined, origin);
+  const attachments: AgentBotAttachmentMeta[] = [];
+  const visionImages: AgentBotVisionImage[] = [];
+  let deliveredCount = options.existingCount ?? 0;
+
+  for (const file of files) {
+    const id = origin + ':' + file.id;
+    let source = '';
+    let available = false;
+    let fileSize = 0;
+    try {
+      source = file.url ? resolve(file.url) : file.path;
+      if (path.isAbsolute(source)) {
+        const info = await stat(source);
+        available = info.isFile();
+        fileSize = info.size;
+      }
+    } catch {
+      available = false;
+    }
+
+    if (file.category !== 'image') {
+      attachments.push({ id, name: file.name, type: file.mimeType, available });
+      continue;
+    }
+
+    if (!available) {
+      attachments.push({ id, name: file.name, type: file.mimeType, available: false, visionDelivered: false, visionUnavailableReason: 'blob_missing' });
+      continue;
+    }
+    if (!options.visionEnabled) {
+      attachments.push({ id, name: file.name, type: file.mimeType, available: true, visionDelivered: false, visionUnavailableReason: 'model_no_image' });
+      continue;
+    }
+    if (!SUPPORTED_VISION_MIMES.has(file.mimeType)) {
+      attachments.push({ id, name: file.name, type: file.mimeType, available: true, visionDelivered: false, visionUnavailableReason: 'unsupported_format' });
+      continue;
+    }
+    if (fileSize <= 0 || fileSize > maxBytes) {
+      attachments.push({ id, name: file.name, type: file.mimeType, available: true, visionDelivered: false, visionUnavailableReason: 'too_large' });
+      continue;
+    }
+    if (deliveredCount >= maxImages) {
+      attachments.push({ id, name: file.name, type: file.mimeType, available: true, visionDelivered: false, visionUnavailableReason: 'too_many_images' });
+      continue;
+    }
+
+    try {
+      const bytes = await readBytes(source);
+      if (bytes.length <= 0 || bytes.length > maxBytes) {
+        attachments.push({ id, name: file.name, type: file.mimeType, available: true, visionDelivered: false, visionUnavailableReason: 'too_large' });
+        continue;
+      }
+      visionImages.push({
+        mimeType: file.mimeType as AgentBotVisionImage['mimeType'],
+        data: bytes.toString('base64'),
+      });
+      deliveredCount += 1;
+      attachments.push({ id, name: file.name, type: file.mimeType, available: true, visionDelivered: true });
+    } catch {
+      attachments.push({ id, name: file.name, type: file.mimeType, available: true, visionDelivered: false, visionUnavailableReason: 'read_failed' });
+    }
+  }
+
+  return { attachments, visionImages };
 }

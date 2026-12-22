@@ -4859,3 +4859,116 @@ it('delivers explicitly referenced buddyParallel assistant summaries as read-onl
     expect(request.context).not.toContain('无关目标的结果');
   }
 });
+
+it('indexes historical duplex attachments within session/clearedAt boundaries and resolves multi-source execution files with byte parity', async () => {
+  const { mkdtemp, readFile, rm, writeFile } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const path = await import('node:path');
+  const dir = await mkdtemp(path.join(tmpdir(), 'agent-bot-cross-turn-db-'));
+  try {
+    const bytesA = Buffer.from('PNG_SHOT_A_BYTES');
+    const bytesB = Buffer.from('PNG_SHOT_B_BYTES');
+    const bytesOld = Buffer.from('PNG_OLD_CLEARED');
+    const bytesOther = Buffer.from('PNG_OTHER_SESSION');
+    const pathA = path.join(dir, 'a.png');
+    const pathB = path.join(dir, 'b.png');
+    const pathOld = path.join(dir, 'old.png');
+    const pathOther = path.join(dir, 'other.png');
+    await writeFile(pathA, bytesA);
+    await writeFile(pathB, bytesB);
+    await writeFile(pathOld, bytesOld);
+    await writeFile(pathOther, bytesOther);
+    const resolve = (url: string) => ({
+      'cindy-media://blobs/a.png': pathA,
+      'cindy-media://blobs/b.png': pathB,
+      'cindy-media://blobs/old.png': pathOld,
+      'cindy-media://blobs/other.png': pathOther,
+    })[url] ?? path.join(dir, 'missing.png');
+
+    sqlite.exec("UPDATE sessions SET cleared_at = 50 WHERE id = 'lead'");
+    sqlite.exec("INSERT INTO sessions(id,title,status) VALUES ('other-session','other','active')");
+    const save = sqlite.prepare(`INSERT INTO messages(id,session_id,client_id,role,content,agent_meta,created_at)
+      VALUES (?,?,?,?,?,?,?)`);
+    const fileBody = (id: string, name: string, url: string, size: number) => JSON.stringify({
+      text: name,
+      duplexAttachments: [{ id, name, category: 'image', ext: '.png', path: '', mimeType: 'image/png', size, url, pathOrigin: 'desktop-host' }],
+    });
+    save.run('m-old', 'lead', 'old-input', 'user', fileBody('old', 'old.png', 'cindy-media://blobs/old.png', bytesOld.length),
+      JSON.stringify({ buddyParallel: { rootId: 'old-input', surface: 'agent-duplex', state: 'completed' } }), 40);
+    save.run('m-other', 'other-session', 'other-input', 'user', fileBody('other', 'other.png', 'cindy-media://blobs/other.png', bytesOther.length),
+      JSON.stringify({ buddyParallel: { rootId: 'other-input', surface: 'agent-duplex', state: 'completed' } }), 120);
+    save.run('m-1', 'lead', 'turn-1', 'user', fileBody('clip-a', 'clipboard-a.png', 'cindy-media://blobs/a.png', bytesA.length),
+      JSON.stringify({ buddyParallel: { rootId: 'turn-1', surface: 'agent-duplex', state: 'completed' } }), 100);
+    save.run('m-3', 'lead', 'turn-3', 'user', fileBody('clip-b', 'clipboard-b.png', 'cindy-media://blobs/b.png', bytesB.length),
+      JSON.stringify({
+        buddyParallel: {
+          rootId: 'goal-shots',
+          surface: 'agent-duplex',
+          state: 'running',
+          targets: [{
+            rootId: 'goal-shots',
+            new: { kind: 'question', goal: '读两张截图' },
+            attachmentIds: ['input:clip-b', 'input:clip-a'],
+            attachmentSources: { 'input:clip-a': 'turn-1' },
+            state: 'running',
+          }],
+        },
+      }), 200);
+    save.run('m-legacy', 'lead', 'turn-legacy', 'user', fileBody('clip-a', 'clipboard-a.png', 'cindy-media://blobs/a.png', bytesA.length),
+      JSON.stringify({
+        buddyParallel: {
+          rootId: 'goal-legacy',
+          surface: 'agent-duplex',
+          state: 'running',
+          targets: [{ rootId: 'goal-legacy', new: { kind: 'question', goal: '旧元数据' }, attachmentIds: ['input:clip-a'], state: 'running' }],
+        },
+      }), 210);
+    save.run('m-cross', 'lead', 'turn-cross', 'user', JSON.stringify({ text: '越界' }),
+      JSON.stringify({
+        buddyParallel: {
+          rootId: 'goal-cross',
+          surface: 'agent-duplex',
+          state: 'running',
+          targets: [{
+            rootId: 'goal-cross',
+            new: { kind: 'question', goal: '越界' },
+            attachmentIds: ['input:old', 'input:other'],
+            attachmentSources: { 'input:old': 'old-input', 'input:other': 'other-input' },
+            state: 'running',
+          }],
+        },
+      }), 220);
+
+    const owner = { db, assertCurrent() {} };
+    const index = await readAgentBotEventIndex(owner, 'lead', 50, 'turn-3', undefined, resolve);
+    const indexedIds = index.messages.flatMap(m => m.attachments?.map(a => a.id) ?? []);
+    expect(indexedIds).toContain('input:clip-a');
+    expect(indexedIds).not.toContain('input:old');
+    expect(indexedIds).not.toContain('input:other');
+
+    const goals = await visibleDuplexGoals(owner, 'lead', 'goal-shots');
+    expect(goals).toHaveLength(1);
+    expect(goals[0]?.missingAttachmentIds).toBeUndefined();
+    expect(goals[0]?.files.map(f => f.id)).toEqual(['clip-b', 'clip-a']);
+    expect(await readFile(resolve(goals[0]!.files[0]!.url!))).toEqual(bytesB);
+    expect(await readFile(resolve(goals[0]!.files[1]!.url!))).toEqual(bytesA);
+
+    const material = await readAgentBotCloseoutMaterial(owner, {
+      sessionId: 'lead', botId: 'bot', clearedAt: 50, inputId: 'turn-3', rootId: 'goal-shots',
+    });
+    expect(material?.files.map(f => f.id)).toEqual(['clip-b', 'clip-a']);
+
+    const legacyGoals = await visibleDuplexGoals(owner, 'lead', 'goal-legacy');
+    expect(legacyGoals[0]?.missingAttachmentIds).toBeUndefined();
+    expect(legacyGoals[0]?.files.map(f => f.id)).toEqual(['clip-a']);
+
+    const crossGoals = await visibleDuplexGoals(owner, 'lead', 'goal-cross');
+    expect(crossGoals[0]?.missingAttachmentIds).toEqual(['input:old', 'input:other']);
+    const crossMaterial = await readAgentBotCloseoutMaterial(owner, {
+      sessionId: 'lead', botId: 'bot', clearedAt: 50, inputId: 'turn-cross', rootId: 'goal-cross',
+    });
+    expect(crossMaterial).toBeUndefined();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

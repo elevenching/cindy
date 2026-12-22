@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { AgentBotRouterModelUnavailable } from '../agentBotRoutingRuntime';
-import { resolveAgentBotMainChatRoute } from '../agentBotMainChatRoute';
+import { resolveAgentBotMainChatRoute, resolveAgentBotModelImageSupport } from '../agentBotMainChatRoute';
 
 const configured = {
   harness: 'codex' as const,
@@ -57,5 +57,39 @@ describe('resolveAgentBotMainChatRoute', () => {
       configured: { ...configured, agentDeviceId: 'device-b' }, resolve, unavailableMessage: message,
     })).rejects.toBeInstanceOf(AgentBotRouterModelUnavailable);
     expect(resolve).not.toHaveBeenCalled();
+  });
+});
+
+describe('resolveAgentBotModelImageSupport', () => {
+  it('reads declared modalities and explicit supportsImageInput overrides without hardcoding false', () => {
+    const providers = [
+      {
+        id: 'openai',
+        removed: false,
+        models: {
+          codex: [
+            { id: 'vision-model', name: 'Vision', efforts: [], modalities: { input: ['text', 'image'], output: ['text'] } },
+            { id: 'text-only', name: 'Text', efforts: [], modalities: { input: ['text'], output: ['text'] } },
+            { id: 'overridden-off', name: 'Off', efforts: [], modalities: { input: ['text', 'image'], output: ['text'] }, supportsImageInput: false },
+            { id: 'overridden-on', name: 'On', efforts: [], modalities: { input: ['text'], output: ['text'] }, supportsImageInput: true },
+          ],
+        },
+      },
+      {
+        id: 'magpie',
+        removed: true,
+        models: {
+          'claude-code': [
+            { id: 'removed-model', name: 'Removed', efforts: [], modalities: { input: ['text', 'image'], output: ['text'] } },
+          ],
+        },
+      },
+    ];
+    expect(resolveAgentBotModelImageSupport(providers as never, { agentKind: 'codex', providerId: 'openai', model: 'vision-model' })).toBe(true);
+    expect(resolveAgentBotModelImageSupport(providers as never, { agentKind: 'codex', providerId: 'openai', model: 'text-only' })).toBe(false);
+    expect(resolveAgentBotModelImageSupport(providers as never, { agentKind: 'codex', providerId: 'openai', model: 'overridden-off' })).toBe(false);
+    expect(resolveAgentBotModelImageSupport(providers as never, { agentKind: 'codex', providerId: 'openai', model: 'overridden-on' })).toBe(true);
+    expect(resolveAgentBotModelImageSupport(providers as never, { agentKind: 'codex', providerId: 'openai', model: 'unknown' })).toBe(false);
+    expect(resolveAgentBotModelImageSupport(providers as never, { agentKind: 'claude-code', providerId: 'magpie', model: 'removed-model' })).toBe(false);
   });
 });

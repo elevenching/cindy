@@ -1341,4 +1341,60 @@ describe('single-turn embedded cindy-actions protocol', () => {
     expect(targetTexts[0]).not.toBe(rawUserText);
     expect(targetTexts[1]).not.toBe(rawUserText);
   });
+
+  it('tracks cross-turn attachmentSources only for selected historical IDs, ignores historical attachments on split checks, and rejects bad/excess IDs explicitly', async () => {
+    const buffer = createAgentBotTurnProposalBuffer({
+      inputId: 'turn-3',
+      inputText: '修甲并查乙',
+      activities: [
+        { id: 'goal-a', kind: 'question', goal: '甲', status: 'settled', pendingInputs: [] },
+        { id: 'goal-b', kind: 'question', goal: '乙', status: 'settled', pendingInputs: [] },
+      ],
+      appendableGoalIds: new Set(['goal-a', 'goal-b']),
+      attachmentIds: new Set(['input:clip-1', 'input:clip-2', 'input:unrelated']),
+      attachmentSources: new Map([
+        ['input:clip-1', 'turn-1'],
+        ['input:clip-2', 'turn-3'],
+        ['input:unrelated', 'turn-0'],
+      ]),
+      unavailableAttachmentIds: new Map([['input:gone', 'blob_missing']]),
+      hasCurrentAttachments: false,
+      sessionTools: {
+        assistant: { name: '工作' },
+        sessionId: 'lead-work',
+        projects: [],
+        tasks: [],
+      },
+    });
+    const okSplit = await evaluateEmbeddedAgentBotActions('已分别安排。\n\n```cindy-actions\n' + JSON.stringify({
+      actions: [
+        { tool: 'dispatch_task', new_goal: { kind: 'question', title: '读两张图' }, project_path: null, instruction: '读取这两张截图里的文字。', attachment_ids: ['input:clip-2', 'input:clip-1'] },
+        { tool: 'dispatch_task', new_goal: { kind: 'question', title: '查乙' }, project_path: null, instruction: '只查乙问题。' },
+      ],
+    }) + '\n```', buffer);
+    expect(okSplit.failures).toEqual([]);
+    const targets = okSplit.route && 'targets' in okSplit.route ? okSplit.route.targets : [];
+    expect(targets[0]).toMatchObject({
+      attachmentIds: ['input:clip-2', 'input:clip-1'],
+      attachmentSources: { 'input:clip-1': 'turn-1' },
+    });
+    expect(targets[1]?.attachmentIds).toBeUndefined();
+    expect(targets[1]?.attachmentSources).toBeUndefined();
+
+    const rejected = await evaluateEmbeddedAgentBotActions('尝试派发。\n\n```cindy-actions\n' + JSON.stringify({
+      actions: [
+        { tool: 'dispatch_task', new_goal: { kind: 'question', title: '坏附件' }, project_path: null, attachment_ids: ['input:gone', 'input:forged'] },
+      ],
+    }) + '\n```', buffer);
+    expect(rejected.failures).toHaveLength(1);
+    expect(rejected.failures[0]?.reason).toContain('input:gone (blob_missing)');
+    expect(rejected.failures[0]?.reason).toContain('input:forged');
+
+    const tooMany = await evaluateEmbeddedAgentBotActions('太多附件。\n\n```cindy-actions\n' + JSON.stringify({
+      actions: [
+        { tool: 'dispatch_task', new_goal: { kind: 'question', title: '超限' }, project_path: null, attachment_ids: Array.from({ length: 33 }, (_, i) => `input:a-${i}`) },
+      ],
+    }) + '\n```', buffer);
+    expect(tooMany.failures).toMatchObject([{ tool: 'dispatch_task', errorCode: 'INVALID_ARGS' }]);
+  });
 });

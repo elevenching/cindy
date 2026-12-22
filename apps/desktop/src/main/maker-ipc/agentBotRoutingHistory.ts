@@ -21,6 +21,7 @@ import {
   type RouteTarget,
 } from './agentBotDuplex.js';
 import type { AgentBotReceiptSource, AgentBotTextRef } from '../../shared/buddyParallelDm.js';
+import { MAX_AGENT_BOT_VISION_IMAGES, type AgentBotAttachmentMeta, type AgentBotVisionImage } from './agentBotAttachments.js';
 import {
   createDirectReplyPreview,
   publicReply,
@@ -229,7 +230,9 @@ export interface AgentBotRoutingOptions {
   directory: string;
   scope: readonly unknown[];
   input: AgentBotRoutingInput;
-  attachments?: readonly { id: string; name: string; type: string; available: boolean }[];
+  attachments?: readonly AgentBotAttachmentMeta[];
+  visionImages?: readonly AgentBotVisionImage[];
+  visionEnabled?: boolean;
   receipt?: AgentBotReceiptSource;
   quotedMessage?: {
     id: string;
@@ -395,19 +398,55 @@ function createBufferForEvent(
   options: AgentBotRoutingOptions,
   event: ReturnType<typeof prepareEvent>,
 ) {
+  const attachmentIds = new Set<string>();
+  const attachmentSources = new Map<string, string>();
+  const unavailableAttachmentIds = new Map<string, string>();
+  const quotedMessageId = options.quotedMessage?.id ?? options.input.replyToClientId;
+
+  for (const message of options.messages ?? []) {
+    if (message.role !== 'user' || !message.attachments?.length) continue;
+    for (const item of message.attachments) {
+      if (item.available) {
+        attachmentIds.add(item.id);
+        unavailableAttachmentIds.delete(item.id);
+        if (item.id.startsWith('input:')) attachmentSources.set(item.id, message.id);
+      } else {
+        attachmentIds.delete(item.id);
+        attachmentSources.delete(item.id);
+        unavailableAttachmentIds.set(item.id, item.visionUnavailableReason ?? 'blob_missing');
+      }
+    }
+  }
+
+  for (const item of options.attachments ?? []) {
+    if (item.available) {
+      attachmentIds.add(item.id);
+      unavailableAttachmentIds.delete(item.id);
+      if (item.id.startsWith('input:')) attachmentSources.set(item.id, options.input.clientId);
+      else if (item.id.startsWith('quote:') && quotedMessageId) attachmentSources.set(item.id, quotedMessageId);
+    } else {
+      attachmentIds.delete(item.id);
+      attachmentSources.delete(item.id);
+      unavailableAttachmentIds.set(item.id, item.visionUnavailableReason ?? 'blob_missing');
+    }
+  }
+
   return createAgentBotTurnProposalBuffer({
     inputId: options.input.clientId,
     inputText: options.input.text,
     lockedGoalId: options.input.activityRootId,
     receipt: Boolean(options.receipt),
     observeOnly: Boolean(options.receipt?.observeOnly),
-    quotedMessageId: options.quotedMessage?.id ?? options.input.replyToClientId,
+    quotedMessageId,
     activities: event.allOpenActivities,
     appendableGoalIds: event.appendableIds,
     archivedGoals: options.archived,
     messages: options.messages,
     watermarks: options.watermarks,
-    attachmentIds: new Set(options.attachments?.filter(item => item.available).map(item => item.id)),
+    attachmentIds,
+    attachmentSources,
+    unavailableAttachmentIds,
+    hasCurrentAttachments: Boolean(options.attachments?.some(item => item.available)),
     participantModels: options.participantModels,
     sessionTools: options.sessionTools ?? EMPTY_SESSION_TOOLS,
     followUpReceipt: options.receipt,
@@ -1155,6 +1194,9 @@ async function routeWindow(
     const began = performance.now();
     let openMs: number | undefined;
     let completed = false;
+    const visionImages = repair && !fullAnchor
+      ? undefined
+      : requests.flatMap(request => request.visionImages ?? []).slice(0, MAX_AGENT_BOT_VISION_IMAGES);
     return runAgentBotModel(
       host => openAgentBotRoutingRuntime(owner => options.open({ key: nativeKey, resume, instructions }, owner),
         host, options.openTimeoutMs && options.openTimeoutMs * Math.min(attempt, 2)),
@@ -1162,6 +1204,7 @@ async function routeWindow(
       options.signal,
       activeProposalBuffer?.invoke,
       {
+        ...(visionImages?.length && { images: visionImages }),
         preview: repair ? undefined : preview,
         onDecision: requests.length === 1 && !repair && !options.executionResult && !options.goalReview && !options.input.systemEvent
           && !options.input.activityRootId && !options.input.replyToClientId && !options.receipt ? options.onDecision : undefined,

@@ -9,6 +9,7 @@ import {
   ACTION_TOOL_NAME_SET,
   AGENT_BOT_MAIN_CHAT_READ_TOOL_SPECS,
   AGENT_BOT_MAIN_CHAT_TOOL_SPECS,
+  MAX_AGENT_BOT_ATTACHMENTS,
   MAX_AGENT_BOT_GOAL_DESCRIPTION_CHARS,
   MAX_AGENT_BOT_GOAL_TITLE_CHARS,
   MAX_AGENT_BOT_ID_CHARS,
@@ -303,6 +304,9 @@ export interface MainChatToolContext {
   messages?: readonly AgentBotRoutingMessage[];
   watermarks?: ReadonlyMap<string, number>;
   attachmentIds?: ReadonlySet<string>;
+  attachmentSources?: ReadonlyMap<string, string>;
+  unavailableAttachmentIds?: ReadonlyMap<string, string>;
+  hasCurrentAttachments?: boolean;
   participantModels?: readonly string[];
   sessionTools: DirectTools;
   followUpReceipt?: import('../../shared/buddyParallelDm.js').AgentBotReceiptSource;
@@ -597,10 +601,29 @@ export function createAgentBotTurnProposalBuffer(context: MainChatToolContext) {
       if (constraintsRaw?.length && !constraintRefs) {
         return reject('INVALID_ARGS', 'Each constraint must be a unique verbatim slice of the current user message.');
       }
-      const attachmentIds = rawArgs.attachment_ids as string[] | undefined;
-      if (attachmentIds?.some(id => !context.attachmentIds?.has(id))) {
-        return reject('INVALID_ARGS', 'Attachment ID is not available for this message.');
+      const rawAttachmentIds = rawArgs.attachment_ids as string[] | undefined;
+      const attachmentIds = rawAttachmentIds !== undefined ? [...new Set(rawAttachmentIds)] : undefined;
+      if (attachmentIds) {
+        if (attachmentIds.length > MAX_AGENT_BOT_ATTACHMENTS) {
+          return reject('INVALID_ARGS', `Too many attachment_ids (max ${MAX_AGENT_BOT_ATTACHMENTS}, got ${attachmentIds.length}).`);
+        }
+        const invalidIds = attachmentIds.filter(id => !context.attachmentIds?.has(id));
+        if (invalidIds.length > 0) {
+          const details = invalidIds.map(id => {
+            const reason = context.unavailableAttachmentIds?.get(id);
+            return reason ? `${id} (${reason})` : id;
+          }).join(', ');
+          return reject('INVALID_ARGS', `Attachment ID is not available for this dispatch: ${details}.`);
+        }
       }
+      const attachmentSourceEntries = attachmentIds?.flatMap(id => {
+        if (!id.startsWith('input:')) return [];
+        const sourceId = context.attachmentSources?.get(id);
+        return sourceId && sourceId !== context.inputId ? [[id, sourceId] as const] : [];
+      }) ?? [];
+      const attachmentSources = attachmentSourceEntries.length > 0
+        ? Object.fromEntries(attachmentSourceEntries)
+        : undefined;
       const requestedModel = trimText(rawArgs.requested_model, 160);
       if (requestedModel && context.participantModels && !context.participantModels.includes(requestedModel)) {
         return reject('INVALID_ARGS', 'Requested model is not in the available participantModels list.');
@@ -673,6 +696,7 @@ export function createAgentBotTurnProposalBuffer(context: MainChatToolContext) {
           ...(part && { part }),
           ...(sharedRequest && { sharedRequest: true }),
           ...(attachmentIds !== undefined && { attachmentIds }),
+          ...(attachmentSources && { attachmentSources }),
           ...(rawArgs.use_quote === true && context.quotedMessageId && { useQuote: true }),
           ...(afterDelivery && { afterDelivery }),
           ...((ctxGoalIds.length || ctxMsgIds.length || constraintRefs?.length) && {
@@ -735,6 +759,7 @@ export function createAgentBotTurnProposalBuffer(context: MainChatToolContext) {
         ...(instruction && { instruction }),
         ...(part && { part }),
         ...(attachmentIds !== undefined && { attachmentIds }),
+        ...(attachmentSources && { attachmentSources }),
         ...(rawArgs.use_quote === true && context.quotedMessageId && { useQuote: true }),
         ...(afterDelivery && { afterDelivery }),
         ...((ctxGoalIds.length || filteredCtxMsgIds.length || constraintRefs?.length) && {
@@ -787,7 +812,7 @@ export function createAgentBotTurnProposalBuffer(context: MainChatToolContext) {
     invoke,
     inputText: context.inputText,
     isReceipt: () => Boolean(context.receipt),
-    hasAttachments: () => Boolean(context.attachmentIds?.size),
+    hasAttachments: () => context.hasCurrentAttachments ?? Boolean(context.attachmentIds?.size),
     hasProposals: () => proposalCount > 0,
     compile(replyText: string): Route {
       const reply = extractCompiledReply(replyText);

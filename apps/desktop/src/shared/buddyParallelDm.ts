@@ -99,6 +99,7 @@ export interface AgentBotInputTarget extends AgentBotActivityIdentity {
   coveredInputIds?: string[];
   context?: AgentBotRouteContext;
   attachmentIds?: string[];
+  attachmentSources?: Record<string, string>;
   useQuote?: boolean;
   receiptTargetInputId?: string;
   state: ParallelBuddyState;
