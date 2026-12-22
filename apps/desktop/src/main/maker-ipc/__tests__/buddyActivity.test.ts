@@ -693,11 +693,12 @@ it('authorizes an ordinary project checkpoint to read, continue or publish only 
   await expect(check(publish)).resolves.toBe(false);
 });
 
-it('publishes a new owner turn once after the original activity is delivered', async () => {
+it('returns null for delivered legacy non-duplex activities and keeps follow-up receipts for duplex ones', async () => {
   const f = fixture();
   const row = mustRead(await f.run('lead', { action: 'dispatch', key: 'one', kind: 'query', title: 'A', message: 'Initial' }, 'original'));
   const input = { childId: row.sessionId, targetId: 'lead', requestId: 'new-owner-request', text: 'Updated answer',
     currentOwnerRequest: () => true };
+  expect(await buddyActivityReturnRoute(db, row.sessionId, 'lead')).toBe('report');
   expect(await publishBuddyFollowUpReceipt(input, f.ports)).toBe(false);
   const reviewing = mustRead(await f.run(row.sessionId, { action: 'report', phase: 'completed', progress: 'Done', conclusion: 'Original answer',
     activity_id: row.id, expected_revision: row.revision }));
@@ -705,20 +706,59 @@ it('publishes a new owner turn once after the original activity is delivered', a
   const checkpoint = checkpointFor(f, row.id, reviewing.revision);
   expect(mustRead(await f.run('lead', { action: 'publish', activity_id: row.id, expected_revision: reviewing.revision,
     conclusion: 'Original answer' }, undefined, checkpoint.coordination)).phase).toBe('completed');
-  const inputCount = f.input.size;
   const ports = { ...f.ports, publish: async (sessionId: string, clientId: string, message: string, verify?: () => boolean | Promise<boolean>) => {
     expect(await verify?.()).toBe(true);
     if (!f.chat.has(clientId)) f.chat.set(clientId, { sessionId, message });
   } };
+  expect(await buddyActivityReturnRoute(db, row.sessionId, 'lead')).toBeNull();
+  expect(await buddyActivityReturnRoute(db, row.sessionId, 'new-lead')).toBeNull();
+  expect(await buddyActivityReturnRoute(db, row.sessionId, 'other')).toBeNull();
+  expect(await publishBuddyFollowUpReceipt(input, ports)).toBe(false);
   expect(await publishBuddyFollowUpReceipt({ ...input, targetId: 'new-lead' }, ports)).toBe(false);
   expect(await publishBuddyFollowUpReceipt({ ...input, currentOwnerRequest: () => false }, ports)).toBe(false);
-  expect(await publishBuddyFollowUpReceipt(input, ports)).toBe(true);
-  expect(await publishBuddyFollowUpReceipt(input, ports)).toBe(true);
+  expect([...f.chat.values()]).toEqual([{ sessionId: 'lead', message: 'Original answer' }]);
+
+  const duplex = mustRead(await f.service.run({ sessionId: 'lead', requestId: 'D', parallelReplyToClientId: 'D',
+    duplex: { rootId: 'D', inputIds: ['D'] } },
+  { action: 'dispatch', key: 'duplex-one', kind: 'project', title: 'D', message: 'Initial duplex' }, f.ports));
+  expect(await buddyActivityReturnRoute(db, duplex.sessionId, 'lead')).toBe('report');
+  const duplexAssignment = 'buddy-activity:dispatch:' + duplex.id;
+  const duplexVerifying = mustRead(await f.service.run({ sessionId: duplex.sessionId, inputId: duplexAssignment }, {
+    action: 'report', phase: 'verifying', progress: 'Checking D', activity_id: duplex.id, expected_revision: duplex.revision,
+  }, f.ports));
+  const duplexReviewing = mustRead(await f.service.run({ sessionId: duplex.sessionId, inputId: duplexAssignment }, {
+    action: 'report', phase: 'completed', progress: 'Done', conclusion: 'Duplex answer',
+    evidence: 'Checked D', activity_id: duplex.id, expected_revision: duplexVerifying.revision,
+  }, f.ports));
+  await f.service.onTerminal({ sessionId: duplex.sessionId, inputId: duplexAssignment, activeInputId: duplexAssignment,
+    senderSessionId: 'lead', outcome: 'completed', blocked: () => false }, f.ports);
+  const duplexCheckpoint = checkpointFor(f, duplex.id, duplexReviewing.revision);
+  expect(duplexCheckpoint.sessionId).toBe('lane-D');
+  expect(mustRead(await reviewResult(f.service, f, 'D', duplex.id, duplexReviewing.revision, 'Duplex answer')).phase).toBe('completed');
+  const duplexInput = { childId: duplex.sessionId, targetId: 'lead', requestId: 'duplex-follow-up', text: 'Updated duplex answer',
+    currentOwnerRequest: () => true };
+  expect(await buddyActivityReturnRoute(db, duplex.sessionId, 'lead')).toBe('receipt');
+  expect(await publishBuddyFollowUpReceipt({ ...duplexInput, targetId: 'new-lead' }, ports)).toBe(false);
+  expect(await publishBuddyFollowUpReceipt({ ...duplexInput, currentOwnerRequest: () => false }, ports)).toBe(false);
+  expect(await publishBuddyFollowUpReceipt(duplexInput, ports)).toBe(true);
+  expect(await publishBuddyFollowUpReceipt(duplexInput, ports)).toBe(true);
   expect([...f.chat.values()]).toEqual([
-    { sessionId: 'lead', message: 'Original answer' }, { sessionId: 'lead', message: 'Updated answer' },
+    { sessionId: 'lead', message: 'Original answer' },
+    { sessionId: 'lead', message: 'Duplex answer' },
+    { sessionId: 'lead', message: 'Updated duplex answer' },
   ]);
   expect(mustRead(await f.run(row.sessionId, { action: 'read' })).phase).toBe('completed');
-  expect(f.input.size).toBe(inputCount);
+  expect(mustRead(await f.run(duplex.sessionId, { action: 'read' })).phase).toBe('completed');
+
+  sqlite.exec(`
+    UPDATE bot_profiles SET canonical_session_id='new-lead' WHERE id='bot';
+    UPDATE bot_session_links SET role='history', archived_at=1 WHERE session_id='lead';
+    UPDATE bot_session_links SET role='canonical', archived_at=NULL WHERE session_id='new-lead';
+  `);
+  expect(await buddyActivityReturnRoute(db, row.sessionId, 'lead')).toBeNull();
+  expect(await buddyActivityReturnRoute(db, row.sessionId, 'new-lead')).toBeNull();
+  expect(await buddyActivityReturnRoute(db, duplex.sessionId, 'lead')).toBe('report');
+  expect(await buddyActivityReturnRoute(db, duplex.sessionId, 'new-lead')).toBe('report');
 });
 
 it('compares exact revisions, keeps A and B distinct and only delivers their authorized results', async () => {
@@ -4014,6 +4054,7 @@ it('binds direct work to its assistant, holds the private result across restart 
   expect(await restart.resolveDirectResult({ ...result, revision: 0 }, 'stale', ports)).toBe(false);
   expect(await restart.resolveDirectResult(result, '我核对好了。', ports)).toBe(true);
   expect(await restart.resolveDirectResult(result, '重复答复', ports)).toBe(false);
+  expect(await buddyActivityReturnRoute(db, task.sessionId, 'lead')).toBe('report');
   expect([...f.chat.values()]).toEqual([{ sessionId: 'lead', message: '我核对好了。' }]);
   expect(f.lane).not.toHaveBeenCalled();
   expect(f.starts).toEqual([task.sessionId]);

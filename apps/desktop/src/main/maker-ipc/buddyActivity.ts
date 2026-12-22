@@ -340,9 +340,11 @@ export async function agentBotDispatchedSessions(db: Db, parent: string): Promis
 export async function buddyActivityReturnRoute(db: Db, childId: string, targetId: string): Promise<'receipt' | 'report' | 'direct' | null> {
   const activity = await childActivity(db, childId);
   if (!activity) return null;
+  const context = readContext(activity);
+  if (!context.duplex && activity.completionDeliveredAt !== null) return null;
   const owner = await getCanonical(db, targetId);
   if (owner?.botId === activity.requestingBotId) {
-    if (readContext(activity).duplex?.direct) return activity.parentSessionId === targetId && !activity.completionDeliveredAt ? 'direct' : 'report';
+    if (context.duplex?.direct) return activity.parentSessionId === targetId && !activity.completionDeliveredAt ? 'direct' : 'report';
     return activity.completionDeliveredAt !== null && activity.parentSessionId === targetId ? 'receipt' : 'report';
   }
   if (activity.parentSessionId === targetId) return 'report';
