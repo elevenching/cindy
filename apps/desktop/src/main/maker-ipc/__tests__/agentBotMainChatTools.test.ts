@@ -1184,15 +1184,17 @@ describe('single-turn embedded cindy-actions protocol', () => {
   });
 
   it('rejects user write actions without a natural-language reply', async () => {
-    const result = await evaluateEmbeddedAgentBotActions('```cindy-actions\n' + JSON.stringify({
-      actions: [{ tool: 'dispatch_task', new_goal: { kind: 'question', title: 'Check B' }, project_path: null }],
-    }) + '\n```', makeBuffer());
-    expect(result.route).toMatchObject({ targets: [] });
-    expect(result.failures).toEqual([{
-      tool: 'actions',
-      errorCode: 'INVALID_ARGS',
-      reason: 'Write actions require a non-empty natural-language reply.',
-    }]);
+    for (const reply of ['', '{"targets":[]}', '<>']) {
+      const result = await evaluateEmbeddedAgentBotActions(reply + (reply ? '\n' : '') + '```cindy-actions\n' + JSON.stringify({
+        actions: [{ tool: 'dispatch_task', new_goal: { kind: 'question', title: 'Check B' }, project_path: null }],
+      }) + '\n```', makeBuffer());
+      expect(result.route).toMatchObject({ targets: [] });
+      expect(result.failures).toEqual([{
+        tool: 'actions',
+        errorCode: 'INVALID_ARGS',
+        reason: 'Write actions require a non-empty natural-language reply.',
+      }]);
+    }
   });
 
   it('rejects unsplit multi-target dispatch_task actions, invalid shared_request, and missing attachment_ids', async () => {

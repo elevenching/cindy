@@ -5,6 +5,7 @@ import {
 } from '../../shared/agentBotMainChatTools.js';
 import type { LocalAgentOpen } from '../local-agent/server.js';
 import type { ActivitySummary, AgentBotActionFailure, AgentBotRoutingMessage, Route, RouteTarget } from './agentBotDuplex.js';
+import { publicReply } from './agentBotDirect.js';
 import type { DirectTools } from './agentBotDirect.js';
 import { agentBotDecisionObject, isCloseoutRefused, isJsonObjectOutput, isUnconditionalCloseoutBlocked } from './agentBotDecision.js';
 import { losesInstructionBoundary } from './agentBotAssignment.js';
@@ -361,7 +362,8 @@ export async function evaluateEmbeddedAgentBotActions(
     const chosen = trimText(entry.instruction, 8000) ?? trimText(entry.part, 8000);
     return Boolean(chosen && chosen !== inputTextTrimmed);
   });
-  if (allowReply && !split.replyText && actions.some(entry =>
+  const visibleReply = allowReply ? extractCompiledReply(split.replyText) : undefined;
+  if (allowReply && (!visibleReply || !publicReply(visibleReply)) && actions.some(entry =>
     isRecord(entry) && typeof entry.tool === 'string' && ACTION_TOOL_NAME_SET.has(entry.tool))) {
     failures.push({
       tool: 'actions',
