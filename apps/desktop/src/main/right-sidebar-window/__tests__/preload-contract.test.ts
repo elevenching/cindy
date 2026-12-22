@@ -232,7 +232,7 @@ it('streams inline dictation through the detached window without granting global
   const listener = bridge.on.mock.calls.findLast(([channel]) => channel === 'voice-input:event')![1];
   const event = { type: 'final', runId: 'voice-1', text: '补充测试' };
   listener({}, event);
-  expect(onEvent).toHaveBeenCalledExactlyOnceWith(event);
+  expect(onEvent).toHaveBeenCalledExactlyOnceWith(event, undefined);
   unsubscribe();
   expect(bridge.removeListener).toHaveBeenCalledWith('voice-input:event', listener);
   voice.appendAudio(chunk);

@@ -82,14 +82,19 @@ export async function ensureDmThread(owner: CreatePorts, input: {
   const conflictingSummary = { ok: false, errorCode: 'IDEMPOTENCY_CONFLICT',
     message: 'Idempotency key already used for a different summary' } as const;
   const root = await readRoot();
-  if (!root && (existing || input.summary === undefined)) return rootUnavailable;
+  const activityRoot = input.activity ? await readAgentBotActivityRoot(db, input.rootSessionId, input.rootClientId) : undefined;
+  if (input.activity && !activityRoot) return { ok: false, errorCode: 'ROOT_UNAVAILABLE', message: 'The original activity is unavailable.' };
+  if (!input.activity && !root && (existing || input.summary === undefined)) return rootUnavailable;
   if (input.summary !== undefined && root && (root.role !== 'assistant' || root.content !== JSON.stringify(input.summary))) {
     return conflictingSummary;
   }
   if (existing) {
     owner.assertCurrent();
     await owner.syncBotLanePermission(existing.sessionId);
-    const stillVisible = (await findExisting())?.sessionId === existing.sessionId && await readRoot();
+    const currentRoot = input.activity
+      ? await readAgentBotActivityRoot(db, input.rootSessionId, input.rootClientId)
+      : await readRoot();
+    const stillVisible = (await findExisting())?.sessionId === existing.sessionId && Boolean(currentRoot);
     owner.assertDeliveryCurrent();
     if (!stillVisible) return rootUnavailable;
     return { ok: true, sessionId: existing.sessionId, created: false };
@@ -118,8 +123,6 @@ export async function ensureDmThread(owner: CreatePorts, input: {
   owner.assertCurrent();
   const workspace = await privateBotWorkspace(input.botId, readBotProjectMode(config), { ownerUserDataPath: () => owner.userDataDir, assertWritable: owner.assertCurrent });
   const now = Date.now();
-  const activityRoot = input.activity ? await readAgentBotActivityRoot(db, input.rootSessionId, input.rootClientId) : undefined;
-  if (input.activity && !activityRoot) return { ok: false, errorCode: 'ROOT_UNAVAILABLE', message: 'The original activity is unavailable.' };
   const rootMessage = activityRoot ? { role: 'user', content: activityRoot.content } : root;
   const part = activityRoot?.target.part?.trim();
   const goal = activityRoot?.target.new?.goal?.trim();

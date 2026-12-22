@@ -468,6 +468,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     resolveBuiltinPermissionMode: undefined,
     admitPluginEngineTarget: (target) => admitPluginEngineSwitchTarget(target, listPluginEngineViews(), readModelDisableOverrides()),
     admitRemotePluginEngineTarget: undefined,
+    prepareUnhealthySession: undefined,
     describePluginEngine,
     resolveHandoffWindow: async ({ sessionId, agent, model, providerId, agentDeviceId }) => {
       if (agentDeviceId) return null;

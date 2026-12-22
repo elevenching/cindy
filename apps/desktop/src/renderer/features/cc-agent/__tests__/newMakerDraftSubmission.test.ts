@@ -54,6 +54,7 @@ import {
 import { rewriteToRemoteMedia } from '../../../../shared/remoteMediaUrl';
 import { newMakerDraftKeyForDevice } from '../newMakerDraftKeys';
 import { captureNewTaskDraftSubmission } from '../newTaskDraftSubmission';
+import { sessionComposerDraftKey } from '@/lib/sessionComposerDraftKey';
 import { matchWindowSlashCommandName } from '@/lib/navigationCommands';
 import { findSelectedWindowCollision, loadAllCommands, commandsForHelpCard, type UnifiedCommand, leadingSlashInvocation, rebaseInlineRangesAfterSlashCommandRewrite, rewriteBuiltInSkillDraftForSend, reconcilePiRuntimeCommandForDispatch, reconcilePiRuntimeCommandForSessionDispatch, rewriteAgentSkillInvocationForDispatch } from '@/lib/slashCommands';
 import { deviceDisplayName } from '@/lib/deviceName';
@@ -1409,7 +1410,8 @@ describe('new-task team submission', () => {
     const startTeam = vi.fn(async () => ({ workerSessionId: 'worker-first' }));
     const errors = vi.fn();
     const env = {
-      sessionId, session: { id: sessionId, agentKind: 'codex', workingDir: '/fixture/repo' },
+      sessionId, sessionDraftKey: sessionComposerDraftKey(sessionId, deviceId),
+      session: { id: sessionId, agentKind: 'codex', workingDir: '/fixture/repo' },
       agentDeviceId: null, rightSidebarDeviceLinkDeviceId: deviceId,
       awaitingCreation: false, creationPreview: null, historyLoaded: true,
       pendingConsumedRef: { current: false }, consumePending: () => pending,
@@ -4359,7 +4361,8 @@ describe('plugin engine draft collaboration', () => {
     const enable = vi.fn(async () => ({ ok: true }));
     const errors = vi.fn();
     const env = {
-      sessionId, session: { id: sessionId, agentKind: 'acp', workingDir: '/fixture/repo',
+      sessionId, sessionDraftKey: sessionComposerDraftKey(sessionId, 'task-computer'),
+      session: { id: sessionId, agentKind: 'acp', workingDir: '/fixture/repo',
         model: syntheticPluginEngine.modelId, effort: syntheticPluginEngine.effort, permissionMode: 'default' },
       awaitingCreation: false, creationPreview: null, historyLoaded: true,
       pendingConsumedRef: { current: false }, consumePending: () => pending,

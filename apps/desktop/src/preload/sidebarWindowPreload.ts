@@ -258,7 +258,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     getDataSnapshot: () => ({ settings: voiceInputDataSnapshot.read().settings }),
     onDataChanged: (cb: (snapshot: Pick<VoiceInputDataSnapshot, 'settings'>) => void): (() => void) =>
       onPayload<VoiceInputDataSnapshot>('voice-input:data-changed', snapshot => cb({ settings: snapshot.settings })),
-    onEvent: (cb: (event: unknown) => void): (() => void) => onPayload('voice-input:event', cb),
+    onEvent: (cb: (event: unknown, ownerStamp?: unknown) => void): (() => void) => onPayloadWithMetadata('voice-input:event', cb),
     onPowerStateChange: (cb: (event: unknown) => void): (() => void) => onPayload(VOICE_INPUT_POWER_STATE_CHANNEL, cb),
   },
   theme: {
