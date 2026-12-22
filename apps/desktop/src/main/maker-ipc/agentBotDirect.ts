@@ -163,7 +163,7 @@ export function buildDirectEventRules(input: {
 }): string[] {
   const rules: string[] = [];
   const sourceSet = new Set(input.sources);
-  if (input.useMainChatTools && !input.hasBatch && !sourceSet.has('goal_review') && !sourceSet.has('execution_user_input') && !sourceSet.has('execution_result')) {
+  if (input.useMainChatTools && !input.hasBatch && !sourceSet.has('goal_review') && !sourceSet.has('execution_user_input') && !sourceSet.has('execution_result') && !sourceSet.has('activity_receipt') && !sourceSet.has('system')) {
     rules.push(
       'Single-turn response protocol is active (use goal_id/task_id; never expose internal terms "活动"/"activity"). Answer directly in natural Markdown text. For write actions (manage_goal, dispatch_task, control_goal, open_task, submit_follow_ups), append one trailing ```cindy-actions fenced JSON block {"actions":[{"tool":"...",...}]} after your reply in the same response; the host shows your reply immediately and validates/executes actions asynchronously (reporting rejected actions to the user without withdrawing the reply). Only read_reference is an MCP tool for looking up exact IDs missing from context.',
     );

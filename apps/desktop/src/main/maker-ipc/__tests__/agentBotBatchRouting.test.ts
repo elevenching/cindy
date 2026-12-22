@@ -81,6 +81,21 @@ it('keeps directInstructions compact and loads low-frequency rules only per even
   expect(buildDirectEventRules({ sources: ['execution_result'], hasBatch: false, hasRepair: false, hasQuotableUserHistory: false }).join('\n')).toContain('unverifiedAnswer');
   expect(buildDirectEventRules({ sources: ['activity_receipt'], hasBatch: false, hasRepair: false, hasQuotableUserHistory: false }).join('\n')).toContain('followUps');
   expect(buildDirectEventRules({ sources: ['user'], hasBatch: true, hasRepair: true, hasQuotableUserHistory: true }).length).toBe(3);
+  expect(buildDirectEventRules({ sources: ['user'], hasBatch: false, hasRepair: false, hasQuotableUserHistory: false, useMainChatTools: true }).join('\n')).toContain('Single-turn response protocol is active');
+  for (const sources of [
+    ['activity_receipt'],
+    ['system'],
+    ['goal_review'],
+    ['execution_result'],
+    ['execution_user_input'],
+    ['user', 'activity_receipt'],
+    ['user', 'system'],
+    ['user', 'execution_result'],
+    ['user', 'goal_review'],
+  ]) {
+    expect(buildDirectEventRules({ sources, hasBatch: false, hasRepair: false, hasQuotableUserHistory: false, useMainChatTools: true }).join('\n')).not.toContain('Single-turn response protocol is active');
+  }
+  expect(buildDirectEventRules({ sources: ['user'], hasBatch: true, hasRepair: false, hasQuotableUserHistory: false, useMainChatTools: true }).join('\n')).not.toContain('Single-turn response protocol is active');
 });
 
 const directories: string[] = [];
@@ -2163,6 +2178,31 @@ it('repairs an invalid execution result reply with the result schema', async () 
   const repair = JSON.parse(f.calls[1]!).repair as string;
   expect(repair).toContain('{"targets":[],"reply":"..."}');
   expect(repair).toContain('<router-output>');
+});
+
+it('preserves Markdown formatting guidance when repairing a raw Markdown execution result', async () => {
+  const result = { parent: 'main', activityId: 'a', rootId: 'a', sessionId: 'S', title: '核验',
+    revision: 4, failed: false, inputIds: ['a'], conclusion: '均已生效' };
+  const draft = '核验完成：**两项均已生效**。\n\n- 条件式收尾：已清零\n- 按需工作树：`create_task_worktree` 已生效';
+  const f = await classifier(
+    draft,
+    { targets: [], reply: draft },
+  );
+  const route = await routeAgentBotInput(f.options('review-md', '', {
+    sessionTools, useMainChatTools: true, executionResult: { pending: [], results: [result] },
+  }));
+  expect(route).toMatchObject({ targets: [], reply: draft });
+  expect(f.calls).toHaveLength(2);
+  const repair = JSON.parse(f.calls[1]!).repair as string;
+  expect(repair).not.toContain('concise user-facing summary');
+  expect(repair).toContain('{"targets":[],"reply":"..."}');
+  expect(repair).toContain('preserve the draft\'s natural Markdown formatting');
+  expect(repair).toContain('\\n\\n');
+  expect(repair).toContain('bullet/numbered lists');
+  expect(repair).toContain('bold');
+  expect(repair).toContain('inline code');
+  expect(repair).toContain('do not flatten multiple paragraphs into one');
+  expect(repair).toContain(draft);
 });
 
 it('opens only a task in the trusted assistant snapshot and never acts on a receipt', async () => {
