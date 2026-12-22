@@ -6,6 +6,7 @@ import type { AgentBotActivityItem, AgentBotActivityArchiveResult, AgentBotActiv
 import { gitExec, GitExecError } from '../worktree/gitExec.js';
 import type { WorktreeRecycleRecord } from '../worktree/recycleJournal.js';
 import type { WorktreeMeta } from '../worktree/types.js';
+import * as worktreeStore from '../worktree/worktreeStore.js';
 import { hasSendToSessionLock, isSendToSessionLockHeldByCurrentCall } from './sendToSessionLock.js';
 
 export function hasExternalCloseoutSend(sessionId: string): boolean {
@@ -150,7 +151,7 @@ export async function releaseAgentBotActivityRuntime(
 }
 
 export interface CloseoutWorktreeInspection {
-  status: 'clean_merged' | 'dirty_files' | 'unmerged_branch' | 'deliverable_inside' | 'protected' | 'unverified';
+  status: 'clean_merged' | 'dirty_files' | 'unmerged_branch' | 'deliverable_inside' | 'protected' | 'removed' | 'unverified';
   keepReason?: AgentBotCloseoutItem['reason'];
   branch: string;
   sourceBranch: string;
@@ -158,13 +159,39 @@ export interface CloseoutWorktreeInspection {
   dirtySample?: string[];
 }
 
+async function isPathMissing(path: string): Promise<boolean> {
+  try {
+    await lstat(path);
+    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT';
+  }
+}
+
+export async function isCloseoutWorktreeDirectoryMissing(
+  path: string,
+  quarantinePath?: string,
+): Promise<boolean> {
+  if (!await isPathMissing(path)) return false;
+  return !quarantinePath || await isPathMissing(quarantinePath);
+}
+
+export async function pruneCloseoutWorktreeRegistration(meta: WorktreeMeta): Promise<void> {
+  await worktreeStore.del(meta.sessionId, meta);
+}
+
 export async function inspectCloseoutWorktree(
   meta: WorktreeMeta,
   deliverables: readonly string[],
+  options: { onRemoved?: (meta: WorktreeMeta) => Promise<void> } = {},
 ): Promise<CloseoutWorktreeInspection> {
   const base = { branch: meta.branch, sourceBranch: meta.sourceBranch };
   if (meta.ephemeral || meta.multibox || meta.pendingSessionTransfer || meta.backgroundCheckoutPending || !meta.ownerStamp) {
     return { ...base, status: 'protected', keepReason: 'protected' };
+  }
+  if (await isCloseoutWorktreeDirectoryMissing(meta.path, meta.quarantinePath)) {
+    await options.onRemoved?.(meta);
+    return { ...base, status: 'removed' };
   }
   if (deliverables.some(path => {
     const offset = relative(meta.path, path);

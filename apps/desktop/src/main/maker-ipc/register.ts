@@ -183,7 +183,7 @@ import { cleanupSessionRuntimeForTerminalStatus } from '../localDb/sessionRuntim
 import { readAgentBotArchiveTime, readAgentBotActivityInbox, readAgentBotLifecycle, readAgentBotLifecycles, writeAgentBotActivityCloseout, writeAgentBotActivityLifecycle } from './agentBotActivityInbox.js';
 import { archiveLifecyclePrecondition, createAgentBotLifecycleCoordinator, AgentBotLifecycleInterrupted, type AgentBotLifecyclePorts, type AgentBotLifecycleRequest, type AgentBotLifecycleResult } from './agentBotLifecycle.js';
 import { isAgentBotActivityInputId, MAX_AGENT_BOT_ACTIVITY_QUERY_ROOTS, type AgentBotActivityArchiveResult, type AgentBotActivityCloseout, type AgentBotActivityItem, type AgentBotActivityLifecycle, type AgentBotActivityQuery, type AgentBotCloseoutItem } from '../../shared/agentBotActivities.js';
-import { AgentBotCloseoutBlocked, buildAgentBotCloseoutContinuationPrompt, classifyCloseoutExecutionResult, detectProjectCloseoutSkill, formatDeliveredCloseoutNotice, hasExternalCloseoutSend, inspectCloseoutMainWorkspace, inspectCloseoutWorktree, mergeAgentBotCloseoutText, reconcileAgentBotCloseoutTemporaries, reconcileCloseoutItemsAfterArchive, releaseAgentBotActivityRuntime, verifyCloseoutRecycle } from './agentBotActivityCloseout.js';
+import { AgentBotCloseoutBlocked, buildAgentBotCloseoutContinuationPrompt, classifyCloseoutExecutionResult, detectProjectCloseoutSkill, formatDeliveredCloseoutNotice, hasExternalCloseoutSend, inspectCloseoutMainWorkspace, inspectCloseoutWorktree, isCloseoutWorktreeDirectoryMissing, mergeAgentBotCloseoutText, pruneCloseoutWorktreeRegistration, reconcileAgentBotCloseoutTemporaries, reconcileCloseoutItemsAfterArchive, releaseAgentBotActivityRuntime, verifyCloseoutRecycle } from './agentBotActivityCloseout.js';
 import { canRetryWindowBlockedCloseout, closeoutInventoryBlockers, closeoutProjectsForRoot, createAgentBotCloseoutRuntime, isCloseoutCommand, readCloseoutResumeReceipt, recoverStagedActivityCloseout, type CloseoutExecution, type CloseoutInventory } from './agentBotCloseoutRuntime.js';
 import { hasAgentBotTemporary, hasAgentBotTemporaryContents, inspectAgentBotTemporary, recycleAgentBotTemporary, withAgentBotTemporaryAssignment, type AgentBotTemporaryScope } from './agentBotActivityTemporary.js';
 import { listRecycleRecordsWithHistory, worktreeGeneration } from '../worktree/recycleJournal.js';
@@ -18767,6 +18767,26 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     return Boolean(reply);
   };
 
+  const pruneMissingCloseoutWorktree = async (meta: WorktreeMeta) => {
+    try {
+      await worktreeManager.removeWorktreeForSession(meta.sessionId, {
+        preserveDirty: true,
+        canRemove: async () => true,
+      });
+    } catch (error) {
+      log.warn('Agent Bot closeout missing worktree cleanup failed', {
+        sessionId: meta.sessionId,
+        error: error instanceof Error ? error.name : 'unknown',
+      });
+    }
+    await pruneCloseoutWorktreeRegistration(meta).catch(error => {
+      log.warn('Agent Bot closeout stale worktree registration cleanup failed', {
+        sessionId: meta.sessionId,
+        error: error instanceof Error ? error.name : 'unknown',
+      });
+    });
+  };
+
   const buildCloseoutResources = (args: {
     owner: BuddyOwner; sessionId: string; rootId: string; botId: string; clearedAt: number | null;
     lane: string | null; ownInput?: string; title: string; allowRetain: boolean;
@@ -18855,15 +18875,24 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const journal = protectedExecution ? undefined : await listRecycleRecordsWithHistory();
       const record = journal?.filter(record => record.meta.sessionId === id
         && (!meta || worktreeGeneration(meta) === record.generation)).sort((a, b) => b.requestedAt.localeCompare(a.requestedAt))[0];
-      const removed = Boolean(record && await verifyCloseoutRecycle(record));
+      let removed = Boolean(record && await verifyCloseoutRecycle(record));
       const mainWorkspace = !protectedExecution && !row?.worktreePath && !meta && row?.workingDir
         ? await inspectCloseoutMainWorkspace(row.workingDir)
         : undefined;
-      const worktree: CloseoutExecution['worktree'] = removed ? { status: 'removed' }
-        : record && !['restored', 'restoring'].includes(record.phase) && recyclePolicy(record).state !== 'kept'
-          ? { status: 'recycling' }
-          : meta ? await inspectCloseoutWorktree(meta, files)
-            : mainWorkspace ?? { status: row?.worktreePath || record || !journal ? 'unverified' : 'none' };
+      let worktree: CloseoutExecution['worktree'];
+      if (removed) {
+        worktree = { status: 'removed' };
+      } else if (record && !['restored', 'restoring'].includes(record.phase) && recyclePolicy(record).state !== 'kept') {
+        worktree = { status: 'recycling' };
+      } else if (meta) {
+        worktree = await inspectCloseoutWorktree(meta, files, { onRemoved: pruneMissingCloseoutWorktree });
+        if (worktree.status === 'removed') removed = true;
+      } else if (row?.worktreePath && await isCloseoutWorktreeDirectoryMissing(row.worktreePath)) {
+        worktree = { status: 'removed' };
+        removed = true;
+      } else {
+        worktree = mainWorkspace ?? { status: row?.worktreePath || record || !journal ? 'unverified' : 'none' };
+      }
       const preserved = worktree.status === 'deliverable_inside'
         || ((allowRetain || args.retainedExecutions?.has(id)) &&
           (worktree.status === 'dirty_files' || worktree.status === 'unmerged_branch'));
@@ -20889,7 +20918,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (!closeoutRevision && request.intent !== 'archive_only' && tree && id !== lane) {
           const files = load.projects.filter(project => project.sessionId === id)
             .flatMap(project => parseArtifacts(project.outputArtifacts).map(file => file.absolutePath));
-          if ((await inspectCloseoutWorktree(tree, files).catch(() => undefined))?.status === 'clean_merged') recyclable.add(id);
+          if ((await inspectCloseoutWorktree(tree, files, { onRemoved: pruneMissingCloseoutWorktree }).catch(() => undefined))?.status === 'clean_merged') recyclable.add(id);
         }
         ready.push(id);
       }
