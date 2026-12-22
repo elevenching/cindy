@@ -3,7 +3,8 @@ import { bindUserQuotes, InvalidUserQuote } from './agentBotUserQuotesCore.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { HostToolRun, LocalAgentRuntime } from '../local-agent/server.js';
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
-import { AgentBotDecisionProblem, MAX_AGENT_BOT_DIRECT_REPLY_CHARS, agentBotDecisionObject, type AgentBotAction, type AgentBotAuthority, type AgentBotControlGrant } from './agentBotDecision.js';
+import { AgentBotDecisionProblem, agentBotDecisionObject, type AgentBotAction, type AgentBotAuthority, type AgentBotControlGrant } from './agentBotDecision.js';
+import { MAX_AGENT_BOT_DIRECT_REPLY_CHARS, MAX_AGENT_BOT_TARGETS } from './agent-bot-rules/actionsContract.js';
 import { redactLocalPathText } from './coldPiRehydrationFailure.js';
 import { AgentBotModelSwitchUnavailable, AgentBotRouterModelUnavailable, AgentBotRoutingUnavailable, type AgentBotRoutingRuntime } from './agentBotRoutingRuntime.js';
 import type { AgentBotActivityIdentity, AgentBotCollaborationMode, AgentBotReceiptSource, AgentBotContextTurnRef, AgentBotInputTarget, AgentBotRouteContext, AgentBotRoutingIssue, AgentBotTargetIntent, ParallelBuddyInput, ParallelBuddyMeta } from '../../shared/buddyParallelDm.js';
@@ -373,7 +374,7 @@ export function readAgentBotRoute(text: string | Record<string, unknown>, candid
   const eligible = (id: string) => candidates.some(activity => activity.id === id && !activity.closeoutInProgress)
     && (index?.appendableActivityIds?.has(id) ?? true);
   if (Object.hasOwn(route, 'targets')) {
-    if (!Array.isArray(route.targets) || route.targets.length > 24) {
+    if (!Array.isArray(route.targets) || route.targets.length > MAX_AGENT_BOT_TARGETS) {
       throw new Error('Invalid Agent Bot target count.');
     }
     const ids = new Set<string>();

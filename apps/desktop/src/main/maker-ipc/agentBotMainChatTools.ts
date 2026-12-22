@@ -1,182 +1,34 @@
 import type { AgentBotInputTarget, AgentBotTargetIntent, AgentBotTextRef } from '../../shared/buddyParallelDm.js';
-import {
-  AGENT_BOT_MAIN_CHAT_ACTION_TOOL_NAMES,
-  type AgentBotMainChatToolName,
-} from '../../shared/agentBotMainChatTools.js';
-import type { LocalAgentOpen } from '../local-agent/server.js';
 import type { ActivitySummary, AgentBotActionFailure, AgentBotRoutingMessage, Route, RouteTarget } from './agentBotDuplex.js';
 import { publicReply } from './agentBotDirect.js';
 import type { DirectTools } from './agentBotDirect.js';
 import { agentBotDecisionObject, isJsonObjectOutput, isUnconditionalCloseoutBlocked } from './agentBotDecision.js';
 import { losesInstructionBoundary } from './agentBotAssignment.js';
 import { readGoalFollowUps, type GoalFollowUp } from './agentBotGoalFollowUpCore.js';
+import {
+  ACTION_TOOL_NAME_SET,
+  AGENT_BOT_MAIN_CHAT_READ_TOOL_SPECS,
+  AGENT_BOT_MAIN_CHAT_TOOL_SPECS,
+  MAX_AGENT_BOT_EMBEDDED_ACTIONS,
+  MAX_AGENT_BOT_GOAL_DESCRIPTION_CHARS,
+  MAX_AGENT_BOT_GOAL_TITLE_CHARS,
+  MAX_AGENT_BOT_ID_CHARS,
+  MAX_AGENT_BOT_INSTRUCTION_CHARS,
+  TOOL_SPEC_MAP,
+  splitEmbeddedAgentBotActions,
+  stripEmbeddedActionsPreview,
+  type AgentBotToolSpec,
+  type JsonSchemaObject,
+  type SplitEmbeddedActionsResult,
+} from './agent-bot-rules/index.js';
 
-export type AgentBotToolSpec = LocalAgentOpen['tools'][number];
-
-export const AGENT_BOT_MAIN_CHAT_TOOL_SPECS: readonly AgentBotToolSpec[] = [
-  {
-    name: 'manage_goal' satisfies AgentBotMainChatToolName,
-    description: 'Stage creating or updating a goal definition (title, description, kind). Host enforces ownership and commits only after the turn completes.',
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      required: ['action', 'title', 'description'],
-      properties: {
-        action: { type: 'string', enum: ['create', 'update'] },
-        goal_id: { type: 'string', description: 'Existing goal ID when action is update.' },
-        kind: { type: 'string', enum: ['question', 'project'], description: 'Required for create.' },
-        title: { type: 'string', maxLength: 100 },
-        description: { type: 'string', maxLength: 800 },
-      },
-    },
-  },
-  {
-    name: 'dispatch_task' satisfies AgentBotMainChatToolName,
-    description: 'Stage starting a new execution task or continuing an existing task under a goal. Host checks project allowlist, task ownership, and paused-goal resume requirement, and commits atomically on turn completion; execution sessions query in the project workspace and switch to a managed worktree before persistent writes.',
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        goal_id: { type: 'string', description: 'Existing goal ID to continue or attach to.' },
-        new_goal: {
-          type: 'object',
-          additionalProperties: false,
-          required: ['kind', 'title'],
-          properties: {
-            kind: { type: 'string', enum: ['question', 'project'] },
-            title: { type: 'string', maxLength: 100 },
-            description: { type: 'string', maxLength: 800 },
-          },
-        },
-        task_id: { type: 'string', description: 'Existing non-archived task session ID belonging to goal_id; omit when opening a new independent execution session under goal_id with project_path.' },
-        project_path: { type: ['string', 'null'], description: 'Registered project path for new execution (under new_goal or as a new independent session under goal_id when task_id is omitted), or null for standalone.' },
-        delivery: { type: 'string', enum: ['queue', 'steer'] },
-        resume: { type: 'boolean', description: 'Set true only on explicit user resumption of a paused goal.' },
-        after_delivery: {
-          type: 'string',
-          enum: ['closeout', 'closeout_and_archive'],
-          description: 'Set only for an unambiguous, unconditional owner instruction to close out after delivery. Omit for questions, negations, or conditional phrasing.',
-        },
-        instruction: {
-          type: 'string',
-          minLength: 1,
-          maxLength: 8000,
-          description: 'Faithful task-specific instruction decomposed from the user intent. Required for each dispatch_task when splitting a single user message into multiple targets (unless shared_request=true for new goals). Include only what belongs to this target; do not infer, expand scope, add requirements, or mix sibling instructions.',
-        },
-        part: { type: 'string', minLength: 1, maxLength: 8000, description: 'Legacy verbatim slice of the current user message when splitting multiple independent tasks; prefer instruction for intent-based decomposition.' },
-        constraints: { type: 'array', maxItems: 8, items: { type: 'string', minLength: 1, maxLength: 800 }, description: 'Exact unique verbatim shared constraints from the current user message, passed separately as a string array (never a plain string or paraphrased summary).' },
-        context_goal_ids: { type: 'array', items: { type: 'string', minLength: 1, maxLength: 256 } },
-        context_message_ids: { type: 'array', items: { type: 'string', minLength: 1, maxLength: 256 } },
-        attachment_ids: { type: 'array', items: { type: 'string', minLength: 1, maxLength: 256 } },
-        use_quote: { type: 'boolean' },
-        shared_request: { type: 'boolean', description: 'Set true only when multiple new_goal dispatch_task actions intentionally share the full user request without instruction or part.' },
-        collaboration_mode: { type: 'string', enum: ['independent', 'round_robin', 'compete_and_review'] },
-        collaboration_role: { type: 'string', enum: ['participant', 'moderator', 'reviewer'] },
-        speaker_label: { type: 'string' },
-        requested_model: { type: 'string' },
-        allow_model_fallback: { type: 'boolean' },
-      },
-    },
-  },
-  {
-    name: 'read_reference' satisfies AgentBotMainChatToolName,
-    description: 'Read-only lookup of a goal summary, task status, message text or quoted reference by exact ID.',
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      required: ['kind', 'id'],
-      properties: {
-        kind: { type: 'string', enum: ['goal', 'task', 'message'] },
-        id: { type: 'string' },
-      },
-    },
-  },
-  {
-    name: 'control_goal' satisfies AgentBotMainChatToolName,
-    description: 'Stage an explicit goal lifecycle control (closeout_only, closeout, archive_only, cancel, restore or status lookup). Requires explicit user authorization and commits only after the turn completes.',
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      required: ['action', 'goal_id'],
-      properties: {
-        action: { type: 'string', enum: ['closeout_only', 'closeout', 'archive_only', 'cancel', 'restore', 'status'] },
-        goal_id: { type: 'string' },
-        mode: {
-          type: 'string',
-          enum: ['now'],
-          description: 'Required for lifecycle controls. Emit it only after the available evidence supports the requested closeout, archive or cancellation.',
-        },
-        group_scope: { type: 'string', enum: ['all', 'each'] },
-        confirmation_id: { type: 'string' },
-        retain: { type: 'boolean' },
-        part: { type: 'string' },
-      },
-    },
-  },
-  {
-    name: 'open_task' satisfies AgentBotMainChatToolName,
-    description: 'Stage opening an existing task session in the UI.',
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      required: ['task_id'],
-      properties: {
-        task_id: { type: 'string' },
-      },
-    },
-  },
-  {
-    name: 'submit_follow_ups' satisfies AgentBotMainChatToolName,
-    description: 'Stage post-delivery goal follow-up statuses (met, waiting, paused, continue) for covered goals. Enforces paused-goal protection and task ownership.',
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      required: ['follow_ups'],
-      properties: {
-        follow_ups: {
-          type: 'array',
-          minItems: 1,
-          maxItems: 24,
-          items: {
-            type: 'object',
-            additionalProperties: false,
-            required: ['goal_id', 'action', 'summary'],
-            properties: {
-              goal_id: { type: 'string' },
-              action: { type: 'string', enum: ['met', 'waiting', 'paused', 'continue'] },
-              task_id: { type: 'string' },
-              new_session: { type: 'boolean' },
-              summary: { type: 'string', maxLength: 600 },
-            },
-          },
-        },
-      },
-    },
-  },
-];
-
-export const AGENT_BOT_MAIN_CHAT_READ_TOOL_SPECS: readonly AgentBotToolSpec[] = AGENT_BOT_MAIN_CHAT_TOOL_SPECS.filter(
-  spec => spec.name === 'read_reference',
-);
-
-const ACTION_TOOL_NAME_SET = new Set<string>(AGENT_BOT_MAIN_CHAT_ACTION_TOOL_NAMES);
-const TOOL_SPEC_MAP = new Map<string, AgentBotToolSpec>(
-  AGENT_BOT_MAIN_CHAT_TOOL_SPECS.map(spec => [spec.name, spec]),
-);
-const ACTIONS_FENCE_START_RE = /(?:^|\r?\n)`{3}cindy-actions[ \t]*\r?\n/i;
-const MAX_EMBEDDED_ACTIONS = 24;
-
-type JsonSchemaObject = {
-  type?: string | readonly string[];
-  enum?: readonly unknown[];
-  minLength?: number;
-  maxLength?: number;
-  minItems?: number;
-  maxItems?: number;
-  items?: JsonSchemaObject;
-  required?: readonly string[];
-  properties?: Readonly<Record<string, JsonSchemaObject>>;
-  additionalProperties?: boolean;
+export {
+  AGENT_BOT_MAIN_CHAT_READ_TOOL_SPECS,
+  AGENT_BOT_MAIN_CHAT_TOOL_SPECS,
+  splitEmbeddedAgentBotActions,
+  stripEmbeddedActionsPreview,
+  type AgentBotToolSpec,
+  type SplitEmbeddedActionsResult,
 };
 
 function matchesJsonSchemaType(value: unknown, expected: string): boolean {
@@ -245,45 +97,6 @@ function validateJsonSchema(value: unknown, schema: JsonSchemaObject, label: str
   return undefined;
 }
 
-export interface SplitEmbeddedActionsResult {
-  replyText: string;
-  actionsJson?: string;
-  hasActionsFence: boolean;
-  malformedFence?: boolean;
-}
-
-export function splitEmbeddedAgentBotActions(text: string): SplitEmbeddedActionsResult {
-  const source = text.replace(/^\uFEFF/u, '');
-  const match = ACTIONS_FENCE_START_RE.exec(source);
-  if (!match) {
-    return { replyText: source.trim(), hasActionsFence: false };
-  }
-  const replyText = source.slice(0, match.index).trim();
-  const afterOpen = source.slice(match.index + match[0].length);
-  const closeMatch = /(?:^|\r?\n)`{3}[ \t]*(?:\r?\n|$)/.exec(afterOpen);
-  if (!closeMatch) {
-    return { replyText, hasActionsFence: true, malformedFence: true };
-  }
-  const trailing = afterOpen.slice(closeMatch.index + closeMatch[0].length).trim();
-  if (trailing) {
-    return { replyText, hasActionsFence: true, malformedFence: true };
-  }
-  return {
-    replyText,
-    actionsJson: afterOpen.slice(0, closeMatch.index).trim(),
-    hasActionsFence: true,
-  };
-}
-
-export function stripEmbeddedActionsPreview(text: string): string {
-  const source = text.replace(/^\uFEFF/u, '');
-  const match = ACTIONS_FENCE_START_RE.exec(source);
-  if (match) return source.slice(0, match.index).trim();
-  const trailingPartial = /(?:^|\r?\n)(`{1,3}(?:c(?:i(?:n(?:d(?:y(?:-(?:a(?:c(?:t(?:i(?:o(?:n(?:s)?)?)?)?)?)?)?)?)?)?)?)?)?[ \t]*)$/i.exec(source);
-  if (trailingPartial) return source.slice(0, trailingPartial.index).trim();
-  return source.trim();
-}
-
 export async function evaluateEmbeddedAgentBotActions(
   text: string,
   buffer: ReturnType<typeof createAgentBotTurnProposalBuffer>,
@@ -332,11 +145,11 @@ export async function evaluateEmbeddedAgentBotActions(
     };
   }
   const actions = isRecord(parsed) && Array.isArray(parsed.actions) ? parsed.actions : undefined;
-  if (!actions || actions.length > MAX_EMBEDDED_ACTIONS) {
+  if (!actions || actions.length > MAX_AGENT_BOT_EMBEDDED_ACTIONS) {
     failures.push({
       tool: 'actions',
       errorCode: 'INVALID_ARGS',
-      reason: actions ? `Too many actions (max ${MAX_EMBEDDED_ACTIONS}).` : 'Expected an object with an actions array.',
+      reason: actions ? `Too many actions (max ${MAX_AGENT_BOT_EMBEDDED_ACTIONS}).` : 'Expected an object with an actions array.',
     });
     const compiled = buffer.compile(allowReply ? split.replyText : '');
     return {
@@ -397,21 +210,21 @@ export async function evaluateEmbeddedAgentBotActions(
       });
       continue;
     }
-    const goalId = trimText(rawArgs.goal_id, 256);
-    const taskId = trimText(rawArgs.task_id, 256);
+    const goalId = trimText(rawArgs.goal_id, MAX_AGENT_BOT_ID_CHARS);
+    const taskId = trimText(rawArgs.task_id, MAX_AGENT_BOT_ID_CHARS);
+    const spec = TOOL_SPEC_MAP.get(tool);
+    const schemaError = spec ? validateJsonSchema(rawArgs, spec.parameters as JsonSchemaObject, tool) : undefined;
+    if (schemaError) {
+      failures.push({
+        tool,
+        ...(goalId && { goalId }),
+        ...(taskId && { taskId }),
+        errorCode: 'INVALID_ARGS',
+        reason: schemaError,
+      });
+      continue;
+    }
     if (tool === 'dispatch_task' && !isReceipt) {
-      const spec = TOOL_SPEC_MAP.get(tool);
-      const schemaError = spec ? validateJsonSchema(rawArgs, spec.parameters as JsonSchemaObject, tool) : undefined;
-      if (schemaError) {
-        failures.push({
-          tool,
-          ...(goalId && { goalId }),
-          ...(taskId && { taskId }),
-          errorCode: 'INVALID_ARGS',
-          reason: schemaError,
-        });
-        continue;
-      }
       if (rawArgs.shared_request === true && !allSharedNew) {
         failures.push({
           tool,
@@ -434,8 +247,8 @@ export async function evaluateEmbeddedAgentBotActions(
           continue;
         }
         if (!allSharedNew) {
-          const instructionText = trimText(rawArgs.instruction, 8000);
-          const partText = trimText(rawArgs.part, 8000);
+          const instructionText = trimText(rawArgs.instruction, MAX_AGENT_BOT_INSTRUCTION_CHARS);
+          const partText = trimText(rawArgs.part, MAX_AGENT_BOT_INSTRUCTION_CHARS);
           const chosen = instructionText ?? partText;
           if (!chosen) {
             failures.push({
@@ -470,7 +283,10 @@ export async function evaluateEmbeddedAgentBotActions(
         }
       }
     }
-    const result = await buffer.invoke(tool, rawArgs, allSharedNew && tool === 'dispatch_task' ? { sharedRequestValidated: true } : undefined);
+    const result = await buffer.invoke(tool, rawArgs, {
+      schemaValidated: true,
+      ...(allSharedNew && tool === 'dispatch_task' ? { sharedRequestValidated: true } : {}),
+    });
     if (!result.ok) {
       failures.push({
         tool,
@@ -572,13 +388,15 @@ export function createAgentBotTurnProposalBuffer(context: MainChatToolContext) {
   const invoke = async (
     name: string,
     rawArgs: Record<string, unknown>,
-    invokeOptions?: { sharedRequestValidated?: boolean },
+    invokeOptions?: { sharedRequestValidated?: boolean; schemaValidated?: boolean },
   ): Promise<ToolResult> => {
     if (!isRecord(rawArgs)) return reject('INVALID_ARGS', 'Arguments must be an object.');
-    const spec = TOOL_SPEC_MAP.get(name);
-    if (spec) {
-      const schemaError = validateJsonSchema(rawArgs, spec.parameters as JsonSchemaObject, name);
-      if (schemaError) return reject('INVALID_ARGS', schemaError);
+    if (!invokeOptions?.schemaValidated) {
+      const spec = TOOL_SPEC_MAP.get(name);
+      if (spec) {
+        const schemaError = validateJsonSchema(rawArgs, spec.parameters as JsonSchemaObject, name);
+        if (schemaError) return reject('INVALID_ARGS', schemaError);
+      }
     }
 
     if (name === 'read_reference') {
@@ -649,8 +467,8 @@ export function createAgentBotTurnProposalBuffer(context: MainChatToolContext) {
     if (name === 'manage_goal') {
       if (context.receipt) return reject('PERMISSION_DENIED', 'Receipts cannot create or edit goals.');
       const action = rawArgs.action;
-      const title = trimText(rawArgs.title, 100);
-      const description = trimText(rawArgs.description, 800);
+      const title = trimText(rawArgs.title, MAX_AGENT_BOT_GOAL_TITLE_CHARS);
+      const description = trimText(rawArgs.description, MAX_AGENT_BOT_GOAL_DESCRIPTION_CHARS);
       if (!title || !description || (action !== 'create' && action !== 'update')) {
         return reject('INVALID_ARGS', 'Provide action (create|update), title and description.');
       }

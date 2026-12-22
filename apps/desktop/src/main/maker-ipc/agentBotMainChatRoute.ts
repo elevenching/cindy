@@ -3,7 +3,7 @@ import { AgentBotRouterModelUnavailable } from './agentBotRoutingRuntime.js';
 import type { SendToSessionExecutionConfig } from './sendToSessionExecutionConfig.js';
 
 export type AgentBotDiscriminatorRoute = {
-  agentKind: 'acp' | 'claude-code' | 'codex' | 'pi';
+  agentKind: 'claude-code' | 'codex' | 'pi';
   providerId: string;
   model: string;
   effort: string;

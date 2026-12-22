@@ -20631,18 +20631,19 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     });
     let nativeRoute: AgentBotDiscriminatorRoute;
     let auxiliary: ReturnType<typeof getEffectiveAuxiliaryModelChainSnapshot> | undefined;
-    let separate = false;
     if (mainChatRoute) {
       nativeRoute = mainChatRoute;
     } else {
       const { agentKind, chosenProvider } = localBuddyModel(sessionId, currentBuddy);
-      separate = agentKind === 'acp' || process.env.CINDY_AGENT_BOT_ROUTING === 'auxiliary';
-      auxiliary = separate ? getEffectiveAuxiliaryModelChainSnapshot() : undefined;
-      const chatModel = currentBuddy.session.model;
-      const light = !separate && agentKind === 'codex' && process.env.CINDY_AGENT_BOT_ROUTING === 'light'
-        && maker.getCapabilities(agentKind).availableModels.some(item => item.id === chatModel && item.efforts?.includes('low'));
-      nativeRoute = separate ? await agentBotDiscriminatorRoute()
-        : { agentKind, providerId: chosenProvider, model: chatModel, effort: light ? 'low' : currentBuddy.session.effort };
+      if (agentKind === 'acp' || process.env.CINDY_AGENT_BOT_ROUTING === 'auxiliary') {
+        auxiliary = getEffectiveAuxiliaryModelChainSnapshot();
+        nativeRoute = await agentBotDiscriminatorRoute();
+      } else {
+        const chatModel = currentBuddy.session.model;
+        const light = agentKind === 'codex' && process.env.CINDY_AGENT_BOT_ROUTING === 'light'
+          && maker.getCapabilities(agentKind).availableModels.some(item => item.id === chatModel && item.efforts?.includes('low'));
+        nativeRoute = { agentKind, providerId: chosenProvider, model: chatModel, effort: light ? 'low' : currentBuddy.session.effort };
+      }
     }
     const model = [nativeRoute.agentKind, nativeRoute.providerId, nativeRoute.model];
     const openRoutingModel = ({ instructions, ...durableDiscriminator }: { key: string; resume?: string; instructions?: string },
@@ -20650,7 +20651,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       isolationKey: 'agent-bot-discriminator', mcpName: 'buddy', cwd: ownerScopedUserDataPath('local-agent'),
       model: { id: nativeRoute.model, label: nativeRoute.model, provider: nativeRoute.providerId,
         model: nativeRoute.model, engine: nativeRoute.agentKind, efforts: [nativeRoute.effort], images: false, isDefault: false },
-      effort: nativeRoute.effort, tools: nativeRoute.agentKind === 'acp' ? [] : [...AGENT_BOT_MAIN_CHAT_READ_TOOL_SPECS], instructions, durableDiscriminator,
+      effort: nativeRoute.effort, tools: [...AGENT_BOT_MAIN_CHAT_READ_TOOL_SPECS], instructions, durableDiscriminator,
     }, host);
     return { nativeRoute, auxiliary, model, modelIdentity: JSON.stringify([...model, nativeRoute.effort]), openRoutingModel };
   };
@@ -22476,7 +22477,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         directory: ownerScopedUserDataPath('agent-bot-discriminators'),
         scope, legacyScope: [...scope, ...model], modelIdentity, ...eventIndex,
         attachments: [...inputAttachments, ...quoteAttachments],
-        useMainChatTools: nativeRoute.agentKind !== 'acp',
+        useMainChatTools: true,
         sessionTools: {
           sessionId, assistant: { name: currentBuddy.name, identity: currentBuddy.identity, memory: memory?.slice(0, 4000) },
           projects: catalog?.ok ? catalog.paths : [],

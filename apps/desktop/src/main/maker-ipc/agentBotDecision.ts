@@ -1,5 +1,11 @@
 import type { AgentBotTargetIntent } from '../../shared/buddyParallelDm.js';
 import type { RouteTarget } from './agentBotDuplex.js';
+import {
+  MAX_AGENT_BOT_DIRECT_REPLY_CHARS,
+  MAX_AGENT_BOT_TARGETS,
+} from './agent-bot-rules/actionsContract.js';
+
+export { MAX_AGENT_BOT_DIRECT_REPLY_CHARS };
 
 export class AgentBotDecisionProblem extends Error {
   constructor(readonly reason: 'assignment' | 'evidence' | 'coverage' | 'scope' | 'format' | 'reference' | 'target', message: string) {
@@ -75,8 +81,6 @@ function jsonObjectSource(text: string) {
   return source;
 }
 
-export const MAX_AGENT_BOT_DIRECT_REPLY_CHARS = 65_536;
-
 export function isJsonObjectOutput(text: string): boolean {
   const source = text.trim().replace(/^\uFEFF/u, '');
   return source.startsWith('{') || /^`{3}(?:json)?\s*\{/i.test(source);
@@ -135,7 +139,7 @@ export function agentBotDecisionObject(text: string): Record<string, unknown> {
 
 function evaluateAgentBotActions(input: AgentBotControlFacts): { grants: AgentBotControlGrant[]; reason?: string } {
   const { requested, candidates, confirmation } = input;
-  if (!requested.length || requested.length > 24) return { grants: [], reason: 'requested_count' };
+  if (!requested.length || requested.length > MAX_AGENT_BOT_TARGETS) return { grants: [], reason: 'requested_count' };
   if (!input.text.trim()) return { grants: [], reason: 'empty_text' };
   if (new Set(requested.map(item => item.id)).size !== requested.length) return { grants: [], reason: 'duplicate_target' };
   const scope = requested[0]!.groupScope ?? 'each';
