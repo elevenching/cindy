@@ -112,6 +112,14 @@ export type RouteTarget = ({ activityId: string; intent?: AgentBotTargetIntent }
   afterDelivery?: AgentBotInputTarget['afterDelivery'];
 } & AgentBotActivityIdentity & AgentBotAuthority;
 
+export interface AgentBotActionFailure {
+  tool: string;
+  goalId?: string;
+  taskId?: string;
+  errorCode: string;
+  reason: string;
+}
+
 export interface RouteNotice {
   followUps?: GoalFollowUp[];
   openSessionId?: string;
@@ -121,6 +129,7 @@ export interface RouteNotice {
   clarification?: string;
   restoreActivityId?: string;
   restored?: boolean;
+  actionFailures?: AgentBotActionFailure[];
   issue?: 'scope' | 'review' | 'unavailable' | 'routerModel' | 'delivery' | 'evidence' | 'unsupportedModel' | 'budget';
 }
 
@@ -1217,7 +1226,7 @@ export function createAgentBotDuplex(ownerBurstMs = 0) {
             ? routes.filter(target => 'activityId' in target && !target.intent && !target.afterDelivery && appendableCandidates.has(target.activityId))
             : [];
           moves = [];
-        } else if ('targets' in decision && (decision.statusActivityIds || decision.clarification || decision.reply)) {
+        } else if ('targets' in decision && (decision.statusActivityIds || decision.clarification || decision.reply || decision.actionFailures?.length)) {
           notice = decision;
         }
         const batchCandidates = !pinnedRoot && routes.length > 1
@@ -1238,7 +1247,9 @@ export function createAgentBotDuplex(ownerBurstMs = 0) {
           canRetryRouting = false;
           const restored = approved?.length === 1 && approved[0]?.action === 'restore' && approved[0].id === restore
             && await ports.restore?.(input, approved[0]);
-          notice = restored ? { statusActivityIds: [restore], restored: true } : { issue: 'scope' };
+          notice = restored
+            ? { ...notice, statusActivityIds: [restore], restored: true }
+            : { ...notice, issue: 'scope' };
         }
         const actions = routes.flatMap((target): AgentBotAction[] => 'activityId' in target && target.intent
           ? [{ action: target.intent, id: target.activityId, part: target.part, mode: target.mode,
@@ -1255,7 +1266,7 @@ export function createAgentBotDuplex(ownerBurstMs = 0) {
             grant.id === action.id && grant.action === action.action && !grant.executionId))
             || (all && actions.some(action => !archivedGrants.has(action.id) && !appendableCandidates.has(action.id)))) {
             routes = routes.filter(target => !('activityId' in target) || !target.intent);
-            notice = { ...notice, reply: undefined, issue: 'scope' };
+            notice = { ...notice, issue: 'scope' };
             moves = [];
           } else {
             if (archivedGrants.size) await ports.archivedNotice?.(input, [...archivedGrants][0]!).catch(ports.warn);
@@ -1355,6 +1366,7 @@ export function createAgentBotDuplex(ownerBurstMs = 0) {
               } : undefined;
               const payload = { reply, statusActivityIds: notice.statusActivityIds, clarification: notice.clarification,
                 ...(notice.openSessionId && { openSessionId: notice.openSessionId }),
+                ...(notice.actionFailures?.length && { actionFailures: notice.actionFailures }),
                 ...(notice.issue && { issue: notice.issue }) };
               const deliver = (sources ? ports.notice?.(input, payload, sources) : ports.notice?.(input, payload)) ?? Promise.resolve();
               await deliver.catch(ports.warn);

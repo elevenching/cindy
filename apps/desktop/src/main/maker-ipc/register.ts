@@ -171,7 +171,7 @@ import { captureClaudeModelWait } from '../maker-host/claude-model-wait.js';
 import { subscribeCodexTurnProgress } from '../maker-host/codex-turn-progress.js';
 import { goalCloseoutReview, readGoalCloseoutDecision } from './agentBotGoalReview.js';
 import { directResultFallbackText, publicReply, selectDirectTasks, type DirectResult, type ExecutionEvent } from './agentBotDirect.js';
-import { AGENT_BOT_MAIN_CHAT_TOOL_SPECS } from './agentBotMainChatTools.js';
+import { AGENT_BOT_MAIN_CHAT_READ_TOOL_SPECS } from './agentBotMainChatTools.js';
 import { createExecutionBridge, pauseExecutionGoal, recentExecutionChats } from './agentBotExecutionBridgeCore.js';
 import { bindGoal, canBindGoal, deliverySourcesVisible, followUpAgentBotGoals } from './agentBotGoalFollowUpCore.js';
 import { AgentBotModelSwitchUnavailable, createAgentBotRoutingRuntimePool } from './agentBotRoutingRuntime.js';
@@ -20636,7 +20636,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       isolationKey: 'agent-bot-discriminator', mcpName: 'buddy', cwd: ownerScopedUserDataPath('local-agent'),
       model: { id: nativeRoute.model, label: nativeRoute.model, provider: nativeRoute.providerId,
         model: nativeRoute.model, engine: nativeRoute.agentKind, efforts: [nativeRoute.effort], images: false, isDefault: false },
-      effort: nativeRoute.effort, tools: nativeRoute.agentKind === 'acp' ? [] : [...AGENT_BOT_MAIN_CHAT_TOOL_SPECS], instructions, durableDiscriminator,
+      effort: nativeRoute.effort, tools: nativeRoute.agentKind === 'acp' ? [] : [...AGENT_BOT_MAIN_CHAT_READ_TOOL_SPECS], instructions, durableDiscriminator,
     }, host);
     return { nativeRoute, auxiliary, model, modelIdentity: JSON.stringify([...model, nativeRoute.effort]), openRoutingModel };
   };
@@ -22898,11 +22898,36 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           || t('bots.activity.routingUnavailable');
         const reply = notice.reply && publicReply(notice.reply);
         const issue = notice.issue && t('bots.activity.decision.' + notice.issue);
-        const text = [...items, issue, clarification, reply].filter(Boolean).join('\n\n');
-        if (text) await owner.publish(sessionId, agentBotPublicationId(input.clientId, input.clientId, items.length ? 'status' : reply ? 'reply' : 'clarification'),
-          text, async () => { await assertCurrent(); return true; }, input.clientId, sources && {
-            ...sources, routeReceipt: false, messageKind: items.length ? 'attention' : 'chat', origin: 'owner_input',
-          });
+        const formatActionFailureLine = (failure: NonNullable<typeof notice.actionFailures>[number]) => {
+          const toolLabelKey = 'bots.activity.actionFailure.tools.' + failure.tool;
+          const translatedTool = t(toolLabelKey);
+          const toolLabel = translatedTool === toolLabelKey ? failure.tool : translatedTool;
+          const reason = failure.reason.replace(/[\[\]<>\r\n]/g, ' ').trim().slice(0, 240);
+          return `- ${toolLabel} · ${reason}`;
+        };
+        const actionFailureText = notice.actionFailures?.length
+          ? [
+            t('bots.activity.actionFailure.heading'),
+            ...notice.actionFailures.map(formatActionFailureLine),
+          ].join('\n')
+          : '';
+        const secondaryText = [...items, issue, actionFailureText, clarification].filter(Boolean).join('\n\n');
+        if (reply && secondaryText) {
+          await owner.publish(sessionId, agentBotPublicationId(input.clientId, input.clientId, 'reply'),
+            reply, async () => { await assertCurrent(); return true; }, input.clientId, sources && {
+              ...sources, routeReceipt: false, messageKind: 'chat', origin: 'owner_input',
+            });
+          await owner.publish(sessionId, agentBotPublicationId(input.clientId, input.clientId, items.length ? 'status' : notice.actionFailures?.length ? 'action-failure' : 'clarification'),
+            secondaryText, async () => { await assertCurrent(); return true; }, input.clientId, sources && {
+              ...sources, routeReceipt: false, messageKind: 'attention', origin: 'owner_input',
+            });
+        } else {
+          const text = secondaryText || reply;
+          if (text) await owner.publish(sessionId, agentBotPublicationId(input.clientId, input.clientId, items.length ? 'status' : reply ? 'reply' : notice.actionFailures?.length ? 'action-failure' : 'clarification'),
+            text, async () => { await assertCurrent(); return true; }, input.clientId, sources && {
+              ...sources, routeReceipt: false, messageKind: items.length || notice.actionFailures?.length ? 'attention' : 'chat', origin: 'owner_input',
+            });
+        }
         if (notice.openSessionId && !input.receipt && !input.systemEvent) {
           const id = notice.openSessionId;
           const owned = await buddyActivities.listDuplexProjects(sessionId, buddyReceiptPorts(owner), { executionSessionId: id, exhaustive: true });

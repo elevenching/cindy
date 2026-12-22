@@ -3,15 +3,28 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  AGENT_BOT_MAIN_CHAT_ACTION_TOOL_NAMES,
+  AGENT_BOT_MAIN_CHAT_READ_TOOL_NAMES,
   AGENT_BOT_MAIN_CHAT_TOOL_NAMES,
   LEGACY_AGENT_BOT_THREAD_LANE_FROZEN,
   assertLegacyAgentBotThreadLaneCreationAllowed,
   isAllowedDurableDiscriminatorTools,
 } from '../../../shared/agentBotMainChatTools.js';
 import type { HostToolRun } from '../../local-agent/server.js';
-import { AGENT_BOT_MAIN_CHAT_TOOL_SPECS, createAgentBotTurnProposalBuffer } from '../agentBotMainChatTools.js';
-import { buildDirectInstructions, directInstructions, directToolInstructions } from '../agentBotDirect.js';
-import { readAgentBotRoute, RebatchOwnerInputs } from '../agentBotDuplex.js';
+import {
+  AGENT_BOT_MAIN_CHAT_READ_TOOL_SPECS,
+  AGENT_BOT_MAIN_CHAT_TOOL_SPECS,
+  createAgentBotTurnProposalBuffer,
+  evaluateEmbeddedAgentBotActions,
+  splitEmbeddedAgentBotActions,
+} from '../agentBotMainChatTools.js';
+import {
+  buildDirectInstructions,
+  createDirectReplyPreview,
+  directInstructions,
+  directToolInstructions,
+} from '../agentBotDirect.js';
+import { createAgentBotDuplex, readAgentBotRoute, RebatchOwnerInputs, type AgentBotDuplexPorts } from '../agentBotDuplex.js';
 import { agentBotPreparation, routeAgentBotInput } from '../agentBotRoutingHistory.js';
 import { unwrapPlainJsonReplyEnvelope } from '../agentBotDecision.js';
 
@@ -72,6 +85,16 @@ describe('Agent Bot main-chat allowlist and freeze guard', () => {
   it('accepts zero tools or unique allowlisted atomic tools and rejects others', () => {
     expect(isAllowedDurableDiscriminatorTools([])).toBe(true);
     expect(isAllowedDurableDiscriminatorTools(AGENT_BOT_MAIN_CHAT_TOOL_SPECS)).toBe(true);
+    expect(isAllowedDurableDiscriminatorTools(AGENT_BOT_MAIN_CHAT_READ_TOOL_SPECS)).toBe(true);
+    expect(AGENT_BOT_MAIN_CHAT_READ_TOOL_SPECS.map(tool => tool.name)).toEqual([...AGENT_BOT_MAIN_CHAT_READ_TOOL_NAMES]);
+    expect(AGENT_BOT_MAIN_CHAT_READ_TOOL_SPECS.map(tool => tool.name)).toEqual(['read_reference']);
+    expect(AGENT_BOT_MAIN_CHAT_ACTION_TOOL_NAMES).toEqual([
+      'manage_goal',
+      'dispatch_task',
+      'control_goal',
+      'open_task',
+      'submit_follow_ups',
+    ]);
     expect(AGENT_BOT_MAIN_CHAT_TOOL_SPECS.map(tool => tool.name)).toEqual([...AGENT_BOT_MAIN_CHAT_TOOL_NAMES]);
     expect(isAllowedDurableDiscriminatorTools([{ name: 'shell' }])).toBe(false);
     expect(isAllowedDurableDiscriminatorTools([{ name: 'read_reference' }, { name: 'read_reference' }])).toBe(false);
@@ -333,6 +356,9 @@ describe('routeAgentBotInput with useMainChatTools', () => {
     expect(directToolInstructions).not.toContain('Private goal_review');
     expect(directToolInstructions).toContain('dispatch_task');
     expect(directToolInstructions).toContain('control_goal');
+    expect(directToolInstructions).toContain('cindy-actions');
+    expect(directToolInstructions).toContain('read_reference');
+    expect(directToolInstructions).toContain('Never call write actions as MCP tools');
     expect(directInstructions).toContain('Return minified JSON only');
     expect(directInstructions).toContain('No tool loops');
     expect(directInstructions).toContain('max 600 chars');
@@ -578,6 +604,279 @@ describe('routeAgentBotInput with useMainChatTools', () => {
         .toMatchObject({ resume: 'router-fresh', instructions: directToolInstructions });
       expect(await agentBotPreparation(directory, ['main', 'bot', 'hash'], undefined as never, false))
         .toBeUndefined();
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('single-turn embedded cindy-actions protocol', () => {
+  it('streams natural Markdown immediately while hiding partial or complete cindy-actions blocks', () => {
+    const updates: (string | undefined)[] = [];
+    const preview = createDirectReplyPreview(
+      ['u-stream'],
+      (_id, text) => updates.push(text),
+      { stripEmbeddedActions: true },
+    );
+    preview.update('我已安排继续修复');
+    preview.update('我已安排继续修复。\n\n```cind');
+    preview.update('我已安排继续修复。\n\n```cindy-actions\n{"actions":[{"tool":"dispatch_task"');
+    preview.update('我已安排继续修复。\n\n```cindy-actions\n{"actions":[]}\n```');
+    expect(updates).toEqual([
+      '我已安排继续修复',
+      '我已安排继续修复。',
+      '我已安排继续修复。',
+      '我已安排继续修复。',
+    ]);
+    preview.clear([{ targets: [], moveInputIds: [], reply: '我已安排继续修复。' }]);
+    expect(updates.at(-1)).toBe('我已安排继续修复。');
+  });
+
+  it('executes single-turn write actions in one model call with zero MCP write tool round-trips', async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-single-turn-write-'));
+    const onRepair = vi.fn();
+    const open = vi.fn(async (_durable: unknown, host: HostToolRun) => ({
+      id: 'router-single-1',
+      resumed: false,
+      close: async () => {},
+      async call() {
+        host.emit({ type: 'text', data: '我已安排继续修 bug A 并另开文档查询。\n\n```cindy-actions\n' + JSON.stringify({
+          actions: [
+            { tool: 'manage_goal', action: 'update', goal_id: 'goal-a', title: 'Fix bug A v2', description: 'Updated' },
+            { tool: 'dispatch_task', goal_id: 'goal-a', task_id: 'task-1', part: '修 bug A' },
+            { tool: 'dispatch_task', new_goal: { kind: 'question', title: 'Check B' }, project_path: null, part: '同时检查 B' },
+          ],
+        }) + '\n```' });
+        host.emit({ type: 'turn_end', data: { status: 'completed' } });
+      },
+    }));
+    const previews: (string | undefined)[] = [];
+    try {
+      const route = await routeAgentBotInput({
+        directory,
+        scope: ['main', 'bot', 'single-write'],
+        signal: new AbortController().signal,
+        assertCurrent: async () => {},
+        sessionTools: baseTools,
+        useMainChatTools: true,
+        onRepair,
+        previewReply: (_id, text) => previews.push(text),
+        activities: [{ id: 'goal-a', kind: 'project', goal: 'Fix bug A', status: 'settled', pendingInputs: [] }],
+        input: { clientId: 'st-1', text: '修 bug A 并同时检查 B' },
+        open,
+      });
+      expect(open).toHaveBeenCalledTimes(1);
+      expect(onRepair).not.toHaveBeenCalled();
+      expect(previews[0]).toBe('我已安排继续修 bug A 并另开文档查询。');
+      expect(route).toMatchObject({
+        reply: '我已安排继续修 bug A 并另开文档查询。',
+        targets: [
+          { activityId: 'goal-a', directSession: { sessionId: 'task-1' }, goalUpdate: { title: 'Fix bug A v2', description: 'Updated' } },
+          { new: { kind: 'question', goal: 'Check B' }, directSession: { projectPath: null } },
+        ],
+      });
+      expect('actionFailures' in route && route.actionFailures).toBeFalsy();
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('preserves reply and reports actionFailures without retry on validation errors or malformed fences', async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-single-turn-fail-'));
+    const onRepair = vi.fn();
+    let idx = 0;
+    const responses = [
+      '先回复你的问题，我尝试安排任务。\n\n```cindy-actions\n' + JSON.stringify({
+        actions: [
+          { tool: 'dispatch_task', goal_id: 'goal-a', task_id: 'task-1', part: '修 bug A', constraints: ['不存在的约束'] },
+          { tool: 'dispatch_task', goal_id: 'goal-paused', task_id: 'task-2', part: '检查 B' },
+          { tool: 'dispatch_task', new_goal: { kind: 'question', title: 'Check B' }, project_path: null, part: '检查 B' },
+        ],
+      }) + '\n```',
+      '已收到你的说明。\n\n```cindy-actions\n{"actions":[broken',
+    ];
+    const open = vi.fn(async (_durable: unknown, host: HostToolRun) => ({
+      id: `router-fail-${idx}`,
+      resumed: false,
+      close: async () => {},
+      async call() {
+        host.emit({ type: 'text', data: responses[idx++]! });
+        host.emit({ type: 'turn_end', data: { status: 'completed' } });
+      },
+    }));
+    try {
+      const r1 = await routeAgentBotInput({
+        directory,
+        scope: ['main', 'bot', 'fail-1'],
+        signal: new AbortController().signal,
+        assertCurrent: async () => {},
+        sessionTools: baseTools,
+        useMainChatTools: true,
+        onRepair,
+        activities: [
+          { id: 'goal-a', kind: 'project', goal: 'Fix bug A', status: 'settled', pendingInputs: [] },
+          { id: 'goal-paused', kind: 'project', goal: 'Paused goal', status: 'settled', pendingInputs: [],
+            followUp: { state: 'paused', anchor: 'a1', revision: 2 } },
+        ],
+        input: { clientId: 'sf-1', text: '修 bug A 并检查 B' },
+        open,
+      });
+      expect(open).toHaveBeenCalledTimes(1);
+      expect(onRepair).not.toHaveBeenCalled();
+      expect(r1).toMatchObject({
+        reply: '先回复你的问题，我尝试安排任务。',
+        targets: [{ new: { kind: 'question', goal: 'Check B' }, directSession: { projectPath: null } }],
+        actionFailures: [
+          { tool: 'dispatch_task', goalId: 'goal-a', errorCode: 'INVALID_ARGS' },
+          { tool: 'dispatch_task', goalId: 'goal-paused', errorCode: 'PAUSED_GOAL' },
+        ],
+      });
+
+      const r2 = await routeAgentBotInput({
+        directory,
+        scope: ['main', 'bot', 'fail-2'],
+        signal: new AbortController().signal,
+        assertCurrent: async () => {},
+        sessionTools: baseTools,
+        useMainChatTools: true,
+        onRepair,
+        activities: [],
+        input: { clientId: 'sf-2', text: '继续' },
+        open,
+      });
+      expect(open).toHaveBeenCalledTimes(2);
+      expect(onRepair).not.toHaveBeenCalled();
+      expect(r2).toMatchObject({
+        reply: '已收到你的说明。',
+        targets: [],
+        actionFailures: [{ tool: 'actions', errorCode: 'INVALID_ARGS' }],
+      });
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects read_reference inside cindy-actions and blocks conditional or negated closeout', async () => {
+    const buffer = makeBuffer({ inputText: '需要重启验证吗？如果不需要，没问题就关闭目标' });
+    const output = '我先说明验证需求，暂不关闭。\n\n```cindy-actions\n' + JSON.stringify({
+      actions: [
+        { tool: 'read_reference', kind: 'goal', id: 'goal-a' },
+        { tool: 'control_goal', action: 'closeout', goal_id: 'goal-a', mode: 'now' },
+        { tool: 'dispatch_task', goal_id: 'goal-a', task_id: 'task-1', after_delivery: 'closeout' },
+        { tool: 'dispatch_task', goal_id: 'goal-a', task_id: 'task-1', attachment_ids: ['att-stale'] },
+      ],
+    }) + '\n```';
+    const result = await evaluateEmbeddedAgentBotActions(output, buffer);
+    expect(result.hasActionsFence).toBe(true);
+    expect(result.replyText).toBe('我先说明验证需求，暂不关闭。');
+    expect(result.failures).toMatchObject([
+      { tool: 'read_reference', errorCode: 'TOOL_UNAVAILABLE' },
+      { tool: 'control_goal', goalId: 'goal-a', errorCode: 'INVALID_ARGS' },
+      { tool: 'dispatch_task', goalId: 'goal-a', errorCode: 'INVALID_ARGS' },
+      { tool: 'dispatch_task', goalId: 'goal-a', errorCode: 'INVALID_ARGS' },
+    ]);
+    expect(result.route).toMatchObject({ reply: '我先说明验证需求，暂不关闭。', targets: [] });
+    expect(splitEmbeddedAgentBotActions('普通回答').hasActionsFence).toBe(false);
+  });
+
+  it('keeps read_reference available via MCP tool loop when the model genuinely needs lookup', async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-read-ref-'));
+    try {
+      const route = await routeAgentBotInput({
+        directory,
+        scope: ['main', 'bot', 'read-ref'],
+        signal: new AbortController().signal,
+        assertCurrent: async () => {},
+        sessionTools: baseTools,
+        useMainChatTools: true,
+        messages: [{ id: 'msg-1', role: 'user', position: 0, text: '原始问题内容', rootIds: ['goal-a'], quotable: true }],
+        activities: [{ id: 'goal-a', kind: 'project', goal: 'Fix bug A', status: 'settled', pendingInputs: [] }],
+        input: { clientId: 'rr-1', text: '之前我问了什么？' },
+        open: async (_durable, host: HostToolRun) => ({
+          id: 'router-rr',
+          resumed: false,
+          close: async () => {},
+          async call() {
+            const lookup = await host.invoke('read_reference', { kind: 'message', id: 'msg-1' });
+            expect(lookup).toMatchObject({ ok: true, data: { message_id: 'msg-1', text: '原始问题内容' } });
+            host.emit({ type: 'text', data: '你之前问的是：原始问题内容。' });
+            host.emit({ type: 'turn_end', data: { status: 'completed' } });
+          },
+        }),
+      });
+      expect(route).toEqual({ targets: [], moveInputIds: [], reply: '你之前问的是：原始问题内容。' });
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps reply visible and delivers failure notice when control authorization rejects in duplex routing', async () => {
+    const duplex = createAgentBotDuplex(0);
+    const notices: unknown[] = [];
+    const ports: AgentBotDuplexPorts = {
+      sessionId: 'lead',
+      receive: async () => 'accepted',
+      waitUntilReady: async () => {},
+      decide: async () => ({
+        targets: [{ activityId: 'goal-a', intent: 'closeout', mode: 'now' }],
+        moveInputIds: [],
+        reply: '收到，我会核验并处理收尾。',
+      }),
+      authorize: async () => [],
+      notice: async (_input, notice) => { notices.push(notice); },
+      skip: async () => {},
+      bind: async () => {},
+      run: async () => '',
+      publish: async () => ({ published: true, delegated: false, delivered: false }),
+      settle: async () => {},
+      warn: () => {},
+    };
+    await duplex.submit({ clientId: 'u-auth-1', text: '收尾归档' }, ports);
+    await vi.waitFor(() => {
+      expect(notices.length).toBeGreaterThan(0);
+    });
+    expect(notices[0]).toMatchObject({
+      reply: '收到，我会核验并处理收尾。',
+      issue: 'scope',
+    });
+  });
+
+  it('recognizes embedded control_goal in single-turn lifecycle check without retrying', async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-single-closeout-'));
+    const open = vi.fn(async (_durable: unknown, host: HostToolRun) => ({
+      id: 'router-single-closeout',
+      resumed: false,
+      close: async () => {},
+      async call() {
+        host.emit({
+          type: 'text',
+          data: '已发起收尾归档。\n\n```cindy-actions\n' + JSON.stringify({
+            actions: [{ tool: 'control_goal', action: 'closeout', goal_id: 'goal-a', mode: 'now' }],
+          }) + '\n```',
+        });
+        host.emit({ type: 'turn_end', data: { status: 'completed' } });
+      },
+    }));
+    try {
+      const route = await routeAgentBotInput({
+        directory,
+        scope: ['main', 'bot', 'single-closeout'],
+        signal: new AbortController().signal,
+        assertCurrent: async () => {},
+        sessionTools: baseTools,
+        useMainChatTools: true,
+        quotedActivityId: 'goal-a',
+        quotedMessage: { id: 'q-1', text: '完成', sourceActivityId: 'goal-a', sourceActivityState: 'open' },
+        activities: [{ id: 'goal-a', kind: 'project', goal: 'Fix bug A', status: 'settled', pendingInputs: [] }],
+        input: { clientId: 'sc-1', text: '收尾归档', replyToClientId: 'q-1' },
+        open,
+      });
+      expect(open).toHaveBeenCalledTimes(1);
+      expect(route).toEqual({
+        reply: '已发起收尾归档。',
+        targets: [{ activityId: 'goal-a', intent: 'closeout', mode: 'now' }],
+        moveInputIds: [],
+      });
     } finally {
       await rm(directory, { recursive: true, force: true });
     }

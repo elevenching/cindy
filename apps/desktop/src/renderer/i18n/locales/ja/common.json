@@ -16612,7 +16612,18 @@
         "expandDone": "完了タスクをあと {{count}} 件表示",
         "collapseDone": "完了タスクを折りたたむ"
       },
-      "relatedTasks": "関連タスク"
+      "relatedTasks": "関連タスク",
+      "actionFailure": {
+        "heading": "The following actions were not executed:",
+        "tools": {
+          "actions": "Action block",
+          "manage_goal": "Goal update",
+          "dispatch_task": "Execution dispatch",
+          "control_goal": "Goal action",
+          "open_task": "Open execution",
+          "submit_follow_ups": "Follow-up update"
+        }
+      }
     },
     "configSync": {
       "title": "「{{name}}」の設定をコピー",

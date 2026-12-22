@@ -16612,7 +16612,18 @@
         "expandDone": "완료된 작업 {{count}}개 더 보기",
         "collapseDone": "완료된 작업 접기"
       },
-      "relatedTasks": "관련 작업"
+      "relatedTasks": "관련 작업",
+      "actionFailure": {
+        "heading": "The following actions were not executed:",
+        "tools": {
+          "actions": "Action block",
+          "manage_goal": "Goal update",
+          "dispatch_task": "Execution dispatch",
+          "control_goal": "Goal action",
+          "open_task": "Open execution",
+          "submit_follow_ups": "Follow-up update"
+        }
+      }
     },
     "configSync": {
       "title": "“{{name}}” 설정 복사",

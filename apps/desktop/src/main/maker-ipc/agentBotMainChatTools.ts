@@ -1,7 +1,10 @@
 import type { AgentBotInputTarget, AgentBotTargetIntent, AgentBotTextRef } from '../../shared/buddyParallelDm.js';
-import type { AgentBotMainChatToolName } from '../../shared/agentBotMainChatTools.js';
+import {
+  AGENT_BOT_MAIN_CHAT_ACTION_TOOL_NAMES,
+  type AgentBotMainChatToolName,
+} from '../../shared/agentBotMainChatTools.js';
 import type { LocalAgentOpen } from '../local-agent/server.js';
-import type { ActivitySummary, AgentBotRoutingMessage, Route, RouteTarget } from './agentBotDuplex.js';
+import type { ActivitySummary, AgentBotActionFailure, AgentBotRoutingMessage, Route, RouteTarget } from './agentBotDuplex.js';
 import type { DirectTools } from './agentBotDirect.js';
 import { agentBotDecisionObject, isCloseoutRefused, isJsonObjectOutput, isUnconditionalCloseoutBlocked } from './agentBotDecision.js';
 import { readGoalFollowUps, type GoalFollowUp } from './agentBotGoalFollowUpCore.js';
@@ -143,6 +146,154 @@ export const AGENT_BOT_MAIN_CHAT_TOOL_SPECS: readonly AgentBotToolSpec[] = [
     },
   },
 ];
+
+export const AGENT_BOT_MAIN_CHAT_READ_TOOL_SPECS: readonly AgentBotToolSpec[] = AGENT_BOT_MAIN_CHAT_TOOL_SPECS.filter(
+  spec => spec.name === 'read_reference',
+);
+
+const ACTION_TOOL_NAME_SET = new Set<string>(AGENT_BOT_MAIN_CHAT_ACTION_TOOL_NAMES);
+const ACTIONS_FENCE_START_RE = /(?:^|\r?\n)`{3}cindy-actions[ \t]*\r?\n/i;
+const MAX_EMBEDDED_ACTIONS = 24;
+
+export interface SplitEmbeddedActionsResult {
+  replyText: string;
+  actionsJson?: string;
+  hasActionsFence: boolean;
+  malformedFence?: boolean;
+}
+
+export function splitEmbeddedAgentBotActions(text: string): SplitEmbeddedActionsResult {
+  const source = text.replace(/^\uFEFF/u, '');
+  const match = ACTIONS_FENCE_START_RE.exec(source);
+  if (!match) {
+    return { replyText: source.trim(), hasActionsFence: false };
+  }
+  const replyText = source.slice(0, match.index).trim();
+  const afterOpen = source.slice(match.index + match[0].length);
+  const closeMatch = /(?:^|\r?\n)`{3}[ \t]*(?:\r?\n|$)/.exec(afterOpen);
+  if (!closeMatch) {
+    return { replyText, hasActionsFence: true, malformedFence: true };
+  }
+  const trailing = afterOpen.slice(closeMatch.index + closeMatch[0].length).trim();
+  if (trailing) {
+    return { replyText, hasActionsFence: true, malformedFence: true };
+  }
+  return {
+    replyText,
+    actionsJson: afterOpen.slice(0, closeMatch.index).trim(),
+    hasActionsFence: true,
+  };
+}
+
+export function stripEmbeddedActionsPreview(text: string): string {
+  const source = text.replace(/^\uFEFF/u, '');
+  const match = ACTIONS_FENCE_START_RE.exec(source);
+  if (match) return source.slice(0, match.index).trim();
+  const trailingPartial = /(?:^|\r?\n)(`{1,3}(?:c(?:i(?:n(?:d(?:y(?:-(?:a(?:c(?:t(?:i(?:o(?:n(?:s)?)?)?)?)?)?)?)?)?)?)?)?)?[ \t]*)$/i.exec(source);
+  if (trailingPartial) return source.slice(0, trailingPartial.index).trim();
+  return source.trim();
+}
+
+export async function evaluateEmbeddedAgentBotActions(
+  text: string,
+  buffer: ReturnType<typeof createAgentBotTurnProposalBuffer>,
+  options?: { allowReply?: boolean },
+): Promise<{
+  hasActionsFence: boolean;
+  replyText: string;
+  failures: AgentBotActionFailure[];
+  route?: Route;
+}> {
+  const split = splitEmbeddedAgentBotActions(text);
+  if (!split.hasActionsFence) {
+    return { hasActionsFence: false, replyText: split.replyText, failures: [] };
+  }
+  const allowReply = options?.allowReply !== false;
+  const failures: AgentBotActionFailure[] = [];
+  if (split.malformedFence || !split.actionsJson) {
+    failures.push({
+      tool: 'actions',
+      errorCode: 'INVALID_ARGS',
+      reason: 'The embedded action block could not be parsed.',
+    });
+    const compiled = buffer.compile(allowReply ? split.replyText : '');
+    return {
+      hasActionsFence: true,
+      replyText: split.replyText,
+      failures,
+      route: { ...('targets' in compiled ? compiled : { targets: [], moveInputIds: [] }), actionFailures: failures },
+    };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(split.actionsJson);
+  } catch {
+    failures.push({
+      tool: 'actions',
+      errorCode: 'INVALID_ARGS',
+      reason: 'The embedded action block is not valid JSON.',
+    });
+    const compiled = buffer.compile(allowReply ? split.replyText : '');
+    return {
+      hasActionsFence: true,
+      replyText: split.replyText,
+      failures,
+      route: { ...('targets' in compiled ? compiled : { targets: [], moveInputIds: [] }), actionFailures: failures },
+    };
+  }
+  const actions = isRecord(parsed) && Array.isArray(parsed.actions) ? parsed.actions : undefined;
+  if (!actions || actions.length > MAX_EMBEDDED_ACTIONS) {
+    failures.push({
+      tool: 'actions',
+      errorCode: 'INVALID_ARGS',
+      reason: actions ? `Too many actions (max ${MAX_EMBEDDED_ACTIONS}).` : 'Expected an object with an actions array.',
+    });
+    const compiled = buffer.compile(allowReply ? split.replyText : '');
+    return {
+      hasActionsFence: true,
+      replyText: split.replyText,
+      failures,
+      route: { ...('targets' in compiled ? compiled : { targets: [], moveInputIds: [] }), actionFailures: failures },
+    };
+  }
+  for (const entry of actions) {
+    if (!isRecord(entry) || typeof entry.tool !== 'string') {
+      failures.push({
+        tool: 'unknown',
+        errorCode: 'INVALID_ARGS',
+        reason: 'Each action must be an object with a tool field.',
+      });
+      continue;
+    }
+    const { tool, ...rawArgs } = entry;
+    if (!ACTION_TOOL_NAME_SET.has(tool)) {
+      failures.push({
+        tool,
+        errorCode: 'TOOL_UNAVAILABLE',
+        reason: `Action tool "${tool}" is not allowed in the embedded action block.`,
+      });
+      continue;
+    }
+    const goalId = trimText(rawArgs.goal_id, 256);
+    const taskId = trimText(rawArgs.task_id, 256);
+    const result = await buffer.invoke(tool, rawArgs);
+    if (!result.ok) {
+      failures.push({
+        tool,
+        ...(goalId && { goalId }),
+        ...(taskId && { taskId }),
+        errorCode: result.error_code,
+        reason: result.reason,
+      });
+    }
+  }
+  const compiled = buffer.compile(allowReply ? split.replyText : '');
+  const route: Route = {
+    ...('targets' in compiled ? compiled : { targets: [], moveInputIds: [] }),
+    ...(failures.length > 0 && { actionFailures: failures }),
+  };
+  return { hasActionsFence: true, replyText: split.replyText, failures, route };
+}
 
 export interface MainChatToolContext {
   inputId: string;

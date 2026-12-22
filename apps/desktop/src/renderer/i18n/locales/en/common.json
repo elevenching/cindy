@@ -16694,7 +16694,18 @@
         "expandDone": "Show {{count}} more completed tasks",
         "collapseDone": "Hide completed tasks"
       },
-      "relatedTasks": "Related tasks"
+      "relatedTasks": "Related tasks",
+      "actionFailure": {
+        "heading": "The following actions were not executed:",
+        "tools": {
+          "actions": "Action block",
+          "manage_goal": "Goal update",
+          "dispatch_task": "Execution dispatch",
+          "control_goal": "Goal action",
+          "open_task": "Open execution",
+          "submit_follow_ups": "Follow-up update"
+        }
+      }
     },
     "configSync": {
       "title": "Copy “{{name}}” Configuration",

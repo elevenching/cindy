@@ -78,7 +78,7 @@ it('retries one quoted lifecycle command with the control tool when the first mo
     });
     expect(open).toHaveBeenCalledTimes(2);
     expect(JSON.parse(payloads[1]!).eventRules).toContain(
-      'The owner gave one explicit lifecycle command for the single explicitly referenced or quoted open goal, but the previous response omitted the required control action. Call control_goal exactly once for ownerMessage.referencedGoalId or quotedReference.sourceActivityId, using the matching action (closeout_only, archive_only, or closeout) and mode:"now". Do not answer with a clarification before the control call. The host will perform the real authorization and precondition checks.',
+      'The owner gave one explicit lifecycle command for the single explicitly referenced or quoted open goal, but the previous response omitted the required control action. Include one trailing ```cindy-actions fenced JSON block {"actions":[{"tool":"control_goal","action":"closeout_only|archive_only|closeout","goal_id":"<ownerMessage.referencedGoalId or quotedReference.sourceActivityId>","mode":"now"}]} matching the request. Do not answer with a clarification before emitting the control action. The host will perform the real authorization and precondition checks.',
     );
   } finally {
     await rm(directory, { recursive: true, force: true });
@@ -184,7 +184,7 @@ it('retries on the tool path when a referenced lifecycle command first returns J
       input: { clientId: 'closeout-retry-tool-json-0', text: '收尾归档', referencedGoalId: 'activity-a' },
     });
     expect(open).toHaveBeenCalledTimes(2);
-    expect(JSON.parse(payloads[1]!).eventRules.join('\n')).toContain('Call control_goal exactly once');
+    expect(JSON.parse(payloads[1]!).eventRules.join('\n')).toContain('Include one trailing ```cindy-actions fenced JSON block');
     expect(route).toEqual({
       reply: '已发起收尾归档。',
       targets: [{ activityId: 'activity-a', intent: 'closeout', mode: 'now' }],

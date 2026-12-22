@@ -16673,7 +16673,18 @@
         "expandDone": "Tampilkan {{count}} tugas selesai lainnya",
         "collapseDone": "Sembunyikan tugas selesai"
       },
-      "relatedTasks": "Tugas terkait"
+      "relatedTasks": "Tugas terkait",
+      "actionFailure": {
+        "heading": "The following actions were not executed:",
+        "tools": {
+          "actions": "Action block",
+          "manage_goal": "Goal update",
+          "dispatch_task": "Execution dispatch",
+          "control_goal": "Goal action",
+          "open_task": "Open execution",
+          "submit_follow_ups": "Follow-up update"
+        }
+      }
     },
     "configSync": {
       "title": "Salin Konfigurasi “{{name}}”",

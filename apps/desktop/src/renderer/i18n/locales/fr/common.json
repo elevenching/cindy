@@ -16843,7 +16843,18 @@
         "expandDone": "Afficher {{count}} autres tâches terminées",
         "collapseDone": "Masquer les tâches terminées"
       },
-      "relatedTasks": "Tâches associées"
+      "relatedTasks": "Tâches associées",
+      "actionFailure": {
+        "heading": "The following actions were not executed:",
+        "tools": {
+          "actions": "Action block",
+          "manage_goal": "Goal update",
+          "dispatch_task": "Execution dispatch",
+          "control_goal": "Goal action",
+          "open_task": "Open execution",
+          "submit_follow_ups": "Follow-up update"
+        }
+      }
     },
     "configSync": {
       "title": "Copier la configuration de « {{name}} »",

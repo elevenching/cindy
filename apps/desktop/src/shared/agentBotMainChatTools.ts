@@ -7,7 +7,20 @@ export const AGENT_BOT_MAIN_CHAT_TOOL_NAMES = [
   'submit_follow_ups',
 ] as const;
 
+export const AGENT_BOT_MAIN_CHAT_READ_TOOL_NAMES = [
+  'read_reference',
+] as const;
+
+export const AGENT_BOT_MAIN_CHAT_ACTION_TOOL_NAMES = [
+  'manage_goal',
+  'dispatch_task',
+  'control_goal',
+  'open_task',
+  'submit_follow_ups',
+] as const;
+
 export type AgentBotMainChatToolName = typeof AGENT_BOT_MAIN_CHAT_TOOL_NAMES[number];
+export type AgentBotMainChatActionToolName = typeof AGENT_BOT_MAIN_CHAT_ACTION_TOOL_NAMES[number];
 
 const ALLOWED_TOOL_NAME_SET = new Set<string>(AGENT_BOT_MAIN_CHAT_TOOL_NAMES);
 

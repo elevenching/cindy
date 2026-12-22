@@ -16612,7 +16612,18 @@
         "expandDone": "展开其余 {{count}} 个已完成任务",
         "collapseDone": "收起已完成任务"
       },
-      "relatedTasks": "相关任务"
+      "relatedTasks": "相关任务",
+      "actionFailure": {
+        "heading": "以下动作未执行：",
+        "tools": {
+          "actions": "动作指令",
+          "manage_goal": "目标更新",
+          "dispatch_task": "任务派发",
+          "control_goal": "目标操作",
+          "open_task": "打开任务",
+          "submit_follow_ups": "跟进状态更新"
+        }
+      }
     },
     "configSync": {
       "title": "录「{{name}}」之置",

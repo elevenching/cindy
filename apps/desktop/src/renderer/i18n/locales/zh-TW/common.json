@@ -16612,7 +16612,18 @@
         "expandDone": "展開其餘 {{count}} 個已完成任務",
         "collapseDone": "收合已完成任務"
       },
-      "relatedTasks": "關聯任務"
+      "relatedTasks": "關聯任務",
+      "actionFailure": {
+        "heading": "以下動作未執行：",
+        "tools": {
+          "actions": "動作指令",
+          "manage_goal": "目標更新",
+          "dispatch_task": "任務派發",
+          "control_goal": "目標操作",
+          "open_task": "打開任務",
+          "submit_follow_ups": "跟進狀態更新"
+        }
+      }
     },
     "configSync": {
       "title": "複製「{{name}}」的設定",

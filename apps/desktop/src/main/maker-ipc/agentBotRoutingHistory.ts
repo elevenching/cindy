@@ -14,7 +14,11 @@ import { losesInstructionBoundary, resolveAssignment } from './agentBotAssignmen
 import { InvalidUserQuote } from './agentBotUserQuotesCore.js';
 
 import { buildDirectEventRules, buildDirectInstructions, createDirectReplyPreview, normalizeDirectConstraints, publicReply, readDirectAction, readDirectReply, readGoalReview, readSessionToOpen, type DirectTools, type DirectResult, type ExecutionEvent } from './agentBotDirect.js';
-import { createAgentBotTurnProposalBuffer } from './agentBotMainChatTools.js';
+import {
+  createAgentBotTurnProposalBuffer,
+  evaluateEmbeddedAgentBotActions,
+  splitEmbeddedAgentBotActions,
+} from './agentBotMainChatTools.js';
 import { readGoalFollowUps } from './agentBotGoalFollowUpCore.js';
 
 type CacheDiagnostic = ReturnType<typeof beginAgentBotCacheDiagnostic>;
@@ -94,6 +98,22 @@ function readLifecycleTargetId(options: Pick<AgentBotRoutingOptions, 'input' | '
 }
 
 function hasLifecycleControlDecision(output: string, targetId: string, intent: ExplicitGoalLifecycleIntent) {
+  const split = splitEmbeddedAgentBotActions(output);
+  if (split.hasActionsFence && !split.malformedFence && split.actionsJson) {
+    try {
+      const parsed = JSON.parse(split.actionsJson) as { actions?: unknown };
+      if (Array.isArray(parsed.actions) && parsed.actions.some(entry =>
+        entry && typeof entry === 'object'
+        && (entry as Record<string, unknown>).tool === 'control_goal'
+        && (entry as Record<string, unknown>).goal_id === targetId
+        && (entry as Record<string, unknown>).action === intent
+        && (entry as Record<string, unknown>).mode === 'now')) {
+        return true;
+      }
+    } catch {
+      return false;
+    }
+  }
   try {
     const value = agentBotDecisionObject(output);
     return Array.isArray(value.targets) && value.targets.some(target => target?.activityId === targetId
@@ -669,7 +689,7 @@ function applyCorrections(rows: BatchRow[], requests: AgentBotRoutingOptions[], 
 
 function resolveDirectRoutingPrompt(useMainChatTools?: boolean) {
   const instructions = buildDirectInstructions(Boolean(useMainChatTools));
-  const instructionHash = digest(useMainChatTools ? [instructions, 'main-chat-tools-v2'] : instructions);
+  const instructionHash = digest(useMainChatTools ? [instructions, 'main-chat-tools-v3'] : instructions);
   return { instructions, instructionHash };
 }
 
@@ -952,6 +972,9 @@ async function routeWindow(requests: AgentBotRoutingOptions[], options: AgentBot
     } catch {
     }
   };
+  let activeProposalBuffer: ReturnType<typeof createAgentBotTurnProposalBuffer> | undefined;
+  const toolTurnEnabled = Boolean(options.useMainChatTools && requests.length === 1 && options.sessionTools
+    && !options.goalReview && !options.executionResult && !options.input.systemEvent && !options.pinnedActivityId);
   const previewReplies = new Map<string, string>();
   const preview = options.previewReply && requests.every(request => request.sessionTools)
     && events.every(event => event.payload.source === 'user')
@@ -960,15 +983,12 @@ async function routeWindow(requests: AgentBotRoutingOptions[], options: AgentBot
       else previewReplies.delete(inputId);
       if (text === undefined) options.previewReply!(inputId);
       else options.previewReply!(inputId, text);
-    }) : undefined;
+    }, { stripEmbeddedActions: toolTurnEnabled }) : undefined;
   let sendCheckpointed = false;
   let nextReanchor = false;
   let repair: string | undefined;
   let lifecycleRetry = false;
   let attempt = 0;
-  let activeProposalBuffer: ReturnType<typeof createAgentBotTurnProposalBuffer> | undefined;
-  const toolTurnEnabled = Boolean(options.useMainChatTools && requests.length === 1 && options.sessionTools
-    && !options.goalReview && !options.executionResult && !options.input.systemEvent && !options.pinnedActivityId);
   const run = () => {
     attempt++;
     const reanchoring = Boolean(resume && ((attempt === 1 ? takeCompaction() : options.takeCompaction?.(nativeKey)) || state.reanchorNextTurn));
@@ -1202,10 +1222,10 @@ async function routeWindow(requests: AgentBotRoutingOptions[], options: AgentBot
     }
     const toolFormatRepair = toolTurnEnabled
       ? errorKind === 'reply_too_long'
-        ? 'Your previous reply exceeded the allowed length limit. Shorten the reply and answer directly in natural Markdown text (or call the appropriate atomic host tool only if an action is needed).'
+        ? 'Your previous reply exceeded the allowed length limit. Shorten the reply and answer directly in natural Markdown text (with an optional trailing ```cindy-actions block only if a write action is needed).'
         : errorKind === 'json_syntax' || errorKind === 'invalid_reply'
-          ? 'You do not need to return a JSON envelope. Answer directly in natural Markdown text when no action is needed, or invoke the appropriate atomic host tool (dispatch_task, manage_goal, control_goal, open_task, submit_follow_ups) when acting.'
-          : 'Your previous output failed validation. If no goal/task action is needed, answer directly in natural Markdown text. Otherwise invoke the appropriate atomic host tool with valid arguments and preserve the existing target, scope, and original wording.'
+          ? 'You do not need to return a JSON envelope. Answer directly in natural Markdown text when no action is needed, or append one trailing ```cindy-actions fenced JSON block {"actions":[{"tool":"...",...}]} for write actions (manage_goal, dispatch_task, control_goal, open_task, submit_follow_ups).'
+          : 'Your previous output failed validation. If no goal/task action is needed, answer directly in natural Markdown text. Otherwise append one trailing ```cindy-actions fenced JSON block with valid arguments and preserve the existing target, scope, and original wording.'
       : errorKind === 'reply_too_long'
         ? 'The reply field exceeded the maximum allowed length. Shorten only the reply field while keeping targets, IDs, roles, and controls unchanged. Return a single minified JSON object.'
         : errorKind === 'json_syntax'
@@ -1248,6 +1268,16 @@ async function routeWindow(requests: AgentBotRoutingOptions[], options: AgentBot
       }
       if (activeProposalBuffer) {
         const source = events[0]?.payload.source;
+        const embedded = await evaluateEmbeddedAgentBotActions(corrected, activeProposalBuffer, {
+          allowReply: source === 'user',
+        });
+        if (embedded.hasActionsFence && embedded.route) {
+          const route = source === 'user' && 'targets' in embedded.route && embedded.route.reply
+            ? { ...embedded.route, reply: publicReply(embedded.route.reply) }
+            : embedded.route;
+          assertRepairScope(output, [route], requests, reason === 'target');
+          return { routes: [route], saved: [{ inputId: options.input.clientId, output: '', route }] };
+        }
         const unwrapped = isJsonObjectOutput(corrected)
           ? unwrapPlainJsonReplyEnvelope(corrected)
           : corrected;
@@ -1326,6 +1356,20 @@ async function routeWindow(requests: AgentBotRoutingOptions[], options: AgentBot
     }
     if (activeProposalBuffer) {
       const source = events[0]?.payload.source;
+      const embedded = await evaluateEmbeddedAgentBotActions(modelOutput, activeProposalBuffer, {
+        allowReply: source === 'user',
+      });
+      if (embedded.hasActionsFence && embedded.route) {
+        const route = source === 'user' && 'targets' in embedded.route && embedded.route.reply
+          ? { ...embedded.route, reply: publicReply(embedded.route.reply) }
+          : embedded.route;
+        await store({
+          settled: { inputId: options.input.clientId, output: '', route },
+          ...(nextReanchor ? { reanchorNextTurn: true } : {}),
+        });
+        committing = [route];
+        return committing;
+      }
       const unwrapped = isJsonObjectOutput(modelOutput)
         ? unwrapPlainJsonReplyEnvelope(modelOutput)
         : modelOutput;

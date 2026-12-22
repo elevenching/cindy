@@ -16695,7 +16695,18 @@
         "expandDone": "{{count}} weitere erledigte Aufgaben anzeigen",
         "collapseDone": "Erledigte Aufgaben einklappen"
       },
-      "relatedTasks": "Zugehörige Aufgaben"
+      "relatedTasks": "Zugehörige Aufgaben",
+      "actionFailure": {
+        "heading": "The following actions were not executed:",
+        "tools": {
+          "actions": "Action block",
+          "manage_goal": "Goal update",
+          "dispatch_task": "Execution dispatch",
+          "control_goal": "Goal action",
+          "open_task": "Open execution",
+          "submit_follow_ups": "Follow-up update"
+        }
+      }
     },
     "configSync": {
       "title": "Konfiguration von „{{name}}“ kopieren",
