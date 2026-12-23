@@ -18,7 +18,7 @@ import { readAgentBotActivityInbox, writeAgentBotActivityCloseout, readAgentBotA
 import { cleanupCloseoutWorktree, inspectCloseoutWorktree } from '../agentBotActivityCloseout.js';
 import { settleAgentBotExecutionTarget } from '../agentBotLedger.js';
 import {
-  createAgentBotGoalLoopRuntime, ensureAgentBotGoalLoop, readAgentBotGoalLoop,
+  createAgentBotGoalLoopRuntime, ensureAgentBotGoalLoop, listOpenAgentBotGoalLoops, readAgentBotGoalLoop,
   type AgentBotGoalLoop, type AgentBotGoalLoopFacts, type AgentBotGoalLoopPorts,
 } from '../agentBotGoalLoop.js';
 
@@ -94,7 +94,7 @@ function owner() {
   return { db, client: { drizzle: db } as unknown as DbClient, assertCurrent: () => undefined };
 }
 
-async function createGitWorktree(sessionId: string) {
+async function createGitWorktree(sessionId: string, options: { merge?: boolean } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'agent-bot-goal-loop-'));
   const baseRepo = join(root, 'project');
   const path = join(root, 'worktree');
@@ -119,7 +119,7 @@ async function createGitWorktree(sessionId: string) {
   await writeFile(join(path, 'sample.txt'), 'delivered\n');
   await gitExec(['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.org', 'add', 'sample.txt'], path);
   await gitExec(['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.org', 'commit', '-m', 'sample work'], path);
-  await git('merge', '--ff-only', meta.branch);
+  if (options.merge !== false) await git('merge', '--ff-only', meta.branch);
   return { root, meta, cleanup: async () => { worktreeStore._setStoreForTests(null); await rm(root, { recursive: true, force: true }); } };
 }
 
@@ -144,7 +144,12 @@ function projectFacts(projects: Awaited<ReturnType<ReturnType<typeof createBuddy
   };
 }
 
-async function createIntegration(options: { afterDelivery?: 'closeout' | 'closeout_and_archive'; dirty?: boolean } = {}) {
+async function createIntegration(options: {
+  afterDelivery?: 'closeout' | 'closeout_and_archive';
+  dirty?: boolean;
+  merge?: boolean;
+  executionOutcome?: 'completed' | 'failed';
+} = {}) {
   const service = createBuddyActivityService();
   const dbOwner = owner();
   const published: { clientId: string; text: string; kind: string }[] = [];
@@ -201,14 +206,20 @@ async function createIntegration(options: { afterDelivery?: 'closeout' | 'closeo
   const task = dispatched;
   const dispatchInput = 'buddy-activity:dispatch:' + task.activity.id;
   executionSession = task.activity.sessionId;
-  const report = await service.run({ sessionId: executionSession, inputId: dispatchInput }, {
-    action: 'report', activity_id: task.activity.id, expected_revision: task.activity.revision, phase: 'completed',
-    progress: '样例已完成并合并', conclusion: '样例文件已创建并合入主线', evidence: '提交与合并记录已核对',
-  }, ports);
+  const failed = options.executionOutcome === 'failed';
+  const report = failed
+    ? await service.run({ sessionId: executionSession, inputId: dispatchInput }, {
+        action: 'report', activity_id: task.activity.id, expected_revision: task.activity.revision, phase: 'failed',
+        progress: '样例构建失败', evidence: '构建输出显示失败',
+      }, ports)
+    : await service.run({ sessionId: executionSession, inputId: dispatchInput }, {
+        action: 'report', activity_id: task.activity.id, expected_revision: task.activity.revision, phase: 'completed',
+        progress: '样例已完成并合并', conclusion: '样例文件已创建并合入主线', evidence: '提交与合并记录已核对',
+      }, ports);
   if (!report.ok) throw new Error('report failed');
   await service.onTerminal({ sessionId: executionSession, inputId: dispatchInput, senderSessionId: 'lead',
-    outcome: 'completed', blocked: () => false }, ports);
-  const gitWorktree = await createGitWorktree(executionSession);
+    outcome: failed ? 'failed' : 'completed', blocked: () => false }, ports);
+  const gitWorktree = await createGitWorktree(executionSession, { merge: options.merge });
   if (options.dirty) await writeFile(join(gitWorktree.meta.path, 'uncommitted.txt'), 'dirty change\n');
   if (options.afterDelivery) {
     await ensureAgentBotGoalLoop(dbOwner, { sessionId: 'lead', rootId: ROOT, sourceInputId: ROOT,
@@ -218,6 +229,12 @@ async function createIntegration(options: { afterDelivery?: 'closeout' | 'closeo
   const facts = async (): Promise<AgentBotGoalLoopFacts> => {
     const projects = await service.listDuplexProjects('lead', ports, { rootId: ROOT, exhaustive: true });
     const meta = JSON.parse(sqlite.prepare("SELECT agent_meta FROM messages WHERE id='root-row'").pluck().get() as string);
+    if (failed) {
+      return projectFacts(projects, Boolean(meta.agentBotArchivedAt), {
+        executionState: 'failed',
+        executionKey: 'integration-failed:' + projects.map(project => `${project.activityId}:${project.view.revision}`).join(','),
+      });
+    }
     return projectFacts(projects, Boolean(meta.agentBotArchivedAt), { });
   };
 
@@ -264,6 +281,9 @@ async function createIntegration(options: { afterDelivery?: 'closeout' | 'closeo
     review: async ({ loop, facts: observed }) => {
       reviews.push({ facts: observed, requirement: loop.requirement });
       if (observed.archived) return JSON.stringify({ action: 'complete', summary: '已归档。' });
+      if (observed.executionState === 'failed' || observed.executionState === 'missing_receipt') {
+        return JSON.stringify({ action: 'wait_user', summary: '执行未完成，需要确认是否重试。' });
+      }
       return JSON.stringify({ action: loop.requirement, summary: '交付已核验，执行收尾并归档。' });
     },
     closeout,
@@ -363,4 +383,85 @@ it('does not infer closeout or archival from user wording when no goal requireme
   } finally {
     await flow.gitWorktree.cleanup();
   }
+});
+
+it('keeps an unmerged branch and active execution intact while handing the blocker to the user', async () => {
+  const flow = await createIntegration({ afterDelivery: 'closeout_and_archive', merge: false });
+  try {
+    await flow.deliverDevelopmentTask();
+    await flow.runtime.advance(ROOT);
+    expect(flow.reviews).toHaveLength(1);
+    expect(flow.closeoutCalls).toHaveLength(1);
+    expect(await inspectCloseoutWorktree(flow.gitWorktree.meta, [])).toMatchObject({
+      status: 'unmerged_branch', keepReason: 'unmerged',
+    });
+    expect(sqlite.prepare('SELECT status FROM sessions WHERE id=?').pluck().get(flow.executionSession)).toBe('active');
+    const rootMeta = JSON.parse(sqlite.prepare("SELECT agent_meta FROM messages WHERE id='root-row'").pluck().get() as string);
+    expect(rootMeta.agentBotArchivedAt).toBeUndefined();
+    expect(rootMeta.agentBotCloseout).toBeUndefined();
+    expect(await readAgentBotGoalLoop(owner(), 'lead', ROOT)).toMatchObject({
+      state: 'waiting_user', progress: { phase: 'waiting_user', blockers: [expect.objectContaining({ code: 'unmerged' })] },
+    });
+    expect(flow.published.filter(item => item.kind === 'attention')).toHaveLength(1);
+    await expect(readFile(join(flow.gitWorktree.meta.path, 'sample.txt'), 'utf8')).resolves.toBe('delivered\n');
+    await flow.runtime.advance(ROOT);
+    expect(flow.closeoutCalls).toHaveLength(1);
+    expect(flow.published.filter(item => item.kind === 'attention')).toHaveLength(1);
+  } finally {
+    await flow.gitWorktree.cleanup();
+  }
+});
+
+it('feeds a failed execution back to the goal loop and asks the user once without closing out', async () => {
+  const flow = await createIntegration({ afterDelivery: 'closeout_and_archive', executionOutcome: 'failed' });
+  try {
+    await flow.runtime.advance(ROOT);
+    expect(flow.reviews).toHaveLength(1);
+    expect(flow.reviews[0]).toMatchObject({
+      requirement: 'closeout_and_archive',
+      facts: { executionState: 'failed' },
+    });
+    expect(flow.closeoutCalls).toEqual([]);
+    expect(await readAgentBotGoalLoop(owner(), 'lead', ROOT)).toMatchObject({
+      state: 'waiting_user',
+      progress: { phase: 'waiting_user', summary: '执行未完成，需要确认是否重试。' },
+    });
+    const attention = flow.published.filter(item => item.kind === 'attention');
+    expect(attention).toHaveLength(1);
+    expect(attention[0]?.text).toBe('执行未完成，需要确认是否重试。');
+    const rootMeta = JSON.parse(sqlite.prepare("SELECT agent_meta FROM messages WHERE id='root-row'").pluck().get() as string);
+    expect(rootMeta.agentBotArchivedAt).toBeUndefined();
+    expect(sqlite.prepare('SELECT status FROM sessions WHERE id=?').pluck().get(flow.executionSession)).toBe('active');
+    await flow.runtime.advance(ROOT);
+    expect(flow.reviews).toHaveLength(1);
+    expect(flow.published.filter(item => item.kind === 'attention')).toHaveLength(1);
+  } finally {
+    await flow.gitWorktree.cleanup();
+  }
+});
+
+it('stores activity-scoped goal loops by root and exposes them through the activity inbox', async () => {
+  const rootId = 'activity-' + 'c'.repeat(40);
+  sqlite.prepare(`INSERT INTO messages(id,session_id,client_id,role,content,agent_meta,created_at)
+    VALUES ('activity-root-row','lead',?,'user',?,?,10)`).run(ROOT,
+    JSON.stringify({ text: '开发第二个样例并收尾归档' }),
+    JSON.stringify({ buddyParallel: { surface: 'agent-duplex', rootId, rootInputId: ROOT, state: 'completed',
+      targets: [{ rootId, rootInputId: ROOT, state: 'completed',
+        afterDelivery: 'closeout_and_archive', afterDeliveryPermission: 'ask' }] } }));
+  const loop = await ensureAgentBotGoalLoop(owner(), {
+    sessionId: 'lead', rootId, sourceInputId: ROOT, requirement: 'closeout_and_archive',
+    permissionMode: 'ask', now: 100,
+  });
+  expect(loop).toMatchObject({ rootId, requirement: 'closeout_and_archive', state: 'waiting_delivery' });
+  const meta = JSON.parse(sqlite.prepare("SELECT agent_meta FROM messages WHERE id='activity-root-row'").pluck().get() as string);
+  expect(meta.agentBotGoalLoop).toBeUndefined();
+  expect(meta.agentBotGoalLoopByRoot[rootId]).toMatchObject({ rootId, requirement: 'closeout_and_archive' });
+  expect(await readAgentBotGoalLoop(owner(), 'lead', rootId)).toMatchObject({ rootId, state: 'waiting_delivery' });
+  expect(await listOpenAgentBotGoalLoops(db)).toEqual([expect.objectContaining({ sessionId: 'lead', rootId })]);
+  const [item] = await readAgentBotActivityInbox(db, { sessionId: 'lead', rootId },
+    { botId: 'bot', clearedAt: null }, [], () => false);
+  expect(item?.goalLoop).toMatchObject({
+    rootId, sourceInputId: ROOT, requirement: 'closeout_and_archive',
+    state: 'waiting_delivery', phase: 'awaiting_delivery',
+  });
 });

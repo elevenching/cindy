@@ -8,6 +8,7 @@ import { duplexMetaJson, duplexRoot, duplexRootInput, duplexState, duplexSurface
 
 export const MAX_AGENT_BOT_GOAL_LOOP_CLOSEOUT_ATTEMPTS = 3;
 export const MAX_AGENT_BOT_GOAL_LOOP_RETRIES = 2;
+export const MAX_AGENT_BOT_GOAL_LOOP_DECISION_FAILURES = 3;
 export const MAX_AGENT_BOT_GOAL_LOOP_EVENTS = 32;
 
 export type AgentBotGoalLoopRequirement = 'closeout' | 'closeout_and_archive';
@@ -147,7 +148,7 @@ export interface AgentBotGoalLoopPorts {
     signal: AbortSignal;
   }): Promise<AgentBotGoalLoopCloseoutOutcome>;
   retry(input: { loop: AgentBotGoalLoop; facts: AgentBotGoalLoopFacts; signal: AbortSignal }): Promise<AgentBotGoalLoopRetryOutcome>;
-  publish(input: { loop: AgentBotGoalLoop; facts: AgentBotGoalLoopFacts; key: string; text: string }): Promise<void>;
+  publish(input: { loop: AgentBotGoalLoop; facts?: AgentBotGoalLoopFacts; key: string; text: string }): Promise<void>;
   signal: AbortSignal;
   warn?(error: unknown): void;
 }
@@ -482,7 +483,7 @@ export function createAgentBotGoalLoopRuntime(ports: AgentBotGoalLoopPorts) {
     });
   }
 
-  async function publishWait(loop: AgentBotGoalLoop, facts: AgentBotGoalLoopFacts, key: string, text: string) {
+  async function publishWait(loop: AgentBotGoalLoop, facts: AgentBotGoalLoopFacts | undefined, key: string, text: string) {
     try {
       await ports.publish({ loop, facts, key, text });
     } catch (error) {
@@ -667,7 +668,7 @@ export function createAgentBotGoalLoopRuntime(ports: AgentBotGoalLoopPorts) {
         loop = await save({
           ...appended.loop, updatedAt: at,
           progress: { ...appended.loop.progress, updatedAt: at,
-            lastOutcome: observed.kind,
+            lastOutcome: observed.kind, failureCount: undefined, lastError: undefined,
             ...(observed.summary ? { summary: observed.summary } : {}) },
         });
       }
@@ -683,10 +684,25 @@ export function createAgentBotGoalLoopRuntime(ports: AgentBotGoalLoopPorts) {
     if (!loop || loop.state === 'satisfied' || loop.state === 'cancelled') return;
     const failures = (loop.progress.failureCount ?? 0) + 1;
     const at = now();
-    const updated = await save({ ...loop, updatedAt: at,
-      progress: { ...loop.progress, failureCount: failures,
-        lastError: error instanceof Error ? error.message.slice(0, 160) : 'unknown', updatedAt: at } }).catch(() => undefined);
-    if (updated && failures < 3) scheduleDelayed(rootId, 2_000 * failures);
+    const lastError = error instanceof Error ? error.message.slice(0, 160) : 'unknown';
+    if (failures < MAX_AGENT_BOT_GOAL_LOOP_DECISION_FAILURES) {
+      const updated = await save({ ...loop, updatedAt: at,
+        progress: { ...loop.progress, failureCount: failures, lastError, updatedAt: at } }).catch(() => undefined);
+      if (updated) scheduleDelayed(rootId, 2_000 * failures);
+      return;
+    }
+    const terminal = [...loop.events].reverse().find(event => ['delivery', 'failed', 'interrupted', 'missing_receipt', 'delivery_visibility_pending'].includes(event.kind));
+    const summary = `Goal automation needs attention: ${lastError}`.slice(0, 300);
+    const shouldNotify = (loop.progress.failureCount ?? 0) < MAX_AGENT_BOT_GOAL_LOOP_DECISION_FAILURES;
+    const escalated = await save({ ...loop, state: 'waiting_user', updatedAt: at,
+      progress: { ...loop.progress, phase: 'waiting_user', failureCount: failures, lastError, summary,
+        blockers: [{ code: 'decision_failed' }],
+        ...(terminal && { decisionEventKey: terminal.key }), updatedAt: at } }).catch(() => undefined);
+    if (!escalated || !shouldNotify) return;
+    const facts = await ports.facts({ rootId, loop: escalated }).catch(() => undefined);
+    if (!ports.signal.aborted) {
+      await publishWait(escalated, facts, `agent-bot-goal-loop:${rootId}:decision-failed:${terminal?.key ?? 'no-event'}`, summary);
+    }
   }
 
   async function advanceOnce(rootId: string): Promise<void> {
