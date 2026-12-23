@@ -731,6 +731,9 @@ async function evaluateBatchOutput(
     }
 
     if (request.assistantReply) {
+      if (row.reply?.trim() || (requests.length === 1 && !row.actions.length)) {
+        throw new AgentBotDecisionProblem('format', 'Return only the requested decision. Do not repeat the public answer.');
+      }
       requireTaskInstructions(row.actions);
       if (row.actions.some(action => isRecord(action) && action.tool === 'dispatch_task'
         && Array.isArray(action.constraints) && action.constraints.length > 0)) {
@@ -1360,6 +1363,9 @@ async function routeWindow(
       const parsed = parseEmbeddedActionsPayload(output);
       if (parsed.error || !parsed.actions?.length) {
         throw new AgentBotDecisionProblem('format', 'Already answered. Return only the cindy-actions decision block.');
+      }
+      if (parsed.actions.some(action => isRecord(action) && action.tool === 'batch_decision')) {
+        return evaluateBatchOutput(output, scoped, events);
       }
       requireTaskInstructions(parsed.actions);
       const { route } = await evaluateEmbeddedActionList(parsed.actions, '', buffer, { allowReply: false });

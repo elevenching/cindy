@@ -2099,6 +2099,25 @@ it('repairs a pending dispatch that reattaches superseded messages as constraint
   expect(decisions).toMatchObject([{ targets: [{ instruction: dispatch.instruction }] }, { targets: [] }]);
 });
 
+it('accepts a batch envelope for a single pending request only when the entry matches', async () => {
+  const actions = [{ tool: 'dispatch_task', new_goal: { kind: 'question', title: '核对' },
+    project_path: null, instruction: '核对附件。' }];
+  const single = batchBlock([{ event_id: 1, actions }]);
+  const f = await classifier(single);
+  const result = await routeAgentBotInput(f.options('current', '核对附件', { sessionTools, assistantReply: '会核对。' }));
+  expect(result).toMatchObject({ targets: [{ instruction: '核对附件。' }] });
+  expect(f.calls).toHaveLength(1);
+  for (const invalid of [
+    batchBlock([{ event_id: 'previous', actions }]),
+    batchBlock([{ event_id: 1, actions }, { event_id: 2, actions }]),
+    batchBlock([{ event_id: 1, actions: [] }]),
+    batchBlock([{ event_id: 1, actions, reply: 'again' }]),
+  ]) {
+    const bad = await classifier(invalid, invalid);
+    await expect(routeAgentBotInput(bad.options('current', '核对附件', { sessionTools, assistantReply: '会核对。' }))).rejects.toThrow();
+  }
+});
+
 it('never executes a write proposal in dialogue or forwards raw management text for a missing instruction', async () => {
   const invalid = actionsBlock([{ tool: 'dispatch_task', new_goal: { kind: 'question', title: '核对' }, project_path: null }]);
   const f = await classifier('OK\n' + invalid, 'OK\n' + invalid, invalid, invalid);
