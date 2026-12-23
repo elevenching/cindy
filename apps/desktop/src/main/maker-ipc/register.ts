@@ -19871,7 +19871,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     archivedSessionIds?: ReadonlySet<string>,
     hasDelivery = false,
   ) => {
-    const sections = [t('bots.activity.closeoutReceipt')];
+    const sections: string[] = hasDelivery && receipt.items.length ? [] : [t('bots.activity.closeoutReceipt')];
     if (lane) sections.push(sessionLink(lane, t('bots.activity.closeoutHistory')));
     if (receipt.summary && !hasDelivery) sections.push(receipt.summary);
     if (receipt.retainedNote) sections.push(receipt.retainedNote);

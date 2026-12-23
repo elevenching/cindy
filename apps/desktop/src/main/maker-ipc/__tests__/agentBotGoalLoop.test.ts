@@ -1064,6 +1064,8 @@ it.each([{ evidence: ' ' }, { conclusion: '' }, { uncertain: true }])('rejects p
   const prompt = goalLoopReviewPrompt(loop, facts);
   expect(prompt).toContain('核对总数');
   expect(prompt).toContain('列出差异');
+  expect(prompt).toContain('Only use evidence from this goal');
+  expect(prompt).toContain('Only the host appends resource, cleanup and archive status');
   expect(loop.progress.retryAttempts).toBe(1);
   expect(closeout).not.toHaveBeenCalled();
   await runtimeFor(ports).runtime.advance(ROOT);

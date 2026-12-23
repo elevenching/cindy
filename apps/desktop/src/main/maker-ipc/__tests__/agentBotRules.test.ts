@@ -49,6 +49,12 @@ describe('agent-bot-rules unified single-protocol contracts and budgets', () => 
     expect(mainChatAssistantInstructions).toContain('messageUpdates[].attachments[]');
   });
 
+  it('keeps a dispatch acknowledgement brief without shortening the execution request', () => {
+    const [rule] = assembleEventRules({ sources: ['user'], hasBatch: false, hasRepair: false });
+    expect(rule).toContain('For dispatch alone use one short line');
+    expect(rule).toContain('omit instruction and part so the host forwards the original verbatim');
+  });
+
   it('derives both main-chat and internal event schema summaries from single-source specs', () => {
     const summary = renderActionSchemaSummary();
     expect(mainChatAssistantInstructions).toContain(summary);
