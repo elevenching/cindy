@@ -55,7 +55,12 @@ describe('agent-bot-rules unified single-protocol contracts and budgets', () => 
     expect(rule).not.toContain('forwards the original verbatim');
     const dialogue = assembleEventRules({ stage: 'dialogue', sources: ['user'], hasBatch: false, hasRepair: false });
     const dispatch = assembleEventRules({ stage: 'dispatch', sources: ['user', 'user'], hasBatch: true, hasRepair: false });
+    const prompt = assembleMainChatRoutingPrompt(true);
+    expect(prompt.instructionHash).not.toBe(assembleMainChatRoutingPrompt().instructionHash);
+    expect(prompt.instructions).toContain('only to ownerMessage.text');
+    expect(prompt.instructions).not.toContain(renderActionSchemaSummary());
     expect(dialogue.join(' ')).toContain('request_decision');
+    expect(dialogue.join(' ')).toContain('already visible history');
     expect(dispatch.join(' ')).toContain('self-contained instruction');
     expect(dispatch.join(' ')).toContain('ONE complete dispatch');
   });
