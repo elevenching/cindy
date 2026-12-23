@@ -732,6 +732,11 @@ async function evaluateBatchOutput(
 
     if (request.assistantReply) {
       requireTaskInstructions(row.actions);
+      if (row.actions.some(action => isRecord(action) && action.tool === 'dispatch_task'
+        && Array.isArray(action.constraints) && action.constraints.length > 0)) {
+        throw new AgentBotDecisionProblem('assignment',
+          'In a dispatch batch omit constraints. Put all still-applicable task limits directly in instruction, excluding superseded text and coordination requests.');
+      }
       if (!row.actions.length) {
         const route: Route = { targets: [], moveInputIds: [] };
         routes.push(route);

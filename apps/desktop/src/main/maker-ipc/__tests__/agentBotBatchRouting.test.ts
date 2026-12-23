@@ -2081,6 +2081,24 @@ it('separates a public answer from the private decision and preserves the full a
   expect(decisions.some(row => 'reply' in row && row.reply)).toBe(false);
 });
 
+it('repairs a pending dispatch that reattaches superseded messages as constraints', async () => {
+  const original = '新建目标，委托核对编号 A，只读。';
+  const correction = '改用编号 B。';
+  const dispatch = { tool: 'dispatch_task', new_goal: { kind: 'question', title: '核对' },
+    project_path: null, instruction: '只读核对编号 B。' };
+  const merged = (action: typeof dispatch & { constraints?: string[] }) => batchBlock([
+    { event_id: 1, actions: [action] }, { event_id: 2, actions: [] },
+  ]);
+  const f = await classifier(merged({ ...dispatch, constraints: [original, correction] }), merged(dispatch));
+  const decisions = await routeAgentBotBatch([
+    f.options('first', original, { sessionTools, assistantReply: '会安排核对。' }),
+    f.options('second', correction, { sessionTools, assistantReply: '改用 B。' }),
+  ]);
+  expect(f.calls).toHaveLength(2);
+  expect(f.calls[1]).toContain('omit constraints');
+  expect(decisions).toMatchObject([{ targets: [{ instruction: dispatch.instruction }] }, { targets: [] }]);
+});
+
 it('never executes a write proposal in dialogue or forwards raw management text for a missing instruction', async () => {
   const invalid = actionsBlock([{ tool: 'dispatch_task', new_goal: { kind: 'question', title: '核对' }, project_path: null }]);
   const f = await classifier('OK\n' + invalid, 'OK\n' + invalid, invalid, invalid);
