@@ -17,6 +17,7 @@ const rootMessage = alias(messages, 'activity_root');
 const legacySource = alias(messages, 'legacy_activity_source');
 const rootMeta = sql`case when json_valid(${rootMessage.agentMeta}) then ${rootMessage.agentMeta} end`;
 const closeoutInput = alias(messages, 'closeout_input');
+const closeoutRoot = alias(messages, 'closeout_root');
 const closeoutReply = alias(messages, 'closeout_reply');
 const closeoutSession = alias(sessions, 'closeout_session');
 
@@ -142,6 +143,39 @@ function closeoutGuard(sessionId: string, rootId: string, guard: CloseoutWriteGu
     and json_extract(${meta}, '$.buddyParallel.surface') = 'agent-duplex'
     and (${guard.clearedAt} is null or ${closeoutInput.createdAt} > ${guard.clearedAt})`;
   const replyMeta = sql`case when json_valid(${closeoutReply.agentMeta}) then ${closeoutReply.agentMeta} end`;
+  const closeoutRootMeta = sql`case when json_valid(${closeoutRoot.agentMeta}) then ${closeoutRoot.agentMeta} end`;
+  const targetRoot = sql`json_extract(closeout_target.value, '$.rootId')`;
+  const targetRootInput = sql`coalesce(json_extract(closeout_target.value, '$.rootInputId'), ${targetRoot})`;
+  const legacyRootInput = sql`case when ${targetRootInput} = ${targetRoot}
+    and ${targetRoot} like 'activity-%' and length(${targetRoot}) = 49 then (
+      select ${legacySource.clientId} from ${messages} as legacy_activity_source
+      where ${legacySource.sessionId} = ${sessionId} and ${legacySource.role} = 'user'
+        and ${legacySource.rewindAt} is null
+        and (${guard.clearedAt} is null or ${legacySource.createdAt} > ${guard.clearedAt})
+        and exists (select 1 from json_each(json_extract(
+          case when json_valid(${legacySource.agentMeta}) then ${legacySource.agentMeta} end, '$.buddyParallel.targets'
+        )) as source_target where json_extract(source_target.value, '$.rootId') = ${targetRoot}
+          and json_extract(source_target.value, '$.rootInputId') = ${legacySource.clientId})
+      limit 1
+    ) end`;
+  const inputRevision = sql`(select max(${closeoutInput}.rowid) || ':' || count(*)
+    from ${messages} as closeout_input
+    join json_each(coalesce(json_extract(${meta}, '$.buddyParallel.targets'),
+      json_array(json_extract(${meta}, '$.buddyParallel')))) as closeout_target
+    join ${messages} as closeout_root
+      on ${closeoutRoot.sessionId} = ${closeoutInput.sessionId}
+      and ${closeoutRoot.clientId} = coalesce(${legacyRootInput}, ${targetRootInput})
+      and ${closeoutRoot.role} = 'user' and ${closeoutRoot.rewindAt} is null
+      and (${guard.clearedAt} is null or ${closeoutRoot.createdAt} > ${guard.clearedAt})
+    where ${closeoutInput.sessionId} = ${sessionId}
+      and ${closeoutInput.role} = 'user' and ${closeoutInput.rewindAt} is null
+      and json_extract(${meta}, '$.buddyParallel.surface') = 'agent-duplex'
+      and (${guard.clearedAt} is null or ${closeoutInput.createdAt} > ${guard.clearedAt})
+      and ${targetRoot} = ${rootId}
+      and json_extract(${closeoutRootMeta}, '$.buddyParallel.receipt') is null
+      and json_extract(${closeoutRootMeta}, '$.buddyParallel.systemEvent') is null
+      and coalesce(json_extract(${closeoutRootMeta}, '$.buddyParallel.routingOutcome'), '') <> 'classifying'
+      and json_extract(closeout_target.value, '$.state') in ('accepted', 'running', 'completed', 'failed', 'interrupted'))`;
   const expectedExecutions = guard.executions?.length ? sql`
     and not exists (select 1 from json_each(${JSON.stringify(guard.executions)}) as expected
       where not exists (select 1 from ${botDelegations} join ${sessions}
@@ -164,9 +198,7 @@ function closeoutGuard(sessionId: string, rootId: string, guard: CloseoutWriteGu
       on ${botSessionLinks.sessionId} = ${closeoutSession.id} and ${botSessionLinks.botId} = ${guard.botId}
       and ${botSessionLinks.role} = 'canonical' and ${botSessionLinks.archivedAt} is null
       where ${closeoutSession.id} = ${sessionId} and ${closeoutSession.clearedAt} is ${guard.clearedAt})
-    and (select max(${closeoutInput}.rowid) || ':' || count(*) ${inputs}
-      and exists (select 1 from ${targets} as target where json_extract(target.value, '$.rootId') = ${rootId}))
-      = ${guard.inputRevision}
+    and ${inputRevision} = ${guard.inputRevision}
     and not exists (select 1 ${inputs}
       and ${closeoutInput.clientId} is not ${guard.sourceId ?? null}
       and ((json_extract(${meta}, '$.buddyParallel.state') = 'accepted'

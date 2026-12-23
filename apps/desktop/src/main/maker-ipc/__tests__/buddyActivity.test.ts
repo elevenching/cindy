@@ -1868,6 +1868,37 @@ it('lets a completed closeout receipt supersede historical failed activity state
   expect(afterNewWork[0]?.closeout).toBeUndefined();
 });
 
+it('accepts closeout after a multi-target input while rejecting later real input', async () => {
+  const put = sqlite.prepare(`INSERT INTO messages (id, session_id, client_id, role, content, agent_meta, created_at)
+    VALUES (?, 'lead', ?, 'user', ?, ?, ?)`);
+  const rootId = 'multi-root';
+  put.run('multi-root', rootId, JSON.stringify({ text: 'Root' }), JSON.stringify({ buddyParallel: {
+    rootId, state: 'completed', surface: 'agent-duplex',
+    targets: [{ rootId, rootInputId: rootId, state: 'completed' }],
+  } }), 10);
+  put.run('multi-follow-up', 'multi-follow-up', JSON.stringify({ text: '继续' }), JSON.stringify({ buddyParallel: {
+    rootId, state: 'completed', surface: 'agent-duplex',
+    targets: [
+      { rootId, rootInputId: rootId, state: 'completed', directSession: { sessionId: 'child-a' } },
+      { rootId, rootInputId: rootId, state: 'completed', directSession: { sessionId: 'child-b' } },
+    ],
+  } }), 20);
+  const bot = { botId: 'bot', clearedAt: null };
+  const owner = { client: { drizzle: db } as unknown as DbClient, assertCurrent() {} };
+  const read = (root: string) => readAgentBotActivityInbox(db, { sessionId: 'lead', rootId: root }, bot, [], () => false);
+  const [before] = await read(rootId);
+  expect(before!.inputRevision).toMatch(/:3$/);
+  const receipt: AgentBotActivityCloseout = { id: 'multi-closeout', updatedAt: before!.updatedAt,
+    inputRevision: before!.inputRevision!, mode: 'agent', phase: 'completed', items: [] };
+  const guard = { clearedAt: null, botId: 'bot', inputRevision: receipt.inputRevision, replyId: '', beforeWrite() {} };
+  expect(await writeAgentBotActivityCloseout(owner, 'lead', rootId, receipt, guard)).toBe(true);
+  put.run('multi-later', 'multi-later', JSON.stringify({ text: '再改一下' }), JSON.stringify({ buddyParallel: {
+    rootId, state: 'completed', surface: 'agent-duplex',
+    targets: [{ rootId, rootInputId: rootId, state: 'completed' }],
+  } }), 30);
+  expect(await writeAgentBotActivityCloseout(owner, 'lead', rootId, { ...receipt, id: 'multi-later-closeout' }, guard)).toBe(false);
+});
+
 it('stores a failure reason on a failed target and clears it when the target is retried', () => {
   const failed = patchAgentBotTarget({ rootId: 'r', state: 'running', surface: 'agent-duplex' }, 'r', {
     state: 'failed', failureReason: '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable',
