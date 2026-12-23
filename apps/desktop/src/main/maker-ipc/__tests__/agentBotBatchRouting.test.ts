@@ -2,7 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
-import { createAgentBotDuplex, type AgentBotDuplexPorts, type AgentBotRoutingInput } from '../agentBotDuplex.js';
+import { createAgentBotDuplex, type AgentBotDuplexPorts, type AgentBotRoutingInput, type Route } from '../agentBotDuplex.js';
 import { failAgentBotRouting, retryAgentBotRouting } from '../agentBotLedger.js';
 import { buildDirectEventRules, createDirectReplyPreview, directResultFallbackText, publicReply, selectDirectTasks } from '../agentBotDirect.js';
 import { mainChatAssistantInstructions } from '../agent-bot-rules/index.js';
@@ -966,6 +966,87 @@ it('rejects constraints not present verbatim in the event instruction', async ()
   ]));
   const [, second] = await routeAgentBotBatch([f.options('one', '采购不改价格'), f.options('two', '运输提前')]);
   expect(second).toMatchObject({ targets: [], actionFailures: [expect.objectContaining({ errorCode: 'INVALID_ARGS' })] });
+});
+
+it('normalizes the observed batch shorthand shapes and still enforces the batch schema', async () => {
+  const shorthand = await classifier('```cindy-actions\n' + JSON.stringify({
+    batch_decision: [
+      { event_id: 1, reply: '采购好了。', actions: [] },
+      { event_id: 2, reply: '运输好了。', actions: [] },
+    ],
+  }) + '\n```');
+  expect(await routeAgentBotBatch([shorthand.options('one', '采购'), shorthand.options('two', '运输')]))
+    .toMatchObject([{ reply: '采购好了。' }, { reply: '运输好了。' }]);
+  expect(shorthand.calls).toHaveLength(1);
+
+  const bareArray = await classifier('```cindy-actions\n' + JSON.stringify([
+    { tool: 'batch_decision', event_id: 1, reply: '采购好了。', actions: [] },
+    { tool: 'batch_decision', event_id: 2, reply: '运输好了。', actions: [] },
+  ]) + '\n```');
+  expect(await routeAgentBotBatch([bareArray.options('one', '采购'), bareArray.options('two', '运输')]))
+    .toMatchObject([{ reply: '采购好了。' }, { reply: '运输好了。' }]);
+  expect(bareArray.calls).toHaveLength(1);
+
+  const bad = '```cindy-actions\n' + JSON.stringify({ batch_decision: [{ event_id: 1, reply: '好。' }, { reply: '缺 event_id' }] }) + '\n```';
+  const invalid = await classifier(bad, bad);
+  await expect(routeAgentBotBatch([invalid.options('one', '采购'), invalid.options('two', '运输')]))
+    .rejects.toThrow(/event_id/i);
+});
+
+it('allows an owner split retry after a whole-batch failure to execute closeout and dispatch actions', async () => {
+  const h = queue();
+  h.ports.authorize = async (_input, actions) => actions.map(({ id, action }) => ({
+    id, action, retain: false, scope: 'each' as const,
+  }));
+  h.ports.current = async () => true;
+  h.ports.failRouting = vi.fn(async () => true);
+  h.ports.decideBatch = async () => { throw new AgentBotDecisionProblem('format', 'Batch output failed'); };
+  await h.start();
+  h.ports.decide = async input => {
+    if (input.clientId !== 'first') return { targets: [], moveInputIds: [], reply: '明白。' };
+    return {
+      targets: [
+        { activityId: '采购', intent: 'closeout_only', mode: 'now' },
+        { new: { kind: 'question', goal: '修复任务' }, directSession: { projectPath: null } },
+      ],
+      moveInputIds: [],
+      reply: '已提交。',
+    };
+  };
+  await h.submit('first');
+  await h.submit('second');
+  h.release.resolve();
+  await vi.waitFor(() => expect(h.trace).toContain('run 采购'));
+  expect(h.trace).toContain('bind first 采购');
+  expect(h.trace).toContain('bind first first');
+  expect(h.trace).toContain('reply second 明白。');
+  expect(h.ports.failRouting).not.toHaveBeenCalled();
+});
+
+it('carries a failed unrouted owner input into the next owner message decision', async () => {
+  const h = queue();
+  const prior = { clientId: 'failed-instruction', text: '把三个目标先收尾再归档' };
+  h.ports.carryoverInputs = async input => input.clientId === 'follow-up' ? [prior] : [];
+  h.ports.authorize = async (_input, actions) => actions.map(({ id, action }) => ({
+    id, action, retain: false, scope: 'each' as const,
+  }));
+  h.ports.current = async () => true;
+  const decisions: [string, Route][] = [
+    [prior.clientId, { targets: [{ activityId: '采购', intent: 'closeout_only', mode: 'now' }], moveInputIds: [] }],
+    ['follow-up', { targets: [], moveInputIds: [], reply: '明白。' }],
+  ];
+  h.ports.decideBatch = async requests => {
+    h.batches.push(requests.map(([input]) => input.clientId));
+    return requests.map(([input]) => decisions.find(([id]) => id === input.clientId)![1]);
+  };
+  await h.start();
+  await h.submit('follow-up');
+  h.release.resolve();
+  await vi.waitFor(() => expect(h.trace).toContain('run 采购'));
+  expect(h.batches).toContainEqual([prior.clientId, 'follow-up']);
+  expect(h.trace).toContain('bind failed-instruction 采购');
+  expect(h.trace).toContain('reply follow-up 明白。');
+  expect(h.trace).not.toContain('receive failed-instruction');
 });
 
 it('answers social messages and scalar questions without another decision', async () => {

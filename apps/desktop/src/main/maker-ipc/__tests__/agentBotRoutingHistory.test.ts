@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { expect, it, vi } from 'vitest';
-import { agentBotPreparation, routeAgentBotInput } from '../agentBotRoutingHistory.js';
+import { agentBotPreparation, discardAgentBotRoutingSession, routeAgentBotInput } from '../agentBotRoutingHistory.js';
 import { createNativeActivityTurnWaiters, publishRetriedNativeActivityReply } from '../agentBotNativeTurn.js';
 import type { HostToolRun } from '../../local-agent/server.js';
 import { observeAgentBotCacheRequest } from '../../maker-host/agent-bot-cache-diagnostics.js';
@@ -307,6 +307,38 @@ it('includes the concrete validation error and single-object reminder in routing
     expect(sends).toHaveLength(2);
     expect(JSON.parse(sends[1]!).repair).toContain('Do not return a raw JSON envelope.');
     expect(JSON.parse(sends[1]!).repair).toContain('cindy-actions');
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it('does not resume the rejected native session after its routing context is discarded', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-routing-rejected-'));
+  const resumes: Array<string | undefined> = [];
+  const calls: string[] = [];
+  const open = async ({ resume }: { resume?: string }, host: HostToolRun) => {
+    resumes.push(resume);
+    return {
+      id: 'native-rejected', resumed: Boolean(resume), close: async () => {},
+      async call(_method: string, input: Record<string, unknown>) {
+        calls.push((input.parts as { text: string }[])[0]!.text);
+        host.emit({ type: 'text', data: actionsBlock([{ tool: 'dispatch_task', new_goal: { kind: 'question', title: '任务' }, project_path: null }], '已派发任务。') });
+        host.emit({ type: 'turn_end', data: { status: 'completed' } });
+      },
+    };
+  };
+  try {
+    const options = {
+      directory, open, scope: ['lead', 'rejected-context'], signal: new AbortController().signal,
+      assertCurrent: async () => {}, activities: [],
+    };
+    const first = await routeAgentBotInput({ ...options, input: { clientId: 'first', text: '先做这个' } });
+    expect(first).toMatchObject({ targets: [{ new: { goal: '任务' } }] });
+    await discardAgentBotRoutingSession(directory, options.scope);
+    const second = await routeAgentBotInput({ ...options, input: { clientId: 'second', text: '再查一下' } });
+    expect(second).toMatchObject({ targets: [{ new: { goal: '任务' } }] });
+    expect(resumes).toEqual([undefined, undefined]);
+    expect(calls).toHaveLength(2);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

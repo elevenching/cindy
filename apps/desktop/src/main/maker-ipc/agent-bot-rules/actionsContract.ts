@@ -100,7 +100,7 @@ export const AGENT_BOT_MAIN_CHAT_TOOL_SPECS: readonly AgentBotToolSpec[] = [
           type: 'array',
           maxItems: MAX_AGENT_BOT_CONSTRAINTS,
           items: { type: 'string', minLength: 1, maxLength: MAX_AGENT_BOT_CONSTRAINT_CHARS },
-          description: 'Exact unique verbatim shared constraints from the current user message, passed separately as a string array (never a plain string or paraphrased summary).',
+          description: 'Only exact, unique verbatim slices copied from the current user message, passed separately as a string array (never a plain string, summary, or model-authored policy). Put extra task requirements in instruction.',
         },
         context_goal_ids: { type: 'array', items: { type: 'string', minLength: 1, maxLength: MAX_AGENT_BOT_ID_CHARS } },
         context_message_ids: { type: 'array', items: { type: 'string', minLength: 1, maxLength: MAX_AGENT_BOT_ID_CHARS } },
@@ -408,10 +408,21 @@ export function parseEmbeddedActionsPayload(text: string): {
   } catch {
     return { replyText: split.replyText, hasActionsFence: true, error: 'The embedded action block is not valid JSON.' };
   }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+  let actions: unknown;
+  if (Array.isArray(parsed)) {
+    actions = parsed;
+  } else if (!parsed || typeof parsed !== 'object') {
+    return { replyText: split.replyText, hasActionsFence: true, error: 'Expected an object with an actions array.' };
+  } else if (Array.isArray((parsed as { actions?: unknown }).actions)) {
+    actions = (parsed as { actions: unknown[] }).actions;
+  } else if (Object.keys(parsed).length === 1 && Array.isArray((parsed as { batch_decision?: unknown }).batch_decision)) {
+    actions = (parsed as { batch_decision: unknown[] }).batch_decision.map(entry =>
+      entry && typeof entry === 'object' && !Array.isArray(entry) && !('tool' in entry)
+        ? { tool: 'batch_decision', ...(entry as Record<string, unknown>) }
+        : entry);
+  } else {
     return { replyText: split.replyText, hasActionsFence: true, error: 'Expected an object with an actions array.' };
   }
-  const actions = (parsed as { actions?: unknown }).actions;
   if (!Array.isArray(actions)) {
     return { replyText: split.replyText, hasActionsFence: true, error: 'Expected an object with an actions array.' };
   }

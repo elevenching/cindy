@@ -849,11 +849,35 @@ describe('single-turn embedded cindy-actions protocol', () => {
     expect(formatAgentBotActionFailureLine(
       { tool: 'dispatch_task', errorCode: 'INVALID_ARGS', reason: 'Raw internal validation detail.' },
       t,
-    )).toBe('- 任务派发 · 动作参数不完整或不符合要求，未能执行');
+    )).toBe('- 任务派发 · 动作参数不完整或不符合要求，未能执行：Raw internal validation detail.');
     expect(formatAgentBotActionFailureLine(
       { tool: 'dispatch_task', errorCode: 'UNKNOWN_CODE', reason: 'Custom fallback reason' },
       t,
     )).toBe('- 任务派发 · Custom fallback reason');
+  });
+
+  it('folds non-verbatim constraints into a new-goal instruction instead of dropping the dispatch', async () => {
+    const buffer = makeBuffer({ inputText: '只读排查一下这个问题。', attachmentIds: new Set() });
+    const output = '已安排只读排查。\n\n```cindy-actions\n' + JSON.stringify({
+      actions: [{
+        tool: 'dispatch_task',
+        new_goal: { kind: 'question', title: '只读排查' },
+        project_path: null,
+        instruction: '排查问题并给出根因',
+        constraints: ['全程只读，不修改代码', '不要重发动作'],
+      }],
+    }) + '\n```';
+    const result = await evaluateEmbeddedAgentBotActions(output, buffer);
+    expect(result.failures).toEqual([]);
+    expect(result.route).toMatchObject({
+      reply: '已安排只读排查。',
+      targets: [{
+        new: { kind: 'question', goal: '只读排查' },
+        instruction: '排查问题并给出根因\n\n全程只读，不修改代码\n\n不要重发动作',
+        directSession: { projectPath: null },
+      }],
+    });
+    expect(result.route && 'targets' in result.route ? result.route.targets[0]?.context : undefined).toBeUndefined();
   });
 
   it('keeps read_reference available via MCP tool loop when the model genuinely needs lookup', async () => {

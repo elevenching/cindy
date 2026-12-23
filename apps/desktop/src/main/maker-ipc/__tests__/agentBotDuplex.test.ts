@@ -628,6 +628,28 @@ describe('Agent Bot private timeline', () => {
 });
 
 
+it('invalidates the routing context after rejected actions and rejected decisions', async () => {
+  const h = harness(new Map());
+  h.port.notice = vi.fn(async () => {});
+  h.port.skip = vi.fn(async () => {});
+  h.port.rejectRouting = vi.fn(async () => {});
+  h.port.decide = async () => ({
+    targets: [], moveInputIds: [], reply: '已派发。',
+    actionFailures: [{ tool: 'dispatch_task', errorCode: 'INVALID_ARGS', reason: 'constraints must be verbatim' }],
+  });
+  await h.send('failed-action');
+  await vi.waitFor(() => expect(h.port.rejectRouting).toHaveBeenCalledTimes(1));
+  expect(h.port.rejectRouting).toHaveBeenCalledWith(expect.objectContaining({ clientId: 'failed-action' }));
+
+  h.port.bind = async () => { throw new Error('binding rejected'); };
+  h.port.failRouting = vi.fn(async () => true);
+  h.port.decide = async () => ({ targets: [{ new: { kind: 'question', goal: '目标' } }], moveInputIds: [] });
+  await h.send('rejected-decision');
+  await vi.waitFor(() => expect(h.port.rejectRouting).toHaveBeenCalledTimes(2));
+  expect(h.port.rejectRouting).toHaveBeenLastCalledWith(expect.objectContaining({ clientId: 'rejected-decision' }));
+  h.duplex.abortAll();
+});
+
 it('restores an already-bound goal without rerouting it ahead of a new message', async () => {
   const h = harness(new Map([['B', { kind: 'question', goal: 'New topic' }]]));
   h.port.restorePending = async () => [{ input: { clientId: 'A', text: '', attachmentNames: ['screenshot.png'] }, rootId: 'A-root' }];

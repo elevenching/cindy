@@ -1,6 +1,6 @@
 import { messageWindow, routingWindowEnabled, routingWindowSizes, withinAnchorBudget } from './agentBotRoutingWindow.js';
 import { createHash } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { readLocalAgentResumeId } from '../local-agent/groupRoute.js';
 import type { HostToolRun, LocalAgentRuntime } from '../local-agent/server.js';
@@ -92,6 +92,19 @@ function digest(value: unknown): string {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex');
 }
 
+export async function discardAgentBotRoutingSession(directory: string, scope: readonly unknown[]) {
+  const key = digest(scope);
+  const file = path.join(directory, key + '.json');
+  let nativeKey: string | undefined;
+  try {
+    const saved = JSON.parse(await readFile(file, 'utf8')) as { nativeKey?: unknown };
+    if (typeof saved.nativeKey === 'string' && /^[0-9a-f]{64}$/.test(saved.nativeKey)) nativeKey = saved.nativeKey;
+  } catch {
+  }
+  await Promise.all([...new Set([key, ...(nativeKey && nativeKey !== key ? [nativeKey] : [])])]
+    .map(name => rm(path.join(directory, name + '.json'), { force: true }).catch(() => {})));
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
@@ -175,7 +188,6 @@ function activitySkeleton(activity: ActivitySummary, count: number) {
 
 export interface AgentBotRoutingOptions {
   sessionTools?: DirectTools;
-  scopeClarification?: string;
   previewReply?(inputId: string, text?: string): void;
   onDecision?(steer: () => void): () => void;
   executionResult?: { results: DirectResult[]; pending: string[] };

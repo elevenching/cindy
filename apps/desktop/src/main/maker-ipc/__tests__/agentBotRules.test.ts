@@ -45,6 +45,7 @@ describe('agent-bot-rules unified single-protocol contracts and budgets', () => 
     expect(mainChatAssistantInstructions).not.toContain('max 600 chars');
     expect(mainChatAssistantInstructions).not.toContain('send_to_session');
     expect(mainChatAssistantInstructions).toContain('visionDelivered');
+    expect(mainChatAssistantInstructions).toContain('Previous attempts or rejected actions never prove dispatch; only a host receipt confirms sending.');
     expect(mainChatAssistantInstructions).toContain('messageUpdates[].attachments[]');
   });
 
@@ -64,12 +65,16 @@ describe('agent-bot-rules unified single-protocol contracts and budgets', () => 
       }
     }
     expect(EVENT_CONTRACT_BLOCKS.batch).toContain(renderInternalEventSchemaLine('batch_decision'));
+    expect(EVENT_CONTRACT_BLOCKS.batch).toContain('{"actions":[{"tool":"batch_decision"');
     expect(EVENT_CONTRACT_BLOCKS.executionConversation).toContain(renderInternalEventSchemaLine('submit_review'));
     expect(EVENT_CONTRACT_BLOCKS.executionResult).toContain('hold_result');
 
     const dispatchSpec = AGENT_BOT_MAIN_CHAT_TOOL_SPECS.find(spec => spec.name === 'dispatch_task');
-    const dispatchProps = (dispatchSpec?.parameters as { properties?: Record<string, { maxItems?: number; enum?: string[] }> }).properties;
+    const dispatchProps = (dispatchSpec?.parameters as { properties?: Record<string, { maxItems?: number; enum?: string[]; description?: string }> }).properties;
     expect(dispatchProps?.constraints?.maxItems).toBe(MAX_AGENT_BOT_CONSTRAINTS);
+    expect(dispatchProps?.constraints?.description).toContain('Only exact, unique verbatim slices copied from the current user message');
+    expect(dispatchProps?.constraints?.description).toContain('Put extra task requirements in instruction.');
+    expect(mainChatAssistantInstructions).toContain('never a plain string, summary, or model-authored policy');
     for (const value of dispatchProps?.after_delivery?.enum ?? []) {
       expect(summary).toContain(JSON.stringify(value));
     }
@@ -191,6 +196,16 @@ describe('agent-bot-rules unified single-protocol contracts and budgets', () => 
       hasActionsFence: true,
       error: expect.stringContaining('could not be parsed'),
     });
+    expect(parseEmbeddedActionsPayload('```cindy-actions\n[{"tool":"batch_decision","event_id":1,"actions":[]}]\n```')).toEqual({
+      replyText: '',
+      hasActionsFence: true,
+      actions: [{ tool: 'batch_decision', event_id: 1, actions: [] }],
+    });
+    expect(parseEmbeddedActionsPayload('```cindy-actions\n{"batch_decision":[{"event_id":1,"reply":"好"}]}\n```')).toEqual({
+      replyText: '',
+      hasActionsFence: true,
+      actions: [{ tool: 'batch_decision', event_id: 1, reply: '好' }],
+    });
     expect(stripEmbeddedActionsPreview('你好\n```cindy-')).toBe('你好');
     expect(stripEmbeddedActionsPreview('你好\n\n```cindy-actions\n{"actions":[')).toBe('你好');
     expect(stripEmbeddedActionsPreview('你好\n```ts\nconst x = 1;')).toBe('你好\n```ts\nconst x = 1;');
@@ -229,6 +244,8 @@ describe('agent-bot-rules unified single-protocol contracts and budgets', () => 
     });
     expect(batchRepair).toContain('batch_decision');
     expect(batchRepair).toContain('cindy-actions');
+    expect(batchRepair).toContain('{"actions":[{"tool":"batch_decision"');
+    expect(batchRepair).toContain('Never return a top-level array');
 
     const receiptRepair = assembleRepairInstruction({
       kind: 'activity_receipt',

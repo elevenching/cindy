@@ -65,8 +65,10 @@ export function formatAgentBotActionFailureLine(
   const toolLabel = translateKeyOrFallback(t, `bots.activity.actionFailure.tools.${failure.tool}`) ?? failure.tool;
   const sanitized = failure.reason.replace(/[\[\]<>\r\n]/g, ' ').trim().slice(0, 240);
   const matchedReasonKey = ACTION_FAILURE_REASON_KEYS.find(([prefix]) => sanitized.startsWith(prefix))?.[1];
-  const reason = translateKeyOrFallback(t, matchedReasonKey)
-    ?? translateKeyOrFallback(t, ACTION_FAILURE_CODE_KEYS[failure.errorCode])
+  const matchedReason = translateKeyOrFallback(t, matchedReasonKey);
+  const codeReason = translateKeyOrFallback(t, ACTION_FAILURE_CODE_KEYS[failure.errorCode]);
+  const reason = matchedReason
+    ?? (codeReason && sanitized ? `${codeReason}：${sanitized}` : codeReason)
     ?? sanitized;
   return `- ${toolLabel} · ${reason}`;
 }
@@ -192,7 +194,7 @@ export async function evaluateEmbeddedActionList(
       });
       continue;
     }
-    const { tool, ...rawArgs } = entry;
+    let { tool, ...rawArgs } = entry;
     if (!allowedTools.has(tool) || !ACTION_TOOL_NAME_SET.has(tool)) {
       failures.push({
         tool,
@@ -616,6 +618,20 @@ export function createAgentBotTurnProposalBuffer(context: MainChatToolContext) {
       }
       if (newGoal && context.lockedGoalId) {
         return reject('PERMISSION_DENIED', 'Cannot create a new goal on a locked turn.');
+      }
+      const currentConstraints = rawArgs.constraints;
+      if (!goalId && newGoal && Array.isArray(currentConstraints) && currentConstraints.length > 0
+        && currentConstraints.every((item): item is string => typeof item === 'string')
+        && !exactRefs(context.inputText, currentConstraints)) {
+        const clauses = currentConstraints.map(item => item.trim()).filter(Boolean);
+        const base = typeof rawArgs.instruction === 'string' ? rawArgs.instruction.trim()
+          : typeof rawArgs.part === 'string' ? rawArgs.part.trim() : '';
+        const merged = [base, ...clauses].filter(Boolean).join('\n\n');
+        if (!merged || merged.length > 8000) {
+          return reject('INVALID_ARGS', 'instruction merged with constraints must be a non-empty string up to 8000 characters.');
+        }
+        const { constraints: _constraints, ...rest } = rawArgs;
+        rawArgs = { ...rest, instruction: merged };
       }
       const instruction = trimText(rawArgs.instruction, 8000);
       if (rawArgs.instruction !== undefined && !instruction) {

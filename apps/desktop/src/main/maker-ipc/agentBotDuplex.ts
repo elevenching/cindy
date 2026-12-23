@@ -244,6 +244,8 @@ export interface AgentBotDuplexPorts {
     published: boolean; delegated: boolean; delivered: boolean; uncovered?: readonly string[];
   }>;
   failRouting?(input: Input, issue: AgentBotRoutingIssue): Promise<boolean>;
+  rejectRouting?(input: Input): Promise<void>;
+  carryoverInputs?(input: Input): Promise<Input[]>;
   settle(input: Input, rootId: string, result: 'completed' | 'failed' | 'interrupted', delegated?: boolean,
     retryFrom?: 'failed' | 'interrupted', failureReason?: string): Promise<void>;
   afterPublishSettle?(
@@ -770,6 +772,7 @@ export function createAgentBotDuplex(ownerBurstMs = 0) {
 
   async function route(chat: Chat, input: Input, ports: AgentBotDuplexPorts, alreadyBound?: string, restoredTargets?: AgentBotInputTarget[], direct = false, prepared?: Route, decisionGroup?: symbol, retriedBackground = false, retryAlone = false) {
     let boundRoots = [input.clientId];
+    let decisionProduced = false;
     let canRetryRouting = !alreadyBound && !restoredTargets && !direct
       && !input.activityRootId && !input.receipt && !input.systemEvent;
     try {
@@ -826,6 +829,7 @@ export function createAgentBotDuplex(ownerBurstMs = 0) {
         const decide = (stop: AbortSignal) => ports.decide(input, allOpenSummaries, stop, activeQuoted?.id, quotedContext);
         const decision: Route = pinnedRoot ? { targets: [{ activityId: pinnedRoot, useQuote: Boolean(input.replyToClientId) }], moveInputIds: [] }
           : prepared ?? (input.receipt || input.systemEvent ? await observeBackground(chat, decide) : await decide(signal));
+        decisionProduced = true;
         let routes: RouteTarget[] = 'targets' in decision ? decision.targets
           : decision.kind === 'append' ? [{ activityId: decision.activityId, ...(decision.intent && { intent: decision.intent }) }] : [{ new: decision }];
         moves = 'moveInputIds' in decision ? decision.moveInputIds : [];
@@ -846,9 +850,9 @@ export function createAgentBotDuplex(ownerBurstMs = 0) {
           throw new Error('The selected Agent Bot activity cannot be reassigned.');
         }
         const restore = 'targets' in decision && decision.restoreActivityId;
-        if (retryAlone && (restore || moves.length || routes.some(target =>
+        if (retryAlone && prepared && (restore || moves.length || routes.some(target =>
           target.afterDelivery || ('activityId' in target && target.intent)))) {
-          throw new AgentBotDecisionProblem('scope', 'A batch retry cannot authorize a new operation.');
+          throw new AgentBotDecisionProblem('format', 'A single-event retry cannot change an accepted batch decision.');
         }
         if (restore && !input.receipt && !input.systemEvent) {
           if (explicitRoot || routes.length || moves.length) throw new Error('Invalid Agent Bot restore request.');
@@ -902,6 +906,9 @@ export function createAgentBotDuplex(ownerBurstMs = 0) {
             if (!routes.length) throw error;
             ports.warn(error);
           });
+          if (notice.actionFailures?.length || notice.issue) {
+            await ports.rejectRouting?.(input).catch(ports.warn);
+          }
         }
         const newRoutes = routes.filter(target => 'new' in target);
         const correlationId = newRoutes.length > 1 ? input.clientId : undefined;
@@ -983,6 +990,9 @@ export function createAgentBotDuplex(ownerBurstMs = 0) {
                 ...(notice.issue && { issue: notice.issue }) };
               const deliver = (sources ? ports.notice?.(input, payload, sources) : ports.notice?.(input, payload)) ?? Promise.resolve();
               await deliver.catch(ports.warn);
+              if (notice.actionFailures?.length || notice.issue) {
+                await ports.rejectRouting?.(input).catch(ports.warn);
+              }
             }
           }
         }
@@ -1098,6 +1108,7 @@ export function createAgentBotDuplex(ownerBurstMs = 0) {
       if (error instanceof RebatchOwnerInputs || error instanceof DeferredObservation && !retriedBackground) throw error;
       if (!chat.controller.signal.aborted) {
         ports.warn(error);
+        if (decisionProduced) await ports.rejectRouting?.(input).catch(ports.warn);
         if (canRetryRouting && await ports.failRouting?.(input, routingFailureIssue(error)).catch(failure => {
           ports.warn(failure);
           return false;
@@ -1183,6 +1194,11 @@ export function createAgentBotDuplex(ownerBurstMs = 0) {
           }
         }
         if (input && received !== 'duplicate') {
+          const carried = (await ports.carryoverInputs?.(input).catch(error => {
+            ports.warn(error);
+            return [];
+          })) ?? [];
+          for (const entry of carried) enqueueRoute(scope, entry, ports);
           enqueueRoute(scope, input, ports);
         }
       });

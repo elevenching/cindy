@@ -183,7 +183,7 @@ import { createExecutionBridge, pauseExecutionGoal, recentExecutionChats } from 
 import { bindGoal, canBindGoal, deliverySourcesVisible, followUpAgentBotGoals } from './agentBotGoalFollowUpCore.js';
 import { createAgentBotRoutingRuntimePool } from './agentBotRoutingRuntime.js';
 import { resolveAgentBotMainChatRoute, resolveAgentBotModelImageSupport, selectAgentBotMainChatSelection, type AgentBotMainChatSelection } from './agentBotMainChatRoute.js';
-import { agentBotPreparation, routeAgentBotBatch, routeAgentBotInput, type AgentBotRoutingOptions } from './agentBotRoutingHistory.js';
+import { agentBotPreparation, discardAgentBotRoutingSession, routeAgentBotBatch, routeAgentBotInput, type AgentBotRoutingOptions } from './agentBotRoutingHistory.js';
 import { createNativeActivityTurnWaiters, NativeActivityIdleTimeout, publishRetriedNativeActivityReply } from './agentBotNativeTurn.js';
 import { createAgentBotIdleArchiveScheduler } from './agentBotIdleArchive.js';
 import { cleanupSessionRuntimeForTerminalStatus } from '../localDb/sessionRuntimeCleanup.js';
@@ -22668,7 +22668,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           }).catch(() => {});
         },
         onDecision: steer => agentBotDuplex.onDecision(sessionId, steer),
-        scopeClarification: t('bots.activity.routingFailure.scope'),
         onRepair: reason => log.info('Agent Bot decision repair', { reason }),
         onDecisionFailure: details => log.warn('Agent Bot decision rejected', details),
         participantModels: await participantModels(currentBuddy),
@@ -22766,6 +22765,40 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             : meta.state === 'running' ? { rootId: meta.rootId } : {}) });
         }
         return pending;
+      },
+      carryoverInputs: async input => {
+        if (retry || !send || activityReceipt || systemEvent || review || manualReply
+          || send.activityRootId || send.referencedGoalId || send.replyToClientId) return [];
+        const rows = await owner.db.select({
+          id: messages.clientId, role: messages.role, content: messages.content, meta: messages.agentMeta,
+        }).from(messages).where(and(eq(messages.sessionId, sessionId), isNull(messages.rewindAt),
+          start.session.clearedAt === null ? undefined : gt(messages.createdAt, start.session.clearedAt)))
+          .orderBy(desc(messages.createdAt), desc(messages.id)).limit(12);
+        owner.assertCurrent();
+        const candidates: { id: string; content: string; failureId: string }[] = [];
+        for (const row of rows) {
+          if (!row.id || row.id === input.clientId) continue;
+          const meta = readParallelBuddyMeta(row.meta);
+          if (row.role !== 'user' || meta?.surface !== 'agent-duplex' || meta.state !== 'failed'
+            || !meta.routingFailure || meta.targets?.length || meta.receipt || meta.systemEvent) break;
+          candidates.push({ id: row.id, content: row.content, failureId: meta.routingFailure.id });
+        }
+        const carried = [];
+        for (const item of candidates.reverse()) {
+          const failureId = item.failureId;
+          if (!await updateAgentBotInput(owner, sessionId, item.id, meta => retryAgentBotRouting(meta, failureId))) continue;
+          await broadcastMessageAgentMetaUpdate(sessionId, item.id, ownerScope)
+            .catch(() => log.warn('Agent Bot routing carry-over update deferred'));
+          const body = readAgentBotInputBody(item.content);
+          carried.push({
+            clientId: item.id, text: extractPlainText(item.content),
+            ...(body.referencedGoalId && { referencedGoalId: body.referencedGoalId }),
+            ...(body.activityRootId && { activityRootId: body.activityRootId }),
+            ...(body.replyQuote?.clientId && { replyToClientId: body.replyQuote.clientId }),
+            ...(body.duplexAttachments?.length && { attachmentNames: body.duplexAttachments.map(file => file.name) }),
+          });
+        }
+        return carried;
       },
       restoreActivities: async () => {
         await assertCurrent();
@@ -23076,6 +23109,18 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           || t('bots.activity.routingUnavailable');
         const reply = notice.reply && publicReply(notice.reply);
         const issue = notice.issue && t('bots.activity.decision.' + notice.issue);
+        if (notice.actionFailures?.length) {
+          log.warn('Agent Bot actions rejected', {
+            inputId: input.clientId,
+            failures: notice.actionFailures.map(failure => ({
+              tool: failure.tool,
+              errorCode: failure.errorCode,
+              ...(failure.goalId && { goalId: failure.goalId }),
+              ...(failure.taskId && { taskId: failure.taskId }),
+              reason: failure.reason.replace(/[\[\]<>\r\n]/g, ' ').trim().slice(0, 240),
+            })),
+          });
+        }
         const actionFailureText = notice.actionFailures?.length
           ? [
             t('bots.activity.actionFailure.heading'),
@@ -23117,6 +23162,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         await broadcastMessageAgentMetaUpdate(sessionId, input.clientId, ownerScope)
           .catch(() => log.warn('Agent Bot routing failure update deferred'));
         return true;
+      },
+      rejectRouting: async () => {
+        await discardAgentBotRoutingSession(ownerScopedUserDataPath('agent-bot-discriminators'),
+          [sessionId, start.botId, start.session.clearedAt]);
       },
       beginDecision: async input => {
         if (await updateAgentBotInput(owner, sessionId, input.clientId, meta =>
