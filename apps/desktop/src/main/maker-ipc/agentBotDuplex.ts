@@ -1,3 +1,4 @@
+import { reviewRules } from './agent-bot-rules/goalRules.js';
 import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { HostToolRun, LocalAgentRuntime } from '../local-agent/server.js';
@@ -36,8 +37,7 @@ export function agentBotMergedReplyInstruction(inputs: readonly (Input & { part?
     request: index + 1, inputId: inputs[index]!.clientId, text: part ?? text, ...(attachmentNames?.length && { attachmentNames }),
   }));
   return [
-    'Cindy will publish only the answer to this turn. Give one complete answer that explicitly addresses every earlier request listed below and the current request at the end of this message.',
-    'Treat the listed text as earlier owner requests in this unpublished batch. If the owner explicitly corrected or replaced a requirement, follow the correction and say what it supersedes when clarification is needed. Do not assume that an earlier draft was sent.',
+    reviewRules.merged,
     'Before a combined reply, call buddy_activity action=reply_scope. Use message_kind=chat for conversation, delivery for a verified result, progress for an update, question to ask, or attention for a blocker. Set input_ids to every covered input ID including this final input: ' + lastInputId,
     'Earlier requests in order: ' + JSON.stringify(earlier),
   ].join('\n');
@@ -335,7 +335,7 @@ interface Chat {
 const MAX_ACTIVE = 4;
 const BACKGROUND_FAIRNESS_MS = 10_000;
 const BACKGROUND_DECISION_TIMEOUT_MS = 45_000;
-const BACKGROUND_USER_GRACE_MS = 1_500;
+const REBATCH_GRACE_MS = 1_500;
 
 function routingFailureIssue(error: unknown): AgentBotRoutingIssue {
   const code = (error as { code?: unknown } | null)?.code;
@@ -361,18 +361,15 @@ function steerPendingOwner(chat: Chat) {
 async function observeBackground<T>(chat: Chat, decide: (signal: AbortSignal) => Promise<T>) {
   const controller = new AbortController();
   const signal = AbortSignal.any([chat.controller.signal, controller.signal, AbortSignal.timeout(BACKGROUND_DECISION_TIMEOUT_MS)]);
-  let grace: ReturnType<typeof setTimeout> | undefined;
-  chat.yieldBackground = () => {
-    grace ??= setTimeout(() => controller.abort(), BACKGROUND_USER_GRACE_MS);
-  };
+  chat.yieldBackground = () => controller.abort();
   if (chat.decisions.some(job => job.ownerDecision)) chat.yieldBackground();
   try {
+    signal.throwIfAborted();
     return await decide(signal);
   } catch (error) {
     if (signal.aborted && !chat.controller.signal.aborted) throw new DeferredObservation();
     throw error;
   } finally {
-    if (grace) clearTimeout(grace);
     chat.yieldBackground = undefined;
   }
 }
@@ -1352,8 +1349,8 @@ export async function runAgentBotModel(
       rebatch = true;
       if (!sent) return runtime.prepareNextBatch?.();
       observe?.preview?.clear();
-      grace = setTimeout(abort, BACKGROUND_USER_GRACE_MS);
-      const text = JSON.stringify({ source: 'inbox', instruction: 'A new user message arrived. End this draft now with {}. Both inputs will follow together for one decision.' });
+      grace = setTimeout(abort, REBATCH_GRACE_MS);
+      const text = JSON.stringify({ source: 'inbox', instruction: reviewRules.rebatch });
       void runtime.call('steer', { parts: [{ type: 'text', text }] }).catch(abort);
     });
     if (rebatch) throw new RebatchOwnerInputs();

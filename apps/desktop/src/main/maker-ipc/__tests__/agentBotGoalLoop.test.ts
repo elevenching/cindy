@@ -1115,3 +1115,34 @@ it('reserves one round before dispatch so a crash reuses the same continuation i
   expect(ports.review).toHaveBeenCalledTimes(1);
   expect((await readAgentBotGoalLoop(owner(), 'lead', ROOT))?.progress.retryAttempts).toBe(1);
 });
+
+it('discards a private missing receipt assessment overtaken by a delivery without spending an attempt', async () => {
+  insertGoal({ afterDelivery: 'closeout_and_archive' });
+  await seedLoop('closeout_and_archive');
+  let facts = baseFacts({ executionState: 'missing_receipt', executionKey: 'earlier' });
+  const closeout = vi.fn(async () => ({ status: 'archived' as const, archived: true }));
+  const review = vi.fn(async () => {
+    if (facts.executionKey === 'earlier') {
+      facts = baseFacts();
+      return JSON.stringify({ action: 'wait_user', summary: '回执未到' });
+    }
+    return JSON.stringify({ action: 'closeout_and_archive', summary: 'Evidence sufficient', reply: 'Verified result' });
+  });
+  const fixture = runtimeFor({ facts: async () => facts, review, closeout });
+  await fixture.runtime.advance(ROOT);
+  await fixture.runtime.advance(ROOT);
+  expect(fixture.publish).not.toHaveBeenCalled();
+  expect(closeout).toHaveBeenCalledTimes(1);
+  expect(closeout).toHaveBeenCalledWith(expect.objectContaining({ decision: expect.objectContaining({ reply: 'Verified result' }) }));
+  expect(await readAgentBotGoalLoop(owner(), 'lead', ROOT)).toMatchObject({ state: 'satisfied', progress: { attempts: 1, retryAttempts: 0 } });
+});
+
+it('does not issue a user alert when the receipt changes between a decision and publication', async () => {
+  insertGoal({ afterDelivery: 'closeout' });
+  await seedLoop('closeout');
+  const facts = vi.fn().mockResolvedValueOnce(baseFacts()).mockResolvedValueOnce(baseFacts())
+    .mockResolvedValue(baseFacts({ executionKey: 'new', executionState: 'pending' }));
+  const fixture = runtimeFor({ facts, review: async () => JSON.stringify({ action: 'wait_user', summary: '旧问题' }), closeout: vi.fn() });
+  await fixture.runtime.advance(ROOT);
+  expect(fixture.publish).not.toHaveBeenCalled();
+});

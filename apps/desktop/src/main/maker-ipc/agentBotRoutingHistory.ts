@@ -32,6 +32,7 @@ import {
 } from './agentBotDirect.js';
 import {
   createAgentBotTurnProposalBuffer,
+  type LookupChatMessages,
   evaluateEmbeddedActionList,
   evaluateEmbeddedAgentBotActions,
   splitEmbeddedAgentBotActions,
@@ -120,9 +121,12 @@ function sessionToolChanges(tools: DirectTools, previous: ToolIndex | undefined,
   const profile = previous?.assistant === assistant ? {} : { assistant: tools.assistant };
   if (!user) return { index: { ...previous, assistant }, payload: profile };
   const projects = digest(tools.projects);
-  const tasks = Object.fromEntries(tools.tasks.map(task => [task.sessionId, digest(task)]));
+  const visibleTasks = tools.tasks.map(task => task.archived
+    ? { activityId: task.activityId, sessionId: task.sessionId, title: task.title, phase: task.phase, archived: true }
+    : task);
+  const tasks = Object.fromEntries(visibleTasks.map(task => [task.sessionId, digest(task)]));
   const priorTasks = previous?.tasks;
-  const taskUpdates = tools.tasks.filter(task => priorTasks?.[task.sessionId] !== tasks[task.sessionId]);
+  const taskUpdates = visibleTasks.filter(task => priorTasks?.[task.sessionId] !== tasks[task.sessionId]);
   const removedTaskIds = Object.keys(priorTasks ?? {}).filter(id => !Object.hasOwn(tasks, id));
   return {
     index: { assistant, projects, tasks },
@@ -131,7 +135,7 @@ function sessionToolChanges(tools: DirectTools, previous: ToolIndex | undefined,
       ...(!previous?.projects && { sessionId: tools.sessionId }),
       ...(previous?.projects !== projects && { projects: tools.projects }),
       ...(!priorTasks || taskUpdates.length + removedTaskIds.length > tools.tasks.length
-        ? { tasks: tools.tasks }
+        ? { tasks: visibleTasks }
         : { ...(taskUpdates.length && { taskUpdates }), ...(removedTaskIds.length && { removedTaskIds }) }),
     },
   };
@@ -188,6 +192,7 @@ function activitySkeleton(activity: ActivitySummary, count: number) {
 
 export interface AgentBotRoutingOptions {
   sessionTools?: DirectTools;
+  lookupMessages?: LookupChatMessages;
   previewReply?(inputId: string, text?: string): void;
   onDecision?(steer: () => void): () => void;
   executionResult?: { results: DirectResult[]; pending: string[] };
@@ -415,6 +420,7 @@ function createBufferForEvent(
     hasCurrentAttachments: Boolean(options.attachments?.some(item => item.available)),
     participantModels: options.participantModels,
     sessionTools: options.sessionTools ?? EMPTY_SESSION_TOOLS,
+    lookupMessages: options.lookupMessages,
     followUpReceipt: options.receipt,
   });
 }

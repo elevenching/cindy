@@ -434,7 +434,7 @@ it('resets evidence indexes after compaction, patches only changed fields and av
   const messages = Array.from({ length: 40 }, (_, i) => ({
     id: 'm' + i, text: '甲'.repeat(720), position: i + 1, role: 'assistant' as const, rootIds: ['采购'],
   }));
-  const turns = [{ rootId: '采购', inputId: 'a', ownerText: '旧任务' }];
+  const turns = [{ rootId: '采购', inputId: 'm35', ownerText: '旧任务' }];
   const previous = { ...activities[0]!, updatedAt: 1, conclusion: '旧结论' };
   const watermarks = new Map([['采购', 1], ['运输', 6]]);
   const base = { messages, turns, watermarks, activities: [previous, activities[1]!] };
@@ -450,7 +450,7 @@ it('resets evidence indexes after compaction, patches only changed fields and av
   expect(payloads[1].watermarkChanges).toEqual({ 采购: 2, 运输: null });
   expect(payloads[2].activityEvents).toMatchObject([{ id: '采购', note: null }]);
   expect(payloads[3]).toMatchObject({ reanchoredAfterCompaction: true, watermarks: { 采购: 1, 运输: 6 } });
-  expect(payloads[3].messageUpdates).toHaveLength(40);
+  expect(payloads[3].messageUpdates).toEqual(messages.slice(-30));
   expect(payloads[3].turnUpdates).toHaveLength(1);
   expect(payloads[4].messageUpdates).toEqual([]);
 });
@@ -948,7 +948,7 @@ it('lets a new owner message interrupt a slow read-only observation and includes
     await vi.advanceTimersByTimeAsync(16_000);
     expect(h.trace).toEqual(['receive slow']);
     await h.submit('user');
-    await vi.advanceTimersByTimeAsync(1600);
+    await vi.advanceTimersByTimeAsync(0);
     expect(h.batches).toEqual([['slow', 'user']]);
     expect(h.trace.filter(item => item.startsWith('skip'))).toEqual(['skip slow', 'skip user']);
     expect(h.trace.some(item => item.startsWith('settle'))).toBe(false);
@@ -1185,12 +1185,12 @@ it('offers an old split quote for one event only and keeps the checkpoint within
   expect(payload.messageUpdates[0]).not.toHaveProperty('replyToClientId');
   const file = (await readdir(request.directory))[0]!;
   const saved = JSON.parse(await readFile(path.join(request.directory, file), 'utf8'));
-  expect(saved.windowFrom).toBe(2);
+  expect(saved.windowFrom).toBe(72);
   expect(saved.offeredMessages).not.toHaveProperty('old');
-  expect(f.samples[0]).toMatchObject({ windowCount: 100, floor: 2, anchorChars: f.calls[0]!.length });
+  expect(f.samples[0]).toMatchObject({ windowCount: 30, floor: 72, anchorChars: f.calls[0]!.length });
 });
 
-it.each([[1150, 80], [1300, 70]])('shrinks a large anchor with %i tokens per message to %i rows', async (length, count) => {
+it.each([[4100, 20], [5300, 10]])('shrinks a large anchor with %i tokens per message to %i rows', async (length, count) => {
   const f = await classifier();
   const messages = Array.from({ length: 100 }, (_, i) => ({
     id: 'm' + i, role: 'assistant' as const, position: i + 1, rootIds: [], text: ' a'.repeat(length),
@@ -1227,8 +1227,8 @@ it('checks a legacy full ledger once and rolls forward without reporting window 
   const legacyVisibleIds = vi.fn(async () => new Set(messages.map(message => message.id)));
   await routeAgentBotInput(f.options('second', '继续', { messages: messages.slice(1), legacyVisibleIds }));
   expect(JSON.parse(f.calls[1]!)).toMatchObject({ messageUpdates: [messages[100]], removedMessages: [] });
-  expect(f.samples[1]).toMatchObject({ resumed: true, floor: 2, anchorChars: 0 });
-  await routeAgentBotInput(f.options('third', '继续', { messages: messages.filter(message => message.id !== 'm70'), legacyVisibleIds }));
+  expect(f.samples[1]).toMatchObject({ resumed: true, floor: 72, anchorChars: 0 });
+  await routeAgentBotInput(f.options('third', '继续', { messages: messages.filter(message => message.id !== 'm80'), legacyVisibleIds }));
   expect(f.samples[2]).toMatchObject({ resumed: false, generation: 1 });
   expect(legacyVisibleIds).toHaveBeenCalledOnce();
 });
@@ -1553,6 +1553,16 @@ it('sends the assistant, project and task snapshot once, then only changed rows 
   expect(await send(revised)).toEqual({ projects: [], assistant: revised.assistant });
   expect(await send(revised, true)).toEqual(revised);
   expect(await send({ ...revised, tasks: [] })).toEqual({ tasks: [] });
+});
+
+it('keeps archived task identifiers in the prompt without repeating their full results', async () => {
+  const f = await classifier('你好');
+  const task = { ...sessionTools.tasks[0]!, archived: true, result: 'archived report body', progress: 'old progress' };
+  await routeAgentBotInput(f.options('user', '你好', { sessionTools: { ...sessionTools, tasks: [task] } }));
+  const [reference] = JSON.parse(f.calls[0]!).sessionTools.tasks;
+  expect(reference).toMatchObject({ sessionId: task.sessionId, activityId: task.activityId, title: task.title, archived: true });
+  expect(reference).not.toHaveProperty('progress');
+  expect(reference).not.toHaveProperty('result');
 });
 
 it('never uses the cached task list as permission to open a removed task', async () => {

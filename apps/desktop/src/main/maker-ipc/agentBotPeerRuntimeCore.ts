@@ -1,3 +1,4 @@
+import { reviewRules } from './agent-bot-rules/goalRules.js';
 import { randomUUID } from 'node:crypto';
 import { and, desc, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
 import type { BuddyActivityView } from '../../shared/buddyActivity.js';
@@ -978,8 +979,7 @@ export function buildPeerConsultationPrompt(input: {
   liveSnapshot?: unknown;
 }): string {
   return [
-    'Your coordinating peer activity asked for a read-only consultation.',
-    'Answer concisely and accurately based strictly on your existing conversation history and the host-verified live snapshot provided below. Do not invoke tools, modify files, or publish directly to the main chat.',
+    reviewRules.consultation,
     JSON.stringify({
       coordinatorTitle: input.coordinatorTitle,
       userRequest: input.userRequestText,

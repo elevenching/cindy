@@ -156,8 +156,14 @@ it('reads a bounded visible main chat in order including the end of proposals an
   put('future', 'user', 'not yet', tagged('first'));
   const owner = { db, assertCurrent() {} };
   const index = await readAgentBotEventIndex(owner, 'lead', 10, 'current');
-  expect(index.messages).toHaveLength(108);
-  expect(index.messages[0]?.id).toBe('m240');
+  expect(index.messages).toHaveLength(38);
+  expect(index.messages[0]?.id).toBe('m310');
+  expect(await index.lookupMessages({ query: '先给方案' })).toMatchObject([{ message_id: 'first', goal_ids: ['first'] }]);
+  expect(await index.lookupMessages({ id: 'first' })).toMatchObject([{ text: '先给方案' }]);
+  for (const id of ['private-command', 'cleared', 'recovery', 'system', 'relay', 'private', 'streaming', 'other', 'removed', 'current', 'future']) {
+    expect(await index.lookupMessages({ id }), id).toEqual([]);
+  }
+  expect(await index.lookupMessages({ query: 'secret' })).toEqual([]);
   const quoted = await readAgentBotEventIndex(owner, 'lead', 10, 'current', 'first');
   expect(quoted.messages.map(message => message.id)).toEqual(['first', ...index.messages.map(message => message.id)]);
   expect(quoted.watermarks).toEqual(index.watermarks);
@@ -4062,6 +4068,22 @@ it.each([false, true])('preserves the idle timeout for direct review without res
   expect((await service.listDuplexProjects('lead', ports))[0]?.delivery?.uncertain).toBe(true);
   expect(fixture.starts).toEqual([task.sessionId]);
   expect(fixture.input.size).toBe(0);
+});
+
+it('persists a private goal receipt exactly once and keeps it private across delivery recovery', async () => {
+  const f = await directFixture();
+  expect(await f.service.reportDirectReceipt(f.caller, 'lead', 'done', 'evidence', f.ports)).toBe(true);
+  await f.terminal();
+  const result = f.review.mock.calls[0]![0];
+  const publish = vi.fn().mockRejectedValueOnce(new Error('interrupted')).mockResolvedValue(undefined);
+  const ports = { ...f.ports, publish };
+  await expect(f.service.resolveDirectResult(result, { goalReceipt: 'evidence' }, ports)).rejects.toThrow('interrupted');
+  const restart = createBuddyActivityService();
+  await restart.recoverDelivery(ports, () => { throw new Error('recovery'); });
+  expect(publish).toHaveBeenCalledTimes(2);
+  for (const call of publish.mock.calls) expect(call[7]).toBe(true);
+  expect(publish.mock.calls[0]![1]).toEqual(publish.mock.calls[1]![1]);
+  expect(await restart.resolveDirectResult(result, 'duplicate', ports)).toBe(false);
 });
 
 it('binds direct work to its assistant, holds the private result across restart and delivers once', async () => {

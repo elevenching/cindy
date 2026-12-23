@@ -733,7 +733,28 @@ export async function readAgentBotEventIndex(
     owner.assertCurrent();
     return new Set(ids.map(row => row.id));
   };
-  return { messages: indexedFlat, watermarks, legacyVisibleIds,
+  const lookupMessages = async (filter: { id: string } | { query: string }) => {
+    owner.assertCurrent();
+    const exact = 'id' in filter;
+    const found = await owner.db.select({ id: mainChatId, role: messages.role, content: messages.content,
+      meta: messages.agentMeta, at: messages.createdAt }).from(messages)
+      .where(and(visible, mainChatMessage, sql`${mainChatId} <> ${inputId}`,
+        exact ? eq(mainChatId, filter.id) : sql`instr(lower(${messages.content}), lower(${filter.query})) > 0`))
+      .orderBy(desc(position)).limit(exact ? 1 : 32);
+    owner.assertCurrent();
+    return found.flatMap(row => {
+      if (!row.id || isAgentBotActivityInputId(row.id) || isSyntheticTriggerContent(row.content)) return [];
+      const meta = readParallelBuddyMeta(row.meta);
+      if (meta?.state === 'accepted') return [];
+      const text = extractPlainText(row.content).trim();
+      const index = exact ? 0 : text.toLowerCase().indexOf(filter.query.toLowerCase());
+      if (!text || index < 0) return [];
+      const goal_ids = meta?.surface === 'agent-duplex' ? parallelBuddyTargets(meta).map(item => item.rootId) : [];
+      return [{ message_id: row.id, role: row.role, created_at: row.at, goal_ids,
+        text: exact ? text : text.slice(Math.max(0, index - 80), index + 180) }];
+    }).slice(0, 8);
+  };
+  return { messages: indexedFlat, watermarks, legacyVisibleIds, lookupMessages,
     turns: indexAgentBotTurns(rows, routingWindowEnabled && rows.length >= routingHistoryLimit) };
 }
 

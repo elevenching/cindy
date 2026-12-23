@@ -1539,7 +1539,7 @@ it('keeps the same native thread and sends only new messages after a large origi
     await routeAgentBotInput({ ...options, messages: [...messages, direct], input: { clientId: 'second', text: '继续' } });
     expect(opened[1]?.key).toBe(opened[0]?.key);
     expect(opened[1]?.resume).toBe('native-1');
-    expect(JSON.parse(payloads[0]!).messageUpdates).toEqual(messages.slice(-100));
+    expect(JSON.parse(payloads[0]!).messageUpdates).toEqual(messages.slice(-30));
     expect(JSON.parse(payloads[1]!).removedMessages).toEqual([]);
     expect(JSON.parse(payloads[1]!).messageUpdates).toEqual([direct]);
     await routeAgentBotInput({ ...options, messages: [direct], input: { clientId: 'third', text: '继续' } });

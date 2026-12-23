@@ -423,3 +423,11 @@ test('noAdHocExecutionPolicyGates blocks scattered forceConfirmToolCall, destruc
   );
   assert.equal(goodAdapter.filter((h) => h.rule === 'noAdHocExecutionPolicyGates').length, 0);
 });
+
+test('keeps private Agent Bot decision instructions in the rule module', () => {
+  const file = 'apps/desktop/src/main/maker-ipc/register.ts';
+  const scan = expression => scanFileSource(file, expression).filter(hit => hit.rule === 'agentBotReviewRules');
+  assert.equal(scan("reviewGoal(owner, parent, root, 'Return only one JSON object with the result.', signal)").length, 1);
+  assert.equal(scan("reviewAgentBotEvent(owner, scope, key, ['Classify the result and reply in Chinese.', data].join(' '), signal)").length, 1);
+  assert.equal(scan("reviewGoal(owner, parent, root, [reviewRules.coordination, JSON.stringify(data)].join(' '), signal)").length, 0);
+});

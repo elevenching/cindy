@@ -51,6 +51,7 @@ export const STRICT_RULES = [
   'noOrdinaryComments',
   'noUnapprovedNativeMessageBox',
   'noAdHocExecutionPolicyGates',
+  'agentBotReviewRules',
 ];
 
 export const RATCHET_RULES = [
@@ -571,7 +572,17 @@ export function scanFileSource(relPath, code) {
     }
   }
 
+  const agentBotRouting = rel.startsWith('apps/desktop/src/main/maker-ipc/') && !rel.includes('/agent-bot-rules/');
   function visit(node) {
+    if (agentBotRouting && ts.isCallExpression(node) && ts.isIdentifier(node.expression)
+      && ['reviewGoal', 'reviewAgentBotEvent'].includes(node.expression.text)) {
+      const instruction = node.arguments[3];
+      const inlineRule = part => ((ts.isStringLiteralLike(part) || ts.isTemplateExpression(part)) && part.getWidth(sf) > 24)
+        || ts.forEachChild(part, inlineRule);
+      if (instruction && inlineRule(instruction)) {
+        add('agentBotReviewRules', lineOf(sf, node), 'Keep Agent Bot review instructions in agent-bot-rules/.');
+      }
+    }
     if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
       const clause = node.importClause;
       const isTypeOnly = Boolean(clause?.isTypeOnly) || (

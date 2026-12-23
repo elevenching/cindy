@@ -346,7 +346,11 @@ export async function evaluateEmbeddedAgentBotActions(
   return { hasActionsFence: true, ...evaluated };
 }
 
+export type LookupChatMessages = (filter: { id: string } | { query: string }) =>
+  Promise<{ message_id: string; text: string; goal_ids: string[]; role: string; created_at: number }[]>;
+
 export interface MainChatToolContext {
+  lookupMessages?: LookupChatMessages;
   inputId: string;
   inputText: string;
   lockedGoalId?: string;
@@ -438,6 +442,24 @@ export function createAgentBotTurnProposalBuffer(context: MainChatToolContext) {
       }
     }
 
+    if (name === 'search_reference') {
+      const query = trimText(rawArgs.query, 120)?.toLowerCase();
+      if (!query || context.receipt || context.observeOnly) return reject('INVALID_ARGS', 'Search requires a user query.');
+      const kind = rawArgs.kind;
+      const matches = (text: string) => text.toLowerCase().includes(query);
+      const goals = !kind || kind === 'goal' ? [
+        ...context.activities.filter(item => matches(item.goal)).map(item => ({ goal_id: item.id, title: item.goal })),
+        ...(context.archivedGoals ?? []).filter(item => matches(item.title)).map(item =>
+          ({ goal_id: item.id, title: item.title, archived: true })),
+      ].slice(0, 8) : [];
+      const tasks = !kind || kind === 'task' ? context.sessionTools.tasks.filter(item =>
+        matches(item.title) || matches(item.projectPath ?? '') || matches(item.phase)).slice(0, 8).map(item =>
+        ({ task_id: item.sessionId, goal_id: item.activityId, title: item.title, phase: item.phase })) : [];
+      const messages = (!kind || kind === 'message') && context.lookupMessages
+        ? await context.lookupMessages({ query }) : [];
+      return { ok: true, data: { goals, tasks, messages } };
+    }
+
     if (name === 'read_reference') {
       const kind = rawArgs.kind;
       const id = trimText(rawArgs.id, 256);
@@ -486,6 +508,10 @@ export function createAgentBotTurnProposalBuffer(context: MainChatToolContext) {
         };
       }
       const message = messageMap.get(id);
+      if (!message && context.lookupMessages && !context.receipt && !context.observeOnly) {
+        const [older] = await context.lookupMessages({ id });
+        if (older) return { ok: true, data: { ...older, quotable: false } };
+      }
       if (!message) return reject('NOT_FOUND', 'Message ID not found.');
       return {
         ok: true,

@@ -182,7 +182,7 @@ interface ActivityContext {
   missingReceipt?: { inputId: string; outputId?: string; sessionId: string; nativeFailure?: boolean;
     needsAction?: boolean; actionDelivered?: boolean; unverifiedAnswer?: string };
   publication?: { sessionId: string; text: string; sourceRevision: number; conclusion?: string; outputId?: string;
-    failed?: boolean; uncertain?: boolean; includes?: { id: string; revision: number; rootId?: string; inputIds?: string[] }[];
+    goalReceipt?: true; failed?: boolean; uncertain?: boolean; includes?: { id: string; revision: number; rootId?: string; inputIds?: string[] }[];
     replyToClientId?: string; turnId?: string };
   currentReply?: BuddyActivityCurrentReply & { sessionId: string; text: string; conclusion: string; sourceRevision: number };
 }
@@ -445,7 +445,7 @@ interface Ports {
     stillNeeded?: () => boolean | Promise<boolean>, replyToClientId?: string,
     duplexSources?: { rootId: string; inputIds: string[]; messageKind?: AgentBotMessageKind; turnId?: string;
       coveredGoals?: { rootId: string; inputIds: string[] }[] },
-    questionSource?: BuddyActivityQuestionSource): Promise<void>;
+    questionSource?: BuddyActivityQuestionSource, internal?: true): Promise<void>;
   closeout?(input: { sessionId: string; parentSessionId: string; finishedReportAt: number; botId: string }): void;
 }
 
@@ -892,10 +892,16 @@ async function deliverResult(ports: ReceiptPorts, row: Row) {
   if (duplex) {
     const coveredGoals = publication.includes?.flatMap(item => item.rootId && item.inputIds?.length
       ? [{ rootId: item.rootId, inputIds: item.inputIds }] : []);
-    await ports.publish(publication.sessionId, resultClientId(row), publication.text,
-      verifiedRecipient, parallelReplyToClientId, { rootId: duplex.rootId, inputIds: duplex.inputIds,
-        ...(coveredGoals?.length && { coveredGoals }),
-        ...(publication.turnId && { turnId: publication.turnId }) });
+    const sources = { rootId: duplex.rootId, inputIds: duplex.inputIds,
+      ...(coveredGoals?.length && { coveredGoals }),
+      ...(publication.turnId && { turnId: publication.turnId }) };
+    if (publication.goalReceipt) {
+      await ports.publish(publication.sessionId, resultClientId(row), publication.text,
+        verifiedRecipient, parallelReplyToClientId, sources, undefined, true);
+    } else {
+      await ports.publish(publication.sessionId, resultClientId(row), publication.text,
+        verifiedRecipient, parallelReplyToClientId, sources);
+    }
   } else {
     await ports.publish(publication.sessionId, resultClientId(row), publication.text, verifiedRecipient, parallelReplyToClientId);
   }
@@ -2053,6 +2059,8 @@ export function createBuddyActivityService() {
         projectScope: ctx.projectPath ?? null,
         direct: Boolean(ctx.duplex?.direct),
         directResult: directResult(row, ctx),
+        receiptPending: Boolean(ctx.duplex?.direct && !row.completionDeliveredAt && view.phase === 'reviewing'
+          && (ctx.publication || ctx.finishedReportAt !== undefined)),
         held: ctx.directHeld === true,
         goal: row.objective,
         activityId: id,
@@ -2268,7 +2276,7 @@ export function createBuddyActivityService() {
     return receipt.ok;
   }
 
-  async function resolveDirectResult(result: DirectResult, reply: string | { hold: true }, ports: ReceiptPorts,
+  async function resolveDirectResult(result: DirectResult, reply: string | { hold: true } | { goalReceipt: string }, ports: ReceiptPorts,
     included: readonly DirectResult[] = [], signal?: AbortSignal) {
     return reconcileExclusive(result.activityId, async () => {
       const row = await readById(ports.db, result.activityId);
@@ -2285,12 +2293,13 @@ export function createBuddyActivityService() {
         return false;
       }
       signal?.throwIfAborted();
-      if (typeof reply === 'object') {
+      if (typeof reply === 'object' && 'hold' in reply) {
         if (ctx.directHeld) return true;
         await updateActivity(ports, row, { contextRefsJson: JSON.stringify({ ...ctx, directHeld: true }) });
         return true;
       }
-      if (!reply.trim()) return false;
+      const text = typeof reply === 'string' ? reply : reply.goalReceipt;
+      if (!text.trim() || (typeof reply !== 'string' && included.length)) return false;
       for (const item of included) {
         const other = await readById(ports.db, item.activityId);
         ports.assertCurrent();
@@ -2306,7 +2315,8 @@ export function createBuddyActivityService() {
       const conclusion = ctx.conclusion ?? (deliveredByVisibleAnswer ? result.conclusion ?? visibleAnswer : undefined);
       const completed = await moveActivity(ports, row, {
         ...ctx, ...(conclusion !== undefined && { conclusion }), directHeld: undefined, checkpoint: undefined, missingReceipt: undefined,
-        publication: { sessionId: result.parent, text: reply, conclusion, sourceRevision: result.revision,
+        publication: { sessionId: result.parent, text, conclusion, sourceRevision: result.revision,
+          ...(typeof reply !== 'string' && { goalReceipt: true as const }),
           uncertain: Boolean(result.failed || ctx.checkpoint?.nativeFailure || ctx.checkpoint?.idleTimeout
             || (ctx.missingReceipt && !deliveredByVisibleAnswer)),
           failed: result.failed, includes: included.map(item => ({ id: item.activityId, revision: item.revision,

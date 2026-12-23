@@ -21,6 +21,7 @@ import {
 } from '../agentBotMainChatTools.js';
 import {
   createDirectReplyPreview,
+  mainChatNotice,
   directToolInstructions,
 } from '../agentBotDirect.js';
 import { createAgentBotDuplex, RebatchOwnerInputs, type AgentBotDuplexPorts } from '../agentBotDuplex.js';
@@ -86,7 +87,7 @@ describe('Agent Bot main-chat allowlist and freeze guard', () => {
     expect(isAllowedDurableDiscriminatorTools(AGENT_BOT_MAIN_CHAT_TOOL_SPECS)).toBe(true);
     expect(isAllowedDurableDiscriminatorTools(AGENT_BOT_MAIN_CHAT_READ_TOOL_SPECS)).toBe(true);
     expect(AGENT_BOT_MAIN_CHAT_READ_TOOL_SPECS.map(tool => tool.name)).toEqual([...AGENT_BOT_MAIN_CHAT_READ_TOOL_NAMES]);
-    expect(AGENT_BOT_MAIN_CHAT_READ_TOOL_SPECS.map(tool => tool.name)).toEqual(['read_reference']);
+    expect(AGENT_BOT_MAIN_CHAT_READ_TOOL_SPECS.map(tool => tool.name)).toEqual(['read_reference', 'search_reference']);
     expect(AGENT_BOT_MAIN_CHAT_ACTION_TOOL_NAMES).toEqual([
       'manage_goal',
       'dispatch_task',
@@ -102,7 +103,27 @@ describe('Agent Bot main-chat allowlist and freeze guard', () => {
   });
 });
 
+it('keeps the answer and any rejected actions in one notice without repeating the clarification', () => {
+  expect(mainChatNotice('已收到', [undefined, '未派发：目标已归档', ' 已收到 '])).toBe('已收到\n\n未派发：目标已归档');
+  expect(mainChatNotice(undefined, ['需要确认'])).toBe('需要确认');
+});
+
 describe('createAgentBotTurnProposalBuffer', () => {
+  it('finds visible history and archived goals without creating any write proposal', async () => {
+    const lookupMessages = vi.fn(async () => [{ message_id: 'm-old', role: 'assistant', text: '旧答复', created_at: 30, goal_ids: [] }]);
+    const buffer = makeBuffer({ lookupMessages });
+    expect(await buffer.invoke('search_reference', { query: 'ARCHIVED' })).toMatchObject({
+      ok: true, data: { goals: [{ goal_id: 'goal-old', archived: true }], messages: [{ message_id: 'm-old' }] },
+    });
+    expect(await buffer.invoke('read_reference', { kind: 'message', id: 'm-old' })).toMatchObject({
+      ok: true, data: { text: '旧答复', quotable: false },
+    });
+    expect(await buffer.invoke('search_reference', { query: '  ' })).toMatchObject({ ok: false });
+    expect(await makeBuffer({ receipt: true, lookupMessages }).invoke('search_reference', { query: 'old' })).toMatchObject({ ok: false });
+    expect(lookupMessages).toHaveBeenCalledTimes(2);
+    expect(buffer.hasProposals()).toBe(false);
+  });
+
   it('reads references without staging mutations', async () => {
     const buffer = makeBuffer();
     const goal = await buffer.invoke('read_reference', { kind: 'goal', id: 'goal-a' });
@@ -382,7 +403,7 @@ describe('routeAgentBotInput with useMainChatTools', () => {
     expect(directToolInstructions).toContain('follow_ups');
     expect(directToolInstructions).toContain('manage_goal');
     expect(directToolInstructions).toContain('open_task');
-    expect(directToolInstructions).toContain('When emitting dispatch_task, include a concise, non-empty reply');
+    expect(directToolInstructions).toContain('search_reference');
     expect(directToolInstructions).toContain('When eventRules specifies an internal event contract');
     expect(directToolInstructions).toContain('Make replies self-contained and proportional to complexity.');
     expect(directToolInstructions).toContain('Indexes persist until replaced/removed:');

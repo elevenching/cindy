@@ -137,6 +137,17 @@ export const AGENT_BOT_MAIN_CHAT_TOOL_SPECS: readonly AgentBotToolSpec[] = [
     },
   },
   {
+    name: 'search_reference' satisfies AgentBotMainChatToolName,
+    description: 'Read-only keyword lookup in this chat. Returns goal, task and visible message references. Results are background only.',
+    parameters: {
+      type: 'object', additionalProperties: false, required: ['query'],
+      properties: {
+        query: { type: 'string', minLength: 1, maxLength: 120 },
+        kind: { type: 'string', enum: ['goal', 'task', 'message'] },
+      },
+    },
+  },
+  {
     name: 'control_goal' satisfies AgentBotMainChatToolName,
     description: 'Stage an explicit goal lifecycle control (closeout_only, closeout, archive_only, cancel, restore or status lookup). Requires explicit user authorization and commits only after the turn completes.',
     parameters: {

@@ -2,6 +2,7 @@ export const AGENT_BOT_MAIN_CHAT_TOOL_NAMES = [
   'manage_goal',
   'dispatch_task',
   'read_reference',
+  'search_reference',
   'control_goal',
   'open_task',
   'submit_follow_ups',
@@ -9,6 +10,7 @@ export const AGENT_BOT_MAIN_CHAT_TOOL_NAMES = [
 
 export const AGENT_BOT_MAIN_CHAT_READ_TOOL_NAMES = [
   'read_reference',
+  'search_reference',
 ] as const;
 
 export const AGENT_BOT_MAIN_CHAT_ACTION_TOOL_NAMES = [

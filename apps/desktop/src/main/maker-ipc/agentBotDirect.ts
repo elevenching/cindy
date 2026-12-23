@@ -130,6 +130,11 @@ export function publicReply(text: string) {
   return text.replace(/[\[\]<>]/g, (char, offset) => brackets.has(offset) ? char : ' ').trim();
 }
 
+export function mainChatNotice(reply: string | undefined, details: readonly (string | undefined)[]) {
+  const lines = [...new Set([reply, ...details].map(line => line?.trim()).filter(Boolean))];
+  return lines.join('\n\n');
+}
+
 export function createDirectReplyPreview(
   ids: string[],
   push: (inputId: string, text?: string) => void,

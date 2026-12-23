@@ -1,3 +1,4 @@
+import { reviewRules } from './agent-bot-rules/goalRules.js';
 import type { AgentBotActivityItem, AgentBotCloseoutReason } from '../../shared/agentBotActivities.js';
 import type { BuddyActivityPhase } from '../../shared/buddyActivity.js';
 
@@ -281,10 +282,7 @@ export function formatPeerCoordinationSummaryPrompt(input: {
   summary: PeerBatchSummary;
 }): string {
   return [
-    'All coordinated peer activity operations and host read-back verification have settled for this request.',
-    'Write ONE concise unified summary in the user’s language covering what succeeded, what was already in the target state, what was skipped or blocked (with concrete reasons), and any failures.',
-    'Base every claim strictly on the verified host read-back fields below (outcome, verifiedArchived, currentState, reason, blockers, summary). Never claim unverified completion or archival.',
-    'Do not call manage_activities or coordinate_activities again in this summary turn.',
+    reviewRules.peerSummary,
     JSON.stringify({
       operation: input.operation,
       userRequest: input.userRequestText,
