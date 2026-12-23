@@ -104,6 +104,7 @@ export interface PeerCloseoutCheckExecutionInput {
   status: string | null;
   busy: boolean;
   protected: boolean;
+  retainedProtected?: boolean;
   deliveryVisible: boolean;
   artifactsPresent: boolean;
   phases: readonly string[];
@@ -185,7 +186,9 @@ export function evaluatePeerActivityCloseoutCheck(input: PeerCloseoutCheckInput)
         title: exec.title,
       });
     }
-    if (exec.protected || exec.worktreeStatus === 'protected') {
+    if ((exec.protected || exec.worktreeStatus === 'protected')
+      && !(exec.retainedProtected && !exec.busy && exec.deliveryVisible && exec.artifactsPresent
+        && exec.phases.length && exec.phases.every(phase => phase === 'completed'))) {
       hardBlockers.push({
         code: 'protected_execution',
         sessionId: exec.sessionId,

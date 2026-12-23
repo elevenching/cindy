@@ -1378,6 +1378,25 @@ it('keeps work followed by closeout and collaborative participants on direct exe
   });
 });
 
+it('replays settled closeout reviews with nullable execution without weakening continuation scope', async () => {
+  const review = { status: 'completed', summary: '验收完成。' };
+  const fixture = await classifier(actionsBlock([{ tool: 'submit_review', review: { ...review, execution: null } }]));
+  const options = () => fixture.options('goal-review:replay', '', { sessionTools,
+    goalReview: { rootId: '运输', instructions: '核对收尾' } });
+  await routeAgentBotInput(options());
+  const replay = await routeAgentBotInput(options());
+  expect(fixture.calls).toHaveLength(1);
+  if (!('reply' in replay) || !replay.reply) throw new Error('Missing settled review');
+  expect(readGoalCloseoutDecision(replay.reply, [])).toEqual(review);
+  expect(readGoalCloseoutDecision(JSON.stringify(review), [])).toEqual(review);
+  for (const execution of [false, 1, '', 'S']) {
+    expect(() => readGoalCloseoutDecision(JSON.stringify({ ...review, execution }), ['S'])).toThrow();
+  }
+  for (const execution of [null, undefined, 1, 'unknown']) {
+    expect(() => readGoalCloseoutDecision(JSON.stringify({ ...review, status: 'continue', execution }), ['S'])).toThrow();
+  }
+});
+
 it('isolates a private review from user requests and refuses unauthorized follow-up work', async () => {
   const review = { status: 'pending', summary: '等用户确认。' };
   const fixture = await classifier(actionsBlock([{ tool: 'submit_review', review }]));

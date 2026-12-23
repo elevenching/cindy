@@ -1,5 +1,5 @@
 import { archiveIdleAgentBotActivity, type AgentBotIdleArchiveArgs } from './agentBotIdleArchiveTx.js';
-import { BUDDY_ARCHIVE_GUARD_SQL, EXECUTION_ID, type BuddyArchiveGuard } from '../../../task-management/buddyArchiveGuard.js';
+import { BUDDY_ALREADY_ARCHIVED_SQL, BUDDY_ARCHIVE_GUARD_SQL, EXECUTION_ID, type BuddyArchiveGuard } from '../../../task-management/buddyArchiveGuard.js';
 import { botDmThreadAnchorVisibleSql, botDmThreadAuthoritySql, type BotDmThreadAuthority } from '../../botDmThreadAuthorityCore.js';
 import { createBotLanePermissionTransactions } from './botLanePermissionTx.js';
 import { createBotProfileTransactions } from './botCreateProfileTx.js';
@@ -177,7 +177,7 @@ function dispatchTransaction(db: Database.Database, args: unknown, assertCommit?
       return sessionsRenameTitles(db, txArgs);
     case 'sessions.setStatus':
       return sessionsSetStatus(db, txArgs);
-    case 'agentBot.archiveIdle': return archiveIdleAgentBotActivity(db, txArgs as AgentBotIdleArchiveArgs, BUDDY_ARCHIVE_GUARD_SQL, EXECUTION_ID);
+    case 'agentBot.archiveIdle': return archiveIdleAgentBotActivity(db, txArgs as AgentBotIdleArchiveArgs, BUDDY_ARCHIVE_GUARD_SQL, EXECUTION_ID, BUDDY_ALREADY_ARCHIVED_SQL);
     case 'sessions.setTerminalStatus':
       return sessionsSetTerminalStatus(db, txArgs);
     case 'recentWorkdirs.mergeWindowsIdentity':

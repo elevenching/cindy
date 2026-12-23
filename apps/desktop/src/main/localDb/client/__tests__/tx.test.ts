@@ -642,7 +642,8 @@ describe('db worker tx handlers', () => {
     }, { useInlineWorker });
   });
 
-  it.each([false, true])('atomically archives an idle Agent Bot activity and its exclusive execution (inline=%s)', async useInlineWorker => {
+  it.each([[false, false], [true, false], [false, true], [true, true]] as const)(
+    'atomically archives an idle Agent Bot activity and its exclusive execution (inline=%s, legacy=%s)', async (useInlineWorker, legacy) => {
     await withClient(async client => {
       await client.exec('ALTER TABLE sessions ADD COLUMN last_activity_at INTEGER');
       await client.exec('ALTER TABLE sessions ADD COLUMN hidden_at INTEGER');
@@ -675,7 +676,7 @@ describe('db worker tx handlers', () => {
       await client.exec("INSERT INTO bot_delegations VALUES ('activity:test', 'execution', 'lead', 'bot', 1, 'completed', 105, ?)", [report]);
       const args = {
         parent: 'lead', rootId: 'root', rootInputId: 'root', rootMeta, botId: 'bot', clearedAt: null,
-        lane: { id: 'lane', route: 'route' }, executions: [{ sessionId: 'execution', finishedReportAt: 100 }],
+        lane: { id: 'lane', route: 'route' }, executions: [{ sessionId: 'execution', finishedReportAt: legacy ? 105 : 100 }],
       };
       const archive = (cutoff: number) => client.tx<{ timestamp?: number }>('agentBot.archiveIdle', { ...args, cutoff });
       await client.exec(`INSERT INTO messages (id, session_id, client_id, role, content, created_at, agent_meta)
@@ -699,6 +700,18 @@ describe('db worker tx handlers', () => {
         VALUES ('waiting-answer', 'lane', 'waiting-answer', 'ask_user', '{"status":"pending"}', 190)`);
       await expect(archive(200)).resolves.toMatchObject({ archived: false });
       await client.exec("UPDATE messages SET rewind_at = 200 WHERE id = 'waiting-answer'");
+      if (legacy) {
+        await client.exec("UPDATE bot_delegations SET context_refs_json=json_remove(context_refs_json,'$.finishedReportAt')");
+        await expect(archive(200)).resolves.toMatchObject({ archived: false });
+        const delivery = { turnCompleted: true, buddyParallel: { rootId: 'root', surface: 'agent-duplex', messageKind: 'delivery' } };
+        await client.exec(`INSERT INTO messages (id, session_id, client_id, role, content, created_at, agent_meta, rewind_at)
+          VALUES ('receipt', 'lead', 'buddy-activity:result:test', 'assistant', 'Done', 102, ?, 110)`, [JSON.stringify(delivery)]);
+        await expect(archive(200)).resolves.toMatchObject({ archived: false });
+        await client.exec("UPDATE messages SET rewind_at=NULL WHERE id='receipt'");
+        await client.exec("UPDATE sessions SET user_send_at=106 WHERE id='execution'");
+        await expect(archive(200)).resolves.toMatchObject({ archived: false });
+        await client.exec("UPDATE sessions SET user_send_at=NULL WHERE id='execution'");
+      }
       const archived = await archive(200);
       expect(archived).toMatchObject({ archived: true, sessions: ['execution', 'lane'] });
       expect(await client.queryOne("SELECT status FROM sessions WHERE id = 'execution'")).toEqual({ status: 'archived' });

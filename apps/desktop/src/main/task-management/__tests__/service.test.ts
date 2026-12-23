@@ -102,7 +102,9 @@ it('prioritizes restored, disabled, window_unready, draft, and clear accurately 
     drafts: new Set(['s1']),
     remoteUnknown: true,
   });
-  expect(taskProtectionDetailForBuddyArchive('s1', 200, 'closeout')).toBe('window_unready');
+  expect(taskProtectionDetailForBuddyArchive('s1', 200, 'closeout')).toBe('draft');
+  expect(taskProtectionDetailForBuddyArchive('s1', 200, 'automatic')).toBe('window_unready');
+  expect(taskProtectionForBuddyArchive('s2', 200, 'closeout')).toBe('clear');
 
   h.protection.mockReturnValue({
     ready: true,
@@ -151,8 +153,8 @@ it('prioritizes restored, disabled, window_unready, draft, and clear accurately 
   expect(taskProtectionForBuddyArchive('s1', 200, 'automatic')).toBe('clear');
 });
 
-it('returns window_unready when platform is unconfigured in closeout mode', () => {
+it('allows explicit closeout without a window report but keeps automatic archive disabled', () => {
   configureTaskArchivePlatform(null);
-  expect(taskProtectionDetailForBuddyArchive('s1', 200, 'closeout')).toBe('window_unready');
+  expect(taskProtectionDetailForBuddyArchive('s1', 200, 'closeout')).toBe('clear');
   expect(taskProtectionDetailForBuddyArchive('s1', 200, 'automatic')).toBe('disabled');
 });

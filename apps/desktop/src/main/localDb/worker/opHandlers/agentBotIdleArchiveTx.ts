@@ -22,7 +22,7 @@ export interface AgentBotIdleArchiveArgs {
 }
 
 export function archiveIdleAgentBotActivity(
-  db: Database.Database, args: AgentBotIdleArchiveArgs, guardSql: string, executionIdSql: string,
+  db: Database.Database, args: AgentBotIdleArchiveArgs, guardSql: string, executionIdSql: string, alreadyArchivedSql: string,
 ): { archived: boolean; restored?: true; sessions: string[]; timestamp?: number } {
   return db.transaction(() => {
     const { parent, botId, rootId, rootInputId, rootMeta, clearedAt, lane, cutoff, executions, manual, restoreAt, sourceId, replyId } = args;
@@ -252,11 +252,7 @@ export function archiveIdleAgentBotActivity(
         AND NOT EXISTS (SELECT 1 FROM sessions child WHERE child.created_by_session IS NOT NULL AND child.status = 'active'
           AND json_extract(case when json_valid(child.created_by_session) then child.created_by_session end, '$.sessionId') = s.id)
       GROUP BY s.id HAVING count(*) = 1`);
-    const alreadyArchived = db.prepare(`SELECT 1 FROM sessions s JOIN bot_delegations b ON ${executionIdSql} = s.id
-      WHERE s.id = ? AND s.status = 'archived' AND b.parent_session_id = ? AND b.requesting_bot_id = ?
-        AND b.status = 'completed' AND b.completion_delivered_at IS NOT NULL
-        AND json_extract(b.context_refs_json, '$.phase') = 'completed'
-        AND json_extract(b.context_refs_json, '$.finishedReportAt') = ?`);
+    const alreadyArchived = db.prepare(alreadyArchivedSql);
     const now = Date.now();
     const activeExecutions = [];
     for (const { sessionId, finishedReportAt, recycledPaths } of executions) {

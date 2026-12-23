@@ -5,7 +5,7 @@ import { parallelBuddyTarget } from '../../shared/buddyParallelDm.js';
 import type { AgentBotActivityCloseout, AgentBotActivityItem, AgentBotCloseoutItem } from '../../shared/agentBotActivities.js';
 import type { DbClient } from '../localDb/client/DbClient.js';
 import { messages } from '../localDb/schema.js';
-import { reconcileAgentBotCloseoutTemporaries } from './agentBotActivityCloseout.js';
+import { isProtectedCloseoutRetention, reconcileAgentBotCloseoutTemporaries } from './agentBotActivityCloseout.js';
 import {
   readAgentBotActivityInbox,
   readAgentBotArchiveTime,
@@ -171,6 +171,7 @@ function mapExecutionToCheckInput(
     status: exec.status,
     busy: exec.busy,
     protected: exec.protected,
+    retainedProtected: isProtectedCloseoutRetention(exec.result),
     deliveryVisible,
     artifactsPresent,
     phases,
@@ -458,7 +459,9 @@ export async function runHostDirectPeerCloseout(
       return 'changed';
     }
 
+    const retained = new Set(items.filter(isProtectedCloseoutRetention).map(entry => entry.sessionId));
     for (const sessionId of executionIds) {
+      if (retained.has(sessionId)) continue;
       const releaseResult = await resources.releaseRuntime(sessionId, signal);
       if (releaseResult && releaseResult !== 'absent') {
         outcome = {
@@ -505,7 +508,7 @@ export async function runHostDirectPeerCloseout(
           signal.throwIfAborted();
           if (ports.hasCoordinationJob(correlationId)
             || (item.sessionId && ports.isSessionBusy(item.sessionId))
-            || executionIds.some(id => Boolean(ports.getLiveSession(id)) || ports.isSessionBusy(id))) {
+            || executionIds.some(id => (!retained.has(id) && ports.getLiveSession(id)) || ports.isSessionBusy(id))) {
             throw new Error('The activity became busy before closeout commit.');
           }
         },

@@ -2047,7 +2047,9 @@ export function createBuddyActivityService() {
         sessionId: childSessionId,
         inputIds: goals.inputIds,
         conclusion: row.completionDeliveredAt ? ctx.publication?.conclusion ?? ctx.publication?.text : undefined,
-        delivery: row.completionDeliveredAt ? { clientId: ctx.publication?.outputId ?? resultClientId(row), finishedAt: ctx.finishedReportAt,
+        delivery: row.completionDeliveredAt ? { clientId: ctx.publication?.outputId ?? resultClientId(row), finishedAt: ctx.finishedReportAt
+          ?? (ctx.phase === 'completed' && row.status === 'completed' && !ctx.continuation
+            && !ctx.publication?.failed && !ctx.publication?.uncertain ? row.completionDeliveredAt : undefined),
           ...(ctx.publication?.uncertain && { uncertain: true }) } : undefined,
         outputArtifacts: row.outputArtifactsJson,
         startedAt: row.acceptedAt ?? row.createdAt,

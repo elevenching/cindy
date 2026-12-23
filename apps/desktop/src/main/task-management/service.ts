@@ -68,8 +68,8 @@ export function taskProtectionDetailForBuddyArchive(
   if ((taskManagementStore.restoredAt()[id] ?? 0) >= finishedReportAt) return 'restored';
   if (mode === 'automatic' && !platform?.canRun()) return 'disabled';
   const protection = platform?.protection(mode === 'closeout' ? id : undefined) ?? unavailable;
-  if (!protection.ready) return 'window_unready';
   if (mode === 'closeout') return protection.drafts.has(id) ? 'draft' : 'clear';
+  if (!protection.ready) return 'window_unready';
   if (protection.viewed.has(id)) return 'viewed';
   if (protection.drafts.has(id)) return 'draft';
   if (protection.remoteUnknown) return 'remote_viewed';

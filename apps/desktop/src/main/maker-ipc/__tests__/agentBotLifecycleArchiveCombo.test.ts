@@ -4,7 +4,7 @@ import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { createDrizzleProxy } from '../../localDb/client/drizzleProxy.js';
 import type { DbTransport } from '../../localDb/client/DbTransport.js';
 import { archiveIdleAgentBotActivity } from '../../localDb/worker/opHandlers/agentBotIdleArchiveTx.js';
-import { BUDDY_ARCHIVE_GUARD_SQL, EXECUTION_ID } from '../../task-management/buddyArchiveGuard.js';
+import { BUDDY_ALREADY_ARCHIVED_SQL, BUDDY_ARCHIVE_GUARD_SQL, EXECUTION_ID } from '../../task-management/buddyArchiveGuard.js';
 import { collectAgentBotStartupWork } from '../agentBotStartupRecovery.js';
 import { readAgentBotLifecycle, readAgentBotLifecycles, readAgentBotArchiveTime, readAgentBotActivityInbox, writeAgentBotActivityArchive } from '../agentBotActivityInbox.js';
 import { createBuddyActivityService } from '../buddyActivity.js';
@@ -101,7 +101,7 @@ it('settles the lifecycle source input with archive so pending/changed closeout 
     parent: 'lead', botId: 'bot', rootId, rootInputId: rootId, rootMeta, clearedAt: null,
     lane: { id: 'lane', route: agentBotActivityRouteKey('lead', rootId) }, cutoff: Date.now(),
     finishSessions: [executionId, 'lane'], manual: true, deferInputSettle: true, completeInputIds: [sourceId], executions: [],
-  }, BUDDY_ARCHIVE_GUARD_SQL, EXECUTION_ID);
+  }, BUDDY_ARCHIVE_GUARD_SQL, EXECUTION_ID, BUDDY_ALREADY_ARCHIVED_SQL);
   expect(result.archived).toBe(true);
   expect(result.sessions).toEqual([executionId, 'lane']);
   const storedRoot = JSON.parse((sqlite.prepare("SELECT agent_meta FROM messages WHERE id='root'").get() as { agent_meta: string }).agent_meta);
@@ -183,7 +183,7 @@ async function setupVerifiedCloseoutArchive(options: { extraUnrouted?: boolean }
     parent: 'lead', botId: 'bot', rootId, rootInputId: rootId, rootMeta, clearedAt: null, lane: null,
     cutoff: Date.now(), finishSessions: [executionId], manual: true, closeoutRevision: item!.inputRevision!,
     completeInputIds: ['source'], executions: [],
-  }, BUDDY_ARCHIVE_GUARD_SQL, EXECUTION_ID);
+  }, BUDDY_ARCHIVE_GUARD_SQL, EXECUTION_ID, BUDDY_ALREADY_ARCHIVED_SQL);
   return { rootId, executionId, archive };
 }
 
@@ -204,4 +204,19 @@ it('still blocks closeout archive while a genuine unrouted user input remains ac
   expect(sqlite.prepare("SELECT status FROM sessions WHERE id=?").get(executionId)).toEqual({ status: 'active' });
   const storedRoot = JSON.parse((sqlite.prepare("SELECT agent_meta FROM messages WHERE id='root'").get() as { agent_meta: string }).agent_meta);
   expect(storedRoot.agentBotArchivedAt).toBeUndefined();
+});
+
+it('projects a legacy completed execution at its delivery time and retains newer report timestamps', async () => {
+  const { rootId } = await setupVerifiedCloseoutArchive();
+  sqlite.exec(`UPDATE bot_delegations SET accepted_at=1, completion_delivered_at=105,
+    context_refs_json=json_set(context_refs_json, '$.kind','project','$.duplex.inputIds',json('["root-closeout"]'))`);
+  const service = createBuddyActivityService();
+  const ports = { db, assertCurrent() {}, pending: () => false, notify: vi.fn(),
+    send: async () => { throw new Error('Unexpected dispatch'); }, publish: async () => { throw new Error('Unexpected publication'); } };
+  const read = async () => (await service.listDuplexProjects('lead', ports, { rootId }))[0]?.delivery?.finishedAt;
+  expect(await read()).toBe(100);
+  sqlite.exec("UPDATE bot_delegations SET context_refs_json=json_remove(context_refs_json,'$.finishedReportAt')");
+  expect(await read()).toBe(105);
+  sqlite.exec("UPDATE bot_delegations SET completion_delivered_at=NULL");
+  expect(await read()).toBeUndefined();
 });
