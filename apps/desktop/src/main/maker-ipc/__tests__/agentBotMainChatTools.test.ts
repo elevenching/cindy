@@ -1265,6 +1265,32 @@ describe('single-turn embedded cindy-actions protocol', () => {
     ]);
   });
 
+  it('recovers only an unambiguous quoted title echoed in a single new task handoff', async () => {
+    const inputText = '新建独立目标「核查依赖副本」，验证完成后归档。';
+    const reply = '我会为「核查依赖副本」委托一个执行任务。';
+    const task = { tool: 'dispatch_task', new_goal: { kind: 'project' }, project_path: '/repo/app',
+      instruction: inputText, after_delivery: 'closeout_and_archive' };
+    const evaluate = (actions: unknown[], text = inputText, response = reply) =>
+      evaluateEmbeddedAgentBotActions(response + '\n```cindy-actions\n' + JSON.stringify({ actions }) + '\n```', makeBuffer({ inputText: text }));
+    const recovered = await evaluate([task]);
+    expect(recovered.failures).toEqual([]);
+    expect(recovered.route).toMatchObject({ targets: [{
+      new: { kind: 'project', goal: '核查依赖副本' }, instruction: inputText,
+      directSession: { projectPath: '/repo/app' }, afterDelivery: 'closeout_and_archive',
+    }] });
+    for (const invalid of [
+      await evaluate([task], inputText, '我会委托一个任务。'),
+      await evaluate([task], inputText + '「另一目标」', reply + '「另一目标」'),
+      await evaluate([task, task]),
+      await evaluate([{ ...task, project_path: '/unknown' }]),
+      await evaluate([{ ...task, new_goal: { kind: 'project', title: 1 } }]),
+      await evaluate([{ ...task, goal_id: 'goal-a' }]),
+    ]) {
+      expect(invalid.route).toMatchObject({ targets: [] });
+      expect(invalid.failures.length).toBeGreaterThan(0);
+    }
+  });
+
   it('rejects user write actions without a natural-language reply', async () => {
     for (const reply of ['', '{"targets":[]}', '<>']) {
       const result = await evaluateEmbeddedAgentBotActions(reply + (reply ? '\n' : '') + '```cindy-actions\n' + JSON.stringify({

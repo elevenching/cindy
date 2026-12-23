@@ -139,6 +139,15 @@ export function validateJsonSchema(value: unknown, schema: JsonSchemaObject, lab
   return undefined;
 }
 
+function echoedGoalTitle(input: string, reply: string): string | undefined {
+  const titles = new Set<string>();
+  for (const match of input.matchAll(/「([^「」\r\n]+)」|“([^“”\r\n]+)”|"([^"\r\n]+)"/gu)) {
+    const title = trimText(match[1] ?? match[2] ?? match[3], MAX_AGENT_BOT_GOAL_TITLE_CHARS);
+    if (title && reply.includes(match[0])) titles.add(title);
+  }
+  return titles.size === 1 ? [...titles][0] : undefined;
+}
+
 export async function evaluateEmbeddedActionList(
   actions: readonly unknown[],
   replyText: string,
@@ -205,6 +214,12 @@ export async function evaluateEmbeddedActionList(
     }
     const goalId = trimText(rawArgs.goal_id, MAX_AGENT_BOT_ID_CHARS);
     const taskId = trimText(rawArgs.task_id, MAX_AGENT_BOT_ID_CHARS);
+    if (tool === 'dispatch_task' && actions.length === 1 && !isReceipt && visibleReply
+      && rawArgs.goal_id === undefined && rawArgs.task_id === undefined
+      && isRecord(rawArgs.new_goal) && rawArgs.new_goal.title === undefined) {
+      const title = echoedGoalTitle(inputTextTrimmed, visibleReply);
+      if (title) rawArgs = { ...rawArgs, new_goal: { ...rawArgs.new_goal, title } };
+    }
     const spec = TOOL_SPEC_MAP.get(tool);
     const schemaError = spec ? validateJsonSchema(rawArgs, spec.parameters as JsonSchemaObject, tool) : undefined;
     if (schemaError) {
