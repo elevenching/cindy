@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
+import { worktreePhysicalFs } from './WorktreeManagerPorts.js';
 import { gitExec, GitExecError, type GitExecOpts } from './gitExec';
 import { GIT_LISTING_MAX_BUFFER } from './gitOutputLimits';
 import { createReadOnlyGitBudget, readOnlyGitExec, readOnlyStatusArgs } from './readOnlyGit';
@@ -193,6 +194,7 @@ async function hasEquivalentFileAtBase(
   baseRepo: string,
   worktreePath: string,
   relpath: string,
+  physical: typeof fs,
 ): Promise<boolean> {
   const baseRoot = path.resolve(baseRepo);
   const worktreeRoot = path.resolve(worktreePath);
@@ -207,22 +209,22 @@ async function hasEquivalentFileAtBase(
 
   try {
     const [baseStat, worktreeStat] = await Promise.all([
-      fs.lstat(basePath),
-      fs.lstat(worktreeFile),
+      physical.lstat(basePath),
+      physical.lstat(worktreeFile),
     ]);
     if (baseStat.isSymbolicLink() || worktreeStat.isSymbolicLink()) {
       if (!baseStat.isSymbolicLink() || !worktreeStat.isSymbolicLink()) return false;
       const [baseTarget, worktreeTarget] = await Promise.all([
-        fs.readlink(basePath),
-        fs.readlink(worktreeFile),
+        physical.readlink(basePath),
+        physical.readlink(worktreeFile),
       ]);
       return baseTarget === worktreeTarget;
     }
     if (!baseStat.isFile() || !worktreeStat.isFile()) return false;
     if (baseStat.size !== worktreeStat.size) return false;
     const [baseContent, worktreeContent] = await Promise.all([
-      fs.readFile(basePath),
-      fs.readFile(worktreeFile),
+      physical.readFile(basePath),
+      physical.readFile(worktreeFile),
     ]);
     return baseContent.equals(worktreeContent);
   } catch {
@@ -231,23 +233,23 @@ async function hasEquivalentFileAtBase(
 }
 
 async function verifiedDependencyOutput(base: string, directory: string, original: string, name: string,
-  tracked: () => Promise<Set<string>>): Promise<boolean> {
+  tracked: () => Promise<Set<string>>, physical: typeof fs): Promise<boolean> {
   const installed = /(?:^|\/)node_modules\/(.+)$/.exec(name)?.[1];
   if (!installed) return false;
   const file = path.join(directory, name);
   try {
-    const stat = await fs.lstat(file);
+    const stat = await physical.lstat(file);
     if (!stat.isFile()) return false;
     if (installed.startsWith('.bin/') && stat.size < 32768) {
-      const script = await fs.readFile(file, 'utf8');
+      const script = await physical.readFile(file, 'utf8');
       const upstream = path.join(base, name);
-      if (!script.startsWith('#!/bin/sh\n') || !script.includes(original) || !(await fs.lstat(upstream)).isFile()) return false;
-      return script.replaceAll(original, base) === await fs.readFile(upstream, 'utf8');
+      if (!script.startsWith('#!/bin/sh\n') || !script.includes(original) || !(await physical.lstat(upstream)).isFile()) return false;
+      return script.replaceAll(original, base) === await physical.readFile(upstream, 'utf8');
     }
     if (installed.startsWith('.')) {
       if (/^\.pnpm-task-run-state-v1\/[a-f0-9]{64}\.[a-f0-9-]+\.finished$/.test(installed)) return stat.size === 0;
       if (stat.size > 4 * 1024 * 1024 || !/^(?:\.modules\.yaml|\.pnpm-workspace-state-v1\.json|\.pnpm-task-run-state-v1\/latest\.json|\.vite\/vitest\/[a-f0-9]+\/results\.json)$/.test(installed)) return false;
-      const data = JSON.parse(await fs.readFile(file, 'utf8'));
+      const data = JSON.parse(await physical.readFile(file, 'utf8'));
       if (installed === '.modules.yaml') return data.packageManager?.startsWith('pnpm@') && typeof data.layoutVersion === 'number';
       if (installed === '.pnpm-workspace-state-v1.json') return Boolean(data.projects && data.settings && data.lastValidatedTimestamp);
       if (installed.endsWith('/latest.json')) return Boolean(data.version && data.invocation && data.run);
@@ -274,6 +276,7 @@ export async function listNonReproducibleIgnoredFiles(
     { maxBuffer: GIT_LISTING_MAX_BUFFER, disableFsMonitor: true },
   );
   const ignored = stdout.split('\0').filter(Boolean);
+  const physical = worktreePhysicalFs();
   const nonReproducible: string[] = [];
   let inventory: Promise<Set<string>> | undefined;
   const tracked = () => inventory ??= gitExec(['ls-tree', '-r', '-z', 'HEAD'], worktreePath,
@@ -288,8 +291,8 @@ export async function listNonReproducibleIgnoredFiles(
   const inspect = async () => {
     while (next < ignored.length) {
       const relpath = ignored[next++]!;
-      if (await hasEquivalentFileAtBase(baseRepo, worktreePath, relpath)) continue;
-      if (dependencyRoot && await verifiedDependencyOutput(baseRepo, worktreePath, dependencyRoot, relpath, tracked)) continue;
+      if (await hasEquivalentFileAtBase(baseRepo, worktreePath, relpath, physical)) continue;
+      if (dependencyRoot && await verifiedDependencyOutput(baseRepo, worktreePath, dependencyRoot, relpath, tracked, physical)) continue;
       nonReproducible.push(relpath);
     }
   };

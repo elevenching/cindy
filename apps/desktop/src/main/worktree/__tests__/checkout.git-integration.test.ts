@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
+import * as worktreePorts from '../WorktreeManagerPorts.js';
 import { createCheckoutService, type CheckoutActivity } from '../checkout';
 import {
   inspectWorktreeStatus,
@@ -424,4 +425,33 @@ it('recognizes verified dependency copies and generated test data while protecti
   fs.writeFileSync(path.join(tree, cache), 'not a test cache');
   fs.writeFileSync(path.join(tree, '.env'), 'local-only');
   expect((await listNonReproducibleIgnoredFiles(repo, tree, tree)).sort()).toEqual(['.env', cache, copy]);
+});
+
+it('compares ignored Electron archives on disk before and after moving the worktree', async () => {
+  const { repo } = fixture();
+  const tree = path.join(root, 'archive-' + sequence);
+  git(repo, 'worktree', 'add', '--detach', tree, 'HEAD');
+  fs.writeFileSync(path.join(tree, '.gitignore'), 'node_modules/\n');
+  const name = 'node_modules/electron/dist/default_app.asar';
+  for (const directory of [repo, tree]) {
+    fs.mkdirSync(path.dirname(path.join(directory, name)), { recursive: true });
+    fs.writeFileSync(path.join(directory, name), Buffer.from([0, 255, 1]));
+  }
+  const disk = { ...fs.promises };
+  const readFile = vi.spyOn(disk, 'readFile');
+  const physical = vi.spyOn(worktreePorts, 'worktreePhysicalFs').mockReturnValue(disk);
+  try {
+    expect(await listNonReproducibleIgnoredFiles(repo, tree, tree)).toEqual([]);
+    expect(readFile).toHaveBeenCalledWith(path.join(tree, name));
+    const moved = tree + '-quarantine';
+    git(repo, 'worktree', 'move', tree, moved);
+    expect(await listNonReproducibleIgnoredFiles(repo, moved, tree)).toEqual([]);
+    fs.writeFileSync(path.join(moved, name), Buffer.from([0, 255, 2]));
+    expect(await listNonReproducibleIgnoredFiles(repo, moved, tree)).toEqual([name]);
+    fs.unlinkSync(path.join(repo, name));
+    expect(await listNonReproducibleIgnoredFiles(repo, moved, tree)).toEqual([name]);
+  } finally {
+    physical.mockRestore();
+    readFile.mockRestore();
+  }
 });

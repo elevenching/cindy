@@ -3,7 +3,7 @@ import { expect, it, vi } from 'vitest';
 import { canRetryWindowBlockedCloseout, closeoutInventoryBlockers, closeoutProjectsForRoot, createAgentBotCloseoutRuntime, readCloseoutResumeReceipt, recoverStagedActivityCloseout, type CloseoutExecution } from '../agentBotCloseoutRuntime.js';
 import { patchAgentBotTarget } from '../agentBotLedger.js';
 import type { Session } from '@cindy/maker-core';
-import { shouldPublishCloseoutResult, formatDeliveredCloseoutNotice, mergeAgentBotCloseoutText, releaseAgentBotActivityRuntime } from '../agentBotActivityCloseout.js';
+import { shouldPublishCloseoutResult, formatDeliveredCloseoutNotice, mergeAgentBotCloseoutText, releaseAgentBotActivityRuntime, releaseCloseoutRuntimeWhenIdle } from '../agentBotActivityCloseout.js';
 
 it('keeps closeout projects scoped to the requested activity root', () => {
   const projects = [{ rootId: 'current', sessionId: 'own' }, { rootId: 'other', sessionId: 'foreign' }];
@@ -341,4 +341,40 @@ it('leaves button failures in the activity panel and automatic retries with the 
   expect(shouldPublishCloseoutResult(false, 'source')).toBe(true);
   expect(shouldPublishCloseoutResult(true, 'source', true)).toBe(true);
   expect(shouldPublishCloseoutResult(true)).toBe(true);
+});
+
+it('waits through a delayed runtime exit without spending a new closeout attempt', async () => {
+  vi.useFakeTimers();
+  try {
+    const start = Date.now();
+    const release = vi.fn(async () => Date.now() < start + 30_000 ? 'busy' as const : 'absent' as const);
+    const pending = releaseCloseoutRuntimeWhenIdle(release, new AbortController().signal, start + 35_000);
+    await vi.advanceTimersByTimeAsync(35_000);
+    expect(await pending).toBe('absent');
+    expect(release.mock.calls.length).toBeLessThan(24);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('bounds the idle wait, preserves protected runtimes and cancels before a new probe', async () => {
+  vi.useFakeTimers();
+  try {
+    const controller = new AbortController();
+    const release = vi.fn(async () => 'busy' as const);
+    const pending = releaseCloseoutRuntimeWhenIdle(release, controller.signal, Date.now() + 800);
+    await vi.advanceTimersByTimeAsync(800);
+    expect(await pending).toBe('busy');
+    const protect = vi.fn(async () => 'protected' as const);
+    expect(await releaseCloseoutRuntimeWhenIdle(protect, controller.signal, Date.now() + 1000)).toBe('protected');
+    expect(protect).toHaveBeenCalledTimes(1);
+    release.mockClear();
+    const cancelled = releaseCloseoutRuntimeWhenIdle(release, controller.signal, Date.now() + 1000);
+    await vi.advanceTimersByTimeAsync(100);
+    controller.abort();
+    await expect(cancelled).rejects.toMatchObject({ name: 'AbortError' });
+    expect(release).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
+  }
 });

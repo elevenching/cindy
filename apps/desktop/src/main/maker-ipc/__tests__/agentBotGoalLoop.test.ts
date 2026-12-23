@@ -898,11 +898,9 @@ it('retries transient runtime busy after delivery and archives without user inte
     .mockResolvedValueOnce({ status: 'failed' as const, archived: false,
       blockers: [{ code: 'busy', detail: 'runtime', sessionId: 'exec' }], summary: '运行时仍占用。' })
     .mockResolvedValueOnce({ status: 'archived' as const, archived: true, summary: '运行时释放后归档完成。' });
-  const releaseRuntime = vi.fn(async () => undefined);
-  const runtime = runtimeFor({ facts: async () => facts, review, closeout, releaseRuntime });
+  const runtime = runtimeFor({ facts: async () => facts, review, closeout });
   await runtime.runtime.advance(ROOT);
   expect(closeout).toHaveBeenCalledTimes(1);
-  expect(releaseRuntime).toHaveBeenCalledTimes(1);
   expect(await readAgentBotGoalLoop(owner(), 'lead', ROOT)).toMatchObject({
     state: 'closing', progress: { closeoutAttempts: 1 },
   });
@@ -910,6 +908,7 @@ it('retries transient runtime busy after delivery and archives without user inte
   await runtime.runtime.advance(ROOT);
   expect(review).toHaveBeenCalledTimes(1);
   expect(closeout).toHaveBeenCalledTimes(2);
+  expect(closeout.mock.calls[1]![0].decision.summary).toBe('运行时即将退出，重试收尾。');
   expect(await readAgentBotGoalLoop(owner(), 'lead', ROOT)).toMatchObject({
     state: 'satisfied', progress: { phase: 'satisfied', summary: '运行时释放后归档完成。' },
   });
@@ -922,13 +921,11 @@ it('stops retrying persistent runtime busy after the bounded closeout budget and
   const review = vi.fn(async () => JSON.stringify({ action: 'closeout_and_archive', summary: '运行时持续占用。' }));
   const closeout = vi.fn(async () => ({ status: 'failed' as const, archived: false,
     blockers: [{ code: 'busy', detail: 'runtime', sessionId: 'exec' }], summary: '运行时持续占用。' }));
-  const releaseRuntime = vi.fn(async () => undefined);
-  const runtime = runtimeFor({ facts: async () => facts, review, closeout, releaseRuntime });
+  const runtime = runtimeFor({ facts: async () => facts, review, closeout });
   for (let index = 0; index < MAX_AGENT_BOT_GOAL_LOOP_CLOSEOUT_ATTEMPTS + 1; index++) {
     await runtime.runtime.advance(ROOT);
   }
   expect(closeout).toHaveBeenCalledTimes(MAX_AGENT_BOT_GOAL_LOOP_CLOSEOUT_ATTEMPTS);
-  expect(releaseRuntime).toHaveBeenCalledTimes(MAX_AGENT_BOT_GOAL_LOOP_CLOSEOUT_ATTEMPTS - 1);
   expect(review).toHaveBeenCalledTimes(1);
   expect(await readAgentBotGoalLoop(owner(), 'lead', ROOT)).toMatchObject({
     state: 'waiting_user',

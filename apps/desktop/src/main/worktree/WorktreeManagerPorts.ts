@@ -1,6 +1,8 @@
+import nodeFs from 'node:fs/promises';
 import type { WorktreeMeta } from './types';
 
 export interface WorktreeManagerPorts {
+  physicalFs?: typeof nodeFs;
   withPrecreatedSessionOperationLock<T>(sessionId: string, task: () => Promise<T>, assertWriteAllowed?: () => void): Promise<T>;
   assertPrecreatedSessionNotCancelled(sessionId: string): void;
   sealPrecreatedSessionCancellation(sessionId: string, ownerId?: string): void;
@@ -18,6 +20,10 @@ let ports: WorktreeManagerPorts | null = null;
 
 export function configureWorktreeManagerPorts(next: WorktreeManagerPorts): void {
   ports = next;
+}
+
+export function worktreePhysicalFs(): typeof nodeFs {
+  return ports?.physicalFs ?? nodeFs;
 }
 
 export function worktreeManagerPorts(): WorktreeManagerPorts {

@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
 import { lstat, realpath, stat } from 'node:fs/promises';
 import { isAbsolute, relative, resolve } from 'node:path';
@@ -145,6 +146,23 @@ export async function reconcileAgentBotCloseoutTemporaries(
     }
   }
   return current;
+}
+
+export async function releaseCloseoutRuntimeWhenIdle(
+  release: () => Promise<AgentBotCloseoutItem['reason'] | 'absent'>,
+  signal: AbortSignal,
+  deadline: number,
+) {
+  let interval = 250;
+  for (;;) {
+    signal.throwIfAborted();
+    const result = await release();
+    if (result !== 'busy') return result;
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return result;
+    await delay(Math.min(interval, remaining), undefined, { signal, ref: false });
+    interval = Math.min(interval * 2, 2000);
+  }
 }
 
 export async function releaseAgentBotActivityRuntime(

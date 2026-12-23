@@ -1,3 +1,4 @@
+import originalFs from 'original-fs';
 import { recycleManagedWorktree } from './managedRecycle.js';
 import {
   assertPrecreatedSessionNotCancelled,
@@ -7,6 +8,7 @@ import {
 import { configureWorktreeManagerPorts, type WorktreeManagerPorts } from './WorktreeManagerPorts.js';
 
 const ports: WorktreeManagerPorts = {
+  physicalFs: originalFs.promises,
   assertPrecreatedSessionNotCancelled: (...args) => assertPrecreatedSessionNotCancelled(...args),
   sealPrecreatedSessionCancellation: (...args) => sealPrecreatedSessionCancellation(...args),
   withPrecreatedSessionOperationLock: (...args) => withPrecreatedSessionOperationLock(...args),

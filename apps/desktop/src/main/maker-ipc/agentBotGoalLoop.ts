@@ -156,7 +156,6 @@ export interface AgentBotGoalLoopPorts {
   }): Promise<AgentBotGoalLoopCloseoutOutcome>;
   retry(input: { loop: AgentBotGoalLoop; facts: AgentBotGoalLoopFacts; signal: AbortSignal }): Promise<AgentBotGoalLoopRetryOutcome>;
   settle?(loop: AgentBotGoalLoop): Promise<void>;
-  releaseRuntime?(input: { loop: AgentBotGoalLoop; facts: AgentBotGoalLoopFacts; signal: AbortSignal }): Promise<void>;
   publish(input: { loop: AgentBotGoalLoop; facts?: AgentBotGoalLoopFacts; key: string; text: string }): Promise<void>;
   signal: AbortSignal;
   warn?(error: unknown): void;
@@ -576,10 +575,9 @@ export function createAgentBotGoalLoopRuntime(ports: AgentBotGoalLoopPorts) {
     const at = now();
     const blockers = outcome.blockers?.length ? outcome.blockers
       : [{ code: outcome.status === 'blocked' ? 'blocked' : 'closeout_failed' }];
-    const { real, intermediate } = classifyAgentBotGoalLoopBlockers(blockers);
+    const { real } = classifyAgentBotGoalLoopBlockers(blockers);
     const deliveredExecution = deliveredExecutionFacts(facts);
-    const transientRuntime = deliveredExecution ? blockers.filter(isTransientCloseoutBlocker) : [];
-    const blockingReal = real.filter(blocker => !transientRuntime.includes(blocker));
+    const blockingReal = real.filter(blocker => !deliveredExecution || !isTransientCloseoutBlocker(blocker));
     const attempts = loop.progress.closeoutAttempts + 1;
     const retryable = blockingReal.length === 0 && attempts < MAX_AGENT_BOT_GOAL_LOOP_CLOSEOUT_ATTEMPTS;
     const summary = failureSummary(loop, facts, outcome.summary);
@@ -590,11 +588,8 @@ export function createAgentBotGoalLoopRuntime(ports: AgentBotGoalLoopPorts) {
     const nextEvents = [...loop.events, event].slice(-MAX_AGENT_BOT_GOAL_LOOP_EVENTS);
     if (retryable) {
       const next: AgentBotGoalLoop = { ...loop, state: 'closing', updatedAt: at, events: nextEvents,
-        progress: { ...loop.progress, phase: 'closing', closeoutAttempts: attempts, blockers, summary, updatedAt: at } };
+        progress: { ...loop.progress, phase: 'closing', closeoutAttempts: attempts, blockers, updatedAt: at } };
       const saved = await save(next);
-      if (transientRuntime.length || intermediate.some(isTransientCloseoutBlocker)) {
-        await ports.releaseRuntime?.({ loop: saved, facts, signal: ports.signal }).catch(() => undefined);
-      }
       scheduleDelayed(loop.rootId, Math.min(30_000, 1_000 * attempts));
       return saved;
     }
