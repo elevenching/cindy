@@ -125,8 +125,12 @@ it('delivers a detached activity supplement with its original activity, quote an
 });
 
 it('prepares picked attachments without exposing arbitrary local path reads to the sidebar', async () => {
-  await import('../../../preload/sidebarWindowPreload');
-  const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];
+  const previous = process.argv;
+  process.argv = previous.filter(arg => arg !== '--cindy-host-client-mode');
+  // reset-modules: earlier tests load the preload module in host-client mode; this contract needs a fresh non-host-client instance
+  vi.resetModules();
+  try { await import('../../../preload/sidebarWindowPreload'); } finally { process.argv = previous; }
+  const api = bridge.expose.mock.calls.findLast(([name]) => name === 'electronAPI')![1];
   bridge.invoke.mockClear();
   await expect(api.peekFileHeader({ filePath: '/unselected' })).rejects.toThrow('Choose this attachment');
   expect(bridge.invoke).not.toHaveBeenCalled();
@@ -550,8 +554,9 @@ describe('rightSidebarWindow 鍛藉悕绌洪棿', () => {
 describe('sidebar nested namespace contract', () => {
   it('localDb nested namespace contract', () => {
     expect(localDbKeys).toEqual(
-      expect.arrayContaining(['sessions', 'messages', 'rightSidebarTabs', 'subagentRuns']),
+      expect.arrayContaining(['sessions', 'messages', 'sessionShare', 'rightSidebarTabs', 'subagentRuns']),
     );
+    expect(exposedNestedKeys(localDbBody, 'sessionShare')).toEqual(['classifyPath']);
     expect(exposedNestedKeys(localDbBody, 'sessions')).toEqual(
       expect.arrayContaining(['get', 'list', 'resolveReferences', 'ackInterrupted']),
     );

@@ -621,7 +621,8 @@ export async function runPlan(plan, options, externalSignal) {
     if (options.compare) summary.compare = { ref: options.compare };
 
     let electronExecutablePromise;
-
+    const home = path.join(scratch, 'home');
+    if (options.engine === 'electron') await mkdir(home);
     const launchRuntime = (size) => measure('launchMs', async () => {
       const launchTimeout = Math.max(options.timeout, 15_000);
       if (options.engine === 'electron') {
@@ -644,6 +645,9 @@ export async function runPlan(plan, options, externalSignal) {
           timeout: launchTimeout,
           env: {
             ...env,
+            HOME: home,
+            ...(process.platform === 'darwin' && { CFFIXED_USER_HOME: home }),
+            ...(process.platform === 'win32' && { USERPROFILE: home }),
             CINDY_UI_PROFILE: path.join(scratch, 'profile'),
             CINDY_UI_BUNDLE_DIR: path.join(scratch, 'bundle'),
             CINDY_UI_EVIDENCE_DIR: evidence,

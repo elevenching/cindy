@@ -26,6 +26,7 @@ import {
 } from '@/contexts/dataOwnerGeneration';
 import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 import { isSharedTaskPeer, remoteAgentErrorCode } from '@cindy/device-link';
+import { isCodexResumeNotReadyProjectionError } from '@cindy/maker-shared/agent-input-projection';
 import { sharedTaskRecoveryI18nKey } from '../../../../shared/sharedTaskRecovery';
 import { remoteAgentLimitErrorKey } from '../../../../shared/remoteAgentLimits';
 import type { Session } from '@/lib/ccAgent.types';
@@ -36,7 +37,7 @@ import { revealSessionTab } from '../globalTabs';
 import { addTab, closeTab, ensureHydrated, getBucket, patchTabState, setActiveTab, subscribe } from '../store';
 import { mergeSidebarWindowBack } from './mergeSidebarWindowBack';
 import { requestRightSidebarVisibility } from './sidebarCommands';
-import type { TabGroupId } from '../tabGroups';
+import { DEFAULT_TAB_GROUP, getGroupActiveTabId, getTabGroup, setGroupActiveTabId, type TabGroupId } from '../tabGroups';
 import { hydrateSideChatState } from '../plugins/side-chat/state';
 import {
   buildPreviewSideChatSession,
@@ -76,10 +77,15 @@ function formatSideChatOpenError(error: unknown): string {
   const limitKey = remoteAgentLimitErrorKey(rawMessage);
   const remoteCode = remoteAgentErrorCode(rawMessage);
   log.warn('open failed', { code, remoteCode, hasSharedRecovery: Boolean(recoveryKey) });
-  const key = code === 'NO_PRIOR_ASSISTANT' ? 'notReady'
-    : code === 'UNSUPPORTED_CAPABILITY' ? 'unsupported'
-    : code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED' ? 'updateHost' : 'failed';
-  if (key !== 'failed') return i18n.t(`chat.sideChat.${key}`);
+  if (code === 'NO_PRIOR_ASSISTANT') return i18n.t('chat.sideChat.notReady');
+  if (code === 'UNSUPPORTED_CAPABILITY') return i18n.t('chat.sideChat.unsupported');
+  if (code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED') return i18n.t('chat.sideChat.updateHost');
+  if (code === 'FORK_UNSUPPORTED_HISTORY') return i18n.t('chat.sideChat.historyUnavailable');
+  if (code === 'CODEX_FORK_STATE_UNAVAILABLE') {
+    return isCodexResumeNotReadyProjectionError(rawMessage)
+      ? i18n.t('chat.errorBanner.codexResumeNotReady')
+      : i18n.t('chat.sideChat.historyUnavailable');
+  }
   if (recoveryKey) return i18n.t(recoveryKey, { defaultValue: i18n.t('chat.sideChat.failed') });
   if (limitKey) return i18n.t(limitKey, { defaultValue: i18n.t('chat.sideChat.failed') });
   return remoteCode
@@ -118,6 +124,7 @@ function settlePendingSideChatCreation(
   deviceId: string | null,
   owner: DataOwnerGeneration,
   creationPromise: Promise<Session>,
+  onAutoCloseRestore?: () => void,
 ): void {
   void creationPromise.then(
     async (child) => {
@@ -180,6 +187,7 @@ function settlePendingSideChatCreation(
       } else {
         clearDraft(draftKey);
         removePendingSideChat(tabId);
+        onAutoCloseRestore?.();
         await closeTab(sessionId, tabId, { skipBeforeClose: true }).catch(() => undefined);
       }
       flushDeferredRestore(sessionId, owner);
@@ -398,7 +406,31 @@ export async function openSideChatTab(
   const draftKey = createPendingSideChatDraftKey();
   const hasTransferredAttachments = Boolean(options.attachments?.length);
   let registeredTabId: string | null = null;
+  const pendingReveal: {
+    tabId: string | null;
+    previousGroupActive: { groupId: TabGroupId; tabId: string | null } | null;
+  } = {
+    tabId: null,
+    previousGroupActive: null,
+  };
   let creationPromise: Promise<Session> | null = null;
+  const restorePreviousReveal = (restoreOptions?: { requireBucketActive?: boolean }) => {
+    const previousGroupActive = pendingReveal.previousGroupActive;
+    const revealedTabId = pendingReveal.tabId;
+    if (!previousGroupActive || !revealedTabId) return;
+    if (getGroupActiveTabId(previousGroupActive.groupId, sessionId) !== revealedTabId) return;
+    if (restoreOptions?.requireBucketActive) {
+      const bucketActive = getBucket(sessionId).activeTabId;
+      if (
+        bucketActive !== undefined &&
+        bucketActive !== null &&
+        bucketActive !== revealedTabId &&
+        getTabGroup(bucketActive) === previousGroupActive.groupId
+      ) return;
+    }
+    pendingReveal.previousGroupActive = null;
+    setGroupActiveTabId(previousGroupActive.groupId, sessionId, previousGroupActive.tabId);
+  };
   try {
     if ((await window.electronAPI.rightSidebarWindow?.getState())?.detached) {
       if (!isDataOwnerGenerationCurrent(owner)) return false;
@@ -433,25 +465,49 @@ export async function openSideChatTab(
         },
       });
     };
+    const initialGroupId = options.placement?.groupId ?? DEFAULT_TAB_GROUP;
+    const initialGroupActiveTabId = getGroupActiveTabId(initialGroupId, sessionId);
+    const revealForTab = (tabId: string) => {
+      pendingReveal.tabId = tabId;
+      if (options.placement?.onOptimisticAdd) return;
+      const groupId = options.placement?.groupId ?? getTabGroup(tabId);
+      pendingReveal.previousGroupActive = { groupId, tabId: getGroupActiveTabId(groupId, sessionId) };
+      revealSessionTab(sessionId, tabId);
+    };
     const tab = await addTab(sessionId, 'side-chat', { sessionId: null, deviceId }, {
       ...options.placement,
       onOptimisticAdd: (tabId) => {
         registerForTab(tabId);
+        revealForTab(tabId);
         options.placement?.onOptimisticAdd?.(tabId);
       },
     });
     if (!registeredTabId) registerForTab(tab.id);
-    if (tab?.id) revealSessionTab(sessionId, tab.id);
+    if (!pendingReveal.tabId) {
+      const groupId = options.placement?.groupId ?? getTabGroup(tab.id);
+      if (getGroupActiveTabId(groupId, sessionId) === initialGroupActiveTabId) {
+        revealForTab(tab.id);
+      }
+    }
     if (!options.placement?.onOptimisticAdd && (!options.placement?.groupId || options.placement.groupId === 'right')) {
       requestRightSidebarVisibility('open', { sessionId, userInitiated: true });
     }
-    settlePendingSideChatCreation(sessionId, tab.id, draftKey, deviceId, owner, creationPromise);
+    settlePendingSideChatCreation(
+      sessionId,
+      tab.id,
+      draftKey,
+      deviceId,
+      owner,
+      creationPromise,
+      () => restorePreviousReveal({ requireBucketActive: true }),
+    );
     return true;
   } catch (error) {
     if (registeredTabId) {
       cancelPendingSideChat(registeredTabId);
       removePendingSideChat(registeredTabId);
     }
+    restorePreviousReveal();
     clearDraft(draftKey);
     if (creationPromise) {
       void creationPromise.then(

@@ -26,6 +26,7 @@ vi.mock('@/features/right-sidebar/globalTabs', () => ({
   findGlobalTab: () => undefined,
   isGlobalTabId: () => false,
   requestRevealSessionTab: vi.fn(),
+  setActiveSidebarSessionId: vi.fn(),
 }));
 vi.mock('@/features/device-link/useDeviceLinkRemoteProjects', () => ({ useDeviceLinkRemoteProjects() {} }));
 vi.mock('@/cindy-brain/ghostPanels', () => ({ ensureGhostPanelsRegistered() {}, useGhostPanelsSync() {} }));

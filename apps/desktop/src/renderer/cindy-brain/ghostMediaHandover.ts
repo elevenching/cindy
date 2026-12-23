@@ -46,13 +46,19 @@ export async function attachGhostMediaToSession(
   source: string | GhostMediaHandover,
   sessionId: string,
   t: TFunction,
-  draftKey = sessionId,
+  draftKeyOrOptions?: string | { isCurrent?: () => boolean; onBeforeCommit?: () => void },
+  optionsArg?: { isCurrent?: () => boolean; onBeforeCommit?: () => void },
 ): Promise<void> {
+  const draftKey = typeof draftKeyOrOptions === 'string' ? draftKeyOrOptions : sessionId;
+  const options = typeof draftKeyOrOptions === 'object' ? draftKeyOrOptions : optionsArg;
+  const isCurrent = () => options?.isCurrent?.() ?? true;
+  if (!isCurrent()) return;
   try {
     const { uri, sourceToken } = typeof source === 'string' ? { uri: source } : source;
     const resolved = sourceToken === undefined
       ? await window.electronAPI.ghosts.resolvePanelMedia(uri)
       : await window.electronAPI.ghosts.resolvePanelMedia(uri, 'attach', undefined, sourceToken);
+    if (!isCurrent()) return;
     if (resolved.kind === 'video') {
       appendDraftAttachment(draftKey, {
         id: crypto.randomUUID(),
@@ -63,10 +69,17 @@ export async function attachGhostMediaToSession(
         category: 'file',
         mimeType: resolved.mimeType || getMimeType(resolved.ext, 'file'),
       });
+      options?.onBeforeCommit?.();
       toast.success(t('chat.media.sentToChat'));
       return;
     }
     const meta = await window.electronAPI.cacheMediaForSession({ url: resolved.url, sessionId });
+    if (!isCurrent()) {
+      if (meta.url?.startsWith('xdt-image://')) {
+        void window.electronAPI.cleanupCachedImages?.([meta.url])?.catch(() => undefined);
+      }
+      return;
+    }
     appendDraftAttachment(draftKey, {
       id: crypto.randomUUID(),
       name: meta.name,
@@ -78,21 +91,21 @@ export async function attachGhostMediaToSession(
       url: meta.url,
       originalName: meta.name,
     });
+    options?.onBeforeCommit?.();
     toast.success(t('chat.media.sentToChat'));
   } catch (err) {
+    if (!isCurrent()) return;
     toast.error(extractIpcError(err)?.message ?? t('chat.media.sendToChatFailed'));
   }
 }
 
 function appendDraftAttachment(sessionId: string, attached: AttachedFile): void {
-  const existing = getDraft(sessionId);
+  const existing = getDraft(sessionId) ?? { text: null, attachments: [] };
   saveDraft(
     sessionId,
     {
-      text: existing?.text ?? null,
-      attachments: [...(existing?.attachments ?? []), attached],
-      quotes: existing?.quotes ?? [],
-      browserComments: existing?.browserComments ?? [],
+      ...existing,
+      attachments: [...existing.attachments, attached],
     },
     { preserveRemoteOptimisticRecovery: true },
   );

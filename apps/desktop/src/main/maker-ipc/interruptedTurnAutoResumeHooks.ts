@@ -1,4 +1,5 @@
 import {
+  isNetworkishErrorMessage,
   isOverloadErrorMessage,
   MODEL_SILENCE_FAILOVER_TIMEOUT_REASON,
   UPSTREAM_OVERLOAD_REASON,
@@ -21,7 +22,7 @@ import {
 } from './interruptedTurnAutoResume.js';
 import {
   MODEL_GROUP_SAME_SOURCE_RETRIES, canResumeAfterRuntimeFallback, isBotCandidateUnavailable,
-  isRemoteLocationUnavailableError, isStartupTakeoverReason,
+  isConnectionUnreachableError, isRemoteLocationUnavailableError, isStartupTakeoverReason,
   modelGroupFailureScope, modelGroupSwitchCause, type ModelGroupRecovery, type ModelGroupSwitchCause, type RuntimeFallbackResult,
 } from './botCandidateRecovery.js';
 import {
@@ -342,6 +343,8 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
                 : groupScope !== null
                   ? modelGroupSwitchCause(signals, groupScope)
                   : modelSilence ? 'timeout' : sanitizeRouteChangeReason(signals.reason) ?? undefined;
+              const connectionUnreachable = isConnectionUnreachableError(signals)
+                || (groupSwitch && isNetworkishErrorMessage(signals.message ?? ''));
               const fallbackArgs: Parameters<typeof maybeApplySessionRuntimeFallback> = [
                   sessionId,
                   decision.episodeAttempt,
@@ -350,7 +353,8 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
                   isCurrent,
                   modelGroupPolicy !== undefined ? {
                     retrySameSource: !groupSwitch,
-                    accountUnavailable: groupScope === 'connection',
+                    accountUnavailable: groupScope === 'connection' || connectionUnreachable,
+                    ...(connectionUnreachable ? { connectionUnreachable: true as const } : {}),
                     ...(groupScope === 'safety-refusal' ? {
                       excludeCurrentModel: true as const,
                       ...deriveSafetyRefusalRetryIds(item),

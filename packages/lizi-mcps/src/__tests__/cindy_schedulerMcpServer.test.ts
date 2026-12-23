@@ -2149,6 +2149,7 @@ describe('schedule_set_pre_run_hook — 统一安装通道', () => {
     providerId?: string;
     agentKind?: 'codex' | 'claude-code';
     model?: string;
+    keepCurrentLocation?: boolean;
   }
 
   function setup(opts: {
@@ -2266,6 +2267,7 @@ describe('schedule_set_pre_run_hook — 统一安装通道', () => {
       scheduleName: 'PR 巡检',
       workingDir: '/repo',
       currentCommand: 'node scripts/schedule-checks/old.mjs',
+      keepCurrentLocation: true,
       providerId: 'custom-claude',
       agentKind: 'claude-code',
       model: 'claude-connect-4-6',

@@ -12,7 +12,7 @@ import { mergeSidebarWindowBack } from '@/features/right-sidebar/lib/mergeSideba
 import { closeTab, getBucket, getTabSnapshot, importTabSnapshot } from '@/features/right-sidebar/store';
 import { browserWebviewPool } from '@/features/right-sidebar/lib/browserWebviewPool';
 import { markPtyDetached } from '@/features/right-sidebar/plugins/terminal/lib/xtermEntries';
-import { getGlobalTabs, type PluginViewTabState } from '@/features/right-sidebar/globalTabs';
+import { getGlobalTabs, setActiveSidebarSessionId, type PluginViewTabState } from '@/features/right-sidebar/globalTabs';
 import { setCurrentRightSidebarSessionId } from '@/features/right-sidebar/tabGroups';
 import { WindowControls } from '@/components/title-bar/WindowControls';
 import { ChromeIconButton } from '@/components/title-bar/ChromeIconButton';
@@ -186,6 +186,10 @@ export function SidebarWindowLayout() {
     setCurrentRightSidebarSessionId(sessionId);
     return () => setCurrentRightSidebarSessionId(null);
   }, [sessionId]);
+  useEffect(() => {
+    setActiveSidebarSessionId(interactiveSessionId);
+  }, [interactiveSessionId]);
+  useEffect(() => () => setActiveSidebarSessionId(undefined), []);
 
   useEffect(() => {
     return onRequestRightSidebarVisibility((visibility, opts) => {

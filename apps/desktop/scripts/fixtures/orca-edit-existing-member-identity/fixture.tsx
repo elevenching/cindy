@@ -8,7 +8,7 @@ import { createWorkerDraft } from '../../../src/renderer/features/cc-agent/worke
 import type { WorkerTeamDraft, WorkerTeamExistingMember } from '../../../src/renderer/features/cc-agent/workerTeamDraft';
 import type { WorkerInfo } from '../../../src/renderer/features/cc-agent/hooks/useWorkers';
 import { ExistingWorkerRuntimeFields, useWorkerRuntimeFields } from '../../../src/renderer/features/cc-agent/ExistingWorkerRuntimeFields';
-import { useExistingWorkerRuntime } from '../../../src/renderer/features/cc-agent/useExistingWorkerRuntime';
+import { useExistingWorkerRuntime, type WorkerRuntimeAccess } from '../../../src/renderer/features/cc-agent/useExistingWorkerRuntime';
 import { changeWorkerRouteTaskEffort, workerRuntimeSelection } from '../../../src/renderer/features/cc-agent/existingWorkerRuntime';
 import type { Session } from '../../../src/renderer/lib/ccAgent.types';
 import type { ModelGroupsConfig } from '../../../src/shared/modelGroups';
@@ -24,7 +24,17 @@ const remote: WorkerTeamExistingMember = {
   executionDeviceId: 'demo-remote', status: 'idle', worktreeBranch: 'layout-review',
 };
 
-function Canvas({ readOnly }: { readOnly: boolean }) {
+const runtimeAccess: WorkerRuntimeAccess = {
+  key: 'fixture', observe: () => {},
+  async run(_member, _active, writing, operation) {
+    if (writing) throw new Error('Read-only fixture');
+    return operation({ sessionId: 'demo-task', deviceId: null, crossDevice: false },
+      { id: 'fixture', leadSessionId: 'lead', leadDeviceId: null, localDeviceId: 'here' },
+      () => {}, async () => { throw new Error('Unexpected write'); });
+  },
+};
+
+function Canvas({ readOnly, pending }: { readOnly: boolean; pending: boolean }) {
   const { t } = useTranslation();
   const [draft, setDraft] = useState<WorkerTeamDraft>({
     members: readOnly ? [] : [{ id: 'pending', values: { ...createWorkerDraft(false), selectedRole: 'tester', initialTask: '核对新版首页' } }],
@@ -34,6 +44,7 @@ function Canvas({ readOnly }: { readOnly: boolean }) {
     open title={t('orca.teamView.appendTitle')} onClose={() => {}} existingTeamId="fixture"
     lead={{ name: '新版官网改版', computer: { name: '我的 MacBook Pro', isCurrent: true } }}
     draft={draft} onDraftChange={setDraft} existingMembers={readOnly ? [remote] : [member, remote]}
+    existingMemberRuntime={pending ? runtimeAccess : undefined}
     onArchiveExistingMember={() => {}} onSaveExistingMember={readOnly ? undefined : async () => true}
     devices={[{ deviceId: 'demo-remote', name: '旧版演示电脑', online: true, supported: false, platform: 'linux' }]}
     roles={['developer', 'reviewer', 'tester']} companions={[]} limits={{ activeCount: readOnly ? 1 : 2, softLimit: 6, hardLimit: 8 }}
@@ -48,7 +59,8 @@ const worker: WorkerInfo = {
   agent: 'codex', model: 'nova-3-pro', effort: 'high', focused: false, idleSince: null,
 };
 
-function PendingRoute({ effort }: { effort?: string | null }) {
+function PendingRoute({ effort, toggleSource }: { effort?: string | null; toggleSource?: boolean }) {
+  const [enabled, setEnabled] = useState(true);
   const selection = { type: 'route' as const, id: 'writing' };
   const session = { id: worker.sessionId, agentKind: 'codex', model: 'gpt-4o', effort: 'high', permissionMode: 'auto' } as Session;
   const effective = workerRuntimeSelection(session);
@@ -56,18 +68,22 @@ function PendingRoute({ effort }: { effort?: string | null }) {
   const pending = { ...effective, group: selection, effort: binding.deferredEffort, routeTaskEffort: binding.deferredEffort };
   const runtime = effort === undefined ? pending : changeWorkerRouteTaskEffort(pending, effort);
   const groups: ModelGroupsConfig = { routes: [{
-    id: selection.id, name: 'Writing', strategy: 'order', parent: { id: 'pool', name: 'Writing', model: 'gpt-5.4' },
-    candidates: [{ agentKind: 'codex', providerId: 'demo', model: 'gpt-5.4' }],
+    id: selection.id, name: 'GPT-5.4', strategy: 'order', parent: { id: 'pool', name: 'Writing', model: 'gpt-5.4' },
+    candidates: [{ agentKind: 'codex', providerId: 'demo', model: 'gpt-5.4', off: !enabled }],
   }] };
   const editor = {
     ...useExistingWorkerRuntime(undefined, member.id), runtime, permission: session.permissionMode,
     loaded: {
       target: { sessionId: session.id, deviceId: null, crossDevice: false },
-      read: { session, effective, pending, binding, groupSupport: 'available' as const, intentKnown: true },
+      read: { session, effective, pending, binding, groupSupport: 'available' as const, intentKnown: true, intentFailed: false },
     },
   };
   const controls = useWorkerRuntimeFields(member, editor);
   return <main className="min-h-screen bg-content-area p-6 text-foreground">
+    {toggleSource && <label className="mb-3 flex items-center gap-2 text-13">
+      <input type="checkbox" checked={enabled} onChange={event => setEnabled(event.target.checked)} />
+      Writing · Demo
+    </label>}
     <ExistingWorkerRuntimeFields member={member} editor={editor} blocked={false}
       controls={{ ...controls, groups, modelLoading: false, modelEditable: true, permissionEditable: true }} />
   </main>;
@@ -86,10 +102,32 @@ function Toolbar() {
   </main>;
 }
 
+const orcaWorkflows = { projectLabel: async () => ({ name: '界面示例', path: '/demo/layout' }) };
+
 void mountPage({
-  host: { localDb: { orcaWorkflows: { projectLabel: async () => ({ name: '界面示例', path: '/demo/layout' }) } } },
+  host: ({ case: scene }) => scene !== 'pending-model' ? { localDb: { orcaWorkflows } } : {
+    localDb: {
+      orcaWorkflows,
+      sessions: { get: async () => ({
+        id: 'demo-task', status: 'active', orcaRole: 'worker', orcaLeadSessionId: 'lead', workingDir: member.projectPath,
+        agentKind: 'codex', model: member.modelId, effort: 'high', permissionMode: 'auto',
+        runtimePending: { generation: 2, source: 'agent', profile: {
+          agentKind: 'codex', model: 'nova-3-mini', providerId: null, effort: 'low', fastMode: false,
+        } },
+      }) },
+    },
+    modelGroups: { getSessionBinding: async () => null },
+    maker: {
+      getSessionAgentSwitchIntent: async () => ({ targetAgentKind: 'codex', model: 'nova-4', providerId: null, effort: 'high' }),
+      getCapabilities: async () => ({
+        availableModels: [{ id: 'nova-4', displayName: 'Nova 4', contextWindow: 200000, efforts: ['high'], defaultEffort: 'high' }],
+        effortLevels: [{ id: 'high', displayName: 'High' }], hasFastMode: false, permissionModes: [{ id: 'auto', displayName: 'Auto' }],
+      }),
+    },
+  },
   render: ({ case: scene }) => scene === 'pending-route' ? <PendingRoute />
+    : scene === 'pending-source-toggle' ? <PendingRoute toggleSource />
     : scene === 'pending-effort' ? <PendingRoute effort="high" />
     : scene === 'pending-reset' ? <PendingRoute effort={null} />
-    : scene === 'pencil' ? <Toolbar /> : <Canvas readOnly={scene === 'read-only'} />,
+    : scene === 'pencil' ? <Toolbar /> : <Canvas readOnly={scene === 'read-only'} pending={scene === 'pending-model'} />,
 });

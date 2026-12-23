@@ -11,7 +11,7 @@ import { subscribeChatServer } from './chatServerSubscription';
 import { enqueueChatMessage, settleChatOutbox, suspendChatOutbox } from './chatOutbox';
 import { mobileDurableOutbox } from '@/session/mobileDurableOutbox';
 import { getMobileAuthOwner } from '@/auth/authOwnerGeneration';
-import { peekCloudConversation, readCloudConversation, cacheCloudConversation, forgetCloudConversation, subscribeCloudConversationInvalidation } from './cloudConversationCache';
+import { peekCloudConversation, readCloudConversation, cacheCloudConversation, forgetCloudConversation, retainCloudConversationCache, subscribeCloudConversationInvalidation } from './cloudConversationCache';
 
 const sha256Hex = (text: string) => Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, text, { encoding: Crypto.CryptoEncoding.HEX });
 
@@ -44,6 +44,11 @@ export function useCloudCompanionRoom(actorId: string, name: string, enabled: bo
   const maySettle = useRef(canSend); maySettle.current = canSend;
   const olderPending = useRef(false);
   const valid = () => api.current() && active.current === identity;
+  const activeRoomId = state.identity === identity ? state.roomId : null;
+  useEffect(() => {
+    if (!enabled || !actorId) return;
+    return retainCloudConversationCache(actorId, activeRoomId);
+  }, [actorId, activeRoomId, enabled]);
   useEffect(() => subscribeCloudConversationInvalidation(id => {
     if (id !== actorId || !valid()) return;
     generation.current++;
