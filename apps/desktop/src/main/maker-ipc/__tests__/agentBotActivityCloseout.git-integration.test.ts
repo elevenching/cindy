@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
@@ -41,6 +41,47 @@ it('preserves a deliverable, local changes, and unintegrated commits, and verifi
     expect(await verifyCloseoutRecycle(record)).toBe(false);
     await gitExec(['branch', '-d', meta.branch], baseRepo);
     expect(await verifyCloseoutRecycle(record)).toBe(true);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('ignores gitignored worktree contents while still blocking real local changes and unmerged commits', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agent-bot-closeout-ignored-'));
+  const baseRepo = join(root, 'project');
+  const path = join(root, 'activity-worktree');
+  const meta: WorktreeMeta = {
+    sessionId: 'ignored-execution', name: 'example', baseRepo, path, branch: 'cindy/ignored',
+    sourceBranch: 'main', createdAt: new Date().toISOString(), ownerStamp: { dataOwnerId: 'test' },
+  };
+  const git = (...args: string[]) => gitExec(['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.org', ...args], path);
+  try {
+    await gitExec(['init', '-b', 'main', baseRepo], root);
+    await writeFile(join(baseRepo, '.gitignore'), '.agents/\nnode_modules/\n*.log\n');
+    await writeFile(join(baseRepo, 'tracked.txt'), 'v1\n');
+    await gitExec(['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.org', 'add', '.gitignore', 'tracked.txt'], baseRepo);
+    await gitExec(['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.org', 'commit', '-m', 'base'], baseRepo);
+    await gitExec(['worktree', 'add', '-b', meta.branch, path, 'main'], baseRepo);
+    await mkdir(join(path, '.agents', 'skills'), { recursive: true });
+    await mkdir(join(path, 'node_modules', 'pkg'), { recursive: true });
+    await writeFile(join(path, '.agents', 'skills', 'index.md'), 'ignored agent state');
+    await writeFile(join(path, 'node_modules', 'pkg', 'index.js'), 'ignored dependency');
+    await writeFile(join(path, 'debug.log'), 'ignored log');
+    expect(await inspectCloseoutWorktree(meta, [])).toEqual({ status: 'clean_merged', branch: meta.branch, sourceBranch: meta.sourceBranch });
+    expect(await keepCloseoutWorktree(meta, [])).toBeUndefined();
+    await writeFile(join(path, 'tracked.txt'), 'v2\n');
+    expect(await inspectCloseoutWorktree(meta, [])).toMatchObject({
+      status: 'dirty_files', keepReason: 'files', dirtyCount: 1, dirtySample: [' M tracked.txt'],
+    });
+    await writeFile(join(path, 'untracked.txt'), 'untracked');
+    expect(await inspectCloseoutWorktree(meta, [])).toMatchObject({
+      status: 'dirty_files', keepReason: 'files', dirtyCount: 2, dirtySample: [' M tracked.txt', '?? untracked.txt'],
+    });
+    await git('add', 'tracked.txt', 'untracked.txt');
+    await git('commit', '-m', 'unintegrated');
+    expect(await inspectCloseoutWorktree(meta, [])).toMatchObject({ status: 'unmerged_branch', keepReason: 'unmerged' });
+    await gitExec(['merge', '--ff-only', meta.branch], baseRepo);
+    expect(await inspectCloseoutWorktree(meta, [])).toMatchObject({ status: 'clean_merged' });
   } finally {
     await rm(root, { recursive: true, force: true });
   }

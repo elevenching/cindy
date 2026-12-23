@@ -149,3 +149,59 @@ it('settles the lifecycle source input with archive so pending/changed closeout 
   expect(lateReport.ok).toBe(false);
   expect(send).not.toHaveBeenCalled(); expect(publish).not.toHaveBeenCalled(); expect(closeoutPort).not.toHaveBeenCalled();
 });
+
+async function setupVerifiedCloseoutArchive(options: { extraUnrouted?: boolean } = {}) {
+  const rootId = 'root-closeout';
+  const executionId = 'exec-closeout';
+  sqlite.prepare("INSERT INTO sessions(id,source,status,created_by_session,archived_at) VALUES (?,'desktop','active',?,NULL)")
+    .run(executionId, JSON.stringify({ kind: 'session', sessionId: 'lead' }));
+  sqlite.prepare(`INSERT INTO bot_delegations(id,run_sequence,child_session_id,parent_session_id,requesting_bot_id,objective,created_at,updated_at,status,completion_delivered_at,context_refs_json)
+    VALUES ('activity:exec-closeout',1,?,'lead','bot','closeout archive',1,1,'completed',100,?)`)
+    .run(executionId, JSON.stringify({ version: 1, phase: 'completed', duplex: { rootId }, finishedReportAt: 100 }));
+  const baseMeta = { buddyParallel: { rootId, state: 'completed', surface: 'agent-duplex', routingOutcome: 'routed',
+    targets: [{ rootId, state: 'completed' }] } };
+  sqlite.prepare("INSERT INTO messages(id,session_id,client_id,role,content,agent_meta,created_at) VALUES ('root','lead',?,'user','{}',?,10)")
+    .run(rootId, JSON.stringify(baseMeta));
+  sqlite.prepare("INSERT INTO messages(id,session_id,client_id,role,content,agent_meta,created_at) VALUES ('source','lead','source','user','{}',?,20)")
+    .run(JSON.stringify({ buddyParallel: { rootId, state: 'accepted', surface: 'agent-duplex', routingOutcome: 'routed',
+      targets: [{ rootId, rootInputId: rootId, state: 'completed' }, { rootId, rootInputId: rootId, state: 'completed' }] } }));
+  sqlite.prepare("INSERT INTO messages(id,session_id,client_id,role,content,agent_meta,created_at) VALUES ('receipt-shadow','lead','agent-bot-publication:receipt','user','{}',?,30)")
+    .run(JSON.stringify({ buddyParallel: { rootId: 'agent-bot-publication:receipt', state: 'accepted', surface: 'agent-duplex',
+      receipt: { messageId: 'receipt-message', rootId } } }));
+  if (options.extraUnrouted) {
+    sqlite.prepare("INSERT INTO messages(id,session_id,client_id,role,content,agent_meta,created_at) VALUES ('unrouted','lead','unrouted','user','{}',?,40)")
+      .run(JSON.stringify({ buddyParallel: { rootId: 'buddy-parallel:other', state: 'accepted', surface: 'agent-duplex' } }));
+  }
+  const [item] = await readAgentBotActivityInbox(db, { sessionId: 'lead', rootId }, { botId: 'bot', clearedAt: null }, [], () => false);
+  expect(item?.inputRevision).toMatch(/:3$/);
+  const closeout = { id: 'closeout-1', phase: 'completed', mode: 'agent', goalStatus: 'completed',
+    updatedAt: item!.updatedAt, inputRevision: item!.inputRevision!, items: [] };
+  sqlite.prepare("UPDATE messages SET agent_meta=? WHERE id='root'")
+    .run(JSON.stringify({ ...baseMeta, agentBotCloseout: closeout }));
+  const rootMeta = (sqlite.prepare("SELECT agent_meta FROM messages WHERE id='root'").get() as { agent_meta: string }).agent_meta;
+  const archive = () => archiveIdleAgentBotActivity(sqlite, {
+    parent: 'lead', botId: 'bot', rootId, rootInputId: rootId, rootMeta, clearedAt: null, lane: null,
+    cutoff: Date.now(), finishSessions: [executionId], manual: true, closeoutRevision: item!.inputRevision!,
+    completeInputIds: ['source'], executions: [],
+  }, BUDDY_ARCHIVE_GUARD_SQL, EXECUTION_ID);
+  return { rootId, executionId, archive };
+}
+
+it('archives a verified closeout while publication receipts are still accepted and multi-target inputs share one root', async () => {
+  const { rootId, executionId, archive } = await setupVerifiedCloseoutArchive();
+  const result = archive();
+  expect(result).toMatchObject({ archived: true, sessions: [executionId] });
+  const storedRoot = JSON.parse((sqlite.prepare("SELECT agent_meta FROM messages WHERE id='root'").get() as { agent_meta: string }).agent_meta);
+  expect(storedRoot.agentBotArchivedAt).toBeTypeOf('number');
+  expect(storedRoot.agentBotCloseout).toMatchObject({ phase: 'completed', inputRevision: expect.stringMatching(/:3$/) });
+  expect(sqlite.prepare("SELECT status FROM sessions WHERE id=?").get(executionId)).toEqual({ status: 'archived' });
+  expect(rootId).toBe('root-closeout');
+});
+
+it('still blocks closeout archive while a genuine unrouted user input remains accepted', async () => {
+  const { executionId, archive } = await setupVerifiedCloseoutArchive({ extraUnrouted: true });
+  expect(archive()).toMatchObject({ archived: false, sessions: [] });
+  expect(sqlite.prepare("SELECT status FROM sessions WHERE id=?").get(executionId)).toEqual({ status: 'active' });
+  const storedRoot = JSON.parse((sqlite.prepare("SELECT agent_meta FROM messages WHERE id='root'").get() as { agent_meta: string }).agent_meta);
+  expect(storedRoot.agentBotArchivedAt).toBeUndefined();
+});

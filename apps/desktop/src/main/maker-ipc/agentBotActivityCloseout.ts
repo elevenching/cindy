@@ -200,7 +200,7 @@ export async function inspectCloseoutWorktree(
     return { ...base, status: 'deliverable_inside', keepReason: 'files' };
   }
   try {
-    const status = await gitExec(['status', '--porcelain=v1', '--untracked-files=all', '--ignored=matching'], meta.path, readGit);
+    const status = await gitExec(['status', '--porcelain=v1', '--untracked-files=all'], meta.path, readGit);
     const dirtyLines = status.stdout.split(/\r?\n/).map(line => line.trimEnd()).filter(Boolean);
     if (dirtyLines.length > 0) {
       return {

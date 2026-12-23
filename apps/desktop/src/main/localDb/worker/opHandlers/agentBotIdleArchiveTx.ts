@@ -62,16 +62,48 @@ export function archiveIdleAgentBotActivity(
     }
     if (manual && args.finishSessions) {
       if (args.closeoutRevision) {
-        const revision = db.prepare(`SELECT max(m.rowid) || ':' || count(*) AS value FROM messages m
-          WHERE m.session_id = ? AND m.role = 'user' AND m.rewind_at IS NULL AND (? IS NULL OR m.created_at > ?)
-          AND json_extract(CASE WHEN json_valid(m.agent_meta) THEN m.agent_meta END, '$.buddyParallel.surface') = 'agent-duplex'
-          AND EXISTS (SELECT 1 FROM json_each(coalesce(json_extract(m.agent_meta, '$.buddyParallel.targets'),
-            json_array(json_extract(m.agent_meta, '$.buddyParallel')))) AS target
-            WHERE json_extract(target.value, '$.rootId') = ?)`).get(parent, clearedAt, clearedAt, rootId) as { value?: string };
+        const revision = db.prepare(`SELECT max(i.rowid) || ':' || count(*) AS value
+          FROM messages AS i
+          JOIN json_each(coalesce(json_extract(CASE WHEN json_valid(i.agent_meta) THEN i.agent_meta END, '$.buddyParallel.targets'),
+            json_array(json_extract(CASE WHEN json_valid(i.agent_meta) THEN i.agent_meta END, '$.buddyParallel')))) AS t
+          JOIN messages AS r
+            ON r.session_id = i.session_id
+            AND r.client_id = coalesce(
+              CASE WHEN coalesce(json_extract(t.value, '$.rootInputId'), json_extract(t.value, '$.rootId'))
+                  = json_extract(t.value, '$.rootId')
+                AND json_extract(t.value, '$.rootId') LIKE 'activity-%'
+                AND length(json_extract(t.value, '$.rootId')) = 49
+              THEN (
+                SELECT s.client_id FROM messages AS s
+                WHERE s.session_id = i.session_id AND s.role = 'user' AND s.rewind_at IS NULL
+                  AND (? IS NULL OR s.created_at > ?)
+                  AND EXISTS (SELECT 1 FROM json_each(json_extract(
+                    CASE WHEN json_valid(s.agent_meta) THEN s.agent_meta END, '$.buddyParallel.targets')) AS st
+                    WHERE json_extract(st.value, '$.rootId') = json_extract(t.value, '$.rootId')
+                      AND json_extract(st.value, '$.rootInputId') = s.client_id)
+                LIMIT 1
+              ) END,
+              json_extract(t.value, '$.rootInputId'), json_extract(t.value, '$.rootId'))
+            AND r.role = 'user' AND r.rewind_at IS NULL
+            AND (? IS NULL OR r.created_at > ?)
+          WHERE i.session_id = ? AND i.role = 'user' AND i.rewind_at IS NULL
+            AND json_extract(CASE WHEN json_valid(i.agent_meta) THEN i.agent_meta END, '$.buddyParallel.surface') = 'agent-duplex'
+            AND (? IS NULL OR i.created_at > ?)
+            AND json_extract(t.value, '$.rootId') = ?
+            AND json_extract(CASE WHEN json_valid(r.agent_meta) THEN r.agent_meta END, '$.buddyParallel.receipt') IS NULL
+            AND json_extract(CASE WHEN json_valid(r.agent_meta) THEN r.agent_meta END, '$.buddyParallel.systemEvent') IS NULL
+            AND coalesce(json_extract(CASE WHEN json_valid(r.agent_meta) THEN r.agent_meta END, '$.buddyParallel.routingOutcome'), '') <> 'classifying'
+            AND json_extract(t.value, '$.state') IN ('accepted', 'running', 'completed', 'failed', 'interrupted')`)
+          .get(clearedAt, clearedAt, clearedAt, clearedAt, parent, clearedAt, clearedAt, rootId) as { value?: string };
+        const completedInputs = JSON.stringify([...(args.completeInputIds ?? []), ...(args.sourceId ? [args.sourceId] : [])]);
         const unrouted = db.prepare(`SELECT 1 FROM messages m WHERE m.session_id = ? AND m.role = 'user'
           AND m.rewind_at IS NULL AND (? IS NULL OR m.created_at > ?)
           AND json_extract(CASE WHEN json_valid(m.agent_meta) THEN m.agent_meta END, '$.buddyParallel.surface') = 'agent-duplex'
-          AND json_extract(m.agent_meta, '$.buddyParallel.state') = 'accepted' LIMIT 1`).get(parent, clearedAt, clearedAt);
+          AND json_extract(CASE WHEN json_valid(m.agent_meta) THEN m.agent_meta END, '$.buddyParallel.state') = 'accepted'
+          AND json_extract(CASE WHEN json_valid(m.agent_meta) THEN m.agent_meta END, '$.buddyParallel.receipt') IS NULL
+          AND json_extract(CASE WHEN json_valid(m.agent_meta) THEN m.agent_meta END, '$.buddyParallel.systemEvent') IS NULL
+          AND (m.client_id IS NULL OR m.client_id NOT IN (SELECT value FROM json_each(?)))
+          LIMIT 1`).get(parent, clearedAt, clearedAt, completedInputs);
         const signedOff = db.prepare(`SELECT 1 WHERE json_extract(?, ?) = 'completed' AND json_extract(?, ?) = ?`)
           .get(rootMeta, closeoutPath + '.phase', rootMeta, closeoutPath + '.inputRevision', args.closeoutRevision);
         const unfinished = db.prepare(`SELECT 1 FROM bot_delegations
