@@ -626,7 +626,10 @@ export function createAgentBotGoalLoopRuntime(ports: AgentBotGoalLoopPorts) {
     const satisfied = loop.requirement === 'closeout'
       ? outcome.status === 'closed' || outcome.status === 'archived' || outcome.archived
       : outcome.status === 'archived' || outcome.archived;
-    if (satisfied) return await satisfy(closing, facts, outcome.summary);
+    if (satisfied) {
+      const archived = facts.archived || outcome.archived || outcome.status === 'archived';
+      return await satisfy(closing, archived === facts.archived ? facts : { ...facts, archived }, outcome.summary);
+    }
     return await handleCloseoutFailure(closing, facts, outcome, decisionKey);
   }
 

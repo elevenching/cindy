@@ -2121,6 +2121,29 @@ test("readDesktopDevLogTail strips terminal control sequences and keeps the last
 	}
 });
 
+test('whoami identifies the installed Cindy Dev app shell without a personal native receipt', () => {
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'dev-shell-whoami-'));
+ try {
+  const root=path.join(dir,'cindy'), fixed=path.join(dir,'Cindy Dev.app'), userData=path.join(dir,'profile');
+  fs.mkdirSync(path.join(root,'apps/desktop/resources'),{recursive:true});
+  const binary=path.join(fixed,'Contents/MacOS/Electron');
+  const processes=[
+   {pid:51,ppid:1,command:`${binary} ${root}/apps/desktop --isolated=my-cindy`},
+   {pid:52,ppid:51,command:`helper --type=renderer --app-path=${root}/apps/desktop --user-data-dir=${userData}`},
+   {pid:61,ppid:1,command:`/Applications/Cindy.app/Contents/MacOS/Cindy ${root}/apps/desktop`},
+  ];
+  const found=identifyDesktopProcesses(processes,[{rootDir:root,branch:'dev'}]);
+  assert.deepEqual(found.map(item=>[item.pid,item.rootDir,item.ready,item.userDataDir]),[[51,root,true,userData]]);
+  const report=collectDesktopWhoamiReport({
+   rootDir:root,commit:'abc123',worktrees:[{rootDir:root,branch:'dev'}],processes,userDataDir:userData,
+   records:[{schemaVersion:1,pid:51,rootDir:root,state:'ready',mode:'remote',region:'cn',passive:false,
+    isolated:true,userDataDir:userData,commit:'abc123',startedAtMs:1,updatedAtMs:2}],
+  });
+  assert.equal(report.match,true);
+  assert.equal(report.instances[0].commitVerified,true);
+ } finally {fs.rmSync(dir,{recursive:true,force:true});}
+});
+
 test('whoami attributes a shared personal shell to its business checkout', { skip: process.platform !== 'darwin' && 'macOS-only fixed app runtime' }, () => {
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'shared-shell-whoami-'));
  try {

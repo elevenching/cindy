@@ -138,6 +138,27 @@ it('persists the goal requirement and progress across runtime instances and rest
   expect(closeout).toHaveBeenCalledTimes(1);
 });
 
+it('records the satisfied event from the actual archived closeout result', async () => {
+  insertGoal({ afterDelivery: 'closeout_and_archive' });
+  await seedLoop();
+  const facts = baseFacts({ archived: false });
+  const review = vi.fn(async () => JSON.stringify({ action: 'closeout_and_archive', summary: '交付已核对，执行收尾归档。' }));
+  const closeout = vi.fn(async () => ({ status: 'archived' as const, archived: true, summary: '收尾并归档完成。' }));
+  const runtime = runtimeFor({ facts: async () => facts, review, closeout });
+  await runtime.runtime.advance(ROOT);
+  const loop = await readAgentBotGoalLoop(owner(), 'lead', ROOT);
+  expect(loop).toMatchObject({ state: 'satisfied', progress: { phase: 'satisfied', summary: '收尾并归档完成。' } });
+  expect(loop?.events.filter(event => event.key === 'satisfied:archived')).toEqual([
+    expect.objectContaining({ kind: 'closeout_result', outcome: 'archived', summary: '收尾并归档完成。' }),
+  ]);
+  expect(loop?.events.some(event => event.key === 'satisfied:closed' || event.outcome === 'closed')).toBe(false);
+  await runtime.runtime.advance(ROOT);
+  const repeated = await readAgentBotGoalLoop(owner(), 'lead', ROOT);
+  expect(repeated?.events.filter(event => event.key === 'satisfied:archived')).toHaveLength(1);
+  expect(review).toHaveBeenCalledTimes(1);
+  expect(closeout).toHaveBeenCalledTimes(1);
+});
+
 it('treats repeated triggers and duplicate deliveries as harmless while keeping one receipt', async () => {
   insertGoal({ afterDelivery: 'closeout_and_archive' });
   await seedLoop();
