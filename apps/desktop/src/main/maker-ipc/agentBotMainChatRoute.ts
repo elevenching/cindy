@@ -17,6 +17,26 @@ export type AgentBotMainChatSelection = {
   fastMode?: boolean | 'ultrafast';
 };
 
+export function selectAgentBotMainChatSelection(
+  profiles: {
+    effective?: AgentBotMainChatSelection | null;
+    pendingMutation?: {
+      profile?: AgentBotMainChatSelection | null;
+    } | null;
+  } | null | undefined,
+  fallback: AgentBotMainChatSelection,
+): AgentBotMainChatSelection {
+  const active = profiles?.pendingMutation?.profile ?? profiles?.effective;
+  if (!active) return fallback;
+  return {
+    agentKind: active.agentKind,
+    model: active.model || fallback.model,
+    providerId: active.providerId ?? fallback.providerId,
+    effort: active.effort ?? fallback.effort,
+    fastMode: active.fastMode ?? fallback.fastMode,
+  };
+}
+
 export function resolveAgentBotModelImageSupport(
   providers: readonly Pick<ProviderView, 'id' | 'removed' | 'models'>[],
   route: Pick<AgentBotDiscriminatorRoute, 'agentKind' | 'providerId' | 'model'>,

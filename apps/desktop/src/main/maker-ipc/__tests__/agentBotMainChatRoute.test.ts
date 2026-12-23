@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { AgentBotRouterModelUnavailable } from '../agentBotRoutingRuntime';
-import { resolveAgentBotMainChatRoute, resolveAgentBotModelImageSupport } from '../agentBotMainChatRoute';
+import { resolveAgentBotMainChatRoute, resolveAgentBotModelImageSupport, selectAgentBotMainChatSelection } from '../agentBotMainChatRoute';
 
 const selected = {
   agentKind: 'codex' as const,
@@ -117,5 +117,48 @@ describe('resolveAgentBotModelImageSupport', () => {
     expect(resolveAgentBotModelImageSupport(providers as never, { agentKind: 'codex', providerId: 'openai', model: 'unknown' })).toBe(false);
     expect(resolveAgentBotModelImageSupport(providers as never, { agentKind: 'claude-code', providerId: 'magpie', model: 'removed-model' })).toBe(false);
     expect(resolveAgentBotModelImageSupport(providers as never, { agentKind: 'acp', providerId: 'acp-plugin:demo:agy', model: 'vision-model' })).toBe(false);
+  });
+});
+
+describe('selectAgentBotMainChatSelection', () => {
+  const fallback = {
+    agentKind: 'claude-code' as const,
+    providerId: 'magpie',
+    model: 'qoder-cn/dfmodel',
+    effort: 'high',
+    fastMode: false,
+  };
+
+  it('prefers a pending cross-engine switch profile over the stale effective runtime profile', () => {
+    expect(selectAgentBotMainChatSelection({
+      effective: fallback,
+      pendingMutation: {
+        profile: {
+          agentKind: 'codex',
+          providerId: 'magpie',
+          model: 'codex/gpt-6.3-astra',
+          effort: 'medium',
+          fastMode: false,
+        },
+      },
+    }, fallback)).toEqual({
+      agentKind: 'codex',
+      providerId: 'magpie',
+      model: 'codex/gpt-6.3-astra',
+      effort: 'medium',
+      fastMode: false,
+    });
+  });
+
+  it('falls back to effective profile and then session fallback when no pending switch exists', () => {
+    const effective = {
+      agentKind: 'codex' as const,
+      providerId: 'openai',
+      model: 'gpt-5.6-sol',
+      effort: 'low',
+      fastMode: true,
+    };
+    expect(selectAgentBotMainChatSelection({ effective, pendingMutation: null }, fallback)).toEqual(effective);
+    expect(selectAgentBotMainChatSelection(null, fallback)).toEqual(fallback);
   });
 });

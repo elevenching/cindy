@@ -182,7 +182,7 @@ import { AGENT_BOT_MAIN_CHAT_READ_TOOL_SPECS, formatAgentBotActionFailureLine } 
 import { createExecutionBridge, pauseExecutionGoal, recentExecutionChats } from './agentBotExecutionBridgeCore.js';
 import { bindGoal, canBindGoal, deliverySourcesVisible, followUpAgentBotGoals } from './agentBotGoalFollowUpCore.js';
 import { createAgentBotRoutingRuntimePool } from './agentBotRoutingRuntime.js';
-import { resolveAgentBotMainChatRoute, resolveAgentBotModelImageSupport, type AgentBotMainChatSelection } from './agentBotMainChatRoute.js';
+import { resolveAgentBotMainChatRoute, resolveAgentBotModelImageSupport, selectAgentBotMainChatSelection, type AgentBotMainChatSelection } from './agentBotMainChatRoute.js';
 import { agentBotPreparation, routeAgentBotBatch, routeAgentBotInput, type AgentBotRoutingOptions } from './agentBotRoutingHistory.js';
 import { createNativeActivityTurnWaiters, NativeActivityIdleTimeout, publishRetriedNativeActivityReply } from './agentBotNativeTurn.js';
 import { createAgentBotIdleArchiveScheduler } from './agentBotIdleArchive.js';
@@ -20707,20 +20707,27 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       ?? await readAcpSessionRuntimeProfiles(
         sessionId, id => maker.getSession(id), agentSwitchPending.get(sessionId),
       ).catch(() => null);
-    const effective = profiles?.effective;
-    if (!effective) return fallback;
-    return {
-      agentKind: effective.agentKind,
-      model: effective.model || fallback.model,
-      providerId: effective.providerId ?? fallback.providerId,
-      effort: effective.effort ?? fallback.effort,
-      fastMode: effective.fastMode ?? fallback.fastMode,
-    };
+    return selectAgentBotMainChatSelection(profiles, fallback);
   };
 
   const agentBotDuplex = createAgentBotDuplex(60);
   const routingRuntimePool = createAgentBotRoutingRuntimePool();
-  const resolveRoutingModel = async (sessionId: string, currentBuddy: Awaited<ReturnType<typeof readLocalBuddy>>) => {
+  const resolveRoutingModel = async (
+    sessionId: string,
+    currentBuddy: Awaited<ReturnType<typeof readLocalBuddy>>,
+    options?: { applyPendingSwitch?: boolean },
+  ) => {
+    if (options?.applyPendingSwitch) {
+      await agentSwitchPending.restore?.(sessionId);
+      if (agentSwitchPending.get(sessionId)) {
+        await applyPendingAgentSwitchIfIdle(agentSwitchDeps, sessionId, { bootstrapAfterSwitch: false }).catch((error) => {
+          log.warn('Agent Bot pending agent switch failed before routing', {
+            sessionId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        });
+      }
+    }
     const selected = await readAgentBotMainChatSelection(sessionId, currentBuddy);
     const nativeRoute = await resolveAgentBotMainChatRoute({
       selected,
@@ -22499,7 +22506,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         : undefined;
       await assertCurrent();
       const currentBuddy = await currentLink();
-      const { nativeRoute, model, supportsImages, modelIdentity, resumable, openRoutingModel } = await resolveRoutingModel(sessionId, currentBuddy);
+      const { nativeRoute, model, supportsImages, modelIdentity, resumable, openRoutingModel } = await resolveRoutingModel(
+        sessionId,
+        currentBuddy,
+        { applyPendingSwitch: true },
+      );
       const assertRouting = async () => {
         await assertCurrent();
       };
