@@ -237,6 +237,7 @@ export interface AgentBotDuplexPorts {
   skip?(input: Input, outcome?: 'displayed' | 'clarifying'): Promise<void>;
   reserveReceipt?(input: Input, targets: readonly AgentBotInputTarget[]): Promise<boolean | AgentBotInputTarget[]>;
   followUp?(input: Input, decisions: GoalFollowUp[], current: () => boolean): Promise<void>;
+  syncGoalTitle?(rootId: string, goalUpdate: NonNullable<AgentBotInputTarget['goalUpdate']>): Promise<void> | void;
   bind(input: Input, rootId: string, targets?: AgentBotInputTarget[], batchCandidates?: ReadonlyMap<string, 'available' | 'closing'>): Promise<void | AgentBotInputTarget[]>;
   run(batch: AgentBotDuplexRun, signal: AbortSignal): Promise<string | AgentBotRunReplyObject>;
   publish(rootId: string, inputs: Input[], text: string, statusOnly?: true): Promise<{
@@ -1037,7 +1038,10 @@ export function createAgentBotDuplex(ownerBurstMs = 0) {
           await ports.settle(input, binding.rootId, 'failed');
           continue;
         }
-        if (binding.goalUpdate) target.goal = binding.goalUpdate.title;
+        if (binding.goalUpdate) {
+          target.goal = binding.goalUpdate.title;
+          await ports.syncGoalTitle?.(binding.rootId, binding.goalUpdate);
+        }
         const currentHead = target.inputs[0];
         const incomingLifecycle = binding.intent === 'closeout' || binding.intent === 'archive_only';
         if (incomingLifecycle && !binding.context?.constraints?.length

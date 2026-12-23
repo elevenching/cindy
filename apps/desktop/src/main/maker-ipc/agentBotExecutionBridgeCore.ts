@@ -6,7 +6,7 @@ import { readAgentBotArchiveTime, readAgentBotLifecycle } from './agentBotActivi
 import { readExecutionDecision, type ExecutionEvent } from './agentBotDirect.js';
 import { agentBotPublicationId, duplexMetaJson, readAgentBotActivityRoot, readAgentBotGoalVersion } from './agentBotLedger.js';
 import { extractPlainText } from './agentHandoff.js';
-import { readExecutionOutput, readExecutionChatLink } from './buddyActivity.js';
+import { readExecutionOutput, readExecutionChatLink, updateBuddyActivityObjective } from './buddyActivity.js';
 import { interruptGoalFollowUp, pauseGoalFollowUp, recordExecutionFollowUp } from './agentBotGoalFollowUpCore.js';
 import { exchange, visibleExecutionInput as visible, executionDigest, executionRequirements, type Exchange } from './agentBotExecutionFactsCore.js';
 
@@ -183,6 +183,10 @@ export function createExecutionBridge(onError: () => void) {
             const review = { ...decision, at: Date.now(), outputId: event.outputId, outputDigest: digest, requestDigest,
               ...(decision.reply && { publicationId: id }) };
             if (!await update(sql`json_set(${duplexMetaJson}, ${reviewPath}, json(${JSON.stringify(review)}))`)) return true;
+            if (decision.goalUpdate) {
+              ports.assertCurrent();
+              await updateBuddyActivityObjective(ports.db, { parentSessionId: link.parent, rootId: link.rootId, title: decision.goalUpdate.title });
+            }
             ports.notify(link.botId);
           }
           if (decision.assessment?.relation === 'same' && (!state.mixed || decision.control === 'pause') && state.at) {

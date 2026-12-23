@@ -142,7 +142,7 @@ import { FORWARDED_REQUEST_RECEIPT, verifiedOwnerRequestText, type AgentBotConti
 import { broadcastBotLinkedProjectsChanged } from './botLinkedProjectStore.js';
 import { onBotRemoteResourceChanged, scheduleBotRemoteResourceChangedForFollowedSession, scheduleBotRemoteResourceChangedForSession } from './botRemoteResourceInvalidation.js';
 import { onBotReadStateChanged } from './botReadStateStore.js';
-import { createBuddyActivityService, isAgentBotExecutionAssignment, isAgentBotExecutionScope, isCurrentAgentBotContinuationReview, isAgentBotScopedTask, isCancelledActivityInput, type ActivityStopTarget, type ActivityStopState, type DuplexCloseoutCheckpoint, isQueuedAgentBotSupplement, buddyActivityReturnRoute, publishBuddyFollowUpReceipt, listBuddyActivities, noteBuddyActivityInteraction, projectDisplayNameFromPath, readPersistedActivityTerminal, resolveBuddyProjectDispatchPlan, resolveBuddyProjectWorktreeBase } from './buddyActivity.js';
+import { createBuddyActivityService, isAgentBotExecutionAssignment, isAgentBotExecutionScope, isCurrentAgentBotContinuationReview, isAgentBotScopedTask, isCancelledActivityInput, type ActivityStopTarget, type ActivityStopState, type DuplexCloseoutCheckpoint, isQueuedAgentBotSupplement, buddyActivityReturnRoute, publishBuddyFollowUpReceipt, listBuddyActivities, noteBuddyActivityInteraction, projectDisplayNameFromPath, readPersistedActivityTerminal, resolveBuddyProjectDispatchPlan, resolveBuddyProjectWorktreeBase, updateBuddyActivityObjective } from './buddyActivity.js';
 import {
   archiveDeliveredBuddySessionDetail,
   createBuddyArchiveReconciler,
@@ -22586,6 +22586,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     };
     const duplexPorts: Parameters<typeof agentBotDuplex.submit>[1] = {
       sessionId,
+      syncGoalTitle: async (rootId, goalUpdate) => {
+        await updateBuddyActivityObjective(owner.db, { parentSessionId: sessionId, rootId, title: goalUpdate.title });
+      },
       restorePending: async () => {
         await assertCurrent();
         if (!send) assertAdmissionCurrent?.();

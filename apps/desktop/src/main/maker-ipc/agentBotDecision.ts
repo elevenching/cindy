@@ -83,10 +83,7 @@ function jsonObjectSource(text: string) {
 
 const CLOSEOUT_REFUSAL_RE = /(?:不要|不得|不必|无需|暂不|禁止|先别|do not|never)\s*(?:直接)?(?:收尾|关闭|关掉|close\s*out)/iu;
 const ARCHIVE_REFUSAL_RE = /(?:不要|不得|不必|无需|暂不|禁止|先别|do not|never)\s*(?:直接)?(?:归档|archive)/iu;
-const CLOSEOUT_QUESTION_CLAUSE_RE = /[^。！!\n]*(?:收尾|关闭|关掉|归档|close\s*out|archive)[^。！!\n]*[？?]/iu;
-const CONDITIONAL_CLOSEOUT_CLAUSE_RE = /(?:如果|若|要是|倘若|假如|假设|只要|一旦)\s*[^。！!\n]{0,30}(?:就|则|再)?\s*(?:关闭|关掉|收尾|归档|结束|close\s*out|archive|close)/iu;
-const CONDITIONAL_APPROVAL_CLOSEOUT_RE = /(?:没问题|可以|ok|行|无误)(?:的话)?(?:就|再)\s*(?:关闭|关掉|收尾|归档|结束|close\s*out|archive|close)/iu;
-const ENGLISH_CONDITIONAL_CLOSEOUT_RE = /\bif\b[^.!\n]{0,40}\b(?:close\s*out|archive|close)\b/iu;
+const CLOSEOUT_QUESTION_CLAUSE_RE = /[^。！!\n？?]*(?:收尾|关闭|关掉|归档|close\s*out|archive)[^。！!\n？?]*[？?]/iu;
 
 export function isCloseoutRefused(text: string, includeArchive = false): boolean {
   return /[?？]$/u.test(text.trim())
@@ -94,12 +91,8 @@ export function isCloseoutRefused(text: string, includeArchive = false): boolean
     || (includeArchive && ARCHIVE_REFUSAL_RE.test(text));
 }
 
-export function isUnconditionalCloseoutBlocked(text: string, includeArchive = false): boolean {
-  return isCloseoutRefused(text, includeArchive)
-    || CLOSEOUT_QUESTION_CLAUSE_RE.test(text)
-    || CONDITIONAL_CLOSEOUT_CLAUSE_RE.test(text)
-    || CONDITIONAL_APPROVAL_CLOSEOUT_RE.test(text)
-    || ENGLISH_CONDITIONAL_CLOSEOUT_RE.test(text);
+export function isCloseoutControlBlocked(text: string, includeArchive = false): boolean {
+  return isCloseoutRefused(text, includeArchive) || CLOSEOUT_QUESTION_CLAUSE_RE.test(text);
 }
 
 export function agentBotDecisionObject(text: string): Record<string, unknown> {

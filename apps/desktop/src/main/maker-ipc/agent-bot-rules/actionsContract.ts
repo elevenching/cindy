@@ -82,7 +82,7 @@ export const AGENT_BOT_MAIN_CHAT_TOOL_SPECS: readonly AgentBotToolSpec[] = [
         after_delivery: {
           type: 'string',
           enum: ['closeout', 'closeout_and_archive'],
-          description: 'Set only for an unambiguous, unconditional owner instruction to close out after delivery. Omit for questions, negations, or conditional phrasing.',
+          description: 'Set when the owner asks to close out after delivery, including conditional phrasing; the host checks real state. Omit for questions or negations.',
         },
         instruction: {
           type: 'string',

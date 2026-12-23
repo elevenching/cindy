@@ -284,20 +284,33 @@ describe('routeAgentBotInput with useMainChatTools', () => {
       .toMatchObject({ reply: '普通文本说明，内含 {"a":1}。' });
   });
 
-  it('rejects conditional, questioning, or omitted-mode closeout and after_delivery defaults', async () => {
-    const conditional = '需要重启验证吗？如果不需要，没问题就关闭目标';
-    const buffer = makeBuffer({ inputText: conditional });
-    expect(await buffer.invoke('dispatch_task', {
+  it('lets conditional closeout wording proceed to host checks while keeping questioning, negated and omitted-mode guards', async () => {
+    for (const inputText of ['检查一下，没问题就收尾', '如果工作树干净就收尾归档']) {
+      const conditional = makeBuffer({ inputText });
+      expect(await conditional.invoke('dispatch_task', {
+        goal_id: 'goal-a', task_id: 'task-1', after_delivery: 'closeout',
+      })).toMatchObject({ ok: true, staged: true });
+      expect(await conditional.invoke('dispatch_task', {
+        goal_id: 'goal-a', task_id: 'task-1', after_delivery: 'closeout_and_archive',
+      })).toMatchObject({ ok: true, staged: true });
+      expect(await conditional.invoke('control_goal', {
+        action: 'closeout', goal_id: 'goal-a', mode: 'now',
+      })).toMatchObject({ ok: true, staged: true });
+    }
+    const questioned = makeBuffer({ inputText: '这个目标可以收尾吗？' });
+    expect(await questioned.invoke('control_goal', {
+      action: 'closeout', goal_id: 'goal-a', mode: 'now',
+    })).toMatchObject({ ok: false, error_code: 'INVALID_ARGS' });
+    expect(await questioned.invoke('dispatch_task', {
       goal_id: 'goal-a', task_id: 'task-1', after_delivery: 'closeout',
     })).toMatchObject({ ok: false, error_code: 'INVALID_ARGS' });
-    expect(await buffer.invoke('dispatch_task', {
-      goal_id: 'goal-a', task_id: 'task-1', after_delivery: 'closeout_and_archive',
+    const negated = makeBuffer({ inputText: '先不要收尾' });
+    expect(await negated.invoke('control_goal', {
+      action: 'closeout', goal_id: 'goal-a', mode: 'now',
     })).toMatchObject({ ok: false, error_code: 'INVALID_ARGS' });
+    const buffer = makeBuffer({ inputText: '检查一下，没问题就收尾' });
     expect(await buffer.invoke('control_goal', {
       action: 'closeout', goal_id: 'goal-a',
-    })).toMatchObject({ ok: false, error_code: 'INVALID_ARGS' });
-    expect(await buffer.invoke('control_goal', {
-      action: 'closeout', goal_id: 'goal-a', mode: 'now',
     })).toMatchObject({ ok: false, error_code: 'INVALID_ARGS' });
     expect(await buffer.invoke('control_goal', {
       action: 'cancel', goal_id: 'goal-a', mode: 'later',
@@ -305,14 +318,14 @@ describe('routeAgentBotInput with useMainChatTools', () => {
     expect(await buffer.invoke('dispatch_task', {
       goal_id: 'goal-a', task_id: 'task-1',
     })).toMatchObject({ ok: true, staged: true });
-    expect(buffer.compile('我先说明验证需要，等你确认后再决定是否关闭目标。')).toMatchObject({
+    expect(buffer.compile('已按你的条件发起收尾前检查。')).toMatchObject({
       targets: [{ activityId: 'goal-a', directSession: { sessionId: 'task-1' } }],
     });
     const compiled = buffer.compile('ok');
     expect('targets' in compiled && compiled.targets[0]).not.toHaveProperty('afterDelivery');
   });
 
-  it('allows explicit unconditional single-goal closeout and archive via control_goal', async () => {
+  it('allows explicit single-goal closeout and archive via control_goal', async () => {
     const buffer = makeBuffer({ inputText: '收尾归档' });
     expect(await buffer.invoke('control_goal', {
       action: 'closeout', goal_id: 'goal-a', mode: 'now',
@@ -340,6 +353,7 @@ describe('routeAgentBotInput with useMainChatTools', () => {
     expect(directToolInstructions).toContain('omitting task_id');
     expect(directToolInstructions).toContain('mode:"now"');
     expect(directToolInstructions).not.toContain('conditional closeout');
+    expect(directToolInstructions).toContain('including conditional phrasing');
     expect(directToolInstructions).toContain('follow_ups');
     expect(directToolInstructions).toContain('manage_goal');
     expect(directToolInstructions).toContain('open_task');
@@ -351,6 +365,7 @@ describe('routeAgentBotInput with useMainChatTools', () => {
     const dispatchProps = (dispatchSpec?.parameters as { properties?: Record<string, { description?: string }> }).properties;
     expect(dispatchProps?.task_id?.description).toContain('omit when opening a new independent execution session under goal_id');
     expect(dispatchProps?.project_path?.description).toContain('new independent session under goal_id when task_id is omitted');
+    expect(dispatchProps?.after_delivery?.description).toContain('including conditional phrasing');
   });
 
   it('returns long plain text without repair and repairs raw JSON envelopes instead of silently unwrapping', async () => {
@@ -748,8 +763,8 @@ describe('single-turn embedded cindy-actions protocol', () => {
     }
   });
 
-  it('rejects read_reference inside cindy-actions and blocks conditional or negated closeout', async () => {
-    const buffer = makeBuffer({ inputText: '需要重启验证吗？如果不需要，没问题就关闭目标' });
+  it('rejects read_reference inside cindy-actions and blocks negated closeout', async () => {
+    const buffer = makeBuffer({ inputText: '先不要关闭目标' });
     const output = '我先说明验证需求，暂不关闭。\n\n```cindy-actions\n' + JSON.stringify({
       actions: [
         { tool: 'read_reference', kind: 'goal', id: 'goal-a' },

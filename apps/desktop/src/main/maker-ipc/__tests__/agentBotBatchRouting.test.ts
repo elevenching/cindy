@@ -40,7 +40,7 @@ it('keeps restored history behind open tasks and uses only the latest eligible a
   ]);
 });
 
-it('uses a formal direct conclusion before unverified execution text in the fallback', () => {
+it('uses a formal direct conclusion before visible execution text in the fallback', () => {
   expect(directResultFallbackText({
     conclusion: '目标已经完成，验证通过。',
     unverifiedAnswer: '请提供需要修复的原始 JSON。',
@@ -48,7 +48,7 @@ it('uses a formal direct conclusion before unverified execution text in the fall
   }, '暂无法确认这次执行的结果。')).toBe('目标已经完成，验证通过。');
   expect(directResultFallbackText({
     unverifiedAnswer: '执行会话最后答复',
-  }, '暂无法确认这次执行的结果。')).toBe('暂无法确认这次执行的结果。');
+  }, '暂无法确认这次执行的结果。')).toBe('执行会话最后答复');
 });
 
 it('accepts a direct natural-text reply without any action block', async () => {
@@ -833,16 +833,19 @@ it('accepts separate assignments with all selected restrictions when the title b
   expect(f.calls).toHaveLength(1);
 });
 
-it('rejects a conditional control_goal without executing it', async () => {
+it('lets a conditional control_goal proceed to host checks', async () => {
   const f = await classifier(actionsBlock([
     { tool: 'control_goal', goal_id: '采购', action: 'closeout', mode: 'now' },
     { tool: 'dispatch_task', goal_id: '运输', project_path: null, part: '检查运输' },
-  ], '等我确认后再收尾。'));
+  ], '按你的条件发起收尾前检查。'));
   const result = await routeAgentBotInput(f.options('combined', '如果确认后再让采购收尾，检查运输'));
   expect(result).toMatchObject({
-    targets: [{ activityId: '运输', part: '检查运输' }],
-    actionFailures: [expect.objectContaining({ tool: 'control_goal' })],
+    targets: [
+      { activityId: '采购', intent: 'closeout', mode: 'now' },
+      { activityId: '运输', part: '检查运输' },
+    ],
   });
+  expect('actionFailures' in result && result.actionFailures).toBeFalsy();
   expect(f.calls).toHaveLength(1);
 });
 

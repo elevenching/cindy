@@ -140,8 +140,27 @@ describe('Agent Bot private timeline', () => {
     });
   });
 
-  it('associates a status-only notice with the referenced activities', async () => {
-    const h = harness(new Map<string, Route>([['status', {
+  it('syncs goalUpdate titles to the host activity before running the updated goal', async () => {
+    const h = harness(new Map());
+    h.port.restoreActivities = async () => [{ id: 'A', goal: '旧标题' }];
+    h.port.resolveTarget = async () => ({ goal: '旧标题' });
+    const syncGoalTitle = vi.fn(async () => {});
+    h.port.syncGoalTitle = syncGoalTitle;
+    h.port.decide = async () => ({
+      targets: [{ activityId: 'A', directSession: { sessionId: 'S' }, goalUpdate: { title: '新标题', description: '新范围' } }],
+      moveInputIds: [], reply: '已更新。',
+    });
+    const run = h.stage('change');
+    const done = h.expectSettlement('change');
+    await h.duplex.submit({ clientId: 'change', text: '调整这个目标' }, h.port);
+    expect(await run.started).toMatchObject({ rootId: 'A', goal: '新标题' });
+    expect(syncGoalTitle).toHaveBeenCalledWith('A', { title: '新标题', description: '新范围' });
+    run.finish('完成');
+    await expect(done).resolves.toBe('completed');
+    h.duplex.abortAll();
+  });
+
+  it('associates a status-only notice with the referenced activities', async () => {    const h = harness(new Map<string, Route>([['status', {
       targets: [], moveInputIds: [], statusActivityIds: ['first', 'second'], reply: '还在查。',
     }]]));
     const notice = vi.fn(async (..._args: Parameters<NonNullable<AgentBotDuplexPorts['notice']>>) => {});

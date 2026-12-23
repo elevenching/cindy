@@ -91,7 +91,7 @@ export interface DirectResult {
 
 export function directResultFallbackText(result: Pick<DirectResult, 'conclusion' | 'evidence' | 'unverifiedAnswer'>,
   unconfirmed: string): string {
-  const conclusion = result.conclusion?.trim();
+  const conclusion = result.conclusion?.trim() || result.unverifiedAnswer?.trim();
   if (conclusion) return conclusion;
   return unconfirmed;
 }

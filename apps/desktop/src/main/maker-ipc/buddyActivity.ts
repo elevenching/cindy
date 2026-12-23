@@ -97,6 +97,21 @@ export async function readExecutionOutput(db: Db, sessionId: string, inputId: st
   if (text) return { id: answer.clientId ?? answer.id, text };
 }
 
+export async function updateBuddyActivityObjective(db: Db, input: { parentSessionId: string; rootId: string; title: string }) {
+  const title = input.title.replace(/\s+/g, ' ').trim();
+  if (!title) return false;
+  const projectRoot = sql`coalesce(json_extract(${botDelegations.contextRefsJson}, '$.duplex.rootId'), (
+    select json_extract(${duplexMetaJson}, '$.buddyParallel.rootId') from ${messages}
+    where ${messages.sessionId} = ${input.parentSessionId} and ${messages.role} = 'user' and ${messages.rewindAt} is null
+      and ${messages.clientId} = json_extract(${botDelegations.contextRefsJson}, '$.parallelReplyToClientId')
+      and ${duplexSurface}
+  ))`;
+  const [updated] = await db.update(botDelegations).set({ objective: title })
+    .where(and(activityRows, eq(botDelegations.parentSessionId, input.parentSessionId),
+      isNotNull(botDelegations.acceptedAt), sql`${projectRoot} = ${input.rootId}`)).returning({ id: botDelegations.id });
+  return Boolean(updated);
+}
+
 type WorkerWait = {
   assignmentId: string;
   activeInputId: string;
@@ -671,11 +686,14 @@ async function checkpointRecipientMatches(ports: ReceiptPorts, row: Row, target:
 function directResult(row: Row, ctx: ActivityContext): DirectResult | undefined {
   if (!ctx.duplex?.direct || !ctx.checkpoint?.ready || ctx.checkpoint.settled || ctx.cancellation || ctx.continuation
     || ctx.closeoutContinuation || row.completionDeliveredAt || !row.parentSessionId || !row.childSessionId || ctx.manualClosedAt) return;
-  const conclusion = ctx.conclusion ?? row.resultSummary ?? undefined;
+  const visibleAnswer = ctx.missingReceipt?.unverifiedAnswer?.trim();
+  const deliveredByVisibleAnswer = Boolean(visibleAnswer) && !ctx.missingReceipt?.nativeFailure
+    && !ctx.checkpoint.nativeFailure && ctx.phase !== 'failed';
+  const conclusion = ctx.conclusion ?? (deliveredByVisibleAnswer ? visibleAnswer : undefined) ?? row.resultSummary ?? undefined;
   return {
     parent: row.parentSessionId, sessionId: row.childSessionId, rootId: ctx.duplex.rootId,
     activityId: activityKey(row), revision: row.runSequence, inputIds: ctx.duplex.inputIds, title: row.objective,
-    failed: Boolean(ctx.missingReceipt || ctx.checkpoint.nativeFailure || ctx.phase === 'failed'),
+    failed: !deliveredByVisibleAnswer && Boolean(ctx.missingReceipt || ctx.checkpoint.nativeFailure || ctx.phase === 'failed'),
     ...(ctx.checkpoint.idleTimeout && { idleTimeout: true }),
     ...(ctx.missingReceipt?.unverifiedAnswer ? { unverifiedAnswer: ctx.missingReceipt.unverifiedAnswer } : {}),
     ...(conclusion ? { conclusion } : {}),
@@ -2194,10 +2212,15 @@ export function createBuddyActivityService() {
           || await hasPendingAgentBotOwnerInput(ports, item.parent, item.rootId, item.inputIds)) return false;
       }
       signal?.throwIfAborted();
+      const visibleAnswer = result.unverifiedAnswer?.trim();
+      const deliveredByVisibleAnswer = Boolean(visibleAnswer) && !result.failed && !ctx.missingReceipt?.nativeFailure
+        && !ctx.checkpoint?.nativeFailure && !ctx.checkpoint?.idleTimeout;
+      const conclusion = ctx.conclusion ?? (deliveredByVisibleAnswer ? result.conclusion ?? visibleAnswer : undefined);
       const completed = await moveActivity(ports, row, {
-        ...ctx, directHeld: undefined, checkpoint: undefined, missingReceipt: undefined,
-        publication: { sessionId: result.parent, text: reply, conclusion: ctx.conclusion, sourceRevision: result.revision,
-          uncertain: Boolean(result.failed || ctx.missingReceipt || ctx.checkpoint?.nativeFailure || ctx.checkpoint?.idleTimeout),
+        ...ctx, ...(conclusion !== undefined && { conclusion }), directHeld: undefined, checkpoint: undefined, missingReceipt: undefined,
+        publication: { sessionId: result.parent, text: reply, conclusion, sourceRevision: result.revision,
+          uncertain: Boolean(result.failed || ctx.checkpoint?.nativeFailure || ctx.checkpoint?.idleTimeout
+            || (ctx.missingReceipt && !deliveredByVisibleAnswer)),
           failed: result.failed, includes: included.map(item => ({ id: item.activityId, revision: item.revision,
             rootId: item.rootId, inputIds: item.inputIds })) },
       }, 'completed');

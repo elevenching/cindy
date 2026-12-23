@@ -21,7 +21,7 @@ import { AGENT_BOT_BACKGROUND_BUDGET, agentBotAssignmentMessage, agentBotExecuti
 import { bindUserQuotes } from '../agentBotUserQuotesCore.js';
 import { readAgentBotActivityInbox, readAgentBotLifecycle, readAgentBotLifecycles, writeAgentBotActivityArchive, writeAgentBotActivityCloseout } from '../agentBotActivityInbox.js';
 import { readAgentBotActivityTranscript } from '../agentBotActivityTranscript.js';
-import { AgentBotCloseoutBlocked, finishAgentBotActivity, hasExternalCloseoutSend } from '../agentBotActivityCloseout.js';
+import { AgentBotCloseoutBlocked, classifyCloseoutExecutionResult, finishAgentBotActivity, hasExternalCloseoutSend } from '../agentBotActivityCloseout.js';
 import { createAgentBotCloseoutRuntime, type CloseoutExecution } from '../agentBotCloseoutRuntime.js';
 import { agentBotContinuationReviewReceipt } from '../forwardedRequest.js';
 import { verifiedOwnerRequestText } from '../../../shared/forwardedRequest.js';
@@ -4508,6 +4508,8 @@ it('reviews a completed task’s local input and answer once, updates its goal a
   const items = await readAgentBotActivityInbox(db, { sessionId: 'lead', rootId: 'A', transcript: {} },
     { botId: 'bot', clearedAt: null, execution }, projects, () => false);
   expect(items[0]).toMatchObject({ title: '核实并校正金额', description: '核对原金额并按明细校正。', projects: [{ progress: '已校正，未上线' }] });
+  expect(projects[0]?.goal).toBe('核实并校正金额');
+  expect(sqlite.prepare("SELECT objective FROM bot_delegations WHERE parent_session_id='lead' LIMIT 1").pluck().get()).toBe('核实并校正金额');
   expect(items[0]?.executionTimes?.[fixture.task.id]?.updatedAt).toBe(items[0]?.updatedAt);
   const history = await recentExecutionChats(ports, 'lead', [{ sessionId, activityId: 'A' }]);
   expect(history.get(sessionId)?.answer).toBe('已校正为 157，未上线');
@@ -4631,8 +4633,36 @@ it.each(['output', 'reply', 'foreign', 'partial', 'private', 'reported'])('binds
   expect(f.review).toHaveBeenCalledTimes(1);
   const result = f.review.mock.calls[0]![0];
   expect(result.unverifiedAnswer).toBe(['output', 'reply'].includes(mode) ? '金额 153' : undefined);
-  expect(result.failed).toBe(mode !== 'reported');
+  expect(result.failed).toBe(!['output', 'reply', 'reported'].includes(mode));
   if (mode === 'reported') expect(result.conclusion).toBe('正式结论');
+  if (['output', 'reply'].includes(mode)) expect(result.conclusion).toBe('金额 153');
+});
+
+it('treats a visible direct answer without a report as delivered evidence and clears closeout delivery blockers', async () => {
+  const f = await directFixture();
+  const insert = sqlite.prepare(`INSERT INTO messages(id,session_id,client_id,role,content,agent_meta,created_at)
+    VALUES (?, ?, ?, 'assistant', ?, ?, ?)`);
+  insert.run('answer', f.task.sessionId, 'out', JSON.stringify([{ type: 'text', text: '改在主工作树，分支 dev' }]),
+    JSON.stringify({ replyToClientId: f.caller.inputId, turnCompleted: true }), 100);
+  await f.terminal();
+  const pending = f.review.mock.calls[0]![0];
+  expect(pending).toMatchObject({
+    failed: false, unverifiedAnswer: '改在主工作树，分支 dev', conclusion: '改在主工作树，分支 dev',
+  });
+  expect(await f.service.resolveDirectResult(pending, '已收到最新状态汇总。', f.ports)).toBe(true);
+  const [project] = await f.service.listDuplexProjects('lead', f.ports);
+  expect(project).toMatchObject({ view: { phase: 'completed' }, conclusion: '改在主工作树，分支 dev' });
+  expect(project?.delivery).toMatchObject({ clientId: expect.any(String) });
+  expect(project?.delivery?.uncertain).toBeUndefined();
+  const row = sqlite.prepare("SELECT context_refs_json FROM bot_delegations WHERE parent_session_id='lead' LIMIT 1").pluck().get() as string;
+  expect(JSON.parse(row).publication).toMatchObject({
+    text: '已收到最新状态汇总。', conclusion: '改在主工作树，分支 dev', failed: false, uncertain: false,
+  });
+  expect(classifyCloseoutExecutionResult({
+    entry: { sessionId: f.task.sessionId, title: project!.view.title },
+    fallbackBusy: false, delivered: project!.view.phase === 'completed', protectedFromArchive: false,
+    needsProjectCleanup: false, removed: true, status: 'active',
+  })).toMatchObject({ state: 'recycled' });
 });
 
 it('keeps a formal conclusion when a missing-report marker also remains', async () => {
