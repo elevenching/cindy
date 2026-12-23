@@ -81,14 +81,14 @@ export const AGENT_BOT_MAIN_CHAT_TOOL_SPECS: readonly AgentBotToolSpec[] = [
         resume: { type: 'boolean', description: 'Set true only on explicit user resumption of a paused goal.' },
         after_delivery: {
           type: 'string',
-          enum: ['closeout', 'closeout_and_archive'],
-          description: 'Set when the owner asks to close out after delivery, including conditional phrasing; the host checks real state. Omit for questions or negations.',
+          enum: ['closeout', 'closeout_and_archive', 'keep_open'],
+          description: 'User-dispatched work defaults to verified closeout and archive. Preserve explicit limits, including conditional phrasing. Use keep_open when the user forbids automatic closeout or requires approval first, and closeout when only archival is excluded.',
         },
         instruction: {
           type: 'string',
           minLength: 1,
           maxLength: MAX_AGENT_BOT_INSTRUCTION_CHARS,
-          description: 'Faithful task-specific instruction decomposed from the user intent. Required for each dispatch_task when splitting a single user message into multiple targets (unless shared_request=true for new goals). Include only what belongs to this target; do not infer, expand scope, add requirements, or mix sibling instructions.',
+          description: 'Faithful statement of the user goal for this destination. Required for each dispatch_task when splitting a single user message into multiple targets (unless shared_request=true for new goals). Include only what belongs to this target; do not infer, expand scope, add requirements, or mix sibling instructions.',
         },
         part: {
           type: 'string',

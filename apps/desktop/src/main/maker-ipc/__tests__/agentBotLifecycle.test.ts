@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import {
   AgentBotLifecycleInterrupted, archiveLifecyclePrecondition, createAgentBotLifecycleCoordinator,
-  isRecoverableStaleCloseout, type AgentBotLifecycleContext, type AgentBotLifecyclePorts, type AgentBotLifecycleRequest,
+  type AgentBotLifecycleContext, type AgentBotLifecyclePorts, type AgentBotLifecycleRequest,
 } from '../agentBotLifecycle.js';
 import type { AgentBotActivityLifecycle } from '../../../shared/agentBotActivities.js';
 
@@ -21,50 +21,15 @@ it('requires a completed closeout before archive-only lifecycle control for work
       closeout: { phase: 'completed', goalStatus: 'completed', items: [] } })).toBe('closeout_required');
   }
   expect(archiveLifecyclePrecondition({ intent: 'archive_only', projects: [{ phase: 'failed' }],
-    closeout: { phase: 'completed', goalStatus: 'completed', items: [] } })).toBeUndefined();
+    closeout: { phase: 'completed', goalStatus: 'completed', items: [] } })).toBe('closeout_required');
   expect(archiveLifecyclePrecondition({ intent: 'archive_only', projects: [{ phase: 'failed' }],
     closeout: { phase: 'completed', items: [] } })).toBe('closeout_required');
-  expect(archiveLifecyclePrecondition({ ...withProject, closeoutRevision: '10:2' })).toBeUndefined();
+  expect(archiveLifecyclePrecondition({ ...withProject, closeoutRevision: '10:2' })).toBe('closeout_required');
   expect(archiveLifecyclePrecondition({ intent: 'closeout', projects: [] })).toBeUndefined();
 });
 
-it('recovers a stale pending closeout receipt only without current real blockers', () => {
-  const base = {
-    storedCloseout: { phase: 'pending', goalStatus: 'completed' },
-    hasCurrentCloseout: false,
-    projects: [{ phase: 'completed', delivered: true, busy: false, ready: true }],
-    busy: false, unrouted: false, planMode: false,
-  };
-  expect(isRecoverableStaleCloseout(base)).toBe(true);
-  expect(isRecoverableStaleCloseout({ ...base, storedCloseout: undefined })).toBe(false);
-  expect(isRecoverableStaleCloseout({ ...base, hasCurrentCloseout: true })).toBe(false);
-  expect(isRecoverableStaleCloseout({ ...base, storedCloseout: { phase: 'completed' } })).toBe(false);
-  expect(isRecoverableStaleCloseout({ ...base, storedCloseout: { phase: 'pending', goalStatus: 'incomplete' } })).toBe(false);
-  expect(isRecoverableStaleCloseout({ ...base, busy: true })).toBe(false);
-  expect(isRecoverableStaleCloseout({ ...base, unrouted: true })).toBe(false);
-  expect(isRecoverableStaleCloseout({ ...base, planMode: true })).toBe(false);
-  expect(isRecoverableStaleCloseout({ ...base, projects: [] })).toBe(false);
-  expect(isRecoverableStaleCloseout({ ...base, projects: [{ phase: 'completed', delivered: true, busy: true, ready: true }] })).toBe(false);
-  expect(isRecoverableStaleCloseout({ ...base, projects: [{ phase: 'completed', delivered: false, busy: false, ready: true }] })).toBe(false);
-  expect(isRecoverableStaleCloseout({ ...base, projects: [{ phase: 'completed', delivered: true, busy: false, ready: false }] })).toBe(false);
-  expect(isRecoverableStaleCloseout({ ...base, projects: [{ phase: 'working', delivered: false, busy: false, ready: true }] })).toBe(false);
-});
-
-it('runs a fresh closeout settlement during archive-only recovery before archiving', async () => {
-  const f = fixture();
-  const request: AgentBotLifecycleRequest = { ...f.closeout, intent: 'archive_only', publishReceipt: false, recoverCloseout: true };
-  f.ports.archiveHost = async context => {
-    f.events.push('archive');
-    if (!context.record?.cleanup && context.request.recoverCloseout) f.events.push('archive:recovered');
-    f.setArchived(true);
-    return { ok: true };
-  };
-  const result = await f.coordinator.run(request);
-  expect(result.status).toBe('archived');
-  expect(f.events).toContain('cleanup');
-  expect(f.events).toContain('archive:recovered');
-  expect(f.events.indexOf('cleanup')).toBeLessThan(f.events.indexOf('archive'));
-  expect(f.state().lifecycle).toMatchObject({ cleanup: false, phase: 'archived' });
+it('prevents combined closeout from bypassing the same archive checks', () => {
+  expect(archiveLifecyclePrecondition({ intent: 'closeout', projects: [{ phase: 'working' }] })).toBe('closeout_required');
 });
 
 function fixture(options: {
@@ -84,7 +49,6 @@ function fixture(options: {
     assertCurrent: () => { events.push('assert'); },
     load: async () => { events.push('load'); return { archived, ...(lifecycle ? { lifecycle } : {}) }; },
     persist: async (_ctx, record) => { events.push('persist:' + record.phase); lifecycle = { ...record }; return true; },
-    stopRemainingWork: async () => { events.push('stop'); },
     cleanupViaActivity: async () => {
       events.push('cleanup');
       const mode = settings.cleanup ?? 'done';
@@ -127,13 +91,13 @@ function fixture(options: {
   };
 }
 
-it('stops, coordinates cleanup, archives, verifies and only then publishes one success receipt', async () => {
+it('coordinates cleanup, archives, verifies and only then publishes one success receipt', async () => {
   const f = fixture();
   const result = await f.coordinator.run(f.closeout);
   expect(result.status).toBe('archived');
   expect(f.receipts).toEqual([{ kind: 'success', text: '已收尾并归档', id: 'receipt:main:activity-1:input-1' }]);
   expect(f.events).toEqual([
-    'assert', 'load', 'persist:pending', 'stop', 'persist:cleaning', 'cleanup',
+    'assert', 'load', 'persist:pending', 'persist:cleaning', 'cleanup',
     'persist:archiving', 'archive', 'verify', 'publish:success', 'persist:archived',
   ]);
   expect(f.state()).toMatchObject({
@@ -146,26 +110,23 @@ it('stops, coordinates cleanup, archives, verifies and only then publishes one s
   expect(f.receipts).toHaveLength(1);
 });
 
-it.each(['failed', 'partial', 'throw'] as const)('archives with the host fallback when activity cleanup is %s', async cleanup => {
+it.each(['failed', 'partial', 'throw'] as const)('keeps the goal open when cleanup is %s', async cleanup => {
   const f = fixture({ cleanup });
   const result = await f.coordinator.run(f.closeout);
-  expect(result.status).toBe('archived');
-  expect(f.events).toContain('cleanup');
-  expect(f.events).toContain('archive');
-  expect(f.events.indexOf('publish:success')).toBeGreaterThan(f.events.indexOf('verify'));
-  expect(f.receipts.map(item => item.kind)).toEqual(['success']);
+  expect(result.status).toBe('failed');
+  expect(f.events).not.toContain('archive');
+  expect(f.receipts.map(item => item.kind)).toEqual(['failure']);
 });
 
-it('keeps archive-only and recovery cleanup-free while still archiving and reporting once', async () => {
-  const archiveOnly = fixture();
-  const result = await archiveOnly.coordinator.run({ ...archiveOnly.closeout, intent: 'archive_only' });
-  expect(result.status).toBe('archived');
-  expect(archiveOnly.events).not.toContain('cleanup');
-  expect(archiveOnly.state().lifecycle).toMatchObject({ cleanup: false, phase: 'archived' });
-
-  const recovery = fixture();
-  await recovery.coordinator.run({ ...recovery.closeout, trigger: 'recovery' });
-  expect(recovery.events).not.toContain('cleanup');
+it('performs the same verification and cleanup on archive-only and recovery', async () => {
+  for (const trigger of ['main', 'recovery'] as const) {
+    const f = fixture();
+    const result = await f.coordinator.run({ ...f.closeout, trigger, intent: 'archive_only' });
+    expect(result.status).toBe('archived');
+    expect(f.events.indexOf('cleanup')).toBeGreaterThan(-1);
+    expect(f.events.indexOf('cleanup')).toBeLessThan(f.events.indexOf('archive'));
+    expect(f.state().lifecycle).toMatchObject({ cleanup: true, phase: 'archived' });
+  }
 });
 
 it('keeps the durable target pending when cleanup is interrupted, then resumes and publishes once', async () => {
@@ -174,6 +135,7 @@ it('keeps the durable target pending when cleanup is interrupted, then resumes a
   expect(first.status).toBe('pending');
   expect(f.receipts).toEqual([]);
   expect(f.state()).toMatchObject({ archived: false, lifecycle: { phase: 'cleaning', requestId: 'input-1' } });
+  f.finishCleanup();
   const resumed = await f.coordinator.run({ ...f.closeout, trigger: 'recovery', sourceMessageId: 'input-resume' });
   expect(resumed.status).toBe('archived');
   expect(resumed.record.requestId).toBe('input-1');
@@ -230,11 +192,11 @@ it('coalesces concurrent duplicate requests and only publishes one success', asy
   expect(a.status).toBe('archived');
   expect(b.status).toBe('archived');
   expect(f.receipts).toHaveLength(1);
-  expect(f.events.filter(event => event === 'stop')).toHaveLength(1);
+  expect(f.events.filter(event => event === 'cleanup')).toHaveLength(1);
 });
 
 it('reports an honest retryable failure without success and allows a later retry to succeed once', async () => {
-  const f = fixture({ archive: 'busy', cleanup: 'failed' });
+  const f = fixture({ archive: 'busy' });
   const failed = await f.coordinator.run(f.closeout);
   expect(failed.status).toBe('failed');
   expect(failed.error).toBe('busy');
@@ -280,7 +242,7 @@ it('continues with the original request identity when a second request interrupt
 });
 
 it('keeps failed button attempts in activity state without posting to the conversation', async () => {
-  const f = fixture({ archive: 'busy', cleanup: 'failed' });
+  const f = fixture({ archive: 'busy' });
   const request = { ...f.closeout, trigger: 'button' as const, sourceMessageId: undefined };
   expect(await f.coordinator.run(request)).toMatchObject({ status: 'failed', error: 'busy' });
   expect(f.state().lifecycle).toMatchObject({ phase: 'failed', error: 'busy' });

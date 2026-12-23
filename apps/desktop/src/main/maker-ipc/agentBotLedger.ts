@@ -329,7 +329,7 @@ export async function settleAgentBotExecutionTarget(
 
 export async function readAgentBotControlSource(
   owner: Ledger, sessionId: string, clearedAt: number | null, inputId: string, roots: readonly string[],
-  delivered?: { permissionMode: string | null },
+  delivered?: { permissionMode: string | null; verifiedReports?: boolean },
 ) {
   const position = sql<number>`${messages}.rowid`;
   const visible = and(visibleMessageFilter(sessionId, clearedAt), duplexSurface, eq(messages.role, 'user'),
@@ -343,7 +343,8 @@ export async function readAgentBotControlSource(
   const target = roots.length === 1 ? parallelBuddyTarget(binding, roots[0]!) : undefined;
   if (delivered) {
     if (!target?.afterDelivery || target.intent || target.followUp?.state === 'paused' || target.followUp?.state === 'unconfirmed'
-      || target.state !== 'completed' || target.afterDeliveryPermission !== delivered.permissionMode) return;
+      || (target.state !== 'completed' && !(delivered.verifiedReports && target.state === 'failed' && target.afterDeliveryPending))
+      || target.afterDeliveryPermission !== delivered.permissionMode) return;
   } else if (!['accepted', 'running'].includes(binding.state)
     || binding.targets && roots.some(id => parallelBuddyTarget(binding, id)?.state !== 'running')) return;
   const pinned = readAgentBotInputBody(row.content).activityRootId;

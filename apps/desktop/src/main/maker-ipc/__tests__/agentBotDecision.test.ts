@@ -51,7 +51,10 @@ it('requires the current execution and every related publication before cleanup'
   expect(agentBotDeliveryReady('accepted', [project])).toBe(true);
   expect(agentBotDeliveryReady('accepted', [])).toBe(false);
   expect(agentBotDeliveryReady('next', [project])).toBe(false);
-  for (const change of [{ delivery: undefined }, { evidence: '' }, { conclusion: '' },
+  expect(agentBotDeliveryReady('accepted', [{ ...project, evidence: ' ' }])).toBe(false);
+  const independent = { ...project, inputIds: ['verification'], evidence: 'Rechecked the original outcome' };
+  expect(agentBotDeliveryReady('accepted', [{ ...project, evidence: undefined }, independent])).toBe(true);
+  for (const change of [{ delivery: undefined }, { delivery: { clientId: 'unconfirmed', uncertain: true } }, { conclusion: '' },
     { view: { phase: 'failed' } }, { view: { phase: 'reviewing' } }]) {
     expect(agentBotDeliveryReady('accepted', [project, { ...project, ...change }])).toBe(false);
   }

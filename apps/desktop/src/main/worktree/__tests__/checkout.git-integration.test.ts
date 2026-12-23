@@ -404,3 +404,24 @@ it('does not spawn fsmonitor daemon or execute core.fsmonitor hook on cold linke
     stopDaemonQuietly(f.repo);
   }
 });
+
+it('recognizes verified dependency copies and generated test data while protecting unknown ignored files during closeout', async () => {
+  const { repo } = fixture();
+  fs.writeFileSync(path.join(repo, '.gitignore'), 'node_modules/\n.env\n');
+  git(repo, 'add', '.gitignore');
+  git(repo, '-c', 'commit.gpgsign=false', 'commit', '-m', 'ignore dependencies');
+  const tree = path.join(root, 'dependency-check-' + sequence);
+  git(repo, 'worktree', 'add', '--detach', tree, 'HEAD');
+  const cache = 'node_modules/.vite/vitest/abc/results.json';
+  const copy = 'node_modules/local/base';
+  fs.mkdirSync(path.dirname(path.join(tree, cache)), { recursive: true });
+  fs.mkdirSync(path.dirname(path.join(tree, copy)), { recursive: true });
+  fs.writeFileSync(path.join(tree, cache), JSON.stringify({ version: '3.2', results: [] }));
+  fs.copyFileSync(path.join(tree, 'base'), path.join(tree, copy));
+  expect((await listNonReproducibleIgnoredFiles(repo, tree)).sort()).toEqual([cache, copy]);
+  expect(await listNonReproducibleIgnoredFiles(repo, tree, tree)).toEqual([]);
+  fs.writeFileSync(path.join(tree, copy), 'independent change');
+  fs.writeFileSync(path.join(tree, cache), 'not a test cache');
+  fs.writeFileSync(path.join(tree, '.env'), 'local-only');
+  expect((await listNonReproducibleIgnoredFiles(repo, tree, tree)).sort()).toEqual(['.env', cache, copy]);
+});

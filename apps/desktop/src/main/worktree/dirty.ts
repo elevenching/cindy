@@ -230,9 +230,43 @@ async function hasEquivalentFileAtBase(
   }
 }
 
+async function verifiedDependencyOutput(base: string, directory: string, original: string, name: string,
+  tracked: () => Promise<Set<string>>): Promise<boolean> {
+  const installed = /(?:^|\/)node_modules\/(.+)$/.exec(name)?.[1];
+  if (!installed) return false;
+  const file = path.join(directory, name);
+  try {
+    const stat = await fs.lstat(file);
+    if (!stat.isFile()) return false;
+    if (installed.startsWith('.bin/') && stat.size < 32768) {
+      const script = await fs.readFile(file, 'utf8');
+      const upstream = path.join(base, name);
+      if (!script.startsWith('#!/bin/sh\n') || !script.includes(original) || !(await fs.lstat(upstream)).isFile()) return false;
+      return script.replaceAll(original, base) === await fs.readFile(upstream, 'utf8');
+    }
+    if (installed.startsWith('.')) {
+      if (/^\.pnpm-task-run-state-v1\/[a-f0-9]{64}\.[a-f0-9-]+\.finished$/.test(installed)) return stat.size === 0;
+      if (stat.size > 4 * 1024 * 1024 || !/^(?:\.modules\.yaml|\.pnpm-workspace-state-v1\.json|\.pnpm-task-run-state-v1\/latest\.json|\.vite\/vitest\/[a-f0-9]+\/results\.json)$/.test(installed)) return false;
+      const data = JSON.parse(await fs.readFile(file, 'utf8'));
+      if (installed === '.modules.yaml') return data.packageManager?.startsWith('pnpm@') && typeof data.layoutVersion === 'number';
+      if (installed === '.pnpm-workspace-state-v1.json') return Boolean(data.projects && data.settings && data.lastValidatedTimestamp);
+      if (installed.endsWith('/latest.json')) return Boolean(data.version && data.invocation && data.run);
+      return typeof data.version === 'string' && Array.isArray(data.results);
+    }
+    const objects = await tracked();
+    const leaf = path.basename(name);
+    if (leaf.startsWith('.') || !objects.has(leaf)) return false;
+    const { stdout } = await gitExec(['hash-object', '--no-filters', '--', name], directory, { disableFsMonitor: true });
+    return objects.has(stdout.trim() + '/' + leaf);
+  } catch {
+    return false;
+  }
+}
+
 export async function listNonReproducibleIgnoredFiles(
   baseRepo: string,
   worktreePath: string,
+  dependencyRoot?: string,
 ): Promise<string[]> {
   const { stdout } = await gitExec(
     ['ls-files', '--others', '--ignored', '--exclude-standard', '-z'],
@@ -241,11 +275,25 @@ export async function listNonReproducibleIgnoredFiles(
   );
   const ignored = stdout.split('\0').filter(Boolean);
   const nonReproducible: string[] = [];
-  for (const relpath of ignored) {
-    if (!(await hasEquivalentFileAtBase(baseRepo, worktreePath, relpath))) {
+  let inventory: Promise<Set<string>> | undefined;
+  const tracked = () => inventory ??= gitExec(['ls-tree', '-r', '-z', 'HEAD'], worktreePath,
+    { disableFsMonitor: true, maxBuffer: GIT_LISTING_MAX_BUFFER }).then(result =>
+    new Set(result.stdout.split('\0').flatMap(line => {
+      const match = /^100[0-7]{3} blob ([a-f0-9]+)\t(.+)$/u.exec(line);
+      if (!match) return [];
+      const leaf = path.basename(match[2]!);
+      return [leaf, match[1] + '/' + leaf];
+    })));
+  let next = 0;
+  const inspect = async () => {
+    while (next < ignored.length) {
+      const relpath = ignored[next++]!;
+      if (await hasEquivalentFileAtBase(baseRepo, worktreePath, relpath)) continue;
+      if (dependencyRoot && await verifiedDependencyOutput(baseRepo, worktreePath, dependencyRoot, relpath, tracked)) continue;
       nonReproducible.push(relpath);
     }
-  }
+  };
+  await Promise.all(Array.from({ length: dependencyRoot ? 12 : 1 }, inspect));
   return nonReproducible;
 }
 

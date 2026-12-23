@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import Database from 'better-sqlite3';
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { createDrizzleProxy } from '../../localDb/client/drizzleProxy.js';
+import { bindGoal } from '../agentBotGoalFollowUpCore.js';
 import { settleAgentBotExecutionTarget } from '../agentBotLedger.js';
 import type { DbClient } from '../../localDb/client/DbClient.js';
 import type { DbTransport } from '../../localDb/client/DbTransport.js';
@@ -13,7 +14,7 @@ import {
   createAgentBotGoalLoop,
   createAgentBotGoalLoopRuntime,
   ensureAgentBotGoalLoop,
-  goalLoopExecutionKey,
+  goalLoopExecutionKey, goalLoopRetryTarget, goalLoopReviewPrompt,
   listOpenAgentBotGoalLoops,
   MAX_AGENT_BOT_GOAL_LOOP_CLOSEOUT_ATTEMPTS,
   MAX_AGENT_BOT_GOAL_LOOP_DECISION_FAILURES,
@@ -87,7 +88,9 @@ function baseFacts(overrides: Partial<AgentBotGoalLoopFacts> = {}): AgentBotGoal
   return {
     rootId: ROOT,
     sourceInputId: SOURCE,
-    executions: [], executionState: 'delivered', executionKey: 'exec-1', executionSummary: 'Delivered sample',
+    executions: [{ activityId: 'task', sessionId: 'exec', title: 'Sample', phase: 'completed', revision: 1,
+      deliveryId: 'delivery-1', deliveryPresent: true, deliveryVisible: true, busy: false,
+      conclusion: 'Sample delivered', evidence: 'Sample verified' }], executionState: 'delivered', executionKey: 'exec-1', executionSummary: 'Delivered sample',
     archived: false, busy: false, unroutedInputs: false, planMode: false, permissionMatches: true,
     canRetry: false, closeoutBlockers: [], intermediateStates: [],
     ...overrides,
@@ -305,7 +308,7 @@ it('never retries or archives past real dirty, busy, unrouted or permission bloc
   insertGoal({ afterDelivery: 'closeout_and_archive' });
   const loop = await seedLoop();
   const decision = { action: 'closeout_and_archive' as const, summary: '执行收尾归档。' };
-  expect(authorizeAgentBotGoalLoopDecision(loop, decision, baseFacts({ busy: true })))
+  expect(authorizeAgentBotGoalLoopDecision(loop, decision, baseFacts({ busy: true, executions: [] })))
     .toMatchObject({ ok: false, reason: 'busy', intermediate: false });
   expect(authorizeAgentBotGoalLoopDecision(loop, decision, baseFacts({ unroutedInputs: true })))
     .toMatchObject({ ok: false, reason: 'unrouted_input', intermediate: false });
@@ -562,7 +565,7 @@ it('reports a refused retry to the user once instead of retrying in a loop', asy
 
 it('keeps real safety blockers as waiting_user decisions without closeout or duplicate notices', async () => {
   const cases: { name: string; facts: Partial<AgentBotGoalLoopFacts>; code: string }[] = [
-    { name: 'busy occupancy', facts: { busy: true }, code: 'busy' },
+    { name: 'busy occupancy', facts: { busy: true, executions: [] }, code: 'busy' },
     { name: 'unrouted input', facts: { unroutedInputs: true }, code: 'unrouted_input' },
     { name: 'plan mode', facts: { planMode: true }, code: 'plan_mode' },
     { name: 'permission change', facts: { permissionMatches: false }, code: 'permission_changed' },
@@ -799,7 +802,7 @@ it('authorizes only verified complete decisions and enforces retry preconditions
   const exhausted: AgentBotGoalLoop = { ...loop, progress: { ...loop.progress, retryAttempts: MAX_AGENT_BOT_GOAL_LOOP_RETRIES } };
   expect(authorizeAgentBotGoalLoopDecision(exhausted, retryDecision, retryFacts))
     .toMatchObject({ ok: false, reason: 'retry_limit' });
-  expect(authorizeAgentBotGoalLoopDecision(loop, closeoutDecision, baseFacts({ busy: true })))
+  expect(authorizeAgentBotGoalLoopDecision(loop, closeoutDecision, baseFacts({ busy: true, executions: [] })))
     .toMatchObject({ ok: false, reason: 'busy', blockers: [{ code: 'busy' }] });
 });
 
@@ -823,11 +826,7 @@ it('caps persisted event history and ignores duplicate event keys', () => {
 });
 
 function deliveredFacts(overrides: Partial<AgentBotGoalLoopFacts> = {}): AgentBotGoalLoopFacts {
-  return baseFacts({
-    executions: [{ activityId: 'task', sessionId: 'exec', title: 'Sample', phase: 'completed', revision: 1,
-      deliveryId: 'delivery-1', deliveryPresent: true, deliveryVisible: true, busy: false }],
-    ...overrides,
-  });
+  return baseFacts(overrides);
 }
 
 it('recovers a stale closeout receipt after a delivered archive failure and archives on retry', async () => {
@@ -941,7 +940,7 @@ it('stops retrying persistent runtime busy after the bounded closeout budget and
 it('resumes a legacy waiting closeout when the same failed event now has verified deliveries', async () => {
   insertGoal({ afterDelivery: 'closeout_and_archive' });
   await seedLoop();
-  let facts = baseFacts({ executionState: 'failed' });
+  let facts = baseFacts({ executionState: 'failed', executions: [] });
   const review = vi.fn(async () => JSON.stringify({ action: 'closeout_and_archive', summary: '核对交付后归档' }));
   const closeout = vi.fn(async () => ({ status: 'archived' as const, archived: true }));
   const ports = { facts: async () => facts, review, closeout };
@@ -1027,4 +1026,95 @@ it('never applies an old decision after the goal is cancelled during review', as
   expect(closeout).not.toHaveBeenCalled();
   expect(run.publish).not.toHaveBeenCalled();
   expect(await readAgentBotGoalLoop(owner(), 'lead', ROOT)).toMatchObject({ state: 'cancelled' });
+});
+
+it('defaults real user assignments to verified archival while respecting explicit retention, controls and internal events', () => {
+  const work = { rootId: ROOT, state: 'running' as const, directSession: { projectPath: null } };
+  expect(bindGoal(work, true, 'ask')).toMatchObject({
+    afterDelivery: 'closeout_and_archive', afterDeliveryPending: true, afterDeliveryPermission: 'ask',
+  });
+  expect(bindGoal({ ...work, afterDelivery: 'closeout' }, true, 'ask').afterDelivery).toBe('closeout');
+  expect(bindGoal({ ...work, keepOpen: true }, true, 'ask').afterDelivery).toBeUndefined();
+  expect(bindGoal(work, false, 'ask').afterDelivery).toBeUndefined();
+  expect(bindGoal(work, true, 'plan').afterDelivery).toBeUndefined();
+  expect(bindGoal({ ...work, intent: 'cancel' }, true, 'ask').afterDelivery).toBeUndefined();
+  expect(bindGoal({ ...work, directSession: undefined }, true, 'ask').afterDelivery).toBeUndefined();
+});
+
+it.each([{ evidence: ' ' }, { conclusion: '' }, { uncertain: true }])('rejects premature success and requests missing proof once across restart %j', async gap => {
+  insertGoal({ afterDelivery: 'closeout_and_archive' });
+  await seedLoop();
+  const original = baseFacts().executions[0]!;
+  const incomplete = { ...original, ...gap };
+  const other = { ...original, activityId: 'other', sessionId: 'other', evidence: undefined };
+  const executions = [incomplete, other];
+  const retryTarget = goalLoopRetryTarget(executions, new Set(['task', 'other']));
+  expect(retryTarget?.activityId).toBe('task');
+  const initial = baseFacts({ goal: '核对总数', requests: ['列出差异'], canRetry: true, executions, retryTarget });
+  initial.executionKey = goalLoopExecutionKey(initial);
+  expect(goalLoopExecutionKey({ ...initial, targetState: 'failed', executions: [...executions].reverse() })).toBe(initial.executionKey);
+  const accepted = { ...initial, executions: [original, other] };
+  accepted.executionKey = goalLoopExecutionKey(accepted);
+  expect(accepted.executionKey).not.toBe(initial.executionKey);
+  let facts = initial;
+  const review = vi.fn(async () => JSON.stringify({ action: 'closeout_and_archive', summary: '已核对全部记录' }));
+  const retry = vi.fn(async () => ({ ok: true }));
+  const closeout = vi.fn(async () => ({ status: 'archived' as const, archived: true }));
+  const publish = vi.fn();
+  const ports = { facts: async () => facts, review, retry, closeout, publish };
+  await runtimeFor(ports).runtime.advance(ROOT);
+  const loop = (await readAgentBotGoalLoop(owner(), 'lead', ROOT))!;
+  const prompt = goalLoopReviewPrompt(loop, facts);
+  expect(prompt).toContain('核对总数');
+  expect(prompt).toContain('列出差异');
+  expect(loop.progress.retryAttempts).toBe(1);
+  expect(closeout).not.toHaveBeenCalled();
+  await runtimeFor(ports).runtime.advance(ROOT);
+  expect(retry).toHaveBeenCalledTimes(1);
+  facts = accepted;
+  await runtimeFor(ports).runtime.advance(ROOT);
+  expect(review).toHaveBeenCalledTimes(2);
+  expect(closeout).toHaveBeenCalledTimes(1);
+  expect(publish).not.toHaveBeenCalled();
+  expect((await readAgentBotGoalLoop(owner(), 'lead', ROOT))?.state).toBe('satisfied');
+});
+
+it('shares two supplemental rounds across execution sessions and hands the remaining gap back once', async () => {
+  insertGoal({ afterDelivery: 'closeout_and_archive' });
+  await seedLoop();
+  const review = vi.fn(async () => JSON.stringify({ action: 'retry', summary: '缺少对账差异的验证结果' }));
+  const retry = vi.fn(async () => ({ ok: true }));
+  const publish = vi.fn();
+  const closeout = vi.fn();
+  for (let index = 0; index < 5; index++) {
+    const execution = { ...baseFacts().executions[0]!, sessionId: 'worker-' + index, revision: index };
+    const facts = baseFacts({ canRetry: true, retryTarget: execution, executions: [execution], executionKey: 'receipt-' + index });
+    const runtime = runtimeFor({ facts: async () => facts, review, retry, closeout, publish }).runtime;
+    await Promise.all([runtime.advance(ROOT), runtime.advance(ROOT)]);
+  }
+  expect(review).toHaveBeenCalledTimes(3);
+  expect(retry).toHaveBeenCalledTimes(2);
+  expect(closeout).not.toHaveBeenCalled();
+  expect(publish).toHaveBeenCalledTimes(1);
+  expect(publish).toHaveBeenCalledWith(expect.objectContaining({ text: expect.stringContaining('缺少对账差异') }));
+});
+
+it('reserves one round before dispatch so a crash reuses the same continuation identity', async () => {
+  insertGoal({ afterDelivery: 'closeout_and_archive' });
+  await seedLoop();
+  const facts = baseFacts({ canRetry: true });
+  const rounds: number[] = [];
+  const ports = { facts: async () => facts, closeout: vi.fn(),
+    review: vi.fn(async () => JSON.stringify({ action: 'retry', summary: '需补充验证' })),
+    retry: async ({ loop }: { loop: AgentBotGoalLoop }) => {
+      rounds.push(loop.progress.retryAttempts);
+      if (rounds.length === 1) throw new Error('interrupted');
+      return { ok: true };
+    },
+  };
+  await runtimeFor(ports).runtime.advance(ROOT);
+  await runtimeFor(ports).runtime.advance(ROOT);
+  expect(rounds).toEqual([1, 1]);
+  expect(ports.review).toHaveBeenCalledTimes(1);
+  expect((await readAgentBotGoalLoop(owner(), 'lead', ROOT))?.progress.retryAttempts).toBe(1);
 });

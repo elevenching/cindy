@@ -96,6 +96,7 @@ export type RouteTarget = ({ activityId: string; intent?: AgentBotTargetIntent }
   attachmentIds?: string[];
   attachmentSources?: Record<string, string>;
   useQuote?: boolean;
+  keepOpen?: true;
   afterDelivery?: AgentBotInputTarget['afterDelivery'];
 } & AgentBotActivityIdentity & AgentBotAuthority;
 
@@ -928,6 +929,7 @@ export function createAgentBotDuplex(ownerBurstMs = 0) {
           }),
           ...('intent' in target && target.intent && { intent: target.intent }),
           ...(target.afterDelivery && { afterDelivery: target.afterDelivery }),
+          ...(target.keepOpen && { keepOpen: target.keepOpen }),
           ...(target.assignment && { assignment: target.assignment }),
           ...(target.directSession && { directSession: target.directSession }),
           ...(target.resumeFrom && { resumeFrom: target.resumeFrom }),
@@ -1062,7 +1064,7 @@ export function createAgentBotDuplex(ownerBurstMs = 0) {
           await ports.settle(input, target.id, 'completed');
           continue;
         }
-        if (binding.intent === 'cancel' || (binding.intent === 'archive_only' && !binding.context?.constraints?.length)) {
+        if (binding.intent === 'cancel') {
           target.runAbort?.abort();
           const withdrawn = target.inputs.splice(0);
           target.version++;
@@ -1204,17 +1206,11 @@ export function createAgentBotDuplex(ownerBurstMs = 0) {
       });
     },
     changeArchive(sessionId: string, rootId: string, archive: boolean,
-      write: () => Promise<AgentBotActivityArchiveResult>, automatic = false, retainActivity = false, finish = false) {
+      write: () => Promise<AgentBotActivityArchiveResult>, automatic = false, retainActivity = false) {
       const chat = chatFor(sessionId);
       return admit(chat, async () => {
         const activity = chat.activities.get(rootId);
-        if (archive && finish && !automatic && activity) {
-          activity.runAbort?.abort();
-          activity.version++;
-          for (const entry of activity.inputs.splice(0)) {
-            await entry.ports.settle(entry.input, rootId, 'interrupted').catch(entry.ports.warn);
-          }
-        } else if (archive && ((automatic && chat.routingCount) || activity?.running || activity?.inputs.length)) return 'busy';
+        if (archive && ((automatic && chat.routingCount) || activity?.running || activity?.inputs.length)) return 'busy';
         const result = await write();
         if (archive && !retainActivity && result === 'ok') chat.activities.delete(rootId);
         if (!archive && result === 'ok') chat.restored = false;

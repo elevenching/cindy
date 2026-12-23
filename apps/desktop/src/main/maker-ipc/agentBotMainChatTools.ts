@@ -680,8 +680,8 @@ export function createAgentBotTurnProposalBuffer(context: MainChatToolContext) {
       if (requestedModel && context.participantModels && !context.participantModels.includes(requestedModel)) {
         return reject('INVALID_ARGS', 'Requested model is not in the available participantModels list.');
       }
-      if (rawArgs.after_delivery !== undefined && rawArgs.after_delivery !== 'closeout' && rawArgs.after_delivery !== 'closeout_and_archive') {
-        return reject('INVALID_ARGS', 'after_delivery must be "closeout" or "closeout_and_archive".');
+      if (rawArgs.after_delivery !== undefined && rawArgs.after_delivery !== 'closeout' && rawArgs.after_delivery !== 'closeout_and_archive' && rawArgs.after_delivery !== 'keep_open') {
+        return reject('INVALID_ARGS', 'after_delivery must be "closeout", "closeout_and_archive" or "keep_open".');
       }
       const afterDelivery = rawArgs.after_delivery === 'closeout' || rawArgs.after_delivery === 'closeout_and_archive'
         ? rawArgs.after_delivery : undefined;
@@ -746,7 +746,7 @@ export function createAgentBotTurnProposalBuffer(context: MainChatToolContext) {
           ...(attachmentIds !== undefined && { attachmentIds }),
           ...(attachmentSources && { attachmentSources }),
           ...(rawArgs.use_quote === true && context.quotedMessageId && { useQuote: true }),
-          ...(afterDelivery && { afterDelivery }),
+          ...(rawArgs.after_delivery === 'keep_open' ? { keepOpen: true as const } : afterDelivery && { afterDelivery }),
           ...((ctxGoalIds.length || ctxMsgIds.length || constraintRefs?.length) && {
             context: {
               activities: ctxGoalIds,
@@ -812,7 +812,7 @@ export function createAgentBotTurnProposalBuffer(context: MainChatToolContext) {
         ...(attachmentIds !== undefined && { attachmentIds }),
         ...(attachmentSources && { attachmentSources }),
         ...(rawArgs.use_quote === true && context.quotedMessageId && { useQuote: true }),
-        ...(afterDelivery && { afterDelivery }),
+        ...(rawArgs.after_delivery === 'keep_open' ? { keepOpen: true as const } : afterDelivery && { afterDelivery }),
         ...((ctxGoalIds.length || filteredCtxMsgIds.length || constraintRefs?.length) && {
           context: {
             activities: ctxGoalIds,

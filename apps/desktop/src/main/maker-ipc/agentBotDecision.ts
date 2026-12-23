@@ -139,16 +139,25 @@ export function authorizeAgentBotActions(input: AgentBotControlFacts): AgentBotC
   return evaluateAgentBotActions(input).grants;
 }
 
-export function agentBotDeliveryReady(inputId: string, projects: readonly {
-  inputIds: readonly string[];
-  delivery?: { clientId: string };
+export function goalReportsReady(reports: readonly {
+  phase: string; confirmed: boolean; conclusion?: string; evidence?: string;
+}[]) {
+  return reports.every(report => report.phase === 'completed' && report.confirmed && report.conclusion?.trim())
+    && reports.some(report => report.evidence?.trim());
+}
+
+export function agentBotDeliveryReady(inputId: string | undefined, projects: readonly {
+  inputIds?: readonly string[];
+  delivery?: { clientId: string; uncertain?: boolean };
   view: { phase: string };
   evidence?: string;
   conclusion?: string;
 }[]) {
-  const related = projects.filter(project => project.inputIds.includes(inputId));
-  return related.length > 0 && related.every(project => project.view.phase === 'completed'
-    && project.delivery?.clientId && project.conclusion?.trim() && project.evidence?.trim());
+  return (!inputId || projects.some(project => project.inputIds?.includes(inputId)))
+    && goalReportsReady(projects.map(project => ({
+      phase: project.view.phase, confirmed: Boolean(project.delivery?.clientId && !project.delivery.uncertain),
+      conclusion: project.conclusion, evidence: project.evidence,
+    })));
 }
 
 export function agentBotAssignmentCoverage(text: string, targets: readonly RouteTarget[]) {

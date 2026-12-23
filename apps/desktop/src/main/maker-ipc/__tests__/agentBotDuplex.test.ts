@@ -235,7 +235,7 @@ describe('Agent Bot private timeline', () => {
     await finished.promise;
   });
 
-  it.each(['cancel', 'archive_only'] as const)('interrupts only the selected lane for %s', async intent => {
+  it.each(['cancel'] as const)('interrupts only the selected lane for %s', async intent => {
     const h = harness(new Map<string, Route>([['A', project], ['B', project],
       ['stop', { targets: [{ activityId: 'A', intent }], moveInputIds: [] }]]));
     h.port.decide = async input => {
@@ -265,7 +265,7 @@ describe('Agent Bot private timeline', () => {
     expect(h.bound.get('stop')).toBe('A');
   });
 
-  it.each(['closeout_only', 'closeout'] as const)('queues %s behind the current work without cancelling it', async intent => {
+  it.each(['closeout_only', 'closeout', 'archive_only'] as const)('queues %s behind the current work without cancelling it', async intent => {
     const h = harness(new Map<string, Route>([['A', project], ['finish', {
       targets: [{ activityId: 'A', intent }], moveInputIds: [],
     }]]));
@@ -312,7 +312,7 @@ describe('Agent Bot private timeline', () => {
     await expect(published).resolves.toBe('Current closeout completed');
   });
 
-  it('allows a manual finish during a running turn and drops its late answer', async () => {
+  it('keeps an unfinished execution running when the archive button is pressed', async () => {
     const h = harness(new Map<string, Route>([['A', project]]));
     const active = h.stage('A');
     const settled = h.expectSettlement('A');
@@ -320,11 +320,12 @@ describe('Agent Bot private timeline', () => {
     await active.started;
     const write = vi.fn(async () => 'ok' as const);
     expect(await h.duplex.changeArchive(h.port.sessionId, 'A', true, write, true)).toBe('busy');
-    expect(await h.duplex.changeArchive(h.port.sessionId, 'A', true, write, false, false, true)).toBe('ok');
-    expect(await settled).toBe('interrupted');
-    active.finish('late answer');
-    await h.duplex.changeArchive(h.port.sessionId, 'A', false, async () => 'ok');
-    expect(h.timeline).not.toContain('assistant:A:A:late answer');
+    expect(await h.duplex.changeArchive(h.port.sessionId, 'A', true, write)).toBe('busy');
+    expect(write).not.toHaveBeenCalled();
+    active.finish('verified answer');
+    expect(await settled).toBe('completed');
+    expect(h.timeline).toContain('assistant:A:A:verified answer');
+    await vi.waitFor(async () => expect(await h.duplex.changeArchive(h.port.sessionId, 'A', true, write)).toBe('ok'));
     expect(write).toHaveBeenCalledTimes(1);
   });
 

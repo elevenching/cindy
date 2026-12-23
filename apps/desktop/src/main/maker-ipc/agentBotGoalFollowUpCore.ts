@@ -57,11 +57,13 @@ export async function canBindGoal(owner: Owner, parent: string, target: AgentBot
 }
 
 export function bindGoal(target: AgentBotInputTarget, user: boolean, permission: string | null): AgentBotInputTarget {
+  const execution = user && target.directSession && !target.intent && target.collaborationMode !== 'round_robin'
+    && target.collaborationMode !== 'compete_and_review';
+  const afterDelivery = target.afterDelivery ?? (execution && !target.keepOpen && permission !== 'plan' ? 'closeout_and_archive' : undefined);
   return {
     ...target,
-    ...(target.afterDelivery && { afterDeliveryPending: true as const, afterDeliveryPermission: permission }),
-    ...(user && target.directSession && !target.intent && target.collaborationMode !== 'round_robin'
-      && target.collaborationMode !== 'compete_and_review' && { followUp: { state: 'active' as const, revision: 0, permission } }),
+    ...(afterDelivery && { afterDelivery, afterDeliveryPending: true as const, afterDeliveryPermission: permission }),
+    ...(execution && { followUp: { state: 'active' as const, revision: 0, permission } }),
   };
 }
 
@@ -127,7 +129,7 @@ async function changeTracking(owner: Owner, address: Address, change: (previous:
     const target = parallelBuddyTarget(meta, address.rootId);
     if (!meta.targets || meta.receipt || meta.systemEvent || !target?.followUp || !target.directSession || target.intent) return;
     const next = change(target.followUp);
-    if (!next) return;
+    if (!next || (target.afterDeliveryPending && next.state === 'unconfirmed')) return;
     return { ...meta, targets: meta.targets.map(row => row !== target ? row
       : { ...row, followUp: { ...next, revision: target.followUp!.revision + 1 } }) };
   });

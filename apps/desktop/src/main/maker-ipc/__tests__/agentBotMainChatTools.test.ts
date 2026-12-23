@@ -323,6 +323,14 @@ describe('routeAgentBotInput with useMainChatTools', () => {
     expect('targets' in compiled && compiled.targets[0]).not.toHaveProperty('afterDelivery');
   });
 
+  it('propagates an explicit retention request without an automatic closeout', async () => {
+    const buffer = makeBuffer({ inputText: '完成后先保留，等我确认' });
+    expect(await buffer.invoke('dispatch_task', {
+      goal_id: 'goal-a', task_id: 'task-1', after_delivery: 'keep_open',
+    })).toMatchObject({ ok: true });
+    expect(buffer.compile('保留目标')).toMatchObject({ targets: [{ activityId: 'goal-a', keepOpen: true }] });
+  });
+
   it('stages a repair dispatch with after-delivery closeout before any closeout intent', async () => {
     const buffer = makeBuffer({ inputText: '按你推荐方案优化并收尾' });
     expect(await buffer.invoke('dispatch_task', {

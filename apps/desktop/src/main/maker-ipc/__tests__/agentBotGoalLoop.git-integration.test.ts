@@ -16,9 +16,10 @@ import * as worktreeStore from '../../worktree/worktreeStore.js';
 import { createBuddyActivityService } from '../buddyActivity.js';
 import { readAgentBotActivityInbox, writeAgentBotActivityCloseout, readAgentBotArchiveTime } from '../agentBotActivityInbox.js';
 import { cleanupCloseoutWorktree, inspectCloseoutWorktree } from '../agentBotActivityCloseout.js';
+import { bindGoal } from '../agentBotGoalFollowUpCore.js';
 import { settleAgentBotExecutionTarget } from '../agentBotLedger.js';
 import {
-  createAgentBotGoalLoopRuntime, ensureAgentBotGoalLoop, listOpenAgentBotGoalLoops, readAgentBotGoalLoop,
+  createAgentBotGoalLoopRuntime, goalExecutionState, ensureAgentBotGoalLoop, listOpenAgentBotGoalLoops, readAgentBotGoalLoop,
   type AgentBotGoalLoop, type AgentBotGoalLoopFacts, type AgentBotGoalLoopPorts,
 } from '../agentBotGoalLoop.js';
 
@@ -129,14 +130,13 @@ function projectFacts(projects: Awaited<ReturnType<ReturnType<typeof createBuddy
     activityId: project.activityId, sessionId: project.sessionId, title: project.view.title,
     phase: project.view.phase, revision: project.view.revision,
     ...(project.delivery?.clientId && { deliveryId: project.delivery.clientId }),
+    evidence: project.evidence, conclusion: project.conclusion, uncertain: project.delivery?.uncertain,
     deliveryPresent: Boolean(project.delivery), deliveryVisible: Boolean(project.delivery),
     busy: false,
   }));
-  const delivered = executions.length > 0 && executions.every(execution => execution.phase === 'completed' && execution.deliveryPresent);
-  const failed = executions.some(execution => execution.phase === 'failed');
   return {
     rootId: ROOT, sourceInputId: ROOT, executions,
-    executionState: failed ? 'failed' : delivered ? 'delivered' : 'missing_receipt',
+    executionState: goalExecutionState(executions, projects.some(project => project.directResult || project.closeoutContinuation)),
     executionKey: 'integration-' + executions.map(execution => `${execution.activityId}:${execution.revision}:${execution.phase}`).join(','),
     archived, busy: false, unroutedInputs: false, planMode: false, permissionMatches: true,
     canRetry: false, closeoutBlockers: [], intermediateStates: [],
@@ -149,6 +149,7 @@ async function createIntegration(options: {
   dirty?: boolean;
   merge?: boolean;
   executionOutcome?: 'completed' | 'failed';
+  supplement?: boolean;
 } = {}) {
   const service = createBuddyActivityService();
   const dbOwner = owner();
@@ -235,7 +236,7 @@ async function createIntegration(options: {
         executionKey: 'integration-failed:' + projects.map(project => `${project.activityId}:${project.view.revision}`).join(','),
       });
     }
-    return projectFacts(projects, Boolean(meta.agentBotArchivedAt), { });
+    return projectFacts(projects, Boolean(meta.agentBotArchivedAt), { canRetry: Boolean(options.supplement) });
   };
 
   const closeout = async ({ loop, facts: observed }: { loop: AgentBotGoalLoop; facts: AgentBotGoalLoopFacts }) => {
@@ -280,6 +281,7 @@ async function createIntegration(options: {
     facts: async () => await facts(),
     review: async ({ loop, facts: observed }) => {
       reviews.push({ facts: observed, requirement: loop.requirement });
+      if (options.supplement && !loop.progress.retryAttempts) return JSON.stringify({ action: 'retry', summary: '缺少读取样例内容的验证结果' });
       if (observed.archived) return JSON.stringify({ action: 'complete', summary: '已归档。' });
       if (observed.executionState === 'failed' || observed.executionState === 'missing_receipt') {
         return JSON.stringify({ action: 'wait_user', summary: '执行未完成，需要确认是否重试。' });
@@ -287,7 +289,14 @@ async function createIntegration(options: {
       return JSON.stringify({ action: loop.requirement, summary: '交付已核验，执行收尾并归档。' });
     },
     closeout,
-    retry: async () => ({ ok: false, blockers: [{ code: 'retry_unavailable' }] }),
+    retry: async ({ facts: observed, loop }) => {
+      const execution = observed.executions[0]!;
+      const ok = await service.appendDuplexGoals({
+        id: execution.activityId, parentSessionId: 'lead', childSessionId: executionSession,
+        rootId: ROOT, inputIds: [], sourceClientId: ROOT, coordinationKey: 'verify-' + loop.progress.retryAttempts,
+      }, loop.progress.summary!, ports, undefined, { direct: true, forceContinue: true, expectedRevision: execution.revision });
+      return { ok };
+    },
     publish: async ({ loop, key, text }) => {
       await publish('lead', key, text, undefined, loop.sourceInputId,
         { rootId: ROOT, inputIds: [loop.sourceInputId], messageKind: 'attention' });
@@ -464,4 +473,41 @@ it('stores activity-scoped goal loops by root and exposes them through the activ
     rootId, sourceInputId: ROOT, requirement: 'closeout_and_archive',
     state: 'waiting_delivery', phase: 'awaiting_delivery',
   });
+});
+
+it('continues the original task for evidence, rechecks the new report after restart and recycles only after acceptance', async () => {
+  const target = bindGoal({ rootId: ROOT, state: 'running', directSession: { projectPath: null } }, true, 'ask');
+  const flow = await createIntegration({ afterDelivery: target.afterDelivery, supplement: true });
+  try {
+    const inputs: string[] = [];
+    flow.ports.sendDuplexContinuation = async ({ clientId }: { clientId: string }) => {
+      inputs.push(clientId);
+      return { ok: true, targetSessionId: flow.executionSession };
+    };
+    await flow.deliverDevelopmentTask();
+    await flow.runtime.advance(ROOT);
+    expect(inputs).toHaveLength(1);
+    await flow.createRuntime().advance(ROOT);
+    expect(flow.closeoutCalls).toHaveLength(0);
+    expect(await readFile(join(flow.gitWorktree.meta.path, 'sample.txt'), 'utf8')).toBe('delivered\n');
+    const caller = { sessionId: flow.executionSession, inputId: inputs[0]! };
+    const current = await flow.service.run(caller, { action: 'read' }, flow.ports);
+    if (!current.ok || !('activity' in current) || !current.activity) throw new Error('Missing continuation');
+    const report = await flow.service.run(caller, { action: 'report', activity_id: flow.task.activity.id,
+      expected_revision: current.activity.revision, phase: 'completed', progress: '已复核',
+      conclusion: '文件内容正确', evidence: '读回样例内容为 delivered' }, flow.ports);
+    expect(report.ok).toBe(true);
+    await flow.service.onTerminal({ ...caller, senderSessionId: 'lead', outcome: 'completed', blocked: () => false }, flow.ports);
+    await flow.deliverDevelopmentTask();
+    await flow.createRuntime().advance(ROOT);
+    expect(inputs).toHaveLength(1);
+    expect(flow.reviews).toHaveLength(2);
+    expect(flow.reviews.at(-1)?.facts.executions[0]?.evidence).toContain('delivered');
+    expect(flow.closeoutCalls).toHaveLength(1);
+    expect(await readAgentBotGoalLoop(owner(), 'lead', ROOT)).toMatchObject({ state: 'satisfied', progress: { retryAttempts: 1 } });
+    expect(sqlite.prepare('SELECT status FROM sessions WHERE id=?').pluck().get(flow.executionSession)).toBe('archived');
+    await expect(readFile(join(flow.gitWorktree.meta.path, 'sample.txt'))).rejects.toThrow();
+  } finally {
+    await flow.gitWorktree.cleanup();
+  }
 });

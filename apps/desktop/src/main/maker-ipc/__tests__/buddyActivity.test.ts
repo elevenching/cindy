@@ -5206,6 +5206,11 @@ it('keeps pending archive authority through a failed archive prerequisite only',
   const read = (permissionMode = 'ask') =>
     readAgentBotControlSource(owner, 'lead', null, 'source', ['work'], { permissionMode });
   add('source', 'completed', { afterDelivery: 'closeout_and_archive', afterDeliveryPermission: 'ask', afterDeliveryPending: true });
+  sqlite.prepare("UPDATE messages SET agent_meta=json_set(agent_meta, '$.buddyParallel.targets[0].state', 'failed') WHERE client_id='source'").run();
+  expect(await read()).toBeUndefined();
+  expect((await readAgentBotControlSource(owner, 'lead', null, 'source', ['work'],
+    { permissionMode: 'ask', verifiedReports: true }))?.target?.afterDelivery).toBe('closeout_and_archive');
+  sqlite.prepare("UPDATE messages SET agent_meta=json_set(agent_meta, '$.buddyParallel.targets[0].state', 'completed') WHERE client_id='source'").run();
   add('archive', 'failed', { intent: 'archive_only', failureReason: 'closeout_required' });
   expect((await read())?.target?.afterDelivery).toBe('closeout_and_archive');
   expect(await read('auto')).toBeUndefined();

@@ -2341,6 +2341,8 @@ export async function inspectRemovalPreview(
 const removeWorktreeQueues = new Map<string, Promise<void>>();
 
 export interface RemoveWorktreeOptions {
+  verifyDependencyOutputs?: boolean;
+  onIgnoredFilesPreserved?: () => void;
   canRemove?: () => Promise<boolean>;
   assertWriteAllowed?: () => void;
   ownerId?: string;
@@ -2604,7 +2606,8 @@ async function removeWorktreeForSessionInner(
   if (removalOptions.preserveDirty && !useMultibox) {
     let ignoredFiles: string[];
     try {
-      ignoredFiles = await listNonReproducibleIgnoredFiles(meta.baseRepo, worktreePath);
+      ignoredFiles = await listNonReproducibleIgnoredFiles(meta.baseRepo, worktreePath,
+        removalOptions.verifyDependencyOutputs ? meta.path : undefined);
     } catch (err) {
       log.warn(
         `[worktree] preserve worktree at ${worktreePath}: ignored-file check failed`,
@@ -2613,6 +2616,7 @@ async function removeWorktreeForSessionInner(
       return 'ignored-files';
     }
     if (ignoredFiles.length > 0) {
+      removalOptions.onIgnoredFilesPreserved?.();
       log.warn(
         `[worktree] preserved worktree at ${worktreePath}: non-reproducible ignored files`,
         ignoredFiles.slice(0, 10),
@@ -2701,7 +2705,8 @@ async function removeWorktreeForSessionInner(
       if (!useMultibox) {
         let ignoredFiles: string[];
         try {
-          ignoredFiles = await listNonReproducibleIgnoredFiles(meta.baseRepo, removalPath);
+          ignoredFiles = await listNonReproducibleIgnoredFiles(meta.baseRepo, removalPath,
+            removalOptions.verifyDependencyOutputs ? meta.path : undefined);
         } catch (err) {
           log.warn(
             `[worktree] preserve worktree at ${removalPath}: ignored-file check failed`,
@@ -2711,6 +2716,7 @@ async function removeWorktreeForSessionInner(
           return 'ignored-files';
         }
         if (ignoredFiles.length > 0) {
+          removalOptions.onIgnoredFilesPreserved?.();
           log.warn(
             `[worktree] preserved worktree at ${removalPath}: non-reproducible ignored files`,
             ignoredFiles.slice(0, 10),
