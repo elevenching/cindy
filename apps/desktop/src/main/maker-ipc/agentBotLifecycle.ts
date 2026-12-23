@@ -22,6 +22,7 @@ export interface AgentBotLifecycleRequest {
   sourceMessageId?: string;
   ownerText?: string;
   publishReceipt: boolean;
+  recoverCloseout?: true;
 }
 
 export interface AgentBotLifecycleContext {
@@ -79,6 +80,23 @@ export function archiveLifecyclePrecondition(input: {
     || (input.closeout?.goalStatus !== 'completed' && (project.phase !== 'completed' || !project.finishedAt)))) {
     return 'closeout_required';
   }
+}
+
+export function isRecoverableStaleCloseout(input: {
+  storedCloseout?: { phase: string; goalStatus?: string };
+  hasCurrentCloseout: boolean;
+  projects: readonly { phase: string; delivered: boolean; busy: boolean; ready: boolean }[];
+  busy: boolean;
+  unrouted: boolean;
+  planMode: boolean;
+}): boolean {
+  if (input.hasCurrentCloseout || !input.storedCloseout) return false;
+  if (input.storedCloseout.phase === 'completed' || input.storedCloseout.goalStatus === 'incomplete') return false;
+  if (input.busy || input.unrouted || input.planMode || input.projects.length === 0) return false;
+  return input.projects.every(project => !project.busy
+    && (project.phase === 'completed' || project.phase === 'failed')
+    && (project.phase !== 'completed' || project.delivered)
+    && project.ready);
 }
 
 export function createAgentBotLifecycleCoordinator(ports: AgentBotLifecyclePorts) {
@@ -147,7 +165,7 @@ export function createAgentBotLifecycleCoordinator(ports: AgentBotLifecyclePorts
       await persist(record);
       await ports.stopRemainingWork(context);
       await persist({ ...record, phase: 'cleaning', updatedAt: ports.now() });
-      if (record.cleanup && request.trigger !== 'recovery') {
+      if ((record.cleanup || request.recoverCloseout === true) && request.trigger !== 'recovery') {
         try {
           await ports.cleanupViaActivity(context);
         } catch (error) {

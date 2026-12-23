@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import {
   AgentBotLifecycleInterrupted, archiveLifecyclePrecondition, createAgentBotLifecycleCoordinator,
-  type AgentBotLifecycleContext, type AgentBotLifecyclePorts, type AgentBotLifecycleRequest,
+  isRecoverableStaleCloseout, type AgentBotLifecycleContext, type AgentBotLifecyclePorts, type AgentBotLifecycleRequest,
 } from '../agentBotLifecycle.js';
 import type { AgentBotActivityLifecycle } from '../../../shared/agentBotActivities.js';
 
@@ -26,6 +26,45 @@ it('requires a completed closeout before archive-only lifecycle control for work
     closeout: { phase: 'completed', items: [] } })).toBe('closeout_required');
   expect(archiveLifecyclePrecondition({ ...withProject, closeoutRevision: '10:2' })).toBeUndefined();
   expect(archiveLifecyclePrecondition({ intent: 'closeout', projects: [] })).toBeUndefined();
+});
+
+it('recovers a stale pending closeout receipt only without current real blockers', () => {
+  const base = {
+    storedCloseout: { phase: 'pending', goalStatus: 'completed' },
+    hasCurrentCloseout: false,
+    projects: [{ phase: 'completed', delivered: true, busy: false, ready: true }],
+    busy: false, unrouted: false, planMode: false,
+  };
+  expect(isRecoverableStaleCloseout(base)).toBe(true);
+  expect(isRecoverableStaleCloseout({ ...base, storedCloseout: undefined })).toBe(false);
+  expect(isRecoverableStaleCloseout({ ...base, hasCurrentCloseout: true })).toBe(false);
+  expect(isRecoverableStaleCloseout({ ...base, storedCloseout: { phase: 'completed' } })).toBe(false);
+  expect(isRecoverableStaleCloseout({ ...base, storedCloseout: { phase: 'pending', goalStatus: 'incomplete' } })).toBe(false);
+  expect(isRecoverableStaleCloseout({ ...base, busy: true })).toBe(false);
+  expect(isRecoverableStaleCloseout({ ...base, unrouted: true })).toBe(false);
+  expect(isRecoverableStaleCloseout({ ...base, planMode: true })).toBe(false);
+  expect(isRecoverableStaleCloseout({ ...base, projects: [] })).toBe(false);
+  expect(isRecoverableStaleCloseout({ ...base, projects: [{ phase: 'completed', delivered: true, busy: true, ready: true }] })).toBe(false);
+  expect(isRecoverableStaleCloseout({ ...base, projects: [{ phase: 'completed', delivered: false, busy: false, ready: true }] })).toBe(false);
+  expect(isRecoverableStaleCloseout({ ...base, projects: [{ phase: 'completed', delivered: true, busy: false, ready: false }] })).toBe(false);
+  expect(isRecoverableStaleCloseout({ ...base, projects: [{ phase: 'working', delivered: false, busy: false, ready: true }] })).toBe(false);
+});
+
+it('runs a fresh closeout settlement during archive-only recovery before archiving', async () => {
+  const f = fixture();
+  const request: AgentBotLifecycleRequest = { ...f.closeout, intent: 'archive_only', publishReceipt: false, recoverCloseout: true };
+  f.ports.archiveHost = async context => {
+    f.events.push('archive');
+    if (!context.record?.cleanup && context.request.recoverCloseout) f.events.push('archive:recovered');
+    f.setArchived(true);
+    return { ok: true };
+  };
+  const result = await f.coordinator.run(request);
+  expect(result.status).toBe('archived');
+  expect(f.events).toContain('cleanup');
+  expect(f.events).toContain('archive:recovered');
+  expect(f.events.indexOf('cleanup')).toBeLessThan(f.events.indexOf('archive'));
+  expect(f.state().lifecycle).toMatchObject({ cleanup: false, phase: 'archived' });
 });
 
 function fixture(options: {

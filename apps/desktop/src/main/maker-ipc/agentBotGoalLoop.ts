@@ -148,6 +148,7 @@ export interface AgentBotGoalLoopPorts {
     signal: AbortSignal;
   }): Promise<AgentBotGoalLoopCloseoutOutcome>;
   retry(input: { loop: AgentBotGoalLoop; facts: AgentBotGoalLoopFacts; signal: AbortSignal }): Promise<AgentBotGoalLoopRetryOutcome>;
+  releaseRuntime?(input: { loop: AgentBotGoalLoop; facts: AgentBotGoalLoopFacts; signal: AbortSignal }): Promise<void>;
   publish(input: { loop: AgentBotGoalLoop; facts?: AgentBotGoalLoopFacts; key: string; text: string }): Promise<void>;
   signal: AbortSignal;
   warn?(error: unknown): void;
@@ -156,7 +157,7 @@ export interface AgentBotGoalLoopPorts {
 const INTERMEDIATE_BLOCKERS = new Set([
   'recycle', 'window_unready', 'unarchived', 'runtime', 'changed', 'pending',
   'delivery_visibility_pending', 'stale_continuation', 'stale_closeout_receipt', 'stale_receipt_version',
-  'closeout_continuation_active', 'closeout_failed',
+  'closeout_continuation_active', 'closeout_failed', 'archive_failed',
 ]);
 
 export function isIntermediateAgentBotGoalLoopBlocker(code: string): boolean {
@@ -386,6 +387,15 @@ export function readAgentBotGoalLoopDecision(raw: string): AgentBotGoalLoopDecis
   return { action: action as AgentBotGoalLoopAction, summary };
 }
 
+function deliveredExecutionFacts(facts: AgentBotGoalLoopFacts): boolean {
+  return facts.executions.length > 0 && facts.executions.every(execution =>
+    execution.phase === 'completed' && execution.deliveryPresent && execution.deliveryVisible);
+}
+
+function isTransientCloseoutBlocker(blocker: AgentBotGoalLoopBlocker): boolean {
+  return blocker.code === 'runtime' || blocker.code === 'busy';
+}
+
 function realFactsBlockers(facts: AgentBotGoalLoopFacts): AgentBotGoalLoopBlocker[] {
   const blockers: AgentBotGoalLoopBlocker[] = [];
   if (facts.busy) blockers.push({ code: 'busy' });
@@ -406,7 +416,12 @@ export function authorizeAgentBotGoalLoopDecision(loop: AgentBotGoalLoop, decisi
       && facts.closeout?.phase === 'completed' && facts.closeout.goalStatus !== 'incomplete');
     return satisfied ? { ok: true } : { ok: false, reason: 'not_satisfied', intermediate: false };
   }
-  const real = realFactsBlockers(facts);
+  const closeoutAction = decision.action === 'closeout' || decision.action === 'closeout_and_archive';
+  const deliveredExecution = deliveredExecutionFacts(facts);
+  const retryBudget = loop.progress.closeoutAttempts < MAX_AGENT_BOT_GOAL_LOOP_CLOSEOUT_ATTEMPTS;
+  const transientRetry = closeoutAction && deliveredExecution && retryBudget;
+  const real = realFactsBlockers(facts).filter(blocker =>
+    !(transientRetry && isTransientCloseoutBlocker(blocker)));
   if (real.length && decision.action !== 'retry') {
     return { ok: false, reason: real[0]!.code, intermediate: false, blocker: real[0], blockers: real };
   }
@@ -435,9 +450,12 @@ export function authorizeAgentBotGoalLoopDecision(loop: AgentBotGoalLoop, decisi
       blocker: { code: 'delivery_visibility_pending' } };
   }
   if (facts.executionState !== 'delivered') {
-    const code = facts.executionState === 'missing_receipt' ? 'missing_delivery'
-      : facts.executionState === 'failed' ? 'execution_failed' : 'delivery';
-    return { ok: false, reason: code, intermediate: false, blocker: { code } };
+    const retryableArchiveFailure = facts.executionState === 'failed' && transientRetry;
+    if (!retryableArchiveFailure) {
+      const code = facts.executionState === 'missing_receipt' ? 'missing_delivery'
+        : facts.executionState === 'failed' ? 'execution_failed' : 'delivery';
+      return { ok: false, reason: code, intermediate: false, blocker: { code } };
+    }
   }
   return { ok: true };
 }
@@ -510,9 +528,12 @@ export function createAgentBotGoalLoopRuntime(ports: AgentBotGoalLoopPorts) {
     const at = now();
     const blockers = outcome.blockers?.length ? outcome.blockers
       : [{ code: outcome.status === 'blocked' ? 'blocked' : 'closeout_failed' }];
-    const { real } = classifyAgentBotGoalLoopBlockers(blockers);
+    const { real, intermediate } = classifyAgentBotGoalLoopBlockers(blockers);
+    const deliveredExecution = deliveredExecutionFacts(facts);
+    const transientRuntime = deliveredExecution ? blockers.filter(isTransientCloseoutBlocker) : [];
+    const blockingReal = real.filter(blocker => !transientRuntime.includes(blocker));
     const attempts = loop.progress.closeoutAttempts + 1;
-    const retryable = real.length === 0 && attempts < MAX_AGENT_BOT_GOAL_LOOP_CLOSEOUT_ATTEMPTS;
+    const retryable = blockingReal.length === 0 && attempts < MAX_AGENT_BOT_GOAL_LOOP_CLOSEOUT_ATTEMPTS;
     const summary = failureSummary(loop, facts, outcome.summary);
     const event: AgentBotGoalLoopEvent = {
       key: `closeout_result:${decisionKey}:${attempts}`, kind: 'closeout_result', at, outcome: retryable ? 'retryable' : 'blocked',
@@ -523,6 +544,9 @@ export function createAgentBotGoalLoopRuntime(ports: AgentBotGoalLoopPorts) {
       const next: AgentBotGoalLoop = { ...loop, state: 'closing', updatedAt: at, events: nextEvents,
         progress: { ...loop.progress, phase: 'closing', closeoutAttempts: attempts, blockers, summary, updatedAt: at } };
       const saved = await save(next);
+      if (transientRuntime.length || intermediate.some(isTransientCloseoutBlocker)) {
+        await ports.releaseRuntime?.({ loop: saved, facts, signal: ports.signal }).catch(() => undefined);
+      }
       scheduleDelayed(loop.rootId, Math.min(30_000, 1_000 * attempts));
       return saved;
     }

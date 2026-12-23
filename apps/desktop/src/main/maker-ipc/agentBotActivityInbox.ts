@@ -84,6 +84,21 @@ export function readAgentBotArchiveTime(meta: unknown, rootId: string): number |
   }
 }
 
+export function readAgentBotCloseoutReceipt(meta: unknown, rootId: string): AgentBotActivityCloseout | undefined {
+  try {
+    const value = typeof meta === 'string' ? JSON.parse(meta) : meta;
+    const raw = !value || typeof value !== 'object' ? undefined
+      : /^activity-[a-f0-9]{40}$/.test(rootId)
+        ? value.agentBotCloseoutByRoot && typeof value.agentBotCloseoutByRoot === 'object'
+          ? value.agentBotCloseoutByRoot[rootId] : undefined
+        : value.agentBotCloseout;
+    if (!raw || typeof raw !== 'object' || typeof raw.id !== 'string' || !Array.isArray(raw.items)) return undefined;
+    return raw as AgentBotActivityCloseout;
+  } catch {
+    return undefined;
+  }
+}
+
 const rootJson = sql`case when json_valid(${rootMessage.agentMeta}) then ${rootMessage.agentMeta} end`;
 const archivedAt = sql<number | null>`json_extract(${rootJson},
   case when ${rootMessage.clientId} = ${duplexRoot} then '$.agentBotArchivedAt'

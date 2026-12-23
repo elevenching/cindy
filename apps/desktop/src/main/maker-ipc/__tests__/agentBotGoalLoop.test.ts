@@ -821,3 +821,119 @@ it('caps persisted event history and ignores duplicate event keys', () => {
   expect(firstKey).not.toBe(secondKey);
   expect(goalLoopExecutionKey({ sourceInputId: SOURCE, executionState: 'delivered', executions: [] })).toBe(firstKey);
 });
+
+function deliveredFacts(overrides: Partial<AgentBotGoalLoopFacts> = {}): AgentBotGoalLoopFacts {
+  return baseFacts({
+    executions: [{ activityId: 'task', sessionId: 'exec', title: 'Sample', phase: 'completed', revision: 1,
+      deliveryId: 'delivery-1', deliveryPresent: true, deliveryVisible: true, busy: false }],
+    ...overrides,
+  });
+}
+
+it('recovers a stale closeout receipt after a delivered archive failure and archives on retry', async () => {
+  insertGoal({ afterDelivery: 'closeout_and_archive' });
+  await seedLoop();
+  const facts = deliveredFacts({ executionState: 'failed', executionKey: 'exec-archive-failed',
+    intermediateStates: ['stale_closeout_receipt'] });
+  const review = vi.fn(async () => JSON.stringify({ action: 'closeout_and_archive', summary: '过期收尾记录，重新收尾归档。' }));
+  const closeout = vi.fn()
+    .mockResolvedValueOnce({ status: 'failed' as const, archived: false,
+      blockers: [{ code: 'closeout_failed', detail: 'stale_closeout_receipt' }], summary: '重新收尾。' })
+    .mockResolvedValueOnce({ status: 'archived' as const, archived: true, summary: '重新收尾并归档完成。' });
+  const runtime = runtimeFor({ facts: async () => facts, review, closeout });
+  await runtime.runtime.advance(ROOT);
+  expect(await readAgentBotGoalLoop(owner(), 'lead', ROOT)).toMatchObject({
+    state: 'closing', progress: { closeoutAttempts: 1 },
+  });
+  expect(runtime.publish).not.toHaveBeenCalled();
+  await runtime.runtime.advance(ROOT);
+  expect(review).toHaveBeenCalledTimes(1);
+  expect(closeout).toHaveBeenCalledTimes(2);
+  expect(await readAgentBotGoalLoop(owner(), 'lead', ROOT)).toMatchObject({
+    state: 'satisfied', progress: { phase: 'satisfied', summary: '重新收尾并归档完成。' },
+  });
+});
+
+it('retries archive failures on a delivered goal only up to the bounded closeout budget', async () => {
+  insertGoal({ afterDelivery: 'closeout_and_archive' });
+  await seedLoop();
+  const facts = deliveredFacts({ executionState: 'failed', executionKey: 'exec-archive-always-failed' });
+  const review = vi.fn(async () => JSON.stringify({ action: 'closeout_and_archive', summary: '归档失败，重试收尾。' }));
+  const closeout = vi.fn(async () => ({ status: 'failed' as const, archived: false,
+    blockers: [{ code: 'archive_failed', detail: 'archive_failed' }], summary: '归档暂未成功。' }));
+  const runtime = runtimeFor({ facts: async () => facts, review, closeout });
+  for (let index = 0; index < MAX_AGENT_BOT_GOAL_LOOP_CLOSEOUT_ATTEMPTS + 1; index++) {
+    await runtime.runtime.advance(ROOT);
+  }
+  expect(closeout).toHaveBeenCalledTimes(MAX_AGENT_BOT_GOAL_LOOP_CLOSEOUT_ATTEMPTS);
+  expect(review).toHaveBeenCalledTimes(1);
+  expect(await readAgentBotGoalLoop(owner(), 'lead', ROOT)).toMatchObject({
+    state: 'waiting_user', progress: { phase: 'waiting_user' },
+  });
+  expect(runtime.publish).toHaveBeenCalledTimes(1);
+});
+
+it('still blocks real closeout blockers after a delivered archive failure', async () => {
+  insertGoal({ afterDelivery: 'closeout_and_archive' });
+  await seedLoop();
+  const facts = deliveredFacts({ executionState: 'failed', executionKey: 'exec-archive-dirty',
+    closeoutBlockers: [{ code: 'files', sessionId: 'exec' }] });
+  const review = vi.fn(async () => JSON.stringify({ action: 'closeout_and_archive', summary: '存在未提交改动。' }));
+  const closeout = vi.fn();
+  const runtime = runtimeFor({ facts: async () => facts, review, closeout });
+  await runtime.runtime.advance(ROOT);
+  expect(closeout).not.toHaveBeenCalled();
+  expect(await readAgentBotGoalLoop(owner(), 'lead', ROOT)).toMatchObject({
+    state: 'waiting_user',
+    progress: { blockers: [expect.objectContaining({ code: 'files', sessionId: 'exec' })] },
+  });
+  expect(runtime.publish).toHaveBeenCalledTimes(1);
+});
+
+it('retries transient runtime busy after delivery and archives without user intervention', async () => {
+  insertGoal({ afterDelivery: 'closeout_and_archive' });
+  await seedLoop();
+  const facts = deliveredFacts({ busy: true, executionKey: 'exec-runtime-busy' });
+  const review = vi.fn(async () => JSON.stringify({ action: 'closeout_and_archive', summary: '运行时即将退出，重试收尾。' }));
+  const closeout = vi.fn()
+    .mockResolvedValueOnce({ status: 'failed' as const, archived: false,
+      blockers: [{ code: 'busy', detail: 'runtime', sessionId: 'exec' }], summary: '运行时仍占用。' })
+    .mockResolvedValueOnce({ status: 'archived' as const, archived: true, summary: '运行时释放后归档完成。' });
+  const releaseRuntime = vi.fn(async () => undefined);
+  const runtime = runtimeFor({ facts: async () => facts, review, closeout, releaseRuntime });
+  await runtime.runtime.advance(ROOT);
+  expect(closeout).toHaveBeenCalledTimes(1);
+  expect(releaseRuntime).toHaveBeenCalledTimes(1);
+  expect(await readAgentBotGoalLoop(owner(), 'lead', ROOT)).toMatchObject({
+    state: 'closing', progress: { closeoutAttempts: 1 },
+  });
+  expect(runtime.publish).not.toHaveBeenCalled();
+  await runtime.runtime.advance(ROOT);
+  expect(review).toHaveBeenCalledTimes(1);
+  expect(closeout).toHaveBeenCalledTimes(2);
+  expect(await readAgentBotGoalLoop(owner(), 'lead', ROOT)).toMatchObject({
+    state: 'satisfied', progress: { phase: 'satisfied', summary: '运行时释放后归档完成。' },
+  });
+});
+
+it('stops retrying persistent runtime busy after the bounded closeout budget and asks the user once', async () => {
+  insertGoal({ afterDelivery: 'closeout_and_archive' });
+  await seedLoop();
+  const facts = deliveredFacts({ busy: true, executionKey: 'exec-runtime-busy-persistent' });
+  const review = vi.fn(async () => JSON.stringify({ action: 'closeout_and_archive', summary: '运行时持续占用。' }));
+  const closeout = vi.fn(async () => ({ status: 'failed' as const, archived: false,
+    blockers: [{ code: 'busy', detail: 'runtime', sessionId: 'exec' }], summary: '运行时持续占用。' }));
+  const releaseRuntime = vi.fn(async () => undefined);
+  const runtime = runtimeFor({ facts: async () => facts, review, closeout, releaseRuntime });
+  for (let index = 0; index < MAX_AGENT_BOT_GOAL_LOOP_CLOSEOUT_ATTEMPTS + 1; index++) {
+    await runtime.runtime.advance(ROOT);
+  }
+  expect(closeout).toHaveBeenCalledTimes(MAX_AGENT_BOT_GOAL_LOOP_CLOSEOUT_ATTEMPTS);
+  expect(releaseRuntime).toHaveBeenCalledTimes(MAX_AGENT_BOT_GOAL_LOOP_CLOSEOUT_ATTEMPTS - 1);
+  expect(review).toHaveBeenCalledTimes(1);
+  expect(await readAgentBotGoalLoop(owner(), 'lead', ROOT)).toMatchObject({
+    state: 'waiting_user',
+    progress: { phase: 'waiting_user', blockers: [expect.objectContaining({ code: 'busy' })] },
+  });
+  expect(runtime.publish).toHaveBeenCalledTimes(1);
+});

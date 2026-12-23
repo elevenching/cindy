@@ -193,8 +193,8 @@ import { agentBotPreparation, discardAgentBotRoutingSession, routeAgentBotBatch,
 import { createNativeActivityTurnWaiters, NativeActivityIdleTimeout, publishRetriedNativeActivityReply } from './agentBotNativeTurn.js';
 import { createAgentBotIdleArchiveScheduler } from './agentBotIdleArchive.js';
 import { cleanupSessionRuntimeForTerminalStatus } from '../localDb/sessionRuntimeCleanup.js';
-import { readAgentBotArchiveTime, readAgentBotActivityInbox, readAgentBotLifecycle, readAgentBotLifecycles, writeAgentBotActivityCloseout, writeAgentBotActivityLifecycle } from './agentBotActivityInbox.js';
-import { archiveLifecyclePrecondition, createAgentBotLifecycleCoordinator, AgentBotLifecycleInterrupted, type AgentBotLifecyclePorts, type AgentBotLifecycleRequest, type AgentBotLifecycleResult } from './agentBotLifecycle.js';
+import { readAgentBotArchiveTime, readAgentBotCloseoutReceipt, readAgentBotActivityInbox, readAgentBotLifecycle, readAgentBotLifecycles, writeAgentBotActivityCloseout, writeAgentBotActivityLifecycle } from './agentBotActivityInbox.js';
+import { archiveLifecyclePrecondition, createAgentBotLifecycleCoordinator, isRecoverableStaleCloseout, AgentBotLifecycleInterrupted, type AgentBotLifecyclePorts, type AgentBotLifecycleRequest, type AgentBotLifecycleResult } from './agentBotLifecycle.js';
 import { isAgentBotActivityInputId, MAX_AGENT_BOT_ACTIVITY_QUERY_ROOTS, type AgentBotActivityArchiveResult, type AgentBotActivityCloseout, type AgentBotActivityItem, type AgentBotActivityLifecycle, type AgentBotActivityQuery, type AgentBotCloseoutItem } from '../../shared/agentBotActivities.js';
 import { AgentBotCloseoutBlocked, buildAgentBotCloseoutContinuationPrompt, classifyCloseoutExecutionResult, cleanupCloseoutWorktree, detectProjectCloseoutSkill, formatDeliveredCloseoutNotice, hasExternalCloseoutSend, inspectCloseoutMainWorkspace, inspectCloseoutWorktree, isCloseoutWorktreeDirectoryMissing, keepCloseoutWorktree, mergeAgentBotCloseoutText, pruneCloseoutWorktreeRegistration, reconcileAgentBotCloseoutTemporaries, reconcileCloseoutItemsAfterArchive, releaseAgentBotActivityRuntime, removeMergedCloseoutBranch, verifyCloseoutRecycle } from './agentBotActivityCloseout.js';
 import { canRetryWindowBlockedCloseout, closeoutInventoryBlockers, closeoutProjectsForRoot, createAgentBotCloseoutRuntime, isCloseoutCommand, readCloseoutResumeReceipt, recoverStagedActivityCloseout, type CloseoutExecution, type CloseoutInventory } from './agentBotCloseoutRuntime.js';
@@ -18823,6 +18823,36 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     return Boolean(pending);
   };
 
+  const staleCloseoutNeedsSettlement = async (owner: BuddyOwner, profile: Awaited<ReturnType<typeof readLocalBuddy>>,
+    parent: string, rootId: string, sourceId?: string) => {
+    const load = await loadActivityCloseout(owner, parent, rootId, profile);
+    if (!load.item || load.item.archivedAt !== undefined || load.item.closeout) return false;
+    const root = await readAgentBotActivityRoot(owner.db, parent, rootId);
+    const storedCloseout = root ? readAgentBotCloseoutReceipt(root.agentMeta, rootId) : undefined;
+    const projects = await Promise.all(load.projects.map(async project => {
+      const tree = worktreeStore.get(project.sessionId);
+      let ready = true;
+      if (tree) {
+        const files = parseArtifacts(project.outputArtifacts).map(file => file.absolutePath);
+        const inspected = await inspectCloseoutWorktree(tree, files, { onRemoved: pruneMissingCloseoutWorktree })
+          .catch(() => undefined);
+        ready = inspected?.status === 'clean_merged' || inspected?.status === 'removed';
+      }
+      return { phase: project.view.phase, delivered: Boolean(project.delivery),
+        busy: closeoutSessionBusy(project.sessionId), ready };
+    }));
+    const unrouted = await hasBlockingCloseoutInput(owner, parent, rootId, profile.session.clearedAt, sourceId, true);
+    owner.assertCurrent();
+    return isRecoverableStaleCloseout({
+      storedCloseout,
+      hasCurrentCloseout: Boolean(load.item.closeout),
+      projects,
+      busy: Boolean(load.item.sessionId && closeoutSessionBusy(load.item.sessionId)),
+      unrouted,
+      planMode: Boolean(profile.session.planModeEnabled || profile.session.permissionMode === 'plan'),
+    });
+  };
+
   const closeoutReplyVisible = async (owner: BuddyOwner, sessionId: string, clearedAt: number | null, clientId: string) => {
     const [reply] = await owner.db.select({ id: messages.id }).from(messages).where(and(
       eq(messages.sessionId, sessionId), eq(messages.clientId, clientId), eq(messages.role, 'assistant'),
@@ -21224,7 +21254,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           summary: load.item?.closeout?.summary, notified,
           ...(archive && !archiveSatisfied && { blockers: [{ code: 'archive_state_mismatch' }] }) };
       }
-      if (binding.state === 'failed') {
+      if (binding.state === 'failed'
+        && !(load.projects.length > 0 && load.projects.every(project =>
+          project.view.phase === 'completed' && project.delivery))) {
         const notified = await report(false);
         return { status: 'failed', archived: false, notified,
           blockers: [{ code: 'execution_failed' }, ...closeoutBlockersFor(load.item)] };
@@ -21533,6 +21565,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         });
       },
       retry: async ({ loop, facts, signal }) => await retryGoalLoopExecution(owner, parent, loop.rootId, loop, facts, signal),
+      releaseRuntime: async ({ facts }) => {
+        for (const execution of facts.executions) {
+          const live = maker.getSession(execution.sessionId);
+          if (!live || live.remoteHostId || live.agentDeviceId || !live.canResumeAfterClose()
+            || live.isTurnRunning() || live.hasPendingHostOperation()
+            || isSessionSharedTaskActive(execution.sessionId) || hasFailedWrites(execution.sessionId)) continue;
+          await releaseAgentBotActivityRuntime(maker, live, withRehydrateCloseSuppressed, false).catch(() => undefined);
+        }
+      },
       publish: async ({ loop, key, text }) => {
         const [existingMessage] = await owner.db.select({ id: messages.id }).from(messages)
           .where(and(eq(messages.sessionId, parent), eq(messages.clientId, key), eq(messages.role, 'assistant'),
@@ -21694,7 +21735,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (lane) await waitForAgentBotBarrier(() => closeoutSessionBusy(lane), AbortSignal.timeout(10000)).catch(() => {});
       },
       async cleanupViaActivity(context) {
-        if (!context.record?.cleanup) return 'skipped';
+        if (!context.record?.cleanup && context.request.recoverCloseout !== true) return 'skipped';
         const current = await currentProfile();
         const load = await loadActivityCloseout(owner, parent, rootId, current);
         if (!load.item) return 'failed';
@@ -21703,7 +21744,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         try {
           const result = await runActivityCloseout({
             owner, start: current, sessionId: parent, rootId, signal,
-            sourceId: context.request.sourceMessageId, ownerText: context.record.ownerText,
+            sourceId: context.request.recoverCloseout ? undefined : context.request.sourceMessageId,
+            ownerText: context.record?.ownerText,
             intent: 'closeout', lifecycle: true,
             grant: { id: rootId, action: 'closeout', retain: true, scope: 'each' },
           });
@@ -21801,8 +21843,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const key = JSON.stringify([parent, rootId]);
     const active = lifecycleRuns.get(key);
     if (active) return active;
-    const coordinator = createAgentBotLifecycleCoordinator(buildLifecyclePorts(owner, profile, parent, rootId));
-    const promise = coordinator.run({ ...request, parent, rootId }).finally(() => {
+    const promise = (async () => {
+      const recoverCloseout = request.intent === 'archive_only' && request.trigger !== 'recovery'
+        && await staleCloseoutNeedsSettlement(owner, profile, parent, rootId, request.sourceMessageId)
+          .catch(() => false);
+      const coordinator = createAgentBotLifecycleCoordinator(buildLifecyclePorts(owner, profile, parent, rootId));
+      return coordinator.run({ ...request, parent, rootId, ...(recoverCloseout && { recoverCloseout: true as const }) });
+    })().finally(() => {
       if (lifecycleRuns.get(key) === promise) lifecycleRuns.delete(key);
     });
     lifecycleRuns.set(key, promise);
