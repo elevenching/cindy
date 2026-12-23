@@ -1,0 +1,757 @@
+import { createHash } from 'node:crypto';
+import { and, eq, isNull, sql } from 'drizzle-orm';
+import type { DbClient } from '../localDb/client/DbClient.js';
+import { drizzleForWrite } from '../localDb/client/drizzleProxy.js';
+import { messages, sessions } from '../localDb/schema.js';
+import { agentBotDecisionObject } from './agentBotDecision.js';
+import { duplexMetaJson, duplexRoot, duplexRootInput, duplexState, duplexSurface, duplexTargets, readAgentBotActivityRoot } from './agentBotLedger.js';
+
+export const MAX_AGENT_BOT_GOAL_LOOP_CLOSEOUT_ATTEMPTS = 3;
+export const MAX_AGENT_BOT_GOAL_LOOP_RETRIES = 2;
+export const MAX_AGENT_BOT_GOAL_LOOP_EVENTS = 32;
+
+export type AgentBotGoalLoopRequirement = 'closeout' | 'closeout_and_archive';
+export type AgentBotGoalLoopState = 'waiting_delivery' | 'deciding' | 'closing' | 'waiting_user' | 'satisfied' | 'cancelled';
+export type AgentBotGoalLoopExecutionState = 'none' | 'pending' | 'delivered' | 'failed' | 'missing_receipt' | 'delivery_visibility_pending';
+export type AgentBotGoalLoopAction = 'closeout' | 'closeout_and_archive' | 'retry' | 'wait_user' | 'complete';
+export type AgentBotGoalLoopEventKind = 'delivery' | 'failed' | 'interrupted' | 'missing_receipt' | 'delivery_visibility_pending'
+  | 'closeout_result' | 'retry_result' | 'requirement';
+
+export interface AgentBotGoalLoopBlocker {
+  code: string;
+  sessionId?: string;
+  detail?: string;
+}
+
+export interface AgentBotGoalLoopEvent {
+  key: string;
+  kind: AgentBotGoalLoopEventKind;
+  at: number;
+  summary?: string;
+  outcome?: string;
+  blockers?: AgentBotGoalLoopBlocker[];
+  decision?: AgentBotGoalLoopAction;
+}
+
+export interface AgentBotGoalLoopProgress {
+  phase: 'awaiting_delivery' | 'delivered' | 'execution_failed' | 'missing_receipt' | 'deciding' | 'closing' | 'waiting_user' | 'satisfied';
+  attempts: number;
+  closeoutAttempts: number;
+  retryAttempts: number;
+  lastOutcome?: string;
+  summary?: string;
+  decision?: AgentBotGoalLoopAction;
+  decisionKey?: string;
+  decisionEventKey?: string;
+  blockers?: AgentBotGoalLoopBlocker[];
+  failureCount?: number;
+  lastError?: string;
+  updatedAt: number;
+}
+
+export interface AgentBotGoalLoop {
+  version: 1;
+  rootId: string;
+  sourceInputId: string;
+  requirement: AgentBotGoalLoopRequirement;
+  permissionMode: string | null;
+  state: AgentBotGoalLoopState;
+  progress: AgentBotGoalLoopProgress;
+  events: AgentBotGoalLoopEvent[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface AgentBotGoalLoopExecution {
+  activityId: string;
+  sessionId: string;
+  title: string;
+  phase: string;
+  revision: number;
+  deliveryId?: string;
+  deliveryPresent: boolean;
+  deliveryVisible: boolean;
+  busy: boolean;
+}
+
+export interface AgentBotGoalLoopFacts {
+  rootId: string;
+  sourceInputId: string;
+  executions: AgentBotGoalLoopExecution[];
+  executionState: AgentBotGoalLoopExecutionState;
+  executionKey: string;
+  executionSummary?: string;
+  targetState?: string;
+  archived: boolean;
+  busy: boolean;
+  unroutedInputs: boolean;
+  planMode: boolean;
+  permissionMatches: boolean;
+  canRetry: boolean;
+  retryTarget?: { activityId: string; sessionId: string; title: string; revision: number };
+  closeout?: {
+    phase: string;
+    failure?: string;
+    goalStatus?: string;
+    summary?: string;
+    retainedNote?: string;
+    items: { sessionId: string; state: string; reason?: string; resource?: string; title?: string }[];
+  };
+  closeoutBlockers: AgentBotGoalLoopBlocker[];
+  intermediateStates: string[];
+  deliveryEvidence?: string;
+}
+
+export type AgentBotGoalLoopCloseoutOutcome = {
+  status: 'archived' | 'closed' | 'pending' | 'failed' | 'blocked' | 'dispatched';
+  archived: boolean;
+  summary?: string;
+  blockers?: AgentBotGoalLoopBlocker[];
+  notified?: boolean;
+};
+
+export type AgentBotGoalLoopRetryOutcome = {
+  ok: boolean;
+  summary?: string;
+  blockers?: AgentBotGoalLoopBlocker[];
+};
+
+export type AgentBotGoalLoopDecision = {
+  action: AgentBotGoalLoopAction;
+  summary: string;
+};
+
+export type AgentBotGoalLoopAuthorization =
+  | { ok: true }
+  | { ok: false; reason: string; intermediate: boolean; blocker?: AgentBotGoalLoopBlocker;
+      blockers?: AgentBotGoalLoopBlocker[] };
+
+export interface AgentBotGoalLoopOwner {
+  db: DbClient['drizzle'];
+  client: DbClient;
+  assertCurrent(): void;
+}
+
+export interface AgentBotGoalLoopPorts {
+  owner: AgentBotGoalLoopOwner;
+  sessionId: string;
+  now?: () => number;
+  facts(input: { rootId: string; loop: AgentBotGoalLoop }): Promise<AgentBotGoalLoopFacts>;
+  review(input: { loop: AgentBotGoalLoop; facts: AgentBotGoalLoopFacts; signal: AbortSignal }): Promise<string>;
+  closeout(input: {
+    loop: AgentBotGoalLoop;
+    facts: AgentBotGoalLoopFacts;
+    decision: AgentBotGoalLoopDecision;
+    decisionKey: string;
+    attempt: number;
+    signal: AbortSignal;
+  }): Promise<AgentBotGoalLoopCloseoutOutcome>;
+  retry(input: { loop: AgentBotGoalLoop; facts: AgentBotGoalLoopFacts; signal: AbortSignal }): Promise<AgentBotGoalLoopRetryOutcome>;
+  publish(input: { loop: AgentBotGoalLoop; facts: AgentBotGoalLoopFacts; key: string; text: string }): Promise<void>;
+  signal: AbortSignal;
+  warn?(error: unknown): void;
+}
+
+const INTERMEDIATE_BLOCKERS = new Set([
+  'recycle', 'window_unready', 'unarchived', 'runtime', 'changed', 'pending',
+  'delivery_visibility_pending', 'stale_continuation', 'stale_closeout_receipt', 'stale_receipt_version',
+  'closeout_continuation_active', 'closeout_failed',
+]);
+
+export function isIntermediateAgentBotGoalLoopBlocker(code: string): boolean {
+  return INTERMEDIATE_BLOCKERS.has(code);
+}
+
+export function classifyAgentBotGoalLoopBlockers(blockers: readonly AgentBotGoalLoopBlocker[]) {
+  const intermediate = blockers.filter(blocker => isIntermediateAgentBotGoalLoopBlocker(blocker.code));
+  const real = blockers.filter(blocker => !isIntermediateAgentBotGoalLoopBlocker(blocker.code));
+  return { intermediate, real };
+}
+
+function goalLoopMetadataPath(rootId: string) {
+  return /^activity-[a-f0-9]{40}$/.test(rootId)
+    ? `$.agentBotGoalLoopByRoot."${rootId}"` : '$.agentBotGoalLoop';
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function readGoalLoopValue(value: Record<string, unknown>, rootId: string): AgentBotGoalLoop | undefined {
+  const byRoot = isRecord(value.agentBotGoalLoopByRoot) ? value.agentBotGoalLoopByRoot[rootId] : undefined;
+  const raw = byRoot ?? value.agentBotGoalLoop;
+  if (!isRecord(raw) || raw.version !== 1 || raw.rootId !== rootId) return undefined;
+  if (raw.requirement !== 'closeout' && raw.requirement !== 'closeout_and_archive') return undefined;
+  if (!['waiting_delivery', 'deciding', 'closing', 'waiting_user', 'satisfied', 'cancelled'].includes(raw.state as string)) return undefined;
+  if (typeof raw.sourceInputId !== 'string' || !raw.sourceInputId) return undefined;
+  if (!isRecord(raw.progress) || !Array.isArray(raw.events)) return undefined;
+  return raw as unknown as AgentBotGoalLoop;
+}
+
+export function readAgentBotGoalLoopFromMeta(meta: unknown, rootId: string): AgentBotGoalLoop | undefined {
+  try {
+    const value = typeof meta === 'string' ? JSON.parse(meta) : meta;
+    return isRecord(value) ? readGoalLoopValue(value, rootId) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function readAgentBotGoalLoopsFromMeta(meta: unknown): AgentBotGoalLoop[] {
+  try {
+    const value = typeof meta === 'string' ? JSON.parse(meta) : meta;
+    if (!isRecord(value)) return [];
+    const candidates: AgentBotGoalLoop[] = [];
+    const direct = isRecord(value.agentBotGoalLoop)
+      ? readGoalLoopValue(value, String(value.agentBotGoalLoop.rootId ?? '')) : undefined;
+    if (direct) candidates.push(direct);
+    if (isRecord(value.agentBotGoalLoopByRoot)) {
+      for (const [rootId, item] of Object.entries(value.agentBotGoalLoopByRoot)) {
+        const loop = readGoalLoopValue({ agentBotGoalLoop: item }, rootId);
+        if (loop) candidates.push(loop);
+      }
+    }
+    return candidates;
+  } catch {
+    return [];
+  }
+}
+
+export async function readAgentBotGoalLoop(owner: Pick<AgentBotGoalLoopOwner, 'db' | 'assertCurrent'>, sessionId: string,
+  rootId: string): Promise<AgentBotGoalLoop | undefined> {
+  const root = await readAgentBotActivityRoot(owner.db, sessionId, rootId);
+  owner.assertCurrent();
+  return root ? readAgentBotGoalLoopFromMeta(root.agentMeta, rootId) : undefined;
+}
+
+export async function writeAgentBotGoalLoop(owner: AgentBotGoalLoopOwner, sessionId: string, rootId: string,
+  loop: AgentBotGoalLoop): Promise<boolean> {
+  const path = goalLoopMetadataPath(rootId);
+  const [row] = await drizzleForWrite(owner.client, owner.assertCurrent).update(messages)
+    .set({ agentMeta: sql`json_set(${duplexMetaJson}, ${path}, json(${JSON.stringify(loop)}))` })
+    .where(and(eq(messages.sessionId, sessionId), eq(messages.role, 'user'),
+      isNull(messages.rewindAt), duplexSurface,
+      sql`exists (select 1 from ${duplexTargets} where ${duplexRoot} = ${rootId} and ${duplexRootInput} = ${messages.clientId} and ${duplexState} <> 'accepted')`,
+      sql`exists (select 1 from ${sessions} where ${sessions.id} = ${messages.sessionId}
+        and ${sessions.status} = 'active'
+        and (${sessions.clearedAt} is null or ${messages.createdAt} > ${sessions.clearedAt}))`))
+    .returning({ id: messages.id });
+  owner.assertCurrent();
+  return Boolean(row);
+}
+
+export function createAgentBotGoalLoop(input: {
+  rootId: string;
+  sourceInputId: string;
+  requirement: AgentBotGoalLoopRequirement;
+  permissionMode: string | null;
+  now?: number;
+}): AgentBotGoalLoop {
+  const at = input.now ?? Date.now();
+  return {
+    version: 1,
+    rootId: input.rootId,
+    sourceInputId: input.sourceInputId,
+    requirement: input.requirement,
+    permissionMode: input.permissionMode,
+    state: 'waiting_delivery',
+    progress: { phase: 'awaiting_delivery', attempts: 0, closeoutAttempts: 0, retryAttempts: 0, updatedAt: at },
+    events: [],
+    createdAt: at,
+    updatedAt: at,
+  };
+}
+
+export async function ensureAgentBotGoalLoop(owner: AgentBotGoalLoopOwner, input: {
+  sessionId: string;
+  rootId: string;
+  sourceInputId: string;
+  requirement: AgentBotGoalLoopRequirement;
+  permissionMode: string | null;
+  now?: number;
+}): Promise<AgentBotGoalLoop | undefined> {
+  const existing = await readAgentBotGoalLoop(owner, input.sessionId, input.rootId);
+  if (existing && existing.sourceInputId === input.sourceInputId) {
+    if (existing.state === 'satisfied' || existing.state === 'cancelled') return existing;
+    if (existing.requirement === input.requirement && existing.permissionMode === input.permissionMode) return existing;
+    const updated: AgentBotGoalLoop = { ...existing, requirement: input.requirement,
+      permissionMode: input.permissionMode, updatedAt: input.now ?? Date.now() };
+    return await writeAgentBotGoalLoop(owner, input.sessionId, input.rootId, updated) ? updated : existing;
+  }
+  const loop = createAgentBotGoalLoop(input);
+  if (!await writeAgentBotGoalLoop(owner, input.sessionId, input.rootId, loop)) return existing;
+  return loop;
+}
+
+export async function cancelAgentBotGoalLoop(owner: AgentBotGoalLoopOwner, sessionId: string,
+  rootId: string, summary?: string): Promise<AgentBotGoalLoop | undefined> {
+  const loop = await readAgentBotGoalLoop(owner, sessionId, rootId);
+  if (!loop || loop.state === 'satisfied' || loop.state === 'cancelled') return loop;
+  const at = Date.now();
+  const updated: AgentBotGoalLoop = { ...loop, state: 'cancelled', updatedAt: at,
+    progress: { ...loop.progress, phase: 'waiting_user', summary: summary ?? loop.progress.summary, updatedAt: at } };
+  return await writeAgentBotGoalLoop(owner, sessionId, rootId, updated) ? updated : loop;
+}
+
+export async function listOpenAgentBotGoalLoops(db: AgentBotGoalLoopOwner['db']): Promise<{ sessionId: string; rootId: string; loop: AgentBotGoalLoop }[]> {
+  const rows = await db.select({ sessionId: messages.sessionId, clientId: messages.clientId, meta: messages.agentMeta })
+    .from(messages).innerJoin(sessions, eq(sessions.id, messages.sessionId))
+    .where(and(eq(messages.role, 'user'), isNull(messages.rewindAt), eq(sessions.status, 'active'),
+      duplexSurface,
+      sql`(json_extract(${duplexMetaJson}, '$.agentBotGoalLoop') is not null
+        or json_extract(${duplexMetaJson}, '$.agentBotGoalLoopByRoot') is not null)`));
+  const result: { sessionId: string; rootId: string; loop: AgentBotGoalLoop }[] = [];
+  for (const row of rows) {
+    for (const loop of readAgentBotGoalLoopsFromMeta(row.meta)) {
+      if (loop.state === 'satisfied' || loop.state === 'cancelled') continue;
+      result.push({ sessionId: row.sessionId, rootId: loop.rootId, loop });
+    }
+  }
+  return result;
+}
+
+export function appendAgentBotGoalLoopEvent(loop: AgentBotGoalLoop, event: AgentBotGoalLoopEvent): {
+  loop: AgentBotGoalLoop; duplicate: boolean;
+} {
+  if (loop.events.some(item => item.key === event.key)) return { loop, duplicate: true };
+  const events = [...loop.events, event].slice(-MAX_AGENT_BOT_GOAL_LOOP_EVENTS);
+  return { loop: { ...loop, events, updatedAt: event.at }, duplicate: false };
+}
+
+export function goalLoopExecutionKey(input: {
+  sourceInputId: string;
+  executionState: AgentBotGoalLoopExecutionState;
+  executions: readonly AgentBotGoalLoopExecution[];
+  targetState?: string;
+}): string {
+  return createHash('sha256').update(JSON.stringify([
+    input.sourceInputId, input.executionState, input.targetState ?? '',
+    input.executions.map(entry => [entry.activityId, entry.sessionId, entry.revision, entry.phase,
+      entry.deliveryId ?? '', entry.deliveryPresent, entry.deliveryVisible]),
+  ])).digest('hex').slice(0, 24);
+}
+
+export function deriveAgentBotGoalLoopEvent(loop: AgentBotGoalLoop, facts: AgentBotGoalLoopFacts,
+  now = Date.now()): AgentBotGoalLoopEvent | undefined {
+  const kind = facts.executionState === 'delivered' ? 'delivery'
+    : facts.executionState === 'failed' ? 'failed'
+      : facts.executionState === 'missing_receipt' ? 'missing_receipt'
+        : facts.executionState === 'delivery_visibility_pending' ? 'delivery_visibility_pending' : undefined;
+  if (!kind) return undefined;
+  const key = `${kind}:${facts.executionKey}`;
+  if (loop.events.some(event => event.key === key)) return undefined;
+  return {
+    key,
+    kind,
+    at: now,
+    ...(facts.executionSummary ? { summary: facts.executionSummary } : {}),
+  };
+}
+
+export function goalLoopReviewPrompt(loop: AgentBotGoalLoop, facts: AgentBotGoalLoopFacts): string {
+  return [
+    'You are the Agent Bot advancing a persistent goal loop from real observed results. This is a private decision. No tools.',
+    'The goal requirement is persisted on the goal record: ' + JSON.stringify({
+      requirement: loop.requirement,
+      permissionMode: loop.permissionMode,
+      progress: {
+        phase: loop.progress.phase, attempts: loop.progress.attempts,
+        closeoutAttempts: loop.progress.closeoutAttempts, retryAttempts: loop.progress.retryAttempts,
+        lastOutcome: loop.progress.lastOutcome, summary: loop.progress.summary,
+      },
+      recentEvents: loop.events.slice(-6),
+    }),
+    'Decide the next step from the observed facts only. Return only one JSON object {"action":"...","summary":"..."} with summary in the user language, at most 300 characters, stating concrete evidence or the exact blocker and next step.',
+    'Allowed actions:',
+    '- "closeout_and_archive": requirement is closeout_and_archive, the execution is delivered, and no real blocker prevents closeout and archival.',
+    '- "closeout": requirement is closeout only, the execution is delivered, and no real blocker prevents closeout.',
+    '- "retry": the execution failed or lacks a formal receipt, retry is actually available, and continuing the original authorized work is appropriate. Never repeat accepted work or infer new authorization.',
+    '- "wait_user": the user must act or decide: real blockers such as busy occupancy, pending unrouted inputs, dirty or unmerged changes, protected resources, missing delivery, permission changes, exhausted retries, or ambiguous goals.',
+    '- "complete": the persisted requirement is already satisfied by verified evidence.',
+    'intermediateStates are host-managed transient states, not real blockers by themselves; the host retries or re-verifies them. closeoutBlockers with reason files, unmerged, busy, delivery, protected, viewed, draft, remote_viewed, unverified or missing_delivery are real blockers.',
+    'Never infer a lifecycle action from wording alone. Use only the observed facts and requirement.',
+    JSON.stringify({ facts }),
+  ].join('\n');
+}
+
+export function readAgentBotGoalLoopDecision(raw: string): AgentBotGoalLoopDecision {
+  const value = agentBotDecisionObject(raw);
+  const keys = Object.keys(value);
+  if (keys.some(key => !['action', 'summary'].includes(key))) throw new Error('Invalid goal loop decision.');
+  const action = value.action;
+  const summary = typeof value.summary === 'string' ? value.summary.trim() : '';
+  if (!['closeout_and_archive', 'closeout', 'retry', 'wait_user', 'complete'].includes(action as string)
+    || !summary || summary.length > 300) throw new Error('Invalid goal loop decision.');
+  return { action: action as AgentBotGoalLoopAction, summary };
+}
+
+function realFactsBlockers(facts: AgentBotGoalLoopFacts): AgentBotGoalLoopBlocker[] {
+  const blockers: AgentBotGoalLoopBlocker[] = [];
+  if (facts.busy) blockers.push({ code: 'busy' });
+  if (facts.unroutedInputs) blockers.push({ code: 'unrouted_input' });
+  if (facts.planMode) blockers.push({ code: 'plan_mode' });
+  if (!facts.permissionMatches) blockers.push({ code: 'permission_changed' });
+  for (const blocker of facts.closeoutBlockers) {
+    if (!isIntermediateAgentBotGoalLoopBlocker(blocker.code)) blockers.push(blocker);
+  }
+  return blockers;
+}
+
+export function authorizeAgentBotGoalLoopDecision(loop: AgentBotGoalLoop, decision: AgentBotGoalLoopDecision,
+  facts: AgentBotGoalLoopFacts): AgentBotGoalLoopAuthorization {
+  if (decision.action === 'wait_user') return { ok: true };
+  if (decision.action === 'complete') {
+    const satisfied = facts.archived || (loop.requirement === 'closeout'
+      && facts.closeout?.phase === 'completed' && facts.closeout.goalStatus !== 'incomplete');
+    return satisfied ? { ok: true } : { ok: false, reason: 'not_satisfied', intermediate: false };
+  }
+  const real = realFactsBlockers(facts);
+  if (real.length && decision.action !== 'retry') {
+    return { ok: false, reason: real[0]!.code, intermediate: false, blocker: real[0], blockers: real };
+  }
+  if (decision.action === 'retry') {
+    if (facts.busy) return { ok: false, reason: 'busy', intermediate: false, blocker: { code: 'busy' } };
+    if (facts.unroutedInputs) return { ok: false, reason: 'unrouted_input', intermediate: false, blocker: { code: 'unrouted_input' } };
+    if (facts.planMode || !facts.permissionMatches) {
+      return { ok: false, reason: facts.planMode ? 'plan_mode' : 'permission_changed', intermediate: false };
+    }
+    if (!facts.canRetry || !['failed', 'missing_receipt'].includes(facts.executionState)) {
+      return { ok: false, reason: 'retry_unavailable', intermediate: false };
+    }
+    if (loop.progress.retryAttempts >= MAX_AGENT_BOT_GOAL_LOOP_RETRIES) {
+      return { ok: false, reason: 'retry_limit', intermediate: false };
+    }
+    return { ok: true };
+  }
+  if (decision.action === 'closeout_and_archive' && loop.requirement !== 'closeout_and_archive') {
+    return { ok: false, reason: 'requirement_mismatch', intermediate: false };
+  }
+  if (decision.action === 'closeout' && loop.requirement !== 'closeout') {
+    return { ok: false, reason: 'requirement_mismatch', intermediate: false };
+  }
+  if (facts.executionState === 'delivery_visibility_pending') {
+    return { ok: false, reason: 'delivery_visibility_pending', intermediate: true,
+      blocker: { code: 'delivery_visibility_pending' } };
+  }
+  if (facts.executionState !== 'delivered') {
+    const code = facts.executionState === 'missing_receipt' ? 'missing_delivery'
+      : facts.executionState === 'failed' ? 'execution_failed' : 'delivery';
+    return { ok: false, reason: code, intermediate: false, blocker: { code } };
+  }
+  return { ok: true };
+}
+
+function closeoutSatisfied(loop: AgentBotGoalLoop, facts: AgentBotGoalLoopFacts) {
+  if (facts.archived) return true;
+  if (loop.requirement === 'closeout') {
+    return facts.closeout?.phase === 'completed' && facts.closeout.goalStatus !== 'incomplete';
+  }
+  return false;
+}
+
+function failureSummary(loop: AgentBotGoalLoop, facts: AgentBotGoalLoopFacts, fallback?: string) {
+  if (fallback?.trim()) return fallback.trim().slice(0, 300);
+  const blockers = facts.closeoutBlockers.map(blocker => blocker.code).join(', ');
+  return blockers || loop.progress.summary || 'Goal automation needs attention.';
+}
+
+export function createAgentBotGoalLoopRuntime(ports: AgentBotGoalLoopPorts) {
+  const { owner, sessionId } = ports;
+  const now = ports.now ?? (() => Date.now());
+  const jobs = new Map<string, Promise<void>>();
+  const dirty = new Set<string>();
+  const scheduled = new Set<string>();
+  const keyFor = (rootId: string) => JSON.stringify([sessionId, rootId]);
+
+  async function save(loop: AgentBotGoalLoop): Promise<AgentBotGoalLoop> {
+    if (!await writeAgentBotGoalLoop(owner, sessionId, loop.rootId, loop)) {
+      throw new Error('Agent Bot goal loop record changed.');
+    }
+    return loop;
+  }
+
+  async function ensureFromRoot(rootId: string): Promise<AgentBotGoalLoop | undefined> {
+    const root = await readAgentBotActivityRoot(owner.db, sessionId, rootId);
+    owner.assertCurrent();
+    if (!root?.target.afterDelivery) return undefined;
+    return await ensureAgentBotGoalLoop(owner, {
+      sessionId, rootId, sourceInputId: root.clientId,
+      requirement: root.target.afterDelivery,
+      permissionMode: root.target.afterDeliveryPermission ?? null,
+      now: now(),
+    });
+  }
+
+  async function publishWait(loop: AgentBotGoalLoop, facts: AgentBotGoalLoopFacts, key: string, text: string) {
+    try {
+      await ports.publish({ loop, facts, key, text });
+    } catch (error) {
+      if (!ports.signal.aborted) ports.warn?.(error);
+    }
+  }
+
+  async function satisfy(loop: AgentBotGoalLoop, facts: AgentBotGoalLoopFacts, summary?: string) {
+    const at = now();
+    const key = `satisfied:${facts.archived ? 'archived' : 'closed'}`;
+    const events = loop.events.some(event => event.key === key) ? loop.events : [...loop.events, {
+      key, kind: 'closeout_result' as const, at,
+      outcome: facts.archived ? 'archived' : 'closed', ...(summary && { summary }),
+    }].slice(-MAX_AGENT_BOT_GOAL_LOOP_EVENTS);
+    return await save({
+      ...loop, state: 'satisfied', updatedAt: at, events,
+      progress: { ...loop.progress, phase: 'satisfied', summary: summary ?? loop.progress.summary,
+        failureCount: undefined, lastError: undefined, updatedAt: at },
+    });
+  }
+
+  async function handleCloseoutFailure(loop: AgentBotGoalLoop, facts: AgentBotGoalLoopFacts,
+    outcome: AgentBotGoalLoopCloseoutOutcome, decisionKey: string): Promise<AgentBotGoalLoop> {
+    const at = now();
+    const blockers = outcome.blockers?.length ? outcome.blockers
+      : [{ code: outcome.status === 'blocked' ? 'blocked' : 'closeout_failed' }];
+    const { real } = classifyAgentBotGoalLoopBlockers(blockers);
+    const attempts = loop.progress.closeoutAttempts + 1;
+    const retryable = real.length === 0 && attempts < MAX_AGENT_BOT_GOAL_LOOP_CLOSEOUT_ATTEMPTS;
+    const summary = failureSummary(loop, facts, outcome.summary);
+    const event: AgentBotGoalLoopEvent = {
+      key: `closeout_result:${decisionKey}:${attempts}`, kind: 'closeout_result', at, outcome: retryable ? 'retryable' : 'blocked',
+      summary, blockers, decision: loop.progress.decision,
+    };
+    const nextEvents = [...loop.events, event].slice(-MAX_AGENT_BOT_GOAL_LOOP_EVENTS);
+    if (retryable) {
+      const next: AgentBotGoalLoop = { ...loop, state: 'closing', updatedAt: at, events: nextEvents,
+        progress: { ...loop.progress, phase: 'closing', closeoutAttempts: attempts, blockers, summary, updatedAt: at } };
+      const saved = await save(next);
+      scheduleDelayed(loop.rootId, Math.min(30_000, 1_000 * attempts));
+      return saved;
+    }
+    const next: AgentBotGoalLoop = { ...loop, state: 'waiting_user', updatedAt: at, events: nextEvents,
+      progress: { ...loop.progress, phase: 'waiting_user', closeoutAttempts: attempts, blockers, summary,
+        decisionEventKey: loop.progress.decisionEventKey, updatedAt: at } };
+    const saved = await save(next);
+    if (!outcome.notified) {
+      await publishWait(saved, facts, `agent-bot-goal-loop:${loop.rootId}:${decisionKey}:blocked`, summary);
+    }
+    return saved;
+  }
+
+  async function decideAndAct(loop: AgentBotGoalLoop, facts: AgentBotGoalLoopFacts,
+    terminal: AgentBotGoalLoopEvent, signal: AbortSignal): Promise<AgentBotGoalLoop> {
+    const decisionKeyBase = terminal.key;
+    let current = loop;
+    let decision = current.progress.decisionKey === `${decisionKeyBase}:${current.progress.attempts}` ? current.progress.decision : undefined;
+    if (!decision) {
+      const raw = await ports.review({ loop: current, facts, signal });
+      signal.throwIfAborted();
+      const parsed = readAgentBotGoalLoopDecision(raw);
+      const attempts = current.progress.attempts + 1;
+      const decisionKey = `${decisionKeyBase}:${attempts}`;
+      const at = now();
+      current = await save({
+        ...current, state: 'deciding', updatedAt: at,
+        progress: { ...current.progress, phase: 'deciding', attempts, decision: parsed.action, decisionKey,
+          decisionEventKey: terminal.key, summary: parsed.summary, blockers: undefined,
+          failureCount: undefined, lastError: undefined, updatedAt: at },
+      });
+      decision = parsed.action;
+    }
+    const decisionKey = current.progress.decisionKey ?? `${decisionKeyBase}:${current.progress.attempts}`;
+    const parsed: AgentBotGoalLoopDecision = { action: decision, summary: current.progress.summary ?? '' };
+    const authorization = authorizeAgentBotGoalLoopDecision(current, parsed, facts);
+    if (!authorization.ok) {
+      if (authorization.intermediate && current.progress.closeoutAttempts + 1 < MAX_AGENT_BOT_GOAL_LOOP_CLOSEOUT_ATTEMPTS) {
+        const at = now();
+        const retryLoop = await save({
+          ...current, state: 'deciding', updatedAt: at,
+          progress: { ...current.progress, phase: 'deciding', blockers: [authorization.blocker ?? { code: authorization.reason }],
+            closeoutAttempts: current.progress.closeoutAttempts + 1, updatedAt: at },
+        });
+        scheduleDelayed(current.rootId, 1_000 * retryLoop.progress.closeoutAttempts);
+        return retryLoop;
+      }
+      const at = now();
+      const summary = current.progress.summary || authorization.reason;
+      const waiting = await save({
+        ...current, state: 'waiting_user', updatedAt: at,
+        progress: { ...current.progress, phase: 'waiting_user', summary,
+          blockers: authorization.blockers?.length ? authorization.blockers
+            : [authorization.blocker ?? { code: authorization.reason }], updatedAt: at },
+      });
+      await publishWait(waiting, facts, `agent-bot-goal-loop:${current.rootId}:${decisionKey}:rejected:${authorization.reason}`, summary);
+      return waiting;
+    }
+    if (parsed.action === 'wait_user') {
+      const at = now();
+      const waiting = await save({
+        ...current, state: 'waiting_user', updatedAt: at,
+        progress: { ...current.progress, phase: 'waiting_user', summary: parsed.summary, updatedAt: at },
+      });
+      await publishWait(waiting, facts, `agent-bot-goal-loop:${current.rootId}:${decisionKey}:wait`, parsed.summary);
+      return waiting;
+    }
+    if (parsed.action === 'complete') return await satisfy(current, facts, parsed.summary);
+    if (parsed.action === 'retry') {
+      const outcome = await ports.retry({ loop: current, facts, signal });
+      signal.throwIfAborted();
+      const at = now();
+      if (outcome.ok) {
+        const retryEvent: AgentBotGoalLoopEvent = { key: `retry_result:${decisionKey}:${current.progress.retryAttempts + 1}`,
+          kind: 'retry_result', at, outcome: 'dispatched', ...(outcome.summary && { summary: outcome.summary }), decision: 'retry' };
+        return await save({
+          ...current, state: 'waiting_delivery', updatedAt: at,
+          events: [...current.events, retryEvent].slice(-MAX_AGENT_BOT_GOAL_LOOP_EVENTS),
+          progress: { ...current.progress, phase: 'awaiting_delivery', retryAttempts: current.progress.retryAttempts + 1,
+            summary: outcome.summary ?? parsed.summary, decisionKey: undefined, decisionEventKey: terminal.key, updatedAt: at },
+        });
+      }
+      const summary = outcome.summary ?? current.progress.summary ?? 'Retry is unavailable.';
+      const waiting = await save({
+        ...current, state: 'waiting_user', updatedAt: at,
+        progress: { ...current.progress, phase: 'waiting_user', summary,
+          blockers: outcome.blockers?.length ? outcome.blockers : [{ code: 'retry_failed' }], updatedAt: at },
+      });
+      await publishWait(waiting, facts, `agent-bot-goal-loop:${current.rootId}:${decisionKey}:retry-failed`, summary);
+      return waiting;
+    }
+    const at = now();
+    const attempt = current.progress.closeoutAttempts;
+    const closing = await save({
+      ...current, state: 'closing', updatedAt: at,
+      progress: { ...current.progress, phase: 'closing', decision: parsed.action, decisionKey, updatedAt: at },
+    });
+    const outcome = await ports.closeout({ loop: closing, facts, decision: parsed, decisionKey, attempt, signal });
+    signal.throwIfAborted();
+    if (outcome.status === 'dispatched') return closing;
+    const satisfied = loop.requirement === 'closeout'
+      ? outcome.status === 'closed' || outcome.status === 'archived' || outcome.archived
+      : outcome.status === 'archived' || outcome.archived;
+    if (satisfied) return await satisfy(closing, facts, outcome.summary);
+    return await handleCloseoutFailure(closing, facts, outcome, decisionKey);
+  }
+
+  const advanceLocks = new Map<string, Promise<void>>();
+
+  function advance(rootId: string): Promise<void> {
+    const key = keyFor(rootId);
+    const previous = advanceLocks.get(key) ?? Promise.resolve();
+    const next = previous.catch(() => undefined).then(() => advanceOnce(rootId));
+    const tracked = next.catch(() => undefined).finally(() => {
+      if (advanceLocks.get(key) === tracked) advanceLocks.delete(key);
+    });
+    advanceLocks.set(key, tracked);
+    return next;
+  }
+
+  async function advanceStep(rootId: string): Promise<void> {
+    if (ports.signal.aborted) return;
+    owner.assertCurrent();
+    let loop = await readAgentBotGoalLoop(owner, sessionId, rootId);
+    if (!loop) loop = await ensureFromRoot(rootId);
+    if (!loop || loop.state === 'satisfied' || loop.state === 'cancelled') return;
+    if (!loop.sourceInputId) {
+      const root = await readAgentBotActivityRoot(owner.db, sessionId, rootId);
+      if (!root) return;
+    }
+    const facts = await ports.facts({ rootId, loop });
+    owner.assertCurrent();
+    if (ports.signal.aborted) return;
+    if (closeoutSatisfied(loop, facts)) {
+      await satisfy(loop, facts, facts.closeout?.summary);
+      return;
+    }
+    const observed = deriveAgentBotGoalLoopEvent(loop, facts, now());
+    if (observed) {
+      const appended = appendAgentBotGoalLoopEvent(loop, observed);
+      if (!appended.duplicate) {
+        const at = now();
+        loop = await save({
+          ...appended.loop, updatedAt: at,
+          progress: { ...appended.loop.progress, updatedAt: at,
+            lastOutcome: observed.kind,
+            ...(observed.summary ? { summary: observed.summary } : {}) },
+        });
+      }
+    }
+    const terminal = [...loop.events].reverse().find(event => ['delivery', 'failed', 'interrupted', 'missing_receipt', 'delivery_visibility_pending'].includes(event.kind));
+    if (!terminal) return;
+    if (loop.state === 'waiting_user' && loop.progress.decisionEventKey === terminal.key) return;
+    await decideAndAct(loop, facts, terminal, ports.signal);
+  }
+
+  async function recordAdvanceFailure(rootId: string, error: unknown) {
+    const loop = await readAgentBotGoalLoop(owner, sessionId, rootId).catch(() => undefined);
+    if (!loop || loop.state === 'satisfied' || loop.state === 'cancelled') return;
+    const failures = (loop.progress.failureCount ?? 0) + 1;
+    const at = now();
+    const updated = await save({ ...loop, updatedAt: at,
+      progress: { ...loop.progress, failureCount: failures,
+        lastError: error instanceof Error ? error.message.slice(0, 160) : 'unknown', updatedAt: at } }).catch(() => undefined);
+    if (updated && failures < 3) scheduleDelayed(rootId, 2_000 * failures);
+  }
+
+  async function advanceOnce(rootId: string): Promise<void> {
+    if (ports.signal.aborted) return;
+    try {
+      await advanceStep(rootId);
+    } catch (error) {
+      if (ports.signal.aborted) return;
+      ports.warn?.(error);
+      await recordAdvanceFailure(rootId, error);
+    }
+  }
+
+  function schedule(rootId: string) {
+    const key = keyFor(rootId);
+    if (jobs.has(key)) { dirty.add(key); return; }
+    const job = (async () => {
+      do {
+        dirty.delete(key);
+        await advance(rootId);
+      } while (dirty.has(key) && !ports.signal.aborted);
+    })().catch(error => {
+      if (!ports.signal.aborted) ports.warn?.(error);
+    }).finally(() => { jobs.delete(key); });
+    jobs.set(key, job);
+  }
+
+  function scheduleDelayed(rootId: string, delayMs: number) {
+    if (scheduled.has(keyFor(rootId))) return;
+    const key = keyFor(rootId);
+    scheduled.add(key);
+    const timer = setTimeout(() => {
+      scheduled.delete(key);
+      schedule(rootId);
+    }, delayMs);
+    timer.unref?.();
+  }
+
+  async function recordEvent(input: { rootId: string; event: AgentBotGoalLoopEvent }): Promise<boolean> {
+    const loop = await readAgentBotGoalLoop(owner, sessionId, input.rootId);
+    if (!loop || loop.state === 'satisfied' || loop.state === 'cancelled') return false;
+    const appended = appendAgentBotGoalLoopEvent(loop, input.event);
+    if (appended.duplicate) return false;
+    await save(appended.loop);
+    scheduleDelayed(input.rootId, 0);
+    return true;
+  }
+
+  async function ensure(input: {
+    rootId: string;
+    sourceInputId: string;
+    requirement: AgentBotGoalLoopRequirement;
+    permissionMode: string | null;
+  }) {
+    return await ensureAgentBotGoalLoop(owner, { sessionId, ...input, now: now() });
+  }
+
+  async function recover() {
+    const open = await listOpenAgentBotGoalLoops(owner.db);
+    owner.assertCurrent();
+    for (const entry of open) {
+      if (entry.sessionId !== sessionId) continue;
+      schedule(entry.rootId);
+    }
+  }
+
+  return { ensure, recordEvent, schedule, scheduleDelayed, advance, recover, idle: () => Promise.all([...jobs.values()]) };
+}

@@ -181,6 +181,12 @@ import { directResultFallbackText, publicReply, selectDirectTasks, type DirectRe
 import { AGENT_BOT_MAIN_CHAT_READ_TOOL_SPECS, formatAgentBotActionFailureLine } from './agentBotMainChatTools.js';
 import { createExecutionBridge, pauseExecutionGoal, recentExecutionChats } from './agentBotExecutionBridgeCore.js';
 import { bindGoal, canBindGoal, deliverySourcesVisible, followUpAgentBotGoals } from './agentBotGoalFollowUpCore.js';
+import {
+  createAgentBotGoalLoopRuntime, ensureAgentBotGoalLoop, goalLoopExecutionKey, goalLoopReviewPrompt,
+  listOpenAgentBotGoalLoops, readAgentBotGoalLoop,
+  type AgentBotGoalLoop, type AgentBotGoalLoopBlocker, type AgentBotGoalLoopCloseoutOutcome,
+  type AgentBotGoalLoopFacts, type AgentBotGoalLoopRetryOutcome, type AgentBotGoalLoopExecutionState,
+} from './agentBotGoalLoop.js';
 import { createAgentBotRoutingRuntimePool } from './agentBotRoutingRuntime.js';
 import { resolveAgentBotMainChatRoute, resolveAgentBotModelImageSupport, selectAgentBotMainChatSelection, type AgentBotMainChatSelection } from './agentBotMainChatRoute.js';
 import { agentBotPreparation, discardAgentBotRoutingSession, routeAgentBotBatch, routeAgentBotInput, type AgentBotRoutingOptions } from './agentBotRoutingHistory.js';
@@ -18078,7 +18084,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     return state;
   };
 
+  type GoalLoopHint = { outcome?: 'completed' | 'failed' | 'interrupted'; failureReason?: string };
   let scheduleDeliveredCloseout: (owner: BuddyOwner, parent: string, rootId: string, inputId: string) => void = () => {};
+  let triggerGoalLoop: (owner: BuddyOwner, parent: string, rootId: string, sourceId?: string, hint?: GoalLoopHint) => void = () => {};
   const reconcileDuplexProjectTargets = async (owner: BuddyOwner, parent: string, rootId: string,
     inputIds: readonly string[], resume = false,
   ) => {
@@ -18099,9 +18107,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         continue;
       }
       if (await settleAgentBotExecutionTarget(owner, { parent, rootId, inputId, resume }, related,
-        () => scheduleDeliveredCloseout(owner, parent, rootId, inputId))) {
+        () => triggerGoalLoop(owner, parent, rootId, inputId))) {
         await broadcastMessageAgentMetaUpdate(parent, inputId, scope);
       }
+      triggerGoalLoop(owner, parent, rootId, inputId);
     }
   };
 
@@ -20344,7 +20353,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       .where(and(eq(messages.sessionId, parent), eq(messages.role, 'assistant'), isNull(messages.rewindAt),
         clearedAt === null ? undefined : gt(messages.createdAt, clearedAt), duplexSurface,
         sql`json_extract(${duplexMetaJson}, '$.turnCompleted') = 1
-          and json_extract(${duplexMetaJson}, '$.botPrivateReply') = 1
           and json_extract(${duplexMetaJson}, '$.buddyParallel.messageKind') = 'delivery'
           and ${deliveryCovers(rootId, inputId)}`))
       .orderBy(messages.createdAt, messages.id);
@@ -20360,8 +20368,33 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     })) await broadcastMessageAgentMetaUpdate(parent, sourceId, captureDataOwnerBroadcastScope());
   };
 
+  const closeoutBlockersFor = (item: Awaited<ReturnType<typeof loadActivityCloseout>>['item'],
+    extra: AgentBotGoalLoopBlocker[] = []): AgentBotGoalLoopBlocker[] => {
+    const blockers: AgentBotGoalLoopBlocker[] = [];
+    for (const entry of item?.closeout?.items ?? []) {
+      if (entry.state !== 'pending') continue;
+      blockers.push({ code: entry.reason ?? 'recycle', sessionId: entry.sessionId,
+        ...(entry.resource && { detail: entry.resource }) });
+    }
+    if (item?.closeout?.goalStatus === 'incomplete') blockers.push({ code: 'goal_incomplete' });
+    if (item?.closeout?.failure) blockers.push({ code: item.closeout.failure });
+    blockers.push(...extra);
+    return blockers.filter((blocker, index) => blockers.findIndex(entry => entry.code === blocker.code
+      && entry.sessionId === blocker.sessionId) === index);
+  };
+
+  const archiveFailureBlockers = (reason: string | undefined): AgentBotGoalLoopBlocker[] => {
+    if (!reason) return [];
+    if (reason === 'busy') return [{ code: 'busy' }];
+    if (reason === 'changed') return [{ code: 'changed' }];
+    return [{ code: 'archive_failed', detail: reason }];
+  };
+
   const publishActivityCloseout = async (args: Parameters<typeof runActivityCloseout>[0], replyId: string,
-    waitForRouting?: () => Promise<void>, archive = false, workResult = '') => {
+    waitForRouting?: () => Promise<void>, archive = false, workResult = ''): Promise<{
+      archived: boolean; completed: boolean; pending?: boolean; awaitingExecution?: boolean;
+      failureReason?: string; archiveReason?: string;
+    }> => {
     const { owner, start, sessionId, rootId, sourceId, signal } = args;
     const result = await runActivityCloseout({ ...args, resultId: replyId, archiveAfterCloseout: archive ? true : undefined });
     try {
@@ -20372,6 +20405,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         { rootId, inputIds: [sourceId!], messageKind: 'closeout' }, undefined, true);
       const completed = await result.finalize(proof);
       let archived = completed && args.intent === 'archive_only';
+      let archiveReason: string | undefined;
       const { item: closeoutItem } = await loadActivityCloseout(owner, sessionId, rootId, start);
       const goalIncomplete = closeoutItem?.closeout?.goalStatus === 'incomplete';
       const archivedSessionIds = new Set<string>();
@@ -20381,6 +20415,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             trigger: sourceId ? 'main' : 'button', intent: 'archive_only', sourceMessageId: sourceId, publishReceipt: false,
           }, closeoutItem.closeout.inputRevision);
           archived = outcome.ok;
+          archiveReason = outcome.ok ? undefined : outcome.reason;
           if (outcome.ok) for (const id of outcome.sessions ?? []) archivedSessionIds.add(id);
         }
       }
@@ -20409,7 +20444,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         return Boolean(latest.duplex && latest.botId === start.botId && latest.session.clearedAt === start.session.clearedAt);
       }, replyTo, { rootId, inputIds: [replyTo], messageKind: completed && (!archive || archived) ? 'closeout' : 'attention' },
       undefined, undefined, archived);
-      if (text && args.afterDelivery && sourceId && completed && (!archive || archived)) {
+      if (text && sourceId && completed && (!archive || archived)) {
         await settleDeliveredCloseout(owner, sessionId, rootId, sourceId);
       }
       const isCompleted = completed && (!archive || archived);
@@ -20417,7 +20452,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         : closeoutItem?.closeout?.failure ? t(`bots.activity.closeoutFailure.${closeoutItem.closeout.failure}`)
           : closeoutItem?.closeout?.phase === 'pending' ? t('bots.activity.closeoutPending')
             : t('bots.activity.closeoutFailed');
-      return { archived, completed: isCompleted, ...(failureReason ? { failureReason } : {}) };
+      if (sourceId && !args.afterDelivery) triggerGoalLoop(owner, sessionId, rootId, sourceId);
+      return { archived, completed: isCompleted, ...(failureReason ? { failureReason } : {}),
+        ...(archiveReason ? { archiveReason } : {}) };
     } finally {
       result.release();
     }
@@ -21115,94 +21152,133 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   };
 
   const deliveredCloseoutRuns = new Set<string>();
-  scheduleDeliveredCloseout = (owner, parent, rootId, sourceId) => {
-    const originalKey = agentBotPublicationId(rootId, sourceId, 'layered-closeout');
-    if (deliveredCloseoutRuns.has(originalKey)) return;
-    deliveredCloseoutRuns.add(originalKey);
-    const { signal } = coordinationController;
-    const schedule = async () => {
+  let runDeliveredCloseout: (owner: BuddyOwner, parent: string, rootId: string, sourceId: string,
+    options?: { requirement?: 'closeout' | 'closeout_and_archive'; attempt?: number; signal?: AbortSignal }) => Promise<AgentBotGoalLoopCloseoutOutcome> =
+    async () => ({ status: 'failed', archived: false, blockers: [{ code: 'closeout_failed' }] });
+
+  runDeliveredCloseout = async (owner, parent, rootId, sourceId, options = {}) => {
+    const attempt = options.attempt ?? 0;
+    const signal = options.signal ?? coordinationController.signal;
+    const attemptKey = attempt === 0 ? agentBotPublicationId(rootId, sourceId, 'layered-closeout')
+      : agentBotPublicationId(rootId, sourceId, 'layered-closeout-retry:' + attempt);
+    const stagedInputId = 'agent-bot-activity-closeout:' + agentBotPublicationId(rootId, sourceId,
+      attempt === 0 ? 'closeout' : 'closeout-retry:' + attempt);
+    const runKey = JSON.stringify([parent, rootId, sourceId, attempt]);
+    if (deliveredCloseoutRuns.has(runKey)) return { status: 'dispatched', archived: false };
+    deliveredCloseoutRuns.add(runKey);
+    try {
+      if (signal.aborted) return { status: 'failed', archived: false, notified: true };
       const start = await readLocalBuddy(owner, parent);
-      const publishedKind = async (id: string) => {
+      const published = async (id: string) => {
         const [reply] = await owner.db.select({ meta: messages.agentMeta }).from(messages)
           .where(and(eq(messages.sessionId, parent), eq(messages.clientId, id), eq(messages.role, 'assistant'),
             isNull(messages.rewindAt))).limit(1);
         owner.assertCurrent();
-        return readParallelBuddyMeta(reply?.meta)?.messageKind;
+        return reply ? readParallelBuddyMeta(reply.meta)?.messageKind ?? 'delivery' : undefined;
       };
       const [row] = await owner.db.select({ meta: messages.agentMeta }).from(messages)
         .where(and(eq(messages.sessionId, parent), eq(messages.clientId, sourceId), eq(messages.role, 'user'),
           isNull(messages.rewindAt), start.session.clearedAt === null ? undefined : gt(messages.createdAt, start.session.clearedAt))).limit(1);
       const binding = parallelBuddyTarget(readParallelBuddyMeta(row?.meta), rootId);
-      if (!binding?.afterDeliveryPending || binding.followUp?.state === 'paused'
-        || (binding.state !== 'completed' && binding.state !== 'failed')) return false;
-      const load = await loadActivityCloseout(owner, parent, rootId, start);
-      const prior = load.item?.closeout;
-      const retryKey = agentBotPublicationId(rootId, sourceId, 'layered-closeout-window-recovery');
-      const originalKind = await publishedKind(originalKey);
-      const retryWindow = originalKind === 'attention' && (
-        prior?.resultId === retryKey || canRetryWindowBlockedCloseout(prior, sourceId, load.item?.inputRevision));
-      const key = retryWindow ? retryKey : originalKey;
-      const existingKind = retryWindow ? await publishedKind(key) : originalKind;
-      if (existingKind) {
-        if (existingKind === 'closeout') await settleDeliveredCloseout(owner, parent, rootId, sourceId);
-        return false;
+      const requirement = options.requirement ?? binding?.afterDelivery;
+      if (!binding || !requirement) {
+        return { status: 'failed', archived: false, notified: true, blockers: [{ code: 'requirement_missing' }] };
       }
-      const alreadyPublished = async () => Boolean(await publishedKind(key));
+      if (binding.followUp?.state === 'paused' || (binding.state !== 'completed' && binding.state !== 'failed')) {
+        return { status: 'failed', archived: false, notified: true,
+          blockers: [{ code: binding.followUp?.state === 'paused' ? 'paused' : 'not_completed' }] };
+      }
+      const archive = requirement === 'closeout_and_archive';
+      const load = await loadActivityCloseout(owner, parent, rootId, start);
+      const existingKind = await published(attemptKey);
+      const root = await readAgentBotActivityRoot(owner.db, parent, rootId);
+      const archivedRoot = Boolean(root && readAgentBotArchiveTime(root.agentMeta, rootId) !== null);
+      if (existingKind) {
+        if (existingKind === 'closeout') {
+          await settleDeliveredCloseout(owner, parent, rootId, sourceId);
+          return { status: archive ? (archivedRoot ? 'archived' : 'closed') : 'closed', archived: archivedRoot,
+            summary: load.item?.closeout?.summary, notified: true };
+        }
+        return { status: 'failed', archived: false, notified: true, blockers: closeoutBlockersFor(load.item) };
+      }
       const work = await readCloseoutDeliveries(owner, parent, rootId, sourceId, start.session.clearedAt);
-      if (!work) return false;
-      const archive = binding.afterDelivery === 'closeout_and_archive';
-      const stagedInputId = 'agent-bot-activity-closeout:' + agentBotPublicationId(rootId, sourceId,
-        retryWindow ? 'closeout-window-recovery' : 'closeout');
+      if (!work) return { status: 'failed', archived: false, blockers: [{ code: 'missing_delivery' }] };
+      const alreadyPublished = async () => Boolean(await published(attemptKey));
       const report = async (archived: boolean, isAlreadyArchived = archived, reason?: string) => {
-        if (signal.aborted || await alreadyPublished()) return;
-        const failureCode = load.item?.closeout?.stagedInputId === stagedInputId
-          ? load.item.closeout.failure
-          : undefined;
-        const notice = archived
-          ? t('bots.activity.lifecycleArchived')
-          : reason || (failureCode
-            ? t(`bots.activity.closeoutFailure.${failureCode}`)
-            : t('bots.activity.closeoutFailed'));
-        await owner.publish(parent, key,
-          formatDeliveredCloseoutNotice(work, notice, archived),
+        if (signal.aborted || await alreadyPublished()) return false;
+        const failureCode = load.item?.closeout?.stagedInputId === stagedInputId ? load.item.closeout.failure : undefined;
+        const notice = archived ? t('bots.activity.lifecycleArchived')
+          : reason || (failureCode ? t(`bots.activity.closeoutFailure.${failureCode}`) : t('bots.activity.closeoutFailed'));
+        await owner.publish(parent, attemptKey, formatDeliveredCloseoutNotice(work, notice, archived),
           async () => { owner.assertCurrent(); return !signal.aborted; }, sourceId,
           { rootId, inputIds: [sourceId], messageKind: archived ? 'closeout' : 'attention' }, undefined, undefined, isAlreadyArchived);
         if (archived) await settleDeliveredCloseout(owner, parent, rootId, sourceId);
+        return true;
       };
-      const root = await readAgentBotActivityRoot(owner.db, parent, rootId);
-      if (root && readAgentBotArchiveTime(root.agentMeta, rootId) !== null) {
+      if (archivedRoot) {
         const [archived] = await readAgentBotActivityInbox(owner.db, { sessionId: parent, rootId, archived: true },
           { botId: start.botId, clearedAt: start.session.clearedAt }, [], owner.pending);
-        await report(archive && archived?.closeout?.phase === 'completed' && archived.closeout.stagedInputId === stagedInputId, true);
-        return false;
+        const archiveSatisfied = archive && archived?.closeout?.phase === 'completed';
+        const notified = await report(archiveSatisfied, true);
+        return { status: archive ? (archiveSatisfied ? 'archived' : 'failed') : 'closed', archived: archiveSatisfied,
+          summary: load.item?.closeout?.summary, notified,
+          ...(archive && !archiveSatisfied && { blockers: [{ code: 'archive_state_mismatch' }] }) };
       }
       if (binding.state === 'failed') {
-        await report(false);
-        return false;
+        const notified = await report(false);
+        return { status: 'failed', archived: false, notified,
+          blockers: [{ code: 'execution_failed' }, ...closeoutBlockersFor(load.item)] };
       }
       const current = () => readAgentBotControlSource(owner, parent, start.session.clearedAt, sourceId, [rootId],
         { permissionMode: start.session.permissionMode ?? null });
       const lane = load.item?.sessionId;
-      if (load.item?.closeout?.stagedInputId === stagedInputId
-        && load.item.closeout.phase === 'completed') {
-        const outcome = archive && await current() ? await archiveActivityForLifecycle(owner, start, parent, rootId, {
-          trigger: 'main', intent: 'archive_only', sourceMessageId: sourceId, publishReceipt: false,
-        }, load.item.closeout.inputRevision) : undefined;
-        if (archive) await report(Boolean(outcome?.ok));
-        else {
-          await owner.publish(parent, key, [work, formatCloseoutResult(load.item.closeout, lane ?? null, load.item.title)].join('\n\n'),
-            async () => { owner.assertCurrent(); return !signal.aborted; }, sourceId, { rootId, inputIds: [sourceId], messageKind: 'closeout' });
+      const completedReceipt = load.item?.closeout?.phase === 'completed' && load.item.closeout.goalStatus !== 'incomplete'
+        && (!load.item.closeout.resultSourceId || load.item.closeout.resultSourceId === sourceId);
+      if (completedReceipt && load.item?.closeout) {
+        const closeoutText = formatCloseoutResult(load.item.closeout, lane ?? null, load.item.title);
+        if (!archive) {
+          if (!signal.aborted && !await alreadyPublished()) {
+            await owner.publish(parent, attemptKey, [work, closeoutText].filter(Boolean).join('\n\n'),
+              async () => { owner.assertCurrent(); return !signal.aborted; }, sourceId,
+              { rootId, inputIds: [sourceId], messageKind: 'closeout' });
+          }
           await settleDeliveredCloseout(owner, parent, rootId, sourceId);
+          return { status: 'closed', archived: false, summary: load.item.closeout.summary, notified: true };
         }
-        return false;
+        if (!await current()) {
+          const notified = await report(false);
+          return { status: 'blocked', archived: false, notified, blockers: [{ code: 'permission_changed' }] };
+        }
+        const outcome = await archiveActivityForLifecycle(owner, start, parent, rootId, {
+          trigger: 'main', intent: 'archive_only', sourceMessageId: sourceId, publishReceipt: false,
+        }, load.item.closeout.inputRevision);
+        if (outcome.ok) {
+          if (!signal.aborted && !await alreadyPublished()) {
+            await owner.publish(parent, attemptKey, [work, closeoutText, t('bots.activity.lifecycleArchived')].filter(Boolean).join('\n\n'),
+              async () => { owner.assertCurrent(); return !signal.aborted; }, sourceId,
+              { rootId, inputIds: [sourceId], messageKind: 'closeout' }, undefined, undefined, true);
+          }
+          await settleDeliveredCloseout(owner, parent, rootId, sourceId);
+          return { status: 'archived', archived: true, summary: load.item.closeout.summary, notified: true };
+        }
+        const blockers = archiveFailureBlockers(outcome.reason);
+        const failureText = t('bots.activity.lifecycleArchiveFailed');
+        const notified = await report(false, false, failureText);
+        return { status: 'failed', archived: false, summary: load.item.closeout.summary, blockers, notified };
       }
       if (load.projects.some(project => project.closeoutContinuation?.sourceClientId === sourceId
-        && project.closeoutContinuation.closeoutId === load.item?.closeout?.id)) return false;
+        && project.closeoutContinuation.closeoutId === load.item?.closeout?.id)) {
+        return { status: 'dispatched', archived: false };
+      }
       if (!await current() || start.session.planModeEnabled || start.session.permissionMode === 'plan') {
-        await report(false);
-        return false;
+        const notified = await report(false);
+        return { status: 'blocked', archived: false, notified,
+          blockers: [{ code: start.session.planModeEnabled || start.session.permissionMode === 'plan' ? 'plan_mode' : 'permission_changed' }] };
       }
       if (lane) await waitForAgentBotBarrier(() => closeoutSessionBusy(lane) || activitySelections.has(lane), signal);
+      let settleOutcome: ((result: AgentBotGoalLoopCloseoutOutcome) => void) | undefined;
+      const completion = new Promise<AgentBotGoalLoopCloseoutOutcome>(resolve => { settleOutcome = resolve; });
+      const finish = (result: AgentBotGoalLoopCloseoutOutcome) => { settleOutcome?.(result); settleOutcome = undefined; };
       const state = await agentBotDuplex.dispatchCloseout(parent, rootId, async () => {
         const source = await current();
         if (!source?.target || await alreadyPublished()) return { mode: 'done', result: 'changed' };
@@ -21215,29 +21291,296 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         }
         return { mode: 'agent', start: async (turnSignal, waitForRouting) => {
           try {
-            return await publishActivityCloseout({
+            const outcome = await publishActivityCloseout({
               owner, start, sessionId: parent, rootId, sourceId, ownerText: source.text, part: source.target?.part,
-              assignment: source.target?.assignment, signal: turnSignal, afterDelivery: true, intent: 'closeout_only', recoveredInputId: retryWindow ? stagedInputId : undefined,
+              assignment: source.target?.assignment, signal: turnSignal, afterDelivery: true, intent: 'closeout_only',
+              recoveredInputId: attempt > 0 ? stagedInputId : undefined,
               grant: { id: rootId, action: 'closeout_only', scope: 'each', retain: false,
                 revision: controlVersion(latest.projects, latest.item.archivedAt) },
               conditions: conditions.map(ref => source.text.slice(ref.start, ref.end)),
-            }, key, waitForRouting, archive, work);
+            }, attemptKey, waitForRouting, archive, work);
+            if (outcome.awaitingExecution) {
+              finish({ status: 'dispatched', archived: false });
+              return { archived: false };
+            }
+            const { item: finalItem } = await loadActivityCloseout(owner, parent, rootId, start);
+            if (outcome.completed && (!archive || outcome.archived)) {
+              finish({ status: archive ? 'archived' : 'closed', archived: Boolean(outcome.archived),
+                summary: finalItem?.closeout?.summary, notified: true });
+              return { archived: Boolean(outcome.archived) };
+            }
+            const blockers = closeoutBlockersFor(finalItem, archiveFailureBlockers(outcome.archiveReason));
+            finish({ status: outcome.completed ? 'failed' : 'pending', archived: false,
+              summary: outcome.failureReason ?? finalItem?.closeout?.summary, blockers, notified: true });
+            return { archived: false };
           } catch (error) {
             if (!turnSignal.aborted && !(error instanceof AgentBotLifecycleInterrupted)) await report(false);
+            finish({ status: 'failed', archived: false, summary: error instanceof Error ? error.message : undefined,
+              blockers: [{ code: 'closeout_failed' }], notified: true });
             return { archived: false };
-          } finally {
-            deliveredCloseoutRuns.delete(originalKey);
           }
         } };
       }, true);
-      if (state !== 'pending') await report(false);
-      return state === 'pending';
+      if (state === 'pending') return await completion;
+      const notified = await report(false);
+      return { status: state === 'busy' ? 'blocked' : 'failed', archived: false, notified,
+        blockers: [{ code: state === 'busy' ? 'busy' : state === 'changed' ? 'changed' : 'closeout_failed' }] };
+    } finally {
+      deliveredCloseoutRuns.delete(runKey);
+    }
+  };
+
+  scheduleDeliveredCloseout = (owner, parent, rootId, sourceId) => {
+    triggerGoalLoop(owner, parent, rootId, sourceId);
+  };
+
+  const goalLoopHints = new Map<string, GoalLoopHint & { at: number }>();
+  const goalLoopRuntimes = new Map<string, { controller: AbortController; ownerClient: BuddyOwner['client']; runtime: ReturnType<typeof createAgentBotGoalLoopRuntime> }>();
+  onAppSessionInvalidated(() => {
+    for (const entry of goalLoopRuntimes.values()) entry.controller.abort();
+    goalLoopRuntimes.clear();
+    goalLoopHints.clear();
+  });
+
+  const readGoalLoopFacts = async (owner: BuddyOwner, parent: string, rootId: string,
+    loop: AgentBotGoalLoop): Promise<AgentBotGoalLoopFacts> => {
+    const start = await readLocalBuddy(owner, parent);
+    const clearedAt = start.session.clearedAt;
+    const hintKey = JSON.stringify([parent, rootId]);
+    const hint = goalLoopHints.get(hintKey);
+    goalLoopHints.delete(hintKey);
+    const root = await readAgentBotActivityRoot(owner.db, parent, rootId);
+    const [sourceRow] = await owner.db.select({ meta: messages.agentMeta }).from(messages)
+      .where(and(eq(messages.sessionId, parent), eq(messages.clientId, loop.sourceInputId), eq(messages.role, 'user'),
+        isNull(messages.rewindAt))).limit(1);
+    owner.assertCurrent();
+    const target = parallelBuddyTarget(readParallelBuddyMeta(sourceRow?.meta), rootId) ?? root?.target;
+    const load = await loadActivityCloseout(owner, parent, rootId, start);
+    const projects = load.projects;
+    const executions = await Promise.all(projects.map(async project => {
+      const deliveryVisible = Boolean(project.delivery?.clientId
+        && await closeoutReplyVisible(owner, parent, clearedAt, project.delivery.clientId));
+      return {
+        activityId: project.activityId, sessionId: project.sessionId, title: project.view.title,
+        phase: project.view.phase, revision: project.view.revision,
+        ...(project.delivery?.clientId && { deliveryId: project.delivery.clientId }),
+        deliveryPresent: Boolean(project.delivery), deliveryVisible,
+        busy: closeoutSessionBusy(project.sessionId),
+      };
+    }));
+    const deliveries = await readCloseoutDeliveries(owner, parent, rootId, loop.sourceInputId, clearedAt);
+    const anyActive = executions.some(execution => ['queued', 'working', 'retrying', 'waiting'].includes(execution.phase)
+      || (execution.phase === 'reviewing' && execution.busy));
+    const anyFailed = executions.some(execution => execution.phase === 'failed')
+      || hint?.outcome === 'failed' || hint?.outcome === 'interrupted';
+    let executionState: AgentBotGoalLoopExecutionState = 'pending';
+    if (executions.length) {
+      const allCompleted = executions.every(execution => execution.phase === 'completed');
+      const allDeliveryVisible = executions.every(execution => execution.deliveryPresent && execution.deliveryVisible);
+      const visibilityPending = executions.some(execution => execution.deliveryPresent && !execution.deliveryVisible);
+      if (anyActive) executionState = 'pending';
+      else if (anyFailed) executionState = 'failed';
+      else if (allCompleted) {
+        executionState = allDeliveryVisible ? 'delivered'
+          : visibilityPending ? 'delivery_visibility_pending'
+            : deliveries ? 'delivered' : 'missing_receipt';
+      } else if (executions.some(execution => execution.phase === 'reviewing')) {
+        executionState = deliveries ? 'delivered' : 'missing_receipt';
+      } else executionState = 'missing_receipt';
+    } else if (anyFailed || target?.state === 'failed') executionState = 'failed';
+    else if (deliveries) executionState = 'delivered';
+    else if (target?.state === 'completed' || hint?.outcome === 'completed') executionState = 'missing_receipt';
+    else executionState = 'none';
+    const closeoutReceipt = load.item?.closeout;
+    const rawRootMeta = (() => {
+      try {
+        return typeof root?.agentMeta === 'string' ? JSON.parse(root.agentMeta) as Record<string, unknown> : root?.agentMeta as Record<string, unknown> | undefined;
+      } catch {
+        return undefined;
+      }
+    })();
+    const storedCloseout = Boolean(rawRootMeta && (rawRootMeta.agentBotCloseout
+      || (rawRootMeta.agentBotCloseoutByRoot && typeof rawRootMeta.agentBotCloseoutByRoot === 'object'
+        && rootId in (rawRootMeta.agentBotCloseoutByRoot as Record<string, unknown>))));
+    const intermediateStates: string[] = [];
+    if (storedCloseout && !closeoutReceipt) intermediateStates.push('stale_closeout_receipt');
+    const closeoutBlockers: AgentBotGoalLoopBlocker[] = [];
+    for (const entry of closeoutReceipt?.items ?? []) {
+      if (entry.state !== 'pending') continue;
+      closeoutBlockers.push({ code: entry.reason ?? 'recycle', sessionId: entry.sessionId,
+        ...(entry.resource && { detail: entry.resource }) });
+      if (entry.reason && ['recycle', 'window_unready', 'unarchived', 'runtime'].includes(entry.reason)
+        && !intermediateStates.includes(entry.reason)) intermediateStates.push(entry.reason);
+    }
+    if (closeoutReceipt?.goalStatus === 'incomplete') closeoutBlockers.push({ code: 'goal_incomplete' });
+    if (closeoutReceipt?.failure) closeoutBlockers.push({ code: closeoutReceipt.failure });
+    if (projects.some(project => project.closeoutContinuation)) {
+      closeoutBlockers.push({ code: 'closeout_continuation_active' });
+      intermediateStates.push('closeout_continuation_active');
+    }
+    const busyLane = Boolean(load.item?.sessionId && closeoutSessionBusy(load.item.sessionId));
+    const busy = executions.some(execution => execution.busy) || busyLane;
+    const unroutedInputs = await hasBlockingCloseoutInput(owner, parent, rootId, clearedAt, loop.sourceInputId, true);
+    const planMode = Boolean(start.session.planModeEnabled || start.session.permissionMode === 'plan');
+    const permissionMatches = !target?.afterDelivery
+      || target.afterDeliveryPermission === (start.session.permissionMode ?? null);
+    const retryProject = [...projects].reverse().find(project => !project.delivery || project.view.phase === 'failed');
+    const canRetry = Boolean(retryProject && ['failed', 'missing_receipt'].includes(executionState)
+      && !busy && !planMode && permissionMatches);
+    const executionSummary = hint?.failureReason?.trim()
+      || load.item?.failureReason?.trim()
+      || closeoutReceipt?.summary?.trim()
+      || deliveries.trim().slice(0, 300)
+      || undefined;
+    return {
+      rootId,
+      sourceInputId: loop.sourceInputId,
+      executions,
+      executionState,
+      executionKey: goalLoopExecutionKey({ sourceInputId: loop.sourceInputId, executionState, executions,
+        targetState: target?.state }),
+      ...(executionSummary && { executionSummary }),
+      ...(target?.state && { targetState: target.state }),
+      archived: Boolean(root && readAgentBotArchiveTime(root.agentMeta, rootId) !== null),
+      busy,
+      unroutedInputs,
+      planMode,
+      permissionMatches,
+      canRetry,
+      ...(canRetry && retryProject && {
+        retryTarget: { activityId: retryProject.activityId, sessionId: retryProject.sessionId,
+          title: retryProject.view.title, revision: retryProject.view.revision },
+      }),
+      ...(closeoutReceipt && {
+        closeout: {
+          phase: closeoutReceipt.phase,
+          ...(closeoutReceipt.failure && { failure: closeoutReceipt.failure }),
+          ...(closeoutReceipt.goalStatus && { goalStatus: closeoutReceipt.goalStatus }),
+          ...(closeoutReceipt.summary && { summary: closeoutReceipt.summary }),
+          ...(closeoutReceipt.retainedNote && { retainedNote: closeoutReceipt.retainedNote }),
+          items: closeoutReceipt.items.map(entry => ({ sessionId: entry.sessionId, state: entry.state,
+            ...(entry.reason && { reason: entry.reason }), ...(entry.resource && { resource: entry.resource }), title: entry.title })),
+        },
+      }),
+      closeoutBlockers,
+      intermediateStates,
+      ...(deliveries && { deliveryEvidence: deliveries.slice(0, 4000) }),
     };
-    void schedule().then(pending => {
-      if (!pending) deliveredCloseoutRuns.delete(originalKey);
-    }, () => {
-      deliveredCloseoutRuns.delete(originalKey);
-      if (!signal.aborted) log.warn('Agent Bot delivered closeout deferred');
+  };
+
+  const retryGoalLoopExecution = async (owner: BuddyOwner, parent: string, rootId: string,
+    loop: AgentBotGoalLoop, facts: AgentBotGoalLoopFacts, signal: AbortSignal): Promise<AgentBotGoalLoopRetryOutcome> => {
+    const start = await readLocalBuddy(owner, parent);
+    if (!start.duplex || start.session.planModeEnabled || start.session.permissionMode === 'plan') {
+      return { ok: false, blockers: [{ code: 'permission_changed' }] };
+    }
+    const projects = await buddyActivities.listDuplexProjects(parent, buddyReceiptPorts(owner), { rootId, exhaustive: true });
+    const retryTarget = facts.retryTarget;
+    const project = projects.find(item => item.activityId === retryTarget?.activityId)
+      ?? [...projects].reverse().find(item => !item.delivery || item.view.phase === 'failed');
+    if (!project) return { ok: false, blockers: [{ code: 'retry_unavailable' }] };
+    if (closeoutSessionBusy(project.sessionId)) return { ok: false, blockers: [{ code: 'busy' }] };
+    const [session] = await owner.db.select({ id: sessions.id }).from(sessions)
+      .where(and(eq(sessions.id, project.sessionId), eq(sessions.status, 'active'),
+        isNull(sessions.remoteHostId), isNull(sessions.agentDeviceId), isNull(sessions.hiddenAt))).limit(1);
+    owner.assertCurrent();
+    if (!session) return { ok: false, blockers: [{ code: 'retry_unavailable' }] };
+    const material = await readAgentBotCloseoutMaterial(owner, { sessionId: parent, botId: start.botId,
+      clearedAt: start.session.clearedAt, rootId, inputId: loop.sourceInputId });
+    if (!material?.authoredText?.trim()) return { ok: false, blockers: [{ code: 'retry_material_missing' }] };
+    const goals = await visibleDuplexGoals(owner, parent, rootId);
+    const goal = goals.find(item => item.id === loop.sourceInputId) ?? goals.at(-1);
+    if (!goal || !project.inputIds.includes(goal.id)) return { ok: false, blockers: [{ code: 'retry_scope_changed' }] };
+    const forward = agentBotExecutionRequest([goal], '', material.background?.messages, material.background?.originals);
+    const message = [
+      'Continue only the unfinished authorized work from the original request after a failed or unconfirmed execution. Do not repeat accepted work or infer new authority.',
+      forward.message,
+      facts.executionSummary ? 'Last observed execution state: ' + facts.executionSummary : '',
+    ].filter(Boolean).join('\n');
+    const check = () => {
+      owner.assertCurrent();
+      signal.throwIfAborted();
+    };
+    const context = forward.context;
+    const accepted = await buddyActivities.appendDuplexGoals({
+      id: project.activityId, parentSessionId: parent, childSessionId: project.sessionId,
+      rootId, inputIds: [], sourceClientId: loop.sourceInputId,
+      coordinationKey: 'agent-bot-goal-loop-retry:' + loop.sourceInputId + ':' + (loop.progress.retryAttempts + 1),
+    }, message, buddyReceiptPorts(owner, context, undefined, check), undefined,
+    { direct: true, forceContinue: true, expectedRevision: project.view.revision }).catch(() => false);
+    if (!accepted) return { ok: false, blockers: [{ code: 'retry_unconfirmed' }] };
+    await updateAgentBotInput(owner, parent, loop.sourceInputId, meta =>
+      patchAgentBotTarget(meta, rootId, { state: 'running' }, 'failed'));
+    return { ok: true, summary: t('bots.activity.phase.working') };
+  };
+
+  const goalLoopRuntimeFor = (owner: BuddyOwner, parent: string) => {
+    const existing = goalLoopRuntimes.get(parent);
+    if (existing && existing.ownerClient === owner.client) return existing.runtime;
+    existing?.controller.abort();
+    const controller = new AbortController();
+    const runtime = createAgentBotGoalLoopRuntime({
+      owner: { db: owner.db, client: owner.client, assertCurrent: owner.assertCurrent },
+      sessionId: parent,
+      signal: controller.signal,
+      facts: async ({ rootId, loop }) => await readGoalLoopFacts(owner, parent, rootId, loop),
+      review: async ({ loop, facts, signal }) => await reviewGoal(owner, parent, loop.rootId, goalLoopReviewPrompt(loop, facts), signal),
+      closeout: async ({ loop, decision, attempt, signal }) => {
+        if (signal.aborted) return { status: 'failed', archived: false, notified: true };
+        return await runDeliveredCloseout(owner, parent, loop.rootId, loop.sourceInputId, {
+          requirement: decision.action === 'closeout_and_archive' ? 'closeout_and_archive' : 'closeout',
+          attempt, signal,
+        });
+      },
+      retry: async ({ loop, facts, signal }) => await retryGoalLoopExecution(owner, parent, loop.rootId, loop, facts, signal),
+      publish: async ({ loop, key, text }) => {
+        const [existingMessage] = await owner.db.select({ id: messages.id }).from(messages)
+          .where(and(eq(messages.sessionId, parent), eq(messages.clientId, key), eq(messages.role, 'assistant'),
+            isNull(messages.rewindAt))).limit(1);
+        owner.assertCurrent();
+        if (existingMessage) return;
+        const root = await readAgentBotActivityRoot(owner.db, parent, loop.rootId);
+        if (!root || readAgentBotArchiveTime(root.agentMeta, loop.rootId) !== null) return;
+        await owner.publish(parent, key, text, async () => { owner.assertCurrent(); return true; }, loop.sourceInputId,
+          { rootId: loop.rootId, inputIds: [loop.sourceInputId], messageKind: 'attention', origin: 'activity_post' });
+      },
+      warn: error => {
+        if (!controller.signal.aborted) log.warn('Agent Bot goal loop deferred', { error: error instanceof Error ? error.name : 'unknown' });
+      },
+    });
+    goalLoopRuntimes.set(parent, { controller, ownerClient: owner.client, runtime });
+    return runtime;
+  };
+
+  triggerGoalLoop = (owner, parent, rootId, sourceId, hint) => {
+    void (async () => {
+      if (coordinationController.signal.aborted) return;
+      let requirement: 'closeout' | 'closeout_and_archive' | undefined;
+      let permissionMode: string | null | undefined;
+      if (sourceId) {
+        const [row] = await owner.db.select({ meta: messages.agentMeta }).from(messages)
+          .where(and(eq(messages.sessionId, parent), eq(messages.clientId, sourceId), eq(messages.role, 'user'),
+            isNull(messages.rewindAt))).limit(1);
+        owner.assertCurrent();
+        const target = parallelBuddyTarget(readParallelBuddyMeta(row?.meta), rootId);
+        requirement = target?.afterDelivery;
+        permissionMode = target?.afterDeliveryPermission;
+      }
+      const loop = requirement ? undefined : await readAgentBotGoalLoop(owner, parent, rootId).catch(() => undefined);
+      if (!requirement && !loop) return;
+      const runtime = goalLoopRuntimeFor(owner, parent);
+      if (requirement && sourceId) {
+        await runtime.ensure({
+          rootId, sourceInputId: sourceId, requirement,
+          permissionMode: permissionMode ?? (await readLocalBuddy(owner, parent).catch(() => undefined))?.session.permissionMode ?? null,
+        });
+      }
+      if (hint) goalLoopHints.set(JSON.stringify([parent, rootId]), { ...hint, at: Date.now() });
+      runtime.schedule(rootId);
+    })().catch(error => {
+      if (!coordinationController.signal.aborted) {
+        log.warn('Agent Bot goal loop deferred', { error: error instanceof Error ? error.name : 'unknown' });
+      }
     });
   };
 
@@ -22355,7 +22698,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         await broadcastMessageAgentMetaUpdate(sessionId, input.clientId, ownerScope);
       }
       if (covered) await reconcileDuplexProjectTargets(owner, sessionId, rootId, [input.clientId]);
-      else if (outcome === 'completed') scheduleDeliveredCloseout(owner, sessionId, rootId, input.clientId);
+      triggerGoalLoop(owner, sessionId, rootId, input.clientId, { outcome,
+        ...(failureReason ? { failureReason } : {}) });
       await buddyActivities.reconcileDeferredCheckpoints(sessionId, rootId, buddyReceiptPorts(owner))
         .catch(() => log.warn('Agent Bot checkpoint reconciliation deferred'));
       const binding = readParallelBuddyMeta((await visibleMessage(input.clientId))?.agentMeta);
@@ -23243,6 +23587,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (!bound) throw new Error('Agent Bot input is no longer available.');
         await broadcastMessageAgentMetaUpdate(sessionId, input.clientId, ownerScope)
           .catch(() => log.warn('Agent Bot binding metadata broadcast failed'));
+        for (const target of targets ?? []) {
+          if (!target.afterDelivery) continue;
+          await ensureAgentBotGoalLoop(owner, { sessionId, rootId: target.rootId, sourceInputId: input.clientId,
+            requirement: target.afterDelivery, permissionMode: start.session.permissionMode ?? null })
+            .catch(() => log.warn('Agent Bot goal loop requirement deferred'));
+        }
         if ((skipped.length || fallback.length) && !input.receipt) {
           await owner.publish(sessionId, agentBotPublicationId(input.clientId, input.clientId, 'routing-skips'),
             [...(skipped.length ? [t('bots.activity.routingSkipped'), ...skipped.map(reason => '- ' + reason)] : []),
@@ -23892,7 +24242,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         or(isNull(sessions.clearedAt), gt(messages.createdAt, sessions.clearedAt)), inArray(duplexState, ['completed', 'failed']),
         sql`json_extract(duplex_target.value, '$.afterDeliveryPending') = 1`));
     for (const request of deliveredCloseouts) {
-      if (request.inputId) scheduleDeliveredCloseout(owner, request.parent, request.rootId, request.inputId);
+      if (request.inputId) triggerGoalLoop(owner, request.parent, request.rootId, request.inputId);
+    }
+    const openGoalLoops = await listOpenAgentBotGoalLoops(owner.db).catch(() => []);
+    for (const entry of openGoalLoops) {
+      goalLoopRuntimeFor(owner, entry.sessionId).schedule(entry.rootId);
     }
     const recentGroups = await owner.db.selectDistinct({ parent: messages.sessionId, rootId: duplexRoot })
       .from(messages).innerJoin(duplexTargets, sql`true`)

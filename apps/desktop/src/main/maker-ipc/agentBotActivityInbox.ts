@@ -12,6 +12,7 @@ import { agentBotAttachmentSummary } from './agentBotAttachments.js';
 import { duplexMetaJson, duplexPaused, duplexRoot, duplexRootInput, duplexState, duplexSurface, duplexTargets } from './agentBotLedger.js';
 import { extractPlainText } from './agentHandoff.js';
 import { projectExecution, readExecutionFacts, type ExecutionRuntime } from './agentBotExecutionFactsCore.js';
+import { readAgentBotGoalLoopFromMeta } from './agentBotGoalLoop.js';
 
 const rootMessage = alias(messages, 'activity_root');
 const legacySource = alias(messages, 'legacy_activity_source');
@@ -322,6 +323,9 @@ export async function readAgentBotActivityInbox(
     lifecycle: sql<string | null>`json_extract(${duplexMetaJson},
       case when ${duplexRootInput} = ${root} then '$.agentBotLifecycle'
         else '$.agentBotLifecycleByRoot."' || ${root} || '"' end)`,
+    goalLoop: sql<string | null>`json_extract(${duplexMetaJson},
+      case when ${duplexRootInput} = ${root} then '$.agentBotGoalLoop'
+        else '$.agentBotGoalLoopByRoot."' || ${root} || '"' end)`,
     goal: sql<string | null>`json_extract(duplex_target.value, '$.new.goal')`,
     part: sql<string | null>`json_extract(duplex_target.value, '$.part')` }).from(messages)
     .innerJoin(duplexTargets, eq(duplexRootInput, messages.clientId))
@@ -405,6 +409,13 @@ export async function readAgentBotActivityInbox(
       ? readCloseout(source.closeout, row.delegationUpdatedAt, row.inputRevision, row.lastWorkRowid, row.lastWorkAt)
       : undefined;
     const lifecycle = source?.lifecycle ? readLifecycleSummary(source.lifecycle, row.root) : undefined;
+    const parsedGoalLoop = source?.goalLoop ? readGoalLoopSummary(source.goalLoop, row.root) : undefined;
+    const goalLoop = parsedGoalLoop ? { rootId: parsedGoalLoop.rootId, sourceInputId: parsedGoalLoop.sourceInputId,
+      requirement: parsedGoalLoop.requirement, state: parsedGoalLoop.state, phase: parsedGoalLoop.progress.phase,
+      attempts: parsedGoalLoop.progress.attempts, closeoutAttempts: parsedGoalLoop.progress.closeoutAttempts,
+      retryAttempts: parsedGoalLoop.progress.retryAttempts, updatedAt: parsedGoalLoop.updatedAt,
+      ...(parsedGoalLoop.progress.summary && { summary: parsedGoalLoop.progress.summary }),
+      ...(parsedGoalLoop.progress.lastError && { lastError: parsedGoalLoop.progress.lastError }) } : undefined;
     const closeoutCompleted = closeout?.phase === 'completed' && closeout.goalStatus !== 'incomplete';
     const lifecycleFailed = lifecycle?.phase === 'failed';
     const state: AgentBotActivityItem['state'] =
@@ -443,8 +454,18 @@ export async function readAgentBotActivityInbox(
       ...(query.rootId && { inputRevision: row.inputRevision }),
       ...(query.transcript && { sourceClientId: row.sourceClientId, queuedInputs: queue?.count ?? 0, executionTimes }),
       ...(closeout && { closeout }),
-      ...(lifecycle && { lifecycle }) };
+      ...(lifecycle && { lifecycle }),
+      ...(goalLoop && { goalLoop }) };
   });
+}
+
+function readGoalLoopSummary(raw: string, rootId: string) {
+  try {
+    const value = JSON.parse(raw);
+    return readAgentBotGoalLoopFromMeta({ agentBotGoalLoop: value }, typeof value?.rootId === 'string' ? value.rootId : rootId);
+  } catch {
+    return undefined;
+  }
 }
 
 function readLifecycleSummary(raw: string, rootId: string) {

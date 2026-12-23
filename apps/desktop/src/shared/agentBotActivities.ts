@@ -47,9 +47,24 @@ export interface AgentBotActivityLifecycle {
   receiptPublishedAt?: number;
 }
 
+export interface AgentBotGoalLoopSummary {
+  rootId: string;
+  sourceInputId: string;
+  requirement: 'closeout' | 'closeout_and_archive';
+  state: 'waiting_delivery' | 'deciding' | 'closing' | 'waiting_user' | 'satisfied' | 'cancelled';
+  phase: string;
+  attempts: number;
+  closeoutAttempts: number;
+  retryAttempts: number;
+  summary?: string;
+  lastError?: string;
+  updatedAt: number;
+}
+
 export interface AgentBotActivityItem {
   rootId: string;
   followUp?: { anchor: string; revision: number; state: 'active' | 'waiting' | 'paused' | 'met' | 'unconfirmed'; summary?: string };
+  goalLoop?: AgentBotGoalLoopSummary;
   title: string;
   description?: string;
   materials?: string[];

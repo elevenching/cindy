@@ -93,6 +93,7 @@ export interface AgentBotInputTarget extends AgentBotActivityIdentity {
   afterDelivery?: 'closeout' | 'closeout_and_archive';
   afterDeliveryPending?: true;
   afterDeliveryPermission?: string | null;
+  afterDeliveryWoken?: true;
   groupScope?: 'all' | 'each';
   pendingControl?: { action: AgentBotTargetIntent; expiresAt: number; publicationId: string; revision: string; retain?: boolean };
   replyKind?: Exclude<AgentBotMessageKind, 'closeout'>;

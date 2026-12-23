@@ -269,7 +269,7 @@ export function retryAgentBotRouting(meta: ParallelBuddyMeta, failureId: string)
 }
 
 export function patchAgentBotTarget(meta: ParallelBuddyMeta, rootId: string,
-  patch: Partial<Pick<AgentBotInputTarget, 'intent' | 'afterDelivery' | 'afterDeliveryPending' | 'afterDeliveryPermission' | 'replyKind' | 'coveredInputIds' | 'pendingControl' | 'state' | 'failureReason' | 'pausedAtStartup' | 'startupContinuationId' | 'delegated' | 'executionAction' | 'silent' | 'deliveredToActivity'>>,
+  patch: Partial<Pick<AgentBotInputTarget, 'intent' | 'afterDelivery' | 'afterDeliveryPending' | 'afterDeliveryPermission' | 'afterDeliveryWoken' | 'replyKind' | 'coveredInputIds' | 'pendingControl' | 'state' | 'failureReason' | 'pausedAtStartup' | 'startupContinuationId' | 'delegated' | 'executionAction' | 'silent' | 'deliveredToActivity'>>,
   retryFrom?: 'failed' | 'interrupted',
 ): ParallelBuddyMeta | undefined {
   const target = parallelBuddyTarget(meta, rootId);
@@ -277,8 +277,13 @@ export function patchAgentBotTarget(meta: ParallelBuddyMeta, rootId: string,
     && !target.pendingControl && Object.keys(patch).length === 1;
   const clearCloseout = target?.afterDeliveryPending && Object.hasOwn(patch, 'afterDeliveryPending')
     && patch.afterDeliveryPending === undefined && Object.keys(patch).length === 1;
+  const terminalReopen = target?.state === 'completed' && patch.state === 'failed'
+    && Object.keys(patch).length === 1;
+  const wakeMarker = Object.hasOwn(patch, 'afterDeliveryWoken')
+    && Object.keys(patch).every(key => key === 'afterDeliveryWoken' || key === 'state');
   if (!target || (retryFrom ? target.state !== retryFrom
-    : !deliveryQuestion && !clearCloseout && target.state !== 'accepted' && target.state !== 'running')) return;
+    : !deliveryQuestion && !clearCloseout && !terminalReopen && !wakeMarker
+      && target.state !== 'accepted' && target.state !== 'running')) return;
   const applyPatch = <T extends { failureReason?: string }>(entry: T): T => {
     const next = { ...entry, ...patch };
     if (patch.state && patch.state !== 'failed') delete next.failureReason;
@@ -311,11 +316,14 @@ export async function settleAgentBotExecutionTarget(
   let closeoutPending = false;
   const updated = await updateAgentBotInput(owner, input.parent, input.inputId, meta => {
     const target = parallelBuddyTarget(meta, input.rootId);
-    closeoutPending = !input.resume && Boolean(target?.afterDelivery && target.afterDeliveryPending)
-      && !meta.receipt && !meta.systemEvent;
-    return patchAgentBotTarget(meta, input.rootId, { state }, input.resume ? 'failed' : undefined);
+    const wake = !input.resume && Boolean(target?.afterDelivery) && !meta.receipt && !meta.systemEvent
+      && !target?.afterDeliveryWoken;
+    closeoutPending = wake;
+    if (!wake) return patchAgentBotTarget(meta, input.rootId, { state }, input.resume ? 'failed' : undefined);
+    return patchAgentBotTarget(meta, input.rootId, { state, afterDeliveryWoken: true }, input.resume ? 'failed' : undefined)
+      ?? patchAgentBotTarget(meta, input.rootId, { afterDeliveryWoken: true });
   });
-  if (updated && closeoutPending) wakeCloseout();
+  if (closeoutPending) wakeCloseout();
   return updated;
 }
 
