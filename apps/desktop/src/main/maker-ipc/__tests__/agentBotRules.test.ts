@@ -164,12 +164,7 @@ describe('agent-bot-rules unified single-protocol contracts and budgets', () => 
       for (const forbidden of row.mustExclude) expect(rules).not.toContain(forbidden);
     }
 
-    expect(assembleEventRules({
-      sources: ['user'],
-      hasBatch: false,
-      hasRepair: false,
-      lifecycleRetry: true,
-    })).toEqual([EVENT_CONTRACT_BLOCKS.mainChatSingleTurn, EVENT_CONTRACT_BLOCKS.lifecycleRetry]);
+    expect(Object.keys(EVENT_CONTRACT_BLOCKS)).not.toContain('lifecycleRetry');
   });
 
   it('computes instructionHash automatically from unified prompt content', () => {

@@ -2,7 +2,6 @@ import type { AgentBotInputTarget, AgentBotTargetIntent, AgentBotTextRef } from 
 import type { ActivitySummary, AgentBotActionFailure, AgentBotRoutingMessage, Route, RouteTarget } from './agentBotDuplex.js';
 import { publicReply } from './agentBotDirect.js';
 import type { DirectTools } from './agentBotDirect.js';
-import { isCloseoutControlBlocked } from './agentBotDecision.js';
 import { losesInstructionBoundary } from './agentBotAssignment.js';
 import { readGoalFollowUps, type GoalFollowUp } from './agentBotGoalFollowUpCore.js';
 import {
@@ -576,11 +575,6 @@ export function createAgentBotTurnProposalBuffer(context: MainChatToolContext) {
       if (part && !context.inputText.includes(part)) {
         return reject('INVALID_ARGS', 'part must appear verbatim in the current user message.');
       }
-      const controlText = part ?? context.inputText;
-      const includesArchive = action === 'archive_only' || action === 'closeout';
-      if (isCloseoutControlBlocked(controlText, includesArchive)) {
-        return reject('INVALID_ARGS', 'Questioning or negated phrasing cannot trigger this control. Clarify with the user or verify the goal first.');
-      }
       const target: RouteTarget = {
         activityId: goalId,
         intent,
@@ -675,10 +669,6 @@ export function createAgentBotTurnProposalBuffer(context: MainChatToolContext) {
       }
       const afterDelivery = rawArgs.after_delivery === 'closeout' || rawArgs.after_delivery === 'closeout_and_archive'
         ? rawArgs.after_delivery : undefined;
-      if (afterDelivery && (isCloseoutControlBlocked(part ?? context.inputText, afterDelivery === 'closeout_and_archive')
-        || (instruction && isCloseoutControlBlocked(instruction, afterDelivery === 'closeout_and_archive')))) {
-        return reject('INVALID_ARGS', 'Questioning or negated phrasing cannot set after_delivery. Omit after_delivery or ask for confirmation first.');
-      }
       const ctxGoalIds = (rawArgs.context_goal_ids as string[] | undefined) ?? [];
       const ctxMsgIds = (rawArgs.context_message_ids as string[] | undefined) ?? [];
       if (ctxMsgIds.some(id => !messageMap.has(id))) {

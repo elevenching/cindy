@@ -96,53 +96,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
-type ExplicitGoalLifecycleIntent = 'closeout_only' | 'archive_only' | 'closeout';
-
-const NON_LIFECYCLE_COMMAND_TOKENS = [
-  '吗', '么', '是否', '能否', '能不能', '要不要', '需不需要', '可以吗', '行吗',
-  '如果', '若', '要是', '假设', '讨论', '怎么', '如何', '为何', '为什么',
-  '不要', '别', '不收尾', '不归档', '没收尾', '未收尾', '没归档', '未归档',
-  '无需收尾', '无需归档', '不必收尾', '不必归档', '不用收尾', '不用归档',
-  '不能收尾', '不能归档', '暂不', '暂缓', '稍后', '以后', '再收尾', '再归档',
-  '进度', '状态', '情况', '怎么样',
-];
-
-function readExplicitGoalLifecycleIntent(text: string): ExplicitGoalLifecycleIntent | undefined {
-  const trimmed = text.trim();
-  if (!trimmed || /[？?]/u.test(trimmed)) return;
-  const compact = trimmed.replace(/[，。！、；：,.!;:\s]/g, '');
-  if (!compact || compact.length > 40 || NON_LIFECYCLE_COMMAND_TOKENS.some(token => compact.includes(token))) return;
-  const closeout = compact.includes('收尾');
-  const archive = compact.includes('归档');
-  if (!closeout && !archive) return;
-  return closeout ? archive ? 'closeout' : 'closeout_only' : 'archive_only';
-}
-
-function readLifecycleTargetId(
-  options: Pick<AgentBotRoutingOptions, 'input' | 'quotedActivityId' | 'quotedMessage'>,
-  activities: readonly ActivitySummary[],
-) {
-  const ids = [...new Set([
-    options.input.referencedGoalId,
-    options.quotedActivityId,
-    options.quotedMessage?.sourceActivityId,
-  ].filter((id): id is string => Boolean(id)))];
-  if (ids.length !== 1) return;
-  const activity = activities.find(item => item.id === ids[0]);
-  return activity && !activity.closeoutInProgress ? ids[0] : undefined;
-}
-
-function hasLifecycleControlDecision(output: string, targetId: string, intent: ExplicitGoalLifecycleIntent): boolean {
-  const parsed = parseEmbeddedActionsPayload(output);
-  if (!parsed.hasActionsFence || parsed.error || !parsed.actions) return false;
-  return parsed.actions.some(entry =>
-    isRecord(entry)
-    && entry.tool === 'control_goal'
-    && entry.goal_id === targetId
-    && entry.action === intent
-    && entry.mode === 'now');
-}
-
 type ToolIndex = {
   assistant: string;
   projects?: string;
@@ -1101,7 +1054,6 @@ async function routeWindow(
   let sendCheckpointed = false;
   let nextReanchor = false;
   let repair: string | undefined;
-  let lifecycleRetry = false;
   let attempt = 0;
 
   const run = () => {
@@ -1160,7 +1112,6 @@ async function routeWindow(
       hasBatch: requests.length > 1,
       hasRepair: Boolean(repair),
       hasConversation: Boolean(options.goalReview?.conversation),
-      lifecycleRetry,
     });
     const payload = JSON.stringify(repair && !fullAnchor ? { repair } : {
       updated,
@@ -1399,19 +1350,7 @@ async function routeWindow(
 
   let committing: Route[] = [];
   try {
-    let modelOutput = await runWithResumeFallback();
-    if (singleMainChat) {
-      const lifecycleTarget = readLifecycleTargetId(options, allOpenActivities);
-      const lifecycleIntent = lifecycleTarget && readExplicitGoalLifecycleIntent(options.input.text);
-      if (lifecycleTarget && lifecycleIntent
-        && !activeProposalBuffer?.hasProposals()
-        && !hasLifecycleControlDecision(modelOutput, lifecycleTarget, lifecycleIntent)) {
-        lifecycleRetry = true;
-        sendCheckpointed = false;
-        nextReanchor = false;
-        modelOutput = await runWithResumeFallback();
-      }
-    }
+    const modelOutput = await runWithResumeFallback();
     const evaluated = await evaluateOrRepair(modelOutput);
     if (evaluated.saved.length) {
       await store({

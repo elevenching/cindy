@@ -47,105 +47,108 @@ it('routes explicit single-activity closeout commands through the model instead 
   }
 });
 
-it('retries one quoted lifecycle command with the control tool when the first model turn omitted the tool call', async () => {
-  const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-routing-closeout-retry-'));
-  let calls = 0;
+it('keeps a mixed optimize-and-closeout request model-driven and preserves its repair dispatch', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-routing-mixed-closeout-'));
   const payloads: string[] = [];
-  const open = vi.fn(async (_route: { instructions?: string }, host: HostToolRun) => ({
-    id: 'router-closeout-retry', resumed: calls > 0, close: async () => {},
+  const open = vi.fn(async (_route: unknown, host: HostToolRun) => ({
+    id: 'router-mixed-closeout', resumed: false, close: async () => {},
     async call(_method: string, input: { parts: { text: string }[] }) {
       payloads.push(input.parts[0]!.text);
-      calls++;
-      if (calls === 1) {
-        host.emit({ type: 'text', data: '这项操作的对象或授权条件还没核实，已暂停。' });
-      } else {
-        await host.invoke('control_goal', { action: 'closeout', goal_id: 'activity-a', mode: 'now' });
-        host.emit({ type: 'text', data: '已发起收尾归档。' });
-      }
+      host.emit({
+        type: 'text',
+        data: '我会按推荐方案推进修复，交付完成后再收尾。\n\n```cindy-actions\n' + JSON.stringify({
+          actions: [{
+            tool: 'dispatch_task', goal_id: 'activity-a', task_id: 'task-1',
+            instruction: '按推荐方案优化并修复排查发现的问题', after_delivery: 'closeout',
+          }],
+        }) + '\n```',
+      });
       host.emit({ type: 'turn_end', data: { status: 'completed' } });
     },
   }));
-  const sessionTools = { sessionId: 'main', assistant: { name: 'Cindy' }, projects: [], tasks: [] };
+  const sessionTools = {
+    sessionId: 'main',
+    assistant: { name: 'Cindy' },
+    projects: [],
+    tasks: [{
+      sessionId: 'task-1', title: '只读排查', activityId: 'activity-a', projectPath: null,
+      phase: 'completed', queued: 0, url: 'cindy://session/task-1',
+    }],
+  };
   try {
     const route = await routeAgentBotInput({
-      directory, open, scope: ['lead', 'closeout-retry'], signal: new AbortController().signal,
+      directory, open, scope: ['lead', 'mixed-closeout'], signal: new AbortController().signal,
       assertCurrent: async () => {}, sessionTools,
-      activities: [{ id: 'activity-a', kind: 'project', goal: '完成一个任务', status: 'settled', pendingInputs: [] }],
+      activities: [{ id: 'activity-a', kind: 'question', goal: '只读排查', status: 'settled', pendingInputs: [] }],
       quotedActivityId: 'activity-a',
-      quotedMessage: { id: 'quoted-result', text: '完成一个任务', sourceActivityId: 'activity-a', sourceActivityState: 'open' },
-      input: { clientId: 'closeout-retry-0', text: '收尾归档', replyToClientId: 'quoted-result' },
+      quotedMessage: { id: 'quoted-result', text: '推荐方案：修复问题后收尾', sourceActivityId: 'activity-a', sourceActivityState: 'open' },
+      input: { clientId: 'mixed-closeout-0', text: '按你推荐方案优化并收尾', replyToClientId: 'quoted-result' },
     });
-    expect(route).toEqual({
-      reply: '已发起收尾归档。',
-      targets: [{ activityId: 'activity-a', intent: 'closeout', mode: 'now' }],
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(JSON.parse(payloads[0]!).eventRules)).not.toContain('omitted the required control action');
+    expect(route).toMatchObject({
+      reply: '我会按推荐方案推进修复，交付完成后再收尾。',
+      targets: [{
+        activityId: 'activity-a',
+        directSession: { sessionId: 'task-1' },
+        instruction: '按推荐方案优化并修复排查发现的问题',
+        afterDelivery: 'closeout',
+      }],
       moveInputIds: [],
     });
-    expect(open).toHaveBeenCalledTimes(2);
-    expect(JSON.parse(payloads[1]!).eventRules).toContain(
-      'The owner gave one explicit lifecycle command for the single explicitly referenced or quoted open goal, but the previous response omitted the required control action. Include a concise natural-language reply followed by one trailing ```cindy-actions fenced JSON block {"actions":[{"tool":"control_goal","action":"closeout_only|archive_only|closeout","goal_id":"<ownerMessage.referencedGoalId or quotedReference.sourceActivityId>","mode":"now"}]} matching the request. Do not answer with a clarification. The host will perform the real authorization and precondition checks.',
-    );
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
 });
 
-it('uses the plain-text retried response instead of discarding it on the unified path', async () => {
-  const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-routing-closeout-retry-plain-'));
-  let calls = 0;
+it('does not force a closeout control when a closeout-worded reply omits actions', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-routing-closeout-no-force-'));
   const open = vi.fn(async (_route: unknown, host: HostToolRun) => ({
-    id: 'router-closeout-retry-plain', resumed: calls > 0, close: async () => {},
+    id: 'router-closeout-no-force', resumed: false, close: async () => {},
     async call() {
-      calls++;
-      host.emit({ type: 'text', data: calls === 1 ? '首次回复。' : '重试后的明确说明。' });
+      host.emit({ type: 'text', data: '我先确认当前目标状态。' });
       host.emit({ type: 'turn_end', data: { status: 'completed' } });
     },
   }));
   const sessionTools = { sessionId: 'main', assistant: { name: 'Cindy' }, projects: [], tasks: [] };
   try {
     const route = await routeAgentBotInput({
-      directory, open, scope: ['lead', 'closeout-retry-plain'], signal: new AbortController().signal,
+      directory, open, scope: ['lead', 'closeout-no-force'], signal: new AbortController().signal,
       assertCurrent: async () => {}, sessionTools,
       activities: [{ id: 'activity-a', kind: 'project', goal: '完成一个任务', status: 'settled', pendingInputs: [] }],
-      input: { clientId: 'closeout-retry-plain-0', text: '收尾归档', referencedGoalId: 'activity-a' },
+      input: { clientId: 'closeout-no-force-0', text: '按你推荐方案优化并收尾', referencedGoalId: 'activity-a' },
     });
-    expect(open).toHaveBeenCalledTimes(2);
-    expect(route).toMatchObject({ targets: [], reply: '重试后的明确说明。' });
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(route).toEqual({ targets: [], moveInputIds: [], reply: '我先确认当前目标状态。' });
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
 });
 
-it('retries on the tool path when a referenced lifecycle command first returns JSON targets:[]', async () => {
-  const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-routing-closeout-retry-tool-json-'));
-  let calls = 0;
-  const payloads: string[] = [];
+it('passes a model-chosen closeout control through without wording-based blocking', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-routing-closeout-model-wording-'));
   const open = vi.fn(async (_route: unknown, host: HostToolRun) => ({
-    id: 'router-closeout-retry-tool-json', resumed: calls > 0, close: async () => {},
-    async call(_method: string, input: { parts: { text: string }[] }) {
-      payloads.push(input.parts[0]!.text);
-      calls++;
-      if (calls === 1) {
-        host.emit({ type: 'text', data: '{"reply":"这项操作的对象或授权条件还没核实，已暂停。","targets":[]}' });
-      } else {
-        await host.invoke('control_goal', { action: 'closeout', goal_id: 'activity-a', mode: 'now' });
-        host.emit({ type: 'text', data: '已发起收尾归档。' });
-      }
+    id: 'router-closeout-model-wording', resumed: false, close: async () => {},
+    async call() {
+      host.emit({
+        type: 'text',
+        data: actionsBlock([{ tool: 'control_goal', action: 'closeout_only', goal_id: 'activity-a', mode: 'now' }], '已按你的确认发起收尾。'),
+      });
       host.emit({ type: 'turn_end', data: { status: 'completed' } });
     },
   }));
   const sessionTools = { sessionId: 'main', assistant: { name: 'Cindy' }, projects: [], tasks: [] };
   try {
     const route = await routeAgentBotInput({
-      directory, open, scope: ['lead', 'closeout-retry-tool-json'], signal: new AbortController().signal,
+      directory, open, scope: ['lead', 'closeout-model-wording'], signal: new AbortController().signal,
       assertCurrent: async () => {}, sessionTools,
       activities: [{ id: 'activity-a', kind: 'project', goal: '完成一个任务', status: 'settled', pendingInputs: [] }],
-      input: { clientId: 'closeout-retry-tool-json-0', text: '收尾归档', referencedGoalId: 'activity-a' },
+      input: { clientId: 'closeout-model-wording-0', text: '可以收尾吗？已经核实完了，收尾', referencedGoalId: 'activity-a' },
     });
-    expect(open).toHaveBeenCalledTimes(2);
-    expect(JSON.parse(payloads[1]!).eventRules.join('\n')).toContain('Include a concise natural-language reply followed by one trailing ```cindy-actions fenced JSON block');
+    expect(open).toHaveBeenCalledTimes(1);
     expect(route).toEqual({
-      reply: '已发起收尾归档。',
-      targets: [{ activityId: 'activity-a', intent: 'closeout', mode: 'now' }],
+      reply: '已按你的确认发起收尾。',
+      targets: [{ activityId: 'activity-a', intent: 'closeout_only', mode: 'now' }],
       moveInputIds: [],
     });
   } finally {
@@ -173,6 +176,7 @@ it('does not retry a referenced lifecycle question, negation, conditional, or st
     '修完再收尾',
     '为什么收尾',
     '收尾进度',
+    '按你推荐方案优化并收尾',
   ];
   try {
     for (const [index, text] of nonCommands.entries()) {
@@ -215,6 +219,7 @@ it('keeps closeout routing model-driven for multiple activities, questions, nega
       '如果可以就收尾',
       '讨论一下活动收尾流程',
       '修完再收尾',
+      '按你推荐方案优化并收尾',
     ];
     for (const [index, text] of nonCommands.entries()) {
       await routeAgentBotInput({

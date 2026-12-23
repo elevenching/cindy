@@ -103,7 +103,6 @@ export function buildDirectEventRules(input: {
   hasBatch: boolean;
   hasRepair: boolean;
   hasConversation?: boolean;
-  lifecycleRetry?: boolean;
 }): string[] {
   return assembleEventRules(input);
 }

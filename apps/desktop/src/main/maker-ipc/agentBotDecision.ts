@@ -81,20 +81,6 @@ function jsonObjectSource(text: string) {
   return source;
 }
 
-const CLOSEOUT_REFUSAL_RE = /(?:不要|不得|不必|无需|暂不|禁止|先别|do not|never)\s*(?:直接)?(?:收尾|关闭|关掉|close\s*out)/iu;
-const ARCHIVE_REFUSAL_RE = /(?:不要|不得|不必|无需|暂不|禁止|先别|do not|never)\s*(?:直接)?(?:归档|archive)/iu;
-const CLOSEOUT_QUESTION_CLAUSE_RE = /[^。！!\n？?]*(?:收尾|关闭|关掉|归档|close\s*out|archive)[^。！!\n？?]*[？?]/iu;
-
-export function isCloseoutRefused(text: string, includeArchive = false): boolean {
-  return /[?？]$/u.test(text.trim())
-    || CLOSEOUT_REFUSAL_RE.test(text)
-    || (includeArchive && ARCHIVE_REFUSAL_RE.test(text));
-}
-
-export function isCloseoutControlBlocked(text: string, includeArchive = false): boolean {
-  return isCloseoutRefused(text, includeArchive) || CLOSEOUT_QUESTION_CLAUSE_RE.test(text);
-}
-
 export function agentBotDecisionObject(text: string): Record<string, unknown> {
   const value: unknown = JSON.parse(jsonObjectSource(text));
   if (!value || Array.isArray(value) || typeof value !== 'object') throw new Error('Expected a structured decision.');

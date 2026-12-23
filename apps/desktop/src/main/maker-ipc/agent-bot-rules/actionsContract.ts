@@ -149,7 +149,7 @@ export const AGENT_BOT_MAIN_CHAT_TOOL_SPECS: readonly AgentBotToolSpec[] = [
         mode: {
           type: 'string',
           enum: ['now'],
-          description: 'Required for lifecycle controls. Emit it only after the available evidence supports the requested closeout, archive or cancellation.',
+          description: 'Required for lifecycle controls. Emit it only after the available evidence supports the requested closeout, archive or cancellation and no requested work remains; when work must be delivered before closeout, dispatch that work with after_delivery instead.',
         },
         group_scope: { type: 'string', enum: ['all', 'each'] },
         confirmation_id: { type: 'string' },

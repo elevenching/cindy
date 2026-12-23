@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { agentBotAssignmentCoverage, agentBotDeliveryReady, authorizeAgentBotActions, explainAgentBotActionRejection, isCloseoutControlBlocked, type AgentBotAction } from '../agentBotDecision.js';
+import { agentBotAssignmentCoverage, agentBotDeliveryReady, authorizeAgentBotActions, explainAgentBotActionRejection, type AgentBotAction } from '../agentBotDecision.js';
 import { createAgentBotTurnProposalBuffer } from '../agentBotMainChatTools.js';
 
 const candidates = [{ id: 'A', executionIds: ['one', 'two'] }, { id: 'B', archived: true }];
@@ -116,11 +116,12 @@ it('explains authorization rejections', () => {
   expect(explainAgentBotActionRejection({ ...facts, requested: [{ id: 'A', action: 'closeout', confirmationId: 'c1' }] })).toBe('confirmation_mismatch');
 });
 
-it('blocks only questioning or negated closeout wording', () => {
-  for (const text of ['检查一下，没问题就收尾', '如果工作树干净就收尾归档', '需要重启验证吗？如果不需要，没问题就关闭目标', 'if checks pass, close out']) {
-    expect(isCloseoutControlBlocked(text, true)).toBe(false);
-  }
-  for (const text of ['先不要收尾', '暂不归档', '这个目标收尾了吗？', '收尾？', 'do not close out']) {
-    expect(isCloseoutControlBlocked(text, true)).toBe(true);
+it('does not use wording to grant or deny a lifecycle action', () => {
+  for (const text of ['按你推荐方案优化并收尾', '先不要收尾', '这个目标收尾了吗？', '先修复，修复交付后再收尾']) {
+    expect(authorizeAgentBotActions({
+      candidates: [{ id: 'A' }],
+      requested: [{ id: 'A', action: 'closeout_only', mode: 'now' }],
+      text,
+    })).toMatchObject([{ id: 'A', action: 'closeout_only' }]);
   }
 });

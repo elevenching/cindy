@@ -41,7 +41,6 @@ export interface AgentBotEventRulesInput {
   hasBatch: boolean;
   hasRepair: boolean;
   hasConversation?: boolean;
-  lifecycleRetry?: boolean;
 }
 
 export function isInternalRoutingEvent(input: Pick<AgentBotEventRulesInput, 'sources' | 'hasBatch'>): boolean {
@@ -61,9 +60,6 @@ export function assembleEventRules(input: AgentBotEventRulesInput): string[] {
 
   if (!internalEvent) {
     rules.push(EVENT_CONTRACT_BLOCKS.mainChatSingleTurn);
-  }
-  if (input.lifecycleRetry) {
-    rules.push(EVENT_CONTRACT_BLOCKS.lifecycleRetry);
   }
   if (input.hasBatch) {
     rules.push(EVENT_CONTRACT_BLOCKS.batch);
