@@ -4815,6 +4815,60 @@ it.each(['failed report', 'native failure', 'missing report'] as const)(
   },
 );
 
+it.each(['failed report', 'native failure', 'missing report'] as const)(
+  'clears the closeout continuation marker and allows another closeout continuation after %s', async scenario => {
+    const { f, ports, continuationInputId, assigned } = await directCloseoutFixture();
+    if (scenario === 'failed report') {
+      const failed = await f.service.run({ sessionId: f.task.sessionId, inputId: continuationInputId }, {
+        action: 'report', activity_id: f.task.id, expected_revision: assigned.revision,
+        phase: 'failed', progress: '收尾检查未通过',
+      }, ports);
+      expect(failed.ok).toBe(true);
+      await f.service.onTerminal({ sessionId: f.task.sessionId, inputId: continuationInputId,
+        senderSessionId: 'lead', outcome: 'completed', blocked: () => false }, ports);
+    } else {
+      await f.service.onTerminal({ sessionId: f.task.sessionId, inputId: continuationInputId,
+        senderSessionId: 'lead', outcome: scenario === 'native failure' ? 'failed' : 'completed', blocked: () => false }, ports);
+    }
+    const stored = JSON.parse(sqlite.prepare(`SELECT context_refs_json FROM bot_delegations
+      WHERE parent_session_id = 'lead' LIMIT 1`).pluck().get() as string);
+    expect(stored.closeoutContinuation).toBeUndefined();
+    const [project] = await f.service.listDuplexProjects('lead', ports, { rootId: 'A', exhaustive: true });
+    expect(project?.closeoutContinuation).toBeUndefined();
+    expect(project?.closeoutContinuable).toBe(true);
+    const current = mustRead(await f.service.run({ sessionId: f.task.sessionId }, { action: 'read' }, ports));
+    expect(await f.service.appendDuplexGoals({
+      id: f.task.id, parentSessionId: 'lead', childSessionId: f.task.sessionId, rootId: 'A', inputIds: [], sourceClientId: 'finish-retry',
+    }, 'Retry closeout', ports, undefined, {
+      forceContinue: true, expectedRevision: current.revision,
+      closeoutAuthorization: { closeoutId: 'closeout-A-retry', laneSessionId: 'lane-A', permissionMode: 'ask', sourceClientId: 'finish-retry' },
+    })).toBe(true);
+    expect(ports.sendDuplexContinuation).toHaveBeenCalledTimes(2);
+  },
+);
+
+it('ignores a historical closeout continuation marker after its continuation ended', async () => {
+  const { f, ports, continuationInputId } = await directCloseoutFixture();
+  await f.service.onTerminal({ sessionId: f.task.sessionId, inputId: continuationInputId,
+    senderSessionId: 'lead', outcome: 'failed', blocked: () => false }, ports);
+  const marker = JSON.stringify({
+    authorization: { closeoutId: 'closeout-A', laneSessionId: 'lane-A', permissionMode: 'ask', sourceClientId: 'finish' },
+    assignmentInputId: continuationInputId,
+  });
+  sqlite.prepare(`UPDATE bot_delegations SET context_refs_json = json_set(context_refs_json, '$.closeoutContinuation', json(?))
+    WHERE parent_session_id = 'lead'`).run(marker);
+  const [project] = await f.service.listDuplexProjects('lead', ports, { rootId: 'A', exhaustive: true });
+  expect(project?.closeoutContinuation).toBeUndefined();
+  expect(project?.closeoutContinuable).toBe(true);
+  const current = mustRead(await f.service.run({ sessionId: f.task.sessionId }, { action: 'read' }, ports));
+  expect(await f.service.appendDuplexGoals({
+    id: f.task.id, parentSessionId: 'lead', childSessionId: f.task.sessionId, rootId: 'A', inputIds: [], sourceClientId: 'finish-retry',
+  }, 'Retry closeout', ports, undefined, {
+    forceContinue: true, expectedRevision: current.revision,
+    closeoutAuthorization: { closeoutId: 'closeout-A-retry', laneSessionId: 'lane-A', permissionMode: 'ask', sourceClientId: 'finish-retry' },
+  })).toBe(true);
+});
+
 it('settles a held result and the second answer in a single recoverable publication', async () => {
   const f = await directFixture();
   const ports = { ...f.ports, publish: vi.fn(f.ports.publish), directRootOpen: async () => true };

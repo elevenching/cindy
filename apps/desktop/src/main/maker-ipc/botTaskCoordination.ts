@@ -7,6 +7,7 @@ import { BUDDY_ACTIVITY_CHECKPOINT_PREFIX, BUDDY_ACTIVITY_ROW_PREFIX } from '../
 import { agentBotActivityRouteKey } from '../../shared/botDmThread.js';
 import { readAgentBotActivityRoot } from './agentBotLedger.js';
 import { readAgentBotArchiveTime } from './agentBotActivityInbox.js';
+import { isCloseoutContinuationActive } from './agentBotCloseoutContinuation.js';
 import type { BotTaskCoordination } from '../../shared/botTaskCoordination.js';
 
 export async function readBotTaskCoordination(
@@ -109,14 +110,17 @@ async function checkpointState(
     phase?: string;
     publication?: { sessionId?: string; sourceRevision?: number };
     currentReply?: { sessionId?: string; sourceRevision?: number };
-    checkpoint?: { sessionId?: string; settled?: boolean; routeBlocked?: boolean; ready?: boolean };
+    checkpoint?: { sessionId?: string; settled?: boolean; routeBlocked?: boolean; ready?: boolean; nativeFailure?: boolean };
     duplex?: { rootId?: string; laneSessionId?: string; direct?: boolean; activeAssignmentIds?: string[] };
     assignmentInputId?: string;
     assignmentSenderId?: string;
     coordinatedContinuations?: string[];
     cancellation?: unknown;
     continuation?: unknown;
-    closeoutContinuation?: { authorization?: { laneSessionId?: string }; assignmentInputId?: string };
+    manualClosedAt?: number;
+    closeoutContinuation?: { authorization?: { laneSessionId?: string; sourceClientId?: string }; assignmentInputId?: string };
+    reportHash?: string;
+    conclusion?: string;
   };
   try {
     context = JSON.parse(row.context);
@@ -136,9 +140,8 @@ async function checkpointState(
   if (context.duplex?.rootId) {
     const parent = row.parentSessionId;
     const directCloseoutLane = context.duplex.direct === true
-      && context.closeoutContinuation?.authorization?.laneSessionId === targetSessionId
-      && !!context.closeoutContinuation.assignmentInputId
-      && context.closeoutContinuation.assignmentInputId === (context.duplex.activeAssignmentIds?.at(-1) ?? context.assignmentInputId);
+      && isCloseoutContinuationActive(context)
+      && context.closeoutContinuation?.authorization?.laneSessionId === targetSessionId;
     const hostCloseout = canonical && parent === targetSessionId && directCloseoutLane && hostCloseoutRoot === context.duplex.rootId;
     if (canonical && parent === targetSessionId && !hostCloseout) return 'covered';
     const pinnedLane = context.duplex.laneSessionId === targetSessionId || directCloseoutLane;

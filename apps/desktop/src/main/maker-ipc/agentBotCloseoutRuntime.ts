@@ -67,9 +67,14 @@ export function closeoutProjectsForRoot<T extends { rootId: string }>(projects: 
 
 export function closeoutInventoryBlockers(inventory: CloseoutInventory, items: AgentBotCloseoutItem[], hostWillRecycle = false) {
   const blockers = inventory.executions.flatMap(({ result, sessionId, busy }) =>
-    busy || result.state === 'pending' ? [{ sessionId, reason: busy ? 'busy' : result.reason ?? 'unverified' }] : []);
-  for (const item of items.filter(item => item.resource === 'temporary' && item.state === 'pending')) {
-    blockers.push({ sessionId: item.sessionId, reason: item.reason ?? 'recycle' });
+    busy || result.state === 'pending'
+      ? (hostWillRecycle && !busy && result.reason === 'recycle' ? []
+        : [{ sessionId, reason: busy ? 'busy' : result.reason ?? 'unverified' }])
+      : []);
+  if (!hostWillRecycle) {
+    for (const item of items.filter(item => item.resource === 'temporary' && item.state === 'pending')) {
+      blockers.push({ sessionId: item.sessionId, reason: item.reason ?? 'recycle' });
+    }
   }
   for (const temporary of inventory.temporary) {
     if (!hostWillRecycle && temporary.hasRegistered && !items.some(item => item.resource === 'temporary'

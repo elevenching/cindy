@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
-import { inspectCloseoutWorktree, keepCloseoutWorktree, pruneCloseoutWorktreeRegistration, verifyCloseoutRecycle } from '../agentBotActivityCloseout.js';
+import { cleanupCloseoutWorktree, inspectCloseoutWorktree, keepCloseoutWorktree, pruneCloseoutWorktreeRegistration, verifyCloseoutRecycle } from '../agentBotActivityCloseout.js';
 import { gitExec } from '../../worktree/gitExec.js';
 import type { WorktreeMeta } from '../../worktree/types.js';
 import type { WorktreeRecycleRecord } from '../../worktree/recycleJournal.js';
@@ -105,6 +105,87 @@ it('treats a missing worktree directory as removed and clears its stale registra
     const inspection = await inspectCloseoutWorktree(meta, [], { onRemoved: pruneCloseoutWorktreeRegistration });
     expect(inspection).toEqual({ status: 'removed', branch: meta.branch, sourceBranch: meta.sourceBranch });
     expect(worktreeStore.get(meta.sessionId)).toBeNull();
+  } finally {
+    worktreeStore._setStoreForTests(null);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+
+it('cleans merged worktrees and managed branches while preserving dirty worktrees and unmerged branches', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agent-bot-closeout-cleanup-'));
+  const baseRepo = join(root, 'project');
+  const records: Record<string, WorktreeMeta> = {};
+  worktreeStore._setStoreForTests({
+    get: () => records,
+    set: (_key: string, value: Record<string, WorktreeMeta>) => {
+      for (const key of Object.keys(records)) delete records[key];
+      Object.assign(records, value);
+    },
+  });
+  const metaFor = (sessionId: string, name: string): WorktreeMeta => {
+    const path = join(root, sessionId);
+    const meta: WorktreeMeta = {
+      sessionId, name, baseRepo, path, branch: 'cindy/' + name,
+      sourceBranch: 'main', createdAt: new Date().toISOString(), ownerStamp: { dataOwnerId: 'test' },
+    };
+    records[sessionId] = meta;
+    return meta;
+  };
+  const git = (...args: string[]) => gitExec(['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.org', ...args], baseRepo);
+  const branchExists = async (branch: string) => gitExec(['rev-parse', '--verify', '--quiet', 'refs/heads/' + branch], baseRepo)
+    .then(() => true, () => false);
+  try {
+    await gitExec(['init', '-b', 'main', baseRepo], root);
+    await git('commit', '--allow-empty', '-m', 'base');
+    const clean = metaFor('clean', 'clean');
+    await git('worktree', 'add', '-b', clean.branch, clean.path, 'main');
+    await writeFile(join(clean.path, 'merged.txt'), 'merged');
+    await gitExec(['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.org', 'add', 'merged.txt'], clean.path);
+    await gitExec(['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.org', 'commit', '-m', 'merged'], clean.path);
+    await git('merge', '--ff-only', clean.branch);
+    const removedClean = await cleanupCloseoutWorktree(clean, [], async meta => {
+      await gitExec(['worktree', 'remove', meta.path], baseRepo);
+    });
+    expect(removedClean).toMatchObject({ status: 'removed' });
+    expect(await branchExists(clean.branch)).toBe(false);
+    expect(worktreeStore.get(clean.sessionId)).toBeNull();
+
+    const dirty = metaFor('dirty', 'dirty');
+    await git('worktree', 'add', '-b', dirty.branch, dirty.path, 'main');
+    await writeFile(join(dirty.path, 'draft.txt'), 'draft');
+    const removeDirty = async () => { throw new Error('dirty worktree must not be removed'); };
+    expect(await cleanupCloseoutWorktree(dirty, [], removeDirty)).toMatchObject({ status: 'dirty_files', keepReason: 'files' });
+    expect(await branchExists(dirty.branch)).toBe(true);
+
+    const unmerged = metaFor('unmerged', 'unmerged');
+    await git('worktree', 'add', '-b', unmerged.branch, unmerged.path, 'main');
+    await writeFile(join(unmerged.path, 'pending.txt'), 'pending');
+    await gitExec(['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.org', 'add', 'pending.txt'], unmerged.path);
+    await gitExec(['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.org', 'commit', '-m', 'unmerged'], unmerged.path);
+    expect(await cleanupCloseoutWorktree(unmerged, [], removeDirty)).toMatchObject({ status: 'unmerged_branch', keepReason: 'unmerged' });
+    expect(await branchExists(unmerged.branch)).toBe(true);
+
+    const missingUnmerged = metaFor('missing-unmerged', 'missing-unmerged');
+    await git('worktree', 'add', '-b', missingUnmerged.branch, missingUnmerged.path, 'main');
+    await writeFile(join(missingUnmerged.path, 'pending.txt'), 'pending');
+    await gitExec(['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.org', 'add', 'pending.txt'], missingUnmerged.path);
+    await gitExec(['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.org', 'commit', '-m', 'missing unmerged'], missingUnmerged.path);
+    await rm(missingUnmerged.path, { recursive: true, force: true });
+    await git('worktree', 'prune');
+    expect(await cleanupCloseoutWorktree(missingUnmerged, [], removeDirty)).toMatchObject({ status: 'unmerged_branch', keepReason: 'unmerged' });
+    expect(await branchExists(missingUnmerged.branch)).toBe(true);
+
+    const missingClean = metaFor('missing-clean', 'missing-clean');
+    await git('worktree', 'add', '-b', missingClean.branch, missingClean.path, 'main');
+    await writeFile(join(missingClean.path, 'missing-clean.txt'), 'missing clean');
+    await gitExec(['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.org', 'add', 'missing-clean.txt'], missingClean.path);
+    await gitExec(['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.org', 'commit', '-m', 'missing clean'], missingClean.path);
+    await git('merge', '--ff-only', missingClean.branch);
+    await rm(missingClean.path, { recursive: true, force: true });
+    await git('worktree', 'prune');
+    expect(await cleanupCloseoutWorktree(missingClean, [], removeDirty)).toMatchObject({ status: 'removed' });
+    expect(await branchExists(missingClean.branch)).toBe(false);
   } finally {
     worktreeStore._setStoreForTests(null);
     await rm(root, { recursive: true, force: true });

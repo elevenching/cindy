@@ -8,6 +8,7 @@ import type { WorktreeRecycleRecord } from '../worktree/recycleJournal.js';
 import type { WorktreeMeta } from '../worktree/types.js';
 import * as worktreeStore from '../worktree/worktreeStore.js';
 import { hasSendToSessionLock, isSendToSessionLockHeldByCurrentCall } from './sendToSessionLock.js';
+import { isManagedWorktreeBranchForName } from '../../shared/managedWorktreeBranches';
 
 export function hasExternalCloseoutSend(sessionId: string): boolean {
   return hasSendToSessionLock(sessionId) && !isSendToSessionLockHeldByCurrentCall(sessionId);
@@ -180,6 +181,62 @@ export async function pruneCloseoutWorktreeRegistration(meta: WorktreeMeta): Pro
   await worktreeStore.del(meta.sessionId, meta);
 }
 
+export type CloseoutWorktreeBranchState = 'absent' | 'merged' | 'unmerged' | 'unverified';
+
+export async function inspectCloseoutWorktreeBranch(meta: WorktreeMeta): Promise<CloseoutWorktreeBranchState> {
+  if (!isManagedWorktreeBranchForName(meta.branch, meta.name)) return 'absent';
+  const branchRef = 'refs/heads/' + meta.branch;
+  try {
+    await gitExec(['show-ref', '--verify', '--quiet', branchRef], meta.baseRepo, readGit);
+  } catch {
+    return 'absent';
+  }
+  try {
+    await gitExec(['merge-base', '--is-ancestor', branchRef, 'refs/heads/' + meta.sourceBranch], meta.baseRepo, readGit);
+    return 'merged';
+  } catch (error) {
+    if (error instanceof GitExecError && error.exitCode === 1 && !error.timedOut && !error.aborted) return 'unmerged';
+    return 'unverified';
+  }
+}
+
+export async function removeMergedCloseoutBranch(meta: WorktreeMeta): Promise<boolean> {
+  if (await inspectCloseoutWorktreeBranch(meta) !== 'merged') return false;
+  try {
+    const branchRef = 'refs/heads/' + meta.branch;
+    const worktrees = await gitExec(['worktree', 'list', '--porcelain'], meta.baseRepo, readGit);
+    for (const block of worktrees.stdout.split(/\r?\n\r?\n/)) {
+      const lines = block.split(/\r?\n/).map(line => line.trim());
+      if (!lines.includes('branch ' + branchRef)) continue;
+      const worktreePath = lines.find(line => line.startsWith('worktree '))?.slice('worktree '.length);
+      if (worktreePath && await lstat(worktreePath).then(() => true, () => false)) return false;
+    }
+    const tip = (await gitExec(['rev-parse', '--verify', branchRef + '^{commit}'], meta.baseRepo, readGit)).stdout.trim();
+    if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(tip)) return false;
+    await gitExec(['update-ref', '--no-deref', '-d', branchRef, tip], meta.baseRepo, readGit);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function cleanupCloseoutWorktree(
+  meta: WorktreeMeta,
+  deliverables: readonly string[],
+  removeWorktree: (meta: WorktreeMeta) => Promise<void>,
+): Promise<CloseoutWorktreeInspection> {
+  const initial = await inspectCloseoutWorktree(meta, deliverables, { onRemoved: pruneCloseoutWorktreeRegistration });
+  if (initial.status === 'clean_merged') {
+    await removeWorktree(meta);
+    const after = await inspectCloseoutWorktree(meta, deliverables, { onRemoved: pruneCloseoutWorktreeRegistration });
+    if (after.status !== 'removed') return after;
+    await removeMergedCloseoutBranch(meta);
+    return after;
+  }
+  if (initial.status === 'removed') await removeMergedCloseoutBranch(meta);
+  return initial;
+}
+
 export async function inspectCloseoutWorktree(
   meta: WorktreeMeta,
   deliverables: readonly string[],
@@ -190,6 +247,9 @@ export async function inspectCloseoutWorktree(
     return { ...base, status: 'protected', keepReason: 'protected' };
   }
   if (await isCloseoutWorktreeDirectoryMissing(meta.path, meta.quarantinePath)) {
+    const branch = await inspectCloseoutWorktreeBranch(meta);
+    if (branch === 'unmerged') return { ...base, status: 'unmerged_branch', keepReason: 'unmerged' };
+    if (branch === 'unverified') return { ...base, status: 'unverified', keepReason: 'unverified' };
     await options.onRemoved?.(meta);
     return { ...base, status: 'removed' };
   }

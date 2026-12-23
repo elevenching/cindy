@@ -190,11 +190,12 @@ import { cleanupSessionRuntimeForTerminalStatus } from '../localDb/sessionRuntim
 import { readAgentBotArchiveTime, readAgentBotActivityInbox, readAgentBotLifecycle, readAgentBotLifecycles, writeAgentBotActivityCloseout, writeAgentBotActivityLifecycle } from './agentBotActivityInbox.js';
 import { archiveLifecyclePrecondition, createAgentBotLifecycleCoordinator, AgentBotLifecycleInterrupted, type AgentBotLifecyclePorts, type AgentBotLifecycleRequest, type AgentBotLifecycleResult } from './agentBotLifecycle.js';
 import { isAgentBotActivityInputId, MAX_AGENT_BOT_ACTIVITY_QUERY_ROOTS, type AgentBotActivityArchiveResult, type AgentBotActivityCloseout, type AgentBotActivityItem, type AgentBotActivityLifecycle, type AgentBotActivityQuery, type AgentBotCloseoutItem } from '../../shared/agentBotActivities.js';
-import { AgentBotCloseoutBlocked, buildAgentBotCloseoutContinuationPrompt, classifyCloseoutExecutionResult, detectProjectCloseoutSkill, formatDeliveredCloseoutNotice, hasExternalCloseoutSend, inspectCloseoutMainWorkspace, inspectCloseoutWorktree, isCloseoutWorktreeDirectoryMissing, mergeAgentBotCloseoutText, pruneCloseoutWorktreeRegistration, reconcileAgentBotCloseoutTemporaries, reconcileCloseoutItemsAfterArchive, releaseAgentBotActivityRuntime, verifyCloseoutRecycle } from './agentBotActivityCloseout.js';
+import { AgentBotCloseoutBlocked, buildAgentBotCloseoutContinuationPrompt, classifyCloseoutExecutionResult, cleanupCloseoutWorktree, detectProjectCloseoutSkill, formatDeliveredCloseoutNotice, hasExternalCloseoutSend, inspectCloseoutMainWorkspace, inspectCloseoutWorktree, isCloseoutWorktreeDirectoryMissing, keepCloseoutWorktree, mergeAgentBotCloseoutText, pruneCloseoutWorktreeRegistration, reconcileAgentBotCloseoutTemporaries, reconcileCloseoutItemsAfterArchive, releaseAgentBotActivityRuntime, removeMergedCloseoutBranch, verifyCloseoutRecycle } from './agentBotActivityCloseout.js';
 import { canRetryWindowBlockedCloseout, closeoutInventoryBlockers, closeoutProjectsForRoot, createAgentBotCloseoutRuntime, isCloseoutCommand, readCloseoutResumeReceipt, recoverStagedActivityCloseout, type CloseoutExecution, type CloseoutInventory } from './agentBotCloseoutRuntime.js';
 import { hasAgentBotTemporary, hasAgentBotTemporaryContents, inspectAgentBotTemporary, recycleAgentBotTemporary, withAgentBotTemporaryAssignment, type AgentBotTemporaryScope } from './agentBotActivityTemporary.js';
 import { listRecycleRecordsWithHistory, worktreeGeneration } from '../worktree/recycleJournal.js';
 import { recyclePolicy } from '../worktree/recyclePolicy.js';
+import { controlWorktreeRecycle } from '../worktree/recycleControls.js';
 import { restoreTaskImageRows } from '../cindy-media/taskImageDelivery.js';
 import { readAgentBotActivityTranscript } from './agentBotActivityTranscript.js';
 import { AgentBotDecisionProblem, agentBotDeliveryReady, authorizeAgentBotActions, explainAgentBotActionRejection, type AgentBotAction, type AgentBotControlFacts, type AgentBotControlGrant } from './agentBotDecision.js';
@@ -18842,6 +18843,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         error: error instanceof Error ? error.name : 'unknown',
       });
     });
+    await removeMergedCloseoutBranch(meta).catch(error => {
+      log.warn('Agent Bot closeout merged worktree branch cleanup failed', {
+        sessionId: meta.sessionId,
+        error: error instanceof Error ? error.name : 'unknown',
+      });
+    });
   };
 
   const buildCloseoutResources = (args: {
@@ -19025,9 +19032,44 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         })));
         return { activitySessionId: lane, executions, temporary };
       },
-      async finishWorktrees(): Promise<AgentBotCloseoutItem[]> {
+      async finishWorktrees(signal?: AbortSignal): Promise<AgentBotCloseoutItem[]> {
         const grouped = group(await currentProjects(false));
-        return Promise.all([...grouped].map(async ([id, projects]) => (await inspect(id, projects)).execution.result));
+        const results: AgentBotCloseoutItem[] = [];
+        for (const [id, projects] of grouped) {
+          const result = await withSendToSessionLock(id, async () => {
+            await currentProjects(false);
+            const inspected = await inspect(id, projects);
+            const { execution, archiveDeferred, files, meta, record } = inspected;
+            if (execution.worktree.status === 'removed') {
+              const branchMeta = meta ?? record?.meta;
+              if (branchMeta) await removeMergedCloseoutBranch(branchMeta);
+            }
+            if (execution.result.reason !== 'recycle' || archiveDeferred || execution.protected) return execution.result;
+            if (maker.getSession(id) || closeoutSessionBusy(id)) return { ...execution.result, reason: 'busy' as const };
+            if (execution.worktree.status === 'clean_merged' && meta) {
+              await cleanupCloseoutWorktree(meta, files, async current => {
+                await assertCurrent(false);
+                await worktreeManager.removeWorktreeForSession(current.sessionId, {
+                  preserveDirty: true,
+                  canRemove: async () => !maker.getSession(current.sessionId) && !closeoutSessionBusy(current.sessionId),
+                });
+              }).catch(error => {
+                log.warn('Agent Bot closeout worktree cleanup failed', {
+                  sessionId: id,
+                  error: error instanceof Error ? error.name : 'unknown',
+                });
+              });
+            } else if (record && meta && recyclePolicy(record).state === 'paused'
+              && worktreeGeneration(meta) === record.generation && !await keepCloseoutWorktree(meta, files)) {
+              await assertCurrent(false);
+              if (maker.getSession(id) || closeoutSessionBusy(id)) return { ...execution.result, reason: 'busy' as const };
+              await controlWorktreeRecycle({ id: record.id, generation: record.generation, action: 'retry' });
+            }
+            return (await inspect(id, projects)).execution.result;
+          }, () => 'agent-bot-closeout-worktree', signal);
+          results.push(result);
+        }
+        return results;
       },
       async recycle(id: string, assertCaller = owner.assertCurrent): Promise<AgentBotCloseoutItem[]> {
         const projects = await currentProjects();
@@ -20007,11 +20049,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const runtimePending = results.some(entry => entry.state === 'pending');
         const executionItems = runtimePending
           ? current.items.filter(entry => !entry.resource)
-          : await resources.finishWorktrees();
+          : await resources.finishWorktrees(signal);
         const items = [...executionItems, ...current.items.filter(entry => entry.resource === 'temporary'), ...results];
+        const pending = items.some(entry => entry.state === 'pending');
         const next: AgentBotActivityCloseout = { ...current, items,
-          phase: items.some(entry => entry.state === 'pending') ? 'pending' : 'ready',
-          failure: runtimePending ? 'runtime' : undefined };
+          phase: pending ? 'pending' : 'ready',
+          failure: runtimePending ? 'runtime' : pending ? 'changed' : undefined };
         await persist(next);
         return next;
       };
@@ -20175,7 +20218,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           if (!project || project.view.revision !== command.expected_revision) {
             return { ok: false, errorCode: 'STALE_ACTIVITY', message: 'Inspect the current execution before continuing.' };
           }
-          if (!['completed', 'failed'].includes(project.view.phase) || await resources.executionBusy(project.sessionId)) {
+          if (!project.closeoutContinuable || await resources.executionBusy(project.sessionId)) {
             return { ok: false, errorCode: 'CONFLICT', message: 'The execution is still working or awaiting a response.' };
           }
           const detectedSkill = await detectProjectCloseoutSkill(project.view.projectPath);
@@ -20215,7 +20258,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const report = checkpoint && await invoke({ action: 'read', activity_id: checkpoint.activityId });
         if (checkpoint && !report?.ok) throw new AgentBotCloseoutBlocked('changed');
         const continuable = !checkpoint && !args.idleReview && sourceId && args.grant && !conditionalCheck && !args.afterDelivery
-          ? load.projects.filter(project => !project.closeoutContinuation && ['completed', 'failed'].includes(project.view.phase)) : [];
+          ? load.projects.filter(project => project.closeoutContinuable) : [];
         const ids = continuable.map(project => project.activityId);
         const requests = (await visibleDuplexGoals(owner, sessionId, rootId)).filter(goal => !goal.target.intent);
         const blockers = closeoutInventoryBlockers(inspection.closeout as CloseoutInventory, runtime.receipt().items, true);
@@ -21154,7 +21197,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         return false;
       }
       if (load.projects.some(project => project.closeoutContinuation?.sourceClientId === sourceId
-        && project.closeoutContinuation.closeoutId === load.item?.closeout?.id && project.view.phase !== 'failed')) return false;
+        && project.closeoutContinuation.closeoutId === load.item?.closeout?.id)) return false;
       if (!await current() || start.session.planModeEnabled || start.session.permissionMode === 'plan') {
         await report(false);
         return false;

@@ -25,6 +25,7 @@ import { buildDeepLink } from '../../shared/deepLinkSchemes.js';
 import type { AgentInputSerializedFile } from '../../shared/agentInputQueue.js';
 import type { BotTaskCoordination } from '../../shared/botTaskCoordination.js';
 import { readBuddyActivityCheckpoint } from './botTaskCoordination.js';
+import { isCloseoutContinuationActive, isCloseoutContinuableState } from './agentBotCloseoutContinuation.js';
 import { agentBotPublicationId, duplexMetaJson, duplexSurface, hasPendingAgentBotOwnerInput } from './agentBotLedger.js';
 import { refineCreatedTaskTitle } from './createdTaskTitles.js';
 import { parseSessionCreatedBy } from '../../shared/sessionOrigin.js';
@@ -513,7 +514,7 @@ export async function readExecutionChatLink(db: Db, sessionId: string) {
   const row = await childActivity(db, sessionId);
   if (!row?.parentSessionId || row.acceptedAt === null || row.childSessionId !== sessionId) return;
   const context = readContext(row);
-  if (!context.duplex?.direct || context.cancellation || context.manualClosedAt || context.closeoutContinuation
+  if (!context.duplex?.direct || context.cancellation || context.manualClosedAt || isCloseoutContinuationActive(context)
     || (await getCanonical(db, row.parentSessionId))?.botId !== row.requestingBotId
     || !await isAgentBotScopedTask(db, row.parentSessionId)) return;
   return {
@@ -575,7 +576,8 @@ export async function isCurrentAgentBotContinuationReview(
   if (pending ? pending.inputId !== inputId : activeDuplexAssignments(context).at(-1) !== inputId) return false;
   return Boolean(context.duplex.inputIds.includes(scope.sourceClientId)
     || pending?.supplementInputIds?.includes(scope.sourceClientId)
-    || (context.closeoutContinuation?.assignmentInputId === inputId
+    || (isCloseoutContinuationActive(context)
+      && context.closeoutContinuation?.assignmentInputId === inputId
       && context.closeoutContinuation.authorization.sourceClientId === scope.sourceClientId));
 }
 
@@ -618,6 +620,17 @@ async function updateActivity(ports: Pick<ReceiptPorts, 'db' | 'assertCurrent' |
   ports.assertCurrent();
   if (notify) ports.notify(row.requestingBotId);
   return withExecution(current);
+}
+
+async function clearCloseoutContinuation(ports: Pick<ReceiptPorts, 'db' | 'assertCurrent' | 'notify'>, row: Row) {
+  const latest = await readById(ports.db, activityKey(row));
+  ports.assertCurrent();
+  if (!latest) return;
+  const context = readContext(latest);
+  if (!context.closeoutContinuation) return;
+  await updateActivity(ports, latest, {
+    contextRefsJson: JSON.stringify({ ...context, closeoutContinuation: undefined }),
+  }, false);
 }
 
 function moveActivity(ports: ReceiptPorts, row: Row, ctx: ActivityContext, phase: StoredPhase,
@@ -706,9 +719,14 @@ async function canonicalMatches(ports: Pick<ReceiptPorts, 'db' | 'assertCurrent'
   return current === sessionId;
 }
 
-async function checkpointRecipientMatches(ports: ReceiptPorts, row: Row, target: string) {
-  const { duplex, closeoutContinuation } = readContext(row);
-  if (duplex?.direct && target === row.parentSessionId && closeoutContinuation?.authorization.laneSessionId === target) {
+async function checkpointRecipientMatches(ports: ReceiptPorts, row: Row, target: string,
+  closeoutOverride?: ActivityContext['closeoutContinuation'] | null) {
+  const context = readContext(row);
+  const { duplex } = context;
+  const closeoutContinuation = closeoutOverride === null ? undefined
+    : closeoutOverride ?? (isCloseoutContinuationActive(context) ? context.closeoutContinuation : undefined);
+  if (duplex?.direct && target === row.parentSessionId
+    && closeoutContinuation?.authorization.laneSessionId === target) {
     return Boolean(await ports.directRootOpen?.(target, duplex.rootId));
   }
   return duplex && row.parentSessionId
@@ -718,7 +736,8 @@ async function checkpointRecipientMatches(ports: ReceiptPorts, row: Row, target:
 
 function directResult(row: Row, ctx: ActivityContext): DirectResult | undefined {
   if (!ctx.duplex?.direct || !ctx.checkpoint?.ready || ctx.checkpoint.settled || ctx.cancellation || ctx.continuation
-    || ctx.closeoutContinuation || row.completionDeliveredAt || !row.parentSessionId || !row.childSessionId || ctx.manualClosedAt) return;
+    || isCloseoutContinuationActive(ctx) || ctx.checkpoint.sessionId !== row.parentSessionId
+    || row.completionDeliveredAt || !row.parentSessionId || !row.childSessionId || ctx.manualClosedAt) return;
   const visibleAnswer = ctx.missingReceipt?.unverifiedAnswer?.trim();
   const deliveredByVisibleAnswer = Boolean(visibleAnswer) && !ctx.missingReceipt?.nativeFailure
     && !ctx.checkpoint.nativeFailure && ctx.phase !== 'failed';
@@ -734,7 +753,8 @@ function directResult(row: Row, ctx: ActivityContext): DirectResult | undefined 
   };
 }
 
-async function sendCheckpoint(ports: ReceiptPorts, row: Row): Promise<SendResult> {
+async function sendCheckpoint(ports: ReceiptPorts, row: Row,
+  closeoutOverride?: ActivityContext['closeoutContinuation'] | null): Promise<SendResult> {
   let context = readContext(row);
   const parent = row.parentSessionId;
   const executionId = row.childSessionId;
@@ -752,19 +772,23 @@ async function sendCheckpoint(ports: ReceiptPorts, row: Row): Promise<SendResult
       row = await updateActivity(ports, row, { contextRefsJson: JSON.stringify(context) }, false);
     }
   }
+  const closeoutContinuation = closeoutOverride === null ? undefined
+    : closeoutOverride ?? (isCloseoutContinuationActive(context) ? context.closeoutContinuation : undefined);
   if (context.duplex) {
     if (!context.checkpoint?.ready || ports.pending(executionId)) return { ok: true, targetSessionId: target };
-    const closeoutContinuation = context.closeoutContinuation;
     const directCloseout = Boolean(context.duplex.direct && closeoutContinuation
       && closeoutContinuation.assignmentInputId === activeDuplexAssignments(context).at(-1));
     if (context.duplex.direct && !directCloseout) {
-      const result = directResult(row, context);
-      if (!result || !ports.scheduleDirectReview) return fail('NOT_FOUND', 'Direct session result unavailable.');
-      ports.scheduleDirectReview(result);
-      return { ok: true, targetSessionId: target };
+      if (context.checkpoint.sessionId === parent) {
+        const result = directResult(row, context);
+        if (!result || !ports.scheduleDirectReview) return fail('NOT_FOUND', 'Direct session result unavailable.');
+        ports.scheduleDirectReview(result);
+        return { ok: true, targetSessionId: target };
+      }
+      if (!context.checkpoint.sessionId) return fail('NOT_FOUND', 'Direct session result unavailable.');
     }
     const requestedLane = context.duplex.direct
-      ? closeoutContinuation?.authorization.laneSessionId
+      ? closeoutContinuation?.authorization.laneSessionId ?? context.checkpoint.sessionId
       : context.duplex.laneSessionId;
     const lane = parent && (directCloseout && requestedLane === parent
       ? await ports.directRootOpen?.(parent, context.duplex.rootId) && parent
@@ -780,7 +804,8 @@ async function sendCheckpoint(ports: ReceiptPorts, row: Row): Promise<SendResult
       row = await updateActivity(ports, row, { contextRefsJson: JSON.stringify(context) }, false);
     }
     if (context.receiptCollectionAttempted && context.missingReceipt) {
-      await settleUnresolvedDuplexCheckpoint(ports, row, context, `${BUDDY_ACTIVITY_CHECKPOINT_PREFIX}${activityId}:${row.runSequence}`);
+      await settleUnresolvedDuplexCheckpoint(ports, row, context,
+        `${BUDDY_ACTIVITY_CHECKPOINT_PREFIX}${activityId}:${row.runSequence}`, closeoutContinuation ?? null);
       return { ok: true, targetSessionId: target };
     }
   }
@@ -807,17 +832,18 @@ async function sendCheckpoint(ports: ReceiptPorts, row: Row): Promise<SendResult
   const send = async (): Promise<SendResult> => {
     if (context.duplex?.direct && target === parent) {
       const current = await readById(ports.db, activityId);
-      if (!current || current.runSequence !== row.runSequence || !await checkpointRecipientMatches(ports, current, target)) {
+      if (!current || current.runSequence !== row.runSequence
+        || !await checkpointRecipientMatches(ports, current, target, closeoutContinuation ?? null)) {
         return fail('CONFLICT', 'The closeout checkpoint changed.');
       }
-      await settleUnresolvedDuplexCheckpoint(ports, current, readContext(current), clientId);
+      await settleUnresolvedDuplexCheckpoint(ports, current, readContext(current), clientId, closeoutContinuation ?? null);
       return { ok: true, targetSessionId: target };
     }
     return ports.send({ sessionId: target, ...(context.duplex && { silent: true as const }), message: context.duplex
       ? message + ' You own this activity’s goal. Handle partial evidence, recoverable interruptions and follow-ups here. Publish the verified conclusion with concrete evidence for this revision. If the report lacks evidence, check the execution independently and include what you verified in the evidence field. Ask the owner only if they need to decide, or use post for a verified milestone or actionable blocker.'
       : message, clientId, coordination });
   };
-  const continuation = context.closeoutContinuation;
+  const continuation = closeoutContinuation;
   if (ports.resumeDuplexCloseout && parent && context.duplex && continuation
     && continuation.authorization.laneSessionId === target
     && continuation.assignmentInputId === activeDuplexAssignments(context).at(-1)
@@ -883,7 +909,8 @@ async function deliverResult(ports: ReceiptPorts, row: Row) {
   return activityResult(delivered, ports.pending);
 }
 
-async function settleUnresolvedDuplexCheckpoint(ports: ReceiptPorts, row: Row, ctx: ActivityContext, clientId: string) {
+async function settleUnresolvedDuplexCheckpoint(ports: ReceiptPorts, row: Row, ctx: ActivityContext, clientId: string,
+  closeoutOverride?: ActivityContext['closeoutContinuation'] | null) {
   const { duplex, checkpoint } = ctx;
   const parent = row.parentSessionId;
   if (!duplex || !checkpoint || !parent || !row.childSessionId || ports.pending(checkpoint.sessionId)) return;
@@ -915,7 +942,7 @@ async function settleUnresolvedDuplexCheckpoint(ports: ReceiptPorts, row: Row, c
     await ports.publish(parent, `buddy-parallel-progress:${activityKey(row)}:${row.runSequence}`,
       notice,
       async () => {
-        if (!await checkpointRecipientMatches(ports, row, checkpoint.sessionId)) return false;
+        if (!await checkpointRecipientMatches(ports, row, checkpoint.sessionId, closeoutOverride)) return false;
         deferred = ports.pending(checkpoint.sessionId) || await hasPendingInput();
         return !deferred;
       }, ctx.parallelReplyToClientId,
@@ -1439,7 +1466,8 @@ export function createBuddyActivityService() {
       if (ctx.reportHash === reportHash && (!recovered || ctx.recoveredInputId === recovered)) {
         if (ctx.phase === 'completed') return deliverResult(ports, row);
         if (ctx.phase !== 'reviewing' && ctx.phase !== 'failed') return result(row);
-        const checkpointResult = await sendCheckpoint(ports, row);
+        const closeoutContinuation = isCloseoutContinuationActive(ctx) ? ctx.closeoutContinuation : undefined;
+        const checkpointResult = await sendCheckpoint(ports, row, closeoutContinuation ?? null);
         return checkpointResult.ok ? result(row) : { ...checkpointResult, activity: toView(row, ports.pending) };
       }
       if (row.runSequence !== command.expected_revision) return fail('STALE_ACTIVITY', 'Read the current activity. Do not replay an old report at a new revision.');
@@ -1478,7 +1506,8 @@ export function createBuddyActivityService() {
       }
       const target = ctx.followUp || ctx.parallelReplyToClientId ? row.parentSessionId : await canonicalForBot(db, row.requestingBotId);
       const current = await move(row, { ...nextContext, checkpoint: target ? { sessionId: target } : undefined }, phase, progress);
-      const checkpointResult = await sendCheckpoint(ports, current);
+      const closeoutContinuation = isCloseoutContinuationActive(ctx) ? ctx.closeoutContinuation : undefined;
+      const checkpointResult = await sendCheckpoint(ports, current, closeoutContinuation ?? null);
       return checkpointResult.ok ? result(current) : { ...checkpointResult, activity: toView(current, ports.pending) };
     });
   }
@@ -1610,7 +1639,8 @@ export function createBuddyActivityService() {
     const referenceInputId = ctx.duplex
       ? (activeDuplexAssignments(ctx).at(-1) ?? ctx.assignmentInputId ?? input.inputId)
       : input.inputId;
-    const unverifiedAnswer = ctx.duplex?.direct && !ctx.closeoutContinuation && !needsAction
+    const closeoutContinuation = isCloseoutContinuationActive(ctx) ? ctx.closeoutContinuation : undefined;
+    const unverifiedAnswer = ctx.duplex?.direct && !closeoutContinuation && !needsAction
       && row.childSessionId && input.outcome === 'completed'
       ? await readExecutionAnswer(ports.db, row.childSessionId, input.activeInputId ?? input.inputId, input.outputId)
       : undefined;
@@ -1629,7 +1659,8 @@ export function createBuddyActivityService() {
       checkpoint: needsAction ? undefined : { sessionId: target, ...(ctx.duplex && { ready: true, idleTimeout: input.idleTimeout }) },
     }, needsAction || (input.outcome !== 'completed' && input.outcome !== 'interrupted') ? 'failed' : 'reviewing', progress);
     if (needsAction) await notifyMissingReceipt(ports, current);
-    else await sendCheckpoint(ports, current);
+    else await sendCheckpoint(ports, current, closeoutContinuation ?? null);
+    if (ctx.closeoutContinuation) await clearCloseoutContinuation(ports, current);
   }
 
   async function onTerminal(input: Terminal, ports: ReceiptPorts) {
@@ -1718,7 +1749,14 @@ export function createBuddyActivityService() {
           : await updateActivity(ports, row, { contextRefsJson: JSON.stringify({
             ...ctx, heldTerminal: undefined, checkpoint: { ...ctx.checkpoint, ready: true, nativeFailure, idleTimeout },
           }), ...(outcome !== 'completed' && { resultSummary: t('bots.activity.executionOutcome.' + outcome) }) }, false);
-        await sendCheckpoint(ports, ready);
+        const readyContext = readContext(ready);
+        const closeoutContinuation = readyContext.closeoutContinuation
+          && readyContext.closeoutContinuation.assignmentInputId === activeDuplexAssignments(readyContext).at(-1)
+          ? readyContext.closeoutContinuation : undefined;
+        await sendCheckpoint(ports, ready, closeoutContinuation ?? null);
+        if (closeoutContinuation && (readyContext.phase === 'failed' || nativeFailure)) {
+          await clearCloseoutContinuation(ports, ready);
+        }
         return;
       }
       if ((!ctx.duplex && input.outcome !== 'completed' && input.outcome !== 'failed')
@@ -2015,7 +2053,8 @@ export function createBuddyActivityService() {
         startedAt: row.acceptedAt ?? row.createdAt,
         updatedAt: row.updatedAt,
         evidence: ctx.evidence,
-        closeoutContinuation: ctx.closeoutContinuation?.authorization,
+        closeoutContinuation: isCloseoutContinuationActive(ctx) ? ctx.closeoutContinuation?.authorization : undefined,
+        closeoutContinuable: isCloseoutContinuableState(ctx),
       };
     });
     return projects.reverse();
@@ -2030,7 +2069,7 @@ export function createBuddyActivityService() {
     const ctx = readContext(row);
     if (!ctx.duplex) return;
     const { rootId } = ctx.duplex;
-    const closeout = ctx.closeoutContinuation?.assignmentInputId === inputId
+    const closeout = isCloseoutContinuationActive(ctx) && ctx.closeoutContinuation?.assignmentInputId === inputId
       ? ctx.closeoutContinuation.authorization.sourceClientId : undefined;
     const supplement = ctx.continuation?.inputId === inputId ? ctx.continuation.supplementInputIds : undefined;
     const inputIds = closeout ? [closeout] : supplement?.length ? supplement : ctx.duplex.inputIds;
@@ -2294,7 +2333,7 @@ export function createBuddyActivityService() {
           message = 'Inspect the existing outcome and collect the missing evidence. Do not repeat work or change deliverables. ' + message;
         }
       }
-      if (options?.forceContinue && ctx.phase !== 'completed' && ctx.phase !== 'failed') return false;
+      if (options?.forceContinue && !isCloseoutContinuableState(ctx)) return false;
       if (target.coordinationKey && ctx.coordinatedContinuations?.includes(target.coordinationKey)) return true;
       if (ctx.duplex && target.inputIds.length > 0 && target.inputIds.every(id => duplex.inputIds.includes(id))) return true;
       if (!options?.forceContinue && ctx.duplex && (ctx.phase === 'working' || ctx.phase === 'verifying' || ctx.phase === 'retrying')) {

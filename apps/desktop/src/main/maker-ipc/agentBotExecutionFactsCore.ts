@@ -127,7 +127,15 @@ export async function readExecutionFacts(db: DbClient['drizzle'], parent: string
     .where(and(local, eq(botDelegations.requestingBotId, bot.botId), eq(botDelegations.parentSessionId, parent),
       roots && inArray(root, [...roots]), sql`${botDelegations.acceptedAt} is not null
         and json_extract(${context}, '$.duplex.direct') = 1 and json_extract(${context}, '$.cancellation') is null
-        and json_extract(${context}, '$.manualClosedAt') is null and json_extract(${context}, '$.closeoutContinuation') is null`))
+        and json_extract(${context}, '$.manualClosedAt') is null
+        and (json_extract(${context}, '$.closeoutContinuation') is null
+          or not (json_extract(${context}, '$.phase') in ('working', 'verifying', 'retrying')
+            or (json_extract(${context}, '$.phase') = 'reviewing'
+              and coalesce(json_extract(${context}, '$.reportHash'), '') <> ''
+              and coalesce(json_extract(${context}, '$.conclusion'), '') <> ''
+              and json_type(${context}, '$.checkpoint') = 'object'
+              and coalesce(json_extract(${context}, '$.checkpoint.settled'), 0) = 0
+              and coalesce(json_extract(${context}, '$.checkpoint.nativeFailure'), 0) = 0)))`))
     .groupBy(botDelegations.id, background).orderBy(desc(sql`max(${messages}.rowid)`));
   if (!rows.length) return facts;
   const versions = await db.select({ root: duplexRoot, id: messages.clientId, position: sql<number>`max(${messages}.rowid)`,

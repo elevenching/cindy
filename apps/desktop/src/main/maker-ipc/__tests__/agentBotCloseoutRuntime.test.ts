@@ -300,3 +300,37 @@ it('stages activity signoff and lets the host recycle registered temporary resou
   temporary[0]!.hasRegistered = false;
   expect(closeoutInventoryBlockers(inventory, runtime.receipt().items)).toEqual([]);
 });
+
+
+it('lets host closeout clean safe intermediates while preserving real blockers', () => {
+  const execution = (sessionId: string, reason: CloseoutExecution['result']['reason']): CloseoutExecution => ({
+    sessionId, title: sessionId,
+    activities: [{ id: sessionId, kind: 'project', phase: 'failed', revision: 2, deliveryVisible: false }],
+    status: 'active', busy: false, protected: false, worktree: { status: 'none' },
+    result: { sessionId, title: sessionId, state: 'pending', reason },
+  });
+  const recycle = execution('recyclable', 'recycle');
+  const delivery = execution('missing-delivery', 'delivery');
+  const files = execution('dirty', 'files');
+  const unmerged = execution('unmerged', 'unmerged');
+  const busy = { ...execution('busy', 'busy'), busy: true };
+  const blockers = closeoutInventoryBlockers({
+    executions: [recycle, delivery, files, unmerged, busy],
+    temporary: [{ sessionId: 'lane', hasRegistered: true, registeredCount: 1, hasUnregisteredEntries: false, activeIds: ['a'] }],
+  }, [{ sessionId: 'stale', resource: 'temporary', title: 'Temporary', state: 'pending', reason: 'recycle' }], true);
+  expect(blockers).toEqual([
+    { sessionId: 'missing-delivery', reason: 'delivery' },
+    { sessionId: 'dirty', reason: 'files' },
+    { sessionId: 'unmerged', reason: 'unmerged' },
+    { sessionId: 'busy', reason: 'busy' },
+  ]);
+  expect(closeoutInventoryBlockers({
+    executions: [recycle, busy],
+    temporary: [{ sessionId: 'lane', hasRegistered: true, registeredCount: 1, hasUnregisteredEntries: false, activeIds: ['a'] }],
+  }, [{ sessionId: 'stale', resource: 'temporary', title: 'Temporary', state: 'pending', reason: 'recycle' }])).toEqual([
+    { sessionId: 'recyclable', reason: 'recycle' },
+    { sessionId: 'busy', reason: 'busy' },
+    { sessionId: 'stale', reason: 'recycle' },
+    { sessionId: 'lane', reason: 'recycle' },
+  ]);
+});
