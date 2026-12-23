@@ -21,7 +21,7 @@ export function buildGoalLoopReview(loop: AgentBotGoalLoop, facts: AgentBotGoalL
     'A task ending, a plan, an assertion of success or a delivery alone cannot prove the goal. Require concrete checks and observed results covering the requested outcome and conditions, in any domain.',
     'Allowed actions:',
     '- "closeout_and_archive" or "closeout": return the exact persisted requirement when all requested outcomes have sufficient verification evidence. Resource checks and cleanup belong to the host. Ignore obsolete lifecycle and cleanup labels.',
-    '- "retry": within authority and remaining budget, relay only the outstanding goal or verification gap to retryTarget. Use this even after delivery if evidence is insufficient. Never repeat accepted work or infer new authorization.',
+    '- "retry": within authority and remaining budget, state only the outstanding goal or verification gap in summary. The host selects retryTarget. Never output a retryTarget field. Use this even after delivery if evidence is insufficient. Never repeat accepted work or infer new authorization.',
     '- "wait_user": only for a concrete user decision, permission, impossibility or exhausted budget. State what remains, why and the specific decision needed.',
     '- "complete": only if the persisted requirement is already satisfied.',
     'Remaining autonomous advances: ' + remaining,

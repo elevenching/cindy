@@ -1562,3 +1562,121 @@ describe('host-handled lifecycle runs', () => {
     h.duplex.abortAll();
   });
 });
+
+
+it('answers each amendment once and rejects an obsolete decision even when the model ignores cancellation', async () => {
+  const h = harness(new Map());
+  const began = deferred<void>();
+  const stale = deferred<Route[]>();
+  const sent = h.stage('a');
+  const replies: string[] = [];
+  const inputs: string[][] = [];
+  h.port.answer = async ([input], pending) => {
+    inputs.push(pending.map(item => item.reply));
+    return { reply: 'answer ' + input.clientId, needsDecision: input.clientId !== 'chat' };
+  };
+  h.port.notice = async (_, notice) => { replies.push(notice.reply!); };
+  h.port.skip = vi.fn(async () => {});
+  h.port.decideBatch = vi.fn<NonNullable<AgentBotDuplexPorts['decideBatch']>>(async (requests, answers) => {
+    if (requests.length === 1) {
+      began.resolve();
+      return stale.promise;
+    }
+    expect(answers).toEqual(['answer a', 'answer b', 'answer c']);
+    return [{ targets: [{ new: { kind: 'question' as const, goal: 'latest' }, instruction: 'report only' }], moveInputIds: [] },
+      { targets: [], moveInputIds: [] }, { targets: [], moveInputIds: [] }];
+  });
+  await h.send('a');
+  await began.promise;
+  expect(replies).toEqual(['answer a']);
+  await h.send('b');
+  await h.send('chat');
+  await h.send('c');
+  stale.resolve([{ kind: 'question', goal: 'old' }]);
+  const batch = await sent.started;
+  expect(batch.goal).toBe('latest');
+  expect(batch.inputs[0]?.part).toBe('report only');
+  expect(inputs).toEqual([[], ['answer a'], ['answer a', 'answer b'], ['answer a', 'answer b']]);
+  expect(replies).toEqual(['answer a', 'answer b', 'answer chat', 'answer c']);
+  expect(h.port.decideBatch).toHaveBeenCalledTimes(2);
+  expect([...h.bound.keys()]).toEqual(['a']);
+  sent.finish('done');
+});
+
+it('keeps a retracted dispatch unsent and does not schedule a decision for ordinary chat', async () => {
+  const h = harness(new Map());
+  const done = deferred<void>();
+  const skipped: string[] = [];
+  h.port.answer = async ([input]) => ({ reply: input.text, needsDecision: input.clientId !== 'chat' });
+  h.port.notice = async () => {};
+  h.port.skip = async input => {
+    skipped.push(input.clientId);
+    if (skipped.length === 3) done.resolve();
+  };
+  const ready = deferred<void>();
+  h.barrier(ready.promise);
+  h.port.decideBatch = vi.fn<NonNullable<AgentBotDuplexPorts['decideBatch']>>(async requests => requests.map(() => ({ targets: [], moveInputIds: [] })));
+  await h.send('first');
+  await h.send('cancel');
+  await h.send('chat');
+  ready.resolve();
+  await done.promise;
+  expect(h.port.decideBatch).toHaveBeenCalledTimes(1);
+  expect(h.bound.size).toBe(0);
+});
+
+it('uses an already started task as context for the next decision without replaying its original input', async () => {
+  const h = harness(new Map());
+  const first = h.stage('a');
+  const follow = h.stage('b');
+  h.port.answer = async ([input, activities]) => {
+    if (input.clientId === 'b') expect(activities).toContainEqual(expect.objectContaining({ id: 'a' }));
+    return { reply: input.text, needsDecision: true };
+  };
+  h.port.notice = async () => {};
+  h.port.decideBatch = vi.fn<NonNullable<AgentBotDuplexPorts['decideBatch']>>(async requests => requests.map(([input]): Route => input.clientId === 'a'
+    ? { kind: 'question', goal: 'check' } : { kind: 'append', activityId: 'a', moveInputIds: [] }));
+  await h.send('a');
+  (await first.started).markToolStarted();
+  await h.send('b');
+  await vi.waitFor(() => expect(h.bound.get('b')).toBe('a'));
+  first.finish('checked');
+  expect((await follow.started).inputs.map(item => item.clientId)).toEqual(['b']);
+  follow.finish('done');
+});
+
+it('checks for a new input queued during admission before committing a dispatch', async () => {
+  const h = harness(new Map());
+  const selected = deferred<void>();
+  const release = deferred<void>();
+  const admitting = deferred<void>();
+  const accepted = deferred<void>();
+  const finish = deferred<void>();
+  const receive = h.port.receive;
+  h.port.receive = async input => {
+    if (input.clientId === 'b') {
+      admitting.resolve();
+      await accepted.promise;
+    }
+    return receive(input);
+  };
+  h.port.answer = async ([input]) => ({ reply: input.text, needsDecision: true });
+  h.port.notice = async () => {};
+  h.port.skip = async input => { if (input.clientId === 'b') finish.resolve(); };
+  h.port.decideBatch = async requests => {
+    if (requests.length > 1) return requests.map(() => ({ targets: [], moveInputIds: [] }));
+    selected.resolve();
+    await release.promise;
+    return [{ kind: 'question', goal: 'must not start' }];
+  };
+  await h.send('a');
+  await selected.promise;
+  const second = h.send('b');
+  await admitting.promise;
+  release.resolve();
+  await new Promise<void>(resolve => setImmediate(resolve));
+  accepted.resolve();
+  await second;
+  await finish.promise;
+  expect(h.bound.size).toBe(0);
+});

@@ -201,7 +201,8 @@ export function agentBotPublicationId(rootId: string, turnId: string, postKey: s
 }
 
 function isMainChatAnswer(id: string, replyTo: string | null) {
-  return Boolean(replyTo && id === agentBotPublicationId(replyTo, replyTo, 'reply'));
+  return Boolean(replyTo && (id === agentBotPublicationId(replyTo, replyTo, 'reply')
+    || id === agentBotPublicationId(replyTo, replyTo, 'decision-request')));
 }
 
 export function agentBotEvidenceTurnId(rootId: string, inputId: string, purpose: 'review' | 'reply') {

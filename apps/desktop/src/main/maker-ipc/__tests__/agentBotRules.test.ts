@@ -52,7 +52,12 @@ describe('agent-bot-rules unified single-protocol contracts and budgets', () => 
   it('keeps a dispatch acknowledgement brief without shortening the execution request', () => {
     const [rule] = assembleEventRules({ sources: ['user'], hasBatch: false, hasRepair: false });
     expect(rule).toContain('For dispatch alone use one short line');
-    expect(rule).toContain('omit instruction and part so the host forwards the original verbatim');
+    expect(rule).not.toContain('forwards the original verbatim');
+    const dialogue = assembleEventRules({ stage: 'dialogue', sources: ['user'], hasBatch: false, hasRepair: false });
+    const dispatch = assembleEventRules({ stage: 'dispatch', sources: ['user', 'user'], hasBatch: true, hasRepair: false });
+    expect(dialogue.join(' ')).toContain('request_decision');
+    expect(dispatch.join(' ')).toContain('self-contained instruction');
+    expect(dispatch.join(' ')).toContain('ONE complete dispatch');
   });
 
   it('derives both main-chat and internal event schema summaries from single-source specs', () => {

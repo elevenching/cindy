@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import {
   CORE_ASSISTANT_PRINCIPLES,
+  DIALOGUE_RULES,
   EVENT_CONTRACT_BLOCKS,
   GOAL_AND_DISPATCH_RULES,
   MAIN_CHAT_ACTION_RULES,
@@ -26,13 +27,14 @@ export function computeInstructionHash(instructions: string): string {
   return createHash('sha256').update(JSON.stringify(instructions)).digest('hex');
 }
 
-export function assembleMainChatRoutingPrompt(): {
+export function assembleMainChatRoutingPrompt(dialogue = false): {
   instructions: string;
   instructionHash: string;
 } {
+  const instructions = dialogue ? DIALOGUE_RULES : mainChatAssistantInstructions;
   return {
-    instructions: mainChatAssistantInstructions,
-    instructionHash: computeInstructionHash(mainChatAssistantInstructions),
+    instructions,
+    instructionHash: computeInstructionHash(instructions),
   };
 }
 
@@ -41,6 +43,7 @@ export interface AgentBotEventRulesInput {
   hasBatch: boolean;
   hasRepair: boolean;
   hasConversation?: boolean;
+  stage?: 'dialogue' | 'dispatch';
 }
 
 export function isInternalRoutingEvent(input: Pick<AgentBotEventRulesInput, 'sources' | 'hasBatch'>): boolean {
@@ -58,10 +61,14 @@ export function assembleEventRules(input: AgentBotEventRulesInput): string[] {
   const sourceSet = new Set(input.sources);
   const internalEvent = isInternalRoutingEvent(input);
 
-  if (!internalEvent) {
+  if (input.stage === 'dialogue') return [EVENT_CONTRACT_BLOCKS.dialogue];
+  if (input.stage === 'dispatch') {
+    rules.push(EVENT_CONTRACT_BLOCKS.dispatch);
+    if (input.hasBatch) rules.push(EVENT_CONTRACT_BLOCKS.dispatchBatch);
+  } else if (!internalEvent) {
     rules.push(EVENT_CONTRACT_BLOCKS.mainChatSingleTurn);
   }
-  if (input.hasBatch) {
+  if (input.hasBatch && !input.stage) {
     rules.push(EVENT_CONTRACT_BLOCKS.batch);
   }
   if (input.hasRepair) {

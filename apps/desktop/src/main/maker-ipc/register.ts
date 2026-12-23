@@ -183,7 +183,7 @@ import { AGENT_BOT_MAIN_CHAT_READ_TOOL_SPECS, formatAgentBotActionFailureLine } 
 import { createExecutionBridge, pauseExecutionGoal, recentExecutionChats } from './agentBotExecutionBridgeCore.js';
 import { bindGoal, canBindGoal, deliverySourcesVisible, followUpAgentBotGoals } from './agentBotGoalFollowUpCore.js';
 import {
-  createAgentBotGoalLoopRuntime, ensureAgentBotGoalLoop, goalLoopExecutionKey, goalLoopReviewPrompt, goalLoopRetryTarget, goalExecutionState, sameGoalDecisionFacts,
+  createAgentBotGoalLoopRuntime, ensureAgentBotGoalLoop, goalLoopExecutionKey, goalLoopReviewPrompt, readAgentBotGoalLoopDecision, goalLoopRetryTarget, goalExecutionState, sameGoalDecisionFacts,
   listOpenAgentBotGoalLoops, readAgentBotGoalLoop,
   type AgentBotGoalLoop, type AgentBotGoalLoopBlocker, type AgentBotGoalLoopCloseoutOutcome,
   type AgentBotGoalLoopFacts, type AgentBotGoalLoopRetryOutcome, type AgentBotGoalLoopExecutionState,
@@ -20512,14 +20512,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   }
 
   async function reviewGoal(owner: BuddyOwner, parent: string, rootId: string, instructions: string, signal: AbortSignal,
-    conversation?: ExecutionEvent): Promise<string> {
+    conversation?: ExecutionEvent, validate?: (text: string) => void): Promise<string> {
     let answer: string | undefined;
     await agentBotDuplex.review(parent, async (reviewSignal, activities) => {
       const combined = AbortSignal.any([signal, reviewSignal]);
       combined.throwIfAborted();
       owner.assertCurrent();
       await submitBuddyParallelInput(parent, undefined, owner.assertCurrent, true, undefined, undefined,
-        [], undefined, undefined, undefined, undefined, { goal: { rootId, instructions, conversation }, signal: combined, activities,
+        [], undefined, undefined, undefined, undefined, { goal: { rootId, instructions, conversation, validate }, signal: combined, activities,
           receive(text) { answer = text; } });
     });
     owner.assertCurrent();
@@ -20860,7 +20860,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (nativeRoute.agentKind !== 'codex') return;
     owner.assertCurrent();
     const target = await agentBotPreparation(ownerScopedUserDataPath('agent-bot-discriminators'),
-      [sessionId, buddy.botId, buddy.session.clearedAt], modelIdentity);
+      [sessionId, buddy.botId, buddy.session.clearedAt, 'dialogue'], modelIdentity, true);
     if (!target) return;
     owner.assertCurrent();
     await routingRuntimePool.prepare(target.key, target.resume, modelIdentity, host => {
@@ -21513,7 +21513,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       messages: { verification: t('bots.activity.goalNeedsVerification'), limit: t('bots.activity.goalReviewLimit'),
         retryFailed: t('bots.activity.closeoutFailure.interrupted') },
       facts: async ({ rootId, loop }) => await readGoalLoopFacts(owner, parent, rootId, loop),
-      review: async ({ loop, facts, signal }) => await reviewGoal(owner, parent, loop.rootId, goalLoopReviewPrompt(loop, facts), signal),
+      review: async ({ loop, facts, signal }) => await reviewGoal(owner, parent, loop.rootId, goalLoopReviewPrompt(loop, facts), signal,
+        undefined, readAgentBotGoalLoopDecision),
       closeout: async ({ loop, facts, decision, attempt, signal }) => {
         if (signal.aborted) return { status: 'failed', archived: false, notified: true };
         return await runDeliveredCloseout(owner, parent, loop.rootId, loop.sourceInputId, {
@@ -23333,14 +23334,26 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         return row?.text === input.text && (await readAgentBotGoalVersion(owner, sessionId, grant.id))?.id === input.clientId;
       },
       decide: async (...request) => routeAgentBotInput(await prepareRouting(request)),
-      decideBatch: async requests => {
+      answer: async (request, pending) => {
+        const id = request[0].clientId;
+        const prior = await visibleMessage(agentBotPublicationId(id, id, 'decision-request'));
+        if (prior?.role === 'assistant') return { reply: extractPlainText(prior.content), needsDecision: true };
+        const options = await prepareRouting(request);
+        const answer = await routeAgentBotInput({ ...options, scope: [...options.scope, 'dialogue'],
+          legacyScope: undefined, dialogue: pending });
+        if (!('targets' in answer) || !answer.reply || answer.targets.length) {
+          throw new AgentBotDecisionProblem('format', 'Expected a conversation reply.');
+        }
+        return { reply: answer.reply, needsDecision: Boolean(answer.needsDecision) };
+      },
+      decideBatch: async (requests, replies) => {
         const sources = requests.map(([input, , , , context]) => input.receipt ? 'activity_receipt'
           : input.systemEvent || context?.pinnedActivityId ? 'system' : 'user');
         const requestedRoots = new Set(requests.map(([input, , , quoted]) => input.activityRootId ?? quoted ?? '').filter(Boolean));
-        const last = await prepareRouting(requests.at(-1)!, sources, requestedRoots);
+        const last = await prepareRouting(requests.at(-1)!, requests.length > 1 ? sources : undefined, requestedRoots);
         const options = await Promise.all(requests.slice(0, -1).map(async request => {
           const [input, , , , context] = request;
-          if (input.replyToClientId) return prepareRouting(request, sources, requestedRoots);
+          if (input.replyToClientId || input.activityRootId || input.referencedGoalId) return prepareRouting(request, sources, requestedRoots);
           const row = await visibleMessage(input.clientId);
           const resolveAttachment = (url: string) => url.startsWith('cindy-media://')
             ? resolveCindyMediaUrl(url).absPath : imageCacheStore.resolveSafe(url).absPath;
@@ -23359,7 +23372,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             pinnedActivityId: context?.pinnedActivityId, appendableActivityIds: context?.appendableActivityIds,
           };
         }));
-        return routeAgentBotBatch([...options, last]);
+        return routeAgentBotBatch([...options, last].map((item, i) => ({ ...item, assistantReply: replies?.[i] })));
       },
       observeRouting: metrics => log.debug('Agent Bot routing timing', metrics),
       followUp: (input, changes, current) => followUpAgentBotGoals(owner, buddyActivities, input, changes, {
@@ -23466,7 +23479,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           ].join('\n')
           : '';
         const text = mainChatNotice(reply, [...items, issue, actionFailureText, clarification]);
-        const kind = reply ? 'reply' : items.length ? 'status' : notice.actionFailures?.length ? 'action-failure' : 'clarification';
+        const kind = notice.needsDecision ? 'decision-request' : reply ? 'reply' : items.length ? 'status' : notice.actionFailures?.length ? 'action-failure' : 'clarification';
+        if (notice.needsDecision && await visibleMessage(agentBotPublicationId(input.clientId, input.clientId, kind))) return;
         if (text) await owner.publish(sessionId, agentBotPublicationId(input.clientId, input.clientId, kind),
           text, async () => { await assertCurrent(); return true; }, input.clientId, sources && {
             ...sources, routeReceipt: false, messageKind: items.length || issue || actionFailureText || clarification ? 'attention' : 'chat',

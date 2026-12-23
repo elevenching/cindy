@@ -5,11 +5,11 @@ entryDocument: { location: scope, path: knowledge/docs/architecture/agent-bot-fu
 objects:
   - id: agent-bot
     title: Agent Bot
-    summary: Agent Bot 由模型、助手规则、目标、任务、其他工具与技能五项组成，并规定同轮回复与受限动作、只读引用、工作目录、私有回执评审、任务内对话、自动续办与收尾归档。
+    summary: Agent Bot 由模型、助手规则、目标、任务、其他工具与技能五项组成，并规定即时答复、连续追加与按需调度、只读引用、工作目录、私有回执评审、任务内对话、自动续办与收尾归档。
   - id: agent-bot-history
     title: 主聊助手会话历史与前缀缓存
     parent: agent-bot
-    summary: 说明主聊调度会话的近期窗口、历史查询、前缀缓存与响应对照、结算持久化、重启恢复、等待排查与空回复保护；保留 System 1 作为旧实现内部名称，不属于产品结构。
+    summary: 说明主聊答复与调度会话的近期窗口、历史查询、前缀缓存与响应对照、结算持久化、重启恢复、等待排查与空回复保护；保留 System 1 作为旧实现内部名称，不属于产品结构。
 artifacts:
   - id: agent-bot-authority
     title: Agent Bot 的产品结构

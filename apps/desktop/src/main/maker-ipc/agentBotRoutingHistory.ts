@@ -191,12 +191,14 @@ function activitySkeleton(activity: ActivitySummary, count: number) {
 }
 
 export interface AgentBotRoutingOptions {
+  dialogue?: readonly { text: string; reply: string }[];
+  assistantReply?: string;
   sessionTools?: DirectTools;
   lookupMessages?: LookupChatMessages;
   previewReply?(inputId: string, text?: string): void;
   onDecision?(steer: () => void): () => void;
   executionResult?: { results: DirectResult[]; pending: string[] };
-  goalReview?: { rootId: string; instructions: string; conversation?: ExecutionEvent };
+  goalReview?: { rootId: string; instructions: string; conversation?: ExecutionEvent; validate?(text: string): void };
   directory: string;
   scope: readonly unknown[];
   input: AgentBotRoutingInput;
@@ -244,6 +246,7 @@ export interface AgentBotRoutingOptions {
   observeCodexCache?: boolean;
   openTimeoutMs?: number;
   sample?(timing: {
+    stage?: 'dialogue' | 'dispatch';
     modelMs: number;
     openMs?: number;
     failure?: string;
@@ -335,6 +338,8 @@ function prepareEvent(options: AgentBotRoutingOptions) {
       ...(!options.pinnedActivityId && { continuableActivities: Array.from(appendableIds, activityId => ({
         activityId, latestReplyId: latestReplies.get(activityId),
       })) }),
+      ...(options.dialogue?.length && { pendingRequests: options.dialogue }),
+      ...(options.assistantReply && { assistantReply: options.assistantReply }),
       ownerMessage: {
         clientId: options.input.clientId,
         ...(options.input.referencedGoalId && openMap.has(options.input.referencedGoalId)
@@ -480,6 +485,7 @@ function evaluateGoalReviewOutput(
   if (!reply || reply.length > MAX_AGENT_BOT_GOAL_REVIEW_CHARS) {
     throw new AgentBotDecisionProblem('format', 'Invalid goal review.');
   }
+  goalReview.validate?.(reply);
   return { targets: [], moveInputIds: [], reply };
 }
 
@@ -571,6 +577,27 @@ async function evaluateReceiptOutput(
     );
   }
   return evaluated.route;
+}
+
+function readDialogue(output: string): Route {
+  const parsed = parseEmbeddedActionsPayload(output);
+  const reply = publicReply(parsed.replyText.trim());
+  if (!reply || looksLikeRawJsonEnvelope(reply) || parsed.error) {
+    throw new AgentBotDecisionProblem('format', 'Answer in natural language before the optional request_decision marker.');
+  }
+  if (!parsed.hasActionsFence) return { targets: [], moveInputIds: [], reply };
+  const marker = parsed.actions?.[0];
+  if (parsed.actions?.length !== 1 || !isRecord(marker) || marker.tool !== 'request_decision' || Object.keys(marker).length !== 1) {
+    throw new AgentBotDecisionProblem('format', 'Only request_decision is valid in dialogue. Never propose executable actions here.');
+  }
+  return { targets: [], moveInputIds: [], reply, needsDecision: true };
+}
+
+function requireTaskInstructions(actions: readonly unknown[]) {
+  if (actions.some(action => isRecord(action) && action.tool === 'dispatch_task'
+    && (typeof action.instruction !== 'string' || !action.instruction.trim()))) {
+    throw new AgentBotDecisionProblem('assignment', 'Each dispatch_task needs a scoped instruction for the executor.');
+  }
 }
 
 type BatchActionEntry = {
@@ -703,6 +730,15 @@ async function evaluateBatchOutput(
       continue;
     }
 
+    if (request.assistantReply) {
+      requireTaskInstructions(row.actions);
+      if (!row.actions.length) {
+        const route: Route = { targets: [], moveInputIds: [] };
+        routes.push(route);
+        saved.push({ inputId, route });
+        continue;
+      }
+    }
     const sanitizedActions: unknown[] = [];
     for (const rawEntry of row.actions) {
       if (!isRecord(rawEntry)) {
@@ -735,8 +771,8 @@ async function evaluateBatchOutput(
 
     const replyText = row.reply ? publicReply(row.reply) : '';
     const evaluated = await evaluateEmbeddedActionList(sanitizedActions, replyText, buffer, {
-      allowReply: true,
-      requireReply: true,
+      allowReply: !request.assistantReply,
+      requireReply: !request.assistantReply,
     });
     const route = evaluated.route;
     if (!('targets' in route) || (!route.targets.length && !route.reply && !route.statusActivityIds?.length
@@ -881,8 +917,9 @@ export async function agentBotPreparation(
   directory: string,
   scope: readonly unknown[],
   modelIdentity: string,
+  dialogue = false,
 ) {
-  const { instructions, instructionHash } = assembleMainChatRoutingPrompt();
+  const { instructions, instructionHash } = assembleMainChatRoutingPrompt(dialogue);
   const key = digest(scope);
   const state = await readCheckpoint(path.join(directory, key + '.json'));
   if (state.pending) return;
@@ -948,7 +985,8 @@ async function routeWindow(
   legacyIds: ReadonlySet<string> | undefined,
   takeCompaction: () => boolean,
 ): Promise<Route[]> {
-  const { instructions, instructionHash: routingInstructionHash } = assembleMainChatRoutingPrompt();
+  const stage = options.dialogue ? 'dialogue' : options.assistantReply ? 'dispatch' : undefined;
+  const { instructions, instructionHash: routingInstructionHash } = assembleMainChatRoutingPrompt(stage === 'dialogue');
   const indexedMessages = messageWindow(options.messages ?? [], inputIds, size);
   const windowIds = new Set(indexedMessages.map(message => message.id));
   const windowFrom = routingWindowEnabled && options.messages
@@ -982,12 +1020,21 @@ async function routeWindow(
     : [];
   const matched = requests.map(request => previous.find(item => item.inputId === request.input.clientId));
   let resetCorruptSettled = false;
-  if (matched.some(Boolean)) {
+  const exactSet = previous.length === requests.length && previous.every((entry, i) => entry.inputId === requests[i]?.input.clientId);
+  if (matched.some(Boolean) && (!stage || exactSet)) {
     if (!matched.every(Boolean)) throw new Error('Replay settled Agent Bot decisions separately.');
     const replayRoutes = matched.map(item => item!.route);
     if (replayRoutes.every(route => route && typeof route === 'object'
       && (('targets' in route && Array.isArray(route.targets)) || 'kind' in route))) {
-      return replayRoutes;
+      const replay = replayRoutes[0];
+      if (options.goalReview?.validate && replay && 'targets' in replay && replay.reply) {
+        try {
+          options.goalReview.validate(replay.reply);
+          return replayRoutes;
+        } catch {
+          resetCorruptSettled = true;
+        }
+      } else return replayRoutes;
     }
     resetCorruptSettled = true;
   }
@@ -1061,7 +1108,7 @@ async function routeWindow(
   const singleMainChat = repairKind === 'main_chat';
   let activeProposalBuffer: ReturnType<typeof createAgentBotTurnProposalBuffer> | undefined;
   const previewReplies = new Map<string, string>();
-  const preview = options.previewReply && singleMainChat && options.sessionTools
+  const preview = options.previewReply && singleMainChat && !options.assistantReply && options.sessionTools
     ? createDirectReplyPreview([options.input.clientId], (inputId, text) => {
       if (text) previewReplies.set(inputId, text);
       else previewReplies.delete(inputId);
@@ -1126,6 +1173,7 @@ async function routeWindow(
       : undefined;
     if (tools) toolIndex = tools.index;
     const eventRules = assembleEventRules({
+      stage,
       sources: events.map(entry => entry.payload.source),
       hasBatch: requests.length > 1,
       hasRepair: Boolean(repair),
@@ -1149,7 +1197,7 @@ async function routeWindow(
         removedMessages: resume ? Object.keys(state.offeredMessages ?? {}).filter(missing) : [],
         ...(fullAnchor ? { watermarks } : { watermarkChanges }),
       }),
-      ...(state.pending && { priorInputOutcomeUnknown: state.pendingBatch ?? state.pending }),
+      ...(state.pending && !stage && { priorInputOutcomeUnknown: state.pendingBatch ?? state.pending }),
       ...(requests.length === 1 ? events[0]!.payload : {
         events: events.map((entry, i) => ({ eventId: i + 1, ...entry.payload })),
       }),
@@ -1177,7 +1225,7 @@ async function routeWindow(
       {
         ...(visionImages?.length && { images: visionImages }),
         preview: repair ? undefined : preview,
-        onDecision: requests.length === 1 && !repair && !options.executionResult && !options.goalReview && !options.input.systemEvent
+        onDecision: !stage && requests.length === 1 && !repair && !options.executionResult && !options.goalReview && !options.input.systemEvent
           && !options.input.activityRootId && !options.input.replyToClientId && !options.receipt ? options.onDecision : undefined,
         waitForCompaction: !options.takeCompaction,
         async beforeSend(runtime) {
@@ -1203,7 +1251,7 @@ async function routeWindow(
           nextReanchor = meta.compacted;
           completed = true;
           options.sample?.({
-            batchSize: requests.length, generation, attempt, openMs, runtime: meta.runtime, firstTextMs: meta.firstTextMs,
+            ...(stage && { stage }), batchSize: requests.length, generation, attempt, openMs, runtime: meta.runtime, firstTextMs: meta.firstTextMs,
             modelMs: meta.modelMs, ...meta.usage, payloadChars: payload.length, ...metrics, resumed,
             reanchoring, compacted: meta.compacted, upstreamCache: cacheDiagnostic?.sample(),
           });
@@ -1212,7 +1260,7 @@ async function routeWindow(
     ).catch(error => {
       if (error instanceof RebatchOwnerInputs) throw error;
       if (!completed) options.sample?.({
-        batchSize: requests.length, generation, attempt, openMs, modelMs: Math.round(performance.now() - began),
+        ...(stage && { stage }), batchSize: requests.length, generation, attempt, openMs, modelMs: Math.round(performance.now() - began),
         failure: error instanceof AgentBotRoutingOpenTimeout ? 'open-timeout' : options.signal.aborted ? 'aborted'
           : openMs === undefined ? 'open' : sendCheckpointed ? 'turn' : 'before-send',
         payloadChars: payload.length, ...metrics, resumed, reanchoring, compacted: false, upstreamCache: cacheDiagnostic?.sample(),
@@ -1299,6 +1347,19 @@ async function routeWindow(
       const route = await evaluateReceiptOutput(output, buffer);
       return { routes: [route], saved: [{ inputId: options.input.clientId, route }] };
     }
+    if (stage === 'dialogue') {
+      const route = readDialogue(output);
+      return { routes: [route], saved: [{ inputId: options.input.clientId, route }] };
+    }
+    if (stage === 'dispatch') {
+      const parsed = parseEmbeddedActionsPayload(output);
+      if (parsed.error || !parsed.actions?.length) {
+        throw new AgentBotDecisionProblem('format', 'Already answered. Return only the cindy-actions decision block.');
+      }
+      requireTaskInstructions(parsed.actions);
+      const { route } = await evaluateEmbeddedActionList(parsed.actions, '', buffer, { allowReply: false });
+      return { routes: [route], saved: [{ inputId: options.input.clientId, route }] };
+    }
     if (buffer.hasProposals()) {
       const route = buffer.compile(output);
       return { routes: [route], saved: [{ inputId: options.input.clientId, route }] };
@@ -1342,7 +1403,7 @@ async function routeWindow(
         throw decisionFailure(error, output, 'initial');
       }
     }
-    repair = assembleRepairInstruction({
+    repair = stage === 'dialogue' ? validationError : assembleRepairInstruction({
       kind: repairKind,
       reason,
       errorKind,

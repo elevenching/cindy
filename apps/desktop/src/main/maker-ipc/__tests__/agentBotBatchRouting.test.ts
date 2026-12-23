@@ -1,3 +1,4 @@
+import { readAgentBotGoalLoopDecision } from '../agentBotGoalLoop.js';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -2060,4 +2061,40 @@ it('binds a same-batch supplement to the new execution with no guessed session i
   ]));
   const results = await routeAgentBotBatch([f.options('a', '查平台', { sessionTools }), f.options('b', '只看今年', { sessionTools })]);
   expect(results[1]).toMatchObject({ targets: [{ activityId: 'a', directSession: { current: true } }] });
+});
+
+
+it('separates a public answer from the private decision and preserves the full amended execution request', async () => {
+  const f = await classifier('OK\n' + actionsBlock([{ tool: 'request_decision' }]), batchBlock([
+    { event_id: 1, actions: [{ tool: 'dispatch_task', new_goal: { kind: 'question', title: '核对依赖' },
+      project_path: null, instruction: '核对文件，只交报告。' }] },
+    { event_id: 2, actions: [] },
+  ]));
+  const first = f.options('first', '新建目标核对依赖', { sessionTools });
+  const answer = await routeAgentBotInput({ ...first, scope: ['answer'], dialogue: [] });
+  expect(answer).toMatchObject({ reply: 'OK', needsDecision: true, targets: [] });
+  const decisions = await routeAgentBotBatch([{ ...first, assistantReply: 'OK' },
+    f.options('second', '只交报告', { sessionTools, assistantReply: '只做检查。' })]);
+  expect(JSON.parse(f.calls[1]!).events.map((event: { assistantReply: string }) => event.assistantReply)).toEqual(['OK', '只做检查。']);
+  expect(decisions[0]).toMatchObject({ targets: [{ instruction: '核对文件，只交报告。' }] });
+  expect(decisions[1]).toMatchObject({ targets: [] });
+  expect(decisions.some(row => 'reply' in row && row.reply)).toBe(false);
+});
+
+it('never executes a write proposal in dialogue or forwards raw management text for a missing instruction', async () => {
+  const invalid = actionsBlock([{ tool: 'dispatch_task', new_goal: { kind: 'question', title: '核对' }, project_path: null }]);
+  const f = await classifier('OK\n' + invalid, 'OK\n' + invalid, invalid, invalid);
+  await expect(routeAgentBotInput(f.options('x', '检查', { sessionTools, dialogue: [] }))).rejects.toThrow();
+  await expect(routeAgentBotInput(f.options('y', '新建目标并委托', { sessionTools, assistantReply: 'OK' }))).rejects.toThrow();
+});
+
+it('repairs invalid goal-loop fields before storing the review and replays only the valid result', async () => {
+  const valid = { action: 'retry', summary: '还缺第二轮证据' };
+  const f = await classifier(actionsBlock([{ tool: 'submit_review', review: { ...valid, retryTarget: { sessionId: 'x' } } }]),
+    actionsBlock([{ tool: 'submit_review', review: valid }]));
+  const input = f.options('review-check', '', { sessionTools,
+    goalReview: { rootId: '运输', instructions: '核对', validate: readAgentBotGoalLoopDecision } });
+  expect(await routeAgentBotInput(input)).toMatchObject({ reply: JSON.stringify(valid) });
+  expect(await routeAgentBotInput(input)).toMatchObject({ reply: JSON.stringify(valid) });
+  expect(f.calls).toHaveLength(2);
 });
