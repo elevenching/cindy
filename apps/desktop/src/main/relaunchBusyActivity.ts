@@ -7,6 +7,7 @@ export interface RelaunchBusyActivitySources {
   anyPiSubagentRunning: () => boolean;
   anySchedulerRunRunning: () => Promise<boolean>;
   anyNonResumableSchedulerRunRunning?: () => Promise<boolean>;
+  anyAgentBotResultPending?: () => Promise<boolean>;
 }
 
 export interface RelaunchScheduleSessionStorage {
@@ -59,18 +60,35 @@ function readSyncRelaunchActivitySources(
   return hits;
 }
 
+async function readAsyncRelaunchActivityReasons(
+  sources: RelaunchBusyActivitySources,
+  options: { includeScheduler: boolean },
+): Promise<string[]> {
+  const reasons: string[] = [];
+  if (options.includeScheduler) {
+    try {
+      if (await sources.anySchedulerRunRunning()) reasons.push('scheduler-run-running');
+    } catch {
+      reasons.push('scheduler-run-probe-failed');
+    }
+  }
+  if (sources.anyAgentBotResultPending) {
+    try {
+      if (await sources.anyAgentBotResultPending()) reasons.push('agent-bot-result-pending');
+    } catch {
+      reasons.push('agent-bot-result-probe-failed');
+    }
+  }
+  return reasons;
+}
+
 export async function evaluateRelaunchBusyActivity(
   sources: RelaunchBusyActivitySources,
 ): Promise<RelaunchBusyActivity> {
   const firstPass = readSyncRelaunchActivitySources(sources);
   if (firstPass.length > 0) return { busy: true, reasons: firstPass };
 
-  const reasons: string[] = [];
-  try {
-    if (await sources.anySchedulerRunRunning()) reasons.push('scheduler-run-running');
-  } catch {
-    reasons.push('scheduler-run-probe-failed');
-  }
+  const reasons = await readAsyncRelaunchActivityReasons(sources, { includeScheduler: true });
 
   reasons.push(...readSyncRelaunchActivitySources(sources));
 
@@ -177,6 +195,10 @@ export async function evaluateUnattendedRelaunchBusyActivity(
     if (await sources.anySchedulerRunRunning()) return { busy: true, reasons: ['scheduler-run-running'] };
   } catch {
     return { busy: true, reasons: ['scheduler-run-probe-failed'] };
+  }
+
+  for (const reason of await readAsyncRelaunchActivityReasons(sources, { includeScheduler: false })) {
+    return { busy: true, reasons: [reason] };
   }
 
   const finalSyncReasons = [

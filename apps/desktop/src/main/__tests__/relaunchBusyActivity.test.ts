@@ -147,6 +147,24 @@ describe('evaluateRelaunchBusyActivity', () => {
     expect(r.busy).toBe(true);
     expect(r.reasons).toEqual(['session-in-turn']);
   });
+
+  it('待复核或待发布的 Agent Bot 结果会阻断等待式重启', async () => {
+    const r = await evaluateRelaunchBusyActivity({
+      ...idle,
+      anyAgentBotResultPending: async () => true,
+    });
+    expect(r.busy).toBe(true);
+    expect(r.reasons).toEqual(['agent-bot-result-pending']);
+  });
+
+  it('Agent Bot 结果探针失败时 fail closed', async () => {
+    const r = await evaluateRelaunchBusyActivity({
+      ...idle,
+      anyAgentBotResultPending: async () => { throw new Error('activity query failed'); },
+    });
+    expect(r.busy).toBe(true);
+    expect(r.reasons).toEqual(['agent-bot-result-probe-failed']);
+  });
 });
 
 describe('evaluateUnattendedRelaunchBusyActivity', () => {
@@ -170,6 +188,7 @@ describe('evaluateUnattendedRelaunchBusyActivity', () => {
     ['background-bash', { anyBackgroundBashRunning: () => true }],
     ['cindy-slot-async-job', { anyCindySlotJobRunning: () => true }],
     ['scheduler-run-running', { anySchedulerRunRunning: async () => true }],
+    ['agent-bot-result-pending', { anyAgentBotResultPending: async () => true }],
     ['pi-subagent', { anyPiSubagentRunningAsync: async () => true }],
   ] as const)('任一活动源命中 %s 时阻断自动重启', async (expectedReason, patch) => {
     const r = await evaluateUnattendedRelaunchBusyActivity({ ...unattendedIdle, ...patch });

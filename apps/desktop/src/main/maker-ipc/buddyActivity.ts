@@ -340,6 +340,39 @@ export async function listBuddyActivities(db: Db, sessionId: string, pending: (s
   })) };
 }
 
+function isPendingAgentBotResult(row: Pick<Row, 'status' | 'completionDeliveredAt' | 'contextRefsJson' | 'childSessionId'>,
+  pending: (sessionId: string) => boolean): boolean {
+  if (row.completionDeliveredAt !== null) return false;
+  let context: ActivityContext;
+  try {
+    context = JSON.parse(row.contextRefsJson) as ActivityContext;
+  } catch {
+    return false;
+  }
+  if (!context || typeof context !== 'object' || !context.duplex || context.manualClosedAt || context.cancellation) return false;
+  if (context.phase === 'completed' || row.status === 'completed') return true;
+  if (context.phase !== 'reviewing') return false;
+  if (row.childSessionId && pending(row.childSessionId)) return false;
+  if (context.directHeld || context.currentReply) return true;
+  const checkpoint = context.checkpoint;
+  if (!checkpoint || checkpoint.settled || checkpoint.routeBlocked || checkpoint.interrupted || checkpoint.deferredForOwnerInput) return false;
+  return checkpoint.ready === true;
+}
+
+export async function hasPendingAgentBotResult(db: Db, pending: (sessionId: string) => boolean = () => false): Promise<boolean> {
+  const rows = await db.select({
+    status: botDelegations.status,
+    completionDeliveredAt: botDelegations.completionDeliveredAt,
+    contextRefsJson: botDelegations.contextRefsJson,
+    childSessionId: botDelegations.childSessionId,
+  }).from(botDelegations)
+    .where(and(activityRows, isNull(botDelegations.completionDeliveredAt),
+      inArray(botDelegations.status, ['waiting', 'running', 'completed']),
+      sql`case when json_valid(${botDelegations.contextRefsJson}) then json_type(${botDelegations.contextRefsJson}, '$.duplex') = 'object' else 0 end`))
+    .limit(256);
+  return rows.some(row => isPendingAgentBotResult(row, pending));
+}
+
 export async function agentBotDispatchedSessions(db: Db, parent: string): Promise<string[]> {
   const owner = await getCanonical(db, parent);
   if (!owner || !await isAgentBotScopedTask(db, parent)) return [];

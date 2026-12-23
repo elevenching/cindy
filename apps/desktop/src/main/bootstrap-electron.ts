@@ -1213,6 +1213,7 @@ import {
   registerComputerUseIpc,
   restoreOrcaRemoteWorkersForCurrentOwner,
   recoverBuddyActivityDeliveryForCurrentOwner,
+  hasPendingAgentBotResultForCurrentOwner,
   retryOrcaRemoteWorkerReleases,
   stopOrcaRemoteWorkersForOwnerBoundary,
   isSessionTurnPendingCompletion,
@@ -5383,6 +5384,7 @@ function readRelaunchActivitySources(): RelaunchBusyActivitySources {
         getScheduleStorageIfInitialized(),
         listInTurnSessionIds(getMakerIfReady()),
       ),
+    anyAgentBotResultPending: () => hasPendingAgentBotResultForCurrentOwner(),
   };
 }
 

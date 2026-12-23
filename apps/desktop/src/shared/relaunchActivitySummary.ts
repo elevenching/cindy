@@ -15,6 +15,7 @@ const REASON_CATEGORY: Record<string, RelaunchActivityCategory> = {
   'cindy-slot-async-job': 'generation',
   'pi-subagent': 'subtask',
   'claude-background-activity': 'subtask',
+  'agent-bot-result-pending': 'subtask',
 };
 
 export interface RelaunchCompanionFact {

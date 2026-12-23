@@ -29,7 +29,7 @@ import type { AgentBotActivityCloseout } from '../../../shared/agentBotActivitie
 import { withSendToSessionLock } from '../sendToSessionLock.js';
 import { agentBotActivityRouteKey } from '../../../shared/botDmThread.js';
 import { BUDDY_ACTIVITY_CHECKPOINT_PREFIX } from '../../../shared/buddyActivity.js';
-import { createBuddyActivityService, isAgentBotExecutionAssignment, isQueuedAgentBotSupplement, buddyActivityReturnRoute, publishBuddyFollowUpReceipt, listBuddyActivities, noteBuddyActivityInteraction, projectDisplayNameFromPath, resolveBuddyProjectDispatchPlan, resolveBuddyProjectWorktreeBase } from '../buddyActivity.js';
+import { createBuddyActivityService, hasPendingAgentBotResult, isAgentBotExecutionAssignment, isQueuedAgentBotSupplement, buddyActivityReturnRoute, publishBuddyFollowUpReceipt, listBuddyActivities, noteBuddyActivityInteraction, projectDisplayNameFromPath, resolveBuddyProjectDispatchPlan, resolveBuddyProjectWorktreeBase } from '../buddyActivity.js';
 import type { BuddyActivityCommand } from '@cindy/mcps';
 
 vi.mock('../../i18n.desktop.js', () => ({ t: (key: string) =>
@@ -5073,4 +5073,41 @@ it('indexes historical duplex attachments within session/clearedAt boundaries an
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+it('reports pending Agent Bot result review and publication without treating delivered or user-blocked work as pending', async () => {
+  sqlite.exec(`INSERT INTO sessions(id,source,status) VALUES
+    ('exec-review','bot','active'), ('exec-publish','bot','active'), ('exec-blocked','bot','active'), ('exec-settled','bot','active');`);
+  const insert = sqlite.prepare(`INSERT INTO bot_delegations(id,requesting_bot_id,parent_session_id,child_session_id,
+    objective,status,completion_delivered_at,completed_at,created_at,updated_at,accepted_at,context_refs_json)
+    VALUES (?, 'bot', 'lead', ?, 'Goal', ?, ?, ?, 10, 10, 1, ?)`);
+  const context = (rootId: string, extra: Record<string, unknown> = {}) => JSON.stringify({
+    version: 1, phase: 'reviewing', duplex: { direct: true, rootId, inputIds: [rootId] },
+    checkpoint: { sessionId: 'lead', ready: true }, ...extra,
+  });
+  insert.run('activity:review', 'exec-review', 'waiting', null, null, context('review'));
+  expect(await hasPendingAgentBotResult(db)).toBe(true);
+  expect(await hasPendingAgentBotResult(db, sessionId => sessionId === 'exec-review')).toBe(false);
+
+  sqlite.prepare('UPDATE bot_delegations SET context_refs_json = ? WHERE id = ?')
+    .run(context('review', { checkpoint: { sessionId: 'lead', ready: true, settled: true } }), 'activity:review');
+  expect(await hasPendingAgentBotResult(db)).toBe(false);
+
+  insert.run('activity:publish', 'exec-publish', 'completed', null, 20, context('publish', { phase: 'completed',
+    publication: { sessionId: 'lead', text: 'Result', sourceRevision: 1 } }));
+  expect(await hasPendingAgentBotResult(db)).toBe(true);
+  sqlite.prepare('UPDATE bot_delegations SET completion_delivered_at = 21 WHERE id = ?').run('activity:publish');
+  expect(await hasPendingAgentBotResult(db)).toBe(false);
+
+  insert.run('activity:blocked', 'exec-blocked', 'waiting', null, null, context('blocked'));
+  expect(await hasPendingAgentBotResult(db, sessionId => sessionId === 'exec-blocked')).toBe(false);
+  sqlite.prepare("UPDATE bot_delegations SET context_refs_json = ?, status = 'completed', completed_at = 30 WHERE id = ?")
+    .run(context('blocked', { phase: 'completed' }), 'activity:blocked');
+  expect(await hasPendingAgentBotResult(db, sessionId => sessionId === 'exec-blocked')).toBe(true);
+
+  insert.run('activity:settled', 'exec-settled', 'failed', null, 40, context('settled', { phase: 'failed' }));
+  sqlite.prepare('DELETE FROM bot_delegations WHERE id = ?').run('activity:blocked');
+  sqlite.prepare('UPDATE bot_delegations SET status = ?, completion_delivered_at = ? WHERE id = ?')
+    .run('completed', 22, 'activity:publish');
+  expect(await hasPendingAgentBotResult(db)).toBe(false);
 });

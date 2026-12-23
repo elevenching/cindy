@@ -30,6 +30,7 @@ import { isReviewArtifactConfirmWebContentsId } from './reviewer/reviewArtifactC
 import { isCaptureWindowWebContents } from './remote-desktop/captureWindowRegistry.js';
 import { findLiveSecondaryWindowByContents } from './secondaryWindowRegistry.js';
 import { createGpuCrashTracker, recordGpuCrashLoopFallback } from './gpuRenderingPolicy.js';
+import { reapOwnCrashpadHandlers } from './crashpadHandlerCleanup.js';
 import {
   flushAttachedClientStorageSafely,
   getActiveAttachedClientData,
@@ -546,6 +547,19 @@ export function installQuitHandler(
         }
       } catch (err) {
         log.warn('flushStorageData threw', err);
+      }
+    },
+    'post-async',
+  );
+
+  onQuit(
+    'crashpad-handler',
+    () => {
+      try {
+        const reaped = reapOwnCrashpadHandlers({ database: app.getPath('crashDumps') });
+        if (reaped.length > 0) log.info(`reaped crashpad handlers: ${reaped.join(',')}`);
+      } catch (err) {
+        log.warn('failed to reap crashpad handler', err);
       }
     },
     'post-async',

@@ -149,7 +149,7 @@ import { FORWARDED_REQUEST_RECEIPT, verifiedOwnerRequestText, type AgentBotConti
 import { broadcastBotLinkedProjectsChanged } from './botLinkedProjectStore.js';
 import { onBotRemoteResourceChanged, scheduleBotRemoteResourceChangedForFollowedSession, scheduleBotRemoteResourceChangedForSession } from './botRemoteResourceInvalidation.js';
 import { onBotReadStateChanged } from './botReadStateStore.js';
-import { createBuddyActivityService, isAgentBotExecutionAssignment, isAgentBotExecutionScope, isCurrentAgentBotContinuationReview, isAgentBotScopedTask, isCancelledActivityInput, type ActivityStopTarget, type ActivityStopState, type DuplexCloseoutCheckpoint, isQueuedAgentBotSupplement, buddyActivityReturnRoute, publishBuddyFollowUpReceipt, listBuddyActivities, noteBuddyActivityInteraction, projectDisplayNameFromPath, readPersistedActivityTerminal, resolveBuddyProjectDispatchPlan, resolveBuddyProjectWorktreeBase, updateBuddyActivityObjective } from './buddyActivity.js';
+import { createBuddyActivityService, hasPendingAgentBotResult, isAgentBotExecutionAssignment, isAgentBotExecutionScope, isCurrentAgentBotContinuationReview, isAgentBotScopedTask, isCancelledActivityInput, type ActivityStopTarget, type ActivityStopState, type DuplexCloseoutCheckpoint, isQueuedAgentBotSupplement, buddyActivityReturnRoute, publishBuddyFollowUpReceipt, listBuddyActivities, noteBuddyActivityInteraction, projectDisplayNameFromPath, readPersistedActivityTerminal, resolveBuddyProjectDispatchPlan, resolveBuddyProjectWorktreeBase, updateBuddyActivityObjective } from './buddyActivity.js';
 import {
   archiveDeliveredBuddySessionDetail,
   createBuddyArchiveReconciler,
@@ -5468,6 +5468,17 @@ let recoverBuddyActivityDelivery: (() => void) | undefined;
 
 export function recoverBuddyActivityDeliveryForCurrentOwner(): void {
   recoverBuddyActivityDelivery?.();
+}
+
+export async function hasPendingAgentBotResultForCurrentOwner(): Promise<boolean> {
+  const snapshot = getCurrentDbClientSnapshot();
+  if (!snapshot || isAppSessionBoundaryPending()) return false;
+  try {
+    return await hasPendingAgentBotResult(snapshot.client.drizzle, buddyActivityPending);
+  } catch (error) {
+    log.warn('Agent Bot pending result check failed', error);
+    return false;
+  }
 }
 
 export const useBuddyActivityTool: BuddyActivityCallback = (context, command) => buddyActivityCallback
