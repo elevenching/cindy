@@ -278,3 +278,14 @@ it('continues with the original request identity when a second request interrupt
   expect(resumed.record.requestId).toBe('input-1');
   expect(f.receipts).toHaveLength(1);
 });
+
+it('keeps failed button attempts in activity state without posting to the conversation', async () => {
+  const f = fixture({ archive: 'busy', cleanup: 'failed' });
+  const request = { ...f.closeout, trigger: 'button' as const, sourceMessageId: undefined };
+  expect(await f.coordinator.run(request)).toMatchObject({ status: 'failed', error: 'busy' });
+  expect(f.state().lifecycle).toMatchObject({ phase: 'failed', error: 'busy' });
+  expect(f.receipts).toEqual([]);
+  f.finishArchive();
+  expect(await f.coordinator.run(request)).toMatchObject({ status: 'archived' });
+  expect(f.receipts.map(item => item.kind)).toEqual(['success']);
+});

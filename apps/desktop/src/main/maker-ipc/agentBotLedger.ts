@@ -348,10 +348,17 @@ export async function readAgentBotControlSource(
     || binding.targets && roots.some(id => parallelBuddyTarget(binding, id)?.state !== 'running')) return;
   const pinned = readAgentBotInputBody(row.content).activityRootId;
   if (pinned && (roots.length !== 1 || roots[0] !== pinned)) return;
+  const compatibleArchive = delivered && target?.afterDeliveryPending && target.afterDelivery === 'closeout_and_archive'
+    ? sql`coalesce(${duplexState} = 'failed'
+        and json_extract(duplex_target.value, '$.intent') = 'archive_only'
+        and json_extract(duplex_target.value, '$.failureReason') = 'closeout_required'
+        and json_extract(duplex_target.value, '$.pendingControl') is null
+        and json_extract(duplex_target.value, '$.afterDelivery') is null, 0)`
+    : sql`0`;
   const [later] = await owner.db.select({ id: messages.clientId }).from(messages)
     .where(and(visible, gt(position, row.position), or(
       sql`json_extract(${duplexMetaJson}, '$.buddyParallel.state') = 'accepted'`,
-      sql`exists (select 1 from ${duplexTargets} where ${inArray(duplexRoot, [...roots])})`))).limit(1);
+      sql`exists (select 1 from ${duplexTargets} where ${inArray(duplexRoot, [...roots])} and not (${compatibleArchive}))`))).limit(1);
   owner.assertCurrent();
   if (later) return;
   if (delivered && target) return { text: extractPlainText(row.content), pinned, target };

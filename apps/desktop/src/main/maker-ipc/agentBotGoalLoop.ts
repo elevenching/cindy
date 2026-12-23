@@ -148,6 +148,7 @@ export interface AgentBotGoalLoopPorts {
     signal: AbortSignal;
   }): Promise<AgentBotGoalLoopCloseoutOutcome>;
   retry(input: { loop: AgentBotGoalLoop; facts: AgentBotGoalLoopFacts; signal: AbortSignal }): Promise<AgentBotGoalLoopRetryOutcome>;
+  settle?(loop: AgentBotGoalLoop): Promise<void>;
   releaseRuntime?(input: { loop: AgentBotGoalLoop; facts: AgentBotGoalLoopFacts; signal: AbortSignal }): Promise<void>;
   publish(input: { loop: AgentBotGoalLoop; facts?: AgentBotGoalLoopFacts; key: string; text: string }): Promise<void>;
   signal: AbortSignal;
@@ -157,7 +158,7 @@ export interface AgentBotGoalLoopPorts {
 const INTERMEDIATE_BLOCKERS = new Set([
   'recycle', 'window_unready', 'unarchived', 'runtime', 'changed', 'pending',
   'delivery_visibility_pending', 'stale_continuation', 'stale_closeout_receipt', 'stale_receipt_version',
-  'closeout_continuation_active', 'closeout_failed', 'archive_failed',
+  'closeout_continuation_active', 'closeout_failed', 'archive_failed', 'inspection', 'closeout_required',
 ]);
 
 export function isIntermediateAgentBotGoalLoopBlocker(code: string): boolean {
@@ -227,12 +228,14 @@ export async function readAgentBotGoalLoop(owner: Pick<AgentBotGoalLoopOwner, 'd
 }
 
 export async function writeAgentBotGoalLoop(owner: AgentBotGoalLoopOwner, sessionId: string, rootId: string,
-  loop: AgentBotGoalLoop): Promise<boolean> {
+  loop: AgentBotGoalLoop, requireActiveSource = false): Promise<boolean> {
   const path = goalLoopMetadataPath(rootId);
   const [row] = await drizzleForWrite(owner.client, owner.assertCurrent).update(messages)
     .set({ agentMeta: sql`json_set(${duplexMetaJson}, ${path}, json(${JSON.stringify(loop)}))` })
     .where(and(eq(messages.sessionId, sessionId), eq(messages.role, 'user'),
       isNull(messages.rewindAt), duplexSurface,
+      requireActiveSource ? sql`json_extract(${duplexMetaJson}, ${path + '.sourceInputId'}) = ${loop.sourceInputId}
+        and json_extract(${duplexMetaJson}, ${path + '.state'}) not in ('satisfied', 'cancelled')` : undefined,
       sql`exists (select 1 from ${duplexTargets} where ${duplexRoot} = ${rootId} and ${duplexRootInput} = ${messages.clientId} and ${duplexState} <> 'accepted')`,
       sql`exists (select 1 from ${sessions} where ${sessions.id} = ${messages.sessionId}
         and ${sessions.status} = 'active'
@@ -299,7 +302,7 @@ export async function listOpenAgentBotGoalLoops(db: AgentBotGoalLoopOwner['db'])
   const rows = await db.select({ sessionId: messages.sessionId, clientId: messages.clientId, meta: messages.agentMeta })
     .from(messages).innerJoin(sessions, eq(sessions.id, messages.sessionId))
     .where(and(eq(messages.role, 'user'), isNull(messages.rewindAt), eq(sessions.status, 'active'),
-      duplexSurface,
+      sql`(${sessions.clearedAt} is null or ${messages.createdAt} > ${sessions.clearedAt})`, duplexSurface,
       sql`(json_extract(${duplexMetaJson}, '$.agentBotGoalLoop') is not null
         or json_extract(${duplexMetaJson}, '$.agentBotGoalLoopByRoot') is not null)`));
   const result: { sessionId: string; rootId: string; loop: AgentBotGoalLoop }[] = [];
@@ -468,6 +471,16 @@ function closeoutSatisfied(loop: AgentBotGoalLoop, facts: AgentBotGoalLoopFacts)
   return false;
 }
 
+function canResumeCloseout(loop: AgentBotGoalLoop, facts: AgentBotGoalLoopFacts) {
+  const { decision, blockers, closeoutAttempts } = loop.progress;
+  if (decision !== 'closeout' && decision !== 'closeout_and_archive') return false;
+  if (!blockers?.length || closeoutAttempts >= MAX_AGENT_BOT_GOAL_LOOP_CLOSEOUT_ATTEMPTS
+    || facts.busy || !deliveredExecutionFacts(facts)) return false;
+  if (!blockers.every(({ code }) => isIntermediateAgentBotGoalLoopBlocker(code)
+    || code === 'execution_failed' || code === 'busy' || code === 'unrouted_input')) return false;
+  return authorizeAgentBotGoalLoopDecision(loop, { action: decision, summary: '' }, facts).ok;
+}
+
 function failureSummary(loop: AgentBotGoalLoop, facts: AgentBotGoalLoopFacts, fallback?: string) {
   if (fallback?.trim()) return fallback.trim().slice(0, 300);
   const blockers = facts.closeoutBlockers.map(blocker => blocker.code).join(', ');
@@ -480,12 +493,12 @@ export function createAgentBotGoalLoopRuntime(ports: AgentBotGoalLoopPorts) {
   const jobs = new Map<string, Promise<void>>();
   const dirty = new Set<string>();
   const scheduled = new Set<string>();
+  const waitingForIdle = new Map<string, string[]>();
+  class SupersededGoal extends Error {}
   const keyFor = (rootId: string) => JSON.stringify([sessionId, rootId]);
 
   async function save(loop: AgentBotGoalLoop): Promise<AgentBotGoalLoop> {
-    if (!await writeAgentBotGoalLoop(owner, sessionId, loop.rootId, loop)) {
-      throw new Error('Agent Bot goal loop record changed.');
-    }
+    if (!await writeAgentBotGoalLoop(owner, sessionId, loop.rootId, loop, true)) throw new SupersededGoal();
     return loop;
   }
 
@@ -511,6 +524,7 @@ export function createAgentBotGoalLoopRuntime(ports: AgentBotGoalLoopPorts) {
 
   async function satisfy(loop: AgentBotGoalLoop, facts: AgentBotGoalLoopFacts, summary?: string) {
     const at = now();
+    await ports.settle?.(loop);
     const key = `satisfied:${facts.archived ? 'archived' : 'closed'}`;
     const events = loop.events.some(event => event.key === key) ? loop.events : [...loop.events, {
       key, kind: 'closeout_result' as const, at,
@@ -673,6 +687,7 @@ export function createAgentBotGoalLoopRuntime(ports: AgentBotGoalLoopPorts) {
   async function advanceStep(rootId: string): Promise<void> {
     if (ports.signal.aborted) return;
     owner.assertCurrent();
+    waitingForIdle.delete(rootId);
     let loop = await readAgentBotGoalLoop(owner, sessionId, rootId);
     if (!loop) loop = await ensureFromRoot(rootId);
     if (!loop || loop.state === 'satisfied' || loop.state === 'cancelled') return;
@@ -687,6 +702,10 @@ export function createAgentBotGoalLoopRuntime(ports: AgentBotGoalLoopPorts) {
       await satisfy(loop, facts, facts.closeout?.summary);
       return;
     }
+    if (facts.busy || facts.unroutedInputs) {
+      waitingForIdle.set(rootId, [sessionId, ...facts.executions.map(entry => entry.sessionId)]);
+    }
+    if (facts.executionState === 'pending' || facts.executionState === 'none') return;
     const observed = deriveAgentBotGoalLoopEvent(loop, facts, now());
     if (observed) {
       const appended = appendAgentBotGoalLoopEvent(loop, observed);
@@ -700,9 +719,13 @@ export function createAgentBotGoalLoopRuntime(ports: AgentBotGoalLoopPorts) {
         });
       }
     }
-    const terminal = [...loop.events].reverse().find(event => ['delivery', 'failed', 'interrupted', 'missing_receipt', 'delivery_visibility_pending'].includes(event.kind));
+    const kind = facts.executionState === 'delivered' ? 'delivery' : facts.executionState;
+    const terminal = loop.events.find(event => event.key === `${kind}:${facts.executionKey}`);
     if (!terminal) return;
-    if (loop.state === 'waiting_user' && loop.progress.decisionEventKey === terminal.key) return;
+    if (loop.progress.decisionEventKey === terminal.key) {
+      if (loop.state === 'waiting_delivery') return;
+      if (loop.state === 'waiting_user' && !canResumeCloseout(loop, facts)) return;
+    }
     await decideAndAct(loop, facts, terminal, ports.signal);
   }
 
@@ -737,7 +760,7 @@ export function createAgentBotGoalLoopRuntime(ports: AgentBotGoalLoopPorts) {
     try {
       await advanceStep(rootId);
     } catch (error) {
-      if (ports.signal.aborted) return;
+      if (ports.signal.aborted || error instanceof SupersededGoal) return;
       ports.warn?.(error);
       await recordAdvanceFailure(rootId, error);
     }
@@ -796,5 +819,12 @@ export function createAgentBotGoalLoopRuntime(ports: AgentBotGoalLoopPorts) {
     }
   }
 
-  return { ensure, recordEvent, schedule, scheduleDelayed, advance, recover, idle: () => Promise.all([...jobs.values()]) };
+  function wakeIdle(session: string) {
+    if (ports.signal.aborted) return;
+    for (const [rootId, sessions] of waitingForIdle) {
+      if (sessions.includes(session)) schedule(rootId);
+    }
+  }
+
+  return { ensure, recordEvent, schedule, scheduleDelayed, advance, recover, wakeIdle, idle: () => Promise.all([...jobs.values()]) };
 }

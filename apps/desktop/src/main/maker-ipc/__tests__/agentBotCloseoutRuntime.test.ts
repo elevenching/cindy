@@ -3,7 +3,7 @@ import { expect, it, vi } from 'vitest';
 import { canRetryWindowBlockedCloseout, closeoutInventoryBlockers, closeoutProjectsForRoot, createAgentBotCloseoutRuntime, readCloseoutResumeReceipt, recoverStagedActivityCloseout, type CloseoutExecution } from '../agentBotCloseoutRuntime.js';
 import { patchAgentBotTarget } from '../agentBotLedger.js';
 import type { Session } from '@cindy/maker-core';
-import { formatDeliveredCloseoutNotice, mergeAgentBotCloseoutText, releaseAgentBotActivityRuntime } from '../agentBotActivityCloseout.js';
+import { shouldPublishCloseoutResult, formatDeliveredCloseoutNotice, mergeAgentBotCloseoutText, releaseAgentBotActivityRuntime } from '../agentBotActivityCloseout.js';
 
 it('keeps closeout projects scoped to the requested activity root', () => {
   const projects = [{ rootId: 'current', sessionId: 'own' }, { rootId: 'other', sessionId: 'foreign' }];
@@ -333,4 +333,12 @@ it('lets host closeout clean safe intermediates while preserving real blockers',
     { sessionId: 'stale', reason: 'recycle' },
     { sessionId: 'lane', reason: 'recycle' },
   ]);
+});
+
+it('leaves button failures in the activity panel and automatic retries with the goal loop', () => {
+  expect(shouldPublishCloseoutResult(false)).toBe(false);
+  expect(shouldPublishCloseoutResult(false, 'source', true)).toBe(false);
+  expect(shouldPublishCloseoutResult(false, 'source')).toBe(true);
+  expect(shouldPublishCloseoutResult(true, 'source', true)).toBe(true);
+  expect(shouldPublishCloseoutResult(true)).toBe(true);
 });

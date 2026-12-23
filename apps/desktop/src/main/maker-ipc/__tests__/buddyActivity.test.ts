@@ -4736,7 +4736,7 @@ it('retains the old report protocol for direct execution and marks missing repor
   expect(f.lane).not.toHaveBeenCalled();
 });
 
-async function directCloseoutFixture() {
+async function directCloseoutFixture(laneSessionId = 'lane-A') {
   const f = await directFixture();
   const sendDuplexContinuation = vi.fn<NonNullable<Parameters<typeof f.service.appendDuplexGoals>[2]['sendDuplexContinuation']>>(async ({ childSessionId }) =>
     ({ ok: true as const, targetSessionId: childSessionId }));
@@ -4748,7 +4748,7 @@ async function directCloseoutFixture() {
   expect(await f.service.resolveDirectResult(initial, '我核对好了。', ports)).toBe(true);
   const delivered = mustRead(await f.service.run({ sessionId: f.task.sessionId }, { action: 'read' }, ports));
   expect(delivered.phase).toBe('completed');
-  const authorization = { closeoutId: 'closeout-A', laneSessionId: 'lane-A', permissionMode: 'ask', sourceClientId: 'finish' };
+  const authorization = { closeoutId: 'closeout-A', laneSessionId, permissionMode: 'ask', sourceClientId: 'finish' };
   expect(await f.service.appendDuplexGoals({
     id: f.task.id, parentSessionId: 'lead', childSessionId: f.task.sessionId, rootId: 'A', inputIds: [], sourceClientId: 'finish',
   }, 'Verify and finish the direct execution', ports, undefined, {
@@ -5164,4 +5164,51 @@ it('reports pending Agent Bot result review and publication without treating del
   sqlite.prepare('UPDATE bot_delegations SET status = ?, completion_delivered_at = ? WHERE id = ?')
     .run('completed', 22, 'activity:publish');
   expect(await hasPendingAgentBotResult(db)).toBe(false);
+});
+
+it('returns a stranded direct closeout report to review once without claiming delivery', async () => {
+  const { f, ports, continuationInputId, assigned } = await directCloseoutFixture('lead');
+  const reported = mustRead(await f.service.run({ sessionId: f.task.sessionId, inputId: continuationInputId }, {
+    action: 'report', activity_id: f.task.id, expected_revision: assigned.revision, phase: 'completed',
+    progress: '已完成核对', conclusion: '已核对原交付', evidence: '核对交付物和暂存登记',
+  }, ports));
+  await f.service.onTerminal({ sessionId: f.task.sessionId, inputId: continuationInputId,
+    senderSessionId: 'lead', outcome: 'completed', blocked: () => false }, ports);
+  expect(ports.resumeDuplexCloseout).toHaveBeenCalledOnce();
+  const restart = createBuddyActivityService();
+  let live = true;
+  await restart.recoverDelivery({ ...ports, hasLiveCheckpoint: () => live }, () => { throw new Error('Recovery failed'); });
+  const fallback = ports.resumeDuplexCloseout.mock.calls.at(-1)![1];
+  expect(await fallback()).toMatchObject({ ok: false });
+  expect(f.review).toHaveBeenCalledOnce();
+  live = false;
+  expect(await fallback()).toMatchObject({ ok: true });
+  expect(await fallback()).toMatchObject({ ok: false });
+  expect(f.review).toHaveBeenCalledTimes(2);
+  const result = f.review.mock.calls.at(-1)![0];
+  expect(result).toMatchObject({ revision: reported.revision, failed: false, conclusion: '已核对原交付' });
+  const [pending] = await restart.listDuplexProjects('lead', ports);
+  expect(pending?.delivery).toBeUndefined();
+  expect(pending?.closeoutContinuation).toBeUndefined();
+  expect(await restart.resolveDirectResult(result, '已核验本次结果', ports)).toBe(true);
+  const [settled] = await restart.listDuplexProjects('lead', ports);
+  expect(settled?.delivery).toBeDefined();
+  expect(settled?.view.phase).toBe('completed');
+});
+
+it('keeps pending archive authority through a failed archive prerequisite only', async () => {
+  const owner = { db, assertCurrent() {} };
+  const add = (id: string, state: string, extra: object) => sqlite.prepare(
+    "INSERT INTO messages(id,session_id,client_id,role,content,agent_meta,created_at) VALUES (?,'lead',?,'user','request',?,100)",
+  ).run(id, id, JSON.stringify({ buddyParallel: { rootId: 'work', surface: 'agent-duplex', state, targets: [
+    { rootId: 'work', state, ...extra },
+  ] } }));
+  const read = (permissionMode = 'ask') =>
+    readAgentBotControlSource(owner, 'lead', null, 'source', ['work'], { permissionMode });
+  add('source', 'completed', { afterDelivery: 'closeout_and_archive', afterDeliveryPermission: 'ask', afterDeliveryPending: true });
+  add('archive', 'failed', { intent: 'archive_only', failureReason: 'closeout_required' });
+  expect((await read())?.target?.afterDelivery).toBe('closeout_and_archive');
+  expect(await read('auto')).toBeUndefined();
+  add('cancel', 'completed', { intent: 'cancel' });
+  expect(await read()).toBeUndefined();
 });

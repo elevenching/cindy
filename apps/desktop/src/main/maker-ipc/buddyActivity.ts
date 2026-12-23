@@ -836,7 +836,21 @@ async function sendCheckpoint(ports: ReceiptPorts, row: Row,
         || !await checkpointRecipientMatches(ports, current, target, closeoutContinuation ?? null)) {
         return fail('CONFLICT', 'The closeout checkpoint changed.');
       }
-      await settleUnresolvedDuplexCheckpoint(ports, current, readContext(current), clientId, closeoutContinuation ?? null);
+      const latest = readContext(current);
+      if (closeoutContinuation && ports.scheduleDirectReview && latest.checkpoint?.ready
+        && latest.phase === 'reviewing' && latest.reportHash && latest.conclusion && !latest.checkpoint.nativeFailure) {
+        if (current.contextRefsJson !== row.contextRefsJson || ports.pending(executionId)
+          || ports.hasLiveCheckpoint?.(target, clientId, coordination)) {
+          return fail('CONFLICT', 'The closeout checkpoint changed.');
+        }
+        const released = { ...latest, closeoutContinuation: undefined };
+        const result = directResult(current, released);
+        if (!result) return fail('CONFLICT', 'The direct result changed.');
+        await updateActivity(ports, current, { contextRefsJson: JSON.stringify(released) });
+        ports.scheduleDirectReview(result);
+        return { ok: true, targetSessionId: target };
+      }
+      await settleUnresolvedDuplexCheckpoint(ports, current, latest, clientId, closeoutContinuation ?? null);
       return { ok: true, targetSessionId: target };
     }
     return ports.send({ sessionId: target, ...(context.duplex && { silent: true as const }), message: context.duplex

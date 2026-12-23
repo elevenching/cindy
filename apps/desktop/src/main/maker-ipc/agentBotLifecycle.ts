@@ -206,7 +206,7 @@ export function createAgentBotLifecycleCoordinator(ports: AgentBotLifecyclePorts
       context = { ...base, record: failed };
       await ports.persist(context, failed).catch(() => false);
       const text = ports.failureText(context, failed, reason);
-      if (request.publishReceipt) {
+      if (request.publishReceipt && record.trigger !== 'button') {
         await ports.publishReceipt(context, failed, 'failure', text).catch(() => undefined);
       }
       if (request.trigger === 'recovery' && failed.sourceMessageId) {

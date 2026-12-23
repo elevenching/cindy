@@ -58,6 +58,10 @@ export function mergeAgentBotCloseoutText(work: string, closeout: string): strin
   return [delivery, report].filter(Boolean).join('\n\n');
 }
 
+export function shouldPublishCloseoutResult(completed: boolean, sourceId?: string, afterDelivery?: boolean): boolean {
+  return completed || Boolean(sourceId && !afterDelivery);
+}
+
 export function formatDeliveredCloseoutNotice(work: string, notice: string, succeeded: boolean): string {
   const status = notice.trim();
   if (succeeded) return [work.trim(), status].filter(Boolean).join('\n\n');

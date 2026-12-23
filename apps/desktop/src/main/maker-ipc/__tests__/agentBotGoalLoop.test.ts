@@ -937,3 +937,94 @@ it('stops retrying persistent runtime busy after the bounded closeout budget and
   });
   expect(runtime.publish).toHaveBeenCalledTimes(1);
 });
+
+it('resumes a legacy waiting closeout when the same failed event now has verified deliveries', async () => {
+  insertGoal({ afterDelivery: 'closeout_and_archive' });
+  await seedLoop();
+  let facts = baseFacts({ executionState: 'failed' });
+  const review = vi.fn(async () => JSON.stringify({ action: 'closeout_and_archive', summary: '核对交付后归档' }));
+  const closeout = vi.fn(async () => ({ status: 'archived' as const, archived: true }));
+  const ports = { facts: async () => facts, review, closeout };
+  await runtimeFor(ports).runtime.advance(ROOT);
+  expect(await readAgentBotGoalLoop(owner(), 'lead', ROOT)).toMatchObject({
+    state: 'waiting_user', progress: { blockers: [{ code: 'execution_failed' }] },
+  });
+  facts = deliveredFacts({ executionState: 'failed', closeoutBlockers: [{ code: 'files' }] });
+  const reopened = runtimeFor(ports);
+  await reopened.runtime.advance(ROOT);
+  expect(closeout).not.toHaveBeenCalled();
+  facts = deliveredFacts({ executionState: 'failed', closeoutBlockers: [{ code: 'inspection' }] });
+  await reopened.runtime.recover();
+  await reopened.runtime.idle();
+  await reopened.runtime.advance(ROOT);
+  expect(closeout).toHaveBeenCalledOnce();
+  expect(review).toHaveBeenCalledOnce();
+  expect(reopened.publish).not.toHaveBeenCalled();
+  expect(await readAgentBotGoalLoop(owner(), 'lead', ROOT)).toMatchObject({ state: 'satisfied' });
+});
+
+it('does not replay a retry while awaiting a new execution result', async () => {
+  insertGoal({ afterDelivery: 'closeout_and_archive' });
+  await seedLoop();
+  const facts = baseFacts({ executionState: 'failed', canRetry: true });
+  const review = vi.fn(async () => JSON.stringify({ action: 'retry', summary: '继续执行' }));
+  const run = runtimeFor({ facts: async () => facts, review, closeout: vi.fn() });
+  await run.runtime.advance(ROOT);
+  await run.runtime.advance(ROOT);
+  facts.executionState = 'pending';
+  await run.runtime.advance(ROOT);
+  expect(review).toHaveBeenCalledOnce();
+  expect(run.retry).toHaveBeenCalledOnce();
+  expect(run.publish).not.toHaveBeenCalled();
+});
+
+it('does not override explicit user decisions during restart recovery', async () => {
+  insertGoal({ afterDelivery: 'closeout_and_archive' });
+  await seedLoop();
+  const review = vi.fn(async () => JSON.stringify({ action: 'wait_user', summary: '需要你确认交付范围' }));
+  const closeout = vi.fn();
+  const ports = { facts: async () => deliveredFacts(), review, closeout };
+  await runtimeFor(ports).runtime.advance(ROOT);
+  const reopened = runtimeFor(ports);
+  await reopened.runtime.recover();
+  await reopened.runtime.idle();
+  expect(closeout).not.toHaveBeenCalled();
+  expect(review).toHaveBeenCalledOnce();
+  expect(reopened.publish).not.toHaveBeenCalled();
+});
+
+it('rechecks a blocked input when its session becomes idle and settles the pending intent once', async () => {
+  insertGoal({ afterDelivery: 'closeout_and_archive' });
+  await seedLoop();
+  const facts = deliveredFacts({ unroutedInputs: true });
+  const closeout = vi.fn(async () => ({ status: 'archived' as const, archived: true }));
+  const settle = vi.fn(async () => undefined);
+  const { runtime } = runtimeFor({ facts: async () => facts, settle, closeout,
+    review: async () => JSON.stringify({ action: 'closeout_and_archive', summary: '收尾归档' }) });
+  await runtime.advance(ROOT);
+  facts.unroutedInputs = false;
+  runtime.wakeIdle('unrelated');
+  await runtime.idle();
+  expect(closeout).not.toHaveBeenCalled();
+  runtime.wakeIdle('lead');
+  await runtime.idle();
+  runtime.wakeIdle('lead');
+  await runtime.idle();
+  expect(closeout).toHaveBeenCalledOnce();
+  expect(settle).toHaveBeenCalledOnce();
+});
+
+it('never applies an old decision after the goal is cancelled during review', async () => {
+  insertGoal({ afterDelivery: 'closeout_and_archive' });
+  await seedLoop();
+  const closeout = vi.fn();
+  const run = runtimeFor({ facts: async () => deliveredFacts(), closeout,
+    review: async () => {
+      await cancelAgentBotGoalLoop(owner(), 'lead', ROOT);
+      return JSON.stringify({ action: 'closeout_and_archive', summary: '收尾归档' });
+    } });
+  await run.runtime.advance(ROOT);
+  expect(closeout).not.toHaveBeenCalled();
+  expect(run.publish).not.toHaveBeenCalled();
+  expect(await readAgentBotGoalLoop(owner(), 'lead', ROOT)).toMatchObject({ state: 'cancelled' });
+});
