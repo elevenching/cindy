@@ -8,6 +8,14 @@ import type { AgentBotActivityCloseout, AgentBotCloseoutItem } from '../../../sh
 
 const scope = { parentSessionId: 'canonical', rootId: 'original-activity', sessionId: 'execution' };
 
+it('preserves registered temporary contents of protected retained executions', async () => {
+  const item = { sessionId: scope.sessionId, title: 'execution' };
+  const retained = { ...item, state: 'retained', reason: 'protected' } as const;
+  const result = await reconcileAgentBotCloseoutTemporaries([retained, { ...item, resource: 'temporary', state: 'pending' }],
+    [scope.sessionId], async () => { throw new Error('Protected files must not be recycled'); });
+  expect(result).toEqual([retained, { ...retained, resource: 'temporary' }]);
+});
+
 it('registers normal and continued assignments, reclaims only disposable output, and publishes the scoped result', async () => {
   const fixture = await mkdtemp(join(tmpdir(), 'bot-temporary-closeout-'));
   const owner = { root: join(fixture, 'host-owned'), registryRoot: join(fixture, 'registry'), assertCurrent() {} };

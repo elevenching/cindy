@@ -12,7 +12,7 @@ import { applyManualAcpRebuild, pendingAcpRebuild } from '../manualAcpRebuild.js
 import { assertMemberFence, memberFenceVersion } from '../../device-link/memberWriteFence.js';
 import { updateOrcaIdentity, markOrcaMemberRole, promoteOrcaSideChatLead } from '../worker/opHandlers/orcaMemberTx.js';
 import { archiveIdleAgentBotActivity } from '../worker/opHandlers/agentBotIdleArchiveTx.js';
-import { BUDDY_ARCHIVE_GUARD_SQL, EXECUTION_ID } from '../../task-management/buddyArchiveGuard.js';
+import { BUDDY_ALREADY_ARCHIVED_SQL, BUDDY_ARCHIVE_GUARD_SQL, EXECUTION_ID } from '../../task-management/buddyArchiveGuard.js';
 import { runReviewStartTransaction } from '../worker/opHandlers/reviewStartReceiptTx.js';
 import { REVIEW_SOURCE_LEASE_CLIENT_ID, reviewSourceLeaseToken } from '../../reviewer/reviewSourceLease.js';
 import { readReviewRunOwner } from '../../../shared/reviewRun.js';
@@ -128,6 +128,7 @@ const CLOSE_SHARED_TASKS_FOR_SESSION_SQL = ${JSON.stringify(CLOSE_SHARED_TASKS_F
 const PROJECT_ARCHIVE_GUARD_SQL = ${JSON.stringify(PROJECT_ARCHIVE_GUARD_SQL)};
 const IDLE_ARCHIVE_GUARD_SQL = ${JSON.stringify(IDLE_ARCHIVE_GUARD_SQL)};
 const EXECUTION_ID = ${JSON.stringify(EXECUTION_ID)};
+const BUDDY_ALREADY_ARCHIVED_SQL = ${JSON.stringify(BUDDY_ALREADY_ARCHIVED_SQL)};
 const archiveIdleAgentBotActivity = ${archiveIdleAgentBotActivity.toString()};
 const BUDDY_ARCHIVE_GUARD_SQL = ${JSON.stringify(BUDDY_ARCHIVE_GUARD_SQL)};
 const isBotGroupIdleArchiveEligible = ${isBotGroupIdleArchiveEligible.toString()};
@@ -632,7 +633,7 @@ function dispatchTransaction(readyDb, payload, admitted) {
       return sessionsRenameTitles(readyDb, request.args);
     case 'sessions.setStatus':
       return sessionsSetStatus(readyDb, request.args);
-    case 'agentBot.archiveIdle': return archiveIdleAgentBotActivity(readyDb, request.args, BUDDY_ARCHIVE_GUARD_SQL, EXECUTION_ID);
+    case 'agentBot.archiveIdle': return archiveIdleAgentBotActivity(readyDb, request.args, BUDDY_ARCHIVE_GUARD_SQL, EXECUTION_ID, BUDDY_ALREADY_ARCHIVED_SQL);
     case 'sessions.setTerminalStatus':
       return sessionsSetTerminalStatus(readyDb, request.args);
     case 'recentWorkdirs.mergeWindowsIdentity':

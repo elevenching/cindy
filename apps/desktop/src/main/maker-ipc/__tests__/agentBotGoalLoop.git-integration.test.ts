@@ -9,7 +9,7 @@ import { createDrizzleProxy } from '../../localDb/client/drizzleProxy.js';
 import type { DbClient } from '../../localDb/client/DbClient.js';
 import type { DbTransport } from '../../localDb/client/DbTransport.js';
 import { archiveIdleAgentBotActivity } from '../../localDb/worker/opHandlers/agentBotIdleArchiveTx.js';
-import { BUDDY_ARCHIVE_GUARD_SQL, EXECUTION_ID } from '../../task-management/buddyArchiveGuard.js';
+import { BUDDY_ALREADY_ARCHIVED_SQL, BUDDY_ARCHIVE_GUARD_SQL, EXECUTION_ID } from '../../task-management/buddyArchiveGuard.js';
 import { gitExec } from '../../worktree/gitExec.js';
 import type { WorktreeMeta } from '../../worktree/types.js';
 import * as worktreeStore from '../../worktree/worktreeStore.js';
@@ -264,7 +264,7 @@ async function createIntegration(options: {
       parent: 'lead', botId: 'bot', rootId: ROOT, rootInputId: ROOT, rootMeta, clearedAt: null, lane: null,
       cutoff: Date.now(), manual: true, finishSessions: [executionSession], closeoutRevision: item.inputRevision,
       completeInputIds: [], executions: [],
-    }, BUDDY_ARCHIVE_GUARD_SQL, EXECUTION_ID);
+    }, BUDDY_ARCHIVE_GUARD_SQL, EXECUTION_ID, BUDDY_ALREADY_ARCHIVED_SQL);
     if (!archived.archived) {
       return { status: 'failed' as const, archived: false, blockers: [{ code: 'archive_failed' }],
         summary: '归档前置条件尚未满足。' };

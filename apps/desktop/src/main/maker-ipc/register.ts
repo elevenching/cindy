@@ -196,7 +196,7 @@ import { cleanupSessionRuntimeForTerminalStatus } from '../localDb/sessionRuntim
 import { readAgentBotArchiveTime, readAgentBotCloseoutReceipt, readAgentBotActivityInbox, readAgentBotLifecycle, readAgentBotLifecycles, writeAgentBotActivityCloseout, writeAgentBotActivityLifecycle } from './agentBotActivityInbox.js';
 import { archiveLifecyclePrecondition, createAgentBotLifecycleCoordinator, isRecoverableStaleCloseout, AgentBotLifecycleInterrupted, type AgentBotLifecyclePorts, type AgentBotLifecycleRequest, type AgentBotLifecycleResult } from './agentBotLifecycle.js';
 import { isAgentBotActivityInputId, MAX_AGENT_BOT_ACTIVITY_QUERY_ROOTS, type AgentBotActivityArchiveResult, type AgentBotActivityCloseout, type AgentBotActivityItem, type AgentBotActivityLifecycle, type AgentBotActivityQuery, type AgentBotCloseoutItem } from '../../shared/agentBotActivities.js';
-import { AgentBotCloseoutBlocked, buildAgentBotCloseoutContinuationPrompt, classifyCloseoutExecutionResult, cleanupCloseoutWorktree, detectProjectCloseoutSkill, formatDeliveredCloseoutNotice, shouldPublishCloseoutResult, hasExternalCloseoutSend, inspectCloseoutMainWorkspace, inspectCloseoutWorktree, isCloseoutWorktreeDirectoryMissing, keepCloseoutWorktree, mergeAgentBotCloseoutText, pruneCloseoutWorktreeRegistration, reconcileAgentBotCloseoutTemporaries, reconcileCloseoutItemsAfterArchive, releaseAgentBotActivityRuntime, removeMergedCloseoutBranch, verifyCloseoutRecycle } from './agentBotActivityCloseout.js';
+import { AgentBotCloseoutBlocked, buildAgentBotCloseoutContinuationPrompt, classifyCloseoutExecutionResult, cleanupCloseoutWorktree, detectProjectCloseoutSkill, formatDeliveredCloseoutNotice, shouldPublishCloseoutResult, hasExternalCloseoutSend, inspectCloseoutMainWorkspace, inspectCloseoutWorktree, isCloseoutWorktreeDirectoryMissing, isProtectedCloseoutRetention, keepCloseoutWorktree, mergeAgentBotCloseoutText, pruneCloseoutWorktreeRegistration, reconcileAgentBotCloseoutTemporaries, reconcileCloseoutItemsAfterArchive, releaseAgentBotActivityRuntime, removeMergedCloseoutBranch, verifyCloseoutRecycle } from './agentBotActivityCloseout.js';
 import { canRetryWindowBlockedCloseout, closeoutInventoryBlockers, closeoutProjectsForRoot, createAgentBotCloseoutRuntime, isCloseoutCommand, readCloseoutResumeReceipt, recoverStagedActivityCloseout, type CloseoutExecution, type CloseoutInventory } from './agentBotCloseoutRuntime.js';
 import { hasAgentBotTemporary, hasAgentBotTemporaryContents, inspectAgentBotTemporary, recycleAgentBotTemporary, withAgentBotTemporaryAssignment, type AgentBotTemporaryScope } from './agentBotActivityTemporary.js';
 import { listRecycleRecordsWithHistory, worktreeGeneration } from '../worktree/recycleJournal.js';
@@ -18949,16 +18949,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const delivered = activities.every(activity => activity.phase === 'completed' && activity.deliveryVisible)
         && (await Promise.all(files.map(file => fsp.access(file).then(() => true, () => false)))).every(Boolean);
       const finishedReportAt = Math.max(...projects.map(project => project.delivery?.finishedAt ?? 0));
-      const meta = protectedExecution ? undefined : worktreeStore.get(id);
-      const cleanupPorts = !row?.worktreePath && !meta ? {
-        ...archivePorts,
-        protectionDetail: (session: string, finishedAt: number) => {
-          const protection = taskProtectionDetailForBuddyArchive(session, finishedAt, 'closeout');
-          return protection === 'window_unready' ? 'clear' as const : protection;
-        },
-      } : archivePorts;
       const readiness = !protectedExecution && delivered && row.status === 'active'
-        ? await inspectDeliveredBuddyArchiveDetail({ sessionId: id, parentSessionId: sessionId, botId, finishedReportAt }, cleanupPorts)
+        ? await inspectDeliveredBuddyArchiveDetail({ sessionId: id, parentSessionId: sessionId, botId, finishedReportAt }, archivePorts)
         : undefined;
       const deferredReason = readiness?.state === 'deferred' ? readiness.reason : undefined;
       const fallbackBusy = readiness && readiness.state !== 'ineligible'
@@ -18976,15 +18968,18 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           stage: 'inspect', rootId, sessionId: id, reason: 'busy', detail: 'fallback_busy', status: row?.status ?? null,
         });
       }
-      const journal = protectedExecution ? undefined : await listRecycleRecordsWithHistory();
+      const meta = protectedFromArchive ? undefined : worktreeStore.get(id);
+      const journal = protectedFromArchive ? undefined : await listRecycleRecordsWithHistory();
       const record = journal?.filter(record => record.meta.sessionId === id
         && (!meta || worktreeGeneration(meta) === record.generation)).sort((a, b) => b.requestedAt.localeCompare(a.requestedAt))[0];
       let removed = Boolean(record && await verifyCloseoutRecycle(record));
-      const mainWorkspace = !protectedExecution && !row?.worktreePath && !meta && row?.workingDir
+      const mainWorkspace = !protectedFromArchive && !row?.worktreePath && !meta && row?.workingDir
         ? await inspectCloseoutMainWorkspace(row.workingDir)
         : undefined;
       let worktree: CloseoutExecution['worktree'];
-      if (removed) {
+      if (protectedFromArchive) {
+        worktree = { status: 'protected' };
+      } else if (removed) {
         worktree = { status: 'removed' };
       } else if (record && !['restored', 'restoring'].includes(record.phase) && recyclePolicy(record).state !== 'kept') {
         worktree = { status: 'recycling' };
@@ -19080,11 +19075,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             await currentProjects(false);
             const inspected = await inspect(id, projects);
             const { execution, archiveDeferred, files, meta, record } = inspected;
+            if (execution.protected) return execution.result;
             if (execution.worktree.status === 'removed') {
               const branchMeta = meta ?? record?.meta;
               if (branchMeta) await removeMergedCloseoutBranch(branchMeta);
             }
-            if (execution.result.reason !== 'recycle' || archiveDeferred || execution.protected) return execution.result;
+            if (execution.result.reason !== 'recycle' || archiveDeferred) return execution.result;
             if (maker.getSession(id) || closeoutSessionBusy(id)) return { ...execution.result, reason: 'busy' as const };
             if (execution.worktree.status === 'clean_merged' && meta) {
               await cleanupCloseoutWorktree(meta, files, async current => {
@@ -19125,6 +19121,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           const row = await executionRow(id);
           if (!row || row.remote || row.device || isSessionSharedTaskActive(id)) return [{ ...entry, state: 'retained', reason: 'protected' }];
           const input = isLane ? ownInput : undefined;
+          if (!isLane && (await inspect(id, linked)).execution.protected) {
+            return [{ ...entry, state: 'retained', reason: 'protected' }];
+          }
           if (!isLane && !args.manualFinish && !linked.every(project => project.delivery && project.view.phase === 'completed')) {
             return [{ ...entry, state: 'pending', reason: 'delivery' }];
           }
@@ -20078,6 +20077,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (lane) executions.set(lane, item.title);
         const results: AgentBotCloseoutItem[] = [];
         for (const [id, title] of executions) {
+          if (current.items.some(entry => entry.sessionId === id && isProtectedCloseoutRetention(entry))) continue;
           const signalForClose = AbortSignal.any([signal, AbortSignal.timeout(2500)]);
           const idle = await waitForAgentBotBarrier(() => closeoutSessionBusy(id), signalForClose).then(() => true, () => false);
           const result = idle ? await resources.releaseRuntime(id, signal) : 'busy';
@@ -20154,8 +20154,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 await persist({ ...finished, phase: 'pending', failure: 'changed' });
                 return false;
               }
+              const retained = new Set(finished.items.filter(isProtectedCloseoutRetention).map(entry => entry.sessionId));
+              const reopenedRuntime = (id: string) => !retained.has(id) && Boolean(maker.getSession(id));
               for (const id of executionIds) {
-                if (await resources.executionBusy(id) || maker.getSession(id)) return recordBusy(id);
+                if (await resources.executionBusy(id) || reopenedRuntime(id)) return recordBusy(id);
               }
               const finalGuard = guard(args.lifecycle ? '' : reply);
               let reopened: string | undefined;
@@ -20165,7 +20167,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                     ...finalGuard,
                     beforeWrite: () => {
                       finalGuard.beforeWrite();
-                      reopened = executionIds.find(id => maker.getSession(id) || closeoutSessionBusy(id));
+                      reopened = executionIds.find(id => reopenedRuntime(id) || closeoutSessionBusy(id));
                       if (reopened) throw new AgentBotCloseoutBlocked('busy');
                     },
                     executions: load.projects.map(project => ({
@@ -21059,7 +21061,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const protectedIds = new Set<string>();
       const closeoutProtectedIds = new Set(
         (item.closeout?.items ?? [])
-          .filter(entry => !entry.resource && entry.state === 'retained' && entry.reason === 'protected')
+          .filter(isProtectedCloseoutRetention)
           .map(entry => entry.sessionId),
       );
       const archivePorts = buddyArchivePorts(owner, 'closeout');
@@ -21082,19 +21084,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           || closeoutProtectedIds.has(id)
           || (!isLane && (row.source !== 'desktop' || isSessionSharedTaskActive(id)));
         if (!isProtected && !isLane && finishedReportAt > 0) {
-          const meta = worktreeStore.get(id);
-          const cleanupPorts = !row.worktreePath && !meta ? {
-            ...archivePorts,
-            protectionDetail: (session: string, finishedAt: number) => {
-              const protection = taskProtectionDetailForBuddyArchive(session, finishedAt, 'closeout');
-              return protection === 'window_unready' ? 'clear' as const : protection;
-            },
-          } : archivePorts;
           const readiness = await inspectDeliveredBuddyArchiveDetail(
             { sessionId: id, parentSessionId: parent, botId, finishedReportAt },
-            cleanupPorts,
+            archivePorts,
           ).catch(() => undefined);
-          if (readiness?.state === 'ineligible') isProtected = true;
+          if (!readiness) return { ok: false, reason: 'unverified' };
+          if (readiness.state === 'deferred') return { ok: false, reason: readiness.reason };
+          if (readiness.state === 'ineligible') isProtected = true;
         }
         if (isProtected) {
           protectedIds.add(id);

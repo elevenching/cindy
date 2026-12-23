@@ -7,7 +7,30 @@ export interface BuddyArchiveGuard {
   finishedReportAt: number;
 }
 
-export const REPORT_TIME = "CASE WHEN json_valid(b.context_refs_json) THEN json_extract(b.context_refs_json, '$.finishedReportAt') END";
+const legacyDelivery = `EXISTS (SELECT 1 FROM messages delivery
+  JOIN sessions parent ON parent.id = delivery.session_id
+  WHERE delivery.session_id = b.parent_session_id
+    AND delivery.client_id = coalesce(json_extract(b.context_refs_json, '$.publication.outputId'),
+      'buddy-activity:result:' || substr(b.id, ${BUDDY_ACTIVITY_ROW_PREFIX.length + 1}) ||
+      CASE WHEN json_extract(b.context_refs_json, '$.duplex.delivery') > 0
+        THEN ':' || json_extract(b.context_refs_json, '$.duplex.delivery') ELSE '' END)
+    AND delivery.role = 'assistant' AND delivery.rewind_at IS NULL
+    AND delivery.created_at > coalesce(parent.cleared_at, 0)
+    AND delivery.created_at BETWEEN b.created_at AND b.completion_delivered_at
+    AND CASE WHEN json_valid(delivery.agent_meta) THEN
+      json_extract(delivery.agent_meta, '$.turnCompleted') = 1
+      AND json_extract(delivery.agent_meta, '$.buddyParallel.surface') = 'agent-duplex'
+      AND json_extract(delivery.agent_meta, '$.buddyParallel.messageKind') = 'delivery'
+      AND json_extract(delivery.agent_meta, '$.buddyParallel.rootId') = json_extract(b.context_refs_json, '$.duplex.rootId') END)`;
+
+export const REPORT_TIME = `CASE WHEN json_valid(b.context_refs_json) THEN CASE
+  WHEN json_type(b.context_refs_json, '$.finishedReportAt') = 'integer'
+    THEN json_extract(b.context_refs_json, '$.finishedReportAt')
+  WHEN json_extract(b.context_refs_json, '$.finishedReportAt') IS NULL
+    AND b.completion_delivered_at > 0
+    AND coalesce(json_extract(b.context_refs_json, '$.publication.failed'), 0) = 0
+    AND coalesce(json_extract(b.context_refs_json, '$.publication.uncertain'), 0) = 0
+    AND ${legacyDelivery} THEN b.completion_delivered_at END END`;
 const followUpExecution = (alias: 'b' | 'later') =>
   `json_extract(CASE WHEN json_valid(${alias}.context_refs_json) THEN ${alias}.context_refs_json END, '$.followUp.executionSessionId')`;
 export const EXECUTION_ID = `coalesce(b.child_session_id, ${followUpExecution('b')})`;
@@ -17,11 +40,15 @@ export const DELIVERED = `b.id LIKE '${BUDDY_ACTIVITY_ROW_PREFIX}%' AND b.status
     json_extract(b.context_refs_json, '$.version') = 1
     AND json_extract(b.context_refs_json, '$.phase') = 'completed'
     AND json_extract(b.context_refs_json, '$.continuation') IS NULL
-    AND json_type(b.context_refs_json, '$.finishedReportAt') = 'integer' END
+    AND (${REPORT_TIME}) IS NOT NULL END
   AND NOT EXISTS(SELECT 1 FROM bot_delegations later WHERE later.requesting_bot_id = b.requesting_bot_id
     AND later.id LIKE '${BUDDY_ACTIVITY_ROW_PREFIX}%' AND later.child_session_id IS NULL
     AND later.created_at >= b.created_at AND later.id <> b.id
     AND ${followUpExecution('later')} = s.id)`;
+
+export const BUDDY_ALREADY_ARCHIVED_SQL = `SELECT 1 FROM sessions s JOIN bot_delegations b ON ${EXECUTION_ID} = s.id
+  WHERE s.id = ? AND s.status = 'archived' AND b.parent_session_id = ? AND b.requesting_bot_id = ?
+    AND ${DELIVERED} AND (${REPORT_TIME}) = ?`;
 
 export const BUDDY_ARCHIVE_ROW_SQL = `SELECT candidate.*, s.created_by_session AS createdBySession,
   b.parent_session_id AS parentSessionId, (${REPORT_TIME}) AS finishedReportAt,

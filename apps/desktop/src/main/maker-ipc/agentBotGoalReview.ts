@@ -15,7 +15,7 @@ export function readGoalCloseoutDecision(text: string, continuable: readonly str
   if (status === 'continue' && typeof execution === 'string' && continuable.includes(execution)) {
     return { status, execution, summary };
   }
-  if (execution === undefined && (status === 'completed' || status === 'incomplete' || status === 'pending')) {
+  if (execution == null && (status === 'completed' || status === 'incomplete' || status === 'pending')) {
     return { status, summary };
   }
   throw new Error('Invalid closeout disposition.');

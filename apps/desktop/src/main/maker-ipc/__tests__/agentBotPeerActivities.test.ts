@@ -62,6 +62,16 @@ it('routes archived, self, busy and blocked activities away from host-direct clo
   })).toMatchObject({ recommendedPath: 'blocked', blockers: [{ code: 'protected_execution' }] });
 });
 
+it('accepts only verified idle protected retentions without hiding busy or missing delivery', () => {
+  const retained = { ...execution, protected: true, retainedProtected: true };
+  expect(evaluatePeerActivityCloseoutCheck({ ...cleanInput, executions: [retained] }).recommendedPath).toBe('host_direct');
+  for (const change of [{ busy: true }, { deliveryVisible: false }, { artifactsPresent: false },
+    { phases: ['working'] }, { deferReason: 'draft' as const }]) {
+    expect(evaluatePeerActivityCloseoutCheck({ ...cleanInput, executions: [{ ...retained, ...change }] })
+      .recommendedPath).toBe('blocked');
+  }
+});
+
 it('lets the host close a clean idle activity directly', () => {
   expect(evaluatePeerActivityCloseoutCheck(cleanInput)).toEqual({
     eligibleForHostDirect: true, recommendedPath: 'host_direct', blockers: [],

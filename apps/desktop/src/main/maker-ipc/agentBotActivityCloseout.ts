@@ -118,6 +118,10 @@ export async function finishAgentBotActivity(
 
 const readGit = { timeoutMs: 8_000, repairSafeDirectory: false, disableAutoMaintenance: true };
 
+export function isProtectedCloseoutRetention(item: AgentBotCloseoutItem) {
+  return !item.resource && item.state === 'retained' && item.reason === 'protected';
+}
+
 export async function reconcileAgentBotCloseoutTemporaries(
   items: AgentBotCloseoutItem[],
   ids: readonly string[],
@@ -125,6 +129,11 @@ export async function reconcileAgentBotCloseoutTemporaries(
 ): Promise<AgentBotCloseoutItem[]> {
   let current = items;
   for (const id of ids) {
+    if (items.some(item => item.sessionId === id && isProtectedCloseoutRetention(item))) {
+      current = current.map(item => item.sessionId === id && item.resource === 'temporary' && item.state === 'pending'
+        ? { ...item, state: 'retained', reason: 'protected' } : item);
+      continue;
+    }
     const results = await recycle(id);
     if (results.length) {
       const recycled = results.some(item => item.state === 'recycled');

@@ -48,7 +48,7 @@ export interface CloseoutExecution {
   status: string | null;
   busy: boolean;
   protected: boolean;
-  worktree: CloseoutWorktreeInspection | { status: 'none' | 'removed' | 'recycling' | 'unverified' };
+  worktree: CloseoutWorktreeInspection | { status: 'none' | 'removed' | 'recycling' | 'unverified' | 'protected' };
   result: AgentBotCloseoutItem;
 }
 

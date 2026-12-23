@@ -14,7 +14,9 @@ export function useTaskArchiveProtection(
   useEffect(() => {
     const api = window.electronAPI?.taskManagement;
     if (!ownerId || !api) return;
-    const report = () => {
+    let latest = 0;
+    let timer: number | undefined;
+    const send = (generation: number, attempt: number) => {
       void api
         .protect({
           ownerId,
@@ -22,12 +24,25 @@ export function useTaskArchiveProtection(
           viewed: typeof visible === 'string' ? [visible] : (visible ?? []),
           drafts: getComposerDraftSessionIds(),
         })
-        .catch(() => log.warn('Could not report task archive protection'));
+        .catch(() => {
+          if (generation !== latest) return;
+          if (attempt >= 3) {
+            log.warn('Could not report task archive protection');
+            return;
+          }
+          timer = window.setTimeout(() => send(generation, attempt + 1), 500 * 2 ** attempt);
+        });
+    };
+    const report = () => {
+      window.clearTimeout(timer);
+      send(++latest, 0);
     };
     report();
     const off = subscribeAllDraftPresence(report);
     window.addEventListener('focus', report);
     return () => {
+      latest++;
+      window.clearTimeout(timer);
       off();
       window.removeEventListener('focus', report);
     };
