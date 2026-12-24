@@ -1,3 +1,5 @@
+import { isPureDesktopContinuation } from '../queuedInputOrigin.js';
+import { hasCloseoutExternalQueuedWork } from '../idleReleaseInputGates.js';
 import { compactInputOptions } from '../sessionControlCore.js';
 import { readFileSync } from 'node:fs';
 import { ScriptTarget, transpileModule } from 'typescript';
@@ -294,6 +296,7 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
     requireSessionId: (id: string) => id,
     requireQueuedMessage: sameItem,
     isSessionSharedTaskActive: () => Boolean(options.sharedTask),
+    isPureDesktopContinuation, hasCloseoutExternalQueuedWork, maker: { getSession: noop },
     agentSwitchPending: { get: options.pendingEngineSwitch ?? noop, revision: options.pendingEngineSwitch ?? noop },
     buddyActivityOwner: () => ({ assertCurrent: noop }),
     buddyReceiptPorts: noop,

@@ -15,7 +15,7 @@ import {
   createAgentBotGoalLoopRuntime,
   ensureAgentBotGoalLoop,
   goalLoopExecutionKey, goalLoopRetryTarget, goalLoopReviewPrompt,
-  listOpenAgentBotGoalLoops,
+  listOpenAgentBotGoalLoops, reconcileWaitingGoalReceipts, GOAL_RECEIPT_CHECK_MS,
   MAX_AGENT_BOT_GOAL_LOOP_CLOSEOUT_ATTEMPTS,
   MAX_AGENT_BOT_GOAL_LOOP_DECISION_FAILURES,
   MAX_AGENT_BOT_GOAL_LOOP_EVENTS,
@@ -1206,4 +1206,28 @@ it('rejects destructive review decisions for a delivery and incomplete delivery 
   expect(deliver).not.toHaveBeenCalled();
   expect(closeout).not.toHaveBeenCalled();
   expect(await readAgentBotGoalLoop(owner(), 'lead', ROOT)).toMatchObject({ state: 'waiting_user' });
+});
+
+it.each(['current', 'cancelled', 'replaced', 'waiting_user'] as const)('rechecks the request after a delayed receipt sweep (%s)', async change => {
+  insertGoal({ afterDelivery: 'deliver' });
+  const seed = await seedLoop('deliver');
+  const schedule = vi.fn();
+  const recover = vi.fn(async (accept: (parent: string, root: string, ids: string[], child: string) => boolean) => {
+    expect(accept('lead', ROOT, [SOURCE], 'exec')).toBe(true);
+    expect(accept('lead', ROOT, ['old'], 'exec')).toBe(false);
+    expect(accept('lead', ROOT, [SOURCE], 'busy')).toBe(false);
+    expect(accept('other', ROOT, [SOURCE], 'exec')).toBe(false);
+    if (change === 'cancelled') await cancelAgentBotGoalLoop(owner(), 'lead', ROOT);
+    if (change === 'waiting_user') await writeAgentBotGoalLoop(owner(), 'lead', ROOT, { ...seed, state: 'waiting_user' });
+    if (change === 'replaced') await ensureAgentBotGoalLoop(owner(), {
+      sessionId: 'lead', rootId: ROOT, sourceInputId: 'next', requirement: 'deliver', permissionMode: 'ask',
+    });
+  });
+  const ports = { recover, schedule, busy: (id: string) => id === 'busy', now: seed.updatedAt + GOAL_RECEIPT_CHECK_MS };
+  await reconcileWaitingGoalReceipts(owner(), { ...ports, now: ports.now - 1 });
+  await reconcileWaitingGoalReceipts(owner(), { ...ports, busy: () => true });
+  expect(recover).not.toHaveBeenCalled();
+  await reconcileWaitingGoalReceipts(owner(), ports);
+  expect(recover).toHaveBeenCalledOnce();
+  expect(schedule).toHaveBeenCalledTimes(change === 'current' ? 1 : 0);
 });

@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { agentBotAssignmentCoverage, agentBotDeliveryReady, authorizeAgentBotActions, explainAgentBotActionRejection, type AgentBotAction } from '../agentBotDecision.js';
+import { agentBotAssignmentCoverage, goalReceiptProjects, agentBotDeliveryReady, authorizeAgentBotActions, explainAgentBotActionRejection, type AgentBotAction } from '../agentBotDecision.js';
 import { createAgentBotTurnProposalBuffer } from '../agentBotMainChatTools.js';
 
 const candidates = [{ id: 'A', executionIds: ['one', 'two'] }, { id: 'B', archived: true }];
@@ -126,5 +126,26 @@ it('does not use wording to grant or deny a lifecycle action', () => {
       requested: [{ id: 'A', action: 'closeout_only', mode: 'now' }],
       text,
     })).toMatchObject([{ id: 'A', action: 'closeout_only' }]);
+  }
+});
+
+it('scopes stale exceptions to their original request without accepting a missing or concurrent receipt', () => {
+  const current = { inputIds: ['new'], view: { phase: 'completed' }, delivery: { clientId: 'answer', uncertain: false },
+    conclusion: 'new result', evidence: 'new checks' };
+  const stale = { inputIds: ['old'], view: { phase: 'reviewing' }, directResult: { failed: true } };
+  const ordered = ['old', 'new'];
+  for (const previous of [stale, { ...stale, view: { phase: 'failed' } },
+    { ...current, inputIds: ['old'], delivery: { clientId: 'old', uncertain: true } }]) {
+    const inventory = [previous, current];
+    const reports = goalReceiptProjects(inventory, 'new', ordered);
+    expect(reports).toEqual([current]);
+    expect(inventory).toHaveLength(2);
+    expect(agentBotDeliveryReady('new', reports)).toBe(true);
+    expect(goalReceiptProjects([previous], 'new', ordered)).toEqual([previous]);
+  }
+  for (const related of [{ ...stale, inputIds: ['new'] }, { ...stale, inputIds: ['unknown'] },
+    { ...stale, inputIds: ['old', 'new'] }, { ...stale, held: true }, { ...stale, closeoutContinuation: {} },
+    { inputIds: ['old'], view: { phase: 'working' } }]) {
+    expect(agentBotDeliveryReady('new', goalReceiptProjects([related, current], 'new', ordered))).toBe(false);
   }
 });

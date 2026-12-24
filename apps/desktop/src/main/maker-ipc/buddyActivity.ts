@@ -648,7 +648,8 @@ function activeDuplexAssignments(context: ActivityContext): string[] {
 
 function interruptedDuplexAssignment(row: Row, ctx: ActivityContext) {
   const assignment = activeDuplexAssignments(ctx).at(-1);
-  return ctx.duplex && row.acceptedAt !== null && !row.completionDeliveredAt && !ctx.continuation
+  return ctx.duplex && !ctx.manualClosedAt && !ctx.cancellation && !ctx.workerWait && !ctx.startupPaused
+    && row.acceptedAt !== null && !row.completionDeliveredAt && !ctx.continuation
     && !ctx.reportHash && ctx.missingReceipt?.nativeFailure && ctx.missingReceipt.inputId === assignment
     && (ctx.phase === 'failed' || ctx.phase === 'reviewing') ? assignment : undefined;
 }
@@ -1902,7 +1903,8 @@ export function createBuddyActivityService() {
     }
   }
 
-  async function recoverDelivery(ports: ReceiptPorts, onError: () => void) {
+  async function recoverDelivery(ports: ReceiptPorts, onError: () => void,
+    eligible?: (parent: string, rootId: string, inputIds: readonly string[], child: string) => boolean) {
     let after = '';
     for (;;) {
       const rows = await ports.db.select({ id: botDelegations.id }).from(botDelegations)
@@ -1926,7 +1928,14 @@ export function createBuddyActivityService() {
         try {
           const pending = await readById(ports.db, id);
           ports.assertCurrent();
-          if (pending?.childSessionId && readContext(pending).heldTerminal) {
+          const accepts = (row: Row) => {
+            const ctx = readContext(row);
+            return !eligible || Boolean(row.parentSessionId && row.childSessionId && ctx.duplex && !ctx.cancellation
+              && !ctx.manualClosedAt && !ctx.startupPaused && !ctx.continuation && !ctx.workerWait && !ctx.directHeld
+              && eligible(row.parentSessionId, ctx.duplex.rootId, ctx.duplex.inputIds, row.childSessionId));
+          };
+          if (!pending || !accepts(pending)) continue;
+          if (pending.childSessionId && readContext(pending).heldTerminal) {
             await releaseHeldTerminal(pending.childSessionId, ports);
           }
           if (pending?.childSessionId && pending.parentSessionId && pending.status === 'running') {
@@ -1951,9 +1960,9 @@ export function createBuddyActivityService() {
           await reconcileExclusive(id, async () => {
             const row = await readById(ports.db, id);
             ports.assertCurrent();
-            if (!row) return;
+            if (!row || !accepts(row)) return;
             const ctx = readContext(row);
-            if (ctx.signal && ctx.duplex && row.parentSessionId && ['working', 'verifying', 'retrying'].includes(ctx.phase)) {
+            if (!eligible && ctx.signal && ctx.duplex && row.parentSessionId && ['working', 'verifying', 'retrying'].includes(ctx.phase)) {
               ports.scheduleDuplexSignal?.({ parent: row.parentSessionId, rootId: ctx.duplex.rootId, id, ...ctx.signal });
             }
             if (ctx.cancellation) return;
@@ -2265,7 +2274,8 @@ export function createBuddyActivityService() {
       || !message.trim() || message.length > 12000) return false;
     const ctx = readContext(child);
     const assignment = activeDuplexAssignments(ctx).at(-1);
-    if (!ctx.duplex?.direct || !assignment || ctx.continuation || ctx.cancellation || ctx.checkpoint
+    if (!ctx.duplex?.direct || !assignment || ctx.continuation || ctx.cancellation
+      || (ctx.checkpoint && interruptedDuplexAssignment(child, ctx) !== assignment)
       || ![caller.inputId, ...caller.turnInputIds ?? []].includes(assignment)
       || !await ports.directRootOpen?.(parent, ctx.duplex.rootId) || !await canonicalMatches(ports, child, parent)) return false;
     const receipt = await run(caller, {

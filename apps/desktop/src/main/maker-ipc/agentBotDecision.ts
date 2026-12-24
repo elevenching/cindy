@@ -146,6 +146,25 @@ export function goalReportsReady(reports: readonly {
     && reports.some(report => report.evidence?.trim());
 }
 
+export function goalReceiptProjects<T extends {
+  inputIds: readonly string[];
+  view: { phase: string };
+  directResult?: { failed: boolean };
+  delivery?: { uncertain?: boolean };
+  closeoutContinuation?: unknown;
+  held?: boolean;
+}>(projects: T[], source: string | undefined, orderedInputs: readonly string[]): T[] {
+  if (!source || !projects.some(project => project.inputIds.includes(source))) return projects;
+  const position = orderedInputs.indexOf(source);
+  if (position <= 0) return projects;
+  const earlier = new Set(orderedInputs.slice(0, position));
+  return projects.filter(project => {
+    if (project.closeoutContinuation || project.held || !project.inputIds.length
+      || !project.inputIds.every(id => earlier.has(id))) return true;
+    return project.view.phase !== 'failed' && !project.directResult?.failed && !project.delivery?.uncertain;
+  });
+}
+
 export function agentBotDeliveryReady(inputId: string | undefined, projects: readonly {
   inputIds?: readonly string[];
   delivery?: { clientId: string; uncertain?: boolean };

@@ -158,7 +158,7 @@ export function isPureContinuationPrompt(content: unknown, wireText?: string): b
   return text !== null && PURE_CONTINUATION_PROMPTS.has(text);
 }
 
-function isPureDesktopContinuation(item: AgentInputQueuedMessage): boolean {
+export function isPureDesktopContinuation(item: AgentInputQueuedMessage): boolean {
   const semanticOrigin = item.origin as { kind?: unknown } | undefined;
   return !item.autoResume
     && (!semanticOrigin || semanticOrigin.kind === 'desktop')

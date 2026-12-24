@@ -1092,9 +1092,12 @@ it.each([
   { text: '继续', remote: false, switchRevision: 7, linked: true },
   { text: 'continue', remote: false, switchRevision: 7, linked: true },
   { text: '继续', remote: true, switchRevision: 7, linked: false },
-  { text: '继续', remote: false, switchRevision: undefined, linked: false },
+  { text: '继续', remote: false, switchRevision: undefined, linked: true },
+  { text: CONTINUE_AFTER_ERROR_PROMPT, remote: false, switchRevision: undefined, linked: true },
+  { text: CONTINUE_AFTER_ERROR_PROMPT, remote: true, switchRevision: undefined, linked: false },
+  { text: '继续修改另一个项目', remote: false, switchRevision: undefined, linked: false },
   { text: 'Tell me what happened', remote: false, switchRevision: 7, linked: false },
-])('attaches the interrupted assignment only to a local switch continuation ($text, $remote, $switchRevision)', async ({
+])('attaches the interrupted assignment only to a local continuation with or without an engine switch ($text, $remote, $switchRevision)', async ({
   text, remote, switchRevision, linked,
 }) => {
   const h = createHarness();

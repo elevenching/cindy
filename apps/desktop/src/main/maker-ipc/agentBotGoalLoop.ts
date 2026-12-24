@@ -882,3 +882,30 @@ export function createAgentBotGoalLoopRuntime(ports: AgentBotGoalLoopPorts) {
 
   return { ensure, recordEvent, schedule, scheduleDelayed, advance, recover, wakeIdle, idle: () => Promise.all([...jobs.values()]) };
 }
+
+export const GOAL_RECEIPT_CHECK_MS = 60_000;
+
+export async function reconcileWaitingGoalReceipts(owner: AgentBotGoalLoopOwner, ports: {
+  now: number;
+  busy(session: string): boolean;
+  recover(eligible: (parent: string, root: string, inputs: readonly string[], child: string) => boolean): Promise<void>;
+  schedule(parent: string, root: string): void;
+}) {
+  const waiting = (await listOpenAgentBotGoalLoops(owner.db)).filter(({ loop, sessionId }) =>
+    loop.state === 'waiting_delivery' && ports.now - loop.updatedAt >= GOAL_RECEIPT_CHECK_MS && !ports.busy(sessionId));
+  owner.assertCurrent();
+  if (!waiting.length) return;
+  const sources = new Map(waiting.map(({ sessionId, rootId, loop }) =>
+    [JSON.stringify([sessionId, rootId]), loop.sourceInputId]));
+  await ports.recover((parent, root, inputs, child) => {
+    const source = sources.get(JSON.stringify([parent, root]));
+    return Boolean(source && inputs.includes(source) && !ports.busy(child) && !ports.busy(parent));
+  });
+  for (const { sessionId, rootId, loop } of waiting) {
+    const latest = await readAgentBotGoalLoop(owner, sessionId, rootId);
+    owner.assertCurrent();
+    if (latest?.state === 'waiting_delivery' && latest.sourceInputId === loop.sourceInputId && !ports.busy(sessionId)) {
+      ports.schedule(sessionId, rootId);
+    }
+  }
+}

@@ -5239,3 +5239,40 @@ it('keeps pending archive authority through a failed archive prerequisite only',
   add('cancel', 'completed', { intent: 'cancel' });
   expect(await read()).toBeUndefined();
 });
+
+it.each([true, false])('reattaches a resumed direct turn and rejects the stale review after interruption (timeout %s)', async idle => {
+  const { service, caller, ports, review, task } = await directFixture();
+  await service.onTerminal({ ...caller, senderSessionId: 'lead', outcome: 'failed',
+    ...(idle && { idleTimeout: true as const }), blocked: () => false }, ports);
+  const stale = review.mock.calls[0]![0];
+  const inputId = await service.readInterruptedAssignment(task.sessionId, ports);
+  expect(inputId).toBe(caller.inputId);
+  expect(await service.readInterruptedAssignment(task.sessionId, { ...ports, pending: () => true })).toBeUndefined();
+  expect(await service.readInterruptedAssignment(task.sessionId, { ...ports, directRootOpen: async () => false })).toBeUndefined();
+  const resumed = { ...caller, activeInputId: 'local-continue' };
+  expect(await service.reportDirectReceipt({ ...resumed, inputId: 'unrelated' }, 'lead', 'done', 'wrong', ports)).toBe(false);
+  expect(await service.reportDirectReceipt(resumed, 'lead', 'done', 'new answer', ports)).toBe(true);
+  await service.onTerminal({ ...resumed, outcome: 'completed', blocked: () => false }, ports);
+  expect(await service.resolveDirectResult(stale, 'old', ports)).toBe(false);
+  const result = review.mock.calls.at(-1)![0];
+  expect(result).toMatchObject({ failed: false, conclusion: 'new answer' });
+  expect(await service.resolveDirectResult(result, { goalReceipt: 'new answer' }, ports)).toBe(true);
+  expect(await service.readInterruptedAssignment(task.sessionId, ports)).toBeUndefined();
+});
+
+it('reconciles a missing terminal only for its current assignment and does not republish a delivered receipt', async () => {
+  const { service, caller, ports, review, task } = await directFixture();
+  expect(await service.reportDirectReceipt(caller, 'lead', 'done', 'saved answer', ports)).toBe(true);
+  const terminal = vi.fn(async () => 'completed' as const);
+  const reconcile = (source: string) => service.recoverDelivery({ ...ports, readDuplexTerminal: terminal },
+    () => { throw new Error('recovery'); }, (parent, root, ids, child) =>
+      parent === 'lead' && root === 'A' && ids.includes(source) && child === task.sessionId);
+  await reconcile('obsolete');
+  expect(terminal).not.toHaveBeenCalled();
+  await reconcile('A');
+  expect(terminal).toHaveBeenCalledWith(task.sessionId, caller.inputId);
+  expect(review).toHaveBeenCalledOnce();
+  await service.resolveDirectResult(review.mock.calls[0]![0], { goalReceipt: 'saved answer' }, ports);
+  await reconcile('A');
+  expect(review).toHaveBeenCalledOnce();
+});

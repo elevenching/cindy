@@ -184,7 +184,7 @@ import { createExecutionBridge, pauseExecutionGoal, recentExecutionChats } from 
 import { bindGoal, canBindGoal, deliverySourcesVisible, followUpAgentBotGoals } from './agentBotGoalFollowUpCore.js';
 import {
   createAgentBotGoalLoopRuntime, ensureAgentBotGoalLoop, goalLoopExecutionKey, goalLoopReviewPrompt, readAgentBotGoalLoopDecision, goalLoopRetryTarget, goalExecutionState, sameGoalDecisionFacts,
-  listOpenAgentBotGoalLoops, readAgentBotGoalLoop,
+  listOpenAgentBotGoalLoops, readAgentBotGoalLoop, reconcileWaitingGoalReceipts, GOAL_RECEIPT_CHECK_MS,
   type AgentBotGoalLoop, type AgentBotGoalLoopBlocker, type AgentBotGoalLoopCloseoutOutcome,
   type AgentBotGoalLoopFacts, type AgentBotGoalLoopRetryOutcome, type AgentBotGoalLoopExecutionState,
 } from './agentBotGoalLoop.js';
@@ -205,7 +205,7 @@ import { recyclePolicy } from '../worktree/recyclePolicy.js';
 import { controlWorktreeRecycle } from '../worktree/recycleControls.js';
 import { restoreTaskImageRows } from '../cindy-media/taskImageDelivery.js';
 import { readAgentBotActivityTranscript } from './agentBotActivityTranscript.js';
-import { AgentBotDecisionProblem, agentBotDeliveryReady, authorizeAgentBotActions, explainAgentBotActionRejection, type AgentBotAction, type AgentBotControlFacts, type AgentBotControlGrant } from './agentBotDecision.js';
+import { AgentBotDecisionProblem, goalReceiptProjects, agentBotDeliveryReady, authorizeAgentBotActions, explainAgentBotActionRejection, type AgentBotAction, type AgentBotControlFacts, type AgentBotControlGrant } from './agentBotDecision.js';
 import { type MarkAnswerStage, type AgentBotDecisionRequest, agentBotMergedReplyInstruction, runAgentBotModel, createAgentBotDuplex, waitForAgentBotBarrier, type ActivitySummary, type AgentBotNoticeSources } from './agentBotDuplex.js';
 import {
   agentBotCloseoutRequest,
@@ -1757,7 +1757,7 @@ import {
 import { captureMessageDispatchRoute, messageSourceSenderFromMeta, readMessageSourcePluginRelay, sanitizeSourceMessageClientId, sanitizeSourceName, type MessageSourceBuddyActivityReply, type MessageSourcePluginReply } from '@cindy/maker-shared/message-source';
 import { extractHandoffSourceAttachments } from './handoffSourceAttachments.js';
 import { readSessionSenderMessageAnchor, setSessionSenderAnchorCandidateReader } from './senderMessageAnchor.js';
-import { canRecoverDirectSessionOrigin, isIndependentSchedulerOrigin, isKeyedScriptDelivery } from './queuedInputOrigin.js';
+import { isPureDesktopContinuation, canRecoverDirectSessionOrigin, isIndependentSchedulerOrigin, isKeyedScriptDelivery } from './queuedInputOrigin.js';
 import { deliverRemotePluginTaskReturn } from './remotePluginTaskReturn.js';
 import {
   attemptHandoffSteer,
@@ -18721,7 +18721,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const [item] = await readAgentBotActivityInbox(owner.db, { sessionId, rootId },
       { botId: original.botId, clearedAt: original.session.clearedAt }, projects, owner.pending);
     owner.assertCurrent();
-    return { item, projects, listProjects };
+    const source = item?.goalLoop?.sourceInputId;
+    const reports = source && projects.some(p => p.view.phase === 'failed' || p.directResult?.failed || p.delivery?.uncertain)
+      ? goalReceiptProjects(projects, source, (await visibleDuplexGoals(owner, sessionId, rootId)).map(goal => goal.id))
+      : projects;
+    return { item, projects, listProjects, reports };
   };
 
   const controlVersion = (projects: CloseoutProject[], archivedAt?: number) =>
@@ -18866,7 +18870,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   const buildCloseoutResources = (args: {
     owner: BuddyOwner; sessionId: string; rootId: string; botId: string; clearedAt: number | null;
     lane: string | null; ownInput?: string; title: string; allowRetain: boolean;
-    load: Awaited<ReturnType<typeof loadActivityCloseout>>;
+    load: Omit<Awaited<ReturnType<typeof loadActivityCloseout>>, 'reports'>;
     retainedExecutions?: ReadonlySet<string>;
     manualFinish?: boolean;
     assertCurrent(checkLane?: boolean): Promise<void>;
@@ -19924,7 +19928,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (!args.lifecycle && sourceId && !checkpoint && (!args.grant || args.grant.id !== rootId || args.grant.action !== args.intent
       || args.grant.revision !== controlVersion(load.projects, item.archivedAt)
       || !await readAgentBotControlSource(owner, sessionId, clearedAt, sourceId, [rootId],
-        args.afterDelivery && { permissionMode: start.session.permissionMode ?? null, verifiedReports: agentBotDeliveryReady(undefined, load.projects) }))) {
+        args.afterDelivery && { permissionMode: start.session.permissionMode ?? null, verifiedReports: agentBotDeliveryReady(undefined, load.reports) }))) {
       throw new AgentBotCloseoutBlocked('changed');
     }
     const version = { updatedAt: item.updatedAt, inputRevision: item.inputRevision };
@@ -19977,7 +19981,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     }
     if (!item.canSupplement) throw new AgentBotCloseoutBlocked('changed');
     await assertCurrent(!checkpoint);
-    if (!checkpoint && load.projects.length && !agentBotDeliveryReady(undefined, load.projects)) {
+    if (!checkpoint && load.projects.length && !agentBotDeliveryReady(undefined, load.reports)) {
       return { text: t('bots.activity.goalNeedsVerification'), finalize: async () => false, release: () => {} };
     }
 
@@ -21013,7 +21017,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     cancellingActivityRoots.add(key);
     try {
       if ((closeoutRevision && item.inputRevision !== closeoutRevision)
-        || (load.projects.length && !agentBotDeliveryReady(undefined, load.projects))
+        || (load.projects.length && !agentBotDeliveryReady(undefined, load.reports))
         || await hasBlockingCloseoutInput(owner, parent, rootId, profile.session.clearedAt, request.sourceMessageId, true)) {
         return { ok: false, reason: 'changed' };
       }
@@ -21216,7 +21220,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           summary: load.item?.closeout?.summary, notified,
           ...(archive && !archiveSatisfied && { blockers: [{ code: 'archive_state_mismatch' }] }) };
       }
-      if (!agentBotDeliveryReady(undefined, load.projects)) {
+      if (!agentBotDeliveryReady(undefined, load.reports)) {
         return { status: 'failed', archived: false,
           blockers: [{ code: 'execution_failed' }, ...closeoutBlockersFor(load.item)] };
       }
@@ -21273,18 +21277,30 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const latest = await loadActivityCloseout(owner, parent, rootId, start);
         const conditions = source.target.context?.constraints ?? [];
         const accepted = options.accepted;
-        if (accepted && (accepted.executions.length !== latest.projects.length || latest.projects.some(project =>
+        if (accepted && (accepted.executions.length !== latest.reports.length || latest.reports.some(project =>
           !accepted.executions.some(entry => entry.activityId === project.activityId && entry.sessionId === project.sessionId
             && entry.revision === project.view.revision && entry.deliveryId === project.delivery?.clientId
             && !project.delivery?.uncertain && entry.evidence === project.evidence?.trim().slice(0, 2000)
             && entry.conclusion === project.conclusion?.trim().slice(0, 2400))))) return { mode: 'done', result: 'changed' };
         if (!latest.item || latest.item.sessionId !== lane || latest.item.archivedAt !== undefined
-          || !agentBotDeliveryReady(sourceId, latest.projects)
+          || !agentBotDeliveryReady(sourceId, latest.reports)
           || conditions.some(ref => ref.inputId !== sourceId || ref.start < 0 || ref.end > source.text.length || ref.end <= ref.start)) {
           return { mode: 'done', result: 'changed' };
         }
         return { mode: 'agent', start: async (turnSignal, waitForRouting) => {
           try {
+            const separateDelivery = accepted && latest.reports.length !== latest.projects.length;
+            if (separateDelivery) {
+              const key = agentBotPublicationId(rootId, sourceId, 'verified-delivery');
+              const reply = work || publicReply(accepted.summary);
+              if (reply && !await closeoutReplyVisible(owner, parent, start.session.clearedAt, key)) {
+                await owner.publish(parent, key, reply, async () => {
+                  const active = await readAgentBotGoalLoop(owner, parent, rootId);
+                  return !turnSignal.aborted && active?.state === 'closing' && active.sourceInputId === sourceId
+                    && Boolean(await current()) && !await alreadyPublished();
+                }, sourceId, { rootId, inputIds: [sourceId], messageKind: 'delivery', routeReceipt: false });
+              }
+            }
             const outcome = await publishActivityCloseout({
               owner, start, sessionId: parent, rootId, sourceId, ownerText: source.text, part: source.target?.part,
               assignment: source.target?.assignment, signal: turnSignal, afterDelivery: true, intent: 'closeout_only',
@@ -21293,7 +21309,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               grant: { id: rootId, action: 'closeout_only', scope: 'each', retain: false,
                 revision: controlVersion(latest.projects, latest.item.archivedAt) },
               conditions: conditions.map(ref => source.text.slice(ref.start, ref.end)),
-            }, attemptKey, waitForRouting, archive, work);
+            }, attemptKey, waitForRouting, archive, separateDelivery ? '' : work);
             if (outcome.awaitingExecution) {
               finish({ status: 'dispatched', archived: false });
               return { archived: false };
@@ -21349,7 +21365,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     owner.assertCurrent();
     const target = parallelBuddyTarget(readParallelBuddyMeta(sourceRow?.meta), rootId) ?? root?.target;
     const load = await loadActivityCloseout(owner, parent, rootId, start);
-    const projects = load.projects;
+    const projects = load.reports;
     const executions = await Promise.all(projects.map(async project => {
       const deliveryVisible = Boolean(project.delivery?.clientId
         && await closeoutReplyVisible(owner, parent, clearedAt, project.delivery.clientId));
@@ -21403,7 +21419,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       intermediateStates.push('closeout_continuation_active');
     }
     const busyLane = Boolean(load.item?.sessionId && closeoutSessionBusy(load.item.sessionId));
-    const busy = executions.some(execution => execution.busy) || busyLane;
+    const busy = load.projects.some(project => closeoutSessionBusy(project.sessionId)) || busyLane;
     const unroutedInputs = await hasBlockingCloseoutInput(owner, parent, rootId, clearedAt, loop.sourceInputId, true);
     const planMode = Boolean(start.session.planModeEnabled || start.session.permissionMode === 'plan');
     const permissionMatches = target?.afterDelivery === loop.requirement
@@ -21535,7 +21551,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const load = await loadActivityCloseout(owner, parent, rootId, start);
         const item = load.item;
         const text = publicReply(reply);
-        if (!text || !item || item.archivedAt !== undefined || !agentBotDeliveryReady(sourceInputId, load.projects)) {
+        if (!text || !item || item.archivedAt !== undefined || !agentBotDeliveryReady(sourceInputId, load.reports)) {
           throw new AgentBotCloseoutBlocked('changed');
         }
         const current = async () => {
@@ -21736,7 +21752,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const load = await loadActivityCloseout(owner, parent, rootId, current);
         if (!load.item) return 'failed';
         if (!load.projects.length && !load.item.closeout) return 'skipped';
-        if (load.projects.length && !agentBotDeliveryReady(undefined, load.projects)) return 'missing_verification';
+        if (load.projects.length && !agentBotDeliveryReady(undefined, load.reports)) return 'missing_verification';
         if (load.item.closeout?.phase === 'completed' && load.item.closeout.goalStatus !== 'incomplete'
           && !load.item.closeout.items.some(item => item.state === 'pending')) return 'done';
         const signal = AbortSignal.any([coordinationController.signal, AbortSignal.timeout(15 * 60_000)]);
@@ -22219,6 +22235,30 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (outcome === 'busy' || outcome === 'pending') return 'pending' as const;
     return 'retained' as const;
   };
+
+  let reconcilingReceipts = false;
+  const reconcileWaitingReceipts = async () => {
+    if (reconcilingReceipts || !getCurrentDbClientSnapshot() || isAppSessionBoundaryPending()
+      || (!app.isPackaged && process.env.XDT_SCHEDULER_PASSIVE === '1')) return;
+    reconcilingReceipts = true;
+    try {
+      const owner = buddyActivityOwner();
+      await reconcileWaitingGoalReceipts(owner, {
+        now: Date.now(),
+        busy: id => coordinationController.signal.aborted || closeoutSessionBusy(id),
+        recover: eligible => buddyActivities.recoverDelivery(buddyReceiptPorts(owner),
+          () => log.warn('Agent Bot receipt reconciliation deferred'), eligible),
+        schedule: (parent, root) => goalLoopRuntimeFor(owner, parent).schedule(root),
+      });
+    } catch {
+      log.warn('Agent Bot receipt sweep deferred');
+    } finally {
+      reconcilingReceipts = false;
+    }
+  };
+  const receiptTimer = setInterval(() => void reconcileWaitingReceipts(), GOAL_RECEIPT_CHECK_MS);
+  receiptTimer.unref();
+  app.once('will-quit', () => clearInterval(receiptTimer));
 
   const runAgentBotIdleSweep = createAgentBotIdleArchiveScheduler({
     now: () => new Date(),
@@ -35415,19 +35455,24 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             });
           });
         } else {
-          if (!projection && !deviceLinkInvoke && /^(继续|continue)$/i.test(queuedForCoordinator.text.trim())
+          if (!projection && !deviceLinkInvoke && (isPureDesktopContinuation(queuedForCoordinator)
+            || /^(继续|continue)$/i.test(queuedForCoordinator.text.trim()))
             && !parsed.origin
             && !parsed.autoResume && !parsed.originalSyntheticTrigger
             && !queuedForCoordinator.files?.length && !queuedForCoordinator.sessionRefs?.length
             && !queuedForCoordinator.mentions?.length && !queuedForCoordinator.agentReferences?.length
             && !isSessionSharedTaskActive(sid)
             && !queuedForCoordinator.retrySourceClientId && !queuedForCoordinator.supersedesUserClientId
-            && agentSwitchPending.get(sid)) {
+            && !queuedForCoordinator.sourcePlugin && !queuedForCoordinator.botTaskCoordination
+            && !queuedForCoordinator.channelGuestInput && !queuedForCoordinator.feishuGuestScope
+            && !queuedForCoordinator.sharedTaskAuthor && !queuedForCoordinator.fromMobileClient) {
             const revision = agentSwitchPending.revision?.(sid);
             const owner = buddyActivityOwner();
             const assignment = await buddyActivities.readInterruptedAssignment(sid, buddyReceiptPorts(owner));
             owner.assertCurrent();
-            if (assignment && agentSwitchPending.get(sid) && agentSwitchPending.revision?.(sid) === revision) {
+            if (assignment && agentSwitchPending.revision?.(sid) === revision
+              && !maker.getSession(sid)?.isTurnRunning() && !inputCoordinator.getAcceptedInputProvenance(sid)
+              && !hasCloseoutExternalQueuedWork(inputCoordinator, sid)) {
               projection = await enqueueInput({ ...queuedForCoordinator, retrySourceClientId: assignment });
             }
           }
