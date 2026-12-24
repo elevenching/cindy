@@ -160,6 +160,14 @@ import {
   type BuddyArchivePorts,
 } from './buddyActivityArchive.js';
 import { reopenAgentBotGoalsForDirectInput } from './agentBotActivityReopen.js';
+import {
+  reconcileArchivedGoalLeftovers,
+  restoreArchivedAgentBotGoal,
+  type ArchivedGoalLeftoverAssessment,
+  type ArchivedGoalLeftoverBlocker,
+  type ArchivedGoalLeftoverSession,
+  type ArchivedGoalWithActiveExecutions,
+} from './agentBotArchivedGoalReconcile.js';
 import type { BuddyActivityCallback, SessionCloseoutCallback } from '@cindy/mcps';
 import { buildBotProfilePrompt } from './botProfileRuntime.js';
 import { buildDeepLink } from '../../shared/deepLinkSchemes.js';
@@ -18092,6 +18100,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   let scheduleDeliveredCloseout: (owner: BuddyOwner, parent: string, rootId: string, inputId: string) => void = () => {};
   let triggerGoalLoop: (owner: BuddyOwner, parent: string, rootId: string, sourceId?: string, hint?: GoalLoopHint) => void = () => {};
   let retryAgentBotArchivesForSession: (sessionId: string) => void = () => {};
+  let reconcileArchivedGoalLeftoversForOwner: (owner: BuddyOwner) => Promise<void> = async () => {};
   const reconcileDuplexProjectTargets = async (owner: BuddyOwner, parent: string, rootId: string,
     inputIds: readonly string[], resume = false,
   ) => {
@@ -18619,6 +18628,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       buddyActivities.recoverDelivery(buddyReceiptPorts(owner),
         () => log.warn('Buddy activity delivery could not be recovered')),
       recoverDeliveredBuddySessions(owner.client, owner.assertCurrent, buddyActivityCloseout(owner)),
+      reconcileArchivedGoalLeftoversForOwner(owner)
+        .catch(() => log.warn('Archived Agent Bot goal leftovers could not be reconciled')),
       (async () => {
         if (!acceptAgentBotReceipt) return;
         for (;;) {
@@ -22051,6 +22062,126 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     })().catch(() => log.warn('Agent Bot archive retry lookup deferred'));
   };
 
+  const assessLegacyArchivedSession = async (owner: BuddyOwner, entry: ArchivedGoalWithActiveExecutions,
+    session: ArchivedGoalLeftoverSession): Promise<ArchivedGoalLeftoverAssessment> => {
+    const [row] = await owner.db.select({ source: sessions.source, remote: sessions.remoteHostId,
+      device: sessions.agentDeviceId, orcaRole: sessions.orcaRole, orcaRemoteLead: sessions.orcaRemoteLead })
+      .from(sessions).where(eq(sessions.id, session.sessionId)).limit(1);
+    owner.assertCurrent();
+    if (!row) return { state: 'blocked', code: 'unverified', detail: 'missing_session' };
+    if (row.remote || row.device) return { state: 'blocked', code: 'remote', detail: 'remote_execution' };
+    if (row.source !== 'desktop') return { state: 'blocked', code: 'protected', detail: 'foreign_source' };
+    if (isSessionSharedTaskActive(session.sessionId)) return { state: 'blocked', code: 'shared', detail: 'shared_task_active' };
+    if (row.orcaRole || row.orcaRemoteLead) return { state: 'blocked', code: 'team', detail: 'orca_managed' };
+    const [team] = await owner.db.select({ id: orcaTeams.id }).from(orcaTeams)
+      .where(and(eq(orcaTeams.leadSessionId, session.sessionId), eq(orcaTeams.status, 'active'))).limit(1);
+    owner.assertCurrent();
+    if (team) return { state: 'blocked', code: 'team', detail: 'active_team' };
+    const otherRoot = await otherActiveGoalForExecution(owner, session.sessionId, entry.rootId);
+    owner.assertCurrent();
+    if (otherRoot) return { state: 'blocked', code: 'other_goal', detail: otherRoot };
+    if (!session.finishedReportAt || session.finishedReportAt <= 0) {
+      return { state: 'blocked', code: 'unverified', detail: 'missing_report_time' };
+    }
+    const readiness = await inspectDeliveredBuddyArchiveDetail({
+      sessionId: session.sessionId, parentSessionId: entry.parent, botId: entry.botId,
+      finishedReportAt: session.finishedReportAt,
+    }, buddyArchivePorts(owner, 'closeout')).catch(() => undefined);
+    owner.assertCurrent();
+    if (!readiness) return { state: 'blocked', code: 'unverified', detail: 'readiness_unavailable' };
+    if (readiness.state !== 'ready') {
+      return { state: 'blocked', code: readinessCloseoutReason(readiness),
+        ...(readiness.detail ? { detail: readiness.detail } : {}) };
+    }
+    return { state: 'archivable' };
+  };
+
+  const archiveLegacyLeftoverSessions = async (owner: BuddyOwner, entry: ArchivedGoalWithActiveExecutions) => {
+    const scope = captureDataOwnerBroadcastScope();
+    const ports = buddyArchivePorts(owner, 'closeout');
+    const archived: string[] = [];
+    for (const session of entry.sessions) {
+      const outcome = await archiveDeliveredBuddySessionDetail({
+        sessionId: session.sessionId, parentSessionId: entry.parent, botId: entry.botId,
+        finishedReportAt: session.finishedReportAt ?? 0,
+      }, { ...ports, preserveFiles: async () => true });
+      owner.assertCurrent();
+      if (outcome.outcome !== 'archived') {
+        for (const id of archived) {
+          await withSessionRouteLock(id, () => patchSessionMetaInDb(id, { status: 'active' }, {
+            routeLockHeld: true, beforeWrite: owner.assertCurrent,
+          })).catch(() => log.warn('Agent Bot archived leftover rollback deferred', { sessionId: id }));
+        }
+        return { ok: false, archived: [], failedSessionId: session.sessionId,
+          detail: outcome.outcome === 'deferred' ? outcome.detail : outcome.outcome };
+      }
+      archived.push(session.sessionId);
+    }
+    const at = new Date().toISOString();
+    for (const id of archived) {
+      cleanupSessionRuntimeForTerminalStatus(id, 'archived');
+      broadcastSessionPatched(id, { status: 'archived', archivedAt: at }, scope);
+    }
+    owner.notify(entry.botId, true);
+    return { ok: true, archived };
+  };
+
+  const restoreLegacyArchivedGoal = async (owner: BuddyOwner, entry: ArchivedGoalWithActiveExecutions) => {
+    const scope = captureDataOwnerBroadcastScope();
+    const restored = await restoreArchivedAgentBotGoal(owner, entry);
+    owner.assertCurrent();
+    if (!restored.restored) return false;
+    for (const id of restored.sessions) broadcastSessionPatched(id, { status: 'active', archivedAt: null }, scope);
+    owner.notify(entry.botId, true);
+    return true;
+  };
+
+  const afterLegacyArchivedGoalRestore = async (owner: BuddyOwner, entry: ArchivedGoalWithActiveExecutions,
+    blockers: ArchivedGoalLeftoverBlocker[]) => {
+    if (blockers.some(blocker => blocker.code === 'follow_up')) {
+      for (const session of entry.sessions) {
+        await reopenAgentBotGoalsForDirectInput(owner, session.sessionId).catch(() => undefined);
+      }
+      triggerGoalLoop(owner, entry.parent, entry.rootId);
+      owner.notify(entry.botId, true);
+      return;
+    }
+    const root = await readAgentBotActivityRoot(owner.db, entry.parent, entry.rootId);
+    owner.assertCurrent();
+    if (!root || readAgentBotArchiveTime(root.agentMeta, entry.rootId) !== null) return;
+    const now = Date.now();
+    await writeAgentBotActivityLifecycle(owner, entry.parent, entry.rootId, {
+      version: 1, rootId: entry.rootId, goal: 'archive', phase: 'failed',
+      requestId: 'legacy-archive-reconcile:' + now, trigger: 'recovery', cleanup: true,
+      requestedAt: now, updatedAt: now, attempts: 1, error: 'task_blocked',
+      blockers: blockers.map(blocker => ({ ...blocker })),
+    }, owner.assertCurrent);
+  };
+
+  let reconcilingArchivedGoalLeftovers = false;
+  reconcileArchivedGoalLeftoversForOwner = async (owner) => {
+    if (reconcilingArchivedGoalLeftovers) return;
+    reconcilingArchivedGoalLeftovers = true;
+    try {
+      const results = await reconcileArchivedGoalLeftovers(owner, {
+        assertCurrent: owner.assertCurrent,
+        assess: (entry, session) => assessLegacyArchivedSession(owner, entry, session),
+        archiveSessions: entry => archiveLegacyLeftoverSessions(owner, entry),
+        restoreGoal: entry => restoreLegacyArchivedGoal(owner, entry),
+        afterRestore: (entry, blockers) => afterLegacyArchivedGoalRestore(owner, entry, blockers),
+      });
+      for (const result of results) {
+        if (result.action === 'archived_leftovers') continue;
+        log.warn('Agent Bot archived goal leftovers reconciled', {
+          rootId: result.rootId, action: result.action,
+          blockers: result.blockers.map(blocker => blocker.code),
+        });
+      }
+    } finally {
+      reconcilingArchivedGoalLeftovers = false;
+    }
+  };
+
   const archiveAgentBotRoot = async (owner: BuddyOwner, parent: string, rootId: string, cutoff: number,
     profile: Awaited<ReturnType<typeof readLocalBuddy>>, ownerScope: ReturnType<typeof captureDataOwnerBroadcastScope>,
     manual?: { updatedAt?: number; sourceId?: string; replyId?: string }) => {
@@ -22428,6 +22559,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if ((!app.isPackaged && process.env.XDT_SCHEDULER_PASSIVE === '1') || isAppSessionBoundaryPending()) return false;
       const owner = buddyActivityOwner();
       if (snapshot.client !== owner.client) return false;
+      await reconcileArchivedGoalLeftoversForOwner(owner)
+        .catch(() => log.warn('Agent Bot archived goal leftovers reconciliation deferred'));
       await resumePendingAgentBotLifecycles(owner).catch(() => log.warn('Agent Bot lifecycle recovery deferred'));
       const parents = await owner.db.select({ parent: botProfiles.canonicalSessionId }).from(botProfiles)
         .where(and(eq(botProfiles.status, 'active'), isNotNull(botProfiles.canonicalSessionId)));
