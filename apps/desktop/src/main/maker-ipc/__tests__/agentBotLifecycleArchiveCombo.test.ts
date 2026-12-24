@@ -22,7 +22,7 @@ beforeAll(() => {
     CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT, status TEXT, remote_host_id TEXT, agent_device_id TEXT,
       title TEXT, cleared_at INTEGER, list_preview TEXT, list_preview_role TEXT, created_by_session TEXT,
       side_chat_close_pending INTEGER DEFAULT 0, orca_role TEXT, orca_remote_lead TEXT,
-      active_turn_started_at INTEGER, last_turn_ended_at INTEGER,
+      user_send_at INTEGER, active_turn_started_at INTEGER, last_turn_ended_at INTEGER,
       archived_at INTEGER, working_dir TEXT, worktree_path TEXT);
     CREATE TABLE messages (id TEXT PRIMARY KEY, session_id TEXT, client_id TEXT, role TEXT,
       content TEXT, agent_meta TEXT, tool_use_id TEXT, agent_kind TEXT, created_at INTEGER, rewind_at INTEGER, UNIQUE(session_id, client_id));
@@ -182,9 +182,10 @@ async function setupVerifiedCloseoutArchive(options: { extraUnrouted?: boolean }
   sqlite.prepare("UPDATE messages SET agent_meta=? WHERE id='root'")
     .run(JSON.stringify({ ...baseMeta, agentBotCloseout: closeout }));
   const rootMeta = (sqlite.prepare("SELECT agent_meta FROM messages WHERE id='root'").get() as { agent_meta: string }).agent_meta;
-  const archive = () => archiveIdleAgentBotActivity(sqlite, {
+  const archive = (retired = false) => archiveIdleAgentBotActivity(sqlite, {
     parent: 'lead', botId: 'bot', rootId, rootInputId: rootId, rootMeta, clearedAt: null, lane: null,
-    cutoff: Date.now(), finishSessions: [executionId], manual: true, closeoutRevision: item!.inputRevision!,
+    cutoff: Date.now(), finishSessions: retired ? [executionId, 'old'] : [executionId], manual: true, closeoutRevision: item!.inputRevision!,
+    retiredExecutions: retired ? [{ sessionId: 'old', revision: 4, endedAt: 20 }] : [],
     completeInputIds: ['source'], executions: [],
   }, BUDDY_ARCHIVE_GUARD_SQL, EXECUTION_ID, BUDDY_ALREADY_ARCHIVED_SQL);
   return { rootId, executionId, archive };
@@ -222,4 +223,23 @@ it('projects a legacy completed execution at its delivery time and retains newer
   expect(await read()).toBe(105);
   sqlite.exec("UPDATE bot_delegations SET completion_delivered_at=NULL");
   expect(await read()).toBeUndefined();
+});
+
+it('archives a stopped, replaced attempt without claiming success and detects concurrent changes at commit', async () => {
+  const { archive, rootId } = await setupVerifiedCloseoutArchive();
+  sqlite.prepare("INSERT INTO sessions(id,source,status,created_by_session,user_send_at) VALUES ('old','desktop','active',?,21)")
+    .run(JSON.stringify({ kind: 'session', sessionId: 'lead' }));
+  sqlite.prepare(`INSERT INTO bot_delegations(id,run_sequence,child_session_id,parent_session_id,requesting_bot_id,objective,created_at,updated_at,status,context_refs_json)
+    VALUES ('activity:old',4,'old','lead','bot','draft',1,1,'running',?)`)
+    .run(JSON.stringify({ version: 1, phase: 'working', duplex: { rootId }, manualClosedAt: 20 }));
+  expect(archive(true).archived).toBe(false);
+  sqlite.exec("UPDATE sessions SET user_send_at=10 WHERE id='old'");
+  expect(archive().archived).toBe(false);
+  sqlite.exec("UPDATE bot_delegations SET run_sequence=5 WHERE child_session_id='old'");
+  expect(archive(true).archived).toBe(false);
+  sqlite.exec("UPDATE bot_delegations SET run_sequence=4 WHERE child_session_id='old'");
+  expect(archive(true).archived).toBe(true);
+  expect(sqlite.prepare("SELECT status FROM sessions WHERE id='old'").get()).toEqual({ status: 'archived' });
+  expect(sqlite.prepare("SELECT status,completion_delivered_at FROM bot_delegations WHERE child_session_id='old'").get())
+    .toEqual({ status: 'failed', completion_delivered_at: null });
 });

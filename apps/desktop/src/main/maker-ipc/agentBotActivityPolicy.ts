@@ -1,3 +1,4 @@
+import { projectExecutionRules } from './agent-bot-rules/goalRules.js';
 import activityCloseoutSkill from './activity-closeout/SKILL.md?raw';
 
 export const unifiedCloseoutSkill = activityCloseoutSkill;
@@ -434,9 +435,10 @@ export function agentBotExecutionRequest(
     formatExecutionWorktreePolicy(worktree),
     'Use the applicable rules and skills of the assigned workspace. For discussion or advice only, deliver your assessment with evidence and rationale. Do not implement changes without explicit authorization.',
     'You own the plan, decomposition, execution and verification for this goal. Report a conclusion and concrete verification evidence in buddy_activity report, including what was checked, the observed result and any remaining gap. When unable to progress, state the precise missing decision or permission. Never infer new authority.',
+    ...projectExecutionRules,
     goals.some(goal => goal.target?.afterDelivery === 'deliver')
       ? 'Deliver the requested findings and evidence. Keep the session, worktree and intermediate materials available for follow-up. Cindy manages runtime release and later closeout.'
-      : 'When the request includes closeout, follow the rules of the workspace that owns the work. Verify the requested outcome, remove disposable resources you own and update project records only as its rules require. Report an unfinished acceptance condition as pending. Cindy owns session archive and restore.',
+      : 'When the request includes closeout, follow the rules of the workspace that owns the work. Verify the requested outcome, leave managed worktree and runtime disposal to Cindy and update project records only as its rules require. Report an unfinished acceptance condition as pending. Cindy owns session archive and restore.',
   ].join('\n');
   return { message, context, authoredText: original.trim() ? original : undefined };
 }

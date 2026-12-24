@@ -50,8 +50,8 @@ export const BUDDY_ALREADY_ARCHIVED_SQL = `SELECT 1 FROM sessions s JOIN bot_del
   WHERE s.id = ? AND s.status = 'archived' AND b.parent_session_id = ? AND b.requesting_bot_id = ?
     AND ${DELIVERED} AND (${REPORT_TIME}) = ?`;
 
-export const BUDDY_ARCHIVE_ROW_SQL = `SELECT candidate.*, s.created_by_session AS createdBySession,
-  b.parent_session_id AS parentSessionId, (${REPORT_TIME}) AS finishedReportAt,
+const archiveRow = (time: string, eligible: string) => `SELECT candidate.*, s.created_by_session AS createdBySession,
+  b.parent_session_id AS parentSessionId, (${time}) AS finishedReportAt,
   CASE WHEN json_valid(b.context_refs_json) THEN
     json_type(b.context_refs_json, '$.duplex') = 'object' ELSE 0 END AS duplexProject,
   s.user_send_at AS userSendAt, s.cleared_at AS clearedAt, s.snoozed_until AS snoozedUntil,
@@ -61,7 +61,7 @@ export const BUDDY_ARCHIVE_ROW_SQL = `SELECT candidate.*, s.created_by_session A
     AND m.rewind_at IS NULL AND m.created_at >= COALESCE(s.cleared_at, 0)
     AND CASE WHEN json_valid(m.content) THEN json_extract(m.content, '$.status') = 'pending' ELSE 1 END) AS pendingDecision,
   EXISTS(SELECT 1 FROM messages um WHERE um.session_id = s.id AND um.role = 'user' AND um.rewind_at IS NULL
-    AND um.created_at > (${REPORT_TIME})
+    AND um.created_at > (${time})
     AND (um.agent_meta IS NULL OR NOT json_valid(um.agent_meta)
       OR (coalesce(json_extract(um.agent_meta, '$.origin.kind'), 'user') = 'user'
         AND json_extract(um.agent_meta, '$.agentBotExchange') IS NULL))
@@ -69,8 +69,19 @@ export const BUDDY_ARCHIVE_ROW_SQL = `SELECT candidate.*, s.created_by_session A
     AND coalesce(um.client_id, '') NOT LIKE 'agent-bot-activity-%') AS directUserFollowUp
   FROM (${ARCHIVE_CANDIDATE_SELECT}) candidate JOIN sessions s ON s.id = candidate.id
   JOIN bot_delegations b ON ${EXECUTION_ID} = s.id
-  WHERE s.id = ? AND ${DELIVERED}
-    AND b.parent_session_id = ? AND b.requesting_bot_id = ? AND (${REPORT_TIME}) = ?`;
+  WHERE s.id = ? AND ${eligible}
+    AND b.parent_session_id = ? AND b.requesting_bot_id = ? AND (${time}) = ?`;
+
+export const BUDDY_ARCHIVE_ROW_SQL = archiveRow(REPORT_TIME, DELIVERED);
+
+export const RETIRED_BUDDY_ARCHIVE_ROW_SQL = archiveRow(
+  `coalesce(json_extract(b.context_refs_json, '$.manualClosedAt'), b.completion_delivered_at, b.completed_at)`,
+  `b.id LIKE '${BUDDY_ACTIVITY_ROW_PREFIX}%' AND b.child_session_id = s.id AND json_valid(b.context_refs_json)
+    AND json_extract(b.context_refs_json, '$.duplex.rootId') = ?
+    AND (json_extract(b.context_refs_json, '$.manualClosedAt') > 0 OR b.status IN ('completed', 'failed'))
+    AND json_extract(b.context_refs_json, '$.continuation') IS NULL
+    AND NOT EXISTS (SELECT 1 FROM bot_delegations other WHERE other.id <> b.id AND ${EXECUTION_ID.replaceAll('b.', 'other.')} = s.id)`,
+);
 
 export const BUDDY_ARCHIVE_GUARD_SQL = `SELECT id FROM (${BUDDY_ARCHIVE_ROW_SQL})
   WHERE ${IDLE_ARCHIVE_SAFETY_SQL} AND lastActivityAt <= ?

@@ -604,7 +604,7 @@ function requireTaskAssignments(actions: readonly unknown[]) {
       throw new AgentBotDecisionProblem('assignment', 'Set project_path for each new_goal to the exact registered project path, or null only for non-project work.');
     }
     if (action.after_delivery === undefined && action.collaboration_mode !== 'round_robin' && action.collaboration_mode !== 'compete_and_review') {
-      throw new AgentBotDecisionProblem('assignment', 'Set after_delivery per request. Use deliver for read-only work, closeout_and_archive for changes. Preserve explicit lifecycle instructions.');
+      throw new AgentBotDecisionProblem('assignment', 'Set after_delivery per request. Use deliver for read-only work, report for the requested outcome, closeout_and_archive for authorized finish. Preserve explicit lifecycle instructions.');
     }
   }
 }
@@ -851,7 +851,7 @@ async function evaluateBatchOutput(
 }
 
 function dispatchPolicy(target?: RouteTarget) {
-  return target?.keepOpen ? 'keep_open' : target?.afterDelivery;
+  return target?.keepOpen ? 'keep_open' : target?.retainAfterReport ? 'report' : target?.afterDelivery;
 }
 
 function assertRepairScope(
@@ -922,7 +922,7 @@ function assertRepairScope(
     const policy = dispatchPolicy(target);
     if (prior?.tool !== 'dispatch_task') return !policy;
     if (prior.afterDelivery !== undefined) return prior.afterDelivery === policy;
-    return !policy || policy === 'deliver' || policy === 'keep_open'
+    return !policy || policy === 'report' || policy === 'deliver' || policy === 'keep_open'
       || Boolean(requests[0]?.assistantReply && policy === 'closeout_and_archive');
   });
   const freshTargetFallback = allowFreshTarget

@@ -2075,8 +2075,10 @@ export function createBuddyActivityService() {
         rootId: goals.rootId,
         manualClosedAt: ctx.manualClosedAt,
         superseded: false,
-        terminalAt: row.status === 'completed' && ctx.phase === 'completed' && !ctx.continuation && !ctx.workerWait
-          && !ctx.startupPaused && !ctx.cancellation ? row.completionDeliveredAt ?? undefined : undefined,
+        terminalAt: !ctx.continuation && !ctx.workerWait && !ctx.startupPaused && !ctx.cancellation && !ctx.directHeld
+          ? ctx.manualClosedAt ?? (row.status === 'completed' || row.status === 'failed'
+            ? row.completionDeliveredAt ?? row.completedAt ?? undefined : undefined)
+          : undefined,
         projectScope: ctx.projectPath ?? null,
         direct: Boolean(ctx.duplex?.direct),
         directResult: directResult(row, ctx),
@@ -2102,7 +2104,7 @@ export function createBuddyActivityService() {
         closeoutContinuable: isCloseoutContinuableState(ctx),
       };
     });
-    if (view?.exhaustive && roots && !view.undelivered && !view.executionSessionId) {
+    if (view?.exhaustive && !view.undelivered && !view.executionSessionId) {
       const candidates = new Set(projects.filter(project => project.terminalAt
         && (project.view.phase === 'failed' || project.delivery?.uncertain)).map(project => project.rootId));
       for (const rootId of candidates) {

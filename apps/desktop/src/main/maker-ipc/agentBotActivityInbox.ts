@@ -147,7 +147,7 @@ interface CloseoutWriteGuard {
   replyId?: string;
   sourceId?: string;
   botId: string;
-  executions?: { activityId: string; sessionId: string; revision: number }[];
+  executions?: { activityId: string; sessionId: string; revision: number; endedAt?: number }[];
   beforeWrite(): void;
 }
 
@@ -201,7 +201,12 @@ function closeoutGuard(sessionId: string, rootId: string, guard: CloseoutWriteGu
           and ${botDelegations.childSessionId} = json_extract(expected.value, '$.sessionId')
           and ${botDelegations.runSequence} = json_extract(expected.value, '$.revision')
           and ${botDelegations.parentSessionId} = ${sessionId} and ${botDelegations.requestingBotId} = ${guard.botId}
-          and ${botDelegations.status} = 'completed' and ${botDelegations.completionDeliveredAt} is not null
+          and ((${botDelegations.status} = 'completed' and ${botDelegations.completionDeliveredAt} is not null)
+            or (json_extract(expected.value, '$.endedAt') is not null
+              and json_extract(${botDelegations.contextRefsJson}, '$.duplex.rootId') = ${rootId}
+              and (${botDelegations.status} in ('completed', 'failed') or json_extract(${botDelegations.contextRefsJson}, '$.manualClosedAt') > 0)
+              and coalesce(json_extract(${botDelegations.contextRefsJson}, '$.manualClosedAt'), ${botDelegations.completionDeliveredAt},
+                ${botDelegations.completedAt}) = json_extract(expected.value, '$.endedAt')))
           and ${sessions.status} in ('active', 'archived')))` : sql``;
   const replyGuard = guard.replyId ? sql`
     and exists (select 1 from ${messages} as closeout_reply where ${closeoutReply.sessionId} = ${sessionId}
@@ -382,6 +387,7 @@ export async function readAgentBotActivityInbox(
   const updates = await db.select({ root, goalTitle, failureReason, noteAt, followUp, anchor: messages.clientId,
     owner: sql<number>`json_extract(${duplexMetaJson}, '$.buddyParallel.receipt') is null
       and json_extract(${duplexMetaJson}, '$.buddyParallel.systemEvent') is null`,
+    retainAfterReport: sql<number>`json_extract(duplex_target.value, '$.retainAfterReport')`,
     noteSession: sql<string | null>`json_extract(duplex_target.value, '$.executionNote.sessionId')`,
     progress: sql<string | null>`json_extract(duplex_target.value, '$.executionNote.progress')`,
     description: sql<string | null>`json_extract(duplex_target.value, '$.goalUpdate.description')` }).from(messages)
@@ -393,9 +399,11 @@ export async function readAgentBotActivityInbox(
   const goals = new Map<string, { title: string; description: string }>();
   const notes = new Map<string, typeof updates[number]>();
   const failureReasons = new Map<string, string>();
+  const retained = new Set<string>();
   const tracking = new Map<string, AgentBotActivityItem['followUp']>();
   for (const row of updates) {
     if (row.owner && row.anchor && !tracking.has(row.root)) {
+      if (row.retainAfterReport) retained.add(row.root);
       const record = row.followUp && JSON.parse(row.followUp);
       tracking.set(row.root, record ? { anchor: row.anchor, revision: record.revision, state: record.state,
         ...(record.summary && { summary: record.summary }) } : undefined);
@@ -440,7 +448,7 @@ export async function readAgentBotActivityInbox(
       const title = project.sessionId ? executionTitles.get(project.sessionId) : undefined;
       const note = project.sessionId && notes.get(project.sessionId);
       const latest = note && note.root === row.root && note.noteAt >= (updatedAt ?? row.updatedAt) ? note : undefined;
-      if (historical.has(project.sessionId) && !execution(project.sessionId)) return { ...project, phase: 'completed' as const,
+      if (historical.has(project.sessionId) && !execution(project.sessionId)) return { ...project, superseded: true as const,
         ...(title && { title }), progress: t('bots.activity.superseded') };
       const task = execution(project.sessionId)?.task;
       if (query.transcript && startedAt !== undefined && updatedAt !== undefined) {
@@ -499,10 +507,11 @@ export async function readAgentBotActivityInbox(
         : t('bots.activity.lifecycleArchiveFailed')
       : judgments.length
         ? judgments.find(item => item.state === 'failed')?.progress
-          ?? original.find(({ view }) => view.phase === 'failed' && !execution(view.sessionId)?.goal)?.view.progress
+          ?? original.find(({ view, superseded }) => !superseded && view.phase === 'failed' && !execution(view.sessionId)?.goal)?.view.progress
         : failureReasons.get(row.root) : undefined;
     return { rootId: row.root, title,
       ...(followUp && { followUp }),
+      ...(retained.has(row.root) && { retainAfterReport: true as const }),
       ...(description && { description }),
       sessionId: lane?.id ?? null, updatedAt: row.updatedAt, state,
       ...(judgments.length && { executionUpdated: true as const }),

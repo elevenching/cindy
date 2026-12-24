@@ -208,6 +208,6 @@ export function supersededGoalReports<T extends {
   const reports = goalReceiptProjects(projects, source, orderedInputs);
   const current = reports.filter(project => project.inputIds.includes(source));
   if (!agentBotDeliveryReady(source, reports) || !agentBotDeliveryReady(source, current)) return new Set();
-  return new Set(projects.filter(project => !reports.includes(project) && project.terminalAt && project.delivery
+  return new Set(projects.filter(project => !reports.includes(project) && project.terminalAt
     && (project.view.phase === 'failed' || project.view.phase === 'completed')));
 }

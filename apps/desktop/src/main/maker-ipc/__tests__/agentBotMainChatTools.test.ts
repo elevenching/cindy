@@ -344,6 +344,16 @@ describe('routeAgentBotInput with useMainChatTools', () => {
     expect('targets' in compiled && compiled.targets[0]).not.toHaveProperty('afterDelivery');
   });
 
+  it('stops at the requested outcome while enabling review and leaving the workspace available', async () => {
+    const buffer = makeBuffer({ inputText: '实现修改给我看' });
+    expect(await buffer.invoke('dispatch_task', {
+      goal_id: 'goal-a', task_id: 'task-1', after_delivery: 'report',
+    })).toMatchObject({ ok: true });
+    expect(buffer.compile('核实后汇报')).toMatchObject({
+      targets: [{ activityId: 'goal-a', afterDelivery: 'deliver', retainAfterReport: true }],
+    });
+  });
+
   it('propagates an explicit retention request without an automatic closeout', async () => {
     const buffer = makeBuffer({ inputText: '完成后先保留，等我确认' });
     expect(await buffer.invoke('dispatch_task', {
@@ -1583,5 +1593,5 @@ it('preserves the read-only delivery policy for a continuing project review', as
     targets: [{ activityId: 'goal-a', directSession: { sessionId: 'task-1' }, afterDelivery: 'deliver' }],
   });
   expect(directToolInstructions).toContain('"deliver" for read-only');
-  expect(directToolInstructions).toContain('"closeout_and_archive" for changes');
+  expect(directToolInstructions).toContain('"report" for changes');
 });

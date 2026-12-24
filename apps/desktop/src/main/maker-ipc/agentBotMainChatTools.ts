@@ -1,3 +1,4 @@
+import { goalOutcomePolicy } from './agentBotGoalContext.js';
 import type { AgentBotInputTarget, AgentBotTargetIntent, AgentBotTextRef } from '../../shared/buddyParallelDm.js';
 import type { ActivitySummary, AgentBotActionFailure, AgentBotRoutingMessage, Route, RouteTarget } from './agentBotDuplex.js';
 import { publicReply } from './agentBotDirect.js';
@@ -721,12 +722,8 @@ export function createAgentBotTurnProposalBuffer(context: MainChatToolContext) {
       if (requestedModel && context.participantModels && !context.participantModels.includes(requestedModel)) {
         return reject('INVALID_ARGS', 'Requested model is not in the available participantModels list.');
       }
-      if (rawArgs.after_delivery !== undefined && rawArgs.after_delivery !== 'deliver'
-        && rawArgs.after_delivery !== 'closeout' && rawArgs.after_delivery !== 'closeout_and_archive' && rawArgs.after_delivery !== 'keep_open') {
-        return reject('INVALID_ARGS', 'after_delivery must be "deliver", "closeout", "closeout_and_archive" or "keep_open".');
-      }
-      const afterDelivery = rawArgs.after_delivery === 'deliver' || rawArgs.after_delivery === 'closeout' || rawArgs.after_delivery === 'closeout_and_archive'
-        ? rawArgs.after_delivery : undefined;
+      const policy = goalOutcomePolicy(rawArgs.after_delivery);
+      if (!policy) return reject('INVALID_ARGS', 'after_delivery must be "report", "deliver", "closeout", "closeout_and_archive" or "keep_open".');
       const ctxGoalIds = (rawArgs.context_goal_ids as string[] | undefined) ?? [];
       const ctxMsgIds = (rawArgs.context_message_ids as string[] | undefined) ?? [];
       if (ctxMsgIds.some(id => !messageMap.has(id))) {
@@ -788,7 +785,7 @@ export function createAgentBotTurnProposalBuffer(context: MainChatToolContext) {
           ...(attachmentIds !== undefined && { attachmentIds }),
           ...(attachmentSources && { attachmentSources }),
           ...(rawArgs.use_quote === true && context.quotedMessageId && { useQuote: true }),
-          ...(rawArgs.after_delivery === 'keep_open' ? { keepOpen: true as const } : afterDelivery && { afterDelivery }),
+          ...policy,
           ...((ctxGoalIds.length || ctxMsgIds.length || constraintRefs?.length) && {
             context: {
               activities: ctxGoalIds,
@@ -833,7 +830,7 @@ export function createAgentBotTurnProposalBuffer(context: MainChatToolContext) {
         const matches = context.sessionTools.tasks.filter(entry => entry.activityId === goal.id && !entry.archived);
         if (matches.length === 1) {
           directSession = { sessionId: matches[0]!.sessionId, ...(delivery && { delivery }) };
-        } else if (goal.dispatchPending && !afterDelivery) {
+        } else if (goal.dispatchPending && !policy.afterDelivery) {
           directSession = { current: true };
         } else {
           return reject('INVALID_ARGS', 'Specify task_id or an explicit project_path for this goal.');
@@ -854,7 +851,7 @@ export function createAgentBotTurnProposalBuffer(context: MainChatToolContext) {
         ...(attachmentIds !== undefined && { attachmentIds }),
         ...(attachmentSources && { attachmentSources }),
         ...(rawArgs.use_quote === true && context.quotedMessageId && { useQuote: true }),
-        ...(rawArgs.after_delivery === 'keep_open' ? { keepOpen: true as const } : afterDelivery && { afterDelivery }),
+        ...policy,
         ...((ctxGoalIds.length || filteredCtxMsgIds.length || constraintRefs?.length) && {
           context: {
             activities: ctxGoalIds,
@@ -865,7 +862,7 @@ export function createAgentBotTurnProposalBuffer(context: MainChatToolContext) {
         }),
         ...identity,
       };
-      return stage(`dispatch:goal:${goal.id}:${taskId ?? ''}:${instruction ?? part ?? ''}:${afterDelivery ?? ''}`, () => {
+      return stage(`dispatch:goal:${goal.id}:${taskId ?? ''}:${instruction ?? part ?? ''}:${rawArgs.after_delivery ?? ''}`, () => {
         targets.push(target);
       });
     }

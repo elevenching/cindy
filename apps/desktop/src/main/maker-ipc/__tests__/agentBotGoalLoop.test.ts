@@ -1031,10 +1031,10 @@ it('never applies an old decision after the goal is cancelled during review', as
   expect(await readAgentBotGoalLoop(owner(), 'lead', ROOT)).toMatchObject({ state: 'cancelled' });
 });
 
-it('defaults real user assignments to verified archival while respecting explicit retention, controls and internal events', () => {
+it('defaults real user assignments to verified reporting without implicit archive while respecting explicit retention, controls and internal events', () => {
   const work = { rootId: ROOT, state: 'running' as const, directSession: { projectPath: null } };
   expect(bindGoal(work, true, 'ask')).toMatchObject({
-    afterDelivery: 'closeout_and_archive', afterDeliveryPending: true, afterDeliveryPermission: 'ask',
+    retainAfterReport: true, afterDelivery: 'deliver', afterDeliveryPending: true, afterDeliveryPermission: 'ask',
   });
   expect(bindGoal({ ...work, afterDelivery: 'closeout' }, true, 'ask').afterDelivery).toBe('closeout');
   expect(bindGoal({ ...work, keepOpen: true }, true, 'ask').afterDelivery).toBeUndefined();
@@ -1309,4 +1309,55 @@ it('rechecks a changed closeout only after reconciling the original delegated in
   expect(review).toHaveBeenCalledTimes(1);
   expect(closeout).toHaveBeenCalledWith(expect.objectContaining({ attempt: 0 }));
   expect(await readAgentBotGoalLoop(owner(), 'lead', ROOT)).toMatchObject({ state: 'satisfied' });
+});
+
+it.each(['advance', 'verify'])('delegates %s to the selected original task, preserving the result and preventing duplicate sends after restart', async action => {
+  insertGoal({ afterDelivery: 'deliver' });
+  await seedLoop('deliver');
+  const first = { activityId: 'a', sessionId: 'a-session', revision: 6, title: 'QA' };
+  const second = { activityId: 'b', sessionId: 'b-session', revision: 3, title: 'Design' };
+  const facts = baseFacts({ canRetry: true, availableTasks: [first, second], retryTarget: second });
+  const retry = vi.fn(async () => ({ ok: true }));
+  const review = vi.fn(async () => JSON.stringify({ action, summary: '缺少 QA 结果', taskId: 'a' }));
+  const ports = { facts: async () => facts, retry, review, closeout: vi.fn() };
+  await runtimeFor(ports).runtime.advance(ROOT);
+  expect(retry).toHaveBeenCalledWith(expect.objectContaining({ facts: expect.objectContaining({ retryTarget: first }) }));
+  expect((await readAgentBotGoalLoop(owner(), 'lead', ROOT))?.progress).toMatchObject({ decision: action, taskId: 'a' });
+  await runtimeFor(ports).runtime.advance(ROOT);
+  expect(retry).toHaveBeenCalledTimes(1);
+  expect(ports.closeout).not.toHaveBeenCalled();
+});
+
+it('rejects unknown, repeated or cross-goal task references and unauthorized continuation', async () => {
+  insertGoal({ afterDelivery: 'deliver' });
+  const loop = await seedLoop('deliver');
+  const task = { activityId: 'a', sessionId: 'exec', revision: 1, title: 'QA' };
+  const decision = readAgentBotGoalLoopDecision('{"action":"verify","taskId":"a","summary":"缺少 QA 结果"}');
+  const facts = baseFacts({ canRetry: true, availableTasks: [task] });
+  for (const changed of [{ availableTasks: [] }, { availableTasks: [task, task] }, { planMode: true },
+    { permissionMatches: false }, { busy: true }, { unroutedInputs: true }]) {
+    expect(authorizeAgentBotGoalLoopDecision(loop, decision, { ...facts, ...changed }).ok).toBe(false);
+  }
+  expect(() => readAgentBotGoalLoopDecision('{"action":"advance","summary":"无任务"}')).toThrow();
+  expect(() => readAgentBotGoalLoopDecision('{"action":"retry","taskId":"a","summary":"越权"}')).toThrow();
+});
+
+it('reconsiders a blocked disposition once when the set of ended tasks changes, keeping previous failures in history', async () => {
+  insertGoal({ afterDelivery: 'closeout_and_archive' });
+  const seed = await seedLoop();
+  const original = baseFacts();
+  const history = [{ activityId: 'old', revision: 6, phase: 'failed', title: 'preview', endedAt: 10 }];
+  const facts = { ...original, history, executionKey: goalLoopExecutionKey({ ...original, history }) };
+  expect(facts.executionKey).not.toBe(goalLoopExecutionKey(original));
+  await writeAgentBotGoalLoop(owner(), 'lead', ROOT, { ...seed, state: 'waiting_user',
+    progress: { ...seed.progress, phase: 'waiting_user', decision: seed.requirement,
+      decisionEventKey: 'delivery:' + goalLoopExecutionKey(original), blockers: [{ code: 'delivery' }] } });
+  const closeout = vi.fn(async () => ({ status: 'archived' as const, archived: true }));
+  const review = vi.fn(async () => JSON.stringify({ action: seed.requirement, summary: '已验收' }));
+  const ports = { facts: async () => facts, review, closeout };
+  await runtimeFor(ports).runtime.advance(ROOT);
+  await runtimeFor(ports).runtime.advance(ROOT);
+  expect(review).toHaveBeenCalledTimes(1);
+  expect(closeout).toHaveBeenCalledTimes(1);
+  expect(history[0]?.phase).toBe('failed');
 });

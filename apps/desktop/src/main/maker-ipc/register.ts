@@ -215,6 +215,8 @@ import { recyclePolicy } from '../worktree/recyclePolicy.js';
 import { controlWorktreeRecycle } from '../worktree/recycleControls.js';
 import { restoreTaskImageRows } from '../cindy-media/taskImageDelivery.js';
 import { readAgentBotActivityTranscript } from './agentBotActivityTranscript.js';
+import { goalObjective, goalProjectPlacement, goalTaskScope } from './agentBotGoalContext.js';
+import { observeProjectDelivery } from './agentBotProjectFacts.js';
 import { AgentBotDecisionProblem, goalReceiptProjects, agentBotDeliveryReady, authorizeAgentBotActions, explainAgentBotActionRejection, type AgentBotAction, type AgentBotControlFacts, type AgentBotControlGrant } from './agentBotDecision.js';
 import { type MarkAnswerStage, type AgentBotDecisionRequest, agentBotMergedReplyInstruction, runAgentBotModel, createAgentBotDuplex, waitForAgentBotBarrier, type ActivitySummary, type AgentBotNoticeSources } from './agentBotDuplex.js';
 import {
@@ -15962,6 +15964,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   let persistUserTurnMessage: typeof createDbMessage = createDbMessage;
 
   async function resolveWorkerPlacement(input: {
+    goalTask?: boolean;
     callerSessionId: string;
     projectDir?: string | null;
     workingDir?: string;
@@ -15983,6 +15986,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     }
     const workingDir = input.workingDir ?? project.projectDir ?? (bot && !input.useWorktree
       ? teammateWorkspaceDir(ownerScopedUserDataPath(), bot.id) : undefined);
+    if (input.goalTask && bot && !project.projectDir && !input.workingDir) {
+      const own = await resolveSessionProject({ callerSessionId: input.callerSessionId });
+      if (!own.ok) return own;
+      return { ...project, ...goalProjectPlacement({ projectDir: null }, own.projectDir ?? workingDir) };
+    }
     return { ...project, workingDir };
   }
 
@@ -18674,7 +18682,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const rootId = activity?.rootId;
     const dispatchPlan = resolveBuddyProjectDispatchPlan(dispatch, rootId ? 'agent-activity' : isolatedWorktree ? 'parallel' : 'buddy');
     const project = await resolveWorkerPlacement({ callerSessionId: id,
-      projectDir: dispatchPlan.projectDir,
+      goalTask: Boolean(rootId), projectDir: dispatchPlan.projectDir,
       workingDir: dispatch.working_dir,
     });
     if (!project.ok) return { ok: false as const, errorCode: 'INVALID_ARGS', message: project.message };
@@ -18730,17 +18738,17 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   };
   const activitySelections = new Map<string, ActivityTurnSelection>();
   type CloseoutProject = Awaited<ReturnType<typeof buddyActivities.listDuplexProjects>>[number];
+  const executionArchiveProof = (projects: CloseoutProject[]) => {
+    const retired = projects.length > 0 && projects.every(project => project.superseded);
+    const applicable = projects.filter(project => project.superseded === retired);
+    return { retired, finishedReportAt: Math.max(0, ...applicable.map(project =>
+      (retired ? project.terminalAt : project.delivery?.finishedAt) ?? 0)) };
+  };
   const closeoutProjectVersions = (projects: CloseoutProject[]) => JSON.stringify(projects.map(project =>
     [project.activityId, project.sessionId, project.view.revision, project.view.phase, project.delivery?.clientId, project.superseded]).sort());
   const loadActivityCloseout = async (owner: BuddyOwner, sessionId: string, rootId: string,
     original: Awaited<ReturnType<typeof readLocalBuddy>>) => {
-    const listProjects = async () => {
-      const rows = await buddyActivities.listDuplexProjects(sessionId, buddyReceiptPorts(owner), { rootId, exhaustive: true });
-      return rows.map(project => project.superseded && project.delivery ? {
-        ...project, view: { ...project.view, phase: 'completed' as const, progress: t('bots.activity.superseded') },
-        delivery: { ...project.delivery, finishedAt: project.terminalAt },
-      } : project);
-    };
+    const listProjects = () => buddyActivities.listDuplexProjects(sessionId, buddyReceiptPorts(owner), { rootId, exhaustive: true });
     const projects = await listProjects();
     const [item] = await readAgentBotActivityInbox(owner.db, { sessionId, rootId },
       { botId: original.botId, clearedAt: original.session.clearedAt }, projects, owner.pending);
@@ -18950,11 +18958,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       })));
       const files = [...new Set(projects.flatMap(project => parseArtifacts(project.outputArtifacts)
         .filter(file => file.status !== 'deleted' && path.isAbsolute(file.absolutePath)).map(file => file.absolutePath)))];
-      const delivered = activities.every(activity => activity.phase === 'completed' && activity.deliveryVisible)
+      const delivered = activities.every((activity, index) => projects[index]?.superseded || activity.phase === 'completed' && activity.deliveryVisible)
         && (await Promise.all(files.map(file => fsp.access(file).then(() => true, () => false)))).every(Boolean);
-      const finishedReportAt = Math.max(...projects.map(project => project.delivery?.finishedAt ?? 0));
+      const { finishedReportAt, retired } = executionArchiveProof(projects);
       const readiness = !protectedReason && delivered && row?.status === 'active'
-        ? await inspectDeliveredBuddyArchiveDetail({ sessionId: id, parentSessionId: sessionId, botId, finishedReportAt }, archivePorts)
+        ? await inspectDeliveredBuddyArchiveDetail({ sessionId: id, parentSessionId: sessionId, botId, finishedReportAt }, archivePorts, retired ? rootId : undefined)
           .catch(() => undefined)
         : undefined;
       const readinessReason: AgentBotCloseoutReason | undefined = protectedReason
@@ -18987,7 +18995,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const record = journal?.filter(record => record.meta.sessionId === id
         && (!meta || worktreeGeneration(meta) === record.generation)).sort((a, b) => b.requestedAt.localeCompare(a.requestedAt))[0];
       let removed = Boolean(record && await verifyCloseoutRecycle(record));
-      const mainWorkspace = !protectedFromArchive && !row?.worktreePath && !meta && row?.workingDir
+      const mainWorkspace = !protectedFromArchive && !row?.worktreePath && !meta && row?.workingDir && files.length
         ? await inspectCloseoutMainWorkspace(row.workingDir)
         : undefined;
       let worktree: CloseoutExecution['worktree'];
@@ -19151,7 +19159,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           if (!isLane && (await inspect(id, linked)).execution.protected) {
             return [{ ...entry, state: 'retained', reason: 'protected' }];
           }
-          if (!isLane && !args.manualFinish && !linked.every(project => project.delivery && project.view.phase === 'completed')) {
+          if (!isLane && !args.manualFinish && !linked.every(project => project.superseded || project.delivery && project.view.phase === 'completed')) {
             return [{ ...entry, state: 'pending', reason: 'delivery' }];
           }
           if ((isLane && row.status !== 'active') || await busy(id, input)) {
@@ -20210,6 +20218,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                     },
                     executions: load.projects.map(project => ({
                       activityId: project.activityId, sessionId: project.sessionId, revision: project.view.revision,
+                      ...(project.superseded && { endedAt: project.terminalAt }),
                     })),
                   });
                 if (written) owner.notify(botId, true);
@@ -20337,8 +20346,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (!inspection.ok) throw new Error('Closeout inventory unavailable.');
         const report = checkpoint && await invoke({ action: 'read', activity_id: checkpoint.activityId });
         if (checkpoint && !report?.ok) throw new AgentBotCloseoutBlocked('changed');
-        const ids: string[] = [];
         const requests = (await visibleDuplexGoals(owner, sessionId, rootId)).filter(goal => !goal.target.intent);
+        const latest = requests.at(-1);
+        const continuable = !sourceId || !latest || !args.grant || args.idleReview || conditionalCheck || checkpoint
+          || args.recovery || args.intent === 'archive_only' || args.afterDelivery || !material ? []
+          : goalTaskScope(latest.id, load.reports);
+        const ids = continuable.map(task => task.activityId);
         const blockers = closeoutInventoryBlockers(inspection.closeout as CloseoutInventory, runtime.receipt().items, true);
         const prompt = goalCloseoutReview({
           originalRequests: requests.slice(-16).map(goal => [goal.text, ...goal.constraints].join('\n').slice(0, 2000)),
@@ -20356,6 +20369,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         await assertCurrent();
         await resources.currentProjects();
         let text = decision.summary;
+        if (decision.status === 'continue') {
+          const task = continuable.find(candidate => candidate.activityId === decision.execution);
+          if (!task) throw new AgentBotCloseoutBlocked('changed');
+          const result = await invoke({ action: 'continue', activity_id: task.activityId,
+            expected_revision: task.revision, message: decision.summary });
+          if (!result.ok) throw new AgentBotCloseoutBlocked('changed');
+        }
         if (decision.status === 'completed' || (args.idleReview && decision.status === 'incomplete')) {
           if (checkpoint && decision.status === 'completed') {
             const evidence = load.projects.find(project => project.activityId === checkpoint.activityId)?.evidence;
@@ -21091,7 +21111,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (item.archivedAt !== undefined) return { ok: true, sessions: [] };
     const closeoutBlocker = archiveLifecyclePrecondition({
       intent: request.intent, closeoutRevision, closeout: item.closeout,
-      projects: load.projects.map(project => ({ phase: project.view.phase, finishedAt: project.delivery?.finishedAt })),
+      projects: load.projects.filter(project => !project.superseded).map(project => ({ phase: project.view.phase, finishedAt: project.delivery?.finishedAt })),
     });
     if (closeoutBlocker) return { ok: false, reason: closeoutBlocker };
     const lane = item.sessionId ?? null;
@@ -21145,13 +21165,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           await assertCurrent();
           if (otherRoot) { addBlocker(id, 'other_goal', otherRoot); continue; }
           const projectsForSession = load.projects.filter(project => project.sessionId === id);
-          const finishedReportAt = projectsForSession.length
-            ? Math.max(...projectsForSession.map(project => project.delivery?.finishedAt ?? 0))
-            : 0;
+          const { finishedReportAt, retired } = executionArchiveProof(projectsForSession);
           if (finishedReportAt <= 0) { addBlocker(id, 'unverified', 'missing_report_time'); continue; }
           const readiness = await inspectDeliveredBuddyArchiveDetail(
             { sessionId: id, parentSessionId: parent, botId, finishedReportAt },
-            archivePorts,
+            archivePorts, retired ? rootId : undefined,
           ).catch(() => undefined);
           await assertCurrent();
           if (!readiness) { addBlocker(id, 'unverified', 'readiness_unavailable'); continue; }
@@ -21197,6 +21215,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             parent, botId, rootId, rootInputId: root.clientId, rootMeta: root.agentMeta,
             clearedAt: profile.session.clearedAt, cutoff: Date.now(), manual: true, finishSessions: ready,
             closeoutRevision,
+            retiredExecutions: load.projects.flatMap(project => project.superseded && project.terminalAt
+              ? [{ sessionId: project.sessionId, revision: project.view.revision, endedAt: project.terminalAt }] : []),
             ...(request.trigger !== 'recovery' && request.trigger !== 'button' && { deferInputSettle: true as const }),
             ...(request.sourceMessageId && { completeInputIds: [request.sourceMessageId] }),
             lane: lane && ready.includes(lane) ? { id: lane, route: agentBotActivityRouteKey(parent, rootId) } : null, executions: [],
@@ -21508,12 +21528,17 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const target = parallelBuddyTarget(readParallelBuddyMeta(sourceRow?.meta), rootId) ?? root?.target;
     const load = await loadActivityCloseout(owner, parent, rootId, start);
     const projects = load.reports;
+    const history = load.projects.filter(project => !projects.includes(project)).map(project => ({
+      activityId: project.activityId, title: project.view.title, revision: project.view.revision, phase: project.view.phase,
+      endedAt: project.terminalAt, conclusion: project.conclusion?.slice(0, 600),
+    }));
     const executions = await Promise.all(projects.map(async project => {
       const deliveryVisible = Boolean(project.delivery?.clientId
         && await closeoutReplyVisible(owner, parent, clearedAt, project.delivery.clientId));
       return {
         activityId: project.activityId, sessionId: project.sessionId, title: project.view.title,
-        phase: project.view.phase, revision: project.view.revision,
+        phase: project.view.phase, revision: project.view.revision, project: project.projectScope,
+        ...(deliveryVisible && { observation: await observeProjectDelivery(worktreeStore.get(project.sessionId)) }),
         ...(project.delivery?.clientId && { deliveryId: project.delivery.clientId }),
         deliveryPresent: Boolean(project.delivery), deliveryVisible,
         uncertain: project.delivery?.uncertain,
@@ -21580,8 +21605,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (latest?.target.intent && latest.id !== loop.sourceInputId && loop.requirement === 'deliver'
       || target?.followUp?.state === 'paused' || target?.followUp?.state === 'unconfirmed'
       || requests.at(-1)?.target.keepOpen) executionState = 'pending';
-    const retryProject = goalLoopRetryTarget(executions, new Set(projects.filter(project =>
-      project.inputIds.includes(loop.sourceInputId) && project.closeoutContinuable).map(project => project.activityId)));
+    const availableTasks = goalTaskScope(loop.sourceInputId, projects);
+    const retryProject = goalLoopRetryTarget(executions, new Set(availableTasks.map(task => task.activityId)));
     const canRetry = Boolean(retryProject && ['delivered', 'failed', 'missing_receipt'].includes(executionState)
       && !busy && !unroutedInputs && !planMode && permissionMatches && !target?.pendingControl && goals.at(-1)?.id === loop.sourceInputId);
     const executionSummary = (executionState !== 'delivered' && (hint?.failureReason?.trim() || load.item?.failureReason?.trim()))
@@ -21592,10 +21617,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       rootId,
       sourceInputId: loop.sourceInputId,
       goal: load.item?.description || load.item?.title,
+      objective: goalObjective({ source: loop.sourceInputId, requests }),
+      history,
+      availableTasks: canRetry ? availableTasks : [],
       requests: requests.slice(-16).map(goal => [goal.target.assignment?.text ?? goal.text, ...goal.constraints].join('\n').slice(0, 2400)),
       executions,
       executionState,
-      executionKey: goalLoopExecutionKey({ sourceInputId: loop.sourceInputId, executionState, executions,
+      executionKey: goalLoopExecutionKey({ sourceInputId: loop.sourceInputId, executionState, executions, history,
         targetState: target?.state }),
       ...(executionSummary && { executionSummary }),
       ...(target?.state && { targetState: target.state }),
@@ -21639,7 +21667,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const retryTarget = facts.retryTarget;
     const project = projects.find(item => item.activityId === retryTarget?.activityId
       && item.sessionId === retryTarget.sessionId && item.view.revision === retryTarget.revision
-      && item.closeoutContinuable && item.inputIds.includes(loop.sourceInputId));
+      && !item.superseded && !item.held && item.closeoutContinuable && item.inputIds.includes(loop.sourceInputId));
     if (!project) return { ok: false, blockers: [{ code: 'retry_unavailable' }] };
     if (closeoutSessionBusy(project.sessionId)) return { ok: false, blockers: [{ code: 'busy' }] };
     const [session] = await owner.db.select({ id: sessions.id }).from(sessions)
@@ -21660,8 +21688,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       || await hasBlockingCloseoutInput(owner, parent, rootId, start.session.clearedAt, goal.id, true)) return { ok: false, blockers: [{ code: 'retry_scope_changed' }] };
     const forward = agentBotExecutionRequest([goal], '', material.background?.messages, material.background?.originals);
     const message = [
-      reviewRules.continueGoal,
-      forward.message,
+      loop.progress.decision === 'verify' ? reviewRules.verifyGoal : reviewRules.continueGoal,
+      loop.progress.decision === 'verify' ? JSON.stringify(forward.message) : forward.message,
       'Outstanding goal or evidence gap (reference only): ' + JSON.stringify(loop.progress.summary),
       'Last observed result (reference only): ' + JSON.stringify(facts.executionSummary),
     ].filter(Boolean).join('\n');
@@ -24715,6 +24743,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const openGoalLoops = await listOpenAgentBotGoalLoops(owner.db).catch(() => []);
     for (const entry of openGoalLoops) {
       if (entry.loop.state === 'waiting_user' && !isRecoverableSystemWait(entry.loop)) {
+        if (entry.loop.progress.decision === entry.loop.requirement && entry.loop.progress.decisionEventKey) {
+          goalLoopRuntimeFor(owner, entry.sessionId).schedule(entry.rootId);
+          continue;
+        }
         const root = await readAgentBotActivityRoot(owner.db, entry.sessionId, entry.rootId);
         if (root?.target.state !== 'running' || root.clientId === entry.loop.sourceInputId
           || !entry.loop.progress.decisionEventKey?.startsWith('delivery:')) continue;

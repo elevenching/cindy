@@ -137,6 +137,7 @@ describe('agentBotGoalPresentation', () => {
     expect(matchesGoalBucket(reviewing, 'progress')).toBe(true);
 
     const delivered = makeGoal({ state: 'completed' });
+    expect(buildGoalDeliverySteps({ ...delivered, retainAfterReport: true }).map(step => step.id)).toEqual(['verified']);
     expect(resolveGoalStatusKind(delivered)).toBe('completed');
     expect(matchesGoalBucket(delivered, 'active')).toBe(false);
     expect(matchesGoalBucket(delivered, 'delivered')).toBe(true);

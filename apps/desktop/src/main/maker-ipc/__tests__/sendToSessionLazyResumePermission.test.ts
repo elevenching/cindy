@@ -71,6 +71,7 @@ import { prependNoteToWireUserMessage } from '../agentHandoff.js';
 import { buildWireMessageSourceNote } from '../messageSourceNote.js';
 import { shouldPrependMobileClientPromptNote } from '../mobileClientPromptNote.js';
 import { sessionQueueOriginForDispatcher } from '../sessionControlService.js';
+import { goalProjectPlacement } from '../agentBotGoalContext.js';
 import { resolveBuddyProjectDispatchPlan, resolveBuddyProjectWorktreeBase } from '../buddyActivity.js';
 import { buildSessionCreatedBy, parseSessionCreatedBy, serializeSessionCreatedBy } from '../../../shared/sessionOrigin.js';
 import Database from 'better-sqlite3';
@@ -2011,6 +2012,7 @@ it.each([
   const h = botTaskDispatchHarness({ [row.id]: { permissionMode: 'ask', planModeEnabled: false, ...row } }, {}, {
     getDbClient: () => db,
     isDeviceLinkInvoke: () => false,
+    goalProjectPlacement,
     resolveBuddyProjectDispatchPlan,
     resolveBuddyProjectWorktreeBase,
     worktreeManager: { revParseCommit: vi.fn() },
@@ -2029,9 +2031,10 @@ it.each([
       async () => {}, false, undefined, { rootId: 'root', sourceClientId: 'input', context: '' })
     : await h.sendToSession({ dispatcherSessionId: 'source', message: 'Work',
       ...(projectDir !== undefined ? { projectDir } : {}), forceQueue: true }, true);
-  expect(result, JSON.stringify(result)).toMatchObject({ ok: true, projectDir: projectDir ?? null, workingDir: row.workingDir });
+  const expectedProject = projectDir ?? (entry === 'activity' ? '/buddy-workspace' : null);
+  expect(result, JSON.stringify(result)).toMatchObject({ ok: true, projectDir: expectedProject, workingDir: row.workingDir });
   expect(openSession).toHaveBeenCalledWith(expect.objectContaining({ body: expect.objectContaining({
-    projectDir: projectDir ?? null, workingDir: workingDir ?? '',
+    projectDir: expectedProject, workingDir: workingDir ?? '',
   }) }), expect.any(Function));
   expect(h.bootstrapped[0]).toMatchObject({ workingDir: row.workingDir });
 });

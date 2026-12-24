@@ -97,6 +97,7 @@ export type RouteTarget = ({ activityId: string; intent?: AgentBotTargetIntent }
   attachmentSources?: Record<string, string>;
   useQuote?: boolean;
   keepOpen?: true;
+  retainAfterReport?: true;
   afterDelivery?: AgentBotInputTarget['afterDelivery'];
 } & AgentBotActivityIdentity & AgentBotAuthority;
 
@@ -1060,6 +1061,7 @@ export function createAgentBotDuplex(ownerBurstMs = 0) {
           ...('intent' in target && target.intent && { intent: target.intent }),
           ...(target.afterDelivery && { afterDelivery: target.afterDelivery }),
           ...(target.keepOpen && { keepOpen: target.keepOpen }),
+          ...(target.retainAfterReport && { retainAfterReport: true as const }),
           ...(target.assignment && { assignment: target.assignment }),
           ...(target.directSession && { directSession: target.directSession }),
           ...(target.resumeFrom && { resumeFrom: target.resumeFrom }),

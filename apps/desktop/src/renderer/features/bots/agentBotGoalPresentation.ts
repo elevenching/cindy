@@ -288,8 +288,9 @@ export function goalLatestBrief(item: AgentBotActivityItem): string {
   if ((item.goalLoop?.state === 'waiting_system' || item.goalLoop?.state === 'waiting_user') && loopSummary) return loopSummary;
   const followSummary = item.followUp?.summary?.trim();
   const resultSummary = item.executionResult?.summary?.trim();
-  const latestProgress = item.projects.findLast(project => project.progress?.trim())?.progress?.trim();
+  const latestProgress = item.projects.findLast(project => !project.superseded && project.progress?.trim())?.progress?.trim();
   if (item.state === 'failed' && item.failureReason?.trim()) return item.failureReason.trim();
+  if (item.state === 'completed') return loopSummary || resultSummary || followSummary || latestProgress || '';
   return followSummary || loopSummary || latestProgress || resultSummary || '';
 }
 
@@ -308,7 +309,7 @@ export function buildGoalDeliverySteps(item: AgentBotActivityItem): GoalDelivery
     ];
   }
   const kind = resolveGoalStatusKind(item);
-  const allTasksEnded = item.projects.length > 0 && item.projects.every(project => project.phase === 'completed');
+  const allTasksEnded = item.projects.length > 0 && item.projects.every(project => project.superseded || project.phase === 'completed');
   const closeoutCompleted = item.closeout?.phase === 'completed' && item.closeout.goalStatus !== 'incomplete';
   if (kind === 'waiting_system') {
     return [
@@ -352,6 +353,9 @@ export function buildGoalDeliverySteps(item: AgentBotActivityItem): GoalDelivery
     ];
   }
   if (kind === 'completed') {
+    if (item.retainAfterReport && !closeoutCompleted) {
+      return [{ id: 'verified', labelKey: 'bots.activity.deliverySteps.tasksEnded', state: 'done' }];
+    }
     return [
       { id: 'delivered', labelKey: 'bots.activity.deliverySteps.delivered', state: 'done' },
       {

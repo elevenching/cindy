@@ -73,6 +73,7 @@ export interface AgentBotActivityItem {
   rootId: string;
   followUp?: { anchor: string; revision: number; state: 'active' | 'waiting' | 'paused' | 'met' | 'unconfirmed'; summary?: string };
   goalLoop?: AgentBotGoalLoopSummary;
+  retainAfterReport?: true;
   title: string;
   description?: string;
   materials?: string[];

@@ -62,9 +62,10 @@ export function bindGoal(target: AgentBotInputTarget, user: boolean, permission:
   const { afterDelivery: requested, ...base } = target;
   const automatic = execution && !target.keepOpen && permission !== 'plan';
   const afterDelivery = requested === 'deliver' && !automatic ? undefined
-    : requested ?? (automatic ? 'closeout_and_archive' : undefined);
+    : requested ?? (automatic ? 'deliver' : undefined);
   return {
     ...base,
+    ...(automatic && !requested && { retainAfterReport: true as const }),
     ...(afterDelivery && { afterDelivery, afterDeliveryPending: true as const, afterDeliveryPermission: permission }),
     ...(execution && { followUp: { state: 'active' as const, revision: 0, permission } }),
   };

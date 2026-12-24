@@ -158,6 +158,9 @@ it('retires only finished historical errors with independent current evidence an
   const order = ['first', 'second'];
   expect([...supersededGoalReports([old, current], 'second', order)]).toEqual([old]);
   expect(old.view.phase).toBe('failed');
+  const endedWithoutReport = { ...old, delivery: undefined };
+  expect([...supersededGoalReports([endedWithoutReport, current], 'second', order)]).toEqual([endedWithoutReport]);
+  expect(supersededGoalReports([endedWithoutReport, { ...current, evidence: '' }], 'second', order).size).toBe(0);
   for (const blocked of [{ ...old, held: true }, { ...old, closeoutContinuation: {} },
     { ...old, inputIds: order }, { ...old, terminalAt: undefined }, { ...old, view: { phase: 'working' } }]) {
     expect(supersededGoalReports([blocked, current], 'second', order).size).toBe(0);

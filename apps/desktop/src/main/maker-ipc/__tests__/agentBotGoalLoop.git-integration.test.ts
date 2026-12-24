@@ -485,7 +485,7 @@ it('stores activity-scoped goal loops by root and exposes them through the activ
 });
 
 it('continues the original task for evidence, rechecks the new report after restart and recycles only after acceptance', async () => {
-  const target = bindGoal({ rootId: ROOT, state: 'running', directSession: { projectPath: null } }, true, 'ask');
+  const target = bindGoal({ rootId: ROOT, state: 'running', directSession: { projectPath: null }, afterDelivery: 'closeout_and_archive' }, true, 'ask');
   const flow = await createIntegration({ afterDelivery: target.afterDelivery, supplement: true });
   try {
     const inputs: string[] = [];

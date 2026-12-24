@@ -1,3 +1,4 @@
+import { projectExecutionRules } from './agent-bot-rules/goalRules.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
 import { lstat, realpath, stat } from 'node:fs/promises';
@@ -429,7 +430,7 @@ export function buildAgentBotCloseoutContinuationPrompt(input: {
   ownerText?: string;
   ownerMessage?: string;
 }): string {
-  const sections: string[] = [];
+  const sections: string[] = [...projectExecutionRules];
   if (input.detectedSkill) {
     sections.push(
       `Read and follow the project closeout skill \`${input.detectedSkill.name}\` (${input.detectedSkill.path}). Complete only delivery, task updates and project cleanup authorized by the current user request and project rules. Confirm conditions first and reuse verified results. Keep existing permission and approval flows.`,

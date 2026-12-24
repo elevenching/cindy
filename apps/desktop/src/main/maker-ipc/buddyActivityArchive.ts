@@ -2,7 +2,7 @@ import type { DbClient } from '../localDb/client/DbClient.js';
 import { patchSessionMetaInDb } from '../localDb/ipc/sessions.js';
 import { withSessionRouteLock } from '../localDb/sessionRouteLock.js';
 import { taskArchiveKeepReason, type ArchiveCandidateRow } from '../task-management/eligibility.js';
-import { BUDDY_ARCHIVE_ROW_SQL, DELIVERED, EXECUTION_ID, REPORT_TIME, type BuddyArchiveGuard } from '../task-management/buddyArchiveGuard.js';
+import { BUDDY_ARCHIVE_ROW_SQL, RETIRED_BUDDY_ARCHIVE_ROW_SQL, DELIVERED, EXECUTION_ID, REPORT_TIME, type BuddyArchiveGuard } from '../task-management/buddyArchiveGuard.js';
 import type { BuddyArchiveProtectionDetail } from '../task-management/service.js';
 import { parseSessionCreatedBy } from '../../shared/sessionOrigin.js';
 import { extractIpcError } from '../../shared/ipcError.js';
@@ -117,11 +117,14 @@ function canArchiveNow(request: BuddyActivityArchiveRequest, ports: BuddyArchive
 export async function inspectDeliveredBuddyArchiveDetail(
   request: BuddyActivityArchiveRequest,
   ports: BuddyArchivePorts,
+  retiredRootId?: string,
 ): Promise<ArchiveReadinessDetail> {
   const { sessionId: id, parentSessionId, botId, finishedReportAt } = request;
   if (id === parentSessionId) return { state: 'ineligible', reason: 'protected' };
   ports.assertCurrent();
-  const row = await ports.client.queryOne<ArchiveRow>(BUDDY_ARCHIVE_ROW_SQL, [id, parentSessionId, botId, finishedReportAt]);
+  const row = retiredRootId
+    ? await ports.client.queryOne<ArchiveRow>(RETIRED_BUDDY_ARCHIVE_ROW_SQL, [id, retiredRootId, parentSessionId, botId, finishedReportAt])
+    : await ports.client.queryOne<ArchiveRow>(BUDDY_ARCHIVE_ROW_SQL, [id, parentSessionId, botId, finishedReportAt]);
   ports.assertCurrent();
   if (!row || row.status !== 'active') return { state: 'ineligible', reason: 'unverified', detail: 'session_unavailable' };
   if (row.source !== 'desktop' || row.botLinked || parseSessionCreatedBy(row.createdBySession)?.sessionId !== parentSessionId) {

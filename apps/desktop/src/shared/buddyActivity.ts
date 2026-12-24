@@ -193,6 +193,7 @@ export type BuddyActivityPhase =
   | 'queued' | 'working' | 'verifying' | 'retrying' | 'waiting' | 'reviewing' | 'failed' | 'completed';
 
 export interface BuddyActivityView {
+  superseded?: true;
   id: string;
   kind?: BuddyActivityKind;
   requestClientId?: string;

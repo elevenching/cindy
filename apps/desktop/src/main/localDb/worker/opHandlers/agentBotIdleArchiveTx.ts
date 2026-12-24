@@ -11,6 +11,7 @@ export interface AgentBotIdleArchiveArgs {
   cutoff: number;
   manual?: true;
   finishSessions?: string[];
+  retiredExecutions?: { sessionId: string; revision: number; endedAt: number }[];
   protectedSessions?: string[];
   closeoutRevision?: string;
   deferInputSettle?: true;
@@ -106,10 +107,24 @@ export function archiveIdleAgentBotActivity(
           LIMIT 1`).get(parent, clearedAt, clearedAt, completedInputs);
         const signedOff = db.prepare(`SELECT 1 WHERE json_extract(?, ?) = 'completed' AND json_extract(?, ?) = ?`)
           .get(rootMeta, closeoutPath + '.phase', rootMeta, closeoutPath + '.inputRevision', args.closeoutRevision);
+        const ended = args.retiredExecutions ?? [];
+        if (ended.length) {
+          const unchangedEnd = db.prepare(`SELECT 1 FROM bot_delegations b JOIN sessions s ON s.id = b.child_session_id
+            WHERE b.parent_session_id = ? AND b.requesting_bot_id = ? AND json_extract(b.context_refs_json, '$.duplex.rootId') = ?
+              AND s.id = ? AND b.run_sequence = ? AND json_extract(b.context_refs_json, '$.continuation') IS NULL
+              AND (b.status IN ('completed', 'failed') OR json_extract(b.context_refs_json, '$.manualClosedAt') > 0)
+              AND coalesce(json_extract(b.context_refs_json, '$.manualClosedAt'), b.completion_delivered_at, b.completed_at) = ?
+              AND max(coalesce(s.user_send_at, 0), coalesce(s.active_turn_started_at, 0)) <= ?`);
+          if (ended.some(task => !unchangedEnd.get(parent, botId, rootId, task.sessionId, task.revision, task.endedAt, task.endedAt))) {
+            return { archived: false, sessions: [] };
+          }
+        }
         const unfinished = db.prepare(`SELECT 1 FROM bot_delegations
           WHERE parent_session_id = ? AND requesting_bot_id = ? AND child_session_id IS NOT NULL
           AND json_extract(CASE WHEN json_valid(context_refs_json) THEN context_refs_json END, '$.duplex.rootId') = ?
-          AND (status <> 'completed' OR completion_delivered_at IS NULL) LIMIT 1`).get(parent, botId, rootId);
+          AND (status <> 'completed' OR completion_delivered_at IS NULL)
+          AND child_session_id NOT IN (SELECT value FROM json_each(?)) LIMIT 1`)
+          .get(parent, botId, rootId, JSON.stringify(ended.map(task => task.sessionId)));
         if (!signedOff || unfinished || revision.value !== args.closeoutRevision || unrouted) return { archived: false, sessions: [] };
       }
       const now = Date.now();
