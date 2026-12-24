@@ -5,11 +5,11 @@ entryDocument: { location: scope, path: knowledge/docs/architecture/agent-bot-fu
 objects:
   - id: agent-bot
     title: Agent Bot
-    summary: Agent Bot 由模型、助手规则、目标、任务、其他工具与技能五项组成。主聊协调与答复，项目或 Bot 自身工作区的执行会话负责专业判断和实际工作。非变更交付保留会话与工作现场，静置满 24 小时后复核归档。变更交付沿用核验收尾流程。
+    summary: 从一次目标页设计讨论看模型、助手规则、目标、任务、其他工具与技能怎样配合。说明专业判断交给谁、追问如何接续，以及讨论交付后为什么保留现场 24 小时再复核。
   - id: agent-bot-history
-    title: 主聊助手会话历史与前缀缓存
+    title: 主聊怎样接上前文
     parent: agent-bot
-    summary: 按答复与调度的接力顺序，说明候选模型快照、近期消息预算、历史压缩、上下文重建和重启恢复，并给出首答耗时与缓存的排查方法。
+    summary: 从连续改口看答复与调度如何接力。介绍早期消息怎样找回、前缀缓存能复用什么，以及重启后怎样避免重复派单。
 artifacts:
   - id: agent-bot-authority
     title: Agent Bot 的产品结构
@@ -18,7 +18,7 @@ artifacts:
     objects: [agent-bot]
     sources: [agent-bot-duplex-spec, duplex-direct, duplex-rules-module, duplex-dispatch-receipt, duplex-user-quotes, duplex-execution-bridge, duplex-goal-review, duplex-goal-loop, duplex-goal-follow-up, duplex-partner-panel, duplex-goal-header, duplex-goal-progress, duplex-desktop, duplex-router, duplex-discriminator, duplex-main-chat-tools, duplex-main-chat-tools-shared, duplex-reuse-policy, duplex-room, duplex-mirror, duplex-mobile, duplex-timeline, duplex-lane, duplex-workspace, duplex-project, duplex-review, duplex-host, duplex-control, duplex-routing-runtime, duplex-native-turn, duplex-tasks, duplex-attachments, duplex-idle, duplex-closeout, duplex-activity-closeout, duplex-closeout-skill, duplex-lifecycle, duplex-activity-inbox, duplex-archive-tx]
   - id: agent-bot-history-document
-    title: 主聊助手会话历史与前缀缓存
+    title: 主聊怎样接上前文
     kind: document
     path: knowledge/docs/architecture/agent-bot-system-one-history.md
     objects: [agent-bot-history]
