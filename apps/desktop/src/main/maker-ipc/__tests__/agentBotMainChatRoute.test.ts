@@ -1,7 +1,33 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { AgentBotRouterModelUnavailable } from '../agentBotRoutingRuntime';
-import { resolveAgentBotMainChatRoute, resolveAgentBotModelImageSupport, selectAgentBotMainChatSelection } from '../agentBotMainChatRoute';
+import { createAgentBotParticipantModels, resolveAgentBotMainChatRoute, resolveAgentBotModelImageSupport, selectAgentBotMainChatSelection } from '../agentBotMainChatRoute';
+
+function modelRoutes(model: string) {
+  return { availability: { 'claude-code': [], pi: [], codex: [{ id: 'openai', name: 'OpenAI', models: [model] }] } };
+}
+
+it('uses the snapshot without waiting, shares a background refresh and checks live routes at dispatch', async () => {
+  const snapshot = vi.fn(async () => modelRoutes('cached'));
+  let finish!: (routes: ReturnType<typeof modelRoutes>) => void;
+  const pending = new Promise<ReturnType<typeof modelRoutes>>(resolve => { finish = resolve; });
+  const discover = vi.fn(async () => modelRoutes('live')).mockReturnValueOnce(pending);
+  const read = createAgentBotParticipantModels(snapshot, discover, vi.fn());
+  expect(await read(selected, 'context')).toEqual([selected.model, 'cached']);
+  expect(await read(selected, 'context')).toEqual([selected.model, 'cached']);
+  expect(discover).toHaveBeenCalledTimes(1);
+  expect(await read(selected, 'dispatch')).toEqual([selected.model, 'live']);
+  finish(modelRoutes('stale'));
+});
+
+it('keeps the current selection if the snapshot is not ready and propagates dispatch failures', async () => {
+  const unavailable = async () => { throw new Error('offline'); };
+  const warn = vi.fn();
+  const read = createAgentBotParticipantModels(unavailable, unavailable, warn);
+  expect(await read(selected, 'context')).toEqual([selected.model]);
+  await expect(read(selected, 'dispatch')).rejects.toThrow('offline');
+  expect(warn).toHaveBeenCalledOnce();
+});
 
 const selected = {
   agentKind: 'codex' as const,

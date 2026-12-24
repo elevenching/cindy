@@ -189,7 +189,7 @@ import {
   type AgentBotGoalLoopFacts, type AgentBotGoalLoopRetryOutcome, type AgentBotGoalLoopExecutionState,
 } from './agentBotGoalLoop.js';
 import { createAgentBotRoutingRuntimePool } from './agentBotRoutingRuntime.js';
-import { resolveAgentBotMainChatRoute, resolveAgentBotModelImageSupport, selectAgentBotMainChatSelection, type AgentBotMainChatSelection } from './agentBotMainChatRoute.js';
+import { createAgentBotParticipantModels, resolveAgentBotMainChatRoute, resolveAgentBotModelImageSupport, selectAgentBotMainChatSelection, type AgentBotMainChatSelection } from './agentBotMainChatRoute.js';
 import { agentBotPreparation, discardAgentBotRoutingSession, routeAgentBotBatch, routeAgentBotInput, type AgentBotRoutingOptions } from './agentBotRoutingHistory.js';
 import { createNativeActivityTurnWaiters, NativeActivityIdleTimeout, publishRetriedNativeActivityReply } from './agentBotNativeTurn.js';
 import { createAgentBotIdleArchiveScheduler } from './agentBotIdleArchive.js';
@@ -17996,19 +17996,20 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     return row;
   };
   type BuddyOwner = ReturnType<typeof buddyActivityOwner>;
-  const participantModels = async (profile: Awaited<ReturnType<typeof readLocalBuddy>>) => {
-    const { agentKind, model, providerId } = profile.session;
-    const kind = agentKind === 'cc' ? 'claude-code' : agentKind;
-    if (!providerId || (kind !== 'claude-code' && kind !== 'codex' && kind !== 'pi')) return model ? [model] : [];
-    const routes = await getProviderRoutingContext();
-    const choices = routes.availability[kind]?.find(source => source.id === providerId)?.models ?? [];
-    return [...new Set([...(model ? [model] : []), ...choices])].slice(0, 64);
-  };
+  const participantModels = createAgentBotParticipantModels(
+    async () => readOrcaWorkerProviderRoutingContextSnapshot({
+      providerService: getDesktopProviderService({ allowSideEffects: false }),
+      getCatalog: getActiveCatalog,
+      discoveryVisibility: getModelVisibilityOverride,
+    }),
+    async () => getProviderRoutingContext(),
+    () => log.warn('Agent Bot participant model refresh unavailable'),
+  );
   const participantRoute = async (profile: Awaited<ReturnType<typeof readLocalBuddy>>, model: string): Promise<BotModelRoute | undefined> => {
     const { agentKind, providerId } = profile.session;
     const kind = agentKind === 'cc' ? 'claude-code' : agentKind;
     if (!providerId || (kind !== 'claude-code' && kind !== 'codex' && kind !== 'pi')
-      || !(await participantModels(profile)).includes(model)) return;
+      || !(await participantModels(profile.session, 'dispatch')).includes(model)) return;
     const resolved = await resolveSessionExecution({ agentKind: kind, providerId, model }).catch(() => undefined);
     if (!resolved || resolved.model !== model || resolved.providerId !== providerId || resolved.agentKind !== kind) return;
     return { harness: kind === 'claude-code' ? 'claude' : kind, providerId, model,
@@ -23013,7 +23014,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         onDecision: steer => agentBotDuplex.onDecision(sessionId, steer),
         onRepair: reason => log.info('Agent Bot decision repair', { reason }),
         onDecisionFailure: details => log.warn('Agent Bot decision rejected', details),
-        participantModels: await participantModels(currentBuddy),
+        participantModels: await participantModels(currentBuddy.session, 'context'),
         archived: archived.map(item => ({ id: item.rootId, title: item.title })),
         warnInvalidContext: () => log.warn('Agent Bot discriminator selected an unavailable context item'),
         input,

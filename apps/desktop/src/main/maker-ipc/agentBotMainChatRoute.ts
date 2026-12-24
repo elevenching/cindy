@@ -1,5 +1,6 @@
 import type { ProviderView } from '@cindy/model-providers';
 import { AgentBotRouterModelUnavailable } from './agentBotRoutingRuntime.js';
+import type { OrcaWorkerProviderRoutingContext } from './orcaWorkerCreationService.js';
 import type { SendToSessionExecutionConfig } from './sendToSessionExecutionConfig.js';
 
 export type AgentBotDiscriminatorRoute = {
@@ -16,6 +17,29 @@ export type AgentBotMainChatSelection = {
   effort?: string | null;
   fastMode?: boolean | 'ultrafast';
 };
+
+type ParticipantRoutes = Pick<OrcaWorkerProviderRoutingContext, 'availability'>;
+
+export function createAgentBotParticipantModels(
+  snapshot: () => Promise<ParticipantRoutes>,
+  discover: () => Promise<ParticipantRoutes>,
+  warn: () => void,
+) {
+  let refresh: Promise<unknown> | undefined;
+  return async ({ agentKind, model, providerId }: {
+    agentKind: string; model?: string | null; providerId?: string | null;
+  }, purpose: 'context' | 'dispatch') => {
+    const kind = agentKind === 'cc' ? 'claude-code' : agentKind;
+    const current = model ? [model] : [];
+    if (!providerId || (kind !== 'claude-code' && kind !== 'codex' && kind !== 'pi')) return current;
+    const routes = purpose === 'dispatch' ? await discover() : await snapshot().catch(() => undefined);
+    if (purpose === 'context') {
+      refresh ??= Promise.resolve().then(discover).catch(warn).finally(() => { refresh = undefined; });
+    }
+    const choices = routes?.availability[kind]?.find(source => source.id === providerId)?.models ?? [];
+    return [...new Set([...current, ...choices])].slice(0, 64);
+  };
+}
 
 export function selectAgentBotMainChatSelection(
   profiles: {
