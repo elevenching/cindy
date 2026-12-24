@@ -309,8 +309,10 @@ export function AgentBotGoalList({
   const canLoadMore = isArchivedBucket ? archivedHistory.canLoad : history.canLoad;
   const loadingMore = isArchivedBucket ? archivedHistory.loading : history.loading;
 
+  const isFiltered = Boolean(project || query.trim());
   const formatCount = (count: number, tabId: GoalFilterBucket) => {
-    const more = tabId === 'archived' ? archivedHistory.canLoad : history.canLoad;
+    if (tabId === 'archived') return String(isFiltered ? count : archived.archivedTotal ?? 0);
+    const more = history.canLoad;
     return more && count > 0 ? `${count}+` : String(count);
   };
 

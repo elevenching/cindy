@@ -252,6 +252,78 @@ describe('AgentBotActivityListPage', () => {
     expect(screen.getByText('bots.glance.showMore')).toBeTruthy();
   });
 
+  it('shows the exact archived total across archive pages and keeps it after loading more', async () => {
+    const allArchived: AgentBotActivityItem[] = Array.from({ length: 191 }, (_, index) => ({
+      rootId: `archived-${index}`,
+      title: `Archived goal ${index}`,
+      state: 'completed',
+      sessionId: null,
+      updatedAt: index,
+      archivedAt: 1000 - index,
+      canSupplement: false,
+      projects: [],
+    }));
+    h.list.mockImplementation(async (query) => {
+      if (!query.archived) return active;
+      const start = query.olderThan
+        ? allArchived.findIndex(item => item.rootId === query.olderThan!.rootId) + 1
+        : 0;
+      const page = allArchived.slice(start, start + 40);
+      return start === 0 ? page.map((item, index) => index === 0 ? { ...item, archivedTotal: 191 } : item) : page;
+    });
+    render(<AgentBotActivityListPage botId="bot-1" sessionId="main" enabled onOpen={vi.fn()} />);
+    await screen.findByText('Running activity');
+    const archivedTab = () => screen.getByTestId('agent-activity-filter-archived');
+    await waitFor(() => expect(archivedTab().textContent).toContain('191'));
+    expect(archivedTab().textContent).not.toContain('+');
+
+    fireEvent.click(archivedTab());
+    await screen.findByText('Archived goal 0');
+    expect(screen.getAllByTestId('agent-activity-list-row')).toHaveLength(40);
+    expect(archivedTab().textContent).toContain('191');
+
+    fireEvent.click(screen.getByText('bots.glance.showMore'));
+    await waitFor(() => expect(screen.getAllByTestId('agent-activity-list-row')).toHaveLength(80));
+    expect(screen.getByText('Archived goal 40')).toBeTruthy();
+    expect(archivedTab().textContent).toContain('191');
+    expect(archivedTab().textContent).not.toContain('+');
+
+    for (const expectedRows of [120, 160, 191]) {
+      fireEvent.click(screen.getByText('bots.glance.showMore'));
+      await waitFor(() => expect(screen.getAllByTestId('agent-activity-list-row')).toHaveLength(expectedRows));
+      expect(archivedTab().textContent).toContain('191');
+      expect(archivedTab().textContent).not.toContain('+');
+    }
+    expect(screen.queryByText('bots.glance.showMore')).toBeNull();
+  });
+
+  it('derives the archived total from all pages when the list response does not include it', async () => {
+    const allArchived: AgentBotActivityItem[] = Array.from({ length: 95 }, (_, index) => ({
+      rootId: `legacy-${index}`,
+      title: `Legacy archived goal ${index}`,
+      state: 'completed',
+      sessionId: null,
+      updatedAt: index,
+      archivedAt: 2000 - index,
+      canSupplement: false,
+      projects: [],
+    }));
+    h.list.mockImplementation(async (query) => {
+      if (!query.archived) return active;
+      const start = query.olderThan
+        ? allArchived.findIndex(item => item.rootId === query.olderThan!.rootId) + 1
+        : 0;
+      return allArchived.slice(start, start + 40);
+    });
+    render(<AgentBotActivityListPage botId="bot-1" sessionId="main" enabled onOpen={vi.fn()} />);
+    await screen.findByText('Running activity');
+    const archivedTab = () => screen.getByTestId('agent-activity-filter-archived');
+    await waitFor(() => expect(archivedTab().textContent).toContain('95'), { timeout: 3000 });
+    expect(archivedTab().textContent).not.toContain('+');
+    expect(h.list).toHaveBeenCalledWith(expect.objectContaining({ archived: true, olderThan: { rootId: 'legacy-39', updatedAt: 1961 } }));
+    expect(h.list).toHaveBeenCalledWith(expect.objectContaining({ archived: true, olderThan: { rootId: 'legacy-79', updatedAt: 1921 } }));
+  });
+
   it('shows a retry entry when the activity query fails', async () => {
     h.list.mockRejectedValue(new Error('offline'));
     render(<AgentBotActivityListPage botId="bot-1" sessionId="main" enabled onOpen={vi.fn()} />);

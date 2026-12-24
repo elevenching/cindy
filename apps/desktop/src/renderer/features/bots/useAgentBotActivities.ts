@@ -6,6 +6,33 @@ import { legacyActivityScrollKey, rememberActivityPages, restoreActivityPages } 
 import { useWindowShown } from '@/hooks/useWindowVisible';
 import { MAX_AGENT_BOT_ACTIVITY_QUERY_ROOTS, type AgentBotActivityItem, type AgentBotActivityQuery } from '../../../shared/agentBotActivities';
 
+const ACTIVITY_FETCH_LIMIT = 40;
+
+async function countArchivedByPaging(
+  initialRows: readonly AgentBotActivityItem[],
+  query: AgentBotActivityQuery,
+): Promise<number> {
+  const seen = new Set(initialRows.map(row => row.rootId));
+  let cursor = initialRows.length >= ACTIVITY_FETCH_LIMIT ? initialRows.at(-1) : undefined;
+  for (let pageIndex = 0; cursor && pageIndex < 1000; pageIndex += 1) {
+    const page = await window.electronAPI.maker.listAgentBotActivities({
+      sessionId: query.sessionId,
+      botId: query.botId,
+      archived: true,
+      olderThan: { rootId: cursor.rootId, updatedAt: cursor.archivedAt ?? cursor.updatedAt },
+    });
+    let added = 0;
+    for (const row of page) {
+      if (seen.has(row.rootId)) continue;
+      seen.add(row.rootId);
+      added += 1;
+    }
+    if (added === 0 || page.length < ACTIVITY_FETCH_LIMIT) break;
+    cursor = page.at(-1);
+  }
+  return seen.size;
+}
+
 export function useAgentBotActivities(botId: string, sessionId: string, target?: string | { executionSessionId: string }, enabled = true, includeTranscript = false, archived = false, rootIdsKey?: string) {
   const rootId = typeof target === 'string' ? target : undefined;
   const executionSessionId = typeof target === 'object' ? target.executionSessionId : undefined;
@@ -13,7 +40,7 @@ export function useAgentBotActivities(botId: string, sessionId: string, target?:
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
   const key = JSON.stringify([owner.dataOwnerId, owner.generation, botId, sessionId, rootId, includeTranscript, archived, rootIdsKey, executionSessionId]);
   const summaryScope = rootIdsKey ? JSON.stringify([owner.dataOwnerId, owner.generation, botId, sessionId]) : undefined;
-  const [snapshot, setSnapshot] = useState<{ key: string; summaryScope?: string; rows?: AgentBotActivityItem[]; failed?: boolean; pageCount?: number }>();
+  const [snapshot, setSnapshot] = useState<{ key: string; summaryScope?: string; rows?: AgentBotActivityItem[]; archivedTotal?: number; failed?: boolean; pageCount?: number }>();
   const [retry, setRetry] = useState(0);
   const [requested, setRequested] = useState<{ key: string; count: number }>();
   const pageCount = requested?.key === key ? requested.count : 1;
@@ -38,9 +65,14 @@ export function useAgentBotActivities(botId: string, sessionId: string, target?:
           ? Array.from({ length: Math.ceil(rootIds.length / MAX_AGENT_BOT_ACTIVITY_QUERY_ROOTS) }, (_, index) =>
             rootIds.slice(index * MAX_AGENT_BOT_ACTIVITY_QUERY_ROOTS, (index + 1) * MAX_AGENT_BOT_ACTIVITY_QUERY_ROOTS))
           : undefined;
-        const rows = batches
+        const loadRows = async (): Promise<AgentBotActivityItem[]> => batches
           ? (await Promise.all(batches.map(batch => window.electronAPI.maker.listAgentBotActivities({ botId, sessionId, rootIds: batch })))).flat()
           : await window.electronAPI.maker.listAgentBotActivities(query);
+        const rows = await loadRows();
+        let archivedTotal: number | undefined;
+        if (archived && !rootId && !executionSessionId && !batches) {
+          archivedTotal = rows[0]?.archivedTotal ?? await countArchivedByPaging(rows, query);
+        }
         if (!usable() || dirty) return;
         const detail = rows[0];
         let loadedPages = 1;
@@ -71,7 +103,7 @@ export function useAgentBotActivities(botId: string, sessionId: string, target?:
           for (const project of row.projects) if (project.sessionId) linkedSessions.add(project.sessionId);
         }
         if ([...updatedDuringRead].some(id => linkedSessions.has(id))) dirty = true;
-        setSnapshot({ key, summaryScope, rows, pageCount: loadedPages });
+        setSnapshot({ key, summaryScope, rows, pageCount: loadedPages, ...(archivedTotal !== undefined ? { archivedTotal } : {}) });
       } catch {
         if (usable()) setSnapshot(previous => (previous?.key === key && (includeTranscript || executionSessionId))
           || (summaryScope && previous?.summaryScope === summaryScope)

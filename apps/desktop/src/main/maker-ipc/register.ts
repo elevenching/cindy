@@ -194,7 +194,7 @@ import { agentBotPreparation, discardAgentBotRoutingSession, routeAgentBotBatch,
 import { createNativeActivityTurnWaiters, NativeActivityIdleTimeout, publishRetriedNativeActivityReply } from './agentBotNativeTurn.js';
 import { AGENT_BOT_IDLE_ARCHIVE_MS, canReviewIdleGoal, createAgentBotIdleArchiveScheduler } from './agentBotIdleArchive.js';
 import { cleanupSessionRuntimeForTerminalStatus } from '../localDb/sessionRuntimeCleanup.js';
-import { readAgentBotArchiveTime, readAgentBotCloseoutReceipt, readAgentBotActivityInbox, readAgentBotLifecycle, readAgentBotLifecycles, writeAgentBotActivityCloseout, writeAgentBotActivityLifecycle } from './agentBotActivityInbox.js';
+import { countAgentBotActivityArchived, readAgentBotArchiveTime, readAgentBotCloseoutReceipt, readAgentBotActivityInbox, readAgentBotLifecycle, readAgentBotLifecycles, writeAgentBotActivityCloseout, writeAgentBotActivityLifecycle } from './agentBotActivityInbox.js';
 import { archiveLifecyclePrecondition, createAgentBotLifecycleCoordinator, AgentBotLifecycleInterrupted, type AgentBotLifecyclePorts, type AgentBotLifecycleRequest, type AgentBotLifecycleResult } from './agentBotLifecycle.js';
 import { isAgentBotActivityInputId, MAX_AGENT_BOT_ACTIVITY_QUERY_ROOTS, type AgentBotActivityArchiveResult, type AgentBotActivityCloseout, type AgentBotActivityItem, type AgentBotActivityLifecycle, type AgentBotActivityQuery, type AgentBotCloseoutItem } from '../../shared/agentBotActivities.js';
 import { AgentBotCloseoutBlocked, buildAgentBotCloseoutContinuationPrompt, classifyCloseoutExecutionResult, cleanupCloseoutWorktree, deliverAndReleaseIdleRuntimes, detectProjectCloseoutSkill, formatDeliveredCloseoutNotice, shouldPublishCloseoutResult, hasExternalCloseoutSend, inspectCloseoutMainWorkspace, inspectCloseoutWorktree, isCloseoutWorktreeDirectoryMissing, isProtectedCloseoutRetention, keepCloseoutWorktree, mergeAgentBotCloseoutText, pruneCloseoutWorktreeRegistration, reconcileAgentBotCloseoutTemporaries, reconcileCloseoutItemsAfterArchive, releaseAgentBotActivityRuntime, releaseCloseoutRuntimeWhenIdle, removeMergedCloseoutBranch, verifyCloseoutRecycle } from './agentBotActivityCloseout.js';
@@ -25489,8 +25489,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     }
     const current = await readLocalBuddy(owner, sessionId);
     if (!current.duplex || current.botId !== original.botId || current.session.clearedAt !== original.session.clearedAt) return [];
-    return rows.map(row => runningCloseouts.has(closeoutKey(original.botId, sessionId, row.rootId))
-      ? { ...row, closeoutInProgress: true } : row);
+    const archivedTotal = paginated && query.archived && !query.olderThan && rows.length > 0
+      ? await countAgentBotActivityArchived(owner.db, { sessionId }, { clearedAt: original.session.clearedAt })
+      : undefined;
+    if (archivedTotal !== undefined) owner.assertCurrent();
+    return rows.map((row, index) => ({
+      ...(runningCloseouts.has(closeoutKey(original.botId, sessionId, row.rootId))
+        ? { ...row, closeoutInProgress: true } : row),
+      ...(index === 0 && archivedTotal !== undefined ? { archivedTotal } : {}),
+    }));
   });
 
   ipcMain.handle(MAKER_INVOKE.AGENT_BOT_ACTIVITY_ARCHIVE, async (event, raw: unknown): Promise<AgentBotActivityArchiveResult> => {

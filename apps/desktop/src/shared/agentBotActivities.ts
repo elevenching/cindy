@@ -85,6 +85,7 @@ export interface AgentBotActivityItem {
   inputRevision?: string;
   sourceClientId?: string;
   queuedInputs?: number;
+  archivedTotal?: number;
   transcript?: AgentBotActivityTranscript;
 }
 

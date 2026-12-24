@@ -238,6 +238,57 @@ export function writeAgentBotActivityCloseout(
 
 type InboxProjects = readonly { rootId: string; view: BuddyActivityView; startedAt?: number; updatedAt?: number }[];
 
+function activityInboxRootScope(
+  query: Pick<AgentBotActivityQuery, 'sessionId' | 'rootId' | 'rootIds' | 'archived'>,
+  bot: { clearedAt: number | null },
+  excludeInputId?: string,
+) {
+  const root = duplexRoot;
+  const state = duplexState;
+  const legacyRootInput = sql`case when ${duplexRootInput} = ${root} and ${root} like 'activity-%'
+    and length(${root}) = 49 then (
+      select ${legacySource.clientId} from ${messages} as legacy_activity_source
+      where ${legacySource.sessionId} = ${query.sessionId} and ${legacySource.role} = 'user'
+        and ${legacySource.rewindAt} is null
+        and (${bot.clearedAt} is null or ${legacySource.createdAt} > ${bot.clearedAt})
+        and exists (select 1 from json_each(json_extract(
+          case when json_valid(${legacySource.agentMeta}) then ${legacySource.agentMeta} end, '$.buddyParallel.targets'
+        )) as source_target where json_extract(source_target.value, '$.rootId') = ${root}
+          and json_extract(source_target.value, '$.rootInputId') = ${legacySource.clientId})
+      limit 1
+    ) end`;
+  const visibleInChat = and(eq(messages.sessionId, query.sessionId), eq(messages.role, 'user'),
+    isNull(messages.rewindAt), bot.clearedAt === null ? undefined : gt(messages.createdAt, bot.clearedAt));
+  const rootJoin = and(eq(rootMessage.sessionId, messages.sessionId),
+    eq(rootMessage.clientId, sql`coalesce(${legacyRootInput}, ${duplexRootInput})`),
+    eq(rootMessage.role, 'user'), isNull(rootMessage.rewindAt),
+    bot.clearedAt === null ? undefined : gt(rootMessage.createdAt, bot.clearedAt));
+  const rootWhere = and(visibleInChat, duplexSurface, isNotNull(rootMessage.id), excludeInputId ? ne(messages.clientId, excludeInputId) : undefined,
+    sql`typeof(${root}) = 'text' and length(${root}) between 1 and 256`,
+    sql`json_extract(${rootMeta}, '$.buddyParallel.receipt') is null
+      and json_extract(${rootMeta}, '$.buddyParallel.systemEvent') is null
+      and coalesce(json_extract(${rootMeta}, '$.buddyParallel.routingOutcome'), '') <> 'classifying'`,
+    sql`${state} in ('accepted', 'running', 'completed', 'failed', 'interrupted')`,
+    query.rootId ? eq(root, query.rootId) : query.rootIds ? inArray(root, query.rootIds) : query.archived ? sql`${archivedAt} is not null` : isNull(archivedAt));
+  const rootHaving = sql`max(case when ${state} <> 'accepted' then 1 else 0 end) = 1`;
+  return { root, state, legacyRootInput, visibleInChat, rootJoin, rootWhere, rootHaving };
+}
+
+export async function countAgentBotActivityArchived(
+  db: DbClient['drizzle'],
+  query: Pick<AgentBotActivityQuery, 'sessionId'>,
+  bot: { clearedAt: number | null },
+): Promise<number> {
+  const scope = activityInboxRootScope({ sessionId: query.sessionId, archived: true }, bot);
+  const rows = await db.select({ root: scope.root }).from(messages)
+    .innerJoin(duplexTargets, sql`true`)
+    .leftJoin(rootMessage, scope.rootJoin)
+    .where(scope.rootWhere)
+    .groupBy(scope.root)
+    .having(scope.rootHaving);
+  return rows.length;
+}
+
 export async function readAgentBotActivityInbox(
   db: DbClient['drizzle'],
   query: AgentBotActivityQuery,
@@ -259,20 +310,7 @@ export async function readAgentBotActivityInbox(
   }
   const activeProjectIds = [...active];
 
-  const root = duplexRoot;
-  const state = duplexState;
-  const legacyRootInput = sql`case when ${duplexRootInput} = ${root} and ${root} like 'activity-%'
-    and length(${root}) = 49 then (
-      select ${legacySource.clientId} from ${messages} as legacy_activity_source
-      where ${legacySource.sessionId} = ${query.sessionId} and ${legacySource.role} = 'user'
-        and ${legacySource.rewindAt} is null
-        and (${bot.clearedAt} is null or ${legacySource.createdAt} > ${bot.clearedAt})
-        and exists (select 1 from json_each(json_extract(
-          case when json_valid(${legacySource.agentMeta}) then ${legacySource.agentMeta} end, '$.buddyParallel.targets'
-        )) as source_target where json_extract(source_target.value, '$.rootId') = ${root}
-          and json_extract(source_target.value, '$.rootInputId') = ${legacySource.clientId})
-      limit 1
-    ) end`;
+  const { root, state, legacyRootInput, visibleInChat, rootJoin, rootWhere, rootHaving } = activityInboxRootScope(query, bot, excludeInputId);
   const noteAt = sql<number>`coalesce(json_extract(duplex_target.value, '$.executionNote.at'), 0)`;
   const executionAt = times.size ? sql`coalesce((select value from json_each(${JSON.stringify(Object.fromEntries(times))})
     where key = ${root}), 0)` : sql`0`;
@@ -287,8 +325,6 @@ export async function readAgentBotActivityInbox(
   const settled = sql<number>`max(case when ${state} = 'completed' then ${messages.createdAt} else 0 end)`;
   const paused = sql<number>`max(case when ${state} = 'interrupted' and ${duplexPaused} = 1 then ${messages.createdAt} else 0 end)`;
   const failed = sql<number>`max(case when ${state} in ('failed', 'interrupted') then ${messages.createdAt} else 0 end)`;
-  const visibleInChat = and(eq(messages.sessionId, query.sessionId), eq(messages.role, 'user'),
-    isNull(messages.rewindAt), bot.clearedAt === null ? undefined : gt(messages.createdAt, bot.clearedAt));
   const isWorkTarget = sql`json_extract(duplex_target.value, '$.intent') is null`;
   const lastWorkRowid = sql<number>`coalesce(max(case when ${isWorkTarget} then ${messages}.rowid else 0 end), 0)`;
   const lastWorkAt = sql<number>`coalesce(max(case when ${isWorkTarget} then max(${messages.createdAt}, ${noteAt}) else 0 end), 0)`;
@@ -296,18 +332,10 @@ export async function readAgentBotActivityInbox(
   const rows = await db.select({ root, updatedAt, delegationUpdatedAt, lastWorkRowid, lastWorkAt, running, pendingDispatch, settled, failed, paused, archivedAt: archiveTime, inputRevision,
     ...(query.transcript && { sourceClientId }) }).from(messages)
     .innerJoin(duplexTargets, sql`true`)
-    .leftJoin(rootMessage, and(eq(rootMessage.sessionId, messages.sessionId), eq(rootMessage.clientId, sql`coalesce(${legacyRootInput}, ${duplexRootInput})`),
-      eq(rootMessage.role, 'user'), isNull(rootMessage.rewindAt),
-      bot.clearedAt === null ? undefined : gt(rootMessage.createdAt, bot.clearedAt)))
-    .where(and(visibleInChat, duplexSurface, isNotNull(rootMessage.id), excludeInputId ? ne(messages.clientId, excludeInputId) : undefined,
-      sql`typeof(${root}) = 'text' and length(${root}) between 1 and 256`,
-      sql`json_extract(${rootMeta}, '$.buddyParallel.receipt') is null
-        and json_extract(${rootMeta}, '$.buddyParallel.systemEvent') is null
-        and coalesce(json_extract(${rootMeta}, '$.buddyParallel.routingOutcome'), '') <> 'classifying'`,
-      sql`${state} in ('accepted', 'running', 'completed', 'failed', 'interrupted')`,
-      query.rootId ? eq(root, query.rootId) : query.rootIds ? inArray(root, query.rootIds) : query.archived ? sql`${archivedAt} is not null` : isNull(archivedAt)))
+    .leftJoin(rootMessage, rootJoin)
+    .where(rootWhere)
     .groupBy(root)
-    .having(and(sql`max(case when ${state} <> 'accepted' then 1 else 0 end) = 1`,
+    .having(and(rootHaving,
       query.olderThan ? and(query.archived ? undefined : eq(running, 0),
         !query.archived && activeProjectIds.length ? sql`not (${inArray(root, activeProjectIds)})` : undefined,
         or(lt(sortTime, query.olderThan.updatedAt),

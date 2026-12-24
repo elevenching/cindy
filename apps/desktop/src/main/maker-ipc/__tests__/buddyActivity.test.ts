@@ -19,7 +19,7 @@ import { restoreAutoReviewUserIntent } from '../autoReviewUserIntent.js';
 import { agentBotPublicationId, patchAgentBotTarget, readAgentBotCloseoutMaterial, readAgentBotContinuationOwnerText, readAgentBotControlSource, visibleDuplexGoals, readAgentBotActivityQuestionSource, readAgentBotBackground, readAgentBotDiscussionModel, readAgentBotEventIndex, reserveAgentBotAutomaticTurns, isAgentBotReceiptCurrent, readAgentBotGoalVersion, listAgentBotUnobservedPublications, readAgentBotRelayedEvidence, readActivityTurnPosts, settleAgentBotExecutionTarget, updateAgentBotInput } from '../agentBotLedger.js';
 import { AGENT_BOT_BACKGROUND_BUDGET, agentBotAssignmentMessage, agentBotExecutionRequest, buildAgentBotActivityTurnEnvelope } from '../agentBotActivityPolicy.js';
 import { bindUserQuotes } from '../agentBotUserQuotesCore.js';
-import { readAgentBotActivityInbox, readAgentBotLifecycle, readAgentBotLifecycles, writeAgentBotActivityArchive, writeAgentBotActivityCloseout } from '../agentBotActivityInbox.js';
+import { countAgentBotActivityArchived, readAgentBotActivityInbox, readAgentBotLifecycle, readAgentBotLifecycles, writeAgentBotActivityArchive, writeAgentBotActivityCloseout } from '../agentBotActivityInbox.js';
 import { readAgentBotActivityTranscript } from '../agentBotActivityTranscript.js';
 import { AgentBotCloseoutBlocked, classifyCloseoutExecutionResult, finishAgentBotActivity, hasExternalCloseoutSend } from '../agentBotActivityCloseout.js';
 import { createAgentBotCloseoutRuntime, type CloseoutExecution } from '../agentBotCloseoutRuntime.js';
@@ -2134,6 +2134,34 @@ it('keeps archivedAt together with historical failed execution state when readin
       { id: 'p-done', phase: 'completed' },
     ],
   }]);
+});
+
+it('counts every archived activity root across archive pages without counting open roots', async () => {
+  const insert = sqlite.prepare(`INSERT INTO messages(id, session_id, client_id, role, content, agent_meta, created_at)
+    VALUES (?, 'lead', ?, 'user', '{}', ?, ?)`);
+  for (let index = 0; index < 191; index += 1) {
+    const rootId = `archived-${index}`;
+    insert.run(rootId, rootId, JSON.stringify({
+      buddyParallel: { rootId, state: 'completed', surface: 'agent-duplex' },
+      agentBotArchivedAt: 1000 + index,
+    }), index);
+  }
+  insert.run('open-root', 'open-root', JSON.stringify({
+    buddyParallel: { rootId: 'open-root', state: 'completed', surface: 'agent-duplex' },
+  }), 500);
+  const bot = { botId: 'bot', clearedAt: null };
+  const read = (query: Omit<Parameters<typeof readAgentBotActivityInbox>[1], 'sessionId'>, completeIndex = false) =>
+    readAgentBotActivityInbox(db, { sessionId: 'lead', ...query }, bot,
+      { active: [], loadPage: async () => [] }, () => false, () => false, undefined, completeIndex);
+  const firstPage = await read({ archived: true });
+  expect(firstPage).toHaveLength(40);
+  expect(await countAgentBotActivityArchived(db, { sessionId: 'lead' }, bot)).toBe(191);
+  const nextPage = await read({ archived: true, olderThan: {
+    updatedAt: firstPage[39]!.archivedAt!, rootId: firstPage[39]!.rootId,
+  } });
+  expect(nextPage).toHaveLength(40);
+  expect(nextPage.some(item => firstPage.some(first => first.rootId === item.rootId))).toBe(false);
+  expect(await read({ archived: true }, true)).toHaveLength(191);
 });
 
 it.each(['acp', 'codex'])('retries an interrupted historical %s closeout and publishes one result without archiving', async agentKind => {
